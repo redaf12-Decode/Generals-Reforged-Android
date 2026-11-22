@@ -49,14 +49,14 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ca-certificates unzip curl tar xz-utils python3 pkg-config
+          sudo apt-get install -y -qq ca-certificates unzip curl tar xz-utils python3 pkg-config cmake
 
       # --- Setup Android SDK/NDK ---
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: '13114758'
-          packages: platforms;android-${{ env.ANDROID_API_LEVEL }} build-tools;34.0.0 cmake;3.29.2 ndk;${{ env.ANDROID_NDK_VERSION }}
+          packages: platforms;android-${{ env.ANDROID_API_LEVEL }} build-tools;34.0.0 ndk;${{ env.ANDROID_NDK_VERSION }}
 
       # --- Verify Android environment ---
       - name: Verify Android environment
