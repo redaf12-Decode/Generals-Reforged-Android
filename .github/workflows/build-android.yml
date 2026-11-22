@@ -69,12 +69,33 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null
 
-      - name: Export Android SDK/NDK paths
+      - name: Detect Android SDK/NDK paths
         run: |
-          # Use known default paths on GitHub-hosted ubuntu runners
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/${NDK_PACKAGE}" >> $GITHUB_ENV
+          # Find Android SDK home (set by setup-android action)
+          if [ -d "/usr/local/lib/android/sdk" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          elif [ -d "$HOME/Android/Sdk" ]; then
+            echo "ANDROID_HOME=$HOME/Android/Sdk" >> $GITHUB_ENV
+          elif [ -d "/opt/android/sdk" ]; then
+            echo "ANDROID_HOME=/opt/android/sdk" >> $GITHUB_ENV
+          else
+            echo "::error::Android SDK not found"
+            exit 1
+          fi
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          
+          # Find NDK directory (setup-android installs with version as directory name)
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "26*" | head -1)
+          if [ -z "$NDK_DIR" ]; then
+            NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "r26*" | head -1)
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            # Fallback to expected path
+            NDK_DIR="$ANDROID_HOME/ndk/${NDK_PACKAGE}"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          echo "Detected ANDROID_HOME=$ANDROID_HOME"
+          echo "Detected ANDROID_NDK_HOME=$NDK_DIR"
 
       - name: Verify Android toolchain
         run: |
@@ -184,19 +205,43 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null
 
-      - name: Export Android SDK/NDK paths
+      - name: Detect Android SDK/NDK paths
         run: |
-          # Use known default paths on GitHub-hosted ubuntu runners
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/${NDK_PACKAGE}" >> $GITHUB_ENV
+          # Find Android SDK home (set by setup-android action)
+          if [ -d "/usr/local/lib/android/sdk" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          elif [ -d "$HOME/Android/Sdk" ]; then
+            echo "ANDROID_HOME=$HOME/Android/Sdk" >> $GITHUB_ENV
+          elif [ -d "/opt/android/sdk" ]; then
+            echo "ANDROID_HOME=/opt/android/sdk" >> $GITHUB_ENV
+          else
+            echo "::error::Android SDK not found"
+            exit 1
+          fi
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          
+          # Find NDK directory (setup-android installs with version as directory name)
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "26*" | head -1)
+          if [ -z "$NDK_DIR" ]; then
+            NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "r26*" | head -1)
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            # Fallback to expected path
+            NDK_DIR="$ANDROID_HOME/ndk/${NDK_PACKAGE}"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          echo "Detected ANDROID_HOME=$ANDROID_HOME"
+          echo "Detected ANDROID_NDK_HOME=$NDK_DIR"
 
       - name: Verify SDK installation
         run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           test -d "$ANDROID_HOME/platforms/android-${ANDROID_API}"
           test -d "$ANDROID_HOME/build-tools/34.0.0"
           test -d "$ANDROID_NDK_HOME"
           test -d "$ANDROID_HOME/cmake/3.22.1"
+          ls -la "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" --version
           sdkmanager --list_installed
 
@@ -329,19 +374,43 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null
 
-      - name: Export Android SDK/NDK paths
+      - name: Detect Android SDK/NDK paths
         run: |
-          # Use known default paths on GitHub-hosted ubuntu runners
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/${NDK_PACKAGE}" >> $GITHUB_ENV
+          # Find Android SDK home (set by setup-android action)
+          if [ -d "/usr/local/lib/android/sdk" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          elif [ -d "$HOME/Android/Sdk" ]; then
+            echo "ANDROID_HOME=$HOME/Android/Sdk" >> $GITHUB_ENV
+          elif [ -d "/opt/android/sdk" ]; then
+            echo "ANDROID_HOME=/opt/android/sdk" >> $GITHUB_ENV
+          else
+            echo "::error::Android SDK not found"
+            exit 1
+          fi
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          
+          # Find NDK directory (setup-android installs with version as directory name)
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "26*" | head -1)
+          if [ -z "$NDK_DIR" ]; then
+            NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -type d -name "r26*" | head -1)
+          fi
+          if [ -z "$NDK_DIR" ]; then
+            # Fallback to expected path
+            NDK_DIR="$ANDROID_HOME/ndk/${NDK_PACKAGE}"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
+          echo "Detected ANDROID_HOME=$ANDROID_HOME"
+          echo "Detected ANDROID_NDK_HOME=$NDK_DIR"
 
       - name: Verify SDK installation
         run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           test -d "$ANDROID_HOME/platforms/android-${ANDROID_API}"
           test -d "$ANDROID_HOME/build-tools/34.0.0"
           test -d "$ANDROID_NDK_HOME"
           test -d "$ANDROID_HOME/cmake/3.22.1"
+          ls -la "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" --version
           sdkmanager --list_installed
 
