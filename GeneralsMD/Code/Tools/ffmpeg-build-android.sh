@@ -83,13 +83,13 @@ say "Configuring FFmpeg for Android ${ABI}..."
 
 cd "$SRC_DIR"
 
-# NDK toolchain paths (NDK r27+ uses unprefixed llvm tools)
+# NDK toolchain paths (NDK r26d: compiler is prefixed, other tools are not)
 TOOLCHAIN_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SYSROOT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-CROSS_PREFIX="aarch64-linux-android${API_LEVEL}-"
+CC_PREFIX="aarch64-linux-android${API_LEVEL}-"
 
-export CC="${TOOLCHAIN_BIN}/${CROSS_PREFIX}clang"
-export CXX="${TOOLCHAIN_BIN}/${CROSS_PREFIX}clang++"
+export CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
+export CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
 export AR="${TOOLCHAIN_BIN}/llvm-ar"
 export NM="${TOOLCHAIN_BIN}/llvm-nm"
 export STRIP="${TOOLCHAIN_BIN}/llvm-strip"
@@ -97,16 +97,15 @@ export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
 export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
 export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
 
-# Compiler flags
+# Compiler flags - add -fuse-ld=lld for better linking
 export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
-export LDFLAGS="-Wl,-z,relro,-z,now"
+export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
 
 ./configure \
     --prefix="$INSTALL_DIR" \
     --target-os=android \
     --arch=aarch64 \
     --cpu=armv8-a \
-    --cross-prefix="${CROSS_PREFIX}" \
     --enable-cross-compile \
     --sysroot="$SYSROOT" \
     --enable-pic \
