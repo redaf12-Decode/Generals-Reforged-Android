@@ -58,10 +58,15 @@ need cmake ninja gradle java unzip curl tar xz python3 pkg-config
   sudo apt-get install cmake ninja-build gradle openjdk-17-jdk unzip curl tar xz-utils python3 pkg-config"
 
 # Gradle version check (need 8+ for Android Gradle Plugin 8+)
-gradle_ver=$(gradle --version | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
+# gradle --version prints Java version first, then Gradle version; grab the Gradle line
+gradle_ver=$(gradle --version 2>/dev/null | grep -E '^Gradle [0-9]+\.[0-9]+' | head -1 | grep -oE '[0-9]+\.[0-9]+')
 if [ -n "$gradle_ver" ]; then
   major=${gradle_ver%%.*}
-  [ "$major" -ge 8 ] || fail "Gradle 8+ required (found $gradle_ver). Install via SDKMAN or download from gradle.org"
+  if [ "$major" -lt 8 ]; then
+    say "WARNING: System Gradle is $gradle_ver (< 8), but android-packages.sh will generate Gradle 8.5 wrapper"
+  fi
+else
+  say "WARNING: Could not detect Gradle version; android-packages.sh will generate Gradle 8.5 wrapper"
 fi
 
 # Java version check (need 17+)

@@ -426,7 +426,7 @@ chmod +x gradlew
 say "Building APK with Gradle..."
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
 
-# --- 14. Copy output ---
+# --- 15. Copy output ---
 APK_PATH="$ANDROID_PROJECT/app/build/outputs/apk/release/app-release.apk"
 AAB_PATH="$ANDROID_PROJECT/app/build/outputs/bundle/release/app-release.aab"
 
