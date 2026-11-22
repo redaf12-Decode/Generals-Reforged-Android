@@ -116,59 +116,53 @@ CC_PREFIX="aarch64-linux-android${API_LEVEL}-"
 
 REAL_CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
 REAL_CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
-export AR="${TOOLCHAIN_BIN}/llvm-ar"
-export NM="${TOOLCHAIN_BIN}/llvm-nm"
-export STRIP="${TOOLCHAIN_BIN}/llvm-strip"
-export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
-export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
-export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
 
-# Create compiler wrapper scripts that automatically add sysroot
-# This ensures FFmpeg's internal compiler tests work correctly
-WRAPPER_DIR="$BUILD_DIR/wrappers"
-mkdir -p "$WRAPPER_DIR"
+# NOTE: FFmpeg's configure does NOT read $CC/$CXX from the environment. It uses
+# --cc/--cxx (see set_default arch cc cxx in configure), defaulting to
+# `${cross_prefix}clang`. With an empty cross-prefix and --target-os=android that
+# resolves to the HOST clang, so every probe was compiled for x86_64 and
+# -march=armv8-a was rejected with "unknown target CPU". The toolchain below is
+# therefore passed explicitly on the configure command line.
+for tool in "$REAL_CC" "$REAL_CXX" \
+            "${TOOLCHAIN_BIN}/llvm-ar" \
+            "${TOOLCHAIN_BIN}/llvm-nm" \
+            "${TOOLCHAIN_BIN}/llvm-ranlib" \
+            "${TOOLCHAIN_BIN}/llvm-strip"; do
+    [ -x "$tool" ] || fail "Missing NDK tool: $tool"
+done
 
-cat > "$WRAPPER_DIR/clang" <<EOF
-#!/bin/sh
-exec "$REAL_CC" --sysroot="$SYSROOT" "\$@"
-EOF
-chmod +x "$WRAPPER_DIR/clang"
-
-cat > "$WRAPPER_DIR/clang++" <<EOF
-#!/bin/sh
-exec "$REAL_CXX" --sysroot="$SYSROOT" "\$@"
-EOF
-chmod +x "$WRAPPER_DIR/clang++"
-
-export CC="$WRAPPER_DIR/clang"
-export CXX="$WRAPPER_DIR/clang++"
-
-# Compiler flags
+# Compiler flags (sysroot is supplied by configure's --sysroot below)
 export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
 export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
-export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
+export LDFLAGS="-Wl,-z,relro,-z,now"
 
-# Test compiler before configure (compile AND link, like FFmpeg does)
-say "Testing compiler: $CC"
-"$CC" --version
+# Sanity check the cross compiler really targets AArch64/Android before configure
+say "Testing cross compiler: $REAL_CC"
+"$REAL_CC" --version
 cat > "$BUILD_DIR/conftest.c" <<'EOF'
 #include <stdio.h>
 int main(void){ printf("ok\n"); return 0; }
 EOF
-if ! "$CC" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin"; then
-    echo "--- link test failed, retrying without wrapper flags ---"
-    "$REAL_CC" --sysroot="$SYSROOT" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin" || true
-    fail "Compiler link test failed"
+if ! "$REAL_CC" --sysroot="$SYSROOT" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin"; then
+    fail "Cross compiler link test failed"
 fi
-file "$BUILD_DIR/conftest.bin" || true
+file "$BUILD_DIR/conftest.bin"
+file "$BUILD_DIR/conftest.bin" | grep -q "ARM aarch64" \
+    || fail "Cross compiler did not produce an AArch64 binary"
 
 ./configure \
     --prefix="$INSTALL_DIR" \
     --target-os=android \
     --arch=aarch64 \
-    --cpu=armv8-a \
     --enable-cross-compile \
     --sysroot="$SYSROOT" \
+    --cc="$REAL_CC" \
+    --cxx="$REAL_CXX" \
+    --ld="$REAL_CC" \
+    --ar="${TOOLCHAIN_BIN}/llvm-ar" \
+    --nm="${TOOLCHAIN_BIN}/llvm-nm" \
+    --ranlib="${TOOLCHAIN_BIN}/llvm-ranlib" \
+    --strip="${TOOLCHAIN_BIN}/llvm-strip" \
     --enable-pic \
     --enable-static \
     --disable-shared \
