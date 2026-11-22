@@ -123,9 +123,16 @@ export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
 export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
 export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
 
-# Compiler flags - add -fuse-ld=lld for better linking
-export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
-export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
+# Compiler flags - add sysroot and Android-specific flags
+# The sysroot must be in CFLAGS for the compiler test to work
+export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer --sysroot=$SYSROOT"
+export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer --sysroot=$SYSROOT"
+export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld --sysroot=$SYSROOT"
+
+# Test compiler before configure
+say "Testing compiler: $CC"
+"$CC" --version
+echo 'int main(){return 0;}' | "$CC" -x c - -o /dev/null --sysroot="$SYSROOT" || fail "Compiler test failed"
 
 ./configure \
     --prefix="$INSTALL_DIR" \
