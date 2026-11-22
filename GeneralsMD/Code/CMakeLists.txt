@@ -918,6 +918,26 @@ if(ZH_PLATFORM_POSIX)
   # where -lm is accepted and does nothing.  Not keyed on Linux, so the next platform needs no edit.
   target_link_libraries(miniaudio INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
 
+  # Android: force AAudio + OpenSL ES backends, disable others
+  if(ZH_PLATFORM_ANDROID)
+    target_compile_definitions(miniaudio PRIVATE
+      MA_ENABLE_ONLY_SPECIFIC_BACKENDS
+      MA_ENABLE_AAUDIO
+      MA_ENABLE_OPENSL
+      MA_NO_JACK
+      MA_NO_PULSEAUDIO
+      MA_NO_ALSA
+      MA_NO_COREAUDIO
+      MA_NO_WASAPI
+      MA_NO_DSOUND
+      MA_NO_WINMM
+      MA_NO_WEBAUDIO
+      MA_NO_NULL
+    )
+    # Link against Android audio libraries
+    target_link_libraries(miniaudio INTERFACE ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+  endif()
+
   # ---- The shader generators and what compiles their SDL3 GPU target (decision 4, D3) -----------
   # The generators are string building over a description; since ffstate.h they need nothing from
   # the DirectX SDK, so off Windows they are the same three libraries without d3d9.
@@ -948,10 +968,11 @@ if(ZH_PLATFORM_POSIX)
   # What FontCharsClass asks GDI for, from FreeType: the fonts, their metrics, the glyphs.  Its own
   # library, outside ww3d2's list, so it builds and is tested before WW3D2 does off Windows (D6a).
   # Linux finds Liberation through fontconfig; macOS reads fixed files and needs nothing more.
+  # Android bundles fonts in APK assets, so no fontconfig needed.
   add_library(glyphrasteriser STATIC ${WW}/WW3D2/glyphrasteriser.cpp)
   target_include_directories(glyphrasteriser PUBLIC ${WW}/WW3D2)
   target_link_libraries(glyphrasteriser PRIVATE freetype)
-  if(ZH_PLATFORM_LINUX)
+  if(ZH_PLATFORM_LINUX AND NOT ZH_PLATFORM_ANDROID)
     find_package(Fontconfig REQUIRED)
     target_link_libraries(glyphrasteriser PRIVATE Fontconfig::Fontconfig)
   endif()
@@ -2218,10 +2239,25 @@ if(ZH_PLATFORM_POSIX)
     target_compile_definitions(sdldevice PRIVATE ZH_WINDOW_ICON)
   endif()
 
-  add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
-  target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
-  set_target_properties(generals PROPERTIES CXX_STANDARD 17)
-  target_link_libraries(generals PRIVATE sdldevice installroot)
+  if(ZH_PLATFORM_ANDROID)
+    # Android: build as shared library for NativeActivity (libgenerals.so)
+    # Uses AndroidMain.cpp with android_main entry point
+    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp)
+    target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
+    set_target_properties(generals PROPERTIES
+      CXX_STANDARD 17
+      OUTPUT_NAME "generals"
+      PREFIX "lib"
+      SUFFIX ".so"
+    )
+    target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+  else()
+    # POSIX (Linux/macOS): build as executable
+    add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
+    target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
+    set_target_properties(generals PROPERTIES CXX_STANDARD 17)
+    target_link_libraries(generals PRIVATE sdldevice installroot)
+  endif()
   # C2's SDL side of Monitors.h and MessageBoxWrapper, on SDL's offscreen video driver.
   # test_gameengine_stubs.cpp: the names the executable supplies, which GCC's larger pull from sdldevice
   # reaches (ld.lld, L1b); clang's does not, and they cost nothing there.

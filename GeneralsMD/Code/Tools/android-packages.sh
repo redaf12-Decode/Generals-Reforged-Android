@@ -58,77 +58,168 @@ BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V
 PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -type d | head -1)
 [ -n "$PLATFORM_DIR" ] || fail "Android platform android-34 not found in $ANDROID_HOME/platforms"
 
+# --- Locate NDK ---
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to your NDK root}"
+[ -d "$ANDROID_NDK_HOME" ] || fail "NDK not found at $ANDROID_NDK_HOME"
+
 # --- Project Structure ---
 PROJECT_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 ANDROID_PROJECT="$PROJECT_ROOT/android"
-GRADLE_WRAPPER="$ANDROID_PROJECT/gradlew"
+JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
+JAVA_SDL="$ANDROID_PROJECT/app/src/main/java-sdl"
+ASSETS_GAMEDATA="$ANDROID_PROJECT/app/src/main/assets/gamedata"
+ASSETS_DEFAULT_DRIVER="$ANDROID_PROJECT/app/src/main/assets/default_driver"
 
-# Create Android project structure if not exists
-if [ ! -d "$ANDROID_PROJECT" ]; then
-    say "Creating Android project structure..."
-    mkdir -p "$ANDROID_PROJECT/app/src/main"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/assets/overlay"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/values"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/xml"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi"
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
-    mkdir -p "$ANDROID_PROJECT/gradle/wrapper"
+# Clean and create directories
+rm -rf "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
+mkdir -p "$JNILIBS" "$JAVA_SDL/org/libsdl/app" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
 
-    # Copy Gradle wrapper
-    if [ -f "$PROJECT_ROOT/gradlew" ]; then
-        cp "$PROJECT_ROOT/gradlew" "$ANDROID_PROJECT/"
-        cp "$PROJECT_ROOT/gradle/wrapper/gradle-wrapper.jar" "$ANDROID_PROJECT/gradle/wrapper/"
-        cp "$PROJECT_ROOT/gradle/wrapper/gradle-wrapper.properties" "$ANDROID_PROJECT/gradle/wrapper/"
-    else
-        say "Downloading Gradle wrapper..."
-        cd "$ANDROID_PROJECT"
-        gradle wrapper --gradle-version 8.5
-        cd - >/dev/null
+# --- 1. Native Libraries ---
+say "Staging native libraries..."
+
+# Find the main game library (libgenerals.so)
+GAME_LIB=$(find "$BUILD_DIR" -name "libgenerals.so" -not -path "*/_deps/*" 2>/dev/null | head -1)
+if [[ -z "$GAME_LIB" ]]; then
+    fail "libgenerals.so not found — run CMake build first."
+fi
+cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
+say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
+
+# Required runtime libraries (DT_NEEDED by libgenerals.so)
+declare -a REQUIRED_LIBS=(
+    "libSDL3.so:_deps/sdl3-build/libSDL3.so"
+    "libSDL3_image.so:_deps/sdl3_image-build/libSDL3_image.so"
+    "libfreetype.so:_deps/freetype-build/libfreetype.so"
+    "libglslang.so:_deps/glslang-build/glslang/libglslang.so"
+    "libspirv_cross.so:_deps/spirv-cross-build/libspirv_cross.so"
+    "libspirv_cross_c.so:_deps/spirv-cross-build/libspirv_cross_c.so"
+    "libspirv_cross_glsl.so:_deps/spirv-cross-build/libspirv_cross_glsl.so"
+    "libmbedtls.so:_deps/mbedtls-build/library/libmbedtls.so"
+    "libmbedx509.so:_deps/mbedtls-build/library/libmbedx509.so"
+    "libmbedcrypto.so:_deps/mbedtls-build/library/libmbedcrypto.so"
+    "libminiaudio.so:libminiaudio.so"  # Built as part of main lib
+    "libz.so:_deps/zlib-build/libz.so"
+    "liblzhl.so:_deps/lzhl-build/liblzhl.so"
+    "libgamespy.so:libgamespy.so"  # GamespySDK puts it at build root
+)
+
+for entry in "${REQUIRED_LIBS[@]}"; do
+    name="${entry%%:*}"
+    primary_rel="${entry#*:}"
+    src="$BUILD_DIR/$primary_rel"
+    if [[ ! -f "$src" ]]; then
+        # Search more broadly
+        src=$(find "$BUILD_DIR" -maxdepth 6 -name "$name" 2>/dev/null | head -1)
     fi
+    if [[ -z "$src" || ! -f "$src" ]]; then
+        # Some libraries might be linked statically, check if it's actually needed
+        say "WARNING: $name not found — may be linked statically"
+        continue
+    fi
+    cp "$src" "$JNILIBS/"
+    say "  Staged: $name"
+done
+
+# libc++_shared.so from the NDK (ANDROID_STL=c++_shared)
+LIBCXX=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)
+if [[ -z "$LIBCXX" ]]; then
+    fail "libc++_shared.so not found in the NDK sysroot."
+fi
+cp "$LIBCXX" "$JNILIBS/"
+say "  Staged: libc++_shared.so"
+
+# --- 2. SDL3 Java Glue ---
+say "Staging SDL3 Java glue..."
+SDL_JAVA_SRC=$(find "$BUILD_DIR" -path "*/_deps/sdl3-src/android-project/app/src/main/java/org/libsdl/app" -type d 2>/dev/null | head -1)
+if [[ -z "$SDL_JAVA_SRC" ]]; then
+    # Try the vendored SDL3 source
+    SDL_JAVA_SRC="$PROJECT_ROOT/GeneralsMD/Code/Libraries/Source/SDL3/android-project/app/src/main/java/org/libsdl/app"
+fi
+if [[ ! -d "$SDL_JAVA_SRC" ]]; then
+    fail "SDL3 Java sources not found at $SDL_JAVA_SRC (configure/build SDL3 first)."
+fi
+cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/org/libsdl/app/"
+say "  Staged $(ls "$JAVA_SDL/org/libsdl/app" | wc -l) Java files"
+
+# --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
+say "Staging runtime assets..."
+
+# Fonts (Liberation, renamed to Windows names the game requests)
+FONTS_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res/fonts"
+if [[ ! -d "$FONTS_SRC" ]]; then
+    say "  Creating default fonts directory..."
+    mkdir -p "$FONTS_SRC"
+    # Create placeholder - actual fonts should be added
+    cat > "$ASSETS_GAMEDATA/fonts/README.txt" <<'EOF'
+Place Liberation fonts here renamed to Windows names:
+  arial.ttf (Liberation Sans)
+  arialbd.ttf (Liberation Sans Bold)
+  ariali.ttf (Liberation Sans Italic)
+  arialbi.ttf (Liberation Sans Bold Italic)
+  times.ttf (Liberation Serif)
+  timesbd.ttf (Liberation Serif Bold)
+  timesi.ttf (Liberation Serif Italic)
+  timesbi.ttf (Liberation Serif Bold Italic)
+  cour.ttf (Liberation Mono)
+  courbd.ttf (Liberation Mono Bold)
+  couri.ttf (Liberation Mono Italic)
+  courbi.ttf (Liberation Mono Bold Italic)
+EOF
+else
+    rm -rf "$ASSETS_GAMEDATA/fonts"
+    cp -R "$FONTS_SRC" "$ASSETS_GAMEDATA/fonts"
+    say "  Staged fonts"
 fi
 
-# --- Copy native libraries ---
-say "Copying native libraries..."
-LIB_DIR="$BUILD_DIR/lib/arm64-v8a"
-if [ -d "$LIB_DIR" ]; then
-    cp "$LIB_DIR"/lib*.so "$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a/" 2>/dev/null || true
+# dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
+cat > "$ASSETS_GAMEDATA/dxvk.conf" <<'EOF'
+# DXVK configuration for Zero Hour Reforged on Android.
+dxvk.logLevel = none
+d3d9.samplerAnisotropy = 16
+dxvk.enableMemoryDefrag = False
+EOF
+say "  Staged: dxvk.conf"
+
+# DefaultOptions.ini — seed full detail on first run
+cat > "$ASSETS_GAMEDATA/DefaultOptions.ini" <<'EOF'
+AntiAliasing = 1
+BuildingOcclusion = yes
+DynamicLOD = no
+ExtraAnimations = yes
+GameSpyIPAddress = 0.0.0.0
+HeatEffects = yes
+IPAddress = 0.0.0.0
+IdealStaticGameLOD = High
+Retaliation = yes
+ShowSoftWaterEdge = yes
+ShowTrees = yes
+StaticGameLOD = High
+TextureReduction = 0
+UseAlternateMouse = no
+UseCloudMap = yes
+UseDoubleClickAttackMove = no
+UseLightMap = yes
+UseShadowDecals = yes
+UseShadowVolumes = yes
+EOF
+say "  Staged: DefaultOptions.ini"
+
+# gamecontrollerdb.txt
+if [[ -f "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" ]]; then
+    cp "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" "$ASSETS_GAMEDATA/gamecontrollerdb.txt"
+    say "  Staged: gamecontrollerdb.txt"
 fi
 
-# Copy the main executable as libgenerals.so (NativeActivity expects a shared library)
-EXECUTABLE="$BUILD_DIR/bin/generals"
-if [ -f "$EXECUTABLE" ]; then
-    # For NativeActivity, we need a shared library, not an executable
-    # The CMake build should produce libgenerals.so
-    cp "$LIB_DIR/libgenerals.so" "$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a/" 2>/dev/null || {
-        say "Warning: libgenerals.so not found, NativeActivity may not work"
-    }
-fi
-
-# Copy SDL3 library
-if [ -f "$LIB_DIR/libSDL3.so" ]; then
-    cp "$LIB_DIR/libSDL3.so" "$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a/"
-fi
-
-# --- Copy assets (overlay) ---
-say "Copying overlay assets..."
-OVERLAY_SRC="$BUILD_DIR/overlay"
-if [ -d "$OVERLAY_SRC" ]; then
-    cp -r "$OVERLAY_SRC"/* "$ANDROID_PROJECT/app/src/main/assets/overlay/" 2>/dev/null || true
-fi
-
-# --- Copy AndroidManifest.xml ---
-say "Copying AndroidManifest.xml..."
+# --- 4. AndroidManifest.xml ---
+say "Staging AndroidManifest.xml..."
 MANIFEST_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/AndroidManifest.xml"
-if [ -f "$MANIFEST_SRC" ]; then
+if [[ -f "$MANIFEST_SRC" ]]; then
     cp "$MANIFEST_SRC" "$ANDROID_PROJECT/app/src/main/AndroidManifest.xml"
+else
+    fail "AndroidManifest.xml not found at $MANIFEST_SRC"
 fi
 
-# --- Copy strings.xml ---
-say "Creating strings.xml..."
+# --- 5. strings.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/values/strings.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -136,8 +227,7 @@ cat > "$ANDROID_PROJECT/app/src/main/res/values/strings.xml" <<'EOF'
 </resources>
 EOF
 
-# --- Copy network_security_config.xml ---
-say "Creating network_security_config.xml..."
+# --- 6. network_security_config.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
@@ -149,8 +239,7 @@ cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF
 </network-security-config>
 EOF
 
-# --- Create themes.xml ---
-say "Creating themes.xml..."
+# --- 7. themes.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/values/themes.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -162,15 +251,20 @@ cat > "$ANDROID_PROJECT/app/src/main/res/values/themes.xml" <<'EOF'
 </resources>
 EOF
 
-# --- Create build.gradle.kts ---
-say "Creating build.gradle.kts..."
-cat > "$ANDROID_PROJECT/app/build.gradle.kts" <<'EOF'
-plugins {
-    id("com.android.application") version "8.5.0" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.20" apply false
-}
+# --- 8. file_paths.xml for FileProvider ---
+mkdir -p "$ANDROID_PROJECT/app/src/main/res/xml"
+cat > "$ANDROID_PROJECT/app/src/main/res/xml/file_paths.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="logs" path="." />
+    <cache-path name="cache" path="." />
+    <external-files-path name="external_files" path="." />
+    <external-cache-path name="external_cache" path="." />
+</paths>
 EOF
 
+# --- 9. build.gradle.kts ---
+say "Creating Gradle build files..."
 cat > "$ANDROID_PROJECT/build.gradle.kts" <<'EOF'
 plugins {
     id("com.android.application") version "8.5.0" apply false
@@ -221,9 +315,15 @@ android {
         ndk {
             abiFilters.add("arm64-v8a")
         }
+    }
 
-        // NativeActivity doesn't need Java/Kotlin source
-        // But we need a dummy class for the application
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
     }
 
     buildTypes {
@@ -236,40 +336,38 @@ android {
             isDebuggable = true
             isMinifyEnabled = false
             isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
-    // Native library packaging
+    sourceSets {
+        main {
+            java.srcDirs += 'src/main/java-sdl'
+            jniLibs.srcDirs = ['src/main/jniLibs']
+            assets.srcDirs = ['src/main/assets']
+        }
+    }
+
     packagingOptions {
         jniLibs {
             useLegacyPackaging = true
         }
     }
-
-    // Don't strip native libraries (we want debug symbols for crash reports)
-    // But we can strip in release
-    externalNativeBuild {
-        // CMake is handled externally
-    }
 }
 
 dependencies {
-    // No Kotlin/Java dependencies needed for pure NativeActivity
-    // implementation("androidx.core:core-ktx:1.12.0")
-    // implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
-    // implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.core:core:1.13.1")
 }
 EOF
 
-# --- Create local.properties ---
-say "Creating local.properties..."
+# --- 10. local.properties ---
 cat > "$ANDROID_PROJECT/local.properties" <<EOF
 sdk.dir=$ANDROID_HOME
 ndk.dir=$ANDROID_NDK_HOME
 EOF
 
-# --- Create gradle.properties ---
-say "Creating gradle.properties..."
+# --- 11. gradle.properties ---
 cat > "$ANDROID_PROJECT/gradle.properties" <<'EOF'
 org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 android.useAndroidX=true
@@ -278,22 +376,31 @@ android.nonTransitiveRClass=true
 kotlin.code.style=official
 EOF
 
-# --- Build with Gradle ---
+# --- 12. Debug keystore ---
+if [[ ! -f "$ANDROID_PROJECT/app/debug.keystore" ]]; then
+    say "Generating debug keystore..."
+    keytool -genkey -v -keystore "$ANDROID_PROJECT/app/debug.keystore" \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=Android Debug,O=Android,C=US" \
+        -storepass android -keypass android
+fi
+
+# --- 13. Build with Gradle ---
 say "Building APK with Gradle..."
 cd "$ANDROID_PROJECT"
 chmod +x gradlew
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
 
-# --- Copy output ---
+# --- 14. Copy output ---
 APK_PATH="$ANDROID_PROJECT/app/build/outputs/apk/release/app-release.apk"
 AAB_PATH="$ANDROID_PROJECT/app/build/outputs/bundle/release/app-release.aab"
 
-if [ -f "$APK_PATH" ]; then
+if [[ -f "$APK_PATH" ]]; then
     cp "$APK_PATH" "$OUT_DIR/ZeroHourReforged.apk"
     say "APK created: $OUT_DIR/ZeroHourReforged.apk"
 fi
 
-if [ -f "$AAB_PATH" ]; then
+if [[ -f "$AAB_PATH" ]]; then
     cp "$AAB_PATH" "$OUT_DIR/ZeroHourReforged.aab"
     say "AAB created: $OUT_DIR/ZeroHourReforged.aab"
 fi
