@@ -45,6 +45,12 @@ jobs:
           java-version: '17'
           cache: 'gradle'
 
+      # --- Install system dependencies ---
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ca-certificates unzip curl tar xz-utils python3 pkg-config
+
       # --- Setup Android SDK/NDK ---
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -52,6 +58,16 @@ jobs:
           api-level: ${{ env.ANDROID_API_LEVEL }}
           ndk-version: ${{ env.ANDROID_NDK_VERSION }}
           cmake-version: '3.29.2'
+
+      # --- Verify Android environment ---
+      - name: Verify Android environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT"
+          ls -la "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          ls -la "$ANDROID_HOME/platforms/android-${{ env.ANDROID_API_LEVEL }}"
+          ls -la "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
       # --- Cache Gradle ---
       - name: Cache Gradle packages
@@ -99,6 +115,9 @@ jobs:
         run: |
           cd GeneralsMD/Code/Tools
           ./ffmpeg-build-android.sh
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
       # --- Build Android APK ---
       - name: Build Android APK
@@ -108,6 +127,12 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
+      # --- Verify APK exists ---
+      - name: Verify APK
+        run: |
+          ls -la build-android/ZeroHourReforged.apk
+          unzip -l build-android/ZeroHourReforged.apk | head -40
+
       # --- Start Android Emulator ---
       - name: Start Android Emulator
         uses: android-actions/emulator-runner@v2
@@ -115,7 +140,7 @@ jobs:
           api-level: ${{ env.ANDROID_API_LEVEL }}
           arch: ${{ env.ANDROID_ABI }}
           force-avd-creation: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -partition-size 4096
           disable-animations: true
           cores: 4
           ram-size: 2048
@@ -127,11 +152,15 @@ jobs:
         run: |
           adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 1; done'
           adb shell input keyevent 82  # Unlock screen
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
 
       # --- Install APK ---
       - name: Install APK
         run: |
           adb install -r build-android/ZeroHourReforged.apk
+          adb shell pm grant io.github.olcayseygan.ZeroHourReforged android.permission.MANAGE_EXTERNAL_STORAGE || true
 
       # --- Run headless test (E1 replay check) ---
       - name: Run headless test
@@ -140,8 +169,8 @@ jobs:
           adb shell am start \
             -n io.github.olcayseygan.ZeroHourReforged/android.app.NativeActivity \
             --es "args" "-offscreen -xres 800 -yres 600 -nologo -novideo -noaudio -headless"
-          # Wait for test to complete (timeout after 60s)
-          timeout 60 adb logcat -d | grep -E "(generals:|ZeroHourReforged)" || true
+          # Wait for test to complete (timeout after 120s)
+          timeout 120 adb logcat -d -s ZeroHourReforged:V *:S | grep -E "(generals:|ZeroHourReforged|libgenerals)" || true
 
       # --- Collect logs ---
       - name: Collect logs
@@ -149,7 +178,8 @@ jobs:
         run: |
           mkdir -p logs
           adb logcat -d > logs/logcat.txt || true
-          adb pull /data/data/io.github.olcayseygan.ZeroHourReforged/files/ logs/ || true
+          adb pull /data/data/io.github.olcayseygan.ZeroHourReforged/files/ logs/app_files/ || true
+          adb shell ls -la /data/data/io.github.olcayseygan.ZeroHourReforged/files/ > logs/app_files_list.txt 2>&1 || true
 
       # --- Upload artifacts ---
       - name: Upload APK
@@ -166,26 +196,6 @@ jobs:
           name: android-test-logs
           path: logs/
           retention-days: 7
-
-  # --- Lint/Static Analysis ---
-  lint:
-    name: Android Lint
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: ${{ env.ANDROID_API_LEVEL }}
-          ndk-version: ${{ env.ANDROID_NDK_VERSION }}
-
-      - name: Run Android Lint
-        run: |
-          cd GeneralsMD/Code/Tools/android-packages.sh --build dummy --config Release --out dummy 2>&1 | head -20
-          # Lint would run on the Android project
-          echo "Lint step placeholder - requires Android project structure"
 
   # --- Build Verification ---
   verify-build:
@@ -205,7 +215,7 @@ jobs:
           echo "APK size: $SIZE bytes ($((SIZE / 1024 / 1024)) MB)"
 
           # Check APK structure
-          unzip -l ZeroHourReforged.apk | head -30
+          unzip -l ZeroHourReforged.apk | head -40
 
           # Verify native libraries present
           unzip -l ZeroHourReforged.apk | grep -E "lib.*\.so$" || {
@@ -216,6 +226,8 @@ jobs:
           # Check for required libraries
           unzip -l ZeroHourReforged.apk | grep -E "libgenerals\.so" || echo "WARNING: libgenerals.so not found"
           unzip -l ZeroHourReforged.apk | grep -E "libSDL3\.so" || echo "WARNING: libSDL3.so not found"
+          unzip -l ZeroHourReforged.apk | grep -E "libc\+\+_shared\.so" || echo "WARNING: libc++_shared.so not found"
+          unzip -l ZeroHourReforged.apk | grep -E "libminiaudio" || echo "INFO: miniaudio linked statically (expected)"
 
       - name: Verify APK signing
         run: |

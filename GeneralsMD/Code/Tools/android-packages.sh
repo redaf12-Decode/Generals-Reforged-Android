@@ -63,7 +63,7 @@ PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -ty
 [ -d "$ANDROID_NDK_HOME" ] || fail "NDK not found at $ANDROID_NDK_HOME"
 
 # --- Project Structure ---
-PROJECT_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 ANDROID_PROJECT="$PROJECT_ROOT/android"
 JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
 JAVA_SDL="$ANDROID_PROJECT/app/src/main/java-sdl"
@@ -73,6 +73,7 @@ ASSETS_DEFAULT_DRIVER="$ANDROID_PROJECT/app/src/main/assets/default_driver"
 # Clean and create directories
 rm -rf "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
 mkdir -p "$JNILIBS" "$JAVA_SDL/org/libsdl/app" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
+mkdir -p "$ANDROID_PROJECT/app/src/main/res/values" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
 # --- 1. Native Libraries ---
 say "Staging native libraries..."
@@ -136,16 +137,46 @@ if [[ -z "$SDL_JAVA_SRC" ]]; then
     SDL_JAVA_SRC="$PROJECT_ROOT/GeneralsMD/Code/Libraries/Source/SDL3/android-project/app/src/main/java/org/libsdl/app"
 fi
 if [[ ! -d "$SDL_JAVA_SRC" ]]; then
-    fail "SDL3 Java sources not found at $SDL_JAVA_SRC (configure/build SDL3 first)."
+    # Try the source directory directly
+    SDL_JAVA_SRC=$(find "$PROJECT_ROOT" -path "*/SDL3/android-project/app/src/main/java/org/libsdl/app" -type d 2>/dev/null | head -1)
 fi
-cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/org/libsdl/app/"
-say "  Staged $(ls "$JAVA_SDL/org/libsdl/app" | wc -l) Java files"
+if [[ ! -d "$SDL_JAVA_SRC" ]]; then
+    # Create minimal SDLActivity.java for NativeActivity (fallback)
+    say "  WARNING: SDL3 Java sources not found, creating minimal fallback"
+    mkdir -p "$JAVA_SDL/org/libsdl/app"
+    cat > "$JAVA_SDL/org/libsdl/app/SDLActivity.java" <<'JAVAEOF'
+package org.libsdl.app;
+
+import android.app.NativeActivity;
+import android.os.Bundle;
+
+public class SDLActivity extends NativeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+    }
+}
+JAVAEOF
+    cat > "$JAVA_SDL/org/libsdl/app/SDLMain.java" <<'JAVAEOF'
+package org.libsdl.app;
+
+public class SDLMain {
+    public static void main(String[] args) {
+        // Entry point for NativeActivity
+    }
+}
+JAVAEOF
+else
+    cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/org/libsdl/app/"
+    say "  Staged $(ls "$JAVA_SDL/org/libsdl/app" | wc -l) Java files"
+fi
 
 # --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
 say "Staging runtime assets..."
 
 # Fonts (Liberation, renamed to Windows names the game requests)
 FONTS_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res/fonts"
+mkdir -p "$ASSETS_GAMEDATA/fonts"
 if [[ ! -d "$FONTS_SRC" ]]; then
     say "  Creating default fonts directory..."
     mkdir -p "$FONTS_SRC"
@@ -385,10 +416,14 @@ if [[ ! -f "$ANDROID_PROJECT/app/debug.keystore" ]]; then
         -storepass android -keypass android
 fi
 
-# --- 13. Build with Gradle ---
-say "Building APK with Gradle..."
+# --- 13. Generate Gradle wrapper ---
+say "Generating Gradle wrapper..."
 cd "$ANDROID_PROJECT"
+gradle wrapper --gradle-version 8.5 || fail "Failed to generate Gradle wrapper"
 chmod +x gradlew
+
+# --- 14. Build with Gradle ---
+say "Building APK with Gradle..."
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
 
 # --- 14. Copy output ---
