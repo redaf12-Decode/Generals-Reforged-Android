@@ -135,7 +135,7 @@ jobs:
 
       # --- Start Android Emulator ---
       - name: Start Android Emulator
-        uses: android-actions/emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ env.ANDROID_API_LEVEL }}
           arch: ${{ env.ANDROID_ABI }}
