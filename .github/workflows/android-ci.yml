@@ -55,9 +55,8 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          api-level: ${{ env.ANDROID_API_LEVEL }}
-          ndk-version: ${{ env.ANDROID_NDK_VERSION }}
-          cmake-version: '3.29.2'
+          cmdline-tools-version: '13114758'
+          packages: platforms;android-${{ env.ANDROID_API_LEVEL }} build-tools;34.0.0 cmake;3.29.2 ndk;${{ env.ANDROID_NDK_VERSION }}
 
       # --- Verify Android environment ---
       - name: Verify Android environment
