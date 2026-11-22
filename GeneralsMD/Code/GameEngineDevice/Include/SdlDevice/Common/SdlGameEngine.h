@@ -90,4 +90,18 @@ private:
 	* engine's teardown releases is made on SDL's video, so the video must outlive it. */
 void SdlGameEngine_releaseWindow( void );
 
+#if defined(ZH_PLATFORM_ANDROID)
+/** Android lifecycle event handling */
+void SdlGameEngine_handleAndroidLifecycleEvent(int event);
+
+/** Pause audio and video resources */
+void SdlGameEngine_pauseAudioVideo(void);
+
+/** Resume audio and video resources */
+void SdlGameEngine_resumeAudioVideo(void);
+
+/** Shutdown audio and video resources */
+void SdlGameEngine_shutdownAudioVideo(void);
+#endif
+
 #endif // __SDLGAMEENGINE_H

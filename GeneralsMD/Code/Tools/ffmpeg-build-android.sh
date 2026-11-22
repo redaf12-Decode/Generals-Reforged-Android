@@ -16,7 +16,9 @@
 #	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 # Cross-compile FFmpeg 8.1.2 for Android arm64-v8a
-# Usage: ./ffmpeg-build-android.sh [--clean]
+# Usage: ./ffmpeg-build-android.sh [--clean] [WORK_DIR] [INSTALL_DIR]
+#        If WORK_DIR and INSTALL_DIR are provided, they override the defaults.
+#        This allows CMake to control the build locations.
 #
 # Requires: Android NDK r26+, ANDROID_NDK_HOME set
 
@@ -27,8 +29,21 @@ fail() { echo "[ffmpeg-android] ERROR: $1" >&2; exit 1; }
 
 # --- Parse arguments ---
 CLEAN=false
+WORK_DIR_OVERRIDE=""
+INSTALL_DIR_OVERRIDE=""
+
+# Check for --clean flag first
 if [ "${1:-}" = "--clean" ]; then
     CLEAN=true
+    shift
+fi
+
+# Then check for work/install dir overrides (passed by CMake)
+if [ $# -ge 1 ]; then
+    WORK_DIR_OVERRIDE="$1"
+fi
+if [ $# -ge 2 ]; then
+    INSTALL_DIR_OVERRIDE="$2"
 fi
 
 # --- NDK Check ---
@@ -44,10 +59,21 @@ ABI="arm64-v8a"
 API_LEVEL="34"
 TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
 
-WORK_DIR=$(cd "$(dirname "$0")/../.." && pwd)/ffmpeg-android-build
+# Use override directories if provided, otherwise use defaults
+if [ -n "$WORK_DIR_OVERRIDE" ]; then
+    WORK_DIR="$WORK_DIR_OVERRIDE"
+else
+    WORK_DIR=$(cd "$(dirname "$0")/../.." && pwd)/ffmpeg-android-build
+fi
+
 SRC_DIR="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}"
 BUILD_DIR="$WORK_DIR/build/${ABI}"
-INSTALL_DIR="$WORK_DIR/install/${ABI}"
+
+if [ -n "$INSTALL_DIR_OVERRIDE" ]; then
+    INSTALL_DIR="$INSTALL_DIR_OVERRIDE"
+else
+    INSTALL_DIR="$WORK_DIR/install/${ABI}"
+fi
 
 # --- Clean if requested ---
 if [ "$CLEAN" = true ]; then
@@ -109,8 +135,8 @@ export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
     --enable-cross-compile \
     --sysroot="$SYSROOT" \
     --enable-pic \
-    --disable-static \
-    --enable-shared \
+    --enable-static \
+    --disable-shared \
     --disable-programs \
     --disable-doc \
     --disable-debug \

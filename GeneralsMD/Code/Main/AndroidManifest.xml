@@ -89,10 +89,7 @@
             </intent-filter>
         </activity>
 
-        <!-- NativeBridge for JNI callbacks -->
-        <activity
-            android:name="io.github.olcayseygan.ZeroHourReforged.NativeBridge"
-            android:exported="false" />
+        <!-- NativeBridge is a utility class, not an activity -->
 
     </application>
 

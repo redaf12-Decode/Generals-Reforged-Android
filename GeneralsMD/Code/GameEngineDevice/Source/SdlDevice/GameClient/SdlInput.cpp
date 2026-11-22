@@ -244,6 +244,183 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 }
 
 #if defined(ZH_PLATFORM_ANDROID)
+
+// Touch state for multi-touch gesture detection
+namespace {
+    struct TouchPoint {
+        int fingerId = -1;
+        float x = 0.0f;
+        float y = 0.0f;
+        Uint64 timestamp = 0;
+        bool active = false;
+    };
+
+    // Track up to 10 touch points
+    TouchPoint g_touchPoints[10];
+    int g_activeTouchCount = 0;
+    float g_initialPinchDistance = 0.0f;
+    float g_lastPinchDistance = 0.0f;
+    bool g_isPinching = false;
+    bool g_isDragging = false;
+    float g_dragStartX = 0.0f;
+    float g_dragStartY = 0.0f;
+    Uint64 g_longPressTimer = 0;
+    int g_longPressFingerId = -1;
+
+    void resetTouchPoint(int index) {
+        g_touchPoints[index].fingerId = -1;
+        g_touchPoints[index].active = false;
+    }
+
+    int findTouchPoint(int fingerId) {
+        for (int i = 0; i < 10; ++i) {
+            if (g_touchPoints[i].fingerId == fingerId && g_touchPoints[i].active) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    int addTouchPoint(int fingerId, float x, float y, Uint64 timestamp) {
+        for (int i = 0; i < 10; ++i) {
+            if (!g_touchPoints[i].active) {
+                g_touchPoints[i].fingerId = fingerId;
+                g_touchPoints[i].x = x;
+                g_touchPoints[i].y = y;
+                g_touchPoints[i].timestamp = timestamp;
+                g_touchPoints[i].active = true;
+                g_activeTouchCount++;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    void removeTouchPoint(int fingerId) {
+        int idx = findTouchPoint(fingerId);
+        if (idx >= 0) {
+            resetTouchPoint(idx);
+            g_activeTouchCount--;
+        }
+    }
+
+    void updateTouchPoint(int fingerId, float x, float y, Uint64 timestamp) {
+        int idx = findTouchPoint(fingerId);
+        if (idx >= 0) {
+            g_touchPoints[idx].x = x;
+            g_touchPoints[idx].y = y;
+            g_touchPoints[idx].timestamp = timestamp;
+        }
+    }
+
+    float calcDistance(float x1, float y1, float x2, float y2) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        return sqrtf(dx * dx + dy * dy);
+    }
+
+    void handlePinchGesture(const SDL_Event &event) {
+        if (g_activeTouchCount >= 2) {
+            // Find two active touch points
+            int idx1 = -1, idx2 = -1;
+            for (int i = 0; i < 10; ++i) {
+                if (g_touchPoints[i].active) {
+                    if (idx1 < 0) idx1 = i;
+                    else if (idx2 < 0) { idx2 = i; break; }
+                }
+            }
+            if (idx1 >= 0 && idx2 >= 0) {
+                float dist = calcDistance(g_touchPoints[idx1].x, g_touchPoints[idx1].y,
+                                          g_touchPoints[idx2].x, g_touchPoints[idx2].y);
+                if (!g_isPinching) {
+                    g_isPinching = true;
+                    g_initialPinchDistance = dist;
+                    g_lastPinchDistance = dist;
+                } else {
+                    float delta = dist - g_lastPinchDistance;
+                    if (fabsf(delta) > 0.005f) { // Threshold to avoid jitter
+                        // Convert pinch to mouse wheel for zoom
+                        Int x, y;
+                        // Use midpoint as zoom center
+                        float midX = (g_touchPoints[idx1].x + g_touchPoints[idx2].x) * 0.5f;
+                        float midY = (g_touchPoints[idx1].y + g_touchPoints[idx2].y) * 0.5f;
+                        SdlInput_toGamePixels(midX, midY, x, y);
+                        // Positive delta = zoom in (wheel up), negative = zoom out (wheel down)
+                        Int wheelDelta = (delta > 0) ? 120 : -120;
+                        if (SdlMouse::active() != NULL) {
+                            SdlMouse::active()->addEvent(SdlMouse::EVENT_WHEEL, x, y,
+                                SdlMouse::BUTTON_LEFT, 0, wheelDelta, milliseconds(event.tfinger.timestamp));
+                        }
+                        g_lastPinchDistance = dist;
+                    }
+                }
+            }
+        } else {
+            g_isPinching = false;
+        }
+    }
+
+    void handleDragGesture(const SDL_Event &event) {
+        if (g_activeTouchCount == 1) {
+            int idx = -1;
+            for (int i = 0; i < 10; ++i) {
+                if (g_touchPoints[i].active) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx >= 0) {
+                TouchPoint &tp = g_touchPoints[idx];
+                if (!g_isDragging) {
+                    // Check if moved enough to start drag
+                    float dx = tp.x - g_dragStartX;
+                    float dy = tp.y - g_dragStartY;
+                    float dist = sqrtf(dx * dx + dy * dy);
+                    if (dist > 0.01f) { // ~1% of screen
+                        g_isDragging = true;
+                        // Convert to mouse drag
+                        Int x, y;
+                        SdlInput_toGamePixels(tp.x, tp.y, x, y);
+                        if (SdlMouse::active() != NULL) {
+                            SdlMouse::active()->addEvent(SdlMouse::EVENT_BUTTON_DOWN, x, y,
+                                SdlMouse::BUTTON_LEFT, 1, 0, milliseconds(event.tfinger.timestamp));
+                        }
+                    }
+                } else {
+                    // Continue drag
+                    Int x, y;
+                    SdlInput_toGamePixels(tp.x, tp.y, x, y);
+                    if (SdlMouse::active() != NULL) {
+                        SdlMouse::active()->addEvent(SdlMouse::EVENT_MOVE, x, y,
+                            SdlMouse::BUTTON_LEFT, 0, 0, milliseconds(event.tfinger.timestamp));
+                    }
+                }
+            }
+        } else {
+            // End drag if we were dragging
+            if (g_isDragging) {
+                Int x, y;
+                // Find any remaining touch point or use last known
+                int idx = -1;
+                for (int i = 0; i < 10; ++i) {
+                    if (g_touchPoints[i].active) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx >= 0) {
+                    SdlInput_toGamePixels(g_touchPoints[idx].x, g_touchPoints[idx].y, x, y);
+                }
+                if (SdlMouse::active() != NULL) {
+                    SdlMouse::active()->addEvent(SdlMouse::EVENT_BUTTON_UP, x, y,
+                        SdlMouse::BUTTON_LEFT, 0, 0, milliseconds(event.tfinger.timestamp));
+                }
+                g_isDragging = false;
+            }
+        }
+    }
+} // namespace
+
 void SdlInput_initAndroid( void )
 {
 	LOGI("SdlInput_initAndroid: initializing Android input");
@@ -261,25 +438,86 @@ void SdlInput_initAndroid( void )
 	// Load gamecontrollerdb.txt from assets if available
 	// (SDL will load it from the default location if we place it there)
 
+	// Reset touch state
+	for (int i = 0; i < 10; ++i) {
+		resetTouchPoint(i);
+	}
+	g_activeTouchCount = 0;
+	g_isPinching = false;
+	g_isDragging = false;
+
 	LOGI("SdlInput_initAndroid: done");
 }
 
-// Android-specific touch event handling
-// Touch events are converted to mouse events by SDL when SDL_HINT_MOUSE_TOUCH_EVENTS=1
-// But we may need custom handling for multi-touch gestures
-
+// Android-specific touch event handling with RTS gesture support
 Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 {
 	switch (event.type) {
-		case SDL_EVENT_FINGER_DOWN:
-		case SDL_EVENT_FINGER_UP:
-		case SDL_EVENT_FINGER_MOTION:
-		case SDL_EVENT_FINGER_CANCELED:
-			// These are handled by SDL's touch->mouse emulation when hint is set
-			// But we can add custom multi-touch handling here if needed
-			LOGI("Touch event: type=%d, fingerId=%d, x=%.2f, y=%.2f",
-			     event.type, event.tfinger.fingerId, event.tfinger.x, event.tfinger.y);
-			return TRUE; // Handled by SDL's emulation
+		case SDL_EVENT_FINGER_DOWN: {
+			int idx = addTouchPoint(event.tfinger.fingerId, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
+			if (idx >= 0) {
+				if (g_activeTouchCount == 1) {
+					// First finger - potential drag start or long press
+					g_dragStartX = event.tfinger.x;
+					g_dragStartY = event.tfinger.y;
+					g_longPressTimer = event.tfinger.timestamp;
+					g_longPressFingerId = event.tfinger.fingerId;
+				} else if (g_activeTouchCount == 2) {
+					// Second finger - start pinch tracking
+					g_isPinching = false; // Will be initialized on first motion
+				}
+			}
+			// Also let SDL's touch->mouse emulation handle single tap as click
+			return TRUE;
+		}
+
+		case SDL_EVENT_FINGER_UP: {
+			// Check for long press before removing
+			if (event.tfinger.fingerId == g_longPressFingerId) {
+				Uint64 elapsed = event.tfinger.timestamp - g_longPressTimer;
+				if (elapsed > 500000000 && !g_isDragging && !g_isPinching) { // 500ms = long press
+					// Long press - could be right-click equivalent
+					Int x, y;
+					SdlInput_toGamePixels(event.tfinger.x, event.tfinger.y, x, y);
+					if (SdlMouse::active() != NULL) {
+						SdlMouse::active()->addEvent(SdlMouse::EVENT_BUTTON_DOWN, x, y,
+							SdlMouse::BUTTON_RIGHT, 1, 0, milliseconds(event.tfinger.timestamp));
+						SdlMouse::active()->addEvent(SdlMouse::EVENT_BUTTON_UP, x, y,
+							SdlMouse::BUTTON_RIGHT, 0, 0, milliseconds(event.tfinger.timestamp));
+					}
+				}
+			}
+			removeTouchPoint(event.tfinger.fingerId);
+			if (g_activeTouchCount == 0) {
+				g_isPinching = false;
+				g_longPressFingerId = -1;
+			}
+			return TRUE;
+		}
+
+		case SDL_EVENT_FINGER_MOTION: {
+			updateTouchPoint(event.tfinger.fingerId, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
+			
+			// Handle pinch-to-zoom (2 fingers)
+			if (g_activeTouchCount >= 2) {
+				handlePinchGesture(event);
+			}
+			// Handle single-finger drag (camera movement or selection box)
+			else if (g_activeTouchCount == 1) {
+				handleDragGesture(event);
+			}
+			return TRUE;
+		}
+
+		case SDL_EVENT_FINGER_CANCELED: {
+			removeTouchPoint(event.tfinger.fingerId);
+			if (g_activeTouchCount == 0) {
+				g_isPinching = false;
+				g_isDragging = false;
+				g_longPressFingerId = -1;
+			}
+			return TRUE;
+		}
 
 		case SDL_EVENT_GAMEPAD_ADDED:
 		case SDL_EVENT_GAMEPAD_REMOVED:

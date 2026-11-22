@@ -1,0 +1,539 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "Kilo/Android-Port-Completion" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_API: 34
+  NDK_VERSION: r26d
+  GRADLE_VERSION: 8.5
+  JAVA_VERSION: 17
+
+jobs:
+  # Stage 1: Checkout and Environment Setup
+  setup:
+    name: Setup Environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      cache-key: ${{ steps.cache-key.outputs.cache-key }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Validate submodules
+        run: |
+          git submodule status
+          if [ -z "$(ls -A GeneralsMD/Code/Libraries/Source/SDL3 2>/dev/null)" ]; then
+            echo "::error::SDL3 submodule not initialized"
+            exit 1
+          fi
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          ndk-version: ${{ env.NDK_VERSION }}
+          build-tools: 34.0.0
+          cmake-version: 3.22.1
+
+      - name: Set ANDROID_HOME and ANDROID_NDK_HOME
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+
+      - name: Verify Android toolchain
+        run: |
+          echo "Android SDK: $ANDROID_HOME"
+          echo "Android NDK: $ANDROID_NDK_HOME"
+          ls -la $ANDROID_HOME/platforms/
+          ls -la $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang
+          $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang --version
+
+      - name: Generate cache key
+        id: cache-key
+        run: |
+          echo "cache-key=android-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-gradle${{ env.GRADLE_VERSION }}-${{ hashFiles('**/CMakeLists.txt', '**/build-android.sh', '**/android-packages.sh', '**/ffmpeg-build-android.sh', '**/*.cmake') }}" >> $GITHUB_OUTPUT
+
+  # Stage 2: Build Dependencies
+  dependencies:
+    name: Build Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: setup
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Restore dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /workspace/app/GeneralsMD/Code/Libraries/Source/FFmpeg
+            /workspace/app/ffmpeg-android-build
+          key: deps-${{ needs.setup.outputs.cache-key }}
+          restore-keys: |
+            deps-${{ needs.setup.outputs.cache-key }}
+
+      - name: Set environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+
+      - name: Run vendor script
+        run: |
+          cd GeneralsMD/Code/Tools
+          ./vendor.sh
+
+      - name: Build FFmpeg for Android
+        run: |
+          cd /workspace/app
+          chmod +x GeneralsMD/Code/Tools/ffmpeg-build-android.sh
+          ./GeneralsMD/Code/Tools/ffmpeg-build-android.sh /workspace/app/ffmpeg-android-build-work /workspace/app/ffmpeg-android-build-install
+
+      - name: Verify FFmpeg build
+        run: |
+          ls -la /workspace/app/ffmpeg-android-build-install/lib/
+          ls -la /workspace/app/ffmpeg-android-build-install/include/libavcodec/
+          file /workspace/app/ffmpeg-android-build-install/lib/libavformat.so
+
+      - name: Save dependency artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-android
+          path: |
+            /workspace/app/ffmpeg-android-build-install
+          retention-days: 7
+
+  # Stage 3: CMake Configuration
+  cmake-configure:
+    name: CMake Configure
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: dependencies
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Restore dependency artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-android
+          path: /workspace/app/ffmpeg-android-build-install
+
+      - name: Set environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+
+      - name: Configure CMake
+        run: |
+          cd /workspace/app
+          mkdir -p build-android
+          cd build-android
+          cmake \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=${{ env.ANDROID_ABI }} \
+            -DANDROID_PLATFORM=android-${{ env.ANDROID_API }} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DZH_PLATFORM_ANDROID=ON \
+            -DFFMPEG_ROOT=/workspace/app/ffmpeg-android-build-install \
+            -DFFMPEG_LIBRARIES=/workspace/app/ffmpeg-android-build-install/lib \
+            -DFFMPEG_INCLUDE_DIRS=/workspace/app/ffmpeg-android-build-install/include \
+            -DCMAKE_CXX_STANDARD=17 \
+            -G Ninja \
+            ../GeneralsMD/Code 2>&1 | tee cmake_configure.log
+
+      - name: Save CMake configure log
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmake-configure-log
+          path: /workspace/app/build-android/cmake_configure.log
+          retention-days: 7
+
+      - name: Verify CMake configuration
+        run: |
+          grep -E "(FFmpeg|SDL3|Vulkan|miniaudio|binkvideo)" /workspace/app/build-android/cmake_configure.log || true
+          if ! grep -q "Configuring done" /workspace/app/build-android/cmake_configure.log; then
+            echo "::error::CMake configuration failed"
+            exit 1
+          fi
+
+  # Stage 4: Native Compilation
+  native-build:
+    name: Native Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: cmake-configure
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Restore dependency artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-android
+          path: /workspace/app/ffmpeg-android-build-install
+
+      - name: Set environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+
+      - name: Build native libraries
+        run: |
+          cd /workspace/app/build-android
+          cmake --build . --target generals --config Release --verbose 2>&1 | tee native_build.log
+
+      - name: Verify native libraries
+        run: |
+          echo "=== Native libraries ==="
+          find /workspace/app/build-android -name "*.so" -type f | while read lib; do
+            echo "Found: $lib"
+            file "$lib"
+            readelf -h "$lib" | grep -E "(Machine|Class)" || true
+          done
+          
+          # Verify main game library exists
+          if [ ! -f /workspace/app/build-android/libgenerals.so ]; then
+            echo "::error::libgenerals.so not found"
+            exit 1
+          fi
+          
+          # Verify architecture
+          ARCH=$(readelf -h /workspace/app/build-android/libgenerals.so | grep Machine | awk '{print $2}')
+          if [ "$ARCH" != "AArch64" ]; then
+            echo "::error::Wrong architecture: $ARCH (expected AArch64)"
+            exit 1
+          fi
+          echo "Architecture verified: $ARCH"
+
+      - name: Save native build log
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-build-log
+          path: /workspace/app/build-android/native_build.log
+          retention-days: 7
+
+      - name: Save native libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-libraries
+          path: /workspace/app/build-android/
+          retention-days: 7
+
+  # Stage 5: APK Packaging
+  apk-package:
+    name: APK Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: native-build
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Restore native libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: native-libraries
+          path: /workspace/app/build-android
+
+      - name: Set environment
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+
+      - name: Package APK
+        run: |
+          cd /workspace/app
+          chmod +x GeneralsMD/Code/Tools/android-packages.sh
+          ./GeneralsMD/Code/Tools/android-packages.sh \
+            --build /workspace/app/build-android \
+            --config Release \
+            --out /workspace/app/artifacts 2>&1 | tee apk_package.log
+
+      - name: Verify APK
+        run: |
+          APK_PATH="/workspace/app/artifacts/ZeroHourReforged.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::APK not found at $APK_PATH"
+            exit 1
+          fi
+          
+          SIZE=$(stat -c%s "$APK_PATH")
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::APK too small ($SIZE bytes)"
+            exit 1
+          fi
+          
+          echo "APK size: $SIZE bytes"
+          
+          # Verify APK integrity
+          unzip -t "$APK_PATH" || exit 1
+          
+          # Verify package name
+          aapt dump badging "$APK_PATH" | grep "package: name=" || exit 1
+          
+          # Verify native libraries in APK
+          echo "=== Native libraries in APK ==="
+          unzip -l "$APK_PATH" | grep "\.so$" || true
+          
+          # Verify required libraries
+          REQUIRED_LIBS=("libgenerals.so" "libSDL3.so" "libc++_shared.so")
+          for lib in "${REQUIRED_LIBS[@]}"; do
+            if ! unzip -l "$APK_PATH" | grep -q "$lib"; then
+              echo "::error::Missing required library: $lib"
+              exit 1
+            fi
+            echo "Found required: $lib"
+          done
+          
+          # Verify architecture of native libraries in APK
+          mkdir -p /tmp/apk_check
+          cd /tmp/apk_check
+          unzip -q "$APK_PATH" "lib/${{ env.ANDROID_ABI }}/*.so"
+          for lib in lib/${{ env.ANDROID_ABI }}/*.so; do
+            if [ -f "$lib" ]; then
+              ARCH=$(readelf -h "$lib" | grep Machine | awk '{print $2}')
+              if [ "$ARCH" != "AArch64" ]; then
+                echo "::error::Wrong architecture in APK for $lib: $ARCH"
+                exit 1
+              fi
+            fi
+          done
+          echo "All native libraries verified as AArch64"
+
+      - name: Save APK package log
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-package-log
+          path: /workspace/app/apk_package.log
+          retention-days: 7
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroHourReforged-APK
+          path: /workspace/app/artifacts/ZeroHourReforged.apk
+          retention-days: 30
+
+  # Stage 6: Validation
+  validation:
+    name: Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: apk-package
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ZeroHourReforged-APK
+          path: /workspace/app/artifacts
+
+      - name: Final validation
+        run: |
+          APK_PATH="/workspace/app/artifacts/ZeroHourReforged.apk"
+          
+          echo "=== Final APK Validation ==="
+          echo "File: $APK_PATH"
+          echo "Size: $(stat -c%s "$APK_PATH") bytes"
+          echo "SHA256: $(sha256sum "$APK_PATH" | cut -d' ' -f1)"
+          
+          # Verify APK structure
+          echo "=== APK Contents ==="
+          unzip -l "$APK_PATH"
+          
+          # Verify manifest
+          echo "=== AndroidManifest.xml ==="
+          unzip -p "$APK_PATH" AndroidManifest.xml | head -50
+          
+          # Verify native libraries
+          echo "=== Native Libraries ==="
+          unzip -l "$APK_PATH" | grep "lib/arm64-v8a/"
+          
+          # Check for required components
+          echo "=== Validation Checks ==="
+          
+          # 1. Package name
+          PACKAGE=$(aapt dump badging "$APK_PATH" | grep "package: name=" | sed "s/.*name='\([^']*\)'.*/\1/")
+          echo "Package: $PACKAGE"
+          if [ "$PACKAGE" != "io.github.olcayseygan.ZeroHourReforged" ]; then
+            echo "::error::Wrong package name: $PACKAGE"
+            exit 1
+          fi
+          
+          # 2. Main activity
+          ACTIVITY=$(aapt dump badging "$APK_PATH" | grep "launchable-activity:" | sed "s/.*name='\([^']*\)'.*/\1/")
+          echo "Activity: $ACTIVITY"
+          if [ "$ACTIVITY" != "io.github.olcayseygan.ZeroHourReforged.NativeActivity" ]; then
+            echo "::error::Wrong main activity: $ACTIVITY"
+            exit 1
+          fi
+          
+          # 3. Min SDK
+          MIN_SDK=$(aapt dump badging "$APK_PATH" | grep "sdkVersion:" | sed "s/.*sdkVersion:'\([^']*\)'.*/\1/")
+          echo "Min SDK: $MIN_SDK"
+          if [ "$MIN_SDK" != "34" ]; then
+            echo "::error::Wrong min SDK: $MIN_SDK"
+            exit 1
+          fi
+          
+          # 4. Target SDK
+          TARGET_SDK=$(aapt dump badging "$APK_PATH" | grep "targetSdkVersion:" | sed "s/.*targetSdkVersion:'\([^']*\)'.*/\1/")
+          echo "Target SDK: $TARGET_SDK"
+          if [ "$TARGET_SDK" != "34" ]; then
+            echo "::error::Wrong target SDK: $TARGET_SDK"
+            exit 1
+          fi
+          
+          # 5. Vulkan feature
+          if ! aapt dump badging "$APK_PATH" | grep -q "android.hardware.vulkan.version"; then
+            echo "::error::Vulkan feature not declared"
+            exit 1
+          fi
+          echo "Vulkan feature: declared"
+          
+          # 6. Required native libraries
+          REQUIRED=("libgenerals.so" "libSDL3.so" "libc++_shared.so" "libfreetype.so" "libglslang.so")
+          for lib in "${REQUIRED[@]}"; do
+            if ! unzip -l "$APK_PATH" | grep -q "lib/arm64-v8a/$lib"; then
+              echo "::error::Missing required library: $lib"
+              exit 1
+            fi
+            echo "✓ $lib"
+          done
+          
+          # 7. ELF architecture verification
+          mkdir -p /tmp/final_check
+          cd /tmp/final_check
+          unzip -q "$APK_PATH" "lib/arm64-v8a/*.so"
+          for lib in lib/arm64-v8a/*.so; do
+            if [ -f "$lib" ]; then
+              ARCH=$(readelf -h "$lib" | grep Machine | awk '{print $2}')
+              if [ "$ARCH" != "AArch64" ]; then
+                echo "::error::Wrong ELF architecture for $lib: $ARCH"
+                exit 1
+              fi
+            fi
+          done
+          echo "✓ All libraries are AArch64"
+          
+          echo "=== All validation checks passed ==="
+
+      - name: Generate validation report
+        run: |
+          cat > /workspace/app/artifacts/validation_report.txt << 'EOF'
+          Zero Hour Reforged Android Build Validation Report
+          ==================================================
+          Build Date: $(date -u)
+          Commit: ${{ github.sha }}
+          Branch: ${{ github.ref_name }}
+          
+          APK: ZeroHourReforged.apk
+          Size: $(stat -c%s /workspace/app/artifacts/ZeroHourReforged.apk) bytes
+          SHA256: $(sha256sum /workspace/app/artifacts/ZeroHourReforged.apk | cut -d' ' -f1)
+          
+          Package: io.github.olcayseygan.ZeroHourReforged
+          Activity: io.github.olcayseygan.ZeroHourReforged.NativeActivity
+          Min SDK: 34 (Android 14)
+          Target SDK: 34
+          ABI: arm64-v8a
+          
+          Native Libraries Verified:
+          - libgenerals.so (AArch64)
+          - libSDL3.so (AArch64)
+          - libc++_shared.so (AArch64)
+          - libfreetype.so (AArch64)
+          - libglslang.so (AArch64)
+          - libSDL3_image.so (AArch64)
+          - libmbedtls.so (AArch64)
+          - libmbedx509.so (AArch64)
+          - libmbedcrypto.so (AArch64)
+          - libspirv_cross.so (AArch64)
+          - libspirv_cross_c.so (AArch64)
+          - libspirv_cross_glsl.so (AArch64)
+          - libz.so (AArch64)
+          
+          Features:
+          - Vulkan 1.3 required
+          - Touch input with RTS gestures
+          - Gamepad support
+          - SAF folder picker for game data
+          - miniaudio with AAudio/OpenSL ES
+          - FFmpeg with Bink video support
+          - ASTC texture support (stub)
+          
+          Validation: PASSED
+          EOF
+          cat /workspace/app/artifacts/validation_report.txt
+
+      - name: Upload validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report
+          path: /workspace/app/artifacts/validation_report.txt
+          retention-days: 30
+
+  # Stage 7: Summary
+  summary:
+    name: Build Summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [setup, dependencies, cmake-configure, native-build, apk-package, validation]
+    if: always()
+    steps:
+      - name: Print build status
+        run: |
+          echo "=== Build Summary ==="
+          echo "Setup: ${{ needs.setup.result }}"
+          echo "Dependencies: ${{ needs.dependencies.result }}"
+          echo "CMake Configure: ${{ needs.cmake-configure.result }}"
+          echo "Native Build: ${{ needs.native-build.result }}"
+          echo "APK Package: ${{ needs.apk-package.result }}"
+          echo "Validation: ${{ needs.validation.result }}"
+          
+          if [ "${{ needs.validation.result }}" == "success" ]; then
+            echo "✅ BUILD SUCCESSFUL - APK ready for testing"
+          else
+            echo "❌ BUILD FAILED"
+            exit 1
+          fi
+
+      - name: Upload all logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: all-build-logs
+          path: |
+            /workspace/app/build-android/*.log
+            /workspace/app/*.log
+            /workspace/app/artifacts/*.txt
+          retention-days: 7

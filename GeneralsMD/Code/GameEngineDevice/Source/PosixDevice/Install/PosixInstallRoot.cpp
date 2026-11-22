@@ -424,6 +424,21 @@ Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderChosen(JNIEnv *
 }
 
 JNIEXPORT void JNICALL
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onGeneralsFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+{
+    std::lock_guard<std::mutex> lock(g_safMutex);
+    if (path) {
+        const char *pathStr = env->GetStringUTFChars(path, NULL);
+        g_safChosenPath = pathStr;
+        env->ReleaseStringUTFChars(path, pathStr);
+        g_safState = 1;
+    } else {
+        g_safState = 2; // cancelled
+    }
+    g_safCV.notify_all();
+}
+
+JNIEXPORT void JNICALL
 Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *env, jclass clazz, jstring error)
 {
     std::lock_guard<std::mutex> lock(g_safMutex);
@@ -438,7 +453,7 @@ Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *e
 
 } // extern "C"
 
-static bool safPickFolder(const char *title, std::string &outPath)
+static bool safPickFolder(const char *title, std::string &outPath, bool isGenerals)
 {
     // Get JNIEnv for current thread
     JavaVM *vm = g_androidApp->activity->vm;
@@ -453,10 +468,15 @@ static bool safPickFolder(const char *title, std::string &outPath)
         return false;
     }
 
-    // Call static method to show SAF folder picker
-    jmethodID pickFolder = env->GetStaticMethodID(bridgeClass, "pickFolder", "(Ljava/lang/String;)V");
+    // Call static method to show SAF folder picker (only takes title string now)
+    jmethodID pickFolder;
+    if (isGenerals) {
+        pickFolder = env->GetStaticMethodID(bridgeClass, "pickGeneralsFolder", "(Ljava/lang/String;)V");
+    } else {
+        pickFolder = env->GetStaticMethodID(bridgeClass, "pickFolder", "(Ljava/lang/String;)V");
+    }
     if (!pickFolder) {
-        LOGE("pickFolder method not found");
+        LOGE("pickFolder method not found (isGenerals=%d)", isGenerals);
         vm->DetachCurrentThread();
         return false;
     }
@@ -508,7 +528,7 @@ bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInst
             "Choose your Command & Conquer Generals Zero Hour folder" :
             why);
 
-        if (!safPickFolder(title.c_str(), chosen))
+        if (!safPickFolder(title.c_str(), chosen, false))
         {
             choice.problem = "No Zero Hour folder was chosen, so the game will close.\n\n"
                 "Start it again to choose the folder where Command & Conquer Generals Zero Hour is installed.";
@@ -532,7 +552,7 @@ bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInst
             for (;;)
             {
                 std::string generals;
-                if (!safPickFolder("Choose your Command & Conquer Generals folder (the original game)", generals))
+                if (!safPickFolder("Choose your Command & Conquer Generals folder (the original game)", generals, true))
                 {
                     choice.problem = "No Command & Conquer Generals folder was chosen, so the game will close.\n\n"
                         "Start it again to choose the Zero Hour folder and then the Generals folder.";

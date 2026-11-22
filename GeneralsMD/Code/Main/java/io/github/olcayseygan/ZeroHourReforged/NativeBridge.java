@@ -15,6 +15,7 @@ public class NativeBridge {
     private static final String TAG = "ZeroHourReforged";
     private static NativeActivity sActivity;
     private static FolderPickerCallback sFolderCallback;
+    private static int sPickerType; // 0 = Zero Hour, 1 = Generals
 
     public interface FolderPickerCallback {
         void onFolderChosen(String path);
@@ -30,27 +31,49 @@ public class NativeBridge {
     }
 
     /**
-     * Called from native code to pick Zero Hour folder
+     * Called from native code to pick Zero Hour folder (static callback version)
+     * @param title Dialog title
      */
-    public static void pickZeroHourFolder(FolderPickerCallback callback) {
+    public static void pickFolder(String title) {
         if (sActivity == null) {
             Log.e(TAG, "NativeActivity not set");
-            if (callback != null) callback.onFolderError("Activity not initialized");
             return;
         }
-        sActivity.pickZeroHourFolder(callback);
+        sPickerType = 0;
+        sActivity.pickZeroHourFolder(new NativeActivity.FolderPickerCallback() {
+            @Override
+            public void onFolderChosen(String path) {
+                onFolderChosen(path);
+            }
+
+            @Override
+            public void onFolderError(String error) {
+                onFolderError(error);
+            }
+        });
     }
 
     /**
-     * Called from native code to pick Generals folder
+     * Called from native code to pick Generals folder (static callback version)
+     * @param title Dialog title
      */
-    public static void pickGeneralsFolder(FolderPickerCallback callback) {
+    public static void pickGeneralsFolder(String title) {
         if (sActivity == null) {
             Log.e(TAG, "NativeActivity not set");
-            if (callback != null) callback.onFolderError("Activity not initialized");
             return;
         }
-        sActivity.pickGeneralsFolder(callback);
+        sPickerType = 1;
+        sActivity.pickGeneralsFolder(new NativeActivity.FolderPickerCallback() {
+            @Override
+            public void onFolderChosen(String path) {
+                onGeneralsFolderChosen(path);
+            }
+
+            @Override
+            public void onFolderError(String error) {
+                onFolderError(error);
+            }
+        });
     }
 
     /**
@@ -81,10 +104,21 @@ public class NativeBridge {
     }
 
     /**
-     * JNI callback: SAF folder picker returned a folder
+     * JNI callback: SAF folder picker returned a folder (Zero Hour)
      */
     public static void onFolderChosen(String path) {
         Log.i(TAG, "onFolderChosen: " + path);
+        if (sFolderCallback != null) {
+            sFolderCallback.onFolderChosen(path);
+            sFolderCallback = null;
+        }
+    }
+
+    /**
+     * JNI callback: SAF folder picker returned a folder (Generals)
+     */
+    public static void onGeneralsFolderChosen(String path) {
+        Log.i(TAG, "onGeneralsFolderChosen: " + path);
         if (sFolderCallback != null) {
             sFolderCallback.onFolderChosen(path);
             sFolderCallback = null;
@@ -100,13 +134,6 @@ public class NativeBridge {
             sFolderCallback.onFolderError(error);
             sFolderCallback = null;
         }
-    }
-
-    /**
-     * Set folder picker callback (called from native before launching picker)
-     */
-    public static void setFolderPickerCallback(FolderPickerCallback callback) {
-        sFolderCallback = callback;
     }
 
     /**

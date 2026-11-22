@@ -374,6 +374,107 @@ void SdlGameEngine::handleAndroidLifecycleEvent(int event)
             break;
     }
 }
+
+// C-style wrapper functions for AndroidMain.cpp
+extern "C" {
+
+void SdlGameEngine_handleAndroidLifecycleEvent(int event)
+{
+    // Forward to the engine instance if available
+    // TheAudio is a global, so we can call it directly
+    switch (event) {
+        case APP_CMD_PAUSE:
+            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: PAUSE");
+            if (TheAudio) {
+                TheAudio->loseFocus();
+            }
+            // Note: setIsActive is a member function, can't call from here
+            break;
+        case APP_CMD_RESUME:
+            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: RESUME");
+            if (TheAudio) {
+                TheAudio->regainFocus();
+            }
+            break;
+        case APP_CMD_CONFIG_CHANGED:
+        case APP_CMD_WINDOW_RESIZED:
+            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: CONFIG_CHANGED/WINDOW_RESIZED");
+            // Window size changed (rotation), recreate swapchain
+            // Handled by the engine instance
+            break;
+        case APP_CMD_TERM_WINDOW:
+            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: TERM_WINDOW");
+            // Window destroyed, will be recreated on resume
+            break;
+    }
+}
+
+void SdlGameEngine_pauseAudioVideo(void)
+{
+    LOGI("SdlGameEngine_pauseAudioVideo: pausing audio and video");
+    
+    // Pause MilesAudioManager (miniaudio context)
+    if (TheAudio) {
+        TheAudio->loseFocus();
+    }
+    
+    // Pause GPU device if needed (handled by SDL)
+    // The SDL_GPU device will be paused when window is hidden
+}
+
+void SdlGameEngine_resumeAudioVideo(void)
+{
+    LOGI("SdlGameEngine_resumeAudioVideo: resuming audio and video");
+    
+    // Resume MilesAudioManager
+    if (TheAudio) {
+        TheAudio->regainFocus();
+    }
+    
+    // GPU device will be resumed when window is shown
+    // SDL_GPU handles swapchain recreation automatically
+}
+
+void SdlGameEngine_shutdownAudioVideo(void)
+{
+    LOGI("SdlGameEngine_shutdownAudioVideo: shutting down audio and video");
+    
+    // Shutdown MilesAudioManager
+    if (TheAudio) {
+        TheAudio->loseFocus();
+        // Full shutdown is handled by engine teardown
+    }
+    
+    // GPU device shutdown is handled by engine teardown
+}
+
+} // extern "C"
+
+void SdlGameEngine_resumeAudioVideo(void)
+{
+    LOGI("SdlGameEngine_resumeAudioVideo: resuming audio and video");
+    
+    // Resume MilesAudioManager
+    if (TheAudio) {
+        TheAudio->regainFocus();
+    }
+    
+    // GPU device will be resumed when window is shown
+    // SDL_GPU handles swapchain recreation automatically
+}
+
+void SdlGameEngine_shutdownAudioVideo(void)
+{
+    LOGI("SdlGameEngine_shutdownAudioVideo: shutting down audio and video");
+    
+    // Shutdown MilesAudioManager
+    if (TheAudio) {
+        TheAudio->loseFocus();
+        // Full shutdown is handled by engine teardown
+    }
+    
+    // GPU device shutdown is handled by engine teardown
+}
 #endif
 
 /* -offscreen (PosixMain.cpp): SDL's video runs, because SDL3 makes no GPU device without it, but no window

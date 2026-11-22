@@ -66,13 +66,13 @@ PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -ty
 PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 ANDROID_PROJECT="$PROJECT_ROOT/android"
 JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
-JAVA_SDL="$ANDROID_PROJECT/app/src/main/java-sdl"
+JAVA_SDL="$ANDROID_PROJECT/app/src/main/java/org/libsdl/app"
 ASSETS_GAMEDATA="$ANDROID_PROJECT/app/src/main/assets/gamedata"
 ASSETS_DEFAULT_DRIVER="$ANDROID_PROJECT/app/src/main/assets/default_driver"
 
 # Clean and create directories
 rm -rf "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
-mkdir -p "$JNILIBS" "$JAVA_SDL/org/libsdl/app" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
+mkdir -p "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
 mkdir -p "$ANDROID_PROJECT/app/src/main/res/values" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
 # --- 1. Native Libraries ---
@@ -143,8 +143,8 @@ fi
 if [[ ! -d "$SDL_JAVA_SRC" ]]; then
     # Create minimal SDLActivity.java for NativeActivity (fallback)
     say "  WARNING: SDL3 Java sources not found, creating minimal fallback"
-    mkdir -p "$JAVA_SDL/org/libsdl/app"
-    cat > "$JAVA_SDL/org/libsdl/app/SDLActivity.java" <<'JAVAEOF'
+    mkdir -p "$JAVA_SDL"
+    cat > "$JAVA_SDL/SDLActivity.java" <<'JAVAEOF'
 package org.libsdl.app;
 
 import android.app.NativeActivity;
@@ -157,7 +157,7 @@ public class SDLActivity extends NativeActivity {
     }
 }
 JAVAEOF
-    cat > "$JAVA_SDL/org/libsdl/app/SDLMain.java" <<'JAVAEOF'
+    cat > "$JAVA_SDL/SDLMain.java" <<'JAVAEOF'
 package org.libsdl.app;
 
 public class SDLMain {
@@ -167,8 +167,8 @@ public class SDLMain {
 }
 JAVAEOF
 else
-    cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/org/libsdl/app/"
-    say "  Staged $(ls "$JAVA_SDL/org/libsdl/app" | wc -l) Java files"
+    cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/"
+    say "  Staged $(ls "$JAVA_SDL" | wc -l) Java files"
 fi
 
 # --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
@@ -373,7 +373,7 @@ android {
 
     sourceSets {
         main {
-            java.srcDirs += 'src/main/java-sdl'
+            java.srcDirs = ['src/main/java']
             jniLibs.srcDirs = ['src/main/jniLibs']
             assets.srcDirs = ['src/main/assets']
         }
@@ -389,6 +389,8 @@ android {
 dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.activity:activity:1.9.0")
+    implementation("androidx.appcompat:appcompat:1.6.1")
 }
 EOF
 

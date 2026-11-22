@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -27,6 +28,7 @@ public class NativeActivity extends android.app.NativeActivity {
     // SAF folder picker launcher
     private ActivityResultLauncher<Intent> folderPickerLauncher;
     private FolderPickerCallback folderPickerCallback;
+    private int folderPickerType; // 0 = Zero Hour, 1 = Generals
 
     public interface FolderPickerCallback {
         void onFolderChosen(String path);
@@ -39,6 +41,9 @@ public class NativeActivity extends android.app.NativeActivity {
         hideSystemUI();
 
         super.onCreate(savedInstanceState);
+
+        // Register this activity with NativeBridge
+        NativeBridge.setActivity(this);
 
         // Register SAF folder picker
         folderPickerLauncher = registerForActivityResult(
@@ -126,6 +131,7 @@ public class NativeActivity extends android.app.NativeActivity {
      */
     public void pickZeroHourFolder(FolderPickerCallback callback) {
         this.folderPickerCallback = callback;
+        this.folderPickerType = 0;
 
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals Zero Hour folder");
@@ -148,6 +154,7 @@ public class NativeActivity extends android.app.NativeActivity {
      */
     public void pickGeneralsFolder(FolderPickerCallback callback) {
         this.folderPickerCallback = callback;
+        this.folderPickerType = 1;
 
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals folder (the original game)");

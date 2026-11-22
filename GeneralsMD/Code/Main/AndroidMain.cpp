@@ -119,6 +119,7 @@ static bool g_pauseRequested = false;
 static bool g_destroyRequested = false;
 static bool g_gameRunning = false;
 static std::thread *g_gameThread = nullptr;
+static std::atomic<bool> g_gameThreadShouldExit{false};
 
 // WinMain's GENERALS_GUID, the name of a lock file in internal storage.
 #define GENERALS_GUID "685EAFF2-3216-4265-B047-251C5F4B82F3"
@@ -143,6 +144,14 @@ static void gameThreadMain(int argc, char *argv[]);
 static void pauseGame(void);
 static void resumeGame(void);
 static void shutdownGame(void);
+
+// SdlGameEngine lifecycle callback (defined in SdlGameEngine.cpp)
+#if defined(ZH_PLATFORM_ANDROID)
+extern void SdlGameEngine_handleAndroidLifecycleEvent(int event);
+extern void SdlGameEngine_pauseAudioVideo(void);
+extern void SdlGameEngine_resumeAudioVideo(void);
+extern void SdlGameEngine_shutdownAudioVideo(void);
+#endif
 
 // android_main =======================================================================
 /** Android entry point via SDL3's NativeActivity glue.
@@ -184,9 +193,9 @@ extern "C" void android_main(struct android_app *app)
         return;
     }
 
-    // Start the game thread
+    // Start the game thread (joinable, not detached)
+    g_gameThreadShouldExit = false;
     g_gameThread = new std::thread(gameThreadMain, 0, nullptr);
-    g_gameThread->detach(); // We'll manage lifecycle via pause/resume/shutdown
 
     // Main loop: process Android events
     int events;
@@ -215,7 +224,8 @@ extern "C" void android_main(struct android_app *app)
         }
     }
 
-    // Cleanup
+    // Signal game thread to exit and wait for it
+    g_gameThreadShouldExit = true;
     if (g_gameThread) {
         g_gameThread->join();
         delete g_gameThread;
@@ -490,16 +500,31 @@ static void gameThreadMain(int argc, char *argv[])
 static void pauseGame(void)
 {
     LOGI("pauseGame: pausing audio, saving state");
-    // Pause audio (miniaudio context suspend)
-    // Save game state if in a match
+    
+    // Pause audio and video via SdlGameEngine
+#if defined(ZH_PLATFORM_ANDROID)
+    SdlGameEngine_pauseAudioVideo();
+    SdlGameEngine_handleAndroidLifecycleEvent(APP_CMD_PAUSE);
+#endif
+    
+    // Also pause miniaudio if available
+    // TheAudio->loseFocus() is called by SdlGameEngine_handleAndroidLifecycleEvent
+    
+    // Save game state if in a match (handled by game logic)
     // SDL will handle GPU resource preservation
 }
 
 static void resumeGame(void)
 {
     LOGI("resumeGame: resuming audio, restoring state");
-    // Resume audio
-    // Restore game state
+    
+    // Resume audio and video via SdlGameEngine
+#if defined(ZH_PLATFORM_ANDROID)
+    SdlGameEngine_handleAndroidLifecycleEvent(APP_CMD_RESUME);
+    SdlGameEngine_resumeAudioVideo();
+#endif
+    
+    // TheAudio->regainFocus() is called by SdlGameEngine_handleAndroidLifecycleEvent
     // SDL will recreate swapchain if needed
 }
 
@@ -507,6 +532,18 @@ static void shutdownGame(void)
 {
     LOGI("shutdownGame: full shutdown");
     g_destroyRequested = true;
+    g_gameThreadShouldExit = true;
+    
+    // Shutdown audio and video via SdlGameEngine
+#if defined(ZH_PLATFORM_ANDROID)
+    SdlGameEngine_shutdownAudioVideo();
+    SdlGameEngine_handleAndroidLifecycleEvent(APP_CMD_TERM_WINDOW);
+#endif
+    
+    // Post quit message to game engine if it's running
+    if (g_gameRunning && TheMessageStream) {
+        TheMessageStream->appendMessage(GameMessage::MSG_META_DEMO_INSTANT_QUIT);
+    }
     // Game thread will exit via GameMain returning
 }
 
