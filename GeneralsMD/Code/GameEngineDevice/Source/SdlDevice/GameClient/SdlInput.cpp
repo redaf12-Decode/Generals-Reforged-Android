@@ -31,6 +31,19 @@
 
 #include <math.h>
 
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+
+#define LOG_TAG "ZeroHourReforged"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+extern struct android_app *g_androidApp;
+extern AAssetManager *g_assetManager;
+extern std::string g_internalDataPath;
+#endif
+
 namespace {
 
 Real theWheelCarry = 0.0f;		///< the fraction of a WM_MOUSEWHEEL unit not yet reported
@@ -229,3 +242,59 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 			return FALSE;
 	}
 }
+
+#if defined(ZH_PLATFORM_ANDROID)
+void SdlInput_initAndroid( void )
+{
+	LOGI("SdlInput_initAndroid: initializing Android input");
+
+	// Enable touch events to generate mouse events
+	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );
+	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );
+
+	// Enable gamepad support
+	SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
+
+	// Initialize SDL input subsystems
+	SDL_InitSubSystem( SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR );
+
+	// Load gamecontrollerdb.txt from assets if available
+	// (SDL will load it from the default location if we place it there)
+
+	LOGI("SdlInput_initAndroid: done");
+}
+
+// Android-specific touch event handling
+// Touch events are converted to mouse events by SDL when SDL_HINT_MOUSE_TOUCH_EVENTS=1
+// But we may need custom handling for multi-touch gestures
+
+Bool SdlInput_dispatchAndroid( const SDL_Event &event )
+{
+	switch (event.type) {
+		case SDL_EVENT_FINGER_DOWN:
+		case SDL_EVENT_FINGER_UP:
+		case SDL_EVENT_FINGER_MOTION:
+		case SDL_EVENT_FINGER_CANCELED:
+			// These are handled by SDL's touch->mouse emulation when hint is set
+			// But we can add custom multi-touch handling here if needed
+			LOGI("Touch event: type=%d, fingerId=%d, x=%.2f, y=%.2f",
+			     event.type, event.tfinger.fingerId, event.tfinger.x, event.tfinger.y);
+			return TRUE; // Handled by SDL's emulation
+
+		case SDL_EVENT_GAMEPAD_ADDED:
+		case SDL_EVENT_GAMEPAD_REMOVED:
+		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+		case SDL_EVENT_GAMEPAD_BUTTON_UP:
+		case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+			LOGI("Gamepad event: type=%d", event.type);
+			return TRUE; // Let SDL handle it
+
+		case SDL_EVENT_SENSOR_UPDATE:
+			// Accelerometer, gyroscope - could be used for game controls
+			return TRUE;
+
+		default:
+			return FALSE;
+	}
+}
+#endif

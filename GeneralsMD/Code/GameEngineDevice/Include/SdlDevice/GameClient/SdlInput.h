@@ -59,4 +59,12 @@ void SdlInput_scaleToGame( Real windowX, Real windowY, Int windowWidth, Int wind
 /// Drops the wheel's carried fraction (for the test; the game never needs it)
 void SdlInput_resetWheel( void );
 
+#if defined(ZH_PLATFORM_ANDROID)
+/// Initialize Android-specific input (touch, gamepad, sensors)
+void SdlInput_initAndroid( void );
+
+/// Android-specific event dispatch (for touch, gamepad, sensors)
+Bool SdlInput_dispatchAndroid( const SDL_Event &event );
+#endif
+
 #endif // __SDLINPUT_H

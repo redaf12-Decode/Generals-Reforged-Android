@@ -55,6 +55,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+#include <android/native_activity.h>
+#include <jni.h>
+
+#define LOG_TAG "ZeroHourReforged"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+extern struct android_app *g_androidApp;
+extern AAssetManager *g_assetManager;
+extern std::string g_internalDataPath;
+#endif
+
 // WinMain's DEFAULT_XRESOLUTION and DEFAULT_YRESOLUTION: the window's size until W3DDisplay sizes it to
 // the game's resolution when the device is made, as dx8wrapper does on Windows (W3DWindowHooks.h).
 static const int INITIAL_WINDOW_WIDTH = 800;
@@ -181,6 +196,11 @@ void SdlGameEngine::createWindow( void )
 		return;
 	}
 
+#if defined(ZH_PLATFORM_ANDROID)
+	// Android-specific window creation
+	createWindowAndroid();
+	return;
+#else
 	// Fullscreen as the game has it on Windows: the display is the game's.  macOS would otherwise put the
 	// window in a fullscreen Space, whose menu bar and Dock slide in when the pointer reaches the top or
 	// bottom edge - where the game scrolls the view.  SDL reads this once, when its video starts.
@@ -251,7 +271,110 @@ void SdlGameEngine::createWindow( void )
 	ApplicationIsBorderless = m_request.borderless;
 	TheW3DWindowFrameHook = dressWindow;
 	TheW3DWindowSizeHook = sizeWindow;
+#endif
 }
+
+#if defined(ZH_PLATFORM_ANDROID)
+void SdlGameEngine::createWindowAndroid( void )
+{
+	LOGI("createWindowAndroid: creating window");
+
+	// Android always runs in borderless fullscreen
+	m_request.windowed = TRUE;
+	m_request.borderless = TRUE;
+	m_request.hidden = FALSE;
+
+	// Enable touch events to generate mouse events (for existing game code)
+	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );
+	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" ); // Don't generate touch from mouse
+
+	// Enable gamepad support
+	SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
+
+	// Initialize SDL video
+	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR ))
+	{
+		char why[ 512 ];
+		snprintf( why, sizeof( why ), "SDL could not start its video subsystem: %s", SDL_GetError() );
+		RELEASE_CRASH( why );
+		return;
+	}
+	m_sdlVideoStarted = TRUE;
+	ThePlatformDisplays = &TheSdlDisplays;
+
+	// Get display bounds for initial size
+	SDL_Rect bounds;
+	if (!SDL_GetDisplayBounds( SDL_GetPrimaryDisplay(), &bounds ))
+	{
+		bounds.w = 1920;
+		bounds.h = 1080;
+	}
+
+	// Create window: borderless, fullscreen, high pixel density
+	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN;
+	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", bounds.w, bounds.h, flags );
+	if (m_window == NULL)
+	{
+		char why[ 512 ];
+		snprintf( why, sizeof( why ), "SDL could not create the game's window: %s", SDL_GetError() );
+		RELEASE_CRASH( why );
+		return;
+	}
+
+	// Set up hooks
+	s_titledWindow = m_window;
+	TheApplicationWindowTitleHook = setTitleOfWindow;
+	setSdlMessageBoxOwner( m_window );
+	TheOnlineOpenURLHook = []( const char *url ) { return SDL_OpenURL( url ); };
+
+	// WinMain's ApplicationHWnd, for W3DDevice
+	ApplicationHWnd = (RenderWindow)m_window;
+	ApplicationIsBorderless = TRUE;
+	TheW3DWindowFrameHook = dressWindow;
+	TheW3DWindowSizeHook = sizeWindow;
+
+	// Initialize input subsystem for touch/gamepad
+	SdlInput_initAndroid();
+
+	LOGI("createWindowAndroid: window created %dx%d", bounds.w, bounds.h);
+}
+
+void SdlGameEngine::handleAndroidLifecycleEvent(int event)
+{
+    switch (event) {
+        case APP_CMD_PAUSE:
+            LOGI("handleAndroidLifecycleEvent: PAUSE");
+            // Pause audio, save state
+            if (TheAudio) {
+                TheAudio->loseFocus();
+            }
+            setIsActive(FALSE);
+            break;
+        case APP_CMD_RESUME:
+            LOGI("handleAndroidLifecycleEvent: RESUME");
+            // Resume audio, restore state
+            if (TheAudio) {
+                TheAudio->regainFocus();
+            }
+            setIsActive(TRUE);
+            break;
+        case APP_CMD_CONFIG_CHANGED:
+        case APP_CMD_WINDOW_RESIZED:
+            LOGI("handleAndroidLifecycleEvent: CONFIG_CHANGED/WINDOW_RESIZED");
+            // Window size changed (rotation), recreate swapchain
+            if (m_window) {
+                int w, h;
+                SDL_GetWindowSizeInPixels(m_window, &w, &h);
+                sizeWindow(WINDOW_MODE_BORDERLESS, w, h, MonitorRect{0, 0, w, h});
+            }
+            break;
+        case APP_CMD_TERM_WINDOW:
+            LOGI("handleAndroidLifecycleEvent: TERM_WINDOW");
+            // Window destroyed, will be recreated on resume
+            break;
+    }
+}
+#endif
 
 /* -offscreen (PosixMain.cpp): SDL's video runs, because SDL3 makes no GPU device without it, but no window
 	 is made, and the device draws every frame into its own target.  The display's own video driver first;
@@ -336,6 +459,21 @@ void SdlGameEngine::serviceWindowsOS( void )
 	SDL_Event event;
 	while (SDL_PollEvent( &event ))
 	{
+#if defined(ZH_PLATFORM_ANDROID)
+		// Handle Android-specific events
+		if (event.type == SDL_EVENT_WINDOW_RESIZED) {
+			int w = event.window.data1;
+			int h = event.window.data2;
+			sizeWindow(WINDOW_MODE_BORDERLESS, w, h, MonitorRect{0, 0, w, h});
+			continue;
+		}
+		if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+			int w = event.window.data1;
+			int h = event.window.data2;
+			sizeWindow(WINDOW_MODE_BORDERLESS, w, h, MonitorRect{0, 0, w, h});
+			continue;
+		}
+#endif
 		switch (event.type)
 		{
 			case SDL_EVENT_QUIT:

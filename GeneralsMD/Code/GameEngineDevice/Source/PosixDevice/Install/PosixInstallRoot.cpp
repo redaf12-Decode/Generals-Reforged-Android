@@ -30,6 +30,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+#include <android/native_activity.h>
+#include <jni.h>
+#include <mutex>
+#include <condition_variable>
+#include <string>
+
+#define LOG_TAG "ZeroHourReforged"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#endif
+
 #include "Common/EarlyOptions.h"	// findEarlyOptionValueIn: Registry.ini's reader
 #include "zhio.h"
 
@@ -298,6 +312,10 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		return !choice.root.empty();
 	}
 
+#if defined(ZH_PLATFORM_ANDROID)
+	// Android-specific: no known places, use SAF picker directly
+	return PosixChooseInstallRootAndroid(request, choice);
+#else
 	// 3. the known places, silently: nothing is written for a folder the player did not choose
 	const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
 	for (size_t i = 0; i < places.size(); ++i)
@@ -367,4 +385,178 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		}
 		why = PosixInstallCheckMessage( check, chosen );
 	}
+#endif
 }
+
+// Android-specific install root selection using SAF (Storage Access Framework)
+#if defined(ZH_PLATFORM_ANDROID)
+
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <jni.h>
+
+extern struct android_app *g_androidApp;
+extern AAssetManager *g_assetManager;
+extern std::string g_internalDataPath;
+
+// JNI callback for SAF folder picker result
+static std::mutex g_safMutex;
+static std::condition_variable g_safCV;
+static int g_safState = 0; // 0=waiting, 1=chosen, 2=cancelled, 3=error
+static std::string g_safChosenPath;
+static std::string g_safError;
+
+extern "C" {
+
+JNIEXPORT void JNICALL
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+{
+    std::lock_guard<std::mutex> lock(g_safMutex);
+    if (path) {
+        const char *pathStr = env->GetStringUTFChars(path, NULL);
+        g_safChosenPath = pathStr;
+        env->ReleaseStringUTFChars(path, pathStr);
+        g_safState = 1;
+    } else {
+        g_safState = 2; // cancelled
+    }
+    g_safCV.notify_all();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *env, jclass clazz, jstring error)
+{
+    std::lock_guard<std::mutex> lock(g_safMutex);
+    if (error) {
+        const char *errStr = env->GetStringUTFChars(error, NULL);
+        g_safError = errStr;
+        env->ReleaseStringUTFChars(error, errStr);
+    }
+    g_safState = 3;
+    g_safCV.notify_all();
+}
+
+} // extern "C"
+
+static bool safPickFolder(const char *title, std::string &outPath)
+{
+    // Get JNIEnv for current thread
+    JavaVM *vm = g_androidApp->activity->vm;
+    JNIEnv *env;
+    vm->AttachCurrentThread(&env, NULL);
+
+    // Find the NativeBridge class
+    jclass bridgeClass = env->FindClass("io/github/olcayseygan/ZeroHourReforged/NativeBridge");
+    if (!bridgeClass) {
+        LOGE("NativeBridge class not found");
+        vm->DetachCurrentThread();
+        return false;
+    }
+
+    // Call static method to show SAF folder picker
+    jmethodID pickFolder = env->GetStaticMethodID(bridgeClass, "pickFolder", "(Ljava/lang/String;)V");
+    if (!pickFolder) {
+        LOGE("pickFolder method not found");
+        vm->DetachCurrentThread();
+        return false;
+    }
+
+    jstring jTitle = env->NewStringUTF(title);
+    {
+        std::lock_guard<std::mutex> lock(g_safMutex);
+        g_safState = 0;
+        g_safChosenPath.clear();
+        g_safError.clear();
+    }
+
+    env->CallStaticVoidMethod(bridgeClass, pickFolder, jTitle);
+    env->DeleteLocalRef(jTitle);
+    env->DeleteLocalRef(bridgeClass);
+
+    // Wait for result
+    std::unique_lock<std::mutex> lock(g_safMutex);
+    while (g_safState == 0) {
+        g_safCV.wait(lock);
+    }
+
+    bool result = false;
+    if (g_safState == 1) {
+        outPath = g_safChosenPath;
+        result = true;
+    } else if (g_safState == 3) {
+        LOGE("SAF picker error: %s", g_safError.c_str());
+    }
+
+    vm->DetachCurrentThread();
+    return result;
+}
+
+bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInstallChoice &choice)
+{
+    choice = PosixInstallChoice();
+    choice.writeInstallPath = false;
+    choice.writeGeneralsInstallPath = false;
+
+    // On Android, we skip known places and go straight to SAF picker
+    // The registry file is in internal storage
+    std::string why;
+
+    for (;;)
+    {
+        std::string chosen;
+        std::string title = (why.empty() ?
+            "Choose your Command & Conquer Generals Zero Hour folder" :
+            why);
+
+        if (!safPickFolder(title.c_str(), chosen))
+        {
+            choice.problem = "No Zero Hour folder was chosen, so the game will close.\n\n"
+                "Start it again to choose the folder where Command & Conquer Generals Zero Hour is installed.";
+            return false;
+        }
+
+        const PosixInstallCheck check = PosixCheckInstallFolderWith(chosen, request.forbidden, request.registryFile);
+        if (check == INSTALL_OK)
+        {
+            choice.root = realOf(chosen);
+            choice.source = ROOT_FROM_CHOOSER;
+            choice.writeInstallPath = true;
+            return true;
+        }
+        if (check == INSTALL_NO_BASE_GAME)
+        {
+            // Ask for Generals folder
+            std::string generalsWhy = "\"" + chosen + "\" holds Zero Hour. It also needs the original Command & Conquer "
+                "Generals, which is not inside it or beside it.\n\n"
+                "Choose the folder Generals is installed in, the one with Textures.big in it.";
+            for (;;)
+            {
+                std::string generals;
+                if (!safPickFolder("Choose your Command & Conquer Generals folder (the original game)", generals))
+                {
+                    choice.problem = "No Command & Conquer Generals folder was chosen, so the game will close.\n\n"
+                        "Start it again to choose the Zero Hour folder and then the Generals folder.";
+                    return false;
+                }
+                bool forbidden = false;
+                for (size_t i = 0; i < request.forbidden.size(); ++i)
+                    forbidden = forbidden || isInside(realOf(generals), realOf(request.forbidden[i]));
+                if (!forbidden && isFolder(realOf(generals)) && isGeneralsFolder(realOf(generals)))
+                {
+                    choice.root = realOf(chosen);
+                    choice.generals = realOf(generals);
+                    choice.source = ROOT_FROM_CHOOSER;
+                    choice.writeInstallPath = true;
+                    choice.writeGeneralsInstallPath = true;
+                    return true;
+                }
+                generalsWhy = forbidden ? PosixInstallCheckMessage(INSTALL_INSIDE_THE_APP, generals)
+                    : "\"" + generals + "\" is not the original Command & Conquer Generals folder: it has no "
+                    "Textures.big.\n\nChoose the folder Generals is installed in, the one with Textures.big in it.";
+            }
+        }
+        why = PosixInstallCheckMessage(check, chosen);
+    }
+}
+
+#endif // ZH_PLATFORM_ANDROID

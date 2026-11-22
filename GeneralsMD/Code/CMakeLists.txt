@@ -1792,56 +1792,83 @@ if(ZH_PLATFORM_POSIX)
   if(NOT EXISTS ${FFMPEG_TARBALL})
     message(FATAL_ERROR "The FFmpeg source tarball is missing from Libraries/Source/FFmpeg - run Tools/vendor.sh.")
   endif()
-  set(FFMPEG_POSIX ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg)
-  # Link order: each before what it uses
-  set(FFMPEG_POSIX_LIBS ${FFMPEG_POSIX}/lib/libavformat.a ${FFMPEG_POSIX}/lib/libavcodec.a
-    ${FFMPEG_POSIX}/lib/libswscale.a ${FFMPEG_POSIX}/lib/libswresample.a ${FFMPEG_POSIX}/lib/libavutil.a)
-  set(FFMPEG_POSIX_CFLAGS "")
-  if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
-    set(FFMPEG_POSIX_CFLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-  endif()
-  # The SDK CMake gives our own targets.  Only /usr/bin/cc, the xcrun shim, finds one by itself; CMake may
-  # choose the toolchain's own cc (/Library/Developer/CommandLineTools/usr/bin/cc, as on one build Mac here),
-  # and FFmpeg's configure then cannot link its test program ("library 'System' not found") nor compile its
-  # host tools ("ctype.h not found").  SDKROOT reaches every compiler call configure makes - target and
-  # host alike - where an -isysroot flag would reach only the target's (and -arch must not reach the host).
-  set(FFMPEG_POSIX_ENV "")
-  if(APPLE AND CMAKE_OSX_SYSROOT)
-    set(FFMPEG_POSIX_ENV "SDKROOT=${CMAKE_OSX_SYSROOT}")
-  endif()
-  # FFmpeg's own configure picks the host's architecture, so a build for another one (x86_64 on Apple
-  # Silicon, run under Rosetta: E1's architecture axis) names it.  One at a time: configure builds one.
-  set(FFMPEG_POSIX_ARCH "")
-  if(APPLE AND CMAKE_OSX_ARCHITECTURES)
-    list(LENGTH CMAKE_OSX_ARCHITECTURES FFMPEG_ARCH_COUNT)
-    if(NOT FFMPEG_ARCH_COUNT EQUAL 1)
-      message(FATAL_ERROR "FFmpeg builds one architecture at a time; CMAKE_OSX_ARCHITECTURES is '${CMAKE_OSX_ARCHITECTURES}'.")
-    endif()
-    string(STRIP "${FFMPEG_POSIX_CFLAGS} -arch ${CMAKE_OSX_ARCHITECTURES}" FFMPEG_POSIX_CFLAGS)
-    if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
-      set(FFMPEG_POSIX_ARCH aarch64)
-    else()
-      set(FFMPEG_POSIX_ARCH ${CMAKE_OSX_ARCHITECTURES})
-    endif()
-  endif()
-  add_custom_command(
-    OUTPUT ${FFMPEG_POSIX_LIBS} ${FFMPEG_POSIX}/include/libavcodec/avcodec.h
-    COMMAND ${CMAKE_COMMAND} -E env ${FFMPEG_POSIX_ENV}
-            ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh ${FFMPEG_TARBALL}
-            ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-work ${FFMPEG_POSIX} ${CMAKE_C_COMPILER} "${FFMPEG_POSIX_CFLAGS}"
-            "${FFMPEG_POSIX_ARCH}"
-    DEPENDS ${FFMPEG_TARBALL} ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh
-    COMMENT "Building FFmpeg 8.1.2's Bink decoders for the movies (V1)"
-    VERBATIM)
-  add_custom_target(ffmpeg_posix DEPENDS ${FFMPEG_POSIX_LIBS} ${FFMPEG_POSIX}/include/libavcodec/avcodec.h)
 
-  # bink_ffmpeg.cpp: the XAudio2 half is Windows'; off Windows the sound is a voice in C4's mix
-  # (miles_miniaudio's mss_ex_pcm.h), so this links milesaudio where Windows links xaudio2.
-  add_library(binkvideo STATIC ${WW}/Bink/ffmpeg/bink_ffmpeg.cpp)
-  add_dependencies(binkvideo ffmpeg_posix)
-  target_include_directories(binkvideo PUBLIC ${WW}/Bink/include
-    PRIVATE ${FFMPEG_POSIX}/include ${WW}/Miles6/include ${WW}/WWLib)
-  target_link_libraries(binkvideo PRIVATE ${FFMPEG_POSIX_LIBS} milesaudio wwlib m Threads::Threads)
+  if(ZH_PLATFORM_ANDROID)
+    # Android: use prebuilt FFmpeg from cross-compilation script
+    set(FFMPEG_ANDROID ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-android)
+    set(FFMPEG_ANDROID_LIBS ${FFMPEG_ANDROID}/lib/libavformat.a ${FFMPEG_ANDROID}/lib/libavcodec.a
+      ${FFMPEG_ANDROID}/lib/libswscale.a ${FFMPEG_ANDROID}/lib/libswresample.a ${FFMPEG_ANDROID}/lib/libavutil.a)
+    add_custom_command(
+      OUTPUT ${FFMPEG_ANDROID_LIBS} ${FFMPEG_ANDROID}/include/libavcodec/avcodec.h
+      COMMAND ${CMAKE_COMMAND} -E env
+              ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-android.sh
+              ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-android-work ${FFMPEG_ANDROID}
+      DEPENDS ${FFMPEG_TARBALL} ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-android.sh
+      COMMENT "Building FFmpeg 8.1.2 for Android arm64"
+      VERBATIM)
+    add_custom_target(ffmpeg_android DEPENDS ${FFMPEG_ANDROID_LIBS} ${FFMPEG_ANDROID}/include/libavcodec/avcodec.h)
+
+    # bink_ffmpeg.cpp: the XAudio2 half is Windows'; off Windows the sound is a voice in C4's mix
+    # (miles_miniaudio's mss_ex_pcm.h), so this links milesaudio where Windows links xaudio2.
+    add_library(binkvideo STATIC ${WW}/Bink/ffmpeg/bink_ffmpeg.cpp)
+    add_dependencies(binkvideo ffmpeg_android)
+    target_include_directories(binkvideo PUBLIC ${WW}/Bink/include
+      PRIVATE ${FFMPEG_ANDROID}/include ${WW}/Miles6/include ${WW}/WWLib)
+    target_link_libraries(binkvideo PRIVATE ${FFMPEG_ANDROID_LIBS} milesaudio wwlib m Threads::Threads ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+
+  else()
+    # macOS/Linux: build FFmpeg from source
+    set(FFMPEG_POSIX ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg)
+    # Link order: each before what it uses
+    set(FFMPEG_POSIX_LIBS ${FFMPEG_POSIX}/lib/libavformat.a ${FFMPEG_POSIX}/lib/libavcodec.a
+      ${FFMPEG_POSIX}/lib/libswscale.a ${FFMPEG_POSIX}/lib/libswresample.a ${FFMPEG_POSIX}/lib/libavutil.a)
+    set(FFMPEG_POSIX_CFLAGS "")
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+      set(FFMPEG_POSIX_CFLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    # The SDK CMake gives our own targets.  Only /usr/bin/cc, the xcrun shim, finds one by itself; CMake may
+    # choose the toolchain's own cc (/Library/Developer/CommandLineTools/usr/bin/cc, as on one build Mac here),
+    # and FFmpeg's configure then cannot link its test program ("library 'System' not found") nor compile its
+    # host tools ("ctype.h not found").  SDKROOT reaches every compiler call configure makes - target and
+    # host alike - where an -isysroot flag would reach only the target's (and -arch must not reach the host).
+    set(FFMPEG_POSIX_ENV "")
+    if(APPLE AND CMAKE_OSX_SYSROOT)
+      set(FFMPEG_POSIX_ENV "SDKROOT=${CMAKE_OSX_SYSROOT}")
+    endif()
+    # FFmpeg's own configure picks the host's architecture, so a build for another one (x86_64 on Apple
+    # Silicon, run under Rosetta: E1's architecture axis) names it.  One at a time: configure builds one.
+    set(FFMPEG_POSIX_ARCH "")
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+      list(LENGTH CMAKE_OSX_ARCHITECTURES FFMPEG_ARCH_COUNT)
+      if(NOT FFMPEG_ARCH_COUNT EQUAL 1)
+        message(FATAL_ERROR "FFmpeg builds one architecture at a time; CMAKE_OSX_ARCHITECTURES is '${CMAKE_OSX_ARCHITECTURES}'.")
+      endif()
+      string(STRIP "${FFMPEG_POSIX_CFLAGS} -arch ${CMAKE_OSX_ARCHITECTURES}" FFMPEG_POSIX_CFLAGS)
+      if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        set(FFMPEG_POSIX_ARCH aarch64)
+      else()
+        set(FFMPEG_POSIX_ARCH ${CMAKE_OSX_ARCHITECTURES})
+      endif()
+    endif()
+    add_custom_command(
+      OUTPUT ${FFMPEG_POSIX_LIBS} ${FFMPEG_POSIX}/include/libavcodec/avcodec.h
+      COMMAND ${CMAKE_COMMAND} -E env ${FFMPEG_POSIX_ENV}
+              ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh ${FFMPEG_TARBALL}
+              ${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-work ${FFMPEG_POSIX} ${CMAKE_C_COMPILER} "${FFMPEG_POSIX_CFLAGS}"
+              "${FFMPEG_POSIX_ARCH}"
+      DEPENDS ${FFMPEG_TARBALL} ${CMAKE_CURRENT_SOURCE_DIR}/Tools/ffmpeg-build-posix.sh
+      COMMENT "Building FFmpeg 8.1.2's Bink decoders for the movies (V1)"
+      VERBATIM)
+    add_custom_target(ffmpeg_posix DEPENDS ${FFMPEG_POSIX_LIBS} ${FFMPEG_POSIX}/include/libavcodec/avcodec.h)
+
+    # bink_ffmpeg.cpp: the XAudio2 half is Windows'; off Windows the sound is a voice in C4's mix
+    # (miles_miniaudio's mss_ex_pcm.h), so this links milesaudio where Windows links xaudio2.
+    add_library(binkvideo STATIC ${WW}/Bink/ffmpeg/bink_ffmpeg.cpp)
+    add_dependencies(binkvideo ffmpeg_posix)
+    target_include_directories(binkvideo PUBLIC ${WW}/Bink/include
+      PRIVATE ${FFMPEG_POSIX}/include ${WW}/Miles6/include ${WW}/WWLib)
+    target_link_libraries(binkvideo PRIVATE ${FFMPEG_POSIX_LIBS} milesaudio wwlib m Threads::Threads)
+  endif()
 
   # BinkVideoPlayer.cpp, unchanged: W3DGameClient makes it on every platform, so it lives with w3ddevice
   list(APPEND W3DDEVICE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/VideoDevice/Bink/BinkVideoPlayer.cpp)
