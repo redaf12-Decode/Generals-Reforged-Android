@@ -148,10 +148,19 @@ export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
 export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
 export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
 
-# Test compiler before configure
+# Test compiler before configure (compile AND link, like FFmpeg does)
 say "Testing compiler: $CC"
 "$CC" --version
-echo 'int main(){return 0;}' | "$CC" -x c - -o /dev/null || fail "Compiler test failed"
+cat > "$BUILD_DIR/conftest.c" <<'EOF'
+#include <stdio.h>
+int main(void){ printf("ok\n"); return 0; }
+EOF
+if ! "$CC" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin"; then
+    echo "--- link test failed, retrying without wrapper flags ---"
+    "$REAL_CC" --sysroot="$SYSROOT" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin" || true
+    fail "Compiler link test failed"
+fi
+file "$BUILD_DIR/conftest.bin" || true
 
 ./configure \
     --prefix="$INSTALL_DIR" \
@@ -194,7 +203,7 @@ echo 'int main(){return 0;}' | "$CC" -x c - -o /dev/null || fail "Compiler test 
     --enable-hwaccel=* \
     --enable-jni \
     --enable-mediacodec \
-    || fail "Configure failed"
+    || { echo "=== ffbuild/config.log (tail) ==="; tail -80 ffbuild/config.log 2>/dev/null || true; fail "Configure failed"; }
 
 # --- Build ---
 say "Building FFmpeg (this may take a while)..."
