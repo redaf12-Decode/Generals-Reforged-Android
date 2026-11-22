@@ -83,17 +83,18 @@ say "Configuring FFmpeg for Android ${ABI}..."
 
 cd "$SRC_DIR"
 
-# NDK toolchain paths
-CROSS_PREFIX="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${API_LEVEL}-"
+# NDK toolchain paths (NDK r27+ uses unprefixed llvm tools)
+TOOLCHAIN_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SYSROOT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+CROSS_PREFIX="aarch64-linux-android${API_LEVEL}-"
 
-export CC="${CROSS_PREFIX}clang"
-export CXX="${CROSS_PREFIX}clang++"
-export AR="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
-export NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-export STRIP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
-export RANLIB="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib"
-export OBJDUMP="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+export CC="${TOOLCHAIN_BIN}/${CROSS_PREFIX}clang"
+export CXX="${TOOLCHAIN_BIN}/${CROSS_PREFIX}clang++"
+export AR="${TOOLCHAIN_BIN}/llvm-ar"
+export NM="${TOOLCHAIN_BIN}/llvm-nm"
+export STRIP="${TOOLCHAIN_BIN}/llvm-strip"
+export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
+export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
 export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
 
 # Compiler flags
@@ -122,8 +123,8 @@ export LDFLAGS="-Wl,-z,relro,-z,now"
     --enable-gpl \
     --enable-version3 \
     --enable-nonfree \
-    --enable-libx264 \
-    --enable-libx265 \
+    --disable-libx264 \
+    --disable-libx265 \
     --enable-decoder=bink \
     --enable-decoder=binkaudio_rdft \
     --enable-decoder=binkaudio_dct \
