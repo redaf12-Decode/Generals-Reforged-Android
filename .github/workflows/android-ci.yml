@@ -24,7 +24,7 @@ on:
 env:
   # Pinned exact NDK release (not "latest") so a cross-compile that works
   # today doesn't silently pick up a different toolchain in six months.
-  NDK_VERSION: "27.2.12479018"
+  NDK_VERSION: "r26d"
   GRADLE_VERSION: "8.9"
   CMDLINE_TOOLS_VERSION: "13114758"
   CMDLINE_TOOLS_SHA1: "5fdcc763663eefb86a5b8879697aa6088b041e70"
