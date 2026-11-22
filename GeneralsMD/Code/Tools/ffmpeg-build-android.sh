@@ -114,8 +114,8 @@ TOOLCHAIN_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SYSROOT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 CC_PREFIX="aarch64-linux-android${API_LEVEL}-"
 
-export CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
-export CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
+REAL_CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
+REAL_CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
 export AR="${TOOLCHAIN_BIN}/llvm-ar"
 export NM="${TOOLCHAIN_BIN}/llvm-nm"
 export STRIP="${TOOLCHAIN_BIN}/llvm-strip"
@@ -123,16 +123,35 @@ export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
 export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
 export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
 
-# Compiler flags - add sysroot and Android-specific flags
-# The sysroot must be in CFLAGS for the compiler test to work
-export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer --sysroot=$SYSROOT"
-export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer --sysroot=$SYSROOT"
-export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld --sysroot=$SYSROOT"
+# Create compiler wrapper scripts that automatically add sysroot
+# This ensures FFmpeg's internal compiler tests work correctly
+WRAPPER_DIR="$BUILD_DIR/wrappers"
+mkdir -p "$WRAPPER_DIR"
+
+cat > "$WRAPPER_DIR/clang" <<EOF
+#!/bin/sh
+exec "$REAL_CC" --sysroot="$SYSROOT" "\$@"
+EOF
+chmod +x "$WRAPPER_DIR/clang"
+
+cat > "$WRAPPER_DIR/clang++" <<EOF
+#!/bin/sh
+exec "$REAL_CXX" --sysroot="$SYSROOT" "\$@"
+EOF
+chmod +x "$WRAPPER_DIR/clang++"
+
+export CC="$WRAPPER_DIR/clang"
+export CXX="$WRAPPER_DIR/clang++"
+
+# Compiler flags
+export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
+export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
+export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
 
 # Test compiler before configure
 say "Testing compiler: $CC"
 "$CC" --version
-echo 'int main(){return 0;}' | "$CC" -x c - -o /dev/null --sysroot="$SYSROOT" || fail "Compiler test failed"
+echo 'int main(){return 0;}' | "$CC" -x c - -o /dev/null || fail "Compiler test failed"
 
 ./configure \
     --prefix="$INSTALL_DIR" \
