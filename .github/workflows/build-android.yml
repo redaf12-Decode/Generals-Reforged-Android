@@ -10,7 +10,7 @@ on:
 env:
   ANDROID_ABI: arm64-v8a
   ANDROID_API: 34
-  NDK_VERSION: r26d
+  NDK_PACKAGE: "26.3.11579264"  # NDK r26d package version
   GRADLE_VERSION: 8.5
   JAVA_VERSION: 17
 
@@ -19,9 +19,11 @@ jobs:
   setup:
     name: Setup Environment
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     outputs:
       cache-key: ${{ steps.cache-key.outputs.cache-key }}
+      android-home: ${{ steps.setup-sdk.outputs.android-home }}
+      android-ndk-home: ${{ steps.setup-sdk.outputs.android-ndk-home }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,32 +46,43 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           cache: gradle
 
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK and NDK
+        id: setup-sdk
+        uses: android-actions/setup-android@v4.0.4
         with:
           api-level: ${{ env.ANDROID_API }}
-          ndk-version: ${{ env.NDK_VERSION }}
+          ndk-version: ${{ env.NDK_PACKAGE }}
           build-tools: 34.0.0
           cmake-version: 3.22.1
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_API }}
+            build-tools;34.0.0
+            ndk;${{ env.NDK_PACKAGE }}
+            cmake;3.22.1
 
-      - name: Set ANDROID_HOME and ANDROID_NDK_HOME
+      - name: Export Android SDK/NDK paths
         run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}" >> $GITHUB_ENV
+
+      - name: Accept SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null
 
       - name: Verify Android toolchain
         run: |
-          echo "Android SDK: $ANDROID_HOME"
-          echo "Android NDK: $ANDROID_NDK_HOME"
-          ls -la $ANDROID_HOME/platforms/
-          ls -la $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang
-          $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang --version
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}"
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}"
+          ls -la "${{ steps.setup-sdk.outputs.android-home }}/platforms/"
+          ls -la "${{ steps.setup-sdk.outputs.android-ndk-home }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
+          "${{ steps.setup-sdk.outputs.android-ndk-home }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang" --version
 
       - name: Generate cache key
         id: cache-key
         run: |
-          echo "cache-key=android-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-gradle${{ env.GRADLE_VERSION }}-${{ hashFiles('**/CMakeLists.txt', '**/build-android.sh', '**/android-packages.sh', '**/ffmpeg-build-android.sh', '**/*.cmake') }}" >> $GITHUB_OUTPUT
+          echo "cache-key=android-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_PACKAGE }}-gradle${{ env.GRADLE_VERSION }}-${{ hashFiles('**/CMakeLists.txt', '**/build-android.sh', '**/android-packages.sh', '**/ffmpeg-build-android.sh', '**/*.cmake') }}" >> $GITHUB_OUTPUT
 
   # Stage 2: Build Dependencies
   dependencies:
@@ -84,44 +97,64 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Setup Android SDK and NDK
+        id: setup-sdk
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          ndk-version: ${{ env.NDK_PACKAGE }}
+          build-tools: 34.0.0
+          cmake-version: 3.22.1
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_API }}
+            build-tools;34.0.0
+            ndk;${{ env.NDK_PACKAGE }}
+            cmake;3.22.1
+
+      - name: Export Android SDK/NDK paths
+        run: |
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}" >> $GITHUB_ENV
+
+      - name: Accept SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+
       - name: Restore dependency cache
         uses: actions/cache@v4
         with:
           path: |
-            /workspace/app/GeneralsMD/Code/Libraries/Source/FFmpeg
-            /workspace/app/ffmpeg-android-build
+            ${{ github.workspace }}/GeneralsMD/Code/Libraries/Source/FFmpeg
+            ${{ github.workspace }}/ffmpeg-android-build
           key: deps-${{ needs.setup.outputs.cache-key }}
           restore-keys: |
             deps-${{ needs.setup.outputs.cache-key }}
 
-      - name: Set environment
-        run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
-
       - name: Run vendor script
         run: |
-          cd GeneralsMD/Code/Tools
+          cd ${{ github.workspace }}/GeneralsMD/Code/Tools
           ./vendor.sh
 
       - name: Build FFmpeg for Android
         run: |
-          cd /workspace/app
+          cd ${{ github.workspace }}
           chmod +x GeneralsMD/Code/Tools/ffmpeg-build-android.sh
-          ./GeneralsMD/Code/Tools/ffmpeg-build-android.sh /workspace/app/ffmpeg-android-build-work /workspace/app/ffmpeg-android-build-install
+          ./GeneralsMD/Code/Tools/ffmpeg-build-android.sh ${{ github.workspace }}/ffmpeg-android-build-work ${{ github.workspace }}/ffmpeg-android-build-install
 
       - name: Verify FFmpeg build
         run: |
-          ls -la /workspace/app/ffmpeg-android-build-install/lib/
-          ls -la /workspace/app/ffmpeg-android-build-install/include/libavcodec/
-          file /workspace/app/ffmpeg-android-build-install/lib/libavformat.so
+          ls -la ${{ github.workspace }}/ffmpeg-android-build-install/lib/
+          ls -la ${{ github.workspace }}/ffmpeg-android-build-install/include/libavcodec/
+          file ${{ github.workspace }}/ffmpeg-android-build-install/lib/libavformat.a
 
       - name: Save dependency artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-android
           path: |
-            /workspace/app/ffmpeg-android-build-install
+            ${{ github.workspace }}/ffmpeg-android-build-install
           retention-days: 7
 
   # Stage 3: CMake Configuration
@@ -137,31 +170,51 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Setup Android SDK and NDK
+        id: setup-sdk
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          ndk-version: ${{ env.NDK_PACKAGE }}
+          build-tools: 34.0.0
+          cmake-version: 3.22.1
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_API }}
+            build-tools;34.0.0
+            ndk;${{ env.NDK_PACKAGE }}
+            cmake;3.22.1
+
+      - name: Export Android SDK/NDK paths
+        run: |
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}" >> $GITHUB_ENV
+
+      - name: Accept SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+
       - name: Restore dependency artifacts
         uses: actions/download-artifact@v4
         with:
           name: ffmpeg-android
-          path: /workspace/app/ffmpeg-android-build-install
-
-      - name: Set environment
-        run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+          path: ${{ github.workspace }}/ffmpeg-android-build-install
 
       - name: Configure CMake
         run: |
-          cd /workspace/app
+          cd ${{ github.workspace }}
           mkdir -p build-android
           cd build-android
           cmake \
-            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
+            -DCMAKE_TOOLCHAIN_FILE=${{ steps.setup-sdk.outputs.android-ndk-home }}/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=${{ env.ANDROID_ABI }} \
             -DANDROID_PLATFORM=android-${{ env.ANDROID_API }} \
             -DCMAKE_BUILD_TYPE=Release \
             -DZH_PLATFORM_ANDROID=ON \
-            -DFFMPEG_ROOT=/workspace/app/ffmpeg-android-build-install \
-            -DFFMPEG_LIBRARIES=/workspace/app/ffmpeg-android-build-install/lib \
-            -DFFMPEG_INCLUDE_DIRS=/workspace/app/ffmpeg-android-build-install/include \
+            -DFFMPEG_ROOT=${{ github.workspace }}/ffmpeg-android-build-install \
+            -DFFMPEG_LIBRARIES=${{ github.workspace }}/ffmpeg-android-build-install/lib \
+            -DFFMPEG_INCLUDE_DIRS=${{ github.workspace }}/ffmpeg-android-build-install/include \
             -DCMAKE_CXX_STANDARD=17 \
             -G Ninja \
             ../GeneralsMD/Code 2>&1 | tee cmake_configure.log
@@ -170,13 +223,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cmake-configure-log
-          path: /workspace/app/build-android/cmake_configure.log
+          path: ${{ github.workspace }}/build-android/cmake_configure.log
           retention-days: 7
 
       - name: Verify CMake configuration
         run: |
-          grep -E "(FFmpeg|SDL3|Vulkan|miniaudio|binkvideo)" /workspace/app/build-android/cmake_configure.log || true
-          if ! grep -q "Configuring done" /workspace/app/build-android/cmake_configure.log; then
+          grep -E "(FFmpeg|SDL3|Vulkan|miniaudio|binkvideo)" ${{ github.workspace }}/build-android/cmake_configure.log || true
+          if ! grep -q "Configuring done" ${{ github.workspace }}/build-android/cmake_configure.log; then
             echo "::error::CMake configuration failed"
             exit 1
           fi
@@ -194,39 +247,59 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Setup Android SDK and NDK
+        id: setup-sdk
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          ndk-version: ${{ env.NDK_PACKAGE }}
+          build-tools: 34.0.0
+          cmake-version: 3.22.1
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_API }}
+            build-tools;34.0.0
+            ndk;${{ env.NDK_PACKAGE }}
+            cmake;3.22.1
+
+      - name: Export Android SDK/NDK paths
+        run: |
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}" >> $GITHUB_ENV
+
+      - name: Accept SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+
       - name: Restore dependency artifacts
         uses: actions/download-artifact@v4
         with:
           name: ffmpeg-android
-          path: /workspace/app/ffmpeg-android-build-install
-
-      - name: Set environment
-        run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+          path: ${{ github.workspace }}/ffmpeg-android-build-install
 
       - name: Build native libraries
         run: |
-          cd /workspace/app/build-android
+          cd ${{ github.workspace }}/build-android
           cmake --build . --target generals --config Release --verbose 2>&1 | tee native_build.log
 
       - name: Verify native libraries
         run: |
           echo "=== Native libraries ==="
-          find /workspace/app/build-android -name "*.so" -type f | while read lib; do
+          find ${{ github.workspace }}/build-android -name "*.so" -type f | while read lib; do
             echo "Found: $lib"
             file "$lib"
             readelf -h "$lib" | grep -E "(Machine|Class)" || true
           done
           
           # Verify main game library exists
-          if [ ! -f /workspace/app/build-android/libgenerals.so ]; then
+          if [ ! -f ${{ github.workspace }}/build-android/libgenerals.so ]; then
             echo "::error::libgenerals.so not found"
             exit 1
           fi
           
           # Verify architecture
-          ARCH=$(readelf -h /workspace/app/build-android/libgenerals.so | grep Machine | awk '{print $2}')
+          ARCH=$(readelf -h ${{ github.workspace }}/build-android/libgenerals.so | grep Machine | awk '{print $2}')
           if [ "$ARCH" != "AArch64" ]; then
             echo "::error::Wrong architecture: $ARCH (expected AArch64)"
             exit 1
@@ -237,14 +310,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: native-build-log
-          path: /workspace/app/build-android/native_build.log
+          path: ${{ github.workspace }}/build-android/native_build.log
           retention-days: 7
 
       - name: Save native libraries
         uses: actions/upload-artifact@v4
         with:
           name: native-libraries
-          path: /workspace/app/build-android/
+          path: ${{ github.workspace }}/build-android/
           retention-days: 7
 
   # Stage 5: APK Packaging
@@ -260,29 +333,54 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Setup Android SDK and NDK
+        id: setup-sdk
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          api-level: ${{ env.ANDROID_API }}
+          ndk-version: ${{ env.NDK_PACKAGE }}
+          build-tools: 34.0.0
+          cmake-version: 3.22.1
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_API }}
+            build-tools;34.0.0
+            ndk;${{ env.NDK_PACKAGE }}
+            cmake;3.22.1
+
+      - name: Export Android SDK/NDK paths
+        run: |
+          echo "ANDROID_HOME=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=${{ steps.setup-sdk.outputs.android-home }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=${{ steps.setup-sdk.outputs.android-ndk-home }}" >> $GITHUB_ENV
+
+      - name: Accept SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+
+      - name: Setup Gradle
+        uses: actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
       - name: Restore native libraries
         uses: actions/download-artifact@v4
         with:
           name: native-libraries
-          path: /workspace/app/build-android
-
-      - name: Set environment
-        run: |
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> $GITHUB_ENV
+          path: ${{ github.workspace }}/build-android
 
       - name: Package APK
         run: |
-          cd /workspace/app
+          cd ${{ github.workspace }}
           chmod +x GeneralsMD/Code/Tools/android-packages.sh
           ./GeneralsMD/Code/Tools/android-packages.sh \
-            --build /workspace/app/build-android \
+            --build ${{ github.workspace }}/build-android \
             --config Release \
-            --out /workspace/app/artifacts 2>&1 | tee apk_package.log
+            --out ${{ github.workspace }}/artifacts 2>&1 | tee apk_package.log
 
       - name: Verify APK
         run: |
-          APK_PATH="/workspace/app/artifacts/ZeroHourReforged.apk"
+          APK_PATH="${{ github.workspace }}/artifacts/ZeroHourReforged.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::APK not found at $APK_PATH"
             exit 1
@@ -335,14 +433,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: apk-package-log
-          path: /workspace/app/apk_package.log
+          path: ${{ github.workspace }}/apk_package.log
           retention-days: 7
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZeroHourReforged-APK
-          path: /workspace/app/artifacts/ZeroHourReforged.apk
+          path: ${{ github.workspace }}/artifacts/ZeroHourReforged.apk
           retention-days: 30
 
   # Stage 6: Validation
@@ -356,11 +454,11 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ZeroHourReforged-APK
-          path: /workspace/app/artifacts
+          path: ${{ github.workspace }}/artifacts
 
       - name: Final validation
         run: |
-          APK_PATH="/workspace/app/artifacts/ZeroHourReforged.apk"
+          APK_PATH="${{ github.workspace }}/artifacts/ZeroHourReforged.apk"
           
           echo "=== Final APK Validation ==="
           echo "File: $APK_PATH"
@@ -450,7 +548,7 @@ jobs:
 
       - name: Generate validation report
         run: |
-          cat > /workspace/app/artifacts/validation_report.txt << 'EOF'
+          cat > ${{ github.workspace }}/artifacts/validation_report.txt << 'EOF'
           Zero Hour Reforged Android Build Validation Report
           ==================================================
           Build Date: $(date -u)
@@ -458,8 +556,8 @@ jobs:
           Branch: ${{ github.ref_name }}
           
           APK: ZeroHourReforged.apk
-          Size: $(stat -c%s /workspace/app/artifacts/ZeroHourReforged.apk) bytes
-          SHA256: $(sha256sum /workspace/app/artifacts/ZeroHourReforged.apk | cut -d' ' -f1)
+          Size: $(stat -c%s ${{ github.workspace }}/artifacts/ZeroHourReforged.apk) bytes
+          SHA256: $(sha256sum ${{ github.workspace }}/artifacts/ZeroHourReforged.apk | cut -d' ' -f1)
           
           Package: io.github.olcayseygan.ZeroHourReforged
           Activity: io.github.olcayseygan.ZeroHourReforged.NativeActivity
@@ -493,13 +591,13 @@ jobs:
           
           Validation: PASSED
           EOF
-          cat /workspace/app/artifacts/validation_report.txt
+          cat ${{ github.workspace }}/artifacts/validation_report.txt
 
       - name: Upload validation report
         uses: actions/upload-artifact@v4
         with:
           name: validation-report
-          path: /workspace/app/artifacts/validation_report.txt
+          path: ${{ github.workspace }}/artifacts/validation_report.txt
           retention-days: 30
 
   # Stage 7: Summary
@@ -533,7 +631,7 @@ jobs:
         with:
           name: all-build-logs
           path: |
-            /workspace/app/build-android/*.log
-            /workspace/app/*.log
-            /workspace/app/artifacts/*.txt
+            ${{ github.workspace }}/build-android/*.log
+            ${{ github.workspace }}/*.log
+            ${{ github.workspace }}/artifacts/*.txt
           retention-days: 7
