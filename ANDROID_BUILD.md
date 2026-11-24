@@ -307,3 +307,25 @@ does not drift out of date in two places.
 ## License
 
 GPL-3.0-or-later. See LICENSE.md and NOTICE.md.
+
+## Testing the launcher
+
+`android-packages.sh` generates a Gradle module; its tests run on the build host:
+
+```bash
+cd android && ./gradlew :app:testReleaseUnitTest
+```
+
+Most of them are pure Kotlin (`AppearanceAndToneTest`, `CompatibilityPresentationTest`,
+`LayoutRulesTest`, `WcagContrastTest`, `ComposePathUsageTest`, `ComposeResourceLoadTest`,
+`ThemeContractTest`).  `LauncherStartupTest` is different: it uses Robolectric to build the real
+`SetupActivity` and `CompatibilityActivity` against the packaged manifest, resources and Compose
+tree, so a launcher that throws while composing fails here instead of on a device.  It covers a cold
+start, background/foreground, and recreation from a saved bundle.
+
+The APK records the commit it was built from (`BuildConfig.SOURCE_COMMIT`, exported by the workflow
+as `ZH_SOURCE_COMMIT`); `NativeApplication` logs it as its first line:
+
+```bash
+adb logcat -s ZeroHourReforged | head -3
+```

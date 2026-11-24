@@ -161,6 +161,45 @@ Ordered by what stands between the current APK and a playable game.
     are long dead, and LAN play over Wi-Fi has not been tried against a desktop
     build.
 
+## The launcher's first frame (fixed)
+
+The launcher used to close itself on every supported device: the system splash appeared, the
+process died, and the home screen came back.  The cause was one call -
+`ApplicationHeader` loading the application icon with `painterResource(R.mipmap.ic_launcher)`.
+`minSdk` is 34, so that mipmap resolves to the adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml`),
+which is neither a `<vector>` nor a bitmap; Compose refused it with
+
+    java.lang.IllegalArgumentException: Only VectorDrawables and rasterized asset types are
+    supported ex. PNG, JPG, WEBP
+        at androidx.compose.ui.res.PainterResources_androidKt.loadVectorResource
+        at ...ui.components.ApplicationHeaderKt.ApplicationHeader(ApplicationHeader.kt:67)
+        at ...ui.screens.launcher.LauncherScreenKt$LauncherScreen$5.invoke(LauncherScreen.kt:126)
+
+thrown while `LauncherScreen` composed, before the first frame.  The APK, the manifest, the theme
+contract and every static check were green: a resource id is resolved at runtime, so nothing in the
+build could see it.
+
+The icon is now drawn the way the system draws it - `@color/ic_launcher_background` behind the
+`@drawable/ic_launcher_foreground` vector - which is the same artwork and both layers are loadable.
+
+Three things now fail instead of the application:
+
+- `LauncherStartupTest` (Robolectric, API 34) builds the real `SetupActivity` and
+  `CompatibilityActivity` against the real manifest, resources and Compose tree, and fails if the
+  startup path throws.  It also drives background/foreground and recreation from a saved bundle,
+  because a launcher that opens but dies on the way back is equally broken.
+- `ComposeResourceLoadTest` states the rule directly: no `painterResource`/`imageResource` call may
+  address a mipmap, and anything loaded from `drawable/` must be a vector or a bitmap.
+- `NativeApplication` logs every startup stage under the `ZeroHourReforged` tag, and installs an
+  uncaught-exception handler that writes the full trace before the platform handler runs, so the
+  next crash arrives as a trace rather than as "it closed".
+
+`BuildConfig.SOURCE_COMMIT` (the commit the APK was built from) is logged as the first line, so an
+installed APK can be identified instead of assumed to be the newest build.
+
+What is still unverified: the same thing as before - that all of this happens on a device.  The
+launcher is exercised on the host, not on hardware.
+
 ## How to check the build yourself
 
 ```bash

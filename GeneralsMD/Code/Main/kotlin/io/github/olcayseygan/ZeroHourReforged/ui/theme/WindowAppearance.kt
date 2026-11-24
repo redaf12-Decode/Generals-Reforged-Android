@@ -24,6 +24,7 @@ import android.content.ContextWrapper
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.util.Log
 import android.view.View
 import android.view.Window
 import android.view.WindowInsetsController
@@ -71,6 +72,8 @@ internal fun ApplyWindowAppearance(colorScheme: ColorScheme) {
     ) > 0.5f
 
     LaunchedEffect(background, lightBars) {
+        Log.i(TAG, "ApplyWindowAppearance: background=#" + Integer.toHexString(background)
+                + " lightBars=" + lightBars)
         activity.window.applyAppearance(background, lightBars)
     }
 }
@@ -104,6 +107,7 @@ internal fun ApplyWindowAppearance(colorScheme: ColorScheme) {
  */
 @Suppress("DEPRECATION")
 internal fun Activity.enableEdgeToEdgeWindow() {
+    Log.i(TAG, "enableEdgeToEdgeWindow: sdk=" + Build.VERSION.SDK_INT)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         window.setDecorFitsSystemWindows(false)
     } else {
@@ -154,6 +158,9 @@ private fun Window.applyAppearance(background: Int, lightBars: Boolean) {
         }
     }
 }
+
+/** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
+private const val TAG = "ZeroHourReforged"
 
 /** The Activity hosting this context, or null if there is none (a preview, a plain view tree). */
 private tailrec fun Context.findActivity(): Activity? = when (this) {

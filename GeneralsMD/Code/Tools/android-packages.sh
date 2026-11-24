@@ -438,6 +438,12 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        // The commit this APK was built from. NativeApplication logs it as its first line, so an
+        // installed APK identifies itself instead of being trusted to be the newest artifact; the
+        // workflow passes the commit in, and an unset value says so rather than guessing.
+        val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
+
         ndk {
             abiFilters.add("arm64-v8a")
         }
@@ -484,6 +490,14 @@ android {
         // Turns on the Compose compiler for this module.  The compiler itself comes from the
         // org.jetbrains.kotlin.plugin.compose plugin, not from a dependency.
         compose = true
+        // BuildConfig.SOURCE_COMMIT: the commit the APK was built from.
+        buildConfig = true
+    }
+
+    testOptions {
+        // Robolectric launches the real Activities against the packaged manifest and resources, so
+        // the launcher's startup path is executed in CI instead of only compiled.
+        unitTests.isIncludeAndroidResources = true
     }
 
     // Both halves are compiled for JDK 17; the Kotlin plugin fails the build when the Java target
@@ -554,8 +568,13 @@ dependencies {
 
     // The launcher's host-JVM tests (appearance, status tones, byte formatting, palette contrast,
     // layout breakpoints, compatibility presentation). Pure Kotlin, no Android types, so they run on
-    // the build host with :app:testDebugUnitTest.
+    // the build host.
     testImplementation("junit:junit:4.13.2")
+    // LauncherStartupTest builds the real SetupActivity/CompatibilityActivity and composes the real
+    // screens.  That is the only check that would have caught the launcher dying on its first frame
+    // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
+    // sees.
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
 EOF
 

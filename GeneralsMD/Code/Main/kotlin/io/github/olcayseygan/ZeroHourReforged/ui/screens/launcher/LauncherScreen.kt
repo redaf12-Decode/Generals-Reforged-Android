@@ -18,7 +18,9 @@
 
 package io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher
 
+import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +77,9 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
+/** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
+private const val TAG = "ZeroHourReforged"
+
 @Composable
 fun LauncherScreen(
     state: LauncherUiState,
@@ -93,6 +98,9 @@ fun LauncherScreen(
     // The confirmation is screen-local: it is a question about one tap, not part of the
     // installation state, and the Activity never needs to know it was asked.
     var confirmingClear by remember { mutableStateOf(false) }
+
+    // The last startup stage: the launcher is composed and its first frame is being laid out.
+    LaunchedEffect(Unit) { Log.i(TAG, "LauncherScreen: first composition") }
 
     if (error != null) {
         ErrorDialog(

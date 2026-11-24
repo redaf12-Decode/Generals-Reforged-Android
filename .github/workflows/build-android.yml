@@ -3,7 +3,12 @@ name: Build Android APK
 on:
   push:
     branches:
+      # The port branch and the branch the application is currently developed on.  Without the
+      # second, a push to it ran nothing and the next APK anyone installed was whatever the last
+      # unrelated run had produced - which is how a build that crashed on its first frame was
+      # installed as if it were current.
       - "Kilo/Android-Port-Completion"
+      - "Kilo/dist-code-link-fix"
   pull_request:
     branches:
       - "main"
@@ -226,10 +231,21 @@ jobs:
 
       - name: Package Android APK
         shell: bash
+        env:
+          # Compiled into BuildConfig.SOURCE_COMMIT and logged by NativeApplication as its first
+          # line, so `adb logcat -s ZeroHourReforged` names the commit an installed APK came from.
+          ZH_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           mkdir -p artifacts logs
           chmod +x GeneralsMD/Code/Tools/android-packages.sh
+
+          # The APK must be built from the commit this run is for: a stale checkout would produce a
+          # stale APK that every check below would still pass.
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" || {
+            echo "::error::The checkout is not at ${GITHUB_SHA}; the APK would not match this run"
+            exit 1
+          }
 
           GeneralsMD/Code/Tools/android-packages.sh \
             --build "${GITHUB_WORKSPACE}/build-android" \
@@ -370,6 +386,13 @@ jobs:
               sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
           )
 
+          # The link-time gate runs on the build tree; this runs it again on the bytes that are
+          # actually packaged.  A stub zlib or a stale object that the link accepted would fail here
+          # with `_dist_code`/`_length_code` undefined or with a libz.so in the APK, which is the
+          # failure the gate exists for.
+          ANDROID_NDK_HOME="${ANDROID_NDK_HOME}" bash \
+            GeneralsMD/Code/Tools/verify-android-libs.sh "${TMP}/lib/arm64-v8a"
+
           APK_SIZE="$(stat -c%s "${APK}")"
           APK_SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
 
@@ -398,15 +421,35 @@ jobs:
           - Every packaged native library is AArch64
           - Only the engine's libraries are packaged (optional Compose backport allowed)
           - Every non-system DT_NEEDED dependency of libgenerals.so is packaged
+          - The APK's own libraries leave no zlib internal (_dist_code, _length_code, _tr_*)
+            undefined, export none, and package no libz.so/liblzhl.so
           - Theme contract: styles, activity themes, inheritance, night configuration and strings
+          - Launcher startup: SetupActivity and CompatibilityActivity compose, survive
+            background/foreground, and are recreated from saved state (Robolectric, API 34)
 
           Not verified:
           - Installation or launch on a physical Android device
+          - SDL3 initialisation, libgenerals.so loading and the engine's first rendered frame
           - Runtime graphics/audio behavior
           - Touch controls, game data access, networking or gameplay
 
-          Status: APK-PACKAGED AND STATICALLY VALIDATED; NOT DEVICE-TESTED
+          Status: APK-PACKAGED AND STATICALLY VALIDATED; LAUNCHER EXERCISED ON THE HOST;
+                  NOT DEVICE-TESTED
           EOF
+
+          {
+            echo "### Zero Hour Reforged Android build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Source commit | \`${GITHUB_SHA}\` |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
+            echo "| APK size | ${APK_SIZE} bytes |"
+            echo
+            echo "Command-compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an installed"
+            echo "APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
 
           cat artifacts/validation_report.txt
           ccache --show-stats

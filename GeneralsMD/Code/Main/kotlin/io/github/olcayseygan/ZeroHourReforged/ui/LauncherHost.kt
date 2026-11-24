@@ -18,6 +18,7 @@
 
 package io.github.olcayseygan.ZeroHourReforged.ui
 
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
@@ -49,6 +50,11 @@ class LauncherHost(
     private val callbacks: Callbacks,
 ) {
 
+    private companion object {
+        /** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
+        const val TAG = "ZeroHourReforged"
+    }
+
     /** What a tap on the launcher means; implemented by the Activity. */
     interface Callbacks {
         fun onSelectFolder()
@@ -59,6 +65,10 @@ class LauncherHost(
         fun onLaunchGame()
         fun onClearFolder()
         fun onShowRequirements()
+    }
+
+    init {
+        Log.i(TAG, "LauncherHost: created")
     }
 
     private var state by mutableStateOf(LauncherUiState())
@@ -78,7 +88,9 @@ class LauncherHost(
         // Before setContent: this re-lays out the window, so doing it after the first frame would
         // make the drawn content jump by the height of the system bars. The game Activity never
         // calls this - SDL owns its surface geometry.
+        Log.i(TAG, "LauncherHost.install: enabling edge-to-edge")
         activity.enableEdgeToEdgeWindow()
+        Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
             ZeroHourTheme(appearance = appearance, dynamicColor = dynamicColor) {
                 LauncherScreen(
@@ -96,6 +108,7 @@ class LauncherHost(
                 )
             }
         }
+        Log.i(TAG, "LauncherHost.install: content set")
     }
 
     /**

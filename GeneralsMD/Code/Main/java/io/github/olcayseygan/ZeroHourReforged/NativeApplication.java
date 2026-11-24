@@ -12,13 +12,44 @@ public class NativeApplication extends Application {
 
     private static final String TAG = "ZeroHourReforged";
 
+    /** Guards against installing the logger twice in a process that runs onCreate again. */
+    private static boolean crashLoggerInstalled;
+
     @Override
     public void onCreate() {
         super.onCreate();
-        Log.i(TAG, "NativeApplication.onCreate");
+        // One line that identifies the running build: an APK that was installed from a stale
+        // artifact is otherwise indistinguishable from a fresh one, and the launcher is remote from
+        // the build it came from. `adb logcat -s ZeroHourReforged` shows the commit it was built
+        // from.
+        Log.i(TAG, "NativeApplication.onCreate: process=" + getProcessName()
+                + " commit=" + BuildConfig.SOURCE_COMMIT);
+        installCrashLogger();
+    }
 
-        // Initialize any global state here
-        // Set up crash reporting, analytics, etc.
+    /**
+     * Logs an uncaught exception with its full stack trace, then hands it to the platform handler.
+     *
+     * <p>It exists because the launcher crashing during its first composition looks exactly like the
+     * application closing itself: logcat holds the trace, but only if something writes it, and a
+     * trace logged here is never filtered out of a report. Nothing is swallowed - the previous
+     * handler still runs, so the process still dies exactly as it would have.
+     */
+    private void installCrashLogger() {
+        if (crashLoggerInstalled) {
+            return;
+        }
+        crashLoggerInstalled = true;
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread thread, Throwable throwable) {
+                Log.e(TAG, "FATAL: uncaught exception on thread '" + thread.getName() + "'", throwable);
+                if (previous != null) {
+                    previous.uncaughtException(thread, throwable);
+                }
+            }
+        });
     }
 
     @Override

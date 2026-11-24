@@ -91,9 +91,14 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // A non-null bundle means the system killed the process and recreated the screen; the state
+        // itself is re-read from disk below, so this is recorded rather than restored.
+        Log.i(TAG, "SetupActivity.onCreate: savedState=" + (savedInstanceState != null)
+                + " commit=" + BuildConfig.SOURCE_COMMIT);
         host = new LauncherHost(this, this);
+        Log.i(TAG, "SetupActivity.onCreate: installing the Compose tree");
         host.install();
-        Log.i(TAG, "SetupActivity.onCreate");
+        Log.i(TAG, "SetupActivity.onCreate: Compose tree installed");
         refreshStatus();
         String failure = getIntent() != null
                 ? getIntent().getStringExtra(EXTRA_STORAGE_FAILURE) : null;
@@ -112,6 +117,19 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     protected void onRestart() {
         super.onRestart();
         Log.i(TAG, "SetupActivity.onRestart");
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Recorded because a launcher that draws but never gains focus looks like a frozen screen.
+        Log.i(TAG, "SetupActivity.onWindowFocusChanged: hasFocus=" + hasFocus);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        Log.i(TAG, "SetupActivity.onSaveInstanceState");
     }
 
     @Override

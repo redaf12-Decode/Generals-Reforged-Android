@@ -19,9 +19,12 @@
 package io.github.olcayseygan.ZeroHourReforged.ui.components
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +48,15 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.spacing
  * screen the player sees and it should look like the app they tapped, so the identity is preserved
  * rather than redesigned. It is decorative here (the title beside it already names the application),
  * so it is excluded from the accessibility tree instead of being announced twice.
+ *
+ * <p>It is drawn as the system draws it - the icon's background colour with its foreground layer on
+ * top - rather than loaded with `painterResource(R.mipmap.ic_launcher)`. On every supported device
+ * that mipmap resolves to the adaptive icon, `mipmap-anydpi-v26/ic_launcher.xml`, which is neither a
+ * vector nor a bitmap: `painterResource` cannot decode it and throws
+ * `IllegalArgumentException: Only VectorDrawables and rasterized asset types are supported` while
+ * the launcher composes, which kills the process before the first frame. The two layers of the
+ * adaptive icon are both loadable (a `<vector>` and a `<color>`), so the same artwork is safe here.
+ * `ComposeResourceLoadTest` fails if a `painterResource` call addresses a mipmap again.
  *
  * <p>The subtitle is deliberately quiet: `bodyMedium` in `onSurfaceVariant`. A launcher's identity
  * block is not the screen's subject - the installation state below it is - so the title is the only
@@ -63,13 +76,18 @@ internal fun ApplicationHeader(
         horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(
-            painter = painterResource(R.mipmap.ic_launcher),
-            contentDescription = null,
+        Box(
             modifier = Modifier
                 .size(56.dp)
-                .clip(MaterialTheme.shapes.medium),
-        )
+                .clip(MaterialTheme.shapes.medium)
+                .background(colorResource(R.color.ic_launcher_background)),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.hairline)) {
             Text(
                 text = title,
