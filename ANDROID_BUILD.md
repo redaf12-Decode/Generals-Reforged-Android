@@ -155,8 +155,56 @@ goes into its own internal storage.
 
 `.github/workflows/build-android.yml` ("Build Android APK") is the workflow that
 builds this port: it vendors, configures, builds, packages, then validates the
-APK (package name, launch activity, SDK levels, AArch64 ELF, every non-system
-`DT_NEEDED` present) and uploads the APK, the validation report and the logs.
+APK (package name, launch activity, SDK levels, arm64-v8a only, AArch64 ELF for
+every packaged library, only the engine's libraries packaged, every non-system
+`DT_NEEDED` present, and the theme/manifest contract) and uploads the APK, the
+validation report and the logs.
+
+### Kotlin and Compose dependencies
+
+The APK's launcher is Compose, so the Gradle step downloads Kotlin, the Compose
+BOM and the AndroidX artifacts the first time a dependency version changes.
+Versions are all explicit and pinned (`app/build.gradle.kts` in
+`Tools/android-packages.sh`: AGP 8.5.0, Gradle 8.9 pinned by distribution
+checksum, Kotlin 2.1.0, Compose BOM 2024.09.03), and the repositories are
+declared once, in `settings.gradle.kts` (`google()`, `mavenCentral()`,
+`gradlePluginPortal()`, with `FAIL_ON_PROJECT_REPOS`).
+
+Between runs, `gradle/actions/setup-gradle` restores the Gradle home, so the
+artifacts are downloaded once per change instead of once per run; entries no
+build has touched for a week are pruned.  The workflow then proves the cache is
+complete by re-resolving the release runtime classpath and recompiling the
+Kotlin with `--offline`:
+
+```bash
+cd android
+./gradlew --offline :app:dependencies --configuration releaseRuntimeClasspath
+./gradlew --offline :app:compileReleaseKotlin
+```
+
+The same two commands work locally once a build has run, and fail (as they
+should) on a cold Gradle home.
+
+### Fonts
+
+The APK ships no font.  Android has no fontconfig, so
+`GeneralsMD/Code/Main/AndroidMain.cpp` registers the device's own
+`/system/fonts` faces (`registerSystemFonts`) when the overlay carries none;
+bundled fonts in `Main/res/fonts` are registered first and win, so adding one is
+a drop-in change.  `android-packages.sh` says so instead of warning, and fails
+the build if a future change removes that engine fallback while no font is
+bundled - the only case in which the game would draw no text.
+
+### Compose's native backport
+
+`androidx.graphics:graphics-path` (pulled in by Compose's `ui-graphics`) ships
+`libandroidx.graphics.path.so`, the native half of the `PathIterator` backport.
+It is excluded from the APK because it is unreachable: from API 34 Compose
+iterates paths with the platform `android.graphics.PathIterator`, `minSdk` is
+34, and no screen here uses `androidx.compose.ui.graphics.Path`.
+`ComposePathUsageTest` fails if either premise changes; the APK validation
+accepts the library as an allowed optional one (and still requires it to be
+AArch64), so re-enabling it needs no change to the workflow.
 
 `.github/workflows/android-ci.yml` is the older workflow, with an emulator step
 that has never run to completion.  See `docs/porting/android-status.md` for the

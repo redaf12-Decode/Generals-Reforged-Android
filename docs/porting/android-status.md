@@ -57,9 +57,21 @@ that runs.
   install-folder validator, SAF URI shapes, picker decision, preflight); the
   build workflow runs it before packaging and refuses an APK that declares a
   storage permission.
-- **CI.** `.github/workflows/build-android.yml` configures, builds, packages and
+- **Theme contract.** A theme is a runtime string reference, so a missing style,
+  a dropped night configuration or a game surface inheriting the presentation
+  theme is a green build and a broken screen.  Two checks cover it: the host
+  test `ThemeContractTest` reads the staged manifest and `res` (styles, parents,
+  night overrides, colour references, activity assignments) and
+  `Tools/verify-android-themes.py` resolves the packaged resource ids back to
+  names in the APK, where `aapt dump xmltree` alone only prints numbers.
+- **[CI](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/workflows/build-android.yml).**
+  `.github/workflows/build-android.yml` configures, builds, packages and
   statically validates the APK (package name, launchable activity, SDK levels,
-  AArch64 ELF, every non-system `DT_NEEDED` present).
+  arm64-v8a as the only ABI, AArch64 ELF for every packaged library, only the
+  engine's libraries packaged, every non-system `DT_NEEDED` present, the theme
+  contract above).  Kotlin and Compose artifacts are cached between runs
+  (`gradle/actions/setup-gradle`) and the workflow proves the cache is complete
+  by re-resolving and recompiling with `--offline`.
 
 ## What is missing
 

@@ -98,10 +98,15 @@
           process-wide state, so the game process is ended when the game finishes (NativeActivity
           .onDestroy); keeping the launcher in the application's process means that ending the game
           never takes the launcher down with it.
+
+          Its theme is the fullscreen game theme, named here rather than inherited from
+          <application>, so a change to the application default can never put a presentation window
+          (and its system bars) behind the SDL surface.  ThemeContractTest enforces that.
         -->
         <activity
             android:name="io.github.olcayseygan.ZeroHourReforged.NativeActivity"
             android:label="@string/app_name"
+            android:theme="@style/Theme.ZeroHourReforged"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
             android:screenOrientation="landscape"
             android:launchMode="singleTop"

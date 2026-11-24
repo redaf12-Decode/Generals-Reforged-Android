@@ -110,10 +110,16 @@ jobs:
             ninja-build \
             file
 
+      # Dependency caching: setup-gradle restores and saves the Gradle home, so the Kotlin and
+      # Compose artifacts the app's build downloads are fetched once per dependency change instead
+      # of once per run.  Cleanup prunes entries no build has touched for a week, so the cache does
+      # not grow without bound.  The offline check below proves the restored cache is complete.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
       - name: Restore compiler cache
         uses: actions/cache@v4
@@ -231,6 +237,24 @@ jobs:
             --out "${GITHUB_WORKSPACE}/artifacts" \
             2>&1 | tee logs/apk-package.log
 
+      - name: Verify offline dependency resolution
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The packaging step resolved every Kotlin and Compose artifact, so the Gradle home this
+          # job restored now holds them.  Resolving again with --offline proves the cache is
+          # complete: a later run needs the network only for what changed since the last one.
+          LOG="${GITHUB_WORKSPACE}/logs/gradle-offline-dependencies.log"
+          cd "${GITHUB_WORKSPACE}/android"
+          ./gradlew --offline --no-daemon --console=plain \
+            :app:dependencies --configuration releaseRuntimeClasspath > "${LOG}"
+          # Both halves of the build have to be in the cache: the BOM-pinned Compose artifacts and
+          # the Kotlin runtime the Compose compiler plugin generates calls into.
+          grep -q "androidx.compose.material3:material3" "${LOG}"
+          grep -q "org.jetbrains.kotlin:kotlin-stdlib" "${LOG}"
+          ./gradlew --offline --no-daemon --console=plain :app:compileReleaseKotlin
+          echo "Offline resolution OK: release runtime classpath and Kotlin compilation"
+
       - name: Validate APK, ABI and runtime dependencies
         shell: bash
         run: |
@@ -256,21 +280,12 @@ jobs:
           printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
 
           # The launcher is Compose (Material 3), hosted by SetupActivity, and the system
-          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources:
-          # a missing declaration or an unstaged strings file would leave the launcher blank, so
-          # the packaged artefacts are checked, not just the source tree.
-          MANIFEST_TREE="$("${AAPT}" dump xmltree "${APK}" AndroidManifest.xml)"
-          grep -qF "ZeroHourReforged.CompatibilityActivity" <<< "${MANIFEST_TREE}" || {
-            echo "::error::the compatibility screen is not declared in the packaged manifest"
-            exit 1
-          }
-          RESOURCES="$("${AAPT}" dump --values resources "${APK}")"
-          for string in setup_select_folder setup_select_generals_folder compat_title; do
-            grep -qF "string/${string}" <<< "${RESOURCES}" || {
-              echo "::error::the launcher's string ${string} was not packaged"
-              exit 1
-            }
-          done
+          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources.
+          # A theme is a runtime string reference: a style that was never packaged, a dropped night
+          # configuration or a game surface that inherits the presentation theme is a green build
+          # and a broken screen, and `aapt dump xmltree` prints only the compiled resource id - so
+          # the ids are resolved back to names by the verifier instead of grepped.
+          python3 GeneralsMD/Code/Tools/verify-android-themes.py --apk "${APK}" --aapt "${AAPT}"
 
           # No storage permission: the launcher copies the folder the player picks through the
           # Storage Access Framework into the app's own storage, and the engine is rooted there.
@@ -290,6 +305,19 @@ jobs:
           test -s "${MAIN_LIB}"
           test -s "${CXX_LIB}"
 
+          # A dependency's AAR can carry JNI code for ABIs this build never targets.  abiFilters is
+          # what keeps it out; this fails if one leaks in, instead of letting a library nobody
+          # vetted sit under a directory no other check looks at.
+          mapfile -t ABI_DIRS < <(
+            unzip -Z1 "${APK}" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u
+          )
+          for abi_dir in "${ABI_DIRS[@]}"; do
+            if [[ "${abi_dir}" != "${ANDROID_ABI}" ]]; then
+              echo "::error::the APK packages a foreign ABI: lib/${abi_dir}"
+              exit 1
+            fi
+          done
+
           mapfile -t APK_LIBS < <(
             find "${TMP}/lib/arm64-v8a" -maxdepth 1 -type f -name '*.so' -print
           )
@@ -304,6 +332,20 @@ jobs:
               exit 1
             }
           done
+
+          # The native payload is the engine's own libraries, plus at most the Compose backport that
+          # app/build.gradle.kts documents (excluded today; allowed so re-enabling it does not need
+          # a change here).  Anything else means a dependency started shipping JNI code that
+          # nothing in this repository has vetted, and the AArch64 rule above would happily pass it.
+          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so "
+          for lib in "${APK_LIBS[@]}"; do
+            base="$(basename "${lib}")"
+            if [[ "${ALLOWED_LIBS}" != *" ${base} "* ]]; then
+              echo "::error::unexpected native library in the APK: ${base}"
+              exit 1
+            fi
+          done
+          echo "Native payload: $(basename -a "${APK_LIBS[@]}" | tr '\n' ' ')"
 
           # Verify every non-system DT_NEEDED entry of libgenerals.so is
           # actually present in the APK. Do not require optional libraries
@@ -352,8 +394,11 @@ jobs:
           - No storage permission is declared (the folder is staged through the SAF picker)
           - libgenerals.so is present
           - libc++_shared.so is present
+          - Only the arm64-v8a ABI is packaged
           - Every packaged native library is AArch64
+          - Only the engine's libraries are packaged (optional Compose backport allowed)
           - Every non-system DT_NEEDED dependency of libgenerals.so is packaged
+          - Theme contract: styles, activity themes, inheritance, night configuration and strings
 
           Not verified:
           - Installation or launch on a physical Android device

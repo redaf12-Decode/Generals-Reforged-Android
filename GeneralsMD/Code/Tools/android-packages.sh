@@ -223,15 +223,25 @@ say "  Staged $(find "$KOTLIN_TEST" -name '*.kt' | wc -l) Kotlin test files"
 # --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
 say "Staging runtime assets..."
 
-# Fonts: Android has no fontconfig, so the ones in the APK are the only ones GlyphRasteriserClass
-# can use.  They go into the overlay, which AndroidMain extracts and registers at start-up.
+# Fonts: Android has no fontconfig, so GlyphRasteriserClass can use only two sources - fonts bundled
+# in the overlay (registered first, so they win) and the device's own /system/fonts faces, which
+# AndroidMain.cpp's registerSystemFonts() registers when the APK carries none.  This repository
+# ships no font on purpose: every Android device carries Roboto and the Noto/Droid fallbacks, so a
+# bare build draws text, and bundling a face (a metric-compatible substitute for Arial, say) remains
+# an option this script picks up automatically.  So "no bundled fonts" is the supported
+# configuration, not a degraded one - and it is only safe while the engine still has that fallback,
+# which is what the check below protects.
 FONTS_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res/fonts"
-mkdir -p "$ASSETS_OVERLAY/fonts"
-if [[ -d "$FONTS_SRC" ]]; then
+if compgen -G "$FONTS_SRC/*.ttf" > /dev/null || compgen -G "$FONTS_SRC/*.otf" > /dev/null; then
+    mkdir -p "$ASSETS_OVERLAY/fonts"
     cp -R "$FONTS_SRC"/. "$ASSETS_OVERLAY/fonts/"
-    say "  Staged $(find "$ASSETS_OVERLAY/fonts" -maxdepth 1 -name '*.ttf' -o -name '*.otf' | wc -l) font files"
+    say "  Staged $(find "$ASSETS_OVERLAY/fonts" -maxdepth 1 \( -name '*.ttf' -o -name '*.otf' \) | wc -l) bundled font files"
 else
-    say "  WARNING: no fonts at $FONTS_SRC; the game will draw no text"
+    if ! grep -q "registerSystemFonts" "$PROJECT_ROOT/GeneralsMD/Code/Main/AndroidMain.cpp"; then
+        fail "no bundled fonts in $FONTS_SRC and AndroidMain.cpp no longer registers the device's
+      system fonts: the game would draw no text"
+    fi
+    say "  No bundled fonts (none shipped): the engine registers the device's own /system/fonts faces"
 fi
 
 # dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
@@ -488,10 +498,20 @@ android {
             // Keep the manifest's extractNativeLibs=false: the libraries are mapped straight out of
             // the APK, which is what lets SDLActivity find libgenerals.so in nativeLibraryDir.
             useLegacyPackaging = false
-            // androidx.graphics:graphics-path (a dependency of Compose's ui-graphics) ships a JNI
-            // library that only Compose's Path.iterator() reaches.  No screen here iterates a Path
-            // (and animation-core's PathEasing is never instantiated), and the APK's native payload
-            // must stay the engine's own libraries, so it is dropped.
+            // libandroidx.graphics.path.so comes from androidx.graphics:graphics-path, a dependency
+            // of Compose's ui-graphics.  It is the native half of the PathIterator backport:
+            // ConicConverter's JNI is reached only from Compose's Path.iterator(), and Compose only
+            // takes that backport below API 34 - from API 34 on it uses the platform's
+            // android.graphics.PathIterator.  minSdk is 34 here, so the library is unreachable, and
+            // no screen in this app touches androidx.compose.ui.graphics.Path at all
+            // (ComposePathUsageTest fails if one starts to).
+            //
+            // Re-enable it by deleting this line when either changes: minSdk drops below 34, or a
+            // screen iterates a Path (Path.iterator(), PathMeasure over a Path, PathParser output).
+            // Then the APK must carry the library, or any build with a lower minSdk dies with
+            // UnsatisfiedLinkError the first time such a screen iterates a path.  build-android.yml
+            // accepts it as an allowed optional library and still requires it to be AArch64, so
+            // re-enabling needs no change to the workflow.
             excludes.add("**/libandroidx.graphics.path.so")
         }
     }
@@ -503,6 +523,13 @@ kotlin {
         // string.
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
+// rather than a copy of them, so the module directory is handed over explicitly instead of being
+// inferred from the JVM's working directory.
+tasks.withType<Test>().configureEach {
+    systemProperty("zerohour.module.dir", projectDir.absolutePath)
 }
 
 dependencies {
@@ -546,6 +573,10 @@ android.useAndroidX=true
 android.enableJetifier=false
 android.nonTransitiveRClass=true
 kotlin.code.style=official
+# Reuse task outputs between invocations (CI restores ~/.gradle through gradle/actions/setup-gradle),
+# and run independent tasks in parallel.  Neither changes what is produced, only how long it takes.
+org.gradle.caching=true
+org.gradle.parallel=true
 EOF
 
 # --- 12. Debug keystore ---
@@ -560,7 +591,12 @@ fi
 # --- 13. Generate Gradle wrapper ---
 say "Generating Gradle wrapper..."
 cd "$ANDROID_PROJECT"
-gradle wrapper --gradle-version 8.9 || fail "Failed to generate Gradle wrapper"
+# The wrapper is pinned to the published checksum of the 8.9 binary distribution, so ./gradlew
+# verifies what it downloads and every machine builds with the same Gradle.
+GRADLE_DISTRIBUTION_SHA256="d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab"
+gradle wrapper --gradle-version 8.9 \
+    --gradle-distribution-sha256-sum "$GRADLE_DISTRIBUTION_SHA256" \
+    || fail "Failed to generate Gradle wrapper"
 chmod +x gradlew
 
 # --- 14. Test and build with Gradle ---

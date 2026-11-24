@@ -190,10 +190,13 @@ jobs:
           cat manifest.xmltree
           grep -F "SetupActivity" manifest.xmltree
           grep -F "NativeActivity" manifest.xmltree
-          # The system requirements screen the launcher opens, and the theme it draws on.
           grep -F "CompatibilityActivity" manifest.xmltree
-          grep -F "Theme.ZeroHourReforged.Compatibility" manifest.xmltree
           grep -F "\":game\"" manifest.xmltree
+          # The system requirements screen the launcher opens, and the theme each Activity draws
+          # on.  xmltree prints android:theme as a compiled resource id, so the ids are resolved
+          # back to names by the verifier rather than grepped for the style names.
+          python3 GeneralsMD/Code/Tools/verify-android-themes.py \
+            --apk build-android/ZeroHourReforged.apk --aapt "$BT/aapt"
           grep -F "android.intent.category.LAUNCHER" manifest.xmltree
           # The launcher stages the picked folder through the SAF picker; no storage permission.
           if grep -qE "MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" manifest.xmltree; then
