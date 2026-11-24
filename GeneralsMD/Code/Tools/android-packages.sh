@@ -435,10 +435,11 @@ android {
 
     sourceSets {
         getByName("main") {
-            // Staged by android-packages.sh: the game's Java (plus SDL3's glue) and the launcher's
-            // Kotlin.  Both roots are compiled together, so the Java Activities can host the Compose
-            // tree and the Kotlin screens can read the Java storage classes.
-            java.srcDirs("src/main/java", "src/main/java-sdl")
+            // Staged by android-packages.sh: the game's Java (SDL3's glue lands in java/org/libsdl/app,
+            // which is why there is no second Java root) and the launcher's Kotlin.  Both are compiled
+            // together, so the Java Activities can host the Compose tree and the Kotlin screens can
+            // read the Java storage classes.
+            java.srcDirs("src/main/java")
             kotlin.srcDirs("src/main/kotlin")
         }
         getByName("test") {
