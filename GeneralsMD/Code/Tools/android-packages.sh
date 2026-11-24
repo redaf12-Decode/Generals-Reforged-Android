@@ -44,7 +44,9 @@ done
 [ -d "$BUILD_DIR" ] || fail "Build directory not found: $BUILD_DIR"
 [ -n "$OUT_DIR" ] || fail "--out <dir> required"
 
+# Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
+OUT_DIR=$(cd "$OUT_DIR" && pwd)
 
 # --- Locate Android SDK ---
 : "${ANDROID_HOME:?Set ANDROID_HOME to your Android SDK root}"
@@ -129,6 +131,19 @@ if [[ -z "$LIBCXX" ]]; then
 fi
 cp "$LIBCXX" "$JNILIBS/"
 say "  Staged: libc++_shared.so"
+
+# The CMake build keeps debug info (libgenerals.so is 322MB with it, 40MB without), and the APK
+# stores every library twice on API 34's default.  Strip the staged copies, not the build tree.
+# llvm-strip is a symlink to llvm-objcopy, so no -type f here.
+STRIP=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 3 -name llvm-strip 2>/dev/null | head -1)
+if [[ -n "$STRIP" ]]; then
+    for lib in "$JNILIBS"/*.so; do
+        "$STRIP" --strip-unneeded "$lib"
+    done
+    say "  Stripped $(ls "$JNILIBS"/*.so | wc -l) libraries with $(basename "$STRIP")"
+else
+    say "  WARNING: llvm-strip not found in the NDK; the APK will carry debug info"
+fi
 
 # --- 2. SDL3 Java Glue ---
 say "Staging SDL3 Java glue..."
@@ -240,12 +255,12 @@ fi
 # AndroidMain extracts it from assets/overlay on first run.  AAssetManager cannot list
 # subdirectories, so the file list is written beside it.
 OVERLAY_SRC="$BUILD_DIR/overlay"
-if [[ -d "$OVERLAY_SRC" ]]; then
-    cp -R "$OVERLAY_SRC"/. "$ASSETS_OVERLAY/"
-    say "  Staged the game overlay"
-else
-    say "  WARNING: no staged overlay at $OVERLAY_SRC (build the zh_overlay target)"
+if [[ ! -d "$OVERLAY_SRC" ]]; then
+    fail "no staged overlay at $OVERLAY_SRC — build the zh_overlay target first; without it the APK
+      carries none of the fork's Data/ or Art/, and the game starts on the retail files alone."
 fi
+cp -R "$OVERLAY_SRC"/. "$ASSETS_OVERLAY/"
+say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
 
 (
     cd "$ASSETS_OVERLAY"
@@ -294,6 +309,42 @@ cat > "$ANDROID_PROJECT/app/src/main/res/values/themes.xml" <<'EOF'
 </resources>
 EOF
 
+# --- 7b. Launcher icon ---
+# The manifest names @mipmap/ic_launcher and ic_launcher_round; nothing shipped them, so aapt2
+# failed the build with "resource mipmap/ic_launcher not found".  minSdk is 34, so the adaptive
+# form alone is enough: no per-density PNG has to be generated or checked in.
+mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26" "$ANDROID_PROJECT/app/src/main/res/drawable"
+for icon in ic_launcher ic_launcher_round; do
+    cat > "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26/$icon.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+EOF
+done
+
+cat > "$ANDROID_PROJECT/app/src/main/res/values/colors.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FF1B2B18</color>
+</resources>
+EOF
+
+# A gold chevron on the background colour: recognisable at 48dp, and it needs no binary asset.
+cat > "$ANDROID_PROJECT/app/src/main/res/drawable/ic_launcher_foreground.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFD8A62A"
+        android:pathData="M34,30 L74,30 L74,38 L34,38 Z M34,50 L74,50 L74,58 L34,58 Z M34,70 L58,70 L58,78 L34,78 Z" />
+</vector>
+EOF
+
 # --- 8. file_paths.xml for FileProvider ---
 mkdir -p "$ANDROID_PROJECT/app/src/main/res/xml"
 cat > "$ANDROID_PROJECT/app/src/main/res/xml/file_paths.xml" <<'EOF'
@@ -309,9 +360,9 @@ EOF
 # --- 9. build.gradle.kts ---
 say "Creating Gradle build files..."
 cat > "$ANDROID_PROJECT/build.gradle.kts" <<'EOF'
+// No Kotlin sources here: the game's Java classes are plain Java, so only AGP is needed.
 plugins {
     id("com.android.application") version "8.5.0" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.20" apply false
 }
 
 tasks.register("clean", Delete::class) {
@@ -341,7 +392,6 @@ EOF
 cat > "$ANDROID_PROJECT/app/build.gradle.kts" <<'EOF'
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -361,7 +411,7 @@ android {
     }
 
     signingConfigs {
-        debug {
+        getByName("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
@@ -380,14 +430,6 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
-        }
-    }
-
-    sourceSets {
-        main {
-            java.srcDirs = ["src/main/java"]
-            jniLibs.srcDirs = ["src/main/jniLibs"]
-            assets.srcDirs = ["src/main/assets"]
         }
     }
 

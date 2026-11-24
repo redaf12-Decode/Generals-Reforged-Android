@@ -343,6 +343,37 @@ static void registerBundledFonts(const std::string &fontDirectory)
     LOGI("registered %d bundled fonts from %s", registered, fontDirectory.c_str());
 }
 
+/* Nothing in this repository ships a font, and a build with no font registered draws no text at
+ * all: the .wnd files ask for Arial, Courier New and Arial Unicode MS, none of which Android has
+ * under those names.  So take the device's own: Roboto is AOSP's sans face and is present on every
+ * Android, DroidSansFallback/Noto CJK cover the languages whose builds ship them, and
+ * GlyphRasteriserClass' Android fallback sends any face it cannot match to the first regular file
+ * registered here.  Bundled fonts are registered first, so they still win when an APK carries them. */
+static void registerSystemFonts(void)
+{
+    static const char *const candidates[] = {
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/Roboto-Bold.ttf",
+        "/system/fonts/RobotoCondensed-Regular.ttf",
+        "/system/fonts/RobotoCondensed-Bold.ttf",
+        "/system/fonts/NotoSerif-Regular.ttf",
+        "/system/fonts/DroidSansFallback.ttf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansSymbols-Regular.ttf",
+    };
+    int registered = 0;
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        if (access(candidates[i], R_OK) != 0)
+            continue;
+        if (GlyphRasteriserClass::Register_Font_File(candidates[i]))
+            ++registered;
+    }
+    if (registered == 0)
+        LOGE("no system font could be registered: the UI will draw no text");
+    else
+        LOGI("registered %d system fonts", registered);
+}
+
 // main ================================================================================
 int main(int argc, char *argv[])
 {
@@ -514,6 +545,7 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
     overlays.push_back(apkOverlay);
 
     registerBundledFonts(apkOverlay + "/fonts");
+    registerSystemFonts();
 
     const std::string userArt = g_internalDataPath + "/ReforgedArt";
     if (stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode))

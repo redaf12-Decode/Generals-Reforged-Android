@@ -269,14 +269,31 @@ bool resolve( const char *face, bool bold, std::string &path, bool &fileIsBold, 
 		return true;
 	}
 
-	const Substitution &s = substitutionFor( face );
 #if defined(ZH_GLYPHS_FONTCONFIG)
+	const Substitution &s = substitutionFor( face );
 	metricsFace = s.gdiMetrics;
 	return fontconfigFile( s.linuxFamily, bold, path, fileIsBold );
 #elif defined(__ANDROID__)
-	/* Only the registered APK fonts resolve on Android; there is no system directory to fall back to. */
+	/* Only registered files resolve on Android, and the device's fonts carry their own family
+	   names (Roboto, Noto Sans CJK), which are none of the faces the game asks for.  GDI's font
+	   mapper answers that the same way: an unknown face gets the first font it can find, so a
+	   registered file beats no text at all. */
+	for (size_t i = 0; i < fonts.size(); ++i)
+		if (fonts[i].bold == bold)
+		{
+			path = fonts[i].path;
+			fileIsBold = fonts[i].bold;
+			return true;
+		}
+	if (!fonts.empty())
+	{
+		path = fonts[0].path;
+		fileIsBold = fonts[0].bold;
+		return true;
+	}
 	return false;
 #else
+	const Substitution &s = substitutionFor( face );
 	const char *directory = "/System/Library/Fonts/Supplemental/";
 	if (bold && s.macBold != NULL && fileExists( (std::string( directory ) + s.macBold).c_str() ))
 	{
