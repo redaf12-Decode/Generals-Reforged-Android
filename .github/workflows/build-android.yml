@@ -237,8 +237,10 @@ jobs:
           BADGING="$("${AAPT}" dump badging "${APK}")"
           printf '%s\n' "${BADGING}" | grep -F \
             "package: name='io.github.olcayseygan.ZeroHourReforged"
+          # The launcher/setup screen is the LAUNCHER entry point; the game (NativeActivity) is
+          # started by it with the folder the player chose.
           printf '%s\n' "${BADGING}" | grep -F \
-            "launchable-activity: name='io.github.olcayseygan.ZeroHourReforged.NativeActivity'"
+            "launchable-activity: name='io.github.olcayseygan.ZeroHourReforged.SetupActivity'"
           printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"

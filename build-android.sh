@@ -165,4 +165,4 @@ say "packaging APK..."
 
 say "done: APK at $BUILD/apk/ZeroHourReforged.apk"
 say "Install: adb install -r $BUILD/apk/ZeroHourReforged.apk"
-say "Run: adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity"
+say "Run: adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity"

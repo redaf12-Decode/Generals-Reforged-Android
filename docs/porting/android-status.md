@@ -124,9 +124,10 @@ export ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018
 export ANDROID_HOME=/path/to/android-sdk
 ./build-android.sh                       # -> build-android/apk/ZeroHourReforged.apk
 adb install -r build-android/apk/ZeroHourReforged.apk
-adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
+adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
 adb logcat | grep -i zerohourreforged
 ```
 
-The first launch asks for the Zero Hour folder.  Point it at a folder holding
-`INIZH.big`.
+The first launch is the setup screen: it asks for "All files access" (the engine reads the folder
+by path) and then for the Zero Hour folder.  Point it at a folder holding `INIZH.big`, or at the
+folder that holds both games.  The game (`NativeActivity`) is started from there.

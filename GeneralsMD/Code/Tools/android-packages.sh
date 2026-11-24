@@ -182,8 +182,9 @@ cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/"
 say "  Staged $(ls "$JAVA_SDL" | wc -l) SDL Java files"
 
 # --- 2b. The game's own Java classes ---
-# NativeActivity (SDLActivity's subclass), NativeBridge and NativeApplication.  They used to live in
-# Main/java and never reached the APK, which left the manifest naming classes that did not exist.
+# The launcher (SetupActivity and its folder/validation/audio helpers), NativeActivity (SDLActivity's
+# subclass), NativeBridge and NativeApplication.  They used to live in Main/java and never reached
+# the APK, which left the manifest naming classes that did not exist.
 say "Staging the game's Java classes..."
 JAVA_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/java/io/github/olcayseygan/ZeroHourReforged"
 if [[ ! -d "$JAVA_GAME_SRC" ]]; then
@@ -295,10 +296,24 @@ EOF
 cat > "$ANDROID_PROJECT/app/src/main/res/values/themes.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The game: fullscreen, no title bar, nothing of the platform on screen. -->
     <style name="Theme.ZeroHourReforged" parent="android:Theme.NoTitleBar.Fullscreen">
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowContentOverlay">@null</item>
         <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
+    <!--
+      The launcher (SetupActivity): an ordinary screen with the system bars, in the game's own
+      colours.  It must not use the game's fullscreen theme - that theme hides the bars the setup
+      screen needs, and the two activities have to look like different places.
+    -->
+    <style name="Theme.ZeroHourReforged.Setup" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#FFD8A62A</item>
+        <item name="android:statusBarColor">#FF0B0F0B</item>
+        <item name="android:navigationBarColor">#FF0B0F0B</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>
 EOF

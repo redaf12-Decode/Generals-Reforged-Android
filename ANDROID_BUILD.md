@@ -82,19 +82,29 @@ whole overlay, Art included, and the native libraries are stripped first)
 adb install -r build-android/apk/ZeroHourReforged.apk
 ```
 
-### Launch Game
+### Launch the app
+
+The launcher is the entry point: it is where the game folder is chosen, and it starts the game
+with that folder.
 
 ```bash
 adb shell am start \
-  -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
+  -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
 ```
 
+The game itself is `NativeActivity` (SDL3's `SDLActivity`, subclassed). It is normally started by
+the launcher, not by hand. Started without a usable folder it sends you straight back to the
+launcher.
+
 ### Command-line arguments (via intent extras)
+
+For a developer run, start the game directly with the folder it is to be rooted at
+(`-root` takes the Zero Hour folder, the one holding `INIZH.big`):
 
 ```bash
 adb shell am start \
   -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity \
-  --es "args" "-offscreen -xres 1920 -yres 1080 -headless"
+  --es "args" "-root /sdcard/Games/ZeroHour -offscreen -xres 1920 -yres 1080 -headless"
 ```
 
 Available arguments:
@@ -104,11 +114,22 @@ Available arguments:
 - `-nologo` `-novideo` `-noaudio` - Disable features
 - `-writableRoot` - Allow writing to install root (testing only)
 
-### First Launch: Choose Zero Hour Folder
+### First Launch: Choose the Zero Hour Folder
 
-On first launch, the game will prompt you to select your Zero Hour installation folder using Android's Storage Access Framework (SAF). Choose the folder containing `INIZH.big`. The original Generals folder (with `Textures.big`) will be asked for if not found beside Zero Hour.
+On first launch the setup screen asks for the game folder. It needs "All files access", because the
+engine reads the folder by path (`open`/`opendir`/`chdir`), not through a `content://` URI; the
+screen has a button that opens the right settings page. Then:
 
-The choice is persisted in `Registry.ini` in the app's internal storage.
+1. **Choose game folder** opens Android's Storage Access Framework picker.
+2. Pick the Zero Hour folder (the one holding `INIZH.big`), or the folder that holds both games -
+   Steam installs Zero Hour and the original Generals as siblings, and both layouts are accepted.
+3. The folder is checked for Zero Hour and for the original Generals' `Textures.big` (in the
+   folder, in `ZH_Generals/`, in a sibling Generals folder, or in a First Decade subfolder). The
+   screen says exactly what is missing when it is not complete.
+4. **Launch game** starts the game with that folder.
+
+The choice is recorded in `game_folder.properties` in the app's files directory. If the folder is
+moved, deleted or becomes unreadable, the setup screen asks for it again.
 
 ## CI/CD
 
@@ -129,8 +150,13 @@ passes static validation, and has never been launched on a device or emulator.
 ## Architecture Overview
 
 ### Entry Point
-- `Main/AndroidMain.cpp` - `android_main()` via SDL3's NativeActivity glue
-- Handles Android lifecycle: `onResume`/`onPause`/`onDestroy`
+- `Main/java/io/github/olcayseygan/ZeroHourReforged/SetupActivity.java` - the launcher: folder
+  choice, validation, and the transition into the game
+- `Main/java/io/github/olcayseygan/ZeroHourReforged/NativeActivity.java` - SDL3's `SDLActivity`,
+  subclassed: loads `libgenerals.so`, calls `SDL_main`, and owns the Android lifecycle
+  (`onCreate`/`onStart`/`onResume`/`onPause`/`onStop`/`onDestroy`, audio focus, surface and window
+  focus, state restoration)
+- `Main/AndroidMain.cpp` - the engine's start-up, run on SDL's thread
 - Runs game in a separate thread
 
 ### Platform Layer
