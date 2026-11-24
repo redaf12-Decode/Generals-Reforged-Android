@@ -613,9 +613,20 @@ cd "$ANDROID_PROJECT"
 # The wrapper is pinned to the published checksum of the 8.9 binary distribution, so ./gradlew
 # verifies what it downloads and every machine builds with the same Gradle.
 GRADLE_DISTRIBUTION_SHA256="d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab"
-gradle wrapper --gradle-version 8.9 \
-    --gradle-distribution-sha256-sum "$GRADLE_DISTRIBUTION_SHA256" \
-    || fail "Failed to generate Gradle wrapper"
+# Retried, because generating the wrapper resolves the plugin's own dependencies from Maven Central
+# and a rate-limited mirror (HTTP 429) fails the step before a single line of this project is
+# compiled.  Three attempts with a pause between them turn a transient refusal into a slower build
+# instead of a red run.
+wrapper_attempt=1
+until gradle wrapper --gradle-version 8.9 \
+        --gradle-distribution-sha256-sum "$GRADLE_DISTRIBUTION_SHA256"; do
+  if (( wrapper_attempt >= 3 )); then
+    fail "Failed to generate Gradle wrapper (3 attempts)"
+  fi
+  say "  wrapper generation failed (attempt ${wrapper_attempt}); retrying"
+  wrapper_attempt=$((wrapper_attempt + 1))
+  sleep $((wrapper_attempt * 15))
+done
 chmod +x gradlew
 
 # --- 14. Test and build with Gradle ---
