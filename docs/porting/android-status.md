@@ -1,0 +1,132 @@
+# Android port: what works, and what is still missing
+
+This is the state of the arm64-v8a port as of the `Kilo/Android-Port-Completion`
+branch.  It is deliberately blunt: a build that packages an APK is not a port
+that runs.
+
+## What is finished
+
+- **The native build.** `GeneralsMD/Code/Tools/vendor.sh`, then CMake with the
+  NDK toolchain, produces `libgenerals.so` for arm64-v8a.  SDL3 (video, events,
+  GPU), miniaudio (sound), FFmpeg (Bink movies), FreeType and the D3D9-shaped
+  renderer that targets SDL's GPU API all compile and link.
+- **The APK.** `Tools/android-packages.sh` generates the Gradle project, stages
+  the game's Java classes and SDL3's `org.libsdl.app`, strips the native
+  libraries with `llvm-strip`, stages the fork's `Data/` and `Art/` overlay as
+  APK assets, and signs a debug APK.  `./build-android.sh` does the whole thing
+  in one command; CI (`Build Android APK`) does the same and validates the
+  result.
+- **Fonts.** Nothing in this repository ships a font, and the `.wnd` files ask
+  for Arial, Courier New and Arial Unicode MS, which Android does not have under
+  those names.  `AndroidMain.cpp` now registers the device's own faces
+  (`/system/fonts/Roboto*`, DroidSansFallback, Noto CJK where present) and
+  `glyphrasteriser.cpp` resolves an unknown face to the first registered regular
+  font.  Text draws.
+- **Input.** Touch reaches the game as mouse input; a gamepad is reported through
+  SDL.
+- **Install root.** The player picks the Zero Hour folder once through the
+  system folder picker; the choice is stored in `Registry.ini` and read as a real
+  path, which is why the manifest asks for "All files access".
+- **CI.** `.github/workflows/build-android.yml` configures, builds, packages and
+  statically validates the APK (package name, launchable activity, SDK levels,
+  AArch64 ELF, every non-system `DT_NEEDED` present).
+
+## What is missing
+
+Ordered by what stands between the current APK and a playable game.
+
+1. **Nobody has run it.**  The port has never been started on a device or an
+   emulator.  CI checks that the APK is well formed, not that the game boots,
+   reaches the main menu, renders a frame or plays a sound.  Everything below is
+   a guess until this happens; several of the items below are things only a run
+   will confirm or deny.
+
+2. **No x86_64 build, so no emulator can run it.**  `abiFilters` is arm64-v8a
+   only.  Android emulators on x86_64 hosts run x86_64 system images (arm
+   images are unusably slow, and the arm64 images need an arm64 host), so the
+   first real run needs either a physical device or an x86_64 ABI added to the
+   build.  This is the cheapest way to unblock item 1.
+
+3. **Release is signed with the debug key.**  `app/build.gradle.kts` points both
+   `debug` and `release` at the debug keystore, so a "release" APK cannot be
+   published, cannot be upgraded over an install signed with a real key, and
+   carries a key whose password is public.  A keystore, `key.properties` and a
+   `signingConfigs.release` branch are needed before this is distributable.
+
+4. **minSdk is 34.**  The manifest asks for Android 14 (API 34) because of
+   Vulkan 1.3.  That excludes every Android 13 and older device, which is most
+   of them.  SDL's Vulkan backend works back to API 24 with Vulkan 1.0/1.1
+   features, so the real floor is a decision about which GPU features the
+   renderer needs, not something the build system forces.
+
+5. **The game data is not in the APK, and cannot be.**  Retail Zero Hour `.big`
+   files are the player's own.  The Reforged art archives (`Reforged*.big`,
+   about 1.65 GB) are fetched by `vendor.sh` for the desktop builds and are not
+   part of the APK either; the APK carries only the fork's loose `Data/` and
+   `Art/` overlay.  The first launch therefore needs a folder containing
+   `INIZH.big` and a Generals folder containing `Textures.big`.
+
+6. **Fonts are approximated.**  Roboto is not Arial, and the game's `.wnd`
+   layout was measured against Arial.  Some dialogs will wrap differently, and
+   the bitmap-heavy HUD faces may sit a pixel or two off.  Bundling the metric
+   compatible faces (Liberation Sans for Arial, Liberation Mono for Courier New,
+   a Unicode fallback for Arial Unicode MS) under `Main/res/fonts` and letting
+   `registerBundledFonts` pick them up would remove the guesswork.
+
+7. **The extracted overlay is never refreshed.**  `extractApkAssetsOverlay`
+   writes a `.extracted` stamp and skips everything afterwards, and the stamp
+   knows nothing about the app version.  An update that changes the overlay will
+   keep serving the old files until the app's data is cleared.  The stamp should
+   carry the manifest's hash or the version code.
+
+8. **"All files access" means sideload only.**  The game reads `.big` archives
+   with ordinary `open()`, so it needs real paths, which is what
+   `MANAGE_EXTERNAL_STORAGE` grants.  Google Play does not allow that permission
+   for a game; the alternative is copying the player's data into app storage,
+   which costs another 2-3 GB.  As it stands the APK is a sideload.
+
+9. **Two CI workflows, and the second one is dead.**  `android-ci.yml` still
+   pins NDK r26d, still tries to start an arm64 emulator and run a headless
+   test, and has not passed since it was written (its last three runs on `main`
+   failed).  Either it becomes the runtime test that item 1 needs, or it should
+   go; leaving it failing trains people to ignore CI.
+
+10. **No test runs on Android at all.**  `build-android.sh Release test` is a
+    stub that prints "requires test runner APK" and skips.  The desktop suites
+    (`GeneralsMD/Code/Tests`) are not built for Android.  A headless
+    `-headless` run under `adb` that reaches a frame and exits non-zero on a
+    crash would be worth more than the whole static validation step.
+
+11. **Touch is mouse emulation.**  A tap is a click, a drag is a drag.  There is
+    no two-finger pan, no pinch, no on-screen control for right-click or the
+    camera, and no way to reach commands that the desktop build binds to keys.
+    Menus scale with `fontScale` only in so far as the layout allows.
+
+12. **Lifecycle, audio focus and cutouts are unverified.**  `onPause` stops the
+    game loop, but whether a phone call, a rotation lock, or the home button
+    leaves the game in a resumable state has never been seen.  Notches and
+    display cutouts are not handled (the activity is landscape and full screen).
+
+13. **No AAB, no per-ABI or per-density splits.**  One 115 MB APK, of which
+    about 50 MB is `libgenerals.so` and about 60 MB is overlay art in
+    uncompressed TGA.  Play would want an AAB; users would want the art
+    compressed to a GPU format the game can already load.
+
+14. **Video playback and online play are untested.**  Bink decoding goes through
+    FFmpeg statically; hardware decode is not used.  The online lobby's services
+    are long dead, and LAN play over Wi-Fi has not been tried against a desktop
+    build.
+
+## How to check the build yourself
+
+```bash
+export ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018
+export ANDROID_HOME=/path/to/android-sdk
+./build-android.sh                       # -> build-android/apk/ZeroHourReforged.apk
+adb install -r build-android/apk/ZeroHourReforged.apk
+adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
+adb logcat | grep -i zerohourreforged
+```
+
+The first launch asks for the Zero Hour folder.  Point it at a folder holding
+`INIZH.big`.

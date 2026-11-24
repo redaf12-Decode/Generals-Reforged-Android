@@ -54,7 +54,8 @@ This will:
 3. Build the engine and game
 4. Package APK via Gradle
 
-Output: `build-android/ZeroHourReforged.apk`
+Output: `build-android/apk/ZeroHourReforged.apk` (about 115 MB: the APK carries the fork's
+whole overlay, Art included, and the native libraries are stripped first)
 
 ### Build options
 
@@ -78,21 +79,21 @@ Output: `build-android/ZeroHourReforged.apk`
 ### Install APK
 
 ```bash
-adb install -r build-android/ZeroHourReforged.apk
+adb install -r build-android/apk/ZeroHourReforged.apk
 ```
 
 ### Launch Game
 
 ```bash
 adb shell am start \
-  -n io.github.olcayseygan.ZeroHourReforged/android.app.NativeActivity
+  -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
 ```
 
 ### Command-line arguments (via intent extras)
 
 ```bash
 adb shell am start \
-  -n io.github.olcayseygan.ZeroHourReforged/android.app.NativeActivity \
+  -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity \
   --es "args" "-offscreen -xres 1920 -yres 1080 -headless"
 ```
 
@@ -111,26 +112,19 @@ The choice is persisted in `Registry.ini` in the app's internal storage.
 
 ## CI/CD
 
-The GitHub Actions workflow `.github/workflows/android-ci.yml` automates:
-1. Building the APK
-2. Starting an Android emulator (API 34, arm64)
-3. Installing and running headless tests
-4. Uploading APK and logs as artifacts
+`.github/workflows/build-android.yml` ("Build Android APK") is the workflow that
+builds this port: it vendors, configures, builds, packages, then validates the
+APK (package name, launch activity, SDK levels, AArch64 ELF, every non-system
+`DT_NEEDED` present) and uploads the APK, the validation report and the logs.
 
-To run locally with emulator:
-```bash
-# Create AVD
-avdmanager create avd -n test -k "system-images;android-34;default;arm64-v8a"
+`.github/workflows/android-ci.yml` is the older workflow, with an emulator step
+that has never run to completion.  See `docs/porting/android-status.md` for the
+open work, including that one.
 
-# Start emulator
-emulator @test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
+## What is still missing
 
-# Wait for boot
-adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 1; done'
-
-# Run build
-./build-android.sh Release test
-```
+See `docs/porting/android-status.md`.  In short: the APK builds, packages and
+passes static validation, and has never been launched on a device or emulator.
 
 ## Architecture Overview
 
@@ -157,7 +151,9 @@ adb wait-for-device shell 'while [[ -z $(getprop sys.boot_completed) ]]; do slee
   - Game saves, replays, logs
   - Registry.ini
   - Extracted APK overlay assets
-- SAF for Zero Hour folder access (user-selected, persisted via URI)
+- The Zero Hour folder: chosen once with the system folder picker, stored in
+  `Registry.ini` as a real path, and readable because the app holds "All files
+  access"
 
 ### Networking
 - LAN: UDP broadcast/multicast (Wi-Fi)
@@ -185,12 +181,8 @@ Set `VK_LAYER_PATH` and enable validation layers for debugging
 
 ## Known Limitations
 
-1. **ASTC textures**: Not yet implemented (falls back to DXT/BC)
-2. **Gamepad support**: Basic SDL_GAMEPAD support, needs testing
-3. **Multi-touch**: Basic touch→mouse emulation only
-4. **Video playback**: Bink video via FFmpeg, hardware decode not yet used
-5. **Online lobby**: Services dead, code compiles but non-functional
-6. **Notch/cutout handling**: Not implemented
+The list lives in `docs/porting/android-status.md`, and is kept there so that it
+does not drift out of date in two places.
 
 ## License
 

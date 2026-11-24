@@ -157,35 +157,15 @@ if [[ ! -d "$SDL_JAVA_SRC" ]]; then
     SDL_JAVA_SRC=$(find "$PROJECT_ROOT" -path "*/SDL3/android-project/app/src/main/java/org/libsdl/app" -type d 2>/dev/null | head -1)
 fi
 if [[ ! -d "$SDL_JAVA_SRC" ]]; then
-    # Create minimal SDLActivity.java for NativeActivity (fallback)
-    say "  WARNING: SDL3 Java sources not found, creating minimal fallback"
-    mkdir -p "$JAVA_SDL"
-    cat > "$JAVA_SDL/SDLActivity.java" <<'JAVAEOF'
-package org.libsdl.app;
-
-import android.app.NativeActivity;
-import android.os.Bundle;
-
-public class SDLActivity extends NativeActivity {
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-    }
-}
-JAVAEOF
-    cat > "$JAVA_SDL/SDLMain.java" <<'JAVAEOF'
-package org.libsdl.app;
-
-public class SDLMain {
-    public static void main(String[] args) {
-        // Entry point for NativeActivity
-    }
-}
-JAVAEOF
-else
-    cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/"
-    say "  Staged $(ls "$JAVA_SDL" | wc -l) Java files"
+    # There is no usable stand-in: NativeActivity overrides getLibraries, getMainSharedObject,
+    # getMainFunction and getArguments, all of them SDLActivity's, and a stub would compile into an
+    # APK that cannot start.  vendor.sh fetches SDL3, so this only means the build tree is wrong.
+    fail "SDL3's Java sources are missing (looked for org/libsdl/app under build-android/_deps and
+      Libraries/Source/SDL3); run Tools/vendor.sh first"
 fi
+
+cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/"
+say "  Staged $(ls "$JAVA_SDL" | wc -l) SDL Java files"
 
 # --- 2b. The game's own Java classes ---
 # NativeActivity (SDLActivity's subclass), NativeBridge and NativeApplication.  They used to live in
