@@ -125,12 +125,20 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 # --- Thread Support ---
-find_package(Threads REQUIRED)
+# Not here: a toolchain file runs before project(), so no language is enabled yet and
+# find_package(Threads) aborts with "FindThreads only works if either C or CXX language is
+# enabled".  CMakeLists.txt asks for it before the first target that names Threads::Threads.
 
 # --- Log Library (for Android logging) ---
 find_library(ANDROID_LOG log)
 find_library(ANDROID_NATIVE_WINDOW android)
+# NDK r27 no longer ships liblooper.so.  find_library then leaves the variable at
+# <name>-NOTFOUND, and passing that to target_link_libraries makes CMake refuse to generate;
+# an empty list entry is what a platform library that is not there should be.
 find_library(ANDROID_LOOPER looper)
+if(NOT ANDROID_LOOPER)
+  set(ANDROID_LOOPER "")
+endif()
 find_library(ANDROID_AAUDIO aaudio)
 find_library(ANDROID_OPENSL_OPENMAX OpenSLES)
 # FFmpeg's MediaCodec half (AMediaFormat/AMediaCodec) is built for --target-os=android whether or

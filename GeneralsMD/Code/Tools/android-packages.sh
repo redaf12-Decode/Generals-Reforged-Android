@@ -102,8 +102,6 @@ declare -a REQUIRED_LIBS=(
     "libmbedx509.so:_deps/mbedtls-build/library/libmbedx509.so"
     "libmbedcrypto.so:_deps/mbedtls-build/library/libmbedcrypto.so"
     "libminiaudio.so:libminiaudio.so"  # Built as part of main lib
-    "libz.so:_deps/zlib-build/libz.so"
-    "liblzhl.so:_deps/lzhl-build/liblzhl.so"
     "libgamespy.so:libgamespy.so"  # GamespySDK puts it at build root
 )
 
@@ -144,6 +142,22 @@ if [[ -n "$STRIP" ]]; then
 else
     say "  WARNING: llvm-strip not found in the NDK; the APK will carry debug info"
 fi
+
+# zlib and LZH-Light are compiled into libgenerals.so.  A libz.so in the APK (the NDK's link-time
+# stub, or a stale shared zlib) would shadow the platform library, and the stub's `_dist_code` is a
+# no-op function rather than the table deflate.c reads.  Nothing stages one; refuse it if it appears.
+for forbidden in libz.so liblzhl.so; do
+    if [[ -e "$JNILIBS/$forbidden" ]]; then
+        fail "$forbidden was staged; zlib and LZH-Light belong inside libgenerals.so"
+    fi
+done
+
+# The APK is the last place an unresolved native dependency can be caught: -Wl,--no-undefined does
+# not see through the NDK's stub libz.so, which exports zlib's private tables.  This checks the
+# exact bytes that ship (architecture, undefined symbols, DT_NEEDED).
+TOOLS_DIR=$(cd "$(dirname "$0")" && pwd)
+say "Verifying native libraries..."
+"$TOOLS_DIR/verify-android-libs.sh" "$JNILIBS"
 
 # --- 2. SDL3 Java Glue ---
 say "Staging SDL3 Java glue..."

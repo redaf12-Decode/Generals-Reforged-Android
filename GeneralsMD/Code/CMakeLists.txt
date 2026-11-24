@@ -376,10 +376,36 @@ target_include_directories(wwmath PUBLIC ${WW}/WWMath
   PRIVATE ${WW}/WWLib ${WW}/WWSaveLoad ${WW}/Wwutil ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include)
 target_link_libraries(wwmath PRIVATE wwdebug)
 
+# ---- zlib 1.1.4 (vendored, per README) ------------------------------------
+# A target of its own because its completeness is a runtime requirement, not a convenience.
+# trees.c defines the private tables deflate.c reads through d_code(): _dist_code and
+# _length_code.  Z_PREFIX (zconf.h) renames the public API (z_deflate, z_compress2 ...) but not
+# those two, nor trees.c's _tr_* helpers.  The NDK's libz.so is a *link-time stub* whose symbol
+# table also contains them (llvm-nm -D shows T _dist_code; the body is `bti; ret`), so a link
+# that misses trees.o still succeeds: -Wl,--no-undefined sees a definition in the stub.  The
+# stub is not shipped in the APK and the platform libz does not guarantee zlib internals, so the
+# app then dies at start-up with `dlopen failed: cannot locate symbol "_dist_code" referenced by
+# lib/arm64-v8a/libgenerals.so`.  Hidden visibility keeps the tables out of libgenerals.so's
+# dynamic symbol table as well, so they cannot interpose on the platform zlib either, and
+# `generals` links this archive whole (see the Android branch below) so trees.o is always in.
+# maketree.c is omitted: it is a table generator with its own main().
+set(ZH_ZLIB_DIR ${COMP}/ZLib)
+add_library(zh_zlib STATIC
+  ${ZH_ZLIB_DIR}/adler32.c  ${ZH_ZLIB_DIR}/compress.c ${ZH_ZLIB_DIR}/crc32.c
+  ${ZH_ZLIB_DIR}/deflate.c  ${ZH_ZLIB_DIR}/gzio.c     ${ZH_ZLIB_DIR}/infblock.c
+  ${ZH_ZLIB_DIR}/infcodes.c ${ZH_ZLIB_DIR}/inffast.c  ${ZH_ZLIB_DIR}/inflate.c
+  ${ZH_ZLIB_DIR}/inftrees.c ${ZH_ZLIB_DIR}/infutil.c  ${ZH_ZLIB_DIR}/trees.c
+  ${ZH_ZLIB_DIR}/uncompr.c  ${ZH_ZLIB_DIR}/zutil.c)
+target_include_directories(zh_zlib PUBLIC ${ZH_ZLIB_DIR})
+# CompressionManager calls z_compress2/z_uncompress and BaseType.h owns 'Byte', so zlib must be
+# built with its Z_PREFIX renames on.  PUBLIC: whoever includes zlib.h must see the same names.
+target_compile_definitions(zh_zlib PUBLIC Z_PREFIX)
+set_target_properties(zh_zlib PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  C_VISIBILITY_PRESET hidden)
+
 # ---- compression ----------------------------------------------------------
-# zlib 1.1.4 (vendored, per README) minus maketree.c - that one is a table
-# generator with its own main().  Lzhl_tcp.cpp is also skipped (socket layer,
-# nothing in the game calls it).
+# Lzhl_tcp.cpp is skipped (socket layer, nothing in the game calls it).
 add_library(compression STATIC
   ${COMP}/CompressionManager.cpp
   ${COMP}/EAC/btreeabout.cpp ${COMP}/EAC/btreedecode.cpp ${COMP}/EAC/btreeencode.cpp
@@ -388,18 +414,11 @@ add_library(compression STATIC
   ${COMP}/LZHCompress/NoxCompress.cpp
   ${COMP}/LZHCompress/CompLibSource/Huff.cpp
   ${COMP}/LZHCompress/CompLibSource/Lz.cpp
-  ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp
-  ${COMP}/ZLib/adler32.c  ${COMP}/ZLib/compress.c ${COMP}/ZLib/crc32.c
-  ${COMP}/ZLib/deflate.c  ${COMP}/ZLib/gzio.c     ${COMP}/ZLib/infblock.c
-  ${COMP}/ZLib/infcodes.c ${COMP}/ZLib/inffast.c  ${COMP}/ZLib/inflate.c
-  ${COMP}/ZLib/inftrees.c ${COMP}/ZLib/infutil.c  ${COMP}/ZLib/trees.c
-  ${COMP}/ZLib/uncompr.c  ${COMP}/ZLib/zutil.c)
+  ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp)
 target_include_directories(compression
   PUBLIC ${COMP} ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include
   PRIVATE ${COMP}/LZHCompress/CompLibHeader)
-# CompressionManager calls z_compress2/z_uncompress and BaseType.h owns 'Byte',
-# so zlib must be built with its Z_PREFIX renames on.
-target_compile_definitions(compression PRIVATE Z_PREFIX)
+target_link_libraries(compression PUBLIC zh_zlib)
 # LZH-Light's _lzhl.h says `#define UINT32 unsigned long`, which is 32 bits under Windows' LLP64
 # and 64 under Darwin's LP64.  LZHASH and LZPOS are both UINT32, so at 64 bits the hash index runs
 # off the end of its table and LZHLCompressor::compress walks into unmapped memory - a SIGBUS on the
@@ -2313,6 +2332,25 @@ if(ZH_PLATFORM_POSIX)
       SUFFIX ".so"
     )
     target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
+    # zlib is linked whole: every object, trees.o included, has to end up in libgenerals.so.  A
+    # partial link resolves _dist_code and friends against the NDK's libz stub, which is not shipped
+    # and does not exist on the device; see the zh_zlib comment.  The options precede the library
+    # list, so the tables are defined before libz.so is even considered.
+    target_link_options(generals PRIVATE
+      "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
+    # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
+    # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script
+    # over the staged jniLibs, so a bad library cannot reach an APK either.
+    set(ZH_ANDROID_NDK "${CMAKE_ANDROID_NDK}")
+    if(NOT ZH_ANDROID_NDK)
+      set(ZH_ANDROID_NDK "$ENV{ANDROID_NDK_HOME}")
+    endif()
+    add_custom_target(verify_native_libs
+      COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_HOME=${ZH_ANDROID_NDK}
+              ${CMAKE_CURRENT_SOURCE_DIR}/Tools/verify-android-libs.sh $<TARGET_FILE_DIR:generals>
+      DEPENDS generals
+      COMMENT "Verifying libgenerals.so's native dependencies and zlib symbols"
+      VERBATIM)
   else()
     # POSIX (Linux/macOS): build as executable
     add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
