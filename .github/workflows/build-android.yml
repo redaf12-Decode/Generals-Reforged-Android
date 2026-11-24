@@ -447,8 +447,8 @@ jobs:
             echo "| APK SHA-256 | \`${APK_SHA256}\` |"
             echo "| APK size | ${APK_SIZE} bytes |"
             echo
-            echo "Command-compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an installed"
-            echo "APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
+            echo "The commit is compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an"
+            echo "installed APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
           } >> "${GITHUB_STEP_SUMMARY}"
 
           cat artifacts/validation_report.txt
