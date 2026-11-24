@@ -190,6 +190,9 @@ jobs:
           cat manifest.xmltree
           grep -F "SetupActivity" manifest.xmltree
           grep -F "NativeActivity" manifest.xmltree
+          # The system requirements screen the launcher opens, and the theme it draws on.
+          grep -F "CompatibilityActivity" manifest.xmltree
+          grep -F "Theme.ZeroHourReforged.Compatibility" manifest.xmltree
           grep -F "\":game\"" manifest.xmltree
           grep -F "android.intent.category.LAUNCHER" manifest.xmltree
           # The launcher stages the picked folder through the SAF picker; no storage permission.

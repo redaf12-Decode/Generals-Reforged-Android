@@ -34,6 +34,24 @@ that runs.
   separate original Generals folder can be staged into `ZH_Generals/` inside the
   copy.  The game activity (`NativeActivity`) is SDLActivity, still loads
   `libgenerals.so` and still calls `SDL_main`.
+- **Launcher UI.** The setup screen is Jetpack Compose with Material 3
+  (`Main/kotlin/.../ui`), hosted by the Java `SetupActivity` through `LauncherHost`:
+  the Activity owns the picker, the staging thread, the validation and the launch, and
+  publishes its state; the screen only draws it, so it cannot show a folder as ready
+  that was not validated.  `ui/theme` is the shared design system - brand palette with
+  measured contrast, type, shape, spacing, and an appearance preference (follow system
+  / light / dark, optional wallpaper colours) persisted in its own preferences file.
+  `ui/theme/WindowAppearance.kt` paints the platform window and the system bars from the
+  Compose scheme and makes the launcher edge-to-edge; the game Activity is never
+  touched, so SDL keeps ownership of its surface.  The strings, window colours and
+  window themes live in `Main/res`, staged into the generated Gradle project by
+  `android-packages.sh`.  The launcher's Compose host is a `ComponentActivity`; the game
+  stays `NativeActivity` (SDLActivity), still loading `libgenerals.so` and calling
+  `SDL_main`.
+- **System requirements screen.** `CompatibilityActivity` (Compose, same design system)
+  shows what `AndroidRequirements` requires and what `DeviceCapabilitiesReader` could
+  read, with `CompatibilityEvaluator` deciding the verdict from those two alone.  Every
+  field the platform does not expose is shown as unverified rather than guessed.
 - **Storage tests.** `GeneralsMD/Code/Tests/run_android_storage_tests.sh` runs 69
   host checks over the storage rules (staging plan, layout, deployment policy,
   install-folder validator, SAF URI shapes, picker decision, preflight); the

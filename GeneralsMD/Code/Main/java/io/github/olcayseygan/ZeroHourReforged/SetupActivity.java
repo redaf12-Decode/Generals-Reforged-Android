@@ -5,30 +5,22 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
-import android.util.TypedValue;
-import android.view.View;
-import android.view.ViewGroup;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.TextView;
-import android.widget.Toast;
+
+import androidx.activity.ComponentActivity;
 
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.olcayseygan.ZeroHourReforged.ui.LauncherHost;
+import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherStatus;
 
 /**
  * The launcher: choose the folder Zero Hour is installed in, stage it into a real path, start the
@@ -46,11 +38,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * only after {@link GameBootstrap} has put the packaged defaults in it and proved the user data
  * directories writable. Every failure is shown here, in words, with the path it concerns.
  *
- * <p>The screen is plain views, built in code: the APK has no UI toolkit dependency, and this
- * screen must not pull one in. All decisions - the picker, the staging thread, the validation, the
- * launch - are made here, on the UI thread except for the copy itself.
+ * <p>The screen is Compose ({@code LauncherScreen}, Material 3), reached through
+ * {@link LauncherHost}: the host owns the composable tree, this class owns every decision - the
+ * picker, the staging thread, the validation, the launch - and publishes its state to it. The
+ * screen derives nothing, so it cannot draw a folder as ready that this class did not validate.
  */
-public class SetupActivity extends Activity {
+public class SetupActivity extends ComponentActivity implements LauncherHost.Callbacks {
 
     private static final String TAG = "ZeroHourReforged";
 
@@ -64,11 +57,6 @@ public class SetupActivity extends Activity {
     public static final String EXTRA_STORAGE_FAILURE =
             "io.github.olcayseygan.ZeroHourReforged.storage_failure";
 
-    private static final String KEY_STATUS = "status";
-    private static final String KEY_STATUS_TEXT = "status_text";
-    private static final String KEY_DETAIL_TEXT = "detail_text";
-    private static final String KEY_ENGINE_PATH = "engine_path";
-
     /**
      * One staging run at a time in this process. The copy is a background thread that outlives a
      * destroyed Activity, so the guard is static: a second launcher must not start a second copy
@@ -76,49 +64,26 @@ public class SetupActivity extends Activity {
      */
     private static final AtomicBoolean STAGING = new AtomicBoolean(false);
 
-    /** The launcher's situations. Each one has its own message and its own set of buttons. */
-    private enum Status {
-        /** No folder has been chosen yet. */
-        NO_FOLDER,
-        /** A folder was chosen, but its persisted read grant is gone (revoked, or the source gone). */
-        PERMISSION_LOST,
-        /** The staged copy has no Zero Hour folder in it: the wrong folder was picked. */
-        INVALID,
-        /** Zero Hour is there but the base game's archives are not where the engine looks. */
-        INCOMPLETE,
-        /** The staged copy validates: the game can start. */
-        READY,
-        /** The copy is running. */
-        STAGING,
-        /** The copy stopped with an error; the staged copy is partial. */
-        STAGING_FAILED
-    }
+    private LauncherHost host;
 
-    private Status status = Status.NO_FOLDER;
-    private String statusText = "";
-    private String detailText = "";
+    // The state the Compose screen renders. Written on the UI thread only.
+    private LauncherStatus status = LauncherStatus.NO_FOLDER;
+    private String headline = "";
+    private String detail = "";
+    private String folderName;
     private String enginePath;
-
     private long progressCopied;
     private long progressTotal;
-
-    private TextView statusView;
-    private TextView detailView;
-    private TextView pathView;
-    private ProgressBar progress;
-    private Button chooseButton;
-    private Button generalsButton;
-    private Button launchButton;
-    private Button clearButton;
-
-    private AlertDialog problemDialog;
+    private boolean canLaunch;
+    private boolean canClear;
+    private boolean canPickGenerals;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
-    private boolean resumed;
-    private boolean destroyed;
+    private volatile boolean staging;
+    private volatile boolean destroyed;
 
-    /** A start is in flight: the launcher shows "starting" until it comes back to the front. */
+    /** A start is in flight: the launcher keeps showing the ready state until it comes back. */
     private boolean launchInFlight;
 
     // --- Lifecycle ------------------------------------------------------------------------
@@ -126,11 +91,9 @@ public class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        host = new LauncherHost(this, this);
+        host.install();
         Log.i(TAG, "SetupActivity.onCreate");
-        buildUi();
-        if (savedInstanceState != null) {
-            restore(savedInstanceState);
-        }
         refreshStatus();
         String failure = getIntent() != null
                 ? getIntent().getStringExtra(EXTRA_STORAGE_FAILURE) : null;
@@ -148,14 +111,12 @@ public class SetupActivity extends Activity {
     @Override
     protected void onRestart() {
         super.onRestart();
-        // Nothing to rebuild: onStart and onResume follow, and onResume re-reads the folder.
         Log.i(TAG, "SetupActivity.onRestart");
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        resumed = true;
         // The launcher is in front again: whatever start was in flight is over, and the source
         // folder's grant may have changed while the picker or the settings screen was open.
         launchInFlight = false;
@@ -166,7 +127,6 @@ public class SetupActivity extends Activity {
 
     @Override
     protected void onPause() {
-        resumed = false;
         super.onPause();
         Log.i(TAG, "SetupActivity.onPause");
     }
@@ -174,36 +134,24 @@ public class SetupActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        // The launcher is no longer visible: the game is on top, or the player went elsewhere.
-        // Nothing is torn down - the copy runs on its own thread and the folder is on disk.
+        // Nothing is torn down: the copy runs on its own thread and the folder is on disk.
         Log.i(TAG, "SetupActivity.onStop");
     }
 
     @Override
     protected void onDestroy() {
+        // The staging thread runs for minutes on a first copy; its completion callback must not
+        // touch this Activity's state after the system has destroyed it.
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
-        dismissProblem();
         super.onDestroy();
         Log.i(TAG, "SetupActivity.onDestroy");
-    }
-
-    @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        super.onSaveInstanceState(outState);
-        outState.putString(KEY_STATUS, status.name());
-        outState.putString(KEY_STATUS_TEXT, statusText);
-        outState.putString(KEY_DETAIL_TEXT, detailText);
-        if (enginePath != null) {
-            outState.putString(KEY_ENGINE_PATH, enginePath);
-        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        // The game sent the player back with a reason, or the task was restored on this activity.
         String failure = intent != null ? intent.getStringExtra(EXTRA_STORAGE_FAILURE) : null;
         refreshStatus();
         if (failure != null && !failure.isEmpty()) {
@@ -211,32 +159,7 @@ public class SetupActivity extends Activity {
         }
     }
 
-    /** Puts the screen back the way it was before a process death, then re-reads the folder. */
-    private void restore(Bundle saved) {
-        String name = saved.getString(KEY_STATUS);
-        if (name != null) {
-            try {
-                status = Status.valueOf(name);
-            } catch (IllegalArgumentException ignored) {
-                // an unknown value from an older build: refreshStatus() recomputes it
-            }
-        }
-        String text = saved.getString(KEY_STATUS_TEXT);
-        String detail = saved.getString(KEY_DETAIL_TEXT);
-        statusText = text != null ? text : "";
-        detailText = detail != null ? detail : "";
-        enginePath = saved.getString(KEY_ENGINE_PATH);
-    }
-
-    // --- The folder picker ----------------------------------------------------------------
-
-    private void pickFolder() {
-        pickFolder(REQUEST_PICK_FOLDER);
-    }
-
-    private void pickGeneralsFolder() {
-        pickFolder(REQUEST_PICK_GENERALS);
-    }
+    // --- The folder pickers ---------------------------------------------------------------
 
     private void pickFolder(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -250,7 +173,7 @@ public class SetupActivity extends Activity {
             startActivityForResult(intent, request);
         } catch (ActivityNotFoundException e) {
             Log.e(TAG, "no folder picker on this device", e);
-            showProblem("This device has no folder picker, so the game folder cannot be chosen.");
+            showProblem(getString(R.string.setup_no_picker));
         }
     }
 
@@ -289,7 +212,7 @@ public class SetupActivity extends Activity {
             Log.i(TAG, "remembered the picked tree and its grant (generals=" + generals + ")");
         } catch (RuntimeException e) {
             Log.e(TAG, "could not record the picked tree", e);
-            showProblem("That folder could not be opened. Pick it again, or pick another one.");
+            showProblem(getString(R.string.setup_folder_unreadable));
             refreshStatus();
             return;
         }
@@ -311,19 +234,24 @@ public class SetupActivity extends Activity {
             refreshStatus();
             return;
         }
+        staging = true;
+        status = LauncherStatus.STAGING;
+        // The folder being copied, so the installation card names it while the copy runs rather
+        // than staying on whatever the previous refresh left there.
+        folderName = generals ? GameFolderStore.generalsName(this) : displayNameOf(tree);
+        enginePath = null;
+        headline = getString(R.string.setup_status_staging);
+        detail = "";
         progressCopied = 0;
         progressTotal = 0;
-        setStatus(Status.STAGING, generals
-                ? "Copying the original Generals data into the app's storage. It goes into "
-                        + GameFolderStore.SEPARATE_GENERALS_DIR + " beside the Zero Hour copy, "
-                        + "which is where the engine looks for it."
-                : "Copying the game data into the app's storage. The first copy reads the whole "
-                        + "installation; later starts copy only what changed.");
+        canLaunch = false;
+        canClear = false;
+        canPickGenerals = false;
+        publish();
 
         final File stagingRoot = generals
                 ? GameFolderStore.generalsStagingRoot(this)
                 : GameFolderStore.stagingRoot(this);
-        final Uri treeUri = tree;
         Log.i(TAG, "staging started into " + stagingRoot.getAbsolutePath());
         new Thread(() -> {
             String failure = null;
@@ -331,18 +259,17 @@ public class SetupActivity extends Activity {
             try {
                 // What the tree holds is read first, so a folder that is not a game installation is
                 // refused before gigabytes are copied into the app's storage.
-                SafTreeStager.Scan scan = SafTreeStager.scan(getContentResolver(), treeUri);
+                SafTreeStager.Scan scan = SafTreeStager.scan(getContentResolver(), tree);
                 List<String> paths = SafTreeStager.relativePaths(scan);
                 if (generals) {
                     if (!GameFolderValidator.isGeneralsFolder(paths)) {
-                        rejected = "The folder you chose has no " + GameFolderValidator.BASE_GAME_ARCHIVE
-                                + " in it, so it is not the original Command & Conquer Generals "
-                                + "installation. Nothing was copied.";
+                        rejected = getString(R.string.setup_generals_folder_incomplete,
+                                GameFolderValidator.BASE_GAME_ARCHIVE);
                     }
                 } else if (GameFolderValidator.validate(paths).result
                         == GameFolderValidator.Result.NO_ZERO_HOUR) {
-                    rejected = GameBootstrap.messageFor(GameFolderValidator.Result.NO_ZERO_HOUR)
-                            + "\n\nNothing was copied.";
+                    rejected = getString(R.string.setup_detail_no_zero_hour)
+                            + "\n\n" + getString(R.string.setup_nothing_copied);
                 }
                 if (rejected == null) {
                     SafTreeStager.stage(getContentResolver(), scan, stagingRoot,
@@ -375,6 +302,7 @@ public class SetupActivity extends Activity {
         if (destroyed) {
             return;
         }
+        staging = false;
         progressCopied = 0;
         progressTotal = 0;
         refreshStatus();
@@ -387,37 +315,36 @@ public class SetupActivity extends Activity {
         }
         progressCopied = copied;
         progressTotal = total;
-        render();
+        publish();
     }
 
     /** The staging thread's completion, on the UI thread: report the result or the failure. */
     private void onStagingFinished(String failure) {
-        if (destroyed) {
-            // The Activity is gone; the staged files and the stored tree are still valid, so the
-            // next launch re-reads them. There is no view to update.
-            return;
-        }
+        staging = false;
         progressCopied = 0;
         progressTotal = 0;
+        if (destroyed) {
+            // The Activity is gone; the staged files and the stored tree are still valid, so the
+            // next launch re-reads them. There is no tree to update.
+            return;
+        }
         if (failure != null) {
             // The copy stopped, so the folder's own validity is not what to report: the staged copy
             // is partial and the reason is the failure. The staged files are kept, so choosing the
             // same folder again resumes incrementally instead of copying everything again.
-            setStatus(Status.STAGING_FAILED, failure);
+            publishStagingFailed(failure);
             showProblem(failure);
             return;
         }
         refreshStatus();
-        if (status == Status.INVALID || status == Status.INCOMPLETE) {
-            showProblem(detailText);
-        } else if (status == Status.READY) {
-            Toast.makeText(this, "Game data is ready", Toast.LENGTH_SHORT).show();
+        if (status == LauncherStatus.INVALID || status == LauncherStatus.INCOMPLETE) {
+            showProblem(detail);
         }
     }
 
     /** Follows a copy that a destroyed instance started, until it ends. */
     private void followStaging() {
-        if (!resumed || destroyed) {
+        if (destroyed) {
             return;
         }
         if (STAGING.get()) {
@@ -428,12 +355,13 @@ public class SetupActivity extends Activity {
     // --- The transition to the game -------------------------------------------------------
 
     private void launchGame() {
-        if (!resumed || launchInFlight) {
-            Log.i(TAG, "the launcher is not in front, or already starting: not starting the game");
+        if (launchInFlight) {
+            Log.i(TAG, "a launch is already in flight: not starting the game again");
             return;
         }
         if (STAGING.get()) {
-            Toast.makeText(this, "The game data is still being copied", Toast.LENGTH_SHORT).show();
+            // The screen disables the button while a copy runs; this is the last line of defence.
+            Log.i(TAG, "the game data is still being copied: not starting the game");
             return;
         }
         if (!GameFolderStore.isReady(this)) {
@@ -460,7 +388,6 @@ public class SetupActivity extends Activity {
 
         try {
             startActivity(new Intent(this, NativeActivity.class));
-            render();
             Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath());
         } catch (RuntimeException e) {
             // The game could not be started (a broken manifest, a missing activity): say so and let
@@ -481,7 +408,7 @@ public class SetupActivity extends Activity {
      */
     private void clearFolder() {
         if (STAGING.get()) {
-            Toast.makeText(this, "Wait for the copy to finish first", Toast.LENGTH_SHORT).show();
+            Log.i(TAG, "the copy is still running: not clearing");
             return;
         }
         GameFolderStore.clear(this);
@@ -489,7 +416,18 @@ public class SetupActivity extends Activity {
         if (!STAGING.compareAndSet(false, true)) {
             return;
         }
-        setStatus(Status.STAGING, "Removing the staged copy of the game data.");
+        staging = true;
+        status = LauncherStatus.STAGING;
+        folderName = null;
+        enginePath = null;
+        headline = getString(R.string.setup_status_removing);
+        detail = "";
+        progressCopied = 0;
+        progressTotal = 0;
+        canLaunch = false;
+        canClear = false;
+        canPickGenerals = false;
+        publish();
         new Thread(() -> {
             boolean removed = SafTreeStager.deleteStaged(stagingRoot);
             STAGING.set(false);
@@ -497,6 +435,7 @@ public class SetupActivity extends Activity {
                 if (destroyed) {
                     return;
                 }
+                staging = false;
                 if (!removed) {
                     showProblem("Some of the staged copy in " + stagingRoot.getAbsolutePath()
                             + " could not be removed. Choose the folder again to replace it.");
@@ -512,244 +451,179 @@ public class SetupActivity extends Activity {
     private void refreshStatus() {
         if (launchInFlight) {
             // The game is starting: its folder is the one already checked, and re-rendering would
-            // put the "Launch game" button back under the player's finger.
+            // put the "Start game" button back under the player's finger.
             return;
         }
         if (STAGING.get()) {
-            setStatus(Status.STAGING, status == Status.STAGING && !detailText.isEmpty()
-                    ? detailText
-                    : "Copying the game data into the app's storage.");
+            staging = true;
             followStaging();
             return;
         }
+        staging = false;
+        canPickGenerals = false;
+
         Uri tree = GameFolderStore.treeUri(this);
         if (tree == null) {
+            status = LauncherStatus.NO_FOLDER;
+            folderName = null;
             enginePath = null;
-            setStatus(Status.NO_FOLDER, "Choose the folder Command & Conquer Generals Zero Hour is "
-                    + "installed in. Steam installs it beside the original Generals, and either "
-                    + "folder can be picked.");
+            headline = getString(R.string.setup_status_none);
+            detail = getString(R.string.setup_detail_none);
+            canLaunch = false;
+            canClear = false;
+            publish();
             return;
         }
         String name = displayNameOf(tree);
+        folderName = name;
         if (!GameFolderStore.hasPersistedRead(this)) {
+            status = LauncherStatus.PERMISSION_LOST;
             enginePath = null;
-            setStatus(Status.PERMISSION_LOST, "Access to \"" + name + "\" is no longer granted, so "
-                    + "its data cannot be read. Choose the folder again.");
+            headline = getString(R.string.setup_status_permission_lost, name);
+            detail = getString(R.string.setup_detail_permission_lost);
+            canLaunch = false;
+            canClear = true;
+            publish();
             return;
         }
         GameFolderValidator.Verdict verdict = GameFolderStore.stagedValidation(this);
         if (!verdict.isOk()) {
-            enginePath = null;
+            // A wrong folder and an incomplete one are different problems with different fixes, so
+            // they are reported as different states rather than as one "not valid".
             boolean wrongFolder = verdict.result == GameFolderValidator.Result.NO_ZERO_HOUR;
-            String detail = "Chosen: " + name + "\n\n" + GameBootstrap.messageFor(verdict.result);
+            status = wrongFolder ? LauncherStatus.INVALID : LauncherStatus.INCOMPLETE;
+            enginePath = null;
+            headline = getString(wrongFolder
+                    ? R.string.setup_status_invalid : R.string.setup_status_incomplete, name);
+            detail = messageFor(verdict.result);
             if (!wrongFolder) {
-                String generals = GameFolderStore.generalsName(this);
-                if (generals != null) {
-                    detail += "\n\nThe original Generals folder you chose (" + generals + ") was "
-                            + "copied, but its " + GameFolderValidator.BASE_GAME_ARCHIVE + " was not "
-                            + "found in it. Choose the folder that holds Textures.big.";
-                }
-                if (GameFolderStore.generalsTreeUri(this) != null
-                        && !GameFolderStore.hasPersistedGeneralsRead(this)) {
-                    detail += "\n\nAccess to the Generals folder you chose is no longer granted: "
-                            + "choose it again.";
-                }
+                detail += separateGeneralsNote();
+                // Zero Hour is staged but the base game is not: staging a separate Generals folder
+                // is the one action that can still fix it without choosing the Zero Hour folder
+                // again, so the screen offers it exactly here.
+                canPickGenerals = true;
             }
-            setStatus(wrongFolder ? Status.INVALID : Status.INCOMPLETE, detail);
+            canLaunch = false;
+            canClear = true;
+            publish();
             return;
         }
-        File root = GameFolderStore.engineRoot(this);
-        enginePath = root != null ? root.getAbsolutePath() : null;
-        setStatus(Status.READY, "The game will run from:\n" + (enginePath != null ? enginePath : ""));
+        status = LauncherStatus.READY;
+        enginePath = GameFolderStore.engineRoot(this).getAbsolutePath();
+        headline = getString(R.string.setup_status_ready, name);
+        detail = getString(R.string.setup_detail_staging, enginePath);
+        canLaunch = true;
+        canClear = true;
+        publish();
     }
 
-    /** The remembered name of the picked folder, never null. */
+    /**
+     * Publishes an interrupted copy as its own state.
+     *
+     * <p>Separate from {@link #refreshStatus()} on purpose: that method reports what the staged copy
+     * validates to, which after a failure is "incomplete" - a verdict that blames the player's
+     * folder for a copy that simply did not finish. The staged copy is kept, so choosing the same
+     * folder again resumes incrementally.
+     */
+    private void publishStagingFailed(String failure) {
+        status = LauncherStatus.STAGING_FAILED;
+        enginePath = null;
+        headline = getString(R.string.setup_staging_failed);
+        detail = failure;
+        canLaunch = false;
+        canClear = GameFolderStore.treeUri(this) != null;
+        canPickGenerals = false;
+        publish();
+    }
+
+    /** What to add when Zero Hour is staged but the base game it needs is not. */
+    private String separateGeneralsNote() {
+        StringBuilder note = new StringBuilder();
+        String generals = GameFolderStore.generalsName(this);
+        if (generals != null) {
+            note.append("\n\n").append(getString(R.string.setup_generals_copied_but_incomplete,
+                    generals, GameFolderValidator.BASE_GAME_ARCHIVE));
+        }
+        if (GameFolderStore.generalsTreeUri(this) != null
+                && !GameFolderStore.hasPersistedGeneralsRead(this)) {
+            note.append("\n\n").append(getString(R.string.setup_generals_permission_lost));
+        }
+        return note.toString();
+    }
+
+    private String messageFor(GameFolderValidator.Result result) {
+        switch (result) {
+            case NO_ZERO_HOUR:
+                return getString(R.string.setup_detail_no_zero_hour);
+            case NO_BASE_GAME:
+                return getString(R.string.setup_detail_no_base_game);
+            default:
+                return "";
+        }
+    }
+
+    /**
+     * The remembered name of the picked folder, never null.
+     *
+     * <p>{@link GameFolderStore#sourceName} is null if the name was never stored, which a stale
+     * preference can produce. The screen treats a null name as "no folder chosen", so a remembered
+     * folder must still have a name: the tree's last path segment is the same fallback
+     * {@link GameFolderStore#remember} already applies, so both agree.
+     */
     private String displayNameOf(Uri tree) {
         String stored = GameFolderStore.sourceName(this);
         if (stored != null && !stored.isEmpty()) {
             return stored;
         }
         String segment = tree.getLastPathSegment();
-        return segment != null ? segment : "the chosen folder";
+        return segment != null ? segment : "";
     }
 
-    private void setStatus(Status next, String detail) {
-        status = next;
-        detailText = detail != null ? detail : "";
-        render();
-    }
-
-    // --- The screen -----------------------------------------------------------------------
-
-    private void buildUi() {
-        int pad = dp(24);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(Color.rgb(16, 18, 22));
-
-        TextView title = new TextView(this);
-        title.setText("Zero Hour Reforged");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        root.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Android setup");
-        subtitle.setTextColor(Color.rgb(160, 168, 180));
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        subtitle.setPadding(0, dp(4), 0, dp(20));
-        root.addView(subtitle);
-
-        statusView = new TextView(this);
-        statusView.setTextColor(Color.WHITE);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        root.addView(statusView);
-
-        detailView = new TextView(this);
-        detailView.setTextColor(Color.rgb(196, 202, 212));
-        detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        detailView.setPadding(0, dp(10), 0, dp(10));
-        root.addView(detailView);
-
-        pathView = new TextView(this);
-        pathView.setTextColor(Color.rgb(140, 200, 255));
-        pathView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        pathView.setTextIsSelectable(true);
-        pathView.setPadding(0, 0, 0, dp(12));
-        root.addView(pathView);
-
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(1000);
-        progress.setVisibility(View.GONE);
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
-        progressParams.bottomMargin = dp(12);
-        root.addView(progress, progressParams);
-
-        chooseButton = addButton(root, "Choose game folder", this::pickFolder);
-        generalsButton = addButton(root, "Choose the original Generals folder",
-                this::pickGeneralsFolder);
-        launchButton = addButton(root, "Launch game", this::launchGame);
-        clearButton = addButton(root, "Forget folder and remove its copy", this::clearFolder);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(root);
-        setContentView(scroll);
-    }
-
-    private Button addButton(LinearLayout parent, String text, Runnable action) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setAllCaps(false);
-        button.setTextColor(Color.WHITE);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.rgb(38, 43, 52));
-        background.setCornerRadius(dp(10));
-        button.setBackground(background);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(8);
-        button.setOnClickListener(view -> action.run());
-        parent.addView(button, params);
-        return button;
-    }
-
-    /** Publishes the current state to the views. Safe to call after the Activity is gone. */
-    private void render() {
-        if (destroyed || statusView == null) {
+    /** Publishes the current state to the Compose tree. */
+    private void publish() {
+        if (destroyed) {
             return;
         }
-        boolean staging = status == Status.STAGING;
-        boolean hasFolder = GameFolderStore.treeUri(this) != null;
-        boolean canLaunch = status == Status.READY && !staging && !launchInFlight;
-
-        switch (status) {
-            case NO_FOLDER:
-                statusText = "No game folder chosen";
-                break;
-            case PERMISSION_LOST:
-                statusText = "Access to the folder was lost";
-                break;
-            case INVALID:
-                statusText = "That folder does not hold Zero Hour";
-                break;
-            case INCOMPLETE:
-                statusText = "The game folder is incomplete";
-                break;
-            case READY:
-                statusText = "Ready to play";
-                break;
-            case STAGING:
-                statusText = "Working on the game data";
-                break;
-            case STAGING_FAILED:
-            default:
-                statusText = "The game data could not be copied";
-                break;
-        }
-        statusView.setText(statusText);
-        pathView.setText(enginePath != null ? enginePath : "");
-        pathView.setVisibility(enginePath != null ? View.VISIBLE : View.GONE);
-
-        if (staging) {
-            progress.setVisibility(View.VISIBLE);
-            if (progressTotal > 0) {
-                progress.setIndeterminate(false);
-                int permille = (int) Math.min(1000, progressCopied * 1000 / progressTotal);
-                progress.setProgress(permille);
-                detailView.setText(detailText + "\n\n" + megabytes(progressCopied) + " MB of "
-                        + megabytes(progressTotal) + " MB copied");
-            } else {
-                progress.setIndeterminate(true);
-                detailView.setText(detailText);
-            }
-        } else {
-            progress.setVisibility(View.GONE);
-            progress.setIndeterminate(true);
-            detailView.setText(detailText);
-        }
-
-        chooseButton.setEnabled(!staging);
-        chooseButton.setText(hasFolder ? "Change game folder" : "Choose game folder");
-        // Only when the staged copy holds Zero Hour but not the base game: that is the one
-        // situation a second folder solves, and the engine looks for it in ZH_Generals.
-        boolean needsGenerals = status == Status.INCOMPLETE && !staging;
-        generalsButton.setVisibility(needsGenerals ? View.VISIBLE : View.GONE);
-        generalsButton.setEnabled(needsGenerals);
-        launchButton.setVisibility(canLaunch ? View.VISIBLE : View.GONE);
-        launchButton.setEnabled(canLaunch);
-        clearButton.setVisibility(hasFolder && !staging ? View.VISIBLE : View.GONE);
+        host.render(status, headline, detail, folderName, enginePath,
+                staging, progressCopied, progressTotal, canLaunch, canClear, canPickGenerals);
     }
 
-    private static String megabytes(long bytes) {
-        return Long.toString(Math.max(0, bytes) / (1024 * 1024));
-    }
-
-    private int dp(int value) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
-    }
-
-    /** Reports a failure the player has to acknowledge. */
+    /**
+     * Reports a failure the player has to acknowledge.
+     *
+     * <p>Drawn by the design system's own dialog through the host, so it matches the screen behind
+     * it and is owned by the Compose tree. Every caller is already on the UI thread - the picker
+     * result and the staging thread's completion both arrive there - which is where Compose state
+     * may be written.
+     */
     private void showProblem(String message) {
-        if (destroyed || message == null || message.isEmpty()) {
-            return;
-        }
-        dismissProblem();
-        problemDialog = new AlertDialog.Builder(this)
-                .setTitle("Zero Hour Reforged")
-                .setMessage(message)
-                .setPositiveButton("OK", null)
-                .create();
-        problemDialog.show();
+        host.showError(message);
     }
 
-    private void dismissProblem() {
-        if (problemDialog != null) {
-            problemDialog.dismiss();
-            problemDialog = null;
-        }
+    // --- LauncherHost.Callbacks -----------------------------------------------------------
+
+    @Override
+    public void onSelectFolder() {
+        pickFolder(REQUEST_PICK_FOLDER);
+    }
+
+    @Override
+    public void onSelectGeneralsFolder() {
+        pickFolder(REQUEST_PICK_GENERALS);
+    }
+
+    @Override
+    public void onLaunchGame() {
+        launchGame();
+    }
+
+    @Override
+    public void onClearFolder() {
+        clearFolder();
+    }
+
+    @Override
+    public void onShowRequirements() {
+        startActivity(new Intent(this, CompatibilityActivity.class));
     }
 }

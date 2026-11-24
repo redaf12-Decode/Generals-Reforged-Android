@@ -255,6 +255,23 @@ jobs:
           printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
 
+          # The launcher is Compose (Material 3), hosted by SetupActivity, and the system
+          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources:
+          # a missing declaration or an unstaged strings file would leave the launcher blank, so
+          # the packaged artefacts are checked, not just the source tree.
+          MANIFEST_TREE="$("${AAPT}" dump xmltree "${APK}" AndroidManifest.xml)"
+          grep -qF "ZeroHourReforged.CompatibilityActivity" <<< "${MANIFEST_TREE}" || {
+            echo "::error::the compatibility screen is not declared in the packaged manifest"
+            exit 1
+          }
+          RESOURCES="$("${AAPT}" dump --values resources "${APK}")"
+          for string in setup_select_folder setup_select_generals_folder compat_title; do
+            grep -qF "string/${string}" <<< "${RESOURCES}" || {
+              echo "::error::the launcher's string ${string} was not packaged"
+              exit 1
+            }
+          done
+
           # No storage permission: the launcher copies the folder the player picks through the
           # Storage Access Framework into the app's own storage, and the engine is rooted there.
           PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"

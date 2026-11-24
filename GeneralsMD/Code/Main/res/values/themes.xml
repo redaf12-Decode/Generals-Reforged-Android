@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The window theme behind the Compose launcher and compatibility screens, and the game's own
+    fullscreen theme.
+
+    Compose paints the content, but the platform still owns the window before Compose's first frame
+    and the system bars after it, so the window colours come from here (values-night swaps them).
+    Nothing here draws a widget: every surface on the launcher is Compose.
+
+    Copyright 2026 İlyas Akın
+    GPL-3.0-or-later
+-->
+<resources>
+    <!--
+      The game: fullscreen, no title bar, nothing of the platform on screen.  SDLActivity draws its
+      own surface, so it has no widgets to theme and stays a bare fullscreen theme.  The launcher
+      must not use it - that theme hides the system bars the setup screen needs.
+    -->
+    <style name="Theme.ZeroHourReforged" parent="android:Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+
+    <!--
+      The window behind both Compose screens.  One base, two named children: the screens draw the
+      same window today, but they are separate Activities with separate lifecycles, so naming them
+      apart means a future change to one does not silently move the other.
+
+      The bar colours are the pre-Compose fallback; from the first frame on, the window is drawn
+      edge to edge and the bars are transparent (ui/theme/WindowAppearance.kt), so these colours
+      show only between Activity creation and the first frame.
+    -->
+    <style name="Theme.ZeroHourReforged.Presentation.Base" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@color/window_surface</item>
+        <item name="android:navigationBarColor">@color/window_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <!-- minSdk is 34, so the platform splash screen is always in play. -->
+        <item name="android:windowSplashScreenBackground">@color/window_splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+
+    <!-- The launcher: the folder picker, the staging progress and the start button. -->
+    <style name="Theme.ZeroHourReforged.Setup" parent="Theme.ZeroHourReforged.Presentation.Base" />
+
+    <!-- The System Requirements & Device Compatibility screen. -->
+    <style name="Theme.ZeroHourReforged.Compatibility" parent="Theme.ZeroHourReforged.Presentation.Base" />
+</resources>

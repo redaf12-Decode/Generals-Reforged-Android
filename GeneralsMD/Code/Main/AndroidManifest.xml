@@ -73,6 +73,19 @@
         </activity>
 
         <!--
+          The System Requirements & Device Compatibility screen, opened from the launcher.  It is a
+          plain Compose screen with no native code: it reads what the platform reports and shows the
+          verdict, so it stays in the launcher's process.
+        -->
+        <activity
+            android:name="io.github.olcayseygan.ZeroHourReforged.CompatibilityActivity"
+            android:label="@string/compat_title"
+            android:theme="@style/Theme.ZeroHourReforged.Compatibility"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
+            android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
+            android:exported="false" />
+
+        <!--
           SDLActivity, subclassed (io.github...NativeActivity): SDL3 loads the game's own library and
           calls its SDL_main.  android.app.NativeActivity is not what SDL3 supports.
 

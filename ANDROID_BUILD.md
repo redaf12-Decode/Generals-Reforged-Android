@@ -11,7 +11,8 @@ This document describes how to build Zero Hour Reforged for Android (arm64-v8a).
   - Build tools 34+
   - Platform android-34
   - CMake 3.29+
-- **Gradle 8.5+**
+- **Gradle 8.5+** (the packaging script generates a Gradle 8.9 wrapper).  The launcher's Kotlin and
+  Compose dependencies are fetched from Maven on the first package, so that step needs network
 - **JDK 17+**
 - **Standard build tools**: cmake, ninja, python3, curl, unzip, tar, xz-utils
 
@@ -170,7 +171,20 @@ passes static validation, and has never been launched on a device or emulator.
 
 ### Entry Point
 - `Main/java/io/github/olcayseygan/ZeroHourReforged/SetupActivity.java` - the launcher: folder
-  choice, validation, and the transition into the game
+  choice, validation, and the transition into the game.  It is a `ComponentActivity` that hosts the
+  Compose screen through `ui/LauncherHost.kt`; every decision stays in the Java class
+- `Main/kotlin/io/github/olcayseygan/ZeroHourReforged/ui/` - the launcher's UI: Jetpack Compose with
+  Material 3.  `ui/theme` is the design system (brand palette, type, shape, spacing, light/dark and
+  wallpaper-colour handling, edge-to-edge window appearance), `ui/components` the shared widgets,
+  `ui/screens/launcher` the launcher screen and its state, `ui/screens/compatibility` the system
+  requirements screen
+- `Main/java/io/github/olcayseygan/ZeroHourReforged/CompatibilityActivity.java` - the System
+  Requirements & Device Compatibility screen, opened from the launcher; the verdict comes from the
+  pure classes `DeviceCapabilities`/`DeviceCapabilitiesReader`, `CompatibilityEvaluator` and
+  `AndroidRequirements`
+- `Main/res/values{,‑night}/` - the strings, window colours and window themes the launcher draws from.
+  `android-packages.sh` stages them into the generated Gradle project, so the repository is the one
+  place they are edited
 - `Main/java/io/github/olcayseygan/ZeroHourReforged/NativeActivity.java` - SDL3's `SDLActivity`,
   subclassed: loads `libgenerals.so`, calls `SDL_main`, and owns the Android lifecycle
   (`onCreate`/`onStart`/`onResume`/`onPause`/`onStop`/`onDestroy`, audio focus, surface and window

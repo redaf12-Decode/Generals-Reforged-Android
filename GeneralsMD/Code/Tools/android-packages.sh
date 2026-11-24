@@ -70,13 +70,17 @@ ANDROID_PROJECT="$PROJECT_ROOT/android"
 JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
 JAVA_SDL="$ANDROID_PROJECT/app/src/main/java/org/libsdl/app"
 JAVA_GAME="$ANDROID_PROJECT/app/src/main/java/io/github/olcayseygan/ZeroHourReforged"
+KOTLIN_GAME="$ANDROID_PROJECT/app/src/main/kotlin/io/github/olcayseygan/ZeroHourReforged"
+KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
+RES_VALUES="$ANDROID_PROJECT/app/src/main/res/values"
+RES_VALUES_NIGHT="$ANDROID_PROJECT/app/src/main/res/values-night"
 ASSETS_GAMEDATA="$ANDROID_PROJECT/app/src/main/assets/gamedata"
 ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
 
 # Clean and create directories
-rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
-mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
-mkdir -p "$ANDROID_PROJECT/app/src/main/res/values" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
+rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
+mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
+mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
 # --- 1. Native Libraries ---
 say "Staging native libraries..."
@@ -193,6 +197,29 @@ fi
 cp "$JAVA_GAME_SRC"/*.java "$JAVA_GAME/"
 say "  Staged $(ls "$JAVA_GAME" | wc -l) Java files"
 
+# --- 2c. The launcher's Kotlin (Jetpack Compose) sources ---
+# The Material 3 launcher, the compatibility screen and the shared design system are Kotlin: a
+# Compose tree is built by @Composable functions, which Java cannot express. They are staged into
+# their own source root and compiled by the Kotlin plugin together with the Java above, so the two
+# halves see each other's classes.
+say "Staging the launcher's Kotlin sources..."
+KOTLIN_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/kotlin/io/github/olcayseygan/ZeroHourReforged"
+if [[ ! -d "$KOTLIN_GAME_SRC" ]]; then
+    fail "the launcher's Kotlin sources are missing at $KOTLIN_GAME_SRC"
+fi
+cp -R "$KOTLIN_GAME_SRC"/. "$KOTLIN_GAME/"
+say "  Staged $(find "$KOTLIN_GAME" -name '*.kt' | wc -l) Kotlin files"
+
+# The launcher's host-JVM tests: the appearance rules, the status-tone mapping, the byte formatting,
+# the WCAG contrast of the palette, the layout breakpoints and the compatibility presentation. They
+# are pure Kotlin with no Android types, so they run on the build host before packaging.
+KOTLIN_TEST_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
+if [[ ! -d "$KOTLIN_TEST_SRC" ]]; then
+    fail "the launcher's Kotlin tests are missing at $KOTLIN_TEST_SRC"
+fi
+cp -R "$KOTLIN_TEST_SRC"/. "$KOTLIN_TEST/"
+say "  Staged $(find "$KOTLIN_TEST" -name '*.kt' | wc -l) Kotlin test files"
+
 # --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
 say "Staging runtime assets..."
 
@@ -272,13 +299,24 @@ else
     fail "AndroidManifest.xml not found at $MANIFEST_SRC"
 fi
 
-# --- 5. strings.xml ---
-cat > "$ANDROID_PROJECT/app/src/main/res/values/strings.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Zero Hour Reforged</string>
-</resources>
-EOF
+# --- 5. Resources the launcher draws from ---
+# The Compose screens hold no English and no colours of their own: every string, the window colours
+# and the window themes live in the repository (Main/res), so a wording change is a source change
+# and the two Activities cannot drift from the design system.  Only the launcher icon is generated
+# here, because it is geometry rather than text.
+say "Staging the launcher's resources..."
+RES_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res"
+for resource in strings.xml themes.xml colors.xml; do
+    if [[ ! -f "$RES_SRC/values/$resource" ]]; then
+        fail "the launcher's resource values/$resource is missing at $RES_SRC"
+    fi
+    cp "$RES_SRC/values/$resource" "$RES_VALUES/$resource"
+done
+for resource in "$RES_SRC/values-night"/*.xml; do
+    [[ -f "$resource" ]] || fail "the launcher's dark-theme resources are missing at $RES_SRC/values-night"
+    cp "$resource" "$RES_VALUES_NIGHT/"
+done
+say "  Staged $(ls "$RES_VALUES" | wc -l) values files and $(ls "$RES_VALUES_NIGHT" | wc -l) night files"
 
 # --- 6. network_security_config.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF'
@@ -292,31 +330,7 @@ cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF
 </network-security-config>
 EOF
 
-# --- 7. themes.xml ---
-cat > "$ANDROID_PROJECT/app/src/main/res/values/themes.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- The game: fullscreen, no title bar, nothing of the platform on screen. -->
-    <style name="Theme.ZeroHourReforged" parent="android:Theme.NoTitleBar.Fullscreen">
-        <item name="android:windowFullscreen">true</item>
-        <item name="android:windowContentOverlay">@null</item>
-        <item name="android:windowBackground">@android:color/black</item>
-    </style>
-
-    <!--
-      The launcher (SetupActivity): an ordinary screen with the system bars, in the game's own
-      colours.  It must not use the game's fullscreen theme - that theme hides the bars the setup
-      screen needs, and the two activities have to look like different places.
-    -->
-    <style name="Theme.ZeroHourReforged.Setup" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-        <item name="android:colorAccent">#FFD8A62A</item>
-        <item name="android:statusBarColor">#FF0B0F0B</item>
-        <item name="android:navigationBarColor">#FF0B0F0B</item>
-        <item name="android:windowLightStatusBar">false</item>
-    </style>
-</resources>
-EOF
+# --- 7. (themes.xml, colors.xml and strings.xml are staged from Main/res in step 5) ---
 
 # --- 7b. Launcher icon ---
 # The manifest names @mipmap/ic_launcher and ic_launcher_round; nothing shipped them, so aapt2
@@ -332,13 +346,6 @@ for icon in ic_launcher ic_launcher_round; do
 </adaptive-icon>
 EOF
 done
-
-cat > "$ANDROID_PROJECT/app/src/main/res/values/colors.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="ic_launcher_background">#FF1B2B18</color>
-</resources>
-EOF
 
 # A gold chevron on the background colour: recognisable at 48dp, and it needs no binary asset.
 cat > "$ANDROID_PROJECT/app/src/main/res/drawable/ic_launcher_foreground.xml" <<'EOF'
@@ -369,9 +376,14 @@ EOF
 # --- 9. build.gradle.kts ---
 say "Creating Gradle build files..."
 cat > "$ANDROID_PROJECT/build.gradle.kts" <<'EOF'
-// No Kotlin sources here: the game's Java classes are plain Java, so only AGP is needed.
+// AGP 8.5.0 and Gradle 8.9 are the destination's pinned toolchain; Kotlin 2.1.0 is the release whose
+// Gradle plugin covers both (it supports AGP 7.3.1 and newer, and Gradle up to 8.11).  From Kotlin
+// 2.0 the Compose compiler is a Gradle plugin of its own - org.jetbrains.kotlin.plugin.compose - and
+// it must carry exactly the Kotlin version; composeOptions.kotlinCompilerExtensionVersion is gone.
 plugins {
     id("com.android.application") version "8.5.0" apply false
+    id("org.jetbrains.kotlin.android") version "2.1.0" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.1.0" apply false
 }
 
 tasks.register("clean", Delete::class) {
@@ -401,6 +413,8 @@ EOF
 cat > "$ANDROID_PROJECT/app/build.gradle.kts" <<'EOF'
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -416,6 +430,19 @@ android {
 
         ndk {
             abiFilters.add("arm64-v8a")
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            // Staged by android-packages.sh: the game's Java (plus SDL3's glue) and the launcher's
+            // Kotlin.  Both roots are compiled together, so the Java Activities can host the Compose
+            // tree and the Kotlin screens can read the Java storage classes.
+            java.srcDirs("src/main/java", "src/main/java-sdl")
+            kotlin.srcDirs("src/main/kotlin")
+        }
+        getByName("test") {
+            kotlin.srcDirs("src/test/kotlin")
         }
     }
 
@@ -442,18 +469,65 @@ android {
         }
     }
 
+    buildFeatures {
+        // Turns on the Compose compiler for this module.  The compiler itself comes from the
+        // org.jetbrains.kotlin.plugin.compose plugin, not from a dependency.
+        compose = true
+    }
+
+    // Both halves are compiled for JDK 17; the Kotlin plugin fails the build when the Java target
+    // disagrees, so they are set together.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     packaging {
         jniLibs {
             // Keep the manifest's extractNativeLibs=false: the libraries are mapped straight out of
             // the APK, which is what lets SDLActivity find libgenerals.so in nativeLibraryDir.
             useLegacyPackaging = false
+            // androidx.graphics:graphics-path (a dependency of Compose's ui-graphics) ships a JNI
+            // library that only Compose's Path.iterator() reaches.  No screen here iterates a Path
+            // (and animation-core's PathEasing is never instantiated), and the APK's native payload
+            // must stay the engine's own libraries, so it is dropped.
+            excludes.add("**/libandroidx.graphics.path.so")
         }
     }
 }
 
+kotlin {
+    compilerOptions {
+        // jvmTarget is a Property<JvmTarget>, so it is set through the setter rather than assigned a
+        // string.
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
-    // SDLActivity needs androidx.core for ContextCompat only; nothing else here uses AndroidX.
+    // SDLActivity needs androidx.core for ContextCompat; the Compose hosts need ComponentActivity.
     implementation("androidx.core:core:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
+
+    // Jetpack Compose, pinned by the BOM so every Compose artifact resolves to one tested set
+    // (material3 1.3.0, ui/foundation/runtime 1.7.3 - the newest set that builds against
+    // compileSdk 34).
+    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    // Icons.Filled.CheckCircle/Warning/Info/Close and the auto-mirrored back arrow.
+    implementation("androidx.compose.material:material-icons-core")
+
+    // Compose's own tooling (the @Preview annotation and the layout inspector) is debug-only: it is
+    // not part of the shipped app.
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // The launcher's host-JVM tests (appearance, status tones, byte formatting, palette contrast,
+    // layout breakpoints, compatibility presentation). Pure Kotlin, no Android types, so they run on
+    // the build host with :app:testDebugUnitTest.
+    testImplementation("junit:junit:4.13.2")
 }
 EOF
 
@@ -467,7 +541,8 @@ EOF
 cat > "$ANDROID_PROJECT/gradle.properties" <<'EOF'
 org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
 android.useAndroidX=true
-android.enableJetifier=true
+# Every dependency is already an AndroidX artifact; Jetifier would only rewrite Compose's own jars.
+android.enableJetifier=false
 android.nonTransitiveRClass=true
 kotlin.code.style=official
 EOF
@@ -487,7 +562,12 @@ cd "$ANDROID_PROJECT"
 gradle wrapper --gradle-version 8.9 || fail "Failed to generate Gradle wrapper"
 chmod +x gradlew
 
-# --- 14. Build with Gradle ---
+# --- 14. Test and build with Gradle ---
+# The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
+# stop the APK rather than ship a screen whose rules are broken.
+say "Running the launcher's host tests..."
+./gradlew testReleaseUnitTest --no-daemon || fail "The launcher's host tests failed"
+
 say "Building APK with Gradle..."
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
 
