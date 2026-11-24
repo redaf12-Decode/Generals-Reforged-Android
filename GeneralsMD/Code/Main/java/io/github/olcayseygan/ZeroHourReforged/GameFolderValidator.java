@@ -1,9 +1,9 @@
 /*
- * GameFolderValidator for Zero Hour Reforged
+ * GameFolderValidator for Zero Hour Reforged (Android)
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
  *
- * Ported from the Android port's setup screen (Generals-Reforged,
+ * Ported from the Android port's storage implementation (Generals-Reforged,
  * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/GameFolderValidator.java).
  */
 package io.github.olcayseygan.ZeroHourReforged;
@@ -31,7 +31,7 @@ import java.util.Set;
  *
  * <p>The player may pick the Zero Hour folder itself, or a folder that contains it (Steam installs
  * the two games as siblings). The verdict names the sub-path of the picked folder the engine should
- * be rooted at, so the launcher can hand the engine the exact folder rather than making it guess.
+ * be rooted at, so a staged copy keeps the same shape and the {@code ../} lookups still resolve.
  */
 public final class GameFolderValidator {
 
@@ -73,10 +73,8 @@ public final class GameFolderValidator {
     /** What the picked folder is, and where in it the engine should be rooted. */
     public static final class Verdict {
         public final Result result;
-        /**
-         * {@code ""} when the Zero Hour folder is the picked folder, else its sub-path ending in
-         * {@code /}; null when no Zero Hour folder was found.
-         */
+        /** {@code ""} when the Zero Hour folder is the picked folder, else its sub-path ending in
+         * {@code /}; null when no Zero Hour folder was found. */
         public final String rootPrefix;
 
         Verdict(Result result, String rootPrefix) {
@@ -96,10 +94,10 @@ public final class GameFolderValidator {
      */
     public static Verdict validate(Collection<String> relativePaths) {
         Set<String> files = new HashSet<>();
-        // The Zero Hour folder is reported back in its original case: the picked folder keeps the
-        // names the player's install has, and the filesystem is case-sensitive, so a lowercased
-        // prefix would name a directory that does not exist. Matching is done on the lowercased
-        // form, as the engine's zh_access resolves each path component without regard to case.
+        // The Zero Hour folder is reported back in its original case: the staged copy keeps the
+        // picked names, and the filesystem is case-sensitive, so a lowercased prefix would name a
+        // directory that does not exist. Matching is done on the lowercased form, as the engine's
+        // zh_access resolves each path component without regard to case.
         Map<String, String> directories = new LinkedHashMap<>();
         directories.put("", "");
         for (String path : relativePaths) {
@@ -136,6 +134,21 @@ public final class GameFolderValidator {
             }
         }
         return new Verdict(Result.NO_BASE_GAME, zeroHour);
+    }
+
+    /**
+     * Whether a picked tree is the original Generals folder: its {@code Textures.big} at the top
+     * level, or in a First Decade subfolder. The engine's {@code isGeneralsFolder}
+     * ({@code PosixInstallRoot.cpp}) is the same rule over a real directory; this is the one the
+     * launcher applies to the second pick before it copies anything.
+     */
+    public static boolean isGeneralsFolder(Collection<String> relativePaths) {
+        Set<String> files = new HashSet<>();
+        for (String path : relativePaths) {
+            files.add(path.toLowerCase(Locale.ROOT));
+        }
+        return files.contains(BASE_GAME_ARCHIVE)
+                || files.contains(FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE);
     }
 
     /** The '/' ancestors of a file path, excluding the path itself; a file at the root adds none. */

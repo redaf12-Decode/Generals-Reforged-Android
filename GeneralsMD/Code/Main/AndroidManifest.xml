@@ -5,7 +5,6 @@
   GPL-3.0-or-later
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:versionCode="1"
     android:versionName="1.0">
 
@@ -24,13 +23,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!--
-      The game reads its .big archives with ordinary file calls, so it needs real paths, not SAF
-      content:// URIs.  "All files access" is what makes the folder the player picks under shared
-      storage readable that way.  This is a sideloaded port: Play's scoped-storage policy does not
-      apply, and the picker only ever reads the folder the player chooses.
+      No storage permission is declared, on purpose.  The game reads its .big archives with ordinary
+      file calls and needs real paths, not SAF content:// URIs, so the launcher copies the folder the
+      player picks through the system folder picker into the app's own internal storage (see
+      SetupActivity, SafTreeStager) and the engine is rooted at that copy.  The picker's read grant
+      is persisted for that tree alone, and the player's installation is only ever read.
     -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
 
     <!-- Hardware features -->
     <uses-feature android:name="android.hardware.vulkan.version" android:required="true" />

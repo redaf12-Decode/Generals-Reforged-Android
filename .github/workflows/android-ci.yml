@@ -157,8 +157,8 @@ jobs:
       - name: Install APK
         run: |
           adb install -r build-android/ZeroHourReforged.apk
-          # "All files access" is an appop, not a runtime permission: pm grant does nothing for it.
-          adb shell appops set io.github.olcayseygan.ZeroHourReforged MANAGE_EXTERNAL_STORAGE allow || true
+          # No storage permission is declared: the launcher stages the picked folder into the app's
+          # own storage through the Storage Access Framework.
 
       # --- Launcher smoke test ---
       # The launcher/setup screen is the application's entry point, and the game is started by it
@@ -192,6 +192,11 @@ jobs:
           grep -F "NativeActivity" manifest.xmltree
           grep -F "\":game\"" manifest.xmltree
           grep -F "android.intent.category.LAUNCHER" manifest.xmltree
+          # The launcher stages the picked folder through the SAF picker; no storage permission.
+          if grep -qE "MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" manifest.xmltree; then
+            echo "::error::the APK declares a storage permission; the launcher stages the picked folder instead"
+            exit 1
+          fi
 
       # --- Collect logs ---
       - name: Collect logs

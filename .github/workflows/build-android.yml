@@ -208,6 +208,16 @@ jobs:
 
           echo "Verified: libgenerals.so is AArch64"
 
+      - name: Run the Android storage host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The storage rules (staging plan, layout, deployment policy, install-folder validator,
+          # SAF URI shapes, picker decision, preflight) are pure Java, so they are tested on the
+          # host: no device, no emulator, no JUnit jar.
+          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
+
       - name: Package Android APK
         shell: bash
         run: |
@@ -244,6 +254,15 @@ jobs:
           printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
+
+          # No storage permission: the launcher copies the folder the player picks through the
+          # Storage Access Framework into the app's own storage, and the engine is rooted there.
+          PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"
+          if printf '%s\n' "${PERMISSIONS}" | grep -qE \
+              "MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
+            echo "::error::The APK declares a storage permission; the launcher stages the picked folder instead"
+            exit 1
+          fi
 
           TMP="$(mktemp -d)"
           trap 'rm -rf "${TMP}"' EXIT
@@ -313,6 +332,7 @@ jobs:
           - Application package and launch activity
           - Min SDK and target SDK
           - Vulkan feature declaration
+          - No storage permission is declared (the folder is staged through the SAF picker)
           - libgenerals.so is present
           - libc++_shared.so is present
           - Every packaged native library is AArch64

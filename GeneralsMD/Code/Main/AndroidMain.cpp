@@ -148,6 +148,26 @@ static void androidSetupJni(void)
     g_internalDataPath = internal != NULL ? internal : "";
     LOGI("internal storage: %s", g_internalDataPath.c_str());
 
+    // The engine's user data directory, named before anything asks for it.
+    //
+    // Android has no HOME: bionic carries none, and an app's uid has no passwd entry, so
+    // findHomeDirectory (EarlyOptions.h) answers nothing and findUserDataDirectory - which every
+    // write the engine makes goes through: Options.ini, Registry.ini, saves, replays, the crash
+    // report, the one-copy lock - answers nothing either. ZH_USER_DATA_DIR is the engine's own
+    // override and names the directory itself, so it is set to exactly the path the launcher made
+    // (InternalStorageLayout.userDataRoot in Main/java): the two agree by construction instead of
+    // both guessing. HOME is pointed at internal storage too, for anything that reads it directly.
+    // findUserDataDirectory decides once per process, so this must happen before the engine's
+    // first write - and it does: androidSetupJni runs before any engine initialisation.
+    if (!g_internalDataPath.empty()) {
+        const std::string userData = g_internalDataPath + "/Command and Conquer Generals Zero Hour Data";
+        if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
+            LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
+        if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
+            LOGW("could not set HOME to %s", g_internalDataPath.c_str());
+        LOGI("user data: %s", userData.c_str());
+    }
+
     if (g_activity == NULL) {
         LOGE("no activity: SDL_AndroidGetActivity returned NULL");
         return;

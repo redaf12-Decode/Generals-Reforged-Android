@@ -24,9 +24,21 @@ that runs.
   font.  Text draws.
 - **Input.** Touch reaches the game as mouse input; a gamepad is reported through
   SDL.
-- **Install root.** The player picks the Zero Hour folder once through the
-  system folder picker; the choice is stored in `Registry.ini` and read as a real
-  path, which is why the manifest asks for "All files access".
+- **Install root.** The setup screen (`SetupActivity`, the LAUNCHER entry point)
+  picks the Zero Hour folder once through the system folder picker
+  (`ACTION_OPEN_DOCUMENT_TREE`, its read grant taken as persistable), stages it
+  into the app's own internal storage (`<files>/gamedata`, incrementally:
+  `SafTreeStager`, `GameDataStaging`) and starts the game rooted at that copy
+  (`-root`).  No storage permission is declared: the engine's POSIX reads run on
+  the app's own files, and the player's installation is only ever read.  A
+  separate original Generals folder can be staged into `ZH_Generals/` inside the
+  copy.  The game activity (`NativeActivity`) is SDLActivity, still loads
+  `libgenerals.so` and still calls `SDL_main`.
+- **Storage tests.** `GeneralsMD/Code/Tests/run_android_storage_tests.sh` runs 69
+  host checks over the storage rules (staging plan, layout, deployment policy,
+  install-folder validator, SAF URI shapes, picker decision, preflight); the
+  build workflow runs it before packaging and refuses an APK that declares a
+  storage permission.
 - **CI.** `.github/workflows/build-android.yml` configures, builds, packages and
   statically validates the APK (package name, launchable activity, SDK levels,
   AArch64 ELF, every non-system `DT_NEEDED` present).
@@ -79,11 +91,13 @@ Ordered by what stands between the current APK and a playable game.
    keep serving the old files until the app's data is cleared.  The stamp should
    carry the manifest's hash or the version code.
 
-8. **"All files access" means sideload only.**  The game reads `.big` archives
-   with ordinary `open()`, so it needs real paths, which is what
-   `MANAGE_EXTERNAL_STORAGE` grants.  Google Play does not allow that permission
-   for a game; the alternative is copying the player's data into app storage,
-   which costs another 2-3 GB.  As it stands the APK is a sideload.
+8. **The staged copy costs the installation's size in app storage.**  The game
+   reads `.big` archives with ordinary `open()`, so it needs real paths, and the
+   system folder picker only hands back `content://` URIs.  The launcher therefore
+   copies the picked folder into `<files>/gamedata` (incrementally, once), which
+   needs roughly the installation's size in internal storage on top of the
+   original.  That is the price of needing no "All files access" permission; a
+   player with the game on an SD card has to free that space first.
 
 9. **Two CI workflows, and the second one is dead.**  `android-ci.yml` still
    pins NDK r26d, still tries to start an arm64 emulator and run a headless
@@ -128,6 +142,7 @@ adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
 adb logcat | grep -i zerohourreforged
 ```
 
-The first launch is the setup screen: it asks for "All files access" (the engine reads the folder
-by path) and then for the Zero Hour folder.  Point it at a folder holding `INIZH.big`, or at the
-folder that holds both games.  The game (`NativeActivity`) is started from there.
+The first launch is the setup screen: it asks for the Zero Hour folder through the system picker
+and copies it into the app's storage (a progress bar, gigabytes on the first run).  Point it at a
+folder holding `INIZH.big`, or at the folder that holds both games; if Generals is somewhere else,
+choose it with the second button.  The game (`NativeActivity`) is started from there.

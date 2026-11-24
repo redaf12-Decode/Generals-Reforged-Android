@@ -1,13 +1,10 @@
 /*
- * GameBootstrap for Zero Hour Reforged
+ * GameBootstrap for Zero Hour Reforged (Android)
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
  *
- * Adapted from the Android port's setup screen (Generals-Reforged,
- * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/GameBootstrap.java). That port
- * staged the picked folder into internal storage and deployed packaged defaults; this port runs
- * the engine against the player's own folder, and the engine extracts its own overlay, so what is
- * left to check is the folder the engine is about to be rooted at.
+ * Ported from the Android port's storage implementation (Generals-Reforged,
+ * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/GameBootstrap.java).
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
@@ -19,17 +16,18 @@ import java.io.File;
 /**
  * Everything that has to be true before the engine starts, in one place.
  *
- * <p>The order matters: the picked folder must still validate (Zero Hour and the base game, as
- * {@link GameFolderValidator} defines it), and the folder the engine will be rooted at must exist
- * and be readable. A failure is reported as the exact path, so the launcher can show the player
- * what to fix instead of the game closing without a word.
+ * <p>The order matters and is the point of this class: the game folder must exist and be complete
+ * (the engine is rooted at it), the packaged defaults must be in it (the engine reads them from its
+ * working directory), and the user data directory and its subdirectories must be writable (the
+ * engine writes saves, replays, logs and its settings there). Any of those failing is reported as the
+ * exact path, so the launcher can show the player what to fix.
  *
- * <p>The native start-up repeats its own checks and is the authority; this is the last look the
+ * <p>The native start-up repeats the checks and is the authority; this is the last look the
  * application takes, with a message the player can read.
  */
 public final class GameBootstrap {
 
-    private static final String TAG = "ZeroHourReforged";
+    private static final String TAG = "ZH.GameBootstrap";
 
     private GameBootstrap() {
     }
@@ -49,65 +47,46 @@ public final class GameBootstrap {
     }
 
     /**
-     * Verifies the folder the engine is about to be rooted at. Idempotent and read-only: the
-     * engine treats its install as read-only, so nothing here writes to it.
+     * Prepares the game folder, the packaged defaults and the user data directory for this launch.
+     * Idempotent: on a later launch it copies nothing and creates nothing.
      */
     public static Result prepare(Context context) {
-        GameFolderValidator.Verdict verdict = GameFolderStore.validation(context);
-        if (!verdict.isOk()) {
-            return new Result(false, messageFor(verdict.result), null);
-        }
         File gameRoot = GameFolderStore.engineRoot(context);
-        if (gameRoot == null) {
-            return new Result(false, "The Zero Hour folder could not be found inside the picked "
-                    + "folder. Pick the folder again.", null);
+
+        StoragePreflight.Result game = StoragePreflight.verifyGameData(gameRoot);
+        if (!game.ok) {
+            Log.e(TAG, game.failure);
+            return new Result(false, game.failure, gameRoot);
         }
-        if (!gameRoot.isDirectory()) {
-            return new Result(false, "The game folder " + gameRoot.getAbsolutePath()
-                    + " does not exist. Pick the Zero Hour folder again.", gameRoot);
+
+        AssetDeployer.Result deployed = AssetDeployer.deploy(context, gameRoot);
+        if (!deployed.ok) {
+            Log.e(TAG, deployed.failure);
+            return new Result(false, deployed.failure, gameRoot);
         }
-        if (!gameRoot.canRead()) {
-            return new Result(false, "The game folder " + gameRoot.getAbsolutePath()
-                    + " cannot be read. Grant \"All files access\" to Zero Hour Reforged, or pick "
-                    + "the folder again.", gameRoot);
+
+        StoragePreflight.Result userData = StoragePreflight.prepare(context.getFilesDir());
+        if (!userData.ok) {
+            Log.e(TAG, userData.failure);
+            return new Result(false, userData.failure, gameRoot);
         }
-        if (!containsArchive(gameRoot)) {
-            return new Result(false, "The game folder " + gameRoot.getAbsolutePath() + " has no "
-                    + GameFolderValidator.ZERO_HOUR_ARCHIVE
-                    + ". The folder is incomplete; pick the Zero Hour folder again.", gameRoot);
-        }
-        Log.i(TAG, "game folder ready: " + gameRoot.getAbsolutePath());
         return new Result(true, null, gameRoot);
     }
 
-    /** The player-facing reason a folder did not validate. */
+    /** The words for a verdict the staged copy got, for the launcher to show. */
     public static String messageFor(GameFolderValidator.Result result) {
         switch (result) {
             case NO_ZERO_HOUR:
-                return "That folder does not hold Zero Hour: no "
-                        + GameFolderValidator.ZERO_HOUR_ARCHIVE
-                        + " in it or in a folder inside it. Pick the folder Command & Conquer "
-                        + "Generals Zero Hour is installed in.";
+                return "No " + GameFolderValidator.ZERO_HOUR_ARCHIVE + " was found in that folder. "
+                        + "Pick the folder Command & Conquer Generals Zero Hour is installed in - "
+                        + "the one that holds INIZH.big.";
             case NO_BASE_GAME:
-                return "Zero Hour is there, but not the original Command & Conquer Generals it needs. "
-                        + "Pick the folder that holds both games (Steam installs them as siblings), "
-                        + "or the First Decade folder.";
+                return "Zero Hour is there, but the original Command & Conquer Generals' "
+                        + GameFolderValidator.BASE_GAME_ARCHIVE + " is not beside it. Pick the "
+                        + "folder that holds both games, or the Zero Hour folder with Generals in "
+                        + "the same parent.";
             default:
                 return "";
         }
-    }
-
-    /** Zero Hour's archive at the folder's top level, matched without regard to case. */
-    private static boolean containsArchive(File gameRoot) {
-        String[] children = gameRoot.list();
-        if (children == null) {
-            return false;
-        }
-        for (String child : children) {
-            if (child.equalsIgnoreCase(GameFolderValidator.ZERO_HOUR_ARCHIVE)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

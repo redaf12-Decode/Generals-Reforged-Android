@@ -1,20 +1,21 @@
 /*
- * SafPickerResult for Zero Hour Reforged
+ * SafPickerResult for Zero Hour Reforged (Android)
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
  *
- * Ported from the Android port's setup screen (Generals-Reforged,
+ * Ported from the Android port's storage implementation (Generals-Reforged,
  * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/SafPickerResult.java).
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
 /**
- * What a folder-picker result means, as a pure decision (no Android types).
+ * What a folder-picker result means, as a pure decision (no Android types) so it is unit-tested on
+ * the host.
  *
  * <p>The rule is small but easy to get wrong: a result for a different request is ignored, a cancel
  * or a result with no URI is treated as "keep what was there", and only {@code RESULT_OK} with a URI
- * proceeds to the folder. Getting the null/URI case wrong is what makes a cancelled pick crash or
- * wipe a previous choice, so the Activity uses this decision rather than repeating it inline.
+ * proceeds to staging. Getting the null/URI case wrong is what makes a cancelled pick crash or wipe a
+ * previous choice, so the Activity uses this decision rather than repeating it inline.
  */
 final class SafPickerResult {
 
@@ -26,8 +27,8 @@ final class SafPickerResult {
         IGNORE,
         /** A cancel, or a result with no URI: keep the previous selection. */
         CANCELLED,
-        /** A usable tree URI: record it and validate it. */
-        USE
+        /** A usable tree URI: record it and stage it. */
+        STAGE
     }
 
     private SafPickerResult() {
@@ -40,6 +41,6 @@ final class SafPickerResult {
         if (resultCode != RESULT_OK || !hasUri) {
             return Outcome.CANCELLED;
         }
-        return Outcome.USE;
+        return Outcome.STAGE;
     }
 }

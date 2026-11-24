@@ -7,15 +7,11 @@ package io.github.olcayseygan.ZeroHourReforged;
 
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.net.Uri;
 import android.os.Bundle;
-import android.os.Environment;
-import android.provider.Settings;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
-import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
 
@@ -35,11 +31,12 @@ import java.util.List;
  * sits <em>around</em> SDL rather than in it:
  *
  * <ul>
- *   <li>the folder hand-off: the launcher passes the Zero Hour folder the engine is to be rooted at
- *       as {@code -root}, so the native start-up uses it as given instead of opening a picker;
+ *   <li>the folder hand-off: the engine is rooted at the staged copy of the player's game folder
+ *       ({@link GameFolderStore#engineRoot}), a real path, passed as {@code -root} so the native
+ *       start-up uses it as given instead of opening a picker;
  *   <li>the start-up gate: a game is started once per process, and an activity that was reached
- *       without a usable folder sends the player to {@link SetupActivity} before the native thread
- *       ever starts;
+ *       without a validated, staged folder sends the player to {@link SetupActivity} before the
+ *       native thread ever starts;
  *   <li>audio focus: the game asks for it when it is in front, gives it back when it is not, and
  *       pauses the native thread when another app takes the sound away (a call, the headphones
  *       being unplugged), resuming it when focus comes back;
@@ -57,19 +54,6 @@ public class NativeActivity extends SDLActivity {
 
     private static final String TAG = "ZeroHourReforged";
 
-    /**
-     * The folder the engine is rooted at, handed over by {@link SetupActivity}. A separate extra
-     * rather than {@code args} on purpose: a real path may contain spaces ("Command and Conquer
-     * Generals Zero Hour"), and {@code args} is split on whitespace.
-     */
-    public static final String EXTRA_INSTALL_ROOT = "io.github.olcayseygan.ZeroHourReforged.install_root";
-
-    private static final String KEY_INSTALL_ROOT = "install_root";
-
-    private static final int REQUEST_PICK_FOLDER = 0x5a01;
-
-    private volatile String installRoot;
-
     private AudioFocusController audioFocus;
     private SurfaceWatcher surfaceWatcher;
 
@@ -78,10 +62,6 @@ public class NativeActivity extends SDLActivity {
     private boolean audioInterrupted;
     private boolean surfaceReady;
     private boolean destroyed;
-
-    /** The picker's own state, per instance: a static one would outlive the activity that owns it. */
-    private boolean pickingGenerals;
-    private boolean pickerInFlight;
 
     private boolean claimedGameStart;
 
@@ -111,10 +91,25 @@ public class NativeActivity extends SDLActivity {
         }
         claimedGameStart = true;
 
-        installRoot = resolveInstallRoot(savedInstanceState);
-        if (installRoot == null) {
+        // Reached from the launcher only when the staged folder validated, but a stale shortcut or
+        // a relaunch after the folder moved can reach this activity directly. SDLActivity starts
+        // the native thread on the first resume, so finishing here - before onResume - means the
+        // engine never runs on a folder that does not validate.
+        if (!GameFolderStore.isReady(this)) {
             redirectToSetup("Zero Hour Reforged needs its game folder. Choose the folder Command & "
                     + "Conquer Generals Zero Hour is installed in.");
+            return;
+        }
+
+        // The engine's storage, one last time, in the process that is about to run it: the staged
+        // folder, the packaged defaults inside it, and the user data directory with its four
+        // subdirectories. The launcher already did this (GameBootstrap); repeating it here covers a
+        // start that bypassed the launcher and makes the engine's start-up the second opinion
+        // rather than the first. Nothing is copied when everything is in place.
+        GameBootstrap.Result prepared = GameBootstrap.prepare(this);
+        if (!prepared.ok) {
+            Log.e(TAG, "not starting the engine: " + prepared.failure);
+            redirectToSetup(prepared.failure);
             return;
         }
 
@@ -122,56 +117,7 @@ public class NativeActivity extends SDLActivity {
         audioFocus = new AudioFocusController(this, audioListener);
         attachSurfaceWatcher();
         hideSystemUI();
-        Log.i(TAG, "NativeActivity.onCreate, root=" + installRoot);
-    }
-
-    /**
-     * The folder the engine is rooted at: what this instance already had, what the launcher passed,
-     * a {@code -root} in a developer's {@code args}, or the folder the launcher remembered.
-     */
-    private String resolveInstallRoot(Bundle savedInstanceState) {
-        if (savedInstanceState != null) {
-            String saved = savedInstanceState.getString(KEY_INSTALL_ROOT);
-            if (saved != null && !saved.isEmpty()) {
-                return saved;
-            }
-        }
-        Intent intent = getIntent();
-        if (intent != null) {
-            String extra = intent.getStringExtra(EXTRA_INSTALL_ROOT);
-            if (extra != null && !extra.isEmpty()) {
-                return extra;
-            }
-            String argument = rootFromArguments(intent.getStringExtra("args"));
-            if (argument != null) {
-                return argument;
-            }
-        }
-        if (GameFolderStore.isReady(this)) {
-            File root = GameFolderStore.engineRoot(this);
-            if (root != null) {
-                return root.getAbsolutePath();
-            }
-        }
-        return null;
-    }
-
-    /** {@code -root <dir>} in a developer's {@code args} extra, or null. */
-    private static String rootFromArguments(String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return null;
-        }
-        List<String> tokens = new ArrayList<>(Arrays.asList(raw.trim().split("\\s+")));
-        for (int i = 0; i + 1 < tokens.size(); i++) {
-            if ("-root".equals(tokens.get(i))) {
-                String value = tokens.get(i + 1);
-                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
-                    value = value.substring(1, value.length() - 1);
-                }
-                return value.isEmpty() ? null : value;
-            }
-        }
-        return null;
+        Log.i(TAG, "NativeActivity.onCreate, root=" + prepared.gameRoot.getAbsolutePath());
     }
 
     /**
@@ -184,7 +130,7 @@ public class NativeActivity extends SDLActivity {
         Intent setup = new Intent(this, SetupActivity.class);
         setup.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (problem != null) {
-            setup.putExtra(SetupActivity.EXTRA_PROBLEM, problem);
+            setup.putExtra(SetupActivity.EXTRA_STORAGE_FAILURE, problem);
         }
         try {
             startActivity(setup);
@@ -213,9 +159,18 @@ public class NativeActivity extends SDLActivity {
     }
 
     /**
-     * Arguments come from the launch intent: the developer's {@code args} extra ({@code adb shell am
-     * start ... --es args "-headless"}), plus the folder the engine is to be rooted at. The folder
-     * is passed as two arguments rather than as part of {@code args}, so a path with spaces survives.
+     * The engine's install root: {@code -root <folder>}, which {@code PosixInstallRoot.cpp} takes as
+     * given and {@code PosixMain.cpp} {@code chdir}s into before the engine exists.
+     *
+     * <p>The folder is the staged copy of the one the player picked ({@link SafTreeStager}), a real
+     * filesystem path: the engine's file access is POSIX and cannot open the {@code content://} URI
+     * the picker returns. SDL passes these strings to the native {@code main} as argv[1..], so the
+     * engine never has to guess where its data is. The folder is passed as two arguments rather than
+     * through {@code args}, which is split on whitespace, because a real path may contain spaces
+     * ("Command and Conquer Generals Zero Hour").
+     *
+     * <p>A developer's {@code args} extra ({@code adb shell am start ... --es args "-headless"}) is
+     * kept and comes first, so a {@code -root} typed there wins over the stored one.
      */
     @Override
     protected String[] getArguments() {
@@ -225,10 +180,10 @@ public class NativeActivity extends SDLActivity {
         if (raw != null && !raw.trim().isEmpty()) {
             arguments.addAll(Arrays.asList(raw.trim().split("\\s+")));
         }
-        String root = installRoot;
-        if (root != null && !root.isEmpty() && !arguments.contains("-root")) {
+        File root = GameFolderStore.engineRoot(this);
+        if (root != null && !arguments.contains("-root")) {
             arguments.add("-root");
-            arguments.add(root);
+            arguments.add(root.getAbsolutePath());
         }
         return arguments.toArray(new String[0]);
     }
@@ -314,18 +269,6 @@ public class NativeActivity extends SDLActivity {
             Log.i(TAG, "game finished: ending the game process");
             android.os.Process.killProcess(android.os.Process.myPid());
         }
-    }
-
-    @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        super.onSaveInstanceState(outState);
-        // A process death while the game is in front: the recreated activity must come back with
-        // the same folder rather than asking the launcher for it again.
-        if (installRoot != null) {
-            outState.putString(KEY_INSTALL_ROOT, installRoot);
-        }
-        // Audio focus is not saved: focus belongs to this process's session with the platform, and
-        // a recreated activity has to ask for it again (onResume does).
     }
 
     @Override
@@ -522,94 +465,20 @@ public class NativeActivity extends SDLActivity {
         }
     }
 
-    // --- The folder picker ----------------------------------------------------------------
+    // --- The native folder picker ---------------------------------------------------------
 
     /**
-     * Called from native code (through JNI) to ask for the game's folder, when the native start-up
-     * ran without {@code -root} (a developer launch). The launcher normally answers this question
-     * before the engine exists, so this is the fallback, not the main path.
+     * Called from native code (through JNI) when the native start-up ran without {@code -root} and
+     * asked for the game's folder. The picker belongs to the launcher now: it is the one
+     * implementation, it stages what it reads into a real path, and it holds the persisted grant.
+     *
+     * <p>The native caller is waiting on this answer, so it is told why there is none before the
+     * player is sent to the launcher; leaving it unanswered would hang the engine's start-up.
      */
     public void requestFolderPick(final String title, final boolean generals) {
-        runOnUiThread(() -> startFolderPicker(title, generals));
+        Log.w(TAG, "native folder picker requested: the launcher owns the picker");
+        NativeBridge.nativeOnFolderError("The game folder is chosen in the launcher.");
+        runOnUiThread(() -> redirectToSetup("Zero Hour Reforged needs its game folder. Choose it in "
+                + "the launcher."));
     }
-
-    private void startFolderPicker(String title, boolean generals) {
-        if (pickerInFlight) {
-            Log.w(TAG, "a folder picker is already open");
-            NativeBridge.nativeOnFolderError("A folder picker is already open.");
-            return;
-        }
-        if (!Environment.isExternalStorageManager()) {
-            requestAllFilesAccess();
-            NativeBridge.nativeOnFolderError(
-                    "Zero Hour Reforged needs \"All files access\" to read the game's data.\n\n"
-                    + "Allow it in the settings screen that just opened, then choose the folder again.");
-            return;
-        }
-        try {
-            startActivityForResult(FolderPicker.createIntent(title), REQUEST_PICK_FOLDER);
-            pickerInFlight = true;
-            pickingGenerals = generals;
-        } catch (RuntimeException e) {
-            Log.e(TAG, "could not open the folder picker", e);
-            NativeBridge.nativeOnFolderError("Could not open the folder picker: " + e.getMessage());
-        }
-    }
-
-    private void requestAllFilesAccess() {
-        try {
-            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + getPackageName())));
-            Toast.makeText(this, "Allow \"All files access\" for Zero Hour Reforged",
-                    Toast.LENGTH_LONG).show();
-        } catch (RuntimeException e) {
-            Log.e(TAG, "could not open the all-files settings", e);
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        boolean hasUri = data != null && data.getData() != null;
-        SafPickerResult.Outcome outcome = SafPickerResult.classify(
-                REQUEST_PICK_FOLDER, requestCode, resultCode, hasUri);
-        if (outcome == SafPickerResult.Outcome.IGNORE) {
-            return;
-        }
-        pickerInFlight = false;
-        if (outcome == SafPickerResult.Outcome.CANCELLED) {
-            NativeBridge.nativeOnFolderError("No folder was chosen.");
-            return;
-        }
-
-        Uri treeUri = data.getData();
-        String name;
-        String path;
-        try {
-            name = FolderPicker.displayName(getContentResolver(), treeUri);
-            path = FolderPicker.realPath(treeUri);
-        } catch (RuntimeException e) {
-            Log.e(TAG, "could not read the picked folder", e);
-            NativeBridge.nativeOnFolderError("The picked folder could not be read: " + e.getMessage());
-            return;
-        }
-        if (path == null) {
-            NativeBridge.nativeOnFolderError(
-                    "That folder is not on shared storage, so the game cannot read it with file "
-                    + "calls.\n\nMove the game to internal storage (for example "
-                    + "/sdcard/Games/ZeroHour) and choose it again.");
-            return;
-        }
-
-        // Remembered so the next start does not ask again: the launcher validates the same folder
-        // before it hands it over, so a folder that does not validate here simply fails there with
-        // the reason rather than being launched blind.
-        if (!pickingGenerals) {
-            GameFolderStore.remember(this, new File(path), name, treeUri);
-            NativeBridge.nativeOnFolderChosen(path);
-        } else {
-            NativeBridge.nativeOnGeneralsFolderChosen(path);
-        }
-    }
-
 }
