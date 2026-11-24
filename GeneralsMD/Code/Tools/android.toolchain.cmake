@@ -42,15 +42,13 @@ set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--exclude-libs,A
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 # --- Android-specific Definitions ---
-add_compile_definitions(
-  ZH_PLATFORM_ANDROID
-  ZH_PLATFORM_POSIX
-  ANDROID
-  __ANDROID__
-  _RELEASE
-  IG_DEBUG_STACKTRACE
-  Z_PREFIX
-)
+# ZH_PLATFORM_ANDROID/ZH_PLATFORM_POSIX are set from CMakeLists.txt (CMAKE_SYSTEM_NAME is
+# "Android"), which is also what makes the `if(ZH_PLATFORM_ANDROID)` branches there run.  The
+# compiler already predefines ANDROID and __ANDROID__; these are the ones only the port needs.
+# add_compile_definitions() here would be lost: a toolchain file runs before project(), so the
+# directory it writes to is not the project's.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX")
 
 # --- SDL3 Configuration for Android ---
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -135,6 +133,9 @@ find_library(ANDROID_NATIVE_WINDOW android)
 find_library(ANDROID_LOOPER looper)
 find_library(ANDROID_AAUDIO aaudio)
 find_library(ANDROID_OPENSL_OPENMAX OpenSLES)
+# FFmpeg's MediaCodec half (AMediaFormat/AMediaCodec) is built for --target-os=android whether or
+# not a hardware decoder is used, so the library it calls has to be linked.
+find_library(ANDROID_MEDIA mediandk)
 
 # --- Helper Function for Android Libraries ---
 function(zh_android_target_link_libraries target)
@@ -144,6 +145,7 @@ function(zh_android_target_link_libraries target)
     ${ANDROID_LOOPER}
     ${ANDROID_AAUDIO}
     ${ANDROID_OPENSL_OPENMAX}
+    ${ANDROID_MEDIA}
     Threads::Threads
     ${CMAKE_DL_LIBS}
     m

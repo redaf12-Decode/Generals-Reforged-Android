@@ -31,7 +31,10 @@
 #include FT_TRUETYPE_TABLES_H
 #include FT_TRUETYPE_TAGS_H
 
-#if !defined(__APPLE__) || defined(ZH_GLYPHS_USE_FONTCONFIG)
+/* Android has no fontconfig and no system font files this build can read: the port registers the
+   fonts it packages in the APK through Register_Font_File at start-up, so the substitution table is
+   never reached for them. */
+#if (!defined(__APPLE__) && !defined(__ANDROID__)) || defined(ZH_GLYPHS_USE_FONTCONFIG)
 #include <fontconfig/fontconfig.h>
 #define ZH_GLYPHS_FONTCONFIG 1
 #endif
@@ -270,6 +273,9 @@ bool resolve( const char *face, bool bold, std::string &path, bool &fileIsBold, 
 #if defined(ZH_GLYPHS_FONTCONFIG)
 	metricsFace = s.gdiMetrics;
 	return fontconfigFile( s.linuxFamily, bold, path, fileIsBold );
+#elif defined(__ANDROID__)
+	/* Only the registered APK fonts resolve on Android; there is no system directory to fall back to. */
+	return false;
 #else
 	const char *directory = "/System/Library/Fonts/Supplemental/";
 	if (bold && s.macBold != NULL && fileExists( (std::string( directory ) + s.macBold).c_str() ))

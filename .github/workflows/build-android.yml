@@ -43,44 +43,37 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4.0.4
-        with:
-          api-level: ${{ env.ANDROID_API }}
-          ndk-version: ${{ env.NDK_VERSION }}
-          build-tools: ${{ env.BUILD_TOOLS_VERSION }}
-          cmake-version: ${{ env.CMAKE_VERSION }}
-
-      # Keep every sdkmanager package as a separately quoted argument.
-      # Do not combine this list into one multiline environment variable.
-      - name: Install and verify Android SDK packages
+      # The image's SDK is not guaranteed to be where the build looks for it, and the actions that
+      # wrap sdkmanager have changed their inputs more than once.  Installing the command-line tools
+      # here keeps the whole SDK at a path this workflow owns, and exports it to every later step.
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          sdkmanager --install \
+          SDK_ROOT="${HOME}/android-sdk"
+          mkdir -p "${SDK_ROOT}/cmdline-tools"
+          if [[ ! -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+            mv /tmp/cmdline-tools/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+          fi
+
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${SDK_ROOT}"
+          SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+
+          yes | "${SDKM}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
             "platform-tools" \
             "platforms;android-${ANDROID_API}" \
             "build-tools;${BUILD_TOOLS_VERSION}" \
-            "ndk;${NDK_VERSION}" \
-            "cmake;${CMAKE_VERSION}"
-
-          yes | sdkmanager --licenses >/dev/null || true
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [[ -z "${SDK_ROOT}" || ! -d "${SDK_ROOT}" ]]; then
-            if [[ -d /usr/local/lib/android/sdk ]]; then
-              SDK_ROOT=/usr/local/lib/android/sdk
-            else
-              echo "::error::Android SDK directory was not found"
-              exit 1
-            fi
-          fi
+            "ndk;${NDK_VERSION}"
 
           NDK_ROOT="${SDK_ROOT}/ndk/${NDK_VERSION}"
           test -d "${SDK_ROOT}/platforms/android-${ANDROID_API}"
           test -d "${SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}"
-          test -d "${SDK_ROOT}/cmake/${CMAKE_VERSION}"
           test -d "${NDK_ROOT}"
 
           {
@@ -88,14 +81,13 @@ jobs:
             echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
             echo "ANDROID_NDK_HOME=${NDK_ROOT}"
           } >> "${GITHUB_ENV}"
+          echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "${GITHUB_PATH}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
 
           CLANG="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
-          READELF="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-
           test -x "${CLANG}"
-          test -x "${READELF}"
           "${CLANG}" --version
-          sdkmanager --list_installed
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --list_installed
 
       - name: Install host build tools
         shell: bash
@@ -186,7 +178,7 @@ jobs:
           cmake --build build-android \
             --target generals \
             --config Release \
-            --parallel 2 \
+            --parallel 4 \
             --verbose \
             2>&1 | tee logs/native-build.log
 
@@ -213,53 +205,6 @@ jobs:
           }
 
           echo "Verified: libgenerals.so is AArch64"
-
-      # android-packages.sh currently writes Groovy-style assignments into
-      # .gradle.kts files and generates a Gradle 8.5 wrapper. Patch those
-      # generated-template lines in this checkout before invoking it:
-      # AGP 8.5 requires Gradle 8.7 or newer; this workflow uses 8.9.
-      - name: Correct generated Gradle Kotlin DSL templates
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("GeneralsMD/Code/Tools/android-packages.sh")
-          source = path.read_text()
-
-          replacements = {
-              "storeFile file('debug.keystore')":
-                  'storeFile = file("debug.keystore")',
-              "storePassword 'android'":
-                  'storePassword = "android"',
-              "keyAlias 'androiddebugkey'":
-                  'keyAlias = "androiddebugkey"',
-              "keyPassword 'android'":
-                  'keyPassword = "android"',
-              "java.srcDirs = ['src/main/java']":
-                  'java.srcDirs("src/main/java")',
-              "jniLibs.srcDirs = ['src/main/jniLibs']":
-                  'jniLibs.srcDirs("src/main/jniLibs")',
-              "assets.srcDirs = ['src/main/assets']":
-                  'assets.srcDirs("src/main/assets")',
-              "gradle wrapper --gradle-version 8.5":
-                  "gradle wrapper --gradle-version 8.9",
-          }
-
-          missing = [old for old in replacements if old not in source]
-          if missing:
-              raise SystemExit(
-                  "Expected android-packages.sh template text was not found; "
-                  "refusing to apply a partial Gradle fix: " + repr(missing)
-              )
-
-          for old, new in replacements.items():
-              source = source.replace(old, new)
-
-          path.write_text(source)
-          print("Corrected Kotlin DSL templates and Gradle wrapper version.")
-          PY
 
       - name: Package Android APK
         shell: bash

@@ -67,12 +67,13 @@ PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 ANDROID_PROJECT="$PROJECT_ROOT/android"
 JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
 JAVA_SDL="$ANDROID_PROJECT/app/src/main/java/org/libsdl/app"
+JAVA_GAME="$ANDROID_PROJECT/app/src/main/java/io/github/olcayseygan/ZeroHourReforged"
 ASSETS_GAMEDATA="$ANDROID_PROJECT/app/src/main/assets/gamedata"
-ASSETS_DEFAULT_DRIVER="$ANDROID_PROJECT/app/src/main/assets/default_driver"
+ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
 
 # Clean and create directories
-rm -rf "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
-mkdir -p "$JNILIBS" "$JAVA_SDL" "$ASSETS_GAMEDATA" "$ASSETS_DEFAULT_DRIVER"
+rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
+mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
 mkdir -p "$ANDROID_PROJECT/app/src/main/res/values" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
 # --- 1. Native Libraries ---
@@ -171,35 +172,29 @@ else
     say "  Staged $(ls "$JAVA_SDL" | wc -l) Java files"
 fi
 
+# --- 2b. The game's own Java classes ---
+# NativeActivity (SDLActivity's subclass), NativeBridge and NativeApplication.  They used to live in
+# Main/java and never reached the APK, which left the manifest naming classes that did not exist.
+say "Staging the game's Java classes..."
+JAVA_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/java/io/github/olcayseygan/ZeroHourReforged"
+if [[ ! -d "$JAVA_GAME_SRC" ]]; then
+    fail "the game's Java sources are missing at $JAVA_GAME_SRC"
+fi
+cp "$JAVA_GAME_SRC"/*.java "$JAVA_GAME/"
+say "  Staged $(ls "$JAVA_GAME" | wc -l) Java files"
+
 # --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
 say "Staging runtime assets..."
 
-# Fonts (Liberation, renamed to Windows names the game requests)
+# Fonts: Android has no fontconfig, so the ones in the APK are the only ones GlyphRasteriserClass
+# can use.  They go into the overlay, which AndroidMain extracts and registers at start-up.
 FONTS_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res/fonts"
-mkdir -p "$ASSETS_GAMEDATA/fonts"
-if [[ ! -d "$FONTS_SRC" ]]; then
-    say "  Creating default fonts directory..."
-    mkdir -p "$FONTS_SRC"
-    # Create placeholder - actual fonts should be added
-    cat > "$ASSETS_GAMEDATA/fonts/README.txt" <<'EOF'
-Place Liberation fonts here renamed to Windows names:
-  arial.ttf (Liberation Sans)
-  arialbd.ttf (Liberation Sans Bold)
-  ariali.ttf (Liberation Sans Italic)
-  arialbi.ttf (Liberation Sans Bold Italic)
-  times.ttf (Liberation Serif)
-  timesbd.ttf (Liberation Serif Bold)
-  timesi.ttf (Liberation Serif Italic)
-  timesbi.ttf (Liberation Serif Bold Italic)
-  cour.ttf (Liberation Mono)
-  courbd.ttf (Liberation Mono Bold)
-  couri.ttf (Liberation Mono Italic)
-  courbi.ttf (Liberation Mono Bold Italic)
-EOF
+mkdir -p "$ASSETS_OVERLAY/fonts"
+if [[ -d "$FONTS_SRC" ]]; then
+    cp -R "$FONTS_SRC"/. "$ASSETS_OVERLAY/fonts/"
+    say "  Staged $(find "$ASSETS_OVERLAY/fonts" -maxdepth 1 -name '*.ttf' -o -name '*.otf' | wc -l) font files"
 else
-    rm -rf "$ASSETS_GAMEDATA/fonts"
-    cp -R "$FONTS_SRC" "$ASSETS_GAMEDATA/fonts"
-    say "  Staged fonts"
+    say "  WARNING: no fonts at $FONTS_SRC; the game will draw no text"
 fi
 
 # dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
@@ -240,6 +235,23 @@ if [[ -f "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" ]]; then
     cp "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" "$ASSETS_GAMEDATA/gamecontrollerdb.txt"
     say "  Staged: gamecontrollerdb.txt"
 fi
+
+# The fork's own data (P1's staged overlay): the game reads it through PosixPath_Set_Overlays, and
+# AndroidMain extracts it from assets/overlay on first run.  AAssetManager cannot list
+# subdirectories, so the file list is written beside it.
+OVERLAY_SRC="$BUILD_DIR/overlay"
+if [[ -d "$OVERLAY_SRC" ]]; then
+    cp -R "$OVERLAY_SRC"/. "$ASSETS_OVERLAY/"
+    say "  Staged the game overlay"
+else
+    say "  WARNING: no staged overlay at $OVERLAY_SRC (build the zh_overlay target)"
+fi
+
+(
+    cd "$ASSETS_OVERLAY"
+    find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort > "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt"
+)
+say "  Wrote assets/overlay-manifest.txt ($(wc -l < "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt") files)"
 
 # --- 4. AndroidManifest.xml ---
 say "Staging AndroidManifest.xml..."
@@ -350,10 +362,10 @@ android {
 
     signingConfigs {
         debug {
-            storeFile file('debug.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
@@ -373,24 +385,24 @@ android {
 
     sourceSets {
         main {
-            java.srcDirs = ['src/main/java']
-            jniLibs.srcDirs = ['src/main/jniLibs']
-            assets.srcDirs = ['src/main/assets']
+            java.srcDirs = ["src/main/java"]
+            jniLibs.srcDirs = ["src/main/jniLibs"]
+            assets.srcDirs = ["src/main/assets"]
         }
     }
 
-    packagingOptions {
+    packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Keep the manifest's extractNativeLibs=false: the libraries are mapped straight out of
+            // the APK, which is what lets SDLActivity find libgenerals.so in nativeLibraryDir.
+            useLegacyPackaging = false
         }
     }
 }
 
 dependencies {
-    implementation("com.google.android.material:material:1.12.0")
+    // SDLActivity needs androidx.core for ContextCompat only; nothing else here uses AndroidX.
     implementation("androidx.core:core:1.13.1")
-    implementation("androidx.activity:activity:1.9.0")
-    implementation("androidx.appcompat:appcompat:1.6.1")
 }
 EOF
 
@@ -421,7 +433,7 @@ fi
 # --- 13. Generate Gradle wrapper ---
 say "Generating Gradle wrapper..."
 cd "$ANDROID_PROJECT"
-gradle wrapper --gradle-version 8.5 || fail "Failed to generate Gradle wrapper"
+gradle wrapper --gradle-version 8.9 || fail "Failed to generate Gradle wrapper"
 chmod +x gradlew
 
 # --- 14. Build with Gradle ---

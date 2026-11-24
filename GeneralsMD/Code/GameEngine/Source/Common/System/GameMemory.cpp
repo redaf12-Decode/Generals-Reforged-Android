@@ -3448,15 +3448,31 @@ void MemoryPoolFactory::debugMemoryReport(Int flags, Int startCheckpoint, Int en
 	to ensure that's the case)
 */
 #if defined(_DEBUG)
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngineDebug")
+	#endif
 #elif defined(_INTERNAL)
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngineInternal")
+	#endif
 #else
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngine")
+	#endif
 #endif
 
 #ifdef MEMORYPOOL_OVERRIDE_MALLOC
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(linker, "/force:multiple")
+	#endif
 #endif
 
 #ifdef ZH_SANITIZER_BUILD

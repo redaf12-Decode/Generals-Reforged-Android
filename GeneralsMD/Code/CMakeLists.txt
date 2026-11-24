@@ -30,9 +30,41 @@ else()
   set(ZH_PLATFORM_POSIX TRUE)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(ZH_PLATFORM_MACOS TRUE)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    # Android is POSIX but not Linux: it has no fontconfig, X11, /proc/self/exe or desktop file
+    # system, and NDK Clang defines __linux__ anyway, so the two must stay apart.
+    set(ZH_PLATFORM_ANDROID TRUE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(ZH_PLATFORM_LINUX TRUE)
   endif()
+endif()
+
+# The C++ half of the same answer.  These are read by the Android-port files (AndroidMain.cpp,
+# SdlDevice, PosixInstallRoot, PosixPixelCodec); nothing else uses them yet.  Without them the
+# Android branches are compiled out and the desktop POSIX code is built into the APK instead.
+if(ZH_PLATFORM_WINDOWS)
+  add_compile_definitions(ZH_PLATFORM_WINDOWS)
+endif()
+if(ZH_PLATFORM_POSIX)
+  add_compile_definitions(ZH_PLATFORM_POSIX)
+endif()
+if(ZH_PLATFORM_MACOS)
+  add_compile_definitions(ZH_PLATFORM_MACOS)
+endif()
+if(ZH_PLATFORM_ANDROID)
+  add_compile_definitions(ZH_PLATFORM_ANDROID)
+  # libgenerals.so may only link PIC objects.  Every static library ends up inside it,
+  # including the vendored SDKs (GameSpy's sub-libraries), whose own CMakeLists do not ask.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # FFmpeg's MediaCodec half is compiled for --target-os=android whether or not it is used, so
+  # AMediaCodec/AMediaFormat have to resolve.  Found here rather than in the toolchain file,
+  # which CMake reads only on the first configure.
+  find_library(ANDROID_MEDIA mediandk REQUIRED)
+  # FFmpeg's png and matroska halves call zlib, which the NDK ships as libz.
+  find_library(ANDROID_Z z REQUIRED)
+endif()
+if(ZH_PLATFORM_LINUX)
+  add_compile_definitions(ZH_PLATFORM_LINUX)
 endif()
 
 # The other half of the split.  A target that only Windows can build is gated out below; a target
@@ -871,6 +903,16 @@ set(GS_SECURESECONNECT  OFF CACHE BOOL "" FORCE)
 set(GS_BUILD_TESTS      OFF CACHE BOOL "" FORCE)
 set(GS_INCLUDE_VOICE    OFF CACHE BOOL "" FORCE)
 add_subdirectory(${LIBSRC}/GameSpy ${CMAKE_CURRENT_BINARY_DIR}/gamespy)
+if(ZH_PLATFORM_ANDROID)
+  # The SDK pins each library's POSITION_INDEPENDENT_CODE to BUILD_SHARED_LIBS, which is off, and
+  # every one of them ends up inside libgenerals.so: without PIC, lld rejects their AArch64
+  # relocations (R_AARCH64_ADR_PREL_PG_HI21 against piSBQueryVersion and friends).
+  foreach(_gs_target gscdkey gschat gscommon gsgp gsgstats gsgt2 gshttp gsnatneg gspeer gspinger gspt gsqr gsqr2 gssake gssc gsserverbrowsing gsvoice2 gswebservices gamespy)
+    if(TARGET ${_gs_target})
+      set_target_properties(${_gs_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+  endforeach()
+endif()
 
 # ---- mbedtls --------------------------------------------------------------
 # mbedTLS 3.6.7 (Apache-2.0), fetched by both vendor scripts: the TLS under the online service's lobby
@@ -935,7 +977,7 @@ if(ZH_PLATFORM_POSIX)
       MA_NO_NULL
     )
     # Link against Android audio libraries
-    target_link_libraries(miniaudio INTERFACE ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(miniaudio INTERFACE ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
   endif()
 
   # ---- The shader generators and what compiles their SDL3 GPU target (decision 4, D3) -----------
@@ -1196,19 +1238,37 @@ endif()
 # the files BuildFingerprint.manifest lists (the tracked sources: Tools/fingerprint-manifest.sh writes it,
 # build_fingerprint_manifest checks it), line endings normalised.  The header is rewritten only when the
 # value changes, so a rebuild with nothing changed runs nothing and recompiles nothing.
-add_executable(build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
+set(ZH_FINGERPRINT_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
 set(ZH_FINGERPRINT_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/BuildFingerprint.manifest)
 set(ZH_FINGERPRINT_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZH_FINGERPRINT_MANIFEST})
 file(STRINGS ${ZH_FINGERPRINT_MANIFEST} ZH_FINGERPRINT_FILES)
 list(TRANSFORM ZH_FINGERPRINT_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
+
+# The fingerprint is a build-time host tool: it reads sources, so it must run on the build machine.
+# Cross-compiling (Android) makes every add_executable() a target binary, and an AArch64 one cannot
+# run here ("Exec format error"), so build it with the host compiler instead.
+if(CMAKE_CROSSCOMPILING)
+  find_program(ZH_HOST_CXX NAMES c++ g++ clang++ REQUIRED)
+  set(ZH_FINGERPRINT_TOOL ${ZH_FINGERPRINT_DIR}/build_fingerprint_host)
+  add_custom_command(
+    OUTPUT ${ZH_FINGERPRINT_TOOL}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
+    COMMAND ${ZH_HOST_CXX} -std=c++17 -O2 ${ZH_FINGERPRINT_SOURCE} -o ${ZH_FINGERPRINT_TOOL}
+    DEPENDS ${ZH_FINGERPRINT_SOURCE}
+    COMMENT "Building the fingerprint tool for the host")
+else()
+  add_executable(build_fingerprint ${ZH_FINGERPRINT_SOURCE})
+  set(ZH_FINGERPRINT_TOOL $<TARGET_FILE:build_fingerprint>)
+endif()
+
 add_custom_command(
   OUTPUT ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
   BYPRODUCTS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
-  COMMAND build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
+  COMMAND ${ZH_FINGERPRINT_TOOL} ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E touch ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
-  DEPENDS build_fingerprint ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
+  DEPENDS ${ZH_FINGERPRINT_TOOL} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
   COMMENT "Build fingerprint over the tracked sources (N1)" VERBATIM)
 add_custom_target(build_fingerprint_header DEPENDS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp)
 add_dependencies(gameengine build_fingerprint_header)
@@ -1230,9 +1290,11 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/forktextures/ForkTex
 target_include_directories(gameengine PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/forktextures)
 if(ZH_PLATFORM_POSIX)		# bash and perl: the value itself is the same tool on every platform
   # the fingerprint: LF and CRLF copies of the tree agree, one byte or a rename changes it, the header holds it
-  add_test(NAME build_fingerprint_check
-           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-check.sh $<TARGET_FILE:build_fingerprint>
-                   ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h)
+  if(NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME build_fingerprint_check
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-check.sh $<TARGET_FILE:build_fingerprint>
+                     ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h)
+  endif()
   # the manifest still lists exactly the tracked files (skipped without git: a tarball uses it as shipped)
   add_test(NAME build_fingerprint_manifest COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-manifest.sh --check)
   set_tests_properties(build_fingerprint_manifest PROPERTIES SKIP_RETURN_CODE 77)
@@ -1835,7 +1897,7 @@ if(ZH_PLATFORM_POSIX)
     add_dependencies(binkvideo ffmpeg_android)
     target_include_directories(binkvideo PUBLIC ${WW}/Bink/include
       PRIVATE ${FFMPEG_ANDROID}/include ${WW}/Miles6/include ${WW}/WWLib)
-    target_link_libraries(binkvideo PRIVATE ${FFMPEG_ANDROID_LIBS} milesaudio wwlib m Threads::Threads ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(binkvideo PRIVATE ${FFMPEG_ANDROID_LIBS} milesaudio wwlib m Threads::Threads ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
 
   else()
     # macOS/Linux: build FFmpeg from source
@@ -2250,7 +2312,7 @@ if(ZH_PLATFORM_POSIX)
       PREFIX "lib"
       SUFFIX ".so"
     )
-    target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
   else()
     # POSIX (Linux/macOS): build as executable
     add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)

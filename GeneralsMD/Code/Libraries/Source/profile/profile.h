@@ -39,13 +39,29 @@
 
 // Define which libraries to use. 
 #if defined(_INTERNAL)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"profileinternal.lib")
+#endif
 #elif defined(_DEBUG)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"profiledebug.lib")
+#endif
 #elif defined(_PROFILE)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"profileprofile.lib")
+#endif
 #else
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"profile.lib")
+#endif
 #endif
 
 // include all our public header files (use double quotes here)

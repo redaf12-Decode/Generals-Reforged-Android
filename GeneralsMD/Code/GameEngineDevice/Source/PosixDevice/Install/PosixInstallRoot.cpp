@@ -32,8 +32,8 @@
 
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
-#include <android/native_activity.h>
 #include <jni.h>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <string>
@@ -46,6 +46,10 @@
 
 #include "Common/EarlyOptions.h"	// findEarlyOptionValueIn: Registry.ini's reader
 #include "zhio.h"
+
+#if defined(ZH_PLATFORM_ANDROID)
+bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInstallChoice &choice);
+#endif
 
 namespace {
 
@@ -395,9 +399,11 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 #include <android/asset_manager_jni.h>
 #include <jni.h>
 
-extern struct android_app *g_androidApp;
-extern AAssetManager *g_assetManager;
 extern std::string g_internalDataPath;
+
+/// AndroidMain.cpp: asks the activity to open the folder picker (the answer arrives through the
+/// nativeOnFolder* methods below).
+bool AndroidRequestFolderPick(const char *title, bool generals);
 
 // JNI callback for SAF folder picker result
 static std::mutex g_safMutex;
@@ -409,7 +415,7 @@ static std::string g_safError;
 extern "C" {
 
 JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnFolderChosen(JNIEnv *env, jclass clazz, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_safMutex);
     if (path) {
@@ -424,7 +430,7 @@ Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderChosen(JNIEnv *
 }
 
 JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onGeneralsFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnGeneralsFolderChosen(JNIEnv *env, jclass clazz, jstring path)
 {
     std::lock_guard<std::mutex> lock(g_safMutex);
     if (path) {
@@ -439,7 +445,7 @@ Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onGeneralsFolderChosen(
 }
 
 JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *env, jclass clazz, jstring error)
+Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnFolderError(JNIEnv *env, jclass clazz, jstring error)
 {
     std::lock_guard<std::mutex> lock(g_safMutex);
     if (error) {
@@ -455,33 +461,6 @@ Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *e
 
 static bool safPickFolder(const char *title, std::string &outPath, bool isGenerals)
 {
-    // Get JNIEnv for current thread
-    JavaVM *vm = g_androidApp->activity->vm;
-    JNIEnv *env;
-    vm->AttachCurrentThread(&env, NULL);
-
-    // Find the NativeBridge class
-    jclass bridgeClass = env->FindClass("io/github/olcayseygan/ZeroHourReforged/NativeBridge");
-    if (!bridgeClass) {
-        LOGE("NativeBridge class not found");
-        vm->DetachCurrentThread();
-        return false;
-    }
-
-    // Call static method to show SAF folder picker (only takes title string now)
-    jmethodID pickFolder;
-    if (isGenerals) {
-        pickFolder = env->GetStaticMethodID(bridgeClass, "pickGeneralsFolder", "(Ljava/lang/String;)V");
-    } else {
-        pickFolder = env->GetStaticMethodID(bridgeClass, "pickFolder", "(Ljava/lang/String;)V");
-    }
-    if (!pickFolder) {
-        LOGE("pickFolder method not found (isGenerals=%d)", isGenerals);
-        vm->DetachCurrentThread();
-        return false;
-    }
-
-    jstring jTitle = env->NewStringUTF(title);
     {
         std::lock_guard<std::mutex> lock(g_safMutex);
         g_safState = 0;
@@ -489,14 +468,23 @@ static bool safPickFolder(const char *title, std::string &outPath, bool isGenera
         g_safError.clear();
     }
 
-    env->CallStaticVoidMethod(bridgeClass, pickFolder, jTitle);
-    env->DeleteLocalRef(jTitle);
-    env->DeleteLocalRef(bridgeClass);
+    // AndroidMain owns the activity reference and the JNIEnv; asking it keeps FindClass off this
+    // thread (a native thread's FindClass uses the system loader and cannot see the app's classes).
+    if (!AndroidRequestFolderPick(title, isGenerals)) {
+        LOGE("could not ask the activity for a folder");
+        return false;
+    }
 
-    // Wait for result
-    std::unique_lock<std::mutex> lock(g_safMutex);
-    while (g_safState == 0) {
-        g_safCV.wait(lock);
+    // Wait for the activity's answer.  A picker left open while the player does something else
+    // must not hang the game thread forever, so give up after five minutes and say so.
+    bool answered = false;
+    {
+        std::unique_lock<std::mutex> lock(g_safMutex);
+        answered = g_safCV.wait_for(lock, std::chrono::minutes(5), [] { return g_safState != 0; });
+    }
+    if (!answered) {
+        LOGE("SAF picker did not answer within five minutes");
+        return false;
     }
 
     bool result = false;
@@ -507,7 +495,6 @@ static bool safPickFolder(const char *title, std::string &outPath, bool isGenera
         LOGE("SAF picker error: %s", g_safError.c_str());
     }
 
-    vm->DetachCurrentThread();
     return result;
 }
 

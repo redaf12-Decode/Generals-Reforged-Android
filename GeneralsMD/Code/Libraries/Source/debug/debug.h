@@ -90,22 +90,38 @@
 
 // Define which libraries to use. 
 #if defined(_INTERNAL)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"debuginternal.lib")
+#endif
 #  define HAS_ASSERTS
 #  define HAS_LOGS
 #  define HAS_OPT
 #elif defined(_DEBUG)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"debugdebug.lib")
+#endif
 #  define HAS_ASSERTS
 #  define HAS_LOGS
 #elif defined(_PROFILE)
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"debugprofile.lib")
+#endif
 #  define HAS_ASSERTS
 #  define HAS_LOGS
 #  define HAS_OPT
 #  define HAS_PROFILE
 #else
+// MSVC only: clang puts these in a linker-options section that lld honours,
+// and then cannot find "profile.lib" and the other Windows library names.
+#if defined(_MSC_VER)
 #  pragma comment (lib,"debug.lib")
+#endif
 #  define HAS_OPT
 #endif
 

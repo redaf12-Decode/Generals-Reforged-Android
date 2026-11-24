@@ -66,10 +66,4 @@ bool posixEncodeDepth( D3DFORMAT format, float z, RenderUInt32 stencil, void *pi
 /** D3DCOLOR (A8R8G8B8) to a colour, as ColorFill and Clear take theirs. */
 PosixColor posixColorFromD3DColor( D3DCOLOR color );
 
-#if defined(ZH_PLATFORM_ANDROID)
-/** Android-specific ASTC format detection and decoding */
-bool posixIsASTCFormat( D3DFORMAT format );
-bool posixDecodeASTCBlock( D3DFORMAT format, const void *block, int width, int height, PosixColor *out );
-#endif
-
 #endif // POSIXPIXELCODEC_H

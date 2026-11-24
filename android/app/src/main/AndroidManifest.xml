@@ -5,6 +5,7 @@
   GPL-3.0-or-later
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="io.github.olcayseygan.ZeroHourReforged"
     android:versionCode="1"
     android:versionName="1.0">
@@ -23,16 +24,18 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
-    <!-- Storage permissions (for Zero Hour folder access via SAF) -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!--
+      The game reads its .big archives with ordinary file calls, so it needs real paths, not SAF
+      content:// URIs.  "All files access" is what makes the folder the player picks under shared
+      storage readable that way.  This is a sideloaded port: Play's scoped-storage policy does not
+      apply, and the picker only ever reads the folder the player chooses.
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Hardware features -->
     <uses-feature android:name="android.hardware.vulkan.version" android:required="true" />
-    <uses-feature android:name="android.hardware.touchscreen" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
@@ -46,53 +49,30 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.ZeroHourReforged"
         android:hardwareAccelerated="true"
+        android:largeHeap="true"
         android:extractNativeLibs="false"
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- NativeActivity for SDL3 -->
+        <!--
+          SDLActivity, subclassed (io.github...NativeActivity): SDL3 loads the game's own library and
+          calls its SDL_main.  android.app.NativeActivity is not what SDL3 supports.
+        -->
         <activity
             android:name="io.github.olcayseygan.ZeroHourReforged.NativeActivity"
             android:label="@string/app_name"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
             android:screenOrientation="landscape"
             android:launchMode="singleTask"
             android:exported="true"
-            android:enableVrMode="true"
             android:resizeableActivity="false">
-
-            <!-- Tell NativeActivity the name of our native library -->
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="generals" />
-
-            <!-- SDL3 specific meta-data -->
-            <meta-data
-                android:name="android.app.background_running"
-                android:value="true" />
-            <meta-data
-                android:name="android.app.extract_native_libs"
-                android:value="false" />
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-
-            <!-- Handle SAF document picker results -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.OPENABLE" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
         </activity>
-
-        <!-- NativeBridge for JNI callbacks -->
-        <activity
-            android:name="io.github.olcayseygan.ZeroHourReforged.NativeBridge"
-            android:exported="false" />
 
     </application>
 

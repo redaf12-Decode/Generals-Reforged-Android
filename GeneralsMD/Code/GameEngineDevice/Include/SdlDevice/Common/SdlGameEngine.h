@@ -43,6 +43,8 @@
 
 #include "PosixDevice/Common/PosixGameEngine.h"
 
+#include <atomic>
+
 struct SDL_Window;
 
 class SdlGameEngine : public PosixGameEngine
@@ -66,6 +68,15 @@ public:
 	virtual void init( int argc, char *argv[] );	///< the engine's real start (GameEngine::init( void ) does nothing)
 	virtual void serviceWindowsOS( void );
 
+#if defined(ZH_PLATFORM_ANDROID)
+	/* SDL hands Android's onPause/onResume to event *watchers*, not to the event queue,
+	   and calls them on whichever thread the activity is on.  The watch only notes what
+	   happened; serviceWindowsOS, on the game thread, does the pausing. */
+	void noteAndroidBackground( void )      { m_androidBackgroundPending = true; }
+	void noteAndroidForeground( void )      { m_androidForegroundPending = true; }
+	void noteAndroidTerminating( void )     { m_androidTerminatingPending = true; }
+#endif
+
 protected:
 	virtual GameLogic *createGameLogic( void );
 	virtual GameClient *createGameClient( void );
@@ -78,30 +89,24 @@ protected:
 
 private:
 	void createWindow( void );
+#if defined(ZH_PLATFORM_ANDROID)
+	void createWindowAndroid( void );       ///< SDL video, the window, and the touch/gamepad hints
+#endif
 	void startOffscreen( void );		///< -offscreen: SDL's video, and no window (SdlGameEngine.cpp)
 
 	WindowRequest m_request;
 	SDL_Window *m_window;
 	Bool m_sdlVideoStarted;
+#if defined(ZH_PLATFORM_ANDROID)
+	std::atomic<bool> m_androidBackgroundPending{ false };
+	std::atomic<bool> m_androidForegroundPending{ false };
+	std::atomic<bool> m_androidTerminatingPending{ false };
+#endif
 };
 
 /** Releases the game's window and SDL's video, after the engine is gone (PosixMain, after GameMain), as
 	* WinMain destroys its window after GameMain.  The engine's destructor hands them on; the GPU device the
 	* engine's teardown releases is made on SDL's video, so the video must outlive it. */
 void SdlGameEngine_releaseWindow( void );
-
-#if defined(ZH_PLATFORM_ANDROID)
-/** Android lifecycle event handling */
-void SdlGameEngine_handleAndroidLifecycleEvent(int event);
-
-/** Pause audio and video resources */
-void SdlGameEngine_pauseAudioVideo(void);
-
-/** Resume audio and video resources */
-void SdlGameEngine_resumeAudioVideo(void);
-
-/** Shutdown audio and video resources */
-void SdlGameEngine_shutdownAudioVideo(void);
-#endif
 
 #endif // __SDLGAMEENGINE_H

@@ -5,21 +5,19 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
-import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
 import android.util.Log;
 
-public class NativeBridge {
+/**
+ * The static door between the game's C++ and the activity.  Native code calls pickFolder and
+ * pickGeneralsFolder; the activity answers through the three native methods below, which are
+ * implemented in PosixInstallRoot.cpp and wake the game thread waiting on the picker.
+ */
+public final class NativeBridge {
 
     private static final String TAG = "ZeroHourReforged";
     private static NativeActivity sActivity;
-    private static FolderPickerCallback sFolderCallback;
-    private static int sPickerType; // 0 = Zero Hour, 1 = Generals
 
-    public interface FolderPickerCallback {
-        void onFolderChosen(String path);
-        void onFolderError(String error);
+    private NativeBridge() {
     }
 
     public static void setActivity(NativeActivity activity) {
@@ -30,143 +28,37 @@ public class NativeBridge {
         return sActivity;
     }
 
-    /**
-     * Called from native code to pick Zero Hour folder (static callback version)
-     * @param title Dialog title
-     */
+    /** Asks for the Zero Hour folder. */
     public static void pickFolder(String title) {
-        if (sActivity == null) {
-            Log.e(TAG, "NativeActivity not set");
+        NativeActivity activity = sActivity;
+        if (activity == null) {
+            Log.e(TAG, "no activity to pick a folder with");
+            nativeOnFolderError("The game's activity is not running.");
             return;
         }
-        sPickerType = 0;
-        sActivity.pickZeroHourFolder(new NativeActivity.FolderPickerCallback() {
-            @Override
-            public void onFolderChosen(String path) {
-                onFolderChosen(path);
-            }
-
-            @Override
-            public void onFolderError(String error) {
-                onFolderError(error);
-            }
-        });
+        activity.requestFolderPick(title, false);
     }
 
-    /**
-     * Called from native code to pick Generals folder (static callback version)
-     * @param title Dialog title
-     */
+    /** Asks for the original Generals folder, when Zero Hour's base game is elsewhere. */
     public static void pickGeneralsFolder(String title) {
-        if (sActivity == null) {
-            Log.e(TAG, "NativeActivity not set");
+        NativeActivity activity = sActivity;
+        if (activity == null) {
+            Log.e(TAG, "no activity to pick a folder with");
+            nativeOnFolderError("The game's activity is not running.");
             return;
         }
-        sPickerType = 1;
-        sActivity.pickGeneralsFolder(new NativeActivity.FolderPickerCallback() {
-            @Override
-            public void onFolderChosen(String path) {
-                onGeneralsFolderChosen(path);
-            }
-
-            @Override
-            public void onFolderError(String error) {
-                onFolderError(error);
-            }
-        });
+        activity.requestFolderPick(title, true);
     }
 
-    /**
-     * Called from native code to vibrate
-     */
-    public static void vibrate(long durationMs) {
-        if (sActivity != null) {
-            sActivity.vibrate(durationMs);
-        }
-    }
-
-    /**
-     * Called from native code to open URL
-     */
-    public static void openUrl(String url) {
-        if (sActivity != null) {
-            sActivity.openUrl(url);
-        }
-    }
-
-    /**
-     * Called from native code to show toast
-     */
-    public static void showToast(String message) {
-        if (sActivity != null) {
-            sActivity.showToast(message);
-        }
-    }
-
-    /**
-     * JNI callback: SAF folder picker returned a folder (Zero Hour)
-     */
-    public static void onFolderChosen(String path) {
-        Log.i(TAG, "onFolderChosen: " + path);
-        if (sFolderCallback != null) {
-            sFolderCallback.onFolderChosen(path);
-            sFolderCallback = null;
-        }
-    }
-
-    /**
-     * JNI callback: SAF folder picker returned a folder (Generals)
-     */
-    public static void onGeneralsFolderChosen(String path) {
-        Log.i(TAG, "onGeneralsFolderChosen: " + path);
-        if (sFolderCallback != null) {
-            sFolderCallback.onFolderChosen(path);
-            sFolderCallback = null;
-        }
-    }
-
-    /**
-     * JNI callback: SAF folder picker error
-     */
-    public static void onFolderError(String error) {
-        Log.e(TAG, "onFolderError: " + error);
-        if (sFolderCallback != null) {
-            sFolderCallback.onFolderError(error);
-            sFolderCallback = null;
-        }
-    }
-
-    /**
-     * Get internal data directory path
-     */
     public static String getInternalDataPath() {
-        if (sActivity != null) {
-            return sActivity.getFilesDir().getAbsolutePath();
-        }
-        return "";
+        NativeActivity activity = sActivity;
+        return activity != null ? activity.getFilesDir().getAbsolutePath() : "";
     }
 
-    /**
-     * Get cache directory path
-     */
-    public static String getCachePath() {
-        if (sActivity != null) {
-            return sActivity.getCacheDir().getAbsolutePath();
-        }
-        return "";
-    }
+    // Implemented in GameEngineDevice/Source/PosixDevice/Install/PosixInstallRoot.cpp.
+    public static native void nativeOnFolderChosen(String path);
 
-    /**
-     * Check if external storage is available
-     */
-    public static boolean isExternalStorageAvailable() {
-        return android.os.Environment.getExternalStorageState().equals(android.os.Environment.MEDIA_MOUNTED);
-    }
+    public static native void nativeOnGeneralsFolderChosen(String path);
 
-    /**
-     * Get external storage directory (legacy, may not work on Android 10+)
-     */
-    public static String getExternalStoragePath() {
-        return android.os.Environment.getExternalStorageDirectory().getAbsolutePath();
-    }
+    public static native void nativeOnFolderError(String error);
 }

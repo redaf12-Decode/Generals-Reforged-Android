@@ -5,84 +5,55 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
-import android.app.NativeActivity;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.DocumentsContract;
+import android.provider.Settings;
 import android.util.Log;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Toast;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.core.content.ContextCompat;
+import org.libsdl.app.SDLActivity;
 
-public class NativeActivity extends android.app.NativeActivity {
+import java.io.File;
+
+/**
+ * The game's activity: SDL3's SDLActivity, which loads the game's own shared library and calls its
+ * SDL_main on a thread of its own, plus what the port adds on top.
+ *
+ * <p>SDL3 no longer supports android.app.NativeActivity: SDLActivity is the Java half of SDL on
+ * Android (audio, input, HID and the surface all come through it).  Subclassing it, as SDL's own
+ * README-android.md says, keeps all of that and lets this class own the folder picker.
+ *
+ * <p>The game reads its data with ordinary file calls, so a Storage Access Framework tree URI is
+ * not enough: the picked tree is turned into a real path under shared storage, which needs
+ * MANAGE_EXTERNAL_STORAGE ("All files access") on Android 11 and later.  Without it the picker says
+ * so and sends the player to the settings screen rather than failing silently.
+ */
+public class NativeActivity extends SDLActivity {
 
     private static final String TAG = "ZeroHourReforged";
+    private static final int REQUEST_PICK_FOLDER = 0x5a01;
 
-    // SAF folder picker launcher
-    private ActivityResultLauncher<Intent> folderPickerLauncher;
-    private FolderPickerCallback folderPickerCallback;
-    private int folderPickerType; // 0 = Zero Hour, 1 = Generals
-
-    public interface FolderPickerCallback {
-        void onFolderChosen(String path);
-        void onFolderError(String error);
-    }
+    private static NativeActivity sInstance;
+    private static boolean sPickingGenerals;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Enable immersive fullscreen mode
-        hideSystemUI();
-
         super.onCreate(savedInstanceState);
-
-        // Register this activity with NativeBridge
+        sInstance = this;
         NativeBridge.setActivity(this);
+        hideSystemUI();
+    }
 
-        // Register SAF folder picker
-        folderPickerLauncher = registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(),
-            result -> {
-                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
-                    Uri treeUri = result.getData().getData();
-                    if (treeUri != null) {
-                        // Persist URI permission
-                        final int takeFlags = result.getData().getFlags()
-                            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                        try {
-                            getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                        } catch (SecurityException e) {
-                            Log.w(TAG, "Could not persist URI permission", e);
-                        }
-
-                        // Convert to path via DocumentsContract
-                        String path = getPathFromTreeUri(treeUri);
-                        if (folderPickerCallback != null) {
-                            if (path != null) {
-                                folderPickerCallback.onFolderChosen(path);
-                            } else {
-                                folderPickerCallback.onFolderError("Could not resolve folder path");
-                            }
-                        }
-                    } else {
-                        if (folderPickerCallback != null) {
-                            folderPickerCallback.onFolderError("No folder selected");
-                        }
-                    }
-                } else {
-                    if (folderPickerCallback != null) {
-                        folderPickerCallback.onFolderError("Folder selection cancelled");
-                    }
-                }
-                folderPickerCallback = null;
-            }
-        );
+    @Override
+    protected void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -104,123 +75,147 @@ public class NativeActivity extends android.app.NativeActivity {
             | View.SYSTEM_UI_FLAG_FULLSCREEN);
     }
 
+    // --- SDL entry point -------------------------------------------------------------------
+
+    /** SDL3 is linked into the game's own library, so that is the only one to load. */
     @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        // Handle back button to prevent accidental exit
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN) {
-            // Let the native code handle it
-            return super.dispatchKeyEvent(event);
+    protected String[] getLibraries() {
+        return new String[] { "generals" };
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        return getApplicationInfo().nativeLibraryDir + "/libgenerals.so";
+    }
+
+    @Override
+    protected String getMainFunction() {
+        return "SDL_main";
+    }
+
+    /** Arguments come from the launch intent: adb shell am start ... --es args "-headless". */
+    @Override
+    protected String[] getArguments() {
+        Intent intent = getIntent();
+        String args = intent != null ? intent.getStringExtra("args") : null;
+        if (args == null || args.trim().isEmpty()) {
+            return new String[0];
         }
-        return super.dispatchKeyEvent(event);
+        return args.trim().split("\\s+");
     }
 
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        // Ensure touch events reach native code
-        return super.dispatchTouchEvent(ev);
+    // --- The folder picker ----------------------------------------------------------------
+
+    /** Called from native code (through JNI) to ask for the game's folder. */
+    public void requestFolderPick(final String title, final boolean generals) {
+        runOnUiThread(() -> startFolderPicker(title, generals));
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        // Handle permission results if needed
-    }
+    private void startFolderPicker(String title, boolean generals) {
+        sPickingGenerals = generals;
 
-    /**
-     * Show SAF folder picker for Zero Hour installation directory
-     */
-    public void pickZeroHourFolder(FolderPickerCallback callback) {
-        this.folderPickerCallback = callback;
-        this.folderPickerType = 0;
+        if (!Environment.isExternalStorageManager()) {
+            requestAllFilesAccess();
+            NativeBridge.nativeOnFolderError(
+                "Zero Hour Reforged needs \"All files access\" to read the game's data.\n\n"
+                + "Allow it in the settings screen that just opened, then choose the folder again.");
+            return;
+        }
 
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals Zero Hour folder");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-
+        intent.putExtra(Intent.EXTRA_TITLE, title);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         try {
-            folderPickerLauncher.launch(intent);
+            startActivityForResult(intent, REQUEST_PICK_FOLDER);
         } catch (Exception e) {
-            Log.e(TAG, "Failed to launch folder picker", e);
-            if (callback != null) {
-                callback.onFolderError("Could not open folder picker: " + e.getMessage());
-                this.folderPickerCallback = null;
-            }
+            Log.e(TAG, "could not open the folder picker", e);
+            NativeBridge.nativeOnFolderError("Could not open the folder picker: " + e.getMessage());
         }
     }
 
-    /**
-     * Show SAF folder picker for original Generals installation directory
-     */
-    public void pickGeneralsFolder(FolderPickerCallback callback) {
-        this.folderPickerCallback = callback;
-        this.folderPickerType = 1;
-
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals folder (the original game)");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-
+    private void requestAllFilesAccess() {
         try {
-            folderPickerLauncher.launch(intent);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to launch Generals folder picker", e);
-            if (callback != null) {
-                callback.onFolderError("Could not open folder picker: " + e.getMessage());
-                this.folderPickerCallback = null;
-            }
-        }
-    }
-
-    /**
-     * Convert a tree URI to a filesystem path (best effort)
-     * Note: On Android 10+, direct filesystem access is restricted.
-     * The native code should use the URI via ContentResolver if possible.
-     */
-    private String getPathFromTreeUri(Uri treeUri) {
-        // For SAF tree URIs, we can't get a direct filesystem path.
-        // The native code should use the URI via JNI and ContentResolver.
-        // But for compatibility with existing code expecting a path,
-        // we return the URI string which the native code can use with
-        // AContentResolver_openFileDescriptor etc.
-        return treeUri.toString();
-    }
-
-    /**
-     * Vibrate the device (for haptic feedback)
-     */
-    public void vibrate(long durationMs) {
-        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.VIBRATE)
-                == PackageManager.PERMISSION_GRANTED) {
-            android.os.Vibrator vibrator = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
-            if (vibrator != null && vibrator.hasVibrator()) {
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    vibrator.vibrate(android.os.VibrationEffect.createOneShot(durationMs,
-                        android.os.VibrationEffect.DEFAULT_AMPLITUDE));
-                } else {
-                    vibrator.vibrate(durationMs);
-                }
-            }
-        }
-    }
-
-    /**
-     * Open a URL in the system browser
-     */
-    public void openUrl(String url) {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
             startActivity(intent);
+            Toast.makeText(this, "Allow \"All files access\" for Zero Hour Reforged", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Log.e(TAG, "Failed to open URL: " + url, e);
+            Log.e(TAG, "could not open the all-files settings", e);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PICK_FOLDER) {
+            return;
+        }
+
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            NativeBridge.nativeOnFolderError("No folder was chosen.");
+            return;
+        }
+
+        Uri treeUri = data.getData();
+        final int takeFlags = data.getFlags()
+            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+        } catch (SecurityException e) {
+            Log.w(TAG, "could not keep the folder permission", e);
+        }
+
+        String path = treeUriToPath(treeUri);
+        if (path == null) {
+            NativeBridge.nativeOnFolderError(
+                "That folder is not on shared storage, so the game cannot read it with file calls.\n\n"
+                + "Move the game to internal storage (for example /sdcard/Games/ZeroHour) and choose it again.");
+            return;
+        }
+
+        if (sPickingGenerals) {
+            NativeBridge.nativeOnGeneralsFolderChosen(path);
+        } else {
+            NativeBridge.nativeOnFolderChosen(path);
         }
     }
 
     /**
-     * Show a toast message
+     * A DocumentsProvider tree id names a volume and a path inside it ("primary:Games/ZeroHour").
+     * The game needs a path it can fopen(), so this maps the two shared-storage volumes onto the
+     * directories they are mounted at.  NULL for anything else (a cloud provider, a USB volume).
      */
-    public void showToast(String message) {
-        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    private String treeUriToPath(Uri treeUri) {
+        final String documentId;
+        try {
+            documentId = DocumentsContract.getTreeDocumentId(treeUri);
+        } catch (Exception e) {
+            Log.e(TAG, "not a document tree: " + treeUri, e);
+            return null;
+        }
+        if (documentId == null) {
+            return null;
+        }
+
+        final int colon = documentId.indexOf(':');
+        final String volume = colon < 0 ? documentId : documentId.substring(0, colon);
+        final String relative = colon < 0 ? "" : documentId.substring(colon + 1);
+
+        final File root;
+        if ("primary".equalsIgnoreCase(volume) || "home".equalsIgnoreCase(volume)) {
+            root = Environment.getExternalStorageDirectory();
+        } else {
+            root = new File("/storage/" + volume);
+        }
+
+        final File folder = relative.isEmpty() ? root : new File(root, relative);
+        if (!folder.isDirectory() || !folder.canRead()) {
+            Log.w(TAG, "cannot read " + folder.getAbsolutePath());
+            return null;
+        }
+        return folder.getAbsolutePath();
     }
 }

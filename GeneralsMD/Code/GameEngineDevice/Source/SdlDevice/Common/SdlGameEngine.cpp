@@ -65,9 +65,33 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
-extern struct android_app *g_androidApp;
 extern AAssetManager *g_assetManager;
 extern std::string g_internalDataPath;
+
+/* Android's onPause/onResume arrive as events SDL only hands to event watchers (SDL_events.c,
+   SDL_SendAppEvent).  They can come from the activity's thread, so this notes them and lets the
+   game thread act in serviceWindowsOS. */
+static bool SDLCALL androidLifecycleWatch(void *userdata, SDL_Event *event)
+{
+	SdlGameEngine *engine = (SdlGameEngine *)userdata;
+	switch (event->type)
+	{
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+		case SDL_EVENT_DID_ENTER_BACKGROUND:
+			engine->noteAndroidBackground();
+			break;
+		case SDL_EVENT_WILL_ENTER_FOREGROUND:
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+			engine->noteAndroidForeground();
+			break;
+		case SDL_EVENT_TERMINATING:
+			engine->noteAndroidTerminating();
+			break;
+		default:
+			break;
+	}
+	return true;
+}
 #endif
 
 // WinMain's DEFAULT_XRESOLUTION and DEFAULT_YRESOLUTION: the window's size until W3DDisplay sizes it to
@@ -301,6 +325,7 @@ void SdlGameEngine::createWindowAndroid( void )
 	}
 	m_sdlVideoStarted = TRUE;
 	ThePlatformDisplays = &TheSdlDisplays;
+	SDL_AddEventWatch(androidLifecycleWatch, this);
 
 	// Get display bounds for initial size
 	SDL_Rect bounds;
@@ -339,116 +364,6 @@ void SdlGameEngine::createWindowAndroid( void )
 	LOGI("createWindowAndroid: window created %dx%d", bounds.w, bounds.h);
 }
 
-void SdlGameEngine::handleAndroidLifecycleEvent(int event)
-{
-    switch (event) {
-        case APP_CMD_PAUSE:
-            LOGI("handleAndroidLifecycleEvent: PAUSE");
-            // Pause audio, save state
-            if (TheAudio) {
-                TheAudio->loseFocus();
-            }
-            setIsActive(FALSE);
-            break;
-        case APP_CMD_RESUME:
-            LOGI("handleAndroidLifecycleEvent: RESUME");
-            // Resume audio, restore state
-            if (TheAudio) {
-                TheAudio->regainFocus();
-            }
-            setIsActive(TRUE);
-            break;
-        case APP_CMD_CONFIG_CHANGED:
-        case APP_CMD_WINDOW_RESIZED:
-            LOGI("handleAndroidLifecycleEvent: CONFIG_CHANGED/WINDOW_RESIZED");
-            // Window size changed (rotation), recreate swapchain
-            if (m_window) {
-                int w, h;
-                SDL_GetWindowSizeInPixels(m_window, &w, &h);
-                sizeWindow(WINDOW_MODE_BORDERLESS, w, h, MonitorRect{0, 0, w, h});
-            }
-            break;
-        case APP_CMD_TERM_WINDOW:
-            LOGI("handleAndroidLifecycleEvent: TERM_WINDOW");
-            // Window destroyed, will be recreated on resume
-            break;
-    }
-}
-
-// C-style wrapper functions for AndroidMain.cpp
-extern "C" {
-
-void SdlGameEngine_handleAndroidLifecycleEvent(int event)
-{
-    // Forward to the engine instance if available
-    // TheAudio is a global, so we can call it directly
-    switch (event) {
-        case APP_CMD_PAUSE:
-            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: PAUSE");
-            if (TheAudio) {
-                TheAudio->loseFocus();
-            }
-            // Note: setIsActive is a member function, can't call from here
-            break;
-        case APP_CMD_RESUME:
-            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: RESUME");
-            if (TheAudio) {
-                TheAudio->regainFocus();
-            }
-            break;
-        case APP_CMD_CONFIG_CHANGED:
-        case APP_CMD_WINDOW_RESIZED:
-            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: CONFIG_CHANGED/WINDOW_RESIZED");
-            // Window size changed (rotation), recreate swapchain
-            // Handled by the engine instance
-            break;
-        case APP_CMD_TERM_WINDOW:
-            LOGI("SdlGameEngine_handleAndroidLifecycleEvent: TERM_WINDOW");
-            // Window destroyed, will be recreated on resume
-            break;
-    }
-}
-
-void SdlGameEngine_pauseAudioVideo(void)
-{
-    LOGI("SdlGameEngine_pauseAudioVideo: pausing audio and video");
-    
-    // Pause MilesAudioManager (miniaudio context)
-    if (TheAudio) {
-        TheAudio->loseFocus();
-    }
-    
-    // Pause GPU device if needed (handled by SDL)
-    // The SDL_GPU device will be paused when window is hidden
-}
-
-void SdlGameEngine_resumeAudioVideo(void)
-{
-    LOGI("SdlGameEngine_resumeAudioVideo: resuming audio and video");
-    
-    // Resume MilesAudioManager
-    if (TheAudio) {
-        TheAudio->regainFocus();
-    }
-    
-    // GPU device will be resumed when window is shown
-    // SDL_GPU handles swapchain recreation automatically
-}
-
-void SdlGameEngine_shutdownAudioVideo(void)
-{
-    LOGI("SdlGameEngine_shutdownAudioVideo: shutting down audio and video");
-    
-    // Shutdown MilesAudioManager
-    if (TheAudio) {
-        TheAudio->loseFocus();
-        // Full shutdown is handled by engine teardown
-    }
-    
-    // GPU device shutdown is handled by engine teardown
-}
-
-} // extern "C"
 
 void SdlGameEngine_resumeAudioVideo(void)
 {
@@ -556,6 +471,31 @@ void SdlGameEngine::serviceWindowsOS( void )
 {
 	if (!m_sdlVideoStarted)
 		return;
+
+#if defined(ZH_PLATFORM_ANDROID)
+	if (m_androidBackgroundPending.exchange(false))
+	{
+		LOGI("Android: the activity went to the background");
+		if (TheAudio)
+			TheAudio->loseFocus();
+		setIsActive(FALSE);
+	}
+	if (m_androidForegroundPending.exchange(false))
+	{
+		LOGI("Android: the activity came back to the foreground");
+		if (TheAudio)
+			TheAudio->regainFocus();
+		setIsActive(TRUE);
+	}
+	if (m_androidTerminatingPending.exchange(false))
+	{
+		LOGI("Android: the activity is terminating");
+		if (canPostQuitMessage())
+			TheMessageStream->appendMessage( GameMessage::MSG_META_DEMO_INSTANT_QUIT );
+		else
+			setQuitting( TRUE );
+	}
+#endif
 
 	SDL_Event event;
 	while (SDL_PollEvent( &event ))

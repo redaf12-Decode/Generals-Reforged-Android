@@ -39,9 +39,6 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
-extern struct android_app *g_androidApp;
-extern AAssetManager *g_assetManager;
-extern std::string g_internalDataPath;
 #endif
 
 namespace {
@@ -146,6 +143,14 @@ void SdlInput_resetWheel( void )
 Bool SdlInput_dispatch( const SDL_Event &event )
 {
 	SdlInput_install();
+
+#if defined(ZH_PLATFORM_ANDROID)
+	// Touch first: the gestures here are the RTS's (a long press is a right click, two fingers
+	// zoom), and SDL's own touch-to-mouse emulation runs beside them for the plain taps.
+	if (SdlInput_dispatchAndroid( event ))
+		return TRUE;
+#endif
+
 	switch (event.type)
 	{
 		case SDL_EVENT_WINDOW_RESIZED:
@@ -454,14 +459,14 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 {
 	switch (event.type) {
 		case SDL_EVENT_FINGER_DOWN: {
-			int idx = addTouchPoint(event.tfinger.fingerId, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
+			int idx = addTouchPoint(event.tfinger.fingerID, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
 			if (idx >= 0) {
 				if (g_activeTouchCount == 1) {
 					// First finger - potential drag start or long press
 					g_dragStartX = event.tfinger.x;
 					g_dragStartY = event.tfinger.y;
 					g_longPressTimer = event.tfinger.timestamp;
-					g_longPressFingerId = event.tfinger.fingerId;
+					g_longPressFingerId = event.tfinger.fingerID;
 				} else if (g_activeTouchCount == 2) {
 					// Second finger - start pinch tracking
 					g_isPinching = false; // Will be initialized on first motion
@@ -473,7 +478,7 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 
 		case SDL_EVENT_FINGER_UP: {
 			// Check for long press before removing
-			if (event.tfinger.fingerId == g_longPressFingerId) {
+			if (event.tfinger.fingerID == g_longPressFingerId) {
 				Uint64 elapsed = event.tfinger.timestamp - g_longPressTimer;
 				if (elapsed > 500000000 && !g_isDragging && !g_isPinching) { // 500ms = long press
 					// Long press - could be right-click equivalent
@@ -487,7 +492,7 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 					}
 				}
 			}
-			removeTouchPoint(event.tfinger.fingerId);
+			removeTouchPoint(event.tfinger.fingerID);
 			if (g_activeTouchCount == 0) {
 				g_isPinching = false;
 				g_longPressFingerId = -1;
@@ -496,7 +501,7 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 		}
 
 		case SDL_EVENT_FINGER_MOTION: {
-			updateTouchPoint(event.tfinger.fingerId, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
+			updateTouchPoint(event.tfinger.fingerID, event.tfinger.x, event.tfinger.y, event.tfinger.timestamp);
 			
 			// Handle pinch-to-zoom (2 fingers)
 			if (g_activeTouchCount >= 2) {
@@ -510,7 +515,7 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 		}
 
 		case SDL_EVENT_FINGER_CANCELED: {
-			removeTouchPoint(event.tfinger.fingerId);
+			removeTouchPoint(event.tfinger.fingerID);
 			if (g_activeTouchCount == 0) {
 				g_isPinching = false;
 				g_isDragging = false;
@@ -525,11 +530,11 @@ Bool SdlInput_dispatchAndroid( const SDL_Event &event )
 		case SDL_EVENT_GAMEPAD_BUTTON_UP:
 		case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 			LOGI("Gamepad event: type=%d", event.type);
-			return TRUE; // Let SDL handle it
+			return FALSE;   // no gamepad mapping yet
 
 		case SDL_EVENT_SENSOR_UPDATE:
-			// Accelerometer, gyroscope - could be used for game controls
-			return TRUE;
+			// The accelerometer and gyroscope are unused.
+			return FALSE;
 
 		default:
 			return FALSE;

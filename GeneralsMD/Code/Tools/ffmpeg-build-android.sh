@@ -164,6 +164,9 @@ file "$BUILD_DIR/conftest.bin" | grep -q "ARM aarch64" \
     --ranlib="${TOOLCHAIN_BIN}/llvm-ranlib" \
     --strip="${TOOLCHAIN_BIN}/llvm-strip" \
     --enable-pic \
+    `# Static archives have no visibility flags of their own, so the tables tx_float_neon.S`\
+    `# addresses with adrp+add stay global, and lld rejects that inside a .so.`\
+    --extra-cflags=-fvisibility=hidden \
     --enable-static \
     --disable-shared \
     --disable-programs \

@@ -29,5 +29,9 @@ AGENTS.md
 **/Tools/wnd/
 build64/
 
+# The Android NDK build tree (Tools/build-android.sh) and the agent's own working notes.
+build-android/
+.openhands/
+
 # JetBrains IDE settings
 .idea/
