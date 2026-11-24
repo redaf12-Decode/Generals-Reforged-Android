@@ -93,6 +93,11 @@ void build()
 	file( at( "siblings/Zero Hour/INIZH.big" ) );				// the base game beside it
 	file( at( "siblings/Command & Conquer Generals/Textures.big" ) );
 	file( at( "notzh/readme.txt" ) );							// not Zero Hour at all
+	// The Android launcher's staged copy: a folder name with the spaces and punctuation a Windows
+	// path has ("Command & Conquer (tm) Generals Zero Hour"), the base game inside it as the launcher
+	// stages a separately chosen one.
+	file( at( "staged/Command & Conquer (tm) Generals Zero Hour/INIZH.big" ) );
+	file( at( "staged/Command & Conquer (tm) Generals Zero Hour/ZH_Generals/Textures.big" ) );
 	file( at( "firstdecade/Command & Conquer(tm) Generals/Textures.big" ) );	// Generals' registered folder
 	file( at( "Fake.app/Contents/Resources/Overlay/zh/INIZH.big" ) );		// inside the app
 	file( at( "Fake.app/Contents/Resources/Overlay/zh/ZH_Generals/Textures.big" ) );
@@ -143,6 +148,24 @@ PosixInstallRequest request( const std::vector<std::string> &arguments, bool bun
 	r.chooser = NULL;
 	r.chooserContext = NULL;
 	return r;
+}
+
+/** The Android launcher's request: the staged copy it handed over as -root has to be the install, not
+	* merely a folder (PosixInstallRequest::validateArgumentRoot). */
+PosixInstallRequest strictRequest( const std::vector<std::string> &arguments, const char *home,
+	const std::string &registryFile )
+{
+	PosixInstallRequest r = request( arguments, true, home, registryFile );
+	r.validateArgumentRoot = true;
+	return r;
+}
+
+std::vector<std::string> rooted( const std::string &folder )
+{
+	std::vector<std::string> arguments;
+	arguments.push_back( "-root" );
+	arguments.push_back( folder );
+	return arguments;
 }
 
 // The stub chooser: answers from `answers` in turn ("" is Cancel) and keeps the reasons it was given
@@ -405,6 +428,130 @@ TEST(install_chooser_asks_again_with_the_reason_and_can_be_cancelled)
 	r.chooserContext = &inside;
 	CHECK( !PosixChooseInstallRoot( r, choice ) );
 	CHECK( inside.reasons.size() == 2 && inside.reasons[1].find( "inside the game's own app" ) != std::string::npos );
+
+	const std::string remove = "rm -rf '" + s_base + "'";
+	if (system( remove.c_str() ) != 0)
+		printf( "  could not remove %s\n", s_base.c_str() );
+}
+
+TEST(install_root_from_the_arguments)
+{
+	build();
+	const std::string valid = registry( "valid.ini", "InstallPath = " + at( "whole" ) + "\n" );
+	PosixInstallChoice choice;
+
+	// 1. -root and a game folder: taken as given, nothing written
+	CHECK( PosixChooseInstallRoot( strictRequest( rooted( at( "whole" ) ), "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+	CHECK( !choice.writeInstallPath );
+	CHECK( choice.problem.empty() );
+
+	// 2. a folder whose name has spaces: the whole path, one argument
+	const std::string spaced = at( "staged/Command & Conquer (tm) Generals Zero Hour" );
+	CHECK( PosixChooseInstallRoot( strictRequest( rooted( spaced ), "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), spaced.c_str() );
+	CHECK( choice.root.find( ' ' ) != std::string::npos );
+
+	// 3. and one with the punctuation a Windows path has (& ( ) tm)
+	CHECK( choice.root.find( "& Conquer (tm)" ) != std::string::npos );
+
+	// 9. unrelated arguments before and after -root change nothing
+	std::vector<std::string> around;
+	around.push_back( "-headless" );
+	around.push_back( "-root" );
+	around.push_back( spaced );
+	around.push_back( "-faststats" );
+	CHECK( PosixChooseInstallRoot( strictRequest( around, "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), spaced.c_str() );
+
+	// the option is not case-sensitive, as none of the others is
+	std::vector<std::string> upper;
+	upper.push_back( "-ROOT" );
+	upper.push_back( at( "whole" ) );
+	CHECK( PosixChooseInstallRoot( strictRequest( upper, "emptyhome", "" ), choice ) );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+
+	// 10. two -root options: the first, deterministically; the second is not a second chance
+	std::vector<std::string> twice;
+	twice.push_back( "-root" );
+	twice.push_back( at( "whole" ) );
+	twice.push_back( "-root" );
+	twice.push_back( spaced );
+	CHECK( PosixChooseInstallRoot( strictRequest( twice, "emptyhome", "" ), choice ) );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+
+	// 4. no -root at all: on Android the start ends here, with the message that sends the player back to
+	//    the launcher (that sentence is compiled only into the Android build, so this one shows the
+	//    desktop's "no way to ask for it here" instead).  What both builds promise is that nothing is
+	//    resolved and the start fails.
+	CHECK( !PosixChooseInstallRoot( strictRequest( std::vector<std::string>(), "emptyhome", "" ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( !choice.problem.empty() );
+
+	// 5. -root with nothing after it: said, not ignored
+	std::vector<std::string> dangling;
+	dangling.push_back( "-root" );
+	CHECK( !PosixChooseInstallRoot( strictRequest( dangling, "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "-root" ) != std::string::npos );
+
+	// 6. an empty path
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( "" ), "home", valid ), choice ) );
+	CHECK( choice.problem.find( "empty" ) != std::string::npos );
+
+	// 7. a folder that does not exist: the explicit path is refused, never replaced
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "nowhere" ) ), "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "is not a folder" ) != std::string::npos );
+
+	// 8. a folder that is not the game: refused with the reason, and (11) not replaced by the valid
+	// Registry.ini or the known place this same home has
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "notzh" ) ), "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "INIZH.big" ) != std::string::npos );
+
+	// the desktop's own contract is unchanged: a harness roots at a farm or a test folder, unvalidated
+	CHECK( PosixChooseInstallRoot( request( rooted( at( "notzh" ) ), true, "home", valid ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "notzh" ).c_str() );
+}
+
+TEST(install_arguments_from_sdl_argv)
+{
+	build();
+	PosixInstallChoice choice;
+
+	// What SDL3's nativeRunMain builds for SDL_RunApp (src/core/android/SDL_android.c): argv[0] is
+	// "app_process", then one entry per Java string, whole and in order.  None of it belongs to the
+	// engine: argv[0] is dropped and the rest is copied.
+	char arg0[] = "app_process";
+	char arg1[] = "-root";
+	char arg2[] = "/data/user/0/io.github.olcayseygan.ZeroHourReforged/files/game/Command & Conquer (tm) Generals Zero Hour";
+	char arg3[] = "-headless";
+	char *argv[] = { arg0, arg1, arg2, arg3, NULL };
+
+	const std::vector<std::string> arguments = PosixInstallArguments( 4, argv );
+	CHECK_EQ( arguments.size(), (size_t)3 );
+	CHECK_STR( arguments[0].c_str(), "-root" );
+	CHECK_STR( arguments[1].c_str(), arg2 );
+	CHECK_STR( arguments[2].c_str(), "-headless" );
+	CHECK_STR( argv[0], "app_process" );            // nothing was consumed, split or reordered
+
+	CHECK( PosixInstallArguments( 1, argv ).empty() );      // the executable's name alone
+	CHECK( PosixInstallArguments( 0, NULL ).empty() );
+
+	// The same shape, resolved against a staged folder that exists on this host.
+	const std::string staged = at( "staged/Command & Conquer (tm) Generals Zero Hour" );
+	PosixInstallRequest r = strictRequest( std::vector<std::string>(), "emptyhome", "" );
+	r.arguments = PosixInstallArguments( 4, argv );
+	r.arguments[1] = staged;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), staged.c_str() );
+	CHECK( choice.problem.empty() );
 
 	const std::string remove = "rm -rf '" + s_base + "'";
 	if (system( remove.c_str() ) != 0)

@@ -34,8 +34,10 @@
  *    SDL_EVENT_DID_ENTER_FOREGROUND, which SdlGameEngine handles in its event pump.  There is no
  *    separate game thread: SDLActivity already gives us one, and the engine's own loop runs on it.
  *  - Storage: writes go to the app's internal files directory.  The game's own data stays where the
- *    player keeps it; the Storage Access Framework folder picker finds it and PosixInstallRoot
- *    validates it like any other install.
+ *    player keeps it: the launcher's Storage Access Framework picker finds it, validates it and stages
+ *    it into internal storage, and hands the staged copy's path over as "-root <folder>" among SDL's
+ *    arguments (NativeActivity.getArguments -> SDLActivity.main -> nativeRunMain -> SDL_RunApp -> this
+ *    SDL_main).  PosixInstallRoot takes that path as the install root; Android opens no second picker.
  *  - Overlays: the fork's own data is packaged in the APK under assets/overlay, listed by
  *    assets/overlay-manifest.txt, and extracted to internal storage once.  The fonts it carries are
  *    registered with GlyphRasteriserClass, which is what replaces fontconfig on Android.
@@ -122,7 +124,7 @@ static std::string g_zeroHourRootPath;
 // WinMain's GENERALS_GUID, the name of a lock file in internal storage.
 #define GENERALS_GUID "685EAFF2-3216-4265-B047-251C5F4B82F3"
 
-static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGeneralsRoot);
+static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot);
 static bool chooseOverlaysAndroid(std::vector<std::string> &overlays);
 static Bool takeOneCopyLockAndroid(void);
 
@@ -187,36 +189,38 @@ static void androidSetupJni(void)
     env->DeleteLocalRef(activityClass);
 }
 
-/** The folder picker, asked for by PosixInstallRoot on the game thread.  The activity method posts
- *  the real work to the UI thread, so this returns as soon as the picker is on its way. */
-bool AndroidRequestFolderPick(const char *title, bool generals)
+/** Tells the activity why the engine is not starting, so the launcher can show the player.  TRUE when
+ *  the activity took the message; FALSE when there is no activity (the caller then shows SDL's own box,
+ *  which is the only report left).  Called on SDL's thread; the Java side moves it to the UI thread. */
+static bool reportStartupFailure(const std::string &problem)
 {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
-    if (env == NULL || g_activity == NULL) {
-        LOGE("no JNIEnv or activity for the folder picker");
+    if (env == NULL || g_activity == NULL)
         return false;
-    }
 
     jclass activityClass = env->GetObjectClass(g_activity);
     if (activityClass == NULL)
         return false;
 
-    jmethodID request = env->GetMethodID(activityClass, "requestFolderPick", "(Ljava/lang/String;Z)V");
-    bool ok = request != NULL;
-    if (ok) {
-        jstring jTitle = env->NewStringUTF(title != NULL ? title : "");
-        env->CallVoidMethod(g_activity, request, jTitle, (jboolean)(generals ? JNI_TRUE : JNI_FALSE));
-        env->DeleteLocalRef(jTitle);
-        if (env->ExceptionCheck()) {
-            env->ExceptionDescribe();
-            env->ExceptionClear();
-            ok = false;
+    bool reported = false;
+    jmethodID report = env->GetMethodID(activityClass, "reportStartupFailure", "(Ljava/lang/String;)V");
+    if (report != NULL) {
+        jstring message = env->NewStringUTF(problem.c_str());
+        if (message != NULL) {
+            env->CallVoidMethod(g_activity, report, message);
+            env->DeleteLocalRef(message);
+            reported = true;
         }
     } else {
-        LOGE("NativeActivity.requestFolderPick not found");
+        LOGE("NativeActivity.reportStartupFailure not found");
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        reported = false;
     }
     env->DeleteLocalRef(activityClass);
-    return ok;
+    return reported;
 }
 
 static bool makeDirectories(const std::string &path)
@@ -409,6 +413,12 @@ int main(int argc, char *argv[])
 
     androidSetupJni();
 
+    // What SDL3 delivered to this entry point: SDLActivity.getArguments() returns the launcher's
+    // "-root <staged folder>", nativeRunMain() copies each Java string into argv[1..] whole (no splitting on
+    // spaces) with "app_process" as argv[0], and SDL_RunApp calls this SDL_main with exactly that argc/argv.
+    // The count is what the hand-off is checked by; the folder itself is logged by PosixInstallRoot.
+    LOGI("SDL3 delivered %d launch argument(s) to SDL_main", argc - 1);
+
     try {
         TheUnicodeStringCriticalSection = &critSec2;
         TheDmaCriticalSection = &critSec3;
@@ -420,7 +430,7 @@ int main(int argc, char *argv[])
             return 1;
 
         std::string root, generalsRoot;
-        if (!chooseInstallRootAndroid(root, generalsRoot))
+        if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot))
             return 1;
         g_zeroHourRootPath = root;
 
@@ -498,11 +508,12 @@ int main(int argc, char *argv[])
 }
 
 // Install Root & Overlays ============================================================
-static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGeneralsRoot)
+static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot)
 {
-    // Android has no known places and no argv: the Storage Access Framework picker is the only way
-    // to the player's folder.  PosixChooseInstallRoot's Android branch asks for it and validates the
-    // answer exactly as the desktop build validates a typed or picked path.
+    // The folder comes from the launcher, and only from the launcher: it picked the player's Zero Hour
+    // folder, validated it, staged it into internal storage, and passes that staged copy's path as
+    // "-root <folder>" through SDL's arguments.  There is no known place to guess and no picker to open
+    // here - PosixChooseInstallRoot's Android branch answers from those arguments or not at all.
     PosixInstallRequest request;
     request.executableDirectory = g_internalDataPath;
     request.insideAppBundle = true;
@@ -517,9 +528,19 @@ static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGener
     char registry[4096];
     request.registryFile = findRegistryFile(registry, sizeof(registry)) ? registry : "";
 
-    // PosixChooseInstallRootAndroid runs the picker itself; the desktop chooser is not used.
+    // The arguments SDL delivered, in their order, one string each: "-root" and the staged folder stay two
+    // arguments, and a folder with spaces in its name stays one.  This is the whole of the hand-off on the
+    // native side; nothing is re-derived from a preference or a default.
+    request.arguments = PosixInstallArguments(argc, argv);
+    // What the launcher staged was validated before it was staged, so an explicit -root here has to be
+    // that install: a folder that merely exists is not enough to start the engine on.
+    request.validateArgumentRoot = true;
+
+    // The launcher owns the picker; the desktop chooser is not used on Android.
     request.chooser = NULL;
     request.chooserContext = NULL;
+
+    LOGI("install root: %zu argument(s) from SDL", request.arguments.size());
 
     PosixInstallChoice choice;
     if (!PosixChooseInstallRoot(request, choice)) {
@@ -527,9 +548,13 @@ static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGener
             ? "The game needs the folder Command & Conquer Generals Zero Hour is installed in."
             : choice.problem;
         LOGE("install root selection failed: %s", problem.c_str());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Zero Hour Reforged", problem.c_str(), NULL);
+        // The launcher is where the folder is chosen and where a failure can be acted on, so it shows the
+        // reason; SDL's box is only for the case where the activity cannot take the message at all.
+        if (!reportStartupFailure(problem))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Zero Hour Reforged", problem.c_str(), NULL);
         return false;
     }
+    LOGI("install root resolved: %s", choice.root.c_str());
 
     if (choice.writeInstallPath && !writeRegistryFile(registryFileKey("", AsciiString::TheEmptyString,
             AsciiString("InstallPath")), AsciiString(choice.root.c_str()))) {

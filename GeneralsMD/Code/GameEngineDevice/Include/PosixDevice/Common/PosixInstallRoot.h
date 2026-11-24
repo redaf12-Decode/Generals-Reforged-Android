@@ -21,8 +21,12 @@
 /* The game's data is the player's own install (Steam, CD, First Decade, a copy from a PC), anywhere
 	 on disk; off Windows no path can be assumed.  PosixMain asks here, before the engine exists:
 
-	   1. "-root <dir>": used as given, never validated (harnesses root at farms and test folders);
-	   2. Registry.ini's Zero Hour InstallPath, if it still validates (an install can move);
+	   1. "-root <dir>": taken as given.  The folder must exist and be readable; when the request sets
+	      validateArgumentRoot (the Android launcher hands over the staged copy it already validated) it must
+	      hold the game too.  An explicit -root without its folder, empty, unreadable, or not the game ends the
+	      start with the reason: it is never replaced by a path from anywhere else;
+	   2. Registry.ini's Zero Hour InstallPath, if it still validates (an install can move).  Never on Android:
+	      there the launcher is the one thing that knows where the game is;
 	   3. packaged only (an app bundle, or a Linux package, P3): the known places (~/Games, /Applications,
 	      the Steam libraries, CrossOver and Whisky bottles), the first that validates;
 	   4. packaged only: the player's own choice, through the chooser PosixMain passes (SDL's native
@@ -87,8 +91,9 @@ typedef bool (*PosixInstallChooser)( PosixInstallQuestion question, const std::s
 
 struct PosixInstallRequest
 {
-	std::vector<std::string> arguments;		///< argv[1..]
+	std::vector<std::string> arguments;		///< argv[1..], each argument whole
 	bool insideAppBundle;					///< packaged: a macOS app bundle, or a Linux package (P3)
+	bool validateArgumentRoot = false;	///< -root must hold the game, not just be a folder (the Android launcher's staged copy)
 	std::string executableDirectory;
 	std::string home;						///< for the known places
 	std::vector<std::string> forbidden;		///< the bundle and the overlays
@@ -107,5 +112,11 @@ struct PosixInstallChoice
 	std::string problem;		///< why there is no root, when the answer is FALSE
 };
 
-/// Steps 1-5 above.  FALSE when there is no root to use (a cancelled chooser, or a bundle with none).
+/// Steps 1-5 above.  FALSE when there is no root to use (a cancelled chooser, a bundle with none, or an
+/// explicit -root the game cannot use).
 bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallChoice &choice );
+
+/// argv[1..argc-1] as PosixInstallRequest::arguments holds them: every argument whole, in its original
+/// order, on its own (a path with spaces stays one argument).  argv[0] is the executable's own name and is
+/// dropped, as the option parser and 1. above expect.  The caller owns nothing there: the strings are copies.
+std::vector<std::string> PosixInstallArguments( int argc, char *const argv[] );

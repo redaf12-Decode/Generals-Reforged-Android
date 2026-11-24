@@ -22,6 +22,7 @@
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
 #include <glob.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,11 +33,6 @@
 
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
-#include <jni.h>
-#include <chrono>
-#include <mutex>
-#include <condition_variable>
-#include <string>
 
 #define LOG_TAG "ZeroHourReforged"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -46,10 +42,6 @@
 
 #include "Common/EarlyOptions.h"	// findEarlyOptionValueIn: Registry.ini's reader
 #include "zhio.h"
-
-#if defined(ZH_PLATFORM_ANDROID)
-bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInstallChoice &choice);
-#endif
 
 namespace {
 
@@ -183,12 +175,28 @@ std::vector<std::string> steamLibraries( const std::string &home )
 	return libraries;
 }
 
-std::string argumentValue( const std::vector<std::string> &arguments, const char *name )
+/// What the arguments say about -root.  The first occurrence is the one that counts, so two of them have
+/// one deterministic meaning: the first one, every later one ignored.
+enum ArgumentRoot
 {
-	for (size_t i = 0; i + 1 < arguments.size(); ++i)
-		if (strcasecmp( arguments[i].c_str(), name ) == 0)
-			return arguments[i + 1];
-	return std::string();
+	ARGUMENT_ROOT_ABSENT,           ///< no -root at all
+	ARGUMENT_ROOT_OK,                       ///< -root followed by a non-empty folder
+	ARGUMENT_ROOT_WITHOUT_FOLDER,   ///< -root is the last argument
+	ARGUMENT_ROOT_EMPTY                     ///< -root followed by an empty string
+};
+
+ArgumentRoot argumentRoot( const std::vector<std::string> &arguments, std::string &folder )
+{
+	for (size_t i = 0; i < arguments.size(); ++i)
+	{
+		if (strcasecmp( arguments[i].c_str(), "-root" ) != 0)
+			continue;
+		if (i + 1 >= arguments.size())
+			return ARGUMENT_ROOT_WITHOUT_FOLDER;
+		folder = arguments[i + 1];
+		return folder.empty() ? ARGUMENT_ROOT_EMPTY : ARGUMENT_ROOT_OK;
+	}
+	return ARGUMENT_ROOT_ABSENT;
 }
 
 }  // namespace
@@ -289,15 +297,55 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 	choice.writeInstallPath = false;
 	choice.writeGeneralsInstallPath = false;
 
-	// 1. -root: as given, as harnesses and development runs have always used it
-	const std::string argument = argumentValue( request.arguments, "-root" );
-	if (!argument.empty())
+	// 1. -root: what the caller named, and the only answer a start with one gets.  A broken -root ends
+	//    the start with the reason instead of falling through to a folder the player did not name.
+	std::string argument;
+	const ArgumentRoot root = argumentRoot( request.arguments, argument );
+	if (root != ARGUMENT_ROOT_ABSENT)
 	{
+		if (root == ARGUMENT_ROOT_WITHOUT_FOLDER)
+			choice.problem = "The -root option needs the game's folder after it: -root <folder>.";
+		else if (root == ARGUMENT_ROOT_EMPTY)
+			choice.problem = "The -root option was given an empty folder.";
+		else if (!isFolder( argument ))
+			choice.problem = PosixInstallCheckMessage( INSTALL_NOT_A_FOLDER, argument );
+		else if (zh_access( argument.c_str(), R_OK | X_OK ) != 0)
+			choice.problem = "\"" + argument + "\" cannot be read: " + strerror( errno )
+				+ ".  The game runs from the files in that folder.";
+		else
+		{
+			const PosixInstallCheck check = request.validateArgumentRoot
+				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), request.registryFile )
+				: INSTALL_OK;
+			if (check != INSTALL_OK)
+				choice.problem = PosixInstallCheckMessage( check, argument );
+		}
+
+		if (!choice.problem.empty())
+		{
+#if defined(ZH_PLATFORM_ANDROID)
+			LOGE( "-root rejected: %s", choice.problem.c_str() );
+#endif
+			return false;
+		}
 		choice.root = argument;
 		choice.source = ROOT_FROM_ARGUMENT;
+#if defined(ZH_PLATFORM_ANDROID)
+		LOGI( "-root accepted: %s", choice.root.c_str() );
+#endif
 		return true;
 	}
 
+#if defined(ZH_PLATFORM_ANDROID)
+	// Android: the launcher picked the folder, validated it and staged it into the app's own storage, and
+	// hands that staged copy over as -root.  Nothing else knows where the game is - no known places, no
+	// dialog, no remembered path - so a start without a usable -root stops here and says so.  It never
+	// opens the obsolete picker, waits on a callback from the UI thread, or plays from an unrelated folder.
+	choice.problem = "Zero Hour Reforged was started without its game folder.\n\nStart the game from the "
+		"launcher, which is where the folder is chosen.";
+	LOGE( "%s", choice.problem.c_str() );
+	return false;
+#else
 	// 2. Registry.ini's InstallPath, while it still holds the game
 	std::string registered;
 	if (readRegistryValue( request.registryFile, "InstallPath", registered )
@@ -316,10 +364,6 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		return !choice.root.empty();
 	}
 
-#if defined(ZH_PLATFORM_ANDROID)
-	// Android-specific: no known places, use SAF picker directly
-	return PosixChooseInstallRootAndroid(request, choice);
-#else
 	// 3. the known places, silently: nothing is written for a folder the player did not choose
 	const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
 	for (size_t i = 0; i < places.size(); ++i)
@@ -392,178 +436,12 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 #endif
 }
 
-// Android-specific install root selection using SAF (Storage Access Framework)
-#if defined(ZH_PLATFORM_ANDROID)
-
-#include <android/asset_manager.h>
-#include <android/asset_manager_jni.h>
-#include <jni.h>
-
-extern std::string g_internalDataPath;
-
-/// AndroidMain.cpp: asks the activity to open the folder picker (the answer arrives through the
-/// nativeOnFolder* methods below).
-bool AndroidRequestFolderPick(const char *title, bool generals);
-
-// JNI callback for SAF folder picker result
-static std::mutex g_safMutex;
-static std::condition_variable g_safCV;
-static int g_safState = 0; // 0=waiting, 1=chosen, 2=cancelled, 3=error
-static std::string g_safChosenPath;
-static std::string g_safError;
-
-extern "C" {
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+std::vector<std::string> PosixInstallArguments( int argc, char *const argv[] )
 {
-    std::lock_guard<std::mutex> lock(g_safMutex);
-    if (path) {
-        const char *pathStr = env->GetStringUTFChars(path, NULL);
-        g_safChosenPath = pathStr;
-        env->ReleaseStringUTFChars(path, pathStr);
-        g_safState = 1;
-    } else {
-        g_safState = 2; // cancelled
-    }
-    g_safCV.notify_all();
+	std::vector<std::string> arguments;
+	if (argv == NULL)
+		return arguments;
+	for (int i = 1; i < argc; ++i)
+		arguments.push_back( argv[i] != NULL ? argv[i] : "" );
+	return arguments;
 }
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnGeneralsFolderChosen(JNIEnv *env, jclass clazz, jstring path)
-{
-    std::lock_guard<std::mutex> lock(g_safMutex);
-    if (path) {
-        const char *pathStr = env->GetStringUTFChars(path, NULL);
-        g_safChosenPath = pathStr;
-        env->ReleaseStringUTFChars(path, pathStr);
-        g_safState = 1;
-    } else {
-        g_safState = 2; // cancelled
-    }
-    g_safCV.notify_all();
-}
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOnFolderError(JNIEnv *env, jclass clazz, jstring error)
-{
-    std::lock_guard<std::mutex> lock(g_safMutex);
-    if (error) {
-        const char *errStr = env->GetStringUTFChars(error, NULL);
-        g_safError = errStr;
-        env->ReleaseStringUTFChars(error, errStr);
-    }
-    g_safState = 3;
-    g_safCV.notify_all();
-}
-
-} // extern "C"
-
-static bool safPickFolder(const char *title, std::string &outPath, bool isGenerals)
-{
-    {
-        std::lock_guard<std::mutex> lock(g_safMutex);
-        g_safState = 0;
-        g_safChosenPath.clear();
-        g_safError.clear();
-    }
-
-    // AndroidMain owns the activity reference and the JNIEnv; asking it keeps FindClass off this
-    // thread (a native thread's FindClass uses the system loader and cannot see the app's classes).
-    if (!AndroidRequestFolderPick(title, isGenerals)) {
-        LOGE("could not ask the activity for a folder");
-        return false;
-    }
-
-    // Wait for the activity's answer.  A picker left open while the player does something else
-    // must not hang the game thread forever, so give up after five minutes and say so.
-    bool answered = false;
-    {
-        std::unique_lock<std::mutex> lock(g_safMutex);
-        answered = g_safCV.wait_for(lock, std::chrono::minutes(5), [] { return g_safState != 0; });
-    }
-    if (!answered) {
-        LOGE("SAF picker did not answer within five minutes");
-        return false;
-    }
-
-    bool result = false;
-    if (g_safState == 1) {
-        outPath = g_safChosenPath;
-        result = true;
-    } else if (g_safState == 3) {
-        LOGE("SAF picker error: %s", g_safError.c_str());
-    }
-
-    return result;
-}
-
-bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInstallChoice &choice)
-{
-    choice = PosixInstallChoice();
-    choice.writeInstallPath = false;
-    choice.writeGeneralsInstallPath = false;
-
-    // On Android, we skip known places and go straight to SAF picker
-    // The registry file is in internal storage
-    std::string why;
-
-    for (;;)
-    {
-        std::string chosen;
-        std::string title = (why.empty() ?
-            "Choose your Command & Conquer Generals Zero Hour folder" :
-            why);
-
-        if (!safPickFolder(title.c_str(), chosen, false))
-        {
-            choice.problem = "No Zero Hour folder was chosen, so the game will close.\n\n"
-                "Start it again to choose the folder where Command & Conquer Generals Zero Hour is installed.";
-            return false;
-        }
-
-        const PosixInstallCheck check = PosixCheckInstallFolderWith(chosen, request.forbidden, request.registryFile);
-        if (check == INSTALL_OK)
-        {
-            choice.root = realOf(chosen);
-            choice.source = ROOT_FROM_CHOOSER;
-            choice.writeInstallPath = true;
-            return true;
-        }
-        if (check == INSTALL_NO_BASE_GAME)
-        {
-            // Ask for Generals folder
-            std::string generalsWhy = "\"" + chosen + "\" holds Zero Hour. It also needs the original Command & Conquer "
-                "Generals, which is not inside it or beside it.\n\n"
-                "Choose the folder Generals is installed in, the one with Textures.big in it.";
-            for (;;)
-            {
-                std::string generals;
-                if (!safPickFolder("Choose your Command & Conquer Generals folder (the original game)", generals, true))
-                {
-                    choice.problem = "No Command & Conquer Generals folder was chosen, so the game will close.\n\n"
-                        "Start it again to choose the Zero Hour folder and then the Generals folder.";
-                    return false;
-                }
-                bool forbidden = false;
-                for (size_t i = 0; i < request.forbidden.size(); ++i)
-                    forbidden = forbidden || isInside(realOf(generals), realOf(request.forbidden[i]));
-                if (!forbidden && isFolder(realOf(generals)) && isGeneralsFolder(realOf(generals)))
-                {
-                    choice.root = realOf(chosen);
-                    choice.generals = realOf(generals);
-                    choice.source = ROOT_FROM_CHOOSER;
-                    choice.writeInstallPath = true;
-                    choice.writeGeneralsInstallPath = true;
-                    return true;
-                }
-                generalsWhy = forbidden ? PosixInstallCheckMessage(INSTALL_INSIDE_THE_APP, generals)
-                    : "\"" + generals + "\" is not the original Command & Conquer Generals folder: it has no "
-                    "Textures.big.\n\nChoose the folder Generals is installed in, the one with Textures.big in it.";
-            }
-        }
-        why = PosixInstallCheckMessage(check, chosen);
-    }
-}
-
-#endif // ZH_PLATFORM_ANDROID

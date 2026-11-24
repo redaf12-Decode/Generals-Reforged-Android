@@ -19,7 +19,8 @@ import java.util.Map;
 /**
  * Host tests for the Android storage rules: the incremental staging plan, the directory layout, the
  * packaged-default deployment policy, the install-folder validator, the Storage Access Framework
- * URI shapes and the folder-picker decision.
+ * URI shapes, the folder-picker decision, and the arguments the launcher hands SDL's native entry
+ * point.
  *
  * <p>No JUnit and no Android types: these are the classes that decide what gets copied and what the
  * engine is rooted at, they are pure Java on purpose, and a rule that can only be checked on a
@@ -44,6 +45,7 @@ public final class StorageTests {
         treeUriShapes();
         pickerResult();
         storagePreflight();
+        launchArguments();
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
@@ -341,6 +343,49 @@ public final class StorageTests {
         } finally {
             delete(root);
         }
+    }
+
+    // --- The arguments SDL hands the engine ------------------------------------------------
+
+    private static void launchArguments() {
+        section("LaunchArguments: what SDL's native entry point receives");
+
+        String spaced = "/data/user/0/io.github.olcayseygan.ZeroHourReforged/files/game/"
+                + "Command and Conquer Generals Zero Hour";
+        List<String> staged = list(LaunchArguments.forEngine(null, spaced));
+        check("-root and the staged folder are two arguments", staged.size() == 2, staged);
+        check("the option is -root", LaunchArguments.ROOT_OPTION.equals(staged.get(0)), staged);
+        check("the folder follows it whole, spaces and all", spaced.equals(staged.get(1)), staged);
+        check("and the array says so too", LaunchArguments.hasRootOption(
+                LaunchArguments.forEngine(null, spaced)), "");
+
+        List<String> extraThenRoot = list(LaunchArguments.forEngine("  -headless   -faststats ", "/s"));
+        check("a developer's extras come first", "-headless".equals(extraThenRoot.get(0)),
+                extraThenRoot);
+        check("each extra is its own argument", "-faststats".equals(extraThenRoot.get(1)),
+                extraThenRoot);
+        check("then -root and the folder",
+                "-root".equals(extraThenRoot.get(2)) && "/s".equals(extraThenRoot.get(3)),
+                extraThenRoot);
+
+        List<String> noDouble = list(LaunchArguments.forEngine("-root /typed", "/staged"));
+        check("a -root typed into args is not followed by a second one",
+                noDouble.size() == 2, noDouble);
+        List<String> otherCase = list(LaunchArguments.forEngine("-ROOT /typed", "/staged"));
+        check("and the check ignores case, as the native parser does",
+                otherCase.size() == 2, otherCase);
+
+        check("no staged folder means no -root",
+                LaunchArguments.forEngine(null, null).length == 0, "");
+        check("an empty staged folder means no -root",
+                LaunchArguments.forEngine(null, "").length == 0, "");
+        check("extras alone still reach the engine",
+                LaunchArguments.forEngine("-headless", null).length == 1, "");
+
+        check("an argument list without -root says so",
+                !LaunchArguments.containsRootOption(list("-headless")), "");
+        check("and one with it says so", LaunchArguments.containsRootOption(list("-ROOT")), "");
+        check("null is not an argument list", !LaunchArguments.hasRootOption(null), "");
     }
 
     // --- Helpers --------------------------------------------------------------------------

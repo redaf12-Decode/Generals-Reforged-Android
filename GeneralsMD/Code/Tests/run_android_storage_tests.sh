@@ -21,6 +21,7 @@ SOURCES=(
     "$SRC/SafTreeUri.java"
     "$SRC/SafPickerResult.java"
     "$SRC/StoragePreflight.java"
+    "$SRC/LaunchArguments.java"
     "$TEST"
 )
 

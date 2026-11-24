@@ -187,7 +187,7 @@ say "  Staged $(ls "$JAVA_SDL" | wc -l) SDL Java files"
 
 # --- 2b. The game's own Java classes ---
 # The launcher (SetupActivity and its folder/validation/audio helpers), NativeActivity (SDLActivity's
-# subclass), NativeBridge and NativeApplication.  They used to live in Main/java and never reached
+# subclass), NativeApplication and the launch arguments it hands SDL.  They used to live in Main/java and never reached
 # the APK, which left the manifest naming classes that did not exist.
 say "Staging the game's Java classes..."
 JAVA_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/java/io/github/olcayseygan/ZeroHourReforged"

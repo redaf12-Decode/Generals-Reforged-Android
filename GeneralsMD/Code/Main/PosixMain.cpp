@@ -280,13 +280,11 @@ static bool chooseFolderFromScript( PosixInstallQuestion question, const std::st
 static Bool chooseInstallRoot( int argc, char *argv[], const std::vector<std::string> &overlays, char *out, size_t outSize )
 {
 	PosixInstallRequest request;
+	request.arguments = PosixInstallArguments( argc, argv );
 	Bool unattended = FALSE;
-	for (int i = 1; i < argc; ++i)
-	{
-		request.arguments.push_back( argv[i] );
-		if (strcasecmp( argv[i], "-headless" ) == 0)
+	for (size_t i = 0; i < request.arguments.size(); ++i)
+		if (strcasecmp( request.arguments[i].c_str(), "-headless" ) == 0)
 			unattended = TRUE;
-	}
 	// ZH_UNATTENDED too: a scripted run that draws has nobody to answer a chooser or a box either.
 	if (unattendedByEnvironment())
 		unattended = TRUE;
