@@ -94,6 +94,8 @@ struct PosixInstallRequest
 	std::vector<std::string> arguments;		///< argv[1..], each argument whole
 	bool insideAppBundle;					///< packaged: a macOS app bundle, or a Linux package (P3)
 	bool validateArgumentRoot = false;	///< -root must hold the game, not just be a folder (the Android launcher's staged copy)
+	bool validateAgainstRegistry = true;	///< -root validation may take the base game from Registry.ini
+									///< (Android: false, the staged copy must be self-contained)
 	std::string executableDirectory;
 	std::string home;						///< for the known places
 	std::vector<std::string> forbidden;		///< the bundle and the overlays

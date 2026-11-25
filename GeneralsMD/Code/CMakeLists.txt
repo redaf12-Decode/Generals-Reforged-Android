@@ -957,16 +957,29 @@ if(ZH_PLATFORM_POSIX)
   # PosixMain.cpp: NSOpenPanel on macOS, the portal or zenity on Linux; with it off, SDL answers every
   # dialog at once with "not built with dialog support", and the chooser quit before showing anything).
   # Off: audio (miniaudio has that job), render (SDL's 2D renderer; D4 uses the GPU API directly),
-  # camera, joystick, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
+  # camera, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
   # the GPU API does not use.  Tests, examples and install are off.
+  #
+  # Joystick is the exception and is decided below: SDL_INIT_GAMEPAD (what the Android input layer
+  # initialises) is compiled only when the joystick subsystem is, and SDL_Init answers a request for
+  # a subsystem that was compiled out with "SDL not built with joystick support" and fails.  Haptic
+  # and sensor stay off on purpose: the engine has no rumble and ignores SDL_EVENT_SENSOR_UPDATE,
+  # so asking for them could only turn a supported build into a failed start.
   foreach(_sdl_off SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_UNINSTALL
-                   SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_POWER
+                   SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_HAPTIC SDL_HIDAPI SDL_POWER
                    SDL_SENSOR SDL_TRAY SDL_OPENGL SDL_OPENGLES)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
   foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
     set(${_sdl_on} ON CACHE BOOL "" FORCE)
   endforeach()
+  if(ZH_PLATFORM_ANDROID)
+    # The only platform that initialises SDL_INIT_GAMEPAD: SdlGameEngine::createWindowAndroid and
+    # SdlInput.  Desktop starts SDL_INIT_VIDEO alone, so it does not need the subsystem.
+    set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
+  else()
+    set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+  endif()
   add_subdirectory(${LIBSRC}/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/SDL3)
 
   # miniaudio: one C file.  Its own CMakeLists builds extras and examples this does not want.
@@ -2640,6 +2653,16 @@ foreach(name postprocess postshader)
   add_test(NAME test_${name} COMMAND test_${name})
 endforeach()
 
+# The Android overlay's manifest and completion marker (AndroidOverlayManifest.h).  Pure C++ so the
+# rules that decide whether an extraction is complete are checked without a device.  The module is
+# POSIX (unistd.h), like the Android start that uses it.
+if(NOT ZH_PLATFORM_WINDOWS)
+  add_executable(test_overlay_manifest ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_overlay_manifest.cpp)
+  target_link_libraries(test_overlay_manifest PRIVATE test_harness)
+  set_target_properties(test_overlay_manifest PROPERTIES CXX_STANDARD 17)
+  add_test(NAME test_overlay_manifest COMMAND test_overlay_manifest)
+endif()
+
 # Platform/MsvcFloatCasts.h: float-to-unsigned conversions as MSVC computes them.  Built on every
 # platform; on Windows it also holds MSVC's own cast to the same bytes.
 add_lib_test(test_msvc_float_casts)
@@ -3064,6 +3087,21 @@ add_lib_test(test_posixpath wwlib wwdebug)
 # P1 step 4: where the player's Zero Hour is - -root, Registry.ini, the known places, the chooser (a stub
 # here: the real one, SDL's folder dialog, needs a person), and every validation message.
 add_lib_test(test_install_root installroot wwlib wwdebug)
+# One fixture, two readers: this test (C++) and StorageTests (Java) both validate these layouts.
+set(ZH_INSTALL_CASES "${CMAKE_CURRENT_SOURCE_DIR}/Tests/install-layout-cases.txt")
+target_compile_definitions(test_install_root PRIVATE
+  ZH_INSTALL_CASES_FILE="${ZH_INSTALL_CASES}")
+set_tests_properties(test_install_root PROPERTIES
+  ENVIRONMENT "ZH_INSTALL_CASES_FILE=${ZH_INSTALL_CASES}")
+
+# Stage 1's configuration contract: every SDL subsystem the game asks for must be compiled in, and
+# each must be initialised from one place.  It reads CMakeLists.txt's SDL block and the sources, so
+# it catches a feature set and an SDL_Init that drift apart - the mismatch that made the Android
+# start fail with "SDL not built with joystick support".
+if(NOT ZH_PLATFORM_WINDOWS)
+  add_test(NAME sdl_subsystem_check
+           COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/Tools/sdl-subsystem-check.py)
+endif()
 target_include_directories(test_posixpath PRIVATE ${WW}/WWLib ${WW}/WWDebug)
 
 # PosixLocalFileSystem through the engine's own interface (C1): built from the real memory manager,

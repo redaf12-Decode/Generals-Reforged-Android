@@ -34,7 +34,7 @@
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -428,20 +428,15 @@ namespace {
 
 void SdlInput_initAndroid( void )
 {
-	LOGI("SdlInput_initAndroid: initializing Android input");
+	LOGI("SdlInput_initAndroid: resetting Android input state");
 
-	// Enable touch events to generate mouse events
-	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );
-	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );
-
-	// Enable gamepad support
-	SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
-
-	// Initialize SDL input subsystems
-	SDL_InitSubSystem( SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR );
-
-	// Load gamecontrollerdb.txt from assets if available
-	// (SDL will load it from the default location if we place it there)
+	// The SDL subsystems are started exactly once, by SdlGameEngine::createWindowAndroid's
+	// SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD).  Initialising them again here only moved a
+	// refcount, and the hints that shape them (touch-to-mouse, the controller database) are read
+	// during that SDL_Init - setting them afterwards is too late.  This function owns input state
+	// only, so the engine has one initialisation strategy and one owner for each subsystem.
+	if (!SDL_WasInit( SDL_INIT_GAMEPAD ))
+		LOGW("SDL_INIT_GAMEPAD is not up: gamepads will not be reported (video still runs)");
 
 	// Reset touch state
 	for (int i = 0; i < 10; ++i) {

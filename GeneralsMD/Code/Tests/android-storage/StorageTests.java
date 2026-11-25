@@ -5,8 +5,10 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -37,10 +39,12 @@ public final class StorageTests {
 
     public static void main(String[] args) {
         stagingPlan();
+        unknownSizeFiles();
         stagingManifest();
         layout();
         deploymentPolicy();
         folderValidator();
+        sharedInstallLayouts();
         generalsFolderValidator();
         treeUriShapes();
         pickerResult();
@@ -102,6 +106,27 @@ public final class StorageTests {
                 Collections.singletonList(file("A.big", 1, 1)));
         check("the plan knows which exact files it copies",
                 !partial.copies(two.get(0)) && partial.copies(two.get(1)), partial.toCopy);
+    }
+
+    private static void unknownSizeFiles() {
+        section("GameDataStaging: files whose size the provider does not report");
+
+        GameDataStaging.Plan first = GameDataStaging.plan(
+                Arrays.asList(file("INIZH.big", -1, 0)), Collections.emptyList());
+        check("an unknown-size file is still planned", first.toCopy.size() == 1, first.toCopy);
+        check("and claims no bytes it cannot know", first.bytesToCopy() == 0, first.bytesToCopy());
+
+        GameDataStaging.Plan timestamped = GameDataStaging.plan(
+                Arrays.asList(file("INIZH.big", -1, 7)), Arrays.asList(file("INIZH.big", 42, 7)));
+        check("a timestamp proves an unknown-size copy current", timestamped.isNoOp(), timestamped.toCopy);
+
+        GameDataStaging.Plan untimed = GameDataStaging.plan(
+                Arrays.asList(file("INIZH.big", -1, 0)), Arrays.asList(file("INIZH.big", 42, 0)));
+        check("without one the file is copied again", untimed.toCopy.size() == 1, untimed.toCopy);
+
+        GameDataStaging.Plan known = GameDataStaging.plan(
+                Arrays.asList(file("INIZH.big", 100, 0)), Arrays.asList(file("INIZH.big", 99, 0)));
+        check("a known size that differs is still a change", known.toCopy.size() == 1, known.toCopy);
     }
 
     private static void stagingManifest() {
@@ -251,6 +276,58 @@ public final class StorageTests {
         check("an empty folder is refused",
                 GameFolderValidator.validate(Collections.emptyList()).result
                         == GameFolderValidator.Result.NO_ZERO_HOUR, "");
+    }
+
+    private static void sharedInstallLayouts() {
+        section("GameFolderValidator: the layouts PosixInstallRoot.cpp also checks");
+
+        String path = System.getenv("ZH_INSTALL_CASES_FILE");
+        if (path == null || path.isEmpty()) {
+            check("ZH_INSTALL_CASES_FILE names the shared cases", false, path);
+            return;
+        }
+        int cases = 0;
+        try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
+            String line;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                if (line.trim().isEmpty() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] columns = line.split("\t", -1);
+                if (columns.length != 3) {
+                    check("case " + lineNumber + " has three columns", false, line);
+                    continue;
+                }
+                GameFolderValidator.Result expected = GameFolderValidator.Result.valueOf(columns[0]);
+                String root = columns[1];
+                List<String> files = new ArrayList<>();
+                for (String file : columns[2].split(";")) {
+                    if (!file.isEmpty()) {
+                        files.add(file);
+                    }
+                }
+                GameFolderValidator.Verdict verdict = GameFolderValidator.validate(files);
+                check("case " + lineNumber + ": " + columns[2] + " -> " + expected,
+                        verdict.result == expected, verdict.result);
+                String expectedRoot;
+                if (expected == GameFolderValidator.Result.NO_ZERO_HOUR) {
+                    expectedRoot = null;
+                } else {
+                    expectedRoot = "-".equals(root) ? "" : root + "/";
+                }
+                check("case " + lineNumber + ": rooted at " + root,
+                        expectedRoot == null ? verdict.rootPrefix == null
+                                : expectedRoot.equals(verdict.rootPrefix),
+                        verdict.rootPrefix);
+                cases++;
+            }
+        } catch (IOException e) {
+            check("the shared cases file reads", false, e);
+            return;
+        }
+        check("the shared cases file holds the whole contract", cases == 13, cases);
     }
 
     private static void generalsFolderValidator() {

@@ -296,7 +296,15 @@ say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
 
 (
     cd "$ASSETS_OVERLAY"
-    find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort > "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt"
+    # A version over the overlay's names and contents.  AndroidMain writes it into the extracted
+    # copy's completion marker; a new APK's overlay replaces the old one instead of trusting a
+    # marker left by the previous build.  cksum is POSIX, so this works where the build does.
+    VERSION=$(find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort \
+        | while IFS= read -r f; do cksum "$f"; done | cksum | cut -d' ' -f1)
+    {
+        printf '#version %s\n' "$VERSION"
+        find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort
+    } > "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt"
 )
 say "  Wrote assets/overlay-manifest.txt ($(wc -l < "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt") files)"
 

@@ -21,6 +21,7 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <dirent.h>
 #include <glob.h>
 #include <errno.h>
 #include <limits.h>
@@ -34,7 +35,7 @@
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -49,9 +50,11 @@ namespace {
 const char ZERO_HOUR_ARCHIVE[] = "INIZH.big";
 const char BASE_GAME_ARCHIVE[] = "Textures.big";
 
-// Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.
+// Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.  This
+// list and GameFolderValidator.java's BASE_GAME_FOLDERS are one contract: the launcher accepts a
+// staged copy and the engine validates the same folder, so both must name the same layouts.
 const char *const BASE_GAME_FOLDERS[] = { "", "ZH_Generals", "../Command & Conquer Generals",
-	"../Command & Conquer(tm) Generals" };
+	"../Command and Conquer Generals", "../Command & Conquer(tm) Generals" };
 const char FIRST_DECADE_GENERALS_FOLDER[] = "Command & Conquer(tm) Generals";
 
 // The Zero Hour folder's names on the installs players have (retail, First Decade, Steam, EA App).
@@ -75,10 +78,62 @@ std::string join( const std::string &folder, const std::string &name )
 	return folder.empty() || folder[folder.size() - 1] == '/' ? folder + name : folder + "/" + name;
 }
 
-// A file directly in `folder`, in any case: zh_access resolves each component without regard to case
+// POSIX is case-sensitive but the launcher's GameFolderValidator compares lower-cased paths, so a
+// folder must be found whichever case its entries use.  The exact path is tried first; only a miss
+// walks the directory, one component at a time, looking for a case-insensitive match.
+bool entryNamed( const std::string &folder, const std::string &name, std::string &found )
+{
+	DIR *dir = opendir( folder.empty() ? "." : folder.c_str() );
+	if (dir == NULL)
+		return false;
+	bool matched = false;
+	while (struct dirent *entry = readdir( dir ))
+	{
+		if (strcasecmp( entry->d_name, name.c_str() ) == 0)
+		{
+			found = join( folder, entry->d_name );
+			matched = true;
+			break;
+		}
+	}
+	closedir( dir );
+	return matched;
+}
+
+bool existsIgnoringCase( const std::string &path )
+{
+	if (zh_access( path.c_str(), F_OK ) == 0)
+		return true;
+
+	std::string current;
+	size_t start = 0;
+	if (!path.empty() && path[0] == '/')
+	{
+		current = "/";
+		start = 1;
+	}
+	while (start <= path.size())
+	{
+		const size_t slash = path.find( '/', start );
+		const std::string part = path.substr( start, slash == std::string::npos ? std::string::npos : slash - start );
+		if (!part.empty() && part != ".")
+		{
+			std::string found;
+			if (!entryNamed( current, part, found ))
+				return false;
+			current = found;
+		}
+		if (slash == std::string::npos)
+			break;
+		start = slash + 1;
+	}
+	return !current.empty() && zh_access( current.c_str(), F_OK ) == 0;
+}
+
+// A file directly in `folder`, in any case.
 bool holds( const std::string &folder, const char *name )
 {
-	return zh_access( join( folder, name ).c_str(), F_OK ) == 0;
+	return existsIgnoringCase( join( folder, name ) );
 }
 
 std::string realOf( const std::string &path )
@@ -117,8 +172,15 @@ bool isGeneralsFolder( const std::string &generals )
 bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile )
 {
 	for (size_t i = 0; i < sizeof( BASE_GAME_FOLDERS ) / sizeof( BASE_GAME_FOLDERS[0] ); ++i)
-		if (holds( join( zeroHour, BASE_GAME_FOLDERS[i] ), BASE_GAME_ARCHIVE ))
+	{
+		const std::string base = join( zeroHour, BASE_GAME_FOLDERS[i] );
+		if (holds( base, BASE_GAME_ARCHIVE ))
 			return true;
+		// First Decade keeps the base game in a subfolder of the game's own folder, so a Zero
+		// Hour folder from that release has it at Command & Conquer(tm) Generals/.
+		if (holds( join( base, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE ))
+			return true;
+	}
 	// Registry.ini's Generals InstallPath, as GetStringFromGeneralsRegistry("", "InstallPath") reads it
 	std::string generals;
 	if (readRegistryValue( registryFile, "Generals\\InstallPath", generals ))
@@ -314,8 +376,14 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 				+ ".  The game runs from the files in that folder.";
 		else
 		{
+			// Android passes validateAgainstRegistry=false: the staged copy the launcher handed
+			// over must hold the base game itself, exactly as GameFolderValidator required before
+			// it was copied.  A registry entry from a desktop install would accept a staged copy
+			// the engine cannot read.
+			const std::string validationRegistry =
+				request.validateAgainstRegistry ? request.registryFile : std::string();
 			const PosixInstallCheck check = request.validateArgumentRoot
-				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), request.registryFile )
+				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), validationRegistry )
 				: INSTALL_OK;
 			if (check != INSTALL_OK)
 				choice.problem = PosixInstallCheckMessage( check, argument );

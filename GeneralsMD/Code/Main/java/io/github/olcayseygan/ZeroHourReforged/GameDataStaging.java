@@ -77,11 +77,15 @@ public final class GameDataStaging {
             return toCopyPaths.contains(file.relativePath);
         }
 
-        /** The bytes the copy will read, for the free-space check before it starts. */
+        /** The bytes the copy will read, for the free-space check before it starts.  A file whose
+         *  size the provider does not report contributes nothing: the copy counts its own bytes and
+         *  fails on a full volume rather than excluding the file from the plan. */
         public long bytesToCopy() {
             long total = 0;
             for (FileState file : toCopy) {
-                total += file.size;
+                if (file.size > 0) {
+                    total += file.size;
+                }
             }
             return total;
         }
@@ -93,9 +97,13 @@ public final class GameDataStaging {
 
     /**
      * The plan that turns {@code staged} into {@code source}. A file is copied when the staged tree
-     * does not have it, when its size differs, or when both sizes are known and the modification
-     * time differs (a re-stamped file with an older time is still a different file). A staged file
-     * the source no longer has is deleted.
+     * does not have it, when both sizes are known and differ, or when both modification times are
+     * known and differ (a re-stamped file with an older time is still a different file).
+     *
+     * <p>A size of {@code -1} means the provider did not report one; that is not a reason to leave
+     * the file out. Such a file is copied unless a timestamp says the staged copy is the same one
+     * (and is copied when there is no timestamp to compare). A staged file the source no longer has
+     * is deleted.
      */
     public static Plan plan(List<FileState> source, List<FileState> staged) {
         Map<String, FileState> stagedByPath = new HashMap<>();
@@ -105,9 +113,20 @@ public final class GameDataStaging {
         List<FileState> toCopy = new ArrayList<>();
         for (FileState file : source) {
             FileState have = stagedByPath.remove(file.relativePath);
-            boolean changed = have == null || have.size != file.size
-                    || (file.lastModified != 0 && have.lastModified != 0
-                        && have.lastModified != file.lastModified);
+            boolean changed;
+            if (have == null) {
+                changed = true;
+            } else if (file.size >= 0 && have.size != file.size) {
+                changed = true;
+            } else if (file.lastModified != 0 && have.lastModified != 0
+                    && have.lastModified != file.lastModified) {
+                changed = true;
+            } else if (file.size < 0 && (file.lastModified == 0 || have.lastModified == 0)) {
+                // Unknown size and nothing to compare: only a copy proves the staged file is current.
+                changed = true;
+            } else {
+                changed = false;
+            }
             if (changed) {
                 toCopy.add(file);
             }

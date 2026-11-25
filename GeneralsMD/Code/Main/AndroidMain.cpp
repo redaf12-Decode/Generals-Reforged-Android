@@ -92,8 +92,9 @@
 #include "Common/RegistryFile.h"
 #include "PosixDevice/Common/PosixInstallRoot.h"
 #include "glyphrasteriser.h"
+#include "AndroidOverlayManifest.h"
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -223,6 +224,15 @@ static bool reportStartupFailure(const std::string &problem)
     return reported;
 }
 
+/** SdlGameEngine's startup-failure hook (SdlGameEngine.h): a required SDL step (video, the gamepad
+ *  subsystem, the window) failed before the engine existed.  SDL's own message box needs the video
+ *  that may be exactly what failed, so the launcher is the report. */
+void AndroidReportStartupFailure(const char *problem)
+{
+    reportStartupFailure(problem != NULL && problem[0] != '\0'
+            ? problem : "The game could not start: SDL could not initialise.");
+}
+
 static bool makeDirectories(const std::string &path)
 {
     std::string partial;
@@ -238,16 +248,21 @@ static bool makeDirectories(const std::string &path)
     return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/** Copies one APK asset to destPath, making the directories above it.  FALSE when the asset cannot
- *  be read or written; the caller decides whether that matters. */
+/** Copies one APK asset to destPath, making the directories above it.  FALSE when the asset is
+ *  missing, cannot be read or written, or its length is known and the copy does not match it; a
+ *  partial file is removed, so nothing downstream reads half an asset. */
 static bool copyAssetToFile(const std::string &assetPath, const std::string &destPath)
 {
     AAsset *asset = AAssetManager_open(g_assetManager, assetPath.c_str(), AASSET_MODE_STREAMING);
-    if (asset == NULL)
+    if (asset == NULL) {
+        LOGE("asset %s is missing from the APK", assetPath.c_str());
         return false;
+    }
+    const long long expected = (long long)AAsset_getLength(asset);
 
     const std::string directory = destPath.substr(0, destPath.find_last_of('/'));
     if (!directory.empty() && !makeDirectories(directory)) {
+        LOGE("cannot make the folder for %s", destPath.c_str());
         AAsset_close(asset);
         return false;
     }
@@ -261,79 +276,116 @@ static bool copyAssetToFile(const std::string &assetPath, const std::string &des
 
     char buffer[64 * 1024];
     int read;
+    long long written = 0;
     bool ok = true;
     while ((read = AAsset_read(asset, buffer, sizeof(buffer))) > 0) {
         if (fwrite(buffer, 1, (size_t)read, out) != (size_t)read) {
             ok = false;
             break;
         }
+        written += read;
     }
     if (read < 0)
         ok = false;
-    fclose(out);
+    if (fclose(out) != 0)
+        ok = false;
+    AAsset_close(asset);
+    if (ok && expected >= 0 && written != expected) {
+        LOGE("%s: wrote %lld of %lld bytes", destPath.c_str(), written, expected);
+        ok = false;
+    }
+    if (!ok) {
+        unlink(destPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+/** An asset's text, for the overlay manifest; FALSE when the APK does not carry it. */
+static bool readAssetText(const std::string &assetPath, std::string &text)
+{
+    AAsset *asset = AAssetManager_open(g_assetManager, assetPath.c_str(), AASSET_MODE_STREAMING);
+    if (asset == NULL)
+        return false;
+    char buffer[8192];
+    int read;
+    while ((read = AAsset_read(asset, buffer, sizeof(buffer))) > 0)
+        text.append(buffer, (size_t)read);
+    const bool ok = read >= 0;
     AAsset_close(asset);
     return ok;
 }
 
 /** assets/overlay -> <internal>/overlay.  The file list is written by Tools/android-packages.sh
  *  because AAssetManager cannot enumerate subdirectories; the top-level fallback keeps a hand-made
- *  APK working when the manifest is missing. */
+ *  APK working when the manifest is missing.
+ *
+ *  Every entry must extract: the marker is written only after the whole manifest has been copied
+ *  and each file's length checked, so a partial extraction is never recorded as complete and the
+ *  next launch retries it.  The marker carries the manifest's version, so a new APK's overlay
+ *  replaces an old one instead of trusting a stale marker. */
 static bool extractApkAssetsOverlay(const std::string &destDir)
 {
     const std::string stamp = destDir + "/.extracted";
-    struct stat st;
-    if (stat(stamp.c_str(), &st) == 0)
+
+    std::string list;
+    const bool haveManifest = readAssetText("overlay-manifest.txt", list);
+    const AndroidOverlay::Manifest manifest = AndroidOverlay::Parse(list);
+    const std::string version = haveManifest ? manifest.Version : std::string();
+
+    if (haveManifest && AndroidOverlay::MarkerMatches(AndroidOverlay::ReadMarker(stamp), version)) {
+        LOGI("the APK overlay is current (%s); not extracting again", version.c_str());
         return true;
+    }
 
     LOGI("extracting the APK overlay to %s", destDir.c_str());
-    if (!makeDirectories(destDir))
+    if (!makeDirectories(destDir)) {
+        LOGE("cannot make the overlay folder %s", destDir.c_str());
         return false;
+    }
+    // The old marker must not outlive a re-extraction that fails: the next launch has to retry.
+    unlink(stamp.c_str());
 
-    bool extracted = false;
-    AAsset *manifest = AAssetManager_open(g_assetManager, "overlay-manifest.txt", AASSET_MODE_STREAMING);
-    if (manifest != NULL) {
-        std::string list;
-        char buffer[8192];
-        int read;
-        while ((read = AAsset_read(manifest, buffer, sizeof(buffer))) > 0)
-            list.append(buffer, (size_t)read);
-        AAsset_close(manifest);
-
-        size_t start = 0;
-        while (start < list.size()) {
-            size_t end = list.find('\n', start);
-            if (end == std::string::npos)
-                end = list.size();
-            std::string relative = list.substr(start, end - start);
-            start = end + 1;
-            if (relative.empty() || relative[relative.size() - 1] == '/')
-                continue;
-            if (relative.find("..") != std::string::npos)
-                continue;
-            if (!copyAssetToFile("overlay/" + relative, destDir + "/" + relative))
-                LOGW("could not extract overlay asset %s", relative.c_str());
-            else
-                extracted = true;
+    size_t extracted = 0;
+    if (haveManifest) {
+        for (size_t i = 0; i < manifest.Files.size(); ++i) {
+            const std::string &relative = manifest.Files[i];
+            if (!AndroidOverlay::SafeRelative(relative)) {
+                LOGE("overlay manifest entry %s is not a safe relative path", relative.c_str());
+                return false;
+            }
+            if (!copyAssetToFile("overlay/" + relative, destDir + "/" + relative)) {
+                LOGE("could not extract overlay asset %s", relative.c_str());
+                return false;
+            }
+            ++extracted;
         }
     } else {
         AAssetDir *dir = AAssetManager_openDir(g_assetManager, "overlay");
         if (dir == NULL) {
-            LOGW("no overlay/ in the APK assets");
-            return true;
+            LOGE("no overlay/ in the APK assets and no overlay-manifest.txt");
+            return false;
         }
         const char *name;
         while ((name = AAssetDir_getNextFileName(dir)) != NULL) {
-            if (copyAssetToFile(std::string("overlay/") + name, destDir + "/" + name))
-                extracted = true;
+            if (!AndroidOverlay::SafeRelative(name))
+                continue;
+            if (!copyAssetToFile(std::string("overlay/") + name, destDir + "/" + name)) {
+                LOGE("could not extract overlay asset %s", name);
+                AAssetDir_close(dir);
+                return false;
+            }
+            ++extracted;
         }
         AAssetDir_close(dir);
     }
 
-    if (!extracted)
-        LOGW("the APK overlay was empty");
-    FILE *fp = fopen(stamp.c_str(), "wb");
-    if (fp != NULL)
-        fclose(fp);
+    // No manifest means no version to trust: the marker records "none", and the next launch
+    // extracts again rather than assuming an unlisted APK's assets are unchanged.
+    const std::string marker = version.empty() ? std::string("none") : version;
+    if (!AndroidOverlay::WriteMarkerAtomic(stamp, marker))
+        return false;
+    LOGI("extracted %zu overlay file(s), version %s", extracted, marker.c_str());
     return true;
 }
 
@@ -413,11 +465,16 @@ int main(int argc, char *argv[])
 
     androidSetupJni();
 
+    // SdlGameEngine reports a failed SDL start through this; the launcher is the only UI that can
+    // show it when SDL's video did not come up.
+    TheAndroidStartupFailureHook = AndroidReportStartupFailure;
+
     // What SDL3 delivered to this entry point: SDLActivity.getArguments() returns the launcher's
     // "-root <staged folder>", nativeRunMain() copies each Java string into argv[1..] whole (no splitting on
     // spaces) with "app_process" as argv[0], and SDL_RunApp calls this SDL_main with exactly that argc/argv.
     // The count is what the hand-off is checked by; the folder itself is logged by PosixInstallRoot.
     LOGI("SDL3 delivered %d launch argument(s) to SDL_main", argc - 1);
+    LOGI("native main: startup begins");
 
     try {
         TheUnicodeStringCriticalSection = &critSec2;
@@ -433,6 +490,9 @@ int main(int argc, char *argv[])
         if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot))
             return 1;
         g_zeroHourRootPath = root;
+        LOGI("native game root: %s", root.c_str());
+        if (!generalsRoot.empty())
+            LOGI("native base game root: %s", generalsRoot.c_str());
 
         if (chdir(root.c_str()) != 0) {
             LOGE("cannot use '%s' as the install root: %s", root.c_str(), strerror(errno));
@@ -474,7 +534,9 @@ int main(int argc, char *argv[])
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
 
+        LOGI("native: handing the staged install to the engine");
         GameMain(argc, argv);
+        LOGI("native: engine returned");
         SdlGameEngine_releaseWindow();
 
         delete TheVersion;
@@ -527,6 +589,8 @@ static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoo
 
     char registry[4096];
     request.registryFile = findRegistryFile(registry, sizeof(registry)) ? registry : "";
+    // The staged copy is the install: it must contain the base game, not lean on a desktop path.
+    request.validateAgainstRegistry = false;
 
     // The arguments SDL delivered, in their order, one string each: "-root" and the staged folder stay two
     // arguments, and a folder with spaces in its name stays one.  This is the whole of the hand-off on the
@@ -578,14 +642,11 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
     }
 
     const std::string apkOverlay = g_internalDataPath + "/overlay";
-    struct stat st;
-    if (stat(apkOverlay.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-        if (!extractApkAssetsOverlay(apkOverlay)) {
-            LOGE("failed to extract the APK overlay");
-            return false;
-        }
-    } else {
-        extractApkAssetsOverlay(apkOverlay);            // no-op once the stamp is there
+    // The extractor itself decides whether the staged copy is current; a failure here means the
+    // APK's own data is incomplete, and the game must not start on a partial overlay.
+    if (!extractApkAssetsOverlay(apkOverlay)) {
+        LOGE("failed to extract the APK overlay");
+        return false;
     }
     overlays.push_back(apkOverlay);
 
@@ -593,6 +654,7 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
     registerSystemFonts();
 
     const std::string userArt = g_internalDataPath + "/ReforgedArt";
+    struct stat st;
     if (stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
         overlays.push_back(userArt);
 

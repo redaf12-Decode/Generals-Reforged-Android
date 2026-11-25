@@ -59,6 +59,18 @@ public final class GameBootstrap {
             return new Result(false, game.failure, gameRoot);
         }
 
+        // The engine is about to be rooted here, and it checks the same layouts (PosixInstallRoot.cpp
+        // and the shared install-layout cases).  A staged copy missing the base game's Textures.big
+        // must stop here, with the launcher's words, not after the engine has started.
+        GameFolderValidator.Verdict staged = GameFolderStore.stagedValidation(context);
+        if (!staged.isOk()) {
+            String failure = "The staged copy is incomplete. " + messageFor(staged.result);
+            Log.e(TAG, failure);
+            return new Result(false, failure, gameRoot);
+        }
+        Log.i(TAG, "the staged copy holds both games; the engine is rooted at "
+                + gameRoot.getAbsolutePath());
+
         AssetDeployer.Result deployed = AssetDeployer.deploy(context, gameRoot);
         if (!deployed.ok) {
             Log.e(TAG, deployed.failure);

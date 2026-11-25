@@ -221,6 +221,76 @@ TEST(install_folder_validation_and_its_messages)
 	printf( "  no base game: %s\n", noBase.c_str() );
 }
 
+// The same layouts GameFolderValidator.java is tested on: one file, two readers, so the launcher
+// and the engine cannot disagree about what a complete installation is.
+TEST(install_layouts_match_the_launchers_shared_cases)
+{
+        build();
+        const char *casesPath = getenv( "ZH_INSTALL_CASES_FILE" );
+#ifdef ZH_INSTALL_CASES_FILE
+        if (casesPath == NULL || *casesPath == '\0')
+                casesPath = ZH_INSTALL_CASES_FILE;
+#endif
+        CHECK( casesPath != NULL && *casesPath != '\0' );
+        if (casesPath == NULL || *casesPath == '\0')
+                return;
+
+        FILE *cases = fopen( casesPath, "rb" );
+        CHECK( cases != NULL );
+        if (cases == NULL)
+                return;
+
+        char line[ 4096 ];
+        int lineNumber = 0;
+        int checked = 0;
+        while (fgets( line, sizeof( line ), cases ) != NULL)
+        {
+                ++lineNumber;
+                size_t length = strlen( line );
+                while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+                        line[--length] = '\0';
+                if (length == 0 || line[0] == '#')
+                        continue;
+
+                char *expected = line;
+                char *root = strchr( expected, '\t' );
+                if (root == NULL) { CHECK( false ); continue; }
+                *root++ = '\0';
+                char *files = strchr( root, '\t' );
+                if (files == NULL) { CHECK( false ); continue; }
+                *files++ = '\0';
+                const std::string listed = files;
+
+                char name[ 32 ];
+                snprintf( name, sizeof( name ), "case%d", lineNumber );
+                const std::string base = s_base + "/shared/" + name;
+                folder( base );
+                char *relative = strtok( files, ";" );
+                while (relative != NULL)
+                {
+                        file( base + "/" + relative );
+                        relative = strtok( NULL, ";" );
+                }
+
+                const std::string zeroHour = strcmp( root, "-" ) == 0 ? base : base + "/" + root;
+                PosixInstallCheck want = INSTALL_OK;
+                if (strcmp( expected, "NO_BASE_GAME" ) == 0)
+                        want = INSTALL_NO_BASE_GAME;
+                else if (strcmp( expected, "NO_ZERO_HOUR" ) == 0)
+                        want = INSTALL_NO_ZERO_HOUR;
+                else
+                        CHECK( strcmp( expected, "OK" ) == 0 );
+                const PosixInstallCheck check = PosixCheckInstallFolder( zeroHour, std::vector<std::string>() );
+                CHECK_EQ( check, want );
+                if (check != want)
+                        printf( "  case %d: %s rooted at %s: got %d, want %d\n",
+                                lineNumber, listed.c_str(), root, (int)check, (int)want );
+                ++checked;
+        }
+        fclose( cases );
+        CHECK_EQ( checked, 13 );
+}
+
 TEST(install_known_places_include_macos_steam_and_external_libraries)
 {
 	const std::vector<std::string> places = PosixKnownInstallPlaces( at( "machome" ) );

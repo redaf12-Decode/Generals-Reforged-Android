@@ -29,6 +29,17 @@
 #include <array>
 #include <map>
 #include <exception>
+
+// Stage 3's evidence goes to the same Android tag as the rest of the start, and to stderr on a
+// desktop harness (where ctest reads it).
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+#define ZHF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
+#define ZHF_ERR(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
+#else
+#define ZHF_LOG(...) fprintf(stderr, __VA_ARGS__)
+#define ZHF_ERR(...) fprintf(stderr, __VA_ARGS__)
+#endif
 namespace {
 struct FrameOwnerHooks {
 	std::array<SdlGpuFrame::OwnerReleaseHook, 8> Hooks = {};
@@ -130,6 +141,9 @@ SdlGpuFrame::SdlGpuFrame() :
 	NotShownTotal(0),
 	ShownWidth(0),
 	ShownHeight(0),
+	FirstFrameLogged(false),
+	SwapchainLostLogged(false),
+	FrameFailedLogged(false),
 	FlushLimit(3),
 	FlushesTotal(0),
 	FlushInFlightMost(0),
@@ -190,19 +204,34 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 	SdlGpuFrame * frame = new SdlGpuFrame();
 	// Debug validation only when asked: it is slow, and the game runs without it.
 	const bool debug = getenv("ZH_GPU_DEBUG") != NULL;
+	const int drivers = SDL_GetNumGPUDrivers();
+	for (int i = 0; i < drivers; ++i)
+		ZHF_LOG("SdlGpuFrame: GPU driver %d/%d: %s\n", i + 1, drivers, SDL_GetGPUDriver(i));
 	frame->GpuDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, NULL);
 	if (frame->GpuDevice == NULL) {
 		error = std::string("SDL_CreateGPUDevice: ") + SDL_GetError();
+		ZHF_ERR("SdlGpuFrame: SDL_CreateGPUDevice failed: %s\n", SDL_GetError());
 		delete frame;
 		return NULL;
 	}
+	ZHF_LOG("SdlGpuFrame: GPU device created with %s\n", SDL_GetGPUDeviceDriver(frame->GpuDevice));
 	// The one place a RenderWindow is taken back to what it is: C2 hands the device its SDL_Window.
 	frame->Window = reinterpret_cast<SDL_Window *>(window);
-	if (frame->Window != NULL && !SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
-		error = std::string("SDL_ClaimWindowForGPUDevice: ") + SDL_GetError();
-		frame->Window = NULL;
-		delete frame;
-		return NULL;
+	if (frame->Window != NULL) {
+		int pixelWidth = 0, pixelHeight = 0;
+		SDL_GetWindowSizeInPixels(frame->Window, &pixelWidth, &pixelHeight);
+		ZHF_LOG("SdlGpuFrame: claiming a %dx%d-pixel window\n", pixelWidth, pixelHeight);
+		if (pixelWidth <= 0 || pixelHeight <= 0)
+			ZHF_LOG("SdlGpuFrame: the window has no drawable yet; the swapchain waits for the surface\n");
+		if (!SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
+			error = std::string("SDL_ClaimWindowForGPUDevice: ") + SDL_GetError();
+			ZHF_ERR("SdlGpuFrame: SDL_ClaimWindowForGPUDevice failed: %s\n", SDL_GetError());
+			frame->Window = NULL;
+			delete frame;
+			return NULL;
+		}
+		ZHF_LOG("SdlGpuFrame: window claimed; swapchain texture format %d\n",
+			(int)SDL_GetGPUSwapchainTextureFormat(frame->GpuDevice, frame->Window));
 	}
 	const SdlGpuDepthFormat depth = Sdl_Select_Depth_Format(
 		[frame](SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
@@ -212,9 +241,12 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 	frame->DepthSampleable = depth.Sampleable;
 	if (frame->DepthFormat == SDL_GPU_TEXTUREFORMAT_INVALID) {
 		error = "no supported depth/stencil render-target format";
+		ZHF_ERR("SdlGpuFrame: no supported depth/stencil format on this GPU\n");
 		delete frame;
 		return NULL;
 	}
+	ZHF_LOG("SdlGpuFrame: depth/stencil format %d (%s)\n", (int)frame->DepthFormat,
+		frame->DepthSampleable ? "sampleable" : "not sampleable");
 	if (!frame->Create_Targets(width, height)) {
 		error = std::string("the back buffer: ") + SDL_GetError();
 		delete frame;
@@ -237,10 +269,14 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
 	SDL_GPUPresentMode applied = mode;
 	if (!Sdl_Apply_Present_Mode(mode, [this](SDL_GPUPresentMode candidate) {
 		return SDL_SetGPUSwapchainParameters(GpuDevice, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, candidate);
-	}, applied))
+	}, applied)) {
+		ZHF_ERR("SdlGpuFrame: cannot set the swapchain's presentation mode: %s\n", SDL_GetError());
 		return false;
+	}
 	VSync = applied == SDL_GPU_PRESENTMODE_VSYNC;
 	PresentationKnown = true;
+	ZHF_LOG("SdlGpuFrame: swapchain presentation mode %d (%s)\n", (int)applied,
+		VSync ? "vsync" : "immediate");
 	if (applied != mode)
 		fprintf(stderr, "SdlGpuFrame: immediate presentation unavailable; restored VSync\n");
 	return true;
@@ -1177,6 +1213,10 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, Window, &swapchain, &width, &height);
 		AcquireMs += (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
 		if (acquired && swapchain != NULL) {
+			if (SwapchainLostLogged) {
+				ZHF_LOG("SdlGpuFrame: swapchain restored\n");
+				SwapchainLostLogged = false;
+			}
 			if (width != ShownWidth || height != ShownHeight) {
 				// What the picture is scaled to on its way out: on a Retina Mac, the window's pixels.
 				fprintf(stderr, "SdlGpuFrame: the %ux%u back buffer is shown on a %ux%u swapchain\n", BackWidth, BackHeight,
@@ -1191,6 +1231,12 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 			// display's pacing: the timing report says how many there were.
 			++NotShown;
 			++NotShownTotal;
+			if (!SwapchainLostLogged) {
+				// The Android surface is gone (backgrounded, or the window was destroyed): SDL gives
+				// no swapchain texture until it is back.  Not an error, and worth one line.
+				ZHF_ERR("SdlGpuFrame: no swapchain texture: %s\n", SDL_GetError());
+				SwapchainLostLogged = true;
+			}
 		}
 	} else if (OffscreenPresents) {
 		if (DisplayTexture == NULL) {
@@ -1218,7 +1264,17 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	const bool submitted = Submit(commands);
 	Finish_Ramp_Upload(submitted && ok);
 	End_Batch();
-	return submitted && ok;
+	const bool presented = submitted && ok;
+	if (!presented && !FrameFailedLogged) {
+		ZHF_ERR("SdlGpuFrame: the frame was not presented: submit=%d draws=%d (%s)\n",
+			(int)submitted, (int)ok, SDL_GetError());
+		FrameFailedLogged = true;
+	}
+	if (presented && !FirstFrameLogged) {
+		ZHF_LOG("SdlGpuFrame: first frame presented\n");
+		FirstFrameLogged = true;
+	}
+	return presented;
 }
 
 bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsigned int height,

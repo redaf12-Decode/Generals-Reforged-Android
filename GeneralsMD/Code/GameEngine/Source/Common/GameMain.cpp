@@ -40,8 +40,14 @@ void GameMain( int argc, char *argv[] )
 	TheGameEngine = CreateGameEngine();
 	TheGameEngine->init(argc, argv);
 
+	// A start that failed before making any subsystem (SDL's video or the game's window) has
+	// nothing to run and nothing to tear down: its destructor would delete globals that were
+	// never created (TheGameResultsQueue, for one).  The reason has already been reported.
+	const Bool started = TheGameEngine->startupSucceeded();
+
 	// run it
-	TheGameEngine->execute();
+	if (started)
+		TheGameEngine->execute();
 
 	// since execute() returned, we are exiting the game.  The global goes first: teardown can
 	// pump the window procedure (a crash dialog's ShowWindow sends WM_ACTIVATEAPP), and WndProc
@@ -49,7 +55,8 @@ void GameMain( int argc, char *argv[] )
 	// teardown path checks it for NULL.
 	GameEngine *engine = TheGameEngine;
 	TheGameEngine = NULL;
-	delete engine;
+	if (started)
+		delete engine;
 
 }
 

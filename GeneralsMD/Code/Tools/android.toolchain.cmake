@@ -51,27 +51,11 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX"
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX")
 
 # --- SDL3 Configuration for Android ---
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-set(SDL_UNINSTALL OFF CACHE BOOL "" FORCE)
-set(SDL_AUDIO OFF CACHE BOOL "" FORCE)      # miniaudio handles audio
-set(SDL_RENDER OFF CACHE BOOL "" FORCE)     # We use GPU API directly
-set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)    # Gamepad support
-set(SDL_HAPTIC ON CACHE BOOL "" FORCE)      # Vibration
-set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
-set(SDL_POWER ON CACHE BOOL "" FORCE)
-set(SDL_SENSOR ON CACHE BOOL "" FORCE)      # Accelerometer/gyroscope
-set(SDL_TRAY OFF CACHE BOOL "" FORCE)
-set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
-set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
-set(SDL_VIDEO ON CACHE BOOL "" FORCE)
-set(SDL_GPU ON CACHE BOOL "" FORCE)         # Vulkan backend
-set(SDL_DIALOG ON CACHE BOOL "" FORCE)      # Folder picker via SAF
+# The SDL3 feature set is decided in one place only: CMakeLists.txt's SDL3 block, which runs for
+# every POSIX platform (Android included) and force-sets each option before add_subdirectory(SDL3).
+# A second copy here would be overridden by that block anyway, and two lists drift apart - this one
+# used to turn SDL_JOYSTICK/HAPTIC/SENSOR on while CMakeLists turned them off, which made SDL_Init's
+# SDL_INIT_GAMEPAD fail.  Do not set SDL_* options here.
 
 # --- miniaudio: link against AAudio and OpenSL ES ---
 # miniaudio.c will be compiled with MA_API=MA_API_AAUDIO | MA_API_OPENSL_ES

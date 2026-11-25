@@ -1,0 +1,25 @@
+# Install-layout cases shared by GameFolderValidator.java (StorageTests) and PosixInstallRoot.cpp
+# (test_install_root).  Both sides read this file, so a layout cannot be accepted by the launcher
+# and refused by the engine, or the other way round.
+#
+# Columns, TAB-separated:
+#   expected   OK | NO_BASE_GAME | NO_ZERO_HOUR
+#   root       the sub-path of the picked tree the engine is rooted at, or - when the picked tree
+#              itself is the Zero Hour folder (and for NO_ZERO_HOUR, which has none)
+#   files      the picked tree's files, ';'-separated, '/'-separated and relative to the tree root
+#
+# The C++ test builds these files in a temporary directory and validates `root`; the Java test
+# passes the whole `files` list to GameFolderValidator.validate, which finds the Zero Hour folder.
+OK	-	INIZH.big;Textures.big
+OK	-	INIZH.big;ZH_Generals/Textures.big
+OK	-	INIZH.big;Command & Conquer(tm) Generals/Textures.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer Generals/Textures.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command and Conquer Generals/Textures.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer(tm) Generals/Textures.big
+OK	Nested/Zero Hour	Nested/Zero Hour/INIZH.big;Nested/Zero Hour/ZH_Generals/Textures.big
+OK	-	inizh.big;textures.big
+NO_BASE_GAME	-	INIZH.big
+NO_BASE_GAME	-	INIZH.big;Readme.txt
+NO_ZERO_HOUR	-	Textures.big
+NO_ZERO_HOUR	-	readme.txt
+NO_ZERO_HOUR	-	Zero Hour/Readme.txt

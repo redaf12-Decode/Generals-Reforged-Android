@@ -95,7 +95,10 @@ public final class SafTreeStager {
             String path = prefix + child.name;
             if (child.isDirectory) {
                 walk(resolver, child.uri, path + "/", files, uris);
-            } else if (child.size >= 0) {
+            } else {
+                // A size of -1 means the provider did not report one (common for cloud-backed
+                // documents).  The file is still a file: it goes into the plan and is copied with
+                // streams, and only a real read failure can stop it.
                 files.add(new GameDataStaging.FileState(path, child.size, child.lastModified));
                 uris.add(child.uri);
             }
@@ -140,8 +143,13 @@ public final class SafTreeStager {
     }
 
     private static List<Document> listChildren(ContentResolver resolver, Uri directory) throws IOException {
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                directory, DocumentsContract.getDocumentId(directory));
+        final Uri children;
+        try {
+            children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    directory, DocumentsContract.getDocumentId(directory));
+        } catch (RuntimeException e) {
+            throw new StagingException("Could not address the folder " + directory + ": " + e, e);
+        }
         String[] columns = {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -152,7 +160,11 @@ public final class SafTreeStager {
         List<Document> documents = new ArrayList<>();
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             if (cursor == null) {
-                return documents;
+                // A null cursor is a provider that did not answer, not a folder with no files.
+                // Treating it as empty is how a revoked grant or a moved folder became "staging
+                // succeeded, with nothing copied"; staging stops here instead.
+                throw new StagingException("The folder " + directory
+                        + " could not be read: the provider returned no answer. Nothing was staged.");
             }
             // A provider is free to omit a column; the required ones (id, name, mime) are looked up
             // by index and a row without them is skipped, and the optional size/time are absent for
@@ -179,10 +191,12 @@ public final class SafTreeStager {
             }
         } catch (RuntimeException e) {
             // The provider refused this directory (a permission revoked mid-walk, an exotic provider,
-            // or one that does not answer this URI): the files under it are simply absent from the
-            // scan, which the validator and the engine both treat as missing data. Logged so the
-            // refusal is not invisible.
-            Log.w(TAG, "the provider refused a directory during the walk", e);
+            // or one that does not answer this URI).  Skipping it would make an unreadable folder
+            // look empty and let a partial copy pass as complete, so staging fails with the exact
+            // URI and reason.
+            Log.e(TAG, "the provider refused a directory during the walk: " + directory, e);
+            throw new StagingException("The folder " + directory + " could not be listed: " + e
+                    + ". Nothing was staged.", e);
         }
         return documents;
     }
@@ -271,8 +285,7 @@ public final class SafTreeStager {
                 if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
                     throw new StagingException("Could not make the folder for " + file.relativePath);
                 }
-                copyFile(resolver, scan.uris.get(i), target);
-                copied += file.size;
+                copied += copyFile(resolver, scan.uris.get(i), target, file.size);
                 if (onProgress != null) {
                     onProgress.onProgress(copied, plan.bytesToCopy());
                 }
@@ -311,33 +324,54 @@ public final class SafTreeStager {
         return children != null && children.length > 0;
     }
 
-    private static void copyFile(ContentResolver resolver, Uri source, File target) throws IOException {
-        // Written to a ".part" and renamed into place, so a copy the player interrupts or the OS
-        // kills never leaves a half file the engine would open as if it were whole.
+    /**
+     * Copies one document into {@code target} and returns the bytes written.  The provider's
+     * reported size is a hint, not a requirement: a size of {@code -1} copies normally, and a
+     * known size is checked against what the stream actually delivered.  The bytes are flushed to
+     * the file descriptor and the file is renamed into place, so a copy the player interrupts or
+     * the OS kills never leaves a half file the engine would open as if it were whole.
+     */
+    private static long copyFile(ContentResolver resolver, Uri source, File target, long expectedSize)
+            throws IOException {
         File temporary = new File(target.getPath() + ".part");
+        long written = 0;
         try {
             try (InputStream in = resolver.openInputStream(source)) {
                 if (in == null) {
                     throw new StagingException("Could not read " + source);
                 }
-                try (OutputStream out = new FileOutputStream(temporary)) {
+                try (FileOutputStream out = new FileOutputStream(temporary)) {
                     byte[] buffer = new byte[1 << 16];
                     int read;
                     while ((read = in.read(buffer)) > 0) {
                         out.write(buffer, 0, read);
+                        written += read;
                     }
+                    out.getFD().sync();
                 }
             }
+            if (expectedSize >= 0 && written != expectedSize) {
+                throw new StagingException("The copy of " + target.getName() + " stopped at "
+                        + written + " of " + expectedSize + " bytes.");
+            }
+            if (!temporary.renameTo(target)) {
+                throw new StagingException("Could not finish writing " + target.getName());
+            }
+            if (target.length() != written) {
+                long actual = target.length();
+                target.delete();
+                throw new StagingException("The copy of " + target.getName() + " is "
+                        + actual + " bytes, not the " + written + " that were read.");
+            }
+            return written;
         } catch (SecurityException e) {
-            temporary.delete();
             throw new StagingException("Access to the game folder was refused; pick it again.", e);
         } catch (IOException e) {
-            temporary.delete();
             throw e;
-        }
-        if (!temporary.renameTo(target)) {
-            temporary.delete();
-            throw new StagingException("Could not finish writing " + target.getName());
+        } finally {
+            if (temporary.exists() && !temporary.equals(target)) {
+                temporary.delete();
+            }
         }
     }
 

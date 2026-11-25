@@ -60,7 +60,7 @@
 #include <android/native_activity.h>
 #include <jni.h>
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -86,6 +86,27 @@ static bool SDLCALL androidLifecycleWatch(void *userdata, SDL_Event *event)
 			break;
 		case SDL_EVENT_TERMINATING:
 			engine->noteAndroidTerminating();
+			break;
+		// The surface's life, as the GPU device sees it: a destroyed surface has no swapchain
+		// until the activity gives SDL a new one.  One line per transition is what a log needs
+		// to tell "the game never started" from "the surface went away".
+		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			LOGI("window surface: %dx%d pixels", event->window.data1, event->window.data2);
+			break;
+		case SDL_EVENT_WINDOW_SHOWN:
+			LOGI("window surface: shown");
+			break;
+		case SDL_EVENT_WINDOW_HIDDEN:
+			LOGI("window surface: hidden");
+			break;
+		case SDL_EVENT_WINDOW_EXPOSED:
+			LOGI("window surface: exposed");
+			break;
+		case SDL_EVENT_WINDOW_OCCLUDED:
+			LOGI("window surface: occluded");
+			break;
+		case SDL_EVENT_WINDOW_DESTROYED:
+			LOGI("window surface: destroyed");
 			break;
 		default:
 			break;
@@ -170,6 +191,10 @@ SdlGameEngine::SdlGameEngine( const WindowRequest &request )
 	m_request = request;
 	m_window = NULL;
 	m_sdlVideoStarted = FALSE;
+	m_startupFailed = FALSE;
+#if defined(ZH_PLATFORM_ANDROID)
+	m_sdlGamepadStarted = FALSE;
+#endif
 }
 
 /* The window and SDL's video outlive the engine, as WinMain's window outlives GameMain: the engine's own
@@ -180,6 +205,10 @@ SdlGameEngine::SdlGameEngine( const WindowRequest &request )
 	 releases it. */
 static SDL_Window *s_pendingWindow = NULL;
 static Bool s_pendingVideo = FALSE;
+#if defined(ZH_PLATFORM_ANDROID)
+static Bool s_pendingGamepad = FALSE;
+void (*TheAndroidStartupFailureHook)( const char *problem ) = NULL;
+#endif
 
 SdlGameEngine::~SdlGameEngine()
 {
@@ -187,6 +216,10 @@ SdlGameEngine::~SdlGameEngine()
 	s_pendingVideo = m_sdlVideoStarted;
 	m_window = NULL;
 	m_sdlVideoStarted = FALSE;
+#if defined(ZH_PLATFORM_ANDROID)
+	s_pendingGamepad = m_sdlGamepadStarted;
+	m_sdlGamepadStarted = FALSE;
+#endif
 }
 
 // The window exists before the engine starts, as WinMain creates it before GameMain: GameText names it
@@ -194,7 +227,13 @@ SdlGameEngine::~SdlGameEngine()
 // GameMain calls init( argc, argv ); the argument-less init is empty in GameEngine and nothing calls it.
 void SdlGameEngine::init( int argc, char *argv[] )
 {
-	createWindow();
+	if (!createWindow())
+	{
+		// A required start-up step failed before any subsystem existed.  GameMain checks
+		// startupSucceeded() and will not run a frame or tear down what was never made.
+		m_startupFailed = TRUE;
+		return;
+	}
 	GameEngine::init( argc, argv );
 
 	// P1 step 3: "-dumpFileResolution <file>" writes where every path resolves, then ends the run
@@ -209,21 +248,17 @@ void SdlGameEngine::init( int argc, char *argv[] )
 		}
 }
 
-void SdlGameEngine::createWindow( void )
+Bool SdlGameEngine::createWindow( void )
 {
 	if (m_request.headless)
-		return;		// no SDL video at all: a headless run must work with no display
+		return TRUE;		// no SDL video at all: a headless run must work with no display
 
 	if (m_request.offscreen)
-	{
-		startOffscreen();
-		return;
-	}
+		return startOffscreen();
 
 #if defined(ZH_PLATFORM_ANDROID)
 	// Android-specific window creation
-	createWindowAndroid();
-	return;
+	return createWindowAndroid();
 #else
 	// Fullscreen as the game has it on Windows: the display is the game's.  macOS would otherwise put the
 	// window in a fullscreen Space, whose menu bar and Dock slide in when the pointer reaches the top or
@@ -236,7 +271,7 @@ void SdlGameEngine::createWindow( void )
 		char why[ 512 ];
 		snprintf( why, sizeof( why ), "SDL could not start its video subsystem: %s", SDL_GetError() );
 		RELEASE_CRASH( why );
-		return;
+		return FALSE;
 	}
 	m_sdlVideoStarted = TRUE;
 	ThePlatformDisplays = &TheSdlDisplays;		// Monitors.h answers from SDL's displays from here on
@@ -268,7 +303,7 @@ void SdlGameEngine::createWindow( void )
 		char why[ 512 ];
 		snprintf( why, sizeof( why ), "SDL could not create the game's window: %s", SDL_GetError() );
 		RELEASE_CRASH( why );
-		return;
+		return FALSE;
 	}
 #ifdef ZH_WINDOW_ICON
 	// a Linux executable carries no icon, so the window brings its own for the taskbar and alt-tab;
@@ -295,56 +330,90 @@ void SdlGameEngine::createWindow( void )
 	ApplicationIsBorderless = m_request.borderless;
 	TheW3DWindowFrameHook = dressWindow;
 	TheW3DWindowSizeHook = sizeWindow;
+	return TRUE;
 #endif
 }
 
-#if defined(ZH_PLATFORM_ANDROID)
-void SdlGameEngine::createWindowAndroid( void )
+void SdlGameEngine::execute( void )
 {
-	LOGI("createWindowAndroid: creating window");
+	// Defensive: GameMain checks startupSucceeded(), but a caller that does not must not run a
+	// frame against a start that stopped before any subsystem existed.
+	if (m_startupFailed)
+		return;
+	GameEngine::execute();
+}
+
+#if defined(ZH_PLATFORM_ANDROID)
+Bool SdlGameEngine::createWindowAndroid( void )
+{
+	LOGI( "createWindowAndroid: starting SDL video and gamepad" );
 
 	// Android always runs in borderless fullscreen
 	m_request.windowed = TRUE;
 	m_request.borderless = TRUE;
 	m_request.hidden = FALSE;
 
-	// Enable touch events to generate mouse events (for existing game code)
-	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );
-	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" ); // Don't generate touch from mouse
-
-	// Enable gamepad support
+	// Hints SDL reads as it starts video and the joystick subsystem, so they must be set before
+	// SDL_Init: the controller database is opened with the joystick subsystem, and the touch/mouse
+	// mapping is read as video starts.
+	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );	// a touch becomes the mouse the game expects
+	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );	// and a mouse does not become a touch
 	SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
 
-	// Initialize SDL video
-	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR ))
+	// The one SDL_Init for the engine, and it asks only for what the build has.  SDL_INIT_GAMEPAD
+	// implies SDL_INIT_JOYSTICK, and CMakeLists.txt compiles that subsystem in on Android.  Haptic
+	// and sensor are not requested: they are compiled out, nothing in the engine uses them, and
+	// SDL_Init fails the whole call when one requested subsystem was not built.
+	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD ))
 	{
-		char why[ 512 ];
-		snprintf( why, sizeof( why ), "SDL could not start its video subsystem: %s", SDL_GetError() );
-		RELEASE_CRASH( why );
-		return;
+		const char *why = SDL_GetError();
+		LOGE( "SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) failed: %s", why );
+		// No video and no window: there is nothing to continue with.  SDL's own message box needs
+		// the video that just failed, so the launcher shows the player the reason instead.
+		if (TheAndroidStartupFailureHook != NULL)
+			TheAndroidStartupFailureHook( why );
+		return FALSE;
 	}
 	m_sdlVideoStarted = TRUE;
+	m_sdlGamepadStarted = TRUE;
+	LOGI( "SDL started: video driver=%s, gamepad=%s",
+		SDL_GetCurrentVideoDriver() != NULL ? SDL_GetCurrentVideoDriver() : "?",
+		SDL_WasInit( SDL_INIT_GAMEPAD ) ? "yes" : "no" );
 	ThePlatformDisplays = &TheSdlDisplays;
-	SDL_AddEventWatch(androidLifecycleWatch, this);
+	SDL_AddEventWatch( androidLifecycleWatch, this );
 
-	// Get display bounds for initial size
+	// The display's bounds are the window's initial size; a device that reports none still gets a
+	// window, and the surface's real pixel size arrives with SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED.
 	SDL_Rect bounds;
-	if (!SDL_GetDisplayBounds( SDL_GetPrimaryDisplay(), &bounds ))
+	if (!SDL_GetDisplayBounds( SDL_GetPrimaryDisplay(), &bounds ) || bounds.w <= 0 || bounds.h <= 0)
 	{
+		LOGW( "no display bounds from SDL (%s); starting at 1920x1080", SDL_GetError() );
 		bounds.w = 1920;
 		bounds.h = 1080;
 	}
+	LOGI( "primary display bounds: %dx%d", bounds.w, bounds.h );
 
-	// Create window: borderless, fullscreen, high pixel density
 	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN;
 	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", bounds.w, bounds.h, flags );
 	if (m_window == NULL)
 	{
-		char why[ 512 ];
-		snprintf( why, sizeof( why ), "SDL could not create the game's window: %s", SDL_GetError() );
-		RELEASE_CRASH( why );
-		return;
+		LOGE( "SDL_CreateWindow failed: %s", SDL_GetError() );
+		if (TheAndroidStartupFailureHook != NULL)
+			TheAndroidStartupFailureHook( SDL_GetError() );
+		SDL_QuitSubSystem( SDL_INIT_GAMEPAD );
+		SDL_QuitSubSystem( SDL_INIT_VIDEO );
+		m_sdlGamepadStarted = FALSE;
+		m_sdlVideoStarted = FALSE;
+		return FALSE;
 	}
+
+	int pixelWidth = 0, pixelHeight = 0;
+	SDL_GetWindowSizeInPixels( m_window, &pixelWidth, &pixelHeight );
+	LOGI( "window created: %dx%d pixels, format=%s, flags=0x%llx", pixelWidth, pixelHeight,
+		SDL_GetPixelFormatName( SDL_GetWindowPixelFormat( m_window ) ),
+		(unsigned long long)SDL_GetWindowFlags( m_window ) );
+	if (pixelWidth <= 0 || pixelHeight <= 0)
+		LOGE( "the window has no drawable yet (%dx%d); waiting for the Android surface", pixelWidth, pixelHeight );
 
 	// Set up hooks
 	s_titledWindow = m_window;
@@ -358,12 +427,12 @@ void SdlGameEngine::createWindowAndroid( void )
 	TheW3DWindowFrameHook = dressWindow;
 	TheW3DWindowSizeHook = sizeWindow;
 
-	// Initialize input subsystem for touch/gamepad
+	// Input state only: the subsystems themselves belong to the one SDL_Init above.
 	SdlInput_initAndroid();
 
-	LOGI("createWindowAndroid: window created %dx%d", bounds.w, bounds.h);
+	LOGI( "createWindowAndroid: window ready" );
+	return TRUE;
 }
-
 
 void SdlGameEngine_resumeAudioVideo(void)
 {
@@ -404,7 +473,7 @@ void SdlGameEngine_shutdownAudioVideo(void)
 	 hint, not ZH_OFFSCREEN itself: the device must not act on the variable when -headless starts no video).
 	 Monitors.h keeps its no-display answers, as
 	 -headless has them, so a run sizes itself from -xres/-yres and Options.ini alone, whatever the host. */
-void SdlGameEngine::startOffscreen( void )
+Bool SdlGameEngine::startOffscreen( void )
 {
 	SDL_SetHint( "ZH_OFFSCREEN_FRAMES", "1" );
 	SDL_SetHint( "ZH_SDL_GPU_METAL_WINDOWLESS", "1" );
@@ -427,11 +496,12 @@ void SdlGameEngine::startOffscreen( void )
 			snprintf( why, sizeof( why ), "SDL could not start its video subsystem for -offscreen: %s (then, with the "
 				"%s driver: %s)", first.str(), NO_DISPLAY_DRIVER, SDL_GetError() );
 			RELEASE_CRASH( why );
-			return;
+			return FALSE;
 		}
 	}
 	m_sdlVideoStarted = TRUE;
 	DEBUG_LOG(( "SdlGameEngine: offscreen, no window; SDL video driver %s (%s)\n", SDL_GetCurrentVideoDriver(), driver ));
+	return TRUE;
 }
 
 void SdlGameEngine_releaseWindow( void )
@@ -451,6 +521,13 @@ void SdlGameEngine_releaseWindow( void )
 		SDL_DestroyWindow( s_pendingWindow );
 		s_pendingWindow = NULL;
 	}
+#if defined(ZH_PLATFORM_ANDROID)
+	if (s_pendingGamepad)
+	{
+		SDL_QuitSubSystem( SDL_INIT_GAMEPAD );
+		s_pendingGamepad = FALSE;
+	}
+#endif
 	if (s_pendingVideo)
 	{
 		ThePlatformDisplays = NULL;
