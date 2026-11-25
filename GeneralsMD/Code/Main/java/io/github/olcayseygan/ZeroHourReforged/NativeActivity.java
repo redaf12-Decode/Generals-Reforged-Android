@@ -8,6 +8,8 @@ package io.github.olcayseygan.ZeroHourReforged;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 import android.view.SurfaceHolder;
 import android.view.WindowInsets;
@@ -74,6 +76,13 @@ public class NativeActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // The native library's static constructors run inside super.onCreate, and the engine's
+        // pre-main memory/debug initialisation asks for its user-data directory there.  Put the
+        // two writable roots in the process environment before any of that can decide they are
+        // unavailable.  /proc/self/exe and HOME are not useful on Android; these paths come from
+        // the application's own context, not from a guess.
+        applyNativeStorageEnvironment();
+
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) {
             // SDLActivity has already shown its own dialog and will not start the native thread.
@@ -122,6 +131,37 @@ public class NativeActivity extends SDLActivity {
         Log.i(TAG, "NativeActivity.onCreate, root=" + prepared.gameRoot.getAbsolutePath());
         LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root="
                 + prepared.gameRoot.getAbsolutePath());
+    }
+
+    /**
+     * Gives the native start-up the same writable roots Java just prepared.  This must run before
+     * {@code super.onCreate}: SDLActivity loads libgenerals.so there, and the engine's static
+     * initialisation can ask for the user-data directory before SDL_main runs.  A failure is
+     * logged rather than hidden; the launcher will still show the storage preflight's exact path
+     * if the directory cannot be created.
+     */
+    private void applyNativeStorageEnvironment() {
+        String appStorage = GameBootstrap.appStoragePath(this);
+        String userData = GameBootstrap.userDataPath(this);
+        try {
+            if (userData != null && !userData.isEmpty()) {
+                Os.setenv("ZH_USER_DATA_DIR", userData, true);
+                Log.i(TAG, "NATIVE_ENV: ZH_USER_DATA_DIR=" + userData);
+            } else {
+                Log.e(TAG, "NATIVE_ENV: no user-data directory; the engine cannot write crash reports or settings");
+            }
+            if (appStorage != null && !appStorage.isEmpty()) {
+                Os.setenv("ZH_APP_STORAGE", appStorage, true);
+                Os.setenv("HOME", appStorage, true);
+                Log.i(TAG, "NATIVE_ENV: ZH_APP_STORAGE=" + appStorage);
+            } else {
+                Log.e(TAG, "NATIVE_ENV: no application storage; the engine cannot write its runtime files");
+            }
+        } catch (ErrnoException e) {
+            Log.e(TAG, "NATIVE_ENV: could not set the native storage environment", e);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "NATIVE_ENV: storage environment setup failed", e);
+        }
     }
 
     /**

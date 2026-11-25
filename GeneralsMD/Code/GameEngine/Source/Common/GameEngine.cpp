@@ -31,7 +31,9 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
+#define ZH_ANDROID_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define ZH_ANDROID_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "GeneralsAndroid", __VA_ARGS__)
+#define ZH_ANDROID_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
 #endif
 #include "zhio.h"
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
@@ -1169,7 +1171,13 @@ void GameEngine::init( int argc, char *argv[] )
 		//We need to toast the latter in order for the game to patch properly.
 		// (C1: moved here from just after createFileSystem, to go through TheLocalFileSystem; nothing
 		// between the two places touched the file, and the archives still mount after it is gone.)
+#if defined(ZH_PLATFORM_ANDROID)
+                // The player's installation is read-only on Android.  The duplicate this removes was
+                // a Windows patch artefact; touching it here both fails and risks the user's files.
+                ZH_ANDROID_LOGI("GAME_DATA: leaving Data\\INI\\INIZH.big untouched in the read-only install");
+#else
 		TheLocalFileSystem->deleteFile( "Data\\INI\\INIZH.big" );
+#endif
 
 
     	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -1198,12 +1206,19 @@ void GameEngine::init( int argc, char *argv[] )
 			const AsciiString currentDirectory = TheLocalFileSystem->getCurrentDirectory();
 			const Char *gameDirectory = currentDirectory.str();
 			DEBUG_LOG(("GameEngine::init - Data\\INI\\Default\\GameData.ini is in no archive under %s\n", gameDirectory));
+#if defined(ZH_PLATFORM_ANDROID)
+                        ZH_ANDROID_LOGE("STARTUP stage=ASSET_LOAD result=failed: Data\\INI\\Default\\GameData.ini is in no archive");
+#endif
 
 			AsciiString message;
 			message.format("Zero Hour's game files are not in\n\n%s\n\nThis generals.exe has to be in the Zero Hour folder, the one with INIZH.big in it. Run install.bat from the zip instead of starting the game in the folder it was unzipped to.", gameDirectory);
 			MessageBoxWrapper( message.str(), "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 			_exit(1);
 		}
+
+#if defined(ZH_PLATFORM_ANDROID)
+        ZH_ANDROID_LOGI("STARTUP stage=ASSET_LOAD result=ok: Data\\INI\\Default\\GameData.ini found");
+#endif
 
 		// The water and most of the ground are the base game's, in its Textures.big and Terrain.big.
 		// Without them the game still starts, onto a shell map of magenta water and black hills.
@@ -1682,6 +1697,10 @@ void GameEngine::init( int argc, char *argv[] )
 		DEBUG_LOG(("GameEngine::init - ErrorCode %d escaped initialization (TheGameLogic=%p, TheGameClient=%p)\n",
 			(Int)ec, TheGameLogic, TheGameClient));
 		logRecentThrows();
+#if defined(ZH_PLATFORM_ANDROID)
+                ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: ErrorCode 0x%08x (logic=%p client=%p)",
+                        (unsigned int)ec, (void *)TheGameLogic, (void *)TheGameClient);
+#endif
 		if (ec == ERROR_INVALID_D3D)
 		{
 			RELEASE_CRASHLOCALIZED("ERROR:D3DFailurePrompt", "ERROR:D3DFailureMessage");
@@ -1695,6 +1714,10 @@ void GameEngine::init( int argc, char *argv[] )
 	}
 	catch (const INIException &e)
 	{
+#if defined(ZH_PLATFORM_ANDROID)
+                ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI exception: %s",
+                        e.mFailureMessage ? e.mFailureMessage : "no message");
+#endif
 		if (e.mFailureMessage)
 			RELEASE_CRASH((e.mFailureMessage));
 		else
@@ -1764,6 +1787,9 @@ void GameEngine::init( int argc, char *argv[] )
 	{
 		startAutoNetGame();
 	}
+#if defined(ZH_PLATFORM_ANDROID)
+        ZH_ANDROID_LOGI("STARTUP stage=ENGINE_INIT result=ok");
+#endif
 }  // end init
 
 /** -----------------------------------------------------------------------------------------------

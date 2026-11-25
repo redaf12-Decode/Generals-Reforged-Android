@@ -226,7 +226,7 @@ inline bool findUserDataDirectory( char *out, size_t outSize )
 		out[0] = 0;
 		return false;
 	}
-	::strcpy( out, s_chosen );
+		::strcpy( out, s_chosen );
 	return true;
 }
 #else
@@ -333,21 +333,27 @@ inline bool findUserDataDirectory( char *out, size_t outSize )
 	out[0] = 0;
 
 	// Worked out once a process, as on Windows: WinMain, GlobalData and registry.cpp all ask.
+	// A failed lookup is not remembered: Android's Java half supplies ZH_USER_DATA_DIR before
+	// the library loads, but a static constructor can still ask earlier, before HOME or the
+	// application directories exist.  Remembering that failure would make every later caller
+	// write beside the read-only installation.
 	static char s_chosen[4096] = "";
 	static bool s_decided = false;
 	if (!s_decided)
 	{
-		s_decided = true;
-		char home[4096];
-		char directory[4096];
-		if (composeUserDataDirectory( PLATFORM_USER_FOLDERS, ::getenv( "ZH_USER_DATA_DIR" ),
-					findHomeDirectory( home, sizeof( home ) ) ? home : NULL,
-					::getenv( "XDG_DATA_HOME" ), directory, sizeof( directory ) )
-				&& ::strlen( directory ) + 2 <= sizeof( s_chosen ) && makeDirectoryPath( directory ))
-			::snprintf( s_chosen, sizeof( s_chosen ), "%s\\", directory );
+	        char home[4096];
+	        char directory[4096];
+	        if (composeUserDataDirectory( PLATFORM_USER_FOLDERS, ::getenv( "ZH_USER_DATA_DIR" ),
+	                                findHomeDirectory( home, sizeof( home ) ) ? home : NULL,
+	                                ::getenv( "XDG_DATA_HOME" ), directory, sizeof( directory ) )
+	                        && ::strlen( directory ) + 2 <= sizeof( s_chosen ) && makeDirectoryPath( directory ))
+	        {
+	                ::snprintf( s_chosen, sizeof( s_chosen ), "%s\\", directory );
+	                s_decided = true;
+	        }
 	}
 	if (s_chosen[0] == 0 || ::strlen( s_chosen ) + 1 > outSize)
-		return false;
+	        return false;
 	::strcpy( out, s_chosen );
 	return true;
 }

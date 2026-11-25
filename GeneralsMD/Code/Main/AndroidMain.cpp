@@ -78,12 +78,15 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <string>
@@ -99,6 +102,20 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+/** One line per startup stage, with the process and thread that reached it.  A launcher report that
+ *  stops at a stage names the step that did not return, even when the process is killed before a
+ *  message box can be shown. */
+static void startupStage(const char *stage, const char *format, ...)
+{
+    char detail[768];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(detail, sizeof(detail), format, arguments);
+    va_end(arguments);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "STARTUP stage=%s pid=%d tid=%ld time=%ld %s",
+            stage, (int)getpid(), (long)syscall(SYS_gettid), (long)time(NULL), detail);
+}
 
 // GLOBALS ////////////////////////////////////////////////////////////////////
 const Char *g_strFile = "data\\Generals.str";
@@ -733,16 +750,33 @@ static void seedUserOptionsAndroid(void)
 int main(int argc, char *argv[])
 {
     GameSpeed_markMainStarted();
+    startupStage("NATIVE_MAIN", "SDL_main entered, argc=%d", argc);
 
-    // Before anything else: a crash from here on leaves ReleaseCrashInfo.txt (C5).
+    // java.* put the writable roots in the environment before SDLActivity loaded this library;
+    // androidSetupJni is the native half of the same hand-off, and also fills the paths this
+    // process logs.  The engine's signal handler is installed after it so its crash report has
+    // the user-data path, not an empty one and not the player's read-only installation.
+    androidSetupJni();
+    startupStage("STORAGE", "application=%s user_data=%s",
+            g_internalDataPath.empty() ? "(missing)" : g_internalDataPath.c_str(),
+            g_userDataPath.empty() ? "(missing)" : g_userDataPath.c_str());
     installCrashHandlers();
+    startupStage("CRASH_HANDLER", "installed, report=%s",
+            g_userDataPath.empty() ? "(no writable user data)" : (g_userDataPath + "/ReleaseCrashInfo.txt").c_str());
+
+    if (g_userDataPath.empty() || !makeDirectories(g_userDataPath)) {
+        const std::string problem = "The game's writable user-data directory is unavailable: "
+                + (g_userDataPath.empty() ? std::string("the activity returned no path") : g_userDataPath);
+        LOGE("STARTUP stage=STORAGE result=failed %s", problem.c_str());
+        reportStartupFailure(problem);
+        return 1;
+    }
 
     // The one locale category the game may set (C2): dates in replay and save lists.
     setlocale(LC_TIME, "");
 
     SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "io.github.olcayseygan.ZeroHourReforged");
 
-    androidSetupJni();
     redirectEngineStderrAndroid();
     logUserDataResolverAndroid();
 
@@ -763,14 +797,22 @@ int main(int argc, char *argv[])
         TheMemoryPoolCriticalSection = &critSec4;
         TheDebugLogCriticalSection = &critSec5;
 
+        startupStage("OVERLAY", "begin");
         std::vector<std::string> overlays;
-        if (!chooseOverlaysAndroid(overlays))
+        if (!chooseOverlaysAndroid(overlays)) {
+            startupStage("OVERLAY", "failed");
             return 1;
+        }
+        startupStage("OVERLAY", "ready (%zu overlay(s))", overlays.size());
         seedUserOptionsAndroid();
 
+        startupStage("INSTALL_ROOT", "resolving");
         std::string root, generalsRoot;
-        if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot))
+        if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot)) {
+            startupStage("INSTALL_ROOT", "failed");
             return 1;
+        }
+        startupStage("INSTALL_ROOT", "accepted %s", root.c_str());
         g_zeroHourRootPath = root;
         LOGI("native game root: %s", root.c_str());
         if (!generalsRoot.empty())
@@ -778,15 +820,19 @@ int main(int argc, char *argv[])
 
         if (chdir(root.c_str()) != 0) {
             LOGE("cannot use '%s' as the install root: %s", root.c_str(), strerror(errno));
+            startupStage("INSTALL_ROOT", "chdir failed %s", strerror(errno));
             return 1;
         }
+        startupStage("INSTALL_ROOT", "working directory %s", root.c_str());
 
         PosixPath_Set_Overlays(overlays);
         for (size_t i = 0; i < overlays.size(); ++i)
             LOGI("overlay %zu: %s", i, overlays[i].c_str());
 
-        // The install is the player's own folder: never written to (P1 step 2).
+        // The install is the player's own folder: never written to (P1 step 2).  The runtime's
+        // writable files go through the user-data directory, which is absolute and unaffected.
         PosixPath_Set_Root_Read_Only(TRUE);
+        startupStage("READ_ONLY_ROOT", "enabled for %s", root.c_str());
 
         // Android is always borderless fullscreen; there is no window to dress.
         s_windowRequest.windowed = TRUE;
@@ -816,9 +862,9 @@ int main(int argc, char *argv[])
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
 
-        LOGI("GAMEMAIN: entry");
+        startupStage("GAMEMAIN", "entry");
         GameMain(argc, argv);
-        LOGI("GAMEMAIN: exit");
+        startupStage("GAMEMAIN", "exit");
         SdlGameEngine_releaseWindow();
 
         delete TheVersion;
@@ -834,12 +880,16 @@ int main(int argc, char *argv[])
         shutdownMemoryManager();
         DEBUG_SHUTDOWN();
     } catch (const INIException &e) {
-        RELEASE_CRASH((e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main"));
+        const std::string why = e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main";
+        startupStage("FATAL", "INI exception: %s", why.c_str());
+        RELEASE_CRASH((why.c_str()));
     } catch (ErrorCode ec) {
         char why[64];
         snprintf(why, sizeof(why), "Uncaught ErrorCode 0x%08x in main", (UnsignedInt)ec);
+        startupStage("FATAL", "%s", why);
         RELEASE_CRASH((why));
     } catch (...) {
+        startupStage("FATAL", "Uncaught exception in main");
         RELEASE_CRASH(("Uncaught exception in main"));
     }
 

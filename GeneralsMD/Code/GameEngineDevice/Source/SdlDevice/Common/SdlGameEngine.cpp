@@ -91,22 +91,22 @@ static bool SDLCALL androidLifecycleWatch(void *userdata, SDL_Event *event)
 		// until the activity gives SDL a new one.  One line per transition is what a log needs
 		// to tell "the game never started" from "the surface went away".
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-			LOGI("window surface: %dx%d pixels", event->window.data1, event->window.data2);
+			LOGI("STARTUP stage=ANDROID_SURFACE result=resized pixels=%dx%d", event->window.data1, event->window.data2);
 			break;
 		case SDL_EVENT_WINDOW_SHOWN:
-			LOGI("window surface: shown");
+			LOGI("STARTUP stage=ANDROID_SURFACE result=shown");
 			break;
 		case SDL_EVENT_WINDOW_HIDDEN:
-			LOGI("window surface: hidden");
+			LOGI("STARTUP stage=ANDROID_SURFACE result=hidden");
 			break;
 		case SDL_EVENT_WINDOW_EXPOSED:
-			LOGI("window surface: exposed");
+			LOGI("STARTUP stage=ANDROID_SURFACE result=exposed");
 			break;
 		case SDL_EVENT_WINDOW_OCCLUDED:
-			LOGI("window surface: occluded");
+			LOGI("STARTUP stage=ANDROID_SURFACE result=occluded");
 			break;
 		case SDL_EVENT_WINDOW_DESTROYED:
-			LOGI("window surface: destroyed");
+			LOGI("STARTUP stage=ANDROID_SURFACE result=destroyed");
 			break;
 		default:
 			break;
@@ -346,7 +346,7 @@ void SdlGameEngine::execute( void )
 #if defined(ZH_PLATFORM_ANDROID)
 Bool SdlGameEngine::createWindowAndroid( void )
 {
-	LOGI( "createWindowAndroid: starting SDL video and gamepad" );
+	LOGI( "STARTUP stage=SDL_INIT result=pending subsystems=VIDEO|GAMEPAD" );
 
 	// Android always runs in borderless fullscreen
 	m_request.windowed = TRUE;
@@ -377,7 +377,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD ))
 	{
 		const char *why = SDL_GetError();
-		LOGE( "SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) failed: %s", why );
+		LOGE( "STARTUP stage=SDL_INIT result=failed subsystems=VIDEO|GAMEPAD error=%s", why );
 		// No video and no window: there is nothing to continue with.  SDL's own message box needs
 		// the video that just failed, so the launcher shows the player the reason instead.
 		if (TheAndroidStartupFailureHook != NULL)
@@ -386,7 +386,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	}
 	m_sdlVideoStarted = TRUE;
 	m_sdlGamepadStarted = TRUE;
-	LOGI( "SDL started: video driver=%s, gamepad=%s",
+	LOGI( "STARTUP stage=SDL_INIT result=ok video_driver=%s gamepad=%s",
 		SDL_GetCurrentVideoDriver() != NULL ? SDL_GetCurrentVideoDriver() : "?",
 		SDL_WasInit( SDL_INIT_GAMEPAD ) ? "yes" : "no" );
 	ThePlatformDisplays = &TheSdlDisplays;
@@ -403,11 +403,12 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	}
 	LOGI( "primary display bounds: %dx%d", bounds.w, bounds.h );
 
+	LOGI( "STARTUP stage=ANDROID_WINDOW result=pending size=%dx%d", bounds.w, bounds.h );
 	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN;
 	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", bounds.w, bounds.h, flags );
 	if (m_window == NULL)
 	{
-		LOGE( "SDL_CreateWindow failed: %s", SDL_GetError() );
+		LOGE( "STARTUP stage=ANDROID_WINDOW result=failed error=%s", SDL_GetError() );
 		if (TheAndroidStartupFailureHook != NULL)
 			TheAndroidStartupFailureHook( SDL_GetError() );
 		SDL_QuitSubSystem( SDL_INIT_GAMEPAD );
@@ -419,7 +420,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 
 	int pixelWidth = 0, pixelHeight = 0;
 	SDL_GetWindowSizeInPixels( m_window, &pixelWidth, &pixelHeight );
-	LOGI( "window created: %dx%d pixels, format=%s, flags=0x%llx", pixelWidth, pixelHeight,
+	LOGI( "STARTUP stage=ANDROID_WINDOW result=ok pixels=%dx%d format=%s flags=0x%llx", pixelWidth, pixelHeight,
 		SDL_GetPixelFormatName( SDL_GetWindowPixelFormat( m_window ) ),
 		(unsigned long long)SDL_GetWindowFlags( m_window ) );
 	if (pixelWidth <= 0 || pixelHeight <= 0)
@@ -440,7 +441,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// Input state only: the subsystems themselves belong to the one SDL_Init above.
 	SdlInput_initAndroid();
 
-	LOGI( "createWindowAndroid: window ready" );
+	LOGI( "STARTUP stage=ANDROID_WINDOW result=ready" );
 	return TRUE;
 }
 
