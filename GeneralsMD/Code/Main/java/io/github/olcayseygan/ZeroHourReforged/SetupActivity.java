@@ -79,6 +79,9 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     /** A start is in flight: the launcher keeps showing the ready state until it comes back. */
     private boolean launchInFlight;
 
+    /** The journal record already shown, so returning to the launcher does not repeat the dialog. */
+    private long shownJournalTimestamp;
+
     private volatile boolean destroyed;
 
     // --- Lifecycle ------------------------------------------------------------------------
@@ -103,6 +106,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         super.onResume();
         launchInFlight = false;
         GameLaunchGate.launcherResumed();
+        reportUnfinishedStart();
         if (pendingPick) {
             boolean generals = pendingGenerals;
             pendingPick = false;
@@ -196,12 +200,129 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     // --- The transition to the game -------------------------------------------------------
 
+    /**
+     * Turns a journal record left by the :game process into a launcher error.
+     *
+     * <p>The game and the launcher are different processes, so a crash in the game cannot throw
+     * into this Activity.  The journal is the only reliable evidence for a process that was killed
+     * before it could write a crash report.  A record that stopped before RUNNING, or a FAILED
+     * record, is reported once; it is never treated as a running game.
+     */
+    private void reportUnfinishedStart() {
+        File external = getExternalFilesDir(null);
+        GameRunJournal.Run run = GameRunJournal.last(external);
+        if (run == null || run.timestamp == shownJournalTimestamp
+                || run.pid == android.os.Process.myPid()
+                || run.ageMillis() > 10 * 60 * 1000L) {
+            return;
+        }
+        boolean alive = isGameProcessAlive(run.pid);
+        if (run.isStartupFailure()) {
+            shownJournalTimestamp = run.timestamp;
+            Log.e(TAG, "GAME_START_FAILED: " + run.state + " " + run.detail);
+            showProblem("The game could not start.\n\n" + explainRun(run));
+        } else if (run.isIncompleteStartup() && !alive) {
+            shownJournalTimestamp = run.timestamp;
+            Log.e(TAG, "GAME_START_INCOMPLETE: " + run.state + " " + run.detail);
+            showProblem("The game process ended before the engine started.\n\n"
+                    + explainRun(run));
+        } else if (run.isRunning() && !alive) {
+            shownJournalTimestamp = run.timestamp;
+            Log.e(TAG, "GAME_PROCESS_ENDED: " + run.detail);
+            showProblem("The game process ended before it reached its main loop.\n\n"
+                    + explainRun(run) + "\n\nOpen Logs for the native crash or engine startup record.");
+        }
+    }
+
+    private String explainRun(GameRunJournal.Run run) {
+        String stage = run.state;
+        String detail = run.detail == null ? "" : run.detail.trim();
+        if (detail.length() > 600) {
+            detail = detail.substring(0, 600) + "...";
+        }
+        return "Last startup stage: " + stage
+                + (detail.isEmpty() ? "" : "\n" + detail)
+                + "\n\nThe launcher log holds the full record.";
+    }
+
+    /**
+     * Whether {@code pid} still belongs to this app.  PIDs are reused, so checking the package
+     * name in /proc is the guard against killing an unrelated process.
+     */
+    private boolean isGameProcessAlive(int pid) {
+        if (pid <= 0) {
+            return false;
+        }
+        try {
+            File cmdline = new File("/proc/" + pid + "/cmdline");
+            if (!cmdline.isFile()) {
+                return false;
+            }
+            StringBuilder text = new StringBuilder();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.FileReader(cmdline))) {
+                int c;
+                while ((c = reader.read()) >= 0) {
+                    text.append(c == 0 ? ' ' : (char) c);
+                }
+            }
+            String command = text.toString().trim();
+            // Only the game process is reclaimable.  The launcher itself has the bare package
+            // name; killing that would close the UI.
+            return command.equals(getPackageName() + ":game")
+                    || command.startsWith(getPackageName() + ":game");
+        } catch (RuntimeException | java.io.IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Reclaims the old :game process before a new deliberate launch.  A failed start leaves the
+     * process alive so Android does not consider its Activity launch incomplete and restart it;
+     * the next explicit launch is the safe place to end that process.  A process that is still
+     * running the game is never killed.
+     */
+    private boolean reclaimStaleGameProcess() {
+        GameRunJournal.Run run = GameRunJournal.last(getExternalFilesDir(null));
+        if (run == null || !isGameProcessAlive(run.pid)) {
+            return true;
+        }
+        if (run.isRunning() || run.isIncompleteStartup()) {
+            Log.i(TAG, "a game process is still alive at stage " + run.state
+                    + "; refusing to start another");
+            showProblem("The game is already running or still starting. Wait for it to finish.");
+            return false;
+        }
+        Log.i(TAG, "reclaiming stale :game process pid=" + run.pid + " stage=" + run.state);
+        try {
+            android.os.Process.killProcess(run.pid);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not reclaim pid=" + run.pid, e);
+            showProblem("The previous game process could not be closed. Force-stop the app and try again.");
+            return false;
+        }
+    }
+
+    private void journal(String state, String detail) {
+        try {
+            GameRunJournal.record(getExternalFilesDir(null), state,
+                    android.os.Process.myPid(), detail);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not record " + state, e);
+        }
+    }
+
     private void launchGame() {
         if (launchInFlight) {
             Log.i(TAG, "a launch is already in flight: not starting the game again");
             return;
         }
         if (!GameFolderStore.isReady(this)) {
+            refreshStatus();
+            return;
+        }
+        if (!reclaimStaleGameProcess()) {
             refreshStatus();
             return;
         }
@@ -214,17 +335,21 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         if (!prepared.ok) {
             launchInFlight = false;
             GameLaunchGate.cancelLaunch();
+            journal(GameRunJournal.FAILED, "launcher prepare: " + prepared.failure);
             Log.e(TAG, "storage is not ready to launch: " + prepared.failure);
             showProblem(prepared.failure);
             refreshStatus();
             return;
         }
         try {
+            journal(GameRunJournal.LAUNCH_REQUESTED, "root=" + prepared.gameRoot.getAbsolutePath());
             startActivity(new Intent(this, NativeActivity.class));
             Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath());
         } catch (RuntimeException e) {
             launchInFlight = false;
             GameLaunchGate.cancelLaunch();
+            journal(GameRunJournal.FAILED, "launcher startActivity: " + e.getClass().getName()
+                    + ": " + e.getMessage());
             Log.e(TAG, "could not start the game", e);
             showProblem("Could not start the game: " + e.getMessage());
             refreshStatus();

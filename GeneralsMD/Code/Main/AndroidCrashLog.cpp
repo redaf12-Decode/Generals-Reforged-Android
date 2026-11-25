@@ -284,8 +284,27 @@ __attribute__((constructor(101)))
 void installAndroidCrashLog() {
     makePath(s_crashPath, sizeof(s_crashPath), "crash.log");
     makePath(s_previousPath, sizeof(s_previousPath), "crash-prev.log");
-    // The previous session's crash is kept until this session has written its own first record.
-    rename(s_crashPath, s_previousPath);
+
+    // Preserve a real crash from the previous process before adding this process's record.  The
+    // old constructor renamed crash.log on every library load, so a 250-restart loop left only two
+    // "library loaded" lines and destroyed the actual cause.  A log with no crash record is kept
+    // and appended to; only a genuine crash is rotated to crash-prev.log.
+    bool hasCrash = false;
+    int check = open(s_crashPath, O_RDONLY);
+    if (check >= 0) {
+        char buffer[8192];
+        const ssize_t got = read(check, buffer, sizeof(buffer) - 1);
+        close(check);
+        if (got > 0) {
+            buffer[got] = 0;
+            hasCrash = strstr(buffer, "native crash") != NULL
+                    || strstr(buffer, "Java crash") != NULL;
+        }
+    }
+    if (hasCrash) {
+        unlink(s_previousPath);
+        rename(s_crashPath, s_previousPath);
+    }
 
     stack_t stack;
     memset(&stack, 0, sizeof(stack));
@@ -304,12 +323,14 @@ void installAndroidCrashLog() {
     }
 
     // A load-time signpost: if crash.log stops after this line, the fault happened between the
-    // library's constructors and the engine's first own log line.
+    // library's constructors and the engine's first own log line.  Append, never replace.
     const int fd = open(s_crashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) {
         Line line;
         line.add("=== Zero Hour Reforged native library loaded === build=");
         line.add(ZH_BUILD_COMMIT);
+        line.add(" pid=");
+        line.addDecimal((uint64_t)getpid());
         line.add("\n");
         emit(fd, line);
         fsync(fd);
@@ -318,5 +339,18 @@ void installAndroidCrashLog() {
 }
 
 }  // namespace
+
+/** Append one startup stage to crash.log.  Called from the native main thread only; never from a
+ *  signal handler, which must stay async-signal-safe. */
+extern "C" void AndroidCrashLogLine(const char *text) {
+    if (text == NULL || text[0] == 0)
+        return;
+    const int fd = open(s_crashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0)
+        return;
+    writeAll(fd, text, strlen(text));
+    fsync(fd);
+    close(fd);
+}
 
 #endif  // __ANDROID__

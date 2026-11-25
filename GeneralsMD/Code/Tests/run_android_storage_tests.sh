@@ -28,6 +28,7 @@ SOURCES=(
     "$SRC/ReforgedArt.java"
     "$SRC/UserDataMigration.java"
     "$SRC/LogFiles.java"
+    "$SRC/GameRunJournal.java"
     "$SRC/LaunchArguments.java"
     "$TEST"
 )

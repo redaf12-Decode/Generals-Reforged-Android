@@ -103,6 +103,9 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
+/** Appends a line to the app-private crash.log, which the launcher can show without adb. */
+extern "C" void AndroidCrashLogLine(const char *text);
+
 /** One line per startup stage, with the process and thread that reached it.  A launcher report that
  *  stops at a stage names the step that did not return, even when the process is killed before a
  *  message box can be shown. */
@@ -113,8 +116,17 @@ static void startupStage(const char *stage, const char *format, ...)
     va_start(arguments, format);
     vsnprintf(detail, sizeof(detail), format, arguments);
     va_end(arguments);
+
+    const int pid = (int)getpid();
+    const long tid = (long)syscall(SYS_gettid);
+    const long now = (long)time(NULL);
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "STARTUP stage=%s pid=%d tid=%ld time=%ld %s",
-            stage, (int)getpid(), (long)syscall(SYS_gettid), (long)time(NULL), detail);
+            stage, pid, tid, now, detail);
+
+    char line[1024];
+    snprintf(line, sizeof(line), "STARTUP stage=%s pid=%d tid=%ld time=%ld %s\n",
+            stage, pid, tid, now, detail);
+    AndroidCrashLogLine(line);
 }
 
 // GLOBALS ////////////////////////////////////////////////////////////////////
@@ -147,6 +159,7 @@ static std::string g_zeroHourRootPath;
 static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot);
 static bool chooseOverlaysAndroid(std::vector<std::string> &overlays);
 static Bool takeOneCopyLockAndroid(void);
+static void releaseOneCopyLockAndroid(void);
 
 // JNI and storage =====================================================================
 /** A String-returning, no-argument method of the activity, or "" when it is absent or answered null. */
@@ -800,7 +813,10 @@ int main(int argc, char *argv[])
         startupStage("OVERLAY", "begin");
         std::vector<std::string> overlays;
         if (!chooseOverlaysAndroid(overlays)) {
-            startupStage("OVERLAY", "failed");
+            const std::string problem = "The game's APK overlay could not be extracted or verified. "
+                    "crash.log names the asset that failed.";
+            startupStage("OVERLAY", "failed: %s", problem.c_str());
+            reportStartupFailure(problem);
             return 1;
         }
         startupStage("OVERLAY", "ready (%zu overlay(s))", overlays.size());
@@ -819,8 +835,12 @@ int main(int argc, char *argv[])
             LOGI("native base game root: %s", generalsRoot.c_str());
 
         if (chdir(root.c_str()) != 0) {
+            char problem[512];
+            snprintf(problem, sizeof(problem), "The game folder cannot be opened: %s (%s).",
+                    root.c_str(), strerror(errno));
             LOGE("cannot use '%s' as the install root: %s", root.c_str(), strerror(errno));
             startupStage("INSTALL_ROOT", "chdir failed %s", strerror(errno));
+            reportStartupFailure(problem);
             return 1;
         }
         startupStage("INSTALL_ROOT", "working directory %s", root.c_str());
@@ -853,11 +873,13 @@ int main(int argc, char *argv[])
 
         if (!takeOneCopyLockAndroid()) {
             DEBUG_LOG(("Generals is already running...Bail!\n"));
+            startupStage("ONE_COPY_LOCK", "another instance owns the lock");
+            reportStartupFailure("Another instance of Zero Hour Reforged is already running.");
             delete TheVersion;
             TheVersion = NULL;
             shutdownMemoryManager();
             DEBUG_SHUTDOWN();
-            return 0;
+            return 1;
         }
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
@@ -865,6 +887,7 @@ int main(int argc, char *argv[])
         startupStage("GAMEMAIN", "entry");
         GameMain(argc, argv);
         startupStage("GAMEMAIN", "exit");
+        releaseOneCopyLockAndroid();
         SdlGameEngine_releaseWindow();
 
         delete TheVersion;
@@ -882,15 +905,33 @@ int main(int argc, char *argv[])
     } catch (const INIException &e) {
         const std::string why = e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main";
         startupStage("FATAL", "INI exception: %s", why.c_str());
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure(why);
+        return 1;
+#else
         RELEASE_CRASH((why.c_str()));
+#endif
     } catch (ErrorCode ec) {
         char why[64];
         snprintf(why, sizeof(why), "Uncaught ErrorCode 0x%08x in main", (UnsignedInt)ec);
         startupStage("FATAL", "%s", why);
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure(why);
+        return 1;
+#else
         RELEASE_CRASH((why));
+#endif
     } catch (...) {
         startupStage("FATAL", "Uncaught exception in main");
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure("The engine stopped with an uncaught error; see crash.log for the stack.");
+        return 1;
+#else
         RELEASE_CRASH(("Uncaught exception in main"));
+#endif
     }
 
     TheUnicodeStringCriticalSection = NULL;
@@ -898,6 +939,7 @@ int main(int argc, char *argv[])
     TheMemoryPoolCriticalSection = NULL;
     TheDebugLogCriticalSection = NULL;
 
+    startupStage("NATIVE_EXIT", "SDL_main returning");
     return 0;
 }
 
@@ -1004,6 +1046,8 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
 }
 
 // One-Copy Lock ======================================================================
+static int s_oneCopyLockFd = -1;
+
 static Bool takeOneCopyLockAndroid(void)
 {
     const std::string lockPath = g_internalDataPath + "/Generals-" GENERALS_GUID ".lock";
@@ -1023,7 +1067,16 @@ static Bool takeOneCopyLockAndroid(void)
         }
         return TRUE;
     }
-    return TRUE;            // the descriptor stays open for the life of the process
+    s_oneCopyLockFd = fd;   // held until this engine run ends; see releaseOneCopyLockAndroid
+    return TRUE;
+}
+
+static void releaseOneCopyLockAndroid(void)
+{
+    if (s_oneCopyLockFd >= 0) {
+        close(s_oneCopyLockFd);
+        s_oneCopyLockFd = -1;
+    }
 }
 
 // CreateGameEngine ===================================================================

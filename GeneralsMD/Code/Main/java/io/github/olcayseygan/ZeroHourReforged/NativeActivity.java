@@ -67,6 +67,14 @@ public class NativeActivity extends SDLActivity {
     private boolean claimedGameStart;
 
     /**
+     * Set when this attempt has already failed.  The activity then finishes normally instead of
+     * killing its process: a process killed from {@code onDestroy} while its launch transaction is
+     * still in flight is exactly what makes Android start the game activity again (the
+     * {@code :game} restart loop).  The launcher owns process reclamation for a new attempt.
+     */
+    private volatile boolean startupFailed;
+
+    /**
      * The audio focus listener, held here so the controller's weak reference has an owner. The
      * AudioManager holds the controller; the controller holds this weakly; this holds the activity.
      */
@@ -76,6 +84,22 @@ public class NativeActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        final int pid = android.os.Process.myPid();
+        journal(GameRunJournal.ACTIVITY_CREATE, "activity=" + getClass().getName());
+        try {
+            createActivity(savedInstanceState, pid);
+        } catch (RuntimeException | Error failure) {
+            startupFailed = true;
+            journal(GameRunJournal.FAILED, "java=" + failure.getClass().getName()
+                    + " message=" + failure.getMessage());
+            Log.e(TAG, "NativeActivity.onCreate failed", failure);
+            // The default uncaught-exception handler writes the full stack.  Rethrow rather than
+            // hiding the failure or claiming the game started.
+            throw failure;
+        }
+    }
+
+    private void createActivity(Bundle savedInstanceState, int pid) {
         // The native library's static constructors run inside super.onCreate, and the engine's
         // pre-main memory/debug initialisation asks for its user-data directory there.  Put the
         // two writable roots in the process environment before any of that can decide they are
@@ -86,18 +110,22 @@ public class NativeActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) {
             // SDLActivity has already shown its own dialog and will not start the native thread.
+            startupFailed = true;
             Log.e(TAG, "NATIVE_LOAD: SDLActivity reported a broken native library");
+            journal(GameRunJournal.FAILED, "native library failed to load (SDLActivity.mBrokenLibraries)");
             LogFiles.javaCrash(getFilesDir(), "native library failed to load (SDLActivity.mBrokenLibraries)",
                     null, BuildConfig.SOURCE_COMMIT);
-            LogFiles.launcher(getExternalFilesDir(null), "NATIVE_LOAD: broken native library");
             return;
         }
+        journal(GameRunJournal.ACTIVITY_CREATE, "native_library_dir="
+                + getApplicationInfo().nativeLibraryDir);
 
         // One engine per process: the engine keeps its state in globals and takes a process-wide
         // lock file. singleTop makes the system deliver a second start to onNewIntent, so this is
         // the last line of defence (a task restore, or a bug that starts the activity twice).
         if (!GameLaunchGate.claimGameStart()) {
             Log.w(TAG, "a game is already running: finishing this duplicate instance");
+            journal(GameRunJournal.DUPLICATE, "a game is already running in this process");
             finish();
             return;
         }
@@ -128,9 +156,21 @@ public class NativeActivity extends SDLActivity {
         audioFocus = new AudioFocusController(this, audioListener);
         attachSurfaceWatcher();
         hideSystemUI();
-        Log.i(TAG, "NativeActivity.onCreate, root=" + prepared.gameRoot.getAbsolutePath());
-        LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root="
-                + prepared.gameRoot.getAbsolutePath());
+        final String root = prepared.gameRoot.getAbsolutePath();
+        Log.i(TAG, "NativeActivity.onCreate, root=" + root);
+        journal(GameRunJournal.ACTIVITY_READY, "root=" + root
+                + " pid=" + pid + " native_library_dir=" + getApplicationInfo().nativeLibraryDir);
+        LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root=" + root);
+    }
+
+    /** One stage for the launcher's view; diagnostics must never take the activity down. */
+    private void journal(String state, String detail) {
+        try {
+            GameRunJournal.record(getExternalFilesDir(null), state,
+                    android.os.Process.myPid(), detail);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not record " + state, e);
+        }
     }
 
     /**
@@ -170,7 +210,9 @@ public class NativeActivity extends SDLActivity {
      * a folder; the launcher is cleared to the top of the task so one launcher exists at most.
      */
     private void redirectToSetup(String problem) {
+        startupFailed = true;
         Log.w(TAG, "no usable game folder: returning to the launcher");
+        journal(GameRunJournal.FAILED, problem == null ? "no usable game folder" : problem);
         LogFiles.launcher(getExternalFilesDir(null), "GAME_START_REFUSED: " + problem);
         Intent setup = new Intent(this, SetupActivity.class);
         setup.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -228,6 +270,9 @@ public class NativeActivity extends SDLActivity {
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
                 + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
                 + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments));
+        journal(GameRunJournal.RUNNING, "SDL arguments built: -root="
+                + (rootPath == null ? "(missing)" : rootPath)
+                + " -generals=" + (generalsPath == null ? "(none)" : generalsPath));
         return arguments;
     }
 
@@ -269,7 +314,18 @@ public class NativeActivity extends SDLActivity {
 
     @Override
     protected void onResume() {
-        super.onResume();
+        // Written before super: super.onResume starts SDL's native thread, and an immediate native
+        // failure must leave FAILED as the last journal record, not be overwritten by RUNNING.
+        journal(GameRunJournal.RESUME, "native thread requested");
+        journal(GameRunJournal.RUNNING, "NativeActivity.onResume entered");
+        try {
+            super.onResume();
+        } catch (RuntimeException e) {
+            startupFailed = true;
+            journal(GameRunJournal.FAILED, "super.onResume: " + e.getClass().getName()
+                    + ": " + e.getMessage());
+            throw e;
+        }
         resumed = true;
         hideSystemUI();
         // Ask for the sound back. A permanent loss in the background makes this a fresh request; a
@@ -289,6 +345,9 @@ public class NativeActivity extends SDLActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (!startupFailed && !isFinishing()) {
+            journal(GameRunJournal.PAUSED, "onPause; the engine had been running");
+        }
         // The game is no longer interactive: give the sound up. SDL pauses the native thread itself
         // (in onStop on multi-window Android, in onPause otherwise), so nothing else is done here.
         if (audioFocus != null) {
@@ -307,6 +366,11 @@ public class NativeActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // Preserve the failure as the last record: the launcher reads the journal after this
+        // activity finishes and must see why, not a neutral DESTROYED after it.
+        journal(startupFailed ? GameRunJournal.FAILED : GameRunJournal.DESTROYED,
+                "onDestroy finishing=" + isFinishing() + " startupFailed=" + startupFailed
+                        + " pid=" + android.os.Process.myPid());
         if (audioFocus != null) {
             audioFocus.release();
             audioFocus = null;
@@ -321,16 +385,10 @@ public class NativeActivity extends SDLActivity {
         }
         super.onDestroy();
         Log.i(TAG, "NativeActivity.onDestroy");
-        if (isFinishing()) {
-            // SDL allows one native run per process (SDLActivity's recreate guard calls
-            // System.exit(0) on a second one), and the engine's own start-up keeps process-wide
-            // state. This activity runs in its own process (":game"), so ending that process when
-            // the game finishes guarantees the next launch starts clean - and keeps the launcher,
-            // which runs in the application's process, alive. SDL's onDestroy above has already
-            // sent the quit event and joined the native thread, so this is only the reclamation.
-            Log.i(TAG, "game finished: ending the game process");
-            android.os.Process.killProcess(android.os.Process.myPid());
-        }
+        // Deliberately no Process.killProcess here.  A process killed from onDestroy while its
+        // launch/finish transaction is still in flight is restarted by Android, producing the
+        // :game loop.  The launcher records the game PID and reclaims a stale :game process before
+        // the next deliberate start (SetupActivity.reclaimStaleGameProcess).
     }
 
     @Override
@@ -340,6 +398,7 @@ public class NativeActivity extends SDLActivity {
         // singleTop delivers a second launch here. The engine is already running in this process,
         // so the request is deliberately not acted on: re-reading the folder or restarting the
         // native thread would initialize the engine twice.
+        journal(GameRunJournal.DUPLICATE, "onNewIntent ignored; engine already owns this process");
         Log.i(TAG, "NativeActivity.onNewIntent: duplicate launch ignored");
     }
 
@@ -541,7 +600,9 @@ public class NativeActivity extends SDLActivity {
      * resolve.
      */
     public void reportStartupFailure(final String problem) {
+        startupFailed = true;
         Log.e(TAG, "the engine is not starting: " + problem);
+        journal(GameRunJournal.FAILED, "native: " + (problem == null ? "no reason given" : problem));
         runOnUiThread(() -> redirectToSetup(problem));
     }
 }

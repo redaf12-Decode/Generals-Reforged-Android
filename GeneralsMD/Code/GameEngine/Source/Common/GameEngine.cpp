@@ -63,6 +63,10 @@
 #include "Common/GameEngine.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
+
+#if defined(ZH_PLATFORM_ANDROID)
+extern "C" void AndroidCrashLogLine(const char *text);
+#endif
 #include "Common/MatchHistory.h"
 #include "Common/MessageStream.h"
 #include "Common/ThingFactory.h"
@@ -1208,12 +1212,22 @@ void GameEngine::init( int argc, char *argv[] )
 			DEBUG_LOG(("GameEngine::init - Data\\INI\\Default\\GameData.ini is in no archive under %s\n", gameDirectory));
 #if defined(ZH_PLATFORM_ANDROID)
                         ZH_ANDROID_LOGE("STARTUP stage=ASSET_LOAD result=failed: Data\\INI\\Default\\GameData.ini is in no archive");
+                        AndroidCrashLogLine("STARTUP stage=ASSET_LOAD result=failed reason=GameData.ini-not-found\n");
 #endif
 
 			AsciiString message;
+			// On Android the launcher is the UI.  _exit(1) here killed the :game process
+			// without finishing its Activity, so Android relaunched the game and the player
+			// saw a restart loop.  Throw back to AndroidMain, which reports the reason and
+			// lets SDLActivity finish normally.
+#if defined(ZH_PLATFORM_ANDROID)
+			message.format("Zero Hour's game files are not in %s: Data\\INI\\Default\\GameData.ini is in no archive. Choose the Zero Hour folder that contains INIZH.big.", gameDirectory);
+			throw INIException(message.str());
+#else
 			message.format("Zero Hour's game files are not in\n\n%s\n\nThis generals.exe has to be in the Zero Hour folder, the one with INIZH.big in it. Run install.bat from the zip instead of starting the game in the folder it was unzipped to.", gameDirectory);
 			MessageBoxWrapper( message.str(), "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 			_exit(1);
+#endif
 		}
 
 #if defined(ZH_PLATFORM_ANDROID)
@@ -1253,8 +1267,13 @@ void GameEngine::init( int argc, char *argv[] )
 			{
 				DEBUG_LOG(("GameEngine::init - no Data\\<language>\\Language.ini in any archive\n"));
 
+#if defined(ZH_PLATFORM_ANDROID)
+				AndroidCrashLogLine("STARTUP stage=ASSET_LOAD result=failed reason=Language.ini-not-found\n");
+				throw INIException("Zero Hour's language files are missing: no Language.ini was found for any language. Verify the game's files and choose the Zero Hour folder again.");
+#else
 				MessageBoxWrapper( "Zero Hour's language files are missing: no Language.ini was found for any language.\n\nVerify the game's files in Steam, or reinstall Command & Conquer Generals Zero Hour.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 				_exit(1);
+#endif
 			}
 			if (language.compareNoCase( registryLanguage ) != 0)
 				DEBUG_LOG(("GameEngine::init - Language=%s has no Data\\%s\\Language.ini, using %s\n",
@@ -1698,9 +1717,14 @@ void GameEngine::init( int argc, char *argv[] )
 			(Int)ec, TheGameLogic, TheGameClient));
 		logRecentThrows();
 #if defined(ZH_PLATFORM_ANDROID)
-                ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: ErrorCode 0x%08x (logic=%p client=%p)",
-                        (unsigned int)ec, (void *)TheGameLogic, (void *)TheGameClient);
-#endif
+		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: ErrorCode 0x%08x (logic=%p client=%p)",
+			(unsigned int)ec, (void *)TheGameLogic, (void *)TheGameClient);
+		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=ErrorCode\n");
+		// Return to AndroidMain, which hands the reason to the launcher and lets
+		// SDLActivity finish.  RELEASE_CRASH would kill the process with the Activity
+		// still on top, which Android answers by restarting :game.
+		throw;
+#else
 		if (ec == ERROR_INVALID_D3D)
 		{
 			RELEASE_CRASHLOCALIZED("ERROR:D3DFailurePrompt", "ERROR:D3DFailureMessage");
@@ -1711,29 +1735,43 @@ void GameEngine::init( int argc, char *argv[] )
 		AsciiString why;
 		why.format("GameEngine::init failed with ErrorCode 0x%08x.", (UnsignedInt)ec);
 		RELEASE_CRASH((why.str()));
+#endif
 	}
 	catch (const INIException &e)
 	{
 #if defined(ZH_PLATFORM_ANDROID)
-                ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI exception: %s",
-                        e.mFailureMessage ? e.mFailureMessage : "no message");
-#endif
+		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI exception: %s",
+			e.mFailureMessage ? e.mFailureMessage : "no message");
+		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=INIException\n");
+		throw;
+#else
 		if (e.mFailureMessage)
 			RELEASE_CRASH((e.mFailureMessage));
 		else
 			RELEASE_CRASH(("Uncaught Exception during initialization."));
+#endif
 	}
 	catch (decltype(INI_INVALID_DATA) code)
 	{
 		// an unnamed enum, so the ErrorCode catch above does not take it
 		AsciiString why;
 		why.format("GameEngine::init failed with INI error 0x%08x: game data names something that is not there or cannot be used.", (UnsignedInt)code);
+#if defined(ZH_PLATFORM_ANDROID)
+		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI error 0x%08x", (UnsignedInt)code);
+		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=INIInvalidData\n");
+		throw;
+#else
 		RELEASE_CRASH((why.str()));
-
+#endif
 	}
 	catch (...)
 	{
+#if defined(ZH_PLATFORM_ANDROID)
+		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=UncaughtException\n");
+		throw;
+#else
 		RELEASE_CRASH(("Uncaught Exception during initialization."));
+#endif
 	}
 
 	if(!TheGlobalData->m_playIntro)

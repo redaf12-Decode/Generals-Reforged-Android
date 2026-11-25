@@ -44,6 +44,7 @@ public final class StorageTests {
         userDataMigration();
         reforgedArt();
         logFiles();
+        gameRunJournal();
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
@@ -497,6 +498,51 @@ public final class StorageTests {
 
         check("credentials are redacted", LogFiles.redact("token=abc123 password: hunter2")
                 .equals("token=<redacted> password=<redacted>"), LogFiles.redact("token=abc123 password: hunter2"));
+    }
+
+
+    // --- The cross-process game-run journal ----------------------------------------------
+
+    private static void gameRunJournal() {
+        section("GameRunJournal: the game process's last stage survives the process");
+
+        File external = tempDirectory("zh-run-journal");
+        check("no journal is null", GameRunJournal.last(external) == null, "");
+
+        GameRunJournal.record(external, GameRunJournal.PROCESS_START, 4242,
+                "process=pkg:game commit=abc");
+        GameRunJournal.Run started = GameRunJournal.last(external);
+        check("the process start is the first record",
+                started != null && GameRunJournal.PROCESS_START.equals(started.state), started);
+        check("the pid survives", started != null && started.pid == 4242, started);
+        check("a process start is an incomplete startup",
+                started != null && started.isIncompleteStartup(), started);
+
+        GameRunJournal.record(external, GameRunJournal.FAILED, 4242,
+                "native: The game folder cannot be opened: /games/Zero Hour");
+        GameRunJournal.Run failed = GameRunJournal.last(external);
+        check("a failure is the last record",
+                failed != null && failed.isStartupFailure(), failed);
+        check("the failure reason is kept",
+                failed != null && failed.detail.contains("/games/Zero Hour"), failed);
+
+        GameRunJournal.record(external, GameRunJournal.DESTROYED, 4242, "finishing=true");
+        GameRunJournal.Run destroyed = GameRunJournal.last(external);
+        check("a normal end is not a startup failure",
+                destroyed != null && destroyed.isDestroyed() && !destroyed.isStartupFailure(), destroyed);
+
+        LogFiles.launcher(external, "ordinary line without a journal record");
+        check("ordinary launcher lines do not become journal records",
+                GameRunJournal.last(external) != null
+                        && GameRunJournal.DESTROYED.equals(GameRunJournal.last(external).state), "");
+
+        GameRunJournal.Run parsed = GameRunJournal.parse(
+                "[t] GAME_RUN state=FAILED t=123 pid=9 native: reason with spaces");
+        check("a journal record parses its state",
+                parsed != null && GameRunJournal.FAILED.equals(parsed.state), parsed);
+        check("a journal record parses its pid", parsed != null && parsed.pid == 9, parsed);
+        check("spaces after the fields stay in the detail",
+                parsed != null && "native: reason with spaces".equals(parsed.detail), parsed);
     }
 
     // --- Helpers --------------------------------------------------------------------------
