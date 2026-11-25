@@ -1754,13 +1754,13 @@ void GameEngine::init( int argc, char *argv[] )
 	catch (decltype(INI_INVALID_DATA) code)
 	{
 		// an unnamed enum, so the ErrorCode catch above does not take it
-		AsciiString why;
-		why.format("GameEngine::init failed with INI error 0x%08x: game data names something that is not there or cannot be used.", (UnsignedInt)code);
 #if defined(ZH_PLATFORM_ANDROID)
 		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI error 0x%08x", (UnsignedInt)code);
 		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=INIInvalidData\n");
 		throw;
 #else
+		AsciiString why;
+		why.format("GameEngine::init failed with INI error 0x%08x: game data names something that is not there or cannot be used.", (UnsignedInt)code);
 		RELEASE_CRASH((why.str()));
 #endif
 	}
