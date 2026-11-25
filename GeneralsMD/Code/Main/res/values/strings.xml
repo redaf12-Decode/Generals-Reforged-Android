@@ -51,7 +51,7 @@
     <string name="setup_status_invalid">\"%1$s\" has no Zero Hour installation in it.</string>
     <string name="setup_status_incomplete">\"%1$s\" is not a complete Zero Hour folder.</string>
     <string name="setup_detail_no_zero_hour">It has no INIZH.big. Choose the folder Zero Hour is installed in, the one with INIZH.big in it.</string>
-    <string name="setup_detail_no_base_game">Zero Hour is there, but not the original Command &amp; Conquer Generals it needs. Choose the folder Generals is installed in with \"Choose the original Generals folder\" (its Textures.big must be there), or pick the folder that holds both games.</string>
+    <string name="setup_detail_no_base_game">Optional: the original Command &amp; Conquer Generals files (Textures.big and Terrain.big) were not found beside Zero Hour. Zero Hour can still start; choose the Generals folder separately for the complete original assets.</string>
     <string name="setup_status_ready">Ready: \"%1$s\".</string>
     <string name="setup_detail_staging">The game reads its files from %1$s. Nothing is copied.</string>
 

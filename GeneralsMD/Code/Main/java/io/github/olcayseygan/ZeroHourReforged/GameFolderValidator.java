@@ -26,15 +26,15 @@ import java.util.Set;
  * <p>Zero Hour is detected by presence: a regular {@code INIZH.big} in the folder is enough.  Its
  * BIGF header and entry index are deliberately not checked here, so an unusual or unparseable
  * archive is accepted at installation detection.  The engine's runtime reader remains responsible
- * for reporting a real archive failure.  The base game is checked separately: its
- * {@code Textures.big} must contain {@code Art\Textures\TWWater01.dds} and its {@code Terrain.big}
- * must be a readable BIGF archive, matching {@code Win32BIGFileSystem}.  This class adds the folder
- * layouts the engine accepts (beside Zero Hour, {@code ZH_Generals}, a sibling Generals folder,
- * First Decade) and the optional Reforged art status.
+ * for reporting a real archive failure.  The base game is checked separately and is optional: an
+ * existing {@code Textures.big} and {@code Terrain.big} are detected without parsing, and their
+ * absence is a warning rather than a launch blocker.  This class adds the folder layouts the engine
+ * accepts (beside Zero Hour, {@code ZH_Generals}, a sibling Generals folder, First Decade) and the
+ * optional Reforged art status.
  *
  * <p>The player may pick the Zero Hour folder itself, or a folder that contains it (Steam installs
  * the two games as siblings). The collection-based overload is kept for the shared host layout
- * cases; it checks the same folder names but cannot inspect archive contents.
+ * cases; both overloads check only file presence, never archive contents.
  */
 public final class GameFolderValidator {
 
@@ -72,7 +72,8 @@ public final class GameFolderValidator {
         OK,
         /** No regular {@code INIZH.big} anywhere in the picked folder. */
         NO_ZERO_HOUR,
-        /** Zero Hour is there, but not the base game's {@code Textures.big} where the engine looks. */
+        /** Zero Hour is there, but an optional base-game companion is absent.  This is a warning,
+         *  not a launch blocker: the engine still mounts the Zero Hour core. */
         NO_BASE_GAME,
         /** The path is not a readable directory. */
         NOT_A_FOLDER
@@ -97,7 +98,17 @@ public final class GameFolderValidator {
             this.detail = detail;
         }
 
+        /** Whether the Zero Hour core is present and the launcher may start the game.  An absent
+         *  optional base-game companion is accepted with a warning. */
         public boolean isOk() {
+            return isLaunchable();
+        }
+
+        public boolean isLaunchable() {
+            return result == Result.OK || result == Result.NO_BASE_GAME;
+        }
+
+        public boolean isComplete() {
             return result == Result.OK;
         }
     }
@@ -142,9 +153,10 @@ public final class GameFolderValidator {
 
     /**
      * Classifies a real installation folder: the same rule the engine applies in
-     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Zero Hour is
-     * presence-only; the base game keeps its archive-content checks.  Names are matched without
-     * regard to case, as the engine's case-insensitive lookup does on a case-sensitive volume.
+     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Both games are
+     * presence-only; the base game is optional and its absence is a warning, not a launch blocker.
+     * Names are matched without regard to case, as the engine's case-insensitive lookup does on a
+     * case-sensitive volume.
      *
      * @param zeroHourFolder the folder the player picked as Zero Hour's installation
      * @param generalsFolder a separately chosen base-game folder, or null when it is beside Zero Hour
@@ -159,7 +171,8 @@ public final class GameFolderValidator {
     }
 
     /** Whether a real folder is the original Generals installation (Textures.big and Terrain.big),
-     *  either at its top or in the First Decade subfolder the engine also looks in. */
+     *  either at its top or in the First Decade subfolder the engine also looks in.  Presence only;
+     *  the archive headers are not parsed. */
     public static boolean isGeneralsFolder(File folder) {
         if (GameDataRequirements.baseGame(folder).ok()) {
             return true;
@@ -275,8 +288,8 @@ public final class GameFolderValidator {
 
     /**
      * Whether a picked tree is the original Generals folder: its {@code Textures.big} at the top
-     * level, or in a First Decade subfolder. The real-folder overload checks the archive's contents;
-     * this one is the shared layout contract.
+     * level, or in a First Decade subfolder.  Both overloads use presence only; this one follows the
+     * shared layout contract.
      */
     public static boolean isGeneralsFolder(Collection<String> relativePaths) {
         Set<String> files = new HashSet<>();

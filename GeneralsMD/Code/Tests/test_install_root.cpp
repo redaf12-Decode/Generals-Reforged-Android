@@ -208,6 +208,12 @@ void build()
 	writeBigHeader( at( "inizh-unusual/INIZH.big" ), 12, 2264924160UL );
 	file( at( "inizh-garbage-nobase/readme.txt" ) );
 	writeText( at( "inizh-garbage-nobase/INIZH.big" ), "not a BIGF archive" );
+	file( at( "textures-garbage/INIZH.big" ) );
+	writeText( at( "textures-garbage/Textures.big" ), "not a BIGF archive" );
+	file( at( "textures-garbage/Terrain.big" ) );
+	file( at( "textures-unusual/INIZH.big" ) );
+	writeBigHeader( at( "textures-unusual/Textures.big" ), 12, 2264924160UL );
+	file( at( "textures-unusual/Terrain.big" ) );
 	// The Android launcher's staged copy: a folder name with the spaces and punctuation a Windows
 	// path has ("Command & Conquer (tm) Generals Zero Hour"), the base game inside it as the launcher
 	// stages a separately chosen one.
@@ -319,6 +325,9 @@ TEST(install_folder_validation_and_its_messages)
 	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-unusual" ), forbidden ), INSTALL_OK );
 	// The base game's own checks are separate and still refuse a missing Generals archive.
 	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-garbage-nobase" ), forbidden ), INSTALL_NO_BASE_GAME );
+	// Textures.big is detected by presence too; its header/index is not parsed.
+	CHECK_EQ( PosixCheckInstallFolder( at( "textures-garbage" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "textures-unusual" ), forbidden ), INSTALL_OK );
 	CHECK_EQ( PosixCheckInstallFolder( at( "nowhere" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "whole/INIZH.big" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "Fake.app/Contents/Resources/Overlay/zh" ), forbidden ), INSTALL_INSIDE_THE_APP );

@@ -35,6 +35,7 @@ public final class StorageTests {
     public static void main(String[] args) {
         appStorage();
         folderValidator();
+        gameFolderPaths();
         sharedInstallLayouts();
         launchArguments();
         storagePreflight();
@@ -125,23 +126,24 @@ public final class StorageTests {
         File badArchive = new File(base, "bad-archive");
         make(badArchive, "INIZH.big", "Terrain.big");
         write(new File(badArchive, "Textures.big"), "not a BIGF archive");
-        check("a Textures.big that is not a BIGF archive is NO_BASE_GAME",
-                GameFolderValidator.validate(badArchive).result
-                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+        check("a Textures.big that is not a BIGF archive is still detected",
+                GameFolderValidator.validate(badArchive).result == GameFolderValidator.Result.OK, "");
 
         File missingWater = new File(base, "missing-water");
         make(missingWater, "INIZH.big", "Terrain.big");
         writeBig(new File(missingWater, "Textures.big"), "Art/Textures/Other.dds");
-        check("a Textures.big without TWWater01.dds is NO_BASE_GAME",
-                GameFolderValidator.validate(missingWater).result
-                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+        check("a Textures.big without TWWater01.dds is still detected",
+                GameFolderValidator.validate(missingWater).result == GameFolderValidator.Result.OK, "");
 
         File missingTerrain = new File(base, "missing-terrain");
         make(missingTerrain, "INIZH.big", "Textures.big");
         new File(missingTerrain, "Terrain.big").delete();
-        check("a base game without Terrain.big is NO_BASE_GAME",
-                GameFolderValidator.validate(missingTerrain).result
-                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+        GameFolderValidator.Verdict noTerrainVerdict = GameFolderValidator.validate(missingTerrain);
+        check("a base game without Terrain.big is an optional warning",
+                noTerrainVerdict.result == GameFolderValidator.Result.NO_BASE_GAME,
+                noTerrainVerdict.result);
+        check("a missing optional Terrain.big does not block Zero Hour launch",
+                noTerrainVerdict.isLaunchable(), "");
 
         // Zero Hour detection is presence-only.  A parsable INIZH.big that lacks GameData.ini,
         // an unparseable file and the reported 2264924160-entry header are all accepted.
@@ -166,9 +168,13 @@ public final class StorageTests {
         check("an implausible INIZH.big entry count is not rejected",
                 GameFolderValidator.validate(unusualCount).result == GameFolderValidator.Result.OK, "");
 
-        check("Zero Hour without the base game is NO_BASE_GAME",
-                GameFolderValidator.validate(zhOnly).result
-                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+        GameFolderValidator.Verdict zhOnlyVerdict = GameFolderValidator.validate(zhOnly);
+        check("Zero Hour without the base game is an optional warning",
+                zhOnlyVerdict.result == GameFolderValidator.Result.NO_BASE_GAME,
+                zhOnlyVerdict.result);
+        check("the optional warning is still launchable", zhOnlyVerdict.isLaunchable(), "");
+        check("a complete installation has no warning",
+                GameFolderValidator.validate(zh).isComplete(), "");
 
         File empty = new File(base, "empty");
         empty.mkdirs();
@@ -192,6 +198,26 @@ public final class StorageTests {
         make(lower, "inizh.big", "textures.big", "terrain.big");
         check("names are matched without regard to case",
                 GameFolderValidator.validate(lower).result == GameFolderValidator.Result.OK, "");
+    }
+
+    private static void gameFolderPaths() {
+        section("GameFolderPath: the selected folder is canonical");
+
+        File root = tempDirectory("zh-paths");
+        File game = new File(root, "Generals");
+        game.mkdirs();
+        check("a selected path is canonicalized",
+                GameFolderPath.resolve(game.getAbsolutePath(), root).equals(GameFolderPath.canonical(game)), "");
+        check("a SAF URI is not converted to a path",
+                GameFolderPath.resolve("content://com.android.externalstorage.documents/tree/primary%3AGenerals", root) == null,
+                "");
+        check("a SAF URI is detected", GameFolderPath.isSafUri("content://provider/tree/primary%3AGenerals"), "");
+
+        File duplicate = new File(root, "storage/Generals");
+        duplicate.mkdirs();
+        check("a duplicated storage prefix is repaired",
+                GameFolderPath.resolve(duplicate.getAbsolutePath(), root).equals(GameFolderPath.canonical(game)),
+                GameFolderPath.resolve(duplicate.getAbsolutePath(), root));
     }
 
     private static void sharedInstallLayouts() {
@@ -354,6 +380,20 @@ public final class StorageTests {
         check("the base game check is independent of INIZH.big",
                 GameDataRequirements.baseGame(unparseable).ok(),
                 GameDataRequirements.baseGame(unparseable).detail);
+
+        File unparseableTextures = new File(base, "unparseable-textures");
+        make(unparseableTextures, "INIZH.big", "Terrain.big");
+        write(new File(unparseableTextures, "Textures.big"), "not a BIGF archive");
+        check("an unparseable Textures.big is accepted by presence",
+                GameDataRequirements.baseGame(unparseableTextures).ok(),
+                GameDataRequirements.baseGame(unparseableTextures).detail);
+
+        File unusualTextures = new File(base, "unusual-textures");
+        make(unusualTextures, "INIZH.big", "Terrain.big");
+        writeBigHeader(new File(unusualTextures, "Textures.big"), 12L, 2264924160L);
+        check("an unusual Textures.big entry count is accepted by presence",
+                GameDataRequirements.baseGame(unusualTextures).ok(),
+                GameDataRequirements.baseGame(unusualTextures).detail);
     }
 
     // --- User-data migration ---------------------------------------------------------------

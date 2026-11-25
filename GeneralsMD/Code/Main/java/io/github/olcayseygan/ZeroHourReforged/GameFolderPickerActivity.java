@@ -48,6 +48,7 @@ public class GameFolderPickerActivity extends Activity {
     private static final String TAG = "GeneralsAndroid";
 
     private File currentDir;
+    private File storageRoot;
     private TextView pathLabel;
     private ListView listView;
 
@@ -57,7 +58,9 @@ public class GameFolderPickerActivity extends Activity {
         setTitle(R.string.setup_picker_title);
 
         File start = Environment.getExternalStorageDirectory();
-        currentDir = start != null && start.isDirectory() ? start : new File("/storage/emulated/0");
+        storageRoot = GameFolderPath.canonical(
+                start != null && start.isDirectory() ? start : new File("/storage/emulated/0"));
+        currentDir = GameFolderPath.resolve(storageRoot.getAbsolutePath(), storageRoot);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -94,10 +97,14 @@ public class GameFolderPickerActivity extends Activity {
         Button use = new Button(this);
         use.setText(R.string.setup_picker_use);
         use.setOnClickListener(v -> {
+            File selected = GameFolderPath.resolve(currentDir.getAbsolutePath(), storageRoot);
+            if (selected == null) {
+                selected = GameFolderPath.canonical(currentDir);
+            }
             Intent result = new Intent();
-            result.putExtra(EXTRA_SELECTED_PATH, currentDir.getAbsolutePath());
+            result.putExtra(EXTRA_SELECTED_PATH, selected.getAbsolutePath());
             setResult(RESULT_OK, result);
-            Log.i(TAG, "SELECTED_GAME_STORAGE: picker chose " + currentDir.getAbsolutePath());
+            Log.i(TAG, "SELECTED_GAME_STORAGE: picker chose " + selected.getAbsolutePath());
             finish();
         });
         actions.addView(use);
@@ -115,7 +122,7 @@ public class GameFolderPickerActivity extends Activity {
                 }
                 return;
             }
-            File next = new File(currentDir, name);
+            File next = GameFolderPath.canonical(new File(currentDir, name));
             if (next.isDirectory()) {
                 currentDir = next;
                 refresh();

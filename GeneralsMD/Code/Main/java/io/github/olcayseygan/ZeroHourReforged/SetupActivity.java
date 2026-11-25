@@ -33,11 +33,11 @@ import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherStatus
  * ({@link GameFolderStore}) and re-validated on every launch; a revoked grant sends the player
  * back through the authorization step.
  *
- * <p>The game is started only when the selected folder validates ({@link GameFolderValidator}:
- * Zero Hour's {@code INIZH.big} and the base game's {@code Textures.big} where the engine looks),
- * and only after {@link GameBootstrap} has prepared the application directories and the
- * {@code zerohourReforged} user-data directory.  Every failure is shown here, in words, with the
- * path it concerns.
+ * <p>The game is started when the selected folder contains Zero Hour's {@code INIZH.big}, and only
+ * after {@link GameBootstrap} has prepared the application directories and the
+ * {@code zerohourReforged} user-data directory.  Missing original Generals companions are shown as
+ * an optional warning, not treated as a launch failure.  Every failure is shown here, in words,
+ * with the path it concerns.
  */
 public class SetupActivity extends ComponentActivity implements LauncherHost.Callbacks {
 
@@ -189,7 +189,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         }
         refreshStatus();
         GameFolderValidator.Verdict verdict = GameFolderStore.validation(this);
-        if (!verdict.isOk() && !generals) {
+        if (!verdict.isLaunchable() && !generals) {
             showProblem(GameBootstrap.messageFor(verdict, folder));
         }
     }
@@ -254,7 +254,14 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             canLaunch = false;
             canClear = false;
             canPickGenerals = false;
-            if (!access) {
+            String pathProblem = GameFolderStore.gamePathProblem(this);
+            if (pathProblem != null) {
+                status = LauncherStatus.INVALID;
+                headline = "The game folder cannot be accessed.";
+                detail = pathProblem;
+                canClear = true;
+                Log.e(TAG, "SELECTED_GAME_STORAGE: " + pathProblem);
+            } else if (!access) {
                 status = LauncherStatus.PERMISSION_LOST;
                 headline = getString(R.string.setup_status_permission_required);
                 detail = getString(R.string.setup_detail_permission_required);
@@ -299,11 +306,15 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 canPickGenerals = false;
                 break;
             case NO_BASE_GAME:
-                status = LauncherStatus.INCOMPLETE;
-                enginePath = null;
-                headline = getString(R.string.setup_status_incomplete, folderName);
-                detail = getString(R.string.setup_detail_no_base_game) + separateGeneralsNote(generals);
-                canLaunch = false;
+                // Original Generals companions are optional at this stage: Zero Hour can start,
+                // with a visible warning and the separate Generals picker still offered.
+                status = LauncherStatus.READY;
+                enginePath = game.getAbsolutePath();
+                headline = getString(R.string.setup_status_ready, folderName);
+                detail = getString(R.string.setup_detail_staging, enginePath)
+                        + "\n\n" + getString(R.string.setup_detail_no_base_game)
+                        + separateGeneralsNote(generals);
+                canLaunch = true;
                 canClear = true;
                 canPickGenerals = true;
                 break;

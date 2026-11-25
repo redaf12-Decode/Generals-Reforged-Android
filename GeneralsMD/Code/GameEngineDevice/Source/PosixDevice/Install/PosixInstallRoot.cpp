@@ -51,7 +51,6 @@ namespace {
 const char ZERO_HOUR_ARCHIVE[] = "INIZH.big";
 const char BASE_GAME_ARCHIVE[] = "Textures.big";
 const char BASE_GAME_TERRAIN[] = "Terrain.big";
-const char BASE_GAME_WATER[] = "Art\\Textures\\TWWater01.dds";
 
 // Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.  This
 // list and GameFolderValidator.java's BASE_GAME_FOLDERS are one contract: the launcher accepts a
@@ -106,60 +105,6 @@ bool readRegistryValue( const std::string &file, const char *key, std::string &v
 	if (found)
 		value = buffer;
 	return found && !value.empty();
-}
-
-/// Whether a BIGF archive's index names `entry`, matched without case and with either slash.
-/// Only the index is read: the same first check GameEngine::init makes when it opens its INIs.
-bool bigContains( const std::string &archive, const char *entry )
-{
-    FILE *fp = fopen( archive.c_str(), "rb" );
-    if (fp == NULL)
-        return false;
-    char header[4];
-    if (fread( header, 1, 4, fp ) != 4 || memcmp( header, "BIGF", 4 ) != 0) {
-        fclose( fp );
-        return false;
-    }
-    unsigned char sizeBytes[4], countBytes[4];
-    if (fread( sizeBytes, 1, 4, fp ) != 4 || fread( countBytes, 1, 4, fp ) != 4) {
-        fclose( fp );
-        return false;
-    }
-    const unsigned long declared = (unsigned long)sizeBytes[0] | ((unsigned long)sizeBytes[1] << 8)
-            | ((unsigned long)sizeBytes[2] << 16) | ((unsigned long)sizeBytes[3] << 24);
-    const unsigned long count = (unsigned long)countBytes[0] | ((unsigned long)countBytes[1] << 8)
-            | ((unsigned long)countBytes[2] << 16) | ((unsigned long)countBytes[3] << 24);
-    struct stat fileInfo;
-    if (declared == 0 || count == 0 || count > 4000000UL || fstat( fileno( fp ), &fileInfo ) != 0
-            || declared > (unsigned long)fileInfo.st_size) {
-        fclose( fp );
-        return false;
-    }
-    std::string wanted( entry );
-    for (size_t i = 0; i < wanted.size(); ++i) {
-        if (wanted[i] == '/') wanted[i] = '\\';
-        wanted[i] = (char)tolower((unsigned char)wanted[i]);
-    }
-    bool found = false;
-    for (unsigned long i = 0; i < count && !found; ++i) {
-        unsigned char offset[4], length[4];
-        if (fread( offset, 1, 4, fp ) != 4 || fread( length, 1, 4, fp ) != 4)
-            break;
-        std::string name;
-        for (int c = 0; c < 4096; ++c) {
-            const int ch = fgetc( fp );
-            if (ch == EOF) { name.clear(); break; }
-            if (ch == 0) break;
-            name.push_back((char)tolower((unsigned char)ch));
-        }
-        if (name.empty())
-            break;
-        for (size_t j = 0; j < name.size(); ++j)
-            if (name[j] == '/') name[j] = '\\';
-        found = name == wanted;
-    }
-    fclose( fp );
-    return found;
 }
 
 /// The real path of `name` inside `folder`, matched without regard to case, or empty.
@@ -236,9 +181,14 @@ bool holdsZeroHour( const std::string &folder )
 
 bool holdsBaseGameArchives( const std::string &folder )
 {
+    // Companion archives are presence-only too: an unusual or unparseable Textures.big must not
+    // block installation detection.  The engine's reader reports a real mount/read failure later.
     const std::string textures = findInFolder( folder, BASE_GAME_ARCHIVE );
     const std::string terrain = findInFolder( folder, BASE_GAME_TERRAIN );
-    return !textures.empty() && !terrain.empty() && bigContains( textures, BASE_GAME_WATER );
+    struct stat texturesInfo, terrainInfo;
+    return !textures.empty() && !terrain.empty()
+            && stat( textures.c_str(), &texturesInfo ) == 0 && S_ISREG( texturesInfo.st_mode )
+            && stat( terrain.c_str(), &terrainInfo ) == 0 && S_ISREG( terrainInfo.st_mode );
 }
 
 /// A folder the original Generals is installed in: its Textures.big and Terrain.big at the top, or
@@ -377,7 +327,16 @@ PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const 
 		if (result == INSTALL_OK && !holdsZeroHour( real ))
 			result = INSTALL_NO_ZERO_HOUR;
 		if (result == INSTALL_OK && !holdsBaseGame( real, registryFile, generalsFolder ))
+		{
+#if defined(ZH_PLATFORM_ANDROID)
+			// Original Generals companions are optional at launch; the Java launcher already
+			// warns about them.  Blocking here would make that warning moot.
+			LOGW( "GAME_FOLDER_VALIDATION: Zero Hour core is present; optional original "
+				"Generals companions are absent" );
+#else
 			result = INSTALL_NO_BASE_GAME;
+#endif
+		}
 	}
 #if defined(ZH_PLATFORM_ANDROID)
 	LOGI( "GAME_FOLDER_VALIDATION: %s -> %d (%s)", folder.c_str(), (int)result,

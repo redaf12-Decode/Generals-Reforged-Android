@@ -16,11 +16,11 @@ import java.util.Locale;
  * launcher must not reject an installation at this stage because of an unusual entry count or a
  * malformed header; the engine's real archive reader remains the authority once the game starts.
  *
- * <p>The base game is still checked as real BIGF archives: {@code Textures.big} must contain
- * {@code Art\Textures\TWWater01.dds} and {@code Terrain.big} must be a readable BIGF archive.
- * {@code Win32BIGFileSystem} names those two archives, and the engine needs the water texture.  The
- * two games therefore keep separate detection rules.  Pure Java and host-tested with synthetic
- * BIGF archives.
+ * <p>The base game is detected by the same presence rule: {@code Textures.big} and
+ * {@code Terrain.big} are optional companion files, and their headers are not parsed during
+ * installation detection.  The engine's real archive reader reports a malformed or incomplete
+ * archive at runtime.  The two games therefore keep separate detection rules.  Pure Java and
+ * host-tested.
  */
 public final class GameDataRequirements {
 
@@ -43,12 +43,11 @@ public final class GameDataRequirements {
     }
 
     public enum State {
-        /** Present and accepted by this check.  Zero Hour accepts any regular {@code INIZH.big};
-         *  the base game's archives must also be valid BIGF archives with their required content. */
+        /** Present and accepted by this check.  No archive header or index is parsed. */
         OK,
         /** The required archive is absent. */
         MISSING,
-        /** The name exists but is not a regular file, or a base-game archive is malformed. */
+        /** The name exists but is not a regular file. */
         INVALID
     }
 
@@ -95,7 +94,7 @@ public final class GameDataRequirements {
         return new Check(State.OK, ZERO_HOUR_ARCHIVE, "", "");
     }
 
-    /** The original Generals archives the engine needs, and the water texture it checks. */
+    /** The original Generals companion archives: presence only, with no BIGF parsing. */
     public static Check baseGame(File folder) {
         if (folder == null || !folder.isDirectory()) {
             return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
@@ -112,15 +111,9 @@ public final class GameDataRequirements {
             return new Check(State.MISSING, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
                     "Missing " + BASE_GAME_ARCHIVE + " in " + folder.getAbsolutePath() + ".");
         }
-        String problem = BigArchive.problem(textures);
-        if (problem != null) {
+        if (!textures.isFile()) {
             return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
-                    textures.getAbsolutePath() + " is not a usable Generals archive: " + problem + ".");
-        }
-        if (!BigArchive.contains(textures, BASE_GAME_WATER)) {
-            return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
-                    textures.getAbsolutePath() + " does not contain " + BASE_GAME_WATER
-                            + "; the original Generals files are incomplete.");
+                    textures.getAbsolutePath() + " is not a regular file.");
         }
         File terrain = findChild(children, BASE_GAME_TERRAIN);
         if (terrain == null) {
@@ -128,10 +121,9 @@ public final class GameDataRequirements {
                     "Missing " + BASE_GAME_TERRAIN + " in " + folder.getAbsolutePath()
                             + "; the original Generals ground files are incomplete.");
         }
-        problem = BigArchive.problem(terrain);
-        if (problem != null) {
+        if (!terrain.isFile()) {
             return new Check(State.INVALID, BASE_GAME_TERRAIN, "",
-                    terrain.getAbsolutePath() + " is not a usable Generals terrain archive: " + problem + ".");
+                    terrain.getAbsolutePath() + " is not a regular file.");
         }
         return new Check(State.OK, BASE_GAME_ARCHIVE, BASE_GAME_WATER, "");
     }

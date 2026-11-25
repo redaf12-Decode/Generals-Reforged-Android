@@ -21,6 +21,7 @@ trap 'rm -rf "$OUT"' EXIT
 SOURCES=(
     "$SRC/AppStorage.java"
     "$SRC/GameFolderValidator.java"
+    "$SRC/GameFolderPath.java"
     "$SRC/StoragePreflight.java"
     "$SRC/BigArchive.java"
     "$SRC/GameDataRequirements.java"
