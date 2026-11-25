@@ -358,7 +358,17 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// mapping is read as video starts.
 	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );	// a touch becomes the mouse the game expects
 	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );	// and a mouse does not become a touch
-	SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
+	// The packaged database is extracted into the application's own overlay; the working
+	// directory is the player's installation, which must not be written to, so name the
+	// extracted file directly.  With no application storage (a harness) the relative name is
+	// what SDL would have used anyway.
+	if (!g_internalDataPath.empty())
+	{
+		const std::string controllerDb = g_internalDataPath + "/overlay/gamecontrollerdb.txt";
+		SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str() );
+	}
+	else
+		SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, "gamecontrollerdb.txt" );
 
 	// The one SDL_Init for the engine, and it asks only for what the build has.  SDL_INIT_GAMEPAD
 	// implies SDL_INIT_JOYSTICK, and CMakeLists.txt compiles that subsystem in on Android.  Haptic

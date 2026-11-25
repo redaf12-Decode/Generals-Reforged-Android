@@ -14,10 +14,10 @@
          installed in and stages it into a real filesystem path the engine can open. -->
     <string name="setup_title">Zero Hour Reforged</string>
     <string name="setup_subtitle">Command &amp; Conquer Generals Zero Hour, recompiled for Android.</string>
-    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in (the one with INIZH.big). Its files are copied once into this app\'s own storage so the game can read them; the original files are not changed.</string>
+    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in (the one with INIZH.big). The game reads its files from that folder directly; nothing is copied into the app, and the original files are not changed.</string>
     <string name="setup_select_folder">Choose game folder</string>
     <string name="setup_launch">Start game</string>
-    <string name="setup_clear_folder">Forget folder and remove its copy</string>
+    <string name="setup_clear_folder">Forget folder</string>
     <string name="setup_problem_title">Cannot use this folder</string>
 
     <!-- The game installation card: what was picked and where the game reads it from. -->
@@ -25,35 +25,35 @@
     <string name="setup_label_folder">Folder</string>
     <string name="setup_label_data_path">Data path</string>
     <string name="setup_value_no_folder">Not chosen</string>
-    <string name="setup_copy_note">The folder is copied once into this app\'s storage; the originals are left untouched. Later launches copy only what changed.</string>
+    <string name="setup_copy_note">The game reads this folder directly. Nothing is copied or changed.</string>
 
     <!-- Forgetting a folder is destructive enough to confirm: it drops the permission, so the
          player has to pick and copy the folder again. -->
     <string name="setup_clear_confirm_title">Forget this folder?</string>
     <string name="setup_select_generals_folder">Choose the original Generals folder</string>
-    <string name="setup_clear_confirm_message">This app will stop reading \"%1$s\", release its access to it, and delete the copy it made in its own storage. Choosing the folder again copies it again.</string>
-    <string name="setup_clear_confirm_action">Forget and remove</string>
+    <string name="setup_clear_confirm_message">This app will stop using \"%1$s\". Your files are not deleted or moved.</string>
+    <string name="setup_clear_confirm_action">Forget</string>
     <string name="setup_cancel">Cancel</string>
     <string name="setup_no_picker">This device has no folder picker. Install a file manager that provides one, then try again.</string>
     <string name="setup_staging_failed">Copying the game data did not finish.</string>
-    <string name="setup_folder_unreadable">The folder you picked could not be read. Choose it again.</string>
+    <string name="setup_folder_unreadable">The folder you picked could not be read. Grant \"All files access\" and choose it again.</string>
 
     <string name="setup_status_none">No game folder chosen yet.</string>
     <string name="setup_detail_none">Tap \"Choose game folder\" and pick the folder Zero Hour is installed in.</string>
     <string name="setup_status_staging">Copying the game data…</string>
     <string name="setup_status_removing">Removing the staged copy…</string>
     <string name="setup_nothing_copied">Nothing was copied.</string>
-    <string name="setup_generals_folder_incomplete">The folder you chose has no %1$s in it, so it is not the original Command &amp; Conquer Generals installation. Nothing was copied.</string>
-    <string name="setup_generals_copied_but_incomplete">The original Generals folder you chose (%1$s) was copied, but its %2$s was not found in it. Choose the folder that holds Textures.big.</string>
+    <string name="setup_generals_folder_incomplete">The folder you chose has no %1$s in it, so it is not the original Command &amp; Conquer Generals installation.</string>
+    <string name="setup_generals_copied_but_incomplete">The original Generals folder you chose (%1$s) has no %2$s in it. Choose the folder that holds Textures.big.</string>
     <string name="setup_generals_permission_lost">Access to the Generals folder you chose is no longer granted: choose it again.</string>
-    <string name="setup_status_permission_lost">Access to \"%1$s\" was withdrawn.</string>
-    <string name="setup_detail_permission_lost">The system no longer grants access to the folder you picked. Choose it again.</string>
+    <string name="setup_status_permission_lost">Storage access was withdrawn.</string>
+    <string name="setup_detail_permission_lost">Grant \"All files access\" again, then choose the game folder.</string>
     <string name="setup_status_invalid">\"%1$s\" has no Zero Hour installation in it.</string>
     <string name="setup_status_incomplete">\"%1$s\" is not a complete Zero Hour folder.</string>
     <string name="setup_detail_no_zero_hour">It has no INIZH.big. Choose the folder Zero Hour is installed in, the one with INIZH.big in it.</string>
     <string name="setup_detail_no_base_game">Zero Hour is there, but not the original Command &amp; Conquer Generals it needs. Choose the folder Generals is installed in with \"Choose the original Generals folder\" (its Textures.big must be there), or pick the folder that holds both games.</string>
     <string name="setup_status_ready">Ready: \"%1$s\".</string>
-    <string name="setup_detail_staging">The game reads its data from %1$s</string>
+    <string name="setup_detail_staging">The game reads its files from %1$s. Nothing is copied.</string>
 
     <!-- The System Requirements & Device Compatibility screen, opened from the setup screen. -->
     <string name="compat_button">System requirements</string>
@@ -152,4 +152,22 @@
     <string name="compat_unverified_ids">The vendor ID, device ID and driver version are not exposed by the platform API.</string>
     <string name="compat_vulkan_level_not_reported">Optional-feature level: not reported.</string>
     <string name="compat_vulkan_level">Optional-feature level: %1$d.</string>
+
+    <string name="setup_permission_title">Storage access needed</string>
+    <string name="setup_permission_continue">Continue</string>
+    <string name="setup_permission_dismiss">Not now</string>
+    <string name="setup_status_permission_required">Storage access is required.</string>
+    <string name="setup_detail_permission_required">The game reads your installation and writes saves to zerohourReforged. Grant \"All files access\", then choose the game folder.</string>
+    <string name="setup_status_permission_revoked">Storage access was withdrawn.</string>
+    <string name="setup_detail_permission_revoked">Grant \"All files access\" again, then choose the game folder.</string>
+    <string name="setup_status_no_folder">No game folder chosen yet.</string>
+    <string name="setup_detail_no_folder">Tap \"Choose game folder\" and pick the folder Zero Hour is installed in.</string>
+    <string name="setup_generals_not_valid">The folder you chose has no %1$s in it, so it is not the original Command &amp; Conquer Generals installation.</string>
+    <string name="setup_picker_title">Choose the Zero Hour folder</string>
+    <string name="setup_picker_use">Use this folder</string>
+    <string name="setup_picker_cancel">Cancel</string>
+    <string name="setup_picker_up">Up</string>
+    <string name="setup_picker_unreadable">This folder cannot be read. Grant \"All files access\" and try again.</string>
+    <string name="setup_picker_hint">Navigate into the folder that holds INIZH.big, then tap \"Use this folder\".</string>
+    <string name="setup_permission_explanation">Zero Hour Reforged reads the game files from the folder you installed them in, and writes your saves and settings to the zerohourReforged folder in shared storage. Android needs your permission for the app to reach those folders.\n\nTap Continue, then allow \"All files access\" for Zero Hour Reforged on the settings screen that opens. Nothing is copied and no files are changed.</string>
 </resources>

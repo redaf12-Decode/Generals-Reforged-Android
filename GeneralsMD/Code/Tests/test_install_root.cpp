@@ -589,6 +589,47 @@ TEST(install_root_from_the_arguments)
 	CHECK_STR( choice.root.c_str(), at( "notzh" ).c_str() );
 }
 
+TEST(install_root_explicit_generals)
+{
+	build();
+	PosixInstallChoice choice;
+
+	// Zero Hour alone plus a separately chosen base game: accepted, and the choice names both.
+	std::vector<std::string> arguments;
+	arguments.push_back( "-root" );
+	arguments.push_back( at( "nobase" ) );
+	arguments.push_back( "-generals" );
+	arguments.push_back( at( "firstdecade/Command & Conquer(tm) Generals" ) );
+	CHECK( PosixChooseInstallRoot( strictRequest( arguments, "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "nobase" ).c_str() );
+	// The engine finds a separately chosen base game through Registry.ini, so the caller must be told
+	// to record it; AndroidMain.cpp writes it before GameEngine::init reads it.
+	CHECK( choice.writeGeneralsInstallPath );
+	CHECK_STR( choice.generals.c_str(), real( at( "firstdecade/Command & Conquer(tm) Generals" ) ).c_str() );
+
+	// Without it the same folder is refused for the missing base game.
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "nobase" ) ), "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
+	// A -generals folder with no Textures.big is refused, with the folder named.
+	std::vector<std::string> wrong;
+	wrong.push_back( "-root" );
+	wrong.push_back( at( "nobase" ) );
+	wrong.push_back( "-generals" );
+	wrong.push_back( at( "notzh" ) );
+	CHECK( !PosixChooseInstallRoot( strictRequest( wrong, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
+	// -generals with nothing after it is said, not ignored.
+	std::vector<std::string> dangling;
+	dangling.push_back( "-root" );
+	dangling.push_back( at( "nobase" ) );
+	dangling.push_back( "-generals" );
+	CHECK( !PosixChooseInstallRoot( strictRequest( dangling, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "-generals" ) != std::string::npos );
+}
+
 TEST(install_arguments_from_sdl_argv)
 {
 	build();

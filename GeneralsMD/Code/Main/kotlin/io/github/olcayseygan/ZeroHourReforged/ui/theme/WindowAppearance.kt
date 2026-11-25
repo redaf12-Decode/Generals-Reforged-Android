@@ -160,7 +160,7 @@ private fun Window.applyAppearance(background: Int, lightBars: Boolean) {
 }
 
 /** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
-private const val TAG = "ZeroHourReforged"
+private const val TAG = "GeneralsAndroid"
 
 /** The Activity hosting this context, or null if there is none (a preview, a plain view tree). */
 private tailrec fun Context.findActivity(): Activity? = when (this) {

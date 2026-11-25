@@ -28,13 +28,14 @@ import java.lang.ref.WeakReference;
  * sits <em>around</em> SDL rather than in it:
  *
  * <ul>
- *   <li>the folder hand-off: the engine is rooted at the staged copy of the player's game folder
- *       ({@link GameFolderStore#engineRoot}), a real path handed to SDL's native entry point as
- *       {@code -root}; the native start-up checks that it is the game and stops with the reason if it
- *       is not, instead of opening a picker of its own;
+ *   <li>the folder hand-off: the engine is rooted at the player's own installation
+ *       ({@link GameFolderStore#gamePath}), a real path handed to SDL's native entry point as
+ *       {@code -root}, with a separately chosen base game as {@code -generals}; the native start-up
+ *       checks that it is the game and stops with the reason if it is not, instead of opening a
+ *       picker of its own;
  *   <li>the start-up gate: a game is started once per process, and an activity that was reached
- *       without a validated, staged folder sends the player to {@link SetupActivity} before the
- *       native thread ever starts;
+ *       without a validated folder sends the player to {@link SetupActivity} before the native
+ *       thread ever starts;
  *   <li>audio focus: the game asks for it when it is in front, gives it back when it is not, and
  *       pauses the native thread when another app takes the sound away (a call, the headphones
  *       being unplugged), resuming it when focus comes back;
@@ -50,7 +51,7 @@ import java.lang.ref.WeakReference;
  */
 public class NativeActivity extends SDLActivity {
 
-    private static final String TAG = "ZeroHourReforged";
+    private static final String TAG = "GeneralsAndroid";
 
     private AudioFocusController audioFocus;
     private SurfaceWatcher surfaceWatcher;
@@ -89,8 +90,8 @@ public class NativeActivity extends SDLActivity {
         }
         claimedGameStart = true;
 
-        // Reached from the launcher only when the staged folder validated, but a stale shortcut or
-        // a relaunch after the folder moved can reach this activity directly. SDLActivity starts
+        // Reached from the launcher only when the selected folder validated, but a stale shortcut
+        // or a relaunch after the folder moved can reach this activity directly. SDLActivity starts
         // the native thread on the first resume, so finishing here - before onResume - means the
         // engine never runs on a folder that does not validate.
         if (!GameFolderStore.isReady(this)) {
@@ -99,11 +100,11 @@ public class NativeActivity extends SDLActivity {
             return;
         }
 
-        // The engine's storage, one last time, in the process that is about to run it: the staged
-        // folder, the packaged defaults inside it, and the user data directory with its four
-        // subdirectories. The launcher already did this (GameBootstrap); repeating it here covers a
-        // start that bypassed the launcher and makes the engine's start-up the second opinion
-        // rather than the first. Nothing is copied when everything is in place.
+        // The engine's storage, one last time, in the process that is about to run it: the selected
+        // folder, the application's own external directories, and the user data directory with its
+        // four subdirectories. The launcher already did this (GameBootstrap); repeating it here
+        // covers a start that bypassed the launcher and makes the engine's start-up the second
+        // opinion rather than the first. Nothing is copied.
         GameBootstrap.Result prepared = GameBootstrap.prepare(this);
         if (!prepared.ok) {
             Log.e(TAG, "not starting the engine: " + prepared.failure);
@@ -156,9 +157,10 @@ public class NativeActivity extends SDLActivity {
     }
 
     /**
-     * The engine's install root: {@code -root <folder>}, the staged copy of the folder the player
-     * picked ({@link SafTreeStager}) - a real filesystem path, because the engine's file access is POSIX
-     * and cannot open the {@code content://} URI the picker returns.
+     * The engine's install root: {@code -root <folder>}, the folder the player picked - a real
+     * filesystem path, because the engine's file access is POSIX and cannot open the
+     * {@code content://} URI a SAF picker returns.  A separately chosen base game follows as
+     * {@code -generals <folder>}.
      *
      * <p>This override is the Java end of SDL3's argument hand-off, so nothing here may be a guess:
      * {@code SDLActivity.main()} calls this method on its own thread, hands the returned array to
@@ -171,12 +173,35 @@ public class NativeActivity extends SDLActivity {
     protected String[] getArguments() {
         Intent intent = getIntent();
         String extra = intent != null ? intent.getStringExtra("args") : null;
-        File root = GameFolderStore.engineRoot(this);
+        File root = GameFolderStore.gamePath(this);
+        File generals = GameFolderStore.generalsPath(this);
         String rootPath = root != null ? root.getAbsolutePath() : null;
-        String[] arguments = LaunchArguments.forEngine(extra, rootPath);
+        String generalsPath = generals != null ? generals.getAbsolutePath() : null;
+        String[] arguments = LaunchArguments.forEngine(extra, rootPath, generalsPath);
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
-                + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath);
+                + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
+                + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments));
         return arguments;
+    }
+
+    /**
+     * The application's own external files directory, for the native start-up.  It is where the
+     * APK overlay is extracted and where application-owned working files live; it is never the game
+     * installation.  Null when Android does not provide it, which the native side reports.
+     */
+    public String getAppStoragePath() {
+        String path = GameBootstrap.appStoragePath(this);
+        return path != null ? path : "";
+    }
+
+    /**
+     * The engine's user-data directory, {@code <shared storage>/zerohourReforged}.  The native
+     * start-up puts it in {@code ZH_USER_DATA_DIR}; the logical spelling the engine sees is
+     * {@code 0/zerohourReforged}.
+     */
+    public String getUserDataPath() {
+        String path = GameBootstrap.userDataPath(this);
+        return path != null ? path : "";
     }
 
     // --- Lifecycle ------------------------------------------------------------------------
@@ -462,8 +487,8 @@ public class NativeActivity extends SDLActivity {
      * engine is initialized: {@code AndroidMain.cpp} resolved {@code -root <folder>} from the arguments
      * this activity handed SDL and the folder was missing, unreadable or not a game.
      *
-     * <p>There is no second picker to open here - the launcher is the one place a folder is chosen and
-     * staged - so the player is sent back to it with the reason, which is the same screen and the same
+     * <p>There is no second picker to open here - the launcher is the one place a folder is chosen -
+     * so the player is sent back to it with the reason, which is the same screen and the same
      * mechanism a start without a folder uses ({@code EXTRA_STORAGE_FAILURE}). The native thread is not
      * kept waiting on anything: it returns, and the engine never initializes on a folder it could not
      * resolve.

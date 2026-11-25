@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class GameLaunchGate {
 
-    private static final String TAG = "ZeroHourReforged";
+    private static final String TAG = "GeneralsAndroid";
 
     private static final AtomicBoolean sLaunchInFlight = new AtomicBoolean(false);
     private static final AtomicBoolean sGameStarted = new AtomicBoolean(false);

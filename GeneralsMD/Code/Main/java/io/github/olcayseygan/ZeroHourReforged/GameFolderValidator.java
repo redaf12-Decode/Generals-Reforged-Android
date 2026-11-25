@@ -8,6 +8,7 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -61,13 +62,18 @@ public final class GameFolderValidator {
     /** The First Decade keeps the base game in a subfolder of its own folder. */
     private static final String FIRST_DECADE_GENERALS_FOLDER = "command & conquer(tm) generals/";
 
+    /** The First Decade subfolder's name as it appears on disk (matching is case-insensitive). */
+    private static final String FIRST_DECADE_DISPLAY_NAME = "Command & Conquer(tm) Generals";
+
     public enum Result {
         /** The folder holds Zero Hour and the base game the engine looks for. */
         OK,
         /** No {@code INIZH.big} anywhere in the picked folder. */
         NO_ZERO_HOUR,
         /** Zero Hour is there, but not the base game's {@code Textures.big} where the engine looks. */
-        NO_BASE_GAME
+        NO_BASE_GAME,
+        /** The path is not a readable directory. */
+        NOT_A_FOLDER
     }
 
     /** What the picked folder is, and where in it the engine should be rooted. */
@@ -149,6 +155,92 @@ public final class GameFolderValidator {
         }
         return files.contains(BASE_GAME_ARCHIVE)
                 || files.contains(FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE);
+    }
+
+    /**
+     * Classifies a real installation folder: the same rule the engine applies in
+     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Names are matched
+     * without regard to case, as the engine's case-insensitive lookup does on a case-sensitive
+     * volume.
+     *
+     * @param zeroHourFolder the folder the player picked as Zero Hour's installation
+     * @param generalsFolder a separately chosen base-game folder, or null when it is beside Zero Hour
+     */
+    public static Verdict validate(File zeroHourFolder, File generalsFolder) {
+        if (zeroHourFolder == null || !zeroHourFolder.isDirectory()) {
+            return new Verdict(Result.NOT_A_FOLDER, null);
+        }
+        if (findChild(zeroHourFolder, ZERO_HOUR_ARCHIVE) == null) {
+            return new Verdict(Result.NO_ZERO_HOUR, null);
+        }
+        if (holdsBaseGame(zeroHourFolder, generalsFolder)) {
+            return new Verdict(Result.OK, "");
+        }
+        return new Verdict(Result.NO_BASE_GAME, "");
+    }
+
+    /** {@link #validate(File, File)} with the base game beside Zero Hour. */
+    public static Verdict validate(File zeroHourFolder) {
+        return validate(zeroHourFolder, null);
+    }
+
+    /** Whether a real folder is the original Generals installation (its Textures.big, or a First Decade subfolder). */
+    public static boolean isGeneralsFolder(File folder) {
+        if (folder == null || !folder.isDirectory()) {
+            return false;
+        }
+        if (findChild(folder, BASE_GAME_ARCHIVE) != null) {
+            return true;
+        }
+        File firstDecade = findChild(folder, FIRST_DECADE_DISPLAY_NAME);
+        return firstDecade != null && findChild(firstDecade, BASE_GAME_ARCHIVE) != null;
+    }
+
+    private static boolean holdsBaseGame(File zeroHourFolder, File generalsFolder) {
+        if (generalsFolder != null && isGeneralsFolder(generalsFolder)) {
+            return true;
+        }
+        File parent = zeroHourFolder.getParentFile();
+        for (String folder : BASE_GAME_FOLDERS) {
+            File base;
+            if (folder.isEmpty()) {
+                base = zeroHourFolder;
+            } else if (folder.startsWith("../")) {
+                base = findChild(parent, trimSlash(folder.substring(3)));
+            } else {
+                base = findChild(zeroHourFolder, trimSlash(folder));
+            }
+            if (findChild(base, BASE_GAME_ARCHIVE) != null) {
+                return true;
+            }
+            File firstDecade = findChild(base, FIRST_DECADE_DISPLAY_NAME);
+            if (firstDecade != null && findChild(firstDecade, BASE_GAME_ARCHIVE) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String trimSlash(String name) {
+        return name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
+    }
+
+    /** A child of {@code directory} whose name matches case-insensitively, or null. */
+    private static File findChild(File directory, String name) {
+        if (directory == null) {
+            return null;
+        }
+        File[] children = directory.listFiles();
+        if (children == null) {
+            return null;
+        }
+        String wanted = name.toLowerCase(Locale.ROOT);
+        for (File child : children) {
+            if (child.getName().toLowerCase(Locale.ROOT).equals(wanted)) {
+                return child;
+            }
+        }
+        return null;
     }
 
     /** The '/' ancestors of a file path, excluding the path itself; a file at the root adds none. */

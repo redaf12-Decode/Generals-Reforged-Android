@@ -52,14 +52,14 @@ class LauncherHost(
 
     private companion object {
         /** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
-        const val TAG = "ZeroHourReforged"
+        const val TAG = "GeneralsAndroid"
     }
 
     /** What a tap on the launcher means; implemented by the Activity. */
     interface Callbacks {
         fun onSelectFolder()
 
-        /** The base game is installed somewhere else: pick that folder and stage it. */
+        /** The base game is installed somewhere else: pick that folder. */
         fun onSelectGeneralsFolder()
 
         fun onLaunchGame()
@@ -84,6 +84,13 @@ class LauncherHost(
      */
     private var errorMessage by mutableStateOf<String?>(null)
 
+    /**
+     * The storage-authorization explanation, or null.  It is shown before the system's "All files
+     * access" screen: the player is told why the game needs the folders before Android asks.
+     */
+    private var rationaleMessage by mutableStateOf<String?>(null)
+    private var rationaleContinue by mutableStateOf<(() -> Unit)?>(null)
+
     fun install() {
         // Before setContent: this re-lays out the window, so doing it after the first frame would
         // make the drawn content jump by the height of the system bars. The game Activity never
@@ -105,6 +112,17 @@ class LauncherHost(
                     onAppearanceChange = ::onAppearanceChange,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
+                    rationale = rationaleMessage,
+                    onRationaleContinue = {
+                        val next = rationaleContinue
+                        rationaleMessage = null
+                        rationaleContinue = null
+                        next?.invoke()
+                    },
+                    onRationaleDismiss = {
+                        rationaleMessage = null
+                        rationaleContinue = null
+                    },
                 )
             }
         }
@@ -119,6 +137,15 @@ class LauncherHost(
         errorMessage = message
     }
 
+    /**
+     * Shows the storage-authorization explanation.  [onContinue] runs when the player accepts it;
+     * the Activity then opens the system's "All files access" screen.  Called on the UI thread only.
+     */
+    fun showPermissionExplanation(message: String, onContinue: () -> Unit) {
+        rationaleMessage = message
+        rationaleContinue = onContinue
+    }
+
     private fun onAppearanceChange(mode: AppearanceMode, useDynamicColor: Boolean) {
         appearance = mode
         dynamicColor = useDynamicColor
@@ -129,8 +156,8 @@ class LauncherHost(
      * Publishes the Activity's state to the Compose tree.
      *
      * <p>Every argument is a value the Activity read from the backend, never a value this class
-     * derived: [status] is the branch its own status refresh took, [folderName] the SAF display name
-     * it remembered, [enginePath] the staged path the engine will be rooted at.
+     * derived: [status] is the branch its own status refresh took, [folderName] the display name it
+     * remembered, [enginePath] the real path the engine will be rooted at.
      */
     fun render(
         status: LauncherStatus,

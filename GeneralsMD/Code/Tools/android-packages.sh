@@ -74,12 +74,11 @@ KOTLIN_GAME="$ANDROID_PROJECT/app/src/main/kotlin/io/github/olcayseygan/ZeroHour
 KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
 RES_VALUES="$ANDROID_PROJECT/app/src/main/res/values"
 RES_VALUES_NIGHT="$ANDROID_PROJECT/app/src/main/res/values-night"
-ASSETS_GAMEDATA="$ANDROID_PROJECT/app/src/main/assets/gamedata"
 ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
 
 # Clean and create directories
-rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
-mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_GAMEDATA" "$ASSETS_OVERLAY"
+rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
+mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
 mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
 # --- 1. Native Libraries ---
@@ -220,7 +219,7 @@ fi
 cp -R "$KOTLIN_TEST_SRC"/. "$KOTLIN_TEST/"
 say "  Staged $(find "$KOTLIN_TEST" -name '*.kt' | wc -l) Kotlin test files"
 
-# --- 3. Runtime Assets (fonts, dxvk.conf, DefaultOptions.ini) ---
+# --- 3. Runtime Assets (fonts, DefaultOptions.ini, gamecontrollerdb.txt) ---
 say "Staging runtime assets..."
 
 # Fonts: Android has no fontconfig, so GlyphRasteriserClass can use only two sources - fonts bundled
@@ -245,7 +244,7 @@ else
 fi
 
 # dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
-cat > "$ASSETS_GAMEDATA/dxvk.conf" <<'EOF'
+cat > "$ASSETS_OVERLAY/dxvk.conf" <<'EOF'
 # DXVK configuration for Zero Hour Reforged on Android.
 dxvk.logLevel = none
 d3d9.samplerAnisotropy = 16
@@ -254,7 +253,7 @@ EOF
 say "  Staged: dxvk.conf"
 
 # DefaultOptions.ini — seed full detail on first run
-cat > "$ASSETS_GAMEDATA/DefaultOptions.ini" <<'EOF'
+cat > "$ASSETS_OVERLAY/DefaultOptions.ini" <<'EOF'
 AntiAliasing = 1
 BuildingOcclusion = yes
 DynamicLOD = no
@@ -279,13 +278,14 @@ say "  Staged: DefaultOptions.ini"
 
 # gamecontrollerdb.txt
 if [[ -f "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" ]]; then
-    cp "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" "$ASSETS_GAMEDATA/gamecontrollerdb.txt"
+    cp "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" "$ASSETS_OVERLAY/gamecontrollerdb.txt"
     say "  Staged: gamecontrollerdb.txt"
 fi
 
 # The fork's own data (P1's staged overlay): the game reads it through PosixPath_Set_Overlays, and
-# AndroidMain extracts it from assets/overlay on first run.  AAssetManager cannot list
-# subdirectories, so the file list is written beside it.
+# AndroidMain extracts it from assets/overlay on first run.  The packaged defaults above live in the
+# same overlay, so the engine finds them there instead of the launcher writing into the player's
+# installation.  AAssetManager cannot list subdirectories, so the file list is written beside it.
 OVERLAY_SRC="$BUILD_DIR/overlay"
 if [[ ! -d "$OVERLAY_SRC" ]]; then
     fail "no staged overlay at $OVERLAY_SRC — build the zh_overlay target first; without it the APK

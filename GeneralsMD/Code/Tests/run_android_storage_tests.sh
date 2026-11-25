@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Host tests for the Android storage rules (staging plan, layout, deployment policy, install-folder
-# validator, SAF URI shapes, picker decision, storage preflight).
+# Host tests for the Android storage rules (the three storage roots, the install-folder validator
+# over real directories, the shared layout contract with the C++ engine, the launcher arguments and
+# the directory probe).
 #
 # The classes under test are pure Java on purpose - no android.* types - so these run anywhere a
 # JDK is, with no device, no emulator and no JUnit jar.
@@ -18,11 +19,8 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 SOURCES=(
-    "$SRC/GameDataStaging.java"
-    "$SRC/InternalStorageLayout.java"
+    "$SRC/AppStorage.java"
     "$SRC/GameFolderValidator.java"
-    "$SRC/SafTreeUri.java"
-    "$SRC/SafPickerResult.java"
     "$SRC/StoragePreflight.java"
     "$SRC/LaunchArguments.java"
     "$TEST"

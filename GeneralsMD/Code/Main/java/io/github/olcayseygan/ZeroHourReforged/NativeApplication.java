@@ -10,7 +10,7 @@ import android.util.Log;
 
 public class NativeApplication extends Application {
 
-    private static final String TAG = "ZeroHourReforged";
+    private static final String TAG = "GeneralsAndroid";
 
     /** Guards against installing the logger twice in a process that runs onCreate again. */
     private static boolean crashLoggerInstalled;

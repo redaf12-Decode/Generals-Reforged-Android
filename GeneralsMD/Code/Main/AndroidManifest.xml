@@ -5,6 +5,7 @@
   GPL-3.0-or-later
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:versionCode="1"
     android:versionName="1.0">
 
@@ -23,12 +24,18 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!--
-      No storage permission is declared, on purpose.  The game reads its .big archives with ordinary
-      file calls and needs real paths, not SAF content:// URIs, so the launcher copies the folder the
-      player picks through the system folder picker into the app's own internal storage (see
-      SetupActivity, SafTreeStager) and the engine is rooted at that copy.  The picker's read grant
-      is persisted for that tree alone, and the player's installation is only ever read.
+      The engine reads its .big archives with ordinary POSIX calls (chdir/open/stat/opendir) and
+      needs a real path, not a SAF content:// URI.  The launcher therefore browses real folders and
+      the app holds "All files access" so the selected installation can be read where it is and the
+      zerohourReforged user-data directory can be written.  Nothing is copied into the app.
+
+      MANAGE_EXTERNAL_STORAGE is a restricted permission on Google Play (declaration form required);
+      this port is distributed as a sideloaded/F-Droid APK.  No media permission is declared: it
+      would not grant access to an arbitrary game installation.
     -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!-- Hardware features -->
     <uses-feature android:name="android.hardware.vulkan.version" android:required="true" />
@@ -71,6 +78,19 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          The real-path folder browser.  It is not the SAF picker: it returns the absolute path of
+          the folder the player chose, which is what the engine is rooted at.  Not exported: only
+          SetupActivity starts it.
+        -->
+        <activity
+            android:name="io.github.olcayseygan.ZeroHourReforged.GameFolderPickerActivity"
+            android:label="@string/setup_picker_title"
+            android:theme="@style/Theme.ZeroHourReforged.Setup"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
+            android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
+            android:exported="false" />
 
         <!--
           The System Requirements & Device Compatibility screen, opened from the launcher.  It is a

@@ -8,8 +8,8 @@
 #              itself is the Zero Hour folder (and for NO_ZERO_HOUR, which has none)
 #   files      the picked tree's files, ';'-separated, '/'-separated and relative to the tree root
 #
-# The C++ test builds these files in a temporary directory and validates `root`; the Java test
-# passes the whole `files` list to GameFolderValidator.validate, which finds the Zero Hour folder.
+# Both tests build these files in a temporary directory, then validate the `root` sub-path (the
+# folder the engine is rooted at); with `-`, the picked tree itself is validated.
 OK	-	INIZH.big;Textures.big
 OK	-	INIZH.big;ZH_Generals/Textures.big
 OK	-	INIZH.big;Command & Conquer(tm) Generals/Textures.big

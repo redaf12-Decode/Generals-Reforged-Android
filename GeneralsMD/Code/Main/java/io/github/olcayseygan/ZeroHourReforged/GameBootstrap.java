@@ -2,13 +2,11 @@
  * GameBootstrap for Zero Hour Reforged (Android)
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
- *
- * Ported from the Android port's storage implementation (Generals-Reforged,
- * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/GameBootstrap.java).
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
 import android.content.Context;
+import android.os.Environment;
 import android.util.Log;
 
 import java.io.File;
@@ -16,18 +14,23 @@ import java.io.File;
 /**
  * Everything that has to be true before the engine starts, in one place.
  *
- * <p>The order matters and is the point of this class: the game folder must exist and be complete
- * (the engine is rooted at it), the packaged defaults must be in it (the engine reads them from its
- * working directory), and the user data directory and its subdirectories must be writable (the
- * engine writes saves, replays, logs and its settings there). Any of those failing is reported as the
- * exact path, so the launcher can show the player what to fix.
+ * <p>The order matters and is the point of this class: shared storage must be authorized, the
+ * selected game folder must exist and be complete (the engine is rooted at it and reads it
+ * directly), the application's own external directories must be creatable, and the user-data
+ * directory under {@code /storage/emulated/0/zerohourReforged} must be writable (the engine writes
+ * saves, replays, logs and its settings there).  Any of those failing is reported as the exact
+ * path, so the launcher can show the player what to fix.
+ *
+ * <p>Nothing is copied: the game installation stays where the player installed it.  The APK's own
+ * overlay is extracted by the native start-up into {@link #appStoragePath(Context)}, which is
+ * application storage, not the installation.
  *
  * <p>The native start-up repeats the checks and is the authority; this is the last look the
  * application takes, with a message the player can read.
  */
 public final class GameBootstrap {
 
-    private static final String TAG = "ZH.GameBootstrap";
+    private static final String TAG = "GeneralsAndroid";
 
     private GameBootstrap() {
     }
@@ -37,66 +40,112 @@ public final class GameBootstrap {
         public final boolean ok;
         /** The exact failing path and the reason, when {@code ok} is false. */
         public final String failure;
+        /** The folder the engine is rooted at: the player's own installation. */
         public final File gameRoot;
+        /** A separately chosen base game, or null when it is beside Zero Hour. */
+        public final File generalsRoot;
+        /** The application's own external files directory. */
+        public final File appStorage;
+        /** The engine's user-data directory ({@code .../zerohourReforged}). */
+        public final File userData;
 
-        Result(boolean ok, String failure, File gameRoot) {
+        Result(boolean ok, String failure, File gameRoot, File generalsRoot, File appStorage, File userData) {
             this.ok = ok;
             this.failure = failure;
             this.gameRoot = gameRoot;
+            this.generalsRoot = generalsRoot;
+            this.appStorage = appStorage;
+            this.userData = userData;
         }
     }
 
     /**
-     * Prepares the game folder, the packaged defaults and the user data directory for this launch.
-     * Idempotent: on a later launch it copies nothing and creates nothing.
+     * Prepares the selected installation, the application directories and the user-data directory
+     * for this launch.  Idempotent: on a later launch it creates nothing.
      */
     public static Result prepare(Context context) {
-        File gameRoot = GameFolderStore.engineRoot(context);
+        File gameRoot = GameFolderStore.gamePath(context);
+        File generalsRoot = GameFolderStore.generalsPath(context);
 
-        StoragePreflight.Result game = StoragePreflight.verifyGameData(gameRoot);
-        if (!game.ok) {
-            Log.e(TAG, game.failure);
-            return new Result(false, game.failure, gameRoot);
+        if (!StorageAccess.hasAccess(context)) {
+            String failure = "Zero Hour Reforged does not have access to shared storage. "
+                    + "Grant \"All files access\" so the game can read its installation and write "
+                    + "your saves to zerohourReforged.";
+            Log.e(TAG, "SELECTED_GAME_STORAGE: " + failure);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null);
         }
 
-        // The engine is about to be rooted here, and it checks the same layouts (PosixInstallRoot.cpp
-        // and the shared install-layout cases).  A staged copy missing the base game's Textures.big
-        // must stop here, with the launcher's words, not after the engine has started.
-        GameFolderValidator.Verdict staged = GameFolderStore.stagedValidation(context);
-        if (!staged.isOk()) {
-            String failure = "The staged copy is incomplete. " + messageFor(staged.result);
-            Log.e(TAG, failure);
-            return new Result(false, failure, gameRoot);
+        GameFolderValidator.Verdict verdict = GameFolderValidator.validate(gameRoot, generalsRoot);
+        if (!verdict.isOk()) {
+            String failure = messageFor(verdict.result, gameRoot);
+            Log.e(TAG, "SELECTED_GAME_STORAGE: " + failure);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null);
         }
-        Log.i(TAG, "the staged copy holds both games; the engine is rooted at "
-                + gameRoot.getAbsolutePath());
+        Log.i(TAG, "SELECTED_GAME_STORAGE: the engine reads " + gameRoot.getAbsolutePath()
+                + (generalsRoot != null ? " with the base game at " + generalsRoot.getAbsolutePath() : ""));
 
-        AssetDeployer.Result deployed = AssetDeployer.deploy(context, gameRoot);
-        if (!deployed.ok) {
-            Log.e(TAG, deployed.failure);
-            return new Result(false, deployed.failure, gameRoot);
+        File appStorage = context.getExternalFilesDir(null);
+        if (appStorage == null) {
+            String failure = "The app's own external storage is unavailable. Android did not provide "
+                    + "Android/data/" + context.getPackageName() + "/files; the game cannot start "
+                    + "without it.";
+            Log.e(TAG, "APPLICATION_STORAGE: " + failure);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null);
         }
+        StoragePreflight.Result app = StoragePreflight.prepare(AppStorage.appDirectories(appStorage));
+        if (!app.ok) {
+            Log.e(TAG, "APPLICATION_STORAGE: " + app.failure);
+            return new Result(false, app.failure, gameRoot, generalsRoot, appStorage, null);
+        }
+        Log.i(TAG, "APPLICATION_STORAGE: " + appStorage.getAbsolutePath()
+                + " (created " + app.created.size() + " director" + (app.created.size() == 1 ? "y" : "ies") + ")");
 
-        StoragePreflight.Result userData = StoragePreflight.prepare(context.getFilesDir());
-        if (!userData.ok) {
-            Log.e(TAG, userData.failure);
-            return new Result(false, userData.failure, gameRoot);
+        File shared = Environment.getExternalStorageDirectory();
+        if (shared == null) {
+            String failure = "Shared storage is not available, so the user-data directory "
+                    + "zerohourReforged cannot be reached.";
+            Log.e(TAG, "USER_DATA_STORAGE: " + failure);
+            return new Result(false, failure, gameRoot, generalsRoot, appStorage, null);
         }
-        return new Result(true, null, gameRoot);
+        File userData = AppStorage.userDataRoot(shared);
+        StoragePreflight.Result user = StoragePreflight.prepare(AppStorage.userDataDirectories(shared));
+        if (!user.ok) {
+            Log.e(TAG, "USER_DATA_STORAGE: " + user.failure);
+            return new Result(false, user.failure, gameRoot, generalsRoot, appStorage, userData);
+        }
+        Log.i(TAG, "USER_DATA_STORAGE: 0/" + AppStorage.USER_DATA_DIR + " -> "
+                + userData.getAbsolutePath() + " (created " + user.created.size() + ")");
+
+        return new Result(true, null, gameRoot, generalsRoot, appStorage, userData);
     }
 
-    /** The words for a verdict the staged copy got, for the launcher to show. */
-    public static String messageFor(GameFolderValidator.Result result) {
+    /** The application's own external files directory, or null when Android does not provide one. */
+    public static String appStoragePath(Context context) {
+        File directory = context != null ? context.getExternalFilesDir(null) : null;
+        return directory != null ? directory.getAbsolutePath() : null;
+    }
+
+    /** The engine's user-data directory, or null when shared storage is unavailable. */
+    public static String userDataPath(Context context) {
+        File shared = Environment.getExternalStorageDirectory();
+        return shared != null ? AppStorage.userDataRoot(shared).getAbsolutePath() : null;
+    }
+
+    /** The words for a verdict, for the launcher to show. */
+    public static String messageFor(GameFolderValidator.Result result, File folder) {
+        String path = folder != null ? folder.getAbsolutePath() : "the selected folder";
         switch (result) {
+            case NOT_A_FOLDER:
+                return path + " is not a readable folder. Pick the folder Command & Conquer "
+                        + "Generals Zero Hour is installed in.";
             case NO_ZERO_HOUR:
-                return "No " + GameFolderValidator.ZERO_HOUR_ARCHIVE + " was found in that folder. "
-                        + "Pick the folder Command & Conquer Generals Zero Hour is installed in - "
+                return "No " + GameFolderValidator.ZERO_HOUR_ARCHIVE + " was found in " + path
+                        + ". Pick the folder Command & Conquer Generals Zero Hour is installed in - "
                         + "the one that holds INIZH.big.";
             case NO_BASE_GAME:
                 return "Zero Hour is there, but the original Command & Conquer Generals' "
                         + GameFolderValidator.BASE_GAME_ARCHIVE + " is not beside it. Pick the "
-                        + "folder that holds both games, or the Zero Hour folder with Generals in "
-                        + "the same parent.";
+                        + "folder that holds both games, or choose the Generals folder separately.";
             default:
                 return "";
         }

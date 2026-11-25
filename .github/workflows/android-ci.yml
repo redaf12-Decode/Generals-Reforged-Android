@@ -157,8 +157,8 @@ jobs:
       - name: Install APK
         run: |
           adb install -r build-android/ZeroHourReforged.apk
-          # No storage permission is declared: the launcher stages the picked folder into the app's
-          # own storage through the Storage Access Framework.
+          # All files access is declared: the picker browses real folders and the engine reads the
+          # selected installation where it is.  Nothing is copied into the app.
 
       # --- Launcher smoke test ---
       # The launcher/setup screen is the application's entry point, and the game is started by it
@@ -177,7 +177,7 @@ jobs:
           adb shell am start \
             -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
           sleep 5
-          timeout 60 adb logcat -d -s ZeroHourReforged:V \
+          timeout 60 adb logcat -d -s GeneralsAndroid:V \
             | grep -F "returning to the launcher" \
             || { echo "::error::a game start without a folder did not return to the launcher"; exit 1; }
 
@@ -198,9 +198,11 @@ jobs:
           python3 GeneralsMD/Code/Tools/verify-android-themes.py \
             --apk build-android/ZeroHourReforged.apk --aapt "$BT/aapt"
           grep -F "android.intent.category.LAUNCHER" manifest.xmltree
-          # The launcher stages the picked folder through the SAF picker; no storage permission.
-          if grep -qE "MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" manifest.xmltree; then
-            echo "::error::the APK declares a storage permission; the launcher stages the picked folder instead"
+          # The picker browses real folders; the engine reads the selected installation in place.
+          grep -q "MANAGE_EXTERNAL_STORAGE" manifest.xmltree \
+            || { echo "::error::the APK does not declare MANAGE_EXTERNAL_STORAGE"; exit 1; }
+          if grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" manifest.xmltree; then
+            echo "::error::the APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
             exit 1
           fi
 

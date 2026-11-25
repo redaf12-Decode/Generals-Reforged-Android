@@ -66,7 +66,7 @@ enum PosixInstallCheck
 /// also looked for through Registry.ini's Generals InstallPath when `registryFile` names one.
 PosixInstallCheck PosixCheckInstallFolder( const std::string &folder, const std::vector<std::string> &forbidden );
 PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const std::vector<std::string> &forbidden,
-	const std::string &registryFile );
+	const std::string &registryFile, const std::string &generalsFolder = std::string() );
 
 /// The sentence a player reads for a check that failed, naming the folder.
 std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string &folder );

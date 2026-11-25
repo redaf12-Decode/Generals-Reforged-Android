@@ -40,7 +40,7 @@ import java.lang.ref.WeakReference;
  */
 final class AudioFocusController implements AudioManager.OnAudioFocusChangeListener {
 
-    private static final String TAG = "ZeroHourReforged";
+    private static final String TAG = "GeneralsAndroid";
 
     /** What the owner does when the sound must stop, and when it may start again. */
     interface Listener {

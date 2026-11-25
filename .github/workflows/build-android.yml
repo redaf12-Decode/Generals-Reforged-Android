@@ -233,7 +233,7 @@ jobs:
         shell: bash
         env:
           # Compiled into BuildConfig.SOURCE_COMMIT and logged by NativeApplication as its first
-          # line, so `adb logcat -s ZeroHourReforged` names the commit an installed APK came from.
+          # line, so `adb logcat -s GeneralsAndroid` names the commit an installed APK came from.
           ZH_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -303,12 +303,16 @@ jobs:
           # the ids are resolved back to names by the verifier instead of grepped.
           python3 GeneralsMD/Code/Tools/verify-android-themes.py --apk "${APK}" --aapt "${AAPT}"
 
-          # No storage permission: the launcher copies the folder the player picks through the
-          # Storage Access Framework into the app's own storage, and the engine is rooted there.
+          # The engine reads its .big archives through POSIX calls and needs a real path, so the
+          # app browses real folders and holds All files access.  MANAGE_EXTERNAL_STORAGE must be
+          # declared; the legacy READ/WRITE pair must not be (minSdk 34 makes it dead weight).
           PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"
-          if printf '%s\n' "${PERMISSIONS}" | grep -qE \
-              "MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
-            echo "::error::The APK declares a storage permission; the launcher stages the picked folder instead"
+          if ! printf '%s\n' "${PERMISSIONS}" | grep -q "MANAGE_EXTERNAL_STORAGE"; then
+            echo "::error::The APK does not declare MANAGE_EXTERNAL_STORAGE; the engine cannot read the selected installation"
+            exit 1
+          fi
+          if printf '%s\n' "${PERMISSIONS}" | grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
+            echo "::error::The APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
             exit 1
           fi
 
@@ -414,7 +418,7 @@ jobs:
           - Application package and launch activity
           - Min SDK and target SDK
           - Vulkan feature declaration
-          - No storage permission is declared (the folder is staged through the SAF picker)
+          - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
           - libgenerals.so is present
           - libc++_shared.so is present
           - Only the arm64-v8a ABI is packaged

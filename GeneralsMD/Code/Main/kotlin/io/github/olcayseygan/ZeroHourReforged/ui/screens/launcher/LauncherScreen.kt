@@ -78,7 +78,7 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
  * @param onDismissError acknowledges [error] and clears it.
  */
 /** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
-private const val TAG = "ZeroHourReforged"
+private const val TAG = "GeneralsAndroid"
 
 @Composable
 fun LauncherScreen(
@@ -94,6 +94,9 @@ fun LauncherScreen(
     onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)? = null,
     error: String? = null,
     onDismissError: () -> Unit = {},
+    rationale: String? = null,
+    onRationaleContinue: () -> Unit = {},
+    onRationaleDismiss: () -> Unit = {},
 ) {
     // The confirmation is screen-local: it is a question about one tap, not part of the
     // installation state, and the Activity never needs to know it was asked.
@@ -107,6 +110,17 @@ fun LauncherScreen(
             title = stringResource(R.string.setup_problem_title),
             message = error,
             onDismiss = onDismissError,
+        )
+    }
+
+    if (rationale != null) {
+        ConfirmDialog(
+            title = stringResource(R.string.setup_permission_title),
+            message = rationale,
+            dismissText = stringResource(R.string.setup_permission_dismiss),
+            confirmText = stringResource(R.string.setup_permission_continue),
+            onConfirm = onRationaleContinue,
+            onDismiss = onRationaleDismiss,
         )
     }
 

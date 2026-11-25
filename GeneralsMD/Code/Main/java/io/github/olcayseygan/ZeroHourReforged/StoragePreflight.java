@@ -2,9 +2,6 @@
  * StoragePreflight for Zero Hour Reforged (Android)
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
- *
- * Ported from the Android port's storage implementation (Generals-Reforged,
- * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/StoragePreflight.java).
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
@@ -18,18 +15,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Makes the engine's storage ready before the engine starts, and says which path failed when it
- * cannot.
- *
- * <p>The native start-up ({@code PosixMain.cpp}, {@code establishUserDataStorage}) does the same
- * work and is the authority - it is the code that actually runs on a device, and it reports the
- * {@code errno}. This class runs first, in the launcher, for two reasons: a failure reaches the
- * player as a message on the setup screen instead of a silent exit, and the write/read/delete test
- * happens before the activity switch rather than inside the game's start-up.
+ * Makes the directories the engine needs before it starts, and proves each one can hold a file.
  *
  * <p>Nothing here touches a file it did not create: the probe writes one name of its own, reads it
- * back, and removes it. An existing save, replay, {@code Options.ini} or {@code Registry.ini} is left
- * exactly as it is - the directories are only ever made, never cleared.
+ * back, and removes it.  An existing save, replay, {@code Options.ini} or {@code Registry.ini} is
+ * left exactly as it is - the directories are only ever made, never cleared.
  *
  * <p>Pure Java, so the rule is unit-tested on the host (the probe is the same {@link File} API the
  * device uses).
@@ -60,68 +50,37 @@ public final class StoragePreflight {
     }
 
     /**
-     * Creates the user data directory and its four subdirectories and proves each one can hold a
-     * file: write, read back, compare, remove.
+     * Creates each directory and proves it can hold a file: write, read back, compare, remove.
      *
-     * <p>All five are checked rather than only the root, because that is what the engine uses: a
-     * {@code Save} that exists but cannot be written is the failure this is for, and {@code mkdir}
-     * succeeding does not prove it.
+     * <p>Every directory is checked rather than only the root, because that is what the engine
+     * uses: a {@code Save} that exists but cannot be written is the failure this is for, and
+     * {@code mkdir} succeeding does not prove it.
      */
-    public static Result prepare(File filesDir) {
+    public static Result prepare(List<File> directories) {
         List<String> created = new ArrayList<>();
-        if (filesDir == null) {
-            return new Result(false, "No internal storage directory was given.", created);
+        if (directories == null || directories.isEmpty()) {
+            return new Result(false, "No storage directory was given.", created);
         }
-        for (File directory : InternalStorageLayout.userDataDirectories(filesDir)) {
+        for (File directory : directories) {
+            if (directory == null) {
+                return new Result(false, "A required storage directory is missing.", created);
+            }
             if (directory.isDirectory()) {
                 continue;
             }
             if (!directory.mkdirs() && !directory.isDirectory()) {
                 return new Result(false, "Could not create " + directory.getAbsolutePath()
-                        + ". The app's internal storage is unavailable or full.", created);
+                        + ". Shared storage is unavailable or full.", created);
             }
             created.add(directory.getAbsolutePath());
         }
-        for (File directory : InternalStorageLayout.userDataDirectories(filesDir)) {
+        for (File directory : directories) {
             String failure = probe(directory);
             if (failure != null) {
                 return new Result(false, failure, created);
             }
         }
         return new Result(true, null, created);
-    }
-
-    /**
-     * Whether the staged game folder can be played from: it is a directory, and Zero Hour's
-     * {@code INIZH.big} is in it.
-     *
-     * <p>The archive test is case-insensitive, matching the engine's own case-insensitive lookup
-     * ({@code zh_access}) and {@link GameFolderValidator}. The base game is checked by
-     * {@link GameFolderValidator} when the folder is picked, and by the engine when it loads; this is
-     * the last look before the engine starts.
-     */
-    public static Result verifyGameData(File gameRoot) {
-        List<String> none = new ArrayList<>();
-        if (gameRoot == null) {
-            return new Result(false, "No game folder is staged.", none);
-        }
-        if (!gameRoot.isDirectory()) {
-            return new Result(false, "The game folder " + gameRoot.getAbsolutePath()
-                    + " does not exist. Pick the Zero Hour folder again.", none);
-        }
-        String[] children = gameRoot.list();
-        if (children == null) {
-            return new Result(false, "The game folder " + gameRoot.getAbsolutePath()
-                    + " cannot be read. Pick the Zero Hour folder again.", none);
-        }
-        for (String child : children) {
-            if (child.equalsIgnoreCase(GameFolderValidator.ZERO_HOUR_ARCHIVE)) {
-                return new Result(true, null, none);
-            }
-        }
-        return new Result(false, "The game folder " + gameRoot.getAbsolutePath()
-                + " has no " + GameFolderValidator.ZERO_HOUR_ARCHIVE
-                + ". The copy is incomplete; pick the Zero Hour folder again.", none);
     }
 
     /** Writes, reads back and removes the probe; null when the directory can hold a file. */

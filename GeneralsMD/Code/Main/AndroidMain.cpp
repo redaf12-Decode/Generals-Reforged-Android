@@ -130,8 +130,34 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays);
 static Bool takeOneCopyLockAndroid(void);
 
 // JNI and storage =====================================================================
-/** The activity, its asset manager and the internal files directory, from SDL.  SDLActivity has
- *  already loaded this library and called us on its own thread, so both are available here. */
+/** A String-returning, no-argument method of the activity, or "" when it is absent or answered null. */
+static std::string callActivityString(JNIEnv *env, jobject activity, jclass activityClass, const char *name)
+{
+    jmethodID method = env->GetMethodID(activityClass, name, "()Ljava/lang/String;");
+    if (method == NULL) {
+        LOGE("Activity.%s() is missing", name);
+        return std::string();
+    }
+    jstring value = (jstring)env->CallObjectMethod(activity, method);
+    if (value == NULL)
+        return std::string();
+    const char *chars = env->GetStringUTFChars(value, NULL);
+    std::string result = chars != NULL ? chars : "";
+    if (chars != NULL)
+        env->ReleaseStringUTFChars(value, chars);
+    env->DeleteLocalRef(value);
+    return result;
+}
+
+/** The activity, its asset manager, the application's external files directory and the user-data
+ *  directory, from the Java side.  SDLActivity has already loaded this library and called us on its
+ *  own thread, so all of them are available here.
+ *
+ *  The paths are not guessed: GameBootstrap (Main/java) computes them with Android's own APIs -
+ *  Context.getExternalFilesDir(null) and Environment.getExternalStorageDirectory()/zerohourReforged -
+ *  and the two sides agree by construction.  There is deliberately no fallback to the old internal
+ *  /data/user/0 directory: if the application's external directory is unavailable the game must stop
+ *  with a message, not quietly write where the player cannot reach. */
 static void androidSetupJni(void)
 {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
@@ -146,36 +172,51 @@ static void androidSetupJni(void)
         g_activity = env->NewGlobalRef(activity);
         env->DeleteLocalRef(activity);
     }
-
-    const char *internal = SDL_GetAndroidInternalStoragePath();
-    g_internalDataPath = internal != NULL ? internal : "";
-    LOGI("internal storage: %s", g_internalDataPath.c_str());
-
-    // The engine's user data directory, named before anything asks for it.
-    //
-    // Android has no HOME: bionic carries none, and an app's uid has no passwd entry, so
-    // findHomeDirectory (EarlyOptions.h) answers nothing and findUserDataDirectory - which every
-    // write the engine makes goes through: Options.ini, Registry.ini, saves, replays, the crash
-    // report, the one-copy lock - answers nothing either. ZH_USER_DATA_DIR is the engine's own
-    // override and names the directory itself, so it is set to exactly the path the launcher made
-    // (InternalStorageLayout.userDataRoot in Main/java): the two agree by construction instead of
-    // both guessing. HOME is pointed at internal storage too, for anything that reads it directly.
-    // findUserDataDirectory decides once per process, so this must happen before the engine's
-    // first write - and it does: androidSetupJni runs before any engine initialisation.
-    if (!g_internalDataPath.empty()) {
-        const std::string userData = g_internalDataPath + "/Command and Conquer Generals Zero Hour Data";
-        if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
-            LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
-        if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
-            LOGW("could not set HOME to %s", g_internalDataPath.c_str());
-        LOGI("user data: %s", userData.c_str());
-    }
-
     if (g_activity == NULL) {
         LOGE("no activity: SDL_AndroidGetActivity returned NULL");
         return;
     }
+
     jclass activityClass = env->GetObjectClass(g_activity);
+    const std::string appStorage = callActivityString(env, g_activity, activityClass, "getAppStoragePath");
+    const std::string userData = callActivityString(env, g_activity, activityClass, "getUserDataPath");
+
+    if (!appStorage.empty()) {
+        g_internalDataPath = appStorage;
+        LOGI("APPLICATION_STORAGE: %s", g_internalDataPath.c_str());
+    } else {
+        g_internalDataPath.clear();
+        LOGE("APPLICATION_STORAGE: the activity returned no external files directory; the game cannot start");
+    }
+
+    // Android has no HOME: bionic carries none, and an app's uid has no passwd entry, so
+    // findHomeDirectory (EarlyOptions.h) answers nothing and findUserDataDirectory - which every
+    // write the engine makes goes through: Options.ini, Registry.ini, saves, replays, the crash
+    // report, the one-copy lock - answers nothing either.  ZH_USER_DATA_DIR is the engine's own
+    // override and names the directory itself; it is set to exactly the path the launcher made
+    // (AppStorage.userDataRoot in Main/java), so the engine reads and writes the existing
+    // 0/zerohourReforged files instead of an empty private directory.  HOME is pointed at
+    // application storage for anything that reads it directly.  findUserDataDirectory decides once
+    // per process, so this must happen before the engine's first write - and it does:
+    // androidSetupJni runs before any engine initialisation.
+    if (!userData.empty()) {
+        if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
+            LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
+        else
+            LOGI("USER_DATA_STORAGE: 0/zerohourReforged -> %s", userData.c_str());
+    } else {
+        LOGE("USER_DATA_STORAGE: the activity returned no user-data directory");
+    }
+    if (!g_internalDataPath.empty()) {
+        if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
+            LOGW("could not set HOME to %s", g_internalDataPath.c_str());
+        // SDL opens the controller database relative to the process's working directory.  The
+        // working directory is the player's installation, which must not be written to, so the
+        // packaged database in the app overlay is named directly.
+        const std::string controllerDb = g_internalDataPath + "/overlay/gamecontrollerdb.txt";
+        SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str());
+    }
+
     jmethodID getAssets = env->GetMethodID(activityClass, "getAssets", "()Landroid/content/res/AssetManager;");
     if (getAssets != NULL) {
         jobject assets = env->CallObjectMethod(g_activity, getAssets);
@@ -573,15 +614,17 @@ int main(int argc, char *argv[])
 static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot)
 {
     // The folder comes from the launcher, and only from the launcher: it picked the player's Zero Hour
-    // folder, validated it, staged it into internal storage, and passes that staged copy's path as
-    // "-root <folder>" through SDL's arguments.  There is no known place to guess and no picker to open
-    // here - PosixChooseInstallRoot's Android branch answers from those arguments or not at all.
+    // folder, validated it, and passes its real path as "-root <folder>" (and a separately chosen base
+    // game as "-generals <folder>") through SDL's arguments.  There is no known place to guess and no
+    // picker to open here - PosixChooseInstallRoot's Android branch answers from those arguments or not
+    // at all.
     PosixInstallRequest request;
     request.executableDirectory = g_internalDataPath;
     request.insideAppBundle = true;
     request.home = g_internalDataPath;
 
-    request.forbidden.push_back(g_internalDataPath);
+    if (!g_internalDataPath.empty())
+        request.forbidden.push_back(g_internalDataPath);
 
     std::vector<std::string> overlays;
     chooseOverlaysAndroid(overlays);
@@ -589,15 +632,15 @@ static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoo
 
     char registry[4096];
     request.registryFile = findRegistryFile(registry, sizeof(registry)) ? registry : "";
-    // The staged copy is the install: it must contain the base game, not lean on a desktop path.
+    // The selected folder is the install: it must contain the base game, not lean on a desktop path.
     request.validateAgainstRegistry = false;
 
-    // The arguments SDL delivered, in their order, one string each: "-root" and the staged folder stay two
-    // arguments, and a folder with spaces in its name stays one.  This is the whole of the hand-off on the
-    // native side; nothing is re-derived from a preference or a default.
+    // The arguments SDL delivered, in their order, one string each: "-root" and the selected folder stay
+    // two arguments, and a folder with spaces in its name stays one.  This is the whole of the hand-off on
+    // the native side; nothing is re-derived from a preference or a default.
     request.arguments = PosixInstallArguments(argc, argv);
-    // What the launcher staged was validated before it was staged, so an explicit -root here has to be
-    // that install: a folder that merely exists is not enough to start the engine on.
+    // What the launcher selected was validated before the engine started, so an explicit -root here has
+    // to be that install: a folder that merely exists is not enough to start the engine on.
     request.validateArgumentRoot = true;
 
     // The launcher owns the picker; the desktop chooser is not used on Android.

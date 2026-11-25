@@ -169,8 +169,12 @@ bool isGeneralsFolder( const std::string &generals )
 	return holds( generals, BASE_GAME_ARCHIVE ) || holds( join( generals, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE );
 }
 
-bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile )
+bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile, const std::string &generalsFolder )
 {
+	// An explicit -generals folder (the Android launcher's second picker) wins over the places the
+	// engine guesses, because the player named it.
+	if (!generalsFolder.empty() && isGeneralsFolder( generalsFolder ))
+		return true;
 	for (size_t i = 0; i < sizeof( BASE_GAME_FOLDERS ) / sizeof( BASE_GAME_FOLDERS[0] ); ++i)
 	{
 		const std::string base = join( zeroHour, BASE_GAME_FOLDERS[i] );
@@ -247,11 +251,11 @@ enum ArgumentRoot
 	ARGUMENT_ROOT_EMPTY                     ///< -root followed by an empty string
 };
 
-ArgumentRoot argumentRoot( const std::vector<std::string> &arguments, std::string &folder )
+ArgumentRoot argumentRoot( const std::vector<std::string> &arguments, std::string &folder, const char *option = "-root" )
 {
 	for (size_t i = 0; i < arguments.size(); ++i)
 	{
-		if (strcasecmp( arguments[i].c_str(), "-root" ) != 0)
+		if (strcasecmp( arguments[i].c_str(), option ) != 0)
 			continue;
 		if (i + 1 >= arguments.size())
 			return ARGUMENT_ROOT_WITHOUT_FOLDER;
@@ -269,7 +273,7 @@ PosixInstallCheck PosixCheckInstallFolder( const std::string &folder, const std:
 }
 
 PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const std::vector<std::string> &forbidden,
-	const std::string &registryFile )
+	const std::string &registryFile, const std::string &generalsFolder )
 {
 	const std::string real = realOf( folder );
 	if (real.empty() || !isFolder( real ))
@@ -282,7 +286,7 @@ PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const 
 	}
 	if (!holds( real, ZERO_HOUR_ARCHIVE ))
 		return INSTALL_NO_ZERO_HOUR;
-	if (!holdsBaseGame( real, registryFile ))
+	if (!holdsBaseGame( real, registryFile, generalsFolder ))
 		return INSTALL_NO_BASE_GAME;
 	return INSTALL_OK;
 }
@@ -359,6 +363,26 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 	choice.writeInstallPath = false;
 	choice.writeGeneralsInstallPath = false;
 
+	// 0. -generals: an explicit base-game folder, when the launcher's second picker was used.
+	std::string generalsArgument;
+	const ArgumentRoot generalsRoot = argumentRoot( request.arguments, generalsArgument, "-generals" );
+	if (generalsRoot == ARGUMENT_ROOT_WITHOUT_FOLDER || generalsRoot == ARGUMENT_ROOT_EMPTY)
+	{
+		choice.problem = "The -generals option needs the base game's folder after it: -generals <folder>.";
+		return false;
+	}
+	if (generalsRoot == ARGUMENT_ROOT_OK)
+	{
+		if (!isFolder( generalsArgument ))
+			choice.problem = "\"" + generalsArgument + "\" is not a folder.";
+		else if (!isGeneralsFolder( generalsArgument ))
+			choice.problem = "\"" + generalsArgument + "\" is not the original Command & Conquer Generals folder: "
+				"it has no " + std::string( BASE_GAME_ARCHIVE ) + ".";
+		if (!choice.problem.empty())
+			return false;
+		choice.generals = realOf( generalsArgument );
+	}
+
 	// 1. -root: what the caller named, and the only answer a start with one gets.  A broken -root ends
 	//    the start with the reason instead of falling through to a folder the player did not name.
 	std::string argument;
@@ -383,7 +407,8 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 			const std::string validationRegistry =
 				request.validateAgainstRegistry ? request.registryFile : std::string();
 			const PosixInstallCheck check = request.validateArgumentRoot
-				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), validationRegistry )
+				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), validationRegistry,
+					choice.generals )
 				: INSTALL_OK;
 			if (check != INSTALL_OK)
 				choice.problem = PosixInstallCheckMessage( check, argument );
@@ -398,6 +423,9 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		}
 		choice.root = argument;
 		choice.source = ROOT_FROM_ARGUMENT;
+		// The engine finds a separately chosen base game through Registry.ini's Generals\\InstallPath
+		// (Win32BIGFileSystem::init), so record it when the launcher supplied one.
+		choice.writeGeneralsInstallPath = !choice.generals.empty();
 #if defined(ZH_PLATFORM_ANDROID)
 		LOGI( "-root accepted: %s", choice.root.c_str() );
 #endif

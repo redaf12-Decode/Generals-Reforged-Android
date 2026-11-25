@@ -100,12 +100,14 @@ launcher.
 ### Command-line arguments (via intent extras)
 
 For a developer run, start the game directly with the folder it is to be rooted at
-(`-root` takes a real path holding `INIZH.big` - the staged copy, or any folder the app can read):
+(`-root` takes a real path holding `INIZH.big` - the player's installation, or any folder the app
+can read with All files access).  A base game installed somewhere else follows as
+`-generals <folder>`:
 
 ```bash
 adb shell am start \
   -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity \
-  --es "args" "-root /data/user/0/io.github.olcayseygan.ZeroHourReforged/files/gamedata -offscreen -xres 1920 -yres 1080 -headless"
+  --es "args" "-root /storage/emulated/0/Games/Command & Conquer Generals Zero Hour -offscreen -xres 1920 -yres 1080 -headless"
 ```
 
 A `-root` given here wins over the stored one, and the activity still refuses to start the engine
@@ -118,38 +120,28 @@ Available arguments:
 - `-nologo` `-novideo` `-noaudio` - Disable features
 - `-writableRoot` - Allow writing to install root (testing only)
 
-### First Launch: Choose the Zero Hour Folder
+### First Launch: Authorize Storage, Then Choose the Zero Hour Folder
 
-The app declares **no storage permission**. The engine reads its archives by path
-(`open`/`opendir`/`chdir`), and the system folder picker hands back a `content://` URI, so the
-launcher copies the folder the player picks into the app's own internal storage and roots the
-engine at that copy:
+The engine reads its archives by path (`open`/`opendir`/`chdir`), and a Storage Access Framework
+picker hands back a `content://` URI, which is not a path.  The port therefore browses real folders
+and holds **All files access** (`MANAGE_EXTERNAL_STORAGE`); nothing is copied:
 
-1. **Choose game folder** opens Android's Storage Access Framework picker
-   (`ACTION_OPEN_DOCUMENT_TREE`). The read grant is taken as a persistable one, so it survives a
-   restart and the picker runs once.
-2. Pick the Zero Hour folder (the one holding `INIZH.big`), or the folder that holds both games -
+1. **Choose game folder** first shows an explanation, then opens the system's "All files access"
+   screen for this app.  The folder picker is opened only after the grant is held.
+2. The picker (`GameFolderPickerActivity`) starts at shared storage and navigates real directories.
+   Pick the Zero Hour folder (the one holding `INIZH.big`), or the folder that holds both games -
    Steam installs Zero Hour and the original Generals as siblings, and both layouts are accepted.
-3. What the tree holds is read first and validated: a folder with no `INIZH.big` is refused
-   before anything is copied. The copy itself is incremental (`GameDataStaging`), so the first run
-   copies the installation into `<files>/gamedata` and later runs copy only what changed. A
-   progress bar shows the megabytes; an interrupted copy resumes rather than restarting, and a
-   copy that would not fit is refused with the free space named.
-4. The staged copy is checked for Zero Hour and for the original Generals' `Textures.big` (in the
-   folder, in `ZH_Generals/`, in a sibling Generals folder, or in a First Decade subfolder). If
-   Generals is installed somewhere else entirely, **Choose the original Generals folder** stages it
-   into `ZH_Generals/` inside the Zero Hour copy, which is where the engine looks.
-5. **Launch game** runs `GameBootstrap` (staged folder present, packaged defaults deployed, user
-   data directories writable) and only then starts the game.
+3. The folder is validated in place: a folder with no `INIZH.big` is refused with the reason.  The
+   original Generals' `Textures.big` is looked for in the folder, in `ZH_Generals/`, in a sibling
+   Generals folder, or in a First Decade subfolder.  If Generals is installed somewhere else,
+   **Choose the original Generals folder** records that path separately (`-generals`).
+4. **Launch game** runs `GameBootstrap` (grant held, folder complete, application directories and
+   `zerohourReforged` writable) and only then starts the game.
 
-The picked trees are recorded in `game_folder` preferences in the app's files directory, and the
-staged copy lives in `<files>/gamedata`. If the folder is moved, deleted or its grant is revoked,
-the setup screen says so and asks for it again. **Forget folder and remove its copy** releases the
-grant and deletes the staged copy, so the space comes back.
-
-The player's installation is only ever read: the SAF grant is read-only, and everything the app
-writes (the staged copy, the packaged defaults, saves, replays, `Options.ini`, `Registry.ini`)
-goes into its own internal storage.
+The picked paths are recorded in `game_folder` preferences.  If the folder is moved or deleted, or
+the grant is revoked, the setup screen says so and asks for it again.  **Forget folder** forgets the
+paths; it never deletes the player's files.  The engine's root is marked read-only
+(`PosixPath_Set_Root_Read_Only`), so the installation is read, not changed.
 
 ## CI/CD
 
@@ -242,7 +234,7 @@ passes static validation, and has never been launched on a device or emulator.
 
 ### Platform Layer
 - `GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp` - Android-specific window creation, input
-- `GameEngineDevice/Source/PosixDevice/Install/PosixInstallRoot.cpp` - SAF folder picker for install root
+- `GameEngineDevice/Source/PosixDevice/Install/PosixInstallRoot.cpp` - install-root discovery and validation (`-root`, `-generals`)
 
 ### Renderer
 - SDL3 GPU → Vulkan (via SDL3's GPU API)
@@ -254,23 +246,22 @@ passes static validation, and has never been launched on a device or emulator.
 - Miles API layer unchanged
 
 ### Storage
-Everything lives under the app's internal files directory, the one place it may always write with
-no permission:
+Three roots, kept apart:
 
-- `<files>/gamedata/` - the staged copy of the folder the player picked through the system folder
-  picker (`SafTreeStager`, `GameDataStaging`), which is what the engine is rooted at (`-root`)
-- `<files>/gamedata/ZH_Generals/` - a separately chosen original Generals folder, when the two games
-  are not siblings
-- `<files>/Command and Conquer Generals Zero Hour Data/` - the engine's user data: `Save/`,
-  `Replays/`, `ArchivedReplays/`, `Logs/`, `Options.ini`, `Registry.ini`. `AndroidMain.cpp` names it
-  to the engine as `ZH_USER_DATA_DIR` before the engine starts, so the engine and
-  `InternalStorageLayout` agree by construction (`Android` has no `HOME`)
-- `<files>/overlay/` - the fork's own data, extracted from `assets/overlay` once
-- `<files>/deployed-assets.txt` - what `AssetDeployer` wrote into the game root, so a packaged
-  default is updated only when the app wrote it and nobody edited it since
+- **Selected game storage** - the folder the player picked, read where it is: the engine is rooted
+  there (`-root`).  Nothing is copied, and the root is read-only to the engine.
+- **Application storage** - `<external files>/` (`Android/data/<applicationId>/files`):
+  `overlay/` (the fork's own data and the packaged defaults, extracted from `assets/overlay` once),
+  `logs/`, `config/`, `ReforgedArt/` and the one-copy lock.  Application-owned only.
+- **User data** - `/storage/emulated/0/zerohourReforged` (the engine's logical
+  `0/zerohourReforged`): `Save/`, `Replays/`, `ArchivedReplays/`, `Logs/`, `Options.ini`,
+  `Registry.ini`.  `AndroidMain.cpp` names it to the engine as `ZH_USER_DATA_DIR` before the engine
+  starts, so existing saves are read and the engine never falls back to an empty private directory.
 
-No storage permission is declared: the folder the player picks is read through the picker's grant
-and copied, never opened by path.
+`MANAGE_EXTERNAL_STORAGE` is declared for the selected game storage and the user-data root.  It is a
+restricted permission on Google Play (a declaration form is required); this port is distributed as
+a sideloaded/F-Droid APK.  No media permission is declared: it would not grant access to an
+arbitrary game installation.
 ### Networking
 - LAN: UDP broadcast/multicast (Wi-Fi)
 - Online: mbedTLS + curl (TLS/HTTPS)
@@ -281,7 +272,7 @@ and copied, never opened by path.
 Ensure `ANDROID_NDK_HOME` points to NDK root (e.g., `/opt/android-ndk-r26d`)
 
 ### APK crashes on launch
-Check logs: `adb logcat | grep ZeroHourReforged`
+Check logs: `adb logcat -s GeneralsAndroid`
 Common issues:
 - Missing native libraries (check `jniLibs/arm64-v8a/`)
 - SDL3 initialization failure
@@ -291,10 +282,9 @@ Common issues:
 - Choose the folder again in the setup screen; it says what is missing
 - Folder must contain `INIZH.big`
 - Original Generals folder must have `Textures.big` (or `ZH_Generals/Textures.big`)
-- If the picker's grant was revoked (the folder moved, or the app's data was cleared), the screen
-  says "Access to the folder was lost": choose it again
-- `adb logcat -s ZeroHourReforged` shows the staging and launch decisions; the staged copy is under
-  `/data/user/0/io.github.olcayseygan.ZeroHourReforged/files/gamedata`
+- If All files access was revoked, the screen says so: grant it again, then choose the folder
+- `adb logcat -s GeneralsAndroid` shows the storage and launch decisions; the application-owned
+  files are under `/storage/emulated/0/Android/data/io.github.olcayseygan.ZeroHourReforged/files`
 
 ### Vulkan validation errors
 Set `VK_LAYER_PATH` and enable validation layers for debugging
@@ -327,5 +317,5 @@ The APK records the commit it was built from (`BuildConfig.SOURCE_COMMIT`, expor
 as `ZH_SOURCE_COMMIT`); `NativeApplication` logs it as its first line:
 
 ```bash
-adb logcat -s ZeroHourReforged | head -3
+adb logcat -s GeneralsAndroid | head -3
 ```
