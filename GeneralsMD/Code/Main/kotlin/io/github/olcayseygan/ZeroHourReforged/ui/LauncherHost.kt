@@ -141,9 +141,9 @@ class LauncherHost(
      * Shows the storage-authorization explanation.  [onContinue] runs when the player accepts it;
      * the Activity then opens the system's "All files access" screen.  Called on the UI thread only.
      */
-    fun showPermissionExplanation(message: String, onContinue: () -> Unit) {
+    fun showPermissionExplanation(message: String, onContinue: Runnable) {
         rationaleMessage = message
-        rationaleContinue = onContinue
+        rationaleContinue = { onContinue.run() }
     }
 
     private fun onAppearanceChange(mode: AppearanceMode, useDynamicColor: Boolean) {
