@@ -353,14 +353,22 @@ jobs:
             }
           done
 
-          # The native payload is the engine's own libraries, plus at most the Compose backport that
-          # app/build.gradle.kts documents (excluded today; allowed so re-enabling it does not need
-          # a change here).  Anything else means a dependency started shipping JNI code that
-          # nothing in this repository has vetted, and the AArch64 rule above would happily pass it.
+          # The native payload is the engine's own libraries, the C++ runtime, the Compose backport
+          # that app/build.gradle.kts documents, and any library that is actually required by a
+          # DT_NEEDED entry of a packaged library.  A random dependency's JNI code is still rejected;
+          # a real dynamically linked dependency staged by android-packages.sh is accepted.
+          declare -A APK_NEEDED=()
+          for lib in "${APK_LIBS[@]}"; do
+            while IFS= read -r dep; do
+              if [[ -n "${dep}" ]]; then
+                APK_NEEDED["${dep}"]=1
+              fi
+            done < <("${READELF}" -d "${lib}" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          done
           ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so "
           for lib in "${APK_LIBS[@]}"; do
             base="$(basename "${lib}")"
-            if [[ "${ALLOWED_LIBS}" != *" ${base} "* ]]; then
+            if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
               echo "::error::unexpected native library in the APK: ${base}"
               exit 1
             fi

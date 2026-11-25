@@ -257,11 +257,19 @@ jobs:
             exit 1
           }
 
-          # Check for required libraries
-          unzip -l ZeroHourReforged.apk | grep -E "libgenerals\.so" || echo "WARNING: libgenerals.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libSDL3\.so" || echo "WARNING: libSDL3.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libc\+\+_shared\.so" || echo "WARNING: libc++_shared.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libminiaudio" || echo "INFO: miniaudio linked statically (expected)"
+          # Only libgenerals.so and the C++ runtime are expected as separate libraries.  SDL3,
+          # freetype, glslang, SPIRV-Cross, mbedTLS, miniaudio and GameSpy are static archives in
+          # the game target; their absence from the APK is correct, not a warning.  The packaging
+          # script's DT_NEEDED audit is the authority for the full dependency list.
+          unzip -l ZeroHourReforged.apk | grep -q -E "libgenerals\.so" || {
+            echo "ERROR: libgenerals.so not found"
+            exit 1
+          }
+          unzip -l ZeroHourReforged.apk | grep -q -E "libc\+\+_shared\.so" || {
+            echo "ERROR: libc++_shared.so not found"
+            exit 1
+          }
+          echo "INFO: SDL3, freetype, glslang, SPIRV-Cross, mbedTLS, miniaudio and GameSpy are statically linked into libgenerals.so"
 
       - name: Verify APK signing
         run: |

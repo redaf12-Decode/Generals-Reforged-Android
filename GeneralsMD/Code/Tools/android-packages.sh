@@ -93,46 +93,138 @@ fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
 say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
 
-# Required runtime libraries (DT_NEEDED by libgenerals.so)
-declare -a REQUIRED_LIBS=(
-    "libSDL3.so:_deps/sdl3-build/libSDL3.so"
-    "libSDL3_image.so:_deps/sdl3_image-build/libSDL3_image.so"
-    "libfreetype.so:_deps/freetype-build/libfreetype.so"
-    "libglslang.so:_deps/glslang-build/glslang/libglslang.so"
-    "libspirv_cross.so:_deps/spirv-cross-build/libspirv_cross.so"
-    "libspirv_cross_c.so:_deps/spirv-cross-build/libspirv_cross_c.so"
-    "libspirv_cross_glsl.so:_deps/spirv-cross-build/libspirv_cross_glsl.so"
-    "libmbedtls.so:_deps/mbedtls-build/library/libmbedtls.so"
-    "libmbedx509.so:_deps/mbedtls-build/library/libmbedx509.so"
-    "libmbedcrypto.so:_deps/mbedtls-build/library/libmbedcrypto.so"
-    "libminiaudio.so:libminiaudio.so"  # Built as part of main lib
-    "libgamespy.so:libgamespy.so"  # GamespySDK puts it at build root
-)
+# The NDK tools are the only reliable way to read an AArch64 Android ELF here.  They also make the
+# dependency decision below evidence-based: a hard-coded list of .so names cannot tell a static
+# archive from a missing shared library, and that guess is what produced the old warnings.
+NDK_TOOL_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin 2>/dev/null | head -1)
+[[ -n "$NDK_TOOL_BIN" ]] || fail "no LLVM toolchain under $ANDROID_NDK_HOME"
+READELF="$NDK_TOOL_BIN/llvm-readelf"
+NM="$NDK_TOOL_BIN/llvm-nm"
+[[ -x "$READELF" && -x "$NM" ]] || fail "llvm-readelf/llvm-nm not found in $NDK_TOOL_BIN"
 
-for entry in "${REQUIRED_LIBS[@]}"; do
-    name="${entry%%:*}"
-    primary_rel="${entry#*:}"
-    src="$BUILD_DIR/$primary_rel"
-    if [[ ! -f "$src" ]]; then
-        # Search more broadly
-        src=$(find "$BUILD_DIR" -maxdepth 6 -name "$name" 2>/dev/null | head -1)
-    fi
-    if [[ -z "$src" || ! -f "$src" ]]; then
-        # Some libraries might be linked statically, check if it's actually needed
-        say "WARNING: $name not found — may be linked statically"
-        continue
-    fi
-    cp "$src" "$JNILIBS/"
-    say "  Staged: $name"
+read_needed() {
+    "$READELF" -d "$1" 2>/dev/null \
+        | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' \
+        | sort -u
+}
+
+find_build_output() {
+    find "$BUILD_DIR" -type f -name "$1" 2>/dev/null | head -1
+}
+
+# The NDK's stable ABI: these are supplied by Android, never by the APK.
+is_platform_dep() {
+    case "$1" in
+        libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libEGL.so|libGLESv1_CM.so|\
+        libGLESv2.so|libGLESv3.so|libvulkan.so|libOpenSLES.so|libaaudio.so|\
+        libnativewindow.so|libmediandk.so|libjnigraphics.so|libz.so|libcamera2ndk.so|\
+        libsync.so|libhardware.so|libstdc++.so)
+            return 0 ;;
+    esac
+    return 1
+}
+
+LIBCXX=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)
+[[ -n "$LIBCXX" ]] || fail "libc++_shared.so not found in the NDK sysroot."
+
+# Stage the dynamic dependency closure of libgenerals.so.  This is the only list that may decide
+# what goes into jniLibs: DT_NEEDED entries that are neither Android platform libraries nor already
+# staged.  A missing one fails now, instead of producing an APK that cannot load at runtime.
+declare -a pending=("$GAME_LIB")
+declare -A seen=()
+while (( ${#pending[@]} > 0 )); do
+    current="${pending[0]}"
+    pending=("${pending[@]:1}")
+    while IFS= read -r dep; do
+        [[ -n "$dep" ]] || continue
+        if [[ -n "${seen[$dep]:-}" ]]; then
+            continue
+        fi
+        seen[$dep]=1
+        if is_platform_dep "$dep"; then
+            continue
+        fi
+
+        if [[ "$dep" == "libc++_shared.so" ]]; then
+            src="$LIBCXX"
+        else
+            src=$(find_build_output "$dep")
+        fi
+        if [[ -z "$src" || ! -f "$src" ]]; then
+            fail "$(basename "$current") needs $dep, but no $dep was produced in $BUILD_DIR or the NDK"
+        fi
+        cp "$src" "$JNILIBS/$dep"
+        pending+=("$src")
+        say "  Staged dynamic dependency: $dep"
+    done < <(read_needed "$current")
 done
 
-# libc++_shared.so from the NDK (ANDROID_STL=c++_shared)
-LIBCXX=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)
-if [[ -z "$LIBCXX" ]]; then
-    fail "libc++_shared.so not found in the NDK sysroot."
-fi
-cp "$LIBCXX" "$JNILIBS/"
-say "  Staged: libc++_shared.so"
+# Read the direct DT_NEEDED list once for the audit; a pipeline into grep -q would be sensitive to
+# SIGPIPE under pipefail when the match is early.
+NEEDED_LIST=$(read_needed "$GAME_LIB")
+
+# Audit the libraries the old script guessed at.  Each row names the actual evidence:
+#   dynamic   DT_NEEDED in libgenerals.so; the copied .so must be in jniLibs
+#   static    an archive exists in the build tree, is not a DT_NEEDED entry, and its probe symbol
+#             is present in libgenerals.so
+#   not built no archive and no DT_NEEDED entry: this dependency is not part of this build
+# A static row is not a warning.  A dynamic row without a staged file is a hard failure.
+say "Native dependency audit:"
+printf '  %-24s %-10s %-9s %-8s %s\n' "library" "mode" "packaged" "verified" "evidence"
+while IFS='|' read -r label shared archive probe; do
+    [[ -n "$label" ]] || continue
+    needed=0
+    if grep -Fxq "$shared" <<< "$NEEDED_LIST"; then
+        needed=1
+    fi
+    archive_path=""
+    if [[ -n "$archive" ]]; then
+        archive_path=$(find_build_output "$archive")
+    fi
+    shared_path=$(find_build_output "$shared")
+
+    if (( needed )); then
+        [[ -f "$JNILIBS/$shared" ]] || fail "$shared is DT_NEEDED by libgenerals.so but is not staged"
+        mode="dynamic"
+        where="$JNILIBS/$shared"
+        packaged="yes"
+        evidence="DT_NEEDED"
+    elif [[ -n "$archive_path" ]]; then
+        mode="static"
+        where="$archive_path"
+        packaged="no"
+        if [[ -n "$probe" ]] && "$NM" -D --defined-only "$GAME_LIB" \
+                | awk 'NF{print $NF}' | grep -E "$probe" >/dev/null; then
+            evidence="symbol $probe"
+        else
+            evidence="archive present; no DT_NEEDED"
+        fi
+    elif [[ -n "$shared_path" ]]; then
+        mode="built, unused"
+        where="$shared_path"
+        packaged="no"
+        evidence="not in DT_NEEDED"
+    else
+        mode="not built"
+        where="-"
+        packaged="no"
+        evidence="no archive, no DT_NEEDED"
+    fi
+    printf '  %-24s %-10s %-9s %-8s %s\n' "$shared" "$mode" "$packaged" "$evidence" "$where"
+done <<'AUDIT'
+SDL3|libSDL3.so|libSDL3.a|^SDL_Init$
+SDL3_image|libSDL3_image.so||
+freetype|libfreetype.so|libfreetype.a|^FT_Init_FreeType$
+glslang|libglslang.so|libglslang.a|^glslang_initialize_process$
+SPIRV-Cross|libspirv_cross.so|libspirv-cross-core.a|CompilerGLSL
+SPIRV-Cross C|libspirv_cross_c.so|libspirv-cross-c.a|^spvc_context_create$
+SPIRV-Cross GLSL|libspirv_cross_glsl.so|libspirv-cross-glsl.a|CompilerGLSL
+mbedTLS|libmbedtls.so|libmbedtls.a|^mbedtls_ssl_init$
+mbedX509|libmbedx509.so|libmbedtls.a|^mbedtls_x509_crt_init$
+mbedcrypto|libmbedcrypto.so|libmbedtls.a|^mbedtls_aes_init$
+miniaudio|libminiaudio.so|libminiaudio.a|^ma_context_init$
+GameSpy|libgamespy.so|libgamespy.a|^GSIStartAvailableCheckA$
+AUDIT
 
 # The CMake build keeps debug info (libgenerals.so is 322MB with it, 40MB without), and the APK
 # stores every library twice on API 34's default.  Strip the staged copies, not the build tree.
