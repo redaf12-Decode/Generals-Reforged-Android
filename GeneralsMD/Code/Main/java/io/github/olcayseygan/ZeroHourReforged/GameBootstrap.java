@@ -173,7 +173,7 @@ public final class GameBootstrap {
             case NO_BASE_GAME:
                 return "Optional: the original Command & Conquer Generals' "
                         + GameFolderValidator.BASE_GAME_ARCHIVE + " and "
-                        + GameFolderValidator.BASE_GAME_TERRAIN + " were not found beside Zero Hour.";
+                        + GameDataRequirements.BASE_GAME_TERRAIN + " were not found beside Zero Hour.";
             default:
                 return "";
         }
