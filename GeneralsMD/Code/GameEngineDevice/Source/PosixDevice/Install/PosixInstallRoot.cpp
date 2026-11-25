@@ -246,10 +246,11 @@ bool isGeneralsFolder( const std::string &generals )
 
 bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile, const std::string &generalsFolder )
 {
-	// An explicit -generals folder (the Android launcher's second picker) wins over the places the
-	// engine guesses, because the player named it.
-	if (!generalsFolder.empty() && isGeneralsFolder( generalsFolder ))
-		return true;
+	// An explicit -generals folder (the Android launcher's second picker) is authoritative: if the
+	// player named it and it is incomplete, silently substituting a guessed folder would hide the
+	// mistake.  This is the same rule as GameFolderValidator.findBaseGame.
+	if (!generalsFolder.empty())
+		return isGeneralsFolder( generalsFolder );
 	for (size_t i = 0; i < sizeof( BASE_GAME_FOLDERS ) / sizeof( BASE_GAME_FOLDERS[0] ); ++i)
 	{
 		const std::string base = BASE_GAME_FOLDERS[i][0] == '\0'

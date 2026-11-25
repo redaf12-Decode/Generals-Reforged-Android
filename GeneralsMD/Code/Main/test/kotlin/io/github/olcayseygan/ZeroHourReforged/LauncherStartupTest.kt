@@ -57,14 +57,15 @@ class LauncherStartupTest {
 
     @Test
     fun theApplicationInstallsItsCrashLogger() {
-        // An uncaught exception is logged with its stack trace before the platform handler runs, so
-        // a future startup crash arrives as a readable trace instead of "it closed".
-        NativeApplication().apply { onCreate() }
+        // Robolectric has already created and started the configured Application.  Installing the
+        // handler is part of that start, so assert the running instance rather than constructing an
+        // unattached Application and calling onCreate a second time.
+        val application = RuntimeEnvironment.getApplication()
+        assertTrue(application is NativeApplication)
         assertNotNull(
             "NativeApplication must install an uncaught-exception handler",
             Thread.getDefaultUncaughtExceptionHandler(),
         )
-        assertTrue(RuntimeEnvironment.getApplication() is NativeApplication)
     }
 
     @Test

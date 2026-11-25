@@ -699,6 +699,16 @@ TEST(install_root_explicit_generals)
 	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "nobase" ) ), "emptyhome", "" ), choice ) );
 	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
 
+	// An explicit -generals folder is authoritative: an invalid one is refused even when a
+	// valid base game is beside Zero Hour, rather than silently substituted.
+	std::vector<std::string> explicitWrong;
+	explicitWrong.push_back( "-root" );
+	explicitWrong.push_back( at( "siblings/Zero Hour" ) );
+	explicitWrong.push_back( "-generals" );
+	explicitWrong.push_back( at( "notzh" ) );
+	CHECK( !PosixChooseInstallRoot( strictRequest( explicitWrong, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
 	// A -generals folder with no Textures.big is refused, with the folder named.
 	std::vector<std::string> wrong;
 	wrong.push_back( "-root" );
