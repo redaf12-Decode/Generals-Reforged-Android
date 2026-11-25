@@ -32,6 +32,7 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,15 +58,89 @@ void folder( const std::string &path )
 	}
 }
 
+void writeBig( const std::string &path, const std::vector<std::string> &entries )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        std::string index;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+                index.append( 4, '\0' );                // offset
+                index.append( 4, '\0' );                // size
+                index += entries[i];
+                index.push_back( '\0' );
+        }
+        const unsigned int total = 12 + (unsigned int)index.size();
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f == NULL)
+                return;
+        fwrite( "BIGF", 1, 4, f );
+        const unsigned char sizeBytes[4] = { (unsigned char)(total & 0xff), (unsigned char)((total >> 8) & 0xff),
+                (unsigned char)((total >> 16) & 0xff), (unsigned char)((total >> 24) & 0xff) };
+        const unsigned char countBytes[4] = { (unsigned char)(entries.size() & 0xff),
+                (unsigned char)((entries.size() >> 8) & 0xff), (unsigned char)((entries.size() >> 16) & 0xff),
+                (unsigned char)((entries.size() >> 24) & 0xff) };
+        fwrite( sizeBytes, 1, 4, f );
+        fwrite( countBytes, 1, 4, f );
+        fwrite( index.data(), 1, index.size(), f );
+        fclose( f );
+}
+
+bool endsWith( const std::string &value, const char *suffix )
+{
+        const size_t length = strlen( suffix );
+        return value.size() >= length && value.compare( value.size() - length, length, suffix ) == 0;
+}
+
+bool endsWithIgnoreCase( const std::string &value, const char *suffix )
+{
+        std::string lowerValue = value;
+        std::string lowerSuffix = suffix;
+        for (size_t i = 0; i < lowerValue.size(); ++i)
+                lowerValue[i] = (char)tolower((unsigned char)lowerValue[i]);
+        for (size_t i = 0; i < lowerSuffix.size(); ++i)
+                lowerSuffix[i] = (char)tolower((unsigned char)lowerSuffix[i]);
+        return lowerValue.size() >= lowerSuffix.size()
+                && lowerValue.compare( lowerValue.size() - lowerSuffix.size(), lowerSuffix.size(), lowerSuffix ) == 0;
+}
+
+bool containsIgnoreCase( const std::string &value, const char *needle )
+{
+        std::string lowerValue = value;
+        std::string lowerNeedle = needle;
+        for (size_t i = 0; i < lowerValue.size(); ++i)
+                lowerValue[i] = (char)tolower((unsigned char)lowerValue[i]);
+        for (size_t i = 0; i < lowerNeedle.size(); ++i)
+                lowerNeedle[i] = (char)tolower((unsigned char)lowerNeedle[i]);
+        return lowerValue.find( lowerNeedle ) != std::string::npos;
+}
+
 void file( const std::string &path, const char *text = "x" )
 {
-	folder( path.substr( 0, path.rfind( '/' ) ) );
-	FILE *f = fopen( path.c_str(), "wb" );
-	if (f != NULL)
-	{
-		fputs( text, f );
-		fclose( f );
-	}
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        if (endsWithIgnoreCase( path, "/INIZH.big" ))
+        {
+                writeBig( path, { "Data\\INI\\Default\\GameData.ini" } );
+                return;
+        }
+        if (endsWithIgnoreCase( path, "/Textures.big" ))
+        {
+                writeBig( path, { "Art\\Textures\\TWWater01.dds" } );
+                const std::string terrain = path.substr( 0, path.size() - strlen( "Textures.big" ) ) + "Terrain.big";
+                if (access( terrain.c_str(), F_OK ) != 0)
+                        writeBig( terrain, { "Art\\Terrain\\test.tga" } );
+                return;
+        }
+        if (endsWithIgnoreCase( path, "/Terrain.big" ))
+        {
+                writeBig( path, { "Art\\Terrain\\test.tga" } );
+                return;
+        }
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f != NULL)
+        {
+                fputs( text, f );
+                fclose( f );
+        }
 }
 
 std::string real( const std::string &path )
@@ -265,10 +340,22 @@ TEST(install_layouts_match_the_launchers_shared_cases)
                 snprintf( name, sizeof( name ), "case%d", lineNumber );
                 const std::string base = s_base + "/shared/" + name;
                 folder( base );
+                const bool listedTerrain = containsIgnoreCase( listed, "Terrain.big" );
                 char *relative = strtok( files, ";" );
                 while (relative != NULL)
                 {
-                        file( base + "/" + relative );
+                        const std::string relativePath = relative;
+                        file( base + "/" + relativePath );
+                        // The fixture writer creates a sibling Terrain.big after a Textures.big so the
+                        // other fixtures stay valid.  A case that deliberately omits Terrain.big must
+                        // not get one for free.
+                        if (!listedTerrain && endsWith( relativePath, "Textures.big" ))
+                        {
+                                const std::string terrain = base + "/"
+                                        + relativePath.substr( 0, relativePath.size() - strlen( "Textures.big" ) )
+                                        + "Terrain.big";
+                                unlink( terrain.c_str() );
+                        }
                         relative = strtok( NULL, ";" );
                 }
 
@@ -288,7 +375,7 @@ TEST(install_layouts_match_the_launchers_shared_cases)
                 ++checked;
         }
         fclose( cases );
-        CHECK_EQ( checked, 13 );
+        CHECK_EQ( checked, 18 );
 }
 
 TEST(install_known_places_include_macos_steam_and_external_libraries)

@@ -38,7 +38,12 @@
         tools:ignore="ScopedStorage" />
 
     <!-- Hardware features -->
-    <uses-feature android:name="android.hardware.vulkan.version" android:required="true" />
+    <!-- The SDL3 GPU Vulkan backend's floor is Vulkan 1.0 (AndroidRequirements.REQUIRED_VULKAN_NAME);
+         0x00400000 is VK_MAKE_VERSION(1, 0, 0).  Without android:version the feature advertises 0. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:version="0x00400000"
+        android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
@@ -104,6 +109,31 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
             android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
             android:exported="false" />
+
+        <!--
+          The launcher's diagnostic viewer: crash.log, the engine log and the launcher log.  Not
+          exported: only SetupActivity opens it.  It reads the app's private files and shares a ZIP
+          through the provider below.
+        -->
+        <activity
+            android:name="io.github.olcayseygan.ZeroHourReforged.LogViewerActivity"
+            android:label="@string/logs_title"
+            android:theme="@style/Theme.ZeroHourReforged.Setup"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
+            android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
+            android:exported="false" />
+
+        <!-- Share hands the ZIP in the app's cache to the system's share sheet.  No other app can
+             read the logs directly; the grant is per-URI and read-only. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!--
           SDLActivity, subclassed (io.github...NativeActivity): SDL3 loads the game's own library and

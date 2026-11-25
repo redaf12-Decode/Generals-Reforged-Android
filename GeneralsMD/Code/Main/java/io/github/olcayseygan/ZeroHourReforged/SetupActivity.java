@@ -6,6 +6,7 @@
 package io.github.olcayseygan.ZeroHourReforged;
 
 import android.content.Intent;
+import android.os.Environment;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -60,6 +61,16 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     private boolean canLaunch;
     private boolean canClear;
     private boolean canPickGenerals;
+    private String zeroHourLabel;
+    private String zeroHourDetail = "";
+    private boolean zeroHourOk;
+    private String generalsLabel;
+    private String generalsDetail = "";
+    private boolean generalsOk;
+    private String artLabel;
+    private String artDetail = "";
+    private boolean artOk;
+    private boolean logsAvailable = true;
 
     /** A picker was requested; it opens when the authorization screen comes back granted. */
     private boolean pendingPick;
@@ -179,7 +190,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         refreshStatus();
         GameFolderValidator.Verdict verdict = GameFolderStore.validation(this);
         if (!verdict.isOk() && !generals) {
-            showProblem(GameBootstrap.messageFor(verdict.result, folder));
+            showProblem(GameBootstrap.messageFor(verdict, folder));
         }
     }
 
@@ -269,7 +280,14 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return;
         }
 
-        GameFolderValidator.Verdict verdict = GameFolderValidator.validate(game, generals);
+        File art = Environment.getExternalStorageDirectory() != null
+                ? AppStorage.artDir(Environment.getExternalStorageDirectory()) : null;
+        GameFolderValidator.Report report = GameFolderValidator.inspect(game, generals, art);
+        applyReport(report);
+        GameFolderValidator.Verdict verdict = report.verdict;
+        Log.i(TAG, "GAME_FOLDER_VALIDATION: " + game.getAbsolutePath() + " -> " + verdict.result
+                + " zeroHour=" + (report.zeroHour != null && report.zeroHour.ok())
+                + " generals=" + (report.generals != null && report.generals.ok()));
         switch (verdict.result) {
             case OK:
                 status = LauncherStatus.READY;
@@ -295,13 +313,44 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 status = LauncherStatus.INVALID;
                 enginePath = null;
                 headline = getString(R.string.setup_status_invalid, folderName);
-                detail = GameBootstrap.messageFor(verdict.result, game);
+                detail = GameBootstrap.messageFor(verdict, game);
                 canLaunch = false;
                 canClear = true;
                 canPickGenerals = false;
                 break;
         }
         publish();
+    }
+
+    /** Publishes the three independent states the launcher shows, from the validator's report. */
+    private void applyReport(GameFolderValidator.Report report) {
+        if (report == null) {
+            zeroHourLabel = null;
+            generalsLabel = null;
+            artLabel = null;
+            return;
+        }
+        zeroHourLabel = getString(R.string.setup_data_zero_hour);
+        zeroHourOk = report.zeroHour != null && report.zeroHour.ok();
+        zeroHourDetail = zeroHourOk
+                ? "INIZH.big contains " + GameDataRequirements.ZERO_HOUR_GAME_DATA + "."
+                : (report.zeroHour != null ? report.zeroHour.detail : "Zero Hour was not inspected.");
+
+        generalsLabel = getString(R.string.setup_data_base_game);
+        generalsOk = report.generals != null && report.generals.ok();
+        generalsDetail = generalsOk
+                ? GameDataRequirements.BASE_GAME_ARCHIVE + " contains "
+                        + GameDataRequirements.BASE_GAME_WATER + " and "
+                        + GameDataRequirements.BASE_GAME_TERRAIN + " is present."
+                : (report.generals != null ? report.generals.detail
+                        : "The original Generals folder was not inspected.");
+
+        artLabel = getString(R.string.setup_data_art);
+        artOk = report.art != null && report.art.installed();
+        artDetail = report.art != null ? report.art.detail : "Not inspected.";
+        if (report.art != null && !report.art.missing.isEmpty()) {
+            artDetail += " Missing: " + String.join(", ", report.art.missing);
+        }
     }
 
     /** What to add when Zero Hour is there but the base game it needs is not. */
@@ -319,7 +368,10 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return;
         }
         host.render(status, headline, detail, folderName, enginePath,
-                false, 0, 0, canLaunch, canClear, canPickGenerals);
+                false, 0, 0, canLaunch, canClear, canPickGenerals,
+                zeroHourLabel, zeroHourDetail, zeroHourOk,
+                generalsLabel, generalsDetail, generalsOk,
+                artLabel, artDetail, artOk, logsAvailable);
     }
 
     private void showProblem(String message) {
@@ -351,5 +403,11 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     public void onShowRequirements() {
         startActivity(new Intent(this, CompatibilityActivity.class));
+    }
+
+    @Override
+    public void onShowLogs() {
+        LogFiles.launcher(getExternalFilesDir(null), "LOGS: viewer requested from the launcher");
+        startActivity(new Intent(this, LogViewerActivity.class));
     }
 }

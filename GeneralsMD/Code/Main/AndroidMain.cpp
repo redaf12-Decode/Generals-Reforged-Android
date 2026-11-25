@@ -62,6 +62,7 @@
 #include "Common/INIException.h"
 #include "Common/MessageStream.h"
 #include "Common/version.h"
+#include "sha256.h"
 #include "Common/WindowMode.h"
 #include "SdlDevice/Common/SdlGameEngine.h"
 #include "BuildVersion.h"
@@ -120,6 +121,7 @@ static jobject g_activity = NULL;               // a global reference to SDLActi
 static jobject g_assets = NULL;                 // a global reference to its AssetManager
 AAssetManager *g_assetManager = NULL;
 std::string g_internalDataPath;
+static std::string g_userDataPath;
 static std::string g_zeroHourRootPath;
 
 // WinMain's GENERALS_GUID, the name of a lock file in internal storage.
@@ -200,10 +202,11 @@ static void androidSetupJni(void)
     // per process, so this must happen before the engine's first write - and it does:
     // androidSetupJni runs before any engine initialisation.
     if (!userData.empty()) {
+        g_userDataPath = userData;
         if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
             LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
         else
-            LOGI("USER_DATA_STORAGE: 0/zerohourReforged -> %s", userData.c_str());
+            LOGI("USER_DATA_STORAGE: 0/zerohourreforged -> %s", userData.c_str());
     } else {
         LOGE("USER_DATA_STORAGE: the activity returned no user-data directory");
     }
@@ -357,6 +360,88 @@ static bool readAssetText(const std::string &assetPath, std::string &text)
     return ok;
 }
 
+/** The SHA-256 of a file, as 64 lower-case hex digits. */
+static bool sha256OfFile(const std::string &path, std::string &hex)
+{
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (fp == NULL)
+        return false;
+    Sha256 hash;
+    unsigned char buffer[65536];
+    size_t read;
+    while ((read = fread(buffer, 1, sizeof(buffer), fp)) > 0)
+        hash.Update(buffer, read);
+    const bool ok = ferror(fp) == 0;
+    fclose(fp);
+    if (!ok)
+        return false;
+    unsigned char digest[32];
+    hash.Final(digest);
+    char text[65];
+    Sha256::Hex(digest, text);
+    hex.assign(text);
+    return true;
+}
+
+/** Every manifest entry is present, a regular file, the recorded size and, when the manifest has
+ *  one, the recorded SHA-256.  The first failure is named. */
+static bool verifyExtractedOverlay(const AndroidOverlay::Manifest &manifest, const std::string &destDir,
+        std::string &failure)
+{
+    for (size_t i = 0; i < manifest.Entries.size(); ++i) {
+        const AndroidOverlay::Entry &entry = manifest.Entries[i];
+        if (!AndroidOverlay::VerifySize(destDir, entry, failure))
+            return false;
+        if (entry.HasHash) {
+            std::string actual;
+            if (!sha256OfFile(destDir + "/" + entry.Path, actual)) {
+                failure = destDir + "/" + entry.Path + ": could not read for SHA-256";
+                return false;
+            }
+            if (actual != entry.Sha256) {
+                failure = destDir + "/" + entry.Path + ": SHA-256 mismatch (expected "
+                        + entry.Sha256 + ", found " + actual + ")";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** Removes an app-owned directory tree; never called with a path outside the APK overlay's own
+ *  extraction directory. */
+static bool removeTree(const std::string &path)
+{
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0)
+        return errno == ENOENT;
+    if (!S_ISDIR(info.st_mode))
+        return unlink(path.c_str()) == 0;
+    DIR *dir = opendir(path.c_str());
+    if (dir == NULL)
+        return false;
+    bool ok = true;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        const std::string child = path + "/" + entry->d_name;
+        struct stat childInfo;
+        if (lstat(child.c_str(), &childInfo) != 0)
+            continue;
+        if (S_ISDIR(childInfo.st_mode)) {
+            if (!removeTree(child))
+                ok = false;
+        } else if (unlink(child.c_str()) != 0) {
+            ok = false;
+        }
+    }
+    closedir(dir);
+    if (rmdir(path.c_str()) != 0)
+        ok = false;
+    return ok;
+}
+
 /** assets/overlay -> <internal>/overlay.  The file list is written by Tools/android-packages.sh
  *  because AAssetManager cannot enumerate subdirectories; the top-level fallback keeps a hand-made
  *  APK working when the manifest is missing.
@@ -368,53 +453,94 @@ static bool readAssetText(const std::string &assetPath, std::string &text)
 static bool extractApkAssetsOverlay(const std::string &destDir)
 {
     const std::string stamp = destDir + "/.extracted";
+    const std::string lockPath = destDir + ".extract.lock";
+    const int lock = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+    if (lock < 0) {
+        LOGE("OVERLAY: cannot open extraction lock %s: %s", lockPath.c_str(), strerror(errno));
+        return false;
+    }
+    if (flock(lock, LOCK_EX) != 0) {
+        LOGE("OVERLAY: cannot lock %s: %s", lockPath.c_str(), strerror(errno));
+        close(lock);
+        return false;
+    }
 
     std::string list;
     const bool haveManifest = readAssetText("overlay-manifest.txt", list);
     const AndroidOverlay::Manifest manifest = AndroidOverlay::Parse(list);
     const std::string version = haveManifest ? manifest.Version : std::string();
 
+    const auto releaseLock = [&](bool result) {
+        flock(lock, LOCK_UN);
+        close(lock);
+        return result;
+    };
+
     if (haveManifest && AndroidOverlay::MarkerMatches(AndroidOverlay::ReadMarker(stamp), version)) {
-        LOGI("the APK overlay is current (%s); not extracting again", version.c_str());
-        return true;
+        std::string failure;
+        if (verifyExtractedOverlay(manifest, destDir, failure)) {
+            LOGI("OVERLAY: current %s verified (%zu file(s)); not extracting again",
+                    version.c_str(), manifest.Entries.size());
+            return releaseLock(true);
+        }
+        LOGE("OVERLAY: marker %s is current but the files do not verify: %s; re-extracting",
+                version.c_str(), failure.c_str());
+        // A stale or damaged extraction must not be trusted.  Replacing the whole app-owned folder
+        // also drops files an older manifest named, which the engine would otherwise still mount.
     }
 
-    LOGI("extracting the APK overlay to %s", destDir.c_str());
+    LOGI("OVERLAY: extracting the APK overlay to %s (version %s)", destDir.c_str(),
+            version.empty() ? "none" : version.c_str());
     if (!makeDirectories(destDir)) {
-        LOGE("cannot make the overlay folder %s", destDir.c_str());
-        return false;
+        LOGE("OVERLAY: cannot make the overlay folder %s", destDir.c_str());
+        return releaseLock(false);
     }
     // The old marker must not outlive a re-extraction that fails: the next launch has to retry.
     unlink(stamp.c_str());
+    if (haveManifest && !removeTree(destDir)) {
+        LOGE("OVERLAY: could not clear the old extraction at %s", destDir.c_str());
+        return releaseLock(false);
+    }
+    if (!makeDirectories(destDir)) {
+        LOGE("OVERLAY: cannot recreate the overlay folder %s", destDir.c_str());
+        return releaseLock(false);
+    }
 
     size_t extracted = 0;
     if (haveManifest) {
-        for (size_t i = 0; i < manifest.Files.size(); ++i) {
-            const std::string &relative = manifest.Files[i];
+        for (size_t i = 0; i < manifest.Entries.size(); ++i) {
+            const AndroidOverlay::Entry &entry = manifest.Entries[i];
+            const std::string &relative = entry.Path;
             if (!AndroidOverlay::SafeRelative(relative)) {
-                LOGE("overlay manifest entry %s is not a safe relative path", relative.c_str());
-                return false;
+                LOGE("OVERLAY: manifest entry %s is not a safe relative path", relative.c_str());
+                return releaseLock(false);
             }
             if (!copyAssetToFile("overlay/" + relative, destDir + "/" + relative)) {
-                LOGE("could not extract overlay asset %s", relative.c_str());
-                return false;
+                LOGE("OVERLAY: could not extract overlay asset %s", relative.c_str());
+                return releaseLock(false);
             }
             ++extracted;
+        }
+        std::string failure;
+        if (!verifyExtractedOverlay(manifest, destDir, failure)) {
+            LOGE("OVERLAY: extraction did not verify: %s", failure.c_str());
+            unlink(stamp.c_str());
+            return releaseLock(false);
         }
     } else {
         AAssetDir *dir = AAssetManager_openDir(g_assetManager, "overlay");
         if (dir == NULL) {
-            LOGE("no overlay/ in the APK assets and no overlay-manifest.txt");
-            return false;
+            LOGE("OVERLAY: no overlay/ in the APK assets and no overlay-manifest.txt");
+            return releaseLock(false);
         }
         const char *name;
         while ((name = AAssetDir_getNextFileName(dir)) != NULL) {
             if (!AndroidOverlay::SafeRelative(name))
                 continue;
             if (!copyAssetToFile(std::string("overlay/") + name, destDir + "/" + name)) {
-                LOGE("could not extract overlay asset %s", name);
+                LOGE("OVERLAY: could not extract overlay asset %s", name);
                 AAssetDir_close(dir);
-                return false;
+                return releaseLock(false);
             }
             ++extracted;
         }
@@ -424,10 +550,12 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
     // No manifest means no version to trust: the marker records "none", and the next launch
     // extracts again rather than assuming an unlisted APK's assets are unchanged.
     const std::string marker = version.empty() ? std::string("none") : version;
-    if (!AndroidOverlay::WriteMarkerAtomic(stamp, marker))
-        return false;
-    LOGI("extracted %zu overlay file(s), version %s", extracted, marker.c_str());
-    return true;
+    if (!AndroidOverlay::WriteMarkerAtomic(stamp, marker)) {
+        LOGE("OVERLAY: extracted %zu file(s) but could not write the completion marker", extracted);
+        return releaseLock(false);
+    }
+    LOGI("OVERLAY: extracted %zu file(s), version %s, verified", extracted, marker.c_str());
+    return releaseLock(true);
 }
 
 /** The fonts the APK carries are the only ones Android gives us.  GlyphRasteriserClass looks at
@@ -491,6 +619,116 @@ static void registerSystemFonts(void)
         LOGI("registered %d system fonts", registered);
 }
 
+/** The engine's stderr, in the app's own external files directory, not the game installation and
+ *  not the overlay.  The previous session is rotated first; line buffering keeps the last lines a
+ *  failed start wrote visible even if the process is killed. */
+static void redirectEngineStderrAndroid(void)
+{
+    if (g_internalDataPath.empty()) {
+        LOGE("ENGINE_LOG: no application storage; stderr stays on logcat only");
+        return;
+    }
+    const std::string logs = g_internalDataPath + "/logs";
+    if (!makeDirectories(logs)) {
+        LOGE("ENGINE_LOG: cannot make %s", logs.c_str());
+        return;
+    }
+    const std::string logPath = logs + "/generals-stderr.log";
+    const std::string prevPath = logs + "/generals-stderr-prev.log";
+    rename(logPath.c_str(), prevPath.c_str());
+    if (freopen(logPath.c_str(), "w", stderr) == NULL) {
+        LOGE("ENGINE_LOG: cannot open %s: %s", logPath.c_str(), strerror(errno));
+        return;
+    }
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    LOGI("ENGINE_LOG: %s (previous: %s)", logPath.c_str(), prevPath.c_str());
+    fprintf(stderr, "=== Zero Hour Reforged engine log ===\n");
+    fprintf(stderr, "build=%s\n", ZH_BUILD_COMMIT);
+    fflush(stderr);
+}
+
+/** The engine's canonical user-data directory, logged and then used for the Options.ini seed. */
+static void logUserDataResolverAndroid(void)
+{
+    char resolved[4096];
+    if (findUserDataDirectory(resolved, sizeof(resolved))) {
+        LOGI("USER_DATA_RESOLVER: findUserDataDirectory -> %s", resolved);
+        if (!g_userDataPath.empty()) {
+            // The resolver appends the engine's trailing separator; compare without it.
+            std::string normalized = resolved;
+            while (!normalized.empty() && (normalized[normalized.size() - 1] == '/'
+                    || normalized[normalized.size() - 1] == '\\'))
+                normalized.erase(normalized.size() - 1);
+            if (normalized != g_userDataPath)
+                LOGW("USER_DATA_RESOLVER: %s does not match the launcher's %s",
+                        normalized.c_str(), g_userDataPath.c_str());
+        }
+    } else {
+        LOGE("USER_DATA_RESOLVER: findUserDataDirectory failed");
+    }
+    char registry[4096];
+    if (findRegistryFile(registry, sizeof(registry)))
+        LOGI("REGISTRY_FILE: %s", registry);
+    else
+        LOGE("REGISTRY_FILE: findRegistryFile failed");
+}
+
+/** Copies DefaultOptions.ini from the APK overlay once, atomically, and never over an existing
+ *  player file.  A missing template is not fatal: the engine has built-in defaults. */
+static void seedUserOptionsAndroid(void)
+{
+    if (g_userDataPath.empty())
+        return;
+    if (!makeDirectories(g_userDataPath)) {
+        LOGE("OPTIONS: cannot make user-data directory %s", g_userDataPath.c_str());
+        return;
+    }
+    const std::string options = g_userDataPath + "/Options.ini";
+    if (access(options.c_str(), F_OK) == 0) {
+        LOGI("OPTIONS: existing %s preserved", options.c_str());
+        return;
+    }
+    const std::string defaults = g_internalDataPath + "/overlay/DefaultOptions.ini";
+    if (access(defaults.c_str(), R_OK) != 0) {
+        LOGW("OPTIONS: no %s to seed from; the engine will use its built-in defaults", defaults.c_str());
+        return;
+    }
+    const std::string temporary = options + ".tmp";
+    int in = open(defaults.c_str(), O_RDONLY);
+    if (in < 0) {
+        LOGE("OPTIONS: cannot open %s: %s", defaults.c_str(), strerror(errno));
+        return;
+    }
+    int out = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        LOGE("OPTIONS: cannot create %s: %s", temporary.c_str(), strerror(errno));
+        close(in);
+        return;
+    }
+    bool ok = true;
+    char buffer[8192];
+    ssize_t read;
+    while ((read = ::read(in, buffer, sizeof(buffer))) > 0) {
+        ssize_t written = 0;
+        while (written < read) {
+            const ssize_t n = ::write(out, buffer + written, (size_t)(read - written));
+            if (n <= 0) { ok = false; break; }
+            written += n;
+        }
+        if (!ok) break;
+    }
+    if (read < 0) ok = false;
+    if (ok && fsync(out) != 0) ok = false;
+    close(out);
+    close(in);
+    if (!ok || rename(temporary.c_str(), options.c_str()) != 0) {
+        unlink(temporary.c_str());
+        LOGE("OPTIONS: could not seed %s: %s", options.c_str(), strerror(errno));
+        return;
+    }
+    LOGI("OPTIONS: seeded %s from %s", options.c_str(), defaults.c_str());
+}
+
 // main ================================================================================
 int main(int argc, char *argv[])
 {
@@ -505,6 +743,8 @@ int main(int argc, char *argv[])
     SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "io.github.olcayseygan.ZeroHourReforged");
 
     androidSetupJni();
+    redirectEngineStderrAndroid();
+    logUserDataResolverAndroid();
 
     // SdlGameEngine reports a failed SDL start through this; the launcher is the only UI that can
     // show it when SDL's video did not come up.
@@ -526,6 +766,7 @@ int main(int argc, char *argv[])
         std::vector<std::string> overlays;
         if (!chooseOverlaysAndroid(overlays))
             return 1;
+        seedUserOptionsAndroid();
 
         std::string root, generalsRoot;
         if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot))
@@ -575,9 +816,9 @@ int main(int argc, char *argv[])
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
 
-        LOGI("native: handing the staged install to the engine");
+        LOGI("GAMEMAIN: entry");
         GameMain(argc, argv);
-        LOGI("native: engine returned");
+        LOGI("GAMEMAIN: exit");
         SdlGameEngine_releaseWindow();
 
         delete TheVersion;
@@ -696,10 +937,18 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
     registerBundledFonts(apkOverlay + "/fonts");
     registerSystemFonts();
 
-    const std::string userArt = g_internalDataPath + "/ReforgedArt";
+    // The player's own art lives in USER_DATA_STORAGE/ReforgedArt, never in application storage
+    // and never in the packaged overlay.  It is a separate, later overlay so it wins over the APK's
+    // own art; an empty folder is harmless.
+    const std::string userArt = g_userDataPath.empty() ? std::string() : g_userDataPath + "/ReforgedArt";
     struct stat st;
-    if (stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
+    if (!userArt.empty() && stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
         overlays.push_back(userArt);
+        LOGI("REFORGED_ART: user overlay %s", userArt.c_str());
+    } else {
+        LOGI("REFORGED_ART: no user overlay at %s; original textures will be used",
+                userArt.empty() ? "(no user-data directory)" : userArt.c_str());
+    }
 
     return true;
 }

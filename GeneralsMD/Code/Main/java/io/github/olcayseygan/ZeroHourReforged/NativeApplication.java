@@ -24,6 +24,8 @@ public class NativeApplication extends Application {
         // from.
         Log.i(TAG, "NativeApplication.onCreate: process=" + getProcessName()
                 + " commit=" + BuildConfig.SOURCE_COMMIT);
+        LogFiles.launcher(getExternalFilesDir(null), "NativeApplication.onCreate: process="
+                + getProcessName() + " commit=" + BuildConfig.SOURCE_COMMIT);
         installCrashLogger();
     }
 
@@ -45,6 +47,11 @@ public class NativeApplication extends Application {
             @Override
             public void uncaughtException(Thread thread, Throwable throwable) {
                 Log.e(TAG, "FATAL: uncaught exception on thread '" + thread.getName() + "'", throwable);
+                // A library that failed to load never reaches the native signal handler; this is
+                // the Java half of the same crash.log, so the launcher can show and share it.
+                LogFiles.javaCrash(getFilesDir(),
+                        "uncaught exception on thread '" + thread.getName() + "'",
+                        throwable, BuildConfig.SOURCE_COMMIT);
                 if (previous != null) {
                     previous.uncaughtException(thread, throwable);
                 }

@@ -21,6 +21,7 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <glob.h>
 #include <errno.h>
@@ -48,7 +49,10 @@ namespace {
 
 // The archive each game's folder is known by (Win32BIGFileSystem's BASE_GAME_ARCHIVE is Textures.big).
 const char ZERO_HOUR_ARCHIVE[] = "INIZH.big";
+const char ZERO_HOUR_GAME_DATA[] = "Data\\INI\\Default\\GameData.ini";
 const char BASE_GAME_ARCHIVE[] = "Textures.big";
+const char BASE_GAME_TERRAIN[] = "Terrain.big";
+const char BASE_GAME_WATER[] = "Art\\Textures\\TWWater01.dds";
 
 // Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.  This
 // list and GameFolderValidator.java's BASE_GAME_FOLDERS are one contract: the launcher accepts a
@@ -78,64 +82,6 @@ std::string join( const std::string &folder, const std::string &name )
 	return folder.empty() || folder[folder.size() - 1] == '/' ? folder + name : folder + "/" + name;
 }
 
-// POSIX is case-sensitive but the launcher's GameFolderValidator compares lower-cased paths, so a
-// folder must be found whichever case its entries use.  The exact path is tried first; only a miss
-// walks the directory, one component at a time, looking for a case-insensitive match.
-bool entryNamed( const std::string &folder, const std::string &name, std::string &found )
-{
-	DIR *dir = opendir( folder.empty() ? "." : folder.c_str() );
-	if (dir == NULL)
-		return false;
-	bool matched = false;
-	while (struct dirent *entry = readdir( dir ))
-	{
-		if (strcasecmp( entry->d_name, name.c_str() ) == 0)
-		{
-			found = join( folder, entry->d_name );
-			matched = true;
-			break;
-		}
-	}
-	closedir( dir );
-	return matched;
-}
-
-bool existsIgnoringCase( const std::string &path )
-{
-	if (zh_access( path.c_str(), F_OK ) == 0)
-		return true;
-
-	std::string current;
-	size_t start = 0;
-	if (!path.empty() && path[0] == '/')
-	{
-		current = "/";
-		start = 1;
-	}
-	while (start <= path.size())
-	{
-		const size_t slash = path.find( '/', start );
-		const std::string part = path.substr( start, slash == std::string::npos ? std::string::npos : slash - start );
-		if (!part.empty() && part != ".")
-		{
-			std::string found;
-			if (!entryNamed( current, part, found ))
-				return false;
-			current = found;
-		}
-		if (slash == std::string::npos)
-			break;
-		start = slash + 1;
-	}
-	return !current.empty() && zh_access( current.c_str(), F_OK ) == 0;
-}
-
-// A file directly in `folder`, in any case.
-bool holds( const std::string &folder, const char *name )
-{
-	return existsIgnoringCase( join( folder, name ) );
-}
-
 std::string realOf( const std::string &path )
 {
 	char real[ PATH_MAX ];
@@ -163,10 +109,139 @@ bool readRegistryValue( const std::string &file, const char *key, std::string &v
 	return found && !value.empty();
 }
 
-/// A folder the original Generals is installed in: its Textures.big at the top, or in First Decade's subfolder.
+/// Whether a BIGF archive's index names `entry`, matched without case and with either slash.
+/// Only the index is read: the same first check GameEngine::init makes when it opens its INIs.
+bool bigContains( const std::string &archive, const char *entry )
+{
+    FILE *fp = fopen( archive.c_str(), "rb" );
+    if (fp == NULL)
+        return false;
+    char header[4];
+    if (fread( header, 1, 4, fp ) != 4 || memcmp( header, "BIGF", 4 ) != 0) {
+        fclose( fp );
+        return false;
+    }
+    unsigned char sizeBytes[4], countBytes[4];
+    if (fread( sizeBytes, 1, 4, fp ) != 4 || fread( countBytes, 1, 4, fp ) != 4) {
+        fclose( fp );
+        return false;
+    }
+    const unsigned long declared = (unsigned long)sizeBytes[0] | ((unsigned long)sizeBytes[1] << 8)
+            | ((unsigned long)sizeBytes[2] << 16) | ((unsigned long)sizeBytes[3] << 24);
+    const unsigned long count = (unsigned long)countBytes[0] | ((unsigned long)countBytes[1] << 8)
+            | ((unsigned long)countBytes[2] << 16) | ((unsigned long)countBytes[3] << 24);
+    struct stat fileInfo;
+    if (declared == 0 || count == 0 || count > 4000000UL || fstat( fileno( fp ), &fileInfo ) != 0
+            || declared > (unsigned long)fileInfo.st_size) {
+        fclose( fp );
+        return false;
+    }
+    std::string wanted( entry );
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        if (wanted[i] == '/') wanted[i] = '\\';
+        wanted[i] = (char)tolower((unsigned char)wanted[i]);
+    }
+    bool found = false;
+    for (unsigned long i = 0; i < count && !found; ++i) {
+        unsigned char offset[4], length[4];
+        if (fread( offset, 1, 4, fp ) != 4 || fread( length, 1, 4, fp ) != 4)
+            break;
+        std::string name;
+        for (int c = 0; c < 4096; ++c) {
+            const int ch = fgetc( fp );
+            if (ch == EOF) { name.clear(); break; }
+            if (ch == 0) break;
+            name.push_back((char)tolower((unsigned char)ch));
+        }
+        if (name.empty())
+            break;
+        for (size_t j = 0; j < name.size(); ++j)
+            if (name[j] == '/') name[j] = '\\';
+        found = name == wanted;
+    }
+    fclose( fp );
+    return found;
+}
+
+/// The real path of `name` inside `folder`, matched without regard to case, or empty.
+std::string findInFolder( const std::string &folder, const char *name )
+{
+    DIR *dir = opendir( folder.c_str() );
+    if (dir == NULL)
+        return std::string();
+    std::string found;
+    struct dirent *entry;
+    while ((entry = readdir( dir )) != NULL)
+    {
+        if (strcasecmp( entry->d_name, name ) == 0)
+        {
+            found = folder + "/" + entry->d_name;
+            break;
+        }
+    }
+    closedir( dir );
+    return found;
+}
+
+std::string parentOf( const std::string &path )
+{
+    const size_t slash = path.find_last_of( '/' );
+    if (slash == std::string::npos)
+        return std::string();
+    return slash == 0 ? std::string( "/" ) : path.substr( 0, slash );
+}
+
+/// `relative` under `folder`, resolving each component without regard to case.  A leading `..`
+/// goes to the parent, as the launcher's GameFolderValidator resolves the same layouts.
+std::string resolveRelative( const std::string &folder, const std::string &relative )
+{
+    std::string current = folder;
+    size_t start = 0;
+    while (start <= relative.size())
+    {
+        const size_t slash = relative.find( '/', start );
+        const std::string part = relative.substr( start, slash == std::string::npos ? std::string::npos : slash - start );
+        if (!part.empty() && part != ".")
+        {
+            if (part == "..")
+            {
+                current = parentOf( current );
+                if (current.empty())
+                    return std::string();
+            }
+            else
+            {
+                current = findInFolder( current, part.c_str() );
+                if (current.empty())
+                    return std::string();
+            }
+        }
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+    return current;
+}
+
+bool holdsZeroHour( const std::string &folder )
+{
+    const std::string archive = findInFolder( folder, ZERO_HOUR_ARCHIVE );
+    return !archive.empty() && bigContains( archive, ZERO_HOUR_GAME_DATA );
+}
+
+bool holdsBaseGameArchives( const std::string &folder )
+{
+    const std::string textures = findInFolder( folder, BASE_GAME_ARCHIVE );
+    const std::string terrain = findInFolder( folder, BASE_GAME_TERRAIN );
+    return !textures.empty() && !terrain.empty() && bigContains( textures, BASE_GAME_WATER );
+}
+
+/// A folder the original Generals is installed in: its Textures.big and Terrain.big at the top, or
+/// in First Decade's subfolder.
 bool isGeneralsFolder( const std::string &generals )
 {
-	return holds( generals, BASE_GAME_ARCHIVE ) || holds( join( generals, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE );
+        return holdsBaseGameArchives( generals )
+                || holdsBaseGameArchives( findInFolder( generals, FIRST_DECADE_GENERALS_FOLDER ) );
 }
 
 bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile, const std::string &generalsFolder )
@@ -177,12 +252,15 @@ bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile
 		return true;
 	for (size_t i = 0; i < sizeof( BASE_GAME_FOLDERS ) / sizeof( BASE_GAME_FOLDERS[0] ); ++i)
 	{
-		const std::string base = join( zeroHour, BASE_GAME_FOLDERS[i] );
-		if (holds( base, BASE_GAME_ARCHIVE ))
+		const std::string base = BASE_GAME_FOLDERS[i][0] == '\0'
+			? zeroHour : resolveRelative( zeroHour, BASE_GAME_FOLDERS[i] );
+		if (base.empty())
+			continue;
+		if (holdsBaseGameArchives( base ))
 			return true;
 		// First Decade keeps the base game in a subfolder of the game's own folder, so a Zero
 		// Hour folder from that release has it at Command & Conquer(tm) Generals/.
-		if (holds( join( base, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE ))
+		if (holdsBaseGameArchives( findInFolder( base, FIRST_DECADE_GENERALS_FOLDER ) ))
 			return true;
 	}
 	// Registry.ini's Generals InstallPath, as GetStringFromGeneralsRegistry("", "InstallPath") reads it
@@ -275,20 +353,31 @@ PosixInstallCheck PosixCheckInstallFolder( const std::string &folder, const std:
 PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const std::vector<std::string> &forbidden,
 	const std::string &registryFile, const std::string &generalsFolder )
 {
+	PosixInstallCheck result = INSTALL_OK;
 	const std::string real = realOf( folder );
 	if (real.empty() || !isFolder( real ))
-		return INSTALL_NOT_A_FOLDER;
-	for (size_t i = 0; i < forbidden.size(); ++i)
+		result = INSTALL_NOT_A_FOLDER;
+	else
 	{
-		const std::string inside = realOf( forbidden[i] );
-		if (isInside( real, inside ))
-			return INSTALL_INSIDE_THE_APP;
+		for (size_t i = 0; i < forbidden.size(); ++i)
+		{
+			const std::string inside = realOf( forbidden[i] );
+			if (isInside( real, inside ))
+			{
+				result = INSTALL_INSIDE_THE_APP;
+				break;
+			}
+		}
+		if (result == INSTALL_OK && !holdsZeroHour( real ))
+			result = INSTALL_NO_ZERO_HOUR;
+		if (result == INSTALL_OK && !holdsBaseGame( real, registryFile, generalsFolder ))
+			result = INSTALL_NO_BASE_GAME;
 	}
-	if (!holds( real, ZERO_HOUR_ARCHIVE ))
-		return INSTALL_NO_ZERO_HOUR;
-	if (!holdsBaseGame( real, registryFile, generalsFolder ))
-		return INSTALL_NO_BASE_GAME;
-	return INSTALL_OK;
+#if defined(ZH_PLATFORM_ANDROID)
+	LOGI( "GAME_FOLDER_VALIDATION: %s -> %d (%s)", folder.c_str(), (int)result,
+		PosixInstallCheckMessage( result, folder ).c_str() );
+#endif
+	return result;
 }
 
 std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string &folder )
@@ -304,7 +393,7 @@ std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string
 				"Choose the folder Zero Hour is installed in, the one with INIZH.big in it.";
 		case INSTALL_NO_BASE_GAME:
 			return "\"" + folder + "\" holds Zero Hour, but not the original Command & Conquer Generals it needs: "
-				"its Textures.big is not there, in a ZH_Generals folder inside it, or in a \"Command & Conquer "
+				"its Textures.big and Terrain.big are not there, in a ZH_Generals folder inside it, or in a \"Command & Conquer "
 				"Generals\" folder beside it.\n\n"
 				"Copy Generals' .big files into a folder named ZH_Generals inside the Zero Hour folder, then choose "
 				"the Zero Hour folder again.";

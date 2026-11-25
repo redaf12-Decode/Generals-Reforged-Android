@@ -297,14 +297,27 @@ say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
 
 (
     cd "$ASSETS_OVERLAY"
-    # A version over the overlay's names and contents.  AndroidMain writes it into the extracted
-    # copy's completion marker; a new APK's overlay replaces the old one instead of trusting a
-    # marker left by the previous build.  cksum is POSIX, so this works where the build does.
-    VERSION=$(find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort \
-        | while IFS= read -r f; do cksum "$f"; done | cksum | cut -d' ' -f1)
+    # Every entry carries the file's size and SHA-256, so AndroidMain verifies the extraction
+    # before writing the completion marker and again on the next launch.  A version over the
+    # overlay's names and contents makes a new APK replace the old extraction; the hashes make a
+    # damaged extraction fail even when the marker says the version matches.
+    hash_file() {
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$1" | cut -d' ' -f1
+        else
+            shasum -a 256 "$1" | cut -d' ' -f1
+        fi
+    }
+    entries() {
+        find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort \
+            | while IFS= read -r f; do
+                printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$f")" "$(hash_file "$f")"
+            done
+    }
+    VERSION=$(entries | cksum | cut -d' ' -f1)
     {
         printf '#version %s\n' "$VERSION"
-        find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort
+        entries
     } > "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt"
 )
 say "  Wrote assets/overlay-manifest.txt ($(wc -l < "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt") files)"

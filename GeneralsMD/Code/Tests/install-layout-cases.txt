@@ -9,17 +9,24 @@
 #   files      the picked tree's files, ';'-separated, '/'-separated and relative to the tree root
 #
 # Both tests build these files in a temporary directory, then validate the `root` sub-path (the
-# folder the engine is rooted at); with `-`, the picked tree itself is validated.
-OK	-	INIZH.big;Textures.big
-OK	-	INIZH.big;ZH_Generals/Textures.big
-OK	-	INIZH.big;Command & Conquer(tm) Generals/Textures.big
-OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer Generals/Textures.big
-OK	Zero Hour	Zero Hour/INIZH.big;Command and Conquer Generals/Textures.big
-OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer(tm) Generals/Textures.big
-OK	Nested/Zero Hour	Nested/Zero Hour/INIZH.big;Nested/Zero Hour/ZH_Generals/Textures.big
-OK	-	inizh.big;textures.big
+# folder the engine is rooted at); with `-`, the picked tree itself is validated.  A .big file the
+# test builds is a valid BIGF archive holding the entry the engine opens: Data/INI/Default/GameData.ini
+# in INIZH.big, Art/Textures/TWWater01.dds in Textures.big.  The base game also needs Terrain.big.
+OK	-	INIZH.big;Textures.big;Terrain.big
+OK	-	INIZH.big;ZH_Generals/Textures.big;ZH_Generals/Terrain.big
+OK	-	INIZH.big;zh_generals/Textures.big;zh_generals/Terrain.big
+OK	-	INIZH.big;ZH_Generals/Command & Conquer(tm) Generals/Textures.big;ZH_Generals/Command & Conquer(tm) Generals/Terrain.big
+OK	-	INIZH.big;Command & Conquer(tm) Generals/Textures.big;Command & Conquer(tm) Generals/Terrain.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer Generals/Textures.big;Command & Conquer Generals/Terrain.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command and Conquer Generals/Textures.big;Command and Conquer Generals/Terrain.big
+OK	Zero Hour	Zero Hour/INIZH.big;Command & Conquer(tm) Generals/Textures.big;Command & Conquer(tm) Generals/Terrain.big
+OK	Nested/Zero Hour	Nested/Zero Hour/INIZH.big;Nested/Zero Hour/ZH_Generals/Textures.big;Nested/Zero Hour/ZH_Generals/Terrain.big
+OK	-	inizh.big;textures.big;terrain.big
 NO_BASE_GAME	-	INIZH.big
 NO_BASE_GAME	-	INIZH.big;Readme.txt
-NO_ZERO_HOUR	-	Textures.big
+NO_BASE_GAME	-	INIZH.big;Textures.big
+NO_BASE_GAME	-	INIZH.big;Terrain.big
+NO_ZERO_HOUR	-	Textures.big;Terrain.big
 NO_ZERO_HOUR	-	readme.txt
 NO_ZERO_HOUR	-	Zero Hour/Readme.txt
+NO_ZERO_HOUR	-	Other/INIZH.big

@@ -46,16 +46,20 @@ public final class GameBootstrap {
         public final File generalsRoot;
         /** The application's own external files directory. */
         public final File appStorage;
-        /** The engine's user-data directory ({@code .../zerohourReforged}). */
+        /** The engine's user-data directory ({@code .../zerohourreforged}). */
         public final File userData;
+        /** The three independent validation states, when the folder was inspected. */
+        public final GameFolderValidator.Report report;
 
-        Result(boolean ok, String failure, File gameRoot, File generalsRoot, File appStorage, File userData) {
+        Result(boolean ok, String failure, File gameRoot, File generalsRoot, File appStorage, File userData,
+               GameFolderValidator.Report report) {
             this.ok = ok;
             this.failure = failure;
             this.gameRoot = gameRoot;
             this.generalsRoot = generalsRoot;
             this.appStorage = appStorage;
             this.userData = userData;
+            this.report = report;
         }
     }
 
@@ -70,19 +74,31 @@ public final class GameBootstrap {
         if (!StorageAccess.hasAccess(context)) {
             String failure = "Zero Hour Reforged does not have access to shared storage. "
                     + "Grant \"All files access\" so the game can read its installation and write "
-                    + "your saves to zerohourReforged.";
+                    + "your saves to zerohourreforged.";
             Log.e(TAG, "SELECTED_GAME_STORAGE: " + failure);
-            return new Result(false, failure, gameRoot, generalsRoot, null, null);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null, null);
         }
 
-        GameFolderValidator.Verdict verdict = GameFolderValidator.validate(gameRoot, generalsRoot);
+        File shared = Environment.getExternalStorageDirectory();
+        if (shared == null) {
+            String failure = "Shared storage is not available, so the user-data directory "
+                    + "zerohourreforged cannot be reached.";
+            Log.e(TAG, "USER_DATA_STORAGE: " + failure);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null, null);
+        }
+        File art = AppStorage.artDir(shared);
+        GameFolderValidator.Report report = GameFolderValidator.inspect(gameRoot, generalsRoot, art);
+        GameFolderValidator.Verdict verdict = report.verdict;
         if (!verdict.isOk()) {
-            String failure = messageFor(verdict.result, gameRoot);
+            String failure = messageFor(verdict, gameRoot);
             Log.e(TAG, "SELECTED_GAME_STORAGE: " + failure);
-            return new Result(false, failure, gameRoot, generalsRoot, null, null);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null, report);
         }
         Log.i(TAG, "SELECTED_GAME_STORAGE: the engine reads " + gameRoot.getAbsolutePath()
                 + (generalsRoot != null ? " with the base game at " + generalsRoot.getAbsolutePath() : ""));
+        Log.i(TAG, "ZERO_HOUR_CORE: " + report.zeroHour.archive + " OK");
+        Log.i(TAG, "BASE_GAME: " + report.generals.archive + " OK");
+        Log.i(TAG, "REFORGED_ART: " + report.art.state + " - " + report.art.detail);
 
         File appStorage = context.getExternalFilesDir(null);
         if (appStorage == null) {
@@ -90,33 +106,36 @@ public final class GameBootstrap {
                     + "Android/data/" + context.getPackageName() + "/files; the game cannot start "
                     + "without it.";
             Log.e(TAG, "APPLICATION_STORAGE: " + failure);
-            return new Result(false, failure, gameRoot, generalsRoot, null, null);
+            return new Result(false, failure, gameRoot, generalsRoot, null, null, report);
         }
         StoragePreflight.Result app = StoragePreflight.prepare(AppStorage.appDirectories(appStorage));
         if (!app.ok) {
             Log.e(TAG, "APPLICATION_STORAGE: " + app.failure);
-            return new Result(false, app.failure, gameRoot, generalsRoot, appStorage, null);
+            return new Result(false, app.failure, gameRoot, generalsRoot, appStorage, null, report);
         }
         Log.i(TAG, "APPLICATION_STORAGE: " + appStorage.getAbsolutePath()
                 + " (created " + app.created.size() + " director" + (app.created.size() == 1 ? "y" : "ies") + ")");
 
-        File shared = Environment.getExternalStorageDirectory();
-        if (shared == null) {
-            String failure = "Shared storage is not available, so the user-data directory "
-                    + "zerohourReforged cannot be reached.";
-            Log.e(TAG, "USER_DATA_STORAGE: " + failure);
-            return new Result(false, failure, gameRoot, generalsRoot, appStorage, null);
+        UserDataMigration.Result migration = UserDataMigration.migrate(shared);
+        if (!migration.ok) {
+            Log.e(TAG, "USER_DATA_MIGRATION: " + migration.failure);
+            return new Result(false, migration.failure, gameRoot, generalsRoot, appStorage, null, report);
         }
+        if (migration.changed()) {
+            Log.i(TAG, "USER_DATA_MIGRATION: " + (migration.moved ? "moved" : "merged")
+                    + " the legacy zerohourReforged folder (" + migration.copied + " file(s) copied)");
+        }
+
         File userData = AppStorage.userDataRoot(shared);
         StoragePreflight.Result user = StoragePreflight.prepare(AppStorage.userDataDirectories(shared));
         if (!user.ok) {
             Log.e(TAG, "USER_DATA_STORAGE: " + user.failure);
-            return new Result(false, user.failure, gameRoot, generalsRoot, appStorage, userData);
+            return new Result(false, user.failure, gameRoot, generalsRoot, appStorage, userData, report);
         }
         Log.i(TAG, "USER_DATA_STORAGE: 0/" + AppStorage.USER_DATA_DIR + " -> "
                 + userData.getAbsolutePath() + " (created " + user.created.size() + ")");
 
-        return new Result(true, null, gameRoot, generalsRoot, appStorage, userData);
+        return new Result(true, null, gameRoot, generalsRoot, appStorage, userData, report);
     }
 
     /** The application's own external files directory, or null when Android does not provide one. */
@@ -132,7 +151,11 @@ public final class GameBootstrap {
     }
 
     /** The words for a verdict, for the launcher to show. */
-    public static String messageFor(GameFolderValidator.Result result, File folder) {
+    public static String messageFor(GameFolderValidator.Verdict verdict, File folder) {
+        if (verdict != null && verdict.detail != null && !verdict.detail.isEmpty()) {
+            return verdict.detail;
+        }
+        GameFolderValidator.Result result = verdict != null ? verdict.result : GameFolderValidator.Result.NOT_A_FOLDER;
         String path = folder != null ? folder.getAbsolutePath() : "the selected folder";
         switch (result) {
             case NOT_A_FOLDER:

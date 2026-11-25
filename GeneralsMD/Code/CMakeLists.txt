@@ -2336,7 +2336,13 @@ if(ZH_PLATFORM_POSIX)
   if(ZH_PLATFORM_ANDROID)
     # Android: build as shared library for NativeActivity (libgenerals.so)
     # Uses AndroidMain.cpp with android_main entry point
-    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp)
+    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidCrashLog.cpp)
+    if(DEFINED ENV{ZH_SOURCE_COMMIT} AND NOT "$ENV{ZH_SOURCE_COMMIT}" STREQUAL "")
+      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="$ENV{ZH_SOURCE_COMMIT}")
+    else()
+      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="unknown")
+    endif()
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17

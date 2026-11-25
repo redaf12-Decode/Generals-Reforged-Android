@@ -41,6 +41,7 @@ import io.github.olcayseygan.ZeroHourReforged.ui.components.PrimaryActionButton
 import io.github.olcayseygan.ZeroHourReforged.ui.components.SecondaryActionButton
 import io.github.olcayseygan.ZeroHourReforged.ui.components.SectionContainer
 import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusCard
+import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusTone
 import io.github.olcayseygan.ZeroHourReforged.ui.theme.AppearanceMode
 import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
 
@@ -88,6 +89,7 @@ fun LauncherScreen(
     onLaunchGame: () -> Unit,
     onClearFolder: () -> Unit,
     onShowRequirements: () -> Unit,
+    onShowLogs: () -> Unit = {},
     modifier: Modifier = Modifier,
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
@@ -162,6 +164,32 @@ fun LauncherScreen(
             detail = state.detail.takeIf { it.isNotEmpty() },
         )
 
+        if (state.zeroHourLabel != null || state.generalsLabel != null || state.artLabel != null) {
+            SectionContainer(title = stringResource(R.string.setup_data_group)) {
+                state.zeroHourLabel?.let {
+                    StatusCard(
+                        tone = if (state.zeroHourOk) StatusTone.SUCCESS else StatusTone.WARNING,
+                        title = it,
+                        detail = state.zeroHourDetail.takeIf { detail -> detail.isNotEmpty() },
+                    )
+                }
+                state.generalsLabel?.let {
+                    StatusCard(
+                        tone = if (state.generalsOk) StatusTone.SUCCESS else StatusTone.WARNING,
+                        title = it,
+                        detail = state.generalsDetail.takeIf { detail -> detail.isNotEmpty() },
+                    )
+                }
+                state.artLabel?.let {
+                    StatusCard(
+                        tone = if (state.artOk) StatusTone.SUCCESS else StatusTone.NEUTRAL,
+                        title = it,
+                        detail = state.artDetail.takeIf { detail -> detail.isNotEmpty() },
+                    )
+                }
+            }
+        }
+
         // The status card above already names what is being copied, so the bar carries the
         // byte counts instead of repeating that sentence. A total the copy has not reported
         // yet is drawn as indeterminate rather than as a bar stuck at 0%.
@@ -210,6 +238,11 @@ fun LauncherScreen(
             SecondaryActionButton(
                 text = stringResource(R.string.compat_button),
                 onClick = onShowRequirements,
+            )
+            SecondaryActionButton(
+                text = stringResource(R.string.setup_view_logs),
+                onClick = onShowLogs,
+                enabled = state.logsAvailable,
             )
             if (state.canClear) {
                 SecondaryActionButton(

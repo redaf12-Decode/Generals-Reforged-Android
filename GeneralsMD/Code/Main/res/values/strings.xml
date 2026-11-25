@@ -88,6 +88,26 @@
     <!-- The launcher's action group heading. -->
     <string name="setup_group_actions">Game folder</string>
 
+    <!-- The three independent game-data states: Zero Hour core, the base game, and the optional
+         Reforged art. The Activity fills the labels and details from GameFolderValidator.Report. -->
+    <string name="setup_data_group">Game data</string>
+    <string name="setup_data_zero_hour">Zero Hour core</string>
+    <string name="setup_data_base_game">Original Generals</string>
+    <string name="setup_data_art">Reforged art</string>
+    <string name="setup_view_logs">View logs</string>
+
+    <!-- The diagnostic log viewer. -->
+    <string name="logs_title">Logs</string>
+    <string name="logs_status_title">Diagnostics</string>
+    <string name="logs_share">Share ZIP</string>
+    <string name="logs_copy">Copy</string>
+    <string name="logs_refresh">Refresh</string>
+    <string name="logs_clear">Clear logs</string>
+    <string name="logs_missing">This log does not exist yet.</string>
+    <string name="logs_clear_title">Clear all logs?</string>
+    <string name="logs_clear_message">This deletes crash.log, the engine log and the launcher log, including their previous copies. Saves, replays, Options.ini and your game installation are not touched.</string>
+    <string name="logs_clear_action">Clear</string>
+
     <!-- The appearance preference: light, dark, or follow the device. -->
     <string name="appearance_title">Appearance</string>
     <string name="appearance_system">Follow system</string>
@@ -157,7 +177,7 @@
     <string name="setup_permission_continue">Continue</string>
     <string name="setup_permission_dismiss">Not now</string>
     <string name="setup_status_permission_required">Storage access is required.</string>
-    <string name="setup_detail_permission_required">The game reads your installation and writes saves to zerohourReforged. Grant \"All files access\", then choose the game folder.</string>
+    <string name="setup_detail_permission_required">The game reads your installation and writes saves to zerohourreforged. Grant \"All files access\", then choose the game folder.</string>
     <string name="setup_status_permission_revoked">Storage access was withdrawn.</string>
     <string name="setup_detail_permission_revoked">Grant \"All files access\" again, then choose the game folder.</string>
     <string name="setup_status_no_folder">No game folder chosen yet.</string>

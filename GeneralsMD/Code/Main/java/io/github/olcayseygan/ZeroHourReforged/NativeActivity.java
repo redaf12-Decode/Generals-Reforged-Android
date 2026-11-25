@@ -77,6 +77,10 @@ public class NativeActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) {
             // SDLActivity has already shown its own dialog and will not start the native thread.
+            Log.e(TAG, "NATIVE_LOAD: SDLActivity reported a broken native library");
+            LogFiles.javaCrash(getFilesDir(), "native library failed to load (SDLActivity.mBrokenLibraries)",
+                    null, BuildConfig.SOURCE_COMMIT);
+            LogFiles.launcher(getExternalFilesDir(null), "NATIVE_LOAD: broken native library");
             return;
         }
 
@@ -116,6 +120,8 @@ public class NativeActivity extends SDLActivity {
         attachSurfaceWatcher();
         hideSystemUI();
         Log.i(TAG, "NativeActivity.onCreate, root=" + prepared.gameRoot.getAbsolutePath());
+        LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root="
+                + prepared.gameRoot.getAbsolutePath());
     }
 
     /**
@@ -125,6 +131,7 @@ public class NativeActivity extends SDLActivity {
      */
     private void redirectToSetup(String problem) {
         Log.w(TAG, "no usable game folder: returning to the launcher");
+        LogFiles.launcher(getExternalFilesDir(null), "GAME_START_REFUSED: " + problem);
         Intent setup = new Intent(this, SetupActivity.class);
         setup.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (problem != null) {

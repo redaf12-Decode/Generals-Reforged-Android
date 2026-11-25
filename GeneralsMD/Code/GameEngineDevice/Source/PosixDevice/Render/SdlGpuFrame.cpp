@@ -1194,6 +1194,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	Refresh_Water_Snapshots();
 	SDL_GPUCommandBuffer * commands = SDL_AcquireGPUCommandBuffer(GpuDevice);
 	if (commands == NULL) {
+		ZHF_ERR("SdlGpuFrame: SDL_AcquireGPUCommandBuffer failed: %s\n", SDL_GetError());
 		Finish_Ramp_Upload(false);
 		return false;
 	}

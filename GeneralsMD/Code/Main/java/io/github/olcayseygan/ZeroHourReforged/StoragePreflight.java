@@ -26,8 +26,11 @@ import java.util.List;
  */
 public final class StoragePreflight {
 
-    /** The probe's file name in each directory it checks. */
-    public static final String PROBE_NAME = ".storage-probe";
+    /**
+     * The probe's prefix.  The name is made unique by {@link File#createTempFile}, which also
+     * creates it exclusively: a fixed name could truncate and delete a player's own file.
+     */
+    public static final String PROBE_PREFIX = ".storage-probe-";
 
     private static final byte[] PROBE_CONTENTS = "zh-storage-probe\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
@@ -83,10 +86,11 @@ public final class StoragePreflight {
         return new Result(true, null, created);
     }
 
-    /** Writes, reads back and removes the probe; null when the directory can hold a file. */
+    /** Writes, reads back and removes a uniquely named probe; null when the directory can hold a file. */
     private static String probe(File directory) {
-        File probe = new File(directory, PROBE_NAME);
+        File probe = null;
         try {
+            probe = File.createTempFile(PROBE_PREFIX, ".tmp", directory);
             try (OutputStream out = new FileOutputStream(probe)) {
                 out.write(PROBE_CONTENTS);
             }
@@ -102,8 +106,8 @@ public final class StoragePreflight {
         } catch (IOException e) {
             return "Could not write to " + directory.getAbsolutePath() + ": " + e.getMessage();
         } finally {
-            // Only ever this file: a delete failure is not a save's problem.
-            if (probe.exists() && !probe.delete()) {
+            // Only the file this probe created: a pre-existing file of any name is never touched.
+            if (probe != null && probe.exists() && !probe.delete()) {
                 probe.deleteOnExit();
             }
         }

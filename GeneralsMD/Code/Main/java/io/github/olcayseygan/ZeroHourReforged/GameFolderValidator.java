@@ -23,16 +23,17 @@ import java.util.Set;
  * Finds the Zero Hour installation inside a folder the player picked, and says whether it is
  * complete.
  *
- * <p>The rule is the engine's own: {@code PosixInstallRoot.cpp}'s {@code PosixCheckInstallFolder}
- * requires Zero Hour's {@code INIZH.big} at the install folder's top level and the base game's
- * {@code Textures.big} in one of the places {@code Win32BIGFileSystem::init} looks for it (the
- * folder itself, {@code ZH_Generals}, or a sibling Generals folder reached with {@code ../}). This
- * mirrors that over a list of paths rather than a real directory, so it is unit-tested on the host
- * with no Android types and no files on disk.
+ * <p>The rule is the engine's own: {@code PosixInstallRoot.cpp} requires Zero Hour's
+ * {@code INIZH.big}; {@code GameEngine::init} then requires {@code Data\INI\Default\GameData.ini}
+ * from the mounted archives and the base game's {@code Art\Textures\TWWater01.dds}, while
+ * {@code Win32BIGFileSystem} names the base game's {@code Textures.big} and {@code Terrain.big}.
+ * {@link GameDataRequirements} checks those files as real BIGF archives; this class adds the
+ * folder layouts the engine accepts (beside Zero Hour, {@code ZH_Generals}, a sibling Generals
+ * folder, First Decade) and the optional Reforged art status.
  *
  * <p>The player may pick the Zero Hour folder itself, or a folder that contains it (Steam installs
- * the two games as siblings). The verdict names the sub-path of the picked folder the engine should
- * be rooted at, so a staged copy keeps the same shape and the {@code ../} lookups still resolve.
+ * the two games as siblings). The collection-based overload is kept for the shared host layout
+ * cases; it checks the same folder names but cannot inspect archive contents.
  */
 public final class GameFolderValidator {
 
@@ -40,10 +41,10 @@ public final class GameFolderValidator {
     }
 
     /** Zero Hour's archive; the engine's {@code ZERO_HOUR_ARCHIVE} ({@code PosixInstallRoot.cpp}). */
-    public static final String ZERO_HOUR_ARCHIVE = "inizh.big";
+    public static final String ZERO_HOUR_ARCHIVE = GameDataRequirements.ZERO_HOUR_ARCHIVE;
 
     /** The base game's archive; {@code Win32BIGFileSystem}'s {@code BASE_GAME_ARCHIVE}. */
-    public static final String BASE_GAME_ARCHIVE = "textures.big";
+    public static final String BASE_GAME_ARCHIVE = GameDataRequirements.BASE_GAME_ARCHIVE;
 
     /**
      * Where the base game's archives may sit, relative to the Zero Hour folder, lowercased: the
@@ -82,15 +83,151 @@ public final class GameFolderValidator {
         /** {@code ""} when the Zero Hour folder is the picked folder, else its sub-path ending in
          * {@code /}; null when no Zero Hour folder was found. */
         public final String rootPrefix;
+        /** The exact missing/invalid archive and path, or empty when OK. */
+        public final String detail;
 
         Verdict(Result result, String rootPrefix) {
+            this(result, rootPrefix, "");
+        }
+
+        Verdict(Result result, String rootPrefix, String detail) {
             this.result = result;
             this.rootPrefix = rootPrefix;
+            this.detail = detail;
         }
 
         public boolean isOk() {
             return result == Result.OK;
         }
+    }
+
+    /** The three independent states the launcher shows, plus the verdict they produce. */
+    public static final class Report {
+        public final Verdict verdict;
+        public final GameDataRequirements.Check zeroHour;
+        public final GameDataRequirements.Check generals;
+        public final ReforgedArt.Report art;
+
+        Report(Verdict verdict, GameDataRequirements.Check zeroHour,
+               GameDataRequirements.Check generals, ReforgedArt.Report art) {
+            this.verdict = verdict;
+            this.zeroHour = zeroHour;
+            this.generals = generals;
+            this.art = art;
+        }
+    }
+
+    /** Classifies a real installation folder and the optional art folder. */
+    public static Report inspect(File zeroHourFolder, File generalsFolder, File artFolder) {
+        GameDataRequirements.Check zeroHour = GameDataRequirements.zeroHour(zeroHourFolder);
+        ReforgedArt.Report art = ReforgedArt.scan(artFolder);
+        if (zeroHourFolder == null || !zeroHourFolder.isDirectory()) {
+            return new Report(new Verdict(Result.NOT_A_FOLDER, null, zeroHour.detail), zeroHour, null, art);
+        }
+        if (!zeroHour.ok()) {
+            return new Report(new Verdict(Result.NO_ZERO_HOUR, null, zeroHour.detail), zeroHour, null, art);
+        }
+        GameDataRequirements.Check generals = findBaseGame(zeroHourFolder, generalsFolder);
+        if (!generals.ok()) {
+            return new Report(new Verdict(Result.NO_BASE_GAME, "", generals.detail), zeroHour, generals, art);
+        }
+        return new Report(new Verdict(Result.OK, "", ""), zeroHour, generals, art);
+    }
+
+    /** {@link #inspect(File, File, File)} without an art folder. */
+    public static Report inspect(File zeroHourFolder, File generalsFolder) {
+        return inspect(zeroHourFolder, generalsFolder, null);
+    }
+
+    /**
+     * Classifies a real installation folder: the same rule the engine applies in
+     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Names are matched
+     * without regard to case, as the engine's case-insensitive lookup does on a case-sensitive
+     * volume.
+     *
+     * @param zeroHourFolder the folder the player picked as Zero Hour's installation
+     * @param generalsFolder a separately chosen base-game folder, or null when it is beside Zero Hour
+     */
+    public static Verdict validate(File zeroHourFolder, File generalsFolder) {
+        return inspect(zeroHourFolder, generalsFolder).verdict;
+    }
+
+    /** {@link #validate(File, File)} with the base game beside Zero Hour. */
+    public static Verdict validate(File zeroHourFolder) {
+        return validate(zeroHourFolder, null);
+    }
+
+    /** Whether a real folder is the original Generals installation (Textures.big and Terrain.big),
+     *  either at its top or in the First Decade subfolder the engine also looks in. */
+    public static boolean isGeneralsFolder(File folder) {
+        if (GameDataRequirements.baseGame(folder).ok()) {
+            return true;
+        }
+        File firstDecade = GameDataRequirements.findChild(folder, FIRST_DECADE_DISPLAY_NAME);
+        return firstDecade != null && GameDataRequirements.baseGame(firstDecade).ok();
+    }
+
+    /** The base-game check for a layout, including First Decade's subfolder of that layout. */
+    private static GameDataRequirements.Check baseGameInLayout(File folder) {
+        GameDataRequirements.Check check = GameDataRequirements.baseGame(folder);
+        if (check.ok()) {
+            return check;
+        }
+        File firstDecade = GameDataRequirements.findChild(folder, FIRST_DECADE_DISPLAY_NAME);
+        if (firstDecade != null) {
+            GameDataRequirements.Check nested = GameDataRequirements.baseGame(firstDecade);
+            if (nested.ok()) {
+                return nested;
+            }
+        }
+        return check;
+    }
+
+    /** The first base-game layout that validates; the separately selected folder wins when present. */
+    private static GameDataRequirements.Check findBaseGame(File zeroHourFolder, File generalsFolder) {
+        if (generalsFolder != null) {
+            return GameDataRequirements.baseGame(generalsFolder);
+        }
+        File parent = zeroHourFolder.getParentFile();
+        GameDataRequirements.Check first = null;
+        for (String folder : BASE_GAME_FOLDERS) {
+            File base;
+            if (folder.isEmpty()) {
+                base = zeroHourFolder;
+            } else if (folder.startsWith("../")) {
+                base = GameDataRequirements.findChild(parent, trimSlash(folder.substring(3)));
+            } else {
+                base = GameDataRequirements.findChild(zeroHourFolder, trimSlash(folder));
+            }
+            GameDataRequirements.Check check = baseGameInLayout(base);
+            if (check.ok()) {
+                return check;
+            }
+            if (first == null && base != null && base.isDirectory()) {
+                first = check;
+            }
+            File firstDecade = GameDataRequirements.findChild(base, FIRST_DECADE_DISPLAY_NAME);
+            if (firstDecade != null) {
+                check = GameDataRequirements.baseGame(firstDecade);
+                if (check.ok()) {
+                    return check;
+                }
+                if (first == null) {
+                    first = check;
+                }
+            }
+        }
+        if (first != null) {
+            return first;
+        }
+        return new GameDataRequirements.Check(GameDataRequirements.State.MISSING,
+                GameDataRequirements.BASE_GAME_ARCHIVE, GameDataRequirements.BASE_GAME_WATER,
+                "Missing " + GameDataRequirements.BASE_GAME_ARCHIVE + " in "
+                        + zeroHourFolder.getAbsolutePath() + " or ZH_Generals beside it.");
+    }
+
+    private static String trimSlash(String name) {
+        return name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
     }
 
     /**
@@ -100,10 +237,6 @@ public final class GameFolderValidator {
      */
     public static Verdict validate(Collection<String> relativePaths) {
         Set<String> files = new HashSet<>();
-        // The Zero Hour folder is reported back in its original case: the staged copy keeps the
-        // picked names, and the filesystem is case-sensitive, so a lowercased prefix would name a
-        // directory that does not exist. Matching is done on the lowercased form, as the engine's
-        // zh_access resolves each path component without regard to case.
         Map<String, String> directories = new LinkedHashMap<>();
         directories.put("", "");
         for (String path : relativePaths) {
@@ -113,12 +246,9 @@ public final class GameFolderValidator {
             }
         }
 
-        // The Zero Hour folder: the shallowest directory with INIZH.big directly in it, so a player
-        // who picked a parent gets the game folder inside it, and one who picked the game folder
-        // gets that.
         List<String> candidates = new ArrayList<>();
         for (Map.Entry<String, String> directory : directories.entrySet()) {
-            if (files.contains(directory.getKey() + ZERO_HOUR_ARCHIVE)) {
+            if (files.contains(directory.getKey() + ZERO_HOUR_ARCHIVE.toLowerCase(Locale.ROOT))) {
                 candidates.add(directory.getKey());
             }
         }
@@ -134,8 +264,8 @@ public final class GameFolderValidator {
 
         for (String folder : BASE_GAME_FOLDERS) {
             String base = normalize(zeroHourLower + folder);
-            if (files.contains(base + BASE_GAME_ARCHIVE)
-                    || files.contains(base + FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE)) {
+            if (files.contains(base + BASE_GAME_ARCHIVE.toLowerCase(Locale.ROOT))
+                    || files.contains(base + FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE.toLowerCase(Locale.ROOT))) {
                 return new Verdict(Result.OK, zeroHour);
             }
         }
@@ -144,103 +274,16 @@ public final class GameFolderValidator {
 
     /**
      * Whether a picked tree is the original Generals folder: its {@code Textures.big} at the top
-     * level, or in a First Decade subfolder. The engine's {@code isGeneralsFolder}
-     * ({@code PosixInstallRoot.cpp}) is the same rule over a real directory; this is the one the
-     * launcher applies to the second pick before it copies anything.
+     * level, or in a First Decade subfolder. The real-folder overload checks the archive's contents;
+     * this one is the shared layout contract.
      */
     public static boolean isGeneralsFolder(Collection<String> relativePaths) {
         Set<String> files = new HashSet<>();
         for (String path : relativePaths) {
             files.add(path.toLowerCase(Locale.ROOT));
         }
-        return files.contains(BASE_GAME_ARCHIVE)
-                || files.contains(FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE);
-    }
-
-    /**
-     * Classifies a real installation folder: the same rule the engine applies in
-     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Names are matched
-     * without regard to case, as the engine's case-insensitive lookup does on a case-sensitive
-     * volume.
-     *
-     * @param zeroHourFolder the folder the player picked as Zero Hour's installation
-     * @param generalsFolder a separately chosen base-game folder, or null when it is beside Zero Hour
-     */
-    public static Verdict validate(File zeroHourFolder, File generalsFolder) {
-        if (zeroHourFolder == null || !zeroHourFolder.isDirectory()) {
-            return new Verdict(Result.NOT_A_FOLDER, null);
-        }
-        if (findChild(zeroHourFolder, ZERO_HOUR_ARCHIVE) == null) {
-            return new Verdict(Result.NO_ZERO_HOUR, null);
-        }
-        if (holdsBaseGame(zeroHourFolder, generalsFolder)) {
-            return new Verdict(Result.OK, "");
-        }
-        return new Verdict(Result.NO_BASE_GAME, "");
-    }
-
-    /** {@link #validate(File, File)} with the base game beside Zero Hour. */
-    public static Verdict validate(File zeroHourFolder) {
-        return validate(zeroHourFolder, null);
-    }
-
-    /** Whether a real folder is the original Generals installation (its Textures.big, or a First Decade subfolder). */
-    public static boolean isGeneralsFolder(File folder) {
-        if (folder == null || !folder.isDirectory()) {
-            return false;
-        }
-        if (findChild(folder, BASE_GAME_ARCHIVE) != null) {
-            return true;
-        }
-        File firstDecade = findChild(folder, FIRST_DECADE_DISPLAY_NAME);
-        return firstDecade != null && findChild(firstDecade, BASE_GAME_ARCHIVE) != null;
-    }
-
-    private static boolean holdsBaseGame(File zeroHourFolder, File generalsFolder) {
-        if (generalsFolder != null && isGeneralsFolder(generalsFolder)) {
-            return true;
-        }
-        File parent = zeroHourFolder.getParentFile();
-        for (String folder : BASE_GAME_FOLDERS) {
-            File base;
-            if (folder.isEmpty()) {
-                base = zeroHourFolder;
-            } else if (folder.startsWith("../")) {
-                base = findChild(parent, trimSlash(folder.substring(3)));
-            } else {
-                base = findChild(zeroHourFolder, trimSlash(folder));
-            }
-            if (findChild(base, BASE_GAME_ARCHIVE) != null) {
-                return true;
-            }
-            File firstDecade = findChild(base, FIRST_DECADE_DISPLAY_NAME);
-            if (firstDecade != null && findChild(firstDecade, BASE_GAME_ARCHIVE) != null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String trimSlash(String name) {
-        return name.endsWith("/") ? name.substring(0, name.length() - 1) : name;
-    }
-
-    /** A child of {@code directory} whose name matches case-insensitively, or null. */
-    private static File findChild(File directory, String name) {
-        if (directory == null) {
-            return null;
-        }
-        File[] children = directory.listFiles();
-        if (children == null) {
-            return null;
-        }
-        String wanted = name.toLowerCase(Locale.ROOT);
-        for (File child : children) {
-            if (child.getName().toLowerCase(Locale.ROOT).equals(wanted)) {
-                return child;
-            }
-        }
-        return null;
+        return files.contains(BASE_GAME_ARCHIVE.toLowerCase(Locale.ROOT))
+                || files.contains(FIRST_DECADE_GENERALS_FOLDER + BASE_GAME_ARCHIVE.toLowerCase(Locale.ROOT));
     }
 
     /** The '/' ancestors of a file path, excluding the path itself; a file at the root adds none. */

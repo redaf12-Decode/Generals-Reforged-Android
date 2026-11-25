@@ -12,17 +12,31 @@
 #define ANDROID_OVERLAY_MANIFEST_H
 
 #include <cstdio>
+#include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
 namespace AndroidOverlay {
 
+/** One manifest entry: the path, and the size/hash the packager recorded when it could. */
+struct Entry
+{
+    std::string Path;
+    unsigned long long Size = 0;
+    bool HasSize = false;
+    std::string Sha256;
+    bool HasHash = false;
+};
+
 /** The manifest's version and the files it requires.  Version is empty only for an empty text. */
 struct Manifest
 {
     std::string Version;
-    std::vector<std::string> Files;
+    std::vector<std::string> Files;        // Path for every entry, kept for the stage-1 tests
+    std::vector<Entry> Entries;
 };
 
 /** A path the extractor may write: relative, '/'-separated, no '.', '..' or empty part. */
@@ -49,7 +63,7 @@ inline std::string VersionFromText( const std::string &text )
 {
     if (text.rfind( "#version ", 0 ) == 0)
     {
-        const size_t end = text.find( '\n' );
+        const size_t end = text.find_first_of( "\r\n" );
         const std::string version = text.substr( 9, end == std::string::npos ? std::string::npos : end - 9 );
         if (!version.empty())
             return version;
@@ -82,9 +96,67 @@ inline Manifest Parse( const std::string &text )
             line.erase( line.size() - 1 );
         if (line.empty() || line[0] == '#')
             continue;
-        manifest.Files.push_back( line );
+        Entry entry;
+        const size_t firstTab = line.find( '\t' );
+        if (firstTab == std::string::npos)
+        {
+            entry.Path = line;
+        }
+        else
+        {
+            entry.Path = line.substr( 0, firstTab );
+            const size_t secondTab = line.find( '\t', firstTab + 1 );
+            const std::string size = line.substr( firstTab + 1,
+                    secondTab == std::string::npos ? std::string::npos : secondTab - firstTab - 1 );
+            if (!size.empty())
+            {
+                char *end = NULL;
+                const unsigned long long parsed = strtoull( size.c_str(), &end, 10 );
+                if (end != NULL && *end == 0)
+                {
+                    entry.Size = parsed;
+                    entry.HasSize = true;
+                }
+            }
+            if (secondTab != std::string::npos)
+            {
+                const std::string hash = line.substr( secondTab + 1 );
+                if (hash.size() == 64)
+                {
+                    entry.Sha256 = hash;
+                    entry.HasHash = true;
+                }
+            }
+        }
+        manifest.Files.push_back( entry.Path );
+        manifest.Entries.push_back( entry );
     }
     return manifest;
+}
+
+/** Whether an extracted entry is a regular file of the recorded size.  The hash is checked by
+ *  AndroidMain.cpp, where the SHA-256 implementation is linked. */
+inline bool VerifySize( const std::string &directory, const Entry &entry, std::string &reason )
+{
+    const std::string path = directory + "/" + entry.Path;
+    struct stat info;
+    if (lstat( path.c_str(), &info ) != 0)
+    {
+        reason = path + ": missing";
+        return false;
+    }
+    if (!S_ISREG( info.st_mode ))
+    {
+        reason = path + ": not a regular file";
+        return false;
+    }
+    if (entry.HasSize && (unsigned long long)info.st_size != entry.Size)
+    {
+        reason = path + ": expected " + std::to_string( entry.Size ) + " bytes, found "
+                + std::to_string( (unsigned long long)info.st_size );
+        return false;
+    }
+    return true;
 }
 
 /** What a completed extraction's marker contains. */

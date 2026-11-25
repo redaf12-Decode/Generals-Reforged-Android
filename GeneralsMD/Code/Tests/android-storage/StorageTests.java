@@ -38,6 +38,11 @@ public final class StorageTests {
         sharedInstallLayouts();
         launchArguments();
         storagePreflight();
+        bigArchive();
+        gameDataRequirements();
+        userDataMigration();
+        reforgedArt();
+        logFiles();
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
@@ -58,15 +63,16 @@ public final class StorageTests {
                 AppStorage.logsDir(files));
         check("config is application storage", AppStorage.configDir(files).getName().equals("config"),
                 AppStorage.configDir(files));
-        check("the app directories include the root and four children",
-                AppStorage.appDirectories(files).size() == 5, AppStorage.appDirectories(files));
+        check("the app directories include the root and its three owners",
+                AppStorage.appDirectories(files).size() == 4, AppStorage.appDirectories(files));
 
         File shared = new File("/storage/emulated/0");
         File userData = AppStorage.userDataRoot(shared);
-        check("user data is 0/zerohourReforged", userData.getPath()
-                .equals("/storage/emulated/0/zerohourReforged"), userData);
+        check("user data is 0/zerohourreforged", userData.getPath()
+                .equals("/storage/emulated/0/zerohourreforged"), userData);
         List<File> userDirs = AppStorage.userDataDirectories(shared);
-        check("the user-data layout has five directories", userDirs.size() == 5, userDirs);
+        check("the user-data layout has the root, four engine folders and art",
+                userDirs.size() == 6, userDirs);
         for (String name : AppStorage.USER_DATA_SUBDIRECTORIES) {
             check("user data holds " + name,
                     new File(userData, name).isDirectory() || userDirs.contains(new File(userData, name)),
@@ -91,29 +97,59 @@ public final class StorageTests {
 
         File base = tempDirectory("zh-validator");
         File zh = new File(base, "Zero Hour");
-        make(zh, "INIZH.big", "Textures.big");
+        make(zh, "INIZH.big", "Textures.big", "Terrain.big");
         check("Zero Hour with the base game is OK",
                 GameFolderValidator.validate(zh).result == GameFolderValidator.Result.OK, "");
 
         File zhGenerals = new File(base, "ZH_Generals");
-        make(zhGenerals, "INIZH.big", "ZH_Generals/Textures.big");
+        make(zhGenerals, "INIZH.big", "ZH_Generals/Textures.big", "ZH_Generals/Terrain.big");
         check("the base game in ZH_Generals is OK",
                 GameFolderValidator.validate(zhGenerals).result == GameFolderValidator.Result.OK, "");
 
         File siblingParent = new File(base, "sibling");
-        make(new File(siblingParent, "Command & Conquer Generals"), "Textures.big");
+        make(new File(siblingParent, "Command & Conquer Generals"), "Textures.big", "Terrain.big");
         make(new File(siblingParent, "Zero Hour"), "INIZH.big");
         check("a sibling Command & Conquer Generals is OK",
                 GameFolderValidator.validate(new File(siblingParent, "Zero Hour")).result
                         == GameFolderValidator.Result.OK, "");
 
         File firstDecade = new File(base, "first-decade");
-        make(firstDecade, "INIZH.big", "Command & Conquer(tm) Generals/Textures.big");
+        make(firstDecade, "INIZH.big", "Command & Conquer(tm) Generals/Textures.big",
+                "Command & Conquer(tm) Generals/Terrain.big");
         check("a First Decade subfolder is OK",
                 GameFolderValidator.validate(firstDecade).result == GameFolderValidator.Result.OK, "");
 
         File zhOnly = new File(base, "zh-only");
         make(zhOnly, "INIZH.big");
+
+        File badArchive = new File(base, "bad-archive");
+        make(badArchive, "INIZH.big", "Terrain.big");
+        write(new File(badArchive, "Textures.big"), "not a BIGF archive");
+        check("a Textures.big that is not a BIGF archive is NO_BASE_GAME",
+                GameFolderValidator.validate(badArchive).result
+                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+
+        File missingWater = new File(base, "missing-water");
+        make(missingWater, "INIZH.big", "Terrain.big");
+        writeBig(new File(missingWater, "Textures.big"), "Art/Textures/Other.dds");
+        check("a Textures.big without TWWater01.dds is NO_BASE_GAME",
+                GameFolderValidator.validate(missingWater).result
+                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+
+        File missingTerrain = new File(base, "missing-terrain");
+        make(missingTerrain, "INIZH.big", "Textures.big");
+        new File(missingTerrain, "Terrain.big").delete();
+        check("a base game without Terrain.big is NO_BASE_GAME",
+                GameFolderValidator.validate(missingTerrain).result
+                        == GameFolderValidator.Result.NO_BASE_GAME, "");
+
+        File badIni = new File(base, "bad-ini");
+        make(badIni, "Textures.big", "Terrain.big");
+        writeBig(new File(badIni, "INIZH.big"), "Data/INI/Other.ini");
+        check("an INIZH.big without GameData.ini is NO_ZERO_HOUR",
+                GameFolderValidator.validate(badIni).result
+                        == GameFolderValidator.Result.NO_ZERO_HOUR, "");
+
         check("Zero Hour without the base game is NO_BASE_GAME",
                 GameFolderValidator.validate(zhOnly).result
                         == GameFolderValidator.Result.NO_BASE_GAME, "");
@@ -129,7 +165,7 @@ public final class StorageTests {
                         == GameFolderValidator.Result.NOT_A_FOLDER, "");
 
         File generals = new File(base, "generals");
-        make(generals, "Textures.big");
+        make(generals, "Textures.big", "Terrain.big");
         check("a separately chosen Generals folder completes Zero Hour",
                 GameFolderValidator.validate(zhOnly, generals).result
                         == GameFolderValidator.Result.OK, "");
@@ -137,7 +173,7 @@ public final class StorageTests {
                 GameFolderValidator.isGeneralsFolder(generals), "");
 
         File lower = new File(base, "lower");
-        make(lower, "inizh.big", "textures.big");
+        make(lower, "inizh.big", "textures.big", "terrain.big");
         check("names are matched without regard to case",
                 GameFolderValidator.validate(lower).result == GameFolderValidator.Result.OK, "");
     }
@@ -167,9 +203,15 @@ public final class StorageTests {
                 GameFolderValidator.Result expected = GameFolderValidator.Result.valueOf(columns[0]);
                 String root = columns[1];
                 File base = tempDirectory("zh-case-" + lineNumber);
+                boolean listedTerrain = columns[2].toLowerCase(java.util.Locale.ROOT).contains("terrain.big");
                 for (String file : columns[2].split(";")) {
                     if (!file.isEmpty()) {
                         make(base, file);
+                        if (!listedTerrain && file.toLowerCase(java.util.Locale.ROOT).endsWith("textures.big")) {
+                            File terrain = new File(base, file.substring(0,
+                                    file.length() - "Textures.big".length()) + "Terrain.big");
+                            terrain.delete();
+                        }
                     }
                 }
                 File rootDir = "-".equals(root) ? base : new File(base, root);
@@ -182,7 +224,7 @@ public final class StorageTests {
             check("the shared cases file reads", false, e);
             return;
         }
-        check("the shared cases file holds the whole contract", cases == 13, cases);
+        check("the shared cases file holds the whole contract", cases == 18, cases);
     }
 
     // --- The arguments the launcher hands the engine --------------------------------------
@@ -225,10 +267,164 @@ public final class StorageTests {
         StoragePreflight.Result result = StoragePreflight.prepare(Arrays.asList(root, save));
         check("the directories are prepared", result.ok, result.failure);
         check("an existing file is left alone", existing.isFile(), "");
-        check("the probe is removed", !new File(save, StoragePreflight.PROBE_NAME).exists(), "");
+        String[] leftovers = save.list((dir, name) -> name.startsWith(StoragePreflight.PROBE_PREFIX));
+        check("the probe is removed", leftovers != null && leftovers.length == 0,
+                leftovers == null ? "unreadable" : Arrays.toString(leftovers));
 
         StoragePreflight.Result none = StoragePreflight.prepare(new ArrayList<File>());
         check("an empty list is a failure", !none.ok, none.failure);
+    }
+
+    // --- The BIGF index -------------------------------------------------------------------
+
+    private static void bigArchive() {
+        section("BigArchive: the engine's first content check");
+
+        File base = tempDirectory("zh-big");
+        File archive = new File(base, "INIZH.big");
+        writeBig(archive, "Data/INI/Default/GameData.ini", "Data/INI/Default/Weapon.ini");
+        check("a valid BIGF archive has no problem", BigArchive.problem(archive) == null,
+                BigArchive.problem(archive));
+        check("an entry is found with its own spelling",
+                BigArchive.contains(archive, "Data\\INI\\Default\\GameData.ini"), "");
+        check("an entry is found without regard to case",
+                BigArchive.contains(archive, "data/ini/default/gamedata.INI"), "");
+        check("a missing entry is not found",
+                !BigArchive.contains(archive, "Data/INI/Default/Missing.ini"), "");
+
+        File text = new File(base, "Textures.big");
+        write(text, "not a BIGF archive");
+        check("a text file is not a BIGF archive",
+                BigArchive.problem(text) != null && !BigArchive.contains(text, "Art/Textures/TWWater01.dds"), "");
+
+        File empty = new File(base, "Terrain.big");
+        write(empty, "");
+        check("an empty file is not a BIGF archive", BigArchive.problem(empty) != null, "");
+    }
+
+    private static void gameDataRequirements() {
+        section("GameDataRequirements: the exact first files");
+
+        File base = tempDirectory("zh-requirements");
+        File zh = new File(base, "Zero Hour");
+        make(zh, "INIZH.big", "Textures.big", "Terrain.big");
+        check("Zero Hour core is OK", GameDataRequirements.zeroHour(zh).ok(), "");
+        check("the base game is OK", GameDataRequirements.baseGame(zh).ok(), "");
+
+        File noTerrain = new File(base, "no-terrain");
+        make(noTerrain, "INIZH.big", "Textures.big");
+        new File(noTerrain, "Terrain.big").delete();
+        check("the base game needs Terrain.big", !GameDataRequirements.baseGame(noTerrain).ok(),
+                GameDataRequirements.baseGame(noTerrain).detail);
+
+        File directoryNamedBig = new File(base, "directory-big");
+        directoryNamedBig.mkdirs();
+        new File(directoryNamedBig, "INIZH.big").mkdirs();
+        check("a directory named INIZH.big is not an installation",
+                !GameDataRequirements.zeroHour(directoryNamedBig).ok(), "");
+    }
+
+    // --- User-data migration ---------------------------------------------------------------
+
+    private static void userDataMigration() {
+        section("UserDataMigration: the old spelling keeps the player's files");
+
+        File shared = tempDirectory("zh-userdata");
+        File legacy = AppStorage.legacyUserDataRoot(shared);
+        File canonical = AppStorage.userDataRoot(shared);
+        make(legacy, "Options.ini", "Save/one.sav", "Replays/two.rep");
+        write(new File(legacy, "Options.ini"), "UseShadowVolumes = yes\n");
+
+        UserDataMigration.Result moved = UserDataMigration.migrate(shared);
+        check("the old folder is migrated", moved.ok && moved.changed(), moved.failure);
+        check("the canonical spelling is now the folder", canonical.isDirectory(), canonical);
+        check("Options.ini survived", new File(canonical, "Options.ini").isFile(), "");
+        check("a nested save survived", new File(canonical, "Save/one.sav").isFile(), "");
+
+        File second = tempDirectory("zh-userdata-merge");
+        File old = AppStorage.legacyUserDataRoot(second);
+        File now = AppStorage.userDataRoot(second);
+        make(old, "Options.ini", "Save/legacy.sav");
+        make(now, "Options.ini", "Save/new.sav");
+        write(new File(old, "Options.ini"), "old\n");
+        write(new File(now, "Options.ini"), "new\n");
+        UserDataMigration.Result merged = UserDataMigration.migrate(second);
+        check("a merge does not overwrite the new Options.ini", merged.ok
+                && "new\n".equals(read(new File(now, "Options.ini"))), merged.failure);
+        check("a merge copies the file only the old folder had",
+                new File(now, "Save/legacy.sav").isFile(), "");
+        check("the old folder is preserved after a merge", old.isDirectory(), "");
+    }
+
+    // --- Reforged art ---------------------------------------------------------------------
+
+    private static void reforgedArt() {
+        section("ReforgedArt: optional, verified only with a manifest");
+
+        File art = tempDirectory("zh-art");
+        check("no archives is not installed", ReforgedArt.scan(art).state
+                == ReforgedArt.State.NOT_INSTALLED, "");
+
+        File usa = new File(art, "ReforgedUSA.big");
+        writeBig(usa, "Art/Textures/USA.dds");
+        writeBig(new File(art, "ReforgedNormals.big"), "Art/Textures/Normal.dds");
+        ReforgedArt.Report unverified = ReforgedArt.scan(art);
+        check("an archive without a manifest is installed but unverified",
+                unverified.state == ReforgedArt.State.INSTALLED && !unverified.verified(), unverified.detail);
+        check("ReforgedNormals.big is excluded", unverified.archives == 1, unverified.archives);
+
+        String hash = ReforgedArt.sha256(usa);
+        write(new File(art, "art.json"), "{\"files\":[{\"name\":\"ReforgedUSA.big\",\"sha256\":\""
+                + hash + "\"}]}\n");
+        check("a matching manifest verifies the archive",
+                ReforgedArt.scan(art).state == ReforgedArt.State.VERIFIED, "");
+
+        write(new File(art, "art.json"), "{\"files\":[{\"name\":\"ReforgedUSA.big\",\"sha256\":\""
+                + "0".repeat(64) + "\"}]}\n");
+        ReforgedArt.Report partial = ReforgedArt.scan(art);
+        check("a hash mismatch is partial", partial.state == ReforgedArt.State.PARTIAL,
+                partial.detail);
+        check("the mismatched file is named", partial.missing.size() == 1, partial.missing);
+    }
+
+    // --- Diagnostic logs ------------------------------------------------------------------
+
+    private static void logFiles() {
+        section("LogFiles: six diagnostic files, never the game data");
+
+        File internal = tempDirectory("zh-logs-internal");
+        File external = tempDirectory("zh-logs-external");
+        File engine = LogFiles.engineFile(external);
+        engine.getParentFile().mkdirs();
+        write(LogFiles.crashFile(internal), "crash\n");
+        write(engine, "engine\n");
+        write(LogFiles.launcherFile(external), "launcher\n");
+        write(new File(external, "Options.ini"), "keep\n");
+
+        List<LogFiles.Source> sources = LogFiles.sources(internal, external);
+        check("the viewer has six sources", sources.size() == 6, sources.size());
+        check("the crash log is read", "crash\n".equals(LogFiles.readForDisplay(
+                LogFiles.crashFile(internal), 100)), "");
+        check("a missing log reads as null", LogFiles.readForDisplay(
+                LogFiles.crashPreviousFile(internal), 100) == null, "");
+
+        File zip = new File(external, "logs.zip");
+        int count = 0;
+        try {
+            count = LogFiles.zipAll(zip, sources);
+        } catch (IOException e) {
+            check("the log ZIP is written", false, e);
+        }
+        check("the ZIP holds the existing logs", count == 3 && zip.isFile(), count);
+
+        LogFiles.clear(internal, external);
+        check("clearing removes crash.log", !LogFiles.crashFile(internal).exists(), "");
+        check("clearing removes the engine log", !engine.exists(), "");
+        check("clearing removes the launcher log", !LogFiles.launcherFile(external).exists(), "");
+        check("clearing leaves Options.ini alone", new File(external, "Options.ini").isFile(), "");
+
+        check("credentials are redacted", LogFiles.redact("token=abc123 password: hunter2")
+                .equals("token=<redacted> password=<redacted>"), LogFiles.redact("token=abc123 password: hunter2"));
     }
 
     // --- Helpers --------------------------------------------------------------------------
@@ -253,7 +449,59 @@ public final class StorageTests {
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
                 throw new RuntimeException("could not make " + parent);
             }
-            write(file, "");
+            String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+            if (name.equals("inizh.big")) {
+                writeBig(file, "Data/INI/Default/GameData.ini");
+            } else if (name.equals("textures.big")) {
+                writeBig(file, "Art/Textures/TWWater01.dds");
+            } else if (name.equals("terrain.big")) {
+                writeBig(file, "Art/Terrain/test.tga");
+            } else {
+                write(file, "");
+            }
+        }
+    }
+
+    /** A minimal but valid BIGF archive with the given entry names and no payload. */
+    private static void writeBig(File file, String... entries) {
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(file)))) {
+            java.io.ByteArrayOutputStream index = new java.io.ByteArrayOutputStream();
+            java.io.DataOutputStream indexOut = new java.io.DataOutputStream(index);
+            for (String entry : entries) {
+                indexOut.writeInt(0);                 // offset
+                indexOut.writeInt(0);                 // size
+                indexOut.write(entry.replace('/', '\\').getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                indexOut.write(0);
+            }
+            indexOut.flush();
+            int total = 12 + index.size();
+            out.writeBytes("BIGF");
+            writeLittleInt(out, total);
+            writeLittleInt(out, entries.length);
+            out.write(index.toByteArray());
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void writeLittleInt(java.io.DataOutputStream out, int value) throws IOException {
+        out.write(value & 0xff);
+        out.write((value >>> 8) & 0xff);
+        out.write((value >>> 16) & 0xff);
+        out.write((value >>> 24) & 0xff);
+    }
+
+    private static String read(File file) {
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            StringBuilder text = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line).append('\n');
+            }
+            return text.toString();
+        } catch (IOException e) {
+            throw new RuntimeException(e);
         }
     }
 

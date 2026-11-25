@@ -65,6 +65,7 @@ class LauncherHost(
         fun onLaunchGame()
         fun onClearFolder()
         fun onShowRequirements()
+        fun onShowLogs()
     }
 
     init {
@@ -107,6 +108,7 @@ class LauncherHost(
                     onLaunchGame = callbacks::onLaunchGame,
                     onClearFolder = callbacks::onClearFolder,
                     onShowRequirements = callbacks::onShowRequirements,
+                    onShowLogs = callbacks::onShowLogs,
                     appearance = appearance,
                     dynamicColor = dynamicColor,
                     onAppearanceChange = ::onAppearanceChange,
@@ -171,6 +173,16 @@ class LauncherHost(
         canLaunch: Boolean,
         canClear: Boolean,
         canPickGenerals: Boolean,
+        zeroHourLabel: String?,
+        zeroHourDetail: String,
+        zeroHourOk: Boolean,
+        generalsLabel: String?,
+        generalsDetail: String,
+        generalsOk: Boolean,
+        artLabel: String?,
+        artDetail: String,
+        artOk: Boolean,
+        logsAvailable: Boolean,
     ) {
         state = LauncherUiState(
             status = status,
@@ -184,6 +196,16 @@ class LauncherHost(
             canLaunch = canLaunch,
             canClear = canClear,
             canPickGenerals = canPickGenerals,
+            zeroHourLabel = zeroHourLabel,
+            zeroHourDetail = zeroHourDetail,
+            zeroHourOk = zeroHourOk,
+            generalsLabel = generalsLabel,
+            generalsDetail = generalsDetail,
+            generalsOk = generalsOk,
+            artLabel = artLabel,
+            artDetail = artDetail,
+            artOk = artOk,
+            logsAvailable = logsAvailable,
         )
     }
 }

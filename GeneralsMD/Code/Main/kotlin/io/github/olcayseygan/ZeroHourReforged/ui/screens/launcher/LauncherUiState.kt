@@ -55,6 +55,20 @@ data class LauncherUiState(
      * be staged: the second picker is offered exactly when it would change the verdict.
      */
     val canPickGenerals: Boolean = false,
+    /** Zero Hour core: INIZH.big and its GameData.ini, as the Activity inspected it. */
+    val zeroHourLabel: String? = null,
+    val zeroHourDetail: String = "",
+    val zeroHourOk: Boolean = false,
+    /** The original Generals: Textures.big, TWWater01.dds and Terrain.big. */
+    val generalsLabel: String? = null,
+    val generalsDetail: String = "",
+    val generalsOk: Boolean = false,
+    /** Optional Reforged art in USER_DATA_STORAGE/ReforgedArt. */
+    val artLabel: String? = null,
+    val artDetail: String = "",
+    val artOk: Boolean = false,
+    /** Logs are available for the diagnostic viewer. */
+    val logsAvailable: Boolean = false,
 ) {
     /**
      * The state of the game folder, as the shared status vocabulary.

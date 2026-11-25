@@ -22,6 +22,11 @@ SOURCES=(
     "$SRC/AppStorage.java"
     "$SRC/GameFolderValidator.java"
     "$SRC/StoragePreflight.java"
+    "$SRC/BigArchive.java"
+    "$SRC/GameDataRequirements.java"
+    "$SRC/ReforgedArt.java"
+    "$SRC/UserDataMigration.java"
+    "$SRC/LogFiles.java"
     "$SRC/LaunchArguments.java"
     "$TEST"
 )

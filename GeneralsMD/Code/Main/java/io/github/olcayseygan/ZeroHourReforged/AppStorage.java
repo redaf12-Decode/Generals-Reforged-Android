@@ -23,10 +23,12 @@ import java.util.List;
  *                      reads the original .big archives, maps and art from here.  Nothing is
  *                      copied into APPLICATION_STORAGE.
  *
- * USER_DATA_STORAGE    /storage/emulated/0/zerohourReforged
+ * USER_DATA_STORAGE    /storage/emulated/0/zerohourreforged
  *                      the engine's own user files: Options.ini, Registry.ini, Save/,
- *                      Replays/, ArchivedReplays/ and Logs/.  A separate user-visible
- *                      location, not redirected into APPLICATION_STORAGE.
+ *                      Replays/, ArchivedReplays/, Logs/ and the optional ReforgedArt/.
+ *                      A separate user-visible location, not redirected into
+ *                      APPLICATION_STORAGE.  The old "zerohourReforged" spelling is
+ *                      migrated on first launch and is never written again.
  * </pre>
  *
  * <p>Pure Java (no {@code android.*}) on purpose: the layout is a rule, and a rule that can only be
@@ -44,11 +46,14 @@ public final class AppStorage {
     /** Application-owned launcher configuration and generated metadata. */
     public static final String CONFIG_DIR = "config";
 
-    /** The player's upscaled-art overlay, when one is installed. */
+    /** The player's upscaled-art overlay, when one is installed (below USER_DATA_STORAGE). */
     public static final String ART_DIR = "ReforgedArt";
 
     /** The engine's user-data directory, below the shared-storage root. */
-    public static final String USER_DATA_DIR = "zerohourReforged";
+    public static final String USER_DATA_DIR = "zerohourreforged";
+
+    /** The spelling used before the lower-case canonical name; read once, then migrated. */
+    public static final String LEGACY_USER_DATA_DIR = "zerohourReforged";
 
     /** The subdirectories the engine writes into, in the order the native start-up makes them. */
     public static final String[] USER_DATA_SUBDIRECTORIES = {
@@ -73,9 +78,12 @@ public final class AppStorage {
         return new File(externalFilesDir, CONFIG_DIR);
     }
 
-    /** The player's art overlay, when installed. */
-    public static File artDir(File externalFilesDir) {
-        return new File(externalFilesDir, ART_DIR);
+    /**
+     * The player's art overlay: a user-owned folder below USER_DATA_STORAGE, never the app's
+     * overlay and never the game installation.
+     */
+    public static File artDir(File externalStorageRoot) {
+        return new File(userDataRoot(externalStorageRoot), ART_DIR);
     }
 
     /** Every directory the application owns and creates at start-up. */
@@ -85,20 +93,24 @@ public final class AppStorage {
         directories.add(overlayDir(externalFilesDir));
         directories.add(logsDir(externalFilesDir));
         directories.add(configDir(externalFilesDir));
-        directories.add(artDir(externalFilesDir));
         return directories;
     }
 
     /**
-     * The engine's user-data directory: {@code <shared storage>/zerohourReforged}.  The engine's
-     * logical spelling is {@code 0/zerohourReforged}; the {@code 0} is the shared-storage volume
+     * The engine's user-data directory: {@code <shared storage>/zerohourreforged}.  The engine's
+     * logical spelling is {@code 0/zerohourreforged}; the {@code 0} is the shared-storage volume
      * name, not a directory, so the absolute path is the volume's own root plus this leaf.
      */
     public static File userDataRoot(File externalStorageRoot) {
         return new File(externalStorageRoot, USER_DATA_DIR);
     }
 
-    /** The user-data root and the four subdirectories the engine writes into. */
+    /** The old spelling, read once for migration and never written by the current build. */
+    public static File legacyUserDataRoot(File externalStorageRoot) {
+        return new File(externalStorageRoot, LEGACY_USER_DATA_DIR);
+    }
+
+    /** The user-data root, the four engine subdirectories and the optional art overlay. */
     public static List<File> userDataDirectories(File externalStorageRoot) {
         List<File> directories = new ArrayList<>();
         File root = userDataRoot(externalStorageRoot);
@@ -106,6 +118,7 @@ public final class AppStorage {
         for (String name : USER_DATA_SUBDIRECTORIES) {
             directories.add(new File(root, name));
         }
+        directories.add(artDir(externalStorageRoot));
         return directories;
     }
 
