@@ -75,9 +75,10 @@ KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/io/github/olcayseygan/ZeroHour
 RES_VALUES="$ANDROID_PROJECT/app/src/main/res/values"
 RES_VALUES_NIGHT="$ANDROID_PROJECT/app/src/main/res/values-night"
 ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
+ASSETS_STALE="$ANDROID_PROJECT/app/src/main/assets/gamedata"
 
 # Clean and create directories
-rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
+rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY" "$ASSETS_STALE"
 mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
 mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
 
