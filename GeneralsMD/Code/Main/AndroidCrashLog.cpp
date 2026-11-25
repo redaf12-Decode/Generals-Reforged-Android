@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -175,9 +176,9 @@ void makePath(char *out, size_t size, const char *leaf) {
     out[at] = 0;
 }
 
-void handler(int signal, siginfo_t *info, void *context) {
+void handler(int signo, siginfo_t *info, void *context) {
     if (s_handling != 0) {
-        _exit(128 + signal);
+        _exit(128 + signo);
     }
     s_handling = 1;
 
@@ -195,9 +196,9 @@ void handler(int signal, siginfo_t *info, void *context) {
 
         line = Line();
         line.add("signal=");
-        line.addDecimal((uint64_t)signal);
+        line.addDecimal((uint64_t)signo);
         line.add(" (");
-        line.add(signalName(signal));
+        line.add(signalName(signo));
         line.add(")\n");
         emit(fd, line);
 
@@ -262,21 +263,21 @@ void handler(int signal, siginfo_t *info, void *context) {
     // the signal kill the process so Android still writes its tombstone.
     struct sigaction previous;
     memset(&previous, 0, sizeof(previous));
-    if (sigaction(signal, NULL, &previous) == 0) {
+    if (sigaction(signo, NULL, &previous) == 0) {
         if (previous.sa_flags & SA_SIGINFO) {
             if (previous.sa_sigaction != NULL && previous.sa_sigaction != handler) {
-                previous.sa_sigaction(signal, info, context);
+                previous.sa_sigaction(signo, info, context);
             }
         } else if (previous.sa_handler == SIG_IGN) {
-            _exit(128 + signal);
+            _exit(128 + signo);
         } else if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN
                 && previous.sa_handler != NULL) {
-            previous.sa_handler(signal);
+            previous.sa_handler(signo);
         }
     }
-    signal(signal, SIG_DFL);
-    raise(signal);
-    _exit(128 + signal);
+    ::signal(signo, SIG_DFL);
+    raise(signo);
+    _exit(128 + signo);
 }
 
 __attribute__((constructor(101)))
