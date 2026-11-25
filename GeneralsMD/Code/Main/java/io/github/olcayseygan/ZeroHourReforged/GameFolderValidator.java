@@ -23,13 +23,14 @@ import java.util.Set;
  * Finds the Zero Hour installation inside a folder the player picked, and says whether it is
  * complete.
  *
- * <p>The rule is the engine's own: {@code PosixInstallRoot.cpp} requires Zero Hour's
- * {@code INIZH.big}; {@code GameEngine::init} then requires {@code Data\INI\Default\GameData.ini}
- * from the mounted archives and the base game's {@code Art\Textures\TWWater01.dds}, while
- * {@code Win32BIGFileSystem} names the base game's {@code Textures.big} and {@code Terrain.big}.
- * {@link GameDataRequirements} checks those files as real BIGF archives; this class adds the
- * folder layouts the engine accepts (beside Zero Hour, {@code ZH_Generals}, a sibling Generals
- * folder, First Decade) and the optional Reforged art status.
+ * <p>Zero Hour is detected by presence: a regular {@code INIZH.big} in the folder is enough.  Its
+ * BIGF header and entry index are deliberately not checked here, so an unusual or unparseable
+ * archive is accepted at installation detection.  The engine's runtime reader remains responsible
+ * for reporting a real archive failure.  The base game is checked separately: its
+ * {@code Textures.big} must contain {@code Art\Textures\TWWater01.dds} and its {@code Terrain.big}
+ * must be a readable BIGF archive, matching {@code Win32BIGFileSystem}.  This class adds the folder
+ * layouts the engine accepts (beside Zero Hour, {@code ZH_Generals}, a sibling Generals folder,
+ * First Decade) and the optional Reforged art status.
  *
  * <p>The player may pick the Zero Hour folder itself, or a folder that contains it (Steam installs
  * the two games as siblings). The collection-based overload is kept for the shared host layout
@@ -69,7 +70,7 @@ public final class GameFolderValidator {
     public enum Result {
         /** The folder holds Zero Hour and the base game the engine looks for. */
         OK,
-        /** No {@code INIZH.big} anywhere in the picked folder. */
+        /** No regular {@code INIZH.big} anywhere in the picked folder. */
         NO_ZERO_HOUR,
         /** Zero Hour is there, but not the base game's {@code Textures.big} where the engine looks. */
         NO_BASE_GAME,
@@ -141,9 +142,9 @@ public final class GameFolderValidator {
 
     /**
      * Classifies a real installation folder: the same rule the engine applies in
-     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Names are matched
-     * without regard to case, as the engine's case-insensitive lookup does on a case-sensitive
-     * volume.
+     * {@code PosixInstallRoot.cpp}, over {@link File} instead of a list of paths.  Zero Hour is
+     * presence-only; the base game keeps its archive-content checks.  Names are matched without
+     * regard to case, as the engine's case-insensitive lookup does on a case-sensitive volume.
      *
      * @param zeroHourFolder the folder the player picked as Zero Hour's installation
      * @param generalsFolder a separately chosen base-game folder, or null when it is beside Zero Hour

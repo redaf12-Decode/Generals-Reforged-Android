@@ -55,7 +55,7 @@ data class LauncherUiState(
      * be staged: the second picker is offered exactly when it would change the verdict.
      */
     val canPickGenerals: Boolean = false,
-    /** Zero Hour core: INIZH.big and its GameData.ini, as the Activity inspected it. */
+    /** Zero Hour core: a regular INIZH.big is present, as the Activity inspected it. */
     val zeroHourLabel: String? = null,
     val zeroHourDetail: String = "",
     val zeroHourOk: Boolean = false,

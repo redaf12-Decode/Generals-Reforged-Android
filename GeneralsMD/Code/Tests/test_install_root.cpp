@@ -85,6 +85,36 @@ void writeBig( const std::string &path, const std::vector<std::string> &entries 
         fclose( f );
 }
 
+/** A BIGF header with the given 32-bit size and entry count, and no index. */
+void writeBigHeader( const std::string &path, unsigned long declared, unsigned long count )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f == NULL)
+                return;
+        fwrite( "BIGF", 1, 4, f );
+        const unsigned char sizeBytes[4] = { (unsigned char)(declared & 0xff),
+                (unsigned char)((declared >> 8) & 0xff), (unsigned char)((declared >> 16) & 0xff),
+                (unsigned char)((declared >> 24) & 0xff) };
+        const unsigned char countBytes[4] = { (unsigned char)(count & 0xff),
+                (unsigned char)((count >> 8) & 0xff), (unsigned char)((count >> 16) & 0xff),
+                (unsigned char)((count >> 24) & 0xff) };
+        fwrite( sizeBytes, 1, 4, f );
+        fwrite( countBytes, 1, 4, f );
+        fclose( f );
+}
+
+void writeText( const std::string &path, const char *text )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f != NULL)
+        {
+                fputs( text, f );
+                fclose( f );
+        }
+}
+
 bool endsWith( const std::string &value, const char *suffix )
 {
         const size_t length = strlen( suffix );
@@ -168,6 +198,16 @@ void build()
 	file( at( "siblings/Zero Hour/INIZH.big" ) );				// the base game beside it
 	file( at( "siblings/Command & Conquer Generals/Textures.big" ) );
 	file( at( "notzh/readme.txt" ) );							// not Zero Hour at all
+	// Zero Hour detection is presence-only: an archive with a different index, an unparseable
+	// file and the reported implausible entry count are all accepted when the base game is valid.
+	file( at( "inizh-other/Textures.big" ) );
+	writeBig( at( "inizh-other/INIZH.big" ), { "Data\\INI\\Other.ini" } );
+	file( at( "inizh-garbage/Textures.big" ) );
+	writeText( at( "inizh-garbage/INIZH.big" ), "not a BIGF archive" );
+	file( at( "inizh-unusual/Textures.big" ) );
+	writeBigHeader( at( "inizh-unusual/INIZH.big" ), 12, 2264924160UL );
+	file( at( "inizh-garbage-nobase/readme.txt" ) );
+	writeText( at( "inizh-garbage-nobase/INIZH.big" ), "not a BIGF archive" );
 	// The Android launcher's staged copy: a folder name with the spaces and punctuation a Windows
 	// path has ("Command & Conquer (tm) Generals Zero Hour"), the base game inside it as the launcher
 	// stages a separately chosen one.
@@ -273,6 +313,12 @@ TEST(install_folder_validation_and_its_messages)
 	CHECK_EQ( PosixCheckInstallFolder( at( "siblings/Zero Hour" ), forbidden ), INSTALL_OK );	// "../Command & Conquer Generals"
 	CHECK_EQ( PosixCheckInstallFolder( at( "nobase" ), forbidden ), INSTALL_NO_BASE_GAME );
 	CHECK_EQ( PosixCheckInstallFolder( at( "notzh" ), forbidden ), INSTALL_NO_ZERO_HOUR );
+	// Zero Hour core detection is presence-only: no header/index check may reject INIZH.big.
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-other" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-garbage" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-unusual" ), forbidden ), INSTALL_OK );
+	// The base game's own checks are separate and still refuse a missing Generals archive.
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-garbage-nobase" ), forbidden ), INSTALL_NO_BASE_GAME );
 	CHECK_EQ( PosixCheckInstallFolder( at( "nowhere" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "whole/INIZH.big" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "Fake.app/Contents/Resources/Overlay/zh" ), forbidden ), INSTALL_INSIDE_THE_APP );

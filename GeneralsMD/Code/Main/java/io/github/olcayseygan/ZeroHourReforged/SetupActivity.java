@@ -333,7 +333,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         zeroHourLabel = getString(R.string.setup_data_zero_hour);
         zeroHourOk = report.zeroHour != null && report.zeroHour.ok();
         zeroHourDetail = zeroHourOk
-                ? "INIZH.big contains " + GameDataRequirements.ZERO_HOUR_GAME_DATA + "."
+                ? GameDataRequirements.ZERO_HOUR_ARCHIVE + " is present."
                 : (report.zeroHour != null ? report.zeroHour.detail : "Zero Hour was not inspected.");
 
         generalsLabel = getString(R.string.setup_data_base_game);

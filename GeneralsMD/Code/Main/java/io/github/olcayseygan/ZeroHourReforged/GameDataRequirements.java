@@ -11,23 +11,23 @@ import java.util.Locale;
 /**
  * The files the upstream engine actually opens first, checked rather than assumed.
  *
- * <p>{@code GameEngine::init} opens {@code Data\INI\Default\GameData.ini} from the Zero Hour
- * archives and stops with "Zero Hour's game files are not in ..." when no archive holds it.  It then
- * opens the base game's {@code Art\Textures\TWWater01.dds}; without it the shell map is magenta and
- * the game says the original Generals files are missing.  {@code Win32BIGFileSystem} names
- * {@code Textures.big} and {@code Terrain.big} as the base game's own archives.  Those are the
- * requirements encoded here, not a list copied from an unrelated port.
+ * <p>Zero Hour core detection is presence-only: a regular file named {@code INIZH.big} in the
+ * selected folder counts as the core archive, even when its internal index cannot be parsed.  The
+ * launcher must not reject an installation at this stage because of an unusual entry count or a
+ * malformed header; the engine's real archive reader remains the authority once the game starts.
  *
- * <p>A file named {@code INIZH.big} that is a directory, empty, truncated or not a BIGF archive is
- * not an installation; each check says which of those it found.  Pure Java and host-tested with
- * synthetic BIGF archives.
+ * <p>The base game is still checked as real BIGF archives: {@code Textures.big} must contain
+ * {@code Art\Textures\TWWater01.dds} and {@code Terrain.big} must be a readable BIGF archive.
+ * {@code Win32BIGFileSystem} names those two archives, and the engine needs the water texture.  The
+ * two games therefore keep separate detection rules.  Pure Java and host-tested with synthetic
+ * BIGF archives.
  */
 public final class GameDataRequirements {
 
     /** Zero Hour's INI archive; {@code PosixInstallRoot.cpp}'s ZERO_HOUR_ARCHIVE. */
     public static final String ZERO_HOUR_ARCHIVE = "INIZH.big";
 
-    /** The entry {@code GameEngine::init} requires from the Zero Hour archives. */
+    /** The entry {@code GameEngine::init} requires at runtime; never checked during detection. */
     public static final String ZERO_HOUR_GAME_DATA = "Data/INI/Default/GameData.ini";
 
     /** The base game's archive; {@code Win32BIGFileSystem}'s BASE_GAME_ARCHIVE. */
@@ -43,11 +43,12 @@ public final class GameDataRequirements {
     }
 
     public enum State {
-        /** Present, regular, readable, non-empty, and contains what the engine needs. */
+        /** Present and accepted by this check.  Zero Hour accepts any regular {@code INIZH.big};
+         *  the base game's archives must also be valid BIGF archives with their required content. */
         OK,
         /** The required archive is absent. */
         MISSING,
-        /** The name exists but is a directory, unreadable, empty, truncated or the wrong format. */
+        /** The name exists but is not a regular file, or a base-game archive is malformed. */
         INVALID
     }
 
@@ -70,34 +71,28 @@ public final class GameDataRequirements {
         }
     }
 
-    /** Zero Hour's required archive and the INI entry the engine opens first. */
+    /** Zero Hour's core archive: presence only, with no BIGF header or index check. */
     public static Check zeroHour(File folder) {
         if (folder == null || !folder.isDirectory()) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA,
+            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
                     "The selected path is not a readable folder.");
         }
         File[] children = folder.listFiles();
         if (children == null) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA,
+            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
                     "Could not enumerate " + folder.getAbsolutePath()
                             + ": the storage grant was withdrawn or the folder is unreadable.");
         }
         File archive = findChild(children, ZERO_HOUR_ARCHIVE);
         if (archive == null) {
-            return new Check(State.MISSING, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA,
+            return new Check(State.MISSING, ZERO_HOUR_ARCHIVE, "",
                     "Missing " + ZERO_HOUR_ARCHIVE + " in " + folder.getAbsolutePath() + ".");
         }
-        String problem = BigArchive.problem(archive);
-        if (problem != null) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA,
-                    archive.getAbsolutePath() + " is not a usable Zero Hour archive: " + problem + ".");
+        if (!archive.isFile()) {
+            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
+                    archive.getAbsolutePath() + " is not a regular file.");
         }
-        if (!BigArchive.contains(archive, ZERO_HOUR_GAME_DATA)) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA,
-                    archive.getAbsolutePath() + " does not contain " + ZERO_HOUR_GAME_DATA
-                            + "; this is not a complete Zero Hour installation.");
-        }
-        return new Check(State.OK, ZERO_HOUR_ARCHIVE, ZERO_HOUR_GAME_DATA, "");
+        return new Check(State.OK, ZERO_HOUR_ARCHIVE, "", "");
     }
 
     /** The original Generals archives the engine needs, and the water texture it checks. */

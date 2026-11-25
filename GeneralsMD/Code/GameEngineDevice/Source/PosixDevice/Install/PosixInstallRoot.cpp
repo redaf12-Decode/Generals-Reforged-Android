@@ -49,7 +49,6 @@ namespace {
 
 // The archive each game's folder is known by (Win32BIGFileSystem's BASE_GAME_ARCHIVE is Textures.big).
 const char ZERO_HOUR_ARCHIVE[] = "INIZH.big";
-const char ZERO_HOUR_GAME_DATA[] = "Data\\INI\\Default\\GameData.ini";
 const char BASE_GAME_ARCHIVE[] = "Textures.big";
 const char BASE_GAME_TERRAIN[] = "Terrain.big";
 const char BASE_GAME_WATER[] = "Art\\Textures\\TWWater01.dds";
@@ -225,8 +224,14 @@ std::string resolveRelative( const std::string &folder, const std::string &relat
 
 bool holdsZeroHour( const std::string &folder )
 {
+    // Presence only: the launcher and the engine must both accept an INIZH.big whose index is
+    // unusual or unreadable.  The real BIG reader reports a runtime failure if the archive cannot
+    // actually be mounted; installation detection is not the place for that check.
     const std::string archive = findInFolder( folder, ZERO_HOUR_ARCHIVE );
-    return !archive.empty() && bigContains( archive, ZERO_HOUR_GAME_DATA );
+    if (archive.empty())
+        return false;
+    struct stat info;
+    return stat( archive.c_str(), &info ) == 0 && S_ISREG( info.st_mode );
 }
 
 bool holdsBaseGameArchives( const std::string &folder )

@@ -143,12 +143,28 @@ public final class StorageTests {
                 GameFolderValidator.validate(missingTerrain).result
                         == GameFolderValidator.Result.NO_BASE_GAME, "");
 
+        // Zero Hour detection is presence-only.  A parsable INIZH.big that lacks GameData.ini,
+        // an unparseable file and the reported 2264924160-entry header are all accepted.
         File badIni = new File(base, "bad-ini");
         make(badIni, "Textures.big", "Terrain.big");
         writeBig(new File(badIni, "INIZH.big"), "Data/INI/Other.ini");
-        check("an INIZH.big without GameData.ini is NO_ZERO_HOUR",
-                GameFolderValidator.validate(badIni).result
-                        == GameFolderValidator.Result.NO_ZERO_HOUR, "");
+        check("Zero Hour is detected without GameData.ini",
+                GameDataRequirements.zeroHour(badIni).ok(),
+                GameDataRequirements.zeroHour(badIni).detail);
+        check("a Zero Hour core without GameData.ini still has a valid base game",
+                GameFolderValidator.validate(badIni).result == GameFolderValidator.Result.OK, "");
+
+        File unparseable = new File(base, "unparseable-inizh");
+        make(unparseable, "Textures.big", "Terrain.big");
+        write(new File(unparseable, "INIZH.big"), "not a BIGF archive");
+        check("an unparseable INIZH.big is still a detected Zero Hour core",
+                GameFolderValidator.validate(unparseable).result == GameFolderValidator.Result.OK, "");
+
+        File unusualCount = new File(base, "unusual-count-inizh");
+        make(unusualCount, "Textures.big", "Terrain.big");
+        writeBigHeader(new File(unusualCount, "INIZH.big"), 12L, 2264924160L);
+        check("an implausible INIZH.big entry count is not rejected",
+                GameFolderValidator.validate(unusualCount).result == GameFolderValidator.Result.OK, "");
 
         check("Zero Hour without the base game is NO_BASE_GAME",
                 GameFolderValidator.validate(zhOnly).result
@@ -322,6 +338,22 @@ public final class StorageTests {
         new File(directoryNamedBig, "INIZH.big").mkdirs();
         check("a directory named INIZH.big is not an installation",
                 !GameDataRequirements.zeroHour(directoryNamedBig).ok(), "");
+
+        File noInizh = new File(base, "no-inizh");
+        make(noInizh, "Textures.big", "Terrain.big");
+        check("Zero Hour without INIZH.big is missing, not merely invalid",
+                GameDataRequirements.zeroHour(noInizh).state == GameDataRequirements.State.MISSING,
+                GameDataRequirements.zeroHour(noInizh).state);
+
+        File unparseable = new File(base, "unparseable");
+        make(unparseable, "Textures.big", "Terrain.big");
+        write(new File(unparseable, "INIZH.big"), "not a BIGF archive");
+        check("an unparseable INIZH.big is accepted by the core check",
+                GameDataRequirements.zeroHour(unparseable).ok(),
+                GameDataRequirements.zeroHour(unparseable).detail);
+        check("the base game check is independent of INIZH.big",
+                GameDataRequirements.baseGame(unparseable).ok(),
+                GameDataRequirements.baseGame(unparseable).detail);
     }
 
     // --- User-data migration ---------------------------------------------------------------
@@ -485,11 +517,23 @@ public final class StorageTests {
         }
     }
 
-    private static void writeLittleInt(java.io.DataOutputStream out, int value) throws IOException {
-        out.write(value & 0xff);
-        out.write((value >>> 8) & 0xff);
-        out.write((value >>> 16) & 0xff);
-        out.write((value >>> 24) & 0xff);
+    /** A BIGF header with the given 32-bit size and entry count, and no index. */
+    private static void writeBigHeader(File file, long declared, long count) {
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(file)))) {
+            out.writeBytes("BIGF");
+            writeLittleInt(out, declared);
+            writeLittleInt(out, count);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void writeLittleInt(java.io.DataOutputStream out, long value) throws IOException {
+        out.write((int) (value) & 0xff);
+        out.write((int) (value >>> 8) & 0xff);
+        out.write((int) (value >>> 16) & 0xff);
+        out.write((int) (value >>> 24) & 0xff);
     }
 
     private static String read(File file) {
