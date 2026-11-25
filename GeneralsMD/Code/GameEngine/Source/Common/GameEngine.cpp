@@ -29,6 +29,10 @@
 // Author: Michael S. Booth, April 2001
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+#define ZH_ANDROID_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "GeneralsAndroid", __VA_ARGS__)
+#endif
 #include "zhio.h"
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
 #include "Platform/SleepMilliseconds.h"
@@ -1207,8 +1211,15 @@ void GameEngine::init( int argc, char *argv[] )
 		{
 			DEBUG_LOG(("GameEngine::init - Art\\Textures\\TWWater01.dds is in no archive, the base game's are missing\n"));
 
+#if defined(ZH_PLATFORM_ANDROID)
+			// Original Generals companions are optional in the Android launcher: a
+			// missing water texture must not turn an allowed launch into a silent close.
+			ZH_ANDROID_LOGW( "GAME_DATA: Art\\Textures\\TWWater01.dds is absent; "
+				"starting with the available Zero Hour core" );
+#else
 			MessageBoxWrapper( "The original Generals game files are missing.\n\nZero Hour needs them next to it: a Steam install keeps them in the ZH_Generals folder beside generals.exe, with Textures.big and Terrain.big among them. Verify the game's files in Steam, or reinstall Command & Conquer Generals.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
 			_exit(1);
+#endif
 		}
 
 		// The first place the archives can answer it, and before anything builds a path under
