@@ -104,6 +104,38 @@ class WcagContrastTest {
     }
 
     /**
+     * The bottom bar's two states, on the surface the bar itself is painted with.
+     *
+     * <p>An active label is `primary`, an inactive one `onSurfaceVariant`, and both are drawn on
+     * `surfaceContainerLow`, not on `surface`: the scheme tests pin those roles against `surface`,
+     * so a palette edit that darkened only the container ramp would otherwise ship an unreadable
+     * label under a passing test.
+     */
+    @Test
+    fun navigationBarLabelsClearWcagAaInBothSchemes() {
+        assertTextPair(
+            "nav active/dark",
+            BrandPalette.DarkPrimary,
+            BrandPalette.DarkSurfaceContainerLow,
+        )
+        assertTextPair(
+            "nav inactive/dark",
+            BrandPalette.DarkOnSurfaceVariant,
+            BrandPalette.DarkSurfaceContainerLow,
+        )
+        assertTextPair(
+            "nav active/light",
+            BrandPalette.LightPrimary,
+            BrandPalette.LightSurfaceContainerLow,
+        )
+        assertTextPair(
+            "nav inactive/light",
+            BrandPalette.LightOnSurfaceVariant,
+            BrandPalette.LightSurfaceContainerLow,
+        )
+    }
+
+    /**
      * The text a status card or chip draws on its own fill.
      *
      * <p>These are the pairs the components rely on: [io.github.olcayseygan.ZeroHourReforged.ui.components.StatusCard]

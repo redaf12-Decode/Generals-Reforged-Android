@@ -1,0 +1,122 @@
+/*
+**      Command & Conquer Generals Zero Hour(tm)
+**      Copyright 2025 Electronic Arts Inc.
+**
+**      This program is free software: you can redistribute it and/or modify
+**      it under the terms of the GNU General Public License as published by
+**      the Free Software Foundation, either version 3 of the License, or
+**      (at your option) any later version.
+**
+**      This program is distributed in the hope that it will be useful,
+**      but WITHOUT ANY WARRANTY; without even the implied warranty of
+**      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**      GNU General Public License for more details.
+**
+**      You should have received a copy of the GNU General Public License
+**      along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package io.github.olcayseygan.ZeroHourReforged
+
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The launcher's navigation, driven rather than inspected.
+ *
+ * <p>`LauncherStartupTest` proves the screen composes; this proves it behaves. It taps the real
+ * bottom bar of the real [SetupActivity], reads the real Compose semantics tree, and asserts what a
+ * player would see: the launch action above the folder card, one page per destination, and a help
+ * popup that opens and closes. Labels are read from the same string resources the screen reads, so a
+ * wording change does not break the test while a removed control does.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = NativeApplication::class)
+class LauncherNavigationTest {
+
+    @get:Rule
+    val rule = createAndroidComposeRule<SetupActivity>()
+
+    private fun string(id: Int): String = rule.activity.getString(id)
+
+    @Test
+    fun theLaunchActionIsTheFirstThingOnTheHomePage() {
+        val play = rule.onNodeWithText(string(R.string.setup_launch))
+        play.assertExists()
+
+        // The game folder section is the next thing below it; comparing the two tops is what
+        // "Play comes first" means without pinning the exact layout.
+        val folder = rule.onNodeWithText(string(R.string.setup_install_title))
+        folder.assertExists()
+        assertTrue(
+            "the launch action must be drawn above the game folder section",
+            play.getUnclippedBoundsInRoot().top < folder.getUnclippedBoundsInRoot().top,
+        )
+    }
+
+    @Test
+    fun everyDestinationOpensItsOwnPage() {
+        rule.onNodeWithText(string(R.string.nav_settings)).performClick()
+        rule.onNodeWithText(string(R.string.appearance_title)).assertExists()
+
+        rule.onNodeWithText(string(R.string.nav_help)).performClick()
+        rule.onNodeWithText(string(R.string.help_about_title)).assertExists()
+
+        rule.onNodeWithText(string(R.string.nav_home)).performClick()
+        rule.onNodeWithText(string(R.string.setup_install_title)).assertExists()
+        rule.onNodeWithText(string(R.string.help_about_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun theGameFolderSectionExplainsItselfOnlyWhenAsked() {
+        val title = string(R.string.help_game_folder_title)
+        rule.onNodeWithText(title).assertDoesNotExist()
+
+        rule.onNodeWithContentDescription(string(R.string.help_open)).performClick()
+        rule.onNodeWithText(title).assertExists()
+
+        rule.onNodeWithText(string(R.string.help_close)).performClick()
+        rule.onNodeWithText(title).assertDoesNotExist()
+    }
+
+    @Test
+    fun theSupportScreensLeftTheHomePage() {
+        // Requirements and logs live on Help now: Home must not offer them beside the launch action.
+        rule.onNodeWithText(string(R.string.compat_button)).assertDoesNotExist()
+
+        rule.onNodeWithText(string(R.string.nav_help)).performClick()
+        rule.onNodeWithText(string(R.string.compat_button)).assertExists()
+    }
+
+    /**
+     * The bar takes its own room out of the page, on a screen too short to hold the page.
+     *
+     * <p>The page scrolls, so on a tall screen every control is above the bar whether the bar was
+     * accounted for or not. This runs short on purpose: scrolled to the end, the last control sits
+     * against the bottom of whatever the page was given. If `Scaffold` stopped padding the content by
+     * the bar's height, that edge would be the screen's edge and the control would be drawn behind
+     * the bar, where a tap meant for it lands on a destination instead.
+     */
+    @Test
+    @Config(sdk = [34], application = NativeApplication::class, qualifiers = "w411dp-h600dp-xxhdpi")
+    fun theBottomBarDoesNotCoverThePage() {
+        rule.onNodeWithText(string(R.string.nav_help)).performClick()
+        val last = rule.onNodeWithText(string(R.string.setup_view_logs))
+        last.performScrollTo()
+        val barTop = rule.onNodeWithText(string(R.string.nav_help)).getUnclippedBoundsInRoot().top
+        assertTrue(
+            "the page must end above the bottom bar, not behind it",
+            last.getUnclippedBoundsInRoot().bottom <= barTop,
+        )
+    }
+}

@@ -27,8 +27,12 @@ import androidx.compose.ui.res.stringResource
 import io.github.olcayseygan.ZeroHourReforged.R
 
 /**
- * What the launcher has actually installed: the folder the player picked and the path the engine
- * reads from.
+ * The game folder: what was picked, where the engine reads from, and the actions that change it.
+ *
+ * <p>One card rather than an information card and a separate button group, because the three are
+ * one subject: the folder the player chose, the path it became, and the ways to replace or forget
+ * it. The card sits directly under the launch action, which is where a player who cannot start the
+ * game looks first.
  *
  * <p>Both values are the backend's, passed straight through - the folder name is the display name
  * the SAF provider returned, the path is [io.github.olcayseygan.ZeroHourReforged.GameFolderStore]'s
@@ -40,21 +44,34 @@ import io.github.olcayseygan.ZeroHourReforged.R
  * there is no staged path to name - and inventing a placeholder would suggest the game already has
  * somewhere to read from.
  *
+ * <p>What the folder has to contain is explained behind the heading's "?" instead of under the
+ * buttons: the card stays a handful of short rows, and the paragraph is one tap away when needed.
+ *
  * @param folderName the picked folder's display name, or null/blank when none is remembered.
  * @param enginePath the real path the engine reads, or null before a copy has validated.
- * @param showCopyNote whether to explain the one-time copy. Off once the copy is done, where the
- *   note would describe something that already happened.
+ * @param onSelectFolder opens the system folder picker.
+ * @param onClearFolder asks to forget the remembered folder; null when there is nothing to forget.
+ * @param onSelectGeneralsFolder opens the picker for a separate base-game installation; null when
+ *   that would not change the verdict.
+ * @param enabled false while the data is being copied, when none of the three would be safe.
  */
 @Composable
 internal fun InstallationCard(
     folderName: String?,
     enginePath: String?,
+    onSelectFolder: () -> Unit,
     modifier: Modifier = Modifier,
-    showCopyNote: Boolean = true,
+    onClearFolder: (() -> Unit)? = null,
+    onSelectGeneralsFolder: (() -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     SectionContainer(
         title = stringResource(R.string.setup_install_title),
         modifier = modifier,
+        help = HelpTopic(
+            title = R.string.help_game_folder_title,
+            body = R.string.setup_explanation,
+        ),
     ) {
         if (folderName.isNullOrBlank()) {
             Text(
@@ -62,32 +79,39 @@ internal fun InstallationCard(
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Said here, next to the action that acts on it, rather than as a footnote at the
-            // bottom of the screen.
-            Text(
-                text = stringResource(R.string.setup_explanation),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            return@SectionContainer
-        }
-        InformationRow(
-            label = stringResource(R.string.setup_label_folder),
-            value = folderName,
-        )
-        if (enginePath != null) {
+        } else {
             InformationRow(
-                label = stringResource(R.string.setup_label_data_path),
-                value = enginePath,
-                stacked = true,
+                label = stringResource(R.string.setup_label_folder),
+                value = folderName,
+            )
+            if (enginePath != null) {
+                InformationRow(
+                    label = stringResource(R.string.setup_label_data_path),
+                    value = enginePath,
+                    stacked = true,
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+        SecondaryActionButton(
+            text = stringResource(R.string.setup_select_folder),
+            onClick = onSelectFolder,
+            enabled = enabled,
+        )
+        if (onSelectGeneralsFolder != null) {
+            SecondaryActionButton(
+                text = stringResource(R.string.setup_select_generals_folder),
+                onClick = onSelectGeneralsFolder,
+                enabled = enabled,
             )
         }
-        if (showCopyNote) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Text(
-                text = stringResource(R.string.setup_copy_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (onClearFolder != null) {
+            SecondaryActionButton(
+                text = stringResource(R.string.setup_clear_folder),
+                onClick = onClearFolder,
+                enabled = enabled,
             )
         }
     }

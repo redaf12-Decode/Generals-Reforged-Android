@@ -14,9 +14,9 @@
          installed in and stages it into a real filesystem path the engine can open. -->
     <string name="setup_title">Zero Hour Reforged</string>
     <string name="setup_subtitle">Command &amp; Conquer Generals Zero Hour, recompiled for Android.</string>
-    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in (the one with INIZH.big). The game reads its files from that folder directly; nothing is copied into the app, and the original files are not changed.</string>
+    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in (the one with INIZH.big). The launcher copies it once into storage of its own, because the engine reads real files and the system hands the launcher only a document reference; the original is only ever read.</string>
     <string name="setup_select_folder">Choose game folder</string>
-    <string name="setup_launch">Start game</string>
+    <string name="setup_launch">Play game</string>
     <string name="setup_clear_folder">Forget folder</string>
     <string name="setup_problem_title">Cannot use this folder</string>
 
@@ -25,7 +25,6 @@
     <string name="setup_label_folder">Folder</string>
     <string name="setup_label_data_path">Data path</string>
     <string name="setup_value_no_folder">Not chosen</string>
-    <string name="setup_copy_note">The game reads this folder directly. Nothing is copied or changed.</string>
 
     <!-- Forgetting a folder is destructive enough to confirm: it drops the permission, so the
          player has to pick and copy the folder again. -->
@@ -86,7 +85,6 @@
     <string name="progress_indeterminate">Copying, time remaining unknown</string>
 
     <!-- The launcher's action group heading. -->
-    <string name="setup_group_actions">Game folder</string>
 
     <!-- The three independent game-data states: Zero Hour core, the base game, and the optional
          Reforged art. The Activity fills the labels and details from GameFolderValidator.Report. -->
@@ -287,4 +285,35 @@
     <string name="logs_title_launcher">Launcher log</string>
     <string name="logs_title_previous_launcher">Previous launcher log</string>
     <string name="native_missing_game_folder">Zero Hour Reforged needs its game folder. Choose the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
+    <!-- The launcher's three destinations, behind the persistent bottom bar. Short labels: each has
+         a third of the width, and the Arabic ones have to fit the same space. -->
+    <string name="nav_home">Home</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_help">Help</string>
+
+    <!-- The Home page. The launch action is the first thing on it. -->
+    <string name="home_play_title">Play</string>
+
+    <!-- The Help page: the application's own information, how it is used, and the two support
+         screens that used to sit beside the launch button. -->
+    <string name="help_about_title">About</string>
+    <string name="help_about_version">Version</string>
+    <string name="help_about_build">Build</string>
+    <string name="help_usage_title">How to use it</string>
+    <string name="help_usage_body">Choose the folder that holds INIZH.big, wait for the one-time copy to finish, then tap Play game. The game reads the copy the launcher made in its own storage, and writes saves and settings to zerohourReforged in shared storage.</string>
+    <string name="help_support_title">Troubleshooting</string>
+    <string name="help_logs_body">If the game does not start, share the logs: the launcher log records each startup stage, the engine log records what the renderer did, and crash.log holds the last native crash.</string>
+
+    <!-- Contextual explanations, opened from the "?" beside a control. They are deliberately not
+         drawn in the menus: a menu stays short labels, and each paragraph is one tap away. -->
+    <string name="help_open">Explanation</string>
+    <string name="help_close">Close</string>
+    <string name="help_game_folder_title">Choosing the folder</string>
+    <string name="help_game_data_title">Game data checks</string>
+    <string name="help_game_data_body">The staged copy is checked for INIZH.big (Zero Hour), Textures.big and Terrain.big (the original Generals), and the optional Reforged art in ReforgedArt. Missing Zero Hour files stop the game; the original Generals files and the Reforged art are optional.</string>
+    <string name="help_appearance_title">Wallpaper colours</string>
+    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
+    <string name="help_language_title">Launcher language</string>
+    <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while a copy runs. The texts inside the game are not changed: they come from your installation.</string>
+
 </resources>

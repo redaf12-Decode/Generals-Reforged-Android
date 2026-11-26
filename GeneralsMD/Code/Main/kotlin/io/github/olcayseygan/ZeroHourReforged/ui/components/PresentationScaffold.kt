@@ -18,6 +18,7 @@
 
 package io.github.olcayseygan.ZeroHourReforged.ui.components
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -57,19 +58,29 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.spacing
  * portrait needs three, and a landscape phone has a third of the height - the scroll is what makes
  * every one of those cases work without a second layout.
  *
+ * <p>A screen may pin a [bottomBar]. [Scaffold] then pads the content by the bar's height instead of
+ * by the window inset, so nothing is ever drawn behind the bar and the bar itself clears the system
+ * navigation control.
+ *
  * @param contentMaxWidth the widest the reading column gets; see [LayoutRules].
  * @param topBar the app bar, or nothing for a screen that draws its own header.
+ * @param bottomBar the persistent bar pinned to the bottom, or nothing.
+ * @param scrollState the vertical scroll, exposed so a host that swaps pages inside one scaffold can
+ *   put each page back where the player left it.
  */
 @Composable
 internal fun PresentationScaffold(
     contentMaxWidth: Dp,
     modifier: Modifier = Modifier,
     topBar: @Composable () -> Unit = {},
+    bottomBar: @Composable () -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = topBar,
+        bottomBar = bottomBar,
         containerColor = MaterialTheme.colorScheme.background,
         // The window is edge to edge (enableEdgeToEdgeWindow), so this padding is the only thing
         // keeping content out of the bars. safeDrawing, not the default systemBars: it also reports
@@ -94,7 +105,7 @@ internal fun PresentationScaffold(
                 modifier = Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(
                         horizontal = MaterialTheme.spacing.screenEdge,
                         vertical = verticalPadding,

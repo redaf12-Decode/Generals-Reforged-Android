@@ -38,7 +38,11 @@ that runs.
   (`Main/kotlin/.../ui`), hosted by the Java `SetupActivity` through `LauncherHost`:
   the Activity owns the picker, the staging thread, the validation and the launch, and
   publishes its state; the screen only draws it, so it cannot show a folder as ready
-  that was not validated.  `ui/theme` is the shared design system - brand palette with
+  that was not validated.  The screen is three destinations behind a persistent bottom
+  bar - Home, Settings, Help (see
+  [The launcher's navigation](#the-launchers-navigation-redesigned)) - and Home opens on
+  the launch action, with the game folder under it.  `ui/theme` is the shared design
+  system - brand palette with
   measured contrast, type, shape, spacing, and an appearance preference (follow system
   / light / dark, optional wallpaper colours) persisted in its own preferences file.
   `ui/theme/WindowAppearance.kt` paints the platform window and the system bars from the
@@ -160,6 +164,65 @@ Ordered by what stands between the current APK and a playable game.
     FFmpeg statically; hardware decode is not used.  The online lobby's services
     are long dead, and LAN play over Wi-Fi has not been tried against a desktop
     build.
+
+## The launcher's navigation (redesigned)
+
+The launcher was one scrolling column: launch, folder, verdict, the archives' checks, then the
+language and appearance preferences, then the requirements and log screens, with the explanation of
+what a game folder has to contain under each of them.  Everything was reachable and nothing was
+findable: the action the application exists for had a button in the middle of a page of paragraphs,
+and two support screens nobody presses on a working installation sat beside it.
+
+It is now three destinations behind a persistent bottom bar, and the order of Home is the point:
+
+| Destination | Holds |
+|:--|:--|
+| Home (الرئيسية) | the launch action, first and full width in the brand gold with its play glyph; the game folder card (name, engine path, choose/forget); the verdict line; the three archive checks |
+| Settings (الإعدادات) | the launcher language, and the appearance preference (follow system / light / dark, wallpaper colours) |
+| Help (مساعدة) | the application's own information (version, build commit), how to use it, and the requirements and log screens |
+
+The reference launcher this port was measured against draws its bar with Java and XML, a
+`BottomNavigationView` and its own vector drawables; this launcher is Compose, so its *behaviour* was
+ported, not its code: the same three destinations in the same order, a gold active state against
+neutral grey, a pill behind the selected glyph, and the bar pinned to the left-to-right icon order in
+every locale.  The icons come from `material-icons-core`, which Compose already ships, so the bar adds
+no dependency and no artwork (`Icons.Filled.Home`, `Settings`, `Info`).
+
+What keeps it one screen rather than three:
+
+- `LauncherScreen` holds the selected destination in `rememberSaveable`, keyed by name rather than by
+  ordinal (an extended enum must not restore into the wrong page).  Switching destinations never
+  recreates the Activity, never re-reads the folder and never re-creates a page, so a copy that is
+  staging keeps staging while the player reads Help.
+- Each destination's scroll offset is remembered, and its page is wrapped in a
+  `rememberSaveableStateHolder` provider, so coming back finds it as it was left.
+- The page swap is a 220ms fade-and-rise of the *incoming* page, applied after the destination has
+  already changed: the bar's highlight and the page never disagree, and a tap never waits on an
+  animation.
+
+The bar animates only what a tap changes (`ui/components/BottomNavigationBar.kt`): the icon springs to
+1.16 and back on a damped spring, the gold pill behind it grows in, the glyph rises a pixel and the
+icon and label cross-fade to the accent colour.  Nothing repeats, nothing runs on load, and the game
+launch is untouched by any of it - the game Activity is still SDL's.
+
+Explanations moved out of the layout and behind a "?" (`ui/components/ContextualHelp.kt`,
+`ui/components/Section.kt`): a 22dp ring in a 48dp touch target beside the heading of a section that
+genuinely needs one - the game folder, the archive checks, wallpaper colours, the launcher language,
+the logs - opening a Material dialog that a tap outside dismisses.  Play, Home, Back and Close have
+none.  The Arabic and English text of every explanation lives in `Main/res/values*/strings.xml` with
+the rest.
+
+Two host tests cover the result.  `LauncherNavigationTest` drives the real `SetupActivity` through
+`androidx.compose.ui:ui-test-junit4` on Robolectric: it asserts the launch action is drawn above the
+game folder card, that each destination opens its own page and that the previous one is gone, that
+the folder section's explanation is absent until the "?" is tapped and absent again after Close, that
+the two support screens are on Help and no longer on Home, and that the page ends above the bar
+rather than behind it.  `LauncherArabicLayoutTest` runs the same activity under
+`ar-rSA-ldrtl`: the labels are the Arabic ones, every destination opens, and the bar keeps Home on
+the left.  The Compose test dependency is `testImplementation` only; nothing it pulls reaches the APK.
+
+What is still unverified: the same thing as the rest of the port - that this is what it looks like on
+a device.  The tests read the Compose semantics tree, not pixels.
 
 ## The launcher's first frame (fixed)
 

@@ -4,16 +4,15 @@
     <string name="app_name">Zero Hour Reforged</string>
     <string name="setup_title">Zero Hour Reforged</string>
     <string name="setup_subtitle">Command &amp; Conquer Generals Zero Hour، أُعيد تجميعها لنظام أندرويد.</string>
-    <string name="setup_explanation">اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour (المجلد الذي يحتوي على INIZH.big). تقرأ اللعبة ملفاتها من ذلك المجلد مباشرة؛ لا يُنسخ أي شيء إلى التطبيق، ولا تُعدّل الملفات الأصلية.</string>
+    <string name="setup_explanation">اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour (المجلد الذي يحتوي على INIZH.big). ينسخ المشغّل هذا المجلد مرة واحدة إلى مساحة خاصة به، لأن المحرك يقرأ ملفات حقيقية بينما لا يمنح النظام المشغّل سوى مرجع إلى المستند؛ ولا يُقرأ الأصل إلا للقراءة فقط.</string>
     <string name="setup_select_folder">اختيار مجلد اللعبة</string>
-    <string name="setup_launch">بدء اللعبة</string>
+    <string name="setup_launch">تشغيل اللعبة</string>
     <string name="setup_clear_folder">نسيان المجلد</string>
     <string name="setup_problem_title">لا يمكن استخدام هذا المجلد</string>
     <string name="setup_install_title">تثبيت اللعبة</string>
     <string name="setup_label_folder">المجلد</string>
     <string name="setup_label_data_path">مسار البيانات</string>
     <string name="setup_value_no_folder">لم يُختر</string>
-    <string name="setup_copy_note">تقرأ اللعبة هذا المجلد مباشرة. لا يُنسخ أي شيء ولا يُغيّر.</string>
     <string name="setup_clear_confirm_title">نسيان هذا المجلد؟</string>
     <string name="setup_select_generals_folder">اختيار مجلد Generals الأصلي</string>
     <string name="setup_clear_confirm_message">سيتوقف هذا التطبيق عن استخدام «%1$s». لن تُحذف ملفاتك أو تُنقل.</string>
@@ -57,7 +56,6 @@
     <string name="action_in_progress">قيد التقدم</string>
     <string name="progress_announcement">اكتمل %1$d%%</string>
     <string name="progress_indeterminate">جارٍ النسخ، الوقت المتبقي غير معروف</string>
-    <string name="setup_group_actions">مجلد اللعبة</string>
     <string name="setup_data_group">بيانات اللعبة</string>
     <string name="setup_data_zero_hour">نواة Zero Hour</string>
     <string name="setup_data_base_game">Generals الأصلي</string>
@@ -230,4 +228,32 @@
     <string name="logs_title_launcher">سجل المشغّل</string>
     <string name="logs_title_previous_launcher">سجل المشغّل السابق</string>
     <string name="native_missing_game_folder">تحتاج Zero Hour Reforged إلى مجلد لعبتها. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
+    <!-- الوجهات الثلاث لشريط التنقل السفلي. -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="nav_help">المساعدة</string>
+
+    <!-- الصفحة الرئيسية: زر تشغيل اللعبة هو أول عنصر فيها. -->
+    <string name="home_play_title">اللعب</string>
+
+    <!-- صفحة المساعدة: معلومات التطبيق وطريقة استخدامه وشاشتا الدعم. -->
+    <string name="help_about_title">حول التطبيق</string>
+    <string name="help_about_version">الإصدار</string>
+    <string name="help_about_build">رقم البناء</string>
+    <string name="help_usage_title">طريقة الاستخدام</string>
+    <string name="help_usage_body">اختر المجلد الذي يحتوي على INIZH.big، وانتظر انتهاء النسخ لمرة واحدة، ثم اضغط على زر تشغيل اللعبة. يقرأ المحرك النسخة التي أنشأها المشغّل في مساحته الخاصة، وتُكتب الحفظات والإعدادات في مجلد zerohourReforged داخل التخزين المشترك.</string>
+    <string name="help_support_title">حل المشكلات</string>
+    <string name="help_logs_body">إذا لم تبدأ اللعبة فشارك السجلات: يسجّل سجل المشغّل كل مرحلة من مراحل بدء التشغيل، ويسجّل سجل المحرك ما فعله نظام العرض، ويحتفظ crash.log بآخر انهيار أصلي.</string>
+
+    <!-- الشروح السياقية التي تُفتح من علامة الاستفهام بجوار عنصر التحكم. -->
+    <string name="help_open">شرح</string>
+    <string name="help_close">إغلاق</string>
+    <string name="help_game_folder_title">اختيار المجلد</string>
+    <string name="help_game_data_title">فحص بيانات اللعبة</string>
+    <string name="help_game_data_body">يُفحص المجلد المنسوخ بحثًا عن INIZH.big (Zero Hour) وTextures.big وTerrain.big (Generals الأصلية) والرسوميات المحسّنة الاختيارية في ReforgedArt. غياب ملفات Zero Hour يمنع تشغيل اللعبة، أما ملفات Generals الأصلية والرسوميات المحسّنة فهي اختيارية.</string>
+    <string name="help_appearance_title">ألوان الخلفية</string>
+    <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. عند إيقاف هذا الخيار، أو على جهاز أقدم، يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
+    <string name="help_language_title">لغة المشغّل</string>
+    <string name="help_language_body">يغيّر لغة المشغّل نفسه ويعيد رسم الشاشة، ويُقفل الخيار أثناء جريان أي نسخ. لا تتغيّر نصوص اللعبة الداخلية لأنها تأتي من تثبيتك.</string>
+
 </resources>

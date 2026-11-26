@@ -702,6 +702,10 @@ dependencies {
     // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
     // sees.
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
+    // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
+    // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 }
 EOF
 

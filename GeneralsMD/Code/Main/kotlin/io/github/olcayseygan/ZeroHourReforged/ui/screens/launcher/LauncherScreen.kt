@@ -19,58 +19,79 @@
 package io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher
 
 import android.util.Log
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.olcayseygan.ZeroHourReforged.AppLanguage
 import io.github.olcayseygan.ZeroHourReforged.R
 import io.github.olcayseygan.ZeroHourReforged.ui.components.ApplicationHeader
 import io.github.olcayseygan.ZeroHourReforged.ui.components.ConfirmDialog
-import io.github.olcayseygan.ZeroHourReforged.ui.components.DeterminateProgress
 import io.github.olcayseygan.ZeroHourReforged.ui.components.ErrorDialog
-import io.github.olcayseygan.ZeroHourReforged.ui.components.IndeterminateProgress
-import io.github.olcayseygan.ZeroHourReforged.ui.components.InstallationCard
+import io.github.olcayseygan.ZeroHourReforged.ui.components.LauncherBottomBar
 import io.github.olcayseygan.ZeroHourReforged.ui.components.PresentationScaffold
-import io.github.olcayseygan.ZeroHourReforged.ui.components.PrimaryActionButton
-import io.github.olcayseygan.ZeroHourReforged.ui.components.SecondaryActionButton
-import io.github.olcayseygan.ZeroHourReforged.ui.components.SectionContainer
-import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusCard
-import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusTone
+import io.github.olcayseygan.ZeroHourReforged.ui.navigation.LauncherDestination
 import io.github.olcayseygan.ZeroHourReforged.ui.theme.AppearanceMode
-import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
+import io.github.olcayseygan.ZeroHourReforged.ui.theme.spacing
+import kotlinx.coroutines.launch
+
+/** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
+private const val TAG = "GeneralsAndroid"
 
 /**
- * The launcher: pick the folder Zero Hour is installed in, stage it, start the game.
+ * The launcher: start the game, manage the folder it starts from, and read about it.
  *
- * <p>Stateless by design. [state] says what to draw and the callbacks say what a tap means; the
- * Activity owns the picker, the staging thread, the validator and the game launch, so this
+ * <p>Three destinations behind a persistent bottom bar - Home, Settings, Help - replacing the single
+ * scrolling page that held all of it. Home is the launch action and the game folder, Settings is the
+ * two preferences, Help is the application's own information plus the requirements and log screens.
+ *
+ * <p>Stateless with respect to the game. [state] says what to draw and the callbacks say what a tap
+ * means; the Activity owns the picker, the staging thread, the validator and the game launch, so this
  * composable cannot change any of that behaviour - it can only ask for it. In particular it never
  * derives a verdict: [LauncherUiState.status] is the Activity's own reading of the backend, so a
  * wrong folder can never be drawn as ready.
  *
- * <p>The order is the order the player needs it: identity, then what is installed, then the state
- * of the installation, then the one action that resolves that state, then the supporting actions.
- * "Choose game folder" is the primary action in every state that is not ready, because re-picking
- * is the recovery path for all of them; "Start game" becomes primary once the copy validates.
+ * <p>The selected destination is the one piece of state the screen owns, and it is kept with
+ * [rememberSaveable]: switching destinations never re-runs the Activity, never re-reads the folder
+ * and never re-creates a screen, so a copy that is staging keeps staging while the player reads the
+ * Help page. Each page's scroll offset is remembered the same way, and the page's
+ * `rememberSaveable` values are kept by [rememberSaveableStateHolder], so coming back to a
+ * destination finds it as it was left.
  *
- * <p>The whole column scrolls, so a long validation message, a 200% font scale or a short landscape
- * window can never hide the actions. The content is capped at [CONTENT_MAX_WIDTH] so a tablet does
- * not stretch a paragraph across the screen.
+ * <p>The page swap is a short fade-and-rise of the incoming page (see [PAGE_FADE_MILLIS]). It is
+ * applied after the state change rather than before it: the destination is already the new one on
+ * the frame the animation starts, so the bar's highlight and the page never disagree and the tap
+ * never waits for an animation.
  *
- * @param state everything the screen draws; the Activity derives it.
+ * @param state everything the pages draw; the Activity derives it.
  * @param onSelectFolder opens the system folder picker.
  * @param onSelectGeneralsFolder opens the picker for a base-game installation that is not beside
  *   Zero Hour; only drawn when [LauncherUiState.canPickGenerals].
  * @param onLaunchGame starts the engine with the folder already validated.
  * @param onClearFolder forgets the remembered folder; the screen confirms first.
  * @param onShowRequirements opens the compatibility screen.
+ * @param onShowLogs opens the log viewer.
  * @param appearance the scheme to draw, and the current value of the appearance control.
  * @param dynamicColor whether wallpaper colours are in use, and the current value of that switch.
  * @param onAppearanceChange called with the new pair when the player changes either control. When
@@ -82,9 +103,6 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
-/** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
-private const val TAG = "GeneralsAndroid"
-
 @Composable
 fun LauncherScreen(
     state: LauncherUiState,
@@ -106,9 +124,43 @@ fun LauncherScreen(
     onRationaleContinue: () -> Unit = {},
     onRationaleDismiss: () -> Unit = {},
 ) {
+    var destination by rememberSaveable(stateSaver = DestinationSaver) {
+        mutableStateOf(LauncherDestination.HOME)
+    }
+
     // The confirmation is screen-local: it is a question about one tap, not part of the
     // installation state, and the Activity never needs to know it was asked.
-    var confirmingClear by remember { mutableStateOf(false) }
+    var confirmingClear by rememberSaveable { mutableStateOf(false) }
+
+    // One scroll for the page area, plus the offset each destination was left at. The offsets live
+    // outside the Compose state graph on purpose: they are written while an old page is being
+    // disposed and read once when its destination is opened again, and making them observable would
+    // recompose the page for a value nothing on it draws.
+    val scrollState = rememberScrollState()
+    val scrollOffsets = remember { mutableMapOf<LauncherDestination, Int>() }
+    val pageStates = rememberSaveableStateHolder()
+
+    // A fresh pair of animations per destination: the new page starts faded and slightly low, so the
+    // first frame after a tap is already the first frame of the transition instead of a flash of the
+    // finished page.
+    val pageRisePx = with(LocalDensity.current) { PAGE_RISE.toPx() }
+    val pageAlpha = remember(destination) { Animatable(0f) }
+    val pageRise = remember(destination) { Animatable(pageRisePx) }
+
+    DisposableEffect(destination) {
+        onDispose { scrollOffsets[destination] = scrollState.value }
+    }
+    LaunchedEffect(destination) {
+        launch { scrollState.scrollTo(scrollOffsets[destination] ?: 0) }
+        launch { pageAlpha.animateTo(1f, tween(durationMillis = PAGE_FADE_MILLIS)) }
+        pageRise.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
 
     // The last startup stage: the launcher is composed and its first frame is being laid out.
     LaunchedEffect(Unit) { Log.i(TAG, "LauncherScreen: first composition") }
@@ -152,128 +204,59 @@ fun LauncherScreen(
     PresentationScaffold(
         contentMaxWidth = CONTENT_MAX_WIDTH,
         modifier = modifier,
+        scrollState = scrollState,
+        bottomBar = {
+            LauncherBottomBar(
+                selected = destination,
+                onSelect = { chosen -> destination = chosen },
+            )
+        },
     ) {
         ApplicationHeader(
             title = stringResource(R.string.setup_title),
             subtitle = stringResource(R.string.setup_subtitle),
         )
 
-        InstallationCard(
-            folderName = state.folderName,
-            enginePath = state.enginePath,
-            showCopyNote = state.status != LauncherStatus.READY,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = pageAlpha.value
+                    translationY = pageRise.value
+                },
+        ) {
+            // Each destination keeps its own rememberSaveable values - the folder-confirmation flag
+            // a page might hold, a future expanded row - across the swaps, and drops them when the
+            // tree goes away with the Activity.
+            pageStates.SaveableStateProvider(destination.name) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+                ) {
+                    when (destination) {
+                        LauncherDestination.HOME -> HomePage(
+                            state = state,
+                            onSelectFolder = onSelectFolder,
+                            onSelectGeneralsFolder = onSelectGeneralsFolder,
+                            onLaunchGame = onLaunchGame,
+                            onClearFolder = { confirmingClear = true },
+                        )
 
-        StatusCard(
-            tone = state.tone,
-            title = state.headline,
-            detail = state.detail.takeIf { it.isNotEmpty() },
-        )
+                        LauncherDestination.SETTINGS -> SettingsPage(
+                            appearance = appearance,
+                            dynamicColor = dynamicColor,
+                            onAppearanceChange = onAppearanceChange,
+                            language = language,
+                            onLanguageChange = onLanguageChange,
+                            languageEnabled = !state.staging,
+                        )
 
-        if (state.zeroHourLabel != null || state.generalsLabel != null || state.artLabel != null) {
-            SectionContainer(title = stringResource(R.string.setup_data_group)) {
-                state.zeroHourLabel?.let {
-                    StatusCard(
-                        tone = if (state.zeroHourOk) StatusTone.SUCCESS else StatusTone.WARNING,
-                        title = it,
-                        detail = state.zeroHourDetail.takeIf { detail -> detail.isNotEmpty() },
-                    )
+                        LauncherDestination.HELP -> HelpPage(
+                            logsAvailable = state.logsAvailable,
+                            onShowRequirements = onShowRequirements,
+                            onShowLogs = onShowLogs,
+                        )
+                    }
                 }
-                state.generalsLabel?.let {
-                    StatusCard(
-                        tone = if (state.generalsOk) StatusTone.SUCCESS else StatusTone.WARNING,
-                        title = it,
-                        detail = state.generalsDetail.takeIf { detail -> detail.isNotEmpty() },
-                    )
-                }
-                state.artLabel?.let {
-                    StatusCard(
-                        tone = if (state.artOk) StatusTone.SUCCESS else StatusTone.NEUTRAL,
-                        title = it,
-                        detail = state.artDetail.takeIf { detail -> detail.isNotEmpty() },
-                    )
-                }
-            }
-        }
-
-        // The status card above already names what is being copied, so the bar carries the
-        // byte counts instead of repeating that sentence. A total the copy has not reported
-        // yet is drawn as indeterminate rather than as a bar stuck at 0%.
-        if (state.staging) {
-            if (state.hasProgressTotal) {
-                DeterminateProgress(
-                    progress = state.progressFraction,
-                    label = state.progressBytes,
-                )
-            } else {
-                IndeterminateProgress()
-            }
-        }
-
-        SectionContainer(title = stringResource(R.string.setup_group_actions)) {
-            if (state.canLaunch) {
-                PrimaryActionButton(
-                    text = stringResource(R.string.setup_launch),
-                    onClick = onLaunchGame,
-                    enabled = !state.staging,
-                )
-                SecondaryActionButton(
-                    text = stringResource(R.string.setup_select_folder),
-                    onClick = onSelectFolder,
-                    enabled = !state.staging,
-                )
-            } else {
-                // Disabled rather than busy: the spinner would label "Choose game folder"
-                // as the running operation, but the folder is already chosen and it is the
-                // copy that is running. The progress bar above is the busy indicator.
-                PrimaryActionButton(
-                    text = stringResource(R.string.setup_select_folder),
-                    onClick = onSelectFolder,
-                    enabled = !state.staging,
-                )
-            }
-            if (state.canPickGenerals) {
-                // Zero Hour is staged but the base game is not: this is the other way to fix it,
-                // and it is only shown while that is the actual problem.
-                SecondaryActionButton(
-                    text = stringResource(R.string.setup_select_generals_folder),
-                    onClick = onSelectGeneralsFolder,
-                    enabled = !state.staging,
-                )
-            }
-            SecondaryActionButton(
-                text = stringResource(R.string.compat_button),
-                onClick = onShowRequirements,
-            )
-            SecondaryActionButton(
-                text = stringResource(R.string.setup_view_logs),
-                onClick = onShowLogs,
-                enabled = state.logsAvailable,
-            )
-            if (state.canClear) {
-                SecondaryActionButton(
-                    text = stringResource(R.string.setup_clear_folder),
-                    onClick = { confirmingClear = true },
-                    enabled = !state.staging,
-                )
-            }
-        }
-
-        SectionContainer(title = stringResource(R.string.language_title)) {
-            LanguageSection(
-                current = language,
-                onLanguageChange = onLanguageChange,
-                enabled = !state.staging,
-            )
-        }
-
-        if (onAppearanceChange != null) {
-            SectionContainer(title = stringResource(R.string.appearance_title)) {
-                AppearanceSection(
-                    appearance = appearance,
-                    dynamicColor = dynamicColor,
-                    onAppearanceChange = onAppearanceChange,
-                )
             }
         }
     }
@@ -282,230 +265,22 @@ fun LauncherScreen(
 /** The widest the launcher's column gets, so a tablet does not stretch a paragraph edge to edge. */
 private val CONTENT_MAX_WIDTH = 560.dp
 
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherNoFolderPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.NO_FOLDER,
-                headline = "No game folder chosen yet.",
-                detail = "Tap \"Choose game folder\" and pick the folder Zero Hour is installed in.",
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
+/** How far the incoming page rises while it fades in; small enough to read as a nudge, not a slide. */
+private val PAGE_RISE = 12.dp
 
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherReadyPreview() {
-    ZeroHourTheme(appearance = AppearanceMode.DARK) {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.READY,
-                headline = "Ready: \"Zero Hour\".",
-                detail = "The game reads its data from /storage/emulated/0/Android/data/…/files/game",
-                folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
-                canLaunch = true,
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherStagingPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.STAGING,
-                headline = "Copying the game data…",
-                folderName = "Zero Hour",
-                staging = true,
-                progressCopied = 3_400_000_000L,
-                progressTotal = 8_100_000_000L,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherIncompletePreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.INCOMPLETE,
-                headline = "\"Zero Hour\" is not a complete Zero Hour folder.",
-                detail = "Zero Hour is there, but not the original Command & Conquer Generals it needs.",
-                folderName = "Zero Hour",
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherPermissionLostPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.PERMISSION_LOST,
-                headline = "Access to \"Zero Hour\" was withdrawn.",
-                detail = "The system no longer grants access to the folder you picked. Choose it again.",
-                folderName = "Zero Hour",
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherInvalidPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.INVALID,
-                headline = "\"Downloads\" has no Zero Hour installation in it.",
-                detail = "It has no INIZH.big. Choose the folder Zero Hour is installed in.",
-                folderName = "Downloads",
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherStagingFailedPreview() {
-    ZeroHourTheme(appearance = AppearanceMode.DARK) {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.STAGING_FAILED,
-                headline = "Copying the game data did not finish.",
-                detail = "No space left on device",
-                folderName = "Zero Hour",
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
+/** The page's fade-in. Short on purpose: the switch itself is immediate. */
+private const val PAGE_FADE_MILLIS = 220
 
 /**
- * A landscape phone: about 360dp of height after the bars, so the vertical padding is the compact
- * one and the whole screen has to scroll. This is the case the padding rule exists for.
+ * Saves the open destination by name.
+ *
+ * <p>By name rather than by ordinal: the enum's order is the bar's order and may be extended, and a
+ * restored ordinal would then open the wrong page. An unknown name - a destination removed between
+ * releases - falls back to Home, which is the page that can always be drawn.
  */
-@Preview(name = "Landscape phone", showBackground = true, widthDp = 800, heightDp = 360)
-@Composable
-private fun LauncherLandscapePreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.READY,
-                headline = "Ready: \"Zero Hour\".",
-                folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
-                canLaunch = true,
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-/**
- * A tablet: the column is capped and centred rather than stretched, which is the other half of the
- * responsive requirement.
- */
-@Preview(name = "Tablet", showBackground = true, widthDp = 900, heightDp = 1200)
-@Composable
-private fun LauncherTabletPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.READY,
-                headline = "Ready: \"Zero Hour\".",
-                folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
-                canLaunch = true,
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-/** A large font scale on a small phone: the appearance control falls back to its stacked layout. */
-@Preview(
-    name = "Small phone, large font",
-    showBackground = true,
-    widthDp = 320,
-    heightDp = 640,
-    fontScale = 2.0f,
+private val DestinationSaver = Saver<LauncherDestination, String>(
+    save = { destination -> destination.name },
+    restore = { name ->
+        LauncherDestination.entries.firstOrNull { it.name == name } ?: LauncherDestination.HOME
+    },
 )
-@Composable
-private fun LauncherLargeFontPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.READY,
-                headline = "Ready: \"Zero Hour\".",
-                folderName = "Zero Hour",
-                canLaunch = true,
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}

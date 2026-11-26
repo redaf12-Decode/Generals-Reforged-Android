@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.olcayseygan.ZeroHourReforged.R
@@ -51,8 +53,13 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.spacing
  * in the tree's semantics rather than removed, so a screen reader still names the action while it
  * runs; the spinner carries its own description for the same reason.
  *
+ * <p>An [icon] is drawn before the label when the action has one recognisable glyph - the launch
+ * action's play triangle. It is decorative: the label already names the action, so the icon is not
+ * given a description of its own.
+ *
  * @param onClick invoked on a tap; not invoked while [busy] or [enabled] is false.
  * @param busy whether the action is in flight. Disables the button and shows the spinner.
+ * @param icon the leading glyph, or null for a text-only button.
  */
 @Composable
 internal fun PrimaryActionButton(
@@ -61,6 +68,7 @@ internal fun PrimaryActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     busy: Boolean = false,
+    icon: ImageVector? = null,
 ) {
     val progressDescription = stringResource(R.string.action_in_progress)
     Button(
@@ -73,6 +81,12 @@ internal fun PrimaryActionButton(
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
+            // Material's default disabled fill is `onSurface` at 12%, a grey slab that reads as a
+            // dead control - and this button is the first thing on the screen, disabled exactly when
+            // the player has not chosen a folder yet. A wash of the brand gold keeps it recognisably
+            // the launch action while the muted label still says it cannot be pressed.
+            disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         ),
     ) {
         if (busy) {
@@ -90,7 +104,19 @@ internal fun PrimaryActionButton(
                 Text(text = text, style = MaterialTheme.typography.labelLarge)
             }
         } else {
-            Text(text = text, style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(text = text, style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }

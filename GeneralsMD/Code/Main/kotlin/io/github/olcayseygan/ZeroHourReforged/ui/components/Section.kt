@@ -21,12 +21,14 @@ package io.github.olcayseygan.ZeroHourReforged.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -43,11 +45,19 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.spacing
  *
  * <p>The heading is inside the container rather than above it, so a long section that scrolls is
  * still identifiable when its heading scrolls off.
+ *
+ * <p>A section may carry a [help] topic. The explanation is then reachable from a small "?" beside
+ * the heading and drawn in a dialog, so the container itself stays labels and controls - which is
+ * what keeps a menu a menu instead of a page of instructions.
+ *
+ * @param help the explanation this section's controls need, or null for a section whose control
+ *   needs none.
  */
 @Composable
 internal fun SectionContainer(
     title: String,
     modifier: Modifier = Modifier,
+    help: HelpTopic? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -59,25 +69,40 @@ internal fun SectionContainer(
             modifier = Modifier.padding(MaterialTheme.spacing.large),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small),
         ) {
-            SectionHeading(title)
+            SectionHeading(title = title, help = help)
             content()
         }
     }
 }
 
 /**
- * A section heading: the title of the group below it.
+ * A section heading: the title of the group below it, and its "?" when the section has one.
  *
  * <p>Gold (the primary colour) and `titleMedium`, with a heading semantic so a screen reader can
  * jump between sections. Not a larger type size than the body: at 200% font scale a heading two
  * steps larger than the body overflows a narrow phone, and weight plus colour already separate it.
  */
 @Composable
-internal fun SectionHeading(title: String, modifier: Modifier = Modifier) {
-    Text(
-        text = title,
-        modifier = modifier.semantics { heading() },
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.primary,
-    )
+internal fun SectionHeading(
+    title: String,
+    modifier: Modifier = Modifier,
+    help: HelpTopic? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.tight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (help != null) {
+            HelpHint(topic = help)
+        }
+    }
 }
