@@ -18,8 +18,11 @@
 
 package io.github.olcayseygan.ZeroHourReforged;
 
+import android.content.res.Resources;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Compares what the platform reported ({@link DeviceCapabilities}) against the application's
@@ -97,6 +100,14 @@ public final class CompatibilityEvaluator {
     }
 
     public static Report evaluate(DeviceCapabilities device) {
+        return evaluate(device, null);
+    }
+
+    /**
+     * Evaluates the device, using {@code resources} for the check names and details when supplied.
+     * The no-resource overload keeps the pure host tests and previews independent of Android.
+     */
+    public static Report evaluate(DeviceCapabilities device, Resources resources) {
         List<Check> checks = new ArrayList<>();
         boolean anyMandatoryFailed = false;
         // A "core" mandatory fact is one the Android platform API should be able to report: the API
@@ -108,89 +119,131 @@ public final class CompatibilityEvaluator {
 
         // --- Android version (mandatory, core) ---
         if (device.sdkInt <= 0) {
-            checks.add(unverified("Android version", "The platform did not report its API level.", true));
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_android_version, "Android version"),
+                    t(resources, R.string.compat_detail_android_missing,
+                            "The platform did not report its API level."), true));
             coreUnverified = true;
         } else if (device.sdkInt < AndroidRequirements.MIN_SDK_INT) {
-            checks.add(failed("Android version",
-                    "API " + device.sdkInt + "; " + AndroidRequirements.MIN_ANDROID_NAME + " or newer is required.",
-                    true));
+            checks.add(failed(
+                    t(resources, R.string.compat_check_android_version, "Android version"),
+                    t(resources, R.string.compat_detail_android_too_old,
+                            "API %1$d; %2$s or newer is required.", device.sdkInt,
+                            AndroidRequirements.MIN_ANDROID_NAME), true));
         } else {
-            checks.add(ok("Android version", "API " + device.sdkInt + ".", true));
+            checks.add(ok(
+                    t(resources, R.string.compat_check_android_version, "Android version"),
+                    t(resources, R.string.compat_detail_android_ok, "API %1$d.", device.sdkInt),
+                    true));
         }
 
         // --- CPU ABI (mandatory, core) ---
         if (device.supportedAbis == null || device.supportedAbis.length == 0) {
-            checks.add(unverified("CPU ABI", "The platform did not report its supported ABIs.", true));
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
+                    t(resources, R.string.compat_detail_abi_missing,
+                            "The platform did not report its supported ABIs."), true));
             coreUnverified = true;
         } else if (contains(device.supportedAbis, AndroidRequirements.SUPPORTED_ABI)) {
-            checks.add(ok("CPU ABI", AndroidRequirements.SUPPORTED_ABI + " supported.", true));
+            checks.add(ok(
+                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
+                    t(resources, R.string.compat_detail_abi_ok, "%1$s supported.",
+                            AndroidRequirements.SUPPORTED_ABI), true));
         } else {
-            checks.add(failed("CPU ABI",
-                    "This device is not " + AndroidRequirements.SUPPORTED_ABI + " (reported: "
-                        + join(device.supportedAbis) + ").", true));
+            checks.add(failed(
+                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
+                    t(resources, R.string.compat_detail_abi_unsupported,
+                            "This device is not %1$s (reported: %2$s).",
+                            AndroidRequirements.SUPPORTED_ABI, join(device.supportedAbis)), true));
         }
 
         // --- Vulkan availability and API version (mandatory, core) ---
         if (device.vulkanSupported == DeviceCapabilities.FieldState.ABSENT) {
-            checks.add(failed("Vulkan",
-                    "This device reports no Vulkan hardware. The renderer needs Vulkan 1.0; there is "
-                        + "no OpenGL ES fallback.", true));
+            checks.add(failed(
+                    t(resources, R.string.compat_check_vulkan, "Vulkan"),
+                    t(resources, R.string.compat_detail_vulkan_absent,
+                            "This device reports no Vulkan hardware. The renderer needs Vulkan 1.0; "
+                                    + "there is no OpenGL ES fallback."), true));
         } else if (device.vulkanSupported == DeviceCapabilities.FieldState.UNKNOWN) {
-            checks.add(unverified("Vulkan",
-                    "The platform did not report whether it has Vulkan.", true));
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_vulkan, "Vulkan"),
+                    t(resources, R.string.compat_detail_vulkan_unknown,
+                            "The platform did not report whether it has Vulkan."), true));
             coreUnverified = true;
         } else if (device.vulkanHardwareVersion < AndroidRequirements.REQUIRED_VULKAN_API_VERSION) {
             // A device can report Vulkan hardware and still expose no usable version; treat a
             // version below the floor as a failure, and an unreadable one (0) as unverified.
             if (device.vulkanHardwareVersion == 0) {
-                checks.add(unverified("Vulkan version",
-                        "Vulkan hardware is present but the platform reported no version.", true));
+                checks.add(unverified(
+                        t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
+                        t(resources, R.string.compat_detail_vulkan_version_unknown,
+                                "Vulkan hardware is present but the platform reported no version."),
+                        true));
                 coreUnverified = true;
             } else {
-                checks.add(failed("Vulkan version",
-                        "The device advertises Vulkan " + AndroidRequirements.formatVulkanVersion(
-                            device.vulkanHardwareVersion) + "; " + AndroidRequirements.REQUIRED_VULKAN_NAME
-                            + " or newer is required.", true));
+                checks.add(failed(
+                        t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
+                        t(resources, R.string.compat_detail_vulkan_version_old,
+                                "The device advertises Vulkan %1$s; %2$s or newer is required.",
+                                AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion),
+                                AndroidRequirements.REQUIRED_VULKAN_NAME), true));
             }
         } else {
-            checks.add(ok("Vulkan version",
-                    "The device advertises Vulkan "
-                        + AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion) + ".", true));
+            checks.add(ok(
+                    t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
+                    t(resources, R.string.compat_detail_vulkan_version_ok,
+                            "The device advertises Vulkan %1$s.",
+                            AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion)),
+                    true));
         }
 
         // --- Mandatory Vulkan features (mandatory, never verifiable here) ---
-        checks.add(unverified("Vulkan features",
-                "Required: " + join(AndroidRequirements.REQUIRED_FEATURES)
-                    + ". The Android platform API does not expose individual Vulkan device features, "
-                    + "so they cannot be confirmed from the app; the engine checks them when it creates "
-                    + "the device and fails loudly if one is missing.", true));
+        checks.add(unverified(
+                t(resources, R.string.compat_check_vulkan_features, "Vulkan features"),
+                t(resources, R.string.compat_detail_vulkan_features,
+                        "Required: %1$s. The Android platform API does not expose individual Vulkan "
+                                + "device features, so they cannot be confirmed from the app; the "
+                                + "engine checks them when it creates the device and fails loudly if "
+                                + "one is missing.",
+                        join(AndroidRequirements.REQUIRED_FEATURES)), true));
 
         // --- Optional Vulkan features (not mandatory) ---
-        checks.add(unverified("Optional Vulkan features",
-                "These are dropped if absent, so they never make a device unsupported: "
-                    + join(AndroidRequirements.OPTIONAL_FEATURES) + ".", false));
+        checks.add(unverified(
+                t(resources, R.string.compat_check_optional_vulkan, "Optional Vulkan features"),
+                t(resources, R.string.compat_detail_optional_vulkan,
+                        "These are dropped if absent, so they never make a device unsupported: %1$s.",
+                        join(AndroidRequirements.OPTIONAL_FEATURES)), false));
 
         // --- RAM (not mandatory; provisional) ---
         if (device.totalRamBytes <= 0) {
-            checks.add(unverified("Memory",
-                    "The platform did not report total RAM. A provisional floor of "
-                        + gigabytes(AndroidRequirements.MIN_RAM_BYTES) + " GB is recommended.", false));
-        } else if (device.totalRamBytes < AndroidRequirements.MIN_RAM_BYTES) {
-            checks.add(unverified("Memory",
-                    "About " + gigabytes(device.totalRamBytes) + " GB total; a provisional floor of "
-                        + gigabytes(AndroidRequirements.MIN_RAM_BYTES)
-                        + " GB is recommended. This is a recommendation, not a verified requirement.",
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_memory, "Memory"),
+                    t(resources, R.string.compat_detail_memory_unknown,
+                            "The platform did not report total RAM. A provisional floor of %1$d GB is "
+                                    + "recommended.", gigabytes(AndroidRequirements.MIN_RAM_BYTES)),
                     false));
+        } else if (device.totalRamBytes < AndroidRequirements.MIN_RAM_BYTES) {
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_memory, "Memory"),
+                    t(resources, R.string.compat_detail_memory_low,
+                            "About %1$d GB total; a provisional floor of %2$d GB is recommended. This "
+                                    + "is a recommendation, not a verified requirement.",
+                            gigabytes(device.totalRamBytes),
+                            gigabytes(AndroidRequirements.MIN_RAM_BYTES)), false));
         } else {
-            checks.add(ok("Memory",
-                    "About " + gigabytes(device.totalRamBytes) + " GB total.", false));
+            checks.add(ok(
+                    t(resources, R.string.compat_check_memory, "Memory"),
+                    t(resources, R.string.compat_detail_memory_ok,
+                            "About %1$d GB total.", gigabytes(device.totalRamBytes)), false));
         }
 
         // --- Emulator (informational; never decides compatibility) ---
         if (device.emulator) {
-            checks.add(unverified("Emulator",
-                    "This looks like an emulator. Compatibility on emulators is not the same as on "
-                        + "physical devices and is not claimed.", false));
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_emulator, "Emulator"),
+                    t(resources, R.string.compat_detail_emulator,
+                            "This looks like an emulator. Compatibility on emulators is not the same "
+                                    + "as on physical devices and is not claimed."), false));
         }
 
         // --- Result ---
@@ -213,6 +266,12 @@ public final class CompatibilityEvaluator {
             result = Result.PARTIALLY_COMPATIBLE;
         }
         return new Report(result, checks);
+    }
+
+    /** A localized string, or the English fallback when no resources were supplied. */
+    private static String t(Resources resources, int id, String fallback, Object... args) {
+        return resources != null ? resources.getString(id, args)
+                : String.format(Locale.ROOT, fallback, args);
     }
 
     private static Check ok(String name, String detail, boolean mandatory) {

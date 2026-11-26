@@ -45,3 +45,7 @@ java -cp "$OUT" io.github.olcayseygan.ZeroHourReforged.StorageTests || exit 2
 
 # The Android build's SDL feature set and its SDL_Init calls must agree (Stage 1).
 python3 "$ROOT/GeneralsMD/Code/Tools/sdl-subsystem-check.py"
+
+# The launcher's icon, Arabic resources, RTL flag and version/release wiring are static resources;
+# compile-time checks cannot see a missing translation or an opaque icon corner.
+python3 "$ROOT/GeneralsMD/Code/Tools/verify-android-resources.py"

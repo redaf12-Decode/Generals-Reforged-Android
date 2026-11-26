@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.olcayseygan.ZeroHourReforged.AppLanguage
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherScreen
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherStatus
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherUiState
@@ -75,6 +76,7 @@ class LauncherHost(
     private var state by mutableStateOf(LauncherUiState())
     private var appearance by mutableStateOf(AppearanceStore.mode(activity))
     private var dynamicColor by mutableStateOf(AppearanceStore.dynamicColor(activity))
+    private var language by mutableStateOf(AppLanguage.current(activity))
 
     /**
      * The failure the player has to acknowledge, or null.
@@ -112,6 +114,8 @@ class LauncherHost(
                     appearance = appearance,
                     dynamicColor = dynamicColor,
                     onAppearanceChange = ::onAppearanceChange,
+                    language = language,
+                    onLanguageChange = ::onLanguageChange,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
                     rationale = rationaleMessage,
@@ -152,6 +156,17 @@ class LauncherHost(
         appearance = mode
         dynamicColor = useDynamicColor
         AppearanceStore.save(activity, mode, useDynamicColor)
+    }
+
+    private fun onLanguageChange(value: String) {
+        if (language == value || state.staging) {
+            return
+        }
+        language = value
+        AppLanguage.set(activity, value)
+        // Recreate the Activity so every resource lookup and the Compose layout direction use the
+        // new locale.  The preference is already persisted, so the new instance reads it back.
+        activity.recreate()
     }
 
     /**

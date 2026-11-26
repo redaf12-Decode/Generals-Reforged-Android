@@ -5,6 +5,7 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
+import android.content.Context;
 import android.content.Intent;
 import android.os.Environment;
 import android.os.Bundle;
@@ -85,6 +86,11 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     private volatile boolean destroyed;
 
     // --- Lifecycle ------------------------------------------------------------------------
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(AppLanguage.wrap(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -194,7 +200,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         refreshStatus();
         GameFolderValidator.Verdict verdict = GameFolderStore.validation(this);
         if (!verdict.isLaunchable() && !generals) {
-            showProblem(GameBootstrap.messageFor(verdict, folder));
+            showProblem(localizedVerdict(verdict, folder));
         }
     }
 
@@ -220,17 +226,15 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         if (run.isStartupFailure()) {
             shownJournalTimestamp = run.timestamp;
             Log.e(TAG, "GAME_START_FAILED: " + run.state + " " + run.detail);
-            showProblem("The game could not start.\n\n" + explainRun(run));
+            showProblem(getString(R.string.setup_error_game_start_failed, explainRun(run)));
         } else if (run.isIncompleteStartup() && !alive) {
             shownJournalTimestamp = run.timestamp;
             Log.e(TAG, "GAME_START_INCOMPLETE: " + run.state + " " + run.detail);
-            showProblem("The game process ended before the engine started.\n\n"
-                    + explainRun(run));
+            showProblem(getString(R.string.setup_error_game_process_ended, explainRun(run)));
         } else if (run.isRunning() && !alive) {
             shownJournalTimestamp = run.timestamp;
             Log.e(TAG, "GAME_PROCESS_ENDED: " + run.detail);
-            showProblem("The game process ended before it reached its main loop.\n\n"
-                    + explainRun(run) + "\n\nOpen Logs for the native crash or engine startup record.");
+            showProblem(getString(R.string.setup_error_game_main_loop_ended, explainRun(run)));
         }
     }
 
@@ -240,9 +244,9 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         if (detail.length() > 600) {
             detail = detail.substring(0, 600) + "...";
         }
-        return "Last startup stage: " + stage
+        return getString(R.string.setup_error_last_stage, stage)
                 + (detail.isEmpty() ? "" : "\n" + detail)
-                + "\n\nThe launcher log holds the full record.";
+                + "\n\n" + getString(R.string.setup_error_launcher_log);
     }
 
     /**
@@ -290,7 +294,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         if (run.isRunning() || run.isIncompleteStartup()) {
             Log.i(TAG, "a game process is still alive at stage " + run.state
                     + "; refusing to start another");
-            showProblem("The game is already running or still starting. Wait for it to finish.");
+            showProblem(getString(R.string.setup_error_game_running));
             return false;
         }
         Log.i(TAG, "reclaiming stale :game process pid=" + run.pid + " stage=" + run.state);
@@ -299,7 +303,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return true;
         } catch (RuntimeException e) {
             Log.w(TAG, "could not reclaim pid=" + run.pid, e);
-            showProblem("The previous game process could not be closed. Force-stop the app and try again.");
+            showProblem(getString(R.string.setup_error_reclaim_failed));
             return false;
         }
     }
@@ -351,7 +355,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             journal(GameRunJournal.FAILED, "launcher startActivity: " + e.getClass().getName()
                     + ": " + e.getMessage());
             Log.e(TAG, "could not start the game", e);
-            showProblem("Could not start the game: " + e.getMessage());
+            showProblem(getString(R.string.setup_error_start_game, e.getMessage()));
             refreshStatus();
         }
     }
@@ -379,10 +383,13 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             canLaunch = false;
             canClear = false;
             canPickGenerals = false;
-            String pathProblem = GameFolderStore.gamePathProblem(this);
-            if (pathProblem != null) {
+            int pathProblemResource = GameFolderStore.gamePathProblemResource(this);
+            if (pathProblemResource != 0) {
+                File resolved = GameFolderStore.gamePath(this);
+                String pathProblem = getString(pathProblemResource,
+                        resolved != null ? resolved.getAbsolutePath() : "");
                 status = LauncherStatus.INVALID;
-                headline = "The game folder cannot be accessed.";
+                headline = getString(R.string.setup_error_folder_inaccessible);
                 detail = pathProblem;
                 canClear = true;
                 Log.e(TAG, "SELECTED_GAME_STORAGE: " + pathProblem);
@@ -449,7 +456,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 status = LauncherStatus.INVALID;
                 enginePath = null;
                 headline = getString(R.string.setup_status_invalid, folderName);
-                detail = GameBootstrap.messageFor(verdict, game);
+                detail = localizedVerdict(verdict, game);
                 canLaunch = false;
                 canClear = true;
                 canPickGenerals = false;
@@ -468,24 +475,93 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         }
         zeroHourLabel = getString(R.string.setup_data_zero_hour);
         zeroHourOk = report.zeroHour != null && report.zeroHour.ok();
-        zeroHourDetail = zeroHourOk
-                ? GameDataRequirements.ZERO_HOUR_ARCHIVE + " is present."
-                : (report.zeroHour != null ? report.zeroHour.detail : "Zero Hour was not inspected.");
+        zeroHourDetail = localizedCheck(report.zeroHour, true);
 
         generalsLabel = getString(R.string.setup_data_base_game);
         generalsOk = report.generals != null && report.generals.ok();
         generalsDetail = generalsOk
-                ? GameDataRequirements.BASE_GAME_ARCHIVE + " contains "
-                        + GameDataRequirements.BASE_GAME_WATER + " and "
-                        + GameDataRequirements.BASE_GAME_TERRAIN + " is present."
-                : (report.generals != null ? report.generals.detail
-                        : "The original Generals folder was not inspected.");
+                ? getString(R.string.setup_data_contains,
+                        GameDataRequirements.BASE_GAME_ARCHIVE,
+                        GameDataRequirements.BASE_GAME_WATER,
+                        GameDataRequirements.BASE_GAME_TERRAIN)
+                : localizedCheck(report.generals, false);
 
         artLabel = getString(R.string.setup_data_art);
         artOk = report.art != null && report.art.installed();
-        artDetail = report.art != null ? report.art.detail : "Not inspected.";
-        if (report.art != null && !report.art.missing.isEmpty()) {
-            artDetail += " Missing: " + String.join(", ", report.art.missing);
+        artDetail = localizedArt(report.art);
+    }
+
+    /** The localized result of one data check, including the folder it inspected. */
+    private String localizedCheck(GameDataRequirements.Check check, boolean zeroHour) {
+        if (check == null) {
+            return getString(zeroHour ? R.string.setup_error_zero_hour_not_inspected
+                    : R.string.setup_error_generals_not_inspected);
+        }
+        switch (check.state) {
+            case OK:
+                return getString(R.string.setup_data_present, check.archive);
+            case MISSING:
+                return check.folderPath != null
+                        ? getString(R.string.setup_data_missing_from, check.archive, check.folderPath)
+                        : getString(R.string.setup_data_missing_generic, check.archive);
+            case UNREADABLE:
+                return check.folderPath != null
+                        ? getString(R.string.setup_data_cannot_enumerate, check.folderPath)
+                        : getString(R.string.setup_data_not_readable);
+            case INVALID:
+            default:
+                return check.folderPath != null
+                        ? getString(R.string.setup_data_invalid_file, check.archive, check.folderPath)
+                        : getString(R.string.setup_data_invalid_generic, check.archive);
+        }
+    }
+
+    /** The localized Reforged art state, with the manifest names that are missing or damaged. */
+    private String localizedArt(ReforgedArt.Report art) {
+        if (art == null) {
+            return getString(R.string.setup_data_not_inspected);
+        }
+        String detail;
+        switch (art.state) {
+            case VERIFIED:
+                detail = getString(R.string.setup_data_art_verified, art.expected);
+                break;
+            case PARTIAL:
+                detail = getString(R.string.setup_data_art_partial, art.missing.size(), art.expected);
+                break;
+            case INSTALLED:
+                detail = getString(R.string.setup_data_art_installed, art.archives);
+                break;
+            case NOT_INSTALLED:
+            default:
+                detail = getString(R.string.setup_data_art_not_installed);
+                break;
+        }
+        if (!art.missing.isEmpty()) {
+            detail += "\n" + getString(R.string.setup_data_art_missing,
+                    String.join(", ", art.missing));
+        }
+        return detail;
+    }
+
+    /** The words for a folder verdict, in the launcher's current language. */
+    private String localizedVerdict(GameFolderValidator.Verdict verdict, File folder) {
+        String path = folder != null ? folder.getAbsolutePath() : "";
+        GameFolderValidator.Result result = verdict != null
+                ? verdict.result : GameFolderValidator.Result.NOT_A_FOLDER;
+        switch (result) {
+            case NO_ZERO_HOUR:
+                return getString(R.string.setup_error_no_zero_hour,
+                        GameFolderValidator.ZERO_HOUR_ARCHIVE, path);
+            case NO_BASE_GAME:
+                return getString(R.string.setup_error_no_base_game,
+                        GameFolderValidator.BASE_GAME_ARCHIVE,
+                        GameDataRequirements.BASE_GAME_TERRAIN);
+            case NOT_A_FOLDER:
+                return getString(R.string.setup_error_not_folder, path);
+            case OK:
+            default:
+                return "";
         }
     }
 

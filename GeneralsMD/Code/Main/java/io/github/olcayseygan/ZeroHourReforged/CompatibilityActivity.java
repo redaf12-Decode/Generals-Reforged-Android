@@ -18,6 +18,7 @@
 
 package io.github.olcayseygan.ZeroHourReforged;
 
+import android.content.Context;
 import android.os.Bundle;
 
 import androidx.activity.ComponentActivity;
@@ -49,10 +50,15 @@ import io.github.olcayseygan.ZeroHourReforged.ui.CompatibilityUi;
 public class CompatibilityActivity extends ComponentActivity {
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(AppLanguage.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         DeviceCapabilities device = DeviceCapabilitiesReader.read(this);
-        CompatibilityEvaluator.Report report = CompatibilityEvaluator.evaluate(device);
+        CompatibilityEvaluator.Report report = CompatibilityEvaluator.evaluate(device, getResources());
         // The back arrow dispatches through the same callback the system back gesture uses, so the
         // two cannot diverge - and neither calls the deprecated Activity.onBackPressed().
         CompatibilityUi.installCompatibilityContent(

@@ -44,6 +44,15 @@ done
 [ -d "$BUILD_DIR" ] || fail "Build directory not found: $BUILD_DIR"
 [ -n "$OUT_DIR" ] || fail "--out <dir> required"
 
+# Version values come from the workflow (or a local build).  They are embedded in the generated
+# Gradle defaultConfig, not just in the APK filename, so the package manager reports them too.
+VERSION_NAME="${ZH_VERSION_NAME:-1.0}"
+VERSION_CODE="${ZH_VERSION_CODE:-1}"
+[[ "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]] \
+    || fail "ZH_VERSION_CODE must be a positive integer, got '$VERSION_CODE'"
+[[ "$VERSION_NAME" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
+    || fail "ZH_VERSION_NAME contains characters that are not valid in a version/tag, got '$VERSION_NAME'"
+
 # Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
@@ -74,13 +83,15 @@ KOTLIN_GAME="$ANDROID_PROJECT/app/src/main/kotlin/io/github/olcayseygan/ZeroHour
 KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
 RES_VALUES="$ANDROID_PROJECT/app/src/main/res/values"
 RES_VALUES_NIGHT="$ANDROID_PROJECT/app/src/main/res/values-night"
+RES_VALUES_AR="$ANDROID_PROJECT/app/src/main/res/values-ar"
 ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
 ASSETS_STALE="$ANDROID_PROJECT/app/src/main/assets/gamedata"
 
 # Clean and create directories
 rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY" "$ASSETS_STALE"
+rm -rf "$ANDROID_PROJECT/app/src/main/res"
 mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
-mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$ANDROID_PROJECT/app/src/main/res/xml" "$ANDROID_PROJECT/app/src/main/res/mipmap-hdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-mdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxhdpi" "$ANDROID_PROJECT/app/src/main/res/mipmap-xxxhdpi"
+mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$RES_VALUES_AR" "$ANDROID_PROJECT/app/src/main/res/xml"
 
 # --- 1. Native Libraries ---
 say "Staging native libraries..."
@@ -426,8 +437,8 @@ fi
 # --- 5. Resources the launcher draws from ---
 # The Compose screens hold no English and no colours of their own: every string, the window colours
 # and the window themes live in the repository (Main/res), so a wording change is a source change
-# and the two Activities cannot drift from the design system.  Only the launcher icon is generated
-# here, because it is geometry rather than text.
+# and the two Activities cannot drift from the design system.  The official launcher icon and its
+# adaptive layers are copied from source as well; no artwork is generated here.
 say "Staging the launcher's resources..."
 RES_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res"
 for resource in strings.xml themes.xml colors.xml; do
@@ -440,7 +451,33 @@ for resource in "$RES_SRC/values-night"/*.xml; do
     [[ -f "$resource" ]] || fail "the launcher's dark-theme resources are missing at $RES_SRC/values-night"
     cp "$resource" "$RES_VALUES_NIGHT/"
 done
-say "  Staged $(ls "$RES_VALUES" | wc -l) values files and $(ls "$RES_VALUES_NIGHT" | wc -l) night files"
+for resource in "$RES_SRC/values-ar"/*.xml; do
+    [[ -f "$resource" ]] || fail "the launcher's Arabic resources are missing at $RES_SRC/values-ar"
+    cp "$resource" "$RES_VALUES_AR/"
+done
+say "  Staged $(ls "$RES_VALUES" | wc -l) values files, $(ls "$RES_VALUES_NIGHT" | wc -l) night files and $(ls "$RES_VALUES_AR" | wc -l) Arabic files"
+
+# The launcher icon is the official Generals artwork from the reference repository, with a real
+# alpha channel.  Copy every density and the adaptive layers instead of generating a placeholder.
+for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-$density"
+    for icon in ic_launcher.png ic_launcher_round.png; do
+        source_icon="$RES_SRC/mipmap-$density/$icon"
+        [[ -f "$source_icon" ]] || fail "launcher icon missing at $source_icon"
+        cp "$source_icon" "$ANDROID_PROJECT/app/src/main/res/mipmap-$density/$icon"
+    done
+done
+mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26" \
+         "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi"
+for icon in ic_launcher.xml ic_launcher_round.xml; do
+    source_icon="$RES_SRC/mipmap-anydpi-v26/$icon"
+    [[ -f "$source_icon" ]] || fail "adaptive launcher icon missing at $source_icon"
+    cp "$source_icon" "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26/$icon"
+done
+source_foreground="$RES_SRC/drawable-nodpi/ic_launcher_foreground.png"
+[[ -f "$source_foreground" ]] || fail "adaptive launcher foreground missing at $source_foreground"
+cp "$source_foreground" "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png"
+say "  Staged the official launcher icon at five densities plus the adaptive layers"
 
 # --- 6. network_security_config.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF'
@@ -457,33 +494,9 @@ EOF
 # --- 7. (themes.xml, colors.xml and strings.xml are staged from Main/res in step 5) ---
 
 # --- 7b. Launcher icon ---
-# The manifest names @mipmap/ic_launcher and ic_launcher_round; nothing shipped them, so aapt2
-# failed the build with "resource mipmap/ic_launcher not found".  minSdk is 34, so the adaptive
-# form alone is enough: no per-density PNG has to be generated or checked in.
-mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26" "$ANDROID_PROJECT/app/src/main/res/drawable"
-for icon in ic_launcher ic_launcher_round; do
-    cat > "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26/$icon.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-</adaptive-icon>
-EOF
-done
-
-# A gold chevron on the background colour: recognisable at 48dp, and it needs no binary asset.
-cat > "$ANDROID_PROJECT/app/src/main/res/drawable/ic_launcher_foreground.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#FFD8A62A"
-        android:pathData="M34,30 L74,30 L74,38 L34,38 Z M34,50 L74,50 L74,58 L34,58 Z M34,70 L58,70 L58,78 L34,78 Z" />
-</vector>
-EOF
+# The icon is staged from Main/res in step 5: official artwork, five PNG densities and the adaptive
+# foreground/background layers.  Nothing is generated here, so the launcher cannot fall back to a
+# placeholder design.
 
 # --- 8. file_paths.xml for FileProvider ---
 mkdir -p "$ANDROID_PROJECT/app/src/main/res/xml"
@@ -549,8 +562,8 @@ android {
         applicationId = "io.github.olcayseygan.ZeroHourReforged"
         minSdk = 34
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = @ZH_VERSION_CODE@
+        versionName = "@ZH_VERSION_NAME@"
 
         // The commit this APK was built from. NativeApplication logs it as its first line, so an
         // installed APK identifies itself instead of being trusted to be the newest artifact; the
@@ -691,6 +704,19 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
 EOF
+
+python3 - "$ANDROID_PROJECT/app/build.gradle.kts" "$VERSION_CODE" "$VERSION_NAME" <<'PY'
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+code = sys.argv[2]
+name = sys.argv[3]
+text = path.read_text(encoding="utf-8")
+if "@ZH_VERSION_CODE@" not in text or "@ZH_VERSION_NAME@" not in text:
+    raise SystemExit("version placeholders are missing from the generated build.gradle.kts")
+path.write_text(text.replace("@ZH_VERSION_CODE@", code).replace("@ZH_VERSION_NAME@", name),
+                encoding="utf-8")
+PY
 
 # --- 10. local.properties ---
 cat > "$ANDROID_PROJECT/local.properties" <<EOF

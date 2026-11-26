@@ -104,9 +104,9 @@ public final class ReforgedArt {
         for (Entry entry : expected) {
             File file = new File(artDirectory, entry.name);
             if (!file.isFile() || file.length() == 0) {
-                missing.add(entry.name + " (missing)");
+                missing.add(entry.name);
             } else if (!entry.sha256.isEmpty() && !entry.sha256.equalsIgnoreCase(sha256(file))) {
-                missing.add(entry.name + " (sha256 mismatch)");
+                missing.add(entry.name);
             }
         }
         if (!missing.isEmpty()) {

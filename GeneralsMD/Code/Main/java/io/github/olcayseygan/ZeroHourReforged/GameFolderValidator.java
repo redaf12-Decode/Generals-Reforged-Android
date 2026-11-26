@@ -237,7 +237,8 @@ public final class GameFolderValidator {
         return new GameDataRequirements.Check(GameDataRequirements.State.MISSING,
                 GameDataRequirements.BASE_GAME_ARCHIVE, GameDataRequirements.BASE_GAME_WATER,
                 "Missing " + GameDataRequirements.BASE_GAME_ARCHIVE + " in "
-                        + zeroHourFolder.getAbsolutePath() + " or ZH_Generals beside it.");
+                        + zeroHourFolder.getAbsolutePath() + " or ZH_Generals beside it.",
+                zeroHourFolder.getAbsolutePath());
     }
 
     private static String trimSlash(String name) {

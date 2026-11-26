@@ -80,7 +80,7 @@ internal fun ApplicationHeader(
             modifier = Modifier
                 .size(56.dp)
                 .clip(MaterialTheme.shapes.medium)
-                .background(colorResource(R.color.ic_launcher_background)),
+                .background(colorResource(R.color.ic_launcher_header_background)),
         ) {
             Image(
                 painter = painterResource(R.drawable.ic_launcher_foreground),

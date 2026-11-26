@@ -110,6 +110,22 @@ public final class GameFolderStore {
         return null;
     }
 
+    /** The localized reason for {@link #gamePathProblem(Context)}, or 0 when there is no problem. */
+    public static int gamePathProblemResource(Context context) {
+        String value = storedGamePath(context);
+        if (value == null || value.trim().isEmpty()) {
+            String legacy = preferences(context).getString(KEY_LEGACY_TREE_URI, null);
+            return legacy != null && !legacy.trim().isEmpty()
+                    ? R.string.setup_error_saved_folder_legacy_saf : 0;
+        }
+        if (GameFolderPath.isSafUri(value)) {
+            return R.string.setup_error_saved_folder_saf;
+        }
+        File folder = gamePath(context);
+        return folder == null || !folder.isDirectory()
+                ? R.string.setup_error_saved_folder_unreadable : 0;
+    }
+
     private static String storedGamePath(Context context) {
         return preferences(context).getString(KEY_GAME_PATH, null);
     }

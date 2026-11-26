@@ -190,4 +190,101 @@
     <string name="setup_picker_unreadable">This folder cannot be read. Grant \"All files access\" and try again.</string>
     <string name="setup_picker_hint">Navigate into the folder that holds INIZH.big, then tap \"Use this folder\".</string>
     <string name="setup_permission_explanation">Zero Hour Reforged reads the game files from the folder you installed them in, and writes your saves and settings to the zerohourReforged folder in shared storage. Android needs your permission for the app to reach those folders.\n\nTap Continue, then allow \"All files access\" for Zero Hour Reforged on the settings screen that opens. Nothing is copied and no files are changed.</string>
+
+    <!-- The launcher language preference. English remains the default/fallback. -->
+    <string name="language_title">Language</string>
+    <string name="language_system">Follow system</string>
+    <string name="language_english">English</string>
+    <string name="language_arabic">العربية</string>
+
+    <!-- Launcher diagnostics and data details, also used by the Java Activities. -->
+    <string name="setup_error_game_start_failed">The game could not start.\n\n%1$s</string>
+    <string name="setup_error_game_process_ended">The game process ended before the engine started.\n\n%1$s</string>
+    <string name="setup_error_game_main_loop_ended">The game process ended before it reached its main loop.\n\n%1$s\n\nOpen Logs for the native crash or engine startup record.</string>
+    <string name="setup_error_last_stage">Last startup stage: %1$s</string>
+    <string name="setup_error_launcher_log">The launcher log holds the full record.</string>
+    <string name="setup_error_game_running">The game is already running or still starting. Wait for it to finish.</string>
+    <string name="setup_error_reclaim_failed">The previous game process could not be closed. Force-stop the app and try again.</string>
+    <string name="setup_error_start_game">Could not start the game: %1$s</string>
+    <string name="setup_error_folder_inaccessible">The game folder cannot be accessed.</string>
+    <string name="setup_error_zero_hour_not_inspected">Zero Hour was not inspected.</string>
+    <string name="setup_error_generals_not_inspected">The original Generals folder was not inspected.</string>
+    <string name="setup_data_present">%1$s is present.</string>
+    <string name="setup_data_contains">%1$s contains %2$s and %3$s is present.</string>
+    <string name="setup_data_not_inspected">Not inspected.</string>
+    <string name="setup_data_missing_from">%1$s is missing from %2$s.</string>
+    <string name="setup_data_invalid_file">%1$s is not a regular file in %2$s.</string>
+    <string name="setup_data_cannot_enumerate">Could not read %1$s. Grant \"All files access\" and choose the folder again.</string>
+    <string name="setup_data_not_readable">The selected game folder cannot be read. Grant \"All files access\" and choose the folder again.</string>
+    <string name="setup_data_missing_generic">%1$s is missing.</string>
+    <string name="setup_data_invalid_generic">%1$s is not a regular file.</string>
+    <string name="setup_data_art_not_installed">Not installed - the original game textures will be used.</string>
+    <string name="setup_data_art_installed">Installed (%1$d archive(s)); no verified manifest is present.</string>
+    <string name="setup_data_art_partial">Partially installed: %1$d of %2$d verified archive(s) are missing or damaged.</string>
+    <string name="setup_data_art_verified">Installed and verified against art.json (%1$d archive(s)).</string>
+    <string name="setup_data_art_missing">Missing: %1$s</string>
+    <string name="setup_error_saved_folder_legacy_saf">The saved game folder is an old SAF content:// selection. The engine needs a real folder; choose it again with the folder picker.</string>
+    <string name="setup_error_saved_folder_saf">The saved game folder is a SAF content:// URI, which the engine cannot open as a filesystem path. Choose the real game folder again.</string>
+    <string name="setup_error_saved_folder_unreadable">The saved game folder %1$s cannot be accessed. Check that it still exists and is readable.</string>
+    <string name="setup_bootstrap_no_storage_access">Zero Hour Reforged does not have access to shared storage. Grant \"All files access\" so the game can read its installation and write your saves to zerohourreforged.</string>
+    <string name="setup_bootstrap_no_shared_storage">Shared storage is not available, so the user-data directory zerohourreforged cannot be reached.</string>
+    <string name="setup_bootstrap_no_app_storage">The app\'s own external storage is unavailable. Android did not provide Android/data/%1$s/files; the game cannot start without it.</string>
+    <string name="setup_bootstrap_app_storage_failed">The app\'s storage could not be prepared.\n\n%1$s</string>
+    <string name="setup_bootstrap_user_data_failed">The user-data directory could not be prepared.\n\n%1$s</string>
+    <string name="setup_error_not_folder">%1$s is not a readable folder. Pick the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
+    <string name="setup_error_no_zero_hour">No %1$s was found in %2$s. Pick the folder Command &amp; Conquer Generals Zero Hour is installed in - the one that holds INIZH.big.</string>
+    <string name="setup_error_no_base_game">Optional: the original Command &amp; Conquer Generals\' %1$s and %2$s were not found beside Zero Hour.</string>
+
+    <!-- Compatibility evaluator check names and details. -->
+    <string name="compat_check_android_version">Android version</string>
+    <string name="compat_check_cpu_abi">CPU ABI</string>
+    <string name="compat_check_vulkan">Vulkan</string>
+    <string name="compat_check_vulkan_version">Vulkan version</string>
+    <string name="compat_check_vulkan_features">Vulkan features</string>
+    <string name="compat_check_optional_vulkan">Optional Vulkan features</string>
+    <string name="compat_check_memory">Memory</string>
+    <string name="compat_check_emulator">Emulator</string>
+    <string name="compat_detail_android_missing">The platform did not report its API level.</string>
+    <string name="compat_detail_android_too_old">API %1$d; %2$s or newer is required.</string>
+    <string name="compat_detail_android_ok">API %1$d.</string>
+    <string name="compat_detail_abi_missing">The platform did not report its supported ABIs.</string>
+    <string name="compat_detail_abi_ok">%1$s supported.</string>
+    <string name="compat_detail_abi_unsupported">This device is not %1$s (reported: %2$s).</string>
+    <string name="compat_detail_vulkan_absent">This device reports no Vulkan hardware. The renderer needs Vulkan 1.0; there is no OpenGL ES fallback.</string>
+    <string name="compat_detail_vulkan_unknown">The platform did not report whether it has Vulkan.</string>
+    <string name="compat_detail_vulkan_version_unknown">Vulkan hardware is present but the platform reported no version.</string>
+    <string name="compat_detail_vulkan_version_old">The device advertises Vulkan %1$s; %2$s or newer is required.</string>
+    <string name="compat_detail_vulkan_version_ok">The device advertises Vulkan %1$s.</string>
+    <string name="compat_detail_vulkan_features">Required: %1$s. The Android platform API does not expose individual Vulkan device features, so they cannot be confirmed from the app; the engine checks them when it creates the device and fails loudly if one is missing.</string>
+    <string name="compat_detail_optional_vulkan">These are dropped if absent, so they never make a device unsupported: %1$s.</string>
+    <string name="compat_detail_memory_unknown">The platform did not report total RAM. A provisional floor of %1$d GB is recommended.</string>
+    <string name="compat_detail_memory_low">About %1$d GB total; a provisional floor of %2$d GB is recommended. This is a recommendation, not a verified requirement.</string>
+    <string name="compat_detail_memory_ok">About %1$d GB total.</string>
+    <string name="compat_detail_emulator">This looks like an emulator. Compatibility on emulators is not the same as on physical devices and is not claimed.</string>
+    <string name="compat_storage_note">Free space for your game data, plus the one-time staged copy of it (about twice the game-data size), plus saves.</string>
+    <string name="compat_min_soc">Provisional: any arm64-v8a SoC whose GPU driver advertises Vulkan 1.0 with the mandatory extensions and features. No Android SoC has been tested.</string>
+    <string name="compat_recommended_soc">Provisional: a 2022-or-newer arm64 flagship SoC with a Vulkan 1.1+ driver (for example Adreno 7xx, Arm Immortalis-G715, or Samsung Xclipse 920).</string>
+    <string name="compat_gpu_families">Adreno, Mali, Immortalis, PowerVR and Xclipse families all have Vulkan-capable members, but no family is universally compatible: support depends on the generation, the vendor driver, and the mandatory features above.</string>
+
+    <!-- Log viewer and launcher hand-off messages. -->
+    <string name="logs_status_summary">%1$d of %2$d log file(s) available. Share exports the complete files, not the truncated preview.</string>
+    <string name="logs_building_zip">Building the ZIP…</string>
+    <string name="logs_no_files_share">There are no log files to share.</string>
+    <string name="logs_sharing_zip">Sharing %1$d log file(s) as %2$s.</string>
+    <string name="logs_zip_failed">Could not build the log ZIP: %1$s</string>
+    <string name="logs_share_chooser">Share logs</string>
+    <string name="logs_no_files_copy">There are no log files to copy.</string>
+    <string name="logs_copied">Copied the visible log previews to the clipboard.</string>
+    <string name="logs_clipboard_unavailable">The clipboard is unavailable on this device.</string>
+    <string name="logs_cleared">Logs cleared</string>
+    <string name="logs_missing_detail">Missing: %1$s</string>
+    <string name="logs_file_detail">%1$d bytes, modified %2$s - %3$s</string>
+    <string name="logs_clip_label">Zero Hour Reforged logs</string>
+    <string name="logs_title_current_crash">Current crash log</string>
+    <string name="logs_title_previous_crash">Previous crash log</string>
+    <string name="logs_title_current_engine">Current engine log</string>
+    <string name="logs_title_previous_engine">Previous engine log</string>
+    <string name="logs_title_launcher">Launcher log</string>
+    <string name="logs_title_previous_launcher">Previous launcher log</string>
+    <string name="native_missing_game_folder">Zero Hour Reforged needs its game folder. Choose the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
 </resources>

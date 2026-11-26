@@ -5,6 +5,7 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
+import android.content.Context;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
@@ -51,6 +52,11 @@ public class GameFolderPickerActivity extends Activity {
     private File storageRoot;
     private TextView pathLabel;
     private ListView listView;
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(AppLanguage.wrap(newBase));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

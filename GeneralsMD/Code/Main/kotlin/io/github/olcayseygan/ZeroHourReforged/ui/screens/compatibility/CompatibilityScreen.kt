@@ -180,7 +180,7 @@ private fun RequirementsGroup() {
         )
         InformationRow(
             label = stringResource(R.string.compat_label_gpus),
-            value = AndroidRequirements.GPU_FAMILIES,
+            value = stringResource(R.string.compat_gpu_families),
             stacked = true,
         )
         InformationRow(
@@ -194,17 +194,17 @@ private fun RequirementsGroup() {
         )
         InformationRow(
             label = stringResource(R.string.compat_label_storage),
-            value = AndroidRequirements.STORAGE_NOTE,
+            value = stringResource(R.string.compat_storage_note),
             stacked = true,
         )
         InformationRow(
             label = stringResource(R.string.compat_label_min_processor),
-            value = AndroidRequirements.MIN_SOC_PROVISIONAL,
+            value = stringResource(R.string.compat_min_soc),
             stacked = true,
         )
         InformationRow(
             label = stringResource(R.string.compat_label_recommended_processor),
-            value = AndroidRequirements.RECOMMENDED_SOC_PROVISIONAL,
+            value = stringResource(R.string.compat_recommended_soc),
             stacked = true,
         )
     }

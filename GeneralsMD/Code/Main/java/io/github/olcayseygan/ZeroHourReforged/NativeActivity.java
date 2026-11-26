@@ -5,6 +5,7 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -83,6 +84,11 @@ public class NativeActivity extends SDLActivity {
     // --- Creation -------------------------------------------------------------------------
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(AppLanguage.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         final int pid = android.os.Process.myPid();
         journal(GameRunJournal.ACTIVITY_CREATE, "activity=" + getClass().getName());
@@ -136,8 +142,7 @@ public class NativeActivity extends SDLActivity {
         // the native thread on the first resume, so finishing here - before onResume - means the
         // engine never runs on a folder that does not validate.
         if (!GameFolderStore.isReady(this)) {
-            redirectToSetup("Zero Hour Reforged needs its game folder. Choose the folder Command & "
-                    + "Conquer Generals Zero Hour is installed in.");
+            redirectToSetup(getString(R.string.native_missing_game_folder));
             return;
         }
 

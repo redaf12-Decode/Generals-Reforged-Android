@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import io.github.olcayseygan.ZeroHourReforged.AppLanguage
 import io.github.olcayseygan.ZeroHourReforged.R
 import io.github.olcayseygan.ZeroHourReforged.ui.components.ApplicationHeader
 import io.github.olcayseygan.ZeroHourReforged.ui.components.ConfirmDialog
@@ -75,6 +76,9 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.ZeroHourTheme
  * @param onAppearanceChange called with the new pair when the player changes either control. When
  *   null the appearance section is not shown at all, which is what a host that does not persist a
  *   preference passes.
+ * @param language the persisted language choice, one of the [AppLanguage] values.
+ * @param onLanguageChange called with the new choice; the host persists it and recreates the
+ *   Activity so every resource lookup and the layout direction change together.
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
@@ -94,6 +98,8 @@ fun LauncherScreen(
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
     onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)? = null,
+    language: String = AppLanguage.SYSTEM,
+    onLanguageChange: (String) -> Unit = {},
     error: String? = null,
     onDismissError: () -> Unit = {},
     rationale: String? = null,
@@ -251,6 +257,14 @@ fun LauncherScreen(
                     enabled = !state.staging,
                 )
             }
+        }
+
+        SectionContainer(title = stringResource(R.string.language_title)) {
+            LanguageSection(
+                current = language,
+                onLanguageChange = onLanguageChange,
+                enabled = !state.staging,
+            )
         }
 
         if (onAppearanceChange != null) {

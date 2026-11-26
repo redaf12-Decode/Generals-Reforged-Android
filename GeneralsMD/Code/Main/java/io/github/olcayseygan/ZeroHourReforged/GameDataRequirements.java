@@ -48,7 +48,9 @@ public final class GameDataRequirements {
         /** The required archive is absent. */
         MISSING,
         /** The name exists but is not a regular file. */
-        INVALID
+        INVALID,
+        /** The folder could not be inspected at all (withdrawn grant, unreadable directory). */
+        UNREADABLE
     }
 
     /** One category's result, with the exact path/archive/entry the player can act on. */
@@ -57,12 +59,19 @@ public final class GameDataRequirements {
         public final String archive;
         public final String entry;
         public final String detail;
+        /** The folder the check inspected, or null when the platform did not provide one. */
+        public final String folderPath;
 
         Check(State state, String archive, String entry, String detail) {
+            this(state, archive, entry, detail, null);
+        }
+
+        Check(State state, String archive, String entry, String detail, String folderPath) {
             this.state = state;
             this.archive = archive;
             this.entry = entry;
             this.detail = detail;
+            this.folderPath = folderPath;
         }
 
         public boolean ok() {
@@ -73,59 +82,64 @@ public final class GameDataRequirements {
     /** Zero Hour's core archive: presence only, with no BIGF header or index check. */
     public static Check zeroHour(File folder) {
         if (folder == null || !folder.isDirectory()) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
-                    "The selected path is not a readable folder.");
+            return new Check(State.UNREADABLE, ZERO_HOUR_ARCHIVE, "",
+                    "The selected path is not a readable folder.", null);
         }
         File[] children = folder.listFiles();
         if (children == null) {
-            return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
+            return new Check(State.UNREADABLE, ZERO_HOUR_ARCHIVE, "",
                     "Could not enumerate " + folder.getAbsolutePath()
-                            + ": the storage grant was withdrawn or the folder is unreadable.");
+                            + ": the storage grant was withdrawn or the folder is unreadable.",
+                    folder.getAbsolutePath());
         }
         File archive = findChild(children, ZERO_HOUR_ARCHIVE);
         if (archive == null) {
             return new Check(State.MISSING, ZERO_HOUR_ARCHIVE, "",
-                    "Missing " + ZERO_HOUR_ARCHIVE + " in " + folder.getAbsolutePath() + ".");
+                    "Missing " + ZERO_HOUR_ARCHIVE + " in " + folder.getAbsolutePath() + ".",
+                    folder.getAbsolutePath());
         }
         if (!archive.isFile()) {
             return new Check(State.INVALID, ZERO_HOUR_ARCHIVE, "",
-                    archive.getAbsolutePath() + " is not a regular file.");
+                    archive.getAbsolutePath() + " is not a regular file.", folder.getAbsolutePath());
         }
-        return new Check(State.OK, ZERO_HOUR_ARCHIVE, "", "");
+        return new Check(State.OK, ZERO_HOUR_ARCHIVE, "", "", folder.getAbsolutePath());
     }
 
     /** The original Generals companion archives: presence only, with no BIGF parsing. */
     public static Check baseGame(File folder) {
         if (folder == null || !folder.isDirectory()) {
-            return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
-                    "The base game path is not a readable folder.");
+            return new Check(State.UNREADABLE, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
+                    "The base game path is not a readable folder.", null);
         }
         File[] children = folder.listFiles();
         if (children == null) {
-            return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
+            return new Check(State.UNREADABLE, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
                     "Could not enumerate " + folder.getAbsolutePath()
-                            + ": the storage grant was withdrawn or the folder is unreadable.");
+                            + ": the storage grant was withdrawn or the folder is unreadable.",
+                    folder.getAbsolutePath());
         }
         File textures = findChild(children, BASE_GAME_ARCHIVE);
         if (textures == null) {
             return new Check(State.MISSING, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
-                    "Missing " + BASE_GAME_ARCHIVE + " in " + folder.getAbsolutePath() + ".");
+                    "Missing " + BASE_GAME_ARCHIVE + " in " + folder.getAbsolutePath() + ".",
+                    folder.getAbsolutePath());
         }
         if (!textures.isFile()) {
             return new Check(State.INVALID, BASE_GAME_ARCHIVE, BASE_GAME_WATER,
-                    textures.getAbsolutePath() + " is not a regular file.");
+                    textures.getAbsolutePath() + " is not a regular file.", folder.getAbsolutePath());
         }
         File terrain = findChild(children, BASE_GAME_TERRAIN);
         if (terrain == null) {
             return new Check(State.MISSING, BASE_GAME_TERRAIN, "",
                     "Missing " + BASE_GAME_TERRAIN + " in " + folder.getAbsolutePath()
-                            + "; the original Generals ground files are incomplete.");
+                            + "; the original Generals ground files are incomplete.",
+                    folder.getAbsolutePath());
         }
         if (!terrain.isFile()) {
             return new Check(State.INVALID, BASE_GAME_TERRAIN, "",
-                    terrain.getAbsolutePath() + " is not a regular file.");
+                    terrain.getAbsolutePath() + " is not a regular file.", folder.getAbsolutePath());
         }
-        return new Check(State.OK, BASE_GAME_ARCHIVE, BASE_GAME_WATER, "");
+        return new Check(State.OK, BASE_GAME_ARCHIVE, BASE_GAME_WATER, "", folder.getAbsolutePath());
     }
 
     /** A child of {@code directory} whose name matches case-insensitively, or null. */

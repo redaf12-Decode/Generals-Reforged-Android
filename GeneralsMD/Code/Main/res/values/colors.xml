@@ -18,6 +18,8 @@
     <!-- Matches BrandPalette.LightPrimary, for the splash screen's icon backdrop tint. -->
     <color name="window_splash_background">#FFF4F1E9</color>
 
-    <!-- The adaptive launcher icon's backdrop. -->
-    <color name="ic_launcher_background">#FF1B2B18</color>
+    <!-- The adaptive launcher icon's backdrop: transparent, so the official logo keeps its alpha. -->
+    <color name="ic_launcher_background">#00000000</color>
+    <!-- The launcher header's tile behind the same foreground, so the white wings stay readable. -->
+    <color name="ic_launcher_header_background">#FF1B2B18</color>
 </resources>
