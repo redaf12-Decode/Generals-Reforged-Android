@@ -67,16 +67,24 @@ class ComposeResourceLoadTest {
                 .map { it.groupValues[3] to file.relativeTo(module) }
                 .toList()
         }
-        val res = module.resolve("src/main/res/drawable")
+        val res = module.resolve("src/main/res")
+        // The qualifier is not part of the resource name: a bitmap in drawable-nodpi is just as
+        // decodable as one in drawable, and a vector can carry a density qualifier too.
+        val drawableDirs = res.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("drawable") }
+            .orEmpty()
         for ((name, file) in drawables) {
-            val bitmap = listOf("png", "jpg", "jpeg", "webp")
-                .any { res.resolve("$name.$it").isFile }
+            val bitmap = drawableDirs.any { dir ->
+                listOf("png", "jpg", "jpeg", "webp").any { dir.resolve("$name.$it").isFile }
+            }
             if (bitmap) continue
-            val xml = res.resolve("$name.xml")
+            val xml = drawableDirs.firstNotNullOfOrNull { dir ->
+                dir.resolve("$name.xml").takeIf { it.isFile }
+            }
             assertTrue(
                 "$file loads drawable/$name, which is neither a bitmap nor a vector: Compose " +
                     "cannot decode it",
-                xml.isFile && xml.readText().contains("<vector"),
+                xml != null && xml.readText().contains("<vector"),
             )
         }
     }
