@@ -28,22 +28,23 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.olcayseygan.ZeroHourReforged.R
 import io.github.olcayseygan.ZeroHourReforged.ui.components.DeterminateProgress
-import io.github.olcayseygan.ZeroHourReforged.ui.components.HelpTopic
 import io.github.olcayseygan.ZeroHourReforged.ui.components.IndeterminateProgress
 import io.github.olcayseygan.ZeroHourReforged.ui.components.InstallationCard
 import io.github.olcayseygan.ZeroHourReforged.ui.components.PrimaryActionButton
 import io.github.olcayseygan.ZeroHourReforged.ui.components.SectionContainer
 import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusCard
-import io.github.olcayseygan.ZeroHourReforged.ui.components.StatusTone
 
 /**
  * The launcher's Home page: start the game, then the folder it starts from.
  *
  * <p>Order is the whole point of this page. The launch action is the first thing drawn, in the brand
  * gold, with the play glyph beside its label; the game folder - where it was picked from, the path
- * the engine reads, and the buttons that change it - sits directly beneath it; the verdict line and
- * the per-archive checks follow. Everything that is not needed to start the game (requirements, logs,
- * language, appearance) now lives in the other two destinations.
+ * the engine reads, and the buttons that change it - sits directly beneath it, followed by one
+ * verdict line. The per-archive breakdown the verdict is drawn from is deliberately not on this page:
+ * the backend still checks every archive and still refuses to launch on a missing file, but the
+ * player only needs to know where they stand and what to do about it. Everything else that is not
+ * needed to start the game (requirements, logs, language, appearance) lives in the other two
+ * destinations.
  *
  * <p>The launch button is disabled until the backend says the copy validates
  * ([LauncherUiState.canLaunch]) and while a copy runs. It is never hidden and never reordered: the
@@ -105,38 +106,6 @@ internal fun ColumnScope.HomePage(
         title = state.headline,
         detail = state.detail.takeIf { it.isNotEmpty() },
     )
-
-    if (state.zeroHourLabel != null || state.generalsLabel != null || state.artLabel != null) {
-        SectionContainer(
-            title = stringResource(R.string.setup_data_group),
-            help = HelpTopic(
-                title = R.string.help_game_data_title,
-                body = R.string.help_game_data_body,
-            ),
-        ) {
-            state.zeroHourLabel?.let {
-                StatusCard(
-                    tone = if (state.zeroHourOk) StatusTone.SUCCESS else StatusTone.WARNING,
-                    title = it,
-                    detail = state.zeroHourDetail.takeIf { detail -> detail.isNotEmpty() },
-                )
-            }
-            state.generalsLabel?.let {
-                StatusCard(
-                    tone = if (state.generalsOk) StatusTone.SUCCESS else StatusTone.WARNING,
-                    title = it,
-                    detail = state.generalsDetail.takeIf { detail -> detail.isNotEmpty() },
-                )
-            }
-            state.artLabel?.let {
-                StatusCard(
-                    tone = if (state.artOk) StatusTone.SUCCESS else StatusTone.NEUTRAL,
-                    title = it,
-                    detail = state.artDetail.takeIf { detail -> detail.isNotEmpty() },
-                )
-            }
-        }
-    }
 }
 
 /** The launch action is taller than a normal button so it dominates the page it opens. */

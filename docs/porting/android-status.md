@@ -177,7 +177,7 @@ It is now three destinations behind a persistent bottom bar, and the order of Ho
 
 | Destination | Holds |
 |:--|:--|
-| Home (الرئيسية) | the launch action, first and full width in the brand gold with its play glyph; the game folder card (name, engine path, choose/forget); the verdict line; the three archive checks |
+| Home (الرئيسية) | the launch action, first and full width in the brand gold with its play glyph; the game folder card (name, engine path, choose/forget); one verdict line |
 | Settings (الإعدادات) | the launcher language, and the appearance preference (follow system / light / dark, wallpaper colours) |
 | Help (مساعدة) | the application's own information (version, build commit), how to use it, and the requirements and log screens |
 
@@ -187,6 +187,13 @@ ported, not its code: the same three destinations in the same order, a gold acti
 neutral grey, a pill behind the selected glyph, and the bar pinned to the left-to-right icon order in
 every locale.  The icons come from `material-icons-core`, which Compose already ships, so the bar adds
 no dependency and no artwork (`Icons.Filled.Home`, `Settings`, `Info`).
+
+Home draws one verdict line, not a card per archive. The per-archive breakdown that used to sit under
+it - Zero Hour core, the original Generals files, the optional Reforged art, each with its own status
+card and "?" - is gone: the backend still runs every one of those checks on every validation, still
+fills `LauncherUiState`'s per-archive fields, still logs the archive that failed, and still refuses to
+launch while Zero Hour's own files are missing; only the drawing of the list was removed, because the
+sentence the verdict line already carries says where the player stands and what to do next.
 
 What keeps it one screen rather than three:
 
@@ -207,7 +214,7 @@ launch is untouched by any of it - the game Activity is still SDL's.
 
 Explanations moved out of the layout and behind a "?" (`ui/components/ContextualHelp.kt`,
 `ui/components/Section.kt`): a 22dp ring in a 48dp touch target beside the heading of a section that
-genuinely needs one - the game folder, the archive checks, wallpaper colours, the launcher language,
+genuinely needs one - the game folder, wallpaper colours, the launcher language,
 the logs - opening a Material dialog that a tap outside dismisses.  Play, Home, Back and Close have
 none.  The Arabic and English text of every explanation lives in `Main/res/values*/strings.xml` with
 the rest.

@@ -29,6 +29,11 @@ import java.util.Locale
  * renders the answer. Nothing here reads storage, the SAF grant or the validator, and nothing here
  * guesses: every field is either a value the Activity read from the backend or a string it formatted
  * from one.
+ *
+ * <p>The per-archive fields ([zeroHourLabel], [generalsLabel], [artLabel] and their details) are the
+ * validator's own findings, kept in full even though Home draws a single verdict line instead of a
+ * card per archive: the Activity fills every one of them in on each validation and logs the archive
+ * that failed, so what the checks decide never depends on what the page chooses to draw.
  */
 data class LauncherUiState(
     /** Which situation the screen is in; the Activity decides, the screen only draws it. */

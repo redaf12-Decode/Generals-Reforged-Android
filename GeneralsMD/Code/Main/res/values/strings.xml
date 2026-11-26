@@ -88,7 +88,6 @@
 
     <!-- The three independent game-data states: Zero Hour core, the base game, and the optional
          Reforged art. The Activity fills the labels and details from GameFolderValidator.Report. -->
-    <string name="setup_data_group">Game data</string>
     <string name="setup_data_zero_hour">Zero Hour core</string>
     <string name="setup_data_base_game">Original Generals</string>
     <string name="setup_data_art">Reforged art</string>
@@ -309,8 +308,6 @@
     <string name="help_open">Explanation</string>
     <string name="help_close">Close</string>
     <string name="help_game_folder_title">Choosing the folder</string>
-    <string name="help_game_data_title">Game data checks</string>
-    <string name="help_game_data_body">The staged copy is checked for INIZH.big (Zero Hour), Textures.big and Terrain.big (the original Generals), and the optional Reforged art in ReforgedArt. Missing Zero Hour files stop the game; the original Generals files and the Reforged art are optional.</string>
     <string name="help_appearance_title">Wallpaper colours</string>
     <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
     <string name="help_language_title">Launcher language</string>

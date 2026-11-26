@@ -56,7 +56,6 @@
     <string name="action_in_progress">قيد التقدم</string>
     <string name="progress_announcement">اكتمل %1$d%%</string>
     <string name="progress_indeterminate">جارٍ النسخ، الوقت المتبقي غير معروف</string>
-    <string name="setup_data_group">بيانات اللعبة</string>
     <string name="setup_data_zero_hour">نواة Zero Hour</string>
     <string name="setup_data_base_game">Generals الأصلي</string>
     <string name="setup_data_art">فن Reforged</string>
@@ -249,8 +248,6 @@
     <string name="help_open">شرح</string>
     <string name="help_close">إغلاق</string>
     <string name="help_game_folder_title">اختيار المجلد</string>
-    <string name="help_game_data_title">فحص بيانات اللعبة</string>
-    <string name="help_game_data_body">يُفحص المجلد المنسوخ بحثًا عن INIZH.big (Zero Hour) وTextures.big وTerrain.big (Generals الأصلية) والرسوميات المحسّنة الاختيارية في ReforgedArt. غياب ملفات Zero Hour يمنع تشغيل اللعبة، أما ملفات Generals الأصلية والرسوميات المحسّنة فهي اختيارية.</string>
     <string name="help_appearance_title">ألوان الخلفية</string>
     <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. عند إيقاف هذا الخيار، أو على جهاز أقدم، يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
     <string name="help_language_title">لغة المشغّل</string>
