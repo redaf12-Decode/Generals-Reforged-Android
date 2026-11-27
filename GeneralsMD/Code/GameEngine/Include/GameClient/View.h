@@ -198,6 +198,9 @@ public:
 	virtual Real getPitch( void ) { return m_pitchAngle; }							///< Return current camera pitch
 	virtual void setAngleAndPitchToDefault( void );											///< Set the view angle back to default 
 	virtual void getPosition(Coord3D *pos)	{ *pos=m_pos;}							///< Returns position camera is looking at (z will be zero)
+	/// A finger drag moves the ground under it 1:1, which scrollBy()'s normalized edge-scroll
+	/// amount cannot express: the touch layer hands over the new camera centre directly.
+	virtual void setCameraCenter( const Coord3D *pos ) { setPosition( pos ); }
 
 	virtual const Coord3D& get3DCameraPosition() const = 0;							///< Returns the actual camera position
 

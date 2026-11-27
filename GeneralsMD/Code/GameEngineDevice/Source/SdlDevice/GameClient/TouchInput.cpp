@@ -163,9 +163,10 @@ namespace
 	/**
 		The tap after the force-attack button was pressed.
 
-		A mouse player force-attacks by clicking with Ctrl held, and CommandXlat answers that click
-		with evaluateForceAttack() instead of evaluateContextCommand() -- which is what lets the
-		target be your own unit or bare ground. Do exactly that, with the same pick.
+		A mouse player force-attacks by clicking with Ctrl held: CommandXlat reads isForceFireOn()
+		(the Ctrl flag, or the attack key's armed flag) and evaluates that click as a force fire,
+		which is what lets the target be the player's own unit or bare ground. The mode is already
+		on, so the ordinary context evaluation with the force-attack pick IS that path.
 
 		The mode stays on after the order, the way Ctrl stays down for as long as it is held. The
 		button or cancelOrDeselect() turns it off.
@@ -188,7 +189,7 @@ namespace
 		if (TheTacticalView != NULL && TheGameClient != NULL &&
 			TheTacticalView->screenToTerrain(&pixel, &pos))
 		{
-			::evaluateForceAttack(pickForOrder(pixel), &pos, CommandTranslator::DO_COMMAND);
+			TheGameClient->evaluateContextCommand(pickForOrder(pixel), &pos, CommandTranslator::DO_COMMAND);
 		}
 		// Off the terrain: keep the mode armed, the player simply missed the map.
 		return TRUE;
@@ -431,8 +432,8 @@ namespace TouchInput
 		// and routes the matching up to it). Check-like buttons act on the down already, so there is
 		// nothing left to take back for them.
 		GameWindow *pressed = TheWindowManager->winGetGrabWindow();
-		if (pressed == NULL || !BitIsSet(pressed->winGetStyle(), GWS_PUSH_BUTTON) ||
-			BitIsSet(pressed->winGetStatus(), WIN_STATUS_CHECK_LIKE))
+		if (pressed == NULL || !BitTest(pressed->winGetStyle(), GWS_PUSH_BUTTON) ||
+			BitTest(pressed->winGetStatus(), WIN_STATUS_CHECK_LIKE))
 			return FALSE;
 
 		TheWindowManager->winSendInputMsg(pressed, GWM_MOUSE_LEAVING, 0, 0);

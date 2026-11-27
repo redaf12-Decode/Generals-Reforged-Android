@@ -3913,9 +3913,9 @@ void ControlBar::update( void )
 	if( m_touchHoldActive && TheInGameUI != NULL && !TheInGameUI->areTooltipsDisabled() && TheWindowManager != NULL )
 	{
 		GameWindow *held = TheWindowManager->getWindowUnderCursor( m_touchHoldPoint.x, m_touchHoldPoint.y );
-		if( held != NULL && !BitIsSet( held->winGetStyle(), GWS_PUSH_BUTTON ) )
+		if( held != NULL && !BitTest( held->winGetStyle(), GWS_PUSH_BUTTON ) )
 			held = held->winPointInChild( m_touchHoldPoint.x, m_touchHoldPoint.y, TRUE );
-		if( held != NULL && BitIsSet( held->winGetStyle(), GWS_PUSH_BUTTON ) )
+		if( held != NULL && BitTest( held->winGetStyle(), GWS_PUSH_BUTTON ) )
 		{
 			showBuildTooltipLayout( held );
 			m_showBuildToolTipLayout = TRUE;

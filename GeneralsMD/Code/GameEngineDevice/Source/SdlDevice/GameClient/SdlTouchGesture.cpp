@@ -44,12 +44,14 @@
 #include "Common/MessageStream.h"
 #include "Common/Radar.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/Keyboard.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
@@ -268,7 +270,7 @@ void pushPointerGone()
 //-------------------------------------------------------------------------------------------------
 Bool isRealUiHit( GameWindow *hit )
 {
-	return hit != NULL && BitIsSet(hit->winGetStyle(), GWS_PUSH_BUTTON);
+	return hit != NULL && BitTest(hit->winGetStyle(), GWS_PUSH_BUTTON);
 }
 
 /** Does a press at this point belong to a window at all? A null answer -- and only a null answer --
@@ -289,7 +291,7 @@ GameWindow *listBoxAt( Real px, Real py )
 
 	for (GameWindow *w = TheWindowManager->getWindowUnderCursor((Int)px, (Int)py); w != NULL; w = w->winGetParent())
 	{
-		if (BitIsSet(w->winGetStyle(), GWS_SCROLL_LISTBOX))
+		if (BitTest(w->winGetStyle(), GWS_SCROLL_LISTBOX))
 			return w;
 	}
 	return NULL;
@@ -301,7 +303,7 @@ GameWindow *listBoxAt( Real px, Real py )
 
 Bool cameraIsScriptOwned()
 {
-	return TheTacticalView != NULL && TheTacticalView->isDoingScriptedCamera();
+	return TheTacticalView != NULL && TheTacticalView->isCameraMoving();
 }
 
 Bool cameraMotionBlocked()
@@ -362,7 +364,7 @@ void applyCameraPan( float fromPxX, float fromPxY, float toPxX, float toPxY )
 	TheTacticalView->getPosition(&pos);
 	pos.x += (worldFrom.x - worldTo.x) / stretch;
 	pos.y += (worldFrom.y - worldTo.y) / stretch;
-	TheTacticalView->setPosition(&pos);
+	TheTacticalView->setCameraCenter(&pos);
 	TheTacticalView->forceRedraw();
 }
 
@@ -577,7 +579,7 @@ void handleTouchEvent( const SDL_Event &event )
 				if (uiHit != NULL && !isRealUiHit(uiHit))
 				{
 					GameWindow *disabledHit = uiHit->winPointInChild((Int)px, (Int)py, TRUE);
-					if (isRealUiHit(disabledHit) && !BitIsSet(disabledHit->winGetStatus(), WIN_STATUS_ENABLED))
+					if (isRealUiHit(disabledHit) && !BitTest(disabledHit->winGetStatus(), WIN_STATUS_ENABLED))
 						uiHit = disabledHit;
 				}
 
@@ -597,10 +599,10 @@ void handleTouchEvent( const SDL_Event &event )
 					// sends neither. The description does not need the press: ControlBar::update()
 					// follows the hold POINT (reportUiHold below).
 					s_touch.deferredPress =
-						BitIsSet(uiHit->winGetStyle(), GWS_PUSH_BUTTON) &&
-						BitIsSet(uiHit->winGetStatus(), WIN_STATUS_ON_MOUSE_DOWN) &&
-						BitIsSet(uiHit->winGetStatus(), WIN_STATUS_ENABLED) &&
-						!BitIsSet(uiHit->winGetStatus(), WIN_STATUS_CHECK_LIKE);
+						BitTest(uiHit->winGetStyle(), GWS_PUSH_BUTTON) &&
+						BitTest(uiHit->winGetStatus(), WIN_STATUS_ON_MOUSE_DOWN) &&
+						BitTest(uiHit->winGetStatus(), WIN_STATUS_ENABLED) &&
+						!BitTest(uiHit->winGetStatus(), WIN_STATUS_CHECK_LIKE);
 					if (!s_touch.deferredPress)
 						pushMouseButton(GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN, px, py);
 
