@@ -16,7 +16,9 @@
 #	along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 # Cross-compile FFmpeg 8.1.2 for Android arm64-v8a
-# Usage: ./ffmpeg-build-android.sh [--clean]
+# Usage: ./ffmpeg-build-android.sh [--clean] [WORK_DIR] [INSTALL_DIR]
+#        If WORK_DIR and INSTALL_DIR are provided, they override the defaults.
+#        This allows CMake to control the build locations.
 #
 # Requires: Android NDK r26+, ANDROID_NDK_HOME set
 
@@ -27,8 +29,21 @@ fail() { echo "[ffmpeg-android] ERROR: $1" >&2; exit 1; }
 
 # --- Parse arguments ---
 CLEAN=false
+WORK_DIR_OVERRIDE=""
+INSTALL_DIR_OVERRIDE=""
+
+# Check for --clean flag first
 if [ "${1:-}" = "--clean" ]; then
     CLEAN=true
+    shift
+fi
+
+# Then check for work/install dir overrides (passed by CMake)
+if [ $# -ge 1 ]; then
+    WORK_DIR_OVERRIDE="$1"
+fi
+if [ $# -ge 2 ]; then
+    INSTALL_DIR_OVERRIDE="$2"
 fi
 
 # --- NDK Check ---
@@ -44,10 +59,21 @@ ABI="arm64-v8a"
 API_LEVEL="34"
 TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
 
-WORK_DIR=$(cd "$(dirname "$0")/../.." && pwd)/ffmpeg-android-build
+# Use override directories if provided, otherwise use defaults
+if [ -n "$WORK_DIR_OVERRIDE" ]; then
+    WORK_DIR="$WORK_DIR_OVERRIDE"
+else
+    WORK_DIR=$(cd "$(dirname "$0")/../.." && pwd)/ffmpeg-android-build
+fi
+
 SRC_DIR="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}"
 BUILD_DIR="$WORK_DIR/build/${ABI}"
-INSTALL_DIR="$WORK_DIR/install/${ABI}"
+
+if [ -n "$INSTALL_DIR_OVERRIDE" ]; then
+    INSTALL_DIR="$INSTALL_DIR_OVERRIDE"
+else
+    INSTALL_DIR="$WORK_DIR/install/${ABI}"
+fi
 
 # --- Clean if requested ---
 if [ "$CLEAN" = true ]; then
@@ -88,29 +114,61 @@ TOOLCHAIN_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 SYSROOT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 CC_PREFIX="aarch64-linux-android${API_LEVEL}-"
 
-export CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
-export CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
-export AR="${TOOLCHAIN_BIN}/llvm-ar"
-export NM="${TOOLCHAIN_BIN}/llvm-nm"
-export STRIP="${TOOLCHAIN_BIN}/llvm-strip"
-export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
-export OBJDUMP="${TOOLCHAIN_BIN}/llvm-objdump"
-export PKG_CONFIG_LIBDIR="$INSTALL_DIR/lib/pkgconfig"
+REAL_CC="${TOOLCHAIN_BIN}/${CC_PREFIX}clang"
+REAL_CXX="${TOOLCHAIN_BIN}/${CC_PREFIX}clang++"
 
-# Compiler flags - add -fuse-ld=lld for better linking
+# NOTE: FFmpeg's configure does NOT read $CC/$CXX from the environment. It uses
+# --cc/--cxx (see set_default arch cc cxx in configure), defaulting to
+# `${cross_prefix}clang`. With an empty cross-prefix and --target-os=android that
+# resolves to the HOST clang, so every probe was compiled for x86_64 and
+# -march=armv8-a was rejected with "unknown target CPU". The toolchain below is
+# therefore passed explicitly on the configure command line.
+for tool in "$REAL_CC" "$REAL_CXX" \
+            "${TOOLCHAIN_BIN}/llvm-ar" \
+            "${TOOLCHAIN_BIN}/llvm-nm" \
+            "${TOOLCHAIN_BIN}/llvm-ranlib" \
+            "${TOOLCHAIN_BIN}/llvm-strip"; do
+    [ -x "$tool" ] || fail "Missing NDK tool: $tool"
+done
+
+# Compiler flags (sysroot is supplied by configure's --sysroot below)
 export CFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
-export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
+export CXXFLAGS="-fPIC -O2 -pipe -fomit-frame-pointer"
+export LDFLAGS="-Wl,-z,relro,-z,now"
+
+# Sanity check the cross compiler really targets AArch64/Android before configure
+say "Testing cross compiler: $REAL_CC"
+"$REAL_CC" --version
+cat > "$BUILD_DIR/conftest.c" <<'EOF'
+#include <stdio.h>
+int main(void){ printf("ok\n"); return 0; }
+EOF
+if ! "$REAL_CC" --sysroot="$SYSROOT" "$BUILD_DIR/conftest.c" -o "$BUILD_DIR/conftest.bin"; then
+    fail "Cross compiler link test failed"
+fi
+file "$BUILD_DIR/conftest.bin"
+file "$BUILD_DIR/conftest.bin" | grep -q "ARM aarch64" \
+    || fail "Cross compiler did not produce an AArch64 binary"
 
 ./configure \
     --prefix="$INSTALL_DIR" \
     --target-os=android \
     --arch=aarch64 \
-    --cpu=armv8-a \
     --enable-cross-compile \
     --sysroot="$SYSROOT" \
+    --cc="$REAL_CC" \
+    --cxx="$REAL_CXX" \
+    --ld="$REAL_CC" \
+    --ar="${TOOLCHAIN_BIN}/llvm-ar" \
+    --nm="${TOOLCHAIN_BIN}/llvm-nm" \
+    --ranlib="${TOOLCHAIN_BIN}/llvm-ranlib" \
+    --strip="${TOOLCHAIN_BIN}/llvm-strip" \
     --enable-pic \
-    --disable-static \
-    --enable-shared \
+    `# Static archives have no visibility flags of their own, so the tables tx_float_neon.S`\
+    `# addresses with adrp+add stay global, and lld rejects that inside a .so.`\
+    --extra-cflags=-fvisibility=hidden \
+    --enable-static \
+    --disable-shared \
     --disable-programs \
     --disable-doc \
     --disable-debug \
@@ -142,7 +200,7 @@ export LDFLAGS="-Wl,-z,relro,-z,now -fuse-ld=lld"
     --enable-hwaccel=* \
     --enable-jni \
     --enable-mediacodec \
-    || fail "Configure failed"
+    || { echo "=== ffbuild/config.log (tail) ==="; tail -80 ffbuild/config.log 2>/dev/null || true; fail "Configure failed"; }
 
 # --- Build ---
 say "Building FFmpeg (this may take a while)..."

@@ -43,6 +43,8 @@
 
 #include "PosixDevice/Common/PosixGameEngine.h"
 
+#include <atomic>
+
 struct SDL_Window;
 
 class SdlGameEngine : public PosixGameEngine
@@ -64,7 +66,21 @@ public:
 
 	using PosixGameEngine::init;
 	virtual void init( int argc, char *argv[] );	///< the engine's real start (GameEngine::init( void ) does nothing)
+	virtual void execute( void );
 	virtual void serviceWindowsOS( void );
+	/** FALSE when a required startup step failed before any subsystem was made (SDL's video or
+	        * the window).  GameMain then runs no frame and deletes nothing: the engine's destructor
+	        * would tear down globals that were never created. */
+	virtual Bool startupSucceeded( void ) const { return !m_startupFailed; }
+
+#if defined(ZH_PLATFORM_ANDROID)
+	/* SDL hands Android's onPause/onResume to event *watchers*, not to the event queue,
+	   and calls them on whichever thread the activity is on.  The watch only notes what
+	   happened; serviceWindowsOS, on the game thread, does the pausing. */
+	void noteAndroidBackground( void )      { m_androidBackgroundPending = true; }
+	void noteAndroidForeground( void )      { m_androidForegroundPending = true; }
+	void noteAndroidTerminating( void )     { m_androidTerminatingPending = true; }
+#endif
 
 protected:
 	virtual GameLogic *createGameLogic( void );
@@ -77,17 +93,36 @@ protected:
 	virtual AudioManager *createAudioManager( void );
 
 private:
-	void createWindow( void );
-	void startOffscreen( void );		///< -offscreen: SDL's video, and no window (SdlGameEngine.cpp)
+	Bool createWindow( void );
+#if defined(ZH_PLATFORM_ANDROID)
+	Bool createWindowAndroid( void );	///< SDL video, the window, and the touch/gamepad hints
+#endif
+	Bool startOffscreen( void );		///< -offscreen: SDL's video, and no window (SdlGameEngine.cpp)
 
 	WindowRequest m_request;
 	SDL_Window *m_window;
 	Bool m_sdlVideoStarted;
+	Bool m_startupFailed;           ///< createWindow failed: init stops before any subsystem exists
+#if defined(ZH_PLATFORM_ANDROID)
+	Bool m_sdlGamepadStarted;       ///< this engine initialised SDL_INIT_GAMEPAD (it owns the quit)
+#endif
+#if defined(ZH_PLATFORM_ANDROID)
+	std::atomic<bool> m_androidBackgroundPending{ false };
+	std::atomic<bool> m_androidForegroundPending{ false };
+	std::atomic<bool> m_androidTerminatingPending{ false };
+#endif
 };
 
 /** Releases the game's window and SDL's video, after the engine is gone (PosixMain, after GameMain), as
 	* WinMain destroys its window after GameMain.  The engine's destructor hands them on; the GPU device the
 	* engine's teardown releases is made on SDL's video, so the video must outlive it. */
 void SdlGameEngine_releaseWindow( void );
+
+#if defined(ZH_PLATFORM_ANDROID)
+/** Set by AndroidMain.cpp before GameMain: hands a startup failure to the launcher (the activity's
+        * reportStartupFailure), because a message box needs SDL's video, which may be exactly what
+        * failed.  NULL in a harness. */
+extern void (*TheAndroidStartupFailureHook)( const char *problem );
+#endif
 
 #endif // __SDLGAMEENGINE_H

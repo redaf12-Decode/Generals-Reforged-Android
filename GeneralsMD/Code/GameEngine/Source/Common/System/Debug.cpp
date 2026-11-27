@@ -60,6 +60,7 @@
 #include "Common/CrashHandler.h"
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
+#include "Common/EarlyOptions.h"
 #include "Common/MessageBoxFlags.h"
 #include "Common/ExecutableDirectory.h"
 #include "Platform/BreakIntoDebugger.h"
@@ -83,6 +84,7 @@ extern HWND ApplicationHWnd;
 #endif
 #include <thread>		// the main thread's id off Windows (Windows uses GetCurrentThreadId); GameDataGone's yield
 #include <atomic>		// GameDataGone's state, set from whichever thread's read failed
+#include <errno.h>
 #include <new>
 #if defined(_WIN32)
 #include <io.h>				// _chsize_s, DebugCutLogFile
@@ -90,6 +92,12 @@ extern HWND ApplicationHWnd;
 #include <unistd.h>		// ftruncate, DebugCutLogFile
 #endif
 #include "Common/FileWriteQueue.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define ZH_CRASH_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
+#else
+#define ZH_CRASH_LOG(...) ((void)0)
+#endif
 
 extern char *gAppPrefix; /// So WB can have a different log file name.
 
@@ -577,6 +585,13 @@ void DebugInit(int flags)
 #else
 		getLogDirectory( dirbuf, sizeof( dirbuf ), TRUE );	// outside an app bundle (P1)
 #endif
+#if defined(__ANDROID__)
+                // Never let an unavailable directory turn into "DebugLogFile.txt" in the current
+                // directory: that is the read-only installation root once PosixMain changes into it.
+                if (dirbuf[0] == 0)
+                        return;
+#endif
+
 
 		char prevbuf[ _MAX_PATH ];
 		char curbuf[ _MAX_PATH ];
@@ -942,7 +957,31 @@ double SimpleProfiler::getAverageTime()
 		::StackDumpFromAddresses(stacktrace, RELEASECRASH_STACK_SIZE, releaseCrashLogOutput);
 	}
 
-	/// The reason and the registers go into the log before the crash file is even opened.
+        /** Where ReleaseCrashInfo.txt goes.  TheGlobalData's user data is the normal answer; an
+         *  empty one (a failure before GlobalData, or a resolver that ran before the Android
+         *  environment existed) is not allowed to turn into a write beside the read-only install. */
+        static AsciiString releaseCrashDirectory()
+        {
+                if (TheGlobalData != NULL)
+                {
+                        const AsciiString path = TheGlobalData->getPath_UserData();
+                        if (!path.isEmpty())
+                                return path;
+                }
+                char found[ 4096 ];
+                if (findUserDataDirectory( found, sizeof( found ) ))
+                        return AsciiString( found );
+                const char *appStorage = getenv( "ZH_APP_STORAGE" );
+                if (appStorage != NULL && appStorage[0] != 0)
+                {
+                        AsciiString fallback( appStorage );
+                        fallback.concat( '/' );
+                        return fallback;
+                }
+                return AsciiString::TheEmptyString;
+        }
+
+        /// The reason and the registers go into the log before the crash file is even opened.
 	static void releaseCrashToLog(const char *reason)
 	{
 #ifdef DEBUG_LOGGING
@@ -957,6 +996,7 @@ double SimpleProfiler::getAverageTime()
 
 void ReleaseCrash(const char *reason)
 {
+        ZH_CRASH_LOG("STARTUP stage=FATAL reason=%s", reason != NULL ? reason : "(none)");
 	// the debug log and the replay are written by threads of their own once a second, and this
 	// function ends in _exit
 	FileWriteQueue::flushAll();
@@ -990,13 +1030,21 @@ void ReleaseCrash(const char *reason)
 		if (theLogQueue != NULL)
 			theLogQueue->fileLock.unlock();
 #endif
+#if defined(__ANDROID__)
+                // Returning here used to turn a startup crash into a silent launcher return.
+                _exit(1);
+#else
 		return; // We are shutting down, and TheGlobalData has been freed.  jba. [4/15/2003]
+#endif
 	}
 
-	strlcpy(prevbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(prevbuf));
-	strlcat(prevbuf, RELEASECRASH_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
-	strlcpy(curbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(curbuf));
-	strlcat(curbuf, RELEASECRASH_FILE_NAME, ARRAY_SIZE(curbuf));
+        const AsciiString userData = releaseCrashDirectory();
+        if (userData.isEmpty())
+                ZH_CRASH_LOG("CRASH: no writable directory for %s", RELEASECRASH_FILE_NAME);
+        strlcpy(prevbuf, userData.str(), ARRAY_SIZE(prevbuf));
+        strlcat(prevbuf, RELEASECRASH_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
+        strlcpy(curbuf, userData.str(), ARRAY_SIZE(curbuf));
+        strlcat(curbuf, RELEASECRASH_FILE_NAME, ARRAY_SIZE(curbuf));
 
  	zh_remove(prevbuf);
 	FILE *existingCrashLog = zh_fopen(curbuf, "r");
@@ -1019,6 +1067,7 @@ void ReleaseCrash(const char *reason)
 	}
 	else
 	{
+		ZH_CRASH_LOG("CRASH: could not write %s: %s", curbuf, strerror(errno));
 		DEBUG_LOG(("ReleaseCrash - could not write %s\n", curbuf));
 	}
 	releaseCrashStackOutput();
@@ -1144,6 +1193,7 @@ void GameDataGoneCheck( void )
 
 void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 {
+        ZH_CRASH_LOG("STARTUP stage=FATAL reason=%s", m.str());
 	// see ReleaseCrash: the log and the replay are written once a second and _exit below skips the
 	// CRT's flush
 	FileWriteQueue::flushAll();
@@ -1202,10 +1252,13 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 	char prevbuf[ _MAX_PATH ];
 	char curbuf[ _MAX_PATH ];
 
-	strlcpy(prevbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(prevbuf));
-	strlcat(prevbuf, RELEASECRASH_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
-	strlcpy(curbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(curbuf));
-	strlcat(curbuf, RELEASECRASH_FILE_NAME, ARRAY_SIZE(curbuf));
+        const AsciiString userData = releaseCrashDirectory();
+        if (userData.isEmpty())
+                ZH_CRASH_LOG("CRASH: no writable directory for %s", RELEASECRASH_FILE_NAME);
+        strlcpy(prevbuf, userData.str(), ARRAY_SIZE(prevbuf));
+        strlcat(prevbuf, RELEASECRASH_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
+        strlcpy(curbuf, userData.str(), ARRAY_SIZE(curbuf));
+        strlcat(curbuf, RELEASECRASH_FILE_NAME, ARRAY_SIZE(curbuf));
 
  	zh_remove(prevbuf);
 	FILE *existingCrashLog = zh_fopen(curbuf, "r");
@@ -1223,6 +1276,7 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 	}
 	else
 	{
+		ZH_CRASH_LOG("CRASH: could not write %s: %s", curbuf, strerror(errno));
 		DEBUG_LOG(("ReleaseCrashLocalized - could not write %s\n", curbuf));
 	}
 	releaseCrashStackOutput();

@@ -1,42 +1,50 @@
 /*
-**	Command & Conquer Generals Zero Hour(tm)
-**	Copyright 2025 Electronic Arts Inc.
+**      Command & Conquer Generals Zero Hour(tm)
+**      Copyright 2025 Electronic Arts Inc.
 **
-**	This program is free software: you can redistribute it and/or modify
-**	it under the terms of the GNU General Public License as published by
-**	the Free Software Foundation, either version 3 of the License, or
-**	(at your option) any later version.
+**      This program is free software: you can redistribute it and/or modify
+**      it under the terms of the GNU General Public License as published by
+**      the Free Software Foundation, either version 3 of the License, or
+**      (at your option) any later version.
 **
-**	This program is distributed in the hope that it will be useful,
-**	but WITHOUT ANY WARRANTY; without even the implied warranty of
-**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-**	GNU General Public License for more details.
+**      This program is distributed in the hope that it will be useful,
+**      but WITHOUT ANY WARRANTY; without even the implied warranty of
+**      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**      GNU General Public License for more details.
 **
-**	You should have received a copy of the GNU General Public License
-**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+**      You should have received a copy of the GNU General Public License
+**      along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 // Modified 2026 by İlyas Akın for the Android port: based on PosixMain.cpp, copyright 2026 İlyas Akın; see NOTICE.md and the git history.
 
 // FILE: AndroidMain.cpp ////////////////////////////////////////////////////////////////////////////
-// Desc:   The game's entry point on Android (C2): NativeActivity android_main with lifecycle handling.
+// Desc:   The game's entry point on Android (C2): SDL3's SDL_main, run on SDLActivity's thread.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-/* One main for Android, using SDL3's NativeActivity support.
- * It follows PosixMain.cpp step for step, adapting for Android's lifecycle:
+/* One main for Android.  It follows PosixMain.cpp step for step; what differs is where the pieces
+ * come from:
  *
- *  - No main(): entry is android_main(struct android_app* app) provided by SDL3.
- *  - Lifecycle: onStart/onResume -> run game; onPause -> pause audio, save state; onStop -> shutdown.
- *  - Window: SDL3 creates ANativeWindow; we use SDL_GPU with Vulkan.
- *  - Input: Touch -> mouse emulation; Gamepad via SDL_GAMEPAD; Virtual keyboard via SDL_TEXTINPUT.
- *  - Storage: Internal storage (/data/data/.../files) for writes; SAF for Zero Hour folder picking.
- *  - No fork/exec: single process, state saved/restored across lifecycle.
- *
- * The install root is the internal storage files directory. "-root" is not used; instead the
- * first launch uses SDL's folder dialog (SAF) to pick the Zero Hour folder, persisted via
- * Registry.ini in internal storage. The fork's overlay is packaged in the APK assets.
+ *  - Entry: SDL3 does not provide android_main any more.  SDLActivity (org.libsdl.app) loads the
+ *    game's shared library and calls its SDL_main on a thread of its own, so this is an ordinary
+ *    main() that SDL_main.h renames.  The activity itself lives in Main/java/ and is packaged by
+ *    Tools/android-packages.sh.
+ *  - Window and input: SDL3's, as on the desktop.  Android is always borderless fullscreen, and
+ *    touch becomes the mouse through SDL_HINT_MOUSE_TOUCH_EVENTS.
+ *  - Lifecycle: SDL turns Android's onPause/onResume into SDL_EVENT_WILL_ENTER_BACKGROUND and
+ *    SDL_EVENT_DID_ENTER_FOREGROUND, which SdlGameEngine handles in its event pump.  There is no
+ *    separate game thread: SDLActivity already gives us one, and the engine's own loop runs on it.
+ *  - Storage: writes go to the app's internal files directory.  The game's own data stays where the
+ *    player keeps it: the launcher's Storage Access Framework picker finds it, validates it and stages
+ *    it into internal storage, and hands the staged copy's path over as "-root <folder>" among SDL's
+ *    arguments (NativeActivity.getArguments -> SDLActivity.main -> nativeRunMain -> SDL_RunApp -> this
+ *    SDL_main).  PosixInstallRoot takes that path as the install root; Android opens no second picker.
+ *  - Overlays: the fork's own data is packaged in the APK under assets/overlay, listed by
+ *    assets/overlay-manifest.txt, and extracted to internal storage once.  The fonts it carries are
+ *    registered with GlyphRasteriserClass, which is what replaces fontconfig on Android.
  */
 
-#include <SDL3/SDL_main.h>        // Provides android_main() and SDL_Android_Init()
+#include <SDL3/SDL_main.h>        // on Android this renames main() to SDL_main, what SDLActivity calls
+#include <SDL3/SDL.h>
 
 #include "PreRTS.h"
 
@@ -54,44 +62,72 @@
 #include "Common/INIException.h"
 #include "Common/MessageStream.h"
 #include "Common/version.h"
+#include "sha256.h"
 #include "Common/WindowMode.h"
 #include "SdlDevice/Common/SdlGameEngine.h"
 #include "BuildVersion.h"
 #include "GeneratedVersion.h"
 
-#include <android/native_activity.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
-#include <android/native_window.h>
-#include <android/native_window_jni.h>
 #include <jni.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <string>
 #include <vector>
-#include <mutex>
-#include <atomic>
-#include <thread>
 
 #include "posixpath.h"
 #include "Common/RegistryFile.h"
 #include "PosixDevice/Common/PosixInstallRoot.h"
+#include "glyphrasteriser.h"
+#include "AndroidOverlayManifest.h"
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+
+/** Appends a line to the app-private crash.log, which the launcher can show without adb. */
+extern "C" void AndroidCrashLogLine(const char *text);
+
+/** One line per startup stage, with the process and thread that reached it.  A launcher report that
+ *  stops at a stage names the step that did not return, even when the process is killed before a
+ *  message box can be shown. */
+static void startupStage(const char *stage, const char *format, ...)
+{
+    char detail[768];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(detail, sizeof(detail), format, arguments);
+    va_end(arguments);
+
+    const int pid = (int)getpid();
+    const long tid = (long)syscall(SYS_gettid);
+    const long now = (long)time(NULL);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "STARTUP stage=%s pid=%d tid=%ld time=%ld %s",
+            stage, pid, tid, now, detail);
+
+    char line[1024];
+    snprintf(line, sizeof(line), "STARTUP stage=%s pid=%d tid=%ld time=%ld %s\n",
+            stage, pid, tid, now, detail);
+    AndroidCrashLogLine(line);
+}
 
 // GLOBALS ////////////////////////////////////////////////////////////////////
 const Char *g_strFile = "data\\Generals.str";
@@ -107,354 +143,753 @@ static CriticalSection critSec2, critSec3, critSec4, critSec5;
 // WinMain's pre-parse: how the window starts, settled before the engine exists.
 static SdlGameEngine::WindowRequest s_windowRequest = { FALSE, FALSE, FALSE, FALSE, FALSE };
 
-// Android-specific globals
-static struct android_app *g_androidApp = NULL;
-static AAssetManager *g_assetManager = NULL;
-static std::string g_internalDataPath;
+// Android-specific globals.  g_assetManager and g_internalDataPath are read by SdlInput.cpp and
+// PosixInstallRoot.cpp; keep their names and types.
+static JavaVM *g_vm = NULL;
+static jobject g_activity = NULL;               // a global reference to SDLActivity
+static jobject g_assets = NULL;                 // a global reference to its AssetManager
+AAssetManager *g_assetManager = NULL;
+std::string g_internalDataPath;
+static std::string g_userDataPath;
 static std::string g_zeroHourRootPath;
-static std::mutex g_lifecycleMutex;
-static std::condition_variable g_lifecycleCV;
-static bool g_resumeRequested = false;
-static bool g_pauseRequested = false;
-static bool g_destroyRequested = false;
-static bool g_gameRunning = false;
-static std::thread *g_gameThread = nullptr;
 
 // WinMain's GENERALS_GUID, the name of a lock file in internal storage.
 #define GENERALS_GUID "685EAFF2-3216-4265-B047-251C5F4B82F3"
 
-/// Android lifecycle state
-enum AndroidLifecycleState {
-    STATE_UNINITIALIZED,
-    STATE_INITIALIZED,
-    STATE_RUNNING,
-    STATE_PAUSED,
-    STATE_STOPPED
-};
-static AndroidLifecycleState g_lifecycleState = STATE_UNINITIALIZED;
-
-/// Forward declarations
-static void android_handle_cmd(struct android_app *app, int32_t cmd);
-static int32_t android_handle_input(struct android_app *app, AInputEvent *event);
-static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGeneralsRoot);
+static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot);
 static bool chooseOverlaysAndroid(std::vector<std::string> &overlays);
 static Bool takeOneCopyLockAndroid(void);
-static void gameThreadMain(int argc, char *argv[]);
-static void pauseGame(void);
-static void resumeGame(void);
-static void shutdownGame(void);
+static void releaseOneCopyLockAndroid(void);
 
-// android_main =======================================================================
-/** Android entry point via SDL3's NativeActivity glue.
- *  SDL3 provides android_main() which calls SDL_Android_Init() and then our callback.
- *  We override SDL's default by defining SDL_MAIN_HANDLED and providing our own.
- */
-extern "C" void android_main(struct android_app *app)
+// JNI and storage =====================================================================
+/** A String-returning, no-argument method of the activity, or "" when it is absent or answered null. */
+static std::string callActivityString(JNIEnv *env, jobject activity, jclass activityClass, const char *name)
 {
-    g_androidApp = app;
-    g_assetManager = app->activity->assetManager;
-    g_internalDataPath = app->activity->internalDataPath;
+    jmethodID method = env->GetMethodID(activityClass, name, "()Ljava/lang/String;");
+    if (method == NULL) {
+        LOGE("Activity.%s() is missing", name);
+        return std::string();
+    }
+    jstring value = (jstring)env->CallObjectMethod(activity, method);
+    if (value == NULL)
+        return std::string();
+    const char *chars = env->GetStringUTFChars(value, NULL);
+    std::string result = chars != NULL ? chars : "";
+    if (chars != NULL)
+        env->ReleaseStringUTFChars(value, chars);
+    env->DeleteLocalRef(value);
+    return result;
+}
 
-    LOGI("android_main: internalDataPath=%s", g_internalDataPath.c_str());
+/** The activity, its asset manager, the application's external files directory and the user-data
+ *  directory, from the Java side.  SDLActivity has already loaded this library and called us on its
+ *  own thread, so all of them are available here.
+ *
+ *  The paths are not guessed: GameBootstrap (Main/java) computes them with Android's own APIs -
+ *  Context.getExternalFilesDir(null) and Environment.getExternalStorageDirectory()/zerohourReforged -
+ *  and the two sides agree by construction.  There is deliberately no fallback to the old internal
+ *  /data/user/0 directory: if the application's external directory is unavailable the game must stop
+ *  with a message, not quietly write where the player cannot reach. */
+static void androidSetupJni(void)
+{
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    if (env == NULL) {
+        LOGE("SDL_GetAndroidJNIEnv returned NULL");
+        return;
+    }
+    env->GetJavaVM(&g_vm);
 
-    // Set up command and input handlers
-    app->onAppCmd = android_handle_cmd;
-    app->onInputEvent = android_handle_input;
-
-    // Initialize SDL (this also initializes the NativeActivity glue)
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC | SDL_INIT_SENSOR)) {
-        LOGE("SDL_Init failed: %s", SDL_GetError());
+    jobject activity = (jobject)SDL_GetAndroidActivity();
+    if (activity != NULL) {
+        g_activity = env->NewGlobalRef(activity);
+        env->DeleteLocalRef(activity);
+    }
+    if (g_activity == NULL) {
+        LOGE("no activity: SDL_AndroidGetActivity returned NULL");
         return;
     }
 
-    // Set app metadata for desktop integration
-    SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "io.github.olcayseygan.ZeroHourReforged");
+    jclass activityClass = env->GetObjectClass(g_activity);
+    const std::string appStorage = callActivityString(env, g_activity, activityClass, "getAppStoragePath");
+    const std::string userData = callActivityString(env, g_activity, activityClass, "getUserDataPath");
 
-    // The locale category the game may set (port rule; C2): dates in replay/save lists
-    setlocale(LC_TIME, "");
-
-    // Wait for the first onResume (window created) before starting the game
-    std::unique_lock<std::mutex> lock(g_lifecycleMutex);
-    while (g_lifecycleState != STATE_RUNNING && !g_destroyRequested) {
-        g_lifecycleCV.wait(lock);
+    if (!appStorage.empty()) {
+        g_internalDataPath = appStorage;
+        LOGI("APPLICATION_STORAGE: %s", g_internalDataPath.c_str());
+    } else {
+        g_internalDataPath.clear();
+        LOGE("APPLICATION_STORAGE: the activity returned no external files directory; the game cannot start");
     }
 
-    if (g_destroyRequested) {
-        SDL_Quit();
+    // Android has no HOME: bionic carries none, and an app's uid has no passwd entry, so
+    // findHomeDirectory (EarlyOptions.h) answers nothing and findUserDataDirectory - which every
+    // write the engine makes goes through: Options.ini, Registry.ini, saves, replays, the crash
+    // report, the one-copy lock - answers nothing either.  ZH_USER_DATA_DIR is the engine's own
+    // override and names the directory itself; it is set to exactly the path the launcher made
+    // (AppStorage.userDataRoot in Main/java), so the engine reads and writes the existing
+    // 0/zerohourReforged files instead of an empty private directory.  HOME is pointed at
+    // application storage for anything that reads it directly.  findUserDataDirectory decides once
+    // per process, so this must happen before the engine's first write - and it does:
+    // androidSetupJni runs before any engine initialisation.
+    if (!userData.empty()) {
+        g_userDataPath = userData;
+        if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
+            LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
+        else
+            LOGI("USER_DATA_STORAGE: 0/zerohourreforged -> %s", userData.c_str());
+    } else {
+        LOGE("USER_DATA_STORAGE: the activity returned no user-data directory");
+    }
+    if (!g_internalDataPath.empty()) {
+        if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
+            LOGW("could not set HOME to %s", g_internalDataPath.c_str());
+        // SDL opens the controller database relative to the process's working directory.  The
+        // working directory is the player's installation, which must not be written to, so the
+        // packaged database in the app overlay is named directly.
+        const std::string controllerDb = g_internalDataPath + "/overlay/gamecontrollerdb.txt";
+        SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str());
+    }
+
+    jmethodID getAssets = env->GetMethodID(activityClass, "getAssets", "()Landroid/content/res/AssetManager;");
+    if (getAssets != NULL) {
+        jobject assets = env->CallObjectMethod(g_activity, getAssets);
+        if (assets != NULL) {
+            g_assets = env->NewGlobalRef(assets);
+            g_assetManager = AAssetManager_fromJava(env, g_assets);
+            env->DeleteLocalRef(assets);
+        }
+    } else {
+        LOGE("Activity.getAssets() not found");
+    }
+    env->DeleteLocalRef(activityClass);
+}
+
+/** Tells the activity why the engine is not starting, so the launcher can show the player.  TRUE when
+ *  the activity took the message; FALSE when there is no activity (the caller then shows SDL's own box,
+ *  which is the only report left).  Called on SDL's thread; the Java side moves it to the UI thread. */
+static bool reportStartupFailure(const std::string &problem)
+{
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    if (env == NULL || g_activity == NULL)
+        return false;
+
+    jclass activityClass = env->GetObjectClass(g_activity);
+    if (activityClass == NULL)
+        return false;
+
+    bool reported = false;
+    jmethodID report = env->GetMethodID(activityClass, "reportStartupFailure", "(Ljava/lang/String;)V");
+    if (report != NULL) {
+        jstring message = env->NewStringUTF(problem.c_str());
+        if (message != NULL) {
+            env->CallVoidMethod(g_activity, report, message);
+            env->DeleteLocalRef(message);
+            reported = true;
+        }
+    } else {
+        LOGE("NativeActivity.reportStartupFailure not found");
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        reported = false;
+    }
+    env->DeleteLocalRef(activityClass);
+    return reported;
+}
+
+/** SdlGameEngine's startup-failure hook (SdlGameEngine.h): a required SDL step (video, the gamepad
+ *  subsystem, the window) failed before the engine existed.  SDL's own message box needs the video
+ *  that may be exactly what failed, so the launcher is the report. */
+void AndroidReportStartupFailure(const char *problem)
+{
+    reportStartupFailure(problem != NULL && problem[0] != '\0'
+            ? problem : "The game could not start: SDL could not initialise.");
+}
+
+static bool makeDirectories(const std::string &path)
+{
+    std::string partial;
+    for (size_t i = 0; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == '/') {
+            if (!partial.empty() && partial != "/")
+                mkdir(partial.c_str(), 0755);
+        }
+        if (i < path.size())
+            partial += path[i];
+    }
+    struct stat st;
+    return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/** Copies one APK asset to destPath, making the directories above it.  FALSE when the asset is
+ *  missing, cannot be read or written, or its length is known and the copy does not match it; a
+ *  partial file is removed, so nothing downstream reads half an asset. */
+static bool copyAssetToFile(const std::string &assetPath, const std::string &destPath)
+{
+    AAsset *asset = AAssetManager_open(g_assetManager, assetPath.c_str(), AASSET_MODE_STREAMING);
+    if (asset == NULL) {
+        LOGE("asset %s is missing from the APK", assetPath.c_str());
+        return false;
+    }
+    const long long expected = (long long)AAsset_getLength(asset);
+
+    const std::string directory = destPath.substr(0, destPath.find_last_of('/'));
+    if (!directory.empty() && !makeDirectories(directory)) {
+        LOGE("cannot make the folder for %s", destPath.c_str());
+        AAsset_close(asset);
+        return false;
+    }
+
+    FILE *out = fopen(destPath.c_str(), "wb");
+    if (out == NULL) {
+        LOGE("cannot write %s: %s", destPath.c_str(), strerror(errno));
+        AAsset_close(asset);
+        return false;
+    }
+
+    char buffer[64 * 1024];
+    int read;
+    long long written = 0;
+    bool ok = true;
+    while ((read = AAsset_read(asset, buffer, sizeof(buffer))) > 0) {
+        if (fwrite(buffer, 1, (size_t)read, out) != (size_t)read) {
+            ok = false;
+            break;
+        }
+        written += read;
+    }
+    if (read < 0)
+        ok = false;
+    if (fclose(out) != 0)
+        ok = false;
+    AAsset_close(asset);
+    if (ok && expected >= 0 && written != expected) {
+        LOGE("%s: wrote %lld of %lld bytes", destPath.c_str(), written, expected);
+        ok = false;
+    }
+    if (!ok) {
+        unlink(destPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+/** An asset's text, for the overlay manifest; FALSE when the APK does not carry it. */
+static bool readAssetText(const std::string &assetPath, std::string &text)
+{
+    AAsset *asset = AAssetManager_open(g_assetManager, assetPath.c_str(), AASSET_MODE_STREAMING);
+    if (asset == NULL)
+        return false;
+    char buffer[8192];
+    int read;
+    while ((read = AAsset_read(asset, buffer, sizeof(buffer))) > 0)
+        text.append(buffer, (size_t)read);
+    const bool ok = read >= 0;
+    AAsset_close(asset);
+    return ok;
+}
+
+/** The SHA-256 of a file, as 64 lower-case hex digits. */
+static bool sha256OfFile(const std::string &path, std::string &hex)
+{
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (fp == NULL)
+        return false;
+    Sha256 hash;
+    unsigned char buffer[65536];
+    size_t read;
+    while ((read = fread(buffer, 1, sizeof(buffer), fp)) > 0)
+        hash.Update(buffer, read);
+    const bool ok = ferror(fp) == 0;
+    fclose(fp);
+    if (!ok)
+        return false;
+    unsigned char digest[32];
+    hash.Final(digest);
+    char text[65];
+    Sha256::Hex(digest, text);
+    hex.assign(text);
+    return true;
+}
+
+/** Every manifest entry is present, a regular file, the recorded size and, when the manifest has
+ *  one, the recorded SHA-256.  The first failure is named. */
+static bool verifyExtractedOverlay(const AndroidOverlay::Manifest &manifest, const std::string &destDir,
+        std::string &failure)
+{
+    for (size_t i = 0; i < manifest.Entries.size(); ++i) {
+        const AndroidOverlay::Entry &entry = manifest.Entries[i];
+        if (!AndroidOverlay::VerifySize(destDir, entry, failure))
+            return false;
+        if (entry.HasHash) {
+            std::string actual;
+            if (!sha256OfFile(destDir + "/" + entry.Path, actual)) {
+                failure = destDir + "/" + entry.Path + ": could not read for SHA-256";
+                return false;
+            }
+            if (actual != entry.Sha256) {
+                failure = destDir + "/" + entry.Path + ": SHA-256 mismatch (expected "
+                        + entry.Sha256 + ", found " + actual + ")";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** Removes an app-owned directory tree; never called with a path outside the APK overlay's own
+ *  extraction directory. */
+static bool removeTree(const std::string &path)
+{
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0)
+        return errno == ENOENT;
+    if (!S_ISDIR(info.st_mode))
+        return unlink(path.c_str()) == 0;
+    DIR *dir = opendir(path.c_str());
+    if (dir == NULL)
+        return false;
+    bool ok = true;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        const std::string child = path + "/" + entry->d_name;
+        struct stat childInfo;
+        if (lstat(child.c_str(), &childInfo) != 0)
+            continue;
+        if (S_ISDIR(childInfo.st_mode)) {
+            if (!removeTree(child))
+                ok = false;
+        } else if (unlink(child.c_str()) != 0) {
+            ok = false;
+        }
+    }
+    closedir(dir);
+    if (rmdir(path.c_str()) != 0)
+        ok = false;
+    return ok;
+}
+
+/** assets/overlay -> <internal>/overlay.  The file list is written by Tools/android-packages.sh
+ *  because AAssetManager cannot enumerate subdirectories; the top-level fallback keeps a hand-made
+ *  APK working when the manifest is missing.
+ *
+ *  Every entry must extract: the marker is written only after the whole manifest has been copied
+ *  and each file's length checked, so a partial extraction is never recorded as complete and the
+ *  next launch retries it.  The marker carries the manifest's version, so a new APK's overlay
+ *  replaces an old one instead of trusting a stale marker. */
+static bool extractApkAssetsOverlay(const std::string &destDir)
+{
+    const std::string stamp = destDir + "/.extracted";
+    const std::string lockPath = destDir + ".extract.lock";
+    const int lock = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+    if (lock < 0) {
+        LOGE("OVERLAY: cannot open extraction lock %s: %s", lockPath.c_str(), strerror(errno));
+        return false;
+    }
+    if (flock(lock, LOCK_EX) != 0) {
+        LOGE("OVERLAY: cannot lock %s: %s", lockPath.c_str(), strerror(errno));
+        close(lock);
+        return false;
+    }
+
+    std::string list;
+    const bool haveManifest = readAssetText("overlay-manifest.txt", list);
+    const AndroidOverlay::Manifest manifest = AndroidOverlay::Parse(list);
+    const std::string version = haveManifest ? manifest.Version : std::string();
+
+    const auto releaseLock = [&](bool result) {
+        flock(lock, LOCK_UN);
+        close(lock);
+        return result;
+    };
+
+    if (haveManifest && AndroidOverlay::MarkerMatches(AndroidOverlay::ReadMarker(stamp), version)) {
+        std::string failure;
+        if (verifyExtractedOverlay(manifest, destDir, failure)) {
+            LOGI("OVERLAY: current %s verified (%zu file(s)); not extracting again",
+                    version.c_str(), manifest.Entries.size());
+            return releaseLock(true);
+        }
+        LOGE("OVERLAY: marker %s is current but the files do not verify: %s; re-extracting",
+                version.c_str(), failure.c_str());
+        // A stale or damaged extraction must not be trusted.  Replacing the whole app-owned folder
+        // also drops files an older manifest named, which the engine would otherwise still mount.
+    }
+
+    LOGI("OVERLAY: extracting the APK overlay to %s (version %s)", destDir.c_str(),
+            version.empty() ? "none" : version.c_str());
+    if (!makeDirectories(destDir)) {
+        LOGE("OVERLAY: cannot make the overlay folder %s", destDir.c_str());
+        return releaseLock(false);
+    }
+    // The old marker must not outlive a re-extraction that fails: the next launch has to retry.
+    unlink(stamp.c_str());
+    if (haveManifest && !removeTree(destDir)) {
+        LOGE("OVERLAY: could not clear the old extraction at %s", destDir.c_str());
+        return releaseLock(false);
+    }
+    if (!makeDirectories(destDir)) {
+        LOGE("OVERLAY: cannot recreate the overlay folder %s", destDir.c_str());
+        return releaseLock(false);
+    }
+
+    size_t extracted = 0;
+    if (haveManifest) {
+        for (size_t i = 0; i < manifest.Entries.size(); ++i) {
+            const AndroidOverlay::Entry &entry = manifest.Entries[i];
+            const std::string &relative = entry.Path;
+            if (!AndroidOverlay::SafeRelative(relative)) {
+                LOGE("OVERLAY: manifest entry %s is not a safe relative path", relative.c_str());
+                return releaseLock(false);
+            }
+            if (!copyAssetToFile("overlay/" + relative, destDir + "/" + relative)) {
+                LOGE("OVERLAY: could not extract overlay asset %s", relative.c_str());
+                return releaseLock(false);
+            }
+            ++extracted;
+        }
+        std::string failure;
+        if (!verifyExtractedOverlay(manifest, destDir, failure)) {
+            LOGE("OVERLAY: extraction did not verify: %s", failure.c_str());
+            unlink(stamp.c_str());
+            return releaseLock(false);
+        }
+    } else {
+        AAssetDir *dir = AAssetManager_openDir(g_assetManager, "overlay");
+        if (dir == NULL) {
+            LOGE("OVERLAY: no overlay/ in the APK assets and no overlay-manifest.txt");
+            return releaseLock(false);
+        }
+        const char *name;
+        while ((name = AAssetDir_getNextFileName(dir)) != NULL) {
+            if (!AndroidOverlay::SafeRelative(name))
+                continue;
+            if (!copyAssetToFile(std::string("overlay/") + name, destDir + "/" + name)) {
+                LOGE("OVERLAY: could not extract overlay asset %s", name);
+                AAssetDir_close(dir);
+                return releaseLock(false);
+            }
+            ++extracted;
+        }
+        AAssetDir_close(dir);
+    }
+
+    // No manifest means no version to trust: the marker records "none", and the next launch
+    // extracts again rather than assuming an unlisted APK's assets are unchanged.
+    const std::string marker = version.empty() ? std::string("none") : version;
+    if (!AndroidOverlay::WriteMarkerAtomic(stamp, marker)) {
+        LOGE("OVERLAY: extracted %zu file(s) but could not write the completion marker", extracted);
+        return releaseLock(false);
+    }
+    LOGI("OVERLAY: extracted %zu file(s), version %s, verified", extracted, marker.c_str());
+    return releaseLock(true);
+}
+
+/** The fonts the APK carries are the only ones Android gives us.  GlyphRasteriserClass looks at
+ *  registered files first, by family name, so this is what its substitution table would be. */
+static void registerBundledFonts(const std::string &fontDirectory)
+{
+    DIR *dir = opendir(fontDirectory.c_str());
+    if (dir == NULL) {
+        LOGW("no bundled fonts at %s", fontDirectory.c_str());
         return;
     }
-
-    // Start the game thread
-    g_gameThread = new std::thread(gameThreadMain, 0, nullptr);
-    g_gameThread->detach(); // We'll manage lifecycle via pause/resume/shutdown
-
-    // Main loop: process Android events
-    int events;
-    struct android_poll_source *source;
-    while (!g_destroyRequested) {
-        // Wait for events with timeout to allow periodic checks
-        int timeout = g_gameRunning ? 16 : -1; // ~60fps when running, block when paused
-        if (ALooper_pollAll(timeout, NULL, &events, (void**)&source) >= 0) {
-            if (source) {
-                source->process(app, source);
-            }
-        }
-
-        // Check for lifecycle requests
-        if (g_pauseRequested) {
-            pauseGame();
-            g_pauseRequested = false;
-        }
-        if (g_resumeRequested) {
-            resumeGame();
-            g_resumeRequested = false;
-        }
-        if (g_destroyRequested) {
-            shutdownGame();
-            break;
-        }
+    int registered = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        const std::string name = entry->d_name;
+        if (name.size() < 5)
+            continue;
+        std::string lower = name;
+        for (size_t i = 0; i < lower.size(); ++i)
+            lower[i] = (char)tolower((unsigned char)lower[i]);
+        if (lower.compare(lower.size() - 4, 4, ".ttf") != 0 && lower.compare(lower.size() - 4, 4, ".otf") != 0)
+            continue;
+        const std::string path = fontDirectory + "/" + name;
+        if (GlyphRasteriserClass::Register_Font_File(path.c_str()))
+            ++registered;
+        else
+            LOGW("could not register font %s", path.c_str());
     }
-
-    // Cleanup
-    if (g_gameThread) {
-        g_gameThread->join();
-        delete g_gameThread;
-        g_gameThread = nullptr;
-    }
-
-    SDL_Quit();
-    LOGI("android_main: exited cleanly");
+    closedir(dir);
+    LOGI("registered %d bundled fonts from %s", registered, fontDirectory.c_str());
 }
 
-// Android Command Handler ============================================================
-static void android_handle_cmd(struct android_app *app, int32_t cmd)
+/* Nothing in this repository ships a font, and a build with no font registered draws no text at
+ * all: the .wnd files ask for Arial, Courier New and Arial Unicode MS, none of which Android has
+ * under those names.  So take the device's own: Roboto is AOSP's sans face and is present on every
+ * Android, DroidSansFallback/Noto CJK cover the languages whose builds ship them, and
+ * GlyphRasteriserClass' Android fallback sends any face it cannot match to the first regular file
+ * registered here.  Bundled fonts are registered first, so they still win when an APK carries them. */
+static void registerSystemFonts(void)
 {
-    LOGI("android_handle_cmd: cmd=%d", cmd);
-
-    switch (cmd) {
-        case APP_CMD_INIT_WINDOW:
-            // Window is being created, ready to draw
-            LOGI("APP_CMD_INIT_WINDOW: window=%p", app->window);
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                if (g_lifecycleState == STATE_UNINITIALIZED) {
-                    g_lifecycleState = STATE_INITIALIZED;
-                }
-            }
-            g_lifecycleCV.notify_all();
-            break;
-
-        case APP_CMD_TERM_WINDOW:
-            // Window is being destroyed
-            LOGI("APP_CMD_TERM_WINDOW");
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                g_destroyRequested = true;
-            }
-            g_lifecycleCV.notify_all();
-            break;
-
-        case APP_CMD_START:
-            LOGI("APP_CMD_START");
-            break;
-
-        case APP_CMD_RESUME:
-            LOGI("APP_CMD_RESUME");
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                if (g_lifecycleState == STATE_INITIALIZED || g_lifecycleState == STATE_PAUSED) {
-                    g_lifecycleState = STATE_RUNNING;
-                    g_resumeRequested = true;
-                }
-            }
-            g_lifecycleCV.notify_all();
-            break;
-
-        case APP_CMD_PAUSE:
-            LOGI("APP_CMD_PAUSE");
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                if (g_lifecycleState == STATE_RUNNING) {
-                    g_lifecycleState = STATE_PAUSED;
-                    g_pauseRequested = true;
-                }
-            }
-            g_lifecycleCV.notify_all();
-            break;
-
-        case APP_CMD_STOP:
-            LOGI("APP_CMD_STOP");
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                g_lifecycleState = STATE_STOPPED;
-            }
-            break;
-
-        case APP_CMD_DESTROY:
-            LOGI("APP_CMD_DESTROY");
-            {
-                std::lock_guard<std::mutex> lock(g_lifecycleMutex);
-                g_destroyRequested = true;
-            }
-            g_lifecycleCV.notify_all();
-            break;
-
-        case APP_CMD_SAVE_STATE:
-            // Save persistent state (game will handle its own saves)
-            LOGI("APP_CMD_SAVE_STATE");
-            break;
-
-        case APP_CMD_LOW_MEMORY:
-            LOGW("APP_CMD_LOW_MEMORY");
-            break;
-
-        case APP_CMD_CONFIG_CHANGED:
-            LOGI("APP_CMD_CONFIG_CHANGED (rotation/resize)");
-            // SDL handles window resize; game will recreate swapchain
-            break;
-
-        case APP_CMD_WINDOW_RESIZED:
-            LOGI("APP_CMD_WINDOW_RESIZED");
-            break;
-
-        case APP_CMD_WINDOW_REDRAW_NEEDED:
-            // Redraw needed (not used with SDL_GPU)
-            break;
-
-        case APP_CMD_GAINED_FOCUS:
-            LOGI("APP_CMD_GAINED_FOCUS");
-            break;
-
-        case APP_CMD_LOST_FOCUS:
-            LOGI("APP_CMD_LOST_FOCUS");
-            break;
-
-        default:
-            LOGI("Unhandled cmd: %d", cmd);
-            break;
+    static const char *const candidates[] = {
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/Roboto-Bold.ttf",
+        "/system/fonts/RobotoCondensed-Regular.ttf",
+        "/system/fonts/RobotoCondensed-Bold.ttf",
+        "/system/fonts/NotoSerif-Regular.ttf",
+        "/system/fonts/DroidSansFallback.ttf",
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansSymbols-Regular.ttf",
+    };
+    int registered = 0;
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        if (access(candidates[i], R_OK) != 0)
+            continue;
+        if (GlyphRasteriserClass::Register_Font_File(candidates[i]))
+            ++registered;
     }
+    if (registered == 0)
+        LOGE("no system font could be registered: the UI will draw no text");
+    else
+        LOGI("registered %d system fonts", registered);
 }
 
-// Android Input Handler ==============================================================
-static int32_t android_handle_input(struct android_app *app, AInputEvent *event)
+/** The engine's stderr, in the app's own external files directory, not the game installation and
+ *  not the overlay.  The previous session is rotated first; line buffering keeps the last lines a
+ *  failed start wrote visible even if the process is killed. */
+static void redirectEngineStderrAndroid(void)
 {
-    int32_t type = AInputEvent_getType(event);
-    int32_t source = AInputEvent_getSource(event);
+    if (g_internalDataPath.empty()) {
+        LOGE("ENGINE_LOG: no application storage; stderr stays on logcat only");
+        return;
+    }
+    const std::string logs = g_internalDataPath + "/logs";
+    if (!makeDirectories(logs)) {
+        LOGE("ENGINE_LOG: cannot make %s", logs.c_str());
+        return;
+    }
+    const std::string logPath = logs + "/generals-stderr.log";
+    const std::string prevPath = logs + "/generals-stderr-prev.log";
+    rename(logPath.c_str(), prevPath.c_str());
+    if (freopen(logPath.c_str(), "w", stderr) == NULL) {
+        LOGE("ENGINE_LOG: cannot open %s: %s", logPath.c_str(), strerror(errno));
+        return;
+    }
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    LOGI("ENGINE_LOG: %s (previous: %s)", logPath.c_str(), prevPath.c_str());
+    fprintf(stderr, "=== Zero Hour Reforged engine log ===\n");
+    fprintf(stderr, "build=%s\n", ZH_BUILD_COMMIT);
+    fflush(stderr);
+}
 
-    // Let SDL handle input events (touch, gamepad, keyboard)
-    // SDL_Android_OnInputEvent returns 1 if handled
-    if (SDL_Android_OnInputEvent(event)) {
+/** The engine's canonical user-data directory, logged and then used for the Options.ini seed. */
+static void logUserDataResolverAndroid(void)
+{
+    char resolved[4096];
+    if (findUserDataDirectory(resolved, sizeof(resolved))) {
+        LOGI("USER_DATA_RESOLVER: findUserDataDirectory -> %s", resolved);
+        if (!g_userDataPath.empty()) {
+            // The resolver appends the engine's trailing separator; compare without it.
+            std::string normalized = resolved;
+            while (!normalized.empty() && (normalized[normalized.size() - 1] == '/'
+                    || normalized[normalized.size() - 1] == '\\'))
+                normalized.erase(normalized.size() - 1);
+            if (normalized != g_userDataPath)
+                LOGW("USER_DATA_RESOLVER: %s does not match the launcher's %s",
+                        normalized.c_str(), g_userDataPath.c_str());
+        }
+    } else {
+        LOGE("USER_DATA_RESOLVER: findUserDataDirectory failed");
+    }
+    char registry[4096];
+    if (findRegistryFile(registry, sizeof(registry)))
+        LOGI("REGISTRY_FILE: %s", registry);
+    else
+        LOGE("REGISTRY_FILE: findRegistryFile failed");
+}
+
+/** Copies DefaultOptions.ini from the APK overlay once, atomically, and never over an existing
+ *  player file.  A missing template is not fatal: the engine has built-in defaults. */
+static void seedUserOptionsAndroid(void)
+{
+    if (g_userDataPath.empty())
+        return;
+    if (!makeDirectories(g_userDataPath)) {
+        LOGE("OPTIONS: cannot make user-data directory %s", g_userDataPath.c_str());
+        return;
+    }
+    const std::string options = g_userDataPath + "/Options.ini";
+    if (access(options.c_str(), F_OK) == 0) {
+        LOGI("OPTIONS: existing %s preserved", options.c_str());
+        return;
+    }
+    const std::string defaults = g_internalDataPath + "/overlay/DefaultOptions.ini";
+    if (access(defaults.c_str(), R_OK) != 0) {
+        LOGW("OPTIONS: no %s to seed from; the engine will use its built-in defaults", defaults.c_str());
+        return;
+    }
+    const std::string temporary = options + ".tmp";
+    int in = open(defaults.c_str(), O_RDONLY);
+    if (in < 0) {
+        LOGE("OPTIONS: cannot open %s: %s", defaults.c_str(), strerror(errno));
+        return;
+    }
+    int out = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        LOGE("OPTIONS: cannot create %s: %s", temporary.c_str(), strerror(errno));
+        close(in);
+        return;
+    }
+    bool ok = true;
+    char buffer[8192];
+    ssize_t read;
+    while ((read = ::read(in, buffer, sizeof(buffer))) > 0) {
+        ssize_t written = 0;
+        while (written < read) {
+            const ssize_t n = ::write(out, buffer + written, (size_t)(read - written));
+            if (n <= 0) { ok = false; break; }
+            written += n;
+        }
+        if (!ok) break;
+    }
+    if (read < 0) ok = false;
+    if (ok && fsync(out) != 0) ok = false;
+    close(out);
+    close(in);
+    if (!ok || rename(temporary.c_str(), options.c_str()) != 0) {
+        unlink(temporary.c_str());
+        LOGE("OPTIONS: could not seed %s: %s", options.c_str(), strerror(errno));
+        return;
+    }
+    LOGI("OPTIONS: seeded %s from %s", options.c_str(), defaults.c_str());
+}
+
+// main ================================================================================
+int main(int argc, char *argv[])
+{
+    GameSpeed_markMainStarted();
+    startupStage("NATIVE_MAIN", "SDL_main entered, argc=%d", argc);
+
+    // java.* put the writable roots in the environment before SDLActivity loaded this library;
+    // androidSetupJni is the native half of the same hand-off, and also fills the paths this
+    // process logs.  The engine's signal handler is installed after it so its crash report has
+    // the user-data path, not an empty one and not the player's read-only installation.
+    androidSetupJni();
+    startupStage("STORAGE", "application=%s user_data=%s",
+            g_internalDataPath.empty() ? "(missing)" : g_internalDataPath.c_str(),
+            g_userDataPath.empty() ? "(missing)" : g_userDataPath.c_str());
+    installCrashHandlers();
+    startupStage("CRASH_HANDLER", "installed, report=%s",
+            g_userDataPath.empty() ? "(no writable user data)" : (g_userDataPath + "/ReleaseCrashInfo.txt").c_str());
+
+    if (g_userDataPath.empty() || !makeDirectories(g_userDataPath)) {
+        const std::string problem = "The game's writable user-data directory is unavailable: "
+                + (g_userDataPath.empty() ? std::string("the activity returned no path") : g_userDataPath);
+        LOGE("STARTUP stage=STORAGE result=failed %s", problem.c_str());
+        reportStartupFailure(problem);
         return 1;
     }
 
-    // Fallback: handle touch as mouse if SDL doesn't
-    if (type == AINPUT_EVENT_TYPE_MOTION) {
-        int32_t action = AMotionEvent_getAction(event);
-        int32_t actionMasked = action & AMOTION_EVENT_ACTION_MASK;
-        size_t pointerCount = AMotionEvent_getPointerCount(event);
+    // The one locale category the game may set (C2): dates in replay and save lists.
+    setlocale(LC_TIME, "");
 
-        // Single touch -> mouse left button
-        if (pointerCount == 1) {
-            float x = AMotionEvent_getX(event, 0);
-            float y = AMotionEvent_getY(event, 0);
+    SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "io.github.olcayseygan.ZeroHourReforged");
 
-            // SDL will synthesize mouse events from touch if SDL_HINT_MOUSE_TOUCH_EVENTS=1
-            // We set this in SdlGameEngine initialization
-        }
-    }
+    redirectEngineStderrAndroid();
+    logUserDataResolverAndroid();
 
-    return 0; // Not handled
-}
+    // SdlGameEngine reports a failed SDL start through this; the launcher is the only UI that can
+    // show it when SDL's video did not come up.
+    TheAndroidStartupFailureHook = AndroidReportStartupFailure;
 
-// Game Thread ========================================================================
-static void gameThreadMain(int argc, char *argv[])
-{
-    LOGI("gameThreadMain: starting");
+    // What SDL3 delivered to this entry point: SDLActivity.getArguments() returns the launcher's
+    // "-root <staged folder>", nativeRunMain() copies each Java string into argv[1..] whole (no splitting on
+    // spaces) with "app_process" as argv[0], and SDL_RunApp calls this SDL_main with exactly that argc/argv.
+    // The count is what the hand-off is checked by; the folder itself is logged by PosixInstallRoot.
+    LOGI("SDL3 delivered %d launch argument(s) to SDL_main", argc - 1);
+    LOGI("native main: startup begins");
 
     try {
-        // Initialize critical sections
         TheUnicodeStringCriticalSection = &critSec2;
         TheDmaCriticalSection = &critSec3;
         TheMemoryPoolCriticalSection = &critSec4;
         TheDebugLogCriticalSection = &critSec5;
 
-        // Choose overlays (APK assets + user art)
+        startupStage("OVERLAY", "begin");
         std::vector<std::string> overlays;
         if (!chooseOverlaysAndroid(overlays)) {
-            LOGE("chooseOverlaysAndroid failed");
-            return;
+            const std::string problem = "The game's APK overlay could not be extracted or verified. "
+                    "crash.log names the asset that failed.";
+            startupStage("OVERLAY", "failed: %s", problem.c_str());
+            reportStartupFailure(problem);
+            return 1;
         }
+        startupStage("OVERLAY", "ready (%zu overlay(s))", overlays.size());
+        seedUserOptionsAndroid();
 
-        // Choose install root (SAF picker on first run)
+        startupStage("INSTALL_ROOT", "resolving");
         std::string root, generalsRoot;
-        if (!chooseInstallRootAndroid(root, generalsRoot)) {
-            LOGE("chooseInstallRootAndroid failed");
-            return;
+        if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot)) {
+            startupStage("INSTALL_ROOT", "failed");
+            return 1;
         }
+        startupStage("INSTALL_ROOT", "accepted %s", root.c_str());
         g_zeroHourRootPath = root;
+        LOGI("native game root: %s", root.c_str());
+        if (!generalsRoot.empty())
+            LOGI("native base game root: %s", generalsRoot.c_str());
 
-        // Change to root directory (read-only)
         if (chdir(root.c_str()) != 0) {
-            LOGE("chdir failed: %s", strerror(errno));
-            return;
+            char problem[512];
+            snprintf(problem, sizeof(problem), "The game folder cannot be opened: %s (%s).",
+                    root.c_str(), strerror(errno));
+            LOGE("cannot use '%s' as the install root: %s", root.c_str(), strerror(errno));
+            startupStage("INSTALL_ROOT", "chdir failed %s", strerror(errno));
+            reportStartupFailure(problem);
+            return 1;
         }
+        startupStage("INSTALL_ROOT", "working directory %s", root.c_str());
 
-        // Set up POSIX path overlays
         PosixPath_Set_Overlays(overlays);
-        for (size_t i = 0; i < overlays.size(); ++i) {
+        for (size_t i = 0; i < overlays.size(); ++i)
             LOGI("overlay %zu: %s", i, overlays[i].c_str());
-        }
 
-        // Roots are read-only (P1 step 2)
+        // The install is the player's own folder: never written to (P1 step 2).  The runtime's
+        // writable files go through the user-data directory, which is absolute and unaffected.
         PosixPath_Set_Root_Read_Only(TRUE);
+        startupStage("READ_ONLY_ROOT", "enabled for %s", root.c_str());
 
-        // Window mode from Options.ini (handled by EarlyOptions)
-        const int savedMode = getEarlyOptionInt("WindowMode", WINDOW_MODE_FULLSCREEN, 0, WINDOW_MODE_COUNT - 1);
-        s_windowRequest.borderless = (savedMode == WINDOW_MODE_BORDERLESS);
-        s_windowRequest.windowed = (savedMode != WINDOW_MODE_FULLSCREEN);
-        // On Android, we always run "borderless fullscreen" (no window decorations)
+        // Android is always borderless fullscreen; there is no window to dress.
         s_windowRequest.windowed = TRUE;
         s_windowRequest.borderless = TRUE;
         s_windowRequest.headless = FALSE;
         s_windowRequest.hidden = FALSE;
         s_windowRequest.offscreen = FALSE;
 
-        // Start logging
         DEBUG_INIT(DEBUG_FLAGS_DEFAULT);
         DEBUG_ASSERTCRASH(GameSpeed_readsBeforeMain() == 0,
             ("%d reads of the game speed before main: a dynamic initialiser caches it", GameSpeed_readsBeforeMain()));
         initMemoryManager();
 
-        // Version info
         TheVersion = NEW Version;
         TheVersion->setVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_BUILDNUM, VERSION_LOCALBUILDNUM,
             AsciiString(VERSION_BUILDUSER), AsciiString(VERSION_BUILDLOC),
             AsciiString(__TIME__), AsciiString(__DATE__));
 
-        // One-copy lock
         if (!takeOneCopyLockAndroid()) {
             DEBUG_LOG(("Generals is already running...Bail!\n"));
+            startupStage("ONE_COPY_LOCK", "another instance owns the lock");
+            reportStartupFailure("Another instance of Zero Hour Reforged is already running.");
             delete TheVersion;
             TheVersion = NULL;
             shutdownMemoryManager();
             DEBUG_SHUTDOWN();
-            return;
+            return 1;
         }
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
 
-        // Install crash handlers (C5)
-        installCrashHandlers();
-
-        g_gameRunning = true;
-
-        // Run the game main loop
-        GameMain(0, nullptr);
-
-        g_gameRunning = false;
-
-        // Cleanup
+        startupStage("GAMEMAIN", "entry");
+        GameMain(argc, argv);
+        startupStage("GAMEMAIN", "exit");
+        releaseOneCopyLockAndroid();
         SdlGameEngine_releaseWindow();
+
         delete TheVersion;
         TheVersion = NULL;
 
@@ -467,15 +902,36 @@ static void gameThreadMain(int argc, char *argv[])
 
         shutdownMemoryManager();
         DEBUG_SHUTDOWN();
-
     } catch (const INIException &e) {
-        RELEASE_CRASH((e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main"));
+        const std::string why = e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main";
+        startupStage("FATAL", "INI exception: %s", why.c_str());
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure(why);
+        return 1;
+#else
+        RELEASE_CRASH((why.c_str()));
+#endif
     } catch (ErrorCode ec) {
         char why[64];
         snprintf(why, sizeof(why), "Uncaught ErrorCode 0x%08x in main", (UnsignedInt)ec);
+        startupStage("FATAL", "%s", why);
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure(why);
+        return 1;
+#else
         RELEASE_CRASH((why));
+#endif
     } catch (...) {
+        startupStage("FATAL", "Uncaught exception in main");
+#if defined(ZH_PLATFORM_ANDROID)
+        releaseOneCopyLockAndroid();
+        reportStartupFailure("The engine stopped with an uncaught error; see crash.log for the stack.");
+        return 1;
+#else
         RELEASE_CRASH(("Uncaught exception in main"));
+#endif
     }
 
     TheUnicodeStringCriticalSection = NULL;
@@ -483,224 +939,145 @@ static void gameThreadMain(int argc, char *argv[])
     TheMemoryPoolCriticalSection = NULL;
     TheDebugLogCriticalSection = NULL;
 
-    LOGI("gameThreadMain: exited");
-}
-
-// Lifecycle Helpers ==================================================================
-static void pauseGame(void)
-{
-    LOGI("pauseGame: pausing audio, saving state");
-    // Pause audio (miniaudio context suspend)
-    // Save game state if in a match
-    // SDL will handle GPU resource preservation
-}
-
-static void resumeGame(void)
-{
-    LOGI("resumeGame: resuming audio, restoring state");
-    // Resume audio
-    // Restore game state
-    // SDL will recreate swapchain if needed
-}
-
-static void shutdownGame(void)
-{
-    LOGI("shutdownGame: full shutdown");
-    g_destroyRequested = true;
-    // Game thread will exit via GameMain returning
+    startupStage("NATIVE_EXIT", "SDL_main returning");
+    return 0;
 }
 
 // Install Root & Overlays ============================================================
-static bool chooseInstallRootAndroid(std::string &outRoot, std::string &outGeneralsRoot)
+static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoot, std::string &outGeneralsRoot)
 {
-    // On Android, the "install root" is the Zero Hour folder chosen via SAF.
-    // We store the choice in Registry.ini in internal storage.
-    // The fork's overlay is in APK assets.
-
+    // The folder comes from the launcher, and only from the launcher: it picked the player's Zero Hour
+    // folder, validated it, and passes its real path as "-root <folder>" (and a separately chosen base
+    // game as "-generals <folder>") through SDL's arguments.  There is no known place to guess and no
+    // picker to open here - PosixChooseInstallRoot's Android branch answers from those arguments or not
+    // at all.
     PosixInstallRequest request;
     request.executableDirectory = g_internalDataPath;
-    request.insideAppBundle = true; // APK is a package
+    request.insideAppBundle = true;
     request.home = g_internalDataPath;
 
-    // Forbidden: internal data path itself (we don't write there)
-    request.forbidden.push_back(g_internalDataPath);
+    if (!g_internalDataPath.empty())
+        request.forbidden.push_back(g_internalDataPath);
 
-    // Overlays are handled separately
     std::vector<std::string> overlays;
     chooseOverlaysAndroid(overlays);
     request.forbidden.insert(request.forbidden.end(), overlays.begin(), overlays.end());
 
-    // Registry.ini in internal storage
-    char buffer[4096];
-    findRegistryFile(buffer, sizeof(buffer));
-    request.registryFile = buffer;
+    char registry[4096];
+    request.registryFile = findRegistryFile(registry, sizeof(registry)) ? registry : "";
+    // The selected folder is the install: it must contain the base game, not lean on a desktop path.
+    request.validateAgainstRegistry = false;
 
-    // Chooser: SDL folder dialog (SAF on Android)
-    request.chooser = chooseFolderWithSdl;
-    std::string dialogFailure;
-    request.chooserContext = &dialogFailure;
+    // The arguments SDL delivered, in their order, one string each: "-root" and the selected folder stay
+    // two arguments, and a folder with spaces in its name stays one.  This is the whole of the hand-off on
+    // the native side; nothing is re-derived from a preference or a default.
+    request.arguments = PosixInstallArguments(argc, argv);
+    // What the launcher selected was validated before the engine started, so an explicit -root here has
+    // to be that install: a folder that merely exists is not enough to start the engine on.
+    request.validateArgumentRoot = true;
 
-    // Unattended: never on Android (user must pick folder)
-    request.chooser = chooseFolderWithSdl;
+    // The launcher owns the picker; the desktop chooser is not used on Android.
+    request.chooser = NULL;
+    request.chooserContext = NULL;
+
+    LOGI("install root: %zu argument(s) from SDL", request.arguments.size());
 
     PosixInstallChoice choice;
     if (!PosixChooseInstallRoot(request, choice)) {
-        std::string problem = dialogFailure.empty() ? choice.problem
-            : dialogFailure + "\n\nPlease select your Zero Hour folder.";
-        LOGE("Install root selection failed: %s", problem.c_str());
-        // Show error via SDL message box
-        activateThisApp();
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Zero Hour Reforged", problem.c_str(), NULL);
-        return FALSE;
+        const std::string problem = choice.problem.empty()
+            ? "The game needs the folder Command & Conquer Generals Zero Hour is installed in."
+            : choice.problem;
+        LOGE("install root selection failed: %s", problem.c_str());
+        // The launcher is where the folder is chosen and where a failure can be acted on, so it shows the
+        // reason; SDL's box is only for the case where the activity cannot take the message at all.
+        if (!reportStartupFailure(problem))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Zero Hour Reforged", problem.c_str(), NULL);
+        return false;
     }
+    LOGI("install root resolved: %s", choice.root.c_str());
 
-    // Persist choice
     if (choice.writeInstallPath && !writeRegistryFile(registryFileKey("", AsciiString::TheEmptyString,
             AsciiString("InstallPath")), AsciiString(choice.root.c_str()))) {
-        LOGW("Could not remember install path in Registry.ini");
+        LOGW("could not remember the install path in Registry.ini");
     }
     if (choice.writeGeneralsInstallPath && !writeRegistryFile(registryFileKey("Generals\\", AsciiString::TheEmptyString,
             AsciiString("InstallPath")), AsciiString(choice.generals.c_str()))) {
-        LOGW("Could not remember Generals install path in Registry.ini");
+        LOGW("could not remember the Generals install path in Registry.ini");
     }
 
     outRoot = choice.root;
     outGeneralsRoot = choice.generals;
-    return TRUE;
+    return true;
 }
 
 static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
 {
-    // 1. APK assets overlay (packaged fork data)
-    //    Extracted to internal storage on first run
-    std::string apkOverlay = g_internalDataPath + "/overlay";
-    struct stat st;
-    if (stat(apkOverlay.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-        // Extract from assets
-        if (!extractApkAssetsOverlay(apkOverlay)) {
-            LOGE("Failed to extract APK assets overlay");
-            return FALSE;
-        }
+    if (g_internalDataPath.empty()) {
+        LOGE("no internal storage path: cannot place the overlay");
+        return false;
+    }
+
+    const std::string apkOverlay = g_internalDataPath + "/overlay";
+    // The extractor itself decides whether the staged copy is current; a failure here means the
+    // APK's own data is incomplete, and the game must not start on a partial overlay.
+    if (!extractApkAssetsOverlay(apkOverlay)) {
+        LOGE("failed to extract the APK overlay");
+        return false;
     }
     overlays.push_back(apkOverlay);
 
-    // 2. User art overlay (ReforgedArt in internal storage)
-    std::string userArt = g_internalDataPath + "/ReforgedArt";
-    if (stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+    registerBundledFonts(apkOverlay + "/fonts");
+    registerSystemFonts();
+
+    // The player's own art lives in USER_DATA_STORAGE/ReforgedArt, never in application storage
+    // and never in the packaged overlay.  It is a separate, later overlay so it wins over the APK's
+    // own art; an empty folder is harmless.
+    const std::string userArt = g_userDataPath.empty() ? std::string() : g_userDataPath + "/ReforgedArt";
+    struct stat st;
+    if (!userArt.empty() && stat(userArt.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
         overlays.push_back(userArt);
+        LOGI("REFORGED_ART: user overlay %s", userArt.c_str());
+    } else {
+        LOGI("REFORGED_ART: no user overlay at %s; original textures will be used",
+                userArt.empty() ? "(no user-data directory)" : userArt.c_str());
     }
 
-    return TRUE;
-}
-
-static bool extractApkAssetsOverlay(const std::string &destDir)
-{
-    LOGI("Extracting APK assets overlay to %s", destDir.c_str());
-
-    // Create destination directory
-    mkdir(destDir.c_str(), 0755);
-
-    // List assets in "overlay/" directory
-    AAssetDir *assetDir = AAssetManager_openDir(g_assetManager, "overlay");
-    if (!assetDir) {
-        LOGW("No overlay/ directory in APK assets");
-        return true; // Not an error, just no overlay
-    }
-
-    const char *filename;
-    while ((filename = AAssetDir_getNextFileName(assetDir)) != NULL) {
-        std::string assetPath = "overlay/" + std::string(filename);
-        std::string destPath = destDir + "/" + filename;
-
-        AAsset *asset = AAssetManager_open(g_assetManager, assetPath.c_str(), AASSET_MODE_BUFFER);
-        if (!asset) {
-            LOGW("Failed to open asset: %s", assetPath.c_str());
-            continue;
-        }
-
-        off_t assetLen = AAsset_getLength(asset);
-        const void *assetBuf = AAsset_getBuffer(asset);
-
-        FILE *fp = fopen(destPath.c_str(), "wb");
-        if (fp) {
-            fwrite(assetBuf, 1, assetLen, fp);
-            fclose(fp);
-        } else {
-            LOGE("Failed to write %s", destPath.c_str());
-        }
-
-        AAsset_close(asset);
-    }
-
-    AAssetDir_close(assetDir);
-    LOGI("APK assets overlay extracted");
     return true;
 }
 
 // One-Copy Lock ======================================================================
+static int s_oneCopyLockFd = -1;
+
 static Bool takeOneCopyLockAndroid(void)
 {
-    std::string lockPath = g_internalDataPath + "/Generals-" GENERALS_GUID ".lock";
-    int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
+    const std::string lockPath = g_internalDataPath + "/Generals-" GENERALS_GUID ".lock";
+    const int fd = open(lockPath.c_str(), O_CREAT | O_RDWR, 0644);
     if (fd < 0) {
-        LOGW("Could not create lock file: %s", strerror(errno));
-        return TRUE; // Don't block on lock failure
+        LOGW("could not create the lock file: %s", strerror(errno));
+        return TRUE;
     }
-
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        bool heldElsewhere = (errno == EWOULDBLOCK || errno == EAGAIN);
+        const bool heldElsewhere = (errno == EWOULDBLOCK || errno == EAGAIN);
         close(fd);
         if (heldElsewhere) {
-            LOGE("Another instance is running");
-            // Show message box
-            activateThisApp();
+            LOGE("another instance is running");
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Zero Hour Reforged",
                 "Another instance of the game is already running.", NULL);
             return FALSE;
         }
         return TRUE;
     }
-
-    // Keep fd open for process lifetime (leaked on exit, OK)
+    s_oneCopyLockFd = fd;   // held until this engine run ends; see releaseOneCopyLockAndroid
     return TRUE;
 }
 
-// App Activation (for message boxes) =================================================
-#if defined(__APPLE__)
-// Not used on Android
-static void activateThisApp() {}
-#else
-static void activateThisApp() {
-    // On Android, SDL_ShowSimpleMessageBox handles bringing to front
-}
-#endif
-
-// JNI Helpers (for future use: vibration, intent launching, etc.) ====================
-extern "C" {
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeVibrate(JNIEnv *env, jclass clazz, jlong durationMs)
+static void releaseOneCopyLockAndroid(void)
 {
-    if (SDL_HapticQuery(SDL_HAPTIC_VIBRATION)) {
-        SDL_Haptic *haptic = SDL_HapticOpen(0);
-        if (haptic) {
-            SDL_HapticRumbleInit(haptic);
-            SDL_HapticRumblePlay(haptic, 0.5f, (Uint32)durationMs);
-            SDL_HapticClose(haptic);
-        }
+    if (s_oneCopyLockFd >= 0) {
+        close(s_oneCopyLockFd);
+        s_oneCopyLockFd = -1;
     }
 }
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_nativeOpenURL(JNIEnv *env, jclass clazz, jstring url)
-{
-    const char *urlStr = env->GetStringUTFChars(url, NULL);
-    // Launch browser intent via Java
-    // Implementation would call back to Java side
-    env->ReleaseStringUTFChars(url, urlStr);
-}
-
-} // extern "C"
 
 // CreateGameEngine ===================================================================
 GameEngine *CreateGameEngine(void)

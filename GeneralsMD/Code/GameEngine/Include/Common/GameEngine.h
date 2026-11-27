@@ -213,6 +213,10 @@ public:
 	virtual Int  getLogicFramesPerSecond( void );			///< logic frames the last second really ran; the rate a countdown on screen divides by
 	virtual void setQuitting( Bool quitting );				///< set quitting status
 	virtual Bool getQuitting(void);						///< is app getting ready to quit.
+	/// Whether init() made everything execute() and the destructor need.  A start that failed on
+	/// a required subsystem (SDL's video, the window) answers FALSE, and GameMain neither runs nor
+	/// tears down an engine that was never built.
+	virtual Bool startupSucceeded( void ) const { return TRUE; }
 
 	virtual Bool isMultiplayerSession( void );
 	virtual void serviceWindowsOS(void) {};		///< service the native OS

@@ -5,215 +5,609 @@
  */
 package io.github.olcayseygan.ZeroHourReforged;
 
-import android.app.NativeActivity;
+import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.net.Uri;
+import android.content.res.Configuration;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
-import android.view.View;
-import android.widget.Toast;
+import android.view.SurfaceHolder;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.core.content.ContextCompat;
+import org.libsdl.app.SDLActivity;
 
-public class NativeActivity extends android.app.NativeActivity {
+import java.io.File;
+import java.lang.ref.WeakReference;
 
-    private static final String TAG = "ZeroHourReforged";
+/**
+ * The game's activity: SDL3's SDLActivity, which loads the game's own shared library and calls its
+ * SDL_main on a thread of its own, plus the application lifecycle the launcher hands it.
+ *
+ * <p>SDL3 no longer supports android.app.NativeActivity: SDLActivity is the Java half of SDL on
+ * Android (audio devices, input, HID and the surface all come through it). Subclassing it, as SDL's
+ * own README-android.md says, keeps all of that. What this class adds is deliberately small and
+ * sits <em>around</em> SDL rather than in it:
+ *
+ * <ul>
+ *   <li>the folder hand-off: the engine is rooted at the player's own installation
+ *       ({@link GameFolderStore#gamePath}), a real path handed to SDL's native entry point as
+ *       {@code -root}, with a separately chosen base game as {@code -generals}; the native start-up
+ *       checks that it is the game and stops with the reason if it is not, instead of opening a
+ *       picker of its own;
+ *   <li>the start-up gate: a game is started once per process, and an activity that was reached
+ *       without a validated folder sends the player to {@link SetupActivity} before the native
+ *       thread ever starts;
+ *   <li>audio focus: the game asks for it when it is in front, gives it back when it is not, and
+ *       pauses the native thread when another app takes the sound away (a call, the headphones
+ *       being unplugged), resuming it when focus comes back;
+ *   <li>the window and surface lifecycle: immersive mode on focus, and a surface watcher that keeps
+ *       an audio interruption paused across a surface change;
+ *   <li>state restoration: the folder survives process death, and a duplicate launch delivered to
+ *       an already running instance is ignored rather than initialized twice.
+ * </ul>
+ *
+ * <p>Every SDL callback is still reached: each override calls {@code super} first (or last, where
+ * SDL must see the old state), and SDL keeps ownership of the surface, input dispatch and the
+ * native shutdown in {@code SDLActivity.onDestroy}.
+ */
+public class NativeActivity extends SDLActivity {
 
-    // SAF folder picker launcher
-    private ActivityResultLauncher<Intent> folderPickerLauncher;
-    private FolderPickerCallback folderPickerCallback;
+    private static final String TAG = "GeneralsAndroid";
 
-    public interface FolderPickerCallback {
-        void onFolderChosen(String path);
-        void onFolderError(String error);
+    private AudioFocusController audioFocus;
+    private SurfaceWatcher surfaceWatcher;
+
+    private boolean resumed;
+    private boolean hasWindowFocus;
+    private boolean audioInterrupted;
+    private boolean surfaceReady;
+    private boolean destroyed;
+
+    private boolean claimedGameStart;
+
+    /**
+     * Set when this attempt has already failed.  The activity then finishes normally instead of
+     * killing its process: a process killed from {@code onDestroy} while its launch transaction is
+     * still in flight is exactly what makes Android start the game activity again (the
+     * {@code :game} restart loop).  The launcher owns process reclamation for a new attempt.
+     */
+    private volatile boolean startupFailed;
+
+    /**
+     * The audio focus listener, held here so the controller's weak reference has an owner. The
+     * AudioManager holds the controller; the controller holds this weakly; this holds the activity.
+     */
+    private final AudioFocusController.Listener audioListener = new AudioListener();
+
+    // --- Creation -------------------------------------------------------------------------
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(AppLanguage.wrap(newBase));
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Enable immersive fullscreen mode
-        hideSystemUI();
+        final int pid = android.os.Process.myPid();
+        journal(GameRunJournal.ACTIVITY_CREATE, "activity=" + getClass().getName());
+        try {
+            createActivity(savedInstanceState, pid);
+        } catch (RuntimeException | Error failure) {
+            startupFailed = true;
+            journal(GameRunJournal.FAILED, "java=" + failure.getClass().getName()
+                    + " message=" + failure.getMessage());
+            Log.e(TAG, "NativeActivity.onCreate failed", failure);
+            // The default uncaught-exception handler writes the full stack.  Rethrow rather than
+            // hiding the failure or claiming the game started.
+            throw failure;
+        }
+    }
+
+    private void createActivity(Bundle savedInstanceState, int pid) {
+        // The native library's static constructors run inside super.onCreate, and the engine's
+        // pre-main memory/debug initialisation asks for its user-data directory there.  Put the
+        // two writable roots in the process environment before any of that can decide they are
+        // unavailable.  /proc/self/exe and HOME are not useful on Android; these paths come from
+        // the application's own context, not from a guess.
+        applyNativeStorageEnvironment();
 
         super.onCreate(savedInstanceState);
+        if (mBrokenLibraries) {
+            // SDLActivity has already shown its own dialog and will not start the native thread.
+            startupFailed = true;
+            Log.e(TAG, "NATIVE_LOAD: SDLActivity reported a broken native library");
+            journal(GameRunJournal.FAILED, "native library failed to load (SDLActivity.mBrokenLibraries)");
+            LogFiles.javaCrash(getFilesDir(), "native library failed to load (SDLActivity.mBrokenLibraries)",
+                    null, BuildConfig.SOURCE_COMMIT);
+            return;
+        }
+        journal(GameRunJournal.ACTIVITY_CREATE, "native_library_dir="
+                + getApplicationInfo().nativeLibraryDir);
 
-        // Register SAF folder picker
-        folderPickerLauncher = registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(),
-            result -> {
-                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
-                    Uri treeUri = result.getData().getData();
-                    if (treeUri != null) {
-                        // Persist URI permission
-                        final int takeFlags = result.getData().getFlags()
-                            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                        try {
-                            getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
-                        } catch (SecurityException e) {
-                            Log.w(TAG, "Could not persist URI permission", e);
-                        }
+        // One engine per process: the engine keeps its state in globals and takes a process-wide
+        // lock file. singleTop makes the system deliver a second start to onNewIntent, so this is
+        // the last line of defence (a task restore, or a bug that starts the activity twice).
+        if (!GameLaunchGate.claimGameStart()) {
+            Log.w(TAG, "a game is already running: finishing this duplicate instance");
+            journal(GameRunJournal.DUPLICATE, "a game is already running in this process");
+            finish();
+            return;
+        }
+        claimedGameStart = true;
 
-                        // Convert to path via DocumentsContract
-                        String path = getPathFromTreeUri(treeUri);
-                        if (folderPickerCallback != null) {
-                            if (path != null) {
-                                folderPickerCallback.onFolderChosen(path);
-                            } else {
-                                folderPickerCallback.onFolderError("Could not resolve folder path");
-                            }
-                        }
-                    } else {
-                        if (folderPickerCallback != null) {
-                            folderPickerCallback.onFolderError("No folder selected");
-                        }
-                    }
-                } else {
-                    if (folderPickerCallback != null) {
-                        folderPickerCallback.onFolderError("Folder selection cancelled");
-                    }
-                }
-                folderPickerCallback = null;
+        // Reached from the launcher only when the selected folder validated, but a stale shortcut
+        // or a relaunch after the folder moved can reach this activity directly. SDLActivity starts
+        // the native thread on the first resume, so finishing here - before onResume - means the
+        // engine never runs on a folder that does not validate.
+        if (!GameFolderStore.isReady(this)) {
+            redirectToSetup(getString(R.string.native_missing_game_folder));
+            return;
+        }
+
+        // The engine's storage, one last time, in the process that is about to run it: the selected
+        // folder, the application's own external directories, and the user data directory with its
+        // four subdirectories. The launcher already did this (GameBootstrap); repeating it here
+        // covers a start that bypassed the launcher and makes the engine's start-up the second
+        // opinion rather than the first. Nothing is copied.
+        GameBootstrap.Result prepared = GameBootstrap.prepare(this);
+        if (!prepared.ok) {
+            Log.e(TAG, "not starting the engine: " + prepared.failure);
+            redirectToSetup(prepared.failure);
+            return;
+        }
+
+        audioFocus = new AudioFocusController(this, audioListener);
+        attachSurfaceWatcher();
+        hideSystemUI();
+        final String root = prepared.gameRoot.getAbsolutePath();
+        Log.i(TAG, "NativeActivity.onCreate, root=" + root);
+        journal(GameRunJournal.ACTIVITY_READY, "root=" + root
+                + " pid=" + pid + " native_library_dir=" + getApplicationInfo().nativeLibraryDir);
+        LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root=" + root);
+    }
+
+    /** One stage for the launcher's view; diagnostics must never take the activity down. */
+    private void journal(String state, String detail) {
+        try {
+            GameRunJournal.record(getExternalFilesDir(null), state,
+                    android.os.Process.myPid(), detail);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not record " + state, e);
+        }
+    }
+
+    /**
+     * Gives the native start-up the same writable roots Java just prepared.  This must run before
+     * {@code super.onCreate}: SDLActivity loads libgenerals.so there, and the engine's static
+     * initialisation can ask for the user-data directory before SDL_main runs.  A failure is
+     * logged rather than hidden; the launcher will still show the storage preflight's exact path
+     * if the directory cannot be created.
+     */
+    private void applyNativeStorageEnvironment() {
+        String appStorage = GameBootstrap.appStoragePath(this);
+        String userData = GameBootstrap.userDataPath(this);
+        try {
+            if (userData != null && !userData.isEmpty()) {
+                Os.setenv("ZH_USER_DATA_DIR", userData, true);
+                Log.i(TAG, "NATIVE_ENV: ZH_USER_DATA_DIR=" + userData);
+            } else {
+                Log.e(TAG, "NATIVE_ENV: no user-data directory; the engine cannot write crash reports or settings");
             }
-        );
+            if (appStorage != null && !appStorage.isEmpty()) {
+                Os.setenv("ZH_APP_STORAGE", appStorage, true);
+                Os.setenv("HOME", appStorage, true);
+                Log.i(TAG, "NATIVE_ENV: ZH_APP_STORAGE=" + appStorage);
+            } else {
+                Log.e(TAG, "NATIVE_ENV: no application storage; the engine cannot write its runtime files");
+            }
+        } catch (ErrnoException e) {
+            Log.e(TAG, "NATIVE_ENV: could not set the native storage environment", e);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "NATIVE_ENV: storage environment setup failed", e);
+        }
+    }
+
+    /**
+     * Sends the player to the launcher and ends this activity before it resumes. SDLActivity starts
+     * the native thread on the first resume, so finishing here means the engine never runs without
+     * a folder; the launcher is cleared to the top of the task so one launcher exists at most.
+     */
+    private void redirectToSetup(String problem) {
+        startupFailed = true;
+        Log.w(TAG, "no usable game folder: returning to the launcher");
+        journal(GameRunJournal.FAILED, problem == null ? "no usable game folder" : problem);
+        LogFiles.launcher(getExternalFilesDir(null), "GAME_START_REFUSED: " + problem);
+        Intent setup = new Intent(this, SetupActivity.class);
+        setup.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (problem != null) {
+            setup.putExtra(SetupActivity.EXTRA_STORAGE_FAILURE, problem);
+        }
+        try {
+            startActivity(setup);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not open the launcher", e);
+        }
+        finish();
+    }
+
+    // --- SDL entry point ------------------------------------------------------------------
+
+    /** SDL3 is linked into the game's own library, so that is the only one to load. */
+    @Override
+    protected String[] getLibraries() {
+        return new String[] { "generals" };
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        return getApplicationInfo().nativeLibraryDir + "/libgenerals.so";
+    }
+
+    @Override
+    protected String getMainFunction() {
+        return "SDL_main";
+    }
+
+    /**
+     * The engine's install root: {@code -root <folder>}, the folder the player picked - a real
+     * filesystem path, because the engine's file access is POSIX and cannot open the
+     * {@code content://} URI a SAF picker returns.  A separately chosen base game follows as
+     * {@code -generals <folder>}.
+     *
+     * <p>This override is the Java end of SDL3's argument hand-off, so nothing here may be a guess:
+     * {@code SDLActivity.main()} calls this method on its own thread, hands the returned array to
+     * {@code nativeRunMain()} (JNI), and that copies each string into a separate {@code argv} entry -
+     * no splitting on whitespace - before {@code SDL_RunApp} calls the game's {@code SDL_main}. The
+     * folder therefore stays one argument and reaches {@code AndroidMain.cpp} as {@code argv} immediately
+     * after {@code -root}. {@link LaunchArguments} builds exactly that array and is tested on the host.
+     */
+    @Override
+    protected String[] getArguments() {
+        Intent intent = getIntent();
+        String extra = intent != null ? intent.getStringExtra("args") : null;
+        File root = GameFolderStore.gamePath(this);
+        File generals = GameFolderStore.generalsPath(this);
+        String rootPath = root != null ? root.getAbsolutePath() : null;
+        String generalsPath = generals != null ? generals.getAbsolutePath() : null;
+        String[] arguments = LaunchArguments.forEngine(extra, rootPath, generalsPath);
+        Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
+                + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
+                + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments));
+        journal(GameRunJournal.RUNNING, "SDL arguments built: -root="
+                + (rootPath == null ? "(missing)" : rootPath)
+                + " -generals=" + (generalsPath == null ? "(none)" : generalsPath));
+        return arguments;
+    }
+
+    /**
+     * The application's own external files directory, for the native start-up.  It is where the
+     * APK overlay is extracted and where application-owned working files live; it is never the game
+     * installation.  Null when Android does not provide it, which the native side reports.
+     */
+    public String getAppStoragePath() {
+        String path = GameBootstrap.appStoragePath(this);
+        return path != null ? path : "";
+    }
+
+    /**
+     * The engine's user-data directory, {@code <shared storage>/zerohourReforged}.  The native
+     * start-up puts it in {@code ZH_USER_DATA_DIR}; the logical spelling the engine sees is
+     * {@code 0/zerohourReforged}.
+     */
+    public String getUserDataPath() {
+        String path = GameBootstrap.userDataPath(this);
+        return path != null ? path : "";
+    }
+
+    // --- Lifecycle ------------------------------------------------------------------------
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Log.i(TAG, "NativeActivity.onStart");
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        // The activity is coming back from the stopped state; onStart and onResume follow. Nothing
+        // is rebuilt: the surface, the native thread and the folder are all still SDL's.
+        Log.i(TAG, "NativeActivity.onRestart");
+    }
+
+    @Override
+    protected void onResume() {
+        // Written before super: super.onResume starts SDL's native thread, and an immediate native
+        // failure must leave FAILED as the last journal record, not be overwritten by RUNNING.
+        journal(GameRunJournal.RESUME, "native thread requested");
+        journal(GameRunJournal.RUNNING, "NativeActivity.onResume entered");
+        try {
+            super.onResume();
+        } catch (RuntimeException e) {
+            startupFailed = true;
+            journal(GameRunJournal.FAILED, "super.onResume: " + e.getClass().getName()
+                    + ": " + e.getMessage());
+            throw e;
+        }
+        resumed = true;
+        hideSystemUI();
+        // Ask for the sound back. A permanent loss in the background makes this a fresh request; a
+        // transient loss keeps the request alive, so the game stays paused until the interruption
+        // ends. A refusal on a fresh request is not an interruption: the game still starts, without
+        // the platform's promise that it may keep the sound.
+        if (audioFocus != null) {
+            audioFocus.request();
+            audioInterrupted = audioFocus.isInterrupted();
+        }
+        if (audioInterrupted) {
+            pauseForInterruption();
+        }
+        Log.i(TAG, "NativeActivity.onResume (audioInterrupted=" + audioInterrupted + ")");
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        if (!startupFailed && !isFinishing()) {
+            journal(GameRunJournal.PAUSED, "onPause; the engine had been running");
+        }
+        // The game is no longer interactive: give the sound up. SDL pauses the native thread itself
+        // (in onStop on multi-window Android, in onPause otherwise), so nothing else is done here.
+        if (audioFocus != null) {
+            audioFocus.abandon();
+        }
+        super.onPause();
+        Log.i(TAG, "NativeActivity.onPause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.i(TAG, "NativeActivity.onStop");
+    }
+
+    @Override
+    protected void onDestroy() {
+        destroyed = true;
+        // Preserve the failure as the last record: the launcher reads the journal after this
+        // activity finishes and must see why, not a neutral DESTROYED after it.
+        journal(startupFailed ? GameRunJournal.FAILED : GameRunJournal.DESTROYED,
+                "onDestroy finishing=" + isFinishing() + " startupFailed=" + startupFailed
+                        + " pid=" + android.os.Process.myPid());
+        if (audioFocus != null) {
+            audioFocus.release();
+            audioFocus = null;
+        }
+        detachSurfaceWatcher();
+        // The engine's lifetime ends with this activity (SDLActivity.onDestroy sends the quit event
+        // and joins its thread), so the next launch may initialize again - but only the instance
+        // that claimed the engine releases it, never a duplicate that finished on its way in.
+        if (claimedGameStart) {
+            GameLaunchGate.releaseGameStart();
+            claimedGameStart = false;
+        }
+        super.onDestroy();
+        Log.i(TAG, "NativeActivity.onDestroy");
+        // Deliberately no Process.killProcess here.  A process killed from onDestroy while its
+        // launch/finish transaction is still in flight is restarted by Android, producing the
+        // :game loop.  The launcher records the game PID and reclaims a stale :game process before
+        // the next deliberate start (SetupActivity.reclaimStaleGameProcess).
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // singleTop delivers a second launch here. The engine is already running in this process,
+        // so the request is deliberately not acted on: re-reading the folder or restarting the
+        // native thread would initialize the engine twice.
+        journal(GameRunJournal.DUPLICATE, "onNewIntent ignored; engine already owns this process");
+        Log.i(TAG, "NativeActivity.onNewIntent: duplicate launch ignored");
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        hasWindowFocus = hasFocus;
         if (hasFocus) {
             hideSystemUI();
-        }
-    }
-
-    private void hideSystemUI() {
-        View decorView = getWindow().getDecorView();
-        decorView.setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            | View.SYSTEM_UI_FLAG_FULLSCREEN);
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        // Handle back button to prevent accidental exit
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN) {
-            // Let the native code handle it
-            return super.dispatchKeyEvent(event);
-        }
-        return super.dispatchKeyEvent(event);
-    }
-
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        // Ensure touch events reach native code
-        return super.dispatchTouchEvent(ev);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        // Handle permission results if needed
-    }
-
-    /**
-     * Show SAF folder picker for Zero Hour installation directory
-     */
-    public void pickZeroHourFolder(FolderPickerCallback callback) {
-        this.folderPickerCallback = callback;
-
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals Zero Hour folder");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-
-        try {
-            folderPickerLauncher.launch(intent);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to launch folder picker", e);
-            if (callback != null) {
-                callback.onFolderError("Could not open folder picker: " + e.getMessage());
-                this.folderPickerCallback = null;
-            }
-        }
-    }
-
-    /**
-     * Show SAF folder picker for original Generals installation directory
-     */
-    public void pickGeneralsFolder(FolderPickerCallback callback) {
-        this.folderPickerCallback = callback;
-
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.putExtra(Intent.EXTRA_TITLE, "Choose your Command & Conquer Generals folder (the original game)");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
-                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-
-        try {
-            folderPickerLauncher.launch(intent);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to launch Generals folder picker", e);
-            if (callback != null) {
-                callback.onFolderError("Could not open folder picker: " + e.getMessage());
-                this.folderPickerCallback = null;
-            }
-        }
-    }
-
-    /**
-     * Convert a tree URI to a filesystem path (best effort)
-     * Note: On Android 10+, direct filesystem access is restricted.
-     * The native code should use the URI via ContentResolver if possible.
-     */
-    private String getPathFromTreeUri(Uri treeUri) {
-        // For SAF tree URIs, we can't get a direct filesystem path.
-        // The native code should use the URI via JNI and ContentResolver.
-        // But for compatibility with existing code expecting a path,
-        // we return the URI string which the native code can use with
-        // AContentResolver_openFileDescriptor etc.
-        return treeUri.toString();
-    }
-
-    /**
-     * Vibrate the device (for haptic feedback)
-     */
-    public void vibrate(long durationMs) {
-        if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.VIBRATE)
-                == PackageManager.PERMISSION_GRANTED) {
-            android.os.Vibrator vibrator = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
-            if (vibrator != null && vibrator.hasVibrator()) {
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    vibrator.vibrate(android.os.VibrationEffect.createOneShot(durationMs,
-                        android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            // SDL asks the native thread to resume when the window gains focus; that must not undo
+            // an audio interruption. Focus is also the recovery point for a permanent loss (another
+            // app took the sound for good): the request is made again, and the game resumes only if
+            // the platform grants it.
+            if (audioInterrupted) {
+                if (audioFocus != null && audioFocus.request()) {
+                    audioInterrupted = false;
+                    resumeFromInterruption();
                 } else {
-                    vibrator.vibrate(durationMs);
+                    pauseForInterruption();
                 }
             }
         }
+        Log.i(TAG, "NativeActivity.onWindowFocusChanged(" + hasFocus + "), surface ready="
+                + surfaceReady);
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // The manifest declares the changes this activity handles, so this is a resize/rotation
+        // rather than a recreation: the surface SDL draws into is kept, and only the window's
+        // immersive mode has to be re-applied.
+        hideSystemUI();
+    }
+
+    // --- Audio focus ----------------------------------------------------------------------
+
     /**
-     * Open a URL in the system browser
+     * The audio focus listener, held by the controller (which the activity owns and releases in
+     * {@code onDestroy}). It is a separate object so the AudioManager never holds the activity.
      */
-    public void openUrl(String url) {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            startActivity(intent);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to open URL: " + url, e);
+    private final class AudioListener implements AudioFocusController.Listener {
+        @Override
+        public void onAudioInterrupted(boolean permanentLoss) {
+            runOnUiThread(() -> {
+                if (destroyed) {
+                    return;
+                }
+                audioInterrupted = true;
+                Log.i(TAG, "audio focus lost (permanent=" + permanentLoss + "): pausing");
+                if (permanentLoss && audioFocus != null) {
+                    // A transient loss is given back by the platform; a permanent one is not, so the
+                    // dead request is dropped and made again on the next resume.
+                    audioFocus.abandon();
+                }
+                pauseForInterruption();
+            });
+        }
+
+        @Override
+        public void onAudioResumed() {
+            runOnUiThread(() -> {
+                if (destroyed) {
+                    return;
+                }
+                audioInterrupted = false;
+                Log.i(TAG, "audio focus gained: resuming");
+                if (resumed) {
+                    resumeFromInterruption();
+                }
+            });
         }
     }
 
+    /** Pauses the native thread for an interruption, once, and only while the game is in front. */
+    private void pauseForInterruption() {
+        if (mBrokenLibraries || !resumed) {
+            return;
+        }
+        pauseNativeThread();
+    }
+
     /**
-     * Show a toast message
+     * Resumes the native thread after an interruption. The surface must still be there: SDL gates
+     * the resume on it too, and resuming into a destroyed surface would ask the engine to draw into
+     * nothing.
      */
-    public void showToast(String message) {
-        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    private void resumeFromInterruption() {
+        if (mBrokenLibraries || !surfaceReady) {
+            Log.i(TAG, "not resuming yet: surface ready=" + surfaceReady);
+            return;
+        }
+        resumeNativeThread();
+    }
+
+    // --- Window and surface ---------------------------------------------------------------
+
+    /** Immersive mode: the game owns the whole screen, and a swipe brings the bars back briefly. */
+    private void hideSystemUI() {
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller == null) {
+            return;
+        }
+        controller.hide(WindowInsets.Type.systemBars());
+        controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
+    /**
+     * Watches the SDL surface's lifecycle. SDL's own {@code SDLSurface} is the holder's first
+     * callback and owns the native surface calls; this one only observes, so it cannot create,
+     * resize or destroy the surface SDL renders into.
+     */
+    private static final class SurfaceWatcher implements SurfaceHolder.Callback {
+        private final WeakReference<NativeActivity> owner;
+
+        SurfaceWatcher(NativeActivity owner) {
+            this.owner = new WeakReference<>(owner);
+        }
+
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            NativeActivity activity = owner.get();
+            if (activity != null) {
+                activity.surfaceReady = true;
+            }
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            NativeActivity activity = owner.get();
+            if (activity != null) {
+                activity.onSurfaceChanged();
+            }
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            NativeActivity activity = owner.get();
+            if (activity != null) {
+                activity.surfaceReady = false;
+            }
+        }
+    }
+
+    private void attachSurfaceWatcher() {
+        if (mSurface == null) {
+            Log.w(TAG, "no SDL surface to watch");
+            return;
+        }
+        surfaceWatcher = new SurfaceWatcher(this);
+        try {
+            surfaceReady = mSurface.getHolder().getSurface() != null
+                    && mSurface.getHolder().getSurface().isValid();
+            mSurface.getHolder().addCallback(surfaceWatcher);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not watch the SDL surface", e);
+            surfaceWatcher = null;
+        }
+    }
+
+    private void detachSurfaceWatcher() {
+        if (surfaceWatcher == null) {
+            return;
+        }
+        if (mSurface != null) {
+            try {
+                mSurface.getHolder().removeCallback(surfaceWatcher);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "could not stop watching the SDL surface", e);
+            }
+        }
+        surfaceWatcher = null;
+    }
+
+    /**
+     * The surface changed. SDL's callback (registered first) has just asked the native thread to
+     * resume, which is right - a surface must be drawn into - unless an audio interruption is in
+     * progress, in which case the pause is re-applied so a resize cannot restart the sound.
+     */
+    private void onSurfaceChanged() {
+        surfaceReady = true;
+        hideSystemUI();
+        if (audioInterrupted) {
+            pauseForInterruption();
+        }
+    }
+
+    // --- The native start-up's failure ----------------------------------------------------
+
+    /**
+     * Called from native code (through JNI) when the engine cannot use its install root, before the
+     * engine is initialized: {@code AndroidMain.cpp} resolved {@code -root <folder>} from the arguments
+     * this activity handed SDL and the folder was missing, unreadable or not a game.
+     *
+     * <p>There is no second picker to open here - the launcher is the one place a folder is chosen -
+     * so the player is sent back to it with the reason, which is the same screen and the same
+     * mechanism a start without a folder uses ({@code EXTRA_STORAGE_FAILURE}). The native thread is not
+     * kept waiting on anything: it returns, and the engine never initializes on a folder it could not
+     * resolve.
+     */
+    public void reportStartupFailure(final String problem) {
+        startupFailed = true;
+        Log.e(TAG, "the engine is not starting: " + problem);
+        journal(GameRunJournal.FAILED, "native: " + (problem == null ? "no reason given" : problem));
+        runOnUiThread(() -> redirectToSetup(problem));
     }
 }

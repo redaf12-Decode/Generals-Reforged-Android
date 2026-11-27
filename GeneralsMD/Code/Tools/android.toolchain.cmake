@@ -42,38 +42,20 @@ set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--exclude-libs,A
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 # --- Android-specific Definitions ---
-add_compile_definitions(
-  ZH_PLATFORM_ANDROID
-  ZH_PLATFORM_POSIX
-  ANDROID
-  __ANDROID__
-  _RELEASE
-  IG_DEBUG_STACKTRACE
-  Z_PREFIX
-)
+# ZH_PLATFORM_ANDROID/ZH_PLATFORM_POSIX are set from CMakeLists.txt (CMAKE_SYSTEM_NAME is
+# "Android"), which is also what makes the `if(ZH_PLATFORM_ANDROID)` branches there run.  The
+# compiler already predefines ANDROID and __ANDROID__; these are the ones only the port needs.
+# add_compile_definitions() here would be lost: a toolchain file runs before project(), so the
+# directory it writes to is not the project's.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_RELEASE -DIG_DEBUG_STACKTRACE -DZ_PREFIX")
 
 # --- SDL3 Configuration for Android ---
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-set(SDL_UNINSTALL OFF CACHE BOOL "" FORCE)
-set(SDL_AUDIO OFF CACHE BOOL "" FORCE)      # miniaudio handles audio
-set(SDL_RENDER OFF CACHE BOOL "" FORCE)     # We use GPU API directly
-set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)    # Gamepad support
-set(SDL_HAPTIC ON CACHE BOOL "" FORCE)      # Vibration
-set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
-set(SDL_POWER ON CACHE BOOL "" FORCE)
-set(SDL_SENSOR ON CACHE BOOL "" FORCE)      # Accelerometer/gyroscope
-set(SDL_TRAY OFF CACHE BOOL "" FORCE)
-set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
-set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
-set(SDL_VIDEO ON CACHE BOOL "" FORCE)
-set(SDL_GPU ON CACHE BOOL "" FORCE)         # Vulkan backend
-set(SDL_DIALOG ON CACHE BOOL "" FORCE)      # Folder picker via SAF
+# The SDL3 feature set is decided in one place only: CMakeLists.txt's SDL3 block, which runs for
+# every POSIX platform (Android included) and force-sets each option before add_subdirectory(SDL3).
+# A second copy here would be overridden by that block anyway, and two lists drift apart - this one
+# used to turn SDL_JOYSTICK/HAPTIC/SENSOR on while CMakeLists turned them off, which made SDL_Init's
+# SDL_INIT_GAMEPAD fail.  Do not set SDL_* options here.
 
 # --- miniaudio: link against AAudio and OpenSL ES ---
 # miniaudio.c will be compiled with MA_API=MA_API_AAUDIO | MA_API_OPENSL_ES
@@ -127,14 +109,25 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 # --- Thread Support ---
-find_package(Threads REQUIRED)
+# Not here: a toolchain file runs before project(), so no language is enabled yet and
+# find_package(Threads) aborts with "FindThreads only works if either C or CXX language is
+# enabled".  CMakeLists.txt asks for it before the first target that names Threads::Threads.
 
 # --- Log Library (for Android logging) ---
 find_library(ANDROID_LOG log)
 find_library(ANDROID_NATIVE_WINDOW android)
+# NDK r27 no longer ships liblooper.so.  find_library then leaves the variable at
+# <name>-NOTFOUND, and passing that to target_link_libraries makes CMake refuse to generate;
+# an empty list entry is what a platform library that is not there should be.
 find_library(ANDROID_LOOPER looper)
+if(NOT ANDROID_LOOPER)
+  set(ANDROID_LOOPER "")
+endif()
 find_library(ANDROID_AAUDIO aaudio)
 find_library(ANDROID_OPENSL_OPENMAX OpenSLES)
+# FFmpeg's MediaCodec half (AMediaFormat/AMediaCodec) is built for --target-os=android whether or
+# not a hardware decoder is used, so the library it calls has to be linked.
+find_library(ANDROID_MEDIA mediandk)
 
 # --- Helper Function for Android Libraries ---
 function(zh_android_target_link_libraries target)
@@ -144,6 +137,7 @@ function(zh_android_target_link_libraries target)
     ${ANDROID_LOOPER}
     ${ANDROID_AAUDIO}
     ${ANDROID_OPENSL_OPENMAX}
+    ${ANDROID_MEDIA}
     Threads::Threads
     ${CMAKE_DL_LIBS}
     m

@@ -393,6 +393,25 @@ install_gamespy_unix_patch() {
   step "gamespy-gsi-unix.patch -> Libraries/Source/GameSpy"
 }
 
+# --- And its third, Libraries/Source/gamespy-android-thread.patch: bionic has no pthread_cancel, and
+# gsthreadlinux.c calls it, so every Android build stopped on an implicit declaration.  The threads it
+# would cancel set their own exit flags, so the Android branch does nothing.  Nothing else changes:
+# the file takes exactly the branches it did on Linux and macOS.  vendor.ps1 has nothing to apply.
+install_gamespy_thread_patch() {
+  local destination="$libraries/Source/GameSpy"
+  local thread="$destination/src/common/linux/gsthreadlinux.c"
+  if grep -q 'Zero Hour Reforged: bionic' "$thread" 2>/dev/null; then return 0; fi
+  local patch="$libraries/Source/gamespy-android-thread.patch"
+  GIT_CEILING_DIRECTORIES="$libraries/Source" \
+    git -C "$destination" -c core.autocrlf=false apply "$patch" || true
+  if ! grep -q 'Zero Hour Reforged: bionic' "$thread" 2>/dev/null; then
+    echo "[vendor] gamespy-android-thread.patch did not apply to Libraries/Source/GameSpy" >&2
+    echo "[vendor] ($thread still lacks its marker)" >&2
+    exit 1
+  fi
+  step "gamespy-android-thread.patch -> Libraries/Source/GameSpy"
+}
+
 # --- FFmpeg. Not fetched by either script: Libraries/Source/FFmpeg/dist is committed, and it is a
 # Windows distribution - .lib import libraries and avcodec-62.dll and friends. A Mac build needs a
 # different FFmpeg entirely, and whether that is Homebrew, a vendored dylib or a static build is
@@ -749,6 +768,7 @@ report_directx
 install_gamespy
 install_gamespy_patch
 install_gamespy_unix_patch
+install_gamespy_thread_patch
 install_sdl3
 install_sdl3_patch
 install_miniaudio

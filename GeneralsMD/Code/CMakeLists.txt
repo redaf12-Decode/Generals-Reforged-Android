@@ -30,9 +30,41 @@ else()
   set(ZH_PLATFORM_POSIX TRUE)
   if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(ZH_PLATFORM_MACOS TRUE)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Android")
+    # Android is POSIX but not Linux: it has no fontconfig, X11, /proc/self/exe or desktop file
+    # system, and NDK Clang defines __linux__ anyway, so the two must stay apart.
+    set(ZH_PLATFORM_ANDROID TRUE)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(ZH_PLATFORM_LINUX TRUE)
   endif()
+endif()
+
+# The C++ half of the same answer.  These are read by the Android-port files (AndroidMain.cpp,
+# SdlDevice, PosixInstallRoot, PosixPixelCodec); nothing else uses them yet.  Without them the
+# Android branches are compiled out and the desktop POSIX code is built into the APK instead.
+if(ZH_PLATFORM_WINDOWS)
+  add_compile_definitions(ZH_PLATFORM_WINDOWS)
+endif()
+if(ZH_PLATFORM_POSIX)
+  add_compile_definitions(ZH_PLATFORM_POSIX)
+endif()
+if(ZH_PLATFORM_MACOS)
+  add_compile_definitions(ZH_PLATFORM_MACOS)
+endif()
+if(ZH_PLATFORM_ANDROID)
+  add_compile_definitions(ZH_PLATFORM_ANDROID)
+  # libgenerals.so may only link PIC objects.  Every static library ends up inside it,
+  # including the vendored SDKs (GameSpy's sub-libraries), whose own CMakeLists do not ask.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # FFmpeg's MediaCodec half is compiled for --target-os=android whether or not it is used, so
+  # AMediaCodec/AMediaFormat have to resolve.  Found here rather than in the toolchain file,
+  # which CMake reads only on the first configure.
+  find_library(ANDROID_MEDIA mediandk REQUIRED)
+  # FFmpeg's png and matroska halves call zlib, which the NDK ships as libz.
+  find_library(ANDROID_Z z REQUIRED)
+endif()
+if(ZH_PLATFORM_LINUX)
+  add_compile_definitions(ZH_PLATFORM_LINUX)
 endif()
 
 # The other half of the split.  A target that only Windows can build is gated out below; a target
@@ -344,10 +376,36 @@ target_include_directories(wwmath PUBLIC ${WW}/WWMath
   PRIVATE ${WW}/WWLib ${WW}/WWSaveLoad ${WW}/Wwutil ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include)
 target_link_libraries(wwmath PRIVATE wwdebug)
 
+# ---- zlib 1.1.4 (vendored, per README) ------------------------------------
+# A target of its own because its completeness is a runtime requirement, not a convenience.
+# trees.c defines the private tables deflate.c reads through d_code(): _dist_code and
+# _length_code.  Z_PREFIX (zconf.h) renames the public API (z_deflate, z_compress2 ...) but not
+# those two, nor trees.c's _tr_* helpers.  The NDK's libz.so is a *link-time stub* whose symbol
+# table also contains them (llvm-nm -D shows T _dist_code; the body is `bti; ret`), so a link
+# that misses trees.o still succeeds: -Wl,--no-undefined sees a definition in the stub.  The
+# stub is not shipped in the APK and the platform libz does not guarantee zlib internals, so the
+# app then dies at start-up with `dlopen failed: cannot locate symbol "_dist_code" referenced by
+# lib/arm64-v8a/libgenerals.so`.  Hidden visibility keeps the tables out of libgenerals.so's
+# dynamic symbol table as well, so they cannot interpose on the platform zlib either, and
+# `generals` links this archive whole (see the Android branch below) so trees.o is always in.
+# maketree.c is omitted: it is a table generator with its own main().
+set(ZH_ZLIB_DIR ${COMP}/ZLib)
+add_library(zh_zlib STATIC
+  ${ZH_ZLIB_DIR}/adler32.c  ${ZH_ZLIB_DIR}/compress.c ${ZH_ZLIB_DIR}/crc32.c
+  ${ZH_ZLIB_DIR}/deflate.c  ${ZH_ZLIB_DIR}/gzio.c     ${ZH_ZLIB_DIR}/infblock.c
+  ${ZH_ZLIB_DIR}/infcodes.c ${ZH_ZLIB_DIR}/inffast.c  ${ZH_ZLIB_DIR}/inflate.c
+  ${ZH_ZLIB_DIR}/inftrees.c ${ZH_ZLIB_DIR}/infutil.c  ${ZH_ZLIB_DIR}/trees.c
+  ${ZH_ZLIB_DIR}/uncompr.c  ${ZH_ZLIB_DIR}/zutil.c)
+target_include_directories(zh_zlib PUBLIC ${ZH_ZLIB_DIR})
+# CompressionManager calls z_compress2/z_uncompress and BaseType.h owns 'Byte', so zlib must be
+# built with its Z_PREFIX renames on.  PUBLIC: whoever includes zlib.h must see the same names.
+target_compile_definitions(zh_zlib PUBLIC Z_PREFIX)
+set_target_properties(zh_zlib PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  C_VISIBILITY_PRESET hidden)
+
 # ---- compression ----------------------------------------------------------
-# zlib 1.1.4 (vendored, per README) minus maketree.c - that one is a table
-# generator with its own main().  Lzhl_tcp.cpp is also skipped (socket layer,
-# nothing in the game calls it).
+# Lzhl_tcp.cpp is skipped (socket layer, nothing in the game calls it).
 add_library(compression STATIC
   ${COMP}/CompressionManager.cpp
   ${COMP}/EAC/btreeabout.cpp ${COMP}/EAC/btreedecode.cpp ${COMP}/EAC/btreeencode.cpp
@@ -356,18 +414,11 @@ add_library(compression STATIC
   ${COMP}/LZHCompress/NoxCompress.cpp
   ${COMP}/LZHCompress/CompLibSource/Huff.cpp
   ${COMP}/LZHCompress/CompLibSource/Lz.cpp
-  ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp
-  ${COMP}/ZLib/adler32.c  ${COMP}/ZLib/compress.c ${COMP}/ZLib/crc32.c
-  ${COMP}/ZLib/deflate.c  ${COMP}/ZLib/gzio.c     ${COMP}/ZLib/infblock.c
-  ${COMP}/ZLib/infcodes.c ${COMP}/ZLib/inffast.c  ${COMP}/ZLib/inflate.c
-  ${COMP}/ZLib/inftrees.c ${COMP}/ZLib/infutil.c  ${COMP}/ZLib/trees.c
-  ${COMP}/ZLib/uncompr.c  ${COMP}/ZLib/zutil.c)
+  ${COMP}/LZHCompress/CompLibSource/Lzhl.cpp)
 target_include_directories(compression
   PUBLIC ${COMP} ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include
   PRIVATE ${COMP}/LZHCompress/CompLibHeader)
-# CompressionManager calls z_compress2/z_uncompress and BaseType.h owns 'Byte',
-# so zlib must be built with its Z_PREFIX renames on.
-target_compile_definitions(compression PRIVATE Z_PREFIX)
+target_link_libraries(compression PUBLIC zh_zlib)
 # LZH-Light's _lzhl.h says `#define UINT32 unsigned long`, which is 32 bits under Windows' LLP64
 # and 64 under Darwin's LP64.  LZHASH and LZPOS are both UINT32, so at 64 bits the hash index runs
 # off the end of its table and LZHLCompressor::compress walks into unmapped memory - a SIGBUS on the
@@ -871,6 +922,16 @@ set(GS_SECURESECONNECT  OFF CACHE BOOL "" FORCE)
 set(GS_BUILD_TESTS      OFF CACHE BOOL "" FORCE)
 set(GS_INCLUDE_VOICE    OFF CACHE BOOL "" FORCE)
 add_subdirectory(${LIBSRC}/GameSpy ${CMAKE_CURRENT_BINARY_DIR}/gamespy)
+if(ZH_PLATFORM_ANDROID)
+  # The SDK pins each library's POSITION_INDEPENDENT_CODE to BUILD_SHARED_LIBS, which is off, and
+  # every one of them ends up inside libgenerals.so: without PIC, lld rejects their AArch64
+  # relocations (R_AARCH64_ADR_PREL_PG_HI21 against piSBQueryVersion and friends).
+  foreach(_gs_target gscdkey gschat gscommon gsgp gsgstats gsgt2 gshttp gsnatneg gspeer gspinger gspt gsqr gsqr2 gssake gssc gsserverbrowsing gsvoice2 gswebservices gamespy)
+    if(TARGET ${_gs_target})
+      set_target_properties(${_gs_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+  endforeach()
+endif()
 
 # ---- mbedtls --------------------------------------------------------------
 # mbedTLS 3.6.7 (Apache-2.0), fetched by both vendor scripts: the TLS under the online service's lobby
@@ -896,16 +957,29 @@ if(ZH_PLATFORM_POSIX)
   # PosixMain.cpp: NSOpenPanel on macOS, the portal or zenity on Linux; with it off, SDL answers every
   # dialog at once with "not built with dialog support", and the chooser quit before showing anything).
   # Off: audio (miniaudio has that job), render (SDL's 2D renderer; D4 uses the GPU API directly),
-  # camera, joystick, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
+  # camera, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
   # the GPU API does not use.  Tests, examples and install are off.
+  #
+  # Joystick is the exception and is decided below: SDL_INIT_GAMEPAD (what the Android input layer
+  # initialises) is compiled only when the joystick subsystem is, and SDL_Init answers a request for
+  # a subsystem that was compiled out with "SDL not built with joystick support" and fails.  Haptic
+  # and sensor stay off on purpose: the engine has no rumble and ignores SDL_EVENT_SENSOR_UPDATE,
+  # so asking for them could only turn a supported build into a failed start.
   foreach(_sdl_off SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_UNINSTALL
-                   SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_POWER
+                   SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_HAPTIC SDL_HIDAPI SDL_POWER
                    SDL_SENSOR SDL_TRAY SDL_OPENGL SDL_OPENGLES)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
   foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
     set(${_sdl_on} ON CACHE BOOL "" FORCE)
   endforeach()
+  if(ZH_PLATFORM_ANDROID)
+    # The only platform that initialises SDL_INIT_GAMEPAD: SdlGameEngine::createWindowAndroid and
+    # SdlInput.  Desktop starts SDL_INIT_VIDEO alone, so it does not need the subsystem.
+    set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
+  else()
+    set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+  endif()
   add_subdirectory(${LIBSRC}/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/SDL3)
 
   # miniaudio: one C file.  Its own CMakeLists builds extras and examples this does not want.
@@ -935,7 +1009,7 @@ if(ZH_PLATFORM_POSIX)
       MA_NO_NULL
     )
     # Link against Android audio libraries
-    target_link_libraries(miniaudio INTERFACE ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(miniaudio INTERFACE ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
   endif()
 
   # ---- The shader generators and what compiles their SDL3 GPU target (decision 4, D3) -----------
@@ -1196,19 +1270,37 @@ endif()
 # the files BuildFingerprint.manifest lists (the tracked sources: Tools/fingerprint-manifest.sh writes it,
 # build_fingerprint_manifest checks it), line endings normalised.  The header is rewritten only when the
 # value changes, so a rebuild with nothing changed runs nothing and recompiles nothing.
-add_executable(build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
+set(ZH_FINGERPRINT_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint/build_fingerprint.cpp)
 set(ZH_FINGERPRINT_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/BuildFingerprint.manifest)
 set(ZH_FINGERPRINT_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/fingerprint)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZH_FINGERPRINT_MANIFEST})
 file(STRINGS ${ZH_FINGERPRINT_MANIFEST} ZH_FINGERPRINT_FILES)
 list(TRANSFORM ZH_FINGERPRINT_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/)
+
+# The fingerprint is a build-time host tool: it reads sources, so it must run on the build machine.
+# Cross-compiling (Android) makes every add_executable() a target binary, and an AArch64 one cannot
+# run here ("Exec format error"), so build it with the host compiler instead.
+if(CMAKE_CROSSCOMPILING)
+  find_program(ZH_HOST_CXX NAMES c++ g++ clang++ REQUIRED)
+  set(ZH_FINGERPRINT_TOOL ${ZH_FINGERPRINT_DIR}/build_fingerprint_host)
+  add_custom_command(
+    OUTPUT ${ZH_FINGERPRINT_TOOL}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
+    COMMAND ${ZH_HOST_CXX} -std=c++17 -O2 ${ZH_FINGERPRINT_SOURCE} -o ${ZH_FINGERPRINT_TOOL}
+    DEPENDS ${ZH_FINGERPRINT_SOURCE}
+    COMMENT "Building the fingerprint tool for the host")
+else()
+  add_executable(build_fingerprint ${ZH_FINGERPRINT_SOURCE})
+  set(ZH_FINGERPRINT_TOOL $<TARGET_FILE:build_fingerprint>)
+endif()
+
 add_custom_command(
   OUTPUT ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
   BYPRODUCTS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
-  COMMAND build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
+  COMMAND ${ZH_FINGERPRINT_TOOL} ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E touch ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
-  DEPENDS build_fingerprint ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
+  DEPENDS ${ZH_FINGERPRINT_TOOL} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
   COMMENT "Build fingerprint over the tracked sources (N1)" VERBATIM)
 add_custom_target(build_fingerprint_header DEPENDS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp)
 add_dependencies(gameengine build_fingerprint_header)
@@ -1230,9 +1322,11 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/forktextures/ForkTex
 target_include_directories(gameengine PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/forktextures)
 if(ZH_PLATFORM_POSIX)		# bash and perl: the value itself is the same tool on every platform
   # the fingerprint: LF and CRLF copies of the tree agree, one byte or a rename changes it, the header holds it
-  add_test(NAME build_fingerprint_check
-           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-check.sh $<TARGET_FILE:build_fingerprint>
-                   ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h)
+  if(NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME build_fingerprint_check
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-check.sh $<TARGET_FILE:build_fingerprint>
+                     ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h)
+  endif()
   # the manifest still lists exactly the tracked files (skipped without git: a tarball uses it as shipped)
   add_test(NAME build_fingerprint_manifest COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/Tools/fingerprint-manifest.sh --check)
   set_tests_properties(build_fingerprint_manifest PROPERTIES SKIP_RETURN_CODE 77)
@@ -1835,7 +1929,7 @@ if(ZH_PLATFORM_POSIX)
     add_dependencies(binkvideo ffmpeg_android)
     target_include_directories(binkvideo PUBLIC ${WW}/Bink/include
       PRIVATE ${FFMPEG_ANDROID}/include ${WW}/Miles6/include ${WW}/WWLib)
-    target_link_libraries(binkvideo PRIVATE ${FFMPEG_ANDROID_LIBS} milesaudio wwlib m Threads::Threads ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(binkvideo PRIVATE ${FFMPEG_ANDROID_LIBS} milesaudio wwlib m Threads::Threads ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
 
   else()
     # macOS/Linux: build FFmpeg from source
@@ -2242,7 +2336,13 @@ if(ZH_PLATFORM_POSIX)
   if(ZH_PLATFORM_ANDROID)
     # Android: build as shared library for NativeActivity (libgenerals.so)
     # Uses AndroidMain.cpp with android_main entry point
-    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp)
+    add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidCrashLog.cpp)
+    if(DEFINED ENV{ZH_SOURCE_COMMIT} AND NOT "$ENV{ZH_SOURCE_COMMIT}" STREQUAL "")
+      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="$ENV{ZH_SOURCE_COMMIT}")
+    else()
+      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="unknown")
+    endif()
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17
@@ -2250,7 +2350,26 @@ if(ZH_PLATFORM_POSIX)
       PREFIX "lib"
       SUFFIX ".so"
     )
-    target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX})
+    target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
+    # zlib is linked whole: every object, trees.o included, has to end up in libgenerals.so.  A
+    # partial link resolves _dist_code and friends against the NDK's libz stub, which is not shipped
+    # and does not exist on the device; see the zh_zlib comment.  The options precede the library
+    # list, so the tables are defined before libz.so is even considered.
+    target_link_options(generals PRIVATE
+      "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
+    # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
+    # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script
+    # over the staged jniLibs, so a bad library cannot reach an APK either.
+    set(ZH_ANDROID_NDK "${CMAKE_ANDROID_NDK}")
+    if(NOT ZH_ANDROID_NDK)
+      set(ZH_ANDROID_NDK "$ENV{ANDROID_NDK_HOME}")
+    endif()
+    add_custom_target(verify_native_libs
+      COMMAND ${CMAKE_COMMAND} -E env ANDROID_NDK_HOME=${ZH_ANDROID_NDK}
+              ${CMAKE_CURRENT_SOURCE_DIR}/Tools/verify-android-libs.sh $<TARGET_FILE_DIR:generals>
+      DEPENDS generals
+      COMMENT "Verifying libgenerals.so's native dependencies and zlib symbols"
+      VERBATIM)
   else()
     # POSIX (Linux/macOS): build as executable
     add_executable(generals ${CMAKE_CURRENT_SOURCE_DIR}/Main/PosixMain.cpp)
@@ -2539,6 +2658,16 @@ foreach(name postprocess postshader)
   set_target_properties(test_${name} PROPERTIES CXX_STANDARD 17)
   add_test(NAME test_${name} COMMAND test_${name})
 endforeach()
+
+# The Android overlay's manifest and completion marker (AndroidOverlayManifest.h).  Pure C++ so the
+# rules that decide whether an extraction is complete are checked without a device.  The module is
+# POSIX (unistd.h), like the Android start that uses it.
+if(NOT ZH_PLATFORM_WINDOWS)
+  add_executable(test_overlay_manifest ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_overlay_manifest.cpp)
+  target_link_libraries(test_overlay_manifest PRIVATE test_harness)
+  set_target_properties(test_overlay_manifest PROPERTIES CXX_STANDARD 17)
+  add_test(NAME test_overlay_manifest COMMAND test_overlay_manifest)
+endif()
 
 # Platform/MsvcFloatCasts.h: float-to-unsigned conversions as MSVC computes them.  Built on every
 # platform; on Windows it also holds MSVC's own cast to the same bytes.
@@ -2964,6 +3093,21 @@ add_lib_test(test_posixpath wwlib wwdebug)
 # P1 step 4: where the player's Zero Hour is - -root, Registry.ini, the known places, the chooser (a stub
 # here: the real one, SDL's folder dialog, needs a person), and every validation message.
 add_lib_test(test_install_root installroot wwlib wwdebug)
+# One fixture, two readers: this test (C++) and StorageTests (Java) both validate these layouts.
+set(ZH_INSTALL_CASES "${CMAKE_CURRENT_SOURCE_DIR}/Tests/install-layout-cases.txt")
+target_compile_definitions(test_install_root PRIVATE
+  ZH_INSTALL_CASES_FILE="${ZH_INSTALL_CASES}")
+set_tests_properties(test_install_root PROPERTIES
+  ENVIRONMENT "ZH_INSTALL_CASES_FILE=${ZH_INSTALL_CASES}")
+
+# Stage 1's configuration contract: every SDL subsystem the game asks for must be compiled in, and
+# each must be initialised from one place.  It reads CMakeLists.txt's SDL block and the sources, so
+# it catches a feature set and an SDL_Init that drift apart - the mismatch that made the Android
+# start fail with "SDL not built with joystick support".
+if(NOT ZH_PLATFORM_WINDOWS)
+  add_test(NAME sdl_subsystem_check
+           COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/Tools/sdl-subsystem-check.py)
+endif()
 target_include_directories(test_posixpath PRIVATE ${WW}/WWLib ${WW}/WWDebug)
 
 # PosixLocalFileSystem through the engine's own interface (C1): built from the real memory manager,

@@ -59,6 +59,9 @@
 #include <malloc.h>						// malloc_usable_size
 #endif
 #endif
+#if defined(ANDROID) || defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 // USER INCLUDES 
 #include "Common/GameMemory.h"
@@ -243,12 +246,73 @@ static Int roundUpMemBound(Int i)
 }
 
 //-----------------------------------------------------------------------------
-/** True for a value that cannot be a pointer this allocator stored in a block header or a blob.
-	User space sits below 2^48 on every 64-bit target here, and blocks, blobs and pools are at least
-	MEM_BOUND_ALIGNMENT aligned, so one mask catches ASCII or a stray Int written over the pointer. */
-static inline Bool isBadHeaderPointer(const void *p)
+/**
+        Android's arm64 heap allocator may return tagged pointers: the top byte carries an
+        MTE/TBI tag (Scudo on devices with memory tagging, and HWASan builds).  The engine stores
+        those pointers in block headers and compares them with ordinary pointers, but its address
+        test below was written for an untagged 48-bit user address.  Strip the tag for validation
+        only; the original pointer remains the one stored, dereferenced and passed to free().
+
+        This is deliberately scoped to 64-bit Android.  Windows, Linux and macOS keep the exact
+        check they had.  The build only targets arm64-v8a (Tools/android.toolchain.cmake), whose
+        user address space is below 2^48; the mask also covers a 16-bit tag representation.  If a
+        future Android ABI uses a wider VA, revisit this mask rather than applying it globally.
+*/
+#if (defined(ANDROID) || defined(__ANDROID__)) && UINTPTR_MAX > 0xFFFFFFFFu
+static const uintptr_t ANDROID_HEADER_POINTER_TAG_MASK = 0x0000FFFFFFFFFFFFULL;
+
+static inline uintptr_t normalizeHeaderPointer(uintptr_t p)
 {
-	return ((uintptr_t)p & (~(uintptr_t)0 << 48 | (MEM_BOUND_ALIGNMENT-1))) != 0;
+        return p & ANDROID_HEADER_POINTER_TAG_MASK;
+}
+#else
+static inline uintptr_t normalizeHeaderPointer(uintptr_t p)
+{
+        return p;
+}
+#endif
+
+static inline Bool sameHeaderPointer(const void *a, const void *b)
+{
+        return normalizeHeaderPointer((uintptr_t)a) == normalizeHeaderPointer((uintptr_t)b);
+}
+
+/** True for a value that cannot be a pointer this allocator stored in a block header or a blob.
+        User space sits below 2^48 on every 64-bit target here, and blocks, blobs and pools are at least
+        MEM_BOUND_ALIGNMENT aligned, so one mask catches ASCII or a stray Int written over the pointer. */
+static inline Bool isBadHeaderPointer(const void *p, const char *poolName = "?", const char *stage = "?")
+{
+        const uintptr_t raw = (uintptr_t)p;
+        const uintptr_t normalized = normalizeHeaderPointer(raw);
+
+#if (defined(ANDROID) || defined(__ANDROID__)) && UINTPTR_MAX > 0xFFFFFFFFu
+        // One line for the first tagged pointer is enough to prove the path; this function runs on
+        // every pool free, so logging every successful normalization would drown the log.
+        static Bool s_loggedPointerTag = false;
+        if (normalized != raw && !s_loggedPointerTag)
+        {
+                s_loggedPointerTag = true;
+                __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid",
+                        "MEMORY_POOL pointer_tag pool=%s stage=%s raw=%p normalized=%p result=ok",
+                        poolName ? poolName : "?", stage ? stage : "?",
+                        (void *)raw, (void *)normalized);
+        }
+#else
+        (void)poolName;
+        (void)stage;
+#endif
+
+        const Bool bad = (normalized & (~(uintptr_t)0 << 48 | (MEM_BOUND_ALIGNMENT-1))) != 0;
+#if (defined(ANDROID) || defined(__ANDROID__)) && UINTPTR_MAX > 0xFFFFFFFFu
+        if (bad)
+        {
+                __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid",
+                        "MEMORY_POOL pointer_rejected pool=%s stage=%s raw=%p normalized=%p result=bad",
+                        poolName ? poolName : "?", stage ? stage : "?",
+                        (void *)raw, (void *)normalized);
+        }
+#endif
+        return bad;
 }
 
 //-----------------------------------------------------------------------------
@@ -1327,7 +1391,9 @@ void MemoryPoolBlob::removeBlobFromList(MemoryPoolBlob **ppHead, MemoryPoolBlob 
 inline Bool MemoryPoolBlob::holdsAddress(const void *p)
 {
 	uintptr_t rawBlockSize = MemoryPoolSingleBlock::calcRawBlockSize(m_owningPool->getAllocationSize());
-	return (uintptr_t)p - (uintptr_t)m_blockData < (uintptr_t)m_totalBlocksInBlob * rawBlockSize;
+	const uintptr_t address = normalizeHeaderPointer((uintptr_t)p);
+	const uintptr_t blockData = normalizeHeaderPointer((uintptr_t)m_blockData);
+	return address - blockData < (uintptr_t)m_totalBlocksInBlob * rawBlockSize;
 }
 
 //-----------------------------------------------------------------------------
@@ -1412,7 +1478,7 @@ MemoryPoolSingleBlock *MemoryPoolBlob::allocateSingleBlock(DECLARE_LITERALSTRING
 	MemoryPoolSingleBlock *next = block->getNextFreeBlock();
 	// A free block's header written over turns its next pointer into the free-list head, and the
 	// allocation after this one faults on it with nothing to say why.  Catch it here instead.
-	if (block->getOwningBlob() != this || (next != NULL && !holdsAddress(next)))
+	if (!sameHeaderPointer(block->getOwningBlob(), this) || (next != NULL && !holdsAddress(next)))
 		crashOnCorruptBlockHeader(block, &m_owningPool, 1);
 	m_firstFreeBlock = next;
 	block->setOnFreeList(FALSE);
@@ -1912,7 +1978,7 @@ void MemoryPool::freeBlock(void* pBlockPtr)
 #endif
 	
 	// in Release too: a block freed here becomes the free-list head allocateSingleBlock trusts
-	if (blob == NULL || isBadHeaderPointer(blob) || blob->getOwningPool() != this)
+	if (blob == NULL || isBadHeaderPointer(blob, getPoolName(), "freeBlock") || !sameHeaderPointer(blob->getOwningPool(), this))
 	{
 		MemoryPool *self = this;
 		MemoryPoolBlob::crashOnCorruptBlockHeader(block, &self, 1);
@@ -2506,10 +2572,10 @@ void DynamicMemoryAllocator::freeBytes(void* pBlockPtr)
 	{
 		// in Release too: a header written over used to fault right here as a wild read
 		MemoryPoolBlob *blob = block->getOwningBlob();
-		if (isBadHeaderPointer(blob))
+		if (isBadHeaderPointer(blob, "dma", "freeBytes-blob"))
 			MemoryPoolBlob::crashOnCorruptBlockHeader(block, m_pools, m_numPools);
 		MemoryPool *pool = blob->getOwningPool();
-		if (isBadHeaderPointer(pool) || pool->getOwningFactory() != m_factory)
+		if (pool == NULL || isBadHeaderPointer(pool, "dma", "freeBytes-pool") || !sameHeaderPointer(pool->getOwningFactory(), m_factory))
 			MemoryPoolBlob::crashOnCorruptBlockHeader(block, m_pools, m_numPools);
 #ifdef MEMORYPOOL_DEBUG
 		{
@@ -3448,15 +3514,31 @@ void MemoryPoolFactory::debugMemoryReport(Int flags, Int startCheckpoint, Int en
 	to ensure that's the case)
 */
 #if defined(_DEBUG)
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngineDebug")
+	#endif
 #elif defined(_INTERNAL)
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngineInternal")
+	#endif
 #else
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(lib, "GameEngine")
+	#endif
 #endif
 
 #ifdef MEMORYPOOL_OVERRIDE_MALLOC
+	// MSVC only: clang puts these in a linker-options section that lld honours,
+	// and then cannot find "profile.lib" and the other Windows library names.
+	#if defined(_MSC_VER)
 	#pragma comment(linker, "/force:multiple")
+	#endif
 #endif
 
 #ifdef ZH_SANITIZER_BUILD

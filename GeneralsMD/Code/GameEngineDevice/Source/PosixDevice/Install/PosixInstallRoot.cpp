@@ -21,7 +21,10 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <glob.h>
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,13 +35,8 @@
 
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
-#include <android/native_activity.h>
-#include <jni.h>
-#include <mutex>
-#include <condition_variable>
-#include <string>
 
-#define LOG_TAG "ZeroHourReforged"
+#define LOG_TAG "GeneralsAndroid"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
@@ -52,10 +50,13 @@ namespace {
 // The archive each game's folder is known by (Win32BIGFileSystem's BASE_GAME_ARCHIVE is Textures.big).
 const char ZERO_HOUR_ARCHIVE[] = "INIZH.big";
 const char BASE_GAME_ARCHIVE[] = "Textures.big";
+const char BASE_GAME_TERRAIN[] = "Terrain.big";
 
-// Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.
+// Win32BIGFileSystem::init's places for the base game, relative to the Zero Hour folder.  This
+// list and GameFolderValidator.java's BASE_GAME_FOLDERS are one contract: the launcher accepts a
+// staged copy and the engine validates the same folder, so both must name the same layouts.
 const char *const BASE_GAME_FOLDERS[] = { "", "ZH_Generals", "../Command & Conquer Generals",
-	"../Command & Conquer(tm) Generals" };
+	"../Command and Conquer Generals", "../Command & Conquer(tm) Generals" };
 const char FIRST_DECADE_GENERALS_FOLDER[] = "Command & Conquer(tm) Generals";
 
 // The Zero Hour folder's names on the installs players have (retail, First Decade, Steam, EA App).
@@ -77,12 +78,6 @@ std::string join( const std::string &folder, const std::string &name )
 	if (name.empty())
 		return folder;
 	return folder.empty() || folder[folder.size() - 1] == '/' ? folder + name : folder + "/" + name;
-}
-
-// A file directly in `folder`, in any case: zh_access resolves each component without regard to case
-bool holds( const std::string &folder, const char *name )
-{
-	return zh_access( join( folder, name ).c_str(), F_OK ) == 0;
 }
 
 std::string realOf( const std::string &path )
@@ -112,17 +107,118 @@ bool readRegistryValue( const std::string &file, const char *key, std::string &v
 	return found && !value.empty();
 }
 
-/// A folder the original Generals is installed in: its Textures.big at the top, or in First Decade's subfolder.
-bool isGeneralsFolder( const std::string &generals )
+/// The real path of `name` inside `folder`, matched without regard to case, or empty.
+std::string findInFolder( const std::string &folder, const char *name )
 {
-	return holds( generals, BASE_GAME_ARCHIVE ) || holds( join( generals, FIRST_DECADE_GENERALS_FOLDER ), BASE_GAME_ARCHIVE );
+    DIR *dir = opendir( folder.c_str() );
+    if (dir == NULL)
+        return std::string();
+    std::string found;
+    struct dirent *entry;
+    while ((entry = readdir( dir )) != NULL)
+    {
+        if (strcasecmp( entry->d_name, name ) == 0)
+        {
+            found = folder + "/" + entry->d_name;
+            break;
+        }
+    }
+    closedir( dir );
+    return found;
 }
 
-bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile )
+std::string parentOf( const std::string &path )
 {
+    const size_t slash = path.find_last_of( '/' );
+    if (slash == std::string::npos)
+        return std::string();
+    return slash == 0 ? std::string( "/" ) : path.substr( 0, slash );
+}
+
+/// `relative` under `folder`, resolving each component without regard to case.  A leading `..`
+/// goes to the parent, as the launcher's GameFolderValidator resolves the same layouts.
+std::string resolveRelative( const std::string &folder, const std::string &relative )
+{
+    std::string current = folder;
+    size_t start = 0;
+    while (start <= relative.size())
+    {
+        const size_t slash = relative.find( '/', start );
+        const std::string part = relative.substr( start, slash == std::string::npos ? std::string::npos : slash - start );
+        if (!part.empty() && part != ".")
+        {
+            if (part == "..")
+            {
+                current = parentOf( current );
+                if (current.empty())
+                    return std::string();
+            }
+            else
+            {
+                current = findInFolder( current, part.c_str() );
+                if (current.empty())
+                    return std::string();
+            }
+        }
+        if (slash == std::string::npos)
+            break;
+        start = slash + 1;
+    }
+    return current;
+}
+
+bool holdsZeroHour( const std::string &folder )
+{
+    // Presence only: the launcher and the engine must both accept an INIZH.big whose index is
+    // unusual or unreadable.  The real BIG reader reports a runtime failure if the archive cannot
+    // actually be mounted; installation detection is not the place for that check.
+    const std::string archive = findInFolder( folder, ZERO_HOUR_ARCHIVE );
+    if (archive.empty())
+        return false;
+    struct stat info;
+    return stat( archive.c_str(), &info ) == 0 && S_ISREG( info.st_mode );
+}
+
+bool holdsBaseGameArchives( const std::string &folder )
+{
+    // Companion archives are presence-only too: an unusual or unparseable Textures.big must not
+    // block installation detection.  The engine's reader reports a real mount/read failure later.
+    const std::string textures = findInFolder( folder, BASE_GAME_ARCHIVE );
+    const std::string terrain = findInFolder( folder, BASE_GAME_TERRAIN );
+    struct stat texturesInfo, terrainInfo;
+    return !textures.empty() && !terrain.empty()
+            && stat( textures.c_str(), &texturesInfo ) == 0 && S_ISREG( texturesInfo.st_mode )
+            && stat( terrain.c_str(), &terrainInfo ) == 0 && S_ISREG( terrainInfo.st_mode );
+}
+
+/// A folder the original Generals is installed in: its Textures.big and Terrain.big at the top, or
+/// in First Decade's subfolder.
+bool isGeneralsFolder( const std::string &generals )
+{
+        return holdsBaseGameArchives( generals )
+                || holdsBaseGameArchives( findInFolder( generals, FIRST_DECADE_GENERALS_FOLDER ) );
+}
+
+bool holdsBaseGame( const std::string &zeroHour, const std::string &registryFile, const std::string &generalsFolder )
+{
+	// An explicit -generals folder (the Android launcher's second picker) is authoritative: if the
+	// player named it and it is incomplete, silently substituting a guessed folder would hide the
+	// mistake.  This is the same rule as GameFolderValidator.findBaseGame.
+	if (!generalsFolder.empty())
+		return isGeneralsFolder( generalsFolder );
 	for (size_t i = 0; i < sizeof( BASE_GAME_FOLDERS ) / sizeof( BASE_GAME_FOLDERS[0] ); ++i)
-		if (holds( join( zeroHour, BASE_GAME_FOLDERS[i] ), BASE_GAME_ARCHIVE ))
+	{
+		const std::string base = BASE_GAME_FOLDERS[i][0] == '\0'
+			? zeroHour : resolveRelative( zeroHour, BASE_GAME_FOLDERS[i] );
+		if (base.empty())
+			continue;
+		if (holdsBaseGameArchives( base ))
 			return true;
+		// First Decade keeps the base game in a subfolder of the game's own folder, so a Zero
+		// Hour folder from that release has it at Command & Conquer(tm) Generals/.
+		if (holdsBaseGameArchives( findInFolder( base, FIRST_DECADE_GENERALS_FOLDER ) ))
+			return true;
+	}
 	// Registry.ini's Generals InstallPath, as GetStringFromGeneralsRegistry("", "InstallPath") reads it
 	std::string generals;
 	if (readRegistryValue( registryFile, "Generals\\InstallPath", generals ))
@@ -179,12 +275,28 @@ std::vector<std::string> steamLibraries( const std::string &home )
 	return libraries;
 }
 
-std::string argumentValue( const std::vector<std::string> &arguments, const char *name )
+/// What the arguments say about -root.  The first occurrence is the one that counts, so two of them have
+/// one deterministic meaning: the first one, every later one ignored.
+enum ArgumentRoot
 {
-	for (size_t i = 0; i + 1 < arguments.size(); ++i)
-		if (strcasecmp( arguments[i].c_str(), name ) == 0)
-			return arguments[i + 1];
-	return std::string();
+	ARGUMENT_ROOT_ABSENT,           ///< no -root at all
+	ARGUMENT_ROOT_OK,                       ///< -root followed by a non-empty folder
+	ARGUMENT_ROOT_WITHOUT_FOLDER,   ///< -root is the last argument
+	ARGUMENT_ROOT_EMPTY                     ///< -root followed by an empty string
+};
+
+ArgumentRoot argumentRoot( const std::vector<std::string> &arguments, std::string &folder, const char *option = "-root" )
+{
+	for (size_t i = 0; i < arguments.size(); ++i)
+	{
+		if (strcasecmp( arguments[i].c_str(), option ) != 0)
+			continue;
+		if (i + 1 >= arguments.size())
+			return ARGUMENT_ROOT_WITHOUT_FOLDER;
+		folder = arguments[i + 1];
+		return folder.empty() ? ARGUMENT_ROOT_EMPTY : ARGUMENT_ROOT_OK;
+	}
+	return ARGUMENT_ROOT_ABSENT;
 }
 
 }  // namespace
@@ -195,22 +307,42 @@ PosixInstallCheck PosixCheckInstallFolder( const std::string &folder, const std:
 }
 
 PosixInstallCheck PosixCheckInstallFolderWith( const std::string &folder, const std::vector<std::string> &forbidden,
-	const std::string &registryFile )
+	const std::string &registryFile, const std::string &generalsFolder )
 {
+	PosixInstallCheck result = INSTALL_OK;
 	const std::string real = realOf( folder );
 	if (real.empty() || !isFolder( real ))
-		return INSTALL_NOT_A_FOLDER;
-	for (size_t i = 0; i < forbidden.size(); ++i)
+		result = INSTALL_NOT_A_FOLDER;
+	else
 	{
-		const std::string inside = realOf( forbidden[i] );
-		if (isInside( real, inside ))
-			return INSTALL_INSIDE_THE_APP;
+		for (size_t i = 0; i < forbidden.size(); ++i)
+		{
+			const std::string inside = realOf( forbidden[i] );
+			if (isInside( real, inside ))
+			{
+				result = INSTALL_INSIDE_THE_APP;
+				break;
+			}
+		}
+		if (result == INSTALL_OK && !holdsZeroHour( real ))
+			result = INSTALL_NO_ZERO_HOUR;
+		if (result == INSTALL_OK && !holdsBaseGame( real, registryFile, generalsFolder ))
+		{
+#if defined(ZH_PLATFORM_ANDROID)
+			// Original Generals companions are optional at launch; the Java launcher already
+			// warns about them.  Blocking here would make that warning moot.
+			LOGW( "GAME_FOLDER_VALIDATION: Zero Hour core is present; optional original "
+				"Generals companions are absent" );
+#else
+			result = INSTALL_NO_BASE_GAME;
+#endif
+		}
 	}
-	if (!holds( real, ZERO_HOUR_ARCHIVE ))
-		return INSTALL_NO_ZERO_HOUR;
-	if (!holdsBaseGame( real, registryFile ))
-		return INSTALL_NO_BASE_GAME;
-	return INSTALL_OK;
+#if defined(ZH_PLATFORM_ANDROID)
+	LOGI( "GAME_FOLDER_VALIDATION: %s -> %d (%s)", folder.c_str(), (int)result,
+		PosixInstallCheckMessage( result, folder ).c_str() );
+#endif
+	return result;
 }
 
 std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string &folder )
@@ -226,7 +358,7 @@ std::string PosixInstallCheckMessage( PosixInstallCheck check, const std::string
 				"Choose the folder Zero Hour is installed in, the one with INIZH.big in it.";
 		case INSTALL_NO_BASE_GAME:
 			return "\"" + folder + "\" holds Zero Hour, but not the original Command & Conquer Generals it needs: "
-				"its Textures.big is not there, in a ZH_Generals folder inside it, or in a \"Command & Conquer "
+				"its Textures.big and Terrain.big are not there, in a ZH_Generals folder inside it, or in a \"Command & Conquer "
 				"Generals\" folder beside it.\n\n"
 				"Copy Generals' .big files into a folder named ZH_Generals inside the Zero Hour folder, then choose "
 				"the Zero Hour folder again.";
@@ -285,15 +417,85 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 	choice.writeInstallPath = false;
 	choice.writeGeneralsInstallPath = false;
 
-	// 1. -root: as given, as harnesses and development runs have always used it
-	const std::string argument = argumentValue( request.arguments, "-root" );
-	if (!argument.empty())
+	// 0. -generals: an explicit base-game folder, when the launcher's second picker was used.
+	std::string generalsArgument;
+	const ArgumentRoot generalsRoot = argumentRoot( request.arguments, generalsArgument, "-generals" );
+	if (generalsRoot == ARGUMENT_ROOT_WITHOUT_FOLDER || generalsRoot == ARGUMENT_ROOT_EMPTY)
 	{
+		choice.problem = "The -generals option needs the base game's folder after it: -generals <folder>.";
+		return false;
+	}
+	if (generalsRoot == ARGUMENT_ROOT_OK)
+	{
+		if (!isFolder( generalsArgument ))
+			choice.problem = "\"" + generalsArgument + "\" is not a folder.";
+		else if (!isGeneralsFolder( generalsArgument ))
+			choice.problem = "\"" + generalsArgument + "\" is not the original Command & Conquer Generals folder: "
+				"it has no " + std::string( BASE_GAME_ARCHIVE ) + ".";
+		if (!choice.problem.empty())
+			return false;
+		choice.generals = realOf( generalsArgument );
+	}
+
+	// 1. -root: what the caller named, and the only answer a start with one gets.  A broken -root ends
+	//    the start with the reason instead of falling through to a folder the player did not name.
+	std::string argument;
+	const ArgumentRoot root = argumentRoot( request.arguments, argument );
+	if (root != ARGUMENT_ROOT_ABSENT)
+	{
+		if (root == ARGUMENT_ROOT_WITHOUT_FOLDER)
+			choice.problem = "The -root option needs the game's folder after it: -root <folder>.";
+		else if (root == ARGUMENT_ROOT_EMPTY)
+			choice.problem = "The -root option was given an empty folder.";
+		else if (!isFolder( argument ))
+			choice.problem = PosixInstallCheckMessage( INSTALL_NOT_A_FOLDER, argument );
+		else if (zh_access( argument.c_str(), R_OK | X_OK ) != 0)
+			choice.problem = "\"" + argument + "\" cannot be read: " + strerror( errno )
+				+ ".  The game runs from the files in that folder.";
+		else
+		{
+			// Android passes validateAgainstRegistry=false: the staged copy the launcher handed
+			// over must hold the base game itself, exactly as GameFolderValidator required before
+			// it was copied.  A registry entry from a desktop install would accept a staged copy
+			// the engine cannot read.
+			const std::string validationRegistry =
+				request.validateAgainstRegistry ? request.registryFile : std::string();
+			const PosixInstallCheck check = request.validateArgumentRoot
+				? PosixCheckInstallFolderWith( argument, std::vector<std::string>(), validationRegistry,
+					choice.generals )
+				: INSTALL_OK;
+			if (check != INSTALL_OK)
+				choice.problem = PosixInstallCheckMessage( check, argument );
+		}
+
+		if (!choice.problem.empty())
+		{
+#if defined(ZH_PLATFORM_ANDROID)
+			LOGE( "-root rejected: %s", choice.problem.c_str() );
+#endif
+			return false;
+		}
 		choice.root = argument;
 		choice.source = ROOT_FROM_ARGUMENT;
+		// The engine finds a separately chosen base game through Registry.ini's Generals\\InstallPath
+		// (Win32BIGFileSystem::init), so record it when the launcher supplied one.
+		choice.writeGeneralsInstallPath = !choice.generals.empty();
+#if defined(ZH_PLATFORM_ANDROID)
+		LOGI( "-root accepted: %s", choice.root.c_str() );
+#endif
 		return true;
 	}
 
+#if defined(ZH_PLATFORM_ANDROID)
+	// Android: the launcher picked the folder, validated it and staged it into the app's own storage, and
+	// hands that staged copy over as -root.  Nothing else knows where the game is - no known places, no
+	// dialog, no remembered path - so a start without a usable -root stops here and says so.  It never
+	// opens the obsolete picker, waits on a callback from the UI thread, or plays from an unrelated folder.
+	choice.problem = "Zero Hour Reforged was started without its game folder.\n\nStart the game from the "
+		"launcher, which is where the folder is chosen.";
+	LOGE( "%s", choice.problem.c_str() );
+	return false;
+#else
 	// 2. Registry.ini's InstallPath, while it still holds the game
 	std::string registered;
 	if (readRegistryValue( request.registryFile, "InstallPath", registered )
@@ -312,10 +514,6 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 		return !choice.root.empty();
 	}
 
-#if defined(ZH_PLATFORM_ANDROID)
-	// Android-specific: no known places, use SAF picker directly
-	return PosixChooseInstallRootAndroid(request, choice);
-#else
 	// 3. the known places, silently: nothing is written for a folder the player did not choose
 	const std::vector<std::string> places = PosixKnownInstallPlaces( request.home );
 	for (size_t i = 0; i < places.size(); ++i)
@@ -388,175 +586,12 @@ bool PosixChooseInstallRoot( const PosixInstallRequest &request, PosixInstallCho
 #endif
 }
 
-// Android-specific install root selection using SAF (Storage Access Framework)
-#if defined(ZH_PLATFORM_ANDROID)
-
-#include <android/asset_manager.h>
-#include <android/asset_manager_jni.h>
-#include <jni.h>
-
-extern struct android_app *g_androidApp;
-extern AAssetManager *g_assetManager;
-extern std::string g_internalDataPath;
-
-// JNI callback for SAF folder picker result
-static std::mutex g_safMutex;
-static std::condition_variable g_safCV;
-static int g_safState = 0; // 0=waiting, 1=chosen, 2=cancelled, 3=error
-static std::string g_safChosenPath;
-static std::string g_safError;
-
-extern "C" {
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderChosen(JNIEnv *env, jclass clazz, jstring path)
+std::vector<std::string> PosixInstallArguments( int argc, char *const argv[] )
 {
-    std::lock_guard<std::mutex> lock(g_safMutex);
-    if (path) {
-        const char *pathStr = env->GetStringUTFChars(path, NULL);
-        g_safChosenPath = pathStr;
-        env->ReleaseStringUTFChars(path, pathStr);
-        g_safState = 1;
-    } else {
-        g_safState = 2; // cancelled
-    }
-    g_safCV.notify_all();
+	std::vector<std::string> arguments;
+	if (argv == NULL)
+		return arguments;
+	for (int i = 1; i < argc; ++i)
+		arguments.push_back( argv[i] != NULL ? argv[i] : "" );
+	return arguments;
 }
-
-JNIEXPORT void JNICALL
-Java_io_github_olcayseygan_ZeroHourReforged_NativeBridge_onFolderError(JNIEnv *env, jclass clazz, jstring error)
-{
-    std::lock_guard<std::mutex> lock(g_safMutex);
-    if (error) {
-        const char *errStr = env->GetStringUTFChars(error, NULL);
-        g_safError = errStr;
-        env->ReleaseStringUTFChars(error, errStr);
-    }
-    g_safState = 3;
-    g_safCV.notify_all();
-}
-
-} // extern "C"
-
-static bool safPickFolder(const char *title, std::string &outPath)
-{
-    // Get JNIEnv for current thread
-    JavaVM *vm = g_androidApp->activity->vm;
-    JNIEnv *env;
-    vm->AttachCurrentThread(&env, NULL);
-
-    // Find the NativeBridge class
-    jclass bridgeClass = env->FindClass("io/github/olcayseygan/ZeroHourReforged/NativeBridge");
-    if (!bridgeClass) {
-        LOGE("NativeBridge class not found");
-        vm->DetachCurrentThread();
-        return false;
-    }
-
-    // Call static method to show SAF folder picker
-    jmethodID pickFolder = env->GetStaticMethodID(bridgeClass, "pickFolder", "(Ljava/lang/String;)V");
-    if (!pickFolder) {
-        LOGE("pickFolder method not found");
-        vm->DetachCurrentThread();
-        return false;
-    }
-
-    jstring jTitle = env->NewStringUTF(title);
-    {
-        std::lock_guard<std::mutex> lock(g_safMutex);
-        g_safState = 0;
-        g_safChosenPath.clear();
-        g_safError.clear();
-    }
-
-    env->CallStaticVoidMethod(bridgeClass, pickFolder, jTitle);
-    env->DeleteLocalRef(jTitle);
-    env->DeleteLocalRef(bridgeClass);
-
-    // Wait for result
-    std::unique_lock<std::mutex> lock(g_safMutex);
-    while (g_safState == 0) {
-        g_safCV.wait(lock);
-    }
-
-    bool result = false;
-    if (g_safState == 1) {
-        outPath = g_safChosenPath;
-        result = true;
-    } else if (g_safState == 3) {
-        LOGE("SAF picker error: %s", g_safError.c_str());
-    }
-
-    vm->DetachCurrentThread();
-    return result;
-}
-
-bool PosixChooseInstallRootAndroid(const PosixInstallRequest &request, PosixInstallChoice &choice)
-{
-    choice = PosixInstallChoice();
-    choice.writeInstallPath = false;
-    choice.writeGeneralsInstallPath = false;
-
-    // On Android, we skip known places and go straight to SAF picker
-    // The registry file is in internal storage
-    std::string why;
-
-    for (;;)
-    {
-        std::string chosen;
-        std::string title = (why.empty() ?
-            "Choose your Command & Conquer Generals Zero Hour folder" :
-            why);
-
-        if (!safPickFolder(title.c_str(), chosen))
-        {
-            choice.problem = "No Zero Hour folder was chosen, so the game will close.\n\n"
-                "Start it again to choose the folder where Command & Conquer Generals Zero Hour is installed.";
-            return false;
-        }
-
-        const PosixInstallCheck check = PosixCheckInstallFolderWith(chosen, request.forbidden, request.registryFile);
-        if (check == INSTALL_OK)
-        {
-            choice.root = realOf(chosen);
-            choice.source = ROOT_FROM_CHOOSER;
-            choice.writeInstallPath = true;
-            return true;
-        }
-        if (check == INSTALL_NO_BASE_GAME)
-        {
-            // Ask for Generals folder
-            std::string generalsWhy = "\"" + chosen + "\" holds Zero Hour. It also needs the original Command & Conquer "
-                "Generals, which is not inside it or beside it.\n\n"
-                "Choose the folder Generals is installed in, the one with Textures.big in it.";
-            for (;;)
-            {
-                std::string generals;
-                if (!safPickFolder("Choose your Command & Conquer Generals folder (the original game)", generals))
-                {
-                    choice.problem = "No Command & Conquer Generals folder was chosen, so the game will close.\n\n"
-                        "Start it again to choose the Zero Hour folder and then the Generals folder.";
-                    return false;
-                }
-                bool forbidden = false;
-                for (size_t i = 0; i < request.forbidden.size(); ++i)
-                    forbidden = forbidden || isInside(realOf(generals), realOf(request.forbidden[i]));
-                if (!forbidden && isFolder(realOf(generals)) && isGeneralsFolder(realOf(generals)))
-                {
-                    choice.root = realOf(chosen);
-                    choice.generals = realOf(generals);
-                    choice.source = ROOT_FROM_CHOOSER;
-                    choice.writeInstallPath = true;
-                    choice.writeGeneralsInstallPath = true;
-                    return true;
-                }
-                generalsWhy = forbidden ? PosixInstallCheckMessage(INSTALL_INSIDE_THE_APP, generals)
-                    : "\"" + generals + "\" is not the original Command & Conquer Generals folder: it has no "
-                    "Textures.big.\n\nChoose the folder Generals is installed in, the one with Textures.big in it.";
-            }
-        }
-        why = PosixInstallCheckMessage(check, chosen);
-    }
-}
-
-#endif // ZH_PLATFORM_ANDROID

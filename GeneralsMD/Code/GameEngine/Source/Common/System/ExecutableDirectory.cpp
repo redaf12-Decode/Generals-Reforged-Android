@@ -31,6 +31,7 @@
 #include "Common/EarlyOptions.h"	// findUserDataDirectory, for getLogDirectory
 #endif
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef _WIN32
@@ -118,16 +119,40 @@ Bool isExecutablePackaged( void )
 
 void getLogDirectory( char *buf, size_t size, Bool keepTrailingSeparator )
 {
-	getExecutableDirectory( buf, size, keepTrailingSeparator );
-	if (!isExecutablePackaged())
-		return;
+#if defined(__ANDROID__)
+        // The APK directory is not writable and /proc/self/exe is app_process, neither of which
+        // isExecutablePackaged recognises.  The engine's log belongs in the writable user-data
+        // root the launcher prepared (ZH_USER_DATA_DIR), beside the crash report.
+        buf[0] = 0;
+        char logs[4096];
+        const bool haveUserData = findUserDataDirectory(logs, sizeof(logs));
+        if (!haveUserData) {
+                // The user-data override can still be unavailable; application storage is private and
+                // always writable, and a log there is better than one beside a read-only installation.
+                const char *appStorage = getenv("ZH_APP_STORAGE");
+                if (appStorage == NULL || appStorage[0] == 0)
+                        return;
+                if (strlcpy(logs, appStorage, sizeof(logs)) >= sizeof(logs))
+                        return;
+                strlcat(logs, "/", sizeof(logs));
+        }
+        if (strlcat(logs, "Logs", sizeof(logs)) >= sizeof(logs))
+                return;
+        zh_mkdir(logs);                 // absolute, so the read-only install root does not apply
+        if (strlcpy(buf, logs, size) >= size || (keepTrailingSeparator && strlcat(buf, "\\", size) >= size))
+                buf[0] = 0;
+#else
+        getExecutableDirectory( buf, size, keepTrailingSeparator );
+        if (!isExecutablePackaged())
+                return;
 
-	char logs[ 4096 ];
-	buf[0] = 0;
-	if (!findUserDataDirectory( logs, sizeof( logs ) ) || strlcat( logs, "Logs", sizeof( logs ) ) >= sizeof( logs ))
-		return;
-	zh_mkdir( logs );		// absolute, so the read-only root does not apply; EEXIST after the first run
-	if (strlcpy( buf, logs, size ) >= size || (keepTrailingSeparator && strlcat( buf, "\\", size ) >= size))
-		buf[0] = 0;
+        char logs[ 4096 ];
+        buf[0] = 0;
+        if (!findUserDataDirectory( logs, sizeof( logs ) ) || strlcat( logs, "Logs", sizeof( logs ) ) >= sizeof( logs ))
+                return;
+        zh_mkdir( logs );               // absolute, so the read-only root does not apply; EEXIST after the first run
+        if (strlcpy( buf, logs, size ) >= size || (keepTrailingSeparator && strlcat( buf, "\\", size ) >= size))
+                buf[0] = 0;
+#endif
 }
 #endif

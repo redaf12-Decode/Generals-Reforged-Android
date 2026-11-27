@@ -1,0 +1,606 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      # The port branch and the branch the application is currently developed on.  Without the
+      # second, a push to it ran nothing and the next APK anyone installed was whatever the last
+      # unrelated run had produced - which is how a build that crashed on its first frame was
+      # installed as if it were current.
+      - "Kilo/Android-Port-Completion"
+      - "Kilo/dist-code-link-fix"
+  pull_request:
+    branches:
+      - "main"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Application version name (for example 1.2.0)"
+        required: false
+        default: "1.0"
+        type: string
+      version_code:
+        description: "Positive integer Android version code (for example 120)"
+        required: false
+        default: "1"
+        type: string
+      publish_release:
+        description: "Publish the built APK as a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_API: "34"
+  NDK_VERSION: "27.2.12479018"
+  BUILD_TOOLS_VERSION: "34.0.0"
+  CMAKE_VERSION: "3.22.1"
+  GRADLE_VERSION: "8.9"
+  JAVA_VERSION: "17"
+  # Manual runs override these; push/PR runs keep the project's existing defaults.
+  ZH_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
+  ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+  CCACHE_DIR: ~/.cache/ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
+
+jobs:
+  android-build:
+    name: Configure, Build and Package (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # The image's SDK is not guaranteed to be where the build looks for it, and the actions that
+      # wrap sdkmanager have changed their inputs more than once.  Installing the command-line tools
+      # here keeps the whole SDK at a path this workflow owns, and exports it to every later step.
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${HOME}/android-sdk"
+          mkdir -p "${SDK_ROOT}/cmdline-tools"
+          if [[ ! -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+            mv /tmp/cmdline-tools/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+          fi
+
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${SDK_ROOT}"
+          SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+
+          yes | "${SDKM}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_API}" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}"
+
+          NDK_ROOT="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          test -d "${SDK_ROOT}/platforms/android-${ANDROID_API}"
+          test -d "${SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}"
+          test -d "${NDK_ROOT}"
+
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+            echo "ANDROID_NDK_HOME=${NDK_ROOT}"
+          } >> "${GITHUB_ENV}"
+          echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "${GITHUB_PATH}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+          CLANG="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "${CLANG}"
+          "${CLANG}" --version
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --list_installed
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ccache \
+            git \
+            curl \
+            wget \
+            unzip \
+            zip \
+            xz-utils \
+            bzip2 \
+            patch \
+            python3 \
+            pkg-config \
+            ninja-build \
+            file
+
+      # Dependency caching: setup-gradle restores and saves the Gradle home, so the Kotlin and
+      # Compose artifacts the app's build downloads are fetched once per dependency change instead
+      # of once per run.  Cleanup prunes entries no build has touched for a week, so the cache does
+      # not grow without bound.  The offline check below proves the restored cache is complete.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-${{ runner.os }}-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/Tools/ffmpeg-build-android.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
+          restore-keys: |
+            ccache-android-${{ runner.os }}-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-
+
+      - name: Prepare compiler cache
+        run: |
+          set -euo pipefail
+          mkdir -p "${CCACHE_DIR}"
+          ccache --version
+          ccache --show-config
+
+      # This project does not use the MYSOREZ vcpkg/DXVK dependency graph.
+      # Its own vendor.sh downloads and patches the exact sources expected by
+      # GeneralsMD/Code/CMakeLists.txt, including SDL3, FFmpeg source and mbedTLS.
+      - name: Fetch and prepare project dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x GeneralsMD/Code/Tools/vendor.sh
+          GeneralsMD/Code/Tools/vendor.sh
+
+          test -f GeneralsMD/Code/Libraries/Source/SDL3/CMakeLists.txt
+          test -f GeneralsMD/Code/Libraries/Source/FFmpeg/ffmpeg-8.1.2.tar.xz
+          test -f GeneralsMD/Code/Libraries/Source/miniaudio/miniaudio.c
+          test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
+
+      - name: Configure Android CMake build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+
+          cmake \
+            -S GeneralsMD/Code \
+            -B build-android \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ANDROID_ABI}" \
+            -DANDROID_PLATFORM="android-${ANDROID_API}" \
+            -DANDROID_STL=c++_shared \
+            -DZH_PLATFORM_ANDROID=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            2>&1 | tee logs/cmake-configure.log
+
+          grep -E "Android|arm64-v8a|FFmpeg|SDL3|Vulkan|generals" \
+            logs/cmake-configure.log || true
+
+      - name: Build Android native game library
+        shell: bash
+        run: |
+          set -euo pipefail
+          # zh_overlay stages the fork's own Data/ and Art/ (Tools/stage-overlay.sh); the APK
+          # carries it in assets/overlay, and the game reads it through PosixPath_Set_Overlays.
+          cmake --build build-android \
+            --target generals zh_overlay \
+            --config Release \
+            --parallel 4 \
+            --verbose \
+            2>&1 | tee logs/native-build.log
+
+      - name: Verify native ELF output
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          GAME_LIB="$(find build-android -type f -name 'libgenerals.so' \
+            -not -path '*/_deps/*' -print -quit)"
+
+          if [[ -z "${GAME_LIB}" || ! -f "${GAME_LIB}" ]]; then
+            echo "::error::CMake target 'generals' did not produce libgenerals.so"
+            find build-android -type f -name '*.so' -print || true
+            exit 1
+          fi
+
+          echo "Native game library: ${GAME_LIB}"
+          "${READELF}" -h "${GAME_LIB}" | tee logs/native-elf-header.log
+          "${READELF}" -h "${GAME_LIB}" | grep -q 'Machine:.*AArch64' || {
+            echo "::error::libgenerals.so is not an AArch64 ELF binary"
+            exit 1
+          }
+
+          echo "Verified: libgenerals.so is AArch64"
+
+      - name: Run the Android storage host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The storage rules (staging plan, layout, deployment policy, install-folder validator,
+          # SAF URI shapes, picker decision, preflight) are pure Java, so they are tested on the
+          # host: no device, no emulator, no JUnit jar.
+          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
+
+      - name: Validate requested version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "${ZH_VERSION_CODE}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version_code must be a positive integer, got '${ZH_VERSION_CODE}'"
+            exit 1
+          fi
+          if [[ ! "${ZH_VERSION_NAME}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::version_name must be a non-empty version/tag-safe string, got '${ZH_VERSION_NAME}'"
+            exit 1
+          fi
+          echo "Version name: ${ZH_VERSION_NAME}"
+          echo "Version code: ${ZH_VERSION_CODE}"
+
+      - name: Package Android APK
+        shell: bash
+        env:
+          # Compiled into BuildConfig.SOURCE_COMMIT and logged by NativeApplication as its first
+          # line, so `adb logcat -s GeneralsAndroid` names the commit an installed APK came from.
+          ZH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts logs
+          chmod +x GeneralsMD/Code/Tools/android-packages.sh
+
+          # The APK must be built from the commit this run is for: a stale checkout would produce a
+          # stale APK that every check below would still pass.
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" || {
+            echo "::error::The checkout is not at ${GITHUB_SHA}; the APK would not match this run"
+            exit 1
+          }
+
+          GeneralsMD/Code/Tools/android-packages.sh \
+            --build "${GITHUB_WORKSPACE}/build-android" \
+            --config Release \
+            --out "${GITHUB_WORKSPACE}/artifacts" \
+            2>&1 | tee logs/apk-package.log
+
+      - name: Verify offline dependency resolution
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The packaging step resolved every Kotlin and Compose artifact, so the Gradle home this
+          # job restored now holds them.  Resolving again with --offline proves the cache is
+          # complete: a later run needs the network only for what changed since the last one.
+          LOG="${GITHUB_WORKSPACE}/logs/gradle-offline-dependencies.log"
+          cd "${GITHUB_WORKSPACE}/android"
+          ./gradlew --offline --no-daemon --console=plain \
+            :app:dependencies --configuration releaseRuntimeClasspath > "${LOG}"
+          # Both halves of the build have to be in the cache: the BOM-pinned Compose artifacts and
+          # the Kotlin runtime the Compose compiler plugin generates calls into.
+          grep -q "androidx.compose.material3:material3" "${LOG}"
+          grep -q "org.jetbrains.kotlin:kotlin-stdlib" "${LOG}"
+          ./gradlew --offline --no-daemon --console=plain :app:compileReleaseKotlin
+          echo "Offline resolution OK: release runtime classpath and Kotlin compilation"
+
+      - name: Validate APK, ABI and runtime dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk"
+          AAPT="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt"
+          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+
+          test -s "${APK}"
+          test -x "${AAPT}"
+          unzip -tq "${APK}"
+
+          BADGING="$("${AAPT}" dump badging "${APK}")"
+          printf '%s\n' "${BADGING}" | grep -F \
+            "package: name='io.github.olcayseygan.ZeroHourReforged"
+          # The launcher/setup screen is the LAUNCHER entry point; the game (NativeActivity) is
+          # started by it with the folder the player chose.
+          printf '%s\n' "${BADGING}" | grep -F \
+            "launchable-activity: name='io.github.olcayseygan.ZeroHourReforged.SetupActivity'"
+          printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
+          printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
+          printf '%s\n' "${BADGING}" | grep -F \
+            "versionCode='${ZH_VERSION_CODE}' versionName='${ZH_VERSION_NAME}'"
+          printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
+
+          # The launcher is Compose (Material 3), hosted by SetupActivity, and the system
+          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources.
+          # A theme is a runtime string reference: a style that was never packaged, a dropped night
+          # configuration or a game surface that inherits the presentation theme is a green build
+          # and a broken screen, and `aapt dump xmltree` prints only the compiled resource id - so
+          # the ids are resolved back to names by the verifier instead of grepped.
+          python3 GeneralsMD/Code/Tools/verify-android-themes.py --apk "${APK}" --aapt "${AAPT}"
+
+          # The engine reads its .big archives through POSIX calls and needs a real path, so the
+          # app browses real folders and holds All files access.  MANAGE_EXTERNAL_STORAGE must be
+          # declared; the legacy READ/WRITE pair must not be (minSdk 34 makes it dead weight).
+          PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"
+          if ! printf '%s\n' "${PERMISSIONS}" | grep -q "MANAGE_EXTERNAL_STORAGE"; then
+            echo "::error::The APK does not declare MANAGE_EXTERNAL_STORAGE; the engine cannot read the selected installation"
+            exit 1
+          fi
+          if printf '%s\n' "${PERMISSIONS}" | grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
+            echo "::error::The APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
+            exit 1
+          fi
+
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "${TMP}"' EXIT
+          unzip -q "${APK}" 'lib/arm64-v8a/*.so' -d "${TMP}"
+
+          MAIN_LIB="${TMP}/lib/arm64-v8a/libgenerals.so"
+          CXX_LIB="${TMP}/lib/arm64-v8a/libc++_shared.so"
+          test -s "${MAIN_LIB}"
+          test -s "${CXX_LIB}"
+
+          # A dependency's AAR can carry JNI code for ABIs this build never targets.  abiFilters is
+          # what keeps it out; this fails if one leaks in, instead of letting a library nobody
+          # vetted sit under a directory no other check looks at.
+          mapfile -t ABI_DIRS < <(
+            unzip -Z1 "${APK}" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u
+          )
+          for abi_dir in "${ABI_DIRS[@]}"; do
+            if [[ "${abi_dir}" != "${ANDROID_ABI}" ]]; then
+              echo "::error::the APK packages a foreign ABI: lib/${abi_dir}"
+              exit 1
+            fi
+          done
+
+          mapfile -t APK_LIBS < <(
+            find "${TMP}/lib/arm64-v8a" -maxdepth 1 -type f -name '*.so' -print
+          )
+          if [[ "${#APK_LIBS[@]}" -eq 0 ]]; then
+            echo "::error::No arm64-v8a shared libraries were packaged"
+            exit 1
+          fi
+
+          for lib in "${APK_LIBS[@]}"; do
+            "${READELF}" -h "${lib}" | grep -q 'Machine:.*AArch64' || {
+              echo "::error::Non-AArch64 library in APK: ${lib}"
+              exit 1
+            }
+          done
+
+          # The native payload is the engine's own libraries, the C++ runtime, the Compose backport
+          # that app/build.gradle.kts documents, and any library that is actually required by a
+          # DT_NEEDED entry of a packaged library.  A random dependency's JNI code is still rejected;
+          # a real dynamically linked dependency staged by android-packages.sh is accepted.
+          declare -A APK_NEEDED=()
+          for lib in "${APK_LIBS[@]}"; do
+            while IFS= read -r dep; do
+              if [[ -n "${dep}" ]]; then
+                APK_NEEDED["${dep}"]=1
+              fi
+            done < <("${READELF}" -d "${lib}" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+          done
+          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so "
+          for lib in "${APK_LIBS[@]}"; do
+            base="$(basename "${lib}")"
+            if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
+              echo "::error::unexpected native library in the APK: ${base}"
+              exit 1
+            fi
+          done
+          echo "Native payload: $(basename -a "${APK_LIBS[@]}" | tr '\n' ' ')"
+
+          # Verify every non-system DT_NEEDED entry of libgenerals.so is
+          # actually present in the APK. Do not require optional libraries
+          # that CMake linked statically.
+          while IFS= read -r dep; do
+            [[ -n "${dep}" ]] || continue
+            case "${dep}" in
+              libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libEGL.so|\
+              libGLESv1_CM.so|libGLESv2.so|libvulkan.so|libOpenSLES.so|\
+              libaaudio.so|libnativewindow.so|libmediandk.so|libjnigraphics.so|\
+              libz.so|libcamera2ndk.so|libsync.so|libhardware.so)
+                continue
+                ;;
+            esac
+
+            if [[ ! -f "${TMP}/lib/arm64-v8a/${dep}" ]]; then
+              echo "::error::APK is missing runtime dependency '${dep}' required by libgenerals.so"
+              exit 1
+            fi
+          done < <(
+            "${READELF}" -d "${MAIN_LIB}" |
+              sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
+          )
+
+          # The link-time gate runs on the build tree; this runs it again on the bytes that are
+          # actually packaged.  A stub zlib or a stale object that the link accepted would fail here
+          # with `_dist_code`/`_length_code` undefined or with a libz.so in the APK, which is the
+          # failure the gate exists for.
+          ANDROID_NDK_HOME="${ANDROID_NDK_HOME}" bash \
+            GeneralsMD/Code/Tools/verify-android-libs.sh "${TMP}/lib/arm64-v8a"
+
+          APK_SIZE="$(stat -c%s "${APK}")"
+          APK_SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
+
+          cat > artifacts/validation_report.txt <<EOF
+          Zero Hour Reforged Android Build Validation
+          ===========================================
+          Commit: ${GITHUB_SHA}
+          Branch: ${GITHUB_REF_NAME}
+          ABI: ${ANDROID_ABI}
+          Android API: ${ANDROID_API}
+          NDK: ${NDK_VERSION}
+          Gradle: ${GRADLE_VERSION}
+          APK: ZeroHourReforged.apk
+          Version name: ${ZH_VERSION_NAME}
+          Version code: ${ZH_VERSION_CODE}
+          Size: ${APK_SIZE} bytes
+          SHA256: ${APK_SHA256}
+
+          Verified:
+          - APK archive integrity
+          - Application package and launch activity
+          - Min SDK and target SDK
+          - Vulkan feature declaration
+          - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
+          - libgenerals.so is present
+          - libc++_shared.so is present
+          - Only the arm64-v8a ABI is packaged
+          - Every packaged native library is AArch64
+          - Only the engine's libraries are packaged (optional Compose backport allowed)
+          - Every non-system DT_NEEDED dependency of libgenerals.so is packaged
+          - The APK's own libraries leave no zlib internal (_dist_code, _length_code, _tr_*)
+            undefined, export none, and package no libz.so/liblzhl.so
+          - Theme contract: styles, activity themes, inheritance, night configuration and strings
+          - Launcher startup: SetupActivity and CompatibilityActivity compose, survive
+            background/foreground, and are recreated from saved state (Robolectric, API 34)
+
+          Not verified:
+          - Installation or launch on a physical Android device
+          - SDL3 initialisation, libgenerals.so loading and the engine's first rendered frame
+          - Runtime graphics/audio behavior
+          - Touch controls, game data access, networking or gameplay
+
+          Status: APK-PACKAGED AND STATICALLY VALIDATED; LAUNCHER EXERCISED ON THE HOST;
+                  NOT DEVICE-TESTED
+          EOF
+
+          {
+            echo "### Zero Hour Reforged Android build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Source commit | \`${GITHUB_SHA}\` |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
+            echo "| APK size | ${APK_SIZE} bytes |"
+            echo
+            echo "The commit is compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an"
+            echo "installed APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          cat artifacts/validation_report.txt
+          ccache --show-stats
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroHourReforged-arm64-v8a
+          path: artifacts/ZeroHourReforged.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload validation report
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-build-validation-report
+          path: artifacts/validation_report.txt
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-build-logs
+          path: logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  release:
+    name: Publish GitHub Release
+    needs: android-build
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ZeroHourReforged-arm64-v8a
+          path: release
+
+      - name: Create the release without replacing anything
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ github.event.inputs.version_name }}
+          VERSION_CODE: ${{ github.event.inputs.version_code }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION_NAME}"
+          APK="release/ZeroHourReforged.apk"
+          test -s "${APK}"
+
+          # A release is immutable here: an existing tag or release is an error, never silently
+          # overwritten with a different build.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::tag ${TAG} already exists; choose a new version_name"
+            exit 1
+          fi
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::release ${TAG} already exists; choose a new version_name"
+            exit 1
+          fi
+
+          SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
+          NOTES="$(mktemp)"
+          cat > "${NOTES}" <<EOF
+          Zero Hour Reforged for Android ${VERSION_NAME}
+
+          - Version name: ${VERSION_NAME}
+          - Version code: ${VERSION_CODE}
+          - Source commit: ${GITHUB_SHA}
+          - Branch: ${GITHUB_REF_NAME}
+          - APK SHA-256: ${SHA256}
+
+          Install this APK on an arm64-v8a Android 14 (API 34) device. The APK is signed with the
+          project's debug key; it is a sideload build, not a Play Store upload.
+          EOF
+
+          gh release create "${TAG}" "${APK}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Zero Hour Reforged ${VERSION_NAME}" \
+            --notes-file "${NOTES}"
+          echo "Published ${TAG}"
+
+  summary:
+    name: Build Summary
+    runs-on: ubuntu-latest
+    needs: [android-build, release]
+    if: always()
+    steps:
+      - name: Report result
+        shell: bash
+        run: |
+          echo "Android build job: ${{ needs.android-build.result }}"
+          if [[ "${{ needs.android-build.result }}" != "success" ]]; then
+            echo "::error::Android build, packaging or validation failed"
+            exit 1
+          fi
+          echo "APK was packaged and statically validated. Physical-device testing is still required."

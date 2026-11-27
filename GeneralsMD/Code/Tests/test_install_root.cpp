@@ -32,6 +32,7 @@
 
 #include "PosixDevice/Common/PosixInstallRoot.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,15 +58,119 @@ void folder( const std::string &path )
 	}
 }
 
+void writeBig( const std::string &path, const std::vector<std::string> &entries )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        std::string index;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+                index.append( 4, '\0' );                // offset
+                index.append( 4, '\0' );                // size
+                index += entries[i];
+                index.push_back( '\0' );
+        }
+        const unsigned int total = 12 + (unsigned int)index.size();
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f == NULL)
+                return;
+        fwrite( "BIGF", 1, 4, f );
+        const unsigned char sizeBytes[4] = { (unsigned char)(total & 0xff), (unsigned char)((total >> 8) & 0xff),
+                (unsigned char)((total >> 16) & 0xff), (unsigned char)((total >> 24) & 0xff) };
+        const unsigned char countBytes[4] = { (unsigned char)(entries.size() & 0xff),
+                (unsigned char)((entries.size() >> 8) & 0xff), (unsigned char)((entries.size() >> 16) & 0xff),
+                (unsigned char)((entries.size() >> 24) & 0xff) };
+        fwrite( sizeBytes, 1, 4, f );
+        fwrite( countBytes, 1, 4, f );
+        fwrite( index.data(), 1, index.size(), f );
+        fclose( f );
+}
+
+/** A BIGF header with the given 32-bit size and entry count, and no index. */
+void writeBigHeader( const std::string &path, unsigned long declared, unsigned long count )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f == NULL)
+                return;
+        fwrite( "BIGF", 1, 4, f );
+        const unsigned char sizeBytes[4] = { (unsigned char)(declared & 0xff),
+                (unsigned char)((declared >> 8) & 0xff), (unsigned char)((declared >> 16) & 0xff),
+                (unsigned char)((declared >> 24) & 0xff) };
+        const unsigned char countBytes[4] = { (unsigned char)(count & 0xff),
+                (unsigned char)((count >> 8) & 0xff), (unsigned char)((count >> 16) & 0xff),
+                (unsigned char)((count >> 24) & 0xff) };
+        fwrite( sizeBytes, 1, 4, f );
+        fwrite( countBytes, 1, 4, f );
+        fclose( f );
+}
+
+void writeText( const std::string &path, const char *text )
+{
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f != NULL)
+        {
+                fputs( text, f );
+                fclose( f );
+        }
+}
+
+bool endsWith( const std::string &value, const char *suffix )
+{
+        const size_t length = strlen( suffix );
+        return value.size() >= length && value.compare( value.size() - length, length, suffix ) == 0;
+}
+
+bool endsWithIgnoreCase( const std::string &value, const char *suffix )
+{
+        std::string lowerValue = value;
+        std::string lowerSuffix = suffix;
+        for (size_t i = 0; i < lowerValue.size(); ++i)
+                lowerValue[i] = (char)tolower((unsigned char)lowerValue[i]);
+        for (size_t i = 0; i < lowerSuffix.size(); ++i)
+                lowerSuffix[i] = (char)tolower((unsigned char)lowerSuffix[i]);
+        return lowerValue.size() >= lowerSuffix.size()
+                && lowerValue.compare( lowerValue.size() - lowerSuffix.size(), lowerSuffix.size(), lowerSuffix ) == 0;
+}
+
+bool containsIgnoreCase( const std::string &value, const char *needle )
+{
+        std::string lowerValue = value;
+        std::string lowerNeedle = needle;
+        for (size_t i = 0; i < lowerValue.size(); ++i)
+                lowerValue[i] = (char)tolower((unsigned char)lowerValue[i]);
+        for (size_t i = 0; i < lowerNeedle.size(); ++i)
+                lowerNeedle[i] = (char)tolower((unsigned char)lowerNeedle[i]);
+        return lowerValue.find( lowerNeedle ) != std::string::npos;
+}
+
 void file( const std::string &path, const char *text = "x" )
 {
-	folder( path.substr( 0, path.rfind( '/' ) ) );
-	FILE *f = fopen( path.c_str(), "wb" );
-	if (f != NULL)
-	{
-		fputs( text, f );
-		fclose( f );
-	}
+        folder( path.substr( 0, path.rfind( '/' ) ) );
+        if (endsWithIgnoreCase( path, "/INIZH.big" ))
+        {
+                writeBig( path, { "Data\\INI\\Default\\GameData.ini" } );
+                return;
+        }
+        if (endsWithIgnoreCase( path, "/Textures.big" ))
+        {
+                writeBig( path, { "Art\\Textures\\TWWater01.dds" } );
+                const std::string terrain = path.substr( 0, path.size() - strlen( "Textures.big" ) ) + "Terrain.big";
+                if (access( terrain.c_str(), F_OK ) != 0)
+                        writeBig( terrain, { "Art\\Terrain\\test.tga" } );
+                return;
+        }
+        if (endsWithIgnoreCase( path, "/Terrain.big" ))
+        {
+                writeBig( path, { "Art\\Terrain\\test.tga" } );
+                return;
+        }
+        FILE *f = fopen( path.c_str(), "wb" );
+        if (f != NULL)
+        {
+                fputs( text, f );
+                fclose( f );
+        }
 }
 
 std::string real( const std::string &path )
@@ -93,6 +198,27 @@ void build()
 	file( at( "siblings/Zero Hour/INIZH.big" ) );				// the base game beside it
 	file( at( "siblings/Command & Conquer Generals/Textures.big" ) );
 	file( at( "notzh/readme.txt" ) );							// not Zero Hour at all
+	// Zero Hour detection is presence-only: an archive with a different index, an unparseable
+	// file and the reported implausible entry count are all accepted when the base game is valid.
+	file( at( "inizh-other/Textures.big" ) );
+	writeBig( at( "inizh-other/INIZH.big" ), { "Data\\INI\\Other.ini" } );
+	file( at( "inizh-garbage/Textures.big" ) );
+	writeText( at( "inizh-garbage/INIZH.big" ), "not a BIGF archive" );
+	file( at( "inizh-unusual/Textures.big" ) );
+	writeBigHeader( at( "inizh-unusual/INIZH.big" ), 12, 2264924160UL );
+	file( at( "inizh-garbage-nobase/readme.txt" ) );
+	writeText( at( "inizh-garbage-nobase/INIZH.big" ), "not a BIGF archive" );
+	file( at( "textures-garbage/INIZH.big" ) );
+	writeText( at( "textures-garbage/Textures.big" ), "not a BIGF archive" );
+	file( at( "textures-garbage/Terrain.big" ) );
+	file( at( "textures-unusual/INIZH.big" ) );
+	writeBigHeader( at( "textures-unusual/Textures.big" ), 12, 2264924160UL );
+	file( at( "textures-unusual/Terrain.big" ) );
+	// The Android launcher's staged copy: a folder name with the spaces and punctuation a Windows
+	// path has ("Command & Conquer (tm) Generals Zero Hour"), the base game inside it as the launcher
+	// stages a separately chosen one.
+	file( at( "staged/Command & Conquer (tm) Generals Zero Hour/INIZH.big" ) );
+	file( at( "staged/Command & Conquer (tm) Generals Zero Hour/ZH_Generals/Textures.big" ) );
 	file( at( "firstdecade/Command & Conquer(tm) Generals/Textures.big" ) );	// Generals' registered folder
 	file( at( "Fake.app/Contents/Resources/Overlay/zh/INIZH.big" ) );		// inside the app
 	file( at( "Fake.app/Contents/Resources/Overlay/zh/ZH_Generals/Textures.big" ) );
@@ -145,6 +271,24 @@ PosixInstallRequest request( const std::vector<std::string> &arguments, bool bun
 	return r;
 }
 
+/** The Android launcher's request: the staged copy it handed over as -root has to be the install, not
+	* merely a folder (PosixInstallRequest::validateArgumentRoot). */
+PosixInstallRequest strictRequest( const std::vector<std::string> &arguments, const char *home,
+	const std::string &registryFile )
+{
+	PosixInstallRequest r = request( arguments, true, home, registryFile );
+	r.validateArgumentRoot = true;
+	return r;
+}
+
+std::vector<std::string> rooted( const std::string &folder )
+{
+	std::vector<std::string> arguments;
+	arguments.push_back( "-root" );
+	arguments.push_back( folder );
+	return arguments;
+}
+
 // The stub chooser: answers from `answers` in turn ("" is Cancel) and keeps the reasons it was given
 struct Stub
 {
@@ -175,6 +319,15 @@ TEST(install_folder_validation_and_its_messages)
 	CHECK_EQ( PosixCheckInstallFolder( at( "siblings/Zero Hour" ), forbidden ), INSTALL_OK );	// "../Command & Conquer Generals"
 	CHECK_EQ( PosixCheckInstallFolder( at( "nobase" ), forbidden ), INSTALL_NO_BASE_GAME );
 	CHECK_EQ( PosixCheckInstallFolder( at( "notzh" ), forbidden ), INSTALL_NO_ZERO_HOUR );
+	// Zero Hour core detection is presence-only: no header/index check may reject INIZH.big.
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-other" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-garbage" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-unusual" ), forbidden ), INSTALL_OK );
+	// The base game's own checks are separate and still refuse a missing Generals archive.
+	CHECK_EQ( PosixCheckInstallFolder( at( "inizh-garbage-nobase" ), forbidden ), INSTALL_NO_BASE_GAME );
+	// Textures.big is detected by presence too; its header/index is not parsed.
+	CHECK_EQ( PosixCheckInstallFolder( at( "textures-garbage" ), forbidden ), INSTALL_OK );
+	CHECK_EQ( PosixCheckInstallFolder( at( "textures-unusual" ), forbidden ), INSTALL_OK );
 	CHECK_EQ( PosixCheckInstallFolder( at( "nowhere" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "whole/INIZH.big" ), forbidden ), INSTALL_NOT_A_FOLDER );
 	CHECK_EQ( PosixCheckInstallFolder( at( "Fake.app/Contents/Resources/Overlay/zh" ), forbidden ), INSTALL_INSIDE_THE_APP );
@@ -196,6 +349,88 @@ TEST(install_folder_validation_and_its_messages)
 	CHECK( PosixInstallCheckMessage( INSTALL_OK, "X" ).empty() );
 	printf( "  no Zero Hour: %s\n", noZeroHour.c_str() );
 	printf( "  no base game: %s\n", noBase.c_str() );
+}
+
+// The same layouts GameFolderValidator.java is tested on: one file, two readers, so the launcher
+// and the engine cannot disagree about what a complete installation is.
+TEST(install_layouts_match_the_launchers_shared_cases)
+{
+        build();
+        const char *casesPath = getenv( "ZH_INSTALL_CASES_FILE" );
+#ifdef ZH_INSTALL_CASES_FILE
+        if (casesPath == NULL || *casesPath == '\0')
+                casesPath = ZH_INSTALL_CASES_FILE;
+#endif
+        CHECK( casesPath != NULL && *casesPath != '\0' );
+        if (casesPath == NULL || *casesPath == '\0')
+                return;
+
+        FILE *cases = fopen( casesPath, "rb" );
+        CHECK( cases != NULL );
+        if (cases == NULL)
+                return;
+
+        char line[ 4096 ];
+        int lineNumber = 0;
+        int checked = 0;
+        while (fgets( line, sizeof( line ), cases ) != NULL)
+        {
+                ++lineNumber;
+                size_t length = strlen( line );
+                while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+                        line[--length] = '\0';
+                if (length == 0 || line[0] == '#')
+                        continue;
+
+                char *expected = line;
+                char *root = strchr( expected, '\t' );
+                if (root == NULL) { CHECK( false ); continue; }
+                *root++ = '\0';
+                char *files = strchr( root, '\t' );
+                if (files == NULL) { CHECK( false ); continue; }
+                *files++ = '\0';
+                const std::string listed = files;
+
+                char name[ 32 ];
+                snprintf( name, sizeof( name ), "case%d", lineNumber );
+                const std::string base = s_base + "/shared/" + name;
+                folder( base );
+                const bool listedTerrain = containsIgnoreCase( listed, "Terrain.big" );
+                char *relative = strtok( files, ";" );
+                while (relative != NULL)
+                {
+                        const std::string relativePath = relative;
+                        file( base + "/" + relativePath );
+                        // The fixture writer creates a sibling Terrain.big after a Textures.big so the
+                        // other fixtures stay valid.  A case that deliberately omits Terrain.big must
+                        // not get one for free.
+                        if (!listedTerrain && endsWith( relativePath, "Textures.big" ))
+                        {
+                                const std::string terrain = base + "/"
+                                        + relativePath.substr( 0, relativePath.size() - strlen( "Textures.big" ) )
+                                        + "Terrain.big";
+                                unlink( terrain.c_str() );
+                        }
+                        relative = strtok( NULL, ";" );
+                }
+
+                const std::string zeroHour = strcmp( root, "-" ) == 0 ? base : base + "/" + root;
+                PosixInstallCheck want = INSTALL_OK;
+                if (strcmp( expected, "NO_BASE_GAME" ) == 0)
+                        want = INSTALL_NO_BASE_GAME;
+                else if (strcmp( expected, "NO_ZERO_HOUR" ) == 0)
+                        want = INSTALL_NO_ZERO_HOUR;
+                else
+                        CHECK( strcmp( expected, "OK" ) == 0 );
+                const PosixInstallCheck check = PosixCheckInstallFolder( zeroHour, std::vector<std::string>() );
+                CHECK_EQ( check, want );
+                if (check != want)
+                        printf( "  case %d: %s rooted at %s: got %d, want %d\n",
+                                lineNumber, listed.c_str(), root, (int)check, (int)want );
+                ++checked;
+        }
+        fclose( cases );
+        CHECK_EQ( checked, 18 );
 }
 
 TEST(install_known_places_include_macos_steam_and_external_libraries)
@@ -405,6 +640,181 @@ TEST(install_chooser_asks_again_with_the_reason_and_can_be_cancelled)
 	r.chooserContext = &inside;
 	CHECK( !PosixChooseInstallRoot( r, choice ) );
 	CHECK( inside.reasons.size() == 2 && inside.reasons[1].find( "inside the game's own app" ) != std::string::npos );
+
+	const std::string remove = "rm -rf '" + s_base + "'";
+	if (system( remove.c_str() ) != 0)
+		printf( "  could not remove %s\n", s_base.c_str() );
+}
+
+TEST(install_root_from_the_arguments)
+{
+	build();
+	const std::string valid = registry( "valid.ini", "InstallPath = " + at( "whole" ) + "\n" );
+	PosixInstallChoice choice;
+
+	// 1. -root and a game folder: taken as given, nothing written
+	CHECK( PosixChooseInstallRoot( strictRequest( rooted( at( "whole" ) ), "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+	CHECK( !choice.writeInstallPath );
+	CHECK( choice.problem.empty() );
+
+	// 2. a folder whose name has spaces: the whole path, one argument
+	const std::string spaced = at( "staged/Command & Conquer (tm) Generals Zero Hour" );
+	CHECK( PosixChooseInstallRoot( strictRequest( rooted( spaced ), "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), spaced.c_str() );
+	CHECK( choice.root.find( ' ' ) != std::string::npos );
+
+	// 3. and one with the punctuation a Windows path has (& ( ) tm)
+	CHECK( choice.root.find( "& Conquer (tm)" ) != std::string::npos );
+
+	// 9. unrelated arguments before and after -root change nothing
+	std::vector<std::string> around;
+	around.push_back( "-headless" );
+	around.push_back( "-root" );
+	around.push_back( spaced );
+	around.push_back( "-faststats" );
+	CHECK( PosixChooseInstallRoot( strictRequest( around, "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), spaced.c_str() );
+
+	// the option is not case-sensitive, as none of the others is
+	std::vector<std::string> upper;
+	upper.push_back( "-ROOT" );
+	upper.push_back( at( "whole" ) );
+	CHECK( PosixChooseInstallRoot( strictRequest( upper, "emptyhome", "" ), choice ) );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+
+	// 10. two -root options: the first, deterministically; the second is not a second chance
+	std::vector<std::string> twice;
+	twice.push_back( "-root" );
+	twice.push_back( at( "whole" ) );
+	twice.push_back( "-root" );
+	twice.push_back( spaced );
+	CHECK( PosixChooseInstallRoot( strictRequest( twice, "emptyhome", "" ), choice ) );
+	CHECK_STR( choice.root.c_str(), at( "whole" ).c_str() );
+
+	// 4. no -root at all: on Android the start ends here, with the message that sends the player back to
+	//    the launcher (that sentence is compiled only into the Android build, so this one shows the
+	//    desktop's "no way to ask for it here" instead).  What both builds promise is that nothing is
+	//    resolved and the start fails.
+	CHECK( !PosixChooseInstallRoot( strictRequest( std::vector<std::string>(), "emptyhome", "" ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( !choice.problem.empty() );
+
+	// 5. -root with nothing after it: said, not ignored
+	std::vector<std::string> dangling;
+	dangling.push_back( "-root" );
+	CHECK( !PosixChooseInstallRoot( strictRequest( dangling, "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "-root" ) != std::string::npos );
+
+	// 6. an empty path
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( "" ), "home", valid ), choice ) );
+	CHECK( choice.problem.find( "empty" ) != std::string::npos );
+
+	// 7. a folder that does not exist: the explicit path is refused, never replaced
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "nowhere" ) ), "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "is not a folder" ) != std::string::npos );
+
+	// 8. a folder that is not the game: refused with the reason, and (11) not replaced by the valid
+	// Registry.ini or the known place this same home has
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "notzh" ) ), "home", valid ), choice ) );
+	CHECK( choice.root.empty() );
+	CHECK( choice.problem.find( "INIZH.big" ) != std::string::npos );
+
+	// the desktop's own contract is unchanged: a harness roots at a farm or a test folder, unvalidated
+	CHECK( PosixChooseInstallRoot( request( rooted( at( "notzh" ) ), true, "home", valid ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "notzh" ).c_str() );
+}
+
+TEST(install_root_explicit_generals)
+{
+	build();
+	PosixInstallChoice choice;
+
+	// Zero Hour alone plus a separately chosen base game: accepted, and the choice names both.
+	std::vector<std::string> arguments;
+	arguments.push_back( "-root" );
+	arguments.push_back( at( "nobase" ) );
+	arguments.push_back( "-generals" );
+	arguments.push_back( at( "firstdecade/Command & Conquer(tm) Generals" ) );
+	CHECK( PosixChooseInstallRoot( strictRequest( arguments, "emptyhome", "" ), choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), at( "nobase" ).c_str() );
+	// The engine finds a separately chosen base game through Registry.ini, so the caller must be told
+	// to record it; AndroidMain.cpp writes it before GameEngine::init reads it.
+	CHECK( choice.writeGeneralsInstallPath );
+	CHECK_STR( choice.generals.c_str(), real( at( "firstdecade/Command & Conquer(tm) Generals" ) ).c_str() );
+
+	// Without it the same folder is refused for the missing base game.
+	CHECK( !PosixChooseInstallRoot( strictRequest( rooted( at( "nobase" ) ), "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
+	// An explicit -generals folder is authoritative: an invalid one is refused even when a
+	// valid base game is beside Zero Hour, rather than silently substituted.
+	std::vector<std::string> explicitWrong;
+	explicitWrong.push_back( "-root" );
+	explicitWrong.push_back( at( "siblings/Zero Hour" ) );
+	explicitWrong.push_back( "-generals" );
+	explicitWrong.push_back( at( "notzh" ) );
+	CHECK( !PosixChooseInstallRoot( strictRequest( explicitWrong, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
+	// A -generals folder with no Textures.big is refused, with the folder named.
+	std::vector<std::string> wrong;
+	wrong.push_back( "-root" );
+	wrong.push_back( at( "nobase" ) );
+	wrong.push_back( "-generals" );
+	wrong.push_back( at( "notzh" ) );
+	CHECK( !PosixChooseInstallRoot( strictRequest( wrong, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "Textures.big" ) != std::string::npos );
+
+	// -generals with nothing after it is said, not ignored.
+	std::vector<std::string> dangling;
+	dangling.push_back( "-root" );
+	dangling.push_back( at( "nobase" ) );
+	dangling.push_back( "-generals" );
+	CHECK( !PosixChooseInstallRoot( strictRequest( dangling, "emptyhome", "" ), choice ) );
+	CHECK( choice.problem.find( "-generals" ) != std::string::npos );
+}
+
+TEST(install_arguments_from_sdl_argv)
+{
+	build();
+	PosixInstallChoice choice;
+
+	// What SDL3's nativeRunMain builds for SDL_RunApp (src/core/android/SDL_android.c): argv[0] is
+	// "app_process", then one entry per Java string, whole and in order.  None of it belongs to the
+	// engine: argv[0] is dropped and the rest is copied.
+	char arg0[] = "app_process";
+	char arg1[] = "-root";
+	char arg2[] = "/data/user/0/io.github.olcayseygan.ZeroHourReforged/files/game/Command & Conquer (tm) Generals Zero Hour";
+	char arg3[] = "-headless";
+	char *argv[] = { arg0, arg1, arg2, arg3, NULL };
+
+	const std::vector<std::string> arguments = PosixInstallArguments( 4, argv );
+	CHECK_EQ( arguments.size(), (size_t)3 );
+	CHECK_STR( arguments[0].c_str(), "-root" );
+	CHECK_STR( arguments[1].c_str(), arg2 );
+	CHECK_STR( arguments[2].c_str(), "-headless" );
+	CHECK_STR( argv[0], "app_process" );            // nothing was consumed, split or reordered
+
+	CHECK( PosixInstallArguments( 1, argv ).empty() );      // the executable's name alone
+	CHECK( PosixInstallArguments( 0, NULL ).empty() );
+
+	// The same shape, resolved against a staged folder that exists on this host.
+	const std::string staged = at( "staged/Command & Conquer (tm) Generals Zero Hour" );
+	PosixInstallRequest r = strictRequest( std::vector<std::string>(), "emptyhome", "" );
+	r.arguments = PosixInstallArguments( 4, argv );
+	r.arguments[1] = staged;
+	CHECK( PosixChooseInstallRoot( r, choice ) );
+	CHECK_EQ( choice.source, ROOT_FROM_ARGUMENT );
+	CHECK_STR( choice.root.c_str(), staged.c_str() );
+	CHECK( choice.problem.empty() );
 
 	const std::string remove = "rm -rf '" + s_base + "'";
 	if (system( remove.c_str() ) != 0)

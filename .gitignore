@@ -29,5 +29,32 @@ AGENTS.md
 **/Tools/wnd/
 build64/
 
+# The Android NDK build tree (Tools/build-android.sh) and the agent's own working notes.
+build-android/
+.openhands/
+
 # JetBrains IDE settings
 .idea/
+
+# The android/ Gradle project is generated: Tools/android-packages.sh writes its build files, stages
+# the Java, the native libraries, the assets (which carry the whole overlay) and the SDK paths, and
+# then runs Gradle in it.  Only the sources under GeneralsMD/Code/Main and the SDL Java glue are
+# tracked; committing the outputs put a 300MB libgenerals.so and the staged overlay in the history.
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/gradlew
+android/gradlew.bat
+android/gradle/
+android/build.gradle.kts
+android/settings.gradle.kts
+android/gradle.properties
+android/app/build.gradle.kts
+android/app/src/main/AndroidManifest.xml
+android/app/src/main/java/
+android/app/src/main/jniLibs/
+android/app/src/main/res/
+android/app/src/main/assets/overlay/
+android/app/src/main/assets/overlay-manifest.txt
+artifacts/

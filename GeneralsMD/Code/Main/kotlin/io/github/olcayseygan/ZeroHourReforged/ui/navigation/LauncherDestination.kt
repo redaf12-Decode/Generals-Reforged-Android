@@ -1,0 +1,56 @@
+/*
+**      Command & Conquer Generals Zero Hour(tm)
+**      Copyright 2025 Electronic Arts Inc.
+**
+**      This program is free software: you can redistribute it and/or modify
+**      it under the terms of the GNU General Public License as published by
+**      the Free Software Foundation, either version 3 of the License, or
+**      (at your option) any later version.
+**
+**      This program is distributed in the hope that it will be useful,
+**      but WITHOUT ANY WARRANTY; without even the implied warranty of
+**      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**      GNU General Public License for more details.
+**
+**      You should have received a copy of the GNU General Public License
+**      along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package io.github.olcayseygan.ZeroHourReforged.ui.navigation
+
+import androidx.annotation.StringRes
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.olcayseygan.ZeroHourReforged.R
+
+/**
+ * The three destinations of the launcher's bottom bar.
+ *
+ * <p>An enum rather than three booleans or three hand-built bar items, because the bar, the screen
+ * switch and the saved selection all have to agree on the same set: a member added here appears in
+ * the bar and gets a page, and there is no fourth place to forget. Declaration order is the bar's
+ * order, with Home first - the screen the player opens the application for.
+ *
+ * <p>Icons come from Material's `icons-core` set (Home, Settings, Info), which Compose already
+ * ships, so the bar adds no dependency and no new artwork. They are the same three shapes the
+ * reference launcher draws with its own vectors: a house, a gear, and a circled information mark.
+ *
+ * @property labelRes the short label drawn under the icon.
+ * @property icon the icon drawn above it.
+ */
+internal enum class LauncherDestination(
+    @StringRes val labelRes: Int,
+    val icon: ImageVector,
+) {
+    /** The game launcher: play, the game folder, and the installation's state. */
+    HOME(R.string.nav_home, Icons.Filled.Home),
+
+    /** The application's preferences: language and appearance. */
+    SETTINGS(R.string.nav_settings, Icons.Filled.Settings),
+
+    /** About the application, how to use it, and the support screens. */
+    HELP(R.string.nav_help, Icons.Filled.Info),
+}

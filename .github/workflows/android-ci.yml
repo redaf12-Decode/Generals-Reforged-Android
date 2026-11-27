@@ -157,17 +157,54 @@ jobs:
       - name: Install APK
         run: |
           adb install -r build-android/ZeroHourReforged.apk
-          adb shell pm grant io.github.olcayseygan.ZeroHourReforged android.permission.MANAGE_EXTERNAL_STORAGE || true
+          # All files access is declared: the picker browses real folders and the engine reads the
+          # selected installation where it is.  Nothing is copied into the app.
 
-      # --- Run headless test (E1 replay check) ---
-      - name: Run headless test
+      # --- Launcher smoke test ---
+      # The launcher/setup screen is the application's entry point, and the game is started by it
+      # with the folder the player chose. With no folder on a fresh emulator, a direct game start
+      # must come straight back to the launcher instead of running the engine.
+      - name: Launcher smoke test
         run: |
-          # Run the game in headless mode with a quick test
+          set -x
+          adb logcat -c
+          adb shell am start -W \
+            -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
+          sleep 3
+          adb shell dumpsys activity activities \
+            | grep -F "io.github.olcayseygan.ZeroHourReforged/.SetupActivity" \
+            || { echo "::error::the launcher did not come up"; exit 1; }
           adb shell am start \
-            -n io.github.olcayseygan.ZeroHourReforged/android.app.NativeActivity \
-            --es "args" "-offscreen -xres 800 -yres 600 -nologo -novideo -noaudio -headless"
-          # Wait for test to complete (timeout after 120s)
-          timeout 120 adb logcat -d -s ZeroHourReforged:V *:S | grep -E "(generals:|ZeroHourReforged|libgenerals)" || true
+            -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
+          sleep 5
+          timeout 60 adb logcat -d -s GeneralsAndroid:V \
+            | grep -F "returning to the launcher" \
+            || { echo "::error::a game start without a folder did not return to the launcher"; exit 1; }
+
+      # --- Verify the launcher manifest ---
+      - name: Verify launcher manifest
+        run: |
+          BT="$(ls -d /opt/android-sdk/build-tools/* | sort -V | tail -1)"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml \
+            build-android/ZeroHourReforged.apk > manifest.xmltree
+          cat manifest.xmltree
+          grep -F "SetupActivity" manifest.xmltree
+          grep -F "NativeActivity" manifest.xmltree
+          grep -F "CompatibilityActivity" manifest.xmltree
+          grep -F "\":game\"" manifest.xmltree
+          # The system requirements screen the launcher opens, and the theme each Activity draws
+          # on.  xmltree prints android:theme as a compiled resource id, so the ids are resolved
+          # back to names by the verifier rather than grepped for the style names.
+          python3 GeneralsMD/Code/Tools/verify-android-themes.py \
+            --apk build-android/ZeroHourReforged.apk --aapt "$BT/aapt"
+          grep -F "android.intent.category.LAUNCHER" manifest.xmltree
+          # The picker browses real folders; the engine reads the selected installation in place.
+          grep -q "MANAGE_EXTERNAL_STORAGE" manifest.xmltree \
+            || { echo "::error::the APK does not declare MANAGE_EXTERNAL_STORAGE"; exit 1; }
+          if grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE" manifest.xmltree; then
+            echo "::error::the APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
+            exit 1
+          fi
 
       # --- Collect logs ---
       - name: Collect logs
@@ -220,11 +257,19 @@ jobs:
             exit 1
           }
 
-          # Check for required libraries
-          unzip -l ZeroHourReforged.apk | grep -E "libgenerals\.so" || echo "WARNING: libgenerals.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libSDL3\.so" || echo "WARNING: libSDL3.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libc\+\+_shared\.so" || echo "WARNING: libc++_shared.so not found"
-          unzip -l ZeroHourReforged.apk | grep -E "libminiaudio" || echo "INFO: miniaudio linked statically (expected)"
+          # Only libgenerals.so and the C++ runtime are expected as separate libraries.  SDL3,
+          # freetype, glslang, SPIRV-Cross, mbedTLS, miniaudio and GameSpy are static archives in
+          # the game target; their absence from the APK is correct, not a warning.  The packaging
+          # script's DT_NEEDED audit is the authority for the full dependency list.
+          unzip -l ZeroHourReforged.apk | grep -q -E "libgenerals\.so" || {
+            echo "ERROR: libgenerals.so not found"
+            exit 1
+          }
+          unzip -l ZeroHourReforged.apk | grep -q -E "libc\+\+_shared\.so" || {
+            echo "ERROR: libc++_shared.so not found"
+            exit 1
+          }
+          echo "INFO: SDL3, freetype, glslang, SPIRV-Cross, mbedTLS, miniaudio and GameSpy are statically linked into libgenerals.so"
 
       - name: Verify APK signing
         run: |

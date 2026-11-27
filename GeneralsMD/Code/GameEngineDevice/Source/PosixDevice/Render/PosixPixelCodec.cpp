@@ -24,13 +24,6 @@
 #include <math.h>
 #include <string.h>
 
-#if defined(ZH_PLATFORM_ANDROID)
-#include <android/log.h>
-#define LOG_TAG "ZeroHourReforged"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-#endif
-
 namespace {
 
 inline float unorm( uint32_t value, unsigned int bits )
@@ -310,48 +303,3 @@ PosixColor posixColorFromD3DColor( D3DCOLOR color )
 	return out;
 }
 
-#if defined(ZH_PLATFORM_ANDROID)
-
-/** Android-specific ASTC format detection */
-bool posixIsASTCFormat( D3DFORMAT format )
-{
-    // ASTC formats are mapped to D3DFORMAT values in the renderer
-    // These are custom format values for Android
-    switch (format) {
-        case 0x8C00: // D3DFMT_ASTC_4x4
-        case 0x8C01: // D3DFMT_ASTC_5x4
-        case 0x8C02: // D3DFMT_ASTC_5x5
-        case 0x8C03: // D3DFMT_ASTC_6x5
-        case 0x8C04: // D3DFMT_ASTC_6x6
-        case 0x8C05: // D3DFMT_ASTC_8x5
-        case 0x8C06: // D3DFMT_ASTC_8x6
-        case 0x8C07: // D3DFMT_ASTC_8x8
-        case 0x8C08: // D3DFMT_ASTC_10x5
-        case 0x8C09: // D3DFMT_ASTC_10x6
-        case 0x8C0A: // D3DFMT_ASTC_10x8
-        case 0x8C0B: // D3DFMT_ASTC_10x10
-        case 0x8C0C: // D3DFMT_ASTC_12x10
-        case 0x8C0D: // D3DFMT_ASTC_12x12
-            return true;
-        default:
-            return false;
-    }
-}
-
-/** Decode ASTC block to RGBA pixels
- *  This is a simplified decoder - for production, use a proper ASTC library like astcenc
- */
-bool posixDecodeASTCBlock( D3DFORMAT format, const void *block, int width, int height, PosixColor *out )
-{
-    // For now, return false to indicate ASTC decoding is not implemented
-    // In production, this would use astcenc or similar library
-    LOGW("ASTC decoding not implemented for format 0x%X", format);
-    
-    // Fill with magenta as placeholder
-    for (int i = 0; i < width * height; ++i) {
-        out[i] = { 1.0f, 0.0f, 1.0f, 1.0f };
-    }
-    return false;
-}
-
-#endif // ZH_PLATFORM_ANDROID

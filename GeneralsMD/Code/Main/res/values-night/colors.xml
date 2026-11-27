@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The dark counterparts of the window colours. The platform's pre-Compose window uses these
+    through the -night qualifier; Compose reads its own scheme.
+
+    Copyright 2026 İlyas Akın
+    GPL-3.0-or-later
+-->
+<resources>
+    <!-- Matches BrandPalette.DarkBackground. -->
+    <color name="window_background">#FF101215</color>
+    <!-- Matches BrandPalette.DarkSurface, used for the app bar strip behind the status bar. -->
+    <color name="window_surface">#FF16181C</color>
+    <!-- Matches BrandPalette.DarkBackground, the splash screen's backdrop. -->
+    <color name="window_splash_background">#FF101215</color>
+</resources>

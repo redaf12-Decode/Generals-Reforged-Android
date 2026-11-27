@@ -333,6 +333,9 @@ private:
 	unsigned int NotShownTotal;		///< and since the frame was made
 	unsigned int ShownWidth;		///< the swapchain's size at the last Present that had one, which stderr gives
 	unsigned int ShownHeight;		///< whenever it changes: the back buffer is scaled to it
+	bool FirstFrameLogged;		///< the first presented frame has been reported (Stage 3's evidence)
+	bool SwapchainLostLogged;	///< the last acquire had no texture, so the surface is gone; reported once
+	bool FrameFailedLogged;		///< a frame's draws or gamma pass failed; reported once
 	/// The mid-frame flushes still in flight, oldest first.  Each holds its command buffer, and on Direct3D 12
 	/// the two descriptor heaps SDL gives every command buffer, until the GPU is done with it.  Unbounded, a
 	/// slow GPU can let them pile up until the driver makes no more heaps; FlushLimit bounds them.
