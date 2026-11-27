@@ -3230,6 +3230,31 @@ if(ZH_GAME_DATA)
   set_tests_properties(test_bigfilesystem PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
 endif()
 
+# The models and fork textures the multiplayer checksum hashes (Common/ModelChecksums.cpp), over the
+# real PosixLocalFileSystem, the real ArchiveFileSystem and the real XferCRC, with archives that
+# serve bytes from memory.  Two things are checked: what the checksum means (the loose master over
+# both archives, a changed file read again, an unreadable one never vouched for) and what a start
+# costs.  That second half is the reason it exists: on a phone the pass used to ask the file system
+# eleven times per model - 15.4 seconds of black screen for 9,555 models whose bytes were all in the
+# cache already - and the counters here say a start asks about a folder and a source file, never
+# about a model.  POSIX only: it is built from PosixLocalFileSystem, and the defect was Android's.
+if(ZH_PLATFORM_POSIX)
+  add_executable(test_modelchecksums ${TESTS}/test_modelchecksums.cpp ${TESTS}/test_modelchecksums_stubs.cpp
+    ${ZH_POSIXLFS_SOURCES_NO_MAIN}
+    ${GE}/Source/Common/ModelChecksums.cpp
+    ${GE}/Source/Common/System/Xfer.cpp ${GE}/Source/Common/System/XferCRC.cpp
+    ${GE}/Source/Common/System/ArchiveFileSystem.cpp ${GE}/Source/Common/System/ArchiveFile.cpp
+    ${GE}/Source/Common/System/StreamingArchiveFile.cpp
+    ${GE}/Source/Common/crc.cpp)
+  target_include_directories(test_modelchecksums PRIVATE
+    $<TARGET_PROPERTY:gameengine,INCLUDE_DIRECTORIES> ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+  target_compile_definitions(test_modelchecksums PRIVATE $<TARGET_PROPERTY:gameengine,COMPILE_DEFINITIONS>
+    ZH_EAGER_VTABLE_STUB_NO_POOL)
+  set_target_properties(test_modelchecksums PROPERTIES CXX_STANDARD 17)
+  target_link_libraries(test_modelchecksums PRIVATE test_harness wwlib wwdebug)
+  add_test(NAME test_modelchecksums COMMAND test_modelchecksums)
+endif()
+
 # The POSIX half of the Wine listing oracle (Tests/fs_oracle.cpp; its Windows half is built with
 # mingw-w64 and run under Wine, as C1 did).
 add_executable(fs_oracle ${TESTS}/fs_oracle.cpp)

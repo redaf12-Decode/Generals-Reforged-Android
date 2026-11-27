@@ -76,6 +76,7 @@ extern "C" void AndroidRunStage(const char *state, const char *detail);
 #if defined(ZH_PLATFORM_ANDROID)
 extern "C" void AndroidCrashLogLine(const char *text);
 #endif
+#include "Common/ModelChecksums.h"
 #include "Common/MatchHistory.h"
 #include "Common/MessageStream.h"
 #include "Common/ThingFactory.h"
@@ -167,7 +168,6 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "GameNetwork/GeneralsOnline/OnlineBridge.h"
 
 #include "Common/version.h"
-#include "BuildFingerprint.h"		// ZH_BUILD_FINGERPRINT: ModelChecksums.txt is kept per build
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -332,232 +332,44 @@ static void checksumFileContents( XferCRC &xferCRC, const char *path )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** What a model's bytes hashed to, and the size and write time of the file they were read out of:
-	* the archive the model resolved to, or the loose model itself. */
-//-------------------------------------------------------------------------------------------------
-struct ModelChecksum
-{
-	FileInfo source;
-	UnsignedInt crc;
-};
-typedef std::map<std::string, ModelChecksum> ModelChecksumMap;	///< keyed "source|model"
-
-static const char *MODEL_CHECKSUM_CACHE = "ModelChecksums.txt";
-static const Int MODEL_CHECKSUM_LINE_LENGTH = 1024;
-
-/* The first line names the format; a file without it, or of another format, is read as no file at all.
-         v4.0.0 trusted every line on size and write time alone, so the folder in Documents, which outlives
-         every reinstall, carried a model's CRC from one install into the next, and a clean install was
-         refused every online join as "another version" until the player deleted the folder.  Format 2 keys
-         a line on the archive's full path, so two installs sharing one folder no longer share lines.
-
-         Format 3 drops the build fingerprint this line used to carry.  It made every APK update throw the
-         whole cache away and read all 375 MB of models again - seconds of black screen on a phone - while
-         the per-line key (the source's full path, size and write time) already proves whether the bytes
-         behind a model are the ones that were hashed.  A build that changes how a model resolves changes
-         that key and misses; one that changes how the CRC is computed must bump this number. */
-static const Int MODEL_CHECKSUM_FORMAT = 3;
-
-static AsciiString modelChecksumCacheHeader( void )
-{
-	AsciiString header;
-	header.format( "ModelChecksums %d", MODEL_CHECKSUM_FORMAT );
-	return header;
-}
-
-/** The source as the line keys it: the archive or loose model's full path, not the one relative to the
-	* install the file system mounted it under. */
-static AsciiString modelChecksumSourceKey( const AsciiString &source )
-{
-	const char *s = source.str();
-	if (s[0] == '\\' || s[0] == '/' || (s[0] != 0 && s[1] == ':'))
-		return source;
-	AsciiString full = TheLocalFileSystem->getCurrentDirectory();
-#if defined(_WIN32)
-	full.concat( '\\' );
-#else
-	full.concat( '/' );
-#endif
-	full.concat( source );
-	return full;
-}
-
-static AsciiString modelChecksumCachePath( void )
-{
-	AsciiString path = TheGlobalData->getPath_UserData();
-	path.concat( MODEL_CHECKSUM_CACHE );
-	return path;
-}
-
-static ModelChecksumMap readModelChecksumCache( void )
-{
-	ModelChecksumMap cache;
-	FILE *cacheFile = zh_fopen( modelChecksumCachePath().str(), "r" );
-	if (cacheFile == NULL)
-		return cache;		// the first start on this machine, or the file was deleted
-
-	char line[MODEL_CHECKSUM_LINE_LENGTH];
-	AsciiString header;
-	if (fgets( line, sizeof( line ), cacheFile ))
-	{
-		header = line;
-		header.trim();
-	}
-	if (header != modelChecksumCacheHeader())
-	{
-		DEBUG_LOG(( "ModelChecksums.txt is from another build or format ('%s'); every model is read again\n", header.str() ));
-		fclose( cacheFile );
-		return cache;
-	}
-	while (fgets( line, sizeof( line ), cacheFile ))
-	{
-		ModelChecksum entry;
-		Int keyOffset = 0;
-		if (sscanf( line, "%x %d %d %d %d %n", &entry.crc, &entry.source.sizeHigh, &entry.source.sizeLow,
-				&entry.source.timestampHigh, &entry.source.timestampLow, &keyOffset ) != 5)
-			continue;		// a torn line from a copy killed mid-write reads again from the model
-
-		std::string key( line + keyOffset );
-		key.erase( key.find_last_not_of( "\r\n" ) + 1 );
-		cache[key] = entry;
-	}
-	fclose( cacheFile );
-	return cache;
-}
-
-/** Written beside and moved over the old one, so a second copy starting at the same moment reads
-	* one whole file or the other and never half of each. */
-static void writeModelChecksumCache( const ModelChecksumMap &cache )
-{
-	AsciiString finalPath = modelChecksumCachePath();
-	AsciiString scratchPath;
-#if defined(_WIN32)
-	scratchPath.format( "%s.%u", finalPath.str(), (UnsignedInt)GetCurrentProcessId() );
-#else
-	scratchPath.format( "%s.%u", finalPath.str(), (UnsignedInt)getpid() );
-#endif
-
-	FILE *cacheFile = zh_fopen( scratchPath.str(), "w" );
-	if (cacheFile == NULL)
-		return;		// a read-only user folder costs the next start a full read, nothing else
-
-	fprintf( cacheFile, "%s\n", modelChecksumCacheHeader().str() );
-	for( ModelChecksumMap::const_iterator it = cache.begin(); it != cache.end(); ++it )
-	{
-		const ModelChecksum &entry = it->second;
-		fprintf( cacheFile, "%08X %d %d %d %d %s\n", entry.crc, entry.source.sizeHigh, entry.source.sizeLow,
-			entry.source.timestampHigh, entry.source.timestampLow, it->first.c_str() );
-	}
-	fclose( cacheFile );
-	if (!TheLocalFileSystem->moveFileReplacing( scratchPath.str(), finalPath.str() ))
-		TheLocalFileSystem->deleteFile( scratchPath.str() );		// another copy holds it open; its own write will do
-}
-
-static Bool isSameFile( const FileInfo &left, const FileInfo &right )
-{
-	return left.sizeHigh == right.sizeHigh && left.sizeLow == right.sizeLow
-		&& left.timestampHigh == right.timestampHigh && left.timestampLow == right.timestampLow;
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Every model's bones place fire points, turret pivots and dock positions in logic, so a model
-	* that differs between two machines splits their match.  Each model's bytes go into the checksum
-	* as retail resolves it: a loose model beats every archive, and a later patch archive beats an
-	* earlier one, but a model in the fork's Reforged*.big counts as the retail copy it covers.  So
-	* the rebuilt models are a download a player may skip or switch off (Options > Detailed Models)
-	* and Classic Graphics, which mounts none of them, keeps the same checksum.  That holds because
-	* Tools/artpack.py only packs a model that keeps every retail bone where retail has it: what the
-	* logic reads of a model is its bones, never its meshes.
-	* Reading all of them is about 375 MB, so what a model hashed to is kept in the user folder
-	* against the size and write time of the file it came from, and read again only when that file
-	* changes.
-	* The fork's own loose textures go in after the models, loose only and through the same cache: of a
-	* name EA ships, the fork's copy is the one loose file the game draws (FileSystem::looseTextureRefused),
-	* so an edited one has to refuse the join like an edited model. */
+/** The models and the fork's loose textures, hashed into the multiplayer checksum as retail resolves
+		* them.  ModelChecksums.cpp does the work and times each part of it; this writes the start-up lines,
+		* so a phone that spends seconds here says which part spent them.  The lines are the ones
+		* docs/porting/startup-diagnostics.md reads: MODEL_CRC_CACHE_OPEN, _CACHE_READ, _CACHE_PARSE,
+		* _MODEL_ENUMERATION, _CACHE_LOOKUP, _FILE_METADATA, _CACHE_VALIDATION, _CRC_CALCULATION,
+		* _CACHE_UPDATE, _CACHE_WRITE, and _TOTAL over all of them. */
 //-------------------------------------------------------------------------------------------------
 static void checksumModels( XferCRC &xferCRC )
 {
-	FilenameList models;
-	TheFileSystem->getFileListInDirectory( AsciiString( "Art\\W3D\\" ), AsciiString( "*.w3d" ), models, TRUE );
-	std::vector<AsciiString> files( models.begin(), models.end() );
-	const size_t modelCount = files.size();
-	const std::set<std::string> &forkTextures = FileSystem::forkTextures();
-	for( std::set<std::string>::const_iterator it = forkTextures.begin(); it != forkTextures.end(); ++it )
-	{
-		AsciiString texture( "art\\textures\\" );
-		texture.concat( it->c_str() );
-		files.push_back( texture );
-	}
+		ModelChecksumReport report;
+		// the user folder, the one place a phone lets the game write: the cache outlives every exit
+		checksumModelsInto( xferCRC, FileSystem::forkTextures(), TheGlobalData->getPath_UserData(), &report );
 
-	const long long started = Clock_Ticks();
-	const ModelChecksumMap cache = readModelChecksumCache();
-	ModelChecksumMap current;
-	Int modelsRead = 0, modelsCounted = 0;
-
-	for( size_t i = 0; i < files.size(); ++i )
-	{
-		AsciiString model = files[i];
-		model.toLower();
-
-		const Bool loose = TheLocalFileSystem->doesFileExist( model.str() );
-		// a fork texture with no loose copy is drawn from nowhere the CRC could vouch for: left out
-		AsciiString source = loose ? model
-			: i < modelCount ? TheArchiveFileSystem->getRetailArchiveFilenameForFile( model ) : AsciiString::TheEmptyString;
-		if (source.isEmpty())
-			continue;		// only a Reforged archive has it, so a player without one has nothing to hash
-		++modelsCounted;
-
-		ModelChecksum entry;
-		Bool sourceKnown = TheLocalFileSystem->getFileInfo( source, &entry.source );
-
-		std::string key( modelChecksumSourceKey( source ).str() );
-		key.append( "|" );
-		key.append( model.str() );
-
-		ModelChecksumMap::const_iterator cached = cache.find( key );
-		if (sourceKnown && cached != cache.end() && isSameFile( cached->second.source, entry.source ))
+		char detail[ 512 ];
+		for( Int stage = 0; stage < MODEL_CRC_STAGE_COUNT; ++stage )
 		{
-			entry.crc = cached->second.crc;
+				const ModelChecksumStageReport &part = report.stages[ stage ];
+				snprintf( detail, ARRAY_SIZE( detail ),
+						"ms=%.1f models=%d hits=%d misses=%d metadata_ops=%d reads=%d bytes=%lld rejected=%d",
+						part.ms, part.models, part.hits, part.misses, part.metadataOps, part.reads, part.bytes,
+						part.rejected );
+				ZH_STAGE( modelChecksumStageName( stage ), "ok", detail );
 		}
-		else
+		// a few of the lines that were not reused, never all 9,555 of them
+		for( Int i = 0; i < report.exampleCount; ++i )
 		{
-			// the loose master, never the Reforged batch copy TheFileSystem may hand the renderer instead
-			File *file = loose ? TheLocalFileSystem->openFile( model.str(), File::READ ) : TheArchiveFileSystem->openRetailFile( model );
-			if (file != NULL)
-			{
-				Int fileSize = file->size();
-				char *contents = file->readEntireAndClose();
-				CRC modelCRC;
-				modelCRC.computeCRC( contents, fileSize );
-				delete [] contents;
-				entry.crc = modelCRC.get();
-				++modelsRead;
-			}
-			else
-			{
-				// There but not readable: a build's copy into Run\Art\W3D holding it, a lock, no rights.
-				// Its name goes in with no bytes, so this start's CRC refuses every join rather than
-				// vouching for a file nobody read, and it stays out of the cache to be read next start.
-				DEBUG_LOG(( "INI CRC: %s would not open; counted as unread, so this start's CRC matches no one's\n", model.str() ));
-				entry.crc = 0;
-				sourceKnown = FALSE;
-			}
+				snprintf( detail, ARRAY_SIZE( detail ), "model=%s reason=%s", report.examples[ i ].model,
+						report.examples[ i ].reason );
+				ZH_STAGE( "MODEL_CRC_REJECTED", "ok", detail );
 		}
-		if (sourceKnown)
-			current[key] = entry;
 
-		xferCRC.xferUser( const_cast<char *>( model.str() ), model.getLength() );
-		xferCRC.xferUnsignedInt( &entry.crc );
-	}
-
-	if (modelsRead > 0)
-		writeModelChecksumCache( current );
-	char detail[256];
-	snprintf( detail, ARRAY_SIZE( detail ), "models=%d read=%d cached=%d ms=%.1f", modelsCounted, modelsRead,
-			modelsCounted - modelsRead, ticksToMs( Clock_Ticks() - started ) );
-	ZH_STAGE( "MODEL_CRC", "ok", detail );
-	DEBUG_LOG(( "INI CRC covers %d models and fork textures, %d of them read this start: %s\n",
-			modelsCounted, modelsRead, detail ));
+		// the one line to read first: plain words, then the same numbers a tool can parse
+		snprintf( detail, ARRAY_SIZE( detail ), "Model cache validation: %.1f s models=%d cached=%d read=%d loose=%d sources=%d",
+				report.stages[ MODEL_CRC_TOTAL ].ms / 1000.0f, report.models, report.cached, report.read,
+				report.looseModels, report.sources );
+		ZH_STAGE( "MODEL_CRC", "ok", detail );
+		DEBUG_LOG(( "INI CRC covers %d models and fork textures, %d of them read this start: %s\n",
+				report.models, report.read, detail ));
 }
 
 Int GameEngine::getFramesPerSecondLimit( void )

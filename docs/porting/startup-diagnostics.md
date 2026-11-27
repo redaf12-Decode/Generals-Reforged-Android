@@ -178,8 +178,9 @@ STARTUP stage=INI_SLOW_FILE result=ok ... file=Data\INI\Object/... ms=
 that follow it, and `postProcessLoadAll` writes one `POSTPROCESS` line per
 subsystem.  `ENGINE_INIT`'s 8.5 s is the sum of those lines, and the largest one
 names the subsystem to look at.  `checksumFileContents` writes `INI_CRC_FILE`
-(file, bytes, ms) and `checksumModels` writes `MODEL_CRC` (models counted, how
-many were read, how many came from the cache, ms).
+(file, bytes, ms), and `checksumModels` writes `MODEL_CRC` - models counted, how many
+came from the cache, how many were read, the source files, ms - over eleven
+`MODEL_CRC_*` stage lines that split that time up (see below).
 
 **The model checksum cache was rebuilt after every APK update.**
 `checksumModels` hashes every model the game ships - about 375 MB - the first
@@ -192,6 +193,93 @@ on the next launch.  The fingerprint is gone (format 3); the per-line key is wha
 decides, and it is enough: a build that changes which archive a model comes from
 changes the key.  A build that changes how the CRC itself is computed must still
 bump `MODEL_CHECKSUM_FORMAT`, which is stated at its definition.
+
+### The 15.4 seconds inside `MODEL_CRC`
+
+The device log named both the stage and the shape of the problem in one line:
+
+```
+STARTUP stage=MODEL_CRC result=ok models=9555 read=0 cached=9555 ms=15407.8
+```
+
+Every model was already in the cache, nothing was read, and the stage still took 15.4 s -
+76% of a 20.2 s native start.  The time was not in the reading.  It was in the asking.
+
+**What the pass asked, per model.**  For each model, `checksumModels` decided three
+things: whether a loose file answered for it (`doesFileExist`, which resolves the name
+through every root), what size and write time its source file had (`getFileInfo` on the
+archive or on the loose model), and what the current directory was (the cache line's key
+is built from an absolute path).  None of those answers depends on the model: every model
+in `W3DZH.big` has the same source file, and "is this loose?" is a property of
+`Art\W3D`, not of `AVTank.w3d`.  Measured over the same resolver and the same tree shape
+(9,555 models in 20 archives) that was **11 file-system metadata calls per model, about
+105,000 for one start**.  On emulated storage a metadata call costs on the order of a
+tenth of a millisecond, which is the 15.4 s.
+
+**What it asks now.**  The questions are the same; they are asked once for the thing that
+answers them:
+
+| question | before | after |
+| --- | --- | --- |
+| which models are loose | `doesFileExist` per model (7 `lstat` each) | one listing of `Art\W3D`, one of `Art\Textures` |
+| the source file's size and write time | `getFileInfo` per model | once per source file: 20 for 9,555 models |
+| the current directory | `getcwd` per model | once |
+| the cache file | a line at a time, `sscanf` over five fields | read whole, `strtol` over five fields |
+
+Nothing about the checksum changed: the same models in the same order, the same bytes,
+the same CRC.  A line is still reused only when the source file's size and write time are
+unchanged, so a genuinely changed file is read again.  A model that would not open is
+still counted with no bytes - refusing every join rather than vouching for a file nobody
+read - and is still kept *out* of the cache, so the next start tries it again.
+
+**Host measurement** (x86, tmpfs; a phone's storage is a hundred times slower per call,
+which is why the ratio is the result and the milliseconds are not):
+
+| | before | after |
+| --- | --- | --- |
+| file-system calls, 9,555 models in 20 archives | 28,665 engine calls (~105,000 syscalls) | 20 metadata reads, 2 listings |
+| `MODEL_CRC`, second start (every line reused) | 184 ms | 27 ms |
+| `MODEL_CRC`, first start (all 9,555 read) | - | 43 ms |
+| `MODEL_CRC` on the device | 15,408 ms, reported | not measured here |
+
+The "before" row is the old code itself, not an estimate: with the per-model probe and
+the per-model metadata read put back, the same 9,555 models reach **the same CRC
+(`69EE2A56`)** in 184 ms instead of 27.  The rule is unchanged and so is the number; only
+the number of times it is asked about a file changed.
+
+`Tests/test_modelchecksums.cpp` pins the shape rather than the milliseconds: with fifty
+models in one archive a start reads that archive's metadata once and never asks whether a
+model exists, and the start after it reads nothing and reaches the same CRC.
+
+**The stage lines.**  `MODEL_CRC` is eleven lines now, one per part of the pass, each
+with its own duration and its own counts, and at most three `MODEL_CRC_REJECTED` lines -
+never one per model:
+
+```
+MODEL_CRC_CACHE_OPEN        the cache file opened
+MODEL_CRC_CACHE_READ        its bytes copied in
+MODEL_CRC_CACHE_PARSE       those bytes turned into lines
+MODEL_CRC_MODEL_ENUMERATION Art\W3D listed, locally and in the archives, plus the fork textures
+MODEL_CRC_CACHE_LOOKUP      each model's line looked up
+MODEL_CRC_FILE_METADATA     each source file asked its size and write time
+MODEL_CRC_CACHE_VALIDATION  those compared with what the line recorded
+MODEL_CRC_CRC_CALCULATION   the bytes of every model no line vouched for
+MODEL_CRC_CACHE_UPDATE      this start's lines gathered for the file
+MODEL_CRC_CACHE_WRITE       that file written and moved into place
+MODEL_CRC_TOTAL             the whole pass
+```
+
+Each carries `ms= models= hits= misses= metadata_ops= reads= bytes= rejected=`; a stage
+leaves a column at zero when it is not the one that answers it.  `MODEL_CRC` itself keeps
+its old summary line, which is the one to read first:
+
+```
+STARTUP stage=MODEL_CRC result=ok ... Model cache validation: 15.4 s models=9555 cached=9555 read=0 loose=0 sources=20
+```
+
+Read as a report, that line is *"Model cache validation: 15.4 seconds - 9,555 models
+cached, none read"*, and it is the dominant stage of the start; the eleven lines above it
+are the technical detail that says which part of it spent the time.
 
 **Two hot spots in the INI parser.**  Both were measured against the code they
 replace, on this machine (an x86 host; a phone's libc differs in absolute numbers,
@@ -227,8 +315,10 @@ whether the token is accepted at all.  No mismatch.
 3. `INI_PROFILE` - if `parse_ms` dominates `open_ms`, the parser is the cost and
    `INI_SLOW_FILE` names the file; if `open_ms` dominates, it is the file system
    (archive lookup, decompression) and the archive is the subject.
-4. `MODEL_CRC read=` - a large `read` on a second or later launch means the cache
-   is not being reused, and the log says why (`cached=` and the ms).
+4. `MODEL_CRC` - the summary line first: a large `read` on a second or later launch means
+   the cache is not being reused.  Then the eleven stage lines under it: `_FILE_METADATA
+   metadata_ops=` should be the number of source files (about twenty), never the number of
+   models, and `_MODEL_ENUMERATION` should be the only stage that walks a folder.
 
 ### What is not claimed
 
@@ -246,7 +336,7 @@ unmeasured rather than guessed:
 | Window creation | not measured here | `ANDROID_WINDOW since_prev_ms` |
 | Engine initialization | 8528 ms, reported by the player, no breakdown | `ENGINE_INIT since_prev_ms`, then `SUBSYS` / `POSTPROCESS` / `INI_PROFILE` / `INI_CRC_FILE` / `MODEL_CRC` |
 | INI parse | not measured here | `INI_PROFILE parse_ms` against `open_ms`, `INI_SLOW_FILE` per file |
-| Model checksums | 375 MB hashed again after every APK update | `MODEL_CRC read=`/`cached=`/`ms=` |
+| Model checksums | 15,408 ms for 9,555 models already cached (76% of the native start); 375 MB hashed again after every APK update | `MODEL_CRC` summary plus the eleven `MODEL_CRC_*` stage lines; host measurement 156 ms to 27 ms, device not measured |
 | Graphics initialization | not measured here | `GRAPHICS_DEVICE`, `SHADER_PIPELINE`, `GPU_FRAME`, `SWAPCHAIN` |
 | First frame presentation | not measured here | `FIRST_FRAME since_play_ms` |
 | Total startup time | ~20 s, reported by the player | `MAIN_LOOP since_play_ms` |
