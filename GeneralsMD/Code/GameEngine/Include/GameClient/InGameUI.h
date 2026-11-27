@@ -1193,6 +1193,28 @@ public:  // ********************************************************************
 
 	//Provides a global way to determine whether or not we can issue orders to what we have selected.
 	Bool areSelectedObjectsControllable() const;
+
+	/// The point a finger is aiming at, in display pixels, and whether the armed command would accept
+	/// it. Reported by the touch gesture layer; previews (ability radius, placement ghost) read it
+	/// instead of TheMouse, which has no meaningful position between gestures on a touchscreen.
+	void setTouchAimPoint( Int x, Int y, Bool valid );
+	Bool isTouchAimKnown( void ) const { return m_touchAimKnown; }
+
+	/// The drawable a finger is over, for the health bar a mouse would get from its hover.
+	void setTouchHoverDrawable( DrawableID id );
+
+	/// The gesture layer's state, for the [gxtouch] log and the diagnostics overlay.
+	void setTouchDebugState( const char *phaseName, Int downX, Int downY, Int lastX, Int lastY,
+	Int publishedX, Int publishedY, Int fingers );
+
+	/// Draws the diagnostics overlay the launcher's Diagnostics switch turns on: the gesture's
+	/// phase, the finger, the engine's own pointer and the camera's scroll anchor.
+	void drawTouchDebug( void );
+
+	/// The double-click attack-move guard hint, for a double tap whose point the caller already knows.
+	/// The mouse version reads TheMouse's position, which on a touch device is not where the player
+	/// pointed, and leaves the decal to createCommandHint(), which a finger never triggers.
+	void triggerTouchAttackMoveGuardHint( const Coord3D *worldPos );
 	//Wrapper function that includes any non-attack canSelectedObjectsXXX checks.
 	Bool canSelectedObjectsNonAttackInteractWithObject( const Object *objectToInteractWith, SelectionRules rule ) const;
 	//Wrapper function that checks a specific action.
@@ -1567,6 +1589,24 @@ protected:
 
   Int                         m_duringDoubleClickAttackMoveGuardHintTimer; ///< Frames left to draw the doubleClickFeedbackTimer 
   Coord3D                     m_duringDoubleClickAttackMoveGuardHintStashedPosition; 
+
+// Touch input: the point a finger is aiming at, reported explicitly by the gesture layer.
+	// TheMouse's position between gestures is not "where the player is pointing" on a touchscreen --
+	// there is no pointer -- it is wherever the last touch left it, which is how the ability radius
+	// and the placement ghost ended up drawn on the button that armed them. Previews read this.
+	Bool					m_touchAimKnown;
+	Bool					m_touchAimValid;
+	ICoord2D					m_touchAimPoint;
+
+	// Touch input diagnostics: what the gesture layer is doing right now, for the [gxtouch] log and
+	// the on-screen overlay the launcher's Diagnostics section switches on.
+	Bool					m_touchDebugOn;
+	AsciiString					m_touchDebugPhase;
+	ICoord2D					m_touchDebugDown;
+	ICoord2D					m_touchDebugLast;
+	ICoord2D					m_touchDebugPublished;
+	Int					m_touchDebugFingers;
+	DisplayString *				m_touchDebugLines[4];	///< the overlay's four lines, kept
   
 	// Video playback data
 	VideoBuffer*								m_videoBuffer;			///< video playback buffer

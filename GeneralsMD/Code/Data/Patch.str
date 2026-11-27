@@ -38,6 +38,25 @@ CONTROLBAR:ToolTipForceAttack
 "The next click attacks whatever is under the pointer, the ground and your own side included. Click the button again to call it off."
 END
 
+// The touchscreen's page arrows on a builder's bar: the structures take the whole palette, so the
+// orders that would not fit (force attack, waypoints) live on a second page.
+
+CONTROLBAR:BuilderPageMore
+"&More Orders"
+END
+
+CONTROLBAR:ToolTipBuilderPageMore
+"Shows the orders that do not fit on this page. Tap again to come back."
+END
+
+CONTROLBAR:BuilderPageBack
+"&Back"
+END
+
+CONTROLBAR:ToolTipBuilderPageBack
+"Back to the builder's structures."
+END
+
 // the idle buttons at the right end of the command grid, under EA's idle worker
 
 CONTROLBAR:IdleInfantry

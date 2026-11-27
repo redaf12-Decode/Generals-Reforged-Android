@@ -122,6 +122,19 @@
             android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
             android:exported="false" />
 
+        <!--
+          The Touch Controls Editor: the full-screen page where a shortcut layout is built without
+          the game running.  It is the launcher's page (same process), started only by
+          SetupActivity, and it handles its own rotation so a layout being edited survives one.
+        -->
+        <activity
+            android:name="io.github.olcayseygan.ZeroHourReforged.TouchControlsActivity"
+            android:label="@string/touch_editor_title"
+            android:theme="@style/Theme.ZeroHourReforged.Setup"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
+            android:parentActivityName="io.github.olcayseygan.ZeroHourReforged.SetupActivity"
+            android:exported="false" />
+
         <!-- Share hands the ZIP in the app's cache to the system's share sheet.  No other app can
              read the logs directly; the grant is per-URI and read-only. -->
         <provider

@@ -105,6 +105,16 @@ extern void GadgetListBoxSetTopVisibleEntry( GameWindow *window, Int newPos );
 
 extern void GadgetListBoxSetAudioFeedback( GameWindow *listbox, Bool enable );
 
+// TOUCH SCROLLING ///////////////////////////////////////////////////////////////////////////////
+// A finger drag inside a list scrolls the list.  The touch layer owns the gesture (a drag that
+// started on a list box never reaches the camera); these three calls move the list under it.
+// The anchor is the finger's position and the display position at the moment the drag started, so
+// the row under the finger stays under it however fast the drag goes.
+
+extern void GadgetListBoxTouchScrollBegin( GameWindow *listbox, Int y );
+extern void GadgetListBoxTouchScrollMove( GameWindow *listbox, Int y );
+extern void GadgetListBoxTouchScrollEnd( void );
+
 //
 // you can use this to set the colors for the list box all at once, note that
 // it will also automatically change the colors for any attached slider

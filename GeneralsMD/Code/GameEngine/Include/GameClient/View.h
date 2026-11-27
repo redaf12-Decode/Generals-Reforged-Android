@@ -204,6 +204,9 @@ public:
 	virtual Real getZoom() { return m_zoom; }
 	virtual void setZoom(Real z) { m_zoom = z; }
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
+	/// the zoom range the user's own pinch may reach; see View.cpp's ZOOM_STEP_HEIGHT
+	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; }
+	virtual Real getMinHeightAboveGround() const { return m_minHeightAboveGround; }
 	virtual void setHeightAboveGround(Real z) { m_heightAboveGround = z; }
 	virtual void zoomIn( Real steps = 1.0f );														///< Zoom in, closer to the ground, limit to min
 	virtual void zoomOut( Real steps = 1.0f );													///< Zoom out, farther away from the ground, limit to max

@@ -67,6 +67,21 @@ class LauncherHost(
         fun onClearFolder()
         fun onShowRequirements()
         fun onShowLogs()
+
+        /** The shortcut-button switch was flipped; the Activity persists it and tells the game. */
+        fun onTouchButtonsChange(enabled: Boolean)
+
+        /** The floating-toolbox switch was flipped; the Activity persists it for the current game. */
+        fun onToolboxChange(enabled: Boolean)
+
+        /** Open the full-screen Touch Controls Editor. */
+        fun onOpenTouchEditor()
+
+        /** Throw the touch layout away and return to the default one. Already confirmed. */
+        fun onResetTouchLayout()
+
+        /** The diagnostic overlay's switch was flipped; the Activity creates or deletes its marker. */
+        fun onTouchDebugChange(enabled: Boolean)
     }
 
     init {
@@ -77,6 +92,12 @@ class LauncherHost(
     private var appearance by mutableStateOf(AppearanceStore.mode(activity))
     private var dynamicColor by mutableStateOf(AppearanceStore.dynamicColor(activity))
     private var language by mutableStateOf(AppLanguage.current(activity))
+
+    /** The two touchscreen switches, read by the Activity from the same stores the game reads. */
+    private var touchButtonsEnabled by mutableStateOf(false)
+    private var toolboxEnabled by mutableStateOf(false)
+    private var touchDebugEnabled by mutableStateOf(false)
+    private var touchDebugAvailable by mutableStateOf(false)
 
     /**
      * The failure the player has to acknowledge, or null.
@@ -116,6 +137,15 @@ class LauncherHost(
                     onAppearanceChange = ::onAppearanceChange,
                     language = language,
                     onLanguageChange = ::onLanguageChange,
+                    touchButtonsEnabled = touchButtonsEnabled,
+                    toolboxEnabled = toolboxEnabled,
+                    onTouchButtonsChange = callbacks::onTouchButtonsChange,
+                    onToolboxChange = callbacks::onToolboxChange,
+                    onOpenTouchEditor = callbacks::onOpenTouchEditor,
+                    onResetTouchLayout = callbacks::onResetTouchLayout,
+                    touchDebugEnabled = touchDebugEnabled,
+                    touchDebugAvailable = touchDebugAvailable,
+                    onTouchDebugChange = callbacks::onTouchDebugChange,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
                     rationale = rationaleMessage,
@@ -222,5 +252,25 @@ class LauncherHost(
             artOk = artOk,
             logsAvailable = logsAvailable,
         )
+    }
+
+    /**
+     * Publishes the two touchscreen switches.
+     *
+     * <p>Kept apart from [render] because they are not part of the installation state: a touch
+     * preference does not change with the folder, and re-rendering the whole launcher for a switch
+     * would also re-read the staging progress.  Called by the Activity after it has read the stores,
+     * on the UI thread.
+     */
+    fun renderTouchControls(
+        buttonsEnabled: Boolean,
+        toolboxEnabled: Boolean,
+        debugEnabled: Boolean = false,
+        debugAvailable: Boolean = false,
+    ) {
+        touchButtonsEnabled = buttonsEnabled
+        this.toolboxEnabled = toolboxEnabled
+        touchDebugEnabled = debugEnabled
+        touchDebugAvailable = debugAvailable
     }
 }

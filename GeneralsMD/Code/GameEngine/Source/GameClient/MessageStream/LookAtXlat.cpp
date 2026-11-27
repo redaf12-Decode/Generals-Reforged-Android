@@ -345,6 +345,23 @@ const ICoord2D* LookAtTranslator::getScrollAnchor(void)
 	return NULL;
 }
 
+//-----------------------------------------------------------------------------
+/** Which scroll is latched right now, for the [gxtouch] diagnostic log. */
+//-----------------------------------------------------------------------------
+const char *LookAtTranslator::getCameraModeDebugText( void ) const
+{
+	if( !m_isScrolling )
+		return "none";
+
+	switch( m_scrollType )
+	{
+		case SCROLL_KEY:        return "keys";
+		case SCROLL_SCREENEDGE: return "edge";
+		case SCROLL_RMB:        return "rmb";
+		default:                return "?";
+	}
+}
+
 Bool LookAtTranslator::hasMouseMovedRecently( void )
 {
 	if (m_lastMouseMoveFrame > TheGameLogic->getFrame())
@@ -580,8 +597,15 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			// top and right edges, and the pointer on its way to it took the camera away (ObserverCamera.h).
 			// The Classic mouse honours the box too: it is every player's mouse since the launcher
 			// stopped passing -mouse, and a borderless window has no desktop around it to scroll from.
+			// On a touchscreen there is no pointer to park at an edge: a finger cannot hover, so an
+			// edge scroll could only latch by accident and would then never be released.  Direct camera
+			// dragging is the touch equivalent, and SdlTouchGesture.cpp does it.
+#if defined(ZH_PLATFORM_ANDROID)
+			const Bool edgeScrollAllowed = FALSE;
+#else
 			const Bool edgeScrollAllowed = (!TheGlobalData->m_windowed || TheGlobalData->m_edgeScrollInWindowedMode)
-																			&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving();
+				&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving();
+#endif
 
 			if (m_isScrolling)
 			{

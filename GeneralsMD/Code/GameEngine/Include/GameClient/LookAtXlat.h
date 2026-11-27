@@ -45,6 +45,16 @@ public:
 	/// a right drag is panning the camera, so the release that ends it is not a click
 	Bool isRightDragPanning( void ) const { return m_isScrolling && m_scrollType == SCROLL_RMB; }
 	Bool hasMouseMovedRecently( void );
+	/// a pointer-driven scroll (right drag, screen edge) is latched right now.  On a touchscreen
+	/// there is no pointer to hold one, so the touch layer clears it when no finger is down.
+	Bool isPointerScrollActive( void ) const
+	{
+		return m_isScrolling && ( m_scrollType == SCROLL_RMB || m_scrollType == SCROLL_SCREENEDGE );
+	}
+	/// stop whatever scroll is running, whatever started it
+	void cancelScrolling( void ) { stopScrolling(); }
+	/// which scroll is latched, for the [gxtouch] log: "none", "keys", "edge", "rmb"
+	const char *getCameraModeDebugText( void ) const;
 	/// scrolling, turning or tilting the camera by hand, with the mouse or the keys, right now
 	Bool isMovingCamera( void ) const { return m_isScrolling || m_isRotating || m_isPitching; }
 	void setCurrentPos( const ICoord2D& pos );

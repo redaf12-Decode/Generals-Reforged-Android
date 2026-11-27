@@ -313,4 +313,105 @@
     <string name="help_language_title">Launcher language</string>
     <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while a copy runs. The texts inside the game are not changed: they come from your installation.</string>
 
+
+    <!-- The touchscreen overlay: shortcut buttons, toolbox and editor. -->
+<string name="toolbox_style_rounded">Rounded</string>
+<string name="toolbox_style_circle">Circle</string>
+<string name="toolbox_style_diamond">Diamond</string>
+<string name="toolbox_size_small">Small</string>
+<string name="toolbox_size_medium">Medium</string>
+<string name="toolbox_size_large">Large</string>
+<string name="toolbox_tool_touch_layer">Touch buttons</string>
+<string name="toolbox_state_on">on</string>
+<string name="toolbox_state_off">off</string>
+<string name="toolbox_tool_restore_buttons">Restore default buttons</string>
+<string name="toolbox_close">Close</string>
+<string name="toolbox_tool_edit_layout">Edit buttons</string>
+<string name="toolbox_tool_button_size">Button size</string>
+<string name="toolbox_tool_save_default">Save layout as default</string>
+<string name="toolbox_tool_load_default">Load saved layout</string>
+<string name="toolbox_toast_default_saved">Saved as this game\'s default layout.</string>
+<string name="toolbox_toast_no_default">No default layout has been saved for this game yet.</string>
+<string name="toolbox_toast_default_broken">The saved default layout could not be read, so it was not applied.</string>
+<string name="toolbox_edit_toggle">Turn button on/off</string>
+<string name="toolbox_toast_buttons_restored">Touch buttons restored to the default layout. The game\'s own panel changes on the next launch.</string>
+<string name="touch_editor_title">Touch Controls Editor</string>
+<string name="touch_add_button">Add</string>
+<string name="touch_delete_button">Delete</string>
+<string name="touch_reset_button">Defaults</string>
+<string name="touch_save_button">Save</string>
+<string name="touch_apply_button">Apply</string>
+<string name="touch_button_opacity">Opacity: %1$d%%</string>
+<string name="touch_selected_button">Selected: %1$s — drag it to move</string>
+<string name="touch_drag_help_short">Tap a button to select it, then drag to position it</string>
+<string name="touch_select_button_first">Select a button first</string>
+<string name="touch_too_many_buttons">Maximum 40 buttons</string>
+<string name="touch_saved">Touch controls saved. They apply on the next game launch.</string>
+<string name="touch_export_button">Export</string>
+<string name="touch_import_button">Import</string>
+<string name="touch_exported">Controls mapping exported</string>
+<string name="touch_imported">Controls mapping imported and saved</string>
+<string name="touch_transfer_failed">Controls transfer failed: %1$s</string>
+<string name="touch_border_color">Button border color</string>
+<string name="touch_text_color">Button text color</string>
+<string name="touch_fill_color">Button fill color</string>
+<string name="touch_modifier_ctrl">Ctrl</string>
+<string name="touch_modifier_shift">Shift</string>
+<string name="touch_modifier_alt">Alt</string>
+<string name="touch_width_dp">Width: %1$d</string>
+<string name="touch_height_dp">Height: %1$d</string>
+<string name="touch_shape_rectangle">Rectangle</string>
+<string name="touch_shape_rounded">Rounded</string>
+<string name="touch_shape_square">Square</string>
+<string name="touch_shape_circle">Circle</string>
+<string name="touch_shape_oval">Oval</string>
+<string name="toolbox_toast_button_size">Button size: %1$d%%</string>
+<string name="toolbox_toast_layer_changed">Touch buttons changed. The game\'s own panel changes on the next launch.</string>
+<string name="toolbox_toast_layout_loaded">Saved layout loaded.</string>
+<string name="touch_clear_key">Clear Key</string>
+<string name="touch_editor_background_dim">Background dim: %1$d%%</string>
+<string name="touch_section_appearance">Shape &amp; appearance</string>
+<string name="touch_section_layout">Position &amp; size</string>
+<string name="touch_key_unassigned">Unassigned</string>
+<string name="touch_key_cleared">Key mapping cleared</string>
+<string name="touch_bring_to_front">Bring to front</string>
+<string name="touch_mode_hold">Hold</string>
+<string name="touch_mode_label">Activation</string>
+<string name="touch_mode_tap">Tap</string>
+<string name="touch_mode_toggle">Toggle</string>
+<string name="touch_polygon_hexagon">Hexagon</string>
+<string name="touch_polygon_octagon">Octagon</string>
+<string name="touch_polygon_pentagon">Pentagon</string>
+<string name="touch_polygon_triangle">Triangle</string>
+<string name="touch_shape_label">Shape</string>
+<string name="touch_key_menu_title">Choose a key</string>
+<string name="touch_key_group_letters">Letters</string>
+<string name="touch_key_group_numbers">Numbers</string>
+<string name="touch_key_group_modifiers">Modifiers</string>
+<string name="touch_key_group_special">Special</string>
+<string name="touch_key_group_function">Function</string>
+<string name="touch_shape_polygon">Polygon</string>
+<string name="toolbox_tool_add_button">Add button</string>
+<string name="toolbox_tool_hide_toolbox">Hide toolbox</string>
+<string name="toolbox_toast_hidden">Toolbox hidden. The icon is gone; turn Floating toolbox back on in the launcher\'s on-screen controls to bring it back.</string>
+
+    <!-- Touch controls: the launcher's own section for the shortcut-button layer, the floating
+         toolbox and the full-screen editor.  The editor and toolbox strings above are shared with
+         the in-game views. -->
+    <string name="touch_settings_title">Touch controls</string>
+    <string name="help_touch_title">Touch controls</string>
+    <string name="help_touch_body">The shortcut buttons are Android keys drawn over the game: they send a key press to the engine, not a mouse click, so they work beside the battlefield\'s own gestures. The floating toolbox is the small icon that opens a panel for editing the buttons during a match. Neither one changes the game\'s own command bar.</string>
+    <string name="touch_layer_switch_title">On-screen shortcut buttons</string>
+    <string name="touch_layer_switch_body">Show the configured keys over the game. Touches outside the buttons go to the battlefield as usual.</string>
+    <string name="touch_toolbox_switch_title">Floating toolbox</string>
+    <string name="touch_toolbox_switch_body">Show a movable icon that opens the in-game layout panel. Off unless you turn it on.</string>
+    <string name="touch_open_editor">Open Touch Controls Editor</string>
+    <string name="touch_reset_layout">Reset layout</string>
+    <string name="touch_reset_confirm_title">Reset the touch layout?</string>
+    <string name="touch_reset_confirm_message">Every shortcut button returns to the default layout (E, Q, W, R, A, S, D, F, SPACE, ESC) and the toolbox returns to its default position. This cannot be undone.</string>
+    <string name="touch_reset_confirm_action">Reset</string>
+    <string name="touch_debug_switch_title">Touch input overlay (diagnostics)</string>
+    <string name="touch_debug_switch_body">Draws the gesture phase, the finger, the engine pointer and the camera anchor over the battlefield, and writes [gxtouch] lines to the game log. For diagnosing touch routing; it does not show the shortcut buttons.</string>
+    <string name="touch_debug_no_folder">Choose a game folder first: the overlay is switched on by a file in it.</string>
+
 </resources>

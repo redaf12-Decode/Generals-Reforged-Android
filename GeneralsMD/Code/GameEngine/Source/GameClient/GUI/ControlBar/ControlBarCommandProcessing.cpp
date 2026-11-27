@@ -973,6 +973,28 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		case GUI_COMMAND_WAYPOINTS:
 			break;
 
+		//---------------------------------------------------------------------------------------------
+		// The touchscreen's mode buttons.  Nothing is sent to the logic: each one latches the same
+		// engine state the Ctrl and Alt keys set, so the order the player issues next is the ordinary
+		// MSG_DO_* one and a replay sees exactly what a mouse player's game sends.
+		case GUI_COMMAND_GX_FORCE_ATTACK:
+		{
+			TheInGameUI->setForceAttackMode( !TheInGameUI->isInForceAttackMode() );
+			break;
+		}
+
+		case GUI_COMMAND_GX_WAYPOINT:
+		{
+			TheInGameUI->setWaypointMode( !TheInGameUI->isInWaypointMode() );
+			break;
+		}
+
+		case GUI_COMMAND_GX_BUILDER_PAGE:
+		{
+			toggleOrderPage();
+			break;
+		}
+
 		//-------------------------------------------------------------------------------------------------
 		case GUI_COMMAND_EXIT_CONTAINER:
 		{

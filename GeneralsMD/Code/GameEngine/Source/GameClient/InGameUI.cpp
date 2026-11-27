@@ -1671,6 +1671,17 @@ InGameUI::InGameUI()
 	m_frameSelectionChanged = 0;
   m_duringDoubleClickAttackMoveGuardHintTimer = 0;
   m_duringDoubleClickAttackMoveGuardHintStashedPosition.zero();
+	m_touchAimKnown = FALSE;
+	m_touchAimValid = FALSE;
+	m_touchAimPoint.x = m_touchAimPoint.y = 0;
+	m_touchDebugOn = FALSE;
+	m_touchDebugPhase.clear();
+	m_touchDebugDown.x = m_touchDebugDown.y = 0;
+	m_touchDebugLast.x = m_touchDebugLast.y = 0;
+	m_touchDebugPublished.x = m_touchDebugPublished.y = 0;
+	m_touchDebugFingers = 0;
+	for( i = 0; i < 4; i++ )
+		m_touchDebugLines[ i ] = NULL;
 	m_maxSelectCount = -1;
 	m_isScrolling = FALSE;
 	m_isSelecting = FALSE;
@@ -2147,10 +2158,36 @@ Bool InGameUI::isTimeFrozenWithoutTick( void ) const
 //-------------------------------------------------------------------------------------------------
 void InGameUI::handleRadiusCursor()
 {
+#if defined(ZH_PLATFORM_ANDROID)
+	// The decal is created once, when aiming starts, and several places in the engine call
+	// setRadiusCursorNone() -- createCommandHint() unconditionally on every hint, ControlBar::switchToContext()
+	// whenever the selection context is rebuilt, and so on. On the mouse path that is harmless because the
+	// very next position recreates it; native aiming sends no positions, so the first one to fire would
+	// kill it for good. Re-assert the invariant here: while a command is armed and a finger is aiming it,
+	// its radius decal exists.
+	if (m_touchAimKnown && m_pendingGUICommand != NULL && m_curRadiusCursor.isEmpty())
+	{
+		setRadiusCursor(m_pendingGUICommand->getRadiusCursorType(),
+			m_pendingGUICommand->getSpecialPowerTemplate(),
+			m_pendingGUICommand->getWeaponSlot());
+	}
+#endif
+
 	if (!m_curRadiusCursor.isEmpty())
 	{
 		const MouseIO* mouseIO = TheMouse->getMouseStatus();
 		Coord3D pos;
+
+		// On a touch device the aim point is reported explicitly by the gesture (setTouchAimPoint)
+		// rather than read out of the mouse object: between gestures there is no pointer, and its
+		// stored position is how the radius ended up drawn on the button that armed it.
+		const ICoord2D *aimPixel = &mouseIO->pos;
+#if defined(ZH_PLATFORM_ANDROID)
+		if (m_touchAimKnown)
+			aimPixel = &m_touchAimPoint;
+		else
+			return;		// no finger has pointed anywhere yet: leave the decal exactly as it is
+#endif
 
 		//
 		// if the mouse is in the radar window, the position in the world is that which is
@@ -2164,9 +2201,9 @@ void InGameUI::handleRadiusCursor()
 												&& ThePlayerList->getLocalPlayer()->hasRadar()
 											);
 
-		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( &mouseIO->pos, &pos );
+		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( aimPixel, &pos );
 		if( !hasPos )// if radar off, or point not on radar
-			hasPos = TheTacticalView->screenToTerrain( &mouseIO->pos, &pos );
+			hasPos = TheTacticalView->screenToTerrain( aimPixel, &pos );
 
 
     if ( TheGlobalData->m_doubleClickAttackMove && m_duringDoubleClickAttackMoveGuardHintTimer > 0 )
@@ -2196,6 +2233,59 @@ void InGameUI::triggerDoubleClickAttackMoveGuardHint( void )
 	// timer stays down rather than parking the hint on the corner of the map for eleven frames.
 	if( TheTacticalView->screenToTerrain( &mouseIO->pos, &m_duringDoubleClickAttackMoveGuardHintStashedPosition ) )
 		m_duringDoubleClickAttackMoveGuardHintTimer = 11;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The double-click attack-move guard hint, for a caller that already knows the world point. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::triggerTouchAttackMoveGuardHint( const Coord3D *worldPos )
+{
+	if( worldPos == NULL )
+		return;
+
+	m_duringDoubleClickAttackMoveGuardHintStashedPosition = *worldPos;
+	m_duringDoubleClickAttackMoveGuardHintTimer = 11;
+
+	// createCommandHint() does this for the mouse, once per frame, off a hint a finger never
+	// produces. handleRadiusCursor() only draws the stashed position while the decal exists, so
+	// without this the hint would be invisible until something else created one.
+	setRadiusCursor( RADIUSCURSOR_GUARD_AREA, NULL, PRIMARY_WEAPON );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The point a finger is aiming at; see the declaration comment. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::setTouchAimPoint( Int x, Int y, Bool valid )
+{
+	m_touchAimKnown = TRUE;
+	m_touchAimValid = valid;
+	m_touchAimPoint.x = x;
+	m_touchAimPoint.y = y;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The drawable a finger is over, for the health bar a mouse would get from its hover. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::setTouchHoverDrawable( DrawableID id )
+{
+	m_mousedOverDrawableID = id;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The gesture layer's state, for the [gxtouch] log and the diagnostics overlay. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::setTouchDebugState( const char *phaseName, Int downX, Int downY,
+	Int lastX, Int lastY, Int publishedX, Int publishedY, Int fingers )
+{
+	m_touchDebugOn = TRUE;
+	m_touchDebugPhase = (phaseName != NULL) ? phaseName : "";
+	m_touchDebugDown.x = downX;
+	m_touchDebugDown.y = downY;
+	m_touchDebugLast.x = lastX;
+	m_touchDebugLast.y = lastY;
+	m_touchDebugPublished.x = publishedX;
+	m_touchDebugPublished.y = publishedY;
+	m_touchDebugFingers = fingers;
 }
 
 
@@ -3561,10 +3651,21 @@ void InGameUI::handleBuildPlacements( void )
 		}  // end if
 		else
 		{
+#if defined(ZH_PLATFORM_ANDROID)
+			// Picking a structure at a dozer immediately drew its silhouette in the middle of the
+			// screen: "the mouse position" is not an answer to "where is the player pointing" on a
+			// touchscreen. Use the aim point the touch layer reports, and draw nothing until a finger
+			// has actually pointed somewhere -- so the ghost appears under the finger, where the
+			// building is going, and nowhere before that.
+			if (!m_touchAimKnown)
+				return;
+			loc = m_touchAimPoint;
+#else
 			const MouseIO *mouseIO = TheMouse->getMouseStatus();
 
 			// location is the mouse position
 			loc = mouseIO->pos;
+#endif
 
 		}  // end else
 
@@ -4382,6 +4483,12 @@ void InGameUI::reset( void )
 void InGameUI::freeMessageResources( void )
 {
 	freeClassicMessages();
+	for( Int i = 0; i < 4; i++ )
+	{
+		if( m_touchDebugLines[ i ] )
+			TheDisplayStringManager->freeDisplayString( m_touchDebugLines[ i ] );
+		m_touchDebugLines[ i ] = NULL;
+	}
 }  // end freeMessageResources
 
 //-------------------------------------------------------------------------------------------------
@@ -9758,6 +9865,8 @@ void InGameUI::postDraw( void )
 		}
 	}
 	
+	drawTouchDebug();
+
 	// draw the anchor of a right-drag pan
 	if (TheLookAtTranslator && m_drawRMBScrollAnchor)
 	{
@@ -9782,18 +9891,116 @@ void InGameUI::postDraw( void )
 }  // end postDraw
 
 //-------------------------------------------------------------------------------------------------
-/** Create the control user interface GUI */
+/** The touch diagnostics overlay.  Deliberately plain -- a dark panel, four lines and three markers --
+	* so it reads as a measurement and never as part of the game's own HUD.
+	*
+	* The engine's pointer is drawn next to the finger on purpose: on a touchscreen the pointer is
+	* wherever the last touch left it, which is exactly the value a preview must not use, and seeing the
+	* two disagree is how a stale-coordinate bug is spotted. */
 //-------------------------------------------------------------------------------------------------
-void InGameUI::createControlBar( void )
+void InGameUI::drawTouchDebug( void )
 {
+	if( !m_touchDebugOn )
+		return;
 
+	// The engine's own pointer: not the finger, and not to be trusted as one.
+	ICoord2D pointer;
+	pointer.x = pointer.y = -1;
+	if( TheMouse != NULL && TheMouse->getMouseStatus() != NULL )
+	{
+		pointer = TheMouse->getMouseStatus()->pos;
+	}
+
+	// The camera's anchor: the point a drag pan latched on, or none while no pan is running.
+	const ICoord2D *scrollAnchor = TheLookAtTranslator ? TheLookAtTranslator->getScrollAnchor() : NULL;
+	Int viewX = 0, viewY = 0;
+	if( TheTacticalView != NULL )
+	{
+		TheTacticalView->getOrigin( &viewX, &viewY );
+	}
+	const char *cameraMode = TheLookAtTranslator ? TheLookAtTranslator->getCameraModeDebugText() : "none";
+
+	AsciiString text[ 4 ];
+	text[ 0 ].format( "touch %s  fingers %d  cam %s", m_touchDebugPhase.str(), m_touchDebugFingers, cameraMode );
+	text[ 1 ].format( "finger %d,%d  down %d,%d", m_touchDebugLast.x, m_touchDebugLast.y,
+		m_touchDebugDown.x, m_touchDebugDown.y );
+	text[ 2 ].format( "pointer %d,%d  published %d,%d", pointer.x, pointer.y,
+		m_touchDebugPublished.x, m_touchDebugPublished.y );
+	if( scrollAnchor )
+	{
+		text[ 3 ].format( "anchor %d,%d  view %d,%d", scrollAnchor->x, scrollAnchor->y, viewX, viewY );
+	}
+	else
+	{
+		text[ 3 ].format( "anchor none  view %d,%d", viewX, viewY );
+	}
+
+	GameFont *font = TheFontLibrary->getFont( m_messageFont,
+		TheGlobalLanguageData->adjustFontSize( m_messagePointSize ), m_messageBold );
+	if( font == NULL )
+		return;
+
+	const Color lineColor = GameMakeColor( 235, 240, 245, 255 );
+	const Color dropColor = GameMakeColor( 0, 0, 0, 220 );
+
+	// Measured first, so the panel is the text's own size and does not jump between phases.
+	Int width = 0;
+	for( Int i = 0; i < 4; i++ )
+	{
+		if( m_touchDebugLines[ i ] == NULL )
+		{
+			m_touchDebugLines[ i ] = TheDisplayStringManager->newDisplayString();
+			m_touchDebugLines[ i ]->setFont( font );
+		}
+		UnicodeString line;
+		line.translate( text[ i ] );
+		m_touchDebugLines[ i ]->setText( line );
+		width = max( width, m_touchDebugLines[ i ]->getWidth() );
+	}
+
+	const Int left = 12;
+	const Int top = 12;
+	const Int pad = 6;
+	const Int height = font->height * 4;
+	TheDisplay->drawFillRect( left - pad, top - pad, width + pad * 2, height + pad * 2,
+		GameMakeColor( 0, 0, 0, 170 ) );
+	for( Int i = 0; i < 4; i++ )
+	{
+		m_touchDebugLines[ i ]->draw( left, top + i * font->height, lineColor, dropColor );
+	}
+
+	// The finger: a hollow cross, so the battlefield under it stays readable.
+	const Int fingerX = m_touchDebugLast.x;
+	const Int fingerY = m_touchDebugLast.y;
+	const Color fingerColor = GameMakeColor( 90, 220, 255, 255 );
+	TheDisplay->drawFillRect( fingerX - 12, fingerY - 1, 25, 3, fingerColor );
+	TheDisplay->drawFillRect( fingerX - 1, fingerY - 12, 3, 25, fingerColor );
+
+	// The engine's pointer: filled, so the two are told apart at a glance.
+	const Color pointerColor = GameMakeColor( 255, 200, 60, 255 );
+	TheDisplay->drawFillRect( pointer.x - 5, pointer.y - 5, 11, 11, pointerColor );
+
+	if( scrollAnchor )
+	{
+		const Color anchorColor = GameMakeColor( 90, 255, 140, 255 );
+		TheDisplay->drawFillRect( scrollAnchor->x - 10, scrollAnchor->y - 1, 21, 3, anchorColor );
+		TheDisplay->drawFillRect( scrollAnchor->x - 1, scrollAnchor->y - 10, 3, 21, anchorColor );
+	}
+}
+	
+	//-------------------------------------------------------------------------------------------------
+	/** Create the control user interface GUI */
+	//-------------------------------------------------------------------------------------------------
+	void InGameUI::createControlBar( void )
+	{
+	
 	TheWindowManager->winCreateFromScript( AsciiString("ControlBar.wnd") );
 	HideControlBar();
-/*	
+	/*
 	// hide all windows created from this layout
 	GameWindow *window = TheWindowManager->winGetWindowList();
 	for( ; window; window = window->winGetPrev() )
-		window->winHide( TRUE );
+	window->winHide( TRUE );
 */
 
 }  // end createControlBar

@@ -100,6 +100,16 @@ private const val TAG = "GeneralsAndroid"
  * @param language the persisted language choice, one of the [AppLanguage] values.
  * @param onLanguageChange called with the new choice; the host persists it and recreates the
  *   Activity so every resource lookup and the layout direction change together.
+ * @param touchButtonsEnabled the current value of the shortcut-button switch.
+ * @param toolboxEnabled the current value of the floating-toolbox switch.
+ * @param onTouchButtonsChange called with the new value; the host persists it.
+ * @param onToolboxChange called with the new value; the host persists it, per game.
+ * @param onOpenTouchEditor opens the full-screen Touch Controls Editor.
+ * @param onResetTouchLayout called once the player has confirmed that reset, which this screen asks
+ *   for with its own dialog - throwing a layout away is not something a stray tap may do.
+ * @param touchDebugEnabled whether the gesture layer's diagnostic overlay is on.
+ * @param touchDebugAvailable false when there is no game folder to put its marker file in.
+ * @param onTouchDebugChange called with the new value; the host creates or deletes the marker.
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
@@ -118,6 +128,15 @@ fun LauncherScreen(
     onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)? = null,
     language: String = AppLanguage.SYSTEM,
     onLanguageChange: (String) -> Unit = {},
+    touchButtonsEnabled: Boolean = false,
+    toolboxEnabled: Boolean = false,
+    onTouchButtonsChange: (Boolean) -> Unit = {},
+    onToolboxChange: (Boolean) -> Unit = {},
+    onOpenTouchEditor: () -> Unit = {},
+    onResetTouchLayout: () -> Unit = {},
+    touchDebugEnabled: Boolean = false,
+    touchDebugAvailable: Boolean = false,
+    onTouchDebugChange: (Boolean) -> Unit = {},
     error: String? = null,
     onDismissError: () -> Unit = {},
     rationale: String? = null,
@@ -131,6 +150,7 @@ fun LauncherScreen(
     // The confirmation is screen-local: it is a question about one tap, not part of the
     // installation state, and the Activity never needs to know it was asked.
     var confirmingClear by rememberSaveable { mutableStateOf(false) }
+    var confirmingTouchReset by rememberSaveable { mutableStateOf(false) }
 
     // One scroll for the page area, plus the offset each destination was left at. The offsets live
     // outside the Compose state graph on purpose: they are written while an old page is being
@@ -201,6 +221,20 @@ fun LauncherScreen(
         )
     }
 
+    if (confirmingTouchReset) {
+        ConfirmDialog(
+            title = stringResource(R.string.touch_reset_confirm_title),
+            message = stringResource(R.string.touch_reset_confirm_message),
+            dismissText = stringResource(R.string.setup_cancel),
+            confirmText = stringResource(R.string.touch_reset_confirm_action),
+            onConfirm = {
+                confirmingTouchReset = false
+                onResetTouchLayout()
+            },
+            onDismiss = { confirmingTouchReset = false },
+        )
+    }
+
     PresentationScaffold(
         contentMaxWidth = CONTENT_MAX_WIDTH,
         modifier = modifier,
@@ -248,6 +282,15 @@ fun LauncherScreen(
                             language = language,
                             onLanguageChange = onLanguageChange,
                             languageEnabled = !state.staging,
+                            touchButtonsEnabled = touchButtonsEnabled,
+                            toolboxEnabled = toolboxEnabled,
+                            onTouchButtonsChange = onTouchButtonsChange,
+                            onToolboxChange = onToolboxChange,
+                            onOpenTouchEditor = onOpenTouchEditor,
+                            onResetTouchLayout = { confirmingTouchReset = true },
+                            touchDebugEnabled = touchDebugEnabled,
+                            touchDebugAvailable = touchDebugAvailable,
+                            onTouchDebugChange = onTouchDebugChange,
                         )
 
                         LauncherDestination.HELP -> HelpPage(

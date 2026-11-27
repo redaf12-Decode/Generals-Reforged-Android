@@ -293,6 +293,15 @@ private fun LauncherSettingsPreview() {
                     language = AppLanguage.ARABIC,
                     onLanguageChange = {},
                     languageEnabled = true,
+                    touchButtonsEnabled = true,
+                    toolboxEnabled = false,
+                    onTouchButtonsChange = {},
+                    onToolboxChange = {},
+                    onOpenTouchEditor = {},
+                    onResetTouchLayout = {},
+                    touchDebugEnabled = false,
+                    touchDebugAvailable = true,
+                    onTouchDebugChange = {},
                 )
             }
         }

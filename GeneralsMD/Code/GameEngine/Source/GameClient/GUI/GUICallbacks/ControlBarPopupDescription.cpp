@@ -1439,6 +1439,17 @@ void ControlBar::hideBuildTooltipLayout()
 
 }
 
+// ---------------------------------------------------------------------------------------------
+/// Is the command description on screen right now?  A finger that has been held long enough to
+/// have brought it up releases the button without pressing it (SdlTouchGesture.cpp).
+// ---------------------------------------------------------------------------------------------
+Bool ControlBar::isBuildTooltipLayoutVisible( void ) const
+{
+	if( m_buildToolTipLayout == NULL )
+		return FALSE;
+	return !const_cast<WindowLayout *>( m_buildToolTipLayout )->isHidden();
+}
+
 void ControlBar::deleteBuildTooltipLayout( void )
 {
 	LOGIC_CENSUS( CENSUS_CONTROLBAR );

@@ -27,9 +27,10 @@ import io.github.olcayseygan.ZeroHourReforged.ui.components.SectionContainer
 import io.github.olcayseygan.ZeroHourReforged.ui.theme.AppearanceMode
 
 /**
- * The launcher's Settings page: the two preferences the launcher itself owns.
+ * The launcher's Settings page: the three groups of preferences the launcher itself owns.
  *
- * <p>Two sections, each one question: which language the launcher speaks, and how it looks. Both
+ * <p>Three sections, each one question: which language the launcher speaks, how it looks, and
+ * which of the touchscreen's layers are on. Both
  * were previously stacked under the game's own cards on a single scrolling page, which made a
  * preference read as a step of the installation.
  *
@@ -51,6 +52,15 @@ internal fun ColumnScope.SettingsPage(
     language: String,
     onLanguageChange: (String) -> Unit,
     languageEnabled: Boolean,
+    touchButtonsEnabled: Boolean,
+    toolboxEnabled: Boolean,
+    onTouchButtonsChange: (Boolean) -> Unit,
+    onToolboxChange: (Boolean) -> Unit,
+    onOpenTouchEditor: () -> Unit,
+    onResetTouchLayout: () -> Unit,
+    touchDebugEnabled: Boolean,
+    touchDebugAvailable: Boolean,
+    onTouchDebugChange: (Boolean) -> Unit,
 ) {
     SectionContainer(
         title = stringResource(R.string.language_title),
@@ -80,5 +90,25 @@ internal fun ColumnScope.SettingsPage(
                 onAppearanceChange = onAppearanceChange,
             )
         }
+    }
+
+    SectionContainer(
+        title = stringResource(R.string.touch_settings_title),
+        help = HelpTopic(
+            title = R.string.help_touch_title,
+            body = R.string.help_touch_body,
+        ),
+    ) {
+        TouchSection(
+            buttonsEnabled = touchButtonsEnabled,
+            toolboxEnabled = toolboxEnabled,
+            onButtonsChange = onTouchButtonsChange,
+            onToolboxChange = onToolboxChange,
+            onOpenEditor = onOpenTouchEditor,
+            onResetLayout = onResetTouchLayout,
+            debugEnabled = touchDebugEnabled,
+            debugAvailable = touchDebugAvailable,
+            onDebugChange = onTouchDebugChange,
+        )
     }
 }

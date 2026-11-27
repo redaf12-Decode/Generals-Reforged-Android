@@ -2810,6 +2810,73 @@ void GadgetListBoxSetAudioFeedback( GameWindow *listbox, Bool enable )
 
 	listboxData->audioFeedback = enable;
 }  // end GadgetListBoxSetAudioFeedback
+//-------------------------------------------------------------------------------------------------
+// TOUCH SCROLLING
+//-------------------------------------------------------------------------------------------------
+namespace
+{
+	GameWindow *s_touchScrollWindow = NULL;
+	Int s_touchScrollAnchorY = 0;
+	Int s_touchScrollAnchorPos = 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A finger went down on this list box and has started to drag: remember where, and where the list
+	was, so every later move can be measured from the same origin. */
+//-------------------------------------------------------------------------------------------------
+void GadgetListBoxTouchScrollBegin( GameWindow *listbox, Int y )
+{
+	ListboxData *list = listbox ? (ListboxData *)listbox->winGetUserData() : NULL;
+	s_touchScrollWindow = list ? listbox : NULL;
+	s_touchScrollAnchorY = y;
+	s_touchScrollAnchorPos = list ? list->displayPos : 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The finger moved: put the list where the finger says.  Clamped to the list's own range, and a
+	no-op when the list is short enough to fit -- dragging a list that has nothing to scroll must not
+	move it. */
+//-------------------------------------------------------------------------------------------------
+void GadgetListBoxTouchScrollMove( GameWindow *listbox, Int y )
+{
+	if( listbox == NULL || listbox != s_touchScrollWindow )
+		return;
+
+	ListboxData *list = (ListboxData *)listbox->winGetUserData();
+	if( list == NULL || list->endPos <= 0 )
+		return;
+
+	Int maxPos = list->totalHeight - list->displayHeight + 1;
+	if( maxPos < 0 )
+		maxPos = 0;
+
+	// dragging up (y decreasing) moves the list forward, as dragging a page does
+	Int pos = s_touchScrollAnchorPos - ( y - s_touchScrollAnchorY );
+	if( pos < 0 )
+		pos = 0;
+	if( pos > maxPos )
+		pos = maxPos;
+	if( pos == list->displayPos )
+		return;
+	list->displayPos = pos;
+
+	// Refresh the scroll bar's range, then move its thumb to the new position.
+	adjustDisplay( listbox, 0, FALSE );
+	if( list->slider != NULL )
+	{
+		SliderData *sData = (SliderData *)list->slider->winGetUserData();
+		TheWindowManager->winSendSystemMsg( list->slider, GSM_SET_SLIDER, ( sData->maxVal - list->displayPos ), 0 );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The drag is over: nothing holds the list any more. */
+//-------------------------------------------------------------------------------------------------
+void GadgetListBoxTouchScrollEnd( void )
+{
+	s_touchScrollWindow = NULL;
+}
+
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------

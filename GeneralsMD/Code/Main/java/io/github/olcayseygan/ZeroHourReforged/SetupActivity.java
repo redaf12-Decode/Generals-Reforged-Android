@@ -100,6 +100,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         host = new LauncherHost(this, this);
         host.install();
         refreshStatus();
+        refreshTouchControls();
         String failure = getIntent() != null
                 ? getIntent().getStringExtra(EXTRA_STORAGE_FAILURE) : null;
         if (failure != null && !failure.isEmpty()) {
@@ -111,6 +112,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     protected void onResume() {
         super.onResume();
         launchInFlight = false;
+        refreshTouchControls();
         GameLaunchGate.launcherResumed();
         reportUnfinishedStart();
         if (pendingPick) {
@@ -621,5 +623,99 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     public void onShowLogs() {
         LogFiles.launcher(getExternalFilesDir(null), "LOGS: viewer requested from the launcher");
         startActivity(new Intent(this, LogViewerActivity.class));
+    }
+
+    // --- Touch controls -------------------------------------------------------------------
+
+    /**
+     * The game the touch preferences belong to. This launcher starts Zero Hour; the separately
+     * chosen base game is data that Zero Hour reads, not a second game with a layout of its own.
+     * The key is still passed around, because the toolbox stores its settings per game and a
+     * second game, if one is ever added here, must not inherit this one's placement.
+     */
+    static String getSelectedGame(Context context) {
+        return "zh";
+    }
+
+    /**
+     * Reads both touch switches from the stores the game itself reads, and shows them.
+     *
+     * <p>Read rather than remembered: the in-game toolbox can change them while a match runs, and
+     * the launcher is the second opinion on what they are. A store that cannot be read leaves the
+     * switches as they were - the launcher must still open.
+     */
+    private void refreshTouchControls() {
+        if (destroyed || host == null) {
+            return;
+        }
+        try {
+            TouchControlConfig config = TouchControlConfig.load(this);
+            ToolboxConfig toolbox = ToolboxConfig.load(this, getSelectedGame(this));
+            boolean debugAvailable = GameFolderStore.gamePath(this) != null;
+            host.renderTouchControls(config.enabled, toolbox.enabled,
+                    debugAvailable && TouchDebugMarker.isEnabled(this), debugAvailable);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not read the touch preferences", e);
+        }
+    }
+
+    @Override
+    public void onTouchButtonsChange(boolean enabled) {
+        try {
+            TouchControlConfig config = TouchControlConfig.load(this);
+            config.enabled = enabled;
+            config.save(this);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not save the shortcut-button switch", e);
+        }
+        refreshTouchControls();
+    }
+
+    @Override
+    public void onToolboxChange(boolean enabled) {
+        String game = getSelectedGame(this);
+        try {
+            ToolboxConfig.migrate(this, game);
+            ToolboxConfig config = ToolboxConfig.load(this, game);
+            config.enabled = enabled;
+            config.save(this, game);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not save the toolbox switch", e);
+        }
+        refreshTouchControls();
+    }
+
+    @Override
+    public void onOpenTouchEditor() {
+        startActivity(new Intent(this, TouchControlsActivity.class));
+    }
+
+    /**
+     * Writes or removes the marker file the native gesture layer reads for its diagnostics. The
+     * switch is re-read afterwards, so a folder that could not be written leaves it showing what
+     * the engine will really see.
+     */
+    @Override
+    public void onTouchDebugChange(boolean enabled) {
+        if (!TouchDebugMarker.setEnabled(this, enabled)) {
+            Log.w(TAG, "could not " + (enabled ? "create " : "delete ") + TouchDebugMarker.FILE_NAME);
+        }
+        refreshTouchControls();
+    }
+
+    /**
+     * Throws the touch layout away and puts the default one back. The toolbox settings go with it:
+     * its default-layout snapshot would otherwise restore the very layout the player just cleared.
+     * Both stores are then re-read, so the switches show what the game will actually do.
+     */
+    @Override
+    public void onResetTouchLayout() {
+        try {
+            TouchControlConfig.reset(this);
+            ToolboxConfig.reset(this, getSelectedGame(this));
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not reset the touch layout", e);
+        }
+        refreshTouchControls();
     }
 }

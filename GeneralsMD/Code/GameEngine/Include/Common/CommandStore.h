@@ -60,6 +60,10 @@ public:
 	CommandSet *findNonConstCommandSet( const AsciiString& name );
 
 	const CommandButton *getCommandButtons( void ) { return m_commandButtons; }
+	/** A button that exists only in code -- the touchscreen's mode buttons (ControlBar::
+		initTouchModeButtons).  It goes into the store's list like any INI button, so the bar finds
+		it by name and the store deletes it with the rest. */
+	CommandButton *friend_newCommandButton( const AsciiString& name ) { return newCommandButton( name ); }
 	CommandButton *friend_getCommandButtons( void ) { return m_commandButtons; }	///< for ControlBar::postProcessCommands' image cache
 	CommandSet *friend_getCommandSets( void ) { return m_commandSets; }				///< for ControlBar::initWindows' count of slots
 

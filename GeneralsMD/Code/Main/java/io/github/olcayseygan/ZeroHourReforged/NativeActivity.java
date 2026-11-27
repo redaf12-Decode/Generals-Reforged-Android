@@ -59,6 +59,16 @@ public class NativeActivity extends SDLActivity {
     private AudioFocusController audioFocus;
     private SurfaceWatcher surfaceWatcher;
 
+    /**
+     * The touchscreen's shortcut buttons, and the floating toolbox above them when the launcher has
+     * that on for this game. Both are Android views over SDL's surface, built after super.onCreate
+     * has put that surface in place. A layer the player has switched off is attached but GONE: a
+     * GONE view takes no touches, and attaching it unconditionally is what lets the launcher's
+     * switch turn it on later without restarting the match.
+     */
+    private HotkeyOverlayView hotkeyOverlay;
+    private ToolboxOverlayView toolboxOverlay;
+
     private boolean resumed;
     private boolean hasWindowFocus;
     private boolean audioInterrupted;
@@ -166,6 +176,59 @@ public class NativeActivity extends SDLActivity {
         journal(GameRunJournal.ACTIVITY_READY, "root=" + root
                 + " pid=" + pid + " native_library_dir=" + getApplicationInfo().nativeLibraryDir);
         LogFiles.launcher(getExternalFilesDir(null), "GAME_START: root=" + root);
+
+        attachTouchOverlays();
+    }
+
+    /**
+     * Builds the shortcut-button layer over SDL's surface. SDL has added that surface as the
+     * activity's content view by now, so addContentView puts the layer on top of it. The layer
+     * only consumes the touches that start on one of its buttons; every other touch is left to
+     * SDL, which is what keeps camera drags and battlefield taps working.
+     */
+    private void attachTouchOverlays() {
+        try {
+            hotkeyOverlay = HotkeyOverlayView.attach(this);
+            attachToolboxIfEnabled();
+        } catch (RuntimeException e) {
+            // A broken shortcut layout must never keep the game from starting.
+            Log.e(TAG, "could not attach the touch overlay", e);
+            hotkeyOverlay = null;
+            toolboxOverlay = null;
+        }
+    }
+
+    /**
+     * Builds the floating toolbox when the launcher has it on for this game. It is a separate step
+     * from the button layer so the launcher's switch can turn it on while a match is running: the
+     * flag is re-read when the game regains focus. An off toolbox is not a hidden view -- nothing
+     * is attached while it is off.
+     */
+    private void attachToolboxIfEnabled() {
+        if (toolboxOverlay != null || hotkeyOverlay == null) {
+            return;
+        }
+        toolboxOverlay = ToolboxOverlayView.attach(this, hotkeyOverlay);
+    }
+
+    /** Re-reads the toolbox flag; a switch flipped in the launcher is honoured on the next focus. */
+    private void refreshToolbox() {
+        if (toolboxOverlay == null) {
+            attachToolboxIfEnabled();
+        } else {
+            toolboxOverlay.syncIconVisibility();
+        }
+    }
+
+    /**
+     * Releases every key the touch layer holds. A pause, a focus loss or the activity being torn
+     * down can all interrupt a Hold or a Toggle mid-press; without this the key would stay down
+     * for the rest of the process, and the engine would keep reading it as held.
+     */
+    private void releaseTouchKeys() {
+        if (hotkeyOverlay != null) {
+            hotkeyOverlay.releaseAllKeys();
+        }
     }
 
     /** One stage for the launcher's view; diagnostics must never take the activity down. */
@@ -358,6 +421,7 @@ public class NativeActivity extends SDLActivity {
         if (audioFocus != null) {
             audioFocus.abandon();
         }
+        releaseTouchKeys();
         super.onPause();
         Log.i(TAG, "NativeActivity.onPause");
     }
@@ -376,6 +440,7 @@ public class NativeActivity extends SDLActivity {
         journal(startupFailed ? GameRunJournal.FAILED : GameRunJournal.DESTROYED,
                 "onDestroy finishing=" + isFinishing() + " startupFailed=" + startupFailed
                         + " pid=" + android.os.Process.myPid());
+        releaseTouchKeys();
         if (audioFocus != null) {
             audioFocus.release();
             audioFocus = null;
@@ -411,8 +476,16 @@ public class NativeActivity extends SDLActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         hasWindowFocus = hasFocus;
+        if (!hasFocus) {
+            // A notification shade or a system dialog took the window: the finger on a Hold button
+            // will never send its ACTION_UP here, so release it now.
+            releaseTouchKeys();
+        }
         if (hasFocus) {
             hideSystemUI();
+            // The launcher may have flipped the toolbox switch while this match was in the
+            // background; re-read it now that we are back on screen.
+            refreshToolbox();
             // SDL asks the native thread to resume when the window gains focus; that must not undo
             // an audio interruption. Focus is also the recovery point for a permanent loss (another
             // app took the sound for good): the request is made again, and the game resumes only if

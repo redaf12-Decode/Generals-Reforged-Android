@@ -30,6 +30,7 @@
 #include "SdlDevice/Common/SdlGameEngine.h"
 #include "SdlDevice/Common/SdlMessageBox.h"
 #include "SdlDevice/GameClient/SdlInput.h"
+#include "SdlDevice/GameClient/SdlTouchGesture.h"
 #include "SdlDevice/GameClient/SdlMouse.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "PosixDevice/Common/PosixFileResolutionDump.h"
@@ -356,8 +357,14 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// Hints SDL reads as it starts video and the joystick subsystem, so they must be set before
 	// SDL_Init: the controller database is opened with the joystick subsystem, and the touch/mouse
 	// mapping is read as video starts.
-	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "1" );	// a touch becomes the mouse the game expects
-	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );	// and a mouse does not become a touch
+	// No emulation in either direction.  A finger must not arrive as a mouse: the emulated
+	// pointer sits wherever the last touch left it and never lifts, so every preview that reads
+	// the pointer (the ability radius, the placement ghost) is drawn at a stale position, a
+	// synthetic right click from a long press is a different gesture from the game's own, and a
+	// pinch arrives as wheel ticks.  SdlTouchGesture.cpp is the only author of what a touch
+	// means; an attached mouse or trackpad still works normally on the other side.
+	SDL_SetHint( SDL_HINT_MOUSE_TOUCH_EVENTS, "0" );
+	SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );
 	// The packaged database is extracted into the application's own overlay; the working
 	// directory is the player's installation, which must not be written to, so name the
 	// extracted file directly.  With no application storage (a harness) the relative name is
@@ -635,6 +642,14 @@ void SdlGameEngine::serviceWindowsOS( void )
 				break;
 		}
 	}
+
+#if defined(ZH_PLATFORM_ANDROID)
+	// Once per frame, after the queue is drained.  The camera moves a finger asks for are applied
+	// here rather than in the event handler so that at most one screenToTerrain() projection
+	// happens per frame, against a camera transform consistent for both ends of the step -- and so
+	// that a coasting pan keeps moving on frames where no event arrives.
+	SdlTouch::update();
+#endif
 }
 
 // Win32GameEngine's factories, the same W3D classes (decision 8); the radar too: W3DRadar, and

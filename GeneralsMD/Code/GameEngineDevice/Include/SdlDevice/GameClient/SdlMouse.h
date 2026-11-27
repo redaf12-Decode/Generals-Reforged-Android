@@ -70,6 +70,11 @@ public:
 
 	void lostFocus( Bool state ) { m_lostFocus = state; }	///< Win32Mouse's, for the focus handling
 
+	/** The finger's live position, for the previews that read MouseIO between events (the
+		ability radius, the placement ghost).  Writes only the position: no event, no button, no
+		capture -- a touch is not a pointer press. */
+	void setTouchCursorPos( Int x, Int y ) { m_currMouse.pos.x = x; m_currMouse.pos.y = y; }
+
 	/// The mouse SDL's events go to: the one the game made, or none yet
 	static SdlMouse *active( void ) { return s_active; }
 
