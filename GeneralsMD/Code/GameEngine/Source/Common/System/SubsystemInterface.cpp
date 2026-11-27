@@ -29,6 +29,22 @@
 
 #include "Common/SubsystemInterface.h"
 #include "Common/Xfer.h"
+#include "Lib/Clock.h"
+
+// AndroidMain.cpp's start-up log, which is a no-op off Android where these calls stay in the code.
+#if defined(ZH_PLATFORM_ANDROID)
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+#define ZH_STAGE(stage, result, detail) AndroidStartupStage(stage, result, detail)
+#else
+#define ZH_STAGE(stage, result, detail) ((void)(stage), (void)(result), (void)(detail))
+#endif
+
+/** Clock_Ticks as milliseconds, for the per-subsystem stage lines. */
+static double subsystemMs( long long ticks )
+{
+	const long long rate = Clock_Ticks_Per_Second();
+	return rate > 0 ? (double)ticks * 1000.0 / (double)rate : 0.0;
+}
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -161,16 +177,32 @@ void SubsystemInterfaceList::removeSubsystem(SubsystemInterface* sys)
 //-----------------------------------------------------------------------------
 void SubsystemInterfaceList::initSubsystem(SubsystemInterface* sys, const char* path1, const char* path2, const char* dirpath, Xfer *pXfer, AsciiString name)
 {
+	/* One line per subsystem, so a start-up that spends seconds between the graphics device and
+	   the first frame names the subsystem that spent them.  The parts are kept apart because they
+	   are fixed differently: init() is the subsystem's own work, the loads are the INI parser's. */
+	char detail[256];
+	const long long startTicks = Clock_Ticks();
+
 	sys->setName(name);
 	sys->init();
+	const long long initTicks = Clock_Ticks();
 
 	INI ini;
 	if (path1)
 		ini.load(path1, INI_LOAD_OVERWRITE, pXfer );
+	const long long path1Ticks = Clock_Ticks();
 	if (path2)
 		ini.load(path2, INI_LOAD_OVERWRITE, pXfer );
+	const long long path2Ticks = Clock_Ticks();
 	if (dirpath)
 		ini.loadDirectory(dirpath, TRUE, INI_LOAD_OVERWRITE, pXfer );
+	const long long dirTicks = Clock_Ticks();
+
+	snprintf( detail, ARRAY_SIZE( detail ), "name=%s init_ms=%.1f path1_ms=%.1f path2_ms=%.1f dir_ms=%.1f total_ms=%.1f",
+			name.str(), subsystemMs( initTicks - startTicks ), subsystemMs( path1Ticks - initTicks ),
+			subsystemMs( path2Ticks - path1Ticks ), subsystemMs( dirTicks - path2Ticks ),
+			subsystemMs( dirTicks - startTicks ) );
+	ZH_STAGE( "SUBSYS", "ok", detail );
 
 	m_subsystems.push_back(sys);
 }
@@ -178,10 +210,19 @@ void SubsystemInterfaceList::initSubsystem(SubsystemInterface* sys, const char* 
 //-----------------------------------------------------------------------------
 void SubsystemInterfaceList::postProcessLoadAll()
 {
+	char detail[256];
+	const long long allStart = Clock_Ticks();
 	for (SubsystemList::iterator it = m_subsystems.begin(); it != m_subsystems.end(); ++it)
 	{
+		const long long start = Clock_Ticks();
 		(*it)->postProcessLoad();
+		snprintf( detail, ARRAY_SIZE( detail ), "name=%s post_ms=%.1f", (*it)->getName().str(),
+				subsystemMs( Clock_Ticks() - start ) );
+		ZH_STAGE( "POSTPROCESS", "ok", detail );
 	}
+	snprintf( detail, ARRAY_SIZE( detail ), "subsystems=%d total_ms=%.1f", (int)m_subsystems.size(),
+			subsystemMs( Clock_Ticks() - allStart ) );
+	ZH_STAGE( "POSTPROCESS_ALL", "ok", detail );
 }
 
 //-----------------------------------------------------------------------------

@@ -150,6 +150,86 @@ archive's name, size and modification time, the manifest's own, and the hashes
 the manifest asks for.  That view runs on the UI thread on every resume, which is
 where the same scan used to freeze the launcher.
 
+### Where the eight and a half seconds inside `ENGINE_INIT` went
+
+The stage log said `ENGINE_INIT` took 8528 ms and named nothing inside it, so the
+next question - which part of the engine's initialization is slow - had no
+answer.  The INI load was the first suspect, because it is the biggest single
+thing the engine does before the graphics device exists, so it was measured
+before it was touched.
+
+**The load profile.**  `INI.cpp` now counts what it does (files, lines, blocks,
+fields, field lookups, numeric scans) and splits each file's time into the file
+system's share (`open_ms`: open, size, copy into RAM) and the parser's own
+(`parse_ms`: tokenizer, field lookups, parse procs, template creation).  It is
+written once, by `INI::reportLoadProfile()` right after
+`postProcessLoadAll()` - the last point at which INI data is read at start-up -
+as one `INI_PROFILE` stage line, then one `INI_SLOW_FILE` line for each of the
+eight slowest files:
+
+```
+STARTUP stage=INI_PROFILE result=ok ... files= lines= blocks= fields= lookups=
+        numeric_scans= open_ms= parse_ms= total_ms=
+STARTUP stage=INI_SLOW_FILE result=ok ... file=Data\INI\Object/... ms=
+```
+
+**Every subsystem, named.**  `SubsystemInterfaceList::initSubsystem` writes one
+`SUBSYS` line per subsystem with its own `init()` separated from the INI loads
+that follow it, and `postProcessLoadAll` writes one `POSTPROCESS` line per
+subsystem.  `ENGINE_INIT`'s 8.5 s is the sum of those lines, and the largest one
+names the subsystem to look at.  `checksumFileContents` writes `INI_CRC_FILE`
+(file, bytes, ms) and `checksumModels` writes `MODEL_CRC` (models counted, how
+many were read, how many came from the cache, ms).
+
+**The model checksum cache was rebuilt after every APK update.**
+`checksumModels` hashes every model the game ships - about 375 MB - the first
+time it runs, and caches each model's CRC in `ModelChecksums.txt` beside the
+player's data.  A line is only reused when the file the model resolved to still
+has the same size and write time, which is what makes the cache safe.  The
+cache's first line, however, carried the **build fingerprint**, so every new APK
+- every rebuild during development - discarded all of it and hashed 375 MB again
+on the next launch.  The fingerprint is gone (format 3); the per-line key is what
+decides, and it is enough: a build that changes which archive a model comes from
+changes the key.  A build that changes how the CRC itself is computed must still
+bump `MODEL_CHECKSUM_FORMAT`, which is stated at its definition.
+
+**Two hot spots in the INI parser.**  Both were measured against the code they
+replace, on this machine (an x86 host; a phone's libc differs in absolute numbers,
+not in the ratio):
+
+| | before | after |
+| --- | --- | --- |
+| one field lookup (40-entry table, a fifth missing) | 69 ns scanning | 35 ns through the cache |
+| `scanInt` (`sscanf %d`) | 48 ns | 10 ns (`strtol`) |
+| `scanReal` (`sscanf %f`) | 82 ns | 31 ns (`strtof`) |
+
+`findFieldParse` scanned a module's field table with a `strcmp` per entry, and a
+module's field is looked up once per table until the table that owns it is
+reached; the answer is now cached per (table, token) in a direct-mapped,
+per-thread table, misses included - remembering that a table does *not* own a
+name is what makes the multi-table search cheap.  The numeric scanners used
+`sscanf` on a token that is already in memory; `strtol`/`strtof` accept the same
+tokens and stop in the same place.
+
+Both are equivalence-checked rather than assumed: a host test drives the old and
+the new lookup over three table shapes (a duplicate name, a catch-all table, a
+table without one), 1,800 tokens, three passes, and the old and new scanners over
+32 tokens that a hand-edited file can hold (`0x10`, `12abc`, `1e400`, `nan`,
+`-0`, an empty token), comparing the proc, the offset, the userData pointer, and
+whether the token is accepted at all.  No mismatch.
+
+### What to read on a device, and in what order
+
+1. `ENGINE_INIT since_prev_ms` - the whole engine.
+2. The `SUBSYS` lines under it - the slowest `init_ms`/`dir_ms` names the
+   subsystem.  If the total of the `SUBSYS` lines is far below `ENGINE_INIT`,
+   the time is in the code between them (the CRC block, `postProcessLoadAll`).
+3. `INI_PROFILE` - if `parse_ms` dominates `open_ms`, the parser is the cost and
+   `INI_SLOW_FILE` names the file; if `open_ms` dominates, it is the file system
+   (archive lookup, decompression) and the archive is the subject.
+4. `MODEL_CRC read=` - a large `read` on a second or later launch means the cache
+   is not being reused, and the log says why (`cached=` and the ms).
+
 ### What is not claimed
 
 No measurement was taken on a device for this change: the machine this was
@@ -164,10 +244,15 @@ unmeasured rather than guessed:
 | Overlay preparation | not measured here | `OVERLAY_VERIFY` / `OVERLAY_EXTRACT` `since_prev_ms`, `hashed=`, `bytes=` |
 | SDL initialization | not measured here | `SDL_INIT since_prev_ms` |
 | Window creation | not measured here | `ANDROID_WINDOW since_prev_ms` |
-| Engine initialization | not measured here | `ENGINE_INIT since_prev_ms` (and `ASSET_LOAD`, `ARCHIVES`, `INI_LOAD`, `MAP_CACHE`) |
+| Engine initialization | 8528 ms, reported by the player, no breakdown | `ENGINE_INIT since_prev_ms`, then `SUBSYS` / `POSTPROCESS` / `INI_PROFILE` / `INI_CRC_FILE` / `MODEL_CRC` |
+| INI parse | not measured here | `INI_PROFILE parse_ms` against `open_ms`, `INI_SLOW_FILE` per file |
+| Model checksums | 375 MB hashed again after every APK update | `MODEL_CRC read=`/`cached=`/`ms=` |
 | Graphics initialization | not measured here | `GRAPHICS_DEVICE`, `SHADER_PIPELINE`, `GPU_FRAME`, `SWAPCHAIN` |
 | First frame presentation | not measured here | `FIRST_FRAME since_play_ms` |
 | Total startup time | ~20 s, reported by the player | `MAIN_LOOP since_play_ms` |
+
+The per-operation figures in the section above are host microbenchmarks of the
+code that changed, not device measurements.  The engine figures need a phone.
 
 To fill it in, on a device:
 
@@ -181,5 +266,5 @@ adb shell run-as io.github.olcayseygan.ZeroHourReforged \
 
 Read `since_prev_ms` to find the longest stage and `since_play_ms` for the total.
 Run it three times: the first launch after installing (cold: the overlay is
-extracted), a second launch (warm: `OVERLAY_VERIFY hashed=0`), and one after
-force-stopping the game.
+extracted), a second launch (warm: `OVERLAY_VERIFY hashed=0` and `MODEL_CRC
+cached=` equal to `models=`), and one after force-stopping the game.

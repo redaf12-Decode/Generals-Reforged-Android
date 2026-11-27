@@ -304,16 +304,31 @@ static void logRecentThrows()
 static void updateTGAtoDDS();
 
 //-------------------------------------------------------------------------------------------------
+/** Clock_Ticks as milliseconds, for the start-up stage lines that report how long a phase took. */
+static Real ticksToMs( long long ticks )
+{
+	const long long rate = Clock_Ticks_Per_Second();
+	return rate > 0 ? (Real)( (double)ticks * 1000.0 / (double)rate ) : 0.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** A file logic reads that no subsystem loads through the INI checksum, as it resolved on this
 	* machine, byte for byte. */
 //-------------------------------------------------------------------------------------------------
 static void checksumFileContents( XferCRC &xferCRC, const char *path )
 {
+	const long long started = Clock_Ticks();
 	File *file = TheFileSystem->openFile( path, File::READ );
 	Int fileSize = file->size();
 	char *contents = file->readEntireAndClose();
 	xferCRC.xferUser( contents, fileSize );
 	delete [] contents;
+
+	char detail[256];
+	snprintf( detail, ARRAY_SIZE( detail ), "file=%s bytes=%d ms=%.1f", path, fileSize,
+			ticksToMs( Clock_Ticks() - started ) );
+	ZH_STAGE( "INI_CRC_FILE", "ok", detail );
+	DEBUG_LOG( ( "INI CRC: %s\n", detail ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -330,18 +345,23 @@ typedef std::map<std::string, ModelChecksum> ModelChecksumMap;	///< keyed "sourc
 static const char *MODEL_CHECKSUM_CACHE = "ModelChecksums.txt";
 static const Int MODEL_CHECKSUM_LINE_LENGTH = 1024;
 
-/* The first line names the format and the build that wrote the file; a file without it, or from any
-	 other build, is read as no file at all.  v4.0.0 trusted every line on size and write time alone, so
-	 the folder in Documents, which outlives every reinstall, carried a model's CRC from one install or
-	 one build into the next, and a clean install was refused every online join as "another version"
-	 until the player deleted the folder.  Format 2 also keys a line on the archive's full path, so two
-	 installs sharing one Documents folder no longer share lines either. */
-static const Int MODEL_CHECKSUM_FORMAT = 2;
+/* The first line names the format; a file without it, or of another format, is read as no file at all.
+         v4.0.0 trusted every line on size and write time alone, so the folder in Documents, which outlives
+         every reinstall, carried a model's CRC from one install into the next, and a clean install was
+         refused every online join as "another version" until the player deleted the folder.  Format 2 keys
+         a line on the archive's full path, so two installs sharing one folder no longer share lines.
+
+         Format 3 drops the build fingerprint this line used to carry.  It made every APK update throw the
+         whole cache away and read all 375 MB of models again - seconds of black screen on a phone - while
+         the per-line key (the source's full path, size and write time) already proves whether the bytes
+         behind a model are the ones that were hashed.  A build that changes how a model resolves changes
+         that key and misses; one that changes how the CRC is computed must bump this number. */
+static const Int MODEL_CHECKSUM_FORMAT = 3;
 
 static AsciiString modelChecksumCacheHeader( void )
 {
 	AsciiString header;
-	header.format( "ModelChecksums %d %08X", MODEL_CHECKSUM_FORMAT, (UnsignedInt)ZH_BUILD_FINGERPRINT );
+	header.format( "ModelChecksums %d", MODEL_CHECKSUM_FORMAT );
 	return header;
 }
 
@@ -469,6 +489,7 @@ static void checksumModels( XferCRC &xferCRC )
 		files.push_back( texture );
 	}
 
+	const long long started = Clock_Ticks();
 	const ModelChecksumMap cache = readModelChecksumCache();
 	ModelChecksumMap current;
 	Int modelsRead = 0, modelsCounted = 0;
@@ -531,7 +552,12 @@ static void checksumModels( XferCRC &xferCRC )
 
 	if (modelsRead > 0)
 		writeModelChecksumCache( current );
-	DEBUG_LOG(( "INI CRC covers %d models and fork textures, %d of them read this start\n", modelsCounted, modelsRead ));
+	char detail[256];
+	snprintf( detail, ARRAY_SIZE( detail ), "models=%d read=%d cached=%d ms=%.1f", modelsCounted, modelsRead,
+			modelsCounted - modelsRead, ticksToMs( Clock_Ticks() - started ) );
+	ZH_STAGE( "MODEL_CRC", "ok", detail );
+	DEBUG_LOG(( "INI CRC covers %d models and fork textures, %d of them read this start: %s\n",
+			modelsCounted, modelsRead, detail ));
 }
 
 Int GameEngine::getFramesPerSecondLimit( void )
@@ -1581,6 +1607,7 @@ void GameEngine::init( int argc, char *argv[] )
 		DEBUG_LOG(("INI CRC is 0x%8.8X\n", TheGlobalData->m_iniCRC));
 
 		TheSubsystemList->postProcessLoadAll();
+                INI::reportLoadProfile();
 		ZH_STAGE("INI_LOAD", "ok", "the INI data is loaded and post-processed");
 
 		setFramesPerSecondLimit(TheGlobalData->m_framesPerSecondLimit);

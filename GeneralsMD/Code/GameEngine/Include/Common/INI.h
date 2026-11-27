@@ -180,6 +180,11 @@ public:
 	void loadDirectory( AsciiString dirName, Bool subdirs, INILoadType loadType, Xfer *pXfer );  ///< load directory of INI files
 	void load( AsciiString filename, INILoadType loadType, Xfer *pXfer );		///< load INI file
 
+	/** Files, lines, blocks, fields and the open/parse split of everything loaded so far, plus the
+	  * slowest files, written once to the start-up log.  Called when the engine has loaded all of
+	  * its INI data, so a slow start names the phase and the file behind it instead of "INI". */
+	static void reportLoadProfile();
+
 	static Bool isDeclarationOfType( AsciiString blockType, AsciiString blockName, char *bufferToCheck );
 	static Bool isEndOfBlock( char *bufferToCheck );
 
