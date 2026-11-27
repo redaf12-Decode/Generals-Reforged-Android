@@ -131,8 +131,31 @@ public final class GameFolderValidator {
 
     /** Classifies a real installation folder and the optional art folder. */
     public static Report inspect(File zeroHourFolder, File generalsFolder, File artFolder) {
+        return inspect(zeroHourFolder, generalsFolder, artFolder, null);
+    }
+
+    /**
+     * The same classification, with the art report cached in {@code artCache} while the folder is
+     * unchanged.  The launcher's status view uses this: verifying the art means reading gigabytes,
+     * and it ran on the UI thread every time the launcher refreshed.
+     */
+    public static Report inspect(File zeroHourFolder, File generalsFolder, File artFolder, File artCache) {
+        return classify(zeroHourFolder, generalsFolder, ReforgedArt.scan(artFolder, artCache));
+    }
+
+    /**
+     * The classification a launch needs: the art archives are counted, not read.
+     *
+     * <p>Missing or damaged art is not a launch failure - the engine falls back to the retail
+     * textures - so nothing is gained by hashing gigabytes between the Play press and the first
+     * frame.  The status view reports damage; this only asks whether the folder is worth mounting.
+     */
+    public static Report inspectForLaunch(File zeroHourFolder, File generalsFolder, File artFolder) {
+        return classify(zeroHourFolder, generalsFolder, ReforgedArt.presence(artFolder));
+    }
+
+    private static Report classify(File zeroHourFolder, File generalsFolder, ReforgedArt.Report art) {
         GameDataRequirements.Check zeroHour = GameDataRequirements.zeroHour(zeroHourFolder);
-        ReforgedArt.Report art = ReforgedArt.scan(artFolder);
         if (zeroHourFolder == null || !zeroHourFolder.isDirectory()) {
             return new Report(new Verdict(Result.NOT_A_FOLDER, null, zeroHour.detail), zeroHour, null, art);
         }

@@ -36,9 +36,17 @@
 #include <android/log.h>
 #define ZHF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define ZHF_ERR(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
+/* AndroidMain.cpp's start-up log, so the renderer's own stages carry their durations and the
+   first presented frame reaches the launcher's run journal. */
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+extern "C" void AndroidRunStage(const char *state, const char *detail);
+#define ZHF_STAGE(stage, result, detail) AndroidStartupStage(stage, result, detail)
+#define ZHF_RUN_STAGE(state, detail) AndroidRunStage(state, detail)
 #else
 #define ZHF_LOG(...) fprintf(stderr, __VA_ARGS__)
 #define ZHF_ERR(...) fprintf(stderr, __VA_ARGS__)
+#define ZHF_STAGE(stage, result, detail) ((void)(stage), (void)(result), (void)(detail))
+#define ZHF_RUN_STAGE(state, detail) ((void)(state), (void)(detail))
 #endif
 namespace {
 struct FrameOwnerHooks {
@@ -207,26 +215,34 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 	const int drivers = SDL_GetNumGPUDrivers();
 	for (int i = 0; i < drivers; ++i)
 		ZHF_LOG("SdlGpuFrame: GPU driver %d/%d: %s\n", i + 1, drivers, SDL_GetGPUDriver(i));
-	ZHF_LOG("STARTUP stage=VULKAN_DEVICE result=pending drivers=%d shader_formats=SPIRV|MSL\n", drivers);
+	{
+		char detail[96];
+		snprintf(detail, sizeof(detail), "drivers=%d shader_formats=SPIRV|MSL", drivers);
+		ZHF_STAGE("GRAPHICS_DEVICE", "pending", detail);
+	}
 	frame->GpuDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, NULL);
 	if (frame->GpuDevice == NULL) {
 		error = std::string("SDL_CreateGPUDevice: ") + SDL_GetError();
-		ZHF_ERR("STARTUP stage=VULKAN_DEVICE result=failed error=%s\n", SDL_GetError());
+		ZHF_STAGE("GRAPHICS_DEVICE", "failed", SDL_GetError());
 		delete frame;
 		return NULL;
 	}
-	ZHF_LOG("STARTUP stage=VULKAN_DEVICE result=ok driver=%s\n", SDL_GetGPUDeviceDriver(frame->GpuDevice));
+	ZHF_STAGE("GRAPHICS_DEVICE", "ok", SDL_GetGPUDeviceDriver(frame->GpuDevice));
 	// The one place a RenderWindow is taken back to what it is: C2 hands the device its SDL_Window.
 	frame->Window = reinterpret_cast<SDL_Window *>(window);
 	if (frame->Window != NULL) {
 		int pixelWidth = 0, pixelHeight = 0;
 		SDL_GetWindowSizeInPixels(frame->Window, &pixelWidth, &pixelHeight);
-		ZHF_LOG("STARTUP stage=GPU_WINDOW_CLAIM result=pending pixels=%dx%d\n", pixelWidth, pixelHeight);
+		{
+			char detail[64];
+			snprintf(detail, sizeof(detail), "pixels=%dx%d", pixelWidth, pixelHeight);
+			ZHF_STAGE("GPU_WINDOW_CLAIM", "pending", detail);
+		}
 		if (pixelWidth <= 0 || pixelHeight <= 0)
 			ZHF_LOG("SdlGpuFrame: the window has no drawable yet; the swapchain waits for the surface\n");
 		if (!SDL_ClaimWindowForGPUDevice(frame->GpuDevice, frame->Window)) {
 			error = std::string("SDL_ClaimWindowForGPUDevice: ") + SDL_GetError();
-			ZHF_ERR("STARTUP stage=GPU_WINDOW_CLAIM result=failed error=%s\n", SDL_GetError());
+			ZHF_STAGE("GPU_WINDOW_CLAIM", "failed", SDL_GetError());
 			frame->Window = NULL;
 			delete frame;
 			return NULL;
@@ -276,6 +292,11 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
 	}
 	VSync = applied == SDL_GPU_PRESENTMODE_VSYNC;
 	PresentationKnown = true;
+	{
+		char detail[64];
+		snprintf(detail, sizeof(detail), "present_mode=%d (%s)", (int)applied, VSync ? "vsync" : "immediate");
+		ZHF_STAGE("SWAPCHAIN", "ok", detail);
+	}
 	ZHF_LOG("STARTUP stage=SWAPCHAIN result=ok present_mode=%d (%s)\n", (int)applied,
 		VSync ? "vsync" : "immediate");
 	if (applied != mode)
@@ -1268,12 +1289,20 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	End_Batch();
 	const bool presented = submitted && ok;
 	if (!presented && !FrameFailedLogged) {
-		ZHF_ERR("STARTUP stage=FIRST_FRAME result=failed submit=%d draws_ok=%d error=%s\n",
+		char detail[192];
+		snprintf(detail, sizeof(detail), "submit=%d draws_ok=%d error=%s",
 			(int)submitted, (int)ok, SDL_GetError());
+		ZHF_STAGE("FIRST_FRAME", "failed", detail);
 		FrameFailedLogged = true;
 	}
 	if (presented && !FirstFrameLogged) {
-		ZHF_LOG("STARTUP stage=FIRST_FRAME result=presented\n");
+		// The swapchain texture was acquired, this frame was blitted into it and submitted: the
+		// first picture the display is actually given.  The device, the window and the first
+		// recorded frame all come earlier and none of them is a presented frame.
+		char detail[96];
+		snprintf(detail, sizeof(detail), "swapchain=%ux%u", (unsigned)ShownWidth, (unsigned)ShownHeight);
+		ZHF_STAGE("FIRST_FRAME", "presented", detail);
+		ZHF_RUN_STAGE("FIRST_FRAME_PRESENTED", "the first frame reached the display");
 		FirstFrameLogged = true;
 	}
 	return presented;

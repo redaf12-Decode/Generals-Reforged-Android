@@ -89,6 +89,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -106,10 +107,32 @@
 /** Appends a line to the app-private crash.log, which the launcher can show without adb. */
 extern "C" void AndroidCrashLogLine(const char *text);
 
-/** One line per startup stage, with the process and thread that reached it.  A launcher report that
+/** The process's monotonic clock in nanoseconds: what every start-up duration is measured with. */
+static long long monotonicNanos(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (long long)now.tv_sec * 1000000000LL + (long long)now.tv_nsec;
+}
+
+/** Milliseconds from {@code then} to {@code now}, or -1 when {@code then} is unknown. */
+static long long millisSince(long long now, long long then)
+{
+    return then > 0 && now >= then ? (now - then) / 1000000LL : -1;
+}
+
+static long long s_startupFirstNs = 0;   // the first stage of this process
+static long long s_startupPrevNs = 0;    // the previous stage, for each stage's own duration
+static long long s_launchNs = 0;         // the Play press, from Java (elapsedRealtimeNanos)
+static bool s_failureReported = false;   // a start-up failure already has its reason in the journal
+static bool s_engineReady = false;       // GameEngine::init returned: the engine is initialised
+
+/** One line per startup stage, with the result, the process and thread that reached it, and both the
+ *  time since the process started and the time since the previous stage.  A launcher report that
  *  stops at a stage names the step that did not return, even when the process is killed before a
- *  message box can be shown. */
-static void startupStage(const char *stage, const char *format, ...)
+ *  message box can be shown; the durations say which step was the slow one. */
+static void startupStage(const char *stage, const char *result, const char *format, ...)
 {
     char detail[768];
     va_list arguments;
@@ -117,16 +140,33 @@ static void startupStage(const char *stage, const char *format, ...)
     vsnprintf(detail, sizeof(detail), format, arguments);
     va_end(arguments);
 
+    const long long now = monotonicNanos();
+    if (s_startupFirstNs == 0)
+        s_startupFirstNs = now;
+    const long long sinceStart = millisSince(now, s_startupFirstNs);
+    const long long sincePrevious = s_startupPrevNs > 0 ? millisSince(now, s_startupPrevNs) : 0;
+    s_startupPrevNs = now;
+    const long long sincePlay = millisSince(now, s_launchNs);
+
     const int pid = (int)getpid();
     const long tid = (long)syscall(SYS_gettid);
-    const long now = (long)time(NULL);
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "STARTUP stage=%s pid=%d tid=%ld time=%ld %s",
-            stage, pid, tid, now, detail);
+    const long wall = (long)time(NULL);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+            "STARTUP stage=%s result=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s",
+            stage, result, pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
 
-    char line[1024];
-    snprintf(line, sizeof(line), "STARTUP stage=%s pid=%d tid=%ld time=%ld %s\n",
-            stage, pid, tid, now, detail);
+    char line[1280];
+    snprintf(line, sizeof(line),
+            "STARTUP stage=%s result=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s\n",
+            stage, result, pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
     AndroidCrashLogLine(line);
+}
+
+/** {@link #startupStage} for the engine's own files (SdlGameEngine, GameEngine, the renderer). */
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail)
+{
+    startupStage(stage != NULL ? stage : "UNKNOWN", result != NULL ? result : "ok", "%s",
+            detail != NULL ? detail : "");
 }
 
 // GLOBALS ////////////////////////////////////////////////////////////////////
@@ -181,6 +221,17 @@ static std::string callActivityString(JNIEnv *env, jobject activity, jclass acti
     return result;
 }
 
+/** A long-returning, no-argument method of the activity, or 0 when it is absent. */
+static long long callActivityLong(JNIEnv *env, jobject activity, jclass activityClass, const char *name)
+{
+    jmethodID method = env->GetMethodID(activityClass, name, "()J");
+    if (method == NULL) {
+        LOGW("Activity.%s() is missing", name);
+        return 0;
+    }
+    return (long long)env->CallLongMethod(activity, method);
+}
+
 /** The activity, its asset manager, the application's external files directory and the user-data
  *  directory, from the Java side.  SDLActivity has already loaded this library and called us on its
  *  own thread, so all of them are available here.
@@ -212,6 +263,10 @@ static void androidSetupJni(void)
     jclass activityClass = env->GetObjectClass(g_activity);
     const std::string appStorage = callActivityString(env, g_activity, activityClass, "getAppStoragePath");
     const std::string userData = callActivityString(env, g_activity, activityClass, "getUserDataPath");
+    // The Play press, on the clock the activity uses (elapsedRealtimeNanos is CLOCK_BOOTTIME, which
+    // differs from CLOCK_MONOTONIC only by time spent suspended).  Every stage below reports its
+    // distance from it, which is the number the player waits.
+    s_launchNs = callActivityLong(env, g_activity, activityClass, "getLaunchElapsedNanos");
 
     if (!appStorage.empty()) {
         g_internalDataPath = appStorage;
@@ -264,11 +319,51 @@ static void androidSetupJni(void)
     env->DeleteLocalRef(activityClass);
 }
 
+/** Reports a lifecycle stage to the activity, which records it in the run journal the launcher
+ *  reads.  This is how the engine's own thread says what it reached; nothing in Java may claim it.
+ *  Safe to call before the activity is known: it then does nothing. */
+extern "C" void AndroidRunStage(const char *state, const char *detail)
+{
+    if (state == NULL || state[0] == '\0')
+        return;
+    if (strcmp(state, "ENGINE_READY") == 0 || strcmp(state, "FIRST_FRAME_PRESENTED") == 0
+            || strcmp(state, "RUNNING") == 0)
+        s_engineReady = true;
+    if (g_activity == NULL)
+        return;
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    if (env == NULL)
+        return;
+    jclass activityClass = env->GetObjectClass(g_activity);
+    if (activityClass == NULL)
+        return;
+    jmethodID report = env->GetMethodID(activityClass, "reportRunStage",
+            "(Ljava/lang/String;Ljava/lang/String;)V");
+    if (report != NULL) {
+        jstring jstate = env->NewStringUTF(state);
+        jstring jdetail = env->NewStringUTF(detail != NULL ? detail : "");
+        if (jstate != NULL && jdetail != NULL)
+            env->CallVoidMethod(g_activity, report, jstate, jdetail);
+        if (jstate != NULL)
+            env->DeleteLocalRef(jstate);
+        if (jdetail != NULL)
+            env->DeleteLocalRef(jdetail);
+    } else {
+        LOGE("NativeActivity.reportRunStage not found");
+    }
+    env->DeleteLocalRef(activityClass);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+}
+
 /** Tells the activity why the engine is not starting, so the launcher can show the player.  TRUE when
  *  the activity took the message; FALSE when there is no activity (the caller then shows SDL's own box,
  *  which is the only report left).  Called on SDL's thread; the Java side moves it to the UI thread. */
 static bool reportStartupFailure(const std::string &problem)
 {
+    s_failureReported = true;
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     if (env == NULL || g_activity == NULL)
         return false;
@@ -414,26 +509,44 @@ static bool sha256OfFile(const std::string &path, std::string &hex)
 }
 
 /** Every manifest entry is present, a regular file, the recorded size and, when the manifest has
- *  one, the recorded SHA-256.  The first failure is named. */
+ *  one, the recorded SHA-256.  The first failure is named.
+ *
+ *  A file whose size and modification time still match the stamp written when its hash was last
+ *  checked is not hashed again: nothing has written it since, and a damaged or partial copy is a
+ *  different size or a newer time.  {@code known} holds the stamps the marker recorded;
+ *  {@code current} is filled with a stamp for every file this run verified, so the marker can be
+ *  rewritten for the next launch.  {@code hashed} and {@code hashedBytes} say how much was actually
+ *  read, which is what the OVERLAY_VERIFY stage reports. */
 static bool verifyExtractedOverlay(const AndroidOverlay::Manifest &manifest, const std::string &destDir,
-        std::string &failure)
+        std::string &failure, const std::map<std::string, AndroidOverlay::Stamp> &known,
+        std::vector<AndroidOverlay::Stamp> &current, size_t &hashed, unsigned long long &hashedBytes)
 {
     for (size_t i = 0; i < manifest.Entries.size(); ++i) {
         const AndroidOverlay::Entry &entry = manifest.Entries[i];
         if (!AndroidOverlay::VerifySize(destDir, entry, failure))
             return false;
-        if (entry.HasHash) {
-            std::string actual;
-            if (!sha256OfFile(destDir + "/" + entry.Path, actual)) {
-                failure = destDir + "/" + entry.Path + ": could not read for SHA-256";
-                return false;
-            }
-            if (actual != entry.Sha256) {
-                failure = destDir + "/" + entry.Path + ": SHA-256 mismatch (expected "
-                        + entry.Sha256 + ", found " + actual + ")";
-                return false;
-            }
+        if (!entry.HasHash)
+            continue;
+        std::map<std::string, AndroidOverlay::Stamp>::const_iterator stamp = known.find(entry.Path);
+        if (stamp != known.end() && AndroidOverlay::StampCurrent(stamp->second, destDir, entry)) {
+            current.push_back(stamp->second);
+            continue;
         }
+        std::string actual;
+        if (!sha256OfFile(destDir + "/" + entry.Path, actual)) {
+            failure = destDir + "/" + entry.Path + ": could not read for SHA-256";
+            return false;
+        }
+        if (actual != entry.Sha256) {
+            failure = destDir + "/" + entry.Path + ": SHA-256 mismatch (expected "
+                    + entry.Sha256 + ", found " + actual + ")";
+            return false;
+        }
+        AndroidOverlay::Stamp fresh;
+        if (AndroidOverlay::MakeStamp(destDir, entry, actual, fresh))
+            current.push_back(fresh);
+        ++hashed;
+        hashedBytes += entry.Size;
     }
     return true;
 }
@@ -507,10 +620,34 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
     };
 
     if (haveManifest && AndroidOverlay::MarkerMatches(AndroidOverlay::ReadMarker(stamp), version)) {
+        // The marker is current.  Verifying it used to hash every file on every launch, and the
+        // overlay carries the fork's own art archives, so that read gigabytes before the engine
+        // started.  Now only files whose size or modification time changed since the marker wrote
+        // its stamp are hashed; everything else is proven by the stat alone.
+        std::map<std::string, AndroidOverlay::Stamp> known;
+        const std::vector<AndroidOverlay::Stamp> recorded =
+                AndroidOverlay::ParseStamps(AndroidOverlay::ReadMarker(stamp));
+        for (size_t i = 0; i < recorded.size(); ++i)
+            known[recorded[i].Path] = recorded[i];
+
         std::string failure;
-        if (verifyExtractedOverlay(manifest, destDir, failure)) {
-            LOGI("OVERLAY: current %s verified (%zu file(s)); not extracting again",
-                    version.c_str(), manifest.Entries.size());
+        std::vector<AndroidOverlay::Stamp> current;
+        size_t hashed = 0;
+        unsigned long long hashedBytes = 0;
+        const long long verifyStart = monotonicNanos();
+        if (verifyExtractedOverlay(manifest, destDir, failure, known, current, hashed, hashedBytes)) {
+            startupStage("OVERLAY_VERIFY", "ok", "version=%s files=%zu hashed=%zu bytes=%llu stamps=%zu",
+                    version.c_str(), manifest.Entries.size(), hashed, hashedBytes, recorded.size());
+            if (hashed > 0 || current.size() != recorded.size()) {
+                // Nothing about the files changed, so this writes only when a stamp was missing or
+                // a file was re-hashed: the next launch has a complete set to trust.
+                if (!AndroidOverlay::WriteTextAtomic(stamp,
+                        AndroidOverlay::MarkerTextWithStamps(version, current)))
+                    LOGE("OVERLAY: verified, but could not refresh the marker's stamps");
+            }
+            LOGI("OVERLAY: current %s verified (%zu file(s), %zu hashed in %lld ms); not extracting again",
+                    version.c_str(), manifest.Entries.size(), hashed,
+                    millisSince(monotonicNanos(), verifyStart));
             return releaseLock(true);
         }
         LOGE("OVERLAY: marker %s is current but the files do not verify: %s; re-extracting",
@@ -537,6 +674,8 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
     }
 
     size_t extracted = 0;
+    unsigned long long extractedBytes = 0;
+    std::vector<AndroidOverlay::Stamp> stamps;
     if (haveManifest) {
         for (size_t i = 0; i < manifest.Entries.size(); ++i) {
             const AndroidOverlay::Entry &entry = manifest.Entries[i];
@@ -550,9 +689,14 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
                 return releaseLock(false);
             }
             ++extracted;
+            if (entry.HasSize)
+                extractedBytes += entry.Size;
         }
         std::string failure;
-        if (!verifyExtractedOverlay(manifest, destDir, failure)) {
+        const std::map<std::string, AndroidOverlay::Stamp> known;
+        size_t hashed = 0;
+        unsigned long long hashedBytes = 0;
+        if (!verifyExtractedOverlay(manifest, destDir, failure, known, stamps, hashed, hashedBytes)) {
             LOGE("OVERLAY: extraction did not verify: %s", failure.c_str());
             unlink(stamp.c_str());
             return releaseLock(false);
@@ -580,11 +724,17 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
     // No manifest means no version to trust: the marker records "none", and the next launch
     // extracts again rather than assuming an unlisted APK's assets are unchanged.
     const std::string marker = version.empty() ? std::string("none") : version;
-    if (!AndroidOverlay::WriteMarkerAtomic(stamp, marker)) {
+    const std::string markerText = version.empty()
+            ? AndroidOverlay::MarkerText(marker)
+            : AndroidOverlay::MarkerTextWithStamps(marker, stamps);
+    if (!AndroidOverlay::WriteTextAtomic(stamp, markerText)) {
         LOGE("OVERLAY: extracted %zu file(s) but could not write the completion marker", extracted);
         return releaseLock(false);
     }
-    LOGI("OVERLAY: extracted %zu file(s), version %s, verified", extracted, marker.c_str());
+    LOGI("OVERLAY: extracted %zu file(s), %llu bytes, version %s, verified", extracted,
+            extractedBytes, marker.c_str());
+    startupStage("OVERLAY_EXTRACT", "ok", "files=%zu bytes=%llu version=%s",
+            extracted, extractedBytes, marker.c_str());
     return releaseLock(true);
 }
 
@@ -763,24 +913,26 @@ static void seedUserOptionsAndroid(void)
 int main(int argc, char *argv[])
 {
     GameSpeed_markMainStarted();
-    startupStage("NATIVE_MAIN", "SDL_main entered, argc=%d", argc);
+    startupStage("NATIVE_MAIN", "begin", "SDL_main entered, argc=%d", argc);
+    AndroidRunStage("NATIVE_MAIN_ENTERED", "SDL_main entered");
 
     // java.* put the writable roots in the environment before SDLActivity loaded this library;
     // androidSetupJni is the native half of the same hand-off, and also fills the paths this
     // process logs.  The engine's signal handler is installed after it so its crash report has
     // the user-data path, not an empty one and not the player's read-only installation.
     androidSetupJni();
-    startupStage("STORAGE", "application=%s user_data=%s",
+    startupStage("STORAGE", "ok", "application=%s user_data=%s launch_known=%d",
             g_internalDataPath.empty() ? "(missing)" : g_internalDataPath.c_str(),
-            g_userDataPath.empty() ? "(missing)" : g_userDataPath.c_str());
+            g_userDataPath.empty() ? "(missing)" : g_userDataPath.c_str(),
+            s_launchNs > 0 ? 1 : 0);
     installCrashHandlers();
-    startupStage("CRASH_HANDLER", "installed, report=%s",
+    startupStage("CRASH_HANDLER", "ok", "installed, report=%s",
             g_userDataPath.empty() ? "(no writable user data)" : (g_userDataPath + "/ReleaseCrashInfo.txt").c_str());
 
     if (g_userDataPath.empty() || !makeDirectories(g_userDataPath)) {
         const std::string problem = "The game's writable user-data directory is unavailable: "
                 + (g_userDataPath.empty() ? std::string("the activity returned no path") : g_userDataPath);
-        LOGE("STARTUP stage=STORAGE result=failed %s", problem.c_str());
+        startupStage("STORAGE", "failed", "%s", problem.c_str());
         reportStartupFailure(problem);
         return 1;
     }
@@ -810,25 +962,25 @@ int main(int argc, char *argv[])
         TheMemoryPoolCriticalSection = &critSec4;
         TheDebugLogCriticalSection = &critSec5;
 
-        startupStage("OVERLAY", "begin");
+        startupStage("OVERLAY", "begin", "extracting or verifying the APK overlay");
         std::vector<std::string> overlays;
         if (!chooseOverlaysAndroid(overlays)) {
             const std::string problem = "The game's APK overlay could not be extracted or verified. "
                     "crash.log names the asset that failed.";
-            startupStage("OVERLAY", "failed: %s", problem.c_str());
+            startupStage("OVERLAY", "failed", "%s", problem.c_str());
             reportStartupFailure(problem);
             return 1;
         }
-        startupStage("OVERLAY", "ready (%zu overlay(s))", overlays.size());
+        startupStage("OVERLAY", "ok", "%zu overlay(s)", overlays.size());
         seedUserOptionsAndroid();
 
-        startupStage("INSTALL_ROOT", "resolving");
+        startupStage("INSTALL_ROOT", "begin", "resolving -root");
         std::string root, generalsRoot;
         if (!chooseInstallRootAndroid(argc, argv, root, generalsRoot)) {
-            startupStage("INSTALL_ROOT", "failed");
+            startupStage("INSTALL_ROOT", "failed", "no usable install root");
             return 1;
         }
-        startupStage("INSTALL_ROOT", "accepted %s", root.c_str());
+        startupStage("INSTALL_ROOT", "ok", "%s", root.c_str());
         g_zeroHourRootPath = root;
         LOGI("native game root: %s", root.c_str());
         if (!generalsRoot.empty())
@@ -839,11 +991,11 @@ int main(int argc, char *argv[])
             snprintf(problem, sizeof(problem), "The game folder cannot be opened: %s (%s).",
                     root.c_str(), strerror(errno));
             LOGE("cannot use '%s' as the install root: %s", root.c_str(), strerror(errno));
-            startupStage("INSTALL_ROOT", "chdir failed %s", strerror(errno));
+            startupStage("INSTALL_ROOT", "failed", "chdir %s: %s", root.c_str(), strerror(errno));
             reportStartupFailure(problem);
             return 1;
         }
-        startupStage("INSTALL_ROOT", "working directory %s", root.c_str());
+        startupStage("INSTALL_ROOT", "ok", "working directory %s", root.c_str());
 
         PosixPath_Set_Overlays(overlays);
         for (size_t i = 0; i < overlays.size(); ++i)
@@ -852,7 +1004,7 @@ int main(int argc, char *argv[])
         // The install is the player's own folder: never written to (P1 step 2).  The runtime's
         // writable files go through the user-data directory, which is absolute and unaffected.
         PosixPath_Set_Root_Read_Only(TRUE);
-        startupStage("READ_ONLY_ROOT", "enabled for %s", root.c_str());
+        startupStage("READ_ONLY_ROOT", "ok", "enabled for %s", root.c_str());
 
         // Android is always borderless fullscreen; there is no window to dress.
         s_windowRequest.windowed = TRUE;
@@ -873,7 +1025,7 @@ int main(int argc, char *argv[])
 
         if (!takeOneCopyLockAndroid()) {
             DEBUG_LOG(("Generals is already running...Bail!\n"));
-            startupStage("ONE_COPY_LOCK", "another instance owns the lock");
+            startupStage("ONE_COPY_LOCK", "failed", "another instance owns the lock");
             reportStartupFailure("Another instance of Zero Hour Reforged is already running.");
             delete TheVersion;
             TheVersion = NULL;
@@ -884,9 +1036,16 @@ int main(int argc, char *argv[])
         DEBUG_LOG(("Create GeneralsMutex okay.\n"));
         DEBUG_LOG(("CRC message is %d\n", GameMessage::MSG_LOGIC_CRC));
 
-        startupStage("GAMEMAIN", "entry");
+        startupStage("GAMEMAIN", "begin", "engine initialization");
         GameMain(argc, argv);
-        startupStage("GAMEMAIN", "exit");
+        startupStage("GAMEMAIN", "ok", "the engine returned");
+        // The engine's own thread says how the session ended.  A start that failed already has its
+        // FAILED record with the reason; it is never overwritten by a neutral "it returned".
+        if (s_engineReady) {
+            AndroidRunStage("EXITED", "the engine returned; the player ended the session");
+        } else if (!s_failureReported) {
+            AndroidRunStage("EXITED", "the native entry point returned before the engine was ready");
+        }
         releaseOneCopyLockAndroid();
         SdlGameEngine_releaseWindow();
 
@@ -904,7 +1063,7 @@ int main(int argc, char *argv[])
         DEBUG_SHUTDOWN();
     } catch (const INIException &e) {
         const std::string why = e.mFailureMessage ? e.mFailureMessage : "Uncaught INI exception in main";
-        startupStage("FATAL", "INI exception: %s", why.c_str());
+        startupStage("FATAL", "failed", "INI exception: %s", why.c_str());
 #if defined(ZH_PLATFORM_ANDROID)
         releaseOneCopyLockAndroid();
         reportStartupFailure(why);
@@ -915,7 +1074,7 @@ int main(int argc, char *argv[])
     } catch (ErrorCode ec) {
         char why[64];
         snprintf(why, sizeof(why), "Uncaught ErrorCode 0x%08x in main", (UnsignedInt)ec);
-        startupStage("FATAL", "%s", why);
+        startupStage("FATAL", "failed", "%s", why);
 #if defined(ZH_PLATFORM_ANDROID)
         releaseOneCopyLockAndroid();
         reportStartupFailure(why);
@@ -924,7 +1083,7 @@ int main(int argc, char *argv[])
         RELEASE_CRASH((why));
 #endif
     } catch (...) {
-        startupStage("FATAL", "Uncaught exception in main");
+        startupStage("FATAL", "failed", "Uncaught exception in main");
 #if defined(ZH_PLATFORM_ANDROID)
         releaseOneCopyLockAndroid();
         reportStartupFailure("The engine stopped with an uncaught error; see crash.log for the stack.");
@@ -939,7 +1098,7 @@ int main(int argc, char *argv[])
     TheMemoryPoolCriticalSection = NULL;
     TheDebugLogCriticalSection = NULL;
 
-    startupStage("NATIVE_EXIT", "SDL_main returning");
+    startupStage("NATIVE_EXIT", "ok", "SDL_main returning");
     return 0;
 }
 

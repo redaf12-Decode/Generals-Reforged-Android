@@ -47,9 +47,14 @@
 #include <android/log.h>
 #define PD9_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define PD9_ERR(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
+/* AndroidMain.cpp's start-up log: the same stage lines, with the milliseconds since Play and since
+   the previous stage, which is what says whether the renderer or the engine held the black screen. */
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+#define PD9_STAGE(stage, result, detail) AndroidStartupStage(stage, result, detail)
 #else
 #define PD9_LOG(...) fprintf(stderr, __VA_ARGS__)
 #define PD9_ERR(...) fprintf(stderr, __VA_ARGS__)
+#define PD9_STAGE(stage, result, detail) fprintf(stderr, "STARTUP stage=%s result=%s %s\n", stage, result, detail)
 #endif
 
 // The HUD's renderer name, set when the GPU frame is made (below, with PosixRenderer_Name).
@@ -226,14 +231,18 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		return D3D_OK;		// -headless: no GPU device at all
 	}
 	std::string error;
-	PD9_LOG("STARTUP stage=GPU_FRAME result=pending window=%p %ux%u\n", Window, Parameters.BackBufferWidth, Parameters.BackBufferHeight);
+	{
+		char detail[96];
+		snprintf(detail, sizeof(detail), "window=%p %ux%u", (void *)Window, Parameters.BackBufferWidth, Parameters.BackBufferHeight);
+		PD9_STAGE("GPU_FRAME", "pending", detail);
+	}
 	Gpu = SdlGpuFrame::Create(Window, Parameters.BackBufferWidth, Parameters.BackBufferHeight, error);
 	if (Gpu == NULL) {
-		PD9_ERR("STARTUP stage=GPU_FRAME result=failed %s\n", error.c_str());
+		PD9_STAGE("GPU_FRAME", "failed", error.c_str());
 		return D3DERR_NOTAVAILABLE;
 	}
 	if (!Gpu->Configure_Presentation(Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE)) {
-		PD9_ERR("STARTUP stage=SWAPCHAIN result=failed error=%s\n", SDL_GetError());
+		PD9_STAGE("SWAPCHAIN", "failed", SDL_GetError());
 		delete Gpu;
 		Gpu = NULL;
 		return D3DERR_NOTAVAILABLE;
@@ -244,8 +253,8 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 	Pipelines->Describe_Shader = [this](const SDL_GPUShader *shader) { return Programs->Key_Of(shader); };
 	Samplers = new SdlSamplerCache(Gpu->Device());
 	Mirrors = new SdlResourceMirrors(Gpu);
-	PD9_LOG("STARTUP stage=SHADER_PIPELINE result=ready driver=%s\n", SDL_GetGPUDeviceDriver(Gpu->Device()));
-	PD9_LOG("STARTUP stage=GPU_FRAME result=ready\n");
+	PD9_STAGE("SHADER_PIPELINE", "ok", SDL_GetGPUDeviceDriver(Gpu->Device()));
+	PD9_STAGE("GPU_FRAME", "ok", "the renderer is ready; no frame has been drawn yet");
 	return D3D_OK;
 }
 

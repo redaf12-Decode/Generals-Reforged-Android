@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Environment;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.activity.ComponentActivity;
@@ -80,8 +81,12 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     /** A start is in flight: the launcher keeps showing the ready state until it comes back. */
     private boolean launchInFlight;
 
-    /** The journal record already shown, so returning to the launcher does not repeat the dialog. */
-    private long shownJournalTimestamp;
+    /**
+     * The journal attempt already reported, so returning to the launcher does not repeat the
+     * dialog.  Only an outcome that was actually reported is remembered: a start that is still in
+     * progress has to be judged again when the launcher comes back.
+     */
+    private String shownJournalKey = "";
 
     private volatile boolean destroyed;
 
@@ -209,34 +214,72 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     // --- The transition to the game -------------------------------------------------------
 
     /**
-     * Turns a journal record left by the :game process into a launcher error.
+     * Turns the journal of the last launch attempt into a launcher error, or into nothing.
      *
      * <p>The game and the launcher are different processes, so a crash in the game cannot throw
      * into this Activity.  The journal is the only reliable evidence for a process that was killed
-     * before it could write a crash report.  A record that stopped before RUNNING, or a FAILED
-     * record, is reported once; it is never treated as a running game.
+     * before it could write a crash report.
+     *
+     * <p>Only the attempt the launcher actually started is judged ({@link GameRunJournal#session}),
+     * and a start-up failure is reported only when the evidence says the engine never got going.
+     * A session that reached {@code ENGINE_READY} or presented a frame is a game that ran: its
+     * missing final record (a force-stop, a killed process) is reported as unknown, never as a
+     * failed start.
      */
     private void reportUnfinishedStart() {
         File external = getExternalFilesDir(null);
-        GameRunJournal.Run run = GameRunJournal.last(external);
-        if (run == null || run.timestamp == shownJournalTimestamp
-                || run.pid == android.os.Process.myPid()
-                || run.ageMillis() > 10 * 60 * 1000L) {
+        GameRunJournal.Session session = GameRunJournal.session(external);
+        if (session == null || session.last == null) {
             return;
         }
-        boolean alive = isGameProcessAlive(run.pid);
-        if (run.isStartupFailure()) {
-            shownJournalTimestamp = run.timestamp;
-            Log.e(TAG, "GAME_START_FAILED: " + run.state + " " + run.detail);
-            showProblem(getString(R.string.setup_error_game_start_failed, explainRun(run)));
-        } else if (run.isIncompleteStartup() && !alive) {
-            shownJournalTimestamp = run.timestamp;
-            Log.e(TAG, "GAME_START_INCOMPLETE: " + run.state + " " + run.detail);
-            showProblem(getString(R.string.setup_error_game_process_ended, explainRun(run)));
-        } else if (run.isRunning() && !alive) {
-            shownJournalTimestamp = run.timestamp;
-            Log.e(TAG, "GAME_PROCESS_ENDED: " + run.detail);
-            showProblem(getString(R.string.setup_error_game_main_loop_ended, explainRun(run)));
+        // A start the launcher itself could not make (validation, startActivity) is already on
+        // screen: its records are this process's, not a game process's.
+        if (session.gamePid == android.os.Process.myPid()) {
+            return;
+        }
+        String key = session.key();
+        if (key.equals(shownJournalKey) || session.last.ageMillis() > 10 * 60 * 1000L) {
+            return;
+        }
+        boolean alive = isGameProcessAlive(session.gamePid);
+        GameRunJournal.Outcome outcome = session.outcome(alive);
+        switch (outcome) {
+            case FAILED: {
+                GameRunJournal.Run failure = session.failure != null ? session.failure : session.last;
+                shownJournalKey = key;
+                Log.e(TAG, "GAME_START_FAILED: " + failure.state + " " + failure.detail);
+                showProblem(getString(R.string.setup_error_game_start_failed, explainRun(failure)));
+                break;
+            }
+            case ENDED_BEFORE_ENGINE:
+                shownJournalKey = key;
+                Log.e(TAG, "GAME_START_INCOMPLETE: " + session.last.state + " " + session.last.detail);
+                showProblem(getString(R.string.setup_error_game_process_ended, explainRun(session.last)));
+                break;
+            case ENDED_BEFORE_LOOP:
+                shownJournalKey = key;
+                Log.e(TAG, "GAME_START_INCOMPLETE: " + session.last.state + " " + session.last.detail);
+                showProblem(getString(R.string.setup_error_game_main_loop_ended, explainRun(session.last)));
+                break;
+            case UNKNOWN:
+                // The engine ran and the process is gone with no final record: a force-stop, a
+                // kill, process death.  Not a failed start, so no dialog; the reason is in the log.
+                shownJournalKey = key;
+                Log.w(TAG, "GAME_PROCESS_ENDED_UNKNOWN: the engine had run; last="
+                        + session.last.state + " " + session.last.detail);
+                break;
+            case SUCCEEDED:
+                shownJournalKey = key;
+                Log.i(TAG, "GAME_SESSION_ENDED: " + session.last.state + " " + session.last.detail);
+                break;
+            case RUNNING:
+            case STILL_STARTING:
+            case NOTHING:
+            default:
+                // Still starting or still playing.  Not remembered: the next resume must judge it
+                // again, once there is something new to judge.
+                Log.i(TAG, "GAME_SESSION_ACTIVE: " + session.last.state + " " + session.last.detail);
+                break;
         }
     }
 
@@ -286,34 +329,42 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
      * Reclaims the old :game process before a new deliberate launch.  A failed start leaves the
      * process alive so Android does not consider its Activity launch incomplete and restart it;
      * the next explicit launch is the safe place to end that process.  A process that is still
-     * running the game is never killed.
+     * running the game, or still starting it, is never killed.
      */
     private boolean reclaimStaleGameProcess() {
-        GameRunJournal.Run run = GameRunJournal.last(getExternalFilesDir(null));
-        if (run == null || !isGameProcessAlive(run.pid)) {
+        GameRunJournal.Session session = GameRunJournal.session(getExternalFilesDir(null));
+        int pid = session != null ? session.gamePid : 0;
+        if (pid <= 0 || pid == android.os.Process.myPid() || !isGameProcessAlive(pid)) {
             return true;
         }
-        if (run.isRunning() || run.isIncompleteStartup()) {
-            Log.i(TAG, "a game process is still alive at stage " + run.state
+        GameRunJournal.Outcome outcome = session.outcome(true);
+        if (outcome == GameRunJournal.Outcome.RUNNING
+                || outcome == GameRunJournal.Outcome.STILL_STARTING) {
+            Log.i(TAG, "a game process is still alive at stage "
+                    + (session.last != null ? session.last.state : "unknown")
                     + "; refusing to start another");
             showProblem(getString(R.string.setup_error_game_running));
             return false;
         }
-        Log.i(TAG, "reclaiming stale :game process pid=" + run.pid + " stage=" + run.state);
+        Log.i(TAG, "reclaiming stale :game process pid=" + pid + " outcome=" + outcome);
         try {
-            android.os.Process.killProcess(run.pid);
+            android.os.Process.killProcess(pid);
             return true;
         } catch (RuntimeException e) {
-            Log.w(TAG, "could not reclaim pid=" + run.pid, e);
+            Log.w(TAG, "could not reclaim pid=" + pid, e);
             showProblem(getString(R.string.setup_error_reclaim_failed));
             return false;
         }
     }
 
     private void journal(String state, String detail) {
+        journal("", state, detail);
+    }
+
+    private void journal(String runId, String state, String detail) {
         try {
             GameRunJournal.record(getExternalFilesDir(null), state,
-                    android.os.Process.myPid(), detail);
+                    android.os.Process.myPid(), runId, detail);
         } catch (RuntimeException e) {
             Log.e(TAG, "could not record " + state, e);
         }
@@ -348,9 +399,19 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return;
         }
         try {
-            journal(GameRunJournal.LAUNCH_REQUESTED, "root=" + prepared.gameRoot.getAbsolutePath());
-            startActivity(new Intent(this, NativeActivity.class));
-            Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath());
+            // The run id ties every record the game process writes to this press of Play, and the
+            // monotonic launch time lets the game report each stage as a duration since it.  Both
+            // are recorded here first, so the journal names the attempt even if the activity never
+            // starts.
+            final String runId = GameRunJournal.newRunId();
+            final long launchNanos = SystemClock.elapsedRealtimeNanos();
+            journal(runId, GameRunJournal.LAUNCH_REQUESTED,
+                    "root=" + prepared.gameRoot.getAbsolutePath() + " launch_ns=" + launchNanos);
+            Intent intent = new Intent(this, NativeActivity.class);
+            intent.putExtra(GameRunJournal.EXTRA_RUN_ID, runId);
+            intent.putExtra(GameRunJournal.EXTRA_LAUNCH_NANOS, launchNanos);
+            startActivity(intent);
+            Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath() + " run=" + runId);
         } catch (RuntimeException e) {
             launchInFlight = false;
             GameLaunchGate.cancelLaunch();
@@ -423,7 +484,12 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
         File art = Environment.getExternalStorageDirectory() != null
                 ? AppStorage.artDir(Environment.getExternalStorageDirectory()) : null;
-        GameFolderValidator.Report report = GameFolderValidator.inspect(game, generals, art);
+        // Verifying the art reads every archive, so the answer is cached in the app's own storage
+        // and only recomputed when a file's size or modification time changes.  This runs on the UI
+        // thread: without the cache, a refresh with the fork's art installed froze the launcher.
+        File appStorage = getExternalFilesDir(null);
+        File artCache = appStorage != null ? AppStorage.artVerifyCache(appStorage) : null;
+        GameFolderValidator.Report report = GameFolderValidator.inspect(game, generals, art, artCache);
         applyReport(report);
         GameFolderValidator.Verdict verdict = report.verdict;
         Log.i(TAG, "GAME_FOLDER_VALIDATION: " + game.getAbsolutePath() + " -> " + verdict.result

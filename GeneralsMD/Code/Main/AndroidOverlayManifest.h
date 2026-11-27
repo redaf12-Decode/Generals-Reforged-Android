@@ -165,6 +165,110 @@ inline std::string MarkerText( const std::string &version )
     return "#version " + version + "\n";
 }
 
+/** What a verified file looked like when its hash was checked: enough to skip hashing it again
+ *  while nothing about it changed.  Any write updates the modification time, and a truncation
+ *  changes the size, so a file that still matches its stamp has not been replaced by a partial or
+ *  damaged copy.  A file that does not match is hashed again. */
+struct Stamp
+{
+    std::string Path;
+    unsigned long long Size = 0;
+    long long ModifiedNs = 0;
+    std::string Sha256;
+};
+
+/** A file's size and modification time in nanoseconds; FALSE when it is not a regular file. */
+inline bool StatFile( const std::string &path, unsigned long long &size, long long &modifiedNs )
+{
+    struct stat info;
+    if (stat( path.c_str(), &info ) != 0 || !S_ISREG( info.st_mode ))
+        return false;
+    size = (unsigned long long)info.st_size;
+#if defined(__APPLE__)
+    modifiedNs = (long long)info.st_mtimespec.tv_sec * 1000000000LL + (long long)info.st_mtimespec.tv_nsec;
+#else
+    modifiedNs = (long long)info.st_mtim.tv_sec * 1000000000LL + (long long)info.st_mtim.tv_nsec;
+#endif
+    return true;
+}
+
+/** The stamp of a file just verified against {@code sha256}, or FALSE when it cannot be stat'ed. */
+inline bool MakeStamp( const std::string &directory, const Entry &entry, const std::string &sha256,
+        Stamp &stamp )
+{
+    stamp.Path = entry.Path;
+    stamp.Sha256 = sha256;
+    return StatFile( directory + "/" + entry.Path, stamp.Size, stamp.ModifiedNs );
+}
+
+/** The stamps a marker records: "#stamp <path>\t<size>\t<mtime_ns>\t<sha256>" lines.  They follow
+ *  the version line, which is all MarkerMatches reads, so an older reader still accepts the marker
+ *  and simply verifies every file the slow way. */
+inline std::vector<Stamp> ParseStamps( const std::string &markerText )
+{
+    std::vector<Stamp> stamps;
+    size_t start = 0;
+    while (start < markerText.size())
+    {
+        size_t end = markerText.find( '\n', start );
+        if (end == std::string::npos)
+            end = markerText.size();
+        std::string line = markerText.substr( start, end - start );
+        start = end + 1;
+        if (!line.empty() && line[line.size() - 1] == '\r')
+            line.erase( line.size() - 1 );
+        if (line.rfind( "#stamp ", 0 ) != 0)
+            continue;
+        const size_t firstTab = line.find( '\t', 7 );
+        if (firstTab == std::string::npos)
+            continue;
+        const size_t secondTab = line.find( '\t', firstTab + 1 );
+        if (secondTab == std::string::npos)
+            continue;
+        const size_t thirdTab = line.find( '\t', secondTab + 1 );
+        if (thirdTab == std::string::npos)
+            continue;
+        Stamp stamp;
+        stamp.Path = line.substr( 7, firstTab - 7 );
+        stamp.Size = strtoull( line.substr( firstTab + 1, secondTab - firstTab - 1 ).c_str(), NULL, 10 );
+        stamp.ModifiedNs = strtoll( line.substr( secondTab + 1, thirdTab - secondTab - 1 ).c_str(), NULL, 10 );
+        stamp.Sha256 = line.substr( thirdTab + 1 );
+        if (!stamp.Path.empty() && stamp.Sha256.size() == 64)
+            stamps.push_back( stamp );
+    }
+    return stamps;
+}
+
+/** Whether the stamp still describes the file the manifest names: same size, same modification
+ *  time, and the hash the manifest recorded. */
+inline bool StampCurrent( const Stamp &stamp, const std::string &directory, const Entry &entry )
+{
+    if (!entry.HasHash || stamp.Sha256 != entry.Sha256)
+        return false;
+    unsigned long long size = 0;
+    long long modifiedNs = 0;
+    if (!StatFile( directory + "/" + entry.Path, size, modifiedNs ))
+        return false;
+    return size == stamp.Size && modifiedNs == stamp.ModifiedNs;
+}
+
+/** The marker text of a completed extraction: the version line, then one stamp per verified file. */
+inline std::string MarkerTextWithStamps( const std::string &version, const std::vector<Stamp> &stamps )
+{
+    std::string text = MarkerText( version );
+    char line[160];
+    for (size_t i = 0; i < stamps.size(); ++i)
+    {
+        text += "#stamp ";
+        text += stamps[i].Path;
+        snprintf( line, sizeof( line ), "\t%llu\t%lld\t", stamps[i].Size, stamps[i].ModifiedNs );
+        text += line;
+        text += stamps[i].Sha256;
+        text += "\n";
+    }
+    return text;
+}
+
 /** Whether this marker text records the completion of exactly this version. */
 inline bool MarkerMatches( const std::string &markerText, const std::string &version )
 {
@@ -194,15 +298,14 @@ inline std::string ReadMarker( const std::string &path )
     return text;
 }
 
-/** Writes the marker through a temporary file and a rename, so a marker that exists is a marker
- *  for a completed extraction, never one an interrupted write left half done. */
-inline bool WriteMarkerAtomic( const std::string &path, const std::string &version )
+/** Writes text through a temporary file and a rename, so a marker that exists is a marker for a
+ *  completed extraction, never one an interrupted write left half done. */
+inline bool WriteTextAtomic( const std::string &path, const std::string &text )
 {
     const std::string temporary = path + ".tmp";
     FILE *fp = fopen( temporary.c_str(), "wb" );
     if (fp == NULL)
         return false;
-    const std::string text = MarkerText( version );
     bool ok = fwrite( text.data(), 1, text.size(), fp ) == text.size();
     if (fflush( fp ) != 0)
         ok = false;
@@ -216,6 +319,12 @@ inline bool WriteMarkerAtomic( const std::string &path, const std::string &versi
         return false;
     }
     return true;
+}
+
+/** Writes the marker for a completed extraction of {@code version}. */
+inline bool WriteMarkerAtomic( const std::string &path, const std::string &version )
+{
+    return WriteTextAtomic( path, MarkerText( version ) );
 }
 
 }  // namespace AndroidOverlay

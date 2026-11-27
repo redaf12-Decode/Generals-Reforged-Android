@@ -43,8 +43,10 @@ public final class StorageTests {
         gameDataRequirements();
         userDataMigration();
         reforgedArt();
+        reforgedArtLaunchAndCache();
         logFiles();
         gameRunJournal();
+        gameRunSession();
 
         System.out.println();
         System.out.println(passed + " passed, " + failed + " failed");
@@ -460,6 +462,83 @@ public final class StorageTests {
         check("the mismatched file is named", partial.missing.size() == 1, partial.missing);
     }
 
+    // --- Reforged art on the launch path, and its verification cache -----------------------
+
+    private static void reforgedArtLaunchAndCache() {
+        section("ReforgedArt: a launch counts the art, the status view verifies it once");
+
+        File art = tempDirectory("zh-art-launch");
+        File usa = new File(art, "ReforgedUSA.big");
+        writeBig(usa, "Art/Textures/USA.dds");
+        // A manifest that cannot match: only a verifier reads it, a launch must not.
+        write(new File(art, "art.json"), "{\"files\":[{\"name\":\"ReforgedUSA.big\",\"sha256\":\""
+                + "0".repeat(64) + "\"}]}\n");
+
+        ReforgedArt.Report launch = ReforgedArt.presence(art);
+        check("presence counts the archives without reading them",
+                launch.state == ReforgedArt.State.INSTALLED && launch.archives == 1, launch.detail);
+        check("presence never claims a verification it did not do", !launch.verified(), "");
+        check("presence names no missing file", launch.missing.isEmpty(), launch.missing);
+        check("presence of an empty folder is not installed",
+                ReforgedArt.presence(tempDirectory("zh-art-empty")).state
+                        == ReforgedArt.State.NOT_INSTALLED, "");
+
+        // A real scan still reports the damage, and now leaves an answer behind.
+        File cache = new File(tempDirectory("zh-art-cache"), "config/reforged-art.txt");
+        cache.getParentFile().mkdirs();
+        ReforgedArt.Report first = ReforgedArt.scan(art, cache);
+        check("the first scan verifies and reports the mismatch",
+                first.state == ReforgedArt.State.PARTIAL, first.detail);
+        check("the scan leaves its answer in the cache", cache.isFile(), cache);
+        check("the cache names its version",
+                read(cache).startsWith("#reforged-art v1"), read(cache));
+
+        // A good manifest verifies, and the cache records it.
+        String hash = ReforgedArt.sha256(usa);
+        write(new File(art, "art.json"), "{\"files\":[{\"name\":\"ReforgedUSA.big\",\"sha256\":\""
+                + hash + "\"}]}\n");
+        check("a matching manifest verifies through the cache path",
+                ReforgedArt.scan(art, cache).state == ReforgedArt.State.VERIFIED, "");
+
+        // Change one byte of the archive and put its modification time back, so the folder still
+        // looks exactly as it did when the cache was written.  The cached answer is then returned
+        // without reading the file - which is the whole point - and a scan without a cache proves
+        // the byte really did change.
+        long modified = usa.lastModified();
+        long length = usa.length();
+        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(usa, "rw")) {
+            file.seek(length - 1);
+            file.write(0x7f);
+        } catch (java.io.IOException e) {
+            check("the test can flip a byte in the archive", false, e);
+        }
+        check("the flipped byte did not change the size", usa.length() == length, usa.length());
+        check("the test can restore the modification time", usa.setLastModified(modified), modified);
+        check("an unchanged folder is answered from the cache",
+                ReforgedArt.scan(art, cache).state == ReforgedArt.State.VERIFIED, "");
+        check("a scan without a cache reads the file and finds the change",
+                ReforgedArt.scan(art).state == ReforgedArt.State.PARTIAL, "");
+
+        // A rewritten archive changes its size and modification time, so the cache is not trusted.
+        writeBig(usa, "Art/Textures/USA.dds", "Art/Textures/Extra.dds");
+        check("a rewritten archive is scanned again, not answered from the cache",
+                ReforgedArt.scan(art, cache).state == ReforgedArt.State.PARTIAL, "");
+        writeBig(usa, "Art/Textures/USA.dds");
+        check("the restored archive verifies again",
+                ReforgedArt.scan(art, cache).state == ReforgedArt.State.VERIFIED, "");
+
+        // A cache from another folder (another key) is ignored.
+        File other = tempDirectory("zh-art-other");
+        writeBig(new File(other, "ReforgedUSA.big"), "Art/Textures/USA.dds");
+        check("another folder is not answered by this cache",
+                ReforgedArt.scan(other, cache).state == ReforgedArt.State.INSTALLED, "");
+
+        // A corrupt cache file is ignored rather than trusted.
+        write(cache, "not a cache\n");
+        check("a corrupt cache is ignored",
+                ReforgedArt.scan(art, cache).state == ReforgedArt.State.VERIFIED, "");
+    }
+
     // --- Diagnostic logs ------------------------------------------------------------------
 
     private static void logFiles() {
@@ -543,6 +622,166 @@ public final class StorageTests {
         check("a journal record parses its pid", parsed != null && parsed.pid == 9, parsed);
         check("spaces after the fields stay in the detail",
                 parsed != null && "native: reason with spaces".equals(parsed.detail), parsed);
+
+        GameRunJournal.Run withRun = GameRunJournal.parse(
+                "[t] GAME_RUN state=RUNNING t=5 pid=7 run=abc-1 the loop");
+        check("a journal record parses its run id",
+                withRun != null && "abc-1".equals(withRun.run), withRun);
+        check("a record without a run id reads as empty",
+                parsed != null && parsed.run.isEmpty(), parsed);
+
+        GameRunJournal.record(external, GameRunJournal.SDL_ARGUMENTS_READY, 4242, "run-7",
+                "SDL arguments built");
+        GameRunJournal.Run arguments = GameRunJournal.last(external);
+        check("SDL arguments are their own stage, not RUNNING",
+                arguments != null && GameRunJournal.SDL_ARGUMENTS_READY.equals(arguments.state)
+                        && !arguments.isRunning(), arguments);
+        check("SDL arguments are still an incomplete startup",
+                arguments != null && arguments.isIncompleteStartup(), arguments);
+        check("the run id is written with the record",
+                arguments != null && "run-7".equals(arguments.run), arguments);
+
+        // Rotation must not lose the newest record: the append that pushes the log over the cap is
+        // written to the new file, after the old one has been moved aside.
+        File rotating = tempDirectory("zh-run-rotation");
+        File logs = new File(rotating, AppStorage.LOGS_DIR);
+        logs.mkdirs();
+        StringBuilder bulk = new StringBuilder();
+        while (bulk.length() < 1024 * 1024 + 4096) {
+            bulk.append("filler line for the rotation test\n");
+        }
+        write(LogFiles.launcherFile(rotating), bulk.toString());
+        GameRunJournal.record(rotating, GameRunJournal.RUNNING, 4242, "run-8", "first frame");
+        check("the newest record survives a rotation",
+                GameRunJournal.last(rotating) != null
+                        && GameRunJournal.RUNNING.equals(GameRunJournal.last(rotating).state),
+                GameRunJournal.last(rotating));
+        check("the rotated log is kept", LogFiles.launcherPreviousFile(rotating).isFile(), "");
+    }
+
+    // --- A launch attempt, judged as a whole ----------------------------------------------
+
+    private static void gameRunSession() {
+        section("GameRunJournal.Session: a launch attempt, not just its last line");
+
+        final int launcherPid = 900;
+        final int gamePid = 901;
+        final String run = "run-a";
+
+        // Nothing at all.
+        File empty = tempDirectory("zh-session-empty");
+        check("an empty journal has no session", GameRunJournal.session(empty) == null, "");
+
+        // A start that died before the native entry point.
+        File early = tempDirectory("zh-session-early");
+        GameRunJournal.record(early, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(early, GameRunJournal.PROCESS_START, gamePid, "process=pkg:game");
+        GameRunJournal.record(early, GameRunJournal.ACTIVITY_CREATE, gamePid, run, "activity");
+        GameRunJournal.record(early, GameRunJournal.SDL_ARGUMENTS_READY, gamePid, run, "args");
+        GameRunJournal.Session earlySession = GameRunJournal.session(early);
+        check("the session names its run", earlySession != null && run.equals(earlySession.runId),
+                earlySession != null ? earlySession.runId : null);
+        check("the session names the game process",
+                earlySession != null && earlySession.gamePid == gamePid, earlySession);
+        check("SDL arguments do not make a session running",
+                earlySession != null && !earlySession.reachedRunning, "");
+        check("a dead start that never entered native code ended before the engine",
+                earlySession != null && earlySession.outcome(false)
+                        == GameRunJournal.Outcome.ENDED_BEFORE_ENGINE, earlySession);
+        check("the same start is still starting while its process lives",
+                earlySession != null && earlySession.outcome(true)
+                        == GameRunJournal.Outcome.STILL_STARTING, earlySession);
+
+        // A start that entered native code and died during initialization.
+        File init = tempDirectory("zh-session-init");
+        GameRunJournal.record(init, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(init, GameRunJournal.NATIVE_MAIN_ENTERED, gamePid, run, "SDL_main");
+        GameRunJournal.record(init, GameRunJournal.ENGINE_INIT, gamePid, run, "begin");
+        GameRunJournal.Session initSession = GameRunJournal.session(init);
+        check("a dead start inside engine initialization ended before the loop",
+                initSession != null && initSession.outcome(false)
+                        == GameRunJournal.Outcome.ENDED_BEFORE_LOOP, initSession);
+
+        // A session that ran and ended normally.
+        File played = tempDirectory("zh-session-played");
+        GameRunJournal.record(played, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(played, GameRunJournal.NATIVE_MAIN_ENTERED, gamePid, run, "SDL_main");
+        GameRunJournal.record(played, GameRunJournal.ENGINE_INIT, gamePid, run, "begin");
+        GameRunJournal.record(played, GameRunJournal.ENGINE_READY, gamePid, run, "ready");
+        GameRunJournal.record(played, GameRunJournal.FIRST_FRAME_PRESENTED, gamePid, run, "presented");
+        GameRunJournal.record(played, GameRunJournal.RUNNING, gamePid, run, "loop");
+        GameRunJournal.record(played, GameRunJournal.EXITED, gamePid, run, "normal");
+        GameRunJournal.Session playedSession = GameRunJournal.session(played);
+        check("a normal end is a success",
+                playedSession != null && playedSession.outcome(false)
+                        == GameRunJournal.Outcome.SUCCEEDED, playedSession);
+        check("the engine is known to have run",
+                playedSession != null && playedSession.reachedRunning
+                        && playedSession.reachedFirstFrame, playedSession);
+
+        // The same session, force-stopped: the terminal record never arrives.
+        File killed = tempDirectory("zh-session-killed");
+        GameRunJournal.record(killed, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(killed, GameRunJournal.ENGINE_READY, gamePid, run, "ready");
+        GameRunJournal.record(killed, GameRunJournal.RUNNING, gamePid, run, "loop");
+        GameRunJournal.Session killedSession = GameRunJournal.session(killed);
+        check("a killed session that ran is not a failed start",
+                killedSession != null && !killedSession.outcome(false).isStartupFailure(),
+                killedSession);
+        check("a killed session that ran is unknown, not a success it cannot prove",
+                killedSession != null && killedSession.outcome(false)
+                        == GameRunJournal.Outcome.UNKNOWN, killedSession);
+        check("a session still alive and running is running",
+                killedSession != null && killedSession.outcome(true)
+                        == GameRunJournal.Outcome.RUNNING, killedSession);
+
+        // A genuine failure keeps its reason, even with DESTROYED written after it.
+        File failed = tempDirectory("zh-session-failed");
+        GameRunJournal.record(failed, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(failed, GameRunJournal.NATIVE_MAIN_ENTERED, gamePid, run, "SDL_main");
+        GameRunJournal.record(failed, GameRunJournal.FAILED, gamePid, run,
+                "native: The game folder cannot be opened: /games/Zero Hour");
+        GameRunJournal.record(failed, GameRunJournal.DESTROYED, gamePid, run, "onDestroy");
+        GameRunJournal.Session failedSession = GameRunJournal.session(failed);
+        check("a failure is a failure even when DESTROYED follows it",
+                failedSession != null && failedSession.outcome(false)
+                        == GameRunJournal.Outcome.FAILED, failedSession);
+        check("the failure reason is preserved",
+                failedSession != null && failedSession.failure != null
+                        && failedSession.failure.detail.contains("/games/Zero Hour"), failedSession);
+
+        // A previous session must not decide the next one: the old RUNNING and the old FAILED are
+        // outside the new attempt.
+        File reuse = tempDirectory("zh-session-reuse");
+        GameRunJournal.record(reuse, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-old", "root=/games");
+        GameRunJournal.record(reuse, GameRunJournal.FAILED, gamePid, "run-old", "native: old failure");
+        GameRunJournal.record(reuse, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-new", "root=/games");
+        GameRunJournal.record(reuse, GameRunJournal.PROCESS_START, gamePid + 1, "process=pkg:game");
+        GameRunJournal.record(reuse, GameRunJournal.ACTIVITY_CREATE, gamePid + 1, "run-new", "activity");
+        GameRunJournal.Session reuseSession = GameRunJournal.session(reuse);
+        check("a new attempt ignores the previous attempt's records",
+                reuseSession != null && "run-new".equals(reuseSession.runId), reuseSession);
+        check("a previous failure is not this attempt's failure",
+                reuseSession != null && reuseSession.failure == null
+                        && reuseSession.outcome(false) == GameRunJournal.Outcome.ENDED_BEFORE_ENGINE,
+                reuseSession);
+
+        // A previous RUNNING must not make a new attempt look finished.
+        GameRunJournal.record(reuse, GameRunJournal.RUNNING, gamePid, "run-old", "old loop");
+        GameRunJournal.Session reuseAgain = GameRunJournal.session(reuse);
+        check("an older RUNNING is not read as this attempt's",
+                reuseAgain != null && !reuseAgain.reachedRunning
+                        && reuseAgain.outcome(false) == GameRunJournal.Outcome.ENDED_BEFORE_ENGINE,
+                reuseAgain);
+
+        // A duplicate launch: the launcher asked, the running activity ignored it.
+        File duplicate = tempDirectory("zh-session-duplicate");
+        GameRunJournal.record(duplicate, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-dup", "root=/games");
+        GameRunJournal.record(duplicate, GameRunJournal.DUPLICATE, gamePid, "run-first", "already running");
+        GameRunJournal.Session duplicateSession = GameRunJournal.session(duplicate);
+        check("a duplicate launch is never a failed start",
+                duplicateSession != null
+                        && !duplicateSession.outcome(false).isStartupFailure(), duplicateSession);
     }
 
     // --- Helpers --------------------------------------------------------------------------

@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <string>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 namespace {
 
@@ -170,6 +172,109 @@ TEST(overlay_partial_extraction_leaves_no_marker)
 
     unlink( (directory + "/first.ini").c_str() );
     unlink( (directory + "/second.ini").c_str() );
+    unlink( marker.c_str() );
+    rmdir( directory.c_str() );
+}
+
+// --- The marker's per-file stamps -----------------------------------------------------
+//
+// A current marker used to be verified by hashing every extracted file on every launch, and the
+// overlay carries the fork's art archives: that read gigabytes before the engine started.  The
+// marker now records, per file, the size and modification time it had when its hash was checked,
+// and a file that still matches is not hashed again.  These tests pin the rule: unchanged is
+// current, and any change to the size or the modification time is not.
+
+namespace {
+
+void writeText( const std::string &path, const std::string &text )
+{
+    FILE *fp = fopen( path.c_str(), "wb" );
+    if (fp != NULL)
+    {
+        fwrite( text.data(), 1, text.size(), fp );
+        fclose( fp );
+    }
+}
+
+/** Sets a file's modification time, so the test does not depend on clock resolution. */
+void setModified( const std::string &path, long seconds )
+{
+    struct timespec times[2];
+    times[0].tv_sec = seconds;
+    times[0].tv_nsec = 0;
+    times[1].tv_sec = seconds;
+    times[1].tv_nsec = 0;
+    utimensat( AT_FDCWD, path.c_str(), times, 0 );
+}
+
+}  // namespace
+
+TEST(overlay_stamp_is_current_until_the_file_changes)
+{
+    const std::string directory = tempDirectory();
+    CHECK( !directory.empty() );
+    const std::string path = directory + "/ReforgedTest.big";
+    writeText( path, "0123456789" );
+
+    AndroidOverlay::Entry entry;
+    entry.Path = "ReforgedTest.big";
+    entry.Size = 10;
+    entry.HasSize = true;
+    entry.Sha256 = std::string( 64, 'a' );
+    entry.HasHash = true;
+
+    AndroidOverlay::Stamp stamp;
+    CHECK( AndroidOverlay::MakeStamp( directory, entry, entry.Sha256, stamp ) );
+    CHECK_EQ( stamp.Size, (unsigned long long)10 );
+    CHECK( AndroidOverlay::StampCurrent( stamp, directory, entry ) );
+
+    // The same stamp written into a marker and read back still describes the file.
+    const std::string text = AndroidOverlay::MarkerTextWithStamps( "v9", std::vector<AndroidOverlay::Stamp>( 1, stamp ) );
+    CHECK( AndroidOverlay::MarkerMatches( text, "v9" ) );
+    const std::vector<AndroidOverlay::Stamp> parsed = AndroidOverlay::ParseStamps( text );
+    CHECK_EQ( parsed.size(), (size_t)1 );
+    CHECK_STR( parsed[0].Path.c_str(), "ReforgedTest.big" );
+    CHECK_EQ( parsed[0].Size, (unsigned long long)10 );
+    CHECK_EQ( parsed[0].ModifiedNs, stamp.ModifiedNs );
+    CHECK_STR( parsed[0].Sha256.c_str(), entry.Sha256.c_str() );
+    CHECK( AndroidOverlay::StampCurrent( parsed[0], directory, entry ) );
+
+    // A new modification time: the file has been written since it was hashed, so it is hashed again.
+    setModified( path, 1000000 );
+    CHECK( !AndroidOverlay::StampCurrent( parsed[0], directory, entry ) );
+
+    // A new size, even with the stamp's time: not current.
+    writeText( path, "0123456789x" );
+    setModified( path, 1000000 );
+    CHECK( !AndroidOverlay::StampCurrent( parsed[0], directory, entry ) );
+
+    // A stamp for a different hash than the manifest asks for is never current.
+    AndroidOverlay::Entry other = entry;
+    other.Sha256 = std::string( 64, 'b' );
+    writeText( path, "0123456789" );
+    AndroidOverlay::Stamp fresh;
+    CHECK( AndroidOverlay::MakeStamp( directory, other, other.Sha256, fresh ) );
+    CHECK( AndroidOverlay::StampCurrent( fresh, directory, other ) );
+    CHECK( !AndroidOverlay::StampCurrent( fresh, directory, entry ) );
+
+    // A missing file is not current, so the verifier reports it instead of trusting a stamp.
+    unlink( path.c_str() );
+    CHECK( !AndroidOverlay::StampCurrent( fresh, directory, other ) );
+
+    rmdir( directory.c_str() );
+}
+
+TEST(overlay_marker_without_stamps_still_matches)
+{
+    // An older marker (version line only) is still a current marker; the stamps simply are not
+    // there, so every file is hashed the slow way once and the marker is rewritten with stamps.
+    const std::string directory = tempDirectory();
+    CHECK( !directory.empty() );
+    const std::string marker = directory + "/.extracted";
+    CHECK( AndroidOverlay::WriteMarkerAtomic( marker, "1234" ) );
+    const std::string text = AndroidOverlay::ReadMarker( marker );
+    CHECK( AndroidOverlay::MarkerMatches( text, "1234" ) );
+    CHECK_EQ( AndroidOverlay::ParseStamps( text ).size(), (size_t)0 );
     unlink( marker.c_str() );
     rmdir( directory.c_str() );
 }

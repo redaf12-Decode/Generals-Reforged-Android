@@ -78,6 +78,11 @@ public final class AppStorage {
         return new File(externalFilesDir, CONFIG_DIR);
     }
 
+    /** The cached answer of the Reforged art verification (see {@link ReforgedArt#scan(File, File)}). */
+    public static File artVerifyCache(File externalFilesDir) {
+        return new File(configDir(externalFilesDir), "reforged-art.txt");
+    }
+
     /**
      * The player's art overlay: a user-owned folder below USER_DATA_STORAGE, never the app's
      * overlay and never the game installation.

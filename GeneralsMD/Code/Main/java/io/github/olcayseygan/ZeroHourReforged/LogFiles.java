@@ -11,7 +11,10 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.io.Reader;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.CharBuffer;
 import java.text.SimpleDateFormat;
@@ -52,6 +55,14 @@ public final class LogFiles {
 
     /** Launcher log rotation: small enough to share, large enough for a start-up. */
     private static final long MAX_LAUNCHER_BYTES = 1024 * 1024;
+
+    /**
+     * The lock that makes one append plus its rotation atomic.  The launcher and the game are two
+     * processes appending to the same log; without it a rotation could rename the file between the
+     * game's last record and the launcher's read, and the newest record would end up in
+     * {@code launcher-prev.log} where nothing looks for it.
+     */
+    public static final String LAUNCHER_LOCK = "launcher.log.lock";
 
     private LogFiles() {
     }
@@ -185,6 +196,7 @@ public final class LogFiles {
                 crashFile(internalFiles), crashPreviousFile(internalFiles),
                 engineFile(externalFiles), enginePreviousFile(externalFiles),
                 launcherFile(externalFiles), launcherPreviousFile(externalFiles),
+                new File(new File(externalFiles, AppStorage.LOGS_DIR), LAUNCHER_LOCK),
         }) {
             if (file.isFile() && !file.delete()) {
                 file.deleteOnExit();
@@ -202,14 +214,27 @@ public final class LogFiles {
             return;
         }
         File log = launcherFile(externalFiles);
-        if (log.length() > MAX_LAUNCHER_BYTES) {
-            File previous = launcherPreviousFile(externalFiles);
-            if (previous.exists()) {
-                previous.delete();
+        File lock = new File(directory, LAUNCHER_LOCK);
+        String line = "[" + timestamp() + "] " + redact(event) + "\n";
+        try (RandomAccessFile lockFile = new RandomAccessFile(lock, "rw")) {
+            FileChannel channel = lockFile.getChannel();
+            FileLock held = channel.lock();
+            try {
+                if (log.length() > MAX_LAUNCHER_BYTES) {
+                    File previous = launcherPreviousFile(externalFiles);
+                    if (previous.exists()) {
+                        previous.delete();
+                    }
+                    log.renameTo(previous);
+                }
+                append(log, line);
+            } finally {
+                held.release();
             }
-            log.renameTo(previous);
+        } catch (IOException | RuntimeException e) {
+            // A log that cannot be locked is still worth writing: the record is the evidence.
+            append(log, line);
         }
-        append(log, "[" + timestamp() + "] " + redact(event) + "\n");
     }
 
     /** Appends a Java-side crash to crash.log; used when a library never loads. */

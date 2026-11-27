@@ -34,6 +34,15 @@
 #define ZH_ANDROID_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define ZH_ANDROID_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "GeneralsAndroid", __VA_ARGS__)
 #define ZH_ANDROID_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
+// AndroidMain.cpp's start-up log: a stage with its result, and the lifecycle stage the launcher's
+// run journal records.  Both are no-ops off Android, where the calls stay in the code unguarded.
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+extern "C" void AndroidRunStage(const char *state, const char *detail);
+#define ZH_STAGE(stage, result, detail) AndroidStartupStage(stage, result, detail)
+#define ZH_RUN_STAGE(state, detail) AndroidRunStage(state, detail)
+#else
+#define ZH_STAGE(stage, result, detail) ((void)(stage), (void)(result), (void)(detail))
+#define ZH_RUN_STAGE(state, detail) ((void)(state), (void)(detail))
 #endif
 #include "zhio.h"
 #include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
@@ -1077,6 +1086,8 @@ void GameEngine::init( void ) {} /// @todo: I changed this to take argc & argv s
 void GameEngine::init( int argc, char *argv[] )
 {
 	installThrowRecorder();
+	ZH_STAGE("ENGINE_INIT", "begin", "GameEngine::init");
+	ZH_RUN_STAGE("ENGINE_INIT", "the engine is initializing");
 	try {
 		//create an INI object to use for loading stuff
 		INI ini;
@@ -1193,6 +1204,7 @@ void GameEngine::init( int argc, char *argv[] )
 
 
 		initSubsystem(TheArchiveFileSystem, "TheArchiveFileSystem", createArchiveFileSystem(), NULL); // this MUST come after TheLocalFileSystem creation
+		ZH_STAGE("ARCHIVES", "ok", "TheArchiveFileSystem mounted");
 
     	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
 	GetPrecisionTimer(&endTime64);//////////////////////////////////////////////////////////////////
@@ -1211,8 +1223,7 @@ void GameEngine::init( int argc, char *argv[] )
 			const Char *gameDirectory = currentDirectory.str();
 			DEBUG_LOG(("GameEngine::init - Data\\INI\\Default\\GameData.ini is in no archive under %s\n", gameDirectory));
 #if defined(ZH_PLATFORM_ANDROID)
-                        ZH_ANDROID_LOGE("STARTUP stage=ASSET_LOAD result=failed: Data\\INI\\Default\\GameData.ini is in no archive");
-                        AndroidCrashLogLine("STARTUP stage=ASSET_LOAD result=failed reason=GameData.ini-not-found\n");
+                        ZH_STAGE("ASSET_LOAD", "failed", "Data\\INI\\Default\\GameData.ini is in no archive");
 #endif
 
 			AsciiString message;
@@ -1231,7 +1242,7 @@ void GameEngine::init( int argc, char *argv[] )
 		}
 
 #if defined(ZH_PLATFORM_ANDROID)
-        ZH_ANDROID_LOGI("STARTUP stage=ASSET_LOAD result=ok: Data\\INI\\Default\\GameData.ini found");
+        ZH_STAGE("ASSET_LOAD", "ok", "Data\\INI\\Default\\GameData.ini is in the archives");
 #endif
 
 		// The water and most of the ground are the base game's, in its Textures.big and Terrain.big.
@@ -1570,6 +1581,7 @@ void GameEngine::init( int argc, char *argv[] )
 		DEBUG_LOG(("INI CRC is 0x%8.8X\n", TheGlobalData->m_iniCRC));
 
 		TheSubsystemList->postProcessLoadAll();
+		ZH_STAGE("INI_LOAD", "ok", "the INI data is loaded and post-processed");
 
 		setFramesPerSecondLimit(TheGlobalData->m_framesPerSecondLimit);
 
@@ -1620,6 +1632,7 @@ void GameEngine::init( int argc, char *argv[] )
 		// initialize the MapCache
 		TheMapCache = MSGNEW("GameEngineSubsystem") MapCache;
 		TheMapCache->updateCache();
+		ZH_STAGE("MAP_CACHE", "ok", "the map cache is built");
 
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -1717,8 +1730,10 @@ void GameEngine::init( int argc, char *argv[] )
 			(Int)ec, TheGameLogic, TheGameClient));
 		logRecentThrows();
 #if defined(ZH_PLATFORM_ANDROID)
-		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: ErrorCode 0x%08x (logic=%p client=%p)",
+		char stageDetail[160];
+		snprintf(stageDetail, sizeof(stageDetail), "ErrorCode 0x%08x (logic=%p client=%p)",
 			(unsigned int)ec, (void *)TheGameLogic, (void *)TheGameClient);
+		ZH_STAGE("ENGINE_INIT", "failed", stageDetail);
 		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=ErrorCode\n");
 		// Return to AndroidMain, which hands the reason to the launcher and lets
 		// SDLActivity finish.  RELEASE_CRASH would kill the process with the Activity
@@ -1740,8 +1755,8 @@ void GameEngine::init( int argc, char *argv[] )
 	catch (const INIException &e)
 	{
 #if defined(ZH_PLATFORM_ANDROID)
-		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI exception: %s",
-			e.mFailureMessage ? e.mFailureMessage : "no message");
+		ZH_STAGE("ENGINE_INIT", "failed",
+			e.mFailureMessage ? e.mFailureMessage : "INI exception, no message");
 		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=INIException\n");
 		throw;
 #else
@@ -1755,8 +1770,9 @@ void GameEngine::init( int argc, char *argv[] )
 	{
 		// an unnamed enum, so the ErrorCode catch above does not take it
 #if defined(ZH_PLATFORM_ANDROID)
-		ZH_ANDROID_LOGE("STARTUP stage=ENGINE_INIT result=failed: INI error 0x%08x", (UnsignedInt)code);
-		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=INIInvalidData\n");
+		char stageDetail[96];
+		snprintf(stageDetail, sizeof(stageDetail), "INI error 0x%08x", (UnsignedInt)code);
+		ZH_STAGE("ENGINE_INIT", "failed", stageDetail);
 		throw;
 #else
 		AsciiString why;
@@ -1767,7 +1783,7 @@ void GameEngine::init( int argc, char *argv[] )
 	catch (...)
 	{
 #if defined(ZH_PLATFORM_ANDROID)
-		AndroidCrashLogLine("STARTUP stage=ENGINE_INIT result=failed reason=UncaughtException\n");
+		ZH_STAGE("ENGINE_INIT", "failed", "uncaught exception during initialization");
 		throw;
 #else
 		RELEASE_CRASH(("Uncaught Exception during initialization."));
@@ -1826,7 +1842,8 @@ void GameEngine::init( int argc, char *argv[] )
 		startAutoNetGame();
 	}
 #if defined(ZH_PLATFORM_ANDROID)
-        ZH_ANDROID_LOGI("STARTUP stage=ENGINE_INIT result=ok");
+        ZH_STAGE("ENGINE_INIT", "ok", "GameEngine::init returned");
+        ZH_RUN_STAGE("ENGINE_READY", "the engine is initialized; no frame has been presented yet");
 #endif
 }  // end init
 
@@ -3939,6 +3956,7 @@ void GameEngine::execute( void )
 #endif
 
 	// pretty basic for now
+	Bool firstPassReported = FALSE;
 	while( !m_quitting )
 	{
 		Real thisFrameMS = 0.0f;		// how long this pass took, for the stutter report at the bottom
@@ -4045,6 +4063,12 @@ void GameEngine::execute( void )
 				tFrameEnd = Clock_Ticks();
 				// from the last picture an earlier part of the pass presented, if it presented any
 				thisFrameMS = engineElapsedMS( thePassStart, tFrameEnd );
+				if (!firstPassReported)
+				{
+					firstPassReported = TRUE;
+					ZH_STAGE("MAIN_LOOP", "ok", "the first pass of the engine's loop completed");
+					ZH_RUN_STAGE("RUNNING", "the engine's main loop is iterating");
+				}
 				GameEngine_noteFrameTime( thisFrameMS,
 																	TheGameLogic ? TheGameLogic->getFrame() : 0 );
 			}	// perf
@@ -4088,6 +4112,7 @@ void GameEngine::execute( void )
 
 	}
 
+	ZH_STAGE("MAIN_LOOP", "ok", "the engine's loop returned; the session is ending");
 }
 
 /** -----------------------------------------------------------------------------------------------

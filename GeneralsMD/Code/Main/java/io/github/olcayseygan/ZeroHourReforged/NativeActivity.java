@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
@@ -86,6 +87,29 @@ public class NativeActivity extends SDLActivity {
     private volatile boolean startupFailed;
 
     /**
+     * The launcher's identifier for this launch attempt, from the Intent.  Every record this
+     * process writes carries it, so the launcher can tell this session's records from an older
+     * one's and can never read a stale RUNNING as the result of the launch it just made.
+     */
+    private String runId = "";
+
+    /**
+     * The moment the player pressed Play, on the same monotonic clock the launcher uses
+     * ({@link SystemClock#elapsedRealtimeNanos()}), so every stage can be reported as a duration
+     * since the press.  Zero when the activity was not started by the launcher.
+     */
+    private long launchNanos;
+
+    /** The previous timing mark, for each stage's own duration. */
+    private long lastMarkNanos;
+
+    /**
+     * Set only by the native engine, through {@link #reportRunStage}, once a frame has reached the
+     * display.  Java's {@code onResume} and SDL's arguments are not evidence of it.
+     */
+    private volatile boolean engineRunning;
+
+    /**
      * The audio focus listener, held here so the controller's weak reference has an owner. The
      * AudioManager holds the controller; the controller holds this weakly; this holds the activity.
      */
@@ -101,6 +125,20 @@ public class NativeActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         final int pid = android.os.Process.myPid();
+        Intent intent = getIntent();
+        if (intent != null) {
+            String requested = intent.getStringExtra(GameRunJournal.EXTRA_RUN_ID);
+            if (requested != null && !requested.isEmpty()) {
+                runId = requested;
+            }
+            launchNanos = intent.getLongExtra(GameRunJournal.EXTRA_LAUNCH_NANOS, 0L);
+        }
+        if (runId.isEmpty()) {
+            // Started outside the launcher (adb, a stale shortcut): the attempt still needs an
+            // identifier of its own, so its records are not read as an older launch's.
+            runId = GameRunJournal.newRunId();
+        }
+        startupMark(GameRunJournal.ACTIVITY_CREATE, "activity=" + getClass().getName());
         journal(GameRunJournal.ACTIVITY_CREATE, "activity=" + getClass().getName());
         try {
             createActivity(savedInstanceState, pid);
@@ -235,10 +273,25 @@ public class NativeActivity extends SDLActivity {
     private void journal(String state, String detail) {
         try {
             GameRunJournal.record(getExternalFilesDir(null), state,
-                    android.os.Process.myPid(), detail);
+                    android.os.Process.myPid(), runId, detail);
         } catch (RuntimeException e) {
             Log.e(TAG, "could not record " + state, e);
         }
+    }
+
+    /**
+     * One timed stage on the monotonic clock: the absolute time since boot, the time since the
+     * player pressed Play, and the time since the previous stage.  Java's half of the start-up
+     * timing; the native half logs the same shape under {@code STARTUP stage=}.
+     */
+    private void startupMark(String stage, String detail) {
+        long now = SystemClock.elapsedRealtimeNanos();
+        long sincePlay = launchNanos > 0 ? (now - launchNanos) / 1000000L : -1;
+        long sincePrevious = lastMarkNanos > 0 ? (now - lastMarkNanos) / 1000000L : -1;
+        lastMarkNanos = now;
+        Log.i(TAG, "STARTUP_JAVA stage=" + stage + " t_ns=" + now + " since_play_ms=" + sincePlay
+                + " since_prev_ms=" + sincePrevious + (detail == null || detail.isEmpty()
+                        ? "" : " " + detail));
     }
 
     /**
@@ -338,10 +391,29 @@ public class NativeActivity extends SDLActivity {
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
                 + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
                 + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments));
-        journal(GameRunJournal.RUNNING, "SDL arguments built: -root="
+        // Building SDL's arguments proves only that Java is handing strings over.  It is recorded as
+        // its own stage, never as RUNNING: the engine has not been entered yet.
+        startupMark(GameRunJournal.SDL_ARGUMENTS_READY, "-root=" + rootPath);
+        journal(GameRunJournal.SDL_ARGUMENTS_READY, "SDL arguments built: -root="
                 + (rootPath == null ? "(missing)" : rootPath)
                 + " -generals=" + (generalsPath == null ? "(none)" : generalsPath));
         return arguments;
+    }
+
+    /**
+     * The launch attempt this process is running, for the native start-up's own log lines.
+     * Empty when the activity was not started by the launcher.
+     */
+    public String getRunId() {
+        return runId;
+    }
+
+    /**
+     * The monotonic time of the Play press ({@link SystemClock#elapsedRealtimeNanos()}), so the
+     * native start-up can report every stage as a duration since the press.  Zero when unknown.
+     */
+    public long getLaunchElapsedNanos() {
+        return launchNanos;
     }
 
     /**
@@ -382,10 +454,11 @@ public class NativeActivity extends SDLActivity {
 
     @Override
     protected void onResume() {
-        // Written before super: super.onResume starts SDL's native thread, and an immediate native
-        // failure must leave FAILED as the last journal record, not be overwritten by RUNNING.
+        // RESUME says the activity is coming to the front; super.onResume is what starts SDL's
+        // native thread.  Neither proves the engine is running, so neither writes RUNNING - only
+        // the engine itself does that, through reportRunStage.
+        startupMark(GameRunJournal.RESUME, "native thread requested");
         journal(GameRunJournal.RESUME, "native thread requested");
-        journal(GameRunJournal.RUNNING, "NativeActivity.onResume entered");
         try {
             super.onResume();
         } catch (RuntimeException e) {
@@ -413,7 +486,9 @@ public class NativeActivity extends SDLActivity {
     @Override
     protected void onPause() {
         resumed = false;
-        if (!startupFailed && !isFinishing()) {
+        // PAUSED is a statement about a session that was running.  Before the engine reports it,
+        // a pause is just a stage of the start-up and must not be recorded as if it had run.
+        if (engineRunning && !startupFailed && !isFinishing()) {
             journal(GameRunJournal.PAUSED, "onPause; the engine had been running");
         }
         // The game is no longer interactive: give the sound up. SDL pauses the native thread itself
@@ -435,11 +510,15 @@ public class NativeActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
-        // Preserve the failure as the last record: the launcher reads the journal after this
-        // activity finishes and must see why, not a neutral DESTROYED after it.
-        journal(startupFailed ? GameRunJournal.FAILED : GameRunJournal.DESTROYED,
-                "onDestroy finishing=" + isFinishing() + " startupFailed=" + startupFailed
-                        + " pid=" + android.os.Process.myPid());
+        // DESTROYED is always the last record of the activity, whatever happened before it.  It
+        // never replaces a failure: the FAILED record stays in the journal and the launcher reads
+        // the attempt's records, not just its last line.  The detail says whether the engine had
+        // really been running, which is what tells a finished session from a start that never got
+        // going when a later record is missing entirely (a killed process writes nothing here).
+        startupMark(GameRunJournal.DESTROYED, "finishing=" + isFinishing());
+        journal(GameRunJournal.DESTROYED, "onDestroy finishing=" + isFinishing()
+                + " engineRunning=" + engineRunning + " startupFailed=" + startupFailed
+                + " pid=" + android.os.Process.myPid());
         releaseTouchKeys();
         if (audioFocus != null) {
             audioFocus.release();
@@ -661,6 +740,37 @@ public class NativeActivity extends SDLActivity {
         hideSystemUI();
         if (audioInterrupted) {
             pauseForInterruption();
+        }
+    }
+
+    // --- The native start-up's progress ----------------------------------------------------
+
+    /**
+     * Called from native code (through JNI) as the engine reaches each lifecycle stage:
+     * {@code NATIVE_MAIN_ENTERED}, {@code ENGINE_INIT}, {@code ENGINE_READY},
+     * {@code FIRST_FRAME_PRESENTED}, {@code RUNNING} and {@code EXITED}.
+     *
+     * <p>This is the only writer of the states that prove the engine is running.  It runs on SDL's
+     * own thread, which is the thread the engine runs on, so a record here is what actually
+     * happened rather than what Java hopes happened.  It must never throw into native code.
+     */
+    public void reportRunStage(final String state, final String detail) {
+        try {
+            if (state == null || state.isEmpty()) {
+                return;
+            }
+            if (GameRunJournal.RUNNING.equals(state)
+                    || GameRunJournal.FIRST_FRAME_PRESENTED.equals(state)
+                    || GameRunJournal.ENGINE_READY.equals(state)) {
+                engineRunning = true;
+            }
+            if (GameRunJournal.FAILED.equals(state)) {
+                startupFailed = true;
+            }
+            startupMark(state, detail);
+            journal(state, detail);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "could not record the native stage " + state, e);
         }
     }
 

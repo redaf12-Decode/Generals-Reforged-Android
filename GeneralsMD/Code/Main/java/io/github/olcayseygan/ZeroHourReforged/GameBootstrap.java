@@ -84,7 +84,9 @@ public final class GameBootstrap {
             return new Result(false, failure, gameRoot, generalsRoot, null, null, null);
         }
         File art = AppStorage.artDir(shared);
-        GameFolderValidator.Report report = GameFolderValidator.inspect(gameRoot, generalsRoot, art);
+        // The launch path asks only whether the art is there: hashing it here read gigabytes
+        // between the Play press and the first frame, and a damaged archive is not a launch failure.
+        GameFolderValidator.Report report = GameFolderValidator.inspectForLaunch(gameRoot, generalsRoot, art);
         GameFolderValidator.Verdict verdict = report.verdict;
         if (!verdict.isOk()) {
             String failure = messageFor(context, verdict, gameRoot);
