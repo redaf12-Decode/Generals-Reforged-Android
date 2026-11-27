@@ -479,6 +479,20 @@ source_foreground="$RES_SRC/drawable-nodpi/ic_launcher_foreground.png"
 cp "$source_foreground" "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png"
 say "  Staged the official launcher icon at five densities plus the adaptive layers"
 
+# The touch overlay brings its own artwork: the floating toolbox icon and the editor's backdrop.
+# Staged with the launcher icon, so a drawable the Java code names is never missing from the APK.
+mkdir -p "$ANDROID_PROJECT/app/src/main/res/drawable"
+for artwork in "$RES_SRC/drawable"/*.xml; do
+    [[ -f "$artwork" ]] || continue
+    cp "$artwork" "$ANDROID_PROJECT/app/src/main/res/drawable/"
+done
+for artwork in "$RES_SRC/drawable-nodpi"/*.png; do
+    [[ -f "$artwork" ]] || continue
+    cp "$artwork" "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi/"
+done
+say "  Staged $(ls "$ANDROID_PROJECT/app/src/main/res/drawable" | wc -l) overlay drawables"
+
+
 # --- 6. network_security_config.xml ---
 cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF'
 <?xml version="1.0" encoding="utf-8"?>

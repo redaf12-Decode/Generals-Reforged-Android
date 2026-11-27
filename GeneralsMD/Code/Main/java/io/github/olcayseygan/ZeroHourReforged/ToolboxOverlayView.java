@@ -118,9 +118,9 @@ final class ToolboxOverlayView extends View {
 
     /**
      * GeneralsX @feature Android touch editor 05/11/2026 The toolbox glyph, loaded once from the
-     * bundled VectorDrawable (res/drawable/ic_gzh_toolbox.xml, traced from the Flaticon "Control"
-     * icon) and drawn as a bitmap scaled to the icon box. Drawn on the UI thread, so it never
-     * touches the render thread's frame budget; the raster happens once, at construction.
+     * bundled VectorDrawable (res/drawable/ic_gzh_toolbox.xml) and drawn as a bitmap scaled to
+     * the icon box. Drawn on the UI thread, so it never touches the render thread's frame budget;
+     * the raster happens once, at construction.
      */
     private android.graphics.Bitmap iconBitmap;
     private final android.graphics.Matrix iconMatrix = new android.graphics.Matrix();

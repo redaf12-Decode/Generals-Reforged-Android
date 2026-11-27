@@ -36,7 +36,7 @@
 //    of the editor's root, so a press passes straight through to the preview canvas and the
 //    controls. Nothing here is focusable or clickable.
 //
-// The image is bundled in res/drawable-nodpi (touch_editor_background.jpg) and decoded once, on
+// The image is bundled in res/drawable-nodpi (touch_editor_background.png) and decoded once, on
 // demand; there is no runtime download anywhere in this class.
 //
 // GeneralsX @bugfix Android touch editor 07/11/2026 The picture is confined to the button layout
