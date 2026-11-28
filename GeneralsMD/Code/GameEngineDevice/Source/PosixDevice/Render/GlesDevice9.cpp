@@ -143,6 +143,11 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
+        BackTarget(0),
+        BackTargetDepth(0),
+        BackTargetColour(0),
+        BackTargetWidth(0),
+        BackTargetHeight(0),
         VertexUploadedValid(false),
         PixelUploadedValid(false),
         VertexReferenced(false),
@@ -183,6 +188,7 @@ GlesDevice9::~GlesDevice9()
                 delete Shaders;
                 Shaders = NULL;
         }
+        Release_Back_Target();
         if (Gl.Valid()) {
                 GlesApi &api = Gl.Api();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
@@ -326,9 +332,91 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         VertexReferenced = PixelReferenced = false;
         UpReferenced = false;
         VertexUniformBuffer = PixelUniformBuffer = 0;
+        // Likewise the back-buffer target: its names died with the old context and must not be
+        // deleted in this one.
+        BackTarget = BackTargetDepth = BackTargetColour = 0;
+        BackTargetWidth = BackTargetHeight = 0;
         Make_Constant_Buffers();
         FrameReady = true;
         return true;
+}
+
+GLuint GlesDevice9::Back_Target()
+{
+        if (!FrameReady || Window == NULL || FrameWidth == 0 || FrameHeight == 0) {
+                return 0;
+        }
+        int drawableWidth = 0, drawableHeight = 0;
+        SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(Window), &drawableWidth, &drawableHeight);
+        // A frame at the surface's own size is the direct path: no target, no copy.
+        if (drawableWidth <= 0 || drawableHeight <= 0
+                || ((unsigned)drawableWidth == FrameWidth && (unsigned)drawableHeight == FrameHeight)) {
+                return 0;
+        }
+        if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight) {
+                return BackTarget;
+        }
+        Release_Back_Target();
+        GlesApi &api = Gl.Api();
+        api.GenTextures(1, &BackTargetColour);
+        if (BackTargetColour == 0) {
+                return 0;
+        }
+        State.BindTexture2D(0, BackTargetColour);
+        api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)FrameWidth, (GLsizei)FrameHeight, 0, GL_RGBA,
+                GL_UNSIGNED_BYTE, NULL);
+        api.GenRenderbuffers(1, &BackTargetDepth);
+        api.GenFramebuffers(1, &BackTarget);
+        if (BackTargetDepth == 0 || BackTarget == 0) {
+                Release_Back_Target();
+                return 0;
+        }
+        api.BindRenderbuffer(GL_RENDERBUFFER, BackTargetDepth);
+        api.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)FrameWidth, (GLsizei)FrameHeight);
+        State.BindFramebuffer(BackTarget);
+        api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, BackTargetColour, 0);
+        api.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, BackTargetDepth);
+        GLenum status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+                // A driver that will not take a packed depth/stencil renderbuffer still has depth:
+                // the game clears the back buffer's stencil but does not draw shapes against it.
+                api.BindRenderbuffer(GL_RENDERBUFFER, BackTargetDepth);
+                api.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, (GLsizei)FrameWidth,
+                        (GLsizei)FrameHeight);
+                api.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, BackTargetDepth);
+                status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
+        State.BindFramebuffer(0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+                fprintf(stderr, "GlesDevice9: the %ux%u back-buffer framebuffer is incomplete (0x%x); the frame is unscaled\n",
+                        FrameWidth, FrameHeight, status);
+                Release_Back_Target();
+                return 0;
+        }
+        BackTargetWidth = FrameWidth;
+        BackTargetHeight = FrameHeight;
+        fprintf(stderr, "GlesDevice9: drawing %ux%u into a framebuffer, scaled to the %dx%d surface\n",
+                FrameWidth, FrameHeight, drawableWidth, drawableHeight);
+        return BackTarget;
+}
+
+void GlesDevice9::Release_Back_Target()
+{
+        if (Gl.Valid()) {
+                GlesApi &api = Gl.Api();
+                if (BackTarget != 0) {
+                        State.ForgetFramebuffer(BackTarget);
+                        api.DeleteFramebuffers(1, &BackTarget);
+                }
+                if (BackTargetDepth != 0) {
+                        api.DeleteRenderbuffers(1, &BackTargetDepth);
+                }
+                if (BackTargetColour != 0) {
+                        api.DeleteTextures(1, &BackTargetColour);
+                }
+        }
+        BackTarget = BackTargetDepth = BackTargetColour = 0;
+        BackTargetWidth = BackTargetHeight = 0;
 }
 
 bool GlesDevice9::Bind_Target(std::string &refusal)
@@ -339,9 +427,9 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
                 return false;
         }
         if (colour == BackBuffer) {
-                State.BindFramebuffer(0);
                 FrameWidth = Parameters.BackBufferWidth;
                 FrameHeight = Parameters.BackBufferHeight;
+                State.BindFramebuffer(Back_Target());
                 return true;
         }
         PosixSurface9 *surface = static_cast<PosixSurface9 *>(colour);
@@ -745,6 +833,25 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
         }
         const double swapStart = now_seconds();
         const double cpuMilliseconds = FrameCpuStart > 0.0 ? (swapStart - FrameCpuStart) * 1000.0 : 0.0;
+        if (Back_Target() != 0) {
+                // The frame is not the surface's size: one scaled blit puts it on the default
+                // framebuffer, which is what Swap presents.  Every pixel is written, so the
+                // surface needs no clear of its own.
+                int drawableWidth = 0, drawableHeight = 0;
+                SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(Window), &drawableWidth, &drawableHeight);
+                if (drawableWidth > 0 && drawableHeight > 0) {
+                        GlesApi &api = Gl.Api();
+                        api.BindFramebuffer(GL_READ_FRAMEBUFFER, BackTarget);
+                        api.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                        api.BlitFramebuffer(0, 0, (GLint)FrameWidth, (GLint)FrameHeight, 0, 0, drawableWidth,
+                                drawableHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                        // Both targets were bound behind the cache's back; give it the default one back.
+                        State.Invalidate_Framebuffer();
+                        State.BindFramebuffer(0);
+                        ++FrameWork.Blits;
+                }
+        }
+        // After the present blit: the frame's counters include it.
         Collect_Counters();
         ++PresentCount;
         Gl.Swap();
@@ -801,6 +908,7 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
                 Parameters.BackBufferHeight, depth != NULL ? " with depth" : "");
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
+        Release_Back_Target();
         State.Forget_All_Bindings();
         SamplerProgram = 0;
         std::string refusal;
@@ -825,7 +933,7 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
         }
         GlesApi &api = Gl.Api();
         if (render_target == BackBuffer) {
-                State.BindFramebuffer(0);
+                State.BindFramebuffer(Back_Target());
         } else {
                 std::string framebufferRefusal;
                 const GLuint framebuffer = Resources->Framebuffer(render_target, DepthStencil, source.width(),
@@ -914,7 +1022,9 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         }
 
         GLuint readFramebuffer = 0;
-        if (source != BackBuffer) {
+        if (source == BackBuffer) {
+                readFramebuffer = Back_Target();
+        } else {
                 const GLuint framebuffer = Resources->Framebuffer(source, DepthStencil, sourceWidth, sourceHeight, refusal);
                 if (framebuffer == 0) {
                         return false;
@@ -982,7 +1092,7 @@ RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DS
                 return D3DERR_INVALIDCALL;
         }
         GlesApi &api = Gl.Api();
-        State.BindFramebuffer(0);
+        State.BindFramebuffer(Back_Target());
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
         const double started = now_seconds();
         api.ReadPixels(0, 0, (GLsizei)back->image().width(), (GLsizei)back->image().height(), GL_BGRA, GL_UNSIGNED_BYTE,

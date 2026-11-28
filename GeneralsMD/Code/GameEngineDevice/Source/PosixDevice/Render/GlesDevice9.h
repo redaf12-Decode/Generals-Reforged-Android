@@ -82,6 +82,12 @@ private:
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
         bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
                 const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
+        /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
+        /// size and goes straight to the default framebuffer, otherwise the offscreen target, made
+        /// again when the frame's size changes.  A target that cannot be completed returns 0 so the
+        /// frame is still drawn - unscaled - rather than not drawn.
+        GLuint Back_Target();
+        void Release_Back_Target();
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
@@ -102,6 +108,17 @@ private:
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
+
+        /// The frame's own framebuffer, used only when the game's back buffer is not the window's
+        /// size: GLES presents whatever the default framebuffer holds at the surface's size, with no
+        /// scaling of its own, so a frame asked for with -xres/-yres is drawn here and blitted to the
+        /// default framebuffer at the drawable's size.  All zero is the direct path, which is what a
+        /// frame at the surface's size takes - no copy, no extra target.
+        GLuint BackTarget;
+        GLuint BackTargetDepth;
+        GLuint BackTargetColour;
+        unsigned BackTargetWidth;
+        unsigned BackTargetHeight;
 
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;

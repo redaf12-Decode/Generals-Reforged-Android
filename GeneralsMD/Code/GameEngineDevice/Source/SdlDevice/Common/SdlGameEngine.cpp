@@ -173,6 +173,13 @@ static void dressWindow( Int mode )
 	* changes. */
 static void sizeWindow( Int mode, Int width, Int height, const MonitorRect &screen )
 {
+#if defined(ZH_PLATFORM_ANDROID)
+	// The surface belongs to the activity and is always the panel. SDL has no SetWindowSize
+	// on Android: asking would only change the size SDL reports, not the surface, and the
+	// presenters scale their frame to what SDL reports, so the picture would land in a corner.
+	(void)mode; (void)width; (void)height; (void)screen;
+	return;
+#else
 	SDL_Window *window = s_titledWindow;
 	if (window == NULL)
 		return;
@@ -191,6 +198,7 @@ static void sizeWindow( Int mode, Int width, Int height, const MonitorRect &scre
 	SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	DEBUG_LOG(( "SdlGameEngine: mode %d at %dx%d, %dx%d points at a density of %.2f; the window is %dx%d pixels\n",
 		mode, width, height, pointsWidth, pointsHeight, density, pixelWidth, pixelHeight ));
+#endif
 }
 
 SdlGameEngine::SdlGameEngine( const WindowRequest &request )
