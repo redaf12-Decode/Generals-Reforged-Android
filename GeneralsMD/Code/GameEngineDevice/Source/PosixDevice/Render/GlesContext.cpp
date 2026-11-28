@@ -71,7 +71,7 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
                 Target = NULL;
                 return false;
         }
-        if (!SDL_GL_MakeCurrent(window, Context)) {
+        if (!SDL_GL_MakeCurrent(window, reinterpret_cast<SDL_GLContext>(Context))) {
                 if (error) snprintf(error, error_size, "SDL_GL_MakeCurrent: %s", SDL_GetError());
                 SDL_GL_DestroyContext((SDL_GLContext)Context);
                 Context = NULL;
