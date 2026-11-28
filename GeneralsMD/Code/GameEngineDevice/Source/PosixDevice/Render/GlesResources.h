@@ -83,7 +83,7 @@ private:
                 GLuint DepthRenderbuffer;
                 unsigned Width;
                 unsigned Height;
-                GLuint DepthSurface;            // the D3D9 surface the depth was made for
+                const IDirect3DSurface9 *DepthSurface;  // the D3D9 surface the depth was made for
         };
 
         GlesApi &Api;

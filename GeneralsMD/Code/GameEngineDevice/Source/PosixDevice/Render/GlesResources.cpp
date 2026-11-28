@@ -146,7 +146,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         TargetEntry &entry = Targets[colour];
         const bool needDepth = depth != NULL;
-        const bool depthChanged = needDepth && entry.DepthSurface != reinterpret_cast<GLuint>(depth);
+        const bool depthChanged = needDepth && entry.DepthSurface != depth;
         if (entry.Framebuffer != 0 && entry.Width == width && entry.Height == height && !depthChanged) {
                 return entry.Framebuffer;
         }
@@ -195,7 +195,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         entry.Width = width;
         entry.Height = height;
-        entry.DepthSurface = needDepth ? reinterpret_cast<GLuint>(depth) : 0;
+        entry.DepthSurface = needDepth ? depth : NULL;
         return entry.Framebuffer;
 }
 
