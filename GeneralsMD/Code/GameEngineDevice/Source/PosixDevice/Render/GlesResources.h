@@ -49,6 +49,10 @@ public:
         /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER.
         GLuint Buffer(PosixBufferStorage &storage, GLenum target);
 
+        /// Records that a draw has been issued that reads `storage`.  Until the next upload, a change
+        /// to it has to re-specify the store instead of writing into it.
+        void Mark_Referenced(PosixBufferStorage &storage);
+
         /// The framebuffer drawing into `colour` (and `depth` when given), made on first use and
         /// re-made when the surface size changed.  0 with the reason for an incomplete framebuffer.
         GLuint Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *depth, unsigned width, unsigned height,
@@ -91,6 +95,11 @@ private:
                 GLuint Buffer;
                 uint32_t Version;
                 unsigned Length;
+                /// A draw issued this buffer since its last upload.  GL leaves the result undefined
+                /// when a store is written while pending commands read it, so a modified buffer that
+                /// has been drawn from is re-specified whole (glBufferData orphans the old store and
+                /// the issue dithers out) rather than written into with glBufferSubData.
+                bool Referenced;
         };
         struct TargetEntry
         {

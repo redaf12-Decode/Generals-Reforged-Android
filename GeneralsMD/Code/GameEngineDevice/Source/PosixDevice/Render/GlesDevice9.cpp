@@ -145,6 +145,9 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameHeight(parameters.BackBufferHeight),
         VertexUploadedValid(false),
         PixelUploadedValid(false),
+        VertexReferenced(false),
+        PixelReferenced(false),
+        UpReferenced(false),
         SamplerProgram(0),
         LastStateChanges(0),
         LastStateSuppressed(0),
@@ -256,6 +259,8 @@ void GlesDevice9::Make_Constant_Buffers()
         GlesApi &api = Gl.Api();
         VertexUploadedValid = false;
         PixelUploadedValid = false;
+        VertexReferenced = false;
+        PixelReferenced = false;
         api.GenBuffers(1, &VertexUniformBuffer);
         State.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
         api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
@@ -269,7 +274,7 @@ void GlesDevice9::Make_Constant_Buffers()
 }
 
 void GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
-        std::vector<unsigned char> &uploaded, bool &valid)
+        std::vector<unsigned char> &uploaded, bool &valid, bool &referenced)
 {
         if (bytes == 0) {
                 return;
@@ -281,7 +286,10 @@ void GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data,
         }
         GlesApi &api = Gl.Api();
         State.BindBuffer(GL_UNIFORM_BUFFER, buffer);
-        if (!valid || uploaded.size() != bytes) {
+        // glBufferSubData into a store a pending draw may still read is undefined, so a block that
+        // has been drawn from takes the old glBufferData (a fresh store), and one that has not takes
+        // the cheaper partial write.
+        if (!valid || uploaded.size() != bytes || referenced) {
                 api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW);
                 uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
                 valid = true;
@@ -289,6 +297,7 @@ void GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data,
                 api.BufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)bytes, data);
                 memcpy(&uploaded[0], data, bytes);
         }
+        referenced = false;
         ++FrameWork.UniformUploads;
         FrameWork.UniformBytes += (unsigned)bytes;
 }
@@ -314,6 +323,8 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         if (Shaders != NULL) Shaders->Release_All();
         if (Resources != NULL) Resources->Release_All();
         SamplerProgram = 0;
+        VertexReferenced = PixelReferenced = false;
+        UpReferenced = false;
         VertexUniformBuffer = PixelUniformBuffer = 0;
         Make_Constant_Buffers();
         FrameReady = true;
@@ -406,13 +417,15 @@ void GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                 const void *data = engine_vertex ? (const void *)&VertexShaderConstants[0][0] : (const void *)&vertex;
                 const size_t available = engine_vertex ? sizeof(VertexShaderConstants) : sizeof(SdlVertexConstants);
                 const size_t bytes = program.VertexBlockBytes < available ? program.VertexBlockBytes : available;
-                Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid);
+                Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid,
+                        VertexReferenced);
         }
         if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
                 const void *data = engine_pixel ? (const void *)&PixelShaderConstants[0][0] : (const void *)&pixel;
                 const size_t available = engine_pixel ? sizeof(PixelShaderConstants) : sizeof(SdlPixelConstants);
                 const size_t bytes = program.PixelBlockBytes < available ? program.PixelBlockBytes : available;
-                Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid);
+                Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
+                        PixelReferenced);
         }
 }
 
@@ -571,12 +584,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         api.GenBuffers(1, &UpVertexBuffer);
                 }
                 State.BindBuffer(GL_ARRAY_BUFFER, UpVertexBuffer);
-                if (bytes > UpVertexCapacity) {
+                if (bytes > UpVertexCapacity || UpReferenced) {
                         api.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, call.UserVertices, GL_STREAM_DRAW);
                         UpVertexCapacity = bytes;
                 } else {
                         api.BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, call.UserVertices);
                 }
+                UpReferenced = false;
                 FrameWork.BufferUploads += 1;
                 FrameWork.BufferBytes += (unsigned)bytes;
                 vertexBuffer = UpVertexBuffer;
@@ -624,6 +638,26 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 }
         } else {
                 api.DrawArrays(mode, (GLint)call.StartVertex, (GLsizei)reads);
+        }
+        // These stores are being read by a submitted draw now; a change to any of them must not be
+        // written into the store they were recorded against.
+        if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
+                VertexReferenced = true;
+        }
+        if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
+                PixelReferenced = true;
+        }
+        if (call.UserVertices != NULL) {
+                UpReferenced = true;
+        } else {
+                PosixVertexBuffer9 *stream = static_cast<PosixVertexBuffer9 *>(Streams[0]);
+                if (stream != NULL) {
+                        Resources->Mark_Referenced(stream->storage());
+                }
+        }
+        if (call.Indexed && Indices != NULL) {
+                PosixIndexBuffer9 *indexBuffer = static_cast<PosixIndexBuffer9 *>(Indices);
+                Resources->Mark_Referenced(indexBuffer->storage());
         }
         ++Draws;
         ++DrawsRecorded;

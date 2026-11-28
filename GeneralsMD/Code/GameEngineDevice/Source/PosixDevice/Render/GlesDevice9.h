@@ -86,7 +86,7 @@ private:
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
         void Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
-                std::vector<unsigned char> &uploaded, bool &valid);
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced);
         void Make_Constant_Buffers();
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
@@ -108,6 +108,12 @@ private:
         std::vector<unsigned char> PixelUploaded;
         bool VertexUploadedValid;
         bool PixelUploadedValid;
+        /// A draw was issued that reads the block since it was last uploaded: a change then has to
+        /// re-specify the store rather than write into it while the GPU may still read it.
+        bool VertexReferenced;
+        bool PixelReferenced;
+        /// The user-vertex buffer was drawn from since its last upload, same rule as above.
+        bool UpReferenced;
         /// The program whose sampler uniforms are already set: they are per program, so one draw in
         /// a run of draws with the same program sets them once.
         GLuint SamplerProgram;

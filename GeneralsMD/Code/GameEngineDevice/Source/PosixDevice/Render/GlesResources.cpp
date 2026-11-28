@@ -146,6 +146,7 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target)
                 Api.GenBuffers(1, &entry.Buffer);
                 entry.Version = ~0u;
                 entry.Length = 0;
+                entry.Referenced = false;
         }
         const bool resized = entry.Length != length;
         if (!resized && entry.Version == storage.version()) {
@@ -154,18 +155,34 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target)
         State.BindBuffer(target, entry.Buffer);
         const unsigned begin = storage.dirtyBegin();
         const unsigned end = storage.dirtyEnd();
-        if (resized || storage.discarded() || begin >= end) {
+        const bool whole = resized || storage.discarded() || begin >= end;
+        if (whole) {
                 // A new store, or one the writer did not keep: the whole buffer in one call.
                 Api.BufferData(target, (GLsizeiptr)length, length != 0 ? storage.bytes() : NULL, GL_DYNAMIC_DRAW);
                 UploadedBufferBytes += length;
+        } else if (entry.Referenced) {
+                // A draw may still be reading the old store: a new one takes the old one's place and
+                // only the bytes that changed are sent.
+                Api.BufferData(target, (GLsizeiptr)length, NULL, GL_DYNAMIC_DRAW);
+                Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
+                UploadedBufferBytes += end - begin;
         } else {
                 Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
                 UploadedBufferBytes += end - begin;
         }
         entry.Version = storage.version();
         entry.Length = length;
+        entry.Referenced = false;
         storage.clear_dirty();
         return entry.Buffer;
+}
+
+void GlesResources::Mark_Referenced(PosixBufferStorage &storage)
+{
+        std::map<const PosixBufferStorage *, BufferEntry>::iterator it = Buffers.find(&storage);
+        if (it != Buffers.end()) {
+                it->second.Referenced = true;
+        }
 }
 
 GLuint GlesResources::Blit_Target(PosixImage &image, std::string &refusal)
