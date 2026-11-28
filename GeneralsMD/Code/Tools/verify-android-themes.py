@@ -47,6 +47,8 @@ REQUIRED_STYLES = (GAME_THEME, BASE_THEME, SETUP_THEME, COMPATIBILITY_THEME)
 REQUIRED_STRINGS = ("setup_select_folder", "setup_select_generals_folder", "compat_title")
 WINDOW_COLOUR = "window_background"
 
+PACKAGE_ID = "com.ports.zerohourreforged"
+
 PACKAGE_ACTIVITY_THEMES = {
     "SetupActivity": SETUP_THEME,
     "CompatibilityActivity": COMPATIBILITY_THEME,
@@ -145,7 +147,7 @@ def parse_manifest(dump):
                 record["name"] = name.group("value")
     named = {}
     for record in activities.values():
-        if record["name"] and record["name"].startswith("io.github.olcayseygan."):
+        if record["name"] and record["name"].startswith(PACKAGE_ID + "."):
             named[record["name"].rsplit(".", 1)[-1]] = record
     return application_theme, named
 

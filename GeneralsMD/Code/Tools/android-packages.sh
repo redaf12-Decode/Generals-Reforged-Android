@@ -417,8 +417,8 @@ say "  Wrote assets/overlay-manifest.txt ($(wc -l < "$ANDROID_PROJECT/app/src/ma
 
 # --- 4. AndroidManifest.xml ---
 # The manifest is a source file of the project (app/src/main/AndroidManifest.xml) and is not copied:
-# its component names, permissions and features are edited there and nowhere else.  Step 0 above
-# refuses to package a tree without it.
+# its component names, permissions and features are edited there and nowhere else, and the check
+# above refuses to package a tree without it.
 say "Manifest: app/src/main/AndroidManifest.xml"
 
 # --- 5. Resources the launcher draws from ---
@@ -445,20 +445,20 @@ done
 # FileProvider's cache root the logs ZIP is shared from) are source files of the project too.
 say "res/xml: network_security_config.xml, file_paths.xml"
 
-# --- 9. Gradle build files ---
+# --- 7. Gradle build files ---
 # They are checked in (android/settings.gradle.kts, android/build.gradle.kts,
 # android/app/build.gradle.kts, android/gradle.properties, android/gradle/wrapper), so the project can
-# be opened and built without this script.  The version values below reach it through the environment
-# instead of being substituted into a generated file.
+# be opened and built without this script.  The version values reach it through the environment
+# (exported at the top of this script) instead of being substituted into a generated file.
 say "Gradle project: android/ (checked in)"
 
-# --- 10. local.properties ---
+# --- 8. local.properties ---
 cat > "$ANDROID_PROJECT/local.properties" <<EOF
 sdk.dir=$ANDROID_HOME
 ndk.dir=$ANDROID_NDK_HOME
 EOF
 
-# --- 12. Debug keystore ---
+# --- 9. Debug keystore ---
 if [[ ! -f "$ANDROID_PROJECT/app/debug.keystore" ]]; then
     say "Generating debug keystore..."
     keytool -genkey -v -keystore "$ANDROID_PROJECT/app/debug.keystore" \
@@ -467,7 +467,7 @@ if [[ ! -f "$ANDROID_PROJECT/app/debug.keystore" ]]; then
         -storepass android -keypass android
 fi
 
-# --- 13. Gradle wrapper ---
+# --- 10. Gradle wrapper ---
 # android/gradle/wrapper/gradle-wrapper.properties is checked in; gradlew and the wrapper jar are
 # build outputs (ignored by git) and are generated here the first time this runs on a machine.
 cd "$ANDROID_PROJECT"
@@ -493,7 +493,7 @@ if [[ ! -x gradlew ]]; then
     chmod +x gradlew
 fi
 
-# --- 14. Test and build with Gradle ---
+# --- 11. Test and build with Gradle ---
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
 # stop the APK rather than ship a screen whose rules are broken.
 say "Running the launcher's host tests..."
@@ -502,7 +502,7 @@ say "Running the launcher's host tests..."
 say "Building APK with Gradle..."
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
 
-# --- 15. Copy output ---
+# --- 12. Copy output ---
 APK_PATH="$ANDROID_PROJECT/app/build/outputs/apk/release/app-release.apk"
 AAB_PATH="$ANDROID_PROJECT/app/build/outputs/bundle/release/app-release.aab"
 

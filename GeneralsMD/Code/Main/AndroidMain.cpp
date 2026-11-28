@@ -240,9 +240,10 @@ static long long callActivityLong(JNIEnv *env, jobject activity, jclass activity
  *  The paths are not guessed: GameBootstrap (android/app/src/main/java) computes them with
  *  Android's own APIs - Context.getExternalFilesDir(null), and
  *  Environment.getExternalStorageDirectory() plus AppStorage.USER_DATA_DIR
- *  (Documents/Generals/Reforged) - and the two sides agree by construction.  There is deliberately no fallback to the old internal
- *  /data/user/0 directory: if the application's external directory is unavailable the game must stop
- *  with a message, not quietly write where the player cannot reach. */
+ *  (Documents/Generals/Reforged) - and the two sides agree by construction.  There is deliberately
+ *  no fallback to the old internal /data/user/0 directory: if the application's external directory
+ *  is unavailable the game must stop with a message, not quietly write where the player cannot
+ *  reach. */
 static void androidSetupJni(void)
 {
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();

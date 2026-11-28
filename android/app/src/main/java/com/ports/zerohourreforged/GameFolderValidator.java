@@ -4,7 +4,7 @@
  * GPL-3.0-or-later
  *
  * Ported from the Android port's storage implementation (Generals-Reforged,
- * android/app/src/main/java/io/github/olcayseygan/zerohourreforged/GameFolderValidator.java).
+ * android/app/src/main/java/com/ports/zerohourreforged/GameFolderValidator.java).
  */
 package com.ports.zerohourreforged;
 
