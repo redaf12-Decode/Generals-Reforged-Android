@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.olcayseygan.ZeroHourReforged.AppLanguage
+import io.github.olcayseygan.ZeroHourReforged.GraphicsBackendValue
 import io.github.olcayseygan.ZeroHourReforged.ui.components.LauncherBottomBar
 import io.github.olcayseygan.ZeroHourReforged.ui.components.PresentationScaffold
 import io.github.olcayseygan.ZeroHourReforged.ui.navigation.LauncherDestination
@@ -302,6 +303,11 @@ private fun LauncherSettingsPreview() {
                     touchDebugEnabled = false,
                     touchDebugAvailable = true,
                     onTouchDebugChange = {},
+                    graphicsBackend = GraphicsBackendValue.VULKAN,
+                    graphicsResults = emptyMap(),
+                    graphicsTesting = null,
+                    onGraphicsBackendChange = {},
+                    onTestGraphics = {},
                 )
             }
         }
