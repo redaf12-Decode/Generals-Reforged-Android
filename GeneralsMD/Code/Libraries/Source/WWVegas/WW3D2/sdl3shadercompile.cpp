@@ -227,6 +227,16 @@ SDL_GPUShader * SDL3_Create_Shader(SDL_GPUDevice * device, const std::vector<uns
 // SPIR-V -> GLSL ES 3.10 for the GLES backend, through SPIRV-Cross's GLSL backend directly.  SDL's
 // shadercross has no GLSL entry point, so this is the one place the C API is named; the text it
 // returns is GLSL the driver compiles, never SPIR-V handed to the driver.
+namespace {
+/// SPIRV-Cross's C API reports through the context, not a return value; it returns NULL when the
+/// last call did not log anything.
+std::string spvc_last_error(spvc_context context)
+{
+        const char *text = spvc_context_get_last_error_string(context);
+        return text != nullptr ? std::string(text) : std::string();
+}
+} // namespace
+
 bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, bool vertex_stage, std::string & glsl,
         std::string & log)
 {
@@ -244,7 +254,7 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         spvc_parsed_ir ir = nullptr;
         if (spvc_context_parse_spirv(context, reinterpret_cast<const SpvId *>(spirv.data()),
                         spirv.size() / 4, &ir) != SPVC_SUCCESS) {
-                log = spvc_context_get_diagnostic(context);
+                log = spvc_last_error(context);
                 if (log.empty()) log = "spvc_context_parse_spirv failed";
                 spvc_context_destroy(context);
                 return false;
@@ -252,7 +262,7 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         spvc_compiler compiler = nullptr;
         if (spvc_context_create_compiler(context, SPVC_BACKEND_GLSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP,
                         &compiler) != SPVC_SUCCESS) {
-                log = spvc_context_get_diagnostic(context);
+                log = spvc_last_error(context);
                 if (log.empty()) log = "spvc_context_create_compiler failed";
                 spvc_context_destroy(context);
                 return false;
@@ -270,7 +280,7 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         spvc_compiler_build_combined_image_samplers(compiler);
         const char * source = nullptr;
         if (spvc_compiler_compile(compiler, &source) != SPVC_SUCCESS || source == nullptr) {
-                log = spvc_context_get_diagnostic(context);
+                log = spvc_last_error(context);
                 if (log.empty()) log = "spvc_compiler_compile failed";
                 spvc_context_destroy(context);
                 return false;

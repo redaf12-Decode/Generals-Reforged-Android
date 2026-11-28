@@ -58,6 +58,157 @@ struct Report
         }
 };
 
+std::string hex(RenderResult result)
+{
+        char text[16];
+        snprintf(text, sizeof(text), "0x%08x", (unsigned)result);
+        return text;
+}
+
+/// A texture the probe fills through a lock and then samples.  It covers CreateTexture, LockRect,
+/// the sampler state and the fixed-function program for a texture stage: the draw only succeeds if
+/// that program compiled, linked and bound its sampler.
+bool Probe_Textured_Draw(IDirect3DDevice9 *device, std::string &stage, std::string &error)
+{
+        struct Vertex
+        {
+                float x, y, z;
+                unsigned int colour;
+                float u, v;
+        };
+        stage = "CreateTexture";
+        IDirect3DTexture9 *texture = NULL;
+        const RenderResult created = device->CreateTexture(64, 64, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, NULL);
+        if (Render_Failed(created) || texture == NULL) {
+                error = "CreateTexture returned " + hex(created);
+                return false;
+        }
+        D3DLOCKED_RECT locked = { 0, NULL };
+        stage = "texture LockRect";
+        if (Render_Failed(texture->LockRect(0, &locked, NULL, 0)) || locked.pBits == NULL) {
+                texture->Release();
+                error = "the texture could not be locked";
+                return false;
+        }
+        for (unsigned int y = 0; y < 64; ++y) {
+                unsigned int *row = reinterpret_cast<unsigned int *>(
+                        reinterpret_cast<unsigned char *>(locked.pBits) + y * (size_t)locked.Pitch);
+                for (unsigned int x = 0; x < 64; ++x) {
+                        row[x] = ((x / 8 + y / 8) & 1) != 0 ? 0xFFFFFFFFu : 0xFF000000u;
+                }
+        }
+        texture->UnlockRect(0);
+
+        stage = "textured draw";
+        const Vertex quad[4] = {
+                { -0.9f, 0.9f, 0.5f, 0xFFFFFFFFu, 0.0f, 0.0f },
+                { 0.9f, 0.9f, 0.5f, 0xFFFFFFFFu, 1.0f, 0.0f },
+                { 0.9f, -0.9f, 0.5f, 0xFFFFFFFFu, 1.0f, 1.0f },
+                { -0.9f, -0.9f, 0.5f, 0xFFFFFFFFu, 0.0f, 1.0f },
+        };
+        device->SetTexture(0, texture);
+        device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+        device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+        device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+        if (Render_Failed(device->BeginScene())) {
+                device->SetTexture(0, NULL);
+                texture->Release();
+                error = "the device refused the scene";
+                return false;
+        }
+        const RenderResult drawn = device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, quad, sizeof(Vertex));
+        const RenderResult ended = device->EndScene();
+        device->SetTexture(0, NULL);
+        texture->Release();
+        if (Render_Failed(drawn)) {
+                error = "DrawPrimitiveUP returned " + hex(drawn);
+                return false;
+        }
+        if (Render_Failed(ended)) {
+                error = "the device refused to end the scene";
+                return false;
+        }
+        return true;
+}
+
+/// Draws into a render-target texture and reads the result back.  A cleared grey is used because
+/// every channel is equal, so the check does not depend on the image's channel order.
+bool Probe_Render_Target(IDirect3DDevice9 *device, std::string &stage, std::string &error)
+{
+        stage = "render-target texture";
+        IDirect3DTexture9 *target = NULL;
+        const RenderResult created = device->CreateTexture(64, 64, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                D3DPOOL_DEFAULT, &target, NULL);
+        if (Render_Failed(created) || target == NULL) {
+                error = "CreateTexture(D3DUSAGE_RENDERTARGET) returned " + hex(created);
+                return false;
+        }
+        IDirect3DSurface9 *colour = NULL;
+        if (Render_Failed(target->GetSurfaceLevel(0, &colour)) || colour == NULL) {
+                target->Release();
+                error = "the render target has no surface";
+                return false;
+        }
+        IDirect3DSurface9 *previous = NULL;
+        if (Render_Failed(device->GetRenderTarget(0, &previous))) {
+                colour->Release();
+                target->Release();
+                error = "the current render target could not be read";
+                return false;
+        }
+        stage = "render to texture";
+        if (Render_Failed(device->SetRenderTarget(0, colour))) {
+                if (previous != NULL) previous->Release();
+                colour->Release();
+                target->Release();
+                error = "SetRenderTarget refused the texture's surface";
+                return false;
+        }
+        device->Clear(0, NULL, D3DCLEAR_TARGET, 0xFF808080, 1.0f, 0);
+        device->SetRenderTarget(0, previous);
+        if (previous != NULL) previous->Release();
+
+        stage = "render-target read back";
+        IDirect3DSurface9 *readback = NULL;
+        if (Render_Failed(device->CreateOffscreenPlainSurface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
+                        &readback, NULL)) || readback == NULL) {
+                colour->Release();
+                target->Release();
+                error = "the system-memory read-back surface could not be made";
+                return false;
+        }
+        if (Render_Failed(device->GetRenderTargetData(colour, readback))) {
+                readback->Release();
+                colour->Release();
+                target->Release();
+                error = "GetRenderTargetData refused the copy";
+                return false;
+        }
+        D3DLOCKED_RECT locked = { 0, NULL };
+        bool matched = false;
+        if (!Render_Failed(readback->LockRect(&locked, NULL, 0)) && locked.pBits != NULL) {
+                const unsigned int pixel = *reinterpret_cast<const unsigned int *>(locked.pBits);
+                matched = (pixel & 0x00FFFFFFu) == 0x00808080u;
+                if (!matched) {
+                        char text[96];
+                        snprintf(text, sizeof(text), "the read-back pixel was 0x%08x, not the cleared grey",
+                                (unsigned)pixel);
+                        error = text;
+                }
+                readback->UnlockRect();
+        } else {
+                error = "the read-back surface could not be locked";
+        }
+        readback->Release();
+        colour->Release();
+        target->Release();
+        return matched;
+}
+
 } // namespace
 
 std::string Graphics_Probe_Path(const std::string &app_storage, const char *backend)
@@ -176,6 +327,22 @@ std::string Graphics_Probe_Run(const char *backend)
         }
 
         {
+                std::string stage, error;
+                if (!Probe_Textured_Draw(device, stage, error)) {
+                        report.fail(stage.c_str(), error);
+                        goto done;
+                }
+                if (!Probe_Render_Target(device, stage, error)) {
+                        report.fail(stage.c_str(), error);
+                        goto done;
+                }
+                if (Render_Failed(device->Present(NULL, NULL, render_window, NULL))) {
+                        report.fail("Present", "the textured frame was not presented");
+                        goto done;
+                }
+        }
+
+        {
                 PosixDevice9 *posix = static_cast<PosixDevice9 *>(device);
                 std::string details;
                 details += Graphics_Backend_Name(kind);
@@ -186,7 +353,9 @@ std::string Graphics_Probe_Run(const char *backend)
                 char counts[96];
                 snprintf(counts, sizeof(counts), "\ndraws recorded: %u", posix->Draws_Recorded());
                 details += counts;
-                details += "\npresent: ok\n";
+                details += "\npresent: ok";
+                details += "\ntexture: created, locked, sampled";
+                details += "\nrender target: drawn and read back\n";
                 report.pass(details);
         }
 

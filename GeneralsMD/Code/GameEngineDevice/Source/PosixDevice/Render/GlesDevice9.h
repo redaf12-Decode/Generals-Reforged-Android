@@ -62,6 +62,8 @@ public:
         /// class's CPU blit is only correct after a download.  Textures are already current.
         RenderResult StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter) override;
+        RenderResult UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
+                IDirect3DSurface9 *dest, const RenderPoint *dest_point) override;
         RenderResult GetFrontBufferData(unsigned int swap_chain, IDirect3DSurface9 *dest) override;
         RenderResult TestCooperativeLevel() override;
 
@@ -73,6 +75,7 @@ private:
         void Bind_Textures(const GlesProgram &program);
         bool Ensure_Context(std::string &refusal);
         bool Is_Gpu_Surface(IDirect3DSurface9 *surface) const;
+        void Report_Context_Loss(const char *where);
 
         GlesContext Gl;
         GlesShaders *Shaders;
@@ -103,6 +106,8 @@ private:
         GLuint UpVertexBuffer;
         size_t UpVertexCapacity;
         unsigned Draws;
+        /// A lost context is reported once, not once per frame, until it is re-created.
+        bool LossReported;
         std::map<std::string, unsigned> Refusals;
 };
 

@@ -137,7 +137,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameHeight(parameters.BackBufferHeight),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
-        Draws(0)
+        Draws(0),
+        LossReported(false)
 {
 }
 
@@ -218,9 +219,13 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         const bool vsync = Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
         if (!Gl.Create(reinterpret_cast<SDL_Window *>(Window), vsync, error, sizeof(error))) {
                 refusal = std::string("the GLES context was lost and could not be re-made: ") + error;
+                fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
                 FrameReady = false;
                 return false;
         }
+        LossReported = false;
+        fprintf(stderr, "GlesDevice9: GLES context re-created, %s / %s (%s), all GL objects released\n",
+                Gl.Vendor(), Gl.Renderer(), Gl.Version());
         // A new context has no objects; the caches hold names from the old one.
         if (Shaders != NULL) Shaders->Release_All();
         if (Resources != NULL) Resources->Release_All();
@@ -627,12 +632,23 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         return D3D_OK;
 }
 
+void GlesDevice9::Report_Context_Loss(const char *where)
+{
+        if (LossReported) {
+                return;
+        }
+        LossReported = true;
+        fprintf(stderr, "GlesDevice9: the GLES context is no longer current at %s; the surface was "
+                "destroyed or the context was lost, and the engine's reset will re-create it\n", where);
+}
+
 RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, RenderWindow, const void *)
 {
         if (!FrameReady) {
                 return D3DERR_DEVICELOST;
         }
         if (!Gl.Current()) {
+                Report_Context_Loss("Present");
                 return D3DERR_DEVICELOST;
         }
         ++PresentCount;
@@ -682,6 +698,8 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         Posix_Bind(RenderTargets[0], BackBuffer);
         DepthSurface = depth;
         Posix_Bind(DepthStencil, DepthSurface);
+        fprintf(stderr, "GlesDevice9: surface reset to %ux%u%s\n", Parameters.BackBufferWidth,
+                Parameters.BackBufferHeight, depth != NULL ? " with depth" : "");
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
         Applied = AppliedState();
@@ -757,6 +775,21 @@ RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRec
         return PosixDevice9::StretchRect(source, source_rect, dest, dest_rect, filter);
 }
 
+RenderResult GlesDevice9::UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
+        IDirect3DSurface9 *dest, const RenderPoint *dest_point)
+{
+        // D3D9 requires UpdateSurface's source to be a system-memory surface, so it is always current
+        // on the CPU.  A render-target destination is not: its pixels are the framebuffer's, and the
+        // base class's partial write would otherwise merge into a stale image.
+        if (Is_Gpu_Surface(dest)) {
+                const RenderResult download = GetRenderTargetData(dest, dest);
+                if (Render_Failed(download)) {
+                        return download;
+                }
+        }
+        return PosixDevice9::UpdateSurface(source, source_rect, dest, dest_point);
+}
+
 RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DSurface9 *dest)
 {
         if (swap_chain != 0 || dest == NULL || BackBuffer == NULL || Resources == NULL) {
@@ -783,6 +816,7 @@ RenderResult GlesDevice9::TestCooperativeLevel()
                 return D3DERR_DEVICELOST;
         }
         if (!Gl.Current()) {
+                Report_Context_Loss("TestCooperativeLevel");
                 return D3DERR_DEVICELOST;
         }
         return D3D_OK;
