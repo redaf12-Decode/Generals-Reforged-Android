@@ -901,14 +901,14 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         if (sourceWidth <= 0 || sourceHeight <= 0 || destWidth <= 0 || destHeight <= 0) {
                 return false;
         }
-        const long srcLeft = source_rect != NULL ? source_rect->x1 : 0;
-        const long srcTop = source_rect != NULL ? source_rect->y1 : 0;
-        const long srcRight = source_rect != NULL ? source_rect->x2 : sourceWidth;
-        const long srcBottom = source_rect != NULL ? source_rect->y2 : sourceHeight;
-        const long dstLeft = dest_rect != NULL ? dest_rect->x1 : 0;
-        const long dstTop = dest_rect != NULL ? dest_rect->y1 : 0;
-        const long dstRight = dest_rect != NULL ? dest_rect->x2 : destWidth;
-        const long dstBottom = dest_rect != NULL ? dest_rect->y2 : destHeight;
+        const int srcLeft = source_rect != NULL ? source_rect->left : 0;
+        const int srcTop = source_rect != NULL ? source_rect->top : 0;
+        const int srcRight = source_rect != NULL ? source_rect->right : sourceWidth;
+        const int srcBottom = source_rect != NULL ? source_rect->bottom : sourceHeight;
+        const int dstLeft = dest_rect != NULL ? dest_rect->left : 0;
+        const int dstTop = dest_rect != NULL ? dest_rect->top : 0;
+        const int dstRight = dest_rect != NULL ? dest_rect->right : destWidth;
+        const int dstBottom = dest_rect != NULL ? dest_rect->bottom : destHeight;
         if (srcRight <= srcLeft || srcBottom <= srcTop || dstRight <= dstLeft || dstBottom <= dstTop) {
                 return false;
         }
