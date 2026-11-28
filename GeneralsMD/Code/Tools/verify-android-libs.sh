@@ -47,7 +47,8 @@ ZLIB_INTERNAL='^_dist_code$|^_length_code$|^_tr_(init|stored_block|flush_block|a
 
 # The NDK's stable ABI.  Anything else a library needs must be packaged beside it.
 PLATFORM_LIBS=' liblog.so libandroid.so libaaudio.so libOpenSLES.so libmediandk.so
- libnativewindow.so libjnigraphics.so libEGL.so libGLESv2.so libGLESv3.so libvulkan.so
+ libnativewindow.so libjnigraphics.so libEGL.so libGLESv1_CM.so libGLESv2.so libGLESv3.so
+ libvulkan.so
  libz.so libm.so libdl.so libc.so libstdc++.so libc++_shared.so '
 PLATFORM_LIBS=" $(echo "$PLATFORM_LIBS" | tr '\n' ' ') "
 
