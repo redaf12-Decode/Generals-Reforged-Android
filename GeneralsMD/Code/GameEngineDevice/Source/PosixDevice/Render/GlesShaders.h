@@ -76,6 +76,11 @@ public:
         /// Releases every GL program.  Called before the context is destroyed.
         void Release_All();
 
+        /// How many description pairs the last few draws asked for, so the profiler can say whether
+        /// the in-front-of-the-map memo is doing its work.
+        unsigned Memo_Hits() const { return QuickHits; }
+        unsigned Memo_Misses() const { return QuickMisses; }
+
         unsigned Programs_Built() const { return Built; }
         unsigned Programs_Refused() const { return Refused; }
         double Milliseconds_Compiling() const { return CompileMs; }
@@ -105,6 +110,14 @@ private:
         bool Compile_Stage(GLuint program, GLenum stage, const std::string &text, std::string &log);
         void Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel);
         void Dump(const std::string &key, const std::string &vertex_text, const std::string &pixel_text);
+
+        /// The description-keyed memo in front of the string-keyed program map.  A draw's program
+        /// key used to be built from strings - twelve snprintf calls and two std::string appends -
+        /// on every single draw; equal descriptions answer from here with two memcmp calls instead.
+        struct Memo;
+        Memo *Quick;
+        unsigned QuickHits;
+        unsigned QuickMisses;
 
         GlesApi &Api;
         std::map<std::string, GlesProgram> Programs;

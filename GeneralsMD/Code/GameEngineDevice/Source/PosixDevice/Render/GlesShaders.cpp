@@ -498,7 +498,65 @@ int sampler_stage(const char *name)
 
 } // namespace
 
+struct GlesShaders::Memo
+{
+        enum { SLOTS = 4 };
+        struct Entry
+        {
+                bool Used;
+                int VertexEngine;
+                int PixelEngine;
+                VertexPipelineDescription Vertex;
+                CombinerDescription Combiner;
+                const GlesProgram *Result;
+        } Slots[SLOTS];
+        unsigned Next;
+
+        Memo() : Next(0)
+        {
+                memset(Slots, 0, sizeof(Slots));
+        }
+
+        void Clear()
+        {
+                memset(Slots, 0, sizeof(Slots));
+                Next = 0;
+        }
+
+        /// The same description pair, byte for byte.  Every description is built with a memset first,
+        /// so its padding is part of what it means and memcmp is exact.
+        const GlesProgram *Find(int vertexEngine, const VertexPipelineDescription &vertex, int pixelEngine,
+                const CombinerDescription &combiner) const
+        {
+                for (unsigned slot = 0; slot < SLOTS; ++slot) {
+                        const Entry &entry = Slots[slot];
+                        if (entry.Used && entry.VertexEngine == vertexEngine && entry.PixelEngine == pixelEngine
+                                && memcmp(&entry.Vertex, &vertex, sizeof(vertex)) == 0
+                                && memcmp(&entry.Combiner, &combiner, sizeof(combiner)) == 0) {
+                                return entry.Result;
+                        }
+                }
+                return NULL;
+        }
+
+        void Remember(int vertexEngine, const VertexPipelineDescription &vertex, int pixelEngine,
+                const CombinerDescription &combiner, const GlesProgram *result)
+        {
+                Entry &entry = Slots[Next];
+                Next = (Next + 1) % SLOTS;
+                entry.Used = true;
+                entry.VertexEngine = vertexEngine;
+                entry.PixelEngine = pixelEngine;
+                entry.Vertex = vertex;
+                entry.Combiner = combiner;
+                entry.Result = result;
+        }
+};
+
 GlesShaders::GlesShaders(GlesApi &api) :
+        Quick(new Memo()),
+        QuickHits(0),
+        QuickMisses(0),
         Api(api),
         Built(0),
         Refused(0),
@@ -509,6 +567,8 @@ GlesShaders::GlesShaders(GlesApi &api) :
 GlesShaders::~GlesShaders()
 {
         Release_All();
+        delete Quick;
+        Quick = NULL;
 }
 
 void GlesShaders::Release_All()
@@ -519,6 +579,8 @@ void GlesShaders::Release_All()
                 }
         }
         Programs.clear();
+        // The memo holds pointers into the map, so it cannot outlive its contents.
+        if (Quick != NULL) Quick->Clear();
 }
 
 const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDescription &vertex,
@@ -526,6 +588,13 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
 {
         const bool engineVertex = vertexEngine >= 0;
         const bool enginePixel = pixelEngine >= 0;
+
+        const GlesProgram *memoized = Quick->Find(vertexEngine, vertex, pixelEngine, combiner);
+        if (memoized != NULL) {
+                ++QuickHits;
+                return *memoized;
+        }
+        ++QuickMisses;
 
         std::string vertexKey;
         if (engineVertex) {
@@ -545,6 +614,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
 
         std::map<std::string, GlesProgram>::iterator existing = Programs.find(key);
         if (existing != Programs.end()) {
+                Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &existing->second);
                 return existing->second;
         }
 
@@ -586,9 +656,13 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 refused.Refusal = refusal;
                 ++Refused;
                 fprintf(stderr, "GlesShaders: program %s refused: %s\n", key.c_str(), refusal.c_str());
-                return Programs[key] = refused;
+                GlesProgram &stored = Programs[key] = refused;
+                Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &stored);
+                return stored;
         }
-        return Make(key, vertexText, pixelText, engineVertex, enginePixel);
+        GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel);
+        Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &made);
+        return made;
 }
 
 bool GlesShaders::Compile_Stage(GLuint program, GLenum stage, const std::string &text, std::string &log)

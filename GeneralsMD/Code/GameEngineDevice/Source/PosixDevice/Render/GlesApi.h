@@ -334,6 +334,9 @@ struct GlesApi
         void (*FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
         void (*DeleteRenderbuffers)(GLsizei, const GLuint *);
 
+        // Copies between framebuffers (ES 3.0 core; a render-target-to-texture copy stays on the GPU)
+        void (*BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+
         // Draws
         void (*DrawArrays)(GLenum, GLint, GLsizei);
         void (*DrawElements)(GLenum, GLsizei, GLenum, const void *);

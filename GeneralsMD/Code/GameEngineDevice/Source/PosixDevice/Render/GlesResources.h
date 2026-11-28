@@ -20,6 +20,7 @@
 #define GLESRESOURCES_H
 
 #include "GlesApi.h"
+#include "GlesState.h"
 #include "Platform/D3D9Posix.h"
 
 #include <map>
@@ -35,7 +36,9 @@ class IDirect3DSurface9;
 class GlesResources
 {
 public:
-        explicit GlesResources(GlesApi &api);
+        /// `state` is the device's one state cache: the uploads bind through it so the cache always
+        /// knows which texture, buffer and framebuffer are current.
+        GlesResources(GlesApi &api, GlesState &state);
         ~GlesResources();
 
         /// The GL texture for a 2D image (a texture level or a standalone surface's pixels), re-uploaded
@@ -59,11 +62,23 @@ public:
         /// `width` x `height`.  Used by the graphics probe and GetFrontBufferData.
         bool Read_Default_Framebuffer(unsigned width, unsigned height, std::vector<unsigned char> &pixels);
 
+        /// A framebuffer whose only attachment is `image`'s GL texture, for blitting into it.  Kept
+        /// apart from Framebuffer() so a colour-only target never disturbs a draw target's depth
+        /// attachment.  0 with the reason for a format or an incomplete framebuffer.
+        GLuint Blit_Target(PosixImage &image, std::string &refusal);
+
+        /// Says the GL texture of `image` already holds what the CPU image holds, so the next bind
+        /// does not upload it again.  Used after a GPU-side blit wrote the GL texture and the CPU copy
+        /// was updated to match it.
+        void Mark_Uploaded(PosixImage &image);
+
         /// Drops entries whose CPU owner was destroyed.  Called at the start of a frame.
         void Collect_Dead();
         void Release_All();
 
         unsigned Textures_Uploaded() const { return Uploads; }
+        unsigned Texture_Bytes_Uploaded() const { return UploadedBytes; }
+        unsigned Buffer_Bytes_Uploaded() const { return UploadedBufferBytes; }
 
 private:
         struct TextureEntry
@@ -87,10 +102,15 @@ private:
         };
 
         GlesApi &Api;
+        GlesState &State;
         std::map<const PosixImage *, TextureEntry> Textures;
         std::map<const PosixBufferStorage *, BufferEntry> Buffers;
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
+        std::map<const PosixImage *, GLuint> BlitTargets;
         unsigned Uploads;
+        unsigned UploadedBytes;
+        unsigned UploadedBufferBytes;
+
 };
 
 /// D3DFORMAT to the GLES storage for a texture or surface: false with the reason for a format GLES

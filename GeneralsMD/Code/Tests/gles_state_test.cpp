@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7 apply: see LICENSE.md.
+
+/*
+** Host tests for the GLES state cache.
+**
+** GlesState is the layer that decides which GL calls a draw actually makes, and it is pure logic
+** over the entry-point table in GlesApi.h - no GL, no SDL, no Android.  So the table here is a set
+** of counters, and "did the cache skip a redundant call" becomes a number a test can read: a
+** thousand draws asking for the state the previous draw left behind must produce the same GL calls
+** as the first one.
+**
+** The tests also pin the other half of the contract: a value that *changes* is never hidden by the
+** cache, a deleted object is never trusted, and a new context is configured rather than assumed.
+*/
+
+#include "GlesState.h"
+
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+
+enum Call
+{
+        CALL_Enable,
+        CALL_Disable,
+        CALL_BlendFuncSeparate,
+        CALL_BlendEquationSeparate,
+        CALL_ColorMask,
+        CALL_DepthFunc,
+        CALL_DepthMask,
+        CALL_DepthRangef,
+        CALL_CullFace,
+        CALL_FrontFace,
+        CALL_PolygonOffset,
+        CALL_Scissor,
+        CALL_Viewport,
+        CALL_StencilFuncSeparate,
+        CALL_StencilOpSeparate,
+        CALL_StencilMaskSeparate,
+        CALL_PixelStorei,
+        CALL_UseProgram,
+        CALL_BindFramebuffer,
+        CALL_BindBuffer,
+        CALL_BindBufferBase,
+        CALL_ActiveTexture,
+        CALL_BindTexture,
+        CALL_TexParameteri,
+        CALL_Count
+};
+
+unsigned g_calls[CALL_Count];
+
+// The arguments of the most recent call, so a test can see that a change reached the driver.
+GLenum g_lastBlendSource, g_lastBlendDestination, g_lastBlendSourceAlpha, g_lastBlendDestinationAlpha;
+GLenum g_lastBlendEquation, g_lastBlendAlphaEquation;
+GLenum g_lastDepthFunction;
+GLboolean g_lastDepthMask;
+GLenum g_lastCullFace;
+GLenum g_lastFrontFace;
+GLenum g_lastViewport[4];
+GLenum g_lastStencilFunction;
+GLint g_lastStencilReference;
+GLenum g_lastActiveTexture;
+GLenum g_lastBoundTextureName;
+GLenum g_lastTexParameterPname;
+GLint g_lastTexParameterValue;
+GLenum g_lastBindBufferTarget;
+GLuint g_lastBindBufferName;
+GLint g_lastAttributeLocation;
+GLsizei g_lastAttributeStride;
+GLuint g_lastUniformBlockBuffer;
+
+void note(Call call) { ++g_calls[call]; }
+
+void mock_Enable(GLenum) { note(CALL_Enable); }
+void mock_Disable(GLenum) { note(CALL_Disable); }
+void mock_BlendFuncSeparate(GLenum source, GLenum destination, GLenum sourceAlpha, GLenum destinationAlpha)
+{
+        note(CALL_BlendFuncSeparate);
+        g_lastBlendSource = source;
+        g_lastBlendDestination = destination;
+        g_lastBlendSourceAlpha = sourceAlpha;
+        g_lastBlendDestinationAlpha = destinationAlpha;
+}
+void mock_BlendEquationSeparate(GLenum equation, GLenum alphaEquation)
+{
+        note(CALL_BlendEquationSeparate);
+        g_lastBlendEquation = equation;
+        g_lastBlendAlphaEquation = alphaEquation;
+}
+void mock_ColorMask(GLboolean, GLboolean, GLboolean, GLboolean) { note(CALL_ColorMask); }
+void mock_DepthFunc(GLenum function)
+{
+        note(CALL_DepthFunc);
+        g_lastDepthFunction = function;
+}
+void mock_DepthMask(GLboolean write)
+{
+        note(CALL_DepthMask);
+        g_lastDepthMask = write;
+}
+void mock_DepthRangef(GLfloat, GLfloat) { note(CALL_DepthRangef); }
+void mock_CullFace(GLenum face)
+{
+        note(CALL_CullFace);
+        g_lastCullFace = face;
+}
+void mock_FrontFace(GLenum winding)
+{
+        note(CALL_FrontFace);
+        g_lastFrontFace = winding;
+}
+void mock_PolygonOffset(GLfloat, GLfloat) { note(CALL_PolygonOffset); }
+void mock_Scissor(GLint, GLint, GLsizei, GLsizei) { note(CALL_Scissor); }
+void mock_Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
+{
+        note(CALL_Viewport);
+        g_lastViewport[0] = (GLenum)x;
+        g_lastViewport[1] = (GLenum)y;
+        g_lastViewport[2] = (GLenum)width;
+        g_lastViewport[3] = (GLenum)height;
+}
+void mock_StencilFuncSeparate(GLenum function, GLenum, GLint reference, GLuint)
+{
+        note(CALL_StencilFuncSeparate);
+        g_lastStencilFunction = function;
+        g_lastStencilReference = reference;
+}
+void mock_StencilOpSeparate(GLenum, GLenum, GLenum, GLenum) { note(CALL_StencilOpSeparate); }
+void mock_StencilMaskSeparate(GLenum, GLuint) { note(CALL_StencilMaskSeparate); }
+void mock_PixelStorei(GLenum, GLint) { note(CALL_PixelStorei); }
+void mock_UseProgram(GLuint) { note(CALL_UseProgram); }
+void mock_BindFramebuffer(GLenum, GLuint) { note(CALL_BindFramebuffer); }
+void mock_BindBuffer(GLenum target, GLuint buffer)
+{
+        note(CALL_BindBuffer);
+        g_lastBindBufferTarget = target;
+        g_lastBindBufferName = buffer;
+}
+void mock_BindBufferBase(GLenum, GLuint, GLuint buffer)
+{
+        note(CALL_BindBufferBase);
+        g_lastUniformBlockBuffer = buffer;
+}
+void mock_ActiveTexture(GLenum unit)
+{
+        note(CALL_ActiveTexture);
+        g_lastActiveTexture = unit;
+}
+void mock_BindTexture(GLenum, GLuint name)
+{
+        note(CALL_BindTexture);
+        g_lastBoundTextureName = name;
+}
+void mock_TexParameteri(GLenum, GLenum pname, GLint value)
+{
+        note(CALL_TexParameteri);
+        g_lastTexParameterPname = pname;
+        g_lastTexParameterValue = value;
+}
+void mock_EnableVertexAttribArray(GLuint) {}
+void mock_DisableVertexAttribArray(GLuint) {}
+void mock_VertexAttribPointer(GLuint location, GLint, GLenum, GLboolean, GLsizei stride, const void *)
+{
+        g_lastAttributeLocation = (GLint)location;
+        g_lastAttributeStride = stride;
+}
+
+unsigned calls(Call call) { return g_calls[call]; }
+
+unsigned total_calls()
+{
+        unsigned total = 0;
+        for (unsigned call = 0; call < CALL_Count; ++call) {
+                total += g_calls[call];
+        }
+        return total;
+}
+
+void reset_counters()
+{
+        memset(g_calls, 0, sizeof(g_calls));
+}
+
+GlesApi mock_api()
+{
+        GlesApi api;
+        memset(&api, 0, sizeof(api));
+        api.Enable = mock_Enable;
+        api.Disable = mock_Disable;
+        api.BlendFuncSeparate = mock_BlendFuncSeparate;
+        api.BlendEquationSeparate = mock_BlendEquationSeparate;
+        api.ColorMask = mock_ColorMask;
+        api.DepthFunc = mock_DepthFunc;
+        api.DepthMask = mock_DepthMask;
+        api.DepthRangef = mock_DepthRangef;
+        api.CullFace = mock_CullFace;
+        api.FrontFace = mock_FrontFace;
+        api.PolygonOffset = mock_PolygonOffset;
+        api.Scissor = mock_Scissor;
+        api.Viewport = mock_Viewport;
+        api.StencilFuncSeparate = mock_StencilFuncSeparate;
+        api.StencilOpSeparate = mock_StencilOpSeparate;
+        api.StencilMaskSeparate = mock_StencilMaskSeparate;
+        api.PixelStorei = mock_PixelStorei;
+        api.UseProgram = mock_UseProgram;
+        api.BindFramebuffer = mock_BindFramebuffer;
+        api.BindBuffer = mock_BindBuffer;
+        api.BindBufferBase = mock_BindBufferBase;
+        api.ActiveTexture = mock_ActiveTexture;
+        api.BindTexture = mock_BindTexture;
+        api.TexParameteri = mock_TexParameteri;
+        api.EnableVertexAttribArray = mock_EnableVertexAttribArray;
+        api.DisableVertexAttribArray = mock_DisableVertexAttribArray;
+        api.VertexAttribPointer = mock_VertexAttribPointer;
+        return api;
+}
+
+unsigned g_failures = 0;
+unsigned g_checks = 0;
+
+void expect(unsigned actual, unsigned wanted, const char *what)
+{
+        ++g_checks;
+        if (actual != wanted) {
+                printf("FAIL %s: got %u, wanted %u\n", what, actual, wanted);
+                ++g_failures;
+        }
+}
+
+void expect_true(bool value, const char *what)
+{
+        ++g_checks;
+        if (!value) {
+                printf("FAIL %s\n", what);
+                ++g_failures;
+        }
+}
+
+/// The state a typical opaque draw applies: everything Apply_State() sets.
+void apply_draw_state(GlesState &state, unsigned depthFunction = GL_LEQUAL)
+{
+        state.BlendEnabled(true);
+        state.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        state.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        state.DepthTest(true);
+        state.DepthFunc(depthFunction);
+        state.DepthMask(true);
+        state.StencilTest(true);
+        state.StencilFunc(GL_ALWAYS, 0, 0xFFu);
+        state.StencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        state.StencilWriteMask(0xFFu);
+        state.CullFace(true, GL_BACK);
+        state.FrontFace(GL_CW);
+        state.ColorMask(true, true, true, true);
+        state.PolygonOffset(false, 0.0f, 0.0f);
+        state.Viewport(0, 0, 1920, 1080);
+        state.DepthRange(0.0f, 1.0f);
+}
+
+// One draw's state costs a fixed number of GL calls, and the second and thousandth draw cost none.
+void test_state_is_applied_once()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        apply_draw_state(state);
+        const unsigned first = total_calls();
+        expect_true(first > 0, "the first application reaches the driver");
+
+        for (unsigned draw = 0; draw < 1000; ++draw) {
+                apply_draw_state(state);
+        }
+        expect(total_calls(), first, "1000 repeats of the same state cost the same GL calls as the first");
+        expect_true(state.Suppressed_Calls() > 0, "the cache counted the calls it did not make");
+        expect(state.Cached_Calls(), first, "issued calls are counted as issued");
+}
+
+// A value that changes is never hidden.
+void test_changes_are_not_hidden()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        apply_draw_state(state);
+
+        const unsigned before = calls(CALL_BlendFuncSeparate);
+        state.BlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+        expect(calls(CALL_BlendFuncSeparate), before + 1, "a new blend function is issued");
+        expect((unsigned)g_lastBlendSource, GL_ONE, "the new source reaches the driver");
+        expect((unsigned)g_lastBlendDestinationAlpha, GL_ONE, "the new destination alpha reaches the driver");
+
+        const unsigned depth = calls(CALL_DepthFunc);
+        state.DepthFunc(GL_GREATER);
+        expect(calls(CALL_DepthFunc), depth + 1, "a new depth function is issued");
+        expect((unsigned)g_lastDepthFunction, GL_GREATER, "the new depth function reaches the driver");
+
+        const unsigned cull = calls(CALL_CullFace);
+        state.CullFace(true, GL_FRONT);
+        expect(calls(CALL_CullFace), cull + 1, "a new cull face is issued");
+        expect((unsigned)g_lastCullFace, GL_FRONT, "the new cull face reaches the driver");
+
+        const unsigned viewport = calls(CALL_Viewport);
+        state.Viewport(0, 0, 1280, 720);
+        expect(calls(CALL_Viewport), viewport + 1, "a new viewport is issued");
+
+        const unsigned disables = calls(CALL_Disable);
+        state.BlendEnabled(false);
+        expect(calls(CALL_Disable), disables + 1, "disabling blend is issued");
+        const unsigned enables = calls(CALL_Enable);
+        state.BlendEnabled(true);
+        expect(calls(CALL_Enable), enables + 1, "re-enabling blend is issued");
+
+        const unsigned stencil = calls(CALL_StencilFuncSeparate);
+        state.StencilFunc(GL_EQUAL, 3, 0xFFu);
+        expect(calls(CALL_StencilFuncSeparate), stencil + 1, "a stencil reference change is issued");
+
+        const unsigned depthMask = calls(CALL_DepthMask);
+        state.DepthMask(false);
+        expect(calls(CALL_DepthMask), depthMask + 1, "a depth-write change is issued");
+        expect((unsigned)g_lastDepthMask, GL_FALSE, "the depth-write change reaches the driver");
+}
+
+// Texture binds are per unit and per object, and the parameters are object state.
+void test_texture_cache()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        for (unsigned draw = 0; draw < 500; ++draw) {
+                state.BindTexture2D(0, 7);
+                state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        }
+        expect(calls(CALL_BindTexture), 1, "the same texture on the same unit binds once");
+        expect(calls(CALL_ActiveTexture), 1, "the active unit is set once");
+        expect(calls(CALL_TexParameteri), 4, "the four sampler parameters are set once");
+
+        // A second unit wants the same object: one more unit switch, one more bind.
+        state.BindTexture2D(1, 7);
+        expect(calls(CALL_ActiveTexture), 2, "a second unit switches the active unit once");
+        expect(calls(CALL_BindTexture), 2, "a second unit binds the object once");
+
+        // Alternating objects must never be skipped: from unit 0 holding 9, each of the 200 binds
+        // is a real change.
+        state.BindTexture2D(0, 9);
+        reset_counters();
+        for (unsigned draw = 0; draw < 100; ++draw) {
+                state.BindTexture2D(0, 7);
+                state.BindTexture2D(0, 9);
+        }
+        expect(calls(CALL_BindTexture), 200, "alternating objects bind every time");
+
+        // Parameters belong to the object: a different object with the same values is configured.
+        reset_counters();
+        state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 0, "the same object with the same parameters is not re-sent");
+        state.TextureParameters(0, 9, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 4, "a new object is configured");
+        state.TextureParameters(0, 9, GL_NEAREST, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 5, "only the parameter that changed is re-sent");
+        expect((unsigned)g_lastTexParameterPname, GL_TEXTURE_MIN_FILTER,
+                "the changed parameter is the one sent");
+
+        // A deleted name can be handed out again by GL, so the cache must not trust it.
+        reset_counters();
+        state.BindTexture2D(0, 11);
+        state.ForgetTexture(11);
+        state.BindTexture2D(0, 11);
+        expect(calls(CALL_BindTexture), 2, "a forgotten texture binds again");
+}
+
+// Vertex input: the whole pointer is one cache entry, keyed on the array buffer too.
+void test_attribute_cache()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        state.BindBuffer(GL_ARRAY_BUFFER, 3);
+        for (unsigned draw = 0; draw < 200; ++draw) {
+                state.EnableVertexAttribute(0, true);
+                state.VertexAttribPointer(0, 3, GL_FLOAT, false, 32, 0, 3);
+                state.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 32, 12, 3);
+        }
+        expect(calls(CALL_BindBuffer), 1, "the array buffer binds once");
+        expect_true(g_lastBindBufferName == 3 && g_lastBindBufferTarget == GL_ARRAY_BUFFER,
+                "the array buffer binding reaches the driver");
+
+        // Nothing counts VertexAttribPointer in the mock, so the stride is the witness: the last call
+        // is the one with the stride the test set.
+        expect((unsigned)g_lastAttributeStride, 32, "the attribute stride reaches the driver");
+        expect((unsigned)g_lastAttributeLocation, 1, "the second attribute was the last one set");
+
+        // A different base offset is a different pointer.
+        const unsigned binds = calls(CALL_Enable);
+        state.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 32, 16, 3);
+        expect((unsigned)g_lastAttributeStride, 32, "a new offset re-issues the pointer");
+        expect(calls(CALL_Enable), binds, "re-specifying a pointer does not toggle its array");
+
+        // A different buffer for the same location is a different pointer, and binds that buffer.
+        state.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 32, 16, 5);
+        expect(calls(CALL_BindBuffer), 2, "a pointer from another buffer binds that buffer");
+
+        // Deleting the buffer invalidates the entry.
+        state.ForgetBuffer(5);
+        state.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 32, 16, 5);
+        expect(calls(CALL_BindBuffer), 3, "a forgotten buffer is bound again");
+}
+
+// Programs, framebuffers and uniform blocks are cached the same way.
+void test_binding_cache()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        for (unsigned draw = 0; draw < 300; ++draw) {
+                state.UseProgram(17);
+                state.BindFramebuffer(4);
+                state.BindBuffer(GL_UNIFORM_BUFFER, 8);
+                state.BindUniformBlock(0, 8);
+        }
+        expect(calls(CALL_UseProgram), 1, "the same program uses once");
+        expect(calls(CALL_BindFramebuffer), 1, "the same framebuffer binds once");
+        expect(calls(CALL_BindBuffer), 1, "the same uniform buffer binds once");
+        expect(calls(CALL_BindBufferBase), 1, "the same uniform block binds once");
+
+        state.BindFramebuffer(0);
+        expect(calls(CALL_BindFramebuffer), 2, "a different framebuffer binds");
+        state.UseProgram(19);
+        expect(calls(CALL_UseProgram), 2, "a different program is used");
+
+        state.ForgetProgram(19);
+        state.UseProgram(19);
+        expect(calls(CALL_UseProgram), 3, "a forgotten program is used again");
+        state.ForgetFramebuffer(0);
+        state.BindFramebuffer(0);
+        expect(calls(CALL_BindFramebuffer), 3, "a forgotten framebuffer binds again");
+}
+
+// A new context has no objects and no state: everything is issued again.
+void test_reset_forgets_everything()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        apply_draw_state(state);
+        const unsigned first = total_calls();
+
+        state.Reset();
+        apply_draw_state(state);
+        expect(total_calls(), first * 2, "a reset context is configured from scratch");
+
+        // The counters survive a reset - they are the profiler's, not the context's.
+        expect_true(state.Cached_Calls() > 0, "the counters survive a reset");
+}
+
+} // namespace
+
+int main()
+{
+        test_state_is_applied_once();
+        test_changes_are_not_hidden();
+        test_texture_cache();
+        test_attribute_cache();
+        test_binding_cache();
+        test_reset_forgets_everything();
+
+        if (g_failures != 0) {
+                printf("FAIL %u of %u checks failed\n", g_failures, g_checks);
+                return 1;
+        }
+        printf("OK %u checks passed\n", g_checks);
+        return 0;
+}

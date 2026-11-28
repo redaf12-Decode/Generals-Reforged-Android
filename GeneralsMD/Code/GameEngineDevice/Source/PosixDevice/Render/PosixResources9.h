@@ -255,7 +255,7 @@ private:
 class PosixBufferStorage
 {
 public:
-	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ) {}
+	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ), m_dirtyBegin( 0 ), m_dirtyEnd( 0 ), m_discarded( false ) {}
 	bool create( unsigned int length );
 	RenderResult lock( unsigned int offset, unsigned int size, void **data, RenderUInt32 flags );
 	RenderResult unlock();
@@ -263,11 +263,24 @@ public:
 	const uint8_t *bytes() const { return m_bytes.empty() ? NULL : &m_bytes[0]; }
 	uint32_t version() const { return m_version; }
 	unsigned int lockCount() const { return m_locks; }
+	/// The bytes a writable lock touched since the last upload: a mirror uploads just
+	/// [dirtyBegin, dirtyEnd) instead of the whole buffer.  `discarded` says the writer did not
+	/// need the old contents (D3DLOCK_DISCARD), which allows orphaning the store.  An empty range
+	/// (begin == end) with a moved version means "assume the whole buffer".
+	unsigned int dirtyBegin() const { return m_dirtyBegin; }
+	unsigned int dirtyEnd() const { return m_dirtyEnd; }
+	bool discarded() const { return m_discarded; }
+	void clear_dirty() { m_dirtyBegin = m_dirtyEnd = 0; m_discarded = false; }
 
 private:
+	void mark_dirty( unsigned int offset, unsigned int length );
+
 	std::vector<uint8_t> m_bytes;
 	unsigned int m_locks;
 	uint32_t m_version;
+	unsigned int m_dirtyBegin;
+	unsigned int m_dirtyEnd;
+	bool m_discarded;
 };
 
 class PosixVertexBuffer9 : public PosixRefCounted<IDirect3DVertexBuffer9>

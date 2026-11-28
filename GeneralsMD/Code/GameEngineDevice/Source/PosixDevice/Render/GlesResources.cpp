@@ -60,9 +60,12 @@ bool Gles_Format(D3DFORMAT format, GLenum &internal, GLenum &external, GLenum &t
         }
 }
 
-GlesResources::GlesResources(GlesApi &api) :
+GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Api(api),
-        Uploads(0)
+        State(state),
+        Uploads(0),
+        UploadedBytes(0),
+        UploadedBufferBytes(0)
 {
 }
 
@@ -74,18 +77,34 @@ GlesResources::~GlesResources()
 void GlesResources::Release_All()
 {
         for (std::map<const PosixImage *, TextureEntry>::iterator it = Textures.begin(); it != Textures.end(); ++it) {
-                if (it->second.Texture != 0) Api.DeleteTextures(1, &it->second.Texture);
+                if (it->second.Texture != 0) {
+                        Api.DeleteTextures(1, &it->second.Texture);
+                        State.ForgetTexture(it->second.Texture);
+                }
         }
         Textures.clear();
         for (std::map<const PosixBufferStorage *, BufferEntry>::iterator it = Buffers.begin(); it != Buffers.end(); ++it) {
-                if (it->second.Buffer != 0) Api.DeleteBuffers(1, &it->second.Buffer);
+                if (it->second.Buffer != 0) {
+                        Api.DeleteBuffers(1, &it->second.Buffer);
+                        State.ForgetBuffer(it->second.Buffer);
+                }
         }
         Buffers.clear();
         for (std::map<IDirect3DSurface9 *, TargetEntry>::iterator it = Targets.begin(); it != Targets.end(); ++it) {
-                if (it->second.Framebuffer != 0) Api.DeleteFramebuffers(1, &it->second.Framebuffer);
+                if (it->second.Framebuffer != 0) {
+                        Api.DeleteFramebuffers(1, &it->second.Framebuffer);
+                        State.ForgetFramebuffer(it->second.Framebuffer);
+                }
                 if (it->second.DepthRenderbuffer != 0) Api.DeleteRenderbuffers(1, &it->second.DepthRenderbuffer);
         }
         Targets.clear();
+        for (std::map<const PosixImage *, GLuint>::iterator it = BlitTargets.begin(); it != BlitTargets.end(); ++it) {
+                if (it->second != 0) {
+                        Api.DeleteFramebuffers(1, &it->second);
+                        State.ForgetFramebuffer(it->second);
+                }
+        }
+        BlitTargets.clear();
 }
 
 GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
@@ -98,16 +117,13 @@ GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
         TextureEntry &entry = Textures[&image];
         if (entry.Texture == 0) {
                 Api.GenTextures(1, &entry.Texture);
-                Api.BindTexture(GL_TEXTURE_2D, entry.Texture);
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                State.BindTexture2D(0, entry.Texture);
+                State.TextureParameters(0, entry.Texture, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
                 entry.Version = ~0u;
         }
         if (entry.Version != image.version()) {
-                Api.BindTexture(GL_TEXTURE_2D, entry.Texture);
-                Api.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                State.BindTexture2D(0, entry.Texture);
+                State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
                 if (compressed) {
                         Api.CompressedTexImage2D(GL_TEXTURE_2D, 0, internal, (GLsizei)image.width(),
                                 (GLsizei)image.height(), 0, (GLsizei)image.size(), image.bytes());
@@ -117,6 +133,7 @@ GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
                 }
                 entry.Version = image.version();
                 ++Uploads;
+                UploadedBytes += image.size();
         }
         return entry.Texture;
 }
@@ -124,18 +141,58 @@ GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
 GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target)
 {
         BufferEntry &entry = Buffers[&storage];
+        const unsigned length = storage.length();
         if (entry.Buffer == 0) {
                 Api.GenBuffers(1, &entry.Buffer);
                 entry.Version = ~0u;
                 entry.Length = 0;
         }
-        if (entry.Version != storage.version() || entry.Length != storage.length()) {
-                Api.BindBuffer(target, entry.Buffer);
-                Api.BufferData(target, (GLsizeiptr)storage.length(), storage.bytes(), GL_DYNAMIC_DRAW);
-                entry.Version = storage.version();
-                entry.Length = storage.length();
+        const bool resized = entry.Length != length;
+        if (!resized && entry.Version == storage.version()) {
+                return entry.Buffer;
         }
+        State.BindBuffer(target, entry.Buffer);
+        const unsigned begin = storage.dirtyBegin();
+        const unsigned end = storage.dirtyEnd();
+        if (resized || storage.discarded() || begin >= end) {
+                // A new store, or one the writer did not keep: the whole buffer in one call.
+                Api.BufferData(target, (GLsizeiptr)length, length != 0 ? storage.bytes() : NULL, GL_DYNAMIC_DRAW);
+                UploadedBufferBytes += length;
+        } else {
+                Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
+                UploadedBufferBytes += end - begin;
+        }
+        entry.Version = storage.version();
+        entry.Length = length;
+        storage.clear_dirty();
         return entry.Buffer;
+}
+
+GLuint GlesResources::Blit_Target(PosixImage &image, std::string &refusal)
+{
+        GLuint &framebuffer = BlitTargets[&image];
+        if (framebuffer != 0) {
+                return framebuffer;
+        }
+        const GLuint texture = Texture(image, refusal);
+        if (texture == 0) {
+                if (refusal.empty()) refusal = "a render-target format GLES cannot store";
+                return 0;
+        }
+        Api.GenFramebuffers(1, &framebuffer);
+        State.BindFramebuffer(framebuffer);
+        Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        State.BindFramebuffer(0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+                char why[64];
+                snprintf(why, sizeof(why), "the blit framebuffer is incomplete (0x%x)", status);
+                refusal = why;
+                Api.DeleteFramebuffers(1, &framebuffer);
+                State.ForgetFramebuffer(framebuffer);
+                framebuffer = 0;
+        }
+        return framebuffer;
 }
 
 GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *depth, unsigned width, unsigned height,
@@ -154,6 +211,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         // GL texture, so a render target that is later sampled reads exactly what was drawn.
         if (entry.Framebuffer != 0) {
                 Api.DeleteFramebuffers(1, &entry.Framebuffer);
+                State.ForgetFramebuffer(entry.Framebuffer);
                 entry.Framebuffer = 0;
         }
         if (entry.DepthRenderbuffer != 0) {
@@ -169,7 +227,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
 
         Api.GenFramebuffers(1, &entry.Framebuffer);
-        Api.BindFramebuffer(GL_FRAMEBUFFER, entry.Framebuffer);
+        State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
         if (needDepth) {
                 Api.GenRenderbuffers(1, &entry.DepthRenderbuffer);
@@ -183,12 +241,13 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                         GL_RENDERBUFFER, entry.DepthRenderbuffer);
         }
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
-        Api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
                 char why[64];
                 snprintf(why, sizeof(why), "the framebuffer is incomplete (0x%x)", status);
                 refusal = why;
                 Api.DeleteFramebuffers(1, &entry.Framebuffer);
+                State.ForgetFramebuffer(entry.Framebuffer);
                 if (entry.DepthRenderbuffer != 0) Api.DeleteRenderbuffers(1, &entry.DepthRenderbuffer);
                 entry.Framebuffer = entry.DepthRenderbuffer = 0;
                 return 0;
@@ -218,11 +277,13 @@ bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
                 if (refusal.empty()) refusal = "a compressed surface cannot be read back";
                 return false;
         }
-        Api.BindFramebuffer(GL_FRAMEBUFFER, it->second.Framebuffer);
-        Api.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        State.BindFramebuffer(it->second.Framebuffer);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
         Api.ReadPixels(0, 0, (GLsizei)image.width(), (GLsizei)image.height(), external, type, image.bytes());
-        Api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        State.BindFramebuffer(0);
+        // Both copies now hold the same pixels, so the texture needs no upload of what it already is.
         image.markWritten();
+        Mark_Uploaded(image);
         return true;
 }
 
@@ -232,10 +293,16 @@ bool GlesResources::Read_Default_Framebuffer(unsigned width, unsigned height, st
                 return false;
         }
         pixels.resize((size_t)width * height * 4);
-        Api.BindFramebuffer(GL_FRAMEBUFFER, 0);
-        Api.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        State.BindFramebuffer(0);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
         Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, &pixels[0]);
         return true;
+}
+
+void GlesResources::Mark_Uploaded(PosixImage &image)
+{
+        TextureEntry &entry = Textures[&image];
+        entry.Version = image.version();
 }
 
 void GlesResources::Collect_Dead()

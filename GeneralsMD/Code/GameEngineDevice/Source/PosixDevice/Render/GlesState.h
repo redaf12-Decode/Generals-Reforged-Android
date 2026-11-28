@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7 apply: see LICENSE.md.
+
+/*
+** The GLES state cache: the one place that knows what the context currently holds.
+**
+** Every GL call that changes state - and every binding - goes through here, so a draw that asks for
+** the state the previous draw left behind costs nothing.  Before this existed Apply_State() sent
+** ~15 calls and Bind_Textures() ~25 more on every draw, almost all of them no-ops the driver still
+** had to validate.
+**
+** Nothing is assumed about other callers: the cache is only correct as long as *all* GL work goes
+** through it, so GlesResources binds textures, framebuffers and buffers through the same object,
+** and Reset() forgets everything for a context that is new or was changed behind the cache's back.
+**
+** Entries have three states, not two: unknown (never set since the last Reset), enabled, disabled.
+** An unknown entry always issues the call, so a fresh context is configured rather than assumed.
+**
+** The counters at the bottom are what the profiler reports: Cached_Calls() is how many GL calls the
+** cache actually made, Suppressed_Calls() how many a "set it again" asked for and did not get.
+*/
+
+#pragma once
+
+#ifndef GLESSTATE_H
+#define GLESSTATE_H
+
+#include "GlesApi.h"
+
+#include <map>
+#include <stddef.h>
+#include <stdint.h>
+
+class GlesState
+{
+public:
+        explicit GlesState(GlesApi &api);
+
+        /// Forgets every cached value.  Call after creating a context, after a context loss, and
+        /// after any GL work that did not go through this object.
+        void Reset();
+
+        // --- capabilities and render state ------------------------------------------------
+        void BlendEnabled(bool enabled);
+        void BlendFuncSeparate(GLenum source, GLenum destination, GLenum sourceAlpha, GLenum destinationAlpha);
+        void BlendEquationSeparate(GLenum equation, GLenum alphaEquation);
+        void DepthTest(bool enabled);
+        void DepthFunc(GLenum function);
+        void DepthMask(bool write);
+        void StencilTest(bool enabled);
+        void StencilFunc(GLenum function, GLint reference, GLuint valueMask);
+        void StencilOp(GLenum fail, GLenum depthFail, GLenum pass);
+        void StencilWriteMask(GLuint mask);
+        void CullFace(bool enabled, GLenum face);
+        void FrontFace(GLenum winding);
+        void ColorMask(bool red, bool green, bool blue, bool alpha);
+        void PolygonOffset(bool enabled, GLfloat factor, GLfloat units);
+        void Viewport(GLint x, GLint y, GLsizei width, GLsizei height);
+        void DepthRange(GLfloat near, GLfloat far);
+        void ScissorTest(bool enabled);
+        void Scissor(GLint x, GLint y, GLsizei width, GLsizei height);
+        void PixelStore(GLenum pname, GLint value);
+
+        // --- bindings ----------------------------------------------------------------------
+        void UseProgram(GLuint program);
+        void BindFramebuffer(GLuint framebuffer);
+        /// GL_ARRAY_BUFFER, GL_ELEMENT_ARRAY_BUFFER or GL_UNIFORM_BUFFER.
+        void BindBuffer(GLenum target, GLuint buffer);
+        /// A uniform block's buffer, by block index (the device's two constant blocks).
+        void BindUniformBlock(GLuint index, GLuint buffer);
+        void ActiveTexture(GLint unit);
+        /// Binds `name` to `unit` as a 2D texture, making the unit current.
+        void BindTexture2D(GLint unit, GLuint name);
+        /// Applies the four sampler parameters to a texture object, each only when it changed.
+        void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+
+        // --- vertex input ------------------------------------------------------------------
+        void EnableVertexAttribute(GLuint location, bool enabled);
+        /// Records the whole attribute pointer as one unit: the same call for the same location and
+        /// the same bound array buffer is the one that can be skipped.
+        void VertexAttribPointer(GLuint location, GLint components, GLenum type, bool normalised,
+                GLsizei stride, size_t offset, GLuint buffer);
+
+        /// Names whose GL object was deleted, or is about to be re-made.  A cached binding to one of
+        /// them can never be reused: GL may hand the same name out again for a different object.
+        void ForgetTexture(GLuint name);
+        void ForgetBuffer(GLuint name);
+        void ForgetFramebuffer(GLuint name);
+        void ForgetProgram(GLuint name);
+
+        /// Everything goes unknown, but the cache keeps its counters.
+        void Forget_All_Bindings();
+        /// The framebuffer binding was changed by GL work that did not go through this object (a
+        /// blit names GL_READ_FRAMEBUFFER and GL_DRAW_FRAMEBUFFER itself), so it is unknown again.
+        void Invalidate_Framebuffer() { Known &= ~(1u << KNOWN_FRAMEBUFFER); }
+
+        // --- what it cost ----------------------------------------------------------------
+        unsigned Cached_Calls() const { return Calls; }
+        unsigned Suppressed_Calls() const { return Suppressed; }
+        /// Issued calls by kind, for the profiler: draws and uploads are counted by their callers.
+        unsigned State_Changes() const { return StateChanges; }
+        unsigned Texture_Binds() const { return TextureBinds; }
+        unsigned Unit_Switches() const { return UnitSwitches; }
+        unsigned Program_Switches() const { return ProgramSwitches; }
+        unsigned Target_Switches() const { return TargetSwitches; }
+        void Reset_Counters();
+
+private:
+        enum { CAPABILITY_UNKNOWN = 0, CAPABILITY_DISABLED = 1, CAPABILITY_ENABLED = 2 };
+
+        void Set_Capability(GLenum capability, bool enabled, unsigned bit);
+        void Note(bool issued)
+        {
+                if (issued) {
+                        ++Calls;
+                        ++StateChanges;
+                } else {
+                        ++Suppressed;
+                }
+        }
+        bool Known_Bit(unsigned bit) const { return (Known & (1u << bit)) != 0; }
+        void Mark_Known(unsigned bit) { Known |= 1u << bit; }
+
+        struct TextureEntry
+        {
+                GLint MinFilter;
+                GLint MagFilter;
+                GLint WrapS;
+                GLint WrapT;
+                bool Known;
+        };
+        struct AttributeEntry
+        {
+                bool EnabledKnown;
+                bool Enabled;
+                bool PointerKnown;
+                GLuint Buffer;
+                GLint Components;
+                GLenum Type;
+                GLboolean Normalised;
+                GLsizei Stride;
+                size_t Offset;
+        };
+
+        enum
+        {
+                CAPABILITY_BLEND = 0,
+                CAPABILITY_DEPTH_TEST = 1,
+                CAPABILITY_STENCIL_TEST = 2,
+                CAPABILITY_CULL_FACE = 3,
+                CAPABILITY_POLYGON_OFFSET = 4,
+                CAPABILITY_SCISSOR_TEST = 5,
+                CAPABILITY_COUNT = 6
+        };
+        enum
+        {
+                KNOWN_BLEND_FUNC = 0,
+                KNOWN_BLEND_EQUATION,
+                KNOWN_DEPTH_FUNCTION,
+                KNOWN_DEPTH_WRITE,
+                KNOWN_STENCIL_FUNCTION,
+                KNOWN_STENCIL_OPERATION,
+                KNOWN_STENCIL_WRITE,
+                KNOWN_CULL_FACE_MODE,
+                KNOWN_FRONT_FACE,
+                KNOWN_COLOUR_MASK,
+                KNOWN_OFFSET,
+                KNOWN_VIEWPORT,
+                KNOWN_DEPTH_RANGE,
+                KNOWN_SCISSOR,
+                KNOWN_PROGRAM,
+                KNOWN_FRAMEBUFFER,
+                KNOWN_ARRAY_BUFFER,
+                KNOWN_ELEMENT_BUFFER,
+                KNOWN_UNIFORM_BUFFER,
+                KNOWN_ACTIVE_UNIT,
+                KNOWN_PACK_ALIGNMENT,
+                KNOWN_UNPACK_ALIGNMENT,
+                KNOWN_BITS
+        };
+        enum { ATTRIBUTE_SLOTS = 16, TEXTURE_UNITS = 32 };
+
+        GlesApi &Api;
+        unsigned Capabilities;
+        uint32_t Known;
+
+        GLenum BlendSource, BlendDestination, BlendSourceAlpha, BlendDestinationAlpha;
+        GLenum BlendEquation, BlendAlphaEquation;
+        GLenum DepthFunction;
+        bool DepthWrite;
+        GLenum StencilFunction;
+        GLint StencilReference;
+        GLuint StencilValueMask, StencilWrite;
+        GLenum StencilFail, StencilDepthFail, StencilPass;
+        GLenum CullFaceMode;
+        GLenum FrontFaceWinding;
+        unsigned ColourMaskBits;
+        GLfloat OffsetFactor, OffsetUnits;
+
+        GLint ViewportX, ViewportY;
+        GLsizei ViewportWidth, ViewportHeight;
+        GLfloat DepthNear, DepthFar;
+        GLint ScissorX, ScissorY;
+        GLsizei ScissorWidth, ScissorHeight;
+
+        GLuint Program;
+        GLuint Framebuffer;
+        GLuint ArrayBuffer;
+        GLuint ElementArrayBuffer;
+        GLuint UniformBuffer;
+        GLint ActiveUnit;
+        GLint PackAlignment;
+        GLint UnpackAlignment;
+        enum { UNIFORM_BLOCKS = 4 };
+        bool UniformBlockKnown[UNIFORM_BLOCKS];
+        GLuint UniformBlockBuffer[UNIFORM_BLOCKS];
+        GLuint BoundTexture[TEXTURE_UNITS];
+        bool TextureUnitKnown[TEXTURE_UNITS];
+
+        std::map<GLuint, TextureEntry> Textures;        // per texture object, not per unit
+        AttributeEntry Attributes[ATTRIBUTE_SLOTS];
+
+        unsigned Calls;
+        unsigned Suppressed;
+        unsigned StateChanges;
+        unsigned TextureBinds;
+        unsigned UnitSwitches;
+        unsigned ProgramSwitches;
+        unsigned TargetSwitches;
+};
+
+#endif // GLESSTATE_H

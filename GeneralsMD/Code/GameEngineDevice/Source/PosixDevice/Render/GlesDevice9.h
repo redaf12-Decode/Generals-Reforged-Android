@@ -29,11 +29,14 @@
 
 #include "PosixDevice9.h"
 #include "GlesContext.h"
+#include "GlesProfiler.h"
 #include "GlesResources.h"
 #include "GlesShaders.h"
+#include "GlesState.h"
 
 #include <map>
 #include <string>
+#include <vector>
 
 class GlesDevice9 : public PosixDevice9
 {
@@ -75,9 +78,23 @@ private:
         void Bind_Textures(const GlesProgram &program);
         bool Ensure_Context(std::string &refusal);
         bool Is_Gpu_Surface(IDirect3DSurface9 *surface) const;
+        /// A render-target copy kept on the GPU with glBlitFramebuffer.  False when the source, the
+        /// destination or the driver cannot do it, in which case the caller takes the CPU path.
+        bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
+                const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
         void Report_Context_Loss(const char *where);
+        /// Uploads a constant block only when its bytes differ from the last upload of that block,
+        /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
+        void Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
+                std::vector<unsigned char> &uploaded, bool &valid);
+        void Make_Constant_Buffers();
+        /// Ends the frame's counters at the swap, where a frame really ends.
+        void Collect_Counters();
 
         GlesContext Gl;
+        /// The one state cache: every state change and binding in this backend goes through it.
+        GlesState State;
+        GlesProfiler Profiler;
         GlesShaders *Shaders;
         GlesResources *Resources;
         GLuint VertexUniformBuffer;
@@ -86,21 +103,27 @@ private:
         unsigned FrameWidth;
         unsigned FrameHeight;
 
-        // The last state applied, so a draw skips the GL calls that would not change anything.
-        struct AppliedState
-        {
-                bool Blend = false, Depth = false, Cull = false, Stencil = false, Offset = false;
-                GLenum Source = 0, Destination = 0, SourceAlpha = 0, DestinationAlpha = 0;
-                GLenum BlendEquation = 0, DepthFunction = 0;
-                GLboolean DepthWrite = GL_TRUE;
-                GLenum CullFace = 0;
-                GLboolean ColourMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
-                GLfloat OffsetFactor = 0.0f, OffsetUnits = 0.0f;
-                GLuint Program = 0;
-                GLint Viewport[4] = { -1, -1, -1, -1 };
-                GLfloat DepthRange[2] = { 0.0f, 1.0f };
-                bool Valid = false;
-        } Applied;
+        // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
+        std::vector<unsigned char> VertexUploaded;
+        std::vector<unsigned char> PixelUploaded;
+        bool VertexUploadedValid;
+        bool PixelUploadedValid;
+        /// The program whose sampler uniforms are already set: they are per program, so one draw in
+        /// a run of draws with the same program sets them once.
+        GLuint SamplerProgram;
+
+        // What the profiler's deltas are taken against.
+        unsigned LastStateChanges;
+        unsigned LastStateSuppressed;
+        unsigned LastTextureBinds;
+        unsigned LastUnitSwitches;
+        unsigned LastProgramSwitches;
+        unsigned LastTargetSwitches;
+        unsigned LastTextureBytes;
+        unsigned LastBufferBytes;
+        unsigned LastProgramsBuilt;
+        double FrameCpuStart;   ///< seconds, at the frame's first state work
+        struct GlesFrameStats FrameWork;
 
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
         GLuint UpVertexBuffer;

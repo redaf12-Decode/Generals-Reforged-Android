@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GPL section 7 apply: see LICENSE.md.
+
+// The GLES state cache.  See GlesState.h.
+
+#include "GlesState.h"
+
+GlesState::GlesState(GlesApi &api) :
+        Api(api),
+        Capabilities(0),
+        Known(0),
+        BlendSource(0),
+        BlendDestination(0),
+        BlendSourceAlpha(0),
+        BlendDestinationAlpha(0),
+        BlendEquation(0),
+        BlendAlphaEquation(0),
+        DepthFunction(0),
+        DepthWrite(false),
+        StencilFunction(0),
+        StencilReference(0),
+        StencilValueMask(0),
+        StencilWrite(0),
+        StencilFail(0),
+        StencilDepthFail(0),
+        StencilPass(0),
+        CullFaceMode(0),
+        FrontFaceWinding(0),
+        ColourMaskBits(0),
+        OffsetFactor(0.0f),
+        OffsetUnits(0.0f),
+        ViewportX(0),
+        ViewportY(0),
+        ViewportWidth(0),
+        ViewportHeight(0),
+        DepthNear(0.0f),
+        DepthFar(0.0f),
+        ScissorX(0),
+        ScissorY(0),
+        ScissorWidth(0),
+        ScissorHeight(0),
+        Program(0),
+        Framebuffer(0),
+        ArrayBuffer(0),
+        ElementArrayBuffer(0),
+        UniformBuffer(0),
+        ActiveUnit(0),
+        PackAlignment(0),
+        UnpackAlignment(0),
+        Calls(0),
+        Suppressed(0)
+{
+        for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
+                UniformBlockKnown[block] = false;
+                UniformBlockBuffer[block] = 0;
+        }
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                BoundTexture[unit] = 0;
+                TextureUnitKnown[unit] = false;
+        }
+        for (unsigned slot = 0; slot < ATTRIBUTE_SLOTS; ++slot) {
+                Attributes[slot].EnabledKnown = false;
+                Attributes[slot].Enabled = false;
+                Attributes[slot].PointerKnown = false;
+                Attributes[slot].Buffer = 0;
+                Attributes[slot].Components = 0;
+                Attributes[slot].Type = 0;
+                Attributes[slot].Normalised = GL_FALSE;
+                Attributes[slot].Stride = 0;
+                Attributes[slot].Offset = 0;
+        }
+}
+
+void GlesState::Reset()
+{
+        Capabilities = 0;
+        Known = 0;
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                BoundTexture[unit] = 0;
+                TextureUnitKnown[unit] = false;
+        }
+        for (unsigned slot = 0; slot < ATTRIBUTE_SLOTS; ++slot) {
+                Attributes[slot].EnabledKnown = false;
+                Attributes[slot].PointerKnown = false;
+        }
+        // Texture parameters belong to the objects, not to the context, but the objects are gone with
+        // it; forgetting them makes the next upload re-apply them rather than skip them.
+        Textures.clear();
+}
+
+void GlesState::Forget_All_Bindings()
+{
+        Known = 0;
+        for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
+                UniformBlockKnown[block] = false;
+        }
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                TextureUnitKnown[unit] = false;
+        }
+        for (unsigned slot = 0; slot < ATTRIBUTE_SLOTS; ++slot) {
+                Attributes[slot].PointerKnown = false;
+        }
+}
+
+void GlesState::Reset_Counters()
+{
+        Calls = 0;
+        Suppressed = 0;
+        StateChanges = 0;
+        TextureBinds = 0;
+        UnitSwitches = 0;
+        ProgramSwitches = 0;
+        TargetSwitches = 0;
+}
+
+void GlesState::Set_Capability(GLenum capability, bool enabled, unsigned bit)
+{
+        const unsigned shift = bit * 2;
+        const unsigned state = Capabilities >> shift;
+        if ((state & 3u) == (enabled ? CAPABILITY_ENABLED : CAPABILITY_DISABLED)) {
+                Note(false);
+                return;
+        }
+        if (enabled) {
+                Api.Enable(capability);
+        } else {
+                Api.Disable(capability);
+        }
+        Capabilities = (Capabilities & ~(3u << shift)) | ((enabled ? CAPABILITY_ENABLED : CAPABILITY_DISABLED) << shift);
+        Note(true);
+}
+
+void GlesState::BlendEnabled(bool enabled)
+{
+        Set_Capability(GL_BLEND, enabled, CAPABILITY_BLEND);
+}
+
+void GlesState::BlendFuncSeparate(GLenum source, GLenum destination, GLenum sourceAlpha, GLenum destinationAlpha)
+{
+        if (Known_Bit(KNOWN_BLEND_FUNC) && BlendSource == source && BlendDestination == destination
+                && BlendSourceAlpha == sourceAlpha && BlendDestinationAlpha == destinationAlpha) {
+                Note(false);
+                return;
+        }
+        Api.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
+        BlendSource = source;
+        BlendDestination = destination;
+        BlendSourceAlpha = sourceAlpha;
+        BlendDestinationAlpha = destinationAlpha;
+        Mark_Known(KNOWN_BLEND_FUNC);
+        Note(true);
+}
+
+void GlesState::BlendEquationSeparate(GLenum equation, GLenum alphaEquation)
+{
+        if (Known_Bit(KNOWN_BLEND_EQUATION) && BlendEquation == equation && BlendAlphaEquation == alphaEquation) {
+                Note(false);
+                return;
+        }
+        Api.BlendEquationSeparate(equation, alphaEquation);
+        BlendEquation = equation;
+        BlendAlphaEquation = alphaEquation;
+        Mark_Known(KNOWN_BLEND_EQUATION);
+        Note(true);
+}
+
+void GlesState::DepthTest(bool enabled)
+{
+        Set_Capability(GL_DEPTH_TEST, enabled, CAPABILITY_DEPTH_TEST);
+}
+
+void GlesState::DepthFunc(GLenum function)
+{
+        if (Known_Bit(KNOWN_DEPTH_FUNCTION) && DepthFunction == function) {
+                Note(false);
+                return;
+        }
+        Api.DepthFunc(function);
+        DepthFunction = function;
+        Mark_Known(KNOWN_DEPTH_FUNCTION);
+        Note(true);
+}
+
+void GlesState::DepthMask(bool write)
+{
+        if (Known_Bit(KNOWN_DEPTH_WRITE) && DepthWrite == write) {
+                Note(false);
+                return;
+        }
+        Api.DepthMask(write ? GL_TRUE : GL_FALSE);
+        DepthWrite = write;
+        Mark_Known(KNOWN_DEPTH_WRITE);
+        Note(true);
+}
+
+void GlesState::StencilTest(bool enabled)
+{
+        Set_Capability(GL_STENCIL_TEST, enabled, CAPABILITY_STENCIL_TEST);
+}
+
+void GlesState::StencilFunc(GLenum function, GLint reference, GLuint valueMask)
+{
+        if (Known_Bit(KNOWN_STENCIL_FUNCTION) && StencilFunction == function && StencilReference == reference
+                && StencilValueMask == valueMask) {
+                Note(false);
+                return;
+        }
+        Api.StencilFuncSeparate(GL_FRONT_AND_BACK, function, reference, valueMask);
+        StencilFunction = function;
+        StencilReference = reference;
+        StencilValueMask = valueMask;
+        Mark_Known(KNOWN_STENCIL_FUNCTION);
+        Note(true);
+}
+
+void GlesState::StencilOp(GLenum fail, GLenum depthFail, GLenum pass)
+{
+        if (Known_Bit(KNOWN_STENCIL_OPERATION) && StencilFail == fail && StencilDepthFail == depthFail
+                && StencilPass == pass) {
+                Note(false);
+                return;
+        }
+        Api.StencilOpSeparate(GL_FRONT_AND_BACK, fail, depthFail, pass);
+        StencilFail = fail;
+        StencilDepthFail = depthFail;
+        StencilPass = pass;
+        Mark_Known(KNOWN_STENCIL_OPERATION);
+        Note(true);
+}
+
+void GlesState::StencilWriteMask(GLuint mask)
+{
+        if (Known_Bit(KNOWN_STENCIL_WRITE) && StencilWrite == mask) {
+                Note(false);
+                return;
+        }
+        Api.StencilMaskSeparate(GL_FRONT_AND_BACK, mask);
+        StencilWrite = mask;
+        Mark_Known(KNOWN_STENCIL_WRITE);
+        Note(true);
+}
+
+void GlesState::CullFace(bool enabled, GLenum face)
+{
+        Set_Capability(GL_CULL_FACE, enabled, CAPABILITY_CULL_FACE);
+        if (!enabled) {
+                return;
+        }
+        if (Known_Bit(KNOWN_CULL_FACE_MODE) && CullFaceMode == face) {
+                return;
+        }
+        Api.CullFace(face);
+        CullFaceMode = face;
+        Mark_Known(KNOWN_CULL_FACE_MODE);
+        ++Calls;
+}
+
+void GlesState::FrontFace(GLenum winding)
+{
+        if (Known_Bit(KNOWN_FRONT_FACE) && FrontFaceWinding == winding) {
+                Note(false);
+                return;
+        }
+        Api.FrontFace(winding);
+        FrontFaceWinding = winding;
+        Mark_Known(KNOWN_FRONT_FACE);
+        Note(true);
+}
+
+void GlesState::ColorMask(bool red, bool green, bool blue, bool alpha)
+{
+        const unsigned bits = (red ? 1u : 0u) | (green ? 2u : 0u) | (blue ? 4u : 0u) | (alpha ? 8u : 0u);
+        if (Known_Bit(KNOWN_COLOUR_MASK) && ColourMaskBits == bits) {
+                Note(false);
+                return;
+        }
+        Api.ColorMask(red ? GL_TRUE : GL_FALSE, green ? GL_TRUE : GL_FALSE, blue ? GL_TRUE : GL_FALSE,
+                alpha ? GL_TRUE : GL_FALSE);
+        ColourMaskBits = bits;
+        Mark_Known(KNOWN_COLOUR_MASK);
+        Note(true);
+}
+
+void GlesState::PolygonOffset(bool enabled, GLfloat factor, GLfloat units)
+{
+        Set_Capability(GL_POLYGON_OFFSET_FILL, enabled, CAPABILITY_POLYGON_OFFSET);
+        if (!enabled) {
+                return;
+        }
+        if (Known_Bit(KNOWN_OFFSET) && OffsetFactor == factor && OffsetUnits == units) {
+                return;
+        }
+        Api.PolygonOffset(factor, units);
+        OffsetFactor = factor;
+        OffsetUnits = units;
+        Mark_Known(KNOWN_OFFSET);
+        ++Calls;
+}
+
+void GlesState::Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
+{
+        if (Known_Bit(KNOWN_VIEWPORT) && ViewportX == x && ViewportY == y && ViewportWidth == width
+                && ViewportHeight == height) {
+                Note(false);
+                return;
+        }
+        Api.Viewport(x, y, width, height);
+        ViewportX = x;
+        ViewportY = y;
+        ViewportWidth = width;
+        ViewportHeight = height;
+        Mark_Known(KNOWN_VIEWPORT);
+        Note(true);
+}
+
+void GlesState::DepthRange(GLfloat near, GLfloat far)
+{
+        if (Known_Bit(KNOWN_DEPTH_RANGE) && DepthNear == near && DepthFar == far) {
+                Note(false);
+                return;
+        }
+        Api.DepthRangef(near, far);
+        DepthNear = near;
+        DepthFar = far;
+        Mark_Known(KNOWN_DEPTH_RANGE);
+        Note(true);
+}
+
+void GlesState::ScissorTest(bool enabled)
+{
+        Set_Capability(GL_SCISSOR_TEST, enabled, CAPABILITY_SCISSOR_TEST);
+}
+
+void GlesState::Scissor(GLint x, GLint y, GLsizei width, GLsizei height)
+{
+        if (Known_Bit(KNOWN_SCISSOR) && ScissorX == x && ScissorY == y && ScissorWidth == width
+                && ScissorHeight == height) {
+                return;
+        }
+        Api.Scissor(x, y, width, height);
+        ScissorX = x;
+        ScissorY = y;
+        ScissorWidth = width;
+        ScissorHeight = height;
+        Mark_Known(KNOWN_SCISSOR);
+        ++Calls;
+}
+
+void GlesState::PixelStore(GLenum pname, GLint value)
+{
+        unsigned bit = KNOWN_BITS;
+        GLint *cached = NULL;
+        if (pname == GL_PACK_ALIGNMENT) {
+                bit = KNOWN_PACK_ALIGNMENT;
+                cached = &PackAlignment;
+        } else if (pname == GL_UNPACK_ALIGNMENT) {
+                bit = KNOWN_UNPACK_ALIGNMENT;
+                cached = &UnpackAlignment;
+        }
+        if (cached == NULL) {
+                Api.PixelStorei(pname, value);
+                ++Calls;
+                return;
+        }
+        if (Known_Bit(bit) && *cached == value) {
+                return;
+        }
+        Api.PixelStorei(pname, value);
+        *cached = value;
+        Mark_Known(bit);
+        ++Calls;
+}
+
+void GlesState::UseProgram(GLuint program)
+{
+        if (Known_Bit(KNOWN_PROGRAM) && Program == program) {
+                Note(false);
+                return;
+        }
+        Api.UseProgram(program);
+        Program = program;
+        Mark_Known(KNOWN_PROGRAM);
+        ++ProgramSwitches;
+        Note(true);
+}
+
+void GlesState::BindFramebuffer(GLuint framebuffer)
+{
+        if (Known_Bit(KNOWN_FRAMEBUFFER) && Framebuffer == framebuffer) {
+                Note(false);
+                return;
+        }
+        Api.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        Framebuffer = framebuffer;
+        Mark_Known(KNOWN_FRAMEBUFFER);
+        ++TargetSwitches;
+        Note(true);
+}
+
+void GlesState::BindBuffer(GLenum target, GLuint buffer)
+{
+        unsigned bit = KNOWN_BITS;
+        GLuint *cached = NULL;
+        if (target == GL_ARRAY_BUFFER) {
+                bit = KNOWN_ARRAY_BUFFER;
+                cached = &ArrayBuffer;
+        } else if (target == GL_ELEMENT_ARRAY_BUFFER) {
+                bit = KNOWN_ELEMENT_BUFFER;
+                cached = &ElementArrayBuffer;
+        } else if (target == GL_UNIFORM_BUFFER) {
+                bit = KNOWN_UNIFORM_BUFFER;
+                cached = &UniformBuffer;
+        }
+        if (cached == NULL) {
+                Api.BindBuffer(target, buffer);
+                ++Calls;
+                return;
+        }
+        if (Known_Bit(bit) && *cached == buffer) {
+                Note(false);
+                return;
+        }
+        Api.BindBuffer(target, buffer);
+        *cached = buffer;
+        Mark_Known(bit);
+        Note(true);
+}
+
+void GlesState::BindUniformBlock(GLuint index, GLuint buffer)
+{
+        if (index < UNIFORM_BLOCKS) {
+                if (UniformBlockKnown[index] && UniformBlockBuffer[index] == buffer) {
+                        return;
+                }
+                UniformBlockKnown[index] = true;
+                UniformBlockBuffer[index] = buffer;
+        }
+        Api.BindBufferBase(GL_UNIFORM_BUFFER, index, buffer);
+        ++Calls;
+}
+
+void GlesState::ActiveTexture(GLint unit)
+{
+        if (Known_Bit(KNOWN_ACTIVE_UNIT) && ActiveUnit == unit) {
+                Note(false);
+                return;
+        }
+        Api.ActiveTexture((GLenum)(GL_TEXTURE0 + unit));
+        ActiveUnit = unit;
+        Mark_Known(KNOWN_ACTIVE_UNIT);
+        ++UnitSwitches;
+        Note(true);
+}
+
+void GlesState::BindTexture2D(GLint unit, GLuint name)
+{
+        if (unit < 0 || unit >= TEXTURE_UNITS) {
+                ActiveTexture(unit);
+                Api.BindTexture(GL_TEXTURE_2D, name);
+                ++Calls;
+                return;
+        }
+        ActiveTexture(unit);
+        if (TextureUnitKnown[unit] && BoundTexture[unit] == name) {
+                Note(false);
+                return;
+        }
+        Api.BindTexture(GL_TEXTURE_2D, name);
+        BoundTexture[unit] = name;
+        TextureUnitKnown[unit] = true;
+        ++TextureBinds;
+        Note(true);
+}
+
+void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT)
+{
+        if (name == 0) {
+                return;
+        }
+        TextureEntry &entry = Textures[name];
+        if (entry.Known && entry.MinFilter == minFilter && entry.MagFilter == magFilter && entry.WrapS == wrapS
+                && entry.WrapT == wrapT) {
+                Note(false);
+                return;
+        }
+        // Parameters are object state, so the object has to be bound to some unit to receive them.
+        BindTexture2D(unit, name);
+        if (!entry.Known || entry.MinFilter != minFilter) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+                entry.MinFilter = minFilter;
+                ++Calls;
+        }
+        if (!entry.Known || entry.MagFilter != magFilter) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
+                entry.MagFilter = magFilter;
+                ++Calls;
+        }
+        if (!entry.Known || entry.WrapS != wrapS) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+                entry.WrapS = wrapS;
+                ++Calls;
+        }
+        if (!entry.Known || entry.WrapT != wrapT) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                entry.WrapT = wrapT;
+                ++Calls;
+        }
+        entry.Known = true;
+}
+
+void GlesState::EnableVertexAttribute(GLuint location, bool enabled)
+{
+        if (location >= ATTRIBUTE_SLOTS) {
+                if (enabled) {
+                        Api.EnableVertexAttribArray(location);
+                } else {
+                        Api.DisableVertexAttribArray(location);
+                }
+                ++Calls;
+                return;
+        }
+        AttributeEntry &entry = Attributes[location];
+        if (entry.EnabledKnown && entry.Enabled == enabled) {
+                Note(false);
+                return;
+        }
+        if (enabled) {
+                Api.EnableVertexAttribArray(location);
+        } else {
+                Api.DisableVertexAttribArray(location);
+        }
+        entry.Enabled = enabled;
+        entry.EnabledKnown = true;
+        Note(true);
+}
+
+void GlesState::VertexAttribPointer(GLuint location, GLint components, GLenum type, bool normalised,
+        GLsizei stride, size_t offset, GLuint buffer)
+{
+        if (location >= ATTRIBUTE_SLOTS) {
+                Api.VertexAttribPointer(location, components, type, normalised ? GL_TRUE : GL_FALSE, stride,
+                        (const void *)(uintptr_t)offset);
+                ++Calls;
+                return;
+        }
+        AttributeEntry &entry = Attributes[location];
+        const GLboolean flag = normalised ? GL_TRUE : GL_FALSE;
+        if (entry.PointerKnown && entry.Buffer == buffer && entry.Components == components && entry.Type == type
+                && entry.Normalised == flag && entry.Stride == stride && entry.Offset == offset) {
+                Note(false);
+                return;
+        }
+        // The pointer records whatever buffer is bound to GL_ARRAY_BUFFER, so the cache has to know
+        // the binding really is the one the caller names before it may skip the call.
+        if (!Known_Bit(KNOWN_ARRAY_BUFFER) || ArrayBuffer != buffer) {
+                BindBuffer(GL_ARRAY_BUFFER, buffer);
+        }
+        Api.VertexAttribPointer(location, components, type, flag, stride, (const void *)(uintptr_t)offset);
+        entry.Buffer = buffer;
+        entry.Components = components;
+        entry.Type = type;
+        entry.Normalised = flag;
+        entry.Stride = stride;
+        entry.Offset = offset;
+        entry.PointerKnown = true;
+        Note(true);
+}
+
+void GlesState::ForgetTexture(GLuint name)
+{
+        Textures.erase(name);
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                if (TextureUnitKnown[unit] && BoundTexture[unit] == name) {
+                        TextureUnitKnown[unit] = false;
+                }
+        }
+}
+
+void GlesState::ForgetBuffer(GLuint name)
+{
+        if (Known_Bit(KNOWN_ARRAY_BUFFER) && ArrayBuffer == name) {
+                Known &= ~(1u << KNOWN_ARRAY_BUFFER);
+        }
+        if (Known_Bit(KNOWN_ELEMENT_BUFFER) && ElementArrayBuffer == name) {
+                Known &= ~(1u << KNOWN_ELEMENT_BUFFER);
+        }
+        if (Known_Bit(KNOWN_UNIFORM_BUFFER) && UniformBuffer == name) {
+                Known &= ~(1u << KNOWN_UNIFORM_BUFFER);
+        }
+        for (unsigned index = 0; index < UNIFORM_BLOCKS; ++index) {
+                if (UniformBlockKnown[index] && UniformBlockBuffer[index] == name) {
+                        UniformBlockKnown[index] = false;
+                }
+        }
+        for (unsigned slot = 0; slot < ATTRIBUTE_SLOTS; ++slot) {
+                if (Attributes[slot].PointerKnown && Attributes[slot].Buffer == name) {
+                        Attributes[slot].PointerKnown = false;
+                }
+        }
+}
+
+void GlesState::ForgetFramebuffer(GLuint name)
+{
+        if (Known_Bit(KNOWN_FRAMEBUFFER) && Framebuffer == name) {
+                Known &= ~(1u << KNOWN_FRAMEBUFFER);
+        }
+}
+
+void GlesState::ForgetProgram(GLuint name)
+{
+        if (Known_Bit(KNOWN_PROGRAM) && Program == name) {
+                Known &= ~(1u << KNOWN_PROGRAM);
+        }
+}

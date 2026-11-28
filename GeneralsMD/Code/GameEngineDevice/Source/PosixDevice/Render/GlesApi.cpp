@@ -123,6 +123,7 @@ bool GlesApi_Load(GlesApi &api, char *error, size_t error_size)
         GLES_REQUIRED(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
         GLES_REQUIRED(DeleteRenderbuffers, "glDeleteRenderbuffers");
 
+        GLES_OPTIONAL(BlitFramebuffer, "glBlitFramebuffer");
         GLES_REQUIRED(DrawArrays, "glDrawArrays");
         GLES_REQUIRED(DrawElements, "glDrawElements");
 

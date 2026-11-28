@@ -603,9 +603,33 @@ RenderResult PosixBufferStorage::lock( unsigned int offset, unsigned int size, v
 		return D3DERR_INVALIDCALL;
 	*data = &m_bytes[0] + offset;
 	++m_locks;
-	if ((flags & D3DLOCK_READONLY) == 0)
+	if ((flags & D3DLOCK_READONLY) == 0) {
 		++m_version;
+		// A discarded buffer's old contents are read by nobody, so all of it is new; a plain
+		// or no-overwrite lock only makes the locked bytes new.
+		if ((flags & D3DLOCK_DISCARD) != 0) {
+			m_discarded = true;
+			m_dirtyBegin = 0;
+			m_dirtyEnd = length;
+		} else {
+			mark_dirty( offset, size != 0 ? size : length - offset );
+		}
+	}
 	return D3D_OK;
+}
+
+void PosixBufferStorage::mark_dirty( unsigned int offset, unsigned int length )
+{
+	const unsigned int end = offset + length;
+	if (m_dirtyBegin == m_dirtyEnd) {
+		m_dirtyBegin = offset;
+		m_dirtyEnd = end;
+		return;
+	}
+	if (offset < m_dirtyBegin)
+		m_dirtyBegin = offset;
+	if (end > m_dirtyEnd)
+		m_dirtyEnd = end;
 }
 
 RenderResult PosixBufferStorage::unlock()

@@ -248,6 +248,16 @@ jobs:
           # host: no device, no emulator, no JUnit jar.
           bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
 
+      - name: Run the GLES state host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The GLES state cache and the uniform/buffer upload bookkeeping are pure logic over the
+          # entry-point table, so the host runs them: a thousand draws that ask for the state the
+          # previous draw left behind must not reach the driver again.
+          bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-tests.log
+
       - name: Validate requested version
         shell: bash
         run: |

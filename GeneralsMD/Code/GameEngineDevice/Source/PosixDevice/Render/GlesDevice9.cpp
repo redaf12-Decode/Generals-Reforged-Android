@@ -125,10 +125,17 @@ GLenum texture_filter(RenderUInt32 filter, bool mip)
         }
 }
 
+double now_seconds()
+{
+        static const double frequency = (double)SDL_GetPerformanceFrequency();
+        return (double)SDL_GetPerformanceCounter() / frequency;
+}
+
 } // namespace
 
 GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3DPRESENT_PARAMETERS &parameters) :
         PosixDevice9(adapter, window, parameters),
+        State(Gl.Api()),
         Shaders(NULL),
         Resources(NULL),
         VertexUniformBuffer(0),
@@ -136,6 +143,19 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
+        VertexUploadedValid(false),
+        PixelUploadedValid(false),
+        SamplerProgram(0),
+        LastStateChanges(0),
+        LastStateSuppressed(0),
+        LastTextureBinds(0),
+        LastUnitSwitches(0),
+        LastProgramSwitches(0),
+        LastTargetSwitches(0),
+        LastTextureBytes(0),
+        LastBufferBytes(0),
+        LastProgramsBuilt(0),
+        FrameCpuStart(0.0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
         Draws(0),
@@ -191,24 +211,86 @@ RenderResult GlesDevice9::Gles_Create_Frame()
                 fprintf(stderr, "GlesDevice9: %s\n", error);
                 return D3DERR_NOTAVAILABLE;
         }
+        // A new context knows nothing: the cache is told so before anything is bound through it.
+        State.Reset();
         Shaders = new GlesShaders(Gl.Api());
-        Resources = new GlesResources(Gl.Api());
-        GlesApi &api = Gl.Api();
-        api.GenBuffers(1, &VertexUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
-        api.BindBufferBase(GL_UNIFORM_BUFFER, 0, VertexUniformBuffer);
-        api.GenBuffers(1, &PixelUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
-        api.BindBufferBase(GL_UNIFORM_BUFFER, 1, PixelUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, 0);
+        Resources = new GlesResources(Gl.Api(), State);
+        Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
         FrameReady = true;
         fprintf(stderr, "GlesDevice9: OpenGL ES %d.%d, %s / %s (%s)\n", Gl.MajorVersion(), Gl.MinorVersion(),
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
         return D3D_OK;
+}
+
+void GlesDevice9::Collect_Counters()
+{
+        GlesFrameStats &work = FrameWork;
+        work.StateIssued = State.State_Changes() - LastStateChanges;
+        work.StateSuppressed = State.Suppressed_Calls() - LastStateSuppressed;
+        work.TextureBinds = State.Texture_Binds() - LastTextureBinds;
+        work.ProgramSwitches = State.Program_Switches() - LastProgramSwitches;
+        work.TargetSwitches = State.Target_Switches() - LastTargetSwitches;
+        LastStateChanges = State.State_Changes();
+        LastStateSuppressed = State.Suppressed_Calls();
+        LastTextureBinds = State.Texture_Binds();
+        LastUnitSwitches = State.Unit_Switches();
+        LastProgramSwitches = State.Program_Switches();
+        LastTargetSwitches = State.Target_Switches();
+        if (Resources != NULL) {
+                work.TextureBytes = Resources->Texture_Bytes_Uploaded() - LastTextureBytes;
+                work.BufferBytes += Resources->Buffer_Bytes_Uploaded() - LastBufferBytes;
+                LastTextureBytes = Resources->Texture_Bytes_Uploaded();
+                LastBufferBytes = Resources->Buffer_Bytes_Uploaded();
+        }
+        if (Shaders != NULL) {
+                work.ShaderCompiles = Shaders->Programs_Built() - LastProgramsBuilt;
+                LastProgramsBuilt = Shaders->Programs_Built();
+        }
+        Profiler.Frame() = work;
+}
+
+void GlesDevice9::Make_Constant_Buffers()
+{
+        GlesApi &api = Gl.Api();
+        VertexUploadedValid = false;
+        PixelUploadedValid = false;
+        api.GenBuffers(1, &VertexUniformBuffer);
+        State.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
+        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
+        State.BindUniformBlock(0, VertexUniformBuffer);
+        api.GenBuffers(1, &PixelUniformBuffer);
+        State.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
+        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
+        State.BindUniformBlock(1, PixelUniformBuffer);
+        VertexUploaded.clear();
+        PixelUploaded.clear();
+}
+
+void GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
+        std::vector<unsigned char> &uploaded, bool &valid)
+{
+        if (bytes == 0) {
+                return;
+        }
+        State.BindUniformBlock(slot, buffer);
+        if (valid && uploaded.size() == bytes && memcmp(&uploaded[0], data, bytes) == 0) {
+                // Not one byte changed since the last draw with this block: nothing to send.
+                return;
+        }
+        GlesApi &api = Gl.Api();
+        State.BindBuffer(GL_UNIFORM_BUFFER, buffer);
+        if (!valid || uploaded.size() != bytes) {
+                api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW);
+                uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
+                valid = true;
+        } else {
+                api.BufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)bytes, data);
+                memcpy(&uploaded[0], data, bytes);
+        }
+        ++FrameWork.UniformUploads;
+        FrameWork.UniformBytes += (unsigned)bytes;
 }
 
 bool GlesDevice9::Ensure_Context(std::string &refusal)
@@ -228,18 +310,12 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         fprintf(stderr, "GlesDevice9: GLES context re-created, %s / %s (%s), all GL objects released\n",
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
         // A new context has no objects; the caches hold names from the old one.
+        State.Reset();
         if (Shaders != NULL) Shaders->Release_All();
         if (Resources != NULL) Resources->Release_All();
-        GlesApi &api = Gl.Api();
-        api.GenBuffers(1, &VertexUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
-        api.BindBufferBase(GL_UNIFORM_BUFFER, 0, VertexUniformBuffer);
-        api.GenBuffers(1, &PixelUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
-        api.BindBufferBase(GL_UNIFORM_BUFFER, 1, PixelUniformBuffer);
-        api.BindBuffer(GL_UNIFORM_BUFFER, 0);
+        SamplerProgram = 0;
+        VertexUniformBuffer = PixelUniformBuffer = 0;
+        Make_Constant_Buffers();
         FrameReady = true;
         return true;
 }
@@ -252,7 +328,7 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
                 return false;
         }
         if (colour == BackBuffer) {
-                Gl.Api().BindFramebuffer(GL_FRAMEBUFFER, 0);
+                State.BindFramebuffer(0);
                 FrameWidth = Parameters.BackBufferWidth;
                 FrameHeight = Parameters.BackBufferHeight;
                 return true;
@@ -263,7 +339,7 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         if (framebuffer == 0) {
                 return false;
         }
-        Gl.Api().BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        State.BindFramebuffer(framebuffer);
         FrameWidth = surface->image().width();
         FrameHeight = surface->image().height();
         return true;
@@ -271,122 +347,84 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
 
 void GlesDevice9::Apply_State()
 {
-        GlesApi &api = Gl.Api();
         const RenderUInt32 *state = RenderStates;
 
         // Blending.
         const bool blend = state[D3DRS_ALPHABLENDENABLE] != 0;
-        const GLenum source = blend_factor(state[D3DRS_SRCBLEND]);
-        const GLenum destination = blend_factor(state[D3DRS_DESTBLEND]);
-        const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-        const GLenum sourceAlpha = separate ? blend_factor(state[D3DRS_SRCBLENDALPHA]) : source;
-        const GLenum destinationAlpha = separate ? blend_factor(state[D3DRS_DESTBLENDALPHA]) : destination;
-        const GLenum equation = blend_equation(state[D3DRS_BLENDOP]);
-        const GLenum alphaEquation = separate ? blend_equation(state[D3DRS_BLENDOPALPHA]) : equation;
+        State.BlendEnabled(blend);
         if (blend) {
-                api.Enable(GL_BLEND);
-                api.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
-                api.BlendEquationSeparate(equation, alphaEquation);
-        } else {
-                api.Disable(GL_BLEND);
+                const GLenum source = blend_factor(state[D3DRS_SRCBLEND]);
+                const GLenum destination = blend_factor(state[D3DRS_DESTBLEND]);
+                const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+                const GLenum sourceAlpha = separate ? blend_factor(state[D3DRS_SRCBLENDALPHA]) : source;
+                const GLenum destinationAlpha = separate ? blend_factor(state[D3DRS_DESTBLENDALPHA]) : destination;
+                const GLenum equation = blend_equation(state[D3DRS_BLENDOP]);
+                const GLenum alphaEquation = separate ? blend_equation(state[D3DRS_BLENDOPALPHA]) : equation;
+                State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
+                State.BlendEquationSeparate(equation, alphaEquation);
         }
-        Applied.Blend = blend;
 
         // Depth.
-        if (state[D3DRS_ZENABLE] != 0) {
-                api.Enable(GL_DEPTH_TEST);
-                api.DepthFunc(depth_function(state[D3DRS_ZFUNC]));
-        } else {
-                api.Disable(GL_DEPTH_TEST);
-        }
-        api.DepthMask(state[D3DRS_ZWRITEENABLE] != 0 ? GL_TRUE : GL_FALSE);
+        State.DepthTest(state[D3DRS_ZENABLE] != 0);
+        State.DepthFunc(depth_function(state[D3DRS_ZFUNC]));
+        State.DepthMask(state[D3DRS_ZWRITEENABLE] != 0);
 
         // Stencil.
-        if (state[D3DRS_STENCILENABLE] != 0) {
-                api.Enable(GL_STENCIL_TEST);
-                api.StencilFuncSeparate(GL_FRONT_AND_BACK, depth_function(state[D3DRS_STENCILFUNC]),
+        const bool stencil = state[D3DRS_STENCILENABLE] != 0;
+        State.StencilTest(stencil);
+        if (stencil) {
+                State.StencilFunc(depth_function(state[D3DRS_STENCILFUNC]),
                         (GLint)(state[D3DRS_STENCILREF] & 0xFF), (GLuint)state[D3DRS_STENCILMASK]);
-                api.StencilOpSeparate(GL_FRONT_AND_BACK, stencil_operation(state[D3DRS_STENCILFAIL]),
+                State.StencilOp(stencil_operation(state[D3DRS_STENCILFAIL]),
                         stencil_operation(state[D3DRS_STENCILZFAIL]), stencil_operation(state[D3DRS_STENCILPASS]));
-                api.StencilMaskSeparate(GL_FRONT_AND_BACK, (GLuint)state[D3DRS_STENCILWRITEMASK]);
-        } else {
-                api.Disable(GL_STENCIL_TEST);
+                State.StencilWriteMask((GLuint)state[D3DRS_STENCILWRITEMASK]);
         }
 
         // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.
-        api.FrontFace(GL_CW);
+        State.FrontFace(GL_CW);
         const RenderUInt32 cull = state[D3DRS_CULLMODE];
-        if (cull == D3DCULL_NONE) {
-                api.Disable(GL_CULL_FACE);
-        } else {
-                api.Enable(GL_CULL_FACE);
-                api.CullFace(cull == D3DCULL_CW ? GL_FRONT : GL_BACK);
-        }
+        State.CullFace(cull != D3DCULL_NONE, cull == D3DCULL_CW ? GL_FRONT : GL_BACK);
 
         // Colour write mask.
         const RenderUInt32 mask = state[D3DRS_COLORWRITEENABLE];
-        api.ColorMask((mask & 0x1) != 0, (mask & 0x2) != 0, (mask & 0x4) != 0, (mask & 0x8) != 0);
+        State.ColorMask((mask & 0x1) != 0, (mask & 0x2) != 0, (mask & 0x4) != 0, (mask & 0x8) != 0);
 
         // Depth bias.  D3D's two states are GL's factor and units.
         const float slope = *reinterpret_cast<const float *>(&state[D3DRS_SLOPESCALEDEPTHBIAS]);
         const float bias = *reinterpret_cast<const float *>(&state[D3DRS_DEPTHBIAS]);
-        if (slope != 0.0f || bias != 0.0f) {
-                api.Enable(GL_POLYGON_OFFSET_FILL);
-                api.PolygonOffset(slope, bias);
-        } else {
-                api.Disable(GL_POLYGON_OFFSET_FILL);
-        }
+        State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
 
         // Viewport and depth range.
-        if (Applied.Viewport[0] != (GLint)Viewport.X || Applied.Viewport[1] != (GLint)Viewport.Y
-                || Applied.Viewport[2] != (GLint)Viewport.Width || Applied.Viewport[3] != (GLint)Viewport.Height) {
-                api.Viewport((GLint)Viewport.X, (GLint)Viewport.Y, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
-                Applied.Viewport[0] = (GLint)Viewport.X;
-                Applied.Viewport[1] = (GLint)Viewport.Y;
-                Applied.Viewport[2] = (GLint)Viewport.Width;
-                Applied.Viewport[3] = (GLint)Viewport.Height;
-        }
-        if (Applied.DepthRange[0] != Viewport.MinZ || Applied.DepthRange[1] != Viewport.MaxZ) {
-                api.DepthRangef(Viewport.MinZ, Viewport.MaxZ);
-                Applied.DepthRange[0] = Viewport.MinZ;
-                Applied.DepthRange[1] = Viewport.MaxZ;
-        }
-        Applied.Valid = true;
+        State.Viewport((GLint)Viewport.X, (GLint)Viewport.Y, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
+        State.DepthRange(Viewport.MinZ, Viewport.MaxZ);
 }
 
 void GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
         const SdlVertexConstants &vertex, const SdlPixelConstants &pixel)
 {
-        GlesApi &api = Gl.Api();
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
                 const void *data = engine_vertex ? (const void *)&VertexShaderConstants[0][0] : (const void *)&vertex;
                 const size_t available = engine_vertex ? sizeof(VertexShaderConstants) : sizeof(SdlVertexConstants);
                 const size_t bytes = program.VertexBlockBytes < available ? program.VertexBlockBytes : available;
-                api.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
-                api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW);
-                api.BindBufferBase(GL_UNIFORM_BUFFER, 0, VertexUniformBuffer);
+                Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid);
         }
         if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
                 const void *data = engine_pixel ? (const void *)&PixelShaderConstants[0][0] : (const void *)&pixel;
                 const size_t available = engine_pixel ? sizeof(PixelShaderConstants) : sizeof(SdlPixelConstants);
                 const size_t bytes = program.PixelBlockBytes < available ? program.PixelBlockBytes : available;
-                api.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
-                api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW);
-                api.BindBufferBase(GL_UNIFORM_BUFFER, 1, PixelUniformBuffer);
+                Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid);
         }
-        api.BindBuffer(GL_UNIFORM_BUFFER, 0);
 }
 
 void GlesDevice9::Bind_Textures(const GlesProgram &program)
 {
-        GlesApi &api = Gl.Api();
         for (unsigned stage = 0; stage < GlesProgram::MAXIMUM_SAMPLERS; ++stage) {
                 const GLint location = program.SamplerLocation[stage];
                 if (location < 0) {
                         continue;
                 }
-                api.ActiveTexture(GL_TEXTURE0 + stage);
-                api.Uniform1i(location, (GLint)stage);
+                // The sampler's unit is per program and does not change while it is bound, so it is
+                // set where the program is used, not on every draw that uses it.
                 IDirect3DBaseTexture9 *texture = Textures[stage];
                 GLuint name = 0;
                 if (texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
@@ -397,17 +435,16 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                                 ++Refusals[refusal];
                         }
                 }
-                api.BindTexture(GL_TEXTURE_2D, name);
+                State.BindTexture2D((GLint)stage, name);
                 if (name != 0) {
                         const RenderUInt32 *sampler = SamplerStates[stage];
-                        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (GLint)texture_filter(sampler[D3DSAMP_MINFILTER],
-                                sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE));
-                        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false));
-                        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]));
-                        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]));
+                        State.TextureParameters((GLint)stage, name,
+                                (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE),
+                                (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false),
+                                (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]),
+                                (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]));
                 }
         }
-        api.ActiveTexture(GL_TEXTURE0);
 }
 
 RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
@@ -426,6 +463,9 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (!Ensure_Context(refusal)) {
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
+        }
+        if (FrameCpuStart <= 0.0) {
+                FrameCpuStart = now_seconds();
         }
         if (RenderStates[D3DRS_FILLMODE] == D3DFILL_WIREFRAME) {
                 refusal = "a wireframe fill mode (GLES has none)";
@@ -493,22 +533,31 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
 
         GlesApi &api = Gl.Api();
-        if (Applied.Program != program.Program) {
-                api.UseProgram(program.Program);
-                Applied.Program = program.Program;
+        const bool newProgram = program.Program != SamplerProgram;
+        State.UseProgram(program.Program);
+        if (newProgram) {
+                // Sampler uniforms are per program: a run of draws with the same program sets each
+                // unit once, where it used to be one glUniform1i per stage per draw.
+                for (unsigned stage = 0; stage < GlesProgram::MAXIMUM_SAMPLERS; ++stage) {
+                        if (program.SamplerLocation[stage] >= 0) {
+                                api.Uniform1i(program.SamplerLocation[stage], (GLint)stage);
+                        }
+                }
+                SamplerProgram = program.Program;
         }
         Apply_State();
         Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants);
         Bind_Textures(program);
 
-        // Vertex attributes.
+        // Vertex attributes: the geometry is described once and re-described only when the buffer,
+        // the layout, the stride or the base offset changes.
         for (GLuint location = 0; location < 8; ++location) {
                 bool used = false;
                 for (unsigned i = 0; i < layout.Count; ++i) {
                         if (layout.Attributes[i].Location == location) used = true;
                 }
                 if (!used) {
-                        api.DisableVertexAttribArray(location);
+                        State.EnableVertexAttribute(location, false);
                 }
         }
 
@@ -521,13 +570,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 if (UpVertexBuffer == 0) {
                         api.GenBuffers(1, &UpVertexBuffer);
                 }
-                api.BindBuffer(GL_ARRAY_BUFFER, UpVertexBuffer);
+                State.BindBuffer(GL_ARRAY_BUFFER, UpVertexBuffer);
                 if (bytes > UpVertexCapacity) {
                         api.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, call.UserVertices, GL_STREAM_DRAW);
                         UpVertexCapacity = bytes;
                 } else {
                         api.BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, call.UserVertices);
                 }
+                FrameWork.BufferUploads += 1;
+                FrameWork.BufferBytes += (unsigned)bytes;
                 vertexBuffer = UpVertexBuffer;
         } else {
                 PosixVertexBuffer9 *buffer = static_cast<PosixVertexBuffer9 *>(Streams[0]);
@@ -538,12 +589,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER);
                 baseOffset = StreamOffsets[0];
         }
-        api.BindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
         for (unsigned i = 0; i < layout.Count; ++i) {
                 const GlesShaders::Attribute &attribute = layout.Attributes[i];
-                api.EnableVertexAttribArray(attribute.Location);
-                api.VertexAttribPointer(attribute.Location, attribute.Components, attribute.Type, attribute.Normalised,
-                        (GLsizei)stride, (const void *)(uintptr_t)(baseOffset + attribute.Offset));
+                State.EnableVertexAttribute(attribute.Location, true);
+                State.VertexAttribPointer(attribute.Location, attribute.Components, attribute.Type,
+                        attribute.Normalised != 0, (GLsizei)stride, baseOffset + attribute.Offset, vertexBuffer);
         }
 
         const GLenum mode = primitive_mode(call.Type);
@@ -560,7 +610,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 }
                 const GLenum type = desc.Format == D3DFMT_INDEX32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
                 const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER);
-                api.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+                State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
                 const size_t indexSize = desc.Format == D3DFMT_INDEX32 ? 4 : 2;
                 const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
                 if (call.BaseVertex != 0) {
@@ -577,6 +627,10 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
         ++Draws;
         ++DrawsRecorded;
+        ++FrameWork.Draws;
+        if (call.Indexed) {
+                ++FrameWork.IndexedDraws;
+        }
         return D3D_OK;
 }
 
@@ -597,6 +651,9 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
+        if (FrameCpuStart <= 0.0) {
+                FrameCpuStart = now_seconds();
+        }
         GlesApi &api = Gl.Api();
         const float red = (float)((color >> 16) & 0xFF) / 255.0f;
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
@@ -616,7 +673,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 api.Clear(bits);
                 return D3D_OK;
         }
-        api.Enable(GL_SCISSOR_TEST);
+        State.ScissorTest(true);
         for (unsigned i = 0; i < count; ++i) {
                 const D3DRECT &rect = rects[i];
                 const int left = rect.x1 > 0 ? rect.x1 : 0;
@@ -626,10 +683,10 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 if (right <= left || bottom <= top) {
                         continue;
                 }
-                api.Scissor(left, top, right - left, bottom - top);
+                State.Scissor(left, top, right - left, bottom - top);
                 api.Clear(bits);
         }
-        api.Disable(GL_SCISSOR_TEST);
+        State.ScissorTest(false);
         return D3D_OK;
 }
 
@@ -652,8 +709,15 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                 Report_Context_Loss("Present");
                 return D3DERR_DEVICELOST;
         }
+        const double swapStart = now_seconds();
+        const double cpuMilliseconds = FrameCpuStart > 0.0 ? (swapStart - FrameCpuStart) * 1000.0 : 0.0;
+        Collect_Counters();
         ++PresentCount;
         Gl.Swap();
+        const double swapEnd = now_seconds();
+        Profiler.End_Frame(cpuMilliseconds, (swapEnd - swapStart) * 1000.0, swapEnd);
+        FrameWork.Clear();
+        FrameCpuStart = 0.0;
         return D3D_OK;
 }
 
@@ -703,7 +767,8 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
                 Parameters.BackBufferHeight, depth != NULL ? " with depth" : "");
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
-        Applied = AppliedState();
+        State.Forget_All_Bindings();
+        SamplerProgram = 0;
         std::string refusal;
         if (!Ensure_Context(refusal)) {
                 ++Refusals[refusal];
@@ -726,27 +791,31 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
         }
         GlesApi &api = Gl.Api();
         if (render_target == BackBuffer) {
-                api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+                State.BindFramebuffer(0);
         } else {
-                std::string refusal;
-                const GLuint framebuffer = Resources->Framebuffer(render_target, DepthStencil, source.width(), source.height(),
-                        refusal);
+                std::string framebufferRefusal;
+                const GLuint framebuffer = Resources->Framebuffer(render_target, DepthStencil, source.width(),
+                        source.height(), framebufferRefusal);
                 if (framebuffer == 0) {
-                        ++Refusals[refusal];
+                        ++Refusals[framebufferRefusal];
                         return D3DERR_INVALIDCALL;
                 }
-                api.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+                State.BindFramebuffer(framebuffer);
         }
         GLenum internal = 0, external = 0, type = 0;
         bool compressed = false;
         std::string refusal;
         if (!Gles_Format(source.format(), internal, external, type, compressed, refusal) || compressed) {
-                api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+                State.BindFramebuffer(0);
                 return D3DERR_INVALIDCALL;
         }
-        api.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        const double started = now_seconds();
         api.ReadPixels(0, 0, (GLsizei)source.width(), (GLsizei)source.height(), external, type, target.bytes());
-        api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        ++FrameWork.Readbacks;
+        FrameWork.ReadbackBytes += source.width() * source.height() * 4;
+        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
+        State.BindFramebuffer(0);
         target.markWritten();
         return D3D_OK;
 }
@@ -764,9 +833,85 @@ bool GlesDevice9::Is_Gpu_Surface(IDirect3DSurface9 *surface) const
                 && (desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) != 0;
 }
 
+bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect,
+        IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter)
+{
+        GlesApi &api = Gl.Api();
+        if (api.BlitFramebuffer == NULL || source == NULL || dest == NULL || Resources == NULL) {
+                return false;
+        }
+        // A destination nobody draws into is not a render target, and its CPU image is the copy the
+        // engine reads: only a surface whose usage says render target has the same "the GPU owns it
+        // until it is downloaded" contract the blit assumes.
+        if (!Is_Gpu_Surface(dest) || dest == DepthSurface) {
+                return false;
+        }
+        PosixSurface9 *from = static_cast<PosixSurface9 *>(source);
+        PosixSurface9 *to = static_cast<PosixSurface9 *>(dest);
+        PosixImage &source_image = from->image();
+        PosixImage &dest_image = to->image();
+        GLenum sourceInternal = 0, sourceExternal = 0, sourceType = 0, destInternal = 0, destExternal = 0, destType = 0;
+        bool sourceCompressed = false, destCompressed = false;
+        std::string refusal;
+        if (!Gles_Format(source_image.format(), sourceInternal, sourceExternal, sourceType, sourceCompressed, refusal)
+                || !Gles_Format(dest_image.format(), destInternal, destExternal, destType, destCompressed, refusal)
+                || sourceCompressed || destCompressed || sourceInternal != destInternal) {
+                return false;
+        }
+
+        // D3D rects name rows from the top, GL from the bottom: the y values are flipped here.
+        const int sourceWidth = (int)source_image.width();
+        const int sourceHeight = (int)source_image.height();
+        const int destWidth = (int)dest_image.width();
+        const int destHeight = (int)dest_image.height();
+        if (sourceWidth <= 0 || sourceHeight <= 0 || destWidth <= 0 || destHeight <= 0) {
+                return false;
+        }
+        const long srcLeft = source_rect != NULL ? source_rect->x1 : 0;
+        const long srcTop = source_rect != NULL ? source_rect->y1 : 0;
+        const long srcRight = source_rect != NULL ? source_rect->x2 : sourceWidth;
+        const long srcBottom = source_rect != NULL ? source_rect->y2 : sourceHeight;
+        const long dstLeft = dest_rect != NULL ? dest_rect->x1 : 0;
+        const long dstTop = dest_rect != NULL ? dest_rect->y1 : 0;
+        const long dstRight = dest_rect != NULL ? dest_rect->x2 : destWidth;
+        const long dstBottom = dest_rect != NULL ? dest_rect->y2 : destHeight;
+        if (srcRight <= srcLeft || srcBottom <= srcTop || dstRight <= dstLeft || dstBottom <= dstTop) {
+                return false;
+        }
+
+        GLuint readFramebuffer = 0;
+        if (source != BackBuffer) {
+                const GLuint framebuffer = Resources->Framebuffer(source, DepthStencil, sourceWidth, sourceHeight, refusal);
+                if (framebuffer == 0) {
+                        return false;
+                }
+                readFramebuffer = framebuffer;
+        }
+        const GLuint drawFramebuffer = Resources->Blit_Target(dest_image, refusal);
+        if (drawFramebuffer == 0) {
+                return false;
+        }
+
+        api.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+        api.BindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
+        const GLenum scaling = filter == D3DTEXF_POINT || filter == D3DTEXF_NONE ? GL_NEAREST : GL_LINEAR;
+        api.BlitFramebuffer((GLint)srcLeft, (GLint)(sourceHeight - srcBottom), (GLint)srcRight,
+                (GLint)(sourceHeight - srcTop), (GLint)dstLeft, (GLint)(destHeight - dstBottom), (GLint)dstRight,
+                (GLint)(destHeight - dstTop), GL_COLOR_BUFFER_BIT, scaling);
+        // The blit named the read and draw bindings itself; both are unknown to the cache now.
+        State.Invalidate_Framebuffer();
+        // The GL texture holds what was just written, so a later bind must not upload a stale CPU copy.
+        Resources->Mark_Uploaded(dest_image);
+        ++FrameWork.Blits;
+        return true;
+}
+
 RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
         IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter)
 {
+        if (Blit_To_Target(source, source_rect, dest, dest_rect, filter)) {
+                return D3D_OK;
+        }
         if (Is_Gpu_Surface(source)) {
                 const RenderResult download = GetRenderTargetData(source, source);
                 if (Render_Failed(download)) {
@@ -803,10 +948,14 @@ RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DS
                 return D3DERR_INVALIDCALL;
         }
         GlesApi &api = Gl.Api();
-        api.BindFramebuffer(GL_FRAMEBUFFER, 0);
-        api.PixelStorei(GL_PACK_ALIGNMENT, 1);
+        State.BindFramebuffer(0);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        const double started = now_seconds();
         api.ReadPixels(0, 0, (GLsizei)back->image().width(), (GLsizei)back->image().height(), GL_BGRA, GL_UNSIGNED_BYTE,
                 target.bytes());
+        ++FrameWork.Readbacks;
+        FrameWork.ReadbackBytes += back->image().width() * back->image().height() * 4;
+        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
         target.markWritten();
         return D3D_OK;
 }
