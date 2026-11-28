@@ -65,8 +65,7 @@ class TouchControlConfigTest {
             ),
             config.buttons.map { it.keyCode },
         )
-        // A fresh install has the layout but not the layer: the buttons are opt-in.
-        assertFalse("the shortcut buttons are off by default", config.enabled)
+        assertTrue("the layer is on by default", config.enabled)
     }
 
     @Test

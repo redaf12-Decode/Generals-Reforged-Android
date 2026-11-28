@@ -19,7 +19,6 @@
 package com.ports.zerohourreforged.ui.navigation
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
@@ -32,6 +31,10 @@ import androidx.compose.ui.unit.dp
  * add a dependency and its whole generated library. This is the same 24-unit grid the core icons use,
  * drawn here instead: a screen frame, a neck and a base. The bar tints it like any other icon, so the
  * fill colour is a placeholder.
+ *
+ * <p>The frame is four overlapping bars rather than a rectangle with a hole in it: a hole needs
+ * either a fill type or an inner subpath wound the other way, and four bars land on the same pixels
+ * with neither. Self-intersection is what the non-zero rule fills, so nothing here reads a path back.
  */
 internal val GraphicsDisplayIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -41,17 +44,27 @@ internal val GraphicsDisplayIcon: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f,
     ).apply {
-        // The frame is a filled rectangle with the screen cut out of it.
-        path(fill = SolidColor(Color.Black), pathFillType = PathFillType.EvenOdd) {
+        path(fill = SolidColor(Color.Black)) {
+            // Top and bottom bars, then the two sides: together an unfilled screen.
             moveTo(2.5f, 4f)
             lineTo(21.5f, 4f)
+            lineTo(21.5f, 6f)
+            lineTo(2.5f, 6f)
+            close()
+            moveTo(2.5f, 14f)
+            lineTo(21.5f, 14f)
             lineTo(21.5f, 16f)
             lineTo(2.5f, 16f)
             close()
-            moveTo(4.5f, 6f)
-            lineTo(19.5f, 6f)
-            lineTo(19.5f, 14f)
+            moveTo(2.5f, 6f)
+            lineTo(4.5f, 6f)
             lineTo(4.5f, 14f)
+            lineTo(2.5f, 14f)
+            close()
+            moveTo(19.5f, 6f)
+            lineTo(21.5f, 6f)
+            lineTo(21.5f, 14f)
+            lineTo(19.5f, 14f)
             close()
         }
         path(fill = SolidColor(Color.Black)) {
