@@ -73,8 +73,8 @@ get_file() { # url destination -> prints destination
   mkdir -p "$(dirname "$destination")"
   step "downloading $(basename "$destination")"
   local attempt
-  for attempt in 1 2 3; do
-    if curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$destination.part.$$"; then
+  for attempt in 1 2 3 4; do
+    if curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors "$url" -o "$destination.part.$$"; then
       # zlib.net answers with a 200 and a maintenance page when it is busy, which tar then rejects
       # as "not in gzip format" a step later, far from the cause.  Check the magic here instead.
       case "$destination" in
@@ -88,6 +88,8 @@ get_file() { # url destination -> prints destination
       esac
     fi
     rm -f "$destination.part.$$"
+    # That maintenance page lasts seconds, so a retry one round trip later asks again too early.
+    if [ "$attempt" -lt 4 ]; then sleep $((attempt * 10)); fi
   done
   if [ ! -e "$destination.part.$$" ]; then
     echo "[vendor] ERROR: could not download $url" >&2
