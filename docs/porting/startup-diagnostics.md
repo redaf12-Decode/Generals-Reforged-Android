@@ -283,15 +283,10 @@ are the technical detail that says which part of it spent the time.
 
 ### The 3.5 seconds inside the archive mount
 
-The second start named the next stage in one line as well:
-
-```
-STARTUP stage=SUBSYS result=ok ... subsystem=TheArchiveFileSystem init_ms=3543.2
-STARTUP stage=ARCHIVES result=ok ... TheArchiveFileSystem mounted
-```
-
-`TheArchiveFileSystem`'s `init()` is the mount: find every `*.big`, read its directory
-listing, and file every entry into the directory tree the engine resolves names through.
+The same start's report named the next stage: the archive mount took 1,941.4 ms, after
+`MODEL_CRC` and before the INI load.  `TheArchiveFileSystem`'s `init()` is the mount: find
+every `*.big`, read its directory listing, and file every entry into the directory tree
+the engine resolves names through.
 The archives hold a few megabytes of file *names* between them, and each name was read
 **one byte per `File::read` call**, because a name's length is not known until its NUL.
 Off Windows `File::read` is one `read(2)` per call - the engine builds without stdio
@@ -315,9 +310,11 @@ those two built for every component is gone.
 | the same archive mounted through the tree (open, parse, tree) | - | 13.7 ms |
 
 The "before" column is the old loop, run here over the same file through the same `File`,
-so the two sides differ only in how the bytes arrive. A device whose listing is 2.6 MB -
-the 3,543 ms above at the phone's measured 1.2 us a call - pays about 30 ms to parse it
-and about 90 ms to build the tree, instead of 3.5 s.
+so the two sides differ only in how the bytes arrive.  The two are syscall-bound at about
+1.2 us a byte on the phone and 1.3 us here, so the device's 1,941 ms is roughly 1.5 MB of
+listing; projected at the measured 28 MB/s of block parsing, that start pays about 18 ms
+to parse it and about 53 ms for the tree instead of 1.94 s.  A projection, not a
+measurement: the device column in the table further down says so.
 
 `Tests/test_bigindex.cpp` builds a synthetic archive and pins both halves: the entries,
 their offsets and their bytes read back through the game's own `getFileInfo`, `openFile`
@@ -389,7 +386,7 @@ unmeasured rather than guessed:
 | SDL initialization | not measured here | `SDL_INIT since_prev_ms` |
 | Window creation | not measured here | `ANDROID_WINDOW since_prev_ms` |
 | Engine initialization | 8528 ms, reported by the player, no breakdown | `ENGINE_INIT since_prev_ms`, then `SUBSYS` / `POSTPROCESS` / `INI_PROFILE` / `INI_CRC_FILE` / `MODEL_CRC` |
-| Archive mount | 3,543 ms reported inside `SUBSYS TheArchiveFileSystem` | `ARCHIVE_INDEX` `parse_ms` / `tree_ms`; host measurement 530 ms to 4.6 ms for 391 KB of listing, device not measured |
+| Archive mount | 1,941 ms, reported | `ARCHIVE_INDEX` `parse_ms` / `tree_ms`; host measurement 530 ms to 4.6 ms for 391 KB of listing, device not measured |
 | INI parse | not measured here | `INI_PROFILE parse_ms` against `open_ms`, `INI_SLOW_FILE` per file |
 | Model checksums | 15,408 ms for 9,555 models already cached (76% of the native start); 375 MB hashed again after every APK update | `MODEL_CRC` summary plus the eleven `MODEL_CRC_*` stage lines; host measurement 156 ms to 27 ms, device not measured |
 | Graphics initialization | not measured here | `GRAPHICS_DEVICE`, `SHADER_PIPELINE`, `GPU_FRAME`, `SWAPCHAIN` |
