@@ -101,22 +101,20 @@ void ArchiveFile::addFile(const AsciiString& path, const ArchivedFileInfo *fileI
 	temp = path;
 	temp.toLower();
 	AsciiString token;
-	AsciiString debugpath;
 
 	DetailedArchivedDirectoryInfo *dirInfo = &m_rootDirectory;
 
 	temp.nextToken(&token, "\\/");
 
 	while (token.getLength() > 0) {
-		if (dirInfo->m_directories.find(token) == dirInfo->m_directories.end()) 
-		{
-			dirInfo->m_directories[token].clear();
-			dirInfo->m_directories[token].m_directoryName = token;
-		}
+		// One lookup, not find-then-insert: the tree is built once per archive and a listing has
+		// thousands of paths through the same few folders.
+		std::pair<DetailedArchivedDirectoryInfoMap::iterator, Bool> added =
+			dirInfo->m_directories.insert(std::make_pair(token, DetailedArchivedDirectoryInfo()));
+		if (added.second)
+			added.first->second.m_directoryName = token;
 
-		debugpath.concat(token);
-		debugpath.concat('\\');
-		dirInfo = &(dirInfo->m_directories[token]);
+		dirInfo = &added.first->second;
 		temp.nextToken(&token, "\\/");
 	}
 

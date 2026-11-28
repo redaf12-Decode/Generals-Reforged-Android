@@ -368,7 +368,6 @@ void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, co
 		AsciiString path = *it;
 		path.toLower();
 		AsciiString token;
-		AsciiString debugpath;
 
 		ArchivedDirectoryInfo *dirInfo = &m_rootDirectory;
 
@@ -376,27 +375,20 @@ void ArchiveFileSystem::loadIntoDirectoryTree(const ArchiveFile *archiveFile, co
 		infoInPath = path.nextToken(&token, "\\/");
 
 		while (infoInPath && (!token.find('.') || path.find('.'))) {
-			ArchivedDirectoryInfoMap::iterator tempiter = dirInfo->m_directories.find(token);
-			if (tempiter == dirInfo->m_directories.end()) 
-			{
-				dirInfo->m_directories[token].clear();
-				dirInfo->m_directories[token].m_directoryName = token;
-			}
+			// One lookup per component, not find-then-insert: an archive's listing runs to thousands
+			// of paths through the same few folders.
+			std::pair<ArchivedDirectoryInfoMap::iterator, Bool> added =
+				dirInfo->m_directories.insert(std::make_pair(token, ArchivedDirectoryInfo()));
+			if (added.second)
+				added.first->second.m_directoryName = token;
 
-			dirInfo = &(dirInfo->m_directories[token]);
-			debugpath.concat(token);
-			debugpath.concat('\\');
+			dirInfo = &added.first->second;
 			infoInPath = path.nextToken(&token, "\\/");
 		}
 
 		// token is the filename, and dirInfo is the directory that this file is in.
-		if (dirInfo->m_files.find(token) == dirInfo->m_files.end() || overwrite) {
-			AsciiString path2;
-			path2 = debugpath;
-			path2.concat(token);
-//			DEBUG_LOG(("ArchiveFileSystem::loadIntoDirectoryTree - adding file %s, archived in %s\n", path2.str(), archiveFilename.str()));
+		if (overwrite || dirInfo->m_files.find(token) == dirInfo->m_files.end())
 			dirInfo->m_files[token] = archiveFilename;
-		}
 
 		it++;
 	}

@@ -3230,6 +3230,23 @@ if(ZH_GAME_DATA)
   set_tests_properties(test_bigfilesystem PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
 endif()
 
+# The BIG listing's parse cost, on a synthetic archive: the same file read a byte at a time (what the
+# reader used to do, and what put 3.5 seconds in TheArchiveFileSystem on a phone) and in blocks (what
+# it does now), with every entry then opened through the game's own path.  No game data needed.
+add_executable(test_bigindex ${TESTS}/test_bigindex.cpp ${TESTS}/test_bigfilesystem_stubs.cpp
+  ${ZH_POSIXLFS_SOURCES_NO_MAIN}
+  ${GE}/Source/Common/System/ArchiveFileSystem.cpp ${GE}/Source/Common/System/ArchiveFile.cpp
+  ${GE}/Source/Common/System/StreamingArchiveFile.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Win32Device/Common/Win32BIGFile.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/Win32Device/Common/Win32BIGFileSystem.cpp)
+target_include_directories(test_bigindex PRIVATE
+  $<TARGET_PROPERTY:gameengine,INCLUDE_DIRECTORIES> ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+target_compile_definitions(test_bigindex PRIVATE $<TARGET_PROPERTY:gameengine,COMPILE_DEFINITIONS>
+  ZH_EAGER_VTABLE_STUB_NO_POOL)
+set_target_properties(test_bigindex PROPERTIES CXX_STANDARD 17)
+target_link_libraries(test_bigindex PRIVATE test_harness wwlib wwdebug)
+add_test(NAME test_bigindex COMMAND test_bigindex)
+
 # The models and fork textures the multiplayer checksum hashes (Common/ModelChecksums.cpp), over the
 # real PosixLocalFileSystem, the real ArchiveFileSystem and the real XferCRC, with archives that
 # serve bytes from memory.  Two things are checked: what the checksum means (the loose master over

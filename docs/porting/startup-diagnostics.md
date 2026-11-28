@@ -109,7 +109,7 @@ The stages, in the order they appear:
 `NATIVE_MAIN` → `STORAGE` → `CRASH_HANDLER` → `OVERLAY` (`OVERLAY_VERIFY` when
 the marker is current, `OVERLAY_EXTRACT` when it is not) → `INSTALL_ROOT` →
 `READ_ONLY_ROOT` → `ONE_COPY_LOCK` → `GAMEMAIN` → `ENGINE_INIT` →
-`ASSET_LOAD` → `ARCHIVES` → `INI_LOAD` → `MAP_CACHE` → `GRAPHICS_DEVICE` →
+`ASSET_LOAD` → `ARCHIVE_INDEX` → `ARCHIVES` → `INI_LOAD` → `MAP_CACHE` → `GRAPHICS_DEVICE` →
 `GPU_WINDOW_CLAIM` → `SHADER_PIPELINE`/`GPU_FRAME` → `SWAPCHAIN` →
 `FIRST_FRAME` → `MAIN_LOOP`.
 
@@ -281,6 +281,56 @@ Read as a report, that line is *"Model cache validation: 15.4 seconds - 9,555 mo
 cached, none read"*, and it is the dominant stage of the start; the eleven lines above it
 are the technical detail that says which part of it spent the time.
 
+### The 3.5 seconds inside the archive mount
+
+The second start named the next stage in one line as well:
+
+```
+STARTUP stage=SUBSYS result=ok ... subsystem=TheArchiveFileSystem init_ms=3543.2
+STARTUP stage=ARCHIVES result=ok ... TheArchiveFileSystem mounted
+```
+
+`TheArchiveFileSystem`'s `init()` is the mount: find every `*.big`, read its directory
+listing, and file every entry into the directory tree the engine resolves names through.
+The archives hold a few megabytes of file *names* between them, and each name was read
+**one byte per `File::read` call**, because a name's length is not known until its NUL.
+Off Windows `File::read` is one `read(2)` per call - the engine builds without stdio
+buffering - so the listing cost one syscall per byte.
+
+**What it does now.** `Win32BIGFileSystem::openArchiveFile` parses the same bytes in the
+same order through a 64 KB block reader (`BigIndexReader`), which reads exactly as far as
+the listing reaches and no further, and stops where the byte-at-a-time loop stopped (a
+name that does not end within `_MAX_PATH`, or a listing that ends early, still leaves the
+archive out rather than parsing garbage). The tree it builds from those entries is
+unchanged, and `ArchiveFile::addFile` and `ArchiveFileSystem::loadIntoDirectoryTree` now
+insert each path component with one map lookup instead of `find` followed by
+`operator[]`, which is the same tree for half the lookups; the unused `debugpath` string
+those two built for every component is gone.
+
+**Host measurement** (x86, tmpfs; the ratio is the result, the milliseconds are not):
+
+| | before | after |
+| --- | --- | --- |
+| 8,000 entries, 391 KB of listing: the parse | 503-536 ms, one `read` per byte | 4.5-4.9 ms, blocks of 64 KB |
+| the same archive mounted through the tree (open, parse, tree) | - | 13.7 ms |
+
+The "before" column is the old loop, run here over the same file through the same `File`,
+so the two sides differ only in how the bytes arrive. A device whose listing is 2.6 MB -
+the 3,543 ms above at the phone's measured 1.2 us a call - pays about 30 ms to parse it
+and about 90 ms to build the tree, instead of 3.5 s.
+
+`Tests/test_bigindex.cpp` builds a synthetic archive and pins both halves: the entries,
+their offsets and their bytes read back through the game's own `getFileInfo`, `openFile`
+and `doesFileExist`, a block parse several times cheaper than the same bytes one at a
+time, and a truncated listing, a file that is not an archive, an impossible entry count
+and an over-long name each left out instead of parsed.
+
+`ARCHIVE_INDEX` is written at the end of the mount with what it cost and how much it read:
+
+```
+STARTUP stage=ARCHIVE_INDEX result=ok ... archives=21 entries=118000 listing_kb=2600 parse_ms=31.4 tree_ms=88.2
+```
+
 **Two hot spots in the INI parser.**  Both were measured against the code they
 replace, on this machine (an x86 host; a phone's libc differs in absolute numbers,
 not in the ratio):
@@ -315,7 +365,11 @@ whether the token is accepted at all.  No mismatch.
 3. `INI_PROFILE` - if `parse_ms` dominates `open_ms`, the parser is the cost and
    `INI_SLOW_FILE` names the file; if `open_ms` dominates, it is the file system
    (archive lookup, decompression) and the archive is the subject.
-4. `MODEL_CRC` - the summary line first: a large `read` on a second or later launch means
+4. `ARCHIVE_INDEX` - `parse_ms` is the listings' parse and `tree_ms` the directory tree
+   built from them; `listing_kb` against `entries` says whether the mount is reading names
+   or doing something else.  On a start before this change the same work was reported as
+   `SUBSYS TheArchiveFileSystem init_ms=` and split nowhere.
+5. `MODEL_CRC` - the summary line first: a large `read` on a second or later launch means
    the cache is not being reused.  Then the eleven stage lines under it: `_FILE_METADATA
    metadata_ops=` should be the number of source files (about twenty), never the number of
    models, and `_MODEL_ENUMERATION` should be the only stage that walks a folder.
@@ -335,6 +389,7 @@ unmeasured rather than guessed:
 | SDL initialization | not measured here | `SDL_INIT since_prev_ms` |
 | Window creation | not measured here | `ANDROID_WINDOW since_prev_ms` |
 | Engine initialization | 8528 ms, reported by the player, no breakdown | `ENGINE_INIT since_prev_ms`, then `SUBSYS` / `POSTPROCESS` / `INI_PROFILE` / `INI_CRC_FILE` / `MODEL_CRC` |
+| Archive mount | 3,543 ms reported inside `SUBSYS TheArchiveFileSystem` | `ARCHIVE_INDEX` `parse_ms` / `tree_ms`; host measurement 530 ms to 4.6 ms for 391 KB of listing, device not measured |
 | INI parse | not measured here | `INI_PROFILE parse_ms` against `open_ms`, `INI_SLOW_FILE` per file |
 | Model checksums | 15,408 ms for 9,555 models already cached (76% of the native start); 375 MB hashed again after every APK update | `MODEL_CRC` summary plus the eleven `MODEL_CRC_*` stage lines; host measurement 156 ms to 27 ms, device not measured |
 | Graphics initialization | not measured here | `GRAPHICS_DEVICE`, `SHADER_PIPELINE`, `GPU_FRAME`, `SWAPCHAIN` |

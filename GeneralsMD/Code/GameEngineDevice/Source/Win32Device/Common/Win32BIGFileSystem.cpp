@@ -49,6 +49,7 @@
 #include "Common/Registry.h"
 #include "Common/EarlyOptions.h"
 #include "Common/EarlyCommandLine.h"
+#include "Lib/Clock.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <algorithm>
@@ -62,6 +63,95 @@
 #endif
 
 static const char *BIGFileIdentifier = "BIGF";
+
+#if defined(ZH_PLATFORM_ANDROID)
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+#endif
+
+namespace {
+
+/** The archive's directory listing, read a block at a time.
+ *
+ *  File::read is one read(2) per call off Windows - the engine builds without stdio buffering - and
+ *  this listing used to be parsed one byte per call, because a name's length is not known until its
+ *  NUL.  Twenty-odd archives hold a few megabytes of names between them: measured at 1.2 us a call,
+ *  that is the seconds the start-up log spends in TheArchiveFileSystem.  The bytes parsed here are
+ *  the same bytes in the same order; only how they arrive changed. */
+class BigIndexReader
+{
+public:
+	explicit BigIndexReader( File *file ) :
+		m_file( file ), m_pos( 0 ), m_end( 0 ), m_bad( file == NULL ), m_consumed( 0 )
+	{
+		m_block.resize( 64 * 1024 );
+	}
+
+	/// Exactly count bytes, or FALSE when the file ends first.
+	Bool read( void *destination, Int count )
+	{
+		char *out = (char *)destination;
+		while (count > 0) {
+			if (m_pos == m_end && !refill())
+				return FALSE;
+			const size_t available = m_end - m_pos;
+			const size_t take = (size_t)count < available ? (size_t)count : available;
+			memcpy( out, &m_block[ m_pos ], take );
+			m_pos += take;
+			m_consumed += (long long)take;
+			out += take;
+			count -= (Int)take;
+		}
+		return TRUE;
+	}
+
+	/// Up to and including the NUL, which is not stored: destination is NUL-terminated.  FALSE when
+	/// the name does not end within maxLength - 1 characters or the file does first, which is the
+	/// same limit the byte-at-a-time loop had.
+	Bool readName( char *destination, Int maxLength )
+	{
+		Int length = 0;
+		for (;;) {
+			if (m_pos == m_end && !refill())
+				return FALSE;
+			const char c = m_block[ m_pos++ ];
+			++m_consumed;
+			if (c == 0) {
+				destination[ length ] = 0;
+				return TRUE;
+			}
+			if (length >= maxLength - 1)
+				return FALSE;
+			destination[ length++ ] = c;
+		}
+	}
+
+	/// How many bytes the listing occupied, for the start-up line: its real size, block reads aside.
+	long long bytesConsumed() const { return m_consumed; }
+
+private:
+	Bool refill()
+	{
+		if (m_bad)
+			return FALSE;
+		const Int got = m_file->read( &m_block[ 0 ], (Int)m_block.size() );
+		if (got <= 0) {
+			m_bad = TRUE;
+			return FALSE;
+		}
+		m_pos = 0;
+		m_end = (size_t)got;
+		return TRUE;
+	}
+
+	File *m_file;
+	std::vector<char> m_block;
+	size_t m_pos;
+	size_t m_end;
+	Bool m_bad;
+	long long m_consumed;
+};
+
+}  // namespace
 
 // What makes a folder the base game's.  Textures.big is where the shell map's ground comes from,
 // and an uninstalled copy takes it away while leaving its registry key behind.
@@ -160,6 +250,22 @@ static Bool isReforgedArchive(const AsciiString &path)
 // correct install has no other pair, so nothing changes for it.
 static std::vector<AsciiString> theBaseGameTwins;
 
+// What init() spent on the archives' listings, for the start-up line: the archives opened, the entries
+// in them, and the bytes read to parse those entries.  The listing used to be read a byte at a time.
+static int theArchivesOpened = 0;
+static long long theIndexEntries = 0;
+static long long theIndexBytes = 0;
+static long long theIndexTicks = 0;
+// And what the directory tree built from those entries cost, which is the other half of the mount.
+static long long theTreeTicks = 0;
+
+/** Clock_Ticks as milliseconds, for the start-up line. */
+static Real bigIndexMs( long long ticks )
+{
+	const long long rate = Clock_Ticks_Per_Second();
+	return rate > 0 ? (Real)( (double)ticks * 1000.0 / (double)rate ) : 0.0f;
+}
+
 static Bool isBaseGameTwin(const AsciiString &path)
 {
 	const char *name = strrchr(path.str(), '\\');
@@ -181,6 +287,12 @@ void Win32BIGFileSystem::init() {
 	if (TheLocalFileSystem == NULL) {
 		return;
 	}
+
+	theArchivesOpened = 0;
+	theIndexEntries = 0;
+	theIndexBytes = 0;
+	theIndexTicks = 0;
+	theTreeTicks = 0;
 
 	theClassicGraphics = getEarlyOptionBool("ClassicGraphics", true);
 	theDetailedModels = getEarlyOptionBool("DetailedModels", true);
@@ -224,42 +336,42 @@ void Win32BIGFileSystem::init() {
       GetStringFromGeneralsRegistry("", "InstallPath", installPath );
       if (!installPath.isEmpty() && !installPath.endsWith("\\"))
       {
-        installPath.concat("\\");
+	installPath.concat("\\");
       }
       if (!installPath.isEmpty() && !holdsBaseGameArchives(installPath.str()))
       {
-        AsciiString firstDecade = installPath;
-        firstDecade.concat(FIRST_DECADE_GENERALS_FOLDER);
-        if (holdsBaseGameArchives(firstDecade.str()))
-        {
-          installPath = firstDecade;
-        }
+	AsciiString firstDecade = installPath;
+	firstDecade.concat(FIRST_DECADE_GENERALS_FOLDER);
+	if (holdsBaseGameArchives(firstDecade.str()))
+	{
+	  installPath = firstDecade;
+	}
       }
       // An uninstalled retail or First Decade copy leaves its key behind, and trusting it loaded
       // no base archive at all: the water and the ground came up magenta and black on the shell map.
       if (installPath.isEmpty() || !holdsBaseGameArchives(installPath.str()))
       {
-        DEBUG_LOG(("Win32BIGFileSystem::init - no base game archives in the registered folder '%s'\n", installPath.str()));
-        installPath.clear();
-        for (Int i = 0; i < (Int)ARRAY_SIZE(BASE_GAME_DIRECTORIES) && installPath.isEmpty(); i++)
-        {
-          if (holdsBaseGameArchives(BASE_GAME_DIRECTORIES[i]))
-          {
-            installPath = BASE_GAME_DIRECTORIES[i];
-          }
-        }
+	DEBUG_LOG(("Win32BIGFileSystem::init - no base game archives in the registered folder '%s'\n", installPath.str()));
+	installPath.clear();
+	for (Int i = 0; i < (Int)ARRAY_SIZE(BASE_GAME_DIRECTORIES) && installPath.isEmpty(); i++)
+	{
+	  if (holdsBaseGameArchives(BASE_GAME_DIRECTORIES[i]))
+	  {
+	    installPath = BASE_GAME_DIRECTORIES[i];
+	  }
+	}
       }
       if (installPath.isEmpty())
       {
-        reportMissingBaseGame();
+	reportMissingBaseGame();
       }
       else
       {
-        // Loaded second on purpose: loadIntoDirectoryTree does not overwrite, so the
-        // Zero Hour bigs already in the tree win over the base game's copies.
-        DEBUG_LOG(("Win32BIGFileSystem::init - loading the base game's archives from '%s'\n", installPath.str()));
-        loadBigFilesFromDirectory(installPath, "*.big");
-        m_baseGameDirectory = installPath;
+	// Loaded second on purpose: loadIntoDirectoryTree does not overwrite, so the
+	// Zero Hour bigs already in the tree win over the base game's copies.
+	DEBUG_LOG(("Win32BIGFileSystem::init - loading the base game's archives from '%s'\n", installPath.str()));
+	loadBigFilesFromDirectory(installPath, "*.big");
+	m_baseGameDirectory = installPath;
       }
     }
 
@@ -292,6 +404,17 @@ void Win32BIGFileSystem::init() {
 		mountOverRetail(art, m_reforgedArt[i]);
 	}
 	m_reforgedArt.clear();
+
+	// One line for the whole mount, so the start-up log says how much of TheArchiveFileSystem's time
+	// was the archives' listings and how much of it was the tree built from them.
+	char detail[192];
+	snprintf(detail, ARRAY_SIZE(detail), "archives=%d entries=%lld listing_kb=%lld parse_ms=%.1f tree_ms=%.1f",
+		theArchivesOpened, theIndexEntries, theIndexBytes / 1024, bigIndexMs(theIndexTicks),
+		bigIndexMs(theTreeTicks));
+	DEBUG_LOG(("Win32BIGFileSystem::init - %s\n", detail));
+	#if defined(ZH_PLATFORM_ANDROID)
+	AndroidStartupStage("ARCHIVE_INDEX", "ok", detail);
+	#endif
 }
 
 void Win32BIGFileSystem::reset() {
@@ -341,6 +464,7 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	// from a Win32BIGFile that had just been made. A directory of files that are not archives
 	// leaked one per file.
 	ArchiveFile *archiveFile = NEW Win32BIGFile;
+	const long long openTicks = Clock_Ticks();
 
 	// read in the file size.
 	fp->read(&archiveFileSize, 4);
@@ -378,11 +502,23 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 	// read in each directory listing.
 	ArchivedFileInfo *fileInfo = NEW ArchivedFileInfo;
 
+	// In blocks, not a byte at a time: see BigIndexReader.  A listing that ends early is the broken
+	// download the size check above cannot see, and it is refused the way a too-long name always was.
+	BigIndexReader listing(fp);
+
 	for (Int i = 0; i < numLittleFiles; ++i) {
-		Int filesize = 0;
+		char entry[8];
+		if (!listing.read(entry, 8)) {
+			DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s ends inside its listing at entry %d, left out\n", filename, i));
+			delete fileInfo;
+			delete archiveFile;
+			fp->close();
+			return NULL;
+		}
 		Int fileOffset = 0;
-		fp->read(&fileOffset, 4);
-		fp->read(&filesize, 4);
+		Int filesize = 0;
+		memcpy(&fileOffset, entry, 4);
+		memcpy(&filesize, entry + 4, 4);
 
 		filesize = ntohl(filesize);
 		fileOffset = ntohl(fileOffset);
@@ -390,20 +526,17 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 		fileInfo->m_archiveFilename = archiveFileName;
 		fileInfo->m_offset = fileOffset;
 		fileInfo->m_size = filesize;
-		
+
 		// read in the path name of the file.
-		Int pathIndex = -1;
-		do {
-			++pathIndex;
-			if (pathIndex >= _MAX_PATH - 1 || fp->read(buffer + pathIndex, 1) != 1) {
-				// a name longer than any path, or the file ending inside one: the same broken download
-				DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s is damaged at entry %d, left out\n", filename, i));
-				delete fileInfo;
-				delete archiveFile;
-				fp->close();
-				return NULL;
-			}
-		} while (buffer[pathIndex] != 0);
+		if (!listing.readName(buffer, _MAX_PATH)) {
+			// a name longer than any path, or the file ending inside one: the same broken download
+			DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s is damaged at entry %d, left out\n", filename, i));
+			delete fileInfo;
+			delete archiveFile;
+			fp->close();
+			return NULL;
+		}
+		Int pathIndex = (Int)strlen(buffer);
 
 		Int filenameIndex = pathIndex;
 		// the index test first: a name with no separator used to read buffer[-1] before the test stopped it
@@ -418,13 +551,15 @@ ArchiveFile * Win32BIGFileSystem::openArchiveFile(const Char *filename) {
 		AsciiString path;
 		path = buffer;
 
-		AsciiString debugpath;
-		debugpath = path;
-		debugpath.concat(fileInfo->m_filename);
-//		DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - adding file %s to archive file %s, file number %d\n", debugpath.str(), fileInfo->m_archiveFilename.str(), i));
-
 		archiveFile->addFile(path, fileInfo);
 	}
+
+	theIndexEntries += numLittleFiles;
+	theIndexBytes += listing.bytesConsumed();
+	theIndexTicks += Clock_Ticks() - openTicks;
+	++theArchivesOpened;
+	DEBUG_LOG(("Win32BIGFileSystem::openArchiveFile - %s: %d entries, %lld bytes of listing, %.1f ms\n",
+		filename, numLittleFiles, listing.bytesConsumed(), bigIndexMs(Clock_Ticks() - openTicks)));
 
 	archiveFile->attachFile(fp);
 
@@ -513,7 +648,9 @@ Bool Win32BIGFileSystem::loadBigFilesFromDirectory(AsciiString dir, AsciiString 
 
 		if (archiveFile != NULL) {
 			DEBUG_LOG(("Win32BIGFileSystem::loadBigFilesFromDirectory - loading %s into the directory tree.\n", (*it).str()));
+			const long long treeTicks = Clock_Ticks();
 			loadIntoDirectoryTree(archiveFile, *it, overwrite);
+			theTreeTicks += Clock_Ticks() - treeTicks;
 			m_archiveFileMap[(*it)] = archiveFile;
 			DEBUG_LOG(("Win32BIGFileSystem::loadBigFilesFromDirectory - %s inserted into the archive file map.\n", (*it).str()));
 			actuallyAdded = TRUE;
