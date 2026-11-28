@@ -229,6 +229,7 @@
     <string name="native_missing_game_folder">تحتاج Zero Hour Reforged إلى مجلد لعبتها. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
     <!-- الوجهات الثلاث لشريط التنقل السفلي. -->
     <string name="nav_home">الرئيسية</string>
+    <string name="nav_graphics">الرسومات</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="nav_help">المساعدة</string>
 
@@ -350,12 +351,46 @@
     <string name="touch_debug_no_folder">اختر مجلد اللعبة أولًا: تُشغَّل الطبقة بملف داخل المجلد.</string>
 
 
-    <string name="graphics_title">الرسومات</string>
+    <string name="graphics_title">محرك الرسومات</string>
     <string name="help_graphics_title">محرك الرسومات</string>
     <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة.</string>
     <string name="graphics_backend_body">اختر المحرك الذي ترسم به اللعبة. Vulkan هو الافتراضي. يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
+    <string name="graphics_restart_note">يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة. أما اللعبة العاملة فتحتفظ بالمحرك الذي أنشأته.</string>
+
+    <string name="graphics_resolution_title">دقة العرض</string>
+    <string name="graphics_resolution_body">الحجم الذي ترسم به اللعبة. تُكبَّر الصورة لتملأ الشاشة، فالحجم الأصغر يرسم بكسلات أقل ويبدو أنعم، والأكبر أحدّ وأبطأ. «تلقائي» يرسم بحجم الشاشة نفسه، وهو ما كانت تفعله اللعبة قبل وجود هذا الإعداد.</string>
+    <string name="graphics_resolution_auto">تلقائي — حجم الشاشة (موصى به)</string>
+    <string name="graphics_resolution_vga">640 × 480 — دقة منخفضة (4:3)</string>
+    <string name="graphics_resolution_svga">800 × 600 — منخفضة (4:3)</string>
+    <string name="graphics_resolution_xga">1024 × 768 — متوسطة (4:3)</string>
+    <string name="graphics_resolution_xga_plus">1152 × 864 — متوسطة موسّعة (4:3)</string>
+    <string name="graphics_resolution_hd">1280 × 720 — عالية 720p (16:9)</string>
+    <string name="graphics_resolution_wxga">1280 × 800 — عريضة (16:10)</string>
+    <string name="graphics_resolution_sxga_minus">1280 × 960 — مربّعة (4:3)</string>
+    <string name="graphics_resolution_sxga">1280 × 1024 — مكتبية (5:4)</string>
+    <string name="graphics_resolution_fwxga">1366 × 768 — عريضة (16:9)</string>
+    <string name="graphics_resolution_wxga_plus">1440 × 900 — عريضة موسّعة (16:10)</string>
+    <string name="graphics_resolution_hd_plus">1600 × 900 — عالية موسّعة (16:9)</string>
+    <string name="graphics_resolution_uxga">1600 × 1200 — كبيرة (4:3)</string>
+    <string name="graphics_resolution_wsxga_plus">1680 × 1050 — عريضة فائقة (16:10)</string>
+    <string name="graphics_resolution_fhd">1920 × 1080 — كاملة 1080p (16:9)</string>
+    <string name="graphics_resolution_wuxga">1920 × 1200 — كبيرة عريضة (16:10)</string>
+    <string name="graphics_resolution_qhd">2560 × 1440 — فائقة 1440p (16:9)</string>
+    <string name="graphics_resolution_uhd">3840 × 2160 — فائقة 4K (16:9)</string>
+
+    <string name="graphics_tests_title">اختبارات الرسومات</string>
+    <string name="graphics_tests_body">كل اختبار يشغّل ذلك المحرك فعليًا، ويرسم إطارًا ويعرضه. والاختبار لا يغيّر محرك اللعبة أبدًا: الاختيار أعلاه هو الذي يغيّره.</string>
+    <string name="graphics_test_action_vulkan">اختبار Vulkan</string>
+    <string name="graphics_test_action_gles">اختبار GLES</string>
+    <string name="graphics_test_not_tested">لم يُختبر بعد</string>
+    <string name="graphics_test_testing">جارٍ الاختبار…</string>
+    <string name="graphics_test_passed">ناجح</string>
+    <string name="graphics_test_failed">فشل</string>
+    <string name="graphics_test_unsupported">غير مدعوم على هذا الجهاز</string>
+    <string name="help_graphics_resolution_title">دقة العرض</string>
+    <string name="help_graphics_resolution_body">تبني اللعبة إطارها بهذا الحجم ثم يكبّره العارض إلى الشاشة، تمامًا كنافذة سطح مكتب بهذا الحجم تُعرض على شاشة كاملة. الحجمان 640 × 480 و800 × 600 هما الحجمان الكلاسيكيان وهما الأسرع؛ أما 1920 × 1080 وما فوق فبتكلفة بكسلات شاشة كاملة. «تلقائي» هو الشاشة نفسها وهو الافتراضي.</string>
 
     <string name="compat_check_gles">OpenGL ES</string>
     <string name="compat_detail_gles_ok">الجهاز يبلّغ عن OpenGL ES %1$s.</string>

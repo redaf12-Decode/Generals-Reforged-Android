@@ -27,12 +27,15 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
 
 /**
- * The launcher's Settings page: the three groups of preferences the launcher itself owns.
+ * The launcher's Settings page: the preferences the launcher itself owns.
  *
  * <p>Three sections, each one question: which language the launcher speaks, how it looks, and
- * which of the touchscreen's layers are on. Both
- * were previously stacked under the game's own cards on a single scrolling page, which made a
- * preference read as a step of the installation.
+ * which of the touchscreen's layers are on. They were previously stacked under the game's own cards
+ * on a single scrolling page, which made a preference read as a step of the installation.
+ *
+ * <p>OpenGL ES and Vulkan were the fourth section and have their own destination now
+ * ([GraphicsPage]): they are handed to the engine before it makes its window, which makes them a
+ * property of the game rather than of the launcher.
  *
  * <p>Each section carries a "?" rather than a paragraph. The appearance one has to explain that
  * wallpaper colours need Android 12 and otherwise leave the gold theme alone; the language one has
@@ -43,11 +46,6 @@ import com.ports.zerohourreforged.ui.theme.AppearanceMode
  *   case the section is not drawn at all.
  * @param languageEnabled false while the game data is being copied, when recreating the Activity
  *   would interrupt it.
- * @param graphicsResults the per-backend probe reports, and `graphicsTesting`/`onTestGraphics` the
- *   running test and its trigger. The Graphics section no longer draws the tests, so these three
- *   are carried through unchanged rather than removed: the launcher still collects the reports and
- *   `SetupActivity.onTestGraphics` still starts `GraphicsProbeActivity`, so showing them again is a
- *   change to `GraphicsSection` alone.
  */
 @Composable
 internal fun ColumnScope.SettingsPage(
@@ -57,11 +55,6 @@ internal fun ColumnScope.SettingsPage(
     language: String,
     onLanguageChange: (String) -> Unit,
     languageEnabled: Boolean,
-    graphicsBackend: String,
-    graphicsResults: Map<String, String>,
-    graphicsTesting: String?,
-    onGraphicsBackendChange: (String) -> Unit,
-    onTestGraphics: (String) -> Unit,
     touchButtonsEnabled: Boolean,
     toolboxEnabled: Boolean,
     onTouchButtonsChange: (Boolean) -> Unit,
@@ -83,19 +76,6 @@ internal fun ColumnScope.SettingsPage(
             current = language,
             onLanguageChange = onLanguageChange,
             enabled = languageEnabled,
-        )
-    }
-
-    SectionContainer(
-        title = stringResource(R.string.graphics_title),
-        help = HelpTopic(
-            title = R.string.help_graphics_title,
-            body = R.string.help_graphics_body,
-        ),
-    ) {
-        GraphicsSection(
-            backend = graphicsBackend,
-            onBackendChange = onGraphicsBackendChange,
         )
     }
 

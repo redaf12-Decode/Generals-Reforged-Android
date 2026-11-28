@@ -27,11 +27,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.theme.spacing
 
@@ -40,23 +42,26 @@ internal const val GRAPHICS_BACKEND_VULKAN = "vulkan"
 internal const val GRAPHICS_BACKEND_GLES = "gles"
 
 /**
- * The Graphics section: which backend the game renders with.
+ * The renderer: which backend the game draws with, and each backend's own test.
  *
- * <p>The choice is a pair of exclusive rows, not a switch, because neither backend is "on": both
- * are always built into the game and exactly one is used per launch.
- *
- * <p>The section deliberately offers no per-backend test. The tests themselves are kept and still
- * work end to end - the launcher holds their reports, `SetupActivity.onTestGraphics` starts
- * `GraphicsProbeActivity`, and the native probe runs the chosen device - they are simply not drawn
- * here. Nothing that reaches a device was removed: the compatibility screen's native checks and
- * the probe's own report are what a failing device is diagnosed with.
+ * <p>The choice is a pair of exclusive rows, not a switch, because neither backend is "on": both are
+ * always built into the game and exactly one is used per launch. Under each row is that backend's
+ * last test: the verdict, what the probe reported, and the action that runs it again. The test is
+ * per backend and never touches the saved choice - a device that fails GLES can still be told to use
+ * Vulkan, and a player who only wants to know whether GLES would work can ask without switching.
  *
  * @param backend the saved choice, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param results each backend's stored probe report, keyed by backend.
+ * @param testing the backend whose test is running, or null.
+ * @param onTest called with the backend whose test button was pressed.
  */
 @Composable
 internal fun GraphicsSection(
     backend: String,
     onBackendChange: (String) -> Unit,
+    results: Map<String, String>,
+    testing: String?,
+    onTest: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -68,32 +73,120 @@ internal fun GraphicsSection(
             style = MaterialTheme.typography.bodyMedium,
         )
         BackendChoice(
-            label = stringResource(R.string.graphics_backend_vulkan),
+            backend = GRAPHICS_BACKEND_VULKAN,
             selected = backend == GRAPHICS_BACKEND_VULKAN,
-            onSelect = { onBackendChange(GRAPHICS_BACKEND_VULKAN) },
+            onSelect = onBackendChange,
+            label = stringResource(R.string.graphics_backend_vulkan),
+            testLabel = stringResource(R.string.graphics_test_action_vulkan),
+            report = results[GRAPHICS_BACKEND_VULKAN],
+            testing = testing,
+            onTest = onTest,
         )
         BackendChoice(
-            label = stringResource(R.string.graphics_backend_gles),
+            backend = GRAPHICS_BACKEND_GLES,
             selected = backend == GRAPHICS_BACKEND_GLES,
-            onSelect = { onBackendChange(GRAPHICS_BACKEND_GLES) },
+            onSelect = onBackendChange,
+            label = stringResource(R.string.graphics_backend_gles),
+            testLabel = stringResource(R.string.graphics_test_action_gles),
+            report = results[GRAPHICS_BACKEND_GLES],
+            testing = testing,
+            onTest = onTest,
+        )
+        Text(
+            text = stringResource(R.string.graphics_tests_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = stringResource(R.string.graphics_restart_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
+/** One backend: the radio row that selects it, then its test's verdict, report and action. */
 @Composable
-private fun BackendChoice(label: String, selected: Boolean, onSelect: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .padding(vertical = MaterialTheme.spacing.small),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
-        )
+private fun BackendChoice(
+    backend: String,
+    selected: Boolean,
+    onSelect: (String) -> Unit,
+    label: String,
+    testLabel: String,
+    report: String?,
+    testing: String?,
+    onTest: (String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(backend) })
+                .padding(vertical = MaterialTheme.spacing.small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = selected, onClick = null)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = RADIO_COLUMN_WIDTH),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = verdictText(backend, report, testing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = verdictColour(backend, report, testing),
+                )
+                val detail = graphicsTestDetail(report)
+                if (detail != null && testing != backend) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            TextButton(onClick = { onTest(backend) }, enabled = testing == null) {
+                Text(text = testLabel)
+            }
+        }
     }
 }
+
+/** "Not tested yet", "Testing…", "Passed", "Failed" or "Not supported on this device". */
+@Composable
+private fun verdictText(backend: String, report: String?, testing: String?): String {
+    if (testing == backend) {
+        return stringResource(R.string.graphics_test_testing)
+    }
+    return when (graphicsTestVerdict(report)) {
+        GraphicsTestVerdict.NOT_TESTED -> stringResource(R.string.graphics_test_not_tested)
+        GraphicsTestVerdict.TESTING -> stringResource(R.string.graphics_test_testing)
+        GraphicsTestVerdict.PASSED -> stringResource(R.string.graphics_test_passed)
+        GraphicsTestVerdict.FAILED -> stringResource(R.string.graphics_test_failed)
+        GraphicsTestVerdict.UNSUPPORTED -> stringResource(R.string.graphics_test_unsupported)
+    }
+}
+
+/** A failure is the error colour, a pass the accent, and everything else the quiet text colour. */
+@Composable
+private fun verdictColour(backend: String, report: String?, testing: String?): androidx.compose.ui.graphics.Color {
+    if (testing == backend) {
+        return MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    return when (graphicsTestVerdict(report)) {
+        GraphicsTestVerdict.PASSED -> MaterialTheme.colorScheme.primary
+        GraphicsTestVerdict.FAILED, GraphicsTestVerdict.UNSUPPORTED -> MaterialTheme.colorScheme.error
+        GraphicsTestVerdict.NOT_TESTED, GraphicsTestVerdict.TESTING -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+/** The radio button's own width plus the gap after it, so the status sits under the label. */
+private val RADIO_COLUMN_WIDTH = 60.dp

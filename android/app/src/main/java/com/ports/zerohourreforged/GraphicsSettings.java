@@ -21,6 +21,7 @@ public final class GraphicsSettings {
 
     private static final String PREFERENCES = "graphics";
     private static final String KEY_BACKEND = "backend";
+    private static final String KEY_RESOLUTION = "resolution";
     private static final String KEY_RESULT_PREFIX = "result_";
 
     private GraphicsSettings() {
@@ -35,6 +36,21 @@ public final class GraphicsSettings {
     public static void setBackend(Context context, String backend) {
         preferences(context).edit()
                 .putString(KEY_BACKEND, GraphicsBackendValue.normalise(backend))
+                .apply();
+    }
+
+    /**
+     * The render size the game should draw at, a [DisplayResolution] key or
+     * [DisplayResolution#AUTO] (the default) for the panel's own resolution.
+     */
+    public static String resolution(Context context) {
+        return DisplayResolution.normalise(
+                preferences(context).getString(KEY_RESOLUTION, DisplayResolution.AUTO));
+    }
+
+    public static void setResolution(Context context, String resolution) {
+        preferences(context).edit()
+                .putString(KEY_RESOLUTION, DisplayResolution.normalise(resolution))
                 .apply();
     }
 

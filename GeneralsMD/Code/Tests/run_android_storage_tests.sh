@@ -30,6 +30,7 @@ SOURCES=(
     "$SRC/LogFiles.java"
     "$SRC/GameRunJournal.java"
     "$SRC/LaunchArguments.java"
+    "$SRC/DisplayResolution.java"
     "$TEST"
 )
 

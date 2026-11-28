@@ -27,7 +27,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.ports.zerohourreforged.R
 
 /**
- * The three destinations of the launcher's bottom bar.
+ * The four destinations of the launcher's bottom bar.
  *
  * <p>An enum rather than three booleans or three hand-built bar items, because the bar, the screen
  * switch and the saved selection all have to agree on the same set: a member added here appears in
@@ -37,6 +37,7 @@ import com.ports.zerohourreforged.R
  * <p>Icons come from Material's `icons-core` set (Home, Settings, Info), which Compose already
  * ships, so the bar adds no dependency and no new artwork. They are the same three shapes the
  * reference launcher draws with its own vectors: a house, a gear, and a circled information mark.
+ * Graphics has its own display glyph ([GraphicsDisplayIcon]) because the core set has no screen.
  *
  * @property labelRes the short label drawn under the icon.
  * @property icon the icon drawn above it.
@@ -47,6 +48,9 @@ internal enum class LauncherDestination(
 ) {
     /** The game launcher: play, the game folder, and the installation's state. */
     HOME(R.string.nav_home, Icons.Filled.Home),
+
+    /** The renderer: which backend draws the game, the render size, and each backend's test. */
+    GRAPHICS(R.string.nav_graphics, GraphicsDisplayIcon),
 
     /** The application's preferences: language and appearance. */
     SETTINGS(R.string.nav_settings, Icons.Filled.Settings),

@@ -231,7 +231,12 @@ final class TouchControlConfig {
         }
     }
 
-    boolean enabled = true;
+    /**
+     * The overlay's master switch. Off on a fresh install: the buttons cover part of the
+     * battlefield, so they are something the player turns on when they want them rather than
+     * something to dismiss first. A stored layout keeps whatever it stored.
+     */
+    boolean enabled = false;
     float buttonScale = 1.0f;
     float buttonOpacity = 0.78f;
     final ArrayList<ButtonSpec> buttons = new ArrayList<>();
@@ -264,7 +269,8 @@ final class TouchControlConfig {
     /**
      * The starting layout: the ten shortcuts a Generals player reaches for constantly, in one row
      * in the lower third -- above the game's own command bar. These are the reference's defaults,
-     * so a fresh install looks like the build this feature came from.
+     * so a fresh install looks like the build this feature came from. The overlay itself starts
+     * off (see {@link #enabled}): the layout is ready, the buttons are not drawn until asked for.
      */
     static TouchControlConfig defaults() {
         TouchControlConfig config = new TouchControlConfig();
@@ -290,7 +296,7 @@ final class TouchControlConfig {
             return defaults();
         }
         TouchControlConfig config = new TouchControlConfig();
-        config.enabled = prefs.getBoolean(PREF_ENABLED, true);
+        config.enabled = prefs.getBoolean(PREF_ENABLED, false);
         config.buttonScale = clamp(prefs.getFloat(PREF_BUTTON_SCALE, 1.0f), MIN_SCALE, MAX_SCALE);
         config.buttonOpacity = clamp(prefs.getFloat(PREF_BUTTON_OPACITY, 0.78f), MIN_OPACITY,
             MAX_OPACITY);

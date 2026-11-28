@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
+import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.components.ApplicationHeader
 import com.ports.zerohourreforged.ui.components.ConfirmDialog
@@ -62,9 +63,10 @@ private const val TAG = "GeneralsAndroid"
 /**
  * The launcher: start the game, manage the folder it starts from, and read about it.
  *
- * <p>Three destinations behind a persistent bottom bar - Home, Settings, Help - replacing the single
- * scrolling page that held all of it. Home is the launch action and the game folder, Settings is the
- * two preferences, Help is the application's own information plus the requirements and log screens.
+ * <p>Four destinations behind a persistent bottom bar - Home, Graphics, Settings, Help - replacing
+ * the single scrolling page that held all of it. Home is the launch action and the game folder,
+ * Graphics is the renderer and the size it draws at, Settings is the launcher's own preferences,
+ * Help is the application's own information plus the requirements and log screens.
  *
  * <p>Stateless with respect to the game. [state] says what to draw and the callbacks say what a tap
  * means; the Activity owns the picker, the staging thread, the validator and the game launch, so this
@@ -100,6 +102,13 @@ private const val TAG = "GeneralsAndroid"
  * @param language the persisted language choice, one of the [AppLanguage] values.
  * @param onLanguageChange called with the new choice; the host persists it and recreates the
  *   Activity so every resource lookup and the layout direction change together.
+ * @param graphicsBackend the saved renderer, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param graphicsResolution the saved render size, `auto` or a `DisplayResolution` key.
+ * @param graphicsResults each backend's last test report, keyed by backend.
+ * @param graphicsTesting the backend whose test is running, or null.
+ * @param onGraphicsBackendChange called with the new backend; the host persists it for the next launch.
+ * @param onGraphicsResolutionChange called with the new render size; the host persists it.
+ * @param onTestGraphics called with the backend whose test button was pressed.
  * @param touchButtonsEnabled the current value of the shortcut-button switch.
  * @param toolboxEnabled the current value of the floating-toolbox switch.
  * @param onTouchButtonsChange called with the new value; the host persists it.
@@ -129,9 +138,11 @@ fun LauncherScreen(
     language: String = AppLanguage.SYSTEM,
     onLanguageChange: (String) -> Unit = {},
     graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
+    graphicsResolution: String = DisplayResolution.AUTO,
     graphicsResults: Map<String, String> = emptyMap(),
     graphicsTesting: String? = null,
     onGraphicsBackendChange: (String) -> Unit = {},
+    onGraphicsResolutionChange: (String) -> Unit = {},
     onTestGraphics: (String) -> Unit = {},
     touchButtonsEnabled: Boolean = false,
     toolboxEnabled: Boolean = false,
@@ -280,6 +291,16 @@ fun LauncherScreen(
                             onClearFolder = { confirmingClear = true },
                         )
 
+                        LauncherDestination.GRAPHICS -> GraphicsPage(
+                            backend = graphicsBackend,
+                            onBackendChange = onGraphicsBackendChange,
+                            resolution = graphicsResolution,
+                            onResolutionChange = onGraphicsResolutionChange,
+                            results = graphicsResults,
+                            testing = graphicsTesting,
+                            onTestGraphics = onTestGraphics,
+                        )
+
                         LauncherDestination.SETTINGS -> SettingsPage(
                             appearance = appearance,
                             dynamicColor = dynamicColor,
@@ -287,11 +308,6 @@ fun LauncherScreen(
                             language = language,
                             onLanguageChange = onLanguageChange,
                             languageEnabled = !state.staging,
-                            graphicsBackend = graphicsBackend,
-                            graphicsResults = graphicsResults,
-                            graphicsTesting = graphicsTesting,
-                            onGraphicsBackendChange = onGraphicsBackendChange,
-                            onTestGraphics = onTestGraphics,
                             touchButtonsEnabled = touchButtonsEnabled,
                             toolboxEnabled = toolboxEnabled,
                             onTouchButtonsChange = onTouchButtonsChange,

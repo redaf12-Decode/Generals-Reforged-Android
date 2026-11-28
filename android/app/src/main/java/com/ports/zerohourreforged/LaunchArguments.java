@@ -19,13 +19,13 @@ import java.util.List;
  * joining - before {@code SDL_RunApp} calls the library's {@code SDL_main}. That is the mechanism this
  * class feeds: the strings returned here are the engine's {@code argv[1..]}, one argument each.
  *
- * <p>Three things are added, in this order: a developer's {@code args} extra (for example
+ * <p>These are added, in this order: a developer's {@code args} extra (for example
  * {@code -headless}, read from the launch Intent), then the selected Zero Hour folder as
  * {@code -root <folder>} and a separately chosen base game as {@code -generals <folder>}.  The paths
  * are separate arguments rather than part of the option's text, and they are never split, so a path
  * with spaces reaches the engine whole.  A {@code -root} given in {@code args} wins: the stored
  * folder is not appended after it, which keeps one option with one value in front of the native
- * parser.
+ * parser.  Last comes the launcher's render size as {@code -xres <width> -yres <height>}.
  *
  * <p>Pure Java on purpose (no {@code android.*}): {@code Tests/android-storage} runs this on the host.
  */
@@ -37,11 +37,19 @@ public final class LaunchArguments {
     /** The option naming a base game installed somewhere other than beside Zero Hour. */
     public static final String GENERALS_OPTION = "-generals";
 
+    /** The back buffer's width and height, as the engine's own -xres/-yres. */
+    public static final String XRES_OPTION = "-xres";
+    public static final String YRES_OPTION = "-yres";
+
     private LaunchArguments() {
     }
 
-    /** The arguments for the native entry point: the developer's extras, then the selected folders. */
-    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath) {
+    /**
+     * The arguments for the native entry point: the developer's extras, then the selected folders,
+     * then the chosen render size.
+     */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
+            String resolution) {
         List<String> arguments = new ArrayList<>();
         if (extraArguments != null) {
             String trimmed = extraArguments.trim();
@@ -57,12 +65,29 @@ public final class LaunchArguments {
             arguments.add(GENERALS_OPTION);
             arguments.add(generalsPath);
         }
+        // The engine parses -xres/-yres after it loads its own defaults, so these win over the
+        // borderless window's full-panel size: the game draws at this size and the presenter scales
+        // it to the panel. "Automatic" adds nothing, which leaves the panel's size in place.
+        final int width = DisplayResolution.width(resolution);
+        final int height = DisplayResolution.height(resolution);
+        if (width > 0 && height > 0
+                && !containsOption(arguments, XRES_OPTION) && !containsOption(arguments, YRES_OPTION)) {
+            arguments.add(XRES_OPTION);
+            arguments.add(Integer.toString(width));
+            arguments.add(YRES_OPTION);
+            arguments.add(Integer.toString(height));
+        }
         return arguments.toArray(new String[0]);
     }
 
-    /** {@link #forEngine(String, String, String)} without a separately chosen base game. */
+    /** {@link #forEngine(String, String, String, String)} at the display's own resolution. */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath) {
+        return forEngine(extraArguments, installRootPath, generalsPath, DisplayResolution.AUTO);
+    }
+
+    /** {@link #forEngine(String, String, String, String)} without a separately chosen base game. */
     public static String[] forEngine(String extraArguments, String installRootPath) {
-        return forEngine(extraArguments, installRootPath, null);
+        return forEngine(extraArguments, installRootPath, null, DisplayResolution.AUTO);
     }
 
     /** Whether any of these arguments is {@code option}, in any case (the native parser ignores case). */

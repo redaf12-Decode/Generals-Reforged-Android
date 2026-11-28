@@ -287,6 +287,7 @@
     <!-- The launcher's three destinations, behind the persistent bottom bar. Short labels: each has
          a third of the width, and the Arabic ones have to fit the same space. -->
     <string name="nav_home">Home</string>
+    <string name="nav_graphics">Graphics</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_help">Help</string>
 
@@ -415,12 +416,46 @@
     <string name="touch_debug_no_folder">Choose a game folder first: the overlay is switched on by a file in it.</string>
 
 
-    <string name="graphics_title">Graphics</string>
+    <string name="graphics_title">Renderer</string>
     <string name="help_graphics_title">Graphics backend</string>
     <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts.</string>
     <string name="graphics_backend_body">Choose the backend the game renders with. Vulkan is the default. A change applies the next time the game starts.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
+    <string name="graphics_restart_note">A change applies the next time the game starts. A running game keeps the renderer it made.</string>
+
+    <string name="graphics_resolution_title">Render resolution</string>
+    <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>
+    <string name="graphics_resolution_auto">Automatic — the size of the screen (recommended)</string>
+    <string name="graphics_resolution_vga">640 × 480 — VGA (4:3)</string>
+    <string name="graphics_resolution_svga">800 × 600 — SVGA (4:3)</string>
+    <string name="graphics_resolution_xga">1024 × 768 — XGA (4:3)</string>
+    <string name="graphics_resolution_xga_plus">1152 × 864 — XGA+ (4:3)</string>
+    <string name="graphics_resolution_hd">1280 × 720 — HD / 720p (16:9)</string>
+    <string name="graphics_resolution_wxga">1280 × 800 — WXGA (16:10)</string>
+    <string name="graphics_resolution_sxga_minus">1280 × 960 — SXGA− (4:3)</string>
+    <string name="graphics_resolution_sxga">1280 × 1024 — SXGA (5:4)</string>
+    <string name="graphics_resolution_fwxga">1366 × 768 — FWXGA (≈16:9)</string>
+    <string name="graphics_resolution_wxga_plus">1440 × 900 — WXGA+ (16:10)</string>
+    <string name="graphics_resolution_hd_plus">1600 × 900 — HD+ (16:9)</string>
+    <string name="graphics_resolution_uxga">1600 × 1200 — UXGA (4:3)</string>
+    <string name="graphics_resolution_wsxga_plus">1680 × 1050 — WSXGA+ (16:10)</string>
+    <string name="graphics_resolution_fhd">1920 × 1080 — Full HD / 1080p (16:9)</string>
+    <string name="graphics_resolution_wuxga">1920 × 1200 — WUXGA (16:10)</string>
+    <string name="graphics_resolution_qhd">2560 × 1440 — QHD / 1440p (16:9)</string>
+    <string name="graphics_resolution_uhd">3840 × 2160 — Ultra HD / 4K (16:9)</string>
+
+    <string name="graphics_tests_title">Graphics tests</string>
+    <string name="graphics_tests_body">Each test starts that backend for real, draws a frame and presents it. A test never changes the backend the game uses: only the choice above does.</string>
+    <string name="graphics_test_action_vulkan">Test Vulkan</string>
+    <string name="graphics_test_action_gles">Test GLES</string>
+    <string name="graphics_test_not_tested">Not tested yet</string>
+    <string name="graphics_test_testing">Testing…</string>
+    <string name="graphics_test_passed">Passed</string>
+    <string name="graphics_test_failed">Failed</string>
+    <string name="graphics_test_unsupported">Not supported on this device</string>
+    <string name="help_graphics_resolution_title">Render resolution</string>
+    <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. 640 × 480 and 800 × 600 are the classic sizes and are the fastest; 1920 × 1080 and above cost as many pixels as a monitor. Automatic is the screen itself and is the default.</string>
 
     <string name="compat_check_gles">OpenGL ES</string>
     <string name="compat_detail_gles_ok">The device reports OpenGL ES %1$s.</string>

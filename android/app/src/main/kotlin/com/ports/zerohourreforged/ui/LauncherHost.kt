@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ports.zerohourreforged.AppLanguage
+import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherScreen
@@ -109,6 +110,9 @@ class LauncherHost(
 
     /** The saved graphics backend and each backend's last test report. */
     private var graphicsBackend by mutableStateOf(GraphicsSettings.backend(activity))
+
+    /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
+    private var graphicsResolution by mutableStateOf(GraphicsSettings.resolution(activity))
     private var graphicsResults by mutableStateOf(readGraphicsResults(activity))
 
     /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
@@ -162,9 +166,11 @@ class LauncherHost(
                     touchDebugAvailable = touchDebugAvailable,
                     onTouchDebugChange = callbacks::onTouchDebugChange,
                     graphicsBackend = graphicsBackend,
+                    graphicsResolution = graphicsResolution,
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
+                    onGraphicsResolutionChange = ::onGraphicsResolutionChange,
                     onTestGraphics = ::onTestGraphics,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
@@ -212,6 +218,15 @@ class LauncherHost(
         callbacks.onGraphicsBackendChange(backend)
     }
 
+    private fun onGraphicsResolutionChange(value: String) {
+        val resolution = DisplayResolution.normalise(value)
+        if (graphicsResolution == resolution) {
+            return
+        }
+        graphicsResolution = resolution
+        GraphicsSettings.setResolution(activity, resolution)
+    }
+
     private fun onTestGraphics(value: String) {
         if (graphicsTesting != null) {
             return
@@ -231,6 +246,7 @@ class LauncherHost(
     /** Re-reads the stores after the Activity returns from the probe or the game. */
     fun refreshGraphics() {
         graphicsBackend = GraphicsSettings.backend(activity)
+        graphicsResolution = GraphicsSettings.resolution(activity)
         graphicsResults = readGraphicsResults(activity)
     }
 

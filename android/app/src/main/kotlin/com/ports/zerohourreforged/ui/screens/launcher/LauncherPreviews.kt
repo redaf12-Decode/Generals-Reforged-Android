@@ -303,10 +303,37 @@ private fun LauncherSettingsPreview() {
                     touchDebugEnabled = false,
                     touchDebugAvailable = true,
                     onTouchDebugChange = {},
-                    graphicsBackend = GraphicsBackendValue.VULKAN,
-                    graphicsResults = emptyMap(),
-                    graphicsTesting = null,
-                    onGraphicsBackendChange = {},
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Graphics", showBackground = true, heightDp = 1200)
+@Composable
+private fun LauncherGraphicsPreview() {
+    ZeroHourTheme(appearance = AppearanceMode.DARK) {
+        PresentationScaffold(
+            contentMaxWidth = 560.dp,
+            bottomBar = {
+                LauncherBottomBar(selected = LauncherDestination.GRAPHICS, onSelect = {})
+            },
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+            ) {
+                GraphicsPage(
+                    backend = GraphicsBackendValue.GLES,
+                    onBackendChange = {},
+                    resolution = "1280x720",
+                    onResolutionChange = {},
+                    results = mapOf(
+                        GraphicsBackendValue.VULKAN to "PASS\nbackend: vulkan\ndevice: Adreno\n" +
+                            "draws recorded: 5\npresent: ok\n",
+                        GraphicsBackendValue.GLES to "FAIL\nbackend: gles\n" +
+                            "stage: create context\nerror: EGL_BAD_CONFIG\n",
+                    ),
+                    testing = null,
                     onTestGraphics = {},
                 )
             }

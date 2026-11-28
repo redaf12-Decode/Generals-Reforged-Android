@@ -59,6 +59,9 @@ class LauncherArabicLayoutTest {
     fun everyDestinationIsLabelledInArabicAndOpens() {
         rule.onNodeWithText(string(R.string.setup_launch)).assertExists()
 
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+        rule.onNodeWithText(string(R.string.graphics_title)).assertExists()
+
         rule.onNodeWithText(string(R.string.nav_settings)).performClick()
         rule.onNodeWithText(string(R.string.appearance_title)).assertExists()
 

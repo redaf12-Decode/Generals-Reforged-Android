@@ -66,6 +66,9 @@ class LauncherNavigationTest {
 
     @Test
     fun everyDestinationOpensItsOwnPage() {
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+        rule.onNodeWithText(string(R.string.graphics_title)).assertExists()
+
         rule.onNodeWithText(string(R.string.nav_settings)).performClick()
         rule.onNodeWithText(string(R.string.appearance_title)).assertExists()
 
@@ -75,6 +78,17 @@ class LauncherNavigationTest {
         rule.onNodeWithText(string(R.string.nav_home)).performClick()
         rule.onNodeWithText(string(R.string.setup_install_title)).assertExists()
         rule.onNodeWithText(string(R.string.help_about_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun theGraphicsPageIsNotOnTheSettingsPage() {
+        rule.onNodeWithText(string(R.string.nav_settings)).performClick()
+        rule.onNodeWithText(string(R.string.graphics_title)).assertDoesNotExist()
+
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+        rule.onNodeWithText(string(R.string.graphics_backend_vulkan)).assertExists()
+        rule.onNodeWithText(string(R.string.graphics_backend_gles)).assertExists()
+        rule.onNodeWithText(string(R.string.graphics_resolution_title)).assertExists()
     }
 
     @Test

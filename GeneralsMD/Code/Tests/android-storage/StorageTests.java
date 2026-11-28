@@ -38,6 +38,7 @@ public final class StorageTests {
         gameFolderPaths();
         sharedInstallLayouts();
         launchArguments();
+        displayResolution();
         storagePreflight();
         bigArchive();
         gameDataRequirements();
@@ -300,6 +301,66 @@ public final class StorageTests {
         String[] explicit = LaunchArguments.forEngine("-root /explicit", "/games/Zero Hour");
         check("an explicit -root in the extras wins",
                 Arrays.toString(explicit).equals("[-root, /explicit]"), Arrays.toString(explicit));
+
+        String[] sized = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1280x720");
+        check("a render size follows the folder as -xres <w> -yres <h>",
+                Arrays.toString(sized).equals("[-root, /games/Zero Hour, -xres, 1280, -yres, 720]"),
+                Arrays.toString(sized));
+
+        String[] automatic = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto");
+        check("the panel's own resolution adds no arguments",
+                automatic.length == 2, Arrays.toString(automatic));
+
+        String[] overridden = LaunchArguments.forEngine("-xres 800", "/games/Zero Hour", null, "1920x1080");
+        check("a developer's own -xres wins over the launcher's",
+                Arrays.toString(overridden).equals("[-xres, 800, -root, /games/Zero Hour]"),
+                Arrays.toString(overridden));
+    }
+
+    private static void displayResolution() {
+        section("DisplayResolution: the offered render sizes");
+
+        check("Automatic is the stored default", DisplayResolution.AUTO.equals("auto"), "");
+        check("an unset value is Automatic", DisplayResolution.isAuto(null), "");
+        check("an unknown size is Automatic", DisplayResolution.isAuto("1234x567"), "");
+        check("the offered sizes number seventeen", DisplayResolution.modes().size() == 17,
+                DisplayResolution.modes().size());
+        // The ladder runs by long side, and by area within one long side: 1280x720 then 1280x800
+        // then 1280x960, 1366x768 after them, and so on down to 3840x2160.
+        boolean ascending = true;
+        for (int i = 1; i < DisplayResolution.modes().size(); i++) {
+            DisplayResolution.Mode previous = DisplayResolution.modes().get(i - 1);
+            DisplayResolution.Mode current = DisplayResolution.modes().get(i);
+            final int previousSide = Math.max(previous.width, previous.height);
+            final int currentSide = Math.max(current.width, current.height);
+            ascending &= previousSide < currentSide
+                    || (previousSide == currentSide
+                        && previous.width * previous.height <= current.width * current.height);
+        }
+        check("the sizes are listed smallest first", ascending, "");
+        check("1280x720 is offered", DisplayResolution.parse("1280x720") != null, "");
+        check("a spacing and a multiplication sign are accepted",
+                DisplayResolution.parse(" 1280 x 720 ") != null
+                        && DisplayResolution.parse("1920×1080") != null, "");
+        check("3840x2160 is offered", DisplayResolution.width("3840x2160") == 3840
+                && DisplayResolution.height("3840x2160") == 2160, "");
+        check("every mode round-trips through normalise", everyModeRoundTrips(), "");
+    }
+
+    private static boolean everyModeRoundTrips() {
+        for (DisplayResolution.Mode mode : DisplayResolution.modes()) {
+            if (!DisplayResolution.normalise(mode.key()).equals(mode.key())) {
+                return false;
+            }
+            if (DisplayResolution.width(mode.key()) != mode.width
+                    || DisplayResolution.height(mode.key()) != mode.height) {
+                return false;
+            }
+            if (DisplayResolution.modeWithId(mode.id) != mode) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // --- The directory probe --------------------------------------------------------------
