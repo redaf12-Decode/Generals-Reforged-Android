@@ -61,7 +61,14 @@ bool SDL3_Compile_HLSL_To_SPIRV(const std::string & hlsl, bool vertex_stage, std
 // False with SDL_shadercross's error.  MSL renames an entry point called main, so the program's
 // function is main0 in the text this returns.
 bool SDL3_Translate_SPIRV_To_MSL(const std::vector<unsigned char> & spirv, bool vertex_stage, std::string & msl,
-	std::string & log);
+	        std::string & log);
+
+// SPIR-V to GLSL ES 3.10 text, through SPIRV-Cross's GLSL backend.  This is the GLES backend's
+// engine-program path: the engine's transcribed HLSL goes to SPIR-V through the front end above,
+// then here to GLSL ES, which the GLES driver compiles with glCompileShader.  The text is GLSL,
+// never SPIR-V handed to the driver.  False with the translator's error.
+bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, bool vertex_stage, std::string & glsl,
+        std::string & log);
 
 // The slots a program's SPIR-V binds, as SDL counts them: one more than the highest texture slot and
 // the highest constant buffer slot it uses.  Not how many it uses: glslang drops a declared texture

@@ -20,6 +20,7 @@ package io.github.olcayseygan.ZeroHourReforged;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.pm.ConfigurationInfo;
 import android.content.pm.FeatureInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -56,6 +57,7 @@ final class DeviceCapabilitiesReader {
 
         device.totalRamBytes = totalRam(context);
         readVulkan(context, device);
+        readGles(context, device);
         return device;
     }
 
@@ -91,6 +93,32 @@ final class DeviceCapabilitiesReader {
         } catch (RuntimeException e) {
             Log.w(TAG, "the platform refused a Vulkan feature query", e);
             device.vulkanSupported = DeviceCapabilities.FieldState.UNKNOWN;
+        }
+    }
+
+    /**
+     * The GLES version the device's configuration claims.  {@code ConfigurationInfo.reqGlEsVersion}
+     * is what the platform says the device supports; it is not proof that this renderer's operations
+     * work, which is why the compatibility screen also offers the real GLES test.
+     */
+    private static void readGles(Context context, DeviceCapabilities device) {
+        try {
+            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager == null) {
+                device.glesSupported = DeviceCapabilities.FieldState.UNKNOWN;
+                return;
+            }
+            ConfigurationInfo info = manager.getDeviceConfigurationInfo();
+            if (info == null) {
+                device.glesSupported = DeviceCapabilities.FieldState.UNKNOWN;
+                return;
+            }
+            device.glesVersion = info.reqGlEsVersion;
+            device.glesSupported = device.glesVersion > 0
+                    ? DeviceCapabilities.FieldState.PRESENT : DeviceCapabilities.FieldState.ABSENT;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "the platform refused a GLES configuration query", e);
+            device.glesSupported = DeviceCapabilities.FieldState.UNKNOWN;
         }
     }
 

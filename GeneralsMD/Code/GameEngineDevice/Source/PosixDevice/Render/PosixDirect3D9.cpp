@@ -20,6 +20,8 @@
 // The caps, the Check* answers and the identifier are in PosixD3D9Caps.cpp.  See PosixDevice9.h.
 
 #include "PosixDevice9.h"
+#include "GraphicsBackend.h"
+#include "GlesDirect3D9.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +35,12 @@ IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
 	if (sdk_version != D3D_SDK_VERSION) {
 		fprintf(stderr, "Direct3DCreate9: SDK version %u asked for, %u built\n", sdk_version, (unsigned)D3D_SDK_VERSION);
 		return NULL;
+	}
+	// The backend is decided here, once.  GLES gets its own adapter (GlesDirect3D9 -> GlesDevice9 ->
+	// SDL OpenGL ES); Vulkan keeps the SDL_GPU one (PosixDirect3D9 -> PosixDevice9 -> SdlGpuFrame).
+	// Only the selected adapter is made.
+	if (Graphics_Backend_Selected() == GraphicsBackendKind::GLES) {
+		return Gles_Create_Direct3D9();
 	}
 	return new PosixDirect3D9();
 }

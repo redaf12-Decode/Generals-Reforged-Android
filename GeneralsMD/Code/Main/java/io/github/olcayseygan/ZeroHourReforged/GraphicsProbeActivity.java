@@ -1,0 +1,139 @@
+/*
+ * GraphicsProbeActivity for Zero Hour Reforged (Android)
+ * Copyright 2026 İlyas Akın
+ * GPL-3.0-or-later
+ */
+package io.github.olcayseygan.ZeroHourReforged;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
+
+import org.libsdl.app.SDLActivity;
+
+import java.io.File;
+
+/**
+ * Runs one graphics test and finishes.
+ *
+ * <p>An {@link SDLActivity} of its own, because the probe needs what only SDLActivity has: the
+ * Android surface and the thread that runs {@code SDL_main}. The native probe mode reads
+ * {@code ZH_GRAPHICS_PROBE} at the top of {@code SDL_main}, creates the same backend the game
+ * would, draws a frame, presents it, writes its report, and returns - the engine never starts.
+ *
+ * <p>This Activity exists so a test can run without a validated game folder and without touching
+ * {@link NativeActivity}'s one-engine-per-process gate. It is started by the launcher for a result
+ * and finishes as soon as the report file appears; the launcher then reads the report.
+ */
+public class GraphicsProbeActivity extends SDLActivity {
+
+    private static final String TAG = "GeneralsAndroid";
+
+    /** The backend to test: [GraphicsBackendValue.VULKAN] or [GraphicsBackendValue.GLES]. */
+    public static final String EXTRA_BACKEND = "zh.graphics.probe.backend";
+
+    /** How long the probe may take before this Activity gives up waiting for its report. */
+    private static final long REPORT_TIMEOUT_MS = 20000;
+
+    private String backend = GraphicsBackendValue.VULKAN;
+    private long startedNanos;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        final Intent intent = getIntent();
+        if (intent != null) {
+            backend = GraphicsBackendValue.normalise(intent.getStringExtra(EXTRA_BACKEND));
+        }
+        // Both variables are read natively: the backend selects the device, the probe tells
+        // SDL_main to run the test instead of the game. Set before super.onCreate, where
+        // SDLActivity loads libgenerals and its static initialisers can read the environment.
+        setEnvironment("ZH_GRAPHICS_BACKEND", backend);
+        setEnvironment("ZH_GRAPHICS_PROBE", backend);
+        final String appStorage = GameBootstrap.appStoragePath(this);
+        final String userData = GameBootstrap.userDataPath(this);
+        if (appStorage != null && !appStorage.isEmpty()) {
+            setEnvironment("ZH_APP_STORAGE", appStorage);
+            setEnvironment("HOME", appStorage);
+        }
+        if (userData != null && !userData.isEmpty()) {
+            setEnvironment("ZH_USER_DATA_DIR", userData);
+        }
+        // A report left by an earlier run would let the poll below finish on stale text.
+        final File stale = reportFile();
+        if (stale != null && stale.exists() && !stale.delete()) {
+            Log.w(TAG, "GraphicsProbeActivity: could not delete the old report at " + stale);
+        }
+        Log.i(TAG, "GraphicsProbeActivity: backend=" + backend + " appStorage=" + appStorage);
+        super.onCreate(savedInstanceState);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        startedNanos = SystemClock.elapsedRealtimeNanos();
+        waitForReport();
+    }
+
+    /**
+     * Finishes when the native probe has written its report.  Polling the file rather than
+     * guessing a delay: the probe's duration depends on the driver, and the report appearing is
+     * exactly the event the launcher needs.
+     */
+    private void waitForReport() {
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final File report = reportFile();
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                final boolean timedOut =
+                        (SystemClock.elapsedRealtimeNanos() - startedNanos) / 1000000L > REPORT_TIMEOUT_MS;
+                if (report != null && report.isFile() || timedOut) {
+                    setResult(RESULT_OK);
+                    finish();
+                    return;
+                }
+                handler.postDelayed(this, 250);
+            }
+        });
+    }
+
+    private File reportFile() {
+        final String appStorage = GameBootstrap.appStoragePath(this);
+        if (appStorage == null || appStorage.isEmpty()) {
+            return null;
+        }
+        return new File(new File(appStorage, AppStorage.CONFIG_DIR),
+                "graphics-probe-" + backend + ".txt");
+    }
+
+    private static void setEnvironment(String name, String value) {
+        try {
+            android.system.Os.setenv(name, value, true);
+        } catch (Exception e) {
+            Log.e(TAG, "GraphicsProbeActivity: could not set " + name, e);
+        }
+    }
+
+    @Override
+    protected String[] getLibraries() {
+        return new String[] { "generals" };
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        return getApplicationInfo().nativeLibraryDir + "/libgenerals.so";
+    }
+
+    @Override
+    protected String getMainFunction() {
+        return "SDL_main";
+    }
+
+    @Override
+    protected String[] getArguments() {
+        return new String[0];
+    }
+}

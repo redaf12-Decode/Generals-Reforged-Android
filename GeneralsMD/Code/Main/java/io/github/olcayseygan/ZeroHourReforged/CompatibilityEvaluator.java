@@ -108,6 +108,17 @@ public final class CompatibilityEvaluator {
      * The no-resource overload keeps the pure host tests and previews independent of Android.
      */
     public static Report evaluate(DeviceCapabilities device, Resources resources) {
+        return evaluate(device, resources, GraphicsBackendValue.VULKAN);
+    }
+
+    /**
+     * Evaluates the device for the backend the player selected.  The Vulkan checks stay in the
+     * report always, but are mandatory only when Vulkan is the selected backend; the GLES checks
+     * are mandatory only when GLES is.  A GLES-only device is therefore compatible with a GLES
+     * selection and unsupported with a Vulkan one, which is the truth.
+     */
+    public static Report evaluate(DeviceCapabilities device, Resources resources, String backend) {
+        final boolean gles = GraphicsBackendValue.isGles(backend);
         List<Check> checks = new ArrayList<>();
         boolean anyMandatoryFailed = false;
         // A "core" mandatory fact is one the Android platform API should be able to report: the API
@@ -157,13 +168,15 @@ public final class CompatibilityEvaluator {
                             AndroidRequirements.SUPPORTED_ABI, join(device.supportedAbis)), true));
         }
 
+        if (!gles) {
         // --- Vulkan availability and API version (mandatory, core) ---
         if (device.vulkanSupported == DeviceCapabilities.FieldState.ABSENT) {
             checks.add(failed(
                     t(resources, R.string.compat_check_vulkan, "Vulkan"),
                     t(resources, R.string.compat_detail_vulkan_absent,
-                            "This device reports no Vulkan hardware. The renderer needs Vulkan 1.0; "
-                                    + "there is no OpenGL ES fallback."), true));
+                            "This device reports no Vulkan hardware. The Vulkan renderer needs Vulkan 1.0; "
+                                    + "select OpenGL ES in Settings, Graphics to render through GLES instead."),
+                    true));
         } else if (device.vulkanSupported == DeviceCapabilities.FieldState.UNKNOWN) {
             checks.add(unverified(
                     t(resources, R.string.compat_check_vulkan, "Vulkan"),
@@ -206,6 +219,47 @@ public final class CompatibilityEvaluator {
                                 + "engine checks them when it creates the device and fails loudly if "
                                 + "one is missing.",
                         join(AndroidRequirements.REQUIRED_FEATURES)), true));
+        } else {
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_vulkan_not_selected, "Vulkan (not selected)"),
+                    t(resources, R.string.compat_detail_vulkan_not_selected,
+                            "Vulkan is not the selected backend; the game will render through "
+                                    + "OpenGL ES. The Vulkan requirement is reported for information."),
+                    false));
+        }
+
+        // --- OpenGL ES (mandatory when GLES is selected) ---
+        if (device.glesSupported == DeviceCapabilities.FieldState.UNKNOWN) {
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
+                    t(resources, R.string.compat_detail_gles_unknown,
+                            "The platform did not report its OpenGL ES version."), gles));
+            if (gles) {
+                coreUnverified = true;
+            }
+        } else if (device.glesSupported == DeviceCapabilities.FieldState.ABSENT
+                || device.glesVersion < AndroidRequirements.REQUIRED_GLES_VERSION) {
+            checks.add(failed(
+                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
+                    t(resources, R.string.compat_detail_gles_old,
+                            "The device reports OpenGL ES %1$s; %2$s or newer is required.",
+                            AndroidRequirements.formatGlesVersion(device.glesVersion),
+                            AndroidRequirements.REQUIRED_GLES_NAME), gles));
+        } else {
+            checks.add(ok(
+                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
+                    t(resources, R.string.compat_detail_gles_ok,
+                            "The device reports OpenGL ES %1$s.",
+                            AndroidRequirements.formatGlesVersion(device.glesVersion)), gles));
+        }
+        if (gles) {
+            checks.add(unverified(
+                    t(resources, R.string.compat_check_gles_test, "OpenGL ES test"),
+                    t(resources, R.string.compat_detail_gles_test,
+                            "The version above is the platform's claim. Run the launcher's GLES test: "
+                                    + "it creates a real context, compiles the shaders, draws and "
+                                    + "presents a frame, and reports the GPU strings it got."), false));
+        }
 
         // --- Optional Vulkan features (not mandatory) ---
         checks.add(unverified(

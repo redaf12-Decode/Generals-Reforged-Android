@@ -47,12 +47,16 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     private static final int REQUEST_PICK_FOLDER = 0x5a01;
     private static final int REQUEST_PICK_GENERALS = 0x5a02;
+    private static final int REQUEST_GRAPHICS_PROBE = 0x5a03;
 
     /** A storage failure the game activity found while preparing to start the engine. */
     public static final String EXTRA_STORAGE_FAILURE =
             "io.github.olcayseygan.ZeroHourReforged.storage_failure";
 
     private LauncherHost host;
+
+    /** The backend whose probe is running, so its report is filed under the right name. */
+    private String probeBackend = GraphicsBackendValue.VULKAN;
 
     // The state the Compose screen renders. Written on the UI thread only.
     private LauncherStatus status = LauncherStatus.NO_FOLDER;
@@ -118,6 +122,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         super.onResume();
         launchInFlight = false;
         refreshTouchControls();
+        host.refreshGraphics();
         GameLaunchGate.launcherResumed();
         reportUnfinishedStart();
         if (pendingPick) {
@@ -177,6 +182,10 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_GRAPHICS_PROBE) {
+            finishGraphicsProbe();
+            return;
+        }
         if (requestCode != REQUEST_PICK_FOLDER && requestCode != REQUEST_PICK_GENERALS) {
             return;
         }
@@ -678,6 +687,59 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     public void onClearFolder() {
         clearFolder();
+    }
+
+    /**
+     * The backend changed.  The store is already written by the host; a running game keeps the
+     * device it made, so the change is for the next launch and the section says so.
+     */
+    @Override
+    public void onGraphicsBackendChange(String backend) {
+        Log.i(TAG, "GRAPHICS: backend saved as " + backend + " for the next launch");
+    }
+
+    /**
+     * Runs one backend's real test in its own SDLActivity and returns.  A separate activity rather
+     * than a native call here: the probe needs SDL's surface and SDL_main's thread, which only an
+     * SDLActivity has, and it must run without a validated game folder.
+     */
+    @Override
+    public void onTestGraphics(String backend) {
+        probeBackend = GraphicsBackendValue.normalise(backend);
+        Log.i(TAG, "GRAPHICS: testing " + probeBackend);
+        try {
+            Intent intent = new Intent(this, GraphicsProbeActivity.class);
+            intent.putExtra(GraphicsProbeActivity.EXTRA_BACKEND, probeBackend);
+            startActivityForResult(intent, REQUEST_GRAPHICS_PROBE);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "GRAPHICS: could not start the " + probeBackend + " test", e);
+            host.finishGraphicsTest(probeBackend,
+                    "FAIL\nbackend: " + probeBackend + "\nstage: launch\nerror: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /** Reads the report the probe wrote and shows it; a missing report is a failure, not a pass. */
+    private void finishGraphicsProbe() {
+        String report = "";
+        String appStorage = GameBootstrap.appStoragePath(this);
+        if (appStorage != null && !appStorage.isEmpty()) {
+            java.io.File file = new java.io.File(new java.io.File(appStorage, AppStorage.CONFIG_DIR),
+                    "graphics-probe-" + probeBackend + ".txt");
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
+                report = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            } catch (java.io.IOException e) {
+                Log.w(TAG, "GRAPHICS: no report at " + file, e);
+            }
+        }
+        if (report.isEmpty()) {
+            report = "FAIL\nbackend: " + probeBackend
+                    + "\nstage: report\nerror: the test wrote no report (it may have crashed or timed out)";
+        }
+        Log.i(TAG, "GRAPHICS: " + probeBackend + " test finished: "
+                + report.substring(0, Math.min(24, report.length())));
+        host.finishGraphicsTest(probeBackend, report);
     }
 
     @Override

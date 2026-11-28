@@ -25,6 +25,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.olcayseygan.ZeroHourReforged.AppLanguage
+import io.github.olcayseygan.ZeroHourReforged.GraphicsBackendValue
+import io.github.olcayseygan.ZeroHourReforged.GraphicsSettings
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherScreen
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherStatus
 import io.github.olcayseygan.ZeroHourReforged.ui.screens.launcher.LauncherUiState
@@ -82,6 +84,12 @@ class LauncherHost(
 
         /** The diagnostic overlay's switch was flipped; the Activity creates or deletes its marker. */
         fun onTouchDebugChange(enabled: Boolean)
+
+        /** A different graphics backend was chosen; the Activity persists it for the next launch. */
+        fun onGraphicsBackendChange(backend: String)
+
+        /** A graphics test was asked for; the Activity runs that backend's probe and returns. */
+        fun onTestGraphics(backend: String)
     }
 
     init {
@@ -98,6 +106,13 @@ class LauncherHost(
     private var toolboxEnabled by mutableStateOf(false)
     private var touchDebugEnabled by mutableStateOf(false)
     private var touchDebugAvailable by mutableStateOf(false)
+
+    /** The saved graphics backend and each backend's last test report. */
+    private var graphicsBackend by mutableStateOf(GraphicsSettings.backend(activity))
+    private var graphicsResults by mutableStateOf(readGraphicsResults(activity))
+
+    /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
+    private var graphicsTesting by mutableStateOf<String?>(null)
 
     /**
      * The failure the player has to acknowledge, or null.
@@ -146,6 +161,11 @@ class LauncherHost(
                     touchDebugEnabled = touchDebugEnabled,
                     touchDebugAvailable = touchDebugAvailable,
                     onTouchDebugChange = callbacks::onTouchDebugChange,
+                    graphicsBackend = graphicsBackend,
+                    graphicsResults = graphicsResults,
+                    graphicsTesting = graphicsTesting,
+                    onGraphicsBackendChange = ::onGraphicsBackendChange,
+                    onTestGraphics = ::onTestGraphics,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
                     rationale = rationaleMessage,
@@ -180,6 +200,49 @@ class LauncherHost(
     fun showPermissionExplanation(message: String, onContinue: Runnable) {
         rationaleMessage = message
         rationaleContinue = { onContinue.run() }
+    }
+
+    private fun onGraphicsBackendChange(value: String) {
+        val backend = GraphicsBackendValue.normalise(value)
+        if (graphicsBackend == backend) {
+            return
+        }
+        graphicsBackend = backend
+        GraphicsSettings.setBackend(activity, backend)
+        callbacks.onGraphicsBackendChange(backend)
+    }
+
+    private fun onTestGraphics(value: String) {
+        if (graphicsTesting != null) {
+            return
+        }
+        val backend = GraphicsBackendValue.normalise(value)
+        graphicsTesting = backend
+        callbacks.onTestGraphics(backend)
+    }
+
+    /** The probe's report came back; keep it and clear the "testing" line. */
+    fun finishGraphicsTest(backend: String, report: String) {
+        GraphicsSettings.setResult(activity, backend, report)
+        graphicsResults = readGraphicsResults(activity)
+        graphicsTesting = null
+    }
+
+    /** Re-reads the stores after the Activity returns from the probe or the game. */
+    fun refreshGraphics() {
+        graphicsBackend = GraphicsSettings.backend(activity)
+        graphicsResults = readGraphicsResults(activity)
+    }
+
+    private fun readGraphicsResults(context: android.content.Context): Map<String, String> {
+        val results = HashMap<String, String>()
+        for (backend in listOf(GraphicsBackendValue.VULKAN, GraphicsBackendValue.GLES)) {
+            val report = GraphicsSettings.result(context, backend)
+            if (report.isNotEmpty()) {
+                results[backend] = report
+            }
+        }
+        return results
     }
 
     private fun onAppearanceChange(mode: AppearanceMode, useDynamicColor: Boolean) {

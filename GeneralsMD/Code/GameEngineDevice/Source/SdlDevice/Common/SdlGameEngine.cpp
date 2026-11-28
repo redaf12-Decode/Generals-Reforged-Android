@@ -34,6 +34,7 @@
 #include "SdlDevice/GameClient/SdlMouse.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
 #include "PosixDevice/Common/PosixFileResolutionDump.h"
+#include "GraphicsBackend.h"
 #include "MilesAudioDevice/MilesAudioManager.h"
 #include "Common/GlobalData.h"		// -nodevice picks the radar, as on Windows
 #include "Common/WindowMode.h"
@@ -272,6 +273,10 @@ Bool SdlGameEngine::createWindow( void )
 	if (!m_request.windowed)
 		SDL_SetHint( SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0" );
 
+	// The GLES backend's context attributes must be set before the window exists; Vulkan's are a
+	// no-op here.  createWindowAndroid makes the same call.
+	Graphics_Backend_Prepare_Window();
+
 	if (!SDL_Init( SDL_INIT_VIDEO ))
 	{
 		char why[ 512 ];
@@ -288,6 +293,8 @@ Bool SdlGameEngine::createWindow( void )
 		 mapped from the window's points (SdlInput_toGamePixels).  Where points are pixels (X11, gamescope) this
 		 changes nothing. */
 	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+	if (Graphics_Backend_Wants_OpenGL())
+		flags |= SDL_WINDOW_OPENGL;		// the GLES backend renders through SDL's GL context
 	if (!m_request.windowed)
 		flags |= SDL_WINDOW_FULLSCREEN;
 	if (m_request.hidden)
@@ -386,6 +393,10 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// implies SDL_INIT_JOYSTICK, and CMakeLists.txt compiles that subsystem in on Android.  Haptic
 	// and sensor are not requested: they are compiled out, nothing in the engine uses them, and
 	// SDL_Init fails the whole call when one requested subsystem was not built.
+	// The GLES backend needs its ES 3.1 context attributes set before SDL_CreateWindow; Vulkan's
+	// window has no GL flag.  This is the one place the Android window is made.
+	Graphics_Backend_Prepare_Window();
+
 	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD ))
 	{
 		const char *why = SDL_GetError();
@@ -425,6 +436,8 @@ Bool SdlGameEngine::createWindowAndroid( void )
 		AndroidStartupStage( "ANDROID_WINDOW", "pending", detail );
 	}
 	SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS | SDL_WINDOW_FULLSCREEN;
+	if (Graphics_Backend_Wants_OpenGL())
+		flags |= SDL_WINDOW_OPENGL;		// the GLES backend renders through SDL's GL context
 	m_window = SDL_CreateWindow( "Command and Conquer Generals Zero Hour", bounds.w, bounds.h, flags );
 	if (m_window == NULL)
 	{

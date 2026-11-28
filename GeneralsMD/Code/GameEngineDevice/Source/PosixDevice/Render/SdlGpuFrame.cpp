@@ -220,7 +220,15 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 		snprintf(detail, sizeof(detail), "drivers=%d shader_formats=SPIRV|MSL", drivers);
 		ZHF_STAGE("GRAPHICS_DEVICE", "pending", detail);
 	}
-	frame->GpuDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, NULL);
+	// The Vulkan backend names its driver instead of letting SDL choose: an automatic choice on a
+	// machine with more than one SDL_GPU driver must not quietly become something else.  Apple has
+	// no Vulkan driver, so there the choice stays SDL's (Metal).
+#if defined(__APPLE__)
+	const char *const driver = NULL;
+#else
+	const char *const driver = "vulkan";
+#endif
+	frame->GpuDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, driver);
 	if (frame->GpuDevice == NULL) {
 		error = std::string("SDL_CreateGPUDevice: ") + SDL_GetError();
 		ZHF_STAGE("GRAPHICS_DEVICE", "failed", SDL_GetError());

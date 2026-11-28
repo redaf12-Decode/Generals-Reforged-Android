@@ -81,6 +81,24 @@ public final class AndroidRequirements {
         "samplerAnisotropy",
     };
 
+    /**
+     * The lowest OpenGL ES version the GLES backend needs: ES 3.1, which is what the shaders are
+     * written for (GLSL ES 3.10) and what the renderer's instanced and base-vertex draws require.
+     * Packed as {@code major << 16 | minor}, the same packing {@code ConfigurationInfo} uses.
+     */
+    public static final int REQUIRED_GLES_VERSION = 0x00030001;
+
+    /** Display name of {@link #REQUIRED_GLES_VERSION}. */
+    public static final String REQUIRED_GLES_NAME = "OpenGL ES 3.1";
+
+    /** The {@code major.minor} of a packed GLES version; e.g. {@code "3.2"}. */
+    public static String formatGlesVersion(int packed) {
+        if (packed <= 0) {
+            return "unknown";
+        }
+        return ((packed >> 16) & 0xffff) + "." + (packed & 0xffff);
+    }
+
     /** Provisional RAM floor. No verified figure exists; see the hardware audit. */
     public static final long MIN_RAM_BYTES = 4L * 1024 * 1024 * 1024;
 

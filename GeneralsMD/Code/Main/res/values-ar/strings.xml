@@ -192,7 +192,7 @@
     <string name="compat_detail_abi_missing">لم يبلّغ النظام الأساسي عن معماريات ABI المدعومة.</string>
     <string name="compat_detail_abi_ok">%1$s مدعومة.</string>
     <string name="compat_detail_abi_unsupported">هذا الجهاز ليس %1$s (المُبلّغ: %2$s).</string>
-    <string name="compat_detail_vulkan_absent">لا يبلّغ هذا الجهاز عن عتاد Vulkan. يحتاج العارض إلى Vulkan 1.0؛ لا يوجد بديل OpenGL ES.</string>
+    <string name="compat_detail_vulkan_absent">لا يبلّغ هذا الجهاز عن عتاد Vulkan. يحتاج عارض Vulkan إلى Vulkan 1.0؛ اختر OpenGL ES من الإعدادات ← الرسومات للعرض عبر GLES بدلاً من ذلك.</string>
     <string name="compat_detail_vulkan_unknown">لم يبلّغ النظام الأساسي عما إذا كان يدعم Vulkan.</string>
     <string name="compat_detail_vulkan_version_unknown">عتاد Vulkan موجود لكن النظام الأساسي لم يبلّغ عن إصدار.</string>
     <string name="compat_detail_vulkan_version_old">يعلن الجهاز Vulkan %1$s؛ يلزم %2$s أو أحدث.</string>
@@ -349,4 +349,27 @@
     <string name="touch_debug_switch_body">يرسم طور الإيماءة والإصبع ومؤشر المحرك ومرساة الكاميرا فوق ساحة المعركة، ويكتب أسطر [gxtouch] في سجل اللعبة. لتشخيص توجيه اللمس؛ ولا يعرض أزرار الاختصار.</string>
     <string name="touch_debug_no_folder">اختر مجلد اللعبة أولًا: تُشغَّل الطبقة بملف داخل المجلد.</string>
 
+
+    <string name="graphics_title">الرسومات</string>
+    <string name="help_graphics_title">محرك الرسومات</string>
+    <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة. كل اختبار يشغّل محركه الخاص ولا يغيّر الاختيار المحفوظ.</string>
+    <string name="graphics_backend_body">اختر المحرك الذي ترسم به اللعبة. Vulkan هو الافتراضي. يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة.</string>
+    <string name="graphics_backend_vulkan">Vulkan</string>
+    <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
+    <string name="graphics_test_vulkan">اختبار Vulkan</string>
+    <string name="graphics_test_gles">اختبار GLES</string>
+    <string name="graphics_test_not_tested">لم يُختبر</string>
+    <string name="graphics_test_testing">جارٍ الاختبار…</string>
+    <string name="graphics_test_passed">ناجح</string>
+    <string name="graphics_test_failed">فاشل</string>
+    <string name="graphics_test_unsupported">غير مدعوم</string>
+
+    <string name="compat_check_gles">OpenGL ES</string>
+    <string name="compat_detail_gles_ok">الجهاز يبلّغ عن OpenGL ES %1$s.</string>
+    <string name="compat_detail_gles_old">الجهاز يبلّغ عن OpenGL ES %1$s؛ المطلوب %2$s أو أحدث.</string>
+    <string name="compat_detail_gles_unknown">لم يبلّغ النظام عن إصدار OpenGL ES.</string>
+    <string name="compat_check_gles_test">اختبار OpenGL ES</string>
+    <string name="compat_detail_gles_test">الإصدار أعلاه هو ما يدّعيه النظام. شغّل اختبار GLES من المشغّل: ينشئ سياقًا حقيقيًا ويصرّف الشيدرات ويرسم ويعرض إطارًا ويبلّغ عن سلاسل وحدة معالجة الرسوميات التي حصل عليها.</string>
+    <string name="compat_check_vulkan_not_selected">Vulkan (غير محدد)</string>
+    <string name="compat_detail_vulkan_not_selected">Vulkan ليس المحرك المحدد؛ سترسم اللعبة عبر OpenGL ES. يُعرض شرط Vulkan للمعلومات فقط.</string>
 </resources>

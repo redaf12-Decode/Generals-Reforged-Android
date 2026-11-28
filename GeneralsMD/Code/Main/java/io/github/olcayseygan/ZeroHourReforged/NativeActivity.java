@@ -311,6 +311,14 @@ public class NativeActivity extends SDLActivity {
             } else {
                 Log.e(TAG, "NATIVE_ENV: no user-data directory; the engine cannot write crash reports or settings");
             }
+            // Which device the engine makes.  Read natively in Direct3DCreate9 and in the window
+            // path before SDL_CreateWindow; the game never re-reads it, so a session cannot change
+            // its backend.  The probe variable is cleared here: this activity runs the game, never
+            // a test, even if the process was last used for one.
+            final String graphicsBackend = GraphicsSettings.backend(this);
+            Os.setenv("ZH_GRAPHICS_BACKEND", graphicsBackend, true);
+            Os.unsetenv("ZH_GRAPHICS_PROBE");
+            Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend);
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);

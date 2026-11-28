@@ -333,6 +333,12 @@ public:
 	/// Reset call it, with every implicit surface already released.  In PosixDevice9Resources.cpp.
 	RenderResult Create_Implicit_Surfaces();
 
+	/// What the device renders through, and what it reports about itself: a graphics test's report.
+	virtual const char *Backend_Name() { return "SDL_GPU/Vulkan"; }
+	virtual std::string Backend_Details();
+	/// The SDL_GPU frame (the Vulkan backend's device); null for the GLES backend.
+	SdlGpuFrame *Gpu_Frame() const { return Gpu; }
+
 	RenderResult TestCooperativeLevel() override;
 	unsigned int GetAvailableTextureMem() override;
 	RenderResult EvictManagedResources() override;
@@ -494,7 +500,7 @@ protected:
 	};
 	/// Records a fixed-function draw on the GPU: the state resolved, the GPU copies brought up to date, and
 	/// what can still change staged.  Headless, nothing.
-	RenderResult Gpu_Draw(const DrawCall &call);
+	virtual RenderResult Gpu_Draw(const DrawCall &call);
 	void Refuse_Draw(const std::string &reason);
 	/// The current render target and depth-stencil as the frame's target (A3d).  False, with the reason,
 	/// for what cannot be drawn into.

@@ -52,6 +52,11 @@ internal fun ColumnScope.SettingsPage(
     language: String,
     onLanguageChange: (String) -> Unit,
     languageEnabled: Boolean,
+    graphicsBackend: String,
+    graphicsResults: Map<String, String>,
+    graphicsTesting: String?,
+    onGraphicsBackendChange: (String) -> Unit,
+    onTestGraphics: (String) -> Unit,
     touchButtonsEnabled: Boolean,
     toolboxEnabled: Boolean,
     onTouchButtonsChange: (Boolean) -> Unit,
@@ -73,6 +78,22 @@ internal fun ColumnScope.SettingsPage(
             current = language,
             onLanguageChange = onLanguageChange,
             enabled = languageEnabled,
+        )
+    }
+
+    SectionContainer(
+        title = stringResource(R.string.graphics_title),
+        help = HelpTopic(
+            title = R.string.help_graphics_title,
+            body = R.string.help_graphics_body,
+        ),
+    ) {
+        GraphicsSection(
+            backend = graphicsBackend,
+            results = graphicsResults,
+            testing = graphicsTesting,
+            onBackendChange = onGraphicsBackendChange,
+            onTest = onTestGraphics,
         )
     }
 

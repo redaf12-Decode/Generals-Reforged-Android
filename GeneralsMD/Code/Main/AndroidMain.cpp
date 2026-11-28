@@ -65,6 +65,7 @@
 #include "sha256.h"
 #include "Common/WindowMode.h"
 #include "SdlDevice/Common/SdlGameEngine.h"
+#include "GraphicsProbe.h"
 #include "BuildVersion.h"
 #include "GeneratedVersion.h"
 
@@ -935,6 +936,37 @@ int main(int argc, char *argv[])
         startupStage("STORAGE", "failed", "%s", problem.c_str());
         reportStartupFailure(problem);
         return 1;
+    }
+
+    // A graphics test, not a game.  The launcher starts this process with ZH_GRAPHICS_PROBE set to
+    // the backend to test; the probe runs that backend's real device on SDL's own surface, draws a
+    // frame, presents it, writes its report beside the launcher's configuration, and returns.  The
+    // engine never starts, and the saved backend is not consulted: a test must not switch the game.
+    if (const char *probe = getenv("ZH_GRAPHICS_PROBE")) {
+        startupStage("GRAPHICS_PROBE", "begin", "backend=%s", probe);
+        const std::string report = Graphics_Probe_Run(probe);
+        const std::string path = Graphics_Probe_Path(g_internalDataPath, probe);
+        if (!path.empty()) {
+            makeDirectories(g_internalDataPath + "/config");
+            // Written beside the report and renamed into place: the launcher polls for the file and
+            // must never read a half-written one.
+            const std::string temp = path + ".tmp";
+            FILE *file = fopen(temp.c_str(), "wb");
+            if (file != NULL) {
+                fwrite(report.data(), 1, report.size(), file);
+                fclose(file);
+                if (rename(temp.c_str(), path.c_str()) != 0) {
+                    remove(temp.c_str());
+                    LOGW("GRAPHICS_PROBE: could not move %s into place", path.c_str());
+                }
+            } else {
+                LOGW("GRAPHICS_PROBE: could not write %s", path.c_str());
+            }
+        }
+        startupStage("GRAPHICS_PROBE", report.compare(0, 4, "PASS") == 0 ? "ok" : "failed", "%s",
+                report.c_str());
+        fprintf(stderr, "GRAPHICS_PROBE\n%s\n", report.c_str());
+        return 0;
     }
 
     // The one locale category the game may set (C2): dates in replay and save lists.

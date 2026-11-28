@@ -225,6 +225,16 @@ PosixDevice9::~PosixDevice9()
 	Adapter->Release();
 }
 
+std::string PosixDevice9::Backend_Details()
+{
+        std::string details = "SDL_GPU driver: ";
+        const char *driver = (Gpu != NULL && Gpu->Device() != NULL) ? SDL_GetGPUDeviceDriver(Gpu->Device()) : NULL;
+        details += driver != NULL ? driver : "(none)";
+        details += "\nSDL version: ";
+        details += SDL_GetRevision();
+        return details;
+}
+
 RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 {
 	if (Gpu != NULL || (Window == NULL && !offscreen)) {

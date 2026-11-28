@@ -157,7 +157,8 @@ def check_localization() -> None:
         fail(f"Arabic strings not in the base resources: {', '.join(extra)}")
     # Technical tokens and brand names are intentionally identical in both languages.
     brand = {"app_name", "setup_title", "compat_check_vulkan", "compat_label_vulkan",
-             "compat_detail_android_ok", "compat_value_gb", "language_arabic"}
+             "compat_check_gles", "compat_detail_android_ok", "compat_value_gb", "language_arabic",
+             "graphics_backend_vulkan", "graphics_backend_gles"}
     for name in sorted(set(base) & set(arabic)):
         if not arabic[name].strip():
             fail(f"Arabic string {name} is empty")

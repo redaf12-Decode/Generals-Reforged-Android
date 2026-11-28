@@ -63,6 +63,15 @@ public final class DeviceCapabilities {
      */
     public int vulkanHardwareLevel = -1;
 
+    // --- OpenGL ES, as the platform's ConfigurationInfo reports it ---
+    /** {@code ConfigurationInfo.reqGlEsVersion} was reported and is above zero. */
+    public FieldState glesSupported = FieldState.UNKNOWN;
+    /**
+     * {@code ConfigurationInfo.reqGlEsVersion}: the GLES version the device's configuration claims,
+     * packed {@code major << 16 | minor} (0x00030002 is OpenGL ES 3.2).  0 when not reported.
+     */
+    public int glesVersion = 0;
+
     /** The device is running on an emulator ({@code Build.FINGERPRINT} looks emulated). */
     public boolean emulator;
 

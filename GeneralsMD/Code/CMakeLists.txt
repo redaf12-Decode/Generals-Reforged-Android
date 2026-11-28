@@ -967,12 +967,23 @@ if(ZH_PLATFORM_POSIX)
   # so asking for them could only turn a supported build into a failed start.
   foreach(_sdl_off SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_UNINSTALL
                    SDL_AUDIO SDL_RENDER SDL_CAMERA SDL_HAPTIC SDL_HIDAPI SDL_POWER
-                   SDL_SENSOR SDL_TRAY SDL_OPENGL SDL_OPENGLES)
+                   SDL_SENSOR SDL_TRAY)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
   foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
     set(${_sdl_on} ON CACHE BOOL "" FORCE)
   endforeach()
+  # The GLES backend renders through an SDL OpenGL ES context, so SDL's GL/EGL video support is on
+  # too (it was off while SDL_GPU was the only renderer).  Android asks SDL for GLES and EGL; the
+  # desktop GLES backend asks for desktop GL, which SDL maps to its GLX/EGL path.  SDL links the
+  # platform's own EGL/GLES, never a private copy.
+  if(ZH_PLATFORM_ANDROID)
+    set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
+    set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+  else()
+    set(SDL_OPENGL ON CACHE BOOL "" FORCE)
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+  endif()
   if(ZH_PLATFORM_ANDROID)
     # The only platform that initialises SDL_INIT_GAMEPAD: SdlGameEngine::createWindowAndroid and
     # SdlInput.  Desktop starts SDL_INIT_VIDEO alone, so it does not need the subsystem.
@@ -1129,8 +1140,10 @@ if(ZH_PLATFORM_POSIX)
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
   add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp ${WW}/WW3D2/sdl3storage.cpp)
   target_include_directories(sdl3shadercompile PUBLIC ${WW}/WW3D2)
+  # spirv-cross-c: the GLES backend translates the engine's SPIR-V to GLSL ES through SPIRV-Cross's
+  # GLSL backend (SDL3_Translate_SPIRV_To_GLSL_ES).  The GLSL emitter is enabled above.
   target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
-    PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits)
+    PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
 
 endif()
 

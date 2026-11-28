@@ -247,7 +247,7 @@
     <string name="compat_detail_abi_missing">The platform did not report its supported ABIs.</string>
     <string name="compat_detail_abi_ok">%1$s supported.</string>
     <string name="compat_detail_abi_unsupported">This device is not %1$s (reported: %2$s).</string>
-    <string name="compat_detail_vulkan_absent">This device reports no Vulkan hardware. The renderer needs Vulkan 1.0; there is no OpenGL ES fallback.</string>
+    <string name="compat_detail_vulkan_absent">This device reports no Vulkan hardware. The Vulkan renderer needs Vulkan 1.0; select OpenGL ES in Settings, Graphics to render through GLES instead.</string>
     <string name="compat_detail_vulkan_unknown">The platform did not report whether it has Vulkan.</string>
     <string name="compat_detail_vulkan_version_unknown">Vulkan hardware is present but the platform reported no version.</string>
     <string name="compat_detail_vulkan_version_old">The device advertises Vulkan %1$s; %2$s or newer is required.</string>
@@ -414,4 +414,27 @@
     <string name="touch_debug_switch_body">Draws the gesture phase, the finger, the engine pointer and the camera anchor over the battlefield, and writes [gxtouch] lines to the game log. For diagnosing touch routing; it does not show the shortcut buttons.</string>
     <string name="touch_debug_no_folder">Choose a game folder first: the overlay is switched on by a file in it.</string>
 
+
+    <string name="graphics_title">Graphics</string>
+    <string name="help_graphics_title">Graphics backend</string>
+    <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts. Each test runs its own backend and does not change the saved selection.</string>
+    <string name="graphics_backend_body">Choose the backend the game renders with. Vulkan is the default. A change applies the next time the game starts.</string>
+    <string name="graphics_backend_vulkan">Vulkan</string>
+    <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
+    <string name="graphics_test_vulkan">Test Vulkan</string>
+    <string name="graphics_test_gles">Test GLES</string>
+    <string name="graphics_test_not_tested">not tested</string>
+    <string name="graphics_test_testing">testing…</string>
+    <string name="graphics_test_passed">passed</string>
+    <string name="graphics_test_failed">failed</string>
+    <string name="graphics_test_unsupported">unsupported</string>
+
+    <string name="compat_check_gles">OpenGL ES</string>
+    <string name="compat_detail_gles_ok">The device reports OpenGL ES %1$s.</string>
+    <string name="compat_detail_gles_old">The device reports OpenGL ES %1$s; %2$s or newer is required.</string>
+    <string name="compat_detail_gles_unknown">The platform did not report its OpenGL ES version.</string>
+    <string name="compat_check_gles_test">OpenGL ES test</string>
+    <string name="compat_detail_gles_test">The version above is the platform's claim. Run the launcher's GLES test: it creates a real context, compiles the shaders, draws and presents a frame, and reports the GPU strings it got.</string>
+    <string name="compat_check_vulkan_not_selected">Vulkan (not selected)</string>
+    <string name="compat_detail_vulkan_not_selected">Vulkan is not the selected backend; the game will render through OpenGL ES. The Vulkan requirement is reported for information.</string>
 </resources>
