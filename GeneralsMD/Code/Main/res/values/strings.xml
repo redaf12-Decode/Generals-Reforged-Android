@@ -434,7 +434,7 @@
     <string name="compat_detail_gles_old">The device reports OpenGL ES %1$s; %2$s or newer is required.</string>
     <string name="compat_detail_gles_unknown">The platform did not report its OpenGL ES version.</string>
     <string name="compat_check_gles_test">OpenGL ES test</string>
-    <string name="compat_detail_gles_test">The version above is the platform's claim. Run the launcher's GLES test: it creates a real context, compiles the shaders, draws and presents a frame, and reports the GPU strings it got.</string>
+    <string name="compat_detail_gles_test">The version above is the platform\'s claim. Run the launcher\'s GLES test: it creates a real context, compiles the shaders, draws and presents a frame, and reports the GPU strings it got.</string>
     <string name="compat_check_vulkan_not_selected">Vulkan (not selected)</string>
     <string name="compat_detail_vulkan_not_selected">Vulkan is not the selected backend; the game will render through OpenGL ES. The Vulkan requirement is reported for information.</string>
 </resources>

@@ -144,6 +144,26 @@ def check_icons() -> None:
         fail("ic_launcher_background is not transparent")
 
 
+def check_string_escapes() -> None:
+    """aapt2 only rejects a bad escape once Gradle has merged every resource, which is a full
+    build cycle away from the typo.  The rule it applies is narrow: an apostrophe must be written
+    \\' inside a string resource, and a backslash must begin one of aapt2's own escapes."""
+    for path in (STRINGS, ARABIC):
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError) as exc:
+            fail(f"{path.relative_to(ROOT)} is not readable XML: {exc}")
+            continue
+        for node in root.findall("string"):
+            name = node.get("name", "")
+            value = node.text or ""
+            if re.search(r"(?<!\\)'", value):
+                fail(f"{name} has an unescaped apostrophe; aapt2 wants \\'")
+            for match in re.finditer(r"\\(.)", value, re.S):
+                if match.group(1) not in "'\"\\ntu":
+                    fail(f"{name} has the escape \\{match.group(1)}, which aapt2 does not know")
+
+
 def check_localization() -> None:
     base = parse_strings(STRINGS)
     arabic = parse_strings(ARABIC)
@@ -191,13 +211,15 @@ def check_version_and_release_wiring() -> None:
 
 def main() -> int:
     check_icons()
+    check_string_escapes()
     check_localization()
     check_version_and_release_wiring()
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
         return 1
-    print("Android resources OK: transparent official icon, Arabic parity, RTL, version/release wiring")
+    print("Android resources OK: transparent official icon, string escapes, Arabic parity, RTL, "
+          "version/release wiring")
     return 0
 
 
