@@ -72,8 +72,24 @@ get_file() { # url destination -> prints destination
   if [ -e "$destination" ]; then printf '%s\n' "$destination"; return 0; fi
   mkdir -p "$(dirname "$destination")"
   step "downloading $(basename "$destination")"
-  if ! curl -fsSL "$url" -o "$destination.part.$$"; then
+  local attempt
+  for attempt in 1 2 3; do
+    if curl -fsSL --retry 3 --retry-delay 2 "$url" -o "$destination.part.$$"; then
+      # zlib.net answers with a 200 and a maintenance page when it is busy, which tar then rejects
+      # as "not in gzip format" a step later, far from the cause.  Check the magic here instead.
+      case "$destination" in
+        *.tar.gz|*.tgz)
+          if [ "$(od -An -tx1 -N2 "$destination.part.$$" | tr -d ' \n')" = "1f8b" ]; then
+            break
+          fi
+          step "$(basename "$destination") is not a gzip archive; retrying"
+          ;;
+        *) break;;
+      esac
+    fi
     rm -f "$destination.part.$$"
+  done
+  if [ ! -e "$destination.part.$$" ]; then
     echo "[vendor] ERROR: could not download $url" >&2
     return 1
   fi
