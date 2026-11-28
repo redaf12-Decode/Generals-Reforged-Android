@@ -94,8 +94,8 @@ This will:
 3. Build the engine and game
 4. Package APK via Gradle
 
-Output: `build-android/apk/ZeroHourReforged.apk` (about 115 MB: the APK carries the fork's
-whole overlay, Art included, and the native libraries are stripped first)
+Output: `build-android/apk/ZeroHourReforged.apk` (about 130 MB, 124 MiB: the APK carries the
+fork's whole overlay, Art included, and the native libraries are stripped first)
 
 ### Build options
 

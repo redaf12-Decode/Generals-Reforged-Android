@@ -156,10 +156,11 @@ Ordered by what stands between the current APK and a playable game.
     leaves the game in a resumable state has never been seen.  Notches and
     display cutouts are not handled (the activity is landscape and full screen).
 
-13. **No AAB, no per-ABI or per-density splits.**  One 115 MB APK, of which
-    about 50 MB is `libgenerals.so` and about 60 MB is overlay art in
-    uncompressed TGA.  Play would want an AAB; users would want the art
-    compressed to a GPU format the game can already load.
+13. **No AAB, no per-ABI or per-density splits.**  One APK, 130 MB (124 MiB)
+    built from run 46127386906: 52 MB of native libraries (51 MB of that
+    `libgenerals.so`), 59 MB of overlay art (186 MB before deflate, mostly
+    uncompressed TGA) and 18 MB of dex.  Play would want an AAB; users would
+    want the art compressed to a GPU format the game can already load.
 
 14. **Video playback and online play are untested.**  Bink decoding goes through
     FFmpeg statically; hardware decode is not used.  The online lobby's services
