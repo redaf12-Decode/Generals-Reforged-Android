@@ -47,7 +47,7 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125
 The Gradle project is `android/`, checked in and complete: its manifest, Java, Kotlin, resources and
 build files are sources like any other file in this repository, so it opens in Android Studio and a
 review sees every change to it.  Only what a build produces is ignored (`.gitignore`): the native
-libraries under `app/src/main/jniLibs/`, the overlay assets under `app/src/main/assets/overlay/`,
+libraries under `app/src/main/jniLibs/`, the overlay assets under `app/src/main/assets/Assets/`,
 `local.properties`, the module build directories and the generated `gradlew` wrapper.
 
 ```
@@ -291,7 +291,8 @@ Three roots, kept apart:
 - **Selected game storage** - the folder the player picked, read where it is: the engine is rooted
   there (`-root`).  Nothing is copied, and the root is read-only to the engine.
 - **Application storage** - `<external files>/` (`Android/data/<applicationId>/files`):
-  `overlay/` (the fork's own data and the packaged defaults, extracted from `assets/overlay` once),
+  `Assets/` (the fork's own data and the packaged defaults, extracted from `assets/Assets` once; a
+  build that extracted to `overlay/` has that folder renamed into place instead of extracted again),
   `logs/`, `config/`, `ReforgedArt/` and the one-copy lock.  Application-owned only.
 - **User data** - `/storage/emulated/0/Documents/Generals/Reforged` (the engine's logical
   `0/Documents/Generals/Reforged`): `Save/`, `Replays/`, `ArchivedReplays/`, `Logs/`, `Options.ini`,

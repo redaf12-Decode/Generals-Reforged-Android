@@ -92,11 +92,12 @@ JAVA_GAME="$APP_MAIN/java/com/ports/zerohourreforged"
 KOTLIN_GAME="$APP_MAIN/kotlin/com/ports/zerohourreforged"
 KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/com/ports/zerohourreforged"
 RES_SRC="$APP_MAIN/res"
-ASSETS_OVERLAY="$APP_MAIN/assets/overlay"
+ASSETS_OVERLAY="$APP_MAIN/assets/Assets"
+ASSETS_OVERLAY_FORMER="$APP_MAIN/assets/overlay"   # where builds before the rename staged it
 ASSETS_STALE="$APP_MAIN/assets/gamedata"
 
 # Only the assembled payload is cleared; the sources and resources around it belong to the repository.
-rm -rf "$JNILIBS" "$ASSETS_OVERLAY" "$ASSETS_STALE"
+rm -rf "$JNILIBS" "$ASSETS_OVERLAY" "$ASSETS_OVERLAY_FORMER" "$ASSETS_STALE"
 mkdir -p "$JNILIBS" "$JAVA_SDL" "$ASSETS_OVERLAY"
 
 # A checkout without these is not the project this script packages, and every later step would fail
@@ -377,7 +378,7 @@ if [[ -f "$PROJECT_ROOT/GeneralsMD/Code/Main/gamecontrollerdb.txt" ]]; then
 fi
 
 # The fork's own data (P1's staged overlay): the game reads it through PosixPath_Set_Overlays, and
-# AndroidMain extracts it from assets/overlay on first run.  The packaged defaults above live in the
+# AndroidMain extracts it from assets/Assets on first run.  The packaged defaults above live in the
 # same overlay, so the engine finds them there instead of the launcher writing into the player's
 # installation.  AAssetManager cannot list subdirectories, so the file list is written beside it.
 OVERLAY_SRC="$BUILD_DIR/overlay"

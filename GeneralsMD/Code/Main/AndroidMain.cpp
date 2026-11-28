@@ -38,7 +38,7 @@
  *    it into internal storage, and hands the staged copy's path over as "-root <folder>" among SDL's
  *    arguments (NativeActivity.getArguments -> SDLActivity.main -> nativeRunMain -> SDL_RunApp -> this
  *    SDL_main).  PosixInstallRoot takes that path as the install root; Android opens no second picker.
- *  - Overlays: the fork's own data is packaged in the APK under assets/overlay, listed by
+ *  - Overlays: the fork's own data is packaged in the APK under assets/Assets, listed by
  *    assets/overlay-manifest.txt, and extracted to internal storage once.  The fonts it carries are
  *    registered with GlyphRasteriserClass, which is what replaces fontconfig on Android.
  */
@@ -304,7 +304,7 @@ static void androidSetupJni(void)
         // SDL opens the controller database relative to the process's working directory.  The
         // working directory is the player's installation, which must not be written to, so the
         // packaged database in the app overlay is named directly.
-        const std::string controllerDb = g_internalDataPath + "/overlay/gamecontrollerdb.txt";
+        const std::string controllerDb = g_internalDataPath + "/Assets/gamecontrollerdb.txt";
         SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str());
     }
 
@@ -588,7 +588,7 @@ static bool removeTree(const std::string &path)
     return ok;
 }
 
-/** assets/overlay -> <internal>/overlay.  The file list is written by Tools/android-packages.sh
+/** assets/Assets -> <internal>/Assets.  The file list is written by Tools/android-packages.sh
  *  because AAssetManager cannot enumerate subdirectories; the top-level fallback keeps a hand-made
  *  APK working when the manifest is missing.
  *
@@ -687,7 +687,7 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
                 LOGE("OVERLAY: manifest entry %s is not a safe relative path", relative.c_str());
                 return releaseLock(false);
             }
-            if (!copyAssetToFile("overlay/" + relative, destDir + "/" + relative)) {
+            if (!copyAssetToFile("Assets/" + relative, destDir + "/" + relative)) {
                 LOGE("OVERLAY: could not extract overlay asset %s", relative.c_str());
                 return releaseLock(false);
             }
@@ -705,16 +705,16 @@ static bool extractApkAssetsOverlay(const std::string &destDir)
             return releaseLock(false);
         }
     } else {
-        AAssetDir *dir = AAssetManager_openDir(g_assetManager, "overlay");
+        AAssetDir *dir = AAssetManager_openDir(g_assetManager, "Assets");
         if (dir == NULL) {
-            LOGE("OVERLAY: no overlay/ in the APK assets and no overlay-manifest.txt");
+            LOGE("OVERLAY: no Assets/ in the APK assets and no overlay-manifest.txt");
             return releaseLock(false);
         }
         const char *name;
         while ((name = AAssetDir_getNextFileName(dir)) != NULL) {
             if (!AndroidOverlay::SafeRelative(name))
                 continue;
-            if (!copyAssetToFile(std::string("overlay/") + name, destDir + "/" + name)) {
+            if (!copyAssetToFile(std::string("Assets/") + name, destDir + "/" + name)) {
                 LOGE("OVERLAY: could not extract overlay asset %s", name);
                 AAssetDir_close(dir);
                 return releaseLock(false);
@@ -871,7 +871,7 @@ static void seedUserOptionsAndroid(void)
         LOGI("OPTIONS: existing %s preserved", options.c_str());
         return;
     }
-    const std::string defaults = g_internalDataPath + "/overlay/DefaultOptions.ini";
+    const std::string defaults = g_internalDataPath + "/Assets/DefaultOptions.ini";
     if (access(defaults.c_str(), R_OK) != 0) {
         LOGW("OPTIONS: no %s to seed from; the engine will use its built-in defaults", defaults.c_str());
         return;
@@ -1203,6 +1203,30 @@ static bool chooseInstallRootAndroid(int argc, char *argv[], std::string &outRoo
     return true;
 }
 
+/** The extraction used to land in <internal>/overlay.  Moving it keeps the 186 MB copy, and the
+ *  completion marker inside it travels along, so the new name is trusted at once instead of
+ *  extracting everything again.  Anything that fails here costs one extraction, never the data. */
+static void adoptPreviousExtractionName(const std::string &destDir, const std::string &previous)
+{
+    struct stat st;
+    if (stat((destDir + "/.extracted").c_str(), &st) == 0)
+        return;   // a real extraction already sits at the new name
+    if (stat(previous.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+        return;
+    // The launcher's storage preflight makes the application's folders before the game starts, so
+    // the new name usually exists as an empty placeholder.  Only an empty one can give way.
+    if (rmdir(destDir.c_str()) != 0 && stat(destDir.c_str(), &st) == 0) {
+        LOGW("OVERLAY: %s is in the way of the earlier extraction; extracting again", destDir.c_str());
+        return;
+    }
+    if (rename(previous.c_str(), destDir.c_str()) == 0) {
+        LOGI("OVERLAY: moved the earlier extraction %s to %s", previous.c_str(), destDir.c_str());
+    } else {
+        LOGW("OVERLAY: cannot move %s to %s: %s; extracting again instead", previous.c_str(),
+                destDir.c_str(), strerror(errno));
+    }
+}
+
 static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
 {
     if (g_internalDataPath.empty()) {
@@ -1210,7 +1234,8 @@ static bool chooseOverlaysAndroid(std::vector<std::string> &overlays)
         return false;
     }
 
-    const std::string apkOverlay = g_internalDataPath + "/overlay";
+    const std::string apkOverlay = g_internalDataPath + "/Assets";
+    adoptPreviousExtractionName(apkOverlay, g_internalDataPath + "/overlay");
     // The extractor itself decides whether the staged copy is current; a failure here means the
     // APK's own data is incomplete, and the game must not start on a partial overlay.
     if (!extractApkAssetsOverlay(apkOverlay)) {

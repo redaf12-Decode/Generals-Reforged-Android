@@ -383,7 +383,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// what SDL would have used anyway.
 	if (!g_internalDataPath.empty())
 	{
-		const std::string controllerDb = g_internalDataPath + "/overlay/gamecontrollerdb.txt";
+		const std::string controllerDb = g_internalDataPath + "/Assets/gamecontrollerdb.txt";
 		SDL_SetHint( SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str() );
 	}
 	else

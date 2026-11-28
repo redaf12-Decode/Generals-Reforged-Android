@@ -206,7 +206,7 @@ jobs:
         run: |
           set -euo pipefail
           # zh_overlay stages the fork's own Data/ and Art/ (Tools/stage-overlay.sh); the APK
-          # carries it in assets/overlay, and the game reads it through PosixPath_Set_Overlays.
+          # carries it in assets/Assets, and the game reads it through PosixPath_Set_Overlays.
           cmake --build build-android \
             --target generals zh_overlay \
             --config Release \

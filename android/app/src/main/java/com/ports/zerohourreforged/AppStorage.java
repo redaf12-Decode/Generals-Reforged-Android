@@ -38,8 +38,8 @@ import java.util.List;
  */
 public final class AppStorage {
 
-    /** The application-owned overlay, extracted from {@code assets/overlay}. */
-    public static final String OVERLAY_DIR = "overlay";
+    /** The application-owned overlay, extracted from {@code assets/Assets}. */
+    public static final String OVERLAY_DIR = "Assets";
 
     /** Application-owned diagnostics. */
     public static final String LOGS_DIR = "logs";

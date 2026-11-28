@@ -62,7 +62,7 @@ public final class StorageTests {
 
         File files = new File("/storage/emulated/0/Android/data/pkg/files");
         check("the overlay is application storage", AppStorage.overlayDir(files).getPath()
-                .equals(files.getPath() + "/overlay"), AppStorage.overlayDir(files));
+                .equals(files.getPath() + "/Assets"), AppStorage.overlayDir(files));
         check("logs are application storage", AppStorage.logsDir(files).getName().equals("logs"),
                 AppStorage.logsDir(files));
         check("config is application storage", AppStorage.configDir(files).getName().equals("config"),

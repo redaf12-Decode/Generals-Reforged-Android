@@ -3,7 +3,7 @@
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
  *
- * AndroidMain.cpp extracts assets/overlay into internal storage and records completion in
+ * AndroidMain.cpp extracts assets/Assets into internal storage and records completion in
  * .extracted.  The rules that decide whether that marker may be trusted - the manifest's version,
  * the paths it may name, and the marker's own format - live here so they can be tested on the host
  * with no device and no AssetManager.
