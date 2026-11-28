@@ -352,17 +352,10 @@
 
     <string name="graphics_title">الرسومات</string>
     <string name="help_graphics_title">محرك الرسومات</string>
-    <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة. كل اختبار يشغّل محركه الخاص ولا يغيّر الاختيار المحفوظ.</string>
+    <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة.</string>
     <string name="graphics_backend_body">اختر المحرك الذي ترسم به اللعبة. Vulkan هو الافتراضي. يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_test_vulkan">اختبار Vulkan</string>
-    <string name="graphics_test_gles">اختبار GLES</string>
-    <string name="graphics_test_not_tested">لم يُختبر</string>
-    <string name="graphics_test_testing">جارٍ الاختبار…</string>
-    <string name="graphics_test_passed">ناجح</string>
-    <string name="graphics_test_failed">فاشل</string>
-    <string name="graphics_test_unsupported">غير مدعوم</string>
 
     <string name="compat_check_gles">OpenGL ES</string>
     <string name="compat_detail_gles_ok">الجهاز يبلّغ عن OpenGL ES %1$s.</string>

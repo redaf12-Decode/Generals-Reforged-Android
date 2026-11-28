@@ -417,17 +417,10 @@
 
     <string name="graphics_title">Graphics</string>
     <string name="help_graphics_title">Graphics backend</string>
-    <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts. Each test runs its own backend and does not change the saved selection.</string>
+    <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts.</string>
     <string name="graphics_backend_body">Choose the backend the game renders with. Vulkan is the default. A change applies the next time the game starts.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_test_vulkan">Test Vulkan</string>
-    <string name="graphics_test_gles">Test GLES</string>
-    <string name="graphics_test_not_tested">not tested</string>
-    <string name="graphics_test_testing">testing…</string>
-    <string name="graphics_test_passed">passed</string>
-    <string name="graphics_test_failed">failed</string>
-    <string name="graphics_test_unsupported">unsupported</string>
 
     <string name="compat_check_gles">OpenGL ES</string>
     <string name="compat_detail_gles_ok">The device reports OpenGL ES %1$s.</string>

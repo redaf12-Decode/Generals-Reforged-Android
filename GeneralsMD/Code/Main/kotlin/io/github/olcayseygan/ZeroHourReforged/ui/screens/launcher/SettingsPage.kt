@@ -43,6 +43,11 @@ import io.github.olcayseygan.ZeroHourReforged.ui.theme.AppearanceMode
  *   case the section is not drawn at all.
  * @param languageEnabled false while the game data is being copied, when recreating the Activity
  *   would interrupt it.
+ * @param graphicsResults the per-backend probe reports, and `graphicsTesting`/`onTestGraphics` the
+ *   running test and its trigger. The Graphics section no longer draws the tests, so these three
+ *   are carried through unchanged rather than removed: the launcher still collects the reports and
+ *   `SetupActivity.onTestGraphics` still starts `GraphicsProbeActivity`, so showing them again is a
+ *   change to `GraphicsSection` alone.
  */
 @Composable
 internal fun ColumnScope.SettingsPage(
@@ -90,10 +95,7 @@ internal fun ColumnScope.SettingsPage(
     ) {
         GraphicsSection(
             backend = graphicsBackend,
-            results = graphicsResults,
-            testing = graphicsTesting,
             onBackendChange = onGraphicsBackendChange,
-            onTest = onTestGraphics,
         )
     }
 

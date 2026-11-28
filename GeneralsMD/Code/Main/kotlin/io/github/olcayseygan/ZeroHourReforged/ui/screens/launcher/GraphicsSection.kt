@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,27 +40,23 @@ internal const val GRAPHICS_BACKEND_VULKAN = "vulkan"
 internal const val GRAPHICS_BACKEND_GLES = "gles"
 
 /**
- * The Graphics section: which backend the game renders with, and the two independent tests.
+ * The Graphics section: which backend the game renders with.
  *
  * <p>The choice is a pair of exclusive rows, not a switch, because neither backend is "on": both
- * are always built into the game and exactly one is used per launch. The tests are buttons that do
- * not touch the saved choice: running the GLES test while Vulkan is selected must not switch the
- * game to GLES, so each test forces its own backend inside the probe process only.
+ * are always built into the game and exactly one is used per launch.
  *
- * <p>The result of a test is the probe's own report - the first line is the verdict and the rest is
- * what the backend said about itself - so a pass shows the real renderer strings, not a tick.
+ * <p>The section deliberately offers no per-backend test. The tests themselves are kept and still
+ * work end to end - the launcher holds their reports, `SetupActivity.onTestGraphics` starts
+ * `GraphicsProbeActivity`, and the native probe runs the chosen device - they are simply not drawn
+ * here. Nothing that reaches a device was removed: the compatibility screen's native checks and
+ * the probe's own report are what a failing device is diagnosed with.
  *
  * @param backend the saved choice, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
- * @param results the last report of each backend, keyed by backend value; absent means not tested.
- * @param testing the backend whose test is running, or null.
  */
 @Composable
 internal fun GraphicsSection(
     backend: String,
-    results: Map<String, String>,
-    testing: String?,
     onBackendChange: (String) -> Unit,
-    onTest: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -82,38 +77,6 @@ internal fun GraphicsSection(
             selected = backend == GRAPHICS_BACKEND_GLES,
             onSelect = { onBackendChange(GRAPHICS_BACKEND_GLES) },
         )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedButton(
-                onClick = { onTest(GRAPHICS_BACKEND_VULKAN) },
-                enabled = testing == null,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.graphics_test_vulkan))
-            }
-            OutlinedButton(
-                onClick = { onTest(GRAPHICS_BACKEND_GLES) },
-                enabled = testing == null,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.graphics_test_gles))
-            }
-        }
-
-        GraphicsResult(
-            title = stringResource(R.string.graphics_backend_vulkan),
-            report = results[GRAPHICS_BACKEND_VULKAN],
-            testing = testing == GRAPHICS_BACKEND_VULKAN,
-        )
-        GraphicsResult(
-            title = stringResource(R.string.graphics_backend_gles),
-            report = results[GRAPHICS_BACKEND_GLES],
-            testing = testing == GRAPHICS_BACKEND_GLES,
-        )
     }
 }
 
@@ -132,54 +95,5 @@ private fun BackendChoice(label: String, selected: Boolean, onSelect: () -> Unit
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
         )
-    }
-}
-
-/**
- * One backend's result: the verdict in the first line of the report, then the report's details.
- *
- * <p>Not tested, testing, passed, failed and unsupported are five different answers and are drawn
- * as five different words; a failure also keeps the stage and error the probe wrote, so the player
- * can report something specific.
- */
-@Composable
-private fun GraphicsResult(title: String, report: String?, testing: Boolean) {
-    val text = report ?: ""
-    val verdict: String
-    val body: String
-    when {
-        testing -> {
-            verdict = stringResource(R.string.graphics_test_testing)
-            body = ""
-        }
-        text.isBlank() -> {
-            verdict = stringResource(R.string.graphics_test_not_tested)
-            body = ""
-        }
-        text.startsWith("PASS") -> {
-            verdict = stringResource(R.string.graphics_test_passed)
-            body = text.substringAfter('\n', "").trim()
-        }
-        text.startsWith("UNSUPPORTED") -> {
-            verdict = stringResource(R.string.graphics_test_unsupported)
-            body = text.substringAfter('\n', "").trim()
-        }
-        else -> {
-            verdict = stringResource(R.string.graphics_test_failed)
-            body = text.substringAfter('\n', "").trim()
-        }
-    }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "$title: $verdict",
-            style = MaterialTheme.typography.titleSmall,
-        )
-        if (body.isNotEmpty()) {
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = MaterialTheme.spacing.small),
-            )
-        }
     }
 }
