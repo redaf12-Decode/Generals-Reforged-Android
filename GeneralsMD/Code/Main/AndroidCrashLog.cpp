@@ -140,7 +140,7 @@ void readPackage(char *out, size_t size) {
         }
     }
     if (out[0] == 0) {
-        const char *fallback = "io.github.olcayseygan.ZeroHourReforged";
+        const char *fallback = "com.ports.zerohourreforged";
         size_t length = strlen(fallback);
         if (length >= size) {
             length = size - 1;

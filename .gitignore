@@ -36,25 +36,19 @@ build-android/
 # JetBrains IDE settings
 .idea/
 
-# The android/ Gradle project is generated: Tools/android-packages.sh writes its build files, stages
-# the Java, the native libraries, the assets (which carry the whole overlay) and the SDK paths, and
-# then runs Gradle in it.  Only the sources under GeneralsMD/Code/Main and the SDL Java glue are
-# tracked; committing the outputs put a 300MB libgenerals.so and the staged overlay in the history.
+# android/ is the Gradle project: its sources, resources, manifest and build files are tracked, so it
+# opens and builds as a normal Android project.  What is ignored is what a build produces or stages:
+# the Gradle user home and module outputs, the SDK paths, the generated wrapper (Tools/android-
+# packages.sh runs `gradle wrapper` into it), and the payload it assembles - the native libraries and
+# the overlay assets.  Committing those put a 300MB libgenerals.so in the history.
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
 android/gradlew
 android/gradlew.bat
-android/gradle/
-android/build.gradle.kts
-android/settings.gradle.kts
-android/gradle.properties
-android/app/build.gradle.kts
-android/app/src/main/AndroidManifest.xml
-android/app/src/main/java/
+android/gradle/wrapper/gradle-wrapper.jar
 android/app/src/main/jniLibs/
-android/app/src/main/res/
 android/app/src/main/assets/overlay/
 android/app/src/main/assets/overlay-manifest.txt
 artifacts/

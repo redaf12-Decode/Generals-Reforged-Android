@@ -1,0 +1,92 @@
+/*
+ * LaunchArguments for Zero Hour Reforged (Android)
+ * Copyright 2026 İlyas Akın
+ * GPL-3.0-or-later
+ */
+package com.ports.zerohourreforged;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * The arguments SDL3 hands to the game's native entry point, built here so the rule can be tested
+ * without a device.
+ *
+ * <p>SDL3's Android startup is a chain of its own: {@code SDLActivity.main()} calls
+ * {@code getArguments()}, passes the array to {@code nativeRunMain()} (JNI), and
+ * {@code nativeRunMain} copies each Java string into a separate {@code argv} entry - no splitting, no
+ * joining - before {@code SDL_RunApp} calls the library's {@code SDL_main}. That is the mechanism this
+ * class feeds: the strings returned here are the engine's {@code argv[1..]}, one argument each.
+ *
+ * <p>Three things are added, in this order: a developer's {@code args} extra (for example
+ * {@code -headless}, read from the launch Intent), then the selected Zero Hour folder as
+ * {@code -root <folder>} and a separately chosen base game as {@code -generals <folder>}.  The paths
+ * are separate arguments rather than part of the option's text, and they are never split, so a path
+ * with spaces reaches the engine whole.  A {@code -root} given in {@code args} wins: the stored
+ * folder is not appended after it, which keeps one option with one value in front of the native
+ * parser.
+ *
+ * <p>Pure Java on purpose (no {@code android.*}): {@code Tests/android-storage} runs this on the host.
+ */
+public final class LaunchArguments {
+
+    /** The option the native start-up reads its install root from ({@code PosixInstallRoot.cpp}). */
+    public static final String ROOT_OPTION = "-root";
+
+    /** The option naming a base game installed somewhere other than beside Zero Hour. */
+    public static final String GENERALS_OPTION = "-generals";
+
+    private LaunchArguments() {
+    }
+
+    /** The arguments for the native entry point: the developer's extras, then the selected folders. */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath) {
+        List<String> arguments = new ArrayList<>();
+        if (extraArguments != null) {
+            String trimmed = extraArguments.trim();
+            if (!trimmed.isEmpty()) {
+                arguments.addAll(Arrays.asList(trimmed.split("\\s+")));
+            }
+        }
+        if (installRootPath != null && !installRootPath.isEmpty() && !containsOption(arguments, ROOT_OPTION)) {
+            arguments.add(ROOT_OPTION);
+            arguments.add(installRootPath);
+        }
+        if (generalsPath != null && !generalsPath.isEmpty() && !containsOption(arguments, GENERALS_OPTION)) {
+            arguments.add(GENERALS_OPTION);
+            arguments.add(generalsPath);
+        }
+        return arguments.toArray(new String[0]);
+    }
+
+    /** {@link #forEngine(String, String, String)} without a separately chosen base game. */
+    public static String[] forEngine(String extraArguments, String installRootPath) {
+        return forEngine(extraArguments, installRootPath, null);
+    }
+
+    /** Whether any of these arguments is {@code option}, in any case (the native parser ignores case). */
+    public static boolean containsOption(List<String> arguments, String option) {
+        for (String argument : arguments) {
+            if (option.equalsIgnoreCase(argument)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether any of these arguments is {@code -root}. */
+    public static boolean containsRootOption(List<String> arguments) {
+        return containsOption(arguments, ROOT_OPTION);
+    }
+
+    /** The same question for an array, for the caller's diagnostics. */
+    public static boolean hasRootOption(String[] arguments) {
+        return arguments != null && containsRootOption(Arrays.asList(arguments));
+    }
+
+    /** Whether any of these arguments is {@code -generals}. */
+    public static boolean hasGeneralsOption(String[] arguments) {
+        return arguments != null && containsOption(Arrays.asList(arguments), GENERALS_OPTION);
+    }
+}

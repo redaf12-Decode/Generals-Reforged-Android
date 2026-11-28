@@ -237,9 +237,10 @@ static long long callActivityLong(JNIEnv *env, jobject activity, jclass activity
  *  directory, from the Java side.  SDLActivity has already loaded this library and called us on its
  *  own thread, so all of them are available here.
  *
- *  The paths are not guessed: GameBootstrap (Main/java) computes them with Android's own APIs -
- *  Context.getExternalFilesDir(null) and Environment.getExternalStorageDirectory()/zerohourReforged -
- *  and the two sides agree by construction.  There is deliberately no fallback to the old internal
+ *  The paths are not guessed: GameBootstrap (android/app/src/main/java) computes them with
+ *  Android's own APIs - Context.getExternalFilesDir(null), and
+ *  Environment.getExternalStorageDirectory() plus AppStorage.USER_DATA_DIR
+ *  (Documents/Generals/Reforged) - and the two sides agree by construction.  There is deliberately no fallback to the old internal
  *  /data/user/0 directory: if the application's external directory is unavailable the game must stop
  *  with a message, not quietly write where the player cannot reach. */
 static void androidSetupJni(void)
@@ -282,8 +283,8 @@ static void androidSetupJni(void)
     // write the engine makes goes through: Options.ini, Registry.ini, saves, replays, the crash
     // report, the one-copy lock - answers nothing either.  ZH_USER_DATA_DIR is the engine's own
     // override and names the directory itself; it is set to exactly the path the launcher made
-    // (AppStorage.userDataRoot in Main/java), so the engine reads and writes the existing
-    // 0/zerohourReforged files instead of an empty private directory.  HOME is pointed at
+    // (AppStorage.userDataRoot), so the engine reads and writes the files that belong to the
+    // player instead of an empty private directory.  HOME is pointed at
     // application storage for anything that reads it directly.  findUserDataDirectory decides once
     // per process, so this must happen before the engine's first write - and it does:
     // androidSetupJni runs before any engine initialisation.
@@ -292,7 +293,7 @@ static void androidSetupJni(void)
         if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
             LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
         else
-            LOGI("USER_DATA_STORAGE: 0/zerohourreforged -> %s", userData.c_str());
+            LOGI("USER_DATA_STORAGE: 0/Documents/Generals/Reforged -> %s", userData.c_str());
     } else {
         LOGE("USER_DATA_STORAGE: the activity returned no user-data directory");
     }
@@ -972,7 +973,7 @@ int main(int argc, char *argv[])
     // The one locale category the game may set (C2): dates in replay and save lists.
     setlocale(LC_TIME, "");
 
-    SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "io.github.olcayseygan.ZeroHourReforged");
+    SDL_SetAppMetadata("Zero Hour Reforged", VERSION_STRING, "com.ports.zerohourreforged");
 
     redirectEngineStderrAndroid();
     logUserDataResolverAndroid();

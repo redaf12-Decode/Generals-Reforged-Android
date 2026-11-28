@@ -16,11 +16,12 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-RES = ROOT / "GeneralsMD" / "Code" / "Main" / "res"
+RES = ROOT / "android" / "app" / "src" / "main" / "res"
 STRINGS = RES / "values" / "strings.xml"
 ARABIC = RES / "values-ar" / "strings.xml"
-MANIFEST = ROOT / "GeneralsMD" / "Code" / "Main" / "AndroidManifest.xml"
+MANIFEST = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
 PACKAGES = ROOT / "GeneralsMD" / "Code" / "Tools" / "android-packages.sh"
+APP_BUILD = ROOT / "android" / "app" / "build.gradle.kts"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-android.yml"
 
 failures: list[str] = []
@@ -193,10 +194,18 @@ def check_localization() -> None:
 
 
 def check_version_and_release_wiring() -> None:
+    # The build file is a checked-in source file, not a template the packages script fills in: it
+    # reads the version from the environment, and the script is what exports it.  The check follows
+    # the value across that boundary rather than looking for a placeholder in either one alone.
+    app_build = APP_BUILD.read_text(encoding="utf-8")
+    for needle in ("ZH_VERSION_CODE", "ZH_VERSION_NAME", "versionCode", "versionName"):
+        if needle not in app_build:
+            fail(f"android/app/build.gradle.kts does not read {needle!r}")
+    if "@ZH_VERSION" in app_build:
+        fail("android/app/build.gradle.kts still holds a @ZH_VERSION placeholder")
     packages = PACKAGES.read_text(encoding="utf-8")
-    for needle in ("ZH_VERSION_NAME", "ZH_VERSION_CODE", "@ZH_VERSION_CODE@",
-                   "@ZH_VERSION_NAME@", "values-ar", "mipmap-anydpi-v26",
-                   "drawable-nodpi"):
+    for needle in ("ZH_VERSION_NAME", "ZH_VERSION_CODE", "export ZH_VERSION",
+                   "values-ar", "mipmap-anydpi-v26", "drawable-nodpi"):
         if needle not in packages:
             fail(f"android-packages.sh does not contain {needle!r}")
     if "A gold chevron" in packages:

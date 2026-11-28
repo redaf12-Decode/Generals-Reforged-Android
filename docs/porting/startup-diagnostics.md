@@ -140,7 +140,7 @@ file named.
 **The launcher hashed the Reforged art before every launch.**
 `GameBootstrap.prepare()` called `GameFolderValidator.inspect()`, which ran
 `ReforgedArt.scan()` - a SHA-256 of every archive under
-`/storage/emulated/0/zerohourreforged/ReforgedArt` - on the UI thread, between
+`/storage/emulated/0/Documents/Generals/Reforged/ReforgedArt` - on the UI thread, between
 the Play press and `startActivity`.  The art is optional (the engine falls back
 to the retail textures) and a damaged archive is not a launch failure, so the
 launch path now asks `inspectForLaunch()`, which counts the archives instead of
@@ -402,7 +402,7 @@ To fill it in, on a device:
 adb logcat -c
 # press Play, wait for the game, then:
 adb logcat -d | grep -E 'STARTUP(_JAVA)? stage='
-adb shell run-as io.github.olcayseygan.ZeroHourReforged \
+adb shell run-as com.ports.zerohourreforged \
     cat files/logs/launcher.log | grep 'GAME_RUN'
 ```
 

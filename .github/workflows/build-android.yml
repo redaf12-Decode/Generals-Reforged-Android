@@ -330,11 +330,11 @@ jobs:
 
           BADGING="$("${AAPT}" dump badging "${APK}")"
           printf '%s\n' "${BADGING}" | grep -F \
-            "package: name='io.github.olcayseygan.ZeroHourReforged"
+            "package: name='com.ports.zerohourreforged"
           # The launcher/setup screen is the LAUNCHER entry point; the game (NativeActivity) is
           # started by it with the folder the player chose.
           printf '%s\n' "${BADGING}" | grep -F \
-            "launchable-activity: name='io.github.olcayseygan.ZeroHourReforged.SetupActivity'"
+            "launchable-activity: name='com.ports.zerohourreforged.SetupActivity'"
           printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
           printf '%s\n' "${BADGING}" | grep -F \

@@ -792,7 +792,7 @@ TEST(install_arguments_from_sdl_argv)
 	// engine: argv[0] is dropped and the rest is copied.
 	char arg0[] = "app_process";
 	char arg1[] = "-root";
-	char arg2[] = "/data/user/0/io.github.olcayseygan.ZeroHourReforged/files/game/Command & Conquer (tm) Generals Zero Hour";
+	char arg2[] = "/data/user/0/com.ports.zerohourreforged/files/game/Command & Conquer (tm) Generals Zero Hour";
 	char arg3[] = "-headless";
 	char *argv[] = { arg0, arg1, arg2, arg3, NULL };
 

@@ -53,6 +53,10 @@ VERSION_CODE="${ZH_VERSION_CODE:-1}"
 [[ "$VERSION_NAME" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
     || fail "ZH_VERSION_NAME contains characters that are not valid in a version/tag, got '$VERSION_NAME'"
 
+# app/build.gradle.kts reads these; exporting them is how a substituted generated file became a
+# checked-in one.
+export ZH_VERSION_NAME ZH_VERSION_CODE
+
 # Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)
@@ -74,24 +78,38 @@ PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -ty
 [ -d "$ANDROID_NDK_HOME" ] || fail "NDK not found at $ANDROID_NDK_HOME"
 
 # --- Project Structure ---
+# android/ is a complete Gradle project in this repository: its sources, resources, manifest and build
+# files are checked in, so it opens and builds as an ordinary Android project.  This script assembles
+# what a build produces - the native libraries, the overlay assets, the SDK paths - and then runs
+# Gradle in it.  SDL3's Java glue is refreshed over the repository's copy, because that glue must
+# match the SDL3 the native build actually linked against.
 PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 ANDROID_PROJECT="$PROJECT_ROOT/android"
-JNILIBS="$ANDROID_PROJECT/app/src/main/jniLibs/arm64-v8a"
-JAVA_SDL="$ANDROID_PROJECT/app/src/main/java/org/libsdl/app"
-JAVA_GAME="$ANDROID_PROJECT/app/src/main/java/io/github/olcayseygan/ZeroHourReforged"
-KOTLIN_GAME="$ANDROID_PROJECT/app/src/main/kotlin/io/github/olcayseygan/ZeroHourReforged"
-KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
-RES_VALUES="$ANDROID_PROJECT/app/src/main/res/values"
-RES_VALUES_NIGHT="$ANDROID_PROJECT/app/src/main/res/values-night"
-RES_VALUES_AR="$ANDROID_PROJECT/app/src/main/res/values-ar"
-ASSETS_OVERLAY="$ANDROID_PROJECT/app/src/main/assets/overlay"
-ASSETS_STALE="$ANDROID_PROJECT/app/src/main/assets/gamedata"
+APP_MAIN="$ANDROID_PROJECT/app/src/main"
+JNILIBS="$APP_MAIN/jniLibs/arm64-v8a"
+JAVA_SDL="$APP_MAIN/java/org/libsdl/app"
+JAVA_GAME="$APP_MAIN/java/com/ports/zerohourreforged"
+KOTLIN_GAME="$APP_MAIN/kotlin/com/ports/zerohourreforged"
+KOTLIN_TEST="$ANDROID_PROJECT/app/src/test/kotlin/com/ports/zerohourreforged"
+RES_SRC="$APP_MAIN/res"
+ASSETS_OVERLAY="$APP_MAIN/assets/overlay"
+ASSETS_STALE="$APP_MAIN/assets/gamedata"
 
-# Clean and create directories
-rm -rf "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY" "$ASSETS_STALE"
-rm -rf "$ANDROID_PROJECT/app/src/main/res"
-mkdir -p "$JNILIBS" "$JAVA_SDL" "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST" "$ASSETS_OVERLAY"
-mkdir -p "$RES_VALUES" "$RES_VALUES_NIGHT" "$RES_VALUES_AR" "$ANDROID_PROJECT/app/src/main/res/xml"
+# Only the assembled payload is cleared; the sources and resources around it belong to the repository.
+rm -rf "$JNILIBS" "$ASSETS_OVERLAY" "$ASSETS_STALE"
+mkdir -p "$JNILIBS" "$JAVA_SDL" "$ASSETS_OVERLAY"
+
+# A checkout without these is not the project this script packages, and every later step would fail
+# with a Gradle error instead of a statement of what is missing.
+for required in "$APP_MAIN/AndroidManifest.xml" "$ANDROID_PROJECT/app/build.gradle.kts" \
+                "$ANDROID_PROJECT/settings.gradle.kts" "$APP_MAIN/res/values/strings.xml" \
+                "$APP_MAIN/res/values-ar/strings.xml" \
+                "$APP_MAIN/res/xml/network_security_config.xml" "$APP_MAIN/res/xml/file_paths.xml"; do
+    [[ -e "$required" ]] || fail "the Android project is incomplete: $required is missing"
+done
+for source_dir in "$JAVA_GAME" "$KOTLIN_GAME" "$KOTLIN_TEST"; do
+    [[ -d "$source_dir" ]] || fail "the Android project is incomplete: $source_dir is missing"
+done
 
 # --- 1. Native Libraries ---
 say "Staging native libraries..."
@@ -288,40 +306,12 @@ fi
 cp "$SDL_JAVA_SRC"/*.java "$JAVA_SDL/"
 say "  Staged $(ls "$JAVA_SDL" | wc -l) SDL Java files"
 
-# --- 2b. The game's own Java classes ---
-# The launcher (SetupActivity and its folder/validation/audio helpers), NativeActivity (SDLActivity's
-# subclass), NativeApplication and the launch arguments it hands SDL.  They used to live in Main/java and never reached
-# the APK, which left the manifest naming classes that did not exist.
-say "Staging the game's Java classes..."
-JAVA_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/java/io/github/olcayseygan/ZeroHourReforged"
-if [[ ! -d "$JAVA_GAME_SRC" ]]; then
-    fail "the game's Java sources are missing at $JAVA_GAME_SRC"
-fi
-cp "$JAVA_GAME_SRC"/*.java "$JAVA_GAME/"
-say "  Staged $(ls "$JAVA_GAME" | wc -l) Java files"
-
-# --- 2c. The launcher's Kotlin (Jetpack Compose) sources ---
-# The Material 3 launcher, the compatibility screen and the shared design system are Kotlin: a
-# Compose tree is built by @Composable functions, which Java cannot express. They are staged into
-# their own source root and compiled by the Kotlin plugin together with the Java above, so the two
-# halves see each other's classes.
-say "Staging the launcher's Kotlin sources..."
-KOTLIN_GAME_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/kotlin/io/github/olcayseygan/ZeroHourReforged"
-if [[ ! -d "$KOTLIN_GAME_SRC" ]]; then
-    fail "the launcher's Kotlin sources are missing at $KOTLIN_GAME_SRC"
-fi
-cp -R "$KOTLIN_GAME_SRC"/. "$KOTLIN_GAME/"
-say "  Staged $(find "$KOTLIN_GAME" -name '*.kt' | wc -l) Kotlin files"
-
-# The launcher's host-JVM tests: the appearance rules, the status-tone mapping, the byte formatting,
-# the WCAG contrast of the palette, the layout breakpoints and the compatibility presentation. They
-# are pure Kotlin with no Android types, so they run on the build host before packaging.
-KOTLIN_TEST_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/test/kotlin/io/github/olcayseygan/ZeroHourReforged"
-if [[ ! -d "$KOTLIN_TEST_SRC" ]]; then
-    fail "the launcher's Kotlin tests are missing at $KOTLIN_TEST_SRC"
-fi
-cp -R "$KOTLIN_TEST_SRC"/. "$KOTLIN_TEST/"
-say "  Staged $(find "$KOTLIN_TEST" -name '*.kt' | wc -l) Kotlin test files"
+# --- 2b. The game's own Java, Kotlin and tests ---
+# They live in the Android project (app/src/main/java/com/ports/zerohourreforged, .../kotlin,
+# app/src/test/kotlin) and Gradle compiles them from there; nothing is copied into place for them.
+say "Game sources in the project: $(find "$JAVA_GAME" -name '*.java' | wc -l) Java files, \
+$(find "$KOTLIN_GAME" -name '*.kt' | wc -l) Kotlin files, \
+$(find "$KOTLIN_TEST" -name '*.kt' | wc -l) Kotlin test files"
 
 # --- 3. Runtime Assets (fonts, DefaultOptions.ini, gamecontrollerdb.txt) ---
 say "Staging runtime assets..."
@@ -334,7 +324,7 @@ say "Staging runtime assets..."
 # an option this script picks up automatically.  So "no bundled fonts" is the supported
 # configuration, not a degraded one - and it is only safe while the engine still has that fallback,
 # which is what the check below protects.
-FONTS_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res/fonts"
+FONTS_SRC="$RES_SRC/fonts"
 if compgen -G "$FONTS_SRC/*.ttf" > /dev/null || compgen -G "$FONTS_SRC/*.otf" > /dev/null; then
     mkdir -p "$ASSETS_OVERLAY/fonts"
     cp -R "$FONTS_SRC"/. "$ASSETS_OVERLAY/fonts/"
@@ -426,334 +416,46 @@ say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
 say "  Wrote assets/overlay-manifest.txt ($(wc -l < "$ANDROID_PROJECT/app/src/main/assets/overlay-manifest.txt") files)"
 
 # --- 4. AndroidManifest.xml ---
-say "Staging AndroidManifest.xml..."
-MANIFEST_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/AndroidManifest.xml"
-if [[ -f "$MANIFEST_SRC" ]]; then
-    cp "$MANIFEST_SRC" "$ANDROID_PROJECT/app/src/main/AndroidManifest.xml"
-else
-    fail "AndroidManifest.xml not found at $MANIFEST_SRC"
-fi
+# The manifest is a source file of the project (app/src/main/AndroidManifest.xml) and is not copied:
+# its component names, permissions and features are edited there and nowhere else.  Step 0 above
+# refuses to package a tree without it.
+say "Manifest: app/src/main/AndroidManifest.xml"
 
 # --- 5. Resources the launcher draws from ---
-# The Compose screens hold no English and no colours of their own: every string, the window colours
-# and the window themes live in the repository (Main/res), so a wording change is a source change
-# and the two Activities cannot drift from the design system.  The official launcher icon and its
-# adaptive layers are copied from source as well; no artwork is generated here.
-say "Staging the launcher's resources..."
-RES_SRC="$PROJECT_ROOT/GeneralsMD/Code/Main/res"
-for resource in strings.xml themes.xml colors.xml; do
-    if [[ ! -f "$RES_SRC/values/$resource" ]]; then
-        fail "the launcher's resource values/$resource is missing at $RES_SRC"
-    fi
-    cp "$RES_SRC/values/$resource" "$RES_VALUES/$resource"
-done
-for resource in "$RES_SRC/values-night"/*.xml; do
-    [[ -f "$resource" ]] || fail "the launcher's dark-theme resources are missing at $RES_SRC/values-night"
-    cp "$resource" "$RES_VALUES_NIGHT/"
-done
-for resource in "$RES_SRC/values-ar"/*.xml; do
-    [[ -f "$resource" ]] || fail "the launcher's Arabic resources are missing at $RES_SRC/values-ar"
-    cp "$resource" "$RES_VALUES_AR/"
-done
-say "  Staged $(ls "$RES_VALUES" | wc -l) values files, $(ls "$RES_VALUES_NIGHT" | wc -l) night files and $(ls "$RES_VALUES_AR" | wc -l) Arabic files"
-
-# The launcher icon is the official Generals artwork from the reference repository, with a real
-# alpha channel.  Copy every density and the adaptive layers instead of generating a placeholder.
+# Every string, colour, theme, the adaptive icon and the overlay artwork are checked-in resources of
+# the Android project (app/src/main/res).  They are not copied: the Compose screens hold no English
+# and no colours of their own, and a resource that is a build output is a resource no review sees.
+# Tools/verify-android-resources.py checks the Arabic set, the icon's alpha channel and the version
+# wiring; this only states what will be packaged.
+say "Resources in the project: $(find "$RES_SRC" -name '*.xml' | wc -l) XML files and \
+$(find "$RES_SRC" -name '*.png' | wc -l) images"
 for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-    mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-$density"
     for icon in ic_launcher.png ic_launcher_round.png; do
-        source_icon="$RES_SRC/mipmap-$density/$icon"
-        [[ -f "$source_icon" ]] || fail "launcher icon missing at $source_icon"
-        cp "$source_icon" "$ANDROID_PROJECT/app/src/main/res/mipmap-$density/$icon"
+        [[ -f "$RES_SRC/mipmap-$density/$icon" ]] || fail "launcher icon missing at $RES_SRC/mipmap-$density/$icon"
     done
 done
-mkdir -p "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26" \
-         "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi"
 for icon in ic_launcher.xml ic_launcher_round.xml; do
-    source_icon="$RES_SRC/mipmap-anydpi-v26/$icon"
-    [[ -f "$source_icon" ]] || fail "adaptive launcher icon missing at $source_icon"
-    cp "$source_icon" "$ANDROID_PROJECT/app/src/main/res/mipmap-anydpi-v26/$icon"
+    [[ -f "$RES_SRC/mipmap-anydpi-v26/$icon" ]] || fail "adaptive launcher icon missing at $RES_SRC/mipmap-anydpi-v26/$icon"
 done
-source_foreground="$RES_SRC/drawable-nodpi/ic_launcher_foreground.png"
-[[ -f "$source_foreground" ]] || fail "adaptive launcher foreground missing at $source_foreground"
-cp "$source_foreground" "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png"
-say "  Staged the official launcher icon at five densities plus the adaptive layers"
+[[ -f "$RES_SRC/drawable-nodpi/ic_launcher_foreground.png" ]] \
+    || fail "adaptive launcher foreground missing at $RES_SRC/drawable-nodpi/ic_launcher_foreground.png"
 
-# The touch overlay brings its own artwork: the floating toolbox icon and the editor's backdrop.
-# Staged with the launcher icon, so a drawable the Java code names is never missing from the APK.
-mkdir -p "$ANDROID_PROJECT/app/src/main/res/drawable"
-for artwork in "$RES_SRC/drawable"/*.xml; do
-    [[ -f "$artwork" ]] || continue
-    cp "$artwork" "$ANDROID_PROJECT/app/src/main/res/drawable/"
-done
-for artwork in "$RES_SRC/drawable-nodpi"/*.png; do
-    [[ -f "$artwork" ]] || continue
-    cp "$artwork" "$ANDROID_PROJECT/app/src/main/res/drawable-nodpi/"
-done
-say "  Staged $(ls "$ANDROID_PROJECT/app/src/main/res/drawable" | wc -l) overlay drawables"
+# --- 6. res/xml ---
+# network_security_config.xml (no cleartext, system trust anchors only) and file_paths.xml (the
+# FileProvider's cache root the logs ZIP is shared from) are source files of the project too.
+say "res/xml: network_security_config.xml, file_paths.xml"
 
-
-# --- 6. network_security_config.xml ---
-cat > "$ANDROID_PROJECT/app/src/main/res/xml/network_security_config.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <base-config cleartextTrafficPermitted="false">
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </base-config>
-</network-security-config>
-EOF
-
-# --- 7. (themes.xml, colors.xml and strings.xml are staged from Main/res in step 5) ---
-
-# --- 7b. Launcher icon ---
-# The icon is staged from Main/res in step 5: official artwork, five PNG densities and the adaptive
-# foreground/background layers.  Nothing is generated here, so the launcher cannot fall back to a
-# placeholder design.
-
-# --- 8. file_paths.xml for FileProvider ---
-mkdir -p "$ANDROID_PROJECT/app/src/main/res/xml"
-cat > "$ANDROID_PROJECT/app/src/main/res/xml/file_paths.xml" <<'EOF'
-<?xml version="1.0" encoding="utf-8"?>
-<paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <files-path name="logs" path="." />
-    <cache-path name="cache" path="." />
-    <external-files-path name="external_files" path="." />
-    <external-cache-path name="external_cache" path="." />
-</paths>
-EOF
-
-# --- 9. build.gradle.kts ---
-say "Creating Gradle build files..."
-cat > "$ANDROID_PROJECT/build.gradle.kts" <<'EOF'
-// AGP 8.5.0 and Gradle 8.9 are the destination's pinned toolchain; Kotlin 2.1.0 is the release whose
-// Gradle plugin covers both (it supports AGP 7.3.1 and newer, and Gradle up to 8.11).  From Kotlin
-// 2.0 the Compose compiler is a Gradle plugin of its own - org.jetbrains.kotlin.plugin.compose - and
-// it must carry exactly the Kotlin version; composeOptions.kotlinCompilerExtensionVersion is gone.
-plugins {
-    id("com.android.application") version "8.5.0" apply false
-    id("org.jetbrains.kotlin.android") version "2.1.0" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.0" apply false
-}
-
-tasks.register("clean", Delete::class) {
-    delete(buildDir)
-}
-EOF
-
-cat > "$ANDROID_PROJECT/settings.gradle.kts" <<'EOF'
-pluginManagement {
-    repositories {
-        gradlePluginPortal()
-        google()
-        mavenCentral()
-    }
-}
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-rootProject.name = "ZeroHourReforged"
-include(":app")
-EOF
-
-cat > "$ANDROID_PROJECT/app/build.gradle.kts" <<'EOF'
-plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
-}
-
-android {
-    namespace = "io.github.olcayseygan.ZeroHourReforged"
-    compileSdk = 34
-
-    defaultConfig {
-        applicationId = "io.github.olcayseygan.ZeroHourReforged"
-        minSdk = 34
-        targetSdk = 34
-        versionCode = @ZH_VERSION_CODE@
-        versionName = "@ZH_VERSION_NAME@"
-
-        // The commit this APK was built from. NativeApplication logs it as its first line, so an
-        // installed APK identifies itself instead of being trusted to be the newest artifact; the
-        // workflow passes the commit in, and an unset value says so rather than guessing.
-        val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
-        buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
-
-        ndk {
-            abiFilters.add("arm64-v8a")
-        }
-    }
-
-    sourceSets {
-        getByName("main") {
-            // Staged by android-packages.sh: the game's Java (SDL3's glue lands in java/org/libsdl/app,
-            // which is why there is no second Java root) and the launcher's Kotlin.  Both are compiled
-            // together, so the Java Activities can host the Compose tree and the Kotlin screens can
-            // read the Java storage classes.
-            java.srcDirs("src/main/java")
-            kotlin.srcDirs("src/main/kotlin")
-        }
-        getByName("test") {
-            kotlin.srcDirs("src/test/kotlin")
-        }
-    }
-
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
-        }
-        debug {
-            isDebuggable = true
-            isMinifyEnabled = false
-            isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
-        }
-    }
-
-    buildFeatures {
-        // Turns on the Compose compiler for this module.  The compiler itself comes from the
-        // org.jetbrains.kotlin.plugin.compose plugin, not from a dependency.
-        compose = true
-        // BuildConfig.SOURCE_COMMIT: the commit the APK was built from.
-        buildConfig = true
-    }
-
-    testOptions {
-        // Robolectric launches the real Activities against the packaged manifest and resources, so
-        // the launcher's startup path is executed in CI instead of only compiled.
-        unitTests.isIncludeAndroidResources = true
-    }
-
-    // Both halves are compiled for JDK 17; the Kotlin plugin fails the build when the Java target
-    // disagrees, so they are set together.
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    packaging {
-        jniLibs {
-            // Keep the manifest's extractNativeLibs=false: the libraries are mapped straight out of
-            // the APK, which is what lets SDLActivity find libgenerals.so in nativeLibraryDir.
-            useLegacyPackaging = false
-            // libandroidx.graphics.path.so comes from androidx.graphics:graphics-path, a dependency
-            // of Compose's ui-graphics.  It is the native half of the PathIterator backport:
-            // ConicConverter's JNI is reached only from Compose's Path.iterator(), and Compose only
-            // takes that backport below API 34 - from API 34 on it uses the platform's
-            // android.graphics.PathIterator.  minSdk is 34 here, so the library is unreachable, and
-            // no screen in this app touches androidx.compose.ui.graphics.Path at all
-            // (ComposePathUsageTest fails if one starts to).
-            //
-            // Re-enable it by deleting this line when either changes: minSdk drops below 34, or a
-            // screen iterates a Path (Path.iterator(), PathMeasure over a Path, PathParser output).
-            // Then the APK must carry the library, or any build with a lower minSdk dies with
-            // UnsatisfiedLinkError the first time such a screen iterates a path.  build-android.yml
-            // accepts it as an allowed optional library and still requires it to be AArch64, so
-            // re-enabling needs no change to the workflow.
-            excludes.add("**/libandroidx.graphics.path.so")
-        }
-    }
-}
-
-kotlin {
-    compilerOptions {
-        // jvmTarget is a Property<JvmTarget>, so it is set through the setter rather than assigned a
-        // string.
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
-}
-
-// The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
-// rather than a copy of them, so the module directory is handed over explicitly instead of being
-// inferred from the JVM's working directory.
-tasks.withType<Test>().configureEach {
-    systemProperty("zerohour.module.dir", projectDir.absolutePath)
-}
-
-dependencies {
-    // SDLActivity needs androidx.core for ContextCompat; the Compose hosts need ComponentActivity.
-    implementation("androidx.core:core:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.2")
-
-    // Jetpack Compose, pinned by the BOM so every Compose artifact resolves to one tested set
-    // (material3 1.3.0, ui/foundation/runtime 1.7.3 - the newest set that builds against
-    // compileSdk 34).
-    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    // Icons.Filled.CheckCircle/Warning/Info/Close and the auto-mirrored back arrow.
-    implementation("androidx.compose.material:material-icons-core")
-
-    // Compose's own tooling (the @Preview annotation and the layout inspector) is debug-only: it is
-    // not part of the shipped app.
-    debugImplementation("androidx.compose.ui:ui-tooling")
-
-    // The launcher's host-JVM tests (appearance, status tones, byte formatting, palette contrast,
-    // layout breakpoints, compatibility presentation). Pure Kotlin, no Android types, so they run on
-    // the build host.
-    testImplementation("junit:junit:4.13.2")
-    // LauncherStartupTest builds the real SetupActivity/CompatibilityActivity and composes the real
-    // screens.  That is the only check that would have caught the launcher dying on its first frame
-    // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
-    // sees.
-    testImplementation("org.robolectric:robolectric:4.14.1")
-    // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
-    // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
-    // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-}
-EOF
-
-python3 - "$ANDROID_PROJECT/app/build.gradle.kts" "$VERSION_CODE" "$VERSION_NAME" <<'PY'
-import pathlib
-import sys
-path = pathlib.Path(sys.argv[1])
-code = sys.argv[2]
-name = sys.argv[3]
-text = path.read_text(encoding="utf-8")
-if "@ZH_VERSION_CODE@" not in text or "@ZH_VERSION_NAME@" not in text:
-    raise SystemExit("version placeholders are missing from the generated build.gradle.kts")
-path.write_text(text.replace("@ZH_VERSION_CODE@", code).replace("@ZH_VERSION_NAME@", name),
-                encoding="utf-8")
-PY
+# --- 9. Gradle build files ---
+# They are checked in (android/settings.gradle.kts, android/build.gradle.kts,
+# android/app/build.gradle.kts, android/gradle.properties, android/gradle/wrapper), so the project can
+# be opened and built without this script.  The version values below reach it through the environment
+# instead of being substituted into a generated file.
+say "Gradle project: android/ (checked in)"
 
 # --- 10. local.properties ---
 cat > "$ANDROID_PROJECT/local.properties" <<EOF
 sdk.dir=$ANDROID_HOME
 ndk.dir=$ANDROID_NDK_HOME
-EOF
-
-# --- 11. gradle.properties ---
-cat > "$ANDROID_PROJECT/gradle.properties" <<'EOF'
-org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
-android.useAndroidX=true
-# Every dependency is already an AndroidX artifact; Jetifier would only rewrite Compose's own jars.
-android.enableJetifier=false
-android.nonTransitiveRClass=true
-kotlin.code.style=official
-# Reuse task outputs between invocations (CI restores ~/.gradle through gradle/actions/setup-gradle),
-# and run independent tasks in parallel.  Neither changes what is produced, only how long it takes.
-org.gradle.caching=true
-org.gradle.parallel=true
 EOF
 
 # --- 12. Debug keystore ---
@@ -765,8 +467,9 @@ if [[ ! -f "$ANDROID_PROJECT/app/debug.keystore" ]]; then
         -storepass android -keypass android
 fi
 
-# --- 13. Generate Gradle wrapper ---
-say "Generating Gradle wrapper..."
+# --- 13. Gradle wrapper ---
+# android/gradle/wrapper/gradle-wrapper.properties is checked in; gradlew and the wrapper jar are
+# build outputs (ignored by git) and are generated here the first time this runs on a machine.
 cd "$ANDROID_PROJECT"
 # The wrapper is pinned to the published checksum of the 8.9 binary distribution, so ./gradlew
 # verifies what it downloads and every machine builds with the same Gradle.
@@ -775,17 +478,20 @@ GRADLE_DISTRIBUTION_SHA256="d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b
 # and a rate-limited mirror (HTTP 429) fails the step before a single line of this project is
 # compiled.  Three attempts with a pause between them turn a transient refusal into a slower build
 # instead of a red run.
-wrapper_attempt=1
-until gradle wrapper --gradle-version 8.9 \
-        --gradle-distribution-sha256-sum "$GRADLE_DISTRIBUTION_SHA256"; do
-  if (( wrapper_attempt >= 3 )); then
-    fail "Failed to generate Gradle wrapper (3 attempts)"
-  fi
-  say "  wrapper generation failed (attempt ${wrapper_attempt}); retrying"
-  wrapper_attempt=$((wrapper_attempt + 1))
-  sleep $((wrapper_attempt * 15))
-done
-chmod +x gradlew
+if [[ ! -x gradlew ]]; then
+    say "  gradlew is absent; generating it"
+    wrapper_attempt=1
+    until gradle wrapper --gradle-version 8.9 \
+            --gradle-distribution-sha256-sum "$GRADLE_DISTRIBUTION_SHA256"; do
+      if (( wrapper_attempt >= 3 )); then
+        fail "Failed to generate Gradle wrapper (3 attempts)"
+      fi
+      say "  wrapper generation failed (attempt ${wrapper_attempt}); retrying"
+      wrapper_attempt=$((wrapper_attempt + 1))
+      sleep $((wrapper_attempt * 15))
+    done
+    chmod +x gradlew
+fi
 
 # --- 14. Test and build with Gradle ---
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must

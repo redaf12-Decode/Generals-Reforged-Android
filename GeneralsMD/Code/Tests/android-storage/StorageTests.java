@@ -3,7 +3,7 @@
  * Copyright 2026 İlyas Akın
  * GPL-3.0-or-later
  */
-package io.github.olcayseygan.ZeroHourReforged;
+package com.ports.zerohourreforged;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -72,8 +72,12 @@ public final class StorageTests {
 
         File shared = new File("/storage/emulated/0");
         File userData = AppStorage.userDataRoot(shared);
-        check("user data is 0/zerohourreforged", userData.getPath()
-                .equals("/storage/emulated/0/zerohourreforged"), userData);
+        check("user data is 0/Documents/Generals/Reforged", userData.getPath()
+                .equals("/storage/emulated/0/Documents/Generals/Reforged"), userData);
+        check("the user-data root is below Documents",
+                userData.getParentFile().getParentFile().getName().equals("Documents"), userData);
+        check("the user-data root's grandparent is the shared storage root",
+                userData.getParentFile().getParentFile().getParentFile().equals(shared), userData);
         List<File> userDirs = AppStorage.userDataDirectories(shared);
         check("the user-data layout has the root, four engine folders and art",
                 userDirs.size() == 6, userDirs);
@@ -402,22 +406,27 @@ public final class StorageTests {
     // --- User-data migration ---------------------------------------------------------------
 
     private static void userDataMigration() {
-        section("UserDataMigration: the old spelling keeps the player's files");
+        section("UserDataMigration: both old folders keep the player's files");
 
+        // 1. The lower-case folder this port wrote until now: renamed into place, whole.
         File shared = tempDirectory("zh-userdata");
-        File legacy = AppStorage.legacyUserDataRoot(shared);
+        File legacy = new File(shared, "zerohourreforged");
         File canonical = AppStorage.userDataRoot(shared);
         make(legacy, "Options.ini", "Save/one.sav", "Replays/two.rep");
         write(new File(legacy, "Options.ini"), "UseShadowVolumes = yes\n");
 
         UserDataMigration.Result moved = UserDataMigration.migrate(shared);
         check("the old folder is migrated", moved.ok && moved.changed(), moved.failure);
-        check("the canonical spelling is now the folder", canonical.isDirectory(), canonical);
+        check("it was renamed, not copied file by file", moved.moved, moved.status);
+        check("the new directory is the one AppStorage names", canonical.isDirectory(), canonical);
         check("Options.ini survived", new File(canonical, "Options.ini").isFile(), "");
         check("a nested save survived", new File(canonical, "Save/one.sav").isFile(), "");
+        check("the status names what moved", moved.status.contains("moved"), moved.status);
 
+        // 2. The camel-case spelling, and a destination that already holds newer data: merged, and
+        //    the new files are never replaced by the old ones.
         File second = tempDirectory("zh-userdata-merge");
-        File old = AppStorage.legacyUserDataRoot(second);
+        File old = new File(second, "zerohourReforged");
         File now = AppStorage.userDataRoot(second);
         make(old, "Options.ini", "Save/legacy.sav");
         make(now, "Options.ini", "Save/new.sav");
@@ -429,6 +438,51 @@ public final class StorageTests {
         check("a merge copies the file only the old folder had",
                 new File(now, "Save/legacy.sav").isFile(), "");
         check("the old folder is preserved after a merge", old.isDirectory(), "");
+        check("the status names the merge", merged.status.contains("merged"), merged.status);
+        check("no partial copy is left behind",
+                !new File(now, "Options.ini" + UserDataMigration.PARTIAL_SUFFIX).exists(), "");
+
+        // 3. Idempotence: a second run finds nothing left to do and copies nothing.
+        UserDataMigration.Result again = UserDataMigration.migrate(second);
+        check("a second migration copies nothing", again.ok && again.copied == 0, again.status);
+
+        // 4. Nothing to migrate at all is a success, not an error.
+        UserDataMigration.Result nothing = UserDataMigration.migrate(tempDirectory("zh-userdata-empty"));
+        check("a fresh install migrates nothing", nothing.ok && !nothing.changed(), nothing.status);
+
+        // 5. Both spellings present (a case-sensitive filesystem): both are taken, and a file that
+        //    exists in both keeps the destination's copy.
+        File third = tempDirectory("zh-userdata-both");
+        make(new File(third, "zerohourreforged"), "Options.ini", "Save/a.sav");
+        make(new File(third, "zerohourReforged"), "Registry.ini", "Save/b.sav");
+        File destination = AppStorage.userDataRoot(third);
+        make(destination, "Options.ini");
+        write(new File(destination, "Options.ini"), "current\n");
+        write(new File(third, "zerohourreforged/Options.ini"), "stale\n");
+        UserDataMigration.Result both = UserDataMigration.migrate(third);
+        check("both old spellings are read", both.ok, both.failure);
+        check("the destination's Options.ini wins over both", "current\n".equals(
+                read(new File(destination, "Options.ini"))), "");
+        check("a save from each old folder arrived",
+                new File(destination, "Save/a.sav").isFile() && new File(destination, "Save/b.sav").isFile(),
+                "");
+        check("the camel-case folder's own file arrived",
+                new File(destination, "Registry.ini").isFile(), "");
+
+        // 6. An interrupted copy: the destination holds a whole file and the source still has its
+        //    own, so the next run completes without the truncated file being trusted.
+        File fourth = tempDirectory("zh-userdata-partial");
+        File partialSource = new File(fourth, "zerohourreforged");
+        make(partialSource, "Save/half.sav");
+        write(new File(partialSource, "Save/half.sav"), "complete contents\n");
+        File partialTarget = AppStorage.userDataRoot(fourth);
+        make(partialTarget, "Save/keep.txt");
+        write(new File(partialTarget, "Save/half.sav" + UserDataMigration.PARTIAL_SUFFIX), "trunca");
+        UserDataMigration.migrate(fourth);
+        check("a leftover partial does not count as the file",
+                "complete contents\n".equals(read(new File(partialTarget, "Save/half.sav"))), "");
+        check("the leftover partial is cleaned up",
+                !new File(partialTarget, "Save/half.sav" + UserDataMigration.PARTIAL_SUFFIX).exists(), "");
     }
 
     // --- Reforged art ---------------------------------------------------------------------

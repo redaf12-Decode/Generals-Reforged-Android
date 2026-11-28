@@ -1,0 +1,163 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.ports.zerohourreforged"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.ports.zerohourreforged"
+        minSdk = 34
+        targetSdk = 34
+        // Tools/android-packages.sh validates the values and passes them in; a plain `gradlew
+        // assembleRelease` (Android Studio, a local build) gets the same defaults the workflow uses.
+        versionCode = (System.getenv("ZH_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("ZH_VERSION_NAME") ?: "1.0"
+
+        // The commit this APK was built from. NativeApplication logs it as its first line, so an
+        // installed APK identifies itself instead of being trusted to be the newest artifact; the
+        // workflow passes the commit in, and an unset value says so rather than guessing.
+        val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
+        buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
+
+        ndk {
+            abiFilters.add("arm64-v8a")
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            // The game's Java lives in src/main/java/com/ports/zerohourreforged and SDL3's glue in
+            // src/main/java/org/libsdl/app - one Java root, so there is no second source directory to
+            // keep in step - and the launcher's Compose code in src/main/kotlin.  Both are compiled
+            // together, so the Java Activities can host the Compose tree and the Kotlin screens can
+            // read the Java storage classes.  Tools/android-packages.sh refreshes only the SDL glue
+            // from the vendored SDL3 source; everything else here is checked in.
+            java.srcDirs("src/main/java")
+            kotlin.srcDirs("src/main/kotlin")
+        }
+        getByName("test") {
+            kotlin.srcDirs("src/test/kotlin")
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        debug {
+            isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    buildFeatures {
+        // Turns on the Compose compiler for this module.  The compiler itself comes from the
+        // org.jetbrains.kotlin.plugin.compose plugin, not from a dependency.
+        compose = true
+        // BuildConfig.SOURCE_COMMIT: the commit the APK was built from.
+        buildConfig = true
+    }
+
+    testOptions {
+        // Robolectric launches the real Activities against the packaged manifest and resources, so
+        // the launcher's startup path is executed in CI instead of only compiled.
+        unitTests.isIncludeAndroidResources = true
+    }
+
+    // Both halves are compiled for JDK 17; the Kotlin plugin fails the build when the Java target
+    // disagrees, so they are set together.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            // Keep the manifest's extractNativeLibs=false: the libraries are mapped straight out of
+            // the APK, which is what lets SDLActivity find libgenerals.so in nativeLibraryDir.
+            useLegacyPackaging = false
+            // libandroidx.graphics.path.so comes from androidx.graphics:graphics-path, a dependency
+            // of Compose's ui-graphics.  It is the native half of the PathIterator backport:
+            // ConicConverter's JNI is reached only from Compose's Path.iterator(), and Compose only
+            // takes that backport below API 34 - from API 34 on it uses the platform's
+            // android.graphics.PathIterator.  minSdk is 34 here, so the library is unreachable, and
+            // no screen in this app touches androidx.compose.ui.graphics.Path at all
+            // (ComposePathUsageTest fails if one starts to).
+            //
+            // Re-enable it by deleting this line when either changes: minSdk drops below 34, or a
+            // screen iterates a Path (Path.iterator(), PathMeasure over a Path, PathParser output).
+            // Then the APK must carry the library, or any build with a lower minSdk dies with
+            // UnsatisfiedLinkError the first time such a screen iterates a path.  build-android.yml
+            // accepts it as an allowed optional library and still requires it to be AArch64, so
+            // re-enabling needs no change to the workflow.
+            excludes.add("**/libandroidx.graphics.path.so")
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        // jvmTarget is a Property<JvmTarget>, so it is set through the setter rather than assigned a
+        // string.
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
+// rather than a copy of them, so the module directory is handed over explicitly instead of being
+// inferred from the JVM's working directory.
+tasks.withType<Test>().configureEach {
+    systemProperty("zerohour.module.dir", projectDir.absolutePath)
+}
+
+dependencies {
+    // SDLActivity needs androidx.core for ContextCompat; the Compose hosts need ComponentActivity.
+    implementation("androidx.core:core:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
+
+    // Jetpack Compose, pinned by the BOM so every Compose artifact resolves to one tested set
+    // (material3 1.3.0, ui/foundation/runtime 1.7.3 - the newest set that builds against
+    // compileSdk 34).
+    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    // Icons.Filled.CheckCircle/Warning/Info/Close and the auto-mirrored back arrow.
+    implementation("androidx.compose.material:material-icons-core")
+
+    // Compose's own tooling (the @Preview annotation and the layout inspector) is debug-only: it is
+    // not part of the shipped app.
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // The launcher's host-JVM tests (appearance, status tones, byte formatting, palette contrast,
+    // layout breakpoints, compatibility presentation). Pure Kotlin, no Android types, so they run on
+    // the build host.
+    testImplementation("junit:junit:4.13.2")
+    // LauncherStartupTest builds the real SetupActivity/CompatibilityActivity and composes the real
+    // screens.  That is the only check that would have caught the launcher dying on its first frame
+    // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
+    // sees.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
+    // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
+    // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+}

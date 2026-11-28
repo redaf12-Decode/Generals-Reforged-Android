@@ -35,7 +35,8 @@ that runs.
   copy.  The game activity (`NativeActivity`) is SDLActivity, still loads
   `libgenerals.so` and still calls `SDL_main`.
 - **Launcher UI.** The setup screen is Jetpack Compose with Material 3
-  (`Main/kotlin/.../ui`), hosted by the Java `SetupActivity` through `LauncherHost`:
+  (`android/app/src/main/kotlin/com/ports/zerohourreforged/ui`), hosted by the Java
+  `SetupActivity` through `LauncherHost`:
   the Activity owns the picker, the staging thread, the validation and the launch, and
   publishes its state; the screen only draws it, so it cannot show a folder as ready
   that was not validated.  The screen is three destinations behind a persistent bottom
@@ -48,8 +49,8 @@ that runs.
   `ui/theme/WindowAppearance.kt` paints the platform window and the system bars from the
   Compose scheme and makes the launcher edge-to-edge; the game Activity is never
   touched, so SDL keeps ownership of its surface.  The strings, window colours and
-  window themes live in `Main/res`, staged into the generated Gradle project by
-  `android-packages.sh`.  The launcher's Compose host is a `ComponentActivity`; the game
+  window themes live in `android/app/src/main/res`, resources of the Gradle project
+  itself.  The launcher's Compose host is a `ComponentActivity`; the game
   stays `NativeActivity` (SDLActivity), still loading `libgenerals.so` and calling
   `SDL_main`.
 - **System requirements screen.** `CompatibilityActivity` (Compose, same design system)
@@ -116,7 +117,7 @@ Ordered by what stands between the current APK and a playable game.
    layout was measured against Arial.  Some dialogs will wrap differently, and
    the bitmap-heavy HUD faces may sit a pixel or two off.  Bundling the metric
    compatible faces (Liberation Sans for Arial, Liberation Mono for Courier New,
-   a Unicode fallback for Arial Unicode MS) under `Main/res/fonts` and letting
+   a Unicode fallback for Arial Unicode MS) under `android/app/src/main/res/fonts` and letting
    `registerBundledFonts` pick them up would remove the guesswork.
 
 7. **The extracted overlay is never refreshed.**  `extractApkAssetsOverlay`
@@ -216,7 +217,7 @@ Explanations moved out of the layout and behind a "?" (`ui/components/Contextual
 `ui/components/Section.kt`): a 22dp ring in a 48dp touch target beside the heading of a section that
 genuinely needs one - the game folder, wallpaper colours, the launcher language,
 the logs - opening a Material dialog that a tap outside dismisses.  Play, Home, Back and Close have
-none.  The Arabic and English text of every explanation lives in `Main/res/values*/strings.xml` with
+none.  The Arabic and English text of every explanation lives in `android/app/src/main/res/values*/strings.xml` with
 the rest.
 
 Two host tests cover the result.  `LauncherNavigationTest` drives the real `SetupActivity` through
@@ -277,8 +278,8 @@ export ANDROID_NDK_HOME=/path/to/ndk/27.2.12479018
 export ANDROID_HOME=/path/to/android-sdk
 ./build-android.sh                       # -> build-android/apk/ZeroHourReforged.apk
 adb install -r build-android/apk/ZeroHourReforged.apk
-adb shell am start -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
-adb logcat | grep -i zerohourreforged
+adb shell am start -n com.ports.zerohourreforged/.SetupActivity
+adb logcat | grep -i "GeneralsAndroid\|zerohourreforged"
 ```
 
 The first launch is the setup screen: it asks for the Zero Hour folder through the system picker

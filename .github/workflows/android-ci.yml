@@ -169,13 +169,13 @@ jobs:
           set -x
           adb logcat -c
           adb shell am start -W \
-            -n io.github.olcayseygan.ZeroHourReforged/.SetupActivity
+            -n com.ports.zerohourreforged/.SetupActivity
           sleep 3
           adb shell dumpsys activity activities \
-            | grep -F "io.github.olcayseygan.ZeroHourReforged/.SetupActivity" \
+            | grep -F "com.ports.zerohourreforged/.SetupActivity" \
             || { echo "::error::the launcher did not come up"; exit 1; }
           adb shell am start \
-            -n io.github.olcayseygan.ZeroHourReforged/.NativeActivity
+            -n com.ports.zerohourreforged/.NativeActivity
           sleep 5
           timeout 60 adb logcat -d -s GeneralsAndroid:V \
             | grep -F "returning to the launcher" \
@@ -212,8 +212,8 @@ jobs:
         run: |
           mkdir -p logs
           adb logcat -d > logs/logcat.txt || true
-          adb pull /data/data/io.github.olcayseygan.ZeroHourReforged/files/ logs/app_files/ || true
-          adb shell ls -la /data/data/io.github.olcayseygan.ZeroHourReforged/files/ > logs/app_files_list.txt 2>&1 || true
+          adb pull /data/data/com.ports.zerohourreforged/files/ logs/app_files/ || true
+          adb shell ls -la /data/data/com.ports.zerohourreforged/files/ > logs/app_files_list.txt 2>&1 || true
 
       # --- Upload artifacts ---
       - name: Upload APK

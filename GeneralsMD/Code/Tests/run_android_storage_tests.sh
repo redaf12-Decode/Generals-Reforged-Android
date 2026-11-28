@@ -9,7 +9,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
-SRC="$ROOT/GeneralsMD/Code/Main/java/io/github/olcayseygan/ZeroHourReforged"
+SRC="$ROOT/android/app/src/main/java/com/ports/zerohourreforged"
 TEST="$HERE/android-storage/StorageTests.java"
 
 # The install-layout cases are shared with the C++ test (test_install_root); both read this file.
@@ -41,7 +41,7 @@ for source in "${SOURCES[@]}"; do
 done
 
 javac -Xlint:all -d "$OUT" "${SOURCES[@]}" || exit 2
-java -cp "$OUT" io.github.olcayseygan.ZeroHourReforged.StorageTests || exit 2
+java -cp "$OUT" com.ports.zerohourreforged.StorageTests || exit 2
 
 # The Android build's SDL feature set and its SDL_Init calls must agree (Stage 1).
 python3 "$ROOT/GeneralsMD/Code/Tools/sdl-subsystem-check.py"

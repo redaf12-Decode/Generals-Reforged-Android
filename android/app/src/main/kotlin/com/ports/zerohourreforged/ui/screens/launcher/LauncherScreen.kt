@@ -1,0 +1,339 @@
+/*
+**      Command & Conquer Generals Zero Hour(tm)
+**      Copyright 2025 Electronic Arts Inc.
+**
+**      This program is free software: you can redistribute it and/or modify
+**      it under the terms of the GNU General Public License as published by
+**      the Free Software Foundation, either version 3 of the License, or
+**      (at your option) any later version.
+**
+**      This program is distributed in the hope that it will be useful,
+**      but WITHOUT ANY WARRANTY; without even the implied warranty of
+**      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**      GNU General Public License for more details.
+**
+**      You should have received a copy of the GNU General Public License
+**      along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package com.ports.zerohourreforged.ui.screens.launcher
+
+import android.util.Log
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.ports.zerohourreforged.AppLanguage
+import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.ui.components.ApplicationHeader
+import com.ports.zerohourreforged.ui.components.ConfirmDialog
+import com.ports.zerohourreforged.ui.components.ErrorDialog
+import com.ports.zerohourreforged.ui.components.LauncherBottomBar
+import com.ports.zerohourreforged.ui.components.PresentationScaffold
+import com.ports.zerohourreforged.ui.navigation.LauncherDestination
+import com.ports.zerohourreforged.ui.theme.AppearanceMode
+import com.ports.zerohourreforged.ui.theme.spacing
+import kotlinx.coroutines.launch
+
+/** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
+private const val TAG = "GeneralsAndroid"
+
+/**
+ * The launcher: start the game, manage the folder it starts from, and read about it.
+ *
+ * <p>Three destinations behind a persistent bottom bar - Home, Settings, Help - replacing the single
+ * scrolling page that held all of it. Home is the launch action and the game folder, Settings is the
+ * two preferences, Help is the application's own information plus the requirements and log screens.
+ *
+ * <p>Stateless with respect to the game. [state] says what to draw and the callbacks say what a tap
+ * means; the Activity owns the picker, the staging thread, the validator and the game launch, so this
+ * composable cannot change any of that behaviour - it can only ask for it. In particular it never
+ * derives a verdict: [LauncherUiState.status] is the Activity's own reading of the backend, so a
+ * wrong folder can never be drawn as ready.
+ *
+ * <p>The selected destination is the one piece of state the screen owns, and it is kept with
+ * [rememberSaveable]: switching destinations never re-runs the Activity, never re-reads the folder
+ * and never re-creates a screen, so a copy that is staging keeps staging while the player reads the
+ * Help page. Each page's scroll offset is remembered the same way, and the page's
+ * `rememberSaveable` values are kept by [rememberSaveableStateHolder], so coming back to a
+ * destination finds it as it was left.
+ *
+ * <p>The page swap is a short fade-and-rise of the incoming page (see [PAGE_FADE_MILLIS]). It is
+ * applied after the state change rather than before it: the destination is already the new one on
+ * the frame the animation starts, so the bar's highlight and the page never disagree and the tap
+ * never waits for an animation.
+ *
+ * @param state everything the pages draw; the Activity derives it.
+ * @param onSelectFolder opens the system folder picker.
+ * @param onSelectGeneralsFolder opens the picker for a base-game installation that is not beside
+ *   Zero Hour; only drawn when [LauncherUiState.canPickGenerals].
+ * @param onLaunchGame starts the engine with the folder already validated.
+ * @param onClearFolder forgets the remembered folder; the screen confirms first.
+ * @param onShowRequirements opens the compatibility screen.
+ * @param onShowLogs opens the log viewer.
+ * @param appearance the scheme to draw, and the current value of the appearance control.
+ * @param dynamicColor whether wallpaper colours are in use, and the current value of that switch.
+ * @param onAppearanceChange called with the new pair when the player changes either control. When
+ *   null the appearance section is not shown at all, which is what a host that does not persist a
+ *   preference passes.
+ * @param language the persisted language choice, one of the [AppLanguage] values.
+ * @param onLanguageChange called with the new choice; the host persists it and recreates the
+ *   Activity so every resource lookup and the layout direction change together.
+ * @param touchButtonsEnabled the current value of the shortcut-button switch.
+ * @param toolboxEnabled the current value of the floating-toolbox switch.
+ * @param onTouchButtonsChange called with the new value; the host persists it.
+ * @param onToolboxChange called with the new value; the host persists it, per game.
+ * @param onOpenTouchEditor opens the full-screen Touch Controls Editor.
+ * @param onResetTouchLayout called once the player has confirmed that reset, which this screen asks
+ *   for with its own dialog - throwing a layout away is not something a stray tap may do.
+ * @param touchDebugEnabled whether the gesture layer's diagnostic overlay is on.
+ * @param touchDebugAvailable false when there is no game folder to put its marker file in.
+ * @param onTouchDebugChange called with the new value; the host creates or deletes the marker.
+ * @param error a failure to report over the screen, or null for none.
+ * @param onDismissError acknowledges [error] and clears it.
+ */
+@Composable
+fun LauncherScreen(
+    state: LauncherUiState,
+    onSelectFolder: () -> Unit,
+    onSelectGeneralsFolder: () -> Unit = {},
+    onLaunchGame: () -> Unit,
+    onClearFolder: () -> Unit,
+    onShowRequirements: () -> Unit,
+    onShowLogs: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    appearance: AppearanceMode = AppearanceMode.DEFAULT,
+    dynamicColor: Boolean = false,
+    onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)? = null,
+    language: String = AppLanguage.SYSTEM,
+    onLanguageChange: (String) -> Unit = {},
+    graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
+    graphicsResults: Map<String, String> = emptyMap(),
+    graphicsTesting: String? = null,
+    onGraphicsBackendChange: (String) -> Unit = {},
+    onTestGraphics: (String) -> Unit = {},
+    touchButtonsEnabled: Boolean = false,
+    toolboxEnabled: Boolean = false,
+    onTouchButtonsChange: (Boolean) -> Unit = {},
+    onToolboxChange: (Boolean) -> Unit = {},
+    onOpenTouchEditor: () -> Unit = {},
+    onResetTouchLayout: () -> Unit = {},
+    touchDebugEnabled: Boolean = false,
+    touchDebugAvailable: Boolean = false,
+    onTouchDebugChange: (Boolean) -> Unit = {},
+    error: String? = null,
+    onDismissError: () -> Unit = {},
+    rationale: String? = null,
+    onRationaleContinue: () -> Unit = {},
+    onRationaleDismiss: () -> Unit = {},
+) {
+    var destination by rememberSaveable(stateSaver = DestinationSaver) {
+        mutableStateOf(LauncherDestination.HOME)
+    }
+
+    // The confirmation is screen-local: it is a question about one tap, not part of the
+    // installation state, and the Activity never needs to know it was asked.
+    var confirmingClear by rememberSaveable { mutableStateOf(false) }
+    var confirmingTouchReset by rememberSaveable { mutableStateOf(false) }
+
+    // One scroll for the page area, plus the offset each destination was left at. The offsets live
+    // outside the Compose state graph on purpose: they are written while an old page is being
+    // disposed and read once when its destination is opened again, and making them observable would
+    // recompose the page for a value nothing on it draws.
+    val scrollState = rememberScrollState()
+    val scrollOffsets = remember { mutableMapOf<LauncherDestination, Int>() }
+    val pageStates = rememberSaveableStateHolder()
+
+    // A fresh pair of animations per destination: the new page starts faded and slightly low, so the
+    // first frame after a tap is already the first frame of the transition instead of a flash of the
+    // finished page.
+    val pageRisePx = with(LocalDensity.current) { PAGE_RISE.toPx() }
+    val pageAlpha = remember(destination) { Animatable(0f) }
+    val pageRise = remember(destination) { Animatable(pageRisePx) }
+
+    DisposableEffect(destination) {
+        onDispose { scrollOffsets[destination] = scrollState.value }
+    }
+    LaunchedEffect(destination) {
+        launch { scrollState.scrollTo(scrollOffsets[destination] ?: 0) }
+        launch { pageAlpha.animateTo(1f, tween(durationMillis = PAGE_FADE_MILLIS)) }
+        pageRise.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+
+    // The last startup stage: the launcher is composed and its first frame is being laid out.
+    LaunchedEffect(Unit) { Log.i(TAG, "LauncherScreen: first composition") }
+
+    if (error != null) {
+        ErrorDialog(
+            title = stringResource(R.string.setup_problem_title),
+            message = error,
+            onDismiss = onDismissError,
+        )
+    }
+
+    if (rationale != null) {
+        ConfirmDialog(
+            title = stringResource(R.string.setup_permission_title),
+            message = rationale,
+            dismissText = stringResource(R.string.setup_permission_dismiss),
+            confirmText = stringResource(R.string.setup_permission_continue),
+            onConfirm = onRationaleContinue,
+            onDismiss = onRationaleDismiss,
+        )
+    }
+
+    if (confirmingClear) {
+        ConfirmDialog(
+            title = stringResource(R.string.setup_clear_confirm_title),
+            message = stringResource(
+                R.string.setup_clear_confirm_message,
+                state.folderName ?: stringResource(R.string.setup_value_no_folder),
+            ),
+            dismissText = stringResource(R.string.setup_cancel),
+            confirmText = stringResource(R.string.setup_clear_confirm_action),
+            onConfirm = {
+                confirmingClear = false
+                onClearFolder()
+            },
+            onDismiss = { confirmingClear = false },
+        )
+    }
+
+    if (confirmingTouchReset) {
+        ConfirmDialog(
+            title = stringResource(R.string.touch_reset_confirm_title),
+            message = stringResource(R.string.touch_reset_confirm_message),
+            dismissText = stringResource(R.string.setup_cancel),
+            confirmText = stringResource(R.string.touch_reset_confirm_action),
+            onConfirm = {
+                confirmingTouchReset = false
+                onResetTouchLayout()
+            },
+            onDismiss = { confirmingTouchReset = false },
+        )
+    }
+
+    PresentationScaffold(
+        contentMaxWidth = CONTENT_MAX_WIDTH,
+        modifier = modifier,
+        scrollState = scrollState,
+        bottomBar = {
+            LauncherBottomBar(
+                selected = destination,
+                onSelect = { chosen -> destination = chosen },
+            )
+        },
+    ) {
+        ApplicationHeader(
+            title = stringResource(R.string.setup_title),
+            subtitle = stringResource(R.string.setup_subtitle),
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = pageAlpha.value
+                    translationY = pageRise.value
+                },
+        ) {
+            // Each destination keeps its own rememberSaveable values - the folder-confirmation flag
+            // a page might hold, a future expanded row - across the swaps, and drops them when the
+            // tree goes away with the Activity.
+            pageStates.SaveableStateProvider(destination.name) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+                ) {
+                    when (destination) {
+                        LauncherDestination.HOME -> HomePage(
+                            state = state,
+                            onSelectFolder = onSelectFolder,
+                            onSelectGeneralsFolder = onSelectGeneralsFolder,
+                            onLaunchGame = onLaunchGame,
+                            onClearFolder = { confirmingClear = true },
+                        )
+
+                        LauncherDestination.SETTINGS -> SettingsPage(
+                            appearance = appearance,
+                            dynamicColor = dynamicColor,
+                            onAppearanceChange = onAppearanceChange,
+                            language = language,
+                            onLanguageChange = onLanguageChange,
+                            languageEnabled = !state.staging,
+                            graphicsBackend = graphicsBackend,
+                            graphicsResults = graphicsResults,
+                            graphicsTesting = graphicsTesting,
+                            onGraphicsBackendChange = onGraphicsBackendChange,
+                            onTestGraphics = onTestGraphics,
+                            touchButtonsEnabled = touchButtonsEnabled,
+                            toolboxEnabled = toolboxEnabled,
+                            onTouchButtonsChange = onTouchButtonsChange,
+                            onToolboxChange = onToolboxChange,
+                            onOpenTouchEditor = onOpenTouchEditor,
+                            onResetTouchLayout = { confirmingTouchReset = true },
+                            touchDebugEnabled = touchDebugEnabled,
+                            touchDebugAvailable = touchDebugAvailable,
+                            onTouchDebugChange = onTouchDebugChange,
+                        )
+
+                        LauncherDestination.HELP -> HelpPage(
+                            logsAvailable = state.logsAvailable,
+                            onShowRequirements = onShowRequirements,
+                            onShowLogs = onShowLogs,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The widest the launcher's column gets, so a tablet does not stretch a paragraph edge to edge. */
+private val CONTENT_MAX_WIDTH = 560.dp
+
+/** How far the incoming page rises while it fades in; small enough to read as a nudge, not a slide. */
+private val PAGE_RISE = 12.dp
+
+/** The page's fade-in. Short on purpose: the switch itself is immediate. */
+private const val PAGE_FADE_MILLIS = 220
+
+/**
+ * Saves the open destination by name.
+ *
+ * <p>By name rather than by ordinal: the enum's order is the bar's order and may be extended, and a
+ * restored ordinal would then open the wrong page. An unknown name - a destination removed between
+ * releases - falls back to Home, which is the page that can always be drawn.
+ */
+private val DestinationSaver = Saver<LauncherDestination, String>(
+    save = { destination -> destination.name },
+    restore = { name ->
+        LauncherDestination.entries.firstOrNull { it.name == name } ?: LauncherDestination.HOME
+    },
+)
