@@ -298,10 +298,10 @@ std::string Graphics_Probe_Run(const char *backend)
                         { -0.6f, -0.6f, 0.5f, 0xFFFF0000u },
                 };
                 device->Clear(0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF102030, 1.0f, 0);
-                device->SetRenderState(D3DRS_LIGHTING, FALSE);
+                device->SetRenderState(D3DRS_LIGHTING, 0);
                 device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
                 device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-                device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+                device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
                 device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
                 if (Render_Failed(device->BeginScene())) {
                         report.fail("BeginScene", "the device refused the scene");
