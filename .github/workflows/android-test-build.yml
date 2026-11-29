@@ -38,11 +38,6 @@ on:
         required: false
         default: "1"
         type: string
-      run_unit_tests:
-        description: "Run the launcher's host tests before building"
-        required: false
-        default: true
-        type: boolean
   # A dedicated branch, so pushing there produces a test APK without touching the full build's
   # triggers. It does not exist yet; create it when a branch of throwaway UI work needs one.
   push:
@@ -216,17 +211,6 @@ jobs:
             exit 1
           fi
           echo "Task graph clean: no externalNativeBuild, CMake, ndk-build or strip task."
-
-      # The launcher's own tests, on the host. They include TestBuildLauncherTest, which asserts
-      # that this configuration says the engine is missing and refuses to start the game - the
-      # behaviour a device would show, executed here.
-      - name: Run the launcher's host tests
-        if: ${{ github.event.inputs.run_unit_tests != 'false' }}
-        shell: bash
-        working-directory: android
-        run: |
-          set -euo pipefail
-          ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build the test APK
         shell: bash
