@@ -85,10 +85,10 @@ class CompatibilityPresentationTest {
     }
 
     @Test
-    fun missingDeviceValuesAreSpelledOutRatherThanBlank() {
-        assertEquals("unknown", CompatibilityPresentation.orUnknown(null))
-        assertEquals("unknown", CompatibilityPresentation.orUnknown(""))
-        assertEquals("Pixel", CompatibilityPresentation.orUnknown("Pixel"))
+    fun aMissingDeviceValueIsNullOrRatherThanEmpty() {
+        assertEquals(null, CompatibilityPresentation.orNull(null))
+        assertEquals(null, CompatibilityPresentation.orNull(""))
+        assertEquals("Pixel", CompatibilityPresentation.orNull("Pixel"))
     }
 
     @Test
@@ -132,27 +132,6 @@ class CompatibilityPresentationTest {
         assertEquals(StatusTone.WARNING, CompatibilityPresentation.evidenceTone(CompatibilityPresentation.Evidence.UNABLE_TO_VERIFY))
         assertEquals(StatusTone.NEUTRAL, CompatibilityPresentation.evidenceTone(CompatibilityPresentation.Evidence.NOT_REPORTED))
         assertEquals(StatusTone.NEUTRAL, CompatibilityPresentation.evidenceTone(CompatibilityPresentation.Evidence.NOT_AVAILABLE))
-    }
-
-    @Test
-    fun vulkanDistinguishesAbsentFromUnreported() {
-        val absent = DeviceCapabilities().apply {
-            vulkanSupported = DeviceCapabilities.FieldState.ABSENT
-        }
-        val unreported = DeviceCapabilities().apply {
-            vulkanSupported = DeviceCapabilities.FieldState.UNKNOWN
-        }
-        val presentNoVersion = DeviceCapabilities().apply {
-            vulkanSupported = DeviceCapabilities.FieldState.PRESENT
-        }
-        val presentWithVersion = DeviceCapabilities().apply {
-            vulkanSupported = DeviceCapabilities.FieldState.PRESENT
-            vulkanHardwareVersion = AndroidRequirements.packVulkanVersion(1, 0, 0)
-        }
-        assertEquals(CompatibilityPresentation.Evidence.NOT_AVAILABLE, CompatibilityPresentation.vulkanEvidence(absent))
-        assertEquals(CompatibilityPresentation.Evidence.NOT_REPORTED, CompatibilityPresentation.vulkanEvidence(unreported))
-        assertEquals(CompatibilityPresentation.Evidence.NOT_REPORTED, CompatibilityPresentation.vulkanEvidence(presentNoVersion))
-        assertEquals(CompatibilityPresentation.Evidence.VERIFIED, CompatibilityPresentation.vulkanEvidence(presentWithVersion))
     }
 
     /** A refused RAM query is "not reported", never 0 GB. */

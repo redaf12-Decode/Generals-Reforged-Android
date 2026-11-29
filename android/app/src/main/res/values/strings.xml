@@ -53,18 +53,27 @@
     <!-- The System Requirements & Device Compatibility screen, opened from Advanced options. -->
     <string name="compat_title">System requirements</string>
     <string name="advanced_requirements_action">Open compatibility check</string>
-    <string name="advanced_requirements_body">Checks this device against what the game needs: the Android version, the 64-bit ARM CPU ABI, Vulkan and the OpenGL ES fallback. It reports what the platform can verify, and names the checks the engine performs itself when it starts.</string>
+    <string name="advanced_requirements_body">Checks this device against what the game needs: the Android version, the 64-bit ARM CPU, and the graphics driver behind the renderer you selected. It names the GPU the driver reports and shows the result of each check.</string>
     <string name="help_requirements_title">System requirements</string>
-    <string name="help_requirements_body">The compatibility screen reads the device\'s Android version, supported CPU ABIs and graphics capabilities, and lists every mandatory requirement with its result. Some checks can only be made by the engine at startup, and the screen says which.</string>
+    <string name="help_requirements_body">The compatibility screen reads this device\'s Android version, CPU architecture and graphics driver, names the GPU, and shows whether the renderer you selected is supported.</string>
 
-    <string name="compat_group_app">Application requirements</string>
-    <string name="compat_group_device">Your device</string>
+    <string name="compat_group_device">Device</string>
+    <string name="compat_group_graphics">Graphics</string>
+        <!-- The five words the screen uses for how much is known about one fact. Each is a status
+         chip on its own row, so the difference between them is read, not inferred from a colour. -->
+    <string name="evidence_verified">Verified</string>
+    <string name="evidence_unsupported">Unsupported</string>
+    <string name="evidence_unable_to_verify">Unable to verify</string>
+    <string name="evidence_not_reported">Not reported</string>
+    <string name="evidence_not_available">Not available</string>
 
-    <string name="compat_result_compatible">Compatible: all mandatory requirements were verified.</string>
-    <string name="compat_result_partial">Partially compatible: no mandatory requirement is known to be missing, but some could not be verified.</string>
-    <string name="compat_result_unsupported">Unsupported: a mandatory requirement is missing.</string>
-    <string name="compat_result_unable">Unable to verify: the device did not report enough information.</string>
-    <string name="compat_performance_note">Technical compatibility is not a promise of performance. Meeting the requirements means the renderer can start; frame rate depends on the device and the map.</string>
+<string name="compat_group_checks">Compatibility</string>
+
+    <string name="compat_result_compatible">Compatible: this device meets every requirement of the selected renderer.</string>
+    <string name="compat_result_partial">Mostly compatible: nothing required is missing, but some details could not be checked.</string>
+    <string name="compat_result_unsupported">Not supported: this device does not meet a requirement of the selected renderer.</string>
+    <string name="compat_result_unable">Unable to check: the device did not report enough information.</string>
+    <string name="compat_performance_note">Meeting these requirements means the renderer can start. Frame rate still depends on the device and the map.</string>
 
     <!-- Shared design-system strings: the status vocabulary and the generic action labels. These
          are read by components, so they must stay independent of any one screen's wording. -->
@@ -114,60 +123,30 @@
 
     <!-- The compatibility screen's field labels and formatted values, so the screen itself holds no
          user-visible English. The technical values come from AndroidRequirements. -->
-    <string name="compat_result_summary">Every mandatory requirement is listed below with its result.</string>
-    <string name="compat_label_android">Android</string>
-    <string name="compat_value_android">%1$s or newer.</string>
-    <string name="compat_label_cpu">CPU</string>
-    <string name="compat_value_cpu">%1$s (64-bit ARM) only.</string>
-    <string name="compat_label_graphics">Graphics</string>
-    <string name="compat_value_vulkan_floor">%1$s or newer. There is no OpenGL ES fallback.</string>
-    <string name="compat_label_optional_vulkan">Optional Vulkan features</string>
-    <string name="compat_value_optional_vulkan">Dropped if absent: %1$s.</string>
-    <string name="compat_label_gpus">GPUs</string>
-    <string name="compat_label_ram">RAM</string>
-    <string name="compat_value_ram">%1$s GB minimum, %2$s GB recommended (provisional; no verified figure).</string>
-    <string name="compat_label_storage">Storage</string>
-    <string name="compat_label_min_processor">Minimum processor</string>
-    <string name="compat_label_recommended_processor">Recommended processor</string>
+    <string name="compat_result_summary">What was checked, and what this device reported.</string>
 
-    <string name="compat_label_manufacturer">Manufacturer</string>
     <string name="compat_label_model">Model</string>
     <string name="compat_label_android_version">Android version</string>
-    <string name="compat_label_abis">CPU ABIs</string>
-    <string name="compat_label_total_ram">Total RAM</string>
+    <string name="compat_label_cpu_arch">CPU architecture</string>
+    <string name="compat_label_total_ram">Memory</string>
     <string name="compat_value_gb">%1$s GB</string>
-    <string name="compat_value_not_reported">not reported</string>
+    <string name="compat_value_not_reported">Not reported</string>
 
+    <string name="compat_label_gpu">GPU</string>
+    <string name="compat_label_gpu_vendor">Manufacturer</string>
+    <string name="compat_label_gles">OpenGL ES</string>
     <string name="compat_label_vulkan">Vulkan</string>
-    <string name="compat_vulkan_present">Vulkan hardware reported.</string>
-    <string name="compat_vulkan_api_version">Advertised API version: %1$s.</string>
-    <string name="compat_vulkan_api_version_unknown">Advertised API version: not exposed by the platform API.</string>
-    <string name="compat_vulkan_absent">No Vulkan hardware reported.</string>
-
-    <!-- The five words the screen uses for how much is known about one fact. Each is a status
-         chip on its own row, so the difference between them is read, not inferred from a colour. -->
-    <string name="evidence_verified">Verified</string>
-    <string name="evidence_unsupported">Unsupported</string>
-    <string name="evidence_unable_to_verify">Unable to verify</string>
-    <string name="evidence_not_reported">Not reported</string>
-    <string name="evidence_not_available">Not available</string>
-
-    <string name="compat_label_api_level">API level</string>
-    <string name="compat_label_vulkan_extensions">Required Vulkan extensions</string>
-    <string name="compat_label_vulkan_features">Required Vulkan features</string>
-
-    <string name="compat_group_unverified">Not verified</string>
-    <string name="compat_group_checks">Compatibility checks</string>
-
-    <string name="compat_label_gpu_model">GPU model and vendor</string>
-    <string name="compat_label_vulkan_ids">Vulkan vendor and device IDs</string>
-
-    <string name="compat_unverified_gpu">The Android platform API does not expose the Vulkan physical-device name, so this app never infers a GPU from a manufacturer, model or SoC family. The engine reads the real adapter name when it starts.</string>
-    <string name="compat_unverified_features">The mandatory Vulkan features cannot be read through the Android platform API on any device. The engine checks them when it creates the device, and stops with a message if one is missing.</string>
-    <string name="compat_unverified_extensions">Per-extension support cannot be read through the Android platform API. Only the Vulkan version and the optional-feature level are reported; whether a specific extension is present is checked by the engine at startup.</string>
-    <string name="compat_unverified_ids">The vendor ID, device ID and driver version are not exposed by the platform API.</string>
-    <string name="compat_vulkan_level_not_reported">Optional-feature level: not reported.</string>
-    <string name="compat_vulkan_level">Optional-feature level: %1$d.</string>
+    <string name="compat_label_vulkan_driver">Vulkan driver</string>
+    <string name="compat_gpu_detecting">Detecting the graphics processor…</string>
+    <string name="compat_gpu_unavailable">The graphics driver did not name this device\'s GPU.</string>
+    <string name="compat_gpu_refresh">Detect again</string>
+    <string name="compat_gpu_source_vulkan">Reported by the Vulkan driver</string>
+    <string name="compat_gpu_source_gles">Reported by the OpenGL ES driver</string>
+    <string name="compat_value_gles_version">OpenGL ES %1$s</string>
+    <string name="compat_value_vulkan_version">Vulkan %1$s</string>
+    <string name="compat_value_vulkan_absent">Not available</string>
+    <string name="compat_value_vulkan_software">Software rendering on the CPU</string>
+    <string name="compat_value_vulkan_software_version">Software rendering on the CPU (Vulkan %1$s)</string>
 
     <string name="setup_permission_title">Storage access needed</string>
     <string name="setup_permission_continue">Continue</string>
@@ -233,34 +212,28 @@
 
     <!-- Compatibility evaluator check names and details. -->
     <string name="compat_check_android_version">Android version</string>
-    <string name="compat_check_cpu_abi">CPU ABI</string>
+    <string name="compat_check_cpu_abi">CPU architecture</string>
     <string name="compat_check_vulkan">Vulkan</string>
-    <string name="compat_check_vulkan_version">Vulkan version</string>
-    <string name="compat_check_vulkan_features">Vulkan features</string>
-    <string name="compat_check_optional_vulkan">Optional Vulkan features</string>
-    <string name="compat_check_memory">Memory</string>
+    <string name="compat_check_gles">OpenGL ES</string>
     <string name="compat_check_emulator">Emulator</string>
-    <string name="compat_detail_android_missing">The platform did not report its API level.</string>
-    <string name="compat_detail_android_too_old">API %1$d; %2$s or newer is required.</string>
-    <string name="compat_detail_android_ok">API %1$d.</string>
-    <string name="compat_detail_abi_missing">The platform did not report its supported ABIs.</string>
-    <string name="compat_detail_abi_ok">%1$s supported.</string>
+    <string name="compat_detail_android_missing">The device did not report its Android version.</string>
+    <string name="compat_detail_android_too_old">Android %1$d; %2$s or newer is required.</string>
+    <string name="compat_detail_android_ok">Android %1$d.</string>
+    <string name="compat_detail_abi_missing">The device did not report its CPU architecture.</string>
+    <string name="compat_detail_abi_ok">%1$s, 64-bit.</string>
     <string name="compat_detail_abi_unsupported">This device is not %1$s (reported: %2$s).</string>
-    <string name="compat_detail_vulkan_absent">This device reports no Vulkan hardware. The Vulkan renderer needs Vulkan 1.0; select OpenGL ES in Settings, Graphics to render through GLES instead.</string>
-    <string name="compat_detail_vulkan_unknown">The platform did not report whether it has Vulkan.</string>
-    <string name="compat_detail_vulkan_version_unknown">Vulkan hardware is present but the platform reported no version.</string>
+    <string name="compat_detail_gles_unknown">The device did not report its OpenGL ES version.</string>
+    <string name="compat_detail_gles_old">The device reports OpenGL ES %1$s; %2$s or newer is required.</string>
+    <string name="compat_detail_gles_ok">OpenGL ES %1$s.</string>
+    <string name="compat_detail_vulkan_absent">This device reports no Vulkan. Select OpenGL ES in Settings, Graphics to render through GLES instead.</string>
+    <string name="compat_detail_vulkan_unknown">The device did not report whether it has Vulkan.</string>
+    <string name="compat_detail_vulkan_unprobed">The device advertises Vulkan, but its graphics driver could not be queried, so the extensions and features the renderer needs are unconfirmed.</string>
+    <string name="compat_detail_vulkan_software">Vulkan is running on the CPU (%1$s) rather than on the GPU. The renderer needs a hardware driver.</string>
     <string name="compat_detail_vulkan_version_old">The device advertises Vulkan %1$s; %2$s or newer is required.</string>
-    <string name="compat_detail_vulkan_version_ok">The device advertises Vulkan %1$s.</string>
-    <string name="compat_detail_vulkan_features">Required: %1$s. The Android platform API does not expose individual Vulkan device features, so they cannot be confirmed from the app; the engine checks them when it creates the device and fails loudly if one is missing.</string>
-    <string name="compat_detail_optional_vulkan">These are dropped if absent, so they never make a device unsupported: %1$s.</string>
-    <string name="compat_detail_memory_unknown">The platform did not report total RAM. A provisional floor of %1$d GB is recommended.</string>
-    <string name="compat_detail_memory_low">About %1$d GB total; a provisional floor of %2$d GB is recommended. This is a recommendation, not a verified requirement.</string>
-    <string name="compat_detail_memory_ok">About %1$d GB total.</string>
-    <string name="compat_detail_emulator">This looks like an emulator. Compatibility on emulators is not the same as on physical devices and is not claimed.</string>
-    <string name="compat_storage_note">Free space for your saves, replays and settings in Documents/Generals/Reforged. Your game installation is read in place and is not copied.</string>
-    <string name="compat_min_soc">Provisional: any arm64-v8a SoC whose GPU driver advertises Vulkan 1.0 with the mandatory extensions and features. No Android SoC has been tested.</string>
-    <string name="compat_recommended_soc">Provisional: a 2022-or-newer arm64 flagship SoC with a Vulkan 1.1+ driver (for example Adreno 7xx, Arm Immortalis-G715, or Samsung Xclipse 920).</string>
-    <string name="compat_gpu_families">Adreno, Mali, Immortalis, PowerVR and Xclipse families all have Vulkan-capable members, but no family is universally compatible: support depends on the generation, the vendor driver, and the mandatory features above.</string>
+    <string name="compat_detail_vulkan_extensions_missing">%1$s does not support %2$s.</string>
+    <string name="compat_detail_vulkan_features_missing">%1$s lacks %2$s.</string>
+    <string name="compat_detail_vulkan_ok">%1$s reports Vulkan %2$s with the extensions and features the renderer needs.</string>
+    <string name="compat_detail_emulator">This looks like an emulator. Graphics behaviour on an emulator is not the same as on a phone, so compatibility is not claimed.</string>
 
     <!-- Log viewer and launcher hand-off messages. -->
     <string name="logs_status_summary">%1$d of %2$d log file(s) available. Share exports the complete files, not the truncated preview.</string>
@@ -458,12 +431,4 @@
     <string name="help_graphics_resolution_title">Render resolution</string>
     <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. 640 × 480 and 800 × 600 are the classic sizes and are the fastest; 1920 × 1080 and above cost as many pixels as a monitor. Automatic is the screen itself and is the default.</string>
 
-    <string name="compat_check_gles">OpenGL ES</string>
-    <string name="compat_detail_gles_ok">The device reports OpenGL ES %1$s.</string>
-    <string name="compat_detail_gles_old">The device reports OpenGL ES %1$s; %2$s or newer is required.</string>
-    <string name="compat_detail_gles_unknown">The platform did not report its OpenGL ES version.</string>
-    <string name="compat_check_gles_test">OpenGL ES test</string>
-    <string name="compat_detail_gles_test">The version above is the platform\'s claim. Run the launcher\'s GLES test: it creates a real context, compiles the shaders, draws and presents a frame, and reports the GPU strings it got.</string>
-    <string name="compat_check_vulkan_not_selected">Vulkan (not selected)</string>
-    <string name="compat_detail_vulkan_not_selected">Vulkan is not the selected backend; the game will render through OpenGL ES. The Vulkan requirement is reported for information.</string>
 </resources>

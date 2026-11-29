@@ -118,31 +118,8 @@ internal object CompatibilityPresentation {
     fun ramEvidence(device: DeviceCapabilities): Evidence =
         if (device.totalRamBytes > 0) Evidence.VERIFIED else Evidence.NOT_REPORTED
 
-    /**
-     * The evidence for the Vulkan facts the platform exposes.
-     *
-     * <p>Three distinct answers, and they are not interchangeable: no Vulkan at all is a reported
-     * and final "no" ([Evidence.NOT_AVAILABLE]); a platform that would not answer is
-     * [Evidence.NOT_REPORTED]; Vulkan present with no version is Vulkan present, version
-     * [Evidence.NOT_REPORTED]. Whether the device's Vulkan is *usable* is the evaluator's question,
-     * not this one.
-     */
-    fun vulkanEvidence(device: DeviceCapabilities): Evidence = when (device.vulkanSupported) {
-        DeviceCapabilities.FieldState.PRESENT ->
-            if (device.vulkanHardwareVersion > 0) Evidence.VERIFIED else Evidence.NOT_REPORTED
-        DeviceCapabilities.FieldState.ABSENT -> Evidence.NOT_AVAILABLE
-        DeviceCapabilities.FieldState.UNKNOWN -> Evidence.NOT_REPORTED
-    }
-
-    /** A text field's evidence: [Evidence.NOT_REPORTED] when the platform left it empty. */
-    fun textEvidence(value: String?): Evidence =
-        if (value.isNullOrEmpty()) Evidence.NOT_REPORTED else Evidence.VERIFIED
-
     /** The value, or null when it is absent, so the caller can choose how to state the absence. */
     fun orNull(value: String?): String? = value?.takeIf { it.isNotEmpty() }
-
-    /** "unknown" rather than an empty value, so a missing field reads as missing. */
-    fun orUnknown(value: String?): String = orNull(value) ?: "unknown"
 
     /** Whole gigabytes, matching the existing screen's formatting. */
     fun gb(bytes: Long): String = String.format(Locale.US, "%.0f", bytes.toDouble() / (1024 * 1024 * 1024))

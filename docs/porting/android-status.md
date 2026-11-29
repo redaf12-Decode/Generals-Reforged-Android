@@ -53,10 +53,16 @@ that runs.
   itself.  The launcher's Compose host is a `ComponentActivity`; the game
   stays `NativeActivity` (SDLActivity), still loading `libgenerals.so` and calling
   `SDL_main`.
-- **System requirements screen.** `CompatibilityActivity` (Compose, same design system)
-  shows what `AndroidRequirements` requires and what `DeviceCapabilitiesReader` could
-  read, with `CompatibilityEvaluator` deciding the verdict from those two alone.  Every
-  field the platform does not expose is shown as unverified rather than guessed.
+- **System requirements screen.** `CompatibilityActivity` (Compose, same design system),
+  reached from Advanced options, answers three questions: what this device is, what its
+  graphics driver says it can do, and whether the renderer the player selected will run.
+  `CompatibilityEvaluator` decides the verdict from `DeviceCapabilities` plus a `GpuInfo`
+  the screen detects itself - the GPU's name from the OpenGL ES driver's `GL_RENDERER`,
+  and, when `libgpuinfo.so` is packaged, the Vulkan physical device's properties, required
+  extensions and required features.  A fact the platform does not expose is never
+  guessed: the GPU is named only by its own driver, and a requirement the driver could not
+  be asked about is reported as unverified rather than passed.  See
+  [The requirements screen (simplified)](#the-requirements-screen-simplified).
 - **Storage tests.** `GeneralsMD/Code/Tests/run_android_storage_tests.sh` runs 69
   host checks over the storage rules (staging plan, layout, deployment policy,
   install-folder validator, SAF URI shapes, picker decision, preflight); the
@@ -232,6 +238,56 @@ the left.  The Compose test dependency is `testImplementation` only; nothing it 
 
 What is still unverified: the same thing as the rest of the port - that this is what it looks like on
 a device.  The tests read the Compose semantics tree, not pixels.
+
+## The requirements screen (simplified)
+
+The screen used to be a list of requirements to compare by hand: minimum and recommended
+processor profiles, a storage note, the GPU families that might work, and four rows headed
+"not available" that explained which facts the Android API cannot expose.  None of it
+answered the question a player brings to the screen, and some of it was no longer true -
+the storage note still described a staged copy of the game folder, which the launcher has
+not made since it began reading the selected folder in place.
+
+It is now three sections:
+
+- **Device** - model, Android release, CPU architecture, memory, as reported.
+- **Graphics** - the GPU, named by the driver, with the manufacturer and both APIs'
+  versions; "Detect again" repeats the probe.
+- **Compatibility** - `CompatibilityEvaluator`'s verdict and its three checks: Android
+  version, CPU architecture, and the requirement of the renderer the player selected.
+
+Naming the GPU needs a call the Android SDK does not offer.  `EglGpuProbe` creates a
+one-pixel off-screen EGL context and reads `GL_RENDERER`, `GL_VENDOR` and `GL_VERSION`,
+which every driver answers and none of them formats identically, so the version is parsed
+out of the string rather than assumed.  Vulkan is harder: `VkPhysicalDeviceProperties`,
+the device extension list and the required features have no Java binding at all, so
+`android/app/src/main/cpp/gpu_info_jni.c` builds `libgpuinfo.so` - an instance, the
+physical devices, their properties, three extensions and three features, then everything
+destroyed.  It creates no logical device and no swapchain, so it cannot disturb the
+engine's later use of the driver, and it is a separate library so the launcher never loads
+the engine to ask a question.  `android-packages.sh` builds it with the same NDK the engine
+uses; an APK assembled by Gradle alone (an Android Studio build) has no probe, and the
+launcher reports the GPU from the GLES driver with the Vulkan requirement unverified
+rather than failing.
+
+Three rules keep the screen honest, and each has a host test:
+
+- The name shown is the driver's own string for the *selected* backend; nothing is inferred
+  from the phone's model, and a device whose driver stayed silent says so.
+- A missing extension or feature is named, in the check that failed, because that is the
+  only actionable thing the screen can say about it.
+- Software Vulkan (`VK_PHYSICAL_DEVICE_TYPE_CPU`, which is what an emulator's SwiftShader
+  reports) is called out as software.  It satisfies Vulkan on paper and cannot run the
+  renderer.
+
+`CompatibilityScreenTest` composes the screen with fabricated driver reports (no device,
+no driver) and asserts what is shown, including that the removed rows stay removed;
+`CompatibilityEvaluatorTest`, `GpuInfoTest` and `VulkanDeviceInfoTest` cover the rules above
+without Android at all.
+
+What is still unverified: the probe on real hardware.  It is compiled and its ELF is
+checked by the packaging script, but no device in this repository's CI has a Vulkan
+driver, so the first real `VkPhysicalDeviceProperties` this code reads will be on a phone.
 
 ## The launcher's first frame (fixed)
 

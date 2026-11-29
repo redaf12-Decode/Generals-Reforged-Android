@@ -49,4 +49,8 @@ public final class GraphicsBackendValue {
     public static boolean isGles(String value) {
         return GLES.equals(normalise(value));
     }
+
+    public static boolean isVulkan(String value) {
+        return VULKAN.equals(normalise(value));
+    }
 }

@@ -24,23 +24,35 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AndroidRequirements
 import com.ports.zerohourreforged.CompatibilityEvaluator
 import com.ports.zerohourreforged.DeviceCapabilities
+import com.ports.zerohourreforged.GlesRenderer
+import com.ports.zerohourreforged.GpuDetection
+import com.ports.zerohourreforged.GpuInfo
+import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.VulkanDeviceInfo
 import com.ports.zerohourreforged.ui.components.ApplicationTopBar
 import com.ports.zerohourreforged.ui.components.CheckRow
 import com.ports.zerohourreforged.ui.components.CompatibilityCheckList
 import com.ports.zerohourreforged.ui.components.CompatibilitySummaryCard
 import com.ports.zerohourreforged.ui.components.InformationRow
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
+import com.ports.zerohourreforged.ui.components.SecondaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
-import com.ports.zerohourreforged.ui.components.StatusChip
 import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.spacing
 
@@ -50,26 +62,71 @@ private val CONTENT_MAX_WIDTH = 640.dp
 /**
  * The System Requirements & Device Compatibility screen.
  *
- * <p>It renders the three pure classes it is given - [AndroidRequirements],
- * [DeviceCapabilities] and [CompatibilityEvaluator] - and evaluates nothing itself. The verdict and
- * every check come from [CompatibilityEvaluator.evaluate], so this screen and the documentation
- * cannot disagree.
+ * <p>Three sections, in the order the question is asked: what this device is, what its graphics
+ * driver says it can do, and whether the renderer the player selected will run. Each fact appears
+ * once - the GPU is named in Graphics and nowhere else - so the screen reads as a report rather
+ * than as a list of requirements to compare by hand.
  *
- * <p>Five sections, in the order a player reads them: the verdict, the checks behind it, then the
- * application's requirements, what the platform reported, and finally what could not be
- * established. Putting the unverified facts last and in their own section is deliberate - they are
- * the part a reader is most likely to mistake for a footnote, and a named section is harder to skim
- * past than a footnote.
+ * <p>The GPU name is the one fact the platform API cannot give, so it is read from the driver by
+ * [GpuDetection] while this screen is open: the rows render immediately, the GPU fills in when the
+ * probe answers, and "Detect again" is the only thing that repeats the probe. Nothing blocks the
+ * frame, and a driver that never answers leaves a sentence saying so rather than an empty row.
  *
+ * <p>The verdict and the checks are [CompatibilityEvaluator]'s, computed from the same [GpuInfo], so
+ * this screen and the evaluator cannot disagree about what was verified.
+ *
+ * @param backend the graphics backend the player selected, which decides the graphics requirement.
  * @param onNavigateBack when non-null, the top bar shows a back arrow that calls this.
  */
 @Composable
 fun CompatibilityScreen(
     device: DeviceCapabilities,
-    report: CompatibilityEvaluator.Report,
+    backend: String,
     modifier: Modifier = Modifier,
     onNavigateBack: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    // The cached answer, if an earlier visit already detected one: the common case is that the
+    // screen opens with the GPU already named and no probe runs at all.
+    var gpu by remember(backend) { mutableStateOf(GpuDetection.peek(backend)) }
+    var refreshToken by remember(backend) { mutableIntStateOf(0) }
+
+    LaunchedEffect(backend, refreshToken) {
+        gpu = GpuDetection.get(context, backend, refresh = refreshToken > 0)
+    }
+
+    CompatibilityContent(
+        device = device,
+        backend = backend,
+        gpu = gpu,
+        onRefresh = { refreshToken++ },
+        modifier = modifier,
+        onNavigateBack = onNavigateBack,
+    )
+}
+
+/**
+ * The screen without detection: everything it draws is an argument.
+ *
+ * <p>Split out so the layout can be composed in a host test with a GPU that was never detected - the
+ * case a device without a driver report produces - and so a preview needs no driver.
+ *
+ * @param gpu the detected GPU, or null while detection is still running.
+ */
+@Composable
+internal fun CompatibilityContent(
+    device: DeviceCapabilities,
+    backend: String,
+    gpu: GpuInfo?,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    onNavigateBack: (() -> Unit)? = null,
+) {
+    val resources = LocalContext.current.resources
+    val report = remember(device, backend, gpu, resources.configuration.locales) {
+        CompatibilityEvaluator.evaluate(device, resources, backend, gpu)
+    }
+
     PresentationScaffold(
         contentMaxWidth = CONTENT_MAX_WIDTH,
         modifier = modifier,
@@ -86,20 +143,16 @@ fun CompatibilityScreen(
             summary = stringResource(R.string.compat_result_summary),
         )
 
-        SectionContainer(title = stringResource(R.string.compat_group_checks)) {
-            CompatibilityCheckList(rows = report.checks.map { it.toRow() })
-        }
-
-        SectionContainer(title = stringResource(R.string.compat_group_app)) {
-            RequirementsGroup()
-        }
-
         SectionContainer(title = stringResource(R.string.compat_group_device)) {
             DeviceGroup(device)
         }
 
-        SectionContainer(title = stringResource(R.string.compat_group_unverified)) {
-            UnverifiedGroup()
+        SectionContainer(title = stringResource(R.string.compat_group_graphics)) {
+            GraphicsGroup(gpu = gpu, onRefresh = onRefresh)
+        }
+
+        SectionContainer(title = stringResource(R.string.compat_group_checks)) {
+            CompatibilityCheckList(rows = report.checks.map { it.toRow() })
         }
 
         Text(
@@ -135,96 +188,15 @@ private fun verdictText(result: CompatibilityEvaluator.Result): String = stringR
     },
 )
 
-/** The application's fixed requirements, read from [AndroidRequirements] so they cannot drift. */
-@Composable
-private fun RequirementsGroup() {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small)) {
-        InformationRow(
-            label = stringResource(R.string.compat_label_android),
-            value = stringResource(R.string.compat_value_android, AndroidRequirements.MIN_ANDROID_NAME),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_cpu),
-            value = stringResource(R.string.compat_value_cpu, AndroidRequirements.SUPPORTED_ABI),
-            stacked = true,
-        )
-        // The Vulkan floor, its extensions and its features are three rows, not one sentence: a
-        // reader checking whether their device meets the requirement looks for the requirement's
-        // name, and the extension list is what they compare against a driver report.
-        InformationRow(
-            label = stringResource(R.string.compat_label_graphics),
-            value = stringResource(
-                R.string.compat_value_vulkan_floor,
-                AndroidRequirements.REQUIRED_VULKAN_NAME,
-            ),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_vulkan_extensions),
-            value = CompatibilityPresentation.join(AndroidRequirements.REQUIRED_EXTENSIONS),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_vulkan_features),
-            value = CompatibilityPresentation.join(AndroidRequirements.REQUIRED_FEATURES),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_optional_vulkan),
-            value = stringResource(
-                R.string.compat_value_optional_vulkan,
-                CompatibilityPresentation.join(AndroidRequirements.OPTIONAL_FEATURES),
-            ),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_gpus),
-            value = stringResource(R.string.compat_gpu_families),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_ram),
-            value = stringResource(
-                R.string.compat_value_ram,
-                CompatibilityPresentation.gb(AndroidRequirements.MIN_RAM_BYTES),
-                CompatibilityPresentation.gb(AndroidRequirements.RECOMMENDED_RAM_BYTES),
-            ),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_storage),
-            value = stringResource(R.string.compat_storage_note),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_min_processor),
-            value = stringResource(R.string.compat_min_soc),
-            stacked = true,
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_recommended_processor),
-            value = stringResource(R.string.compat_recommended_soc),
-            stacked = true,
-        )
-    }
-}
-
 /**
- * What the platform reported about this device.
+ * What the platform reported about this device: four facts, each shown as the platform gave it.
  *
- * <p>A field the platform left empty reads "Not reported", never "unknown" or an em dash alone: the
- * difference between "this app cannot know" and "this device did not say" is the whole subject of
- * this screen, so the words are chosen per field rather than by a shared fallback.
+ * <p>A field the platform left empty reads "Not reported", never a guessed value: the difference
+ * between "this app cannot know" and "this device did not say" is the subject of this screen.
  */
 @Composable
 private fun DeviceGroup(device: DeviceCapabilities) {
     Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small)) {
-        InformationRow(
-            label = stringResource(R.string.compat_label_manufacturer),
-            value = CompatibilityPresentation.orNull(device.manufacturer)
-                ?: stringResource(R.string.compat_value_not_reported),
-        )
         InformationRow(
             label = stringResource(R.string.compat_label_model),
             value = CompatibilityPresentation.orNull(device.model)
@@ -236,15 +208,7 @@ private fun DeviceGroup(device: DeviceCapabilities) {
                 ?: stringResource(R.string.compat_value_not_reported),
         )
         InformationRow(
-            label = stringResource(R.string.compat_label_api_level),
-            value = if (device.sdkInt > 0) {
-                device.sdkInt.toString()
-            } else {
-                stringResource(R.string.compat_value_not_reported)
-            },
-        )
-        InformationRow(
-            label = stringResource(R.string.compat_label_abis),
+            label = stringResource(R.string.compat_label_cpu_arch),
             value = device.supportedAbis?.takeIf { it.isNotEmpty() }?.let {
                 CompatibilityPresentation.join(it)
             } ?: stringResource(R.string.compat_value_not_reported),
@@ -255,114 +219,140 @@ private fun DeviceGroup(device: DeviceCapabilities) {
             value = if (CompatibilityPresentation.ramEvidence(device) ==
                 CompatibilityPresentation.Evidence.VERIFIED
             ) {
-                stringResource(R.string.compat_value_gb, CompatibilityPresentation.gb(device.totalRamBytes))
+                stringResource(
+                    R.string.compat_value_gb,
+                    CompatibilityPresentation.gb(device.totalRamBytes),
+                )
             } else {
                 stringResource(R.string.compat_value_not_reported)
             },
         )
+    }
+}
+
+/**
+ * The graphics driver's own account of the GPU: its name, who made it, and both APIs' versions.
+ *
+ * <p>The name is drawn larger than the rows below it because it is the answer to the question a
+ * player brings to this screen - what GPU does this phone have - and because a driver name such as
+ * "Adreno (TM) 740" is the only unambiguous identification Android offers. The line under it says
+ * which API reported it, so a Vulkan name is never mistaken for a GLES one.
+ *
+ * <p>Nothing here is inferred from the phone's model. When the driver did not answer, the row says
+ * so, and [onRefresh] is the way to ask again.
+ */
+@Composable
+private fun GraphicsGroup(gpu: GpuInfo?, onRefresh: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.hairline),
+        ) {
+            Text(
+                text = stringResource(R.string.compat_label_gpu),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = gpuName(gpu),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            gpuSource(gpu)?.let { source ->
+                Text(
+                    text = source,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        InformationRow(
+            label = stringResource(R.string.compat_label_gpu_vendor),
+            value = gpu?.vendor() ?: stringResource(R.string.compat_value_not_reported),
+        )
+        InformationRow(
+            label = stringResource(R.string.compat_label_gles),
+            value = glesSummary(gpu),
+        )
         InformationRow(
             label = stringResource(R.string.compat_label_vulkan),
-            value = vulkanSummary(device),
+            value = vulkanSummary(gpu),
             stacked = true,
         )
+        InformationRow(
+            label = stringResource(R.string.compat_label_vulkan_driver),
+            value = gpu?.vulkanDriverVersion()
+                ?: stringResource(R.string.compat_value_not_reported),
+        )
+
+        SecondaryActionButton(
+            text = stringResource(R.string.compat_gpu_refresh),
+            onClick = onRefresh,
+        )
+    }
+}
+
+@Composable
+private fun gpuName(gpu: GpuInfo?): String {
+    val name = gpu?.name()
+    return when {
+        gpu == null -> stringResource(R.string.compat_gpu_detecting)
+        name != null -> name
+        else -> stringResource(R.string.compat_gpu_unavailable)
+    }
+}
+
+@Composable
+private fun gpuSource(gpu: GpuInfo?): String? = when (gpu?.source()) {
+    GpuInfo.Source.VULKAN -> stringResource(R.string.compat_gpu_source_vulkan)
+    GpuInfo.Source.OPENGL_ES -> stringResource(R.string.compat_gpu_source_gles)
+    else -> null
+}
+
+@Composable
+private fun glesSummary(gpu: GpuInfo?): String {
+    val version = gpu?.glesVersion() ?: 0
+    return if (version > 0) {
+        stringResource(
+            R.string.compat_value_gles_version,
+            AndroidRequirements.formatGlesVersion(version),
+        )
+    } else {
+        stringResource(R.string.compat_value_not_reported)
     }
 }
 
 /**
- * What could not be established, and why - the honesty section.
+ * What Vulkan reports, with software rendering called out.
  *
- * <p>Every line names a fact, says it is not available, and says who can establish it instead. None
- * of it is inferred from the device's name: the GPU model in particular is never guessed from a
- * manufacturer or a SoC family, because a brand says nothing about which driver the device shipped
- * with or which extensions that driver advertises.
+ * <p>A CPU implementation is named as one: "Vulkan 1.1" on SwiftShader would otherwise read as a
+ * pass on a device that has no GPU driver at all, which is the misreading this screen exists to
+ * prevent.
  */
 @Composable
-private fun UnverifiedGroup() {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.large)) {
-        UnverifiedNote(
-            title = stringResource(R.string.compat_label_gpu_model),
-            detail = stringResource(R.string.compat_unverified_gpu),
-        )
-        UnverifiedNote(
-            title = stringResource(R.string.compat_label_vulkan_extensions),
-            detail = stringResource(R.string.compat_unverified_extensions),
-        )
-        UnverifiedNote(
-            title = stringResource(R.string.compat_label_vulkan_features),
-            detail = stringResource(R.string.compat_unverified_features),
-        )
-        UnverifiedNote(
-            title = stringResource(R.string.compat_label_vulkan_ids),
-            detail = stringResource(R.string.compat_unverified_ids),
-        )
+private fun vulkanSummary(gpu: GpuInfo?): String {
+    // Still detecting: nothing has been asked yet, which is not the same as "no Vulkan".
+    val device: VulkanDeviceInfo = gpu?.vulkan ?: return stringResource(
+        if (gpu == null) R.string.compat_value_not_reported else R.string.compat_value_vulkan_absent,
+    )
+    val version = if (device.apiVersion > 0) {
+        AndroidRequirements.formatVulkanVersion(device.apiVersion)
+    } else {
+        null
     }
-}
-
-/** One "not available" statement: what cannot be known, then which component could know it. */
-@Composable
-private fun UnverifiedNote(title: String, detail: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) {},
-        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.tight),
-    ) {
-        StatusChip(
-            tone = CompatibilityPresentation.evidenceTone(EVIDENCE_NOT_AVAILABLE),
-            label = EVIDENCE_NOT_AVAILABLE.label(),
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    return when {
+        device.isSoftware() && version != null ->
+            stringResource(R.string.compat_value_vulkan_software_version, version)
+        device.isSoftware() -> stringResource(R.string.compat_value_vulkan_software)
+        version != null -> stringResource(R.string.compat_value_vulkan_version, version)
+        else -> stringResource(R.string.compat_value_not_reported)
     }
-}
-
-private val EVIDENCE_NOT_AVAILABLE = CompatibilityPresentation.Evidence.NOT_AVAILABLE
-
-/**
- * What the platform reports about Vulkan, stated with its own gaps.
- *
- * <p>Three answers that must not be merged: present (with the version and level it reported, or
- * "not exposed" where it did not), absent (a reported and final no), and not reported (the platform
- * would not answer). None of them is a statement about whether the device is compatible - that is
- * [CompatibilityEvaluator]'s question, and is answered in the checks section.
- */
-@Composable
-private fun vulkanSummary(device: DeviceCapabilities): String = when (device.vulkanSupported) {
-    DeviceCapabilities.FieldState.PRESENT -> buildString {
-        append(stringResource(R.string.compat_vulkan_present))
-        append(' ')
-        if (device.vulkanHardwareVersion > 0) {
-            append(
-                stringResource(
-                    R.string.compat_vulkan_api_version,
-                    AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion),
-                ),
-            )
-        } else {
-            append(stringResource(R.string.compat_vulkan_api_version_unknown))
-        }
-        append(' ')
-        if (device.vulkanHardwareLevel >= 0) {
-            append(stringResource(R.string.compat_vulkan_level, device.vulkanHardwareLevel))
-        } else {
-            append(stringResource(R.string.compat_vulkan_level_not_reported))
-        }
-    }
-    DeviceCapabilities.FieldState.ABSENT -> stringResource(R.string.compat_vulkan_absent)
-    DeviceCapabilities.FieldState.UNKNOWN -> stringResource(R.string.compat_value_not_reported)
 }
 
 /** A device that reports everything, the case the layout is tuned for. */
 private fun reportingDevice(): DeviceCapabilities = DeviceCapabilities().apply {
-    manufacturer = "Google"
     model = "Pixel 8"
     androidRelease = "15"
     sdkInt = 35
@@ -373,12 +363,41 @@ private fun reportingDevice(): DeviceCapabilities = DeviceCapabilities().apply {
     vulkanHardwareLevel = 1
 }
 
-@Preview(name = "Partially compatible", showBackground = true)
+/** The GPU a phone with a working driver reports, for the previews. */
+private fun detectedGpu(backend: String): GpuInfo = GpuInfo(
+    backend,
+    GlesRenderer(
+        "Adreno (TM) 740",
+        "Qualcomm",
+        "OpenGL ES 3.2 V@061.0 (GIT@b2c8d5f, I4f5b2c1e6b, 1701234567) (Date:01/01/24)",
+        GlesRenderer.parseGlesVersion("OpenGL ES 3.2"),
+    ),
+    VulkanDeviceInfo(
+        "Adreno (TM) 740",
+        0x5143,
+        0x07040001,
+        VulkanDeviceInfo.DeviceType.INTEGRATED_GPU,
+        AndroidRequirements.packVulkanVersion(1, 3, 0),
+        0x00080100,
+        "Qualcomm Proprietary",
+        "Adreno 740",
+        arrayOf("VK_KHR_swapchain", "VK_KHR_maintenance1"),
+        emptyArray(),
+        emptyArray(),
+    ),
+    true,
+)
+
+@Preview(name = "Compatible", showBackground = true)
 @Composable
 private fun CompatibilityScreenPreview() {
-    val device = reportingDevice()
     ZeroHourTheme {
-        CompatibilityScreen(device = device, report = CompatibilityEvaluator.evaluate(device))
+        CompatibilityContent(
+            device = reportingDevice(),
+            backend = GraphicsBackendValue.VULKAN,
+            gpu = detectedGpu(GraphicsBackendValue.VULKAN),
+            onRefresh = {},
+        )
     }
 }
 
@@ -386,9 +405,13 @@ private fun CompatibilityScreenPreview() {
 @Preview(name = "Unable to verify", showBackground = true)
 @Composable
 private fun CompatibilityScreenUnverifiablePreview() {
-    val device = DeviceCapabilities()
     ZeroHourTheme {
-        CompatibilityScreen(device = device, report = CompatibilityEvaluator.evaluate(device))
+        CompatibilityContent(
+            device = DeviceCapabilities(),
+            backend = GraphicsBackendValue.VULKAN,
+            gpu = GpuInfo.UNAVAILABLE,
+            onRefresh = {},
+        )
     }
 }
 
@@ -398,11 +421,15 @@ private fun CompatibilityScreenUnverifiablePreview() {
 private fun CompatibilityScreenUnsupportedPreview() {
     val device = reportingDevice().apply {
         supportedAbis = arrayOf("armeabi-v7a", "armeabi")
-        sdkInt = 26
-        androidRelease = "8.0"
+        sdkInt = 29
+        androidRelease = "10"
     }
     ZeroHourTheme {
-        CompatibilityScreen(device = device, report = CompatibilityEvaluator.evaluate(device))
+        CompatibilityContent(
+            device = device,
+            backend = GraphicsBackendValue.VULKAN,
+            gpu = detectedGpu(GraphicsBackendValue.VULKAN),
+            onRefresh = {},
+        )
     }
 }
-

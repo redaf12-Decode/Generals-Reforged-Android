@@ -123,6 +123,27 @@ fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
 say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
 
+# The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
+# extensions the renderer needs means calling the loader from native code.  It is a second library
+# on purpose: loading libgenerals.so to ask a question would run the engine in the launcher process.
+# Built here rather than by Gradle so the APK the packaging script produces and the one Gradle
+# assembles alone differ only in whether the probe is present - the launcher handles both.
+GPU_PROBE_SRC="$APP_MAIN/cpp/gpu_info_jni.c"
+if [[ -f "$GPU_PROBE_SRC" ]]; then
+    # minSdk's triple when the NDK has it, else the highest it ships.
+    GPU_CLANG=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 4 \
+        -name "aarch64-linux-android34-clang" 2>/dev/null | head -1)
+    [[ -n "$GPU_CLANG" ]] || GPU_CLANG=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" \
+        -maxdepth 4 -name "aarch64-linux-android*-clang" 2>/dev/null | sort | tail -1)
+    [[ -n "$GPU_CLANG" ]] || fail "no aarch64 clang under $ANDROID_NDK_HOME"
+    "$GPU_CLANG" -shared -fPIC -O2 -Wall -Werror \
+        -o "$JNILIBS/libgpuinfo.so" "$GPU_PROBE_SRC" -lvulkan || \
+        fail "libgpuinfo.so did not build"
+    say "Packaging GPU probe: libgpuinfo.so"
+else
+    say "  WARNING: $GPU_PROBE_SRC is missing; the launcher will report the GPU without Vulkan details"
+fi
+
 # The NDK tools are the only reliable way to read an AArch64 Android ELF here.  They also make the
 # dependency decision below evidence-based: a hard-coded list of .so names cannot tell a static
 # archive from a missing shared library, and that guess is what produced the old warnings.

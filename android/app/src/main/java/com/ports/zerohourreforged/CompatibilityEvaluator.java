@@ -25,32 +25,28 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Compares what the platform reported ({@link DeviceCapabilities}) against the application's
- * requirements ({@link AndroidRequirements}) and returns one of four results.
+ * Decides whether this device can run the renderer the player selected.
  *
- * <p>The rule is deliberately conservative and is a pure function of its arguments, so it is
- * unit-tested on the host with no Android types:
+ * <p>Three questions, and only three, because they are the ones the engine actually asks:
  *
  * <ul>
- *   <li>{@link Result#UNSUPPORTED} — a mandatory requirement is known to be missing (the API level
- *       is too low, the ABI is not {@code arm64-v8a}, or the platform says there is no Vulkan
- *       hardware or one too old).</li>
- *   <li>{@link Result#UNABLE_TO_VERIFY} — a mandatory fact the platform API <em>should</em> be able
- *       to report (the API level, the ABIs, or whether and how recent Vulkan is) could not be read,
- *       so there is not enough to reach a verdict.</li>
- *   <li>{@link Result#PARTIALLY_COMPATIBLE} — every core fact above is verified, but the mandatory
- *       Vulkan <em>features</em> cannot be read through the Android platform API, so the device is
- *       likely but not proven to work.</li>
- *   <li>{@link Result#COMPATIBLE} — every mandatory requirement, including the Vulkan features, was
- *       positively verified. Kept for completeness of the rule.</li>
+ *   <li>is the Android version new enough ({@link AndroidRequirements#MIN_SDK_INT});</li>
+ *   <li>is the CPU ABI the one the native library was built for
+ *       ({@link AndroidRequirements#SUPPORTED_ABI});</li>
+ *   <li>does the selected graphics backend meet the floor the engine's shaders are written for -
+ *       Vulkan 1.0 with {@link AndroidRequirements#REQUIRED_EXTENSIONS} and
+ *       {@link AndroidRequirements#REQUIRED_FEATURES}, or OpenGL ES 3.1.</li>
  * </ul>
  *
- * <p>The mandatory Vulkan <em>features</em> ({@code independentBlend}, {@code imageCubeArray},
- * {@code sampleRateShading}) are never available from the Android platform API, so a device whose
- * core facts are all good lands in {@link Result#PARTIALLY_COMPATIBLE} at best — it is never marked
- * {@link Result#COMPATIBLE} on the strength of a processor name or Vulkan availability alone. In
- * practice {@link Result#COMPATIBLE} is therefore unreachable from the app today; the branch exists
- * only so the rule is stated correctly.
+ * <p>The third question is answered from the real driver when {@link GpuInfo} carries it: a Vulkan
+ * physical device is asked for its extensions and features by {@code libgpuinfo.so}, so a device
+ * that merely advertises Vulkan can still be found short of what the renderer needs. When the probe
+ * could not run, the platform's own claim is used instead and the check reads "unable to verify" -
+ * never "supported", because nobody asked.
+ *
+ * <p>The rule is a pure function of its arguments, so it is unit-tested on the host with no Android
+ * types. It is deliberately conservative in one direction only: a fact that was not reported is
+ * never counted as a pass.
  */
 public final class CompatibilityEvaluator {
 
@@ -100,232 +96,223 @@ public final class CompatibilityEvaluator {
     }
 
     public static Report evaluate(DeviceCapabilities device) {
-        return evaluate(device, null);
+        return evaluate(device, null, GraphicsBackendValue.VULKAN, null);
     }
 
-    /**
-     * Evaluates the device, using {@code resources} for the check names and details when supplied.
-     * The no-resource overload keeps the pure host tests and previews independent of Android.
-     */
+    /** Evaluates the device for the default backend, with no GPU detection. */
     public static Report evaluate(DeviceCapabilities device, Resources resources) {
-        return evaluate(device, resources, GraphicsBackendValue.VULKAN);
+        return evaluate(device, resources, GraphicsBackendValue.VULKAN, null);
+    }
+
+    /** Evaluates the device for {@code backend} with no GPU detection. */
+    public static Report evaluate(DeviceCapabilities device, Resources resources, String backend) {
+        return evaluate(device, resources, backend, null);
     }
 
     /**
-     * Evaluates the device for the backend the player selected.  The Vulkan checks stay in the
-     * report always, but are mandatory only when Vulkan is the selected backend; the GLES checks
-     * are mandatory only when GLES is.  A GLES-only device is therefore compatible with a GLES
-     * selection and unsupported with a Vulkan one, which is the truth.
+     * Evaluates the device for the backend the player selected.
+     *
+     * <p>The backend decides which graphics requirement is mandatory: Vulkan's for a Vulkan
+     * selection, OpenGL ES's for a GLES one. A device that has only GLES is therefore supported with
+     * GLES selected and unsupported with Vulkan selected, which is the truth rather than a
+     * one-size-fits-all verdict. The other API is not mentioned at all - listing a requirement the
+     * player's backend does not need is how the old screen implied Vulkan was mandatory.
+     *
+     * @param gpu what the drivers reported, or null when detection has not run or failed.
      */
-    public static Report evaluate(DeviceCapabilities device, Resources resources, String backend) {
+    public static Report evaluate(DeviceCapabilities device, Resources resources, String backend,
+            GpuInfo gpu) {
         final boolean gles = GraphicsBackendValue.isGles(backend);
         List<Check> checks = new ArrayList<>();
-        boolean anyMandatoryFailed = false;
-        // A "core" mandatory fact is one the Android platform API should be able to report: the API
-        // level, the ABIs, and whether (and how recent) Vulkan is. If one of these cannot be read,
-        // there is not enough required information to reach a verdict - UNABLE_TO_VERIFY. The
-        // mandatory Vulkan *features* are a separate case: the API never reports them, so their
-        // absence of proof is expected and leaves the device PARTIALLY_COMPATIBLE, not unverifiable.
+        // A "core" fact is one the platform API is expected to answer. If one of these is missing
+        // there is not enough information to reach any verdict; a missing optional fact only makes
+        // the verdict partial.
         boolean coreUnverified = false;
 
-        // --- Android version (mandatory, core) ---
+        // --- Android version ---
         if (device.sdkInt <= 0) {
             checks.add(unverified(
                     t(resources, R.string.compat_check_android_version, "Android version"),
                     t(resources, R.string.compat_detail_android_missing,
-                            "The platform did not report its API level."), true));
+                            "The platform did not report its Android version."), true));
             coreUnverified = true;
         } else if (device.sdkInt < AndroidRequirements.MIN_SDK_INT) {
             checks.add(failed(
                     t(resources, R.string.compat_check_android_version, "Android version"),
                     t(resources, R.string.compat_detail_android_too_old,
-                            "API %1$d; %2$s or newer is required.", device.sdkInt,
+                            "Android %1$d; %2$s or newer is required.", device.sdkInt,
                             AndroidRequirements.MIN_ANDROID_NAME), true));
         } else {
             checks.add(ok(
                     t(resources, R.string.compat_check_android_version, "Android version"),
-                    t(resources, R.string.compat_detail_android_ok, "API %1$d.", device.sdkInt),
+                    t(resources, R.string.compat_detail_android_ok, "Android %1$d.",
+                            device.sdkInt),
                     true));
         }
 
-        // --- CPU ABI (mandatory, core) ---
+        // --- CPU ABI ---
         if (device.supportedAbis == null || device.supportedAbis.length == 0) {
             checks.add(unverified(
-                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
+                    t(resources, R.string.compat_check_cpu_abi, "CPU architecture"),
                     t(resources, R.string.compat_detail_abi_missing,
-                            "The platform did not report its supported ABIs."), true));
+                            "The device did not report its CPU architecture."), true));
             coreUnverified = true;
         } else if (contains(device.supportedAbis, AndroidRequirements.SUPPORTED_ABI)) {
             checks.add(ok(
-                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
-                    t(resources, R.string.compat_detail_abi_ok, "%1$s supported.",
+                    t(resources, R.string.compat_check_cpu_abi, "CPU architecture"),
+                    t(resources, R.string.compat_detail_abi_ok, "%1$s, 64-bit.",
                             AndroidRequirements.SUPPORTED_ABI), true));
         } else {
             checks.add(failed(
-                    t(resources, R.string.compat_check_cpu_abi, "CPU ABI"),
+                    t(resources, R.string.compat_check_cpu_abi, "CPU architecture"),
                     t(resources, R.string.compat_detail_abi_unsupported,
                             "This device is not %1$s (reported: %2$s).",
                             AndroidRequirements.SUPPORTED_ABI, join(device.supportedAbis)), true));
         }
 
-        if (!gles) {
-        // --- Vulkan availability and API version (mandatory, core) ---
-        if (device.vulkanSupported == DeviceCapabilities.FieldState.ABSENT) {
-            checks.add(failed(
-                    t(resources, R.string.compat_check_vulkan, "Vulkan"),
-                    t(resources, R.string.compat_detail_vulkan_absent,
-                            "This device reports no Vulkan hardware. The Vulkan renderer needs Vulkan 1.0; "
-                                    + "select OpenGL ES in Settings, Graphics to render through GLES instead."),
-                    true));
-        } else if (device.vulkanSupported == DeviceCapabilities.FieldState.UNKNOWN) {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_vulkan, "Vulkan"),
-                    t(resources, R.string.compat_detail_vulkan_unknown,
-                            "The platform did not report whether it has Vulkan."), true));
+        // The selected renderer's requirement is the question this screen exists to answer, so an
+        // unread answer to it is not enough for a verdict - whatever the reason it could not be read.
+        Check graphics = gles
+                ? glesCheck(device, resources, gpu)
+                : vulkanCheck(device, resources, gpu);
+        checks.add(graphics);
+        if (graphics.unverified) {
             coreUnverified = true;
-        } else if (device.vulkanHardwareVersion < AndroidRequirements.REQUIRED_VULKAN_API_VERSION) {
-            // A device can report Vulkan hardware and still expose no usable version; treat a
-            // version below the floor as a failure, and an unreadable one (0) as unverified.
-            if (device.vulkanHardwareVersion == 0) {
-                checks.add(unverified(
-                        t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
-                        t(resources, R.string.compat_detail_vulkan_version_unknown,
-                                "Vulkan hardware is present but the platform reported no version."),
-                        true));
-                coreUnverified = true;
-            } else {
-                checks.add(failed(
-                        t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
-                        t(resources, R.string.compat_detail_vulkan_version_old,
-                                "The device advertises Vulkan %1$s; %2$s or newer is required.",
-                                AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion),
-                                AndroidRequirements.REQUIRED_VULKAN_NAME), true));
-            }
-        } else {
-            checks.add(ok(
-                    t(resources, R.string.compat_check_vulkan_version, "Vulkan version"),
-                    t(resources, R.string.compat_detail_vulkan_version_ok,
-                            "The device advertises Vulkan %1$s.",
-                            AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion)),
-                    true));
         }
 
-        // --- Mandatory Vulkan features (mandatory, never verifiable here) ---
-        checks.add(unverified(
-                t(resources, R.string.compat_check_vulkan_features, "Vulkan features"),
-                t(resources, R.string.compat_detail_vulkan_features,
-                        "Required: %1$s. The Android platform API does not expose individual Vulkan "
-                                + "device features, so they cannot be confirmed from the app; the "
-                                + "engine checks them when it creates the device and fails loudly if "
-                                + "one is missing.",
-                        join(AndroidRequirements.REQUIRED_FEATURES)), true));
-        } else {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_vulkan_not_selected, "Vulkan (not selected)"),
-                    t(resources, R.string.compat_detail_vulkan_not_selected,
-                            "Vulkan is not the selected backend; the game will render through "
-                                    + "OpenGL ES. The Vulkan requirement is reported for information."),
-                    false));
-        }
-
-        // --- OpenGL ES (mandatory when GLES is selected) ---
-        if (device.glesSupported == DeviceCapabilities.FieldState.UNKNOWN) {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
-                    t(resources, R.string.compat_detail_gles_unknown,
-                            "The platform did not report its OpenGL ES version."), gles));
-            if (gles) {
-                coreUnverified = true;
-            }
-        } else if (device.glesSupported == DeviceCapabilities.FieldState.ABSENT
-                || device.glesVersion < AndroidRequirements.REQUIRED_GLES_VERSION) {
-            checks.add(failed(
-                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
-                    t(resources, R.string.compat_detail_gles_old,
-                            "The device reports OpenGL ES %1$s; %2$s or newer is required.",
-                            AndroidRequirements.formatGlesVersion(device.glesVersion),
-                            AndroidRequirements.REQUIRED_GLES_NAME), gles));
-        } else {
-            checks.add(ok(
-                    t(resources, R.string.compat_check_gles, "OpenGL ES"),
-                    t(resources, R.string.compat_detail_gles_ok,
-                            "The device reports OpenGL ES %1$s.",
-                            AndroidRequirements.formatGlesVersion(device.glesVersion)), gles));
-        }
-        if (gles) {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_gles_test, "OpenGL ES test"),
-                    t(resources, R.string.compat_detail_gles_test,
-                            "The version above is the platform's claim. Run the launcher's GLES test: "
-                                    + "it creates a real context, compiles the shaders, draws and "
-                                    + "presents a frame, and reports the GPU strings it got."), false));
-        }
-
-        // --- Optional Vulkan features (not mandatory) ---
-        checks.add(unverified(
-                t(resources, R.string.compat_check_optional_vulkan, "Optional Vulkan features"),
-                t(resources, R.string.compat_detail_optional_vulkan,
-                        "These are dropped if absent, so they never make a device unsupported: %1$s.",
-                        join(AndroidRequirements.OPTIONAL_FEATURES)), false));
-
-        // --- RAM (not mandatory; provisional) ---
-        if (device.totalRamBytes <= 0) {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_memory, "Memory"),
-                    t(resources, R.string.compat_detail_memory_unknown,
-                            "The platform did not report total RAM. A provisional floor of %1$d GB is "
-                                    + "recommended.", gigabytes(AndroidRequirements.MIN_RAM_BYTES)),
-                    false));
-        } else if (device.totalRamBytes < AndroidRequirements.MIN_RAM_BYTES) {
-            checks.add(unverified(
-                    t(resources, R.string.compat_check_memory, "Memory"),
-                    t(resources, R.string.compat_detail_memory_low,
-                            "About %1$d GB total; a provisional floor of %2$d GB is recommended. This "
-                                    + "is a recommendation, not a verified requirement.",
-                            gigabytes(device.totalRamBytes),
-                            gigabytes(AndroidRequirements.MIN_RAM_BYTES)), false));
-        } else {
-            checks.add(ok(
-                    t(resources, R.string.compat_check_memory, "Memory"),
-                    t(resources, R.string.compat_detail_memory_ok,
-                            "About %1$d GB total.", gigabytes(device.totalRamBytes)), false));
-        }
-
-        // --- Emulator (informational; never decides compatibility) ---
+        // --- Emulator: information, never a reason to call a device unsupported ---
         if (device.emulator) {
             checks.add(unverified(
                     t(resources, R.string.compat_check_emulator, "Emulator"),
                     t(resources, R.string.compat_detail_emulator,
-                            "This looks like an emulator. Compatibility on emulators is not the same "
-                                    + "as on physical devices and is not claimed."), false));
+                            "This looks like an emulator. Graphics behaviour on an emulator is not "
+                                    + "the same as on a phone, so compatibility is not claimed."),
+                    false));
         }
 
-        // --- Result ---
+        boolean mandatoryFailed = false;
+        boolean anyUnverified = false;
         for (Check check : checks) {
             if (check.mandatory && check.failed) {
-                anyMandatoryFailed = true;
+                mandatoryFailed = true;
+            }
+            if (check.unverified) {
+                anyUnverified = true;
             }
         }
 
         Result result;
-        if (anyMandatoryFailed) {
+        if (mandatoryFailed) {
             result = Result.UNSUPPORTED;
         } else if (coreUnverified) {
-            // A required core fact could not be read: there is not enough to reach a verdict.
             result = Result.UNABLE_TO_VERIFY;
-        } else {
-            // Every core requirement is verified; the mandatory Vulkan features cannot be, so the
-            // device is likely but not proven to work. This is why COMPATIBLE is not reachable from
-            // the app alone - see the class comment.
+        } else if (anyUnverified) {
             result = Result.PARTIALLY_COMPATIBLE;
+        } else {
+            result = Result.COMPATIBLE;
         }
         return new Report(result, checks);
+    }
+
+    /** The OpenGL ES requirement, answered from the driver when it spoke. */
+    private static Check glesCheck(DeviceCapabilities device, Resources resources, GpuInfo gpu) {
+        final String name = t(resources, R.string.compat_check_gles, "OpenGL ES");
+        int version = gpu != null ? gpu.glesVersion() : 0;
+        if (version == 0) {
+            version = device.glesVersion;
+        }
+        if (version <= 0) {
+            return unverified(name, t(resources, R.string.compat_detail_gles_unknown,
+                    "The device did not report its OpenGL ES version."), true);
+        }
+        if (version < AndroidRequirements.REQUIRED_GLES_VERSION) {
+            return failed(name, t(resources, R.string.compat_detail_gles_old,
+                    "The device reports OpenGL ES %1$s; %2$s or newer is required.",
+                    AndroidRequirements.formatGlesVersion(version),
+                    AndroidRequirements.REQUIRED_GLES_NAME), true);
+        }
+        return ok(name, t(resources, R.string.compat_detail_gles_ok,
+                "OpenGL ES %1$s.", AndroidRequirements.formatGlesVersion(version)), true);
+    }
+
+    /**
+     * The Vulkan requirement, answered from the physical device when the probe could reach it.
+     *
+     * <p>This is the check the platform API could not make: a device advertises "Vulkan 1.1" and can
+     * still lack {@code VK_KHR_maintenance1} or {@code independentBlend}, which the renderer needs.
+     * Only when the probe did not run does the check fall back to the advertised version and say it
+     * could not verify the rest.
+     */
+    private static Check vulkanCheck(DeviceCapabilities device, Resources resources, GpuInfo gpu) {
+        final String name = t(resources, R.string.compat_check_vulkan, "Vulkan");
+        VulkanDeviceInfo physical = gpu == null ? null : gpu.vulkan;
+
+        if (physical == null) {
+            if (gpu != null && gpu.vulkanProbed) {
+                // The loader ran and enumerated nothing, which is the authoritative "no device":
+                // the platform's claim of Vulkan support describes the API, not a device to use.
+                return failed(name, t(resources, R.string.compat_detail_vulkan_absent,
+                        "This device reports no Vulkan. Select OpenGL ES in Settings, Graphics to "
+                                + "render through GLES instead."), true);
+            }
+            if (device.vulkanSupported == DeviceCapabilities.FieldState.ABSENT) {
+                return failed(name, t(resources, R.string.compat_detail_vulkan_absent,
+                        "This device reports no Vulkan. Select OpenGL ES in Settings, Graphics to "
+                                + "render through GLES instead."), true);
+            }
+            if (device.vulkanSupported == DeviceCapabilities.FieldState.UNKNOWN) {
+                return unverified(name, t(resources, R.string.compat_detail_vulkan_unknown,
+                        "The device did not report whether it has Vulkan."), true);
+            }
+            if (device.vulkanHardwareVersion > 0
+                    && device.vulkanHardwareVersion < AndroidRequirements.REQUIRED_VULKAN_API_VERSION) {
+                return failed(name, t(resources, R.string.compat_detail_vulkan_version_old,
+                        "The device advertises Vulkan %1$s; %2$s or newer is required.",
+                        AndroidRequirements.formatVulkanVersion(device.vulkanHardwareVersion),
+                        AndroidRequirements.REQUIRED_VULKAN_NAME), true);
+            }
+            return unverified(name, t(resources, R.string.compat_detail_vulkan_unprobed,
+                    "The device advertises Vulkan, but this app could not read the graphics "
+                            + "driver's own report, so the extensions and features the renderer "
+                            + "needs are unconfirmed."), true);
+        }
+
+        if (physical.isSoftware()) {
+            return failed(name, t(resources, R.string.compat_detail_vulkan_software,
+                    "Vulkan is running on the CPU (%1$s) rather than on the GPU. The renderer needs "
+                            + "a hardware driver.", orUnknown(physical.deviceName)), true);
+        }
+        if (physical.apiVersion > 0
+                && physical.apiVersion < AndroidRequirements.REQUIRED_VULKAN_API_VERSION) {
+            return failed(name, t(resources, R.string.compat_detail_vulkan_version_old,
+                    "The device advertises Vulkan %1$s; %2$s or newer is required.",
+                    AndroidRequirements.formatVulkanVersion(physical.apiVersion),
+                    AndroidRequirements.REQUIRED_VULKAN_NAME), true);
+        }
+        if (physical.missingExtensions.length > 0) {
+            return failed(name, t(resources, R.string.compat_detail_vulkan_extensions_missing,
+                    "%1$s is missing %2$s.", orUnknown(physical.deviceName),
+                    join(physical.missingExtensions)), true);
+        }
+        if (physical.missingFeatures.length > 0) {
+            return failed(name, t(resources, R.string.compat_detail_vulkan_features_missing,
+                    "%1$s does not support %2$s.", orUnknown(physical.deviceName),
+                    join(physical.missingFeatures)), true);
+        }
+        return ok(name, t(resources, R.string.compat_detail_vulkan_ok,
+                "%1$s reports Vulkan %2$s with the extensions and features the renderer needs.",
+                orUnknown(physical.deviceName),
+                AndroidRequirements.formatVulkanVersion(physical.apiVersion)), true);
     }
 
     /** A localized string, or the English fallback when no resources were supplied. */
     private static String t(Resources resources, int id, String fallback, Object... args) {
         return resources != null ? resources.getString(id, args)
                 : String.format(Locale.ROOT, fallback, args);
+    }
+
+    private static String orUnknown(String value) {
+        return value == null ? "This GPU" : value;
     }
 
     private static Check ok(String name, String detail, boolean mandatory) {
@@ -358,9 +345,5 @@ public final class CompatibilityEvaluator {
             text.append(values[i]);
         }
         return text.toString();
-    }
-
-    private static long gigabytes(long bytes) {
-        return Math.round((double) bytes / (1024 * 1024 * 1024));
     }
 }

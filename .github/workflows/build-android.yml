@@ -411,7 +411,10 @@ jobs:
               fi
             done < <("${READELF}" -d "${lib}" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
           done
-          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so "
+          # libgpuinfo.so is the launcher's Vulkan probe: Android has no Java Vulkan binding, so
+          # naming the GPU and checking the extensions the renderer needs is a small JNI library
+          # built by android-packages.sh.  It links only platform libraries.
+          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so libgpuinfo.so "
           for lib in "${APK_LIBS[@]}"; do
             base="$(basename "${lib}")"
             if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
@@ -477,6 +480,7 @@ jobs:
           - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
           - libgenerals.so is present
           - libc++_shared.so is present
+          - libgpuinfo.so (the launcher's Vulkan probe) is present
           - Only the arm64-v8a ABI is packaged
           - Every packaged native library is AArch64
           - Only the engine's libraries are packaged (optional Compose backport allowed)

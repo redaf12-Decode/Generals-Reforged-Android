@@ -23,8 +23,8 @@ package com.ports.zerohourreforged;
  * {@link CompatibilityEvaluator} read.
  *
  * <p>Every value here is derived from the Android build itself, not chosen: the SDK floor, ABI,
- * Vulkan requirement set and the drop order of the optional Vulkan features are the numbers the
- * native build and the SDL3-GPU renderer are written against. The evidence, per value, is in
+ * Vulkan and OpenGL ES requirement sets, and the drop order of the optional Vulkan features are
+ * the numbers the native build and the renderers are written against. The evidence, per value, is in
  * {@code docs/porting/android-status.md} and the Vulkan device-feature header the renderer uses,
  * which restate the same values.
  *
@@ -63,7 +63,10 @@ public final class AndroidRequirements {
         "VK_KHR_maintenance1",
     };
 
-    /** The device features SDL3 GPU requires; none can be verified through the Android platform API. */
+    /**
+     * The device features SDL3 GPU requires.  Read from the physical device by
+     * {@code libgpuinfo.so}; the Android platform API exposes none of them.
+     */
     public static final String[] REQUIRED_FEATURES = {
         "independentBlend",
         "imageCubeArray",
@@ -99,32 +102,22 @@ public final class AndroidRequirements {
         return ((packed >> 16) & 0xffff) + "." + (packed & 0xffff);
     }
 
-    /** Provisional RAM floor. No verified figure exists; see the hardware audit. */
-    public static final long MIN_RAM_BYTES = 4L * 1024 * 1024 * 1024;
-
-    /** Provisional RAM recommendation. */
-    public static final long RECOMMENDED_RAM_BYTES = 8L * 1024 * 1024 * 1024;
-
-    /** Storage note: the staged copy roughly doubles the game-data footprint, plus saves. */
-    public static final String STORAGE_NOTE =
-        "Free space for your game data, plus the one-time staged copy of it "
-            + "(about twice the game-data size), plus saves.";
-
-    /** Provisional minimum processor profile; no SoC has been tested. */
-    public static final String MIN_SOC_PROVISIONAL =
-        "Provisional: any arm64-v8a SoC whose GPU driver advertises Vulkan 1.0 with the mandatory "
-            + "extensions and features. No Android SoC has been tested.";
-
-    /** Provisional recommended processor profile. */
-    public static final String RECOMMENDED_SOC_PROVISIONAL =
-        "Provisional: a 2022-or-newer arm64 flagship SoC with a Vulkan 1.1+ driver "
-            + "(for example Adreno 7xx, Arm Immortalis-G715, or Samsung Xclipse 920).";
-
-    /** The GPU families that have Vulkan-capable members; no family is universally compatible. */
-    public static final String GPU_FAMILIES =
-        "Adreno, Mali, Immortalis, PowerVR and Xclipse families all have Vulkan-capable members, "
-            + "but no family is universally compatible: support depends on the generation, the "
-            + "vendor driver, and the mandatory features above.";
+    /**
+     * The entries of {@code required} that {@code reported} does not contain, in {@code required}'s
+     * order; empty when everything required was reported.
+     *
+     * <p>Names are compared case-sensitively: Vulkan extension and feature names are fixed
+     * spellings, and a near miss is a different name, not a match.
+     */
+    public static String[] missingFrom(String[] required, java.util.List<String> reported) {
+        java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+        for (String name : required) {
+            if (!reported.contains(name)) {
+                missing.add(name);
+            }
+        }
+        return missing.toArray(new String[0]);
+    }
 
     /** {@code VK_MAKE_VERSION}'s packing. */
     public static int packVulkanVersion(int major, int minor, int patch) {

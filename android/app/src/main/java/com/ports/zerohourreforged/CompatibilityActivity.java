@@ -26,26 +26,25 @@ import androidx.activity.ComponentActivity;
 import com.ports.zerohourreforged.ui.CompatibilityUi;
 
 /**
- * The System Requirements &amp; Device Compatibility screen, opened from the setup screen.
+ * The System Requirements &amp; Device Compatibility screen, opened from Advanced options.
  *
  * <p>It shows three groups:
  *
  * <ul>
- *   <li><b>Application requirements</b> - the Android version, ABI, Vulkan floor and hardware
- *       profiles, all read from {@link AndroidRequirements} so the screen and the documentation
- *       cannot disagree.</li>
- *   <li><b>Your device</b> - what {@link DeviceCapabilitiesReader} could read: manufacturer, model,
- *       Android version, ABI, RAM, and the Vulkan facts the Android platform API exposes. The
- *       Vulkan physical-device name, vendor/device IDs and per-extension/per-feature support are
- *       <em>not</em> available from the platform API, so they are shown as unverified rather than
- *       invented.</li>
- *   <li><b>Compatibility</b> - the result of {@link CompatibilityEvaluator}, with the per-check
- *       detail.</li>
+ *   <li><b>Device</b> - what {@link DeviceCapabilitiesReader} could read: model, Android version,
+ *       CPU architecture and memory.</li>
+ *   <li><b>Graphics</b> - the GPU, named by its own driver.  The name, vendor, both APIs' versions
+ *       and the Vulkan driver version come from {@link GpuDetection}, which reads the OpenGL ES
+ *       {@code GL_RENDERER} string and enumerates the Vulkan physical devices; the platform API
+ *       itself exposes none of this.</li>
+ *   <li><b>Compatibility</b> - the result of {@link CompatibilityEvaluator}, which now decides the
+ *       Vulkan requirement from that same physical device: its extensions and features are read
+ *       from the driver rather than assumed.</li>
  * </ul>
  *
- * <p>All the logic is in those three pure classes, unit-tested on the host. This Activity reads the
- * device and evaluates the verdict exactly as before; only the rendering is Compose, through
- * {@link CompatibilityUi}.
+ * <p>All the logic is in those pure classes, unit-tested on the host. This Activity reads the
+ * device and hands the screen the values; the GPU probe runs off the UI thread inside the screen,
+ * so the first frame is never held up by a driver.
  */
 public class CompatibilityActivity extends ComponentActivity {
 
@@ -58,11 +57,10 @@ public class CompatibilityActivity extends ComponentActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         DeviceCapabilities device = DeviceCapabilitiesReader.read(this);
-        CompatibilityEvaluator.Report report = CompatibilityEvaluator.evaluate(device, getResources(),
-                GraphicsSettings.backend(this));
         // The back arrow dispatches through the same callback the system back gesture uses, so the
         // two cannot diverge - and neither calls the deprecated Activity.onBackPressed().
         CompatibilityUi.installCompatibilityContent(
-                this, device, report, () -> getOnBackPressedDispatcher().onBackPressed());
+                this, device, GraphicsSettings.backend(this),
+                () -> getOnBackPressedDispatcher().onBackPressed());
     }
 }

@@ -22,7 +22,6 @@ package com.ports.zerohourreforged.ui
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import com.ports.zerohourreforged.CompatibilityEvaluator
 import com.ports.zerohourreforged.DeviceCapabilities
 import com.ports.zerohourreforged.ui.screens.compatibility.CompatibilityScreen
 import com.ports.zerohourreforged.ui.theme.AppearanceStore
@@ -30,9 +29,11 @@ import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.enableEdgeToEdgeWindow
 
 /**
- * Installs the compatibility screen on [activity]. The screen is a pure renderer of the values it
- * is given, so the caller keeps reading the device and evaluating the verdict exactly as before;
- * this only replaces how the result is drawn.
+ * Installs the compatibility screen on [activity].
+ *
+ * <p>The caller passes what the platform reports and which renderer the player selected; the screen
+ * identifies the GPU itself, off the UI thread, and evaluates the verdict from both. Keeping the
+ * probe inside the screen is what lets the first frame appear before any driver is asked anything.
  *
  * <p>The appearance is read from [AppearanceStore] rather than passed in, so this screen matches the
  * launcher the player came from even though it is a separate Activity with no shared state.
@@ -46,7 +47,7 @@ import com.ports.zerohourreforged.ui.theme.enableEdgeToEdgeWindow
 fun installCompatibilityContent(
     activity: ComponentActivity,
     device: DeviceCapabilities,
-    report: CompatibilityEvaluator.Report,
+    backend: String,
     onNavigateBack: Runnable? = null,
 ) {
     // Before setContent, for the same reason as the launcher: this re-lays out the window, so doing
@@ -61,7 +62,7 @@ fun installCompatibilityContent(
             val back: (() -> Unit)? = onNavigateBack?.let { runnable -> { runnable.run() } }
             CompatibilityScreen(
                 device = device,
-                report = report,
+                backend = backend,
                 onNavigateBack = back,
             )
         }
