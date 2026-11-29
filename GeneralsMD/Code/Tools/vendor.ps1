@@ -25,12 +25,22 @@ $work = Join-Path $env:TEMP 'zhr-vendor'
 
 function Step($message) { Write-Host "[vendor] $message" }
 
-function Get-File($url, $destination) {
+# The first argument may hold more than one URL: each is tried in turn, so a host that is down or
+# refusing this network does not stop the run while a mirror has the same bytes.
+function Get-File($urls, $destination) {
   if (Test-Path $destination) { return $destination }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
-  Step "downloading $(Split-Path -Leaf $destination)"
-  Invoke-WebRequest -Uri $url -OutFile $destination -UseBasicParsing
-  return $destination
+  foreach ($url in @($urls)) {
+    try {
+      Step "downloading $(Split-Path -Leaf $destination) from $url"
+      Invoke-WebRequest -Uri $url -OutFile $destination -UseBasicParsing
+      return $destination
+    } catch {
+      Step "could not download $(Split-Path -Leaf $destination) from $url"
+      if (Test-Path $destination) { Remove-Item $destination -Force }
+    }
+  }
+  throw "could not download $(Split-Path -Leaf $destination)"
 }
 
 # Unpacks into a folder of its own and hands back whatever single directory the archive contained,
@@ -65,7 +75,22 @@ function Get-TopLevel($folder, [string[]] $extensions) {
 function Install-Zlib {
   $destination = Join-Path $libraries 'Source\Compression\ZLib'
   if ((Test-Path (Join-Path $destination 'deflate.c')) -and -not $Force) { return }
-  $archive = Get-File 'https://zlib.net/fossils/zlib-1.1.4.tar.gz' (Join-Path $work 'zlib-1.1.4.tar.gz')
+  # zlib.net has no CDN and answers some networks with a maintenance page; the libpng mirror on
+  # SourceForge carries the same tarball, and the sha256 below decides which of the two arrived.
+  $sha = '9e3e973174f9910fd51539ef9ce94c86a3943d4f897fab8e9adf4b19e6a8291e'
+  $archivePath = Join-Path $work 'zlib-1.1.4.tar.gz'
+  if ((Test-Path $archivePath) -and ((Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLower() -ne $sha)) {
+    Remove-Item $archivePath -Force
+  }
+  $archive = Get-File @(
+    'https://zlib.net/fossils/zlib-1.1.4.tar.gz',
+    'https://downloads.sourceforge.net/project/libpng/zlib/1.1.4/zlib-1.1.4.tar.gz'
+  ) $archivePath
+  $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+  if ($hash -ne $sha) {
+    Remove-Item $archive -Force
+    throw "zlib-1.1.4.tar.gz has hash $hash, and the release was published as $sha"
+  }
   $source = Expand-Source $archive 'zlib'
   Copy-Files (Get-TopLevel $source @('.c', '.h') | Where-Object { $_.Name -ne 'maketree.c' }) $destination
   Step "zlib 1.1.4 -> Libraries\Source\Compression\ZLib"

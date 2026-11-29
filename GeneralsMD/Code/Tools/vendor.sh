@@ -67,36 +67,43 @@ step() { echo "[vendor] $1" >&2; }
 # an exit under set -e - the way vendor.ps1's $ErrorActionPreference = 'Stop' already behaved.
 # The download goes to a .part file and is renamed only once complete, because an existing file is
 # taken as already downloaded, and an interrupted transfer would otherwise be reused on every run.
-get_file() { # url destination -> prints destination
-  local url="$1" destination="$2"
+# The first argument may hold more than one URL, separated by spaces: each is tried in turn, so a
+# host that is down or refusing this network does not stop the run while a mirror has the same bytes.
+get_file() { # "url [url ...]" destination -> prints destination
+  local sources="$1" destination="$2" url
   if [ -e "$destination" ]; then printf '%s\n' "$destination"; return 0; fi
   mkdir -p "$(dirname "$destination")"
-  step "downloading $(basename "$destination")"
-  local attempt
-  for attempt in 1 2 3 4; do
-    if curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors "$url" -o "$destination.part.$$"; then
-      # zlib.net answers with a 200 and a maintenance page when it is busy, which tar then rejects
-      # as "not in gzip format" a step later, far from the cause.  Check the magic here instead.
-      case "$destination" in
-        *.tar.gz|*.tgz)
-          if [ "$(od -An -tx1 -N2 "$destination.part.$$" | tr -d ' \n')" = "1f8b" ]; then
-            break
-          fi
-          step "$(basename "$destination") is not a gzip archive; retrying"
-          ;;
-        *) break;;
-      esac
+  local IFS=$' \t\n'
+  for url in $sources; do
+    step "downloading $(basename "$destination") from $url"
+    local attempt
+    for attempt in 1 2 3 4; do
+      if curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors "$url" -o "$destination.part.$$"; then
+        # zlib.net answers with a 200 and a maintenance page when it is busy, which tar then rejects
+        # as "not in gzip format" a step later, far from the cause.  Check the magic here instead.
+        case "$destination" in
+          *.tar.gz|*.tgz)
+            if [ "$(od -An -tx1 -N2 "$destination.part.$$" | tr -d ' \n')" = "1f8b" ]; then
+              break
+            fi
+            step "$(basename "$destination") is not a gzip archive; retrying"
+            ;;
+          *) break;;
+        esac
+      fi
+      rm -f "$destination.part.$$"
+      # That maintenance page lasts seconds, so a retry one round trip later asks again too early.
+      if [ "$attempt" -lt 4 ]; then sleep $((attempt * 10)); fi
+    done
+    if [ -e "$destination.part.$$" ]; then
+      mv -f "$destination.part.$$" "$destination"
+      printf '%s\n' "$destination"
+      return 0
     fi
-    rm -f "$destination.part.$$"
-    # That maintenance page lasts seconds, so a retry one round trip later asks again too early.
-    if [ "$attempt" -lt 4 ]; then sleep $((attempt * 10)); fi
+    step "could not download $(basename "$destination") from $url"
   done
-  if [ ! -e "$destination.part.$$" ]; then
-    echo "[vendor] ERROR: could not download $url" >&2
-    return 1
-  fi
-  mv -f "$destination.part.$$" "$destination"
-  printf '%s\n' "$destination"
+  echo "[vendor] ERROR: could not download $sources" >&2
+  return 1
 }
 
 # Unpacks into a folder of its own and hands back whatever single directory the archive contained,
@@ -163,8 +170,24 @@ install_zlib() {
     patch_zlib_zutil_for_apple "$destination"
     return 0
   fi
-  local archive source
-  archive=$(get_file 'https://zlib.net/fossils/zlib-1.1.4.tar.gz' "$work/zlib-1.1.4.tar.gz")
+  # zlib.net has no CDN: it answers some networks with a maintenance page, and GitHub's runners are
+  # one of them. The libpng mirror on SourceForge carries the same tarball, so it is asked for second
+  # and the sha256 below decides - a page that is not the release fails the run instead of being
+  # unpacked over the library.
+  local sha='9e3e973174f9910fd51539ef9ce94c86a3943d4f897fab8e9adf4b19e6a8291e'
+  local archive source hash
+  if [ -e "$work/zlib-1.1.4.tar.gz" ] && [ "$(sha256_of "$work/zlib-1.1.4.tar.gz")" != "$sha" ]; then
+    rm -f "$work/zlib-1.1.4.tar.gz"
+  fi
+  archive=$(get_file \
+    'https://zlib.net/fossils/zlib-1.1.4.tar.gz https://downloads.sourceforge.net/project/libpng/zlib/1.1.4/zlib-1.1.4.tar.gz' \
+    "$work/zlib-1.1.4.tar.gz")
+  hash=$(sha256_of "$archive")
+  if [ "$hash" != "$sha" ]; then
+    rm -f "$archive"
+    echo "[vendor] ERROR: zlib-1.1.4.tar.gz has hash $hash, and the release was published as $sha" >&2
+    exit 1
+  fi
   source=$(expand_source "$archive" 'zlib')
   local IFS=$'\n'
   copy_files "$destination" $(list_top_level "$source" '.c,.h' 'maketree.c')
