@@ -102,8 +102,8 @@
     <string name="compat_gpu_refresh">إعادة الكشف</string>
     <string name="compat_gpu_source_vulkan">بحسب برنامج تشغيل Vulkan</string>
     <string name="compat_gpu_source_gles">بحسب برنامج تشغيل OpenGL ES</string>
-    <string name="compat_value_gles_version">OpenGL ES %1$s</string>
-    <string name="compat_value_vulkan_version">Vulkan %1$s</string>
+    <string name="compat_value_gles_version">الإصدار %1$s من OpenGL ES</string>
+    <string name="compat_value_vulkan_version">الإصدار %1$s من Vulkan</string>
     <string name="compat_value_vulkan_absent">غير متاح</string>
     <string name="compat_value_vulkan_software">عرض برمجي على المعالج</string>
     <string name="compat_value_vulkan_software_version">عرض برمجي على المعالج (Vulkan %1$s)</string>
@@ -177,7 +177,7 @@
     <string name="compat_detail_abi_unsupported">هذا الجهاز ليس %1$s (المُبلّغ: %2$s).</string>
     <string name="compat_detail_gles_unknown">لم يبلّغ الجهاز عن إصدار OpenGL ES.</string>
     <string name="compat_detail_gles_old">يبلّغ الجهاز عن OpenGL ES %1$s؛ يلزم %2$s أو أحدث.</string>
-    <string name="compat_detail_gles_ok">OpenGL ES %1$s.</string>
+    <string name="compat_detail_gles_ok">يدعم الجهاز OpenGL ES %1$s.</string>
     <string name="compat_detail_vulkan_absent">لا يبلّغ هذا الجهاز عن وجود Vulkan. اختر OpenGL ES من الإعدادات ← الرسومات للعرض عبر GLES بدلاً من ذلك.</string>
     <string name="compat_detail_vulkan_unknown">لم يبلّغ الجهاز عمّا إذا كان يدعم Vulkan.</string>
     <string name="compat_detail_vulkan_unprobed">يعلن الجهاز دعم Vulkan، لكن تعذّرت قراءة تقرير برنامج تشغيل الرسومات، لذا لم يتم تأكيد الإضافات والميزات التي يحتاجها محرك العرض.</string>
