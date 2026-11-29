@@ -65,7 +65,39 @@ class TouchControlConfigTest {
             ),
             config.buttons.map { it.keyCode },
         )
-        assertTrue("the layer is on by default", config.enabled)
+        assertFalse("the shortcut layer is off on a fresh install", config.enabled)
+    }
+
+    @Test
+    fun anExplicitlySavedLayerStaysOnAcrossRestarts() {
+        // Turning the layer on is a player decision: it must survive the next load, even though the
+        // default is off.
+        val config = TouchControlConfig.defaults()
+        config.enabled = true
+        config.save(context)
+
+        val loaded = TouchControlConfig.load(context)
+        assertTrue("a saved on value must not be reset to the default", loaded.enabled)
+        assertEquals(10, loaded.buttons.size)
+    }
+
+    @Test
+    fun aPreferencesFileWithoutTheLayerFlagKeepsItsButtonsAndStaysOff() {
+        // The flag was added after the layout: an older file has the buttons but no "enabled" key.
+        TouchControlConfig.defaults().apply {
+            enabled = true
+            save(context)
+        }
+        context.getSharedPreferences(TouchControlConfig.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("enabled")
+            .apply()
+
+        val loaded = TouchControlConfig.load(context)
+        assertFalse("a missing flag takes the off default", loaded.enabled)
+        assertEquals("the saved buttons are untouched", 10, loaded.buttons.size)
+        assertEquals(KeyEvent.KEYCODE_E, loaded.buttons[0].keyCode)
+        assertTrue("individual buttons stay enabled", loaded.buttons.all { it.enabled })
     }
 
     @Test
@@ -215,7 +247,7 @@ class TouchControlConfigTest {
         config.save(context)
         TouchControlConfig.reset(context)
         val reloaded = TouchControlConfig.load(context)
-        assertTrue(reloaded.enabled)
+        assertFalse("a reset returns to the default, which is off", reloaded.enabled)
         assertEquals(10, reloaded.buttons.size)
     }
 }

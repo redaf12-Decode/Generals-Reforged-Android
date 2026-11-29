@@ -29,6 +29,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import com.ports.zerohourreforged.ui.screens.launcher.resolutionLabel
+import com.ports.zerohourreforged.ui.screens.launcher.resolutionOptionLabel
+import com.ports.zerohourreforged.ui.screens.launcher.resolutionOptions
 import java.util.Locale
 
 /**
@@ -93,5 +95,40 @@ class DisplayResolutionTest {
             assertTrue("the Arabic label for ${mode.key()} is empty", arabicText.isNotBlank())
             assertNotEquals("${mode.key()} is not translated", englishText, arabicText)
         }
+    }
+
+    @Test
+    fun theDropdownOffersAutomaticAndEveryOfferedSize() {
+        val options = resolutionOptions()
+        assertEquals(
+            "Automatic plus every mode, and nothing else",
+            DisplayResolution.modes().size + 1,
+            options.size,
+        )
+        assertEquals(DisplayResolution.AUTO, options.first().key)
+        assertEquals(
+            DisplayResolution.modes().map { it.key() },
+            options.drop(1).map { it.key },
+        )
+        assertEquals("every entry names a label", options.size, options.map { it.labelRes }.toSet().size)
+    }
+
+    @Test
+    fun theDropdownSelectsTheStoredSizeAndFallsBackToAutomatic() {
+        assertEquals(R.string.graphics_resolution_auto, resolutionOptionLabel(DisplayResolution.AUTO))
+        for (mode in DisplayResolution.modes()) {
+            assertEquals(
+                "the field shows ${mode.key()}",
+                resolutionLabel(mode.id),
+                resolutionOptionLabel(mode.key()),
+            )
+            // The accepted alternative spellings resolve to the same entry.
+            assertEquals(resolutionLabel(mode.id), resolutionOptionLabel("${mode.width} × ${mode.height}"))
+        }
+        assertEquals(
+            "an unknown stored value reads as Automatic, as it does in the engine",
+            R.string.graphics_resolution_auto,
+            resolutionOptionLabel("not a size"),
+        )
     }
 }

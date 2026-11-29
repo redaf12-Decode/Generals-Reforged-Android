@@ -40,20 +40,20 @@ import com.ports.zerohourreforged.R
  * they chose, and a player reporting a bug needs the path the game really uses.
  *
  * <p>When [folderName] is null nothing has been picked, so the card says so in words rather than
- * showing empty rows. The data path is only shown when it exists, because before the first copy
- * there is no staged path to name - and inventing a placeholder would suggest the game already has
- * somewhere to read from.
+ * showing empty rows. The data path is only shown when it exists, because before a folder has
+ * validated there is no path to name - and inventing a placeholder would suggest the game already
+ * has somewhere to read from.
  *
  * <p>What the folder has to contain is explained behind the heading's "?" instead of under the
  * buttons: the card stays a handful of short rows, and the paragraph is one tap away when needed.
  *
  * @param folderName the picked folder's display name, or null/blank when none is remembered.
- * @param enginePath the real path the engine reads, or null before a copy has validated.
+ * @param enginePath the real path the engine reads, or null before the folder has validated.
  * @param onSelectFolder opens the system folder picker.
  * @param onClearFolder asks to forget the remembered folder; null when there is nothing to forget.
  * @param onSelectGeneralsFolder opens the picker for a separate base-game installation; null when
  *   that would not change the verdict.
- * @param enabled false while the data is being copied, when none of the three would be safe.
+ * @param enabled false while the launcher is busy, when none of the three would be safe.
  */
 @Composable
 internal fun InstallationCard(

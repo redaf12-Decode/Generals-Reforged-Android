@@ -108,15 +108,17 @@ class ToolboxConfigTest {
         // "Hide toolbox" writes the toolbox flag; the shortcut layer has its own file and its own
         // enabled flag, so hiding the icon cannot hide a button.
         TouchControlConfig.reset(context)
-        val buttons = TouchControlConfig.load(context)
-        assertTrue(buttons.enabled)
+        val buttons = TouchControlConfig.defaults()
+        buttons.enabled = true
+        buttons.save(context)
+        assertTrue(TouchControlConfig.load(context).enabled)
 
         val toolbox = ToolboxConfig.load(context, "zh")
         toolbox.enabled = false
         toolbox.save(context, "zh")
 
         val after = TouchControlConfig.load(context)
-        assertTrue(after.enabled)
+        assertTrue("hiding the toolbox must not change the shortcut layer", after.enabled)
         assertEquals(buttons.buttons.size, after.buttons.size)
     }
 

@@ -25,8 +25,7 @@ import java.util.Locale
  * Everything the launcher screen draws, as plain values.
  *
  * <p>The screen is a pure function of this state and its callbacks, so SetupActivity keeps every
- * decision - which folder, whether the staged copy validates, whether staging is running - and only
- * renders the answer. Nothing here reads storage, the SAF grant or the validator, and nothing here
+ * decision - which folder, whether it validates - and only renders the answer. Nothing here reads storage, the SAF grant or the validator, and nothing here
  * guesses: every field is either a value the Activity read from the backend or a string it formatted
  * from one.
  *
@@ -46,18 +45,22 @@ data class LauncherUiState(
     val folderName: String? = null,
     /** The real filesystem path the engine reads from, or null until a copy has validated. */
     val enginePath: String? = null,
-    /** Staging is running: the actions are disabled and progress is shown. */
+    /**
+     * A host that copies the data before launching is mid-copy. This launcher reads the folder in
+     * place, so the Activity always passes false; the field is kept so the page's busy state has one
+     * name rather than a second flag a future host would have to add.
+     */
     val staging: Boolean = false,
-    /** Copied bytes so far, and the total when the copy reported one (0 means unknown). */
+    /** Bytes copied so far, and the total when the copy reported one (0 means unknown). */
     val progressCopied: Long = 0,
     val progressTotal: Long = 0,
-    /** The staged folder validated, so the game can start. */
+    /** The selected folder validated, so the game can start. */
     val canLaunch: Boolean = false,
     /** There is a remembered folder, so it can be forgotten. */
     val canClear: Boolean = false,
     /**
-     * The staged copy has Zero Hour but not the base game, so a separate Generals installation can
-     * be staged: the second picker is offered exactly when it would change the verdict.
+     * The selected folder has Zero Hour but not the base game, so a separate Generals installation
+     * can be chosen: the second picker is offered exactly when it would change the verdict.
      */
     val canPickGenerals: Boolean = false,
     /** Zero Hour core: a regular INIZH.big is present, as the Activity inspected it. */
@@ -109,7 +112,7 @@ data class LauncherUiState(
      * "3.4 GB / 8.1 GB", or null when the copy has not reported a total.
      *
      * <p>Formatted from the byte counts the staging callback actually reported, so it says what was
-     * copied rather than an estimate. Null rather than "0%" when no total is known: an unknown
+     * copied rather than an estimate. Only a staging host reaches it; this launcher never copies. Null rather than "0%" when no total is known: an unknown
      * length is drawn with the indeterminate bar, not with a number that would be a guess.
      */
     internal val progressBytes: String?

@@ -509,7 +509,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 status = LauncherStatus.READY;
                 enginePath = game.getAbsolutePath();
                 headline = getString(R.string.setup_status_ready, folderName);
-                detail = getString(R.string.setup_detail_staging, enginePath);
+                detail = getString(R.string.setup_detail_source, enginePath);
                 canLaunch = true;
                 canClear = true;
                 canPickGenerals = false;
@@ -520,7 +520,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 status = LauncherStatus.READY;
                 enginePath = game.getAbsolutePath();
                 headline = getString(R.string.setup_status_ready, folderName);
-                detail = getString(R.string.setup_detail_staging, enginePath)
+                detail = getString(R.string.setup_detail_source, enginePath)
                         + "\n\n" + getString(R.string.setup_detail_no_base_game)
                         + separateGeneralsNote(generals);
                 canLaunch = true;
@@ -647,7 +647,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         if (generals == null) {
             return "";
         }
-        return "\n\n" + getString(R.string.setup_generals_copied_but_incomplete,
+        return "\n\n" + getString(R.string.setup_generals_folder_missing_archive,
                 generals.getName(), GameFolderValidator.BASE_GAME_ARCHIVE);
     }
 

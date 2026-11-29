@@ -20,6 +20,7 @@ package com.ports.zerohourreforged.ui.navigation
 
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
@@ -27,17 +28,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.ports.zerohourreforged.R
 
 /**
- * The four destinations of the launcher's bottom bar.
+ * The five destinations of the launcher's bottom bar.
  *
- * <p>An enum rather than three booleans or three hand-built bar items, because the bar, the screen
+ * <p>An enum rather than five booleans or five hand-built bar items, because the bar, the screen
  * switch and the saved selection all have to agree on the same set: a member added here appears in
- * the bar and gets a page, and there is no fourth place to forget. Declaration order is the bar's
+ * the bar and gets a page, and there is no sixth place to forget. Declaration order is the bar's
  * order, with Home first - the screen the player opens the application for.
  *
- * <p>Icons come from Material's `icons-core` set (Home, Settings, Info), which Compose already
- * ships, so the bar adds no dependency and no new artwork. They are the same three shapes the
- * reference launcher draws with its own vectors: a house, a gear, and a circled information mark.
- * Graphics has its own display glyph ([GraphicsDisplayIcon]) because the core set has no screen.
+ * <p>Icons come from Material's `icons-core` set (Home, Settings, Info, Build), which Compose
+ * already ships, so the bar adds no dependency and no new artwork. They are the same shapes the
+ * reference launcher draws with its own vectors: a house, a gear, a circled information mark, and a
+ * wrench for the advanced options. Graphics has its own display glyph ([GraphicsDisplayIcon])
+ * because the core set has no screen.
  *
  * @property labelRes the short label drawn under the icon.
  * @property icon the icon drawn above it.
@@ -52,9 +54,12 @@ internal enum class LauncherDestination(
     /** The renderer: which backend draws the game, the render size, and each backend's test. */
     GRAPHICS(R.string.nav_graphics, GraphicsDisplayIcon),
 
-    /** The application's preferences: language and appearance. */
+    /** The application's preferences: language, appearance and the touch layers. */
     SETTINGS(R.string.nav_settings, Icons.Filled.Settings),
 
-    /** About the application, how to use it, and the support screens. */
+    /** Diagnostics and device information: the system requirements screen. */
+    ADVANCED_OPTIONS(R.string.nav_advanced, Icons.Filled.Build),
+
+    /** About the application, how to use it, and the error logs. */
     HELP(R.string.nav_help, Icons.Filled.Info),
 }

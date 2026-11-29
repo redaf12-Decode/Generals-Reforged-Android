@@ -11,10 +11,10 @@
     <string name="app_name">Zero Hour Reforged</string>
 
     <!-- The setup screen: the one screen outside the game. It picks the folder Zero Hour is
-         installed in and stages it into a real filesystem path the engine can open. -->
+         installed in; the engine reads that folder in place, and the launcher never copies it. -->
     <string name="setup_title">Zero Hour Reforged</string>
     <string name="setup_subtitle">Command &amp; Conquer Generals Zero Hour, recompiled for Android.</string>
-    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in (the one with INIZH.big). The launcher copies it once into storage of its own, because the engine reads real files and the system hands the launcher only a document reference; the original is only ever read.</string>
+    <string name="setup_explanation">Choose the folder Command &amp; Conquer Generals Zero Hour is installed in - the one that contains INIZH.big. The game reads its files directly from that folder; nothing is copied, and your installation is never changed. Saves, settings and replays are written to Documents/Generals/Reforged.</string>
     <string name="setup_select_folder">Choose game folder</string>
     <string name="setup_launch">Play game</string>
     <string name="setup_clear_folder">Forget folder</string>
@@ -27,23 +27,19 @@
     <string name="setup_value_no_folder">Not chosen</string>
 
     <!-- Forgetting a folder is destructive enough to confirm: it drops the permission, so the
-         player has to pick and copy the folder again. -->
+         player has to pick the folder again. -->
     <string name="setup_clear_confirm_title">Forget this folder?</string>
     <string name="setup_select_generals_folder">Choose the original Generals folder</string>
     <string name="setup_clear_confirm_message">This app will stop using \"%1$s\". Your files are not deleted or moved.</string>
     <string name="setup_clear_confirm_action">Forget</string>
     <string name="setup_cancel">Cancel</string>
     <string name="setup_no_picker">This device has no folder picker. Install a file manager that provides one, then try again.</string>
-    <string name="setup_staging_failed">Copying the game data did not finish.</string>
     <string name="setup_folder_unreadable">The folder you picked could not be read. Grant \"All files access\" and choose it again.</string>
 
     <string name="setup_status_none">No game folder chosen yet.</string>
     <string name="setup_detail_none">Tap \"Choose game folder\" and pick the folder Zero Hour is installed in.</string>
-    <string name="setup_status_staging">Copying the game data…</string>
-    <string name="setup_status_removing">Removing the staged copy…</string>
-    <string name="setup_nothing_copied">Nothing was copied.</string>
     <string name="setup_generals_folder_incomplete">The folder you chose has no %1$s in it, so it is not the original Command &amp; Conquer Generals installation.</string>
-    <string name="setup_generals_copied_but_incomplete">The original Generals folder you chose (%1$s) has no %2$s in it. Choose the folder that holds Textures.big.</string>
+    <string name="setup_generals_folder_missing_archive">The original Generals folder you chose (%1$s) does not contain %2$s. Choose the folder that contains Textures.big.</string>
     <string name="setup_generals_permission_lost">Access to the Generals folder you chose is no longer granted: choose it again.</string>
     <string name="setup_status_permission_lost">Storage access was withdrawn.</string>
     <string name="setup_detail_permission_lost">Grant \"All files access\" again, then choose the game folder.</string>
@@ -52,11 +48,14 @@
     <string name="setup_detail_no_zero_hour">It has no INIZH.big. Choose the folder Zero Hour is installed in, the one with INIZH.big in it.</string>
     <string name="setup_detail_no_base_game">Optional: the original Command &amp; Conquer Generals files (Textures.big and Terrain.big) were not found beside Zero Hour. Zero Hour can still start; choose the Generals folder separately for the complete original assets.</string>
     <string name="setup_status_ready">Ready: \"%1$s\".</string>
-    <string name="setup_detail_staging">The game reads its files from %1$s. Nothing is copied.</string>
+    <string name="setup_detail_source">The game reads its files from %1$s. Nothing is copied.</string>
 
-    <!-- The System Requirements & Device Compatibility screen, opened from the setup screen. -->
-    <string name="compat_button">System requirements</string>
+    <!-- The System Requirements & Device Compatibility screen, opened from Advanced options. -->
     <string name="compat_title">System requirements</string>
+    <string name="advanced_requirements_action">Open compatibility check</string>
+    <string name="advanced_requirements_body">Checks this device against what the game needs: the Android version, the 64-bit ARM CPU ABI, Vulkan and the OpenGL ES fallback. It reports what the platform can verify, and names the checks the engine performs itself when it starts.</string>
+    <string name="help_requirements_title">System requirements</string>
+    <string name="help_requirements_body">The compatibility screen reads the device\'s Android version, supported CPU ABIs and graphics capabilities, and lists every mandatory requirement with its result. Some checks can only be made by the engine at startup, and the screen says which.</string>
 
     <string name="compat_group_app">Application requirements</string>
     <string name="compat_group_device">Your device</string>
@@ -82,7 +81,7 @@
     <!-- Progress announcements. The determinate one is a live region, so it is a short sentence the
          screen reader can read out repeatedly without becoming tiring. -->
     <string name="progress_announcement">%1$d%% complete</string>
-    <string name="progress_indeterminate">Copying, time remaining unknown</string>
+    <string name="progress_indeterminate">In progress, time remaining unknown</string>
 
     <!-- The launcher's action group heading. -->
 
@@ -258,7 +257,7 @@
     <string name="compat_detail_memory_low">About %1$d GB total; a provisional floor of %2$d GB is recommended. This is a recommendation, not a verified requirement.</string>
     <string name="compat_detail_memory_ok">About %1$d GB total.</string>
     <string name="compat_detail_emulator">This looks like an emulator. Compatibility on emulators is not the same as on physical devices and is not claimed.</string>
-    <string name="compat_storage_note">Free space for your game data, plus the one-time staged copy of it (about twice the game-data size), plus saves.</string>
+    <string name="compat_storage_note">Free space for your saves, replays and settings in Documents/Generals/Reforged. Your game installation is read in place and is not copied.</string>
     <string name="compat_min_soc">Provisional: any arm64-v8a SoC whose GPU driver advertises Vulkan 1.0 with the mandatory extensions and features. No Android SoC has been tested.</string>
     <string name="compat_recommended_soc">Provisional: a 2022-or-newer arm64 flagship SoC with a Vulkan 1.1+ driver (for example Adreno 7xx, Arm Immortalis-G715, or Samsung Xclipse 920).</string>
     <string name="compat_gpu_families">Adreno, Mali, Immortalis, PowerVR and Xclipse families all have Vulkan-capable members, but no family is universally compatible: support depends on the generation, the vendor driver, and the mandatory features above.</string>
@@ -284,25 +283,26 @@
     <string name="logs_title_launcher">Launcher log</string>
     <string name="logs_title_previous_launcher">Previous launcher log</string>
     <string name="native_missing_game_folder">Zero Hour Reforged needs its game folder. Choose the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
-    <!-- The launcher's three destinations, behind the persistent bottom bar. Short labels: each has
-         a third of the width, and the Arabic ones have to fit the same space. -->
+    <!-- The launcher's five destinations, behind the persistent bottom bar. Short labels: each has
+         a fifth of the width, and the Arabic ones have to fit the same space. -->
     <string name="nav_home">Home</string>
     <string name="nav_graphics">Graphics</string>
     <string name="nav_settings">Settings</string>
+    <string name="nav_advanced">Advanced</string>
     <string name="nav_help">Help</string>
 
     <!-- The Home page. The launch action is the first thing on it. -->
     <string name="home_play_title">Play</string>
 
-    <!-- The Help page: the application's own information, how it is used, and the two support
-         screens that used to sit beside the launch button. -->
+    <!-- The Help page: the application's own information, how the game folder is chosen, and the
+         error logs. The system requirements moved to the Advanced options page. -->
     <string name="help_about_title">About</string>
     <string name="help_about_version">Version</string>
     <string name="help_about_build">Build</string>
     <string name="help_usage_title">How to use it</string>
-    <string name="help_usage_body">Choose the folder that holds INIZH.big, wait for the one-time copy to finish, then tap Play game. The game reads the copy the launcher made in its own storage, and writes saves and settings to Documents/Generals/Reforged in shared storage.</string>
+    <string name="help_usage_body">Choose the folder that contains INIZH.big. The game reads its files directly from that installation folder, and your settings, saves and replays are stored in Documents/Generals/Reforged. Once the folder and its access permission have been checked, tap Play game.</string>
     <string name="help_support_title">Troubleshooting</string>
-    <string name="help_logs_body">If the game does not start, share the logs: the launcher log records each startup stage, the engine log records what the renderer did, and crash.log holds the last native crash.</string>
+    <string name="help_logs_body">If the game does not start, open the logs: the launcher log records each startup stage, the engine log records what the renderer did, and crash.log holds the last native crash. Share them as a ZIP, or copy them to the clipboard.</string>
 
     <!-- Contextual explanations, opened from the "?" beside a control. They are deliberately not
          drawn in the menus: a menu stays short labels, and each paragraph is one tap away. -->
@@ -312,7 +312,7 @@
     <string name="help_appearance_title">Wallpaper colours</string>
     <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
     <string name="help_language_title">Launcher language</string>
-    <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while a copy runs. The texts inside the game are not changed: they come from your installation.</string>
+    <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while the launcher is busy starting the game. The texts inside the game are not changed: they come from your installation.</string>
 
 
     <!-- The touchscreen overlay: shortcut buttons, toolbox and editor. -->
@@ -426,6 +426,7 @@
 
     <string name="graphics_resolution_title">Render resolution</string>
     <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>
+    <string name="graphics_resolution_field">Resolution</string>
     <string name="graphics_resolution_auto">Automatic — the size of the screen (recommended)</string>
     <string name="graphics_resolution_vga">640 × 480 — VGA (4:3)</string>
     <string name="graphics_resolution_svga">800 × 600 — SVGA (4:3)</string>

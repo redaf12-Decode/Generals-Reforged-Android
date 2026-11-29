@@ -40,8 +40,9 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * module - a preview that no longer matches a composable breaks the build - which is what keeps them
  * honest between redesigns.
  *
- * <p>The last two draw the Settings and Help pages directly: [LauncherScreen] always opens on Home,
- * and a preview cannot tap the bar, so the page is composed inside the same scaffold instead.
+ * <p>The page previews draw Settings, Graphics, Advanced options and Help directly:
+ * [LauncherScreen] always opens on Home, and a preview cannot tap the bar, so each page is composed
+ * inside the same scaffold instead.
  */
 
 @Preview(showBackground = true, heightDp = 900)
@@ -71,34 +72,12 @@ private fun LauncherReadyPreview() {
             state = LauncherUiState(
                 status = LauncherStatus.READY,
                 headline = "Ready: \"Zero Hour\".",
-                detail = "The game reads its data from /storage/emulated/0/Android/data/…/files/game",
+                detail = "The game reads its data from /storage/emulated/0/Games/ZeroHour",
                 folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
+                enginePath = "/storage/emulated/0/Games/ZeroHour",
                 canLaunch = true,
                 canClear = true,
                 logsAvailable = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherStagingPreview() {
-    ZeroHourTheme {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.STAGING,
-                headline = "Copying the game data…",
-                folderName = "Zero Hour",
-                staging = true,
-                progressCopied = 3_400_000_000L,
-                progressTotal = 8_100_000_000L,
             ),
             onSelectFolder = {},
             onLaunchGame = {},
@@ -173,27 +152,6 @@ private fun LauncherInvalidPreview() {
     }
 }
 
-@Preview(showBackground = true, heightDp = 900)
-@Composable
-private fun LauncherStagingFailedPreview() {
-    ZeroHourTheme(appearance = AppearanceMode.DARK) {
-        LauncherScreen(
-            state = LauncherUiState(
-                status = LauncherStatus.STAGING_FAILED,
-                headline = "Copying the game data did not finish.",
-                detail = "No space left on device",
-                folderName = "Zero Hour",
-                canClear = true,
-            ),
-            onSelectFolder = {},
-            onLaunchGame = {},
-            onClearFolder = {},
-            onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
-        )
-    }
-}
-
 /**
  * A landscape phone: about 360dp of height after the bars, so the vertical padding is the compact
  * one and the whole screen has to scroll. This is the case the padding rule exists for.
@@ -207,7 +165,7 @@ private fun LauncherLandscapePreview() {
                 status = LauncherStatus.READY,
                 headline = "Ready: \"Zero Hour\".",
                 folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
+                enginePath = "/storage/emulated/0/Games/ZeroHour",
                 canLaunch = true,
                 canClear = true,
             ),
@@ -233,7 +191,7 @@ private fun LauncherTabletPreview() {
                 status = LauncherStatus.READY,
                 headline = "Ready: \"Zero Hour\".",
                 folderName = "Zero Hour",
-                enginePath = "/storage/emulated/0/Android/data/…/files/game",
+                enginePath = "/storage/emulated/0/Games/ZeroHour",
                 canLaunch = true,
                 canClear = true,
             ),
@@ -294,7 +252,7 @@ private fun LauncherSettingsPreview() {
                     language = AppLanguage.ARABIC,
                     onLanguageChange = {},
                     languageEnabled = true,
-                    touchButtonsEnabled = true,
+                    touchButtonsEnabled = false,
                     toolboxEnabled = false,
                     onTouchButtonsChange = {},
                     onToolboxChange = {},
@@ -356,9 +314,27 @@ private fun LauncherHelpPreview() {
             ) {
                 HelpPage(
                     logsAvailable = true,
-                    onShowRequirements = {},
                     onShowLogs = {},
                 )
+            }
+        }
+    }
+}
+
+@Preview(name = "Advanced options", showBackground = true, heightDp = 900)
+@Composable
+private fun LauncherAdvancedOptionsPreview() {
+    ZeroHourTheme(appearance = AppearanceMode.DARK) {
+        PresentationScaffold(
+            contentMaxWidth = 560.dp,
+            bottomBar = {
+                LauncherBottomBar(selected = LauncherDestination.ADVANCED_OPTIONS, onSelect = {})
+            },
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+            ) {
+                AdvancedOptionsPage(onShowRequirements = {})
             }
         }
     }

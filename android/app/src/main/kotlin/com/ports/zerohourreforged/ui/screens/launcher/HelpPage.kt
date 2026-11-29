@@ -18,8 +18,6 @@
 
 package com.ports.zerohourreforged.ui.screens.launcher
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,32 +25,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.ports.zerohourreforged.BuildConfig
 import com.ports.zerohourreforged.R
-import com.ports.zerohourreforged.ui.components.HelpTopic
 import com.ports.zerohourreforged.ui.components.InformationRow
 import com.ports.zerohourreforged.ui.components.SecondaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
-import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The launcher's Help page: what this application is, how it is used, and where to go when it fails.
+ * The launcher's Help page: what this application is, how to use it, and where to go when it fails.
  *
- * <p>The two support screens - system requirements and the log viewer - live here rather than beside
- * the launch button. They are things a player opens when something is wrong, not things they need
- * while starting a game, and on Home they made the primary action compete with two buttons nobody
- * presses on a working installation.
+ * <p>Help is what a player reads, not what a player configures. It holds the version and the build
+ * the installed APK came from, the short instructions for choosing the game folder, and the error
+ * log viewer - the three things a working installation never needs and a broken one always does.
+ * The device requirements left this page for [AdvancedOptionsPage]: a compatibility check is a
+ * diagnostic, not an explanation, and mixing the two made the page read as a manual.
  *
  * <p>The version and the build's commit are drawn from [BuildConfig] rather than from a hard-coded
  * string: they are the first two things a bug report needs, and they describe the APK that is
  * actually installed.
  *
  * @param logsAvailable whether any log file exists; the viewer's button is disabled when none does.
- * @param onShowRequirements opens the compatibility screen.
  * @param onShowLogs opens the log viewer.
  */
 @Composable
 internal fun ColumnScope.HelpPage(
     logsAvailable: Boolean,
-    onShowRequirements: () -> Unit,
     onShowLogs: () -> Unit,
 ) {
     // The subtitle is already under the application's name in the header above; repeating it here
@@ -72,42 +67,21 @@ internal fun ColumnScope.HelpPage(
     SectionContainer(title = stringResource(R.string.help_usage_title)) {
         Text(
             text = stringResource(R.string.help_usage_body),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 
-    SectionContainer(
-        title = stringResource(R.string.help_support_title),
-        help = HelpTopic(
-            title = R.string.logs_title,
-            body = R.string.help_logs_body,
-        ),
-    ) {
-        ColumnSpacedActions {
-            SecondaryActionButton(
-                text = stringResource(R.string.compat_button),
-                onClick = onShowRequirements,
-            )
-            SecondaryActionButton(
-                text = stringResource(R.string.setup_view_logs),
-                onClick = onShowLogs,
-                enabled = logsAvailable,
-            )
-        }
+    SectionContainer(title = stringResource(R.string.help_support_title)) {
+        Text(
+            text = stringResource(R.string.help_logs_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SecondaryActionButton(
+            text = stringResource(R.string.setup_view_logs),
+            onClick = onShowLogs,
+            enabled = logsAvailable,
+        )
     }
-}
-
-/**
- * The two support actions, one gap apart.
- *
- * <p>A local column rather than relying on the section's own spacing: the section spaces a heading
- * from its content by 8dp, which is right for text and too tight for two full-width buttons.
- */
-@Composable
-private fun ColumnSpacedActions(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
-        content = content,
-    )
 }

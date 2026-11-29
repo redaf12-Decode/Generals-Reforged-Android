@@ -4,7 +4,7 @@
     <string name="app_name">Zero Hour Reforged</string>
     <string name="setup_title">Zero Hour Reforged</string>
     <string name="setup_subtitle">Command &amp; Conquer Generals Zero Hour، أُعيد تجميعها لنظام أندرويد.</string>
-    <string name="setup_explanation">اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour (المجلد الذي يحتوي على INIZH.big). ينسخ المشغّل هذا المجلد مرة واحدة إلى مساحة خاصة به، لأن المحرك يقرأ ملفات حقيقية بينما لا يمنح النظام المشغّل سوى مرجع إلى المستند؛ ولا يُقرأ الأصل إلا للقراءة فقط.</string>
+    <string name="setup_explanation">اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour، وهو المجلد الذي يحتوي على INIZH.big. تقرأ اللعبة ملفاتها مباشرةً من هذا المجلد، ولا يُنسخ أي شيء، ولا يتغيّر تثبيتك. تُكتب الحفظات والإعدادات والإعادات في Documents/Generals/Reforged.</string>
     <string name="setup_select_folder">اختيار مجلد اللعبة</string>
     <string name="setup_launch">تشغيل اللعبة</string>
     <string name="setup_clear_folder">نسيان المجلد</string>
@@ -19,15 +19,11 @@
     <string name="setup_clear_confirm_action">نسيان</string>
     <string name="setup_cancel">إلغاء</string>
     <string name="setup_no_picker">لا يوجد منتقي مجلدات على هذا الجهاز. ثبّت مدير ملفات يوفّر واحداً ثم أعد المحاولة.</string>
-    <string name="setup_staging_failed">لم يكتمل نسخ بيانات اللعبة.</string>
     <string name="setup_folder_unreadable">تعذّرت قراءة المجلد الذي اخترته. امنح «الوصول إلى جميع الملفات» واختره مرة أخرى.</string>
     <string name="setup_status_none">لم يُختر مجلد لعبة بعد.</string>
     <string name="setup_detail_none">اضغط «اختيار مجلد اللعبة» واختر المجلد الذي ثُبّتت فيه Zero Hour.</string>
-    <string name="setup_status_staging">جارٍ نسخ بيانات اللعبة…</string>
-    <string name="setup_status_removing">جارٍ إزالة النسخة المؤقتة…</string>
-    <string name="setup_nothing_copied">لم يُنسخ أي شيء.</string>
     <string name="setup_generals_folder_incomplete">المجلد الذي اخترته لا يحتوي على %1$s، لذا ليس تثبيت Command &amp; Conquer Generals الأصلي.</string>
-    <string name="setup_generals_copied_but_incomplete">مجلد Generals الأصلي الذي اخترته (%1$s) لا يحتوي على %2$s. اختر المجلد الذي يحتوي على Textures.big.</string>
+    <string name="setup_generals_folder_missing_archive">مجلد Generals الأصلي الذي اخترته (%1$s) لا يحتوي على %2$s. اختر المجلد الذي يحتوي على Textures.big.</string>
     <string name="setup_generals_permission_lost">لم يعد الوصول إلى مجلد Generals الذي اخترته ممنوحاً: اختره مرة أخرى.</string>
     <string name="setup_status_permission_lost">سُحب الوصول إلى التخزين.</string>
     <string name="setup_detail_permission_lost">امنح «الوصول إلى جميع الملفات» مرة أخرى، ثم اختر مجلد اللعبة.</string>
@@ -36,9 +32,12 @@
     <string name="setup_detail_no_zero_hour">لا يحتوي على INIZH.big. اختر المجلد الذي ثُبّتت فيه Zero Hour، وهو المجلد الذي يحتوي على INIZH.big.</string>
     <string name="setup_detail_no_base_game">اختياري: لم تُوجد ملفات Command &amp; Conquer Generals الأصلية (Textures.big وTerrain.big) بجانب Zero Hour. يمكن أن تبدأ Zero Hour مع ذلك؛ اختر مجلد Generals بشكل منفصل للحصول على الأصول الأصلية الكاملة.</string>
     <string name="setup_status_ready">جاهز: «%1$s».</string>
-    <string name="setup_detail_staging">تقرأ اللعبة ملفاتها من %1$s. لا يُنسخ أي شيء.</string>
-    <string name="compat_button">متطلبات النظام</string>
+    <string name="setup_detail_source">تقرأ اللعبة ملفاتها من %1$s. لا يُنسخ أي شيء.</string>
     <string name="compat_title">متطلبات النظام</string>
+    <string name="advanced_requirements_action">فتح فحص التوافق</string>
+    <string name="advanced_requirements_body">يفحص هذا الجهاز مقابل ما تحتاجه اللعبة: إصدار أندرويد، ومعمارية المعالج ARM 64 بت، وVulkan، والبديل OpenGL ES. يعرض ما يمكن للنظام التحقق منه، ويسمّي الفحوص التي يجريها المحرك بنفسه عند بدء التشغيل.</string>
+    <string name="help_requirements_title">متطلبات النظام</string>
+    <string name="help_requirements_body">تقرأ شاشة التوافق إصدار أندرويد على الجهاز، ومعماريات المعالج المدعومة، وقدرات الرسوميات، وتعرض كل متطلب إلزامي مع نتيجته. بعض الفحوص لا يجريها إلا المحرك عند بدء التشغيل، وتوضّح الشاشة أيّها.</string>
     <string name="compat_group_app">متطلبات التطبيق</string>
     <string name="compat_group_device">جهازك</string>
     <string name="compat_result_compatible">متوافق: تم التحقق من جميع المتطلبات الإلزامية.</string>
@@ -55,7 +54,7 @@
     <string name="action_dismiss">تجاهل</string>
     <string name="action_in_progress">قيد التقدم</string>
     <string name="progress_announcement">اكتمل %1$d%%</string>
-    <string name="progress_indeterminate">جارٍ النسخ، الوقت المتبقي غير معروف</string>
+    <string name="progress_indeterminate">قيد التنفيذ، الوقت المتبقي غير معروف</string>
     <string name="setup_data_zero_hour">نواة Zero Hour</string>
     <string name="setup_data_base_game">Generals الأصلي</string>
     <string name="setup_data_art">فن Reforged</string>
@@ -203,7 +202,7 @@
     <string name="compat_detail_memory_low">حوالي %1$d GB إجمالاً؛ يُوصى بحد أدنى مؤقت قدره %2$d GB. هذه توصية وليست متطلباً موثّقاً.</string>
     <string name="compat_detail_memory_ok">حوالي %1$d GB إجمالاً.</string>
     <string name="compat_detail_emulator">يبدو أن هذا محاكياً. التوافق على المحاكيات ليس كالتوافق على الأجهزة الفيزيائية ولا يُدّعى.</string>
-    <string name="compat_storage_note">مساحة حرة لبيانات لعبتك، إضافة إلى نسخة مؤقتة لمرة واحدة منها (حوالي ضعف حجم بيانات اللعبة)، إضافة إلى الحفظ.</string>
+    <string name="compat_storage_note">مساحة حرة لحفظاتك وإعاداتك وإعداداتك في Documents/Generals/Reforged. يُقرأ تثبيت لعبتك من مكانه ولا يُنسخ.</string>
     <string name="compat_min_soc">مؤقت: أي SoC arm64-v8a يعلن برنامج تشغيل GPU فيه دعم Vulkan 1.0 مع الإضافات والميزات الإلزامية. لم يُختبر أي SoC أندرويد.</string>
     <string name="compat_recommended_soc">مؤقت: SoC رائد arm64 من 2022 أو أحدث مع برنامج تشغيل Vulkan 1.1+ (مثل Adreno 7xx أو Arm Immortalis-G715 أو Samsung Xclipse 920).</string>
     <string name="compat_gpu_families">تحتوي عائلات Adreno وMali وImmortalis وPowerVR وXclipse على أعضاء يدعمون Vulkan، لكن لا توجد عائلة متوافقة عالمياً: يعتمد الدعم على الجيل وبرنامج تشغيل المورّد والميزات الإلزامية أعلاه.</string>
@@ -227,23 +226,24 @@
     <string name="logs_title_launcher">سجل المشغّل</string>
     <string name="logs_title_previous_launcher">سجل المشغّل السابق</string>
     <string name="native_missing_game_folder">تحتاج Zero Hour Reforged إلى مجلد لعبتها. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
-    <!-- الوجهات الثلاث لشريط التنقل السفلي. -->
+    <!-- الوجهات الخمس لشريط التنقل السفلي. -->
     <string name="nav_home">الرئيسية</string>
     <string name="nav_graphics">الرسومات</string>
     <string name="nav_settings">الإعدادات</string>
+    <string name="nav_advanced">الخيارات المتقدمة</string>
     <string name="nav_help">المساعدة</string>
 
     <!-- الصفحة الرئيسية: زر تشغيل اللعبة هو أول عنصر فيها. -->
     <string name="home_play_title">اللعب</string>
 
-    <!-- صفحة المساعدة: معلومات التطبيق وطريقة استخدامه وشاشتا الدعم. -->
+    <!-- صفحة المساعدة: معلومات التطبيق وطريقة اختيار مجلد اللعبة وسجلات الأخطاء. -->
     <string name="help_about_title">حول التطبيق</string>
     <string name="help_about_version">الإصدار</string>
     <string name="help_about_build">رقم البناء</string>
     <string name="help_usage_title">طريقة الاستخدام</string>
-    <string name="help_usage_body">اختر المجلد الذي يحتوي على INIZH.big، وانتظر انتهاء النسخ لمرة واحدة، ثم اضغط على زر تشغيل اللعبة. يقرأ المحرك النسخة التي أنشأها المشغّل في مساحته الخاصة، وتُكتب الحفظات والإعدادات في مجلد Documents/Generals/Reforged داخل التخزين المشترك.</string>
+    <string name="help_usage_body">اختر المجلد الذي يحتوي على INIZH.big. تقرأ اللعبة ملفاتها مباشرةً من مجلد التثبيت هذا، وتُخزَّن إعداداتك وحفظاتك وإعاداتك في Documents/Generals/Reforged. بعد التحقق من المجلد وإذن الوصول إليه، اضغط «تشغيل اللعبة».</string>
     <string name="help_support_title">حل المشكلات</string>
-    <string name="help_logs_body">إذا لم تبدأ اللعبة فشارك السجلات: يسجّل سجل المشغّل كل مرحلة من مراحل بدء التشغيل، ويسجّل سجل المحرك ما فعله نظام العرض، ويحتفظ crash.log بآخر انهيار أصلي.</string>
+    <string name="help_logs_body">إذا لم تبدأ اللعبة فافتح السجلات: يسجّل سجل المشغّل كل مرحلة من مراحل بدء التشغيل، ويسجّل سجل المحرك ما فعله نظام العرض، ويحتفظ crash.log بآخر انهيار أصلي. شاركها كملف ZIP أو انسخها إلى الحافظة.</string>
 
     <!-- الشروح السياقية التي تُفتح من علامة الاستفهام بجوار عنصر التحكم. -->
     <string name="help_open">شرح</string>
@@ -252,7 +252,7 @@
     <string name="help_appearance_title">ألوان الخلفية</string>
     <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. عند إيقاف هذا الخيار، أو على جهاز أقدم، يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
     <string name="help_language_title">لغة المشغّل</string>
-    <string name="help_language_body">يغيّر لغة المشغّل نفسه ويعيد رسم الشاشة، ويُقفل الخيار أثناء جريان أي نسخ. لا تتغيّر نصوص اللعبة الداخلية لأنها تأتي من تثبيتك.</string>
+    <string name="help_language_body">يغيّر لغة المشغّل نفسه ويعيد رسم الشاشة، ويُقفل الخيار أثناء انشغال المشغّل ببدء اللعبة. لا تتغيّر نصوص اللعبة الداخلية لأنها تأتي من تثبيتك.</string>
 
     <!-- طبقة اللمس: أزرار الاختصار وصندوق الأدوات والمحرّر. -->
     <string name="toolbox_style_rounded">دائري الزوايا</string>
@@ -361,6 +361,7 @@
 
     <string name="graphics_resolution_title">دقة العرض</string>
     <string name="graphics_resolution_body">الحجم الذي ترسم به اللعبة. تُكبَّر الصورة لتملأ الشاشة، فالحجم الأصغر يرسم بكسلات أقل ويبدو أنعم، والأكبر أحدّ وأبطأ. «تلقائي» يرسم بحجم الشاشة نفسه، وهو ما كانت تفعله اللعبة قبل وجود هذا الإعداد.</string>
+    <string name="graphics_resolution_field">الدقة</string>
     <string name="graphics_resolution_auto">تلقائي — حجم الشاشة (موصى به)</string>
     <string name="graphics_resolution_vga">640 × 480 — دقة منخفضة (4:3)</string>
     <string name="graphics_resolution_svga">800 × 600 — منخفضة (4:3)</string>

@@ -43,7 +43,7 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * A determinate progress bar with a label and a percentage.
  *
  * <p>Determinate because every operation this application shows progress for reports a real count
- * (files staged, bytes copied). An indeterminate spinner would tell the player less. The percentage
+ * (files done, bytes copied). An indeterminate spinner would tell the player less. The percentage
  * is drawn as text as well as in the bar, so the value is readable at a glance and by a screen
  * reader without interpreting a bar.
  *

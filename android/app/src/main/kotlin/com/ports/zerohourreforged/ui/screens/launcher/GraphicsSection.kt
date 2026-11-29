@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -71,6 +72,7 @@ internal fun GraphicsSection(
         Text(
             text = stringResource(R.string.graphics_backend_body),
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         BackendChoice(
             backend = GRAPHICS_BACKEND_VULKAN,
@@ -91,6 +93,14 @@ internal fun GraphicsSection(
             report = results[GRAPHICS_BACKEND_GLES],
             testing = testing,
             onTest = onTest,
+        )
+        // The two backend rows are the control; the notes below them are reference. The divider
+        // and the smaller heading say which is which without adding another card.
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            text = stringResource(R.string.graphics_tests_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
         )
         Text(
             text = stringResource(R.string.graphics_tests_body),

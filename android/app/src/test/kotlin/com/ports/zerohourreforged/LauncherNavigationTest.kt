@@ -24,6 +24,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.ports.zerohourreforged.ui.navigation.LauncherDestination
+import com.ports.zerohourreforged.ui.screens.launcher.resolutionLabel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -72,6 +75,9 @@ class LauncherNavigationTest {
         rule.onNodeWithText(string(R.string.nav_settings)).performClick()
         rule.onNodeWithText(string(R.string.appearance_title)).assertExists()
 
+        rule.onNodeWithText(string(R.string.nav_advanced)).performClick()
+        rule.onNodeWithText(string(R.string.compat_title)).assertExists()
+
         rule.onNodeWithText(string(R.string.nav_help)).performClick()
         rule.onNodeWithText(string(R.string.help_about_title)).assertExists()
 
@@ -104,12 +110,68 @@ class LauncherNavigationTest {
     }
 
     @Test
-    fun theSupportScreensLeftTheHomePage() {
-        // Requirements and logs live on Help now: Home must not offer them beside the launch action.
-        rule.onNodeWithText(string(R.string.compat_button)).assertDoesNotExist()
+    fun theSystemRequirementsLeftTheHomePageForAdvancedOptions() {
+        // The compatibility entry belongs to Advanced options, not beside the launch action.
+        rule.onNodeWithText(string(R.string.advanced_requirements_action)).assertDoesNotExist()
 
+        rule.onNodeWithText(string(R.string.nav_advanced)).performClick()
+        rule.onNodeWithText(string(R.string.compat_title)).assertExists()
+        rule.onNodeWithText(string(R.string.advanced_requirements_action)).assertExists()
+    }
+
+    @Test
+    fun theSystemRequirementsAreNoLongerOnTheHelpPage() {
         rule.onNodeWithText(string(R.string.nav_help)).performClick()
-        rule.onNodeWithText(string(R.string.compat_button)).assertExists()
+
+        rule.onNodeWithText(string(R.string.help_about_title)).assertExists()
+        rule.onNodeWithText(string(R.string.advanced_requirements_action)).assertDoesNotExist()
+        rule.onNodeWithText(string(R.string.compat_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun theErrorLogsStayOnTheHelpPage() {
+        rule.onNodeWithText(string(R.string.nav_help)).performClick()
+        rule.onNodeWithText(string(R.string.help_support_title)).assertExists()
+        rule.onNodeWithText(string(R.string.setup_view_logs)).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun theAdvancedOptionsPageExplainsTheRequirements() {
+        rule.onNodeWithText(string(R.string.nav_advanced)).performClick()
+        rule.onNodeWithText(string(R.string.advanced_requirements_body)).assertExists()
+    }
+
+    @Test
+    fun everyResolutionIsOfferedByTheDropdownAndTheChoiceIsSaved() {
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+
+        // The closed field names the saved value; scrolling to it and tapping its label opens the
+        // ladder. Scrolling first matters: a tap outside the viewport never reaches the field.
+        rule.onNodeWithText(string(R.string.graphics_resolution_field))
+            .performScrollTo()
+            .performClick()
+        DisplayResolution.modes().forEach { mode ->
+            rule.onNodeWithText(string(resolutionLabel(mode.id))).assertExists()
+        }
+
+        // Choosing an entry persists it through the same store the engine reads.
+        val chosen = DisplayResolution.modes().first()
+        rule.onNodeWithText(string(resolutionLabel(chosen.id))).performClick()
+        rule.runOnIdle {
+            assertEquals(chosen.key(), GraphicsSettings.resolution(rule.activity))
+        }
+    }
+
+    @Test
+    fun theSavedResolutionIsShownWhenThePageIsOpenedAgain() {
+        GraphicsSettings.setResolution(rule.activity, "1280x720")
+        rule.activityRule.scenario.recreate()
+
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+        rule.onNodeWithText(string(resolutionLabel("hd"))).assertExists()
+        rule.runOnIdle {
+            assertEquals("1280x720", GraphicsSettings.resolution(rule.activity))
+        }
     }
 
     /**
@@ -131,6 +193,34 @@ class LauncherNavigationTest {
         assertTrue(
             "the page must end above the bottom bar, not behind it",
             last.getUnclippedBoundsInRoot().bottom <= barTop,
+        )
+    }
+
+    /**
+     * Advanced options on a 320dp phone: the fifth item has to fit the bar, and the requirements
+     * button has to be reachable above it.
+     */
+    @Test
+    @Config(sdk = [34], application = NativeApplication::class, qualifiers = "w320dp-h480dp-mdpi")
+    fun theAdvancedOptionsPageFitsASmallScreen() {
+        // Five items in 320dp: every label keeps its own slot, left to right, with no overlap.
+        val labels = LauncherDestination.entries.map {
+            rule.onNodeWithText(string(it.labelRes)).getUnclippedBoundsInRoot()
+        }
+        labels.zipWithNext().forEach { (left, right) ->
+            assertTrue(
+                "the bar labels overlap on a small screen: $left and $right",
+                left.right <= right.left,
+            )
+        }
+
+        rule.onNodeWithText(string(R.string.nav_advanced)).performClick()
+        val requirements = rule.onNodeWithText(string(R.string.advanced_requirements_action))
+        requirements.performScrollTo()
+        val barTop = rule.onNodeWithText(string(R.string.nav_advanced)).getUnclippedBoundsInRoot().top
+        assertTrue(
+            "the requirements button must be reachable above the bottom bar",
+            requirements.getUnclippedBoundsInRoot().bottom <= barTop,
         )
     }
 }

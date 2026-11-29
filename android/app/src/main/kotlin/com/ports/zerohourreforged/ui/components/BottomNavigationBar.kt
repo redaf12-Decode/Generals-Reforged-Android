@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -69,18 +70,25 @@ import com.ports.zerohourreforged.ui.navigation.LauncherDestination
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The launcher's persistent bottom bar: Home, Settings, Help.
+ * The launcher's persistent bottom bar: Home, Graphics, Settings, Advanced options, Help.
  *
- * <p>Three destinations side by side, the selected one carrying the gold accent, in the same
- * surface tone as the cards above it so the bar belongs to the screen rather than floating over it.
- * The bar pads itself by [WindowInsets.navigationBars], so with gesture navigation or a three-button
- * bar the items stay above the system control instead of under it, and the scrolling content is
- * padded by the bar's full height - nothing is ever drawn behind either.
+ * <p>Every destination side by side, the selected one carrying the gold accent, in the same surface
+ * tone as the cards above it so the bar belongs to the screen rather than floating over it, with a
+ * hairline above it to separate the two. The bar pads itself by [WindowInsets.navigationBars], so
+ * with gesture navigation or a three-button bar the items stay above the system control instead of
+ * under it, and the scrolling content is padded by the bar's full height - nothing is ever drawn
+ * behind either.
+ *
+ * <p>The items share the width equally ([androidx.compose.foundation.layout.RowScope.weight]), so
+ * adding a destination narrows every item instead of pushing the last one off the edge. The pill
+ * behind the icon is narrower than a fifth of a small phone, and each label is allowed two lines, so
+ * a long translated label wraps inside its own item instead of clipping or overlapping its
+ * neighbour.
  *
  * <p><b>Direction.</b> The bar is pinned to [LayoutDirection.Ltr] in every locale, exactly as the
  * reference launcher does, while the labels keep the locale's own text direction so Arabic shapes
  * and reads right to left inside each item. Android would otherwise mirror the row in an RTL locale
- * and put Home at the far right, which reads as a shuffled list rather than a fixed rail of three
+ * and put Home at the far right, which reads as a shuffled list rather than a fixed rail of
  * destinations; the rest of the launcher is built on start/end so the content still mirrors.
  *
  * <p><b>Motion.</b> Each item animates only when it becomes selected or stops being selected: the
@@ -104,24 +112,29 @@ internal fun LauncherBottomBar(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(
-                        horizontal = MaterialTheme.spacing.small,
-                        vertical = MaterialTheme.spacing.tight,
-                    )
-                    .selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LauncherDestination.entries.forEach { destination ->
-                    NavigationBarItem(
-                        destination = destination,
-                        selected = destination == selected,
-                        onClick = { onSelect(destination) },
-                        modifier = Modifier.weight(1f),
-                    )
+            Column {
+                // A hairline rather than a shadow: the two tones are already close, and the line is
+                // the only separation that survives the dark scheme.
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(
+                            horizontal = MaterialTheme.spacing.small,
+                            vertical = MaterialTheme.spacing.tight,
+                        )
+                        .selectableGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LauncherDestination.entries.forEach { destination ->
+                        NavigationBarItem(
+                            destination = destination,
+                            selected = destination == selected,
+                            onClick = { onSelect(destination) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
@@ -132,8 +145,8 @@ internal fun LauncherBottomBar(
  * One destination: the animated pill, the icon and the label.
  *
  * <p>The whole item is one selectable node with [Role.Tab], so a screen reader announces the label
- * and whether the tab is selected, and the touch target is the full third of the bar rather than the
- * 22dp glyph.
+ * and whether the tab is selected, and the touch target is its whole share of the bar rather than
+ * the 21dp glyph.
  */
 @Composable
 private fun NavigationBarItem(
@@ -227,7 +240,7 @@ private fun NavigationBarItem(
             style = MaterialTheme.typography.labelMedium,
             color = contentColor,
             // Wrapping rather than clipping: the Arabic labels are longer than the English ones and
-            // a 200% font scale has to fit the same third of the bar.
+            // a 200% font scale has to fit the same fifth of the bar.
             maxLines = 2,
             textAlign = TextAlign.Center,
         )
@@ -235,11 +248,14 @@ private fun NavigationBarItem(
 }
 
 /** The icon's size at rest, matching the reference bar's 22dp items. */
-private val ICON_SIZE = 22.dp
+private val ICON_SIZE = 21.dp
 
-/** The gold pill behind the selected icon: wide enough to read as a pill, not as a bar. */
-private val INDICATOR_WIDTH = 58.dp
-private val INDICATOR_HEIGHT = 32.dp
+/**
+ * The gold pill behind the selected icon: wide enough to read as a pill, narrow enough that five
+ * of them fit a 320dp phone without touching.
+ */
+private val INDICATOR_WIDTH = 52.dp
+private val INDICATOR_HEIGHT = 30.dp
 
 /** How small the pill starts before it grows under the icon. */
 private const val INDICATOR_MIN_SCALE = 0.55f

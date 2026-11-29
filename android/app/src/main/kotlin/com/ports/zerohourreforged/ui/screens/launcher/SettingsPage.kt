@@ -44,8 +44,8 @@ import com.ports.zerohourreforged.ui.theme.AppearanceMode
  *
  * @param onAppearanceChange null when the host does not persist an appearance preference, in which
  *   case the section is not drawn at all.
- * @param languageEnabled false while the game data is being copied, when recreating the Activity
- *   would interrupt it.
+ * @param languageEnabled false while the launcher is busy starting the game, when recreating the
+ *   Activity would interrupt it.
  */
 @Composable
 internal fun ColumnScope.SettingsPage(

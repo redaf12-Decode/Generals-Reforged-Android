@@ -231,7 +231,15 @@ final class TouchControlConfig {
         }
     }
 
-    boolean enabled = true;
+    /**
+     * GeneralsX @feature Android launcher 29/11/2026 The shortcut layer is off on a fresh install.
+     *
+     * <p>The buttons are a customisation, not part of the game's own interface, so a new player
+     * meets the battlefield undecorated and turns the layer on from the launcher when they want it.
+     * Only an explicit value - this field written to the preference, or a layout that carries the
+     * flag - turns it on; nothing here ever forces it back off once it has been saved.
+     */
+    boolean enabled = false;
     float buttonScale = 1.0f;
     float buttonOpacity = 0.78f;
     final ArrayList<ButtonSpec> buttons = new ArrayList<>();
@@ -268,6 +276,9 @@ final class TouchControlConfig {
      */
     static TouchControlConfig defaults() {
         TouchControlConfig config = new TouchControlConfig();
+        // Stated rather than inherited from the field, so the default layout and the default
+        // visibility of the layer cannot drift apart.
+        config.enabled = false;
         String[] labels = {"E", "Q", "W", "R", "A", "S", "D", "F", "SPACE", "ESC"};
         int[] keys = {
             KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_R,
@@ -290,7 +301,9 @@ final class TouchControlConfig {
             return defaults();
         }
         TouchControlConfig config = new TouchControlConfig();
-        config.enabled = prefs.getBoolean(PREF_ENABLED, true);
+        // A preference file that predates the flag (or was written by the toolbox without one)
+        // takes the same off default as a fresh install.
+        config.enabled = prefs.getBoolean(PREF_ENABLED, false);
         config.buttonScale = clamp(prefs.getFloat(PREF_BUTTON_SCALE, 1.0f), MIN_SCALE, MAX_SCALE);
         config.buttonOpacity = clamp(prefs.getFloat(PREF_BUTTON_OPACITY, 0.78f), MIN_OPACITY,
             MAX_OPACITY);
@@ -487,6 +500,8 @@ final class TouchControlConfig {
             throw new Exception("The profile contains more than " + MAX_BUTTONS + " buttons");
         }
         TouchControlConfig config = new TouchControlConfig();
+        // A document written before the flag existed (the reference's v1/v2) keeps the behaviour it
+        // was written with: those layouts were made with the layer visible.
         config.enabled = root.optBoolean("enabled", true);
         config.buttonScale = clamp((float) root.optDouble("buttonScale", 1.0), MIN_SCALE, MAX_SCALE);
         config.buttonOpacity = clamp((float) root.optDouble("buttonOpacity", 0.78), MIN_OPACITY,

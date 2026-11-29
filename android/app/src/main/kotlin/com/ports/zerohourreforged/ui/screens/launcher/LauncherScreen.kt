@@ -63,21 +63,22 @@ private const val TAG = "GeneralsAndroid"
 /**
  * The launcher: start the game, manage the folder it starts from, and read about it.
  *
- * <p>Four destinations behind a persistent bottom bar - Home, Graphics, Settings, Help - replacing
- * the single scrolling page that held all of it. Home is the launch action and the game folder,
- * Graphics is the renderer and the size it draws at, Settings is the launcher's own preferences,
- * Help is the application's own information plus the requirements and log screens.
+ * <p>Five destinations behind a persistent bottom bar - Home, Graphics, Settings, Advanced options,
+ * Help - replacing the single scrolling page that held all of it. Home is the launch action and the
+ * game folder, Graphics is the renderer and the size it draws at, Settings is the launcher's own
+ * preferences, Advanced options is the device's system requirements, and Help is the application's
+ * own information plus the log screen.
  *
  * <p>Stateless with respect to the game. [state] says what to draw and the callbacks say what a tap
- * means; the Activity owns the picker, the staging thread, the validator and the game launch, so this
+ * means; the Activity owns the picker, the validator and the game launch, so this
  * composable cannot change any of that behaviour - it can only ask for it. In particular it never
  * derives a verdict: [LauncherUiState.status] is the Activity's own reading of the backend, so a
  * wrong folder can never be drawn as ready.
  *
  * <p>The selected destination is the one piece of state the screen owns, and it is kept with
  * [rememberSaveable]: switching destinations never re-runs the Activity, never re-reads the folder
- * and never re-creates a screen, so a copy that is staging keeps staging while the player reads the
- * Help page. Each page's scroll offset is remembered the same way, and the page's
+ * and never re-creates a screen, so a launch that is starting keeps starting while the player reads
+ * the Help page. Each page's scroll offset is remembered the same way, and the page's
  * `rememberSaveable` values are kept by [rememberSaveableStateHolder], so coming back to a
  * destination finds it as it was left.
  *
@@ -319,9 +320,12 @@ fun LauncherScreen(
                             onTouchDebugChange = onTouchDebugChange,
                         )
 
+                        LauncherDestination.ADVANCED_OPTIONS -> AdvancedOptionsPage(
+                            onShowRequirements = onShowRequirements,
+                        )
+
                         LauncherDestination.HELP -> HelpPage(
                             logsAvailable = state.logsAvailable,
-                            onShowRequirements = onShowRequirements,
                             onShowLogs = onShowLogs,
                         )
                     }
