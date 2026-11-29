@@ -182,6 +182,7 @@
     <string name="setup_error_reclaim_failed">The previous game process could not be closed. Force-stop the app and try again.</string>
     <string name="setup_error_start_game">Could not start the game: %1$s</string>
     <string name="setup_error_folder_inaccessible">The game folder cannot be accessed.</string>
+    <string name="setup_error_engine_missing">The game engine libraries are missing from this installation, so the game cannot start. Reinstall the application.</string>
     <string name="setup_error_zero_hour_not_inspected">Zero Hour was not inspected.</string>
     <string name="setup_error_generals_not_inspected">The original Generals folder was not inspected.</string>
     <string name="setup_data_present">%1$s is present.</string>
@@ -209,6 +210,12 @@
     <string name="setup_error_not_folder">%1$s is not a readable folder. Pick the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
     <string name="setup_error_no_zero_hour">No %1$s was found in %2$s. Pick the folder Command &amp; Conquer Generals Zero Hour is installed in - the one that holds INIZH.big.</string>
     <string name="setup_error_no_base_game">Optional: the original Command &amp; Conquer Generals\' %1$s and %2$s were not found beside Zero Hour.</string>
+
+    <!-- The lightweight test APK: no engine, no game assets. Shown on Home and when Play is
+         pressed, so a test build explains itself instead of failing inside the game process. -->
+    <string name="test_build_title">Lightweight test build</string>
+    <string name="test_build_detail">This build has no game engine libraries and no game data. The launcher and its screens work; a game cannot be started from it.</string>
+    <string name="test_build_engine_missing">This is a lightweight test build: the game engine libraries are not included, so the game cannot start. Install a full build to play.</string>
 
     <!-- Compatibility evaluator check names and details. -->
     <string name="compat_check_android_version">Android version</string>

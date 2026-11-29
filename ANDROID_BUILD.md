@@ -191,6 +191,18 @@ every packaged library, only the engine's libraries packaged, every non-system
 `DT_NEEDED` present, and the theme/manifest contract) and uploads the APK, the
 validation report and the logs.
 
+`.github/workflows/android-test-build.yml` ("Android Test APK (launcher only)")
+is the other one, and it answers a smaller question: does the launcher work. It
+sets `ANDROID_TEST_BUILD=true`, which makes the Android module drop the game's
+native libraries and the game assets from the APK and set
+`BuildConfig.TEST_BUILD`; nothing else in the project reads that variable, so
+the full build is unaffected. The workflow installs no NDK, fails if the Gradle
+task graph contains a native compile task, validates that the APK has no `.so`
+and no game data, and uploads a signed APK that runs the complete launcher -
+Home, Graphics, Settings, Advanced options, Help - and says on Home, and again
+when Play is pressed, that this build has no engine. Use it for UI work; use
+`build-android.yml` to play.
+
 ### Kotlin and Compose dependencies
 
 The APK's launcher is Compose, so the Gradle step downloads Kotlin, the Compose

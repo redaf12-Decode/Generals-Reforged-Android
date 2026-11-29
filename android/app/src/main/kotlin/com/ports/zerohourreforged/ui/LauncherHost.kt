@@ -307,6 +307,7 @@ class LauncherHost(
         artDetail: String,
         artOk: Boolean,
         logsAvailable: Boolean,
+        testBuild: Boolean,
     ) {
         state = LauncherUiState(
             status = status,
@@ -330,6 +331,7 @@ class LauncherHost(
             artDetail = artDetail,
             artOk = artOk,
             logsAvailable = logsAvailable,
+            testBuild = testBuild,
         )
     }
 

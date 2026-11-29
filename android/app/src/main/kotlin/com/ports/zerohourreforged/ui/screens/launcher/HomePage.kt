@@ -33,6 +33,7 @@ import com.ports.zerohourreforged.ui.components.InstallationCard
 import com.ports.zerohourreforged.ui.components.PrimaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.components.StatusCard
+import com.ports.zerohourreforged.ui.components.StatusTone
 
 /**
  * The launcher's Home page: start the game, then the folder it starts from.
@@ -90,6 +91,16 @@ internal fun ColumnScope.HomePage(
                 IndeterminateProgress()
             }
         }
+    }
+
+    // Before the folder card: a test build's limitation is not something the player can fix by
+    // picking another folder, and it must be read before the Play button is pressed.
+    if (state.testBuild) {
+        StatusCard(
+            tone = StatusTone.WARNING,
+            title = stringResource(R.string.test_build_title),
+            detail = stringResource(R.string.test_build_detail),
+        )
     }
 
     InstallationCard(

@@ -117,6 +117,21 @@ public class GraphicsProbeActivity extends SDLActivity {
         }
     }
 
+    /**
+     * SDL loads the engine here, at the point SDLActivity already turns a link failure into a
+     * dialog.  A build without the engine - the lightweight test APK - therefore fails with the
+     * reason in that dialog instead of the linker's message, and never reaches SDL_main.
+     */
+    @Override
+    public void loadLibraries() {
+        if (!EngineLibraries.available(this)) {
+            throw new UnsatisfiedLinkError(getString(BuildConfig.TEST_BUILD
+                    ? R.string.test_build_engine_missing
+                    : R.string.setup_error_engine_missing));
+        }
+        super.loadLibraries();
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "generals" };

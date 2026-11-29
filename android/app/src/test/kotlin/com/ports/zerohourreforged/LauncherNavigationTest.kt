@@ -102,7 +102,9 @@ class LauncherNavigationTest {
         val title = string(R.string.help_game_folder_title)
         rule.onNodeWithText(title).assertDoesNotExist()
 
-        rule.onNodeWithContentDescription(string(R.string.help_open)).performClick()
+        // The note a test build adds pushes this section down, so the control is scrolled into
+        // view first - which is also what a player does on a short screen.
+        rule.onNodeWithContentDescription(string(R.string.help_open)).performScrollTo().performClick()
         rule.onNodeWithText(title).assertExists()
 
         rule.onNodeWithText(string(R.string.help_close)).performClick()

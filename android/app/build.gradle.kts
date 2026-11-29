@@ -4,6 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/**
+ * The lightweight test build.
+ *
+ * <p>`ANDROID_TEST_BUILD=true` builds the launcher alone: the game's native libraries and the game
+ * assets are left out of the APK, and `BuildConfig.TEST_BUILD` tells the launcher to say so instead
+ * of handing a start to a game process that has no engine.  Nothing else changes, and every build
+ * that does not set the variable - the release build, Android Studio, the full pipeline - produces
+ * exactly the APK it produced before.
+ */
+val testBuild = (System.getenv("ANDROID_TEST_BUILD") ?: "false").toBoolean()
+
 android {
     namespace = "com.ports.zerohourreforged"
     compileSdk = 34
@@ -22,6 +33,9 @@ android {
         // workflow passes the commit in, and an unset value says so rather than guessing.
         val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
         buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
+        // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
+        // explain that the engine is not in this APK instead of starting it.
+        buildConfigField("boolean", "TEST_BUILD", testBuild.toString())
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -38,6 +52,12 @@ android {
             // from the vendored SDL3 source; everything else here is checked in.
             java.srcDirs("src/main/java")
             kotlin.srcDirs("src/main/kotlin")
+            if (testBuild) {
+                // No game assets: android-packages.sh stages the Assets/ overlay and the .big
+                // payload into src/main/assets, and a test APK must not carry either even on a
+                // machine that has already staged them.  Only the test build loses them.
+                assets.setSrcDirs(emptyList<String>())
+            }
         }
         getByName("test") {
             kotlin.srcDirs("src/test/kotlin")
@@ -108,6 +128,12 @@ android {
             // accepts it as an allowed optional library and still requires it to be AArch64, so
             // re-enabling needs no change to the workflow.
             excludes.add("**/libandroidx.graphics.path.so")
+            if (testBuild) {
+                // No native code at all in the test APK, whatever jniLibs a staged build left
+                // behind: the launcher does not load the engine in its own process, and
+                // EngineLibraries reads this absence to show the test-build message.
+                excludes.add("**/*.so")
+            }
         }
     }
 }

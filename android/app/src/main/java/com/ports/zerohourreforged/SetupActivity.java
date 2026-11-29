@@ -384,6 +384,17 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             Log.i(TAG, "a launch is already in flight: not starting the game again");
             return;
         }
+        if (!EngineLibraries.available(this)) {
+            // A lightweight test build, or an installation whose engine library is gone: there is
+            // no native code to start, so say why here rather than let the game process die.
+            Log.e(TAG, "ENGINE_LIBRARY: " + EngineLibraries.ENGINE_LIBRARY + " is not in this APK; "
+                    + "not starting the game");
+            journal(GameRunJournal.FAILED, "engine library absent from the APK");
+            showProblem(getString(BuildConfig.TEST_BUILD
+                    ? R.string.test_build_engine_missing
+                    : R.string.setup_error_engine_missing));
+            return;
+        }
         if (!GameFolderStore.isReady(this)) {
             refreshStatus();
             return;
@@ -660,11 +671,22 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
                 false, 0, 0, canLaunch, canClear, canPickGenerals,
                 zeroHourLabel, zeroHourDetail, zeroHourOk,
                 generalsLabel, generalsDetail, generalsOk,
-                artLabel, artDetail, artOk, logsAvailable);
+                artLabel, artDetail, artOk, logsAvailable, isTestBuildWithoutEngine());
     }
 
     private void showProblem(String message) {
         host.showError(message);
+    }
+
+    /**
+     * A test build whose APK has no engine library: the launcher is fully usable, the game is not.
+     *
+     * <p>Both halves are required. {@link BuildConfig#TEST_BUILD} alone would also be true of a test
+     * build that did get the libraries, and a missing library alone can be a damaged installation -
+     * which deserves the reinstall message, not "this is a test build".
+     */
+    private boolean isTestBuildWithoutEngine() {
+        return BuildConfig.TEST_BUILD && !EngineLibraries.available(this);
     }
 
     // --- LauncherHost.Callbacks -----------------------------------------------------------
@@ -706,6 +728,16 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     public void onTestGraphics(String backend) {
         probeBackend = GraphicsBackendValue.normalise(backend);
+        if (!EngineLibraries.available(this)) {
+            // The probe is SDL_main inside libgenerals.so, so it needs the same library the game
+            // does; a test build has neither.
+            Log.i(TAG, "GRAPHICS: no engine library in this APK; not running the "
+                    + probeBackend + " test");
+            host.finishGraphicsTest(probeBackend,
+                    "SKIPPED\nbackend: " + probeBackend
+                            + "\nreason: this build has no game engine libraries");
+            return;
+        }
         Log.i(TAG, "GRAPHICS: testing " + probeBackend);
         try {
             Intent intent = new Intent(this, GraphicsProbeActivity.class);

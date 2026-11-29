@@ -137,6 +137,7 @@
     <string name="setup_error_reclaim_failed">تعذّر إغلاق عملية اللعبة السابقة. أوقف التطبيق قسرياً وحاول مرة أخرى.</string>
     <string name="setup_error_start_game">تعذّر بدء اللعبة: %1$s</string>
     <string name="setup_error_folder_inaccessible">لا يمكن الوصول إلى مجلد اللعبة.</string>
+    <string name="setup_error_engine_missing">مكتبات محرك اللعبة مفقودة من هذا التثبيت، لذا لا يمكن بدء اللعبة. أعد تثبيت التطبيق.</string>
     <string name="setup_error_zero_hour_not_inspected">لم يتم فحص Zero Hour.</string>
     <string name="setup_error_generals_not_inspected">لم يتم فحص مجلد Generals الأصلي.</string>
     <string name="setup_data_present">%1$s موجود.</string>
@@ -164,6 +165,12 @@
     <string name="setup_error_not_folder">%1$s ليس مجلداً قابلاً للقراءة. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
     <string name="setup_error_no_zero_hour">لم يُعثر على %1$s في %2$s. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour - المجلد الذي يحتوي على INIZH.big.</string>
     <string name="setup_error_no_base_game">اختياري: لم تُوجد ملفات Command &amp; Conquer Generals الأصلية %1$s و%2$s بجانب Zero Hour.</string>
+
+    <!-- The lightweight test APK: no engine, no game assets. Shown on Home and when Play is
+         pressed, so a test build explains itself instead of failing inside the game process. -->
+    <string name="test_build_title">بناء اختباري خفيف</string>
+    <string name="test_build_detail">لا يحتوي هذا البناء على مكتبات محرك اللعبة ولا على بيانات اللعبة. تعمل الواجهة وشاشاتها، لكن لا يمكن بدء اللعبة منه.</string>
+    <string name="test_build_engine_missing">هذا بناء اختباري خفيف: مكتبات محرك اللعبة غير مضمنة، لذا لا يمكن بدء اللعبة. ثبّت البناء الكامل للعب.</string>
     <string name="compat_check_android_version">إصدار أندرويد</string>
     <string name="compat_check_cpu_abi">بنية المعالج</string>
     <string name="compat_check_vulkan">Vulkan</string>

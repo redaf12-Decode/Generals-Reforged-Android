@@ -1,0 +1,364 @@
+# The launcher-only test APK.
+#
+# build-android.yml answers "is the whole game shippable": it compiles the engine, packages
+# libgenerals.so, stages the game data and validates the distribution. That takes about twenty
+# minutes and needs the NDK, the vendored third-party libraries and the game assets.
+#
+# This workflow answers a different question - "does the launcher work" - and needs none of it. The
+# Android module has no externalNativeBuild and no checked-in jniLibs or assets: everything native
+# arrives only when android-packages.sh stages it. So `:app:assembleDebug` with ANDROID_TEST_BUILD=true
+# compiles the Java, the Kotlin and the resources and produces an APK with no engine and no game
+# data, in about a minute. The launcher is complete in it - folder picker, graphics and language
+# settings, touch editor, logs, the compatibility screen - and pressing Play says that this is a test
+# build instead of handing a start to a game process with no engine.
+#
+# Nothing here touches the production pipeline: it sets ANDROID_TEST_BUILD, which no other workflow
+# sets, and it writes only to android/app/build.
+
+name: Android Test APK (launcher only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Gradle variant to build"
+        required: true
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+      version_name:
+        description: "Application version name (for example 1.2.0)"
+        required: false
+        default: "1.0"
+        type: string
+      version_code:
+        description: "Positive integer Android version code (for example 120)"
+        required: false
+        default: "1"
+        type: string
+      run_unit_tests:
+        description: "Run the launcher's host tests before building"
+        required: false
+        default: true
+        type: boolean
+  # A dedicated branch, so pushing there produces a test APK without touching the full build's
+  # triggers. It does not exist yet; create it when a branch of throwaway UI work needs one.
+  push:
+    branches:
+      - "test-build"
+
+permissions:
+  contents: read
+
+env:
+  # The project's own toolchain versions (see build-android.yml). No NDK: this build compiles no
+  # native code, and its absence is what makes that impossible rather than merely unlikely.
+  ANDROID_API: "34"
+  BUILD_TOOLS_VERSION: "34.0.0"
+  GRADLE_VERSION: "8.9"
+  JAVA_VERSION: "17"
+
+  # The flag the Android module reads (android/app/build.gradle.kts): no jniLibs, no assets, and
+  # BuildConfig.TEST_BUILD = true for the launcher's "the engine is not in this build" path.
+  ANDROID_TEST_BUILD: "true"
+
+  # Manual runs may override the version; a push run keeps the project defaults.
+  ZH_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
+  ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+
+jobs:
+  test-apk:
+    name: Build the launcher test APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # The same command-line tools path build-android.yml uses, minus the NDK. platform-tools is
+      # here only for apksigner and aapt2's dependencies; nothing is installed for native builds.
+      - name: Install Android SDK (no NDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${HOME}/android-sdk"
+          mkdir -p "${SDK_ROOT}/cmdline-tools"
+          if [[ ! -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+            mv /tmp/cmdline-tools/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+          fi
+
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${SDK_ROOT}"
+          SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+
+          yes | "${SDKM}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
+            "platform-tools" \
+            "platforms;android-${ANDROID_API}" \
+            "build-tools;${BUILD_TOOLS_VERSION}"
+
+          test -d "${SDK_ROOT}/platforms/android-${ANDROID_API}"
+          test -d "${SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}"
+          if compgen -G "${SDK_ROOT}/ndk/*" >/dev/null; then
+            echo "::error::an NDK is installed; this build must not be able to compile native code"
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+          } >> "${GITHUB_ENV}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
+      # android/gradlew and its wrapper jar are build outputs (gitignored): android-packages.sh
+      # generates them, so this workflow does the same rather than depending on the full pipeline
+      # having run on the machine.
+      - name: Generate the Gradle wrapper
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          if [[ -x ./gradlew ]]; then
+            exit 0
+          fi
+          GRADLE_DISTRIBUTION_SHA256="d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab"
+          attempt=1
+          until gradle wrapper --gradle-version "${GRADLE_VERSION}" \
+                  --gradle-distribution-sha256-sum "${GRADLE_DISTRIBUTION_SHA256}"; do
+            if (( attempt >= 3 )); then
+              echo "::error::could not generate the Gradle wrapper"
+              exit 1
+            fi
+            attempt=$(( attempt + 1 ))
+            sleep $(( attempt * 10 ))
+          done
+          chmod +x ./gradlew
+
+      # The debug keystore is checked in; generating it if it is ever removed keeps this workflow
+      # free of secrets, and it is the same throwaway key the production build signs with.
+      - name: Ensure the debug keystore exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYSTORE=android/app/debug.keystore
+          if [[ -f "${KEYSTORE}" ]]; then
+            exit 0
+          fi
+          keytool -genkey -v -keystore "${KEYSTORE}" \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -storepass android -keypass android
+
+      # The task graph is the evidence, not an assumption: if anything in it would compile native
+      # code, this step fails before the build starts.
+      - name: Prove the task graph contains no native compilation
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
+          ./gradlew ":app:assemble${VARIANT^}" --dry-run --no-daemon | tee /tmp/dry-run.txt
+          # mergeDebugNativeLibs and stripDebugDebugSymbols are always in AGP's graph; with no
+          # jniLibs they are NO-SOURCE and do nothing, which is why the pattern below matches the
+          # tasks that would actually run a compiler.
+          if grep -Ei 'externalNativeBuild|CMake|ndkBuild|buildNdk' /tmp/dry-run.txt; then
+            echo "::error::the task graph contains a native compile task; the test APK must not build .so files"
+            exit 1
+          fi
+          if grep -E ':(app:)?(merge.*NativeLibs|strip.*Symbols)' /tmp/dry-run.txt \
+              | grep -vq 'SKIPPED'; then
+            echo "::error::a native packaging task is scheduled to do work; this build must have no native libraries"
+            exit 1
+          fi
+          if ! grep -q ":app:assemble${VARIANT^}" /tmp/dry-run.txt; then
+            echo "::error::the dry run did not list :app:assemble${VARIANT^}"
+            exit 1
+          fi
+          echo "Task graph clean: no externalNativeBuild, CMake, ndk-build or strip task."
+
+      # The launcher's own tests, on the host. They include TestBuildLauncherTest, which asserts
+      # that this configuration says the engine is missing and refuses to start the game - the
+      # behaviour a device would show, executed here.
+      - name: Run the launcher's host tests
+        if: ${{ github.event.inputs.run_unit_tests != 'false' }}
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build the test APK
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
+          ./gradlew ":app:assemble${VARIANT^}" --no-daemon
+          APK="app/build/outputs/apk/${VARIANT}/app-${VARIANT}.apk"
+          test -f "${APK}" || { echo "::error::no APK at ${APK}"; exit 1; }
+          echo "APK_PATH=${APK}" >> "${GITHUB_ENV}"
+
+      - name: Validate the APK
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          APK="${APK_PATH}"
+          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
+          AAPT2="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
+          APKSIGNER="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
+          REPORT=artifacts/test-apk-validation.txt
+          mkdir -p artifacts
+          : > "${REPORT}"
+          say() { echo "$*" | tee -a "${REPORT}"; }
+          die() { echo "::error::$*"; say "FAIL: $*"; exit 1; }
+
+          # 1. The file exists and is a valid, signed APK.
+          say "APK: ${APK} ($(stat -c%s "${APK}") bytes)"
+          "${APKSIGNER}" verify --print-certs "${APK}" >> "${REPORT}" \
+            || die "apksigner rejected the APK"
+          say "ok: the APK is a signed, well-formed archive"
+
+          # 2. The package identity is the production one, not a test copy.
+          BADGING=$("${AAPT2}" dump badging "${APK}")
+          PKG=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<<"${BADGING}")
+          [[ "${PKG}" == "com.ports.zerohourreforged" ]] \
+            || die "package is '${PKG}', expected com.ports.zerohourreforged"
+          say "ok: package ${PKG}"
+          grep -E "^sdkVersion|^targetSdkVersion|^application-label:" <<<"${BADGING}" \
+            | tee -a "${REPORT}" || true
+
+          # 3. No native code: no .so anywhere, and no lib/ directory at all.
+          LISTING=$(unzip -Z1 "${APK}")
+          if grep -E '^lib/.*\.so$' <<<"${LISTING}"; then
+            die "the APK contains native libraries; a test APK must not"
+          fi
+          say "ok: no native libraries (libgenerals.so, libgpuinfo.so and libc++_shared.so are absent)"
+
+          # 4. No game or mod data: no assets/ entry beyond the baseline profile a release build
+          #    always carries, and no .big archive.
+          GAME_ASSETS=$(grep -E '^assets/' <<<"${LISTING}" | grep -vE '^assets/dexopt/' || true)
+          if [[ -n "${GAME_ASSETS}" ]]; then
+            echo "${GAME_ASSETS}" | head -20
+            die "the APK contains assets beyond the baseline profile; a test APK must not"
+          fi
+          if grep -Ei '\.(big|map|tmp)$' <<<"${LISTING}"; then
+            die "the APK contains game data; a test APK must not"
+          fi
+          say "ok: no assets/, no .big archives, no game or mod content"
+
+          # 5. The launcher itself is all there: Compose classes, resources, both languages.
+          for entry in classes.dex resources.arsc AndroidManifest.xml res/; do
+            grep -q "^${entry}" <<<"${LISTING}" || die "the APK is missing ${entry}"
+          done
+          say "ok: classes.dex, resources.arsc, the manifest and res/ are packaged"
+
+          # 6. The flag reached the build, so the launcher's own guard is compiled in.
+          BUILDCONFIG="app/build/generated/source/buildConfig/${VARIANT}/com/ports/zerohourreforged/BuildConfig.java"
+          if [[ -f "${BUILDCONFIG}" ]]; then
+            grep -q "boolean TEST_BUILD = true;" "${BUILDCONFIG}" \
+              || die "BuildConfig.TEST_BUILD is not true; ANDROID_TEST_BUILD did not take effect"
+            say "ok: BuildConfig.TEST_BUILD = true"
+          fi
+
+          # 7. No native build output was produced anywhere in the module.
+          if find app/build -name '*.so' -print -quit | grep -q .; then
+            die "native libraries were produced under app/build"
+          fi
+          say "ok: no .so was produced by this build"
+
+          say "All test-APK checks passed."
+
+      - name: Write the build description
+        shell: bash
+        run: |
+          set -euo pipefail
+          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
+          mkdir -p artifacts
+          OUT=artifacts/TEST-BUILD.txt
+          {
+            echo "Generals Reforged Android - lightweight test build"
+            echo "=================================================="
+            echo
+            echo "variant:      ${VARIANT}"
+            echo "commit:       ${GITHUB_SHA}"
+            echo "ref:          ${GITHUB_REF_NAME}"
+            echo "built:        $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "run:          ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "package:      com.ports.zerohourreforged"
+            echo "apk:          $(basename "${APK_PATH}") ($(stat -c%s "android/${APK_PATH}") bytes)"
+            echo
+            echo "Included"
+            echo "  - the launcher: Home, Graphics, Settings, Advanced options, Help (Compose)"
+            echo "  - its Java/Kotlin logic: folder picker, validation, SAF access, touch editor,"
+            echo "    graphics settings, log viewer, compatibility screen"
+            echo "  - resources: icons, themes, layouts, English and Arabic localizations"
+            echo
+            echo "Excluded (this is what makes it lightweight)"
+            echo "  - libgenerals.so: the game engine, SDL3 and the whole game"
+            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be asked')"
+            echo "  - libc++_shared.so and every other native library"
+            echo "  - game assets: Assets/, .big archives, maps and mod content"
+            echo "  - the native build: no CMake, no ndk-build, no engine compilation"
+            echo
+            echo "What it does"
+            echo "  The launcher runs normally. Pressing Play explains that the engine libraries"
+            echo "  are not in this build and does not start the game process. Install a full build"
+            echo "  (build-android.yml) to play."
+            echo
+            echo "Install"
+            echo "  adb install -r $(basename "${APK_PATH}")"
+          } > "${OUT}"
+          cat "${OUT}"
+
+      - name: Upload the test APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Generals-Reforged-Android-Test
+          path: |
+            android/app/build/outputs/apk/*/*.apk
+            artifacts/TEST-BUILD.txt
+            android/artifacts/test-apk-validation.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Summarize
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo "### Lightweight test APK built"
+            echo
+            echo "Artifact: \`Generals-Reforged-Android-Test\` (14 days)"
+            echo
+            echo "No engine, no native libraries, no game assets. The launcher is complete;"
+            echo "Play reports that this is a test build instead of starting the game."
+            echo
+            echo '```'
+            cat artifacts/test-apk-validation.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"

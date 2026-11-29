@@ -77,6 +77,12 @@ data class LauncherUiState(
     val artOk: Boolean = false,
     /** Logs are available for the diagnostic viewer. */
     val logsAvailable: Boolean = false,
+    /**
+     * This APK is a lightweight test build: [com.ports.zerohourreforged.BuildConfig.TEST_BUILD] and
+     * no engine library inside it. Home says so above the folder card, and the Activity refuses a
+     * launch with the same words, so the page never offers a game this build cannot start.
+     */
+    val testBuild: Boolean = false,
 ) {
     /**
      * The state of the game folder, as the shared status vocabulary.
