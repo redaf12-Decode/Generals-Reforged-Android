@@ -67,6 +67,8 @@ env:
   # Manual runs may override the version; a push run keeps the project defaults.
   ZH_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
   ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+  # Shown on the launcher's About line, so a test APK says which commit it came from.
+  ZH_SOURCE_COMMIT: ${{ github.sha }}
 
 jobs:
   test-apk:
@@ -171,6 +173,22 @@ jobs:
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US" \
             -storepass android -keypass android
+
+      # The build reads these with toInt()/toString(), so a typo must fail here with a sentence
+      # rather than inside the Gradle configuration.
+      - name: Validate the version inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "${ZH_VERSION_CODE}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version_code must be a positive integer, not '${ZH_VERSION_CODE}'"
+            exit 1
+          fi
+          if ! [[ "${ZH_VERSION_NAME}" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::version_name must be digits and dots, not '${ZH_VERSION_NAME}'"
+            exit 1
+          fi
+          echo "version ${ZH_VERSION_NAME} (${ZH_VERSION_CODE}) from ${ZH_SOURCE_COMMIT}"
 
       # The task graph is the evidence, not an assumption: if anything in it would compile native
       # code, this step fails before the build starts.
