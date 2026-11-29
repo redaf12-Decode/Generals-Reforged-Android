@@ -21,7 +21,6 @@ package com.ports.zerohourreforged
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -29,7 +28,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -60,15 +58,6 @@ class TestBuildLauncherTest {
         )
         // The answer is cached per process; a test must not inherit another test's answer.
         EngineLibraries.forget()
-    }
-
-    @Test
-    fun theEngineIsReadOutOfTheApkRatherThanAssumed() {
-        // The premise of the other two: this APK has no libgenerals.so, and the launcher knows it.
-        assertFalse(
-            "the host test APK carries no engine library",
-            EngineLibraries.available(RuntimeEnvironment.getApplication()),
-        )
     }
 
     @Test

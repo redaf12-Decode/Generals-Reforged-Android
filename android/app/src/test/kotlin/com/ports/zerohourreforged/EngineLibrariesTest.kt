@@ -20,6 +20,7 @@ package com.ports.zerohourreforged
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -106,6 +107,19 @@ class EngineLibrariesTest {
     fun aMissingFileIsNotAnEngine() {
         assertFalse(EngineLibraries.presentIn(File(folder.root, "absent.apk")))
         assertFalse(EngineLibraries.presentIn(null))
+    }
+
+    @Test
+    fun theTestApkThisConfigurationBuildsHasNoEngineInsideIt() {
+        // The artifact, not a zip the test made: what `ANDROID_TEST_BUILD=true` produces. Absent
+        // when only the tests were run, so the assertion is skipped rather than guessed.
+        val apk = File("build/outputs/apk/debug/app-debug.apk")
+        assumeTrue("the debug APK has not been built", apk.isFile)
+
+        assertFalse(
+            "a lightweight test APK carries no libgenerals.so",
+            EngineLibraries.presentIn(apk),
+        )
     }
 
     @Test
