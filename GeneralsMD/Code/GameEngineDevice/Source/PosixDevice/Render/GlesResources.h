@@ -21,6 +21,7 @@
 
 #include "GlesApi.h"
 #include "GlesState.h"
+#include "GlesTexture.h"
 #include "Platform/D3D9Posix.h"
 
 #include <map>
@@ -29,6 +30,7 @@
 #include <vector>
 
 class PosixImage;
+class PosixTexture9;
 class PosixBufferStorage;
 class PosixSurface9;
 class IDirect3DSurface9;
@@ -44,6 +46,14 @@ public:
         /// The GL texture for a 2D image (a texture level or a standalone surface's pixels), re-uploaded
         /// when the image's version changed.  0 with the reason for a format GLES cannot store.
         GLuint Texture(PosixImage &image, std::string &refusal);
+
+        /// The GL texture for a D3D9 texture's whole mip chain: every level it holds is uploaded, and the
+        /// chain is made complete the way D3D9 makes it (AUTOGENMIPMAP, or the levels the loader gave).
+        GLuint Texture(PosixTexture9 &texture, std::string &refusal);
+
+        /// Whether the driver takes compressed textures at all.  A format it does not take is decoded on
+        /// the CPU to RGBA8, which is the same image, never a different one.
+        bool Compressed_Textures() const { return S3TC; }
 
         /// The GL buffer for a vertex or index buffer's storage, re-uploaded when the version changed.
         /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER.
@@ -116,15 +126,18 @@ private:
         std::map<const PosixBufferStorage *, BufferEntry> Buffers;
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
         std::map<const PosixImage *, GLuint> BlitTargets;
+        /// Writes one level of a chain into the bound texture.
+        void Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage);
+        /// The sampler swizzle that gives the D3D9 channel order back to a format GLES stores differently.
+        void Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &storage);
+        /// The shared upload of a level and, for a texture, the levels after it.
+        GLuint Chain(PosixTexture9 *texture, PosixImage &first, std::string &refusal);
+
+        bool S3TC;
         unsigned Uploads;
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;
 
 };
-
-/// D3DFORMAT to the GLES storage for a texture or surface: false with the reason for a format GLES
-/// cannot hold.  Exposed for its test.
-bool Gles_Format(D3DFORMAT format, GLenum &internal, GLenum &external, GLenum &type, bool &compressed,
-        std::string &refusal);
 
 #endif // GLESRESOURCES_H

@@ -143,6 +143,8 @@ public:
 
 	PosixImage &level( unsigned int index ) { return m_levels[index]; }
 	unsigned int levelCount() const { return (unsigned int)m_levels.size(); }
+	RenderUInt32 usage() const { return m_info.usage; }
+	D3DFORMAT format() const { return m_levels.empty() ? D3DFMT_UNKNOWN : m_levels[0].format(); }
 
 protected:
 	virtual ~PosixTexture9();

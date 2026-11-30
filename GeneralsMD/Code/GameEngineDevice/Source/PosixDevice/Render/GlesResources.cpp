@@ -11,58 +11,26 @@
 #include <stdio.h>
 #include <string.h>
 
-bool Gles_Format(D3DFORMAT format, GLenum &internal, GLenum &external, GLenum &type, bool &compressed,
-        std::string &refusal)
+namespace {
+
+/// The driver's answer about S3TC.  Both the entry point and the extension have to be there: a driver
+/// that exports glCompressedTexImage2D but not the format extension rejects the upload.
+bool compressed_textures(const GlesApi &api)
 {
-        compressed = false;
-        switch (format) {
-        case D3DFMT_A8R8G8B8:
-        case D3DFMT_X8R8G8B8:
-                internal = GL_RGBA8;
-                external = GL_BGRA;
-                type = GL_UNSIGNED_BYTE;
-                return true;
-        case D3DFMT_A4R4G4B4:
-                internal = GL_RGBA4;
-                external = GL_BGRA;
-                type = GL_UNSIGNED_SHORT_4_4_4_4_REV;
-                return true;
-        case D3DFMT_A1R5G5B5:
-                internal = GL_RGB5_A1;
-                external = GL_BGRA;
-                type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
-                return true;
-        case D3DFMT_R5G6B5:
-                internal = GL_RGB565;
-                external = GL_RGB;
-                type = GL_UNSIGNED_SHORT_5_6_5;
-                return true;
-        case D3DFMT_A8:
-                internal = GL_R8;
-                external = GL_RED;
-                type = GL_UNSIGNED_BYTE;
-                return true;
-        case D3DFMT_DXT1:
-                internal = GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
-                compressed = true;
-                return true;
-        case D3DFMT_DXT3:
-                internal = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
-                compressed = true;
-                return true;
-        case D3DFMT_DXT5:
-                internal = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-                compressed = true;
-                return true;
-        default:
-                refusal = "a texture format the GLES backend does not store";
+        if (api.CompressedTexImage2D == NULL) {
                 return false;
         }
+        const GLubyte *extensions = api.GetString != NULL ? api.GetString(GL_EXTENSIONS) : NULL;
+        const char *list = extensions != NULL ? (const char *)extensions : "";
+        return Gles_Extensions_Contain(list, "GL_EXT_texture_compression_s3tc");
 }
+
+} // namespace
 
 GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Api(api),
         State(state),
+        S3TC(compressed_textures(api)),
         Uploads(0),
         UploadedBytes(0),
         UploadedBufferBytes(0)
@@ -107,35 +75,96 @@ void GlesResources::Release_All()
         BlitTargets.clear();
 }
 
-GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
+void GlesResources::Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &storage)
 {
-        GLenum internal = 0, external = 0, type = 0;
-        bool compressed = false;
-        if (!Gles_Format(image.format(), internal, external, type, compressed, refusal)) {
+        if (!storage.Swizzle) {
+                return;
+        }
+        State.BindTexture2D(0, texture);
+        // Per texture object and set once, so it goes straight to the driver: the state cache keys the
+        // four sampler parameters that change per draw, and the swizzle is not one of them.
+        Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, storage.Swizzle_Channels[0]);
+        Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, storage.Swizzle_Channels[1]);
+        Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, storage.Swizzle_Channels[2]);
+        Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, storage.Swizzle_Channels[3]);
+}
+
+void GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage)
+{
+        const GLsizei width = (GLsizei)image.width();
+        const GLsizei height = (GLsizei)image.height();
+        if (storage.Compressed) {
+                Api.CompressedTexImage2D(GL_TEXTURE_2D, (GLint)level, storage.Internal, width, height, 0,
+                        (GLsizei)image.size(), image.bytes());
+                return;
+        }
+        if (!storage.Decode) {
+                Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
+                        storage.External, storage.Type, image.bytes());
+                return;
+        }
+        // A compressed format on a driver without S3TC: the blocks are decoded to the RGBA8 they name,
+        // which is the image D3D9's sampler would have produced.
+        std::vector<unsigned char> rgba;
+        if (!Gles_Texture_Decode_DXT(image.format(), image.bytes(), image.width(), image.height(), rgba)) {
+                return;
+        }
+        Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                &rgba[0]);
+}
+
+GLuint GlesResources::Chain(PosixTexture9 *texture, PosixImage &first, std::string &refusal)
+{
+        Gles_Texture_Storage storage;
+        if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
                 return 0;
         }
-        TextureEntry &entry = Textures[&image];
+        const unsigned levels = texture != NULL ? texture->levelCount() : 1;
+        const bool autogen = texture != NULL && (texture->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0;
+        const Gles_Mip_Plan plan = Gles_Mip_Plan_Of(levels, first.width(), first.height(), autogen);
+
+        TextureEntry &entry = Textures[&first];
         if (entry.Texture == 0) {
                 Api.GenTextures(1, &entry.Texture);
                 State.BindTexture2D(0, entry.Texture);
                 State.TextureParameters(0, entry.Texture, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+                Apply_Swizzle(entry.Texture, storage);
+                // The end of the chain is what makes a mipmapped min filter complete, and a chain that
+                // stops at level 0 says so here rather than sampling black through an incomplete one.
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
                 entry.Version = ~0u;
         }
-        if (entry.Version != image.version()) {
+        if (entry.Version != first.version()) {
                 State.BindTexture2D(0, entry.Texture);
                 State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
-                if (compressed) {
-                        Api.CompressedTexImage2D(GL_TEXTURE_2D, 0, internal, (GLsizei)image.width(),
-                                (GLsizei)image.height(), 0, (GLsizei)image.size(), image.bytes());
-                } else {
-                        Api.TexImage2D(GL_TEXTURE_2D, 0, (GLint)internal, (GLsizei)image.width(), (GLsizei)image.height(),
-                                0, external, type, image.bytes());
+                unsigned bytes = 0;
+                for (unsigned level = 0; level < plan.Uploaded; ++level) {
+                        PosixImage &image = texture != NULL ? texture->level(level) : first;
+                        Upload_Level(image, level, storage);
+                        bytes += (unsigned)image.size();
                 }
-                entry.Version = image.version();
+                if (plan.Generate && Api.GenerateMipmap != NULL) {
+                        Api.GenerateMipmap(GL_TEXTURE_2D);
+                }
+                entry.Version = first.version();
                 ++Uploads;
-                UploadedBytes += image.size();
+                UploadedBytes += bytes;
         }
         return entry.Texture;
+}
+
+GLuint GlesResources::Texture(PosixImage &image, std::string &refusal)
+{
+        return Chain(NULL, image, refusal);
+}
+
+GLuint GlesResources::Texture(PosixTexture9 &texture, std::string &refusal)
+{
+        if (texture.levelCount() == 0) {
+                refusal = "a texture with no levels";
+                return 0;
+        }
+        return Chain(&texture, texture.level(0), refusal);
 }
 
 GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target)
@@ -288,15 +317,18 @@ bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
                 refusal = "the surface was never drawn into";
                 return false;
         }
-        GLenum internal = 0, external = 0, type = 0;
-        bool compressed = false;
-        if (!Gles_Format(image.format(), internal, external, type, compressed, refusal) || compressed) {
+        Gles_Texture_Storage storage;
+        if (!Gles_Texture_Storage_Of(image.format(), S3TC, storage, refusal) || storage.Compressed
+                || storage.Decode) {
                 if (refusal.empty()) refusal = "a compressed surface cannot be read back";
                 return false;
         }
         State.BindFramebuffer(it->second.Framebuffer);
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
-        Api.ReadPixels(0, 0, (GLsizei)image.width(), (GLsizei)image.height(), external, type, image.bytes());
+        // The bytes read back are the bytes that were uploaded - a channel swizzle is a sampler state,
+        // not a change of storage - so a surface's CPU image keeps D3D9's own layout.
+        Api.ReadPixels(0, 0, (GLsizei)image.width(), (GLsizei)image.height(), storage.External, storage.Type,
+                image.bytes());
         State.BindFramebuffer(0);
         // Both copies now hold the same pixels, so the texture needs no upload of what it already is.
         image.markWritten();

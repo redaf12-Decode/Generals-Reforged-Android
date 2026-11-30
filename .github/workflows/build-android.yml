@@ -284,6 +284,20 @@ jobs:
           # noise layers, the roads and the water are the ones that went missing.
           bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-tests.log
 
+      - name: Run the GLES texture storage host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The D3D9 texture formats and mip chains as GLES storage: which GL internal format holds a
+          # format, which channels the sampler reads back through the swizzle, how far a chain reaches,
+          # and what a DXT block decodes to when the driver has no S3TC.  The three failures this
+          # catches are invisible on a phone: L8/A8L8/DXT2/DXT4 refused at upload (no texture at all
+          # for the shroud, the cloud layers and the water's noise), a one-level texture sampled
+          # through an incomplete mip chain (black), and A8R8G8B8 uploaded as RGBA with no swizzle
+          # (red and blue exchanged).
+          bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |

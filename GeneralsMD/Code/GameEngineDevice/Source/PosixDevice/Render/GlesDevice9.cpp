@@ -572,19 +572,28 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                 // set where the program is used, not on every draw that uses it.
                 IDirect3DBaseTexture9 *texture = Textures[stage];
                 GLuint name = 0;
+                bool filtered = false;
                 if (texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
                         PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
                         std::string refusal;
-                        name = Resources->Texture(posix->level(0), refusal);
+                        name = Resources->Texture(*posix, refusal);
                         if (name == 0) {
                                 ++Refusals[refusal];
+                        } else {
+                                // D3D9 clamps a mip filter to the levels the texture has, which is why a
+                                // one-level texture still draws with one; GLES would sample an incomplete
+                                // chain instead - black - so the same clamp is made here.
+                                filtered = Gles_Mip_Plan_Of(posix->levelCount(), posix->level(0).width(),
+                                        posix->level(0).height(),
+                                        (posix->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0).Filtered;
                         }
                 }
                 State.BindTexture2D((GLint)stage, name);
                 if (name != 0) {
                         const RenderUInt32 *sampler = SamplerStates[stage];
+                        const bool mip = filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
                         State.TextureParameters((GLint)stage, name,
-                                (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE),
+                                (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], mip),
                                 (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false),
                                 (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]),
                                 (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]));
@@ -992,16 +1001,17 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
                 }
                 State.BindFramebuffer(framebuffer);
         }
-        GLenum internal = 0, external = 0, type = 0;
-        bool compressed = false;
+        Gles_Texture_Storage storage;
         std::string refusal;
-        if (!Gles_Format(source.format(), internal, external, type, compressed, refusal) || compressed) {
+        if (!Gles_Texture_Storage_Of(source.format(), Resources->Compressed_Textures(), storage, refusal)
+                || storage.Compressed || storage.Decode) {
                 State.BindFramebuffer(0);
                 return D3DERR_INVALIDCALL;
         }
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
         const double started = now_seconds();
-        api.ReadPixels(0, 0, (GLsizei)source.width(), (GLsizei)source.height(), external, type, target.bytes());
+        api.ReadPixels(0, 0, (GLsizei)source.width(), (GLsizei)source.height(), storage.External, storage.Type,
+                target.bytes());
         ++FrameWork.Readbacks;
         FrameWork.ReadbackBytes += source.width() * source.height() * 4;
         FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
@@ -1040,12 +1050,12 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         PosixSurface9 *to = static_cast<PosixSurface9 *>(dest);
         PosixImage &source_image = from->image();
         PosixImage &dest_image = to->image();
-        GLenum sourceInternal = 0, sourceExternal = 0, sourceType = 0, destInternal = 0, destExternal = 0, destType = 0;
-        bool sourceCompressed = false, destCompressed = false;
+        Gles_Texture_Storage sourceStorage, destStorage;
         std::string refusal;
-        if (!Gles_Format(source_image.format(), sourceInternal, sourceExternal, sourceType, sourceCompressed, refusal)
-                || !Gles_Format(dest_image.format(), destInternal, destExternal, destType, destCompressed, refusal)
-                || sourceCompressed || destCompressed || sourceInternal != destInternal) {
+        if (!Gles_Texture_Storage_Of(source_image.format(), Resources->Compressed_Textures(), sourceStorage, refusal)
+                || !Gles_Texture_Storage_Of(dest_image.format(), Resources->Compressed_Textures(), destStorage, refusal)
+                || sourceStorage.Compressed || destStorage.Compressed || sourceStorage.Decode || destStorage.Decode
+                || sourceStorage.Internal != destStorage.Internal) {
                 return false;
         }
 
