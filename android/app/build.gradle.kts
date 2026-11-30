@@ -151,6 +151,14 @@ kotlin {
 // inferred from the JVM's working directory.
 tasks.withType<Test>().configureEach {
     systemProperty("zerohour.module.dir", projectDir.absolutePath)
+    // One JVM per test class.  Robolectric isolates each class in its own sandbox but keeps them in
+    // one process, and a Compose test that ends while a frame is still being awaited leaves the
+    // shared frame clock non-idle: the Compose classes that run last in a full run then time out
+    // ("Compose did not get idle after N attempts in 60 SECONDS") on a run that is otherwise green.
+    // It reproduces roughly once in four full runs and never when those classes run alone, which is
+    // what points at shared process state rather than at those classes.  A fork per class costs a
+    // few seconds each and removes the state they share.
+    forkEvery = 1
 }
 
 dependencies {
