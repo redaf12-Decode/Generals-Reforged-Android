@@ -361,6 +361,6 @@ jobs:
             echo "Play reports that this is a test build instead of starting the game."
             echo
             echo '```'
-            cat artifacts/test-apk-validation.txt
+            cat android/artifacts/test-apk-validation.txt
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
