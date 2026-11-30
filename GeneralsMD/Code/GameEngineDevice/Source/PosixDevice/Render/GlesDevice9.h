@@ -29,6 +29,7 @@
 
 #include "PosixDevice9.h"
 #include "GlesContext.h"
+#include "GlesMilestones.h"
 #include "GlesProfiler.h"
 #include "GlesResources.h"
 #include "GlesShaders.h"
@@ -54,6 +55,10 @@ public:
         /// The context, for the probe's identity strings.
         const GlesContext &Context() const { return Gl; }
 
+        /// What the session's start proved: which firsts happened, and whether a swap returned.
+        /// Not a frame counter - see GlesMilestones for what each number is and is not.
+        const GlesMilestones &Start_Milestones() const { return Milestones; }
+
         RenderResult Gpu_Draw(const DrawCall &call) override;
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
@@ -77,6 +82,9 @@ private:
                 const SdlVertexConstants &vertex, const SdlPixelConstants &pixel);
         void Bind_Textures(const GlesProgram &program);
         bool Ensure_Context(std::string &refusal);
+        /// The frame the device is building: presents are counted as they are entered, so between
+        /// one present and the next the frame under construction is the count plus one.
+        unsigned long long Current_Frame() const { return (unsigned long long)PresentCount + 1; }
         bool Is_Gpu_Surface(IDirect3DSurface9 *surface) const;
         /// A render-target copy kept on the GPU with glBlitFramebuffer.  False when the source, the
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
@@ -96,6 +104,15 @@ private:
         void Make_Constant_Buffers();
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
+        /// Prints a milestone once, to stderr and - on Android - to the launcher's log tag.
+        void Milestone(const GlesMilestone &line);
+        /// A context became current: on the first one and on each re-creation after a loss.
+        void Report_Context_Ready(const char *how);
+        /// Reads a few blocks of the frame that is about to be swapped: is there anything but black?
+        /// One-shot by contract - called while the frame sample is armed, never per frame.
+        bool Sample_Frame(std::string &text);
+        /// A refusal from the draw path: the shared counter, and the first of each reason named once.
+        void Refuse(const std::string &reason);
 
         GlesContext Gl;
         /// The one state cache: every state change and binding in this backend goes through it.
@@ -164,6 +181,14 @@ private:
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;
+
+        GlesMilestones Milestones;
+        /// Counts the contexts this device has made current, so a recovery is not read as the first.
+        unsigned ContextSerial;
+        /// Armed by Reset, disarmed by the next present: one sample per context, never per frame.
+        bool FrameSampleArmed;
+        /// How many surface resets the device has made: a recovery is the second or later one.
+        unsigned Resets;
 };
 
 #endif // GLESDEVICE9_H

@@ -298,6 +298,28 @@ jobs:
           # (red and blue exchanged).
           bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-tests.log
 
+      - name: Run the first-frame milestone host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # What a session's start can prove about the picture: a draw asked for, a draw submitted and
+          # a swap returned are three different facts, and only the last says a frame was handed over.
+          # The test also fixes the stage tokens the log and the launcher's journal match on, so a
+          # renamed stage cannot make a stage that happened read as one that did not.
+          bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh 2>&1 | tee logs/gles-milestones-tests.log
+
+      - name: Run the 2D probe host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The 2D shapes the interface is made of - a fill, a filled progress bar, an outline, an
+          # image, a glyph, a blended panel, a viewport - as a plan with the pixels each case
+          # promises, checked before the device draws them.  A bar whose fill sample is outside the
+          # fill, or a blend that is not the blend, fails here rather than on a phone's screen.
+          bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh 2>&1 | tee logs/gles-probe2d-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |

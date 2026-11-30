@@ -12,8 +12,35 @@
 
 #include <SDL3/SDL.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(ZH_PLATFORM_ANDROID)
+#include <android/log.h>
+/// The milestone lines go where the rest of the renderer's logs go: logcat under the launcher's
+/// tag, and stderr for a desktop harness.  Nothing here is per-frame beyond the counters.
+extern "C" void AndroidRunStage(const char *state, const char *detail);
+#define GLES_RUN_STAGE(state, detail) AndroidRunStage(state, detail)
+static void Gles_Log(const char *format, ...)
+{
+        char text[1024];
+        va_list arguments;
+        va_start(arguments, format);
+        vsnprintf(text, sizeof(text), format, arguments);
+        va_end(arguments);
+        __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", "%s", text);
+        fprintf(stderr, "%s", text);
+}
+#else
+#define GLES_RUN_STAGE(state, detail) ((void)(state), (void)(detail))
+static void Gles_Log(const char *format, ...)
+{
+        va_list arguments;
+        va_start(arguments, format);
+        vfprintf(stderr, format, arguments);
+        va_end(arguments);
+}
+#endif
 
 namespace {
 
@@ -176,7 +203,10 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         UpVertexBuffer(0),
         UpVertexCapacity(0),
         Draws(0),
-        LossReported(false)
+        LossReported(false),
+        ContextSerial(0),
+        FrameSampleArmed(false),
+        Resets(0)
 {
 }
 
@@ -368,6 +398,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         LossReported = false;
         fprintf(stderr, "GlesDevice9: GLES context re-created, %s / %s (%s), all GL objects released\n",
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
+        Report_Context_Ready("re-created");
         // A new context has no objects; the caches hold names from the old one.
         State.Reset();
         if (Shaders != NULL) Shaders->Release_All();
@@ -601,6 +632,71 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
         }
 }
 
+void GlesDevice9::Milestone(const GlesMilestone &line)
+{
+        if (!line.Text.empty()) {
+                Gles_Log("GlesDevice9: %s\n", line.Text.c_str());
+        }
+}
+
+void GlesDevice9::Report_Context_Ready(const char *how)
+{
+        ++ContextSerial;
+        // The context number is part of the line: a recovery is the second or later one, and a
+        // renderer that lost its context must not be read as a start that never had one.
+        Gles_Log("GlesDevice9: GLES_CONTEXT_READY context=%u frame=%llu how=%s renderer=%s version=%s\n",
+                ContextSerial, Current_Frame(), how != NULL ? how : "?", Gl.Renderer(), Gl.Version());
+        char details[256];
+        snprintf(details, sizeof(details), "context=%u how=%s", ContextSerial, how != NULL ? how : "?");
+        Milestones.Once(GlesStage::ContextReady, Current_Frame(), details, NULL);
+}
+
+void GlesDevice9::Refuse(const std::string &reason)
+{
+        Refuse_Draw(reason);
+        Milestones.Refused();
+        GlesMilestone line;
+        if (Milestones.Refusal(reason, Current_Frame(), Milestones.Counters(), &line)) {
+                Milestone(line);
+        }
+}
+
+bool GlesDevice9::Sample_Frame(std::string &text)
+{
+        GlesApi &api = Gl.Api();
+        if (api.ReadPixels == NULL) {
+                return false;
+        }
+        const int width = BackTarget != 0 ? (int)BackTargetWidth : (int)FrameWidth;
+        const int height = BackTarget != 0 ? (int)BackTargetHeight : (int)FrameHeight;
+        const int block = 32;
+        if (width < block || height < block) {
+                return false;
+        }
+        const int xs[3] = { 0, (width - block) / 2, width - block };
+        const int ys[3] = { 0, (height - block) / 2, height - block };
+        std::vector<unsigned char> pixels((size_t)block * (size_t)block * 4);
+        unsigned nonBlack = 0;
+        unsigned samples = 0;
+        // The frame is the one about to be swapped, so the read names the same target the present
+        // will: the offscreen frame when the surface has one, the default framebuffer otherwise.
+        api.BindFramebuffer(GL_READ_FRAMEBUFFER, BackTarget != 0 ? BackTarget : 0);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        for (unsigned row = 0; row < 3; ++row) {
+                for (unsigned column = 0; column < 3; ++column) {
+                        api.ReadPixels(xs[column], ys[row], block, block, GL_RGBA, GL_UNSIGNED_BYTE, &pixels[0]);
+                        nonBlack += Gles_Count_Non_Black(&pixels[0], (size_t)block * block, 8);
+                        samples += (unsigned)(block * block);
+                }
+        }
+        State.Invalidate_Framebuffer();
+        char line[256];
+        snprintf(line, sizeof(line), "sample: %u of %u pixels in 9 blocks of %dx%d are not black", nonBlack,
+                samples, block, block);
+        text = line;
+        return true;
+}
+
 RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 {
         if (!FrameReady) {
@@ -618,22 +714,36 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
+        // The request is counted before anything can refuse it: a draw the engine asked for and a
+        // draw the driver was given are different facts, and a refused draw is neither submitted nor
+        // silent - its reason is named once.
+        Milestones.Requested();
+        {
+                GlesMilestone requested;
+                char details[160];
+                snprintf(details, sizeof(details), "fvf=0x%x prim=%u count=%u viewport=%ux%u %s", (unsigned)FVF,
+                        (unsigned)call.Type, call.PrimitiveCount, (unsigned)Viewport.Width,
+                        (unsigned)Viewport.Height, Milestones.Counters().c_str());
+                if (Milestones.Once(GlesStage::DrawRequested, Current_Frame(), details, &requested)) {
+                        Milestone(requested);
+                }
+        }
         if (FrameCpuStart <= 0.0) {
                 FrameCpuStart = now_seconds();
         }
         if (RenderStates[D3DRS_FILLMODE] == D3DFILL_WIREFRAME) {
                 refusal = "a wireframe fill mode (GLES has none)";
-                Refuse_Draw(refusal);
+                Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (RenderStates[D3DRS_CLIPPLANEENABLE] != 0) {
                 refusal = "user clip planes";
-                Refuse_Draw(refusal);
+                Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (FVF == 0) {
                 refusal = "a vertex declaration and no FVF";
-                Refuse_Draw(refusal);
+                Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -646,13 +756,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
         if (vertexEngine != ENGINE_SHADER_NONE && pixelEngine != ENGINE_SHADER_NONE) {
                 refusal = "an engine vertex program with an engine pixel program";
-                Refuse_Draw(refusal);
+                Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
         GlesShaders::Layout layout;
         if (!GlesShaders::Vertex_Layout(FVF, layout, refusal)) {
-                Refuse_Draw("the vertex format: " + refusal);
+                Refuse("the vertex format: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -664,7 +774,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         VertexPipelineDescription vertex = {};
         Build_Combiner_Description(combiner);
         if (vertexEngine == ENGINE_SHADER_NONE && !Build_Vertex_Description(vertex, &refusal)) {
-                Refuse_Draw(refusal);
+                Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine == ENGINE_SHADER_NONE) {
@@ -681,12 +791,12 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
-                Refuse_Draw(program.Refusal);
+                Refuse(program.Refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
         if (!Bind_Target(refusal)) {
-                Refuse_Draw("the render target: " + refusal);
+                Refuse("the render target: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -742,7 +852,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         } else {
                 PosixVertexBuffer9 *buffer = static_cast<PosixVertexBuffer9 *>(Streams[0]);
                 if (buffer == NULL) {
-                        Refuse_Draw("a draw with no stream 0");
+                        Refuse("a draw with no stream 0");
                         return D3DERR_NOTAVAILABLE;
                 }
                 vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER);
@@ -759,12 +869,12 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (call.Indexed) {
                 PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
                 if (indices == NULL) {
-                        Refuse_Draw("an indexed draw with no index buffer");
+                        Refuse("an indexed draw with no index buffer");
                         return D3DERR_NOTAVAILABLE;
                 }
                 D3DINDEXBUFFER_DESC desc;
                 if (indices->GetDesc(&desc) != D3D_OK) {
-                        Refuse_Draw("an index buffer with no description");
+                        Refuse("an index buffer with no description");
                         return D3DERR_NOTAVAILABLE;
                 }
                 const GLenum type = desc.Format == D3DFMT_INDEX32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
@@ -774,7 +884,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
                 if (call.BaseVertex != 0) {
                         if (api.DrawElementsBaseVertex == NULL) {
-                                Refuse_Draw("an indexed draw with a base vertex on a driver without ES 3.2");
+                                Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
                                 return D3DERR_NOTAVAILABLE;
                         }
                         api.DrawElementsBaseVertex(mode, (GLsizei)reads, type, offset, call.BaseVertex);
@@ -807,6 +917,19 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++Draws;
         ++DrawsRecorded;
         ++FrameWork.Draws;
+        Milestones.Submitted();
+        {
+                GlesMilestone submitted;
+                std::string details = "program=";
+                // The program's own key is its identity: two draws with the same key took the same
+                // pipeline, and a first draw on the wrong one is readable from this line.
+                details += program.Key.size() > 120 ? program.Key.substr(0, 120) + "..." : program.Key;
+                details += " ";
+                details += Milestones.Counters();
+                if (Milestones.Once(GlesStage::DrawSubmitted, Current_Frame(), details, &submitted)) {
+                        Milestone(submitted);
+                }
+        }
         if (call.Indexed) {
                 ++FrameWork.IndexedDraws;
         }
@@ -848,8 +971,19 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         if (bits == 0) {
                 return D3D_OK;
         }
+        Milestones.Cleared();
+        {
+                GlesMilestone cleared;
+                char details[192];
+                const bool backBuffer = RenderTargets[0] == BackBuffer;
+                snprintf(details, sizeof(details), "target=%s colour=0x%08x flags=0x%x %s",
+                        backBuffer ? "backbuffer" : "render-target", (unsigned)color, (unsigned)flags,
+                        Milestones.Counters().c_str());
+                if (Milestones.Once(GlesStage::FirstClear, Current_Frame(), details, &cleared)) {
+                        Milestone(cleared);
+                }
+        }
         if (count == 0) {
-                api.Clear(bits);
                 return D3D_OK;
         }
         State.ScissorTest(true);
@@ -890,6 +1024,21 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
         }
         const double swapStart = now_seconds();
         const double cpuMilliseconds = FrameCpuStart > 0.0 ? (swapStart - FrameCpuStart) * 1000.0 : 0.0;
+        // Entering Present is not presenting: the counters tell the two apart, and so does the log.
+        Milestones.Present_Entered();
+        {
+                GlesMilestone begun;
+                if (Milestones.Once(GlesStage::PresentBegin, Current_Frame(), Milestones.Counters(), &begun)) {
+                        Milestone(begun);
+                }
+        }
+        // One sample per context, taken here and nowhere else: a read-back of the frame that is
+        // about to be handed over, to tell "drew something" from "drew black".  Never per frame.
+        std::string sample;
+        if (FrameSampleArmed) {
+                FrameSampleArmed = false;
+                Sample_Frame(sample);
+        }
         if (Back_Target() != 0) {
                 // The frame is not the surface's size: one scaled blit puts it on the default
                 // framebuffer, which is what Swap presents.  Every pixel is written, so the
@@ -912,6 +1061,28 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
         Collect_Counters();
         ++PresentCount;
         Gl.Swap();
+        // The swap returned.  This is the furthest the device can see: it says the picture was
+        // handed to the display, not that the display is showing it, and the sample says whether
+        // what was handed over had anything but black in it.
+        Milestones.Swap_Returned();
+        {
+                GlesMilestone returned;
+                std::string details = Milestones.Counters();
+                if (!sample.empty()) {
+                        details += "; ";
+                        details += sample;
+                }
+                if (Milestones.Once(GlesStage::PresentReturned, PresentCount, details, &returned)) {
+                        Milestone(returned);
+                        // The launcher's journal takes its FIRST_FRAME_PRESENTED from here and from
+                        // nowhere in Java: a frame the device finished and swapped, not an init that
+                        // returned.
+                        GLES_RUN_STAGE("FIRST_FRAME_PRESENTED", returned.Text.c_str());
+                } else if (!sample.empty()) {
+                        Gles_Log("GlesDevice9: PRESENT_RETURNED frame=%u after a reset: %s\n", PresentCount,
+                                sample.c_str());
+                }
+        }
         const double swapEnd = now_seconds();
         Profiler.End_Frame(cpuMilliseconds, (swapEnd - swapStart) * 1000.0, swapEnd);
         FrameWork.Clear();
@@ -963,6 +1134,15 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         Posix_Bind(DepthStencil, DepthSurface);
         fprintf(stderr, "GlesDevice9: surface reset to %ux%u%s\n", Parameters.BackBufferWidth,
                 Parameters.BackBufferHeight, depth != NULL ? " with depth" : "");
+        // Every reset is a fresh claim to draw: the frame sample is armed again, because the first
+        // frame after a reset is exactly the frame a context recovery has to prove.
+        FrameSampleArmed = true;
+        Gles_Log("GlesDevice9: GLES_DEVICE_READY frame=%llu reset=%u %ux%u format=0x%x depth=%s\n",
+                Current_Frame(), ++Resets, Parameters.BackBufferWidth, Parameters.BackBufferHeight,
+                (unsigned)format, depth != NULL ? "yes" : "none");
+        if (Gl.Current() && ContextSerial == 0) {
+                Report_Context_Ready("first");
+        }
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
         Release_Back_Target();

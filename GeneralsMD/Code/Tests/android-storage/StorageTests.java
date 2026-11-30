@@ -850,6 +850,21 @@ public final class StorageTests {
                 killedSession != null && killedSession.outcome(true)
                         == GameRunJournal.Outcome.RUNNING, killedSession);
 
+        // A loop that iterates without presenting a frame is not a frame: the journal must not
+        // claim one, because the launcher would then report a picture nobody saw.
+        File loopOnly = tempDirectory("zh-session-loop-only");
+        GameRunJournal.record(loopOnly, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(loopOnly, GameRunJournal.NATIVE_MAIN_ENTERED, gamePid, run, "SDL_main");
+        GameRunJournal.record(loopOnly, GameRunJournal.ENGINE_READY, gamePid, run, "ready");
+        GameRunJournal.record(loopOnly, GameRunJournal.RUNNING, gamePid, run,
+                "the engine's main loop is iterating; 0 frame(s) presented");
+        GameRunJournal.Session loopSession = GameRunJournal.session(loopOnly);
+        check("a loop that presented nothing has not reached a first frame",
+                loopSession != null && loopSession.reachedRunning && !loopSession.reachedFirstFrame,
+                loopSession);
+        check("a loop that presented nothing is still not a failed start",
+                loopSession != null && !loopSession.outcome(false).isStartupFailure(), loopSession);
+
         // A genuine failure keeps its reason, even with DESTROYED written after it.
         File failed = tempDirectory("zh-session-failed");
         GameRunJournal.record(failed, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");

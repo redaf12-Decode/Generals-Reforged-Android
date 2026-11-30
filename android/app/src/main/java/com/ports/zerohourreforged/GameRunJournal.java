@@ -190,6 +190,8 @@ public final class GameRunJournal {
         public final Run terminal;
         public final boolean reachedNativeMain;
         public final boolean reachedEngineReady;
+        /** A frame reached the display.  Only FIRST_FRAME_PRESENTED sets it: a loop that iterates
+         *  without presenting anything is reachedRunning and not this. */
         public final boolean reachedFirstFrame;
         public final boolean reachedRunning;
 
@@ -367,7 +369,9 @@ public final class GameRunJournal {
                     || RUNNING.equals(run.state)) {
                 engineReady = true;
             }
-            if (FIRST_FRAME_PRESENTED.equals(run.state) || RUNNING.equals(run.state)) {
+            // A frame is claimed by the frame, not by the loop: RUNNING says the engine iterates,
+            // which it can do without handing the display a picture.
+            if (FIRST_FRAME_PRESENTED.equals(run.state)) {
                 firstFrame = true;
             }
             if (RUNNING.equals(run.state)) {
