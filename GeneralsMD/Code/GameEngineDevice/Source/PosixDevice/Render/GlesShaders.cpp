@@ -498,77 +498,22 @@ int sampler_stage(const char *name)
 
 } // namespace
 
-struct GlesShaders::Memo
-{
-        enum { SLOTS = 4 };
-        struct Entry
-        {
-                bool Used;
-                int VertexEngine;
-                int PixelEngine;
-                VertexPipelineDescription Vertex;
-                CombinerDescription Combiner;
-                const GlesProgram *Result;
-        } Slots[SLOTS];
-        unsigned Next;
-
-        Memo() : Next(0)
-        {
-                memset(Slots, 0, sizeof(Slots));
-        }
-
-        void Clear()
-        {
-                memset(Slots, 0, sizeof(Slots));
-                Next = 0;
-        }
-
-        /// The same description pair, byte for byte.  Every description is built with a memset first,
-        /// so its padding is part of what it means and memcmp is exact.
-        const GlesProgram *Find(int vertexEngine, const VertexPipelineDescription &vertex, int pixelEngine,
-                const CombinerDescription &combiner) const
-        {
-                for (unsigned slot = 0; slot < SLOTS; ++slot) {
-                        const Entry &entry = Slots[slot];
-                        if (entry.Used && entry.VertexEngine == vertexEngine && entry.PixelEngine == pixelEngine
-                                && memcmp(&entry.Vertex, &vertex, sizeof(vertex)) == 0
-                                && memcmp(&entry.Combiner, &combiner, sizeof(combiner)) == 0) {
-                                return entry.Result;
-                        }
-                }
-                return NULL;
-        }
-
-        void Remember(int vertexEngine, const VertexPipelineDescription &vertex, int pixelEngine,
-                const CombinerDescription &combiner, const GlesProgram *result)
-        {
-                Entry &entry = Slots[Next];
-                Next = (Next + 1) % SLOTS;
-                entry.Used = true;
-                entry.VertexEngine = vertexEngine;
-                entry.PixelEngine = pixelEngine;
-                entry.Vertex = vertex;
-                entry.Combiner = combiner;
-                entry.Result = result;
-        }
-};
-
 GlesShaders::GlesShaders(GlesApi &api) :
-        Quick(new Memo()),
-        QuickHits(0),
-        QuickMisses(0),
         Api(api),
         Built(0),
         Refused(0),
-        CompileMs(0.0)
+        Found(0),
+        LookupMs(0.0),
+        GenerateMs(0.0),
+        TranslateMs(0.0),
+        CompileMs(0.0),
+        LinkMs(0.0)
 {
 }
 
 GlesShaders::~GlesShaders()
 {
         Release_All();
-        delete Quick;
-        Quick = NULL;
 }
 
 void GlesShaders::Release_All()
@@ -579,8 +524,8 @@ void GlesShaders::Release_All()
                 }
         }
         Programs.clear();
-        // The memo holds pointers into the map, so it cannot outlive its contents.
-        if (Quick != NULL) Quick->Clear();
+        // The cache holds pointers into the map, so it cannot outlive its contents.
+        Quick.Clear();
 }
 
 const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDescription &vertex,
@@ -589,12 +534,16 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         const bool engineVertex = vertexEngine >= 0;
         const bool enginePixel = pixelEngine >= 0;
 
-        const GlesProgram *memoized = Quick->Find(vertexEngine, vertex, pixelEngine, combiner);
+        // The hot path: the key's own bytes, hashed, compared against the cache.  No string, no
+        // allocation, and the description an engine half was handed is not part of it.
+        const Uint64 lookupStart = SDL_GetTicksNS();
+        GlesProgramKey identity;
+        Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
+        const GlesProgram *memoized = Quick.Find(identity);
+        LookupMs += (double)(SDL_GetTicksNS() - lookupStart) / 1.0e6;
         if (memoized != NULL) {
-                ++QuickHits;
                 return *memoized;
         }
-        ++QuickMisses;
 
         std::string vertexKey;
         if (engineVertex) {
@@ -614,20 +563,19 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
 
         std::map<std::string, GlesProgram>::iterator existing = Programs.find(key);
         if (existing != Programs.end()) {
-                Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &existing->second);
+                // Already compiled: the table was emptied by a context change, the programs were not.
+                ++Found;
+                Quick.Insert(identity, &existing->second);
                 return existing->second;
         }
 
-        std::string vertexText, pixelText, refusal;
+        std::string vertexText, pixelText, refusal, vertexHlsl, pixelHlsl;
         bool ok = true;
+        const Uint64 generateStart = SDL_GetTicksNS();
         if (engineVertex) {
-                std::string hlsl;
-                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, hlsl, VERTEX_SHADER_TARGET_SDL3_GPU)) {
+                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_SDL3_GPU)) {
                         refusal = std::string("no GLES transcription for the engine vertex program ")
                                 + EngineShader_Name((EngineShaderProgram)vertexEngine);
-                        ok = false;
-                } else if (!translate_hlsl(hlsl, true, vertexText, refusal)) {
-                        refusal = "engine vertex program: " + refusal;
                         ok = false;
                 }
         } else if (!Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal)) {
@@ -635,33 +583,45 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         }
         if (ok) {
                 if (enginePixel) {
-                        std::string hlsl;
-                        if (!EngineShader_Pixel_Program((EngineShaderProgram)pixelEngine, combiner.PixelPipeline, hlsl,
+                        if (!EngineShader_Pixel_Program((EngineShaderProgram)pixelEngine, combiner.PixelPipeline, pixelHlsl,
                                 COMBINER_SHADER_TARGET_SDL3_GPU)) {
                                 refusal = std::string("no GLES transcription for the engine pixel program ")
                                         + EngineShader_Name((EngineShaderProgram)pixelEngine);
-                                ok = false;
-                        } else if (!translate_hlsl(hlsl, false, pixelText, refusal)) {
-                                refusal = "engine pixel program: " + refusal;
                                 ok = false;
                         }
                 } else if (!Gles_Fixed_Function_Pixel_GLSL(combiner, pixelText, refusal)) {
                         ok = false;
                 }
         }
+        GenerateMs += (double)(SDL_GetTicksNS() - generateStart) / 1.0e6;
+
+        if (ok && (engineVertex || enginePixel)) {
+                const Uint64 translateStart = SDL_GetTicksNS();
+                if (engineVertex && !translate_hlsl(vertexHlsl, true, vertexText, refusal)) {
+                        refusal = "engine vertex program: " + refusal;
+                        ok = false;
+                }
+                if (ok && enginePixel && !translate_hlsl(pixelHlsl, false, pixelText, refusal)) {
+                        refusal = "engine pixel program: " + refusal;
+                        ok = false;
+                }
+                TranslateMs += (double)(SDL_GetTicksNS() - translateStart) / 1.0e6;
+        }
 
         if (!ok) {
+                // Kept, not retried: a description the generator or the translator refuses is refused
+                // once, and every later draw asking for it reads the reason from the cache.
                 GlesProgram refused;
                 refused.Key = key;
                 refused.Refusal = refusal;
                 ++Refused;
                 fprintf(stderr, "GlesShaders: program %s refused: %s\n", key.c_str(), refusal.c_str());
                 GlesProgram &stored = Programs[key] = refused;
-                Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &stored);
+                Quick.Insert(identity, &stored);
                 return stored;
         }
         GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel);
-        Quick->Remember(vertexEngine, vertex, pixelEngine, combiner, &made);
+        Quick.Insert(identity, &made);
         return made;
 }
 
@@ -699,12 +659,14 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         GlesProgram &program = Programs[key];
         program.Key = key;
         program.Program = 0;
-        const Uint64 start = SDL_GetTicksNS();
         GLuint linked = Api.CreateProgram();
         std::string log;
         bool ok = linked != 0;
+        const Uint64 compileStart = SDL_GetTicksNS();
         if (ok) ok = Compile_Stage(linked, GL_VERTEX_SHADER, vertex_text, log);
         if (ok) ok = Compile_Stage(linked, GL_FRAGMENT_SHADER, pixel_text, log);
+        CompileMs += (double)(SDL_GetTicksNS() - compileStart) / 1.0e6;
+        const Uint64 linkStart = SDL_GetTicksNS();
         if (ok) {
                 Api.LinkProgram(linked);
                 GLint status = 0;
@@ -720,8 +682,8 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                         ok = false;
                 }
         }
-        CompileMs += (double)(SDL_GetTicksNS() - start) / 1.0e6;
         if (!ok) {
+                LinkMs += (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
                 if (linked != 0) Api.DeleteProgram(linked);
                 program.Refusal = log.empty() ? "the driver refused the program" : log;
                 ++Refused;
@@ -731,6 +693,7 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         }
         program.Program = linked;
         Introspect(program, engine_vertex, engine_pixel);
+        LinkMs += (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
         ++Built;
         return program;
 }

@@ -163,6 +163,15 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         LastTextureBytes(0),
         LastBufferBytes(0),
         LastProgramsBuilt(0),
+        LastProgramLookups(0),
+        LastProgramHits(0),
+        LastProgramMisses(0),
+        LastProgramMapHits(0),
+        LastProgramLookupMs(0.0),
+        LastProgramGenerateMs(0.0),
+        LastProgramTranslateMs(0.0),
+        LastProgramCompileMs(0.0),
+        LastProgramLinkMs(0.0),
         FrameCpuStart(0.0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
@@ -173,10 +182,18 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
 
 GlesDevice9::~GlesDevice9()
 {
-        unsigned built = 0, refused = 0;
+        unsigned built = 0, refused = 0, unique = 0, entries = 0, capacity = 0, probes = 0, growths = 0;
+        unsigned lookups = 0, hits = 0;
         if (Shaders != NULL) {
                 built = Shaders->Programs_Built();
                 refused = Shaders->Programs_Refused();
+                unique = Shaders->Unique_Programs();
+                entries = Shaders->Cache_Entries();
+                capacity = Shaders->Cache_Capacity();
+                probes = Shaders->Cache_Probes();
+                growths = Shaders->Cache_Growths();
+                lookups = Shaders->Memo_Lookups();
+                hits = Shaders->Memo_Hits();
         }
         if (Resources != NULL) {
                 Resources->Release_All();
@@ -199,6 +216,11 @@ GlesDevice9::~GlesDevice9()
         if (Draws != 0 || !Refusals.empty()) {
                 fprintf(stderr, "GlesDevice9: %u draws, %u presents, %u programs built, %u refused\n", Draws, PresentCount,
                         built, refused);
+                // What the program cache cost over the run: the lookups it answered from the table,
+                // the probes a collision cost, and the slots it needed for the programs that exist.
+                fprintf(stderr, "GlesDevice9: program cache %u of %u lookups answered, %u entries in %u slots,"
+                        " %u probes, %u rehashes, %u distinct programs\n", hits, lookups, entries, capacity,
+                        probes, growths, unique);
                 for (std::map<std::string, unsigned>::const_iterator it = Refusals.begin(); it != Refusals.end(); ++it) {
                         fprintf(stderr, "GlesDevice9:   refused %u: %s\n", it->second, it->first.c_str());
                 }
@@ -256,6 +278,28 @@ void GlesDevice9::Collect_Counters()
         if (Shaders != NULL) {
                 work.ShaderCompiles = Shaders->Programs_Built() - LastProgramsBuilt;
                 LastProgramsBuilt = Shaders->Programs_Built();
+                // The program cache's own numbers: how often a draw was answered without a text key,
+                // and where the frames that did have to build a program spent their time.
+                work.ShaderLookups = Shaders->Memo_Lookups() - LastProgramLookups;
+                work.ShaderHits = Shaders->Memo_Hits() - LastProgramHits;
+                work.ShaderMisses = Shaders->Memo_Misses() - LastProgramMisses;
+                work.ShaderMapHits = Shaders->Map_Hits() - LastProgramMapHits;
+                work.ShaderPrograms = Shaders->Unique_Programs();
+                work.ShaderRefused = Shaders->Programs_Refused();
+                work.ShaderLookupMs = Shaders->Milliseconds_Looking_Up() - LastProgramLookupMs;
+                work.ShaderGenerationMs = Shaders->Milliseconds_Generating() - LastProgramGenerateMs;
+                work.ShaderTranslationMs = Shaders->Milliseconds_Translating() - LastProgramTranslateMs;
+                work.ShaderCompilationMs = Shaders->Milliseconds_Compiling() - LastProgramCompileMs;
+                work.ShaderLinkingMs = Shaders->Milliseconds_Linking() - LastProgramLinkMs;
+                LastProgramLookups = Shaders->Memo_Lookups();
+                LastProgramHits = Shaders->Memo_Hits();
+                LastProgramMisses = Shaders->Memo_Misses();
+                LastProgramMapHits = Shaders->Map_Hits();
+                LastProgramLookupMs = Shaders->Milliseconds_Looking_Up();
+                LastProgramGenerateMs = Shaders->Milliseconds_Generating();
+                LastProgramTranslateMs = Shaders->Milliseconds_Translating();
+                LastProgramCompileMs = Shaders->Milliseconds_Compiling();
+                LastProgramLinkMs = Shaders->Milliseconds_Linking();
         }
         Profiler.Frame() = work;
 }
@@ -604,7 +648,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
 
         CombinerDescription combiner;
-        VertexPipelineDescription vertex;
+        // Zeroed rather than left to the stack: an engine vertex program's text does not depend on the
+        // description, and the program cache keys an engine half by its program id alone, but a
+        // description nobody built must still be a description of nothing rather than of whatever the
+        // previous frame left on the stack.
+        VertexPipelineDescription vertex = {};
         Build_Combiner_Description(combiner);
         if (vertexEngine == ENGINE_SHADER_NONE && !Build_Vertex_Description(vertex, &refusal)) {
                 Refuse_Draw(refusal);

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+/*
+** What a GLES program *is*: the bytes that decide its text, and nothing else.
+**
+** A draw names a program with four things - whether each half is an engine program or the
+** fixed-function generator's, the engine program's id when it is one, and the description that half
+** is generated from.  The program text depends on that and on nothing else, so this is what the
+** program cache is keyed by.
+**
+** Two properties are the whole point:
+**
+**   - only the bytes that decide the text are in the key.  A field the generator never reads cannot
+**     split one program into two, and a field it does read cannot be missing.  The host test derives
+**     that list from the generator's own source, so a field added there without a line here fails.
+**
+**   - the key is written field by field rather than by hashing the description's memory, so padding
+**     and the stages past StageCount - bytes no program reads - cannot make two equal descriptions
+**     differ.  This is the bug the memo in front of the program map had: it compared whole
+**     descriptions with memcmp, which is only exact while every byte is written, and the draw path
+**     handed it a VertexPipelineDescription it never built for an engine-vertex draw.
+**
+** An engine half contributes its program id alone: the description the device passes beside it is
+** not what makes its text, which is why an unbuilt description beside an engine program is not a
+** key at all - and why the draw path zeroes it anyway rather than leave the choice to a caller.
+*/
+
+#pragma once
+
+#ifndef GLESPROGRAMKEY_H
+#define GLESPROGRAMKEY_H
+
+#include <string.h>
+
+struct CombinerDescription;
+struct VertexPipelineDescription;
+
+struct GlesProgramKey
+{
+        /// Every field of both descriptions at their widest: four lights, four vertex stages and four
+        /// combiner stages.  A maximal fixed-function pair writes 264 bytes (see Gles_Program_Key).
+        enum { MAXIMUM_BYTES = 288 };
+
+        unsigned char Bytes[MAXIMUM_BYTES];
+        unsigned Length;
+        /// Mixed as the fields are appended, so hashing costs nothing beyond the copy.
+        unsigned Hash;
+
+        bool operator==(const GlesProgramKey &other) const
+        {
+                return Length == other.Length && Hash == other.Hash
+                        && memcmp(Bytes, other.Bytes, (size_t)Length) == 0;
+        }
+        bool operator!=(const GlesProgramKey &other) const { return !(*this == other); }
+};
+
+/// Fills `key` from the draw's program identity.  `vertexEngine`/`pixelEngine` are EngineShaderProgram
+/// values, or -1 for the fixed-function half built from `vertex`/`combiner`.
+void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelineDescription &vertex,
+        int pixelEngine, const CombinerDescription &combiner);
+
+#endif // GLESPROGRAMKEY_H

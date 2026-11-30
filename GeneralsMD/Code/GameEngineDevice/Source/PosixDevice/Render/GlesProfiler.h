@@ -6,12 +6,14 @@
 **
 ** What it answers is the question a frame rate alone cannot: is this frame waiting on the CPU, on
 ** the driver, on the GPU, or on the swap?  So it counts both the work (draws, state calls the cache
-** issued and calls it suppressed, uploads and their bytes) and the time (the device's own CPU time
-** in draw submission, and the time SDL_GL_SwapWindow spent blocked).
+** issued and calls it suppressed, uploads and their bytes, program builds) and the time (the device's
+** own CPU time in draw submission, the time spent looking programs up, generating their text,
+** translating HLSL to GLSL ES, compiling it and linking it, and the time SDL_GL_SwapWindow spent
+** blocked).
 **
 ** It is off by default.  With ZH_GLES_PROFILE=1 in the environment it prints one line every two
-** seconds; the counters themselves are plain integer increments, so a release build pays for
-** arithmetic it already had.
+** seconds, followed by a line naming where that window's time went; the counters themselves are plain
+** integer and double additions, so a release build pays for arithmetic it already had.
 **
 ** GPU time is deliberately not measured here: GLES has no core timer query, the EXT_disjoint
 ** variants cannot be relied on to exist, and a synchronous query would stall exactly what is being
@@ -49,6 +51,22 @@ struct GlesFrameStats
         unsigned ReadbackBytes;
         double ReadbackMilliseconds;
         unsigned ShaderCompiles;
+
+        /// The program cache this frame: lookups, the ones it answered, and the ones that reached the
+        /// text key and the map - of which some were already compiled and only had to be re-entered.
+        unsigned ShaderLookups;
+        unsigned ShaderHits;
+        unsigned ShaderMisses;
+        unsigned ShaderMapHits;
+        /// Programs that exist, and the ones the driver or a generator refused - totals, not deltas.
+        unsigned ShaderPrograms;
+        unsigned ShaderRefused;
+        /// Where the frame's program work went, in milliseconds.
+        double ShaderLookupMs;
+        double ShaderGenerationMs;
+        double ShaderTranslationMs;
+        double ShaderCompilationMs;
+        double ShaderLinkingMs;
 
         void Clear() { memset(this, 0, sizeof(*this)); }
 };
@@ -90,6 +108,9 @@ public:
                         ++Filled;
                 }
                 WindowMilliseconds += cpu_ms + present_ms;
+                // Accumulated before the report, so the window a line describes includes every frame
+                // it covers and the verdict's shares add up to the window's own total.
+                Accumulate(cpu_ms, present_ms);
                 if (FirstFrame) {
                         FirstFrame = false;
                         WindowStart = now_seconds;
@@ -99,15 +120,24 @@ public:
                         return;
                 }
                 if (now_seconds - WindowStart < REPORT_SECONDS) {
-                        Accumulate(cpu_ms, present_ms);
                         Stats.Clear();
                         return;
                 }
                 Print(cpu_ms, present_ms, now_seconds - WindowStart);
-                Accumulate(cpu_ms, present_ms);
                 WindowStart = now_seconds;
                 WindowFrames = 0;
                 WindowMilliseconds = 0.0;
+                WindowCpuMs = 0.0;
+                WindowPresentMs = 0.0;
+                WindowShaderLookupMs = 0.0;
+                WindowShaderGenerationMs = 0.0;
+                WindowShaderTranslationMs = 0.0;
+                WindowShaderCompilationMs = 0.0;
+                WindowShaderLinkingMs = 0.0;
+                WindowShaderBuilds = 0;
+                WindowShaderMapHits = 0;
+                WindowLookups = 0;
+                WindowHits = 0;
                 Stats.Clear();
         }
 
@@ -115,10 +145,15 @@ public:
         void Write_Summary(char *text, size_t size) const
         {
                 snprintf(text, size,
-                        "frames=%u cpu=%.1fms swap=%.1fms draws=%u state=%u/%u buf=%u/%u bytes uniform=%u/%u bytes",
+                        "frames=%u cpu=%.1fms swap=%.1fms draws=%u state=%u/%u buf=%u/%u bytes uniform=%u/%u bytes"
+                        " prog=%u/%u memo=%u/%u gen=%.1f tr=%.1f cmp=%.1f lnk=%.1f ms",
                         Frames, (float)CumulativeCpuMs, (float)CumulativePresentMs, CumulativeDraws,
                         CumulativeStateIssued, CumulativeStateSuppressed, CumulativeBufferUploads,
-                        CumulativeBufferBytes, CumulativeUniformUploads, CumulativeUniformBytes);
+                        CumulativeBufferBytes, CumulativeUniformUploads, CumulativeUniformBytes,
+                        CumulativeShaderBuilds, CumulativeShaderRefused, CumulativeHits,
+                        CumulativeLookups > CumulativeHits ? CumulativeLookups - CumulativeHits : 0u,
+                        (float)CumulativeShaderGenerationMs, (float)CumulativeShaderTranslationMs,
+                        (float)CumulativeShaderCompilationMs, (float)CumulativeShaderLinkingMs);
         }
 
 private:
@@ -136,6 +171,30 @@ private:
                 CumulativeBufferBytes += Stats.BufferBytes;
                 CumulativeUniformUploads += Stats.UniformUploads;
                 CumulativeUniformBytes += Stats.UniformBytes;
+
+                const double shader = Stats.ShaderLookupMs + Stats.ShaderGenerationMs + Stats.ShaderTranslationMs
+                        + Stats.ShaderCompilationMs + Stats.ShaderLinkingMs;
+                CumulativeShaderMs += shader;
+                CumulativeShaderBuilds += Stats.ShaderCompiles;
+                CumulativeShaderRefused = Stats.ShaderRefused;
+                CumulativeLookups += Stats.ShaderLookups;
+                CumulativeHits += Stats.ShaderHits;
+                CumulativeShaderGenerationMs += Stats.ShaderGenerationMs;
+                CumulativeShaderTranslationMs += Stats.ShaderTranslationMs;
+                CumulativeShaderCompilationMs += Stats.ShaderCompilationMs;
+                CumulativeShaderLinkingMs += Stats.ShaderLinkingMs;
+
+                WindowCpuMs += cpu_ms;
+                WindowPresentMs += present_ms;
+                WindowShaderLookupMs += Stats.ShaderLookupMs;
+                WindowShaderGenerationMs += Stats.ShaderGenerationMs;
+                WindowShaderTranslationMs += Stats.ShaderTranslationMs;
+                WindowShaderCompilationMs += Stats.ShaderCompilationMs;
+                WindowShaderLinkingMs += Stats.ShaderLinkingMs;
+                WindowShaderBuilds += Stats.ShaderCompiles;
+                WindowShaderMapHits += Stats.ShaderMapHits;
+                WindowLookups += Stats.ShaderLookups;
+                WindowHits += Stats.ShaderHits;
         }
 
         float Percentile(float fraction) const
@@ -182,6 +241,61 @@ private:
                         Stats.BufferUploads, Stats.BufferBytes, Stats.UniformUploads, Stats.UniformBytes,
                         Stats.TextureUploads, Stats.TextureBytes, Stats.Blits, Stats.Readbacks, Stats.ReadbackBytes,
                         Stats.ReadbackMilliseconds, Stats.ShaderCompiles);
+                fprintf(stderr,
+                        "GLES perf: programs %u built, %u already compiled, %u refused of %u  memo %u/%u hit (%.0f%%)"
+                        "  lookup %.2f gen %.2f translate %.2f compile %.2f link %.2f ms\n",
+                        WindowShaderBuilds, WindowShaderMapHits, Stats.ShaderRefused, Stats.ShaderPrograms,
+                        WindowHits, WindowLookups,
+                        (double)Percent(WindowHits, WindowLookups), WindowShaderLookupMs,
+                        WindowShaderGenerationMs, WindowShaderTranslationMs, WindowShaderCompilationMs,
+                        WindowShaderLinkingMs);
+                Print_Verdict(window);
+        }
+
+        /// Names the one thing this window spent most of its time on, out of the five the backend can
+        /// be slow in: the program cache, the shader text, the driver's compile and link, the rest of
+        /// the CPU, and the swap.  A frame rate says none of that; this says one of them.
+        void Print_Verdict(double window)
+        {
+                const double cpu = WindowCpuMs;
+                const double present = WindowPresentMs;
+                const double total = cpu + present;
+                if (total <= 0.0) {
+                        return;
+                }
+                const double shader = WindowShaderLookupMs + WindowShaderGenerationMs + WindowShaderTranslationMs
+                        + WindowShaderCompilationMs + WindowShaderLinkingMs;
+                const double submission = cpu > shader ? cpu - shader : 0.0;
+
+                struct Cost
+                {
+                        double Milliseconds;
+                        const char *Name;
+                };
+                const Cost costs[] = {
+                        { WindowShaderLookupMs, "the program cache (key and hash lookup)" },
+                        { WindowShaderGenerationMs, "shader generation" },
+                        { WindowShaderTranslationMs, "HLSL -> SPIR-V -> GLSL ES translation" },
+                        { WindowShaderCompilationMs, "glCompileShader" },
+                        { WindowShaderLinkingMs, "glLinkProgram" },
+                        { submission, "the rest of the CPU (draw submission, state, uploads)" },
+                        { present, "the present (vsync or mailbox wait)" },
+                };
+                const unsigned count = (unsigned)(sizeof(costs) / sizeof(costs[0]));
+                unsigned largest = 0;
+                for (unsigned i = 1; i < count; ++i) {
+                        if (costs[i].Milliseconds > costs[largest].Milliseconds) {
+                                largest = i;
+                        }
+                }
+                fprintf(stderr, "GLES perf: over %.1f s, cost is in %s: %.1f of %.1f ms (%.0f%%)\n", window,
+                        costs[largest].Name, costs[largest].Milliseconds, total,
+                        (double)Percent((unsigned)costs[largest].Milliseconds, (unsigned)total));
+        }
+
+        static double Percent(unsigned part, unsigned whole)
+        {
+                return whole == 0 ? 0.0 : 100.0 * (double)part / (double)whole;
         }
 
         bool EnabledFlag;
@@ -194,6 +308,29 @@ private:
         double WindowMilliseconds;
         bool FirstFrame;
         GlesFrameStats Stats;
+
+        // The window a report describes, so the verdict's shares add up to that window.
+        double WindowCpuMs = 0.0;
+        double WindowPresentMs = 0.0;
+        double WindowShaderLookupMs = 0.0;
+        double WindowShaderGenerationMs = 0.0;
+        double WindowShaderTranslationMs = 0.0;
+        double WindowShaderCompilationMs = 0.0;
+        double WindowShaderLinkingMs = 0.0;
+        unsigned WindowShaderBuilds = 0;
+        unsigned WindowShaderMapHits = 0;
+        unsigned WindowLookups = 0;
+        unsigned WindowHits = 0;
+
+        double CumulativeShaderMs = 0.0;
+        unsigned CumulativeShaderBuilds = 0;
+        unsigned CumulativeShaderRefused = 0;
+        unsigned CumulativeLookups = 0;
+        unsigned CumulativeHits = 0;
+        double CumulativeShaderGenerationMs = 0.0;
+        double CumulativeShaderTranslationMs = 0.0;
+        double CumulativeShaderCompilationMs = 0.0;
+        double CumulativeShaderLinkingMs = 0.0;
 
         unsigned CumulativeDraws = 0;
         unsigned CumulativeStateIssued = 0;

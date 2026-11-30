@@ -23,6 +23,10 @@
 ** compiled for one backend or version is never handed to another.  A description or program the
 ** generator, the translator or the driver refuses is kept as a refusal with its reason and reported,
 ** never approximated or silently replaced.
+**
+** The cache in front of the program map is keyed by GlesProgramKey - the bytes that decide the text,
+** built field by field - and found by hash.  The text key is only built on the way to building a
+** program, so a draw that repeats a description costs a few hundred nanoseconds and no allocation.
 */
 
 #pragma once
@@ -31,6 +35,7 @@
 #define GLESSHADERS_H
 
 #include "GlesApi.h"
+#include "GlesProgramCache.h"
 #include "Platform/RenderTypes.h"
 
 #include <map>
@@ -76,14 +81,28 @@ public:
         /// Releases every GL program.  Called before the context is destroyed.
         void Release_All();
 
-        /// How many description pairs the last few draws asked for, so the profiler can say whether
-        /// the in-front-of-the-map memo is doing its work.
-        unsigned Memo_Hits() const { return QuickHits; }
-        unsigned Memo_Misses() const { return QuickMisses; }
+        /// The cache in front of the map, for the profiler: how many draws it answered without
+        /// building a key string, how many went on to the map, and how many had to be built.
+        unsigned Memo_Hits() const { return Quick.Hit_Count(); }
+        unsigned Memo_Misses() const { return Quick.Miss_Count(); }
+        unsigned Memo_Lookups() const { return Quick.Lookup_Count(); }
+        /// Programs that were already compiled when a lookup missed the cache (a cleared table).
+        unsigned Map_Hits() const { return Found; }
 
         unsigned Programs_Built() const { return Built; }
         unsigned Programs_Refused() const { return Refused; }
+        unsigned Unique_Programs() const { return (unsigned)Programs.size(); }
+        unsigned Cache_Entries() const { return Quick.Entries(); }
+        unsigned Cache_Capacity() const { return Quick.Table_Capacity(); }
+        unsigned Cache_Growths() const { return Quick.Growth_Count(); }
+        unsigned Cache_Probes() const { return Quick.Probe_Count(); }
+
+        /// Where a frame's program time went, so the profiler can say which phase a stall was in.
+        double Milliseconds_Looking_Up() const { return LookupMs; }
+        double Milliseconds_Generating() const { return GenerateMs; }
+        double Milliseconds_Translating() const { return TranslateMs; }
         double Milliseconds_Compiling() const { return CompileMs; }
+        double Milliseconds_Linking() const { return LinkMs; }
 
         /// The vertex attribute layout the generated programs declare for an FVF, as GLES reads it.
         struct Attribute
@@ -111,19 +130,21 @@ private:
         void Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel);
         void Dump(const std::string &key, const std::string &vertex_text, const std::string &pixel_text);
 
-        /// The description-keyed memo in front of the string-keyed program map.  A draw's program
+        /// The description-keyed cache in front of the string-keyed program map.  A draw's program
         /// key used to be built from strings - twelve snprintf calls and two std::string appends -
-        /// on every single draw; equal descriptions answer from here with two memcmp calls instead.
-        struct Memo;
-        Memo *Quick;
-        unsigned QuickHits;
-        unsigned QuickMisses;
+        /// on every single draw; equal descriptions answer from here instead.
+        GlesProgramCache<GlesProgram> Quick;
 
         GlesApi &Api;
         std::map<std::string, GlesProgram> Programs;
         unsigned Built;
         unsigned Refused;
+        unsigned Found;
+        double LookupMs;
+        double GenerateMs;
+        double TranslateMs;
         double CompileMs;
+        double LinkMs;
 };
 
 /// The fixed-function GLSL ES text for a description, exposed for its test.  False with the reason

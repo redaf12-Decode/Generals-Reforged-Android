@@ -145,6 +145,15 @@ private:
         unsigned LastTextureBytes;
         unsigned LastBufferBytes;
         unsigned LastProgramsBuilt;
+        unsigned LastProgramLookups;
+        unsigned LastProgramHits;
+        unsigned LastProgramMisses;
+        unsigned LastProgramMapHits;
+        double LastProgramLookupMs;
+        double LastProgramGenerateMs;
+        double LastProgramTranslateMs;
+        double LastProgramCompileMs;
+        double LastProgramLinkMs;
         double FrameCpuStart;   ///< seconds, at the frame's first state work
         struct GlesFrameStats FrameWork;
 

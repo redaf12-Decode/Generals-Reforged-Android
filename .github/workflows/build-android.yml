@@ -258,6 +258,18 @@ jobs:
           # previous draw left behind must not reach the driver again.
           bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-tests.log
 
+      - name: Run the GLES program cache host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The program key and the cache in front of the program map are pure logic too: a key is
+          # bytes built from two description structs, and the cache is a table of those keys.  The
+          # step also reads the GLSL generators' own source and fails when a description field one of
+          # them reads is missing from the key - the one thing no compiler can see across the two
+          # files - and times the old text key against the new one so the cost per draw is a number.
+          bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh 2>&1 | tee logs/gles-program-cache-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |
