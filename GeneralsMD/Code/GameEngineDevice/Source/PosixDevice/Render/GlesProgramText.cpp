@@ -1,0 +1,522 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+// The GLSL ES text of the fixed-function programs.  See GlesProgramText.h.
+//
+// This file is deliberately free of GL: the two generators are string builders over the descriptions
+// the engine's own VertexShader_Generate/CombinerShader_Generate fill in, which is what lets the host
+// tests generate every program this backend can emit and put the text through a GLSL ES 3.10 front end
+// without a device.
+
+#include "GlesProgramText.h"
+
+#include "GlesTexCoord.h"
+#include "Platform/D3D9Posix.h"
+#include "ffvertex.h"
+#include "ffshader.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+const char *const BACKEND_TAG = "gles-3.10";
+
+namespace {
+
+// The varying locations, by semantic, exactly as sdl3target.h places them, so a fixed-function
+// half and an engine half link against each other.
+enum
+{
+        LOC_DIFFUSE = 0,
+        LOC_SPECULAR = 1,
+        LOC_TEX0 = 2,
+        LOC_FOG = 10
+};
+
+void append(std::string &text, const char *format, ...)
+{
+        char line[1024];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(line, sizeof(line), format, args);
+        va_end(args);
+        text += line;
+}
+
+bool has_bit(RenderUInt32 value, RenderUInt32 bit) { return (value & bit) != 0; }
+
+// D3DCOLOR in memory is B, G, R, A; the vertex attribute reads it as UBYTE4_NORM, so the shader
+// swaps the first and third components back.
+const char *const DIFFUSE_SWIZZLE = ".zyxw";
+
+// A material colour source, read as Build_Vertex_Description already simplified it.  The vertex
+// locals are named apart from the output varyings so an unlit program that reads the material
+// still compiles.
+const char *material_source_expr(RenderUInt32 source, const char *material, bool has_vertex_diffuse, bool has_vertex_specular)
+{
+        if (source == D3DMCS_COLOR1 && has_vertex_diffuse) return "vertexDiffuse";
+        if (source == D3DMCS_COLOR2 && has_vertex_specular) return "vertexSpecular";
+        return material;
+}
+
+std::string colour_argument(RenderUInt32 raw, bool alpha)
+{
+        const RenderUInt32 base = raw & 0x0F;
+        const bool complement = (raw & D3DTA_COMPLEMENT) != 0;
+        const bool replicate = (raw & D3DTA_ALPHAREPLICATE) != 0;
+        const char *name = "current";
+        switch (base) {
+        case D3DTA_DIFFUSE: name = "vDiffuse"; break;
+        case D3DTA_CURRENT: name = "current"; break;
+        case D3DTA_TEXTURE: name = "stageTex"; break;
+        case D3DTA_TFACTOR: name = "TextureFactor"; break;
+        case D3DTA_SPECULAR: name = "vSpecular"; break;
+        case D3DTA_TEMP: name = "zhTemp"; break;
+        default: name = "current"; break;
+        }
+        std::string expr = name;
+        if (alpha) {
+                expr = std::string("(") + expr + ").a";
+        } else if (replicate) {
+                expr = std::string("vec4((") + expr + ").a)";
+        }
+        if (complement) {
+                expr = std::string("(") + (alpha ? "1.0 - " : "vec4(1.0) - ") + expr + ")";
+        }
+        return expr;
+}
+
+// The colour half of a texture-stage operation, on rgb.  Returns false for an operation the
+// generator does not carry.
+bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string &c1, const std::string &c2,
+        std::string &expr, std::string &refusal)
+{
+        switch (op) {
+        case D3DTOP_SELECTARG1: expr = c1 + ".rgb"; return true;
+        case D3DTOP_SELECTARG2: expr = c2 + ".rgb"; return true;
+        case D3DTOP_MODULATE: expr = "(" + c1 + ".rgb * " + c2 + ".rgb)"; return true;
+        case D3DTOP_MODULATE2X: expr = "(" + c1 + ".rgb * " + c2 + ".rgb * 2.0)"; return true;
+        case D3DTOP_MODULATE4X: expr = "(" + c1 + ".rgb * " + c2 + ".rgb * 4.0)"; return true;
+        case D3DTOP_ADD: expr = "(" + c1 + ".rgb + " + c2 + ".rgb)"; return true;
+        case D3DTOP_ADDSIGNED: expr = "(" + c1 + ".rgb + " + c2 + ".rgb - 0.5)"; return true;
+        case D3DTOP_ADDSIGNED2X: expr = "((" + c1 + ".rgb + " + c2 + ".rgb - 0.5) * 2.0)"; return true;
+        case D3DTOP_SUBTRACT: expr = "(" + c1 + ".rgb - " + c2 + ".rgb)"; return true;
+        case D3DTOP_ADDSMOOTH: expr = "(" + c1 + ".rgb + " + c2 + ".rgb - " + c1 + ".rgb * " + c2 + ".rgb)"; return true;
+        case D3DTOP_BLENDDIFFUSEALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, vDiffuse.a)"; return true;
+        case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, stageTex.a)"; return true;
+        case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, TextureFactor.a)"; return true;
+        case D3DTOP_BLENDCURRENTALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, previousAlpha)"; return true;
+        case D3DTOP_DOTPRODUCT3: expr = "vec3(dot(" + c1 + ".rgb, " + c2 + ".rgb))"; return true;
+        case D3DTOP_MULTIPLYADD: expr = "(" + c1 + ".rgb + " + c2 + ".rgb * " + c0 + ".rgb)"; return true;
+        case D3DTOP_LERP: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, " + c0 + ".rgb)"; return true;
+        default:
+                refusal = "a texture-stage colour operation the GLES generator does not carry";
+                return false;
+        }
+}
+
+// The alpha operations read the second and third arguments only: D3D9's alpha blend takes its operand
+// from ALPHAARG1 and ALPHAARG2, and no operation names ALPHAARG0.
+bool alpha_operation(RenderUInt32 op, const std::string &, const std::string &a1, const std::string &a2,
+        std::string &expr, std::string &refusal)
+{
+        switch (op) {
+        case D3DTOP_SELECTARG1: expr = a1; return true;
+        case D3DTOP_SELECTARG2: expr = a2; return true;
+        case D3DTOP_MODULATE: expr = "(" + a1 + " * " + a2 + ")"; return true;
+        case D3DTOP_MODULATE2X: expr = "(" + a1 + " * " + a2 + " * 2.0)"; return true;
+        case D3DTOP_MODULATE4X: expr = "(" + a1 + " * " + a2 + " * 4.0)"; return true;
+        case D3DTOP_ADD: expr = "(" + a1 + " + " + a2 + ")"; return true;
+        case D3DTOP_ADDSIGNED: expr = "(" + a1 + " + " + a2 + " - 0.5)"; return true;
+        case D3DTOP_ADDSIGNED2X: expr = "((" + a1 + " + " + a2 + " - 0.5) * 2.0)"; return true;
+        case D3DTOP_SUBTRACT: expr = "(" + a1 + " - " + a2 + ")"; return true;
+        case D3DTOP_ADDSMOOTH: expr = "(" + a1 + " + " + a2 + " - " + a1 + " * " + a2 + ")"; return true;
+        case D3DTOP_BLENDDIFFUSEALPHA: expr = "mix(" + a2 + ", " + a1 + ", vDiffuse.a)"; return true;
+        case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + a2 + ", " + a1 + ", stageTex.a)"; return true;
+        case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + a2 + ", " + a1 + ", TextureFactor.a)"; return true;
+        case D3DTOP_BLENDCURRENTALPHA: expr = "mix(" + a2 + ", " + a1 + ", previousAlpha)"; return true;
+        default:
+                refusal = "a texture-stage alpha operation the GLES generator does not carry";
+                return false;
+        }
+}
+
+const char *compare_operator(RenderUInt32 function)
+{
+        switch (function) {
+        case D3DCMP_NEVER: return "false";
+        case D3DCMP_LESS: return "(alphaValue < alphaReference)";
+        case D3DCMP_EQUAL: return "(abs(alphaValue - alphaReference) < 1.0e-5)";
+        case D3DCMP_LESSEQUAL: return "(alphaValue <= alphaReference)";
+        case D3DCMP_GREATER: return "(alphaValue > alphaReference)";
+        case D3DCMP_NOTEQUAL: return "(abs(alphaValue - alphaReference) >= 1.0e-5)";
+        case D3DCMP_GREATEREQUAL: return "(alphaValue >= alphaReference)";
+        case D3DCMP_ALWAYS: return "true";
+        default: return "(alphaValue >= alphaReference)";
+        }
+}
+
+const char *fog_expression(RenderUInt32 mode)
+{
+        switch (mode) {
+        case D3DFOG_LINEAR: return "clamp((FogParameters.y - fogDepth) / max(FogParameters.y - FogParameters.x, 1.0e-6), 0.0, 1.0)";
+        case D3DFOG_EXP: return "clamp(exp(-FogParameters.z * fogDepth), 0.0, 1.0)";
+        case D3DFOG_EXP2: return "clamp(exp(-(FogParameters.z * fogDepth) * (FogParameters.z * fogDepth)), 0.0, 1.0)";
+        default: return "1.0";
+        }
+}
+
+} // namespace
+
+//-------------------------------------------------------------------------------------------------
+// The fixed-function vertex program.
+//-------------------------------------------------------------------------------------------------
+
+bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &description, std::string &text, std::string &refusal)
+{
+        text.clear();
+        const RenderUInt32 fvf = description.FVF;
+        const bool pretransformed = (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
+        const bool has_normal = has_bit(fvf, D3DFVF_NORMAL);
+        const bool has_diffuse = has_bit(fvf, D3DFVF_DIFFUSE);
+        const bool has_specular = has_bit(fvf, D3DFVF_SPECULAR);
+        const bool lighting = description.LightingEnabled && !pretransformed;
+
+        if (!pretransformed && (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ) {
+                refusal = "a blend-weighted position";
+                return false;
+        }
+
+        append(text, "#version 310 es\n");
+        append(text, "precision highp float;\n");
+        append(text, "precision highp int;\n");
+        append(text, "// %s fixed-function vertex program\n", BACKEND_TAG);
+
+        append(text, "layout(std140) uniform VertexPipeline {\n");
+        append(text, "    vec4 WorldViewProjection[4];\n");
+        append(text, "    vec4 WorldView[4];\n");
+        append(text, "    vec4 NormalTransform[4];\n");
+        append(text, "    vec4 TextureMatrix[%u][4];\n", MAXIMUM_VERTEX_STAGES);
+        append(text, "    vec4 MaterialAmbient;\n");
+        append(text, "    vec4 MaterialDiffuse;\n");
+        append(text, "    vec4 MaterialSpecular;\n");
+        append(text, "    vec4 MaterialEmissive;\n");
+        append(text, "    vec4 MaterialPower;\n");
+        append(text, "    vec4 GlobalAmbient;\n");
+        append(text, "    vec4 FogParameters;\n");
+        append(text, "    vec4 ViewportInverse;\n");
+        append(text, "    vec4 LightFields[%u][7];\n", MAXIMUM_VERTEX_LIGHTS);
+        append(text, "};\n\n");
+
+        // Inputs.
+        append(text, "layout(location = 0) in %s aPosition;\n", pretransformed ? "vec4" : "vec3");
+        if (has_normal && !pretransformed) append(text, "layout(location = 1) in vec3 aNormal;\n");
+        if (has_diffuse) append(text, "layout(location = 2) in vec4 aDiffuse;\n");
+        if (has_specular) append(text, "layout(location = 3) in vec4 aSpecular;\n");
+        for (unsigned set = 0; set < GlesTexCoord::Set_Count(fvf) && set < MAXIMUM_VERTEX_STAGES; ++set) {
+                append(text, "layout(location = %u) in %s aTexCoord%u;\n", 4 + set,
+                        GlesTexCoord::Type_Name(GlesTexCoord::Set_Size(fvf, set)), set);
+        }
+
+        // Outputs, at the locations sdl3target.h gives each semantic.
+        append(text, "layout(location = %u) out vec4 vDiffuse;\n", LOC_DIFFUSE);
+        append(text, "layout(location = %u) out vec4 vSpecular;\n", LOC_SPECULAR);
+        for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
+                append(text, "layout(location = %u) out vec2 vTexCoord%u;\n", LOC_TEX0 + stage, stage);
+        }
+        append(text, "layout(location = %u) out float vFog;\n\n", LOC_FOG);
+
+        append(text, "vec4 mul_rows(vec4 rows[4], vec4 v) {\n");
+        append(text, "    return vec4(dot(rows[0], v), dot(rows[1], v), dot(rows[2], v), dot(rows[3], v));\n");
+        append(text, "}\n\n");
+
+        append(text, "void main()\n{\n");
+        append(text, "    vec4 position = %s;\n", pretransformed ? "aPosition" : "vec4(aPosition, 1.0)");
+        append(text, "    vec4 viewPosition = mul_rows(WorldView, position);\n");
+        if (pretransformed) {
+                append(text, "    float reciprocalW = (position.w == 0.0) ? 1.0 : position.w;\n");
+                append(text, "    float w = 1.0 / reciprocalW;\n");
+                append(text, "    vec2 normalised = position.xy * ViewportInverse.xy;\n");
+                append(text, "    gl_Position = vec4((normalised.x * 2.0 - 1.0) * w, (1.0 - normalised.y * 2.0) * w, position.z * w, w);\n");
+        } else {
+                append(text, "    gl_Position = mul_rows(WorldViewProjection, position);\n");
+        }
+
+        // Vertex colours.
+        if (has_diffuse) {
+                append(text, "    vec4 vertexDiffuse = aDiffuse%s;\n", DIFFUSE_SWIZZLE);
+        } else {
+                append(text, "    vec4 vertexDiffuse = vec4(1.0);\n");
+        }
+        if (has_specular) {
+                append(text, "    vec4 vertexSpecular = aSpecular%s;\n", DIFFUSE_SWIZZLE);
+        } else {
+                append(text, "    vec4 vertexSpecular = vec4(0.0);\n");
+        }
+
+        // The material sources the description carries (already simplified by Build_Vertex_Description).
+        const bool useVertexColour = description.ColourVertexEnabled;
+        const char *diffuseSource = useVertexColour
+                ? material_source_expr(description.DiffuseMaterialSource, "MaterialDiffuse", has_diffuse, has_specular)
+                : "MaterialDiffuse";
+        const char *ambientSource = useVertexColour
+                ? material_source_expr(description.AmbientMaterialSource, "MaterialAmbient", has_diffuse, has_specular)
+                : "MaterialAmbient";
+        const char *emissiveSource = useVertexColour
+                ? material_source_expr(description.EmissiveMaterialSource, "MaterialEmissive", has_diffuse, has_specular)
+                : "MaterialEmissive";
+        const char *specularSource = useVertexColour
+                ? material_source_expr(description.SpecularMaterialSource, "MaterialSpecular", has_diffuse, has_specular)
+                : "MaterialSpecular";
+
+        if (lighting) {
+                append(text, "    vec3 normal = vec3(0.0, 0.0, 1.0);\n");
+                if (has_normal) {
+                        append(text, "    normal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
+                        append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                }
+                append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, 1.0)");
+                append(text, "    vec3 ambientAccum = vec3(0.0);\n");
+                append(text, "    vec3 diffuseAccum = vec3(0.0);\n");
+                append(text, "    vec3 specularAccum = vec3(0.0);\n");
+                for (unsigned light = 0; light < description.LightCount && light < MAXIMUM_VERTEX_LIGHTS; ++light) {
+                        const RenderUInt32 type = description.Lights[light].Type;
+                        append(text, "    {\n");
+                        append(text, "        vec4 lightPosition = LightFields[%u][0];\n", light);
+                        append(text, "        vec4 lightDirection = LightFields[%u][1];\n", light);
+                        append(text, "        vec4 lightDiffuse = LightFields[%u][2];\n", light);
+                        append(text, "        vec4 lightSpecular = LightFields[%u][3];\n", light);
+                        append(text, "        vec4 lightAttenuation = LightFields[%u][4];\n", light);
+                        append(text, "        vec4 lightSpot = LightFields[%u][5];\n", light);
+                        append(text, "        vec4 lightAmbient = LightFields[%u][6];\n", light);
+                        append(text, "        vec3 lightVector;\n");
+                        append(text, "        float attenuation = 1.0;\n");
+                        if (type == D3DLIGHT_DIRECTIONAL) {
+                                append(text, "        lightVector = normalize(-lightDirection.xyz);\n");
+                        } else {
+                                append(text, "        vec3 toLight = lightPosition.xyz - viewPosition.xyz;\n");
+                                append(text, "        float distance = length(toLight);\n");
+                                append(text, "        lightVector = distance > 0.0 ? toLight / distance : vec3(0.0, 0.0, 1.0);\n");
+                                append(text, "        attenuation = 1.0 / max(lightAttenuation.x + lightAttenuation.y * distance + lightAttenuation.z * distance * distance, 1.0e-6);\n");
+                                append(text, "        if (lightAttenuation.w > 0.0 && distance > lightAttenuation.w) attenuation = 0.0;\n");
+                                if (type == D3DLIGHT_SPOT) {
+                                        append(text, "        float cosAngle = dot(-lightVector, normalize(lightDirection.xyz));\n");
+                                        append(text, "        float spotFactor = clamp((cosAngle - lightSpot.x) / max(lightSpot.y - lightSpot.x, 1.0e-6), 0.0, 1.0);\n");
+                                        append(text, "        attenuation *= pow(spotFactor, max(lightSpot.z, 1.0));\n");
+                                }
+                        }
+                        append(text, "        float nDotL = max(dot(normal, lightVector), 0.0);\n");
+                        append(text, "        ambientAccum += lightAmbient.rgb * attenuation;\n");
+                        append(text, "        diffuseAccum += lightDiffuse.rgb * nDotL * attenuation;\n");
+                        append(text, "        if (nDotL > 0.0) {\n");
+                        append(text, "            vec3 halfway = normalize(lightVector + eye);\n");
+                        append(text, "            specularAccum += lightSpecular.rgb * pow(max(dot(normal, halfway), 0.0), max(MaterialPower.x, 1.0)) * attenuation;\n");
+                        append(text, "        }\n");
+                        append(text, "    }\n");
+                }
+                append(text, "    vec3 litAmbient = (%s).rgb * (GlobalAmbient.rgb + ambientAccum);\n", ambientSource);
+                append(text, "    vec3 litDiffuse = (%s).rgb * diffuseAccum;\n", diffuseSource);
+                if (description.SpecularEnabled) {
+                        append(text, "    vec3 litSpecular = (%s).rgb * specularAccum;\n", specularSource);
+                } else {
+                        append(text, "    vec3 litSpecular = vec3(0.0);\n");
+                }
+                append(text, "    vec3 emissive = (%s).rgb;\n", emissiveSource);
+                append(text, "    vDiffuse = vec4(emissive + litAmbient + litDiffuse, (%s).a);\n", diffuseSource);
+                append(text, "    vSpecular = vec4(litSpecular, (%s).a);\n", specularSource);
+        } else {
+                if (useVertexColour && has_diffuse) {
+                        append(text, "    vDiffuse = vertexDiffuse;\n");
+                } else {
+                        append(text, "    vDiffuse = MaterialDiffuse;\n");
+                }
+                if (description.SpecularEnabled) {
+                        append(text, "    vSpecular = %s;\n", useVertexColour && has_specular ? "vertexSpecular" : "MaterialSpecular");
+                } else {
+                        append(text, "    vSpecular = vec4(0.0);\n");
+                }
+        }
+
+        bool needs_camera_normal = false;
+        for (unsigned stage = 0; stage < description.StageCount && stage < MAXIMUM_VERTEX_STAGES; ++stage) {
+                const GlesTexCoord::Mode mode = GlesTexCoord::Mode_Of(description.Stages[stage].TextureCoordinateIndex);
+                if (mode == GlesTexCoord::CAMERA_NORMAL || mode == GlesTexCoord::CAMERA_REFLECTION) {
+                        needs_camera_normal = true;
+                }
+        }
+
+        // Texture coordinates, one output per stage.  D3DTSS_TEXCOORDINDEX says where the coordinate comes
+        // from and D3DTSS_TEXTURETRANSFORMFLAGS what the stage matrix does to it; GlesTexCoord holds the
+        // rules, so this only writes them out.  The camera-space normal the generated modes read is
+        // declared once, and only when a stage asks for it.
+        if (needs_camera_normal) {
+                if (has_normal && !pretransformed) {
+                        append(text, "    vec3 texCoordNormal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
+                        append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                } else {
+                        // D3D9 has no normal to generate from here; the reference D3D9 program (ffvertex.cpp)
+                        // declares the same (0, 0, 1) rather than refusing, so both backends draw the same
+                        // flat environment colour for a mesh that forgot its normals.
+                        append(text, "    vec3 texCoordNormal = vec3(0.0, 0.0, 1.0);\n");
+                }
+        }
+        for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
+                if (stage >= description.StageCount) {
+                        append(text, "    vTexCoord%u = vec2(0.0);\n", stage);
+                        continue;
+                }
+                const VertexStageDescription &source = description.Stages[stage];
+                const GlesTexCoord::Mode mode = GlesTexCoord::Mode_Of(source.TextureCoordinateIndex);
+                const unsigned set = GlesTexCoord::Set_Of(source.TextureCoordinateIndex);
+                const unsigned count = GlesTexCoord::Count_Of(source.TextureTransformFlags);
+                const unsigned available = GlesTexCoord::Set_Size(fvf, set);
+
+                switch (mode) {
+                case GlesTexCoord::PASSTHROUGH:
+                        if (available == 0) {
+                                // The format has no such set.  The engine does this on purpose - a shadow
+                                // quad has a stage and no coordinates - and D3D9 reads zeroes there.
+                                append(text, "    vec4 generated%u = vec4(0.0, 0.0, 0.0, 1.0);\n", stage);
+                                break;
+                        }
+                        append(text, "    vec4 generated%u = vec4(aTexCoord%u%s%s);\n", stage, set,
+                                GlesTexCoord::Swizzle(GlesTexCoord::Used(count, available), available),
+                                GlesTexCoord::Tail(GlesTexCoord::Used(count, available)));
+                        break;
+                case GlesTexCoord::CAMERA_POSITION:
+                        append(text, "    vec4 generated%u = vec4(viewPosition.xyz, 1.0);\n", stage);
+                        break;
+                case GlesTexCoord::CAMERA_NORMAL:
+                        append(text, "    vec4 generated%u = vec4(texCoordNormal, 1.0);\n", stage);
+                        break;
+                case GlesTexCoord::CAMERA_REFLECTION:
+                        // R = 2(N.E)N - E with E the unit direction to the eye.  reflect(I, N) is
+                        // I - 2(N.I)N, so I is -E: the camera-space position, or the fixed (0, 0, 1) that
+                        // D3D9 uses without D3DRS_LOCALVIEWER.
+                        append(text, description.LocalViewer
+                                ? "    vec4 generated%u = vec4(reflect(normalize(viewPosition.xyz), texCoordNormal), 1.0);\n"
+                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, 1.0), texCoordNormal), 1.0);\n",
+                                stage);
+                        break;
+                case GlesTexCoord::UNSUPPORTED:
+                default: {
+                        char reason[128];
+                        snprintf(reason, sizeof(reason),
+                                "a texture coordinate generated by mode 0x%08x (stage %u)",
+                                (unsigned)(source.TextureCoordinateIndex & 0xFFFF0000u), stage);
+                        refusal = reason;
+                        return false;
+                }
+                }
+
+                if (count != D3DTTFF_DISABLE) {
+                        // The stage matrix is the bytes D3D9 hands its own fixed-function pipeline, applied
+                        // with the operator every other matrix in this backend goes through (the vertex
+                        // transform's), so a texture matrix and a world-view-projection are read alike.
+                        append(text, "    generated%u = mul_rows(TextureMatrix[%u], generated%u);\n", stage, stage, stage);
+                        if (GlesTexCoord::Projected(source.TextureTransformFlags)) {
+                                // D3DTTFF_PROJECTED divides the first two components by the third, which is
+                                // where the water's clip-space matrix puts w (its clipToTexture zeroes the
+                                // fourth).  Same guard as the D3D9 profile's generator (ffvertex.cpp).
+                                append(text, "    generated%u.xy /= max(generated%u.z, 0.0001);\n", stage, stage);
+                        }
+                }
+                append(text, "    vTexCoord%u = generated%u.xy;\n", stage, stage);
+        }
+
+        // Fog.
+        if (description.FogEnabled) {
+                append(text, "    float fogDepth = %s;\n", pretransformed ? "1.0 / max(1.0 / max(position.w, 1.0e-6), 1.0e-6)" : "-viewPosition.z");
+                append(text, "    vFog = %s;\n", fog_expression(description.FogVertexMode));
+        } else {
+                append(text, "    vFog = 1.0;\n");
+        }
+        append(text, "}\n");
+        return true;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The fixed-function pixel program.
+//-------------------------------------------------------------------------------------------------
+
+bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std::string &text, std::string &refusal)
+{
+        text.clear();
+        append(text, "#version 310 es\n");
+        append(text, "precision highp float;\n");
+        append(text, "precision highp int;\n");
+        append(text, "precision highp sampler2D;\n");
+        append(text, "// %s fixed-function pixel program\n", BACKEND_TAG);
+
+        append(text, "layout(std140) uniform CombinerConstants {\n");
+        append(text, "    vec4 TextureFactor;\n");
+        append(text, "    vec4 FogColour;\n");
+        append(text, "    vec4 AlphaReference;\n");
+        append(text, "};\n\n");
+
+        append(text, "layout(location = %u) in vec4 vDiffuse;\n", LOC_DIFFUSE);
+        append(text, "layout(location = %u) in vec4 vSpecular;\n", LOC_SPECULAR);
+        for (unsigned stage = 0; stage < MAXIMUM_COMBINER_STAGES; ++stage) {
+                append(text, "layout(location = %u) in vec2 vTexCoord%u;\n", LOC_TEX0 + stage, stage);
+        }
+        append(text, "layout(location = %u) in float vFog;\n\n", LOC_FOG);
+
+        for (unsigned stage = 0; stage < description.StageCount && stage < MAXIMUM_COMBINER_STAGES; ++stage) {
+                if (description.Stages[stage].TextureBound) {
+                        append(text, "uniform sampler2D Texture%u;\n", stage);
+                }
+        }
+        append(text, "\nlayout(location = 0) out vec4 outColor;\n\n");
+
+        append(text, "void main()\n{\n");
+        append(text, "    vec4 current = vDiffuse;\n");
+        append(text, "    vec4 zhTemp = vec4(0.0);\n");
+
+        for (unsigned stage = 0; stage < description.StageCount && stage < MAXIMUM_COMBINER_STAGES; ++stage) {
+                const CombinerStage &s = description.Stages[stage];
+                append(text, "    {\n");
+                if (s.TextureBound) {
+                        append(text, "        vec4 stageTex = texture(Texture%u, vTexCoord%u);\n", stage, stage);
+                } else {
+                        append(text, "        vec4 stageTex = vec4(1.0);\n");
+                }
+                const std::string c0 = colour_argument(s.ColourArgument0, false);
+                const std::string c1 = colour_argument(s.ColourArgument1, false);
+                const std::string c2 = colour_argument(s.ColourArgument2, false);
+                const std::string a0 = colour_argument(s.AlphaArgument0, true);
+                const std::string a1 = colour_argument(s.AlphaArgument1, true);
+                const std::string a2 = colour_argument(s.AlphaArgument2, true);
+                append(text, "        vec4 stageC0 = %s;\n", c0.c_str());
+                append(text, "        vec4 stageC1 = %s;\n", c1.c_str());
+                append(text, "        vec4 stageC2 = %s;\n", c2.c_str());
+                append(text, "        float stageA0 = %s;\n", a0.c_str());
+                append(text, "        float stageA1 = %s;\n", a1.c_str());
+                append(text, "        float stageA2 = %s;\n", a2.c_str());
+                append(text, "        float previousAlpha = current.a;\n");
+                std::string colourExpr, alphaExpr;
+                if (!colour_operation(s.ColourOperation, "stageC0", "stageC1", "stageC2", colourExpr, refusal)) {
+                        return false;
+                }
+                if (!alpha_operation(s.AlphaOperation, "stageA0", "stageA1", "stageA2", alphaExpr, refusal)) {
+                        return false;
+                }
+                append(text, "        current.rgb = %s;\n", colourExpr.c_str());
+                append(text, "        current.a = %s;\n", alphaExpr.c_str());
+                append(text, "    }\n");
+        }
+
+        if (description.SpecularAdd) {
+                append(text, "    current.rgb += vSpecular.rgb;\n");
+        }
+        if (description.PixelPipeline.AlphaTestEnabled) {
+                append(text, "    float alphaValue = clamp(current.a, 0.0, 1.0) * 255.0;\n");
+                append(text, "    float alphaReference = AlphaReference.x;\n");
+                append(text, "    if (!(%s)) discard;\n", compare_operator(description.PixelPipeline.AlphaFunction));
+        }
+        if (description.PixelPipeline.FogEnabled) {
+                append(text, "    current.rgb = mix(FogColour.rgb, current.rgb, vFog);\n");
+        }
+        append(text, "    outColor = current;\n");
+        append(text, "}\n");
+        return true;
+}

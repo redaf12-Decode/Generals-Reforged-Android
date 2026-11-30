@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+/*
+** Host tests for the fixed-function vertex program's texture coordinates.
+**
+** The generator is a string builder over a VertexPipelineDescription, so the whole of it - every
+** generation mode, every coordinate width, every transform - can be generated here and read, with no
+** device and no driver in the way.  What is pinned:
+**
+**   - the padding D3D9 applies to a coordinate before the texture matrix.  A two-component set is
+**     (u, v, 1, 0), which is what the engine's own scrolling mappers are written for (their scroll
+**     sits in the matrix's third row, mapper.cpp: "According to the docs this should work since its
+**     2D"), and a three-component one is (x, y, z, 1).  Padded (u, v, 0, 1) the scroll is multiplied
+**     by zero and every scrolling texture stands still - the bug this test was written for, and the
+**     same one the reference port fixed for its tank treads.
+**
+**   - the coordinate widths the FVF declares, not a blanket vec2: a one-float set is a float and a
+**     four-float one a vec4, in the input declaration and in the byte offsets alike.
+**
+**   - the three generated modes D3D9 defines - camera-space position, normal and reflection vector -
+**     the missing-set case that reads zeroes, the projected divide, and a refusal for the one mode
+**     this backend does not carry (sphere mapping) rather than a silent wrong answer.
+**
+**   - the text compiles.  With a directory argument the test writes every generated program into it
+**     and run_gles_texcoord_test.sh puts each through glslangValidator as GLSL ES 3.10.
+*/
+
+#include "GlesProgramText.h"
+#include "GlesTexCoord.h"
+
+#include "Platform/D3D9Posix.h"
+#include "ffshader.h"
+#include "ffvertex.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+namespace {
+
+unsigned g_failures = 0;
+unsigned g_checks = 0;
+
+void expect(bool condition, const char *what)
+{
+        ++g_checks;
+        if (!condition) {
+                ++g_failures;
+                printf("FAIL %s\n", what);
+        }
+}
+
+void expect_text(const std::string &text, const char *needle, const char *what)
+{
+        ++g_checks;
+        if (text.find(needle) == std::string::npos) {
+                ++g_failures;
+                printf("FAIL %s\n      missing: %s\n", what, needle);
+        }
+}
+
+void expect_no_text(const std::string &text, const char *needle, const char *what)
+{
+        ++g_checks;
+        if (text.find(needle) != std::string::npos) {
+                ++g_failures;
+                printf("FAIL %s\n      present: %s\n", what, needle);
+        }
+}
+
+/// Zeroes a description through a void pointer: the descriptions carry default member initialisers, so
+/// gcc's -Wclass-memaccess flags a memset on the object itself, and the point here is exactly to start
+/// from the bytes a real description starts from.  Only the fields the test sets are read.
+void clear(void *memory, size_t bytes)
+{
+        memset(memory, 0, bytes);
+}
+
+/// An FVF whose position is XYZ, with the given colours and the given coordinate widths, widest first.
+RenderUInt32 fvf_of(unsigned sets, const unsigned *widths, bool normal, bool diffuse)
+{
+        RenderUInt32 fvf = D3DFVF_XYZ;
+        if (normal) fvf |= D3DFVF_NORMAL;
+        if (diffuse) fvf |= D3DFVF_DIFFUSE;
+        fvf |= ((RenderUInt32)sets << D3DFVF_TEXCOUNT_SHIFT);
+        for (unsigned set = 0; set < sets; ++set) {
+                const unsigned bits = widths[set] == 1 ? 3u : widths[set] == 2 ? 0u : widths[set] == 3 ? 1u : 2u;
+                fvf |= bits << (16 + set * 2);
+        }
+        return fvf;
+}
+
+/// A description of `stages` stages, each passing its own set through with no transform.
+VertexPipelineDescription vertex_of(RenderUInt32 fvf, unsigned stages)
+{
+        VertexPipelineDescription description;
+        clear(&description, sizeof(description));
+        description.FVF = fvf;
+        description.StageCount = stages;
+        for (unsigned stage = 0; stage < stages; ++stage) {
+                description.Stages[stage].TextureCoordinateIndex = stage;
+                description.Stages[stage].TextureTransformFlags = D3DTTFF_DISABLE;
+        }
+        return description;
+}
+
+bool vertex_text(const VertexPipelineDescription &description, std::string &text)
+{
+        std::string refusal;
+        if (!Gles_Fixed_Function_Vertex_GLSL(description, text, refusal)) {
+                printf("      refused: %s\n", refusal.c_str());
+                return false;
+        }
+        return true;
+}
+
+void test_the_rules()
+{
+        using namespace GlesTexCoord;
+        expect(Mode_Of(D3DTSS_TCI_PASSTHRU | 3) == PASSTHROUGH, "set 3 is a passthrough coordinate");
+        expect(Mode_Of(D3DTSS_TCI_CAMERASPACEPOSITION | 1) == CAMERA_POSITION, "a camera-space position");
+        expect(Mode_Of(D3DTSS_TCI_CAMERASPACENORMAL) == CAMERA_NORMAL, "a camera-space normal");
+        expect(Mode_Of(D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR) == CAMERA_REFLECTION, "a reflection vector");
+        expect(Mode_Of(D3DTSS_TCI_SPHEREMAP) == UNSUPPORTED, "sphere mapping is not carried");
+        expect(Set_Of(D3DTSS_TCI_CAMERASPACEPOSITION | 2) == 2, "the set is the low half of the index");
+
+        expect(Count_Of(D3DTTFF_DISABLE) == 0, "a disabled transform names no components");
+        expect(Count_Of(D3DTTFF_COUNT1) == 1, "COUNT1 is one component");
+        expect(Count_Of(D3DTTFF_COUNT2) == 2, "COUNT2 is two");
+        expect(Count_Of(D3DTTFF_COUNT3 | D3DTTFF_PROJECTED) == 3, "the projected flag is not a count");
+        expect(Projected(D3DTTFF_COUNT3 | D3DTTFF_PROJECTED), "COUNT3 | PROJECTED projects");
+        expect(!Projected(D3DTTFF_COUNT2), "COUNT2 alone does not");
+
+        // The FVF packs the width as two bits: 0 two floats, 1 three, 2 four, 3 one.
+        const unsigned widths[4] = { 2, 3, 4, 1 };
+        const RenderUInt32 fvf = fvf_of(4, widths, false, true);
+        expect(Set_Count(fvf) == 4, "four coordinate sets");
+        expect(Set_Size(fvf, 0) == 2, "the first set is two floats");
+        expect(Set_Size(fvf, 1) == 3, "the second is three");
+        expect(Set_Size(fvf, 2) == 4, "the third is four");
+        expect(Set_Size(fvf, 3) == 1, "the fourth is one");
+        expect(Set_Size(fvf, 4) == 0, "a set the format has not got is no set");
+
+        // XYZ (12) + diffuse (4) + the widths, in order.
+        expect(Set_Base(fvf) == 16, "the base is the position and the colour");
+        expect(Set_Offset(fvf, 0) == 16, "set 0 starts after the colour");
+        expect(Set_Offset(fvf, 1) == 24, "set 1 starts two floats after set 0");
+        expect(Set_Offset(fvf, 2) == 36, "set 2 starts three floats after set 1");
+        expect(Set_Offset(fvf, 3) == 52, "set 3 starts four floats after set 2");
+        expect(Stride(fvf) == 56, "the stride is everything the format declares");
+
+        expect(Used(0, 4) == 4, "without a transform every component is the vertex's");
+        expect(Used(2, 4) == 2, "COUNT2 takes two of four");
+        expect(Used(3, 2) == 2, "a count wider than the set takes what there is");
+        expect(strcmp(Tail(1), ", 1.0, 0.0, 0.0") == 0, "one component pads (1, 0, 0)");
+        expect(strcmp(Tail(2), ", 1.0, 0.0") == 0, "two components pad (1, 0)");
+        expect(strcmp(Tail(3), ", 1.0") == 0, "three components pad (1)");
+        expect(strcmp(Tail(4), "") == 0, "four components pad nothing");
+        expect(strcmp(Type_Name(1), "float") == 0, "a one-float set is a float");
+        expect(strcmp(Type_Name(2), "vec2") == 0, "a two-float set is a vec2");
+        expect(strcmp(Type_Name(3), "vec3") == 0, "a three-float set is a vec3");
+        expect(strcmp(Type_Name(4), "vec4") == 0, "a four-float set is a vec4");
+}
+
+void test_every_width_is_declared_as_the_fvf_says()
+{
+        const unsigned widths[4] = { 2, 3, 4, 1 };
+        const RenderUInt32 fvf = fvf_of(4, widths, false, true);
+        std::string text;
+        expect(vertex_text(vertex_of(fvf, 4), text), "a four-set format is carried");
+        expect_text(text, "layout(location = 4) in vec2 aTexCoord0;", "set 0 is declared vec2");
+        expect_text(text, "layout(location = 5) in vec3 aTexCoord1;", "set 1 is declared vec3");
+        expect_text(text, "layout(location = 6) in vec4 aTexCoord2;", "set 2 is declared vec4");
+        expect_text(text, "layout(location = 7) in float aTexCoord3;", "set 3 is declared float");
+        expect_no_text(text, "in vec2 aTexCoord1;", "no set is declared wider or narrower than it is");
+}
+
+void test_the_padding_is_the_one_the_texture_matrices_are_written_for()
+{
+        // A two-float set through a transform: (u, v, 1, 0), the third row's translate reaching it.
+        const unsigned two[1] = { 2 };
+        VertexPipelineDescription description = vertex_of(fvf_of(1, two, false, true), 1);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        std::string text;
+        expect(vertex_text(description, text), "a transformed two-float set is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "a two-float set pads (u, v, 1, 0)");
+        expect_no_text(text, "vec4(aTexCoord0, 0.0, 1.0)", "and never (u, v, 0, 1), which leaves every scroll at zero");
+        expect_text(text, "generated0 = mul_rows(TextureMatrix[0], generated0);", "the stage matrix is applied");
+        expect_no_text(text, "generated0.xy /=", "a transform that is not projected does not divide");
+
+        // Four floats under COUNT2: only the first two are named, and the same padding follows.
+        const unsigned four[1] = { 4 };
+        description = vertex_of(fvf_of(1, four, false, true), 1);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        expect(vertex_text(description, text), "a transformed four-float set is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0.xy, 1.0, 0.0);", "COUNT2 takes two of four and pads (1, 0)");
+
+        // Three floats under COUNT3: (x, y, z, 1).
+        const unsigned three[1] = { 3 };
+        description = vertex_of(fvf_of(1, three, false, true), 1);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT3;
+        expect(vertex_text(description, text), "a transformed three-float set is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0);", "a three-float set pads (x, y, z, 1)");
+
+        // One float under COUNT1: (u, 1, 0, 0).
+        const unsigned one[1] = { 1 };
+        description = vertex_of(fvf_of(1, one, false, true), 1);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT1;
+        expect(vertex_text(description, text), "a transformed one-float set is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0, 0.0);", "a one-float set pads (u, 1, 0, 0)");
+
+        // No transform at all: the coordinate is passed through, padded the same way.
+        description = vertex_of(fvf_of(1, two, false, true), 1);
+        expect(vertex_text(description, text), "an untransformed set is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "an untransformed two-float set pads alike");
+        expect_text(text, "vTexCoord0 = generated0.xy;", "the stage output is the first two components");
+}
+
+void test_the_generated_modes()
+{
+        const unsigned two[2] = { 2, 2 };
+        const RenderUInt32 fvf = fvf_of(2, two, true, true);
+        std::string text;
+
+        VertexPipelineDescription position = vertex_of(fvf, 1);
+        position.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION | 0;
+        position.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        expect(vertex_text(position, text), "a camera-space position is carried");
+        expect_text(text, "vec4 generated0 = vec4(viewPosition.xyz, 1.0);", "the position comes from the camera-space vertex");
+        expect_text(text, "generated0 = mul_rows(TextureMatrix[0], generated0);", "and still goes through the stage matrix");
+        expect_no_text(text, "texCoordNormal", "and needs no normal");
+
+        VertexPipelineDescription normal = vertex_of(fvf, 1);
+        normal.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 0;
+        normal.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        expect(vertex_text(normal, text), "a camera-space normal is carried");
+        expect_text(text, "vec3 texCoordNormal = normalize(vec3(dot(NormalTransform[0]", "the normal is transformed");
+        expect_text(text, "vec4 generated0 = vec4(texCoordNormal, 1.0);", "the coordinate is that normal");
+
+        VertexPipelineDescription reflection = normal;
+        reflection.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR | 0;
+        reflection.LocalViewer = true;
+        expect(vertex_text(reflection, text), "a reflection vector is carried");
+        expect_text(text, "reflect(normalize(viewPosition.xyz), texCoordNormal)", "with the local viewer the eye is the vertex's");
+
+        reflection.LocalViewer = false;
+        expect(vertex_text(reflection, text), "a reflection vector without the local viewer is carried");
+        expect_text(text, "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)", "without it the eye is D3D9's fixed one");
+
+        // A format without normals still draws, from the same (0, 0, 1) the reference D3D9 program uses.
+        VertexPipelineDescription nonormal = vertex_of(fvf_of(1, two, false, true), 1);
+        nonormal.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 0;
+        expect(vertex_text(nonormal, text), "a normal coordinate on a format without normals is carried");
+        expect_text(text, "vec3 texCoordNormal = vec3(0.0, 0.0, 1.0);", "and falls back to (0, 0, 1)");
+
+        // A set the format has not got reads zeroes, as D3D9 does - a shadow quad has a stage and no
+        // coordinates in its vertices, and refusing left 202 draws a match out of the picture.
+        VertexPipelineDescription missing = vertex_of(fvf_of(1, two, false, true), 2);
+        missing.Stages[1].TextureCoordinateIndex = 3;
+        expect(vertex_text(missing, text), "a stage naming a set the format has not got is carried");
+        expect_text(text, "vec4 generated1 = vec4(0.0, 0.0, 0.0, 1.0);", "and reads zeroes");
+
+        // Sphere mapping is the one mode D3D9 defines and this backend does not carry: refuse it with the
+        // mode in the reason rather than generate a wrong coordinate.
+        VertexPipelineDescription sphere = vertex_of(fvf, 1);
+        sphere.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_SPHEREMAP | 0;
+        std::string refusal;
+        std::string unused;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(sphere, unused, refusal), "sphere mapping is refused");
+        expect(refusal.find("0x00040000") != std::string::npos, "and the refusal names the mode");
+}
+
+void test_the_projection()
+{
+        const unsigned two[2] = { 2, 2 };
+        VertexPipelineDescription description = vertex_of(fvf_of(2, two, false, true), 1);
+        description.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION | 0;
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT3 | D3DTTFF_PROJECTED;
+        std::string text;
+        expect(vertex_text(description, text), "a projected camera-space position is carried");
+        expect_text(text, "generated0.xy /= max(generated0.z, 0.0001);", "the projection divides by the third component");
+        expect_text(text, "vTexCoord0 = generated0.xy;", "and the stage output follows the divide");
+
+        // The divide is emitted after the matrix, or it would divide the coordinate the matrix has not
+        // produced yet.
+        const size_t matrix = text.find("mul_rows(TextureMatrix[0]");
+        const size_t divide = text.find("generated0.xy /=");
+        expect(matrix != std::string::npos && divide != std::string::npos && matrix < divide,
+                "the matrix is applied before the divide");
+}
+
+void test_a_pretransformed_draw_is_carried()
+{
+        VertexPipelineDescription description = vertex_of(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | (1u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        std::string text;
+        expect(vertex_text(description, text), "a pretransformed draw with a texture transform is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "and its coordinate is padded the same way");
+
+        description.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 0;
+        expect(vertex_text(description, text), "a pretransformed draw with a generated normal is carried");
+        expect_text(text, "vec3 texCoordNormal = vec3(0.0, 0.0, 1.0);", "and uses the fallback normal, the attribute being absent");
+}
+
+CombinerDescription combiner_of(unsigned stages)
+{
+        CombinerDescription description;
+        clear(&description, sizeof(description));
+        description.StageCount = stages;
+        for (unsigned stage = 0; stage < stages; ++stage) {
+                description.Stages[stage].ColourOperation = D3DTOP_MODULATE;
+                description.Stages[stage].ColourArgument1 = D3DTA_TEXTURE;
+                description.Stages[stage].ColourArgument2 = D3DTA_CURRENT;
+                description.Stages[stage].AlphaOperation = D3DTOP_SELECTARG1;
+                description.Stages[stage].AlphaArgument1 = D3DTA_TEXTURE;
+                description.Stages[stage].TextureBound = true;
+        }
+        return description;
+}
+
+/// Writes the programs a GLSL front end can check, so the shell script can run the validator on them.
+unsigned write_programs(const char *directory)
+{
+        const unsigned widths[4] = { 2, 3, 4, 1 };
+        const RenderUInt32 mixed = fvf_of(4, widths, true, true);
+        std::vector<VertexPipelineDescription> vertices;
+        vertices.push_back(vertex_of(fvf_of(2, widths, false, true), 2));
+        vertices.push_back(vertex_of(mixed, 4));
+
+        VertexPipelineDescription lit = vertex_of(mixed, 2);
+        lit.LightingEnabled = true;
+        lit.LightCount = 1;
+        lit.Lights[0].Type = FF_LIGHT_DIRECTIONAL;
+        vertices.push_back(lit);
+
+        VertexPipelineDescription modes = vertex_of(mixed, 4);
+        modes.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION | 0;
+        modes.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        modes.Stages[1].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 1;
+        modes.Stages[1].TextureTransformFlags = D3DTTFF_COUNT3 | D3DTTFF_PROJECTED;
+        modes.Stages[2].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR | 2;
+        modes.Stages[2].TextureTransformFlags = D3DTTFF_COUNT2;
+        modes.LocalViewer = true;
+        vertices.push_back(modes);
+
+        VertexPipelineDescription fogged = vertex_of(fvf_of(1, widths, false, true), 1);
+        fogged.FogEnabled = true;
+        fogged.FogVertexMode = D3DFOG_LINEAR;
+        vertices.push_back(fogged);
+
+        VertexPipelineDescription pretransformed = vertex_of(
+                D3DFVF_XYZRHW | D3DFVF_DIFFUSE | (1u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        pretransformed.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        vertices.push_back(pretransformed);
+
+        unsigned written = 0;
+        for (size_t index = 0; index < vertices.size(); ++index) {
+                std::string text;
+                if (!vertex_text(vertices[index], text)) {
+                        continue;
+                }
+                char path[1024];
+                snprintf(path, sizeof(path), "%s/program%02u.vert", directory, (unsigned)index);
+                FILE *file = fopen(path, "w");
+                if (file == NULL) {
+                        printf("FAIL cannot write %s\n", path);
+                        ++g_failures;
+                        continue;
+                }
+                fwrite(text.data(), 1, text.size(), file);
+                fclose(file);
+                ++written;
+        }
+
+        std::string text;
+        std::string refusal;
+        if (Gles_Fixed_Function_Pixel_GLSL(combiner_of(2), text, refusal)) {
+                char path[1024];
+                snprintf(path, sizeof(path), "%s/program00.frag", directory);
+                FILE *file = fopen(path, "w");
+                if (file != NULL) {
+                        fwrite(text.data(), 1, text.size(), file);
+                        fclose(file);
+                        ++written;
+                }
+        } else {
+                printf("FAIL the pixel generator refused a two-stage combiner: %s\n", refusal.c_str());
+                ++g_failures;
+        }
+        return written;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+        test_the_rules();
+        test_every_width_is_declared_as_the_fvf_says();
+        test_the_padding_is_the_one_the_texture_matrices_are_written_for();
+        test_the_generated_modes();
+        test_the_projection();
+        test_a_pretransformed_draw_is_carried();
+
+        if (argc > 1) {
+                const unsigned written = write_programs(argv[1]);
+                expect(written >= 7, "every program the front end is handed was written");
+                printf("wrote %u programs to %s\n", written, argv[1]);
+        }
+
+        if (g_failures != 0) {
+                printf("FAIL %u of %u checks failed\n", g_failures, g_checks);
+                return 1;
+        }
+        printf("OK %u checks passed\n", g_checks);
+        return 0;
+}

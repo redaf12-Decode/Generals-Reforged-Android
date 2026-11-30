@@ -47,11 +47,11 @@ echo "== key properties, cache behaviour and the cost of the two key paths"
 "$OUT/gles_program_cache_test" || fail "the program key and cache tests failed"
 
 echo "== the key carries every field the GLSL generators read"
-# The two fixed-function generators' own bodies: GlesShaders.cpp is the only place that knows what a
+# The two fixed-function generators' own bodies: GlesProgramText.cpp is the only place that knows what a
 # description means, and GlesProgramKey.cpp is the only place that knows what a key carries.
-GENERATORS=$(awk '/^bool Gles_Fixed_Function_Vertex_GLSL/,/^}/' "$RENDER/GlesShaders.cpp"
-             awk '/^bool Gles_Fixed_Function_Pixel_GLSL/,/^}/' "$RENDER/GlesShaders.cpp")
-[ -n "$GENERATORS" ] || fail "the GLSL generators were not found in GlesShaders.cpp"
+GENERATORS=$(awk '/^bool Gles_Fixed_Function_Vertex_GLSL/,/^}/' "$RENDER/GlesProgramText.cpp"
+             awk '/^bool Gles_Fixed_Function_Pixel_GLSL/,/^}/' "$RENDER/GlesProgramText.cpp")
+[ -n "$GENERATORS" ] || fail "the GLSL generators were not found in GlesProgramText.cpp"
 
 FIELDS=$(printf '%s\n' "$GENERATORS" \
     | grep -oE '(description|s)\.[A-Za-z_0-9]+(\.[A-Za-z_0-9]+)?' \

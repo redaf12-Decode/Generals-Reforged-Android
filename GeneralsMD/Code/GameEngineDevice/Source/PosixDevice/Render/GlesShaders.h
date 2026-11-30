@@ -36,6 +36,7 @@
 
 #include "GlesApi.h"
 #include "GlesProgramCache.h"
+#include "GlesProgramText.h"
 #include "Platform/RenderTypes.h"
 
 #include <map>
@@ -146,10 +147,5 @@ private:
         double CompileMs;
         double LinkMs;
 };
-
-/// The fixed-function GLSL ES text for a description, exposed for its test.  False with the reason
-/// for a description this generator does not carry.
-bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &description, std::string &text, std::string &refusal);
-bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std::string &text, std::string &refusal);
 
 #endif // GLESSHADERS_H

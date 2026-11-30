@@ -10,6 +10,8 @@
 
 #include "GlesProgramKey.h"
 
+#include "GlesTexCoord.h"
+
 #include "ffvertex.h"
 #include "ffshader.h"
 
@@ -43,8 +45,20 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
         put_flag(key, lighting);
         put_flag(key, description.SpecularEnabled);
         put_flag(key, description.ColourVertexEnabled);
-        // Read only for a lit program: an unlit one writes its eye vector as a constant.
-        if (lighting) {
+
+        const unsigned stages = description.StageCount < MAXIMUM_VERTEX_STAGES
+                ? description.StageCount : MAXIMUM_VERTEX_STAGES;
+
+        // LOCALVIEWER reaches the text twice: as the lit eye vector, and as the incident direction a
+        // reflection-vector coordinate is generated from.  Everywhere else it is not read, so it is keyed
+        // only where one of those applies - a key names one text.
+        bool reads_local_viewer = lighting;
+        for (unsigned stage = 0; stage < stages; ++stage) {
+                if (GlesTexCoord::Mode_Of(description.Stages[stage].TextureCoordinateIndex) == GlesTexCoord::CAMERA_REFLECTION) {
+                        reads_local_viewer = true;
+                }
+        }
+        if (reads_local_viewer) {
                 put_flag(key, description.LocalViewer);
         }
         // Read only with COLORVERTEX on; the generator falls back to the material colour otherwise.
@@ -62,10 +76,10 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
                 put_u32(key, (unsigned)description.Lights[light].Type);
         }
 
-        const unsigned stages = description.StageCount < MAXIMUM_VERTEX_STAGES
-                ? description.StageCount : MAXIMUM_VERTEX_STAGES;
         put_u32(key, stages);
         for (unsigned stage = 0; stage < stages; ++stage) {
+                // The generation mode, the coordinate set, the transform count and the projected flag all
+                // decide the text, and the whole word carries all four.
                 put_u32(key, (unsigned)description.Stages[stage].TextureCoordinateIndex);
                 put_u32(key, (unsigned)description.Stages[stage].TextureTransformFlags);
         }

@@ -132,6 +132,7 @@ jobs:
             python3 \
             pkg-config \
             ninja-build \
+            glslang-tools \
             file
 
       # Dependency caching: setup-gradle restores and saves the Gradle home, so the Kotlin and
@@ -269,6 +270,19 @@ jobs:
           # them reads is missing from the key - the one thing no compiler can see across the two
           # files - and times the old text key against the new one so the cost per draw is a number.
           bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh 2>&1 | tee logs/gles-program-cache-tests.log
+
+      - name: Run the GLES texture-coordinate host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The fixed-function vertex program's texture coordinates are a string builder over the
+          # description the engine fills in, so every generation mode, every coordinate width and the
+          # padding D3D9 hands the stage matrix can be read here - and the generated text is put
+          # through glslangValidator as GLSL ES 3.10, so a program that would be refused on a phone
+          # fails here instead.  A refused program is a draw the game does not make: the terrain's
+          # noise layers, the roads and the water are the ones that went missing.
+          bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-tests.log
 
       - name: Run the Vulkan probe host tests
         shell: bash
