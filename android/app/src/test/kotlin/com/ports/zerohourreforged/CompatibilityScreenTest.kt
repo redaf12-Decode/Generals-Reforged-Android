@@ -153,6 +153,27 @@ class CompatibilityScreenTest {
         assertSaid(string(R.string.compat_value_not_reported))
     }
 
+    /**
+     * A probe that could not be loaded says so, and says which situation it is: the device was never
+     * asked, so neither the GPU name nor the Vulkan row may read "not available".
+     */
+    @Test
+    fun aProbeThatCouldNotBeLoadedIsNotCalledAbsent() {
+        show(
+            GpuInfo(
+                GraphicsBackendValue.VULKAN,
+                GlesRenderer.UNAVAILABLE,
+                null,
+                VulkanProbeOutcome.libraryUnavailable("no libgpuinfo.so in this APK"),
+            ),
+        )
+
+        assertSaid(string(R.string.compat_gpu_unverified))
+        assertSaid(string(R.string.compat_value_vulkan_probe_missing))
+        assertSaid(string(R.string.compat_result_unable))
+        rule.onNodeWithText(string(R.string.compat_value_vulkan_absent)).assertDoesNotExist()
+    }
+
     /** Asking again is the only thing that repeats the probe, so the button must reach the caller. */
     @Test
     fun detectAgainCallsBack() {

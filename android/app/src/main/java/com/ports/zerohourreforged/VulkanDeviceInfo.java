@@ -79,7 +79,7 @@ public final class VulkanDeviceInfo {
     public final String driverName;
     /** {@code VkPhysicalDeviceDriverProperties::driverInfo}, the same condition. */
     public final String driverInfo;
-    /** Every device extension the driver enumerated, sorted; never null. */
+    /** The {@link AndroidRequirements#REQUIRED_EXTENSIONS} this device reports; never null. */
     public final String[] extensions;
     /** The extensions in {@link AndroidRequirements#REQUIRED_EXTENSIONS} this device lacks. */
     public final String[] missingExtensions;
@@ -247,7 +247,19 @@ public final class VulkanDeviceInfo {
                 case "driver": driverVersion = parseInt(value, 0); break;
                 case "driverName": driverName = value; break;
                 case "driverInfo": driverInfo = value; break;
-                case "ext": extensions.add(value); break;
+                case "ext": {
+                    // "ext=NAME:1" when the driver reports it present; a library from before the
+                    // flag reported only the names it had.
+                    int colon = value.lastIndexOf(':');
+                    if (colon > 0) {
+                        if ("1".equals(value.substring(colon + 1).trim())) {
+                            extensions.add(value.substring(0, colon));
+                        }
+                    } else if (!value.trim().isEmpty()) {
+                        extensions.add(value.trim());
+                    }
+                    break;
+                }
                 case "feature": {
                     int colon = value.indexOf(':');
                     if (colon > 0 && "1".equals(value.substring(colon + 1))) {

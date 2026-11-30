@@ -99,6 +99,7 @@
     <string name="compat_label_vulkan_driver">برنامج تشغيل Vulkan</string>
     <string name="compat_gpu_detecting">جارٍ التعرّف على معالج الرسومات…</string>
     <string name="compat_gpu_unavailable">لم يذكر برنامج تشغيل الرسومات اسم معالج الرسومات في هذا الجهاز.</string>
+    <string name="compat_gpu_unverified">تعذّر سؤال برنامج تشغيل الرسومات.</string>
     <string name="compat_gpu_refresh">إعادة الكشف</string>
     <string name="compat_gpu_source_vulkan">بحسب برنامج تشغيل Vulkan</string>
     <string name="compat_gpu_source_gles">بحسب برنامج تشغيل OpenGL ES</string>
@@ -107,6 +108,10 @@
     <string name="compat_value_vulkan_absent">غير متاح</string>
     <string name="compat_value_vulkan_software">عرض برمجي على المعالج</string>
     <string name="compat_value_vulkan_software_version">عرض برمجي على المعالج (Vulkan %1$s)</string>
+    <string name="compat_value_vulkan_probe_missing">تعذّر التحقق: أداة فحص Vulkan غير موجودة في هذا الإصدار.</string>
+    <string name="compat_value_vulkan_instance_failed">تعذّر التحقق: رفض محمّل Vulkan إنشاء نسخة.</string>
+    <string name="compat_value_vulkan_enumeration_failed">تعذّر التحقق: تعذّرت قراءة قائمة الأجهزة.</string>
+    <string name="compat_value_vulkan_unverified">تعذّر التحقق.</string>
     <string name="setup_permission_title">يلزم الوصول إلى التخزين</string>
     <string name="setup_permission_continue">متابعة</string>
     <string name="setup_permission_dismiss">ليس الآن</string>
@@ -193,6 +198,10 @@
     <string name="compat_detail_vulkan_extensions_missing">%1$s لا يدعم %2$s.</string>
     <string name="compat_detail_vulkan_features_missing">%1$s يفتقر إلى %2$s.</string>
     <string name="compat_detail_vulkan_ok">يبلّغ %1$s عن Vulkan %2$s مع الإضافات والميزات التي يحتاجها محرك العرض.</string>
+    <string name="compat_detail_vulkan_probe_missing">Vulkan موجود، لكن هذا الإصدار لا يتضمن مكتبة فحص وحدة الرسوميات، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض. ثبّت الإصدار الكامل للتحقق منها.</string>
+    <string name="compat_detail_vulkan_instance_failed">رفض محمّل Vulkan إنشاء نسخة (%1$s)، لذا تعذّرت قراءة إضافات وميزات برنامج التشغيل. هذا ليس حكمًا على الجهاز.</string>
+    <string name="compat_detail_vulkan_enumeration_failed">تعذّر على محمّل Vulkan سرد الأجهزة الفيزيائية (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
+    <string name="compat_detail_vulkan_probe_failed">فشلت أداة فحص وحدة الرسوميات (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
     <string name="compat_detail_emulator">يبدو أن هذا محاكٍ. سلوك الرسومات على المحاكي ليس كسلوكه على هاتف، لذا لا يُدّعى التوافق.</string>
     <string name="logs_status_summary">%1$d من %2$d ملف سجل متاح. تصدّر المشاركة الملفات الكاملة، وليس المعاينة المقتطعة.</string>
     <string name="logs_building_zip">جارٍ إنشاء ZIP…</string>

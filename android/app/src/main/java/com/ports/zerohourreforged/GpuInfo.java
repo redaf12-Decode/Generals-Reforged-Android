@@ -63,12 +63,26 @@ public final class GpuInfo {
      * this true.
      */
     public final boolean vulkanProbed;
+    /**
+     * Why the probe ended as it did, including the failures {@link #vulkanProbed} cannot express:
+     * a missing library, a refused instance and a failed enumeration all leave no device, and none
+     * of them says anything about the device.
+     */
+    public final VulkanProbeOutcome vulkanOutcome;
 
     public GpuInfo(String backend, GlesRenderer gles, VulkanDeviceInfo vulkan, boolean vulkanProbed) {
+        this(backend, gles, vulkan, vulkanProbed
+                ? (vulkan != null ? VulkanProbeOutcome.devicesFound() : VulkanProbeOutcome.noDevice())
+                : VulkanProbeOutcome.notRun());
+    }
+
+    public GpuInfo(String backend, GlesRenderer gles, VulkanDeviceInfo vulkan,
+            VulkanProbeOutcome vulkanOutcome) {
         this.backend = GraphicsBackendValue.normalise(backend);
         this.gles = gles == null ? GlesRenderer.UNAVAILABLE : gles;
         this.vulkan = vulkan;
-        this.vulkanProbed = vulkanProbed;
+        this.vulkanOutcome = vulkanOutcome == null ? VulkanProbeOutcome.notRun() : vulkanOutcome;
+        this.vulkanProbed = this.vulkanOutcome.ran();
     }
 
     public State state() {

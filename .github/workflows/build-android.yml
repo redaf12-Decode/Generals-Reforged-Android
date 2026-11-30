@@ -258,6 +258,19 @@ jobs:
           # previous draw left behind must not reach the driver again.
           bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-tests.log
 
+      - name: Run the Vulkan probe host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Two halves.  The report parser decides whether a probe answer describes the device or
+          # only the probe's own failure - "no Vulkan" versus "could not verify" - and it is pure
+          # Java, so it runs here.  The JNI contract (the exported symbol, the status tokens, the
+          # extension and feature names the library queries) is checked against the sources, because
+          # no compiler sees across JNI.  The packaged APK is checked in the validation step below.
+          bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
+            | tee logs/android-vulkan-probe-tests.log
+
       - name: Validate requested version
         shell: bash
         run: |
@@ -368,8 +381,46 @@ jobs:
 
           MAIN_LIB="${TMP}/lib/arm64-v8a/libgenerals.so"
           CXX_LIB="${TMP}/lib/arm64-v8a/libc++_shared.so"
+          GPU_LIB="${TMP}/lib/arm64-v8a/libgpuinfo.so"
           test -s "${MAIN_LIB}"
           test -s "${CXX_LIB}"
+
+          # The launcher's Vulkan probe, checked on the bytes that ship.  Without it every GPU
+          # question answers "could not be verified", and a bug report that says "no Vulkan" would
+          # be about this APK rather than the device - so its absence fails the build here instead
+          # of on a phone.  A library that is present but not AArch64, does not export the entry
+          # point the Java class declares, or does not link the loader fails the same way, because
+          # each of those is an UnsatisfiedLinkError at the first detection.
+          test -s "${GPU_LIB}" || {
+            echo "::error::the APK does not carry lib/arm64-v8a/libgpuinfo.so; the launcher cannot read the Vulkan driver"
+            exit 1
+          }
+          "${READELF}" -h "${GPU_LIB}" | grep -q 'Machine:.*AArch64' || {
+            echo "::error::libgpuinfo.so is not an AArch64 ELF binary"
+            exit 1
+          }
+          NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          test -x "${NM}" || {
+            echo "::error::llvm-nm is missing from the NDK; the probe's entry point cannot be verified"
+            exit 1
+          }
+          "${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }' \
+            | grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' || {
+            echo "::error::libgpuinfo.so does not export NativeVulkanProbe.nativeEnumerate; the probe would throw UnsatisfiedLinkError"
+            exit 1
+          }
+          "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libvulkan.so\]' || {
+            echo "::error::libgpuinfo.so is not linked against libvulkan.so, so it cannot reach the Vulkan loader"
+            exit 1
+          }
+          # The probe is a second library precisely so that asking a question never loads the
+          # engine: a dependency on libgenerals.so would run its static initialisers in the
+          # launcher process, which is the thing this split exists to prevent.
+          if "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libgenerals.so\]'; then
+            echo "::error::libgpuinfo.so depends on libgenerals.so; the probe must stay independent of the engine"
+            exit 1
+          fi
+          echo "Verified: libgpuinfo.so is present, AArch64, exports the probe entry point, links libvulkan.so and not libgenerals.so"
 
           # A dependency's AAR can carry JNI code for ABIs this build never targets.  abiFilters is
           # what keeps it out; this fails if one leaks in, instead of letting a library nobody
@@ -480,7 +531,9 @@ jobs:
           - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
           - libgenerals.so is present
           - libc++_shared.so is present
-          - libgpuinfo.so (the launcher's Vulkan probe) is present
+          - libgpuinfo.so is present
+          - libgpuinfo.so is AArch64 and exports NativeVulkanProbe.nativeEnumerate
+          - libgpuinfo.so links libvulkan.so and does not depend on libgenerals.so
           - Only the arm64-v8a ABI is packaged
           - Every packaged native library is AArch64
           - Only the engine's libraries are packaged (optional Compose backport allowed)
@@ -490,9 +543,14 @@ jobs:
           - Theme contract: styles, activity themes, inheritance, night configuration and strings
           - Launcher startup: SetupActivity and CompatibilityActivity compose, survive
             background/foreground, and are recreated from saved state (Robolectric, API 34)
+          - Vulkan probe report: "no device" is distinguished from "the probe could not answer"
+            (host test over the real parser)
 
           Not verified:
           - Installation or launch on a physical Android device
+          - A real Vulkan enumeration: vkCreateInstance, vkEnumeratePhysicalDevices and the
+            extension/feature queries need an Android device or an emulator with a working Vulkan
+            driver. This build verifies the probe library statically, not the driver's answer.
           - SDL3 initialisation, libgenerals.so loading and the engine's first rendered frame
           - Runtime graphics/audio behavior
           - Touch controls, game data access, networking or gameplay

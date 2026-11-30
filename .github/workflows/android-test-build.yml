@@ -355,7 +355,7 @@ jobs:
             echo
             echo "Excluded (this is what makes it lightweight)"
             echo "  - libgenerals.so: the game engine, SDL3 and the whole game"
-            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be asked')"
+            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be checked')"
             echo "  - libc++_shared.so and every other native library"
             echo "  - game assets: Assets/, .big archives, maps and mod content"
             echo "  - the native build: no CMake, no ndk-build, no engine compilation"

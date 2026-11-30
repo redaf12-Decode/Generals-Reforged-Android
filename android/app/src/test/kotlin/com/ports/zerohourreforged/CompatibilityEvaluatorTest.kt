@@ -145,6 +145,73 @@ class CompatibilityEvaluatorTest {
         assertEquals(CompatibilityEvaluator.Result.UNABLE_TO_VERIFY, report.result)
     }
 
+    /**
+     * The three ways a probe can fail without asking the device anything are all "could not
+     * verify", each with its own reason: a missing library is this build's fault, a refused
+     * instance and a failed enumeration are the loader's. None of them is "no Vulkan".
+     */
+    @Test
+    fun aProbeThatCouldNotAnswerIsUnverifiedNeverAbsent() {
+        val missing = evaluate(
+            gpu = GpuInfo(
+                GraphicsBackendValue.VULKAN,
+                GlesRenderer.UNAVAILABLE,
+                null,
+                VulkanProbeOutcome.libraryUnavailable("no libgpuinfo.so in this APK"),
+            ),
+        )
+        assertTrue(missing.checkNamed("Vulkan").unverified)
+        assertFalse(missing.checkNamed("Vulkan").failed)
+        assertEquals(CompatibilityEvaluator.Result.UNABLE_TO_VERIFY, missing.result)
+        assertTrue(
+            missing.checkNamed("Vulkan").detail,
+            missing.checkNamed("Vulkan").detail.contains("probe library"),
+        )
+
+        val instance = evaluate(
+            gpu = GpuInfo(
+                GraphicsBackendValue.VULKAN,
+                GlesRenderer.UNAVAILABLE,
+                null,
+                VulkanProbeOutcome.instanceCreateFailed(-9, "VK_ERROR_INCOMPATIBLE_DRIVER"),
+            ),
+        )
+        assertTrue(instance.checkNamed("Vulkan").unverified)
+        assertEquals(CompatibilityEvaluator.Result.UNABLE_TO_VERIFY, instance.result)
+        assertTrue(
+            instance.checkNamed("Vulkan").detail,
+            instance.checkNamed("Vulkan").detail.contains("VK_ERROR_INCOMPATIBLE_DRIVER"),
+        )
+
+        val enumeration = evaluate(
+            gpu = GpuInfo(
+                GraphicsBackendValue.VULKAN,
+                GlesRenderer.UNAVAILABLE,
+                null,
+                VulkanProbeOutcome.enumerationFailed(-3, "VK_ERROR_INITIALIZATION_FAILED"),
+            ),
+        )
+        assertTrue(enumeration.checkNamed("Vulkan").unverified)
+        assertEquals(CompatibilityEvaluator.Result.UNABLE_TO_VERIFY, enumeration.result)
+    }
+
+    /** The one authoritative absence still fails, and says so. */
+    @Test
+    fun anEmptyDeviceListFailsTheVulkanRequirement() {
+        val report = evaluate(
+            gpu = GpuInfo(
+                GraphicsBackendValue.VULKAN,
+                GlesRenderer.UNAVAILABLE,
+                null,
+                VulkanProbeOutcome.noDevice(),
+            ),
+        )
+
+        assertEquals(CompatibilityEvaluator.Result.UNSUPPORTED, report.result)
+        assertTrue(report.checkNamed("Vulkan").failed)
+        assertFalse(report.checkNamed("Vulkan").unverified)
+    }
+
     /** A reported absence is a failure, not an unknown. */
     @Test
     fun aDeviceWithoutVulkanFailsTheVulkanRequirement() {

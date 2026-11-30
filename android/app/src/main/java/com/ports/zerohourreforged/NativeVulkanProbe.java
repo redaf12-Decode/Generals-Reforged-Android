@@ -20,6 +20,7 @@ package com.ports.zerohourreforged;
 
 import android.util.Log;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -27,12 +28,17 @@ import java.util.List;
  * instance, enumerates the physical devices and destroys the instance again.
  *
  * <p>Kept as a thin wrapper so everything above it - parsing, classification, presentation - is
- * plain Java that runs in a host test.  The library is loaded lazily and once; a device whose system
- * has no Vulkan loader makes {@code System.loadLibrary} throw, which is a real answer ("no Vulkan
- * runtime") rather than an error to propagate.
+ * plain Java that runs in a host test.  The library is loaded lazily and once.
  *
- * <p>Nothing here is allowed to reach the player as an exception: every failure becomes
- * {@link Result#unavailable()}, and the caller falls back to the OpenGL ES probe.
+ * <p>Nothing here is allowed to reach the player as an exception, and nothing here is allowed to
+ * become an ambiguous answer either.  Each way the question can fail has its own
+ * {@link VulkanProbeOutcome}: {@link VulkanProbeOutcome.Status#LIBRARY_UNAVAILABLE} when
+ * {@code System.loadLibrary} throws (with its message kept, so a build that shipped without the
+ * library is not mistaken for a device without Vulkan),
+ * {@link VulkanProbeOutcome.Status#INSTANCE_CREATE_FAILED} and
+ * {@link VulkanProbeOutcome.Status#ENUMERATION_FAILED} with the {@code VkResult} the loader
+ * returned, and {@link VulkanProbeOutcome.Status#NO_DEVICE} only when the loader answered that it
+ * has no physical device at all.
  */
 final class NativeVulkanProbe {
 
@@ -41,24 +47,27 @@ final class NativeVulkanProbe {
 
     /** Whether {@code System.loadLibrary} has been attempted, and with what outcome. */
     private static Boolean loaded;
+    /** Why loading failed, kept for the diagnostic; null when it succeeded. */
+    private static String loadFailure;
 
     private NativeVulkanProbe() {
     }
 
-    /** The outcome of one enumeration: the devices found, and whether the loader could be asked. */
+    /** The outcome of one enumeration: the devices found, and what the probe itself concluded. */
     static final class Result {
-        /** The physical devices, best first; empty when none was found. */
+        /** The physical devices, in enumeration order; empty when none was found. */
         final List<VulkanDeviceInfo> devices;
-        /** False when the library or the loader was unavailable, so "no Vulkan" is not a conclusion. */
-        final boolean probed;
+        /** Why the probe ended as it did; never null. */
+        final VulkanProbeOutcome outcome;
 
-        Result(List<VulkanDeviceInfo> devices, boolean probed) {
+        Result(List<VulkanDeviceInfo> devices, VulkanProbeOutcome outcome) {
             this.devices = devices;
-            this.probed = probed;
+            this.outcome = outcome;
         }
 
-        static Result unavailable() {
-            return new Result(java.util.Collections.<VulkanDeviceInfo>emptyList(), false);
+        /** Whether the loader was asked and answered (with or without devices). */
+        boolean probed() {
+            return outcome.ran();
         }
 
         VulkanDeviceInfo best() {
@@ -69,20 +78,25 @@ final class NativeVulkanProbe {
     /** Enumerates the physical devices.  Never throws; see the class comment. */
     static Result enumerate() {
         if (!loadLibrary()) {
-            return Result.unavailable();
+            return new Result(Collections.<VulkanDeviceInfo>emptyList(),
+                    VulkanProbeOutcome.libraryUnavailable(loadFailure));
         }
         try {
             String[] encoded = nativeEnumerate();
-            if (encoded == null) {
-                // The loader is present but refused an instance or an enumeration.
-                Log.w(TAG, "Vulkan is present but reported no instance");
-                return Result.unavailable();
+            VulkanProbeReport report = VulkanProbeReport.parse(encoded);
+            if (report.outcome.couldNotVerify()) {
+                Log.w(TAG, "the Vulkan probe could not answer: " + report.outcome.diagnostic());
+            } else {
+                Log.i(TAG, "Vulkan probe: " + report.outcome.diagnostic()
+                        + ", physical devices=" + report.devices.size());
             }
-            return new Result(VulkanDeviceInfo.parse(encoded), true);
+            return new Result(report.devices, report.outcome);
         } catch (Throwable t) {
-            // A driver that crashes its own enumeration must not take the launcher with it.
-            Log.w(TAG, "Vulkan enumeration failed", t);
-            return Result.unavailable();
+            // A driver that crashes its own enumeration must not take the launcher with it, and a
+            // failed call is "could not ask", never "no Vulkan".
+            Log.w(TAG, "the Vulkan probe threw", t);
+            return new Result(Collections.<VulkanDeviceInfo>emptyList(),
+                    VulkanProbeOutcome.probeError(describe(t)));
         }
     }
 
@@ -93,13 +107,23 @@ final class NativeVulkanProbe {
         try {
             System.loadLibrary(LIBRARY);
             loaded = true;
+            loadFailure = null;
         } catch (Throwable t) {
-            // UnsatisfiedLinkError on a build without the library (Android Studio's own builds) and
-            // on a device without a Vulkan loader; both mean "cannot ask".
-            Log.i(TAG, "no GPU information library: " + t);
+            // UnsatisfiedLinkError on a build without the library (Android Studio's own builds, the
+            // lightweight test APK) and on a device whose loader cannot resolve it.  The message is
+            // logged and kept: it names the library the APK is missing, which is the first thing to
+            // check before blaming the device's Vulkan driver.
+            Log.e(TAG, "lib" + LIBRARY + ".so could not be loaded: " + t, t);
             loaded = false;
+            loadFailure = describe(t);
         }
         return loaded;
+    }
+
+    private static String describe(Throwable t) {
+        String message = t.getMessage();
+        String type = t.getClass().getSimpleName();
+        return message == null || message.trim().isEmpty() ? type : type + ": " + message;
     }
 
     private static native String[] nativeEnumerate();

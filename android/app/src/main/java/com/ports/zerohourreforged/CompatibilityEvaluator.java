@@ -242,23 +242,33 @@ public final class CompatibilityEvaluator {
      * still lack {@code VK_KHR_maintenance1} or {@code independentBlend}, which the renderer needs.
      * Only when the probe did not run does the check fall back to the advertised version and say it
      * could not verify the rest.
+     *
+     * <p>Every way the probe can end has its own answer, and only one of them is "no Vulkan":
+     * a missing library, a refused instance and a failed enumeration are "could not verify", with
+     * the reason the loader gave, because none of them says anything about the device.
      */
     private static Check vulkanCheck(DeviceCapabilities device, Resources resources, GpuInfo gpu) {
         final String name = t(resources, R.string.compat_check_vulkan, "Vulkan");
         VulkanDeviceInfo physical = gpu == null ? null : gpu.vulkan;
+        VulkanProbeOutcome outcome = gpu == null ? null : gpu.vulkanOutcome;
 
         if (physical == null) {
-            if (gpu != null && gpu.vulkanProbed) {
-                // The loader ran and enumerated nothing, which is the authoritative "no device":
-                // the platform's claim of Vulkan support describes the API, not a device to use.
+            // The loader answered and listed no physical device: the one authoritative absence.
+            if (outcome != null && outcome.canConcludeNoVulkan()) {
                 return failed(name, t(resources, R.string.compat_detail_vulkan_absent,
                         "This device reports no Vulkan. Select OpenGL ES in Settings, Graphics to "
                                 + "render through GLES instead."), true);
             }
+            // The platform itself says this device has no Vulkan feature at all.
             if (device.vulkanSupported == DeviceCapabilities.FieldState.ABSENT) {
                 return failed(name, t(resources, R.string.compat_detail_vulkan_absent,
                         "This device reports no Vulkan. Select OpenGL ES in Settings, Graphics to "
                                 + "render through GLES instead."), true);
+            }
+            // The probe ran and could not answer, or could not be loaded at all.
+            if (outcome != null && (outcome.couldNotVerify()
+                    || outcome.status == VulkanProbeOutcome.Status.DEVICES_FOUND)) {
+                return unverified(name, probeFailureDetail(resources, outcome), true);
             }
             if (device.vulkanSupported == DeviceCapabilities.FieldState.UNKNOWN) {
                 return unverified(name, t(resources, R.string.compat_detail_vulkan_unknown,
@@ -303,6 +313,42 @@ public final class CompatibilityEvaluator {
                 "%1$s reports Vulkan %2$s with the extensions and features the renderer needs.",
                 orUnknown(physical.deviceName),
                 AndroidRequirements.formatVulkanVersion(physical.apiVersion)), true);
+    }
+
+    /**
+     * The sentence for a probe that ran and could not answer.
+     *
+     * <p>Each reason gets its own wording, because they send the player in different directions: a
+     * missing probe library is this build's fault, a refused instance or a failed enumeration is the
+     * loader's, and neither is a verdict on the device.  The technical part - the {@code VkResult}
+     * the loader returned - is kept in one parenthetical so the message stays readable.
+     */
+    private static String probeFailureDetail(Resources resources, VulkanProbeOutcome outcome) {
+        String reason = outcome.failureLabel();
+        if (reason == null) {
+            reason = outcome.status.name();
+        }
+        switch (outcome.status) {
+            case LIBRARY_UNAVAILABLE:
+                return t(resources, R.string.compat_detail_vulkan_probe_missing,
+                        "Vulkan is present, but this build does not carry the GPU probe library, so "
+                                + "the extensions and features the renderer needs are unconfirmed. "
+                                + "Install the full build to check them.");
+            case INSTANCE_CREATE_FAILED:
+                return t(resources, R.string.compat_detail_vulkan_instance_failed,
+                        "The Vulkan loader refused to create an instance (%1$s), so the driver's "
+                                + "extensions and features could not be read. This is not a verdict "
+                                + "on the device.", reason);
+            case ENUMERATION_FAILED:
+                return t(resources, R.string.compat_detail_vulkan_enumeration_failed,
+                        "The Vulkan loader could not list the physical devices (%1$s), so the "
+                                + "extensions and features the renderer needs are unconfirmed.",
+                        reason);
+            default:
+                return t(resources, R.string.compat_detail_vulkan_probe_failed,
+                        "The GPU probe failed (%1$s), so the extensions and features the renderer "
+                                + "needs are unconfirmed.", reason);
+        }
     }
 
     /** A localized string, or the English fallback when no resources were supplied. */
