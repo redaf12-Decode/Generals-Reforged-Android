@@ -97,4 +97,26 @@ echo "== a refused program is stored, not retried"
 printf '%s\n' "$PROGRAM_BODY" | grep -q 'Quick.Insert(identity, &stored)' \
     || fail "a refused program is not cached, so every draw would ask for it again"
 
+echo "== a program built for one backend cannot be found under another"
+# The text key carries the backend's tag, so a program compiled for the GLES backend is never reused
+# by a lookup that names another one - the in-memory map is per process, but the key says so anyway.
+printf '%s\n' "$PROGRAM_BODY" | grep -q 'BACKEND_TAG' \
+    || fail "the program's text key does not carry BACKEND_TAG, so two backends could share an entry"
+
+echo "== a cache hit does not report a build"
+# The build reporter is the profiler's "this is the variant that cost the most": a hit must not reach
+# it, or every draw would claim to have built something.
+MAKE_BODY=$(awk '/^GlesProgram &GlesShaders::Make/,/^}/' "$RENDER/GlesShaders.cpp")
+printf '%s\n' "$MAKE_BODY" | grep -q 'Reporter(' \
+    || fail "GlesShaders::Make does not report a build"
+if printf '%s\n' "$PROGRAM_BODY" | grep -q 'Reporter('; then
+        fail "GlesShaders::Program reports a build on the lookup path, where a hit must report nothing"
+fi
+
+echo "== the only clock read on the lookup path is the profiler's"
+# Two clock reads per draw is nothing against a build and not nothing against 2000 draws a frame, so
+# the lookup's timing is taken only while ZH_GLES_PROFILE asked for numbers.
+printf '%s\n' "$PROGRAM_BODY" | grep -q 'Profiling ? SDL_GetTicksNS()' \
+    || fail "GlesShaders::Program reads the clock on every lookup instead of only while profiling"
+
 echo "GLES program cache checks OK: the key, the cache and the draw path agree"

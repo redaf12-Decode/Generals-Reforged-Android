@@ -82,6 +82,23 @@ public:
         /// Releases every GL program.  Called before the context is destroyed.
         void Release_All();
 
+        /// Called once per program build with the build's own phase times, so a caller can name the
+        /// one variant that cost the most instead of averaging it away.  Never called for a program
+        /// the cache already had.
+        typedef void (*BuildReporter)(void *user, const char *key, double generate_ms, double translate_ms,
+                double compile_ms, double link_ms);
+        void Set_Build_Reporter(BuildReporter reporter, void *user)
+        {
+                Reporter = reporter;
+                ReporterUser = user;
+        }
+
+        /// Whether the per-phase timings are taken.  They cost two clock reads per draw, which is
+        /// nothing against a program build and not nothing against 2000 draws a frame, so the device
+        /// sets this from ZH_GLES_PROFILE rather than paying for numbers nobody asked for.
+        void Set_Profiling(bool profiling) { Profiling = profiling; }
+        bool Profiling_Enabled() const { return Profiling; }
+
         /// The cache in front of the map, for the profiler: how many draws it answered without
         /// building a key string, how many went on to the map, and how many had to be built.
         unsigned Memo_Hits() const { return Quick.Hit_Count(); }
@@ -120,6 +137,10 @@ public:
                 unsigned Count;
                 Attribute Attributes[MAXIMUM];
                 unsigned Stride;
+                /// One bit per attribute location the layout uses.  The draw path disables the
+                /// locations a layout does not use, and this answers that without walking the
+                /// attributes per draw.
+                unsigned UsedLocations;
         };
         /// False with the reason for an FVF the generator cannot lay out (blend weights).
         static bool Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &refusal);
@@ -136,6 +157,14 @@ private:
         /// on every single draw; equal descriptions answer from here instead.
         GlesProgramCache<GlesProgram> Quick;
 
+        bool Profiling;
+        BuildReporter Reporter;
+        void *ReporterUser;
+        /// The build in progress, so the reporter is handed one build's numbers rather than the
+        /// session's running totals.
+        double BuildGenerateMs;
+        double BuildTranslateMs;
+        double BuildCompileMs;
         GlesApi &Api;
         std::map<std::string, GlesProgram> Programs;
         unsigned Built;

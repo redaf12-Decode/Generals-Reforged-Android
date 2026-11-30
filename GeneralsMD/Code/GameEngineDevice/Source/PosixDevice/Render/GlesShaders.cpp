@@ -57,6 +57,12 @@ int sampler_stage(const char *name)
 } // namespace
 
 GlesShaders::GlesShaders(GlesApi &api) :
+        Profiling(false),
+        Reporter(NULL),
+        ReporterUser(NULL),
+        BuildGenerateMs(0.0),
+        BuildTranslateMs(0.0),
+        BuildCompileMs(0.0),
         Api(api),
         Built(0),
         Refused(0),
@@ -94,15 +100,22 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
 
         // The hot path: the key's own bytes, hashed, compared against the cache.  No string, no
         // allocation, and the description an engine half was handed is not part of it.
-        const Uint64 lookupStart = SDL_GetTicksNS();
+        // Two clock reads per draw is nothing against a build and not nothing against 2000 draws a
+        // frame, so the lookup is only timed while the profiler asked for numbers.
+        const Uint64 lookupStart = Profiling ? SDL_GetTicksNS() : 0;
         GlesProgramKey identity;
         Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
         const GlesProgram *memoized = Quick.Find(identity);
-        LookupMs += (double)(SDL_GetTicksNS() - lookupStart) / 1.0e6;
+        if (Profiling) {
+                LookupMs += (double)(SDL_GetTicksNS() - lookupStart) / 1.0e6;
+        }
         if (memoized != NULL) {
                 return *memoized;
         }
 
+        // The build's own numbers start at zero: a fixed-function build never translates, and must
+        // not report the previous build's translation.
+        BuildGenerateMs = BuildTranslateMs = BuildCompileMs = 0.0;
         std::string vertexKey;
         if (engineVertex) {
                 vertexKey = std::string("engine:") + EngineShader_Name((EngineShaderProgram)vertexEngine);
@@ -151,7 +164,8 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                         ok = false;
                 }
         }
-        GenerateMs += (double)(SDL_GetTicksNS() - generateStart) / 1.0e6;
+        BuildGenerateMs = (double)(SDL_GetTicksNS() - generateStart) / 1.0e6;
+        GenerateMs += BuildGenerateMs;
 
         if (ok && (engineVertex || enginePixel)) {
                 const Uint64 translateStart = SDL_GetTicksNS();
@@ -163,7 +177,8 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                         refusal = "engine pixel program: " + refusal;
                         ok = false;
                 }
-                TranslateMs += (double)(SDL_GetTicksNS() - translateStart) / 1.0e6;
+                BuildTranslateMs = (double)(SDL_GetTicksNS() - translateStart) / 1.0e6;
+                TranslateMs += BuildTranslateMs;
         }
 
         if (!ok) {
@@ -223,7 +238,8 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         const Uint64 compileStart = SDL_GetTicksNS();
         if (ok) ok = Compile_Stage(linked, GL_VERTEX_SHADER, vertex_text, log);
         if (ok) ok = Compile_Stage(linked, GL_FRAGMENT_SHADER, pixel_text, log);
-        CompileMs += (double)(SDL_GetTicksNS() - compileStart) / 1.0e6;
+        BuildCompileMs = (double)(SDL_GetTicksNS() - compileStart) / 1.0e6;
+        CompileMs += BuildCompileMs;
         const Uint64 linkStart = SDL_GetTicksNS();
         if (ok) {
                 Api.LinkProgram(linked);
@@ -251,8 +267,14 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         }
         program.Program = linked;
         Introspect(program, engine_vertex, engine_pixel);
-        LinkMs += (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
+        const double linkMs = (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
+        LinkMs += linkMs;
         ++Built;
+        if (Reporter != NULL) {
+                // Named once per build, which is rare: one variant that costs 40 ms is the thing a
+                // frame average hides.
+                Reporter(ReporterUser, key.c_str(), BuildGenerateMs, BuildTranslateMs, BuildCompileMs, linkMs);
+        }
         return program;
 }
 
@@ -349,6 +371,9 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
                 attribute.Type = type;
                 attribute.Normalised = normalised;
                 attribute.Offset = at;
+                if (location < 32) {
+                        layout.UsedLocations |= 1u << location;
+                }
         };
         if (position == D3DFVF_XYZ) {
                 add(0, 3, GL_FLOAT, GL_FALSE, offset);

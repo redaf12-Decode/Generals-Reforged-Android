@@ -206,7 +206,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         LossReported(false),
         ContextSerial(0),
         FrameSampleArmed(false),
-        Resets(0)
+        Resets(0),
+        SessionStart(now_seconds())
 {
 }
 
@@ -275,6 +276,10 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         // A new context knows nothing: the cache is told so before anything is bound through it.
         State.Reset();
         Shaders = new GlesShaders(Gl.Api());
+        // The profiler decides whether the per-draw clock reads are worth taking, and hears about each
+        // program build as it happens, so the one expensive variant is named rather than averaged.
+        Shaders->Set_Profiling(Profiler.Enabled());
+        Shaders->Set_Build_Reporter(&GlesDevice9::Build_Reported, this);
         Resources = new GlesResources(Gl.Api(), State);
         Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
@@ -283,6 +288,15 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         fprintf(stderr, "GlesDevice9: OpenGL ES %d.%d, %s / %s (%s)\n", Gl.MajorVersion(), Gl.MinorVersion(),
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
         return D3D_OK;
+}
+
+void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
+        double compile_ms, double link_ms)
+{
+        GlesDevice9 *device = static_cast<GlesDevice9 *>(user);
+        if (device != NULL) {
+                device->Profiler.Note_Program_Build(key, generate_ms, translate_ms, compile_ms, link_ms);
+        }
 }
 
 void GlesDevice9::Collect_Counters()
@@ -718,12 +732,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         // draw the driver was given are different facts, and a refused draw is neither submitted nor
         // silent - its reason is named once.
         Milestones.Requested();
-        {
-                GlesMilestone requested;
-                char details[160];
+        // The guard is the point: a stage is named once per session, so the text that names it is only
+        // built while it has not fired.  Building it on every draw cost a snprintf and two string
+        // allocations per draw, on the hottest path in the renderer, to be thrown away.
+        if (!Milestones.Has_Fired(GlesStage::DrawRequested)) {
+                char details[192];
                 snprintf(details, sizeof(details), "fvf=0x%x prim=%u count=%u viewport=%ux%u %s", (unsigned)FVF,
                         (unsigned)call.Type, call.PrimitiveCount, (unsigned)Viewport.Width,
                         (unsigned)Viewport.Height, Milestones.Counters().c_str());
+                GlesMilestone requested;
                 if (Milestones.Once(GlesStage::DrawRequested, Current_Frame(), details, &requested)) {
                         Milestone(requested);
                 }
@@ -819,12 +836,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
+        // One bit per location the layout uses, computed with the layout: the per-draw question is
+        // "which of the eight locations does this layout not use", and walking the attributes to
+        // answer it made it eight times the layout's size, every draw.
         for (GLuint location = 0; location < 8; ++location) {
-                bool used = false;
-                for (unsigned i = 0; i < layout.Count; ++i) {
-                        if (layout.Attributes[i].Location == location) used = true;
-                }
-                if (!used) {
+                if ((layout.UsedLocations & (1u << location)) == 0) {
                         State.EnableVertexAttribute(location, false);
                 }
         }
@@ -918,7 +934,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++DrawsRecorded;
         ++FrameWork.Draws;
         Milestones.Submitted();
-        {
+        if (!Milestones.Has_Fired(GlesStage::DrawSubmitted)) {
                 GlesMilestone submitted;
                 std::string details = "program=";
                 // The program's own key is its identity: two draws with the same key took the same
@@ -972,13 +988,13 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 return D3D_OK;
         }
         Milestones.Cleared();
-        {
-                GlesMilestone cleared;
+        if (!Milestones.Has_Fired(GlesStage::FirstClear)) {
                 char details[192];
                 const bool backBuffer = RenderTargets[0] == BackBuffer;
                 snprintf(details, sizeof(details), "target=%s colour=0x%08x flags=0x%x %s",
                         backBuffer ? "backbuffer" : "render-target", (unsigned)color, (unsigned)flags,
                         Milestones.Counters().c_str());
+                GlesMilestone cleared;
                 if (Milestones.Once(GlesStage::FirstClear, Current_Frame(), details, &cleared)) {
                         Milestone(cleared);
                 }
@@ -1074,6 +1090,13 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                 }
                 if (Milestones.Once(GlesStage::PresentReturned, PresentCount, details, &returned)) {
                         Milestone(returned);
+                        if (Profiler.Enabled()) {
+                                char summary[512];
+                                Profiler.Write_Cold_Start(summary, sizeof(summary),
+                                        (now_seconds() - SessionStart) * 1000.0);
+                                Gles_Log("GLES perf: %s\n", summary);
+                        }
+                        Profiler.Set_Phase(GlesProfiler::RUNNING);
                         // The launcher's journal takes its FIRST_FRAME_PRESENTED from here and from
                         // nowhere in Java: a frame the device finished and swapped, not an init that
                         // returned.

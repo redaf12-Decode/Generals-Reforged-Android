@@ -298,6 +298,28 @@ jobs:
           # (red and blue exchanged).
           bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-tests.log
 
+      - name: Run the GLES profiler host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The profiler is what makes "measure before optimizing" possible: it separates the cold
+          # start from the first frame from the loop, names the slowest single program build, and
+          # accumulates the work that produced the first picture.  The test fixes that bookkeeping, so
+          # a device log's numbers mean what they say.
+          bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh 2>&1 | tee logs/gles-profiler-tests.log
+
+      - name: Run the GLES draw-path cost tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Three costs were paid once per draw whatever the driver did: the text naming a stage that
+          # had already been named, two clock reads timing a lookup nobody asked to have timed, and a
+          # walk of a vertex layout's attributes.  This measures the code as it was against the code as
+          # it is, and checks the mask agrees with the scan it replaced.
+          bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh 2>&1 | tee logs/gles-draw-path-cost-tests.log
+
       - name: Run the first-frame milestone host tests
         shell: bash
         run: |

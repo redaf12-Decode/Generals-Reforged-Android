@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+// The profiler's bookkeeping, on the host.  See GlesProfiler.h.
+//
+// What this proves: a window says which phase it belongs to, the start's own summary counts only the
+// start, the slowest single program build is kept and named rather than averaged away, and the
+// counters the summary reads are the cumulative ones - so nothing is counted twice or missed.
+
+#include "GlesProfiler.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(bool condition, const char *what)
+{
+        ++checks;
+        if (!condition) {
+                ++failures;
+                printf("FAIL: %s\n", what);
+        }
+}
+
+static bool contains(const char *text, const char *part)
+{
+        return strstr(text, part) != NULL;
+}
+
+int main()
+{
+        // --- the phase is the device's to set, and its name is what a log says -------------------
+        {
+                GlesProfiler profiler;
+                check(profiler.Current_Phase() == GlesProfiler::COLD_START, "a new profiler is in the cold start");
+                check(strcmp(profiler.Phase_Name(), "cold start") == 0, "the cold start is named");
+                profiler.Set_Phase(GlesProfiler::FIRST_FRAME);
+                check(strcmp(profiler.Phase_Name(), "first frame") == 0, "the first frame is named");
+                profiler.Set_Phase(GlesProfiler::RUNNING);
+                check(strcmp(profiler.Phase_Name(), "running") == 0, "the loop is named");
+        }
+
+        // --- the slowest build is kept, and only a slower one replaces it ------------------------
+        {
+                GlesProfiler profiler;
+                check(profiler.Worst_Build_Milliseconds() == 0.0, "no build has been named yet");
+                profiler.Note_Program_Build("a", 1.0, 2.0, 3.0, 4.0);
+                check(profiler.Worst_Build_Milliseconds() == 10.0, "the first build is the worst so far");
+                check(strcmp(profiler.Worst_Build_Key(), "a") == 0, "and it is named");
+                profiler.Note_Program_Build("b", 0.1, 0.1, 0.1, 0.1);
+                check(strcmp(profiler.Worst_Build_Key(), "a") == 0, "a cheaper build does not replace it");
+                profiler.Note_Program_Build("c", 1.0, 2.0, 30.0, 4.0);
+                check(profiler.Worst_Build_Milliseconds() == 37.0, "a dearer build does");
+                check(strcmp(profiler.Worst_Build_Key(), "c") == 0, "and is named instead");
+
+                // A key is the program's identity, which can be a long line: the report keeps it short.
+                std::string long_key(400, 'k');
+                profiler.Note_Program_Build(long_key.c_str(), 100.0, 0.0, 0.0, 0.0);
+                check(strlen(profiler.Worst_Build_Key()) == 99, "a long key is cut to 96 characters and three dots");
+        }
+
+        // --- the start's summary reads the start's own work --------------------------------------
+        {
+                GlesProfiler profiler;
+                profiler.Set_Enabled(true);
+                GlesFrameStats &first = profiler.Frame();
+                first.Draws = 7;
+                first.StateIssued = 11;
+                first.StateSuppressed = 3;
+                first.BufferUploads = 2;
+                first.BufferBytes = 512;
+                first.UniformUploads = 4;
+                first.UniformBytes = 64;
+                first.TextureUploads = 1;
+                first.TextureBytes = 4096;
+                first.ShaderCompiles = 2;
+                first.ShaderRefused = 1;
+                first.ShaderGenerationMs = 1.5;
+                first.ShaderTranslationMs = 2.5;
+                first.ShaderCompilationMs = 3.5;
+                first.ShaderLinkingMs = 4.5;
+                profiler.End_Frame(6.0, 1.0, 0.0);
+
+                char summary[512];
+                profiler.Write_Cold_Start(summary, sizeof(summary), 1234.5);
+                check(contains(summary, "cold start: 1234.5 ms to the first swap"), "the elapsed time is the one given");
+                check(contains(summary, "1 frame(s)"), "the frame is counted");
+                check(contains(summary, "7 draw(s)"), "the draws are counted");
+                check(contains(summary, "2 program build(s)"), "the builds are counted");
+                check(contains(summary, "(1 refused)"), "the refusals are counted");
+                check(contains(summary, "state 11 issued/3 suppressed"), "the state calls are counted");
+                check(contains(summary, "buffers 2/512 B"), "the buffer uploads are counted");
+                check(contains(summary, "uniforms 4/64 B"), "the uniform uploads are counted");
+                check(contains(summary, "textures 1/4096 B"), "the texture uploads are counted");
+                check(contains(summary, "gen 1.5 tr 2.5 cmp 3.5 lnk 4.5 ms"), "the shader phases are counted");
+
+                // A second frame is not part of the start: the summary is written once, before it.
+                GlesFrameStats &second = profiler.Frame();
+                second.Draws = 100;
+                profiler.End_Frame(6.0, 1.0, 1.0);
+                char later[512];
+                profiler.Write_Cold_Start(later, sizeof(later), 1234.5);
+                check(contains(later, "107 draw(s)"), "the counters are cumulative, so a later read sees later work");
+        }
+
+        // --- a window that is not enabled costs nothing and reports nothing ----------------------
+        {
+                GlesProfiler profiler;
+                check(!profiler.Enabled(), "the profiler is off without ZH_GLES_PROFILE");
+                profiler.Frame().Draws = 5;
+                profiler.End_Frame(1.0, 1.0, 0.0);
+                check(profiler.Frame().Draws == 0, "a disabled frame's counters are cleared");
+        }
+
+        printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);
+        return failures == 0 ? 0 : 1;
+}

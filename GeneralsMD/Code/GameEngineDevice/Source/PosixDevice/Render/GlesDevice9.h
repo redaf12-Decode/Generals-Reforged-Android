@@ -104,6 +104,9 @@ private:
         void Make_Constant_Buffers();
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
+        /// The shader cache's build reporter: names the one program build that cost the most.
+        static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
+                double compile_ms, double link_ms);
         /// Prints a milestone once, to stderr and - on Android - to the launcher's log tag.
         void Milestone(const GlesMilestone &line);
         /// A context became current: on the first one and on each re-creation after a loss.
@@ -189,6 +192,8 @@ private:
         bool FrameSampleArmed;
         /// How many surface resets the device has made: a recovery is the second or later one.
         unsigned Resets;
+        /// When the device was made: the cold start's own elapsed time is measured from here.
+        double SessionStart;
 };
 
 #endif // GLESDEVICE9_H
