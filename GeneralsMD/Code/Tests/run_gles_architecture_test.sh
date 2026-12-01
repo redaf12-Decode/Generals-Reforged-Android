@@ -61,7 +61,7 @@ grep -q 'ZH_RENDERER_GLES_ONLY' "$RENDER/PosixDevice9Draw.cpp" \
         || fail "PosixDevice9Draw.cpp has no GLES-only compile guard"
 grep -q 'ZH_RENDERER_GLES_ONLY' "$RENDER/PosixDirect3D9.cpp" \
         || fail "PosixDirect3D9.cpp has no GLES-only compile guard"
-grep -q 'HazardCloudUnsupported.cpp' "$CMAKE" \
+grep -q 'GlesWaterFactories.cpp' "$CMAKE" \
         || fail "the GLES build has no backend-neutral hazard cloud factory"
 grep -q 'if(NOT ZH_RENDERER_GLES_ONLY)' "$CMAKE" \
         || fail "the SDL_GPU W3DDevice sources are not guarded from GLES"

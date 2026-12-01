@@ -1685,7 +1685,8 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/PosixPixelCodec.cpp
     ${ZH_POSIX_RENDER_DIR}/PosixResources9.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp
-    ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp)
+    ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp)
     add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
@@ -1992,7 +1993,6 @@ if(ZH_PLATFORM_POSIX)
     # backend-neutral unsupported factories instead.
     list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/SdlGpuParticlesAdapter\\.cpp$")
     list(APPEND W3DDEVICE_SOURCES
-      ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudUnsupported.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/GpuParticlesUnsupported.cpp)
   endif()
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
