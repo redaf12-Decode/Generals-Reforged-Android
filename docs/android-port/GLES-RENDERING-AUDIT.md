@@ -2402,7 +2402,20 @@ uses that as evidence for the separation shape only. Its D3D8 implementation is 
 | Implemented in RAW 6 | Not changed; RAW 2 covered shader creation and refusal semantics. |
 | Regression risk | Low: no code change in RAW 6. |
 
-### 17.9 What RAW 6 proves, and what it does not
+### 17.9 Finding A-09 — the first GLES link had engine-facing symbols with no GLES definition
+
+| Field | Value |
+| --- | --- |
+| Source | `GeneralsMD/Code/CMakeLists.txt` (`GLSE_BACKEND_SOURCES`, `gles_backend` link), `GlesEffectStubs.cpp`, `GlesShaders.cpp`, `PosixDevice9Lighting.cpp` |
+| Actual | The first GLES-only link (`Build Android APK (native GLES)` run `46709475238`) failed with `undefined symbol` for `PosixDevice9::Commit_Terrain_Lighting()`, `VertexShader_Key(VertexPipelineDescription const&)`, the whole `SunShadow::` entry-point set used by `sortingrenderer.cpp`, and the `RenderPost::` entry points used by `dx8wrapper.cpp`. The GLES source list omitted `PosixDevice9SunShadow.cpp`, `PosixDevice9Post.cpp` and `ffvertex.cpp`; the first two are the SDL_GPU implementations, and `ffvertex.cpp` is the backend-neutral key generator. |
+| Expected D3D9 behaviour | Every symbol WW3D2 and GameEngine reference must resolve. A backend without a feature still provides the feature's neutral “not available” answer; it does not leave the symbol undefined. |
+| Why it can cause the observed defect | Before this fix the GLES APK cannot link at all, so no first draw is possible. After the fix, a wrong stub answer can make the engine take a post/sun path that has no effect, or can remove an effect while leaving the base scene intact. The stubs return false/0, so the engine keeps its CPU or classic path. |
+| Evidence | The CI link log's undefined-symbol list; the local `nm -u` of `PosixDevice9.o` showed `Clear_Sun_Shadow` and `Release_Post` before the destructor guard; the local `nm -u` of `PosixDevice9Lighting.o` showed `Sun_Camera_Space`, `Sun_Owns_Scene_Shadows` and `Commit_Terrain_Lighting` before the stubs. Confidence: high (linker output). |
+| Proposed correction | Link `ffvertex` for `VertexShader_Key`; add `GlesEffectStubs.cpp` with the `SunShadow`, `RenderParticles`, `RenderEffects`, `RenderTeamGlow`, `RenderWaterFoam`, `RenderPost` and `PosixRenderer_*` entry points returning “unavailable”; guard the destructor's post/sun teardown; stub `PosixDevice9::Commit_Terrain_Lighting` and the two sun queries in `PosixDevice9Lighting.cpp`. |
+| Implemented in RAW 6 | `GlesEffectStubs.cpp`; `ffvertex` in `target_link_libraries(gles_backend ...)`; `#ifndef ZH_RENDERER_GLES_ONLY` around `Release_Post`/`Clear_Sun_Shadow`; sun/terrain stubs in `PosixDevice9Lighting.cpp`. |
+| Regression risk | Medium. The stubs deliberately disable post-processing, sun shadows, soft particles, team glow, water foam and the SDL_GPU particle context in GLES. That is a feature-parity gap, not a silent wrong draw, but it must be stated in the device test plan. The base fixed-function and engine-shader paths are untouched. |
+
+### 17.10 What RAW 6 proves, and what it does not
 
 Proved by source and build checks:
 
@@ -2421,11 +2434,14 @@ Not proved by RAW 6:
   F-13/F-14 in §15.4.
 - That every engine shader transcribes and links. The refusal counters and the device diagnostic
   record are the evidence to collect.
+- That GLES has parity for post-processing, sun shadows, soft particles, team glow, water foam and
+  the GPU particle context. RAW 6's stubs return “unavailable” so the base renderer links and runs;
+  those effects are intentionally absent until a GLES implementation exists.
 - That `libgenerals.so` has no Vulkan symbols on a real NDK link. The new
   `Tools/android-verify-gles-elf.sh` is the gate; it must run in the GLES CI job and be read from the
   log, not assumed from a green build.
 
-### 17.10 Required device capture for RAW 6
+### 17.11 Required device capture for RAW 6
 
 Run the GLES-only APK on the Adreno 810 with `ZH_GLES_DIAGNOSTICS=1` and capture:
 
@@ -2442,7 +2458,7 @@ Run the GLES-only APK on the Adreno 810 with `ZH_GLES_DIAGNOSTICS=1` and capture
 Until those are captured, the renderer remains unverified on the reported device; RAW 6 only removes
 the Vulkan/SDL_GPU dependency from the GLES binary and pins the architecture with tests.
 
-### 17.11 Host evidence recorded with this phase
+### 17.12 Host evidence recorded with this phase
 
 The following were run in the development container (Linux x86-64, no Android NDK):
 

@@ -39,7 +39,8 @@ for forbidden in ("SdlGpuFrame", "SdlPipelineCache", "SdlProgramCache", "SdlReso
         print("FAIL gles_backend compiles %s" % forbidden)
         sys.exit(1)
 for required in ("GlesDevice9.cpp", "GlesContext.cpp", "GlesShaders.cpp", "GlesResources.cpp",
-                 "GlesCreationLog.cpp", "PosixDevice9.cpp", "PosixDevice9Draw.cpp",
+                 "GlesCreationLog.cpp", "GlesEffectStubs.cpp", "PosixDevice9.cpp",
+                 "PosixDevice9Draw.cpp",
                  "PosixDirect3D9.cpp"):
     if required not in sources:
         print("FAIL gles_backend is missing %s" % required)
@@ -47,6 +48,9 @@ for required in ("GlesDevice9.cpp", "GlesContext.cpp", "GlesShaders.cpp", "GlesR
 link = re.search(r"target_link_libraries\(gles_backend[^)]*\)", text, re.S)
 if not link or "posixd3d9" in link.group(0) or "postprocess" in link.group(0):
     print("FAIL gles_backend links the Vulkan backend or its post-processing")
+    sys.exit(1)
+if "ffvertex" not in link.group(0):
+    print("FAIL gles_backend does not link ffvertex (VertexShader_Key is undefined)")
     sys.exit(1)
 print("OK gles_backend has no SDL_GPU/Vulkan source and does not link posixd3d9")
 PY

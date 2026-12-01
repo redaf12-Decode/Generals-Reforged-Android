@@ -1684,13 +1684,14 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/PosixImageOps.cpp
     ${ZH_POSIX_RENDER_DIR}/PosixPixelCodec.cpp
     ${ZH_POSIX_RENDER_DIR}/PosixResources9.cpp
-    ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp)
+    ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp)
     add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
     target_compile_definitions(gles_backend PUBLIC ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES)
-    target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader)
+    target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
     if(ZH_PLATFORM_ANDROID)
       # Direct GLES/EGL are the platform's own; no Vulkan loader, no DXVK, no libvulkan.so.
       target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)
