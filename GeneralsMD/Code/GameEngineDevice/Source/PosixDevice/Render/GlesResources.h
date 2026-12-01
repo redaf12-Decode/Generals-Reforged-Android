@@ -25,6 +25,7 @@
 #include "Platform/D3D9Posix.h"
 
 #include <map>
+#include <mutex>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -86,7 +87,9 @@ public:
         /// was updated to match it.
         void Mark_Uploaded(PosixImage &image);
 
-        /// Drops entries whose CPU owner was destroyed.  Called at the start of a frame.
+        /// Drops entries whose CPU owner was destroyed.  Called at the start of a frame, on the thread
+        /// that owns the context: a texture can die on any thread, so the destructor only records it
+        /// (posixResourceDestroyed) and the GL texture goes here, where deleting is legal.
         void Collect_Dead();
         void Release_All();
 
@@ -95,10 +98,19 @@ public:
         unsigned Buffer_Bytes_Uploaded() const { return UploadedBufferBytes; }
 
 private:
+        /// One GL texture and the version of every level it was last uploaded from.  A texture's
+        /// levels are separate images with separate write counters (PosixTexture9::LockRect takes a
+        /// level), so one version for the chain would miss a level 1 written while level 0 stood still.
         struct TextureEntry
         {
                 GLuint Texture;
-                uint32_t Version;
+                /// Levels the last upload wrote, and the GL_TEXTURE_MAX_LEVEL set for it: a chain that
+                /// grew or shrank re-uploads whole, because the per-level snapshots no longer line up.
+                unsigned Levels;
+                unsigned MaxLevel;
+                /// The texture the entry belongs to, NULL for a bare image (a surface's pixels).
+                const void *Owner;
+                std::vector<uint32_t> LevelVersions;
         };
         struct BufferEntry
         {
@@ -123,6 +135,11 @@ private:
         GlesApi &Api;
         GlesState &State;
         std::map<const PosixImage *, TextureEntry> Textures;
+        /// Which texture an entry belongs to, so a destroyed texture can be found by its own pointer.
+        std::map<const void *, const PosixImage *> Owners;
+        /// Textures destroyed since the last frame, drained by Collect_Dead on the render thread.
+        std::vector<const void *> Dead;
+        std::mutex DeadLock;
         std::map<const PosixBufferStorage *, BufferEntry> Buffers;
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
         std::map<const PosixImage *, GLuint> BlitTargets;
@@ -132,6 +149,9 @@ private:
         void Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &storage);
         /// The shared upload of a level and, for a texture, the levels after it.
         GLuint Chain(PosixTexture9 *texture, PosixImage &first, std::string &refusal);
+        /// posixResourceDestroyed while this library is the live one: records a dead owner, no GL calls.
+        static void Owner_Destroyed(const void *resource);
+        static GlesResources *Live;
 
         bool S3TC;
         unsigned Uploads;

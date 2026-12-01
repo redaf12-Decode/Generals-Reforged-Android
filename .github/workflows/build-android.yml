@@ -298,6 +298,27 @@ jobs:
           # (red and blue exchanged).
           bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-tests.log
 
+      - name: Run the GLES texture-unit binding tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Resolving a stage can create and upload a texture, and an upload binds its own texture to
+          # unit 0.  A draw that bound each unit as it resolved it lost unit 0 to the last stage that
+          # needed an upload, so a two-texture draw sampled the later texture twice.  The test drives
+          # both orders through a recording sink and asserts the final units.
+          bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh 2>&1 | tee logs/gles-stage-bindings-tests.log
+
+      - name: Run the GLES mip-level host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Each mip level is its own CPU image with its own write counter, and LockRect takes a level:
+          # a level 1 rewritten while level 0 stands still is a change the mirror has to see.  The real
+          # GlesResources runs against a recording GLES, so every TexImage2D is logged with its level.
+          bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh 2>&1 | tee logs/gles-texture-levels-tests.log
+
       - name: Run the GLES profiler host tests
         shell: bash
         run: |

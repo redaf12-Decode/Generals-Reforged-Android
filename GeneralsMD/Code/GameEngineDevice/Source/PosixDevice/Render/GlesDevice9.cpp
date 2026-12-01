@@ -606,15 +606,37 @@ void GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
         }
 }
 
+namespace {
+
+/// The device as phase B sees it: every call goes through the state cache, so a binding made here is
+/// a binding the cache knows about and the next draw can suppress.
+struct Device_Texture_Units : GlesTextureUnits
+{
+        explicit Device_Texture_Units(GlesState &state) : State(state) {}
+        virtual void Bind(GLint unit, GLuint name) { State.BindTexture2D(unit, name); }
+        virtual void Parameters(GLint unit, GLuint name, const GlesStageSampler &sampler)
+        {
+                State.TextureParameters(unit, name, sampler.MinFilter, sampler.MagFilter, sampler.WrapS,
+                        sampler.WrapT);
+        }
+        GlesState &State;
+};
+
+} // namespace
+
 void GlesDevice9::Bind_Textures(const GlesProgram &program)
 {
+        // Phase A: resolve every active stage.  Resolving a stage can create and upload a texture, and
+        // an upload binds its own texture to unit 0 to write into it - which is why the units are not
+        // bound until every stage has been resolved.  Binding here was the bug: the last stage that
+        // needed an upload took unit 0 away from stage 0, so a draw with two new textures sampled the
+        // later one twice.
+        StageBindings.Clear();
         for (unsigned stage = 0; stage < GlesProgram::MAXIMUM_SAMPLERS; ++stage) {
                 const GLint location = program.SamplerLocation[stage];
                 if (location < 0) {
                         continue;
                 }
-                // The sampler's unit is per program and does not change while it is bound, so it is
-                // set where the program is used, not on every draw that uses it.
                 IDirect3DBaseTexture9 *texture = Textures[stage];
                 GLuint name = 0;
                 bool filtered = false;
@@ -633,17 +655,23 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                                         (posix->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0).Filtered;
                         }
                 }
-                State.BindTexture2D((GLint)stage, name);
-                if (name != 0) {
-                        const RenderUInt32 *sampler = SamplerStates[stage];
-                        const bool mip = filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
-                        State.TextureParameters((GLint)stage, name,
-                                (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], mip),
-                                (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false),
-                                (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]),
-                                (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]));
+                if (name == 0) {
+                        // Nothing to sample: the unit keeps whatever the cache last bound to it, which
+                        // is what D3D9 does with a NULL stage too.
+                        continue;
                 }
+                const RenderUInt32 *sampler = SamplerStates[stage];
+                const bool mip = filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
+                GlesStageSampler parameters;
+                parameters.MinFilter = (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], mip);
+                parameters.MagFilter = (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false);
+                parameters.WrapS = (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]);
+                parameters.WrapT = (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]);
+                StageBindings.Set((GLint)stage, name, parameters);
         }
+        // Phase B: the units, now that nothing can upload over them.
+        Device_Texture_Units units(State);
+        StageBindings.Apply(units);
 }
 
 void GlesDevice9::Milestone(const GlesMilestone &line)
@@ -1002,6 +1030,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         if (count == 0) {
                 return D3D_OK;
         }
+        Resources->Collect_Dead();
         State.ScissorTest(true);
         for (unsigned i = 0; i < count; ++i) {
                 const D3DRECT &rect = rects[i];
@@ -1038,8 +1067,16 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                 Report_Context_Loss("Present");
                 return D3DERR_DEVICELOST;
         }
+        // The frame's draws are all issued: a texture the engine destroyed while building it can go
+        // now, on the thread that owns the context, which is what Collect_Dead is for.
+        Resources->Collect_Dead();
         const double swapStart = now_seconds();
         const double cpuMilliseconds = FrameCpuStart > 0.0 ? (swapStart - FrameCpuStart) * 1000.0 : 0.0;
+        if (PresentCount == 0) {
+                // The frame that ends the cold start, named while it is the one being drawn.  Before it,
+                // every frame of the start was still being built; after its swap returns, the loop runs.
+                Profiler.Set_Phase(GlesProfiler::FIRST_FRAME);
+        }
         // Entering Present is not presenting: the counters tell the two apart, and so does the log.
         Milestones.Present_Entered();
         {
@@ -1081,6 +1118,7 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
         // handed to the display, not that the display is showing it, and the sample says whether
         // what was handed over had anything but black in it.
         Milestones.Swap_Returned();
+        bool firstSwap = false;
         {
                 GlesMilestone returned;
                 std::string details = Milestones.Counters();
@@ -1088,15 +1126,9 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                         details += "; ";
                         details += sample;
                 }
-                if (Milestones.Once(GlesStage::PresentReturned, PresentCount, details, &returned)) {
+                firstSwap = Milestones.Once(GlesStage::PresentReturned, PresentCount, details, &returned);
+                if (firstSwap) {
                         Milestone(returned);
-                        if (Profiler.Enabled()) {
-                                char summary[512];
-                                Profiler.Write_Cold_Start(summary, sizeof(summary),
-                                        (now_seconds() - SessionStart) * 1000.0);
-                                Gles_Log("GLES perf: %s\n", summary);
-                        }
-                        Profiler.Set_Phase(GlesProfiler::RUNNING);
                         // The launcher's journal takes its FIRST_FRAME_PRESENTED from here and from
                         // nowhere in Java: a frame the device finished and swapped, not an init that
                         // returned.
@@ -1107,7 +1139,18 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                 }
         }
         const double swapEnd = now_seconds();
+        // The frame is closed before it is described: End_Frame is what adds this frame's counters to
+        // the cumulative ones the summary reads, so a summary written first would say "0 frames, 0
+        // draws" about the very frame it was called for.
         Profiler.End_Frame(cpuMilliseconds, (swapEnd - swapStart) * 1000.0, swapEnd);
+        if (firstSwap && Profiler.Enabled()) {
+                char summary[512];
+                Profiler.Write_Cold_Start(summary, sizeof(summary), (swapEnd - SessionStart) * 1000.0);
+                Gles_Log("GLES perf: %s\n", summary);
+        }
+        if (firstSwap) {
+                Profiler.Set_Phase(GlesProfiler::RUNNING);
+        }
         FrameWork.Clear();
         FrameCpuStart = 0.0;
         return D3D_OK;

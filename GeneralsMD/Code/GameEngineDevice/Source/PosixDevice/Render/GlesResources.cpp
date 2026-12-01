@@ -27,6 +27,8 @@ bool compressed_textures(const GlesApi &api)
 
 } // namespace
 
+GlesResources *GlesResources::Live = NULL;
+
 GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Api(api),
         State(state),
@@ -35,11 +37,32 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         UploadedBytes(0),
         UploadedBufferBytes(0)
 {
+        // Only one library lives at a time, as with SdlResourceMirrors; a backend that installed its
+        // own hook keeps it, and this one then relies on Collect_Dead alone.
+        Live = this;
+        if (posixResourceDestroyed == NULL) {
+                posixResourceDestroyed = &GlesResources::Owner_Destroyed;
+        }
 }
 
 GlesResources::~GlesResources()
 {
         Release_All();
+        if (posixResourceDestroyed == &GlesResources::Owner_Destroyed) {
+                posixResourceDestroyed = NULL;
+        }
+        Live = NULL;
+}
+
+void GlesResources::Owner_Destroyed(const void *resource)
+{
+        // No GL here: this runs on whichever thread dropped the resource.
+        GlesResources *live = Live;
+        if (live == NULL) {
+                return;
+        }
+        std::lock_guard<std::mutex> guard(live->DeadLock);
+        live->Dead.push_back(resource);
 }
 
 void GlesResources::Release_All()
@@ -51,6 +74,11 @@ void GlesResources::Release_All()
                 }
         }
         Textures.clear();
+        Owners.clear();
+        {
+                std::lock_guard<std::mutex> guard(DeadLock);
+                Dead.clear();
+        }
         for (std::map<const PosixBufferStorage *, BufferEntry>::iterator it = Buffers.begin(); it != Buffers.end(); ++it) {
                 if (it->second.Buffer != 0) {
                         Api.DeleteBuffers(1, &it->second.Buffer);
@@ -124,32 +152,65 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, PosixImage &first, std::stri
         const Gles_Mip_Plan plan = Gles_Mip_Plan_Of(levels, first.width(), first.height(), autogen);
 
         TextureEntry &entry = Textures[&first];
-        if (entry.Texture == 0) {
-                Api.GenTextures(1, &entry.Texture);
+        const bool fresh = entry.Texture == 0;
+        // A texture that was destroyed and another made at the same address is a different chain: the
+        // per-level snapshots of the old one describe a different set of images.
+        const bool replaced = !fresh && entry.Owner != (const void *)texture;
+        const bool reshaped = !fresh && (entry.Levels != plan.Uploaded || entry.MaxLevel != plan.MaxLevel);
+        if (fresh || replaced || reshaped) {
+                if (fresh) {
+                        Api.GenTextures(1, &entry.Texture);
+                        // The entry is a new one: no snapshot may match what the texture holds now.
+                        entry.LevelVersions.clear();
+                }
+                entry.Levels = plan.Uploaded;
+                entry.MaxLevel = plan.MaxLevel;
+                entry.Owner = texture;
+                if (texture != NULL) {
+                        Owners[texture] = &first;
+                }
                 State.BindTexture2D(0, entry.Texture);
                 State.TextureParameters(0, entry.Texture, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+                // The swizzle and the chain's end are object state, set when the object is made: a
+                // format cannot change under a texture, so neither can its swizzle.
                 Apply_Swizzle(entry.Texture, storage);
                 // The end of the chain is what makes a mipmapped min filter complete, and a chain that
                 // stops at level 0 says so here rather than sampling black through an incomplete one.
                 Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
-                entry.Version = ~0u;
+                entry.LevelVersions.assign(plan.Uploaded, ~0u);
         }
-        if (entry.Version != first.version()) {
-                State.BindTexture2D(0, entry.Texture);
-                State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
-                unsigned bytes = 0;
-                for (unsigned level = 0; level < plan.Uploaded; ++level) {
-                        PosixImage &image = texture != NULL ? texture->level(level) : first;
-                        Upload_Level(image, level, storage);
-                        bytes += (unsigned)image.size();
+
+        // Level by level, because each level is its own image with its own write counter: a level 1
+        // written through LockRect(1) leaves level 0's version alone, and the chain is stale anyway.
+        unsigned changed = 0;
+        for (unsigned level = 0; level < plan.Uploaded; ++level) {
+                PosixImage &image = texture != NULL ? texture->level(level) : first;
+                if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
+                        continue;
                 }
-                if (plan.Generate && Api.GenerateMipmap != NULL) {
-                        Api.GenerateMipmap(GL_TEXTURE_2D);
-                }
-                entry.Version = first.version();
-                ++Uploads;
-                UploadedBytes += bytes;
+                ++changed;
         }
+        if (changed == 0) {
+                return entry.Texture;
+        }
+
+        State.BindTexture2D(0, entry.Texture);
+        State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
+        unsigned bytes = 0;
+        for (unsigned level = 0; level < plan.Uploaded; ++level) {
+                PosixImage &image = texture != NULL ? texture->level(level) : first;
+                if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
+                        continue;
+                }
+                Upload_Level(image, level, storage);
+                bytes += (unsigned)image.size();
+                entry.LevelVersions[level] = image.version();
+        }
+        if (plan.Generate && Api.GenerateMipmap != NULL) {
+                Api.GenerateMipmap(GL_TEXTURE_2D);
+        }
+        ++Uploads;
+        UploadedBytes += bytes;
         return entry.Texture;
 }
 
@@ -350,12 +411,47 @@ bool GlesResources::Read_Default_Framebuffer(unsigned width, unsigned height, st
 
 void GlesResources::Mark_Uploaded(PosixImage &image)
 {
-        TextureEntry &entry = Textures[&image];
-        entry.Version = image.version();
+        // The entry is keyed by the chain's first level, which is the image a GPU-side write leaves
+        // holding what the GPU has.  A level with no entry has no GL texture to mark, and the next
+        // bind uploads it, which is the same answer.
+        std::map<const PosixImage *, TextureEntry>::iterator it = Textures.find(&image);
+        if (it == Textures.end()) {
+                return;
+        }
+        TextureEntry &entry = it->second;
+        if (entry.LevelVersions.size() < 1) {
+                entry.LevelVersions.assign(1, ~0u);
+        }
+        entry.LevelVersions[0] = image.version();
 }
 
 void GlesResources::Collect_Dead()
 {
-        // The CPU resources are the owners; a mirror whose owner was destroyed is dropped by the
-        // device when the resource is released, not guessed at here.
+        std::vector<const void *> dead;
+        {
+                std::lock_guard<std::mutex> guard(DeadLock);
+                dead.swap(Dead);
+        }
+        for (size_t i = 0; i < dead.size(); ++i) {
+                std::map<const void *, const PosixImage *>::iterator owner = Owners.find(dead[i]);
+                if (owner == Owners.end()) {
+                        continue;
+                }
+                std::map<const PosixImage *, TextureEntry>::iterator it = Textures.find(owner->second);
+                if (it != Textures.end()) {
+                        if (it->second.Texture != 0) {
+                                Api.DeleteTextures(1, &it->second.Texture);
+                                State.ForgetTexture(it->second.Texture);
+                        }
+                        Textures.erase(it);
+                }
+                Owners.erase(owner);
+                // Blit targets are keyed by the same image, which dies with its texture.
+                std::map<const PosixImage *, GLuint>::iterator blit = BlitTargets.find(owner->second);
+                if (blit != BlitTargets.end()) {
+                        Api.DeleteFramebuffers(1, &blit->second);
+                        State.ForgetFramebuffer(blit->second);
+                        BlitTargets.erase(blit);
+                }
+        }
 }

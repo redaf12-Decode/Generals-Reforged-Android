@@ -33,6 +33,7 @@
 #include "GlesProfiler.h"
 #include "GlesResources.h"
 #include "GlesShaders.h"
+#include "GlesStageBindings.h"
 #include "GlesState.h"
 
 #include <map>
@@ -104,6 +105,8 @@ private:
         void Make_Constant_Buffers();
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
+        /// The draw's texture units: phase A records each resolved stage, phase B binds them.
+        GlesStageBindings StageBindings;
         /// The shader cache's build reporter: names the one program build that cost the most.
         static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
                 double compile_ms, double link_ms);

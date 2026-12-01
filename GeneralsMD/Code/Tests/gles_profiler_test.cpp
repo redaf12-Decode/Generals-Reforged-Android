@@ -114,6 +114,54 @@ int main()
                 check(profiler.Frame().Draws == 0, "a disabled frame's counters are cleared");
         }
 
+        // --- the device's own order: the frame is closed, then described --------------------------
+        // GlesDevice9::Present fills this frame's counters, swaps, and then calls End_Frame followed by
+        // Write_Cold_Start.  The order is the whole point: the summary reads the cumulative counters,
+        // and End_Frame is what adds the frame to them.
+        {
+                GlesProfiler profiler;
+                profiler.Set_Enabled(true);
+                profiler.Set_Phase(GlesProfiler::FIRST_FRAME);
+                GlesFrameStats &work = profiler.Frame();
+                work.Draws = 812;
+                work.ShaderRefused = 1;
+                work.StateIssued = 64;
+                work.StateSuppressed = 900;
+                work.TextureUploads = 5;
+                work.TextureBytes = 8192;
+                work.BufferUploads = 2;
+                work.BufferBytes = 4096;
+                work.UniformUploads = 6;
+                work.UniformBytes = 256;
+                work.ShaderCompiles = 4;
+                work.ShaderGenerationMs = 2.0;
+                work.ShaderTranslationMs = 3.0;
+                work.ShaderCompilationMs = 4.0;
+                work.ShaderLinkingMs = 5.0;
+
+                char before[512];
+                profiler.Write_Cold_Start(before, sizeof(before), 900.0);
+                check(contains(before, "0 frame(s)"), "a summary written before End_Frame has no frame to describe");
+
+                profiler.End_Frame(12.5, 4.0, 1.0);
+                char after[512];
+                profiler.Write_Cold_Start(after, sizeof(after), 900.0);
+                check(contains(after, "1 frame(s)"), "the start's frame is counted once it is closed");
+                check(contains(after, "812 draw(s)"), "and its draws are the frame's, not zero");
+                check(contains(after, "4 program build(s)"), "and its program builds");
+                check(contains(after, "(1 refused)"), "and its refusals");
+                check(contains(after, "state 64 issued/900 suppressed"), "and its state changes");
+                check(contains(after, "textures 5/8192 B"), "and its texture uploads");
+                check(contains(after, "buffers 2/4096 B"), "and its buffer uploads");
+                check(contains(after, "uniforms 6/256 B"), "and its uniform uploads");
+                check(contains(after, "gen 2.0 tr 3.0 cmp 4.0 lnk 5.0 ms"), "and its shader phases");
+
+                // The phase the device names while that frame is the one being drawn, and after it.
+                check(profiler.Current_Phase() == GlesProfiler::FIRST_FRAME, "the frame under the first swap is named");
+                profiler.Set_Phase(GlesProfiler::RUNNING);
+                check(profiler.Current_Phase() == GlesProfiler::RUNNING, "and the loop is named once it returns");
+        }
+
         printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);
         return failures == 0 ? 0 : 1;
 }
