@@ -1586,6 +1586,22 @@ mistake "state accepted" for "state implemented."
 | Table fog | Refused | Fog table | Engine uses vertex fog | Keep refusal; add test if content changes | Low |
 | Cube/volume textures | Bound as 0 | Cube/volume sampling | Latent (F-23) | See F-23 | Low |
 
+Exact sources for the F-25 rows:
+
+- `D3DRS_BLENDFACTOR`: `GlesDevice9::Apply_State` (`GlesDevice9.cpp:542-555`) and
+  `blend_factor` (`GlesDevice9.cpp:160-180`).
+- `D3DRS_SHADEMODE`, `D3DRS_MULTISAMPLEANTIALIAS`, `D3DRS_DITHERENABLE`,
+  `D3DRS_SRGBWRITEENABLE`, `D3DRS_POINTSIZE*`, `D3DRS_TWOSIDEDSTENCILMODE`,
+  `D3DRS_CLIPPLANEENABLE`, `D3DRS_FILLMODE`: `GlesDevice9::Gpu_Draw` policy checks and
+  `GlesDevice9::Apply_State` (`GlesDevice9.cpp:785-793`, 538-590), plus the generated
+  program in `GlesProgramText.cpp`.
+- `D3DFVF_PSIZE` / `D3DFVF_XYZB*`: `GlesShaders::Vertex_Layout`
+  (`GlesShaders.cpp:366-399`) and `GlesDevice9::Gpu_Draw` (`GlesDevice9.cpp:814-818`).
+- Table fog: `GlesDevice9::Gpu_Draw` (`GlesDevice9.cpp:827-838`) and
+  `GlesProgramText.cpp` fog expression (`GlesProgramText.cpp:159-166`).
+- Cube/volume textures: `GlesDevice9::Bind_Textures` (`GlesDevice9.cpp:642-676`) and
+  `GlesResources::Texture` (`GlesResources.cpp:209-250`).
+
 ---
 
 ## 6. Area-by-area audit
