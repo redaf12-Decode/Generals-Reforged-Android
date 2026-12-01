@@ -119,6 +119,15 @@ At 2000 draws a frame and 60 frames a second that is ≈ 43 ms of CPU per second
 core, removed from the draw path. That figure is an estimate built on the two assumptions named in
 the sentence; the per-draw costs themselves are measured.
 
+The same test on the CI runner (run 46541229210) measured the same three, so the numbers are the
+shape of the change rather than one machine's quirk:
+
+| Per-draw CPU cost | Before | After |
+| --- | --- | --- |
+| Stage text | 360 ns | 0.62 ns |
+| Lookup clock | 65 ns | 0.04 ns |
+| Attribute disables | 7.46 ns | 0.46 ns |
+
 ### 8.2 Not measured here (needs a device)
 
 | Metric | Before | After |
@@ -152,14 +161,21 @@ adb logcat -s SDL:V GlesDevice9:V | grep -E "GLES perf|FIRST_PRESENT_RETURNED"
 
 ## 9. CI
 
-Host tests added by this change and run by `Build Android APK`:
+`Build Android APK`, run
+[46541229210](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/46541229210)
+on `Kilo/dist-code-link-fix`, commit `40c665a`: **success** — arm64-v8a native library, ELF check,
+every host test, APK packaging and the APK/ABI/manifest validation.
+
+Host tests added by this change:
 
 * `run_gles_profiler_test.sh` — 24 checks;
-* `run_gles_draw_path_cost_test.sh` — 78 checks;
-* `run_gles_program_cache_test.sh` — extended with three assertions.
+* `run_gles_draw_path_cost_test.sh` — 78 checks (including the mask-agrees-with-the-scan property
+  for every layout a draw can carry);
+* `run_gles_program_cache_test.sh` — three more assertions (80 checks in the C++ half).
 
-The full suite (`state`, `program cache`, `milestones`, `2D probe`, `texcoord`, `texture`,
-`profiler`, `draw-path cost`) runs before the APK is packaged.
+The full suite (`state`, `program cache`, `texcoord`, `texture`, `profiler`, `draw-path cost`,
+`milestones`, `2D probe`, `Vulkan probe`, Android storage) runs before the APK is packaged, so a
+regression in any of them fails the build rather than shipping.
 
 ## 10. Remaining device-specific limitations
 
