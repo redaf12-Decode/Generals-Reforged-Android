@@ -33,6 +33,11 @@ android {
         // workflow passes the commit in, and an unset value says so rather than guessing.
         val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
         buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
+        // The renderer this APK's native library was built with.  A GLES-only APK has no Vulkan
+        // device in libgenerals.so, so the launcher must not offer one as the default.
+        val rendererBackend = (System.getenv("ZH_RENDERER_BACKEND") ?: "VULKAN").lowercase()
+        buildConfigField("String", "DEFAULT_GRAPHICS_BACKEND",
+            "\"${if (rendererBackend == "gles") "gles" else "vulkan"}\"")
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())

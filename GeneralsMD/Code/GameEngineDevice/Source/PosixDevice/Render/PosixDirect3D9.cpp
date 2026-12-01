@@ -27,7 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef ZH_RENDERER_GLES_ONLY
 #include <SDL3/SDL.h>
+#endif
 
 // DX8Wrapper::Init calls this directly off Windows, where Windows loads d3d9.dll and looks it up.
 IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
@@ -39,10 +41,14 @@ IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
 	// The backend is decided here, once.  GLES gets its own adapter (GlesDirect3D9 -> GlesDevice9 ->
 	// SDL OpenGL ES); Vulkan keeps the SDL_GPU one (PosixDirect3D9 -> PosixDevice9 -> SdlGpuFrame).
 	// Only the selected adapter is made.
+#ifdef ZH_RENDERER_GLES_ONLY
+	return Gles_Create_Direct3D9();
+#else
 	if (Graphics_Backend_Selected() == GraphicsBackendKind::GLES) {
 		return Gles_Create_Direct3D9();
 	}
 	return new PosixDirect3D9();
+#endif
 }
 
 PosixDirect3D9::PosixDirect3D9()
@@ -109,6 +115,7 @@ RenderResult PosixDirect3D9::GetAdapterDisplayMode(unsigned int adapter, D3DDISP
 	return D3D_OK;
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDirect3D9::CreateDevice(unsigned int adapter, D3DDEVTYPE type, RenderWindow focus_window,
 	RenderUInt32, D3DPRESENT_PARAMETERS *parameters, IDirect3DDevice9 **device)
 {
@@ -149,3 +156,13 @@ RenderResult PosixDirect3D9::CreateDevice(unsigned int adapter, D3DDEVTYPE type,
 	*device = created;
 	return D3D_OK;
 }
+#else
+RenderResult PosixDirect3D9::CreateDevice(unsigned int, D3DDEVTYPE, RenderWindow, RenderUInt32,
+        D3DPRESENT_PARAMETERS *, IDirect3DDevice9 **device)
+{
+        if (device != NULL) {
+                *device = NULL;
+        }
+        return D3DERR_NOTAVAILABLE;
+}
+#endif

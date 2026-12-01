@@ -27,10 +27,12 @@
 #include "Platform/RendererName.h"
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
+#ifndef ZH_RENDERER_GLES_ONLY
 #include "SdlGpuFrame.h"
 #include "SdlPipelineCache.h"
 #include "SdlProgramCache.h"
 #include "SdlResourceMirror.h"
+#endif
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -185,8 +187,10 @@ PosixDevice9::PosixDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D
 
 PosixDevice9::~PosixDevice9()
 {
+#ifndef ZH_RENDERER_GLES_ONLY
 	Release_Post(true);
 	Clear_Sun_Shadow();
+#endif
 	Sun.reset();
 	Shore_End();
 	Release_Surfaces();
@@ -200,6 +204,7 @@ PosixDevice9::~PosixDevice9()
 	Posix_Bind(Declaration, (IDirect3DVertexDeclaration9 *)NULL);
 	Posix_Bind(VertexShader, (IDirect3DVertexShader9 *)NULL);
 	Posix_Bind(PixelShader, (IDirect3DPixelShader9 *)NULL);
+#ifndef ZH_RENDERER_GLES_ONLY
 	// With a GPU, what the draws came to: the count, and each refusal's reason once with its count.
 	if (Gpu != NULL) {
 		if (Sdl_Creation_Log_Asked()) {
@@ -226,19 +231,25 @@ PosixDevice9::~PosixDevice9()
 	delete Programs;
 	delete Mirrors;
 	delete Gpu;
+#endif
 	Adapter->Release();
 }
 
 std::string PosixDevice9::Backend_Details()
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+        return "native OpenGL ES renderer";
+#else
         std::string details = "SDL_GPU driver: ";
         const char *driver = (Gpu != NULL && Gpu->Device() != NULL) ? SDL_GetGPUDeviceDriver(Gpu->Device()) : NULL;
         details += driver != NULL ? driver : "(none)";
         details += "\nSDL version: ";
         details += SDL_GetRevision();
         return details;
+#endif
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 {
 	if (Gpu != NULL || (Window == NULL && !offscreen)) {
@@ -286,6 +297,17 @@ void PosixDevice9::Present_Offscreen(unsigned int hz)
 	}
 }
 
+#else
+RenderResult PosixDevice9::Create_Gpu_Frame(bool)
+{
+        return D3DERR_NOTAVAILABLE;
+}
+void PosixDevice9::Present_Offscreen(unsigned int)
+{
+}
+#endif
+
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Gpu_Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color,
 	float z, RenderUInt32 stencil)
 {
@@ -480,6 +502,30 @@ RenderResult PosixDevice9::Gpu_StretchRect(IDirect3DSurface9 *source, const Rend
 	return D3D_OK;
 }
 
+#else
+RenderResult PosixDevice9::Gpu_Clear(RenderUInt32, const D3DRECT *, RenderUInt32, D3DCOLOR, float, RenderUInt32)
+{
+        return D3DERR_INVALIDCALL;
+}
+bool PosixDevice9::Gpu_Owns(IDirect3DSurface9 *) const
+{
+        return false;
+}
+RenderResult PosixDevice9::Gpu_Download(IDirect3DSurface9 *)
+{
+        return D3DERR_INVALIDCALL;
+}
+RenderResult PosixDevice9::Gpu_Download_Front(IDirect3DSurface9 *)
+{
+        return D3DERR_INVALIDCALL;
+}
+RenderResult PosixDevice9::Gpu_StretchRect(IDirect3DSurface9 *, const RenderRect *, IDirect3DSurface9 *,
+        const RenderRect *, D3DTEXTUREFILTERTYPE)
+{
+        return D3DERR_INVALIDCALL;
+}
+#endif
+
 void PosixDevice9::Release_Surfaces()
 {
 	for (int index = 0; index < RENDER_TARGET_COUNT; ++index) {
@@ -547,6 +593,7 @@ RenderResult PosixDevice9::CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS *, ID
 	return D3DERR_NOTAVAILABLE;	// the engine makes none
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 {
 	if (parameters == NULL || parameters->BackBufferWidth == 0 || parameters->BackBufferHeight == 0) {
@@ -626,6 +673,14 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	return D3D_OK;
 }
 
+#else
+RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *)
+{
+        return D3DERR_NOTAVAILABLE;
+}
+#endif
+
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, RenderWindow, const void *)
 {
 	// With no window there is nothing to present to.  With one, the back buffer goes to it through the
@@ -670,6 +725,14 @@ RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, Rende
 	return D3D_OK;
 }
 
+#else
+RenderResult PosixDevice9::Present(const RenderRect *, const RenderRect *, RenderWindow, const void *)
+{
+        return D3DERR_NOTAVAILABLE;
+}
+#endif
+
+#ifndef ZH_RENDERER_GLES_ONLY
 // A development aid until A3d's capture: ZH_GPU_DUMP_FRAMES="100,300" writes those presents' back
 // buffers to ZH_GPU_DUMP_DIR (default the working directory) as frame_<n>.ppm, before the gamma ramp.
 void PosixDevice9::Dump_Frame_If_Asked()
@@ -710,6 +773,8 @@ void PosixDevice9::Dump_Frame_If_Asked()
 	fclose(file);
 	fprintf(stderr, "PosixDevice9: frame %u written to %s\n", PresentCount, path);
 }
+
+#endif
 
 void PosixDevice9::SetGammaRamp(unsigned int, RenderUInt32, const D3DGAMMARAMP *ramp)
 {

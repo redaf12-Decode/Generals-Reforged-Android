@@ -2290,3 +2290,172 @@ Relationship to the open findings:
 - CI run 46598794763 (commit `4b34889`, `Build Android APK`, `arm64-v8a`) passed: 187 host checks,
   24 generated scene programs compiled as GLSL ES 3.10, diagnostic integration points present, native
   library, Gradle tests, APK packaging and APK/ABI/manifest validation. It did not run on a phone.
+
+## 17. RAW 6 — GLES/Vulkan architecture separation and native GLES build
+
+RAW 6 changes the build boundary, not the rendering decisions of RAW 2–5. The question is whether
+the native GLES renderer can be built and linked without the SDL_GPU/Vulkan renderer, and whether the
+runtime selection between the two is unambiguous. The reference port's `d3d8gles` is a separate
+static library (`Core/Libraries/Source/d3d8gles`) that links `d3d8lib` and `sdl3lib`; this audit
+uses that as evidence for the separation shape only. Its D3D8 implementation is not transplanted.
+
+### 17.1 Finding A-01 — one archive contained both renderers
+
+| Field | Value |
+| --- | --- |
+| Source | `GeneralsMD/Code/CMakeLists.txt`, `posixd3d9` target and `ww3d2` link |
+| Actual before RAW 6 | `file(GLOB_RECURSE POSIXD3D9_SOURCES .../PosixDevice/Render/*.cpp)` put `Gles*.cpp`, `PosixDevice9*.cpp`, `SdlGpuFrame.cpp`, `SdlPipelineCache.cpp`, `SdlProgramCache.cpp`, `SdlResourceMirror.cpp`, the post/sun-shadow/capture/timing backends and the GLES device into one static archive. `ww3d2` linked `posixd3d9` unconditionally. |
+| Expected D3D9 behaviour | The selected device is the only renderer in the process; an APK that ships a native GLES device does not need the SDL_GPU implementation at all. |
+| Why it can cause the observed defect | It makes a GLES APK depend on SDL_GPU/Vulkan objects and makes “GLES is selected” a runtime claim rather than a link-time fact. A Vulkan failure at startup, a missing `libvulkan.so`, or an SDL_GPU-side global can affect a session the user believes is GLES-only. It also makes it impossible to prove from the binary which renderer is present. |
+| Evidence | The old CMake glob and the old `target_link_libraries(ww3d2 PUBLIC posixd3d9 ...)`; `PosixDevice9.h` forward-declares `SdlGpuFrame`, `SdlPipelineCache`, `SdlProgramCache` and `SdlResourceMirrors`. Confidence: high (source and link graph). |
+| Proposed correction | A separate `gles_backend` static target with an explicit source list containing only `Gles*.cpp`, `GraphicsBackend.cpp`, `GraphicsProbe.cpp`, `PosixDirect3D9.cpp`, `PosixDevice9.cpp`, `PosixDevice9Draw.cpp`, `PosixDevice9Lighting.cpp`, `PosixDevice9Resources.cpp`, `PosixD3D9Caps.cpp`, `PosixImage*.cpp`, `PosixPixelCodec.cpp`, `PosixResources9.cpp` and `GlesCreationLog.cpp`. `d3d9_backend` is an interface target that resolves to `gles_backend` or `posixd3d9`, never both. |
+| Implemented in RAW 6 | `GeneralsMD/Code/CMakeLists.txt`: `ANDROID_RENDERER_BACKEND=VULKAN|GLES`, `gles_backend`, `d3d9_backend`; `ww3d2` and `d3dx9runtime` link `d3d9_backend`. |
+| Regression risk | Medium. The default Vulkan configuration now goes through an interface target; the GLES configuration omits files the base class still declares. Both are covered by the architecture test and by compiling both configurations. |
+
+### 17.2 Finding A-02 — the shared front end compiled SDL_GPU bodies into the GLES device
+
+| Field | Value |
+| --- | --- |
+| Source | `PosixDevice9.cpp` (`Create_Gpu_Frame`, `Present_Offscreen`, `Gpu_Clear`, `Gpu_Owns`, `Gpu_Download`, `Gpu_Download_Front`, `Gpu_StretchRect`, `Reset`, `Present`, `Dump_Frame_If_Asked`, destructor) and `PosixDevice9Draw.cpp` (`Gpu_Texture_Of`, `Resolve_Target`, `Gpu_Draw`) |
+| Actual before RAW 6 | These functions were compiled unconditionally. `PosixDevice9Draw.cpp` included `SdlSceneContext.h`, `SdlGpuFrame.h`, `SdlPipelineCache.h`, `SdlProgramCache.h` and `SdlResourceMirror.h`; `PosixDevice9.cpp` did the same. The GLES device inherited the class but overrode only some of the SDL_GPU entry points, so the archive still carried the SDL_GPU bodies and their undefined symbols. |
+| Expected D3D9 behaviour | A device selected as GLES has no SDL_GPU frame, pipeline cache, program cache or resource mirror. Its `Reset`, `Present`, `Clear` and draw paths must not reference them. |
+| Why it can cause the observed defect | The linker can pull an SDL_GPU body from the same archive when a symbol is referenced by a shared method, even though the runtime object is a `GlesDevice9`. On a GLES-only APK that is a missing or unintended Vulkan dependency; on a mixed APK it makes failures hard to attribute. |
+| Evidence | The old unconditional includes and function bodies; `PosixDevice9Draw.cpp`'s `Gpu_Draw` used `Gpu->...` for every draw. Confidence: high (source). |
+| Proposed correction | Compile the SDL_GPU bodies out under `ZH_RENDERER_GLES_ONLY`, leaving small stubs for the non-virtual symbols the base class still requires (`Gpu_Owns` false, `Gpu_Download*` invalid, `Gpu_Clear` invalid, `Reset`/`Present` not available, `Gpu_Draw` not available). |
+| Implemented in RAW 6 | `#ifndef ZH_RENDERER_GLES_ONLY` guards in `PosixDevice9.cpp`, `PosixDevice9Draw.cpp` and `PosixDirect3D9.cpp`; the GLES target defines `ZH_RENDERER_GLES_ONLY=1`. `GlesCreationLog.cpp` supplies the creation-log contract without `PosixDevice9Timing.cpp`, and `PosixDevice9Lighting.cpp` answers the two sun-shadow queries with `false` so it does not pull `PosixDevice9SunShadow.cpp` in. |
+| Regression risk | Medium. The stubs must have the exact signatures and must not be reachable from a real GLES path. `GlesDevice9` overrides `Clear`, `Present`, `Reset`, `Gpu_Draw`, `TestCooperativeLevel`, `GetRenderTargetData`, `GetFrontBufferData`, `StretchRect` and `UpdateSurface`; the remaining base methods are state and resource front-end code. The lighting stubs mean the GLES build has no sun-shadow ownership or camera-space smoke; that is a feature gap, not a silent wrong answer, and the engine's `Lights_Per_Pixel`/`Sun_Camera_Space` paths already treat “no sun” as the default. |
+
+### 17.3 Finding A-03 — the GLES build still enabled SDL_GPU and the Vulkan loader
+
+| Field | Value |
+| --- | --- |
+| Source | `GeneralsMD/Code/CMakeLists.txt`, the SDL3 configuration block (`foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)`) |
+| Actual before RAW 6 | Every POSIX build forced `SDL_GPU=ON`, and the Android SDL configuration asked for GLES/EGL in addition to the GPU API. A GLES-only APK therefore compiled SDL's GPU subsystem and could pull `libvulkan.so`. |
+| Expected D3D9 behaviour | A GLES-only build needs SDL video, GLES/EGL and dialog support; it does not need SDL_GPU or Vulkan. The Vulkan build keeps both. |
+| Why it can cause the observed defect | An APK that reports “GLES” can still fail on a device without a usable Vulkan loader, and `readelf` cannot prove the renderer is GLES-only. It also hides accidental SDL_GPU use. |
+| Evidence | The old `SDL_GPU` `foreach` and the unconditional `SDL_OPENGLES`/`SDL_OPENGL` block; the current CMake still shows the same shape except for the new `ZH_RENDERER_GLES_ONLY` branch. Confidence: high (build configuration). |
+| Proposed correction | Set `SDL_GPU=OFF` when `ANDROID_RENDERER_BACKEND=GLES`; keep `SDL_VIDEO`, `SDL_DIALOG`, `SDL_OPENGLES` and `SDL_JOYSTICK`. The Vulkan build keeps `SDL_GPU=ON`. |
+| Implemented in RAW 6 | `if(ZH_RENDERER_GLES_ONLY) set(SDL_GPU OFF ...) else() set(SDL_GPU ON ...) endif()` before `add_subdirectory(SDL3)`. |
+| Regression risk | Low for the Vulkan build (unchanged). Medium for GLES: SDL headers must still provide the forward-declared `SDL_GPUTexture` type used by `PosixDevice9.h`, even though no SDL_GPU implementation is linked. The GLES CI configuration is the proof. |
+
+### 17.4 Finding A-04 — the GLES-only APK defaulted to Vulkan at runtime
+
+| Field | Value |
+| --- | --- |
+| Source | `android/app/src/main/java/com/ports/zerohourreforged/GraphicsSettings.java` (`backend`), `GraphicsBackend.cpp` (`resolve`, `Graphics_Backend_From_Name`, `Graphics_Backend_Select`), `PosixDirect3D9.cpp` (`Direct3DCreate9`) |
+| Actual before RAW 6 | `GraphicsSettings.backend` defaulted to `GraphicsBackendValue.VULKAN`; `Graphics_Backend_From_Name` returned Vulkan for every unrecognised name; `Direct3DCreate9` chose the adapter from `Graphics_Backend_Selected`. A GLES-only APK could still ask for Vulkan and then either link the Vulkan adapter or silently fall through to GLES depending on the build. |
+| Expected D3D9 behaviour | A build contains exactly one device. A saved preference or environment variable must not select a device the binary does not contain. |
+| Why it can cause the observed defect | A launcher that says “Vulkan” while the native library only has GLES produces misleading diagnostics; the inverse (native has both but the preference picks the wrong one) is the original runtime-selection ambiguity. |
+| Evidence | The Java default and the C++ `From_Name` fallback. Confidence: high. |
+| Proposed correction | Expose the build's backend to the launcher through `BuildConfig.DEFAULT_GRAPHICS_BACKEND`; make `Graphics_Backend_From_Name` and `Graphics_Backend_Select` force GLES under `ZH_RENDERER_GLES_ONLY`; `Direct3DCreate9` returns `Gles_Create_Direct3D9` directly in that build. |
+| Implemented in RAW 6 | Gradle `ZH_RENDERER_BACKEND` → `BuildConfig.DEFAULT_GRAPHICS_BACKEND`; `GraphicsSettings.backend`; `GraphicsBackend.cpp` guards; `PosixDirect3D9.cpp` guard. |
+| Regression risk | Low. The Vulkan build keeps its old default and its old `From_Name` behaviour; the GLES build deliberately ignores a Vulkan preference. A user moving from a GLES-only APK to a Vulkan APK sees the stored preference again, which is the old behaviour. |
+
+### 17.5 Finding A-05 — FVF 0x252 and the 44-byte vertex are laid out correctly (no defect found)
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesShaders.cpp` (`GlesShaders::Vertex_Layout`), `GlesTexCoord.h` (`Set_Base`, `Set_Offset`, `Stride`), `GlesDevice9.cpp` (`Gpu_Draw` attribute binding) |
+| Actual | FVF `0x252` is `XYZ | NORMAL | DIFFUSE | TEX2`: position 12 bytes, normal 12, diffuse 4, two two-float sets 8 each, stride 44. `Vertex_Layout` adds locations 0 (position), 1 (normal), 2 (diffuse), 4 and 5 (the two sets); `GlesTexCoord::Set_Offset` returns 28 and 36; `Stride` returns 44. `Gpu_Draw` uses `layout.Stride` for stream vertices and `call.UserStride` for `DrawPrimitiveUP`, and passes `baseOffset + attribute.Offset`. |
+| Expected D3D9 behaviour | D3D9's FVF order is position, normal, point size, diffuse, specular, then texture-coordinate sets. The first set starts after 28 bytes and the second after 36; a 44-byte stride is correct. |
+| Why it can cause the observed defect | If the second set were read at the diffuse colour's offset, UI vertices would get wrong UVs while positions stayed correct — menus would show wrong glyphs/icons and no crash. RAW 6 found no such defect. The test now pins the exact device FVF. |
+| Evidence | The code above and the new `test_fvf_0x252_layout` in `gles_texcoord_test.cpp` (6 checks: FVF value, set count, widths, offsets 28/36, stride 44). Host run: 115 checks pass. Confidence: high for the layout; the device's actual vertex bytes are not captured. |
+| Proposed correction | None for the layout. Keep the test as a regression gate. |
+| Regression risk | None from the test; changing the FVF order or the stride will fail it. |
+
+### 17.6 Finding A-06 — GLES requests ES 3.1 but the device reports ES 3.2
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesContext.cpp` (`Set_Window_Attributes`, `Create`), `GlesDevice9.cpp` (`DrawElementsBaseVertex` optional path) |
+| Actual | `SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3)` and `MINOR_VERSION, 1`; the device rejects a context below 3.1. `DrawElementsBaseVertex` is loaded optionally and an indexed draw with `BaseVertex != 0` is refused if the entry point is absent. |
+| Expected D3D9 behaviour | D3D9 has no context version; `DrawIndexedPrimitive` with a base vertex is always available. On the reported Adreno 810 (ES 3.2) the entry point exists, so this is not the current failure. |
+| Why it can cause the observed defect | On an ES 3.1 driver without `glDrawElementsBaseVertex`, a base-vertex draw is refused; the engine sees `D3D_OK`/`D3DERR_NOTAVAILABLE` depending on the path and the affected geometry is missing. This is a device-dependent gap, not the black-screen cause on Adreno 810. |
+| Evidence | The context request and the optional load; the audit's earlier F-18. Confidence: medium for the gap, high that it is not the Adreno 810 first-draw failure (the device reports 3.2 and the first draw is non-indexed). |
+| Proposed correction | Request ES 3.2 on Android (Adreno 810 supports it) with a documented 3.1 fallback, or add the index-buffer offset fallback when `DrawElementsBaseVertex` is null. |
+| Implemented in RAW 6 | Not changed; this is a rendering-path change and belongs to a later RAW if device evidence requires it. |
+| Regression risk | Requesting 3.2 could fail on an ES 3.1-only device; a fallback path is required before changing the request. |
+
+### 17.7 Finding A-07 — RGB565 window versus RGBA8888 engine, logical 2640×1200 versus drawable 2390×1077
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` (`Back_Target`, `Report_Frame_Target`, `Present`), `GlesContext.cpp` (window attributes), SDL window creation path |
+| Actual | The engine reports `RGBA8888` and a `2640x1200` viewport; the SDL window reports `RGB565` and `2390x1077` pixels. `Back_Target` creates an `RGBA8` texture plus depth renderbuffer at the logical size when the drawable differs, draws the logical viewport into it, and presents it scaled to the drawable. |
+| Expected D3D9 behaviour | D3D9's back buffer has the format requested by `D3DPRESENT_PARAMETERS`; the engine's viewport is the back-buffer size. A present to a window of another size is a scale, not a format conversion the engine can see. |
+| Why it can cause the observed defect | A logical/drawable aspect mismatch stretches the frame; an RGB565 drawable can band gradients and lose alpha precision in the final present. Neither explains a fully black first frame by itself, but both explain “incorrectly rendered menus” and colour banding on the Adreno. The earlier F-13/F-14 remain open: the present has no letterbox and the EGL config is not validated. |
+| Evidence | The device log lines quoted in the report; `Back_Target` logs `logical=... drawable=...`; the existing §7 and §15.4. Confidence: high for the discrepancy, medium for its share of the visual defect. |
+| Proposed correction | Validate the SDL/EGL config (RGBA8888 where available), choose one logical aspect and letterbox the present, and log the actual EGL config. Do not change the engine's back-buffer format to RGB565 to match the window: the D3D surface is RGBA8888 and a 565 back buffer would lose the alpha the UI blends against. |
+| Implemented in RAW 6 | Not changed; presentation is RAW 4's area and the device capture is still missing. |
+| Regression risk | Medium: changing the present destination rect affects every aspect ratio; the probe's 2D cases and the device capture must cover both matching and non-matching drawables. |
+
+### 17.8 Finding A-08 — shader failure handling is explicit but the engine's D3DX path is still absent off Windows
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesShaders.cpp` (`Program`, compile/link, `Programs_Refused`), `GlesProgramText.cpp` (HLSL → GLSL ES text), `GlesProgramKey.cpp` (cache key), `d3dx9posix.cpp` / `d3dx9portable.cpp` (`D3DXCompileShader` stub) |
+| Actual | `D3DXCompileShader` is unavailable off Windows and returns failure. The GLES renderer does not call it on the draw path: fixed-function state is turned into generated GLSL ES text, the engine's own shader programs are transcribed by `engineshader`, and a program that cannot be generated, compiled or linked is counted in `Programs_Refused` and the draw is refused rather than silently drawn with the wrong program. The cache key includes the description fields the generators read. |
+| Expected D3D9 behaviour | On Windows `D3DXCompileShader` compiles HLSL at runtime; off Windows the port's contract is that the engine's shader texts are transcribed or refused. A refusal must be visible, not a black draw. |
+| Why it can cause the observed defect | A shader that is refused produces missing geometry or a black surface while the draw call still returns a D3D result the engine may ignore. The first draw (`fvf=0x252`, `prim=4`, `count=8`) is a fixed-function draw, so it does not prove the engine-shader path works. |
+| Evidence | The absence of a Windows D3DX implementation, `GlesShaders::Program` refusal paths and `Programs_Refused`, and the milestone log. Confidence: high that D3DX is not the GLES first-draw path; medium for engine-shader content until a device log shows `drawn with the engine's ...` and no refusal. |
+| Proposed correction | Keep the refusal accounting; add a device assertion that the first engine-shader draw either succeeds or names its refusal, and do not treat `FIRST_DRAW_SUBMITTED` as proof that the shader path works. |
+| Implemented in RAW 6 | Not changed; RAW 2 covered shader creation and refusal semantics. |
+| Regression risk | Low: no code change in RAW 6. |
+
+### 17.9 What RAW 6 proves, and what it does not
+
+Proved by source and build checks:
+
+- `gles_backend` has an explicit source list with no `SdlGpuFrame`, `SdlPipelineCache`,
+  `SdlProgramCache`, `SdlResourceMirror`, post, sun-shadow, capture or timing implementation.
+- The shared front end compiles its SDL_GPU bodies out under `ZH_RENDERER_GLES_ONLY`.
+- The GLES build sets `SDL_GPU=OFF`, links `GLESv3`/`EGL` and does not link `posixd3d9`.
+- The launcher and the native selector agree on the build's backend.
+- FVF `0x252` is laid out at offsets 28 and 36 with a 44-byte stride, and the host test pins it.
+
+Not proved by RAW 6:
+
+- That the Adreno 810 presents a correct frame. `ENGINE_READY`, `MAIN_LOOP` and
+  `FIRST_DRAW_SUBMITTED` remain non-evidence.
+- That the RGB565/RGBA8888 and logical/drawable presentation issues are fixed. They are still
+  F-13/F-14 in §15.4.
+- That every engine shader transcribes and links. The refusal counters and the device diagnostic
+  record are the evidence to collect.
+- That `libgenerals.so` has no Vulkan symbols on a real NDK link. The new
+  `Tools/android-verify-gles-elf.sh` is the gate; it must run in the GLES CI job and be read from the
+  log, not assumed from a green build.
+
+### 17.10 Required device capture for RAW 6
+
+Run the GLES-only APK on the Adreno 810 with `ZH_GLES_DIAGNOSTICS=1` and capture:
+
+1. `GlesDevice9: OpenGL ES 3.2 ...` and `GlesDevice9: frame target logical=2640x1200 window=2390x1077
+   drawable=...` at startup and after rotation.
+2. `FIRST_DRAW_SUBMITTED` with `fvf=0x252 stride=44` and no `refused` line for the first UI draw.
+3. A frame with the main menu, options and command bar, checked for orientation, alpha, clipping and
+   the right/top edges.
+4. `GLES_DIAGNOSTICS` with `gpu_errors=0`, `texture_upload_failures=0`,
+   `framebuffer=failures=0`, and a non-zero draw count.
+5. The GLES CI job's `Tools/android-verify-gles-elf.sh` output, showing AArch64, `libGLESv3.so` and
+   `libEGL.so` NEEDED, no `libvulkan.so`, and no `SdlGpuFrame`/`SdlProgramCache` symbols.
+
+Until those are captured, the renderer remains unverified on the reported device; RAW 6 only removes
+the Vulkan/SDL_GPU dependency from the GLES binary and pins the architecture with tests.
+
+### 17.11 Host evidence recorded with this phase
+
+The following were run in the development container (Linux x86-64, no Android NDK):
+
+- `bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh` — 115 checks, including the new FVF
+  `0x252` layout check (FVF value, two sets, widths, offsets 28/36, stride 44).
+- `bash GeneralsMD/Code/Tests/run_gles_validation_test.sh` — 187 checks across 12 scenes.
+- `bash GeneralsMD/Code/Tests/run_gles_texture_test.sh` — 100 checks.
+- `bash GeneralsMD/Code/Tests/run_gles_state_test.sh` — 75 checks.
+- `bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh` — source-list, link and selector
+  boundary checks.
+- `PosixDevice9.cpp`, `PosixDevice9Draw.cpp`, `PosixDirect3D9.cpp`, `PosixD3D9Caps.cpp` and
+  `GraphicsBackend.cpp` were compiled individually with `-DZH_RENDERER_GLES_ONLY=1` and a stub
+  SDL3 header, with no compile errors. This proves the guards are balanced and the excluded
+  declarations are not referenced; it does not prove the Android link or the device.
+- The Android NDK was not available, so `libgenerals.so` was not produced here. The GLES CI job is
+  the link proof, and `Tools/android-verify-gles-elf.sh` is the binary gate.

@@ -227,6 +227,24 @@ endif()
 # friends call DebugLog(), which only exists in gameengine - every leaf test exe then
 # fails to link.  The WW libraries' own chatter is not what we are after anyway.
 option(RELEASE_DEBUG_LOGGING "Write the startup debug log in Release builds" ON)
+
+# Which renderer the Android/POSIX build links.  The default keeps the existing SDL_GPU/Vulkan
+# renderer exactly as it was; GLES selects a separate static backend that compiles no SdlGpu* source
+# and links no Vulkan system library.  This is a build-time choice, not a runtime fallback: an APK
+# built with GLES cannot fall back to Vulkan, and the Vulkan build cannot fall back to GLES.
+set(ANDROID_RENDERER_BACKEND "VULKAN" CACHE STRING "Renderer backend: VULKAN (SDL_GPU) or GLES (native OpenGL ES 3.x)")
+set_property(CACHE ANDROID_RENDERER_BACKEND PROPERTY STRINGS VULKAN GLES)
+string(TOUPPER "${ANDROID_RENDERER_BACKEND}" ANDROID_RENDERER_BACKEND)
+if(NOT ANDROID_RENDERER_BACKEND STREQUAL "VULKAN" AND NOT ANDROID_RENDERER_BACKEND STREQUAL "GLES")
+  message(FATAL_ERROR "ANDROID_RENDERER_BACKEND must be VULKAN or GLES, not '${ANDROID_RENDERER_BACKEND}'")
+endif()
+set(ZH_RENDERER_GLES_ONLY FALSE)
+if(ANDROID_RENDERER_BACKEND STREQUAL "GLES")
+  set(ZH_RENDERER_GLES_ONLY TRUE)
+  message(STATUS "Renderer backend: GLES (native OpenGL ES; SDL_GPU/Vulkan source excluded)")
+else()
+  message(STATUS "Renderer backend: VULKAN (SDL_GPU)")
+endif()
 if(MSVC)
   # /permissive- is off on purpose: this is 2003-era code and templates here rely on
   # pre-two-phase-lookup name binding (simplevec.h et al).
@@ -956,9 +974,9 @@ if(ZH_PLATFORM_POSIX)
   # GPU (the renderer - Metal on macOS, Vulkan on Linux) and dialog (the first launch's folder chooser,
   # PosixMain.cpp: NSOpenPanel on macOS, the portal or zenity on Linux; with it off, SDL answers every
   # dialog at once with "not built with dialog support", and the chooser quit before showing anything).
-  # Off: audio (miniaudio has that job), render (SDL's 2D renderer; D4 uses the GPU API directly),
-  # camera, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
-  # the GPU API does not use.  Tests, examples and install are off.
+  # Off: audio (miniaudio has that job), render (SDL's 2D renderer), camera, haptic, hidapi, power,
+  # sensor and tray.  The GL/GLES video driver is on for the GLES backend and off for the SDL_GPU
+  # one, which does not use it.  Tests, examples and install are off.
   #
   # Joystick is the exception and is decided below: SDL_INIT_GAMEPAD (what the Android input layer
   # initialises) is compiled only when the joystick subsystem is, and SDL_Init answers a request for
@@ -970,14 +988,22 @@ if(ZH_PLATFORM_POSIX)
                    SDL_SENSOR SDL_TRAY)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
-  foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
+  foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_DIALOG)
     set(${_sdl_on} ON CACHE BOOL "" FORCE)
   endforeach()
+  # A GLES-only build does not need SDL's GPU API or its Vulkan backend.  The headers remain
+  # available for the backend-neutral types, but no SDL_GPU object is linked and no Vulkan loader
+  # is required.  The Vulkan build keeps both exactly as before.
+  if(ZH_RENDERER_GLES_ONLY)
+    set(SDL_GPU OFF CACHE BOOL "" FORCE)
+  else()
+    set(SDL_GPU ON CACHE BOOL "" FORCE)
+  endif()
   # The GLES backend renders through an SDL OpenGL ES context, so SDL's GL/EGL video support is on
   # too (it was off while SDL_GPU was the only renderer).  Android asks SDL for GLES and EGL; the
   # desktop GLES backend asks for desktop GL, which SDL maps to its GLX/EGL path.  SDL links the
   # platform's own EGL/GLES, never a private copy.
-  if(ZH_PLATFORM_ANDROID)
+  if(ZH_PLATFORM_ANDROID OR ZH_RENDERER_GLES_ONLY)
     set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
     set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
   else()
@@ -1591,7 +1617,7 @@ if(ZH_PLATFORM_POSIX)
     # The texture helpers are CPU work over the device's own images (PosixImageOps), so they see
     # the device's headers - privately: nothing else outside the device does.
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
-  target_link_libraries(d3dx9runtime PRIVATE posixd3d9)
+  target_link_libraries(d3dx9runtime PRIVATE d3d9_backend)
 
   # The matrix functions and the FVF size against independent answers, and the binding's contract;
   # the header says what it does not prove.
@@ -1623,6 +1649,60 @@ if(ZH_PLATFORM_POSIX)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+
+  # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
+  # A separate static library, selected at configure time.  Its sources are the GLES device and the
+  # backend-neutral Direct3D 9 front end only; the SDL_GPU files (SdlGpuFrame, SdlPipelineCache,
+  # SdlProgramCache, SdlResourceMirror, the post/sun-shadow/capture backends) are not compiled into it.
+  # The front-end files carry #ifdef ZH_RENDERER_GLES_ONLY around the few functions that used them, so
+  # the archive's undefined-symbol table contains no SDL_GPU or Vulkan entry point.
+  if(ZH_RENDERER_GLES_ONLY)
+    set(GLSE_BACKEND_SOURCES
+    ${ZH_POSIX_RENDER_DIR}/GlesApi.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesContext.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDevice9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDiagnostics.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDirect3D9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesMilestones.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProbe2D.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProgramKey.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProgramText.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesResources.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesShaders.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesState.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTexture.cpp
+    ${ZH_POSIX_RENDER_DIR}/GraphicsBackend.cpp
+    ${ZH_POSIX_RENDER_DIR}/GraphicsProbe.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDirect3D9.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Draw.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Lighting.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Resources.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixD3D9Caps.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixImage.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixImageOps.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixPixelCodec.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixResources9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp)
+    add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
+    set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
+    target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
+    target_compile_definitions(gles_backend PUBLIC ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES)
+    target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader)
+    if(ZH_PLATFORM_ANDROID)
+      # Direct GLES/EGL are the platform's own; no Vulkan loader, no DXVK, no libvulkan.so.
+      target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)
+    endif()
+  endif()
+
+  # The one name the rest of the build links: the selected backend, never both.
+  add_library(d3d9_backend INTERFACE)
+  if(ZH_RENDERER_GLES_ONLY)
+    target_link_libraries(d3d9_backend INTERFACE gles_backend)
+  else()
+    target_link_libraries(d3d9_backend INTERFACE posixd3d9)
+  endif()
 
   add_executable(test_sdl_reach ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_reach.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlay.cpp
@@ -1888,7 +1968,7 @@ if(ZH_PLATFORM_POSIX)
     PUBLIC ${WW}/WW3D2 ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${WW}/WWLib ${WW}/WWMath ${WW}/WWDebug ${WW}/WWSaveLoad ${WW}/Wwutil
             ${WW}/wwshade ${WW}/WWAudio ${WW}/Miles6/include)
-  target_link_libraries(ww3d2 PUBLIC posixd3d9 d3dx9runtime ffshader
+  target_link_libraries(ww3d2 PUBLIC d3d9_backend d3dx9runtime ffshader
     PRIVATE wwlib wwmath wwdebug wwsaveload)
 
   # ---- w3ddevice: GameEngineDevice's W3DDevice, gameenginedevice's renderer half ---------------------

@@ -337,6 +337,22 @@ bool pixel_text(const CombinerDescription &description, std::string &text)
         return true;
 }
 
+// The first draw on the Adreno device was FVF 0x252: XYZ, a normal, a diffuse colour and two
+// two-float texture-coordinate sets, 44 bytes a vertex.  The offsets are the ones D3D9's FVF order
+// names, and a layout that reads the second set at the diffuse colour's bytes draws corrupted menus.
+void test_fvf_0x252_layout()
+{
+        const RenderUInt32 fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | (2u << D3DFVF_TEXCOUNT_SHIFT);
+        expect(fvf == 0x252, "the device's first draw FVF is 0x252");
+        expect(GlesTexCoord::Set_Count(fvf) == 2, "it carries two texture-coordinate sets");
+        expect(GlesTexCoord::Set_Size(fvf, 0) == 2 && GlesTexCoord::Set_Size(fvf, 1) == 2,
+                "both sets are two floats");
+        expect(GlesTexCoord::Set_Offset(fvf, 0) == 28,
+                "the first set follows XYZ (12), the normal (12) and diffuse (4)");
+        expect(GlesTexCoord::Set_Offset(fvf, 1) == 36, "the second set follows the first");
+        expect(GlesTexCoord::Stride(fvf) == 44, "the vertex is 44 bytes, as the stream stride says");
+}
+
 void test_point_size()
 {
         std::string text;
@@ -517,6 +533,7 @@ int main(int argc, char **argv)
         test_the_generated_modes();
         test_the_projection();
         test_a_pretransformed_draw_is_carried();
+        test_fvf_0x252_layout();
         test_point_size();
         test_combiner_operations();
 

@@ -57,6 +57,23 @@ VERSION_CODE="${ZH_VERSION_CODE:-1}"
 # checked-in one.
 export ZH_VERSION_NAME ZH_VERSION_CODE
 
+# The launcher's default backend must match the native library in --build.  The GLES build script
+# names its tree build-android-gles, so a caller who omits the variable still gets the right default;
+# a Vulkan tree keeps the historical Vulkan default.
+if [ -z "${ZH_RENDERER_BACKEND:-}" ]; then
+    case "$BUILD_DIR" in
+        *gles*) ZH_RENDERER_BACKEND=GLES ;;
+        *) ZH_RENDERER_BACKEND=VULKAN ;;
+    esac
+fi
+ZH_RENDERER_BACKEND=$(echo "$ZH_RENDERER_BACKEND" | tr '[:lower:]' '[:upper:]')
+case "$ZH_RENDERER_BACKEND" in
+    VULKAN|GLES) ;;
+    *) fail "ZH_RENDERER_BACKEND must be VULKAN or GLES" ;;
+esac
+export ZH_RENDERER_BACKEND
+say "Renderer backend: $ZH_RENDERER_BACKEND"
+
 # Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
 OUT_DIR=$(cd "$OUT_DIR" && pwd)

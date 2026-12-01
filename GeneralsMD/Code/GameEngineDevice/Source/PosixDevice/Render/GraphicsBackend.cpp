@@ -33,6 +33,12 @@ GraphicsBackendKind resolve()
 
 GraphicsBackendKind Graphics_Backend_From_Name(const char *name)
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+        // A GLES-only build has no Vulkan device to select; an old preference or an environment
+        // variable cannot make it ask for one.
+        (void)name;
+        return GraphicsBackendKind::GLES;
+#else
         if (name != NULL) {
                 if (strcasecmp(name, "gles") == 0 || strcasecmp(name, "gles3") == 0
                         || strcasecmp(name, "opengl") == 0 || strcasecmp(name, "opengles") == 0
@@ -41,6 +47,7 @@ GraphicsBackendKind Graphics_Backend_From_Name(const char *name)
                 }
         }
         return GraphicsBackendKind::Vulkan;
+#endif
 }
 
 GraphicsBackendKind Graphics_Backend_Selected()
@@ -58,6 +65,9 @@ const char *Graphics_Backend_Name(GraphicsBackendKind backend)
 
 void Graphics_Backend_Select(GraphicsBackendKind backend)
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+        backend = GraphicsBackendKind::GLES;
+#endif
         s_selected = backend == GraphicsBackendKind::GLES ? 1 : 0;
         // Keep the hint in step, so a later SDL_GetHint sees the same answer as the environment.
         SDL_SetHint("ZH_GRAPHICS_BACKEND", Graphics_Backend_Name(backend));

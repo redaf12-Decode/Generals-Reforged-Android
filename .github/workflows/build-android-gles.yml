@@ -1,0 +1,209 @@
+name: Build Android APK (native GLES)
+
+# A separate configuration, not a runtime switch: this job configures CMake with
+# -DANDROID_RENDERER_BACKEND=GLES, so SDL_GPU/Vulkan sources are not compiled and
+# libgenerals.so has no Vulkan loader dependency.  The default workflow still builds
+# and validates the Vulkan configuration unchanged.
+
+on:
+  push:
+    branches:
+      - "Kilo/dist-code-link-fix"
+      - "Kilo/Android-Port-Completion"
+  pull_request:
+    branches:
+      - "main"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ANDROID_API: "34"
+  NDK_VERSION: "27.2.12479018"
+  BUILD_TOOLS_VERSION: "34.0.0"
+  GRADLE_VERSION: "8.9"
+  JAVA_VERSION: "17"
+  ZH_RENDERER_BACKEND: GLES
+  ZH_VERSION_NAME: "1.0"
+  ZH_VERSION_CODE: "1"
+  CCACHE_DIR: ~/.cache/ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
+
+jobs:
+  android-gles-build:
+    name: Configure, Build and Package GLES (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${HOME}/android-sdk"
+          mkdir -p "${SDK_ROOT}/cmdline-tools"
+          if [[ ! -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            curl -fsSL -o /tmp/cmdline-tools.zip \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+            mv /tmp/cmdline-tools/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+          fi
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_SDK_ROOT="${SDK_ROOT}"
+          SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKM}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
+            "platform-tools" "platforms;android-${ANDROID_API}" \
+            "build-tools;${BUILD_TOOLS_VERSION}" "ndk;${NDK_VERSION}"
+          NDK_ROOT="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          test -d "${NDK_ROOT}"
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+            echo "ANDROID_NDK_HOME=${NDK_ROOT}"
+          } >> "${GITHUB_ENV}"
+          echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "${GITHUB_PATH}"
+          echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+      - name: Install host build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ccache git curl wget unzip zip xz-utils bzip2 patch \
+            python3 pkg-config ninja-build glslang-tools file
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-android-gles-${{ runner.os }}-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
+          restore-keys: |
+            ccache-android-gles-${{ runner.os }}-${{ env.ANDROID_ABI }}-ndk${{ env.NDK_VERSION }}-
+
+      - name: Fetch and prepare project dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x GeneralsMD/Code/Tools/vendor.sh
+          GeneralsMD/Code/Tools/vendor.sh
+          test -f GeneralsMD/Code/Libraries/Source/SDL3/CMakeLists.txt
+          test -f GeneralsMD/Code/Libraries/Source/FFmpeg/ffmpeg-8.1.2.tar.xz
+          test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
+
+      - name: Configure GLES Android CMake build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          cmake \
+            -S GeneralsMD/Code \
+            -B build-android-gles \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ANDROID_ABI}" \
+            -DANDROID_PLATFORM="android-${ANDROID_API}" \
+            -DANDROID_STL=c++_shared \
+            -DZH_PLATFORM_ANDROID=ON \
+            -DANDROID_RENDERER_BACKEND=GLES \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            2>&1 | tee logs/cmake-configure-gles.log
+          grep -E "Renderer backend: GLES|SDL_GPU|Android|arm64-v8a" logs/cmake-configure-gles.log || true
+          grep -q "Renderer backend: GLES" logs/cmake-configure-gles.log
+
+      - name: Run the GLES/Vulkan architecture host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh 2>&1 | tee logs/gles-architecture-tests.log
+
+      - name: Build GLES native game library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-android-gles --target generals zh_overlay --config Release --parallel 4 \
+            2>&1 | tee logs/native-build-gles.log
+
+      - name: Run GLES host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          bash GeneralsMD/Code/Tests/run_gles_validation_test.sh 2>&1 | tee logs/gles-validation-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-gles.log
+
+      - name: Verify GLES native ELF
+        shell: bash
+        run: |
+          set -euo pipefail
+          GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
+          test -n "${GAME_LIB}" && test -s "${GAME_LIB}"
+          echo "Native game library: ${GAME_LIB}"
+          chmod +x Tools/android-verify-gles-elf.sh
+          GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
+          test -n "${GLES_ARCHIVE}" && test -s "${GLES_ARCHIVE}"
+          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "" "${GLES_ARCHIVE}" 2>&1 | tee logs/gles-elf.log
+
+      - name: Package GLES APK
+        shell: bash
+        env:
+          ZH_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts logs
+          chmod +x GeneralsMD/Code/Tools/android-packages.sh
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          GeneralsMD/Code/Tools/android-packages.sh \
+            --build "${GITHUB_WORKSPACE}/build-android-gles" \
+            --config Release \
+            --out "${GITHUB_WORKSPACE}/artifacts" \
+            2>&1 | tee logs/apk-package-gles.log
+
+      - name: Verify GLES APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk"
+          test -s "${APK}"
+          unzip -tq "${APK}"
+          GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
+          GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
+          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" 2>&1 | tee logs/gles-apk.log
+
+      - name: Upload GLES APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerohour-gles-arm64-v8a
+          path: artifacts/ZeroHourReforged.apk
+          if-no-files-found: error

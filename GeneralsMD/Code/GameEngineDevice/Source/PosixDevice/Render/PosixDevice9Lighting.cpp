@@ -102,3 +102,18 @@ void SetHemiAmbient(IDirect3DDevice9 *device, bool enabled)
 }
 bool PosixHemisphericAmbientAvailable(IDirect3DDevice9 *device)
 { return device && static_cast<PosixDevice9 *>(device)->Get_Gpu(); }
+
+#ifdef ZH_RENDERER_GLES_ONLY
+// The GLES backend has no sun-shadow capture.  The lighting front end asks these two questions on
+// paths the engine reaches even when the effect is off; answer them with the D3D9 default (no sun
+// ownership, camera-space lighting) instead of pulling PosixDevice9SunShadow.cpp and SDL_GPU in.
+bool PosixDevice9::Sun_Owns_Scene_Shadows()
+{
+        return false;
+}
+
+bool PosixDevice9::Sun_Camera_Space() const
+{
+        return false;
+}
+#endif

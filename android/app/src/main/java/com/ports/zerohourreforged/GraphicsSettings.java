@@ -29,6 +29,9 @@ public final class GraphicsSettings {
 
     /** The backend to start the game with, [GraphicsBackendValue.VULKAN] by default. */
     public static String backend(Context context) {
+        if (GraphicsBackendValue.isGles(BuildConfig.DEFAULT_GRAPHICS_BACKEND)) {
+            return GraphicsBackendValue.GLES;
+        }
         return GraphicsBackendValue.normalise(
                 preferences(context).getString(KEY_BACKEND, GraphicsBackendValue.VULKAN));
     }

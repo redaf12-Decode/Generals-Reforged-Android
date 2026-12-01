@@ -239,6 +239,16 @@ jobs:
 
           echo "Verified: libgenerals.so is AArch64"
 
+      - name: Run the GLES/Vulkan architecture host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # The GLES backend is a separate target: its source list must contain no SDL_GPU
+          # implementation and the shared Direct3D 9 front end must compile the SDL_GPU bodies out
+          # under ZH_RENDERER_GLES_ONLY.  This runs before the long native build.
+          bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh 2>&1 | tee logs/gles-architecture-tests.log
+
       - name: Run the Android storage host tests
         shell: bash
         run: |

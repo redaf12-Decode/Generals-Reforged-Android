@@ -1,4 +1,6 @@
+#ifndef ZH_RENDERER_GLES_ONLY
 #include "SdlSceneContext.h"
+#endif
 /*
 **	Copyright 2026 İlyas Akın
 **	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
@@ -29,10 +31,12 @@
 #include "PosixResources9.h"
 #include "SdlConstants.h"
 #include "SdlCreationLog.h"
+#ifndef ZH_RENDERER_GLES_ONLY
 #include "SdlGpuFrame.h"
 #include "SdlPipelineCache.h"
 #include "SdlProgramCache.h"
 #include "SdlResourceMirror.h"
+#endif
 
 #include "engineshader.h"
 #include "ffshader.h"
@@ -752,6 +756,7 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
 	}
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 SDL_GPUTexture *PosixDevice9::Gpu_Texture_Of(IDirect3DSurface9 *surface, std::string &refusal)
 {
 	if (surface == BackBuffer) {
@@ -827,6 +832,8 @@ bool PosixDevice9::Resolve_Target(SdlTarget &target, std::string &refusal)
 	return true;
 }
 
+#endif
+
 bool PosixDevice9::Engine_Program_Of(const void *shader, const char *stage, int &program)
 {
 	const std::string name = Engine_Name_Of(shader);
@@ -885,6 +892,7 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
 	return result;
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 {
 	// PERF1: the CPU time spent here, added to the frame's when ZH_GPU_TIMING asks.
@@ -1819,3 +1827,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 	}
 	return D3D_OK;
 }
+#else
+RenderResult PosixDevice9::Gpu_Draw(const DrawCall &)
+{
+	return D3DERR_NOTAVAILABLE;
+}
+#endif

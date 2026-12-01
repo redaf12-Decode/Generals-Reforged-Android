@@ -23,6 +23,12 @@
 #   ./build-android.sh Release generals   build a single target, and nothing else
 #   ./build-android.sh clean              delete the build tree and start again
 #
+# The renderer is a configure-time choice, not a runtime one:
+#   ZH_RENDERER_BACKEND=VULKAN (default)  SDL_GPU renderer; build-android/
+#   ZH_RENDERER_BACKEND=GLES              native OpenGL ES renderer; build-android-gles/
+# A GLES build compiles no SdlGpu* source and links no Vulkan loader.  Use the same value when
+# packaging (android-packages.sh reads it through Gradle's BuildConfig default).
+#
 # Needs: Android NDK r26+ (ANDROID_NDK_HOME), CMake 3.29+, Ninja, Gradle 8+, JDK 17+
 # Result: build-android/ZeroHourReforged.apk (or .aab)
 
@@ -77,7 +83,13 @@ fi
 
 # --- Configuration ---
 DEFAULT_CONFIG=Release
-BUILD="${BUILD:-$ROOT/build-android}"
+RENDERER_BACKEND=$(echo "${ZH_RENDERER_BACKEND:-VULKAN}" | tr '[:lower:]' '[:upper:]')
+case "$RENDERER_BACKEND" in
+  VULKAN) DEFAULT_BUILD="$ROOT/build-android" ;;
+  GLES)   DEFAULT_BUILD="$ROOT/build-android-gles" ;;
+  *) echo "[build-android] ERROR: ZH_RENDERER_BACKEND must be VULKAN or GLES" >&2; exit 1 ;;
+esac
+BUILD="${BUILD:-$DEFAULT_BUILD}"
 CONFIG="${1:-}"
 ARG2="${2:-}"
 
@@ -114,16 +126,20 @@ CMAKE_TOOLCHAIN="$TOOLS/android.toolchain.cmake"
 [ -f "$CMAKE_TOOLCHAIN" ] || fail "Toolchain not found: $CMAKE_TOOLCHAIN"
 
 cached_config=
+cached_backend=
 if [ -e "$BUILD/CMakeCache.txt" ]; then
   cached_config=$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=\(.*\)$/\1/p' "$BUILD/CMakeCache.txt" | head -n 1)
+  cached_backend=$(sed -n 's/^ANDROID_RENDERER_BACKEND:[^=]*=\(.*\)$/\1/p' "$BUILD/CMakeCache.txt" | head -n 1)
 fi
 
-if [ ! -e "$BUILD/CMakeCache.txt" ] || [ ! -e "$BUILD/build.ninja" ] || [ "$cached_config" != "$CONFIG" ]; then
+if [ ! -e "$BUILD/CMakeCache.txt" ] || [ ! -e "$BUILD/build.ninja" ] || [ "$cached_config" != "$CONFIG" ] || [ "$cached_backend" != "$RENDERER_BACKEND" ]; then
+  say "renderer backend: $RENDERER_BACKEND"
   cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN" \
     -DCMAKE_BUILD_TYPE="$CONFIG" \
     -DANDROID_ABI=arm64-v8a \
     -DANDROID_PLATFORM=android-34 \
+    -DANDROID_RENDERER_BACKEND="$RENDERER_BACKEND" \
     || fail "configure failed"
 fi
 
