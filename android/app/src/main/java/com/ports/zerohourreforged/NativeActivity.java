@@ -319,6 +319,20 @@ public class NativeActivity extends SDLActivity {
             Os.setenv("ZH_GRAPHICS_BACKEND", graphicsBackend, true);
             Os.unsetenv("ZH_GRAPHICS_PROBE");
             Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend);
+            // Opt-in GLES diagnostic record for a device capture:
+            //   adb shell am start -n com.ports.zerohourreforged/.NativeActivity
+            //       --ez gles_diagnostics true --ei gles_diagnostics_frames 30
+            // Native code never enables it by itself; a normal play session is unaffected.
+            Intent launch = getIntent();
+            if (launch != null && launch.getBooleanExtra("gles_diagnostics", false)) {
+                final int frames = launch.getIntExtra("gles_diagnostics_frames", 60);
+                Os.setenv("ZH_GLES_DIAGNOSTICS", "1", true);
+                Os.setenv("ZH_GLES_DIAGNOSTICS_FRAMES", Integer.toString(frames > 0 ? frames : 60), true);
+                Log.i(TAG, "NATIVE_ENV: ZH_GLES_DIAGNOSTICS=1 frames=" + (frames > 0 ? frames : 60));
+            } else {
+                Os.unsetenv("ZH_GLES_DIAGNOSTICS");
+                Os.unsetenv("ZH_GLES_DIAGNOSTICS_FRAMES");
+            }
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);

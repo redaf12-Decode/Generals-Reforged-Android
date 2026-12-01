@@ -121,6 +121,11 @@ public:
         /// Sampler objects made so far: a shared one is not made twice.
         unsigned Samplers_Made() const { return SamplerMades; }
         unsigned Target_Switches() const { return TargetSwitches; }
+        /// The last viewport and scissor the cache was given, for the diagnostic record.
+        GLsizei Viewport_Width() const { return ViewportWidth; }
+        GLsizei Viewport_Height() const { return ViewportHeight; }
+        GLsizei Scissor_Width() const { return ScissorWidth; }
+        GLsizei Scissor_Height() const { return ScissorHeight; }
         void Reset_Counters();
 
 private:

@@ -226,6 +226,10 @@ private:
         unsigned Resets;
         /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
         std::string ReportedFrameTarget;
+        /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
+        bool DiagnosticsEnabled;
+        unsigned DiagnosticInterval;
+        void Report_Diagnostics(const char *where);
         /// A zero-sized drawable is reported once, not once per frame while the surface is pending.
         bool DrawableMissingReported;
         /// When the device was made: the cold start's own elapsed time is measured from here.

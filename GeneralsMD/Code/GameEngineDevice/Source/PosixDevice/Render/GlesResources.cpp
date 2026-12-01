@@ -82,7 +82,10 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         S3TC(compressed_textures(api)),
         Uploads(0),
         UploadedBytes(0),
-        UploadedBufferBytes(0)
+        UploadedBufferBytes(0),
+        UploadFailures(0),
+        FramebufferCheckCount(0),
+        FramebufferFailureCount(0)
 {
         // The POSIX layer calls this back on whatever thread drops the last reference to a resource.  The
         // registry is a list, not one slot, so installing this listener cannot disable the SDL mirror's
@@ -198,6 +201,7 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                         continue;
                 }
                 if (!Upload_Level(image, level, storage, refusal)) {
+                        ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
                 }
@@ -496,8 +500,10 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 entry.BorrowedDepth = 0;
         }
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        ++FramebufferCheckCount;
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
+                ++FramebufferFailureCount;
                 char why[96];
                 snprintf(why, sizeof(why), "the framebuffer is incomplete (0x%x) at %ux%u", status, width, height);
                 refusal = why;

@@ -50,7 +50,7 @@ int main()
 {
         unsigned count = 0;
         const Probe2DCase *cases = Probe2D_Cases(count);
-        check(count == 7, "seven cases: rectangle, bar, outline, image, text, alpha, viewport");
+        check(count == 10, "ten cases: rectangle, bar, outline, image, text, alpha, viewport, menu, options, command bar");
         check(cases != NULL && count > 0, "the plan exists");
 
         for (unsigned i = 0; i < count; ++i) {

@@ -143,6 +143,12 @@ public:
         unsigned Textures_Uploaded() const { return Uploads; }
         unsigned Texture_Bytes_Uploaded() const { return UploadedBytes; }
         unsigned Buffer_Bytes_Uploaded() const { return UploadedBufferBytes; }
+        /// Texture uploads that failed and the chains they dropped.  Exposed to the diagnostic
+        /// recorder; the per-level reason is logged when it happens.
+        unsigned Texture_Upload_Failures() const { return UploadFailures; }
+        /// Framebuffer completeness checks made and rejected.  A rejected target is never used.
+        unsigned Framebuffer_Checks() const { return FramebufferCheckCount; }
+        unsigned Framebuffer_Failures() const { return FramebufferFailureCount; }
 
 private:
         /// One GL texture and the version of every level it was last uploaded from.  A texture's
@@ -238,6 +244,9 @@ private:
         unsigned Uploads;
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;
+        unsigned UploadFailures;
+        unsigned FramebufferCheckCount;
+        unsigned FramebufferFailureCount;
 
 };
 

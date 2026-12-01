@@ -329,6 +329,17 @@ jobs:
           # cannot delete the GL name of a texture that was made in the dead one's place.
           bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh 2>&1 | tee logs/gles-resource-lifetime-tests.log
 
+      - name: Run the GLES scene validation host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Twelve named scenes drive the shipping GLSL generators, state cache, resource mirror and
+          # render-target cache; the 2D scenes are software reference images.  The diagnostic mode's
+          # device integration points are checked too.  This is not a claim that a phone drew a
+          # correct frame: the device-only checks live in docs/android-port/GLES-RENDERING-VALIDATION.md.
+          bash GeneralsMD/Code/Tests/run_gles_validation_test.sh 2>&1 | tee logs/gles-validation-tests.log
+
       - name: Run the GLES profiler host tests
         shell: bash
         run: |

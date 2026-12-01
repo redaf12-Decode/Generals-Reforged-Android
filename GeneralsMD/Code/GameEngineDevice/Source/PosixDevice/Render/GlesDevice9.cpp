@@ -140,6 +140,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         ContextSerial(0),
         FrameSampleArmed(false),
         Resets(0),
+        DiagnosticsEnabled(Gles_Diagnostics_Enabled()),
+        DiagnosticInterval(Gles_Diagnostic_Interval()),
         DrawableMissingReported(false),
         SessionStart(now_seconds())
 {
@@ -147,6 +149,9 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
 
 GlesDevice9::~GlesDevice9()
 {
+        if (DiagnosticsEnabled) {
+                Report_Diagnostics("shutdown");
+        }
         unsigned built = 0, refused = 0, unique = 0, entries = 0, capacity = 0, probes = 0, growths = 0;
         unsigned lookups = 0, hits = 0;
         if (Shaders != NULL) {
@@ -594,6 +599,46 @@ void GlesDevice9::Report_Frame_Target()
                         "%ux%u -> %dx%d\n", Parameters.BackBufferWidth, Parameters.BackBufferHeight,
                         drawableWidth, drawableHeight);
         }
+}
+
+void GlesDevice9::Report_Diagnostics(const char *where)
+{
+        GlesDiagnosticSnapshot snapshot = {};
+        snapshot.Frame = Current_Frame();
+        snapshot.ContextSerial = ContextSerial;
+        snapshot.DrawRequests = Milestones.Requests_Count();
+        snapshot.DrawSubmissions = Milestones.Submitted_Count();
+        snapshot.DrawRefusals = Milestones.Refused_Count();
+        snapshot.Presents = Milestones.Presents_Count();
+        snapshot.Swaps = Milestones.Swaps_Count();
+        snapshot.StateChanges = State.State_Changes();
+        snapshot.TextureBinds = State.Texture_Binds();
+        snapshot.TargetSwitches = State.Target_Switches();
+        snapshot.DrawRefusalReasons = (unsigned)Refusals.size();
+        snapshot.Viewport[0] = (int)Viewport.X;
+        snapshot.Viewport[1] = (int)Viewport.Y;
+        snapshot.Viewport[2] = (int)Viewport.Width;
+        snapshot.Viewport[3] = (int)Viewport.Height;
+        snapshot.ScissorEnabled = RenderStates[D3DRS_SCISSORTESTENABLE] != 0;
+        snapshot.Scissor[0] = ScissorRect.x1;
+        snapshot.Scissor[1] = ScissorRect.y1;
+        snapshot.Scissor[2] = ScissorRect.x2;
+        snapshot.Scissor[3] = ScissorRect.y2;
+        if (Shaders != NULL) {
+                snapshot.ProgramsBuilt = Shaders->Programs_Built();
+                snapshot.ProgramsRefused = Shaders->Programs_Refused();
+        }
+        if (Resources != NULL) {
+                snapshot.TextureUploadFailures = Resources->Texture_Upload_Failures();
+                snapshot.FramebufferChecks = Resources->Framebuffer_Checks();
+                snapshot.FramebufferFailures = Resources->Framebuffer_Failures();
+        }
+        snapshot.GpuErrorKinds = (unsigned)GpuErrors.size();
+        for (std::map<std::string, unsigned>::const_iterator it = GpuErrors.begin(); it != GpuErrors.end(); ++it) {
+                snapshot.GpuErrorCount += it->second;
+        }
+        const std::string line = Gles_Diagnostic_Line(where, snapshot);
+        Gles_Log("%s\n", line.c_str());
 }
 
 void GlesDevice9::Apply_Scissor_State()
@@ -1443,6 +1488,10 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         }
         Make_Default_Opaque();
         Report_Frame_Target();
+        if (DiagnosticsEnabled && (PresentCount <= 1
+                || (DiagnosticInterval != 0 && PresentCount % DiagnosticInterval == 0))) {
+                Report_Diagnostics("present");
+        }
         // After the present blit: the frame's counters include it.
         Check_Gpu_Error("present");
         Collect_Counters();

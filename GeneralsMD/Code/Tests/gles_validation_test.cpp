@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+// Reproducible GLES validation scenes.
+//
+// This test does not claim that a phone drew a correct picture.  It drives the shipping GLES
+// decision code - the fixed-function GLSL generators, the state cache and the resource mirror - over
+// the twelve scenes RAW 5 names, and it builds deterministic software reference images for the
+// 2D scenes (main menu, options, text and command bar) so a composition change is visible here.
+// The device-only checks are listed in docs/android-port/GLES-RENDERING-VALIDATION.md.
+
+#include "GlesDiagnostics.h"
+#include "GlesMilestones.h"
+#include "GlesProbe2D.h"
+#include "GlesProgramText.h"
+#include "GlesResources.h"
+#include "GlesState.h"
+#include "GlesTexture.h"
+
+#include "Platform/D3D9Posix.h"
+#include "PosixResources9.h"
+#include "ffshader.h"
+#include "ffvertex.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+static unsigned g_checks = 0;
+static unsigned g_failures = 0;
+static const char *g_outputDir = NULL;
+
+static void check(bool condition, const char *what)
+{
+        ++g_checks;
+        if (!condition) {
+                ++g_failures;
+                printf("FAIL: %s\n", what);
+        }
+}
+
+// --- recording GLES ------------------------------------------------------------------------------
+static unsigned g_texUploads = 0;
+static unsigned g_texDeletes = 0;
+static GLenum g_nextError = GL_NO_ERROR;
+static const GLenum kFramebufferIncomplete = 0x8CD6;   // kFramebufferIncomplete
+static GLenum g_nextFramebufferStatus = GL_FRAMEBUFFER_COMPLETE;
+static unsigned char g_readback[16 * 16 * 4];
+
+static void Stub_Any() {}
+static void Stub_GenTextures(GLsizei count, GLuint *names)
+{
+        static GLuint next = 100;
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = next++;
+        }
+}
+static void Stub_GenFramebuffers(GLsizei count, GLuint *names)
+{
+        static GLuint next = 200;
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = next++;
+        }
+}
+static void Stub_GenRenderbuffers(GLsizei count, GLuint *names)
+{
+        static GLuint next = 300;
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = next++;
+        }
+}
+static void Stub_TexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)
+{
+        ++g_texUploads;
+}
+static void Stub_CompressedTexImage2D(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void *)
+{
+        ++g_texUploads;
+}
+static void Stub_DeleteTextures(GLsizei count, const GLuint *)
+{
+        g_texDeletes += (unsigned)count;
+}
+static GLenum Stub_CheckFramebufferStatus(GLenum) { return g_nextFramebufferStatus; }
+static GLenum Stub_GetError()
+{
+        const GLenum error = g_nextError;
+        g_nextError = GL_NO_ERROR;
+        return error;
+}
+static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)""; }
+static void Stub_ReadPixels(GLint, GLint, GLsizei width, GLsizei height, GLenum, GLenum, void *pixels)
+{
+        const size_t bytes = (size_t)width * height * 4;
+        if (bytes <= sizeof(g_readback)) {
+                memcpy(pixels, g_readback, bytes);
+        }
+}
+
+static GlesApi Make_Api()
+{
+        GlesApi api;
+        void (**slots)() = reinterpret_cast<void (**)()>(&api);
+        for (size_t i = 0; i < sizeof(GlesApi) / sizeof(void (*)()); ++i) {
+                slots[i] = &Stub_Any;
+        }
+        api.GenTextures = &Stub_GenTextures;
+        api.GenFramebuffers = &Stub_GenFramebuffers;
+        api.GenRenderbuffers = &Stub_GenRenderbuffers;
+        api.TexImage2D = &Stub_TexImage2D;
+        api.CompressedTexImage2D = &Stub_CompressedTexImage2D;
+        api.DeleteTextures = &Stub_DeleteTextures;
+        api.CheckFramebufferStatus = &Stub_CheckFramebufferStatus;
+        api.GetError = &Stub_GetError;
+        api.GetString = &Stub_GetString;
+        api.ReadPixels = &Stub_ReadPixels;
+        return api;
+}
+
+static PosixTexture9 *Make_Texture(unsigned width, unsigned height, D3DFORMAT format = D3DFMT_A8R8G8B8,
+        RenderUInt32 usage = 0)
+{
+        return PosixTexture9::create(width, height, 1, usage, format, D3DPOOL_MANAGED);
+}
+
+// --- deterministic 2D reference images -----------------------------------------------------------
+static void Paint_Rect(std::vector<unsigned> &picture, int size, int x0, int y0, int x1, int y1,
+        unsigned colour)
+{
+        for (int y = y0 < 0 ? 0 : y0; y < y1 && y < size; ++y) {
+                for (int x = x0 < 0 ? 0 : x0; x < x1 && x < size; ++x) {
+                        picture[(size_t)y * size + x] = colour;
+                }
+        }
+}
+
+static void Paint_Glyph(std::vector<unsigned> &picture, int size, int left, int top)
+{
+        for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                        const unsigned source = Probe2D_Texture_Colour(2, 14 + x, 14 + y);
+                        if ((source >> 24) != 0) {
+                                Paint_Rect(picture, size, left + x, top + y, left + x + 1, top + y + 1,
+                                        source);
+                        }
+                }
+        }
+}
+
+static void Check_Picture(const char *name, const std::vector<unsigned> &picture,
+        const unsigned *samples, const unsigned *expected, const unsigned *tolerance, unsigned count,
+        const char **what)
+{
+        if (count > 3) {
+                check(false, "a reference case may promise at most three samples");
+                return;
+        }
+        Probe2DCase probeCase = {};
+        probeCase.Name = name;
+        probeCase.Viewport[2] = Probe2D_Target_Size();
+        probeCase.Viewport[3] = Probe2D_Target_Size();
+        probeCase.SampleCount = count;
+        for (unsigned i = 0; i < count; ++i) {
+                probeCase.Samples[i].X = (int)(samples[i * 2 + 0]);
+                probeCase.Samples[i].Y = (int)(samples[i * 2 + 1]);
+                probeCase.Samples[i].Expected = expected[i];
+                probeCase.Samples[i].Tolerance = tolerance[i];
+                probeCase.Samples[i].What = what[i];
+        }
+        std::string failure;
+        check(Probe2D_Verify(probeCase, &picture[0], Probe2D_Target_Size(), Probe2D_Target_Size(), failure),
+                failure.empty() ? name : failure.c_str());
+}
+
+static std::vector<unsigned> Make_Menu_Reference()
+{
+        const int size = (int)Probe2D_Target_Size();
+        std::vector<unsigned> picture((size_t)size * size, 0xFF101820u);
+        Paint_Rect(picture, size, 6, 6, 58, 58, 0xFF202830u);
+        Paint_Rect(picture, size, 6, 6, 58, 16, 0xFF3050A0u);
+        Paint_Rect(picture, size, 10, 22, 54, 30, 0xFF4050C0u);
+        Paint_Rect(picture, size, 10, 36, 54, 44, 0xFF4050C0u);
+        Paint_Glyph(picture, size, 18, 8);
+        return picture;
+}
+
+static std::vector<unsigned> Make_Options_Reference()
+{
+        const int size = (int)Probe2D_Target_Size();
+        std::vector<unsigned> picture((size_t)size * size, 0xFF101820u);
+        Paint_Rect(picture, size, 6, 6, 58, 58, 0xFF202830u);
+        Paint_Rect(picture, size, 8, 18, 56, 24, 0xFF303840u);
+        Paint_Rect(picture, size, 8, 18, 32, 24, 0xFF30C040u);
+        Paint_Rect(picture, size, 8, 32, 14, 38, 0xFF30C040u);
+        Paint_Rect(picture, size, 10, 46, 54, 53, 0xFF4050C0u);
+        return picture;
+}
+
+static std::vector<unsigned> Make_Text_Reference()
+{
+        const int size = (int)Probe2D_Target_Size();
+        std::vector<unsigned> picture((size_t)size * size, 0xFF000000u);
+        for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                        const unsigned source = Probe2D_Texture_Colour(2, 14 + x, 14 + y);
+                        if ((source >> 24) != 0) {
+                                Paint_Rect(picture, size, 20 + x, 20 + y, 21 + x, 21 + y, source);
+                        }
+                }
+        }
+        return picture;
+}
+
+static std::vector<unsigned> Make_Command_Bar_Reference()
+{
+        const int size = (int)Probe2D_Target_Size();
+        std::vector<unsigned> picture((size_t)size * size, 0xFF101820u);
+        Paint_Rect(picture, size, 0, 48, 64, 64, 0xFF303840u);
+        for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                        Paint_Rect(picture, size, 8 + x, 52 + y, 9 + x, 53 + y,
+                                Probe2D_Texture_Colour(1, x, y));
+                        Paint_Rect(picture, size, 24 + x, 52 + y, 25 + x, 53 + y,
+                                Probe2D_Texture_Colour(1, 32 + x, 32 + y));
+                }
+        }
+        return picture;
+}
+
+static void Test_Startup_And_Lifecycle()
+{
+        GlesMilestones milestones;
+        check(milestones.Requests_Count() == 0, "a new session has asked for no draw");
+        milestones.Requested();
+        GlesMilestone line;
+        check(milestones.Once(GlesStage::ContextReady, 1, "context=1", &line),
+                "the context-ready stage is recorded once");
+        check(milestones.Once(GlesStage::DrawRequested, 1, "fvf=0x252", &line),
+                "the first draw request is recorded");
+        check(!milestones.Once(GlesStage::DrawRequested, 1, "fvf=0x252", &line),
+                "the same stage is not recorded twice");
+        milestones.Submitted();
+        milestones.Present_Entered();
+        milestones.Swap_Returned();
+        check(milestones.Requests_Count() == 1, "one request is counted");
+        check(milestones.Submitted_Count() == 1, "one submission is counted");
+        check(milestones.Swaps_Count() == 1, "one swap is counted");
+        check(milestones.Presented(), "only a returned swap says a frame was presented");
+        check(milestones.Counters().find("draw requests=1 submitted=1 refused=0") != std::string::npos,
+                "the counter text names requests, submissions and refusals");
+
+        unsigned char black[4] = { 0, 0, 0, 255 };
+        unsigned char colour[4] = { 255, 0, 0, 255 };
+        check(Gles_Count_Non_Black(black, 1, 8) == 0, "an opaque black pixel is black");
+        check(Gles_Count_Non_Black(colour, 1, 8) == 1, "a red pixel is not black");
+
+        GlesDiagnosticSnapshot snapshot = {};
+        snapshot.Frame = 1;
+        snapshot.ContextSerial = 1;
+        snapshot.DrawRequests = 3;
+        snapshot.DrawSubmissions = 2;
+        snapshot.DrawRefusals = 1;
+        snapshot.Presents = 1;
+        snapshot.Swaps = 1;
+        snapshot.Viewport[2] = 64;
+        snapshot.Viewport[3] = 64;
+        const std::string diagnostic = Gles_Diagnostic_Line("startup", snapshot);
+        check(diagnostic.find("GLES_DIAGNOSTICS") == 0, "the diagnostic line has its stable prefix");
+        check(diagnostic.find("draws=req:3/sub:2/refused:1") != std::string::npos,
+                "the diagnostic line carries draw requests, submissions and refusals");
+        check(diagnostic.find("viewport=0,0,64,64") != std::string::npos,
+                "the diagnostic line carries the viewport");
+}
+
+static bool Has_Probe_Case(const char *name)
+{
+        unsigned count = 0;
+        const Probe2DCase *cases = Probe2D_Cases(count);
+        for (unsigned i = 0; i < count; ++i) {
+                if (strcmp(cases[i].Name, name) == 0) {
+                        return true;
+                }
+        }
+        return false;
+}
+
+static void Test_Main_Menu()
+{
+        check(Has_Probe_Case("main menu panel"), "the device probe has a main-menu case");
+        const std::vector<unsigned> picture = Make_Menu_Reference();
+        const unsigned samples[] = { 32, 12, 32, 26, 2, 2 };
+        const unsigned expected[] = { 0xFF3050A0u, 0xFF4050C0u, 0xFF101820u };
+        const unsigned tolerance[] = { 2, 2, 2 };
+        const char *what[] = { "the menu title bar", "a menu button", "the desktop behind the menu" };
+        Check_Picture("main menu", picture, samples, expected, tolerance, 3, what);
+}
+
+static void Test_Options_Menu()
+{
+        check(Has_Probe_Case("options menu controls"), "the device probe has an options-menu case");
+        const std::vector<unsigned> picture = Make_Options_Reference();
+        const unsigned samples[] = { 20, 21, 48, 21, 11, 35 };
+        const unsigned expected[] = { 0xFF30C040u, 0xFF303840u, 0xFF30C040u };
+        const unsigned tolerance[] = { 2, 2, 2 };
+        const char *what[] = { "the slider's filled part", "the slider's empty part",
+                "a checked box" };
+        Check_Picture("options menu", picture, samples, expected, tolerance, 3, what);
+}
+
+static void Test_Text()
+{
+        const std::vector<unsigned> picture = Make_Text_Reference();
+        const unsigned samples[] = { 20, 20, 40, 40 };
+        const unsigned expected[] = { 0xFFFFFFFFu, 0xFF000000u };
+        const unsigned tolerance[] = { 2, 2 };
+        const char *what[] = { "the glyph stroke", "the transparent space beside it" };
+        Check_Picture("text", picture, samples, expected, tolerance, 2, what);
+}
+
+static void Test_Command_Bar()
+{
+        check(Has_Probe_Case("command bar and build icons"), "the device probe has a command-bar case");
+        const std::vector<unsigned> picture = Make_Command_Bar_Reference();
+        const unsigned samples[] = { 10, 54, 26, 54, 2, 54 };
+        const unsigned expected[] = { 0xFF00FF00u, 0xFF0000FFu, 0xFF303840u };
+        const unsigned tolerance[] = { 2, 2, 2 };
+        const char *what[] = { "the first build icon's green corner",
+                "the second build icon's blue right half", "the command bar between icons" };
+        Check_Picture("command bar", picture, samples, expected, tolerance, 3, what);
+}
+
+// --- scene programs -------------------------------------------------------------------------------
+struct ValidationScene
+{
+        const char *Id;
+        RenderUInt32 FVF;
+        unsigned Stages;
+        bool Lighting;
+        bool Fog;
+        bool Blend;
+};
+
+static const ValidationScene kScenes[] = {
+        { "startup-and-first-frame", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+        { "main-menu", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+        { "options-menus", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+        { "text-rendering", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, true },
+        { "command-bar-and-build-icons", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, true },
+        { "unit-models-and-terrain", D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2, 2, true, true, false },
+        { "water-and-transparency", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2, 2, false, false, true },
+        { "shadows", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, true },
+        { "particles-and-explosions", D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2, 2, false, false, true },
+        { "render-target-transitions", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+        { "screen-resize-and-orientation", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+        { "background-resume-lifecycle", D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1, 1, false, false, false },
+};
+
+static void Write_Program(const char *stage, unsigned index, const std::string &text)
+{
+        if (g_outputDir == NULL) {
+                return;
+        }
+        char path[512];
+        snprintf(path, sizeof(path), "%s/scene%02u.%s", g_outputDir, index, stage);
+        FILE *file = fopen(path, "wb");
+        if (file == NULL) {
+                return;
+        }
+        fwrite(text.data(), 1, text.size(), file);
+        fclose(file);
+}
+
+static void Generate_Scene_Programs(const ValidationScene &scene, unsigned index, std::string &vertexText,
+        std::string &pixelText)
+{
+        VertexPipelineDescription vertex = {};
+        vertex.FVF = scene.FVF;
+        vertex.LightingEnabled = scene.Lighting;
+        vertex.FogEnabled = scene.Fog;
+        vertex.StageCount = scene.Stages;
+        for (unsigned stage = 0; stage < scene.Stages; ++stage) {
+                vertex.Stages[stage].TextureCoordinateIndex = D3DTSS_TCI_PASSTHRU | stage;
+                vertex.Stages[stage].TextureTransformFlags = D3DTTFF_DISABLE;
+        }
+
+        CombinerDescription pixel = {};
+        pixel.StageCount = scene.Stages;
+        pixel.PixelPipeline.FogEnabled = scene.Fog;
+        for (unsigned stage = 0; stage < scene.Stages; ++stage) {
+                pixel.Stages[stage].TextureBound = true;
+                pixel.Stages[stage].ColourOperation = FF_TOP_MODULATE;
+                pixel.Stages[stage].AlphaOperation = FF_TOP_MODULATE;
+                pixel.Stages[stage].ColourArgument1 = FF_TA_TEXTURE;
+                pixel.Stages[stage].AlphaArgument1 = FF_TA_TEXTURE;
+                pixel.Stages[stage].ColourArgument2 = FF_TA_DIFFUSE;
+                pixel.Stages[stage].AlphaArgument2 = FF_TA_DIFFUSE;
+        }
+
+        std::string refusal;
+        check(Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal),
+                (std::string("the vertex program for ") + scene.Id + " is generated").c_str());
+        check(Gles_Fixed_Function_Pixel_GLSL(pixel, pixelText, refusal),
+                (std::string("the pixel program for ") + scene.Id + " is generated").c_str());
+        check(!vertexText.empty(), "the vertex program has text");
+        check(!pixelText.empty(), "the pixel program has text");
+        check(pixelText.find("gl_FragColor") != std::string::npos || pixelText.find("out ") != std::string::npos,
+                "the pixel program has a fragment output");
+        check(scene.Stages == 1 || (pixelText.find("TexCoord1") != std::string::npos
+                || pixelText.find("texcoord1") != std::string::npos || pixelText.find("vTexCoord1") != std::string::npos),
+                "a two-stage scene names its second coordinate");
+        Write_Program("vert", index, vertexText);
+        Write_Program("frag", index, pixelText);
+}
+
+static void Test_Scene_Programs()
+{
+        const unsigned count = (unsigned)(sizeof(kScenes) / sizeof(kScenes[0]));
+        check(count == 12, "there are twelve validation scenes");
+        for (unsigned i = 0; i < count; ++i) {
+                for (unsigned j = i + 1; j < count; ++j) {
+                        check(strcmp(kScenes[i].Id, kScenes[j].Id) != 0, "every scene has a unique id");
+                }
+                std::string vertexText, pixelText;
+                Generate_Scene_Programs(kScenes[i], i, vertexText, pixelText);
+        }
+}
+
+static void Test_Resources_And_Targets()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+
+        PosixTexture9 *texture = Make_Texture(16, 16);
+        check(texture != NULL, "a 16x16 A8R8G8B8 texture is made");
+        if (texture == NULL) {
+                return;
+        }
+        std::string refusal;
+        const unsigned before = g_texUploads;
+        check(resources.Texture(*texture, refusal) != 0, "the texture resolves to a GL name");
+        check(g_texUploads == before + 1, "the texture uploads once");
+        check(resources.Texture_Upload_Failures() == 0, "a valid upload does not count as a failure");
+
+        // A texture that fails at glTexImage2D is refused and counted, not sampled as stale unit 0.
+        g_nextError = GL_INVALID_ENUM;
+        PosixTexture9 *bad = Make_Texture(8, 8);
+        check(bad != NULL, "a second texture is made");
+        if (bad != NULL) {
+                const GLuint badName = resources.Texture(*bad, refusal);
+                check(badName == 0, "a failed upload returns no GL name");
+                check(!refusal.empty(), "a failed upload names its reason");
+                check(resources.Texture_Upload_Failures() == 1, "the failed upload is counted");
+                bad->Release();
+        }
+
+        IDirect3DSurface9 *surface = NULL;
+        check(texture->GetSurfaceLevel(0, &surface) == D3D_OK, "the texture has a surface");
+        if (surface != NULL) {
+                g_nextFramebufferStatus = kFramebufferIncomplete;
+                const GLuint failed = resources.Framebuffer(surface, NULL, 16, 16, refusal);
+                check(failed == 0, "an incomplete target is refused");
+                check(resources.Framebuffer_Failures() == 1, "the incomplete target is counted");
+                g_nextFramebufferStatus = GL_FRAMEBUFFER_COMPLETE;
+                const GLuint target = resources.Framebuffer(surface, NULL, 16, 16, refusal);
+                check(target != 0, "a complete target is returned");
+                check(resources.Framebuffer_Checks() >= 2, "every target check is counted");
+                if (target != 0) {
+                        memset(g_readback, 0x30, sizeof(g_readback));
+                        check(resources.Download(surface, refusal), "the drawn target reads back");
+                        check(static_cast<PosixSurface9 *>(surface)->image().bytes() != NULL,
+                                "the CPU image has storage");
+                }
+        }
+        if (surface != NULL) {
+                surface->Release();
+        }
+        texture->Release();
+}
+
+static void Test_Render_Target_Transitions()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixSurface9 *colour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depthA = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depthB = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colour != NULL && depthA != NULL && depthB != NULL, "the target resources are made");
+        if (colour == NULL || depthA == NULL || depthB == NULL) {
+                return;
+        }
+        std::string refusal;
+        const GLuint first = resources.Framebuffer(colour, depthA, 8, 8, refusal);
+        const GLuint second = resources.Framebuffer(colour, depthB, 8, 8, refusal);
+        check(first != 0 && second != 0, "both targets are complete");
+        check(first != second, "a different depth surface makes a different target");
+        check(resources.Framebuffer(colour, depthA, 8, 8, refusal) != first,
+                "switching back re-makes the target rather than reusing the other depth");
+        colour->Release();
+        depthA->Release();
+        depthB->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Resize_And_Scissor()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        state.Reset();
+        state.Viewport(0, 0, 2390, 1077);
+        const unsigned landscape = state.State_Changes();
+        state.Viewport(0, 0, 1077, 2390);
+        check(state.State_Changes() > landscape, "a changed viewport reaches the driver");
+        state.ScissorTest(true);
+        state.Scissor(0, 0, 1077, 2390);
+        const unsigned before = state.State_Changes();
+        state.Scissor(0, 0, 1077, 2390);
+        check(state.State_Changes() == before, "an unchanged scissor is suppressed");
+        state.ScissorTest(false);
+        state.Viewport(0, 0, 2640, 1200);
+        check(state.Viewport_Width() == 2640 && state.Viewport_Height() == 1200,
+                "the state cache records the logical viewport it was given");
+}
+
+static void Test_Background_Resume()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixTexture9 *texture = Make_Texture(8, 8);
+        check(texture != NULL, "a texture is made before the lifecycle change");
+        if (texture == NULL) {
+                return;
+        }
+        std::string refusal;
+        check(resources.Texture(*texture, refusal) != 0, "the texture uploads before the lifecycle change");
+        state.Reset();
+        resources.Release_All();
+        const unsigned uploads = resources.Textures_Uploaded();
+        check(resources.Texture(*texture, refusal) != 0, "the texture is re-uploaded after a context reset");
+        check(resources.Textures_Uploaded() > uploads, "the upload counter moves after the reset");
+        const unsigned changesAfterReset = state.State_Changes();
+        state.Viewport(0, 0, 1077, 2390);
+        check(state.State_Changes() > changesAfterReset, "the state cache accepts state after Reset");
+        texture->Release();
+        resources.Collect_Dead();
+}
+
+int main(int argc, char **argv)
+{
+        g_outputDir = argc > 1 ? argv[1] : NULL;
+        Test_Startup_And_Lifecycle();
+        Test_Main_Menu();
+        Test_Options_Menu();
+        Test_Text();
+        Test_Command_Bar();
+        Test_Scene_Programs();
+        Test_Resources_And_Targets();
+        Test_Render_Target_Transitions();
+        Test_Resize_And_Scissor();
+        Test_Background_Resume();
+
+        if (g_failures == 0) {
+                printf("OK %u checks passed across 12 GLES validation scenes\n", g_checks);
+                return 0;
+        }
+        printf("%u of %u checks failed\n", g_failures, g_checks);
+        return 1;
+}

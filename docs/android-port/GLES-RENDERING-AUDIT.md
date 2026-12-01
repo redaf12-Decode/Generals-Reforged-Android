@@ -2253,3 +2253,37 @@ evidence of a correct frame. A device capture must show at least:
 6. No repetitive refusal of a texture, program or FBO that the engine believes it created.
 
 Until those are captured, the renderer remains unverified on the reported Adreno 810.
+
+## 16. RAW 5 validation status
+
+The renderer repairs of RAW 2-4 are now covered by a repeatable host suite and by three additional
+device probe cases. The validation record is `docs/android-port/GLES-RENDERING-VALIDATION.md`; this
+section only records how it relates to the findings above.
+
+Host checks added:
+
+- `GeneralsMD/Code/Tests/gles_validation_test.cpp` drives the shipping GLSL generators, `GlesState`,
+  `GlesResources`, `GlesTexture`, `GlesProbe2D`, `GlesMilestones` and the diagnostic formatter over
+  twelve named scenes.
+- `run_gles_validation_test.sh` compiles the generated scene programs through `glslangValidator` when
+  the CI image provides it, and checks that the diagnostic integration points in `GlesDevice9.cpp`
+  are present.
+- `GlesProbe2D.cpp` now has `main menu panel`, `options menu controls` and
+  `command bar and build icons` cases; the device graphics probe draws and reads them back.
+
+Runtime evidence added:
+
+- `ZH_GLES_DIAGNOSTICS` (optionally `ZH_GLES_DIAGNOSTICS_FRAMES`) emits
+  `GLES_DIAGNOSTICS where=... frame=... context=... draws=req/sub/refused ... texture_upload_failures
+  framebuffer=checks/failures gpu_errors=kinds/count viewport=... scissor=...`.
+- `GlesResources` now counts upload and framebuffer failures where it already refuses.
+- `NativeActivity` can enable the record from a launch intent.
+
+Relationship to the open findings:
+
+- F-05/F-06/F-13/F-14/F-16/F-18/F-21/F-22 remain open. The diagnostic line makes their runtime
+  symptoms distinguishable (`framebuffer=failures`, `texture_upload_failures`, `gpu_errors`,
+  `viewport` versus drawable, `draws=refused`), but it does not close them.
+- F-16 (texture orientation) and F-13/F-14 (logical/drawable) still require the device captures listed
+  in §15.5; a host reference picture cannot see a row flip or a stretched portrait frame.
+- A green validation run is not a fixed renderer. The Adreno 810 capture remains the gate.

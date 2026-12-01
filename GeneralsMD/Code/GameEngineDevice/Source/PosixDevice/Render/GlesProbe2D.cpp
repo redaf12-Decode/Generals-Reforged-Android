@@ -115,6 +115,40 @@ const Probe2DCase kCases[] = {
                 { Sample(16, 32, 0xFFC05020u, 2, "inside the viewport"),
                   Sample(48, 32, kBlack, 2, "outside the viewport") }, 2,
         },
+        {
+                // The menu the player sees first: a panel, a title bar and a button.  It is the same
+                // untextured 2D path as the load screen, with the colours the interface uses.
+                "main menu panel", false, { 0, 0, kTargetSize, kTargetSize }, 0xFF101820u,
+                { Untextured(6.0f, 6.0f, 58.0f, 58.0f, 0xFF202830u),
+                  Untextured(6.0f, 6.0f, 58.0f, 16.0f, 0xFF3050A0u),
+                  Untextured(10.0f, 22.0f, 54.0f, 30.0f, 0xFF4050C0u) }, 3, false,
+                { Sample(32, 12, 0xFF3050A0u, 2, "the menu title bar"),
+                  Sample(32, 26, 0xFF4050C0u, 2, "a menu button"),
+                  Sample(2, 2, 0xFF101820u, 2, "the desktop behind the menu") }, 3,
+        },
+        {
+                // An options page is a panel with a slider and a checked box: the two controls most
+                // often reported as unreadable when a stage or a blend is wrong.
+                "options menu controls", false, { 0, 0, kTargetSize, kTargetSize }, 0xFF101820u,
+                { Untextured(6.0f, 6.0f, 58.0f, 58.0f, 0xFF202830u),
+                  Untextured(8.0f, 18.0f, 56.0f, 24.0f, 0xFF303840u),
+                  Untextured(8.0f, 18.0f, 32.0f, 24.0f, 0xFF30C040u),
+                  Untextured(8.0f, 32.0f, 14.0f, 38.0f, 0xFF30C040u) }, 4, false,
+                { Sample(20, 21, 0xFF30C040u, 2, "the slider's filled part"),
+                  Sample(48, 21, 0xFF303840u, 2, "the slider's empty part"),
+                  Sample(11, 35, 0xFF30C040u, 2, "the checked box") }, 3,
+        },
+        {
+                // The command bar and two build icons: the icon quads read the image texture, so a
+                // wrong texture coordinate shows as an icon in the wrong place or the wrong colour.
+                "command bar and build icons", false, { 0, 0, kTargetSize, kTargetSize }, 0xFF101820u,
+                { Untextured(0.0f, 48.0f, 64.0f, 64.0f, 0xFF303840u),
+                  Quad(8.0f, 52.0f, 24.0f, 68.0f, kWhite, 1, 0.0f, 0.0f, 1.0f, 1.0f),
+                  Quad(30.0f, 52.0f, 46.0f, 68.0f, kWhite, 1, 0.5f, 0.0f, 1.0f, 1.0f) }, 3, true,
+                { Sample(10, 54, kGreen, 2, "the first icon's green corner"),
+                  Sample(44, 58, kBlue, 2, "the second icon's blue right half"),
+                  Sample(2, 54, 0xFF303840u, 2, "the bar between icons") }, 3,
+        },
 };
 
 const size_t kCaseCount = sizeof(kCases) / sizeof(kCases[0]);
