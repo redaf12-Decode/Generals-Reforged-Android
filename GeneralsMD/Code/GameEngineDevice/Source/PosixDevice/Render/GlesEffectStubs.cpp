@@ -31,8 +31,10 @@
 #include "Platform/RenderTeamGlow.h"
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/SunShadow.h"
+#include "W3DDevice/GameClient/W3DReachOverlay.h"
 
 #include <string>
+#include <vector>
 
 struct SdlMainViewSnapshot;
 struct SdlGpuParticlesContext;
@@ -287,4 +289,14 @@ bool PosixRenderer_Capture_Main_View(IDirect3DDevice9 *, SdlSceneCapturePhase, S
 bool PosixGpuParticles_Context(IDirect3DDevice9 *, SdlGpuParticlesContext &)
 {
     return false;
+}
+
+Bool SdlReachOverlay_Draw(CameraClass &, const std::vector<const ReachOverlayField *> &)
+{
+    return FALSE;
+}
+
+Bool SdlReachOverlay_Release()
+{
+    return FALSE;
 }

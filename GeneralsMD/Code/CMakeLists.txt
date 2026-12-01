@@ -1987,6 +1987,14 @@ if(ZH_PLATFORM_POSIX)
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/(HazardCloudUnsupported|DX11HazardCloud)\\.cpp$")
   # Native SDL supplies the manager API; shader storage is in the low-level native library.
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/(GpuParticlesUnsupported|ParticleGpuShader)\\.cpp$")
+  if(ZH_RENDERER_GLES_ONLY)
+    # The native GLES build has no SDL_GPU particle adapter; keep the CPU manager and the
+    # backend-neutral unsupported factories instead.
+    list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/SdlGpuParticlesAdapter\\.cpp$")
+    list(APPEND W3DDEVICE_SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudUnsupported.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/GpuParticlesUnsupported.cpp)
+  endif()
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render")
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/DX11GpuParticles\\.cpp$")
@@ -2086,15 +2094,17 @@ if(ZH_PLATFORM_POSIX)
   set(ZH_POSIX_RENDER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
   # This entire device branch is ZH_PLATFORM_POSIX: Linux and macOS share
   # the SDL GPU cloud backend and its runtime capability query.
-  target_sources(w3ddevice PRIVATE
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
-  target_sources(w3ddevice PRIVATE
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    target_sources(w3ddevice PRIVATE
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
+    target_sources(w3ddevice PRIVATE
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+  endif()
   set_target_properties(w3ddevice PROPERTIES CXX_STANDARD 17)
   target_include_directories(w3ddevice PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Stubs ${CMAKE_CURRENT_SOURCE_DIR}/Main
