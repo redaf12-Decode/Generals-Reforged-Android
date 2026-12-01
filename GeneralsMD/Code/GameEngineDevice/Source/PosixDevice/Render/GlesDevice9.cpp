@@ -4,6 +4,7 @@
 // The GLES device.  See GlesDevice9.h.
 
 #include "GlesDevice9.h"
+#include "GlesDiagnostics.h"
 #include "PosixD3D9Caps.h"
 
 #include "PosixResources9.h"
