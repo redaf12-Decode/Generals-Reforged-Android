@@ -29,6 +29,7 @@
 #include "Platform/RenderParticles.h"
 #include "Platform/RenderPost.h"
 #include "Platform/RenderTeamGlow.h"
+#include "Platform/RendererName.h"
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/SunShadow.h"
 #include "W3DDevice/GameClient/W3DReachOverlay.h"
@@ -299,4 +300,9 @@ Bool SdlReachOverlay_Draw(CameraClass &, const std::vector<const ReachOverlayFie
 Bool SdlReachOverlay_Release()
 {
     return FALSE;
+}
+
+const char16_t *PosixRenderer_Name(void)
+{
+    return u"OpenGL ES";
 }
