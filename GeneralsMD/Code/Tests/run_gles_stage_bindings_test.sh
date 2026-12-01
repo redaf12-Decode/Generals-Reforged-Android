@@ -23,7 +23,7 @@ fail() { echo "FAIL: $*" >&2; exit 2; }
 echo "== the device binds through the two phases, not per stage"
 # Bind_Textures resolves every stage into the record and binds afterwards.  A State.BindTexture2D in
 # the resolving loop would put the units back where they were: bound as each stage is resolved.
-BIND=$(awk '/^void GlesDevice9::Bind_Textures/,/^}/' "$RENDER/GlesDevice9.cpp")
+BIND=$(awk '/^bool GlesDevice9::Bind_Textures/,/^}/' "$RENDER/GlesDevice9.cpp")
 [ -n "$BIND" ] || fail "GlesDevice9::Bind_Textures was not found"
 printf '%s\n' "$BIND" | grep -q 'StageBindings.Clear()' || fail "a draw does not start with an empty record"
 printf '%s\n' "$BIND" | grep -q 'StageBindings.Set(' || fail "a resolved stage is never recorded"

@@ -8,8 +8,9 @@ Date: 2026-12-01
 
 Scope: read-only inspection of the native D3D9-to-GLES backend. **No rendering code was
 changed in this phase.** This document records defects, their evidence, and proposed
-corrections. It does not declare the renderer fixed. The repair phase that followed is
-recorded in §13; it changes only the shader/vertex-pipeline items listed there.
+corrections. It does not declare the renderer fixed. The repair phases that followed are
+recorded in §13 (shader/vertex pipeline) and §14 (render state, scissor, blend, texture failure);
+those sections list the items changed and the findings still open.
 
 ---
 
@@ -2060,3 +2061,90 @@ bash GeneralsMD/Code/Tests/run_gles_texture_test.sh
 `run_gles_texcoord_test.sh` reports 105 checks and compiles 14 generated GLSL ES 3.10 programs
 when `glslangValidator` is installed. The other scripts above pass on the same tree. These are
 host checks of the generator and cache, not a device render.
+
+---
+
+## 14. RAW 3 repair status — render state, scissor, blending, texture failure
+
+Date: 2026-12-01. This section records the repair work performed after the read-only audit. It
+does **not** claim device verification. The workspace has no Android NDK/SDK or device access,
+so the evidence is source inspection plus the host tests named below. A green host test only
+proves the host-visible rule and the generated text; it does not prove that Adreno 810 accepted
+a program, completed a texture, or presented a correct frame.
+
+### 14.1 Changes made and their D3D9 contract
+
+| Finding | Source and function | Actual behaviour after the change | D3D9 behaviour it restores | Why the old path caused the symptom | Confidence | Regression risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| F-02 | `GlesTexture.cpp`, `Gles_Texture_Storage_Of` | `A4R4G4B4` uses core `GL_UNSIGNED_SHORT_4_4_4_4` with sampler channels `(G, B, A, R)`; `A1R5G5B5` is repacked to `R5G5B5A1` and uploaded as core `GL_UNSIGNED_SHORT_5_5_5_1`. | D3D9 decodes the 16-bit words it stores; GLES must receive a type it defines. | The old types were desktop-only `_REV` enums. `glTexImage2D` raised `GL_INVALID_ENUM`; the texture remained incomplete and sampled as black. Font, shroud, water's 1x1 white texture and 16-bit terrain use these formats. | High for the enum error; Medium for the exact A4 channel order until a device checkerboard is captured. | Medium. The A4 word is `A R G B` high-to-low and the core GL word is `R G B A`; reading the D3D word directly puts `A` in GL's red channel. The `(G, B, A, R)` swizzle reverses that. If a driver disagrees with the ES packing order, red and blue swap; the host test pins the intended mapping, not the driver. |
+| F-03 | `GlesResources::Chain` / `Upload_Level`, `GlesDevice9::Bind_Textures`, `Gpu_Draw` | `Upload_Level` returns false and names the GL error; `Chain` drops the incomplete texture and returns 0; `Bind_Textures` returns false; `Gpu_Draw` calls `Refuse` instead of submitting. | A D3D9 texture that cannot be created/updated is not silently replaced by whatever was last bound to unit 0. | Previously the resources map could hold a partial texture, or unit 0 retained the last upload; a later draw sampled the wrong image or black. | High from source; the error path is now explicit. | Medium. Sticky `GL_INVALID_*` from an unrelated earlier call can make a valid upload look failed. `Upload_Level` drains at most 16 errors and refuses one draw rather than hanging or corrupting. A device log is needed to see whether Adreno produces a benign error here. |
+| F-04 | `GlesResources::Texture` / `Chain` target flag; `Framebuffer` and `Blit_Target` pass `true` | Render-target images do not get the upload BGRA sampler swizzle. Ordinary uploaded `A8R8G8B8`/`X8R8G8B8` images keep it. | A D3D9 texture stores BGRA words; a GL framebuffer stores the shader's logical RGBA. Sampling the result must not apply the upload swizzle. | Before, sampling a render target exchanged red and blue, and a target sampled twice could compound the error. | High. | Medium. A surface used both as an upload source and as a render target now rebuilds the GL texture when its role changes (the cache records `Target`). That costs one upload on the transition, not a wrong frame. |
+| F-07 | `GlesDevice9::Present` | `FrameWidth`/`FrameHeight` are reset to `Parameters.BackBufferWidth/Height` before sampling and before `Back_Target()` and the present blit. | D3D9 `Present` presents the swap chain's back buffer, not the last render target's surface. | A render-to-texture draw left `FrameWidth/Height` at the target size. The present then selected or created an FBO at that size and blitted the wrong region. | High. | Low. It only renames the target the present already needs. |
+| F-15 | `GlesDevice9::Clear` | The function records the current colour/depth/stencil write masks, forces all writes open for the clear, then restores the D3D state and the scissor rectangle. | D3D9 `Clear` ignores `D3DRS_COLORWRITEENABLE`, `D3DRS_ZWRITEENABLE` and `D3DRS_STENCILWRITEMASK`; the clear is not a draw. | A draw that had disabled a channel left `glClear` unable to write it; the frame or depth stayed stale/black. | High. | Low. `glClear` still honours `GL_SCISSOR_TEST`, matching D3D's rect semantics. Restoring the masks through `GlesState` keeps the cache and the driver in agreement. |
+| F-20 | `GlesDevice9::Clear`, `Apply_Scissor_State`, `PosixDevice9::SetScissorRect` | Rect clears convert the D3D top-left rectangle to a GL bottom-left rectangle with `FrameHeight - bottom`; the scissor is clamped to the current target; an empty rect sets a zero-size scissor rather than clearing the whole target. | D3D9 `D3DRECT` rows are top-left; `glScissor` rows are bottom-left. | The old rect clear passed the top edge as the bottom edge, so it cleared the vertically mirrored region. | High. | Low-Medium. The conversion uses the current target's height, not the viewport height, which is correct when a sub-viewport is active. |
+| Scissor state | `D3D9Posix.h` (`IDirect3DDevice9::SetScissorRect`), `PosixDevice9.{h,cpp}`, `GlesDevice9::Apply_State`/`Apply_Scissor_State` | `SetScissorRect` stores the rectangle; `Apply_Scissor_State` maps it, and both the create and `Reset` paths initialise it to the full back buffer. | D3D9 has a device scissor rectangle independent of the viewport. | Before, the state flag could be enabled but the rectangle was never set or translated, so UI clipping either did nothing or used a stale/GL-bottom rectangle. | High for the mapping; no current engine caller was found, so it is latent for the menus until the UI path calls `SetScissorRect`. | Low. The base class gained a pure virtual; the only concrete device implements it. |
+| F-22 / blend | `GlesState::BlendColor`, `GlesDevice9::Apply_State`, `Validate_State` | `D3DRS_BLENDFACTOR` is uploaded with `glBlendColor`; `D3DBLEND_BOTHSRCALPHA`/`BOTHINVSRCALPHA` set both factors; every blend factor/equation is translated and validated; `D3DBLEND_SRCALPHASAT` is rejected as a destination (GLES forbids it). | D3D9 blend factor modes and the both-source-alpha shorthand. | The old translator returned `GL_ONE` for `BLENDFACTOR`, so a glow or constant-alpha blend used the wrong factor. | High. | Low. The engine's default factor is white; no change for ordinary alpha blending. |
+| F-10/F-11/F-24 | `GlesProgramText.cpp` combiner generator | `D3DTOP_MULTIPLYADD` now emits `arg0 + arg1 * arg2` (colour and alpha); `D3DTA_CONSTANT` uses `D3DTSS_CONSTANT`; `D3DTSS_RESULTARG` can write and read `D3DTA_TEMP`; every stage result is clamped before the next stage reads it. | D3D9 texture-stage arithmetic, constant register and temporary register. | The old MULTIPLYADD expression used `arg2 + arg1 * arg0`; a two-stage UI or terrain combiner therefore produced the wrong colour. `D3DTA_CONSTANT` read `current`, and a TEMP result was not modelled. | High for the formula; host-generated GLSL compiles. | Medium. `MULTIPLYADD` and TEMP are now live paths; the host test pins the text and GLSL ES 3.10 compile. A device visual check is still required for a combiner that uses them. |
+| F-19 | `GlesResources::Framebuffer` | A cached FBO is rebuilt when the requested depth attachment differs, including when depth is removed (`NULL`). | A D3D9 depth-less render target must not keep testing against a previous depth surface. | The old `depthChanged` test was true only when depth was present, so turning depth off silently kept the old depth buffer. | High. | Low. One extra FBO rebuild on a target that changes depth mode. |
+
+The A4/A1 change supersedes the read-only recommendation in F-02 that said only to swap
+`_REV` for the core type and keep the old channel swizzle. Keeping the old `(B, G, R, A)`
+swizzle with the core `4_4_4_4` type would map D3D's alpha into sampled red and D3D's red into
+sampled blue. The implemented A4 swizzle is `(G, B, A, R)`.
+
+### 14.2 Verification performed
+
+Host tests, all green on this workspace:
+
+```
+bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh   # OK 78 checks
+bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh       # OK 41 checks
+bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh          # OK 61 checks
+bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh         # OK 36 checks
+bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh    # cache/check text OK
+bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh # OK 20 checks
+bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh   # OK 23 checks
+bash GeneralsMD/Code/Tests/run_gles_state_test.sh            # OK 75 checks
+bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh         # OK 109 checks, 14 GLSL programs compile
+bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh   # OK 25 checks
+bash GeneralsMD/Code/Tests/run_gles_texture_test.sh          # OK 100 checks
+```
+
+The tests prove: the A4/A1 storage description and channel mapping, upload-error propagation,
+the FBO depth-change rule, the scissor Y conversion and blend constant path, and that the
+generated programs (including MULTIPLYADD and TEMP) pass a GLSL ES 3.10 front end. They do not
+prove an Android EGL configuration, driver texture completeness, or the presented pixels.
+
+### 14.3 Remaining findings — do not treat as fixed
+
+These are deliberately not closed in this phase. They can still produce black, corrupted or
+wrongly placed output on the reported Adreno device.
+
+| Finding | Remaining actual behaviour | Why it can still matter | Proposed correction |
+| --- | --- | --- | --- |
+| F-05 | Custom FBOs allocate a private depth renderbuffer rather than the shared D3D depth surface. | A target that expects the engine's depth is cleared/tested independently; shadows, water and menu layers can show wrong depth. | Share the D3D depth surface as a renderbuffer/texture, or document and enforce that every target owns and clears its depth. |
+| F-06 | A failed back-buffer FBO falls back to the default framebuffer with a log line; `Present` then blits only when `Back_Target()` returns non-zero. | A driver that rejects the FBO silently draws at the wrong scale; the log is the only signal. | Make `Bind_Target` fail the frame or expose the fallback as an explicit refusal; add a device assertion. |
+| F-08/F-09 | `Download` reads GL bottom-up RGBA into a D3D top-down image; `Read_Default_Framebuffer` still names `GL_BGRA`. | Render-target readback used by screenshots or copied textures is vertically flipped or channel-swapped. | Read with a defined RGBA format, flip rows into the D3D image and swap R/B for `A8R8G8B8`; probe `GL_BGRA` support before using it. |
+| F-13 | Logical back buffer 2640x1200 and drawable 2390x1077 differ; the EGL surface is RGB565 while the FBO is RGBA8888. | The present path scales, but a mismatched aspect/letterbox and RGB565 round-trip can still soften or crop the picture. | Decide one logical size, set the viewport from the target, and validate the EGL config; test both dimensions on the device. |
+| F-14 | Present blit does not force opaque alpha and does not letterbox. | An RGBA8888 default framebuffer can make the surface translucent or composite unpredictably; aspect mismatch stretches the UI. | Force alpha 1 in the blit or use an opaque EGL config; add letterboxing if the aspect must be preserved. |
+| F-16 | Textures are uploaded top-down and sampled with the engine's D3D V coordinates; no explicit row flip. | Usually this is correct because GL's first uploaded row is its bottom row, but a source path that uploads GL-bottom-first or a target readback can invert only part of the scene. | Add a device checkerboard with a known top-left marker; flip rows only at the one boundary that needs it. Do not mix this with the transformed-vertex Y conversion. |
+| F-18 | `DrawElementsBaseVertex` is used when present but the context requests only ES 3.1. | A device without the optional entry point refuses indexed draws that use a base vertex. | Request ES 3.2 / `EXT_draw_elements_base_vertex` explicitly, or add the index-buffer offset fallback. |
+| F-21/F-22 | `glBlitFramebuffer` is called without a null check; error checks cover uploads, draw-bind and present, not every path. | An ES 3.0 context without the entry point crashes or leaves errors sticky. | Check the entry point once at context creation; add a bounded per-frame error check in debug builds. |
+| F-23 | A non-2D texture is recorded as a bound stage but no sampler unit receives it. | A draw that legitimately uses a cube/volume texture samples the previous unit or black. | Refuse non-2D textures at bind time, or implement the sampler type and target. |
+| F-25 | Minor D3D9 state is stored but not mapped. | Only if content uses it; none is the primary black-screen path. | Keep the refusal list explicit and test each state the engine actually sets. |
+
+### 14.4 What would count as fixed
+
+The renderer is not fixed by reaching `ENGINE_READY`, submitting the first draw, or passing
+the host tests. A device capture must show, at minimum:
+
+1. A known A4R4G4B4 and A1R5G5B5 checkerboard with the expected top-left marker and colours.
+2. A font string and a menu panel rendered with the expected orientation, alpha and clipping.
+3. A render-to-texture result sampled without a red/blue exchange and presented at the
+   correct scale and orientation.
+4. `FIRST_FRAME_PRESENTED` with a non-black `Sample_Frame` result and no `GL_INVALID_*` from
+   the upload, draw-bind, draw or present checks.
+5. No repetitive refusal of a texture or program that the engine believes it created.
+
+Until those are captured, the findings in §14.3 remain open and the renderer remains
+unverified on the reported hardware.

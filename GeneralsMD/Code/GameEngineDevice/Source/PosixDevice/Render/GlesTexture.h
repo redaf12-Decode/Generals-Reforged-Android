@@ -34,11 +34,13 @@ struct Gles_Texture_Storage
         GLenum Type;                    ///< the client type of an uncompressed upload
         bool Compressed;                ///< uploaded through glCompressedTexImage2D
         bool Decode;                    ///< the CPU writes RGBA8 first: a DXT format on a driver without S3TC
+        bool Repack;                    ///< the CPU rewrites the 16-bit words into GL's component order
         bool Swizzle;                   ///< the sampler reads its channels through Swizzle_Channels
         GLint Swizzle_Channels[4];      ///< red, green, blue, alpha: which uploaded channel each reads
 
         Gles_Texture_Storage()
-                : Internal(0), External(0), Type(0), Compressed(false), Decode(false), Swizzle(false)
+                : Internal(0), External(0), Type(0), Compressed(false), Decode(false), Repack(false),
+                        Swizzle(false)
         {
                 for (unsigned channel = 0; channel < 4; ++channel) {
                         Swizzle_Channels[channel] = 0;
@@ -68,6 +70,10 @@ Gles_Mip_Plan Gles_Mip_Plan_Of(unsigned levels, unsigned width, unsigned height,
 /// blocks decode identically, which is why they share a GL format.
 bool Gles_Texture_Decode_DXT(D3DFORMAT format, const unsigned char *blocks, unsigned width, unsigned height,
         std::vector<unsigned char> &rgba);
+
+/// A D3DFMT_A1R5G5B5 word (A15, R14-10, G9-5, B4-0) in GL_UNSIGNED_SHORT_5_5_5_1 order
+/// (R15-11, G10-6, B5-1, A0).  GLES has no 1_5_5_5_REV upload type, and the bit fields do not line up.
+unsigned short Gles_Texture_Repack_A1R5G5B5(unsigned short word);
 
 /// Whether `name` is one of the extensions in `list` (GL's space-separated list).
 bool Gles_Extensions_Contain(const char *list, const char *name);

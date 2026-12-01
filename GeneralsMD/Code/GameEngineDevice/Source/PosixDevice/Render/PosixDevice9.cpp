@@ -164,6 +164,10 @@ PosixDevice9::PosixDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D
 	Viewport.Height = Parameters.BackBufferHeight;
 	Viewport.MinZ = 0.0f;
 	Viewport.MaxZ = 1.0f;
+	ScissorRect.x1 = 0;
+	ScissorRect.y1 = 0;
+	ScissorRect.x2 = Parameters.BackBufferWidth;
+	ScissorRect.y2 = Parameters.BackBufferHeight;
 	memset(&Material, 0, sizeof(Material));
 	memset(Lights, 0, sizeof(Lights));
 	memset(LightsEnabled, 0, sizeof(LightsEnabled));
@@ -611,6 +615,10 @@ RenderResult PosixDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
 	Viewport.Height = Parameters.BackBufferHeight;
 	Viewport.MinZ = 0.0f;
 	Viewport.MaxZ = 1.0f;
+	ScissorRect.x1 = 0;
+	ScissorRect.y1 = 0;
+	ScissorRect.x2 = Parameters.BackBufferWidth;
+	ScissorRect.y2 = Parameters.BackBufferHeight;
 	BackBuffer = back;
 	Posix_Bind(RenderTargets[0], BackBuffer);
 	DepthSurface = depth;
@@ -765,6 +773,24 @@ RenderResult PosixDevice9::GetViewport(D3DVIEWPORT9 *viewport)
 		return D3DERR_INVALIDCALL;
 	}
 	*viewport = Viewport;
+	return D3D_OK;
+}
+
+RenderResult PosixDevice9::SetScissorRect(const D3DRECT *rect)
+{
+	if (rect == NULL) {
+		return D3DERR_INVALIDCALL;
+	}
+	ScissorRect = *rect;
+	return D3D_OK;
+}
+
+RenderResult PosixDevice9::GetScissorRect(D3DRECT *rect)
+{
+	if (rect == NULL) {
+		return D3DERR_INVALIDCALL;
+	}
+	*rect = ScissorRect;
 	return D3D_OK;
 }
 

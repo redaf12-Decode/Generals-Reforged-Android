@@ -89,6 +89,7 @@ static void Stub_DeleteTextures(GLsizei count, const GLuint *names)
 static void Stub_DeleteFramebuffers(GLsizei, const GLuint *) {}
 static void Stub_DeleteRenderbuffers(GLsizei, const GLuint *) {}
 static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)"GL_OES_texture_compression_astc"; }
+static GLenum Stub_GetError() { return GL_NO_ERROR; }
 
 /// A no-op for every entry point the test does not care about: the table is all function pointers, so
 /// filling the slots this way keeps a NULL from turning into a call through address zero.
@@ -114,6 +115,7 @@ static GlesApi Make_Api()
         api.DeleteFramebuffers = &Stub_DeleteFramebuffers;
         api.DeleteRenderbuffers = &Stub_DeleteRenderbuffers;
         api.GetString = &Stub_GetString;
+        api.GetError = &Stub_GetError;
         return api;
 }
 

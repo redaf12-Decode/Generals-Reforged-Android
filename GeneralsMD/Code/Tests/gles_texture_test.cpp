@@ -71,12 +71,21 @@ void test_the_channel_order_is_d3d9_s()
 
         expect(Gles_Texture_Storage_Of(D3DFMT_A4R4G4B4, true, storage, refusal), "A4R4G4B4 is stored");
         expect(storage.Internal == GL_RGBA4, "as RGBA4");
-        expect(storage.Type == GL_UNSIGNED_SHORT_4_4_4_4_REV, "from the reversed 4-4-4-4 packing");
-        expect_channel(storage.Swizzle_Channels[0], GL_BLUE, "whose red is D3D9's blue");
+        expect(storage.Type == GL_UNSIGNED_SHORT_4_4_4_4, "from the core 4-4-4-4 packing");
+        expect_channel(storage.Swizzle_Channels[0], GL_GREEN, "whose red is D3D9's red in GL's second field");
+        expect_channel(storage.Swizzle_Channels[1], GL_BLUE, "and whose green is GL's third field");
+        expect_channel(storage.Swizzle_Channels[2], GL_ALPHA, "and whose blue is GL's fourth field");
+        expect_channel(storage.Swizzle_Channels[3], GL_RED, "and whose alpha is GL's first field");
 
         expect(Gles_Texture_Storage_Of(D3DFMT_A1R5G5B5, true, storage, refusal), "A1R5G5B5 is stored");
         expect(storage.Internal == GL_RGB5_A1, "as RGB5_A1");
-        expect_channel(storage.Swizzle_Channels[3], GL_ALPHA, "with its one-bit alpha");
+        expect(storage.Type == GL_UNSIGNED_SHORT_5_5_5_1, "from the core 5-5-5-1 packing");
+        expect(storage.Repack, "after moving the fields from D3D's A1R5G5B5 order");
+        expect(!storage.Swizzle, "and no sampler swizzle: the repack already made red red");
+
+        expect(Gles_Texture_Repack_A1R5G5B5((unsigned short)((1u << 15) | (0x1Fu << 10) | (0u << 5) | 0u))
+                == (unsigned short)((0x1Fu << 11) | (0u << 6) | (0u << 1) | 1u),
+                "A1R5G5B5 red and alpha move to GL's 5-5-5-1 fields");
 
         expect(Gles_Texture_Storage_Of(D3DFMT_R5G6B5, true, storage, refusal), "R5G6B5 is stored");
         expect(storage.Internal == GL_RGB565, "as RGB565");

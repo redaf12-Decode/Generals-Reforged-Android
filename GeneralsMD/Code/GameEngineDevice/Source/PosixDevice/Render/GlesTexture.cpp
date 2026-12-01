@@ -118,22 +118,21 @@ bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &
         case D3DFMT_A4R4G4B4:
                 storage.Internal = GL_RGBA4;
                 storage.External = GL_RGBA;
-                storage.Type = GL_UNSIGNED_SHORT_4_4_4_4_REV;
+                storage.Type = GL_UNSIGNED_SHORT_4_4_4_4;
+                // D3D's word is A R G B in its high-to-low nibbles; GL's 4_4_4_4 word is R G B A.
+                // Reading the D3D word as GL therefore puts A in R, R in G, G in B and B in A.
                 storage.Swizzle = true;
-                storage.Swizzle_Channels[0] = GL_BLUE;
-                storage.Swizzle_Channels[1] = GL_GREEN;
-                storage.Swizzle_Channels[2] = GL_RED;
-                storage.Swizzle_Channels[3] = GL_ALPHA;
+                storage.Swizzle_Channels[0] = GL_GREEN;
+                storage.Swizzle_Channels[1] = GL_BLUE;
+                storage.Swizzle_Channels[2] = GL_ALPHA;
+                storage.Swizzle_Channels[3] = GL_RED;
                 return true;
         case D3DFMT_A1R5G5B5:
                 storage.Internal = GL_RGB5_A1;
                 storage.External = GL_RGBA;
-                storage.Type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
-                storage.Swizzle = true;
-                storage.Swizzle_Channels[0] = GL_BLUE;
-                storage.Swizzle_Channels[1] = GL_GREEN;
-                storage.Swizzle_Channels[2] = GL_RED;
-                storage.Swizzle_Channels[3] = GL_ALPHA;
+                storage.Type = GL_UNSIGNED_SHORT_5_5_5_1;
+                // Repacked into GL's component order, so red is already red: no sampler swizzle.
+                storage.Repack = true;
                 return true;
         case D3DFMT_R5G6B5:
                 // D3D9's bit order is GL's own here, so no swizzle.
@@ -294,4 +293,13 @@ bool Gles_Extensions_Contain(const char *list, const char *name)
                 at = end;
         }
         return false;
+}
+
+unsigned short Gles_Texture_Repack_A1R5G5B5(unsigned short word)
+{
+        const unsigned short alpha = (word >> 15) & 0x1;
+        const unsigned short red = (word >> 10) & 0x1F;
+        const unsigned short green = (word >> 5) & 0x1F;
+        const unsigned short blue = word & 0x1F;
+        return (unsigned short)((red << 11) | (green << 6) | (blue << 1) | alpha);
 }

@@ -392,6 +392,8 @@ public:
 	RenderResult GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix) override;
 	RenderResult SetViewport(const D3DVIEWPORT9 *viewport) override;
 	RenderResult GetViewport(D3DVIEWPORT9 *viewport) override;
+	RenderResult SetScissorRect(const D3DRECT *rect) override;
+	RenderResult GetScissorRect(D3DRECT *rect) override;
 	RenderResult SetMaterial(const D3DMATERIAL9 *material) override;
 	RenderResult SetLight(RenderUInt32 index, const D3DLIGHT9 *light) override;
 	RenderResult LightEnable(RenderUInt32 index, int enable) override;
@@ -570,6 +572,7 @@ protected:
 	RenderUInt32 SamplerStates[SAMPLER_COUNT][SAMPLER_STATE_COUNT];
 	D3DMATRIX Transforms[TRANSFORM_COUNT];
 	D3DVIEWPORT9 Viewport;
+	D3DRECT ScissorRect;
 	D3DMATERIAL9 Material;
 	struct TerrainLightPolicy {
 		bool Committed = false, Pixel = false;

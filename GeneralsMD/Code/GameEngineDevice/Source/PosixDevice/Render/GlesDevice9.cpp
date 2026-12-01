@@ -71,88 +71,6 @@ GLenum primitive_mode(D3DPRIMITIVETYPE type)
         }
 }
 
-GLenum blend_factor(RenderUInt32 blend)
-{
-        switch (blend) {
-        case D3DBLEND_ZERO: return GL_ZERO;
-        case D3DBLEND_ONE: return GL_ONE;
-        case D3DBLEND_SRCCOLOR: return GL_SRC_COLOR;
-        case D3DBLEND_INVSRCCOLOR: return GL_ONE_MINUS_SRC_COLOR;
-        case D3DBLEND_SRCALPHA: return GL_SRC_ALPHA;
-        case D3DBLEND_INVSRCALPHA: return GL_ONE_MINUS_SRC_ALPHA;
-        case D3DBLEND_DESTALPHA: return GL_DST_ALPHA;
-        case D3DBLEND_INVDESTALPHA: return GL_ONE_MINUS_DST_ALPHA;
-        case D3DBLEND_DESTCOLOR: return GL_DST_COLOR;
-        case D3DBLEND_INVDESTCOLOR: return GL_ONE_MINUS_DST_COLOR;
-        case D3DBLEND_SRCALPHASAT: return GL_SRC_ALPHA_SATURATE;
-        default: return GL_ONE;
-        }
-}
-
-GLenum blend_equation(RenderUInt32 op)
-{
-        switch (op) {
-        case D3DBLENDOP_ADD: return GL_FUNC_ADD;
-        case D3DBLENDOP_SUBTRACT: return GL_FUNC_SUBTRACT;
-        case D3DBLENDOP_REVSUBTRACT: return GL_FUNC_REVERSE_SUBTRACT;
-        case D3DBLENDOP_MIN: return GL_MIN;
-        case D3DBLENDOP_MAX: return GL_MAX;
-        default: return GL_FUNC_ADD;
-        }
-}
-
-GLenum depth_function(RenderUInt32 compare)
-{
-        switch (compare) {
-        case D3DCMP_NEVER: return GL_NEVER;
-        case D3DCMP_LESS: return GL_LESS;
-        case D3DCMP_EQUAL: return GL_EQUAL;
-        case D3DCMP_LESSEQUAL: return GL_LEQUAL;
-        case D3DCMP_GREATER: return GL_GREATER;
-        case D3DCMP_NOTEQUAL: return GL_NOTEQUAL;
-        case D3DCMP_GREATEREQUAL: return GL_GEQUAL;
-        case D3DCMP_ALWAYS: return GL_ALWAYS;
-        default: return GL_LEQUAL;
-        }
-}
-
-GLenum stencil_operation(RenderUInt32 op)
-{
-        switch (op) {
-        case D3DSTENCILOP_KEEP: return GL_KEEP;
-        case D3DSTENCILOP_ZERO: return GL_ZERO;
-        case D3DSTENCILOP_REPLACE: return GL_REPLACE;
-        case D3DSTENCILOP_INCRSAT: return GL_INCR;
-        case D3DSTENCILOP_DECRSAT: return GL_DECR;
-        case D3DSTENCILOP_INVERT: return GL_INVERT;
-        case D3DSTENCILOP_INCR: return GL_INCR_WRAP;
-        case D3DSTENCILOP_DECR: return GL_DECR_WRAP;
-        default: return GL_KEEP;
-        }
-}
-
-GLenum address_mode(RenderUInt32 address)
-{
-        switch (address) {
-        case D3DTADDRESS_WRAP: return GL_REPEAT;
-        case D3DTADDRESS_MIRROR: return GL_MIRRORED_REPEAT;
-        case D3DTADDRESS_CLAMP: return GL_CLAMP_TO_EDGE;
-        case D3DTADDRESS_BORDER: return GL_CLAMP_TO_EDGE;       // GLES has no border colour
-        case D3DTADDRESS_MIRRORONCE: return GL_CLAMP_TO_EDGE;
-        default: return GL_REPEAT;
-        }
-}
-
-GLenum texture_filter(RenderUInt32 filter, bool mip)
-{
-        switch (filter) {
-        case D3DTEXF_POINT: return mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST;
-        case D3DTEXF_LINEAR: return mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR;
-        case D3DTEXF_ANISOTROPIC: return mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR;
-        default: return mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST;
-        }
-}
-
 double now_seconds()
 {
         static const double frequency = (double)SDL_GetPerformanceFrequency();
@@ -547,39 +465,88 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         return true;
 }
 
+void GlesDevice9::Apply_Scissor_State()
+{
+        const RenderUInt32 *state = RenderStates;
+        const bool enabled = state[D3DRS_SCISSORTESTENABLE] != 0;
+        State.ScissorTest(enabled);
+        if (!enabled) {
+                return;
+        }
+        // D3D9's scissor is a top-left rectangle; GL's is bottom-left.
+        const long left = ScissorRect.x1 > 0 ? ScissorRect.x1 : 0;
+        const long top = ScissorRect.y1 > 0 ? ScissorRect.y1 : 0;
+        const long right = ScissorRect.x2 < (long)FrameWidth ? ScissorRect.x2 : (long)FrameWidth;
+        const long bottom = ScissorRect.y2 < (long)FrameHeight ? ScissorRect.y2 : (long)FrameHeight;
+        if (right <= left || bottom <= top) {
+                State.Scissor(0, 0, 0, 0);
+                return;
+        }
+        State.Scissor((GLint)left, (GLint)FrameHeight - (GLint)bottom, (GLsizei)(right - left),
+                (GLsizei)(bottom - top));
+}
+
 void GlesDevice9::Apply_State()
 {
         const RenderUInt32 *state = RenderStates;
 
-        // Blending.
+        // Blending.  D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA are source-blend states that set both
+        // factors; GL needs the same factor in destination to reproduce them.
         const bool blend = state[D3DRS_ALPHABLENDENABLE] != 0;
         State.BlendEnabled(blend);
         if (blend) {
-                const GLenum source = blend_factor(state[D3DRS_SRCBLEND]);
-                const GLenum destination = blend_factor(state[D3DRS_DESTBLEND]);
+                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
+                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
+                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
+                        destinationState = sourceState;
+                }
                 const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-                const GLenum sourceAlpha = separate ? blend_factor(state[D3DRS_SRCBLENDALPHA]) : source;
-                const GLenum destinationAlpha = separate ? blend_factor(state[D3DRS_DESTBLENDALPHA]) : destination;
-                const GLenum equation = blend_equation(state[D3DRS_BLENDOP]);
-                const GLenum alphaEquation = separate ? blend_equation(state[D3DRS_BLENDOPALPHA]) : equation;
+                RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : sourceState;
+                RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : destinationState;
+                if (sourceAlphaState == D3DBLEND_BOTHSRCALPHA || sourceAlphaState == D3DBLEND_BOTHINVSRCALPHA) {
+                        destinationAlphaState = sourceAlphaState;
+                }
+                GLenum source = GL_ONE, destination = GL_ZERO;
+                GLenum sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
+                GLenum equation = GL_FUNC_ADD, alphaEquation = GL_FUNC_ADD;
+                Gles_Translate_BlendFactor(sourceState, source);
+                Gles_Translate_BlendFactor(destinationState, destination);
+                Gles_Translate_BlendFactor(sourceAlphaState, sourceAlpha);
+                Gles_Translate_BlendFactor(destinationAlphaState, destinationAlpha);
+                Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], equation);
+                Gles_Translate_BlendEquation(separate ? state[D3DRS_BLENDOPALPHA] : state[D3DRS_BLENDOP], alphaEquation);
                 State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
                 State.BlendEquationSeparate(equation, alphaEquation);
+                const RenderUInt32 factor = state[D3DRS_BLENDFACTOR];
+                State.BlendColor((GLfloat)((factor >> 16) & 0xFF) / 255.0f,
+                        (GLfloat)((factor >> 8) & 0xFF) / 255.0f, (GLfloat)(factor & 0xFF) / 255.0f,
+                        (GLfloat)((factor >> 24) & 0xFF) / 255.0f);
         }
 
-        // Depth.
-        State.DepthTest(state[D3DRS_ZENABLE] != 0);
-        State.DepthFunc(depth_function(state[D3DRS_ZFUNC]));
+        // Depth.  D3DZB_USEW has no GLES equivalent and is refused before this point.
+        bool depthTest = false;
+        Gles_Translate_DepthTest(state[D3DRS_ZENABLE], depthTest);
+        State.DepthTest(depthTest);
+        GLenum depthFunction = GL_LEQUAL;
+        Gles_Translate_DepthFunction(state[D3DRS_ZFUNC], depthFunction);
+        State.DepthFunc(depthFunction);
         State.DepthMask(state[D3DRS_ZWRITEENABLE] != 0);
 
-        // Stencil.
+        // Stencil.  D3D9's reference and masks are eight-bit; GLES ignores the upper bits but making
+        // the truncation explicit keeps the cache key and the driver's value the same thing.
         const bool stencil = state[D3DRS_STENCILENABLE] != 0;
         State.StencilTest(stencil);
         if (stencil) {
-                State.StencilFunc(depth_function(state[D3DRS_STENCILFUNC]),
-                        (GLint)(state[D3DRS_STENCILREF] & 0xFF), (GLuint)state[D3DRS_STENCILMASK]);
-                State.StencilOp(stencil_operation(state[D3DRS_STENCILFAIL]),
-                        stencil_operation(state[D3DRS_STENCILZFAIL]), stencil_operation(state[D3DRS_STENCILPASS]));
-                State.StencilWriteMask((GLuint)state[D3DRS_STENCILWRITEMASK]);
+                GLenum stencilFunction = GL_ALWAYS;
+                Gles_Translate_DepthFunction(state[D3DRS_STENCILFUNC], stencilFunction);
+                State.StencilFunc(stencilFunction, (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                        (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                GLenum fail = GL_KEEP, depthFail = GL_KEEP, pass = GL_KEEP;
+                Gles_Translate_StencilOperation(state[D3DRS_STENCILFAIL], fail);
+                Gles_Translate_StencilOperation(state[D3DRS_STENCILZFAIL], depthFail);
+                Gles_Translate_StencilOperation(state[D3DRS_STENCILPASS], pass);
+                State.StencilOp(fail, depthFail, pass);
+                State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
         }
 
         // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.
@@ -597,11 +564,102 @@ void GlesDevice9::Apply_State()
         State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
 
         // Viewport and depth range.  D3D9's viewport origin is top-left; GL's is bottom-left.
-        // Full-screen viewports (the common case) are unchanged by the flip, but a sub-viewport or a
-        // letterboxed target would otherwise move vertically.
         const GLint viewportY = (GLint)FrameHeight - (GLint)Viewport.Y - (GLsizei)Viewport.Height;
         State.Viewport((GLint)Viewport.X, viewportY, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
         State.DepthRange(Viewport.MinZ, Viewport.MaxZ);
+        Apply_Scissor_State();
+}
+
+bool GlesDevice9::Validate_State(std::string &refusal) const
+{
+        const RenderUInt32 *state = RenderStates;
+        if (state[D3DRS_FILLMODE] != D3DFILL_SOLID) {
+                refusal = "a non-solid fill mode (D3DFILL_POINT/WIREFRAME has no GLES equivalent)";
+                return false;
+        }
+        if (state[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD) {
+                refusal = "flat shading (GLES fixed-function interpolation is Gouraud only)";
+                return false;
+        }
+        if (state[D3DRS_CLIPPING] == 0) {
+                refusal = "D3DRS_CLIPPING disabled (GLES has no per-draw clip toggle)";
+                return false;
+        }
+        if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
+                refusal = "two-sided stencil";
+                return false;
+        }
+        bool depthTest = false;
+        if (!Gles_Translate_DepthTest(state[D3DRS_ZENABLE], depthTest)) {
+                refusal = "a w-buffer depth mode (D3DZB_USEW)";
+                return false;
+        }
+        GLenum ignored;
+        if (!Gles_Translate_DepthFunction(state[D3DRS_ZFUNC], ignored)) {
+                refusal = "an invalid depth comparison";
+                return false;
+        }
+        if (state[D3DRS_ALPHABLENDENABLE] != 0) {
+                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
+                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
+                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
+                        destinationState = sourceState;
+                }
+                if (destinationState == D3DBLEND_SRCALPHASAT) {
+                        refusal = "D3DBLEND_SRCALPHASAT as a destination factor (GLES forbids it)";
+                        return false;
+                }
+                if (!Gles_Translate_BlendFactor(sourceState, ignored)
+                        || !Gles_Translate_BlendFactor(destinationState, ignored)
+                        || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], ignored)) {
+                        refusal = "an invalid blend factor or equation";
+                        return false;
+                }
+                if (state[D3DRS_SEPARATEALPHABLENDENABLE] != 0) {
+                        const RenderUInt32 sourceAlpha = state[D3DRS_SRCBLENDALPHA];
+                        RenderUInt32 destinationAlpha = state[D3DRS_DESTBLENDALPHA];
+                        if (sourceAlpha == D3DBLEND_BOTHSRCALPHA || sourceAlpha == D3DBLEND_BOTHINVSRCALPHA) {
+                                destinationAlpha = sourceAlpha;
+                        }
+                        if (destinationAlpha == D3DBLEND_SRCALPHASAT) {
+                                refusal = "D3DBLEND_SRCALPHASAT as an alpha destination factor (GLES forbids it)";
+                                return false;
+                        }
+                        if (!Gles_Translate_BlendFactor(sourceAlpha, ignored)
+                                || !Gles_Translate_BlendFactor(destinationAlpha, ignored)
+                                || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOPALPHA], ignored)) {
+                                refusal = "an invalid separate-alpha blend factor or equation";
+                                return false;
+                        }
+                }
+        }
+        if (state[D3DRS_STENCILENABLE] != 0) {
+                if (!Gles_Translate_DepthFunction(state[D3DRS_STENCILFUNC], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_STENCILFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_STENCILZFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_STENCILPASS], ignored)) {
+                        refusal = "an invalid stencil function or operation";
+                        return false;
+                }
+        }
+        if (state[D3DRS_CULLMODE] != D3DCULL_NONE && state[D3DRS_CULLMODE] != D3DCULL_CW
+                && state[D3DRS_CULLMODE] != D3DCULL_CCW) {
+                refusal = "an invalid cull mode";
+                return false;
+        }
+        if (state[D3DRS_POINTSPRITEENABLE] != 0) {
+                refusal = "point sprites (GLES point size exists, but point-sprite texture coordinates do not)";
+                return false;
+        }
+        if (state[D3DRS_POINTSCALEENABLE] != 0) {
+                refusal = "point scaling (GLES has no D3D point-scale formula)";
+                return false;
+        }
+        if (state[D3DRS_SRGBWRITEENABLE] != 0) {
+                refusal = "sRGB write (the GLES swap chain is not configured for sRGB)";
+                return false;
+        }
+        return true;
 }
 
 void GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
@@ -647,7 +705,7 @@ struct Device_Texture_Units : GlesTextureUnits
 
 } // namespace
 
-void GlesDevice9::Bind_Textures(const GlesProgram &program)
+bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal)
 {
         // Phase A: resolve every active stage.  Resolving a stage can create and upload a texture, and
         // an upload binds its own texture to unit 0 to write into it - which is why the units are not
@@ -665,10 +723,11 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                 bool filtered = false;
                 if (texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
                         PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
-                        std::string refusal;
-                        name = Resources->Texture(*posix, refusal);
+                        std::string textureRefusal;
+                        name = Resources->Texture(*posix, textureRefusal);
                         if (name == 0) {
-                                ++Refusals[refusal];
+                                refusal = textureRefusal;
+                                return false;
                         } else {
                                 // D3D9 clamps a mip filter to the levels the texture has, which is why a
                                 // one-level texture still draws with one; GLES would sample an incomplete
@@ -684,15 +743,34 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                 const RenderUInt32 *sampler = SamplerStates[stage];
                 const bool mip = name != 0 && filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
                 GlesStageSampler parameters;
-                parameters.MinFilter = (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], mip);
-                parameters.MagFilter = (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false);
-                parameters.WrapS = (GLint)address_mode(sampler[D3DSAMP_ADDRESSU]);
-                parameters.WrapT = (GLint)address_mode(sampler[D3DSAMP_ADDRESSV]);
+                GLenum minFilter = mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST;
+                GLenum magFilter = GL_NEAREST;
+                GLenum wrapS = GL_REPEAT;
+                GLenum wrapT = GL_REPEAT;
+                if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MINFILTER], mip, minFilter)) {
+                        Report_Unsupported("a sampler min filter with no GLES equivalent");
+                }
+                if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
+                        Report_Unsupported("a sampler mag filter with no GLES equivalent");
+                }
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], wrapS)) {
+                        Report_Unsupported("a border or mirror-once U address mode (GLES core has neither)");
+                        wrapS = GL_CLAMP_TO_EDGE;
+                }
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], wrapT)) {
+                        Report_Unsupported("a border or mirror-once V address mode (GLES core has neither)");
+                        wrapT = GL_CLAMP_TO_EDGE;
+                }
+                parameters.MinFilter = (GLint)minFilter;
+                parameters.MagFilter = (GLint)magFilter;
+                parameters.WrapS = (GLint)wrapS;
+                parameters.WrapT = (GLint)wrapT;
                 StageBindings.Set((GLint)stage, name, parameters);
         }
         // Phase B: the units, now that nothing can upload over them.
         Device_Texture_Units units(State);
         StageBindings.Apply(units);
+        return true;
 }
 
 void GlesDevice9::Milestone(const GlesMilestone &line)
@@ -722,6 +800,14 @@ void GlesDevice9::Refuse(const std::string &reason)
         if (Milestones.Refusal(reason, Current_Frame(), Milestones.Counters(), &line)) {
                 Milestone(line);
         }
+}
+
+void GlesDevice9::Report_Unsupported(const char *what)
+{
+        if (what == NULL || !UnsupportedSeen.insert(what).second) {
+                return;
+        }
+        fprintf(stderr, "GlesDevice9: unsupported D3D9 state: %s\n", what);
 }
 
 void GlesDevice9::Check_Gpu_Error(const char *where)
@@ -838,6 +924,10 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
+        if (!Validate_State(refusal)) {
+                Refuse(refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         if (FVF == 0) {
                 refusal = "a vertex declaration and no FVF";
                 Refuse(refusal);
@@ -912,7 +1002,10 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
         Apply_State();
         Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants);
-        Bind_Textures(program);
+        if (!Bind_Textures(program, refusal)) {
+                Refuse("the texture: " + refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         Check_Gpu_Error("draw-bind");
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
@@ -1063,6 +1156,22 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         if (FrameCpuStart <= 0.0) {
                 FrameCpuStart = now_seconds();
         }
+        GLbitfield bits = 0;
+        if (flags & D3DCLEAR_TARGET) bits |= GL_COLOR_BUFFER_BIT;
+        if (flags & D3DCLEAR_ZBUFFER) bits |= GL_DEPTH_BUFFER_BIT;
+        if (flags & D3DCLEAR_STENCIL) bits |= GL_STENCIL_BUFFER_BIT;
+        if (bits == 0) {
+                return D3D_OK;
+        }
+        // D3D9's Clear ignores the colour, depth and stencil write masks.  GLES's glClear honours
+        // them, so force them open for the clear and restore the D3D state afterwards.
+        const RenderUInt32 colourWrite = RenderStates[D3DRS_COLORWRITEENABLE];
+        const bool depthWrite = RenderStates[D3DRS_ZWRITEENABLE] != 0;
+        const RenderUInt32 stencilWrite = RenderStates[D3DRS_STENCILWRITEMASK] & 0xFF;
+        State.ColorMask(true, true, true, true);
+        State.DepthMask(true);
+        State.StencilWriteMask(0xFF);
+        Apply_Scissor_State();
         GlesApi &api = Gl.Api();
         const float red = (float)((color >> 16) & 0xFF) / 255.0f;
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
@@ -1071,13 +1180,6 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         api.ClearColor(red, green, blue, alpha);
         api.ClearDepthf(z);
         api.ClearStencil((GLint)stencil);
-        GLbitfield bits = 0;
-        if (flags & D3DCLEAR_TARGET) bits |= GL_COLOR_BUFFER_BIT;
-        if (flags & D3DCLEAR_ZBUFFER) bits |= GL_DEPTH_BUFFER_BIT;
-        if (flags & D3DCLEAR_STENCIL) bits |= GL_STENCIL_BUFFER_BIT;
-        if (bits == 0) {
-                return D3D_OK;
-        }
         Milestones.Cleared();
         if (!Milestones.Has_Fired(GlesStage::FirstClear)) {
                 char details[192];
@@ -1090,25 +1192,30 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                         Milestone(cleared);
                 }
         }
-        if (count == 0) {
-                return D3D_OK;
-        }
-        Resources->Collect_Dead();
-        State.ScissorTest(true);
-        for (unsigned i = 0; i < count; ++i) {
-                const D3DRECT &rect = rects[i];
-                const int left = rect.x1 > 0 ? rect.x1 : 0;
-                const int top = rect.y1 > 0 ? rect.y1 : 0;
-                const int right = rect.x2 < (long)FrameWidth ? rect.x2 : (long)FrameWidth;
-                const int bottom = rect.y2 < (long)FrameHeight ? rect.y2 : (long)FrameHeight;
-                if (right <= left || bottom <= top) {
-                        continue;
+        if (count != 0) {
+                Resources->Collect_Dead();
+                State.ScissorTest(true);
+                for (unsigned i = 0; i < count; ++i) {
+                        const D3DRECT &rect = rects[i];
+                        const int left = rect.x1 > 0 ? rect.x1 : 0;
+                        const int top = rect.y1 > 0 ? rect.y1 : 0;
+                        const int right = rect.x2 < (long)FrameWidth ? rect.x2 : (long)FrameWidth;
+                        const int bottom = rect.y2 < (long)FrameHeight ? rect.y2 : (long)FrameHeight;
+                        if (right <= left || bottom <= top) {
+                                continue;
+                        }
+                        // D3D9 rects are top-left; glScissor is bottom-left.
+                        State.Scissor(left, (GLint)FrameHeight - bottom, right - left, bottom - top);
+                        api.Clear(bits);
+                        Check_Gpu_Error("clear");
                 }
-                State.Scissor(left, top, right - left, bottom - top);
-                api.Clear(bits);
-                Check_Gpu_Error("clear");
         }
-        State.ScissorTest(false);
+        // The clear did not change D3D state; restore what the next draw expects.
+        State.ColorMask((colourWrite & 0x1) != 0, (colourWrite & 0x2) != 0,
+                (colourWrite & 0x4) != 0, (colourWrite & 0x8) != 0);
+        State.DepthMask(depthWrite);
+        State.StencilWriteMask(stencilWrite);
+        Apply_Scissor_State();
         return D3D_OK;
 }
 
@@ -1151,6 +1258,10 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
         }
         // One sample per context, taken here and nowhere else: a read-back of the frame that is
         // about to be handed over, to tell "drew something" from "drew black".  Never per frame.
+        // A render-target draw leaves FrameWidth/Height at the target's size.  The present is the
+        // back buffer's, so name that size before sampling or deciding whether the frame needs a target.
+        FrameWidth = Parameters.BackBufferWidth;
+        FrameHeight = Parameters.BackBufferHeight;
         std::string sample;
         if (FrameSampleArmed) {
                 FrameSampleArmed = false;

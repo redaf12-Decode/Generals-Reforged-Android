@@ -123,6 +123,8 @@ void put_combiner_description(GlesProgramKey &key, const CombinerDescription &de
                 put_u32(key, (unsigned)source.AlphaArgument1);
                 put_u32(key, (unsigned)source.AlphaArgument2);
                 put_flag(key, source.TextureBound);
+                put_u32(key, (unsigned)source.Constant);
+                put_u32(key, (unsigned)source.ResultArgument);
         }
         put_flag(key, description.SpecularAdd);
         put_pipeline(key, description.PixelPipeline, false);

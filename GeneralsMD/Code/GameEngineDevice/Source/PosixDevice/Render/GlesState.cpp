@@ -15,6 +15,10 @@ GlesState::GlesState(GlesApi &api) :
         BlendDestinationAlpha(0),
         BlendEquation(0),
         BlendAlphaEquation(0),
+        BlendColourRed(0.0f),
+        BlendColourGreen(0.0f),
+        BlendColourBlue(0.0f),
+        BlendColourAlpha(0.0f),
         DepthFunction(0),
         DepthWrite(false),
         StencilFunction(0),
@@ -175,6 +179,24 @@ void GlesState::BlendEquationSeparate(GLenum equation, GLenum alphaEquation)
         BlendEquation = equation;
         BlendAlphaEquation = alphaEquation;
         Mark_Known(KNOWN_BLEND_EQUATION);
+        Note(true);
+}
+
+void GlesState::BlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+{
+        if (Known_Bit(KNOWN_BLEND_COLOUR) && BlendColourRed == red && BlendColourGreen == green
+                && BlendColourBlue == blue && BlendColourAlpha == alpha) {
+                Note(false);
+                return;
+        }
+        if (Api.BlendColor != NULL) {
+                Api.BlendColor(red, green, blue, alpha);
+        }
+        BlendColourRed = red;
+        BlendColourGreen = green;
+        BlendColourBlue = blue;
+        BlendColourAlpha = alpha;
+        Mark_Known(KNOWN_BLEND_COLOUR);
         Note(true);
 }
 
@@ -720,5 +742,98 @@ void GlesState::ForgetProgram(GLuint name)
 {
         if (Known_Bit(KNOWN_PROGRAM) && Program == name) {
                 Known &= ~(1u << KNOWN_PROGRAM);
+        }
+}
+
+bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor)
+{
+        switch (blend) {
+        case D3DBLEND_ZERO: factor = GL_ZERO; return true;
+        case D3DBLEND_ONE: factor = GL_ONE; return true;
+        case D3DBLEND_SRCCOLOR: factor = GL_SRC_COLOR; return true;
+        case D3DBLEND_INVSRCCOLOR: factor = GL_ONE_MINUS_SRC_COLOR; return true;
+        case D3DBLEND_SRCALPHA: factor = GL_SRC_ALPHA; return true;
+        case D3DBLEND_INVSRCALPHA: factor = GL_ONE_MINUS_SRC_ALPHA; return true;
+        case D3DBLEND_DESTALPHA: factor = GL_DST_ALPHA; return true;
+        case D3DBLEND_INVDESTALPHA: factor = GL_ONE_MINUS_DST_ALPHA; return true;
+        case D3DBLEND_DESTCOLOR: factor = GL_DST_COLOR; return true;
+        case D3DBLEND_INVDESTCOLOR: factor = GL_ONE_MINUS_DST_COLOR; return true;
+        case D3DBLEND_SRCALPHASAT: factor = GL_SRC_ALPHA_SATURATE; return true;
+        case D3DBLEND_BOTHSRCALPHA: factor = GL_SRC_ALPHA; return true;
+        case D3DBLEND_BOTHINVSRCALPHA: factor = GL_ONE_MINUS_SRC_ALPHA; return true;
+        case D3DBLEND_BLENDFACTOR: factor = GL_CONSTANT_COLOR; return true;
+        case D3DBLEND_INVBLENDFACTOR: factor = GL_ONE_MINUS_CONSTANT_COLOR; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode)
+{
+        switch (equation) {
+        case D3DBLENDOP_ADD: mode = GL_FUNC_ADD; return true;
+        case D3DBLENDOP_SUBTRACT: mode = GL_FUNC_SUBTRACT; return true;
+        case D3DBLENDOP_REVSUBTRACT: mode = GL_FUNC_REVERSE_SUBTRACT; return true;
+        case D3DBLENDOP_MIN: mode = GL_MIN; return true;
+        case D3DBLENDOP_MAX: mode = GL_MAX; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function)
+{
+        switch (compare) {
+        case D3DCMP_NEVER: function = GL_NEVER; return true;
+        case D3DCMP_LESS: function = GL_LESS; return true;
+        case D3DCMP_EQUAL: function = GL_EQUAL; return true;
+        case D3DCMP_LESSEQUAL: function = GL_LEQUAL; return true;
+        case D3DCMP_GREATER: function = GL_GREATER; return true;
+        case D3DCMP_NOTEQUAL: function = GL_NOTEQUAL; return true;
+        case D3DCMP_GREATEREQUAL: function = GL_GEQUAL; return true;
+        case D3DCMP_ALWAYS: function = GL_ALWAYS; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op)
+{
+        switch (operation) {
+        case D3DSTENCILOP_KEEP: op = GL_KEEP; return true;
+        case D3DSTENCILOP_ZERO: op = GL_ZERO; return true;
+        case D3DSTENCILOP_REPLACE: op = GL_REPLACE; return true;
+        case D3DSTENCILOP_INCRSAT: op = GL_INCR; return true;
+        case D3DSTENCILOP_DECRSAT: op = GL_DECR; return true;
+        case D3DSTENCILOP_INVERT: op = GL_INVERT; return true;
+        case D3DSTENCILOP_INCR: op = GL_INCR_WRAP; return true;
+        case D3DSTENCILOP_DECR: op = GL_DECR_WRAP; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode)
+{
+        switch (address) {
+        case D3DTADDRESS_WRAP: mode = GL_REPEAT; return true;
+        case D3DTADDRESS_MIRROR: mode = GL_MIRRORED_REPEAT; return true;
+        case D3DTADDRESS_CLAMP: mode = GL_CLAMP_TO_EDGE; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode)
+{
+        switch (filter) {
+        case D3DTEXF_POINT: mode = mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST; return true;
+        case D3DTEXF_LINEAR: mode = mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR; return true;
+        case D3DTEXF_ANISOTROPIC: mode = mip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR; return true;
+        default: return false;
+        }
+}
+
+bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled)
+{
+        switch (value) {
+        case D3DZB_FALSE: enabled = false; return true;
+        case D3DZB_TRUE: enabled = true; return true;
+        default: return false;
         }
 }

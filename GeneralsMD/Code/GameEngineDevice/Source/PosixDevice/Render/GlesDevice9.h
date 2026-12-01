@@ -37,6 +37,7 @@
 #include "GlesState.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -79,9 +80,11 @@ public:
 private:
         bool Bind_Target(std::string &refusal);
         void Apply_State();
+        void Apply_Scissor_State();
+        bool Validate_State(std::string &refusal) const;
         void Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
                 const SdlVertexConstants &vertex, const SdlPixelConstants &pixel);
-        void Bind_Textures(const GlesProgram &program);
+        bool Bind_Textures(const GlesProgram &program, std::string &refusal);
         bool Ensure_Context(std::string &refusal);
         /// The frame the device is building: presents are counted as they are entered, so between
         /// one present and the next the frame under construction is the count plus one.
@@ -107,6 +110,7 @@ private:
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
         GlesStageBindings StageBindings;
+        std::set<std::string> UnsupportedSeen;
         /// The shader cache's build reporter: names the one program build that cost the most.
         static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
                 double compile_ms, double link_ms);
@@ -119,6 +123,8 @@ private:
         bool Sample_Frame(std::string &text);
         /// A refusal from the draw path: the shared counter, and the first of each reason named once.
         void Refuse(const std::string &reason);
+        /// A D3D9 state combination with no GLES equivalent, named once per session.
+        void Report_Unsupported(const char *what);
         /// Drains and reports a GL error at a named site.  The first error of each site is printed;
         /// later ones are counted.  Called only on the first few draws/presents unless
         /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.

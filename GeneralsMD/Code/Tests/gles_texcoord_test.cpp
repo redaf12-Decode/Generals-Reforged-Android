@@ -382,6 +382,18 @@ void test_combiner_operations()
                 "the operands are remapped to signed values");
         expect_text(text, "clamp(dot((stageC1).rgb", "and the dot is saturated");
 
+        description.Stages[0].ColourOperation = D3DTOP_MULTIPLYADD;
+        description.Stages[0].ColourArgument0 = D3DTA_CURRENT;
+        description.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+        description.Stages[0].ColourArgument2 = D3DTA_CURRENT;
+        expect(pixel_text(description, text), "MULTIPLYADD is carried");
+        expect_text(text, "stageC0.rgb + stageC1.rgb * stageC2.rgb", "with x0 + x1*x2, not x2 + x0*x1");
+
+        description.Stages[0].ResultArgument = D3DTA_TEMP;
+        expect(pixel_text(description, text), "a stage that writes TEMP is carried");
+        expect_text(text, "zhTemp = vec4(", "into the temporary rather than CURRENT");
+
+        description.Stages[0].ResultArgument = D3DTA_CURRENT;
         description.Stages[0].ColourOperation = D3DTOP_MODULATE;
         description.Stages[0].AlphaOperation = D3DTOP_DISABLE;
         expect(pixel_text(description, text), "a disabled alpha operation is carried");

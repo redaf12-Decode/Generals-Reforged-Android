@@ -59,12 +59,17 @@ const char *material_source_expr(RenderUInt32 source, const char *material, bool
         return material;
 }
 
-std::string colour_argument(RenderUInt32 raw, bool alpha)
+bool texture_argument_valid(RenderUInt32 raw)
 {
-        const RenderUInt32 base = raw & 0x0F;
+        return (raw & D3DTA_SELECTMASK) <= D3DTA_CONSTANT;
+}
+
+std::string colour_argument(RenderUInt32 raw, bool alpha, const std::string &constant)
+{
+        const RenderUInt32 base = raw & D3DTA_SELECTMASK;
         const bool complement = (raw & D3DTA_COMPLEMENT) != 0;
         const bool replicate = (raw & D3DTA_ALPHAREPLICATE) != 0;
-        const char *name = "current";
+        std::string name = "current";
         switch (base) {
         case D3DTA_DIFFUSE: name = "vDiffuse"; break;
         case D3DTA_CURRENT: name = "current"; break;
@@ -72,6 +77,7 @@ std::string colour_argument(RenderUInt32 raw, bool alpha)
         case D3DTA_TFACTOR: name = "TextureFactor"; break;
         case D3DTA_SPECULAR: name = "vSpecular"; break;
         case D3DTA_TEMP: name = "zhTemp"; break;
+        case D3DTA_CONSTANT: name = constant; break;
         default: name = "current"; break;
         }
         std::string expr = name;
@@ -125,7 +131,7 @@ bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string 
         case D3DTOP_MODULATEINVCOLOR_ADDALPHA:
                 expr = "((vec3(1.0) - " + c1 + ".rgb) * " + c2 + ".rgb + " + c1 + ".a)"; return true;
         case D3DTOP_DOTPRODUCT3: expr = "vec3(" + dot3_expression(c1, c2) + ")"; return true;
-        case D3DTOP_MULTIPLYADD: expr = "(" + c1 + ".rgb + " + c2 + ".rgb * " + c0 + ".rgb)"; return true;
+        case D3DTOP_MULTIPLYADD: expr = "(" + c0 + ".rgb + " + c1 + ".rgb * " + c2 + ".rgb)"; return true;
         case D3DTOP_LERP: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, " + c0 + ".rgb)"; return true;
         default:
                 refusal = "a texture-stage colour operation the GLES generator does not carry";
@@ -138,7 +144,7 @@ bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string 
 // operations D3D9 leaves the alpha result undefined and the engine does not read it; keep ARG1 there
 // rather than inventing a colour-channel value.  DOTPRODUCT3 is handled by the caller, which has the
 // colour operands it needs.
-bool alpha_operation(RenderUInt32 op, const std::string &, const std::string &a1, const std::string &a2,
+bool alpha_operation(RenderUInt32 op, const std::string &a0, const std::string &a1, const std::string &a2,
         std::string &expr, std::string &refusal)
 {
         switch (op) {
@@ -153,6 +159,7 @@ bool alpha_operation(RenderUInt32 op, const std::string &, const std::string &a1
         case D3DTOP_ADDSIGNED2X: expr = "((" + a1 + " + " + a2 + " - 0.5) * 2.0)"; return true;
         case D3DTOP_SUBTRACT: expr = "(" + a1 + " - " + a2 + ")"; return true;
         case D3DTOP_ADDSMOOTH: expr = "(" + a1 + " + " + a2 + " - " + a1 + " * " + a2 + ")"; return true;
+        case D3DTOP_MULTIPLYADD: expr = "(" + a0 + " + " + a1 + " * " + a2 + ")"; return true;
         case D3DTOP_BLENDDIFFUSEALPHA: expr = "mix(" + a2 + ", " + a1 + ", vDiffuse.a)"; return true;
         case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + a2 + ", " + a1 + ", stageTex.a)"; return true;
         case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + a2 + ", " + a1 + ", TextureFactor.a)"; return true;
@@ -527,12 +534,31 @@ bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std:
                 } else {
                         append(text, "        vec4 stageTex = vec4(1.0);\n");
                 }
-                const std::string c0 = colour_argument(s.ColourArgument0, false);
-                const std::string c1 = colour_argument(s.ColourArgument1, false);
-                const std::string c2 = colour_argument(s.ColourArgument2, false);
-                const std::string a0 = colour_argument(s.AlphaArgument0, true);
-                const std::string a1 = colour_argument(s.AlphaArgument1, true);
-                const std::string a2 = colour_argument(s.AlphaArgument2, true);
+                if (!texture_argument_valid(s.ColourArgument0) || !texture_argument_valid(s.ColourArgument1)
+                        || !texture_argument_valid(s.ColourArgument2) || !texture_argument_valid(s.AlphaArgument0)
+                        || !texture_argument_valid(s.AlphaArgument1) || !texture_argument_valid(s.AlphaArgument2)) {
+                        refusal = "a texture-stage argument of no documented value";
+                        return false;
+                }
+                const RenderUInt32 resultArgument = s.ResultArgument & D3DTA_SELECTMASK;
+                // A zero-filled description is CURRENT: the D3D9 default, and what the engine's
+                // direct description builders leave before they see a texture stage.
+                if (resultArgument != 0 && resultArgument != D3DTA_CURRENT && resultArgument != D3DTA_TEMP) {
+                        refusal = "a texture-stage result argument other than CURRENT or TEMP";
+                        return false;
+                }
+                char constant[64];
+                snprintf(constant, sizeof(constant), "vec4(%.6f, %.6f, %.6f, %.6f)",
+                        (double)((s.Constant >> 16) & 0xFF) / 255.0,
+                        (double)((s.Constant >> 8) & 0xFF) / 255.0,
+                        (double)(s.Constant & 0xFF) / 255.0,
+                        (double)((s.Constant >> 24) & 0xFF) / 255.0);
+                const std::string c0 = colour_argument(s.ColourArgument0, false, constant);
+                const std::string c1 = colour_argument(s.ColourArgument1, false, constant);
+                const std::string c2 = colour_argument(s.ColourArgument2, false, constant);
+                const std::string a0 = colour_argument(s.AlphaArgument0, true, constant);
+                const std::string a1 = colour_argument(s.AlphaArgument1, true, constant);
+                const std::string a2 = colour_argument(s.AlphaArgument2, true, constant);
                 append(text, "        vec4 stageC0 = %s;\n", c0.c_str());
                 append(text, "        vec4 stageC1 = %s;\n", c1.c_str());
                 append(text, "        vec4 stageC2 = %s;\n", c2.c_str());
@@ -553,8 +579,13 @@ bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std:
                 // D3D9 clamps every stage before the next one reads D3DTA_CURRENT.  Carrying the raw
                 // arithmetic forward makes MODULATE2X/ADD/MULTIPLYADD too bright and SUBTRACT/ADDSIGNED
                 // too dark once a second stage reads them.
-                append(text, "        current.rgb = clamp(%s, 0.0, 1.0);\n", colourExpr.c_str());
-                append(text, "        current.a = clamp(%s, 0.0, 1.0);\n", alphaExpr.c_str());
+                if (resultArgument == D3DTA_TEMP) {
+                        append(text, "        zhTemp = vec4(clamp(%s, 0.0, 1.0), clamp(%s, 0.0, 1.0));\n",
+                                colourExpr.c_str(), alphaExpr.c_str());
+                } else {
+                        append(text, "        current.rgb = clamp(%s, 0.0, 1.0);\n", colourExpr.c_str());
+                        append(text, "        current.a = clamp(%s, 0.0, 1.0);\n", alphaExpr.c_str());
+                }
                 append(text, "    }\n");
         }
 

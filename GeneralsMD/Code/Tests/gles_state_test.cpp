@@ -27,6 +27,7 @@ enum Call
         CALL_Disable,
         CALL_BlendFuncSeparate,
         CALL_BlendEquationSeparate,
+        CALL_BlendColor,
         CALL_ColorMask,
         CALL_DepthFunc,
         CALL_DepthMask,
@@ -59,6 +60,7 @@ unsigned g_calls[CALL_Count];
 // The arguments of the most recent call, so a test can see that a change reached the driver.
 GLenum g_lastBlendSource, g_lastBlendDestination, g_lastBlendSourceAlpha, g_lastBlendDestinationAlpha;
 GLenum g_lastBlendEquation, g_lastBlendAlphaEquation;
+GLfloat g_lastBlendColour[4];
 GLenum g_lastDepthFunction;
 GLboolean g_lastDepthMask;
 GLenum g_lastCullFace;
@@ -98,6 +100,14 @@ void mock_BlendEquationSeparate(GLenum equation, GLenum alphaEquation)
         note(CALL_BlendEquationSeparate);
         g_lastBlendEquation = equation;
         g_lastBlendAlphaEquation = alphaEquation;
+}
+void mock_BlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
+{
+        note(CALL_BlendColor);
+        g_lastBlendColour[0] = red;
+        g_lastBlendColour[1] = green;
+        g_lastBlendColour[2] = blue;
+        g_lastBlendColour[3] = alpha;
 }
 void mock_ColorMask(GLboolean, GLboolean, GLboolean, GLboolean) { note(CALL_ColorMask); }
 void mock_DepthFunc(GLenum function)
@@ -222,6 +232,7 @@ GlesApi mock_api()
         api.Disable = mock_Disable;
         api.BlendFuncSeparate = mock_BlendFuncSeparate;
         api.BlendEquationSeparate = mock_BlendEquationSeparate;
+        api.BlendColor = mock_BlendColor;
         api.ColorMask = mock_ColorMask;
         api.DepthFunc = mock_DepthFunc;
         api.DepthMask = mock_DepthMask;
@@ -547,6 +558,47 @@ void test_reset_forgets_everything()
 
 } // namespace
 
+void test_blend_factor_state()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        state.BlendColor(1.0f, 0.5f, 0.25f, 1.0f);
+        expect(calls(CALL_BlendColor), 1, "the blend factor reaches glBlendColor");
+        expect_true(g_lastBlendColour[1] == 0.5f && g_lastBlendColour[2] == 0.25f,
+                "its channels are the D3D colour, not a default white");
+        state.BlendColor(1.0f, 0.5f, 0.25f, 1.0f);
+        expect(calls(CALL_BlendColor), 1, "an unchanged blend factor is suppressed");
+        state.BlendColor(0.0f, 0.0f, 0.0f, 1.0f);
+        expect(calls(CALL_BlendColor), 2, "a changed blend factor is sent");
+}
+
+void test_state_translation()
+{
+        GLenum value = 0;
+        expect_true(Gles_Translate_BlendFactor(D3DBLEND_BLENDFACTOR, value) && value == GL_CONSTANT_COLOR,
+                "D3DBLEND_BLENDFACTOR becomes the GL constant colour");
+        expect_true(Gles_Translate_BlendFactor(D3DBLEND_INVBLENDFACTOR, value)
+                        && value == GL_ONE_MINUS_CONSTANT_COLOR,
+                "D3DBLEND_INVBLENDFACTOR becomes one minus the GL constant colour");
+        expect_true(!Gles_Translate_BlendFactor(0x7fffffff, value), "an unknown blend factor is refused");
+        expect_true(Gles_Translate_BlendEquation(D3DBLENDOP_REVSUBTRACT, value)
+                        && value == GL_FUNC_REVERSE_SUBTRACT,
+                "reverse subtract is translated");
+        expect_true(!Gles_Translate_BlendEquation(0x7fffffff, value), "an unknown blend equation is refused");
+        bool depth = false;
+        expect_true(Gles_Translate_DepthTest(D3DZB_TRUE, depth) && depth, "D3DZB_TRUE enables depth");
+        expect_true(!Gles_Translate_DepthTest(D3DZB_USEW, depth), "the w-buffer mode is refused, not treated as depth");
+        expect_true(!Gles_Translate_AddressMode(D3DTADDRESS_BORDER, value), "border addressing is refused");
+        expect_true(Gles_Translate_AddressMode(D3DTADDRESS_CLAMP, value) && value == GL_CLAMP_TO_EDGE,
+                "clamp addressing is translated");
+        expect_true(Gles_Translate_TextureFilter(D3DTEXF_LINEAR, true, value) && value == GL_LINEAR_MIPMAP_LINEAR,
+                "a mipmapped linear filter is translated");
+        expect_true(!Gles_Translate_TextureFilter(0x7fffffff, false, value), "an unknown filter is refused");
+        expect_true(!Gles_Translate_StencilOperation(0x7fffffff, value), "an unknown stencil op is refused");
+}
+
 int main()
 {
         test_state_is_applied_once();
@@ -557,6 +609,8 @@ int main()
         test_attribute_cache();
         test_binding_cache();
         test_reset_forgets_everything();
+        test_blend_factor_state();
+        test_state_translation();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

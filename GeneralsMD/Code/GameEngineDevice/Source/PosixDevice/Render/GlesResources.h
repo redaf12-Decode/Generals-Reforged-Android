@@ -73,7 +73,7 @@ public:
         /// The GL texture for a 2D image (a texture level or a standalone surface's pixels), re-uploaded
         /// when the image's version changed.  0 with the reason for a format GLES cannot store.
         /// `owner` says whose image it is: its notification, or Release_All, is what releases the GL name.
-        GLuint Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal);
+        GLuint Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal, bool target = false);
 
         /// The GL texture for a D3D9 texture's whole mip chain: every level it holds is uploaded, and the
         /// chain is made complete the way D3D9 makes it (AUTOGENMIPMAP, or the levels the loader gave).
@@ -141,6 +141,8 @@ private:
                 /// grew or shrank re-uploads whole, because the per-level snapshots no longer line up.
                 unsigned Levels;
                 unsigned MaxLevel;
+                /// The image is a framebuffer texture: its storage is shader RGBA, not an uploaded D3D9 word.
+                bool Target;
                 std::vector<uint32_t> LevelVersions;
         };
         struct BufferEntry
@@ -205,11 +207,13 @@ private:
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
         std::map<const PosixImage *, GLuint> BlitTargets;
         /// Writes one level of a chain into the bound texture.
-        void Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage);
+        bool Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage,
+                std::string &refusal);
         /// The sampler swizzle that gives the D3D9 channel order back to a format GLES stores differently.
         void Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &storage);
         /// The shared upload of a level and, for a texture, the levels after it.
-        GLuint Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal);
+        GLuint Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal,
+                bool target);
 
 	unsigned Dropped;
         bool S3TC;

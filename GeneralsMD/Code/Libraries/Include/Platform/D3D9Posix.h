@@ -945,6 +945,8 @@ public:
 	virtual RenderResult GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix) = 0;
 	virtual RenderResult SetViewport(const D3DVIEWPORT9 *viewport) = 0;
 	virtual RenderResult GetViewport(D3DVIEWPORT9 *viewport) = 0;
+	virtual RenderResult SetScissorRect(const D3DRECT *rect) = 0;
+	virtual RenderResult GetScissorRect(D3DRECT *rect) = 0;
 	virtual RenderResult SetMaterial(const D3DMATERIAL9 *material) = 0;
 	virtual RenderResult SetLight(RenderUInt32 index, const D3DLIGHT9 *light) = 0;
 	virtual RenderResult LightEnable(RenderUInt32 index, int enable) = 0;

@@ -76,6 +76,7 @@ static void Stub_DeleteBuffers(GLsizei count, const GLuint *names)
 }
 
 static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)"GL_OES_texture_compression_astc"; }
+static GLenum Stub_GetError() { return GL_NO_ERROR; }
 
 static GlesApi Make_Api()
 {
@@ -90,6 +91,7 @@ static GlesApi Make_Api()
         api.GenBuffers = &Stub_GenBuffers;
         api.DeleteBuffers = &Stub_DeleteBuffers;
         api.GetString = &Stub_GetString;
+        api.GetError = &Stub_GetError;
         return api;
 }
 

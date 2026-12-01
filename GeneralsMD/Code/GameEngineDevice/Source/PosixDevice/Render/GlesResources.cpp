@@ -80,11 +80,18 @@ void GlesResources::Resource_Destroyed(const void *identity, D3DRESOURCETYPE typ
         Dead.push_back(notice);
 }
 
-GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal)
+GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal,
+        bool target)
 {
         Gles_Texture_Storage storage;
         if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
                 return 0;
+        }
+        if (target) {
+                // A shader writes logical RGBA into a framebuffer texture.  The swizzle belongs to an
+                // uploaded D3D9 image, whose stored bytes are BGRA; applying it here would exchange
+                // red and blue every time the result is sampled.
+                storage.Swizzle = false;
         }
         const unsigned levels = texture != NULL ? texture->levelCount() : 1;
         const bool autogen = texture != NULL && (texture->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0;
@@ -93,7 +100,8 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
         // A GL texture left behind by a resource that died at this address is a different texture: its
         // owner's lifetime says so, and it goes now, on this thread, before anything is uploaded into it.
         std::map<const PosixImage *, TextureEntry>::iterator found = Textures.find(&first);
-        if (found != Textures.end() && found->second.Texture != 0 && found->second.Owner != owner) {
+        if (found != Textures.end() && found->second.Texture != 0
+                && (found->second.Owner != owner || found->second.Target != target)) {
                 Drop_Image(&first);
                 found = Textures.end();
         }
@@ -114,6 +122,7 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 entry.Owner = owner;
                 entry.Levels = plan.Uploaded;
                 entry.MaxLevel = plan.MaxLevel;
+                entry.Target = target;
                 entry.LevelVersions.assign(plan.Uploaded, ~0u);
                 if (owner.Valid()) {
                         Owners.insert(std::make_pair(owner.Identity, &first));
@@ -150,7 +159,10 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
                         continue;
                 }
-                Upload_Level(image, level, storage);
+                if (!Upload_Level(image, level, storage, refusal)) {
+                        Drop_Image(&first);
+                        return 0;
+                }
                 bytes += (unsigned)image.size();
                 entry.LevelVersions[level] = image.version();
                 // Every level is registered under its owner, because a level surface used as a render
@@ -181,34 +193,69 @@ void GlesResources::Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &st
         Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, storage.Swizzle_Channels[3]);
 }
 
-void GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage)
+bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage,
+        std::string &refusal)
 {
         const GLsizei width = (GLsizei)image.width();
         const GLsizei height = (GLsizei)image.height();
+        const auto take_error = [&](const char *what) -> bool {
+                if (Api.GetError == NULL) {
+                        return false;
+                }
+                const GLenum error = Api.GetError();
+                if (error == GL_NO_ERROR) {
+                        return false;
+                }
+                char text[128];
+                snprintf(text, sizeof(text), "a %s upload failed at level %u (GL error 0x%04x)",
+                        what, level, (unsigned)error);
+                refusal = text;
+                for (unsigned drain = 0; drain < 16 && Api.GetError() != GL_NO_ERROR; ++drain) {
+                }
+                return true;
+        };
+        if (storage.Repack) {
+                const unsigned rowPitch = image.rowPitch() != 0 ? image.rowPitch() : (unsigned)width * 2;
+                const unsigned char *source = image.bytes();
+                std::vector<unsigned short> words((size_t)width * height);
+                for (GLsizei y = 0; y < height; ++y) {
+                        const unsigned char *row = source + (size_t)y * rowPitch;
+                        for (GLsizei x = 0; x < width; ++x) {
+                                unsigned short word;
+                                memcpy(&word, row + (size_t)x * 2, sizeof(word));
+                                words[(size_t)y * width + x] = Gles_Texture_Repack_A1R5G5B5(word);
+                        }
+                }
+                Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
+                        storage.External, storage.Type, &words[0]);
+                return !take_error("repacked texture");
+        }
         if (storage.Compressed) {
                 Api.CompressedTexImage2D(GL_TEXTURE_2D, (GLint)level, storage.Internal, width, height, 0,
                         (GLsizei)image.size(), image.bytes());
-                return;
+                return !take_error("compressed texture");
         }
         if (!storage.Decode) {
                 Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
                         storage.External, storage.Type, image.bytes());
-                return;
+                return !take_error("texture");
         }
         // A compressed format on a driver without S3TC: the blocks are decoded to the RGBA8 they name,
         // which is the image D3D9's sampler would have produced.
         std::vector<unsigned char> rgba;
         if (!Gles_Texture_Decode_DXT(image.format(), image.bytes(), image.width(), image.height(), rgba)) {
-                return;
+                refusal = "a compressed texture whose blocks could not be decoded";
+                return false;
         }
         Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                 &rgba[0]);
+        return !take_error("decoded texture");
 }
 
 
-GLuint GlesResources::Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal)
+GLuint GlesResources::Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal, bool target)
 {
-        return Chain(NULL, owner, image, refusal);
+        return Chain(NULL, owner, image, refusal, target);
 }
 
 GLuint GlesResources::Texture(PosixTexture9 &texture, std::string &refusal)
@@ -220,7 +267,7 @@ GLuint GlesResources::Texture(PosixTexture9 &texture, std::string &refusal)
         // The texture is the owner of every level's GL name, and its destruction is the notification that
         // releases them: a level surface is never announced on its own.
         return Chain(&texture, Gles_Owner(dynamic_cast<const void *>(&texture), texture.lifetime()), texture.level(0),
-                refusal);
+                refusal, false);
 }
 
 GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner)
@@ -294,7 +341,7 @@ GLuint GlesResources::Blit_Target(PosixImage &image, const Gles_Owner &owner, st
                 }
                 Delete_Framebuffer(framebuffer);
         }
-        const GLuint texture = Texture(image, owner, refusal);
+        const GLuint texture = Texture(image, owner, refusal, true);
         if (texture == 0) {
                 if (refusal.empty()) refusal = "a render-target format GLES cannot store";
                 return 0;
@@ -329,7 +376,9 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         const Gles_Owner depthOwner = Gles_Owner_Of(depthSurface);
         TargetEntry &entry = Targets[colour];
         const bool needDepth = depth != NULL;
-        const bool depthChanged = needDepth && entry.DepthSurface != depth;
+        // A target that previously had depth and now has none must rebuild too; otherwise the old
+        // depth attachment stays and a "depth-less" target silently keeps testing against it.
+        const bool depthChanged = entry.DepthSurface != (needDepth ? depth : NULL);
         if (entry.Framebuffer != 0 && entry.Width == width && entry.Height == height && !depthChanged) {
                 return entry.Framebuffer;
         }
@@ -338,7 +387,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         Delete_Framebuffer(entry.Framebuffer);
         Delete_Renderbuffer(entry.DepthRenderbuffer);
 
-        const GLuint colourTexture = Texture(surface->image(), colourOwner, refusal);
+        const GLuint colourTexture = Texture(surface->image(), colourOwner, refusal, true);
         if (colourTexture == 0) {
                 if (refusal.empty()) refusal = "a render-target format GLES cannot store";
                 return 0;

@@ -231,6 +231,8 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		stage.AlphaArgument0 = D3DTA_CURRENT;
 		stage.TextureCoordinateIndex = 0;
 		stage.TextureBound = false;
+		stage.Constant = 0;
+		stage.ResultArgument = D3DTA_CURRENT;
 		description.StageCount = 1;
 		return;
 	}
@@ -251,6 +253,8 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		stage.AlphaArgument2 = ts[D3DTSS_ALPHAARG2];
 		stage.TextureCoordinateIndex = ts[D3DTSS_TEXCOORDINDEX];
 		stage.TextureBound = Textures[index] != NULL;
+		stage.Constant = ts[D3DTSS_CONSTANT];
+		stage.ResultArgument = ts[D3DTSS_RESULTARG];
 		description.StageCount = index + 1;
 	}
 }

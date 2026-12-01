@@ -26,6 +26,7 @@
 #define GLESSTATE_H
 
 #include "GlesApi.h"
+#include "Platform/D3D9Posix.h"
 
 #include <map>
 #include <stddef.h>
@@ -44,6 +45,8 @@ public:
         void BlendEnabled(bool enabled);
         void BlendFuncSeparate(GLenum source, GLenum destination, GLenum sourceAlpha, GLenum destinationAlpha);
         void BlendEquationSeparate(GLenum equation, GLenum alphaEquation);
+        /// D3DRS_BLENDFACTOR: the constant colour the BLENDFACTOR modes read.
+        void BlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
         void DepthTest(bool enabled);
         void DepthFunc(GLenum function);
         void DepthMask(bool write);
@@ -186,6 +189,7 @@ private:
         {
                 KNOWN_BLEND_FUNC = 0,
                 KNOWN_BLEND_EQUATION,
+                KNOWN_BLEND_COLOUR,
                 KNOWN_DEPTH_FUNCTION,
                 KNOWN_DEPTH_WRITE,
                 KNOWN_STENCIL_FUNCTION,
@@ -216,6 +220,7 @@ private:
 
         GLenum BlendSource, BlendDestination, BlendSourceAlpha, BlendDestinationAlpha;
         GLenum BlendEquation, BlendAlphaEquation;
+        GLfloat BlendColourRed, BlendColourGreen, BlendColourBlue, BlendColourAlpha;
         GLenum DepthFunction;
         bool DepthWrite;
         GLenum StencilFunction;
@@ -263,5 +268,17 @@ private:
         unsigned TargetSwitches;
         unsigned SamplerMades;
 };
+
+// --- D3D9 state translation ------------------------------------------------------------
+// Pure translation from D3D9 state values to GLES enums.  False means the value has no exact
+// GLES equivalent; callers report that rather than substituting a default silently.
+bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor);
+bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
+bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
+bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
+bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
+bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
+/// D3DZB_FALSE/TRUE are exact; D3DZB_USEW has no GLES equivalent.
+bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled);
 
 #endif // GLESSTATE_H

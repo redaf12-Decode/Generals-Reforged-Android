@@ -59,6 +59,10 @@ struct CombinerStage
 	FixedFunctionValue AlphaArgument2;
 	FixedFunctionValue TextureCoordinateIndex;
 	bool  TextureBound;
+	/// D3DTSS_CONSTANT: the colour a D3DTA_CONSTANT argument reads.
+	FixedFunctionValue Constant;
+	/// D3DTSS_RESULTARG: D3DTA_CURRENT or D3DTA_TEMP.
+	FixedFunctionValue ResultArgument;
 };
 
 // What a draw asks the combiners to compute.  Stages past StageCount are not read.
