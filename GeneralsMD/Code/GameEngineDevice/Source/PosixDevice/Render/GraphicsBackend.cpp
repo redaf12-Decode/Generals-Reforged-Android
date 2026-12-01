@@ -4,7 +4,9 @@
 // The backend selection.  See GraphicsBackend.h.
 
 #include "GraphicsBackend.h"
+#ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesContext.h"
+#endif
 
 #include <SDL3/SDL.h>
 
@@ -80,7 +82,9 @@ bool Graphics_Backend_Wants_OpenGL()
 
 void Graphics_Backend_Prepare_Window()
 {
+#ifdef ZH_RENDERER_GLES_ONLY
         if (Graphics_Backend_Wants_OpenGL()) {
                 GlesContext::Set_Window_Attributes();
         }
+#endif
 }

@@ -21,7 +21,9 @@
 
 #include "PosixDevice9.h"
 #include "GraphicsBackend.h"
+#ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesDirect3D9.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,9 +46,6 @@ IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
 #ifdef ZH_RENDERER_GLES_ONLY
 	return Gles_Create_Direct3D9();
 #else
-	if (Graphics_Backend_Selected() == GraphicsBackendKind::GLES) {
-		return Gles_Create_Direct3D9();
-	}
 	return new PosixDirect3D9();
 #endif
 }

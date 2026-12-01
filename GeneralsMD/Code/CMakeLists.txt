@@ -1636,8 +1636,10 @@ if(ZH_PLATFORM_POSIX)
   target_link_libraries(d3dx_assemble_stub_selfcheck PRIVATE d3dx9runtime)
   add_test(NAME d3dx_assemble_stub_selfcheck COMMAND d3dx_assemble_stub_selfcheck)
 
-  # ---- posixd3d9: the device, in the place d3d9.lib has on Windows -----------------------------------
+  # ---- posixd3d9: the Vulkan/SDL_GPU device, in the place d3d9.lib has on Windows --------------------
   file(GLOB_RECURSE POSIXD3D9_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/*.cpp)
+  # Exclude GLES-only sources: they belong to gles_backend, not the Vulkan backend.
+  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/Gles[A-Z][^/]*\\.cpp$")
   # Hazard clouds bridge the scene and SDL device; keep that bridge above the
   # D3D compatibility library so low-level device tests stay independent.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlHazardCloud[^/]*\\.cpp$")

@@ -6,7 +6,9 @@
 #include "GraphicsProbe.h"
 
 #include "GraphicsBackend.h"
+#ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesProbe2D.h"
+#endif
 #include "PosixDevice9.h"
 
 #include <SDL3/SDL.h>
@@ -143,6 +145,7 @@ bool Probe_Textured_Draw(IDirect3DDevice9 *device, std::string &stage, std::stri
 /// screen the player never saw.
 bool Probe_2D_Cases(IDirect3DDevice9 *device, std::string &stage, std::string &error, std::string &passed)
 {
+#ifdef ZH_RENDERER_GLES_ONLY
         struct Vertex
         {
                 float x, y, z, w;
@@ -352,6 +355,14 @@ bool Probe_2D_Cases(IDirect3DDevice9 *device, std::string &stage, std::string &e
         colour->Release();
         target->Release();
         return allPassed;
+#else
+        // Vulkan/SDL_GPU backend: no GLES fixed-function emulation to test
+        (void)device;
+        (void)stage;
+        (void)error;
+        passed = "\n2d: skipped (Vulkan backend)";
+        return true;
+#endif
 }
 
 /// Draws into a render-target texture and reads the result back.  A cleared grey is used because
