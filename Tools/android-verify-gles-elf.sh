@@ -90,7 +90,9 @@ if [ -n "$APK" ]; then
       bad "APK bundles $forbidden (system/forbidden library)"
     fi
   done
-  printf '%s\n' "$entries" | grep -q '/libmain.so$' && ok "APK carries libmain.so" || bad "APK has no libmain.so"
+  # This app's launcher is NativeActivity, not SDLActivity's default libmain: the engine's
+  # SDL_main lives in libgenerals.so (EngineLibraries.presentIn).
+  printf '%s\n' "$entries" | grep -q '/libgenerals.so$' && ok "APK carries libgenerals.so" || bad "APK has no libgenerals.so"
 fi
 
 exit "$fail"
