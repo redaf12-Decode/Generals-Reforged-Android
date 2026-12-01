@@ -98,7 +98,30 @@ probe, Android storage.
 
 ## 4. CI
 
-`Build Android APK` on `Kilo/dist-code-link-fix`: recorded below with the commit it validated.
+`Build Android APK`, run
+[46550306619](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/46550306619)
+on `Kilo/dist-code-link-fix`, commit `2551567`: **success** — arm64-v8a native library compiled, ELF
+and runtime-dependency checks, every host suite below, APK packaged and its manifest/ABI validated.
+
+What the run itself printed:
+
+```
+Run the GLES state host tests                 OK 46 checks passed
+Run the GLES program cache host tests         GLES program cache checks OK: the key, the cache and the draw path agree
+Run the GLES texture-coordinate host tests    OK 81 checks passed
+Run the GLES texture storage host tests       OK 94 checks passed
+Run the GLES texture-unit binding tests       GLES stage binding checks OK: resolved first, bound second
+                                              OK 22 checks passed
+Run the GLES mip-level host tests             OK 25 checks passed
+Run the GLES profiler host tests              GLES profiler checks OK: the phases, the order and the first swap agree
+                                              OK 36 checks passed
+Run the GLES draw-path cost tests             OK 78 checks passed
+Run the first-frame milestone host tests      OK 41 checks passed
+Run the 2D probe host tests                   OK 61 checks passed
+```
+
+The two new steps run before the APK is packaged, so a regression in either fails the build rather
+than shipping.
 
 ## 5. Device-only behaviour that remains unverified
 
