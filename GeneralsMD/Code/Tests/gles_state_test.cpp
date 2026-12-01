@@ -47,6 +47,10 @@ enum Call
         CALL_ActiveTexture,
         CALL_BindTexture,
         CALL_TexParameteri,
+        CALL_GenSamplers,
+        CALL_BindSampler,
+        CALL_SamplerParameteri,
+        CALL_DeleteSamplers,
         CALL_Count
 };
 
@@ -66,6 +70,11 @@ GLenum g_lastActiveTexture;
 GLenum g_lastBoundTextureName;
 GLenum g_lastTexParameterPname;
 GLint g_lastTexParameterValue;
+GLuint g_nextSamplerName = 500;
+GLuint g_lastSamplerName;
+GLuint g_lastBindSamplerUnit, g_lastBindSamplerName;
+GLenum g_lastSamplerPname;
+GLint g_lastSamplerValue;
 GLenum g_lastBindBufferTarget;
 GLuint g_lastBindBufferName;
 GLint g_lastAttributeLocation;
@@ -160,6 +169,27 @@ void mock_TexParameteri(GLenum, GLenum pname, GLint value)
         g_lastTexParameterPname = pname;
         g_lastTexParameterValue = value;
 }
+void mock_GenSamplers(GLsizei count, GLuint *names)
+{
+        note(CALL_GenSamplers);
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = g_nextSamplerName++;
+        }
+}
+void mock_BindSampler(GLuint unit, GLuint sampler)
+{
+        note(CALL_BindSampler);
+        g_lastBindSamplerUnit = unit;
+        g_lastBindSamplerName = sampler;
+}
+void mock_SamplerParameteri(GLuint sampler, GLenum pname, GLint value)
+{
+        note(CALL_SamplerParameteri);
+        g_lastSamplerName = sampler;
+        g_lastSamplerPname = pname;
+        g_lastSamplerValue = value;
+}
+void mock_DeleteSamplers(GLsizei, const GLuint *) { note(CALL_DeleteSamplers); }
 void mock_EnableVertexAttribArray(GLuint) {}
 void mock_DisableVertexAttribArray(GLuint) {}
 void mock_VertexAttribPointer(GLuint location, GLint, GLenum, GLboolean, GLsizei stride, const void *)
@@ -212,6 +242,10 @@ GlesApi mock_api()
         api.ActiveTexture = mock_ActiveTexture;
         api.BindTexture = mock_BindTexture;
         api.TexParameteri = mock_TexParameteri;
+        api.GenSamplers = mock_GenSamplers;
+        api.BindSampler = mock_BindSampler;
+        api.SamplerParameteri = mock_SamplerParameteri;
+        api.DeleteSamplers = mock_DeleteSamplers;
         api.EnableVertexAttribArray = mock_EnableVertexAttribArray;
         api.DisableVertexAttribArray = mock_DisableVertexAttribArray;
         api.VertexAttribPointer = mock_VertexAttribPointer;
@@ -324,7 +358,8 @@ void test_changes_are_not_hidden()
         expect((unsigned)g_lastDepthMask, GL_FALSE, "the depth-write change reaches the driver");
 }
 
-// Texture binds are per unit and per object, and the parameters are object state.
+// Texture binds are per unit and per object; the filters and wrap modes are sampler objects, one per
+// combination and shared by every unit that asks for it.
 void test_texture_cache()
 {
         reset_counters();
@@ -337,7 +372,9 @@ void test_texture_cache()
         }
         expect(calls(CALL_BindTexture), 1, "the same texture on the same unit binds once");
         expect(calls(CALL_ActiveTexture), 1, "the active unit is set once");
-        expect(calls(CALL_TexParameteri), 4, "the four sampler parameters are set once");
+        expect(calls(CALL_GenSamplers), 1, "one sampler object for one combination");
+        expect(calls(CALL_SamplerParameteri), 4, "its four parameters are set once");
+        expect(calls(CALL_BindSampler), 1, "and it is bound to the unit once");
 
         // A second unit wants the same object: one more unit switch, one more bind.
         state.BindTexture2D(1, 7);
@@ -353,14 +390,63 @@ void test_texture_cache()
                 state.BindTexture2D(0, 9);
         }
         expect(calls(CALL_BindTexture), 200, "alternating objects bind every time");
+}
 
-        // Parameters belong to the object: a different object with the same values is configured.
+// The point of a sampler object: two stages of one draw asking for different filters of the same
+// texture both get what they asked for, which one texture object could not express.
+void test_sampler_separates_stages()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        const GLuint linear = g_lastBindSamplerName;
+        reset_counters();
+        state.TextureParameters(1, 7, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+        expect(calls(CALL_GenSamplers), 1, "a second combination makes a second sampler");
+        expect_true(g_lastBindSamplerName != linear, "the second stage gets a different sampler");
+
+        // Asking again for the first combination finds the same object: nothing is made.
         reset_counters();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
-        expect(calls(CALL_TexParameteri), 0, "the same object with the same parameters is not re-sent");
-        state.TextureParameters(0, 9, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_GenSamplers), 0, "a known combination is reused");
+        expect(calls(CALL_BindSampler), 0, "and unit 0 still holds it, so binding it again is skipped");
+
+        // An empty stage clears the unit's sampler rather than leaving the last draw's.
+        reset_counters();
+        state.TextureParameters(0, 0, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_BindSampler), 0, "an empty stage binds nothing");
+        state.Clear_Sampler(0);
+        expect(calls(CALL_BindSampler), 1, "and clearing it binds sampler 0");
+        state.Clear_Sampler(0);
+        expect(calls(CALL_BindSampler), 1, "a cleared unit stays cleared");
+
+        // Release deletes every sampler once.
+        reset_counters();
+        state.Release_Samplers();
+        expect(calls(CALL_DeleteSamplers), 2, "both samplers are deleted");
+        expect(state.Samplers_Made(), 2, "and the count of what was made does not change");
+}
+
+// The texture object keeps its own parameters: what it samples with when no sampler is bound.
+void test_texture_object_parameters()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        state.Texture_Object_Parameters(7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
         expect(calls(CALL_TexParameteri), 4, "a new object is configured");
-        state.TextureParameters(0, 9, GL_NEAREST, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        state.Texture_Object_Parameters(7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 4, "the same object with the same parameters is not re-sent");
+
+        reset_counters();
+        state.Texture_Object_Parameters(9, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 4, "a different object is configured");
+        state.Texture_Object_Parameters(9, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(calls(CALL_TexParameteri), 4, "and only once");
+        state.Texture_Object_Parameters(9, GL_NEAREST, GL_LINEAR, GL_REPEAT, GL_REPEAT);
         expect(calls(CALL_TexParameteri), 5, "only the parameter that changed is re-sent");
         expect((unsigned)g_lastTexParameterPname, GL_TEXTURE_MIN_FILTER,
                 "the changed parameter is the one sent");
@@ -466,6 +552,8 @@ int main()
         test_state_is_applied_once();
         test_changes_are_not_hidden();
         test_texture_cache();
+        test_sampler_separates_stages();
+        test_texture_object_parameters();
         test_attribute_cache();
         test_binding_cache();
         test_reset_forgets_everything();

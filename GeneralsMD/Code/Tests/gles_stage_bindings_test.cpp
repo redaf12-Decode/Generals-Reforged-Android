@@ -92,16 +92,16 @@ static void Bind_One_At_A_Time(StageSource *sources, unsigned count, GlesTexture
         }
 }
 
-/// The code as it is: resolve every stage, then bind every stage.
+/// The code as it is: resolve every stage, then bind every stage.  A stage the draw leaves empty is
+/// still recorded, with no name: phase B then clears its unit instead of leaving the previous draw's
+/// texture there, which is what the device's GlesDevice9::Bind_Textures does.
 static void Bind_In_Two_Phases(StageSource *sources, unsigned count, GlesTextureUnits &units,
         GlesStageBindings &bindings)
 {
         bindings.Clear();
         for (unsigned stage = 0; stage < count; ++stage) {
                 const GLuint name = Resolve(sources[stage], units);
-                if (name != 0) {
-                        bindings.Set((GLint)stage, name, Sampler(0x2600 + (GLint)stage));
-                }
+                bindings.Set((GLint)stage, name, Sampler(0x2600 + (GLint)stage));
         }
         bindings.Apply(units);
 }
@@ -156,15 +156,17 @@ int main()
                 check(units.Bound[2] == 300, "and unit 2 is untouched");
         }
 
-        // --- a stage with no texture is not bound, and does not disturb the others ---------------
+        // --- a stage with no texture is cleared, and does not disturb the others -----------------
         {
                 StageSource sources[3] = { { 100, true }, { 0, false }, { 300, true } };
                 RecordingUnits units;
+                units.Bound[1] = 999;   // the previous draw's texture on stage 1
                 GlesStageBindings bindings;
                 Bind_In_Two_Phases(sources, 3, units, bindings);
-                check(bindings.Resolved() == 2, "a stage without a texture is not recorded");
+                check(bindings.Resolved() == 3, "an empty stage is recorded too");
+                check(bindings.Name_Of(1) == 0, "with no name, so phase B clears the unit");
                 check(units.Bound[0] == 100, "unit 0 holds stage 0");
-                check(units.Bound[1] == 0, "unit 1 was never bound by this draw");
+                check(units.Bound[1] == 0, "unit 1 no longer holds the previous draw's texture");
                 check(units.Bound[2] == 300, "unit 2 holds stage 2");
         }
 

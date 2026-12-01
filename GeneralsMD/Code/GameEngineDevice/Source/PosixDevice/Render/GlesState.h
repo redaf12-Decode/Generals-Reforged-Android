@@ -71,8 +71,20 @@ public:
         void ActiveTexture(GLint unit);
         /// Binds `name` to `unit` as a 2D texture, making the unit current.
         void BindTexture2D(GLint unit, GLuint name);
-        /// Applies the four sampler parameters to a texture object, each only when it changed.
+        /// The sampler object for one combination of filters and wrap modes, made on first use and shared
+        /// by every unit that asks for the same combination, then bound to `unit`.  D3D9's sampler state is
+        /// per stage and per texture independently; a texture object holds one set of parameters, so with
+        /// only texture-side state two stages asking for different filters of one texture cannot both be
+        /// honoured.  A sampler object per combination is that separation.
         void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+        /// The four texels-a-texture-object parameters, set once when the object is made: what it samples
+        /// as when no sampler is bound to its unit.
+        void Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+        /// Deletes every sampler object, for the teardown of a context that is still current.
+        void Release_Samplers();
+        /// Leaves `unit` with no sampler object, so its texture's own parameters are what it samples with.
+        /// A stage the draw left empty is cleared this way instead of keeping the previous draw's sampler.
+        void Clear_Sampler(GLint unit);
 
         // --- vertex input ------------------------------------------------------------------
         void EnableVertexAttribute(GLuint location, bool enabled);
@@ -87,6 +99,7 @@ public:
         void ForgetBuffer(GLuint name);
         void ForgetFramebuffer(GLuint name);
         void ForgetProgram(GLuint name);
+        void ForgetSampler(GLuint name);
 
         /// Everything goes unknown, but the cache keeps its counters.
         void Forget_All_Bindings();
@@ -102,6 +115,8 @@ public:
         unsigned Texture_Binds() const { return TextureBinds; }
         unsigned Unit_Switches() const { return UnitSwitches; }
         unsigned Program_Switches() const { return ProgramSwitches; }
+        /// Sampler objects made so far: a shared one is not made twice.
+        unsigned Samplers_Made() const { return SamplerMades; }
         unsigned Target_Switches() const { return TargetSwitches; }
         void Reset_Counters();
 
@@ -121,6 +136,21 @@ private:
         bool Known_Bit(unsigned bit) const { return (Known & (1u << bit)) != 0; }
         void Mark_Known(unsigned bit) { Known |= 1u << bit; }
 
+        /// One sampler object's state, packed into the key that finds it again.
+        struct SamplerKey
+        {
+                GLint MinFilter;
+                GLint MagFilter;
+                GLint WrapS;
+                GLint WrapT;
+                bool operator<(const SamplerKey &other) const
+                {
+                        if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
+                        if (MagFilter != other.MagFilter) return MagFilter < other.MagFilter;
+                        if (WrapS != other.WrapS) return WrapS < other.WrapS;
+                        return WrapT < other.WrapT;
+                }
+        };
         struct TextureEntry
         {
                 GLint MinFilter;
@@ -218,6 +248,10 @@ private:
         bool TextureUnitKnown[TEXTURE_UNITS];
 
         std::map<GLuint, TextureEntry> Textures;        // per texture object, not per unit
+        std::map<SamplerKey, GLuint> Samplers;           // one object per combination, shared by every unit
+        std::map<GLuint, SamplerKey> SamplerStates;      // back the other way, for ForgetSampler
+        GLuint BoundSampler[TEXTURE_UNITS];
+        bool SamplerUnitKnown[TEXTURE_UNITS];
         AttributeEntry Attributes[ATTRIBUTE_SLOTS];
 
         unsigned Calls;
@@ -227,6 +261,7 @@ private:
         unsigned UnitSwitches;
         unsigned ProgramSwitches;
         unsigned TargetSwitches;
+        unsigned SamplerMades;
 };
 
 #endif // GLESSTATE_H

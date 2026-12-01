@@ -110,6 +110,10 @@ bool GlesApi_Load(GlesApi &api, char *error, size_t error_size)
         GLES_REQUIRED(TexParameteri, "glTexParameteri");
         GLES_REQUIRED(DeleteTextures, "glDeleteTextures");
         GLES_REQUIRED(GenerateMipmap, "glGenerateMipmap");
+        GLES_REQUIRED(GenSamplers, "glGenSamplers");
+        GLES_REQUIRED(DeleteSamplers, "glDeleteSamplers");
+        GLES_REQUIRED(BindSampler, "glBindSampler");
+        GLES_REQUIRED(SamplerParameteri, "glSamplerParameteri");
 
         GLES_REQUIRED(GenFramebuffers, "glGenFramebuffers");
         GLES_REQUIRED(BindFramebuffer, "glBindFramebuffer");

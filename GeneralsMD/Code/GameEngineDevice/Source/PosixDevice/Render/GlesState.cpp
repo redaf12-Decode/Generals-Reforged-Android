@@ -48,7 +48,8 @@ GlesState::GlesState(GlesApi &api) :
         PackAlignment(0),
         UnpackAlignment(0),
         Calls(0),
-        Suppressed(0)
+        Suppressed(0),
+        SamplerMades(0)
 {
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
                 UniformBlockKnown[block] = false;
@@ -86,11 +87,23 @@ void GlesState::Reset()
         // Texture parameters belong to the objects, not to the context, but the objects are gone with
         // it; forgetting them makes the next upload re-apply them rather than skip them.
         Textures.clear();
+        // The sampler objects died with the context.  Their names are forgotten, never deleted: a delete
+        // would reach into the new context with a name the old one made.
+        Samplers.clear();
+        SamplerStates.clear();
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                BoundSampler[unit] = 0;
+                SamplerUnitKnown[unit] = false;
+        }
 }
 
 void GlesState::Forget_All_Bindings()
 {
         Known = 0;
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                SamplerUnitKnown[unit] = false;
+                TextureUnitKnown[unit] = false;
+        }
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
                 UniformBlockKnown[block] = false;
         }
@@ -111,6 +124,7 @@ void GlesState::Reset_Counters()
         UnitSwitches = 0;
         ProgramSwitches = 0;
         TargetSwitches = 0;
+        SamplerMades = 0;
 }
 
 void GlesState::Set_Capability(GLenum capability, bool enabled, unsigned bit)
@@ -475,37 +489,46 @@ void GlesState::BindTexture2D(GLint unit, GLuint name)
 void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT)
 {
         if (name == 0) {
-                return;
-        }
-        TextureEntry &entry = Textures[name];
-        if (entry.Known && entry.MinFilter == minFilter && entry.MagFilter == magFilter && entry.WrapS == wrapS
-                && entry.WrapT == wrapT) {
+                // A stage with no texture samples nothing, so its sampler state decides nothing.
                 Note(false);
                 return;
         }
-        // Parameters are object state, so the object has to be bound to some unit to receive them.
-        BindTexture2D(unit, name);
-        if (!entry.Known || entry.MinFilter != minFilter) {
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
-                entry.MinFilter = minFilter;
-                ++Calls;
+        SamplerKey key;
+        key.MinFilter = minFilter;
+        key.MagFilter = magFilter;
+        key.WrapS = wrapS;
+        key.WrapT = wrapT;
+        GLuint sampler = 0;
+        std::map<SamplerKey, GLuint>::iterator it = Samplers.find(key);
+        if (it != Samplers.end()) {
+                sampler = it->second;
+        } else {
+                Api.GenSamplers(1, &sampler);
+                Api.SamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, minFilter);
+                Api.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, magFilter);
+                Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, wrapS);
+                Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, wrapT);
+                Samplers[key] = sampler;
+                SamplerStates[sampler] = key;
+                ++SamplerMades;
+                Calls += 4;
+                StateChanges += 4;
         }
-        if (!entry.Known || entry.MagFilter != magFilter) {
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
-                entry.MagFilter = magFilter;
+        if (unit < 0 || unit >= TEXTURE_UNITS) {
+                // Beyond the units the cache knows: bind it and count it, but cache nothing.
+                Api.BindSampler((GLuint)unit, sampler);
                 ++Calls;
+                ++StateChanges;
+                return;
         }
-        if (!entry.Known || entry.WrapS != wrapS) {
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
-                entry.WrapS = wrapS;
-                ++Calls;
+        if (SamplerUnitKnown[unit] && BoundSampler[unit] == sampler) {
+                Note(false);
+                return;
         }
-        if (!entry.Known || entry.WrapT != wrapT) {
-                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
-                entry.WrapT = wrapT;
-                ++Calls;
-        }
-        entry.Known = true;
+        Api.BindSampler((GLuint)unit, sampler);
+        BoundSampler[unit] = sampler;
+        SamplerUnitKnown[unit] = true;
+        Note(true);
 }
 
 void GlesState::EnableVertexAttribute(GLuint location, bool enabled)
@@ -604,6 +627,93 @@ void GlesState::ForgetFramebuffer(GLuint name)
         if (Known_Bit(KNOWN_FRAMEBUFFER) && Framebuffer == name) {
                 Known &= ~(1u << KNOWN_FRAMEBUFFER);
         }
+}
+
+void GlesState::ForgetSampler(GLuint name)
+{
+        std::map<GLuint, SamplerKey>::iterator state = SamplerStates.find(name);
+        if (state != SamplerStates.end()) {
+                Samplers.erase(state->second);
+                SamplerStates.erase(state);
+        }
+        for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                if (SamplerUnitKnown[unit] && BoundSampler[unit] == name) {
+                        SamplerUnitKnown[unit] = false;
+                }
+        }
+}
+
+void GlesState::Release_Samplers()
+{
+        for (std::map<SamplerKey, GLuint>::iterator it = Samplers.begin(); it != Samplers.end(); ++it) {
+                GLuint name = it->second;
+                // Forget first: a delete whose name is still in the cache could see it handed out again.
+                for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
+                        if (SamplerUnitKnown[unit] && BoundSampler[unit] == name) {
+                                SamplerUnitKnown[unit] = false;
+                        }
+                }
+                if (Api.DeleteSamplers != NULL) {
+                        Api.DeleteSamplers(1, &name);
+                }
+        }
+        Samplers.clear();
+        SamplerStates.clear();
+}
+
+void GlesState::Clear_Sampler(GLint unit)
+{
+        if (unit < 0 || unit >= TEXTURE_UNITS) {
+                if (Api.BindSampler != NULL) {
+                        Api.BindSampler((GLuint)unit, 0);
+                        ++Calls;
+                        ++StateChanges;
+                }
+                return;
+        }
+        if (SamplerUnitKnown[unit] && BoundSampler[unit] == 0) {
+                Note(false);
+                return;
+        }
+        Api.BindSampler((GLuint)unit, 0);
+        BoundSampler[unit] = 0;
+        SamplerUnitKnown[unit] = true;
+        Note(true);
+}
+
+void GlesState::Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT)
+{
+        if (name == 0) {
+                return;
+        }
+        TextureEntry &entry = Textures[name];
+        if (entry.Known && entry.MinFilter == minFilter && entry.MagFilter == magFilter && entry.WrapS == wrapS
+                && entry.WrapT == wrapT) {
+                Note(false);
+                return;
+        }
+        BindTexture2D(0, name);
+        if (!entry.Known || entry.MinFilter != minFilter) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+                entry.MinFilter = minFilter;
+                ++Calls;
+        }
+        if (!entry.Known || entry.MagFilter != magFilter) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
+                entry.MagFilter = magFilter;
+                ++Calls;
+        }
+        if (!entry.Known || entry.WrapS != wrapS) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrapS);
+                entry.WrapS = wrapS;
+                ++Calls;
+        }
+        if (!entry.Known || entry.WrapT != wrapT) {
+                Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrapT);
+                entry.WrapT = wrapT;
+                ++Calls;
+        }
+        entry.Known = true;
 }
 
 void GlesState::ForgetProgram(GLuint name)

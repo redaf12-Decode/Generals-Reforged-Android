@@ -319,6 +319,16 @@ jobs:
           # GlesResources runs against a recording GLES, so every TexImage2D is logged with its level.
           bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh 2>&1 | tee logs/gles-texture-levels-tests.log
 
+      - name: Run the GLES resource-lifetime host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # A destroyed D3D9 resource takes its GL copy with it, and the allocator hands its address out
+          # again: the notification carries the resource's lifetime as well, so a frame's collection
+          # cannot delete the GL name of a texture that was made in the dead one's place.
+          bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh 2>&1 | tee logs/gles-resource-lifetime-tests.log
+
       - name: Run the GLES profiler host tests
         shell: bash
         run: |

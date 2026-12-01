@@ -20,10 +20,81 @@
 
 #include "PosixResources9.h"
 
+#include <atomic>
+#include <mutex>
 #include <new>
 #include <string.h>
+#include <vector>
 
 void (*posixResourceDestroyed)( const void *resource ) = NULL;
+
+//-------------------------------------------------------------------------------------------------
+// Destruction notifications
+//-------------------------------------------------------------------------------------------------
+
+/* One hook, any number of listeners.
+ *
+ * The hook is the older contract and belongs to whichever backend installed it (SdlResourceMirrors); it is
+ * called exactly as before.  The listener list is the contract a second consumer can use: registering is
+ * additive, so installing the GLES listener cannot disable the SDL one, and unregistering cannot disable
+ * anybody else's.  Delivery holds the lock, which is what makes unregistering wait for a delivery in flight
+ * without a hand-rolled counter; every listener only records the identity, so the hold is microseconds. */
+
+namespace
+{
+        std::mutex NoticesLock;
+        std::vector<PosixResourceListener *> Notices;
+        std::atomic<PosixResourceLifetime> LifetimeClock( 0 );
+}
+
+/** A number no other resource has.  Never 0, so 0 can mean "no resource" in a record. */
+PosixResourceLifetime posixResourceNextLifetime()
+{
+	return ++LifetimeClock;
+}
+
+bool PosixResource_Listen( PosixResourceListener *listener )
+{
+        if ( listener == NULL )
+                return false;
+        std::lock_guard<std::mutex> guard( NoticesLock );
+        for ( size_t i = 0; i < Notices.size(); ++i )
+                if ( Notices[i] == listener )
+                        return false;
+        Notices.push_back( listener );
+        return true;
+}
+
+void PosixResource_Unlisten( PosixResourceListener *listener )
+{
+        std::lock_guard<std::mutex> guard( NoticesLock );
+        for ( size_t i = 0; i < Notices.size(); ++i )
+        {
+                if ( Notices[i] == listener )
+                {
+                        Notices.erase( Notices.begin() + i );
+                        return;
+                }
+        }
+}
+
+/** Delivers one record to every listener.  The identity is the complete object's address (a dynamic_cast,
+        * not a reinterpret: a base subobject may not start at the same byte) unless the caller has a better
+        * one - a level surface's GL objects belong to its texture, so its notification names the texture. */
+static void notifyListeners( const void *identity, D3DRESOURCETYPE type, PosixResourceLifetime lifetime )
+{
+        std::lock_guard<std::mutex> guard( NoticesLock );
+        for ( size_t i = 0; i < Notices.size(); ++i )
+                Notices[i]->Resource_Destroyed( identity, type, lifetime );
+}
+
+template <typename T>
+static void notifyDestroyed( T *self, D3DRESOURCETYPE type, PosixResourceLifetime lifetime )
+{
+        if ( posixResourceDestroyed != NULL )
+                posixResourceDestroyed( self );
+        notifyListeners( dynamic_cast<const void *>( self ), type, lifetime );
+}
 
 //-------------------------------------------------------------------------------------------------
 // Surfaces (the formats and PosixImage itself are PosixImage.cpp)
@@ -36,7 +107,8 @@ static bool sameGuid( const D3D9PosixGuid &a, const D3D9PosixGuid &b )
 }
 
 PosixSurface9::PosixSurface9()
-	: m_container( NULL ), m_containerType( D3DRTYPE_SURFACE ), m_image( &m_ownImage ),
+	: m_lifetime( posixResourceNextLifetime() ), m_containerLifetime( 0 ), m_container( NULL ),
+		m_containerType( D3DRTYPE_SURFACE ), m_image( &m_ownImage ),
 		m_multisample( D3DMULTISAMPLE_NONE ), m_multisampleQuality( 0 ), m_references( 1 )
 {
 	m_info.usage = 0;
@@ -45,16 +117,16 @@ PosixSurface9::PosixSurface9()
 }
 
 PosixSurface9::PosixSurface9( IDirect3DBaseTexture9 *container, D3DRESOURCETYPE containerType, PosixImage *image,
-	const PosixResourceInfo &info )
-	: m_container( container ), m_containerType( containerType ), m_image( image ), m_info( info ),
+	const PosixResourceInfo &info, PosixResourceLifetime containerLifetime )
+	: m_lifetime( posixResourceNextLifetime() ), m_containerLifetime( containerLifetime ), m_container( container ),
+		m_containerType( containerType ), m_image( image ), m_info( info ),
 		m_multisample( D3DMULTISAMPLE_NONE ), m_multisampleQuality( 0 ), m_references( 0 )
 {
 }
 
 PosixSurface9::~PosixSurface9()
 {
-	if (m_container == NULL && posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_SURFACE, m_lifetime );
 }
 
 PosixSurface9 *PosixSurface9::createStandalone( unsigned int width, unsigned int height, D3DFORMAT format,
@@ -177,7 +249,7 @@ static void fillDesc( D3DSURFACE_DESC *desc, const PosixImage &image, const Posi
 }
 
 PosixTexture9::PosixTexture9()
-	: m_lod( 0 )
+	: m_lifetime( posixResourceNextLifetime() ), m_lod( 0 )
 {
 	m_info.usage = 0;
 	m_info.pool = D3DPOOL_MANAGED;
@@ -186,8 +258,7 @@ PosixTexture9::PosixTexture9()
 
 PosixTexture9::~PosixTexture9()
 {
-	if (posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_TEXTURE, m_lifetime );
 	for (size_t i = 0; i < m_surfaces.size(); ++i)
 	{
 		if (m_surfaces[i] != NULL)
@@ -257,7 +328,8 @@ RenderResult PosixTexture9::GetSurfaceLevel( unsigned int level, IDirect3DSurfac
 		return D3DERR_INVALIDCALL;
 	if (m_surfaces[level] == NULL)
 	{
-		m_surfaces[level] = new (std::nothrow) PosixSurface9( this, D3DRTYPE_TEXTURE, &m_levels[level], m_info );
+		m_surfaces[level] = new (std::nothrow) PosixSurface9( this, D3DRTYPE_TEXTURE, &m_levels[level], m_info,
+			m_lifetime );
 		if (m_surfaces[level] == NULL)
 			return POSIX_D3D_OUTOFMEMORY;
 	}
@@ -294,7 +366,7 @@ RenderResult PosixTexture9::AddDirtyRect( const RenderRect * )
 static const unsigned int CUBE_FACES = 6;
 
 PosixCubeTexture9::PosixCubeTexture9()
-	: m_levelCount( 0 ), m_lod( 0 )
+	: m_lifetime( posixResourceNextLifetime() ), m_levelCount( 0 ), m_lod( 0 )
 {
 	m_info.usage = 0;
 	m_info.pool = D3DPOOL_MANAGED;
@@ -303,8 +375,7 @@ PosixCubeTexture9::PosixCubeTexture9()
 
 PosixCubeTexture9::~PosixCubeTexture9()
 {
-	if (posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_CUBETEXTURE, m_lifetime );
 	for (size_t i = 0; i < m_surfaces.size(); ++i)
 	{
 		if (m_surfaces[i] != NULL)
@@ -389,7 +460,7 @@ RenderResult PosixCubeTexture9::GetCubeMapSurface( D3DCUBEMAP_FACES face, unsign
 	PosixSurface9 *&slot = m_surfaces[(unsigned int)face * m_levelCount + level];
 	if (slot == NULL)
 	{
-		slot = new (std::nothrow) PosixSurface9( this, D3DRTYPE_CUBETEXTURE, faceImage, m_info );
+		slot = new (std::nothrow) PosixSurface9( this, D3DRTYPE_CUBETEXTURE, faceImage, m_info, m_lifetime );
 		if (slot == NULL)
 			return POSIX_D3D_OUTOFMEMORY;
 	}
@@ -461,7 +532,7 @@ RenderResult PosixVolume9::UnlockBox()
 }
 
 PosixVolumeTexture9::PosixVolumeTexture9()
-	: m_lod( 0 )
+	: m_lifetime( posixResourceNextLifetime() ), m_lod( 0 )
 {
 	m_info.usage = 0;
 	m_info.pool = D3DPOOL_MANAGED;
@@ -470,8 +541,7 @@ PosixVolumeTexture9::PosixVolumeTexture9()
 
 PosixVolumeTexture9::~PosixVolumeTexture9()
 {
-	if (posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_VOLUMETEXTURE, m_lifetime );
 	for (size_t i = 0; i < m_volumes.size(); ++i)
 	{
 		if (m_volumes[i] != NULL)
@@ -642,8 +712,7 @@ RenderResult PosixBufferStorage::unlock()
 
 PosixVertexBuffer9::~PosixVertexBuffer9()
 {
-	if (posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_VERTEXBUFFER, m_lifetime );
 }
 
 PosixVertexBuffer9 *PosixVertexBuffer9::create( unsigned int length, RenderUInt32 usage, RenderUInt32 fvf, D3DPOOL pool )
@@ -698,8 +767,7 @@ RenderResult PosixVertexBuffer9::GetDesc( D3DVERTEXBUFFER_DESC *desc )
 
 PosixIndexBuffer9::~PosixIndexBuffer9()
 {
-	if (posixResourceDestroyed != NULL)
-		posixResourceDestroyed( this );
+	notifyDestroyed( this, D3DRTYPE_INDEXBUFFER, m_lifetime );
 }
 
 PosixIndexBuffer9 *PosixIndexBuffer9::create( unsigned int length, RenderUInt32 usage, D3DFORMAT format, D3DPOOL pool )

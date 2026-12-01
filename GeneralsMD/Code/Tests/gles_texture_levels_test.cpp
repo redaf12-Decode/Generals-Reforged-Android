@@ -239,13 +239,22 @@ int main()
         {
                 PosixTexture9 *texture = Make_Texture(8, 8, 2, 0);
                 std::string refusal;
+                // The blocks above released their textures and no frame ended since, so this frame ends
+                // all of them: each one's name is released exactly once, which is what a queue of
+                // addresses alone could not tell apart - they all reuse one address.
                 Reset_Log();
                 const GLuint name = resources.Texture(*texture, refusal);
                 check(name != 0, "the doomed texture has a GL name");
                 texture->Release();
                 check(Deleted.empty(), "destruction does not delete GL objects off the render thread");
                 resources.Collect_Dead();
-                check(Deleted.size() == 1 && Deleted[0] == name, "the GL texture goes at the next frame");
+                unsigned releases = 0;
+                for (size_t i = 0; i < Deleted.size(); ++i) {
+                        if (Deleted[i] == name) {
+                                ++releases;
+                        }
+                }
+                check(releases == 1, "the GL texture goes at the next frame, once");
 
                 PosixTexture9 *again = Make_Texture(8, 8, 2, 0);
                 Reset_Log();

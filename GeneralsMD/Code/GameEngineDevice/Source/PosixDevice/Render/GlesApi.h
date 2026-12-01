@@ -330,6 +330,15 @@ struct GlesApi
         void (*DeleteTextures)(GLsizei, const GLuint *);
         void (*GenerateMipmap)(GLenum);
 
+        // Sampler objects: core in GLES 3.0, so every context the renderer asks for has them.  The
+        // filters and wrap modes are sampler state, which is what lets two textures share one set and
+        // one texture be sampled two ways; a driver that did not export these could not give an ES 3.1
+        // context, so they are required rather than optional.
+        void (*GenSamplers)(GLsizei, GLuint *);
+        void (*DeleteSamplers)(GLsizei, const GLuint *);
+        void (*BindSampler)(GLuint, GLuint);
+        void (*SamplerParameteri)(GLuint, GLenum, GLint);
+
         // Framebuffers
         void (*GenFramebuffers)(GLsizei, GLuint *);
         void (*BindFramebuffer)(GLenum, GLuint);

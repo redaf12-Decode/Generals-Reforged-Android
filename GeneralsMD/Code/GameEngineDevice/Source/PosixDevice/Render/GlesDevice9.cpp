@@ -239,6 +239,8 @@ GlesDevice9::~GlesDevice9()
         Release_Back_Target();
         if (Gl.Valid()) {
                 GlesApi &api = Gl.Api();
+                // The sampler objects are the state cache's, and they die with the context.
+                State.Release_Samplers();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
                 if (VertexUniformBuffer != 0) api.DeleteBuffers(1, &VertexUniformBuffer);
                 if (PixelUniformBuffer != 0) api.DeleteBuffers(1, &PixelUniformBuffer);
@@ -413,7 +415,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         fprintf(stderr, "GlesDevice9: GLES context re-created, %s / %s (%s), all GL objects released\n",
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
         Report_Context_Ready("re-created");
-        // A new context has no objects; the caches hold names from the old one.
+        // A new context has no objects; the caches hold names from the old one, sampler names included.
         State.Reset();
         if (Shaders != NULL) Shaders->Release_All();
         if (Resources != NULL) Resources->Release_All();
@@ -616,6 +618,12 @@ struct Device_Texture_Units : GlesTextureUnits
         virtual void Bind(GLint unit, GLuint name) { State.BindTexture2D(unit, name); }
         virtual void Parameters(GLint unit, GLuint name, const GlesStageSampler &sampler)
         {
+                if (name == 0) {
+                        // A stage the draw left empty: no sampler object, so nothing of the previous
+                        // draw's sampler state is left sampling whatever was bound here before.
+                        State.Clear_Sampler(unit);
+                        return;
+                }
                 State.TextureParameters(unit, name, sampler.MinFilter, sampler.MagFilter, sampler.WrapS,
                         sampler.WrapT);
         }
@@ -655,13 +663,11 @@ void GlesDevice9::Bind_Textures(const GlesProgram &program)
                                         (posix->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0).Filtered;
                         }
                 }
-                if (name == 0) {
-                        // Nothing to sample: the unit keeps whatever the cache last bound to it, which
-                        // is what D3D9 does with a NULL stage too.
-                        continue;
-                }
+                // A stage the program samples but the draw leaves empty is still recorded, with no
+                // texture: phase B then clears the unit instead of leaving the previous draw's texture
+                // and sampler bound to it, which is how a stale stage used to be sampled by mistake.
                 const RenderUInt32 *sampler = SamplerStates[stage];
-                const bool mip = filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
+                const bool mip = name != 0 && filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
                 GlesStageSampler parameters;
                 parameters.MinFilter = (GLint)texture_filter(sampler[D3DSAMP_MINFILTER], mip);
                 parameters.MagFilter = (GLint)texture_filter(sampler[D3DSAMP_MAGFILTER], false);
@@ -899,7 +905,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("a draw with no stream 0");
                         return D3DERR_NOTAVAILABLE;
                 }
-                vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER);
+                vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER,
+						Gles_Owner(dynamic_cast<const void *>(buffer), buffer->lifetime()));
                 baseOffset = StreamOffsets[0];
         }
         for (unsigned i = 0; i < layout.Count; ++i) {
@@ -922,7 +929,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         return D3DERR_NOTAVAILABLE;
                 }
                 const GLenum type = desc.Format == D3DFMT_INDEX32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
-                const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER);
+                const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER,
+						Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()));
                 State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
                 const size_t indexSize = desc.Format == D3DFMT_INDEX32 ? 4 : 2;
                 const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
@@ -1335,7 +1343,7 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
                 }
                 readFramebuffer = framebuffer;
         }
-        const GLuint drawFramebuffer = Resources->Blit_Target(dest_image, refusal);
+        const GLuint drawFramebuffer = Resources->Blit_Target(dest_image, Gles_Owner_Of(to), refusal);
         if (drawFramebuffer == 0) {
                 return false;
         }

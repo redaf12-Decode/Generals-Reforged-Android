@@ -23,6 +23,7 @@
 #include "GlesState.h"
 #include "GlesTexture.h"
 #include "Platform/D3D9Posix.h"
+#include "PosixResources9.h"           // PosixResourceListener, PosixResourceLifetime
 
 #include <map>
 #include <mutex>
@@ -36,7 +37,32 @@ class PosixBufferStorage;
 class PosixSurface9;
 class IDirect3DSurface9;
 
-class GlesResources
+/// Who owns a GPU object: the POSIX object's complete address and the number it was given at
+/// construction.  A destruction notification names exactly this pair, so a record whose owner died can
+/// never be mistaken for a newer resource the allocator put at the same address, and a record for a newer
+/// resource can never be deleted by an older notification.
+struct Gles_Owner
+{
+        const void *Identity;
+        PosixResourceLifetime Lifetime;
+
+        Gles_Owner() : Identity(NULL), Lifetime(0) {}
+        Gles_Owner(const void *identity, PosixResourceLifetime lifetime) : Identity(identity), Lifetime(lifetime) {}
+        /// A GPU object with no owner (an image the renderer made for itself) is only released by
+        /// Release_All: no destruction notification will ever name it.
+        bool Valid() const { return Identity != NULL && Lifetime != 0; }
+        bool operator==(const Gles_Owner &other) const
+        {
+                return Identity == other.Identity && Lifetime == other.Lifetime;
+        }
+        bool operator!=(const Gles_Owner &other) const { return !(*this == other); }
+};
+
+/// The owner a surface's GPU objects belong to: the texture it is a level of, or the surface itself when it
+/// stands alone - exactly the pair the surface's destruction notification carries.
+Gles_Owner Gles_Owner_Of(PosixSurface9 *surface);
+
+class GlesResources : private PosixResourceListener
 {
 public:
         /// `state` is the device's one state cache: the uploads bind through it so the cache always
@@ -46,7 +72,8 @@ public:
 
         /// The GL texture for a 2D image (a texture level or a standalone surface's pixels), re-uploaded
         /// when the image's version changed.  0 with the reason for a format GLES cannot store.
-        GLuint Texture(PosixImage &image, std::string &refusal);
+        /// `owner` says whose image it is: its notification, or Release_All, is what releases the GL name.
+        GLuint Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal);
 
         /// The GL texture for a D3D9 texture's whole mip chain: every level it holds is uploaded, and the
         /// chain is made complete the way D3D9 makes it (AUTOGENMIPMAP, or the levels the loader gave).
@@ -57,8 +84,9 @@ public:
         bool Compressed_Textures() const { return S3TC; }
 
         /// The GL buffer for a vertex or index buffer's storage, re-uploaded when the version changed.
-        /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER.
-        GLuint Buffer(PosixBufferStorage &storage, GLenum target);
+        /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER, and `owner` is the D3D9 buffer object
+        /// (not its storage member, which is a different address in the same object).
+        GLuint Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner);
 
         /// Records that a draw has been issued that reads `storage`.  Until the next upload, a change
         /// to it has to re-specify the store instead of writing into it.
@@ -80,17 +108,20 @@ public:
         /// A framebuffer whose only attachment is `image`'s GL texture, for blitting into it.  Kept
         /// apart from Framebuffer() so a colour-only target never disturbs a draw target's depth
         /// attachment.  0 with the reason for a format or an incomplete framebuffer.
-        GLuint Blit_Target(PosixImage &image, std::string &refusal);
+        GLuint Blit_Target(PosixImage &image, const Gles_Owner &owner, std::string &refusal);
 
         /// Says the GL texture of `image` already holds what the CPU image holds, so the next bind
         /// does not upload it again.  Used after a GPU-side blit wrote the GL texture and the CPU copy
         /// was updated to match it.
         void Mark_Uploaded(PosixImage &image);
 
-        /// Drops entries whose CPU owner was destroyed.  Called at the start of a frame, on the thread
-        /// that owns the context: a texture can die on any thread, so the destructor only records it
-        /// (posixResourceDestroyed) and the GL texture goes here, where deleting is legal.
+        /// Releases every GL object whose CPU owner was destroyed.  Called at the start of a frame, on the
+        /// thread that owns the context: a resource can die on any thread, so the destructor only records
+        /// the notification (Resource_Destroyed) and the GL names go here, where deleting them is legal.
+        /// Each name is deleted exactly once, and each state-cache record of it is forgotten.
         void Collect_Dead();
+        /// Releases every GL object this library owns.  The context is still current when it runs, and the
+        /// caches are told about each name before it goes.
         void Release_All();
 
         unsigned Textures_Uploaded() const { return Uploads; }
@@ -104,17 +135,18 @@ private:
         struct TextureEntry
         {
                 GLuint Texture;
+                /// Whose image this is, and the lifetime that makes it that resource and no other.
+                Gles_Owner Owner;
                 /// Levels the last upload wrote, and the GL_TEXTURE_MAX_LEVEL set for it: a chain that
                 /// grew or shrank re-uploads whole, because the per-level snapshots no longer line up.
                 unsigned Levels;
                 unsigned MaxLevel;
-                /// The texture the entry belongs to, NULL for a bare image (a surface's pixels).
-                const void *Owner;
                 std::vector<uint32_t> LevelVersions;
         };
         struct BufferEntry
         {
                 GLuint Buffer;
+                Gles_Owner Owner;
                 uint32_t Version;
                 unsigned Length;
                 /// A draw issued this buffer since its last upload.  GL leaves the result undefined
@@ -130,16 +162,45 @@ private:
                 unsigned Width;
                 unsigned Height;
                 const IDirect3DSurface9 *DepthSurface;  // the D3D9 surface the depth was made for
+                /// The colour image the framebuffer attaches, and who owns each attachment: a texture's
+                /// level surface is not announced on its own, so its texture's notification has to find
+                /// this framebuffer by the owner, not by a surface pointer that dies with it.
+                const PosixImage *ColourImage;
+                Gles_Owner ColourOwner;
+                Gles_Owner DepthOwner;
+        };
+
+        /// One destruction notification, recorded on the thread that dropped the resource.
+        struct Notice
+        {
+                Gles_Owner Owner;
+                D3DRESOURCETYPE Type;
         };
 
         GlesApi &Api;
         GlesState &State;
         std::map<const PosixImage *, TextureEntry> Textures;
-        /// Which texture an entry belongs to, so a destroyed texture can be found by its own pointer.
-        std::map<const void *, const PosixImage *> Owners;
-        /// Textures destroyed since the last frame, drained by Collect_Dead on the render thread.
-        std::vector<const void *> Dead;
+        /// Every image with a GL texture, by owner identity: a texture owns its levels, a standalone
+        /// surface its own image.  The lifetime is the entry's own, so an entry left from a dead resource
+        /// at the same address is never selected.
+        std::multimap<const void *, const PosixImage *> Owners;
+        /// The most a frame's notifications can hold.  A queue that overflowed would leak GL names until
+        /// Release_All, so the cap is far above a frame's worth and a drop is counted and reported.
+        enum { MAXIMUM_DEFERRED = 65536 };
+        /// Notifications since the last frame, drained by Collect_Dead on the render thread.
+        std::vector<Notice> Dead;
         std::mutex DeadLock;
+        /// Releases one image's GL texture, its blit framebuffer, and any draw target whose colour
+        /// attachment is that image.  Safe to call for an image with nothing left: it does nothing.
+        void Drop_Image(const PosixImage *image);
+        /// Releases every GL name this library owns.  Collect_Dead and Release_All both use it.
+        void Release_Everything();
+        void Delete_Framebuffer(GLuint &framebuffer);
+        void Delete_Renderbuffer(GLuint &renderbuffer);
+        /// PosixResourceListener: records the notification and nothing more.  Called on the thread that
+        /// dropped the resource, without a GL context it may touch.
+        virtual void Resource_Destroyed(const void *identity, D3DRESOURCETYPE type,
+                PosixResourceLifetime lifetime);
         std::map<const PosixBufferStorage *, BufferEntry> Buffers;
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
         std::map<const PosixImage *, GLuint> BlitTargets;
@@ -148,11 +209,9 @@ private:
         /// The sampler swizzle that gives the D3D9 channel order back to a format GLES stores differently.
         void Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &storage);
         /// The shared upload of a level and, for a texture, the levels after it.
-        GLuint Chain(PosixTexture9 *texture, PosixImage &first, std::string &refusal);
-        /// posixResourceDestroyed while this library is the live one: records a dead owner, no GL calls.
-        static void Owner_Destroyed(const void *resource);
-        static GlesResources *Live;
+        GLuint Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal);
 
+	unsigned Dropped;
         bool S3TC;
         unsigned Uploads;
         unsigned UploadedBytes;
