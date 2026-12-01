@@ -14,6 +14,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
@@ -156,6 +157,17 @@ double now_seconds()
 {
         static const double frequency = (double)SDL_GetPerformanceFrequency();
         return (double)SDL_GetPerformanceCounter() / frequency;
+}
+
+const char *gl_error_name(GLenum error)
+{
+        switch (error) {
+        case GL_INVALID_ENUM: return "GL_INVALID_ENUM";
+        case GL_INVALID_VALUE: return "GL_INVALID_VALUE";
+        case GL_INVALID_OPERATION: return "GL_INVALID_OPERATION";
+        case GL_OUT_OF_MEMORY: return "GL_OUT_OF_MEMORY";
+        default: return "GL error";
+        }
 }
 
 } // namespace
@@ -584,8 +596,11 @@ void GlesDevice9::Apply_State()
         const float bias = *reinterpret_cast<const float *>(&state[D3DRS_DEPTHBIAS]);
         State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
 
-        // Viewport and depth range.
-        State.Viewport((GLint)Viewport.X, (GLint)Viewport.Y, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
+        // Viewport and depth range.  D3D9's viewport origin is top-left; GL's is bottom-left.
+        // Full-screen viewports (the common case) are unchanged by the flip, but a sub-viewport or a
+        // letterboxed target would otherwise move vertically.
+        const GLint viewportY = (GLint)FrameHeight - (GLint)Viewport.Y - (GLsizei)Viewport.Height;
+        State.Viewport((GLint)Viewport.X, viewportY, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
         State.DepthRange(Viewport.MinZ, Viewport.MaxZ);
 }
 
@@ -709,6 +724,33 @@ void GlesDevice9::Refuse(const std::string &reason)
         }
 }
 
+void GlesDevice9::Check_Gpu_Error(const char *where)
+{
+        GlesApi &api = Gl.Api();
+        if (api.GetError == NULL) {
+                return;
+        }
+        const char *site = where != NULL ? where : "unknown";
+        // The first few draws and presents are the ones that expose a bad format, attribute or
+        // framebuffer; after that this is opt-in so a release frame does not pay for a sync point.
+        static const bool all_sites = getenv("ZH_GLES_GPU_ERRORS") != NULL;
+        if (!all_sites && Draws >= 8 && PresentCount >= 8) {
+                return;
+        }
+        GLenum error = api.GetError();
+        if (error == GL_NO_ERROR) {
+                return;
+        }
+        unsigned &count = GpuErrors[site];
+        if (count == 0) {
+                fprintf(stderr, "GlesDevice9: %s (0x%04x) at %s\n", gl_error_name(error), (unsigned)error, site);
+        }
+        ++count;
+        // Drain the rest: a later site must report its own error, not this one's backlog.
+        while ((error = api.GetError()) != GL_NO_ERROR) {
+        }
+}
+
 bool GlesDevice9::Sample_Frame(std::string &text)
 {
         GlesApi &api = Gl.Api();
@@ -770,10 +812,14 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         // built while it has not fired.  Building it on every draw cost a snprintf and two string
         // allocations per draw, on the hottest path in the renderer, to be thrown away.
         if (!Milestones.Has_Fired(GlesStage::DrawRequested)) {
-                char details[192];
-                snprintf(details, sizeof(details), "fvf=0x%x prim=%u count=%u viewport=%ux%u %s", (unsigned)FVF,
-                        (unsigned)call.Type, call.PrimitiveCount, (unsigned)Viewport.Width,
-                        (unsigned)Viewport.Height, Milestones.Counters().c_str());
+                char details[256];
+                const unsigned streamStride = call.UserVertices != NULL ? call.UserStride : StreamStrides[0];
+                const unsigned streamOffset = call.UserVertices != NULL ? 0 : StreamOffsets[0];
+                snprintf(details, sizeof(details),
+                        "fvf=0x%x prim=%u count=%u viewport=%ux%u stride=%u offset=%u indexed=%u %s",
+                        (unsigned)FVF, (unsigned)call.Type, call.PrimitiveCount, (unsigned)Viewport.Width,
+                        (unsigned)Viewport.Height, streamStride, streamOffset, call.Indexed ? 1u : 0u,
+                        Milestones.Counters().c_str());
                 GlesMilestone requested;
                 if (Milestones.Once(GlesStage::DrawRequested, Current_Frame(), details, &requested)) {
                         Milestone(requested);
@@ -867,13 +913,14 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         Apply_State();
         Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants);
         Bind_Textures(program);
+        Check_Gpu_Error("draw-bind");
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
         // One bit per location the layout uses, computed with the layout: the per-draw question is
         // "which of the eight locations does this layout not use", and walking the attributes to
         // answer it made it eight times the layout's size, every draw.
-        for (GLuint location = 0; location < 8; ++location) {
+        for (GLuint location = 0; location < 9; ++location) {
                 if ((layout.UsedLocations & (1u << location)) == 0) {
                         State.EnableVertexAttribute(location, false);
                 }
@@ -946,6 +993,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         } else {
                 api.DrawArrays(mode, (GLint)call.StartVertex, (GLsizei)reads);
         }
+        Check_Gpu_Error(call.Indexed ? "draw-indexed" : "draw-arrays");
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
@@ -976,6 +1024,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 // The program's own key is its identity: two draws with the same key took the same
                 // pipeline, and a first draw on the wrong one is readable from this line.
                 details += program.Key.size() > 120 ? program.Key.substr(0, 120) + "..." : program.Key;
+                char identity[256];
+                snprintf(identity, sizeof(identity),
+                        " program_id=%u fvf=0x%x stride=%u base=%u prim=%u count=%u indexed=%u start=%u base_vertex=%d",
+                        (unsigned)program.Program, (unsigned)FVF, stride, baseOffset, (unsigned)call.Type,
+                        call.PrimitiveCount, call.Indexed ? 1u : 0u,
+                        call.Indexed ? (unsigned)call.StartIndex : (unsigned)call.StartVertex, (int)call.BaseVertex);
+                details += identity;
                 details += " ";
                 details += Milestones.Counters();
                 if (Milestones.Once(GlesStage::DrawSubmitted, Current_Frame(), details, &submitted)) {
@@ -1051,6 +1106,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 }
                 State.Scissor(left, top, right - left, bottom - top);
                 api.Clear(bits);
+                Check_Gpu_Error("clear");
         }
         State.ScissorTest(false);
         return D3D_OK;
@@ -1119,6 +1175,7 @@ RenderResult GlesDevice9::Present(const RenderRect *, const RenderRect *, Render
                 }
         }
         // After the present blit: the frame's counters include it.
+        Check_Gpu_Error("present");
         Collect_Counters();
         ++PresentCount;
         Gl.Swap();

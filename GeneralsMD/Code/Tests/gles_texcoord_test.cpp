@@ -189,6 +189,9 @@ void test_the_padding_is_the_one_the_texture_matrices_are_written_for()
         expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "a two-float set pads (u, v, 1, 0)");
         expect_no_text(text, "vec4(aTexCoord0, 0.0, 1.0)", "and never (u, v, 0, 1), which leaves every scroll at zero");
         expect_text(text, "generated0 = mul_rows(TextureMatrix[0], generated0);", "the stage matrix is applied");
+        expect_text(text, "dot(vec4(rows[0].x, rows[1].x, rows[2].x, rows[3].x), v)",
+                "the row-vector product transposes the stored rows");
+        expect_no_text(text, "dot(rows[0], v)", "the stored rows are not applied as column vectors");
         expect_no_text(text, "generated0.xy /=", "a transform that is not projected does not divide");
 
         // Four floats under COUNT2: only the first two are named, and the same padding follows.
@@ -299,6 +302,9 @@ void test_a_pretransformed_draw_is_carried()
         std::string text;
         expect(vertex_text(description, text), "a pretransformed draw with a texture transform is carried");
         expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "and its coordinate is padded the same way");
+        expect_text(text, "position.xy - ViewportInverse.zw - vec2(0.5)",
+                "the viewport origin and the D3D half-pixel are removed before the divide");
+        expect_text(text, "(position.z * 2.0 - 1.0) * w", "D3D's [0,1] depth becomes GL clip-space z");
 
         description.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 0;
         expect(vertex_text(description, text), "a pretransformed draw with a generated normal is carried");
@@ -319,6 +325,71 @@ CombinerDescription combiner_of(unsigned stages)
                 description.Stages[stage].TextureBound = true;
         }
         return description;
+}
+
+bool pixel_text(const CombinerDescription &description, std::string &text)
+{
+        std::string refusal;
+        if (!Gles_Fixed_Function_Pixel_GLSL(description, text, refusal)) {
+                printf("      refused: %s\n", refusal.c_str());
+                return false;
+        }
+        return true;
+}
+
+void test_point_size()
+{
+        std::string text;
+        VertexPipelineDescription points = vertex_of(
+                D3DFVF_XYZ | D3DFVF_PSIZE | D3DFVF_DIFFUSE | (1u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        expect(vertex_text(points, text), "a point-size vertex is carried");
+        expect_text(text, "layout(location = 8) in float aPointSize;", "as its own attribute");
+        expect_text(text, "gl_PointSize = clamp(aPointSize, PointSize.y, PointSize.z);",
+                "and drives gl_PointSize with the D3D9 size limits");
+
+        VertexPipelineDescription plain = vertex_of(
+                D3DFVF_XYZ | D3DFVF_DIFFUSE | (1u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        expect(vertex_text(plain, text), "a vertex without a point size is carried");
+        expect_no_text(text, "aPointSize", "and has no point-size attribute");
+        expect_text(text, "clamp(PointSize.x, PointSize.y, PointSize.z)",
+                "and uses the D3DRS_POINTSIZE constant");
+}
+
+void test_combiner_operations()
+{
+        CombinerDescription description = combiner_of(2);
+        std::string text;
+        expect(pixel_text(description, text), "a two-stage combiner is carried");
+        expect_text(text, "current.rgb = clamp(", "every stage clamps its colour result");
+        expect_text(text, "current.a = clamp(", "every stage clamps its alpha result");
+
+        // The operations the GLES caps advertise must all be generated, not refused.
+        description.Stages[0].ColourOperation = D3DTOP_MODULATEALPHA_ADDCOLOR;
+        description.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+        description.Stages[0].ColourArgument2 = D3DTA_CURRENT;
+        expect(pixel_text(description, text), "MODULATEALPHA_ADDCOLOR is carried");
+        expect_text(text, "stageC1.rgb + stageC1.a * stageC2.rgb", "and uses the D3D9 formula");
+
+        description.Stages[0].ColourOperation = D3DTOP_BLENDTEXTUREALPHAPM;
+        expect(pixel_text(description, text), "BLENDTEXTUREALPHAPM is carried");
+        expect_text(text, "stageC1.rgb + stageC2.rgb * (1.0 - stageTex.a)", "and is premultiplied");
+
+        description.Stages[0].ColourOperation = D3DTOP_DOTPRODUCT3;
+        description.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+        description.Stages[0].ColourArgument2 = D3DTA_CURRENT;
+        expect(pixel_text(description, text), "DOTPRODUCT3 is carried");
+        expect_text(text, "dot((stageC1).rgb * 2.0 - 1.0, (stageC2).rgb * 2.0 - 1.0)",
+                "the operands are remapped to signed values");
+        expect_text(text, "clamp(dot((stageC1).rgb", "and the dot is saturated");
+
+        description.Stages[0].ColourOperation = D3DTOP_MODULATE;
+        description.Stages[0].AlphaOperation = D3DTOP_DISABLE;
+        expect(pixel_text(description, text), "a disabled alpha operation is carried");
+        expect_text(text, "current.a = clamp(current.a, 0.0, 1.0);", "and keeps the previous alpha");
+
+        description.Stages[0].ColourOperation = D3DTOP_DISABLE;
+        expect(pixel_text(description, text), "a disabled colour operation is carried");
+        expect_text(text, "current.rgb = clamp(current.rgb, 0.0, 1.0);", "and keeps the previous colour");
 }
 
 /// Writes the programs a GLSL front end can check, so the shell script can run the validator on them.
@@ -356,6 +427,10 @@ unsigned write_programs(const char *directory)
         pretransformed.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
         vertices.push_back(pretransformed);
 
+        VertexPipelineDescription points = vertex_of(
+                D3DFVF_XYZ | D3DFVF_PSIZE | D3DFVF_DIFFUSE | (1u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        vertices.push_back(points);
+
         unsigned written = 0;
         for (size_t index = 0; index < vertices.size(); ++index) {
                 std::string text;
@@ -390,6 +465,33 @@ unsigned write_programs(const char *directory)
                 printf("FAIL the pixel generator refused a two-stage combiner: %s\n", refusal.c_str());
                 ++g_failures;
         }
+
+        // One fragment for each operation the caps advertise but the old generator refused, so the
+        // GLSL front end checks the new expressions too.
+        const RenderUInt32 operations[] = { D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_MODULATEALPHA_ADDCOLOR,
+                D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
+                D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_DOTPRODUCT3 };
+        for (unsigned index = 0; index < sizeof(operations) / sizeof(operations[0]); ++index) {
+                CombinerDescription operation = combiner_of(2);
+                operation.Stages[0].ColourOperation = operations[index];
+                operation.Stages[0].ColourArgument0 = D3DTA_CURRENT;
+                operation.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+                operation.Stages[0].ColourArgument2 = D3DTA_CURRENT;
+                if (!Gles_Fixed_Function_Pixel_GLSL(operation, text, refusal)) {
+                        printf("FAIL the pixel generator refused operation 0x%x: %s\n", operations[index],
+                                refusal.c_str());
+                        ++g_failures;
+                        continue;
+                }
+                char path[1024];
+                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, index + 1);
+                FILE *file = fopen(path, "w");
+                if (file != NULL) {
+                        fwrite(text.data(), 1, text.size(), file);
+                        fclose(file);
+                        ++written;
+                }
+        }
         return written;
 }
 
@@ -403,6 +505,8 @@ int main(int argc, char **argv)
         test_the_generated_modes();
         test_the_projection();
         test_a_pretransformed_draw_is_carried();
+        test_point_size();
+        test_combiner_operations();
 
         if (argc > 1) {
                 const unsigned written = write_programs(argv[1]);

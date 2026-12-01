@@ -86,12 +86,20 @@ std::string colour_argument(RenderUInt32 raw, bool alpha)
         return expr;
 }
 
+// The signed dot product D3D9's D3DTOP_DOTPRODUCT3 performs, saturated to [0,1].  D3D9 remaps both
+// operands from [0,1] to [-1,1], takes the dot, and replicates the saturated result to every channel.
+std::string dot3_expression(const std::string &a, const std::string &b)
+{
+        return "clamp(dot((" + a + ").rgb * 2.0 - 1.0, (" + b + ").rgb * 2.0 - 1.0), 0.0, 1.0)";
+}
+
 // The colour half of a texture-stage operation, on rgb.  Returns false for an operation the
 // generator does not carry.
 bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string &c1, const std::string &c2,
         std::string &expr, std::string &refusal)
 {
         switch (op) {
+        case D3DTOP_DISABLE: expr = "current.rgb"; return true;
         case D3DTOP_SELECTARG1: expr = c1 + ".rgb"; return true;
         case D3DTOP_SELECTARG2: expr = c2 + ".rgb"; return true;
         case D3DTOP_MODULATE: expr = "(" + c1 + ".rgb * " + c2 + ".rgb)"; return true;
@@ -106,7 +114,17 @@ bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string 
         case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, stageTex.a)"; return true;
         case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, TextureFactor.a)"; return true;
         case D3DTOP_BLENDCURRENTALPHA: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, previousAlpha)"; return true;
-        case D3DTOP_DOTPRODUCT3: expr = "vec3(dot(" + c1 + ".rgb, " + c2 + ".rgb))"; return true;
+        case D3DTOP_BLENDTEXTUREALPHAPM:
+                expr = "(" + c1 + ".rgb + " + c2 + ".rgb * (1.0 - stageTex.a))"; return true;
+        case D3DTOP_MODULATEALPHA_ADDCOLOR:
+                expr = "(" + c1 + ".rgb + " + c1 + ".a * " + c2 + ".rgb)"; return true;
+        case D3DTOP_MODULATECOLOR_ADDALPHA:
+                expr = "(" + c1 + ".rgb * " + c2 + ".rgb + " + c1 + ".a)"; return true;
+        case D3DTOP_MODULATEINVALPHA_ADDCOLOR:
+                expr = "((1.0 - " + c1 + ".a) * " + c2 + ".rgb + " + c1 + ".rgb)"; return true;
+        case D3DTOP_MODULATEINVCOLOR_ADDALPHA:
+                expr = "((vec3(1.0) - " + c1 + ".rgb) * " + c2 + ".rgb + " + c1 + ".a)"; return true;
+        case D3DTOP_DOTPRODUCT3: expr = "vec3(" + dot3_expression(c1, c2) + ")"; return true;
         case D3DTOP_MULTIPLYADD: expr = "(" + c1 + ".rgb + " + c2 + ".rgb * " + c0 + ".rgb)"; return true;
         case D3DTOP_LERP: expr = "mix(" + c2 + ".rgb, " + c1 + ".rgb, " + c0 + ".rgb)"; return true;
         default:
@@ -116,11 +134,15 @@ bool colour_operation(RenderUInt32 op, const std::string &c0, const std::string 
 }
 
 // The alpha operations read the second and third arguments only: D3D9's alpha blend takes its operand
-// from ALPHAARG1 and ALPHAARG2, and no operation names ALPHAARG0.
+// from ALPHAARG1 and ALPHAARG2, and no operation names ALPHAARG0.  For the four modulate-and-add
+// operations D3D9 leaves the alpha result undefined and the engine does not read it; keep ARG1 there
+// rather than inventing a colour-channel value.  DOTPRODUCT3 is handled by the caller, which has the
+// colour operands it needs.
 bool alpha_operation(RenderUInt32 op, const std::string &, const std::string &a1, const std::string &a2,
         std::string &expr, std::string &refusal)
 {
         switch (op) {
+        case D3DTOP_DISABLE: expr = "current.a"; return true;
         case D3DTOP_SELECTARG1: expr = a1; return true;
         case D3DTOP_SELECTARG2: expr = a2; return true;
         case D3DTOP_MODULATE: expr = "(" + a1 + " * " + a2 + ")"; return true;
@@ -135,6 +157,12 @@ bool alpha_operation(RenderUInt32 op, const std::string &, const std::string &a1
         case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + a2 + ", " + a1 + ", stageTex.a)"; return true;
         case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + a2 + ", " + a1 + ", TextureFactor.a)"; return true;
         case D3DTOP_BLENDCURRENTALPHA: expr = "mix(" + a2 + ", " + a1 + ", previousAlpha)"; return true;
+        case D3DTOP_BLENDTEXTUREALPHAPM: expr = "(" + a1 + " + " + a2 + " * (1.0 - stageTex.a))"; return true;
+        case D3DTOP_MODULATEALPHA_ADDCOLOR:
+        case D3DTOP_MODULATECOLOR_ADDALPHA:
+        case D3DTOP_MODULATEINVALPHA_ADDCOLOR:
+        case D3DTOP_MODULATEINVCOLOR_ADDALPHA:
+                expr = a1; return true;
         default:
                 refusal = "a texture-stage alpha operation the GLES generator does not carry";
                 return false;
@@ -178,6 +206,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         const RenderUInt32 fvf = description.FVF;
         const bool pretransformed = (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
         const bool has_normal = has_bit(fvf, D3DFVF_NORMAL);
+        const bool has_point_size = has_bit(fvf, D3DFVF_PSIZE);
         const bool has_diffuse = has_bit(fvf, D3DFVF_DIFFUSE);
         const bool has_specular = has_bit(fvf, D3DFVF_SPECULAR);
         const bool lighting = description.LightingEnabled && !pretransformed;
@@ -206,11 +235,13 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         append(text, "    vec4 FogParameters;\n");
         append(text, "    vec4 ViewportInverse;\n");
         append(text, "    vec4 LightFields[%u][7];\n", MAXIMUM_VERTEX_LIGHTS);
+        append(text, "    vec4 PointSize;\n");
         append(text, "};\n\n");
 
         // Inputs.
         append(text, "layout(location = 0) in %s aPosition;\n", pretransformed ? "vec4" : "vec3");
         if (has_normal && !pretransformed) append(text, "layout(location = 1) in vec3 aNormal;\n");
+        if (has_point_size) append(text, "layout(location = 8) in float aPointSize;\n");
         if (has_diffuse) append(text, "layout(location = 2) in vec4 aDiffuse;\n");
         if (has_specular) append(text, "layout(location = 3) in vec4 aSpecular;\n");
         for (unsigned set = 0; set < GlesTexCoord::Set_Count(fvf) && set < MAXIMUM_VERTEX_STAGES; ++set) {
@@ -226,8 +257,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         }
         append(text, "layout(location = %u) out float vFog;\n\n", LOC_FOG);
 
+        // D3D9 stores matrices by rows and applies them to row vectors: v' = v * M.  The uniform
+        // carries M's rows, so the product is transpose(M) * v.  Reading rows[i] as a row and taking
+        // dot(rows[i], v) computes M * v instead and transposes every transform, normal and texture
+        // matrix in the fixed-function pipeline.
         append(text, "vec4 mul_rows(vec4 rows[4], vec4 v) {\n");
-        append(text, "    return vec4(dot(rows[0], v), dot(rows[1], v), dot(rows[2], v), dot(rows[3], v));\n");
+        append(text, "    return vec4(dot(vec4(rows[0].x, rows[1].x, rows[2].x, rows[3].x), v),\n");
+        append(text, "                dot(vec4(rows[0].y, rows[1].y, rows[2].y, rows[3].y), v),\n");
+        append(text, "                dot(vec4(rows[0].z, rows[1].z, rows[2].z, rows[3].z), v),\n");
+        append(text, "                dot(vec4(rows[0].w, rows[1].w, rows[2].w, rows[3].w), v));\n");
         append(text, "}\n\n");
 
         append(text, "void main()\n{\n");
@@ -236,11 +274,20 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         if (pretransformed) {
                 append(text, "    float reciprocalW = (position.w == 0.0) ? 1.0 : position.w;\n");
                 append(text, "    float w = 1.0 / reciprocalW;\n");
-                append(text, "    vec2 normalised = position.xy * ViewportInverse.xy;\n");
-                append(text, "    gl_Position = vec4((normalised.x * 2.0 - 1.0) * w, (1.0 - normalised.y * 2.0) * w, position.z * w, w);\n");
+                // D3D9's XYZRHW x/y are absolute screen coordinates and z is in [0,1].
+                // ViewportInverse.zw carries the D3D viewport origin, and the half-pixel puts the
+                // sample at the pixel centre GL uses; GL clip z is 2z-1.  The Y negation puts D3D's
+                // top-left origin at GL's top edge.
+                append(text, "    vec2 viewportRelative = position.xy - ViewportInverse.zw - vec2(0.5);\n");
+                append(text, "    vec2 normalised = viewportRelative * ViewportInverse.xy;\n");
+                append(text, "    gl_Position = vec4((normalised.x * 2.0 - 1.0) * w, (1.0 - normalised.y * 2.0) * w,\n");
+                append(text, "                       (position.z * 2.0 - 1.0) * w, w);\n");
         } else {
                 append(text, "    gl_Position = mul_rows(WorldViewProjection, position);\n");
         }
+        // D3DFVF_PSIZE carries a per-vertex point size; without it D3D9 uses D3DRS_POINTSIZE.
+        // gl_PointSize is ignored for non-point primitives.
+        append(text, "    gl_PointSize = clamp(%s, PointSize.y, PointSize.z);\n", has_point_size ? "aPointSize" : "PointSize.x");
 
         // Vertex colours.
         if (has_diffuse) {
@@ -497,11 +544,17 @@ bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std:
                 if (!colour_operation(s.ColourOperation, "stageC0", "stageC1", "stageC2", colourExpr, refusal)) {
                         return false;
                 }
-                if (!alpha_operation(s.AlphaOperation, "stageA0", "stageA1", "stageA2", alphaExpr, refusal)) {
+                if (s.ColourOperation == D3DTOP_DOTPRODUCT3) {
+                        // DOTPRODUCT3 replicates its sum to alpha too, whatever ALPHAOP says.
+                        alphaExpr = dot3_expression("stageC1", "stageC2");
+                } else if (!alpha_operation(s.AlphaOperation, "stageA0", "stageA1", "stageA2", alphaExpr, refusal)) {
                         return false;
                 }
-                append(text, "        current.rgb = %s;\n", colourExpr.c_str());
-                append(text, "        current.a = %s;\n", alphaExpr.c_str());
+                // D3D9 clamps every stage before the next one reads D3DTA_CURRENT.  Carrying the raw
+                // arithmetic forward makes MODULATE2X/ADD/MULTIPLYADD too bright and SUBTRACT/ADDSIGNED
+                // too dark once a second stage reads them.
+                append(text, "        current.rgb = clamp(%s, 0.0, 1.0);\n", colourExpr.c_str());
+                append(text, "        current.a = clamp(%s, 0.0, 1.0);\n", alphaExpr.c_str());
                 append(text, "    }\n");
         }
 

@@ -119,6 +119,10 @@ private:
         bool Sample_Frame(std::string &text);
         /// A refusal from the draw path: the shared counter, and the first of each reason named once.
         void Refuse(const std::string &reason);
+        /// Drains and reports a GL error at a named site.  The first error of each site is printed;
+        /// later ones are counted.  Called only on the first few draws/presents unless
+        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.
+        void Check_Gpu_Error(const char *where);
 
         GlesContext Gl;
         /// The one state cache: every state change and binding in this backend goes through it.
@@ -187,6 +191,8 @@ private:
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;
+        /// GL errors seen at each diagnostic site; the value is the count, printed only on the first.
+        std::map<std::string, unsigned> GpuErrors;
 
         GlesMilestones Milestones;
         /// Counts the contexts this device has made current, so a recovery is not read as the first.

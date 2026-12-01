@@ -133,7 +133,7 @@ public:
         };
         struct Layout
         {
-                enum { MAXIMUM = 8 };
+                enum { MAXIMUM = 10 };
                 unsigned Count;
                 Attribute Attributes[MAXIMUM];
                 unsigned Stride;

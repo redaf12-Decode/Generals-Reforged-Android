@@ -270,6 +270,12 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         const double linkMs = (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
         LinkMs += linkMs;
         ++Built;
+        // One line per linked program, not per draw: the id and the key identify the program a
+        // FIRST_DRAW_SUBMITTED line names, and the block sizes catch a translator that dropped a
+        // uniform block.  Compile and link failures already carry the driver's info log above.
+        fprintf(stderr, "GlesShaders: program %s linked id=%u vertex_block=%d(%u) pixel_block=%d(%u)\n",
+                key.c_str(), (unsigned)program.Program, program.VertexBlock, program.VertexBlockBytes,
+                program.PixelBlock, program.PixelBlockBytes);
         if (Reporter != NULL) {
                 // Named once per build, which is rare: one variant that costs 40 ms is the thing a
                 // frame average hides.
@@ -390,6 +396,7 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
                 offset += 12;
         }
         if (fvf & D3DFVF_PSIZE) {
+                add(8, 1, GL_FLOAT, GL_FALSE, offset);
                 offset += 4;
         }
         if (fvf & D3DFVF_DIFFUSE) {

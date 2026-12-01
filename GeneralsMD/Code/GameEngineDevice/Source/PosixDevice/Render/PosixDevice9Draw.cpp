@@ -475,6 +475,15 @@ void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants
 	memcpy(&vertex.FogParameters[2], &RenderStates[D3DRS_FOGDENSITY], sizeof(float));
 	vertex.ViewportInverse[0] = Viewport.Width != 0 ? 1.0f / (float)Viewport.Width : 0.0f;
 	vertex.ViewportInverse[1] = Viewport.Height != 0 ? 1.0f / (float)Viewport.Height : 0.0f;
+	// D3D9's XYZRHW positions are absolute screen coordinates; the viewport origin is what turns
+	// them into the viewport-relative coordinates the clip-space conversion needs.  The GLES
+	// fixed-function generator reads these two components as ViewportInverse.zw; the HLSL/D3D11
+	// path ignores them and keeps its viewport-shift convention.
+	vertex.ViewportInverse[2] = (float)Viewport.X;
+	vertex.ViewportInverse[3] = (float)Viewport.Y;
+	vertex.PointSize[0] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE]);
+	vertex.PointSize[1] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE_MIN]);
+	vertex.PointSize[2] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE_MAX]);
 
 	// The enabled lights in the order Build_Vertex_Description packed them.  The attenuation and the
 	// spot cone as DX8Wrapper hands them to the Direct3D 11 backend: {a0, a1, a2, range} and

@@ -52,8 +52,9 @@ struct SdlVertexConstants
 	float MaterialPower[4];
 	float GlobalAmbient[4];
 	float FogParameters[4];			///< start, end, density
-	float ViewportInverse[4];		///< one over the viewport's width and height
+	float ViewportInverse[4];		///< .xy one over width/height; .zw D3D viewport origin
 	float LightFields[MAXIMUM_VERTEX_LIGHTS][VERTEX_REGISTERS_PER_LIGHT][4];	///< position, direction, diffuse, specular, attenuation, spot, ambient
+	float PointSize[4];			///< .x D3DRS_POINTSIZE when the FVF has no PSIZE; .y minimum
 };
 
 struct SdlPixelConstants
@@ -158,7 +159,7 @@ static_assert(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 1
 
 static_assert(sizeof(SdlVertexConstants) % 16 == 0 && sizeof(SdlPixelConstants) % 16 == 0,
 	"whole float4s, as std140 lays them out");
-static_assert(sizeof(SdlVertexConstants) == (3 + MAXIMUM_VERTEX_STAGES) * 64 + 8 * 16 + MAXIMUM_VERTEX_LIGHTS * VERTEX_REGISTERS_PER_LIGHT * 16,
+static_assert(sizeof(SdlVertexConstants) == (3 + MAXIMUM_VERTEX_STAGES) * 64 + 8 * 16 + MAXIMUM_VERTEX_LIGHTS * VERTEX_REGISTERS_PER_LIGHT * 16 + 16,
 	"the generated VertexPipeline block, field for field");
 
 #endif // SDLCONSTANTS_H

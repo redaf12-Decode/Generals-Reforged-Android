@@ -8,7 +8,8 @@ Date: 2026-12-01
 
 Scope: read-only inspection of the native D3D9-to-GLES backend. **No rendering code was
 changed in this phase.** This document records defects, their evidence, and proposed
-corrections. It does not declare the renderer fixed.
+corrections. It does not declare the renderer fixed. The repair phase that followed is
+recorded in §13; it changes only the shader/vertex-pipeline items listed there.
 
 ---
 
@@ -2011,3 +2012,51 @@ source-proven and sufficient on their own.
 Do not merge a "fix" that only makes initialization or the first draw succeed. The acceptance
 gate is a non-black, correctly oriented, correctly coloured frame sampled from the target
 that was actually presented, plus GL error cleanliness at the checked sites.
+
+
+---
+
+## 13. RAW 2 repair status (shader and vertex pipeline)
+
+This section records the changes made after the read-only audit. It is deliberately narrow:
+only defects in shader generation, shader failure handling, FVF/attribute conversion, and the
+transformed-vertex path were changed. Texture upload, render-target storage, clear masks,
+present target selection, readback and sizing (F-02..F-09, F-13..F-16) remain open.
+
+### 13.1 Changed findings
+
+| Finding | File / function | Correction | Test evidence |
+|---|---|---|---|
+| F-01 | `GlesProgramText.cpp`, `Gles_Fixed_Function_Vertex_GLSL`, `mul_rows` | D3D9 matrices are row-major and applied to row vectors (`v * M`). The uniform carries M's rows, so the generated helper now computes `transpose(M) * v` (`dot(vec4(rows[0].x, ...), v)`), not `M * v`. This also fixes `WorldView`, `NormalTransform` and every `TextureMatrix`. | `run_gles_texcoord_test.sh`: 105 text checks, and all generated vertex programs compile as GLSL ES 3.10 with `glslangValidator`. |
+| F-10 | `GlesProgramText.cpp`, `Gles_Fixed_Function_Pixel_GLSL` | Each stage's colour and alpha result is clamped to `[0,1]` before the next stage reads `D3DTA_CURRENT`, matching D3D9 stage semantics. | Two-stage combiner text checks; 14 generated programs compile. |
+| F-11 | `GlesProgramText.cpp`, `colour_operation` / `alpha_operation` | Added the five advertised operations the generator refused: `BLENDTEXTUREALPHAPM`, `MODULATEALPHA_ADDCOLOR`, `MODULATECOLOR_ADDALPHA`, `MODULATEINVALPHA_ADDCOLOR`, `MODULATEINVCOLOR_ADDALPHA`. Formulas match `ffshader.cpp` / `ffreference.cpp`. Added `D3DTOP_DISABLE` pass-through. `DOTPRODUCT3` now remaps both operands to `[-1,1]`, saturates the dot, and writes the result to alpha as D3D9 does. | Operation-specific text checks; one fragment per operation is compiled by `glslangValidator`. |
+| F-12 | `GlesProgramText.cpp`; `PosixDevice9Draw.cpp`, `Build_Constants`; `SdlConstants.h`; `GlesDevice9.cpp`, `Apply_State` | RHW x/y subtract `ViewportInverse.zw` (the D3D viewport origin) and the D3D half-pixel before the divide; z becomes `2z-1` in GL clip space. `ViewportInverse.zw` is now populated from `D3DVIEWPORT9.X/Y`; the GL viewport Y is flipped from D3D's top-left origin. | RHW text checks; viewport-origin assertion in `test_posix_draw_resolve.cpp`. |
+| F-17 | `GlesShaders.cpp`, `Vertex_Layout`; `GlesProgramText.cpp`; `SdlConstants.h`; `PosixDevice9Draw.cpp`, `Build_Constants`; `GlesDevice9.cpp`, `Gpu_Draw` | `D3DFVF_PSIZE` now gets attribute location 8 and writes `gl_PointSize`, clamped by `D3DRS_POINTSIZE_MIN/MAX`; without PSIZE the shader uses `D3DRS_POINTSIZE`. `PointSize` was appended to `SdlVertexConstants` and the generated `VertexPipeline` block; the unused-location disable loop covers location 8. | Point-size text checks; PSIZE vertex program compiles; `SdlConstants.h` packing `static_assert` passes. |
+| D3DX path | `ffshadercache.cpp`, `CombinerShaderCache_Get` | On non-Windows the cache no longer calls the Windows-only `D3DXCompileShader`. It reports once that native backends compile their own programs and returns no D3D9 bytecode shader; the GLES fixed-function generator is the path that runs. | Source-only change; `ffshadercache.cpp` syntax-checked. The Windows branch is unchanged. |
+| Failure handling | `GlesShaders.cpp`, `Make`; `GlesDevice9.cpp`, `Gpu_Draw` | Compile and link failures already returned `Program == 0` with the driver info log in `Refusal`; `Gpu_Draw` refuses that draw. A successful link now prints the program id, key and uniform-block sizes once. New GL error probes at `draw-bind`, `draw-arrays`/`draw-indexed`, `clear` and `present` print the first error at each site (opt-in after the first eight draws/presents via `ZH_GLES_GPU_ERRORS`). First-draw diagnostics now include stride, base offset, index/base-vertex and the linked program id. | No renderer success is claimed from these lines; they exist to prove the next failure or the next correct frame. |
+
+### 13.2 What the changes do not prove
+
+- A linked program and a submitted draw are still not a correct frame. The audit's acceptance
+  gate remains a non-black, correctly oriented, correctly coloured sample from the target that
+  was presented.
+- F-02/F-03 (A4R4G4B4/A1R5G5B5 `_REV` uploads), F-04/F-05 (RTT storage/depth), F-06/F-07
+  (present target selection), F-08/F-09 (readback), F-13/F-14/F-16 (sizing/format/orientation)
+  and the remaining state gaps are not fixed by this phase.
+- The PSIZE change covers the vertex size and `gl_PointSize`; `D3DRS_POINTSPRITEENABLE` and
+  point-sprite texture-coordinate replacement are still not modelled.
+- F-18 (`DrawElementsBaseVertex` on an ES 3.1 context) is unchanged.
+
+### 13.3 Verification commands
+
+```sh
+bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh
+bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh
+bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh
+bash GeneralsMD/Code/Tests/run_gles_state_test.sh
+bash GeneralsMD/Code/Tests/run_gles_texture_test.sh
+```
+
+`run_gles_texcoord_test.sh` reports 105 checks and compiles 14 generated GLSL ES 3.10 programs
+when `glslangValidator` is installed. The other scripts above pass on the same tree. These are
+host checks of the generator and cache, not a device render.
