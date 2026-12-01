@@ -28,10 +28,12 @@ bad() { echo "GLES-ELF FAIL: $1" >&2; fail=1; }
 
 READELF=readelf
 NM=nm
+AR=ar
 if [ -n "${ANDROID_NDK_HOME:-}" ]; then
   BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
   [ -x "$BIN/llvm-readelf" ] && READELF="$BIN/llvm-readelf"
   [ -x "$BIN/llvm-nm" ] && NM="$BIN/llvm-nm"
+  [ -x "$BIN/llvm-ar" ] && AR="$BIN/llvm-ar"
 fi
 
 machine=$("$READELF" -h "$LIB" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' | head -1)
@@ -65,13 +67,16 @@ done
 # NEEDED and undefined-symbol checks above still apply to the shared library.
 if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ]; then
   echo "GLES-ELF archive: $ARCHIVE"
-  if "$NM" -C --defined-only "$ARCHIVE" 2>/dev/null | grep -qE 'SdlGpuFrame::|SdlProgramCache::|SdlPipelineCache::|SdlResourceMirrors::'; then
+  # Archive members are the stable evidence: llvm-nm's --defined-only output differs between NDK
+  # releases, and an nm that fails would make both the SDL_GPU and the GLES checks silently pass.
+  members=$("$AR" t "$ARCHIVE" 2>/dev/null || true)
+  if printf '%s\n' "$members" | grep -qE 'SdlGpuFrame|SdlProgramCache|SdlPipelineCache|SdlResourceMirrors'; then
     bad "SDL_GPU renderer object linked into gles_backend"
   else
     ok "no SdlGpuFrame/SdlProgramCache/SdlPipelineCache/SdlResourceMirrors in gles_backend"
   fi
-  "$NM" -C --defined-only "$ARCHIVE" 2>/dev/null | grep -q 'GlesDevice9::' && ok "GlesDevice9 is in gles_backend" || bad "GlesDevice9 is absent from gles_backend"
-  "$NM" -C --defined-only "$ARCHIVE" 2>/dev/null | grep -q 'GlesContext::' && ok "GlesContext is in gles_backend" || bad "GlesContext is absent from gles_backend"
+  printf '%s\n' "$members" | grep -q 'GlesDevice9' && ok "GlesDevice9 is in gles_backend" || bad "GlesDevice9 is absent from gles_backend"
+  printf '%s\n' "$members" | grep -q 'GlesContext' && ok "GlesContext is in gles_backend" || bad "GlesContext is absent from gles_backend"
 else
   echo "GLES-ELF SKIP no libgles_backend.a beside $LIB; defined-symbol checks skipped"
 fi
