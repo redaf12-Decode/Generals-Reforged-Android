@@ -1606,6 +1606,7 @@ endif()
 # probe included, so a change that breaks the renderer off Windows fails the Mac build.
 if(ZH_PLATFORM_POSIX)
   set(ZH_POSIX_D3D9_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include/Platform/PosixD3D9)
+  set(ZH_POSIX_RENDER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
 
   # ---- d3dx9runtime: the same library name as Windows's, with d3dx9posix.cpp's bodies ---------------
   # d3dx9posix_texture.cpp is phase A2's texture helpers, d3dx9posix.cpp the rest.
