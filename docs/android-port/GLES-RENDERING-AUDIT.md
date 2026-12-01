@@ -2287,3 +2287,6 @@ Relationship to the open findings:
 - F-16 (texture orientation) and F-13/F-14 (logical/drawable) still require the device captures listed
   in §15.5; a host reference picture cannot see a row flip or a stretched portrait frame.
 - A green validation run is not a fixed renderer. The Adreno 810 capture remains the gate.
+- CI run 46598794763 (commit `4b34889`, `Build Android APK`, `arm64-v8a`) passed: 187 host checks,
+  24 generated scene programs compiled as GLSL ES 3.10, diagnostic integration points present, native
+  library, Gradle tests, APK packaging and APK/ABI/manifest validation. It did not run on a phone.

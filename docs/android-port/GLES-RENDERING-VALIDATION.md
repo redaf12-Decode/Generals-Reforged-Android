@@ -1,8 +1,8 @@
 # GLES3 rendering validation and regression (RAW 5)
 
-Status: implementation complete; host validation green; the Android ARM64 build and the Adreno 810
-device run are the remaining gates. This document records what is automated, what is still device-only,
-and why a green CI run is not the same thing as a correct frame.
+Status: implementation complete; host validation and the Android ARM64 build are green; the Adreno
+810 device run is the remaining gate. This document records what is automated, what is still
+device-only, and why a green CI run is not the same thing as a correct frame.
 
 Branch: `Kilo/dist-code-link-fix`
 Host date: 2026-12-01
@@ -75,13 +75,25 @@ Host run:
 bash GeneralsMD/Code/Tests/run_gles_validation_test.sh
 ```
 
-Local result (2026-12-01):
+Local result (2026-12-01, no `glslangValidator` installed):
 
 ```text
 OK 187 checks passed across 12 GLES validation scenes
 SKIP glslangValidator is not installed: the generated scene GLSL was not compiled
 OK diagnostic integration points are present
 ```
+
+CI result (run 46598794763, commit 4b34889, `Build Android APK` -> `arm64-v8a`):
+
+```text
+OK 187 checks passed across 12 GLES validation scenes
+OK 24 scene programs compiled as GLSL ES 3.10
+OK diagnostic integration points are present
+```
+
+The same run completed the native `arm64-v8a` library build, Gradle unit tests, `assembleDebug`, the
+APK/ABI/manifest validation and the artifact upload. The final summary still says "Physical-device
+testing is still required"; that remains true.
 
 The complete GLES host suite also runs, including the shader front-end in
 `run_gles_texcoord_test.sh` and the new validation suite:
@@ -230,13 +242,14 @@ not run the GLES host tests; it is useful for lifecycle checks, not for Adreno-s
 
 CI is the shader-language gate: `glslang-tools` is installed, so all 24 generated scene programs must
 compile as GLSL ES 3.10. A local machine without `glslangValidator` prints `SKIP` and is not a green
-shader gate.
+shader gate. Run 46598794763 proved the CI gate on commit 4b34889; its job URL is
+`https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/46598794763`.
 
 ## 8. Required device pass
 
-The following must be captured from the reported Adreno 810 / OpenGL ES 3.2 device before this phase is
-called complete. A screenshot of a non-black game screen is the minimum; the diagnostic line is the
-evidence that the draw path was actually exercised.
+**Not yet run.** The following must be captured from the reported Adreno 810 / OpenGL ES 3.2 device
+before this phase is called complete. A screenshot of a non-black game screen is the minimum; the
+diagnostic line is the evidence that the draw path was actually exercised.
 
 1. Cold start with diagnostics, no saved game.
    - Pass: `GLES_CONTEXT_READY`, one `FIRST_DRAW_REQUEST`, one `FIRST_DRAW_SUBMITTED`,
