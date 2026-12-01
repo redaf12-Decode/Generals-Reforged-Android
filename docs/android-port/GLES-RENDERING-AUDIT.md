@@ -2437,9 +2437,11 @@ Not proved by RAW 6:
 - That GLES has parity for post-processing, sun shadows, soft particles, team glow, water foam and
   the GPU particle context. RAW 6's stubs return “unavailable” so the base renderer links and runs;
   those effects are intentionally absent until a GLES implementation exists.
-- That `libgenerals.so` has no Vulkan symbols on a real NDK link. The new
-  `Tools/android-verify-gles-elf.sh` is the gate; it must run in the GLES CI job and be read from the
-  log, not assumed from a green build.
+- ~~That `libgenerals.so` has no Vulkan symbols on a real NDK link.~~ Now proved by
+  `Build Android APK (native GLES)` run `46733786891` (commit `dd1fdaa`): the ELF's `NEEDED`
+  entries are `libGLESv3.so` and `libEGL.so`, with no `libvulkan.so`, and the `gles_backend` archive
+  contains `GlesDevice9`/`GlesContext` and no `SdlGpuFrame`/`SdlProgramCache`/`SdlPipelineCache`/
+  `SdlResourceMirror` member.
 
 ### 17.11 Required device capture for RAW 6
 
@@ -2453,7 +2455,7 @@ Run the GLES-only APK on the Adreno 810 with `ZH_GLES_DIAGNOSTICS=1` and capture
 4. `GLES_DIAGNOSTICS` with `gpu_errors=0`, `texture_upload_failures=0`,
    `framebuffer=failures=0`, and a non-zero draw count.
 5. The GLES CI job's `Tools/android-verify-gles-elf.sh` output, showing AArch64, `libGLESv3.so` and
-   `libEGL.so` NEEDED, no `libvulkan.so`, and no `SdlGpuFrame`/`SdlProgramCache` symbols.
+   `libEGL.so` NEEDED, no `libvulkan.so`, and no `SdlGpuFrame`/`SdlProgramCache` archive members.
 
 Until those are captured, the renderer remains unverified on the reported device; RAW 6 only removes
 the Vulkan/SDL_GPU dependency from the GLES binary and pins the architecture with tests.
@@ -2473,5 +2475,13 @@ The following were run in the development container (Linux x86-64, no Android ND
   `GraphicsBackend.cpp` were compiled individually with `-DZH_RENDERER_GLES_ONLY=1` and a stub
   SDL3 header, with no compile errors. This proves the guards are balanced and the excluded
   declarations are not referenced; it does not prove the Android link or the device.
-- The Android NDK was not available, so `libgenerals.so` was not produced here. The GLES CI job is
-  the link proof, and `Tools/android-verify-gles-elf.sh` is the binary gate.
+- The Android NDK was not available in the development container, so `libgenerals.so` was not
+  produced locally. The GLES CI job is the link proof, and `Tools/android-verify-gles-elf.sh` is the
+  binary gate.
+- `Build Android APK (native GLES)` run `46733786891` (commit `dd1fdaa`) passed end to end:
+  configure, architecture test, native build, GLES host tests, ELF verification, APK packaging,
+  APK verification and upload. The verified APK carries `libgenerals.so`, `libc++_shared.so` and
+  `libgpuinfo.so`; this app's launcher is `NativeActivity`, so `libmain.so` is not expected.
+- The archive gate now lists members with `llvm-ar` instead of `llvm-nm --defined-only`: the NDK's
+  `llvm-nm` did not produce the expected output for the archive, which made both the SDL_GPU and
+  the `GlesDevice9`/`GlesContext` checks unreliable.
