@@ -81,6 +81,15 @@ private:
         bool Bind_Target(std::string &refusal);
         void Apply_State();
         void Apply_Scissor_State();
+        /// A newly made private depth renderbuffer starts undefined.  D3D9's shared depth surface does
+        /// not; clearing it to 1.0 is the only safe value before the first draw.
+        void Clear_Fresh_Target_Depth();
+        /// D3D9's Present does not composite the back-buffer alpha.  If the SDL/EGL config has an
+        /// alpha channel, leave it opaque so the Android compositor cannot make the window translucent.
+        void Make_Default_Opaque();
+        /// Logs the logical back buffer, SDL window points, drawable pixels, viewport and target once
+        /// per distinct combination.  A mismatch here is a scale/crop report, not a guess.
+        void Report_Frame_Target();
         bool Validate_State(std::string &refusal) const;
         void Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
                 const SdlVertexConstants &vertex, const SdlPixelConstants &pixel);
@@ -120,7 +129,7 @@ private:
         void Report_Context_Ready(const char *how);
         /// Reads a few blocks of the frame that is about to be swapped: is there anything but black?
         /// One-shot by contract - called while the frame sample is armed, never per frame.
-        bool Sample_Frame(std::string &text);
+        bool Sample_Frame(GLuint target, std::string &text);
         /// A refusal from the draw path: the shared counter, and the first of each reason named once.
         void Refuse(const std::string &reason);
         /// A D3D9 state combination with no GLES equivalent, named once per session.
@@ -152,6 +161,14 @@ private:
         GLuint BackTargetColour;
         unsigned BackTargetWidth;
         unsigned BackTargetHeight;
+        /// Whether the back target's depth attachment also has stencil.  A driver that rejected a
+        /// packed depth/stencil renderbuffer was given depth-only storage instead.
+        bool BackTargetHasStencil;
+        /// The target the frame's back-buffer draws actually used.  0 means the default framebuffer,
+        /// and a non-zero value is the offscreen target that was drawn into.  Present and the frame
+        /// sample read this rather than asking for a new target after the draws.
+        GLuint FrameBackTarget;
+        bool FrameBackTargetKnown;
 
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
@@ -207,6 +224,10 @@ private:
         bool FrameSampleArmed;
         /// How many surface resets the device has made: a recovery is the second or later one.
         unsigned Resets;
+        /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
+        std::string ReportedFrameTarget;
+        /// A zero-sized drawable is reported once, not once per frame while the surface is pending.
+        bool DrawableMissingReported;
         /// When the device was made: the cold start's own elapsed time is measured from here.
         double SessionStart;
 };

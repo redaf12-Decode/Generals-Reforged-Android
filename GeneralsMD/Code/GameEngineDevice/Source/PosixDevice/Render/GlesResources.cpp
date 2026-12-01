@@ -6,12 +6,46 @@
 #include "GlesResources.h"
 
 #include "PosixImage.h"
+#include "PosixPixelCodec.h"
 #include "PosixResources9.h"
 
 #include <stdio.h>
 #include <string.h>
 
 namespace {
+
+/// Writes the RGBA8 pixels GL returned into a D3D9 image: GL rows are bottom-up, D3D9 rows are
+/// top-down, and the format's own encoder restores its channel order and bit packing.
+bool write_readback(PosixImage &image, const std::vector<unsigned char> &rgba, std::string &refusal)
+{
+        if (image.width() == 0 || image.height() == 0 || image.bytes() == NULL
+                || rgba.size() < (size_t)image.width() * image.height() * 4) {
+                refusal = "the render-target readback has no image to fill";
+                return false;
+        }
+        if (!posixCanEncode(image.format())) {
+                refusal = "the render-target format cannot be encoded for a CPU readback";
+                return false;
+        }
+        const size_t sourcePitch = (size_t)image.width() * 4;
+        for (unsigned y = 0; y < image.height(); ++y) {
+                const unsigned char *source = &rgba[(size_t)(image.height() - 1 - y) * sourcePitch];
+                unsigned char *destination = image.bytes() + (size_t)y * image.rowPitch();
+                for (unsigned x = 0; x < image.width(); ++x) {
+                        PosixColor colour;
+                        colour.r = (float)source[x * 4 + 0] / 255.0f;
+                        colour.g = (float)source[x * 4 + 1] / 255.0f;
+                        colour.b = (float)source[x * 4 + 2] / 255.0f;
+                        colour.a = (float)source[x * 4 + 3] / 255.0f;
+                        if (!posixEncodePixel(image.format(), colour, destination + (size_t)x * image.layout().bytesPerBlock)) {
+                                refusal = "the render-target format cannot be encoded for a CPU readback";
+                                return false;
+                        }
+                }
+        }
+        image.markWritten();
+        return true;
+}
 
 /// The driver's answer about S3TC.  Both the entry point and the extension have to be there: a driver
 /// that exports glCompressedTexImage2D but not the format extension rejects the upload.
@@ -83,6 +117,10 @@ void GlesResources::Resource_Destroyed(const void *identity, D3DRESOURCETYPE typ
 GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, PosixImage &first, std::string &refusal,
         bool target)
 {
+        if (first.width() == 0 || first.height() == 0 || first.bytes() == NULL) {
+                refusal = "a texture with no pixels";
+                return 0;
+        }
         Gles_Texture_Storage storage;
         if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
                 return 0;
@@ -198,6 +236,21 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
 {
         const GLsizei width = (GLsizei)image.width();
         const GLsizei height = (GLsizei)image.height();
+        if (width <= 0 || height <= 0 || image.bytes() == NULL) {
+                refusal = "a texture level with no pixels";
+                return false;
+        }
+        // PosixImage rows are tightly packed by block.  A padded row would need a repack or
+        // GL_UNPACK_ROW_LENGTH; refusing it is safer than uploading the wrong stride.
+        const unsigned blocksAcross = (image.width() + image.layout().blockWidth - 1) / image.layout().blockWidth;
+        const unsigned rowPitch = blocksAcross * image.layout().bytesPerBlock;
+        if (image.rowPitch() != rowPitch) {
+                char why[128];
+                snprintf(why, sizeof(why), "a texture level has a %u-byte row pitch, not the packed %u",
+                        image.rowPitch(), rowPitch);
+                refusal = why;
+                return false;
+        }
         const auto take_error = [&](const char *what) -> bool {
                 if (Api.GetError == NULL) {
                         return false;
@@ -215,11 +268,11 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                 return true;
         };
         if (storage.Repack) {
-                const unsigned rowPitch = image.rowPitch() != 0 ? image.rowPitch() : (unsigned)width * 2;
+                const unsigned sourcePitch = image.rowPitch();
                 const unsigned char *source = image.bytes();
                 std::vector<unsigned short> words((size_t)width * height);
                 for (GLsizei y = 0; y < height; ++y) {
-                        const unsigned char *row = source + (size_t)y * rowPitch;
+                        const unsigned char *row = source + (size_t)y * sourcePitch;
                         for (GLsizei x = 0; x < width; ++x) {
                                 unsigned short word;
                                 memcpy(&word, row + (size_t)x * 2, sizeof(word));
@@ -363,9 +416,13 @@ GLuint GlesResources::Blit_Target(PosixImage &image, const Gles_Owner &owner, st
 }
 
 GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *depth, unsigned width, unsigned height,
-        std::string &refusal)
+        std::string &refusal, bool *depthCreated, GLuint borrowDepth, bool borrowStencil)
 {
-        if (colour == NULL) {
+        if (depthCreated != NULL) {
+                *depthCreated = false;
+        }
+        if (colour == NULL || width == 0 || height == 0) {
+                refusal = "a render target with no surface or no pixels";
                 return 0;
         }
         PosixSurface9 *surface = static_cast<PosixSurface9 *>(colour);
@@ -374,16 +431,27 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         // stands alone - the pair its destruction notification will carry.
         const Gles_Owner colourOwner = Gles_Owner_Of(surface);
         const Gles_Owner depthOwner = Gles_Owner_Of(depthSurface);
-        TargetEntry &entry = Targets[colour];
         const bool needDepth = depth != NULL;
+        TargetEntry &entry = Targets[colour];
         // A target that previously had depth and now has none must rebuild too; otherwise the old
         // depth attachment stays and a "depth-less" target silently keeps testing against it.
-        const bool depthChanged = entry.DepthSurface != (needDepth ? depth : NULL);
-        if (entry.Framebuffer != 0 && entry.Width == width && entry.Height == height && !depthChanged) {
+        // The owner and the image address matter as much as the pointer: an allocator can hand the
+        // same address to a new surface after the old one died, and the cached FBO still names the
+        // old texture or depth renderbuffer.
+        const bool colourChanged = entry.ColourImage != &surface->image() || entry.ColourOwner != colourOwner;
+        const bool depthChanged = entry.DepthSurface != (needDepth ? depth : NULL)
+                || entry.DepthOwner != (needDepth ? depthOwner : Gles_Owner())
+                || entry.BorrowedDepth != (needDepth ? borrowDepth : 0);
+        if (entry.Framebuffer != 0 && entry.Width == width && entry.Height == height
+                && !colourChanged && !depthChanged) {
                 return entry.Framebuffer;
         }
-        // A size or depth change re-makes the framebuffer.  Each name is captured before its record goes,
-        // so nothing is read through an iterator that was just erased.
+        if (entry.Framebuffer != 0) {
+                fprintf(stderr, "GlesResources: rebuilding %ux%u target (colourChanged=%d depthChanged=%d)\n",
+                        width, height, colourChanged ? 1 : 0, depthChanged ? 1 : 0);
+        }
+        // A size, attachment or depth change re-makes the framebuffer.  Each name is captured before
+        // its record goes, so nothing is read through an iterator that was just erased.
         Delete_Framebuffer(entry.Framebuffer);
         Delete_Renderbuffer(entry.DepthRenderbuffer);
 
@@ -397,20 +465,41 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
         if (needDepth) {
-                Api.GenRenderbuffers(1, &entry.DepthRenderbuffer);
-                Api.BindRenderbuffer(GL_RENDERBUFFER, entry.DepthRenderbuffer);
-                const bool stencil = depthSurface->image().format() == D3DFMT_D24S8
-                        || depthSurface->image().format() == D3DFMT_D24X8;
-                Api.RenderbufferStorage(GL_RENDERBUFFER, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24,
-                        (GLsizei)width, (GLsizei)height);
-                Api.FramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
-                        GL_RENDERBUFFER, entry.DepthRenderbuffer);
+                const D3DFORMAT depthFormat = depthSurface->image().format();
+                const bool stencil = depthFormat == D3DFMT_D24S8 || depthFormat == D3DFMT_D24X8;
+                if (borrowDepth != 0) {
+                        // The engine passed the back-buffer depth surface.  D3D9 uses that exact
+                        // storage; attach the renderbuffer the back buffer already owns instead of
+                        // giving the target a private, differently-initialised one.
+                        entry.BorrowedDepth = borrowDepth;
+                        Api.FramebufferRenderbuffer(GL_FRAMEBUFFER, borrowStencil ? GL_DEPTH_STENCIL_ATTACHMENT
+                                : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, borrowDepth);
+                } else {
+                        Api.GenRenderbuffers(1, &entry.DepthRenderbuffer);
+                        Api.BindRenderbuffer(GL_RENDERBUFFER, entry.DepthRenderbuffer);
+                        const GLenum depthInternal = stencil ? GL_DEPTH24_STENCIL8
+                                : (depthFormat == D3DFMT_D16 || depthFormat == D3DFMT_D16_LOCKABLE
+                                        ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24);
+                        Api.RenderbufferStorage(GL_RENDERBUFFER, depthInternal, (GLsizei)width, (GLsizei)height);
+                        Api.FramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT
+                                : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, entry.DepthRenderbuffer);
+                        if (depthCreated != NULL) {
+                                *depthCreated = true;
+                        }
+                }
+                if ((depthSurface->image().width() != width || depthSurface->image().height() != height)
+                        && borrowDepth == 0) {
+                        fprintf(stderr, "GlesResources: target %ux%u uses a %ux%u depth surface; a private %ux%u depth buffer replaces it\n",
+                                width, height, depthSurface->image().width(), depthSurface->image().height(), width, height);
+                }
+        } else {
+                entry.BorrowedDepth = 0;
         }
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-                char why[64];
-                snprintf(why, sizeof(why), "the framebuffer is incomplete (0x%x)", status);
+                char why[96];
+                snprintf(why, sizeof(why), "the framebuffer is incomplete (0x%x) at %ux%u", status, width, height);
                 refusal = why;
                 Delete_Framebuffer(entry.Framebuffer);
                 Delete_Renderbuffer(entry.DepthRenderbuffer);
@@ -419,10 +508,26 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         entry.Width = width;
         entry.Height = height;
         entry.DepthSurface = needDepth ? depth : NULL;
+        entry.BorrowedDepth = needDepth ? borrowDepth : 0;
         entry.ColourImage = &surface->image();
         entry.ColourOwner = colourOwner;
         entry.DepthOwner = needDepth ? depthOwner : Gles_Owner();
         return entry.Framebuffer;
+}
+
+void GlesResources::Forget_Targets_With_Depth(GLuint depth)
+{
+        if (depth == 0) {
+                return;
+        }
+        for (std::map<IDirect3DSurface9 *, TargetEntry>::iterator it = Targets.begin(); it != Targets.end(); ) {
+                if (it->second.BorrowedDepth == depth) {
+                        Delete_Framebuffer(it->second.Framebuffer);
+                        Targets.erase(it++);
+                } else {
+                        ++it;
+                }
+        }
 }
 
 bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
@@ -438,22 +543,52 @@ bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
                 refusal = "the surface was never drawn into";
                 return false;
         }
-        Gles_Texture_Storage storage;
-        if (!Gles_Texture_Storage_Of(image.format(), S3TC, storage, refusal) || storage.Compressed
-                || storage.Decode) {
-                if (refusal.empty()) refusal = "a compressed surface cannot be read back";
+        if (!Read_Framebuffer_Into_Image(it->second.Framebuffer, image, image.width(), image.height(), refusal)) {
                 return false;
         }
-        State.BindFramebuffer(it->second.Framebuffer);
-        State.PixelStore(GL_PACK_ALIGNMENT, 1);
-        // The bytes read back are the bytes that were uploaded - a channel swizzle is a sampler state,
-        // not a change of storage - so a surface's CPU image keeps D3D9's own layout.
-        Api.ReadPixels(0, 0, (GLsizei)image.width(), (GLsizei)image.height(), storage.External, storage.Type,
-                image.bytes());
-        State.BindFramebuffer(0);
-        // Both copies now hold the same pixels, so the texture needs no upload of what it already is.
-        image.markWritten();
         Mark_Uploaded(image);
+        return true;
+}
+
+bool GlesResources::Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &image, unsigned width,
+        unsigned height, std::string &refusal)
+{
+        if (width == 0 || height == 0 || width > image.width() || height > image.height()
+                || image.bytes() == NULL) {
+                refusal = "a readback destination has no pixels for the requested region";
+                return false;
+        }
+        std::vector<unsigned char> rgba((size_t)width * height * 4);
+        State.BindFramebuffer(framebuffer);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+        if (Api.GetError != NULL) {
+                const GLenum error = Api.GetError();
+                if (error != GL_NO_ERROR) {
+                        char why[96];
+                        snprintf(why, sizeof(why), "a render-target readback failed (GL error 0x%04x)", (unsigned)error);
+                        refusal = why;
+                        State.BindFramebuffer(0);
+                        return false;
+                }
+        }
+        State.BindFramebuffer(0);
+        if (width == image.width() && height == image.height()) {
+                return write_readback(image, rgba, refusal);
+        }
+        PosixImage region;
+        if (!region.create(image.format(), width, height, 1)) {
+                refusal = "no memory for the render-target readback";
+                return false;
+        }
+        if (!write_readback(region, rgba, refusal)) {
+                return false;
+        }
+        for (unsigned y = 0; y < height; ++y) {
+                memcpy(image.bytes() + (size_t)y * image.rowPitch(), region.bytes() + (size_t)y * region.rowPitch(),
+                        width * image.layout().bytesPerBlock);
+        }
+        image.markWritten();
         return true;
 }
 
@@ -462,11 +597,27 @@ bool GlesResources::Read_Default_Framebuffer(unsigned width, unsigned height, st
         if (width == 0 || height == 0) {
                 return false;
         }
-        pixels.resize((size_t)width * height * 4);
+        std::vector<unsigned char> rgba((size_t)width * height * 4);
         State.BindFramebuffer(0);
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
-        Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_BGRA, GL_UNSIGNED_BYTE, &pixels[0]);
+        Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+        pixels.resize((size_t)width * height * 4);
+        for (unsigned y = 0; y < height; ++y) {
+                const unsigned char *source = &rgba[(size_t)(height - 1 - y) * width * 4];
+                unsigned char *destination = &pixels[(size_t)y * width * 4];
+                for (unsigned x = 0; x < width; ++x) {
+                        destination[x * 4 + 0] = source[x * 4 + 2];
+                        destination[x * 4 + 1] = source[x * 4 + 1];
+                        destination[x * 4 + 2] = source[x * 4 + 0];
+                        destination[x * 4 + 3] = source[x * 4 + 3];
+                }
+        }
         return true;
+}
+
+bool GlesResources::Read_Default_Into_Image(PosixImage &image, unsigned width, unsigned height, std::string &refusal)
+{
+        return Read_Framebuffer_Into_Image(0, image, width, height, refusal);
 }
 
 void GlesResources::Mark_Uploaded(PosixImage &image)

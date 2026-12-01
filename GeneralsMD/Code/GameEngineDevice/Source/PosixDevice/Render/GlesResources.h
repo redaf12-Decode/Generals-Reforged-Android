@@ -93,17 +93,33 @@ public:
         void Mark_Referenced(PosixBufferStorage &storage);
 
         /// The framebuffer drawing into `colour` (and `depth` when given), made on first use and
-        /// re-made when the surface size changed.  0 with the reason for an incomplete framebuffer.
+        /// re-made when the surface size, attachment owner or depth surface changed.  0 with the reason
+        /// for an incomplete framebuffer.  `depthCreated` (optional) says a new private depth
+        /// renderbuffer was made, so the device can clear it before the first draw.
         GLuint Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *depth, unsigned width, unsigned height,
-                std::string &refusal);
+                std::string &refusal, bool *depthCreated = NULL, GLuint borrowDepth = 0,
+                bool borrowStencil = false);
+        /// Drops every draw target that borrows the given renderbuffer.  Called before the back
+        /// buffer's depth is destroyed so a custom target never keeps a deleted attachment.
+        void Forget_Targets_With_Depth(GLuint depth);
 
         /// Reads `surface`'s GL pixels back into its CPU image (GetRenderTargetData).  False with the
         /// reason when the surface has no GL texture or the read failed.
         bool Download(IDirect3DSurface9 *surface, std::string &refusal);
 
+        /// Reads a framebuffer's `width` x `height` top-left pixels into `image` in its D3D9 format
+        /// and top-down row order.  `framebuffer` 0 is the default framebuffer.  This is the one
+        /// readback used by GetRenderTargetData, GetFrontBufferData and the graphics probe.
+        bool Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &image, unsigned width,
+                unsigned height, std::string &refusal);
+
         /// Reads the default framebuffer (the window's back buffer) into `pixels` as BGRA rows of
-        /// `width` x `height`.  Used by the graphics probe and GetFrontBufferData.
+        /// `width` x `height`, top row first.  Used by the graphics probe.
         bool Read_Default_Framebuffer(unsigned width, unsigned height, std::vector<unsigned char> &pixels);
+
+        /// Reads the default framebuffer's `width` x `height` top-left region into `image` in its own
+        /// D3D9 format and top-down row order.  Used by GetFrontBufferData.  False with the reason.
+        bool Read_Default_Into_Image(PosixImage &image, unsigned width, unsigned height, std::string &refusal);
 
         /// A framebuffer whose only attachment is `image`'s GL texture, for blitting into it.  Kept
         /// apart from Framebuffer() so a colour-only target never disturbs a draw target's depth
@@ -161,6 +177,8 @@ private:
         {
                 GLuint Framebuffer;
                 GLuint DepthRenderbuffer;
+                /// A depth renderbuffer owned by another target (the back buffer), not deleted here.
+                GLuint BorrowedDepth;
                 unsigned Width;
                 unsigned Height;
                 const IDirect3DSurface9 *DepthSurface;  // the D3D9 surface the depth was made for

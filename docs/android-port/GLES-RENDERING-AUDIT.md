@@ -6,11 +6,11 @@ Commit at audit start: `5438941` (shallow clone)
 Device under report: Qualcomm Adreno 810, OpenGL ES 3.2, SDL3, renderer `GlesDevice9`
 Date: 2026-12-01
 
-Scope: read-only inspection of the native D3D9-to-GLES backend. **No rendering code was
-changed in this phase.** This document records defects, their evidence, and proposed
-corrections. It does not declare the renderer fixed. The repair phases that followed are
-recorded in §13 (shader/vertex pipeline) and §14 (render state, scissor, blend, texture failure);
-those sections list the items changed and the findings still open.
+Scope: read-only inspection of the native D3D9-to-GLES backend, followed by the staged RAW
+repairs. This document records defects, their evidence, and proposed corrections. It does not
+declare the renderer fixed. The repair phases that followed are recorded in §13 (shader/vertex
+pipeline), §14 (render state, scissor, blend, texture failure) and §15 (texture, render target,
+readback and presentation). Those sections list the items changed and the findings still open.
 
 ---
 
@@ -2118,7 +2118,8 @@ prove an Android EGL configuration, driver texture completeness, or the presente
 ### 14.3 Remaining findings — do not treat as fixed
 
 These are deliberately not closed in this phase. They can still produce black, corrupted or
-wrongly placed output on the reported Adreno device.
+wrongly placed output on the reported Adreno device. **§15 records the RAW 4 repairs that
+closed or narrowed some of these rows; read §14.3 together with §15.4.**
 
 | Finding | Remaining actual behaviour | Why it can still matter | Proposed correction |
 | --- | --- | --- | --- |
@@ -2148,3 +2149,107 @@ the host tests. A device capture must show, at minimum:
 
 Until those are captured, the findings in §14.3 remain open and the renderer remains
 unverified on the reported hardware.
+
+---
+
+## 15. RAW 4 repair status — textures, render targets, readback and presentation
+
+Date: 2026-12-01. Branch: `Kilo/dist-code-link-fix`.
+
+This section records the fourth repair pass. It does **not** claim device verification. The
+workspace has no Android NDK/SDK and no Adreno 810 device. The evidence is source inspection
+plus the host tests named in §15.3. A green host test proves only the host-visible conversion
+and the recording-API call sequence; it does not prove that Adreno accepted the texture, that
+the framebuffer was complete, or that the presented pixels are correct.
+
+The defects addressed here are the texture/readback and render-target defects listed as open
+after §14. F-01, F-02/F-03, F-10/F-11/F-12, F-15, F-17, F-19, F-20 and the blend constant are
+already repaired in §13/§14 and are not re-described except where RAW 4 depended on them.
+
+### 15.1 What changed
+
+| Finding | Source and function | Actual code behaviour after this pass | Expected D3D9 behaviour | Why the old behaviour can show the reported defect | Evidence / confidence | Proposed correction | Regression risk |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F-08, F-09 | `GlesResources::Read_Framebuffer_Into_Image`, `GlesResources::Download`, `GlesResources::Read_Default_Into_Image`, `GlesResources::Read_Default_Framebuffer`; `GlesDevice9::GetRenderTargetData`, `GlesDevice9::GetFrontBufferData` | Reads a defined `GL_RGBA`/`GL_UNSIGNED_BYTE` image into a temporary buffer, flips the rows so row 0 is the top row, then encodes each pixel with `posixEncodePixel(image.format(), ...)`. `Download` reads the target FBO; `GetRenderTargetData` uses the same helper; `GetFrontBufferData` reads the top-left back-buffer region. `GL_BGRA` is no longer used. | D3D9 readback fills a top-down surface in the surface's own format. A8R8G8B8 memory is BGRA; R5G6B5 is 16-bit packed; an X format writes its unused alpha as opaque. | Old code wrote GL's bottom row into D3D's top row and, for A8R8G8B8, wrote logical RGBA bytes into memory D3D reads as BGRA. Projected shadows, decals, screenshots and video readback were vertically mirrored and/or red-blue swapped. `GL_BGRA` readback could fail with `GL_INVALID_ENUM` on an ES 3.x driver without the extension. | High for the API row order and channel order; `gles_texture_levels_test` renders a 2x2 target, reads red bottom / blue top, and asserts the D3D bytes `[B,G,R,A]` in top-down order. It does not assert device pixels. | The one readback path now reads RGBA, flips rows and encodes the D3D format. `GetFrontBufferData` keeps the destination's top-left convention for a larger destination, and rejects a destination smaller than the read region. | Medium. Shadow/readback content changes. The helper uses `posixCanEncode`; a format it cannot encode (DXT targets) is refused rather than written as something else. Test projected shadows, decals, screenshots and any `StretchRect`/`UpdateSurface` CPU fallback that consumes the result. |
+| F-05 | `GlesResources::Framebuffer`, `GlesResources::Forget_Targets_With_Depth`; `GlesDevice9::Bind_Target`, `GlesDevice9::Clear_Fresh_Target_Depth`, `GlesDevice9::Back_Target`, `GlesDevice9::Release_Back_Target` | A custom FBO now borrows the back target's depth renderbuffer when the engine passes the back-buffer depth surface and the target matches the back-buffer dimensions. Otherwise it still makes a private depth renderbuffer, but marks it `depthCreated`; `Bind_Target` clears that new depth to 1.0 and stencil to 0 with the colour mask off and scissor off, then restores the D3D state. A back target that rejected a packed depth/stencil attachment falls back to depth-only and records `BackTargetHasStencil = false`; `Release_Back_Target` drops every FBO that borrowed its depth. | D3D9 has one current depth surface. `SetRenderTarget(colour, backBufferDepth)` uses that exact storage; the engine expects its contents to persist across target switches. A new target with a private depth must not contain undefined values. | A private, uncleared depth buffer reads as "everything is nearer" on Adreno, so every depth-tested RTT fragment can fail and the RTT comes back black. The engine's own comment in `W3DShaderManager.cpp` describes this as "a black world under a live UI". The old code always created a private depth buffer, even when the engine passed the back-buffer depth surface. | High that the old code never shared; Medium-High that undefined depth caused the observed RTT failure on this device. The host test proves the FBO rebuild on a depth attachment change and the depth-created rule; it cannot prove Adreno's undefined-depth value. | The shared path covers the common non-MSAA RTT case where the game renders 2640x1200 offscreen and passes the back-buffer depth. The private fallback is still used when the target size differs or no back target exists; it is cleared before its first draw and logged. A full depth-renderbuffer cache keyed by every D3D depth surface is still not implemented. | Medium-High. Sharing depth changes RTT depth/stencil visibility and can expose effects that were accidentally working with a fresh buffer. The clear path now touches `GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT`; a driver that has no stencil attachment ignores that bit. Test bloom, water, shadows and menu layers, and a target smaller than the back buffer. |
+| F-06, F-07 | `GlesDevice9::Bind_Target`, `GlesDevice9::Present`, `GlesDevice9::Sample_Frame`; new fields `FrameBackTarget` / `FrameBackTargetKnown` in `GlesDevice9.h` | The back-buffer branch of `Bind_Target` records the actual target (`0` for the default framebuffer, or the back-target FBO). `Present` and the one-shot frame sample use that recorded target. `Present` never calls `Back_Target()` to create a target after the frame's draws; if no back-buffer draw was recorded it presents the default framebuffer. It also binds the default framebuffer before the present when the recorded target is `0`, covering a frame whose last draw was a render-to-texture pass. | D3D9 draws and presents the same back buffer. The last render target does not change the present source, and a present never creates an empty surface. | The old `Present` re-evaluated `Back_Target()` after the draws. If the draws took the direct path (surface size matched) but the drawable changed by present time, `Present` could create a new empty FBO and blit it over a good default framebuffer. A stale `FrameWidth/Height` also selected the wrong rectangle. The symptom is a black or empty frame while the draw log says success. | High from the source. The host tests do not instantiate the SDL window or the device; this is a code-state proof, not an Adreno capture. | The target is a recorded fact, not a query. `Bind_Target` is the only place that selects the back target; `Present` cannot select another one. `Sample_Frame` reads the same recorded target. | Medium. Every frame's target selection now follows the recorded draw target. Test startup (surface not ready), a frame that draws only an RTT, resize/rotation, and the FBO-incomplete fallback. |
+| F-13, F-14 | `GlesDevice9::Present`, new `GlesDevice9::Make_Default_Opaque`, new `GlesDevice9::Report_Frame_Target`, `GlesDevice9::Gles_Create_Frame`; `GlesApi.h` adds `GL_VIEWPORT`, `GL_*_BITS` | `Present` honours the D3D source/destination rectangles when the offscreen path is used, converts top-left D3D Y to bottom-left GL Y, and leaves the default framebuffer's alpha opaque when the EGL config has alpha. `Report_Frame_Target` logs logical back-buffer, SDL window points, drawable pixels, offscreen target, viewport and default RGBA bit depths once per distinct combination. | D3D9 `Present` can scale a source rectangle into a destination rectangle on the same swap chain. D3D9 presents colour; the alpha channel of the back buffer is not used to composite the window. A logical surface and a drawable surface are allowed to differ, but the relationship must be explicit. | An RGBA default framebuffer can hand the Android compositor a frame alpha of 0, making the window translucent or composited over black. A viewport/FBO size that disagrees with the drawable crops menus and UI. The old blit ignored the supplied rectangles. | High for the alpha and rectangle code paths; Medium for the exact Adreno configuration until the new `frame target ... default_rgba=` line is captured. | The present blit uses the supplied rectangles; alpha is forced to 1 when the default framebuffer has an alpha channel; the diagnostic reports all sizing/format inputs instead of guessing. No EGL config is forced, so an RGB565 surface is still allowed and still reported. | Low-Medium. Forcing only the alpha channel leaves RGB untouched. The rectangle path is inactive when the engine passes `NULL`, which is the normal case. Device-test window resize/rotation and a non-full-window present. |
+| F-19 (extended) | `GlesResources::Framebuffer`, `GlesResources::TargetEntry` | A cached FBO is also rebuilt when the colour image address, the colour owner, the depth owner or the borrowed depth renderbuffer changed. The old test compared only the depth pointer and the width/height. | A D3D9 surface created after the old one died is a different resource even if the allocator reused its address. Its FBO must attach the new texture and depth storage. | An address-reused surface could keep an FBO attached to a deleted GL texture or a stale depth renderbuffer. The frame then samples the old picture or has no valid attachments, producing corrupted menus or black RTTs. | High from the source; the host test switches depth surfaces and asserts a new FBO name. | Owner identity (`Gles_Owner::Identity` plus `Lifetime`) and image address are part of the cache key. Borrowed depth is part of it too. | Low. One extra FBO rebuild when a surface is recreated; no change for a live surface with unchanged attachments. |
+| Row pitch (new) | `GlesResources::Upload_Level` | Each level checks `width > 0`, `height > 0`, a non-null CPU image, and a packed row pitch equal to `ceil(width / blockWidth) * bytesPerBlock`. A padded row is refused with the pitch values in the reason; the chain is dropped by the existing F-03 path. | D3D9 texture levels have a defined pitch and storage. Reading a padded row as a packed row shifts every row and every mip level. | The old upload passed `image.bytes()` to `glTexImage2D` with `GL_UNPACK_ALIGNMENT` 1 but did not verify `image.rowPitch()`. A future CPU path with padded rows would upload skewed rows; a zero-sized level could leave an incomplete texture. | High for the invariant; no current caller was found that creates padded rows. The new test exercises the packed path and per-level chain. | Refuse a pitch the uploader does not implement, rather than silently reading it as packed. If padded rows become necessary, add `GL_UNPACK_ROW_LENGTH` behind a state-cache method, not a raw `glPixelStorei`. | Low for current content. A future padded image now fails visibly instead of rendering skewed. |
+| Diagnostics (F-13/F-22) | `GlesDevice9::Report_Frame_Target`, `GlesDevice9::Back_Target`, `GlesResources::Framebuffer`, `GlesDevice9::Clear_Fresh_Target_Depth` | Startup and every distinct present report the logical/drawable/offscreen/viewport/bit-depth tuple. `Back_Target` reports a zero drawable once and reports the back target's dimensions. A target rebuild names whether colour or depth changed. A fresh private depth is named as such. | A D3D9 device has one presentation size and one back-buffer format. A diagnostic must show whether the engine's logical size, SDL's points and pixels, the GL viewport and the FBO agree. | The supplied log has RGB565 at 2390x1077 and RGBA8888 at 2640x1200. Without the tuple, a crop or scale cannot be attributed to the EGL config, the logical size or the viewport. | High as an observation; the device has not yet produced the new line. | Log the tuple once per change, not once per frame. The line deliberately does not force an EGL format. | Low. A few `fprintf` calls on target creation/change only; no per-draw cost. |
+
+### 15.2 What was audited but not changed in RAW 4
+
+| Area | Files and functions inspected | Result |
+| --- | --- | --- |
+| Shader creation, compilation, linking, caching, uniforms, failure handling | `GlesShaders.cpp` (`Make`, `Vertex_Layout`, introspection, cache), `GlesProgramText.cpp`, `GlesProgramKey.cpp`, `GlesDevice9::Gpu_Draw` | No new confirmed defect in this pass. Compile/link failure still returns a refusal and the draw is not submitted. The native backend still does not produce D3D9 bytecode; `D3DXCompileShader` remains the optional `-ffshader` path and is not the fixed-function renderer (§8). |
+| FVF, vertex declarations, vertex/index buffers, primitives, transformed vertices | `GlesDevice9::Gpu_Draw`, `GlesShaders::Vertex_Layout`, `PosixDevice9Draw.cpp`, `GlesProgramText.cpp` | No RAW 4 change. F-12 (RHW viewport origin/z) and F-17 (point size) are prior repairs. F-18 (`DrawElementsBaseVertex` on ES 3.1) remains open. |
+| D3D9 render state | `GlesDevice9::Apply_State`, `GlesDevice9::Validate_State`, `GlesState.cpp` | No RAW 4 change. F-15 (clear masks), F-19 (depth presence), F-20 (scissor Y), blend factors and the combiner are prior repairs. |
+| Texture formats, upload formats, alpha handling | `GlesTexture.cpp` (`Gles_Texture_Storage_Of`, `Gles_Texture_Repack_A1R5G5B5`, DXT decode), `GlesResources::Texture` / `Chain` / `Upload_Level` | Supported current formats are checked in `gles_texture_test` (100 checks). A4R4G4B4 uses core `4_4_4_4` with `(G,B,A,R)`; A1R5G5B5 is repacked; A8R8G8B8/X8R8G8B8 upload with `(B,G,R,A)`; L8/L16/A8L8 map luminance and alpha; R5G6B5 uses core `GL_RGB565`. `D3DFMT_R8G8B8`, `D3DFMT_X1R5G5B5`, `D3DFMT_X4R4G4B4` are not advertised by `PosixDirect3D9` caps and are not supported by the GLES storage table; the engine therefore does not select them. No new defect found. |
+| Mipmaps and sampler states | `GlesTexture.cpp` (`Gles_Mip_Plan_Of`), `GlesResources::Chain`, `GlesState::TextureParameters` | No RAW 4 change. Per-level version tracking, autogen generation and `GL_TEXTURE_MAX_LEVEL` are covered by `gles_texture_levels_test` (32 checks). The sampler state is applied to a sampler object per texture unit. No confirmed mipmap defect was found in this pass. |
+| Back buffer, viewport, scissor, clear | `GlesDevice9::Back_Target`, `Bind_Target`, `Apply_State`, `Apply_Scissor_State`, `Clear` | F-07 and F-13/F-14 are addressed in §15.1. F-20 and F-15 remain prior repairs. The viewport is still the D3D viewport inverted with `FrameHeight`, which is the current draw target's height. |
+| UI rendering: transformed vertices, text, icons, alpha, clipping, texture stages | `GlesProgramText.cpp` RHW path, `GlesDevice9::Apply_Scissor_State`, `GlesStageBindings`, `GlesState::Blend*` | No RAW 4 change. F-12, F-15, F-20 and the stage-combiner repairs are prior. The RAW 4 alpha present rule prevents a UI frame with alpha 0 from making the whole window invisible; it does not claim UI text is correct. |
+| RGB565 / RGBA8888 and logical vs drawable | `GlesDevice9::Back_Target`, `GlesDevice9::Present`, `GlesDevice9::Report_Frame_Target`, `GlesContext` | The backend now reports the actual tuple and does not force a format. When `BackBufferWidth/Height` differ from SDL's drawable pixels, `Back_Target` creates an RGBA8 FBO, the engine draws the logical viewport into it, and `Present` blits/scales it to the drawable default framebuffer. The default framebuffer can remain RGB565; the FBO is not assumed to match it. A mismatch in *logical* dimensions (2640x1200) versus *drawable* (2390x1077) is a scale, not a channel conversion; the displayed aspect can still be wrong if the engine and SDL disagree on the intended aspect. |
+
+### 15.3 Verification performed
+
+Host tests, all green on this workspace:
+
+```
+bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh    # OK 78 checks
+bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh        # OK 41 checks
+bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh           # OK 61 checks
+bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh          # OK 36 checks
+bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh     # cache/check text OK
+bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh # OK 20 checks
+bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh    # OK 23 checks
+bash GeneralsMD/Code/Tests/run_gles_state_test.sh             # OK 75 checks
+bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh          # OK 109 checks, 14 GLSL programs compile
+bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh    # OK 32 checks
+bash GeneralsMD/Code/Tests/run_gles_texture_test.sh           # OK 100 checks
+```
+
+New or strengthened host coverage in `gles_texture_levels_test.cpp`:
+
+- a 2x2 A8R8G8B8 render target is read back from a recorded bottom-up RGBA image and
+  asserted to be BGRA in top-down D3D row order;
+- changing the depth surface passed to `GlesResources::Framebuffer` returns a new framebuffer
+  name, proving the owner/depth cache key rebuild;
+- the resource tests now link `PosixPixelCodec.cpp` because readback uses the one D3D pixel
+  encoder instead of a second channel-order table.
+
+These tests do not prove an Android EGL configuration, texture completeness on Adreno, an
+FBO complete after a driver-specific depth/stencil attachment, or the presented pixels.
+
+### 15.4 Remaining findings — do not treat as fixed
+
+| Finding | Remaining actual behaviour | Why it can still matter | Proposed correction |
+| --- | --- | --- | --- |
+| F-05 (partial) | Custom targets borrow the back target's depth only when the engine passes the back-buffer depth surface and the target dimensions equal the back-buffer dimensions. A custom target of another size, or any case where no back target exists (drawable == logical size), still gets a private depth renderbuffer. That private depth is now cleared on creation, but its contents are not shared with the D3D depth surface. | Effects that expect the exact shared depth contents across target switches (non-MSAA RTT in the direct path, a different-size shadow target) can still see different depth/stencil persistence. The initial all-fragments-fail case is removed. | Add a depth-renderbuffer cache keyed by `IDirect3DSurface9` and owner for all dimensions, or attach the default framebuffer's depth through an FBO when the drawable is the logical size. Device-test a depth-tested RTT with the back buffer and a smaller shadow RTT. |
+| F-06 (fallback) | `Back_Target` still logs and returns 0 when the offscreen FBO cannot be created; `Bind_Target` still returns success and draws the logical viewport into the default framebuffer. `Present` no longer creates a new FBO, so it cannot blit an empty target over the frame, but the fallback still clips a logical viewport larger than the drawable. | A driver that rejects the back target on a device with a logical/drawable mismatch still crops the frame. The log is the only signal. | Expose the fallback as an explicit refusal or clamp the viewport to the default drawable, and add a device assertion that logs the fallback. |
+| F-13 (partial) | The tuple is logged, but the EGL config is not validated or forced; logical and drawable aspect are not reconciled. | If the engine and SDL disagree on the intended aspect, the present scales 2640x1200 into 2390x1077 with a different aspect and the UI can still look stretched. | Decide one logical aspect, set the display mode and the present destination rect from it, and test both sizes on the device. |
+| F-14 (partial) | Source/destination rectangles and opaque alpha are implemented, but the default present path with `NULL` rectangles still stretches to the full drawable; there is no letterbox. | A non-matching aspect still stretches rather than letterboxes. | Add a letterbox destination rect when the aspect differs, if the engine does not already choose one. |
+| F-16 | Texture orientation is still the existing top-down upload plus D3D V convention; this pass did not add a row flip to texture upload or sampling. | A path that mixes GL-bottom-first uploads with D3D top-down coordinates can still invert only part of the scene. | Add a device checkerboard with a top-left marker; flip rows only at the one boundary that needs it, not in both readback and sampling. |
+| F-18 | `DrawElementsBaseVertex` remains optional with an ES 3.1 context request. | A device without the optional entry point refuses indexed draws with a base vertex. | Request ES 3.2 / the extension explicitly, or add the index-buffer offset fallback. |
+| F-21/F-22 (partial) | `glBlitFramebuffer` is still called without a null check; readback now checks `glGetError`, but uploads/draws/clears have only the existing bounded sites. | An ES 3.0 context without the blit entry point crashes or leaves errors sticky. | Check the entry point at context creation; add a bounded per-frame error check in debug builds. |
+| F-23/F-24/F-25 | Non-2D textures, `D3DTA_TEMP`/`D3DRESULTARG` edge cases and minor state remain as in §14. | Only if content uses them; none is the primary black-screen path. | Keep the refusal list explicit and test each state the engine actually sets. |
+
+### 15.5 What would count as fixed
+
+A green host suite, `ENGINE_READY`, a submitted first draw, or `FIRST_DRAW_SUBMITTED` is not
+evidence of a correct frame. A device capture must show at least:
+
+1. The new `GlesDevice9: frame target logical=... window=... drawable=... offscreen=...
+   viewport=... default_rgba=...` line, with the reported values, at startup and after a
+   resize/rotation.
+2. A known A8R8G8B8 render target read back through `GetRenderTargetData` with a top-left
+   marker that is still at the top-left and red still red (not blue).
+3. A render-to-texture pass that uses the back-buffer depth and samples/presents a non-black
+   result, including the menu path if it uses an RTT.
+4. A text/menu frame with the expected orientation, alpha, clipping and scale against the
+   drawable; no translucent window and no cropped right/top edge.
+5. `FIRST_FRAME_PRESENTED` with non-black frame samples and no `GL_INVALID_*` from the upload,
+   draw, clear or present checks.
+6. No repetitive refusal of a texture, program or FBO that the engine believes it created.
+
+Until those are captured, the renderer remains unverified on the reported Adreno 810.

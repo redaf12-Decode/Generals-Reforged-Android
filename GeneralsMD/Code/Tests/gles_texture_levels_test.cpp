@@ -79,6 +79,33 @@ static void Stub_CompressedTexImage2D(GLenum, GLint level, GLenum, GLsizei width
 
 static void Stub_GenerateMipmap(GLenum) { Generated.push_back(0); }
 
+static unsigned char Readback[64];
+static void Stub_ReadPixels(GLint, GLint, GLsizei width, GLsizei height, GLenum, GLenum, void *pixels)
+{
+        const size_t bytes = (size_t)width * height * 4;
+        if (bytes <= sizeof(Readback)) {
+                memcpy(pixels, Readback, bytes);
+        }
+}
+static void Stub_BindFramebuffer(GLenum, GLuint) {}
+static void Stub_GenFramebuffers(GLsizei count, GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = NextName++;
+        }
+}
+static void Stub_GenRenderbuffers(GLsizei count, GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = NextName++;
+        }
+}
+static void Stub_FramebufferTexture2D(GLenum, GLenum, GLenum, GLuint, GLint) {}
+static void Stub_FramebufferRenderbuffer(GLenum, GLenum, GLenum, GLuint) {}
+static void Stub_RenderbufferStorage(GLenum, GLenum, GLsizei, GLsizei) {}
+static void Stub_BindRenderbuffer(GLenum, GLuint) {}
+static GLenum Stub_CheckFramebufferStatus(GLenum) { return GL_FRAMEBUFFER_COMPLETE; }
+
 static void Stub_DeleteTextures(GLsizei count, const GLuint *names)
 {
         for (GLsizei i = 0; i < count; ++i) {
@@ -114,6 +141,15 @@ static GlesApi Make_Api()
         api.DeleteTextures = &Stub_DeleteTextures;
         api.DeleteFramebuffers = &Stub_DeleteFramebuffers;
         api.DeleteRenderbuffers = &Stub_DeleteRenderbuffers;
+        api.ReadPixels = &Stub_ReadPixels;
+        api.BindFramebuffer = &Stub_BindFramebuffer;
+        api.GenFramebuffers = &Stub_GenFramebuffers;
+        api.GenRenderbuffers = &Stub_GenRenderbuffers;
+        api.FramebufferTexture2D = &Stub_FramebufferTexture2D;
+        api.FramebufferRenderbuffer = &Stub_FramebufferRenderbuffer;
+        api.RenderbufferStorage = &Stub_RenderbufferStorage;
+        api.BindRenderbuffer = &Stub_BindRenderbuffer;
+        api.CheckFramebufferStatus = &Stub_CheckFramebufferStatus;
         api.GetString = &Stub_GetString;
         api.GetError = &Stub_GetError;
         return api;
@@ -284,6 +320,46 @@ int main()
                 check(Levels_Uploaded() == "0", "and a written one is not");
                 texture->Release();
                 resources.Collect_Dead();
+        }
+
+        // --- a render-target readback is top-down and D3D9's channel order, not GL's -----------
+        {
+                PosixSurface9 *surface = PosixSurface9::createStandalone(2, 2, D3DFMT_A8R8G8B8,
+                        D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                check(surface != NULL, "a 2x2 render target was made");
+                if (surface != NULL) {
+                        std::string refusal;
+                        const GLuint framebuffer = resources.Framebuffer(surface, NULL, 2, 2, refusal);
+                        check(framebuffer != 0, "its framebuffer is complete");
+                        // GL returns bottom row first.  Bottom = red, top = blue.
+                        memset(Readback, 0, sizeof(Readback));
+                        Readback[0] = 255; Readback[3] = 255;                   // bottom-left red
+                        Readback[4] = 255; Readback[7] = 255;                   // bottom-right red
+                        Readback[10] = 255; Readback[11] = 255; // top-left blue
+                        Readback[14] = 255; Readback[15] = 255; // top-right blue
+                        check(resources.Download(surface, refusal), "the target reads back");
+                        const unsigned char *top = surface->image().bytes();
+                        const unsigned char *bottom = top + surface->image().rowPitch();
+                        check(top[0] == 255 && top[1] == 0 && top[2] == 0 && top[3] == 255,
+                                "the top row is D3D9 BGRA blue");
+                        check(bottom[0] == 0 && bottom[1] == 0 && bottom[2] == 255 && bottom[3] == 255,
+                                "the bottom row is D3D9 BGRA red");
+                        PosixSurface9 *depthA = PosixSurface9::createStandalone(2, 2, D3DFMT_D24S8,
+                                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                        PosixSurface9 *depthB = PosixSurface9::createStandalone(2, 2, D3DFMT_D24S8,
+                                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                        check(depthA != NULL && depthB != NULL, "two depth surfaces were made");
+                        if (depthA != NULL && depthB != NULL) {
+                                const GLuint first = resources.Framebuffer(surface, depthA, 2, 2, refusal);
+                                const GLuint second = resources.Framebuffer(surface, depthB, 2, 2, refusal);
+                                check(first != 0 && second != 0 && first != second,
+                                        "a depth-surface change rebuilds the target framebuffer");
+                                depthB->Release();
+                                depthA->Release();
+                        }
+                        surface->Release();
+                        resources.Collect_Dead();
+                }
         }
 
         resources.Release_All();
