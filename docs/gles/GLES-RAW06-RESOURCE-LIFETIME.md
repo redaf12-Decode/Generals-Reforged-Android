@@ -91,10 +91,44 @@ All on the host, all run by `Build Android APK` before the APK is packaged.
 | `run_gles_state_test.sh` | 59 | one sampler per combination, four parameters set once, bound once per unit; a second combination makes a second sampler; two stages of one texture get different samplers; `Clear_Sampler`; `Release_Samplers`; the texture object's own parameters |
 | `run_gles_stage_bindings_test.sh` | 23 | the two phases, and an empty stage clearing its unit instead of leaving the previous draw's texture |
 
-Existing suites, unchanged and passing: program cache, texture coordinates, texture storage (94),
+Existing suites, unchanged and passing: program cache, texture coordinates (81), texture storage (94),
 draw-path cost (78), milestones (41), 2D probe (61), profiler (36), Vulkan probe, Android storage.
 
-## 5. What a green build does not say
+## 5. CI
+
+`Build Android APK`, run
+[46559474565](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/46559474565)
+on `Kilo/dist-code-link-fix`, commit `821d770`: **success** — the arm64-v8a native library compiled
+(including `GlesDevice9.cpp`, which no host test compiles), `libgpuinfo.so` packaged and its ELF
+dependencies verified, every host suite below, APK packaged and its manifest/ABI validated.
+
+The first run of this commit failed before any test of this work ran: Robolectric's own
+`android-all` jar could not be downloaded (`MavenArtifactFetcher` → `HttpURLConnection` → `IOException`),
+so nine Android JVM suites, including ones untouched here, failed. The re-run of the same commit was
+green. Nothing in this change caused it, and nothing was changed to work around it.
+
+What the green run printed:
+
+```
+Run the GLES state host tests                 OK 59 checks passed
+Run the GLES program cache host tests         OK 80 checks passed
+Run the GLES texture-coordinate host tests    OK 81 checks passed / OK 7 programs compiled
+Run the GLES texture storage host tests       OK 94 checks passed
+Run the GLES texture-unit binding tests       OK 23 checks passed
+Run the GLES mip-level host tests             OK 25 checks passed
+Run the GLES resource-lifetime host tests     OK 20 checks passed
+Run the GLES profiler host tests              OK 36 checks passed
+Run the GLES draw-path cost tests             OK 78 checks passed
+Run the first-frame milestone host tests      OK 41 checks passed
+Run the 2D probe host tests                   OK 61 checks passed
+Run the Vulkan probe host tests               Vulkan probe checks OK: the parser, the JNI contract and the packaging are consistent
+[verify-libs] ok: libgpuinfo.so (3 dependencies, 16 undefined symbols)
+```
+
+The new step runs before the APK is packaged, so a regression in it fails the build rather than
+shipping.
+
+## 6. What a green build does not say
 
 1. **No device or emulator ran this.** A green run is a compiled library, a set of host tests and a
    packaged APK. It is not a frame on a screen, and nothing here claims the renderer is validated on
