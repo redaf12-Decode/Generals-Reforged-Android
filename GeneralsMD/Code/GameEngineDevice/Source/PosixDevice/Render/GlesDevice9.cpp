@@ -2589,23 +2589,23 @@ bool GlesDevice9::Present_Rotated(GLuint source, unsigned sourceWidth, unsigned 
         }
         GlesApi &api = Gl.Api();
         State.BindFramebuffer(0);
+        // Presentation is not part of the game's D3D9 scissor; a UI clip left enabled would
+        // cut the composed frame and leave stale pixels outside it.  Blend/depth/cull are also
+        // game state, not presentation state.
+        State.ScissorTest(false);
+        State.BlendEnabled(false);
+        State.DepthTest(false);
+        State.CullFace(false, GL_BACK);
+        State.ColorMask(true, true, true, true);
         State.UseProgram(PresentProgram);
         State.BindTexture2D(0, source);
-        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        State.TextureParameters(0, source, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
         api.Uniform1i(PresentSampler, 0);
         const GlesUvTransform uv = Gles_Rotation_Uv(SurfaceRotation);
         api.Uniform2f(PresentUvX, uv.Xx, uv.Xy);
         api.Uniform2f(PresentUvY, uv.Yx, uv.Yy);
         api.Uniform2f(PresentUvOffset, uv.OffsetX, uv.OffsetY);
         State.Viewport(destination.X, destination.Y, destination.Width, destination.Height);
-        State.ScissorTest(false);
-        State.DepthTest(false);
-        State.BlendEnabled(false);
-        State.CullFace(false, GL_BACK);
-        State.ColorMask(true, true, true, true);
         api.DrawArrays(GL_TRIANGLES, 0, 3);
         State.Forget_All_Bindings();
         SamplerProgram = 0;
