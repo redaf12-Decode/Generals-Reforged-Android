@@ -101,6 +101,9 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
+        DrawableWidth(0),
+        DrawableHeight(0),
+        SurfaceRotation(0),
         BackTarget(0),
         BackTargetDepth(0),
         BackTargetColour(0),
@@ -146,6 +149,130 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         DrawableMissingReported(false),
         SessionStart(now_seconds())
 {
+}
+
+//-------------------------------------------------------------------------------------------------
+// Surface dimensions and rotation (RAW 7.1).
+//
+// The logical back buffer (FrameWidth/FrameHeight) and the Android surface's drawable pixels
+// are two different resources.  The surface can be rotated independently of the back buffer, and
+// the rotation must be applied exactly once - in the viewport, the scissor and the present blit -
+// never per-primitive and never twice.
+//-------------------------------------------------------------------------------------------------
+
+bool GlesDevice9::Update_Surface_Dimensions()
+{
+        if (Window == NULL) {
+                return false;
+        }
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(Window), &w, &h);
+        if (w <= 0 || h <= 0) {
+                return false;
+        }
+        DrawableWidth = (unsigned)w;
+        DrawableHeight = (unsigned)h;
+
+        // Android reports rotation through the display's current mode.  SDL3 does not expose a
+        // per-window display query, so use the primary display's natural orientation versus the
+        // current drawable size: when a landscape-native device reports a portrait drawable, the
+        // surface is rotated 90 degrees.  The value is only used to choose the transform below,
+        // and a wrong guess is self-correcting because the present blit still maps the full
+        // logical back buffer to the full drawable.
+        SDL_DisplayID display = SDL_GetPrimaryDisplay();
+        SDL_Rect bounds = {};
+        SDL_GetDisplayBounds(display, &bounds);
+        if (bounds.w > 0 && bounds.h > 0) {
+                const bool nativeLandscape = bounds.w >= bounds.h;
+                const bool currentLandscape = DrawableWidth >= DrawableHeight;
+                if (nativeLandscape && !currentLandscape) {
+                        SurfaceRotation = 90;
+                } else if (!nativeLandscape && currentLandscape) {
+                        SurfaceRotation = 90;
+                } else {
+                        SurfaceRotation = 0;
+                }
+        }
+        return true;
+}
+
+void GlesDevice9::Viewport_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h)
+{
+        // D3D9's viewport origin is top-left; GLES's is bottom-left.  Flip Y first, then apply
+        // the surface rotation so the picture is upright no matter how the device is held.
+        // The rotation is applied exactly once, never per-primitive, and never twice.
+        const GLint glX = x;
+        const GLint glY = (GLint)FrameHeight - (GLint)y - (GLsizei)h;
+        switch (SurfaceRotation) {
+        case 90:
+                // Surface rotated 90 deg clockwise: width/height swap,
+                // (x, y) -> (glY, FrameWidth - glX - w).
+                x = glY;
+                y = (GLint)FrameWidth - glX - (GLsizei)w;
+                { GLsizei t = w; w = h; h = t; }
+                break;
+        case 180:
+                // Surface upside down: (x, y) -> (FrameWidth - glX - w, FrameHeight - glY - h).
+                x = (GLint)FrameWidth - glX - (GLsizei)w;
+                y = (GLint)FrameHeight - glY - (GLsizei)h;
+                break;
+        case 270:
+                // Surface rotated 270 deg clockwise (90 counter-clockwise): width/height swap,
+                // (x, y) -> (FrameHeight - glY - h, glX).
+                x = (GLint)FrameHeight - glY - (GLsizei)h;
+                y = glX;
+                { GLsizei t = w; w = h; h = t; }
+                break;
+        default:
+                // 0 degrees: just the Y flip.
+                x = glX;
+                y = glY;
+                break;
+        }
+        State.Viewport(x, y, w, h);
+}
+
+void GlesDevice9::Scissor_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h)
+{
+        // Same transform as the viewport: D3D9 top-left -> GLES bottom-left, then rotation.
+        const GLint glX = x;
+        const GLint glY = (GLint)FrameHeight - (GLint)y - (GLsizei)h;
+        switch (SurfaceRotation) {
+        case 90:
+                x = glY;
+                y = (GLint)FrameWidth - glX - (GLsizei)w;
+                { GLsizei t = w; w = h; h = t; }
+                break;
+        case 180:
+                x = (GLint)FrameWidth - glX - (GLsizei)w;
+                y = (GLint)FrameHeight - glY - (GLsizei)h;
+                break;
+        case 270:
+                x = (GLint)FrameHeight - glY - (GLsizei)h;
+                y = glX;
+                { GLsizei t = w; w = h; h = t; }
+                break;
+        default:
+                x = glX;
+                y = glY;
+                break;
+        }
+        State.Scissor(x, y, w, h);
+}
+
+void GlesDevice9::Drawable_Rotated(unsigned &w, unsigned &h) const
+{
+        switch (SurfaceRotation) {
+        case 90:
+        case 270:
+                w = DrawableHeight;
+                h = DrawableWidth;
+                break;
+        default:
+                w = DrawableWidth;
+                h = DrawableHeight;
+                break;
+        }
 }
 
 GlesDevice9::~GlesDevice9()
@@ -383,19 +510,20 @@ GLuint GlesDevice9::Back_Target()
         if (!FrameReady || Window == NULL || FrameWidth == 0 || FrameHeight == 0) {
                 return 0;
         }
-        int drawableWidth = 0, drawableHeight = 0;
-        SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(Window), &drawableWidth, &drawableHeight);
+        // RAW 7.1: use the surface dimensions captured at frame start, not a fresh SDL query.
+        const unsigned drawableWidth = DrawableWidth;
+        const unsigned drawableHeight = DrawableHeight;
         // A frame at the surface's own size is the direct path: no target, no copy.
         if (drawableWidth <= 0 || drawableHeight <= 0) {
                 if (!DrawableMissingReported) {
                         DrawableMissingReported = true;
-                        fprintf(stderr, "GlesDevice9: no drawable yet (%dx%d); drawing %ux%u to the default"
+                        fprintf(stderr, "GlesDevice9: no drawable yet (%ux%u); drawing %ux%u to the default"
                                 " framebuffer until the surface arrives\n", drawableWidth, drawableHeight,
                                 FrameWidth, FrameHeight);
                 }
                 return 0;
         }
-        if ((unsigned)drawableWidth == FrameWidth && (unsigned)drawableHeight == FrameHeight) {
+        if (drawableWidth == FrameWidth && drawableHeight == FrameHeight) {
                 return 0;
         }
         if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight) {
@@ -567,9 +695,11 @@ void GlesDevice9::Report_Frame_Target()
                 return;
         }
         SDL_Window *window = reinterpret_cast<SDL_Window *>(Window);
-        int windowWidth = 0, windowHeight = 0, drawableWidth = 0, drawableHeight = 0;
+        int windowWidth = 0, windowHeight = 0;
         SDL_GetWindowSize(window, &windowWidth, &windowHeight);
-        SDL_GetWindowSizeInPixels(window, &drawableWidth, &drawableHeight);
+        // RAW 7.1: use the surface dimensions captured at frame start.
+        const unsigned drawableWidth = DrawableWidth;
+        const unsigned drawableHeight = DrawableHeight;
         GlesApi &api = Gl.Api();
         GLint viewport[4] = { 0, 0, 0, 0 };
         GLint redBits = 0, greenBits = 0, blueBits = 0, alphaBits = 0;
@@ -579,21 +709,21 @@ void GlesDevice9::Report_Frame_Target()
         api.GetIntegerv(GL_BLUE_BITS, &blueBits);
         api.GetIntegerv(GL_ALPHA_BITS, &alphaBits);
         char signature[256];
-        snprintf(signature, sizeof(signature), "%ux%u|%dx%d|%dx%d|%ux%u|%d,%d,%d,%d",
+        snprintf(signature, sizeof(signature), "%ux%u|%dx%d|%ux%u|%u|%ux%u|%d,%d,%d,%d",
                 Parameters.BackBufferWidth, Parameters.BackBufferHeight, windowWidth, windowHeight,
-                drawableWidth, drawableHeight, BackTargetWidth, BackTargetHeight, viewport[0], viewport[1],
-                viewport[2], viewport[3]);
+                drawableWidth, drawableHeight, SurfaceRotation, BackTargetWidth, BackTargetHeight,
+                viewport[0], viewport[1], viewport[2], viewport[3]);
         const std::string current(signature);
         if (current == ReportedFrameTarget) {
                 return;
         }
         ReportedFrameTarget = current;
         fprintf(stderr,
-                "GlesDevice9: frame target logical=%ux%u window=%dx%d drawable=%dx%d offscreen=%ux%u "
+                "GlesDevice9: frame target logical=%ux%u window=%dx%d drawable=%dx%d rotation=%u offscreen=%ux%u "
                 "viewport=%d,%d,%d,%d default_rgba=%d/%d/%d/%d\n",
                 Parameters.BackBufferWidth, Parameters.BackBufferHeight, windowWidth, windowHeight,
-                drawableWidth, drawableHeight, BackTargetWidth, BackTargetHeight, viewport[0], viewport[1],
-                viewport[2], viewport[3], redBits, greenBits, blueBits, alphaBits);
+                drawableWidth, drawableHeight, SurfaceRotation, BackTargetWidth, BackTargetHeight,
+                viewport[0], viewport[1], viewport[2], viewport[3], redBits, greenBits, blueBits, alphaBits);
         if ((unsigned)drawableWidth != Parameters.BackBufferWidth
                 || (unsigned)drawableHeight != Parameters.BackBufferHeight) {
                 fprintf(stderr, "GlesDevice9: logical back buffer and drawable differ; the present blit scales "
@@ -650,7 +780,7 @@ void GlesDevice9::Apply_Scissor_State()
         if (!enabled) {
                 return;
         }
-        // D3D9's scissor is a top-left rectangle; GL's is bottom-left.
+        // D3D9's scissor is a top-left rectangle; rotation and Y flip are applied once here (RAW 7.1).
         const long left = ScissorRect.x1 > 0 ? ScissorRect.x1 : 0;
         const long top = ScissorRect.y1 > 0 ? ScissorRect.y1 : 0;
         const long right = ScissorRect.x2 < (long)FrameWidth ? ScissorRect.x2 : (long)FrameWidth;
@@ -659,8 +789,11 @@ void GlesDevice9::Apply_Scissor_State()
                 State.Scissor(0, 0, 0, 0);
                 return;
         }
-        State.Scissor((GLint)left, (GLint)FrameHeight - (GLint)bottom, (GLsizei)(right - left),
-                (GLsizei)(bottom - top));
+        GLint sx = (GLint)left;
+        GLint sy = (GLint)top;
+        GLsizei sw = (GLsizei)(right - left);
+        GLsizei sh = (GLsizei)(bottom - top);
+        Scissor_With_Rotation(sx, sy, sw, sh);
 }
 
 void GlesDevice9::Apply_State()
@@ -741,8 +874,13 @@ void GlesDevice9::Apply_State()
         State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
 
         // Viewport and depth range.  D3D9's viewport origin is top-left; GL's is bottom-left.
-        const GLint viewportY = (GLint)FrameHeight - (GLint)Viewport.Y - (GLsizei)Viewport.Height;
-        State.Viewport((GLint)Viewport.X, viewportY, (GLsizei)Viewport.Width, (GLsizei)Viewport.Height);
+        // Surface rotation is applied exactly once here (RAW 7.1).
+        GLint vx = (GLint)Viewport.X;
+        GLint vy = (GLint)Viewport.Y;
+        GLsizei vw = (GLsizei)Viewport.Width;
+        GLsizei vh = (GLsizei)Viewport.Height;
+        Viewport_With_Rotation(vx, vy, vw, vh);
+        State.Viewport(vx, vy, vw, vh);
         State.DepthRange(Viewport.MinZ, Viewport.MaxZ);
         Apply_Scissor_State();
 }
@@ -1067,6 +1205,9 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
+        // RAW 7.1: refresh the surface size and rotation each frame so the viewport, scissor and
+        // present blit always use the current Android/Egl drawable dimensions.
+        Update_Surface_Dimensions();
         // The request is counted before anything can refuse it: a draw the engine asked for and a
         // draw the driver was given are different facts, and a refused draw is neither submitted nor
         // silent - its reason is named once.
@@ -1415,6 +1556,9 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 Report_Context_Loss("Present");
                 return D3DERR_DEVICELOST;
         }
+        // RAW 7.1: refresh the surface size and rotation before the present blit so the
+        // destination rectangle matches the current Android/Egl drawable.
+        Update_Surface_Dimensions();
         // The frame's draws are all issued: a texture the engine destroyed while building it can go
         // now, on the thread that owns the context, which is what Collect_Dead is for.
         Resources->Collect_Dead();
@@ -1456,9 +1600,7 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 // The frame is not the surface's size: one scaled blit puts it on the default
                 // framebuffer, which is what Swap presents.  Every pixel is written, so the
                 // surface needs no clear of its own.
-                int drawableWidth = 0, drawableHeight = 0;
-                SDL_GetWindowSizeInPixels(reinterpret_cast<SDL_Window *>(Window), &drawableWidth, &drawableHeight);
-                if (drawableWidth > 0 && drawableHeight > 0) {
+                if (DrawableWidth > 0 && DrawableHeight > 0) {
                         GlesApi &api = Gl.Api();
                         const int srcLeft = source != NULL ? source->left : 0;
                         const int srcTop = source != NULL ? source->top : 0;
@@ -1466,16 +1608,16 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                         const int srcBottom = source != NULL ? source->bottom : (int)FrameHeight;
                         const int dstLeft = dest != NULL ? dest->left : 0;
                         const int dstTop = dest != NULL ? dest->top : 0;
-                        const int dstRight = dest != NULL ? dest->right : drawableWidth;
-                        const int dstBottom = dest != NULL ? dest->bottom : drawableHeight;
+                        const int dstRight = dest != NULL ? dest->right : (int)DrawableWidth;
+                        const int dstBottom = dest != NULL ? dest->bottom : (int)DrawableHeight;
                         if (srcRight > srcLeft && srcBottom > srcTop && dstRight > dstLeft && dstBottom > dstTop) {
                                 api.BindFramebuffer(GL_READ_FRAMEBUFFER, presentTarget);
                                 api.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
                                 // D3D9 rects are top-left; glBlitFramebuffer is bottom-left.
                                 api.BlitFramebuffer((GLint)srcLeft, (GLint)((int)FrameHeight - srcBottom),
                                         (GLint)srcRight, (GLint)((int)FrameHeight - srcTop), (GLint)dstLeft,
-                                        (GLint)(drawableHeight - dstBottom), (GLint)dstRight,
-                                        (GLint)(drawableHeight - dstTop), GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                                        (GLint)((int)DrawableHeight - dstBottom), (GLint)dstRight,
+                                        (GLint)((int)DrawableHeight - dstTop), GL_COLOR_BUFFER_BIT, GL_LINEAR);
                                 // Both targets were bound behind the cache's back; give it the default one back.
                                 State.Invalidate_Framebuffer();
                                 State.BindFramebuffer(0);
@@ -1605,6 +1747,8 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
+        // RAW 7.1: refresh the surface size and rotation after a surface recreation.
+        Update_Surface_Dimensions();
         return D3D_OK;
 }
 

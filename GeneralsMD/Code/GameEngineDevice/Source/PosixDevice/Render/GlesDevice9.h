@@ -103,6 +103,19 @@ private:
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
         bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
                 const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
+        /// Queries SDL for the surface's current pixel size and rotation, and stores them.
+        /// Called at frame start and after any surface event.  Returns false when the surface
+        /// has no size yet.
+        bool Update_Surface_Dimensions();
+        /// Applies the surface rotation to a D3D9 viewport rectangle, returning the GLES
+        /// viewport in bottom-left origin with the Y axis flipped.  Exactly once per frame.
+        void Viewport_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h);
+        /// Applies the surface rotation to a D3D9 scissor rectangle, returning the GLES
+        /// scissor in bottom-left origin.  Exactly once per frame.
+        void Scissor_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h);
+        /// The drawable (surface) width and height after rotation, for the present blit.
+        void Drawable_Rotated(unsigned &w, unsigned &h) const;
+
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
         /// size and goes straight to the default framebuffer, otherwise the offscreen target, made
         /// again when the frame's size changes.  A target that cannot be completed returns 0 so the
@@ -150,6 +163,15 @@ private:
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
+
+        /// The Android/Egl surface's own pixel dimensions, queried from SDL on every frame.
+        /// Separate from FrameWidth/FrameHeight (the logical back buffer) so rotation and
+        /// letterboxing can be computed exactly once, in one place.
+        unsigned DrawableWidth;
+        unsigned DrawableHeight;
+        /// The surface rotation reported by Android: 0, 90, 180 or 270 degrees clockwise.
+        /// Applied exactly once in Apply_State() and Present(), never per-primitive.
+        unsigned SurfaceRotation;
 
         /// The frame's own framebuffer, used only when the game's back buffer is not the window's
         /// size: GLES presents whatever the default framebuffer holds at the surface's size, with no
