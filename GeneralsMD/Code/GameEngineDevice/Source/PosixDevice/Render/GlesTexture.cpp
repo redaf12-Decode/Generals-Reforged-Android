@@ -5,6 +5,10 @@
 
 #include "GlesTexture.h"
 
+#include "PosixImage.h"
+
+#include <exception>
+#include <limits>
 #include <stdio.h>
 #include <string.h>
 
@@ -114,7 +118,29 @@ bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &
                 storage.Swizzle_Channels[2] = GL_RED;
                 storage.Swizzle_Channels[3] = format == D3DFMT_A8R8G8B8 ? GL_ALPHA : GL_ONE;
                 return true;
+        case D3DFMT_A8B8G8R8:
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
+                return true;
+        case D3DFMT_X8B8G8R8:
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
+                storage.Swizzle = true;
+                storage.Swizzle_Channels[0] = GL_RED;
+                storage.Swizzle_Channels[1] = GL_GREEN;
+                storage.Swizzle_Channels[2] = GL_BLUE;
+                storage.Swizzle_Channels[3] = GL_ONE;
+                return true;
+        case D3DFMT_R8G8B8:
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
+                storage.ExpandRGB888 = true;
+                return true;
         case D3DFMT_A4R4G4B4:
+        case D3DFMT_X4R4G4B4:
                 storage.Internal = GL_RGBA4;
                 storage.External = GL_RGBA;
                 storage.Type = GL_UNSIGNED_SHORT_4_4_4_4;
@@ -124,14 +150,16 @@ bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &
                 storage.Swizzle_Channels[0] = GL_GREEN;
                 storage.Swizzle_Channels[1] = GL_BLUE;
                 storage.Swizzle_Channels[2] = GL_ALPHA;
-                storage.Swizzle_Channels[3] = GL_RED;
+                storage.Swizzle_Channels[3] = format == D3DFMT_A4R4G4B4 ? GL_RED : GL_ONE;
                 return true;
         case D3DFMT_A1R5G5B5:
+        case D3DFMT_X1R5G5B5:
                 storage.Internal = GL_RGB5_A1;
                 storage.External = GL_RGBA;
                 storage.Type = GL_UNSIGNED_SHORT_5_5_5_1;
                 // Repacked into GL's component order, so red is already red: no sampler swizzle.
                 storage.Repack = true;
+                storage.OpaqueAlpha = format == D3DFMT_X1R5G5B5;
                 return true;
         case D3DFMT_R5G6B5:
                 // D3D9's bit order is GL's own here, so no swizzle.
@@ -202,6 +230,121 @@ bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &
         }
 }
 
+bool Gles_Texture_Row_Plan_Of(D3DFORMAT format, unsigned width, unsigned height, unsigned sourcePitch,
+        size_t sourceBytes, Gles_Texture_Row_Plan &plan, std::string &refusal)
+{
+        plan = Gles_Texture_Row_Plan();
+        PosixFormatLayout layout;
+        if (!posixFormatLayout(format, &layout)) {
+                refusal = "a texture level whose format has no block layout";
+                return false;
+        }
+        if (width == 0 || height == 0) {
+                refusal = "a texture level with a zero dimension";
+                return false;
+        }
+        const uint64_t blocksAcross = ((uint64_t)width + layout.blockWidth - 1) / layout.blockWidth;
+        const uint64_t blocksDown = ((uint64_t)height + layout.blockHeight - 1) / layout.blockHeight;
+        const uint64_t rowBytes = blocksAcross * layout.bytesPerBlock;
+        const uint64_t rows = blocksDown;
+        if (rowBytes == 0 || rowBytes > 0xFFFFFFFFu || rows > 0xFFFFFFFFu) {
+                refusal = "a texture row or row count that does not fit GLsizei";
+                return false;
+        }
+        if (rowBytes > std::numeric_limits<size_t>::max() / rows) {
+                refusal = "a texture level whose packed size overflows";
+                return false;
+        }
+        const uint64_t tightBytes = rowBytes * rows;
+        const uint64_t pitch = sourcePitch == 0 ? rowBytes : sourcePitch;
+        if (pitch < rowBytes) {
+                refusal = "a texture source pitch smaller than its packed row";
+                return false;
+        }
+        const uint64_t required = (rows - 1) * pitch + rowBytes;
+        if (required < rowBytes || required > std::numeric_limits<size_t>::max()) {
+                refusal = "a texture source size that overflows";
+                return false;
+        }
+        if (sourceBytes != 0 && sourceBytes < (size_t)required) {
+                refusal = "a texture source shorter than its last row";
+                return false;
+        }
+        plan.Width = width;
+        plan.Height = height;
+        plan.BlockWidth = layout.blockWidth;
+        plan.BlockHeight = layout.blockHeight;
+        plan.BytesPerBlock = layout.bytesPerBlock;
+        plan.RowBytes = (unsigned)rowBytes;
+        plan.Rows = (unsigned)rows;
+        plan.SourcePitch = (unsigned)pitch;
+        plan.TightBytes = (size_t)tightBytes;
+        plan.RequiredSourceBytes = (size_t)required;
+        plan.Padded = pitch != rowBytes;
+        return true;
+}
+
+bool Gles_Texture_Pack_Rows(const unsigned char *source, const Gles_Texture_Row_Plan &plan,
+        std::vector<unsigned char> &packed, std::string &refusal)
+{
+        packed.clear();
+        if (!plan.Padded) {
+                return true;
+        }
+        if (source == NULL || plan.RowBytes == 0 || plan.Rows == 0) {
+                refusal = "a padded texture level with no source rows";
+                return false;
+        }
+        try {
+                packed.resize(plan.TightBytes);
+        } catch (const std::exception &) {
+                refusal = "a padded texture level that cannot be packed";
+                return false;
+        }
+        for (unsigned row = 0; row < plan.Rows; ++row) {
+                memcpy(&packed[(size_t)row * plan.RowBytes], source + (size_t)row * plan.SourcePitch,
+                        plan.RowBytes);
+        }
+        return true;
+}
+
+bool Gles_Texture_Expand_RGB888(const unsigned char *source, const Gles_Texture_Row_Plan &plan,
+        std::vector<unsigned char> &rgba, std::string &refusal)
+{
+        rgba.clear();
+        if (source == NULL || plan.Width == 0 || plan.Height == 0 || plan.BytesPerBlock != 3) {
+                refusal = "a 24-bit texture level with no pixels";
+                return false;
+        }
+        size_t pixels = 0;
+        if ((size_t)plan.Width > std::numeric_limits<size_t>::max() / plan.Height) {
+                refusal = "a 24-bit texture level whose pixel count overflows";
+                return false;
+        }
+        pixels = (size_t)plan.Width * plan.Height;
+        if (pixels > std::numeric_limits<size_t>::max() / 4) {
+                refusal = "a 24-bit texture level whose RGBA size overflows";
+                return false;
+        }
+        try {
+                rgba.resize(pixels * 4);
+        } catch (const std::exception &) {
+                refusal = "a 24-bit texture level that cannot be expanded";
+                return false;
+        }
+        for (unsigned y = 0; y < plan.Height; ++y) {
+                const unsigned char *row = source + (size_t)y * plan.SourcePitch;
+                unsigned char *out = &rgba[(size_t)y * plan.Width * 4];
+                for (unsigned x = 0; x < plan.Width; ++x) {
+                        out[x * 4 + 0] = row[x * 3 + 0];
+                        out[x * 4 + 1] = row[x * 3 + 1];
+                        out[x * 4 + 2] = row[x * 3 + 2];
+                        out[x * 4 + 3] = 255;
+                }
+        }
+        return true;
+}
+
 Gles_Mip_Plan Gles_Mip_Plan_Of(unsigned levels, unsigned width, unsigned height, bool autogen)
 {
         Gles_Mip_Plan plan;
@@ -248,7 +391,11 @@ bool Gles_Texture_Decode_DXT(D3DFORMAT format, const unsigned char *blocks, unsi
         if (sourceBytes != 0 && sourceBytes < required) {
                 return false;
         }
-        rgba.assign((size_t)width * height * 4, 0);
+        try {
+                rgba.assign((size_t)width * height * 4, 0);
+        } catch (const std::exception &) {
+                return false;
+        }
         for (unsigned blockRow = 0; blockRow < blocksHigh; ++blockRow) {
                 for (unsigned blockColumn = 0; blockColumn < blocksWide; ++blockColumn) {
                         const unsigned char *block = blocks + ((size_t)blockRow * blocksWide + blockColumn) * blockBytes;

@@ -48,6 +48,7 @@ static void check(bool condition, const char *what)
 static unsigned g_texUploads = 0;
 static unsigned g_texDeletes = 0;
 static GLenum g_nextError = GL_NO_ERROR;
+static bool g_failNextTexImage = false;
 static const GLenum kFramebufferIncomplete = 0x8CD6;   // kFramebufferIncomplete
 static GLenum g_nextFramebufferStatus = GL_FRAMEBUFFER_COMPLETE;
 static GLenum g_lastDepthInternal = 0;
@@ -89,6 +90,10 @@ static void Stub_DeleteRenderbuffers(GLsizei count, const GLuint *)
 static void Stub_TexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)
 {
         ++g_texUploads;
+        if (g_failNextTexImage) {
+                g_nextError = GL_INVALID_ENUM;
+                g_failNextTexImage = false;
+        }
 }
 static void Stub_CompressedTexImage2D(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void *)
 {
@@ -479,7 +484,7 @@ static void Test_Resources_And_Targets()
         check(resources.Texture_Upload_Failures() == 0, "a valid upload does not count as a failure");
 
         // A texture that fails at glTexImage2D is refused and counted, not sampled as stale unit 0.
-        g_nextError = GL_INVALID_ENUM;
+        g_failNextTexImage = true;
         PosixTexture9 *bad = Make_Texture(8, 8);
         check(bad != NULL, "a second texture is made");
         if (bad != NULL) {

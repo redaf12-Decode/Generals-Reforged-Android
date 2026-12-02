@@ -82,6 +82,14 @@ public:
         /// only texture-side state two stages asking for different filters of one texture cannot both be
         /// honoured.  A sampler object per combination is that separation.
         void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+        /// The same, with the D3D9 sampler state that GLES expresses outside the four core filters:
+        /// `maxAnisotropy` is 1 unless the anisotropic extension is present and the stage asks for
+        /// more; `lodBias` and `minLod` are applied only when non-zero.
+        void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
+                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod);
+        /// The context's extension answer, set when the resources object is made and after a context
+        /// loss.  A false answer leaves D3DSAMP_MAXANISOTROPY at its GLES default of 1.
+        void Set_Anisotropic_Supported(bool supported) { AnisotropicSupported = supported; }
         /// The four texels-a-texture-object parameters, set once when the object is made: what it samples
         /// as when no sampler is bound to its unit.
         void Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
@@ -153,12 +161,18 @@ private:
                 GLint MagFilter;
                 GLint WrapS;
                 GLint WrapT;
+                GLint MaxAnisotropy;
+                GLfloat LodBias;
+                GLfloat MinLod;
                 bool operator<(const SamplerKey &other) const
                 {
                         if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
                         if (MagFilter != other.MagFilter) return MagFilter < other.MagFilter;
                         if (WrapS != other.WrapS) return WrapS < other.WrapS;
-                        return WrapT < other.WrapT;
+                        if (WrapT != other.WrapT) return WrapT < other.WrapT;
+                        if (MaxAnisotropy != other.MaxAnisotropy) return MaxAnisotropy < other.MaxAnisotropy;
+                        if (LodBias != other.LodBias) return LodBias < other.LodBias;
+                        return MinLod < other.MinLod;
                 }
         };
         struct TextureEntry
@@ -223,6 +237,7 @@ private:
         enum { ATTRIBUTE_SLOTS = 16, TEXTURE_UNITS = 32 };
 
         GlesApi &Api;
+        bool AnisotropicSupported;
         unsigned Capabilities;
         uint32_t Known;
 
@@ -292,5 +307,10 @@ bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
 bool Gles_Translate_MinFilter(RenderUInt32 minFilter, RenderUInt32 mipFilter, GLenum &mode);
 /// D3DZB_FALSE/TRUE are exact; D3DZB_USEW has no GLES equivalent.
 bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled);
+/// D3D9's MAXANISOTROPY as a GLES level: 1 when the extension is absent, otherwise the requested
+/// value clamped to the range a GLES sampler accepts (1..16).
+GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported);
+/// D3DSAMP_MIPMAPLODBIAS is a float stored in the DWORD's bits.
+GLfloat Gles_Translate_LodBias(RenderUInt32 bits);
 
 #endif // GLESSTATE_H

@@ -44,11 +44,18 @@ static std::vector<Upload> Uploaded;
 static std::vector<GLuint> Deleted;
 static std::vector<unsigned> Generated;
 static GLuint NextName = 100;
+static bool FailNextGenTextures = false;
+static bool FailNextTexImage = false;
+static GLenum NextError = GL_NO_ERROR;
 
 static void Stub_GenTextures(GLsizei count, GLuint *names)
 {
         for (GLsizei i = 0; i < count; ++i) {
-                names[i] = NextName++;
+                names[i] = FailNextGenTextures ? 0 : NextName++;
+        }
+        if (FailNextGenTextures) {
+                NextError = GL_OUT_OF_MEMORY;
+                FailNextGenTextures = false;
         }
 }
 
@@ -65,17 +72,22 @@ static void Stub_TexImage2D(GLenum, GLint level, GLint, GLsizei width, GLsizei h
         upload.Width = width;
         upload.Height = height;
         Uploaded.push_back(upload);
+        if (FailNextTexImage) {
+                NextError = GL_INVALID_ENUM;
+                FailNextTexImage = false;
+        }
 }
 
 static unsigned CompressedUploads = 0;
 static int FailCompressedAt = 0;
-static GLenum NextError = GL_NO_ERROR;
+static bool FailNextCompressed = false;
 static void Stub_CompressedTexImage2D(GLenum, GLint level, GLenum, GLsizei width, GLsizei height, GLint, GLsizei,
         const void *)
 {
         ++CompressedUploads;
-        if (FailCompressedAt > 0 && (int)CompressedUploads == FailCompressedAt) {
+        if (FailNextCompressed || (FailCompressedAt > 0 && (int)CompressedUploads == FailCompressedAt)) {
                 NextError = GL_INVALID_ENUM;
+                FailNextCompressed = false;
         }
         Upload upload;
         upload.Level = level;
@@ -174,6 +186,10 @@ static void Reset_Log()
         Generated.clear();
         CompressedUploads = 0;
         FailCompressedAt = 0;
+        FailNextCompressed = false;
+        FailNextGenTextures = false;
+        FailNextTexImage = false;
+        NextError = GL_NO_ERROR;
 }
 
 /// Which levels were uploaded since the last reset, in order.
@@ -361,7 +377,7 @@ int main()
                 if (texture != NULL) {
                         std::string refusal;
                         Reset_Log();
-                        NextError = GL_INVALID_ENUM;
+                        FailNextCompressed = true;
                         const GLuint name = resources.Texture(*texture, refusal);
                         check(name != 0, "the refused compressed upload is replaced by a decoded one");
                         check(CompressedUploads == 1, "the compressed upload was attempted once");
@@ -474,6 +490,72 @@ int main()
                 }
         }
 
+
+        // --- a driver that refuses the texture object leaves no half-created texture -----------
+        {
+                PosixTexture9 *texture = Make_Texture(4, 4, 1, 0);
+                check(texture != NULL, "a texture was made for the creation failure");
+                if (texture != NULL) {
+                        std::string refusal;
+                        const unsigned failures = resources.Texture_Upload_Failures();
+                        Reset_Log();
+                        FailNextGenTextures = true;
+                        const GLuint failed = resources.Texture(*texture, refusal);
+                        check(failed == 0, "a refused glGenTextures fails the texture");
+                        check(!refusal.empty(), "and says why");
+                        check(Deleted.empty(), "with no object to delete");
+                        check(resources.Texture_Upload_Failures() == failures + 1,
+                                "and one failed upload is counted");
+                        Reset_Log();
+                        const GLuint recovered = resources.Texture(*texture, refusal);
+                        check(recovered != 0, "the next attempt creates a texture");
+                        check(Uploaded.size() == 1, "and uploads its level");
+                        texture->Release();
+                }
+                resources.Collect_Dead();
+        }
+
+        // --- a refused glTexImage2D drops the object instead of leaving stale storage -----------
+        {
+                PosixTexture9 *texture = Make_Texture(4, 4, 1, 0);
+                check(texture != NULL, "a texture was made for the upload failure");
+                if (texture != NULL) {
+                        std::string refusal;
+                        const unsigned failures = resources.Texture_Upload_Failures();
+                        Reset_Log();
+                        FailNextTexImage = true;
+                        const GLuint failed = resources.Texture(*texture, refusal);
+                        check(failed == 0, "a refused level upload fails the texture");
+                        check(!refusal.empty(), "and names the GL error");
+                        check(Deleted.size() == 1, "the texture object is deleted");
+                        check(resources.Texture_Upload_Failures() == failures + 1,
+                                "and the failure is counted");
+                        Reset_Log();
+                        const GLuint recovered = resources.Texture(*texture, refusal);
+                        check(recovered != 0, "the next attempt uploads a fresh texture");
+                        check(Uploaded.size() == 1, "with one level");
+                        texture->Release();
+                }
+                resources.Collect_Dead();
+        }
+
+
+        // --- a level count with only level 0 written generates the chain -------------------------
+        {
+                PosixTexture9 *texture = Make_Texture(8, 8, 4, 0);
+                check(texture != NULL, "a four-level texture was made for generation");
+                if (texture != NULL) {
+                        Write_Level(*texture, 0);
+                        std::string refusal;
+                        Reset_Log();
+                        const GLuint name = resources.Texture(*texture, refusal);
+                        check(name != 0, "the texture resolves");
+                        check(Levels_Uploaded() == "0", "only the authored level is uploaded");
+                        check(Generated.size() == 1, "and the GPU generates the untouched lower levels");
+                        texture->Release();
+                }
+                resources.Collect_Dead();
+        }
         resources.Release_All();
 
         printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);

@@ -114,6 +114,7 @@ bool GlesApi_Load(GlesApi &api, char *error, size_t error_size)
         GLES_REQUIRED(DeleteSamplers, "glDeleteSamplers");
         GLES_REQUIRED(BindSampler, "glBindSampler");
         GLES_REQUIRED(SamplerParameteri, "glSamplerParameteri");
+        GLES_REQUIRED(SamplerParameterf, "glSamplerParameterf");
 
         GLES_REQUIRED(GenFramebuffers, "glGenFramebuffers");
         GLES_REQUIRED(BindFramebuffer, "glBindFramebuffer");

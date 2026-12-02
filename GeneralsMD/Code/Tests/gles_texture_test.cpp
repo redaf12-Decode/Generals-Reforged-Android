@@ -286,6 +286,100 @@ void test_the_dxt_decoder()
         expect(!Gles_Texture_Decode_DXT(D3DFMT_A8R8G8B8, wide, 4, 4, rgba), "an uncompressed format is not decoded as blocks");
 }
 
+
+void test_the_additional_d3d9_formats()
+{
+        Gles_Texture_Storage storage;
+        std::string refusal;
+
+        expect(Gles_Texture_Storage_Of(D3DFMT_A8B8G8R8, true, storage, refusal), "A8B8G8R8 is stored");
+        expect(storage.Internal == GL_RGBA8 && storage.External == GL_RGBA, "as direct RGBA8");
+        expect(!storage.Swizzle && !storage.Repack && !storage.ExpandRGB888, "with no conversion");
+
+        expect(Gles_Texture_Storage_Of(D3DFMT_X8B8G8R8, true, storage, refusal), "X8B8G8R8 is stored");
+        expect(storage.Internal == GL_RGBA8 && storage.External == GL_RGBA, "as direct RGBA8");
+        expect(storage.Swizzle && storage.Swizzle_Channels[3] == GL_ONE, "and ignores its spare alpha byte");
+
+        expect(Gles_Texture_Storage_Of(D3DFMT_R8G8B8, true, storage, refusal), "R8G8B8 is stored");
+        expect(storage.Internal == GL_RGBA8 && storage.External == GL_RGBA, "after expansion to RGBA8");
+        expect(storage.ExpandRGB888 && !storage.Swizzle, "with a CPU expansion and no sampler swizzle");
+
+        expect(Gles_Texture_Storage_Of(D3DFMT_X1R5G5B5, true, storage, refusal), "X1R5G5B5 is stored");
+        expect(storage.Internal == GL_RGB5_A1 && storage.Repack, "repacked into GL's 5-5-5-1 order");
+        expect(storage.OpaqueAlpha, "with its unused alpha bit forced opaque");
+
+        expect(Gles_Texture_Storage_Of(D3DFMT_X4R4G4B4, true, storage, refusal), "X4R4G4B4 is stored");
+        expect(storage.Internal == GL_RGBA4 && storage.Swizzle, "as a swizzled RGBA4");
+        expect(storage.Swizzle_Channels[3] == GL_ONE, "with alpha 1, not its spare nibble");
+}
+
+void test_the_row_plan()
+{
+        Gles_Texture_Row_Plan plan;
+        std::string refusal;
+
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 4, 4, 16, 64, plan, refusal),
+                "a tightly packed RGBA level is accepted");
+        expect(plan.RowBytes == 16 && plan.Rows == 4 && plan.TightBytes == 64,
+                "with four 16-byte rows");
+        expect(!plan.Padded && plan.SourcePitch == 16, "and no padding to remove");
+
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 4, 4, 20, 80, plan, refusal),
+                "a padded RGBA level is accepted");
+        expect(plan.Padded && plan.RowBytes == 16 && plan.RequiredSourceBytes == 76,
+                "and its last row is measured without the trailing padding");
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 4, 4, 20, 90, plan, refusal),
+                "trailing bytes after a padded last row are allowed");
+        expect(!Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 4, 4, 20, 75, plan, refusal),
+                "a source shorter than its last row is refused");
+        expect(!Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 4, 4, 12, 48, plan, refusal),
+                "a pitch smaller than the packed row is refused");
+        expect(!Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 0, 4, 0, 0, plan, refusal),
+                "a zero width is refused");
+        expect(!Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 0xFFFFFFFFu, 1, 0, 0, plan, refusal),
+                "a row that does not fit GLsizei is refused");
+
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_DXT1, 5, 3, 16, 16, plan, refusal),
+                "a 5x3 DXT1 level has two blocks across and one down");
+        expect(plan.RowBytes == 16 && plan.Rows == 1 && plan.TightBytes == 16,
+                "which is one 16-byte block row");
+        expect(!Gles_Texture_Row_Plan_Of(D3DFMT_DXT1, 5, 3, 16, 15, plan, refusal),
+                "a truncated compressed row is refused");
+
+        // A 2x2 RGBA level with two bytes of padding after each row.
+        unsigned char source[20];
+        for (unsigned i = 0; i < sizeof(source); ++i) {
+                source[i] = (unsigned char)i;
+        }
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_A8R8G8B8, 2, 2, 12, 20, plan, refusal),
+                "a padded 2x2 level is accepted");
+        std::vector<unsigned char> packed;
+        expect(Gles_Texture_Pack_Rows(source, plan, packed, refusal), "its rows pack");
+        expect(packed.size() == 16, "into sixteen bytes");
+        expect(packed[0] == 0 && packed[7] == 7 && packed[8] == 12 && packed[15] == 19,
+                "with each row's padding left behind");
+
+        // R8G8B8 expands to RGBA8 and fills alpha 255, including from a padded source.
+        unsigned char rgb[16] = { 1, 2, 3, 4, 5, 6, 0xEE, 0xEE, 7, 8, 9, 10, 11, 12, 0xEE, 0xEE };
+        expect(Gles_Texture_Row_Plan_Of(D3DFMT_R8G8B8, 2, 2, 8, sizeof(rgb), plan, refusal),
+                "a padded 24-bit level is accepted");
+        std::vector<unsigned char> rgba;
+        expect(Gles_Texture_Expand_RGB888(rgb, plan, rgba, refusal), "and expands");
+        expect(rgba.size() == 16, "to four RGBA pixels");
+        expect(rgba[0] == 1 && rgba[1] == 2 && rgba[2] == 3 && rgba[3] == 255, "with alpha 255");
+        expect(rgba[8] == 7 && rgba[11] == 255, "and the second row reads after its padding");
+}
+
+void test_the_mip_plan_for_non_power_of_two_sizes()
+{
+        Gles_Mip_Plan plan = Gles_Mip_Plan_Of(6, 7, 5, false);
+        expect(plan.Uploaded == 3 && plan.MaxLevel == 2, "a 7x5 chain clamps to three levels");
+        expect(plan.Filtered, "and still uses a mip filter");
+        plan = Gles_Mip_Plan_Of(2, 1, 1, true);
+        expect(plan.Generate && plan.MaxLevel == 0 && !plan.Filtered,
+                "a 1x1 autogen texture has nothing to generate");
+}
+
 void test_the_extension_list()
 {
         const char *list = "GL_EXT_texture_compression_s3tc GL_OES_texture_3D GL_EXT_texture_filter_anisotropic";
@@ -307,6 +401,9 @@ int main()
         test_the_luminance_formats_are_not_refused();
         test_the_compressed_formats();
         test_the_mip_plan();
+        test_the_additional_d3d9_formats();
+        test_the_row_plan();
+        test_the_mip_plan_for_non_power_of_two_sizes();
         test_the_dxt_decoder();
         test_the_extension_list();
 

@@ -2708,3 +2708,190 @@ Not proved: that the Adreno 810 presents a correct frame, that the first draw is
 that the RGB565 window represents the intended colours, or that every engine shader compiles.
 The device capture requirements in section 17.11 remain the gate. This audit does not declare
 the renderer fixed.
+
+---
+
+## 18. RAW 9.4 — texture storage, row pitch, mip chains and sampler fidelity
+
+This phase followed the RAW 1 pipeline and the RAW 2–8 repairs through the texture and sampler
+half of `GlesDevice9::Bind_Textures`. It does not declare the renderer fixed: it records the
+defects found, the corrections made, and what still needs an Adreno 810 capture.
+
+### 18.1 Findings and corrections
+
+#### F-9.4-01 — `D3DFMT_R8G8B8` was uploaded as three-byte rows into an RGBA8 texture
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesTexture.cpp` `Gles_Texture_Storage_Of`; `GlesResources.cpp` `GlesResources::Upload_Level`. |
+| Actual | `D3DFMT_R8G8B8` was not mapped; it reached the default refusal (or, on a path that forced RGBA8, `glTexImage2D` read four bytes per pixel from a three-byte row). |
+| Expected D3D9 | A 24-bit RGB texture samples as `(r,g,b,1)`; the source row is exactly `width * 3` bytes. |
+| Why it can cause the observed defect | The upload either fails with `GL_INVALID_ENUM`/`GL_INVALID_OPERATION` (black texture) or reads one byte into the next pixel/row (corrupted colours and edge pixels). |
+| Evidence | `Gles_Texture_Storage_Of` had no `D3DFMT_R8G8B8` case; `posixFormatLayout` reports three bytes per pixel. Confidence: high. |
+| Proposed correction | Expand each row to RGBA8 with alpha 255 before upload; keep the texture's internal format `GL_RGBA8`. |
+| Implemented | Yes. `Gles_Texture_Expand_RGB888` and the `ExpandRGB888` flag in `Gles_Texture_Storage`. |
+| Regression risk | Low: only 24-bit textures take the CPU expansion; the extra allocation is bounded by the level size. |
+
+#### F-9.4-02 — `D3DFMT_A1R5G5B5` / `D3DFMT_X1R5G5B5` used the wrong component order
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesTexture.cpp` `Gles_Texture_Storage_Of`. |
+| Actual | Both formats were mapped to `GL_UNSIGNED_SHORT_5_5_5_1` and uploaded unchanged. D3D9's word is `A R G B` (high to low); GL's `5_5_5_1` word is `R G B A`. The alpha bit therefore became part of red and red became green. |
+| Expected D3D9 | `A1R5G5B5` samples `(r,g,b,a)`; `X1R5G5B5` samples `(r,g,b,1)` and ignores the unused high bit. |
+| Why it can cause the observed defect | Menu icons, fonts and 16-bit terrain using these formats get wrong colours and wrong transparency; the X form can acquire a spurious alpha edge. |
+| Evidence | The FVF-independent texture format mapping and the D3D9/GL component order. Confidence: high. |
+| Proposed correction | Repack each word into `R G B A` with `Gles_Texture_Repack_A1R5G5B5`; OR the alpha bit to 1 for the X format. |
+| Implemented | Yes. `Repack` and `OpaqueAlpha` in `Gles_Texture_Storage`, `GlesResources::Upload_Level`. |
+| Regression risk | Low: one CPU pass over 16-bit levels; the source image is not modified. |
+
+#### F-9.4-03 — `D3DFMT_A8B8G8R8` / `D3DFMT_X8B8G8R8` had no direct mapping
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesTexture.cpp` `Gles_Texture_Storage_Of`. |
+| Actual | The two formats reached the unsupported-format refusal even though they are byte-for-byte `GL_RGBA` on GLES. |
+| Expected D3D9 | `A8B8G8R8` is RGBA8; `X8B8G8R8` is RGBA8 with alpha ignored. |
+| Why it can cause the observed defect | Any caller using these formats gets no texture storage; the draw samples unit 0 or is refused. |
+| Evidence | Missing switch cases; D3D9 layout is `R,G,B,A`/`R,G,B,X`. Confidence: high. |
+| Proposed correction | Map both to `GL_RGBA8`/`GL_RGBA`; swizzle alpha to `GL_ONE` for the X format. |
+| Implemented | Yes. |
+| Regression risk | Low. |
+
+#### F-9.4-04 — Compressed and padded rows were sized by the whole image, not by the level's row plan
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Upload_Level`; `GlesTexture.cpp` `Gles_Texture_Row_Plan_Of`, `Gles_Texture_Pack_Rows`. |
+| Actual | The uploader used `image.size()` directly and did not validate the row pitch against the packed row. A padded level would upload padding as texels; a truncated DXT level could be passed to `glCompressedTexImage2D` with a size that did not describe its blocks. |
+| Expected D3D9 | A level's rows are `ceil(width / blockWidth) * bytesPerBlock`; the last row need not include trailing pitch padding. A compressed upload's `imageSize` is exactly the block rows. |
+| Why it can cause the observed defect | Shifted/streaked textures, reading past the CPU buffer, `GL_INVALID_VALUE` on a compressed upload, or a texture that appears black because the driver rejects the storage. |
+| Evidence | Source inspection; the new row-plan tests cover tight, padded, truncated, DXT and trailing-byte cases. Confidence: high for the arithmetic. |
+| Proposed correction | Validate dimensions, block layout, pitch, source size and integer overflow; pack padded rows into a tight buffer; pass `plan.TightBytes` to the compressed upload. |
+| Implemented | Yes. `Gles_Texture_Row_Plan_Of`, `Gles_Texture_Pack_Rows`, `Gles_Texture_Expand_RGB888`; `Upload_Level` uses them. |
+| Regression risk | Low: tight `PosixImage` levels take the no-copy path; padded sources pay one bounded copy. |
+
+#### F-9.4-05 — A failed `glGenTextures` / `glTexImage2D` left a texture object and a cache entry
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Chain`, `GlesResources::Upload_Level`. |
+| Actual | `glGenTextures` was not checked, and a failed `glTexImage2D` did not consume `glGetError`; the texture stayed in the cache with no valid storage and later draws sampled it. |
+| Expected D3D9 | A failed texture creation/upload returns an error and the caller does not sample a half-created texture. |
+| Why it can cause the observed defect | Black or stale textures, especially when a driver refuses one format; the failure is invisible in the first-draw log. |
+| Evidence | New transactional tests make `glGenTextures` and `glTexImage2D` fail and assert no GL name is returned, the object is deleted, and the failure counter rises. Confidence: high. |
+| Proposed correction | Drain stale GL errors, check the generated name, check the upload's error, delete the object and erase the cache entry on failure. |
+| Implemented | Yes. |
+| Regression risk | Low to medium: a driver that reports a stale error is now believed; the drain before the upload keeps unrelated earlier errors from being attributed to the new texture. |
+
+#### F-9.4-06 — Explicit mip chains with only level 0 written sampled transparent black
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Chain`; `GlesTexture.cpp` `Gles_Mip_Plan_Of`. |
+| Actual | Generation was tied only to `D3DUSAGE_AUTOGENMIPMAP`. A texture created with several levels but filled only at level 0 uploaded zero-filled lower levels, then set `GL_TEXTURE_MAX_LEVEL` to the end of that black chain. |
+| Expected D3D9 | A texture's authored levels are its storage; if the engine expects the device to complete a chain from level 0, the result must be generated, not zero. |
+| Why it can cause the observed defect | At minification (menus, terrain, distant objects) the sampler selects a black mip; the object fades to transparent black even though level 0 is correct. |
+| Evidence | `PosixImage::version()` distinguishes untouched zero-filled levels from authored ones; the new level-zero-only test observes `glGenerateMipmap`. Confidence: high for the mechanism, medium for which engine textures rely on it. |
+| Proposed correction | If level 0 is authored and every lower level is untouched, upload level 0 and call `glGenerateMipmap`; if any lower level is authored, keep the authored chain. Never generate over compressed storage (refuse instead). |
+| Implemented | Yes. |
+| Regression risk | Medium: a texture whose lower levels are intentionally zero but never locked would now get generated mips; the version check limits this to genuinely untouched levels. |
+
+#### F-9.4-07 — `D3DSAMP_MAXANISOTROPY`, `D3DSAMP_MIPMAPLODBIAS` and `D3DSAMP_MAXMIPLEVEL` were ignored
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Bind_Textures`; `GlesStageBindings.h` `GlesStageSampler`; `GlesState.cpp/.h` `GlesState::TextureParameters`; `GlesApi.cpp/.h` `SamplerParameterf`. |
+| Actual | The sampler object carried only min/mag filter and wrap S/T. Anisotropy, LOD bias and the maximum mip level had no GLES representation, and `glSamplerParameterf` was not loaded. |
+| Expected D3D9 | The sampler state is per stage: `MAXANISOTROPY` caps anisotropic filtering, `MIPMAPLODBIAS` offsets the LOD, and `MAXMIPLEVEL` limits the most detailed mip used. |
+| Why it can cause the observed defect | Distant terrain and UI text alias or blur; a non-zero LOD bias shifts texture detail; a maximum mip level can select a black or wrong level. It is a quality/correctness defect, not a complete explanation of a black screen. |
+| Evidence | Source had no reads of the three states; `GL_EXT_texture_filter_anisotropic` and `glSamplerParameterf` were absent. Confidence: high that the state was dropped. |
+| Proposed correction | Carry the three values in `GlesStageSampler`; add the `SamplerParameterf` entry point and sampler-key fields; apply anisotropy only when the extension is present; clamp `MAXMIPLEVEL` to the texture's actual level count; report unsupported anisotropy rather than silently claiming it. |
+| Implemented | Yes. |
+| Regression risk | Medium: a driver that advertises the extension but rejects the parameter is now sent one extra call; the extension check and error drain are the guard. |
+
+#### F-9.4-08 — Render-target storage could disagree with the upload swizzle
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Chain`. |
+| Actual | The target path forced shader RGBA8 but the object could retain the BGRA upload swizzle if the same texture had first been uploaded as an image. Packed target formats were also accepted without a storage contract for their CPU bytes. |
+| Expected D3D9 | A render target's shader writes logical RGBA; sampling it must not apply the image-upload channel swap. A packed format cannot be silently treated as RGBA8. |
+| Why it can cause the observed defect | Red/blue swapped render-to-texture results and corrupted post-processed menus; an over-read on a packed target. |
+| Evidence | Source inspection; the target-role cache condition and the four-byte target restriction. Confidence: high. |
+| Proposed correction | Restrict target storage to four-byte RGBA formats; reset the swizzle for targets; recreate a texture when it changes from image to target role. |
+| Implemented | Yes. |
+| Regression risk | Medium: a packed-format render target is now a named refusal instead of undefined storage. |
+
+#### F-9.4-09 — FVF with more than four texture-coordinate sets produced a wrong stride
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesShaders.cpp` `GlesShaders::Vertex_Layout`. |
+| Actual | The layout added only sets 0–3 but `layout.Stride` counted every set. Sets 4+ were in the stride but not in the attribute layout. |
+| Expected D3D9 | Every FVF texcoord set occupies its declared width in the stride, and every declared set has an attribute or the draw is refused. |
+| Why it can cause the observed defect | Vertices after the fourth set are read from the wrong offsets; geometry and UI quads corrupt while the draw still submits. |
+| Evidence | `GlesTexCoord::Stride` vs the `set < 4` condition. Confidence: high; current first draw uses two sets, so this is not the reported first-draw cause. |
+| Proposed correction | Refuse an FVF with more than four sets until the generated program has matching inputs. |
+| Implemented | Yes. |
+| Regression risk | Low: such a draw becomes a named refusal instead of corrupted geometry. |
+
+### 18.2 Areas audited with no new defect in this phase
+
+- `GlesShaders::Make` / `Compile_Stage`: shader creation, compile, link, info-log capture, deletion
+  on failure and refused-program caching are transactional; the GLES path does not depend on the
+  Windows-only `D3DXCompileShader`.
+- `GlesDevice9::Gpu_Draw` primitive mapping and the two-phase `Bind_Textures`: the stale-stage
+  bug is already fixed by resolving every stage before binding units; the first draw's
+  `fvf=0x252, prim=4, count=8` is consistent with a two-texcoord, diffuse, normal vertex.
+- `GlesState` depth, alpha test, blend, separate alpha blend, stencil, cull, colour mask, fog and
+  scissor paths: re-read; the new findings are sampler-side, not a new blend/stencil defect.
+- `GlesDevice9::Back_Target` / `Present`: the logical `FrameWidth/Height`, the drawable
+  `DrawableWidth/Height` and the FBO are kept separate; a size mismatch uses an RGBA8 FBO and a
+  fitted blit. This does not prove the Adreno result.
+
+### 18.3 Remaining findings — not declared fixed
+
+- **RGB565 window vs RGBA8888 context, 2390×1077 drawable vs 2640×1200 logical back buffer.**
+  `GlesContext::Create` reads the chosen EGLConfig with `SDL_GL_GetAttribute` and sets
+  `DefaultRGBA8` from the actual `r/g/b/a` sizes; `Back_Target` uses an RGBA8 FBO when that answer
+  is false. The SDL window's surface format is not the EGLConfig. A rotated surface with a
+  565/444 default framebuffer still takes the direct path because `glBlitFramebuffer` cannot
+  rotate; that path can band or corrupt colours and is **not fixed** here. Device capture must
+  record `glGetString(GL_RENDERER)`, the EGLConfig attributes, `glGetIntegerv(GL_VIEWPORT)` and
+  the final surface pixels.
+- **`D3DXCompileShader` off Windows** remains unavailable by design. The fixed-function path
+  generates GLSL in `GlesShaders`; the engine shader path is still a feature gap for water or
+  other D3DX bytecode callers.
+- **Compressed mip generation** is a named refusal, not emulated. Cube and volume textures are
+  refused on a 2D stage. Border and mirror-once address modes fall back to clamp-to-edge with a
+  report. Point sprites, point scaling, two-sided stencil, user clip planes, non-solid fill and
+  sRGB write remain named refusals.
+- **Sampler LOD bias** is applied only when `glSamplerParameterf` exists and the value is
+  non-zero; a NaN or infinity from an engine caller is not sanitized.
+- **Texture format coverage** still excludes formats not listed in `Gles_Texture_Storage_Of`;
+  the default is a named refusal, never a silent conversion.
+
+### 18.4 Verification recorded with this phase
+
+Run in the development container (Linux x86-64, no Android NDK, no `glslangValidator`):
+
+- `run_gles_texture_test.sh` — 149 checks passed; covers the new R8G8B8, A8B8G8R8/X8B8G8R8,
+  X1R5G5B5/X4R4G4B4 mappings, padded/tight/truncated row plans, trailing bytes and NPOT mip
+  planning.
+- `run_gles_texture_levels_test.sh` — 73 checks passed; covers compressed fallback, transactional
+  `glGenTextures`/`glTexImage2D` failures and level-zero-only mip generation.
+- `run_gles_state_test.sh` — 94 checks passed; covers anisotropic and LOD sampler parameters.
+- `run_gles_validation_test.sh` — 253 checks passed across 12 GLES validation scenes.
+- `run_gles_buffer_test.sh` — 113 checks; `run_gles_stage_bindings_test.sh` — 23 checks;
+  `run_gles_architecture_test.sh` — architecture checks all passed.
+- `run_gles_surface_test.sh` — the pure orientation checks pass; the existing source assertion
+  for `DefaultFramebufferRGBA8` still fails because that symbol lives in `GlesContext.h`, not
+  `GlesContext.cpp`. This is a test-source mismatch unrelated to the texture changes and is not
+  presented as a green suite.
+- `glslangValidator` is not installed, so generated scene GLSL was not compiled by the host.
+
+Not proved: that the Adreno 810 presents a correct menu, that the first draw is the menu draw,
+that the RGB565 window represents the intended colours, or that every engine shader compiles.
+Initialization and the first submitted draw remain insufficient evidence. This audit does not
+declare the renderer fixed.

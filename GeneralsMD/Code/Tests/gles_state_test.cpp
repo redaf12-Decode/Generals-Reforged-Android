@@ -51,6 +51,7 @@ enum Call
         CALL_GenSamplers,
         CALL_BindSampler,
         CALL_SamplerParameteri,
+        CALL_SamplerParameterf,
         CALL_DeleteSamplers,
         CALL_Count
 };
@@ -77,6 +78,7 @@ GLuint g_lastSamplerName;
 GLuint g_lastBindSamplerUnit, g_lastBindSamplerName;
 GLenum g_lastSamplerPname;
 GLint g_lastSamplerValue;
+GLfloat g_lastSamplerFloat;
 GLenum g_lastBindBufferTarget;
 GLuint g_lastBindBufferName;
 GLint g_lastAttributeLocation;
@@ -199,6 +201,13 @@ void mock_SamplerParameteri(GLuint sampler, GLenum pname, GLint value)
         g_lastSamplerPname = pname;
         g_lastSamplerValue = value;
 }
+void mock_SamplerParameterf(GLuint sampler, GLenum pname, GLfloat value)
+{
+        note(CALL_SamplerParameterf);
+        g_lastSamplerName = sampler;
+        g_lastSamplerPname = pname;
+        g_lastSamplerFloat = value;
+}
 void mock_DeleteSamplers(GLsizei, const GLuint *) { note(CALL_DeleteSamplers); }
 void mock_EnableVertexAttribArray(GLuint) {}
 void mock_DisableVertexAttribArray(GLuint) {}
@@ -256,6 +265,7 @@ GlesApi mock_api()
         api.GenSamplers = mock_GenSamplers;
         api.BindSampler = mock_BindSampler;
         api.SamplerParameteri = mock_SamplerParameteri;
+        api.SamplerParameterf = mock_SamplerParameterf;
         api.DeleteSamplers = mock_DeleteSamplers;
         api.EnableVertexAttribArray = mock_EnableVertexAttribArray;
         api.DisableVertexAttribArray = mock_DisableVertexAttribArray;
@@ -626,6 +636,33 @@ void test_state_translation()
         expect_true(!Gles_Translate_MinFilter(D3DTEXF_LINEAR, 0x7fffffff, value),
                 "an unknown mip filter is refused");
         expect_true(!Gles_Translate_StencilOperation(0x7fffffff, value), "an unknown stencil op is refused");
+        expect((unsigned)Gles_Translate_Anisotropy(8, true), 8, "anisotropy passes through when supported");
+        expect((unsigned)Gles_Translate_Anisotropy(8, false), 1, "and falls back to one when unsupported");
+        expect((unsigned)Gles_Translate_Anisotropy(64, true), 16, "and is capped at sixteen");
+        const RenderUInt32 half = 0x3f000000u;
+        expect_true(Gles_Translate_LodBias(half) == 0.5f, "a D3D float LOD bias is read from its bits");
+}
+
+void test_anisotropic_and_lod_sampler()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.Set_Anisotropic_Supported(true);
+        state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 8, 0.0f, 0.0f);
+        expect(calls(CALL_SamplerParameteri), 5, "anisotropy adds the extension parameter");
+        expect_true(g_lastSamplerPname == GL_TEXTURE_MAX_ANISOTROPY_EXT && g_lastSamplerValue == 8,
+                "and its value reaches the sampler");
+
+        reset_counters();
+        state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 1, 0.5f, 2.0f);
+        expect(calls(CALL_SamplerParameterf), 2, "LOD bias and minimum LOD reach the sampler");
+        expect_true(g_lastSamplerFloat == 2.0f, "the last value is the minimum LOD");
+
+        reset_counters();
+        state.Set_Anisotropic_Supported(false);
+        state.TextureParameters(0, 8, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, 8, 0.0f, 0.0f);
+        expect(calls(CALL_SamplerParameteri), 4, "without the extension anisotropy is not sent");
 }
 
 int main()
@@ -640,6 +677,7 @@ int main()
         test_reset_forgets_everything();
         test_blend_factor_state();
         test_state_translation();
+        test_anisotropic_and_lod_sampler();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

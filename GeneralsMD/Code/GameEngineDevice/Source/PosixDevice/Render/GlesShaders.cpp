@@ -407,14 +407,20 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
                 add(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, offset);
                 offset += 4;
         }
-        for (unsigned set = 0; set < GlesTexCoord::Set_Count(fvf); ++set) {
+        const unsigned texcoordSets = GlesTexCoord::Set_Count(fvf);
+        if (texcoordSets > 4) {
+                // The generated program has four texture inputs at locations 4..7.  A larger FVF
+                // would leave its extra sets in the stride but not in the layout, so every vertex
+                // after the fourth would be read from the wrong bytes; refuse it instead.
+                refusal = "more than four texture coordinate sets";
+                return false;
+        }
+        for (unsigned set = 0; set < texcoordSets; ++set) {
                 // The width the FVF declares, so the attribute, the GLSL input and the byte offsets agree:
                 // a one-float set is a float and a four-float one a vec4.  GlesTexCoord owns both the widths
                 // and the offsets, so a mixed-width format places every set where the vertex data has it.
-                if (set < 4) {
-                        add(4 + set, (GLint)GlesTexCoord::Set_Size(fvf, set), GL_FLOAT, GL_FALSE,
-                                GlesTexCoord::Set_Offset(fvf, set));
-                }
+                add(4 + set, (GLint)GlesTexCoord::Set_Size(fvf, set), GL_FLOAT, GL_FALSE,
+                        GlesTexCoord::Set_Offset(fvf, set));
         }
         layout.Stride = GlesTexCoord::Stride(fvf);
         return true;

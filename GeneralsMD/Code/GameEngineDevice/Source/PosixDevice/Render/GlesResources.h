@@ -94,6 +94,12 @@ public:
         /// Whether the driver takes compressed textures at all.  A format it does not take is decoded on
         /// the CPU to RGBA8, which is the same image, never a different one.
         bool Compressed_Textures() const { return S3TC; }
+        /// Whether GL_EXT_texture_filter_anisotropic is present.  The sampler uses it only when this
+        /// is true; the D3D9 state is otherwise reported as unsupported rather than silently ignored.
+        bool Anisotropic_Textures() const { return Anisotropic; }
+        /// Re-reads the extension strings after a context is made current again.  The S3TC answer can
+        /// change with a new context, and the anisotropic answer must not outlive it.
+        void Refresh_Extensions();
 
         /// The GL buffer for a vertex or index buffer's storage, re-uploaded when the version changed.
         /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER, and `owner` is the D3D9 buffer object
@@ -350,6 +356,7 @@ private:
 
 	unsigned Dropped;
         bool S3TC;
+        bool Anisotropic;
         unsigned Uploads;
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;

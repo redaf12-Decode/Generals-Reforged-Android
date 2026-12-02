@@ -9,6 +9,7 @@
 #include "PosixPixelCodec.h"
 #include "PosixResources9.h"
 
+#include <exception>
 #include <limits>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,16 +50,24 @@ bool write_readback(PosixImage &image, const std::vector<unsigned char> &rgba, s
         return true;
 }
 
+/// The driver's extension list, or an empty string when it cannot be read.
+const char *extension_list(const GlesApi &api)
+{
+        const GLubyte *extensions = api.GetString != NULL ? api.GetString(GL_EXTENSIONS) : NULL;
+        return extensions != NULL ? (const char *)extensions : "";
+}
+
 /// The driver's answer about S3TC.  Both the entry point and the extension have to be there: a driver
 /// that exports glCompressedTexImage2D but not the format extension rejects the upload.
 bool compressed_textures(const GlesApi &api)
 {
-        if (api.CompressedTexImage2D == NULL) {
-                return false;
-        }
-        const GLubyte *extensions = api.GetString != NULL ? api.GetString(GL_EXTENSIONS) : NULL;
-        const char *list = extensions != NULL ? (const char *)extensions : "";
-        return Gles_Extensions_Contain(list, "GL_EXT_texture_compression_s3tc");
+        return api.CompressedTexImage2D != NULL
+                && Gles_Extensions_Contain(extension_list(api), "GL_EXT_texture_compression_s3tc");
+}
+
+bool anisotropic_textures(const GlesApi &api)
+{
+        return Gles_Extensions_Contain(extension_list(api), "GL_EXT_texture_filter_anisotropic");
 }
 
 /// The depth/stencil formats the POSIX device advertises.  A format outside this list is refused,
@@ -195,6 +204,7 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         State(state),
         Dropped(0),
         S3TC(compressed_textures(api)),
+        Anisotropic(anisotropic_textures(api)),
         Uploads(0),
         UploadedBytes(0),
         UploadedBufferBytes(0),
@@ -214,6 +224,12 @@ GlesResources::~GlesResources()
         // Unregistering waits for a delivery in flight, so nothing can arrive after the maps are gone.
         PosixResource_Unlisten(this);
         Release_All();
+}
+
+void GlesResources::Refresh_Extensions()
+{
+        S3TC = compressed_textures(Api);
+        Anisotropic = anisotropic_textures(Api);
 }
 
 void GlesResources::Resource_Destroyed(const void *identity, D3DRESOURCETYPE type, PosixResourceLifetime lifetime)
@@ -240,6 +256,10 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 refusal = "a texture with no pixels";
                 return 0;
         }
+        if (texture != NULL && texture->levelCount() == 0) {
+                refusal = "a texture with no levels";
+                return 0;
+        }
         Gles_Texture_Storage storage;
         if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
                 return 0;
@@ -247,12 +267,48 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
         if (target) {
                 // A shader writes logical RGBA into a framebuffer texture.  The swizzle belongs to an
                 // uploaded D3D9 image, whose stored bytes are BGRA; applying it here would exchange
-                // red and blue every time the result is sampled.
-                storage.Swizzle = false;
+                // red and blue every time the result is sampled.  Only four-byte formats are render
+                // targets here: a packed target's CPU bytes are not the shader's RGBA8 storage.
+                if (first.format() != D3DFMT_A8R8G8B8 && first.format() != D3DFMT_X8R8G8B8
+                        && first.format() != D3DFMT_A8B8G8R8 && first.format() != D3DFMT_X8B8G8R8) {
+                        refusal = "a render target whose D3D9 format is not four-byte RGBA";
+                        return 0;
+                }
+                storage = Gles_Texture_Storage();
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
         }
         const unsigned levels = texture != NULL ? texture->levelCount() : 1;
         const bool autogen = texture != NULL && (texture->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0;
-        const Gles_Mip_Plan plan = Gles_Mip_Plan_Of(levels, first.width(), first.height(), autogen);
+        Gles_Mip_Plan plan = Gles_Mip_Plan_Of(levels, first.width(), first.height(), autogen);
+        if (!autogen && !target && !storage.Compressed && plan.Uploaded > 1 && texture != NULL
+                && texture->level(0).version() != 0) {
+                // Some engine textures are made with a level count but only level 0 is written.  Their
+                // lower CPU levels are still the zero-filled allocation, and uploading those makes the
+                // GPU sample transparent black as soon as the texture minifies.  If every lower level
+                // is untouched, let the GPU make the chain from the one level that exists.  If any
+                // lower level was authored, keep the authored chain instead of replacing it.
+                bool authoredLower = false;
+                bool untouchedLower = false;
+                for (unsigned level = 1; level < plan.Uploaded; ++level) {
+                        if (texture->level(level).version() == 0) {
+                                untouchedLower = true;
+                        } else {
+                                authoredLower = true;
+                        }
+                }
+                if (untouchedLower && !authoredLower) {
+                        plan = Gles_Mip_Plan_Of(1, first.width(), first.height(), true);
+                }
+        }
+        if (plan.Generate && storage.Compressed) {
+                // glGenerateMipmap on S3TC storage is not part of the core ES 3.1 contract; refusing
+                // is better than a black or half-generated chain on a driver that ignores it.
+                refusal = "mipmap generation for a compressed texture is not supported";
+                ++UploadFailures;
+                return 0;
+        }
 
         // A GL texture left behind by a resource that died at this address is a different texture: its
         // owner's lifetime says so, and it goes now, on this thread, before anything is uploaded into it.
@@ -275,7 +331,12 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
         }
         if (!fresh && (entry.Levels != plan.Uploaded || entry.MaxLevel != plan.MaxLevel)) {
                 // The chain changed shape: the per-level snapshots no longer describe what is there.
-                entry.LevelVersions.assign(plan.Uploaded, ~0u);
+                try {
+                        entry.LevelVersions.assign(plan.Uploaded, ~0u);
+                } catch (const std::exception &) {
+                        refusal = "a texture chain that cannot track its levels";
+                        return 0;
+                }
                 entry.Levels = plan.Uploaded;
                 entry.MaxLevel = plan.MaxLevel;
                 State.BindTexture2D(0, entry.Texture);
@@ -283,13 +344,29 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
         }
         if (fresh) {
                 if (entry.Texture == 0) {
+                        Drain_Gpu_Errors(Api, "texture creation");
                         Api.GenTextures(1, &entry.Texture);
+                        if (entry.Texture == 0 || Upload_Error(Api, "texture creation", refusal)) {
+                                if (refusal.empty()) {
+                                        refusal = "the driver did not create a texture object";
+                                }
+                                ++UploadFailures;
+                                Drop_Image(&first);
+                                return 0;
+                        }
                 }
                 entry.Owner = owner;
                 entry.Levels = plan.Uploaded;
                 entry.MaxLevel = plan.MaxLevel;
                 entry.Target = target;
-                entry.LevelVersions.assign(plan.Uploaded, ~0u);
+                try {
+                        entry.LevelVersions.assign(plan.Uploaded, ~0u);
+                } catch (const std::exception &) {
+                        refusal = "a texture chain that cannot track its levels";
+                        ++UploadFailures;
+                        Drop_Image(&first);
+                        return 0;
+                }
                 if (owner.Valid()) {
                         Owners.insert(std::make_pair(owner.Identity, &first));
                 }
@@ -319,7 +396,7 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
 
         State.BindTexture2D(0, entry.Texture);
         State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
-        unsigned bytes = 0;
+        uint64_t bytes = 0;
         for (unsigned level = 0; level < plan.Uploaded; ++level) {
                 PosixImage &image = texture != NULL ? texture->level(level) : first;
                 if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
@@ -334,11 +411,23 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                                 refusal.clear();
                                 return Chain(texture, owner, first, refusal, target);
                         }
+                        if (Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesResources: texture upload failed level=%u %ux%u "
+                                        "format=0x%x pitch=%u bytes=%zu: %s\n", level, image.width(),
+                                        image.height(), (unsigned)image.format(), image.rowPitch(),
+                                        image.size(), refusal.c_str());
+                        }
                         ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
                 }
-                bytes += (unsigned)image.size();
+                if (image.size() > UINT64_MAX - bytes) {
+                        refusal = "a texture chain whose uploaded byte count overflows";
+                        ++UploadFailures;
+                        Drop_Image(&first);
+                        return 0;
+                }
+                bytes += image.size();
                 entry.LevelVersions[level] = image.version();
                 // Every level is registered under its owner, because a level surface used as a render
                 // target has a GL texture of its own that the texture's destruction has to find.
@@ -368,7 +457,11 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 }
         }
         ++Uploads;
-        UploadedBytes += bytes;
+        if (bytes > (uint64_t)std::numeric_limits<unsigned>::max() - UploadedBytes) {
+                UploadedBytes = std::numeric_limits<unsigned>::max();
+        } else {
+                UploadedBytes += (unsigned)bytes;
+        }
         return entry.Texture;
 }
 
@@ -389,23 +482,37 @@ void GlesResources::Apply_Swizzle(GLuint texture, const Gles_Texture_Storage &st
 bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage,
         std::string &refusal)
 {
-        const GLsizei width = (GLsizei)image.width();
-        const GLsizei height = (GLsizei)image.height();
-        if (width <= 0 || height <= 0 || image.bytes() == NULL) {
-                refusal = "a texture level with no pixels";
+        GLsizei width = 0;
+        GLsizei height = 0;
+        if (!Size_To_GLsizei(image.width(), width, refusal)
+                || !Size_To_GLsizei(image.height(), height, refusal)) {
                 return false;
         }
-        // PosixImage rows are tightly packed by block.  A padded row would need a repack or
-        // GL_UNPACK_ROW_LENGTH; refusing it is safer than uploading the wrong stride.
-        const unsigned blocksAcross = (image.width() + image.layout().blockWidth - 1) / image.layout().blockWidth;
-        const unsigned rowPitch = blocksAcross * image.layout().bytesPerBlock;
-        if (image.rowPitch() != rowPitch) {
-                char why[128];
-                snprintf(why, sizeof(why), "a texture level has a %u-byte row pitch, not the packed %u",
-                        image.rowPitch(), rowPitch);
+        Gles_Texture_Row_Plan plan;
+        if (!Gles_Texture_Row_Plan_Of(image.format(), image.width(), image.height(), image.rowPitch(),
+                        image.size(), plan, refusal)) {
+                return false;
+        }
+        const size_t expected = plan.Padded ? plan.RequiredSourceBytes : plan.TightBytes;
+        const bool sizeFits = plan.Padded ? image.size() >= expected : image.size() == expected;
+        if (!sizeFits) {
+                char why[160];
+                snprintf(why, sizeof(why), "a texture level is %zu bytes, but its %ux%u rows need %s%zu",
+                        image.size(), image.width(), image.height(), plan.Padded ? "at least " : "", expected);
                 refusal = why;
                 return false;
         }
+        const auto fail = [&](const char *what) {
+                if (Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesResources: %s failed level=%u %ux%u format=0x%x internal=0x%x "
+                                "external=0x%x type=0x%x pitch=%u tight=%u bytes=%zu compressed=%d: %s\n",
+                                what != NULL ? what : "texture upload", level, image.width(), image.height(),
+                                (unsigned)image.format(), (unsigned)storage.Internal, (unsigned)storage.External,
+                                (unsigned)storage.Type, plan.SourcePitch, plan.RowBytes, image.size(),
+                                storage.Compressed ? 1 : 0, refusal.c_str());
+                }
+                return false;
+        };
         const auto take_error = [&](const char *what) -> bool {
                 if (Api.GetError == NULL) {
                         return false;
@@ -414,7 +521,7 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                 if (error == GL_NO_ERROR) {
                         return false;
                 }
-                char text[128];
+                char text[160];
                 snprintf(text, sizeof(text), "a %s upload failed at level %u (GL error 0x%04x)",
                         what, level, (unsigned)error);
                 refusal = text;
@@ -422,25 +529,74 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                 }
                 return true;
         };
+
         if (storage.Repack) {
-                const unsigned sourcePitch = image.rowPitch();
+                size_t texels = 0;
+                if (!Size_Multiply(image.width(), image.height(), texels, refusal)
+                        || texels > (size_t)std::numeric_limits<GLsizei>::max()) {
+                        if (refusal.empty()) refusal = "a repacked texture level that is too large";
+                        return fail("repacked texture");
+                }
+                std::vector<unsigned short> words;
+                try {
+                        words.resize(texels);
+                } catch (const std::exception &) {
+                        refusal = "a repacked texture level that cannot be allocated";
+                        return fail("repacked texture");
+                }
                 const unsigned char *source = image.bytes();
-                std::vector<unsigned short> words((size_t)width * height);
                 for (GLsizei y = 0; y < height; ++y) {
-                        const unsigned char *row = source + (size_t)y * sourcePitch;
+                        const unsigned char *row = source + (size_t)y * plan.SourcePitch;
                         for (GLsizei x = 0; x < width; ++x) {
                                 unsigned short word;
                                 memcpy(&word, row + (size_t)x * 2, sizeof(word));
-                                words[(size_t)y * width + x] = Gles_Texture_Repack_A1R5G5B5(word);
+                                word = Gles_Texture_Repack_A1R5G5B5(word);
+                                if (storage.OpaqueAlpha) {
+                                        word = (unsigned short)(word | 1u);
+                                }
+                                words[(size_t)y * width + x] = word;
                         }
                 }
+                Drain_Gpu_Errors(Api, "repacked texture");
                 Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
                         storage.External, storage.Type, &words[0]);
-                return !take_error("repacked texture");
+                if (take_error("repacked texture")) {
+                        return fail("repacked texture");
+                }
+                return true;
         }
+
+        if (storage.ExpandRGB888) {
+                std::vector<unsigned char> rgba;
+                if (!Gles_Texture_Expand_RGB888(image.bytes(), plan, rgba, refusal)) {
+                        return fail("24-bit texture");
+                }
+                Drain_Gpu_Errors(Api, "24-bit texture");
+                Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA8, width, height, 0, GL_RGBA,
+                        GL_UNSIGNED_BYTE, &rgba[0]);
+                if (take_error("24-bit texture")) {
+                        return fail("24-bit texture");
+                }
+                return true;
+        }
+
+        const unsigned char *source = image.bytes();
+        std::vector<unsigned char> packed;
+        if (plan.Padded) {
+                if (!Gles_Texture_Pack_Rows(image.bytes(), plan, packed, refusal)) {
+                        return fail("padded texture");
+                }
+                source = packed.empty() ? image.bytes() : &packed[0];
+        }
+
         if (storage.Compressed && S3TC) {
+                GLsizei compressedBytes = 0;
+                if (!Size_To_GLsizei(plan.TightBytes, compressedBytes, refusal)) {
+                        return fail("compressed texture");
+                }
+                Drain_Gpu_Errors(Api, "compressed texture");
                 Api.CompressedTexImage2D(GL_TEXTURE_2D, (GLint)level, storage.Internal, width, height, 0,
-                        (GLsizei)image.size(), image.bytes());
+                        compressedBytes, source);
                 if (!take_error("compressed texture")) {
                         return true;
                 }
@@ -456,25 +612,34 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                 }
                 return false;
         }
+
         if (!storage.Decode && !storage.Compressed) {
+                Drain_Gpu_Errors(Api, "texture");
                 Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
-                        storage.External, storage.Type, image.bytes());
-                return !take_error("texture");
+                        storage.External, storage.Type, source);
+                if (take_error("texture")) {
+                        return fail("texture");
+                }
+                return true;
         }
+
         // A compressed format on a driver without S3TC, or one whose compressed upload the driver just
         // refused: the blocks are decoded to the RGBA8 they name, which is the image D3D9's sampler
         // would have produced.
         std::vector<unsigned char> rgba;
-        if (!Gles_Texture_Decode_DXT(image.format(), image.bytes(), image.width(), image.height(), rgba,
-                        image.size())) {
+        if (!Gles_Texture_Decode_DXT(image.format(), source, image.width(), image.height(), rgba,
+                        plan.TightBytes)) {
                 refusal = "a compressed texture whose blocks could not be decoded";
-                return false;
+                return fail("decoded texture");
         }
+        Drain_Gpu_Errors(Api, "decoded texture");
         Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
                 &rgba[0]);
-        return !take_error("decoded texture");
+        if (take_error("decoded texture")) {
+                return fail("decoded texture");
+        }
+        return true;
 }
-
 
 GLuint GlesResources::Texture(PosixImage &image, const Gles_Owner &owner, std::string &refusal, bool target)
 {

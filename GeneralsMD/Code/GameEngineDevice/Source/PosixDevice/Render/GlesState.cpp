@@ -5,8 +5,11 @@
 
 #include "GlesState.h"
 
+#include <string.h>
+
 GlesState::GlesState(GlesApi &api) :
         Api(api),
+        AnisotropicSupported(false),
         Capabilities(0),
         Known(0),
         BlendSource(0),
@@ -515,16 +518,30 @@ void GlesState::BindTexture2D(GLint unit, GLuint name)
 
 void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT)
 {
+        TextureParameters(unit, name, minFilter, magFilter, wrapS, wrapT, 1, 0.0f, 0.0f);
+}
+
+void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
+        GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod)
+{
         if (name == 0) {
                 // A stage with no texture samples nothing, so its sampler state decides nothing.
                 Note(false);
                 return;
+        }
+        if (maxAnisotropy < 1 || !AnisotropicSupported) {
+                // The key is what the sampler really holds: without the extension a requested value
+                // is 1, not a number GLES was asked for and ignored.
+                maxAnisotropy = 1;
         }
         SamplerKey key;
         key.MinFilter = minFilter;
         key.MagFilter = magFilter;
         key.WrapS = wrapS;
         key.WrapT = wrapT;
+        key.MaxAnisotropy = maxAnisotropy;
+        key.LodBias = lodBias;
+        key.MinLod = minLod;
         GLuint sampler = 0;
         std::map<SamplerKey, GLuint>::iterator it = Samplers.find(key);
         if (it != Samplers.end()) {
@@ -535,11 +552,24 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
                 Api.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, magFilter);
                 Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, wrapS);
                 Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, wrapT);
+                unsigned parameterCalls = 4;
+                if (AnisotropicSupported && maxAnisotropy > 1 && Api.SamplerParameteri != NULL) {
+                        Api.SamplerParameteri(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAnisotropy);
+                        ++parameterCalls;
+                }
+                if (lodBias != 0.0f && Api.SamplerParameterf != NULL) {
+                        Api.SamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, lodBias);
+                        ++parameterCalls;
+                }
+                if (minLod > 0.0f && Api.SamplerParameterf != NULL) {
+                        Api.SamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, minLod);
+                        ++parameterCalls;
+                }
                 Samplers[key] = sampler;
                 SamplerStates[sampler] = key;
                 ++SamplerMades;
-                Calls += 4;
-                StateChanges += 4;
+                Calls += parameterCalls;
+                StateChanges += parameterCalls;
         }
         if (unit < 0 || unit >= TEXTURE_UNITS) {
                 // Beyond the units the cache knows: bind it and count it, but cache nothing.
@@ -748,6 +778,24 @@ void GlesState::ForgetProgram(GLuint name)
         if (Known_Bit(KNOWN_PROGRAM) && Program == name) {
                 Known &= ~(1u << KNOWN_PROGRAM);
         }
+}
+
+GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported)
+{
+        if (!supported || requested <= 1) {
+                return 1;
+        }
+        if (requested > 16) {
+                return 16;
+        }
+        return (GLint)requested;
+}
+
+GLfloat Gles_Translate_LodBias(RenderUInt32 bits)
+{
+        float value = 0.0f;
+        memcpy(&value, &bits, sizeof(value));
+        return value;
 }
 
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor)

@@ -27,13 +27,16 @@
 
 #include "GlesApi.h"
 
-/// The four sampler parameters a stage applies to its texture object (object state, not unit state).
+/// The sampler parameters a stage applies to its texture object (object state, not unit state).
 struct GlesStageSampler
 {
         GLint MinFilter;
         GLint MagFilter;
         GLint WrapS;
         GLint WrapT;
+        GLint MaxAnisotropy = 1;
+        GLfloat LodBias = 0.0f;
+        GLfloat MinLod = 0.0f;
 };
 
 /// Where phase B sends its calls: the device over GlesState, a test over a recording array.

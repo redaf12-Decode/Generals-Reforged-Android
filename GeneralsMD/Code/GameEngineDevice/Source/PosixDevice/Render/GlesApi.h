@@ -125,6 +125,9 @@ typedef void GLvoid;
 #define GL_TEXTURE_COMPARE_MODE 0x884C
 #define GL_TEXTURE_COMPARE_FUNC 0x884D
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#define GL_TEXTURE_MIN_LOD 0x813A
+#define GL_TEXTURE_MAX_LOD 0x813B
+#define GL_TEXTURE_LOD_BIAS 0x8501
 
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_TEXTURE_3D 0x806F
@@ -347,6 +350,7 @@ struct GlesApi
         void (*DeleteSamplers)(GLsizei, const GLuint *);
         void (*BindSampler)(GLuint, GLuint);
         void (*SamplerParameteri)(GLuint, GLenum, GLint);
+        void (*SamplerParameterf)(GLuint, GLenum, GLfloat);
 
         // Framebuffers
         void (*GenFramebuffers)(GLsizei, GLuint *);

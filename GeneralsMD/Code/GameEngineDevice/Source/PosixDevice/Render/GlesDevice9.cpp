@@ -398,6 +398,7 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         Shaders->Set_Profiling(Profiler.Enabled());
         Shaders->Set_Build_Reporter(&GlesDevice9::Build_Reported, this);
         Resources = new GlesResources(Gl.Api(), State);
+        State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
         Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
@@ -729,7 +730,11 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         State.Reset();
         SurfaceRotationApplies = false;
         if (Shaders != NULL) Shaders->Release_All();
-        if (Resources != NULL) Resources->Release_All();
+        if (Resources != NULL) {
+                Resources->Release_All();
+                Resources->Refresh_Extensions();
+                State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+        }
         SamplerProgram = 0;
         VertexReferenced = PixelReferenced = false;
         UpReferenced = false;
@@ -1447,7 +1452,7 @@ struct Device_Texture_Units : GlesTextureUnits
                         return;
                 }
                 State.TextureParameters(unit, name, sampler.MinFilter, sampler.MagFilter, sampler.WrapS,
-                        sampler.WrapT);
+                        sampler.WrapT, sampler.MaxAnisotropy, sampler.LodBias, sampler.MinLod);
         }
         GlesState &State;
 };
@@ -1470,8 +1475,18 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 IDirect3DBaseTexture9 *texture = Textures[stage];
                 GLuint name = 0;
                 bool filtered = false;
-                if (texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
+                unsigned sampledLevels = 0;
+                if (texture != NULL) {
+                        if (texture->GetType() != D3DRTYPE_TEXTURE) {
+                                refusal = "a cube or volume texture on a 2D GLES stage";
+                                return false;
+                        }
                         PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                        if (posix->levelCount() == 0) {
+                                refusal = "a 2D texture with no levels";
+                                return false;
+                        }
+                        sampledLevels = posix->levelCount();
                         std::string textureRefusal;
                         name = Resources->Texture(*posix, textureRefusal);
                         if (name == 0) {
@@ -1495,8 +1510,9 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 GLenum magFilter = GL_NEAREST;
                 GLenum wrapS = GL_REPEAT;
                 GLenum wrapT = GL_REPEAT;
-                if (!Gles_Translate_MinFilter(sampler[D3DSAMP_MINFILTER],
-                                name != 0 && filtered ? sampler[D3DSAMP_MIPFILTER] : D3DTEXF_NONE, minFilter)) {
+                const RenderUInt32 mipFilter = (name != 0 && filtered)
+                        ? sampler[D3DSAMP_MIPFILTER] : (RenderUInt32)D3DTEXF_NONE;
+                if (!Gles_Translate_MinFilter(sampler[D3DSAMP_MINFILTER], mipFilter, minFilter)) {
                         Report_Unsupported("a sampler min filter with no GLES equivalent");
                 }
                 if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
@@ -1514,6 +1530,19 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 parameters.MagFilter = (GLint)magFilter;
                 parameters.WrapS = (GLint)wrapS;
                 parameters.WrapT = (GLint)wrapT;
+                const RenderUInt32 requestedAnisotropy = sampler[D3DSAMP_MAXANISOTROPY];
+                if (requestedAnisotropy > 1 && !Resources->Anisotropic_Textures()) {
+                        Report_Unsupported("anisotropic filtering on a driver without "
+                                "GL_EXT_texture_filter_anisotropic");
+                }
+                parameters.MaxAnisotropy = Gles_Translate_Anisotropy(requestedAnisotropy,
+                        Resources->Anisotropic_Textures());
+                parameters.LodBias = Gles_Translate_LodBias(sampler[D3DSAMP_MIPMAPLODBIAS]);
+                RenderUInt32 maxMipLevel = sampler[D3DSAMP_MAXMIPLEVEL];
+                if (sampledLevels != 0 && maxMipLevel >= sampledLevels) {
+                        maxMipLevel = sampledLevels - 1;
+                }
+                parameters.MinLod = (GLfloat)maxMipLevel;
                 StageBindings.Set((GLint)stage, name, parameters);
         }
         // Phase B: the units, now that nothing can upload over them.
