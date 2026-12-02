@@ -78,14 +78,14 @@ esac
 game_needed=$(needed_of "$LIB")
 echo "GLES-ELF NEEDED:"; printf '  %s\n' $game_needed
 for required in libGLESv3.so libEGL.so; do
-  if printf '%s\n' "$game_needed" | grep -qx "$required"; then ok "NEEDED $required"; else bad "NEEDED $required missing"; fi
+  if grep -qx "$required" <<< "$game_needed"; then ok "NEEDED $required"; else bad "NEEDED $required missing"; fi
 done
-if printf '%s\n' "$game_needed" | grep -qx 'libvulkan.so'; then
+if grep -qx 'libvulkan.so' <<< "$game_needed"; then
   bad "NEEDED libvulkan.so in a GLES-only library"
 else
   ok "libgenerals.so has no libvulkan.so dependency"
 fi
-if printf '%s\n' "$game_needed" | grep -Eq 'libdxvk|libd3d[0-9]|angle|adrenotools'; then
+if grep -Eq 'libdxvk|libd3d[0-9]|angle|adrenotools' <<< "$game_needed"; then
   bad "libgenerals.so needs a DXVK/ANGLE/adrenotools library"
 else
   ok "libgenerals.so has no DXVK/ANGLE/adrenotools dependency"
@@ -98,12 +98,12 @@ for forbidden in vkCreateInstance vkCreateDevice vkEnumeratePhysicalDevices vkGe
                  SDL_AcquireGPUCommandBuffer SDL_SubmitGPUCommandBuffer SDL_GetGPUShaderFormats \
                  SDL_ShaderCross_Init SDL_ShaderCross_CompileGraphicsShaderFromSPIRV \
                  SDL_ShaderCross_TranspileMSLFromSPIRV; do
-  if printf '%s\n' "$game_undef" | grep -qx "$forbidden" \
-      || printf '%s\n' "$game_defined" | grep -qx "$forbidden"; then
+  if grep -qx "$forbidden" <<< "$game_undef" \
+      || grep -qx "$forbidden" <<< "$game_defined"; then
     bad "Vulkan/SDL_GPU symbol in libgenerals.so: $forbidden"
   fi
 done
-if printf '%s\n' "$game_defined" | grep -qE '^(SDL_CreateGPU|SDL_GetGPU|SDL_AcquireGPU|SDL_SubmitGPU|SDL_ShaderCross_)'; then
+if grep -qE '^(SDL_CreateGPU|SDL_GetGPU|SDL_AcquireGPU|SDL_SubmitGPU|SDL_ShaderCross_)' <<< "$game_defined"; then
   bad "libgenerals.so defines an SDL_GPU/SDL_shadercross entry point"
 else
   ok "libgenerals.so defines no SDL_GPU/SDL_shadercross entry point"
@@ -115,13 +115,13 @@ fi
 if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ]; then
   echo "GLES-ELF archive: $ARCHIVE"
   members=$("$AR" t "$ARCHIVE" 2>/dev/null || true)
-  if printf '%s\n' "$members" | grep -qE 'SdlGpuFrame|SdlProgramCache|SdlPipelineCache|SdlResourceMirrors'; then
+  if grep -qE 'SdlGpuFrame|SdlProgramCache|SdlPipelineCache|SdlResourceMirrors' <<< "$members"; then
     bad "SDL_GPU renderer object linked into gles_backend"
   else
     ok "no SdlGpuFrame/SdlProgramCache/SdlPipelineCache/SdlResourceMirrors in gles_backend"
   fi
-  printf '%s\n' "$members" | grep -q 'GlesDevice9' && ok "GlesDevice9 is in gles_backend" || bad "GlesDevice9 is absent from gles_backend"
-  printf '%s\n' "$members" | grep -q 'GlesContext' && ok "GlesContext is in gles_backend" || bad "GlesContext is absent from gles_backend"
+  grep -q 'GlesDevice9' <<< "$members" && ok "GlesDevice9 is in gles_backend" || bad "GlesDevice9 is absent from gles_backend"
+  grep -q 'GlesContext' <<< "$members" && ok "GlesContext is in gles_backend" || bad "GlesContext is absent from gles_backend"
   if "$NM" -A "$ARCHIVE" 2>/dev/null | grep -Eq 'SDL3_Create_Shader|SDL3_Translate_SPIRV_To_MSL|SDL3_Shader_Slots'; then
     bad "the SDL_GPU shader-object path was compiled into gles_backend"
   else
@@ -159,7 +159,7 @@ if [ -n "$APK" ]; then
   [ -f "$APK" ] || { echo "android-verify-gles-elf: no such APK: $APK" >&2; exit 2; }
   entries=$(unzip -Z1 "$APK" | grep '^lib/.*\.so$' || true)
   entries_arm=$(printf '%s\n' "$entries" | grep '^lib/arm64-v8a/' || true)
-  foreign=$(printf '%s\n' "$entries" | grep -v '^lib/arm64-v8a/' || true)
+  foreign=$(grep -v '^lib/arm64-v8a/' <<< "$entries" || true)
   echo "GLES-ELF APK libraries:"; printf '  %s\n' $entries_arm
   [ -z "$foreign" ] && ok "APK carries only lib/arm64-v8a native libraries" || bad "APK carries a foreign ABI: $foreign"
   [ -n "$entries_arm" ] && ok "APK carries arm64-v8a native libraries" || bad "APK has no arm64-v8a native libraries"
@@ -170,10 +170,10 @@ if [ -n "$APK" ]; then
       bad "APK bundles forbidden/stale library: $entry"
     fi
   done
-  if printf '%s\n' "$entries_arm" | grep -q '/libmain.so$'; then
+  if grep -q '/libmain.so$' <<< "$entries_arm"; then
     bad "APK bundles libmain.so (a stale launcher replacement, not the engine)"
   fi
-  if printf '%s\n' "$entries_arm" | grep -q '/libgpuinfo.so$'; then
+  if grep -q '/libgpuinfo.so$' <<< "$entries_arm"; then
     bad "GLES APK bundles libgpuinfo.so (a Vulkan launcher probe)"
   fi
 
@@ -187,7 +187,7 @@ if [ -n "$APK" ]; then
     case "$machine" in *AArch64*) ;; *) bad "non-AArch64 APK library: $base (${machine:-unreadable})"; continue ;; esac
     needed=$(needed_of "$lib")
     for dep in $needed; do
-      if printf '%s\n' "$dep" | grep -Eq 'libvulkan|libdxvk|libd3d[0-9]|angle|adrenotools'; then
+      if grep -Eq 'libvulkan|libdxvk|libd3d[0-9]|angle|adrenotools' <<< "$dep"; then
         bad "$base needs forbidden library $dep"
       fi
     done
@@ -197,14 +197,14 @@ if [ -n "$APK" ]; then
                      SDL_AcquireGPUCommandBuffer SDL_SubmitGPUCommandBuffer SDL_GetGPUShaderFormats \
                      SDL_ShaderCross_Init SDL_ShaderCross_CompileGraphicsShaderFromSPIRV \
                      SDL_ShaderCross_TranspileMSLFromSPIRV; do
-      if printf '%s\n' "$undef" | grep -qx "$forbidden"; then
+      if grep -qx "$forbidden" <<< "$undef"; then
         bad "$base has an undefined Vulkan/SDL_GPU symbol: $forbidden"
       fi
     done
   done
 
   for required in libgenerals.so libc++_shared.so; do
-    printf '%s\n' "$entries_arm" | grep -q "/$required\$" && ok "APK carries $required" || bad "APK is missing $required"
+    grep -q "/$required\$" <<< "$entries_arm" && ok "APK carries $required" || bad "APK is missing $required"
   done
   for entry in $entries_arm; do
     base=${entry##*/}
@@ -223,7 +223,7 @@ if [ -n "$APK" ]; then
       libz.so|libcamera2ndk.so|libsync.so|libhardware.so|libstdc++.so)
         continue ;;
     esac
-    printf '%s\n' "$entries_arm" | grep -q "/$dep\$" || bad "APK is missing runtime dependency $dep required by libgenerals.so"
+    grep -q "/$dep\$" <<< "$entries_arm" || bad "APK is missing runtime dependency $dep required by libgenerals.so"
   done
 fi
 
