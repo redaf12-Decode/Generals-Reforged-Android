@@ -308,13 +308,35 @@ public final class StorageTests {
                 Arrays.toString(sized));
 
         String[] automatic = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto");
-        check("the panel's own resolution adds no arguments",
-                automatic.length == 2, Arrays.toString(automatic));
+        check("Automatic is passed on as -xres auto -yres auto",
+                Arrays.toString(automatic).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto]"),
+                Arrays.toString(automatic));
+        check("Automatic is not translated into a fixed size here",
+                !Arrays.asList(automatic).contains("800") && !Arrays.asList(automatic).contains("600"),
+                Arrays.toString(automatic));
+
+        String[] unset = LaunchArguments.forEngine(null, "/games/Zero Hour", null, null);
+        check("an unset resolution is Automatic", Arrays.toString(unset).equals(Arrays.toString(automatic)),
+                Arrays.toString(unset));
+
+        String[] unknown = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1234x567");
+        check("a size the launcher does not offer is Automatic",
+                Arrays.toString(unknown).equals(Arrays.toString(automatic)), Arrays.toString(unknown));
+
+        String[] pair = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1920x1080");
+        check("a manual size keeps both numbers, as one pair",
+                Arrays.toString(pair).equals("[-root, /games/Zero Hour, -xres, 1920, -yres, 1080]"),
+                Arrays.toString(pair));
 
         String[] overridden = LaunchArguments.forEngine("-xres 800", "/games/Zero Hour", null, "1920x1080");
         check("a developer's own -xres wins over the launcher's",
                 Arrays.toString(overridden).equals("[-xres, 800, -root, /games/Zero Hour]"),
                 Arrays.toString(overridden));
+
+        String[] overriddenAuto = LaunchArguments.forEngine("-yres 600", "/games/Zero Hour", null, "auto");
+        check("a developer's own -yres wins over Automatic too",
+                Arrays.toString(overriddenAuto).equals("[-yres, 600, -root, /games/Zero Hour]"),
+                Arrays.toString(overriddenAuto));
     }
 
     private static void displayResolution() {

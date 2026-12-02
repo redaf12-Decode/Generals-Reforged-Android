@@ -1,13 +1,14 @@
 # GLES repair — status
 
-Task identifier: **RAW 03 — Android, SDL3, EGL and GLES Orientation Synchronization**
+Task identifier: **RAW 04 — GLES Resolution Negotiation and Back-Buffer Consistency**
 Series start: RAW 00 — GLES Repair Baseline, Source Audit and Change-Safety Contract
 Branch: `Kilo/dist-code-link-fix`
 Baseline HEAD for RAW 00: `2fbec13f39e77c84c4fb465e4d5f56b89dd18ed1`
-Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), `0655e12` (RAW 02), RAW 03 (this phase)
+Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), `0655e12` (RAW 02), `d86ac89` (RAW 03),
+RAW 04 (this phase)
 Companion documents: `docs/gles/repair/RAW-00-BASELINE.md`,
 `docs/gles/repair/RAW-01-PERFORMANCE.md`, `docs/gles/repair/RAW-02-FRAMEBUFFER.md`,
-`docs/gles/repair/RAW-03-ORIENTATION.md`
+`docs/gles/repair/RAW-03-ORIENTATION.md`, `docs/gles/repair/RAW-04-RESOLUTION.md`
 
 Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 `STATICALLY_REVIEWED`, `CI_VERIFIED`, `DEVICE_VERIFIED`, `BLOCKED`,
@@ -25,7 +26,7 @@ Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 | RAW 01 | Frame-boundary surface query optimization | **STATICALLY_REVIEWED** | Code implemented; every hunk read back. Not built, not run, no device. |
 | RAW 02 | Depth attachment / framebuffer compatibility | **STATICALLY_REVIEWED** | Size-aware depth key implemented; tests written, not built or run. |
 | RAW 03 | Orientation synchronisation (Android/SDL/EGL/GLES) | **STATICALLY_REVIEWED** | Two defects proven from source and fixed; the rotation is single-sourced and logged. Not built, not run, no device. |
-| RAW 04 | Resolution selection (AUTO vs `-xres`/`-yres`) | Not started | — |
+| RAW 04 | Resolution negotiation and back-buffer consistency | **STATICALLY_REVIEWED** | AUTO never reached the engine (proven by reading); it is now a pair of `auto` axes resolved from the display table. The rule's host test was compiled and run (46 checks); nothing else was built or run. |
 | RAW 05 | Device capture and refusal-string evidence | **BLOCKED** | Needs a device run. Not possible in this environment. |
 | RAW 06 | Push, CI, device acceptance | Not started | — |
 
@@ -40,10 +41,11 @@ phase, and resolution moved to RAW 04. The earlier RAW 00 document used a differ
 | A. Performance | **STATICALLY_REVIEWED** | Per-draw query removed and replaced by a cached frame-boundary read; no timing evidence yet. |
 | B. Depth and framebuffer | **STATICALLY_REVIEWED** | The `>=` D3D9 rule and the two callers (water, projected shadow) are confirmed from source; the renderbuffer is now keyed by target size. Device result unproven. |
 | C. Orientation | **STATICALLY_REVIEWED** | `surface_rotation=0` is correct for the captured geometry; two separate defects found and fixed (direct path bypassed the rotation; the UV table was a reflection). Device picture unproven. |
-| D. Resolution | **AUDITED** | AUTO-versus-Options.ini independence confirmed; the device's `Options.ini` was not supplied. |
+| D. Resolution | **STATICALLY_REVIEWED** | AUTO passed no argument, so `Options.ini` decided the size (proven by reading); it is now `-xres auto -yres auto`, resolved from the display's own pixels at the end of `parseCommandLine`. Manual sizes are untouched. The resolver's rule is host-tested; the device result is unproven. |
 
 No area is `DEVICE_VERIFIED`. No area is `CI_VERIFIED` for this phase, because nothing was pushed
-and no workflow was run.
+and no workflow was run. The only code actually executed in RAW 04 is the pure-header resolution
+test (`test_resolution_request`), compiled and run on the host; see §6.
 
 ---
 
@@ -62,6 +64,7 @@ and no workflow was run.
 ### Android (modified by RAW 03)
 
 - `android/app/src/main/java/com/ports/zerohourreforged/NativeActivity.java` (orientation logging)
+- `android/app/src/main/java/com/ports/zerohourreforged/LaunchArguments.java` (RAW 04: `auto`)
 
 ### Rendering (audited, unmodified)
 
@@ -80,16 +83,15 @@ and no workflow was run.
 - `GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/Shadow/W3DProjectedShadow.cpp`
 - `GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlDisplays.cpp`
 - `GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlPanel.cpp`
-- `GeneralsMD/Code/GameEngine/Source/Common/CommandLine.cpp`
+- `GeneralsMD/Code/GameEngine/Source/Common/CommandLine.cpp` (RAW 04: `auto` and the resolver)
 - `GeneralsMD/Code/GameEngine/Source/Common/GlobalData.cpp`
-- `GeneralsMD/Code/GameEngine/Include/Common/Monitors.h`
+- `GeneralsMD/Code/GameEngine/Include/Common/Monitors.h` (RAW 04: `platformMonitorEntry`, `displayResolution`)
 - `GeneralsMD/Code/GameEngine/Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp`
 - `GeneralsMD/Code/Libraries/Include/Platform/RenderTypes.h`
 
 ### Android (audited, unmodified)
 
 - `android/app/src/main/AndroidManifest.xml`
-- `android/app/src/main/java/com/ports/zerohourreforged/LaunchArguments.java`
 - `android/app/src/main/java/com/ports/zerohourreforged/DisplayResolution.java`
 - `android/app/src/main/java/com/ports/zerohourreforged/GraphicsSettings.java`
 - `android/app/src/main/java/org/libsdl/app/SDLActivity.java`
@@ -113,6 +115,14 @@ and no workflow was run.
 - `GeneralsMD/Code/Tests/gles_validation_test.cpp` (four new depth tests, one replaced)
 - `GeneralsMD/Code/Tests/run_gles_validation_test.sh` (four source pins)
 - `docs/gles/repair/RAW-02-FRAMEBUFFER.md` (new)
+
+### Added or changed by RAW 04
+
+- `GeneralsMD/Code/GameEngine/Include/Common/ResolutionRequest.h` (new; the rule)
+- `GeneralsMD/Code/Tests/test_resolution_request.cpp` (new; eight cases)
+- `GeneralsMD/Code/Tests/android-storage/StorageTests.java` (AUTO is now a pair of `auto` axes)
+- `GeneralsMD/Code/CMakeLists.txt` (`test_resolution_request` target)
+- `docs/gles/repair/RAW-04-RESOLUTION.md` (new)
 
 ### Added or changed by RAW 03
 
@@ -163,8 +173,8 @@ this repair.
   `IDirect3DDevice9::SetRenderTarget` docs); GL ES requires equal dimensions.
 - `surface_rotation=0` is pinned by host tests using the same numbers —
   `GeneralsMD/Code/Tests/gles_surface_test.cpp:96-112`.
-- AUTO adds no `-xres`/`-yres` (`LaunchArguments.java:66-80`); `Options.ini`'s `Resolution` wins
-  (`OptionsMenu.cpp:991-1008`).
+- At RAW 03, AUTO added no `-xres`/`-yres` (`LaunchArguments.java`), so `Options.ini`'s `Resolution`
+  won (`OptionsMenu.cpp:991-1008`). RAW 04 §3 records this as the resolution defect and replaces it.
 
 ### 3.3 Orientation evidence (RAW 03)
 
@@ -193,6 +203,27 @@ this repair.
   documented behaviour (a private renderbuffer at the target size, keyed by that size). The date of
   the divergence cannot be established because the clone is grafted.
 
+### 3.5 Resolution evidence (RAW 04)
+
+- The engine's logical size is settled before the device exists: `GlobalData`'s constructor defaults
+  are 800x600 (`GlobalData.cpp:681-682`), `OptionPreferences::getResolution` starts from those values
+  and overrides them only when `Options.ini` carries `Resolution` (`OptionsMenu.cpp:991-1008`),
+  `firstRunResolution` runs only when that key is absent (`GlobalData.cpp:1676-1680`), and
+  `parseCommandLine` runs afterwards (`GameEngine.cpp:1152`) — `-xres`/`-yres` are the only later
+  word. `W3DDisplay::init` then takes the values (`W3DDisplay.cpp:1164-1165`) into
+  `WW3D::Set_Render_Device` (`W3DDisplay.cpp:1230`), which is `D3DPRESENT_PARAMETERS.BackBufferWidth`
+  and the GLES device's `FrameWidth`/`TargetWidth` (`GlesDevice9.cpp:167-172`).
+- At RAW 03 the launcher's Automatic produced no `-xres`/`-yres` at all, so Automatic could not
+  beat `Options.ini`. That is the resolution defect (RAW-04 §3).
+- `Options.ini`'s `Resolution` is written for any accepted display change, not only a size change
+  (`OptionsMenu.cpp:1841-1860`), so a VSync toggle at 800x600 freezes 800x600 for later launches.
+- The display's own pixels are the platform table's, in points multiplied by the desktop mode's
+  `pixel_density` (`SdlDisplays.cpp:66-100`, `:39-43`) — the same rule the desktop tests cover. On
+  Android the resulting numbers are unverified; RAW-04 §8 names the log lines that prove them.
+- RAW 04 makes Automatic `-xres auto -yres auto` (`LaunchArguments.java`) and resolves it in
+  `applyResolutionRequest` (`CommandLine.cpp:3198-3241`) through
+  `displayResolution` (`Monitors.h`), which reports failure instead of falling back to 800x600.
+
 ---
 
 ## 4. Known risks
@@ -211,6 +242,9 @@ this repair.
 | R10 | The corrected UV convention assumes the offscreen colour texture's v=1 is the logical top. If a driver or a future target flipped it, the rotated present would be upside down. | The convention is stated twice in the codebase (the 2D vertex shader's Y negation and the rotation-0 blit path) and is what a GL framebuffer is; the calibration test checks the four corners through both routes. Still unverified on a device. |
 | R11 | When `SurfaceRotation != 0` the picture is turned but the touch mapping is not, so taps are offset. | Documented, not changed: an input transform is a control-semantics change that needs a device. The configuration only arises when Android ignores the landscape lock; the fix belongs there. |
 | R12 | Android 12L+ may ignore `android:screenOrientation="landscape"` on a large screen, so a portrait drawable is possible even though the manifest asks for landscape. | The renderer now handles it (RAW 03 §3.1). Do not "fix" it by forcing a rotation when the drawable is landscape. |
+| R13 | `displayResolution` multiplies SDL's display bounds by the desktop mode's `pixel_density`. If Android reported bounds already in pixels with a density above 1, Automatic would ask for a back buffer several times the panel and could exhaust the GPU. | The multiplication is the existing desktop rule and is already exercised by `firstRunResolution` and the options menu on Android; the phone log's `primary display bounds: WxH` next to `render size auto, the display's own WxH` shows the factor immediately (RAW-04 §8). No arbitrary clamp is added: a wrong density is a bug to fix, not a size to cut. |
+| R14 | Automatic fixes the logical size once, at startup. The EGL drawable can still change afterwards (2390x1077 to 2640x1200 in the capture); the back buffer does not follow it. | Deliberate: the present fits the frame into the drawable (RAW 03) and becomes 1:1 once the drawable reaches the panel. Re-creating the back buffer on every drawable change is the resource churn RAW 01 removed. Unverified on a device. |
+| R15 | The Java host test that pins `-xres auto -yres auto` was not run: this environment has no JDK. | The change is four lines and was read back against the test's expectations; CI runs `run_android_storage_tests.sh`. |
 
 ---
 
@@ -226,8 +260,10 @@ this repair.
    direct path can no longer bypass it, the presentation UVs are a rotation, and both ends log
    their orientation values. Remaining: compile (RAW 06), and confirm on a device that a landscape
    window reports `rotation_source=drawable_matches_logical` with an upright picture.
-4. **RAW 04** — make AUTO mean the panel size, or document and enforce the `Options.ini`
-   precedence.
+4. **RAW 04** — done as far as this environment allows: Automatic is an explicit pair of `auto`
+   axes, resolved from the display's own pixels after the command line is parsed, with a manual
+   size carried through untouched and no silent 800x600. Remaining: build it (RAW 06) and confirm
+   on a device that Automatic reports the panel's size and draws at it (RAW-04 §8).
 5. **RAW 05** — device capture with `ZH_GLES_PROFILE=1` and `ZH_GLES_DIAGNOSTICS=1`; record the
    refusal strings with target sizes, and the `NativeActivity`/`GlesDevice9` orientation lines.
    Resolve H1 and H2, and the R11 input question if a swapped drawable is seen. Status: `BLOCKED`
@@ -240,15 +276,18 @@ this repair.
 
 ## 6. Verification
 
-- **Verification occurred:** no.
-- **Static review occurred:** yes — all files in §2 were read at HEAD, and every RAW 01 hunk was
+- **Verification occurred:** no — not on a device, and not through the application's build.
+- **Static review occurred:** yes — all files in §2 were read at HEAD, and every RAW 01–04 hunk was
   re-read after the edit.
-- **Build executed:** no.
-- **Tests executed:** no. `gles_surface_cache_test.cpp`, `run_gles_surface_cache_test.sh`, the new
-  depth cases in `gles_validation_test.cpp` and its four source pins, the corrected
-  `gles_surface_test.cpp` UV cases, `gles_orientation_test.cpp` and its runner were written and
-  desk-checked, never compiled or run. The Python source pins of both runner scripts were executed
-  against HEAD and pass; the C++ compilation they guard was not run.
+- **Build executed:** no. No Gradle, CMake, Ninja, NDK or native application build was run.
+- **Tests executed:** one, and only one: `test_resolution_request` — the pure-header resolution rule
+  — was compiled on the host with `g++ -std=c++17 -Wall -Wextra` and run: 8 tests, 46 checks, 0
+  failed. Everything else was written and desk-checked, never compiled or run:
+  `gles_surface_cache_test.cpp`, `run_gles_surface_cache_test.sh`, the new depth cases in
+  `gles_validation_test.cpp` and its four source pins, the corrected `gles_surface_test.cpp` UV
+  cases, `gles_orientation_test.cpp` and its runner, and the Java storage tests (no JDK here). The
+  Python source pins of the runner scripts were executed against HEAD and pass; the C++
+  compilation they guard was not run.
 - **Emulator or device used:** no.
 - **Phone verification still required:** yes — for every hypothesis in `RAW-00-BASELINE.md` §8 and
   for every phase above.
@@ -263,6 +302,10 @@ this repair.
    the direct-path guard, and adds logging on both ends. None touches game logic, assets, scripts,
    maps, shaders or game resources; none disables depth testing or removes depth/stencil support;
    none changes UI layout, the camera or the controls.
+   RAW 04 changes where the logical resolution comes from (Automatic resolves to the display's own
+   pixels after the command line is parsed) and how the launcher spells it; it does not change the
+   renderer, the device's size handling, the UI layout, the camera or the controls, and it adds no
+   clamp or preset.
 2. No directory or file is replaced wholesale from another repository.
 3. The four CI workflows listed in `RAW-00-BASELINE.md` §7 are not modified, and their triggers are
    not weakened.

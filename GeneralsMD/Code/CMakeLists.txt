@@ -2582,6 +2582,15 @@ if(ZH_PLATFORM_POSIX)
   target_link_libraries(test_sdl_platform PRIVATE sdldevice test_harness)
   add_test(NAME test_sdl_platform COMMAND test_sdl_platform)
 
+  # RAW 04: the launcher's render size as the engine reads it - ResolutionRequest.h's rule and
+  # Monitors.h's displayResolution over a fake display table.  Headers only: no SDL, no device.
+  add_executable(test_resolution_request ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_resolution_request.cpp)
+  target_include_directories(test_resolution_request PRIVATE $<TARGET_PROPERTY:gameengine,INCLUDE_DIRECTORIES>)
+  target_compile_definitions(test_resolution_request PRIVATE $<TARGET_PROPERTY:gameengine,COMPILE_DEFINITIONS>)
+  set_target_properties(test_resolution_request PROPERTIES CXX_STANDARD 17)
+  target_link_libraries(test_resolution_request PRIVATE test_harness)
+  add_test(NAME test_resolution_request COMMAND test_resolution_request)
+
   # C4's upper half: Windows' MilesAudioManager over the Miles surface on miniaudio's null backend, fed
   # the install's own INIs and sounds through a read-only farm of its archives (rule 9), heard through
   # the mix tap.  Needs ZH_GAME_DATA; Skipped (77) without it.

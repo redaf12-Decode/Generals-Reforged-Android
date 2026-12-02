@@ -29,6 +29,7 @@
 #include "zhio.h"
 
 #include "Common/CommandLine.h"
+#include "Common/ResolutionRequest.h"
 #include "Common/CRCDebug.h"
 #include "Common/OptionsCatalog.h"
 #include "Common/version.h"
@@ -542,11 +543,21 @@ Int parseRandomMap(char *args[], int num)
 	return eaten;
 }
 
+/* The render size's two axes, as the command line named them.  Kept beside GlobalData rather than in
+         it because "auto" is a request for the display's size, not a number, and it can only be answered
+         once the whole line has been read (applyResolutionRequest). */
+static ResolutionAxis s_xResAxis = { RESOLUTION_AXIS_NONE, 0 };
+static ResolutionAxis s_yResAxis = { RESOLUTION_AXIS_NONE, 0 };
+
 Int parseXRes(char *args[], int num)
 {
 	if (TheWritableGlobalData && num > 1)
 	{
-		TheWritableGlobalData->m_xResolution = atoi(args[1]);
+		s_xResAxis = readResolutionAxis( args[1] );
+		if (s_xResAxis.kind == RESOLUTION_AXIS_SIZE)
+			TheWritableGlobalData->m_xResolution = s_xResAxis.size;
+		else if (s_xResAxis.kind != RESOLUTION_AXIS_AUTO)
+			DEBUG_LOG(("Command-line: -xres %s is neither a size nor auto; ignored\n", args[1]));
 		return 2;
 	}
 	return 1;
@@ -556,7 +567,11 @@ Int parseYRes(char *args[], int num)
 {
 	if (TheWritableGlobalData && num > 1)
 	{
-		TheWritableGlobalData->m_yResolution = atoi(args[1]);
+		s_yResAxis = readResolutionAxis( args[1] );
+		if (s_yResAxis.kind == RESOLUTION_AXIS_SIZE)
+			TheWritableGlobalData->m_yResolution = s_yResAxis.size;
+		else if (s_yResAxis.kind != RESOLUTION_AXIS_AUTO)
+			DEBUG_LOG(("Command-line: -yres %s is neither a size nor auto; ignored\n", args[1]));
 		return 2;
 	}
 	return 1;
@@ -3171,6 +3186,59 @@ static CommandLineParam params[] =
 
 };
 
+/* The launcher's render size, settled once the whole line has been read.  Automatic - "auto" on either
+         axis - asks the display for its own size and takes it for both axes, so a frame is never half the
+         display and half a number.  A display that names nothing (a headless run, a harness) leaves the
+         size Options.ini and GameData gave, which is what a request with no switch did before, and says so
+         rather than pretending the request was met.  A manual size is already in GlobalData: parseXRes and
+         parseYRes put it there in the order the switches were given, as they always have. */
+static void applyResolutionRequest( void )
+{
+	if (TheWritableGlobalData == NULL)
+		return;
+
+	const ResolutionRequest request = combineResolutionAxes( s_xResAxis, s_yResAxis );
+	switch (request.kind)
+	{
+	case RESOLUTION_REQUEST_AUTO:
+	{
+		int width = 0, height = 0;
+		if (displayResolution( TheWritableGlobalData->m_monitor.str(), &width, &height ))
+		{
+			TheWritableGlobalData->m_xResolution = width;
+			TheWritableGlobalData->m_yResolution = height;
+			DEBUG_LOG(("Command-line: render size auto, the display's own %dx%d\n", width, height));
+		}
+		else
+		{
+			DEBUG_LOG(("Command-line: render size auto, but the platform names no display; keeping %dx%d\n",
+				TheWritableGlobalData->m_xResolution, TheWritableGlobalData->m_yResolution));
+		}
+		break;
+	}
+	case RESOLUTION_REQUEST_MANUAL:
+		DEBUG_LOG(("Command-line: render size %dx%d\n",
+			TheWritableGlobalData->m_xResolution, TheWritableGlobalData->m_yResolution));
+		break;
+	case RESOLUTION_REQUEST_INCOMPLETE:
+		DEBUG_LOG(("Command-line: only one of -xres/-yres was given; the render size is %dx%d\n",
+			TheWritableGlobalData->m_xResolution, TheWritableGlobalData->m_yResolution));
+		break;
+	case RESOLUTION_REQUEST_NONE:
+		break;
+	}
+
+	// The device refuses a zero-sized back buffer, and a zero here would take the run with it.
+	if (TheWritableGlobalData->m_xResolution <= 0 || TheWritableGlobalData->m_yResolution <= 0)
+	{
+		DEBUG_LOG(("Command-line: %dx%d is not a frame; using %dx%d\n",
+			TheWritableGlobalData->m_xResolution, TheWritableGlobalData->m_yResolution,
+			MIN_DISPLAY_MODE_WIDTH, MIN_DISPLAY_MODE_HEIGHT));
+		TheWritableGlobalData->m_xResolution = MIN_DISPLAY_MODE_WIDTH;
+		TheWritableGlobalData->m_yResolution = MIN_DISPLAY_MODE_HEIGHT;
+	}
+}
+
 // parseCommandLine ===========================================================
 /** Parse command-line parameters. */
 //=============================================================================
@@ -3218,6 +3286,8 @@ void parseCommandLine(int argc, char *argv[])
 			arg++;
 		}
 	}
+
+	applyResolutionRequest();
 }
 
 

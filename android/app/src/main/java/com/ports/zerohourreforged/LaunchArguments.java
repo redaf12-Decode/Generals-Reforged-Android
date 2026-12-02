@@ -25,7 +25,8 @@ import java.util.List;
  * are separate arguments rather than part of the option's text, and they are never split, so a path
  * with spaces reaches the engine whole.  A {@code -root} given in {@code args} wins: the stored
  * folder is not appended after it, which keeps one option with one value in front of the native
- * parser.  Last comes the launcher's render size as {@code -xres <width> -yres <height>}.
+ * parser.  Last comes the launcher's render size as {@code -xres <width> -yres <height>}, or
+ * {@code -xres auto -yres auto} for the panel's own size.
  *
  * <p>Pure Java on purpose (no {@code android.*}): {@code Tests/android-storage} runs this on the host.
  */
@@ -65,17 +66,21 @@ public final class LaunchArguments {
             arguments.add(GENERALS_OPTION);
             arguments.add(generalsPath);
         }
-        // The engine parses -xres/-yres after it loads its own defaults, so these win over the
-        // borderless window's full-panel size: the game draws at this size and the presenter scales
-        // it to the panel. "Automatic" adds nothing, which leaves the panel's size in place.
-        final int width = DisplayResolution.width(resolution);
-        final int height = DisplayResolution.height(resolution);
-        if (width > 0 && height > 0
-                && !containsOption(arguments, XRES_OPTION) && !containsOption(arguments, YRES_OPTION)) {
+        // The engine parses -xres/-yres after it loads its own defaults, so these win over Options.ini's
+        // Resolution: the game draws at this size and the presenter scales it to the panel. "Automatic"
+        // is passed on as "auto" rather than left out - left out, the engine kept the Resolution a
+        // previous run had written there, and on a phone that had never written one, its 800x600
+        // default. The engine answers "auto" from the platform's display size, where that is
+        // authoritative; a size measured here would be the window's, before immersive fullscreen
+        // settles, and not the panel's.
+        if (!containsOption(arguments, XRES_OPTION) && !containsOption(arguments, YRES_OPTION)) {
+            final int width = DisplayResolution.width(resolution);
+            final int height = DisplayResolution.height(resolution);
+            final boolean automatic = width <= 0 || height <= 0;
             arguments.add(XRES_OPTION);
-            arguments.add(Integer.toString(width));
+            arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(width));
             arguments.add(YRES_OPTION);
-            arguments.add(Integer.toString(height));
+            arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(height));
         }
         return arguments.toArray(new String[0]);
     }
