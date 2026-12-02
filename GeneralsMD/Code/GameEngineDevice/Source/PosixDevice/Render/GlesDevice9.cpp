@@ -293,6 +293,9 @@ void GlesDevice9::Set_Target_Geometry(bool default_framebuffer)
                 TargetPlacementKnown = false;
                 return;
         }
+        // A default-framebuffer present is the drawable and follows surface rotation even when no
+        // draw called Bind_Target this frame; an offscreen FBO is already logical pixels.
+        SurfaceRotationApplies = default_framebuffer;
         if (default_framebuffer) {
                 // The default framebuffer is the Android drawable.  Fit in its unrotated canvas
                 // dimensions: at 90/270 the viewport transform below swaps them into the physical
