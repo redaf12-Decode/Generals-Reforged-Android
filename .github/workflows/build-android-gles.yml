@@ -136,8 +136,9 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             2>&1 | tee logs/cmake-configure-gles.log
-          grep -E "Renderer backend: GLES|SDL_GPU|Android|arm64-v8a" logs/cmake-configure-gles.log || true
+          grep -E "Renderer backend: GLES|SDL backend|Android|arm64-v8a" logs/cmake-configure-gles.log || true
           grep -q "Renderer backend: GLES" logs/cmake-configure-gles.log
+          grep -q "SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON" logs/cmake-configure-gles.log
 
       - name: Run the GLES/Vulkan architecture host tests
         shell: bash
@@ -173,7 +174,10 @@ jobs:
           chmod +x Tools/android-verify-gles-elf.sh
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
           test -n "${GLES_ARCHIVE}" && test -s "${GLES_ARCHIVE}"
-          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "" "${GLES_ARCHIVE}" 2>&1 | tee logs/gles-elf.log
+          SHADER_ARCHIVE="$(find build-android-gles -type f -name 'libsdl3shadercompile.a' -print -quit)"
+          test -n "${SHADER_ARCHIVE}" && test -s "${SHADER_ARCHIVE}"
+          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
+            2>&1 | tee logs/gles-elf.log
 
       - name: Package GLES APK
         shell: bash
@@ -199,7 +203,9 @@ jobs:
           unzip -tq "${APK}"
           GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
-          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" 2>&1 | tee logs/gles-apk.log
+          SHADER_ARCHIVE="$(find build-android-gles -type f -name 'libsdl3shadercompile.a' -print -quit)"
+          Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
+            2>&1 | tee logs/gles-apk.log
 
       - name: Upload GLES APK
         uses: actions/upload-artifact@v4

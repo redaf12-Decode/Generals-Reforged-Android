@@ -84,6 +84,9 @@ fi
 # --- Configuration ---
 DEFAULT_CONFIG=Release
 RENDERER_BACKEND=$(echo "${ZH_RENDERER_BACKEND:-VULKAN}" | tr '[:lower:]' '[:upper:]')
+# android-packages.sh reads this to pick the launcher default and to omit the Vulkan GPU probe
+# from a GLES package; keep it exported even when BUILD is a custom directory.
+export ZH_RENDERER_BACKEND="$RENDERER_BACKEND"
 case "$RENDERER_BACKEND" in
   VULKAN) DEFAULT_BUILD="$ROOT/build-android" ;;
   GLES)   DEFAULT_BUILD="$ROOT/build-android-gles" ;;

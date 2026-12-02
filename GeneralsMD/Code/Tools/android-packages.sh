@@ -143,10 +143,13 @@ say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
 # The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
 # extensions the renderer needs means calling the loader from native code.  It is a second library
 # on purpose: loading libgenerals.so to ask a question would run the engine in the launcher process.
-# Built here rather than by Gradle so the APK the packaging script produces and the one Gradle
-# assembles alone differ only in whether the probe is present - the launcher handles both.
+# A GLES APK deliberately omits it: it would add a libvulkan.so DT_NEEDED entry to the package for a
+# backend this APK cannot start.  NativeVulkanProbe treats the missing library as "could not verify",
+# not as "no Vulkan", and EglGpuProbe still names the GPU for the GLES screen.
 GPU_PROBE_SRC="$APP_MAIN/cpp/gpu_info_jni.c"
-if [[ -f "$GPU_PROBE_SRC" ]]; then
+if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
+    say "Skipping libgpuinfo.so: a GLES APK carries no Vulkan loader dependency"
+elif [[ -f "$GPU_PROBE_SRC" ]]; then
     # minSdk's triple when the NDK has it, else the highest it ships.
     GPU_CLANG=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 4 \
         -name "aarch64-linux-android34-clang" 2>/dev/null | head -1)

@@ -996,8 +996,12 @@ if(ZH_PLATFORM_POSIX)
   # is required.  The Vulkan build keeps both exactly as before.
   if(ZH_RENDERER_GLES_ONLY)
     set(SDL_GPU OFF CACHE BOOL "" FORCE)
+    # SDL's video layer has a Vulkan surface path independent of SDL_GPU.  The GLES build never
+    # uses it, so leave it out rather than carry a dormant Vulkan loader path in libSDL3.
+    set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
   else()
     set(SDL_GPU ON CACHE BOOL "" FORCE)
+    set(SDL_VULKAN ON CACHE BOOL "" FORCE)
   endif()
   # The GLES backend renders through an SDL OpenGL ES context, so SDL's GL/EGL video support is on
   # too (it was off while SDL_GPU was the only renderer).  Android asks SDL for GLES and EGL; the
@@ -1016,6 +1020,11 @@ if(ZH_PLATFORM_POSIX)
     set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
   else()
     set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+  endif()
+  if(ZH_RENDERER_GLES_ONLY)
+    message(STATUS "SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON")
+  else()
+    message(STATUS "SDL backend: SDL_GPU=ON SDL_VULKAN=ON SDL_OPENGLES=OFF")
   endif()
   add_subdirectory(${LIBSRC}/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/SDL3)
 
@@ -1164,12 +1173,25 @@ if(ZH_PLATFORM_POSIX)
   target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
 
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
-  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp ${WW}/WW3D2/sdl3storage.cpp)
+  # sdl3storage.cpp is the SDL_GPU storage-buffer shader path and is not part of GLES at all.
+  set(SDL3SHADERCOMPILE_SOURCES ${WW}/WW3D2/sdl3shadercompile.cpp)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    list(APPEND SDL3SHADERCOMPILE_SOURCES ${WW}/WW3D2/sdl3storage.cpp)
+  endif()
+  add_library(sdl3shadercompile STATIC ${SDL3SHADERCOMPILE_SOURCES})
   target_include_directories(sdl3shadercompile PUBLIC ${WW}/WW3D2)
-  # spirv-cross-c: the GLES backend translates the engine's SPIR-V to GLSL ES through SPIRV-Cross's
-  # GLSL backend (SDL3_Translate_SPIRV_To_GLSL_ES).  The GLSL emitter is enabled above.
-  target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
-    PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  if(ZH_RENDERER_GLES_ONLY)
+    # The GLES backend uses the same HLSL front end and SPIRV-Cross GLSL emitter, but none of the
+    # SDL_GPU shader object path.  The source compiles that path out under this define, and the
+    # target must not link SDL_shadercross or any SDL_GPU object.
+    target_compile_definitions(sdl3shadercompile PUBLIC ZH_RENDERER_GLES_ONLY=1)
+    target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
+      PRIVATE glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  else()
+    # spirv-cross-c: the Vulkan backend translates through SPIRV-Cross and SDL_shadercross.
+    target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
+      PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  endif()
 
 endif()
 

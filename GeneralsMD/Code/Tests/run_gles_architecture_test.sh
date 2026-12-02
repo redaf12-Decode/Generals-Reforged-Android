@@ -73,6 +73,26 @@ if grep -R -n -E 'SDL_CreateGPUDevice|SDL_CreateGPUShader|SDL_GPUTexture|SDL_GPU
 fi
 ok "no Gles* file names SDL_GPU objects"
 
+# The GLES backend still compiles HLSL to SPIR-V and SPIR-V to GLSL ES through the shared shader
+# source.  That source also contains the SDL_GPU shader-object path for the Vulkan build; under
+# ZH_RENDERER_GLES_ONLY that path must be compiled out so linking the compiler does not pull in
+# SDL_GPU objects or a Vulkan loader.
+SHADER_COMPILE="$ROOT/GeneralsMD/Code/Libraries/Source/WWVegas/WW3D2/sdl3shadercompile.cpp"
+grep -q 'ZH_RENDERER_GLES_ONLY' "$SHADER_COMPILE" \
+        || fail "sdl3shadercompile.cpp has no GLES-only compile guard"
+grep -q 'SDL3_Translate_SPIRV_To_GLSL_ES' "$SHADER_COMPILE" \
+        || fail "sdl3shadercompile.cpp lost the GLES GLSL emitter"
+grep -q 'target_compile_definitions(sdl3shadercompile PUBLIC ZH_RENDERER_GLES_ONLY=1)' "$CMAKE" \
+        || fail "the GLES shader compiler target does not define ZH_RENDERER_GLES_ONLY"
+grep -q 'set(SDL_VULKAN OFF' "$CMAKE" \
+        || fail "the GLES SDL configuration does not disable SDL_VULKAN"
+grep -q 'Skipping libgpuinfo.so' "$ROOT/GeneralsMD/Code/Tools/android-packages.sh" \
+        || fail "the GLES packaging path does not omit the Vulkan GPU probe"
+if grep -q 'add_library(d3d8to9' "$CMAKE"; then
+        fail "CMake still builds a DXVK/d3d8to9 target"
+fi
+ok "the GLES shader compiler keeps its compilers and excludes SDL_GPU/Vulkan objects"
+
 grep -q 'SDL_GL_CONTEXT_PROFILE_ES' "$RENDER/GlesContext.cpp" \
         || fail "GlesContext does not request the ES profile"
 grep -q 'SDL_GL_CreateContext' "$RENDER/GlesContext.cpp" \
