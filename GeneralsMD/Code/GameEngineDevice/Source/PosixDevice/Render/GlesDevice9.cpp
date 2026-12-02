@@ -12,6 +12,7 @@
 
 #include "PosixResources9.h"
 #include "SdlConstants.h"
+#include "SdlDevice/Common/SdlSurfaceEvents.h"
 #include "engineshader.h"
 
 #include <SDL3/SDL.h>
@@ -53,6 +54,10 @@ static void Gles_Log(const char *format, ...)
 #endif
 
 namespace {
+
+/// Presents between unconditional re-reads of the surface: about two seconds at 60 Hz.  The SDL
+/// event watcher is the fast path; this bounds how long a change it never reported can go unseen.
+const unsigned long long SURFACE_SAFETY_FRAMES = 120;
 
 unsigned vertex_count(D3DPRIMITIVETYPE type, unsigned primitives)
 {
@@ -177,6 +182,13 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         RotationUnknownReported(false),
         SurfaceRotationApplies(false),
         SurfaceGeneration(0),
+        SurfaceCache(),
+        FrameInProgress(false),
+        EglQueries(0),
+        SurfaceInvalidationsLogged(0),
+        LastSurfaceSafetyFrame(0),
+        CpuMillisecondsTotal(0.0),
+        SwapMillisecondsTotal(0.0),
         ViewportApplied(false),
         PresentSourceRect(),
         PresentDestinationRect(),
@@ -286,6 +298,7 @@ bool GlesDevice9::Update_Surface_Dimensions()
         // bounds while Android's SurfaceView is smaller (insets/cutout) or can lag a recreation.
         int actualWidth = 0, actualHeight = 0;
         if (Gl.Current()) {
+                ++EglQueries;
                 Gl.Refresh_Drawable_Size();
                 actualWidth = Gl.DrawableWidth();
                 actualHeight = Gl.DrawableHeight();
@@ -362,6 +375,51 @@ bool GlesDevice9::Update_Surface_Dimensions()
                 Set_Target_Geometry(true);
         }
         return true;
+}
+
+bool GlesDevice9::Ensure_Surface_Dimensions()
+{
+        // The platform bumps this counter from its SDL event watcher, which Android can run on the
+        // activity's thread.  Consuming it here keeps the check thread-safe and every log line on
+        // the game thread.  A missed event is not fatal: the counter is only an early warning, and
+        // the frame boundary reads the dimensions anyway when a reset or a context loss says so.
+        const unsigned events = SdlSurfaceEvents.exchange(0, std::memory_order_relaxed);
+        if (events != 0) {
+                Invalidate_Surface_Dimensions("an SDL surface event");
+        }
+        // The floor under the event watcher: a surface that changed without an event (a driver
+        // resizing the buffer, a watcher that never ran) would otherwise stay stale for the rest of
+        // the session.  Two eglQuerySurface calls every SURFACE_SAFETY_FRAMES presents bound that.
+        const unsigned long long frame = Current_Frame();
+        if (frame - LastSurfaceSafetyFrame >= SURFACE_SAFETY_FRAMES) {
+                LastSurfaceSafetyFrame = frame;
+                SurfaceCache.Mark_Stale();
+        }
+        if (!SurfaceCache.Needs_Refresh()) {
+                return true;
+        }
+        if (!Update_Surface_Dimensions()) {
+                return false;
+        }
+        SurfaceCache.Refreshed();
+        return true;
+}
+
+void GlesDevice9::Invalidate_Surface_Dimensions(const char *reason)
+{
+        const bool wasCurrent = SurfaceCache.Current_Dimensions();
+        SurfaceCache.Invalidate();
+        if (!wasCurrent) {
+                return;
+        }
+        // A resize can arrive as several SDL events.  The cache counts the valid -> stale
+        // transition once; the log names the first few transitions and then one in sixty-four,
+        // so a phone log stays readable without losing the count.
+        ++SurfaceInvalidationsLogged;
+        if (SurfaceInvalidationsLogged <= 8 || (SurfaceInvalidationsLogged % 64) == 0) {
+                Gles_Log("GlesDevice9: surface dimensions invalidated by %s (generation %u)\n",
+                        reason, SurfaceGeneration);
+        }
 }
 
 GlesRect GlesDevice9::Target_Rect_To_GL(const GlesRect &rectangle) const
@@ -462,6 +520,12 @@ GlesDevice9::~GlesDevice9()
                 fprintf(stderr, "GlesDevice9: program cache %u of %u lookups answered, %u entries in %u slots,"
                         " %u probes, %u rehashes, %u distinct programs\n", hits, lookups, entries, capacity,
                         probes, growths, unique);
+                // How often the surface was actually read: a per-frame cost, not a per-draw one.
+                // cpu/swap are wall-clock spans measured around the frame and the swap, never GPU time.
+                fprintf(stderr, "GlesDevice9: surface %u refreshes (%u egl queries), %u invalidations,"
+                        " %u generations; cpu %.1f ms, swap %.1f ms over %u presents\n",
+                        SurfaceCache.Refresh_Count(), EglQueries, SurfaceCache.Invalidation_Count(),
+                        SurfaceGeneration, CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
                 for (std::map<std::string, unsigned>::const_iterator it = Refusals.begin(); it != Refusals.end(); ++it) {
                         fprintf(stderr, "GlesDevice9:   refused %u: %s\n", it->second, it->first.c_str());
                 }
@@ -495,7 +559,10 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
-        Update_Surface_Dimensions();
+        // The initial read of SDL and EGL: nothing is cached yet, so this is the one query the
+        // device is guaranteed to make before its first draw.
+        Invalidate_Surface_Dimensions("device creation");
+        Ensure_Surface_Dimensions();
         Set_Target_Geometry(true);
         FrameReady = true;
         fprintf(stderr, "GlesDevice9: OpenGL ES %d.%d, %s / %s (%s)\n", Gl.MajorVersion(), Gl.MinorVersion(),
@@ -869,7 +936,9 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         PresentProgramRefusal.clear();
         ReportedFrameTarget.clear();
         DrawableMissingReported = false;
-        Update_Surface_Dimensions();
+        // The old context's drawable is gone with it; the new one must be read, not assumed.
+        Invalidate_Surface_Dimensions("a re-created context");
+        Ensure_Surface_Dimensions();
         Set_Target_Geometry(true);
         Make_Constant_Buffers();
         FrameReady = true;
@@ -1077,6 +1146,9 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         if (colour == BackBuffer) {
                 FrameWidth = Parameters.BackBufferWidth;
                 FrameHeight = Parameters.BackBufferHeight;
+                // The back buffer's placement is the drawable's.  A surface event that arrived
+                // mid-frame drops the cache, and this bind is the first place that can notice it.
+                Ensure_Surface_Dimensions();
                 // D3D9's current depth is DepthStencil, not necessarily the auto DepthSurface.  A
                 // custom depth surface cannot be attached to the EGL default framebuffer, so it
                 // forces the offscreen back-buffer target.  It is never silently replaced by the
@@ -1362,6 +1434,15 @@ void GlesDevice9::Report_Diagnostics(const char *where)
         }
         const std::string line = Gles_Diagnostic_Line(where, snapshot);
         Gles_Log("%s\n", line.c_str());
+        // The surface's own counters are kept out of the shared diagnostic line so its format stays
+        // stable for the log parsers; they are printed with it, at the same interval.
+        char surface[256];
+        snprintf(surface, sizeof(surface),
+                "GlesDevice9: surface refreshes=%u egl_queries=%u invalidations=%u generation=%u"
+                " drawable=%ux%u rotation=%u draws=%u presents=%u",
+                SurfaceCache.Refresh_Count(), EglQueries, SurfaceCache.Invalidation_Count(),
+                SurfaceGeneration, DrawableWidth, DrawableHeight, SurfaceRotation, Draws, PresentCount);
+        Gles_Log("%s\n", surface);
 }
 
 void GlesDevice9::Apply_Scissor_State()
@@ -1859,9 +1940,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
-        // RAW 7.1: refresh the surface size and rotation each frame so the viewport, scissor and
-        // present blit always use the current Android/Egl drawable dimensions.
-        Update_Surface_Dimensions();
+        // A draw is not a frame.  The surface is validated at the frame's first draw, and every
+        // draw after it reuses that one answer; a resize or a surface event drops the cache and the
+        // next frame's first draw reads it again.  The result is ignored, exactly as the
+        // unconditional call's was: a surface with no size yet still reaches the draw and is
+        // refused there for the draw's own reason.
+        if (!FrameInProgress) {
+                Ensure_Surface_Dimensions();
+                FrameInProgress = true;
+        }
         // The request is counted before anything can refuse it: a draw the engine asked for and a
         // draw the driver was given are different facts, and a refused draw is neither submitted nor
         // silent - its reason is named once.
@@ -2368,7 +2455,17 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 return D3DERR_INVALIDCALL;
         }
         std::string refusal;
-        if (!Ensure_Context(refusal) || !Bind_Target(refusal)) {
+        if (!Ensure_Context(refusal)) {
+                ++Refusals[refusal];
+                return D3DERR_DEVICELOST;
+        }
+        // A clear is normally the first call of a frame, and it binds a target before it runs, so
+        // it validates the surface exactly as the frame's first draw would.
+        if (!FrameInProgress) {
+                Ensure_Surface_Dimensions();
+                FrameInProgress = true;
+        }
+        if (!Bind_Target(refusal)) {
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
@@ -2627,9 +2724,12 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 Gles_Log("GlesDevice9: Present refused: glBlitFramebuffer was not loaded\n");
                 return D3DERR_NOTAVAILABLE;
         }
-        // RAW 7.1: refresh the surface size and rotation before the present blit so the
-        // destination rectangle matches the current Android/Egl drawable.
-        Update_Surface_Dimensions();
+        // The present closes the frame: the next draw starts a new one and validates again.
+        FrameInProgress = false;
+        // Validate before the blit so its destination matches the current drawable.  A resize that
+        // arrived while this frame's draws were issued is picked up here, which is why the present
+        // does not rely on the frame-start answer alone.
+        Ensure_Surface_Dimensions();
         // The frame's draws are all issued: a texture the engine destroyed while building it can go
         // now, on the thread that owns the context, which is what Collect_Dead is for.
         Resources->Collect_Dead();
@@ -2817,10 +2917,15 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 }
         }
         const double swapEnd = now_seconds();
+        const double swapMilliseconds = (swapEnd - swapStart) * 1000.0;
+        // Session totals, always on and two additions per frame: the same two wall-clock spans the
+        // profiler takes, kept so the shutdown line can name them without ZH_GLES_PROFILE.
+        CpuMillisecondsTotal += cpuMilliseconds;
+        SwapMillisecondsTotal += swapMilliseconds;
         // The frame is closed before it is described: End_Frame is what adds this frame's counters to
         // the cumulative ones the summary reads, so a summary written first would say "0 frames, 0
         // draws" about the very frame it was called for.
-        Profiler.End_Frame(cpuMilliseconds, (swapEnd - swapStart) * 1000.0, swapEnd);
+        Profiler.End_Frame(cpuMilliseconds, swapMilliseconds, swapEnd);
         if (firstSwap && Profiler.Enabled()) {
                 char summary[512];
                 Profiler.Write_Cold_Start(summary, sizeof(summary), (swapEnd - SessionStart) * 1000.0);
@@ -2911,8 +3016,9 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
         }
-        // RAW 7.1: refresh the surface size and rotation after a surface recreation.
-        Update_Surface_Dimensions();
+        // A reset retires the surface the cached dimensions described.
+        Invalidate_Surface_Dimensions("a device reset");
+        Ensure_Surface_Dimensions();
         Set_Target_Geometry(true);
         return D3D_OK;
 }

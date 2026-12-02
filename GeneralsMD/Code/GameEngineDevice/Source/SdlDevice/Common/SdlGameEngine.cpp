@@ -29,6 +29,7 @@
 #include "SdlDevice/Common/SdlDisplays.h"
 #include "SdlDevice/Common/SdlGameEngine.h"
 #include "SdlDevice/Common/SdlMessageBox.h"
+#include "SdlDevice/Common/SdlSurfaceEvents.h"
 #include "SdlDevice/GameClient/SdlInput.h"
 #include "SdlDevice/GameClient/SdlTouchGesture.h"
 #include "SdlDevice/GameClient/SdlMouse.h"
@@ -56,6 +57,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// The platform's surface-event counter (SdlSurfaceEvents.h).  Defined here rather than in the
+// Android block because this file is compiled for every renderer: a backend that caches surface
+// dimensions exchanges it to zero, and one that does not simply never reads it.
+std::atomic<unsigned> SdlSurfaceEvents(0);
 
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
@@ -97,8 +103,24 @@ static bool SDLCALL androidLifecycleWatch(void *userdata, SDL_Event *event)
 		// The surface's life, as the GPU device sees it: a destroyed surface has no swapchain
 		// until the activity gives SDL a new one.  One line per transition is what a log needs
 		// to tell "the game never started" from "the surface went away".
+		//
+		// Each of these can change the drawable's size or its orientation, so each bumps the
+		// counter a backend that caches surface dimensions watches (SdlSurfaceEvents.h).  SDL3's
+		// exact event for a rotation is not pinned down in this environment, so the set is broad,
+		// and the backend also re-reads periodically: a missed event costs a bounded delay, not
+		// stale dimensions for the session.
+		case SDL_EVENT_WINDOW_RESIZED:
+			SdlSurfaceEvents.fetch_add( 1, std::memory_order_relaxed );
+			LOGI("STARTUP stage=ANDROID_SURFACE result=resized points=%dx%d", event->window.data1, event->window.data2);
+			break;
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			SdlSurfaceEvents.fetch_add( 1, std::memory_order_relaxed );
 			LOGI("STARTUP stage=ANDROID_SURFACE result=resized pixels=%dx%d", event->window.data1, event->window.data2);
+			break;
+		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+			SdlSurfaceEvents.fetch_add( 1, std::memory_order_relaxed );
+			LOGI("STARTUP stage=ANDROID_SURFACE result=display_changed");
 			break;
 		case SDL_EVENT_WINDOW_SHOWN:
 			LOGI("STARTUP stage=ANDROID_SURFACE result=shown");

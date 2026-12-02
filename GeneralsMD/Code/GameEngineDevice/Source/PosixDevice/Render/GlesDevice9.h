@@ -35,6 +35,7 @@
 #include "GlesShaders.h"
 #include "GlesStageBindings.h"
 #include "GlesState.h"
+#include "GlesSurfaceCache.h"
 #include "GlesViewport.h"
 
 #include <map>
@@ -122,6 +123,14 @@ private:
         /// orientation associated with this window, and stores them.  Called at frame start and
         /// after any surface event.  Returns false when the surface has no size yet.
         bool Update_Surface_Dimensions();
+        /// Validates the cached dimensions for the frame about to be drawn: consumes the platform's
+        /// surface-event counter, and reads SDL/EGL only when something invalidated the cache.
+        /// Every draw in a frame after the first reuses the answer; a frame boundary is the first
+        /// draw/clear after a present.  Returns false only when the surface still has no size.
+        bool Ensure_Surface_Dimensions();
+        /// Drops the cached dimensions after a resize event, a context re-creation or a reset.
+        /// Rate-limits its own log line so a storm of events cannot flood a phone log.
+        void Invalidate_Surface_Dimensions(const char *reason);
         /// The active draw target's geometry: the actual pixel size and where the logical render
         /// target lands inside it.  A back-buffer FBO and a custom FBO fill their target; the
         /// default framebuffer may need a letterbox and is the only case that differs.
@@ -236,6 +245,22 @@ private:
         /// Incremented whenever the actual drawable size or effective rotation changes.  The
         /// diagnostic and the target cache use it to distinguish a new surface from a stale one.
         unsigned SurfaceGeneration;
+        /// Whether the dimensions above may be used, and how often they were read and dropped.
+        /// A draw is not a frame: the device validates once per frame boundary, so a frame's
+        /// thousands of draws share one read of SDL and EGL.
+        GlesSurfaceCache SurfaceCache;
+        /// True between the first draw/clear of a frame and the present that closes it.
+        bool FrameInProgress;
+        /// eglQuerySurface pairs issued, counted where they are issued so the cost is visible.
+        unsigned EglQueries;
+        /// How many invalidation lines were printed; the log is capped, the counter is not.
+        unsigned SurfaceInvalidationsLogged;
+        /// The frame of the last periodic re-read, so a change no event reported is still seen.
+        unsigned long long LastSurfaceSafetyFrame;
+        /// Cumulative wall-clock frame processing and swap time over the session, in milliseconds.
+        /// These are CPU-observed spans (the same two the profiler uses), never GPU time.
+        double CpuMillisecondsTotal;
+        double SwapMillisecondsTotal;
         /// True once Apply_State has set a viewport for the current target; startup diagnostics
         /// must not compare GL's default viewport with the engine's target before this.
         bool ViewportApplied;

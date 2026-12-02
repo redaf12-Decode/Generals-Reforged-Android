@@ -1763,6 +1763,13 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(gles_surface_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_surface_selfcheck COMMAND gles_surface_selfcheck)
 
+  # The surface-dimension cache: a draw is not a frame, and a frame's draws must share one read of
+  # the surface.  Pure logic, so it needs no SDL, EGL or device.
+  add_executable(gles_surface_cache_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_surface_cache_test.cpp)
+  target_include_directories(gles_surface_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_surface_cache_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_surface_cache_selfcheck COMMAND gles_surface_cache_selfcheck)
+
   # The one name the rest of the build links: the selected backend, never both.
   add_library(d3d9_backend INTERFACE)
   if(ZH_RENDERER_GLES_ONLY)
