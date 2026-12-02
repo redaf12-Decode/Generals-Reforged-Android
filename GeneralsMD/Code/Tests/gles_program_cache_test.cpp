@@ -148,6 +148,7 @@ void vertex_lighting(VertexPipelineDescription &v) { v.LightingEnabled = false; 
 void vertex_specular(VertexPipelineDescription &v) { v.SpecularEnabled = false; }
 void vertex_local_viewer(VertexPipelineDescription &v) { v.LocalViewer = false; }
 void vertex_colour_vertex(VertexPipelineDescription &v) { v.ColourVertexEnabled = false; }
+void vertex_flat_shading(VertexPipelineDescription &v) { v.FlatShading = true; }
 void vertex_diffuse_source(VertexPipelineDescription &v) { v.DiffuseMaterialSource = D3DMCS_COLOR2; }
 void vertex_ambient_source(VertexPipelineDescription &v) { v.AmbientMaterialSource = D3DMCS_COLOR1; }
 void vertex_emissive_source(VertexPipelineDescription &v) { v.EmissiveMaterialSource = D3DMCS_COLOR1; }
@@ -175,6 +176,7 @@ const VertexChange VERTEX_CHANGES[] = {
         { "the specular vertex colour", vertex_specular },
         { "the local viewer", vertex_local_viewer },
         { "COLORVERTEX", vertex_colour_vertex },
+        { "flat shading", vertex_flat_shading },
         { "the diffuse material source", vertex_diffuse_source },
         { "the ambient material source", vertex_ambient_source },
         { "the emissive material source", vertex_emissive_source },
@@ -215,6 +217,7 @@ void combiner_alpha_argument1(CombinerDescription &c) { c.Stages[0].AlphaArgumen
 void combiner_alpha_argument2(CombinerDescription &c) { c.Stages[0].AlphaArgument2 = D3DTA_TFACTOR; }
 void combiner_texture_bound(CombinerDescription &c) { c.Stages[0].TextureBound = false; }
 void combiner_specular_add(CombinerDescription &c) { c.SpecularAdd = true; }
+void combiner_flat_shading(CombinerDescription &c) { c.FlatShading = true; }
 void combiner_alpha_test(CombinerDescription &c) { c.PixelPipeline.AlphaTestEnabled = false; }
 void combiner_alpha_function(CombinerDescription &c) { c.PixelPipeline.AlphaFunction = D3DCMP_LESS; }
 void combiner_pipeline_fog(CombinerDescription &c) { c.PixelPipeline.FogEnabled = false; }
@@ -231,6 +234,7 @@ const CombinerChange COMBINER_CHANGES[] = {
         { "a stage's alpha argument 2", combiner_alpha_argument2 },
         { "whether a stage's texture is bound", combiner_texture_bound },
         { "the specular add", combiner_specular_add },
+        { "flat shading", combiner_flat_shading },
         { "the alpha test", combiner_alpha_test },
         { "the alpha function", combiner_alpha_function },
         { "the pipeline fog", combiner_pipeline_fog },
@@ -314,6 +318,7 @@ void test_padding_and_unread_bytes_do_not_reach_the_key()
         noisy.SpecularEnabled = zeroed.SpecularEnabled;
         noisy.LocalViewer = zeroed.LocalViewer;
         noisy.ColourVertexEnabled = zeroed.ColourVertexEnabled;
+        noisy.FlatShading = zeroed.FlatShading;
         noisy.DiffuseMaterialSource = zeroed.DiffuseMaterialSource;
         noisy.AmbientMaterialSource = zeroed.AmbientMaterialSource;
         noisy.EmissiveMaterialSource = zeroed.EmissiveMaterialSource;
