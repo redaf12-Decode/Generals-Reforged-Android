@@ -471,6 +471,15 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         if (needDepth) {
                 const D3DFORMAT depthFormat = depthSurface->image().format();
                 const bool stencil = depthFormat == D3DFMT_D24S8 || depthFormat == D3DFMT_D24X8;
+                if (borrowDepth != 0
+                        && (depthSurface->image().width() != width
+                                || depthSurface->image().height() != height)) {
+                        // A borrowed depth surface must match the target's dimensions; a
+                        // mismatched one makes the framebuffer incomplete.  Fall back to a
+                        // private depth buffer at the target's size instead.
+                        borrowDepth = 0;
+                        borrowStencil = false;
+                }
                 if (borrowDepth != 0) {
                         // The engine passed the back-buffer depth surface.  D3D9 uses that exact
                         // storage; attach the renderbuffer the back buffer already owns instead of
