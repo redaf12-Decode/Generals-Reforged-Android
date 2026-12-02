@@ -25,6 +25,7 @@
 #include "Platform/D3D9Posix.h"
 #include "PosixResources9.h"           // PosixResourceListener, PosixResourceLifetime
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <stddef.h>
@@ -57,6 +58,16 @@ struct Gles_Owner
                 return Identity == other.Identity && Lifetime == other.Lifetime;
         }
         bool operator!=(const Gles_Owner &other) const { return !(*this == other); }
+        /// A stable key for registries: the object address is ordered with std::less, not with the
+        /// unspecified relational comparison of unrelated pointers.  Lifetime keeps a recycled
+        /// address from being mistaken for the resource that used it before.
+        bool operator<(const Gles_Owner &other) const
+        {
+                if (Identity != other.Identity) {
+                        return std::less<const void *>()(Identity, other.Identity);
+                }
+                return Lifetime < other.Lifetime;
+        }
 };
 
 /// The owner a surface's GPU objects belong to: the texture it is a level of, or the surface itself when it
@@ -117,14 +128,37 @@ public:
 
         /// The framebuffer drawing into `colour` (and `depth` when given), made on first use and
         /// re-made when the surface size, attachment owner or depth surface changed.  0 with the reason
-        /// for an incomplete framebuffer.  `depthCreated` (optional) says a new private depth
-        /// renderbuffer was made, so the device can clear it before the first draw.
+        /// for an incomplete framebuffer.  `depthCreated` (optional) says this call created the shared
+        /// depth renderbuffer, so the device can clear it before the first draw.
         GLuint Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *depth, unsigned width, unsigned height,
                 std::string &refusal, bool *depthCreated = NULL, GLuint borrowDepth = 0,
                 bool borrowStencil = false);
-        /// Drops every draw target that borrows the given renderbuffer.  Called before the back
-        /// buffer's depth is destroyed so a custom target never keeps a deleted attachment.
+        /// The one GLES depth renderbuffer for a D3D9 depth surface.  The key is the surface object's
+        /// complete identity plus its lifetime, never its dimensions or format; the same surface
+        /// returns the same renderbuffer and increments its reference count.  `owner` is the lifetime
+        /// notification owner (a texture for a level surface), `stencil` says whether the format
+        /// carries stencil, and `created` says this call made the renderbuffer.  False with the reason
+        /// for an unsupported format, a dimension mismatch or a GL allocation failure.
+        GLuint Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned width, unsigned height,
+                std::string &refusal, bool *created, Gles_Owner &key, Gles_Owner &owner, bool &stencil);
+        /// Drops one reference to a shared depth renderbuffer.  The GL name is deleted exactly when
+        /// the last target (or the back-buffer target) releases it.  Unknown keys are ignored, which
+        /// makes release after owner destruction idempotent.
+        void Release_Depth(const Gles_Owner &key);
+        /// Drops every draw target that borrows the given external renderbuffer.  Used only by the
+        /// explicit borrow path, never by a registry-owned depth resource.
         void Forget_Targets_With_Depth(GLuint depth);
+        /// Live depth renderbuffers, for diagnostics and the host tests.
+        unsigned Depth_Resource_Count() const { return (unsigned)Depths.size(); }
+        /// False after the D3D9 surface that owned this depth resource was destroyed.  A target must
+        /// release and rebuild rather than draw through a resource whose owner is gone.
+        bool Depth_Resource_Alive(const Gles_Owner &key) const;
+        /// True once when a target's depth was newly allocated and has never been cleared.  The
+        /// caller clears the depth, then calls this to consume the flag.  A target first built by a
+        /// readback path is cleared when it is later bound for drawing.
+        bool Take_Depth_Clear(IDirect3DSurface9 *colour);
+        /// The same consumption for the back-buffer target, which has no colour surface key.
+        bool Take_Depth_Clear_Key(const Gles_Owner &key);
 
         /// Reads `surface`'s GL pixels back into its CPU image (GetRenderTargetData).  False with the
         /// reason when the surface has no GL texture or the read failed.
@@ -207,15 +241,42 @@ private:
                 /// the issue dithers out) rather than written into with glBufferSubData.
                 bool Referenced;
         };
+        /// One shared depth renderbuffer.  `Key` names the D3D9 surface object and its lifetime;
+        /// `Owner` names the object whose destruction notification releases it (the texture for a
+        /// level surface).  References counts the draw targets and the back-buffer target using it.
+        struct DepthEntry
+        {
+                DepthEntry() : Renderbuffer(0), Width(0), Height(0), Format(D3DFMT_UNKNOWN), InternalFormat(0),
+                        Stencil(false), OwnerAlive(false), NeedsClear(false), References(0), Key(), Owner() {}
+                GLuint Renderbuffer;
+                unsigned Width;
+                unsigned Height;
+                D3DFORMAT Format;
+                GLenum InternalFormat;
+                bool Stencil;
+                bool OwnerAlive;
+                bool NeedsClear;
+                unsigned References;
+                Gles_Owner Key;
+                Gles_Owner Owner;
+        };
         struct TargetEntry
         {
+                TargetEntry() : Framebuffer(0), DepthRenderbuffer(0), BorrowedDepth(0), Width(0), Height(0),
+                        DepthSurface(NULL), DepthKey(), DepthFormat(D3DFMT_UNKNOWN), DepthNeedsClear(false),
+                        ColourImage(NULL), ColourOwner(), DepthOwner() {}
                 GLuint Framebuffer;
+                /// A registry-owned depth renderbuffer.  It is not deleted by this target; the
+                /// registry deletes it when the last reference goes.
                 GLuint DepthRenderbuffer;
-                /// A depth renderbuffer owned by another target (the back buffer), not deleted here.
+                /// An explicitly borrowed renderbuffer (not registry-owned), not deleted here.
                 GLuint BorrowedDepth;
                 unsigned Width;
                 unsigned Height;
                 const IDirect3DSurface9 *DepthSurface;  // the D3D9 surface the depth was made for
+                Gles_Owner DepthKey;                    // the shared depth registry key
+                D3DFORMAT DepthFormat;
+                bool DepthNeedsClear;
                 /// The colour image the framebuffer attaches, and who owns each attachment: a texture's
                 /// level surface is not announced on its own, so its texture's notification has to find
                 /// this framebuffer by the owner, not by a surface pointer that dies with it.
@@ -251,12 +312,19 @@ private:
         void Release_Everything();
         void Delete_Framebuffer(GLuint &framebuffer);
         void Delete_Renderbuffer(GLuint &renderbuffer);
+        /// Deletes a target's FBO and releases (never deletes directly) its registry depth reference.
+        void Delete_Target(TargetEntry &entry);
+        /// Deletes one depth registry entry and its GL name.  Only called when its reference count is
+        /// zero, or during Release_Everything after every target is gone.
+        void Delete_Depth(DepthEntry &entry);
         /// PosixResourceListener: records the notification and nothing more.  Called on the thread that
         /// dropped the resource, without a GL context it may touch.
         virtual void Resource_Destroyed(const void *identity, D3DRESOURCETYPE type,
                 PosixResourceLifetime lifetime);
         std::map<const PosixBufferStorage *, BufferEntry> Buffers;
         std::map<IDirect3DSurface9 *, TargetEntry> Targets;
+        /// One renderbuffer per D3D9 depth surface object, keyed by complete identity and lifetime.
+        std::map<Gles_Owner, DepthEntry> Depths;
         std::map<const PosixImage *, GLuint> BlitTargets;
         /// Writes one level of a chain into the bound texture.
         bool Upload_Level(PosixImage &image, unsigned level, const Gles_Texture_Storage &storage,

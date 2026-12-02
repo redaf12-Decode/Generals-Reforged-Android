@@ -16,6 +16,7 @@ CONTEXT="$RENDER/GlesContext.cpp"
 DEVICE="$RENDER/GlesDevice9.cpp"
 DEVICE_HEADER="$RENDER/GlesDevice9.h"
 API="$RENDER/GlesApi.cpp"
+RESOURCES="$RENDER/GlesResources.cpp"
 
 fail()
 {
@@ -35,10 +36,11 @@ ok()
 rm -f /tmp/gles_surface_selfcheck.$$
 ok "the four orientations and the rotated viewport/scissor rules"
 
-python3 - "$CONTEXT" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" <<'PY' || exit 1
+python3 - "$CONTEXT" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
 import sys
 
-context, device, device_header, api, sdl_engine = (open(path, encoding="utf-8").read() for path in sys.argv[1:])
+context, device, device_header, api, sdl_engine, resources = (
+        open(path, encoding="utf-8").read() for path in sys.argv[1:])
 
 def require(text, needle, what):
     if needle not in text:
@@ -79,6 +81,24 @@ require(device, "SurfaceRotationApplies = false", "render targets are not surfac
 require(device, "srcLeft = std::max(0, std::min(srcLeft", "the present source is clamped")
 require(device, "dstLeft = std::max(0, std::min(dstLeft", "the present destination is clamped")
 require(device, "GL_RGBA8", "the internal RGBA8 back-buffer target")
+require(resources, "Depths.find", "depth resources are looked up by surface identity")
+require(resources, "surface_identity(depthSurface)", "the depth key comes from the surface object, not its size")
+require(resources, "entry.References > 1", "shared depth resources are reference counted")
+require(resources, "Depth_Renderbuffer", "the depth registry owns the shared renderbuffer")
+require(resources, "Release_Depth", "targets release, rather than delete, shared depth")
+require(resources, "OwnerAlive", "a destroyed depth surface cannot be reused")
+forbid(resources.split("GLuint GlesResources::Framebuffer", 1)[1].split("void GlesResources::Forget_Targets_With_Depth", 1)[0],
+       "GenRenderbuffers", "Framebuffer must not create a private renderbuffer per color target")
+require(device, "const bool customDepth = depth != NULL && depth != DepthSurface",
+        "a custom DepthStencil is distinguished from the back-buffer depth")
+require(device, "Back_Target(&backRefusal, depth, customDepth)",
+        "the back-buffer path passes the selected depth surface")
+require(device, "Resources->Depth_Renderbuffer(depth", "the back-buffer target uses the shared depth registry")
+require(device, "Resources->Release_Depth(BackTargetDepthKey)",
+        "the back-buffer target releases its shared depth reference")
+forbid(device, "DeleteRenderbuffers(1, &BackTargetDepth)", "the device must not delete a shared depth renderbuffer")
+forbid(device, "Forget_Targets_With_Depth(BackTargetDepth)",
+       "releasing the back target must not destroy other color targets using the same depth")
 forbid(device.split("Update_Surface_Dimensions", 1)[1].split("void GlesDevice9::Viewport_With_Rotation", 1)[0],
        "SDL_GetPrimaryDisplay", "rotation must use the window's display, not the primary display")
 forbid(device.split("RenderResult GlesDevice9::Present", 1)[1].split("RenderResult GlesDevice9::Reset", 1)[0],

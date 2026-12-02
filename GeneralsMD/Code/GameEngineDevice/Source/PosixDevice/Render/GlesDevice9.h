@@ -131,7 +131,12 @@ private:
         /// again when the frame's size changes.  A target that cannot be completed returns 0 so the
         /// frame is still drawn through the default framebuffer's letterboxed placement rather than
         /// not drawn.
-        GLuint Back_Target();
+        /// The offscreen back-buffer target.  `depth` is the D3D9 depth surface that must be attached;
+        /// a custom DepthStencil forces an offscreen target because the EGL default framebuffer's depth
+        /// is not that surface.  A refusal is returned in `refusal` (NULL for a direct-path query);
+        /// 0 with an empty refusal is the legitimate direct default-framebuffer path.
+        GLuint Back_Target(std::string *refusal = NULL, IDirect3DSurface9 *depth = NULL,
+                bool force_offscreen = false);
         void Release_Back_Target();
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
@@ -204,12 +209,16 @@ private:
         bool SurfaceRotationApplies;
 
         /// The frame's own framebuffer, used only when the game's back buffer is not the window's
-        /// size: GLES presents whatever the default framebuffer holds at the surface's size, with no
-        /// scaling of its own, so a frame asked for with -xres/-yres is drawn here and blitted to the
-        /// default framebuffer at the drawable's size.  All zero is the direct path, which is what a
-        /// frame at the surface's size takes - no copy, no extra target.
+        /// size or a custom DepthStencil must be attached: GLES presents whatever the default
+        /// framebuffer holds at the surface's size, with no scaling of its own, so a frame asked for
+        /// with -xres/-yres is drawn here and blitted to the default framebuffer at the drawable's
+        /// size.  All zero is the direct path, which is what a frame at the surface's size takes - no
+        /// copy, no extra target.
         GLuint BackTarget;
+        /// The shared depth renderbuffer attached to BackTarget.  It is registry-owned; this
+        /// device holds one reference through BackTargetDepthKey and never deletes the name itself.
         GLuint BackTargetDepth;
+        Gles_Owner BackTargetDepthKey;
         GLuint BackTargetColour;
         unsigned BackTargetWidth;
         unsigned BackTargetHeight;

@@ -53,6 +53,9 @@ static GLenum g_lastDepthInternal = 0;
 static GLenum g_lastDepthAttachment = 0;
 static GLsizei g_lastDepthWidth = 0;
 static GLsizei g_lastDepthHeight = 0;
+static GLuint g_lastDepthRenderbuffer = 0;
+static unsigned g_renderbuffersGenerated = 0;
+static unsigned g_renderbuffersDeleted = 0;
 static unsigned char g_readback[16 * 16 * 4];
 
 static void Stub_Any() {}
@@ -75,7 +78,12 @@ static void Stub_GenRenderbuffers(GLsizei count, GLuint *names)
         static GLuint next = 300;
         for (GLsizei i = 0; i < count; ++i) {
                 names[i] = next++;
+                ++g_renderbuffersGenerated;
         }
+}
+static void Stub_DeleteRenderbuffers(GLsizei count, const GLuint *)
+{
+        g_renderbuffersDeleted += (unsigned)count;
 }
 static void Stub_TexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)
 {
@@ -105,9 +113,10 @@ static void Stub_RenderbufferStorage(GLenum target, GLenum internal, GLsizei wid
                 g_lastDepthHeight = height;
         }
 }
-static void Stub_FramebufferRenderbuffer(GLenum, GLenum attachment, GLenum, GLuint)
+static void Stub_FramebufferRenderbuffer(GLenum, GLenum attachment, GLenum, GLuint renderbuffer)
 {
         g_lastDepthAttachment = attachment;
+        g_lastDepthRenderbuffer = renderbuffer;
 }
 static void Stub_ReadPixels(GLint, GLint, GLsizei width, GLsizei height, GLenum, GLenum, void *pixels)
 {
@@ -130,6 +139,7 @@ static GlesApi Make_Api()
         api.TexImage2D = &Stub_TexImage2D;
         api.CompressedTexImage2D = &Stub_CompressedTexImage2D;
         api.DeleteTextures = &Stub_DeleteTextures;
+        api.DeleteRenderbuffers = &Stub_DeleteRenderbuffers;
         api.CheckFramebufferStatus = &Stub_CheckFramebufferStatus;
         api.GetError = &Stub_GetError;
         api.GetString = &Stub_GetString;
@@ -552,15 +562,119 @@ static void Test_Render_Target_Transitions()
                 D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
         check(depthWrongSize != NULL, "a wrongly sized depth surface is made");
         if (depthWrongSize != NULL) {
-                check(resources.Framebuffer(colour, depthWrongSize, 8, 8, refusal) != 0,
-                        "a mismatched depth surface still gets a complete target");
-                check(g_lastDepthWidth == 8 && g_lastDepthHeight == 8,
-                        "the private depth buffer matches the colour target, not the passed surface");
+                check(resources.Framebuffer(colour, depthWrongSize, 8, 8, refusal) == 0,
+                        "a mismatched depth surface is refused, not replaced by a private buffer");
+                check(!refusal.empty(), "the dimension mismatch names its reason");
                 depthWrongSize->Release();
         }
         colour->Release();
         depthA->Release();
         depthB->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Shared_Depth_Identity()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        g_renderbuffersGenerated = 0;
+        g_renderbuffersDeleted = 0;
+        g_lastDepthRenderbuffer = 0;
+        PosixSurface9 *colourA = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *colourB = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colourA != NULL && colourB != NULL && depth != NULL, "the shared depth resources are made");
+        if (colourA == NULL || colourB == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool createdA = false;
+        const GLuint targetA = resources.Framebuffer(colourA, depth, 8, 8, refusal, &createdA);
+        const GLuint renderbufferA = g_lastDepthRenderbuffer;
+        check(targetA != 0 && createdA, "the first target creates the depth renderbuffer");
+        check(resources.Take_Depth_Clear(colourA), "the new shared depth is cleared once");
+        check(!resources.Take_Depth_Clear(colourA), "the target's clear request is consumed");
+        const unsigned generatedAfterA = g_renderbuffersGenerated;
+        bool createdB = true;
+        const GLuint targetB = resources.Framebuffer(colourB, depth, 8, 8, refusal, &createdB);
+        const GLuint renderbufferB = g_lastDepthRenderbuffer;
+        check(targetB != 0 && targetB != targetA, "the second color target gets its own framebuffer");
+        check(!createdB, "the second color target does not create a second depth renderbuffer");
+        check(renderbufferB == renderbufferA, "both framebuffers attach the same GLES depth renderbuffer");
+        check(g_renderbuffersGenerated == generatedAfterA,
+                "the shared depth surface allocates exactly one renderbuffer");
+        check(resources.Depth_Resource_Count() == 1, "the registry holds one depth resource");
+
+        colourA->Release();
+        resources.Collect_Dead();
+        check(resources.Depth_Resource_Count() == 1, "releasing the first color target keeps shared depth");
+        check(g_renderbuffersDeleted == 0, "releasing one target does not delete the shared depth");
+        check(resources.Framebuffer(colourB, depth, 8, 8, refusal) == targetB,
+                "the surviving target still reuses its framebuffer and shared depth");
+
+        depth->Release();
+        resources.Collect_Dead();
+        check(resources.Depth_Resource_Count() == 0, "releasing the depth surface retires its resource");
+        check(g_renderbuffersDeleted == 1, "the shared depth is deleted exactly once");
+        colourB->Release();
+        resources.Collect_Dead();
+        check(g_renderbuffersDeleted == 1, "the later color release does not double-delete depth");
+}
+
+static void Test_Borrowed_Depth()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        g_renderbuffersGenerated = 0;
+        g_renderbuffersDeleted = 0;
+        g_lastDepthRenderbuffer = 0;
+        PosixSurface9 *colour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colour != NULL && depth != NULL, "the borrowed depth resources are made");
+        if (colour == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool created = true;
+        const GLuint external = 900;
+        const GLuint target = resources.Framebuffer(colour, depth, 8, 8, refusal, &created, external, false);
+        check(target != 0 && !created, "an explicitly borrowed depth does not allocate a renderbuffer");
+        check(g_lastDepthRenderbuffer == external, "the borrowed renderbuffer is attached unchanged");
+        check(resources.Depth_Resource_Count() == 0, "a borrowed depth is not entered in the owned registry");
+        check(!resources.Take_Depth_Clear(colour), "a borrowed depth has no registry clear request");
+        colour->Release();
+        resources.Collect_Dead();
+        check(g_renderbuffersDeleted == 0, "deleting a target never deletes a borrowed renderbuffer");
+        depth->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Unsupported_Depth_Format()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixSurface9 *colour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D32,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colour != NULL && depth != NULL, "the unsupported-format resources are made");
+        if (colour != NULL && depth != NULL) {
+                std::string refusal;
+                check(resources.Framebuffer(colour, depth, 8, 8, refusal) == 0,
+                        "an unsupported depth format is refused");
+                check(!refusal.empty(), "the unsupported format names its reason");
+                check(resources.Depth_Resource_Count() == 0, "no renderbuffer is made for a refused format");
+        }
+        if (depth != NULL) depth->Release();
+        if (colour != NULL) colour->Release();
         resources.Collect_Dead();
 }
 
@@ -675,6 +789,9 @@ int main(int argc, char **argv)
         Test_Scene_Programs();
         Test_Resources_And_Targets();
         Test_Render_Target_Transitions();
+        Test_Shared_Depth_Identity();
+        Test_Borrowed_Depth();
+        Test_Unsupported_Depth_Format();
         Test_Target_Geometry();
         Test_Flat_Primitive_Order();
         Test_Resize_And_Scissor();

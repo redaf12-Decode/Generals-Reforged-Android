@@ -129,6 +129,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         SurfaceRotationApplies(false),
         BackTarget(0),
         BackTargetDepth(0),
+        BackTargetDepthKey(),
         BackTargetColour(0),
         BackTargetWidth(0),
         BackTargetHeight(0),
@@ -549,8 +550,11 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         return true;
 }
 
-GLuint GlesDevice9::Back_Target()
+GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, bool force_offscreen)
 {
+        if (refusal != NULL) {
+                refusal->clear();
+        }
         if (!FrameReady || Window == NULL || FrameWidth == 0 || FrameHeight == 0) {
                 return 0;
         }
@@ -563,7 +567,7 @@ GLuint GlesDevice9::Back_Target()
         // A frame at the surface's own size is the direct path: no target, no copy.  It is direct
         // only when the EGL default framebuffer really is RGBA8888; a 565/444 default would
         // otherwise become the engine's back buffer, which is exactly the format change this
-        // backend must not make.
+        // backend must not make.  A custom depth surface cannot use the default framebuffer at all.
         if (drawableWidth <= 0 || drawableHeight <= 0) {
                 if (!DrawableMissingReported) {
                         DrawableMissingReported = true;
@@ -573,71 +577,107 @@ GLuint GlesDevice9::Back_Target()
                 }
                 return 0;
         }
-        if (drawableWidth == FrameWidth && drawableHeight == FrameHeight
+        if (!force_offscreen && drawableWidth == FrameWidth && drawableHeight == FrameHeight
                 && Gl.DefaultFramebufferRGBA8()) {
+                Release_Back_Target();
                 return 0;
         }
         // RAW 7.1/7.2: when the surface is rotated, glBlitFramebuffer cannot rotate during
         // present, so render directly to the default framebuffer with a rotated viewport
         // instead of using an offscreen target.  Size mismatch after rotation produces
-        // letterboxing/pillarboxing (black bars), not stretched rendering.
-        if (SurfaceRotation != 0) {
+        // letterboxing/pillarboxing (black bars), not stretched rendering.  A custom depth surface
+        // still needs an offscreen target; that is handled by force_offscreen above.
+        if (!force_offscreen && SurfaceRotation != 0) {
                 if (!Gl.DefaultFramebufferRGBA8()) {
                         fprintf(stderr, "GlesDevice9: the rotated surface uses the direct path; its EGL "
                                 "default framebuffer is %s, so the final copy is not RGBA8\n",
                                 Gl.FramebufferFormat());
                 }
+                Release_Back_Target();
                 return 0;
         }
-        if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight) {
+        Gles_Owner depthKey = depth != NULL
+                ? Gles_Owner(dynamic_cast<const void *>(depth), static_cast<PosixSurface9 *>(depth)->lifetime())
+                : Gles_Owner();
+        const bool depthAlive = depth == NULL || (Resources != NULL && Resources->Depth_Resource_Alive(depthKey));
+        if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight
+                && BackTargetDepthKey == depthKey && depthAlive) {
                 return BackTarget;
         }
         Release_Back_Target();
         GlesApi &api = Gl.Api();
         api.GenTextures(1, &BackTargetColour);
         if (BackTargetColour == 0) {
+                if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer colour texture";
                 return 0;
         }
         State.BindTexture2D(0, BackTargetColour);
         api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)FrameWidth, (GLsizei)FrameHeight, 0, GL_RGBA,
                 GL_UNSIGNED_BYTE, NULL);
-        api.GenRenderbuffers(1, &BackTargetDepth);
         api.GenFramebuffers(1, &BackTarget);
-        if (BackTargetDepth == 0 || BackTarget == 0) {
+        if (BackTarget == 0) {
+                if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer framebuffer";
                 Release_Back_Target();
                 return 0;
         }
-        api.BindRenderbuffer(GL_RENDERBUFFER, BackTargetDepth);
-        api.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)FrameWidth, (GLsizei)FrameHeight);
+        bool depthCreated = false;
+        if (depth != NULL) {
+                Gles_Owner depthOwner;
+                std::string localRefusal;
+                std::string &depthRefusal = refusal != NULL ? *refusal : localRefusal;
+                if (Resources == NULL) {
+                        if (refusal != NULL) *refusal = "no GLES resource registry for the back-buffer depth";
+                        Release_Back_Target();
+                        return 0;
+                }
+                BackTargetDepth = Resources->Depth_Renderbuffer(depth, FrameWidth, FrameHeight, depthRefusal,
+                        &depthCreated, depthKey, depthOwner, BackTargetHasStencil);
+                if (BackTargetDepth == 0) {
+                        if (refusal != NULL && refusal->empty()) {
+                                *refusal = "the back-buffer depth surface could not be attached";
+                        }
+                        Release_Back_Target();
+                        return 0;
+                }
+                BackTargetDepthKey = depthKey;
+                fprintf(stderr, "GlesDevice9: back-buffer depth surface %p lifetime=%llu attaches "
+                        "renderbuffer %u%s\n", depthOwner.Identity, (unsigned long long)depthOwner.Lifetime,
+                        BackTargetDepth, BackTargetHasStencil ? " with-stencil" : " depth-only");
+        } else {
+                BackTargetDepth = 0;
+                BackTargetDepthKey = Gles_Owner();
+                BackTargetHasStencil = false;
+        }
         State.BindFramebuffer(BackTarget);
         api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, BackTargetColour, 0);
-        api.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, BackTargetDepth);
-        GLenum status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
-        bool depthOnly = false;
-        if (status != GL_FRAMEBUFFER_COMPLETE) {
-                // A driver that will not take a packed depth/stencil renderbuffer still has depth:
-                // the game clears the back buffer's stencil but does not draw shapes against it.
-                depthOnly = true;
-                api.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-                api.BindRenderbuffer(GL_RENDERBUFFER, BackTargetDepth);
-                api.RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, (GLsizei)FrameWidth,
-                        (GLsizei)FrameHeight);
-                api.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, BackTargetDepth);
-                status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (BackTargetDepth != 0) {
+                api.FramebufferRenderbuffer(GL_FRAMEBUFFER, BackTargetHasStencil ? GL_DEPTH_STENCIL_ATTACHMENT
+                        : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, BackTargetDepth);
+        }
+        const GLenum status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        bool depthNeedsClear = false;
+        if (status == GL_FRAMEBUFFER_COMPLETE && Resources != NULL) {
+                depthNeedsClear = Resources->Take_Depth_Clear_Key(depthKey);
+        }
+        if (status == GL_FRAMEBUFFER_COMPLETE && (depthCreated || depthNeedsClear)) {
+                Clear_Fresh_Target_Depth();
         }
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-                fprintf(stderr, "GlesDevice9: the %ux%u back-buffer framebuffer is incomplete (0x%x); the frame is unscaled\n",
+                char why[128];
+                snprintf(why, sizeof(why), "the %ux%u back-buffer framebuffer is incomplete (0x%x)",
                         FrameWidth, FrameHeight, status);
+                fprintf(stderr, "GlesDevice9: %s\n", why);
+                if (refusal != NULL) *refusal = why;
                 Release_Back_Target();
                 return 0;
         }
         BackTargetWidth = FrameWidth;
         BackTargetHeight = FrameHeight;
-        BackTargetHasStencil = !depthOnly;
         fprintf(stderr, "GlesDevice9: drawing %ux%u into a framebuffer, scaled to the %ux%u physical surface "
-                "(unrotated canvas %ux%u)\n", FrameWidth, FrameHeight, physicalWidth, physicalHeight,
-                drawableWidth, drawableHeight);
+                "(unrotated canvas %ux%u), depth=%u%s\n", FrameWidth, FrameHeight, physicalWidth, physicalHeight,
+                drawableWidth, drawableHeight, BackTargetDepth,
+                BackTargetDepth != 0 ? (BackTargetHasStencil ? " with-stencil" : " depth-only") : " colour-only");
         return BackTarget;
 }
 
@@ -645,15 +685,15 @@ void GlesDevice9::Release_Back_Target()
 {
         if (Gl.Valid()) {
                 GlesApi &api = Gl.Api();
-                if (Resources != NULL && BackTargetDepth != 0) {
-                        Resources->Forget_Targets_With_Depth(BackTargetDepth);
+                // The depth name is shared with every color target using the same D3D9 depth surface.
+                // Drop this target's reference; the registry deletes the renderbuffer only when the
+                // last target releases it.
+                if (Resources != NULL && BackTargetDepthKey.Valid()) {
+                        Resources->Release_Depth(BackTargetDepthKey);
                 }
                 if (BackTarget != 0) {
                         State.ForgetFramebuffer(BackTarget);
                         api.DeleteFramebuffers(1, &BackTarget);
-                }
-                if (BackTargetDepth != 0) {
-                        api.DeleteRenderbuffers(1, &BackTargetDepth);
                 }
                 if (BackTargetColour != 0) {
                         State.ForgetTexture(BackTargetColour);
@@ -661,6 +701,7 @@ void GlesDevice9::Release_Back_Target()
                 }
         }
         BackTarget = BackTargetDepth = BackTargetColour = 0;
+        BackTargetDepthKey = Gles_Owner();
         BackTargetWidth = BackTargetHeight = 0;
         BackTargetHasStencil = false;
 }
@@ -675,7 +716,18 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         if (colour == BackBuffer) {
                 FrameWidth = Parameters.BackBufferWidth;
                 FrameHeight = Parameters.BackBufferHeight;
-                const GLuint target = Back_Target();
+                // D3D9's current depth is DepthStencil, not necessarily the auto DepthSurface.  A
+                // custom depth surface cannot be attached to the EGL default framebuffer, so it
+                // forces the offscreen back-buffer target.  It is never silently replaced by the
+                // back-buffer depth.
+                IDirect3DSurface9 *depth = DepthStencil;
+                const bool customDepth = depth != NULL && depth != DepthSurface;
+                std::string backRefusal;
+                const GLuint target = Back_Target(&backRefusal, depth, customDepth);
+                if (target == 0 && !backRefusal.empty()) {
+                        refusal = backRefusal;
+                        return false;
+                }
                 FrameBackTarget = target;
                 FrameBackTargetKnown = true;
                 SurfaceRotationApplies = target == 0;
@@ -691,15 +743,10 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
                 return false;
         }
         bool depthCreated = false;
-        GLuint borrowDepth = 0;
-        bool borrowStencil = false;
-        if (DepthStencil != NULL && DepthStencil == DepthSurface && BackTarget != 0 && BackTargetDepth != 0
-                && width == Parameters.BackBufferWidth && height == Parameters.BackBufferHeight) {
-                borrowDepth = BackTargetDepth;
-                borrowStencil = BackTargetHasStencil;
-        }
+        // The registry keys the depth by the D3D9 surface object.  Passing DepthStencil (custom or
+        // auto) is enough for every color target using that surface to share one renderbuffer.
         const GLuint framebuffer = Resources->Framebuffer(colour, DepthStencil, width, height, refusal,
-                &depthCreated, borrowDepth, borrowStencil);
+                &depthCreated);
         if (framebuffer == 0) {
                 return false;
         }
@@ -709,7 +756,8 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         // A render target is logical D3D9 pixels; the surface rotation is presentation-only.
         SurfaceRotationApplies = false;
         Set_Target_Geometry(false);
-        if (depthCreated) {
+        const bool depthNeedsClear = Resources->Take_Depth_Clear(colour);
+        if (depthCreated || depthNeedsClear) {
                 Clear_Fresh_Target_Depth();
         }
         return true;
@@ -717,10 +765,11 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
 
 void GlesDevice9::Clear_Fresh_Target_Depth()
 {
-        // The depth renderbuffer is private to this target and was never written.  An undefined
-        // depth buffer reads as "everything is nearer", so every triangle fails the depth test and
-        // the render target comes back black.  Clear it with the masks and scissor that make a
-        // D3D9 clear complete, then restore the draw state.
+        // A newly created depth resource has no defined contents yet.  An undefined depth buffer
+        // reads as "everything is nearer", so every triangle fails the depth test and the render
+        // target comes back black.  Clear it with the masks and scissor that make a D3D9 clear
+        // complete, then restore the draw state.  Shared depth is cleared only while its one-shot
+        // NeedsClear flag is set, so a resource already written by another target is preserved.
         const RenderUInt32 colourWrite = RenderStates[D3DRS_COLORWRITEENABLE];
         const bool depthWrite = RenderStates[D3DRS_ZWRITEENABLE] != 0;
         const RenderUInt32 stencilWrite = RenderStates[D3DRS_STENCILWRITEMASK] & 0xFF;
@@ -2143,7 +2192,13 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
                         return D3DERR_INVALIDCALL;
                 }
         } else {
-                framebuffer = Back_Target();
+                const bool customDepth = DepthStencil != NULL && DepthStencil != DepthSurface;
+                std::string backRefusal;
+                framebuffer = Back_Target(&backRefusal, DepthStencil, customDepth);
+                if (framebuffer == 0 && !backRefusal.empty()) {
+                        ++Refusals[backRefusal];
+                        return D3DERR_INVALIDCALL;
+                }
         }
         std::string refusal;
         const double started = now_seconds();
@@ -2218,7 +2273,13 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
 
         GLuint readFramebuffer = 0;
         if (source == BackBuffer) {
-                readFramebuffer = Back_Target();
+                const bool customDepth = DepthStencil != NULL && DepthStencil != DepthSurface;
+                std::string backRefusal;
+                readFramebuffer = Back_Target(&backRefusal, DepthStencil, customDepth);
+                if (readFramebuffer == 0 && !backRefusal.empty()) {
+                        refusal = backRefusal;
+                        return false;
+                }
         } else {
                 const GLuint framebuffer = Resources->Framebuffer(source, DepthStencil, sourceWidth, sourceHeight, refusal);
                 if (framebuffer == 0) {
