@@ -281,10 +281,6 @@ Bool SdlGameEngine::createWindow( void )
 	if (!m_request.windowed)
 		SDL_SetHint( SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0" );
 
-	// The GLES backend's context attributes must be set before the window exists; Vulkan's are a
-	// no-op here.  createWindowAndroid makes the same call.
-	Graphics_Backend_Prepare_Window();
-
 	if (!SDL_Init( SDL_INIT_VIDEO ))
 	{
 		char why[ 512 ];
@@ -293,6 +289,16 @@ Bool SdlGameEngine::createWindow( void )
 		return FALSE;
 	}
 	m_sdlVideoStarted = TRUE;
+	// SDL_GL_SetAttribute needs SDL's video device, and the attributes must exist before
+	// SDL_CreateWindow chooses the EGLConfig.  Doing this before SDL_Init was a silent no-op.
+	if (!Graphics_Backend_Prepare_Window())
+	{
+		char why[ 512 ];
+		snprintf( why, sizeof( why ), "SDL could not prepare the GLES window attributes: %s", SDL_GetError() );
+		RELEASE_CRASH( why );
+		return FALSE;
+	}
+
 	ThePlatformDisplays = &TheSdlDisplays;		// Monitors.h answers from SDL's displays from here on
 
 	/* The window's drawable in pixels, not points.  The game's sizes are pixels (SdlDisplays.h), and without
@@ -401,10 +407,6 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	// implies SDL_INIT_JOYSTICK, and CMakeLists.txt compiles that subsystem in on Android.  Haptic
 	// and sensor are not requested: they are compiled out, nothing in the engine uses them, and
 	// SDL_Init fails the whole call when one requested subsystem was not built.
-	// The GLES backend needs its ES 3.1 context attributes set before SDL_CreateWindow; Vulkan's
-	// window has no GL flag.  This is the one place the Android window is made.
-	Graphics_Backend_Prepare_Window();
-
 	if (!SDL_Init( SDL_INIT_VIDEO | SDL_INIT_GAMEPAD ))
 	{
 		const char *why = SDL_GetError();
@@ -417,6 +419,21 @@ Bool SdlGameEngine::createWindowAndroid( void )
 	}
 	m_sdlVideoStarted = TRUE;
 	m_sdlGamepadStarted = TRUE;
+	// SDL_GL_SetAttribute needs SDL's video device, and the attributes must exist before
+	// SDL_CreateWindow chooses the EGLConfig.  This runs after the one SDL_Init.
+	if (!Graphics_Backend_Prepare_Window())
+	{
+		const char *why = SDL_GetError();
+		AndroidStartupStage( "SDL_INIT", "failed", why );
+		if (TheAndroidStartupFailureHook != NULL)
+			TheAndroidStartupFailureHook( why );
+		SDL_QuitSubSystem( SDL_INIT_GAMEPAD );
+		SDL_QuitSubSystem( SDL_INIT_VIDEO );
+		m_sdlGamepadStarted = FALSE;
+		m_sdlVideoStarted = FALSE;
+		return FALSE;
+	}
+
 	{
 		char detail[ 128 ];
 		snprintf( detail, sizeof( detail ), "video_driver=%s gamepad=%s",

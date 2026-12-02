@@ -127,7 +127,9 @@ bool GlesApi_Load(GlesApi &api, char *error, size_t error_size)
         GLES_REQUIRED(FramebufferRenderbuffer, "glFramebufferRenderbuffer");
         GLES_REQUIRED(DeleteRenderbuffers, "glDeleteRenderbuffers");
 
-        GLES_OPTIONAL(BlitFramebuffer, "glBlitFramebuffer");
+        // glBlitFramebuffer is core in GLES 3.0 and this renderer requires GLES 3.1; Present and
+        // StretchRect call it directly when a frame/target is scaled.
+        GLES_REQUIRED(BlitFramebuffer, "glBlitFramebuffer");
         GLES_REQUIRED(DrawArrays, "glDrawArrays");
         GLES_REQUIRED(DrawElements, "glDrawElements");
 

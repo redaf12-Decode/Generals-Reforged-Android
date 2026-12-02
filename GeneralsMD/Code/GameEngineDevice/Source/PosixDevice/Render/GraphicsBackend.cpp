@@ -80,11 +80,16 @@ bool Graphics_Backend_Wants_OpenGL()
         return Graphics_Backend_Selected() == GraphicsBackendKind::GLES;
 }
 
-void Graphics_Backend_Prepare_Window()
+bool Graphics_Backend_Prepare_Window()
 {
 #ifdef ZH_RENDERER_GLES_ONLY
         if (Graphics_Backend_Wants_OpenGL()) {
-                GlesContext::Set_Window_Attributes();
+                char error[256];
+                if (!GlesContext::Set_Window_Attributes(error, sizeof(error))) {
+                        SDL_SetError("%s", error);
+                        return false;
+                }
         }
 #endif
+        return true;
 }

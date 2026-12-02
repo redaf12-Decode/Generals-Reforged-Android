@@ -12,6 +12,8 @@
 
 namespace {
 
+bool s_window_attributes_prepared = false;
+
 void copy_string(char *into, size_t size, const GLubyte *from)
 {
         if (into == NULL || size == 0) {
@@ -24,6 +26,28 @@ void copy_string(char *into, size_t size, const GLubyte *from)
         snprintf(into, size, "%s", reinterpret_cast<const char *>(from));
 }
 
+bool set_attribute(SDL_GLAttr attribute, int value, const char *name, char *error, size_t error_size)
+{
+        if (SDL_GL_SetAttribute(attribute, value)) {
+                return true;
+        }
+        if (error != NULL && error_size > 0) {
+                snprintf(error, error_size, "SDL_GL_SetAttribute(%s=%d): %s", name, value, SDL_GetError());
+        }
+        return false;
+}
+
+bool get_attribute(SDL_GLAttr attribute, int &value, const char *name, char *error, size_t error_size)
+{
+        if (SDL_GL_GetAttribute(attribute, &value)) {
+                return true;
+        }
+        if (error != NULL && error_size > 0) {
+                snprintf(error, error_size, "SDL_GL_GetAttribute(%s): %s", name, SDL_GetError());
+        }
+        return false;
+}
+
 } // namespace
 
 GlesContext::GlesContext() :
@@ -31,10 +55,18 @@ GlesContext::GlesContext() :
         Target(NULL),
         Major(0),
         Minor(0),
+        RedSize(0),
+        GreenSize(0),
+        BlueSize(0),
+        AlphaSize(0),
+        DepthSize(0),
+        StencilSize(0),
+        DefaultRGBA8(false),
         VsyncOn(true)
 {
         memset(&Gl, 0, sizeof(Gl));
         VendorString[0] = RendererString[0] = VersionString[0] = ShadingLanguageString[0] = '\0';
+        FramebufferFormatString[0] = '\0';
 }
 
 GlesContext::~GlesContext()
@@ -42,16 +74,31 @@ GlesContext::~GlesContext()
         Destroy();
 }
 
-void GlesContext::Set_Window_Attributes()
+bool GlesContext::Set_Window_Attributes(char *error, size_t error_size)
 {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-        // The generated programs need at least four attributes plus the texture sets; ES 3.1
-        // guarantees 16, so nothing is requested here that a conformant driver might refuse.
+        if (error != NULL && error_size > 0) {
+                error[0] = '\0';
+        }
+        // SDL passes these attributes to EGL when the window's surface/config is made.  Setting them
+        // after SDL_CreateWindow cannot change the EGLConfig, so callers must use this first.
+        if (!set_attribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES,
+                "SDL_GL_CONTEXT_PROFILE_MASK", error, error_size)
+                || !set_attribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3, "SDL_GL_CONTEXT_MAJOR_VERSION",
+                        error, error_size)
+                || !set_attribute(SDL_GL_CONTEXT_MINOR_VERSION, 1, "SDL_GL_CONTEXT_MINOR_VERSION",
+                        error, error_size)
+                || !set_attribute(SDL_GL_RED_SIZE, 8, "SDL_GL_RED_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_GREEN_SIZE, 8, "SDL_GL_GREEN_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_BLUE_SIZE, 8, "SDL_GL_BLUE_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_ALPHA_SIZE, 8, "SDL_GL_ALPHA_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_DEPTH_SIZE, 24, "SDL_GL_DEPTH_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_STENCIL_SIZE, 8, "SDL_GL_STENCIL_SIZE", error, error_size)
+                || !set_attribute(SDL_GL_DOUBLEBUFFER, 1, "SDL_GL_DOUBLEBUFFER", error, error_size)) {
+                s_window_attributes_prepared = false;
+                return false;
+        }
+        s_window_attributes_prepared = true;
+        return true;
 }
 
 bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t error_size)
@@ -61,9 +108,14 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
                 if (error) snprintf(error, error_size, "no window to create the GLES context on");
                 return false;
         }
-        // The attributes are set again here so a caller that reached this without Set_Window_Attributes
-        // (the probe creates its own window) still gets an ES context rather than a desktop GL one.
-        Set_Window_Attributes();
+        if (!s_window_attributes_prepared) {
+                if (error) {
+                        snprintf(error, error_size,
+                                "the GLES window attributes were not set before SDL_CreateWindow; "
+                                "the EGLConfig cannot be changed after the window exists");
+                }
+                return false;
+        }
         Target = window;
         Context = SDL_GL_CreateContext(window);
         if (Context == NULL) {
@@ -101,6 +153,32 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
                 Context = NULL;
                 Target = NULL;
                 return false;
+        }
+
+        // Read back the chosen EGLConfig.  These are the real values, not the request above; a
+        // driver may have given RGB565 even though RGBA8888 was asked for.
+        if (!get_attribute(SDL_GL_RED_SIZE, RedSize, "SDL_GL_RED_SIZE", error, error_size)
+                || !get_attribute(SDL_GL_GREEN_SIZE, GreenSize, "SDL_GL_GREEN_SIZE", error, error_size)
+                || !get_attribute(SDL_GL_BLUE_SIZE, BlueSize, "SDL_GL_BLUE_SIZE", error, error_size)
+                || !get_attribute(SDL_GL_ALPHA_SIZE, AlphaSize, "SDL_GL_ALPHA_SIZE", error, error_size)
+                || !get_attribute(SDL_GL_DEPTH_SIZE, DepthSize, "SDL_GL_DEPTH_SIZE", error, error_size)
+                || !get_attribute(SDL_GL_STENCIL_SIZE, StencilSize, "SDL_GL_STENCIL_SIZE", error,
+                        error_size)) {
+                SDL_GL_DestroyContext((SDL_GLContext)Context);
+                Context = NULL;
+                Target = NULL;
+                return false;
+        }
+        DefaultRGBA8 = RedSize == 8 && GreenSize == 8 && BlueSize == 8 && AlphaSize == 8;
+        snprintf(FramebufferFormatString, sizeof(FramebufferFormatString), "r%dg%db%da%d",
+                RedSize, GreenSize, BlueSize, AlphaSize);
+        if (!DefaultRGBA8) {
+                // The renderer's back-buffer FBO stays RGBA8, and Make_Default_Opaque() writes an
+                // opaque alpha before present.  This fallback therefore keeps the image and its
+                // placement, but the EGL default framebuffer may show 565/444 colour banding.
+                fprintf(stderr, "GlesContext: requested RGBA8888 but EGL chose %s (depth %d, stencil %d); "
+                        "internal RGBA8 targets are unchanged\n", FramebufferFormatString, DepthSize,
+                        StencilSize);
         }
 
         copy_string(VendorString, sizeof(VendorString), Gl.GetString(GL_VENDOR));

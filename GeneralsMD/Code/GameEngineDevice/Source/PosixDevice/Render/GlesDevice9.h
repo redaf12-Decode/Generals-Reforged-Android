@@ -107,9 +107,9 @@ private:
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
         bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
                 const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
-        /// Queries SDL for the surface's current pixel size and rotation, and stores them.
-        /// Called at frame start and after any surface event.  Returns false when the surface
-        /// has no size yet.
+        /// Queries SDL for the window's point size, the surface's drawable pixels and the display
+        /// orientation associated with this window, and stores them.  Called at frame start and
+        /// after any surface event.  Returns false when the surface has no size yet.
         bool Update_Surface_Dimensions();
         /// The active draw target's geometry: the actual pixel size and where the logical render
         /// target lands inside it.  A back-buffer FBO and a custom FBO fill their target; the
@@ -183,14 +183,25 @@ private:
         GlesRect TargetPlacement;
         bool TargetPlacementKnown;
 
+        /// The SDL window in points.  It is not the drawable in pixels and not the logical back
+        /// buffer, and is reported separately so a density/inset mismatch is visible.
+        unsigned WindowWidth;
+        unsigned WindowHeight;
         /// The Android/Egl surface's own pixel dimensions, queried from SDL on every frame.
         /// Separate from FrameWidth/FrameHeight (the logical back buffer) so rotation and
         /// letterboxing can be computed exactly once, in one place.
         unsigned DrawableWidth;
         unsigned DrawableHeight;
-        /// The surface rotation reported by Android: 0, 90, 180 or 270 degrees clockwise.
-        /// Applied exactly once in Apply_State() and Present(), never per-primitive.
+        /// Clockwise rotation from the natural display orientation to the current one: 0, 90, 180
+        /// or 270.  Derived from SDL_GetDisplayForWindow() plus the display's natural/current
+        /// orientation, never from width/height alone.  Applied exactly once in the viewport and
+        /// scissor transforms, never per-primitive and never in the present blit.
         unsigned SurfaceRotation;
+        bool SurfaceRotationKnown;
+        bool RotationUnknownReported;
+        /// True only while the default framebuffer is the draw target.  Render targets hold logical
+        /// D3D9 pixels and must not be rotated; the transform belongs to the window's presentation.
+        bool SurfaceRotationApplies;
 
         /// The frame's own framebuffer, used only when the game's back buffer is not the window's
         /// size: GLES presents whatever the default framebuffer holds at the surface's size, with no

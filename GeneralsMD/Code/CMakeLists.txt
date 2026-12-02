@@ -1752,6 +1752,11 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(gles_texcoord_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_texcoord_selfcheck COMMAND gles_texcoord_selfcheck)
 
+  add_executable(gles_surface_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_surface_test.cpp)
+  target_include_directories(gles_surface_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_surface_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_surface_selfcheck COMMAND gles_surface_selfcheck)
+
   # The one name the rest of the build links: the selected backend, never both.
   add_library(d3d9_backend INTERFACE)
   if(ZH_RENDERER_GLES_ONLY)

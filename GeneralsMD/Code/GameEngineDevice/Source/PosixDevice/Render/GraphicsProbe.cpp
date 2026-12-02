@@ -473,7 +473,10 @@ std::string Graphics_Probe_Run(const char *backend)
 
         // The GLES window must be created with SDL_WINDOW_OPENGL and with its attributes already
         // set; the Vulkan window must not be.  This is the same call the game's window path makes.
-        Graphics_Backend_Prepare_Window();
+        if (!Graphics_Backend_Prepare_Window()) {
+                report.fail("Graphics_Backend_Prepare_Window", SDL_GetError());
+                goto done;
+        }
         {
                 SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
                 if (Graphics_Backend_Wants_OpenGL()) {

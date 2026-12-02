@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Source and pure-logic checks for the GLES surface setup: EGL format, orientation, rotation and
+# Present.  The pure geometry test needs no SDL, EGL or device.  The source checks pin the ordering
+# and failure handling that cannot be exercised without an Android surface.
+#
+# This script is intentionally not wired into the engine's main test run: a device or emulator is
+# still required for the end-to-end picture.  Run it from a host checkout:
+#   bash GeneralsMD/Code/Tests/run_gles_surface_test.sh
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../../.." && pwd)
+RENDER="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render"
+SDL_ENGINE="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp"
+CONTEXT="$RENDER/GlesContext.cpp"
+DEVICE="$RENDER/GlesDevice9.cpp"
+DEVICE_HEADER="$RENDER/GlesDevice9.h"
+API="$RENDER/GlesApi.cpp"
+
+fail()
+{
+        echo "FAIL $1"
+        exit 1
+}
+
+ok()
+{
+        echo "OK $1"
+}
+
+# The pure rules: four orientations, the top-left -> bottom-left rotation, and no width/height guess.
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror -I"$RENDER" \
+        "$HERE/gles_surface_test.cpp" -o /tmp/gles_surface_selfcheck.$$ || fail "the surface test does not compile"
+/tmp/gles_surface_selfcheck.$$ || fail "the surface rules failed"
+rm -f /tmp/gles_surface_selfcheck.$$
+ok "the four orientations and the rotated viewport/scissor rules"
+
+python3 - "$CONTEXT" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" <<'PY' || exit 1
+import sys
+
+context, device, device_header, api, sdl_engine = (open(path, encoding="utf-8").read() for path in sys.argv[1:])
+
+def require(text, needle, what):
+    if needle not in text:
+        print("FAIL %s: missing %s" % (what, needle))
+        sys.exit(1)
+
+def forbid(text, needle, what):
+    if needle in text:
+        print("FAIL %s: found %s" % (what, needle))
+        sys.exit(1)
+
+for name in ("SDL_GL_RED_SIZE", "SDL_GL_GREEN_SIZE", "SDL_GL_BLUE_SIZE", "SDL_GL_ALPHA_SIZE"):
+    require(context, name, "the RGBA8888 request")
+    require(context, "get_attribute(%s" % name, "the actual EGL/GL readback")
+require(context, "SDL_GL_DEPTH_SIZE, 24", "the depth request")
+require(context, "SDL_GL_STENCIL_SIZE, 8", "the stencil request")
+require(context, "SDL_GL_GetAttribute", "reading the chosen EGLConfig")
+require(context, "DefaultFramebufferRGBA8", "the actual-format verdict")
+require(context, "FramebufferFormatString", "the actual-format diagnostic")
+require(context, "s_window_attributes_prepared", "the before-window ordering guard")
+require(context, "SDL_GL_CreateContext", "the SDL-owned context")
+require(api, "GLES_REQUIRED(BlitFramebuffer, \"glBlitFramebuffer\")",
+        "glBlitFramebuffer is a required GLES 3.1 entry point")
+require(device, "Gl.Api().BlitFramebuffer == NULL", "Present rejects an unloaded blit")
+require(device, "SurfaceRotation != 0 && presentTarget != 0",
+        "Present refuses an unrotated offscreen copy on a rotated surface")
+require(device, "SDL_GetWindowSize(window", "the window's point size")
+require(device, "SDL_GetWindowSizeInPixels(window", "the drawable's pixel size")
+require(device_header, "unsigned WindowWidth", "separate window and drawable fields")
+require(device, "Gl.DefaultFramebufferRGBA8()", "the internal target keeps RGBA8 when EGL is not")
+require(device, "SDL_GetDisplayForWindow", "the window's own display")
+require(device, "SDL_GetNaturalDisplayOrientation", "the natural display orientation")
+require(device, "SDL_GetCurrentDisplayOrientation", "the current display orientation")
+require(device, "Gles_Rotation_From_Orientation_Degrees", "the four-orientation delta")
+require(device, "Gles_Rotate_Rect", "the shared viewport/scissor transform")
+require(device, "Drawable_Rotated(drawableWidth, drawableHeight)", "the rotated target canvas")
+require(device, "SurfaceRotationApplies = false", "render targets are not surface-rotated")
+require(device, "srcLeft = std::max(0, std::min(srcLeft", "the present source is clamped")
+require(device, "dstLeft = std::max(0, std::min(dstLeft", "the present destination is clamped")
+require(device, "GL_RGBA8", "the internal RGBA8 back-buffer target")
+forbid(device.split("Update_Surface_Dimensions", 1)[1].split("void GlesDevice9::Viewport_With_Rotation", 1)[0],
+       "SDL_GetPrimaryDisplay", "rotation must use the window's display, not the primary display")
+forbid(device.split("RenderResult GlesDevice9::Present", 1)[1].split("RenderResult GlesDevice9::Reset", 1)[0],
+       "Finish()", "Present must not add glFinish")
+
+# The attributes must be requested before each window exists, on both the desktop and Android paths.
+for create in ("SDL_CreateWindow( \"Command and Conquer Generals Zero Hour\", width, height, flags )",
+               "SDL_CreateWindow( \"Command and Conquer Generals Zero Hour\", bounds.w, bounds.h, flags )"):
+    index = sdl_engine.find(create)
+    if index < 0:
+        print("FAIL cannot find window creation: %s" % create)
+        sys.exit(1)
+    prepare = sdl_engine.rfind("Graphics_Backend_Prepare_Window()", 0, index)
+    if prepare < 0:
+        print("FAIL window created before Graphics_Backend_Prepare_Window")
+        sys.exit(1)
+    init = sdl_engine.rfind("SDL_Init", 0, prepare)
+    if init < 0:
+        print("FAIL attributes set before SDL_Init; SDL_GL_SetAttribute is a no-op there")
+        sys.exit(1)
+    if sdl_engine.find("SDL_CreateWindow", prepare, index) >= 0:
+        print("FAIL another window is created between attributes and this window")
+        sys.exit(1)
+
+print("OK the source pins the EGL format, display orientation, rotation and Present guards")
+PY
+
+ok "GLES surface source checks"

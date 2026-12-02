@@ -46,9 +46,10 @@ void Graphics_Backend_Select(GraphicsBackendKind backend);
 /// created with SDL_WINDOW_OPENGL and the GL attributes set before SDL_CreateWindow.
 bool Graphics_Backend_Wants_OpenGL();
 
-/// Configures SDL's GL attributes for the selected backend.  A no-op for Vulkan; for GLES it asks
-/// SDL for an OpenGL ES 3.1 context, which must happen before SDL_CreateWindow.  The window creation
-/// code calls it, so the engine does not need the GLES headers to make the right window.
-void Graphics_Backend_Prepare_Window();
+/// Configures SDL's GL attributes for the selected backend.  A no-op returning true for Vulkan; for
+/// GLES it asks SDL for an OpenGL ES 3.1 RGBA8888 context, which must happen before
+/// SDL_CreateWindow.  False means an attribute could not be set; the caller must not create a
+/// window whose EGLConfig cannot match the request.
+bool Graphics_Backend_Prepare_Window();
 
 #endif // GRAPHICSBACKEND_H

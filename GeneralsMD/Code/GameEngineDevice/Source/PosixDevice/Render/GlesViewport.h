@@ -88,4 +88,58 @@ inline GlesRect Gles_Flip_Rect_Y(const GlesRect &rectangle, int targetHeight)
                 rectangle.Width, rectangle.Height);
 }
 
+/// SDL3's four display orientations expressed as the clockwise rotation from portrait.  A window
+/// on a landscape-native device can still be at 180 degrees, and a portrait-native device with a
+/// landscape window is at 90 or 270; width/height alone cannot distinguish those cases.
+enum GlesSurfaceOrientation
+{
+        GLES_SURFACE_UNKNOWN = -1,
+        GLES_SURFACE_PORTRAIT = 0,
+        GLES_SURFACE_LANDSCAPE = 90,
+        GLES_SURFACE_PORTRAIT_FLIPPED = 180,
+        GLES_SURFACE_LANDSCAPE_FLIPPED = 270
+};
+
+/// Clockwise rotation from the display's natural orientation to its current orientation.
+/// Returns -1 when either orientation is unknown or is not a quarter turn.
+inline int Gles_Rotation_From_Orientation_Degrees(int naturalDegrees, int currentDegrees)
+{
+        if (naturalDegrees < 0 || currentDegrees < 0
+                || naturalDegrees % 90 != 0 || currentDegrees % 90 != 0) {
+                return -1;
+        }
+        int rotation = (currentDegrees % 360) - (naturalDegrees % 360);
+        rotation %= 360;
+        if (rotation < 0) {
+                rotation += 360;
+        }
+        return rotation;
+}
+
+/// D3D9 top-left rectangle -> a GLES bottom-left viewport/scissor rectangle in the logical surface
+/// canvas.  `targetWidth`/`targetHeight` are the unrotated canvas dimensions, so a 90/270 surface
+/// has its physical width and height swapped by the caller.  The rotation is applied here, once.
+inline GlesRect Gles_Rotate_Rect(const GlesRect &rectangle, unsigned rotation, int targetWidth,
+        int targetHeight)
+{
+        if (rectangle.empty() || targetWidth <= 0 || targetHeight <= 0) {
+                return GlesRect();
+        }
+        const int glX = rectangle.X;
+        const int glY = targetHeight - rectangle.Y - rectangle.Height;
+        switch (rotation % 360) {
+        case 90:
+                return GlesRect(glY, targetWidth - glX - rectangle.Width, rectangle.Height,
+                        rectangle.Width);
+        case 180:
+                return GlesRect(targetWidth - glX - rectangle.Width,
+                        targetHeight - glY - rectangle.Height, rectangle.Width, rectangle.Height);
+        case 270:
+                return GlesRect(targetHeight - glY - rectangle.Height, glX, rectangle.Height,
+                        rectangle.Width);
+        default:
+                return GlesRect(glX, glY, rectangle.Width, rectangle.Height);
+        }
+}
+
 #endif
