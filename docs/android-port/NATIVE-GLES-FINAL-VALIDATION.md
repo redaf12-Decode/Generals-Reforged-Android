@@ -297,11 +297,12 @@ there is no `d3d8to9` DLL target and no DXVK runtime.  `vendor.sh` does not fetc
 
 ### 8.1 Native GLES (final)
 
-Run `46811018005` on head `a114403` completed **success** (`build-android-gles.yml`).  Every
+Run `46813620021` on head `4d61e56` completed **success** (`build-android-gles.yml`).  Every
 substantive step passed:
 
 - Configure: `Renderer backend: GLES (native OpenGL ES; SDL_GPU/Vulkan source excluded)` and
-  `SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON`.
+  `SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON`; `sdl3_shadercross` is not declared
+  in the GLES CMake tree.
 - Build: `Build GLES native game library` succeeded.
 - Host tests: architecture, GLES state/program/texture/buffer/resource/validation/profiler/
   draw-path/first-frame/2D-probe suites succeeded.
@@ -318,12 +319,12 @@ An earlier GLES run `46806783095` also completed successfully and exposed two ve
 rather than product defects: an early-closing `grep -q` produced `Broken pipe` warnings, and the
 broad `SDL_CreateGPU*` pattern treated SDL_Renderer's `SDL_CreateGPURenderer` /
 `SDL_CreateGPURenderState` as SDL_GPU device API.  Both were corrected in the verifier
-(commits `65ee8aa` and `a114403`); run `46811018005` is the acceptance run.  The intermediate
+(commits `65ee8aa` and `a114403`); run `46813620021` is the acceptance run.  The intermediate
 `65ee8aa` run failed only in that verifier check, before packaging, and is not a build failure.
 
 ### 8.2 Vulkan preservation
 
-Run `46806876287` on head `31f18a1` completed **success** (`build-android.yml`).  Its configure log
+Run `46816795370` on head `4d61e56` completed **success** (`build-android.yml`).  Its configure log
 contains:
 
 ```text
@@ -331,8 +332,10 @@ contains:
 -- SDL backend: SDL_GPU=ON SDL_VULKAN=ON SDL_OPENGLES=OFF
 ```
 
-The job built the native library, verified the ELF, ran the full host-test matrix, packaged the
-APK, validated APK/ABI/runtime dependencies and uploaded the APK and validation report.  The
+The job built the native library, verified the ELF, ran the full host-test matrix (including the
+Vulkan probe tests), packaged the APK, validated APK/ABI/runtime dependencies and uploaded the
+APK, validation report and build logs.  An earlier Vulkan run `46806876287` on head `31f18a1` also
+passed; run `46816795370` is the final-head run.  The
 workflow was manually disabled in the repository when this phase started; it was enabled only for
 this validation and returned to `disabled_manually` afterwards, preserving its previous state.
 
