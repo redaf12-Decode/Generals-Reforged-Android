@@ -2505,3 +2505,18 @@ whose upload failed instead of advancing its version, and chooses static/stream 
 D3D9 flags. No render thread, persistent mapping or fence wait was added. The existing device capture
 requirements remain unchanged; a successful upload or first draw does not prove the Adreno 810
 geometry.
+
+### 17.15 RAW 8.4 framebuffer, depth/stencil and display coordinates
+
+The full audit is in `GLES-FRAMEBUFFER-AUDIT.md`. RAW 8.4 separates the four sizes that the device
+capture mixed: `1920x1080` is the logical D3D9 back buffer and its depth surface, `2640x1200` is the
+SDL window in screen coordinates, `2390x1077` is the Android drawable in pixels (and was the GL
+default viewport before the first draw, not the engine viewport), and `512x512` is a render-to-
+texture pass with its own private depth. The phase fixes the logical-to-drawable mapping for the
+viewport, scissor and per-rectangle clear when the back-buffer FBO is unavailable; clears the
+letterbox bars before a scaled present; clears stale frame-target state on a surface reset; attaches
+D24X8 as depth-only rather than packed depth/stencil; and reports `d3d_viewport`, `gl_viewport`,
+`target_pixels`, `target_content` and `depth_surface` separately. No shader, texture, render-state,
+FVF or primitive translation was changed. Host validation is 203 checks in
+`run_gles_validation_test.sh` plus the other GLES suites; a captured Adreno 810 frame remains the
+device gate, and the renderer is not declared fixed from initialization or a first draw.

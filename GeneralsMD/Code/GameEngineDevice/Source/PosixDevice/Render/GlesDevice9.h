@@ -35,6 +35,7 @@
 #include "GlesShaders.h"
 #include "GlesStageBindings.h"
 #include "GlesState.h"
+#include "GlesViewport.h"
 
 #include <map>
 #include <set>
@@ -87,6 +88,9 @@ private:
         /// D3D9's Present does not composite the back-buffer alpha.  If the SDL/EGL config has an
         /// alpha channel, leave it opaque so the Android compositor cannot make the window translucent.
         void Make_Default_Opaque();
+        /// Clears the default framebuffer to black before a scaled present writes a letterboxed frame,
+        /// so the bars cannot retain the previous frame.
+        void Clear_Default_Colour();
         /// Logs the logical back buffer, SDL window points, drawable pixels, viewport and target once
         /// per distinct combination.  A mismatch here is a scale/crop report, not a guess.
         void Report_Frame_Target();
@@ -107,6 +111,12 @@ private:
         /// Called at frame start and after any surface event.  Returns false when the surface
         /// has no size yet.
         bool Update_Surface_Dimensions();
+        /// The active draw target's geometry: the actual pixel size and where the logical render
+        /// target lands inside it.  A back-buffer FBO and a custom FBO fill their target; the
+        /// default framebuffer may need a letterbox and is the only case that differs.
+        void Set_Target_Geometry(bool default_framebuffer);
+        /// Maps a D3D9 top-left rectangle from the logical render target into the active GL target.
+        GlesRect Map_Target_Rect(const GlesRect &rectangle) const;
         /// Applies the surface rotation to a D3D9 viewport rectangle, returning the GLES
         /// viewport in bottom-left origin with the Y axis flipped.  Exactly once per frame.
         void Viewport_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h);
@@ -119,7 +129,8 @@ private:
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
         /// size and goes straight to the default framebuffer, otherwise the offscreen target, made
         /// again when the frame's size changes.  A target that cannot be completed returns 0 so the
-        /// frame is still drawn - unscaled - rather than not drawn.
+        /// frame is still drawn through the default framebuffer's letterboxed placement rather than
+        /// not drawn.
         GLuint Back_Target();
         void Release_Back_Target();
         void Report_Context_Loss(const char *where);
@@ -163,6 +174,14 @@ private:
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
+        /// The actual GL target pixels and the placement of the logical frame in them.  These are
+        /// set by Bind_Target and used by the viewport, scissor, clear and present paths, so a
+        /// logical 1920x1080 frame can be letterboxed on a 2390x1077 drawable without a hardcoded
+        /// size or a second EGL surface.
+        unsigned TargetWidth;
+        unsigned TargetHeight;
+        GlesRect TargetPlacement;
+        bool TargetPlacementKnown;
 
         /// The Android/Egl surface's own pixel dimensions, queried from SDL on every frame.
         /// Separate from FrameWidth/FrameHeight (the logical back buffer) so rotation and

@@ -16,6 +16,7 @@
 #include "GlesResources.h"
 #include "GlesState.h"
 #include "GlesTexture.h"
+#include "GlesViewport.h"
 
 #include "Platform/D3D9Posix.h"
 #include "PosixResources9.h"
@@ -47,6 +48,10 @@ static unsigned g_texDeletes = 0;
 static GLenum g_nextError = GL_NO_ERROR;
 static const GLenum kFramebufferIncomplete = 0x8CD6;   // kFramebufferIncomplete
 static GLenum g_nextFramebufferStatus = GL_FRAMEBUFFER_COMPLETE;
+static GLenum g_lastDepthInternal = 0;
+static GLenum g_lastDepthAttachment = 0;
+static GLsizei g_lastDepthWidth = 0;
+static GLsizei g_lastDepthHeight = 0;
 static unsigned char g_readback[16 * 16 * 4];
 
 static void Stub_Any() {}
@@ -91,6 +96,18 @@ static GLenum Stub_GetError()
         return error;
 }
 static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)""; }
+static void Stub_RenderbufferStorage(GLenum target, GLenum internal, GLsizei width, GLsizei height)
+{
+        if (target == GL_RENDERBUFFER) {
+                g_lastDepthInternal = internal;
+                g_lastDepthWidth = width;
+                g_lastDepthHeight = height;
+        }
+}
+static void Stub_FramebufferRenderbuffer(GLenum, GLenum attachment, GLenum, GLuint)
+{
+        g_lastDepthAttachment = attachment;
+}
 static void Stub_ReadPixels(GLint, GLint, GLsizei width, GLsizei height, GLenum, GLenum, void *pixels)
 {
         const size_t bytes = (size_t)width * height * 4;
@@ -116,6 +133,8 @@ static GlesApi Make_Api()
         api.GetError = &Stub_GetError;
         api.GetString = &Stub_GetString;
         api.ReadPixels = &Stub_ReadPixels;
+        api.RenderbufferStorage = &Stub_RenderbufferStorage;
+        api.FramebufferRenderbuffer = &Stub_FramebufferRenderbuffer;
         return api;
 }
 
@@ -505,10 +524,65 @@ static void Test_Render_Target_Transitions()
         check(first != second, "a different depth surface makes a different target");
         check(resources.Framebuffer(colour, depthA, 8, 8, refusal) != first,
                 "switching back re-makes the target rather than reusing the other depth");
+
+        PosixSurface9 *depthNoStencil = PosixSurface9::createStandalone(8, 8, D3DFMT_D24X8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(depthNoStencil != NULL, "a D24X8 depth surface is made");
+        if (depthNoStencil != NULL) {
+                check(resources.Framebuffer(colour, depthNoStencil, 8, 8, refusal) != 0,
+                        "the D24X8 target is complete");
+                check(g_lastDepthInternal == GL_DEPTH_COMPONENT24
+                                && g_lastDepthAttachment == GL_DEPTH_ATTACHMENT,
+                        "D24X8 attaches depth only, with no stencil");
+                PosixSurface9 *depthStencil = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                        D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                check(depthStencil != NULL, "a D24S8 depth surface is made");
+                if (depthStencil != NULL) {
+                        check(resources.Framebuffer(colour, depthStencil, 8, 8, refusal) != 0,
+                                "the D24S8 target is complete");
+                        check(g_lastDepthInternal == GL_DEPTH24_STENCIL8
+                                        && g_lastDepthAttachment == GL_DEPTH_STENCIL_ATTACHMENT,
+                                "D24S8 attaches packed depth and stencil");
+                        depthStencil->Release();
+                }
+                depthNoStencil->Release();
+        }
+        PosixSurface9 *depthWrongSize = PosixSurface9::createStandalone(16, 16, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(depthWrongSize != NULL, "a wrongly sized depth surface is made");
+        if (depthWrongSize != NULL) {
+                check(resources.Framebuffer(colour, depthWrongSize, 8, 8, refusal) != 0,
+                        "a mismatched depth surface still gets a complete target");
+                check(g_lastDepthWidth == 8 && g_lastDepthHeight == 8,
+                        "the private depth buffer matches the colour target, not the passed surface");
+                depthWrongSize->Release();
+        }
         colour->Release();
         depthA->Release();
         depthB->Release();
         resources.Collect_Dead();
+}
+
+static void Test_Target_Geometry()
+{
+        const GlesRect letterbox = Gles_Fit_Rect(1920, 1080, 2390, 1077);
+        check(letterbox.Width == 1914 && letterbox.Height == 1077,
+                "a 1920x1080 frame fits inside a 2390x1077 drawable without stretching");
+        check(letterbox.X == 238 && letterbox.Y == 0,
+                "the fitted frame is centred, so the side bars are equal");
+        const GlesRect full = Gles_Scale_Rect(GlesRect(0, 0, 1920, 1080), 1920, 1080, letterbox);
+        check(full.X == letterbox.X && full.Y == letterbox.Y
+                        && full.Width == letterbox.Width && full.Height == letterbox.Height,
+                "the full logical viewport maps to the entire letterboxed placement");
+        const GlesRect fbo = Gles_Scale_Rect(GlesRect(0, 0, 512, 512), 512, 512,
+                GlesRect(0, 0, 512, 512));
+        check(fbo.X == 0 && fbo.Y == 0 && fbo.Width == 512 && fbo.Height == 512,
+                "a framebuffer target maps the logical viewport one to one");
+        const GlesRect flipped = Gles_Flip_Rect_Y(GlesRect(10, 20, 30, 40), 100);
+        check(flipped.X == 10 && flipped.Y == 40 && flipped.Width == 30 && flipped.Height == 40,
+                "the top-left rectangle flips to the GL bottom-left origin");
+        const GlesRect empty = Gles_Fit_Rect(0, 1080, 2390, 1077);
+        check(empty.empty(), "a zero-sized frame has no placement rather than a divide by zero");
 }
 
 static void Test_Resize_And_Scissor()
@@ -566,6 +640,7 @@ int main(int argc, char **argv)
         Test_Scene_Programs();
         Test_Resources_And_Targets();
         Test_Render_Target_Transitions();
+        Test_Target_Geometry();
         Test_Resize_And_Scissor();
         Test_Background_Resume();
 

@@ -553,6 +553,12 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         // stands alone - the pair its destruction notification will carry.
         const Gles_Owner colourOwner = Gles_Owner_Of(surface);
         const Gles_Owner depthOwner = Gles_Owner_Of(depthSurface);
+        if (surface->image().width() != width || surface->image().height() != height) {
+                // A colour attachment at a different size than the framebuffer is incomplete on
+                // every conformant driver; refuse it here instead of drawing into a half-made target.
+                refusal = "a render-target image whose size differs from the target";
+                return 0;
+        }
         const bool needDepth = depth != NULL;
         TargetEntry &entry = Targets[colour];
         // A target that previously had depth and now has none must rebuild too; otherwise the old
@@ -586,9 +592,14 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         Api.GenFramebuffers(1, &entry.Framebuffer);
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
+        bool stencil = false;
         if (needDepth) {
                 const D3DFORMAT depthFormat = depthSurface->image().format();
-                const bool stencil = depthFormat == D3DFMT_D24S8 || depthFormat == D3DFMT_D24X8;
+                // D24X8 has no stencil.  Attaching a packed depth/stencil buffer for it would let
+                // stale stencil state affect a target that D3D9 says has none.  D24X4S4 and D15S1
+                // do have stencil.
+                stencil = depthFormat == D3DFMT_D24S8 || depthFormat == D3DFMT_D24X4S4
+                        || depthFormat == D3DFMT_D15S1;
                 if (borrowDepth != 0
                         && (depthSurface->image().width() != width
                                 || depthSurface->image().height() != height)) {
@@ -645,6 +656,13 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         entry.ColourImage = &surface->image();
         entry.ColourOwner = colourOwner;
         entry.DepthOwner = needDepth ? depthOwner : Gles_Owner();
+        // A completeness success is as useful as a failure: it names the attachments and dimensions
+        // the draw will actually use, once per target rebuild.
+        fprintf(stderr, "GlesResources: framebuffer %u complete %ux%u colour=%u depth=%u%s%s\n",
+                entry.Framebuffer, width, height, colourTexture,
+                needDepth ? (borrowDepth != 0 ? borrowDepth : entry.DepthRenderbuffer) : 0,
+                needDepth ? (stencil ? " with-stencil" : " depth-only") : " colour-only",
+                depthCreated != NULL && *depthCreated ? " private-depth" : "");
         return entry.Framebuffer;
 }
 
