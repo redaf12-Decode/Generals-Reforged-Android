@@ -3108,6 +3108,7 @@ GameEngineDevice/Source/PosixDevice/Render/GlesDiagnostics.h
 GameEngineDevice/Source/PosixDevice/Render/GlesDirect3D9.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesDirect3D9.h
 GameEngineDevice/Source/PosixDevice/Render/GlesEffectStubs.cpp
+GameEngineDevice/Source/PosixDevice/Render/GlesIndexedDraw.h
 GameEngineDevice/Source/PosixDevice/Render/GlesMilestones.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesMilestones.h
 GameEngineDevice/Source/PosixDevice/Render/GlesPrimitiveOrder.h
@@ -4508,6 +4509,7 @@ Tests/gles_program_cache_test.cpp
 Tests/gles_resource_lifetime_test.cpp
 Tests/gles_stage_bindings_test.cpp
 Tests/gles_state_test.cpp
+Tests/gles_surface_test.cpp
 Tests/gles_texcoord_test.cpp
 Tests/gles_texture_levels_test.cpp
 Tests/gles_texture_test.cpp
@@ -4532,6 +4534,7 @@ Tests/run_gles_program_cache_test.sh
 Tests/run_gles_resource_lifetime_test.sh
 Tests/run_gles_stage_bindings_test.sh
 Tests/run_gles_state_test.sh
+Tests/run_gles_surface_test.sh
 Tests/run_gles_texcoord_test.sh
 Tests/run_gles_texture_levels_test.sh
 Tests/run_gles_texture_test.sh

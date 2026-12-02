@@ -24,6 +24,7 @@
 #include "ffshader.h"
 #include "ffvertex.h"
 
+#include <limits>
 #include <stdio.h>
 #include <string.h>
 
@@ -710,6 +711,23 @@ static void Test_Flat_Primitive_Order()
 
         check(!GlesPrimitiveOrder::Rewrite(99, 1, 0, NULL, order, refusal), "an unknown primitive is refused");
         check(!refusal.empty(), "the refusal names the primitive problem");
+
+        bool valid = true;
+        const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
+        check(GlesPrimitiveOrder::Vertex_Count(D3DPT_LINELIST, maxUnsigned, valid) == 0 && !valid,
+                "an overflowing line-list vertex count is refused");
+        check(GlesPrimitiveOrder::Vertex_Count(D3DPT_TRIANGLELIST, maxUnsigned, valid) == 0 && !valid,
+                "an overflowing triangle-list vertex count is refused");
+        check(GlesPrimitiveOrder::Output_Count(D3DPT_LINELIST, maxUnsigned) == 0,
+                "an overflowing line-list output count is refused");
+        check(GlesPrimitiveOrder::Output_Count(D3DPT_TRIANGLELIST, maxUnsigned) == 0,
+                "an overflowing triangle-list output count is refused");
+        check(!GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, maxUnsigned, 0, NULL, order, refusal),
+                "a huge flat-shaded primitive count is refused before allocation");
+        check(!GlesPrimitiveOrder::Rewrite(D3DPT_LINELIST, 1, maxUnsigned, NULL, order, refusal),
+                "a flat-shaded start vertex that overflows is refused");
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, 0, 0, NULL, order, refusal) && order.empty(),
+                "a zero flat-shaded primitive count is a no-op");
 }
 
 static void Test_Target_Geometry()

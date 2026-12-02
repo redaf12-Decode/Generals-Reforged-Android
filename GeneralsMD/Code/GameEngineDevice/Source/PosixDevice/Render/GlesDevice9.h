@@ -39,6 +39,7 @@
 
 #include <map>
 #include <set>
+#include <stdint.h>
 #include <string>
 #include <vector>
 
@@ -144,6 +145,14 @@ private:
         bool Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
                 std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
         bool Make_Constant_Buffers();
+        /// Scans the exact indices a draw reads, with a version/lifetime cache.  When `rewritten` is
+        /// non-null it also receives the BaseVertex-applied 32-bit fallback list.
+        bool Scan_Indexed_Draw(PosixIndexBuffer9 *indices, unsigned indexSize, unsigned indexCount,
+                unsigned startIndex, int baseVertex, std::vector<unsigned> *rewritten,
+                unsigned &minVertex, unsigned &maxVertex, std::string &refusal);
+        /// Uploads a transient index list (flat ordering or BaseVertex fallback) transactionally.
+        bool Upload_Index_List(GLuint &buffer, const std::vector<unsigned> &indices, const char *operation,
+                GLsizei &count, std::string &refusal);
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
@@ -276,6 +285,27 @@ private:
         // so the GLES last-vertex flat convention provokes D3D9's first vertex.  Re-used, and reset
         // when the context is replaced because the name belongs to the old context.
         GLuint FlatIndexBuffer;
+        // A non-flat draw's BaseVertex-applied index list when glDrawElementsBaseVertex is absent.
+        // Separate from FlatIndexBuffer because a flat draw's order must not be overwritten by a
+        // following non-flat draw's fallback (or the reverse).
+        GLuint RewrittenIndexBuffer;
+        // The last validated index range.  The key includes the CPU shadow version and the resource
+        // lifetime, so a recycled address or an edited index buffer cannot reuse a stale answer.
+        const void *IndexScanStorage;
+        unsigned long long IndexScanLifetime;
+        uint32_t IndexScanVersion;
+        unsigned IndexScanLength;
+        unsigned IndexScanIndexSize;
+        unsigned IndexScanStartIndex;
+        unsigned IndexScanIndexCount;
+        int IndexScanBaseVertex;
+        bool IndexScanCached;
+        bool IndexScanValid;
+        unsigned IndexScanMinVertex;
+        unsigned IndexScanMaxVertex;
+        unsigned IndexScanInvalidIndex;
+        int64_t IndexScanInvalidFinalVertex;
+        std::string IndexScanRefusal;
         /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
         bool ReversedPrimitiveOrder;
         unsigned Draws;

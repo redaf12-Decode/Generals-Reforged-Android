@@ -1698,6 +1698,7 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesShaders.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesState.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesTexture.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesIndexedDraw.h
     ${ZH_POSIX_RENDER_DIR}/GlesPrimitiveOrder.h
     ${ZH_POSIX_RENDER_DIR}/GlesViewport.h
     ${ZH_POSIX_RENDER_DIR}/GraphicsBackend.cpp

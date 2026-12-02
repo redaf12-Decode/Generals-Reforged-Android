@@ -20,23 +20,69 @@
 
 #include "Platform/D3D9Posix.h"
 
+#include <exception>
+#include <limits>
 #include <string>
 #include <vector>
 
 namespace GlesPrimitiveOrder
 {
+inline bool Multiply_Unsigned(unsigned left, unsigned right, unsigned &result)
+{
+        if (left != 0 && right > std::numeric_limits<unsigned>::max() / left) {
+                return false;
+        }
+        result = left * right;
+        return true;
+}
+
+inline bool Add_Unsigned(unsigned left, unsigned right, unsigned &result)
+{
+        if (right > std::numeric_limits<unsigned>::max() - left) {
+                return false;
+        }
+        result = left + right;
+        return true;
+}
+
 inline unsigned Vertex_Count(unsigned primitiveType, unsigned primitiveCount, bool &valid)
 {
         valid = true;
+        unsigned count = 0;
         switch (primitiveType) {
-        case D3DPT_POINTLIST: return primitiveCount;
-        case D3DPT_LINELIST: return 2u * primitiveCount;
-        case D3DPT_LINESTRIP: return primitiveCount + 1u;
-        case D3DPT_TRIANGLELIST: return 3u * primitiveCount;
+        case D3DPT_POINTLIST:
+                count = primitiveCount;
+                break;
+        case D3DPT_LINELIST:
+                if (!Multiply_Unsigned(primitiveCount, 2u, count)) {
+                        valid = false;
+                        return 0;
+                }
+                break;
+        case D3DPT_LINESTRIP:
+                if (!Add_Unsigned(primitiveCount, 1u, count)) {
+                        valid = false;
+                        return 0;
+                }
+                break;
+        case D3DPT_TRIANGLELIST:
+                if (!Multiply_Unsigned(primitiveCount, 3u, count)) {
+                        valid = false;
+                        return 0;
+                }
+                break;
         case D3DPT_TRIANGLESTRIP:
-        case D3DPT_TRIANGLEFAN: return primitiveCount + 2u;
-        default: valid = false; return 0;
+        case D3DPT_TRIANGLEFAN:
+                if (!Add_Unsigned(primitiveCount, 2u, count)) {
+                        valid = false;
+                        return 0;
+                }
+                break;
+        default:
+                valid = false;
+                return 0;
         }
+        return count;
 }
 
 /// 0 points, 1 lines, 2 triangles; -1 for a primitive this backend cannot rewrite.
@@ -53,17 +99,39 @@ inline int Draw_Mode(unsigned primitiveType)
         }
 }
 
-inline unsigned Output_Count(unsigned primitiveType, unsigned primitiveCount)
+inline bool Output_Count_Checked(unsigned primitiveType, unsigned primitiveCount, unsigned &count,
+        std::string &refusal)
 {
         switch (primitiveType) {
-        case D3DPT_POINTLIST: return primitiveCount;
+        case D3DPT_POINTLIST:
+                count = primitiveCount;
+                return true;
         case D3DPT_LINELIST:
-        case D3DPT_LINESTRIP: return 2u * primitiveCount;
+        case D3DPT_LINESTRIP:
+                if (!Multiply_Unsigned(primitiveCount, 2u, count)) {
+                        refusal = "a line primitive count overflows its index count";
+                        return false;
+                }
+                return true;
         case D3DPT_TRIANGLELIST:
         case D3DPT_TRIANGLESTRIP:
-        case D3DPT_TRIANGLEFAN: return 3u * primitiveCount;
-        default: return 0;
+        case D3DPT_TRIANGLEFAN:
+                if (!Multiply_Unsigned(primitiveCount, 3u, count)) {
+                        refusal = "a triangle primitive count overflows its index count";
+                        return false;
+                }
+                return true;
+        default:
+                refusal = "an unknown primitive type for a flat-shaded draw";
+                return false;
         }
+}
+
+inline unsigned Output_Count(unsigned primitiveType, unsigned primitiveCount)
+{
+        unsigned count = 0;
+        std::string ignored;
+        return Output_Count_Checked(primitiveType, primitiveCount, count, ignored) ? count : 0;
 }
 
 /// Rewrites one draw's vertex order.  `sourceIndices` is null for a non-indexed draw; otherwise it is
@@ -73,13 +141,33 @@ inline bool Rewrite(unsigned primitiveType, unsigned primitiveCount, unsigned st
         const unsigned *sourceIndices, std::vector<unsigned> &order, std::string &refusal)
 {
         order.clear();
+        refusal.clear();
         const int mode = Draw_Mode(primitiveType);
         if (mode < 0) {
                 refusal = "an unknown primitive type for a flat-shaded draw";
                 return false;
         }
-        const unsigned outputCount = Output_Count(primitiveType, primitiveCount);
-        order.reserve(outputCount);
+        unsigned outputCount = 0;
+        if (!Output_Count_Checked(primitiveType, primitiveCount, outputCount, refusal)) {
+                return false;
+        }
+        bool vertexCountValid = false;
+        const unsigned vertexCount = Vertex_Count(primitiveType, primitiveCount, vertexCountValid);
+        if (!vertexCountValid) {
+                refusal = "a primitive count overflows its vertex count";
+                return false;
+        }
+        if (sourceIndices == NULL && vertexCount != 0
+                && startVertex > std::numeric_limits<unsigned>::max() - (vertexCount - 1u)) {
+                refusal = "a flat-shaded start vertex overflows the vertex index";
+                return false;
+        }
+        try {
+                order.reserve(outputCount);
+        } catch (const std::exception &) {
+                refusal = "a flat-shaded index list that cannot be allocated";
+                return false;
+        }
         const auto at = [sourceIndices, startVertex](unsigned vertex) {
                 return sourceIndices != NULL ? sourceIndices[vertex] : startVertex + vertex;
         };

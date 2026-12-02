@@ -52,16 +52,38 @@ if upload.find("valid = true") < upload.find("Upload_Error(api, \"constant uploa
     sys.exit(2)
 require(upload, "valid = false", "a failed constant store invalidates the shadow")
 
+scan = section("bool GlesDevice9::Scan_Indexed_Draw", "bool GlesDevice9::Upload_Index_List")
+require(scan, "GlesIndexedDraw::Scan_Indices", "the indexed draw scans the actual indices")
+require(scan, "IndexScanVersion == storage.version()", "the index scan cache is version keyed")
+require(scan, "IndexScanLifetime == lifetime", "the index scan cache is lifetime keyed")
+require(scan, "IndexScanCached", "the index scan result is cached")
+
+upload_index = section("bool GlesDevice9::Upload_Index_List", "bool GlesDevice9::Ensure_Context")
+require(upload_index, "BufferData(GL_ELEMENT_ARRAY_BUFFER", "transient index data is stored")
+require(upload_index, "Upload_Error(api, operation", "transient index stores are checked")
+require(upload_index, "State.ForgetBuffer(failed)", "a failed transient index store drops its binding")
+
 draw = section("RenderResult GlesDevice9::Gpu_Draw", "RenderResult GlesDevice9::Clear")
 require(draw, "if (!Bind_Constants(", "a draw refuses a failed constant upload")
 require(draw, "GlesResources::Upload_Error(api, \"streaming vertex upload\"",
         "the streaming vertex store is checked")
 require(draw, "UpVertexBuffer = 0", "a failed streaming store drops its buffer")
-require(draw, "GlesResources::Upload_Error(api, \"flat index upload\"",
-        "the flat index store is checked")
-require(draw, "FlatIndexBuffer = 0", "a failed flat store drops its buffer")
 require(draw, "Size_Multiply(call.PrimitiveCount, 3", "the streaming size is overflow checked")
-require(draw, "Size_To_GLsizei(flatOrder.size(), flatCount", "the flat index count is checked")
+require(draw, "baseVertexFallback = call.BaseVertex != 0 && api.DrawElementsBaseVertex == NULL",
+        "the BaseVertex fallback is selected only when the entry point is absent")
+require(draw, "Resources->Buffer_Vertex_Range(indexedVertexBufferLength", "the actual vertex range is checked")
+require(draw, "} else if (!baseVertexFallback) {", "the original index buffer is skipped when fallback rewrites")
+require(draw, "Upload_Index_List(RewrittenIndexBuffer, baseVertexOrder",
+        "the non-flat fallback uploads a rewritten index list")
+require(draw, "api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, NULL)",
+        "the fallback draw does not pass BaseVertex again")
+require(draw, "api.DrawElementsBaseVertex(mode, drawCount, type, offset, call.BaseVertex)",
+        "the native BaseVertex draw keeps the base on the API call")
+require(draw, "Upload_Index_List(FlatIndexBuffer, flatOrder", "flat index data is uploaded transactionally")
+require(draw, "GlesIndexedDraw::Add_Base_Vertex(flatOrder", "flat fallback applies BaseVertex after reordering")
+if "api.DrawElementsBaseVertex(mode, fallbackCount" in draw:
+    print("FAIL the fallback draw passes BaseVertex a second time")
+    sys.exit(2)
 
 clear = section("RenderResult GlesDevice9::Clear", "void GlesDevice9::Report_Context_Loss")
 full = clear.find("if (count == 0)")

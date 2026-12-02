@@ -5,6 +5,7 @@
 
 #include "GlesDevice9.h"
 
+#include "GlesIndexedDraw.h"
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
 #include "PosixD3D9Caps.h"
@@ -51,19 +52,9 @@ namespace {
 
 unsigned vertex_count(D3DPRIMITIVETYPE type, unsigned primitives)
 {
-        switch (type) {
-        case D3DPT_POINTLIST: return primitives;
-        case D3DPT_LINELIST:
-                return primitives > 0xFFFFFFFFu / 2 ? 0 : primitives * 2;
-        case D3DPT_LINESTRIP:
-                return primitives == 0xFFFFFFFFu ? 0 : primitives + 1;
-        case D3DPT_TRIANGLELIST:
-                return primitives > 0xFFFFFFFFu / 3 ? 0 : primitives * 3;
-        case D3DPT_TRIANGLESTRIP:
-        case D3DPT_TRIANGLEFAN:
-                return primitives > 0xFFFFFFFFu - 2 ? 0 : primitives + 2;
-        default: return 0;
-        }
+        bool valid = false;
+        const unsigned count = GlesPrimitiveOrder::Vertex_Count(type, primitives, valid);
+        return valid ? count : 0;
 }
 
 GLenum primitive_mode(D3DPRIMITIVETYPE type)
@@ -168,6 +159,21 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         UpVertexBuffer(0),
         UpVertexCapacity(0),
         FlatIndexBuffer(0),
+        RewrittenIndexBuffer(0),
+        IndexScanStorage(NULL),
+        IndexScanLifetime(0),
+        IndexScanVersion(0),
+        IndexScanLength(0),
+        IndexScanIndexSize(0),
+        IndexScanStartIndex(0),
+        IndexScanIndexCount(0),
+        IndexScanBaseVertex(0),
+        IndexScanCached(false),
+        IndexScanValid(false),
+        IndexScanMinVertex(0),
+        IndexScanMaxVertex(0),
+        IndexScanInvalidIndex(0),
+        IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
         LossReported(false),
@@ -350,6 +356,7 @@ GlesDevice9::~GlesDevice9()
                 State.Release_Samplers();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
                 if (FlatIndexBuffer != 0) api.DeleteBuffers(1, &FlatIndexBuffer);
+                if (RewrittenIndexBuffer != 0) api.DeleteBuffers(1, &RewrittenIndexBuffer);
                 if (VertexUniformBuffer != 0) api.DeleteBuffers(1, &VertexUniformBuffer);
                 if (PixelUniformBuffer != 0) api.DeleteBuffers(1, &PixelUniformBuffer);
         }
@@ -588,6 +595,119 @@ bool GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data,
         return true;
 }
 
+bool GlesDevice9::Scan_Indexed_Draw(PosixIndexBuffer9 *indices, unsigned indexSize, unsigned indexCount,
+        unsigned startIndex, int baseVertex, std::vector<unsigned> *rewritten,
+        unsigned &minVertex, unsigned &maxVertex, std::string &refusal)
+{
+        if (indices == NULL) {
+                refusal = "an indexed draw with no index buffer";
+                return false;
+        }
+        PosixBufferStorage &storage = indices->storage();
+        const void *storageKey = &storage;
+        const unsigned length = storage.length();
+        const unsigned long long lifetime = indices->lifetime();
+
+        const bool cacheHit = rewritten == NULL && IndexScanCached
+                && IndexScanStorage == storageKey && IndexScanLifetime == lifetime
+                && IndexScanVersion == storage.version() && IndexScanLength == length
+                && IndexScanIndexSize == indexSize && IndexScanStartIndex == startIndex
+                && IndexScanIndexCount == indexCount && IndexScanBaseVertex == baseVertex;
+        if (cacheHit) {
+                if (!IndexScanValid) {
+                        refusal = IndexScanRefusal;
+                        return false;
+                }
+                minVertex = IndexScanMinVertex;
+                maxVertex = IndexScanMaxVertex;
+                return true;
+        }
+
+        GlesIndexedDraw::IndexScan scan;
+        if (!GlesIndexedDraw::Scan_Indices(storage.bytes(), length, indexSize, startIndex, indexCount,
+                        baseVertex, scan, refusal, rewritten)) {
+                IndexScanStorage = storageKey;
+                IndexScanLifetime = lifetime;
+                IndexScanVersion = storage.version();
+                IndexScanLength = length;
+                IndexScanIndexSize = indexSize;
+                IndexScanStartIndex = startIndex;
+                IndexScanIndexCount = indexCount;
+                IndexScanBaseVertex = baseVertex;
+                IndexScanCached = true;
+                IndexScanValid = false;
+                IndexScanInvalidIndex = scan.InvalidIndex;
+                IndexScanInvalidFinalVertex = scan.InvalidFinalVertex;
+                IndexScanRefusal = refusal;
+                return false;
+        }
+
+        IndexScanStorage = storageKey;
+        IndexScanLifetime = lifetime;
+        IndexScanVersion = storage.version();
+        IndexScanLength = length;
+        IndexScanIndexSize = indexSize;
+        IndexScanStartIndex = startIndex;
+        IndexScanIndexCount = indexCount;
+        IndexScanBaseVertex = baseVertex;
+        IndexScanCached = true;
+        IndexScanValid = true;
+        IndexScanMinVertex = scan.MinVertex;
+        IndexScanMaxVertex = scan.MaxVertex;
+        IndexScanInvalidIndex = 0;
+        IndexScanInvalidFinalVertex = 0;
+        IndexScanRefusal.clear();
+        minVertex = scan.MinVertex;
+        maxVertex = scan.MaxVertex;
+        return true;
+}
+
+bool GlesDevice9::Upload_Index_List(GLuint &buffer, const std::vector<unsigned> &indices, const char *operation,
+        GLsizei &count, std::string &refusal)
+{
+        count = 0;
+        if (indices.empty()) {
+                refusal = "an empty transient index list";
+                return false;
+        }
+        size_t bytes = 0;
+        GLsizeiptr uploadBytes = 0;
+        GLsizei uploadCount = 0;
+        if (!GlesResources::Size_Multiply(indices.size(), sizeof(unsigned), bytes, refusal)
+                || !GlesResources::Size_To_GLsizeiptr(bytes, uploadBytes, refusal)
+                || !GlesResources::Size_To_GLsizei(indices.size(), uploadCount, refusal)) {
+                return false;
+        }
+        GlesApi &api = Gl.Api();
+        if (buffer == 0) {
+                GlesResources::Drain_Gpu_Errors(api, operation);
+                api.GenBuffers(1, &buffer);
+                if (buffer == 0) {
+                        refusal = "a transient index buffer the driver did not make";
+                        return false;
+                }
+        }
+        State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+        GlesResources::Drain_Gpu_Errors(api, operation);
+        api.BufferData(GL_ELEMENT_ARRAY_BUFFER, uploadBytes, &indices[0], GL_STREAM_DRAW);
+        if (GlesResources::Upload_Error(api, operation, refusal)) {
+                const GLuint failed = buffer;
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: %s failed: buffer=%u indices=%zu bytes=%zu: %s\n",
+                                operation != NULL ? operation : "transient index upload", failed,
+                                indices.size(), bytes, refusal.c_str());
+                }
+                if (failed != 0) {
+                        api.DeleteBuffers(1, &failed);
+                        State.ForgetBuffer(failed);
+                }
+                buffer = 0;
+                return false;
+        }
+        count = uploadCount;
+        return true;
+}
+
 bool GlesDevice9::Ensure_Context(std::string &refusal)
 {
         if (Gl.Current()) {
@@ -617,6 +737,22 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         UpVertexCapacity = 0;
         VertexUniformBuffer = PixelUniformBuffer = 0;
         FlatIndexBuffer = 0;
+        RewrittenIndexBuffer = 0;
+        IndexScanStorage = NULL;
+        IndexScanLifetime = 0;
+        IndexScanVersion = 0;
+        IndexScanLength = 0;
+        IndexScanIndexSize = 0;
+        IndexScanStartIndex = 0;
+        IndexScanIndexCount = 0;
+        IndexScanBaseVertex = 0;
+        IndexScanCached = false;
+        IndexScanValid = false;
+        IndexScanMinVertex = 0;
+        IndexScanMaxVertex = 0;
+        IndexScanInvalidIndex = 0;
+        IndexScanInvalidFinalVertex = 0;
+        IndexScanRefusal.clear();
         ReversedPrimitiveOrder = false;
         // Likewise the back-buffer target: its names died with the old context and must not be
         // deleted in this one.
@@ -1671,10 +1807,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
 
         GLuint vertexBuffer = 0;
+        PosixVertexBuffer9 *vertexStream = NULL;
         unsigned baseOffset = 0;
         unsigned stride = call.UserVertices != NULL ? call.UserStride : StreamStrides[0];
         if (stride == 0) {
                 Refuse("a vertex stream with no stride");
+                return D3DERR_NOTAVAILABLE;
+        }
+        if (call.Indexed && call.UserVertices != NULL) {
+                Refuse("an indexed draw with user vertices");
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.UserVertices != NULL) {
@@ -1736,17 +1877,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         return D3DERR_NOTAVAILABLE;
                 }
                 baseOffset = StreamOffsets[0];
+                vertexStream = buffer;
                 GlesResources::BufferRange range;
                 if (!call.Indexed) {
                         if (!Resources->Buffer_Vertex_Range(buffer->storage().length(), baseOffset, stride,
                                         call.StartVertex, reads, range, refusal)) {
-                                Refuse("the vertex buffer: " + refusal);
-                                return D3DERR_NOTAVAILABLE;
-                        }
-                } else if (call.VertexCount > 0) {
-                        const int64_t first = (int64_t)call.BaseVertex + (int64_t)call.MinVertex;
-                        if (first < 0 || !Resources->Buffer_Vertex_Range(buffer->storage().length(), baseOffset,
-                                        stride, (unsigned)first, call.VertexCount, range, refusal)) {
                                 Refuse("the vertex buffer: " + refusal);
                                 return D3DERR_NOTAVAILABLE;
                         }
@@ -1769,130 +1904,189 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         std::vector<unsigned> flatSource;
         std::vector<unsigned> flatOrder;
+        std::vector<unsigned> baseVertexOrder;
+        bool baseVertexFallback = false;
+        unsigned indexedMinVertex = 0;
+        unsigned indexedMaxVertex = 0;
+        unsigned indexedIndexSize = 0;
+        unsigned indexedBufferLength = 0;
+        unsigned indexedVertexBufferLength = vertexStream != NULL ? vertexStream->storage().length() : 0;
+        const auto refuse_indexed = [&](const char *why) {
+                char details[768];
+                snprintf(details, sizeof(details),
+                        "draw refused (indexed=%d): type=%u primitives=%u indices=%u formatSize=%u startIndex=%u "
+                        "base=%d minHint=%u countHint=%u indexBytes=%u vertexBytes=%u stride=%u "
+                        "scanMin=%u scanMax=%u reason=%s",
+                        call.Indexed ? 1 : 0, (unsigned)call.Type, call.PrimitiveCount, reads, indexedIndexSize, call.StartIndex,
+                        call.BaseVertex, call.MinVertex, call.VertexCount, indexedBufferLength,
+                        indexedVertexBufferLength, stride, indexedMinVertex, indexedMaxVertex,
+                        why != NULL ? why : "unknown");
+                Refuse(details);
+        };
         if (call.Indexed) {
                 PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
                 if (indices == NULL) {
-                        Refuse("an indexed draw with no index buffer");
+                        refuse_indexed("an indexed draw with no index buffer");
                         return D3DERR_NOTAVAILABLE;
                 }
                 D3DINDEXBUFFER_DESC desc;
                 if (indices->GetDesc(&desc) != D3D_OK) {
-                        Refuse("an index buffer with no description");
+                        refuse_indexed("an index buffer with no description");
                         return D3DERR_NOTAVAILABLE;
                 }
-                const GLenum type = desc.Format == D3DFMT_INDEX32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                if (desc.Format != D3DFMT_INDEX16 && desc.Format != D3DFMT_INDEX32) {
+                        refuse_indexed("an unsupported index format");
+                        return D3DERR_NOTAVAILABLE;
+                }
                 const unsigned indexSize = desc.Format == D3DFMT_INDEX32 ? 4 : 2;
+                indexedIndexSize = indexSize;
+                indexedBufferLength = indices->storage().length();
                 GlesResources::BufferRange indexRange;
-                if (!Resources->Buffer_Index_Range(indices->storage().length(), indexSize, call.StartIndex,
+                if (!Resources->Buffer_Index_Range(indexedBufferLength, indexSize, call.StartIndex,
                                 reads, indexRange, refusal)) {
-                        Refuse("the index buffer: " + refusal);
+                        refuse_indexed(refusal.c_str());
                         return D3DERR_NOTAVAILABLE;
                 }
+
+                baseVertexFallback = call.BaseVertex != 0 && api.DrawElementsBaseVertex == NULL;
+                std::vector<unsigned> *rewritten = !flatShading && baseVertexFallback ? &baseVertexOrder : NULL;
+                if (!Scan_Indexed_Draw(indices, indexSize, reads, call.StartIndex, call.BaseVertex, rewritten,
+                                indexedMinVertex, indexedMaxVertex, refusal)) {
+                        refuse_indexed(refusal.c_str());
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (vertexStream == NULL) {
+                        refuse_indexed("an indexed draw with no vertex stream");
+                        return D3DERR_NOTAVAILABLE;
+                }
+                indexedVertexBufferLength = vertexStream->storage().length();
+                const uint64_t vertexSpan = (uint64_t)indexedMaxVertex - indexedMinVertex + 1u;
+                if (vertexSpan == 0 || vertexSpan > 0xFFFFFFFFu) {
+                        refuse_indexed("an index range that cannot name a vertex count");
+                        return D3DERR_NOTAVAILABLE;
+                }
+                GlesResources::BufferRange vertexRange;
+                if (!Resources->Buffer_Vertex_Range(indexedVertexBufferLength, baseOffset, stride,
+                                indexedMinVertex, (unsigned)vertexSpan, vertexRange, refusal)) {
+                        refuse_indexed(refusal.c_str());
+                        return D3DERR_NOTAVAILABLE;
+                }
+
                 if (flatShading) {
                         // Read the indices the draw asks for, then rewrite their primitive order.  The
                         // original index buffer is not uploaded: the rewritten list is the only one
                         // the GPU reads for this draw.
                         const uint8_t *bytes = indices->storage().bytes();
                         if (bytes == NULL || reads == 0) {
-                                Refuse("an index buffer with no bytes for a flat-shaded draw");
+                                refuse_indexed("an index buffer with no bytes for a flat-shaded draw");
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        flatSource.resize(reads);
-                        for (unsigned k = 0; k < reads; ++k) {
-                                flatSource[k] = indexSize == 4
-                                        ? ((const uint32_t *)(bytes + indexRange.Begin))[k]
-                                        : ((const uint16_t *)(bytes + indexRange.Begin))[k];
+                        try {
+                                flatSource.resize(reads);
+                        } catch (const std::exception &) {
+                                refuse_indexed("a flat-shaded source list that cannot be allocated");
+                                return D3DERR_NOTAVAILABLE;
                         }
-                } else {
+                        for (unsigned k = 0; k < reads; ++k) {
+                                flatSource[k] = GlesIndexedDraw::Read_Index(bytes,
+                                        indexRange.Begin + (size_t)k * indexSize, indexSize);
+                        }
+                } else if (!baseVertexFallback) {
                         const GLenum indexUsage = (indices->usage() & D3DUSAGE_DYNAMIC) != 0
                                 ? GL_STREAM_DRAW : GL_STATIC_DRAW;
                         const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER,
                                                         Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()),
                                                         indexUsage);
                         if (indexBuffer == 0) {
-                                Refuse("the index buffer upload was refused");
+                                refuse_indexed("the index buffer upload was refused");
                                 return D3DERR_NOTAVAILABLE;
                         }
                         State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+                }
+                if (baseVertexFallback && !flatShading && baseVertexOrder.size() != reads) {
+                        refuse_indexed("the BaseVertex fallback list has the wrong index count");
+                        return D3DERR_NOTAVAILABLE;
                 }
         }
 
         if (flatShading) {
                 if (!GlesPrimitiveOrder::Rewrite(call.Type, call.PrimitiveCount, call.StartVertex,
                                 call.Indexed ? (flatSource.empty() ? NULL : &flatSource[0]) : NULL, flatOrder, refusal)) {
-                        Refuse("the flat-shaded primitive order: " + refusal);
+                        refuse_indexed(("the flat-shaded primitive order: " + refusal).c_str());
                         return D3DERR_NOTAVAILABLE;
                 }
                 if (flatOrder.empty()) {
-                        Refuse("a flat-shaded draw with no indices");
+                        refuse_indexed("a flat-shaded draw with no indices");
                         return D3DERR_NOTAVAILABLE;
                 }
-                size_t flatBytes = 0;
-                GLsizeiptr flatUploadBytes = 0;
                 GLsizei flatCount = 0;
-                if (!GlesResources::Size_Multiply(flatOrder.size(), sizeof(unsigned), flatBytes, refusal)
-                        || !GlesResources::Size_To_GLsizeiptr(flatBytes, flatUploadBytes, refusal)
-                        || !GlesResources::Size_To_GLsizei(flatOrder.size(), flatCount, refusal)) {
-                        Refuse("the flat-shaded index upload: " + refusal);
-                        return D3DERR_NOTAVAILABLE;
-                }
                 const int flatMode = GlesPrimitiveOrder::Draw_Mode(call.Type);
                 const GLenum drawMode = flatMode == 0 ? GL_POINTS : flatMode == 1 ? GL_LINES : GL_TRIANGLES;
-                if (FlatIndexBuffer == 0) {
-                        GlesResources::Drain_Gpu_Errors(api, "flat index buffer creation");
-                        api.GenBuffers(1, &FlatIndexBuffer);
-                        if (FlatIndexBuffer == 0) {
-                                Refuse("a flat-shaded index buffer the driver did not make");
+                if (baseVertexFallback) {
+                        std::vector<unsigned> fallback;
+                        if (!GlesIndexedDraw::Add_Base_Vertex(flatOrder, call.BaseVertex, fallback, refusal)) {
+                                refuse_indexed(("the flat-shaded BaseVertex fallback: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
-                }
-                State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, FlatIndexBuffer);
-                GlesResources::Drain_Gpu_Errors(api, "flat index upload");
-                // A fresh store every time: a prior flat draw may still be reading the old one.
-                api.BufferData(GL_ELEMENT_ARRAY_BUFFER, flatUploadBytes, &flatOrder[0], GL_STREAM_DRAW);
-                if (GlesResources::Upload_Error(api, "flat index upload", refusal)) {
-                        const GLuint failed = FlatIndexBuffer;
-                        if (GlesResources::Upload_Log_Enabled()) {
-                                fprintf(stderr, "GlesDevice9: flat index upload failed: buffer=%u indices=%zu "
-                                        "bytes=%zu: %s\n", failed, flatOrder.size(), flatBytes,
-                                        refusal.c_str());
-                        }
-                        if (failed != 0) {
-                                api.DeleteBuffers(1, &failed);
-                                State.ForgetBuffer(failed);
-                        }
-                        FlatIndexBuffer = 0;
-                        Refuse("the flat-shaded index upload: " + refusal);
-                        return D3DERR_NOTAVAILABLE;
-                }
-                if (call.BaseVertex != 0) {
-                        if (api.DrawElementsBaseVertex == NULL) {
-                                Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
+                        if (!Upload_Index_List(RewrittenIndexBuffer, fallback, "base-vertex flat index upload",
+                                        flatCount, refusal)) {
+                                refuse_indexed(("the flat-shaded BaseVertex index upload: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        api.DrawElementsBaseVertex(drawMode, flatCount, GL_UNSIGNED_INT, NULL, call.BaseVertex);
-                } else {
                         api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, NULL);
+                } else {
+                        if (!Upload_Index_List(FlatIndexBuffer, flatOrder, "flat index upload", flatCount, refusal)) {
+                                refuse_indexed(("the flat-shaded index upload: " + refusal).c_str());
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        if (call.BaseVertex != 0) {
+                                if (api.DrawElementsBaseVertex == NULL) {
+                                        Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
+                                        return D3DERR_NOTAVAILABLE;
+                                }
+                                api.DrawElementsBaseVertex(drawMode, flatCount, GL_UNSIGNED_INT, NULL, call.BaseVertex);
+                        } else {
+                                api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, NULL);
+                        }
                 }
         } else if (call.Indexed) {
-                PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
-                const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
-                const GLenum type = indexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
                 const GLenum mode = primitive_mode(call.Type);
-                size_t offsetBytes = 0;
-                if (!GlesResources::Size_Multiply(call.StartIndex, indexSize, offsetBytes, refusal)) {
-                        Refuse("the index offset: " + refusal);
-                        return D3DERR_NOTAVAILABLE;
-                }
-                const void *offset = (const void *)(uintptr_t)offsetBytes;
-                if (call.BaseVertex != 0) {
-                        if (api.DrawElementsBaseVertex == NULL) {
-                                Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
+                if (baseVertexFallback) {
+                        GLsizei fallbackCount = 0;
+                        if (baseVertexOrder.size() != reads) {
+                                refuse_indexed("the BaseVertex fallback list has the wrong index count");
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        api.DrawElementsBaseVertex(mode, drawCount, type, offset, call.BaseVertex);
+                        if (!Upload_Index_List(RewrittenIndexBuffer, baseVertexOrder, "base-vertex index upload",
+                                        fallbackCount, refusal)) {
+                                refuse_indexed(("the BaseVertex index upload: " + refusal).c_str());
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        if (fallbackCount != drawCount) {
+                                refuse_indexed("the BaseVertex fallback count does not match the draw count");
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        // The base is already in the fallback indices; glDrawElements must not see it again.
+                        api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, NULL);
                 } else {
-                        api.DrawElements(mode, drawCount, type, offset);
+                        PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
+                        const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
+                        const GLenum type = indexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                        size_t offsetBytes = 0;
+                        if (!GlesResources::Size_Multiply(call.StartIndex, indexSize, offsetBytes, refusal)) {
+                                refuse_indexed(("the index offset: " + refusal).c_str());
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        const void *offset = (const void *)(uintptr_t)offsetBytes;
+                        if (call.BaseVertex != 0) {
+                                if (api.DrawElementsBaseVertex == NULL) {
+                                        Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
+                                        return D3DERR_NOTAVAILABLE;
+                                }
+                                api.DrawElementsBaseVertex(mode, drawCount, type, offset, call.BaseVertex);
+                        } else {
+                                api.DrawElements(mode, drawCount, type, offset);
+                        }
                 }
         } else {
                 GLsizei startVertex = 0;

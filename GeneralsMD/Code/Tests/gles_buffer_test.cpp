@@ -12,6 +12,7 @@
 // The real GlesResources runs against a recording GLES whose buffer stores are real byte arrays, so
 // "what would the next draw read" is answered from the bytes, not from a call count.
 
+#include "GlesIndexedDraw.h"
 #include "GlesResources.h"
 #include "GlesState.h"
 #include "PosixResources9.h"
@@ -442,6 +443,97 @@ static void Test_Zero_Length()
         check(Stores[name].Bytes.empty(), "the zero-length store has no bytes");
 }
 
+static void Test_Index_Scan_And_BaseVertex()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        std::string refusal;
+        GlesIndexedDraw::IndexScan scan;
+        std::vector<unsigned> rewritten;
+
+        const uint16_t shortIndices[] = { 0, 2, 1, 3 };
+        check(GlesIndexedDraw::Scan_Indices((const uint8_t *)shortIndices, sizeof(shortIndices), 2, 0, 3, 0,
+                        scan, refusal, &rewritten),
+                "a 16-bit index range scans");
+        check(scan.Valid && scan.MinVertex == 0 && scan.MaxVertex == 2, "the scan reports the actual vertex range");
+        check(rewritten == std::vector<unsigned>({ 0, 2, 1 }), "the fallback keeps the source order");
+        check(shortIndices[0] == 0 && shortIndices[1] == 2 && shortIndices[2] == 1,
+                "scanning does not modify the original index buffer");
+
+        const uint32_t offsetIndices[] = { 99, 7, 8, 9 };
+        check(GlesIndexedDraw::Scan_Indices((const uint8_t *)offsetIndices, sizeof(offsetIndices), 4, 1, 2, 0,
+                        scan, refusal, &rewritten),
+                "a 32-bit index scan honours StartIndex");
+        check(scan.MinVertex == 7 && scan.MaxVertex == 8, "the scan skips indices before StartIndex");
+        check(rewritten == std::vector<unsigned>({ 7, 8 }), "the fallback starts at StartIndex");
+
+        const uint32_t positiveBase[] = { 1, 2, 3 };
+        check(GlesIndexedDraw::Scan_Indices((const uint8_t *)positiveBase, sizeof(positiveBase), 4, 0, 3, 5,
+                        scan, refusal, &rewritten),
+                "a positive BaseVertex is applied once");
+        check(scan.MinVertex == 6 && scan.MaxVertex == 8, "the scan reports the BaseVertex-adjusted range");
+        check(rewritten == std::vector<unsigned>({ 6, 7, 8 }), "the fallback stores the adjusted indices");
+
+        const uint16_t shortBase[] = { 1, 2 };
+        check(GlesIndexedDraw::Scan_Indices((const uint8_t *)shortBase, sizeof(shortBase), 2, 0, 2, 70000,
+                        scan, refusal, &rewritten),
+                "a 16-bit index list can be promoted past 65535 by BaseVertex");
+        check(rewritten == std::vector<unsigned>({ 70001, 70002 }),
+                "the 16-bit fallback is widened to 32-bit values");
+
+        const uint32_t negativeBase[] = { 5, 6 };
+        check(GlesIndexedDraw::Scan_Indices((const uint8_t *)negativeBase, sizeof(negativeBase), 4, 0, 2, -3,
+                        scan, refusal, &rewritten),
+                "a negative BaseVertex is valid when every final vertex stays non-negative");
+        check(scan.MinVertex == 2 && scan.MaxVertex == 3, "the negative base range is correct");
+
+        const uint32_t belowZero[] = { 1 };
+        check(!GlesIndexedDraw::Scan_Indices((const uint8_t *)belowZero, sizeof(belowZero), 4, 0, 1, -5,
+                        scan, refusal, &rewritten),
+                "a negative final vertex is refused");
+        check(scan.InvalidIndex == 1 && scan.InvalidFinalVertex == -4, "the refusal names the invalid final vertex");
+
+        const uint32_t above32[] = { 0xFFFFFFFFu };
+        check(!GlesIndexedDraw::Scan_Indices((const uint8_t *)above32, sizeof(above32), 4, 0, 1, 1,
+                        scan, refusal, &rewritten),
+                "a final vertex wider than 32 bits is refused");
+        check(scan.InvalidFinalVertex == 0x100000000ll, "the wide final vertex is reported");
+        check(!refusal.empty(), "the wide-index refusal names its reason");
+
+        check(GlesIndexedDraw::Scan_Indices(NULL, 0, 4, 0, 0, 0, scan, refusal, &rewritten),
+                "a zero-index range is valid");
+        check(rewritten.empty(), "a zero-index fallback is empty");
+
+        const uint32_t rangeIndices[] = { 0, 1, 2 };
+        check(!GlesIndexedDraw::Scan_Indices((const uint8_t *)rangeIndices, sizeof(rangeIndices), 4, 0, 4, 0,
+                        scan, refusal, &rewritten),
+                "an index count past the buffer is refused");
+        check(!GlesIndexedDraw::Scan_Indices((const uint8_t *)rangeIndices, sizeof(rangeIndices), 4, 3, 1, 0,
+                        scan, refusal, &rewritten),
+                "a StartIndex at the end of the buffer is refused");
+        check(!GlesIndexedDraw::Scan_Indices((const uint8_t *)rangeIndices, sizeof(rangeIndices), 3, 0, 1, 0,
+                        scan, refusal, &rewritten),
+                "an unsupported index element size is refused");
+
+        const std::vector<unsigned> source({ 10, 11, 12 });
+        std::vector<unsigned> adjusted;
+        check(GlesIndexedDraw::Add_Base_Vertex(source, 5, adjusted, refusal), "a reordered list takes a BaseVertex");
+        check(adjusted == std::vector<unsigned>({ 15, 16, 17 }), "the adjusted list is correct");
+        check(source == std::vector<unsigned>({ 10, 11, 12 }), "the original reordered list is unchanged");
+        check(!GlesIndexedDraw::Add_Base_Vertex(source, -11, adjusted, refusal),
+                "a negative adjusted index is refused");
+        const std::vector<unsigned> highSource({ 0xFFFFFFFFu });
+        check(!GlesIndexedDraw::Add_Base_Vertex(highSource, 1, adjusted, refusal),
+                "an adjusted index wider than 32 bits is refused");
+
+        GlesResources::BufferRange range;
+        check(resources.Buffer_Vertex_Range(64, 0, 16, 0, 3, range, refusal),
+                "the scanned vertex range fits its buffer");
+        check(!resources.Buffer_Vertex_Range(64, 0, 16, 0, 5, range, refusal),
+                "a scanned vertex range past its buffer is refused");
+}
+
 static void Test_Storage_Lock_Bounds()
 {
         PosixBufferStorage storage;
@@ -472,6 +564,7 @@ int main()
         Test_GenBuffers_Failure();
         Test_Store_And_Update_Failure();
         Test_Zero_Length();
+        Test_Index_Scan_And_BaseVertex();
         Test_Storage_Lock_Bounds();
 
         if (failures != 0) {
