@@ -57,6 +57,8 @@ public:
         void CullFace(bool enabled, GLenum face);
         void FrontFace(GLenum winding);
         void ColorMask(bool red, bool green, bool blue, bool alpha);
+        /// D3DRS_DITHERENABLE.  GLES has the same capability, though a driver may treat it as a no-op.
+        void Dither(bool enabled);
         void PolygonOffset(bool enabled, GLfloat factor, GLfloat units);
         void Viewport(GLint x, GLint y, GLsizei width, GLsizei height);
         void DepthRange(GLfloat near, GLfloat far);
@@ -188,7 +190,8 @@ private:
                 CAPABILITY_CULL_FACE = 3,
                 CAPABILITY_POLYGON_OFFSET = 4,
                 CAPABILITY_SCISSOR_TEST = 5,
-                CAPABILITY_COUNT = 6
+                CAPABILITY_DITHER = 6,
+                CAPABILITY_COUNT = 7
         };
         enum
         {

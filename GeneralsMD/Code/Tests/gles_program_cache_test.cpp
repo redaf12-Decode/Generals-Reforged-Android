@@ -149,6 +149,7 @@ void vertex_specular(VertexPipelineDescription &v) { v.SpecularEnabled = false; 
 void vertex_local_viewer(VertexPipelineDescription &v) { v.LocalViewer = false; }
 void vertex_colour_vertex(VertexPipelineDescription &v) { v.ColourVertexEnabled = false; }
 void vertex_flat_shading(VertexPipelineDescription &v) { v.FlatShading = true; }
+void vertex_normalize_normals(VertexPipelineDescription &v) { v.NormalizeNormals = true; }
 void vertex_diffuse_source(VertexPipelineDescription &v) { v.DiffuseMaterialSource = D3DMCS_COLOR2; }
 void vertex_ambient_source(VertexPipelineDescription &v) { v.AmbientMaterialSource = D3DMCS_COLOR1; }
 void vertex_emissive_source(VertexPipelineDescription &v) { v.EmissiveMaterialSource = D3DMCS_COLOR1; }
@@ -169,6 +170,7 @@ void vertex_coordinate_index(VertexPipelineDescription &v) { v.Stages[0].Texture
 void vertex_transform_flags(VertexPipelineDescription &v) { v.Stages[0].TextureTransformFlags = D3DTTFF_COUNT4; }
 void vertex_fog(VertexPipelineDescription &v) { v.FogEnabled = false; }
 void vertex_fog_mode(VertexPipelineDescription &v) { v.FogVertexMode = D3DFOG_EXP2; }
+void vertex_range_fog(VertexPipelineDescription &v) { v.RangeFog = true; }
 
 const VertexChange VERTEX_CHANGES[] = {
         { "the FVF", vertex_fvf },
@@ -177,6 +179,7 @@ const VertexChange VERTEX_CHANGES[] = {
         { "the local viewer", vertex_local_viewer },
         { "COLORVERTEX", vertex_colour_vertex },
         { "flat shading", vertex_flat_shading },
+        { "normalize normals", vertex_normalize_normals },
         { "the diffuse material source", vertex_diffuse_source },
         { "the ambient material source", vertex_ambient_source },
         { "the emissive material source", vertex_emissive_source },
@@ -188,6 +191,7 @@ const VertexChange VERTEX_CHANGES[] = {
         { "a stage's transform flags", vertex_transform_flags },
         { "fog", vertex_fog },
         { "the fog mode", vertex_fog_mode },
+        { "range fog", vertex_range_fog },
 };
 
 /// Every field Gles_Fixed_Function_Pixel_GLSL reads, changed one at a time.
@@ -218,6 +222,8 @@ void combiner_alpha_argument2(CombinerDescription &c) { c.Stages[0].AlphaArgumen
 void combiner_texture_bound(CombinerDescription &c) { c.Stages[0].TextureBound = false; }
 void combiner_specular_add(CombinerDescription &c) { c.SpecularAdd = true; }
 void combiner_flat_shading(CombinerDescription &c) { c.FlatShading = true; }
+void combiner_constant(CombinerDescription &c) { c.Stages[0].Constant = 0x12345678u; }
+void combiner_result_argument(CombinerDescription &c) { c.Stages[0].ResultArgument = D3DTA_TEMP; }
 void combiner_alpha_test(CombinerDescription &c) { c.PixelPipeline.AlphaTestEnabled = false; }
 void combiner_alpha_function(CombinerDescription &c) { c.PixelPipeline.AlphaFunction = D3DCMP_LESS; }
 void combiner_pipeline_fog(CombinerDescription &c) { c.PixelPipeline.FogEnabled = false; }
@@ -235,6 +241,8 @@ const CombinerChange COMBINER_CHANGES[] = {
         { "whether a stage's texture is bound", combiner_texture_bound },
         { "the specular add", combiner_specular_add },
         { "flat shading", combiner_flat_shading },
+        { "the stage constant", combiner_constant },
+        { "the result argument", combiner_result_argument },
         { "the alpha test", combiner_alpha_test },
         { "the alpha function", combiner_alpha_function },
         { "the pipeline fog", combiner_pipeline_fog },
@@ -319,6 +327,7 @@ void test_padding_and_unread_bytes_do_not_reach_the_key()
         noisy.LocalViewer = zeroed.LocalViewer;
         noisy.ColourVertexEnabled = zeroed.ColourVertexEnabled;
         noisy.FlatShading = zeroed.FlatShading;
+        noisy.NormalizeNormals = zeroed.NormalizeNormals;
         noisy.DiffuseMaterialSource = zeroed.DiffuseMaterialSource;
         noisy.AmbientMaterialSource = zeroed.AmbientMaterialSource;
         noisy.EmissiveMaterialSource = zeroed.EmissiveMaterialSource;
@@ -329,6 +338,7 @@ void test_padding_and_unread_bytes_do_not_reach_the_key()
         noisy.Stages[0] = zeroed.Stages[0];
         noisy.FogEnabled = zeroed.FogEnabled;
         noisy.FogVertexMode = zeroed.FogVertexMode;
+        noisy.RangeFog = zeroed.RangeFog;
         expect_true(vertex_key(zeroed) == vertex_key(noisy),
                 "unread bytes - padding, and the stages past the count - are not part of the key");
 
@@ -345,6 +355,43 @@ void test_padding_and_unread_bytes_do_not_reach_the_key()
         combinerLater.Stages[3].AlphaOperation = D3DTOP_ADD;
         expect_true(combiner_key(combiner) == combiner_key(combinerLater),
                 "the combiner stages past StageCount are not part of the key");
+}
+
+void test_the_gles_text_key_carries_what_the_shared_key_does_not()
+{
+        const VertexPipelineDescription vertex = make_vertex();
+        VertexPipelineDescription changed = vertex;
+        changed.FlatShading = true;
+        expect_true(Gles_Vertex_Text_Key(vertex) != Gles_Vertex_Text_Key(changed),
+                "flat shading changes the GLES vertex text key, not just the binary key");
+        changed = vertex;
+        changed.RangeFog = true;
+        expect_true(Gles_Vertex_Text_Key(vertex) != Gles_Vertex_Text_Key(changed),
+                "range fog changes the GLES vertex text key");
+        changed = vertex;
+        changed.NormalizeNormals = true;
+        expect_true(Gles_Vertex_Text_Key(vertex) != Gles_Vertex_Text_Key(changed),
+                "normalize normals changes the GLES vertex text key");
+        VertexPipelineDescription no_fog = vertex;
+        no_fog.FogEnabled = false;
+        changed = no_fog;
+        changed.RangeFog = true;
+        expect_true(Gles_Vertex_Text_Key(no_fog) == Gles_Vertex_Text_Key(changed),
+                "range fog is keyed only when fog is on");
+
+        const CombinerDescription combiner = make_combiner();
+        CombinerDescription changedCombiner = combiner;
+        changedCombiner.FlatShading = true;
+        expect_true(Gles_Combiner_Text_Key(combiner) != Gles_Combiner_Text_Key(changedCombiner),
+                "flat shading changes the GLES pixel text key");
+        changedCombiner = combiner;
+        changedCombiner.Stages[0].Constant = 0x01020304u;
+        expect_true(Gles_Combiner_Text_Key(combiner) != Gles_Combiner_Text_Key(changedCombiner),
+                "a stage constant changes the GLES pixel text key");
+        changedCombiner = combiner;
+        changedCombiner.Stages[0].ResultArgument = D3DTA_TEMP;
+        expect_true(Gles_Combiner_Text_Key(combiner) != Gles_Combiner_Text_Key(changedCombiner),
+                "a result argument changes the GLES pixel text key");
 }
 
 void test_every_field_the_generator_reads_is_in_the_key()
@@ -682,6 +729,7 @@ int main()
         test_engine_halves_ignore_the_description();
         test_the_four_kinds_are_distinct();
         test_padding_and_unread_bytes_do_not_reach_the_key();
+        test_the_gles_text_key_carries_what_the_shared_key_does_not();
         test_every_field_the_generator_reads_is_in_the_key();
         test_fields_the_generator_ignores_are_not_in_the_key();
         test_a_repeated_description_is_a_hit();

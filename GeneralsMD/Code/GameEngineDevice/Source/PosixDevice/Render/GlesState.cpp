@@ -317,6 +317,11 @@ void GlesState::ColorMask(bool red, bool green, bool blue, bool alpha)
         Note(true);
 }
 
+void GlesState::Dither(bool enabled)
+{
+        Set_Capability(GL_DITHER, enabled, CAPABILITY_DITHER);
+}
+
 void GlesState::PolygonOffset(bool enabled, GLfloat factor, GLfloat units)
 {
         Set_Capability(GL_POLYGON_OFFSET_FILL, enabled, CAPABILITY_POLYGON_OFFSET);

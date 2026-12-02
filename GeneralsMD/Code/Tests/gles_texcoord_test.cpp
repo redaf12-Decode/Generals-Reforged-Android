@@ -251,7 +251,7 @@ void test_the_generated_modes()
 
         reflection.LocalViewer = false;
         expect(vertex_text(reflection, text), "a reflection vector without the local viewer is carried");
-        expect_text(text, "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)", "without it the eye is D3D9's fixed one");
+        expect_text(text, "reflect(vec3(0.0, 0.0, -1.0), texCoordNormal)", "without it the eye is D3D9's fixed one");
 
         // A format without normals still draws, from the same (0, 0, 1) the reference D3D9 program uses.
         VertexPipelineDescription nonormal = vertex_of(fvf_of(1, two, false, true), 1);
@@ -293,6 +293,35 @@ void test_the_projection()
         const size_t divide = text.find("generated0.xy /=");
         expect(matrix != std::string::npos && divide != std::string::npos && matrix < divide,
                 "the matrix is applied before the divide");
+}
+
+void test_normalization_and_range_fog()
+{
+        const unsigned two[1] = { 2 };
+        VertexPipelineDescription description = vertex_of(fvf_of(1, two, true, true), 1);
+        description.LightingEnabled = true;
+        description.NormalizeNormals = false;
+        description.FogEnabled = true;
+        description.FogVertexMode = D3DFOG_LINEAR;
+        description.RangeFog = false;
+        std::string text;
+        expect(vertex_text(description, text), "a lit fogged draw is carried");
+        expect_no_text(text, "normal = normalize(vec3(dot(NormalTransform[0]", "NORMALIZENORMALS off leaves the transformed length alone");
+        expect_text(text, "float fogDepth = -viewPosition.z;", "ordinary vertex fog uses camera-space z");
+        expect_no_text(text, "float fogDepth = length(viewPosition.xyz);", "and not the range form");
+
+        description.NormalizeNormals = true;
+        expect(vertex_text(description, text), "a normalized lit draw is carried");
+        expect_text(text, "normal = normalize(vec3(dot(NormalTransform[0]", "NORMALIZENORMALS on normalizes the transformed normal");
+
+        description.RangeFog = true;
+        expect(vertex_text(description, text), "a range-fogged draw is carried");
+        expect_text(text, "float fogDepth = length(viewPosition.xyz);", "RANGEFOGENABLE uses the distance from the eye");
+        expect_no_text(text, "float fogDepth = -viewPosition.z;", "and not camera-space z");
+
+        description.LocalViewer = false;
+        expect(vertex_text(description, text), "a fixed-eye lit draw is carried");
+        expect_text(text, "vec3 eye = vec3(0.0, 0.0, -1.0);", "the non-local viewer is D3D9's fixed (0, 0, -1)");
 }
 
 void test_a_pretransformed_draw_is_carried()
@@ -532,6 +561,7 @@ int main(int argc, char **argv)
         test_the_padding_is_the_one_the_texture_matrices_are_written_for();
         test_the_generated_modes();
         test_the_projection();
+        test_normalization_and_range_fog();
         test_a_pretransformed_draw_is_carried();
         test_fvf_0x252_layout();
         test_point_size();

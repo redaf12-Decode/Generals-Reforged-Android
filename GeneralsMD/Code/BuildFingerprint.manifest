@@ -3110,6 +3110,7 @@ GameEngineDevice/Source/PosixDevice/Render/GlesDirect3D9.h
 GameEngineDevice/Source/PosixDevice/Render/GlesEffectStubs.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesMilestones.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesMilestones.h
+GameEngineDevice/Source/PosixDevice/Render/GlesPrimitiveOrder.h
 GameEngineDevice/Source/PosixDevice/Render/GlesProbe2D.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesProbe2D.h
 GameEngineDevice/Source/PosixDevice/Render/GlesProfiler.h

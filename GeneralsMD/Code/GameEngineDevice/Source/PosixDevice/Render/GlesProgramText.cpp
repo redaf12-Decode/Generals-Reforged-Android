@@ -257,8 +257,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         }
 
         // Outputs, at the locations sdl3target.h gives each semantic.
-        // RAW 7.3: flat shading marks the colour varyings as flat (provoking-vertex, no
-        // interpolation).  Texture coordinates and fog stay interpolated.
+        // Flat shading marks the colour varyings as flat (provoking-vertex, no interpolation).
+        // GLES's flat convention provokes the last vertex; Gpu_Draw reverses each primitive's
+        // index order for a flat draw so the last vertex is D3D9's first, and flips the front face
+        // so culling keeps the same geometric faces.  Texture coordinates and fog stay interpolated.
         if (description.FlatShading) {
                 append(text, "layout(location = %u) flat out vec4 vDiffuse;\n", LOC_DIFFUSE);
                 append(text, "layout(location = %u) flat out vec4 vSpecular;\n", LOC_SPECULAR);
@@ -333,10 +335,18 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         if (lighting) {
                 append(text, "    vec3 normal = vec3(0.0, 0.0, 1.0);\n");
                 if (has_normal) {
-                        append(text, "    normal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
-                        append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                        if (description.NormalizeNormals) {
+                                append(text, "    normal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
+                                append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                        } else {
+                                // D3D9 leaves the inverse-transpose normal at its transformed length
+                                // unless D3DRS_NORMALIZENORMALS is on; normalizing here would brighten
+                                // or dim a scaled mesh away from what the original renderer computed.
+                                append(text, "    normal = vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
+                                append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0)));\n");
+                        }
                 }
-                append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, 1.0)");
+                append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, -1.0)");
                 append(text, "    vec3 ambientAccum = vec3(0.0);\n");
                 append(text, "    vec3 diffuseAccum = vec3(0.0);\n");
                 append(text, "    vec3 specularAccum = vec3(0.0);\n");
@@ -363,7 +373,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                                 if (type == D3DLIGHT_SPOT) {
                                         append(text, "        float cosAngle = dot(-lightVector, normalize(lightDirection.xyz));\n");
                                         append(text, "        float spotFactor = clamp((cosAngle - lightSpot.x) / max(lightSpot.y - lightSpot.x, 1.0e-6), 0.0, 1.0);\n");
-                                        append(text, "        attenuation *= pow(spotFactor, max(lightSpot.z, 1.0));\n");
+                                        append(text, "        attenuation *= pow(spotFactor, max(lightSpot.z, 0.0));\n");
                                 }
                         }
                         append(text, "        float nDotL = max(dot(normal, lightVector), 0.0);\n");
@@ -371,7 +381,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         append(text, "        diffuseAccum += lightDiffuse.rgb * nDotL * attenuation;\n");
                         append(text, "        if (nDotL > 0.0) {\n");
                         append(text, "            vec3 halfway = normalize(lightVector + eye);\n");
-                        append(text, "            specularAccum += lightSpecular.rgb * pow(max(dot(normal, halfway), 0.0), max(MaterialPower.x, 1.0)) * attenuation;\n");
+                        append(text, "            specularAccum += lightSpecular.rgb * pow(max(dot(normal, halfway), 0.0), max(MaterialPower.x, 0.0)) * attenuation;\n");
                         append(text, "        }\n");
                         append(text, "    }\n");
                 }
@@ -456,7 +466,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         // D3D9 uses without D3DRS_LOCALVIEWER.
                         append(text, description.LocalViewer
                                 ? "    vec4 generated%u = vec4(reflect(normalize(viewPosition.xyz), texCoordNormal), 1.0);\n"
-                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, 1.0), texCoordNormal), 1.0);\n",
+                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, -1.0), texCoordNormal), 1.0);\n",
                                 stage);
                         break;
                 case GlesTexCoord::UNSUPPORTED:
@@ -485,9 +495,14 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                 append(text, "    vTexCoord%u = generated%u.xy;\n", stage, stage);
         }
 
-        // Fog.
+        // Fog.  D3DRS_RANGEFOGENABLE switches the vertex-fog distance from camera-space z to the
+        // distance from the eye, which the reference D3D9 pipeline writes as sqrt(dot(cam, cam)).
+        // The pretransformed case has no camera-space position; its reciprocal w is the depth D3D9
+        // uses there, and range fog does not change that.
         if (description.FogEnabled) {
-                append(text, "    float fogDepth = %s;\n", pretransformed ? "1.0 / max(1.0 / max(position.w, 1.0e-6), 1.0e-6)" : "-viewPosition.z");
+                const char *fogDepth = pretransformed ? "1.0 / max(1.0 / max(position.w, 1.0e-6), 1.0e-6)"
+                        : (description.RangeFog ? "length(viewPosition.xyz)" : "-viewPosition.z");
+                append(text, "    float fogDepth = %s;\n", fogDepth);
                 append(text, "    vFog = %s;\n", fog_expression(description.FogVertexMode));
         } else {
                 append(text, "    vFog = 1.0;\n");

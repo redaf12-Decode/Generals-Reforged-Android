@@ -80,13 +80,17 @@ echo "== the cache is looked up before any key string is built"
 PROGRAM_BODY=$(awk '/^const GlesProgram &GlesShaders::Program/,/^}/' "$RENDER/GlesShaders.cpp")
 [ -n "$PROGRAM_BODY" ] || fail "GlesShaders::Program was not found"
 LOOKUP_LINE=$(printf '%s\n' "$PROGRAM_BODY" | grep -n 'Quick.Find' | head -1 | cut -d: -f1)
-KEY_LINE=$(printf '%s\n' "$PROGRAM_BODY" | grep -n 'VertexShader_Key' | head -1 | cut -d: -f1)
+KEY_LINE=$(printf '%s\n' "$PROGRAM_BODY" | grep -n 'Gles_Vertex_Text_Key' | head -1 | cut -d: -f1)
 [ -n "$LOOKUP_LINE" ] || fail "GlesShaders::Program does not look the description up in the cache"
 if [ -n "$KEY_LINE" ] && [ "$KEY_LINE" -lt "$LOOKUP_LINE" ]; then
         fail "GlesShaders::Program builds the text key before the cache answers"
 fi
 printf '%s\n' "$PROGRAM_BODY" | grep -q 'Gles_Program_Key' \
     || fail "GlesShaders::Program does not key a draw with Gles_Program_Key"
+printf '%s\n' "$PROGRAM_BODY" | grep -q 'Gles_Vertex_Text_Key' \
+    || fail "GlesShaders::Program does not use the GLES vertex text key"
+printf '%s\n' "$PROGRAM_BODY" | grep -q 'Gles_Combiner_Text_Key' \
+    || fail "GlesShaders::Program does not use the GLES combiner text key"
 
 echo "== a context change empties the cache"
 RELEASE_BODY=$(awk '/^void GlesShaders::Release_All/,/^}/' "$RENDER/GlesShaders.cpp")

@@ -120,7 +120,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         if (engineVertex) {
                 vertexKey = std::string("engine:") + EngineShader_Name((EngineShaderProgram)vertexEngine);
         } else {
-                vertexKey = VertexShader_Key(vertex);
+                vertexKey = Gles_Vertex_Text_Key(vertex);
         }
         std::string pixelKey;
         if (enginePixel) {
@@ -128,7 +128,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 // The pipeline flags are written into an engine pixel program, so they are part of it.
                 pixelKey += CombinerShader_Pipeline_Key(combiner.PixelPipeline);
         } else {
-                pixelKey = CombinerShader_Key(combiner);
+                pixelKey = Gles_Combiner_Text_Key(combiner);
         }
         const std::string key = std::string(BACKEND_TAG) + ":v:" + vertexKey + "|p:" + pixelKey;
 

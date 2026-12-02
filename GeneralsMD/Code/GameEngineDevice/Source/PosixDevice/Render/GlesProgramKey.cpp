@@ -12,6 +12,9 @@
 
 #include "GlesTexCoord.h"
 
+#include "Platform/D3D9Posix.h"
+
+#include <stdio.h>
 #include "ffvertex.h"
 #include "ffshader.h"
 
@@ -45,6 +48,9 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
         put_flag(key, lighting);
         put_flag(key, description.SpecularEnabled);
         put_flag(key, description.FlatShading);
+        if (lighting && (fvf & D3DFVF_NORMAL)) {
+                put_flag(key, description.NormalizeNormals);
+        }
         put_flag(key, description.ColourVertexEnabled);
 
         const unsigned stages = description.StageCount < MAXIMUM_VERTEX_STAGES
@@ -89,6 +95,7 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
         // Read only with the fog on; the generator writes a constant factor otherwise.
         if (description.FogEnabled) {
                 put_u32(key, (unsigned)description.FogVertexMode);
+                put_flag(key, description.RangeFog);
         }
 }
 
@@ -133,6 +140,42 @@ void put_combiner_description(GlesProgramKey &key, const CombinerDescription &de
 }
 
 } // namespace
+
+std::string Gles_Vertex_Text_Key(const VertexPipelineDescription &vertex)
+{
+        std::string key = VertexShader_Key(vertex);
+        // The shared key names the D3D9/D3D11 text.  Flat interpolation and range fog exist only in
+        // the GLES text, so without these suffixes two different programs would collide in the map
+        // in front of it (the binary key already distinguishes them, but the map is keyed by string).
+        if (vertex.FlatShading) {
+                key += ":FF";
+        }
+        if (vertex.FogEnabled && vertex.RangeFog) {
+                key += ":RF";
+        }
+        if (vertex.LightingEnabled && (vertex.FVF & D3DFVF_NORMAL) && vertex.NormalizeNormals) {
+                key += ":NN";
+        }
+        return key;
+}
+
+std::string Gles_Combiner_Text_Key(const CombinerDescription &combiner)
+{
+        std::string key = CombinerShader_Key(combiner);
+        if (combiner.FlatShading) {
+                key += ":FF";
+        }
+        // D3DTSS_CONSTANT is written into the generated expression, and D3DTSS_RESULTARG chooses
+        // whether the stage writes CURRENT or TEMP; neither is in CombinerShader_Key.
+        char field[32];
+        for (unsigned stage = 0; stage < combiner.StageCount && stage < MAXIMUM_COMBINER_STAGES; ++stage) {
+                snprintf(field, sizeof(field), ":K%08lxR%08lx",
+                        (unsigned long)combiner.Stages[stage].Constant,
+                        (unsigned long)combiner.Stages[stage].ResultArgument);
+                key += field;
+        }
+        return key;
+}
 
 void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelineDescription &vertex,
         int pixelEngine, const CombinerDescription &combiner)

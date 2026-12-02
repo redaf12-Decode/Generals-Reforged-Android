@@ -220,7 +220,7 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 	}
 	description.PixelPipeline.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.SpecularAdd = RenderStates[D3DRS_SPECULARENABLE] != 0;
-	description.FlatShading = RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
 
 	if (Stage_Ends_Cascade(0)) {
 		// No texturing: D3D9 draws the diffuse colour and its alpha.  The generator ends its chain at a
@@ -288,7 +288,8 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 	description.HemiAmbient = HemiAmbient && !SunActive && description.LightingEnabled;
 	description.SpecularEnabled = RenderStates[D3DRS_SPECULARENABLE] != 0;
 	description.LocalViewer = RenderStates[D3DRS_LOCALVIEWER] != 0;
-	description.FlatShading = RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
+	description.NormalizeNormals = RenderStates[D3DRS_NORMALIZENORMALS] != 0;
 	description.ColourVertexEnabled = RenderStates[D3DRS_COLORVERTEX] != 0;
 	const bool colour_vertex = description.ColourVertexEnabled;
 	description.DiffuseMaterialSource = material_source(RenderStates[D3DRS_DIFFUSEMATERIALSOURCE], FVF, colour_vertex);
@@ -336,6 +337,7 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 
 	description.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.FogVertexMode = RenderStates[D3DRS_FOGVERTEXMODE];
+	description.RangeFog = RenderStates[D3DRS_RANGEFOGENABLE] != 0;
 	// The engine fogs per vertex, LINEAR (dx8wrapper's defaults); the generator has no table fog, and no
 	// fog factor taken from the specular alpha, which is D3D9's answer with both modes NONE.
 	if (description.FogEnabled && RenderStates[D3DRS_FOGTABLEMODE] != D3DFOG_NONE) {

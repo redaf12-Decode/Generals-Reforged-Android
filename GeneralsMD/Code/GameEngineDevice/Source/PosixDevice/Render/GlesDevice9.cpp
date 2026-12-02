@@ -4,6 +4,8 @@
 // The GLES device.  See GlesDevice9.h.
 
 #include "GlesDevice9.h"
+
+#include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
 #include "PosixD3D9Caps.h"
 
@@ -144,6 +146,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameCpuStart(0.0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
+        FlatIndexBuffer(0),
+        ReversedPrimitiveOrder(false),
         Draws(0),
         LossReported(false),
         ContextSerial(0),
@@ -350,6 +354,7 @@ GlesDevice9::~GlesDevice9()
                 // The sampler objects are the state cache's, and they die with the context.
                 State.Release_Samplers();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
+                if (FlatIndexBuffer != 0) api.DeleteBuffers(1, &FlatIndexBuffer);
                 if (VertexUniformBuffer != 0) api.DeleteBuffers(1, &VertexUniformBuffer);
                 if (PixelUniformBuffer != 0) api.DeleteBuffers(1, &PixelUniformBuffer);
         }
@@ -533,6 +538,8 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         VertexReferenced = PixelReferenced = false;
         UpReferenced = false;
         VertexUniformBuffer = PixelUniformBuffer = 0;
+        FlatIndexBuffer = 0;
+        ReversedPrimitiveOrder = false;
         // Likewise the back-buffer target: its names died with the old context and must not be
         // deleted in this one.
         BackTarget = BackTargetDepth = BackTargetColour = 0;
@@ -978,10 +985,17 @@ void GlesDevice9::Apply_State()
                 State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
         }
 
-        // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.
-        State.FrontFace(GL_CW);
+        // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.  A flat
+        // draw's primitive order is reversed (see GlesPrimitiveOrder.h), so the winding it sees is the
+        // opposite; keeping the same cull face with the opposite front face preserves the faces D3D9
+        // would have kept and culled.
+        State.FrontFace(ReversedPrimitiveOrder ? GL_CCW : GL_CW);
         const RenderUInt32 cull = state[D3DRS_CULLMODE];
         State.CullFace(cull != D3DCULL_NONE, cull == D3DCULL_CW ? GL_FRONT : GL_BACK);
+
+        // Dithering.  GLES defaults it on; D3D9's default is off, so without this a 565 draw gets
+        // the driver's ordered dither the original did not ask for.
+        State.Dither(state[D3DRS_DITHERENABLE] != 0);
 
         // Colour write mask.
         const RenderUInt32 mask = state[D3DRS_COLORWRITEENABLE];
@@ -1020,8 +1034,6 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "a non-solid fill mode (D3DFILL_POINT/WIREFRAME has no GLES equivalent)";
                 return false;
         }
-        // RAW 7.3: flat shading is now implemented with flat-qualified varyings; Gouraud remains
-        // the default and flat is a separate program-key entry.
         if (state[D3DRS_CLIPPING] == 0) {
                 refusal = "D3DRS_CLIPPING disabled (GLES has no per-draw clip toggle)";
                 return false;
@@ -1391,6 +1403,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse(refusal);
                 return D3DERR_NOTAVAILABLE;
         }
+        // D3D9 ignores D3DRS_SHADEMODE while a vertex shader is active.  Only the fixed-function
+        // rasterizer has to reject PHONG: it has no such interpolation and must not approximate it.
+        if (vertexEngine == ENGINE_SHADER_NONE
+                && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_FLAT
+                && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD) {
+                refusal = "a shading mode other than flat or Gouraud (D3DSHADE_PHONG is not fixed-function)";
+                Refuse(refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
 
         GlesShaders::Layout layout;
         if (!GlesShaders::Vertex_Layout(FVF, layout, refusal)) {
@@ -1411,6 +1432,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         }
         if (vertexEngine == ENGINE_SHADER_NONE) {
                 combiner.ShadowReceiving = false;
+        } else {
+                // D3D9 ignores D3DRS_SHADEMODE while a vertex shader is active.  Carrying the flat
+                // qualifier into a fixed-function pixel shader here would also fail to link against
+                // the engine vertex program's smooth outputs.
+                combiner.FlatShading = false;
         }
         SdlVertexConstants vertexConstants;
         SdlPixelConstants pixelConstants;
@@ -1426,6 +1452,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse(program.Refusal);
                 return D3DERR_NOTAVAILABLE;
         }
+
+        // D3D9 flat shading provokes the first vertex; GLES provokes the last.  Rewrite the
+        // primitive order below for a flat draw, and tell Apply_State that triangles are reversed so
+        // the cull faces stay the ones D3D9 would have kept.  Lines and points need no cull flip.
+        const bool flatShading = vertexEngine == ENGINE_SHADER_NONE
+                && RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
+        ReversedPrimitiveOrder = flatShading && GlesPrimitiveOrder::Draw_Mode(call.Type) == 2;
 
         if (!Bind_Target(refusal)) {
                 Refuse("the render target: " + refusal);
@@ -1529,7 +1562,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         attribute.Normalised != 0, (GLsizei)stride, baseOffset + attribute.Offset, vertexBuffer);
         }
 
-        const GLenum mode = primitive_mode(call.Type);
+        std::vector<unsigned> flatSource;
+        std::vector<unsigned> flatOrder;
         if (call.Indexed) {
                 PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
                 if (indices == NULL) {
@@ -1549,17 +1583,70 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("the index buffer: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
-                const GLenum indexUsage = (indices->usage() & D3DUSAGE_DYNAMIC) != 0
-                        ? GL_STREAM_DRAW : GL_STATIC_DRAW;
-                const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER,
-                                                Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()),
-                                                indexUsage);
-                if (indexBuffer == 0) {
-                        Refuse("the index buffer upload was refused");
+                if (flatShading) {
+                        // Read the indices the draw asks for, then rewrite their primitive order.  The
+                        // original index buffer is not uploaded: the rewritten list is the only one
+                        // the GPU reads for this draw.
+                        const uint8_t *bytes = indices->storage().bytes();
+                        if (bytes == NULL || reads == 0) {
+                                Refuse("an index buffer with no bytes for a flat-shaded draw");
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        flatSource.resize(reads);
+                        for (unsigned k = 0; k < reads; ++k) {
+                                flatSource[k] = indexSize == 4
+                                        ? ((const uint32_t *)(bytes + indexRange.Begin))[k]
+                                        : ((const uint16_t *)(bytes + indexRange.Begin))[k];
+                        }
+                } else {
+                        const GLenum indexUsage = (indices->usage() & D3DUSAGE_DYNAMIC) != 0
+                                ? GL_STREAM_DRAW : GL_STATIC_DRAW;
+                        const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER,
+                                                        Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()),
+                                                        indexUsage);
+                        if (indexBuffer == 0) {
+                                Refuse("the index buffer upload was refused");
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+                }
+        }
+
+        if (flatShading) {
+                if (!GlesPrimitiveOrder::Rewrite(call.Type, call.PrimitiveCount, call.StartVertex,
+                                call.Indexed ? (flatSource.empty() ? NULL : &flatSource[0]) : NULL, flatOrder, refusal)) {
+                        Refuse("the flat-shaded primitive order: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
-                State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
-                const void *offset = (const void *)(uintptr_t)indexRange.Begin;
+                const int flatMode = GlesPrimitiveOrder::Draw_Mode(call.Type);
+                const GLenum drawMode = flatMode == 0 ? GL_POINTS : flatMode == 1 ? GL_LINES : GL_TRIANGLES;
+                if (FlatIndexBuffer == 0) {
+                        api.GenBuffers(1, &FlatIndexBuffer);
+                        if (FlatIndexBuffer == 0) {
+                                Refuse("a flat-shaded index buffer the driver did not make");
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                }
+                State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, FlatIndexBuffer);
+                // A fresh store every time: a prior flat draw may still be reading the old one.
+                api.BufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(flatOrder.size() * sizeof(unsigned)),
+                        &flatOrder[0], GL_STREAM_DRAW);
+                if (call.BaseVertex != 0) {
+                        if (api.DrawElementsBaseVertex == NULL) {
+                                Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                        api.DrawElementsBaseVertex(drawMode, (GLsizei)flatOrder.size(), GL_UNSIGNED_INT,
+                                NULL, call.BaseVertex);
+                } else {
+                        api.DrawElements(drawMode, (GLsizei)flatOrder.size(), GL_UNSIGNED_INT, NULL);
+                }
+        } else if (call.Indexed) {
+                PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
+                const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
+                const GLenum type = indexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                const GLenum mode = primitive_mode(call.Type);
+                const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
                 if (call.BaseVertex != 0) {
                         if (api.DrawElementsBaseVertex == NULL) {
                                 Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
@@ -1570,9 +1657,9 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         api.DrawElements(mode, (GLsizei)reads, type, offset);
                 }
         } else {
-                api.DrawArrays(mode, (GLint)call.StartVertex, (GLsizei)reads);
+                api.DrawArrays(primitive_mode(call.Type), (GLint)call.StartVertex, (GLsizei)reads);
         }
-        Check_Gpu_Error(call.Indexed ? "draw-indexed" : "draw-arrays");
+        Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"));
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {

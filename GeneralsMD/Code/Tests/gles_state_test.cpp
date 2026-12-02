@@ -300,6 +300,7 @@ void apply_draw_state(GlesState &state, unsigned depthFunction = GL_LEQUAL)
         state.CullFace(true, GL_BACK);
         state.FrontFace(GL_CW);
         state.ColorMask(true, true, true, true);
+        state.Dither(true);
         state.PolygonOffset(false, 0.0f, 0.0f);
         state.Viewport(0, 0, 1920, 1080);
         state.DepthRange(0.0f, 1.0f);
@@ -358,6 +359,13 @@ void test_changes_are_not_hidden()
         const unsigned enables = calls(CALL_Enable);
         state.BlendEnabled(true);
         expect(calls(CALL_Enable), enables + 1, "re-enabling blend is issued");
+
+        const unsigned ditherDisables = calls(CALL_Disable);
+        state.Dither(false);
+        expect(calls(CALL_Disable), ditherDisables + 1, "disabling dithering is issued");
+        const unsigned ditherEnables = calls(CALL_Enable);
+        state.Dither(true);
+        expect(calls(CALL_Enable), ditherEnables + 1, "re-enabling dithering is issued");
 
         const unsigned stencil = calls(CALL_StencilFuncSeparate);
         state.StencilFunc(GL_EQUAL, 3, 0xFFu);

@@ -251,6 +251,13 @@ private:
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
         GLuint UpVertexBuffer;
         size_t UpVertexCapacity;
+
+        // A flat-shaded draw's reversed primitive order is uploaded here and drawn as index lists,
+        // so the GLES last-vertex flat convention provokes D3D9's first vertex.  Re-used, and reset
+        // when the context is replaced because the name belongs to the old context.
+        GLuint FlatIndexBuffer;
+        /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
+        bool ReversedPrimitiveOrder;
         unsigned Draws;
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;

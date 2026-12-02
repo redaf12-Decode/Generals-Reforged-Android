@@ -12,6 +12,7 @@
 #include "GlesDiagnostics.h"
 #include "GlesMilestones.h"
 #include "GlesProbe2D.h"
+#include "GlesPrimitiveOrder.h"
 #include "GlesProgramText.h"
 #include "GlesResources.h"
 #include "GlesState.h"
@@ -563,6 +564,40 @@ static void Test_Render_Target_Transitions()
         resources.Collect_Dead();
 }
 
+static void Test_Flat_Primitive_Order()
+{
+        std::string refusal;
+        std::vector<unsigned> order;
+        const auto same = [](const std::vector<unsigned> &actual, const std::vector<unsigned> &wanted, const char *what) {
+                check(actual == wanted, what);
+        };
+
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, 2, 0, NULL, order, refusal), "a triangle list rewrites");
+        same(order, { 2, 1, 0, 5, 4, 3 }, "a triangle list provokes its first vertex after the rewrite");
+
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLESTRIP, 2, 0, NULL, order, refusal), "a strip rewrites");
+        same(order, { 2, 1, 0, 3, 1, 2 }, "a strip keeps GL's alternating winding while moving the provoking vertex");
+
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLEFAN, 2, 0, NULL, order, refusal), "a fan rewrites");
+        same(order, { 0, 2, 1, 0, 3, 2 }, "a fan provokes the first non-spoke vertex, as D3D9 does");
+
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_LINELIST, 1, 0, NULL, order, refusal), "a line list rewrites");
+        same(order, { 1, 0 }, "a line list provokes its first endpoint");
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_LINESTRIP, 2, 0, NULL, order, refusal), "a line strip rewrites");
+        same(order, { 1, 0, 2, 1 }, "each line-strip segment provokes its own first vertex");
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_POINTLIST, 2, 0, NULL, order, refusal), "a point list rewrites");
+        same(order, { 0, 1 }, "a point has no second vertex to disagree with");
+
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, 1, 5, NULL, order, refusal), "a base vertex is applied");
+        same(order, { 7, 6, 5 }, "a non-indexed draw starts its rewritten list at StartVertex");
+        const unsigned source[6] = { 10, 11, 12, 20, 21, 22 };
+        check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, 2, 0, source, order, refusal), "an indexed draw rewrites");
+        same(order, { 12, 11, 10, 22, 21, 20 }, "an indexed draw keeps its original vertex values");
+
+        check(!GlesPrimitiveOrder::Rewrite(99, 1, 0, NULL, order, refusal), "an unknown primitive is refused");
+        check(!refusal.empty(), "the refusal names the primitive problem");
+}
+
 static void Test_Target_Geometry()
 {
         const GlesRect letterbox = Gles_Fit_Rect(1920, 1080, 2390, 1077);
@@ -641,6 +676,7 @@ int main(int argc, char **argv)
         Test_Resources_And_Targets();
         Test_Render_Target_Transitions();
         Test_Target_Geometry();
+        Test_Flat_Primitive_Order();
         Test_Resize_And_Scissor();
         Test_Background_Resume();
 

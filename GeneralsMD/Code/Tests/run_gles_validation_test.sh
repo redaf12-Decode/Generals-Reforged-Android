@@ -67,3 +67,23 @@ grep -q 'Report_Diagnostics("shutdown")' "$RENDER/GlesDevice9.cpp" || {
         exit 2
 }
 echo "OK diagnostic integration points are present"
+
+# The flat-shading and dither paths are device calls a host build cannot execute, but a source
+# assertion still catches an accidental disconnect between the helper and Gpu_Draw/Apply_State.
+grep -q 'GlesPrimitiveOrder::Rewrite' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Gpu_Draw does not invoke the flat primitive-order rewrite"
+        exit 2
+}
+grep -qF 'State.FrontFace(ReversedPrimitiveOrder ? GL_CCW : GL_CW)' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Apply_State does not flip the front face for a reversed flat draw"
+        exit 2
+}
+grep -qF 'State.Dither(state[D3DRS_DITHERENABLE]' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Apply_State does not translate D3DRS_DITHERENABLE"
+        exit 2
+}
+grep -q 'combiner.FlatShading = false' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: an engine vertex shader does not suppress the fixed-function flat qualifier"
+        exit 2
+}
+echo "OK flat-shading, dither and engine-vertex integration points are present"

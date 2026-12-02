@@ -330,3 +330,23 @@ start indices, zero strides and overflow. `gles_validation_test` now also checks
 
 All 14 `run_gles_*.sh` scripts pass on the host. The device gate is unchanged: a green host test,
 an upload count or `ENGINE_READY` is not evidence that the Adreno 810 drew the intended geometry.
+
+## 13. RAW 8.5 fixed-function compatibility follow-up
+
+The full audit and findings are in `GLES-RENDERING-AUDIT.md` section 17.16. RAW 8.5 adds
+host checks for the D3D9 flat-shading first-vertex convention, GLES flat primitive rewrites,
+range fog, `D3DRS_NORMALIZENORMALS`, the fixed-eye direction, dither state, and the GLES
+string cache keys that the shared D3D9/D3D11 keys do not carry.
+
+Host results in this container:
+
+- `run_gles_texcoord_test.sh` — 126 checks passed (`glslangValidator` absent).
+- `run_gles_state_test.sh` — 85 checks passed.
+- `run_gles_validation_test.sh` — 221 checks passed across 12 scenes.
+- `run_gles_program_cache_test.sh` — 93 checks passed and 32 generator fields keyed.
+- All other `run_gles_*.sh` suites passed.
+
+The device gate is unchanged. A successful `ENGINE_READY`, `MAIN_LOOP`, first draw or upload is
+not evidence that the Adreno 810 composited the menu, text, alpha or depth correctly. The
+RGB565/RGBA8888 and logical/drawable questions remain open pending a captured frame and
+`GLES_DIAGNOSTICS` record.

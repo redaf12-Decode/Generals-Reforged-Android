@@ -32,6 +32,7 @@
 #define GLESPROGRAMKEY_H
 
 #include <string.h>
+#include <string>
 
 struct CombinerDescription;
 struct VertexPipelineDescription;
@@ -39,7 +40,8 @@ struct VertexPipelineDescription;
 struct GlesProgramKey
 {
         /// Every field of both descriptions at their widest: four lights, four vertex stages and four
-        /// combiner stages.  A maximal fixed-function pair writes 264 bytes (see Gles_Program_Key).
+        /// combiner stages.  A maximal fixed-function pair writes well under the 288-byte limit (see
+        /// Gles_Program_Key).
         enum { MAXIMUM_BYTES = 288 };
 
         unsigned char Bytes[MAXIMUM_BYTES];
@@ -59,5 +61,15 @@ struct GlesProgramKey
 /// values, or -1 for the fixed-function half built from `vertex`/`combiner`.
 void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelineDescription &vertex,
         int pixelEngine, const CombinerDescription &combiner);
+
+/// The GLES program map's string key for a fixed-function vertex half.  VertexShader_Key describes
+/// the D3D9/D3D11 text, which has no flat interpolation and no range-fog switch; the GLES text reads
+/// both, so the GLES key must carry them or two different programs would share one map entry.
+std::string Gles_Vertex_Text_Key(const VertexPipelineDescription &vertex);
+
+/// The GLES program map's string key for a fixed-function pixel half.  CombinerShader_Key carries the
+/// stage operations and arguments but not the shader-embedded D3DTSS_CONSTANT or RESULTARG, both of
+/// which change the generated text; append them here.  Flat shading also changes the GLES text.
+std::string Gles_Combiner_Text_Key(const CombinerDescription &combiner);
 
 #endif // GLESPROGRAMKEY_H

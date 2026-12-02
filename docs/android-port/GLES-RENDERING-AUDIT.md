@@ -2520,3 +2520,191 @@ D24X8 as depth-only rather than packed depth/stencil; and reports `d3d_viewport`
 FVF or primitive translation was changed. Host validation is 203 checks in
 `run_gles_validation_test.sh` plus the other GLES suites; a captured Adreno 810 frame remains the
 device gate, and the renderer is not declared fixed from initialization or a first draw.
+
+
+### 17.16 RAW 8.5 fixed-function compatibility and GLES shader correctness
+
+This phase audited the five requested files (`GlesShaders.cpp`, `GlesProgramText.cpp`,
+`GlesState.cpp`, `GlesDirect3D9.cpp`, `GlesDevice9.cpp`) and the shared descriptions they
+consume (`ffvertex.h`, `PosixDevice9Draw.cpp`, `GlesProgramKey.*`, `GlesPrimitiveOrder.h`).
+The findings were reproduced in source and pinned with host tests. They do not establish a
+correct Adreno 810 frame.
+
+The path actually exercised is:
+
+```
+IDirect3DDevice9
+  -> PosixDevice9Draw.cpp: RenderStates -> CombinerDescription / VertexPipelineDescription
+  -> GlesDevice9::Gpu_Draw
+       -> Gles_Program_Key -> GlesShaders::Program -> Gles_Fixed_Function_{Vertex,Pixel}_GLSL
+       -> glCompileShader / glLinkProgram / glGetActiveUniformBlockiv
+       -> Apply_State -> GlesState -> GLES capability/state calls
+       -> Bind_Constants -> std140 UBO upload
+       -> Bind_Textures -> texture and sampler-object binding
+       -> DrawArrays / DrawElements / DrawElementsBaseVertex
+  -> SDL_GL_SwapWindow -> EGL -> Adreno GLES -> Android surface
+```
+
+`GlesDirect3D9.cpp` is only the `IDirect3D9` factory; it has no draw, shader, state or present
+translation of its own.
+
+#### Findings
+
+##### F-8.5-01 — Flat shading used GL's last vertex, not D3D9's first, and the string cache could reuse a Gouraud program
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesProgramText.cpp` `Gles_Fixed_Function_Vertex_GLSL` (flat outputs, `normal` and lighting blocks) and `Gles_Fixed_Function_Pixel_GLSL` (flat inputs); `GlesDevice9.cpp` `Gpu_Draw` and `Apply_State`; `GlesProgramKey.cpp` `Gles_Vertex_Text_Key` / `Gles_Combiner_Text_Key`. |
+| Actual | The generators wrote `flat out/in vec4 vDiffuse/vSpecular`. GLES ES 3.x flat interpolation provokes the **last** vertex; D3D9 `D3DSHADE_FLAT` provokes the **first**. The program map key used `VertexShader_Key` and `CombinerShader_Key`, neither of which carries `FlatShading`, so a flat and a Gouraud description could collide in `std::map<std::string,GlesProgram>` although the binary quick key distinguished them. |
+| Expected D3D9 | First vertex: triangle list `3t`, strip `t`, fan `t+1` (first non-spoke), line list `2t`, line strip `t`. A flat program must never be returned for a Gouraud draw, or vice versa. |
+| Why it can cause the observed defect | A flat object takes a different corner's colour on each facet; a cache collision shades the whole object with the wrong program. Both survive a successful first draw and look like corrupted geometry. |
+| Evidence | Source inspection of both generators and both key builders; the GLES key source walker and mutation tests. Confidence: high for the convention, high for the key collision. |
+| Proposed correction | `GlesPrimitiveOrder::Rewrite` reverses each primitive for a flat fixed-function draw, uploads the list to a reused `GL_ELEMENT_ARRAY_BUFFER`, draws `GL_POINTS`/`GL_LINES`/`GL_TRIANGLES`, and flips the cached front face for triangles so D3D9's cull faces remain. The GLES string keys append the fields the shared keys omit. `D3DRS_SHADEMODE` is ignored while an engine vertex shader is active, matching D3D9 and avoiding a flat/smooth link failure. |
+| Implemented | Yes. `GlesPrimitiveOrder.h` is new; `GlesDevice9` owns `FlatIndexBuffer` and `ReversedPrimitiveOrder`; `GlesShaders` uses the GLES text-key helpers; `Validate_State` rejects `D3DSHADE_PHONG` instead of treating it as flat. |
+| Regression risk | Medium: one temporary index upload per flat draw; the front-face flip must stay paired with the winding reversal. Tests pin list, strip, fan, line, point, indexed and base-vertex cases. |
+
+##### F-8.5-02 — The pixel string key omitted `D3DTSS_CONSTANT` and `D3DTSS_RESULTARG`
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesProgramKey.cpp` `Gles_Combiner_Text_Key`; `ffshader.cpp` `CombinerShader_Key`; `GlesProgramText.cpp` combiner generation. |
+| Actual | `CombinerShader_Key` carries operations, arguments, coordinate register, texture-bound and pipeline flags, but not `CombinerStage::Constant` or `ResultArgument`. The binary key carried both. A `D3DTA_CONSTANT` draw could therefore find a program embedding a previous constant; a `D3DTA_TEMP`/`CURRENT` result could likewise reuse the wrong stage output. |
+| Expected D3D9 | Both states change the generated instruction, so both belong in the text key. |
+| Why it can cause the observed defect | Wrong tint, alpha or stage output on menus/effects that use a constant or temporary register, with no compile error. |
+| Evidence | Source inspection and the new text-key mutation tests. Confidence: high. |
+| Proposed correction | Append `:K%08xR%08x` for every active stage in `Gles_Combiner_Text_Key`; keep the binary fields. |
+| Implemented | Yes. |
+| Regression risk | Low: only extra cache entries; generated text is unchanged for equal descriptions. |
+
+##### F-8.5-03 — `D3DRS_RANGEFOGENABLE` was ignored
+
+| Field | Value |
+| --- | --- |
+| Source | `PosixDevice9Draw.cpp` `Build_Vertex_Description`; `GlesProgramText.cpp` fog block; `GlesProgramKey.cpp` vertex key. |
+| Actual | Fog always used `-viewPosition.z`. `dx8wrapper.cpp` enables range fog when `D3DPRASTERCAPS_FOGRANGE` is advertised, and `PosixD3D9Caps.cpp` advertises it. |
+| Expected D3D9 | With range fog, vertex fog uses camera-space distance `sqrt(dot(cam,cam))`; without it, camera z. |
+| Why it can cause the observed defect | Terrain, water and large models get incorrectly curved or displaced fog boundaries and wrong edge brightness. |
+| Evidence | Target source had no read of the state; `ffreference.cpp` has the range branch. Confidence: high. |
+| Proposed correction | Add `VertexPipelineDescription::RangeFog`, fill it from the state, key it when fog is on, and emit `length(viewPosition.xyz)` for non-pretransformed draws. |
+| Implemented | Yes; pretransformed draws keep reciprocal-w depth. |
+| Regression risk | Low; the state defaults off and only enabled-fog text changes. |
+
+##### F-8.5-04 — `D3DRS_NORMALIZENORMALS` was ignored
+
+| Field | Value |
+| --- | --- |
+| Source | `PosixDevice9Draw.cpp`; `GlesProgramText.cpp` lighting block; `GlesProgramKey.cpp`. |
+| Actual | Every lit normal was normalized. D3D9 leaves the inverse-transpose normal at its transformed length when the state is false; `dx8renderer.cpp` toggles the state. |
+| Expected D3D9 | Normalize only when the state is true. |
+| Why it can cause the observed defect | Scaled meshes are lit too bright or too dark; specular highlights move or change size. |
+| Evidence | Source and `ffreference.cpp` branch; engine state writes. Confidence: high. |
+| Proposed correction | Add `NormalizeNormals`, fill from state, key only for a lit draw with a normal, and emit `normalize` only when true. Camera-space texture-normal generation keeps its own normalization. |
+| Implemented | Yes. |
+| Regression risk | Low to medium: meshes that relied on unconditional normalization change brightness toward the intended D3D9 result. |
+
+##### F-8.5-05 — Fixed-eye specular and reflection used `+Z` instead of D3D9's `-Z`
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesProgramText.cpp` vertex eye and camera-space reflection. |
+| Actual | With `D3DRS_LOCALVIEWER` off, the half-vector used `(0,0,1)` and reflection used `reflect((0,0,1), normal)`. The D3D9 reference (`knownprobe_windows.cpp` N27 and `ffreference.cpp`) uses `(0,0,-1)`. |
+| Expected D3D9 | Infinite viewer at `(0,0,-1)`; local viewer is `normalize(-viewPosition.xyz)`. |
+| Why it can cause the observed defect | Specular highlights move to the wrong side; environment/reflection coordinates are mirrored. The engine normally leaves `LOCALVIEWER` on, so impact is unproven for the reported frame. |
+| Evidence | `ffreference.cpp` N27, Windows probe N27, target source. Confidence: high for the state-off path. |
+| Proposed correction | Emit `-Z` for the fixed eye and fixed-eye reflection. |
+| Implemented | Yes; text tests check both. |
+| Regression risk | Low: only draws that disable `LOCALVIEWER`. |
+
+##### F-8.5-06 — `D3DSHADE_PHONG` was silently treated as flat
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `Gpu_Draw` fixed-function state check; `PosixDevice9Draw.cpp` description builders. |
+| Actual | `FlatShading = state != D3DSHADE_GOURAUD` made PHONG use the flat path, and the state check did not reject it for the fixed-function rasterizer. |
+| Expected D3D9 | Fixed-function D3D9 has flat and Gouraud interpolation only; PHONG must not silently become flat. |
+| Why it can cause the observed defect | A PHONG caller gets hard faceting with no refusal. |
+| Evidence | Source and the `D3DSHADEMODE` enum. Confidence: high for behavior; no current engine PHONG caller found. |
+| Proposed correction | Reject any value other than `D3DSHADE_FLAT`/`D3DSHADE_GOURAUD` for a fixed-function vertex draw; use equality for the description flag. An engine vertex shader keeps D3D9's rule that the shading state is ignored. |
+| Implemented | Yes. |
+| Regression risk | Low: a PHONG draw is a visible refusal instead of a wrong image. |
+
+##### F-8.5-07 — `D3DRS_DITHERENABLE` was not translated
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `Apply_State`; `GlesState.cpp/.h`. |
+| Actual | D3D9 defaults dither off; GLES defaults `GL_DITHER` on. The device never issued a dither state. |
+| Expected D3D9 | Dither follows `D3DRS_DITHERENABLE`, default false. |
+| Why it can cause the observed defect | On an RGB565 window, always-on GL dither adds a pattern to flat UI colours and gradients; the engine's 8888 target is unaffected until present. It does not explain a black screen by itself. |
+| Evidence | Source had no dither state; the reference disables GL dither at context start (`gles_pipeline.cpp:551`). Confidence: high that the state was untranslated, medium that a device shows it. |
+| Proposed correction | Add `GlesState::Dither` using `GL_DITHER`; apply the D3D9 state. |
+| Implemented | Yes; state tests cover enable, suppress and disable. |
+| Regression risk | Low; a driver may treat `GL_DITHER` as a no-op. |
+
+#### Areas re-audited with no additional defect in this phase
+
+- Shader creation, compilation, linking, introspection and failure handling: `GlesShaders::Make`
+  deletes the program on failure, records a refusal, caches the refused result and dumps text
+  only when asked. The Windows `D3DXCompileShader` absence is not used by this GLES path and is
+  not the renderer failure.
+- FVF, vertex declarations, buffers and primitive types: the FVF layout and FVF `0x252` are
+  pinned by tests. Flat draws now use list primitives through the rewrite; non-flat draws keep
+  the existing list/strip/fan mapping and range checks.
+- Depth, alpha test, blending, stencil, culling, colour masks and texture stages: re-read; the
+  new findings are limited to dithering, shading mode, normal normalization and range fog.
+  Two-sided stencil and `D3DRS_CLIPPING == 0` remain named refusals.
+- Textures and samplers: no new upload or row-pitch defect introduced; the
+  `D3DTSS_CONSTANT`/`RESULTARG` fix is a program cache fix. Other texture findings remain in
+  `GLES-TEXTURE-AUDIT.md`.
+- Backbuffer, render targets, viewport, scissor, clear and present: RAW 8.4's
+  `GLES-FRAMEBUFFER-AUDIT.md` remains current; RAW 8.5 made no coordinate change.
+- UI: normal UI draws are Gouraud and are not rewritten; the existing alpha-test, scissor and
+  texture findings are the places to check menu text and icons. No separate UI-only regression
+  was found in these five files.
+
+#### Residual issues, not declared fixed
+
+- **RGB565 versus RGBA8888 and 2390x1077 versus 2640x1200** remain open.
+  `GlesContext::Set_Window_Attributes` does not request 8-bit RGB; SDL can choose RGB565 for
+  the window. RAW 8.4 mapped the logical target to the drawable; a correct frame with the wrong
+  window format can still look banded. This phase did not change the window format because
+  that is a presentation/device-capture decision.
+- **`D3DRS_LASTPIXEL` and `D3DRS_MULTISAMPLEANTIALIAS`** have no exact per-draw GLES
+  equivalent and remain untranslated. The source does not pretend otherwise.
+- **Point sprites, point scaling, two-sided stencil, user clip planes, non-solid fill and sRGB
+  write** remain named refusals.
+- **The engine `D3DXCompileShader` path** remains absent off Windows; that is a feature gap,
+  not the GLES fixed-function shader failure.
+- **Initialization and first-draw success are not proof.** `FIRST_DRAW_REQUEST: fvf=0x252
+  prim=4 count=8` and `FIRST_DRAW_SUBMITTED: submitted=1 refused=0` describe one submitted
+  draw, not a composited menu or a correct depth/blend result.
+
+#### Comparison with MYSOREZ `GeneralsZH-Android-Port`
+
+The reference is D3D8 fixed-function only; its programmable shader creation returns
+`D3DERR_NOTAVAILABLE`, and it has no D3D9 `D3DX` path. Its safe patterns for this phase are:
+disable GL dithering (adapted as `GlesState::Dither`), use explicit state/shader semantics
+rather than desktop defaults, and treat flat shading as a real interpolation mode. Its D3D8
+state block, two-stage texture limit, FVF parser, render thread, command ring, virtual
+backbuffer, ANGLE option and DXVK build are not transplanted. The primitive-order rewrite is
+target-owned D3D9 logic, not a D3D8 port.
+
+#### Verification recorded with RAW 8.5
+
+Run in the development container (Linux x86-64, no Android NDK, no `glslangValidator`):
+
+- `run_gles_texcoord_test.sh` — 126 checks passed; generated programs written; GLSL validation
+  skipped because `glslangValidator` is absent.
+- `run_gles_state_test.sh` — 85 checks passed, including dither enable/suppress/disable.
+- `run_gles_validation_test.sh` — 221 checks passed across 12 GLES validation scenes,
+  including primitive order; GLSL validation skipped.
+- `run_gles_program_cache_test.sh` — 93 checks passed; 32 generator fields are all present in
+  the binary key; the text-key test covers flat, range fog, normalization, constant and result
+  argument.
+- `architecture`, `buffer`, `draw_path_cost`, `milestones`, `probe2d`, `profiler`,
+  `resource_lifetime`, `stage_bindings`, `texture` and `texture_levels` all passed.
+
+Not proved: that the Adreno 810 presents a correct frame, that the first draw is a menu draw,
+that the RGB565 window represents the intended colours, or that every engine shader compiles.
+The device capture requirements in section 17.11 remain the gate. This audit does not declare
+the renderer fixed.
