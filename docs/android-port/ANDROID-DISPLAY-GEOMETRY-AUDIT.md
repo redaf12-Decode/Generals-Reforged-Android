@@ -100,6 +100,15 @@ rotate. That is honest, but it means a rotated surface with a custom depth surfa
 all. The correction is a rotated full-target composition from the FBO colour texture into the
 default framebuffer, with the same fitted destination rectangle and black bars.
 
+### G-10-08 — A rotated viewport rectangle does not rotate the picture
+
+The old direct path set a rotated viewport on the default framebuffer and called that "rotated
+rendering". A viewport only moves and scales NDC; it has no rotation term. A 90-degree target
+therefore received an unrotated image inside a rectangle with its width and height swapped. The
+only correct direct-to-window rotation is a vertex/projection transform or an offscreen composition.
+This branch uses the offscreen composition: a rotated surface always renders into the logical FBO
+and `Present_Rotated` turns the texture with a full 2x2 UV matrix.
+
 ### G-10-07 — The diagnostic reports cached values and warns before a draw
 
 `Report_Frame_Target` prints `DrawableWidth/Height` (the cached SDL value), not the queried EGL
@@ -163,7 +172,25 @@ surface orientation. That is consistent with G-10-01. Its D3D8/DXVK architecture
 ## 6. Verification status
 
 Host checks: `bash GeneralsMD/Code/Tests/run_gles_surface_test.sh` passes all 71 pure checks and the
-source assertions. The full `run_gles_*_test.sh` set passes. A native Android build is still required
-to prove the EGL and GLES paths compile and link on the NDK; a device capture is still required to
-prove the menu, text and world are upright and unscaled at each orientation and after a surface
-recreation. This document does not declare the renderer fixed.
+source assertions. The full `run_gles_*_test.sh` set passes.
+
+Native Android CI: workflow `Build Android APK (native GLES)`, run
+`46916726008` at commit `46bc984`, completed successfully. It configured the GLES CMake build,
+compiled the native game library with the Android NDK, ran the GLES/Vulkan host tests and the
+remaining GLES host tests, verified the native ELF, packaged the APK, verified it and uploaded it.
+This proves the EGL query, the rotated presentation program and the test sources compile and link
+for `arm64-v8a`; it does not prove pixels.
+
+The expected device log after this change names the values instead of conflating them:
+
+```text
+GlesDevice9: surface logical=2640x1200 window=...x... sdl_drawable=...x... egl_drawable=2390x1077
+             display_rotation=... surface_rotation=0 generation=...
+GlesDevice9: logical back buffer and EGL drawable differ; the target is scaled/letterboxed
+             2640x1200 -> 2390x1077 (target=2390x1077)
+GlesDevice9: frame target backend=gles ... target=2390x1077 content=... d3d_viewport=0,0,2640,1200
+             gl_viewport=10,0,2369,1077 ...
+```
+
+A device capture is still required to prove the menu, text and world are upright and unscaled at
+each orientation and after a surface recreation. This document does not declare the renderer fixed.
