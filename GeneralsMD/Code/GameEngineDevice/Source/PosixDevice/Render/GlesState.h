@@ -307,6 +307,9 @@ bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
 bool Gles_Translate_MinFilter(RenderUInt32 minFilter, RenderUInt32 mipFilter, GLenum &mode);
 /// D3DZB_FALSE/TRUE are exact; D3DZB_USEW has no GLES equivalent.
 bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled);
+/// The default framebuffer's required depth/stencil bits for a D3D9 depth format.  False for a
+/// format the GLES backend cannot store.
+bool Gles_Depth_Format_Bits(RenderUInt32 format, unsigned &depthBits, bool &stencil);
 /// D3D9's MAXANISOTROPY as a GLES level: 1 when the extension is absent, otherwise the requested
 /// value clamped to the range a GLES sampler accepts (1..16).
 GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported);

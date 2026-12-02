@@ -102,6 +102,12 @@ void GlesState::Reset()
                 BoundSampler[unit] = 0;
                 SamplerUnitKnown[unit] = false;
         }
+        // Uniform-block bindings are context state too.  They are tracked outside `Known`, so
+        // leaving them set would make BindUniformBlock skip the call in the new context.
+        for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
+                UniformBlockKnown[block] = false;
+                UniformBlockBuffer[block] = 0;
+        }
 }
 
 void GlesState::Forget_All_Bindings()
@@ -912,5 +918,26 @@ bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled)
         case D3DZB_FALSE: enabled = false; return true;
         case D3DZB_TRUE: enabled = true; return true;
         default: return false;
+        }
+}
+
+bool Gles_Depth_Format_Bits(RenderUInt32 format, unsigned &depthBits, bool &stencil)
+{
+        depthBits = 0;
+        stencil = false;
+        switch (format) {
+        case D3DFMT_D16:
+        case D3DFMT_D16_LOCKABLE:
+                depthBits = 16;
+                return true;
+        case D3DFMT_D24X8:
+                depthBits = 24;
+                return true;
+        case D3DFMT_D24S8:
+                depthBits = 24;
+                stencil = true;
+                return true;
+        default:
+                return false;
         }
 }

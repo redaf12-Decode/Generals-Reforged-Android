@@ -843,6 +843,10 @@ GLuint GlesResources::Blit_Target(PosixImage &image, const Gles_Owner &owner, st
                 return 0;
         }
         Api.GenFramebuffers(1, &framebuffer);
+        if (framebuffer == 0) {
+                refusal = "the driver did not allocate a blit framebuffer";
+                return 0;
+        }
         State.BindFramebuffer(framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -964,6 +968,9 @@ void GlesResources::Release_Depth(const Gles_Owner &key)
                 return;
         }
         const GLuint name = entry.Renderbuffer;
+        // A target may have borrowed this renderbuffer without taking a reference.  Its FBO still
+        // names the renderbuffer, so it must be retired before the name is deleted or reused.
+        Forget_Targets_With_Depth(name);
         Depths.erase(it);
         Api.DeleteRenderbuffers(1, &name);
         fprintf(stderr, "GlesResources: depth renderbuffer %u deleted with its last reference\n", name);
@@ -1024,6 +1031,9 @@ void GlesResources::Delete_Target(TargetEntry &entry)
 
 void GlesResources::Delete_Depth(DepthEntry &entry)
 {
+        // Borrowed targets are not reference-counted.  Retire every FBO that still names this
+        // renderbuffer before deleting the name; otherwise a later draw samples an incomplete FBO.
+        Forget_Targets_With_Depth(entry.Renderbuffer);
         Delete_Renderbuffer(entry.Renderbuffer);
         entry.References = 0;
 }

@@ -776,6 +776,32 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         return true;
 }
 
+bool GlesDevice9::Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsStencil) const
+{
+        needsStencil = false;
+        if (depth == NULL) {
+                return true;
+        }
+        D3DSURFACE_DESC description;
+        memset(&description, 0, sizeof(description));
+        if (depth->GetDesc(&description) != D3D_OK) {
+                return false;
+        }
+        unsigned requiredDepth = 0;
+        if (!Gles_Depth_Format_Bits(description.Format, requiredDepth, needsStencil)) {
+                // The FBO path knows exactly which depth formats it can store.  Do not let an
+                // unknown surface ride on whatever depth the EGL config happened to provide.
+                return false;
+        }
+        if ((unsigned)Gl.DepthBits() < requiredDepth) {
+                return false;
+        }
+        if (needsStencil && Gl.StencilBits() < 8) {
+                return false;
+        }
+        return true;
+}
+
 GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, bool force_offscreen)
 {
         if (refusal != NULL) {
@@ -803,8 +829,10 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                 }
                 return 0;
         }
+        bool defaultNeedsStencil = false;
+        const bool defaultDepthUsable = Default_Depth_Usable(depth, defaultNeedsStencil);
         if (!force_offscreen && drawableWidth == FrameWidth && drawableHeight == FrameHeight
-                && Gl.DefaultFramebufferRGBA8()) {
+                && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
                 Release_Back_Target();
                 return 0;
         }
@@ -818,6 +846,16 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                         fprintf(stderr, "GlesDevice9: the rotated surface uses the direct path; its EGL "
                                 "default framebuffer is %s, so the final copy is not RGBA8\n",
                                 Gl.FramebufferFormat());
+                }
+                if (!defaultDepthUsable) {
+                        static bool reported = false;
+                        if (!reported) {
+                                reported = true;
+                                fprintf(stderr, "GlesDevice9: the rotated surface uses the direct path; its "
+                                        "EGL default framebuffer has depth %d/stencil %d but the bound "
+                                        "depth surface%s needs more\n", Gl.DepthBits(), Gl.StencilBits(),
+                                        defaultNeedsStencil ? " (with stencil)" : "");
+                        }
                 }
                 Release_Back_Target();
                 return 0;
@@ -930,6 +968,10 @@ void GlesDevice9::Release_Back_Target()
         BackTargetDepthKey = Gles_Owner();
         BackTargetWidth = BackTargetHeight = 0;
         BackTargetHasStencil = false;
+        // Present must not keep a target name that no longer exists.  Bind_Target records the new
+        // one; this only makes the gap between release and the next bind safe.
+        FrameBackTarget = 0;
+        FrameBackTargetKnown = false;
 }
 
 bool GlesDevice9::Bind_Target(std::string &refusal)
@@ -1046,6 +1088,42 @@ void GlesDevice9::Clear_Default_Colour()
         GlesApi &api = Gl.Api();
         api.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         api.Clear(GL_COLOR_BUFFER_BIT);
+        State.ColorMask((colourWrite & 0x1) != 0, (colourWrite & 0x2) != 0,
+                (colourWrite & 0x4) != 0, (colourWrite & 0x8) != 0);
+        Apply_Scissor_State();
+}
+
+void GlesDevice9::Clear_Default_Bars()
+{
+        if (!TargetPlacementKnown || TargetWidth <= 0 || TargetHeight <= 0) {
+                return;
+        }
+        const GlesRect placement = TargetPlacement;
+        const int placementRight = placement.X + placement.Width;
+        const int placementBottom = placement.Y + placement.Height;
+        if (placement.X <= 0 && placement.Y <= 0 && placementRight >= TargetWidth
+                && placementBottom >= TargetHeight) {
+                return;
+        }
+        const RenderUInt32 colourWrite = RenderStates[D3DRS_COLORWRITEENABLE];
+        GlesApi &api = Gl.Api();
+        State.BindFramebuffer(0);
+        State.ColorMask(true, true, true, true);
+        State.ScissorTest(true);
+        api.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        GlesRect bars[4];
+        Gles_Outside_Rects(placement, (int)TargetWidth, (int)TargetHeight, bars);
+        for (unsigned i = 0; i < 4; ++i) {
+                if (bars[i].empty()) {
+                        continue;
+                }
+                GLint sx = bars[i].X;
+                GLint sy = bars[i].Y;
+                GLsizei sw = bars[i].Width;
+                GLsizei sh = bars[i].Height;
+                Scissor_With_Rotation(sx, sy, sw, sh);
+                api.Clear(GL_COLOR_BUFFER_BIT);
+        }
         State.ColorMask((colourWrite & 0x1) != 0, (colourWrite & 0x2) != 0,
                 (colourWrite & 0x4) != 0, (colourWrite & 0x8) != 0);
         Apply_Scissor_State();
@@ -2210,8 +2288,53 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         State.ColorMask(true, true, true, true);
         State.DepthMask(true);
         State.StencilWriteMask(0xFF);
-        Apply_Scissor_State();
         GlesApi &api = Gl.Api();
+
+        // D3D9 clears the viewport, not the whole target, and clips each rectangle to the
+        // viewport.  The scissor test also affects Clear, so the clear region is the intersection
+        // of the requested rectangle, the viewport and the enabled scissor.  Clearing only the
+        // scissor (or the whole target) leaves stale pixels outside the viewport and paints over
+        // pixels D3D9 would leave alone.
+        auto clamp_rect = [&](long x1, long y1, long x2, long y2) -> GlesRect {
+                const long left = std::max<long>(0, x1);
+                const long top = std::max<long>(0, y1);
+                const long right = std::min<long>((long)FrameWidth, x2);
+                const long bottom = std::min<long>((long)FrameHeight, y2);
+                if (right <= left || bottom <= top) {
+                        return GlesRect();
+                }
+                return GlesRect((int)left, (int)top, (int)(right - left), (int)(bottom - top));
+        };
+        auto clear_region = [&](long x1, long y1, long x2, long y2) -> GlesRect {
+                if (!Gles_Viewport_Valid(Viewport.X, Viewport.Y, Viewport.Width, Viewport.Height)) {
+                        return GlesRect();
+                }
+                GlesRect region = clamp_rect(x1, y1, x2, y2);
+                const GlesRect viewport((int)Viewport.X, (int)Viewport.Y, (int)Viewport.Width,
+                        (int)Viewport.Height);
+                region = Gles_Intersect_Rect(region, viewport);
+                if (RenderStates[D3DRS_SCISSORTESTENABLE] != 0) {
+                        region = Gles_Intersect_Rect(region, clamp_rect(ScissorRect.x1, ScissorRect.y1,
+                                ScissorRect.x2, ScissorRect.y2));
+                }
+                return region;
+        };
+        auto apply_clear_region = [&](const GlesRect &region) -> bool {
+                if (region.empty()) {
+                        return false;
+                }
+                const GlesRect mapped = Map_Target_Rect(region);
+                if (mapped.empty()) {
+                        return false;
+                }
+                GLint sx = mapped.X;
+                GLint sy = mapped.Y;
+                GLsizei sw = mapped.Width;
+                GLsizei sh = mapped.Height;
+                State.ScissorTest(true);
+                Scissor_With_Rotation(sx, sy, sw, sh);
+                return true;
+        };
         const float red = (float)((color >> 16) & 0xFF) / 255.0f;
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
         const float blue = (float)(color & 0xFF) / 255.0f;
@@ -2232,32 +2355,21 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                 }
         }
         if (count == 0) {
-                api.Clear(bits);
-                Check_Gpu_Error("clear");
+                const GlesRect region = clear_region(0, 0, (long)FrameWidth, (long)FrameHeight);
+                if (apply_clear_region(region)) {
+                        api.Clear(bits);
+                        Check_Gpu_Error("clear");
+                }
         } else {
                 Resources->Collect_Dead();
-                State.ScissorTest(true);
                 for (unsigned i = 0; i < count; ++i) {
                         const D3DRECT &rect = rects[i];
-                        const int left = rect.x1 > 0 ? rect.x1 : 0;
-                        const int top = rect.y1 > 0 ? rect.y1 : 0;
-                        const int right = rect.x2 < (long)FrameWidth ? rect.x2 : (long)FrameWidth;
-                        const int bottom = rect.y2 < (long)FrameHeight ? rect.y2 : (long)FrameHeight;
-                        if (right <= left || bottom <= top) {
+                        const GlesRect region = clear_region(rect.x1, rect.y1, rect.x2, rect.y2);
+                        if (!apply_clear_region(region)) {
                                 continue;
                         }
-                        // D3D9 rects are top-left; glScissor is bottom-left.  Map the rect into the
-                        // actual target first so a scaled/letterboxed default framebuffer clears
-                        // the same place it draws.
-                        const GlesRect mapped = Map_Target_Rect(GlesRect(left, top, right - left, bottom - top));
-                        if (mapped.empty()) {
-                                continue;
-                        }
-                        GLint sx = mapped.X;
-                        GLint sy = mapped.Y;
-                        GLsizei sw = mapped.Width;
-                        GLsizei sh = mapped.Height;
-                        Scissor_With_Rotation(sx, sy, sw, sh);
+                        // D3D9 rects are top-left; apply_clear_region maps them into the actual
+                        // target before Scissor_With_Rotation flips the Y axis.
                         api.Clear(bits);
                         Check_Gpu_Error("clear");
                 }
@@ -2269,6 +2381,31 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         State.StencilWriteMask(stencilWrite);
         Apply_Scissor_State();
         return D3D_OK;
+}
+
+RenderResult GlesDevice9::SetRenderTarget(RenderUInt32 index, IDirect3DSurface9 *surface)
+{
+        const RenderResult result = PosixDevice9::SetRenderTarget(index, surface);
+        if (result == D3D_OK && index == 0 && surface != NULL) {
+                // D3D9 resets the scissor rectangle to the full render target when render target 0
+                // changes, just as it resets the viewport.  The base class already resets the
+                // viewport; leaving the old target's scissor here clips the next target's draws.
+                const PosixImage &image = static_cast<PosixSurface9 *>(surface)->image();
+                ScissorRect.x1 = 0;
+                ScissorRect.y1 = 0;
+                ScissorRect.x2 = (long)image.width();
+                ScissorRect.y2 = (long)image.height();
+        }
+        return result;
+}
+
+RenderResult GlesDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
+{
+        if (viewport == NULL
+                || !Gles_Viewport_Valid(viewport->X, viewport->Y, viewport->Width, viewport->Height)) {
+                return D3DERR_INVALIDCALL;
+        }
+        return PosixDevice9::SetViewport(viewport);
 }
 
 void GlesDevice9::Report_Context_Loss(const char *where)
@@ -2353,6 +2490,10 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 // The frame is the surface's size, but the last draw may still have been a render-to-
                 // texture pass.  Present always hands over the default framebuffer.
                 State.BindFramebuffer(0);
+                // D3D9 Clear is confined to the logical viewport.  On a rotated or otherwise fitted
+                // direct path, the area outside that viewport is outside the engine's target and
+                // would otherwise keep the previous frame.
+                Clear_Default_Bars();
         }
         if (presentTarget != 0) {
                 // The frame is not the surface's size: one scaled blit puts it on the default

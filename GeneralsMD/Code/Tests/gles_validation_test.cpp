@@ -58,6 +58,7 @@ static GLsizei g_lastDepthHeight = 0;
 static GLuint g_lastDepthRenderbuffer = 0;
 static unsigned g_renderbuffersGenerated = 0;
 static unsigned g_renderbuffersDeleted = 0;
+static unsigned g_framebuffersDeleted = 0;
 static unsigned char g_readback[16 * 16 * 4];
 
 static void Stub_Any() {}
@@ -86,6 +87,10 @@ static void Stub_GenRenderbuffers(GLsizei count, GLuint *names)
 static void Stub_DeleteRenderbuffers(GLsizei count, const GLuint *)
 {
         g_renderbuffersDeleted += (unsigned)count;
+}
+static void Stub_DeleteFramebuffers(GLsizei count, const GLuint *)
+{
+        g_framebuffersDeleted += (unsigned)count;
 }
 static void Stub_TexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)
 {
@@ -146,6 +151,7 @@ static GlesApi Make_Api()
         api.CompressedTexImage2D = &Stub_CompressedTexImage2D;
         api.DeleteTextures = &Stub_DeleteTextures;
         api.DeleteRenderbuffers = &Stub_DeleteRenderbuffers;
+        api.DeleteFramebuffers = &Stub_DeleteFramebuffers;
         api.CheckFramebufferStatus = &Stub_CheckFramebufferStatus;
         api.GetError = &Stub_GetError;
         api.GetString = &Stub_GetString;
@@ -662,6 +668,54 @@ static void Test_Borrowed_Depth()
         resources.Collect_Dead();
 }
 
+static void Test_Borrowed_Depth_Retired_With_Owner()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        g_renderbuffersGenerated = 0;
+        g_renderbuffersDeleted = 0;
+        g_framebuffersDeleted = 0;
+        g_lastDepthRenderbuffer = 0;
+        g_nextFramebufferStatus = GL_FRAMEBUFFER_COMPLETE;
+        PosixSurface9 *colourA = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *colourB = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colourA != NULL && colourB != NULL && depth != NULL,
+                "the borrowed-depth retirement resources are made");
+        if (colourA == NULL || colourB == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool created = true;
+        const GLuint ownerTarget = resources.Framebuffer(colourA, depth, 8, 8, refusal, &created);
+        const GLuint ownedDepth = g_lastDepthRenderbuffer;
+        check(ownerTarget != 0 && created, "the owner target creates a depth renderbuffer");
+        const GLuint borrowedTarget = resources.Framebuffer(colourB, depth, 8, 8, refusal, NULL,
+                ownedDepth, false);
+        check(borrowedTarget != 0, "the second target borrows the owner's renderbuffer");
+
+        colourA->Release();
+        resources.Collect_Dead();
+        check(g_renderbuffersDeleted == 1,
+                "the last owner retires the renderbuffer once the borrowing target is gone");
+        check(g_framebuffersDeleted == 2,
+                "retiring the depth also retires the framebuffer that borrowed it");
+
+        // The surface is still alive.  A new target must allocate fresh storage rather than reuse
+        // an FBO that names a deleted renderbuffer.
+        const GLuint rebuilt = resources.Framebuffer(colourB, depth, 8, 8, refusal);
+        check(rebuilt != 0, "a target can be rebuilt after its borrowed depth was retired");
+        check(g_lastDepthRenderbuffer != ownedDepth, "the rebuilt target has a new depth renderbuffer");
+
+        colourB->Release();
+        depth->Release();
+        resources.Collect_Dead();
+}
+
 static void Test_Unsupported_Depth_Format()
 {
         GlesApi api = Make_Api();
@@ -814,6 +868,7 @@ int main(int argc, char **argv)
         Test_Render_Target_Transitions();
         Test_Shared_Depth_Identity();
         Test_Borrowed_Depth();
+        Test_Borrowed_Depth_Retired_With_Owner();
         Test_Unsupported_Depth_Format();
         Test_Target_Geometry();
         Test_Flat_Primitive_Order();

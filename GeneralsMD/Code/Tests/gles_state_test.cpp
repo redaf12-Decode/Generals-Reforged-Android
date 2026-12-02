@@ -574,6 +574,24 @@ void test_reset_forgets_everything()
         expect_true(state.Cached_Calls() > 0, "the counters survive a reset");
 }
 
+// Uniform-block bindings are tracked separately from the packed Known bits.  A reset must forget
+// them too, or the first draw after a context loss skips glBindBufferBase and uses no constants.
+void test_reset_forgets_uniform_blocks()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.BindUniformBlock(0, 8);
+        expect(calls(CALL_BindBufferBase), 1, "the first uniform block binds");
+        state.BindUniformBlock(0, 8);
+        expect(calls(CALL_BindBufferBase), 1, "an unchanged uniform block is cached");
+
+        state.Reset();
+        reset_counters();
+        state.BindUniformBlock(0, 8);
+        expect(calls(CALL_BindBufferBase), 1, "a reset context rebinds the uniform block");
+}
+
 } // namespace
 
 void test_blend_factor_state()
@@ -608,6 +626,47 @@ void test_state_translation()
         bool depth = false;
         expect_true(Gles_Translate_DepthTest(D3DZB_TRUE, depth) && depth, "D3DZB_TRUE enables depth");
         expect_true(!Gles_Translate_DepthTest(D3DZB_USEW, depth), "the w-buffer mode is refused, not treated as depth");
+        unsigned depthBits = 0;
+        bool depthStencil = false;
+        expect_true(Gles_Depth_Format_Bits(D3DFMT_D16, depthBits, depthStencil)
+                        && depthBits == 16 && !depthStencil,
+                "D16 needs 16 depth bits and no stencil");
+        expect_true(Gles_Depth_Format_Bits(D3DFMT_D24X8, depthBits, depthStencil)
+                        && depthBits == 24 && !depthStencil,
+                "D24X8 needs 24 depth bits and no stencil");
+        expect_true(Gles_Depth_Format_Bits(D3DFMT_D24S8, depthBits, depthStencil)
+                        && depthBits == 24 && depthStencil,
+                "D24S8 needs 24 depth bits and stencil");
+        expect_true(!Gles_Depth_Format_Bits(D3DFMT_D32, depthBits, depthStencil),
+                "an unsupported depth format is not guessed");
+        const RenderUInt32 depthValues[] = { D3DCMP_NEVER, D3DCMP_LESS, D3DCMP_EQUAL, D3DCMP_LESSEQUAL,
+                D3DCMP_GREATER, D3DCMP_NOTEQUAL, D3DCMP_GREATEREQUAL, D3DCMP_ALWAYS };
+        const GLenum depthExpected[] = { GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL,
+                GL_GEQUAL, GL_ALWAYS };
+        for (unsigned i = 0; i < sizeof(depthValues) / sizeof(depthValues[0]); ++i) {
+                expect_true(Gles_Translate_DepthFunction(depthValues[i], value) && value == depthExpected[i],
+                        "every D3D depth comparison maps to its GLES comparison");
+        }
+        const RenderUInt32 stencilValues[] = { D3DSTENCILOP_KEEP, D3DSTENCILOP_ZERO,
+                D3DSTENCILOP_REPLACE, D3DSTENCILOP_INCRSAT, D3DSTENCILOP_DECRSAT,
+                D3DSTENCILOP_INVERT, D3DSTENCILOP_INCR, D3DSTENCILOP_DECR };
+        const GLenum stencilExpected[] = { GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT,
+                GL_INCR_WRAP, GL_DECR_WRAP };
+        for (unsigned i = 0; i < sizeof(stencilValues) / sizeof(stencilValues[0]); ++i) {
+                expect_true(Gles_Translate_StencilOperation(stencilValues[i], value)
+                                && value == stencilExpected[i],
+                        "every D3D stencil operation maps to its GLES operation");
+        }
+        const RenderUInt32 blendValues[] = { D3DBLEND_ZERO, D3DBLEND_ONE, D3DBLEND_SRCCOLOR,
+                D3DBLEND_INVSRCCOLOR, D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, D3DBLEND_DESTALPHA,
+                D3DBLEND_INVDESTALPHA, D3DBLEND_DESTCOLOR, D3DBLEND_INVDESTCOLOR, D3DBLEND_SRCALPHASAT };
+        const GLenum blendExpected[] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
+                GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR,
+                GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA_SATURATE };
+        for (unsigned i = 0; i < sizeof(blendValues) / sizeof(blendValues[0]); ++i) {
+                expect_true(Gles_Translate_BlendFactor(blendValues[i], value) && value == blendExpected[i],
+                        "every D3D blend factor maps to its GLES factor");
+        }
         expect_true(!Gles_Translate_AddressMode(D3DTADDRESS_BORDER, value), "border addressing is refused");
         expect_true(Gles_Translate_AddressMode(D3DTADDRESS_CLAMP, value) && value == GL_CLAMP_TO_EDGE,
                 "clamp addressing is translated");
@@ -675,6 +734,7 @@ int main()
         test_attribute_cache();
         test_binding_cache();
         test_reset_forgets_everything();
+        test_reset_forgets_uniform_blocks();
         test_blend_factor_state();
         test_state_translation();
         test_anisotropic_and_lod_sampler();

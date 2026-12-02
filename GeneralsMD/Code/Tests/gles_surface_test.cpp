@@ -86,12 +86,59 @@ void test_quarter_turn_transform()
                 "an empty rectangle stays empty");
 }
 
+void test_clear_region_intersection()
+{
+        expect_rect(Gles_Intersect_Rect(GlesRect(0, 0, 100, 100), GlesRect(20, 30, 40, 50)),
+                20, 30, 40, 50, "a contained rectangle is the intersection");
+        expect_rect(Gles_Intersect_Rect(GlesRect(0, 0, 50, 50), GlesRect(25, 25, 50, 50)),
+                25, 25, 25, 25, "overlapping rectangles meet at their shared corner");
+        expect(Gles_Intersect_Rect(GlesRect(0, 0, 10, 10), GlesRect(10, 0, 10, 10)).empty(),
+                "touching edges have no pixels");
+        expect(Gles_Intersect_Rect(GlesRect(0, 0, 10, 10), GlesRect(20, 20, 5, 5)).empty(),
+                "disjoint rectangles have no pixels");
+        expect(Gles_Intersect_Rect(GlesRect(), GlesRect(0, 0, 10, 10)).empty(),
+                "an empty input stays empty");
+        expect_rect(Gles_Intersect_Rect(GlesRect(-5, -5, 10, 10), GlesRect(0, 0, 10, 10)),
+                0, 0, 5, 5, "negative viewport coordinates are clipped by the target");
+        expect_rect(Gles_Intersect_Rect(GlesRect(0x7ffffff0, 0, 20, 20),
+                GlesRect(0x7ffffff8, 0, 20, 20)), 0x7ffffff8, 0, 12, 20,
+                "the intersection uses 64-bit edges and does not wrap");
+}
+
+void test_viewport_validation()
+{
+        expect(Gles_Viewport_Valid(0, 0, 2640, 1200), "the device's 2640x1200 viewport is valid");
+        expect(!Gles_Viewport_Valid(0, 0, 0, 1200), "a zero-width viewport is rejected");
+        expect(!Gles_Viewport_Valid(0, 0, 2640, 0), "a zero-height viewport is rejected");
+        expect(!Gles_Viewport_Valid(0x80000000u, 0, 10, 10), "an X outside GLint is rejected");
+        expect(!Gles_Viewport_Valid(0x7fffffffu, 0, 1, 10), "a right edge past GLint is rejected");
+        expect(!Gles_Viewport_Valid(0, 0x7fffffffu, 10, 1), "a bottom edge past GLint is rejected");
+        expect(Gles_Viewport_Valid(0x7ffffffeu, 0, 1, 1), "the last representable right edge is valid");
+}
+
+void test_outside_rectangles()
+{
+        GlesRect bars[4];
+        Gles_Outside_Rects(GlesRect(10, 20, 40, 30), 100, 100, bars);
+        expect_rect(bars[0], 0, 0, 100, 20, "the top bar spans the canvas above the placement");
+        expect_rect(bars[1], 0, 50, 100, 50, "the bottom bar spans the canvas below the placement");
+        expect_rect(bars[2], 0, 20, 10, 30, "the left bar covers the placement rows only");
+        expect_rect(bars[3], 50, 20, 50, 30, "the right bar covers the placement rows only");
+
+        Gles_Outside_Rects(GlesRect(0, 0, 100, 100), 100, 100, bars);
+        expect(bars[0].empty() && bars[1].empty() && bars[2].empty() && bars[3].empty(),
+                "a full placement has no bars");
+}
+
 } // namespace
 
 int main()
 {
         test_orientation_delta();
         test_quarter_turn_transform();
+        test_clear_region_intersection();
+        test_viewport_validation();
+        test_outside_rectangles();
         if (g_failures != 0) {
                 printf("%u of %u checks failed\n", g_failures, g_checks);
                 return 1;

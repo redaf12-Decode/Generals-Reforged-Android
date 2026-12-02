@@ -2895,3 +2895,264 @@ Not proved: that the Adreno 810 presents a correct menu, that the first draw is 
 that the RGB565 window represents the intended colours, or that every engine shader compiles.
 Initialization and the first submitted draw remain insufficient evidence. This audit does not
 declare the renderer fixed.
+
+## 19. RAW 9.7 — render states, framebuffer, rasterization and frame synchronization
+
+### 19.1 Scope, branch and reference
+
+This phase audits the path that runs after the first successful draw:
+
+- target branch: `Kilo/dist-code-link-fix`;
+- target revision before this phase: `e1c043e` (`fix(gles): harden texture uploads and sampler state`);
+- reference checkout: `/tmp/GeneralsZH-Android-Port` (the MYSOREZ D3D8 port, technical reference only);
+- no rendering code was changed by the RAW 1 audit; RAW 9.1–9.6 remain in the history.
+
+The reference is a D3D8 implementation. Its `d3d8gles.cpp`, `gles_pipeline.cpp`, `gles_dispatch.cpp`
+and `gles_thread.cpp` were read for the state rules and for the viewport clear behaviour. Its D3D8
+device and command dispatch were not transplanted into this D3D9 renderer.
+
+### 19.2 Files and dependency map
+
+The GLES render layer is under
+`GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/`:
+
+| File | Role | Main dependencies |
+| --- | --- | --- |
+| `PosixDevice9.h/.cpp` | D3D9 device base, render states, transforms, `SetRenderTarget`, `SetViewport`, `SetScissorRect`, present and reset contracts. | `Platform/D3D9Posix.h`, `PosixResources9.h`, `GlesDevice9`. |
+| `PosixDevice9Draw.cpp` | `Set_Default_States()`, draw submission and transform setup. | `PosixDevice9`, `GlesDevice9`. |
+| `GlesDevice9.h/.cpp` | GLES device: context lifecycle, `Back_Target`, `Bind_Target`, `Apply_State`, `Clear`, `Present`, `Gpu_Draw`, target geometry and rotation. | `GlesContext`, `GlesState`, `GlesResources`, `GlesShaders`, `GlesApi`, SDL3. |
+| `GlesState.h/.cpp` | Cached GL state and D3D9→GLES state translation (blend, depth, stencil, cull, masks, viewport, scissor, samplers). | `GlesApi`. |
+| `GlesResources.h/.cpp` | Texture/buffer/FBO/depth-renderbuffer caches, target construction, readback and blit targets. | `GlesState`, `GlesApi`, `GlesTexture`. |
+| `GlesApi.h/.cpp` | GLES entry-point table and required-procedure checks. | `GLES3/gl3.h`. |
+| `GlesContext.h/.cpp` | SDL3 GL context creation, EGLConfig attributes, swap interval, `Swap`. | SDL3. |
+| `GlesShaders.*`, `GlesProgramText.*` | Fixed-function GLSL generation, compile/link and uniform binding. | `ffshader`, `ffvertex`, `GlesApi`. |
+| `GlesViewport.h` | Pure target geometry: fit, scale, flip, rotation and clear-region arithmetic. | none. |
+| `GlesTexture.*` | D3D9 format to GLES storage mapping and CPU row packing. | `PosixImage`. |
+
+The runtime path traced is:
+
+`IDirect3DDevice9`/`PosixDevice9` call → `GlesDevice9` (`Ensure_Context`, `Bind_Target`,
+`Apply_State`, `Gpu_Draw`, `Clear`, `Present`) → `GlesResources` target/texture objects →
+`GlesShaders` GLSL program and `GlesState` cache → `GlesApi` GLES3 calls → SDL3/EGL default
+framebuffer or RGBA8 FBO → `SDL_GL_SwapWindow`.
+
+The supplied device reaches `ENGINE_READY` and `MAIN_LOOP`, and
+`FIRST_DRAW_SUBMITTED: submitted=1, refused=0`. That proves only that the first command reached the
+driver. It does not prove the viewport, scissor, clear, depth or present state was correct.
+
+### 19.3 Findings
+
+Each finding names the shipping function, the actual behaviour before this phase, the D3D9 contract,
+the visual mechanism, the evidence and confidence, the correction made, and the regression risk.
+
+#### F-9.7-01 — `Clear` cleared the scissor (or the whole target), not the viewport, and rect clears ignored both viewport and scissor
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Clear`. |
+| Actual before this phase | With `count == 0` the code called `Apply_Scissor_State()` and then `glClear`. With `count > 0` it clamped each `D3DRECT` only to `FrameWidth`/`FrameHeight`, mapped it and cleared it. It never intersected the clear with `Viewport`, and a rect clear never intersected with the enabled scissor. |
+| Expected D3D9 | `IDirect3DDevice9::Clear` clears the viewport, or the listed rectangles in the viewport. Rectangle coordinates are clipped to the viewport bounds. The scissor test also affects `Clear`. The effective clear area is therefore `requested rect ∩ viewport ∩ enabled scissor`. This supersedes the earlier note in §14 that treated the scissor as the only clear bound. |
+| Why it can cause the observed defect | A 3D viewport smaller than the target, or a UI pass after a 3D pass, leaves stale colour/depth/stencil outside the viewport or clears pixels D3D9 would preserve. A menu drawn after a sub-viewport frame can show old world pixels in the surrounding area; a rect clear can paint over a clipped region. The first full-frame clear usually has a full viewport, so this finding is not sufficient to explain every first-draw black screen, but it is a direct D3D9-parity defect. |
+| Evidence | Microsoft “Scissor Test (Direct3D 9)” says `SetRenderTarget` resets the scissor and that the scissor test affects `Clear`; the `IDirect3DDevice9::Clear` reference says rectangles are clipped to the viewport. Source inspection of the old branch. Confidence: high for the contract, high for the code mismatch, medium for how much of the device picture it explains. |
+| Proposed correction | Compute one clear region per call: clamp the requested rectangle to the target, intersect it with the D3D viewport, then intersect with the enabled D3D scissor. Map that region to the drawable/FBO and use it as the GL scissor for the `glClear`. Do the same for every rect. |
+| Implemented | Yes. `Clear` now has `clear_region`/`apply_clear_region` and uses them for both the full-viewport and rect paths. |
+| Regression risk | Medium. An engine path that relied on clearing a whole target while leaving a sub-viewport bound will now clear only the viewport, which is what Windows D3D9 does. The full-viewport/full-scissor path is unchanged. |
+
+#### F-9.7-02 — Changing render target 0 did not reset the scissor rectangle
+
+| Field | Value |
+| --- | --- |
+| Source | `PosixDevice9.cpp` `PosixDevice9::SetRenderTarget`; `GlesDevice9` inherited it without an override. |
+| Actual before this phase | The base method reset `Viewport` to the new target but left `ScissorRect` from the previous target. |
+| Expected D3D9 | `SetRenderTarget` resets the scissor rectangle to the full render target, analogous to the viewport reset. |
+| Why it can cause the observed defect | A 3D pass sets a scissor for its world viewport. The next target (a menu, a render-to-texture pass, or the back buffer) inherits the old rectangle. Everything outside it is clipped: menus can lose borders, text and icons; a full-screen UI can render only in the old 3D rectangle. |
+| Evidence | Microsoft “Scissor Test (Direct3D 9)” explicitly states the reset. The base method’s viewport reset but absent scissor reset is visible in `PosixDevice9.cpp`. Confidence: high. |
+| Proposed correction | Override `SetRenderTarget` in `GlesDevice9`; after the base succeeds for index 0 and a non-null surface, set `ScissorRect` to `(0, 0, image.width(), image.height())`. |
+| Implemented | Yes. |
+| Regression risk | Low. It restores the D3D9 default; callers that wanted a scissor set it after the target change, as on Windows. |
+
+#### F-9.7-03 — The direct default-framebuffer path accepted a default depth/stencil buffer that could not store the bound D3D9 depth surface
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Back_Target`; new helper `GlesDevice9::Default_Depth_Usable` and `GlesState.cpp` `Gles_Depth_Format_Bits`. |
+| Actual before this phase | The direct path was chosen when the drawable matched the logical size and `Gl.DefaultFramebufferRGBA8()` was true. It did not compare `Gl.DepthBits()`/`Gl.StencilBits()` with the format of the bound `DepthStencil`. A 565/444 EGL config can have no depth, a 16-bit depth buffer, or no stencil. A `D24S8` surface then rendered through the default framebuffer without a usable 24-bit depth or 8-bit stencil. |
+| Expected D3D9 | The device creates the depth/stencil surface requested by the presentation parameters or `SetDepthStencilSurface`. `D24S8` needs 24 depth bits and 8 stencil bits; `D16` needs 16 depth bits; `D24X8` needs 24 depth bits and no stencil. A default framebuffer that cannot hold that storage is not a valid substitute. |
+| Why it can cause the observed defect | Depth-tested 3D geometry draws in submission order or loses fragments; stencil-based effects/masking are wrong; menus that mix 3D and 2D can have holes or overdraw. It is silent: the draw is submitted and the first-draw counter still says success. |
+| Evidence | `GlesContext::Create` reads the actual EGLConfig attributes; the supplied device logs RGB565 and a 2390×1077 drawable. `Back_Target` only checked `DefaultFramebufferRGBA8`. New helper tests cover D16/D24X8/D24S8 requirements. Confidence: high for the mechanism, medium for how much of the Adreno picture it explains. |
+| Proposed correction | Query the bound depth surface’s `D3DSURFACE_DESC.Format`; map it to required depth/stencil bits; take the direct path only when the default framebuffer has at least that storage. Otherwise use the existing RGBA8 FBO with a private depth renderbuffer. If a rotated surface must use the direct path, log the mismatch once because a rotated offscreen blit is not available. |
+| Implemented | Yes. `Gles_Depth_Format_Bits` is shared by the device and tests. |
+| Regression risk | Medium. A device whose EGLConfig lacks depth now gets an FBO instead of a silently depth-less direct draw. The FBO path costs one blit per frame; a device that already has matching depth is unchanged. Rotated surfaces still have the direct-path limitation and only log it. |
+
+#### F-9.7-04 — Direct-path letterbox/pillarbox bars were never cleared
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Present`, `GlesDevice9::Clear_Default_Bars`; `GlesDevice9::Clear`. |
+| Actual before this phase | The FBO present path called `Clear_Default_Colour()` before the fitted blit, so bars were black. The direct path wrote only the fitted viewport (or the rotated fitted viewport) and did not clear the surrounding default-framebuffer area. Since D3D9 `Clear` is now correctly confined to the logical viewport, the bars are outside that clear and retain the previous frame. |
+| Expected D3D9 | The default framebuffer outside the logical back buffer is not part of the D3D9 target. A window that is larger than the target must not show stale pixels in that area. |
+| Why it can cause the observed defect | On a 2640×1200 logical target in a 2390×1077 drawable, or on a rotated surface, the bars can show the previous frame, a stale menu, or flicker. This is a visible composition defect even when every draw is correct. |
+| Evidence | `Back_Target` returns 0 for the rotated direct path and for an exact-size RGBA8 direct path; `Set_Target_Geometry(true)` produces a fitted `TargetPlacement`. The old `Present` only cleared bars in the `presentTarget != 0` branch. Confidence: high for the geometry, medium for the device picture. |
+| Proposed correction | In the direct path, after binding the default framebuffer, clear only the four rectangles outside `TargetPlacement` (top, bottom, left, right), using the same rotation transform as the drawable. Restore the D3D colour mask and scissor afterwards. |
+| Implemented | Yes. `Clear_Default_Bars` is called from `Present` when `presentTarget == 0`. |
+| Regression risk | Low. The bars are outside the engine’s logical target; clearing them black matches the existing FBO-present contract. A caller that intentionally draws into the bars through a non-D3D path is not part of this renderer. |
+
+#### F-9.7-05 — A deleted depth renderbuffer could leave a borrowing FBO naming the deleted name
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Release_Depth`, `GlesResources::Delete_Depth`; `GlesResources::Forget_Targets_With_Depth` was declared but not called by the deletion paths. |
+| Actual before this phase | `Forget_Targets_With_Depth` existed but `Release_Depth` erased the `Depths` entry and deleted the renderbuffer without retiring targets that had borrowed it. `Delete_Depth` did the same. The borrowing target’s FBO kept an attachment name that the driver could now reuse. |
+| Expected D3D9 | A depth surface’s lifetime is the D3D9 surface lifetime. Any framebuffer that borrowed that storage must be retired before the storage name is deleted or reused. |
+| Why it can cause the observed defect | A later render-to-texture or menu target can sample an incomplete FBO: black or corrupted output, or a driver error that is invisible in the first-draw log. The bug is timing-dependent, which matches intermittent menu corruption. |
+| Evidence | Source inspection of the unused `Forget_Targets_With_Depth`; new validation test creates an owner target, a borrowing target, releases the owner and asserts both framebuffers and the renderbuffer are retired exactly once. Confidence: high. |
+| Proposed correction | Call `Forget_Targets_With_Depth(name)` before erasing/deleting a depth resource in both `Release_Depth` and `Delete_Depth`. |
+| Implemented | Yes. |
+| Regression risk | Low to medium. A target that borrowed a depth resource is now recreated rather than reused after the owner dies; that is the only correct behaviour. Owned, reference-counted targets keep the existing sharing. |
+
+#### F-9.7-06 — `GlesState::Reset` forgot the packed `Known` bits but not the uniform-block bindings
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesState.cpp` `GlesState::Reset`; `GlesState::BindUniformBlock`. |
+| Actual before this phase | `Reset` cleared `Known`, texture/sampler maps and per-unit bindings, but `UniformBlockKnown`/`UniformBlockBuffer` are separate arrays and were left set. |
+| Expected D3D9 | A new GL context has no uniform-buffer bindings. The first draw after a context loss must issue `glBindBufferBase` again. |
+| Why it can cause the observed defect | After a surface/context recreation, a draw can skip the uniform block bind. Vertex/pixel constants then come from no buffer or the old buffer name, producing collapsed or wrongly transformed geometry, including UI quads. |
+| Evidence | The `Known`/`UniformBlockKnown` split is visible in `GlesState.h`; the new host test resets after a bind and asserts a second `BindBufferBase` is issued. Confidence: high for the cache bug, medium for how often the device loses the context. |
+| Proposed correction | Clear `UniformBlockKnown` and `UniformBlockBuffer` for every block in `Reset`. |
+| Implemented | Yes. |
+| Regression risk | Low. One extra bind per block after a real context reset; no change in the steady state. |
+
+#### F-9.7-07 — Invalid/zero viewports were accepted and then skipped, leaving the previous GL viewport active
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Apply_State`; new `GlesDevice9::SetViewport` override and `GlesViewport.h` `Gles_Viewport_Valid`. |
+| Actual before this phase | `Apply_State` returned early for a zero-width/height viewport without changing GL state. `PosixDevice9::SetViewport` accepted any `D3DVIEWPORT9`; a zero or oversized viewport could be recorded while the last valid GL viewport remained. |
+| Expected D3D9 | `SetViewport` rejects a zero-sized or otherwise invalid viewport; the device keeps the previous valid viewport. A draw must not silently use a different viewport than the D3D state records. |
+| Why it can cause the observed defect | A zero/invalid viewport during a resize or menu transition leaves the old viewport active while the engine believes a new one is set; UI and 3D can be clipped or scaled incorrectly. |
+| Evidence | The old `Apply_State` early return and the base `SetViewport` assignment; new pure tests cover zero, overflow and the valid 2640×1200 case. Confidence: high for the state divergence, medium for the device path. |
+| Proposed correction | Validate `X/Y/Width/Height` (non-zero, within `GLint`) in a `GlesDevice9::SetViewport` override and return `D3DERR_INVALIDCALL`; keep the `Apply_State` guard as a second line of defence. |
+| Implemented | Yes. |
+| Regression risk | Low. Callers that pass a zero viewport to disable drawing must use the D3D9 state they already use on Windows; D3D9 rejects it. |
+
+#### F-9.7-08 — A failed `glGenFramebuffers` in the blit helper was used as framebuffer 0
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesResources.cpp` `GlesResources::Blit_Target`. |
+| Actual before this phase | The generated framebuffer name was not checked. A zero result led to `State.BindFramebuffer(0)` and a `FramebufferTexture2D` call against the default framebuffer. |
+| Expected D3D9 | A failed framebuffer allocation is a failure; it must not be treated as a successful blit target. |
+| Why it can cause the observed defect | A failed blit leaves the default framebuffer’s attachment state disturbed or produces a GL error; later draws can be black or corrupted. |
+| Evidence | Source inspection; the sibling `Framebuffer` path already checks `entry.Framebuffer == 0`. Confidence: high. |
+| Proposed correction | Refuse with a named error when `glGenFramebuffers` returns 0. |
+| Implemented | Yes. |
+| Regression risk | Low. A driver failure becomes a named refusal instead of undefined state. |
+
+#### F-9.7-09 — Releasing the back target left the frame’s recorded target name live
+
+| Field | Value |
+| --- | --- |
+| Source | `GlesDevice9.cpp` `GlesDevice9::Release_Back_Target`. |
+| Actual before this phase | `Release_Back_Target` deleted the FBO/texture/depth and zeroed the back-target fields, but did not clear `FrameBackTarget`/`FrameBackTargetKnown`. |
+| Expected D3D9 | A released target must not be presented or blitted later. |
+| Why it can cause the observed defect | If the back target is released between a draw and `Present`, `Present` can use a stale name; the driver may treat it as an incomplete FBO or reuse the name, producing black or a previous frame. |
+| Evidence | Source inspection; `Reset` and `Present` both rely on `FrameBackTargetKnown`. Confidence: high for the lifetime hole, medium for triggering order. |
+| Proposed correction | Clear `FrameBackTarget` and `FrameBackTargetKnown` in `Release_Back_Target`; the next `Bind_Target` records the new target. |
+| Implemented | Yes. |
+| Regression risk | Low. The target is re-recorded on the next bind; no valid target is forgotten. |
+
+### 19.4 State-by-state audit
+
+| Area | Code path | Result of this phase |
+| --- | --- | --- |
+| Blend enable/factors/equations/constant colour | `GlesDevice9::Apply_State` → `GlesState::BlendEnabled`, `BlendFuncSeparate`, `BlendEquationSeparate`, `BlendColor`. | Mapping is complete; `BOTHSRCALPHA`/`BOTHINVSRCALPHA` duplicate the factor as GL requires. No new defect found. Added complete factor mapping tests. |
+| Depth enable/function/mask/range | `Apply_State` → `GlesState::DepthTest`, `DepthFunc`, `DepthMask`, `DepthRange`. | D3D comparison mapping is complete; `D3DZB_USEW` is refused, not guessed. Clear forces and restores depth writes. New direct-path depth-storage check is F-9.7-03. |
+| Stencil enable/function/reference/mask/ops/write mask | `Apply_State` → `GlesState::StencilTest`, `StencilFunc`, `StencilOp`, `StencilWriteMask`. | All eight D3D stencil operations map; `INCRSAT`/`DECRSAT` use `GL_INCR`/`GL_DECR`, wrapping ops use the wrap enums. Two-sided stencil remains a named refusal (pre-existing). Clear forces and restores the write mask. |
+| Rasterizer cull/front face/colour mask | `Apply_State` → `GlesState::CullFace`, `FrontFace`, `ColorMask`; flat shading reverses the primitive order. | D3D9 CW front faces map to GL CW; the flat-shading reversal keeps cull parity. No new defect found. |
+| Viewport | `GlesDevice9::SetViewport`, `Apply_State`, `Gles_Viewport_Valid`. | New validation and clear intersection; F-9.7-07. |
+| Scissor | `GlesDevice9::SetRenderTarget`, `SetScissorRect` (base), `Apply_Scissor_State`, `Clear`. | New target-change reset and clear intersection; F-9.7-01/02. |
+| Fog | `GlesDevice9::Apply_State` fog states and shader constants. | Reviewed; no new state translation defect in this phase. |
+| Texture stages | `GlesDevice9::Bind_Textures`, `GlesStageBindings`, `GlesState::TextureParameters`. | RAW 9.4/9.6 work remains; no new state-cache defect found here. |
+| Framebuffer/targets | `Back_Target`, `Bind_Target`, `GlesResources::Framebuffer`, `Depth_Renderbuffer`, `Blit_Target`, `Release_Depth`, `Delete_Depth`. | F-9.7-03/05/08/09. |
+| Clear | `GlesDevice9::Clear`, `Clear_Fresh_Target_Depth`, `Clear_Default_Colour`, `Clear_Default_Bars`. | F-9.7-01/04; write-mask forcing was already present and remains. |
+| Present/frame sync | `GlesDevice9::Present`, `GlesContext::Swap`, `Report_Frame_Target`. | The swap is one call per present; bars and target recording are now consistent. No new swap-order defect found. |
+| Transformed UI vertices/text/icons | `GlesShaders` 2D path, `GlesDevice9::Apply_State`, texture stages, scissor/clear. | The UI path inherits the clear/scissor/target fixes above; no separate UI-only defect was proven from the first-draw log. |
+
+### 19.5 RGB565, RGBA8888 and logical versus drawable dimensions
+
+The supplied log is not contradictory:
+
+- `GlesContext::Create` asks for RGBA8, but the driver chooses the EGLConfig. `GlesContext` records
+  the actual red/green/blue/alpha sizes and sets `DefaultFramebufferRGBA8` from those sizes. A
+  reported RGB565 window therefore means the default framebuffer is not RGBA8.
+- The engine’s 2640×1200 is the logical back-buffer size (`Parameters.BackBufferWidth/Height`).
+  SDL’s 2390×1077 is the drawable pixel size. They are different surfaces, not two answers to the
+  same question.
+- When the drawable differs from the logical size, `Back_Target` uses the RGBA8 FBO and `Present`
+  fits that FBO into the drawable. That preserves the engine’s RGBA8 colour until the final blit;
+  the final RGB565 default framebuffer can still band or drop alpha. It does not by itself produce
+  a black screen.
+- A rotated surface still takes the direct path because `glBlitFramebuffer` cannot rotate. On a
+  rotated RGB565 default framebuffer the frame is drawn directly into RGB565; that limitation is
+  **not fixed** in this phase and is recorded below.
+
+### 19.6 Comparison with the reference GLES port
+
+The reference’s D3D8 path in `/tmp/GeneralsZH-Android-Port` was used as a technical check:
+
+- its clear path computes an effective viewport and clears only that region, consistent with the
+  D3D9 viewport-clear contract in F-9.7-01;
+- its state layer invalidates cached state on a context change rather than relying on old bindings,
+  which supports the uniform-block reset in F-9.7-06;
+- its target/depth lifetime handling is D3D8-specific and was not copied. This repository keeps its
+  D3D9 `IDirect3DDevice9` interfaces, RGBA8 FBO fallback, target registry and `GlesState` cache.
+
+No D3D8 command dispatch, D3D8 device object or D3D8 shader path was transplanted.
+
+### 19.7 Source-level tests added (not executed in this phase)
+
+Per the phase rules, no local build or test run was performed. The following checks were added to
+the existing host tests and are intended to run in CI:
+
+- `gles_surface_test.cpp` — `test_clear_region_intersection`: contained, overlapping, touching,
+  disjoint, empty, negative-coordinate and 64-bit-edge intersections; `test_viewport_validation`:
+  zero width/height, `GLint` overflow and the device’s 2640×1200 viewport; `test_outside_rectangles`:
+  top/bottom/left/right letterbox bars and the no-bar full-placement case.
+- `gles_state_test.cpp` — `test_reset_forgets_uniform_blocks`: a reset context rebinds a uniform
+  block; `test_state_translation`: complete depth-comparison, stencil-operation, blend-factor and
+  depth-format requirement tables.
+- `gles_validation_test.cpp` — `Test_Borrowed_Depth_Retired_With_Owner`: the owner’s last release
+  retires the borrowing FBO and the renderbuffer exactly once, and a later target rebuild allocates
+  fresh depth storage.
+
+These tests exercise shipping code and pure rules; they are not a claim that the Adreno device now
+draws correctly. The existing test suites were not run in this phase.
+
+### 19.8 Remaining device-dependent findings — not declared fixed
+
+- **Rotated RGB565/444 direct path.** `Back_Target` still returns 0 for a rotated surface because
+  the present blit cannot rotate. If that default framebuffer is not RGBA8, the direct frame is
+  banded or loses alpha. A correct fix needs a rotated present shader or a rotated FBO resolve; it
+  is not implemented here.
+- **Rotated custom depth surface.** A custom depth target forces an offscreen target, and `Present`
+  refuses a rotated offscreen target. The direct path cannot supply a custom depth surface. This is
+  a named refusal, not a fixed path.
+- **Default depth mismatch on a rotated surface.** F-9.7-03 forces an FBO when the surface is not
+  rotated; on a rotated surface the direct path is still used and only logs the mismatch.
+- **No device capture.** The RGB565/RGBA8888 and 2390×1077/2640×1200 conclusions are from the
+  supplied log and source. A device capture must still record `GL_RENDERER`, the EGLConfig
+  attributes, `GL_VIEWPORT`, `GL_SCISSOR_BOX` and the final pixels.
+- **Two-sided stencil, user clip planes, point sprites, point scaling, non-solid fill and sRGB
+  write** remain named refusals from earlier phases. They are not silently emulated.
+- **Shader compilation failures** remain possible on a driver that rejects generated GLSL. The
+  first draw being submitted does not prove that every later program compiled or linked.
+
+### 19.9 Phase verdict
+
+The renderer is not declared fixed. This phase found and corrected concrete D3D9-parity defects in
+clear-region semantics, target-change scissor reset, default-depth selection, direct-path bar
+clearing, borrowed-depth lifetime, uniform-block invalidation, viewport validation, blit-target
+creation and stale frame-target recording. It also added source-level tests for those rules. The
+remaining rotated-surface and device-capture gaps are explicit, and no device screenshot or
+frame-by-frame capture was used to claim a visual fix.

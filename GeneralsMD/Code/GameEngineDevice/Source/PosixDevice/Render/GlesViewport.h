@@ -78,6 +78,48 @@ inline GlesRect Gles_Scale_Rect(const GlesRect &source, unsigned sourceWidth, un
         return GlesRect((int)destinationX1, (int)destinationY1, (int)width, (int)height);
 }
 
+/// The overlap of two top-left rectangles.  An empty result means the intersection has no pixels.
+inline GlesRect Gles_Intersect_Rect(const GlesRect &first, const GlesRect &second)
+{
+        if (first.empty() || second.empty()) {
+                return GlesRect();
+        }
+        const int64_t left = std::max<int64_t>(first.X, second.X);
+        const int64_t top = std::max<int64_t>(first.Y, second.Y);
+        const int64_t right = std::min<int64_t>((int64_t)first.X + first.Width,
+                (int64_t)second.X + second.Width);
+        const int64_t bottom = std::min<int64_t>((int64_t)first.Y + first.Height,
+                (int64_t)second.Y + second.Height);
+        if (right <= left || bottom <= top) {
+                return GlesRect();
+        }
+        return GlesRect((int)left, (int)top, (int)(right - left), (int)(bottom - top));
+}
+
+/// A D3D9 viewport must have pixels and its right/bottom edges must fit in GLint.  Zero-sized
+/// viewports are rejected by D3D9 and must not be turned into a driver call or a state change.
+inline bool Gles_Viewport_Valid(uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+{
+        const uint64_t limit = 0x7fffffffu;
+        if (width == 0 || height == 0 || x > limit || y > limit || width > limit || height > limit) {
+                return false;
+        }
+        return (uint64_t)x + width <= limit && (uint64_t)y + height <= limit;
+}
+
+/// The four rectangles outside `inside` in a `width` x `height` canvas: top, bottom, left, right.
+/// A rectangle can be empty; callers skip those.  Used for the default-framebuffer bars that D3D9's
+/// viewport-confined Clear cannot touch.
+inline void Gles_Outside_Rects(const GlesRect &inside, int width, int height, GlesRect rects[4])
+{
+        const int right = inside.X + inside.Width;
+        const int bottom = inside.Y + inside.Height;
+        rects[0] = GlesRect(0, 0, width, inside.Y);
+        rects[1] = GlesRect(0, bottom, width, height - bottom);
+        rects[2] = GlesRect(0, inside.Y, inside.X, inside.Height);
+        rects[3] = GlesRect(right, inside.Y, width - right, inside.Height);
+}
+
 /// D3D9's top-left rectangle to GL's bottom-left rectangle in a target of this height.
 inline GlesRect Gles_Flip_Rect_Y(const GlesRect &rectangle, int targetHeight)
 {

@@ -68,6 +68,8 @@ public:
                 RenderUInt32 stencil) override;
         RenderResult Present(const RenderRect *source, const RenderRect *dest, RenderWindow override_window,
                 const void *dirty_region) override;
+        RenderResult SetRenderTarget(RenderUInt32 index, IDirect3DSurface9 *surface) override;
+        RenderResult SetViewport(const D3DVIEWPORT9 *viewport) override;
         RenderResult Reset(D3DPRESENT_PARAMETERS *parameters) override;
         RenderResult GetRenderTargetData(IDirect3DSurface9 *render_target, IDirect3DSurface9 *dest) override;
         /// A render target's pixels are the framebuffer's until they are read back, so the base
@@ -92,6 +94,14 @@ private:
         /// Clears the default framebuffer to black before a scaled present writes a letterboxed frame,
         /// so the bars cannot retain the previous frame.
         void Clear_Default_Colour();
+        /// Clears only the letterbox/pillarbox bars around the direct-path frame.  A direct-path
+        /// frame is drawn straight into the default framebuffer, so D3D9's Clear (which is limited
+        /// to the logical viewport) never touches the bars.
+        void Clear_Default_Bars();
+        /// True when the EGL default framebuffer can hold the depth/stencil storage the bound D3D9
+        /// depth surface requires.  A 565/444 colour config can still have no depth, and a direct
+        /// draw then silently loses depth testing.
+        bool Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsStencil) const;
         /// Logs the logical back buffer, SDL window points, drawable pixels, viewport and target once
         /// per distinct combination.  A mismatch here is a scale/crop report, not a guess.
         void Report_Frame_Target();
