@@ -126,6 +126,48 @@ Gles_Owner Gles_Owner_Of(PosixSurface9 *surface)
         return Gles_Owner(dynamic_cast<const void *>(surface), surface->lifetime());
 }
 
+bool Gles_Depth_Key::operator==(const Gles_Depth_Key &other) const
+{
+        return Surface == other.Surface && Width == other.Width && Height == other.Height
+                && Format == other.Format && Stencil == other.Stencil;
+}
+
+bool Gles_Depth_Key::operator<(const Gles_Depth_Key &other) const
+{
+        if (Surface != other.Surface) {
+                return Surface < other.Surface;
+        }
+        if (Width != other.Width) {
+                return Width < other.Width;
+        }
+        if (Height != other.Height) {
+                return Height < other.Height;
+        }
+        if (Format != other.Format) {
+                return Format < other.Format;
+        }
+        return (Stencil ? 1 : 0) < (other.Stencil ? 1 : 0);
+}
+
+Gles_Depth_Key Gles_Depth_Key_Of(IDirect3DSurface9 *depth, unsigned width, unsigned height)
+{
+        Gles_Depth_Key key;
+        if (depth == NULL) {
+                return key;
+        }
+        PosixSurface9 *surface = static_cast<PosixSurface9 *>(depth);
+        key.Surface = surface_identity(surface);
+        key.Width = width;
+        key.Height = height;
+        key.Format = surface->image().format();
+        GLenum internalFormat = 0;
+        std::string ignored;
+        // An unsupported format still makes a key; Depth_Renderbuffer refuses it by name.  Stencil
+        // stays false in that case, which is what the format does not promise.
+        depth_storage_format(key.Format, internalFormat, key.Stencil, ignored);
+        return key;
+}
+
 bool GlesResources::Size_Multiply(size_t left, size_t right, size_t &result, std::string &refusal)
 {
         if (left != 0 && right > std::numeric_limits<size_t>::max() / left) {
@@ -211,7 +253,10 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         BufferFailures(0),
         UploadFailures(0),
         FramebufferCheckCount(0),
-        FramebufferFailureCount(0)
+        FramebufferFailureCount(0),
+        DepthCreated(0),
+        DepthReused(0),
+        DepthLines(0)
 {
         // The POSIX layer calls this back on whatever thread drops the last reference to a resource.  The
         // registry is a list, not one slot, so installing this listener cannot disable the SDL mirror's
@@ -862,8 +907,19 @@ GLuint GlesResources::Blit_Target(PosixImage &image, const Gles_Owner &owner, st
         return framebuffer;
 }
 
+void GlesResources::Depth_Line(const std::string &line)
+{
+        ++DepthLines;
+        // A target that fails and is rebuilt on every draw would otherwise print once per draw.  The
+        // first lines of a session name every transition; after that one in 256 still gets through,
+        // and the number dropped is reported with the session totals.
+        if (DepthLines <= 24 || (DepthLines % 256) == 0) {
+                fprintf(stderr, "%s\n", line.c_str());
+        }
+}
+
 GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned width, unsigned height,
-        std::string &refusal, bool *created, Gles_Owner &key, Gles_Owner &owner, bool &stencil)
+        std::string &refusal, bool *created, Gles_Depth_Key &key, Gles_Owner &owner, bool &stencil)
 {
         if (created != NULL) {
                 *created = false;
@@ -874,58 +930,54 @@ GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned widt
         }
         PosixSurface9 *surface = static_cast<PosixSurface9 *>(depth);
         const PosixImage &image = surface->image();
-        if (image.width() != width || image.height() != height) {
-                char why[160];
-                snprintf(why, sizeof(why),
-                        "the depth surface is %ux%u but the color target is %ux%u; GLES cannot attach a "
-                        "depth surface of a different size", image.width(), image.height(), width, height);
-                refusal = why;
-                return 0;
-        }
         GLenum internalFormat = 0;
         bool hasStencil = false;
         if (!depth_storage_format(image.format(), internalFormat, hasStencil, refusal)) {
                 return 0;
         }
-        key = surface_identity(surface);
+        // The D3D9 surface's own size is not part of the storage decision: Direct3D 9 lets a depth
+        // surface be larger than its render target, and GL cannot attach a larger renderbuffer, so
+        // the renderbuffer is made at the target size.  The size *is* part of the identity, because
+        // two targets of different sizes cannot share one renderbuffer.
+        key = Gles_Depth_Key_Of(depth, width, height);
         owner = Gles_Owner_Of(surface);
         if (!key.Valid()) {
                 refusal = "the depth surface has no stable identity";
                 return 0;
         }
-        std::map<Gles_Owner, DepthEntry>::iterator existing = Depths.find(key);
+        std::map<Gles_Depth_Key, DepthEntry>::iterator existing = Depths.find(key);
         if (existing != Depths.end()) {
                 DepthEntry &entry = existing->second;
                 if (!entry.OwnerAlive) {
                         refusal = "the depth surface that owned this renderbuffer has been destroyed";
                         return 0;
                 }
-                if (entry.Width != width || entry.Height != height || entry.Format != image.format()
-                        || entry.InternalFormat != internalFormat || entry.Stencil != hasStencil) {
-                        char why[192];
-                        snprintf(why, sizeof(why),
-                                "the depth surface's GLES storage is %ux%u format=0x%x stencil=%d, but this "
-                                "target needs %ux%u format=0x%x stencil=%d", entry.Width, entry.Height,
-                                (unsigned)entry.Format, entry.Stencil ? 1 : 0, width, height,
-                                (unsigned)image.format(), hasStencil ? 1 : 0);
-                        refusal = why;
-                        return 0;
-                }
                 ++entry.References;
+                ++DepthReused;
                 key = entry.Key;
                 owner = entry.Owner;
                 stencil = entry.Stencil;
-                fprintf(stderr, "GlesResources: depth surface %p lifetime=%llu reuses renderbuffer %u "
-                        "(%ux%u format=0x%x stencil=%d refs=%u)\n", key.Identity,
-                        (unsigned long long)key.Lifetime, entry.Renderbuffer, entry.Width, entry.Height,
-                        (unsigned)entry.Format, entry.Stencil ? 1 : 0, entry.References);
+                char line[640];
+                snprintf(line, sizeof(line),
+                        "GlesResources: depth surface %p lifetime=%llu reuses renderbuffer %u: target %ux%u "
+                        "depth-surface-image %ux%u format=0x%x stencil=%d refs=%u",
+                        key.Surface.Identity, (unsigned long long)key.Surface.Lifetime, entry.Renderbuffer,
+                        width, height, image.width(), image.height(), (unsigned)entry.Format,
+                        entry.Stencil ? 1 : 0, entry.References);
+                Depth_Line(line);
                 return entry.Renderbuffer;
         }
 
         GLuint renderbuffer = 0;
         Api.GenRenderbuffers(1, &renderbuffer);
         if (renderbuffer == 0) {
-                refusal = "the driver did not allocate a depth renderbuffer";
+                char why[320];
+                snprintf(why, sizeof(why),
+                        "the driver did not allocate a %ux%u depth renderbuffer for depth surface %p "
+                        "lifetime=%llu (image %ux%u format=0x%x stencil=%d)", width, height,
+                        key.Surface.Identity, (unsigned long long)key.Surface.Lifetime, image.width(),
+                        image.height(), (unsigned)image.format(), hasStencil ? 1 : 0);
+                refusal = why;
                 return 0;
         }
         Api.BindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
@@ -943,28 +995,35 @@ GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned widt
         entry.Key = key;
         entry.Owner = owner;
         Depths.insert(std::make_pair(key, entry));
+        ++DepthCreated;
         stencil = hasStencil;
         if (created != NULL) {
                 *created = true;
         }
-        fprintf(stderr, "GlesResources: depth surface %p lifetime=%llu made renderbuffer %u "
-                "(%ux%u format=0x%x stencil=%d refs=1)\n", key.Identity,
-                (unsigned long long)key.Lifetime, renderbuffer, width, height, (unsigned)image.format(),
-                hasStencil ? 1 : 0);
+        char line[640];
+        snprintf(line, sizeof(line),
+                "GlesResources: depth surface %p lifetime=%llu made renderbuffer %u: target %ux%u "
+                "depth-surface-image %ux%u format=0x%x stencil=%d refs=1",
+                key.Surface.Identity, (unsigned long long)key.Surface.Lifetime, renderbuffer, width, height,
+                image.width(), image.height(), (unsigned)image.format(), hasStencil ? 1 : 0);
+        Depth_Line(line);
         return renderbuffer;
 }
 
-void GlesResources::Release_Depth(const Gles_Owner &key)
+void GlesResources::Release_Depth(const Gles_Depth_Key &key)
 {
-        std::map<Gles_Owner, DepthEntry>::iterator it = Depths.find(key);
+        std::map<Gles_Depth_Key, DepthEntry>::iterator it = Depths.find(key);
         if (it == Depths.end()) {
                 return;
         }
         DepthEntry &entry = it->second;
         if (entry.References > 1) {
                 --entry.References;
-                fprintf(stderr, "GlesResources: depth renderbuffer %u released; %u reference(s) remain\n",
+                char line[256];
+                snprintf(line, sizeof(line),
+                        "GlesResources: depth renderbuffer %u released; %u reference(s) remain",
                         entry.Renderbuffer, entry.References);
+                Depth_Line(line);
                 return;
         }
         const GLuint name = entry.Renderbuffer;
@@ -973,12 +1032,15 @@ void GlesResources::Release_Depth(const Gles_Owner &key)
         Forget_Targets_With_Depth(name);
         Depths.erase(it);
         Api.DeleteRenderbuffers(1, &name);
-        fprintf(stderr, "GlesResources: depth renderbuffer %u deleted with its last reference\n", name);
+        char line[256];
+        snprintf(line, sizeof(line), "GlesResources: depth renderbuffer %u deleted with its last reference",
+                name);
+        Depth_Line(line);
 }
 
-bool GlesResources::Depth_Resource_Alive(const Gles_Owner &key) const
+bool GlesResources::Depth_Resource_Alive(const Gles_Depth_Key &key) const
 {
-        std::map<Gles_Owner, DepthEntry>::const_iterator it = Depths.find(key);
+        std::map<Gles_Depth_Key, DepthEntry>::const_iterator it = Depths.find(key);
         return it != Depths.end() && it->second.OwnerAlive;
 }
 
@@ -992,7 +1054,7 @@ bool GlesResources::Take_Depth_Clear(IDirect3DSurface9 *colour)
         if (!it->second.DepthKey.Valid()) {
                 return false;
         }
-        std::map<Gles_Owner, DepthEntry>::iterator depth = Depths.find(it->second.DepthKey);
+        std::map<Gles_Depth_Key, DepthEntry>::iterator depth = Depths.find(it->second.DepthKey);
         if (depth == Depths.end() || !depth->second.NeedsClear) {
                 return false;
         }
@@ -1000,9 +1062,9 @@ bool GlesResources::Take_Depth_Clear(IDirect3DSurface9 *colour)
         return true;
 }
 
-bool GlesResources::Take_Depth_Clear_Key(const Gles_Owner &key)
+bool GlesResources::Take_Depth_Clear_Key(const Gles_Depth_Key &key)
 {
-        std::map<Gles_Owner, DepthEntry>::iterator it = Depths.find(key);
+        std::map<Gles_Depth_Key, DepthEntry>::iterator it = Depths.find(key);
         if (it == Depths.end() || !it->second.NeedsClear) {
                 return false;
         }
@@ -1021,7 +1083,7 @@ void GlesResources::Delete_Target(TargetEntry &entry)
         entry.Width = 0;
         entry.Height = 0;
         entry.DepthSurface = NULL;
-        entry.DepthKey = Gles_Owner();
+        entry.DepthKey = Gles_Depth_Key();
         entry.DepthFormat = D3DFMT_UNKNOWN;
         entry.DepthNeedsClear = false;
         entry.ColourImage = NULL;
@@ -1057,16 +1119,21 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         if (surface->image().width() != width || surface->image().height() != height) {
                 // A colour attachment at a different size than the framebuffer is incomplete on
                 // every conformant driver; refuse it here instead of drawing into a half-made target.
-                refusal = "a render-target image whose size differs from the target";
+                char why[256];
+                snprintf(why, sizeof(why),
+                        "the render-target image is %ux%u but the target is %ux%u; GL requires them equal",
+                        surface->image().width(), surface->image().height(), width, height);
+                refusal = why;
                 return 0;
         }
         const bool needDepth = depth != NULL;
         const D3DFORMAT depthFormat = needDepth ? depthSurface->image().format() : D3DFMT_UNKNOWN;
-        // A depth registry key is the D3D9 surface object and its lifetime.  It is not derived from
-        // the size or format, so two colour targets that name the same surface necessarily share the
-        // same GLES renderbuffer.
-        Gles_Owner depthKey = (needDepth && borrowDepth == 0) ? surface_identity(depthSurface)
-                : Gles_Owner();
+        // The depth registry key is the D3D9 surface object, its lifetime and the target size the
+        // renderbuffer is made for.  Two colour targets of the same size that name the same surface
+        // share one renderbuffer; a target of another size gets its own, because GL requires the
+        // depth attachment to match the colour attachment exactly.
+        Gles_Depth_Key depthKey = (needDepth && borrowDepth == 0)
+                ? Gles_Depth_Key_Of(depthSurface, width, height) : Gles_Depth_Key();
         TargetEntry &entry = Targets[colour];
         // A target that previously had depth and now has none must rebuild too; otherwise the old
         // depth attachment stays and a "depth-less" target silently keeps testing against it.
@@ -1085,7 +1152,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 // Keep the one-shot clear request in step with the shared resource: another target
                 // may have cleared it since this target was built.
                 if (entry.DepthKey.Valid()) {
-                        std::map<Gles_Owner, DepthEntry>::const_iterator depth = Depths.find(entry.DepthKey);
+                        std::map<Gles_Depth_Key, DepthEntry>::const_iterator depth = Depths.find(entry.DepthKey);
                         entry.DepthNeedsClear = depth != Depths.end() && depth->second.NeedsClear;
                 } else {
                         entry.DepthNeedsClear = false;
@@ -1110,7 +1177,13 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                         if (depthSurface == NULL
                                 || depthSurface->image().width() != width
                                 || depthSurface->image().height() != height) {
-                                refusal = "a borrowed depth surface does not match the target dimensions";
+                                char why[256];
+                                snprintf(why, sizeof(why),
+                                        "a borrowed depth surface of %ux%u cannot be attached to a %ux%u target",
+                                        depthSurface != NULL ? depthSurface->image().width() : 0,
+                                        depthSurface != NULL ? depthSurface->image().height() : 0,
+                                        width, height);
+                                refusal = why;
                                 return 0;
                         }
                         newDepth = borrowDepth;
@@ -1124,7 +1197,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                         if (newDepth == 0) {
                                 return 0;
                         }
-                        std::map<Gles_Owner, DepthEntry>::const_iterator depthEntry = Depths.find(depthKey);
+                        std::map<Gles_Depth_Key, DepthEntry>::const_iterator depthEntry = Depths.find(depthKey);
                         depthEntryNeedsClear = depthEntry != Depths.end() && depthEntry->second.NeedsClear;
                         acquiredOwned = true;
                 }
@@ -1150,7 +1223,7 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
-        entry.DepthKey = acquiredOwned ? depthKey : Gles_Owner();
+        entry.DepthKey = acquiredOwned ? depthKey : Gles_Depth_Key();
         entry.BorrowedDepth = needDepth && !acquiredOwned ? borrowDepth : 0;
         entry.DepthRenderbuffer = needDepth ? newDepth : 0;
         entry.DepthOwner = needDepth ? depthOwner : Gles_Owner();
@@ -1166,9 +1239,23 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
                 ++FramebufferFailureCount;
-                char why[160];
-                snprintf(why, sizeof(why), "the framebuffer is incomplete (0x%x) at %ux%u with %s depth",
-                        status, width, height, needDepth ? "a" : "no");
+                // Name everything that decides the answer, so a refusal on a phone can be acted on
+                // without a second capture: both sizes, the depth storage, who owns it and whether
+                // this build created it.
+                char why[768];
+                snprintf(why, sizeof(why),
+                        "the framebuffer is incomplete (0x%x): target %ux%u colour-image %ux%u depth=%u "
+                        "depth-storage %ux%u format=0x%x stencil=%d depth-surface %p lifetime=%llu "
+                        "image %ux%u, depth %s",
+                        status, width, height, surface->image().width(), surface->image().height(),
+                        needDepth ? newDepth : 0, needDepth ? width : 0, needDepth ? height : 0,
+                        (unsigned)depthFormat, newStencil ? 1 : 0,
+                        needDepth ? depthOwner.Identity : NULL,
+                        needDepth ? (unsigned long long)depthOwner.Lifetime : 0ULL,
+                        needDepth ? depthSurface->image().width() : 0,
+                        needDepth ? depthSurface->image().height() : 0,
+                        !needDepth ? "none" : (acquiredOwned ? (depthCreatedHere ? "created" : "reused")
+                                : "borrowed"));
                 refusal = why;
                 Delete_Target(entry);
                 return 0;
@@ -1181,15 +1268,25 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         // the draw will actually use, once per target rebuild.
         unsigned references = 0;
         if (acquiredOwned) {
-                std::map<Gles_Owner, DepthEntry>::const_iterator depthEntry = Depths.find(depthKey);
+                std::map<Gles_Depth_Key, DepthEntry>::const_iterator depthEntry = Depths.find(depthKey);
                 if (depthEntry != Depths.end()) {
                         references = depthEntry->second.References;
                 }
         }
-        fprintf(stderr, "GlesResources: framebuffer %u complete %ux%u colour=%u depth=%u%s%s refs=%u\n",
+        char line[768];
+        snprintf(line, sizeof(line),
+                "GlesResources: framebuffer %u complete %ux%u colour=%u depth=%u%s%s refs=%u "
+                "depth-surface %p lifetime=%llu image %ux%u depth-storage %ux%u format=0x%x depth %s",
                 entry.Framebuffer, width, height, colourTexture, needDepth ? newDepth : 0,
                 needDepth ? (newStencil ? " with-stencil" : " depth-only") : " colour-only",
-                acquiredOwned ? " shared-depth" : (needDepth ? " borrowed-depth" : ""), references);
+                acquiredOwned ? " shared-depth" : (needDepth ? " borrowed-depth" : ""), references,
+                needDepth ? depthOwner.Identity : NULL,
+                needDepth ? (unsigned long long)depthOwner.Lifetime : 0ULL,
+                needDepth ? depthSurface->image().width() : 0,
+                needDepth ? depthSurface->image().height() : 0, width, height, (unsigned)depthFormat,
+                !needDepth ? "none" : (acquiredOwned ? (depthCreatedHere ? "created" : "reused")
+                        : "borrowed"));
+        fprintf(stderr, "%s\n", line);
         return entry.Framebuffer;
 }
 
@@ -1395,7 +1492,7 @@ void GlesResources::Release_Everything()
                 Delete_Target(target->second);
                 target = Targets.erase(target);
         }
-        std::map<Gles_Owner, DepthEntry>::iterator depth = Depths.begin();
+        std::map<Gles_Depth_Key, DepthEntry>::iterator depth = Depths.begin();
         while (depth != Depths.end()) {
                 Delete_Depth(depth->second);
                 depth = Depths.erase(depth);
@@ -1461,7 +1558,7 @@ void GlesResources::Collect_Dead()
                 // a back-buffer target can still hold the last reference, so mark the resource dead
                 // and let that release delete it.  Never leave a live record that a later target can
                 // attach to after its D3D9 owner died.
-                for (std::map<Gles_Owner, DepthEntry>::iterator depth = Depths.begin();
+                for (std::map<Gles_Depth_Key, DepthEntry>::iterator depth = Depths.begin();
                         depth != Depths.end(); ) {
                         if (depth->second.Owner == owner) {
                                 depth->second.OwnerAlive = false;

@@ -289,7 +289,9 @@ private:
         /// The shared depth renderbuffer attached to BackTarget.  It is registry-owned; this
         /// device holds one reference through BackTargetDepthKey and never deletes the name itself.
         GLuint BackTargetDepth;
-        Gles_Owner BackTargetDepthKey;
+        /// The surface, its lifetime and this target's size: the same depth surface used at another
+        /// size is a different renderbuffer, so the key has to carry the size.
+        Gles_Depth_Key BackTargetDepthKey;
         GLuint BackTargetColour;
         unsigned BackTargetWidth;
         unsigned BackTargetHeight;

@@ -526,6 +526,14 @@ GlesDevice9::~GlesDevice9()
                         " %u generations; cpu %.1f ms, swap %.1f ms over %u presents\n",
                         SurfaceCache.Refresh_Count(), EglQueries, SurfaceCache.Invalidation_Count(),
                         SurfaceGeneration, CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                // Depth storage: one renderbuffer per depth surface *and target size*, because GL
+                // cannot attach a larger one.  A created count that keeps growing over a session
+                // means targets are being rebuilt, not that the sizes are wrong.
+                if (Resources != NULL) {
+                        fprintf(stderr, "GlesDevice9: %u depth renderbuffers live, %u created, %u reused\n",
+                                Resources->Depth_Resource_Count(), Resources->Depth_Created_Count(),
+                                Resources->Depth_Reused_Count());
+                }
                 for (std::map<std::string, unsigned>::const_iterator it = Refusals.begin(); it != Refusals.end(); ++it) {
                         fprintf(stderr, "GlesDevice9:   refused %u: %s\n", it->second, it->first.c_str());
                 }
@@ -1019,9 +1027,10 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                 fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
                         "will rotate the FBO\n");
         }
-        Gles_Owner depthKey = depth != NULL
-                ? Gles_Owner(dynamic_cast<const void *>(depth), static_cast<PosixSurface9 *>(depth)->lifetime())
-                : Gles_Owner();
+        // The key names the surface, its lifetime and this target's size: the same depth surface used
+        // at two sizes is two renderbuffers, because GL requires the attachment to match the target.
+        Gles_Depth_Key depthKey = depth != NULL
+                ? Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight) : Gles_Depth_Key();
         const bool depthAlive = depth == NULL || (Resources != NULL && Resources->Depth_Resource_Alive(depthKey));
         if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight
                 && BackTargetGeneration == SurfaceGeneration && BackTargetDepthKey == depthKey
@@ -1069,7 +1078,7 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                         BackTargetDepth, BackTargetHasStencil ? " with-stencil" : " depth-only");
         } else {
                 BackTargetDepth = 0;
-                BackTargetDepthKey = Gles_Owner();
+                BackTargetDepthKey = Gles_Depth_Key();
                 BackTargetHasStencil = false;
         }
         State.BindFramebuffer(BackTarget);
@@ -1126,7 +1135,7 @@ void GlesDevice9::Release_Back_Target()
                 }
         }
         BackTarget = BackTargetDepth = BackTargetColour = 0;
-        BackTargetDepthKey = Gles_Owner();
+        BackTargetDepthKey = Gles_Depth_Key();
         BackTargetWidth = BackTargetHeight = 0;
         BackTargetGeneration = 0;
         BackTargetHasStencil = false;

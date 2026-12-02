@@ -68,6 +68,29 @@ grep -q 'Report_Diagnostics("shutdown")' "$RENDER/GlesDevice9.cpp" || {
 }
 echo "OK diagnostic integration points are present"
 
+# A depth attachment must match its colour attachment, while the engine binds a depth surface larger
+# than the target (Set_Render_Target(surface, true) attaches the 800x600 back-buffer depth to a
+# 512x512 target).  The renderbuffer is therefore keyed by the target size, and the surface's own
+# size is no longer a refusal.
+grep -q 'struct Gles_Depth_Key' "$RENDER/GlesResources.h" || {
+        echo "FAIL: GlesResources.h has no size-aware depth key"
+        exit 2
+}
+grep -q 'Gles_Depth_Key_Of' "$RENDER/GlesResources.cpp" || {
+        echo "FAIL: GlesResources does not build the size-aware depth key"
+        exit 2
+}
+grep -q 'Gles_Depth_Key_Of( depth, FrameWidth, FrameHeight )' "$RENDER/GlesDevice9.cpp" \
+        || grep -q 'Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight)' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: the back-buffer target does not key its depth by its own size"
+        exit 2
+}
+if grep -q 'GLES cannot attach a depth surface of a different size' "$RENDER/GlesResources.cpp"; then
+        echo "FAIL: the depth dimension refusal is still present"
+        exit 2
+fi
+echo "OK depth attachments are keyed by the target size"
+
 # The flat-shading and dither paths are device calls a host build cannot execute, but a source
 # assertion still catches an accidental disconnect between the helper and Gpu_Draw/Apply_State.
 grep -q 'GlesPrimitiveOrder::Rewrite' "$RENDER/GlesDevice9.cpp" || {

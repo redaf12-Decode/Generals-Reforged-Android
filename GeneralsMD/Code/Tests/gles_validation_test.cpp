@@ -570,14 +570,25 @@ static void Test_Render_Target_Transitions()
                 }
                 depthNoStencil->Release();
         }
-        PosixSurface9 *depthWrongSize = PosixSurface9::createStandalone(16, 16, D3DFMT_D24S8,
+        // Direct3D 9 lets a depth surface be larger than its render target (SetRenderTarget requires
+        // only >=), and the engine relies on it: Set_Render_Target(surface, true) attaches the back
+        // buffer's 800x600 depth to the 512x512 shadow and water targets.  GL needs the two sizes to
+        // be equal, so the renderbuffer is made at the target size and the surface's own size stops
+        // being a constraint.
+        PosixSurface9 *depthLarger = PosixSurface9::createStandalone(16, 16, D3DFMT_D24S8,
                 D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
-        check(depthWrongSize != NULL, "a wrongly sized depth surface is made");
-        if (depthWrongSize != NULL) {
-                check(resources.Framebuffer(colour, depthWrongSize, 8, 8, refusal) == 0,
-                        "a mismatched depth surface is refused, not replaced by a private buffer");
-                check(!refusal.empty(), "the dimension mismatch names its reason");
-                depthWrongSize->Release();
+        check(depthLarger != NULL, "a larger depth surface is made");
+        if (depthLarger != NULL) {
+                bool createdLarger = false;
+                check(resources.Framebuffer(colour, depthLarger, 8, 8, refusal, &createdLarger) != 0,
+                        "a depth surface larger than the target is attached, as Direct3D 9 allows");
+                check(createdLarger, "the first target at this size creates the renderbuffer");
+                check(g_lastDepthWidth == 8 && g_lastDepthHeight == 8,
+                        "the renderbuffer is made at the target size, not at the surface's size");
+                check(g_lastDepthInternal == GL_DEPTH24_STENCIL8
+                                && g_lastDepthAttachment == GL_DEPTH_STENCIL_ATTACHMENT,
+                        "the larger surface keeps its format and its stencil");
+                depthLarger->Release();
         }
         colour->Release();
         depthA->Release();
@@ -714,6 +725,181 @@ static void Test_Borrowed_Depth_Retired_With_Owner()
         colourB->Release();
         depth->Release();
         resources.Collect_Dead();
+}
+
+static void Test_Depth_Size_Key()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        g_renderbuffersGenerated = 0;
+        g_renderbuffersDeleted = 0;
+        PosixSurface9 *bigColour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *smallColour = PosixSurface9::createStandalone(4, 4, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(bigColour != NULL && smallColour != NULL && depth != NULL, "the size-key resources are made");
+        if (bigColour == NULL || smallColour == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool createdBig = false;
+        const GLuint big = resources.Framebuffer(bigColour, depth, 8, 8, refusal, &createdBig);
+        const GLuint bigDepth = g_lastDepthRenderbuffer;
+        check(big != 0 && createdBig, "the 8x8 target is complete and creates its depth");
+        bool createdSmall = true;
+        const GLuint small = resources.Framebuffer(smallColour, depth, 4, 4, refusal, &createdSmall);
+        const GLuint smallDepth = g_lastDepthRenderbuffer;
+        check(small != 0 && small != big, "the 4x4 target is complete with its own framebuffer");
+        check(createdSmall, "a second target size creates its own renderbuffer");
+        check(smallDepth != bigDepth, "two target sizes never share one depth renderbuffer");
+        check(g_lastDepthWidth == 4 && g_lastDepthHeight == 4, "the 4x4 renderbuffer is 4x4");
+        check(resources.Depth_Resource_Count() == 2, "one depth resource per target size");
+        check(resources.Depth_Created_Count() == 2 && resources.Depth_Reused_Count() == 0,
+                "both renderbuffers were created, none reused yet");
+
+        // Returning to the first size reuses its renderbuffer: the key is the size, not the order.
+        const unsigned generated = g_renderbuffersGenerated;
+        bool createdAgain = true;
+        check(resources.Framebuffer(bigColour, depth, 8, 8, refusal, &createdAgain) == big,
+                "the 8x8 target is still cached");
+        check(!createdAgain && g_renderbuffersGenerated == generated,
+                "no third renderbuffer is allocated for a size that already exists");
+
+        // A different colour target at the same size shares the renderbuffer.
+        PosixSurface9 *secondBig = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(secondBig != NULL, "a second 8x8 colour target is made");
+        if (secondBig != NULL) {
+                bool createdSecond = true;
+                check(resources.Framebuffer(secondBig, depth, 8, 8, refusal, &createdSecond) != 0,
+                        "a second 8x8 target is complete");
+                check(!createdSecond && g_lastDepthRenderbuffer == bigDepth,
+                        "the same size shares the same renderbuffer");
+                check(resources.Depth_Reused_Count() == 1, "the shared renderbuffer is counted as reused");
+                secondBig->Release();
+                resources.Collect_Dead();
+        }
+        check(resources.Depth_Resource_Count() == 2, "releasing one 8x8 target keeps both sizes' depth");
+
+        // A renderbuffer lives while a target references it.  The last 8x8 target goes first, so the
+        // 4x4 storage must survive it and only go with its own target.
+        bigColour->Release();
+        resources.Collect_Dead();
+        check(resources.Depth_Resource_Count() == 1, "the 4x4 target's depth outlives the 8x8 target");
+        smallColour->Release();
+        resources.Collect_Dead();
+        check(resources.Depth_Resource_Count() == 0, "the last target retires the last depth");
+        check(g_renderbuffersDeleted == 2, "each size's renderbuffer is deleted exactly once");
+        depth->Release();
+        resources.Collect_Dead();
+        check(g_renderbuffersDeleted == 2, "the depth surface's own release deletes nothing twice");
+}
+
+static void Test_Depth_Clear_Per_Size()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixSurface9 *bigColour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *smallColour = PosixSurface9::createStandalone(4, 4, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(bigColour != NULL && smallColour != NULL && depth != NULL, "the clear resources are made");
+        if (bigColour == NULL || smallColour == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool createdBig = false;
+        check(resources.Framebuffer(bigColour, depth, 8, 8, refusal, &createdBig) != 0 && createdBig,
+                "the 8x8 target creates its depth");
+        check(resources.Take_Depth_Clear(bigColour), "the 8x8 target's new depth is cleared once");
+        check(!resources.Take_Depth_Clear(bigColour), "the 8x8 clear request is consumed");
+
+        bool createdSmall = false;
+        check(resources.Framebuffer(smallColour, depth, 4, 4, refusal, &createdSmall) != 0 && createdSmall,
+                "the 4x4 target creates its own depth");
+        check(resources.Take_Depth_Clear(smallColour), "the 4x4 target's new depth is cleared once");
+        check(!resources.Take_Depth_Clear(smallColour), "the 4x4 clear request is consumed");
+        // Building a second size must not re-arm the first: a shared depth is cleared when it is
+        // made, never on every target switch.
+        check(!resources.Take_Depth_Clear(bigColour), "the other size's clear was not re-armed");
+
+        bigColour->Release();
+        smallColour->Release();
+        depth->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Color_Only_Target()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixSurface9 *colour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colour != NULL, "the colour-only target is made");
+        if (colour == NULL) {
+                return;
+        }
+        std::string refusal;
+        g_lastDepthRenderbuffer = 0xffffu;
+        const GLuint target = resources.Framebuffer(colour, NULL, 8, 8, refusal);
+        check(target != 0, "a colour-only target is complete");
+        check(g_lastDepthRenderbuffer == 0xffffu, "a colour-only target attaches no depth renderbuffer");
+        check(!resources.Take_Depth_Clear(colour), "a colour-only target has no depth to clear");
+        check(resources.Depth_Resource_Count() == 0, "a colour-only target makes no depth resource");
+        colour->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Depth_Surface_Lifetime()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        g_renderbuffersGenerated = 0;
+        g_renderbuffersDeleted = 0;
+        PosixSurface9 *colour = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(colour != NULL && depth != NULL, "the lifetime resources are made");
+        if (colour == NULL || depth == NULL) {
+                return;
+        }
+        std::string refusal;
+        bool created = false;
+        const GLuint first = resources.Framebuffer(colour, depth, 8, 8, refusal, &created);
+        const GLuint firstDepth = g_lastDepthRenderbuffer;
+        check(first != 0 && created, "the target creates its depth");
+        check(resources.Depth_Resource_Count() == 1, "one depth resource is live");
+
+        depth->Release();
+        resources.Collect_Dead();
+        check(resources.Depth_Resource_Count() == 0, "the destroyed surface retires its renderbuffer");
+        check(g_renderbuffersDeleted == 1, "the renderbuffer is deleted exactly once");
+
+        // A new surface must not inherit the dead one's storage, even if the allocator reuses the
+        // address: the key carries the surface's lifetime.
+        PosixSurface9 *fresh = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+        check(fresh != NULL, "a replacement depth surface is made");
+        if (fresh != NULL) {
+                bool createdFresh = false;
+                check(resources.Framebuffer(colour, fresh, 8, 8, refusal, &createdFresh) != 0,
+                        "the colour target can attach the new surface");
+                check(createdFresh && g_lastDepthRenderbuffer != firstDepth,
+                        "the new surface gets a new renderbuffer, not the dead one's");
+                fresh->Release();
+        }
+        colour->Release();
+        resources.Collect_Dead();
+        check(g_renderbuffersDeleted == 2, "the replacement renderbuffer is deleted once");
 }
 
 static void Test_Unsupported_Depth_Format()
@@ -867,6 +1053,10 @@ int main(int argc, char **argv)
         Test_Resources_And_Targets();
         Test_Render_Target_Transitions();
         Test_Shared_Depth_Identity();
+        Test_Depth_Size_Key();
+        Test_Depth_Clear_Per_Size();
+        Test_Color_Only_Target();
+        Test_Depth_Surface_Lifetime();
         Test_Borrowed_Depth();
         Test_Borrowed_Depth_Retired_With_Owner();
         Test_Unsupported_Depth_Format();
