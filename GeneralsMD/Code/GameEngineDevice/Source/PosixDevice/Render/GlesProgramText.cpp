@@ -257,8 +257,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         }
 
         // Outputs, at the locations sdl3target.h gives each semantic.
-        append(text, "layout(location = %u) out vec4 vDiffuse;\n", LOC_DIFFUSE);
-        append(text, "layout(location = %u) out vec4 vSpecular;\n", LOC_SPECULAR);
+        // RAW 7.3: flat shading marks the colour varyings as flat (provoking-vertex, no
+        // interpolation).  Texture coordinates and fog stay interpolated.
+        if (description.FlatShading) {
+                append(text, "layout(location = %u) flat out vec4 vDiffuse;\n", LOC_DIFFUSE);
+                append(text, "layout(location = %u) flat out vec4 vSpecular;\n", LOC_SPECULAR);
+        } else {
+                append(text, "layout(location = %u) out vec4 vDiffuse;\n", LOC_DIFFUSE);
+                append(text, "layout(location = %u) out vec4 vSpecular;\n", LOC_SPECULAR);
+        }
         for (unsigned stage = 0; stage < MAXIMUM_VERTEX_STAGES; ++stage) {
                 append(text, "layout(location = %u) out vec2 vTexCoord%u;\n", LOC_TEX0 + stage, stage);
         }
@@ -508,8 +515,15 @@ bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std:
         append(text, "    vec4 AlphaReference;\n");
         append(text, "};\n\n");
 
-        append(text, "layout(location = %u) in vec4 vDiffuse;\n", LOC_DIFFUSE);
-        append(text, "layout(location = %u) in vec4 vSpecular;\n", LOC_SPECULAR);
+        // RAW 7.3: flat shading marks the colour varyings as flat (provoking-vertex, no
+        // interpolation).  Texture coordinates and fog stay interpolated.
+        if (description.FlatShading) {
+                append(text, "layout(location = %u) flat in vec4 vDiffuse;\n", LOC_DIFFUSE);
+                append(text, "layout(location = %u) flat in vec4 vSpecular;\n", LOC_SPECULAR);
+        } else {
+                append(text, "layout(location = %u) in vec4 vDiffuse;\n", LOC_DIFFUSE);
+                append(text, "layout(location = %u) in vec4 vSpecular;\n", LOC_SPECULAR);
+        }
         for (unsigned stage = 0; stage < MAXIMUM_COMBINER_STAGES; ++stage) {
                 append(text, "layout(location = %u) in vec2 vTexCoord%u;\n", LOC_TEX0 + stage, stage);
         }

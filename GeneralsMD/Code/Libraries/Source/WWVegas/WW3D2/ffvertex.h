@@ -102,6 +102,10 @@ struct VertexPipelineDescription
 	bool LightingEnabled;
 	bool SpecularEnabled;
 
+	// D3DRS_SHADEMODE: D3DSHADE_GOURAUD (smooth interpolation) or D3DSHADE_FLAT (provoking-vertex
+	// colour).  Written into the program key so flat and Gouraud draws get separate cache entries.
+	bool FlatShading = false;
+
 	// D3DRS_LOCALVIEWER, whose Direct3D 9 default is TRUE and which the engine never turns off: the
 	// specular halfway vector is taken towards the vertex's own direction to the eye rather than the
 	// fixed (0, 0, 1).  Only a lit, specular program reads it.  Initialised here for a caller that fills

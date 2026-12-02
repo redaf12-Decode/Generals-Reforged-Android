@@ -44,6 +44,7 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
         put_u32(key, fvf);
         put_flag(key, lighting);
         put_flag(key, description.SpecularEnabled);
+        put_flag(key, description.FlatShading);
         put_flag(key, description.ColourVertexEnabled);
 
         const unsigned stages = description.StageCount < MAXIMUM_VERTEX_STAGES
@@ -127,6 +128,7 @@ void put_combiner_description(GlesProgramKey &key, const CombinerDescription &de
                 put_u32(key, (unsigned)source.ResultArgument);
         }
         put_flag(key, description.SpecularAdd);
+        put_flag(key, description.FlatShading);
         put_pipeline(key, description.PixelPipeline, false);
 }
 

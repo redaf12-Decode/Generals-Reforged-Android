@@ -220,6 +220,7 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 	}
 	description.PixelPipeline.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.SpecularAdd = RenderStates[D3DRS_SPECULARENABLE] != 0;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD;
 
 	if (Stage_Ends_Cascade(0)) {
 		// No texturing: D3D9 draws the diffuse colour and its alpha.  The generator ends its chain at a
@@ -287,6 +288,7 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 	description.HemiAmbient = HemiAmbient && !SunActive && description.LightingEnabled;
 	description.SpecularEnabled = RenderStates[D3DRS_SPECULARENABLE] != 0;
 	description.LocalViewer = RenderStates[D3DRS_LOCALVIEWER] != 0;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD;
 	description.ColourVertexEnabled = RenderStates[D3DRS_COLORVERTEX] != 0;
 	const bool colour_vertex = description.ColourVertexEnabled;
 	description.DiffuseMaterialSource = material_source(RenderStates[D3DRS_DIFFUSEMATERIALSOURCE], FVF, colour_vertex);

@@ -906,10 +906,8 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "a non-solid fill mode (D3DFILL_POINT/WIREFRAME has no GLES equivalent)";
                 return false;
         }
-        if (state[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD) {
-                refusal = "flat shading (GLES fixed-function interpolation is Gouraud only)";
-                return false;
-        }
+        // RAW 7.3: flat shading is now implemented with flat-qualified varyings; Gouraud remains
+        // the default and flat is a separate program-key entry.
         if (state[D3DRS_CLIPPING] == 0) {
                 refusal = "D3DRS_CLIPPING disabled (GLES has no per-draw clip toggle)";
                 return false;
