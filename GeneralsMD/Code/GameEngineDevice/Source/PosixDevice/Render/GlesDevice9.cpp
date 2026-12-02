@@ -1122,6 +1122,7 @@ void GlesDevice9::Report_Context_Ready(const char *how)
 void GlesDevice9::Refuse(const std::string &reason)
 {
         Refuse_Draw(reason);
+        ++Refusals[reason];
         Milestones.Refused();
         GlesMilestone line;
         if (Milestones.Refusal(reason, Current_Frame(), Milestones.Counters(), &line)) {

@@ -1701,6 +1701,31 @@ if(ZH_PLATFORM_POSIX)
     endif()
   endif()
 
+  # RAW 7.6: host tests for the GLES backend - pure logic, no GL, no device.
+  add_executable(gles_program_cache_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_program_cache_test.cpp)
+  target_link_libraries(gles_program_cache_selfcheck PRIVATE test_harness ffshader ffvertex)
+  target_include_directories(gles_program_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_program_cache_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_program_cache_selfcheck COMMAND gles_program_cache_selfcheck)
+
+  add_executable(gles_state_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_state_test.cpp)
+  target_link_libraries(gles_state_selfcheck PRIVATE test_harness ffshader ffvertex)
+  target_include_directories(gles_state_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_state_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_state_selfcheck COMMAND gles_state_selfcheck)
+
+  add_executable(gles_stage_bindings_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_stage_bindings_test.cpp)
+  target_link_libraries(gles_stage_bindings_selfcheck PRIVATE test_harness)
+  target_include_directories(gles_stage_bindings_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_stage_bindings_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_stage_bindings_selfcheck COMMAND gles_stage_bindings_selfcheck)
+
+  add_executable(gles_texcoord_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_texcoord_test.cpp)
+  target_link_libraries(gles_texcoord_selfcheck PRIVATE test_harness ffvertex)
+  target_include_directories(gles_texcoord_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_texcoord_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_texcoord_selfcheck COMMAND gles_texcoord_selfcheck)
+
   # The one name the rest of the build links: the selected backend, never both.
   add_library(d3d9_backend INTERFACE)
   if(ZH_RENDERER_GLES_ONLY)
