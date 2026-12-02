@@ -226,3 +226,41 @@ Written, not run here (no JDK in this environment):
 - A build, a CMake configure, an emulator or a device.
 - A JDK, so the Java host tests could not be run.
 - The device's `Options.ini` and its display table.
+
+---
+
+## 11. Phase record
+
+1. **Original problem.** The launcher's resolution setting "Automatic" was recorded while the
+   engine drew an 800x600 back buffer on a 2390x1077 drawable.
+2. **Root cause confirmed by reading.** Automatic produced no `-xres`/`-yres` at all, so the engine
+   kept `Options.ini`'s `Resolution` — written for *any* accepted display change, VSync included —
+   and, on a phone that had never written one, `GlobalData`'s 800x600 (`§3`). The GLES device
+   builds the size it is given; nothing in the renderer chooses 800x600.
+3. **Changes made.** Automatic is now `-xres auto -yres auto`, a pair, resolved once at the end of
+   `parseCommandLine` (`applyResolutionRequest`) from the display's own pixels through the new
+   `displayResolution`; the rule lives in `ResolutionRequest.h`; a failed display lookup says so
+   and keeps the previous size instead of silently using 800x600 (`§5`).
+4. **Files modified.** `Common/ResolutionRequest.h` (new), `Common/CommandLine.cpp`,
+   `Common/Monitors.h`, `LaunchArguments.java`, `Tests/android-storage/StorageTests.java`,
+   `Tests/test_resolution_request.cpp` (new), `GeneralsMD/Code/CMakeLists.txt` (test target),
+   `docs/gles/repair/RAW-04-RESOLUTION.md`.
+5. **Files deliberately left unchanged.** `GlobalData`'s defaults and the Options screen;
+   `W3DDisplay`/`WW3D`/`D3DPRESENT_PARAMETERS`; the GLES device's size handling; no clamp, no
+   preset, no fallback to the drawable size (`§6`).
+6. **Static verification performed.** The whole path read end to end (`§2`); the resolver's rule
+   exercised by a host test.
+7. **Tests added.** `test_resolution_request.cpp` — eight cases — **compiled with
+   `g++ -std=c++17 -Wall -Wextra` and run: 8 tests, 46 checks, 0 failed** (`§7`). The Java storage
+   test was updated but not run: this environment has no JDK.
+8. **Device-only verification required.** That Automatic reports the panel's own size in
+   `render size auto, the display's own WxH` and draws at it, and that the drawable and the back
+   buffer then agree (`§8`).
+9. **Items that could not be completed.** The Java host test was not executed; the density
+   question (R13) cannot be settled without the phone's log.
+10. **Known regressions or remaining risks.** R13 (if Android reports display bounds already in
+    pixels, the density multiplication could over-size the back buffer), R14 (the back buffer does
+    not follow a later drawable change), R15 (Java test unrun).
+11. **Commit SHA.** `3cde3fd` — `fix(gles): negotiate the render size from the launcher`.
+
+Status: **STATICALLY_REVIEWED**.

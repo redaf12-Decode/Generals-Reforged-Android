@@ -203,6 +203,11 @@ public:
         /// Renderbuffers this library has made, and times it handed out one that already existed.
         unsigned Depth_Created_Count() const { return DepthCreated; }
         unsigned Depth_Reused_Count() const { return DepthReused; }
+        /// The size of the storage the registry holds for this key - what the renderbuffer was
+        /// allocated with, which is the target's size and not the D3D9 surface's.  False when the
+        /// registry holds no live renderbuffer for the key, so a diagnostic can say "none" rather
+        /// than infer a size from the target it is drawing into.
+        bool Depth_Storage_Size(const Gles_Depth_Key &key, unsigned &width, unsigned &height) const;
         /// False after the D3D9 surface that owned this depth resource was destroyed.  A target must
         /// release and rebuild rather than draw through a resource whose owner is gone.
         bool Depth_Resource_Alive(const Gles_Depth_Key &key) const;

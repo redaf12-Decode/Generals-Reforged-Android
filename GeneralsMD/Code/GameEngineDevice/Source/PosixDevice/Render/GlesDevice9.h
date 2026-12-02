@@ -312,6 +312,13 @@ private:
         /// sample read this rather than asking for a new target after the draws.
         GLuint FrameBackTarget;
         bool FrameBackTargetKnown;
+        /// The depth storage the frame's target uses: the D3D9 surface, the target size, the format
+        /// and stencil, exactly the registry key.  Invalid means the target has no depth attachment;
+        /// the EGL default framebuffer's own depth is not a registry entry and is reported as such.
+        Gles_Depth_Key FrameDepthKey;
+        /// How many times an existing back-buffer target had to be released and made again.  A target
+        /// rebuilt every frame is the resource churn RAW 01 removed, made countable.
+        unsigned BackTargetRebuilds;
 
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;

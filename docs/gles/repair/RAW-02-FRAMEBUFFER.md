@@ -213,3 +213,41 @@ device keys the back-buffer depth by its own size, and the old dimension refusal
 - **CI:** not run (nothing pushed).
 - **Phone verification still required:** yes — the 10,657 refusals should become a handful of
   depth lines; the shadow and water passes should draw; the `created` counter should stay small.
+
+---
+
+## 9. Phase record
+
+1. **Original problem.** The capture recorded 10,657 refusals in the render-target category and 76
+   in the depth-size category: draws were being refused, not drawn differently.
+2. **Root cause confirmed from source.** `GlesResources::Depth_Renderbuffer` required the D3D9
+   depth surface's size to equal the render target's. Direct3D 9 allows the depth surface to be
+   *at least* as large (`IDirect3DDevice9::SetRenderTarget`), and the engine relies on that: the
+   water and projected-shadow targets attach the 800x600 back-buffer depth to 256x256 and 512x512
+   colour targets (`§2`). GL ES requires equality, so the backend refused instead of allocating
+   storage at the target's size.
+3. **Changes made.** `Gles_Depth_Key` (surface identity and lifetime, target size, format, stencil);
+   a registry of shared depth renderbuffers with references, one renderbuffer per
+   (surface, size); a private target-sized renderbuffer where D3D9 used the larger shared surface;
+   a one-shot clear for freshly made depth; diagnostics that name the surface and its storage
+   (`§3`, `§5`).
+4. **Files modified.** `GlesResources.h`, `GlesResources.cpp`, `GlesDevice9.h`, `GlesDevice9.cpp`,
+   `Tests/gles_validation_test.cpp`, `Tests/run_gles_validation_test.sh`,
+   `docs/gles/repair/RAW-02-FRAMEBUFFER.md`.
+5. **Files deliberately left unchanged.** Depth formats and the stencil policy; every engine file —
+   `dx8wrapper.cpp`, `W3DWater.cpp`, `texproject.cpp` and `W3DProjectedShadow.cpp` are read, not
+   edited (`§2`); no draw, state or shader path.
+6. **Static verification performed.** Every hunk read back; the key's equality and ordering read
+   against its uses; the four source pins of `run_gles_validation_test.sh` executed against HEAD.
+7. **Tests added but not executed.** Four depth cases (equal, larger, smaller, shared-then-resized)
+   in `gles_validation_test.cpp`, plus the four source pins. Not compiled, not run.
+8. **Device-only verification required.** That the 10,657 refusals become a handful of depth lines,
+   and that water and projected shadows still look right with target-sized depth (`§6`).
+9. **Items that could not be completed.** The shadow pass's depth ordering is argued from source
+   but not observed (`§6`).
+10. **Known regressions or remaining risks.** R1 (target-sized depth changes depth-buffer contents
+    for those passes) and R9 (one D3D9 depth surface now backs several renderbuffers, so contents
+    no longer alias across sizes).
+11. **Commit SHA.** `0655e12` — `fix(gles): key depth attachments by target size`.
+
+Status: **STATICALLY_REVIEWED**.

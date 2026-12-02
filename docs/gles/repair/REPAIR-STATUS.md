@@ -1,14 +1,15 @@
 # GLES repair — status
 
-Task identifier: **RAW 04 — GLES Resolution Negotiation and Back-Buffer Consistency**
+Task identifier: **RAW 05 — GLES Diagnostics Accuracy, Performance Evidence and Repair Documentation**
 Series start: RAW 00 — GLES Repair Baseline, Source Audit and Change-Safety Contract
 Branch: `Kilo/dist-code-link-fix`
 Baseline HEAD for RAW 00: `2fbec13f39e77c84c4fb465e4d5f56b89dd18ed1`
 Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), `0655e12` (RAW 02), `d86ac89` (RAW 03),
-RAW 04 (this phase)
+`3cde3fd` (RAW 04), RAW 05 (this phase, `docs(gles): consolidate repair diagnostics and evidence`)
 Companion documents: `docs/gles/repair/RAW-00-BASELINE.md`,
 `docs/gles/repair/RAW-01-PERFORMANCE.md`, `docs/gles/repair/RAW-02-FRAMEBUFFER.md`,
-`docs/gles/repair/RAW-03-ORIENTATION.md`, `docs/gles/repair/RAW-04-RESOLUTION.md`
+`docs/gles/repair/RAW-03-ORIENTATION.md`, `docs/gles/repair/RAW-04-RESOLUTION.md`,
+`docs/gles/repair/RAW-05-DIAGNOSTICS.md`
 
 Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 `STATICALLY_REVIEWED`, `CI_VERIFIED`, `DEVICE_VERIFIED`, `BLOCKED`,
@@ -27,12 +28,14 @@ Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 | RAW 02 | Depth attachment / framebuffer compatibility | **STATICALLY_REVIEWED** | Size-aware depth key implemented; tests written, not built or run. |
 | RAW 03 | Orientation synchronisation (Android/SDL/EGL/GLES) | **STATICALLY_REVIEWED** | Two defects proven from source and fixed; the rotation is single-sourced and logged. Not built, not run, no device. |
 | RAW 04 | Resolution negotiation and back-buffer consistency | **STATICALLY_REVIEWED** | AUTO never reached the engine (proven by reading); it is now a pair of `auto` axes resolved from the display table. The rule's host test was compiled and run (46 checks); nothing else was built or run. |
-| RAW 05 | Device capture and refusal-string evidence | **BLOCKED** | Needs a device run. Not possible in this environment. |
-| RAW 06 | Push, CI, device acceptance | Not started | — |
+| RAW 05 | Diagnostics accuracy, performance evidence, repair documentation | **STATICALLY_REVIEWED** | The frame-target format bug and a dead summary line are corrected, every format string in the device path was checked mechanically, and each phase carries an eleven-item record. Not built, not run, no device. |
+| RAW 06 | Push, CI, device acceptance (including the device capture) | Not started | — |
 
 The phase numbering follows the repair brief as issued for each phase: RAW 03 is the orientation
-phase, and resolution moved to RAW 04. The earlier RAW 00 document used a different numbering (its
-"RAW 01" was the device capture); the rows above are authoritative.
+phase, resolution moved to RAW 04, and diagnostics/documentation is RAW 05. The earlier RAW 00
+document used a different numbering (its "RAW 01" was the device capture, and its RAW 05 was
+orientation hardening); the rows above are authoritative, and RAW 00's §9 carries a note saying so.
+The device capture the earlier plan called "RAW 05" is now part of RAW 06.
 
 ### 1.1 Per-problem status
 
@@ -42,6 +45,8 @@ phase, and resolution moved to RAW 04. The earlier RAW 00 document used a differ
 | B. Depth and framebuffer | **STATICALLY_REVIEWED** | The `>=` D3D9 rule and the two callers (water, projected shadow) are confirmed from source; the renderbuffer is now keyed by target size. Device result unproven. |
 | C. Orientation | **STATICALLY_REVIEWED** | `surface_rotation=0` is correct for the captured geometry; two separate defects found and fixed (direct path bypassed the rotation; the UV table was a reflection). Device picture unproven. |
 | D. Resolution | **STATICALLY_REVIEWED** | AUTO passed no argument, so `Options.ini` decided the size (proven by reading); it is now `-xres auto -yres auto`, resolved from the display's own pixels at the end of `parseCommandLine`. Manual sizes are untouched. The resolver's rule is host-tested; the device result is unproven. |
+| E. Diagnostics | **STATICALLY_REVIEWED** | The frame-target line had 47 conversions for 48 arguments, so `present_src`/`present_dst` were wrong in every capture; the depth summary was dead code. Both corrected, and every format string in `GameEngineDevice` was checked mechanically. No capture has been re-taken with the corrected line. |
+| F. Performance evidence | **STATICALLY_REVIEWED** | Every number the brief lists is a counter kept where the work happens and printed as one session summary; CPU spans are labelled as CPU, and no frame rate is derived from session totals. The numbers themselves have not been observed on a device. |
 
 No area is `DEVICE_VERIFIED`. No area is `CI_VERIFIED` for this phase, because nothing was pushed
 and no workflow was run. The only code actually executed in RAW 04 is the pure-header resolution
@@ -51,7 +56,7 @@ test (`test_resolution_request`), compiled and run on the host; see §6.
 
 ## 2. Source files involved
 
-### Rendering (modified by RAW 01, RAW 02 and RAW 03)
+### Rendering (modified by RAW 01, RAW 02, RAW 03 and RAW 05)
 
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.cpp`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.h`
@@ -123,6 +128,17 @@ test (`test_resolution_request`), compiled and run on the host; see §6.
 - `GeneralsMD/Code/Tests/android-storage/StorageTests.java` (AUTO is now a pair of `auto` axes)
 - `GeneralsMD/Code/CMakeLists.txt` (`test_resolution_request` target)
 - `docs/gles/repair/RAW-04-RESOLUTION.md` (new)
+
+### Added or changed by RAW 05
+
+- `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.cpp`
+  (`Report_Frame_Target`'s format and fields, the session summary, the rebuild counter)
+- `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.h`
+  (`FrameDepthKey`, `BackTargetRebuilds`)
+- `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesResources.cpp`,
+  `GlesResources.h` (`Depth_Storage_Size`)
+- `docs/gles/repair/RAW-05-DIAGNOSTICS.md` (new)
+- a "Phase record" section appended to `RAW-00-BASELINE.md` … `RAW-04-RESOLUTION.md`
 
 ### Added or changed by RAW 03
 
@@ -224,6 +240,25 @@ this repair.
   `applyResolutionRequest` (`CommandLine.cpp:3198-3241`) through
   `displayResolution` (`Monitors.h`), which reports failure instead of falling back to 800x600.
 
+### 3.6 Diagnostics evidence (RAW 05)
+
+- `Report_Frame_Target`'s format string carried 47 conversions for 48 arguments
+  (`GlesDevice9.cpp`, before this phase): `default_rgba=%d/%d/%d/%d` consumed the RGBA8 flag and
+  three channel widths, and everything after it shifted by one. `present_src` therefore printed the
+  alpha width, then the source x, y and width; `present_dst` printed the source height, then the
+  destination x, y and width; the destination height was never consumed. **No `present_src` or
+  `present_dst` value from a capture made before RAW 05 is valid evidence**, and none is used
+  anywhere in this repair.
+- The shutdown block deleted `Resources` before testing `Resources != NULL`, so the
+  depth-renderbuffer summary could never print (`GlesDevice9.cpp` destructor). It is now read
+  before the registry dies.
+- A mechanical audit of every `printf`-family call in `GameEngineDevice` found exactly this one
+  mismatch before the fix and none after; the five remaining reports are macro-concatenated
+  formats that were read by hand and are correct. Detail: `RAW-05-DIAGNOSTICS.md` §4.
+- The corrected line prints `rotation_applies`, `target_id`, `depth_renderbuffer` (from the
+  registry that allocated it, not from the target size), `default_rgba8` and
+  `default_bits=r/g/b/a`, so each of the fifteen spaces in the brief has its own name.
+
 ---
 
 ## 4. Known risks
@@ -245,6 +280,9 @@ this repair.
 | R13 | `displayResolution` multiplies SDL's display bounds by the desktop mode's `pixel_density`. If Android reported bounds already in pixels with a density above 1, Automatic would ask for a back buffer several times the panel and could exhaust the GPU. | The multiplication is the existing desktop rule and is already exercised by `firstRunResolution` and the options menu on Android; the phone log's `primary display bounds: WxH` next to `render size auto, the display's own WxH` shows the factor immediately (RAW-04 §8). No arbitrary clamp is added: a wrong density is a bug to fix, not a size to cut. |
 | R14 | Automatic fixes the logical size once, at startup. The EGL drawable can still change afterwards (2390x1077 to 2640x1200 in the capture); the back buffer does not follow it. | Deliberate: the present fits the frame into the drawable (RAW 03) and becomes 1:1 once the drawable reaches the panel. Re-creating the back buffer on every drawable change is the resource churn RAW 01 removed. Unverified on a device. |
 | R15 | The Java host test that pins `-xres auto -yres auto` was not run: this environment has no JDK. | The change is four lines and was read back against the test's expectations; CI runs `run_android_storage_tests.sh`. |
+| R16 | The frame-target line's field names changed (`default_rgba8`, `default_bits`, plus `rotation_applies`, `target_id`, `depth_renderbuffer`). A log parser that keyed on the old positions would misread the line. | The old positions were wrong anyway (R16's cause), so nothing correct is lost; the new names are distinct, so a name-matching parser fails loudly. No in-repo parser keys on them. |
+| R17 | `depth_renderbuffer` reads the registry's storage; a depth attachment made outside `GlesResources` would report `none`. | Every GLES depth attachment goes through `GlesResources`; the borrow path is not taken by any engine call. |
+| R18 | The mechanical format audit is a source reading, not a compiler, so a correct-count line with a wrong type would not be caught. | Every conversion in the frame-target and session lines was matched to its argument and type by hand; RAW 06's build with `-Wformat` is the real check. |
 
 ---
 
@@ -264,13 +302,17 @@ this repair.
    axes, resolved from the display's own pixels after the command line is parsed, with a manual
    size carried through untouched and no silent 800x600. Remaining: build it (RAW 06) and confirm
    on a device that Automatic reports the panel's size and draws at it (RAW-04 §8).
-5. **RAW 05** — device capture with `ZH_GLES_PROFILE=1` and `ZH_GLES_DIAGNOSTICS=1`; record the
-   refusal strings with target sizes, and the `NativeActivity`/`GlesDevice9` orientation lines.
-   Resolve H1 and H2, and the R11 input question if a swapped drawable is seen. Status: `BLOCKED`
-   (needs a device).
-6. **RAW 06** — push, run CI, device acceptance; wire
-   `run_gles_surface_cache_test.sh` and `run_gles_orientation_test.sh` into
-   `build-android-gles.yml` at the same time.
+5. **RAW 05** — done as far as this environment allows: the frame-target line is correct and
+   names every space the brief lists, the session summary prints every counter the brief lists with
+   the CPU/GPU distinction stated, and each phase carries its eleven-item record. Remaining: build
+   it (RAW 06) so the compiler checks the formats, and re-take the capture that the old, wrong
+   `present_src`/`present_dst` cannot provide.
+6. **RAW 06** — push, run CI, device acceptance. The device run is now also the capture: start with
+   `ZH_GLES_PROFILE=1` and `ZH_GLES_DIAGNOSTICS=1`, record the refusal strings with their target
+   sizes, the `NativeActivity`/`GlesDevice9` orientation lines and the new
+   `depth_renderbuffer`/`present_src`/`present_dst` values, and resolve H1 and H2 (and R11's input
+   question if a swapped drawable is seen). Wire `run_gles_surface_cache_test.sh` and
+   `run_gles_orientation_test.sh` into `build-android-gles.yml` at the same time.
 
 ---
 
@@ -289,6 +331,11 @@ this repair.
   Python source pins of the runner scripts were executed against HEAD and pass; the C++
   compilation they guard was not run.
 - **Emulator or device used:** no.
+- **Format audit (RAW 05):** a mechanical check of every `printf`-family call in
+  `GeneralsMD/Code/GameEngineDevice` (about 300 calls) was run before and after the fix. Before: one
+  mismatch (`Report_Frame_Target`, 47 conversions for 48 arguments). After: none in the GLES
+  backend; five macro-concatenated formats elsewhere were read by hand and are correct. This is a
+  source reading, not a compilation.
 - **Phone verification still required:** yes — for every hypothesis in `RAW-00-BASELINE.md` §8 and
   for every phase above.
 
@@ -306,9 +353,58 @@ this repair.
    pixels after the command line is parsed) and how the launcher spells it; it does not change the
    renderer, the device's size handling, the UI layout, the camera or the controls, and it adds no
    clamp or preset.
+   RAW 05 changes log statements and the counter reads behind them, plus one read-only registry
+   accessor; no draw, state, target, viewport, depth, present or shader path is touched, and the
+   `GLES_DIAGNOSTICS` line's parsed format is left as it is.
 2. No directory or file is replaced wholesale from another repository.
 3. The four CI workflows listed in `RAW-00-BASELINE.md` §7 are not modified, and their triggers are
    not weakened.
 4. Implementation-phase commits stay local. Nothing is pushed before RAW 06.
 5. If this workspace cannot preserve unpushed commits between phases, that is reported rather than
    worked around by pushing early.
+
+---
+
+## 8. Source safety audit (RAW 05, over `2fbec13..HEAD`)
+
+Every file the series touched was listed from git and checked against the brief's prohibitions.
+
+| Check | Result |
+| --- | --- |
+| Original game assets deleted | None. No file under any game data tree is added, deleted or modified. |
+| Game data folders replaced | None. |
+| Map files or BIG archives modified | None — no `.map`, `.big` or archive path appears in the diff. |
+| Original game scripts modified | None. |
+| Gameplay systems rewritten | None. `GameEngine` changes are `CommandLine.cpp` (a resolution request) and `Monitors.h` (display lookup); no simulation, AI, weapon, pathfinding or economy file. |
+| Camera behaviour altered | None. No camera or view file is in the diff. |
+| Game UI layout redesigned | None. `OptionsMenu.cpp` was read, not edited; no WND/ layout file changed. |
+| Vulkan renderer files modified | None — no Vulkan path appears in the diff. |
+| SDL_GPU code in the GLES path | None. No `Gles*` file includes `SdlGpu*`, `SdlProgramCache`, `SdlResourceMirror` or `SdlGpuFrame`; the backend selects `GlesDevice9` in `Direct3DCreate9` and nothing else. |
+| Build configuration broadly replaced | No. `CMakeLists.txt` gained three test targets and nothing else; the workflow files are unchanged (verified: no `.github` path in the diff). |
+| Unrelated Java/Kotlin UI changes | None. `NativeActivity.java` gained one log method; `LaunchArguments.java` is the render-size arguments; `StorageTests.java` follows them. No layout, activity or composable was touched. |
+
+Two modified files deserve a note because they sit outside `PosixDevice/Render`:
+
+- `SdlGameEngine.cpp` gained the `SdlSurfaceEvents` counter and four event types in the Android
+  watcher (RAW 01). It is platform plumbing, not a renderer, and the Vulkan/SDL_GPU backends never
+  read the counter.
+- `GlesViewport.h` (RAW 03) holds the rotation arithmetic and the presentation UV table, both
+  GLES-only.
+
+---
+
+## 9. Is the project ready for final CI?
+
+Ready to *run* CI, with the caveats below. Not ready to be called verified.
+
+- The tree builds from the last green state plus four local commits; every source change is in
+  files the GLES build compiles (`PosixDevice/Render`, `SdlDevice/Common`, `GameEngine/Common`,
+  `android/…/java`, the test targets). The Windows-only `displayResolution` was added so the
+  shared parser still compiles there.
+- The risks that CI itself can expose are: a compile error in a file this environment could not
+  compile (R8, R18), the three new CMake test targets, and the Java storage tests (R15). All four
+  are exactly what RAW 06's build and test steps exist to catch.
+- Nothing was pushed, so no workflow has run; the GLES and Vulkan workflows still trigger on push
+  to this branch, which is why every commit is local (R4).
+- No phase is `CI_VERIFIED`, none is `DEVICE_VERIFIED`, and the GLES renderer is not device-verified
+  by anything in this document.

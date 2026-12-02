@@ -249,3 +249,40 @@ previous behaviour, which also only re-read on those paths plus the per-draw cal
 - **CI:** not run (nothing pushed).
 - **Phone verification still required:** yes — to confirm the read count actually falls, that a
   resize during play is picked up at the next frame, and that no visible geometry change occurred.
+
+---
+
+## 9. Phase record
+
+1. **Original problem.** Every D3D9 draw re-measured the surface: two `eglQuerySurface` round
+   trips, five SDL queries, a `snprintf` and a `std::string` compare per draw — roughly 270 times
+   per frame in the captured session (`§1`).
+2. **Root cause confirmed from source.** The measurement sat on the draw path (`Gpu_Draw`, line
+   1864 at `71dc535`) instead of at a frame boundary. A draw is not a frame: the frame boundary is
+   the first draw after a `Present` (`§1`, `§2.3`).
+3. **Changes made.** `GlesSurfaceCache` (pure rule: when a read is due); `SdlSurfaceEvents` (an
+   atomic counter the platform's event watcher bumps); the device validates once per frame and
+   re-reads only on an invalidation or every `SURFACE_SAFETY_FRAMES` (120) presents; always-on
+   `CpuMillisecondsTotal`/`SwapMillisecondsTotal` and the refresh/EGL-query counters (`§2`, `§4`).
+4. **Files modified.** `GlesSurfaceCache.h` (new), `SdlSurfaceEvents.h` (new), `GlesDevice9.h`,
+   `GlesDevice9.cpp`, `SdlGameEngine.cpp`, `GeneralsMD/Code/CMakeLists.txt` (test target),
+   `Tests/gles_surface_cache_test.cpp` (new), `Tests/run_gles_surface_cache_test.sh` (new),
+   `docs/gles/repair/RAW-01-PERFORMANCE.md`.
+5. **Files deliberately left unchanged.** Every draw, state, target, shader and present path; the
+   `GLES_DIAGNOSTICS` line's format; the Vulkan and SDL_GPU backends (`§7`).
+6. **Static verification performed.** Every hunk read back at HEAD; the source-pin Python checks of
+   `run_gles_surface_cache_test.sh` were executed against the tree and pass (`§8`).
+7. **Tests added but not executed.** `gles_surface_cache_test.cpp` (nine cases, `§5`) and its
+   runner. Neither was compiled or run: the phase rules forbid local builds and test execution.
+8. **Device-only verification required.** That the refresh count falls from one per draw to a few
+   per session, that a resize or rotation during play is picked up at the next frame, and that no
+   visible geometry changed (`§6`, `§8`).
+9. **Items that could not be completed.** The runner is not wired into
+   `.github/workflows/build-android-gles.yml` (a CI change, left to RAW 06), and SDL3's exact
+   event names could not be checked against the version that will be compiled, because SDL is
+   fetched at build time and is not in this checkout (`§6`).
+10. **Known regressions or remaining risks.** R2 (a missed event leaves the old size until the
+    120-present re-read) and R8 (the test has never been compiled).
+11. **Commit SHA.** `f4d0b44` — `fix(gles): cache surface dimensions at frame boundaries`.
+
+Status: **STATICALLY_REVIEWED**.

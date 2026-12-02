@@ -493,6 +493,13 @@ depends on an unproven one.
 
 RAW 06 is the point at which the branch may be pushed and CI may be run.
 
+**Note added in RAW 05 (the order actually executed).** The phases were issued with different
+numbers than this plan: orientation became RAW 03, resolution RAW 04, and diagnostics/documentation
+RAW 05, while the device capture this section calls "RAW 01" moved into RAW 06. The engineering
+order this section argues for was kept — measurement and the cheap structural fixes first, the
+riskier orientation work once the depth and resolution behaviour was understood — and the mapping
+is recorded in `REPAIR-STATUS.md` §1 so the two numbering schemes cannot be confused.
+
 ---
 
 ## 10. Verification statement
@@ -567,3 +574,35 @@ Repository documentation cross-checked:
 - `docs/android-port/GLES-FRAMEBUFFER-AUDIT.md` (F-8.4-06, F-8.4-09)
 - `docs/android-port/ANDROID-DISPLAY-GEOMETRY-AUDIT.md`
 - `docs/gles/GLES-RAW02-RENDER-COMPATIBILITY.md` … `GLES-RAW06-RESOURCE-LIFETIME.md`
+
+---
+
+## 12. Phase record
+
+The eleven items this series requires of every phase, answered for RAW 00 and pointing at the
+sections above rather than repeating them.
+
+1. **Original problem.** The branch had a GLES backend that drew at the wrong size, refused
+   render targets thousands of times and had an orientation question, but no reliable statement of
+   what the code actually did. Nothing could be changed safely without that.
+2. **Root cause confirmed from source.** None was claimed. What the phase did confirm: the surface
+   query ran once per draw (`§3.2`), D3D9 allows a depth surface at least as large as the render
+   target while GL ES requires equality (`§4.1`), the launcher's Automatic delivered no
+   `-xres`/`-yres` so `Options.ini` decided the size (`§6.2`), and `surface_rotation=0` was correct
+   for the captured geometry, not a missing turn (`§5`).
+3. **Changes made.** Documentation only. No source file was modified.
+4. **Files modified.** `docs/gles/repair/RAW-00-BASELINE.md`, `docs/gles/repair/REPAIR-STATUS.md`.
+5. **Files deliberately left unchanged.** Every rendering, engine, platform and build file; the
+   four CI workflows were read and left untouched (`§7`).
+6. **Static verification performed.** A read-only audit of the files in `§11`, with a line
+   reference for every claim; hypotheses were kept apart from confirmed findings (`§8`).
+7. **Tests added but not executed.** None.
+8. **Device-only verification required.** Every hypothesis in `§8` — H1 and H2 above all, which
+   need `ZH_GLES_PROFILE=1` and `ZH_GLES_DIAGNOSTICS=1` on the device.
+9. **Items that could not be completed.** No root cause could be dated or bisected: the clone is
+   grafted to one commit (R6). No capture was taken (no device, no build allowed).
+10. **Known regressions or remaining risks.** R5 (older audits describe behaviour that no longer
+    exists) and R6 (no history). The phase itself introduced no risk: it changed no code.
+11. **Commit SHA.** `71dc535` — `docs(gles): establish repair baseline and safety contract`.
+
+Status: **AUDITED**.

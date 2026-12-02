@@ -1044,6 +1044,17 @@ bool GlesResources::Depth_Resource_Alive(const Gles_Depth_Key &key) const
         return it != Depths.end() && it->second.OwnerAlive;
 }
 
+bool GlesResources::Depth_Storage_Size(const Gles_Depth_Key &key, unsigned &width, unsigned &height) const
+{
+        std::map<Gles_Depth_Key, DepthEntry>::const_iterator it = Depths.find(key);
+        if (it == Depths.end() || it->second.Renderbuffer == 0) {
+                return false;
+        }
+        width = it->second.Width;
+        height = it->second.Height;
+        return true;
+}
+
 bool GlesResources::Take_Depth_Clear(IDirect3DSurface9 *colour)
 {
         std::map<IDirect3DSurface9 *, TargetEntry>::iterator it = Targets.find(colour);

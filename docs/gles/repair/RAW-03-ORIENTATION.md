@@ -236,3 +236,44 @@ for Android to honour the landscape lock.  Recorded as risk R11.
 - A build, a test run, an emulator or a device.
 - The device's `Options.ini`, so the logical 800x600 is known but the resolution decision behind it
   is not (RAW 04).
+
+---
+
+## 12. Phase record
+
+1. **Original problem.** The capture showed `display_rotation=90` with `surface_rotation=0`, and
+   the question was whether the renderer was missing a turn — or whether a turn was being applied
+   where it must not be.
+2. **Root cause confirmed from source.** Two defects, both proven from the code: (a) `Back_Target`
+   chose the direct default-framebuffer path by comparing the *rotated canvas* with the logical
+   size, so a portrait drawable of a landscape frame took the direct path and was presented
+   unrotated — the function's own comment already forbade it; (b) `Gles_Rotation_Uv` had one sign
+   inverted in all four turns (determinant −0.25), so the offscreen present was a reflection, not a
+   rotation (`§3`). `surface_rotation=0` itself is correct for the captured geometry (`§1`, `§4`).
+3. **Changes made.** The rotation test now precedes the direct-path decision; the presentation UV
+   table is a rotation; one rotation authority (`Gles_Rotation_Source`) with its name logged; the
+   Android side logs its own orientation contract so the two logs can be read together (`§3`,
+   `§4`, `§7`).
+4. **Files modified.** `GlesViewport.h`, `GlesDevice9.cpp`, `NativeActivity.java` (logging only),
+   `Tests/gles_orientation_test.cpp` (new), `Tests/run_gles_orientation_test.sh` (new),
+   `Tests/gles_surface_test.cpp` (corrected UV expectations), `Tests/run_gles_surface_test.sh`,
+   `docs/gles/repair/RAW-03-ORIENTATION.md`.
+5. **Files deliberately left unchanged.** `AndroidManifest.xml` keeps `screenOrientation`
+   `landscape` (`§6`); the touch mapping (`fingerToGame`) is not given a rotation — a
+   control-semantics change that needs a device (R11); the camera and UI layout are untouched.
+6. **Static verification performed.** The four-corner arithmetic checked by hand and encoded in the
+   test; every hunk read back; the runner's source pins executed against HEAD (`§5`, `§9`).
+7. **Tests added but not executed.** `gles_orientation_test.cpp` — four corner labels through four
+   quarter turns, through both the rectangle transform and the presentation UVs — and its runner.
+8. **Device-only verification required.** That a landscape window reports
+   `rotation_source=drawable_matches_logical` with an upright picture, and that a forced portrait
+   drawable is turned rather than drawn sideways (`§8`, `§11`).
+9. **Items that could not be completed.** No device, so neither the upright picture nor the
+   portrait-drawable path was observed. The input offset in that configuration is documented and
+   deliberately not fixed here.
+10. **Known regressions or remaining risks.** R10 (the corrected UV convention assumes the offscreen
+    colour texture's v=1 is the logical top), R11 (taps are not rotated with the picture), R12
+    (Android 12L+ may ignore the landscape lock).
+11. **Commit SHA.** `d86ac89` — `fix(gles): synchronize Android and GLES orientation`.
+
+Status: **STATICALLY_REVIEWED**.

@@ -212,6 +212,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         BackTargetHasStencil(false),
         FrameBackTarget(0),
         FrameBackTargetKnown(false),
+        FrameDepthKey(),
+        BackTargetRebuilds(0),
         VertexUploadedValid(false),
         PixelUploadedValid(false),
         VertexReferenced(false),
@@ -510,7 +512,13 @@ GlesDevice9::~GlesDevice9()
                 lookups = Shaders->Memo_Lookups();
                 hits = Shaders->Memo_Hits();
         }
+        // Taken before the registry dies: the summary below is written after it, and a line that
+        // read these afterwards would always say zero.
+        unsigned depthLive = 0, depthCreated = 0, depthReused = 0;
         if (Resources != NULL) {
+                depthLive = Resources->Depth_Resource_Count();
+                depthCreated = Resources->Depth_Created_Count();
+                depthReused = Resources->Depth_Reused_Count();
                 Resources->Release_All();
                 delete Resources;
                 Resources = NULL;
@@ -534,27 +542,35 @@ GlesDevice9::~GlesDevice9()
         }
         Gl.Destroy();
         if (Draws != 0 || !Refusals.empty()) {
-                fprintf(stderr, "GlesDevice9: %u draws, %u presents, %u programs built, %u refused\n", Draws, PresentCount,
-                        built, refused);
+                // The session's totals, one line per kind.  Every number is a counter the device kept
+                // where the work happened; nothing here is inferred.  The two times are wall-clock
+                // spans measured around the frame and around the swap - CPU observation, never GPU
+                // time - and no frame rate is derived from them: the session includes the cold start,
+                // loading and every stall, so presents over its length is not a frame rate.  A
+                // windowed rate is the profiler's (ZH_GLES_PROFILE), and it says which window it is.
+                fprintf(stderr, "GlesDevice9: GLES session draws=requested:%llu/submitted:%llu/refused:%llu"
+                        " presents=%u swaps=%llu\n",
+                        Milestones.Requests_Count(), Milestones.Submitted_Count(), Milestones.Refused_Count(),
+                        PresentCount, Milestones.Swaps_Count());
                 // What the program cache cost over the run: the lookups it answered from the table,
                 // the probes a collision cost, and the slots it needed for the programs that exist.
-                fprintf(stderr, "GlesDevice9: program cache %u of %u lookups answered, %u entries in %u slots,"
-                        " %u probes, %u rehashes, %u distinct programs\n", hits, lookups, entries, capacity,
-                        probes, growths, unique);
+                fprintf(stderr, "GlesDevice9: GLES session programs built=%u refused=%u, cache %u/%u lookups"
+                        " answered, %u entries in %u slots, %u probes, %u rehashes, %u distinct\n",
+                        built, refused, hits, lookups, entries, capacity, probes, growths, unique);
                 // How often the surface was actually read: a per-frame cost, not a per-draw one.
-                // cpu/swap are wall-clock spans measured around the frame and the swap, never GPU time.
-                fprintf(stderr, "GlesDevice9: surface %u refreshes (%u egl queries), %u invalidations,"
-                        " %u generations; cpu %.1f ms, swap %.1f ms over %u presents\n",
+                fprintf(stderr, "GlesDevice9: GLES session surface refreshes=%u egl_queries=%u"
+                        " invalidations=%u generations=%u; framebuffer binds=%u, back targets rebuilt=%u,"
+                        " resets=%u\n",
                         SurfaceCache.Refresh_Count(), EglQueries, SurfaceCache.Invalidation_Count(),
-                        SurfaceGeneration, CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                        SurfaceGeneration, State.Target_Switches(), BackTargetRebuilds, Resets);
                 // Depth storage: one renderbuffer per depth surface *and target size*, because GL
                 // cannot attach a larger one.  A created count that keeps growing over a session
                 // means targets are being rebuilt, not that the sizes are wrong.
-                if (Resources != NULL) {
-                        fprintf(stderr, "GlesDevice9: %u depth renderbuffers live, %u created, %u reused\n",
-                                Resources->Depth_Resource_Count(), Resources->Depth_Created_Count(),
-                                Resources->Depth_Reused_Count());
-                }
+                fprintf(stderr, "GlesDevice9: GLES session depth renderbuffers live=%u created=%u reused=%u\n",
+                        depthLive, depthCreated, depthReused);
+                fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
+                        " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
+                        CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
                 for (std::map<std::string, unsigned>::const_iterator it = Refusals.begin(); it != Refusals.end(); ++it) {
                         fprintf(stderr, "GlesDevice9:   refused %u: %s\n", it->second, it->first.c_str());
                 }
@@ -1063,6 +1079,9 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                 && depthAlive) {
                 return BackTarget;
         }
+        if (BackTarget != 0) {
+                ++BackTargetRebuilds;
+        }
         Release_Back_Target();
         GlesApi &api = Gl.Api();
         api.GenTextures(1, &BackTargetColour);
@@ -1169,6 +1188,7 @@ void GlesDevice9::Release_Back_Target()
         // one; this only makes the gap between release and the next bind safe.
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
+        FrameDepthKey = Gles_Depth_Key();
 }
 
 bool GlesDevice9::Bind_Target(std::string &refusal)
@@ -1198,6 +1218,7 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
                 }
                 FrameBackTarget = target;
                 FrameBackTargetKnown = true;
+                FrameDepthKey = target != 0 ? BackTargetDepthKey : Gles_Depth_Key();
                 SurfaceRotationApplies = target == 0;
                 State.BindFramebuffer(target);
                 Set_Target_Geometry(target == 0);
@@ -1221,6 +1242,8 @@ bool GlesDevice9::Bind_Target(std::string &refusal)
         State.BindFramebuffer(framebuffer);
         FrameWidth = width;
         FrameHeight = height;
+        // The same key Framebuffer() gave the registry: the surface, its lifetime and this target's size.
+        FrameDepthKey = DepthStencil != NULL ? Gles_Depth_Key_Of(DepthStencil, width, height) : Gles_Depth_Key();
         // A render target is logical D3D9 pixels; the surface rotation is presentation-only.
         SurfaceRotationApplies = false;
         Set_Target_Geometry(false);
@@ -1354,17 +1377,34 @@ void GlesDevice9::Report_Frame_Target()
         }
         const char *targetKind = !FrameBackTargetKnown ? "unbound"
                 : (FrameBackTarget != 0 ? "backbuffer_fbo" : "default");
+        // The depth storage GL actually holds for the frame's target, from the registry that made it:
+        // the target's size, which is not the D3D9 surface's size when the surface is larger (D3D9
+        // allows that, GL does not).  "default" is the EGL framebuffer's own depth; "none" is a
+        // target with no depth attachment at all.
+        char depthStorage[32];
+        unsigned depthStorageWidth = 0, depthStorageHeight = 0;
+        if (FrameBackTargetKnown && FrameBackTarget == 0) {
+                snprintf(depthStorage, sizeof(depthStorage), "default");
+        } else if (Resources != NULL && FrameDepthKey.Valid()
+                && Resources->Depth_Storage_Size(FrameDepthKey, depthStorageWidth, depthStorageHeight)) {
+                snprintf(depthStorage, sizeof(depthStorage), "%ux%u", depthStorageWidth, depthStorageHeight);
+        } else {
+                snprintf(depthStorage, sizeof(depthStorage), "none");
+        }
+        const unsigned rotationApplies = SurfaceRotationApplies ? 1u : 0u;
+        const unsigned defaultRgba8 = Gl.DefaultFramebufferRGBA8() ? 1u : 0u;
         char signature[1024];
         snprintf(signature, sizeof(signature),
-                "%ux%u|%ux%u|%ux%u|%ux%u|%u|%u|%u|%s|%s|%ux%u|%d,%d,%d,%d|%d,%d,%d,%d|"
-                "%d,%d,%d,%d|%ux%u|%d,%d,%d,%d|%d,%d,%d,%d",
+                "%ux%u|%ux%u|%ux%u|%ux%u|%u|%u|%u|%u|%s|%u|%s|%ux%u|%d,%d,%d,%d|%d,%d,%d,%d|"
+                "%d,%d,%d,%d|%ux%u/0x%x|%s|%u|%d/%d/%d/%d|%d,%d,%d,%d|%d,%d,%d,%d",
                 Parameters.BackBufferWidth, Parameters.BackBufferHeight, WindowWidth, WindowHeight,
                 SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
-                SurfaceRotation, SurfaceGeneration, targetKind, Gl.FramebufferFormat(), TargetWidth,
-                TargetHeight, TargetPlacement.X, TargetPlacement.Y, TargetPlacement.Width,
-                TargetPlacement.Height, (int)Viewport.X, (int)Viewport.Y, (int)Viewport.Width,
-                (int)Viewport.Height, glViewport[0], glViewport[1], glViewport[2], glViewport[3],
-                depthWidth, depthHeight, PresentSourceRect.X, PresentSourceRect.Y,
+                SurfaceRotation, rotationApplies, SurfaceGeneration, targetKind, FrameBackTarget,
+                Gl.FramebufferFormat(), TargetWidth, TargetHeight, TargetPlacement.X, TargetPlacement.Y,
+                TargetPlacement.Width, TargetPlacement.Height, (int)Viewport.X, (int)Viewport.Y,
+                (int)Viewport.Width, (int)Viewport.Height, glViewport[0], glViewport[1], glViewport[2],
+                glViewport[3], depthWidth, depthHeight, depthFormat, depthStorage, defaultRgba8, redBits,
+                greenBits, blueBits, alphaBits, PresentSourceRect.X, PresentSourceRect.Y,
                 PresentSourceRect.Width, PresentSourceRect.Height, PresentDestinationRect.X,
                 PresentDestinationRect.Y, PresentDestinationRect.Width, PresentDestinationRect.Height);
         const std::string current(signature);
@@ -1375,25 +1415,30 @@ void GlesDevice9::Report_Frame_Target()
         // These are deliberately different names for different spaces.  window_points is SDL's
         // window space; sdl_drawable is SDL's cached pixel value; egl_drawable is the actual draw
         // surface; logical is the D3D9 back buffer; target is the actual FBO/default framebuffer.
+        // One value per name, one format per value: logical is the D3D9 back buffer, window_points is
+        // SDL's window, sdl_drawable is SDL_GetWindowSizeInPixels, egl_drawable is the queried draw
+        // surface, target/target_id/target_pixels is the FBO actually drawn into (0 and "default" for
+        // the EGL framebuffer), depth_surface is the D3D9 surface and depth_renderbuffer the storage
+        // GL holds for it, and default_bits are the EGL config's channel widths.
         fprintf(stderr,
                 "GlesDevice9: backend=OpenGL ES frame_target logical=%ux%u window_points=%ux%u "
                 "sdl_drawable=%ux%u egl_drawable=%ux%u display_rotation=%u surface_rotation=%u "
-                "surface_generation=%u target=%s target_pixels=%ux%u target_content=%d,%d,%d,%d "
-                "d3d_viewport=%d,%d,%d,%d gl_viewport=%d,%d,%d,%d scissor_enabled=%u "
-                "gl_scissor=%d,%d,%d,%d depth_surface=%ux%u/0x%x default_format=%s "
-                "default_rgba=%d/%d/%d/%d present_src=%d,%d,%d,%d present_dst=%d,%d,%d,%d\n",
+                "rotation_applies=%u surface_generation=%u target=%s target_id=%u target_pixels=%ux%u "
+                "target_content=%d,%d,%d,%d d3d_viewport=%d,%d,%d,%d gl_viewport=%d,%d,%d,%d "
+                "scissor_enabled=%u gl_scissor=%d,%d,%d,%d depth_surface=%ux%u/0x%x "
+                "depth_renderbuffer=%s default_format=%s default_rgba8=%u "
+                "default_bits=r%d/g%d/b%d/a%d present_src=%d,%d,%d,%d present_dst=%d,%d,%d,%d\n",
                 Parameters.BackBufferWidth, Parameters.BackBufferHeight, WindowWidth, WindowHeight,
                 SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
-                SurfaceRotation, SurfaceGeneration, targetKind, TargetWidth, TargetHeight,
-                TargetPlacement.X, TargetPlacement.Y, TargetPlacement.Width, TargetPlacement.Height,
-                (int)Viewport.X, (int)Viewport.Y, (int)Viewport.Width, (int)Viewport.Height,
-                glViewport[0], glViewport[1], glViewport[2], glViewport[3],
+                SurfaceRotation, rotationApplies, SurfaceGeneration, targetKind, FrameBackTarget,
+                TargetWidth, TargetHeight, TargetPlacement.X, TargetPlacement.Y, TargetPlacement.Width,
+                TargetPlacement.Height, (int)Viewport.X, (int)Viewport.Y, (int)Viewport.Width,
+                (int)Viewport.Height, glViewport[0], glViewport[1], glViewport[2], glViewport[3],
                 scissorEnabled ? 1u : 0u, glScissor[0], glScissor[1], glScissor[2], glScissor[3],
-                depthWidth, depthHeight, depthFormat, Gl.FramebufferFormat(),
-                Gl.DefaultFramebufferRGBA8() ? 1u : 0u, redBits, greenBits, blueBits, alphaBits,
-                PresentSourceRect.X, PresentSourceRect.Y, PresentSourceRect.Width,
-                PresentSourceRect.Height, PresentDestinationRect.X, PresentDestinationRect.Y,
-                PresentDestinationRect.Width, PresentDestinationRect.Height);
+                depthWidth, depthHeight, depthFormat, depthStorage, Gl.FramebufferFormat(), defaultRgba8,
+                redBits, greenBits, blueBits, alphaBits, PresentSourceRect.X, PresentSourceRect.Y,
+                PresentSourceRect.Width, PresentSourceRect.Height, PresentDestinationRect.X,
+                PresentDestinationRect.Y, PresentDestinationRect.Width, PresentDestinationRect.Height);
         if (TargetPlacementKnown && !TargetPlacement.empty()) {
                 if ((unsigned)Viewport.X > FrameWidth || (unsigned)Viewport.Y > FrameHeight
                         || (unsigned)Viewport.Width > FrameWidth - std::min<unsigned>((unsigned)Viewport.X, FrameWidth)
@@ -3020,6 +3065,7 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         // target would make Present blit a deleted FBO; the next Bind_Target records the new one.
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
+        FrameDepthKey = Gles_Depth_Key();
         SurfaceRotationApplies = false;
         BackTargetHasStencil = false;
         ++SurfaceGeneration;
