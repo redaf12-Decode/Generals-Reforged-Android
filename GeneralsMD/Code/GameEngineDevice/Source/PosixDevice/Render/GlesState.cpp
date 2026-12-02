@@ -829,6 +829,30 @@ bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode)
         }
 }
 
+bool Gles_Translate_MinFilter(RenderUInt32 minFilter, RenderUInt32 mipFilter, GLenum &mode)
+{
+        if (mipFilter == D3DTEXF_NONE) {
+                // D3D9's MIPFILTER_NONE is the non-mipmapped minification filter, not "leave the
+                // minification mode alone": GLES spells it without a MIPMAP suffix.
+                return Gles_Translate_TextureFilter(minFilter, false, mode);
+        }
+        if (mipFilter != D3DTEXF_POINT && mipFilter != D3DTEXF_LINEAR && mipFilter != D3DTEXF_ANISOTROPIC) {
+                return false;
+        }
+        const bool linearMip = mipFilter == D3DTEXF_LINEAR || mipFilter == D3DTEXF_ANISOTROPIC;
+        switch (minFilter) {
+        case D3DTEXF_POINT:
+                mode = linearMip ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST;
+                return true;
+        case D3DTEXF_LINEAR:
+        case D3DTEXF_ANISOTROPIC:
+                mode = linearMip ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST;
+                return true;
+        default:
+                return false;
+        }
+}
+
 bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled)
 {
         switch (value) {

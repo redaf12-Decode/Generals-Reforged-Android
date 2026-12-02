@@ -2485,3 +2485,12 @@ The following were run in the development container (Linux x86-64, no Android ND
 - The archive gate now lists members with `llvm-ar` instead of `llvm-nm --defined-only`: the NDK's
   `llvm-nm` did not produce the expected output for the archive, which made both the SDL_GPU and
   the `GlesDevice9`/`GlesContext` checks unreliable.
+
+### 17.13 RAW 8.2 texture upload follow-up
+
+The texture formats, DXT decoder, mip plan, render-target sampling and sampler-filter findings of
+RAW 8.2 are recorded in `GLES-TEXTURE-AUDIT.md`. That phase fixes a render-target texture being
+dropped when sampled, a compressed-upload refusal with no decoded fallback, a DXT5 alpha
+out-of-bounds read, truncated DXT input, mip counts past the chain, ignored mipmap-generation
+failure, and mixed D3D9 min/mip filters. The device capture requirements above remain unchanged;
+host tests do not prove the Adreno 810 frame.

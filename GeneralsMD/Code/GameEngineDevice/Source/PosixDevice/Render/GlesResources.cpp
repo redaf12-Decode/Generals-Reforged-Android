@@ -140,14 +140,23 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
 
         // A GL texture left behind by a resource that died at this address is a different texture: its
         // owner's lifetime says so, and it goes now, on this thread, before anything is uploaded into it.
+        // A framebuffer texture is also the same texture when it is later sampled: its bytes are shader
+        // RGBA, not an uploaded D3D9 BGRA image, so sampling must not drop it and upload the stale CPU copy.
         std::map<const PosixImage *, TextureEntry>::iterator found = Textures.find(&first);
         if (found != Textures.end() && found->second.Texture != 0
-                && (found->second.Owner != owner || found->second.Target != target)) {
+                && (found->second.Owner != owner || (target && !found->second.Target))) {
                 Drop_Image(&first);
                 found = Textures.end();
         }
         const bool fresh = found == Textures.end() || found->second.Texture == 0;
         TextureEntry &entry = Textures[&first];
+        if (!fresh && entry.Target && !target) {
+                // A render-target texture keeps the GL object the framebuffer wrote, and its CPU image
+                // is not the source of truth.  Returning it here is what lets the engine sample a
+                // render-to-texture result; uploading the CPU image would replace the result with stale
+                // bytes and would also apply the upload swizzle to shader RGBA.
+                return entry.Texture;
+        }
         if (!fresh && (entry.Levels != plan.Uploaded || entry.MaxLevel != plan.MaxLevel)) {
                 // The chain changed shape: the per-level snapshots no longer describe what is there.
                 entry.LevelVersions.assign(plan.Uploaded, ~0u);
@@ -201,6 +210,14 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                         continue;
                 }
                 if (!Upload_Level(image, level, storage, refusal)) {
+                        if (storage.Compressed && !S3TC) {
+                                // The first refused compressed level leaves the texture with no valid
+                                // storage contract.  Drop it and upload the whole chain decoded, so one
+                                // texture never mixes compressed and RGBA levels.
+                                Drop_Image(&first);
+                                refusal.clear();
+                                return Chain(texture, owner, first, refusal, target);
+                        }
                         ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
@@ -213,8 +230,26 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                         Owners.insert(std::make_pair(owner.Identity, &image));
                 }
         }
-        if (plan.Generate && Api.GenerateMipmap != NULL) {
+        if (plan.Generate) {
+                if (Api.GenerateMipmap == NULL) {
+                        refusal = "a mip chain the device cannot generate";
+                        ++UploadFailures;
+                        Drop_Image(&first);
+                        return 0;
+                }
                 Api.GenerateMipmap(GL_TEXTURE_2D);
+                if (Api.GetError != NULL) {
+                        const GLenum error = Api.GetError();
+                        if (error != GL_NO_ERROR) {
+                                char why[96];
+                                snprintf(why, sizeof(why), "mipmap generation failed (GL error 0x%04x)",
+                                        (unsigned)error);
+                                refusal = why;
+                                ++UploadFailures;
+                                Drop_Image(&first);
+                                return 0;
+                        }
+                }
         }
         ++Uploads;
         UploadedBytes += bytes;
@@ -287,20 +322,35 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                         storage.External, storage.Type, &words[0]);
                 return !take_error("repacked texture");
         }
-        if (storage.Compressed) {
+        if (storage.Compressed && S3TC) {
                 Api.CompressedTexImage2D(GL_TEXTURE_2D, (GLint)level, storage.Internal, width, height, 0,
                         (GLsizei)image.size(), image.bytes());
-                return !take_error("compressed texture");
+                if (!take_error("compressed texture")) {
+                        return true;
+                }
+                // The extension advertised the format but the driver refused this upload.  The whole
+                // chain has to be re-uploaded: a GL texture may not mix a compressed level with a
+                // decoded RGBA level, so the caller drops this texture and retries it decoded.
+                S3TC = false;
+                static bool fallbackLogged = false;
+                if (!fallbackLogged) {
+                        fprintf(stderr, "GlesResources: compressed texture upload was refused; "
+                                "decoding DXT images on the CPU\n");
+                        fallbackLogged = true;
+                }
+                return false;
         }
-        if (!storage.Decode) {
+        if (!storage.Decode && !storage.Compressed) {
                 Api.TexImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)storage.Internal, width, height, 0,
                         storage.External, storage.Type, image.bytes());
                 return !take_error("texture");
         }
-        // A compressed format on a driver without S3TC: the blocks are decoded to the RGBA8 they name,
-        // which is the image D3D9's sampler would have produced.
+        // A compressed format on a driver without S3TC, or one whose compressed upload the driver just
+        // refused: the blocks are decoded to the RGBA8 they name, which is the image D3D9's sampler
+        // would have produced.
         std::vector<unsigned char> rgba;
-        if (!Gles_Texture_Decode_DXT(image.format(), image.bytes(), image.width(), image.height(), rgba)) {
+        if (!Gles_Texture_Decode_DXT(image.format(), image.bytes(), image.width(), image.height(), rgba,
+                        image.size())) {
                 refusal = "a compressed texture whose blocks could not be decoded";
                 return false;
         }

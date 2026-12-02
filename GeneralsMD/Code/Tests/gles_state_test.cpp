@@ -596,6 +596,27 @@ void test_state_translation()
         expect_true(Gles_Translate_TextureFilter(D3DTEXF_LINEAR, true, value) && value == GL_LINEAR_MIPMAP_LINEAR,
                 "a mipmapped linear filter is translated");
         expect_true(!Gles_Translate_TextureFilter(0x7fffffff, false, value), "an unknown filter is refused");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_LINEAR, D3DTEXF_POINT, value)
+                        && value == GL_LINEAR_MIPMAP_NEAREST,
+                "linear minification with point mip sampling keeps the two filters separate");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_POINT, D3DTEXF_LINEAR, value)
+                        && value == GL_NEAREST_MIPMAP_LINEAR,
+                "point minification with linear mip sampling keeps the two filters separate");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_LINEAR, D3DTEXF_LINEAR, value)
+                        && value == GL_LINEAR_MIPMAP_LINEAR,
+                "linear/linear is trilinear");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_POINT, D3DTEXF_POINT, value)
+                        && value == GL_NEAREST_MIPMAP_NEAREST,
+                "point/point is nearest mip");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_LINEAR, D3DTEXF_NONE, value) && value == GL_LINEAR,
+                "a texture without mips is filtered without mips");
+        expect_true(Gles_Translate_MinFilter(D3DTEXF_ANISOTROPIC, D3DTEXF_LINEAR, value)
+                        && value == GL_LINEAR_MIPMAP_LINEAR,
+                "anisotropic minification falls back to the linear path");
+        expect_true(!Gles_Translate_MinFilter(0x7fffffff, D3DTEXF_LINEAR, value),
+                "an unknown min filter is refused");
+        expect_true(!Gles_Translate_MinFilter(D3DTEXF_LINEAR, 0x7fffffff, value),
+                "an unknown mip filter is refused");
         expect_true(!Gles_Translate_StencilOperation(0x7fffffff, value), "an unknown stencil op is refused");
 }
 

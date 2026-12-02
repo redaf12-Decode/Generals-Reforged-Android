@@ -283,6 +283,10 @@ bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
 bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
 bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
 bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
+/// D3D9's separate MINFILTER and MIPFILTER, as one GLES minification filter.  A texture whose chain
+/// stops at level 0 must pass D3DTEXF_NONE as `mipFilter`, even if the sampler asks for mips: D3D9
+/// clamps such a request to level 0, and an incomplete GLES chain would sample black instead.
+bool Gles_Translate_MinFilter(RenderUInt32 minFilter, RenderUInt32 mipFilter, GLenum &mode);
 /// D3DZB_FALSE/TRUE are exact; D3DZB_USEW has no GLES equivalent.
 bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled);
 

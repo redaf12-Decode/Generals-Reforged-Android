@@ -89,13 +89,12 @@ unsigned char interpolated_alpha(const unsigned char *alpha, unsigned texel)
                 table[7] = 255;
         }
         // Six bytes hold four texels of three bits each per byte pair: a 48-bit little-endian value.
-        const unsigned bit = texel * 3;
-        const unsigned base = 2 + bit / 8;
-        unsigned value = alpha[base] | (alpha[base + 1] << 8);
-        if ((bit % 8) > 5) {
-                value |= alpha[base + 2] << 16;
+        // Read the whole index field before extracting, so the last texel does not read past the block.
+        uint64_t bits = 0;
+        for (unsigned index = 0; index < 6; ++index) {
+                bits |= (uint64_t)alpha[2 + index] << (8 * index);
         }
-        return table[(value >> (bit % 8)) & 0x07];
+        return table[(unsigned)((bits >> (texel * 3)) & 0x07)];
 }
 
 } // namespace
@@ -213,6 +212,15 @@ Gles_Mip_Plan Gles_Mip_Plan_Of(unsigned levels, unsigned width, unsigned height,
         for (unsigned size = width > height ? width : height; size > 1; size >>= 1) {
                 ++complete;
         }
+        if (autogen) {
+                // D3DUSAGE_AUTOGENMIPMAP holds level 0 on the CPU and lets the device make the rest;
+                // an explicit level count on such a texture cannot name images that exist.
+                levels = 1;
+        } else if (levels > complete) {
+                // D3D9 clamps a level count to the chain the dimensions can hold; MAX_LEVEL past the
+                // last real level makes a mipmapped texture incomplete in GLES.
+                levels = complete;
+        }
         plan.Uploaded = levels;
         plan.Generate = autogen;
         // A level count shorter than the size's own chain is what D3D9 clamps its mip filter to; GLES
@@ -223,7 +231,7 @@ Gles_Mip_Plan Gles_Mip_Plan_Of(unsigned levels, unsigned width, unsigned height,
 }
 
 bool Gles_Texture_Decode_DXT(D3DFORMAT format, const unsigned char *blocks, unsigned width, unsigned height,
-        std::vector<unsigned char> &rgba)
+        std::vector<unsigned char> &rgba, size_t sourceBytes)
 {
         if (blocks == NULL || width == 0 || height == 0) {
                 return false;
@@ -234,9 +242,13 @@ bool Gles_Texture_Decode_DXT(D3DFORMAT format, const unsigned char *blocks, unsi
                 return false;
         }
         const unsigned blockBytes = dxt1 ? 8 : 16;
-        rgba.assign((size_t)width * height * 4, 0);
         const unsigned blocksWide = (width + 3) / 4;
         const unsigned blocksHigh = (height + 3) / 4;
+        const size_t required = (size_t)blocksWide * blocksHigh * blockBytes;
+        if (sourceBytes != 0 && sourceBytes < required) {
+                return false;
+        }
+        rgba.assign((size_t)width * height * 4, 0);
         for (unsigned blockRow = 0; blockRow < blocksHigh; ++blockRow) {
                 for (unsigned blockColumn = 0; blockColumn < blocksWide; ++blockColumn) {
                         const unsigned char *block = blocks + ((size_t)blockRow * blocksWide + blockColumn) * blockBytes;

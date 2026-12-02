@@ -177,6 +177,12 @@ void test_the_mip_plan()
 
         plan = Gles_Mip_Plan_Of(0, 16, 16, false);
         expect(plan.Uploaded == 1, "a level count of zero is the one level every texture has");
+        plan = Gles_Mip_Plan_Of(20, 16, 16, false);
+        expect(plan.Uploaded == 5 && plan.MaxLevel == 4,
+                "a level count past the dimensions' chain is clamped to the chain");
+        plan = Gles_Mip_Plan_Of(4, 16, 16, true);
+        expect(plan.Uploaded == 1 && plan.MaxLevel == 4,
+                "an autogen texture uploads level 0 and generates the rest");
 }
 
 void put16(unsigned char *destination, unsigned value)
@@ -242,6 +248,34 @@ void test_the_dxt_decoder()
         expect(Gles_Texture_Decode_DXT(D3DFMT_DXT5, dxt5, 4, 4, rgba), "the second alpha mode decodes");
         expect(rgba[3] == 0, "where index 6 is transparent");
         expect(rgba[7] == 255, "and index 7 is opaque");
+
+        // The last texel's index starts at bit 45 of the 48-bit alpha field: an extractor that
+        // reads a byte pair past the block can still see a stale byte here, so pin the exact value.
+        memset(dxt5, 0, sizeof(dxt5));
+        dxt5[0] = 255;
+        dxt5[1] = 0;
+        dxt5[7] = (unsigned char)(7 << 5);        // texel 15 index 7, in the block's last byte
+        put16(dxt5 + 8, 0xFFFF);
+        put16(dxt5 + 10, 0x0000);
+        expect(Gles_Texture_Decode_DXT(D3DFMT_DXT5, dxt5, 4, 4, rgba), "the last texel's alpha index decodes");
+        expect(rgba[15 * 4 + 3] == 36, "texel 15 index 7 is one seventh of the alpha ramp");
+
+        // DXT3's last texel is the high nibble of the block's eighth byte.
+        memset(dxt3, 0, sizeof(dxt3));
+        dxt3[7] = 0xF0;                 // texel 14 alpha 0, texel 15 alpha 15
+        put16(dxt3 + 8, 0xFFFF);
+        put16(dxt3 + 10, 0x0000);
+        expect(Gles_Texture_Decode_DXT(D3DFMT_DXT3, dxt3, 4, 4, rgba), "a DXT3 block's last alpha nibble decodes");
+        expect(rgba[14 * 4 + 3] == 0 && rgba[15 * 4 + 3] == 255,
+                "texel 15 reads the high nibble and texel 14 the low nibble");
+
+        // A truncated block image is rejected before the decoder reads past its end.
+        expect(!Gles_Texture_Decode_DXT(D3DFMT_DXT1, block, 4, 4, rgba, 7),
+                "a DXT1 image shorter than one block is refused");
+        expect(!Gles_Texture_Decode_DXT(D3DFMT_DXT5, dxt5, 4, 4, rgba, 15),
+                "a DXT5 image shorter than one block is refused");
+        expect(Gles_Texture_Decode_DXT(D3DFMT_DXT5, dxt5, 4, 4, rgba, 16),
+                "a complete DXT5 block is accepted");
 
         // A size that is not a multiple of four: the blocks past the edge must not be written.
         unsigned char wide[16];

@@ -67,9 +67,10 @@ Gles_Mip_Plan Gles_Mip_Plan_Of(unsigned levels, unsigned width, unsigned height,
 
 /// Decodes a DXT1/2/3/4/5 image (blocks of 8 or 16 bytes, rows of blocks) into RGBA8 rows of
 /// `width` x `height`.  D3D9's DXT2/DXT4 are DXT3/DXT5 whose alpha was authored premultiplied: the
-/// blocks decode identically, which is why they share a GL format.
+/// blocks decode identically, which is why they share a GL format.  A non-zero `sourceBytes` makes
+/// the decoder reject a truncated block image instead of reading past its end.
 bool Gles_Texture_Decode_DXT(D3DFORMAT format, const unsigned char *blocks, unsigned width, unsigned height,
-        std::vector<unsigned char> &rgba);
+        std::vector<unsigned char> &rgba, size_t sourceBytes = 0);
 
 /// A D3DFMT_A1R5G5B5 word (A15, R14-10, G9-5, B4-0) in GL_UNSIGNED_SHORT_5_5_5_1 order
 /// (R15-11, G10-6, B5-1, A0).  GLES has no 1_5_5_5_REV upload type, and the bit fields do not line up.

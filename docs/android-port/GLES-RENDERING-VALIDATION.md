@@ -268,11 +268,6 @@ diagnostic line is the evidence that the draw path was actually exercised.
      still drawn and `texture_upload_failures` does not grow without a matching upload.
 7. Capture one screenshot and the diagnostic lines for each state.
 
-The exact measured `RGB565` window and `RGBA8888` engine surface values should be recorded with the
-screenshot. If the viewport is `2640x1200` while the drawable is `2390x1077`, the diagnostic line plus
-the screenshot is the evidence needed to decide whether the difference is an inset/letterbox issue or
-a wrong frame-target size; this phase does not assume either.
-
 ## 9. Known limitations and remaining work
 
 - The host suite cannot instantiate `GlesDevice9` (it needs SDL3 and a GLES context), so the diagnostic
@@ -307,3 +302,17 @@ adb logcat -v threadtime > /tmp/zh-gles.log
 adb exec-out screencap -p > /tmp/zh-frame.png
 grep 'GLES_DIAGNOSTICS' /tmp/zh-gles.log
 ```
+
+## 11. RAW 8.2 texture follow-up
+
+RAW 8.2 changed the texture upload path that RAW 5 deliberately left alone. The format/DXT/upload
+audit, the defects, and the corrected code are in `GLES-TEXTURE-AUDIT.md`. The relevant host results
+are `gles_texture_test` 109 checks, `gles_texture_levels_test` 55 checks and `gles_state_test` 83
+checks; every `run_gles_*.sh` script still exits 0. The device checks above are still required: a
+successful texture upload or first draw is not evidence that a render-to-texture result, a DXT5 HUD
+texture, or an `A4R4G4B4` font atlas is correct on the Adreno 810.
+
+The new texture cases specifically exercise a render-target texture being sampled after its
+framebuffer was built, a driver that advertises S3TC but refuses a compressed upload, a refused
+level in the middle of a mip chain, truncated DXT input, mip counts past the dimensions' chain, and
+all D3D9 min/mip filter combinations.

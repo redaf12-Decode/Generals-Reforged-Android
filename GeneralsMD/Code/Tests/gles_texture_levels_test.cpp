@@ -67,9 +67,16 @@ static void Stub_TexImage2D(GLenum, GLint level, GLint, GLsizei width, GLsizei h
         Uploaded.push_back(upload);
 }
 
+static unsigned CompressedUploads = 0;
+static int FailCompressedAt = 0;
+static GLenum NextError = GL_NO_ERROR;
 static void Stub_CompressedTexImage2D(GLenum, GLint level, GLenum, GLsizei width, GLsizei height, GLint, GLsizei,
         const void *)
 {
+        ++CompressedUploads;
+        if (FailCompressedAt > 0 && (int)CompressedUploads == FailCompressedAt) {
+                NextError = GL_INVALID_ENUM;
+        }
         Upload upload;
         upload.Level = level;
         upload.Width = width;
@@ -115,8 +122,13 @@ static void Stub_DeleteTextures(GLsizei count, const GLuint *names)
 
 static void Stub_DeleteFramebuffers(GLsizei, const GLuint *) {}
 static void Stub_DeleteRenderbuffers(GLsizei, const GLuint *) {}
-static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)"GL_OES_texture_compression_astc"; }
-static GLenum Stub_GetError() { return GL_NO_ERROR; }
+static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)"GL_EXT_texture_compression_s3tc"; }
+static GLenum Stub_GetError()
+{
+        const GLenum error = NextError;
+        NextError = GL_NO_ERROR;
+        return error;
+}
 
 /// A no-op for every entry point the test does not care about: the table is all function pointers, so
 /// filling the slots this way keeps a NULL from turning into a call through address zero.
@@ -160,6 +172,8 @@ static void Reset_Log()
         Uploaded.clear();
         Deleted.clear();
         Generated.clear();
+        CompressedUploads = 0;
+        FailCompressedAt = 0;
 }
 
 /// Which levels were uploaded since the last reset, in order.
@@ -177,6 +191,23 @@ static std::string Levels_Uploaded()
 static PosixTexture9 *Make_Texture(unsigned width, unsigned height, unsigned levels, RenderUInt32 usage)
 {
         return PosixTexture9::create(width, height, levels, usage, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED);
+}
+
+static PosixTexture9 *Make_DXT_Texture()
+{
+        PosixTexture9 *texture = PosixTexture9::create(4, 4, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED);
+        if (texture == NULL) {
+                return NULL;
+        }
+        D3DLOCKED_RECT locked;
+        memset(&locked, 0, sizeof(locked));
+        if (texture->LockRect(0, &locked, NULL, 0) == D3D_OK &&
+                locked.pBits != NULL && locked.Pitch >= 8) {
+                static const unsigned char block[8] = { 0x00, 0xF8, 0x1F, 0x00, 0xE4, 0x00, 0x00, 0x00 };
+                memcpy(locked.pBits, block, sizeof(block));
+        }
+        texture->UnlockRect(0);
+        return texture;
 }
 
 /// Writes one level through the public API, the way the engine's texture loader does.
@@ -319,6 +350,87 @@ int main()
                 resources.Texture(*texture, refusal);
                 check(Levels_Uploaded() == "0", "and a written one is not");
                 texture->Release();
+                resources.Collect_Dead();
+        }
+
+        // --- a compressed format the driver refuses falls back to CPU decoding -----------------
+        {
+                check(resources.Compressed_Textures(), "the driver advertises S3TC in this fixture");
+                PosixTexture9 *texture = Make_DXT_Texture();
+                check(texture != NULL, "a DXT1 texture was made");
+                if (texture != NULL) {
+                        std::string refusal;
+                        Reset_Log();
+                        NextError = GL_INVALID_ENUM;
+                        const GLuint name = resources.Texture(*texture, refusal);
+                        check(name != 0, "the refused compressed upload is replaced by a decoded one");
+                        check(CompressedUploads == 1, "the compressed upload was attempted once");
+                        check(Uploaded.size() == 2, "and the decoded RGBA upload followed it");
+                        check(!resources.Compressed_Textures(), "the device is now treated as not taking S3TC");
+                        check(resources.Texture_Upload_Failures() == 0, "the fallback is not a failed texture");
+                        texture->Release();
+                }
+                PosixTexture9 *second = Make_DXT_Texture();
+                check(second != NULL, "a second DXT1 texture was made");
+                if (second != NULL) {
+                        std::string refusal;
+                        Reset_Log();
+                        const GLuint name = resources.Texture(*second, refusal);
+                        check(name != 0, "the second texture uploads");
+                        check(CompressedUploads == 0, "a later DXT texture does not retry the refused format");
+                        check(Uploaded.size() == 1, "it is decoded once, on upload");
+                        second->Release();
+                }
+                resources.Collect_Dead();
+        }
+
+        // --- a refused compressed level in the middle re-uploads the whole chain decoded ----------
+        {
+                GlesApi mixedApi = Make_Api();
+                GlesState mixedState(mixedApi);
+                GlesResources mixed(mixedApi, mixedState);
+                PosixTexture9 *texture = PosixTexture9::create(8, 8, 4, 0, D3DFMT_DXT1, D3DPOOL_MANAGED);
+                check(texture != NULL, "a four-level DXT1 chain was made");
+                if (texture != NULL) {
+                        std::string refusal;
+                        Reset_Log();
+                        FailCompressedAt = 2;           // level 0 uploads, level 1 is refused
+                        const GLuint name = mixed.Texture(*texture, refusal);
+                        check(name != 0, "the chain retries after a middle level is refused");
+                        check(CompressedUploads == 2, "two compressed levels were attempted");
+                        check(Uploaded.size() == 6, "and all four levels were uploaded decoded");
+                        check(!mixed.Compressed_Textures(), "the device is now treated as not taking S3TC");
+                        check(mixed.Texture_Upload_Failures() == 0, "the retry is not a failed texture");
+                        texture->Release();
+                }
+                mixed.Collect_Dead();
+        }
+
+        // --- sampling a render-target texture keeps the texture the framebuffer wrote -------------
+        {
+                PosixTexture9 *texture = PosixTexture9::create(8, 8, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                        D3DPOOL_DEFAULT);
+                check(texture != NULL, "a render-target texture was made");
+                IDirect3DSurface9 *surface = NULL;
+                if (texture != NULL && texture->GetSurfaceLevel(0, &surface) == D3D_OK) {
+                        std::string refusal;
+                        Reset_Log();
+                        const GLuint framebuffer = resources.Framebuffer(surface, NULL, 8, 8, refusal);
+                        check(framebuffer != 0, "its target framebuffer is complete");
+                        Reset_Log();
+                        const GLuint sampled = resources.Texture(*texture, refusal);
+                        check(sampled != 0, "the render-target texture can be sampled");
+                        check(Uploaded.empty(), "sampling it does not upload a stale CPU image");
+                        check(Deleted.empty(), "sampling it does not drop the framebuffer texture");
+                        const GLuint again = resources.Framebuffer(surface, NULL, 8, 8, refusal);
+                        check(again == framebuffer, "the framebuffer still attaches the same texture");
+                }
+                if (surface != NULL) {
+                        surface->Release();
+                }
+                if (texture != NULL) {
+                        texture->Release();
+                }
                 resources.Collect_Dead();
         }
 

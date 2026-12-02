@@ -1068,13 +1068,13 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 // texture: phase B then clears the unit instead of leaving the previous draw's texture
                 // and sampler bound to it, which is how a stale stage used to be sampled by mistake.
                 const RenderUInt32 *sampler = SamplerStates[stage];
-                const bool mip = name != 0 && filtered && sampler[D3DSAMP_MIPFILTER] != D3DTEXF_NONE;
                 GlesStageSampler parameters;
-                GLenum minFilter = mip ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST;
+                GLenum minFilter = GL_NEAREST;
                 GLenum magFilter = GL_NEAREST;
                 GLenum wrapS = GL_REPEAT;
                 GLenum wrapT = GL_REPEAT;
-                if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MINFILTER], mip, minFilter)) {
+                if (!Gles_Translate_MinFilter(sampler[D3DSAMP_MINFILTER],
+                                name != 0 && filtered ? sampler[D3DSAMP_MIPFILTER] : D3DTEXF_NONE, minFilter)) {
                         Report_Unsupported("a sampler min filter with no GLES equivalent");
                 }
                 if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
