@@ -16,6 +16,7 @@
 #include "GlesState.h"
 #include "PosixResources9.h"
 
+#include <limits>
 #include <stdio.h>
 #include <string.h>
 #include <map>
@@ -50,12 +51,18 @@ static unsigned SubUploads = 0;
 static unsigned DeleteCount = 0;
 static GLenum LastUsage = 0;
 static GLenum NextError = GL_NO_ERROR;
+static bool FailGenBuffers = false;
+static bool FailNextBufferData = false;
+static bool FailNextBufferSubData = false;
 static bool OutOfBounds = false;
 
 static void Stub_GenBuffers(GLsizei count, GLuint *names)
 {
         for (GLsizei i = 0; i < count; ++i) {
-                names[i] = NextName++;
+                names[i] = FailGenBuffers ? 0 : NextName++;
+        }
+        if (FailGenBuffers) {
+                NextError = GL_OUT_OF_MEMORY;
         }
 }
 
@@ -75,6 +82,11 @@ static GLuint Bound(GLenum target)
 
 static void Stub_BufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
 {
+        if (FailNextBufferData) {
+                FailNextBufferData = false;
+                NextError = GL_INVALID_OPERATION;
+                return;
+        }
         Store &store = Stores[Bound(target)];
         store.Bytes.assign((size_t)size, 0xCD);
         if (data != NULL && size > 0) {
@@ -87,6 +99,11 @@ static void Stub_BufferData(GLenum target, GLsizeiptr size, const void *data, GL
 
 static void Stub_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data)
 {
+        if (FailNextBufferSubData) {
+                FailNextBufferSubData = false;
+                NextError = GL_INVALID_OPERATION;
+                return;
+        }
         Store &store = Stores[Bound(target)];
         if (offset < 0 || size < 0 || (size_t)offset + (size_t)size > store.Bytes.size()) {
                 OutOfBounds = true;
@@ -280,7 +297,7 @@ static void Test_Usage_Hint_And_Upload_Failure()
 
         resources.Mark_Referenced(buffer->storage());
         Fill(*buffer, 0, 4, 0x66);
-        NextError = GL_INVALID_OPERATION;
+        FailNextBufferData = true;
         check(Upload(resources, *buffer, GL_STREAM_DRAW) == 0, "a refused buffer upload returns 0");
         check(resources.Buffer_Failures() == 1, "the refused buffer upload is counted");
         check(DeleteCount == 1 && Stores.find(old) != Stores.end(), "the refused GL name was deleted");
@@ -295,6 +312,134 @@ static void Test_Usage_Hint_And_Upload_Failure()
 
         buffer->Release();
         resources.Collect_Dead();
+}
+
+static void Test_Upload_Sizes()
+{
+        std::string refusal;
+        size_t bytes = 0;
+        check(GlesResources::Size_Multiply(4, 8, bytes, refusal) && bytes == 32,
+                "a small buffer size multiplies");
+        check(!GlesResources::Size_Multiply(std::numeric_limits<size_t>::max(), 2, bytes, refusal),
+                "a size multiplication overflow is refused");
+
+        GLsizeiptr glBytes = 0;
+        check(GlesResources::Size_To_GLsizeiptr(64, glBytes, refusal) && glBytes == 64,
+                "a small size converts to GLsizeiptr");
+        check(!GlesResources::Size_To_GLsizeiptr(
+                        (size_t)std::numeric_limits<GLsizeiptr>::max() + 1, glBytes, refusal),
+                "a size past GLsizeiptr is refused");
+
+        GLsizei count = 0;
+        check(GlesResources::Size_To_GLsizei(8, count, refusal) && count == 8,
+                "a small count converts to GLsizei");
+        check(!GlesResources::Size_To_GLsizei(
+                        (size_t)std::numeric_limits<GLsizei>::max() + 1, count, refusal),
+                "a count past GLsizei is refused");
+}
+
+static void Test_GenBuffers_Failure()
+{
+        FailGenBuffers = true;
+        WholeUploads = SubUploads = DeleteCount = 0;
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(64, D3DUSAGE_WRITEONLY);
+        check(buffer != NULL, "a buffer for the creation-failure test was made");
+        if (buffer == NULL) {
+                FailGenBuffers = false;
+                return;
+        }
+        Fill(*buffer, 0, 0, 0x71);
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == 0,
+                "a buffer the driver did not create is not used");
+        check(resources.Buffer_Failures() == 1, "the creation failure is counted");
+        check(WholeUploads == 0 && SubUploads == 0, "no store is attempted without a buffer name");
+        check(buffer->storage().dirtyBegin() == 0 && buffer->storage().dirtyEnd() == 64,
+                "a failed creation leaves the dirty range for the retry");
+
+        FailGenBuffers = false;
+        WholeUploads = SubUploads = 0;
+        const GLuint rebuilt = Upload(resources, *buffer, GL_STATIC_DRAW);
+        check(rebuilt != 0, "the next attempt creates the buffer");
+        check(WholeUploads == 1 && SubUploads == 0, "the retry uploads the complete shadow");
+        check(Bytes_Are(Stores[rebuilt], 0, 64, 0x71), "the retry carries the CPU data");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Store_And_Update_Failure()
+{
+        DeleteCount = WholeUploads = SubUploads = 0;
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(64, D3DUSAGE_WRITEONLY);
+        check(buffer != NULL, "a buffer for the store-failure test was made");
+        if (buffer == NULL) {
+                return;
+        }
+        Fill(*buffer, 0, 0, 0x11);
+        const GLuint first = Upload(resources, *buffer, GL_STATIC_DRAW);
+        check(first != 0, "the initial store succeeds");
+
+        Fill(*buffer, 4, 4, 0x22);
+        WholeUploads = SubUploads = DeleteCount = 0;
+        FailNextBufferSubData = true;
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == 0,
+                "a failed glBufferSubData is not accepted");
+        check(resources.Buffer_Failures() == 1, "the update failure is counted");
+        check(DeleteCount == 1, "the name from the failed store is deleted");
+        check(WholeUploads == 0 && SubUploads == 0, "the failed update did not run a second store");
+        check(buffer->storage().dirtyBegin() == 4 && buffer->storage().dirtyEnd() == 8,
+                "a failed update keeps the dirty range for the retry");
+
+        WholeUploads = SubUploads = 0;
+        const GLuint afterUpdate = Upload(resources, *buffer, GL_STATIC_DRAW);
+        check(afterUpdate != 0 && afterUpdate != first, "the retry makes a fresh buffer");
+        check(WholeUploads == 1 && SubUploads == 0, "the retry re-specifies the whole shadow");
+        check(Bytes_Are(Stores[afterUpdate], 0, 4, 0x11)
+                        && Bytes_Are(Stores[afterUpdate], 4, 8, 0x22)
+                        && Bytes_Are(Stores[afterUpdate], 8, 64, 0x11),
+                "the retry has the complete CPU image");
+
+        resources.Mark_Referenced(buffer->storage());
+        Fill(*buffer, 8, 4, 0x33);
+        DeleteCount = WholeUploads = SubUploads = 0;
+        FailNextBufferData = true;
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == 0,
+                "a failed glBufferData is not accepted");
+        check(DeleteCount == 1, "the name from the failed whole store is deleted");
+        check(buffer->storage().dirtyBegin() == 8 && buffer->storage().dirtyEnd() == 12,
+                "a failed whole store keeps the dirty range");
+
+        WholeUploads = SubUploads = 0;
+        const GLuint afterStore = Upload(resources, *buffer, GL_STATIC_DRAW);
+        check(afterStore != 0 && afterStore != afterUpdate, "the whole-store retry makes a fresh buffer");
+        check(WholeUploads == 1 && SubUploads == 0, "the whole-store retry uploads the shadow");
+        check(Bytes_Are(Stores[afterStore], 0, 4, 0x11)
+                        && Bytes_Are(Stores[afterStore], 4, 8, 0x22)
+                        && Bytes_Are(Stores[afterStore], 8, 12, 0x33)
+                        && Bytes_Are(Stores[afterStore], 12, 64, 0x11),
+                "the whole-store retry has the latest CPU image");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Zero_Length()
+{
+        WholeUploads = SubUploads = 0;
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixBufferStorage storage;
+        const GLuint name = resources.Buffer(storage, GL_ARRAY_BUFFER, Gles_Owner(), GL_DYNAMIC_DRAW);
+        check(name != 0, "a zero-length buffer still has a GL name");
+        check(WholeUploads == 1 && SubUploads == 0, "zero length is one empty whole store");
+        check(Stores[name].Bytes.empty(), "the zero-length store has no bytes");
 }
 
 static void Test_Storage_Lock_Bounds()
@@ -323,6 +468,10 @@ int main()
         Test_Ranges();
         Test_Partial_Update_Preserves_Untouched_Bytes();
         Test_Usage_Hint_And_Upload_Failure();
+        Test_Upload_Sizes();
+        Test_GenBuffers_Failure();
+        Test_Store_And_Update_Failure();
+        Test_Zero_Length();
         Test_Storage_Lock_Bounds();
 
         if (failures != 0) {

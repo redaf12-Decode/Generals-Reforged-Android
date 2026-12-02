@@ -53,11 +53,15 @@ unsigned vertex_count(D3DPRIMITIVETYPE type, unsigned primitives)
 {
         switch (type) {
         case D3DPT_POINTLIST: return primitives;
-        case D3DPT_LINELIST: return primitives * 2;
-        case D3DPT_LINESTRIP: return primitives + 1;
-        case D3DPT_TRIANGLELIST: return primitives * 3;
-        case D3DPT_TRIANGLESTRIP: return primitives + 2;
-        case D3DPT_TRIANGLEFAN: return primitives + 2;
+        case D3DPT_LINELIST:
+                return primitives > 0xFFFFFFFFu / 2 ? 0 : primitives * 2;
+        case D3DPT_LINESTRIP:
+                return primitives == 0xFFFFFFFFu ? 0 : primitives + 1;
+        case D3DPT_TRIANGLELIST:
+                return primitives > 0xFFFFFFFFu / 3 ? 0 : primitives * 3;
+        case D3DPT_TRIANGLESTRIP:
+        case D3DPT_TRIANGLEFAN:
+                return primitives > 0xFFFFFFFFu - 2 ? 0 : primitives + 2;
         default: return 0;
         }
 }
@@ -457,52 +461,131 @@ void GlesDevice9::Collect_Counters()
         Profiler.Frame() = work;
 }
 
-void GlesDevice9::Make_Constant_Buffers()
+bool GlesDevice9::Make_Constant_Buffers()
 {
         GlesApi &api = Gl.Api();
+        auto release = [&]() {
+                State.BindUniformBlock(0, 0);
+                State.BindUniformBlock(1, 0);
+                if (VertexUniformBuffer != 0) {
+                        api.DeleteBuffers(1, &VertexUniformBuffer);
+                        State.ForgetBuffer(VertexUniformBuffer);
+                        VertexUniformBuffer = 0;
+                }
+                if (PixelUniformBuffer != 0) {
+                        api.DeleteBuffers(1, &PixelUniformBuffer);
+                        State.ForgetBuffer(PixelUniformBuffer);
+                        PixelUniformBuffer = 0;
+                }
+        };
+        // A retry after a failed creation must not adopt a name from the failed attempt.
+        release();
         VertexUploadedValid = false;
         PixelUploadedValid = false;
         VertexReferenced = false;
         PixelReferenced = false;
-        api.GenBuffers(1, &VertexUniformBuffer);
-        State.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
-        State.BindUniformBlock(0, VertexUniformBuffer);
-        api.GenBuffers(1, &PixelUniformBuffer);
-        State.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
-        State.BindUniformBlock(1, PixelUniformBuffer);
         VertexUploaded.clear();
         PixelUploaded.clear();
+
+        GlesResources::Drain_Gpu_Errors(api, "constant buffer creation");
+        api.GenBuffers(1, &VertexUniformBuffer);
+        if (VertexUniformBuffer == 0) {
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: the driver did not create the vertex constant buffer\n");
+                }
+                release();
+                return false;
+        }
+        State.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
+        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
+        std::string refusal;
+        if (GlesResources::Upload_Error(api, "vertex constant buffer allocation", refusal)) {
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
+                }
+                release();
+                return false;
+        }
+
+        api.GenBuffers(1, &PixelUniformBuffer);
+        if (PixelUniformBuffer == 0) {
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: the driver did not create the pixel constant buffer\n");
+                }
+                release();
+                return false;
+        }
+        State.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
+        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
+        if (GlesResources::Upload_Error(api, "pixel constant buffer allocation", refusal)) {
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
+                }
+                release();
+                return false;
+        }
+
+        State.BindUniformBlock(0, VertexUniformBuffer);
+        State.BindUniformBlock(1, PixelUniformBuffer);
+        return true;
 }
 
-void GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
-        std::vector<unsigned char> &uploaded, bool &valid, bool &referenced)
+bool GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
+        std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal)
 {
         if (bytes == 0) {
-                return;
+                return true;
+        }
+        if (data == NULL) {
+                refusal = "a constant upload with no CPU data";
+                return false;
+        }
+        if (buffer == 0) {
+                refusal = "a constant upload with no buffer object";
+                return false;
+        }
+        GLsizeiptr glBytes = 0;
+        if (!GlesResources::Size_To_GLsizeiptr(bytes, glBytes, refusal)) {
+                return false;
         }
         State.BindUniformBlock(slot, buffer);
         if (valid && uploaded.size() == bytes && memcmp(&uploaded[0], data, bytes) == 0) {
                 // Not one byte changed since the last draw with this block: nothing to send.
-                return;
+                return true;
         }
         GlesApi &api = Gl.Api();
         State.BindBuffer(GL_UNIFORM_BUFFER, buffer);
+        GlesResources::Drain_Gpu_Errors(api, "constant upload");
+        const bool whole = !valid || uploaded.size() != bytes || referenced;
         // glBufferSubData into a store a pending draw may still read is undefined, so a block that
         // has been drawn from takes the old glBufferData (a fresh store), and one that has not takes
         // the cheaper partial write.
-        if (!valid || uploaded.size() != bytes || referenced) {
-                api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)bytes, data, GL_DYNAMIC_DRAW);
-                uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
-                valid = true;
+        if (whole) {
+                api.BufferData(GL_UNIFORM_BUFFER, glBytes, data, GL_DYNAMIC_DRAW);
         } else {
-                api.BufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)bytes, data);
+                api.BufferSubData(GL_UNIFORM_BUFFER, 0, glBytes, data);
+        }
+        if (GlesResources::Upload_Error(api, "constant upload", refusal)) {
+                // The old shadow is not the GPU's contents any more.  The next call re-specifies the
+                // whole store instead of writing only the changed bytes into an unknown buffer.
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: constant upload failed: buffer=%u slot=%u bytes=%zu "
+                                "valid=%d referenced=%d: %s\n", buffer, slot, bytes, valid ? 1 : 0,
+                                referenced ? 1 : 0, refusal.c_str());
+                }
+                valid = false;
+                return false;
+        }
+        if (whole) {
+                uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
+        } else {
                 memcpy(&uploaded[0], data, bytes);
         }
+        valid = true;
         referenced = false;
         ++FrameWork.UniformUploads;
         FrameWork.UniformBytes += (unsigned)bytes;
+        return true;
 }
 
 bool GlesDevice9::Ensure_Context(std::string &refusal)
@@ -530,6 +613,8 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         SamplerProgram = 0;
         VertexReferenced = PixelReferenced = false;
         UpReferenced = false;
+        UpVertexBuffer = 0;
+        UpVertexCapacity = 0;
         VertexUniformBuffer = PixelUniformBuffer = 0;
         FlatIndexBuffer = 0;
         ReversedPrimitiveOrder = false;
@@ -1181,23 +1266,32 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
         return true;
 }
 
-void GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
-        const SdlVertexConstants &vertex, const SdlPixelConstants &pixel)
+bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
+        const SdlVertexConstants &vertex, const SdlPixelConstants &pixel, std::string &refusal)
 {
+        if ((VertexUniformBuffer == 0 || PixelUniformBuffer == 0) && !Make_Constant_Buffers()) {
+                refusal = "the constant buffers are unavailable";
+                return false;
+        }
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
                 const void *data = engine_vertex ? (const void *)&VertexShaderConstants[0][0] : (const void *)&vertex;
                 const size_t available = engine_vertex ? sizeof(VertexShaderConstants) : sizeof(SdlVertexConstants);
                 const size_t bytes = program.VertexBlockBytes < available ? program.VertexBlockBytes : available;
-                Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid,
-                        VertexReferenced);
+                if (!Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid,
+                                VertexReferenced, refusal)) {
+                        return false;
+                }
         }
         if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
                 const void *data = engine_pixel ? (const void *)&PixelShaderConstants[0][0] : (const void *)&pixel;
                 const size_t available = engine_pixel ? sizeof(PixelShaderConstants) : sizeof(SdlPixelConstants);
                 const size_t bytes = program.PixelBlockBytes < available ? program.PixelBlockBytes : available;
-                Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
-                        PixelReferenced);
+                if (!Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
+                                PixelReferenced, refusal)) {
+                        return false;
+                }
         }
+        return true;
 }
 
 namespace {
@@ -1411,6 +1505,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 return D3DERR_INVALIDCALL;
         }
         std::string refusal;
+        GLsizei drawCount = 0;
+        if (!GlesResources::Size_To_GLsizei(reads, drawCount, refusal)) {
+                Refuse("the draw count: " + refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         if (!Ensure_Context(refusal)) {
                 ++Refusals[refusal];
                 return D3DERR_DEVICELOST;
@@ -1550,7 +1649,10 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 SamplerProgram = program.Program;
         }
         Apply_State();
-        Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants);
+        if (!Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants, refusal)) {
+                Refuse("the constants: " + refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         if (!Bind_Textures(program, refusal)) {
                 Refuse("the texture: " + refusal);
                 return D3DERR_NOTAVAILABLE;
@@ -1576,8 +1678,19 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.UserVertices != NULL) {
-                const size_t bytes = (size_t)call.PrimitiveCount * 3 * stride;   // an upper bound for the upload
+                size_t bytes = 0;
+                if (!GlesResources::Size_Multiply(call.PrimitiveCount, 3, bytes, refusal)
+                        || !GlesResources::Size_Multiply(bytes, stride, bytes, refusal)) {
+                        Refuse("the streaming vertex upload: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
+                GLsizeiptr uploadBytes = 0;
+                if (!GlesResources::Size_To_GLsizeiptr(bytes, uploadBytes, refusal)) {
+                        Refuse("the streaming vertex upload: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
                 if (UpVertexBuffer == 0) {
+                        GlesResources::Drain_Gpu_Errors(api, "streaming vertex buffer creation");
                         api.GenBuffers(1, &UpVertexBuffer);
                         if (UpVertexBuffer == 0) {
                                 Refuse("a streaming vertex buffer the driver did not make");
@@ -1585,11 +1698,32 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         }
                 }
                 State.BindBuffer(GL_ARRAY_BUFFER, UpVertexBuffer);
-                if (bytes > UpVertexCapacity || UpReferenced) {
-                        api.BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, call.UserVertices, GL_STREAM_DRAW);
-                        UpVertexCapacity = bytes;
+                GlesResources::Drain_Gpu_Errors(api, "streaming vertex upload");
+                const bool whole = bytes > UpVertexCapacity || UpReferenced;
+                if (whole) {
+                        api.BufferData(GL_ARRAY_BUFFER, uploadBytes, call.UserVertices, GL_STREAM_DRAW);
                 } else {
-                        api.BufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, call.UserVertices);
+                        api.BufferSubData(GL_ARRAY_BUFFER, 0, uploadBytes, call.UserVertices);
+                }
+                if (GlesResources::Upload_Error(api, "streaming vertex upload", refusal)) {
+                        const GLuint failed = UpVertexBuffer;
+                        if (GlesResources::Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesDevice9: streaming vertex upload failed: buffer=%u "
+                                        "bytes=%zu capacity=%zu referenced=%d: %s\n", failed, bytes,
+                                        UpVertexCapacity, UpReferenced ? 1 : 0, refusal.c_str());
+                        }
+                        if (failed != 0) {
+                                api.DeleteBuffers(1, &failed);
+                                State.ForgetBuffer(failed);
+                        }
+                        UpVertexBuffer = 0;
+                        UpVertexCapacity = 0;
+                        UpReferenced = false;
+                        Refuse("the streaming vertex upload: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (whole) {
+                        UpVertexCapacity = bytes;
                 }
                 UpReferenced = false;
                 FrameWork.BufferUploads += 1;
@@ -1689,9 +1823,23 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("the flat-shaded primitive order: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
+                if (flatOrder.empty()) {
+                        Refuse("a flat-shaded draw with no indices");
+                        return D3DERR_NOTAVAILABLE;
+                }
+                size_t flatBytes = 0;
+                GLsizeiptr flatUploadBytes = 0;
+                GLsizei flatCount = 0;
+                if (!GlesResources::Size_Multiply(flatOrder.size(), sizeof(unsigned), flatBytes, refusal)
+                        || !GlesResources::Size_To_GLsizeiptr(flatBytes, flatUploadBytes, refusal)
+                        || !GlesResources::Size_To_GLsizei(flatOrder.size(), flatCount, refusal)) {
+                        Refuse("the flat-shaded index upload: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
                 const int flatMode = GlesPrimitiveOrder::Draw_Mode(call.Type);
                 const GLenum drawMode = flatMode == 0 ? GL_POINTS : flatMode == 1 ? GL_LINES : GL_TRIANGLES;
                 if (FlatIndexBuffer == 0) {
+                        GlesResources::Drain_Gpu_Errors(api, "flat index buffer creation");
                         api.GenBuffers(1, &FlatIndexBuffer);
                         if (FlatIndexBuffer == 0) {
                                 Refuse("a flat-shaded index buffer the driver did not make");
@@ -1699,36 +1847,60 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         }
                 }
                 State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, FlatIndexBuffer);
+                GlesResources::Drain_Gpu_Errors(api, "flat index upload");
                 // A fresh store every time: a prior flat draw may still be reading the old one.
-                api.BufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(flatOrder.size() * sizeof(unsigned)),
-                        &flatOrder[0], GL_STREAM_DRAW);
+                api.BufferData(GL_ELEMENT_ARRAY_BUFFER, flatUploadBytes, &flatOrder[0], GL_STREAM_DRAW);
+                if (GlesResources::Upload_Error(api, "flat index upload", refusal)) {
+                        const GLuint failed = FlatIndexBuffer;
+                        if (GlesResources::Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesDevice9: flat index upload failed: buffer=%u indices=%zu "
+                                        "bytes=%zu: %s\n", failed, flatOrder.size(), flatBytes,
+                                        refusal.c_str());
+                        }
+                        if (failed != 0) {
+                                api.DeleteBuffers(1, &failed);
+                                State.ForgetBuffer(failed);
+                        }
+                        FlatIndexBuffer = 0;
+                        Refuse("the flat-shaded index upload: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
                 if (call.BaseVertex != 0) {
                         if (api.DrawElementsBaseVertex == NULL) {
                                 Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        api.DrawElementsBaseVertex(drawMode, (GLsizei)flatOrder.size(), GL_UNSIGNED_INT,
-                                NULL, call.BaseVertex);
+                        api.DrawElementsBaseVertex(drawMode, flatCount, GL_UNSIGNED_INT, NULL, call.BaseVertex);
                 } else {
-                        api.DrawElements(drawMode, (GLsizei)flatOrder.size(), GL_UNSIGNED_INT, NULL);
+                        api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, NULL);
                 }
         } else if (call.Indexed) {
                 PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
                 const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
                 const GLenum type = indexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
                 const GLenum mode = primitive_mode(call.Type);
-                const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
+                size_t offsetBytes = 0;
+                if (!GlesResources::Size_Multiply(call.StartIndex, indexSize, offsetBytes, refusal)) {
+                        Refuse("the index offset: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
+                const void *offset = (const void *)(uintptr_t)offsetBytes;
                 if (call.BaseVertex != 0) {
                         if (api.DrawElementsBaseVertex == NULL) {
                                 Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        api.DrawElementsBaseVertex(mode, (GLsizei)reads, type, offset, call.BaseVertex);
+                        api.DrawElementsBaseVertex(mode, drawCount, type, offset, call.BaseVertex);
                 } else {
-                        api.DrawElements(mode, (GLsizei)reads, type, offset);
+                        api.DrawElements(mode, drawCount, type, offset);
                 }
         } else {
-                api.DrawArrays(primitive_mode(call.Type), (GLint)call.StartVertex, (GLsizei)reads);
+                GLsizei startVertex = 0;
+                if (!GlesResources::Size_To_GLsizei(call.StartVertex, startVertex, refusal)) {
+                        Refuse("the start vertex: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
+                api.DrawArrays(primitive_mode(call.Type), (GLint)startVertex, drawCount);
         }
         Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"));
         // These stores are being read by a submitted draw now; a change to any of them must not be
@@ -1836,7 +2008,10 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
                         Milestone(cleared);
                 }
         }
-        if (count != 0) {
+        if (count == 0) {
+                api.Clear(bits);
+                Check_Gpu_Error("clear");
+        } else {
                 Resources->Collect_Dead();
                 State.ScissorTest(true);
                 for (unsigned i = 0; i < count; ++i) {

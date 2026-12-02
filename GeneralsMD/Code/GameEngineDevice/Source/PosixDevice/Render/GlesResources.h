@@ -103,6 +103,19 @@ public:
         GLuint Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner,
                 GLenum usage = GL_DYNAMIC_DRAW);
 
+        /// Checked upload arithmetic shared by every GPU buffer path.  A failed check leaves `result`
+        /// untouched and names the overflow or the GL size limit in `refusal`.
+        static bool Size_Multiply(size_t left, size_t right, size_t &result, std::string &refusal);
+        static bool Size_To_GLsizeiptr(size_t bytes, GLsizeiptr &result, std::string &refusal);
+        static bool Size_To_GLsizei(size_t value, GLsizei &result, std::string &refusal);
+        /// Removes errors left by an earlier operation so they are not attributed to this upload.
+        /// True when something was discarded; the caller can log it as a stale error, not a failure.
+        static bool Drain_Gpu_Errors(GlesApi &api, const char *operation);
+        /// True when the operation just issued a GL error; drains the rest and fills `refusal`.
+        static bool Upload_Error(GlesApi &api, const char *operation, std::string &refusal);
+        /// Upload failure details use the existing diagnostics switches; no successful upload is logged.
+        static bool Upload_Log_Enabled();
+
         /// A byte range of a bound vertex/index buffer, validated before a draw names it.
         struct BufferRange
         {

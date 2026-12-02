@@ -9,7 +9,9 @@
 #include "PosixPixelCodec.h"
 #include "PosixResources9.h"
 
+#include <limits>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -113,6 +115,79 @@ Gles_Owner Gles_Owner_Of(PosixSurface9 *surface)
                 return Gles_Owner(dynamic_cast<const void *>(container), surface->containerLifetime());
         }
         return Gles_Owner(dynamic_cast<const void *>(surface), surface->lifetime());
+}
+
+bool GlesResources::Size_Multiply(size_t left, size_t right, size_t &result, std::string &refusal)
+{
+        if (left != 0 && right > std::numeric_limits<size_t>::max() / left) {
+                refusal = "buffer size arithmetic overflow";
+                return false;
+        }
+        result = left * right;
+        return true;
+}
+
+bool GlesResources::Size_To_GLsizeiptr(size_t bytes, GLsizeiptr &result, std::string &refusal)
+{
+        if (bytes > (size_t)std::numeric_limits<GLsizeiptr>::max()) {
+                refusal = "buffer size exceeds the GLsizeiptr limit";
+                return false;
+        }
+        result = (GLsizeiptr)bytes;
+        return true;
+}
+
+bool GlesResources::Size_To_GLsizei(size_t value, GLsizei &result, std::string &refusal)
+{
+        if (value > (size_t)std::numeric_limits<GLsizei>::max()) {
+                refusal = "count exceeds the GLsizei limit";
+                return false;
+        }
+        result = (GLsizei)value;
+        return true;
+}
+
+bool GlesResources::Upload_Log_Enabled()
+{
+        static const bool enabled = getenv("ZH_GLES_GPU_ERRORS") != NULL
+                || getenv("ZH_GLES_DIAGNOSTICS") != NULL;
+        return enabled;
+}
+
+bool GlesResources::Drain_Gpu_Errors(GlesApi &api, const char *operation)
+{
+        if (api.GetError == NULL) {
+                return false;
+        }
+        GLenum error = api.GetError();
+        if (error == GL_NO_ERROR) {
+                return false;
+        }
+        if (Upload_Log_Enabled()) {
+                fprintf(stderr, "GlesResources: discarded stale GL error 0x%04x before %s\n",
+                        (unsigned)error, operation != NULL ? operation : "upload");
+        }
+        for (unsigned drain = 0; drain < 16 && (error = api.GetError()) != GL_NO_ERROR; ++drain) {
+        }
+        return true;
+}
+
+bool GlesResources::Upload_Error(GlesApi &api, const char *operation, std::string &refusal)
+{
+        if (api.GetError == NULL) {
+                return false;
+        }
+        const GLenum error = api.GetError();
+        if (error == GL_NO_ERROR) {
+                return false;
+        }
+        char text[160];
+        snprintf(text, sizeof(text), "a %s failed (GL error 0x%04x)",
+                operation != NULL ? operation : "buffer upload", (unsigned)error);
+        refusal = text;
+        for (unsigned drain = 0; drain < 16 && api.GetError() != GL_NO_ERROR; ++drain) {
+        }
+        return true;
 }
 
 GlesResources::GlesResources(GlesApi &api, GlesState &state) :
@@ -435,8 +510,28 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         BufferEntry &entry = Buffers[&storage];
         entry.Owner = owner;
         const unsigned length = storage.length();
+        std::string refusal;
+        GLsizeiptr glLength = 0;
+        if (!Size_To_GLsizeiptr(length, glLength, refusal)) {
+                if (Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesResources: buffer upload refused: %s "
+                                "(target=0x%x length=%u)\n", refusal.c_str(), (unsigned)target, length);
+                }
+                ++BufferFailures;
+                return 0;
+        }
         if (entry.Buffer == 0) {
+                Drain_Gpu_Errors(Api, "buffer creation");
                 Api.GenBuffers(1, &entry.Buffer);
+                if (entry.Buffer == 0) {
+                        Buffers.erase(&storage);
+                        ++BufferFailures;
+                        if (Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesResources: the driver did not create a %u-byte "
+                                        "buffer (target=0x%x)\n", length, (unsigned)target);
+                        }
+                        return 0;
+                }
                 entry.Version = ~0u;
                 entry.Length = 0;
                 entry.Referenced = false;
@@ -448,26 +543,42 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         if (!resized && entry.Version == storage.version()) {
                 return entry.Buffer;
         }
-        State.BindBuffer(target, entry.Buffer);
         const unsigned begin = storage.dirtyBegin();
         const unsigned end = storage.dirtyEnd();
-        const bool whole = resized || storage.discarded() || begin >= end;
+        const bool whole = resized || storage.discarded() || begin >= end || end > length;
+        GLsizeiptr glCount = glLength;
+        GLintptr glBegin = 0;
+        if (!whole) {
+                if (!Size_To_GLsizeiptr(end - begin, glCount, refusal)
+                        || (uint64_t)begin > (uint64_t)std::numeric_limits<GLintptr>::max()) {
+                        if (refusal.empty()) refusal = "buffer offset exceeds the GLintptr limit";
+                        if (Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesResources: buffer update refused: %s "
+                                        "(target=0x%x offset=%u size=%u)\n", refusal.c_str(),
+                                        (unsigned)target, begin, end - begin);
+                        }
+                        ++BufferFailures;
+                        return 0;
+                }
+                glBegin = (GLintptr)begin;
+        }
+        State.BindBuffer(target, entry.Buffer);
+        Drain_Gpu_Errors(Api, "buffer upload");
+        unsigned uploadedBytes = length;
         if (whole) {
                 // A new store, or one the writer did not keep: the whole buffer in one call.
-                Api.BufferData(target, (GLsizeiptr)length, length != 0 ? storage.bytes() : NULL, entry.Usage);
-                UploadedBufferBytes += length;
+                Api.BufferData(target, glLength, length != 0 ? storage.bytes() : NULL, entry.Usage);
         } else if (entry.Referenced) {
                 // A draw may still be reading the old store, so a new one avoids a GPU/CPU sync.
                 // It cannot be filled only in the dirty range: that would leave every untouched
                 // byte of the new store undefined, which is missing geometry.  The CPU shadow has
                 // the complete image, so re-specify it whole.
-                Api.BufferData(target, (GLsizeiptr)length, storage.bytes(), entry.Usage);
-                UploadedBufferBytes += length;
+                Api.BufferData(target, glLength, storage.bytes(), entry.Usage);
         } else {
-                Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
-                UploadedBufferBytes += end - begin;
+                uploadedBytes = end - begin;
+                Api.BufferSubData(target, glBegin, glCount, storage.bytes() + begin);
         }
-        if (Api.GetError != NULL && Api.GetError() != GL_NO_ERROR) {
+        if (Upload_Error(Api, "buffer upload", refusal)) {
                 // A failed store is not a usable buffer.  Drop the name so a later draw cannot sample
                 // whatever the driver left behind under it; the next bind rebuilds it.
                 const GLuint failed = entry.Buffer;
@@ -477,12 +588,17 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                         State.ForgetBuffer(failed);
                 }
                 ++BufferFailures;
+                if (Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesResources: %s (buffer=%u target=0x%x length=%u)\n",
+                                refusal.c_str(), failed, (unsigned)target, length);
+                }
                 return 0;
         }
         entry.Version = storage.version();
         entry.Length = length;
         entry.Referenced = false;
         storage.clear_dirty();
+        UploadedBufferBytes += uploadedBytes;
         return entry.Buffer;
 }
 

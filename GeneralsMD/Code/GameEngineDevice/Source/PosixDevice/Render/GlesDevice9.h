@@ -95,8 +95,8 @@ private:
         /// per distinct combination.  A mismatch here is a scale/crop report, not a guess.
         void Report_Frame_Target();
         bool Validate_State(std::string &refusal) const;
-        void Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
-                const SdlVertexConstants &vertex, const SdlPixelConstants &pixel);
+        bool Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
+                const SdlVertexConstants &vertex, const SdlPixelConstants &pixel, std::string &refusal);
         bool Bind_Textures(const GlesProgram &program, std::string &refusal);
         bool Ensure_Context(std::string &refusal);
         /// The frame the device is building: presents are counted as they are entered, so between
@@ -141,9 +141,9 @@ private:
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
-        void Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
-                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced);
-        void Make_Constant_Buffers();
+        bool Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
+        bool Make_Constant_Buffers();
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
