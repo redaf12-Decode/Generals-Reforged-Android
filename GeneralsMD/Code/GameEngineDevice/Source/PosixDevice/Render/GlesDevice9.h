@@ -233,6 +233,11 @@ private:
         unsigned DrawableHeight;
         /// The display's natural-to-current delta, reported separately from the surface rotation.
         unsigned DisplayRotation;
+        /// SDL's natural and current display orientations in degrees (0/90/180/270), or -1 when SDL
+        /// does not know.  Reported with the delta so a capture can tell "the panel is portrait-
+        /// native and the display is landscape" from "the display is landscape-native".
+        int NaturalOrientationDegrees;
+        int CurrentOrientationDegrees;
         /// Clockwise turn the renderer applies to the logical frame so it matches the drawable.
         /// It is zero when the logical and drawable orientations already agree: Android/SDL have
         /// already oriented the SurfaceView, and applying the display delta again double-rotates it.

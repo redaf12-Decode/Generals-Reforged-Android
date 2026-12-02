@@ -184,27 +184,74 @@ inline GlesRect Gles_Rotate_Rect(const GlesRect &rectangle, unsigned rotation, i
         }
 }
 
+/// Which input decided the effective rotation.  The device log prints this so a capture names the
+/// source of the number instead of leaving a bare 0 or 90 to be guessed at.
+enum GlesRotationSource
+{
+        GLES_ROTATION_SOURCE_UNKNOWN = 0,   // a dimension was zero
+        GLES_ROTATION_SOURCE_DRAWABLE,      // the drawable already has the logical orientation
+        GLES_ROTATION_SOURCE_DISPLAY,       // swapped drawable; the display delta chose the turn
+        GLES_ROTATION_SOURCE_FALLBACK       // swapped drawable, no quarter-turn delta: 90 assumed
+};
+
 /// The rotation the renderer must apply to a logical frame for it to appear upright in the
 /// drawable.  Android/SDL already orient a SurfaceView to the current display orientation: a
 /// landscape logical frame on a landscape drawable needs no extra turn even when the panel's
-/// natural orientation is portrait.  The display's natural-to-current delta is only used to pick
-/// the direction when the drawable orientation genuinely differs from the logical orientation.
-inline unsigned Gles_Surface_Rotation(unsigned logicalWidth, unsigned logicalHeight,
+/// natural orientation is portrait, and a landscape drawable is landscape at 0 or 180 degrees
+/// alike - the SurfaceView has already been turned for both.  The display's natural-to-current
+/// delta is only used to pick the direction when the drawable orientation genuinely differs from
+/// the logical orientation.
+///
+/// This is the one authority for the effective rotation: Gles_Surface_Rotation answers from
+/// Gles_Rotation_Source, and everything else (viewport, scissor, clear, present, UVs) takes the
+/// answer from here rather than deciding again.
+inline GlesRotationSource Gles_Rotation_Source(unsigned logicalWidth, unsigned logicalHeight,
         unsigned drawableWidth, unsigned drawableHeight, int displayRotation)
 {
         if (logicalWidth == 0 || logicalHeight == 0 || drawableWidth == 0 || drawableHeight == 0) {
-                return 0;
+                return GLES_ROTATION_SOURCE_UNKNOWN;
         }
         const bool logicalLandscape = logicalWidth >= logicalHeight;
         const bool drawableLandscape = drawableWidth >= drawableHeight;
         if (logicalLandscape == drawableLandscape) {
-                return 0;
+                return GLES_ROTATION_SOURCE_DRAWABLE;
         }
         int rotation = displayRotation % 360;
         if (rotation < 0) {
                 rotation += 360;
         }
-        return (rotation == 90 || rotation == 270) ? (unsigned)rotation : 90u;
+        return (rotation == 90 || rotation == 270) ? GLES_ROTATION_SOURCE_DISPLAY
+                : GLES_ROTATION_SOURCE_FALLBACK;
+}
+
+/// A stable name for the log and the tests.
+inline const char *Gles_Rotation_Source_Name(GlesRotationSource source)
+{
+        switch (source) {
+        case GLES_ROTATION_SOURCE_DRAWABLE: return "drawable_matches_logical";
+        case GLES_ROTATION_SOURCE_DISPLAY: return "display_delta";
+        case GLES_ROTATION_SOURCE_FALLBACK: return "swapped_drawable_fallback";
+        default: return "unknown";
+        }
+}
+
+inline unsigned Gles_Surface_Rotation(unsigned logicalWidth, unsigned logicalHeight,
+        unsigned drawableWidth, unsigned drawableHeight, int displayRotation)
+{
+        switch (Gles_Rotation_Source(logicalWidth, logicalHeight, drawableWidth, drawableHeight,
+                displayRotation)) {
+        case GLES_ROTATION_SOURCE_DISPLAY: {
+                int rotation = displayRotation % 360;
+                if (rotation < 0) {
+                        rotation += 360;
+                }
+                return (unsigned)rotation;
+        }
+        case GLES_ROTATION_SOURCE_FALLBACK:
+                return 90u;
+        default:
+                return 0u;
+        }
 }
 
 /// The drawable's canvas in the orientation the logical frame is drawn into.  A 90/270 turn swaps
@@ -259,26 +306,42 @@ struct GlesUvTransform
         float OffsetY;
 };
 
+/// The UV a presentation triangle's position samples, for a clockwise turn of the image.
+///
+/// The triangle's position is NDC (x right, y up).  The source is the offscreen frame's colour
+/// texture, and its v axis runs the way every framebuffer's does: the engine draws the logical
+/// top-left at the GL top-left (Gles_Rotate_Rect flips Y once), so v=1 is the logical top and
+/// v=0 the logical bottom.  The screen point (x,y) must sample the source point that the turn
+/// brings there:
+///
+///   rotation 0:   u =  0.5x + 0.5     v =  0.5y + 0.5
+///   rotation 90:  u = -0.5y + 0.5     v =  0.5x + 0.5
+///   rotation 180: u = -0.5x + 0.5     v = -0.5y + 0.5
+///   rotation 270: u =  0.5y + 0.5     v = -0.5x + 0.5
+///
+/// Each row has determinant +0.25: every row is a rotation and never a reflection.  Negating one
+/// term of the second row or of the fourth turns the presented image into its mirror, which looks
+/// like a rotation on a symmetric test picture and is wrong on the game.
 inline GlesUvTransform Gles_Rotation_Uv(unsigned rotation)
 {
-        GlesUvTransform transform = { 0.5f, 0.0f, 0.0f, -0.5f, 0.5f, 0.5f };
+        GlesUvTransform transform = { 0.5f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f };
         switch (rotation % 360) {
         case 90:
                 transform.Xx = 0.0f;
                 transform.Xy = -0.5f;
-                transform.Yx = -0.5f;
+                transform.Yx = 0.5f;
                 transform.Yy = 0.0f;
                 break;
         case 180:
                 transform.Xx = -0.5f;
                 transform.Xy = 0.0f;
                 transform.Yx = 0.0f;
-                transform.Yy = 0.5f;
+                transform.Yy = -0.5f;
                 break;
         case 270:
                 transform.Xx = 0.0f;
                 transform.Xy = 0.5f;
-                transform.Yx = 0.5f;
+                transform.Yx = -0.5f;
                 transform.Yy = 0.0f;
                 break;
         default:

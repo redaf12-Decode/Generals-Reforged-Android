@@ -1,12 +1,13 @@
 # GLES repair — status
 
-Task identifier: **RAW 02 — GLES Depth Attachment and Framebuffer Compatibility Repair**
+Task identifier: **RAW 03 — Android, SDL3, EGL and GLES Orientation Synchronization**
 Series start: RAW 00 — GLES Repair Baseline, Source Audit and Change-Safety Contract
 Branch: `Kilo/dist-code-link-fix`
 Baseline HEAD for RAW 00: `2fbec13f39e77c84c4fb465e4d5f56b89dd18ed1`
-Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), RAW 02 (this phase)
+Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), `0655e12` (RAW 02), RAW 03 (this phase)
 Companion documents: `docs/gles/repair/RAW-00-BASELINE.md`,
-`docs/gles/repair/RAW-01-PERFORMANCE.md`, `docs/gles/repair/RAW-02-FRAMEBUFFER.md`
+`docs/gles/repair/RAW-01-PERFORMANCE.md`, `docs/gles/repair/RAW-02-FRAMEBUFFER.md`,
+`docs/gles/repair/RAW-03-ORIENTATION.md`
 
 Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 `STATICALLY_REVIEWED`, `CI_VERIFIED`, `DEVICE_VERIFIED`, `BLOCKED`,
@@ -23,13 +24,14 @@ Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 | RAW 00 | Baseline, source audit, safety contract | **AUDITED** | Static reading only. Not built, not run. |
 | RAW 01 | Frame-boundary surface query optimization | **STATICALLY_REVIEWED** | Code implemented; every hunk read back. Not built, not run, no device. |
 | RAW 02 | Depth attachment / framebuffer compatibility | **STATICALLY_REVIEWED** | Size-aware depth key implemented; tests written, not built or run. |
-| RAW 03 | Resolution selection (AUTO vs `-xres`/`-yres`) | Not started | — |
-| RAW 04 | Orientation/present hardening | Not started | — |
+| RAW 03 | Orientation synchronisation (Android/SDL/EGL/GLES) | **STATICALLY_REVIEWED** | Two defects proven from source and fixed; the rotation is single-sourced and logged. Not built, not run, no device. |
+| RAW 04 | Resolution selection (AUTO vs `-xres`/`-yres`) | Not started | — |
 | RAW 05 | Device capture and refusal-string evidence | **BLOCKED** | Needs a device run. Not possible in this environment. |
 | RAW 06 | Push, CI, device acceptance | Not started | — |
 
-The phase numbering follows the repair brief. The earlier RAW 00 document used a different
-numbering (its "RAW 01" was the device capture); the rows above are authoritative.
+The phase numbering follows the repair brief as issued for each phase: RAW 03 is the orientation
+phase, and resolution moved to RAW 04. The earlier RAW 00 document used a different numbering (its
+"RAW 01" was the device capture); the rows above are authoritative.
 
 ### 1.1 Per-problem status
 
@@ -37,7 +39,7 @@ numbering (its "RAW 01" was the device capture); the rows above are authoritativ
 | --- | --- | --- |
 | A. Performance | **STATICALLY_REVIEWED** | Per-draw query removed and replaced by a cached frame-boundary read; no timing evidence yet. |
 | B. Depth and framebuffer | **STATICALLY_REVIEWED** | The `>=` D3D9 rule and the two callers (water, projected shadow) are confirmed from source; the renderbuffer is now keyed by target size. Device result unproven. |
-| C. Orientation | **AUDITED** | `surface_rotation=0` confirmed correct for the captured geometry. |
+| C. Orientation | **STATICALLY_REVIEWED** | `surface_rotation=0` is correct for the captured geometry; two separate defects found and fixed (direct path bypassed the rotation; the UV table was a reflection). Device picture unproven. |
 | D. Resolution | **AUDITED** | AUTO-versus-Options.ini independence confirmed; the device's `Options.ini` was not supplied. |
 
 No area is `DEVICE_VERIFIED`. No area is `CI_VERIFIED` for this phase, because nothing was pushed
@@ -47,18 +49,22 @@ and no workflow was run.
 
 ## 2. Source files involved
 
-### Rendering (modified by RAW 01 and RAW 02)
+### Rendering (modified by RAW 01, RAW 02 and RAW 03)
 
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.cpp`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.h`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesResources.cpp` (RAW 02)
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesResources.h` (RAW 02)
+- `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesViewport.h` (RAW 03)
 - `GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp`
-- `GeneralsMD/Code/CMakeLists.txt` (one host-test target)
+- `GeneralsMD/Code/CMakeLists.txt` (host-test targets)
+
+### Android (modified by RAW 03)
+
+- `android/app/src/main/java/com/ports/zerohourreforged/NativeActivity.java` (orientation logging)
 
 ### Rendering (audited, unmodified)
 
-- `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesViewport.h`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesContext.cpp`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesContext.h`
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp`
@@ -83,7 +89,6 @@ and no workflow was run.
 ### Android (audited, unmodified)
 
 - `android/app/src/main/AndroidManifest.xml`
-- `android/app/src/main/java/com/ports/zerohourreforged/NativeActivity.java`
 - `android/app/src/main/java/com/ports/zerohourreforged/LaunchArguments.java`
 - `android/app/src/main/java/com/ports/zerohourreforged/DisplayResolution.java`
 - `android/app/src/main/java/com/ports/zerohourreforged/GraphicsSettings.java`
@@ -108,6 +113,14 @@ and no workflow was run.
 - `GeneralsMD/Code/Tests/gles_validation_test.cpp` (four new depth tests, one replaced)
 - `GeneralsMD/Code/Tests/run_gles_validation_test.sh` (four source pins)
 - `docs/gles/repair/RAW-02-FRAMEBUFFER.md` (new)
+
+### Added or changed by RAW 03
+
+- `GeneralsMD/Code/Tests/gles_orientation_test.cpp` (new; four-corner calibration)
+- `GeneralsMD/Code/Tests/run_gles_orientation_test.sh` (new; compile + source pins)
+- `GeneralsMD/Code/Tests/gles_surface_test.cpp` (UV expectations corrected)
+- `GeneralsMD/Code/Tests/run_gles_surface_test.sh` (RAW 02 depth pins fixed, rotation pins added)
+- `docs/gles/repair/RAW-03-ORIENTATION.md` (new)
 
 ---
 
@@ -153,7 +166,27 @@ this repair.
 - AUTO adds no `-xres`/`-yres` (`LaunchArguments.java:66-80`); `Options.ini`'s `Resolution` wins
   (`OptionsMenu.cpp:991-1008`).
 
-### 3.3 Documentation evidence
+### 3.3 Orientation evidence (RAW 03)
+
+- `surface_rotation=0` for a landscape frame on a landscape drawable is the designed answer:
+  `Gles_Rotation_Source` returns `DRAWABLE` when the orientation classes agree, and
+  `Gles_Surface_Rotation` answers from it (`GlesViewport.h`).  It is not evidence of a missing turn.
+- `Back_Target` chose the default framebuffer when the *rotated canvas* matched the logical size
+  (`GlesDevice9.cpp:1044-1052` before this phase).  At 90/270 the canvas is the physical drawable
+  with its axes swapped, so a portrait drawable of a landscape frame took the direct path and was
+  presented unrotated.  The function's own comment already forbade it.  Fixed: the rotation test
+  now precedes the direct-path decision (`GlesDevice9.cpp:1035-1057`).
+- `Gles_Rotation_Uv` had one sign of the v row inverted in all four turns (determinant -0.25): a
+  reflection, not a rotation.  The source texture's v=1 is the logical top, which
+  `GlesProgramText.cpp:293-300` states and the rotation-0 blit path relies on.  Fixed, and the old
+  `test_presentation_uv` expectations that encoded the mirror were corrected.
+- The manifest keeps `android:screenOrientation="landscape"` on both game activities; since Android
+  12 (API 31) a manufacturer-configured large screen may ignore it, which is the reachable route to
+  a portrait drawable (`developer.android.com` — "Device compatibility mode").  `targetSdk` is 34.
+- `fingerToGame` maps SDL's window-normalised touch coordinates straight onto the logical size
+  (`SdlTouchGesture.cpp:510-528`); it carries no renderer rotation.  Fine while the rotation is 0.
+
+### 3.4 Documentation evidence
 
 - `docs/android-port/GLES-FRAMEBUFFER-AUDIT.md` F-8.4-06 records that a private target-sized depth
   fallback was to be kept. Before RAW 02 `Depth_Renderbuffer` refused instead; RAW 02 restores the
@@ -175,6 +208,9 @@ this repair.
 | R6 | The local clone is grafted to one commit, so no root cause can be dated or bisected here. | Record the limitation; do not push to work around it. |
 | R7 | The 10,657 and 76 counts come from a capture that did not include the refusal strings or target sizes. | The dimension text itself proves at least one 800x600-to-512x512 binding; RAW 02 removes that refusal and adds the sizes to every line. |
 | R9 | One D3D9 depth surface now backs several GLES renderbuffers, so depth contents no longer alias across target sizes. | Every audited pass either clears depth after binding or runs before the scene writes it; the shadow ordering is the one case recorded as unproven (RAW-02 §6). |
+| R10 | The corrected UV convention assumes the offscreen colour texture's v=1 is the logical top. If a driver or a future target flipped it, the rotated present would be upside down. | The convention is stated twice in the codebase (the 2D vertex shader's Y negation and the rotation-0 blit path) and is what a GL framebuffer is; the calibration test checks the four corners through both routes. Still unverified on a device. |
+| R11 | When `SurfaceRotation != 0` the picture is turned but the touch mapping is not, so taps are offset. | Documented, not changed: an input transform is a control-semantics change that needs a device. The configuration only arises when Android ignores the landscape lock; the fix belongs there. |
+| R12 | Android 12L+ may ignore `android:screenOrientation="landscape"` on a large screen, so a portrait drawable is possible even though the manifest asks for landscape. | The renderer now handles it (RAW 03 §3.1). Do not "fix" it by forcing a rotation when the drawable is landscape. |
 
 ---
 
@@ -186,14 +222,19 @@ this repair.
 2. **RAW 02** — done as far as this environment allows: the renderbuffer is keyed by
    (surface, lifetime, size, format, stencil) and the dimension refusal is gone. Remaining: build
    it (RAW 06) and confirm on a device that the 10,657 refusals become a handful of depth lines.
-3. **RAW 03** — make AUTO mean the panel size, or document and enforce the `Options.ini`
+3. **RAW 03** — done as far as this environment allows: the rotation has one authority, the
+   direct path can no longer bypass it, the presentation UVs are a rotation, and both ends log
+   their orientation values. Remaining: compile (RAW 06), and confirm on a device that a landscape
+   window reports `rotation_source=drawable_matches_logical` with an upright picture.
+4. **RAW 04** — make AUTO mean the panel size, or document and enforce the `Options.ini`
    precedence.
-4. **RAW 04** — re-verify orientation and present geometry on a device, including a forced portrait
-   drawable.
 5. **RAW 05** — device capture with `ZH_GLES_PROFILE=1` and `ZH_GLES_DIAGNOSTICS=1`; record the
-   refusal strings with target sizes. Resolve H1 and H2. Status: `BLOCKED` (needs a device).
+   refusal strings with target sizes, and the `NativeActivity`/`GlesDevice9` orientation lines.
+   Resolve H1 and H2, and the R11 input question if a swapped drawable is seen. Status: `BLOCKED`
+   (needs a device).
 6. **RAW 06** — push, run CI, device acceptance; wire
-   `run_gles_surface_cache_test.sh` into `build-android-gles.yml` at the same time.
+   `run_gles_surface_cache_test.sh` and `run_gles_orientation_test.sh` into
+   `build-android-gles.yml` at the same time.
 
 ---
 
@@ -204,8 +245,10 @@ this repair.
   re-read after the edit.
 - **Build executed:** no.
 - **Tests executed:** no. `gles_surface_cache_test.cpp`, `run_gles_surface_cache_test.sh`, the new
-  depth cases in `gles_validation_test.cpp` and its four source pins were written and desk-checked,
-  never compiled or run.
+  depth cases in `gles_validation_test.cpp` and its four source pins, the corrected
+  `gles_surface_test.cpp` UV cases, `gles_orientation_test.cpp` and its runner were written and
+  desk-checked, never compiled or run. The Python source pins of both runner scripts were executed
+  against HEAD and pass; the C++ compilation they guard was not run.
 - **Emulator or device used:** no.
 - **Phone verification still required:** yes — for every hypothesis in `RAW-00-BASELINE.md` §8 and
   for every phase above.
@@ -216,8 +259,10 @@ this repair.
 
 1. RAW 00 added documentation only. RAW 01 changes the GLES device's surface-dimension *query
    schedule* and its instrumentation. RAW 02 changes the GLES depth-resource identity and its
-   diagnostics. Neither touches game logic, assets, scripts, maps, shaders or game resources, and
-   neither disables depth testing or removes depth/stencil support.
+   diagnostics. RAW 03 changes the orientation decision's single source, the presentation UVs and
+   the direct-path guard, and adds logging on both ends. None touches game logic, assets, scripts,
+   maps, shaders or game resources; none disables depth testing or removes depth/stencil support;
+   none changes UI layout, the camera or the controls.
 2. No directory or file is replaced wholesale from another repository.
 3. The four CI workflows listed in `RAW-00-BASELINE.md` §7 are not modified, and their triggers are
    not weakened.

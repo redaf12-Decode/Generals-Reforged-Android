@@ -181,25 +181,42 @@ void expect_uv(const GlesUvTransform &transform, float x, float y, float expecte
 
 void test_presentation_uv()
 {
+        // The presentation triangle samples the offscreen frame, whose v=1 is the logical top: the
+        // frame is drawn with the D3D9 top-left -> GL bottom-left flip, so texture v=0 is the
+        // logical bottom.  Each row below is the clockwise turn the rectangle transform applies,
+        // seen from the sampling side.  A negated off-diagonal term would make the image its
+        // mirror while every corner still landed on a corner.
         const GlesUvTransform upright = Gles_Rotation_Uv(0);
-        expect_uv(upright, -1.0f, -1.0f, 0.0f, 1.0f, "0-degree bottom-left samples source bottom-left");
-        expect_uv(upright, 1.0f, 1.0f, 1.0f, 0.0f, "0-degree top-right samples source top-right");
+        expect_uv(upright, -1.0f, -1.0f, 0.0f, 0.0f,
+                "0 degrees: screen bottom-left samples the source bottom-left");
+        expect_uv(upright, 1.0f, 1.0f, 1.0f, 1.0f,
+                "0 degrees: screen top-right samples the source top-right");
 
         const GlesUvTransform ninety = Gles_Rotation_Uv(90);
-        expect_uv(ninety, -1.0f, -1.0f, 1.0f, 1.0f, "90-degree bottom-left samples source top-right");
-        expect_uv(ninety, 1.0f, -1.0f, 1.0f, 0.0f, "90-degree bottom-right samples source bottom-right");
-        expect_uv(ninety, -1.0f, 1.0f, 0.0f, 1.0f, "90-degree top-left samples source top-left");
-        expect_uv(ninety, 1.0f, 1.0f, 0.0f, 0.0f, "90-degree top-right samples source bottom-left");
+        expect_uv(ninety, -1.0f, 1.0f, 0.0f, 0.0f,
+                "90 degrees: screen top-left samples the source bottom-left");
+        expect_uv(ninety, 1.0f, 1.0f, 0.0f, 1.0f,
+                "90 degrees: screen top-right samples the source top-left");
+        expect_uv(ninety, -1.0f, -1.0f, 1.0f, 0.0f,
+                "90 degrees: screen bottom-left samples the source bottom-right");
+        expect_uv(ninety, 1.0f, -1.0f, 1.0f, 1.0f,
+                "90 degrees: screen bottom-right samples the source top-right");
 
         const GlesUvTransform oneEighty = Gles_Rotation_Uv(180);
-        expect_uv(oneEighty, -1.0f, -1.0f, 1.0f, 0.0f, "180-degree bottom-left samples source top-right");
-        expect_uv(oneEighty, 1.0f, 1.0f, 0.0f, 1.0f, "180-degree top-right samples source bottom-left");
+        expect_uv(oneEighty, -1.0f, 1.0f, 1.0f, 0.0f,
+                "180 degrees: screen top-left samples the source bottom-right");
+        expect_uv(oneEighty, 1.0f, -1.0f, 0.0f, 1.0f,
+                "180 degrees: screen bottom-right samples the source top-left");
 
         const GlesUvTransform twoSeventy = Gles_Rotation_Uv(270);
-        expect_uv(twoSeventy, -1.0f, -1.0f, 0.0f, 0.0f, "270-degree bottom-left samples source bottom-left");
-        expect_uv(twoSeventy, 1.0f, -1.0f, 0.0f, 1.0f, "270-degree bottom-right samples source top-left");
-        expect_uv(twoSeventy, -1.0f, 1.0f, 1.0f, 0.0f, "270-degree top-left samples source bottom-right");
-        expect_uv(twoSeventy, 1.0f, 1.0f, 1.0f, 1.0f, "270-degree top-right samples source top-right");
+        expect_uv(twoSeventy, -1.0f, 1.0f, 1.0f, 1.0f,
+                "270 degrees: screen top-left samples the source top-right");
+        expect_uv(twoSeventy, 1.0f, 1.0f, 1.0f, 0.0f,
+                "270 degrees: screen top-right samples the source bottom-right");
+        expect_uv(twoSeventy, -1.0f, -1.0f, 0.0f, 1.0f,
+                "270 degrees: screen bottom-left samples the source top-left");
+        expect_uv(twoSeventy, 1.0f, -1.0f, 0.0f, 0.0f,
+                "270 degrees: screen bottom-right samples the source bottom-left");
 }
 
 void test_clear_region_intersection()

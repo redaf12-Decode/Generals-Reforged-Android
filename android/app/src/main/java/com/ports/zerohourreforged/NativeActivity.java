@@ -13,6 +13,7 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.Display;
 import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -169,6 +170,7 @@ public class NativeActivity extends GeneralsSdlActivity {
         }
         journal(GameRunJournal.ACTIVITY_CREATE, "native_library_dir="
                 + getApplicationInfo().nativeLibraryDir);
+        logOrientation("create");
 
         // One engine per process: the engine keeps its state in globals and takes a process-wide
         // lock file. singleTop makes the system deliver a second start to onNewIntent, so this is
@@ -604,6 +606,33 @@ public class NativeActivity extends GeneralsSdlActivity {
         // rather than a recreation: the surface SDL draws into is kept, and only the window's
         // immersive mode has to be re-applied.
         hideSystemUI();
+        logOrientation("configuration_changed");
+    }
+
+    /**
+     * Logs the orientation contract at the Android end, naming the API behind every value so the
+     * line can be read next to the native {@code GlesDevice9: surface ...} line: what the activity
+     * asked for, what configuration Android actually gave it, the display's rotation, and the
+     * panel's natural size.  This decides nothing - it is the evidence the GLES rotation audit
+     * needs to tell an Android-side turn from a renderer-side one.
+     */
+    private void logOrientation(String when) {
+        try {
+            final Display display = getDisplay();
+            final Configuration configuration = getResources().getConfiguration();
+            final int rotation = display != null ? display.getRotation() : -1;
+            final Display.Mode mode = display != null ? display.getMode() : null;
+            final String natural = mode != null
+                    ? mode.getPhysicalWidth() + "x" + mode.getPhysicalHeight() : "?";
+            Log.i(TAG, "orientation@" + when
+                    + " requested=" + getRequestedOrientation() + "(getRequestedOrientation)"
+                    + " configured=" + configuration.orientation + "(Configuration.orientation)"
+                    + " display_rotation=" + rotation + "(Display.getRotation)"
+                    + " natural=" + natural + "(Display.Mode physical)");
+        } catch (RuntimeException failure) {
+            // Evidence, not a dependency: a device that cannot answer must not stop the game.
+            Log.w(TAG, "orientation@" + when + " unavailable: " + failure);
+        }
     }
 
     // --- Audio focus ----------------------------------------------------------------------

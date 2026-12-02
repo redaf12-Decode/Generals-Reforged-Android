@@ -92,7 +92,17 @@ require(device, "srcLeft = std::max(0, std::min(srcLeft", "the present source is
 require(device, "dstLeft = std::max(0, std::min(dstLeft", "the present destination is clamped")
 require(device, "GL_RGBA8", "the internal RGBA8 back-buffer target")
 require(resources, "Depths.find", "depth resources are looked up by surface identity")
-require(resources, "surface_identity(depthSurface)", "the depth key comes from the surface object, not its size")
+require(resources, "Gles_Depth_Key_Of(depthSurface, width, height)",
+        "the depth key is the surface plus the target size it is attached to")
+require(resources, "depth_storage_format(key.Format, internalFormat, key.Stencil, ignored)",
+        "the depth key carries the format and the stencil flag")
+require(resources, "own size is not part of the storage decision",
+        "the surface's own image size is reported, not enforced")
+require(device, "Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight)",
+        "the back-buffer depth is keyed by the logical target's size")
+require(device, "Gles_Rotation_Uv(SurfaceRotation)", "the rotated present uses the one UV rule")
+require(device_header, "int NaturalOrientationDegrees", "the natural orientation is kept for the log")
+require(device, "rotation_source=%s", "the surface log names what decided the rotation")
 require(resources, "entry.References > 1", "shared depth resources are reference counted")
 require(resources, "Depth_Renderbuffer", "the depth registry owns the shared renderbuffer")
 require(resources, "Release_Depth", "targets release, rather than delete, shared depth")

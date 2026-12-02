@@ -1763,6 +1763,13 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(gles_surface_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_surface_selfcheck COMMAND gles_surface_selfcheck)
 
+  # The orientation calibration: four corner labels, four quarter turns, through both the
+  # rectangle transform and the presentation UVs.  Pure arithmetic, no SDL, EGL or device.
+  add_executable(gles_orientation_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_orientation_test.cpp)
+  target_include_directories(gles_orientation_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_orientation_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_orientation_selfcheck COMMAND gles_orientation_selfcheck)
+
   # The surface-dimension cache: a draw is not a frame, and a frame's draws must share one read of
   # the surface.  Pure logic, so it needs no SDL, EGL or device.
   add_executable(gles_surface_cache_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_surface_cache_test.cpp)

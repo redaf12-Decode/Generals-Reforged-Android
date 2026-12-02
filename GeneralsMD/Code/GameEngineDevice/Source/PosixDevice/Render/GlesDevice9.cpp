@@ -177,6 +177,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         DrawableWidth(0),
         DrawableHeight(0),
         DisplayRotation(0),
+        NaturalOrientationDegrees(-1),
+        CurrentOrientationDegrees(-1),
         SurfaceRotation(0),
         SurfaceRotationKnown(false),
         RotationUnknownReported(false),
@@ -315,12 +317,19 @@ bool GlesDevice9::Update_Surface_Dimensions()
         // the tie-breaker for 90 versus 270; it is not applied when the drawable already has the
         // logical orientation, because Android/SDL have already oriented the SurfaceView.
         int displayRotation = -1;
+        int naturalOrientation = -1;
+        int currentOrientation = -1;
         const SDL_DisplayID display = SDL_GetDisplayForWindow(window);
         if (display != 0) {
-                const int natural = display_orientation_degrees(SDL_GetNaturalDisplayOrientation(display));
-                const int current = display_orientation_degrees(SDL_GetCurrentDisplayOrientation(display));
-                displayRotation = Gles_Rotation_From_Orientation_Degrees(natural, current);
+                // SDL_GetNaturalDisplayOrientation is the panel's own orientation (from the
+                // activity's Configuration); SDL_GetCurrentDisplayOrientation follows
+                // Display.getRotation.  Both are logged with their source.
+                naturalOrientation = display_orientation_degrees(SDL_GetNaturalDisplayOrientation(display));
+                currentOrientation = display_orientation_degrees(SDL_GetCurrentDisplayOrientation(display));
+                displayRotation = Gles_Rotation_From_Orientation_Degrees(naturalOrientation, currentOrientation);
         }
+        NaturalOrientationDegrees = naturalOrientation;
+        CurrentOrientationDegrees = currentOrientation;
         DisplayRotation = displayRotation >= 0 ? (unsigned)displayRotation : 0;
         SurfaceRotationKnown = displayRotation >= 0;
         if (!SurfaceRotationKnown && !RotationUnknownReported) {
@@ -330,6 +339,11 @@ bool GlesDevice9::Update_Surface_Dimensions()
         }
 
         const unsigned effectiveRotation = Gles_Surface_Rotation(Parameters.BackBufferWidth,
+                Parameters.BackBufferHeight, (unsigned)actualWidth, (unsigned)actualHeight,
+                displayRotation);
+        // The rotation is one number with one authority (Gles_Rotation_Source); the basis says
+        // which input decided it, so a capture never has to guess why a turn was applied or not.
+        const GlesRotationSource rotationSource = Gles_Rotation_Source(Parameters.BackBufferWidth,
                 Parameters.BackBufferHeight, (unsigned)actualWidth, (unsigned)actualHeight,
                 displayRotation);
 
@@ -349,17 +363,24 @@ bool GlesDevice9::Update_Surface_Dimensions()
 
         // A mismatch is a real observation, not a reason to size the GL target from SDL.  Print it
         // once per changed tuple so the device log names both values.
-        char tuple[192];
-        snprintf(tuple, sizeof(tuple), "%ux%u|%ux%u|%ux%u|%u|%u|%u", WindowWidth, WindowHeight,
+        char tuple[256];
+        snprintf(tuple, sizeof(tuple), "%ux%u|%ux%u|%ux%u|%u|%u|%d|%d|%u", WindowWidth, WindowHeight,
                 SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
-                SurfaceRotation, SurfaceGeneration);
+                SurfaceRotation, NaturalOrientationDegrees, CurrentOrientationDegrees,
+                SurfaceGeneration);
         if (ReportedSurfaceTuple != tuple) {
                 ReportedSurfaceTuple = tuple;
-                fprintf(stderr, "GlesDevice9: surface window_points=%ux%u sdl_drawable=%ux%u "
-                        "egl_drawable=%ux%u display_rotation=%u surface_rotation=%u "
-                        "surface_generation=%u\n", WindowWidth, WindowHeight, SdlDrawableWidth,
-                        SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
-                        SurfaceRotation, SurfaceGeneration);
+                // Every value names where it came from: window_points is SDL_GetWindowSize,
+                // sdl_drawable is SDL_GetWindowSizeInPixels, egl_drawable is eglQuerySurface,
+                // display_natural/display_current are SDL_GetNaturalDisplayOrientation and
+                // SDL_GetCurrentDisplayOrientation, logical is the D3D9 back buffer.
+                fprintf(stderr, "GlesDevice9: surface logical=%ux%u window_points=%ux%u sdl_drawable=%ux%u "
+                        "egl_drawable=%ux%u display_natural=%d display_current=%d display_rotation=%u "
+                        "surface_rotation=%u rotation_source=%s surface_generation=%u\n",
+                        Parameters.BackBufferWidth, Parameters.BackBufferHeight, WindowWidth,
+                        WindowHeight, SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight,
+                        NaturalOrientationDegrees, CurrentOrientationDegrees, DisplayRotation,
+                        SurfaceRotation, Gles_Rotation_Source_Name(rotationSource), SurfaceGeneration);
                 if (SdlDrawableWidth != 0 && SdlDrawableHeight != 0
                         && (SdlDrawableWidth != DrawableWidth || SdlDrawableHeight != DrawableHeight)) {
                         fprintf(stderr, "GlesDevice9: SDL pixel size %ux%u disagrees with the EGL "
@@ -1014,18 +1035,23 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         }
         bool defaultNeedsStencil = false;
         const bool defaultDepthUsable = Default_Depth_Usable(depth, defaultNeedsStencil);
-        if (!force_offscreen && drawableWidth == FrameWidth && drawableHeight == FrameHeight
-                && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
-                Release_Back_Target();
-                return 0;
-        }
         // A rotated surface always uses the offscreen target.  A viewport rectangle can move and
         // resize NDC content, but it cannot rotate it; the earlier "rotated viewport" direct path
         // therefore rendered an unrotated image into a swapped rectangle.  The FBO holds the
         // logical frame and Present composes it with the UV rotation.
+        //
+        // The rotation test comes first because the comparison below is in canvas space, and a
+        // 90/270 turn makes the canvas the logical size even when the physical drawable is
+        // swapped: a portrait drawable of this landscape frame (a foldable whose system ignored
+        // the landscape lock, an Android 12L+ large screen) would otherwise take the direct path
+        // and present the frame unrotated, which is the wrong-orientation picture.
         if (SurfaceRotation != 0) {
                 fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
                         "will rotate the FBO\n");
+        } else if (!force_offscreen && drawableWidth == FrameWidth && drawableHeight == FrameHeight
+                && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
+                Release_Back_Target();
+                return 0;
         }
         // The key names the surface, its lifetime and this target's size: the same depth surface used
         // at two sizes is two renderbuffers, because GL requires the attachment to match the target.
