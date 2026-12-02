@@ -92,14 +92,22 @@ class LauncherNavigationTest {
         rule.onNodeWithText(string(R.string.graphics_title)).assertDoesNotExist()
 
         rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
-        rule.onNodeWithText(string(R.string.graphics_backend_vulkan)).assertExists()
-        // The default test APK is Vulkan-only: the page must not advertise GLES.
-        rule.onNodeWithText(string(R.string.graphics_backend_gles)).assertDoesNotExist()
+        // The test APK is built for one renderer; the page must show that one and not the other.
+        val compiled = GraphicsSettings.compiledBackend()
+        val present = if (compiled == GraphicsBackendValue.GLES) {
+            R.string.graphics_backend_gles
+        } else {
+            R.string.graphics_backend_vulkan
+        }
+        val absent = if (compiled == GraphicsBackendValue.GLES) {
+            R.string.graphics_backend_vulkan
+        } else {
+            R.string.graphics_backend_gles
+        }
+        rule.onNodeWithText(string(present)).assertExists()
+        rule.onNodeWithText(string(absent)).assertDoesNotExist()
         rule.onNodeWithText(
-            rule.activity.getString(
-                R.string.graphics_backend_capability,
-                string(R.string.graphics_backend_vulkan),
-            ),
+            rule.activity.getString(R.string.graphics_backend_capability, string(present)),
         ).assertExists()
         rule.onNodeWithText(string(R.string.graphics_resolution_title)).assertExists()
     }
