@@ -83,6 +83,7 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Uploads(0),
         UploadedBytes(0),
         UploadedBufferBytes(0),
+        BufferFailures(0),
         UploadFailures(0),
         FramebufferCheckCount(0),
         FramebufferFailureCount(0)
@@ -377,7 +378,8 @@ GLuint GlesResources::Texture(PosixTexture9 &texture, std::string &refusal)
                 refusal, false);
 }
 
-GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner)
+GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner,
+        GLenum usage)
 {
         // A storage member at this address may belong to a buffer object that has died: its GL name is
         // the dead object's and must not be adopted.  The lifetime says whose it is, so it goes now.
@@ -398,6 +400,9 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 entry.Version = ~0u;
                 entry.Length = 0;
                 entry.Referenced = false;
+                entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
+        } else if (entry.Usage == 0) {
+                entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
         }
         const bool resized = entry.Length != length;
         if (!resized && entry.Version == storage.version()) {
@@ -409,23 +414,86 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         const bool whole = resized || storage.discarded() || begin >= end;
         if (whole) {
                 // A new store, or one the writer did not keep: the whole buffer in one call.
-                Api.BufferData(target, (GLsizeiptr)length, length != 0 ? storage.bytes() : NULL, GL_DYNAMIC_DRAW);
+                Api.BufferData(target, (GLsizeiptr)length, length != 0 ? storage.bytes() : NULL, entry.Usage);
                 UploadedBufferBytes += length;
         } else if (entry.Referenced) {
-                // A draw may still be reading the old store: a new one takes the old one's place and
-                // only the bytes that changed are sent.
-                Api.BufferData(target, (GLsizeiptr)length, NULL, GL_DYNAMIC_DRAW);
-                Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
-                UploadedBufferBytes += end - begin;
+                // A draw may still be reading the old store, so a new one avoids a GPU/CPU sync.
+                // It cannot be filled only in the dirty range: that would leave every untouched
+                // byte of the new store undefined, which is missing geometry.  The CPU shadow has
+                // the complete image, so re-specify it whole.
+                Api.BufferData(target, (GLsizeiptr)length, storage.bytes(), entry.Usage);
+                UploadedBufferBytes += length;
         } else {
                 Api.BufferSubData(target, (GLintptr)begin, (GLsizeiptr)(end - begin), storage.bytes() + begin);
                 UploadedBufferBytes += end - begin;
+        }
+        if (Api.GetError != NULL && Api.GetError() != GL_NO_ERROR) {
+                // A failed store is not a usable buffer.  Drop the name so a later draw cannot sample
+                // whatever the driver left behind under it; the next bind rebuilds it.
+                const GLuint failed = entry.Buffer;
+                Buffers.erase(&storage);
+                if (failed != 0) {
+                        Api.DeleteBuffers(1, &failed);
+                        State.ForgetBuffer(failed);
+                }
+                ++BufferFailures;
+                return 0;
         }
         entry.Version = storage.version();
         entry.Length = length;
         entry.Referenced = false;
         storage.clear_dirty();
         return entry.Buffer;
+}
+
+bool GlesResources::Buffer_Vertex_Range(unsigned bufferLength, unsigned streamOffset, unsigned stride,
+        unsigned firstVertex, unsigned vertexCount, BufferRange &range, std::string &refusal) const
+{
+        range = BufferRange();
+        if (stride == 0) {
+                refusal = "a vertex stream with no stride";
+                return false;
+        }
+        const uint64_t base = (uint64_t)streamOffset + (uint64_t)firstVertex * stride;
+        if ((uint64_t)streamOffset > bufferLength
+                || (firstVertex > 0
+                        && (uint64_t)stride > (UINT64_MAX - (uint64_t)streamOffset) / firstVertex)) {
+                refusal = "a vertex range past its buffer";
+                return false;
+        }
+        const uint64_t end = base + (uint64_t)vertexCount * stride;
+        if (base > bufferLength || end > bufferLength || end < base) {
+                char why[128];
+                snprintf(why, sizeof(why), "a vertex range past its buffer (offset %u, first %u, count %u, length %u)",
+                        streamOffset, firstVertex, vertexCount, bufferLength);
+                refusal = why;
+                return false;
+        }
+        range.Begin = (size_t)base;
+        range.End = (size_t)end;
+        return true;
+}
+
+bool GlesResources::Buffer_Index_Range(unsigned bufferLength, unsigned indexSize, unsigned startIndex,
+        unsigned indexCount, BufferRange &range, std::string &refusal) const
+{
+        range = BufferRange();
+        if (indexSize != 2 && indexSize != 4) {
+                refusal = "an index buffer with an unsupported element size";
+                return false;
+        }
+        const uint64_t begin = (uint64_t)startIndex * indexSize;
+        const uint64_t end = begin + (uint64_t)indexCount * indexSize;
+        if (begin > bufferLength || end > bufferLength || end < begin) {
+                char why[128];
+                snprintf(why, sizeof(why), "an index range past its buffer (start %u, count %u, length %u)",
+                        startIndex, indexCount, bufferLength);
+                refusal = why;
+                return false;
+        }
+        range.Begin = (size_t)begin;
+        range.End = (size_t)end;
+        return true;
 }
 
 void GlesResources::Mark_Referenced(PosixBufferStorage &storage)

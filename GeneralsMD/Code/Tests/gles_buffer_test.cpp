@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms under GNU GPL section 7 apply: see LICENSE.md.
+
+// Dynamic vertex and index buffers, on the host.  See GlesResources::Buffer.
+//
+// The CPU shadow is the complete image of every D3D buffer.  A partial D3DLOCK update must preserve
+// the bytes outside the lock; a draw may still be reading the old GL store, so the buffer is
+// re-specified and the whole CPU shadow has to be sent.  Orphaning with glBufferData(NULL) and then
+// uploading only the dirty range leaves the untouched vertices undefined - the missing/corrupted
+// geometry this test is about.
+//
+// The real GlesResources runs against a recording GLES whose buffer stores are real byte arrays, so
+// "what would the next draw read" is answered from the bytes, not from a call count.
+
+#include "GlesResources.h"
+#include "GlesState.h"
+#include "PosixResources9.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <map>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+static int checks = 0;
+
+static void check(bool condition, const char *what)
+{
+        ++checks;
+        if (!condition) {
+                ++failures;
+                printf("FAIL: %s\n", what);
+        }
+}
+
+struct Store
+{
+        std::vector<unsigned char> Bytes;
+        GLenum Usage;
+        Store() : Usage(0) {}
+};
+
+static std::map<GLuint, Store> Stores;
+static GLuint CurrentArray = 0;
+static GLuint CurrentElement = 0;
+static GLuint NextName = 300;
+static unsigned WholeUploads = 0;
+static unsigned SubUploads = 0;
+static unsigned DeleteCount = 0;
+static GLenum LastUsage = 0;
+static GLenum NextError = GL_NO_ERROR;
+static bool OutOfBounds = false;
+
+static void Stub_GenBuffers(GLsizei count, GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = NextName++;
+        }
+}
+
+static void Stub_BindBuffer(GLenum target, GLuint name)
+{
+        if (target == GL_ARRAY_BUFFER) {
+                CurrentArray = name;
+        } else if (target == GL_ELEMENT_ARRAY_BUFFER) {
+                CurrentElement = name;
+        }
+}
+
+static GLuint Bound(GLenum target)
+{
+        return target == GL_ARRAY_BUFFER ? CurrentArray : CurrentElement;
+}
+
+static void Stub_BufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
+{
+        Store &store = Stores[Bound(target)];
+        store.Bytes.assign((size_t)size, 0xCD);
+        if (data != NULL && size > 0) {
+                memcpy(&store.Bytes[0], data, (size_t)size);
+        }
+        store.Usage = usage;
+        LastUsage = usage;
+        ++WholeUploads;
+}
+
+static void Stub_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data)
+{
+        Store &store = Stores[Bound(target)];
+        if (offset < 0 || size < 0 || (size_t)offset + (size_t)size > store.Bytes.size()) {
+                OutOfBounds = true;
+                return;
+        }
+        if (data != NULL && size > 0) {
+                memcpy(&store.Bytes[(size_t)offset], data, (size_t)size);
+        }
+        ++SubUploads;
+}
+
+static void Stub_DeleteBuffers(GLsizei count, const GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                DeleteCount += names[i] != 0 ? 1u : 0u;
+        }
+}
+
+static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)""; }
+static GLenum Stub_GetError()
+{
+        const GLenum error = NextError;
+        NextError = GL_NO_ERROR;
+        return error;
+}
+
+static void Stub_Any() {}
+
+static GlesApi Make_Api()
+{
+        GlesApi api;
+        void (**slots)() = reinterpret_cast<void (**)()>(&api);
+        const size_t slots_count = sizeof(GlesApi) / sizeof(void (*)());
+        for (size_t i = 0; i < slots_count; ++i) {
+                slots[i] = &Stub_Any;
+        }
+        api.GetString = &Stub_GetString;
+        api.GetError = &Stub_GetError;
+        api.GenBuffers = &Stub_GenBuffers;
+        api.BindBuffer = &Stub_BindBuffer;
+        api.BufferData = &Stub_BufferData;
+        api.BufferSubData = &Stub_BufferSubData;
+        api.DeleteBuffers = &Stub_DeleteBuffers;
+        return api;
+}
+
+static Gles_Owner Owner_Of(PosixVertexBuffer9 &buffer)
+{
+        return Gles_Owner(dynamic_cast<const void *>(&buffer), buffer.lifetime());
+}
+
+static PosixVertexBuffer9 *Make_Vertex_Buffer(unsigned length, RenderUInt32 usage)
+{
+        return PosixVertexBuffer9::create(length, usage, 0, D3DPOOL_MANAGED);
+}
+
+static void Fill(PosixVertexBuffer9 &buffer, unsigned offset, unsigned size, unsigned char value)
+{
+        void *pixels = NULL;
+        if (buffer.Lock(offset, size, &pixels, 0) != D3D_OK || pixels == NULL) {
+                check(false, "a vertex buffer lock succeeded");
+                return;
+        }
+        memset(pixels, value, size != 0 ? size : buffer.storage().length());
+        buffer.Unlock();
+}
+
+static GLuint Upload(GlesResources &resources, PosixVertexBuffer9 &buffer, GLenum usage)
+{
+        return resources.Buffer(buffer.storage(), GL_ARRAY_BUFFER, Owner_Of(buffer), usage);
+}
+
+static bool Bytes_Are(const Store &store, unsigned begin, unsigned end, unsigned char value)
+{
+        if (end > store.Bytes.size()) {
+                return false;
+        }
+        for (unsigned i = begin; i < end; ++i) {
+                if (store.Bytes[i] != value) {
+                        return false;
+                }
+        }
+        return true;
+}
+
+static void Test_Ranges()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        GlesResources::BufferRange range;
+        std::string refusal;
+
+        check(resources.Buffer_Vertex_Range(64, 0, 16, 0, 4, range, refusal), "a complete vertex range is valid");
+        check(range.Begin == 0 && range.End == 64, "the vertex range covers the draw");
+        check(resources.Buffer_Vertex_Range(64, 8, 16, 1, 2, range, refusal),
+                "a stream offset plus first vertex is included");
+        check(range.Begin == 24 && range.End == 56, "the range starts at the stream offset");
+        check(!resources.Buffer_Vertex_Range(64, 0, 16, 1, 4, range, refusal),
+                "a vertex range past the buffer is refused");
+        check(!resources.Buffer_Vertex_Range(64, 65, 16, 0, 1, range, refusal),
+                "a stream offset past the buffer is refused");
+        check(!resources.Buffer_Vertex_Range(64, 0, 0, 0, 1, range, refusal),
+                "a zero stride is refused");
+        check(!resources.Buffer_Vertex_Range(64, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 1, range, refusal),
+                "overflowing vertex arithmetic is refused");
+
+        check(resources.Buffer_Index_Range(64, 2, 0, 32, range, refusal), "a complete index range is valid");
+        check(range.Begin == 0 && range.End == 64, "the index range covers the draw");
+        check(resources.Buffer_Index_Range(64, 4, 4, 12, range, refusal), "index32 offsets are in bytes");
+        check(range.Begin == 16 && range.End == 64, "the index32 byte offset is correct");
+        check(!resources.Buffer_Index_Range(64, 2, 1, 32, range, refusal),
+                "an index range past the buffer is refused");
+        check(!resources.Buffer_Index_Range(64, 3, 0, 1, range, refusal),
+                "an unsupported index element size is refused");
+}
+
+static void Test_Partial_Update_Preserves_Untouched_Bytes()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(64, D3DUSAGE_WRITEONLY);
+        check(buffer != NULL, "a 64-byte vertex buffer was made");
+        if (buffer == NULL) {
+                return;
+        }
+
+        Fill(*buffer, 0, 0, 0x11);
+        const GLuint name = Upload(resources, *buffer, GL_STATIC_DRAW);
+        check(name != 0, "the first full upload made a buffer");
+        check(WholeUploads == 1 && SubUploads == 0, "the first upload is a whole-store upload");
+        check(LastUsage == GL_STATIC_DRAW, "a non-dynamic buffer asks for GL_STATIC_DRAW");
+        check(Bytes_Are(Stores[name], 0, 64, 0x11), "the first upload carries every byte");
+
+        // No draw has referenced the store: a partial update can be written in place.
+        WholeUploads = SubUploads = 0;
+        Fill(*buffer, 4, 4, 0x22);
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == name, "the in-place partial update reuses the name");
+        check(WholeUploads == 0 && SubUploads == 1, "a partial update before a draw is glBufferSubData");
+        check(!OutOfBounds, "the partial update stays inside the store");
+        check(Bytes_Are(Stores[name], 0, 4, 0x11) && Bytes_Are(Stores[name], 4, 8, 0x22)
+                        && Bytes_Are(Stores[name], 8, 64, 0x11),
+                "the in-place update preserves the untouched vertices");
+
+        // The draw has read the store.  The next partial update has to orphan, but the new store
+        // must contain the whole CPU shadow, not only the dirty bytes.
+        resources.Mark_Referenced(buffer->storage());
+        WholeUploads = SubUploads = 0;
+        Fill(*buffer, 8, 4, 0x33);
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == name, "the referenced update reuses the name");
+        check(WholeUploads == 1 && SubUploads == 0, "a referenced partial update re-specifies the store");
+        check(Bytes_Are(Stores[name], 0, 4, 0x11) && Bytes_Are(Stores[name], 4, 8, 0x22)
+                        && Bytes_Are(Stores[name], 8, 12, 0x33) && Bytes_Are(Stores[name], 12, 64, 0x11),
+                "the orphaned store carries the whole shadow, not just the dirty range");
+
+        // A discard lock is a whole-store update even when the caller wrote only one field.
+        resources.Mark_Referenced(buffer->storage());
+        void *discarded = NULL;
+        check(buffer->Lock(0, 0, &discarded, D3DLOCK_DISCARD) == D3D_OK, "a discard lock succeeds");
+        if (discarded != NULL) {
+                memset(discarded, 0x44, 64);
+        }
+        buffer->Unlock();
+        WholeUploads = SubUploads = 0;
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == name, "the discard update reuses the name");
+        check(WholeUploads == 1 && SubUploads == 0, "a discard update re-specifies the whole store");
+        check(Bytes_Are(Stores[name], 0, 64, 0x44), "the discarded store contains the new image");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Usage_Hint_And_Upload_Failure()
+{
+        DeleteCount = 0;
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(32, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        check(buffer != NULL, "a dynamic vertex buffer was made");
+        if (buffer == NULL) {
+                return;
+        }
+
+        Fill(*buffer, 0, 0, 0x55);
+        const GLuint name = Upload(resources, *buffer, GL_STREAM_DRAW);
+        check(name != 0, "the dynamic buffer uploaded");
+        check(LastUsage == GL_STREAM_DRAW, "a dynamic buffer asks for GL_STREAM_DRAW");
+        const GLuint old = name;
+
+        resources.Mark_Referenced(buffer->storage());
+        Fill(*buffer, 0, 4, 0x66);
+        NextError = GL_INVALID_OPERATION;
+        check(Upload(resources, *buffer, GL_STREAM_DRAW) == 0, "a refused buffer upload returns 0");
+        check(resources.Buffer_Failures() == 1, "the refused buffer upload is counted");
+        check(DeleteCount == 1 && Stores.find(old) != Stores.end(), "the refused GL name was deleted");
+        check(NextError == GL_NO_ERROR, "the injected GL error was consumed");
+
+        // The failed store was dropped; the next bind makes a fresh name and uploads the shadow.
+        WholeUploads = 0;
+        const GLuint rebuilt = Upload(resources, *buffer, GL_STREAM_DRAW);
+        check(rebuilt != 0 && rebuilt != old, "a failed buffer is rebuilt on the next bind");
+        check(Bytes_Are(Stores[rebuilt], 0, 4, 0x66) && Bytes_Are(Stores[rebuilt], 4, 32, 0x55),
+                "the rebuilt store is the intact CPU shadow");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
+static void Test_Storage_Lock_Bounds()
+{
+        PosixBufferStorage storage;
+        check(storage.create(16), "a 16-byte storage was made");
+        void *pixels = NULL;
+        check(storage.lock(0, 0, &pixels, 0) == D3D_OK && pixels != NULL, "a whole lock succeeds");
+        check(storage.lockCount() == 1, "a lock is counted");
+        check(storage.dirtyBegin() == 0 && storage.dirtyEnd() == 16, "a whole lock dirties the whole buffer");
+        check(storage.unlock() == D3D_OK && storage.lockCount() == 0, "an unlock is counted");
+        storage.clear_dirty();
+
+        check(storage.lock(4, 8, &pixels, 0) == D3D_OK, "a partial lock succeeds");
+        check(storage.dirtyBegin() == 4 && storage.dirtyEnd() == 12, "a partial lock records its range");
+        storage.unlock();
+        storage.clear_dirty();
+
+        check(storage.lock(17, 0, &pixels, 0) == D3DERR_INVALIDCALL, "an offset past the buffer is refused");
+        check(storage.lock(16, 1, &pixels, 0) == D3DERR_INVALIDCALL, "a size past the buffer is refused");
+        check(storage.unlock() == D3DERR_INVALIDCALL, "an unmatched unlock is refused");
+}
+
+int main()
+{
+        Test_Ranges();
+        Test_Partial_Update_Preserves_Untouched_Bytes();
+        Test_Usage_Hint_And_Upload_Failure();
+        Test_Storage_Lock_Bounds();
+
+        if (failures != 0) {
+                printf("FAILED: %d of %d checks\n", failures, checks);
+                return 1;
+        }
+        printf("OK %d checks passed\n", checks);
+        return 0;
+}

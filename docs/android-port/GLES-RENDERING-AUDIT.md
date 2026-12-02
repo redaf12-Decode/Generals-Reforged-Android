@@ -2494,3 +2494,14 @@ dropped when sampled, a compressed-upload refusal with no decoded fallback, a DX
 out-of-bounds read, truncated DXT input, mip counts past the chain, ignored mipmap-generation
 failure, and mixed D3D9 min/mip filters. The device capture requirements above remain unchanged;
 host tests do not prove the Adreno 810 frame.
+
+### 17.14 RAW 8.3 dynamic vertex/index buffer follow-up
+
+The dynamic-buffer audit, root causes, strategy and test evidence are in
+`GLES-DYNAMIC-BUFFER-AUDIT.md`. The phase fixes the partial-update-after-draw path that lost every
+untouched byte when it orphaned a store, uses the D3D9 `SetStreamSource` stride instead of the FVF
+layout stride, validates vertex/index offsets and bounds before GLES reads them, deletes a buffer
+whose upload failed instead of advancing its version, and chooses static/stream GL usage from the
+D3D9 flags. No render thread, persistent mapping or fence wait was added. The existing device capture
+requirements remain unchanged; a successful upload or first draw does not prove the Adreno 810
+geometry.

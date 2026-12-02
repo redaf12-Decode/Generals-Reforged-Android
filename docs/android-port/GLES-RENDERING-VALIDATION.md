@@ -316,3 +316,17 @@ The new texture cases specifically exercise a render-target texture being sample
 framebuffer was built, a driver that advertises S3TC but refuses a compressed upload, a refused
 level in the middle of a mip chain, truncated DXT input, mip counts past the dimensions' chain, and
 all D3D9 min/mip filter combinations.
+
+## 12. RAW 8.3 dynamic vertex/index buffer follow-up
+
+RAW 8.3 fixes the dynamic-buffer update path, not the texture or framebuffer path. The full audit is
+in `GLES-DYNAMIC-BUFFER-AUDIT.md`; the new focused test is
+`bash GeneralsMD/Code/Tests/run_gles_buffer_test.sh` (49 checks). It proves that a partial lock
+before a draw uses `glBufferSubData`, a partial lock after a draw re-specifies the whole CPU shadow
+instead of losing untouched vertices, a `DISCARD` lock replaces the whole store, a refused upload
+returns 0 and is rebuilt from the intact shadow, and vertex/index range checks reject offsets,
+start indices, zero strides and overflow. `gles_validation_test` now also checks the
+`buffer_upload_failures=` diagnostic field.
+
+All 14 `run_gles_*.sh` scripts pass on the host. The device gate is unchanged: a green host test,
+an upload count or `ENGINE_READY` is not evidence that the Adreno 810 drew the intended geometry.

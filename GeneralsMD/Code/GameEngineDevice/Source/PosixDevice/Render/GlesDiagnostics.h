@@ -30,6 +30,7 @@ struct GlesDiagnosticSnapshot
         unsigned ProgramsRefused;
         unsigned DrawRefusalReasons;
         unsigned TextureUploadFailures;
+        unsigned BufferUploadFailures;
         unsigned FramebufferChecks;
         unsigned FramebufferFailures;
         unsigned GpuErrorKinds;

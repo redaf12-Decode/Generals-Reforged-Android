@@ -264,12 +264,15 @@ static void Test_Startup_And_Lifecycle()
         snapshot.DrawRefusals = 1;
         snapshot.Presents = 1;
         snapshot.Swaps = 1;
+        snapshot.BufferUploadFailures = 1;
         snapshot.Viewport[2] = 64;
         snapshot.Viewport[3] = 64;
         const std::string diagnostic = Gles_Diagnostic_Line("startup", snapshot);
         check(diagnostic.find("GLES_DIAGNOSTICS") == 0, "the diagnostic line has its stable prefix");
         check(diagnostic.find("draws=req:3/sub:2/refused:1") != std::string::npos,
                 "the diagnostic line carries draw requests, submissions and refusals");
+        check(diagnostic.find("buffer_upload_failures=1") != std::string::npos,
+                "the diagnostic line carries refused buffer uploads");
         check(diagnostic.find("viewport=0,0,64,64") != std::string::npos,
                 "the diagnostic line carries the viewport");
 }

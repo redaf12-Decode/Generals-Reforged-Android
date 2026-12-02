@@ -14,6 +14,7 @@
 #include <SDL3/SDL.h>
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -768,6 +769,7 @@ void GlesDevice9::Report_Diagnostics(const char *where)
         }
         if (Resources != NULL) {
                 snapshot.TextureUploadFailures = Resources->Texture_Upload_Failures();
+                snapshot.BufferUploadFailures = Resources->Buffer_Failures();
                 snapshot.FramebufferChecks = Resources->Framebuffer_Checks();
                 snapshot.FramebufferFailures = Resources->Framebuffer_Failures();
         }
@@ -1352,12 +1354,19 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         GLuint vertexBuffer = 0;
         unsigned baseOffset = 0;
-        unsigned stride = layout.Stride;
+        unsigned stride = call.UserVertices != NULL ? call.UserStride : StreamStrides[0];
+        if (stride == 0) {
+                Refuse("a vertex stream with no stride");
+                return D3DERR_NOTAVAILABLE;
+        }
         if (call.UserVertices != NULL) {
-                stride = call.UserStride;
                 const size_t bytes = (size_t)call.PrimitiveCount * 3 * stride;   // an upper bound for the upload
                 if (UpVertexBuffer == 0) {
                         api.GenBuffers(1, &UpVertexBuffer);
+                        if (UpVertexBuffer == 0) {
+                                Refuse("a streaming vertex buffer the driver did not make");
+                                return D3DERR_NOTAVAILABLE;
+                        }
                 }
                 State.BindBuffer(GL_ARRAY_BUFFER, UpVertexBuffer);
                 if (bytes > UpVertexCapacity || UpReferenced) {
@@ -1376,9 +1385,30 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("a draw with no stream 0");
                         return D3DERR_NOTAVAILABLE;
                 }
-                vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER,
-						Gles_Owner(dynamic_cast<const void *>(buffer), buffer->lifetime()));
                 baseOffset = StreamOffsets[0];
+                GlesResources::BufferRange range;
+                if (!call.Indexed) {
+                        if (!Resources->Buffer_Vertex_Range(buffer->storage().length(), baseOffset, stride,
+                                        call.StartVertex, reads, range, refusal)) {
+                                Refuse("the vertex buffer: " + refusal);
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                } else if (call.VertexCount > 0) {
+                        const int64_t first = (int64_t)call.BaseVertex + (int64_t)call.MinVertex;
+                        if (first < 0 || !Resources->Buffer_Vertex_Range(buffer->storage().length(), baseOffset,
+                                        stride, (unsigned)first, call.VertexCount, range, refusal)) {
+                                Refuse("the vertex buffer: " + refusal);
+                                return D3DERR_NOTAVAILABLE;
+                        }
+                }
+                const GLenum usage = (buffer->usage() & D3DUSAGE_DYNAMIC) != 0
+                        ? GL_STREAM_DRAW : GL_STATIC_DRAW;
+                vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER,
+                                                Gles_Owner(dynamic_cast<const void *>(buffer), buffer->lifetime()), usage);
+                if (vertexBuffer == 0) {
+                        Refuse("the vertex buffer upload was refused");
+                        return D3DERR_NOTAVAILABLE;
+                }
         }
         for (unsigned i = 0; i < layout.Count; ++i) {
                 const GlesShaders::Attribute &attribute = layout.Attributes[i];
@@ -1400,11 +1430,24 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         return D3DERR_NOTAVAILABLE;
                 }
                 const GLenum type = desc.Format == D3DFMT_INDEX32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                const unsigned indexSize = desc.Format == D3DFMT_INDEX32 ? 4 : 2;
+                GlesResources::BufferRange indexRange;
+                if (!Resources->Buffer_Index_Range(indices->storage().length(), indexSize, call.StartIndex,
+                                reads, indexRange, refusal)) {
+                        Refuse("the index buffer: " + refusal);
+                        return D3DERR_NOTAVAILABLE;
+                }
+                const GLenum indexUsage = (indices->usage() & D3DUSAGE_DYNAMIC) != 0
+                        ? GL_STREAM_DRAW : GL_STATIC_DRAW;
                 const GLuint indexBuffer = Resources->Buffer(indices->storage(), GL_ELEMENT_ARRAY_BUFFER,
-						Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()));
+                                                Gles_Owner(dynamic_cast<const void *>(indices), indices->lifetime()),
+                                                indexUsage);
+                if (indexBuffer == 0) {
+                        Refuse("the index buffer upload was refused");
+                        return D3DERR_NOTAVAILABLE;
+                }
                 State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
-                const size_t indexSize = desc.Format == D3DFMT_INDEX32 ? 4 : 2;
-                const void *offset = (const void *)(uintptr_t)(call.StartIndex * indexSize);
+                const void *offset = (const void *)(uintptr_t)indexRange.Begin;
                 if (call.BaseVertex != 0) {
                         if (api.DrawElementsBaseVertex == NULL) {
                                 Refuse("an indexed draw with a base vertex on a driver without ES 3.2");

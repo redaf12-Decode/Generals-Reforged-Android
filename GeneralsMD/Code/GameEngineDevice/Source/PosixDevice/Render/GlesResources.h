@@ -27,6 +27,7 @@
 
 #include <map>
 #include <mutex>
+#include <stddef.h>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -85,8 +86,30 @@ public:
 
         /// The GL buffer for a vertex or index buffer's storage, re-uploaded when the version changed.
         /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER, and `owner` is the D3D9 buffer object
-        /// (not its storage member, which is a different address in the same object).
-        GLuint Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner);
+        /// (not its storage member, which is a different address in the same object).  `usage` is the
+        /// GL usage hint chosen from the D3D9 usage flags; it is used for the initial store and every
+        /// orphaned store.  0 means the driver refused the upload.
+        GLuint Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner,
+                GLenum usage = GL_DYNAMIC_DRAW);
+
+        /// A byte range of a bound vertex/index buffer, validated before a draw names it.
+        struct BufferRange
+        {
+                size_t Begin;
+                size_t End;
+                BufferRange() : Begin(0), End(0) {}
+        };
+
+        /// False with the reason when a non-indexed draw would read past `bufferLength`, when the
+        /// stream offset is out of range, or when the arithmetic would overflow.  `firstVertex` is
+        /// relative to the stream's base offset; `vertexCount` is the number of vertices the draw reads.
+        bool Buffer_Vertex_Range(unsigned bufferLength, unsigned streamOffset, unsigned stride,
+                unsigned firstVertex, unsigned vertexCount, BufferRange &range, std::string &refusal) const;
+
+        /// False with the reason when an indexed draw would read past the index buffer, or when
+        /// `indexSize` is not 2 or 4.  `startIndex` is in index elements.
+        bool Buffer_Index_Range(unsigned bufferLength, unsigned indexSize, unsigned startIndex,
+                unsigned indexCount, BufferRange &range, std::string &refusal) const;
 
         /// Records that a draw has been issued that reads `storage`.  Until the next upload, a change
         /// to it has to re-specify the store instead of writing into it.
@@ -143,6 +166,8 @@ public:
         unsigned Textures_Uploaded() const { return Uploads; }
         unsigned Texture_Bytes_Uploaded() const { return UploadedBytes; }
         unsigned Buffer_Bytes_Uploaded() const { return UploadedBufferBytes; }
+        /// Buffer uploads the driver refused, and whose GL names were dropped rather than sampled.
+        unsigned Buffer_Failures() const { return BufferFailures; }
         /// Texture uploads that failed and the chains they dropped.  Exposed to the diagnostic
         /// recorder; the per-level reason is logged when it happens.
         unsigned Texture_Upload_Failures() const { return UploadFailures; }
@@ -169,10 +194,13 @@ private:
         };
         struct BufferEntry
         {
+                BufferEntry() : Buffer(0), Owner(), Version(~0u), Length(0), Usage(GL_DYNAMIC_DRAW), Referenced(false) {}
                 GLuint Buffer;
                 Gles_Owner Owner;
                 uint32_t Version;
                 unsigned Length;
+                /// The store's usage hint, chosen once from the D3D9 buffer's usage flags.
+                GLenum Usage;
                 /// A draw issued this buffer since its last upload.  GL leaves the result undefined
                 /// when a store is written while pending commands read it, so a modified buffer that
                 /// has been drawn from is re-specified whole (glBufferData orphans the old store and
@@ -244,6 +272,7 @@ private:
         unsigned Uploads;
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;
+        unsigned BufferFailures;
         unsigned UploadFailures;
         unsigned FramebufferCheckCount;
         unsigned FramebufferFailureCount;

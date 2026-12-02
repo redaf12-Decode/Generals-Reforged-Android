@@ -329,6 +329,18 @@ jobs:
           # GlesResources runs against a recording GLES, so every TexImage2D is logged with its level.
           bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh 2>&1 | tee logs/gles-texture-levels-tests.log
 
+      - name: Run the GLES dynamic-buffer host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # A dynamic buffer is a CPU shadow and a GL store.  A partial lock after a draw orphans the
+          # store to avoid a GPU/CPU sync, but the replacement must contain the whole shadow: sending
+          # only the dirty bytes leaves the untouched vertices undefined, which is missing geometry.
+          # The test drives the real GlesResources against a recording GLES with byte stores, and
+          # checks the D3D9 vertex/index range arithmetic before a draw can name an out-of-bounds range.
+          bash GeneralsMD/Code/Tests/run_gles_buffer_test.sh 2>&1 | tee logs/gles-buffer-tests.log
+
       - name: Run the GLES resource-lifetime host tests
         shell: bash
         run: |

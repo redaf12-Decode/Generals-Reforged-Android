@@ -355,6 +355,7 @@ public:
 
 	PosixBufferStorage &storage() { return m_storage; }
 		PosixResourceLifetime lifetime() const { return m_lifetime; }
+	RenderUInt32 usage() const { return m_info.usage; }
 
 protected:
 	virtual ~PosixVertexBuffer9();
@@ -382,6 +383,7 @@ public:
 
 	PosixBufferStorage &storage() { return m_storage; }
 		PosixResourceLifetime lifetime() const { return m_lifetime; }
+	RenderUInt32 usage() const { return m_info.usage; }
 	D3DFORMAT format() const { return m_format; }
 
 protected:
