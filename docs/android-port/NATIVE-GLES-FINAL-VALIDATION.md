@@ -1,10 +1,8 @@
 # Native GLES Final Validation (RAW 8.6)
 
-Status: source, build-configuration, packaging and verifier audit complete.  The Android native
-GLES workflow and the existing Vulkan workflow are the acceptance gates; their run IDs and
-conclusions are recorded in the CI results section once the final branch is pushed.  This document
-does not claim visual correctness.  A real Adreno/GLES device capture is still required before the
-renderer can be called visually correct.
+Status: source, build-configuration, packaging and verifier audit complete; the final native GLES
+and Vulkan CI runs are green.  This document does not claim visual correctness.  A real
+Adreno/GLES device capture is still required before the renderer can be called visually correct.
 
 ## 1. Scope and acceptance
 
@@ -248,7 +246,7 @@ and performs these checks:
 | ELF architecture | `libgenerals.so` and every APK `.so` are AArch64 |
 | Engine NEEDED | `libGLESv3.so` and `libEGL.so` present; `libvulkan.so` absent |
 | Forbidden NEEDED | no DXVK/d3d8/d3d9/ANGLE/adrenotools library |
-| Engine symbols | no undefined/defined `vkCreate*`, `vkEnumerate*`, `vkGetInstanceProcAddr`, `SDL_CreateGPU*`, `SDL_GetGPU*`, `SDL_AcquireGPU*`, `SDL_SubmitGPU*`, `SDL_ShaderCross_*` |
+| Engine symbols | no undefined/defined `vkCreate*`, `vkEnumerate*`, `vkGetInstanceProcAddr`, SDL_GPU device/shader/command-buffer entry points, or `SDL_ShaderCross_*` |
 | Renderer archive | `GlesDevice9`/`GlesContext` present; no SdlGpu* renderer member; no SDL_GPU shader-object symbols |
 | Shader archive | HLSL-to-SPIR-V and SPIR-V-to-GLSL-ES present; no SDL_GPU shader-object path |
 | APK entries | only `lib/arm64-v8a`; expected `libgenerals.so` + `libc++_shared.so`; no forbidden or unexpected library |
@@ -297,14 +295,49 @@ there is no `d3d8to9` DLL target and no DXVK runtime.  `vendor.sh` does not fetc
 
 ## 8. CI results
 
-The final run values are recorded after the push of this document's branch.  See the GitHub Actions
-artifacts for the authoritative logs:
+### 8.1 Native GLES (final)
 
-- `Build Android APK (native GLES)` — `build-android-gles.yml`
-- `Build Android APK` — `build-android.yml` (Vulkan)
+Run `46811018005` on head `a114403` completed **success** (`build-android-gles.yml`).  Every
+substantive step passed:
 
-Until both runs finish, the status of this phase is **source/static validation only**, not a
-release qualification.
+- Configure: `Renderer backend: GLES (native OpenGL ES; SDL_GPU/Vulkan source excluded)` and
+  `SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON`.
+- Build: `Build GLES native game library` succeeded.
+- Host tests: architecture, GLES state/program/texture/buffer/resource/validation/profiler/
+  draw-path/first-frame/2D-probe suites succeeded.
+- Build-tree ELF verification: `NEEDED libGLESv3.so`, `NEEDED libEGL.so`, no `libvulkan.so`, no
+  DXVK/ANGLE/adrenotools; `gles_backend` has `GlesDevice9`/`GlesContext`, no SdlGpu* renderer
+  members and no SDL_GPU shader-object path; the separate shader archive keeps
+  `SDL3_Compile_HLSL_To_SPIRV` and `SDL3_Translate_SPIRV_To_GLSL_ES`.
+- Package: `[android-packages] Renderer backend: GLES`; APK payload was exactly
+  `lib/arm64-v8a/libgenerals.so` and `lib/arm64-v8a/libc++_shared.so`.
+- APK verification: no forbidden library, no Vulkan/DXVK/ANGLE DT_NEEDED, no undefined
+  Vulkan/SDL_GPU device entry point, and both expected libraries present.
+
+An earlier GLES run `46806783095` also completed successfully and exposed two verifier defects
+rather than product defects: an early-closing `grep -q` produced `Broken pipe` warnings, and the
+broad `SDL_CreateGPU*` pattern treated SDL_Renderer's `SDL_CreateGPURenderer` /
+`SDL_CreateGPURenderState` as SDL_GPU device API.  Both were corrected in the verifier
+(commits `65ee8aa` and `a114403`); run `46811018005` is the acceptance run.  The intermediate
+`65ee8aa` run failed only in that verifier check, before packaging, and is not a build failure.
+
+### 8.2 Vulkan preservation
+
+Run `46806876287` on head `31f18a1` completed **success** (`build-android.yml`).  Its configure log
+contains:
+
+```text
+-- Renderer backend: VULKAN (SDL_GPU)
+-- SDL backend: SDL_GPU=ON SDL_VULKAN=ON SDL_OPENGLES=OFF
+```
+
+The job built the native library, verified the ELF, ran the full host-test matrix, packaged the
+APK, validated APK/ABI/runtime dependencies and uploaded the APK and validation report.  The
+workflow was manually disabled in the repository when this phase started; it was enabled only for
+this validation and returned to `disabled_manually` afterwards, preserving its previous state.
+
+There is no device/NPU/GPU capture in either run.  The result is an independent build, link,
+package and static-dependency validation; it is not visual qualification.
 
 ## 9. Remaining limitations
 
@@ -317,13 +350,17 @@ release qualification.
 3. **`libgpuinfo.so` is absent from the GLES APK by design.**  A GLES user who opens a Vulkan
    diagnostic sees "could not verify" rather than a Vulkan device list.  The GLES name comes from
    `EglGpuProbe`; the Vulkan APK keeps the full probe.
-4. **SDL_VULKAN option assumption.**  The GLES build sets `SDL_VULKAN OFF`; if the pinned SDL3
-   release does not expose that cache option, the setting is inert, but `SDL_GPU OFF` and the
-   `libgenerals.so` verifier still prevent a Vulkan renderer/loader dependency from reaching the
-   GLES APK.  The configure line makes the intended state explicit.
+4. **A few dormant SDL API symbols remain.**  `SDL_Vulkan_CreateSurface` and the other
+   `SDL_Vulkan_*` wrappers are compiled into SDL video even with `SDL_VULKAN=OFF`; they are
+   dynamically loaded entry points and are never called by `GlesDevice9`.  `SDL_CreateGPURenderer`,
+   `SDL_CreateGPURenderState` and `SDL_GetGPURendererDevice` are SDL_Renderer entry points, not the
+   SDL_GPU device API.  The APK has no `libvulkan.so` DT_NEEDED entry, no `vkCreate*`/`vkEnumerate*`
+   undefined symbol, and no SDL_GPU device/shader/command-buffer symbol.  A policy that requires
+   zero `SDL_Vulkan_*` or `SDL_CreateGPURenderer` symbols would need an SDL source patch;
+   removing runtime Vulkan dependency does not.
 5. **Visual correctness is not claimed.**  Passing this document's checks only says the GLES APK is
    independently configured, built, linked, packaged and free of the forbidden runtime
-   dependencies.
+   dependencies.  The device still has to show correct menus, text, icons and world rendering.
 
 ## 10. Local verification performed
 
@@ -345,6 +382,7 @@ done
 # all GLES host suites passed
 ```
 
-The APK/ELF verifier cannot be exercised on this host without the Android NDK-produced
-`libgenerals.so` and APK; the GLES workflow runs it against both the build tree and the packaged
-bytes.
+The APK-only verifier was also exercised locally against the downloaded artifact from run
+`46806783095`: it reported the two expected libraries, no forbidden APK entry, no Vulkan/DXVK/
+ANGLE NEEDED entry and no SDL_GPU device entry point.  The build-tree archive checks were run by
+the GLES workflow on the final head; they cannot be reproduced here without the NDK build tree.
