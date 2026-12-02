@@ -942,24 +942,13 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                 Release_Back_Target();
                 return 0;
         }
-        // RAW 7.1/7.2: when the surface is rotated, glBlitFramebuffer cannot rotate during
-        // present, so render directly to the default framebuffer with a rotated viewport
-        // instead of using an offscreen target.  Size mismatch after rotation produces
-        // letterboxing/pillarboxing (black bars), not stretched rendering.  A custom depth surface
-        // still needs an offscreen target; that is handled by force_offscreen above.
-        if (!force_offscreen && SurfaceRotation != 0 && defaultDepthUsable
-                && Gl.DefaultFramebufferRGBA8()) {
-                Release_Back_Target();
-                return 0;
-        }
-        if (!force_offscreen && SurfaceRotation != 0 && defaultDepthUsable
-                && !Gl.DefaultFramebufferRGBA8()) {
-                fprintf(stderr, "GlesDevice9: the rotated surface needs the FBO path because its EGL "
-                        "default framebuffer is %s, not RGBA8888\n", Gl.FramebufferFormat());
-        }
-        if (!force_offscreen && SurfaceRotation != 0 && !defaultDepthUsable) {
-                fprintf(stderr, "GlesDevice9: the rotated surface needs an offscreen depth target; "
-                        "presentation will rotate the FBO\n");
+        // A rotated surface always uses the offscreen target.  A viewport rectangle can move and
+        // resize NDC content, but it cannot rotate it; the earlier "rotated viewport" direct path
+        // therefore rendered an unrotated image into a swapped rectangle.  The FBO holds the
+        // logical frame and Present composes it with the UV rotation.
+        if (SurfaceRotation != 0) {
+                fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
+                        "will rotate the FBO\n");
         }
         Gles_Owner depthKey = depth != NULL
                 ? Gles_Owner(dynamic_cast<const void *>(depth), static_cast<PosixSurface9 *>(depth)->lifetime())

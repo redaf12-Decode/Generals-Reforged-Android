@@ -140,10 +140,12 @@ surface orientation. That is consistent with G-10-01. Its D3D8/DXVK architecture
    `Apply_Scissor_State`, `Clear` and `Clear_Default_Bars` use the same transform. The duplicate
    `Viewport_With_Rotation` and `Scissor_With_Rotation` paths are gone.
 6. `Default_Depth_Usable` rejects the default framebuffer when the drawable size or rotation differs
-   from the logical target, forcing the FBO path. `Back_Target` keeps the direct rotated path only
-   when the EGL depth is usable.
+   from the logical target, forcing the FBO path. A rotated surface always uses the FBO: a viewport
+   rectangle cannot rotate NDC content, so the old "rotated viewport" direct path was not a
+   rotation at all.
 7. `Present` composes a rotated FBO through `Present_Rotated`, a GLES 3.10 full-target textured
-   triangle with the same fitted placement and black bars. It no longer refuses the frame.
+   triangle with the same fitted placement and black bars. It no longer refuses the frame, and the
+   presentation UVs are a full 2x2 rotation, not a diagonal scale.
 8. `Report_Frame_Target` prints `backend`, logical, window points, `sdl_drawable`, `egl_drawable`,
    `display_rotation`, `surface_rotation`, `surface_generation`, target pixels/content, D3D and GL
    viewport, GL scissor, depth surface, default format and present source/destination rectangles.
