@@ -82,8 +82,124 @@ void test_quarter_turn_transform()
 
         expect_rect(Gles_Rotate_Rect(GlesRect(0, 0, canvasWidth, canvasHeight), 90, canvasWidth,
                 canvasHeight), 0, 0, canvasHeight, canvasWidth, "a full 90-degree frame fills the swapped drawable");
+        expect_rect(Gles_Rotate_Rect(GlesRect(0, 0, canvasWidth, canvasHeight), 270, canvasWidth,
+                canvasHeight), 0, 0, canvasHeight, canvasWidth, "a full 270-degree frame fills the swapped drawable");
         expect(Gles_Rotate_Rect(GlesRect(0, 0, 0, 0), 90, canvasWidth, canvasHeight).empty(),
                 "an empty rectangle stays empty");
+}
+
+void test_effective_surface_rotation()
+{
+        // The reported Adreno case: the panel is portrait-native but Android has already made the
+        // SurfaceView landscape.  Applying the display's 270-degree natural-to-current delta again
+        // is the double rotation that produced a 1200x2640 target for a 2390x1077 drawable.
+        expect(Gles_Surface_Rotation(2640, 1200, 2390, 1077, 270) == 0,
+                "landscape logical on landscape drawable needs no display-delta turn");
+        expect(Gles_Surface_Rotation(2640, 1200, 2390, 1077, 90) == 0,
+                "landscape/landscape is zero at either display direction");
+        expect(Gles_Surface_Rotation(1200, 2640, 1077, 2390, 270) == 0,
+                "portrait logical on portrait drawable needs no display-delta turn");
+        expect(Gles_Surface_Rotation(2640, 1200, 1077, 2390, 270) == 270,
+                "landscape logical on portrait drawable uses the 270 direction");
+        expect(Gles_Surface_Rotation(2640, 1200, 1077, 2390, 90) == 90,
+                "landscape logical on portrait drawable uses the 90 direction");
+        expect(Gles_Surface_Rotation(1200, 2640, 2390, 1077, 90) == 90,
+                "portrait logical on landscape drawable uses the 90 direction");
+        expect(Gles_Surface_Rotation(1200, 2640, 2390, 1077, 270) == 270,
+                "portrait logical on landscape drawable uses the 270 direction");
+        expect(Gles_Surface_Rotation(2640, 1200, 1077, 2390, 0) == 90,
+                "an unknown direction on differing orientations falls back to 90");
+        expect(Gles_Surface_Rotation(0, 1200, 1077, 2390, 270) == 0,
+                "a zero logical size cannot produce a rotation");
+}
+
+void test_target_geometry_and_mapping()
+{
+        // 16:10 logical frame on a landscape drawable: fit 2369x1077 with ten-pixel side bars.
+        const GlesTargetGeometry landscape = Gles_Target_Geometry(2640, 1200, 2390, 1077, 0);
+        expect(landscape.Width == 2390 && landscape.Height == 1077,
+                "landscape drawable canvas is the physical drawable");
+        expect_rect(landscape.Placement, 10, 0, 2369, 1077,
+                "a 2640x1200 frame fits a 2390x1077 drawable with side bars");
+        expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 2640, 1200), 2640, 1200,
+                landscape.Placement, landscape.Width, landscape.Height, 0), 10, 0, 2369, 1077,
+                "the full logical viewport maps to the fitted GL viewport once");
+
+        // A genuinely portrait drawable of the same panel: the canvas swaps to 2390x1077, then
+        // the same fit is rotated into the 1077x2390 physical drawable.
+        const GlesTargetGeometry portrait = Gles_Target_Geometry(2640, 1200, 1077, 2390, 270);
+        expect(portrait.Width == 2390 && portrait.Height == 1077,
+                "a 270-degree drawable has a swapped canvas");
+        expect_rect(portrait.Placement, 10, 0, 2369, 1077,
+                "the logical frame fits the swapped canvas before rotation");
+        expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 2640, 1200), 2640, 1200,
+                portrait.Placement, portrait.Width, portrait.Height, 270), 0, 10, 1077, 2369,
+                "the 270-degree full frame maps into the physical drawable");
+
+        // A portrait logical frame on a landscape drawable.
+        const GlesTargetGeometry portraitLogical = Gles_Target_Geometry(1200, 2640, 2390, 1077, 90);
+        expect(portraitLogical.Width == 1077 && portraitLogical.Height == 2390,
+                "a 90-degree landscape drawable has a portrait canvas");
+        expect_rect(portraitLogical.Placement, 0, 10, 1077, 2369,
+                "the portrait frame is pillarboxed in the portrait canvas");
+        expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 1200, 2640), 1200, 2640,
+                portraitLogical.Placement, portraitLogical.Width, portraitLogical.Height, 90),
+                11, 0, 2369, 1077, "the 90-degree full frame maps into the landscape drawable");
+
+        // Different aspect ratios: 4:3 on 16:9 has side bars, 16:9 on 4:3 has top/bottom bars.
+        const GlesTargetGeometry fourByThree = Gles_Target_Geometry(1024, 768, 1920, 1080, 0);
+        expect_rect(fourByThree.Placement, 240, 0, 1440, 1080,
+                "4:3 in 16:9 gets side bars");
+        const GlesTargetGeometry sixteenByNine = Gles_Target_Geometry(1920, 1080, 1024, 768, 0);
+        expect_rect(sixteenByNine.Placement, 0, 96, 1024, 576,
+                "16:9 in 4:3 gets top and bottom bars");
+
+        // Surface recreation and pause/resume are represented by a new geometry record; no value
+        // from the old record may be reused.
+        const GlesTargetGeometry recreated = Gles_Target_Geometry(2640, 1200, 2390, 1077, 0);
+        expect(recreated.Width == 2390 && recreated.Height == 1077,
+                "a recreated landscape surface recomputes its canvas");
+        const GlesTargetGeometry paused = Gles_Target_Geometry(2640, 1200, 1077, 2390, 270);
+        expect(paused.Width == 2390 && paused.Height == 1077,
+                "a resumed rotated surface recomputes its canvas");
+}
+
+void expect_uv(const GlesUvTransform &transform, float x, float y, float expectedX,
+        float expectedY, const char *what)
+{
+        ++g_checks;
+        const float actualX = x * transform.Xx + y * transform.Xy + transform.OffsetX;
+        const float actualY = x * transform.Yx + y * transform.Yy + transform.OffsetY;
+        const float dx = actualX - expectedX;
+        const float dy = actualY - expectedY;
+        if (dx > 1e-6f || dx < -1e-6f || dy > 1e-6f || dy < -1e-6f) {
+                fprintf(stderr, "FAIL %s: got (%f,%f), expected (%f,%f)\n", what, actualX,
+                        actualY, expectedX, expectedY);
+                ++g_failures;
+        }
+}
+
+void test_presentation_uv()
+{
+        const GlesUvTransform upright = Gles_Rotation_Uv(0);
+        expect_uv(upright, -1.0f, -1.0f, 0.0f, 1.0f, "0-degree bottom-left samples source bottom-left");
+        expect_uv(upright, 1.0f, 1.0f, 1.0f, 0.0f, "0-degree top-right samples source top-right");
+
+        const GlesUvTransform ninety = Gles_Rotation_Uv(90);
+        expect_uv(ninety, -1.0f, -1.0f, 1.0f, 1.0f, "90-degree bottom-left samples source top-right");
+        expect_uv(ninety, 1.0f, -1.0f, 1.0f, 0.0f, "90-degree bottom-right samples source bottom-right");
+        expect_uv(ninety, -1.0f, 1.0f, 0.0f, 1.0f, "90-degree top-left samples source top-left");
+        expect_uv(ninety, 1.0f, 1.0f, 0.0f, 0.0f, "90-degree top-right samples source bottom-left");
+
+        const GlesUvTransform oneEighty = Gles_Rotation_Uv(180);
+        expect_uv(oneEighty, -1.0f, -1.0f, 1.0f, 0.0f, "180-degree bottom-left samples source top-right");
+        expect_uv(oneEighty, 1.0f, 1.0f, 0.0f, 1.0f, "180-degree top-right samples source bottom-left");
+
+        const GlesUvTransform twoSeventy = Gles_Rotation_Uv(270);
+        expect_uv(twoSeventy, -1.0f, -1.0f, 0.0f, 0.0f, "270-degree bottom-left samples source bottom-left");
+        expect_uv(twoSeventy, 1.0f, -1.0f, 0.0f, 1.0f, "270-degree bottom-right samples source top-left");
+        expect_uv(twoSeventy, -1.0f, 1.0f, 1.0f, 0.0f, "270-degree top-left samples source bottom-right");
+        expect_uv(twoSeventy, 1.0f, 1.0f, 1.0f, 1.0f, "270-degree top-right samples source top-right");
 }
 
 void test_clear_region_intersection()
@@ -136,6 +252,9 @@ int main()
 {
         test_orientation_delta();
         test_quarter_turn_transform();
+        test_effective_surface_rotation();
+        test_target_geometry_and_mapping();
+        test_presentation_uv();
         test_clear_region_intersection();
         test_viewport_validation();
         test_outside_rectangles();

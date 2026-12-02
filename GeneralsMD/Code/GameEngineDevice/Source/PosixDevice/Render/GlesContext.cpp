@@ -10,9 +10,38 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(ZH_PLATFORM_ANDROID)
+#include <EGL/egl.h>
+#endif
+
 namespace {
 
 bool s_window_attributes_prepared = false;
+
+/// The current EGL draw surface, not SDL's window or its cached pixel size.  Android's
+/// SurfaceView can change the drawable while SDL's window still reports the display bounds.
+bool current_egl_drawable(int &width, int &height)
+{
+#if defined(ZH_PLATFORM_ANDROID)
+        const EGLDisplay display = eglGetCurrentDisplay();
+        const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+        if (display == EGL_NO_DISPLAY || surface == EGL_NO_SURFACE) {
+                return false;
+        }
+        EGLint w = 0, h = 0;
+        if (!eglQuerySurface(display, surface, EGL_WIDTH, &w)
+                || !eglQuerySurface(display, surface, EGL_HEIGHT, &h) || w <= 0 || h <= 0) {
+                return false;
+        }
+        width = (int)w;
+        height = (int)h;
+        return true;
+#else
+        (void)width;
+        (void)height;
+        return false;
+#endif
+}
 
 void copy_string(char *into, size_t size, const GLubyte *from)
 {
@@ -53,6 +82,8 @@ bool get_attribute(SDL_GLAttr attribute, int &value, const char *name, char *err
 GlesContext::GlesContext() :
         Context(NULL),
         Target(NULL),
+        DrawablePixelsW(0),
+        DrawablePixelsH(0),
         Major(0),
         Minor(0),
         RedSize(0),
@@ -155,6 +186,28 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
                 return false;
         }
 
+        // At context creation the engine has not set a viewport.  EGL's surface size is the actual
+        // drawable and wins over SDL's cached window size; GL's default viewport is only a fallback
+        // when no EGL surface can be queried.  On Android the SurfaceView can be smaller than the
+        // display bounds (insets/cutout), and SDL's pixel size can lag the surface.
+        GLint viewport[4] = { 0, 0, 0, 0 };
+        Gl.GetIntegerv(GL_VIEWPORT, viewport);
+        int eglWidth = 0, eglHeight = 0;
+        const bool haveEgl = current_egl_drawable(eglWidth, eglHeight);
+        if (haveEgl) {
+                DrawablePixelsW = eglWidth;
+                DrawablePixelsH = eglHeight;
+                if (viewport[2] > 0 && viewport[3] > 0
+                        && (viewport[2] != eglWidth || viewport[3] != eglHeight)) {
+                        fprintf(stderr, "GlesContext: GL viewport %dx%d and EGL surface %dx%d disagree at "
+                                "context creation; the EGL surface is authoritative\n", viewport[2],
+                                viewport[3], eglWidth, eglHeight);
+                }
+        } else if (viewport[2] > 0 && viewport[3] > 0) {
+                DrawablePixelsW = viewport[2];
+                DrawablePixelsH = viewport[3];
+        }
+
         // Read back the chosen EGLConfig.  These are the real values, not the request above; a
         // driver may have given RGB565 even though RGBA8888 was asked for.
         if (!get_attribute(SDL_GL_RED_SIZE, RedSize, "SDL_GL_RED_SIZE", error, error_size)
@@ -193,6 +246,23 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
         return true;
 }
 
+void GlesContext::Refresh_Drawable_Size()
+{
+        int width = 0, height = 0;
+        if (current_egl_drawable(width, height)) {
+                DrawablePixelsW = width;
+                DrawablePixelsH = height;
+                return;
+        }
+        // Desktop GLES has no Android EGL surface; SDL is the drawable there.  On Android this is
+        // only a last resort and is never preferred over EGL.
+        if (Target != NULL && SDL_GetWindowSizeInPixels(Target, &width, &height)
+                && width > 0 && height > 0) {
+                DrawablePixelsW = width;
+                DrawablePixelsH = height;
+        }
+}
+
 void GlesContext::Destroy()
 {
         if (Context != NULL) {
@@ -200,6 +270,7 @@ void GlesContext::Destroy()
                 Context = NULL;
         }
         Target = NULL;
+        DrawablePixelsW = DrawablePixelsH = 0;
 }
 
 bool GlesContext::Current() const

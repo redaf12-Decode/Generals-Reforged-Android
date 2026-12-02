@@ -128,14 +128,16 @@ private:
         void Set_Target_Geometry(bool default_framebuffer);
         /// Maps a D3D9 top-left rectangle from the logical render target into the active GL target.
         GlesRect Map_Target_Rect(const GlesRect &rectangle) const;
-        /// Applies the surface rotation to a D3D9 viewport rectangle, returning the GLES
-        /// viewport in bottom-left origin with the Y axis flipped.  Exactly once per frame.
-        void Viewport_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h);
-        /// Applies the surface rotation to a D3D9 scissor rectangle, returning the GLES
-        /// scissor in bottom-left origin.  Exactly once per frame.
-        void Scissor_With_Rotation(GLint &x, GLint &y, GLsizei &w, GLsizei &h);
+        /// Applies the surface rotation to a rectangle already in the target canvas, returning
+        /// the GLES bottom-left rectangle.  Exactly once per frame.
+        GlesRect Target_Rect_To_GL(const GlesRect &rectangle) const;
         /// The drawable (surface) width and height after rotation, for the present blit.
         void Drawable_Rotated(unsigned &w, unsigned &h) const;
+        /// Presents an offscreen frame through a full-target textured triangle when the surface is
+        /// rotated.  glBlitFramebuffer cannot rotate; refusing the frame was not a presentation.
+        bool Present_Rotated(GLuint source, unsigned sourceWidth, unsigned sourceHeight,
+                const GlesRect &destination);
+        bool Ensure_Present_Program(std::string &refusal);
 
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
         /// size and goes straight to the default framebuffer, otherwise the offscreen target, made
@@ -211,21 +213,46 @@ private:
         /// buffer, and is reported separately so a density/inset mismatch is visible.
         unsigned WindowWidth;
         unsigned WindowHeight;
-        /// The Android/Egl surface's own pixel dimensions, queried from SDL on every frame.
-        /// Separate from FrameWidth/FrameHeight (the logical back buffer) so rotation and
-        /// letterboxing can be computed exactly once, in one place.
+        /// SDL_GetWindowSizeInPixels.  Kept only for the diagnostic; it is not authoritative when
+        /// it disagrees with the EGL surface, which is what GL actually draws into.
+        unsigned SdlDrawableWidth;
+        unsigned SdlDrawableHeight;
+        /// The actual EGL/GL drawable pixels, queried from the draw surface.  Separate from
+        /// FrameWidth/FrameHeight (the logical back buffer) so rotation and letterboxing can be
+        /// computed exactly once, in one place.
         unsigned DrawableWidth;
         unsigned DrawableHeight;
-        /// Clockwise rotation from the natural display orientation to the current one: 0, 90, 180
-        /// or 270.  Derived from SDL_GetDisplayForWindow() plus the display's natural/current
-        /// orientation, never from width/height alone.  Applied exactly once in the viewport and
-        /// scissor transforms, never per-primitive and never in the present blit.
+        /// The display's natural-to-current delta, reported separately from the surface rotation.
+        unsigned DisplayRotation;
+        /// Clockwise turn the renderer applies to the logical frame so it matches the drawable.
+        /// It is zero when the logical and drawable orientations already agree: Android/SDL have
+        /// already oriented the SurfaceView, and applying the display delta again double-rotates it.
         unsigned SurfaceRotation;
         bool SurfaceRotationKnown;
         bool RotationUnknownReported;
         /// True only while the default framebuffer is the draw target.  Render targets hold logical
         /// D3D9 pixels and must not be rotated; the transform belongs to the window's presentation.
         bool SurfaceRotationApplies;
+        /// Incremented whenever the actual drawable size or effective rotation changes.  The
+        /// diagnostic and the target cache use it to distinguish a new surface from a stale one.
+        unsigned SurfaceGeneration;
+        /// True once Apply_State has set a viewport for the current target; startup diagnostics
+        /// must not compare GL's default viewport with the engine's target before this.
+        bool ViewportApplied;
+        /// The last present rectangles, in their own spaces, for the diagnostic.
+        GlesRect PresentSourceRect;
+        GlesRect PresentDestinationRect;
+        /// The last drawable/SDL/EGL tuple reported, so a mismatch is logged once per change.
+        std::string ReportedSurfaceTuple;
+        /// The presentation program for a rotated offscreen target.  Built lazily; zero means it
+        /// has not been built or the driver refused it.
+        GLuint PresentProgram;
+        GLint PresentSampler;
+        GLint PresentUvX;
+        GLint PresentUvY;
+        GLint PresentUvOffset;
+        bool PresentProgramTried;
+        std::string PresentProgramRefusal;
 
         /// The frame's own framebuffer, used only when the game's back buffer is not the window's
         /// size or a custom DepthStencil must be attached: GLES presents whatever the default
@@ -241,6 +268,10 @@ private:
         GLuint BackTargetColour;
         unsigned BackTargetWidth;
         unsigned BackTargetHeight;
+        /// The surface generation that produced this target.  A resized/recreated surface must not
+        /// reuse an FBO made for the previous drawable, but Present still needs the frame that was
+        /// actually drawn into it.
+        unsigned BackTargetGeneration;
         /// Whether the back target's depth attachment also has stencil.  A driver that rejected a
         /// packed depth/stencil renderbuffer was given depth-only storage instead.
         bool BackTargetHasStencil;

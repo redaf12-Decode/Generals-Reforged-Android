@@ -63,14 +63,23 @@ require(context_header, "DefaultFramebufferRGBA8", "the actual-format verdict")
 require(context, "FramebufferFormatString", "the actual-format diagnostic")
 require(context, "s_window_attributes_prepared", "the before-window ordering guard")
 require(context, "SDL_GL_CreateContext", "the SDL-owned context")
+require(context, "eglQuerySurface", "the actual EGL drawable is queried")
+require(context, "GL_VIEWPORT", "the GL drawable is cross-checked at context creation")
 require(api, "GLES_REQUIRED(BlitFramebuffer, \"glBlitFramebuffer\")",
         "glBlitFramebuffer is a required GLES 3.1 entry point")
 require(device, "Gl.Api().BlitFramebuffer == NULL", "Present rejects an unloaded blit")
-require(device, "SurfaceRotation != 0 && presentTarget != 0",
-        "Present refuses an unrotated offscreen copy on a rotated surface")
+require(device, "presentTarget != 0 && SurfaceRotation != 0",
+        "Present has a rotated offscreen composition path")
+require(device, "Present_Rotated(BackTargetColour", "the rotated FBO is composed from its colour texture")
+require(device, "Gles_Map_Rect_To_Target", "viewport/scissor use one logical-to-GL transform")
+require(device, "Gles_Surface_Rotation", "surface rotation is logical-vs-drawable, not display delta")
+forbid(device, "Viewport_With_Rotation", "the viewport is not set twice with different transforms")
+forbid(device, "Scissor_With_Rotation", "the scissor is not rotated by a second path")
 require(device, "SDL_GetWindowSize(window", "the window's point size")
 require(device, "SDL_GetWindowSizeInPixels(window", "the drawable's pixel size")
 require(device_header, "unsigned WindowWidth", "separate window and drawable fields")
+require(device_header, "unsigned SdlDrawableWidth", "SDL pixel size is diagnostic-only")
+require(device_header, "unsigned SurfaceGeneration", "surface recreation has a generation")
 require(device, "Gl.DefaultFramebufferRGBA8()", "the internal target keeps RGBA8 when EGL is not")
 require(device, "SDL_GetDisplayForWindow", "the window's own display")
 require(device, "SDL_GetNaturalDisplayOrientation", "the natural display orientation")
@@ -100,7 +109,7 @@ require(device, "Resources->Release_Depth(BackTargetDepthKey)",
 forbid(device, "DeleteRenderbuffers(1, &BackTargetDepth)", "the device must not delete a shared depth renderbuffer")
 forbid(device, "Forget_Targets_With_Depth(BackTargetDepth)",
        "releasing the back target must not destroy other color targets using the same depth")
-forbid(device.split("Update_Surface_Dimensions", 1)[1].split("void GlesDevice9::Viewport_With_Rotation", 1)[0],
+forbid(device.split("Update_Surface_Dimensions", 1)[1].split("void GlesDevice9::Drawable_Rotated", 1)[0],
        "SDL_GetPrimaryDisplay", "rotation must use the window's display, not the primary display")
 forbid(device.split("RenderResult GlesDevice9::Present", 1)[1].split("RenderResult GlesDevice9::Reset", 1)[0],
        "Finish()", "Present must not add glFinish")

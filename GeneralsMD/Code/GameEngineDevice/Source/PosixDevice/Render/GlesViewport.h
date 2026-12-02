@@ -184,4 +184,118 @@ inline GlesRect Gles_Rotate_Rect(const GlesRect &rectangle, unsigned rotation, i
         }
 }
 
+/// The rotation the renderer must apply to a logical frame for it to appear upright in the
+/// drawable.  Android/SDL already orient a SurfaceView to the current display orientation: a
+/// landscape logical frame on a landscape drawable needs no extra turn even when the panel's
+/// natural orientation is portrait.  The display's natural-to-current delta is only used to pick
+/// the direction when the drawable orientation genuinely differs from the logical orientation.
+inline unsigned Gles_Surface_Rotation(unsigned logicalWidth, unsigned logicalHeight,
+        unsigned drawableWidth, unsigned drawableHeight, int displayRotation)
+{
+        if (logicalWidth == 0 || logicalHeight == 0 || drawableWidth == 0 || drawableHeight == 0) {
+                return 0;
+        }
+        const bool logicalLandscape = logicalWidth >= logicalHeight;
+        const bool drawableLandscape = drawableWidth >= drawableHeight;
+        if (logicalLandscape == drawableLandscape) {
+                return 0;
+        }
+        int rotation = displayRotation % 360;
+        if (rotation < 0) {
+                rotation += 360;
+        }
+        return (rotation == 90 || rotation == 270) ? (unsigned)rotation : 90u;
+}
+
+/// The drawable's canvas in the orientation the logical frame is drawn into.  A 90/270 turn swaps
+/// the physical drawable's axes; a 0/180 turn does not.
+inline void Gles_Rotated_Canvas(unsigned drawableWidth, unsigned drawableHeight, unsigned rotation,
+        unsigned &width, unsigned &height)
+{
+        if (rotation % 180 == 90) {
+                width = drawableHeight;
+                height = drawableWidth;
+        } else {
+                width = drawableWidth;
+                height = drawableHeight;
+        }
+}
+
+/// The active target's geometry.  Width/Height are the GL target's pixel size; Placement is the
+/// fitted logical frame inside that target, in target top-left coordinates.
+struct GlesTargetGeometry
+{
+        unsigned Width;
+        unsigned Height;
+        GlesRect Placement;
+        bool Known;
+
+        GlesTargetGeometry() : Width(0), Height(0), Placement(), Known(false) {}
+};
+
+inline GlesTargetGeometry Gles_Target_Geometry(unsigned logicalWidth, unsigned logicalHeight,
+        unsigned drawableWidth, unsigned drawableHeight, unsigned rotation)
+{
+        GlesTargetGeometry geometry;
+        Gles_Rotated_Canvas(drawableWidth, drawableHeight, rotation, geometry.Width, geometry.Height);
+        if (logicalWidth == 0 || logicalHeight == 0 || geometry.Width == 0 || geometry.Height == 0) {
+                return geometry;
+        }
+        geometry.Placement = Gles_Fit_Rect(logicalWidth, logicalHeight, geometry.Width,
+                geometry.Height);
+        geometry.Known = !geometry.Placement.empty();
+        return geometry;
+}
+
+/// A 2x2 UV transform plus an offset for a full-screen presentation triangle.  A diagonal scale
+/// cannot express a 90/270-degree turn; the off-diagonal terms are required.
+struct GlesUvTransform
+{
+        float Xx;
+        float Xy;
+        float Yx;
+        float Yy;
+        float OffsetX;
+        float OffsetY;
+};
+
+inline GlesUvTransform Gles_Rotation_Uv(unsigned rotation)
+{
+        GlesUvTransform transform = { 0.5f, 0.0f, 0.0f, -0.5f, 0.5f, 0.5f };
+        switch (rotation % 360) {
+        case 90:
+                transform.Xx = 0.0f;
+                transform.Xy = -0.5f;
+                transform.Yx = -0.5f;
+                transform.Yy = 0.0f;
+                break;
+        case 180:
+                transform.Xx = -0.5f;
+                transform.Xy = 0.0f;
+                transform.Yx = 0.0f;
+                transform.Yy = 0.5f;
+                break;
+        case 270:
+                transform.Xx = 0.0f;
+                transform.Xy = 0.5f;
+                transform.Yx = 0.5f;
+                transform.Yy = 0.0f;
+                break;
+        default:
+                break;
+        }
+        return transform;
+}
+
+/// Maps one D3D9 top-left rectangle from the logical target to the GL target: scale into the
+/// fitted placement, then apply the Y flip and the surface rotation exactly once.  Viewport,
+/// scissor and clear must use this same function so they cannot disagree.
+inline GlesRect Gles_Map_Rect_To_Target(const GlesRect &rectangle, unsigned logicalWidth,
+        unsigned logicalHeight, const GlesRect &placement, unsigned targetWidth,
+        unsigned targetHeight, unsigned rotation)
+{
+        const GlesRect scaled = Gles_Scale_Rect(rectangle, logicalWidth, logicalHeight, placement);
+        return Gles_Rotate_Rect(scaled, rotation, (int)targetWidth, (int)targetHeight);
+}
+
 #endif

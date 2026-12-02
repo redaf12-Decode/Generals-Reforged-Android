@@ -62,6 +62,16 @@ public:
         int MajorVersion() const { return Major; }
         int MinorVersion() const { return Minor; }
 
+        /// The actual EGL drawable in pixels, queried from the current draw surface (EGL_WIDTH /
+        /// EGL_HEIGHT) and cross-checked against GL_VIEWPORT at context creation.  This is not
+        /// SDL_GetWindowSize's point size and not necessarily SDL_GetWindowSizeInPixels on Android.
+        int DrawableWidth() const { return DrawablePixelsW; }
+        int DrawableHeight() const { return DrawablePixelsH; }
+
+        /// Re-reads the current EGL draw surface.  Called at frame boundaries so a surface resize
+        /// without a context loss cannot leave the geometry at the previous surface's size.
+        void Refresh_Drawable_Size();
+
         /// The default framebuffer's actual EGL config, queried with SDL_GL_GetAttribute after
         /// the context is current.  These are not the requested values.
         int RedBits() const { return RedSize; }
@@ -84,6 +94,8 @@ private:
         char VersionString[256];
         char ShadingLanguageString[256];
         char FramebufferFormatString[64];
+        int DrawablePixelsW;
+        int DrawablePixelsH;
         int Major;
         int Minor;
         int RedSize;
