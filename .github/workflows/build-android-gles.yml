@@ -164,6 +164,22 @@ jobs:
           bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-gles.log
           bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-gles.log
 
+      - name: Run the remaining GLES host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          bash GeneralsMD/Code/Tests/run_gles_surface_test.sh 2>&1 | tee logs/gles-surface-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh 2>&1 | tee logs/gles-program-cache-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh 2>&1 | tee logs/gles-stage-bindings-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh 2>&1 | tee logs/gles-texture-levels-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_buffer_test.sh 2>&1 | tee logs/gles-buffer-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh 2>&1 | tee logs/gles-resource-lifetime-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh 2>&1 | tee logs/gles-profiler-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh 2>&1 | tee logs/gles-draw-path-cost-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh 2>&1 | tee logs/gles-milestones-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh 2>&1 | tee logs/gles-probe2d-gles.log
+
       - name: Verify GLES native ELF
         shell: bash
         run: |

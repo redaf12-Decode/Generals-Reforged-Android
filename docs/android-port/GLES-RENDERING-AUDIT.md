@@ -3156,3 +3156,281 @@ clearing, borrowed-depth lifetime, uniform-block invalidation, viewport validati
 creation and stale frame-target recording. It also added source-level tests for those rules. The
 remaining rotated-surface and device-capture gaps are explicit, and no device screenshot or
 frame-by-frame capture was used to claim a visual fix.
+
+---
+
+## 20. RAW 9.8 — final native GLES integration audit
+
+### 20.1 Scope and branch state
+
+This section is the final integration pass over the native GLES backend. It inspects the code that is
+actually present on `Kilo/dist-code-link-fix`, maps the RAW 9.1–9.7 repairs to their commits, audits
+the Android build and packaging configuration, and records the CI evidence. It does not modify the
+D3D9 interface, the GLES rendering path or the Vulkan path. The only changes made with this section
+are build/test plumbing: the GLES workflow now runs every GLES host suite, the surface source check
+reads the header that owns the accessor, and the GLES package no longer stages `dxvk.conf`.
+
+The commits inspected are the actual history, because the commit messages do not carry RAW phase
+labels:
+
+| Commit | Content used by this audit |
+|---|---|
+| `4b3cc85` | GLES context attributes, actual EGLConfig readback, window/drawable separation and surface rotation (9.1 foundation). |
+| `bcd2b55` | Depth-surface identity, shared depth renderbuffers and framebuffer sharing (9.2). |
+| `9b4b253` | Transactional vertex/index/constant buffer uploads and reference tracking (9.3). |
+| `2f9559a` | Indexed-draw scanning, BaseVertex handling and flat primitive order (9.4). |
+| `e1c043e` | Texture storage, row pitch, mip chains, sampler state and render-target swizzle (9.5). |
+| `04e1acf` | Fixed-function shader key, range fog, normal normalization, flat shading and D3D fixed-eye parity (9.6). |
+| `0f25247` | Clear/scissor/target state, default-depth validation, borrowed-depth retirement, uniform-block reset, viewport validation and blit-target failure handling (9.7). |
+| `4ec6bf0` | Direct-path rotation retained for the present bars (9.7 follow-up). |
+
+No earlier commit was rewritten, deleted or reordered.
+
+### 20.2 Pipeline traced
+
+The native GLES path is:
+
+```
+IDirect3DDevice9 calls (DrawPrimitive, DrawIndexedPrimitive, Clear, SetRenderState, SetTexture,
+                        SetTransform, SetStreamSource, SetIndices, SetViewport, SetScissorRect)
+        |
+        v
+PosixDevice9 (shared D3D9 state, transforms, lights, material, descriptions, constants)
+        |
+        v
+GlesDevice9::Gpu_Draw / Clear / Present / SetRenderTarget / SetViewport
+        |
+        +--> GlesProgramKey.cpp      -> key over the fixed-function or engine program description
+        +--> GlesProgramText.cpp     -> GLSL ES 3.10 fixed-function or engine program text
+        +--> GlesShaders.cpp         -> compile, link, introspect, cache, report refusal
+        +--> GlesResources.cpp       -> textures, buffers, framebuffers, depth registry, readbacks
+        +--> GlesTexture.cpp         -> D3D format -> GLES storage, row plan, upload, swizzle
+        +--> GlesState.cpp           -> GL state cache, samplers, texture units, attribute cache
+        +--> GlesStageBindings.h     -> texture-stage resolution before any unit is touched
+        +--> GlesApi.cpp             -> checked OpenGL ES 3.1 entry-point table
+        |
+        v
+GlesContext.cpp (SDL-owned EGL/GLES context, actual EGLConfig readback, swap)
+        |
+        v
+SDL_GL_SwapWindow -> Android EGL surface -> Adreno driver -> Android compositor
+```
+
+The GLES backend does **not** use SDL3 GPU. `SDL_GPU` and `SDL_VULKAN` are forced off in the GLES
+configuration; the SDL_GPU sources (`SdlGpuFrame`, `SdlPipelineCache`, `SdlProgramCache`,
+`SdlResourceMirror`, the SDL post/sun-shadow/capture files and `ParticleGpuShader.cpp`) are not
+compiled into `gles_backend`. `sdl3shadercompile.cpp` still supplies HLSL -> SPIR-V and
+SPIR-V -> GLSL ES, but its SDL_GPU shader-object path is compiled out under
+`ZH_RENDERER_GLES_ONLY`.
+
+### 20.3 Source and dependency map
+
+| Area | Files and functions | Dependencies |
+|---|---|---|
+| Device and target selection | `GlesDevice9.{h,cpp}`: `Gles_Create_Frame`, `Bind_Target`, `Back_Target`, `SetRenderTarget`, `SetViewport`, `Present` | `GlesContext`, `GlesResources`, `GlesShaders`, `GlesState`, `PosixDevice9` |
+| Shader creation | `GlesShaders.cpp`: `Program`, `Make`, `Compile_Stage`, `Introspect`, `Release_All`; `GlesProgramKey.cpp`; `GlesProgramText.cpp` | `sdl3shadercompile.cpp`, glslang, SPIRV-Cross GLSL emitter |
+| Draw path | `GlesDevice9.cpp`: `Gpu_Draw`, `Scan_Indexed_Draw`, `Upload_Index_List`, `Apply_State`, `Bind_Constants`, `Bind_Textures` | `GlesIndexedDraw.h`, `GlesPrimitiveOrder.h`, `GlesStageBindings.h` |
+| Buffers | `GlesResources.cpp`: `Buffer`, `Buffer_Vertex_Range`, `Buffer_Index_Range`, `Mark_Referenced`; `PosixBufferStorage` | `GlesState` binding cache |
+| Textures | `GlesTexture.cpp`: `Gles_Texture_Storage_Of`, `Gles_Texture_Row_Plan_Of`, `Gles_Texture_Pack_Rows`, `Gles_Texture_Expand_RGB888`, `Gles_Texture_Decode_DXT`; `GlesResources::Upload_Level`, `Apply_Swizzle` | `PosixImage`, `PosixPixelCodec`, `PosixTexture9` |
+| Framebuffers and depth | `GlesResources.cpp`: `Framebuffer`, `Depth_Renderbuffer`, `Release_Depth`, `Forget_Targets_With_Depth`, `Collect_Dead`; `GlesDevice9::Default_Depth_Usable` | `PosixSurface9`, `GlesState` |
+| Render state | `GlesDevice9.cpp`: `Apply_State`, `Apply_Scissor_State`, `Validate_State`; `GlesState.cpp` | `GlesApi` |
+| Presentation | `GlesDevice9.cpp`: `Present`, `Set_Target_Geometry`, `Clear_Default_Bars`, `Report_Frame_Target`; `GlesContext::Swap` | SDL window, EGL surface, display orientation |
+| Android packaging | `.github/workflows/build-android-gles.yml`, `GeneralsMD/Code/Tools/android-packages.sh`, `Tools/android-verify-gles-elf.sh` | CMake, Gradle, NDK, APK verifier |
+
+### 20.4 Integration findings
+
+#### F-9.8-01 — The GLES workflow did not execute the 9.7 surface suite, and its source assertion had drifted
+
+- **Exact source file and function:** `.github/workflows/build-android-gles.yml`, step `Run GLES host tests`; `GeneralsMD/Code/Tests/run_gles_surface_test.sh`.
+- **Actual code behavior:** The GLES workflow ran `run_gles_validation_test.sh`, `run_gles_texcoord_test.sh`, `run_gles_texture_test.sh` and `run_gles_state_test.sh`. It did not run `run_gles_surface_test.sh`, `run_gles_buffer_test.sh`, `run_gles_program_cache_test.sh`, `run_gles_stage_bindings_test.sh`, `run_gles_texture_levels_test.sh`, `run_gles_resource_lifetime_test.sh`, `run_gles_profiler_test.sh`, `run_gles_draw_path_cost_test.sh`, `run_gles_milestones_test.sh` or `run_gles_probe2d_test.sh`. The surface script also required the literal `DefaultFramebufferRGBA8` in `GlesContext.cpp`, while the accessor is defined in `GlesContext.h`; running it unchanged would fail on a source assertion rather than on a rendering rule.
+- **Expected D3D9 behavior:** Every pure rule and every source-level integration point added by RAW 9.1–9.7 should be exercised by the final GLES CI job, including the clear/scissor/target rules added in 9.7.
+- **Why it can cause the observed visual defect:** The 9.7 clear, scissor, default-depth and direct-path bar changes are exactly the rules that prevent stale or black pixels. Leaving their tests out of CI means a future regression in those paths can ship while the workflow remains green. The defect is in validation coverage, not in the shipping draw itself.
+- **Evidence and confidence:** Workflow steps before this change contained four test commands and no surface command; `grep` finds `DefaultFramebufferRGBA8` only in `GlesContext.h`; the successful run `46837287953` at `4ec6bf0` reports only the four existing suites (260 validation checks, 24 GLSL programs, 126 texture checks, 14 texture-level programs, 149 state checks and 128 texcoord checks). **High confidence.**
+- **Proposed correction:** Add a `Run the remaining GLES host tests` step that executes all ten omitted suites, and make the surface source check read `GlesContext.h` for the accessor. Both are implemented in this phase; no rendering code changes.
+- **Regression risk:** Low. The new steps compile and run host-only tests; they add no Android runtime path. The source-check change only corrects the file that owns the symbol.
+
+#### F-9.8-02 — The requested API 28 conflicts with the repository's actual API 34 requirement
+
+- **Exact source file and function:** `.github/workflows/build-android-gles.yml` environment `ANDROID_API`; `android/app/build.gradle.kts` `compileSdk`, `minSdk`, `targetSdk`; `android/app/src/main/AndroidManifest.xml`; `AndroidRequirements.MIN_SDK_INT`.
+- **Actual code behavior:** The workflow sets `ANDROID_API: "34"` and configures CMake with `-DANDROID_PLATFORM=android-34`. The Gradle project sets `compileSdk = 34`, `minSdk = 34`, `targetSdk = 34`; the manifest declares API 34; `AndroidRequirements.MIN_SDK_INT` is 34. The Compose path exclusion in `app/build.gradle.kts` is explicitly valid only while `minSdk` is 34.
+- **Expected D3D9 behavior:** Not applicable to D3D9. The expected build behavior is one consistent API floor across CMake, Gradle, the manifest and the launcher's compatibility evaluator.
+- **Why it can cause the observed visual defect:** It does not directly cause black or corrupt pixels. Downgrading to API 28 would instead change Compose's `PathIterator` selection and invalidate the project's documented runtime assumptions, producing a build or startup failure rather than a corrected frame.
+- **Evidence and confidence:** Source lines listed above; the successful GLES CI run used API 34 and produced an AArch64 APK. **High confidence.**
+- **Proposed correction:** Preserve API 34 in this phase. The task's API 28 value is a specification mismatch, not a compatible project setting. Any future downgrade requires a product decision and changes to the manifest, Gradle, `AndroidRequirements`, the Compose path test and the compatibility screen.
+- **Regression risk:** High if API 28 is forced without those changes; none while API 34 is preserved.
+
+#### F-9.8-03 — The requested SDK platform `android-35` conflicts with the actual `compileSdk 34` and the packaging check
+
+- **Exact source file and function:** `.github/workflows/build-android-gles.yml` SDK installation and `-DANDROID_PLATFORM="android-${ANDROID_API}"`; `GeneralsMD/Code/Tools/android-packages.sh`, `PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" ... -name "android-34")`.
+- **Actual code behavior:** The GLES job installs `platforms;android-34` and configures against `android-34`; the packaging script requires an `android-34` platform directory. The Gradle project compiles with `compileSdk = 34`.
+- **Expected D3D9 behavior:** Not applicable. The expected build behavior is that the platform installed by the workflow, the platform passed to CMake and the platform required by packaging are the same one the Gradle project compiles against.
+- **Why it can cause the observed visual defect:** It does not affect pixels. Installing only `android-35` would make `android-packages.sh` fail at its platform check, so the APK would not be produced.
+- **Evidence and confidence:** Workflow lines 23, 71–72 and 128; packaging lines 90–91; `android/app/build.gradle.kts` line 20. **High confidence.**
+- **Proposed correction:** Keep `android-34` for this repository's actual `compileSdk 34`. If the project later moves to `compileSdk 35`, update Gradle, the manifest, the workflow variable and the packaging lookup together. Do not install only `android-35` while the packaging script still requires `android-34`.
+- **Regression risk:** Medium if the platform is changed without the Gradle and packaging changes; low while it is left consistent.
+
+#### F-9.8-04 — The GLES package still staged a DXVK configuration file
+
+- **Exact source file and function:** `GeneralsMD/Code/Tools/android-packages.sh`, the `dxvk.conf` staging block in the runtime-assets section.
+- **Actual code behavior:** Before this phase, the script wrote `Assets/dxvk.conf` into every package, including the native GLES APK, with a comment saying “even though we use SDL3 GPU, keep for compatibility.”
+- **Expected D3D9 behavior:** A native D3D9-to-GLES backend has no DXVK translation layer; the APK should not carry a file that configures one.
+- **Why it can cause the observed visual defect:** The file does not change rendering, but it is a false dependency signal in the shipped package and can mislead a device diagnostic into expecting DXVK. It also keeps a stale translation-layer artifact in the GLES deliverable the task explicitly says must not depend on DXVK.
+- **Evidence and confidence:** The source block was unconditional; the GLES verifier already rejects `libdxvk_*.so` and DXVK `DT_NEEDED` entries, so no runtime dependency existed. **High confidence that the file was staged; low impact on pixels.**
+- **Proposed correction:** Stage `dxvk.conf` only for `ZH_RENDERER_BACKEND=VULKAN`; for GLES print that no translation layer is used. Implemented in this phase.
+- **Regression risk:** Low. The Vulkan packaging path is unchanged; the GLES APK loses one non-runtime asset.
+
+#### F-9.8-05 — The manifest advertises an OpenGL ES 3.0 floor while the renderer requires 3.1
+
+- **Exact source file and function:** `android/app/src/main/AndroidManifest.xml`, the `uses-feature android:glEsVersion` entry; `GlesContext::Set_Window_Attributes`; `AndroidRequirements.REQUIRED_GLES_VERSION`.
+- **Actual code behavior:** The manifest declares `0x00030000` (ES 3.0) with `required="false"`. `GlesContext::Set_Window_Attributes` requests an ES 3.1 context and `GlesContext::Create` refuses a context below 3.1. `AndroidRequirements.REQUIRED_GLES_VERSION` is `0x00030001` (3.1).
+- **Expected D3D9 behavior:** Not applicable to D3D9. The expected Android behavior is that the advertised capability floor is not lower than the renderer's hard requirement, or that the lower advertised floor is explicitly documented as a store-visibility choice with the compatibility screen as the real gate.
+- **Why it can cause the observed visual defect:** It cannot create a black frame by itself. It can let a store or device report a GLES 3.0 capability that the backend will refuse at context creation, so the failure appears as a startup/refusal rather than a rendering defect.
+- **Evidence and confidence:** Manifest line 53, `GlesContext.cpp` version check and `AndroidRequirements.java` line 92. The manifest comment says the 3.0 floor is intentional. **High confidence; the design intent is explicit.**
+- **Proposed correction:** Either change the manifest to `0x00030001` when the project wants the manifest to state the real floor, or keep `0x00030000` as the deliberate store-visibility floor and rely on the compatibility screen. This phase preserves the existing intentional setting and records the mismatch; it does not silently raise the advertised floor.
+- **Regression risk:** Low either way. Raising the floor with `required="false"` should not filter installs; keeping it leaves the compatibility screen as the gate.
+
+#### F-9.8-06 — RGB565 and the logical/drawable size difference are real, but they are not the black-screen proof
+
+- **Exact source file and function:** `GlesContext::Create` (actual red/green/blue/alpha and depth/stencil readback), `GlesDevice9::Update_Surface_Dimensions`, `GlesDevice9::Back_Target`, `GlesDevice9::Set_Target_Geometry`, `GlesDevice9::Present`.
+- **Actual code behavior:** `GlesContext` asks for RGBA8, then reads the chosen EGLConfig and records the actual sizes. If the config is not 8/8/8/8, `DefaultRGBA8` is false and `FramebufferFormatString` names the real format. `Back_Target` uses the RGBA8 offscreen target when the logical frame is not the drawable size, when the default framebuffer is not RGBA8, or when a custom depth surface is bound; otherwise it takes the direct path. `Present` fits the logical target into the drawable and clears the bars. The engine's 2640×1200 is the logical back buffer; SDL's 2390×1077 is the drawable.
+- **Expected D3D9 behavior:** The D3D9 back buffer has one explicit format and one viewport; `Present` copies it to the swap chain without an Android compositor choosing a different EGLConfig.
+- **Why it can cause the observed visual defect:** A final RGB565 default framebuffer can band gradients and lose alpha precision even when the internal FBO is RGBA8. A logical/drawable aspect mismatch can stretch or crop if the letterbox path is not used. Neither explains a fully black first frame by itself, and the 4ec6bf0 CI run proves the build and host rules, not the device image.
+- **Evidence and confidence:** The supplied log's two sizes are consistent with the two fields; `GlesContext` reads the actual config; `Back_Target` selects the FBO; `Present` maps the placement. **High confidence in the source behavior; the device pixels are still unverified.**
+- **Proposed correction:** Keep the RGBA8 offscreen target and letterbox path. On a rotated surface, the direct path still writes into the default framebuffer because `glBlitFramebuffer` cannot rotate; a correct fix needs a rotated present shader or a rotated FBO resolve. That remains open and is listed in 20.7.
+- **Regression risk:** Low for the existing FBO/letterbox path; medium for changing EGL attributes or adding a rotated present shader.
+
+#### F-9.8-07 — ES 3.1 versus ES 3.2 and `glDrawElementsBaseVertex` are handled by the fallback, not silently ignored
+
+- **Exact source file and function:** `GlesContext::Set_Window_Attributes` (ES 3.1 request), `GlesApi_Load` (optional `DrawElementsBaseVertex`), `GlesDevice9::Gpu_Draw` and `Scan_Indexed_Draw` (BaseVertex fallback), `GlesIndexedDraw::Scan_Indices` / `Add_Base_Vertex`.
+- **Actual code behavior:** The context requests ES 3.1. `glDrawElementsBaseVertex` is loaded optionally. A draw with `BaseVertex != 0` on a driver without the entry point is rewritten to a 32-bit index list with the base already added, and `glDrawElements` is used. The scanner applies checked signed arithmetic and refuses negative or wider-than-32-bit final vertices.
+- **Expected D3D9 behavior:** D3D9 accepts `BaseVertexIndex` and the driver applies it to every index; the result must be the same geometry, not a dropped draw.
+- **Why it can cause the observed visual defect:** Without the fallback, indexed UI or world geometry using a base vertex would disappear. With the fallback, the geometry is submitted; the remaining risk is a device-specific index-format or range issue, not a silent skip.
+- **Evidence and confidence:** `GlesDevice9::Gpu_Draw` selects `baseVertexFallback` only when the entry point is absent and uses `Upload_Index_List(RewrittenIndexBuffer, ...)`; `gles_buffer_test.cpp` and `gles_validation_test.cpp` cover the scanner and fallback. **High confidence; no new defect found.**
+- **Proposed correction:** No change required for correctness. Requesting ES 3.2 would reduce fallback use on Adreno 810, but it would need an ES 3.1 fallback path; that is a separate optimization.
+- **Regression risk:** Low if the fallback is kept; medium if the context request is raised without retaining the fallback.
+
+#### F-9.8-08 — The GLES archive and APK are genuinely free of SDL_GPU/Vulkan/DXVK objects
+
+- **Exact source file and function:** `GeneralsMD/Code/CMakeLists.txt` (`GLSE_BACKEND_SOURCES`, `gles_backend`, SDL configuration), `GeneralsMD/Code/Tests/run_gles_architecture_test.sh`, `Tools/android-verify-gles-elf.sh`.
+- **Actual code behavior:** The GLES source list contains the GLES device/context/resources/state/shaders and the shared D3D9 front end; it excludes `SdlGpuFrame`, `SdlPipelineCache`, `SdlProgramCache`, `SdlResourceMirror`, `PosixDevice9Post`, `PosixDevice9SunShadow`, `PosixDevice9Capture`, `PosixDevice9Timing` and `ParticleGpuShader`. SDL is configured with `SDL_GPU=OFF`, `SDL_VULKAN=OFF`, `SDL_OPENGLES=ON`. The shader compiler keeps HLSL -> SPIR-V -> GLSL ES and compiles out its SDL_GPU shader-object path.
+- **Expected D3D9 behavior:** The native GLES renderer should be a D3D9 front end over GLES, not a D3D8-to-D3D9 translation layer or a DXVK/SDL_GPU wrapper.
+- **Why it can cause the observed visual defect:** A mixed archive can link the wrong device or a stale SDL_GPU object and produce a renderer that looks initialized but draws through the wrong path. The verifier prevents that class of regression.
+- **Evidence and confidence:** CI run `46837287953` reports `GLES-ELF OK` for AArch64, `libGLESv3.so`, `libEGL.so`, no `libvulkan.so`, no DXVK/ANGLE/adrenotools dependency, no SDL_GPU device/shader entry point, no SDL_GPU objects in `gles_backend`, and both shader-compiler directions present. **High confidence.**
+- **Proposed correction:** None. This is the boundary the task requires; the reference port's D3D8 implementation was not transplanted.
+- **Regression risk:** Low while the architecture test and ELF verifier remain in CI.
+
+#### F-9.8-09 — `D3DXCompileShader` failure is an optional diagnostic path, not the fixed-function draw path
+
+- **Exact source file and function:** The engine's D3DX shader path (off-Windows stub), `GlesShaders::Make` / `Compile_Stage`, and `GlesDevice9::Gpu_Draw`.
+- **Actual code behavior:** Off Windows, `D3DXCompileShader` is unavailable and returns failure. The GLES backend's fixed-function path does not call it; `GlesDevice9::Gpu_Draw` builds a `GlesProgram` through `GlesProgramText` and `GlesShaders`, and a compile/link refusal is recorded in `program.Refusal` and returned as `D3DERR_NOTAVAILABLE` rather than being treated as success.
+- **Expected D3D9 behavior:** A D3D9 shader compile failure is an error; the engine must not draw with a null program. The fixed-function pipeline does not require the D3DX assembler.
+- **Why it can cause the observed visual defect:** If the engine used the failed D3DX path for the first draw, the draw would be refused or use a fallback; the supplied `FIRST_DRAW_SUBMITTED: submitted=1` proves the GLES draw path accepted the fixed-function request. A later shader program can still fail on a driver, which is why the failure is named.
+- **Evidence and confidence:** The supplied log's D3DX line and the GLES first-draw milestone; `GlesShaders::Make` deletes a failed program and stores the refusal; the 4ec6bf0 CI host suites compile 24 scene programs. **High confidence that D3DX is not the black-screen cause.**
+- **Proposed correction:** None in this phase. Keep the named refusal and the device-side shader logs; do not make a failed compile look like a successful draw.
+- **Regression risk:** Low.
+
+#### F-9.8-10 — CI rebuilds from source and does not restore a prebuilt engine or `libmain.so`
+
+- **Exact source file and function:** `.github/workflows/build-android-gles.yml`, cache steps and build/package steps; `GeneralsMD/Code/Tools/android-packages.sh`, native-library staging.
+- **Actual code behavior:** The workflow restores only ccache and the Gradle home. It does not use `actions/download-artifact`, a cached build directory or a prebuilt `libgenerals.so`. The packaging script locates the `libgenerals.so` produced by the current CMake build and verifies its dynamic dependency closure.
+- **Expected D3D9 behavior:** Not applicable. The expected build behavior is that the APK is produced from the checked-out source and the current NDK/CMake configuration, not from an earlier artifact.
+- **Why it can cause the observed visual defect:** A stale engine or `libmain.so` could make the APK run code that does not match the branch, so a visual test would not be evidence for the current source. The current workflow avoids that.
+- **Evidence and confidence:** Workflow cache paths and keys; no artifact download step; `android-packages.sh` finds `libgenerals.so` in `BUILD_DIR`; the ELF verifier rejects `libmain.so`. **High confidence.**
+- **Proposed correction:** None. Keep the source-only build and the cache keys tied to source/NDK.
+- **Regression risk:** Low.
+
+### 20.5 Build configuration: requested values versus actual project values
+
+| Setting | Requested by the task | Actual repository value | Decision |
+|---|---|---|---|
+| Android API | 28 | 34 (`compileSdk`, `minSdk`, `targetSdk`, manifest, `AndroidRequirements`) | Preserve 34; API 28 is incompatible with the current Compose/runtime assumptions. |
+| SDK platform | `android-35` | `android-34` in the workflow and packaging check | Preserve 34; changing only the workflow would break packaging. |
+| NDK | 27.2.12479018 | 27.2.12479018 | Match. |
+| Build tools | 34.0.0 | 34.0.0 | Match. |
+| CMake | 3.22.1 | 3.22.1 | Match. |
+| Gradle | 8.9 | 8.9 | Match. |
+| Java | 17 | 17 | Match. |
+| ABI | `arm64-v8a` | `arm64-v8a` | Match. |
+| Build type | Release | Release | Match. |
+| C++ standard | C++17 | C++17 | Match. |
+| Renderer backend | Native GLES | `-DANDROID_RENDERER_BACKEND=GLES` | Match. |
+
+The workflow's actual configure command is the one CI used:
+
+```sh
+cmake -S . -B build-android-gles -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-34 \
+  -DANDROID_RENDERER_BACKEND=GLES \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_STANDARD=17 \
+  -DCMAKE_C_STANDARD=17
+cmake --build build-android-gles --target generals zh_overlay --config Release --parallel 4
+```
+
+### 20.6 CI evidence and current status
+
+The final pre-9.8 code state is already covered by two successful native GLES runs:
+
+- `46833449447` at `e1c043e`: success.
+- `46837287953` at `4ec6bf0`: success. All steps passed, including configure, native build,
+  host tests, ELF verification, APK packaging, APK verification and artifact upload. The uploaded
+  `zerohour-gles-arm64-v8a` artifact was 85,615,067 bytes.
+
+The successful `4ec6bf0` log records:
+
+- `OK 260 checks passed across 12 GLES validation scenes`;
+- `OK 24 scene programs compiled as GLSL ES 3.10`;
+- `OK 126 checks passed` (texture), `OK 14 programs compiled` (texture levels), `OK 149 checks
+  passed` (state) and `OK 128 checks passed` (texcoord);
+- `GLES-ELF OK` for AArch64, `libGLESv3.so`, `libEGL.so`, no `libvulkan.so`, no DXVK/ANGLE/
+  adrenotools dependency, no SDL_GPU device/shader entry point, no SDL_GPU objects in
+  `gles_backend`, and both shader-compiler directions;
+- `GLES-ELF OK` for the APK: only `lib/arm64-v8a`, `libgenerals.so` and `libc++_shared.so`, no
+  forbidden stale library.
+
+Run `46837119626` at `0f25247` was still in progress when this section was written; its code is
+older than the successful `4ec6bf0` run, so it is not the final gate. The final 9.8 commit will be
+built again from the changed workflow and packaging files, and its run ID and result will be added
+to this section before the phase is reported complete.
+
+No local Android build, CMake/NDK build, Android test or device/runtime test was performed for this
+phase. The host-test commands above are CI evidence, not a local device claim.
+
+### 20.7 Residual device-dependent findings — not declared fixed
+
+1. **No Adreno capture.** The supplied log proves initialization, `ENGINE_READY`, `MAIN_LOOP` and a
+   submitted first draw. It does not prove a non-black or correctly composed frame. A screenshot and
+   the frame-sample diagnostics are still required.
+2. **RGB565/444 final surface.** The internal target is RGBA8, but the EGL default framebuffer can
+   still be RGB565. The final blit can band or lose alpha. This is not fixed by the host tests.
+3. **Rotated direct path.** On a rotated surface the backend renders directly into the default
+   framebuffer because `glBlitFramebuffer` cannot rotate. A non-RGBA8 default framebuffer therefore
+   receives the frame in its own format; the direct path is not an RGBA8 guarantee.
+4. **Rotated custom depth.** A custom depth surface forces an offscreen target, and `Present`
+   refuses a rotated offscreen target. The direct path cannot supply the custom depth surface. This
+   is a named refusal, not a fixed path.
+5. **Shader compilation on the device.** Generated GLSL can still be refused by a specific Adreno
+   driver. The host suite compiles 24 scene programs, but the device driver is the final compiler.
+6. **Named unsupported states.** Two-sided stencil, user clip planes, point sprites, point scaling,
+   non-solid fill and sRGB write remain explicit refusals. They are not silently approximated.
+7. **ES 3.1 base-vertex fallback.** The fallback is correct in code and host tests, but a device with
+   a non-conforming 16-bit index path or a driver-specific range limit still needs a device test.
+
+### 20.8 Phase verdict
+
+The final integration audit found no new GLES rendering-path defect in the 9.1–9.7 code. It found
+and corrected validation and packaging integration gaps: the GLES workflow now executes every GLES
+host suite, the surface source check reads the header that owns its accessor, and the GLES package
+no longer stages `dxvk.conf`. It also documented the two requested build values that conflict with
+the repository's actual requirements: API 28 versus API 34 and platform `android-35` versus
+`android-34`. Those were preserved at the repository's actual values because changing them would
+break the existing manifest, Gradle, Compose and packaging assumptions.
+
+The renderer is **not declared fixed** by this phase. Passing the Android build, ELF verifier, APK
+verifier and host suites proves the native GLES backend is compiled, linked, packaged and free of
+the forbidden SDL_GPU/Vulkan/DXVK dependencies. It does not prove that the Adreno 810 draws correct
+menus, text, icons or world geometry. The observed black/corrupt/menu defects remain a device
+capture and visual-validation problem until a captured frame shows otherwise.
+

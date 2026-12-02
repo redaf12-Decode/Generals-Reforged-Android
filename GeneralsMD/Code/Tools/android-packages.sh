@@ -379,14 +379,20 @@ else
     say "  No bundled fonts (none shipped): the engine registers the device's own /system/fonts faces"
 fi
 
-# dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
-cat > "$ASSETS_OVERLAY/dxvk.conf" <<'EOF'
+# dxvk.conf — tuned translation-layer defaults for the Vulkan APK.  The GLES APK runs the native
+# D3D9-to-GLES backend and carries no DXVK object, so the file would only suggest a translation
+# layer that is not present.
+if [[ "$ZH_RENDERER_BACKEND" == "VULKAN" ]]; then
+    cat > "$ASSETS_OVERLAY/dxvk.conf" <<'EOF'
 # DXVK configuration for Zero Hour Reforged on Android.
 dxvk.logLevel = none
 d3d9.samplerAnisotropy = 16
 dxvk.enableMemoryDefrag = False
 EOF
-say "  Staged: dxvk.conf"
+    say "  Staged: dxvk.conf"
+else
+    say "  No dxvk.conf: the native GLES backend does not use a D3D translation layer"
+fi
 
 # DefaultOptions.ini — seed full detail on first run
 cat > "$ASSETS_OVERLAY/DefaultOptions.ini" <<'EOF'

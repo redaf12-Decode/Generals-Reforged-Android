@@ -13,6 +13,7 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 RENDER="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render"
 SDL_ENGINE="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp"
 CONTEXT="$RENDER/GlesContext.cpp"
+CONTEXT_HEADER="$RENDER/GlesContext.h"
 DEVICE="$RENDER/GlesDevice9.cpp"
 DEVICE_HEADER="$RENDER/GlesDevice9.h"
 API="$RENDER/GlesApi.cpp"
@@ -36,10 +37,10 @@ ok()
 rm -f /tmp/gles_surface_selfcheck.$$
 ok "the four orientations and the rotated viewport/scissor rules"
 
-python3 - "$CONTEXT" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
+python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
 import sys
 
-context, device, device_header, api, sdl_engine, resources = (
+context, context_header, device, device_header, api, sdl_engine, resources = (
         open(path, encoding="utf-8").read() for path in sys.argv[1:])
 
 def require(text, needle, what):
@@ -58,7 +59,7 @@ for name in ("SDL_GL_RED_SIZE", "SDL_GL_GREEN_SIZE", "SDL_GL_BLUE_SIZE", "SDL_GL
 require(context, "SDL_GL_DEPTH_SIZE, 24", "the depth request")
 require(context, "SDL_GL_STENCIL_SIZE, 8", "the stencil request")
 require(context, "SDL_GL_GetAttribute", "reading the chosen EGLConfig")
-require(context, "DefaultFramebufferRGBA8", "the actual-format verdict")
+require(context_header, "DefaultFramebufferRGBA8", "the actual-format verdict")
 require(context, "FramebufferFormatString", "the actual-format diagnostic")
 require(context, "s_window_attributes_prepared", "the before-window ordering guard")
 require(context, "SDL_GL_CreateContext", "the SDL-owned context")
