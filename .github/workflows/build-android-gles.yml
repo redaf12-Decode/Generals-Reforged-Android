@@ -20,6 +20,7 @@ permissions:
 
 env:
   ANDROID_ABI: arm64-v8a
+  ZH_SOURCE_COMMIT: ${{ github.sha }}
   ANDROID_API: "34"
   NDK_VERSION: "27.2.12479018"
   BUILD_TOOLS_VERSION: "34.0.0"
@@ -187,6 +188,15 @@ jobs:
           GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
           test -n "${GAME_LIB}" && test -s "${GAME_LIB}"
           echo "Native game library: ${GAME_LIB}"
+          grep -aq "${GITHUB_SHA}" "${GAME_LIB}" || {
+            echo "::error::libgenerals.so does not carry ${GITHUB_SHA}; the build tree is stale"
+            exit 1
+          }
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -n "${GAME_LIB}" \
+            | grep -q "Build ID:" || {
+            echo "::error::libgenerals.so has no ELF Build ID"
+            exit 1
+          }
           chmod +x Tools/android-verify-gles-elf.sh
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
           test -n "${GLES_ARCHIVE}" && test -s "${GLES_ARCHIVE}"
@@ -218,12 +228,44 @@ jobs:
           test -s "${APK}"
           unzip -tq "${APK}"
           # The GLES APK must carry the GLES identity and never a Vulkan one.
-          unzip -p "${APK}" assets/renderer-identity.txt | grep -Fxq "backend=gles"
+          IDENTITY="$(unzip -p "${APK}" assets/renderer-identity.txt)"
+          grep -Fxq "backend=gles" <<< "${IDENTITY}"
+          grep -Fxq "commit=${GITHUB_SHA}" <<< "${IDENTITY}"
+          grep -Eq '^elf_build_id=[0-9a-f]+$' <<< "${IDENTITY}"
+          grep -Eq '^build_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
+          grep -Eq '^packaged_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
           GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
+          BUILD_SHA256="$(sha256sum "${GAME_LIB}" | cut -d' ' -f1)"
+          grep -Fxq "build_sha256=${BUILD_SHA256}" <<< "${IDENTITY}"
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
           SHADER_ARCHIVE="$(find build-android-gles -type f -name 'libsdl3shadercompile.a' -print -quit)"
           Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
             2>&1 | tee logs/gles-apk.log
+
+      - name: Preserve unstripped GLES native library
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit || true)"
+          if [[ -n "${GAME_LIB}" && -s "${GAME_LIB}" ]]; then
+            cp "${GAME_LIB}" artifacts/libgenerals-unstripped.so
+            sha256sum artifacts/libgenerals-unstripped.so > artifacts/libgenerals-unstripped.sha256
+            echo "Unstripped native library: ${GAME_LIB}"
+          else
+            echo "::warning::no unstripped libgenerals.so to preserve"
+          fi
+
+      - name: Upload GLES native library symbols
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerohour-gles-unstripped-libgenerals
+          path: |
+            artifacts/libgenerals-unstripped.so
+            artifacts/libgenerals-unstripped.sha256
+          if-no-files-found: warn
 
       - name: Upload GLES APK
         uses: actions/upload-artifact@v4

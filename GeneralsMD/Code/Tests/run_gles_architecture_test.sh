@@ -170,3 +170,8 @@ PY3
 
 # Native capability behavior (Vulkan build refuses a GLES request).
 "$HERE/run_graphics_backend_test.sh" || fail "graphics backend capability test failed"
+
+# The game and the graphics probe must answer the same native start-up contract.  A missing
+# getAppStoragePath/getUserDataPath/getLaunchElapsedNanos is what turned the :probe SIGSEGV into a
+# crash before GRAPHICS_PROBE; this check fails on the source tree first.
+"$HERE/run_android_jni_contract_test.sh" || fail "Android JNI start-up contract test failed"

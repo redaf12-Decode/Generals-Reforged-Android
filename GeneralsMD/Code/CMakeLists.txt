@@ -2508,10 +2508,20 @@ if(ZH_PLATFORM_POSIX)
     add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidCrashLog.cpp)
     if(DEFINED ENV{ZH_SOURCE_COMMIT} AND NOT "$ENV{ZH_SOURCE_COMMIT}" STREQUAL "")
-      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="$ENV{ZH_SOURCE_COMMIT}")
+      set(ZH_BUILD_COMMIT "$ENV{ZH_SOURCE_COMMIT}")
     else()
-      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="unknown")
+      execute_process(
+        COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse HEAD
+        OUTPUT_VARIABLE ZH_BUILD_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE ZH_BUILD_COMMIT_RESULT
+        ERROR_QUIET)
+      if(NOT ZH_BUILD_COMMIT_RESULT EQUAL 0 OR ZH_BUILD_COMMIT STREQUAL "")
+        set(ZH_BUILD_COMMIT "unknown")
+      endif()
     endif()
+    target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="${ZH_BUILD_COMMIT}")
+    message(STATUS "Android native build commit: ${ZH_BUILD_COMMIT}")
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17
@@ -2525,6 +2535,7 @@ if(ZH_PLATFORM_POSIX)
     # and does not exist on the device; see the zh_zlib comment.  The options precede the library
     # list, so the tables are defined before libz.so is even considered.
     target_link_options(generals PRIVATE
+      "LINKER:--build-id=sha1"
       "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
     # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
     # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script

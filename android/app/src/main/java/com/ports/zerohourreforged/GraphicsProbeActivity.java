@@ -12,8 +12,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
-import org.libsdl.app.SDLActivity;
-
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,16 +19,21 @@ import java.nio.file.Files;
 /**
  * Runs one graphics test and finishes.
  *
- * <p>An {@link SDLActivity} of its own, because the probe needs what only SDLActivity has: the
- * Android surface and the thread that runs {@code SDL_main}. The native probe mode reads
+ * <p>An {@link GeneralsSdlActivity} of its own, because the probe needs what only SDLActivity has:
+ * the Android surface and the thread that runs {@code SDL_main}. The native probe mode reads
  * {@code ZH_GRAPHICS_PROBE} at the top of {@code SDL_main}, creates the same backend the game
  * would, draws a frame, presents it, writes its report, and returns - the engine never starts.
+ *
+ * <p>It inherits the native start-up contract ({@code getAppStoragePath}, {@code getUserDataPath},
+ * {@code getLaunchElapsedNanos}, {@code reportRunStage}, {@code reportStartupFailure}) from
+ * {@link GeneralsSdlActivity}. Those are the same methods NativeActivity answers, so the probe
+ * cannot hit a missing JNI method before it reaches {@code GRAPHICS_PROBE}.
  *
  * <p>This Activity exists so a test can run without a validated game folder and without touching
  * {@link NativeActivity}'s one-engine-per-process gate. It is started by the launcher for a result
  * and finishes as soon as the report file appears; the launcher then reads the report.
  */
-public class GraphicsProbeActivity extends SDLActivity {
+public class GraphicsProbeActivity extends GeneralsSdlActivity {
 
     private static final String TAG = "GeneralsAndroid";
 

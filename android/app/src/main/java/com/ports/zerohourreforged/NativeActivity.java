@@ -17,7 +17,6 @@ import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
-import org.libsdl.app.SDLActivity;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -53,7 +52,7 @@ import java.lang.ref.WeakReference;
  * SDL must see the old state), and SDL keeps ownership of the surface, input dispatch and the
  * native shutdown in {@code SDLActivity.onDestroy}.
  */
-public class NativeActivity extends SDLActivity {
+public class NativeActivity extends GeneralsSdlActivity {
 
     private static final String TAG = "GeneralsAndroid";
 
@@ -93,12 +92,6 @@ public class NativeActivity extends SDLActivity {
      */
     private String runId = "";
 
-    /**
-     * The moment the player pressed Play, on the same monotonic clock the launcher uses
-     * ({@link SystemClock#elapsedRealtimeNanos()}), so every stage can be reported as a duration
-     * since the press.  Zero when the activity was not started by the launcher.
-     */
-    private long launchNanos;
 
     /** The previous timing mark, for each stage's own duration. */
     private long lastMarkNanos;
@@ -456,34 +449,6 @@ public class NativeActivity extends SDLActivity {
      */
     public String getRunId() {
         return runId;
-    }
-
-    /**
-     * The monotonic time of the Play press ({@link SystemClock#elapsedRealtimeNanos()}), so the
-     * native start-up can report every stage as a duration since the press.  Zero when unknown.
-     */
-    public long getLaunchElapsedNanos() {
-        return launchNanos;
-    }
-
-    /**
-     * The application's own external files directory, for the native start-up.  It is where the
-     * APK overlay is extracted and where application-owned working files live; it is never the game
-     * installation.  Null when Android does not provide it, which the native side reports.
-     */
-    public String getAppStoragePath() {
-        String path = GameBootstrap.appStoragePath(this);
-        return path != null ? path : "";
-    }
-
-    /**
-     * The engine's user-data directory, {@code <shared storage>/zerohourReforged}.  The native
-     * start-up puts it in {@code ZH_USER_DATA_DIR}; the logical spelling the engine sees is
-     * {@code 0/zerohourReforged}.
-     */
-    public String getUserDataPath() {
-        String path = GameBootstrap.userDataPath(this);
-        return path != null ? path : "";
     }
 
     // --- Lifecycle ------------------------------------------------------------------------

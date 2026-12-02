@@ -26,6 +26,14 @@ set -euo pipefail
 say()  { echo "[android-packages] $1"; }
 fail() { echo "[android-packages] ERROR: $1" >&2; exit 1; }
 
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
 # --- Parse arguments ---
 BUILD_DIR=""
 CONFIG="Release"
@@ -114,6 +122,16 @@ PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -ty
 # Gradle in it.  SDL3's Java glue is refreshed over the repository's copy, because that glue must
 # match the SDL3 the native build actually linked against.
 PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+# The commit is embedded in libgenerals.so at CMake configure time and in BuildConfig at Gradle
+# time.  Resolve it once here so both halves name the same source; a library built without the
+# same value is refused below instead of being shipped under a newer launcher identity.
+SOURCE_COMMIT="${ZH_SOURCE_COMMIT:-}"
+if [[ -z "$SOURCE_COMMIT" ]]; then
+    SOURCE_COMMIT=$(git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)
+fi
+[[ -n "$SOURCE_COMMIT" ]] || fail "cannot determine ZH_SOURCE_COMMIT; refusing to package an unidentified native library"
+export ZH_SOURCE_COMMIT="$SOURCE_COMMIT"
+say "Source commit: $SOURCE_COMMIT"
 ANDROID_PROJECT="$PROJECT_ROOT/android"
 APP_MAIN="$ANDROID_PROJECT/app/src/main"
 JNILIBS="$APP_MAIN/jniLibs/arm64-v8a"
@@ -155,7 +173,9 @@ cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
 # packaging step refuses a library built for the other renderer before Gradle can package it.
 grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
     || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
-say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER]"
+grep -aq "$SOURCE_COMMIT" "$GAME_LIB" \
+    || fail "libgenerals.so does not carry source commit $SOURCE_COMMIT; the build tree is stale (reconfigure CMake with ZH_SOURCE_COMMIT=$SOURCE_COMMIT)"
+say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER] commit=$SOURCE_COMMIT"
 
 # The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
 # extensions the renderer needs means calling the loader from native code.  It is a second library
@@ -459,13 +479,6 @@ say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
     # before writing the completion marker and again on the next launch.  A version over the
     # overlay's names and contents makes a new APK replace the old extraction; the hashes make a
     # damaged extraction fail even when the marker says the version matches.
-    hash_file() {
-        if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$1" | cut -d' ' -f1
-        else
-            shasum -a 256 "$1" | cut -d' ' -f1
-        fi
-    }
     entries() {
         find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort \
             | while IFS= read -r f; do
@@ -560,17 +573,27 @@ fi
 
 # The renderer identity travels inside the APK.  It is generated from the same
 # ZH_RENDERER_BACKEND that Gradle reads for BuildConfig and that the native marker was checked
-# against, so a mismatch is visible in the packaged bytes.
+# against, so a mismatch is visible in the packaged bytes.  The commit, ELF build ID and hashes
+# make the packaged library independently identifiable: the launcher commit alone is not proof.
 ASSETS_ROOT="$APP_MAIN/assets"
 mkdir -p "$ASSETS_ROOT"
 RENDERER_IDENTITY="$ASSETS_ROOT/renderer-identity.txt"
+ELF_BUILD_ID=$("$READELF" -n "$GAME_LIB" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
+[[ -n "$ELF_BUILD_ID" ]] || fail "libgenerals.so has no ELF Build ID; cannot identify the native build"
+BUILD_SHA256=$(hash_file "$GAME_LIB")
+PACKAGED_SHA256=$(hash_file "$JNILIBS/libgenerals.so")
 cat > "$RENDERER_IDENTITY" <<EOF
 backend=$RENDERER_BACKEND_LOWER
 native=$RENDERER_MARKER
 cmake=$CMAKE_RENDERER
 library=libgenerals.so
+commit=$SOURCE_COMMIT
+elf_build_id=$ELF_BUILD_ID
+build_sha256=$BUILD_SHA256
+packaged_sha256=$PACKAGED_SHA256
 EOF
 say "Renderer identity: $RENDERER_IDENTITY"
+say "Native build: commit=$SOURCE_COMMIT elf_build_id=$ELF_BUILD_ID"
 
 # --- 11. Test and build with Gradle ---
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
@@ -595,12 +618,25 @@ if [[ -f "$APK_PATH" ]]; then
         || fail "packaged renderer-identity.txt does not name $RENDERER_BACKEND_LOWER"
     grep -Fxq "native=$RENDERER_MARKER" <<< "$IDENTITY_IN_APK" \
         || fail "packaged renderer-identity.txt does not carry $RENDERER_MARKER"
+    grep -Fxq "commit=$SOURCE_COMMIT" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name source commit $SOURCE_COMMIT"
+    grep -Fxq "elf_build_id=$ELF_BUILD_ID" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name ELF build ID $ELF_BUILD_ID"
+    grep -Fxq "packaged_sha256=$PACKAGED_SHA256" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name the staged library hash"
     VERIFY_TMP=$(mktemp -d)
     trap 'rm -rf "$VERIFY_TMP"' EXIT
     unzip -p "$APK" lib/arm64-v8a/libgenerals.so > "$VERIFY_TMP/libgenerals.so" 2>/dev/null \
         || fail "the APK has no lib/arm64-v8a/libgenerals.so"
     grep -aq "$RENDERER_MARKER" "$VERIFY_TMP/libgenerals.so" \
         || fail "the packaged libgenerals.so is not a $ZH_RENDERER_BACKEND build (stale library)"
+    grep -aq "$SOURCE_COMMIT" "$VERIFY_TMP/libgenerals.so" \
+        || fail "the packaged libgenerals.so does not carry source commit $SOURCE_COMMIT (stale library)"
+    PACKAGED_BUILD_ID=$("$READELF" -n "$VERIFY_TMP/libgenerals.so" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
+    [[ "$PACKAGED_BUILD_ID" == "$ELF_BUILD_ID" ]] \
+        || fail "packaged libgenerals.so ELF build ID '$PACKAGED_BUILD_ID' does not match the built library '$ELF_BUILD_ID'"
+    [[ "$(hash_file "$VERIFY_TMP/libgenerals.so")" == "$PACKAGED_SHA256" ]] \
+        || fail "packaged libgenerals.so SHA-256 does not match the staged library"
     if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
         if grep -aq "zh-renderer=vulkan" "$VERIFY_TMP/libgenerals.so"; then
             fail "the GLES APK carries a Vulkan renderer library"

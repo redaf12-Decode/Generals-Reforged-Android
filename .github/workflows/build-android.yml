@@ -35,6 +35,7 @@ permissions:
 
 env:
   ANDROID_ABI: arm64-v8a
+  ZH_SOURCE_COMMIT: ${{ github.sha }}
   ANDROID_API: "34"
   NDK_VERSION: "27.2.12479018"
   BUILD_TOOLS_VERSION: "34.0.0"
@@ -236,6 +237,14 @@ jobs:
           fi
 
           echo "Native game library: ${GAME_LIB}"
+          grep -aq "${GITHUB_SHA}" "${GAME_LIB}" || {
+            echo "::error::libgenerals.so does not carry ${GITHUB_SHA}; the build tree is stale"
+            exit 1
+          }
+          "${READELF}" -n "${GAME_LIB}" | grep -q "Build ID:" || {
+            echo "::error::libgenerals.so has no ELF Build ID"
+            exit 1
+          }
           "${READELF}" -h "${GAME_LIB}" | tee logs/native-elf-header.log
           "${READELF}" -h "${GAME_LIB}" | grep -q 'Machine:.*AArch64' || {
             echo "::error::libgenerals.so is not an AArch64 ELF binary"
@@ -494,8 +503,16 @@ jobs:
           test -x "${AAPT}"
           unzip -tq "${APK}"
           # The renderer is a build capability, and the packaged bytes must name the same one the
-          # workflow configured and the native library was compiled with.
-          unzip -p "${APK}" assets/renderer-identity.txt | grep -Fxq "backend=vulkan"
+          # workflow configured and the native library was compiled with.  The identity also names
+          # the commit, ELF build ID and hashes that make the packaged library identifiable.
+          IDENTITY="$(unzip -p "${APK}" assets/renderer-identity.txt)"
+          grep -Fxq "backend=vulkan" <<< "${IDENTITY}"
+          grep -Fxq "commit=${GITHUB_SHA}" <<< "${IDENTITY}"
+          grep -Eq '^elf_build_id=[0-9a-f]+$' <<< "${IDENTITY}"
+          grep -Eq '^build_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
+          grep -Eq '^packaged_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
+          BUILD_LIB="$(find build-android -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
+          grep -Fxq "build_sha256=$(sha256sum "${BUILD_LIB}" | cut -d' ' -f1)" <<< "${IDENTITY}"
 
           BADGING="$("${AAPT}" dump badging "${APK}")"
           printf '%s\n' "${BADGING}" | grep -F \
@@ -731,6 +748,32 @@ jobs:
 
           cat artifacts/validation_report.txt
           ccache --show-stats
+
+      - name: Preserve unstripped Vulkan native library
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          GAME_LIB="$(find build-android -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit || true)"
+          if [[ -n "${GAME_LIB}" && -s "${GAME_LIB}" ]]; then
+            cp "${GAME_LIB}" artifacts/libgenerals-unstripped.so
+            sha256sum artifacts/libgenerals-unstripped.so > artifacts/libgenerals-unstripped.sha256
+            echo "Unstripped native library: ${GAME_LIB}"
+          else
+            echo "::warning::no unstripped libgenerals.so to preserve"
+          fi
+
+      - name: Upload native library symbols
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroHourReforged-unstripped-libgenerals
+          path: |
+            artifacts/libgenerals-unstripped.so
+            artifacts/libgenerals-unstripped.sha256
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Upload APK
         if: success()
