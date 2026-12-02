@@ -86,6 +86,13 @@ grep -q 'target_compile_definitions(sdl3shadercompile PUBLIC ZH_RENDERER_GLES_ON
         || fail "the GLES shader compiler target does not define ZH_RENDERER_GLES_ONLY"
 grep -q 'set(SDL_VULKAN OFF' "$CMAKE" \
         || fail "the GLES SDL configuration does not disable SDL_VULKAN"
+python3 - "$CMAKE" <<'PY2' || exit 1
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+if not re.search(r"if\(NOT ZH_RENDERER_GLES_ONLY\)\s*\n\s*add_library\(sdl3_shadercross", text):
+    print("FAIL the GLES build still declares the SDL_shadercross target")
+    sys.exit(1)
+PY2
 grep -q 'Skipping libgpuinfo.so' "$ROOT/GeneralsMD/Code/Tools/android-packages.sh" \
         || fail "the GLES packaging path does not omit the Vulkan GPU probe"
 if grep -q 'add_library(d3d8to9' "$CMAKE"; then

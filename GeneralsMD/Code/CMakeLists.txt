@@ -1168,9 +1168,11 @@ if(ZH_PLATFORM_POSIX)
   # SDL_shadercross is one C file, built here rather than through its own CMakeLists, whose vendored
   # mode insists on DXC's source even with DXC off.  No SDL_SHADERCROSS_DXC: it takes the SPIR-V glslang
   # wrote.  DXIL (and so DXC) is not used.
-  add_library(sdl3_shadercross STATIC ${LIBSRC}/SDL_shadercross/src/SDL_shadercross.c)
-  target_include_directories(sdl3_shadercross PUBLIC ${LIBSRC}/SDL_shadercross/include)
-  target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    add_library(sdl3_shadercross STATIC ${LIBSRC}/SDL_shadercross/src/SDL_shadercross.c)
+    target_include_directories(sdl3_shadercross PUBLIC ${LIBSRC}/SDL_shadercross/include)
+    target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
+  endif()
 
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
   # sdl3storage.cpp is the SDL_GPU storage-buffer shader path and is not part of GLES at all.
