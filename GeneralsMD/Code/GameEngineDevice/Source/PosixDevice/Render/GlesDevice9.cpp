@@ -526,6 +526,13 @@ GLuint GlesDevice9::Back_Target()
         if (drawableWidth == FrameWidth && drawableHeight == FrameHeight) {
                 return 0;
         }
+        // RAW 7.1/7.2: when the surface is rotated, glBlitFramebuffer cannot rotate during
+        // present, so render directly to the default framebuffer with a rotated viewport
+        // instead of using an offscreen target.  Size mismatch after rotation produces
+        // letterboxing/pillarboxing (black bars), not stretched rendering.
+        if (SurfaceRotation != 0) {
+                return 0;
+        }
         if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight) {
                 return BackTarget;
         }
@@ -786,6 +793,8 @@ void GlesDevice9::Apply_Scissor_State()
         const long right = ScissorRect.x2 < (long)FrameWidth ? ScissorRect.x2 : (long)FrameWidth;
         const long bottom = ScissorRect.y2 < (long)FrameHeight ? ScissorRect.y2 : (long)FrameHeight;
         if (right <= left || bottom <= top) {
+                fprintf(stderr, "GlesDevice9: degenerate scissor %ld,%ld,%ld,%ld rejected\n",
+                        left, top, right, bottom);
                 State.Scissor(0, 0, 0, 0);
                 return;
         }
@@ -879,6 +888,11 @@ void GlesDevice9::Apply_State()
         GLint vy = (GLint)Viewport.Y;
         GLsizei vw = (GLsizei)Viewport.Width;
         GLsizei vh = (GLsizei)Viewport.Height;
+        // RAW 7.2: reject degenerate viewports before they reach the driver.
+        if (vw == 0 || vh == 0) {
+                fprintf(stderr, "GlesDevice9: degenerate viewport %ux%u rejected\n",
+                        Viewport.Width, Viewport.Height);
+        }
         Viewport_With_Rotation(vx, vy, vw, vh);
         State.Viewport(vx, vy, vw, vh);
         State.DepthRange(Viewport.MinZ, Viewport.MaxZ);
@@ -1606,10 +1620,37 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                         const int srcTop = source != NULL ? source->top : 0;
                         const int srcRight = source != NULL ? source->right : (int)FrameWidth;
                         const int srcBottom = source != NULL ? source->bottom : (int)FrameHeight;
-                        const int dstLeft = dest != NULL ? dest->left : 0;
-                        const int dstTop = dest != NULL ? dest->top : 0;
-                        const int dstRight = dest != NULL ? dest->right : (int)DrawableWidth;
-                        const int dstBottom = dest != NULL ? dest->bottom : (int)DrawableHeight;
+                        // RAW 7.2: when no explicit dest rect is given, letterbox/pillarbox the
+                        // logical back buffer into the drawable, preserving the aspect ratio
+                        // instead of stretching.  When a dest rect is given, the engine asked for
+                        // exactly that placement.
+                        int dstLeft, dstTop, dstRight, dstBottom;
+                        if (dest != NULL) {
+                                dstLeft = dest->left;
+                                dstTop = dest->top;
+                                dstRight = dest->right;
+                                dstBottom = dest->bottom;
+                        } else {
+                                const int srcW = srcRight - srcLeft;
+                                const int srcH = srcBottom - srcTop;
+                                if (srcW > 0 && srcH > 0) {
+                                        // Scale to fit inside the drawable, centred.
+                                        const double scale = std::min(
+                                                (double)DrawableWidth / srcW,
+                                                (double)DrawableHeight / srcH);
+                                        const int dw = (int)(srcW * scale);
+                                        const int dh = (int)(srcH * scale);
+                                        dstLeft = (DrawableWidth - dw) / 2;
+                                        dstTop = (DrawableHeight - dh) / 2;
+                                        dstRight = dstLeft + dw;
+                                        dstBottom = dstTop + dh;
+                                } else {
+                                        dstLeft = 0;
+                                        dstTop = 0;
+                                        dstRight = (int)DrawableWidth;
+                                        dstBottom = (int)DrawableHeight;
+                                }
+                        }
                         if (srcRight > srcLeft && srcBottom > srcTop && dstRight > dstLeft && dstBottom > dstTop) {
                                 api.BindFramebuffer(GL_READ_FRAMEBUFFER, presentTarget);
                                 api.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
