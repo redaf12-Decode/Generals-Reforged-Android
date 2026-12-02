@@ -3371,12 +3371,15 @@ cmake --build build-android-gles --target generals zh_overlay --config Release -
 
 ### 20.6 CI evidence and current status
 
-The final pre-9.8 code state is already covered by two successful native GLES runs:
+The final 9.8 commit is covered by three successful native GLES runs:
 
-- `46833449447` at `e1c043e`: success.
+- `46833449447` at `e1c043e`: success (pre-9.8 code).
 - `46837287953` at `4ec6bf0`: success. All steps passed, including configure, native build,
   host tests, ELF verification, APK packaging, APK verification and artifact upload. The uploaded
   `zerohour-gles-arm64-v8a` artifact was 85,615,067 bytes.
+- `46839799691` at `0ce5dc9` (this audit commit): success. All steps passed, including the new
+  `Run the remaining GLES host tests` step. The uploaded `zerohour-gles-arm64-v8a` artifact was
+  85,614,522 bytes.
 
 The successful `4ec6bf0` log records:
 
@@ -3390,10 +3393,20 @@ The successful `4ec6bf0` log records:
 - `GLES-ELF OK` for the APK: only `lib/arm64-v8a`, `libgenerals.so` and `libc++_shared.so`, no
   forbidden stale library.
 
-Run `46837119626` at `0f25247` was still in progress when this section was written; its code is
-older than the successful `4ec6bf0` run, so it is not the final gate. The final 9.8 commit will be
-built again from the changed workflow and packaging files, and its run ID and result will be added
-to this section before the phase is reported complete.
+The final `0ce5dc9` run also records the newly wired suites:
+
+- surface: the four orientation and rotated viewport/scissor rules, clear-region intersection,
+  viewport validation and the letterbox-bar rectangles;
+- program cache: `OK 93 checks passed`, 32 key fields and all cache/lookup rules;
+- stage bindings: `GLES stage binding checks OK: resolved first, bound second`;
+- texture levels: `OK 23 checks passed`;
+- buffer/indexed draws: `OK 73 checks passed` plus `OK constant, streaming, flat-index and full/rect
+  clear source checks`;
+- resource lifetime: `OK 113 checks passed`;
+- profiler: `GLES profiler checks OK: the phases, the order and the first swap agree`;
+- draw-path cost: `OK 36 checks passed`;
+- milestones: `OK 41 checks passed`;
+- probe2d: `OK 76 checks passed`.
 
 No local Android build, CMake/NDK build, Android test or device/runtime test was performed for this
 phase. The host-test commands above are CI evidence, not a local device claim.
