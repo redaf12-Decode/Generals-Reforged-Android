@@ -93,7 +93,14 @@ class LauncherNavigationTest {
 
         rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
         rule.onNodeWithText(string(R.string.graphics_backend_vulkan)).assertExists()
-        rule.onNodeWithText(string(R.string.graphics_backend_gles)).assertExists()
+        // The default test APK is Vulkan-only: the page must not advertise GLES.
+        rule.onNodeWithText(string(R.string.graphics_backend_gles)).assertDoesNotExist()
+        rule.onNodeWithText(
+            rule.activity.getString(
+                R.string.graphics_backend_capability,
+                string(R.string.graphics_backend_vulkan),
+            ),
+        ).assertExists()
         rule.onNodeWithText(string(R.string.graphics_resolution_title)).assertExists()
     }
 

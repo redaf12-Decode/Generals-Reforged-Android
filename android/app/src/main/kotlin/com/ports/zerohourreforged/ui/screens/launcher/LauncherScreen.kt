@@ -103,9 +103,10 @@ private const val TAG = "GeneralsAndroid"
  * @param language the persisted language choice, one of the [AppLanguage] values.
  * @param onLanguageChange called with the new choice; the host persists it and recreates the
  *   Activity so every resource lookup and the layout direction change together.
- * @param graphicsBackend the saved renderer, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param graphicsBackend the renderer this APK was built with, [GRAPHICS_BACKEND_VULKAN] or
+ *   [GRAPHICS_BACKEND_GLES].  It is a capability, not a preference.
  * @param graphicsResolution the saved render size, `auto` or a `DisplayResolution` key.
- * @param graphicsResults each backend's last test report, keyed by backend.
+ * @param graphicsResults the compiled backend's last test report, keyed by backend.
  * @param graphicsTesting the backend whose test is running, or null.
  * @param onGraphicsBackendChange called with the new backend; the host persists it for the next launch.
  * @param onGraphicsResolutionChange called with the new render size; the host persists it.

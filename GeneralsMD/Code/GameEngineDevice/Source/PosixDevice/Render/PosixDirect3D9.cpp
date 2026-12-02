@@ -33,6 +33,13 @@
 #include <SDL3/SDL.h>
 #endif
 
+#if defined(ZH_PLATFORM_ANDROID)
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
+#define ZHD9_STAGE(stage, result, detail) AndroidStartupStage(stage, result, detail)
+#else
+#define ZHD9_STAGE(stage, result, detail) ((void)0)
+#endif
+
 // DX8Wrapper::Init calls this directly off Windows, where Windows loads d3d9.dll and looks it up.
 IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
 {
@@ -44,8 +51,10 @@ IDirect3D9 * Direct3DCreate9(unsigned int sdk_version)
 	// SDL OpenGL ES); Vulkan keeps the SDL_GPU one (PosixDirect3D9 -> PosixDevice9 -> SdlGpuFrame).
 	// Only the selected adapter is made.
 #ifdef ZH_RENDERER_GLES_ONLY
+	ZHD9_STAGE("GRAPHICS_ADAPTER", "ok", "backend=gles adapter=GlesDirect3D9");
 	return Gles_Create_Direct3D9();
 #else
+	ZHD9_STAGE("GRAPHICS_ADAPTER", "ok", "backend=vulkan adapter=PosixDirect3D9");
 	return new PosixDirect3D9();
 #endif
 }

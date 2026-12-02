@@ -111,3 +111,62 @@ grep -q 'ANDROID_RENDERER_BACKEND' "$ROOT/build-android.sh" \
 grep -q 'DEFAULT_GRAPHICS_BACKEND' "$ROOT/android/app/src/main/java/com/ports/zerohourreforged/GraphicsSettings.java" \
         || fail "the launcher does not know the APK's backend"
 ok "the build script and launcher carry the backend choice"
+
+# ---- Renderer capability: the build, not a preference, selects the backend --------------------
+python3 - "$ROOT" <<'PY3' || exit 1
+import os, sys
+root = sys.argv[1]
+render = os.path.join(root, "GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render")
+java = os.path.join(root, "android/app/src/main/java/com/ports/zerohourreforged")
+backend = open(os.path.join(render, "GraphicsBackend.cpp"), encoding="utf-8").read()
+cmake = open(os.path.join(root, "GeneralsMD/Code/CMakeLists.txt"), encoding="utf-8").read()
+settings = open(os.path.join(java, "GraphicsSettings.java"), encoding="utf-8").read()
+probe = open(os.path.join(java, "GraphicsProbeActivity.java"), encoding="utf-8").read()
+engine = open(os.path.join(root, "GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/Common/SdlGameEngine.cpp"), encoding="utf-8").read()
+packages = open(os.path.join(root, "GeneralsMD/Code/Tools/android-packages.sh"), encoding="utf-8").read()
+
+def need(text, needle, what):
+    if needle not in text:
+        print("FAIL " + what)
+        sys.exit(1)
+
+need(backend, '#if defined(ZH_RENDERER_GLES_ONLY)', "GraphicsBackend.cpp has no compile-time GLES branch")
+need(backend, 'kCompiled = GraphicsBackendKind::GLES', "GraphicsBackend.cpp does not compile GLES in")
+need(backend, 'kCompiled = GraphicsBackendKind::Vulkan', "GraphicsBackend.cpp does not compile Vulkan in")
+need(backend, 'ZH_Compiled_Renderer', "GraphicsBackend.cpp has no package identity marker")
+need(cmake, 'ZH_RENDERER_VULKAN_ONLY=1', "the Vulkan target does not define its build capability")
+need(cmake, 'ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES', "the GLES target does not define its build capability")
+need(settings, 'BuildConfig.DEFAULT_GRAPHICS_BACKEND', "GraphicsSettings does not read the APK build capability")
+need(settings, 'supportsBackend', "GraphicsSettings has no capability check")
+need(probe, 'supports(compiled, backend)', "GraphicsProbeActivity does not gate on the compiled backend")
+if probe.index("supports(compiled, backend)") > probe.index("super.onCreate"):
+    print("FAIL GraphicsProbeActivity can call super.onCreate before the capability check")
+    sys.exit(1)
+need(engine, 'Graphics_Backend_Validate', "SdlGameEngine does not validate the requested backend")
+need(packages, 'ANDROID_RENDERER_BACKEND', "android-packages.sh does not read the CMake backend")
+need(packages, 'renderer-identity.txt', "android-packages.sh does not package a renderer identity")
+need(packages, 'zh-renderer=', "android-packages.sh does not verify the native marker")
+
+start = engine.index("Bool SdlGameEngine::createWindowAndroid( void )")
+window = engine[start:]
+if not (window.index("GRAPHICS_BACKEND") < window.index("if (!SDL_Init")
+        < window.index("m_window = SDL_CreateWindow")):
+    print("FAIL the backend is not decided before SDL_Init/SDL_CreateWindow")
+    sys.exit(1)
+
+from_name = backend[backend.index("GraphicsBackendKind Graphics_Backend_From_Name"):]
+from_name = from_name[:from_name.index("\n}")]
+if "return kCompiled" not in from_name or "strcasecmp" in from_name:
+    print("FAIL Graphics_Backend_From_Name can still select a backend from a name")
+    sys.exit(1)
+
+posix = open(os.path.join(render, "PosixDirect3D9.cpp"), encoding="utf-8").read()
+gles_calls = posix.count("Gles_Create_Direct3D9")
+if gles_calls != 1 or posix.index("ZH_RENDERER_GLES_ONLY") > posix.index("Gles_Create_Direct3D9"):
+    print("FAIL PosixDirect3D9 can reach the GLES adapter without the GLES build guard")
+    sys.exit(1)
+print("OK renderer capability is compile-time, checked before the window, and packaged as identity")
+PY3
+
+# Native capability behavior (Vulkan build refuses a GLES request).
+"$HERE/run_graphics_backend_test.sh" || fail "graphics backend capability test failed"

@@ -410,10 +410,11 @@
     <string name="graphics_title">Renderer</string>
     <string name="help_graphics_title">Graphics backend</string>
     <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts.</string>
-    <string name="graphics_backend_body">Choose the backend the game renders with. Vulkan is the default. A change applies the next time the game starts.</string>
+    <string name="graphics_backend_body">The backend is chosen when the APK is built. This build contains one renderer.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_restart_note">A change applies the next time the game starts. A running game keeps the renderer it made.</string>
+    <string name="graphics_backend_capability">This APK contains only the %1$s renderer. It is fixed at build time and cannot be switched at runtime.</string>
+    <string name="graphics_restart_note">The renderer is fixed by this build; no restart can switch it.</string>
 
     <string name="graphics_resolution_title">Render resolution</string>
     <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>
@@ -438,7 +439,7 @@
     <string name="graphics_resolution_uhd">3840 × 2160 — Ultra HD / 4K (16:9)</string>
 
     <string name="graphics_tests_title">Graphics tests</string>
-    <string name="graphics_tests_body">Each test starts that backend for real, draws a frame and presents it. A test never changes the backend the game uses: only the choice above does.</string>
+    <string name="graphics_tests_body">Each test starts the compiled backend for real, draws a frame and presents it. A test never changes the backend the game uses.</string>
     <string name="graphics_test_action_vulkan">Test Vulkan</string>
     <string name="graphics_test_action_gles">Test GLES</string>
     <string name="graphics_test_not_tested">Not tested yet</string>

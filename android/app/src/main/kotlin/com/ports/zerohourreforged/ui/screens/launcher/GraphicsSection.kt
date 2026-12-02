@@ -43,16 +43,15 @@ internal const val GRAPHICS_BACKEND_VULKAN = "vulkan"
 internal const val GRAPHICS_BACKEND_GLES = "gles"
 
 /**
- * The renderer: which backend the game draws with, and each backend's own test.
+ * The renderer this APK was built with, and that renderer's test.
  *
- * <p>The choice is a pair of exclusive rows, not a switch, because neither backend is "on": both are
- * always built into the game and exactly one is used per launch. Under each row is that backend's
- * last test: the verdict, what the probe reported, and the action that runs it again. The test is
- * per backend and never touches the saved choice - a device that fails GLES can still be told to use
- * Vulkan, and a player who only wants to know whether GLES would work can ask without switching.
+ * <p>The renderer is a build capability, not a launcher preference. A Vulkan APK carries no GLES
+ * device and a GLES APK carries no Vulkan device, so the page shows only the compiled backend. It
+ * never offers a renderer the native library cannot start. The test under it runs the same backend
+ * for real: verdict, probe report and action.
  *
- * @param backend the saved choice, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
- * @param results each backend's stored probe report, keyed by backend.
+ * @param backend the compiled renderer, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param results the compiled backend's stored probe report, keyed by backend.
  * @param testing the backend whose test is running, or null.
  * @param onTest called with the backend whose test button was pressed.
  */
@@ -69,32 +68,27 @@ internal fun GraphicsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
     ) {
+        val gles = backend == GRAPHICS_BACKEND_GLES
+        val label = stringResource(
+            if (gles) R.string.graphics_backend_gles else R.string.graphics_backend_vulkan)
         Text(
-            text = stringResource(R.string.graphics_backend_body),
+            text = stringResource(R.string.graphics_backend_capability, label),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         BackendChoice(
-            backend = GRAPHICS_BACKEND_VULKAN,
-            selected = backend == GRAPHICS_BACKEND_VULKAN,
+            backend = backend,
+            selected = true,
             onSelect = onBackendChange,
-            label = stringResource(R.string.graphics_backend_vulkan),
-            testLabel = stringResource(R.string.graphics_test_action_vulkan),
-            report = results[GRAPHICS_BACKEND_VULKAN],
+            label = label,
+            testLabel = stringResource(
+                if (gles) R.string.graphics_test_action_gles
+                else R.string.graphics_test_action_vulkan),
+            report = results[backend],
             testing = testing,
             onTest = onTest,
         )
-        BackendChoice(
-            backend = GRAPHICS_BACKEND_GLES,
-            selected = backend == GRAPHICS_BACKEND_GLES,
-            onSelect = onBackendChange,
-            label = stringResource(R.string.graphics_backend_gles),
-            testLabel = stringResource(R.string.graphics_test_action_gles),
-            report = results[GRAPHICS_BACKEND_GLES],
-            testing = testing,
-            onTest = onTest,
-        )
-        // The two backend rows are the control; the notes below them are reference. The divider
+        // The one compiled backend is the control; the notes below it are reference. The divider
         // and the smaller heading say which is which without adding another card.
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text(

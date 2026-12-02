@@ -54,4 +54,34 @@ class GraphicsBackendValueTest {
         assertEquals(GraphicsBackendValue.GLES, GraphicsBackendValue.normalise("  gles  "))
         assertEquals(GraphicsBackendValue.VULKAN, GraphicsBackendValue.normalise("  vulkan  "))
     }
+
+    @Test
+    fun theCompiledRendererIsTheCapability() {
+        assertEquals(GraphicsBackendValue.GLES, GraphicsBackendValue.compiled("gles"))
+        assertEquals(GraphicsBackendValue.VULKAN, GraphicsBackendValue.compiled("vulkan"))
+        assertTrue(GraphicsBackendValue.supports("vulkan", "VULKAN"))
+        assertTrue(GraphicsBackendValue.supports("gles", "opengl es"))
+        assertFalse(GraphicsBackendValue.supports("vulkan", "gles"))
+        assertFalse(GraphicsBackendValue.supports("gles", "vulkan"))
+    }
+
+    @Test
+    fun anOldPreferenceNeverOverridesTheCompiledRenderer() {
+        // Vulkan APK with a saved GLES preference.
+        assertEquals(GraphicsBackendValue.VULKAN, GraphicsBackendValue.resolve("vulkan", "gles"))
+        // GLES APK with a saved Vulkan preference.
+        assertEquals(GraphicsBackendValue.GLES, GraphicsBackendValue.resolve("gles", "vulkan"))
+        // The matching preference is kept, but it is still the compiled value.
+        assertEquals(GraphicsBackendValue.VULKAN, GraphicsBackendValue.resolve("vulkan", "vulkan"))
+        assertEquals(GraphicsBackendValue.GLES, GraphicsBackendValue.resolve("gles", "gles"))
+    }
+
+    @Test
+    fun anUnsupportedProbeWritesACapabilityReport() {
+        val report = GraphicsBackendValue.unsupportedReport("vulkan", "gles")
+        assertTrue(report.startsWith("UNSUPPORTED"))
+        assertTrue(report.contains("backend: gles"))
+        assertTrue(report.contains("compiled: vulkan"))
+        assertTrue(report.contains("stage: capability"))
+    }
 }

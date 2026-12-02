@@ -728,6 +728,15 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     public void onTestGraphics(String backend) {
         probeBackend = GraphicsBackendValue.normalise(backend);
+        final String compiled = GraphicsSettings.compiledBackend();
+        if (!GraphicsBackendValue.supports(compiled, probeBackend)) {
+            // Reject before starting an SDLActivity: a Vulkan APK cannot host a GLES probe, and a
+            // GLES APK cannot host a Vulkan one.  The report says which capability is missing.
+            Log.w(TAG, "GRAPHICS: " + probeBackend + " is not in this APK; compiled=" + compiled);
+            host.finishGraphicsTest(probeBackend,
+                    GraphicsBackendValue.unsupportedReport(compiled, probeBackend));
+            return;
+        }
         if (!EngineLibraries.available(this)) {
             // The probe is SDL_main inside libgenerals.so, so it needs the same library the game
             // does; a test build has neither.

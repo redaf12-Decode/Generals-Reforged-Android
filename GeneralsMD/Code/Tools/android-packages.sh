@@ -44,6 +44,14 @@ done
 [ -d "$BUILD_DIR" ] || fail "Build directory not found: $BUILD_DIR"
 [ -n "$OUT_DIR" ] || fail "--out <dir> required"
 
+# The build tree is the renderer capability.  A stale or mixed tree must not be packaged behind a
+# Gradle BuildConfig that names a different renderer.
+CMAKE_CACHE="$BUILD_DIR/CMakeCache.txt"
+[ -f "$CMAKE_CACHE" ] || fail "no CMakeCache.txt in $BUILD_DIR; the renderer backend cannot be verified"
+CMAKE_RENDERER=$(sed -n 's/^ANDROID_RENDERER_BACKEND:[^=]*=//p' "$CMAKE_CACHE" | tail -1)
+[ -n "$CMAKE_RENDERER" ] || fail "ANDROID_RENDERER_BACKEND is missing from $CMAKE_CACHE"
+CMAKE_RENDERER=$(echo "$CMAKE_RENDERER" | tr '[:lower:]' '[:upper:]')
+
 # Version values come from the workflow (or a local build).  They are embedded in the generated
 # Gradle defaultConfig, not just in the APK filename, so the package manager reports them too.
 VERSION_NAME="${ZH_VERSION_NAME:-1.0}"
@@ -72,7 +80,12 @@ case "$ZH_RENDERER_BACKEND" in
     *) fail "ZH_RENDERER_BACKEND must be VULKAN or GLES" ;;
 esac
 export ZH_RENDERER_BACKEND
-say "Renderer backend: $ZH_RENDERER_BACKEND"
+if [[ "$ZH_RENDERER_BACKEND" != "$CMAKE_RENDERER" ]]; then
+    fail "package backend $ZH_RENDERER_BACKEND does not match CMake backend $CMAKE_RENDERER in $CMAKE_CACHE"
+fi
+RENDERER_BACKEND_LOWER=$(echo "$ZH_RENDERER_BACKEND" | tr '[:upper:]' '[:lower:]')
+RENDERER_MARKER="zh-renderer=$RENDERER_BACKEND_LOWER"
+say "Renderer backend: $ZH_RENDERER_BACKEND (CMake $CMAKE_RENDERER)"
 
 # Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
@@ -138,7 +151,11 @@ if [[ -z "$GAME_LIB" ]]; then
     fail "libgenerals.so not found — run CMake build first."
 fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
-say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
+# The library carries a compile-time marker.  It is the native half of the identity contract: the
+# packaging step refuses a library built for the other renderer before Gradle can package it.
+grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
+    || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
+say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER]"
 
 # The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
 # extensions the renderer needs means calling the loader from native code.  It is a second library
@@ -541,6 +558,20 @@ if [[ ! -x gradlew ]]; then
     chmod +x gradlew
 fi
 
+# The renderer identity travels inside the APK.  It is generated from the same
+# ZH_RENDERER_BACKEND that Gradle reads for BuildConfig and that the native marker was checked
+# against, so a mismatch is visible in the packaged bytes.
+ASSETS_ROOT="$APP_MAIN/assets"
+mkdir -p "$ASSETS_ROOT"
+RENDERER_IDENTITY="$ASSETS_ROOT/renderer-identity.txt"
+cat > "$RENDERER_IDENTITY" <<EOF
+backend=$RENDERER_BACKEND_LOWER
+native=$RENDERER_MARKER
+cmake=$CMAKE_RENDERER
+library=libgenerals.so
+EOF
+say "Renderer identity: $RENDERER_IDENTITY"
+
 # --- 11. Test and build with Gradle ---
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
 # stop the APK rather than ship a screen whose rules are broken.
@@ -556,7 +587,38 @@ AAB_PATH="$ANDROID_PROJECT/app/build/outputs/bundle/release/app-release.aab"
 
 if [[ -f "$APK_PATH" ]]; then
     cp "$APK_PATH" "$OUT_DIR/ZeroHourReforged.apk"
-    say "APK created: $OUT_DIR/ZeroHourReforged.apk"
+    APK="$OUT_DIR/ZeroHourReforged.apk"
+    # Verify the bytes that ship, not just the inputs: the identity asset and the packaged engine
+    # must both name this build's renderer.
+    IDENTITY_IN_APK=$(unzip -p "$APK" assets/renderer-identity.txt 2>/dev/null || true)
+    grep -Fxq "backend=$RENDERER_BACKEND_LOWER" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name $RENDERER_BACKEND_LOWER"
+    grep -Fxq "native=$RENDERER_MARKER" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not carry $RENDERER_MARKER"
+    VERIFY_TMP=$(mktemp -d)
+    trap 'rm -rf "$VERIFY_TMP"' EXIT
+    unzip -p "$APK" lib/arm64-v8a/libgenerals.so > "$VERIFY_TMP/libgenerals.so" 2>/dev/null \
+        || fail "the APK has no lib/arm64-v8a/libgenerals.so"
+    grep -aq "$RENDERER_MARKER" "$VERIFY_TMP/libgenerals.so" \
+        || fail "the packaged libgenerals.so is not a $ZH_RENDERER_BACKEND build (stale library)"
+    if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
+        if grep -aq "zh-renderer=vulkan" "$VERIFY_TMP/libgenerals.so"; then
+            fail "the GLES APK carries a Vulkan renderer library"
+        fi
+        if [[ -e "$JNILIBS/libgpuinfo.so" ]]; then
+            fail "the GLES APK staged the Vulkan GPU probe"
+        fi
+    else
+        if grep -aq "zh-renderer=gles" "$VERIFY_TMP/libgenerals.so"; then
+            fail "the Vulkan APK carries a GLES renderer library"
+        fi
+        if [[ ! -e "$JNILIBS/libgpuinfo.so" ]]; then
+            fail "the Vulkan APK did not stage the Vulkan GPU probe"
+        fi
+    fi
+    rm -rf "$VERIFY_TMP"
+    trap - EXIT
+    say "APK created: $APK (renderer $ZH_RENDERER_BACKEND verified)"
 fi
 
 if [[ -f "$AAB_PATH" ]]; then

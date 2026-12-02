@@ -50,6 +50,8 @@ public final class GameRunJournal {
 
     public static final String PROCESS_START = "PROCESS_START";
     public static final String ACTIVITY_CREATE = "ACTIVITY_CREATE";
+    /** The renderer resolved from the APK's build capability, before SDL creates a window. */
+    public static final String GRAPHICS_BACKEND = "GRAPHICS_BACKEND";
     public static final String ACTIVITY_READY = "ACTIVITY_READY";
     public static final String RESUME = "RESUME";
     /** SDL's arguments were built.  This is not the engine running, and must never be read as it. */
@@ -116,9 +118,9 @@ public final class GameRunJournal {
         /** A state written before the native engine has reported that it is running. */
         public boolean isIncompleteStartup() {
             return PROCESS_START.equals(state) || ACTIVITY_CREATE.equals(state)
-                    || ACTIVITY_READY.equals(state) || RESUME.equals(state)
-                    || SDL_ARGUMENTS_READY.equals(state) || NATIVE_MAIN_ENTERED.equals(state)
-                    || ENGINE_INIT.equals(state);
+                    || GRAPHICS_BACKEND.equals(state) || ACTIVITY_READY.equals(state)
+                    || RESUME.equals(state) || SDL_ARGUMENTS_READY.equals(state)
+                    || NATIVE_MAIN_ENTERED.equals(state) || ENGINE_INIT.equals(state);
         }
 
         /** A state that only the engine itself writes, after a frame reached the display. */

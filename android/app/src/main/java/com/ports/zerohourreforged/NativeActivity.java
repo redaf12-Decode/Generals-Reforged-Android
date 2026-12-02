@@ -160,6 +160,9 @@ public class NativeActivity extends SDLActivity {
         // unavailable.  /proc/self/exe and HOME are not useful on Android; these paths come from
         // the application's own context, not from a guess.
         applyNativeStorageEnvironment();
+        final String backendDiagnostic = GraphicsSettings.backendDiagnostic(this);
+        journal(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
+        startupMark(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
 
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) {
@@ -315,10 +318,15 @@ public class NativeActivity extends SDLActivity {
             // path before SDL_CreateWindow; the game never re-reads it, so a session cannot change
             // its backend.  The probe variable is cleared here: this activity runs the game, never
             // a test, even if the process was last used for one.
+            // The stored preference is diagnostic only; the compiled renderer is what starts.
+            final String requestedBackend = GraphicsSettings.requestedBackend(this);
             final String graphicsBackend = GraphicsSettings.backend(this);
             Os.setenv("ZH_GRAPHICS_BACKEND", graphicsBackend, true);
+            Os.setenv("ZH_GRAPHICS_BACKEND_REQUESTED", requestedBackend, true);
             Os.unsetenv("ZH_GRAPHICS_PROBE");
-            Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend);
+            Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend
+                    + " requested=" + requestedBackend
+                    + " compiled=" + GraphicsSettings.compiledBackend());
             // Opt-in GLES diagnostic record for a device capture:
             //   adb shell am start -n com.ports.zerohourreforged/.NativeActivity
             //       --ez gles_diagnostics true --ei gles_diagnostics_frames 30

@@ -217,6 +217,8 @@ jobs:
           APK="${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk"
           test -s "${APK}"
           unzip -tq "${APK}"
+          # The GLES APK must carry the GLES identity and never a Vulkan one.
+          unzip -p "${APK}" assets/renderer-identity.txt | grep -Fxq "backend=gles"
           GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
           SHADER_ARCHIVE="$(find build-android-gles -type f -name 'libsdl3shadercompile.a' -print -quit)"

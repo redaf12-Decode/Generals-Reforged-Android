@@ -373,6 +373,29 @@ void SdlGameEngine::execute( void )
 #if defined(ZH_PLATFORM_ANDROID)
 Bool SdlGameEngine::createWindowAndroid( void )
 {
+        {
+                // The compiled renderer is the only one this APK can start.  A requested value for
+                // the other backend is refused here, before SDL_Init or SDL_CreateWindow can make
+                // a surface the renderer cannot use.
+                char backendError[ 256 ];
+                if ( !Graphics_Backend_Validate( backendError, sizeof( backendError ) ) )
+                {
+                        AndroidStartupStage( "GRAPHICS_BACKEND", "failed", backendError );
+                        if ( TheAndroidStartupFailureHook != NULL )
+                                TheAndroidStartupFailureHook( backendError );
+                        return FALSE;
+                }
+                const char *preference = getenv( "ZH_GRAPHICS_BACKEND_REQUESTED" );
+                if ( preference == NULL || preference[ 0 ] == '\0' )
+                        preference = Graphics_Backend_Requested_Name();
+                char detail[ 256 ];
+                snprintf( detail, sizeof( detail ),
+                        "compiled=%s requested=%s selected=%s backend_library=libgenerals.so window_type=%s",
+                        Graphics_Backend_Compiled_Name(), preference,
+                        Graphics_Backend_Name( Graphics_Backend_Selected() ),
+                        Graphics_Backend_Window_Type() );
+                AndroidStartupStage( "GRAPHICS_BACKEND", "ok", detail );
+        }
 	AndroidStartupStage( "SDL_INIT", "pending", "subsystems=VIDEO|GAMEPAD" );
 
 	// Android always runs in borderless fullscreen

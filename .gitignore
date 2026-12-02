@@ -51,4 +51,5 @@ android/gradle/wrapper/gradle-wrapper.jar
 android/app/src/main/jniLibs/
 android/app/src/main/assets/Assets/
 android/app/src/main/assets/overlay-manifest.txt
+android/app/src/main/assets/renderer-identity.txt
 artifacts/

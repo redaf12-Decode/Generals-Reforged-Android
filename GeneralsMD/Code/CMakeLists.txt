@@ -1676,6 +1676,11 @@ if(ZH_PLATFORM_POSIX)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    # The build, not an environment value, is the renderer capability.  GraphicsBackend.cpp reads
+    # this define; a Vulkan-only library cannot be switched to GLES at run time.
+    target_compile_definitions(posixd3d9 PUBLIC ZH_RENDERER_VULKAN_ONLY=1 ANDROID_RENDERER_BACKEND=VULKAN)
+  endif()
 
   # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
   # A separate static library, selected at configure time.  Its sources are the GLES device and the

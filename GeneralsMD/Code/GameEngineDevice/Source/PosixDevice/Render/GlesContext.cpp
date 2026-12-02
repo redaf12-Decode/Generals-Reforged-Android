@@ -12,6 +12,7 @@
 
 #if defined(ZH_PLATFORM_ANDROID)
 #include <EGL/egl.h>
+extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
 #endif
 
 namespace {
@@ -238,6 +239,18 @@ bool GlesContext::Create(SDL_Window *window, bool vsync, char *error, size_t err
         copy_string(RendererString, sizeof(RendererString), Gl.GetString(GL_RENDERER));
         copy_string(VersionString, sizeof(VersionString), Gl.GetString(GL_VERSION));
         copy_string(ShadingLanguageString, sizeof(ShadingLanguageString), Gl.GetString(GL_SHADING_LANGUAGE_VERSION));
+        fprintf(stderr, "GlesContext: GL_VENDOR=%s GL_RENDERER=%s GL_VERSION=%s GLSL=%s\n",
+                VendorString, RendererString, VersionString, ShadingLanguageString);
+#if defined(ZH_PLATFORM_ANDROID)
+        {
+                char detail[768];
+                snprintf(detail, sizeof(detail),
+                        "vendor=%s renderer=%s version=%s glsl=%s framebuffer=%s drawable=%dx%d",
+                        VendorString, RendererString, VersionString, ShadingLanguageString,
+                        FramebufferFormatString, DrawablePixelsW, DrawablePixelsH);
+                AndroidStartupStage("GLES_CONTEXT", "ok", detail);
+        }
+#endif
 
         // SDL already made this context current; drain any error the queries left so the first draw's
         // error check is not a stale one.

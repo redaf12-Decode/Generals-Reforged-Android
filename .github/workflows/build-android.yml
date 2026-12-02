@@ -493,6 +493,9 @@ jobs:
           test -s "${APK}"
           test -x "${AAPT}"
           unzip -tq "${APK}"
+          # The renderer is a build capability, and the packaged bytes must name the same one the
+          # workflow configured and the native library was compiled with.
+          unzip -p "${APK}" assets/renderer-identity.txt | grep -Fxq "backend=vulkan"
 
           BADGING="$("${AAPT}" dump badging "${APK}")"
           printf '%s\n' "${BADGING}" | grep -F \

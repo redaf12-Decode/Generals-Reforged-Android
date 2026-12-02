@@ -351,10 +351,11 @@
     <string name="graphics_title">محرك الرسومات</string>
     <string name="help_graphics_title">محرك الرسومات</string>
     <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة.</string>
-    <string name="graphics_backend_body">اختر المحرك الذي ترسم به اللعبة. Vulkan هو الافتراضي. يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة.</string>
+    <string name="graphics_backend_body">يُختار المحرك عند بناء التطبيق. يحتوي هذا البناء على محرك واحد.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_restart_note">يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة. أما اللعبة العاملة فتحتفظ بالمحرك الذي أنشأته.</string>
+    <string name="graphics_backend_capability">يحتوي هذا التطبيق على محرك %1$s فقط. وهو ثابت وقت البناء ولا يمكن تبديله أثناء التشغيل.</string>
+    <string name="graphics_restart_note">المحرك ثابت في هذا البناء، ولا يمكن تبديله بإعادة التشغيل.</string>
 
     <string name="graphics_resolution_title">دقة العرض</string>
     <string name="graphics_resolution_body">الحجم الذي ترسم به اللعبة. تُكبَّر الصورة لتملأ الشاشة، فالحجم الأصغر يرسم بكسلات أقل ويبدو أنعم، والأكبر أحدّ وأبطأ. «تلقائي» يرسم بحجم الشاشة نفسه، وهو ما كانت تفعله اللعبة قبل وجود هذا الإعداد.</string>
@@ -379,7 +380,7 @@
     <string name="graphics_resolution_uhd">3840 × 2160 — فائقة 4K (16:9)</string>
 
     <string name="graphics_tests_title">اختبارات الرسومات</string>
-    <string name="graphics_tests_body">كل اختبار يشغّل ذلك المحرك فعليًا، ويرسم إطارًا ويعرضه. والاختبار لا يغيّر محرك اللعبة أبدًا: الاختيار أعلاه هو الذي يغيّره.</string>
+    <string name="graphics_tests_body">يبدأ كل اختبار المحرك المُجمَّع فعليًا، ويرسم إطارًا ويعرضه. لا يغيّر الاختبار المحرك الذي تستخدمه اللعبة.</string>
     <string name="graphics_test_action_vulkan">اختبار Vulkan</string>
     <string name="graphics_test_action_gles">اختبار GLES</string>
     <string name="graphics_test_not_tested">لم يُختبر بعد</string>

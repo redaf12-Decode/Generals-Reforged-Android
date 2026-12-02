@@ -51,7 +51,7 @@ internal enum class LauncherDestination(
     /** The game launcher: play, the game folder, and the installation's state. */
     HOME(R.string.nav_home, Icons.Filled.Home),
 
-    /** The renderer: which backend draws the game, the render size, and each backend's test. */
+    /** The renderer: the compiled backend, the render size, and that backend's test. */
     GRAPHICS(R.string.nav_graphics, GraphicsDisplayIcon),
 
     /** The application's preferences: language, appearance and the touch layers. */

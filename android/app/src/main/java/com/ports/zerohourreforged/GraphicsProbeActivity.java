@@ -15,6 +15,8 @@ import android.util.Log;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 /**
  * Runs one graphics test and finishes.
@@ -47,6 +49,16 @@ public class GraphicsProbeActivity extends SDLActivity {
         if (intent != null) {
             backend = GraphicsBackendValue.normalise(intent.getStringExtra(EXTRA_BACKEND));
         }
+        final String compiled = GraphicsSettings.compiledBackend();
+        if (!GraphicsBackendValue.supports(compiled, backend)) {
+            // This APK has no such renderer.  Write the capability report and stop before
+            // super.onCreate: calling it would make SDL create a window for the compiled backend,
+            // and returning without it would make Activity.performCreate throw SuperNotCalled.
+            Log.e(TAG, "GraphicsProbeActivity: " + backend + " is not in this APK; compiled=" + compiled);
+            writeUnsupportedReport(compiled, backend);
+            throw new IllegalStateException(
+                    "graphics probe " + backend + " is not in this " + compiled + " APK");
+        }
         // Both variables are read natively: the backend selects the device, the probe tells
         // SDL_main to run the test instead of the game. Set before super.onCreate, where
         // SDLActivity loads libgenerals and its static initialisers can read the environment.
@@ -75,6 +87,26 @@ public class GraphicsProbeActivity extends SDLActivity {
         super.onResume();
         startedNanos = SystemClock.elapsedRealtimeNanos();
         waitForReport();
+    }
+
+    private void writeUnsupportedReport(String compiled, String requested) {
+        final File report = reportFile();
+        if (report == null) {
+            Log.w(TAG, "GraphicsProbeActivity: no app storage for the unsupported-backend report");
+            return;
+        }
+        try {
+            final File parent = report.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                Log.w(TAG, "GraphicsProbeActivity: could not create " + parent);
+                return;
+            }
+            Files.write(report.toPath(),
+                    GraphicsBackendValue.unsupportedReport(compiled, requested)
+                            .getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "GraphicsProbeActivity: could not write the unsupported-backend report", e);
+        }
     }
 
     /**

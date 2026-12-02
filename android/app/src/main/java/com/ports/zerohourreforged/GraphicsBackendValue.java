@@ -53,4 +53,34 @@ public final class GraphicsBackendValue {
     public static boolean isVulkan(String value) {
         return VULKAN.equals(normalise(value));
     }
+
+    /**
+     * The renderer compiled into this APK.  BuildConfig is the capability the native library was
+     * built with; a saved preference can name any string and therefore is never authoritative.
+     */
+    public static String compiled(String buildConfigValue) {
+        return isGles(buildConfigValue) ? GLES : VULKAN;
+    }
+
+    /** Whether [requested] names the renderer [compiledBackend] actually contains. */
+    public static boolean supports(String compiledBackend, String requested) {
+        return compiled(compiledBackend).equals(normalise(requested));
+    }
+
+    /**
+     * The only backend this APK may start: the compiled one.  An unsupported request is not
+     * silently normalised into a different renderer; it resolves to the capability.
+     */
+    public static String resolve(String compiledBackend, String requested) {
+        return supports(compiledBackend, requested)
+                ? normalise(requested)
+                : compiled(compiledBackend);
+    }
+
+    /** The report a probe writes when the APK has no such renderer, without starting native code. */
+    public static String unsupportedReport(String compiledBackend, String requested) {
+        return "UNSUPPORTED\nbackend: " + normalise(requested)
+                + "\ncompiled: " + compiled(compiledBackend)
+                + "\nstage: capability\nreason: this APK was built without that renderer";
+    }
 }
