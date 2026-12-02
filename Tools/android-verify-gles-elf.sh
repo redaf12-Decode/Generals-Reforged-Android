@@ -103,10 +103,13 @@ for forbidden in vkCreateInstance vkCreateDevice vkEnumeratePhysicalDevices vkGe
     bad "Vulkan/SDL_GPU symbol in libgenerals.so: $forbidden"
   fi
 done
-if grep -qE '^(SDL_CreateGPU|SDL_GetGPU|SDL_AcquireGPU|SDL_SubmitGPU|SDL_ShaderCross_)' <<< "$game_defined"; then
-  bad "libgenerals.so defines an SDL_GPU/SDL_shadercross entry point"
+# SDL_Renderer's SDL_CreateGPURenderer/SDL_CreateGPURenderState are not SDL_GPU device API;
+# SDL3 keeps those public entry points even when SDL_GPU is off.  Restrict the check to the
+# device, shader and command-buffer API that only the SDL_GPU renderer uses.
+if grep -qE '^(SDL_(CreateGPUDevice|CreateGPUShader|CreateGPUGraphicsPipeline|CreateGPUComputePipeline|CreateGPUTexture|CreateGPUBuffer|CreateGPUSampler|CreateGPUTransferBuffer|AcquireGPUCommandBuffer|SubmitGPUCommandBuffer|GetGPUShaderFormats|GetGPUDeviceDriver|GetGPUDriver|GetGPUDeviceProperties|GetNumGPUDrivers|GPUSupportsShaderFormats|GPUSupportsProperties)|SDL_ShaderCross_)' <<< "$game_defined"; then
+  bad "libgenerals.so defines an SDL_GPU device/shader entry point"
 else
-  ok "libgenerals.so defines no SDL_GPU/SDL_shadercross entry point"
+  ok "libgenerals.so defines no SDL_GPU device/shader entry point"
 fi
 # Release libgenerals.so is stripped and hides C++ symbols, so the static archive is the place
 # where the renderer's own definitions and the shader compiler's guards can be read.  A missing
