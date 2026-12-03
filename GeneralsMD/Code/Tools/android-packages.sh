@@ -171,8 +171,17 @@ fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
 # The library carries a compile-time marker.  It is the native half of the identity contract: the
 # packaging step refuses a library built for the other renderer before Gradle can package it.
-grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
-    || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
+# When the renderer is split out (ZH_RENDERER_SEPARATE_SO, the Android default), the marker lives in
+# libzh_gles.so / libzh_vulkan.so instead of libgenerals.so, so both are searched.
+MARKER_LIB="$GAME_LIB"
+if ! grep -aq "$RENDERER_MARKER" "$GAME_LIB"; then
+    BACKEND_SO=$(find "$BUILD_DIR" -name "libzh_${RENDERER_BACKEND_LOWER}.so" -not -path "*/_deps/*" 2>/dev/null | head -1)
+    [[ -n "$BACKEND_SO" ]] \
+        || fail "libgenerals.so has no $RENDERER_MARKER marker and no libzh_${RENDERER_BACKEND_LOWER}.so was produced; the build is not a $ZH_RENDERER_BACKEND build"
+    MARKER_LIB="$BACKEND_SO"
+fi
+grep -aq "$RENDERER_MARKER" "$MARKER_LIB" \
+    || fail "$(basename "$MARKER_LIB") has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
 grep -aq "$SOURCE_COMMIT" "$GAME_LIB" \
     || fail "libgenerals.so does not carry source commit $SOURCE_COMMIT; the build tree is stale (reconfigure CMake with ZH_SOURCE_COMMIT=$SOURCE_COMMIT)"
 say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER] commit=$SOURCE_COMMIT"

@@ -4660,6 +4660,7 @@ Tests/test_production_input.inc
 Tests/test_registryfile.cpp
 Tests/test_render_hooks.cpp
 Tests/test_renderer_atmosphere.cpp
+Tests/test_renderer_backend_library.cmake
 Tests/test_renderer_effects.cpp
 Tests/test_renderer_lighting.cpp
 Tests/test_renderer_particles.cpp
@@ -5750,3 +5751,4 @@ Tools/wolSetup/wolSetup.dsw
 Tools/wolSetup/wolSetup.h
 Tools/wolSetup/wolSetup.ico
 Tools/wolSetup/wolSetup.rc
+cmake/RendererBackendLibrary.cmake

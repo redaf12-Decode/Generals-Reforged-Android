@@ -521,7 +521,7 @@ jobs:
           # libgpuinfo.so is the launcher's Vulkan probe: Android has no Java Vulkan binding, so
           # naming the GPU and checking the extensions the renderer needs is a small JNI library
           # built by android-packages.sh.  It links only platform libraries.
-          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so libgpuinfo.so "
+          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so libgpuinfo.so libzh_gles.so libzh_vulkan.so "
           for lib in "${APK_LIBS[@]}"; do
             base="$(basename "${lib}")"
             if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
