@@ -1708,6 +1708,11 @@ if(ZH_PLATFORM_POSIX)
       $<TARGET_PROPERTY:SDL3::SDL3-static,INTERFACE_INCLUDE_DIRECTORIES>
       $<TARGET_PROPERTY:sdl3shadercompile,INTERFACE_INCLUDE_DIRECTORIES>)
     target_link_libraries(posixd3d9 PRIVATE engineshader ffshader ffvertex postprocess)
+    # The NDK toolchain links shared libraries with -Wl,--no-undefined.  The renderer is a plugin
+    # resolved against libgenerals.so (SDL3, sdl3shadercompile and the engine's AndroidStartupStage/
+    # SdlSurfaceEvents), so it must be allowed to leave those to load time.  -z undefs, after the
+    # toolchain's --no-undefined on the link line, restores the default.
+    target_link_options(posixd3d9 PRIVATE "LINKER:-z,undefs")
   else()
     target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
   endif()
@@ -1771,6 +1776,10 @@ if(ZH_PLATFORM_POSIX)
         $<TARGET_PROPERTY:SDL3::SDL3-static,INTERFACE_INCLUDE_DIRECTORIES>
         $<TARGET_PROPERTY:sdl3shadercompile,INTERFACE_INCLUDE_DIRECTORIES>)
       target_link_libraries(gles_backend PRIVATE engineshader ffshader ffvertex)
+      # The NDK toolchain links shared libraries with -Wl,--no-undefined; the renderer is a plugin
+      # resolved against libgenerals.so, so it leaves SDL3, sdl3shadercompile and the engine's
+      # AndroidStartupStage/SdlSurfaceEvents to load time.  -z undefs restores the default.
+      target_link_options(gles_backend PRIVATE "LINKER:-z,undefs")
     else()
       target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
     endif()

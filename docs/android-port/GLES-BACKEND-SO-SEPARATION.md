@@ -124,9 +124,15 @@ SDL3 must exist **once** in the process. Two copies would each own a separate gl
 SDL3 (and `sdl3shadercompile`, which `PUBLIC`-links it) therefore stay **inside `libgenerals.so`**.
 The renderer library does not link them; it resolves their symbols from `libgenerals.so` at load
 time, which is well defined because `libgenerals.so` is the root of the load group that pulls the
-renderer in. To guarantee the renderer can resolve every SDL/shadercross entry point it uses, the
-`generals` target links both archives `--whole-archive`, so every object (not just the ones the
-engine references itself) is present and exported.
+renderer in. The renderer also references two engine symbols -- `AndroidStartupStage` (the startup
+stage reporter) and `SdlSurfaceEvents` (the surface-resize counter) -- and those resolve from
+`libgenerals.so` the same way. To guarantee the renderer can resolve every SDL/shadercross entry
+point it uses, the `generals` target links both archives `--whole-archive`, so every object (not just
+the ones the engine references itself) is present and exported.
+
+The NDK toolchain links shared libraries with `-Wl,--no-undefined`, which would reject those
+deliberately-undefined symbols. The renderer is therefore linked with `-z undefs` (after the
+toolchain's flag on the command line), restoring the default of leaving them for load time.
 
 ---
 
