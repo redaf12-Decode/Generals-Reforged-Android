@@ -1691,7 +1691,9 @@ if(ZH_PLATFORM_POSIX)
   add_library(posixd3d9 ${ZH_RENDERER_BACKEND_LIB_TYPE} ${POSIXD3D9_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
-  if(ZH_RENDERER_BACKEND_LIB_NAME)
+  # Only the selected backend takes the renderer file name; the other target still exists (some
+  # tests link it) but must keep its own output name, or ninja sees two rules for one .so.
+  if(ZH_RENDERER_BACKEND_LIB_NAME AND NOT ZH_RENDERER_GLES_ONLY)
     set_target_properties(posixd3d9 PROPERTIES OUTPUT_NAME "${ZH_RENDERER_BACKEND_LIB_NAME}")
   endif()
   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
