@@ -79,6 +79,16 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      # setup-gradle validates every gradle-wrapper.jar in the checkout.  The vendored SDL3 tree
+      # carries its own wrapper, which is not in Gradle's known-good list, so this step must run
+      # before the vendored sources are restored.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
       # Restores each cache when it exists and saves it at the end of the job when it does not.
       # The keys are the production workflow's keys, so this run is exactly what that workflow
       # would restore.
@@ -91,13 +101,6 @@ jobs:
           build-tools-version: ${{ env.BUILD_TOOLS_VERSION }}
           android-abi: ${{ env.ANDROID_ABI }}
           ccache-max-size: ${{ env.CCACHE_MAXSIZE }}
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: ${{ env.GRADLE_VERSION }}
-          cache-read-only: false
-          gradle-home-cache-cleanup: true
 
       # setup-gradle caches the Gradle home, but the Kotlin/Compose/AGP artifacts only enter it
       # when a build resolves them.  This is the same task the production workflow resolves

@@ -208,6 +208,16 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      # setup-gradle validates every gradle-wrapper.jar in the checkout.  The vendored SDL3 tree
+      # carries its own wrapper, which is not in Gradle's known-good list, so this step must run
+      # before the vendored sources are restored.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
       # Restores (or installs and saves) the SDK/NDK, the vendored sources and the compiler cache.
       # The keys are versioned by the exact toolchain and the fork's patches, so a stale tree is a
       # miss rather than a silent mix of two builds.
@@ -220,16 +230,6 @@ jobs:
           build-tools-version: ${{ env.BUILD_TOOLS_VERSION }}
           android-abi: ${{ env.ANDROID_ABI }}
           ccache-max-size: ${{ env.CCACHE_MAXSIZE }}
-
-      # setup-gradle restores and saves the Gradle home, so the Kotlin and Compose artifacts are
-      # fetched once per dependency change instead of once per run.  Cleanup prunes entries no
-      # build has touched for a week, so the cache does not grow without bound.
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: ${{ env.GRADLE_VERSION }}
-          cache-read-only: false
-          gradle-home-cache-cleanup: true
 
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash
