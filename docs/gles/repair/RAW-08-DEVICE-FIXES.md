@@ -3,8 +3,10 @@
 Source: `generals-logs(1).zip` — `launcher.log`, `generals-stderr.log`, `crash.log`, build
 `cb170514c27671a2fcd8721e61905a1e48a945f9`, Adreno 810, GLES 3.2, `resolution=auto`.
 
-Status: the two defects in §3 and §4 are **STATICALLY_REVIEWED** from source plus this capture; the
-code is **IMPLEMENTED_NOT_TESTED** until CI passes, and no claim here is **DEVICE_VERIFIED**.
+Status: the two defects in §3 and §4 are **STATICALLY_REVIEWED** from source plus this capture, and
+the code that addresses them is **CI_VERIFIED** — both workflows green at `ead7b0e` (GLES run
+`47019852084`, Vulkan run `47019852097`). Nothing here is **DEVICE_VERIFIED**: the picture and the
+frame time on a phone are still unmeasured.
 
 ---
 
