@@ -143,19 +143,6 @@ RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT fo
 	return D3D_OK;
 }
 
-RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT format, unsigned int mode,
-	D3DDISPLAYMODE *display_mode)
-{
-	if (adapter != 0 || !mode_format(format) || mode >= MODE_COUNT || display_mode == NULL) {
-		return D3DERR_INVALIDCALL;
-	}
-	display_mode->Width = MODES[mode].Width;
-	display_mode->Height = MODES[mode].Height;
-	display_mode->RefreshRate = REFRESH_RATE;
-	display_mode->Format = format;
-	return D3D_OK;
-}
-
 RenderResult PosixDirect3D9::GetAdapterDisplayMode(unsigned int adapter, D3DDISPLAYMODE *mode)
 {
 	if (adapter != 0 || mode == NULL) {
