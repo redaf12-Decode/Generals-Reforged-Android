@@ -29,9 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef ZH_RENDERER_GLES_ONLY
 #include <SDL3/SDL.h>
-#endif
 
 #if defined(ZH_PLATFORM_ANDROID)
 extern "C" void AndroidStartupStage(const char *stage, const char *result, const char *detail);
@@ -92,9 +90,57 @@ static bool mode_format(D3DFORMAT format)
 	return format == D3DFMT_X8R8G8B8 || format == D3DFMT_R5G6B5;
 }
 
+// The fixed list above cannot know the panel.  A phone's own mode - 2640x1200, or 1200x2640 held
+// the other way - is not in it, and Set_Render_Device does not ask for a size it cannot find: it
+// gives up on the mode, leaves the depth format it chose unused, and falls back to D16 for a game
+// asking for 16-bit colour.  A 16-bit depth buffer at that resolution z-fights the terrain and the
+// water, which is what a capture at the panel's own size showed and what the same game at 800x600
+// did not.  The display's own mode is therefore enumerated after the fixed list, in both
+// orientations, because the app can start before Android has applied the landscape lock.
+static bool desktop_mode_at(unsigned int index, PosixMode &mode)
+{
+	if (index >= 2) {
+		return false;
+	}
+	const SDL_DisplayMode *desktop = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+	if (desktop == NULL || desktop->w <= 0 || desktop->h <= 0) {
+		return false;
+	}
+	mode.Width = (unsigned int)desktop->w;
+	mode.Height = (unsigned int)desktop->h;
+	if (index == 1) {
+		mode.Width = (unsigned int)desktop->h;
+		mode.Height = (unsigned int)desktop->w;
+	}
+	return true;
+}
+
 unsigned int PosixDirect3D9::GetAdapterModeCount(unsigned int adapter, D3DFORMAT format)
 {
-	return (adapter == 0 && mode_format(format)) ? MODE_COUNT : 0;
+	if (adapter != 0 || !mode_format(format)) {
+		return 0;
+	}
+	PosixMode ignored;
+	return MODE_COUNT + (desktop_mode_at(0, ignored) ? 2u : 0u);
+}
+
+RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT format, unsigned int mode,
+	D3DDISPLAYMODE *display_mode)
+{
+	if (adapter != 0 || !mode_format(format) || display_mode == NULL) {
+		return D3DERR_INVALIDCALL;
+	}
+	PosixMode entry;
+	if (mode < MODE_COUNT) {
+		entry = MODES[mode];
+	} else if (!desktop_mode_at(mode - MODE_COUNT, entry)) {
+		return D3DERR_INVALIDCALL;
+	}
+	display_mode->Width = entry.Width;
+	display_mode->Height = entry.Height;
+	display_mode->RefreshRate = REFRESH_RATE;
+	display_mode->Format = format;
+	return D3D_OK;
 }
 
 RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT format, unsigned int mode,

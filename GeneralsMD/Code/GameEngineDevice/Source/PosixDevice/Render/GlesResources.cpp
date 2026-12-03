@@ -205,9 +205,31 @@ bool GlesResources::Upload_Log_Enabled()
         return enabled;
 }
 
+namespace {
+
+// glGetError is a query against the command stream, not a register read: on a tiled driver it can
+// wait for the work already queued.  A frame issues a constant block, a vertex buffer and an index
+// buffer per draw, so checking every upload serialises the CPU against the GPU thousands of times
+// per frame - which is what the device capture's per-draw cost was.  The first few uploads are
+// checked because a format, size or alignment the driver refuses fails on the first one; after that
+// the check is opt-in with ZH_GLES_UPLOAD_ERRORS, the trade the device's per-draw check already
+// makes.  512 uploads is roughly the first hundred draws: long enough for a bad stride or format
+// that only appears once a level is on screen to be named.
+unsigned Upload_Checks_Done = 0;
+const unsigned UPLOAD_ERROR_CHECKS = 512;
+
+bool Check_Upload_Errors()
+{
+        static const bool all_uploads = getenv("ZH_GLES_UPLOAD_ERRORS") != NULL;
+        return all_uploads || GlesResources::Upload_Log_Enabled()
+                || Upload_Checks_Done < UPLOAD_ERROR_CHECKS;
+}
+
+} // namespace
+
 bool GlesResources::Drain_Gpu_Errors(GlesApi &api, const char *operation)
 {
-        if (api.GetError == NULL) {
+        if (api.GetError == NULL || !Check_Upload_Errors()) {
                 return false;
         }
         GLenum error = api.GetError();
@@ -226,6 +248,13 @@ bool GlesResources::Drain_Gpu_Errors(GlesApi &api, const char *operation)
 bool GlesResources::Upload_Error(GlesApi &api, const char *operation, std::string &refusal)
 {
         if (api.GetError == NULL) {
+                return false;
+        }
+        const bool check = Check_Upload_Errors();
+        if (Upload_Checks_Done < UPLOAD_ERROR_CHECKS) {
+                ++Upload_Checks_Done;
+        }
+        if (!check) {
                 return false;
         }
         const GLenum error = api.GetError();
