@@ -67,7 +67,7 @@ private const val TAG = "GeneralsAndroid"
  * Help - replacing the single scrolling page that held all of it. Home is the launch action and the
  * game folder, Graphics is the renderer and the size it draws at, Settings is the launcher's own
  * preferences, Advanced options is the device's system requirements, and Help is the application's
- * own information plus the log screen.
+ * own information plus the diagnostics export.
  *
  * <p>Stateless with respect to the game. [state] says what to draw and the callbacks say what a tap
  * means; the Activity owns the picker, the validator and the game launch, so this
@@ -94,7 +94,8 @@ private const val TAG = "GeneralsAndroid"
  * @param onLaunchGame starts the engine with the folder already validated.
  * @param onClearFolder forgets the remembered folder; the screen confirms first.
  * @param onShowRequirements opens the compatibility screen.
- * @param onShowLogs opens the log viewer.
+ * @param onShareDiagnostics builds the diagnostics ZIP and opens the system share sheet.
+ * @param onClearDiagnostics deletes the diagnostic logs; the Help page confirms first.
  * @param appearance the scheme to draw, and the current value of the appearance control.
  * @param dynamicColor whether wallpaper colours are in use, and the current value of that switch.
  * @param onAppearanceChange called with the new pair when the player changes either control. When
@@ -132,7 +133,8 @@ fun LauncherScreen(
     onLaunchGame: () -> Unit,
     onClearFolder: () -> Unit,
     onShowRequirements: () -> Unit,
-    onShowLogs: () -> Unit = {},
+    onShareDiagnostics: () -> Unit = {},
+    onClearDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
@@ -327,7 +329,8 @@ fun LauncherScreen(
 
                         LauncherDestination.HELP -> HelpPage(
                             logsAvailable = state.logsAvailable,
-                            onShowLogs = onShowLogs,
+                            onShareDiagnostics = onShareDiagnostics,
+                            onClearDiagnostics = onClearDiagnostics,
                         )
                     }
                 }

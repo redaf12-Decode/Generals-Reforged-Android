@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The FileProvider roots the log ZIP is shared from (LogViewerActivity).  Everything the provider
-     can hand out is application storage: the game installation and the user-data directory are
-     never shared. -->
+<!-- The FileProvider roots the diagnostics ZIP is shared from (SetupActivity's Help page).  Every
+     root the provider can hand out is application storage: the game installation and the user-data
+     directory are never shared. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="logs" path="." />
     <cache-path name="cache" path="." />

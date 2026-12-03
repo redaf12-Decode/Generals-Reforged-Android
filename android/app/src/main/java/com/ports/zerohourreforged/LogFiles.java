@@ -27,8 +27,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * The diagnostic files the launcher can show and share without adb, and the rules that keep them
- * away from the player's game data.
+ * The diagnostic files the launcher can share without adb, and the rules that keep them away from
+ * the player's game data.
  *
  * <ul>
  *   <li>{@code crash.log} and {@code crash-prev.log} in the app's private files directory, written
@@ -67,7 +67,7 @@ public final class LogFiles {
     private LogFiles() {
     }
 
-    /** One section of the viewer.  {@code file} may not exist; the viewer says so. */
+    /** One section of the diagnostics export.  {@code file} may not exist; the report says so. */
     public static final class Source {
         public final String title;
         public final String fileName;
@@ -116,7 +116,7 @@ public final class LogFiles {
         return new File(new File(externalFiles, AppStorage.LOGS_DIR), LAUNCHER_PREV);
     }
 
-    /** Every source the viewer shows, in the order it shows them. */
+    /** Every source the diagnostics export includes, in the order the report lists them. */
     public static List<Source> sources(File internalFiles, File externalFiles) {
         List<Source> sources = new ArrayList<>();
         sources.add(new Source("Current crash log", CRASH, crashFile(internalFiles)));
@@ -167,10 +167,25 @@ public final class LogFiles {
                 + " - " + source.file.getAbsolutePath();
     }
 
-    /** Writes every existing source into one ZIP; returns how many files were added. */
+    /** Writes every existing source into one ZIP; returns how many log files were added. */
     public static int zipAll(File zip, List<Source> sources) throws IOException {
+        return zipAll(zip, sources, null, null);
+    }
+
+    /**
+     * As {@link #zipAll(File, List)}, plus one generated text entry (the diagnostics summary) when
+     * {@code extraText} is non-null.  The generated entry is not counted: the caller uses the count
+     * to say how many log files were shared.
+     */
+    public static int zipAll(File zip, List<Source> sources, String extraName, String extraText)
+            throws IOException {
         int count = 0;
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip, false))) {
+            if (extraName != null && !extraName.isEmpty() && extraText != null) {
+                out.putNextEntry(new ZipEntry(extraName));
+                out.write(extraText.getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
             for (Source source : sources) {
                 if (!source.exists()) {
                     continue;

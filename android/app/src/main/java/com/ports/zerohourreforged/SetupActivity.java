@@ -5,16 +5,26 @@
  */
 package com.ports.zerohourreforged;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
+import androidx.core.content.FileProvider;
 
 import java.io.File;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
 
 import com.ports.zerohourreforged.ui.LauncherHost;
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus;
@@ -789,9 +799,79 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     }
 
     @Override
-    public void onShowLogs() {
-        LogFiles.launcher(getExternalFilesDir(null), "LOGS: viewer requested from the launcher");
-        startActivity(new Intent(this, LogViewerActivity.class));
+    public void onShareDiagnostics() {
+        LogFiles.launcher(getExternalFilesDir(null), "LOGS: diagnostics export requested");
+        final File zip = new File(getCacheDir(), "generals-diagnostics.zip");
+        new Thread(() -> {
+            String failure = null;
+            Uri shared = null;
+            try {
+                List<LogFiles.Source> sources =
+                        LogFiles.sources(getFilesDir(), getExternalFilesDir(null));
+                LogFiles.zipAll(zip, sources, "diagnostics.txt", diagnosticsReport(sources));
+                shared = FileProvider.getUriForFile(this,
+                        getPackageName() + ".fileprovider", zip);
+            } catch (IOException | IllegalArgumentException e) {
+                Log.e(TAG, "LOGS: diagnostics export failed", e);
+                failure = getString(R.string.logs_zip_failed, String.valueOf(e.getMessage()));
+            }
+            final String error = failure;
+            final Uri uri = shared;
+            runOnUiThread(() -> {
+                if (uri == null) {
+                    host.showError(error != null ? error
+                            : getString(R.string.logs_zip_failed, "unknown error"));
+                    return;
+                }
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("application/zip");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.setClipData(ClipData.newRawUri("generals-diagnostics.zip", uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, getString(R.string.logs_share_chooser)));
+            });
+        }, "diagnostics-export").start();
+    }
+
+    @Override
+    public void onClearDiagnostics() {
+        LogFiles.clear(getFilesDir(), getExternalFilesDir(null));
+        LogFiles.launcher(getExternalFilesDir(null), "LOGS: cleared by the player");
+        Toast.makeText(this, R.string.logs_cleared, Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * The technical summary that travels inside the ZIP.  It is written to the archive, not shown
+     * on a screen: a normal player never needs the build commit or the ABI, and a support report
+     * needs all of it next to the logs.
+     */
+    private String diagnosticsReport(List<LogFiles.Source> sources) {
+        String abi = Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown";
+        StringBuilder text = new StringBuilder();
+        text.append("Zero Hour Reforged diagnostics\n");
+        text.append("==============================\n");
+        text.append("generated_at=")
+                .append(new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(new Date()))
+                .append('\n');
+        text.append("app=").append(getString(R.string.app_name)).append('\n');
+        text.append("version_name=").append(BuildConfig.VERSION_NAME).append('\n');
+        text.append("version_code=").append(BuildConfig.VERSION_CODE).append('\n');
+        text.append("build_commit=").append(BuildConfig.SOURCE_COMMIT).append('\n');
+        text.append("android_release=").append(Build.VERSION.RELEASE).append('\n');
+        text.append("android_sdk=").append(Build.VERSION.SDK_INT).append('\n');
+        text.append("device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
+        text.append("abi=").append(abi).append('\n');
+        text.append("renderer_compiled=").append(GraphicsSettings.compiledBackend()).append('\n');
+        text.append("renderer_selected=").append(GraphicsSettings.backend(this)).append('\n');
+        text.append("renderer_resolution=").append(GraphicsSettings.resolution(this)).append('\n');
+        text.append('\n');
+        text.append("log_files:\n");
+        for (LogFiles.Source source : sources) {
+            text.append("- ").append(source.fileName).append(": ")
+                    .append(source.exists() ? source.size() + " bytes" : "missing")
+                    .append('\n');
+        }
+        return text.toString();
     }
 
     // --- Touch controls -------------------------------------------------------------------

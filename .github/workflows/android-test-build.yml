@@ -9,8 +9,8 @@
 # arrives only when android-packages.sh stages it. So `:app:assembleDebug` with ANDROID_TEST_BUILD=true
 # compiles the Java, the Kotlin and the resources and produces an APK with no engine and no game
 # data, in about a minute. The launcher is complete in it - folder picker, graphics and language
-# settings, touch editor, logs, the compatibility screen - and pressing Play says that this is a test
-# build instead of handing a start to a game process with no engine.
+# settings, touch editor, the diagnostics export, the compatibility screen - and pressing Play says
+# that this is a test build instead of handing a start to a game process with no engine.
 #
 # Nothing here touches the production pipeline: it sets ANDROID_TEST_BUILD, which no other workflow
 # sets, and it writes only to android/app/build.
@@ -350,7 +350,7 @@ jobs:
             echo "Included"
             echo "  - the launcher: Home, Graphics, Settings, Advanced options, Help (Compose)"
             echo "  - its Java/Kotlin logic: folder picker, validation, SAF access, touch editor,"
-            echo "    graphics settings, log viewer, compatibility screen"
+            echo "    graphics settings, diagnostics export, compatibility screen"
             echo "  - resources: icons, themes, layouts, English and Arabic localizations"
             echo
             echo "Excluded (this is what makes it lightweight)"

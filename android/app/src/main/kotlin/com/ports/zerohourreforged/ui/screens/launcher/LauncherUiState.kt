@@ -75,7 +75,7 @@ data class LauncherUiState(
     val artLabel: String? = null,
     val artDetail: String = "",
     val artOk: Boolean = false,
-    /** Logs are available for the diagnostic viewer. */
+    /** The diagnostics ZIP can be exported; the Help page's share action is enabled. */
     val logsAvailable: Boolean = false,
     /**
      * This APK is a lightweight test build: [com.ports.zerohourreforged.BuildConfig.TEST_BUILD] and
