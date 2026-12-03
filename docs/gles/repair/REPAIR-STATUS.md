@@ -5,7 +5,7 @@ Series start: RAW 00 — GLES Repair Baseline, Source Audit and Change-Safety Co
 Branch: `Kilo/dist-code-link-fix`
 Baseline HEAD for RAW 00: `2fbec13f39e77c84c4fb465e4d5f56b89dd18ed1`
 Commits: `71dc535` (RAW 00), `f4d0b44` (RAW 01), `0655e12` (RAW 02), `d86ac89` (RAW 03),
-`3cde3fd` (RAW 04), RAW 05 (this phase, `docs(gles): consolidate repair diagnostics and evidence`)
+`3cde3fd` (RAW 04), `9672b61` (RAW 05), `17ff484` (RAW 06, CI correction)
 Companion documents: `docs/gles/repair/RAW-00-BASELINE.md`,
 `docs/gles/repair/RAW-01-PERFORMANCE.md`, `docs/gles/repair/RAW-02-FRAMEBUFFER.md`,
 `docs/gles/repair/RAW-03-ORIENTATION.md`, `docs/gles/repair/RAW-04-RESOLUTION.md`,
@@ -29,7 +29,7 @@ Status vocabulary (only these are used): `AUDITED`, `IMPLEMENTED_NOT_TESTED`,
 | RAW 03 | Orientation synchronisation (Android/SDL/EGL/GLES) | **STATICALLY_REVIEWED** | Two defects proven from source and fixed; the rotation is single-sourced and logged. Not built, not run, no device. |
 | RAW 04 | Resolution negotiation and back-buffer consistency | **STATICALLY_REVIEWED** | AUTO never reached the engine (proven by reading); it is now a pair of `auto` axes resolved from the display table. The rule's host test was compiled and run (46 checks); nothing else was built or run. |
 | RAW 05 | Diagnostics accuracy, performance evidence, repair documentation | **STATICALLY_REVIEWED** | The frame-target format bug and a dead summary line are corrected, every format string in the device path was checked mechanically, and each phase carries an eleven-item record. Not built, not run, no device. |
-| RAW 06 | Push, CI, device acceptance (including the device capture) | Not started | — |
+| RAW 06 | Final CI validation and failure resolution | **CI_VERIFIED** | Both target-branch workflows green at `17ff484`: GLES run `47002556184`, Vulkan run `47002556081`. One CI failure (storage host tests) found and corrected in `17ff484`. Device acceptance is still `BLOCKED`. |
 
 The phase numbering follows the repair brief as issued for each phase: RAW 03 is the orientation
 phase, resolution moved to RAW 04, and diagnostics/documentation is RAW 05. The earlier RAW 00
@@ -393,7 +393,27 @@ Two modified files deserve a note because they sit outside `PosixDevice/Render`:
 
 ---
 
-## 9. Is the project ready for final CI?
+## 9. Final CI outcome (RAW 06)
+
+Both target-branch workflows were run and are green at `17ff484`:
+
+- **Build Android APK (native GLES)** — run `47002556184`: configure asserts
+  `Renderer backend: GLES` and `SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON`; every GLES host test
+  passes; the ELF check reports no `libvulkan.so`, no DXVK/ANGLE, no SDL_GPU entry point; the APK
+  packages with `backend=gles` and `commit=17ff484`.
+- **Build Android APK** (Vulkan) — run `47002556081`: all steps green, APK packaged and validated.
+
+One failure was found and corrected: the Vulkan workflow's storage host tests (run `46999951148`)
+still expected the pre-RAW-04 argument list in two `LaunchArguments` cases; `17ff484` updates the
+expectations to the documented contract without weakening them. Detail:
+`docs/gles/repair/FINAL-CI-REPORT.md` §7.
+
+Two RAW 01/03 host-test runners are not invoked by the GLES workflow (its script list is fixed);
+the headers they cover are compiled by the Android build regardless. See `FINAL-CI-REPORT.md` §8.
+
+The section below is the readiness judgement written before the runs; it is kept for the record.
+
+## 10. Was the project ready for final CI?
 
 Ready to *run* CI, with the caveats below. Not ready to be called verified.
 
