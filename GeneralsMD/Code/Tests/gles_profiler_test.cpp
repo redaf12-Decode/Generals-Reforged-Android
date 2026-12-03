@@ -162,6 +162,31 @@ int main()
                 check(profiler.Current_Phase() == GlesProfiler::RUNNING, "and the loop is named once it returns");
         }
 
+        // --- the frame times name a distribution, not one average --------------------------------
+        // A session total cannot tell a slow loop from one expensive load: 99 frames at 10 ms and one
+        // at 400 ms average 13.9 ms, which reads as "fine" and hides both.  The distribution says
+        // which of the two it was, and it is filled whether or not the profiler is printing.
+        {
+                GlesProfiler profiler;
+                check(!profiler.Enabled(), "the frame times do not need the profiler switched on");
+                char empty[512];
+                profiler.Write_Frame_Times(empty, sizeof(empty));
+                check(contains(empty, "samples=0"), "a session with no frame yet says so");
+                check(contains(empty, "not a frame rate"), "and derives no frame rate");
+
+                for (int frame = 0; frame < 99; ++frame) {
+                        profiler.End_Frame(9.0, 1.0, (double)frame);
+                }
+                profiler.End_Frame(399.0, 1.0, 99.0);
+                char times[512];
+                profiler.Write_Frame_Times(times, sizeof(times));
+                check(contains(times, "samples=100"), "every closed frame is a sample");
+                check(contains(times, "median=10.0"), "the median is the loop's own frame, not the average");
+                check(contains(times, "p95=10.0"), "the p95 is still the loop's");
+                check(contains(times, "worst=400.0"), "the worst frame is named");
+                check(contains(times, "over 50 ms: 1"), "and counted against the 50 ms line");
+        }
+
         printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);
         return failures == 0 ? 0 : 1;
 }

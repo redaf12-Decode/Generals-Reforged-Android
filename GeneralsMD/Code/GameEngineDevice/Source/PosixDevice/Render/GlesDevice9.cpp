@@ -571,6 +571,12 @@ GlesDevice9::~GlesDevice9()
                 fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
                         " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
                         CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                // The totals above answer "how much", never "was it the loop or the loading": a
+                // session that spent its time in one map load and one that ran slowly throughout
+                // produce the same average.  The last frames' own times separate them.
+                char frameTimes[256];
+                Profiler.Write_Frame_Times(frameTimes, sizeof(frameTimes));
+                fprintf(stderr, "GlesDevice9: GLES session frame times: %s\n", frameTimes);
                 for (std::map<std::string, unsigned>::const_iterator it = Refusals.begin(); it != Refusals.end(); ++it) {
                         fprintf(stderr, "GlesDevice9:   refused %u: %s\n", it->second, it->first.c_str());
                 }

@@ -223,6 +223,34 @@ public:
                         (float)CumulativeShaderCompilationMs, (float)CumulativeShaderLinkingMs);
         }
 
+        /// The last frames' own times, as a distribution rather than one average.
+        ///
+        /// The shutdown line already totals the session, and a total that includes the cold start,
+        /// the map load and every stall cannot say whether the loop itself is slow: a session that
+        /// spends 20 s loading and then runs at 30 frames a second and one that runs at 5 the whole
+        /// way report the same average.  A count, a median, a p95 and the worst separate them.  They
+        /// are per-frame cpu+swap spans, not GPU time, and no frame rate is derived from them.
+        void Write_Frame_Times(char *text, size_t size) const
+        {
+                if (text == NULL || size == 0) {
+                        return;
+                }
+                unsigned over50 = 0;
+                float worst = 0.0f;
+                for (unsigned i = 0; i < Filled; ++i) {
+                        if (FrameTimes[i] > worst) {
+                                worst = FrameTimes[i];
+                        }
+                        if (FrameTimes[i] > 50.0f) {
+                                ++over50;
+                        }
+                }
+                snprintf(text, size,
+                        "samples=%u median=%.1f p95=%.1f worst=%.1f ms, over 50 ms: %u"
+                        " (per-frame cpu+swap spans of the last frames; not GPU time, not a frame rate)",
+                        Filled, (float)Percentile(0.5f), (float)Percentile(0.95f), (float)worst, over50);
+        }
+
 private:
         enum { CAPACITY = 256 };
         static constexpr double REPORT_SECONDS = 2.0;

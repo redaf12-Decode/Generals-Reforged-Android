@@ -336,6 +336,19 @@ public class NativeActivity extends GeneralsSdlActivity {
                 Os.unsetenv("ZH_GLES_DIAGNOSTICS");
                 Os.unsetenv("ZH_GLES_DIAGNOSTICS_FRAMES");
             }
+            // Opt-in GLES profiler for the same kind of capture:
+            //   adb shell am start -n com.ports.zerohourreforged/.NativeActivity --ez gles_profile true
+            // The record above prints the state of one frame; this one prints where each window's
+            // time went, every two seconds, and needs no second run to be read against it.  Android
+            // has no environment for a player to set, so without this extra the profiler could only
+            // ever run on a desktop - which is why a device capture could not answer "is the loop
+            // slow, or was that the map load".
+            if (launch != null && launch.getBooleanExtra("gles_profile", false)) {
+                Os.setenv("ZH_GLES_PROFILE", "1", true);
+                Log.i(TAG, "NATIVE_ENV: ZH_GLES_PROFILE=1");
+            } else {
+                Os.unsetenv("ZH_GLES_PROFILE");
+            }
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);
