@@ -112,7 +112,18 @@ capture contains a `GLES perf:` line.
 
 ## 7. Verification
 
-- `IMPLEMENTED_NOT_TESTED` until the GLES and Vulkan workflows run on this commit.
-- The change touches no rendering path: a diagnostics field, one log line, one launch extra and one
-  host test.
-- Device verification of the new profiler line is still required, and is the next capture's job.
+| Item | Status | Evidence |
+| --- | --- | --- |
+| `Write_Frame_Times` and its host test | **CI_VERIFIED** | `run_gles_profiler_test.sh` compiles with `-Werror` and reports `OK 44 checks passed` in both workflows |
+| `NativeActivity` `gles_profile` extra | **CI_VERIFIED** (compiles, APK packages) | GLES run `47012578430`, Vulkan run `47012578388` (attempt 2), commit `51d9b00` |
+| The new session line on a phone | **BLOCKED** | needs one more capture |
+| The profiler's phase report on a phone | **BLOCKED** | needs `--ez gles_profile true` |
+
+Both workflows are green at `51d9b00`. The Vulkan job failed once on attempt 1 in
+`:app:testReleaseUnitTest` — 119 Robolectric tests, every one at `MavenArtifactFetcher.java:129`
+with `java.io.IOException` from `HttpURLConnection`, i.e. the runner could not fetch Robolectric's
+android-all artifact. Re-running the failed jobs passed without any change; it is an infrastructure
+flake, not this change.
+
+The change touches no rendering path: a diagnostics field, one log line, one launch extra and one
+host test.
