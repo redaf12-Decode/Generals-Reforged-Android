@@ -12,6 +12,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -283,12 +284,16 @@ public final class StorageTests {
         section("LaunchArguments: -root and -generals");
 
         String[] both = LaunchArguments.forEngine(null, "/games/Zero Hour", "/games/Generals");
-        check("the Zero Hour folder and the base game are four arguments",
-                both.length == 4, Arrays.toString(both));
+        check("the Zero Hour folder and the base game are four arguments before the render size",
+                both.length == 8, Arrays.toString(both));
         check("the Zero Hour folder follows -root", both[0].equals("-root")
                 && both[1].equals("/games/Zero Hour"), Arrays.toString(both));
         check("the base game follows -generals", both[2].equals("-generals")
                 && both[3].equals("/games/Generals"), Arrays.toString(both));
+        check("the automatic render size follows the folders",
+                both[4].equals("-xres") && both[5].equals("auto")
+                        && both[6].equals("-yres") && both[7].equals("auto"),
+                Arrays.toString(both));
         check("a path with spaces stays one argument", both[1].contains(" "), both[1]);
         check("the arguments are recognised", LaunchArguments.hasRootOption(both)
                 && LaunchArguments.hasGeneralsOption(both), "");
@@ -300,7 +305,11 @@ public final class StorageTests {
 
         String[] explicit = LaunchArguments.forEngine("-root /explicit", "/games/Zero Hour");
         check("an explicit -root in the extras wins",
-                Arrays.toString(explicit).equals("[-root, /explicit]"), Arrays.toString(explicit));
+                Arrays.toString(explicit).equals("[-root, /explicit, -xres, auto, -yres, auto]"),
+                Arrays.toString(explicit));
+        check("an explicit -root is not duplicated by the stored folder",
+                Collections.frequency(Arrays.asList(explicit), "-root") == 1,
+                Arrays.toString(explicit));
 
         String[] sized = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1280x720");
         check("a render size follows the folder as -xres <w> -yres <h>",
