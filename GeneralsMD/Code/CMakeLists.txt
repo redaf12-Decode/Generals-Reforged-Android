@@ -2607,21 +2607,25 @@ if(ZH_PLATFORM_POSIX)
     target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
     if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
       # The renderer is libzh_gles.so / libzh_vulkan.so and resolves SDL3 and sdl3shadercompile from
-      # this library.  Link both whole so every object the renderer may call is present and exported,
-      # not just the objects libgenerals.so happens to reference itself.
+      # this library.  They are put on the link line here and whole-archived with zlib below.
       target_link_libraries(generals PRIVATE SDL3::SDL3-static sdl3shadercompile)
-      target_link_options(generals PRIVATE
-        "LINKER:--whole-archive"
-        "$<TARGET_FILE:SDL3::SDL3-static>" "$<TARGET_FILE:sdl3shadercompile>"
-        "LINKER:--no-whole-archive")
     endif()
     # zlib is linked whole: every object, trees.o included, has to end up in libgenerals.so.  A
     # partial link resolves _dist_code and friends against the NDK's libz stub, which is not shipped
     # and does not exist on the device; see the zh_zlib comment.  The options precede the library
     # list, so the tables are defined before libz.so is even considered.
+    # One --whole-archive group, not two: the link line keeps a single pair, and a second pair for
+    # SDL3/sdl3shadercompile would displace zlib's.
+    set(_zh_whole_archive_libs "$<TARGET_FILE:zh_zlib>")
+    if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
+      # The renderer resolves SDL3 and sdl3shadercompile from this library, so every object they
+      # carry (not just the ones libgenerals.so references itself) must be present and exported.
+      list(APPEND _zh_whole_archive_libs
+        "$<TARGET_FILE:SDL3::SDL3-static>" "$<TARGET_FILE:sdl3shadercompile>")
+    endif()
     target_link_options(generals PRIVATE
       "LINKER:--build-id=sha1"
-      "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
+      "LINKER:--whole-archive" ${_zh_whole_archive_libs} "LINKER:--no-whole-archive")
     # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
     # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script
     # over the staged jniLibs, so a bad library cannot reach an APK either.

@@ -307,12 +307,16 @@ jobs:
 
           if [[ "${ZH_RENDERER_BACKEND}" == "GLES" ]]; then
             chmod +x Tools/android-verify-gles-elf.sh
+            # The renderer is a shared object (libzh_gles.so) by default; the archive is the
+            # desktop/opt-out layout.  Accept either, and let the verifier find the .so beside
+            # libgenerals.so when there is no archive to read.
             GLES_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libgles_backend.a' -print -quit)"
+            GLES_SHARED="$(find "${BUILD_DIR}" -type f -name 'libzh_gles.so' -print -quit)"
             SHADER_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libsdl3shadercompile.a' -print -quit)"
-            test -n "${GLES_ARCHIVE}" && test -s "${GLES_ARCHIVE}" || {
-              echo "::error::the GLES build did not produce libgles_backend.a"
+            if [[ -z "${GLES_ARCHIVE}" && -z "${GLES_SHARED}" ]]; then
+              echo "::error::the GLES build produced neither libgles_backend.a nor libzh_gles.so"
               exit 1
-            }
+            fi
             test -n "${SHADER_ARCHIVE}" && test -s "${SHADER_ARCHIVE}" || {
               echo "::error::the GLES build did not produce libsdl3shadercompile.a"
               exit 1
@@ -617,7 +621,8 @@ jobs:
           else
             cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
           - libgenerals.so asks for GLESv3/EGL and not libvulkan.so
-          - libgles_backend.a and libsdl3shadercompile.a are GLES-only
+          - The GLES renderer (libzh_gles.so, or libgles_backend.a in the archive layout) is
+            GLES-only, and libsdl3shadercompile.a is GLES-only
           - The APK carries no Vulkan loader, DXVK object or libgpuinfo.so
           EOF
           fi
