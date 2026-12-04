@@ -4,7 +4,7 @@
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
 **Audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
-original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07 refreshes in §§12–16
+original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08 refreshes in §§12–17
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -1537,6 +1537,51 @@ profiler 44, milestones 41, draw-path cost 78, capabilities 34, architecture ass
   custom depth/stencil, back-target readback/blit, UpdateSurface and 2D probe pixels remain **F**.
 - The format matrix still does not advertise `A1R5G5B5`, `A4R4G4B4`, `A8B8G8R8` or `X8B8G8R8`
   render targets even though storage exists; either advertise them or keep them internal by design.
+
+## 17. RAW 08 — graphics feature compatibility
+
+The detailed report is `docs/gles/GLES-RAW08-FEATURE-COMPATIBILITY.md`.
+
+### 17.1 Two-sided stencil
+
+`GlesDevice9::Apply_State` now applies D3D9's ordinary stencil registers to the clockwise/front face
+and its `CCW_STENCIL*` registers to the counter-clockwise/back face, using
+`glStencilFuncSeparate`, `glStencilOpSeparate` and `glStencilMaskSeparate`.  `GlesState` caches the
+two faces independently, so a later one-sided draw restores both.  `Validate_State` accepts and
+validates the CCW function/operations instead of refusing the mode.
+
+`PosixD3D9Caps.cpp` now advertises `D3DSTENCILCAPS_*` including `TWOSIDED`, plus the state bits the
+device executes: `D3DPMISCCAPS_MASKZ`, all three cull modes, `BLENDOP`, `SEPARATEALPHABLEND`, vertex
+fog and slope-scaled depth bias.
+
+### 17.2 Capability truth
+
+Cube textures remain unadvertised and refused: the GLES stage binder samples `GL_TEXTURE_2D` only.
+Anisotropy is advertised only when the queried context supports it.  Four stages, four simultaneous
+textures and four lights remain the generator's real limits.  MSAA, gamma, user clip planes, point
+sprites/scaling, non-solid fill and sRGB write remain explicit refusals, not silent substitutions.
+
+### 17.3 Effect stubs
+
+Every function in `GlesEffectStubs.cpp` remains an explicit "not available" answer.  The engine uses
+the return value to select the classic/CPU path:
+
+- sun shadow -> classic stencil/decals and CPU smoke;
+- GPU/soft/fire particles -> CPU particle system;
+- draw/world effects, team glow, water foam -> classic effect paths;
+- post environment/distortion -> classic fog/bloom/sky, with options disabled;
+- main-view/capture/reach overlay -> CPU `drawFixedFunction`;
+- terrain lighting commit -> `RenderLighting::UseTerrainCpuLighting`;
+- hazard clouds -> CPU hazard-cloud layer.
+
+`run_gles_effect_fallbacks_test.sh` verifies that the stubs return false/null/zero and that those
+fallbacks are still present.
+
+### 17.4 Tests
+
+`gles_state_test` now covers front/back stencil functions, operations and masks (160 checks).
+`run_gles_texcoord_test.sh` checks the advertised caps and the two-sided application, and the full
+GLES host suite passes.
 
 ## Appendix A — Primary files audited
 
