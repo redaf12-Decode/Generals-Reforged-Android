@@ -29,7 +29,8 @@ CXX=${CXX:-c++}
 
 VALIDATOR=${GLSLANG_VALIDATOR:-glslangValidator}
 if ! command -v "$VALIDATOR" >/dev/null 2>&1; then
-        echo "SKIP glslangValidator is not installed: the generated scene GLSL was not compiled"
+        echo "FAIL glslangValidator is not installed; GLES shader validation may not be skipped"
+        exit 2
 else
         COUNT=0
         for program in "$OUT"/scene*.vert "$OUT"/scene*.frag; do

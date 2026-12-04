@@ -337,6 +337,9 @@ private:
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
         std::vector<unsigned char> PixelUploaded;
+        /// An engine pixel program declares the whole CombinerConstants block, whose first three
+        /// fields are the fixed-function pixel block.  The device fills those and zeroes the rest.
+        std::vector<unsigned char> EnginePixelBlock;
         bool VertexUploadedValid;
         bool PixelUploadedValid;
         /// A draw was issued that reads the block since it was last uploaded: a change then has to

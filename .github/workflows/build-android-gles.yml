@@ -88,7 +88,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential ccache git curl wget unzip zip xz-utils bzip2 patch \
-            python3 pkg-config ninja-build glslang-tools file
+            python3 pkg-config ninja-build glslang-tools spirv-cross file
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -162,6 +162,7 @@ jobs:
           mkdir -p logs
           bash GeneralsMD/Code/Tests/run_gles_validation_test.sh 2>&1 | tee logs/gles-validation-gles.log
           bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-gles.log
+          bash GeneralsMD/Code/Tests/run_gles_engine_shader_test.sh 2>&1 | tee logs/gles-engine-shader-gles.log
           bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-gles.log
           bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-gles.log
 

@@ -1883,9 +1883,22 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                 }
         }
         if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
-                const void *data = engine_pixel ? (const void *)&PixelShaderConstants[0][0] : (const void *)&pixel;
-                const size_t available = engine_pixel ? sizeof(PixelShaderConstants) : sizeof(SdlPixelConstants);
-                const size_t bytes = program.PixelBlockBytes < available ? program.PixelBlockBytes : available;
+                const void *data = (const void *)&pixel;
+                size_t bytes = sizeof(SdlPixelConstants);
+                if (engine_pixel) {
+                        // The engine's HLSL declares CombinerConstants as the fixed-function prefix
+                        // followed by the D3D11-only lighting and shadow fields.  Only the prefix has
+                        // a device-side source; the rest is zero, never the raw c0..c95 bank, whose
+                        // layout is unrelated to the block.
+                        EnginePixelBlock.assign(program.PixelBlockBytes, 0);
+                        const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
+                                ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();
+                        memcpy(&EnginePixelBlock[0], &pixel, copy);
+                        data = &EnginePixelBlock[0];
+                        bytes = EnginePixelBlock.size();
+                } else if (program.PixelBlockBytes < bytes) {
+                        bytes = program.PixelBlockBytes;
+                }
                 if (!Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
                                 PixelReferenced, refusal)) {
                         return false;

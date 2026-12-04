@@ -137,6 +137,7 @@ jobs:
             pkg-config \
             ninja-build \
             glslang-tools \
+            spirv-cross \
             file
 
       # Dependency caching: setup-gradle restores and saves the Gradle home, so the Kotlin and
@@ -308,6 +309,16 @@ jobs:
           # fails here instead.  A refused program is a draw the game does not make: the terrain's
           # noise layers, the roads and the water are the ones that went missing.
           bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-tests.log
+
+      - name: Run the GLES engine-shader host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          # Every transcribed engine program is generated for the GLES target, compiled as HLSL to
+          # SPIR-V by glslang, translated to GLSL ES 3.10 by SPIRV-Cross, and compiled again by
+          # glslangValidator.  The tools are required; a SKIP is not a pass.
+          bash GeneralsMD/Code/Tests/run_gles_engine_shader_test.sh 2>&1 | tee logs/gles-engine-shader-tests.log
 
       - name: Run the GLES texture storage host tests
         shell: bash

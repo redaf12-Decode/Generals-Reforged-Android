@@ -144,7 +144,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         bool ok = true;
         const Uint64 generateStart = SDL_GetTicksNS();
         if (engineVertex) {
-                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_SDL3_GPU)) {
+                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
                         refusal = std::string("no GLES transcription for the engine vertex program ")
                                 + EngineShader_Name((EngineShaderProgram)vertexEngine);
                         ok = false;
@@ -155,7 +155,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         if (ok) {
                 if (enginePixel) {
                         if (!EngineShader_Pixel_Program((EngineShaderProgram)pixelEngine, combiner.PixelPipeline, pixelHlsl,
-                                COMBINER_SHADER_TARGET_SDL3_GPU)) {
+                                COMBINER_SHADER_TARGET_GLES)) {
                                 refusal = std::string("no GLES transcription for the engine pixel program ")
                                         + EngineShader_Name((EngineShaderProgram)pixelEngine);
                                 ok = false;
@@ -287,7 +287,9 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
 void GlesShaders::Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel)
 {
         const char *vertexBlock = engine_vertex ? "EngineConstants" : "VertexPipeline";
-        const char *pixelBlock = engine_pixel ? "EngineConstants" : "CombinerConstants";
+        // Both pixel generators declare CombinerConstants: the fixed-function GLSL writes the three
+        // fields the device uploads, and the transcribed engine programs write the same three first.
+        const char *pixelBlock = "CombinerConstants";
 
         GLuint block = Api.GetUniformBlockIndex(program.Program, vertexBlock);
         if (block != GL_INVALID_INDEX) {

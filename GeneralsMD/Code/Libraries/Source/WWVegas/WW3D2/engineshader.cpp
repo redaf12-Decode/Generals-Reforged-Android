@@ -660,6 +660,10 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
 			&& SDL3_Shader_Retarget(hlsl, true);
 	}
+	if (target == VERTEX_SHADER_TARGET_GLES) {
+		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
+			&& Shader_Retarget_GLES(hlsl, true);
+	}
 
 	hlsl.clear();
 	switch (program) {
@@ -1684,6 +1688,18 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 		return false;
 	}
 	const bool modern_water = EngineShader_Is_Modern_Water(program);
+	if (target == COMBINER_SHADER_TARGET_GLES) {
+		// The Modern water reads the water visual blocks and the scene's colour/depth copies, none
+		// of which the GLES device uploads.  Refusing it keeps the classic names the only water the
+		// backend draws rather than quietly compiling the classic arithmetic under a modern name.
+		if (modern_water) {
+			hlsl.clear();
+			return false;
+		}
+		return write_engine_pixel_program(program, pipeline, hlsl,
+			EngineShader_Uses_Extended_Pixel_Constants(program))
+			&& Shader_Retarget_GLES(hlsl, false);
+	}
 	if (target == COMBINER_SHADER_TARGET_SDL3_GPU) {
 #if defined(__linux__)
 		if (modern_water) {

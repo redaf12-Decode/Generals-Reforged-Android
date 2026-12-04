@@ -6,8 +6,8 @@
 # the text itself through a GLSL ES 3.10 front end.  A device is not needed and would not help - what
 # went wrong was the text, not the driver.
 #
-# glslangValidator is optional so the test still runs on a machine without it; CI installs it, so a
-# program that does not compile is caught there rather than on a phone.
+# glslangValidator is required: a missing validator is a failed test, not a skipped one.  A program
+# that does not compile is caught here rather than on a phone.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,8 +40,8 @@ echo "== the coordinate rules, the padding and the generated text"
 
 VALIDATOR=${GLSLANG_VALIDATOR:-glslangValidator}
 if ! command -v "$VALIDATOR" >/dev/null 2>&1; then
-        echo "SKIP glslangValidator is not installed: the generated GLSL was not compiled"
-        exit 0
+        echo "FAIL glslangValidator is not installed; GLES shader validation may not be skipped"
+        exit 2
 fi
 
 echo "== the generated programs compile as GLSL ES 3.10"
