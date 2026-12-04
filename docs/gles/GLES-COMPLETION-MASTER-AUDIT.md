@@ -3,7 +3,7 @@
 **Task:** RAW 00 — Master GLES completion audit
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
-**Audit HEAD:** `2768240` (`docs(gles): mark the RAW 08 fixes CI_VERIFIED at ead7b0e`)
+**Audit HEAD:** `d4ddcc9` (`fix(gles): make render targets and sampler caps match the device`), plus the RAW 00 refresh in §12
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -56,14 +56,15 @@ It also found:
    windowed device `DX8Wrapper::Set_Gamma` reaches neither `SetGammaRamp` nor a desktop ramp, and
    `PosixDevice9::SetGammaRamp` only stores the ramp anyway. The brightness option therefore does
    nothing.
-3. **Several D3D9 caps overstate the GLES pipeline**: eight texture stages versus four in the
-   generator, eight simultaneous textures versus four, eight active lights versus four, sixteen
-   vertex streams versus the one stream the draw path reads, six user clip planes versus none,
-   cubemap support versus a hard refusal in `Bind_Textures`, and point sprites versus a hard
-   refusal in `Validate_State`.
-4. **Render-target format support is inconsistent in both directions.** `R5G6B5` is advertised as
-   a render target but `GlesResources::Chain` refuses it; `A8B8G8R8`/`X8B8G8R8` are supported by
-   `Chain` but not advertised.
+3. **Several D3D9 caps still overstate the GLES pipeline**: eight texture stages versus four in
+   the generator, eight active lights versus four, sixteen vertex streams versus the one stream
+   the draw path reads, six user clip planes versus none, and point sprites versus a hard refusal
+   in `Validate_State`. The cubemap, volume, maximum-texture-size and anisotropy claims are now
+   derived from the device (§12); those four no longer overstate.
+4. **Render-target format support is now implemented for packed 16-bit targets**, but the format
+   matrix is still incomplete: `A1R5G5B5`/`A4R4G4B4` targets work in `Gles_Target_Storage_Of` yet
+   are not advertised, and `A8B8G8R8`/`X8B8G8R8` targets are accepted by `Chain` but not
+   advertised. `R5G6B5` is no longer refused.
 5. **Modern effects are absent by design**: sun shadows, soft particles, draw effects, team glow,
    water foam, post environment/distortion, GPU particles, reach overlay, hazard clouds, modern
    water and screen-space water reflection. The engine's classic/CPU fallbacks are present, but
@@ -101,17 +102,18 @@ pure host-side GLES logic; they do not create a GL context.
 | --- | --- |
 | `run_gles_program_cache_test.sh` | **93 checks passed**; 32 key fields; cache/context/refusal checks |
 | `run_gles_validation_test.sh` | **303 checks passed** across 12 scenes; depth keys; flat/dither/engine-vertex integration |
-| `run_gles_state_test.sh` | **128 checks passed** |
-| `run_gles_texture_test.sh` | **149 checks passed** |
+| `run_gles_state_test.sh` | **135 checks passed**; border-clamp sampler and colour conversion added |
+| `run_gles_capabilities_test.sh` | **34 checks passed**; border-clamp derivation and report added |
+| `run_gles_texture_test.sh` | **162 checks passed**; packed target storage added |
 | `run_gles_stage_bindings_test.sh` | **23 checks passed** |
-| `run_gles_surface_test.sh` | **71 checks passed**; four orientations and present guards |
+| `run_gles_surface_test.sh` | **71 checks passed**; four orientations, present guards, target formats and limits |
 | `run_gles_orientation_test.sh` | **117 checks passed** |
 | `run_gles_texcoord_test.sh` | **126 checks passed** |
 | `run_gles_probe2d_test.sh` | **76 checks passed** |
-| `run_gles_texture_levels_test.sh` | **73 checks passed** |
-| `run_gles_buffer_test.sh` | **113 checks passed** |
+| `run_gles_texture_levels_test.sh` | **89 checks passed**; 565 targets, limits, allocation failure, no reallocation |
+| `run_gles_buffer_test.sh` | **116 checks passed**; `D3DLOCK_NOOVERWRITE` in-place update |
 | `run_gles_surface_cache_test.sh` | **34 checks passed** |
-| `run_gles_resource_lifetime_test.sh` | **20 checks passed** |
+| `run_gles_resource_lifetime_test.sh` | **27 checks passed**; shared depth renderbuffer lifetime |
 | `run_gles_profiler_test.sh` | **44 checks passed** |
 | `run_gles_milestones_test.sh` | **41 checks passed** |
 | `run_gles_draw_path_cost_test.sh` | **78 checks passed**; program key 97 ns vs 1042 ns text key; stage text 287→0.58 ns/draw; lookup 59→0.29 ns/draw; attribute disables 7.29→3.86 ns/draw |
@@ -205,7 +207,9 @@ D3D9 texture / surface / buffer
 ```
 
 `GlesResources::Chain` handles format storage, mip planning, compressed textures, render-target
-ownership and readback. `GlesResources::Depth_Renderbuffer` keys depth by target size and format.
+ownership, context size limits and readback. A target uses `Gles_Target_Storage_Of`, which keeps
+the D3D9 target's channel widths (`RGB565`, `RGB5_A1`, `RGBA4`, `RGBA8`) without applying an
+upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size and format.
 
 ---
 
@@ -245,9 +249,9 @@ ownership and readback. `GlesResources::Depth_Renderbuffer` keys depth by target
 
 | Component | Class | Basis |
 | --- | --- | --- |
-| `GlesResources` | **A/B** | 303 + 73 + 20 host checks; texture/depth/FBO/readback lifetime; device **F**. |
-| `GlesTexture` | **A** | 149 checks; format storage, swizzle, cube/volume container/lock. |
-| `GlesState` | **A** | 128 checks; blend, depth, stencil, sampler, cull, scissor. |
+| `GlesResources` | **A/B** | 303 + 89 + 27 host checks; packed target storage, limits, depth/FBO/readback lifetime; device **F**. |
+| `GlesTexture` | **A** | 162 checks; upload and target storage, swizzle, cube/volume container/lock. |
+| `GlesState` | **A** | 135 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
 | `GlesSurfaceCache` | **A** | 34 checks; per-frame surface query and invalidation. |
 | `GlesStageBindings` | **A** | 23 checks; resolve-then-bind contract. |
 | `PosixResources9` | **A/B** | Host resource tests; device **F**. |
@@ -512,22 +516,23 @@ the option is only disabled.
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesProgramText.cpp`,
   `MAXIMUM_COMBINER_STAGES`, `MAXIMUM_VERTEX_STAGES`, `MAXIMUM_VERTEX_LIGHTS`.
 
-**Current implementation**
+**Current implementation at `d4ddcc9`**
 
-The caps are a deliberate D3D9 profile, but several values exceed what the GLES draw path accepts:
+Several values still exceed what the GLES draw path accepts. The rows marked *fixed* were
+corrected in the RAW 00 refresh; the others remain open.
 
 | Cap | Advertised | Actual GLES path |
 | --- | --- | --- |
-| `MaxTextureBlendStages` | 8 | 4 (`MAXIMUM_COMBINER_STAGES`) |
-| `MaxSimultaneousTextures` | 8 | 4 (`GlesProgram::MAXIMUM_SAMPLERS`) |
-| `MaxActiveLights` | 8 | 4 (`MAXIMUM_VERTEX_LIGHTS`) |
-| `MaxStreams` | 16 | 1 (`Gpu_Draw` reads `Streams[0]`) |
-| `MaxUserClipPlanes` | 6 | 0 (`Validate_State` refuses `D3DRS_CLIPPLANEENABLE`) |
-| `TextureCaps & CUBEMAP` | set | `Bind_Textures` refuses cube/volume |
-| `MaxPointSize` | 256 | point sprites refused by `Validate_State` |
-| `MaxAnisotropy` | 16 | only if `GL_EXT_texture_filter_anisotropic` is present |
-| `MaxTextureWidth/Height` | 8192 | not queried from `GL_MAX_TEXTURE_SIZE` |
-| `MaxVolumeExtent` | 2048 | volume textures not advertised, but `CheckDeviceFormat` can say yes |
+| `MaxTextureBlendStages` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) — **open** |
+| `MaxSimultaneousTextures` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) — **open** |
+| `MaxActiveLights` | 8 | 4 (`MAXIMUM_VERTEX_LIGHTS`) — **open** |
+| `MaxStreams` | 16 | 1 (`Gpu_Draw` reads `Streams[0]`) — **open** |
+| `MaxUserClipPlanes` | 6 | 0 (`Validate_State` refuses `D3DRS_CLIPPLANEENABLE`) — **open** |
+| `MaxPointSize` | 256 | point sprites refused by `Validate_State` — **open** |
+| `TextureCaps & CUBEMAP` | 0 | cube/volume refused at creation — *fixed* |
+| `MaxVolumeExtent` | 0 | volume textures refused at creation — *fixed* |
+| `MaxTextureWidth/Height` | `GL_MAX_TEXTURE_SIZE` | queried and enforced before allocation — *fixed* |
+| `MaxAnisotropy` | queried | extension, entry point and maximum checked; requested value clamped — *fixed* |
 
 The engine uses `MaxTexturesPerPass`, `MaxActiveLights`, `Support_PointSprites`,
 `SupportCubemaps`, `MaxUserClipPlanes` and the format checks to choose paths. If a path is chosen
@@ -554,11 +559,14 @@ missing path. A refusal must have a fallback, not a silent missing draw.
 
 `run_gles_validation_test.sh` checks refusals for 12 scenes, but not that every advertised cap is
 accepted. `run_gles_architecture_test.sh` checks architecture, not cap values.
+`run_gles_capabilities_test.sh` (34 checks) covers the queried limits, anisotropy and border
+clamp; it does not walk the draw-path caps.
 
 **Required repair**
 
-1. Set the caps to the accepted values: 4 stages, 4 samplers, 4 lights, 1 stream, 0 clip planes,
-   point size 1.0 (or implement point sprites), no cubemap cap, no volume extent.
+1. Set the remaining caps to the accepted values: 4 stages, 4 samplers, 4 lights, 1 stream,
+   0 clip planes, point size 1.0 (or implement point sprites). The cubemap, volume, texture-size
+   and anisotropy caps are already fixed at `d4ddcc9`.
 2. Or implement the missing paths: point-sprite texture coordinates, cubemap sampling, multiple
    streams, clip planes, anisotropic fallback.
 3. Add a host test that walks the advertised caps and asserts `Validate_State` accepts the states
@@ -578,25 +586,29 @@ skirmish run.
 ### GLES-AUD-004 — Render-target and texture format support is inconsistent
 
 **Severity:** Medium (a format can be advertised and then refused, or supported and not advertised).
-**Class:** C — partial format matrix.
+**Class:** B/C — the packed-target defect is repaired, the format matrix is still not one contract.
 
 **Exact source**
 
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixD3D9Caps.cpp`,
   `isTextureFormat`, `isRenderTargetFormat`, `posixFormatSupported`.
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesResources.cpp`,
-  `GlesResources::Chain` (line 326).
+  `GlesResources::Chain`.
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesTexture.cpp`,
-  `Gles_Texture_Storage_Of`.
+  `Gles_Texture_Storage_Of`, `Gles_Target_Storage_Of`.
 
-**Current implementation**
+**Current implementation at `d4ddcc9`**
 
-- `isRenderTargetFormat` includes `D3DFMT_R5G6B5`.
-- `GlesResources::Chain(target=true)` accepts only `A8R8G8B8`, `X8R8G8B8`, `A8B8G8R8`,
-  `X8B8G8R8`, and forces `GL_RGBA8`. `R5G6B5` is refused with
-  “a render target whose D3D9 format is not four-byte RGBA”.
-- `A8B8G8R8`/`X8B8G8R8` are accepted by `Chain` but `isRenderTargetFormat` excludes them.
-- `isTextureFormat` excludes `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5` and `X4R4G4B4`,
+- `GlesResources::Chain(target=true)` now calls `Gles_Target_Storage_Of`, so the target's channel
+  widths are preserved instead of forcing every target to `GL_RGBA8`:
+  `A8R8G8B8`/`X8R8G8B8`/`A8B8G8R8`/`X8B8G8R8` → `GL_RGBA8`, `R5G6B5` → `GL_RGB565`,
+  `A1R5G5B5`/`X1R5G5B5` → `GL_RGB5_A1`, `A4R4G4B4`/`X4R4G4B4` → `GL_RGBA4`.
+- A target texture is allocated with a null `TexImage2D`, not uploaded from its CPU image. A later
+  CPU write through `LockRect` does not reallocate the target.
+- `isRenderTargetFormat` still lists only `A8R8G8B8`, `X8R8G8B8` and `R5G6B5`. The packed
+  `A1R5G5B5`/`A4R4G4B4` targets that `Gles_Target_Storage_Of` accepts are not advertised, and
+  `A8B8G8R8`/`X8B8G8R8` are accepted by `Chain` but not advertised.
+- `isTextureFormat` still excludes `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5` and `X4R4G4B4`,
   although `Gles_Texture_Storage_Of` has storage for them.
 - `CheckDeviceFormat` returns these answers to the engine.
 
@@ -607,9 +619,10 @@ The format matrix is one contract: every format the engine can ask for is either
 
 **Missing functionality**
 
-- Packed 16-bit render targets, or remove `R5G6B5` from the render-target set.
-- Consistent A8B8G8R8/X8B8G8R8 advertising.
-- A table-driven format test shared by caps, `Chain` and `GlesTexture`.
+- A single table shared by `isTextureFormat`/`isRenderTargetFormat`,
+  `Gles_Texture_Storage_Of` and `Gles_Target_Storage_Of`.
+- A decision whether `A1R5G5B5`, `A4R4G4B4`, `A8B8G8R8` and `X8B8G8R8` targets are advertised.
+- A test that walks the table instead of checking formats one by one.
 
 **Dependencies**
 
@@ -617,28 +630,23 @@ The format matrix is one contract: every format the engine can ask for is either
 
 **Related existing tests**
 
-`run_gles_texture_test.sh` checks storage for several formats, including `R5G6B5` as a texture.
-`run_gles_validation_test.sh` checks render-target creation for the tested formats. Neither walks
-the caps matrix.
+`run_gles_texture_test.sh` (162 checks) now covers packed target storage and the no-swizzle
+contract. `run_gles_texture_levels_test.sh` (89 checks) covers a 565 target allocation and the
+target-size refusal. Neither walks the caps matrix.
 
 **Required repair**
 
-Choose one of two policies and apply it everywhere:
-
-- **Policy A (recommended):** advertise only four-byte RGBA render targets; remove `R5G6B5` from
-  `isRenderTargetFormat`; add A8B8G8R8/X8B8G8R8 if they are intended; align `isTextureFormat`
-  with `Gles_Texture_Storage_Of`.
-- **Policy B:** implement packed render targets in `Chain` (RGB565/RGBA4444/RGBA5551) and keep the
-  caps. This requires a storage description separate from the upload swizzle and a blit test.
-
-Add a host test that iterates every `D3DFORMAT` in `isTextureFormat`/`isRenderTargetFormat` and
-asserts the corresponding `Gles_Texture_Storage_Of`/`Chain` decision.
+1. Make `isTextureFormat`/`isRenderTargetFormat` derive from the same format table as
+   `Gles_Texture_Storage_Of`/`Gles_Target_Storage_Of`.
+2. Decide whether the extra target formats are advertised; if not, keep `Chain` refusing them at
+   `CheckDeviceFormat` time rather than accepting a manually created surface.
+3. Add a host test that iterates every table entry and asserts the caps, upload and target answers
+   agree.
 
 **Regression risk**
 
-Low for Policy A; medium for Policy B (new FBO formats, blit compatibility, driver differences).
-
----
+Low for table alignment; medium if new 16-bit FBO formats are advertised to the engine (driver
+completeness and blit compatibility must be checked on device).
 
 ### GLES-AUD-005 — Terrain per-pixel lighting is absent
 
@@ -1114,18 +1122,18 @@ Source of the advertised values: `PosixD3D9Caps.cpp`, `GetDeviceCaps` and
 | `PrimitiveMiscCaps` | `COLORWRITEENABLE` | `GlesState` colour mask | Honest |
 | `RasterCaps` | `DEPTHBIAS or FOGRANGE` | `glPolygonOffset`, range fog | Honest |
 | `Caps2` | 0 | No gamma, no sRGB, no autogen-managed caps | Honest, but engine still calls gamma |
-| `TextureCaps` | `CUBEMAP` | `Bind_Textures` refuses cube/volume | **Mismatch** |
+| `TextureCaps` | 0 | 2D-only stage binder; cube/volume refused at creation | Honest |
 | `TextureFilterCaps` | min/mag linear, mip linear, anisotropic | Linear/mip always; anisotropic only with extension | **Conditional mismatch** |
-| `CubeTextureFilterCaps` | same as texture filters | Cube sampling unavailable | **Mismatch** |
+| `CubeTextureFilterCaps` | 0 | Cube sampling unavailable | Honest |
 | `StretchRectFilterCaps` | min/mag linear | CPU stretch path; linear only where implemented | Partial |
-| `MaxTextureWidth/Height` | 8192 | Not read from `GL_MAX_TEXTURE_SIZE` | **Unverified** |
-| `MaxVolumeExtent` | 2048 | Volume textures refused by `Bind_Textures` | **Mismatch** |
+| `MaxTextureWidth/Height` | `GL_MAX_TEXTURE_SIZE` | Queried and enforced before allocation | Honest |
+| `MaxVolumeExtent` | 0 | Volume textures refused at creation | Honest |
 | `MaxTextureRepeat` | 8192 | No explicit clamp in the generator | Unverified |
 | `MaxTextureAspectRatio` | 0 (none) | No restriction | Honest |
-| `MaxAnisotropy` | 16 | Only if `GL_EXT_texture_filter_anisotropic` | **Conditional mismatch** |
+| `MaxAnisotropy` | queried | Extension, entry point and queried maximum; requested value clamped | Honest |
 | `TextureOpCaps` | all generated stage ops | `GlesProgramText` covers the listed ops | Honest |
-| `MaxTextureBlendStages` | 8 | 4 (`MAXIMUM_COMBINER_STAGES`) | **Mismatch** |
-| `MaxSimultaneousTextures` | 8 | 4 (`GlesProgram::MAXIMUM_SAMPLERS`) | **Mismatch** |
+| `MaxTextureBlendStages` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) | **Mismatch** |
+| `MaxSimultaneousTextures` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) | **Mismatch** |
 | `MaxActiveLights` | 8 | 4 (`MAXIMUM_VERTEX_LIGHTS`) | **Mismatch** |
 | `MaxUserClipPlanes` | 6 | 0 (`Validate_State` refuses) | **Mismatch** |
 | `MaxPointSize` | 256 | `gl_PointSize` exists; point sprites refused | **Mismatch** |
@@ -1141,8 +1149,9 @@ Source of the advertised values: `PosixD3D9Caps.cpp`, `GetDeviceCaps` and
 | `CheckDeviceFormat(TEXTURE, A8R8G8B8/X8R8G8B8/R5G6B5/A1R5G5B5/A4R4G4B4/L8/A8/A8L8/DXT1-5)` | true | `Gles_Texture_Storage_Of` supports these | Honest |
 | `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | false | Storage exists for several of these | **Under-advertised** |
 | `CheckDeviceFormat(RENDERTARGET, A8R8G8B8/X8R8G8B8)` | true | `Chain(target)` supports | Honest |
-| `CheckDeviceFormat(RENDERTARGET, R5G6B5)` | true | `Chain(target)` refuses | **Mismatch** |
+| `CheckDeviceFormat(RENDERTARGET, R5G6B5)` | true | `Gles_Target_Storage_Of` stores `GL_RGB565` | Honest |
 | `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8)` | false | `Chain(target)` supports | **Under-advertised** |
+| `CheckDeviceFormat(RENDERTARGET, A1R5G5B5/A4R4G4B4)` | false | `Gles_Target_Storage_Of` supports | **Under-advertised** |
 | `CheckDeviceFormat(DEPTHSTENCIL, D16/D24S8/D24X8)` | true | `GlesResources::Depth_Renderbuffer` supports | Honest |
 | `CheckDeviceFormat(DEPTHSTENCIL, TEXTURE)` | false | No depth textures | Honest |
 | `CheckDeviceFormat(AUTOGENMIPMAP, compressed)` | false | `Chain` refuses compressed autogen | Honest |
@@ -1167,18 +1176,19 @@ The safe rule for the completion work is:
 
 | Cap | Current | Recommended | Why |
 | --- | --- | --- | --- |
-| `MaxTextureBlendStages` | 8 | 4 | `MAXIMUM_COMBINER_STAGES` |
-| `MaxSimultaneousTextures` | 8 | 4 | `MAXIMUM_SAMPLERS` |
+| `MaxTextureBlendStages` | min(8, image units) | 4 | `MAXIMUM_COMBINER_STAGES`; not yet lowered |
+| `MaxSimultaneousTextures` | min(8, image units) | 4 | `MAXIMUM_COMBINER_STAGES`; not yet lowered |
 | `MaxActiveLights` | 8 | 4 | `MAXIMUM_VERTEX_LIGHTS` |
 | `MaxStreams` | 16 | 1 | `Gpu_Draw` reads stream 0 |
 | `MaxUserClipPlanes` | 6 | 0 | No clip-plane implementation |
 | `MaxPointSize` | 256 | 1.0 | Point sprites refused; point list size is not used by the engine |
-| `TextureCaps & CUBEMAP` | set | clear | Cube sampling refused |
-| `CubeTextureFilterCaps` | set | 0 | Same |
-| `MaxVolumeExtent` | 2048 | 0 | Volume sampling refused |
-| `MaxTextureWidth/Height` | 8192 | `GL_MAX_TEXTURE_SIZE` | Driver truth |
-| `MaxAnisotropy` | 16 | 1 or queried | Extension truth |
-| `isRenderTargetFormat(R5G6B5)` | true | false (or implement) | `Chain` refuses |
+| `TextureCaps & CUBEMAP` | 0 | 0 | Applied at `d4ddcc9` |
+| `CubeTextureFilterCaps` | 0 | 0 | Applied at `d4ddcc9` |
+| `MaxVolumeExtent` | 0 | 0 | Applied at `d4ddcc9` |
+| `MaxTextureWidth/Height` | queried | queried | Applied at `d4ddcc9` |
+| `MaxAnisotropy` | queried | queried | Applied at `d4ddcc9` |
+| `isRenderTargetFormat(R5G6B5)` | true | true | Implemented in `Gles_Target_Storage_Of` |
+| `isRenderTargetFormat(A1R5G5B5/A4R4G4B4)` | false | true (if intended) | `Gles_Target_Storage_Of` supports |
 | `isRenderTargetFormat(A8B8G8R8/X8B8G8R8)` | false | true (if intended) | `Chain` accepts |
 
 These changes can alter engine shader/LOD selection. They need a before/after screenshot and a
@@ -1193,12 +1203,12 @@ skirmish run, not just a compile.
 | Program key/cache | `gles_program_cache_test` (93) | none | Engine program key variants not compiled |
 | Fixed vertex/pixel generation | `gles_texcoord_test` (126), validation (303) | none | Driver compilation **F** |
 | Engine pixel generation | text tests | none | Constant binding (GLES-AUD-001) |
-| Blend/depth/stencil | `gles_state_test` (128) | none | Driver-specific blend limits **F** |
-| Texture formats/swizzle | `gles_texture_test` (149) | none | Caps matrix inconsistency (GLES-AUD-004) |
-| Depth/FBO | `gles_texture_levels_test` (73), validation (303) | none | Driver completeness **F** |
-| Buffers | `gles_buffer_test` (113) | none | Driver upload paths **F** |
+| Blend/depth/stencil/sampler | `gles_state_test` (135) | none | Driver-specific blend limits **F** |
+| Texture/target formats and swizzle | `gles_texture_test` (162), capabilities (34) | none | A1/A4/BGR target caps still under-advertised (GLES-AUD-004) |
+| Depth/FBO/limits | `gles_texture_levels_test` (89), validation (303) | none | Driver completeness **F** |
+| Buffers | `gles_buffer_test` (116) | none | Driver upload paths **F** |
 | Surface/rotation/letterbox | `gles_surface_test` (71), orientation (117), cache (34) | none | Real panel **F** |
-| Resource lifetime | `gles_resource_lifetime_test` (20) | none | Context loss **F** |
+| Resource lifetime | `gles_resource_lifetime_test` (27) | none | Context loss **F** |
 | Profiler | `gles_profiler_test` (44) | partial device evidence in RAW 07/08 | Frame distribution **F** |
 | Probe | `gles_probe2d_test` (76), `GraphicsProbe` | probe runs on device | No engine pixel/B&W/fog/gamma/caps case |
 | Backend identity | `gles_architecture_test`, `graphics_backend_test` | launcher | Manifest/compatibility screen agreement |
@@ -1285,6 +1295,52 @@ skirmish run, not just a compile.
 - Do not treat a host test that only pins source text as a rendering test.
 
 ---
+
+## 12. RAW 00 completion refresh
+
+This section records the changes made after the first audit pass. They are deliberately small,
+source-level repairs to defects the audit found; they do not add a second renderer and do not
+replace the D3D9 compatibility layer.
+
+### 12.1 Verified changes at `d4ddcc9`
+
+| Finding | Before | After | Evidence |
+| --- | --- | --- | --- |
+| GLES-AUD-004, packed render targets | `Chain(target)` forced every target to `GL_RGBA8` and refused `R5G6B5`. | `Gles_Target_Storage_Of` gives `R5G6B5` `GL_RGB565`, `A1R5G5B5` `GL_RGB5_A1` and `A4R4G4B4` `GL_RGBA4`, with no upload swizzle/repack. Target textures are allocated with a null upload; a later CPU write does not reallocate them. | `gles_texture_test` 162 checks; `gles_texture_levels_test` 89 checks. |
+| GLES-AUD-004, allocation failure | A failed target `TexImage2D` left a half-created texture. | The allocation error is read directly, the texture is dropped and the next frame rebuilds it. The back-buffer colour allocation has the same check. | `gles_texture_levels_test` allocation-failure case. |
+| GLES-AUD-003, texture limits | Caps were fixed at 8192 and targets were not checked. | `MaxTextureWidth/Height` and `MaxTextureBlendStages`/`MaxSimultaneousTextures` are clamped from the context; `GlesResources` refuses a texture/target over `GL_MAX_TEXTURE_SIZE` or `GL_MAX_RENDERBUFFER_SIZE` before allocating. `CreateTexture`, `CreateRenderTarget` and `CreateDepthStencilSurface` return `D3DERR_INVALIDCALL` early. | `gles_texture_levels_test` limit case; `run_gles_surface_test.sh` source pins. |
+| GLES-AUD-003, cube/volume/anisotropy | Caps advertised cubemaps, volume extent 2048 and anisotropy 16. | Under `ZH_RENDERER_GLES_ONLY`, `posixFormatSupported` refuses cube/volume creation, `TextureCaps` is 0, `MaxVolumeExtent` is 0, and `MaxAnisotropy` is the queried value. Requested anisotropy is clamped to it. | `run_gles_capabilities_test.sh` 34 checks; `run_gles_state_test.sh` 135 checks. |
+| GLES-AUD-003, border clamp | Border address was always refused. | When `GL_EXT_texture_border_clamp` and `glSamplerParameterfv` are present, a per-sampler `GL_TEXTURE_BORDER_COLOR` is sent and `D3DTADDRESS_BORDER` maps to `GL_CLAMP_TO_BORDER_EXT`; otherwise the refusal and clamp-to-edge fallback remain. | `gles_state_test` border sampler checks; `gles_capabilities_test` border derivation. |
+| Buffer lifetime | `D3DLOCK_NOOVERWRITE` was treated like a plain lock, so a referenced buffer was re-specified whole. | A no-overwrite lock permits an in-place `glBufferSubData` after a draw has referenced the buffer, as its contract promises. Plain and discard locks keep the safe whole-buffer path. | `gles_buffer_test` 116 checks. |
+| Shared depth lifetime | No host test proved a shared depth renderbuffer survives one target release. | `gles_resource_lifetime_test` creates two targets on one depth surface and checks the renderbuffer is deleted once, after the last target. | 27 checks. |
+
+### 12.2 What remains open
+
+The refresh does not change these findings:
+
+- **GLES-AUD-001 (P0)** — engine pixel programs still receive `PixelShaderConstants` instead of
+  the `CombinerConstants` block (`TextureFactor`, `FogColour`, `AlphaReference`). This is the
+  highest-risk remaining defect and should be the first RAW 01 item.
+- **GLES-AUD-002** — gamma/brightness remains a stored no-op on Android.
+- **GLES-AUD-003** — `MaxActiveLights` (8 vs 4), `MaxStreams` (16 vs 1),
+  `MaxUserClipPlanes` (6 vs 0), point sprites, and the 8-vs-4 stage/sampler values remain
+  overstated. `MaxTextureBlendStages` is now clamped by the driver's image-unit count, but the
+  generator's four-stage limit is not yet reflected.
+- **GLES-AUD-004** — `A1R5G5B5`/`A4R4G4B4` targets and `A8B8G8R8`/`X8B8G8R8` targets are still
+  under-advertised; the caps/format table should become one table-driven contract.
+- **GLES-AUD-005 to GLES-AUD-010** — unchanged.
+- **Device evidence** — still absent. All `F` claims remain `F`.
+
+### 12.3 Revised next steps
+
+1. Fix GLES-AUD-001 and add a host test that checks the engine-pixel block offsets against the
+   `CombinerConstants` layout.
+2. Lower or implement the remaining over-advertised caps, starting with `MaxActiveLights`,
+   `MaxStreams` and `MaxUserClipPlanes`.
+3. Make the format matrix one table used by `CheckDeviceFormat`, `Gles_Target_Storage_Of` and
+   `Gles_Texture_Storage_Of`, then walk it in a host test.
+4. Run the full host suite and then a device probe; record the refusal count and the first
+   frame's caps line.
 
 ## Appendix A — Primary files audited
 
