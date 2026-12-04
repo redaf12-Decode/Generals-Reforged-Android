@@ -66,19 +66,6 @@ unsigned vertex_count(D3DPRIMITIVETYPE type, unsigned primitives)
         return valid ? count : 0;
 }
 
-GLenum primitive_mode(D3DPRIMITIVETYPE type)
-{
-        switch (type) {
-        case D3DPT_POINTLIST: return GL_POINTS;
-        case D3DPT_LINELIST: return GL_LINES;
-        case D3DPT_LINESTRIP: return GL_LINE_STRIP;
-        case D3DPT_TRIANGLELIST: return GL_TRIANGLES;
-        case D3DPT_TRIANGLESTRIP: return GL_TRIANGLE_STRIP;
-        case D3DPT_TRIANGLEFAN: return GL_TRIANGLE_FAN;
-        default: return GL_TRIANGLES;
-        }
-}
-
 double now_seconds()
 {
         static const double frequency = (double)SDL_GetPerformanceFrequency();
@@ -657,9 +644,14 @@ RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
         // The GLES stage binder samples 2D textures only; the CPU cube/volume containers cannot be
         // attached to a stage, so the device must not claim them.
         caps->TextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
+        caps->CubeTextureFilterCaps = 0;
         caps->MaxVolumeExtent = 0;
         caps->MaxAnisotropy = (actual.Anisotropy && actual.MaxAnisotropy > 1)
                 ? (RenderUInt32)actual.MaxAnisotropy : 1;
+        if (caps->MaxAnisotropy <= 1) {
+                caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
+                        | D3DPTFILTERCAPS_MAGFANISOTROPIC);
+        }
         if (actual.MaxTextureImageUnits > 0) {
                 if (caps->MaxTextureBlendStages > (RenderUInt32)actual.MaxTextureImageUnits) {
                         caps->MaxTextureBlendStages = (RenderUInt32)actual.MaxTextureImageUnits;
@@ -1741,9 +1733,12 @@ void GlesDevice9::Apply_State()
         // draw's primitive order is reversed (see GlesPrimitiveOrder.h), so the winding it sees is the
         // opposite; keeping the same cull face with the opposite front face preserves the faces D3D9
         // would have kept and culled.
-        State.FrontFace(ReversedPrimitiveOrder ? GL_CCW : GL_CW);
-        const RenderUInt32 cull = state[D3DRS_CULLMODE];
-        State.CullFace(cull != D3DCULL_NONE, cull == D3DCULL_CW ? GL_FRONT : GL_BACK);
+        GLenum frontFace = GL_CW;
+        GLenum cullFace = GL_BACK;
+        bool cullEnabled = false;
+        Gles_Translate_Cull(state[D3DRS_CULLMODE], ReversedPrimitiveOrder, cullEnabled, frontFace, cullFace);
+        State.FrontFace(frontFace);
+        State.CullFace(cullEnabled, cullFace);
 
         // Dithering.  GLES defaults it on; D3D9's default is off, so without this a 565 draw gets
         // the driver's ordered dither the original did not ask for.
@@ -1787,6 +1782,14 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
         }
         if (state[D3DRS_CLIPPING] == 0) {
                 refusal = "D3DRS_CLIPPING disabled (GLES has no per-draw clip toggle)";
+                return false;
+        }
+        if ((state[D3DRS_COLORWRITEENABLE] & ~0x0000000Fu) != 0) {
+                refusal = "a colour-write mask bit outside the four D3D9 channels";
+                return false;
+        }
+        if (state[D3DRS_LASTPIXEL] == 0) {
+                refusal = "D3DRS_LASTPIXEL disabled (GLES has no last-pixel rule)";
                 return false;
         }
         if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
@@ -1986,19 +1989,27 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 const RenderUInt32 mipFilter = (name != 0 && filtered)
                         ? sampler[D3DSAMP_MIPFILTER] : (RenderUInt32)D3DTEXF_NONE;
                 if (!Gles_Translate_MinFilter(sampler[D3DSAMP_MINFILTER], mipFilter, minFilter)) {
-                        Report_Unsupported("a sampler min filter with no GLES equivalent");
+                        refusal = "the sampler: its minification filter has no GLES equivalent";
+                        return false;
                 }
                 if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
-                        Report_Unsupported("a sampler mag filter with no GLES equivalent");
+                        refusal = "the sampler: its magnification filter has no GLES equivalent";
+                        return false;
                 }
                 const bool borderClamp = Resources->Border_Clamp_Textures();
                 if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], borderClamp, wrapS)) {
-                        Report_Unsupported("a border or mirror-once U address mode (no GLES equivalent)");
-                        wrapS = GL_CLAMP_TO_EDGE;
+                        refusal = "the sampler: its U address mode has no GLES equivalent";
+                        return false;
                 }
                 if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], borderClamp, wrapT)) {
-                        Report_Unsupported("a border or mirror-once V address mode (no GLES equivalent)");
-                        wrapT = GL_CLAMP_TO_EDGE;
+                        refusal = "the sampler: its V address mode has no GLES equivalent";
+                        return false;
+                }
+                if (!Resources->Anisotropic_Textures()
+                        && (sampler[D3DSAMP_MINFILTER] == D3DTEXF_ANISOTROPIC
+                                || sampler[D3DSAMP_MAGFILTER] == D3DTEXF_ANISOTROPIC)) {
+                        refusal = "the sampler: anisotropic filtering without the GLES extension";
+                        return false;
                 }
                 parameters.Border = wrapS == GL_CLAMP_TO_BORDER_EXT || wrapT == GL_CLAMP_TO_BORDER_EXT;
                 if (parameters.Border) {
@@ -2075,31 +2086,40 @@ void GlesDevice9::Report_Unsupported(const char *what)
         fprintf(stderr, "GlesDevice9: unsupported D3D9 state: %s\n", what);
 }
 
-void GlesDevice9::Check_Gpu_Error(const char *where)
+bool GlesDevice9::Check_Gpu_Error(const char *where, std::string *refusal)
 {
+        if (refusal != NULL) {
+                refusal->clear();
+        }
         GlesApi &api = Gl.Api();
         if (api.GetError == NULL) {
-                return;
+                return true;
         }
         const char *site = where != NULL ? where : "unknown";
         // The first few draws and presents are the ones that expose a bad format, attribute or
         // framebuffer; after that this is opt-in so a release frame does not pay for a sync point.
         static const bool all_sites = getenv("ZH_GLES_GPU_ERRORS") != NULL;
         if (!all_sites && Draws >= 8 && PresentCount >= 8) {
-                return;
+                return true;
         }
         GLenum error = api.GetError();
         if (error == GL_NO_ERROR) {
-                return;
+                return true;
         }
         unsigned &count = GpuErrors[site];
         if (count == 0) {
                 fprintf(stderr, "GlesDevice9: %s (0x%04x) at %s\n", gl_error_name(error), (unsigned)error, site);
         }
         ++count;
+        if (refusal != NULL) {
+                char why[160];
+                snprintf(why, sizeof(why), "%s (0x%04x) at %s", gl_error_name(error), (unsigned)error, site);
+                *refusal = why;
+        }
         // Drain the rest: a later site must report its own error, not this one's backlog.
         while ((error = api.GetError()) != GL_NO_ERROR) {
         }
+        return false;
 }
 
 bool GlesDevice9::Sample_Frame(GLuint target, std::string &text)
@@ -2146,8 +2166,14 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (call.PrimitiveCount == 0) {
                 return D3D_OK;
         }
+        GLenum primitiveMode = GL_TRIANGLES;
+        if (!GlesPrimitiveOrder::GL_Mode(call.Type, primitiveMode)) {
+                Refuse("the primitive type: no GLES primitive for this D3D9 type");
+                return D3DERR_INVALIDCALL;
+        }
         const unsigned reads = vertex_count(call.Type, call.PrimitiveCount);
         if (reads == 0) {
+                Refuse("the primitive count: its vertex count overflows");
                 return D3DERR_INVALIDCALL;
         }
         std::string refusal;
@@ -2157,7 +2183,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 return D3DERR_NOTAVAILABLE;
         }
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A draw is not a frame.  The surface is validated at the frame's first draw, and every
@@ -2194,35 +2220,33 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 FrameCpuStart = now_seconds();
         }
         if (RenderStates[D3DRS_FILLMODE] == D3DFILL_WIREFRAME) {
-                refusal = "a wireframe fill mode (GLES has none)";
-                Refuse(refusal);
+                Refuse("the state: a wireframe fill mode (GLES has none)");
                 return D3DERR_NOTAVAILABLE;
         }
         if (RenderStates[D3DRS_CLIPPLANEENABLE] != 0) {
-                refusal = "user clip planes";
-                Refuse(refusal);
+                Refuse("the state: user clip planes");
                 return D3DERR_NOTAVAILABLE;
         }
         if (!Validate_State(refusal)) {
-                Refuse(refusal);
+                Refuse("the state: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (FVF == 0) {
-                refusal = "a vertex declaration and no FVF";
-                Refuse(refusal);
+                Refuse("the vertex format: a vertex declaration and no FVF");
                 return D3DERR_NOTAVAILABLE;
         }
 
         int vertexEngine = ENGINE_SHADER_NONE, pixelEngine = ENGINE_SHADER_NONE;
         if (VertexShader != NULL && !Engine_Program_Of(VertexShader, "vertex", vertexEngine)) {
+                Refuse("the shader: a vertex shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (PixelShader != NULL && !Engine_Program_Of(PixelShader, "pixel", pixelEngine)) {
+                Refuse("the shader: a pixel shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine != ENGINE_SHADER_NONE && pixelEngine != ENGINE_SHADER_NONE) {
-                refusal = "an engine vertex program with an engine pixel program";
-                Refuse(refusal);
+                Refuse("the shader: an engine vertex program with an engine pixel program");
                 return D3DERR_NOTAVAILABLE;
         }
         // D3D9 ignores D3DRS_SHADEMODE while a vertex shader is active.  Only the fixed-function
@@ -2230,8 +2254,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (vertexEngine == ENGINE_SHADER_NONE
                 && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_FLAT
                 && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD) {
-                refusal = "a shading mode other than flat or Gouraud (D3DSHADE_PHONG is not fixed-function)";
-                Refuse(refusal);
+                Refuse("the state: a shading mode other than flat or Gouraud "
+                        "(D3DSHADE_PHONG is not fixed-function)");
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -2249,7 +2273,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         VertexPipelineDescription vertex = {};
         Build_Combiner_Description(combiner);
         if (vertexEngine == ENGINE_SHADER_NONE && !Build_Vertex_Description(vertex, &refusal)) {
-                Refuse(refusal);
+                Refuse("the vertex pipeline: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine == ENGINE_SHADER_NONE) {
@@ -2271,7 +2295,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
-                Refuse(program.Refusal);
+                Refuse("the shader: " + program.Refusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -2309,7 +2333,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse("the texture: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
-        Check_Gpu_Error("draw-bind");
+        std::string gpuRefusal;
+        if (!Check_Gpu_Error("draw-bind", &gpuRefusal)) {
+                Refuse("the GL bind: " + gpuRefusal);
+                return D3DERR_NOTAVAILABLE;
+        }
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
@@ -2327,17 +2355,27 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         unsigned baseOffset = 0;
         unsigned stride = call.UserVertices != NULL ? call.UserStride : StreamStrides[0];
         if (stride == 0) {
-                Refuse("a vertex stream with no stride");
+                Refuse("the vertex stream: no stride");
+                return D3DERR_NOTAVAILABLE;
+        }
+        if (stride < layout.Stride) {
+                char why[160];
+                snprintf(why, sizeof(why),
+                        "the vertex stream: its stride %u is smaller than the FVF layout's %u",
+                        stride, layout.Stride);
+                Refuse(why);
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.Indexed && call.UserVertices != NULL) {
-                Refuse("an indexed draw with user vertices");
+                Refuse("the vertex stream: an indexed draw with user vertices");
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.UserVertices != NULL) {
                 size_t bytes = 0;
-                if (!GlesResources::Size_Multiply(call.PrimitiveCount, 3, bytes, refusal)
-                        || !GlesResources::Size_Multiply(bytes, stride, bytes, refusal)) {
+                // The user pointer holds the vertices the primitive actually reads, not three per
+                // primitive: a line list reads two and a point list one, and uploading three would
+                // read past the engine's array.
+                if (!GlesResources::Size_Multiply(reads, stride, bytes, refusal)) {
                         Refuse("the streaming vertex upload: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
@@ -2566,7 +2604,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         }
                 }
         } else if (call.Indexed) {
-                const GLenum mode = primitive_mode(call.Type);
+                const GLenum mode = primitiveMode;
                 if (baseVertexFallback) {
                         GLsizei fallbackCount = 0;
                         if (baseVertexOrder.size() != reads) {
@@ -2610,9 +2648,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("the start vertex: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
-                api.DrawArrays(primitive_mode(call.Type), (GLint)startVertex, drawCount);
+                api.DrawArrays(primitiveMode, (GLint)startVertex, drawCount);
         }
-        Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"));
+        if (!Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"),
+                        &gpuRefusal)) {
+                Refuse("the GL submission: " + gpuRefusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
@@ -2676,7 +2718,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         }
         std::string refusal;
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A clear is normally the first call of a frame, and it binds a target before it runs, so
@@ -3231,10 +3273,15 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         FrameHeight = Parameters.BackBufferHeight;
         Release_Back_Target();
         State.Forget_All_Bindings();
+        // The index scan names a storage address and a version.  A reset retires every buffer, and
+        // the allocator can hand the same address to the next one; the old scan must not answer for it.
+        IndexScanCached = false;
+        IndexScanValid = false;
+        IndexScanStorage = NULL;
         SamplerProgram = 0;
         std::string refusal;
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A reset retires the surface the cached dimensions described.

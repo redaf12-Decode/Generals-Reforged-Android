@@ -209,8 +209,9 @@ private:
         void Report_Unsupported(const char *what);
         /// Drains and reports a GL error at a named site.  The first error of each site is printed;
         /// later ones are counted.  Called only on the first few draws/presents unless
-        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.
-        void Check_Gpu_Error(const char *where);
+        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.  False
+        /// means an error was found; `refusal`, when given, names the error and the site.
+        bool Check_Gpu_Error(const char *where, std::string *refusal = NULL);
 
         GlesContext Gl;
         /// The one state cache: every state change and binding in this backend goes through it.

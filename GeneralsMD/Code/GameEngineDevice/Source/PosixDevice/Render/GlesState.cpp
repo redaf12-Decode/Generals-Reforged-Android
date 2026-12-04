@@ -293,12 +293,13 @@ void GlesState::CullFace(bool enabled, GLenum face)
                 return;
         }
         if (Known_Bit(KNOWN_CULL_FACE_MODE) && CullFaceMode == face) {
+                Note(false);
                 return;
         }
         Api.CullFace(face);
         CullFaceMode = face;
         Mark_Known(KNOWN_CULL_FACE_MODE);
-        ++Calls;
+        Note(true);
 }
 
 void GlesState::FrontFace(GLenum winding)
@@ -339,13 +340,14 @@ void GlesState::PolygonOffset(bool enabled, GLfloat factor, GLfloat units)
                 return;
         }
         if (Known_Bit(KNOWN_OFFSET) && OffsetFactor == factor && OffsetUnits == units) {
+                Note(false);
                 return;
         }
         Api.PolygonOffset(factor, units);
         OffsetFactor = factor;
         OffsetUnits = units;
         Mark_Known(KNOWN_OFFSET);
-        ++Calls;
+        Note(true);
 }
 
 void GlesState::Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
@@ -386,6 +388,7 @@ void GlesState::Scissor(GLint x, GLint y, GLsizei width, GLsizei height)
 {
         if (Known_Bit(KNOWN_SCISSOR) && ScissorX == x && ScissorY == y && ScissorWidth == width
                 && ScissorHeight == height) {
+                Note(false);
                 return;
         }
         Api.Scissor(x, y, width, height);
@@ -394,7 +397,7 @@ void GlesState::Scissor(GLint x, GLint y, GLsizei width, GLsizei height)
         ScissorWidth = width;
         ScissorHeight = height;
         Mark_Known(KNOWN_SCISSOR);
-        ++Calls;
+        Note(true);
 }
 
 void GlesState::PixelStore(GLenum pname, GLint value)
@@ -414,12 +417,13 @@ void GlesState::PixelStore(GLenum pname, GLint value)
                 return;
         }
         if (Known_Bit(bit) && *cached == value) {
+                Note(false);
                 return;
         }
         Api.PixelStorei(pname, value);
         *cached = value;
         Mark_Known(bit);
-        ++Calls;
+        Note(true);
 }
 
 void GlesState::UseProgram(GLuint program)
@@ -481,13 +485,14 @@ void GlesState::BindUniformBlock(GLuint index, GLuint buffer)
 {
         if (index < UNIFORM_BLOCKS) {
                 if (UniformBlockKnown[index] && UniformBlockBuffer[index] == buffer) {
+                        Note(false);
                         return;
                 }
                 UniformBlockKnown[index] = true;
                 UniformBlockBuffer[index] = buffer;
         }
         Api.BindBufferBase(GL_UNIFORM_BUFFER, index, buffer);
-        ++Calls;
+        Note(true);
 }
 
 void GlesState::ActiveTexture(GLint unit)
@@ -848,6 +853,30 @@ bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode)
         case D3DBLENDOP_MIN: mode = GL_MIN; return true;
         case D3DBLENDOP_MAX: mode = GL_MAX; return true;
         default: return false;
+        }
+}
+
+bool Gles_Translate_Cull(RenderUInt32 cull, bool reversed, bool &enabled, GLenum &frontFace,
+        GLenum &cullFace)
+{
+        frontFace = reversed ? GL_CCW : GL_CW;
+        switch (cull) {
+        case D3DCULL_NONE:
+                enabled = false;
+                cullFace = GL_BACK;
+                return true;
+        case D3DCULL_CW:
+                enabled = true;
+                cullFace = GL_FRONT;
+                return true;
+        case D3DCULL_CCW:
+                enabled = true;
+                cullFace = GL_BACK;
+                return true;
+        default:
+                enabled = false;
+                cullFace = GL_BACK;
+                return false;
         }
 }
 

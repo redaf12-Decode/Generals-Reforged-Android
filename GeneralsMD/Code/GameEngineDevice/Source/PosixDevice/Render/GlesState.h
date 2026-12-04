@@ -312,6 +312,10 @@ private:
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor);
 bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
 bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
+/// D3D9's cull mode plus whether the draw reversed its primitive order.  D3D9's front face is
+/// clockwise; a flat draw reverses the winding, so its front face is counter-clockwise.  The cull
+/// face is chosen in that same front-face space, which preserves the faces D3D9 would keep.
+bool Gles_Translate_Cull(RenderUInt32 cull, bool reversed, bool &enabled, GLenum &frontFace, GLenum &cullFace);
 bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
 bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
 /// The same, with GL_EXT_texture_border_clamp as an available answer for D3DTADDRESS_BORDER.

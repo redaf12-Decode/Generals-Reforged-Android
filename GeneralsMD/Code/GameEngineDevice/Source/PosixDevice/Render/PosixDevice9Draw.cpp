@@ -879,6 +879,7 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
 	unsigned int stride)
 {
 	if (vertices == NULL) {
+		Refuse_Draw("a DrawPrimitiveUP with no vertices");
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}
@@ -947,6 +948,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 
 	const unsigned int reads = vertices_of(call.Type, call.PrimitiveCount);
 	if (reads == 0 && call.PrimitiveCount != 0) {
+		Refuse_Draw("the primitive type or count: no vertex count for this draw");
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}

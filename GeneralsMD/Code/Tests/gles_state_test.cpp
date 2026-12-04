@@ -145,7 +145,7 @@ void mock_Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
         g_lastViewport[2] = (GLenum)width;
         g_lastViewport[3] = (GLenum)height;
 }
-void mock_StencilFuncSeparate(GLenum function, GLenum, GLint reference, GLuint)
+void mock_StencilFuncSeparate(GLenum, GLenum function, GLint reference, GLuint)
 {
         note(CALL_StencilFuncSeparate);
         g_lastStencilFunction = function;
@@ -765,6 +765,89 @@ void test_anisotropic_and_lod_sampler()
         expect(calls(CALL_SamplerParameteri), 4, "without the extension anisotropy is not sent");
 }
 
+void test_cull_translation()
+{
+        bool enabled = false;
+        GLenum front = 0;
+        GLenum face = 0;
+        expect_true(Gles_Translate_Cull(D3DCULL_CW, false, enabled, front, face) && enabled
+                        && front == GL_CW && face == GL_FRONT,
+                "D3D cull-CW culls the clockwise front face");
+        expect_true(Gles_Translate_Cull(D3DCULL_CCW, false, enabled, front, face) && enabled
+                        && front == GL_CW && face == GL_BACK,
+                "D3D cull-CCW culls the counter-clockwise back face");
+        expect_true(Gles_Translate_Cull(D3DCULL_CW, true, enabled, front, face) && enabled
+                        && front == GL_CCW && face == GL_FRONT,
+                "a reversed flat draw keeps cull-CW on the same geometric faces");
+        expect_true(Gles_Translate_Cull(D3DCULL_CCW, true, enabled, front, face) && enabled
+                        && front == GL_CCW && face == GL_BACK,
+                "a reversed flat draw keeps cull-CCW on the same geometric faces");
+        expect_true(Gles_Translate_Cull(D3DCULL_NONE, false, enabled, front, face) && !enabled
+                        && front == GL_CW,
+                "cull-none leaves culling disabled and the D3D front face in place");
+        expect_true(!Gles_Translate_Cull(99, false, enabled, front, face),
+                "an invalid cull mode is refused");
+}
+
+void test_material_draw_state_transitions()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        const auto opaque = [&state]() {
+                state.BlendEnabled(false);
+                state.DepthTest(true);
+                state.DepthFunc(GL_LEQUAL);
+                state.DepthMask(true);
+                state.StencilTest(false);
+                state.CullFace(true, GL_BACK);
+                state.ColorMask(true, true, true, true);
+                state.PolygonOffset(false, 0.0f, 0.0f);
+                state.ScissorTest(false);
+                state.Viewport(0, 0, 1920, 1080);
+        };
+        const auto transparent = [&state]() {
+                state.BlendEnabled(true);
+                state.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                state.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+                state.DepthTest(true);
+                state.DepthFunc(GL_LEQUAL);
+                state.DepthMask(false);
+                state.StencilTest(true);
+                state.StencilFunc(GL_EQUAL, 1, 0xFFu);
+                state.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+                state.CullFace(false, GL_BACK);
+                state.ColorMask(true, true, true, false);
+                state.PolygonOffset(true, 1.0f, 2.0f);
+                state.ScissorTest(true);
+                state.Scissor(10, 20, 30, 40);
+                state.Viewport(0, 0, 1920, 1080);
+        };
+
+        opaque();
+        const unsigned opaque_calls = total_calls();
+        expect_true(opaque_calls > 0, "the opaque material configures the draw state");
+
+        transparent();
+        const unsigned transparent_calls = total_calls();
+        expect_true(transparent_calls > opaque_calls, "the transparent material changes state");
+        expect((unsigned)g_lastBlendSource, GL_SRC_ALPHA, "the transparent blend source reaches GL");
+        expect((unsigned)g_lastBlendDestinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "the separate alpha destination reaches GL");
+        expect((unsigned)g_lastDepthMask, GL_FALSE, "the transparent pass disables depth writes");
+        expect((unsigned)g_lastStencilFunction, GL_EQUAL, "the stencil comparison reaches GL");
+
+        transparent();
+        expect(total_calls(), transparent_calls, "re-applying the same material issues no new state");
+
+        opaque();
+        expect_true(total_calls() > transparent_calls, "returning to the opaque material changes state back");
+        expect((unsigned)g_lastDepthMask, GL_TRUE, "the opaque pass restores depth writes");
+        expect((unsigned)g_lastBlendDestinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "the alpha factor is still the last one sent, not a default");
+}
+
 int main()
 {
         test_state_is_applied_once();
@@ -780,6 +863,8 @@ int main()
         test_state_translation();
         test_anisotropic_and_lod_sampler();
         test_border_sampler();
+        test_cull_translation();
+        test_material_draw_state_transitions();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);
