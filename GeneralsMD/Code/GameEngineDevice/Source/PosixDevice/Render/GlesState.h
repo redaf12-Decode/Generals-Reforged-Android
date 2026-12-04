@@ -51,9 +51,16 @@ public:
         void DepthFunc(GLenum function);
         void DepthMask(bool write);
         void StencilTest(bool enabled);
+        /// D3D9's one-sided form: both faces receive the same function, operations and write mask.
         void StencilFunc(GLenum function, GLint reference, GLuint valueMask);
         void StencilOp(GLenum fail, GLenum depthFail, GLenum pass);
         void StencilWriteMask(GLuint mask);
+        /// The two-sided form.  `face` is GL_FRONT or GL_BACK; D3D9's normal stencil registers are
+        /// the clockwise/front face and its CCW_STENCIL registers are the counter-clockwise/back
+        /// face.  The cache keeps the two faces separately, so a later one-sided draw restores both.
+        void StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint valueMask);
+        void StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass);
+        void StencilWriteMaskSeparate(GLenum face, GLuint mask);
         void CullFace(bool enabled, GLenum face);
         void FrontFace(GLenum winding);
         void ColorMask(bool red, bool green, bool blue, bool alpha);
@@ -230,6 +237,9 @@ private:
                 KNOWN_STENCIL_FUNCTION,
                 KNOWN_STENCIL_OPERATION,
                 KNOWN_STENCIL_WRITE,
+                KNOWN_BACK_STENCIL_FUNCTION,
+                KNOWN_BACK_STENCIL_OPERATION,
+                KNOWN_BACK_STENCIL_WRITE,
                 KNOWN_CULL_FACE_MODE,
                 KNOWN_FRONT_FACE,
                 KNOWN_COLOUR_MASK,
@@ -264,6 +274,10 @@ private:
         GLint StencilReference;
         GLuint StencilValueMask, StencilWrite;
         GLenum StencilFail, StencilDepthFail, StencilPass;
+        GLenum BackStencilFunction;
+        GLint BackStencilReference;
+        GLuint BackStencilValueMask, BackStencilWrite;
+        GLenum BackStencilFail, BackStencilDepthFail, BackStencilPass;
         GLenum CullFaceMode;
         GLenum FrontFaceWinding;
         unsigned ColourMaskBits;

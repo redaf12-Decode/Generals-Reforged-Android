@@ -190,8 +190,11 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	caps->AdapterOrdinal = 0;
 	caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE | D3DPRESENT_INTERVAL_IMMEDIATE;
 	caps->DevCaps = D3DDEVCAPS_HWTRANSFORMANDLIGHT;			// no N-patches
-	caps->PrimitiveMiscCaps = D3DPMISCCAPS_COLORWRITEENABLE;
-	caps->RasterCaps = D3DPRASTERCAPS_DEPTHBIAS | D3DPRASTERCAPS_FOGRANGE;
+        caps->PrimitiveMiscCaps = D3DPMISCCAPS_COLORWRITEENABLE | D3DPMISCCAPS_MASKZ
+                | D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW
+                | D3DPMISCCAPS_BLENDOP | D3DPMISCCAPS_SEPARATEALPHABLEND;
+        caps->RasterCaps = D3DPRASTERCAPS_DEPTHBIAS | D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS
+                | D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGRANGE;
 	caps->Caps2 = 0;																		// no gamma ramp: headless has no display, SDL none to set
 #ifdef ZH_RENDERER_GLES_ONLY
         caps->TextureCaps = 0;                                                          // 2D textures only
@@ -222,6 +225,9 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	caps->MaxActiveLights = 4;
 	caps->MaxUserClipPlanes = 0;
 	caps->MaxStreams = 1;
+        caps->StencilCaps = D3DSTENCILCAPS_KEEP | D3DSTENCILCAPS_ZERO | D3DSTENCILCAPS_REPLACE
+                | D3DSTENCILCAPS_INCRSAT | D3DSTENCILCAPS_DECRSAT | D3DSTENCILCAPS_INVERT
+                | D3DSTENCILCAPS_INCR | D3DSTENCILCAPS_DECR | D3DSTENCILCAPS_TWOSIDED;
 	// dx8caps derives Support_PointSprites from MaxPointSize > 1, and the GLES draw path refuses
 	// D3DRS_POINTSPRITEENABLE.  A value of 1 keeps the engine's point-sprite path off.
 	caps->MaxPointSize = 1.0f;

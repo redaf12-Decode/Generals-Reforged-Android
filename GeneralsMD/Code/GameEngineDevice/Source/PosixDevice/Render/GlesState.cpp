@@ -246,43 +246,106 @@ void GlesState::StencilTest(bool enabled)
 
 void GlesState::StencilFunc(GLenum function, GLint reference, GLuint valueMask)
 {
-        if (Known_Bit(KNOWN_STENCIL_FUNCTION) && StencilFunction == function && StencilReference == reference
-                && StencilValueMask == valueMask) {
+        if (Known_Bit(KNOWN_STENCIL_FUNCTION) && Known_Bit(KNOWN_BACK_STENCIL_FUNCTION)
+                && StencilFunction == function && StencilReference == reference
+                && StencilValueMask == valueMask && BackStencilFunction == function
+                && BackStencilReference == reference && BackStencilValueMask == valueMask) {
                 Note(false);
                 return;
         }
         Api.StencilFuncSeparate(GL_FRONT_AND_BACK, function, reference, valueMask);
-        StencilFunction = function;
-        StencilReference = reference;
-        StencilValueMask = valueMask;
+        StencilFunction = BackStencilFunction = function;
+        StencilReference = BackStencilReference = reference;
+        StencilValueMask = BackStencilValueMask = valueMask;
         Mark_Known(KNOWN_STENCIL_FUNCTION);
+        Mark_Known(KNOWN_BACK_STENCIL_FUNCTION);
         Note(true);
 }
 
 void GlesState::StencilOp(GLenum fail, GLenum depthFail, GLenum pass)
 {
-        if (Known_Bit(KNOWN_STENCIL_OPERATION) && StencilFail == fail && StencilDepthFail == depthFail
-                && StencilPass == pass) {
+        if (Known_Bit(KNOWN_STENCIL_OPERATION) && Known_Bit(KNOWN_BACK_STENCIL_OPERATION)
+                && StencilFail == fail && StencilDepthFail == depthFail && StencilPass == pass
+                && BackStencilFail == fail && BackStencilDepthFail == depthFail
+                && BackStencilPass == pass) {
                 Note(false);
                 return;
         }
         Api.StencilOpSeparate(GL_FRONT_AND_BACK, fail, depthFail, pass);
-        StencilFail = fail;
-        StencilDepthFail = depthFail;
-        StencilPass = pass;
+        StencilFail = BackStencilFail = fail;
+        StencilDepthFail = BackStencilDepthFail = depthFail;
+        StencilPass = BackStencilPass = pass;
         Mark_Known(KNOWN_STENCIL_OPERATION);
+        Mark_Known(KNOWN_BACK_STENCIL_OPERATION);
         Note(true);
 }
 
 void GlesState::StencilWriteMask(GLuint mask)
 {
-        if (Known_Bit(KNOWN_STENCIL_WRITE) && StencilWrite == mask) {
+        if (Known_Bit(KNOWN_STENCIL_WRITE) && Known_Bit(KNOWN_BACK_STENCIL_WRITE)
+                && StencilWrite == mask && BackStencilWrite == mask) {
                 Note(false);
                 return;
         }
         Api.StencilMaskSeparate(GL_FRONT_AND_BACK, mask);
-        StencilWrite = mask;
+        StencilWrite = BackStencilWrite = mask;
         Mark_Known(KNOWN_STENCIL_WRITE);
+        Mark_Known(KNOWN_BACK_STENCIL_WRITE);
+        Note(true);
+}
+
+void GlesState::StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint valueMask)
+{
+        const bool front = face != GL_BACK;
+        const uint32_t bit = front ? (1u << KNOWN_STENCIL_FUNCTION) : (1u << KNOWN_BACK_STENCIL_FUNCTION);
+        GLenum &cachedFunction = front ? StencilFunction : BackStencilFunction;
+        GLint &cachedReference = front ? StencilReference : BackStencilReference;
+        GLuint &cachedMask = front ? StencilValueMask : BackStencilValueMask;
+        if ((Known & bit) && cachedFunction == function && cachedReference == reference
+                && cachedMask == valueMask) {
+                Note(false);
+                return;
+        }
+        Api.StencilFuncSeparate(front ? GL_FRONT : GL_BACK, function, reference, valueMask);
+        cachedFunction = function;
+        cachedReference = reference;
+        cachedMask = valueMask;
+        Known |= bit;
+        Note(true);
+}
+
+void GlesState::StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass)
+{
+        const bool front = face != GL_BACK;
+        const uint32_t bit = front ? (1u << KNOWN_STENCIL_OPERATION)
+                : (1u << KNOWN_BACK_STENCIL_OPERATION);
+        GLenum &cachedFail = front ? StencilFail : BackStencilFail;
+        GLenum &cachedDepthFail = front ? StencilDepthFail : BackStencilDepthFail;
+        GLenum &cachedPass = front ? StencilPass : BackStencilPass;
+        if ((Known & bit) && cachedFail == fail && cachedDepthFail == depthFail && cachedPass == pass) {
+                Note(false);
+                return;
+        }
+        Api.StencilOpSeparate(front ? GL_FRONT : GL_BACK, fail, depthFail, pass);
+        cachedFail = fail;
+        cachedDepthFail = depthFail;
+        cachedPass = pass;
+        Known |= bit;
+        Note(true);
+}
+
+void GlesState::StencilWriteMaskSeparate(GLenum face, GLuint mask)
+{
+        const bool front = face != GL_BACK;
+        const uint32_t bit = front ? (1u << KNOWN_STENCIL_WRITE) : (1u << KNOWN_BACK_STENCIL_WRITE);
+        GLuint &cached = front ? StencilWrite : BackStencilWrite;
+        if ((Known & bit) && cached == mask) {
+                Note(false);
+                return;
+        }
+        Api.StencilMaskSeparate(front ? GL_FRONT : GL_BACK, mask);
+        cached = mask;
+        Known |= bit;
         Note(true);
 }
 

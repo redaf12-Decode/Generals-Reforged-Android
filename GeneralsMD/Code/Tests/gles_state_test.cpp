@@ -70,6 +70,9 @@ GLenum g_lastFrontFace;
 GLenum g_lastViewport[4];
 GLenum g_lastStencilFunction;
 GLint g_lastStencilReference;
+GLenum g_lastStencilFace;
+GLenum g_lastStencilFail, g_lastStencilDepthFail, g_lastStencilPass;
+GLuint g_lastStencilMask;
 GLenum g_lastActiveTexture;
 GLenum g_lastBoundTextureName;
 GLenum g_lastTexParameterPname;
@@ -145,14 +148,27 @@ void mock_Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
         g_lastViewport[2] = (GLenum)width;
         g_lastViewport[3] = (GLenum)height;
 }
-void mock_StencilFuncSeparate(GLenum, GLenum function, GLint reference, GLuint)
+void mock_StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint)
 {
         note(CALL_StencilFuncSeparate);
+        g_lastStencilFace = face;
         g_lastStencilFunction = function;
         g_lastStencilReference = reference;
 }
-void mock_StencilOpSeparate(GLenum, GLenum, GLenum, GLenum) { note(CALL_StencilOpSeparate); }
-void mock_StencilMaskSeparate(GLenum, GLuint) { note(CALL_StencilMaskSeparate); }
+void mock_StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass)
+{
+        note(CALL_StencilOpSeparate);
+        g_lastStencilFace = face;
+        g_lastStencilFail = fail;
+        g_lastStencilDepthFail = depthFail;
+        g_lastStencilPass = pass;
+}
+void mock_StencilMaskSeparate(GLenum face, GLuint mask)
+{
+        note(CALL_StencilMaskSeparate);
+        g_lastStencilFace = face;
+        g_lastStencilMask = mask;
+}
 void mock_PixelStorei(GLenum, GLint) { note(CALL_PixelStorei); }
 void mock_UseProgram(GLuint) { note(CALL_UseProgram); }
 void mock_BindFramebuffer(GLenum, GLuint) { note(CALL_BindFramebuffer); }
@@ -789,6 +805,46 @@ void test_cull_translation()
                 "an invalid cull mode is refused");
 }
 
+void test_two_sided_stencil()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.StencilTest(true);
+
+        state.StencilFuncSeparate(GL_FRONT, GL_EQUAL, 3, 0x0Fu);
+        state.StencilFuncSeparate(GL_BACK, GL_ALWAYS, 0, 0xFFu);
+        expect(calls(CALL_StencilFuncSeparate), 2, "two-sided stencil sets each face separately");
+        expect((unsigned)g_lastStencilFace, GL_BACK, "the back face reaches GL_BACK");
+
+        state.StencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR);
+        state.StencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR);
+        expect(calls(CALL_StencilOpSeparate), 2, "two-sided stencil sets each face's operations");
+        expect((unsigned)g_lastStencilPass, GL_DECR, "the back pass operation reaches GL");
+        state.StencilWriteMaskSeparate(GL_FRONT, 0x0Fu);
+        state.StencilWriteMaskSeparate(GL_BACK, 0xF0u);
+        expect(calls(CALL_StencilMaskSeparate), 2, "two-sided stencil sets each face's write mask");
+        expect((unsigned)g_lastStencilMask, 0xF0u, "the back write mask reaches GL");
+
+        const unsigned after_first = total_calls();
+        state.StencilFuncSeparate(GL_FRONT, GL_EQUAL, 3, 0x0Fu);
+        state.StencilFuncSeparate(GL_BACK, GL_ALWAYS, 0, 0xFFu);
+        state.StencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR);
+        state.StencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR);
+        state.StencilWriteMaskSeparate(GL_FRONT, 0x0Fu);
+        state.StencilWriteMaskSeparate(GL_BACK, 0xF0u);
+        expect(total_calls(), after_first, "repeating two-sided state issues no new calls");
+
+        state.StencilFunc(GL_LESS, 1, 0xFFu);
+        expect((unsigned)g_lastStencilFace, GL_FRONT_AND_BACK,
+                "the one-sided form restores both faces");
+        const unsigned after_onesided = calls(CALL_StencilFuncSeparate);
+        state.StencilFuncSeparate(GL_FRONT, GL_LESS, 1, 0xFFu);
+        state.StencilFuncSeparate(GL_BACK, GL_LESS, 1, 0xFFu);
+        expect(calls(CALL_StencilFuncSeparate), after_onesided,
+                "separate faces matching the one-sided state are already current");
+}
+
 void test_material_draw_state_transitions()
 {
         reset_counters();
@@ -865,6 +921,7 @@ int main()
         test_border_sampler();
         test_cull_translation();
         test_material_draw_state_transitions();
+        test_two_sided_stencil();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

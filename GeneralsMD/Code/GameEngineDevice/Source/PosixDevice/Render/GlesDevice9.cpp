@@ -1746,14 +1746,39 @@ void GlesDevice9::Apply_State()
         if (stencil) {
                 GLenum stencilFunction = GL_ALWAYS;
                 Gles_Translate_DepthFunction(state[D3DRS_STENCILFUNC], stencilFunction);
-                State.StencilFunc(stencilFunction, (GLint)(state[D3DRS_STENCILREF] & 0xFF),
-                        (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
                 GLenum fail = GL_KEEP, depthFail = GL_KEEP, pass = GL_KEEP;
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILFAIL], fail);
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILZFAIL], depthFail);
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILPASS], pass);
-                State.StencilOp(fail, depthFail, pass);
-                State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
+                        // D3D9's ordinary stencil registers are the clockwise/front face and its
+                        // CCW_STENCIL registers are the counter-clockwise/back face.  GL's
+                        // FrontFace() has already mapped D3D's clockwise front to GL_FRONT, so the
+                        // two sides map directly even for a reversed flat draw.
+                        GLenum backFunction = GL_ALWAYS;
+                        Gles_Translate_DepthFunction(state[D3DRS_CCW_STENCILFUNC], backFunction);
+                        GLenum backFail = GL_KEEP, backDepthFail = GL_KEEP, backPass = GL_KEEP;
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILFAIL], backFail);
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILZFAIL], backDepthFail);
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILPASS], backPass);
+                        State.StencilFuncSeparate(GL_FRONT, stencilFunction,
+                                (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilFuncSeparate(GL_BACK, backFunction,
+                                (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilOpSeparate(GL_FRONT, fail, depthFail, pass);
+                        State.StencilOpSeparate(GL_BACK, backFail, backDepthFail, backPass);
+                        State.StencilWriteMaskSeparate(GL_FRONT,
+                                (GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                        State.StencilWriteMaskSeparate(GL_BACK,
+                                (GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                } else {
+                        State.StencilFunc(stencilFunction, (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilOp(fail, depthFail, pass);
+                        State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                }
         }
 
         // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.  A flat
@@ -1819,10 +1844,6 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "D3DRS_LASTPIXEL disabled (GLES has no last-pixel rule)";
                 return false;
         }
-        if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
-                refusal = "two-sided stencil";
-                return false;
-        }
         bool depthTest = false;
         if (!Gles_Translate_DepthTest(state[D3DRS_ZENABLE], depthTest)) {
                 refusal = "a w-buffer depth mode (D3DZB_USEW)";
@@ -1873,6 +1894,14 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                         || !Gles_Translate_StencilOperation(state[D3DRS_STENCILZFAIL], ignored)
                         || !Gles_Translate_StencilOperation(state[D3DRS_STENCILPASS], ignored)) {
                         refusal = "an invalid stencil function or operation";
+                        return false;
+                }
+                if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0
+                        && (!Gles_Translate_DepthFunction(state[D3DRS_CCW_STENCILFUNC], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILZFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILPASS], ignored))) {
+                        refusal = "an invalid counter-clockwise stencil function or operation";
                         return false;
                 }
         }

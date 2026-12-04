@@ -70,6 +70,23 @@ done
 grep -qF 'caps->MaxUserClipPlanes = 0;' "$CAPS" || fail "GLES advertises user clip planes"
 grep -qF 'caps->MaxStreams = 1;' "$CAPS" || fail "GLES advertises more than one vertex stream"
 grep -qF 'caps->MaxPointSize = 1.0f;' "$CAPS" || fail "GLES advertises point sprites it refuses"
+grep -qF 'caps->StencilCaps = D3DSTENCILCAPS_KEEP' "$CAPS" \
+    || fail "GLES does not advertise the stencil operations it executes"
+grep -qF 'D3DSTENCILCAPS_TWOSIDED' "$CAPS" \
+    || fail "GLES does not advertise two-sided stencil after implementing it"
+grep -qF 'D3DPMISCCAPS_BLENDOP' "$CAPS" \
+    || fail "GLES does not advertise blend equations it executes"
+grep -qF 'D3DPMISCCAPS_SEPARATEALPHABLEND' "$CAPS" \
+    || fail "GLES does not advertise separate alpha blending it executes"
+grep -qF 'D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS' "$CAPS" \
+    || fail "GLES does not advertise slope-scaled depth bias it executes"
+grep -qF 'StencilFuncSeparate(GL_FRONT' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not apply the front-face stencil"
+grep -qF 'StencilFuncSeparate(GL_BACK' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not apply the back-face stencil"
+if grep -qF 'refusal = "two-sided stencil"' "$RENDER/GlesDevice9.cpp"; then
+    fail "the device still refuses two-sided stencil"
+fi
 grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesShaders.cpp" \
     || fail "the vertex layout does not use the shared position refusal"
 grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesProgramText.cpp" \
