@@ -161,15 +161,21 @@ static PosixVertexBuffer9 *Make_Vertex_Buffer(unsigned length, RenderUInt32 usag
         return PosixVertexBuffer9::create(length, usage, 0, D3DPOOL_MANAGED);
 }
 
-static void Fill(PosixVertexBuffer9 &buffer, unsigned offset, unsigned size, unsigned char value)
+static void Fill_Flags(PosixVertexBuffer9 &buffer, unsigned offset, unsigned size, unsigned char value,
+        RenderUInt32 flags)
 {
         void *pixels = NULL;
-        if (buffer.Lock(offset, size, &pixels, 0) != D3D_OK || pixels == NULL) {
+        if (buffer.Lock(offset, size, &pixels, flags) != D3D_OK || pixels == NULL) {
                 check(false, "a vertex buffer lock succeeded");
                 return;
         }
         memset(pixels, value, size != 0 ? size : buffer.storage().length());
         buffer.Unlock();
+}
+
+static void Fill(PosixVertexBuffer9 &buffer, unsigned offset, unsigned size, unsigned char value)
+{
+        Fill_Flags(buffer, offset, size, value, 0);
 }
 
 static GLuint Upload(GlesResources &resources, PosixVertexBuffer9 &buffer, GLenum usage)
@@ -273,6 +279,18 @@ static void Test_Partial_Update_Preserves_Untouched_Bytes()
         check(Upload(resources, *buffer, GL_STATIC_DRAW) == name, "the discard update reuses the name");
         check(WholeUploads == 1 && SubUploads == 0, "a discard update re-specifies the whole store");
         check(Bytes_Are(Stores[name], 0, 64, 0x44), "the discarded store contains the new image");
+
+        // NOOVERWRITE is the caller's promise that the dirty range is not in flight, so a referenced
+        // buffer may still be updated in place instead of being re-specified.
+        resources.Mark_Referenced(buffer->storage());
+        WholeUploads = SubUploads = 0;
+        Fill_Flags(*buffer, 16, 4, 0x55, D3DLOCK_NOOVERWRITE);
+        check(Upload(resources, *buffer, GL_STATIC_DRAW) == name, "the no-overwrite update reuses the name");
+        check(WholeUploads == 0 && SubUploads == 1,
+                "a referenced no-overwrite update is still glBufferSubData");
+        check(Bytes_Are(Stores[name], 16, 20, 0x55) && Bytes_Are(Stores[name], 12, 16, 0x44)
+                        && Bytes_Are(Stores[name], 20, 64, 0x44),
+                "and it changes only the promised range");
 
         buffer->Release();
         resources.Collect_Dead();

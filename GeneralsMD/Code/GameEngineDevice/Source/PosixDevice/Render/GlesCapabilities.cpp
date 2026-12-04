@@ -98,6 +98,10 @@ void Gles_Capabilities_Derive(const GlesCapabilityRaw &raw, GlesCapabilities &ou
 
         out.DrawElementsBaseVertex = raw.HasDrawElementsBaseVertex;
         out.TexParameterfv = raw.HasTexParameterfv;
+        // Border addressing is an extension: both the clamp enum and glSamplerParameterfv are
+        // needed, and the extension string alone is not proof of either.
+        out.BorderClamp = raw.HasSamplerParameterfv
+                && has_extension(raw.Extensions, "GL_EXT_texture_border_clamp");
         out.RequiredEntryPointsPresent = false;
 }
 
@@ -168,6 +172,7 @@ bool Gles_Capabilities_Query(const GlesApi &api, GlesCapabilities &out, std::str
         raw.HasDrawElementsBaseVertex = api.DrawElementsBaseVertex != NULL;
         raw.HasTexParameterfv = api.TexParameterfv != NULL;
         raw.HasSamplerParameterf = api.SamplerParameterf != NULL;
+        raw.HasSamplerParameterfv = api.SamplerParameterfv != NULL;
 
         GLint extensionCount = 0;
         api.GetIntegerv(GL_NUM_EXTENSIONS, &extensionCount);
@@ -215,12 +220,13 @@ std::string Gles_Capability_Line(const GlesCapabilities &caps)
         snprintf(line, sizeof(line),
                 "GLES %d.%d, %s / %s (%s), GLSL %s, texture=%d attribs=%d ubo=%d bindings=%d"
                 " units=%d vertex_units=%d draw_buffers=%d depth=%d stencil=%d samples=%d"
-                " s3tc=%s anisotropy=%s base_vertex=%s",
+                " s3tc=%s anisotropy=%s border_clamp=%s base_vertex=%s",
                 caps.Major, caps.Minor, caps.Vendor.c_str(), caps.Renderer.c_str(), caps.Version.c_str(),
                 caps.ShadingLanguage.c_str(), caps.MaxTextureSize, caps.MaxVertexAttribs,
                 caps.MaxUniformBlockSize, caps.MaxUniformBufferBindings, caps.MaxTextureImageUnits,
                 caps.MaxVertexTextureImageUnits, caps.MaxDrawBuffers, caps.DepthBits, caps.StencilBits,
-                caps.Samples, yes_no(caps.S3TC), yes_no(caps.Anisotropy), yes_no(caps.DrawElementsBaseVertex));
+                caps.Samples, yes_no(caps.S3TC), yes_no(caps.Anisotropy), yes_no(caps.BorderClamp),
+                yes_no(caps.DrawElementsBaseVertex));
         return std::string(line);
 }
 
@@ -253,9 +259,9 @@ std::string Gles_Capability_Report(const GlesCapabilities &caps)
                 yes_no(caps.Depth24), yes_no(caps.Depth24Stencil8));
         report += line;
         snprintf(line, sizeof(line),
-                "  s3tc=%s anisotropy=%s max_anisotropy=%d base_vertex=%s tex_parameterfv=%s"
-                " required_entry_points=%s compressed_formats=%u\n",
-                yes_no(caps.S3TC), yes_no(caps.Anisotropy), caps.MaxAnisotropy,
+                "  s3tc=%s anisotropy=%s max_anisotropy=%d border_clamp=%s base_vertex=%s"
+                " tex_parameterfv=%s required_entry_points=%s compressed_formats=%u\n",
+                yes_no(caps.S3TC), yes_no(caps.Anisotropy), caps.MaxAnisotropy, yes_no(caps.BorderClamp),
                 yes_no(caps.DrawElementsBaseVertex), yes_no(caps.TexParameterfv),
                 yes_no(caps.RequiredEntryPointsPresent), (unsigned)caps.CompressedFormats.size());
         report += line;

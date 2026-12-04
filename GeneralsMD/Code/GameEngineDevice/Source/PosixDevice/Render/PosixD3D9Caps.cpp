@@ -87,6 +87,13 @@ const RenderUInt32 TEXTURE_OP_CAPS =
 
 bool posixFormatSupported( RenderUInt32 usage, D3DRESOURCETYPE resource_type, D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+        // The GLES stage binder samples GL_TEXTURE_2D only.  The POSIX containers can still hold a
+        // cube or volume image on the CPU, but no draw can bind one, so advertising them would make
+        // the engine create resources the renderer refuses at draw time.
+        if (resource_type == D3DRTYPE_CUBETEXTURE || resource_type == D3DRTYPE_VOLUMETEXTURE)
+                return false;
+#endif
 	if (usage & D3DUSAGE_DEPTHSTENCIL)
 		return resource_type == D3DRTYPE_SURFACE && isDepthFormat( format );		// no depth textures: nothing samples depth
 	if (usage & D3DUSAGE_RENDERTARGET)
@@ -186,14 +193,22 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	caps->PrimitiveMiscCaps = D3DPMISCCAPS_COLORWRITEENABLE;
 	caps->RasterCaps = D3DPRASTERCAPS_DEPTHBIAS | D3DPRASTERCAPS_FOGRANGE;
 	caps->Caps2 = 0;																		// no gamma ramp: headless has no display, SDL none to set
+#ifdef ZH_RENDERER_GLES_ONLY
+        caps->TextureCaps = 0;                                                          // 2D textures only
+#else
 	caps->TextureCaps = D3DPTEXTURECAPS_CUBEMAP;					// no power-of-two restriction
+#endif
 	caps->TextureFilterCaps = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MINFANISOTROPIC | D3DPTFILTERCAPS_MIPFLINEAR
 		| D3DPTFILTERCAPS_MAGFLINEAR | D3DPTFILTERCAPS_MAGFANISOTROPIC;
 	caps->CubeTextureFilterCaps = caps->TextureFilterCaps;
 	caps->StretchRectFilterCaps = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
 	caps->MaxTextureWidth = 8192;
 	caps->MaxTextureHeight = 8192;
+#ifdef ZH_RENDERER_GLES_ONLY
+        caps->MaxVolumeExtent = 0;                                                      // no volume stages
+#else
 	caps->MaxVolumeExtent = 2048;
+#endif
 	caps->MaxTextureRepeat = 8192;
 	caps->MaxTextureAspectRatio = 0;										// none
 	caps->MaxAnisotropy = 16;

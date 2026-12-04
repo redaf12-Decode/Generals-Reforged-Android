@@ -86,10 +86,14 @@ public:
         /// `maxAnisotropy` is 1 unless the anisotropic extension is present and the stage asks for
         /// more; `lodBias` and `minLod` are applied only when non-zero.
         void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
-                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod);
+                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod, bool border = false,
+                const GLfloat *borderColour = NULL);
         /// The context's extension answer, set when the resources object is made and after a context
         /// loss.  A false answer leaves D3DSAMP_MAXANISOTROPY at its GLES default of 1.
         void Set_Anisotropic_Supported(bool supported) { AnisotropicSupported = supported; }
+        /// The context's GL_EXT_texture_border_clamp answer.  A false answer keeps a border address
+        /// mode refused instead of quietly turning it into clamp-to-edge.
+        void Set_Border_Clamp_Supported(bool supported) { BorderClampSupported = supported; }
         /// The four texels-a-texture-object parameters, set once when the object is made: what it samples
         /// as when no sampler is bound to its unit.
         void Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
@@ -164,6 +168,8 @@ private:
                 GLint MaxAnisotropy;
                 GLfloat LodBias;
                 GLfloat MinLod;
+                bool Border;
+                GLfloat BorderColour[4];
                 bool operator<(const SamplerKey &other) const
                 {
                         if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
@@ -172,7 +178,14 @@ private:
                         if (WrapT != other.WrapT) return WrapT < other.WrapT;
                         if (MaxAnisotropy != other.MaxAnisotropy) return MaxAnisotropy < other.MaxAnisotropy;
                         if (LodBias != other.LodBias) return LodBias < other.LodBias;
-                        return MinLod < other.MinLod;
+                        if (MinLod != other.MinLod) return MinLod < other.MinLod;
+                        if (Border != other.Border) return Border < other.Border;
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return BorderColour[i] < other.BorderColour[i];
+                                }
+                        }
+                        return false;
                 }
         };
         struct TextureEntry
@@ -238,6 +251,7 @@ private:
 
         GlesApi &Api;
         bool AnisotropicSupported;
+        bool BorderClampSupported;
         unsigned Capabilities;
         uint32_t Known;
 
@@ -300,6 +314,10 @@ bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
 bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
 bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
 bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
+/// The same, with GL_EXT_texture_border_clamp as an available answer for D3DTADDRESS_BORDER.
+bool Gles_Translate_AddressMode(RenderUInt32 address, bool borderClampSupported, GLenum &mode);
+/// D3DCOLOR (0xAARRGGBB) to the RGBA floats glSamplerParameterfv(GL_TEXTURE_BORDER_COLOR) takes.
+void Gles_Translate_Border_Colour(RenderUInt32 colour, GLfloat out[4]);
 bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
 /// D3D9's separate MINFILTER and MIPFILTER, as one GLES minification filter.  A texture whose chain
 /// stops at level 0 must pass D3DTEXF_NONE as `mipFilter`, even if the sampler asks for mips: D3D9

@@ -10,6 +10,7 @@
 GlesState::GlesState(GlesApi &api) :
         Api(api),
         AnisotropicSupported(false),
+        BorderClampSupported(false),
         Capabilities(0),
         Known(0),
         BlendSource(0),
@@ -528,7 +529,8 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
 }
 
 void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
-        GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod)
+        GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod, bool border,
+        const GLfloat *borderColour)
 {
         if (name == 0) {
                 // A stage with no texture samples nothing, so its sampler state decides nothing.
@@ -540,6 +542,9 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
                 // is 1, not a number GLES was asked for and ignored.
                 maxAnisotropy = 1;
         }
+        if (!BorderClampSupported || Api.SamplerParameterfv == NULL) {
+                border = false;
+        }
         SamplerKey key;
         key.MinFilter = minFilter;
         key.MagFilter = magFilter;
@@ -548,6 +553,10 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
         key.MaxAnisotropy = maxAnisotropy;
         key.LodBias = lodBias;
         key.MinLod = minLod;
+        key.Border = border;
+        for (int i = 0; i < 4; ++i) {
+                key.BorderColour[i] = border && borderColour != NULL ? borderColour[i] : 0.0f;
+        }
         GLuint sampler = 0;
         std::map<SamplerKey, GLuint>::iterator it = Samplers.find(key);
         if (it != Samplers.end()) {
@@ -569,6 +578,10 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
                 }
                 if (minLod > 0.0f && Api.SamplerParameterf != NULL) {
                         Api.SamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, minLod);
+                        ++parameterCalls;
+                }
+                if (border && Api.SamplerParameterfv != NULL) {
+                        Api.SamplerParameterfv(sampler, GL_TEXTURE_BORDER_COLOR, key.BorderColour);
                         ++parameterCalls;
                 }
                 Samplers[key] = sampler;
@@ -876,6 +889,23 @@ bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode)
         case D3DTADDRESS_CLAMP: mode = GL_CLAMP_TO_EDGE; return true;
         default: return false;
         }
+}
+
+bool Gles_Translate_AddressMode(RenderUInt32 address, bool borderClampSupported, GLenum &mode)
+{
+        if (address == D3DTADDRESS_BORDER && borderClampSupported) {
+                mode = GL_CLAMP_TO_BORDER_EXT;
+                return true;
+        }
+        return Gles_Translate_AddressMode(address, mode);
+}
+
+void Gles_Translate_Border_Colour(RenderUInt32 colour, GLfloat out[4])
+{
+        out[0] = (GLfloat)((colour >> 16) & 0xFF) / 255.0f;
+        out[1] = (GLfloat)((colour >> 8) & 0xFF) / 255.0f;
+        out[2] = (GLfloat)(colour & 0xFF) / 255.0f;
+        out[3] = (GLfloat)((colour >> 24) & 0xFF) / 255.0f;
 }
 
 bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode)

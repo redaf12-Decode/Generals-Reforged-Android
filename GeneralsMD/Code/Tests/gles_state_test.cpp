@@ -52,6 +52,7 @@ enum Call
         CALL_BindSampler,
         CALL_SamplerParameteri,
         CALL_SamplerParameterf,
+        CALL_SamplerParameterfv,
         CALL_DeleteSamplers,
         CALL_Count
 };
@@ -79,6 +80,7 @@ GLuint g_lastBindSamplerUnit, g_lastBindSamplerName;
 GLenum g_lastSamplerPname;
 GLint g_lastSamplerValue;
 GLfloat g_lastSamplerFloat;
+GLfloat g_lastBorderColour[4];
 GLenum g_lastBindBufferTarget;
 GLuint g_lastBindBufferName;
 GLint g_lastAttributeLocation;
@@ -208,6 +210,15 @@ void mock_SamplerParameterf(GLuint sampler, GLenum pname, GLfloat value)
         g_lastSamplerPname = pname;
         g_lastSamplerFloat = value;
 }
+void mock_SamplerParameterfv(GLuint sampler, GLenum pname, const GLfloat *value)
+{
+        note(CALL_SamplerParameterfv);
+        g_lastSamplerName = sampler;
+        g_lastSamplerPname = pname;
+        for (int i = 0; i < 4; ++i) {
+                g_lastBorderColour[i] = value[i];
+        }
+}
 void mock_DeleteSamplers(GLsizei, const GLuint *) { note(CALL_DeleteSamplers); }
 void mock_EnableVertexAttribArray(GLuint) {}
 void mock_DisableVertexAttribArray(GLuint) {}
@@ -266,6 +277,7 @@ GlesApi mock_api()
         api.BindSampler = mock_BindSampler;
         api.SamplerParameteri = mock_SamplerParameteri;
         api.SamplerParameterf = mock_SamplerParameterf;
+        api.SamplerParameterfv = mock_SamplerParameterfv;
         api.DeleteSamplers = mock_DeleteSamplers;
         api.EnableVertexAttribArray = mock_EnableVertexAttribArray;
         api.DisableVertexAttribArray = mock_DisableVertexAttribArray;
@@ -668,6 +680,13 @@ void test_state_translation()
                         "every D3D blend factor maps to its GLES factor");
         }
         expect_true(!Gles_Translate_AddressMode(D3DTADDRESS_BORDER, value), "border addressing is refused");
+        expect_true(Gles_Translate_AddressMode(D3DTADDRESS_BORDER, true, value)
+                        && value == GL_CLAMP_TO_BORDER_EXT,
+                "and is translated when GL_EXT_texture_border_clamp is present");
+        GLfloat borderColour[4];
+        Gles_Translate_Border_Colour(0x80402010u, borderColour);
+        expect_true(borderColour[0] > 0.2509f && borderColour[0] < 0.2510f, "border red is the D3D red byte");
+        expect_true(borderColour[3] > 0.5019f && borderColour[3] < 0.5020f, "border alpha is the D3D alpha byte");
         expect_true(Gles_Translate_AddressMode(D3DTADDRESS_CLAMP, value) && value == GL_CLAMP_TO_EDGE,
                 "clamp addressing is translated");
         expect_true(Gles_Translate_TextureFilter(D3DTEXF_LINEAR, true, value) && value == GL_LINEAR_MIPMAP_LINEAR,
@@ -700,6 +719,28 @@ void test_state_translation()
         expect((unsigned)Gles_Translate_Anisotropy(64, true), 16, "and is capped at sixteen");
         const RenderUInt32 half = 0x3f000000u;
         expect_true(Gles_Translate_LodBias(half) == 0.5f, "a D3D float LOD bias is read from its bits");
+}
+
+void test_border_sampler()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.Set_Border_Clamp_Supported(true);
+        const GLfloat colour[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
+        state.TextureParameters(0, 7, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_BORDER_EXT, GL_CLAMP_TO_BORDER_EXT,
+                1, 0.0f, 0.0f, true, colour);
+        expect(calls(CALL_SamplerParameterfv), 1, "a border sampler sends the border colour");
+        expect_true(g_lastSamplerPname == GL_TEXTURE_BORDER_COLOR, "through GL_TEXTURE_BORDER_COLOR");
+        expect_true(g_lastBorderColour[0] == 0.25f && g_lastBorderColour[1] == 0.5f
+                        && g_lastBorderColour[2] == 0.75f && g_lastBorderColour[3] == 1.0f,
+                "with the D3D colour converted to RGBA");
+
+        reset_counters();
+        state.Set_Border_Clamp_Supported(false);
+        state.TextureParameters(0, 8, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE,
+                1, 0.0f, 0.0f, true, colour);
+        expect(calls(CALL_SamplerParameterfv), 0, "without the extension no border parameter is sent");
 }
 
 void test_anisotropic_and_lod_sampler()
@@ -738,6 +779,7 @@ int main()
         test_blend_factor_state();
         test_state_translation();
         test_anisotropic_and_lod_sampler();
+        test_border_sampler();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

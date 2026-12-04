@@ -380,6 +380,36 @@ void test_the_mip_plan_for_non_power_of_two_sizes()
                 "a 1x1 autogen texture has nothing to generate");
 }
 
+void test_the_render_target_storage_is_shader_rgba()
+{
+        Gles_Texture_Storage storage;
+        std::string refusal;
+
+        expect(Gles_Target_Storage_Of(D3DFMT_A8R8G8B8, storage, refusal), "A8R8G8B8 is a target");
+        expect(storage.Internal == GL_RGBA8 && storage.External == GL_RGBA,
+                "whose shader RGBA is stored as RGBA8");
+        expect(!storage.Swizzle && !storage.Repack && !storage.Compressed,
+                "with no upload swizzle or repack: the framebuffer wrote logical RGBA");
+
+        expect(Gles_Target_Storage_Of(D3DFMT_R5G6B5, storage, refusal), "R5G6B5 is a target");
+        expect(storage.Internal == GL_RGB565, "and keeps its 565 channel widths");
+        expect(!storage.Swizzle, "with no swizzle");
+
+        expect(Gles_Target_Storage_Of(D3DFMT_A1R5G5B5, storage, refusal), "A1R5G5B5 is a target");
+        expect(storage.Internal == GL_RGB5_A1 && !storage.Repack,
+                "whose shader RGBA is stored as RGB5_A1 without the upload repack");
+
+        expect(Gles_Target_Storage_Of(D3DFMT_A4R4G4B4, storage, refusal), "A4R4G4B4 is a target");
+        expect(storage.Internal == GL_RGBA4 && !storage.Swizzle,
+                "whose shader RGBA is stored as RGBA4 without the upload swizzle");
+
+        expect(!Gles_Target_Storage_Of(D3DFMT_DXT1, storage, refusal),
+                "a compressed format is not a colour attachment");
+        expect(!refusal.empty(), "and the refusal says why");
+        expect(!Gles_Target_Storage_Of(D3DFMT_L8, storage, refusal),
+                "an eight-bit luminance format is not a colour attachment either");
+}
+
 void test_the_extension_list()
 {
         const char *list = "GL_EXT_texture_compression_s3tc GL_OES_texture_3D GL_EXT_texture_filter_anisotropic";
@@ -405,6 +435,7 @@ int main()
         test_the_row_plan();
         test_the_mip_plan_for_non_power_of_two_sizes();
         test_the_dxt_decoder();
+        test_the_render_target_storage_is_shader_rgba();
         test_the_extension_list();
 
         if (g_failures != 0) {

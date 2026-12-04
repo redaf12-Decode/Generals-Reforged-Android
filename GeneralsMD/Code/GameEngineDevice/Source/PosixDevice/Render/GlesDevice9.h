@@ -64,6 +64,18 @@ public:
         /// Not a frame counter - see GlesMilestones for what each number is and is not.
         const GlesMilestones &Start_Milestones() const { return Milestones; }
 
+        /// The adapter's D3D9 caps, clamped to what this context actually exposes.  The adapter
+        /// cannot know the context's limits; this device can, so the engine never creates a texture
+        /// the GLES implementation will refuse at upload.
+        RenderResult GetDeviceCaps(D3DCAPS9 *caps) override;
+        RenderResult CreateTexture(unsigned int width, unsigned int height, unsigned int levels, RenderUInt32 usage,
+                D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared) override;
+        RenderResult CreateRenderTarget(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable,
+                IDirect3DSurface9 **surface, void **shared) override;
+        RenderResult CreateDepthStencilSurface(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard,
+                IDirect3DSurface9 **surface, void **shared) override;
         RenderResult Gpu_Draw(const DrawCall &call) override;
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
@@ -84,6 +96,8 @@ public:
 
 private:
         bool Bind_Target(std::string &refusal);
+        /// Applies the context's capability record to the resource registry and the state cache.
+        void Apply_Context_Capabilities();
         void Apply_State();
         void Apply_Scissor_State();
         /// A newly made private depth renderbuffer starts undefined.  D3D9's shared depth surface does

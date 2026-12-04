@@ -230,6 +230,46 @@ bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &
         }
 }
 
+bool Gles_Target_Storage_Of(D3DFORMAT format, Gles_Texture_Storage &storage, std::string &refusal)
+{
+        storage = Gles_Texture_Storage();
+        switch (format) {
+        case D3DFMT_A8R8G8B8:
+        case D3DFMT_X8R8G8B8:
+        case D3DFMT_A8B8G8R8:
+        case D3DFMT_X8B8G8R8:
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
+                return true;
+        case D3DFMT_R5G6B5:
+                storage.Internal = GL_RGB565;
+                storage.External = GL_RGB;
+                storage.Type = GL_UNSIGNED_SHORT_5_6_5;
+                return true;
+        case D3DFMT_A1R5G5B5:
+        case D3DFMT_X1R5G5B5:
+                storage.Internal = GL_RGB5_A1;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_SHORT_5_5_5_1;
+                return true;
+        case D3DFMT_A4R4G4B4:
+        case D3DFMT_X4R4G4B4:
+                storage.Internal = GL_RGBA4;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_SHORT_4_4_4_4;
+                return true;
+        default: {
+                char reason[128];
+                snprintf(reason, sizeof(reason),
+                        "a render-target format the GLES backend does not store (D3DFMT 0x%08x)",
+                        (unsigned)format);
+                refusal = reason;
+                return false;
+        }
+        }
+}
+
 bool Gles_Texture_Row_Plan_Of(D3DFORMAT format, unsigned width, unsigned height, unsigned sourcePitch,
         size_t sourceBytes, Gles_Texture_Row_Plan &plan, std::string &refusal)
 {

@@ -679,9 +679,13 @@ RenderResult PosixBufferStorage::lock( unsigned int offset, unsigned int size, v
 		// or no-overwrite lock only makes the locked bytes new.
 		if ((flags & D3DLOCK_DISCARD) != 0) {
 			m_discarded = true;
+			m_nooverwrite = false;
 			m_dirtyBegin = 0;
 			m_dirtyEnd = length;
 		} else {
+			// A plain lock may overwrite bytes an in-flight draw reads; only a NOOVERWRITE
+			// lock keeps the in-place-update permission after the buffer has been referenced.
+			m_nooverwrite = (flags & D3DLOCK_NOOVERWRITE) != 0;
 			mark_dirty( offset, size != 0 ? size : length - offset );
 		}
 	}

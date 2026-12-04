@@ -56,6 +56,7 @@ struct GlesCapabilityRaw
         bool HasDrawElementsBaseVertex;
         bool HasTexParameterfv;
         bool HasSamplerParameterf;
+        bool HasSamplerParameterfv;
 
         std::string Extensions;
         std::vector<unsigned> CompressedFormats;
@@ -93,6 +94,7 @@ struct GlesCapabilities
         bool Anisotropy;
         bool DrawElementsBaseVertex;
         bool TexParameterfv;
+        bool BorderClamp;
         bool RequiredEntryPointsPresent;
 
         std::string Extensions;

@@ -37,6 +37,8 @@ struct GlesStageSampler
         GLint MaxAnisotropy = 1;
         GLfloat LodBias = 0.0f;
         GLfloat MinLod = 0.0f;
+        bool Border = false;
+        GLfloat BorderColour[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 /// Where phase B sends its calls: the device over GlesState, a test over a recording array.

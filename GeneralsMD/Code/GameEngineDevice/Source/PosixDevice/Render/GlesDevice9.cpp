@@ -606,7 +606,7 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         Shaders->Set_Profiling(Profiler.Enabled());
         Shaders->Set_Build_Reporter(&GlesDevice9::Build_Reported, this);
         Resources = new GlesResources(Gl.Api(), State);
-        State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+        Apply_Context_Capabilities();
         Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
@@ -625,6 +625,92 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         }
         Report_Frame_Target();
         return D3D_OK;
+}
+
+void GlesDevice9::Apply_Context_Capabilities()
+{
+        if (Resources == NULL) {
+                return;
+        }
+        if (Gl.CapabilitiesValid()) {
+                const GlesCapabilities &caps = Gl.Capabilities();
+                Resources->Set_Capabilities(caps.S3TC, caps.Anisotropy, caps.MaxAnisotropy, caps.BorderClamp,
+                        caps.MaxTextureSize > 0 ? (unsigned)caps.MaxTextureSize : 0,
+                        caps.MaxRenderbufferSize > 0 ? (unsigned)caps.MaxRenderbufferSize : 0);
+        }
+        State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+        State.Set_Border_Clamp_Supported(Resources->Border_Clamp_Textures());
+}
+
+RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
+{
+        RenderResult result = PosixDevice9::GetDeviceCaps(caps);
+        if (result != D3D_OK || caps == NULL || !Gl.CapabilitiesValid()) {
+                return result;
+        }
+        const GlesCapabilities &actual = Gl.Capabilities();
+        if (actual.MaxTextureSize > 0) {
+                caps->MaxTextureWidth = (RenderUInt32)actual.MaxTextureSize;
+                caps->MaxTextureHeight = (RenderUInt32)actual.MaxTextureSize;
+                caps->MaxTextureRepeat = (RenderUInt32)actual.MaxTextureSize;
+        }
+        // The GLES stage binder samples 2D textures only; the CPU cube/volume containers cannot be
+        // attached to a stage, so the device must not claim them.
+        caps->TextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
+        caps->MaxVolumeExtent = 0;
+        caps->MaxAnisotropy = (actual.Anisotropy && actual.MaxAnisotropy > 1)
+                ? (RenderUInt32)actual.MaxAnisotropy : 1;
+        if (actual.MaxTextureImageUnits > 0) {
+                if (caps->MaxTextureBlendStages > (RenderUInt32)actual.MaxTextureImageUnits) {
+                        caps->MaxTextureBlendStages = (RenderUInt32)actual.MaxTextureImageUnits;
+                }
+                if (caps->MaxSimultaneousTextures > (RenderUInt32)actual.MaxTextureImageUnits) {
+                        caps->MaxSimultaneousTextures = (RenderUInt32)actual.MaxTextureImageUnits;
+                }
+        }
+        return result;
+}
+
+RenderResult GlesDevice9::CreateTexture(unsigned int width, unsigned int height, unsigned int levels,
+        RenderUInt32 usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared)
+{
+        if (Gl.CapabilitiesValid() && texture != NULL) {
+                const int limit = Gl.Capabilities().MaxTextureSize;
+                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateTexture(width, height, levels, usage, format, pool, texture, shared);
+}
+
+RenderResult GlesDevice9::CreateRenderTarget(unsigned int width, unsigned int height, D3DFORMAT format,
+        D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable, IDirect3DSurface9 **surface,
+        void **shared)
+{
+        if (Gl.CapabilitiesValid() && surface != NULL) {
+                const int limit = Gl.Capabilities().MaxTextureSize;
+                const int rbLimit = Gl.Capabilities().MaxRenderbufferSize;
+                if ((limit > 0 && (width > (unsigned)limit || height > (unsigned)limit))
+                        || (rbLimit > 0 && (width > (unsigned)rbLimit || height > (unsigned)rbLimit))) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateRenderTarget(width, height, format, multisample, quality, lockable, surface,
+                shared);
+}
+
+RenderResult GlesDevice9::CreateDepthStencilSurface(unsigned int width, unsigned int height, D3DFORMAT format,
+        D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard, IDirect3DSurface9 **surface,
+        void **shared)
+{
+        if (Gl.CapabilitiesValid() && surface != NULL) {
+                const int limit = Gl.Capabilities().MaxRenderbufferSize;
+                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateDepthStencilSurface(width, height, format, multisample, quality, discard,
+                surface, shared);
 }
 
 void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
@@ -949,7 +1035,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         if (Resources != NULL) {
                 Resources->Release_All();
                 Resources->Refresh_Extensions();
-                State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+                Apply_Context_Capabilities();
         }
         SamplerProgram = 0;
         VertexReferenced = PixelReferenced = false;
@@ -1095,14 +1181,35 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         }
         Release_Back_Target();
         GlesApi &api = Gl.Api();
+        if (Resources != NULL) {
+                std::string sizeRefusal;
+                if (!Resources->Target_Size_Allowed(FrameWidth, FrameHeight, sizeRefusal)) {
+                        if (refusal != NULL) *refusal = sizeRefusal;
+                        return 0;
+                }
+        }
         api.GenTextures(1, &BackTargetColour);
         if (BackTargetColour == 0) {
                 if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer colour texture";
                 return 0;
         }
         State.BindTexture2D(0, BackTargetColour);
+        GlesResources::Drain_Gpu_Errors(api, "back-buffer colour allocation");
         api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)FrameWidth, (GLsizei)FrameHeight, 0, GL_RGBA,
                 GL_UNSIGNED_BYTE, NULL);
+        if (api.GetError != NULL) {
+                const GLenum error = api.GetError();
+                if (error != GL_NO_ERROR) {
+                        if (refusal != NULL) {
+                                char why[160];
+                                snprintf(why, sizeof(why), "the back-buffer colour allocation failed "
+                                        "(GL error 0x%04x)", (unsigned)error);
+                                *refusal = why;
+                        }
+                        Release_Back_Target();
+                        return 0;
+                }
+        }
         api.GenFramebuffers(1, &BackTarget);
         if (BackTarget == 0) {
                 if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer framebuffer";
@@ -1804,7 +1911,8 @@ struct Device_Texture_Units : GlesTextureUnits
                         return;
                 }
                 State.TextureParameters(unit, name, sampler.MinFilter, sampler.MagFilter, sampler.WrapS,
-                        sampler.WrapT, sampler.MaxAnisotropy, sampler.LodBias, sampler.MinLod);
+                        sampler.WrapT, sampler.MaxAnisotropy, sampler.LodBias, sampler.MinLod,
+                        sampler.Border, sampler.BorderColour);
         }
         GlesState &State;
 };
@@ -1870,13 +1978,18 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
                         Report_Unsupported("a sampler mag filter with no GLES equivalent");
                 }
-                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], wrapS)) {
-                        Report_Unsupported("a border or mirror-once U address mode (GLES core has neither)");
+                const bool borderClamp = Resources->Border_Clamp_Textures();
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], borderClamp, wrapS)) {
+                        Report_Unsupported("a border or mirror-once U address mode (no GLES equivalent)");
                         wrapS = GL_CLAMP_TO_EDGE;
                 }
-                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], wrapT)) {
-                        Report_Unsupported("a border or mirror-once V address mode (GLES core has neither)");
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], borderClamp, wrapT)) {
+                        Report_Unsupported("a border or mirror-once V address mode (no GLES equivalent)");
                         wrapT = GL_CLAMP_TO_EDGE;
+                }
+                parameters.Border = wrapS == GL_CLAMP_TO_BORDER_EXT || wrapT == GL_CLAMP_TO_BORDER_EXT;
+                if (parameters.Border) {
+                        Gles_Translate_Border_Colour(sampler[D3DSAMP_BORDERCOLOR], parameters.BorderColour);
                 }
                 parameters.MinFilter = (GLint)minFilter;
                 parameters.MagFilter = (GLint)magFilter;
@@ -1889,6 +2002,9 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 }
                 parameters.MaxAnisotropy = Gles_Translate_Anisotropy(requestedAnisotropy,
                         Resources->Anisotropic_Textures());
+                if (parameters.MaxAnisotropy > Resources->Max_Anisotropy()) {
+                        parameters.MaxAnisotropy = Resources->Max_Anisotropy();
+                }
                 parameters.LodBias = Gles_Translate_LodBias(sampler[D3DSAMP_MIPMAPLODBIAS]);
                 RenderUInt32 maxMipLevel = sampler[D3DSAMP_MAXMIPLEVEL];
                 if (sampledLevels != 0 && maxMipLevel >= sampledLevels) {

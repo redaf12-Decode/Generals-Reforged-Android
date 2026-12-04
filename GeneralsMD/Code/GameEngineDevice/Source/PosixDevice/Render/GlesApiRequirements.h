@@ -97,6 +97,7 @@
         X(BindSampler, "glBindSampler") \
         X(SamplerParameteri, "glSamplerParameteri") \
         X(SamplerParameterf, "glSamplerParameterf") \
+        X(SamplerParameterfv, "glSamplerParameterfv") \
         X(GenFramebuffers, "glGenFramebuffers") \
         X(BindFramebuffer, "glBindFramebuffer") \
         X(FramebufferTexture2D, "glFramebufferTexture2D") \

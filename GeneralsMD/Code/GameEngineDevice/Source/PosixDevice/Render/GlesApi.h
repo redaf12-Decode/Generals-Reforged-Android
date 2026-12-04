@@ -244,6 +244,7 @@ typedef void GLvoid;
 #define GL_NUM_COMPRESSED_TEXTURE_FORMATS 0x86A2
 #define GL_COMPRESSED_TEXTURE_FORMATS 0x86A3
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#define GL_CLAMP_TO_BORDER_EXT 0x812D
 
 #define GL_VENDOR 0x1F00
 #define GL_RENDERER 0x1F01
@@ -362,6 +363,7 @@ struct GlesApi
         void (*BindSampler)(GLuint, GLuint);
         void (*SamplerParameteri)(GLuint, GLenum, GLint);
         void (*SamplerParameterf)(GLuint, GLenum, GLfloat);
+        void (*SamplerParameterfv)(GLuint, GLenum, const GLfloat *);
 
         // Framebuffers
         void (*GenFramebuffers)(GLsizei, GLuint *);

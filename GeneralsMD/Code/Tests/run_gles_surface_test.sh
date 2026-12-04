@@ -19,6 +19,7 @@ DEVICE_HEADER="$RENDER/GlesDevice9.h"
 API="$RENDER/GlesApi.cpp"
 API_REQUIREMENTS="$RENDER/GlesApiRequirements.h"
 RESOURCES="$RENDER/GlesResources.cpp"
+TEXTURE="$RENDER/GlesTexture.cpp"
 
 fail()
 {
@@ -38,10 +39,10 @@ ok()
 rm -f /tmp/gles_surface_selfcheck.$$
 ok "the four orientations and the rotated viewport/scissor rules"
 
-python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$API_REQUIREMENTS" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
+python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$API_REQUIREMENTS" "$SDL_ENGINE" "$RESOURCES" "$TEXTURE" <<'PY' || exit 1
 import sys
 
-context, context_header, device, device_header, api, api_requirements, sdl_engine, resources = (
+context, context_header, device, device_header, api, api_requirements, sdl_engine, resources, texture = (
         open(path, encoding="utf-8").read() for path in sys.argv[1:])
 
 def require(text, needle, what):
@@ -93,6 +94,11 @@ require(device, "SurfaceRotationApplies = false", "render targets are not surfac
 require(device, "srcLeft = std::max(0, std::min(srcLeft", "the present source is clamped")
 require(device, "dstLeft = std::max(0, std::min(dstLeft", "the present destination is clamped")
 require(device, "GL_RGBA8", "the internal RGBA8 back-buffer target")
+require(resources, "Gles_Target_Storage_Of(first.format()", "render targets choose shader RGBA storage")
+require(resources, "Target_Size_Allowed(width, height", "targets check the context size limits")
+require(device, "MaxRenderbufferSize", "device caps expose the renderbuffer limit")
+require(device, "CreateRenderTarget", "the device checks target creation limits")
+require(texture, "Gles_Target_Storage_Of", "the target storage rule is a texture-layer function")
 require(resources, "Depths.find", "depth resources are looked up by surface identity")
 require(resources, "Gles_Depth_Key_Of(depthSurface, width, height)",
         "the depth key is the surface plus the target size it is attached to")

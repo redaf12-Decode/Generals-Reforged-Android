@@ -36,6 +36,7 @@ const GLint kCompressedFormats[] = {
 const char *kExtensions[] = {
         "GL_EXT_texture_compression_s3tc",
         "GL_EXT_texture_filter_anisotropic",
+        "GL_EXT_texture_border_clamp",
 };
 
 void fake_get_integer(GLenum name, GLint *value)
@@ -57,7 +58,7 @@ void fake_get_integer(GLenum name, GLint *value)
         case GL_DEPTH_BITS: *value = 24; break;
         case GL_STENCIL_BITS: *value = 8; break;
         case GL_SAMPLES: *value = 0; break;
-        case GL_NUM_EXTENSIONS: *value = 2; break;
+        case GL_NUM_EXTENSIONS: *value = 3; break;
         case GL_NUM_COMPRESSED_TEXTURE_FORMATS: *value = 3; break;
         case GL_COMPRESSED_TEXTURE_FORMATS:
                 memcpy(value, kCompressedFormats, sizeof(kCompressedFormats));
@@ -76,14 +77,15 @@ const GLubyte *fake_get_string(GLenum name)
         case GL_SHADING_LANGUAGE_VERSION: return reinterpret_cast<const GLubyte *>("OpenGL ES GLSL ES 3.10");
         case GL_EXTENSIONS:
                 return reinterpret_cast<const GLubyte *>(
-                        "GL_EXT_texture_compression_s3tc GL_EXT_texture_filter_anisotropic");
+                        "GL_EXT_texture_compression_s3tc GL_EXT_texture_filter_anisotropic "
+                        "GL_EXT_texture_border_clamp");
         default: return NULL;
         }
 }
 
 const GLubyte *fake_get_string_i(GLenum name, GLuint index)
 {
-        if (name == GL_EXTENSIONS && index < 2) {
+        if (name == GL_EXTENSIONS && index < 3) {
                 return reinterpret_cast<const GLubyte *>(kExtensions[index]);
         }
         return NULL;
@@ -123,7 +125,9 @@ GlesCapabilityRaw capable_raw()
         raw.HasDrawElementsBaseVertex = true;
         raw.HasTexParameterfv = true;
         raw.HasSamplerParameterf = true;
-        raw.Extensions = "GL_EXT_texture_compression_s3tc GL_EXT_texture_filter_anisotropic";
+        raw.HasSamplerParameterfv = true;
+        raw.Extensions = "GL_EXT_texture_compression_s3tc GL_EXT_texture_filter_anisotropic "
+                "GL_EXT_texture_border_clamp";
         raw.CompressedFormats.push_back(GL_COMPRESSED_RGB_S3TC_DXT1_EXT);
         raw.CompressedFormats.push_back(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT);
         raw.CompressedFormats.push_back(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT);
@@ -143,6 +147,7 @@ int main()
                 check(caps.Anisotropy, "anisotropy requires extension, sampler entry point and max > 1");
                 check(caps.DrawElementsBaseVertex, "base vertex follows the entry point");
                 check(caps.TexParameterfv, "tex parameterfv follows the entry point");
+                check(caps.BorderClamp, "border clamp requires the extension and glSamplerParameterfv");
                 check(caps.MaxTextureSize == 16384, "max texture is copied");
         }
 
@@ -188,6 +193,7 @@ int main()
                 check(caps.S3TC, "query derives S3TC from the fake driver");
                 check(caps.Anisotropy, "query derives anisotropy from the fake driver");
                 check(caps.DrawElementsBaseVertex, "query reports the optional base-vertex entry point");
+                check(caps.BorderClamp, "query reports border clamp from the fake driver");
                 check(caps.CompressedFormats.size() == 3, "query reads the compressed format list");
                 check(caps.RequiredEntryPointsPresent, "query marks the required table complete");
         }
@@ -233,6 +239,7 @@ int main()
                 check(report.find("depth24_stencil8=yes") != std::string::npos, "report has depth/stencil");
                 check(report.find("s3tc=yes") != std::string::npos, "report has S3TC");
                 check(report.find("anisotropy=yes") != std::string::npos, "report has anisotropy");
+                check(report.find("border_clamp=yes") != std::string::npos, "report has border clamp");
                 const std::string line = Gles_Capability_Line(caps);
                 check(line.find("GLES 3.1") != std::string::npos, "line has the version");
                 check(line.find("base_vertex=yes") != std::string::npos, "line has base vertex");
