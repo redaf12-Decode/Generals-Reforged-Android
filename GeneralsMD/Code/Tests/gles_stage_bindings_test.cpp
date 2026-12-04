@@ -170,6 +170,22 @@ int main()
                 check(units.Bound[2] == 300, "unit 2 holds stage 2");
         }
 
+        // --- sparse engine sampler locations keep their own units ---------------------------------
+        {
+                RecordingUnits units;
+                units.Bound[1] = 999;   // a previous program's texture on an unused unit
+                GlesStageBindings bindings;
+                bindings.Clear();
+                bindings.Set(0, 100, Sampler(0x2600));
+                bindings.Set(2, 200, Sampler(0x2602));
+                bindings.Set(7, 700, Sampler(0x2607));
+                bindings.Apply(units);
+                check(units.Bound[0] == 100, "sparse engine stages: unit 0 holds its texture");
+                check(units.Bound[2] == 200, "sparse engine stages: unit 2 holds its texture");
+                check(units.Bound[7] == 700, "sparse engine stages: unit 7 holds its texture");
+                check(units.Bound[1] == 999, "sparse engine stages leave an unused unit alone");
+        }
+
         // --- the record is bounded, and a draw that fills it is still ordered ---------------------
         {
                 StageSource sources[GlesStageBindings::MAXIMUM_STAGES + 4];

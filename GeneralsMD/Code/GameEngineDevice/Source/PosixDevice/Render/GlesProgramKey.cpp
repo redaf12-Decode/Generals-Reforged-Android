@@ -243,6 +243,9 @@ void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelin
         }
         if (enginePixel) {
                 put_u32(key, (unsigned)pixelEngine);
+                // The GLES engine-pixel text marks the colour inputs flat when the fixed vertex half
+                // provokes, so the interpolation is part of the program identity.
+                put_flag(key, combiner.FlatShading);
                 put_pipeline(key, combiner.PixelPipeline, true);
         } else {
                 put_combiner_description(key, combiner);

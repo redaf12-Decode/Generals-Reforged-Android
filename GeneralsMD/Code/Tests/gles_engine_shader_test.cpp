@@ -14,6 +14,9 @@
 
 #include "engineshader.h"
 #include "ffshader.h"
+#include "SdlConstants.h"
+
+#include <cstddef>
 
 #include <cstdio>
 #include <cstring>
@@ -123,6 +126,15 @@ int main(int argc, char **argv)
                                 "the pixel fog input is at location 10");
                         Check(!Contains(pixel, ", space"), "no SDL3 register space reaches the GLES text");
                         Check(!Contains(pixel, "// SDL3 slot"), "no SDL3 sampler plan reaches the GLES text");
+                        // GLES cannot fill the D3D11-only shadow, smoke or scene-depth fields.  The
+                        // transcription must not declare them and leave them zero.
+                        Check(!Contains(pixel, "ShadowMap"), "no sun-shadow sampler reaches the GLES text");
+                        Check(!Contains(pixel, "SceneDepth"), "no scene-depth sampler reaches the GLES text");
+                        Check(!Contains(pixel, "WorldFromClip"), "no scene reconstruction matrix reaches the GLES text");
+                        Check(!Contains(pixel, "VolumeParameters"), "no smoke constants reach the GLES text");
+                        Check(Contains(pixel, "float4 TextureFactor;"), "the device-fillable prefix is declared");
+                        Check(Contains(pixel, "float4 FogColour;"), "the fog constant is declared");
+                        Check(Contains(pixel, "float4 AlphaReference;"), "the alpha reference is declared");
                         Check(Write(folder, File_Name(program, "frag.hlsl"), pixel),
                                 "the pixel program was written");
                 }
@@ -130,6 +142,42 @@ int main(int argc, char **argv)
 
         Check(vertex_programs == 2, "exactly two engine vertex programs were written");
         Check(pixel_programs == 14, "exactly fourteen engine pixel programs were written");
+
+        // The CPU block the device uploads and the HLSL block the generators declare must agree.
+        Check(offsetof(SdlPixelConstants, TextureFactor) == 0, "TextureFactor is the first pixel field");
+        Check(offsetof(SdlPixelConstants, FogColour) == 16, "FogColour follows TextureFactor");
+        Check(offsetof(SdlPixelConstants, AlphaReference) == 32, "AlphaReference closes the prefix");
+        Check(sizeof(SdlPixelConstants) == 48, "the GLES pixel block is three float4s");
+        Check(offsetof(SdlEnginePixelConstants, ShadowFromClip) == 13 * 16,
+                "the extended block keeps the D3D11 shadow offset");
+        Check(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16,
+                "the extended block keeps the draw-effect offset");
+
+        // A fixed vertex half with D3DSHADE_FLAT writes flat colour varyings.  The engine pixel
+        // half must declare the same interpolation or the pair does not link.
+        {
+                std::string flat;
+                const bool written = EngineShader_Pixel_Program(ENGINE_SHADER_TERRAIN, pipeline, flat,
+                        COMBINER_SHADER_TARGET_GLES, false, true);
+                Check(written, "an engine pixel program can be generated for a flat vertex half");
+                Check(Contains(flat, "nointerpolation float4 Diffuse"),
+                        "flat shading marks the diffuse input");
+                Check(Contains(flat, "nointerpolation float4 Specular"),
+                        "flat shading marks the specular input");
+                Check(Write(folder, File_Name(ENGINE_SHADER_TERRAIN, "flat.frag.hlsl"), flat),
+                        "the flat pixel variant was written");
+        }
+
+        // Terrain relight reads a terrain-height texture and WorldFromClip, neither of which the
+        // GLES device uploads.  It must be refused, not compiled into a zero-valued program.
+        {
+                PixelPipelineDescription relight = pipeline;
+                relight.TerrainRelight = true;
+                std::string refused;
+                Check(!EngineShader_Pixel_Program(ENGINE_SHADER_TERRAIN, relight, refused,
+                        COMBINER_SHADER_TARGET_GLES),
+                        "terrain relight is refused on GLES");
+        }
 
         if (Failures != 0) {
                 std::printf("FAIL %d engine shader checks\n", Failures);

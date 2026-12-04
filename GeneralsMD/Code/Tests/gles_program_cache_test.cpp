@@ -296,6 +296,12 @@ void test_engine_halves_ignore_the_description()
         changed.PixelPipeline.AlphaTestEnabled = false;
         Gles_Program_Key(enginePixelChanged, -1, clean, 5, changed);
         expect_true(enginePixel != enginePixelChanged, "an engine pixel program carries its pipeline");
+
+        changed = combiner;
+        changed.FlatShading = true;
+        Gles_Program_Key(enginePixelChanged, -1, clean, 5, changed);
+        expect_true(enginePixel != enginePixelChanged,
+                "an engine pixel program carries the flat-interpolation variant");
 }
 
 void test_the_four_kinds_are_distinct()

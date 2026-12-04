@@ -1886,10 +1886,10 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                 const void *data = (const void *)&pixel;
                 size_t bytes = sizeof(SdlPixelConstants);
                 if (engine_pixel) {
-                        // The engine's HLSL declares CombinerConstants as the fixed-function prefix
-                        // followed by the D3D11-only lighting and shadow fields.  Only the prefix has
-                        // a device-side source; the rest is zero, never the raw c0..c95 bank, whose
-                        // layout is unrelated to the block.
+                        // The GLES engine-pixel HLSL declares only the fixed CombinerConstants
+                        // prefix.  Keep the zero fill so a driver that reports a larger block still
+                        // gets a complete upload, and never substitute the raw c0..c95 bank, whose
+                        // layout is unrelated to this block.
                         EnginePixelBlock.assign(program.PixelBlockBytes, 0);
                         const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
                                 ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();

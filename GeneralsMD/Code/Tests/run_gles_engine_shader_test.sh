@@ -62,6 +62,11 @@ grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
 grep -q 'SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP' "$WW/WW3D2/sdl3shadercompile.cpp" \
     || fail "SPIRV-Cross still emits mediump as the default float precision"
 
+echo "== the program report names the engine shader and the refused reason"
+grep -q 'engine=%s|%s' "$RENDER/GlesShaders.cpp" || fail "the program report does not name the engine shader"
+grep -q 'GetAttribLocation' "$RENDER/GlesShaders.cpp" || fail "the program report does not introspect attribute locations"
+grep -q 'refused.Refusal' "$RENDER/GlesShaders.cpp" || fail "the refusal report does not carry its reason"
+
 echo "== every generated HLSL program compiles to SPIR-V, translates, and compiles as GLSL ES 3.10"
 COUNT=0
 for source in "$OUT"/*.vert.hlsl "$OUT"/*.frag.hlsl; do
@@ -91,6 +96,11 @@ for source in "$OUT"/*.vert.hlsl "$OUT"/*.frag.hlsl; do
 done
 [ "$COUNT" -ge 16 ] || fail "only $COUNT engine programs reached the validator"
 echo "OK $COUNT engine programs compiled, translated and compiled again"
+
+echo "== the flat variant keeps its interpolation through SPIRV-Cross"
+FLAT=$(find "$OUT" -name '*.flat.frag.glsl' | head -n 1)
+[ -n "$FLAT" ] || fail "the flat engine-pixel variant was not translated"
+grep -q 'flat ' "$FLAT" || fail "the flat variant lost its interpolation qualifier in translation"
 
 # A refusal must stay a refusal, with the compiler's own log, rather than becoming an empty program.
 cat > "$OUT/refused.frag.hlsl" <<'EOF'

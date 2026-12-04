@@ -21,9 +21,10 @@
 **     descriptions with memcmp, which is only exact while every byte is written, and the draw path
 **     handed it a VertexPipelineDescription it never built for an engine-vertex draw.
 **
-** An engine half contributes its program id alone: the description the device passes beside it is
-** not what makes its text, which is why an unbuilt description beside an engine program is not a
-** key at all - and why the draw path zeroes it anyway rather than leave the choice to a caller.
+** An engine vertex half contributes its program id alone.  An engine pixel half contributes its
+** id, the pixel-pipeline flags written into the program and the flat-interpolation variant; the
+** combiner stages beside it are not what makes its text.  The draw path still zeroes the unused
+** description rather than leave the choice to a caller.
 */
 
 #pragma once

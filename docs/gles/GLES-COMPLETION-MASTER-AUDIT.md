@@ -42,12 +42,14 @@ This audit found **one high-severity correctness defect** that is reachable in n
 1. **Engine pixel programs read the fixed-function pixel constant block, but the GLES device
    uploads the raw `ps_1_1` constant bank instead.** `GlesProgramText.cpp` and
    `engineshader.cpp` both declare `CombinerConstants` with `TextureFactor`, `FogColour` and
-   `AlphaReference` first. `GlesDevice9::Bind_Constants` uploads `PixelShaderConstants` (the raw
+   `AlphaReference` first. `GlesDevice9::Bind_Constants` uploaded `PixelShaderConstants` (the raw
    `c0..cN` bank) for `engine_pixel`. The engine sets `c0` to the monochrome luminance weights and
    `c1/c2` to tint/fade, then separately writes `D3DRS_TEXTUREFACTOR`. The GLES shader therefore
-   reads the luminance weights as the tint and `1.0` as the fade. Consequences include a dark
-   green/sepia black-and-white filter that never fades, and wrong fog/alpha-test constants for
-   engine-pixel terrain and water programs. No existing host test or graphics probe catches this.
+   read the luminance weights as the tint and `1.0` as the fade. Consequences included a dark
+   green/sepia black-and-white filter that never faded, and wrong fog/alpha-test constants for
+   engine-pixel terrain and water programs.
+   **RAW 05 status: fixed.** `GlesDevice9::Bind_Constants` now uploads the 48-byte
+   `SdlPixelConstants` prefix, and the GLES engine-pixel transcription declares only that prefix.
 
 It also found:
 
@@ -1430,7 +1432,41 @@ the device-only evidence classes above.
 - `run_gles_texcoord_test.sh`: 652 checks, 56 generated programs compiled as GLSL ES 3.10.
 - `run_gles_program_cache_test.sh`: 93 checks, 41 keyed fields.
 - `run_gles_validation_test.sh`: 303 checks, 24 scene programs compiled as GLSL ES 3.10.
-- `run_gles_engine_shader_test.sh`: 16 engine programs compiled, translated and compiled again.
+- `run_gles_engine_shader_test.sh`: 17 engine programs compiled, translated and compiled again,
+  including the flat-interpolation variant; 2 vertex and 14 pixel programs checked for the
+  device-fillable three-field `CombinerConstants` prefix.
+
+## 15. RAW 05 — engine shader integration
+
+The engine-program path now matches the GLES device's actual uploads instead of the D3D11
+transcription's larger block.
+
+- **Pixel constants.** `engineshader.cpp`'s GLES target emits only the fixed
+  `TextureFactor`/`FogColour`/`AlphaReference` prefix. The D3D11-only shadow, normal-light,
+  sky, smoke, scene-depth, headlight and blast-light fields are omitted, so no GLES program
+  samples a texture or reads a matrix the device never uploads.
+- **Foam.** The foam programs keep their D3D11/SDL3 scene-depth implementation, but on GLES
+  they take the classic water transcription. `EngineShader_Pixel_Program` refuses
+  `TerrainRelight` for the same reason: no terrain-height texture or `WorldFromClip` upload.
+- **Flat interpolation.** A fixed vertex half with `D3DSHADE_FLAT` writes `flat` colour
+  varyings. `EngineShader_Pixel_Program` marks the engine pixel `Diffuse`/`Specular` inputs
+  `nointerpolation`; `GlesProgramKey` and the string key carry the variant. The test translates
+  the variant through SPIRV-Cross and confirms the GLSL keeps `flat`.
+- **Uniform layout.** `SdlConstants.h` asserts every offset the GLES generators rely on:
+  `SdlVertexConstants` (1040 bytes), `SdlPixelConstants` (48 bytes) and the shared
+  `SdlEnginePixelConstants` extended block.
+- **Reflection.** `GlesShaders::Introspect` records active attribute count and
+  `aPosition`/`aNormal`/`aDiffuse`/`aSpecular`/`aTexCoord0..3`/`aPointSize` locations.
+- **Reports.** Each linked or refused program reports the engine vertex/pixel names, key,
+  GL program id when linked, generate/translate/compile/link times, uniform-block sizes,
+  active attribute count and refusal reason.
+- **Tests.** `run_gles_engine_shader_test.sh` now checks 2 vertex and 14 pixel programs, the
+  three-field prefix, terrain-relight refusal and the flat variant (17 programs compiled,
+  translated and compiled again). `run_gles_program_cache_test.sh` pins the engine-pixel flat
+  key. `run_gles_stage_bindings_test.sh` adds sparse sampler locations.
+
+Device validation remains **F**. The map of engine programs and their call sites is
+`docs/gles/GLES-ENGINE-SHADER-MAP.md`.
 
 ## Appendix A — Primary files audited
 
