@@ -286,6 +286,7 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
 
 void GlesShaders::Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel)
 {
+        (void)engine_pixel;
         const char *vertexBlock = engine_vertex ? "EngineConstants" : "VertexPipeline";
         // Both pixel generators declare CombinerConstants: the fixed-function GLSL writes the three
         // fields the device uploads, and the transcribed engine programs write the same three first.
@@ -370,6 +371,10 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
 {
         memset(&layout, 0, sizeof(layout));
         unsigned offset = 0;
+        if (const char *position = GlesTexCoord::Position_Refusal(fvf)) {
+                refusal = position;
+                return false;
+        }
         const RenderUInt32 position = fvf & D3DFVF_POSITION_MASK;
         const auto add = [&layout](GLuint location, GLint components, GLenum type, GLboolean normalised, unsigned at) {
                 if (layout.Count >= Layout::MAXIMUM) return;
@@ -390,7 +395,9 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
                 add(0, 4, GL_FLOAT, GL_FALSE, offset);
                 offset += 16;
         } else {
-                refusal = "a blend-weighted position (vertex blending)";
+                // Position_Refusal above is the authority; this is unreachable unless that rule and
+                // this switch disagree, which the fixed-function matrix test checks.
+                refusal = "an unsupported position format";
                 return false;
         }
         if (fvf & D3DFVF_NORMAL) {

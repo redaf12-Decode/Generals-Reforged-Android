@@ -3,7 +3,7 @@
 **Task:** RAW 00 — Master GLES completion audit
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
-**Audit HEAD:** `d4ddcc9` (`fix(gles): make render targets and sampler caps match the device`), plus the RAW 00 refresh in §12
+**Audit HEAD:** `d4ddcc9` (`fix(gles): make render targets and sampler caps match the device`), plus the RAW 00 refresh in §12 and the RAW 04 fixed-function completion in §14
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -56,11 +56,11 @@ It also found:
    windowed device `DX8Wrapper::Set_Gamma` reaches neither `SetGammaRamp` nor a desktop ramp, and
    `PosixDevice9::SetGammaRamp` only stores the ramp anyway. The brightness option therefore does
    nothing.
-3. **Several D3D9 caps still overstate the GLES pipeline**: eight texture stages versus four in
-   the generator, eight active lights versus four, sixteen vertex streams versus the one stream
-   the draw path reads, six user clip planes versus none, and point sprites versus a hard refusal
-   in `Validate_State`. The cubemap, volume, maximum-texture-size and anisotropy claims are now
-   derived from the device (§12); those four no longer overstate.
+3. **The D3D9 caps now describe the GLES draw path** for the remaining fixed-function limits:
+   four texture stages, four samplers, four active lights, one vertex stream, no user clip planes,
+   and `MaxPointSize = 1` so `Support_PointSprites()` stays off. The cubemap, volume,
+   maximum-texture-size and anisotropy claims were already derived from the device (§12). This
+   closes GLES-AUD-003 except for a device-side caps-versus-refusal walk, which remains **F**.
 4. **Render-target format support is now implemented for packed 16-bit targets**, but the format
    matrix is still incomplete: `A1R5G5B5`/`A4R4G4B4` targets work in `Gles_Target_Storage_Of` yet
    are not advertised, and `A8B8G8R8`/`X8B8G8R8` targets are accepted by `Chain` but not
@@ -100,15 +100,16 @@ pure host-side GLES logic; they do not create a GL context.
 
 | Suite | Result |
 | --- | --- |
-| `run_gles_program_cache_test.sh` | **93 checks passed**; 32 key fields; cache/context/refusal checks |
-| `run_gles_validation_test.sh` | **303 checks passed** across 12 scenes; depth keys; flat/dither/engine-vertex integration |
+| `run_gles_program_cache_test.sh` | **93 checks passed**; 41 key fields; cache/context/refusal checks |
+| `run_gles_validation_test.sh` | **303 checks passed** across 12 scenes; 24 scene programs compiled as GLSL ES 3.10; depth keys; flat/dither/engine-vertex integration |
 | `run_gles_state_test.sh` | **135 checks passed**; border-clamp sampler and colour conversion added |
 | `run_gles_capabilities_test.sh` | **34 checks passed**; border-clamp derivation and report added |
 | `run_gles_texture_test.sh` | **162 checks passed**; packed target storage added |
 | `run_gles_stage_bindings_test.sh` | **23 checks passed** |
 | `run_gles_surface_test.sh` | **71 checks passed**; four orientations, present guards, target formats and limits |
 | `run_gles_orientation_test.sh` | **117 checks passed** |
-| `run_gles_texcoord_test.sh` | **126 checks passed** |
+| `run_gles_texcoord_test.sh` | **652 checks passed**; complete FVF/colour/coordinate matrix, lighting modes, combiner operations, refusals; **56 generated programs compiled as GLSL ES 3.10** |
+| `run_gles_engine_shader_test.sh` | **16 engine programs** compiled as HLSL, translated to SPIR-V/GLSL ES and compiled again |
 | `run_gles_probe2d_test.sh` | **76 checks passed** |
 | `run_gles_texture_levels_test.sh` | **89 checks passed**; 565 targets, limits, allocation failure, no reallocation |
 | `run_gles_buffer_test.sh` | **116 checks passed**; `D3DLOCK_NOOVERWRITE` in-place update |
@@ -120,9 +121,10 @@ pure host-side GLES logic; they do not create a GL context.
 | `run_gles_architecture_test.sh` | all architecture assertions passed |
 | `run_graphics_backend_test.sh` | capability test passed |
 
-`glslangValidator` is not installed in this environment. The validation and texcoord suites
-therefore **skip** the optional host compilation of generated GLSL. Runtime compilation still goes
-through SDL3 and the GLES driver.
+`glslangValidator` and `spirv-cross` are available in this workspace, so the validation,
+texcoord and engine-shader suites did not skip their host compilation. They compiled the generated
+programs as GLSL ES 3.10. Runtime compilation on a device still goes through SDL3 and the GLES
+driver and remains **F**.
 
 ### 2.2 What was not run
 
@@ -233,10 +235,10 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 | Component | Class | Basis |
 | --- | --- | --- |
 | `GlesShaders` compile/introspect | **B** | Real HLSL→SPIR-V→GLSL ES path and block/sampler introspection; no host compile because `glslangValidator` absent; device **F**. |
-| `GlesProgramText` fixed vertex | **B** | Generated text and texcoord rules host-tested; device compile **F**. |
-| `GlesProgramText` fixed pixel | **B** | Generated text and combiner stages host-tested; device compile **F**. |
+| `GlesProgramText` fixed vertex | **A/B** | 652 texcoord/lighting checks; XYZ/XYZRHW, colour and 0–4 coordinate-set matrix; hemi ambient, spot cone, normal transform and refusals; 56 programs compiled; device **F**. |
+| `GlesProgramText` fixed pixel | **A/B** | 652 texcoord/combiner checks; every advertised colour op and every alpha op the generator carries; fog-before-alpha and exact alpha-level comparisons; 56 programs compiled; device **F**. |
 | `GlesProgramText` engine pixel | **C** | Text generation exists, but constant binding contract is wrong (GLES-AUD-001). |
-| `GlesProgramKey` | **A** | 93 checks; 32 fields; every field the generators read is keyed. |
+| `GlesProgramKey` | **A** | 93 checks; 41 fields; every field the generators read is keyed, including refused D3D11-only flags. |
 | `GlesProgramCache` | **A** | 93 checks; hash lookup 97 ns vs 1042 ns text key; context invalidation and refusal caching tested. |
 | `EngineShader` | **B** | 19 engine programs transcribed; text tests exist; engine-pixel binding defect. |
 | `FFShader` | **B** | Fixed pixel description/generation exists; host tests exist but not executed in this audit. |
@@ -504,7 +506,8 @@ the option is only disabled.
 ### GLES-AUD-003 — D3D9 caps overstate the GLES pipeline
 
 **Severity:** Medium (engine can select a path that is then refused).
-**Class:** C — caps are implemented but not matched to the draw path.
+**Class:** A (closed for the fixed-function limits in RAW 04) — caps are now matched to the draw
+path; the device-side caps-versus-refusal walk remains **F**.
 
 **Exact source**
 
@@ -516,19 +519,19 @@ the option is only disabled.
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesProgramText.cpp`,
   `MAXIMUM_COMBINER_STAGES`, `MAXIMUM_VERTEX_STAGES`, `MAXIMUM_VERTEX_LIGHTS`.
 
-**Current implementation at `d4ddcc9`**
+**Current implementation at the RAW 04 HEAD**
 
-Several values still exceed what the GLES draw path accepts. The rows marked *fixed* were
-corrected in the RAW 00 refresh; the others remain open.
+The fixed-function limits now match the draw path. The queried limits were corrected in the RAW
+00 refresh; the remaining fixed-function limits were corrected in RAW 04.
 
 | Cap | Advertised | Actual GLES path |
 | --- | --- | --- |
-| `MaxTextureBlendStages` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) — **open** |
-| `MaxSimultaneousTextures` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) — **open** |
-| `MaxActiveLights` | 8 | 4 (`MAXIMUM_VERTEX_LIGHTS`) — **open** |
-| `MaxStreams` | 16 | 1 (`Gpu_Draw` reads `Streams[0]`) — **open** |
-| `MaxUserClipPlanes` | 6 | 0 (`Validate_State` refuses `D3DRS_CLIPPLANEENABLE`) — **open** |
-| `MaxPointSize` | 256 | point sprites refused by `Validate_State` — **open** |
+| `MaxTextureBlendStages` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) — *fixed* |
+| `MaxSimultaneousTextures` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) — *fixed* |
+| `MaxActiveLights` | 4 | 4 (`MAXIMUM_VERTEX_LIGHTS`) — *fixed* |
+| `MaxStreams` | 1 | 1 (`Gpu_Draw` reads `Streams[0]`) — *fixed* |
+| `MaxUserClipPlanes` | 0 | 0 (`Validate_State` refuses `D3DRS_CLIPPLANEENABLE`) — *fixed* |
+| `MaxPointSize` | 1 | `gl_PointSize` exists, but `Support_PointSprites()` is false and `Validate_State` refuses point sprites — *fixed* |
 | `TextureCaps & CUBEMAP` | 0 | cube/volume refused at creation — *fixed* |
 | `MaxVolumeExtent` | 0 | volume textures refused at creation — *fixed* |
 | `MaxTextureWidth/Height` | `GL_MAX_TEXTURE_SIZE` | queried and enforced before allocation — *fixed* |
@@ -1093,8 +1096,8 @@ and pixel constant blocks.
 
 Fixed-function programs are generated by `Gles_Fixed_Function_Vertex_GLSL` and
 `Gles_Fixed_Function_Pixel_GLSL` and cover the engine's fixed-function state machine. The
-`gles_validation_test` 12-scene suite and the `gles_texcoord_test` 14-program suite exercise those
-generators.
+`gles_validation_test` 12-scene suite and the `gles_texcoord_test` 56-program matrix exercise
+those generators.
 
 ### 7.1 What “text exists” does and does not prove
 
@@ -1132,14 +1135,14 @@ Source of the advertised values: `PosixD3D9Caps.cpp`, `GetDeviceCaps` and
 | `MaxTextureAspectRatio` | 0 (none) | No restriction | Honest |
 | `MaxAnisotropy` | queried | Extension, entry point and queried maximum; requested value clamped | Honest |
 | `TextureOpCaps` | all generated stage ops | `GlesProgramText` covers the listed ops | Honest |
-| `MaxTextureBlendStages` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) | **Mismatch** |
-| `MaxSimultaneousTextures` | min(8, `GL_MAX_TEXTURE_IMAGE_UNITS`) | 4 (`MAXIMUM_COMBINER_STAGES`) | **Mismatch** |
-| `MaxActiveLights` | 8 | 4 (`MAXIMUM_VERTEX_LIGHTS`) | **Mismatch** |
-| `MaxUserClipPlanes` | 6 | 0 (`Validate_State` refuses) | **Mismatch** |
-| `MaxPointSize` | 256 | `gl_PointSize` exists; point sprites refused | **Mismatch** |
+| `MaxTextureBlendStages` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) | Honest |
+| `MaxSimultaneousTextures` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) | Honest |
+| `MaxActiveLights` | 4 | 4 (`MAXIMUM_VERTEX_LIGHTS`) | Honest |
+| `MaxUserClipPlanes` | 0 | 0 (`Validate_State` refuses) | Honest |
+| `MaxPointSize` | 1 | `gl_PointSize` exists; point sprites refused | Honest |
 | `MaxPrimitiveCount` | 0xffffff | Indexed draw uses 32-bit indices | Honest |
 | `MaxVertexIndex` | 0xffffff | 32-bit indices | Honest |
-| `MaxStreams` | 16 | 1 (`Streams[0]`) | **Mismatch** |
+| `MaxStreams` | 1 | 1 (`Streams[0]`) | Honest |
 | `MaxStreamStride` | 255 | Layout stride accepted | Honest |
 | `VertexShaderVersion` | 1.1 | Engine `vs_1_1` transcription | Honest |
 | `PixelShaderVersion` | 1.1 | Engine `ps_1_1` transcription | Honest |
@@ -1176,12 +1179,12 @@ The safe rule for the completion work is:
 
 | Cap | Current | Recommended | Why |
 | --- | --- | --- | --- |
-| `MaxTextureBlendStages` | min(8, image units) | 4 | `MAXIMUM_COMBINER_STAGES`; not yet lowered |
-| `MaxSimultaneousTextures` | min(8, image units) | 4 | `MAXIMUM_COMBINER_STAGES`; not yet lowered |
-| `MaxActiveLights` | 8 | 4 | `MAXIMUM_VERTEX_LIGHTS` |
-| `MaxStreams` | 16 | 1 | `Gpu_Draw` reads stream 0 |
-| `MaxUserClipPlanes` | 6 | 0 | No clip-plane implementation |
-| `MaxPointSize` | 256 | 1.0 | Point sprites refused; point list size is not used by the engine |
+| `MaxTextureBlendStages` | 4 | 4 | `MAXIMUM_COMBINER_STAGES`; applied in RAW 04 |
+| `MaxSimultaneousTextures` | 4 | 4 | `MAXIMUM_COMBINER_STAGES`; applied in RAW 04 |
+| `MaxActiveLights` | 4 | 4 | `MAXIMUM_VERTEX_LIGHTS`; applied in RAW 04 |
+| `MaxStreams` | 1 | 1 | `Gpu_Draw` reads stream 0; applied in RAW 04 |
+| `MaxUserClipPlanes` | 0 | 0 | No clip-plane implementation; applied in RAW 04 |
+| `MaxPointSize` | 1.0 | 1.0 | Point sprites refused; `Support_PointSprites()` stays false; applied in RAW 04 |
 | `TextureCaps & CUBEMAP` | 0 | 0 | Applied at `d4ddcc9` |
 | `CubeTextureFilterCaps` | 0 | 0 | Applied at `d4ddcc9` |
 | `MaxVolumeExtent` | 0 | 0 | Applied at `d4ddcc9` |
@@ -1326,10 +1329,9 @@ The refresh does not change these findings:
   remain unsupported on GLES. This is no longer a wrong-layout upload, but it is not a complete
   implementation of the extended block.
 - **GLES-AUD-002** — gamma/brightness remains a stored no-op on Android.
-- **GLES-AUD-003** — `MaxActiveLights` (8 vs 4), `MaxStreams` (16 vs 1),
-  `MaxUserClipPlanes` (6 vs 0), point sprites, and the 8-vs-4 stage/sampler values remain
-  overstated. `MaxTextureBlendStages` is now clamped by the driver's image-unit count, but the
-  generator's four-stage limit is not yet reflected.
+- **GLES-AUD-003** — closed for the fixed-function limits in RAW 04: the GLES caps now advertise
+  4 stages, 4 samplers, 4 lights, 1 stream, 0 clip planes and `MaxPointSize = 1`, matching
+  `Validate_State` and `Gpu_Draw`. A device-side caps-versus-refusal walk remains **F**.
 - **GLES-AUD-004** — `A1R5G5B5`/`A4R4G4B4` targets and `A8B8G8R8`/`X8B8G8R8` targets are still
   under-advertised; the caps/format table should become one table-driven contract.
 - **GLES-AUD-005 to GLES-AUD-010** — unchanged.
@@ -1339,8 +1341,8 @@ The refresh does not change these findings:
 
 1. Finish GLES-AUD-001: the block is now found and its fixed-function prefix is uploaded, but the
    extended lighting/shadow/water fields still need a device-side source and a layout test.
-2. Lower or implement the remaining over-advertised caps, starting with `MaxActiveLights`,
-   `MaxStreams` and `MaxUserClipPlanes`.
+2. ~~Lower or implement the remaining over-advertised caps.~~ Applied in RAW 04: stages,
+   samplers, lights, streams, clip planes and point sprites now match the draw path.
 3. Make the format matrix one table used by `CheckDeviceFormat`, `Gles_Target_Storage_Of` and
    `Gles_Texture_Storage_Of`, then walk it in a host test.
 4. Run the full host suite and then a device probe; record the refusal count and the first
@@ -1384,6 +1386,51 @@ refused with a diagnostic. The run covers 2 engine vertex programs and 14 engine
   Mali capture is attached, so every device-dependent claim remains **F**.
 - **Fixed-function `ffvertex`/`ffshader` GLES targets** — added for completeness and compile-time
   checking, but `GlesShaders` still builds fixed-function programs directly as GLSL ES text.
+
+## 14. RAW 04 — fixed-function completion
+
+This section records the fixed-function repairs made after the RAW 00 audit. It does not replace
+the device-only evidence classes above.
+
+### 14.1 Defects found by comparing the generated GLSL with the D3D9 reference profile
+
+| Defect | Exact source | Repair | Class after repair |
+| --- | --- | --- | --- |
+| The normal was transformed with the transpose of `NormalTransform` (`dot(row, n)` instead of `n * M`). | `GlesProgramText.cpp`, `Gles_Fixed_Function_Vertex_GLSL`, normal and camera-normal blocks. | Use `mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz`, the same row-vector product the vertex position uses. | **A** (host text + 56-program compile) |
+| The spot cone subtracted the inner cosine and divided by the outer minus inner, the inverse of D3D9's `(cos - cos(phi/2)) / (cos(theta/2) - cos(phi/2))`. | `GlesProgramText.cpp`, spot-light block. | Match `ffvertex.cpp`: outer cosine first, inner minus outer denominator, `0.0001` guard. | **A** |
+| Hemispheric ambient was ignored even though `Build_Vertex_Description` sets `HemiAmbient`. | `GlesProgramText.cpp`, `Gles_Fixed_Function_Vertex_GLSL` ambient block. | Generate `GlobalAmbient.rgb * (1 + vec3(0.25,0.30,0.40) * dot(normalize(normal), MaterialPower.yzw))`, as `ffvertex.cpp`. | **A** |
+| Unlit draws fell back to `MaterialDiffuse` / `MaterialSpecular` when the FVF had no vertex colour. | `GlesProgramText.cpp`, unlit branch. | Use white diffuse and zero specular, as D3D9 and `ffvertex.cpp`. | **A** |
+| Lit diffuse/specular and the specular add were not saturated. | `GlesProgramText.cpp`, lit output and pixel `SpecularAdd`. | Clamp the lit colours and the add to `[0,1]`; the specular alpha is zero. | **A** |
+| Alpha test compared a float alpha with a tolerance; D3D9 compares the rounded eight-bit level. | `GlesProgramText.cpp`, `compare_operator` and pixel alpha test. | `floor(clamp(a,0,1) * 255 + 0.5)` and exact level comparisons; `EQUAL`/`NOTEQUAL` use a half-level tolerance. | **A** |
+| Fog was applied after the alpha test. | `GlesProgramText.cpp`, pixel pipeline. | Fog first, then the alpha test, the D3D9 order. | **A** |
+| `D3DTOP_LERP` was missing as an alpha operation although the caps advertise LERP. | `GlesProgramText.cpp`, `alpha_operation`. | Generate `mix(a2, a1, a0)`. | **A** |
+| `D3DTOP_DOTPRODUCT3` as an alpha operation silently produced a different result. | `GlesProgramText.cpp`, `alpha_operation`. | Refuse by name; DOTPRODUCT3 is a colour operation. | **A** (refusal) |
+| `D3DFVF_XYZW` and the blend-weighted `XYZB1..5` formats shared one generic “blend-weighted” refusal. | `GlesTexCoord.h`, `Position_Refusal`; `GlesShaders.cpp`, `Vertex_Layout`. | One shared rule names each unsupported position format; `XYZ` and `XYZRHW` are the only accepted positions. | **A** |
+| More than four vertex stages, lights, coordinate sets, or combiner stages were silently truncated. | `GlesProgramText.cpp`, both generators. | Refuse with the limit named. | **A** (refusal) |
+| Unknown light types, fog modes, transform counts and alpha comparisons silently fell back. | `GlesProgramText.cpp`, both generators; `GlesTexCoord.h`, `Transform_Refusal`. | Refuse with the invalid field named. | **A** (refusal) |
+| D3D11-only sprite/pixel effects (`SmokeGlow`, `SoftParticle`, `FireLook`, `DrawEffect`, `TeamGlow`, `ShadowReceiving`, alpha-to-coverage, terrain relight) were silently ignored by the GLES fixed-function generator. | `GlesProgramText.cpp`, both generators. | Refuse by name; the GLES draw path never sets them, and the program key carries them so a refusal cannot be shared. | **A** (refusal) |
+| D3D9 caps still advertised eight stages/lights/streams, six clip planes and point sprites. | `PosixD3D9Caps.cpp`, `Adapter::GetDeviceCaps`. | GLES branch advertises 4/4/4/1/0 and `MaxPointSize = 1`, matching `Validate_State` and `Gpu_Draw`. | **A** (source assertion) |
+
+### 14.2 What remains
+
+- Device compilation of the 56 fixed-function programs and the 16 engine programs is still **F**.
+- The engine-pixel constant-block defect GLES-AUD-001 remains open; it is independent of the
+  fixed-function generator.
+- Gamma remains a no-op (GLES-AUD-002).
+- Point sprites, clip planes, multiple streams and vertex blending are now **E** by caps and
+  refusal rather than silent mismatches. If the game later needs them, they need real paths, not
+  a higher cap.
+- The host matrix covers `XYZ`/`XYZRHW`, every colour flag, 0–4 coordinate sets, all widths,
+  directional/point/spot lights, hemi ambient, all advertised colour operations, the alpha
+  operations the generator carries, fog/alpha/specular ordering and the refusal paths. It does not
+  prove a specific Adreno/Mali driver compiles or draws them.
+
+### 14.3 Host evidence
+
+- `run_gles_texcoord_test.sh`: 652 checks, 56 generated programs compiled as GLSL ES 3.10.
+- `run_gles_program_cache_test.sh`: 93 checks, 41 keyed fields.
+- `run_gles_validation_test.sh`: 303 checks, 24 scene programs compiled as GLSL ES 3.10.
+- `run_gles_engine_shader_test.sh`: 16 engine programs compiled, translated and compiled again.
 
 ## Appendix A — Primary files audited
 
@@ -1469,3 +1516,5 @@ observed in a captured frame. The device-only items remain **F** until a real GL
 attached.
 
 No rendering code was changed by RAW 00. RAW 01 begins the device/context foundation work.
+
+---

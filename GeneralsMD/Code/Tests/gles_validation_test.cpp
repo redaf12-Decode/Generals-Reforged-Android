@@ -424,6 +424,9 @@ static void Generate_Scene_Programs(const ValidationScene &scene, unsigned index
         vertex.FVF = scene.FVF;
         vertex.LightingEnabled = scene.Lighting;
         vertex.FogEnabled = scene.Fog;
+        if (scene.Fog) {
+                vertex.FogVertexMode = D3DFOG_LINEAR;
+        }
         vertex.StageCount = scene.Stages;
         for (unsigned stage = 0; stage < scene.Stages; ++stage) {
                 vertex.Stages[stage].TextureCoordinateIndex = D3DTSS_TCI_PASSTHRU | stage;

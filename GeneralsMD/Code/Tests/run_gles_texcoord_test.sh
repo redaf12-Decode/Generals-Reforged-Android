@@ -60,3 +60,20 @@ for program in "$OUT"/program*.vert "$OUT"/program*.frag; do
 done
 [ "$COUNT" -ge 7 ] || fail "only $COUNT programs reached the validator"
 echo "OK $COUNT programs compiled"
+
+echo "== the advertised caps and the vertex layout match the fixed-function generator"
+CAPS="$RENDER/PosixD3D9Caps.cpp"
+grep -qF '#ifdef ZH_RENDERER_GLES_ONLY' "$CAPS" || fail "the caps have no GLES branch"
+for field in MaxTextureBlendStages MaxSimultaneousTextures MaxActiveLights; do
+        grep -qF "caps->$field = 4;" "$CAPS" || fail "GLES does not advertise four $field"
+done
+grep -qF 'caps->MaxUserClipPlanes = 0;' "$CAPS" || fail "GLES advertises user clip planes"
+grep -qF 'caps->MaxStreams = 1;' "$CAPS" || fail "GLES advertises more than one vertex stream"
+grep -qF 'caps->MaxPointSize = 1.0f;' "$CAPS" || fail "GLES advertises point sprites it refuses"
+grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesShaders.cpp" \
+    || fail "the vertex layout does not use the shared position refusal"
+grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesProgramText.cpp" \
+    || fail "the vertex generator does not use the shared position refusal"
+grep -q 'D3DFVF_XYZW' "$RENDER/GlesTexCoord.h" \
+    || fail "the explicit-w position is not named by the shared refusal"
+echo "OK caps and layout agree with the generator"

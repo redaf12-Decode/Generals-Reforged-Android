@@ -213,14 +213,28 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	caps->MaxTextureAspectRatio = 0;										// none
 	caps->MaxAnisotropy = 16;
 	caps->TextureOpCaps = TEXTURE_OP_CAPS;
+#ifdef ZH_RENDERER_GLES_ONLY
+	// The GLES fixed-function generator carries four stages and four lights, and its draw path
+	// reads stream 0 only and refuses clip planes.  Advertising the D3D9 maxima would make the
+	// engine build descriptions this backend cannot honour.
+	caps->MaxTextureBlendStages = 4;
+	caps->MaxSimultaneousTextures = 4;
+	caps->MaxActiveLights = 4;
+	caps->MaxUserClipPlanes = 0;
+	caps->MaxStreams = 1;
+	// dx8caps derives Support_PointSprites from MaxPointSize > 1, and the GLES draw path refuses
+	// D3DRS_POINTSPRITEENABLE.  A value of 1 keeps the engine's point-sprite path off.
+	caps->MaxPointSize = 1.0f;
+#else
 	caps->MaxTextureBlendStages = 8;
 	caps->MaxSimultaneousTextures = 8;
 	caps->MaxActiveLights = 8;
 	caps->MaxUserClipPlanes = 6;
+	caps->MaxStreams = 16;
 	caps->MaxPointSize = 256.0f;
+#endif
 	caps->MaxPrimitiveCount = 0xffffff;
 	caps->MaxVertexIndex = 0xffffff;
-	caps->MaxStreams = 16;
 	caps->MaxStreamStride = 255;
 	// 1.1 and no higher (A3e): the device draws the engine's shaders from D3's transcriptions by the name
 	// each is registered under, and 1.1 is what the engine asks for (DC_GENERIC_PIXEL_SHADER_1_1, with the

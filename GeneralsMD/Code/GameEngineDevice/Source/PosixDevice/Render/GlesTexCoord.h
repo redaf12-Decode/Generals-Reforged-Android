@@ -61,6 +61,48 @@ inline unsigned Count_Of(RenderUInt32 transformFlags) { return transformFlags & 
 
 inline bool Projected(RenderUInt32 transformFlags) { return (transformFlags & D3DTTFF_PROJECTED) != 0; }
 
+/// Why a position format is not carried, or NULL when it is D3DFVF_XYZ or D3DFVF_XYZRHW.  The
+/// generator and the vertex layout both read this, so their refusals name the same missing feature.
+inline const char *Position_Refusal(RenderUInt32 fvf)
+{
+        switch (fvf & D3DFVF_POSITION_MASK) {
+        case D3DFVF_XYZ:
+        case D3DFVF_XYZRHW:
+                return NULL;
+        case D3DFVF_XYZB1:
+                return "a blend-weighted position (D3DFVF_XYZB1)";
+        case D3DFVF_XYZB2:
+                return "a blend-weighted position (D3DFVF_XYZB2)";
+        case D3DFVF_XYZB3:
+                return "a blend-weighted position (D3DFVF_XYZB3)";
+        case D3DFVF_XYZB4:
+                return "a blend-weighted position (D3DFVF_XYZB4)";
+        case D3DFVF_XYZB5:
+                return "a blend-weighted position (D3DFVF_XYZB5)";
+        case D3DFVF_XYZW:
+                return "an explicit-w position (D3DFVF_XYZW)";
+        default:
+                return "a position format other than D3DFVF_XYZ or D3DFVF_XYZRHW";
+        }
+}
+
+/// Why a texture-transform flag word is not carried, or NULL when it is.  D3DTTFF names a count of
+/// one to four components, optionally with D3DTTFF_PROJECTED; any other bit or count is a refusal
+/// rather than a silently ignored transform.
+inline const char *Transform_Refusal(RenderUInt32 transformFlags)
+{
+        if ((transformFlags & ~0x10Fu) != 0) {
+                return "a texture-transform flag other than COUNT1..4 or PROJECTED";
+        }
+        if ((transformFlags & 0x0Fu) > 4) {
+                return "a texture-transform count other than 1..4";
+        }
+        if ((transformFlags & D3DTTFF_PROJECTED) != 0 && (transformFlags & 0x0Fu) == 0) {
+                return "a projected texture transform with no count";
+        }
+        return NULL;
+}
+
 /// How many coordinate sets an FVF carries.
 inline unsigned Set_Count(RenderUInt32 fvf)
 {

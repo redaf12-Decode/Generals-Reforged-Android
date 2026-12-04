@@ -240,7 +240,8 @@ void test_the_generated_modes()
         normal.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACENORMAL | 0;
         normal.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
         expect(vertex_text(normal, text), "a camera-space normal is carried");
-        expect_text(text, "vec3 texCoordNormal = normalize(vec3(dot(NormalTransform[0]", "the normal is transformed");
+        expect_text(text, "vec3 texCoordNormal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
+                "the normal is transformed with the row-vector product");
         expect_text(text, "vec4 generated0 = vec4(texCoordNormal, 1.0);", "the coordinate is that normal");
 
         VertexPipelineDescription reflection = normal;
@@ -251,7 +252,8 @@ void test_the_generated_modes()
 
         reflection.LocalViewer = false;
         expect(vertex_text(reflection, text), "a reflection vector without the local viewer is carried");
-        expect_text(text, "reflect(vec3(0.0, 0.0, -1.0), texCoordNormal)", "without it the eye is D3D9's fixed one");
+        expect_text(text, "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)",
+                "without it -E is D3D9's fixed (0, 0, 1)");
 
         // A format without normals still draws, from the same (0, 0, 1) the reference D3D9 program uses.
         VertexPipelineDescription nonormal = vertex_of(fvf_of(1, two, false, true), 1);
@@ -306,13 +308,14 @@ void test_normalization_and_range_fog()
         description.RangeFog = false;
         std::string text;
         expect(vertex_text(description, text), "a lit fogged draw is carried");
-        expect_no_text(text, "normal = normalize(vec3(dot(NormalTransform[0]", "NORMALIZENORMALS off leaves the transformed length alone");
+        expect_no_text(text, "normal = normalize(mul_rows(NormalTransform", "NORMALIZENORMALS off leaves the transformed length alone");
         expect_text(text, "float fogDepth = -viewPosition.z;", "ordinary vertex fog uses camera-space z");
         expect_no_text(text, "float fogDepth = length(viewPosition.xyz);", "and not the range form");
 
         description.NormalizeNormals = true;
         expect(vertex_text(description, text), "a normalized lit draw is carried");
-        expect_text(text, "normal = normalize(vec3(dot(NormalTransform[0]", "NORMALIZENORMALS on normalizes the transformed normal");
+        expect_text(text, "normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
+                "NORMALIZENORMALS on normalizes the transformed normal");
 
         description.RangeFog = true;
         expect(vertex_text(description, text), "a range-fogged draw is carried");
@@ -449,6 +452,201 @@ void test_combiner_operations()
         expect_text(text, "current.rgb = clamp(current.rgb, 0.0, 1.0);", "and keeps the previous colour");
 }
 
+void test_the_complete_fvf_matrix()
+{
+        const unsigned widths[4] = { 2, 3, 4, 1 };
+        const RenderUInt32 positions[2] = { D3DFVF_XYZ, D3DFVF_XYZRHW };
+        for (unsigned p = 0; p < 2; ++p) {
+                for (unsigned flags = 0; flags < 16; ++flags) {
+                        RenderUInt32 fvf = positions[p];
+                        if (flags & 1) fvf |= D3DFVF_NORMAL;
+                        if (flags & 2) fvf |= D3DFVF_PSIZE;
+                        if (flags & 4) fvf |= D3DFVF_DIFFUSE;
+                        if (flags & 8) fvf |= D3DFVF_SPECULAR;
+                        for (unsigned sets = 0; sets <= 4; ++sets) {
+                                RenderUInt32 format = fvf | (sets << D3DFVF_TEXCOUNT_SHIFT);
+                                for (unsigned set = 0; set < sets; ++set) {
+                                        const unsigned bits = widths[set] == 1 ? 3u : widths[set] == 2 ? 0u
+                                                : widths[set] == 3 ? 1u : 2u;
+                                        format |= bits << (16 + set * 2);
+                                }
+                                VertexPipelineDescription description = vertex_of(format, sets);
+                                std::string text;
+                                expect(vertex_text(description, text), "every XYZ/XYZRHW colour and coordinate combination is carried");
+                                if (sets == 0) {
+                                        expect_no_text(text, "in vec2 aTexCoord", "a format with no coordinate set declares none");
+                                } else {
+                                        char declaration[64];
+                                        snprintf(declaration, sizeof(declaration), "layout(location = 4) in %s aTexCoord0;",
+                                                GlesTexCoord::Type_Name(widths[0]));
+                                        expect_text(text, declaration, "the first coordinate set uses its FVF width");
+                                }
+                                expect(GlesTexCoord::Stride(format) == GlesTexCoord::Set_Offset(format, sets),
+                                        "the stride is the end of the last coordinate set");
+                        }
+                }
+        }
+
+        // The position formats the backend does not carry are refused by name, not mislabelled as
+        // blend weights.
+        const RenderUInt32 unsupported[] = { D3DFVF_XYZB1, D3DFVF_XYZB2, D3DFVF_XYZB3, D3DFVF_XYZB4,
+                D3DFVF_XYZB5, D3DFVF_XYZW };
+        for (unsigned index = 0; index < sizeof(unsupported) / sizeof(unsupported[0]); ++index) {
+                VertexPipelineDescription description = vertex_of(unsupported[index], 1);
+                std::string text, refusal;
+                expect(!Gles_Fixed_Function_Vertex_GLSL(description, text, refusal),
+                        "a position format the backend does not carry is refused");
+                expect(refusal.find(unsupported[index] == D3DFVF_XYZW ? "D3DFVF_XYZW" : "blend-weighted") != std::string::npos,
+                        "the position refusal names the missing format");
+        }
+}
+
+void test_the_vertex_limits_are_refused()
+{
+        const unsigned two[1] = { 2 };
+        const RenderUInt32 fvf = fvf_of(1, two, false, true);
+        std::string text, refusal;
+
+        VertexPipelineDescription stages = vertex_of(fvf, 4);
+        stages.StageCount = MAXIMUM_VERTEX_STAGES + 1;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(stages, text, refusal)
+                && refusal.find("vertex stages") != std::string::npos, "a fifth vertex stage is refused");
+
+        VertexPipelineDescription lights = vertex_of(fvf, 1);
+        lights.LightingEnabled = true;
+        lights.LightCount = MAXIMUM_VERTEX_LIGHTS + 1;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(lights, text, refusal)
+                && refusal.find("lights") != std::string::npos, "a fifth light is refused");
+
+        VertexPipelineDescription sets = vertex_of(
+                D3DFVF_XYZ | D3DFVF_DIFFUSE | (5u << D3DFVF_TEXCOUNT_SHIFT), 1);
+        expect(!Gles_Fixed_Function_Vertex_GLSL(sets, text, refusal)
+                && refusal.find("four texture coordinate sets") != std::string::npos,
+                "a fifth coordinate set is refused");
+
+        VertexPipelineDescription badType = vertex_of(fvf, 1);
+        badType.LightingEnabled = true;
+        badType.LightCount = 1;
+        badType.Lights[0].Type = 99;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(badType, text, refusal)
+                && refusal.find("light type") != std::string::npos, "an unknown light type is refused");
+
+        VertexPipelineDescription badFog = vertex_of(fvf, 1);
+        badFog.FogEnabled = true;
+        badFog.FogVertexMode = 99;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(badFog, text, refusal)
+                && refusal.find("vertex fog mode") != std::string::npos, "an unknown fog mode is refused");
+
+        VertexPipelineDescription badTransform = vertex_of(fvf, 1);
+        badTransform.Stages[0].TextureTransformFlags = 0x8;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(badTransform, text, refusal)
+                && refusal.find("texture-transform count") != std::string::npos, "an invalid transform count is refused");
+
+        VertexPipelineDescription projected = vertex_of(fvf, 1);
+        projected.Stages[0].TextureTransformFlags = D3DTTFF_PROJECTED;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(projected, text, refusal)
+                && refusal.find("projected texture transform") != std::string::npos,
+                "a projected transform with no count is refused");
+
+        VertexPipelineDescription sprite = vertex_of(fvf, 1);
+        sprite.SmokeGlow = true;
+        expect(!Gles_Fixed_Function_Vertex_GLSL(sprite, text, refusal)
+                && refusal.find("sprite enhancement") != std::string::npos, "a D3D11 sprite enhancement is refused");
+}
+
+void test_the_lit_and_unlit_colour_rules()
+{
+        const unsigned two[1] = { 2 };
+        const RenderUInt32 fvf = fvf_of(1, two, true, true);
+        VertexPipelineDescription description = vertex_of(fvf, 1);
+        description.LightingEnabled = true;
+        description.LightCount = 3;
+        description.Lights[0].Type = D3DLIGHT_DIRECTIONAL;
+        description.Lights[1].Type = D3DLIGHT_POINT;
+        description.Lights[2].Type = D3DLIGHT_SPOT;
+        description.SpecularEnabled = true;
+        description.HemiAmbient = true;
+        description.ColourVertexEnabled = true;
+        std::string text;
+        expect(vertex_text(description, text), "a lit directional/point/spot draw is carried");
+        expect_text(text, "normal = mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz;",
+                "the normal uses the row-vector inverse transpose");
+        expect_text(text, "lightVector = toLight / max(distance, 0.0001);",
+                "point and spot lights normalize the offset with D3D9's guard");
+        expect_text(text, "spotFactor = clamp((cosAngle - lightSpot.y) / max(lightSpot.x - lightSpot.y, 0.0001), 0.0, 1.0);",
+                "the spot cone uses the outer cosine first");
+        expect_text(text, "sceneAmbient = GlobalAmbient.rgb * (1.0 + vec3(0.25, 0.30, 0.40) * dot(normalize(normal), MaterialPower.yzw));",
+                "hemispheric ambient uses the camera-space world up");
+        expect_text(text, "vDiffuse = vec4(clamp(emissive + litAmbient + litDiffuse, 0.0, 1.0),",
+                "the lit diffuse is saturated");
+        expect_text(text, "vSpecular = vec4(clamp(litSpecular, 0.0, 1.0), 0.0);",
+                "the lit specular is saturated and its alpha is zero");
+
+        VertexPipelineDescription unlit = vertex_of(fvf | D3DFVF_SPECULAR, 1);
+        unlit.SpecularEnabled = true;
+        expect(vertex_text(unlit, text), "an unlit draw with both vertex colours is carried");
+        expect_text(text, "vDiffuse = vertexDiffuse;", "unlit uses the vertex diffuse colour");
+        expect_text(text, "vSpecular = vertexSpecular;", "unlit uses the vertex specular colour");
+
+        VertexPipelineDescription plain = vertex_of(fvf_of(1, two, false, false), 1);
+        plain.SpecularEnabled = true;
+        expect(vertex_text(plain, text), "an unlit draw with no vertex colours is carried");
+        expect_text(text, "vDiffuse = vec4(1.0);", "unlit with no vertex colour is white");
+        expect_text(text, "vSpecular = vec4(0.0);", "unlit with no specular colour is zero");
+}
+
+void test_the_pixel_pipeline()
+{
+        CombinerDescription description = combiner_of(1);
+        description.PixelPipeline.AlphaTestEnabled = true;
+        description.PixelPipeline.AlphaFunction = D3DCMP_GREATER;
+        description.PixelPipeline.FogEnabled = true;
+        description.SpecularAdd = true;
+        std::string text;
+        expect(pixel_text(description, text), "a fogged, alpha-tested, specular-add pixel program is carried");
+        expect_text(text, "float alphaLevel = floor(clamp(current.a, 0.0, 1.0) * 255.0 + 0.5);",
+                "the alpha is rounded to D3D9's eight-bit level");
+        expect_text(text, "(alphaLevel > alphaReference)", "the comparison is exact on levels");
+        expect_text(text, "current.rgb = clamp(current.rgb + vSpecular.rgb, 0.0, 1.0);",
+                "the specular add saturates");
+        const size_t fog = text.find("mix(FogColour.rgb");
+        const size_t test = text.find("if (!(");
+        expect(fog != std::string::npos && test != std::string::npos && fog < test,
+                "fog is applied before the alpha test");
+
+        description.PixelPipeline.AlphaFunction = D3DCMP_EQUAL;
+        expect(pixel_text(description, text), "an equality alpha test is carried");
+        expect_text(text, "abs(alphaLevel - alphaReference) < 0.5", "equality is exact on levels");
+
+        description = combiner_of(1);
+        description.Stages[0].AlphaOperation = D3DTOP_LERP;
+        description.Stages[0].AlphaArgument0 = D3DTA_TEXTURE;
+        expect(pixel_text(description, text), "LERP as an alpha operation is carried");
+        expect_text(text, "mix(stageA2, stageA1, stageA0)", "and uses the alpha arguments");
+
+        description.Stages[0].AlphaOperation = D3DTOP_DOTPRODUCT3;
+        std::string refusal;
+        expect(!Gles_Fixed_Function_Pixel_GLSL(description, text, refusal)
+                && refusal.find("DOTPRODUCT3 as an alpha operation") != std::string::npos,
+                "DOTPRODUCT3 as an alpha operation is refused by name");
+
+        description = combiner_of(1);
+        description.SoftParticle = SOFT_PARTICLE_ALPHA;
+        expect(!Gles_Fixed_Function_Pixel_GLSL(description, text, refusal)
+                && refusal.find("D3D11-only pixel effect") != std::string::npos,
+                "a D3D11-only pixel effect is refused");
+        description = combiner_of(1);
+        description.PixelPipeline.AlphaToCoverage = true;
+        expect(!Gles_Fixed_Function_Pixel_GLSL(description, text, refusal)
+                && refusal.find("alpha-to-coverage") != std::string::npos,
+                "alpha-to-coverage is refused");
+        description = combiner_of(1);
+        description.StageCount = MAXIMUM_COMBINER_STAGES + 1;
+        expect(!Gles_Fixed_Function_Pixel_GLSL(description, text, refusal)
+                && refusal.find("combiner stages") != std::string::npos,
+                "a fifth combiner stage is refused");
+}
+
 /// Writes the programs a GLSL front end can check, so the shell script can run the validator on them.
 unsigned write_programs(const char *directory)
 {
@@ -463,6 +661,18 @@ unsigned write_programs(const char *directory)
         lit.LightCount = 1;
         lit.Lights[0].Type = FF_LIGHT_DIRECTIONAL;
         vertices.push_back(lit);
+
+        VertexPipelineDescription hemi = lit;
+        hemi.HemiAmbient = true;
+        hemi.LightCount = 3;
+        hemi.Lights[1].Type = FF_LIGHT_POINT;
+        hemi.Lights[2].Type = FF_LIGHT_SPOT;
+        hemi.SpecularEnabled = true;
+        vertices.push_back(hemi);
+
+        VertexPipelineDescription unlit = vertex_of(fvf_of(2, widths, false, true), 1);
+        unlit.SpecularEnabled = true;
+        vertices.push_back(unlit);
 
         VertexPipelineDescription modes = vertex_of(mixed, 4);
         modes.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION | 0;
@@ -509,9 +719,10 @@ unsigned write_programs(const char *directory)
 
         std::string text;
         std::string refusal;
+        unsigned fragment = 0;
         if (Gles_Fixed_Function_Pixel_GLSL(combiner_of(2), text, refusal)) {
                 char path[1024];
-                snprintf(path, sizeof(path), "%s/program00.frag", directory);
+                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, fragment++);
                 FILE *file = fopen(path, "w");
                 if (file != NULL) {
                         fwrite(text.data(), 1, text.size(), file);
@@ -523,11 +734,33 @@ unsigned write_programs(const char *directory)
                 ++g_failures;
         }
 
-        // One fragment for each operation the caps advertise but the old generator refused, so the
-        // GLSL front end checks the new expressions too.
-        const RenderUInt32 operations[] = { D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_MODULATEALPHA_ADDCOLOR,
-                D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
-                D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_DOTPRODUCT3 };
+        CombinerDescription pipeline = combiner_of(2);
+        pipeline.PixelPipeline.AlphaTestEnabled = true;
+        pipeline.PixelPipeline.AlphaFunction = D3DCMP_GREATEREQUAL;
+        pipeline.PixelPipeline.FogEnabled = true;
+        pipeline.SpecularAdd = true;
+        if (!Gles_Fixed_Function_Pixel_GLSL(pipeline, text, refusal)) {
+                printf("FAIL the pixel generator refused its pipeline states: %s\n", refusal.c_str());
+                ++g_failures;
+        } else {
+                char path[1024];
+                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, fragment++);
+                FILE *file = fopen(path, "w");
+                if (file != NULL) {
+                        fwrite(text.data(), 1, text.size(), file);
+                        fclose(file);
+                        ++written;
+                }
+        }
+
+        // Every colour operation the caps advertise, then every alpha operation the generator carries.
+        const RenderUInt32 operations[] = { D3DTOP_DISABLE, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2,
+                D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_ADD, D3DTOP_ADDSIGNED,
+                D3DTOP_ADDSIGNED2X, D3DTOP_SUBTRACT, D3DTOP_ADDSMOOTH, D3DTOP_BLENDDIFFUSEALPHA,
+                D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDCURRENTALPHA,
+                D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_MODULATECOLOR_ADDALPHA,
+                D3DTOP_MODULATEINVALPHA_ADDCOLOR, D3DTOP_MODULATEINVCOLOR_ADDALPHA,
+                D3DTOP_DOTPRODUCT3, D3DTOP_MULTIPLYADD, D3DTOP_LERP };
         for (unsigned index = 0; index < sizeof(operations) / sizeof(operations[0]); ++index) {
                 CombinerDescription operation = combiner_of(2);
                 operation.Stages[0].ColourOperation = operations[index];
@@ -541,7 +774,35 @@ unsigned write_programs(const char *directory)
                         continue;
                 }
                 char path[1024];
-                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, index + 1);
+                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, fragment++);
+                FILE *file = fopen(path, "w");
+                if (file != NULL) {
+                        fwrite(text.data(), 1, text.size(), file);
+                        fclose(file);
+                        ++written;
+                }
+        }
+        const RenderUInt32 alpha_operations[] = { D3DTOP_DISABLE, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2,
+                D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_ADD, D3DTOP_ADDSIGNED,
+                D3DTOP_ADDSIGNED2X, D3DTOP_SUBTRACT, D3DTOP_ADDSMOOTH, D3DTOP_BLENDDIFFUSEALPHA,
+                D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDCURRENTALPHA,
+                D3DTOP_BLENDTEXTUREALPHAPM, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_MODULATECOLOR_ADDALPHA,
+                D3DTOP_MODULATEINVALPHA_ADDCOLOR, D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD,
+                D3DTOP_LERP };
+        for (unsigned index = 0; index < sizeof(alpha_operations) / sizeof(alpha_operations[0]); ++index) {
+                CombinerDescription operation = combiner_of(2);
+                operation.Stages[0].AlphaOperation = alpha_operations[index];
+                operation.Stages[0].AlphaArgument0 = D3DTA_CURRENT;
+                operation.Stages[0].AlphaArgument1 = D3DTA_TEXTURE;
+                operation.Stages[0].AlphaArgument2 = D3DTA_CURRENT;
+                if (!Gles_Fixed_Function_Pixel_GLSL(operation, text, refusal)) {
+                        printf("FAIL the pixel generator refused alpha operation 0x%x: %s\n",
+                                alpha_operations[index], refusal.c_str());
+                        ++g_failures;
+                        continue;
+                }
+                char path[1024];
+                snprintf(path, sizeof(path), "%s/program%02u.frag", directory, fragment++);
                 FILE *file = fopen(path, "w");
                 if (file != NULL) {
                         fwrite(text.data(), 1, text.size(), file);
@@ -561,6 +822,10 @@ int main(int argc, char **argv)
         test_the_padding_is_the_one_the_texture_matrices_are_written_for();
         test_the_generated_modes();
         test_the_projection();
+        test_the_complete_fvf_matrix();
+        test_the_vertex_limits_are_refused();
+        test_the_lit_and_unlit_colour_rules();
+        test_the_pixel_pipeline();
         test_normalization_and_range_fog();
         test_a_pretransformed_draw_is_carried();
         test_fvf_0x252_layout();
