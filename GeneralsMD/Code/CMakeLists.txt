@@ -1723,11 +1723,12 @@ if(ZH_PLATFORM_POSIX)
   endif()
 
   # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
-  # A separate static library, selected at configure time.  Its sources are the GLES device and the
-  # backend-neutral Direct3D 9 front end only; the SDL_GPU files (SdlGpuFrame, SdlPipelineCache,
-  # SdlProgramCache, SdlResourceMirror, the post/sun-shadow/capture backends) are not compiled into it.
-  # The front-end files carry #ifdef ZH_RENDERER_GLES_ONLY around the few functions that used them, so
-  # the archive's undefined-symbol table contains no SDL_GPU or Vulkan entry point.
+  # A separate library, selected at configure time.  Its sources are the GLES device and the
+  # backend-neutral Direct3D 9 front end only.  The SDL_GPU implementation now lives in files of its
+  # own (PosixVulkanDevice9.cpp, PosixVulkanDevice9Draw.cpp, the post/sun-shadow/capture backends,
+  # SdlGpuFrame, SdlPipelineCache, SdlProgramCache, SdlResourceMirror) and is not compiled here.
+  # PosixDevice9*.cpp is the neutral front end; it keeps #ifdef ZH_RENDERER_GLES_ONLY around the few
+  # functions that used the SDL_GPU objects, so the archive contains no Vulkan entry point.
   if(ZH_RENDERER_GLES_ONLY)
     set(GLSE_BACKEND_SOURCES
     ${ZH_POSIX_RENDER_DIR}/GlesApi.cpp

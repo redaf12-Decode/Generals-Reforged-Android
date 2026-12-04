@@ -136,6 +136,29 @@ toolchain's flag on the command line), restoring the default of leaving them for
 
 ---
 
+### 2.5 Source-level separation: the Vulkan implementation is in files of its own
+
+The renderer split above is a packaging split. The second half is a source split, so the GLES
+library is built from Vulkan-free translation units:
+
+| File | Holds | Compiled by |
+| --- | --- | --- |
+| `PosixDevice9.cpp`, `PosixDevice9Draw.cpp` | the backend-neutral front end (state, resources, descriptions, the `Draw*` entry points) | GLES and Vulkan |
+| `PosixVulkanDevice9.cpp`, `PosixVulkanDevice9Draw.cpp` | the SDL_GPU execution: `Create_Gpu_Frame`, `Gpu_Clear`, `Gpu_Owns`, `Gpu_Download`, `Gpu_StretchRect`, `Present`, `Reset`, `Gpu_Draw`, `Resolve_Target`, `Gpu_Texture_Of`, capture | Vulkan only |
+| `PosixDevice9Post.cpp`, `PosixDevice9SunShadow.cpp`, `PosixDevice9Timing.cpp`, `PosixDevice9Capture.cpp` | post, sun shadow, timing, draw capture | Vulkan only |
+| `Gles*.cpp` | the native OpenGL ES device, state cache, resources, shaders | GLES only |
+
+The neutral files keep `#ifdef ZH_RENDERER_GLES_ONLY` around the handful of functions that touch
+the SDL_GPU objects (the destructor's teardown report, `Backend_Details`, the `Gpu_*` stubs), so the
+GLES build compiles those bodies out. `Tests/run_gles_architecture_test.sh` asserts that
+`gles_backend`'s source list contains no `PosixVulkanDevice9*` and that the Vulkan files hold the
+`Gpu_Draw`/`Gpu_Clear` bodies.
+
+The remaining step toward a fully independent device is the class extraction the next section
+describes: `PosixDevice9` is still one class whose header declares the Vulkan-only methods, and
+`GlesDevice9` derives from it. The Vulkan *implementation* is already out of the GLES library; the
+class-level split (a `PosixVulkanDevice9` subclass and a `PosixDevice9Base` core) is the follow-up.
+
 ## 3. Why not both renderers in one APK, selected at runtime
 
 The natural next step -- ship both `libzh_gles.so` and `libzh_vulkan.so`, pick one at startup -- is
