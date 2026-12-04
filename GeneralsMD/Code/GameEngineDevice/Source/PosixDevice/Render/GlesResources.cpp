@@ -1496,6 +1496,75 @@ bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
         return true;
 }
 
+bool GlesResources::Upload_Target(IDirect3DSurface9 *surface, unsigned x, unsigned y, unsigned width,
+        unsigned height, std::string &refusal)
+{
+        if (surface == NULL || width == 0 || height == 0) {
+                refusal = "a target upload with no surface or no pixels";
+                return false;
+        }
+        PosixSurface9 *posix = static_cast<PosixSurface9 *>(surface);
+        PosixImage &image = posix->image();
+        if (image.bytes() == NULL || x > image.width() || y > image.height()
+                || width > image.width() - x || height > image.height() - y) {
+                refusal = "a target upload region outside the surface image";
+                return false;
+        }
+        Gles_Texture_Storage storage;
+        if (!Gles_Target_Storage_Of(image.format(), storage, refusal)) {
+                return false;
+        }
+        if (!posixCanDecode(image.format())) {
+                refusal = "a target format that cannot be decoded for an upload";
+                return false;
+        }
+        size_t bytes = 0;
+        if (!rgba_byte_count(width, height, bytes)) {
+                refusal = "a target upload size that overflows";
+                return false;
+        }
+        std::vector<unsigned char> rgba;
+        try {
+                rgba.resize(bytes);
+        } catch (const std::exception &) {
+                refusal = "no memory for the target upload";
+                return false;
+        }
+        const unsigned blockBytes = image.layout().bytesPerBlock;
+        for (unsigned row = 0; row < height; ++row) {
+                const unsigned char *source = image.bytes()
+                        + (size_t)(y + row) * image.rowPitch() + (size_t)x * blockBytes;
+                unsigned char *destination = &rgba[(size_t)row * width * 4];
+                for (unsigned column = 0; column < width; ++column) {
+                        PosixColor colour;
+                        if (!posixDecodeBlock(image.format(), source + (size_t)column * blockBytes,
+                                &colour)) {
+                                refusal = "a target pixel that cannot be decoded for an upload";
+                                return false;
+                        }
+                        destination[column * 4 + 0] = (unsigned char)(colour.r * 255.0f + 0.5f);
+                        destination[column * 4 + 1] = (unsigned char)(colour.g * 255.0f + 0.5f);
+                        destination[column * 4 + 2] = (unsigned char)(colour.b * 255.0f + 0.5f);
+                        destination[column * 4 + 3] = (unsigned char)(colour.a * 255.0f + 0.5f);
+                }
+        }
+        const GLuint texture = Texture(image, Gles_Owner_Of(posix), refusal, true);
+        if (texture == 0) {
+                return false;
+        }
+        State.BindTexture2D(0, texture);
+        State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
+        Drain_Gpu_Errors(Api, "target sub-image upload");
+        Api.TexSubImage2D(GL_TEXTURE_2D, 0, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height,
+                GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+        if (Upload_Error(Api, "target sub-image upload", refusal)) {
+                return false;
+        }
+        Mark_Uploaded(image);
+        ++Uploads;
+        return true;
+}
+
 bool GlesResources::Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &image, unsigned width,
         unsigned height, std::string &refusal)
 {

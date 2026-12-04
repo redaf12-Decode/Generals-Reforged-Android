@@ -81,8 +81,8 @@ grep -q 'Gles_Depth_Key_Of' "$RENDER/GlesResources.cpp" || {
         echo "FAIL: GlesResources does not build the size-aware depth key"
         exit 2
 }
-grep -q 'Gles_Depth_Key_Of( depth, FrameWidth, FrameHeight )' "$RENDER/GlesDevice9.cpp" \
-        || grep -q 'Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight)' "$RENDER/GlesDevice9.cpp" || {
+grep -q 'Gles_Depth_Key_Of( depth, backWidth, backHeight )' "$RENDER/GlesDevice9.cpp" \
+        || grep -q 'Gles_Depth_Key_Of(depth, backWidth, backHeight)' "$RENDER/GlesDevice9.cpp" || {
         echo "FAIL: the back-buffer target does not key its depth by its own size"
         exit 2
 }

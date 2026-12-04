@@ -235,12 +235,24 @@ bool Gles_Target_Storage_Of(D3DFORMAT format, Gles_Texture_Storage &storage, std
         storage = Gles_Texture_Storage();
         switch (format) {
         case D3DFMT_A8R8G8B8:
-        case D3DFMT_X8R8G8B8:
         case D3DFMT_A8B8G8R8:
+                storage.Internal = GL_RGBA8;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_BYTE;
+                return true;
+        case D3DFMT_X8R8G8B8:
         case D3DFMT_X8B8G8R8:
                 storage.Internal = GL_RGBA8;
                 storage.External = GL_RGBA;
                 storage.Type = GL_UNSIGNED_BYTE;
+                // An X format has no alpha.  A framebuffer's shader output would otherwise store
+                // its alpha in the RGBA8 attachment; sampling that target must read alpha 1, as
+                // D3D9's X8R8G8B8 does.
+                storage.Swizzle = true;
+                storage.Swizzle_Channels[0] = GL_RED;
+                storage.Swizzle_Channels[1] = GL_GREEN;
+                storage.Swizzle_Channels[2] = GL_BLUE;
+                storage.Swizzle_Channels[3] = GL_ONE;
                 return true;
         case D3DFMT_R5G6B5:
                 storage.Internal = GL_RGB565;
@@ -248,16 +260,34 @@ bool Gles_Target_Storage_Of(D3DFORMAT format, Gles_Texture_Storage &storage, std
                 storage.Type = GL_UNSIGNED_SHORT_5_6_5;
                 return true;
         case D3DFMT_A1R5G5B5:
-        case D3DFMT_X1R5G5B5:
                 storage.Internal = GL_RGB5_A1;
                 storage.External = GL_RGBA;
                 storage.Type = GL_UNSIGNED_SHORT_5_5_5_1;
                 return true;
+        case D3DFMT_X1R5G5B5:
+                storage.Internal = GL_RGB5_A1;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_SHORT_5_5_5_1;
+                storage.Swizzle = true;
+                storage.Swizzle_Channels[0] = GL_RED;
+                storage.Swizzle_Channels[1] = GL_GREEN;
+                storage.Swizzle_Channels[2] = GL_BLUE;
+                storage.Swizzle_Channels[3] = GL_ONE;
+                return true;
         case D3DFMT_A4R4G4B4:
+                storage.Internal = GL_RGBA4;
+                storage.External = GL_RGBA;
+                storage.Type = GL_UNSIGNED_SHORT_4_4_4_4;
+                return true;
         case D3DFMT_X4R4G4B4:
                 storage.Internal = GL_RGBA4;
                 storage.External = GL_RGBA;
                 storage.Type = GL_UNSIGNED_SHORT_4_4_4_4;
+                storage.Swizzle = true;
+                storage.Swizzle_Channels[0] = GL_RED;
+                storage.Swizzle_Channels[1] = GL_GREEN;
+                storage.Swizzle_Channels[2] = GL_BLUE;
+                storage.Swizzle_Channels[3] = GL_ONE;
                 return true;
         default: {
                 char reason[128];

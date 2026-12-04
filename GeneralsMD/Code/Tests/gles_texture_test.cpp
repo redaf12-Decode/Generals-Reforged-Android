@@ -391,6 +391,18 @@ void test_the_render_target_storage_is_shader_rgba()
         expect(!storage.Swizzle && !storage.Repack && !storage.Compressed,
                 "with no upload swizzle or repack: the framebuffer wrote logical RGBA");
 
+        expect(Gles_Target_Storage_Of(D3DFMT_X8R8G8B8, storage, refusal), "X8R8G8B8 is a target");
+        expect(storage.Internal == GL_RGBA8 && storage.Swizzle
+                        && storage.Swizzle_Channels[0] == GL_RED
+                        && storage.Swizzle_Channels[1] == GL_GREEN
+                        && storage.Swizzle_Channels[2] == GL_BLUE
+                        && storage.Swizzle_Channels[3] == GL_ONE,
+                "an X8 target samples alpha 1 even when its shader wrote a spare alpha");
+        expect(Gles_Target_Storage_Of(D3DFMT_X8B8G8R8, storage, refusal),
+                "X8B8G8R8 is a target");
+        expect(storage.Swizzle && storage.Swizzle_Channels[3] == GL_ONE,
+                "and it also reads alpha 1, not the framebuffer's unused channel");
+
         expect(Gles_Target_Storage_Of(D3DFMT_R5G6B5, storage, refusal), "R5G6B5 is a target");
         expect(storage.Internal == GL_RGB565, "and keeps its 565 channel widths");
         expect(!storage.Swizzle, "with no swizzle");
@@ -402,6 +414,14 @@ void test_the_render_target_storage_is_shader_rgba()
         expect(Gles_Target_Storage_Of(D3DFMT_A4R4G4B4, storage, refusal), "A4R4G4B4 is a target");
         expect(storage.Internal == GL_RGBA4 && !storage.Swizzle,
                 "whose shader RGBA is stored as RGBA4 without the upload swizzle");
+        expect(Gles_Target_Storage_Of(D3DFMT_X4R4G4B4, storage, refusal), "X4R4G4B4 is a target");
+        expect(storage.Internal == GL_RGBA4 && storage.Swizzle
+                        && storage.Swizzle_Channels[3] == GL_ONE,
+                "and its X variant reads alpha 1");
+        expect(Gles_Target_Storage_Of(D3DFMT_X1R5G5B5, storage, refusal), "X1R5G5B5 is a target");
+        expect(storage.Internal == GL_RGB5_A1 && storage.Swizzle
+                        && storage.Swizzle_Channels[3] == GL_ONE,
+                "and its X variant reads alpha 1");
 
         expect(!Gles_Target_Storage_Of(D3DFMT_DXT1, storage, refusal),
                 "a compressed format is not a colour attachment");

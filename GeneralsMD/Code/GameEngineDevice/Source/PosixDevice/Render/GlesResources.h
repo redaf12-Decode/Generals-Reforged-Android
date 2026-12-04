@@ -238,6 +238,14 @@ public:
         /// reason when the surface has no GL texture or the read failed.
         bool Download(IDirect3DSurface9 *surface, std::string &refusal);
 
+        /// Writes a top-left region of a render target's CPU image into its GL texture
+        /// (UpdateSurface's GPU destination).  The D3D9 image is decoded to RGBA8 and uploaded with
+        /// glTexSubImage2D; no sampler swizzle is involved because this is shader storage, not a
+        /// D3D9 upload.  False with the reason for an unsupported format, an out-of-range region or a
+        /// driver upload failure.
+        bool Upload_Target(IDirect3DSurface9 *surface, unsigned x, unsigned y, unsigned width,
+                unsigned height, std::string &refusal);
+
         /// Reads a framebuffer's `width` x `height` top-left pixels into `image` in its D3D9 format
         /// and top-down row order.  `framebuffer` 0 is the default framebuffer.  This is the one
         /// readback used by GetRenderTargetData, GetFrontBufferData and the graphics probe.

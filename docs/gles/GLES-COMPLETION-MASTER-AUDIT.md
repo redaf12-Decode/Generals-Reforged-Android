@@ -891,49 +891,40 @@ Low.
 
 ---
 
-### GLES-AUD-009 — Presentation ignores the D3D9 source/destination rectangles
+### GLES-AUD-009 — Presentation source/destination rectangles
 
 **Severity:** Low (engine passes NULL today).
-**Class:** C — API surface is incomplete.
+**Class:** A/B for the offscreen path; E for the direct path.
+
+**Status:** fixed in the RAW 07 pass (`GLES-RAW07-FRAMEBUFFER-PRESENTATION.md`).
 
 **Exact source**
 
-- `GlesDevice9::Present` (around line 2700).
+- `GlesDevice9::Present`, `GlesDevice9::Present_Rotated`.
+- `GlesViewport.h`: `Gles_Clamp_Rect`, `Gles_Rotation_Uv_Rect`, `Gles_Present_Destination`.
 
 **Current implementation**
 
-The direct and rotated paths derive the source/destination from `TargetPlacement` and the
-backbuffer. The `source` and `dest` parameters are not consulted. The engine's `WW3D::End_Render`
-passes NULL, so the current game path is unaffected.
+The unrotated offscreen path honours `source`/`dest`; the rotated shader path now composes the
+source crop with the quarter turn and fits or honours the destination.  A direct default-framebuffer
+present with non-null rectangles is refused by name (`D3DERR_NOTAVAILABLE`) because the default
+framebuffer cannot be sampled or used as both blit endpoints; it is not silently replaced by a
+full-frame present.
 
 **Expected behaviour**
 
-`IDirect3DDevice9::Present` accepts optional source/destination rectangles; a compatibility layer
-should either honour them or document that only the null form is supported.
+A compatibility layer either honours the D3D9 source/destination rectangles or returns a named
+error.  Both are now true: offscreen honours, direct refuses.
 
-**Missing functionality**
+**Tests**
 
-- Source/destination rectangle handling.
-- A named refusal for non-null rectangles.
-
-**Dependencies**
-
-`GlesDevice9::Present`, `TargetPlacement`, `Clear_Default_Bars`.
-
-**Related existing tests**
-
-`gles_surface_test` checks the default placement and guards, not non-null rectangles.
-
-**Required repair**
-
-Either implement the rectangles or refuse non-null `source`/`dest` with a diagnostic. Add a test
-for the null form (already covered) and the refused form.
+`gles_surface_test.cpp` covers clipping, full-source equivalence, crop UVs, null and explicit
+destinations, and agreement with `Gles_Map_Rect_To_Target`; the surface and orientation scripts pin
+the call sites.
 
 **Regression risk**
 
-Low.
-
----
+Low.  The engine's null/null present is unchanged.
 
 ### GLES-AUD-010 — GLES 3.1 is a hard gate; 3.0 devices are unsupported
 

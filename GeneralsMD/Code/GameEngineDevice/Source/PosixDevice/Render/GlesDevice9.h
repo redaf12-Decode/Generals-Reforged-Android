@@ -158,8 +158,9 @@ private:
         void Drawable_Rotated(unsigned &w, unsigned &h) const;
         /// Presents an offscreen frame through a full-target textured triangle when the surface is
         /// rotated.  glBlitFramebuffer cannot rotate; refusing the frame was not a presentation.
+        /// `sourceRect` is in source top-left pixels and `destination` is GL bottom-left pixels.
         bool Present_Rotated(GLuint source, unsigned sourceWidth, unsigned sourceHeight,
-                const GlesRect &destination);
+                const GlesRect &sourceRect, const GlesRect &destination);
         bool Ensure_Present_Program(std::string &refusal);
 
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own

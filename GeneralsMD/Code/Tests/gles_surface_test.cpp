@@ -219,6 +219,77 @@ void test_presentation_uv()
                 "270 degrees: screen bottom-right samples the source bottom-left");
 }
 
+void expect_near(float actual, float expected, const char *what)
+{
+        ++g_checks;
+        const float difference = actual - expected;
+        if (difference > 1e-5f || difference < -1e-5f) {
+                ++g_failures;
+                printf("FAIL %s: got %f, expected %f\n", what, actual, expected);
+        }
+}
+
+void test_present_rectangles()
+{
+        // Source/destination clipping is shared by the present paths and the rectangle arithmetic.
+        expect_rect(Gles_Clamp_Rect(GlesRect(-5, -5, 20, 20), 100, 100), 0, 0, 15, 15,
+                "a source with a negative origin is clipped to the canvas");
+        expect_rect(Gles_Clamp_Rect(GlesRect(90, 90, 20, 20), 100, 100), 90, 90, 10, 10,
+                "a source overhanging the right/bottom edge is clipped");
+        expect(Gles_Clamp_Rect(GlesRect(100, 0, 10, 10), 100, 100).empty(),
+                "a source entirely outside the canvas is empty");
+        expect_rect(Gles_Clamp_Rect(GlesRect(0, 0, 10, 10), 0, 100), 0, 0, 0, 0,
+                "a zero-sized canvas has no present source");
+
+        // A full source is exactly the existing rotation rule; a crop keeps the turn and samples
+        // only the crop's own corners.
+        const GlesUvTransform full = Gles_Rotation_Uv(0);
+        const GlesUvTransform fullRect = Gles_Rotation_Uv_Rect(0, GlesRect(0, 0, 100, 100), 100, 100);
+        expect_near(fullRect.Xx, full.Xx, "a full source keeps the rotation Xx");
+        expect_near(fullRect.Xy, full.Xy, "a full source keeps the rotation Xy");
+        expect_near(fullRect.Yx, full.Yx, "a full source keeps the rotation Yx");
+        expect_near(fullRect.Yy, full.Yy, "a full source keeps the rotation Yy");
+        expect_near(fullRect.OffsetX, full.OffsetX, "a full source keeps the rotation offset X");
+        expect_near(fullRect.OffsetY, full.OffsetY, "a full source keeps the rotation offset Y");
+
+        const GlesUvTransform topLeft = Gles_Rotation_Uv_Rect(0, GlesRect(0, 0, 50, 50), 100, 100);
+        expect_near(-1.0f * topLeft.Xx + -1.0f * topLeft.Xy + topLeft.OffsetX, 0.0f,
+                "a top-left crop's bottom-left samples its own bottom-left u");
+        expect_near(-1.0f * topLeft.Yx + -1.0f * topLeft.Yy + topLeft.OffsetY, 0.5f,
+                "a top-left crop's bottom-left samples its own bottom-left v");
+        expect_near(1.0f * topLeft.Xx + 1.0f * topLeft.Xy + topLeft.OffsetX, 0.5f,
+                "a top-left crop's top-right samples its own top-right u");
+        expect_near(1.0f * topLeft.Yx + 1.0f * topLeft.Yy + topLeft.OffsetY, 1.0f,
+                "a top-left crop's top-right samples its own top-right v");
+
+        // A null destination fits the source aspect into the rotated canvas; an explicit one is in
+        // physical drawable pixels and only gets the Y flip.
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0, NULL),
+                477, 0, 1436, 1077, "a full 4:3 frame is letterboxed into a 2390x1077 drawable");
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 400, 400), 800, 600, 2390, 1077, 0, NULL),
+                656, 0, 1077, 1077, "a square source is fitted by its own aspect, not the back buffer's");
+        const GlesRect explicitDestination(100, 50, 200, 150);
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0,
+                &explicitDestination), 100, 877, 200, 150,
+                "an explicit destination is flipped once from top-left to GL bottom-left");
+        const GlesRect outsideDestination(-10, -10, 20, 20);
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0,
+                &outsideDestination), 0, 1067, 10, 10,
+                "an explicit destination is clipped to the drawable before the flip");
+        expect(Gles_Present_Destination(GlesRect(), 800, 600, 2390, 1077, 0, NULL).empty(),
+                "an empty source has no destination");
+
+        // The fitted rotated destination must agree with the rectangle transform used by the
+        // viewport, scissor and clear paths.
+        const GlesTargetGeometry geometry = Gles_Target_Geometry(800, 600, 1077, 2390, 90);
+        const GlesRect rotated = Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600,
+                1077, 2390, 90, NULL);
+        const GlesRect mapped = Gles_Map_Rect_To_Target(GlesRect(0, 0, 800, 600), 800, 600,
+                geometry.Placement, geometry.Width, geometry.Height, 90);
+        expect_rect(rotated, mapped.X, mapped.Y, mapped.Width, mapped.Height,
+                "the rotated present destination agrees with the shared rectangle transform");
+}
+
 void test_clear_region_intersection()
 {
         expect_rect(Gles_Intersect_Rect(GlesRect(0, 0, 100, 100), GlesRect(20, 30, 40, 50)),
@@ -272,6 +343,7 @@ int main()
         test_effective_surface_rotation();
         test_target_geometry_and_mapping();
         test_presentation_uv();
+        test_present_rectangles();
         test_clear_region_intersection();
         test_viewport_validation();
         test_outside_rectangles();
