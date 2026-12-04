@@ -141,12 +141,15 @@ jobs:
           grep -q "Renderer backend: GLES" logs/cmake-configure-gles.log
           grep -q "SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON" logs/cmake-configure-gles.log
 
-      - name: Run the GLES/Vulkan architecture host tests
+      - name: Run the complete GLES host suite
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh 2>&1 | tee logs/gles-architecture-tests.log
+          mkdir -p logs/gles-suite
+          glslangValidator --version 2>&1 | tee logs/shader-tools-gles.log
+          spirv-cross --version 2>&1 | tee -a logs/shader-tools-gles.log
+          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/gles-suite" \
+            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/gles-suite.log
 
       - name: Build GLES native game library
         shell: bash
@@ -154,34 +157,6 @@ jobs:
           set -euo pipefail
           cmake --build build-android-gles --target generals zh_overlay --config Release --parallel 4 \
             2>&1 | tee logs/native-build-gles.log
-
-      - name: Run GLES host tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/run_gles_validation_test.sh 2>&1 | tee logs/gles-validation-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh 2>&1 | tee logs/gles-texcoord-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_engine_shader_test.sh 2>&1 | tee logs/gles-engine-shader-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_texture_test.sh 2>&1 | tee logs/gles-texture-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_state_test.sh 2>&1 | tee logs/gles-state-gles.log
-
-      - name: Run the remaining GLES host tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/run_gles_surface_test.sh 2>&1 | tee logs/gles-surface-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh 2>&1 | tee logs/gles-program-cache-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_capabilities_test.sh 2>&1 | tee logs/gles-capabilities-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh 2>&1 | tee logs/gles-stage-bindings-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh 2>&1 | tee logs/gles-texture-levels-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_buffer_test.sh 2>&1 | tee logs/gles-buffer-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_resource_lifetime_test.sh 2>&1 | tee logs/gles-resource-lifetime-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh 2>&1 | tee logs/gles-profiler-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh 2>&1 | tee logs/gles-draw-path-cost-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh 2>&1 | tee logs/gles-milestones-gles.log
-          bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh 2>&1 | tee logs/gles-probe2d-gles.log
 
       - name: Verify GLES native ELF
         shell: bash
@@ -232,6 +207,9 @@ jobs:
           # The GLES APK must carry the GLES identity and never a Vulkan one.
           IDENTITY="$(unzip -p "${APK}" assets/renderer-identity.txt)"
           grep -Fxq "backend=gles" <<< "${IDENTITY}"
+          grep -Fxq "native=zh-renderer=gles" <<< "${IDENTITY}"
+          grep -Fxq "cmake=GLES" <<< "${IDENTITY}"
+          grep -Fxq "library=libgenerals.so" <<< "${IDENTITY}"
           grep -Fxq "commit=${GITHUB_SHA}" <<< "${IDENTITY}"
           grep -Eq '^elf_build_id=[0-9a-f]+$' <<< "${IDENTITY}"
           grep -Eq '^build_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
@@ -239,6 +217,23 @@ jobs:
           GAME_LIB="$(find build-android-gles -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
           BUILD_SHA256="$(sha256sum "${GAME_LIB}" | cut -d' ' -f1)"
           grep -Fxq "build_sha256=${BUILD_SHA256}" <<< "${IDENTITY}"
+          # The bytes in the APK, not only the build tree, must match the identity record.
+          rm -rf /tmp/gles-apk-lib && mkdir -p /tmp/gles-apk-lib
+          unzip -q "${APK}" 'lib/arm64-v8a/libgenerals.so' -d /tmp/gles-apk-lib
+          PACKAGED_LIB=/tmp/gles-apk-lib/lib/arm64-v8a/libgenerals.so
+          PACKAGED_SHA256="$(sha256sum "${PACKAGED_LIB}" | cut -d' ' -f1)"
+          grep -Fxq "packaged_sha256=${PACKAGED_SHA256}" <<< "${IDENTITY}"
+          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          PACKAGED_BUILD_ID="$("${READELF}" -n "${PACKAGED_LIB}" | sed -n 's/.*Build ID: //p' | head -1)"
+          grep -Fxq "elf_build_id=${PACKAGED_BUILD_ID}" <<< "${IDENTITY}"
+          # A GLES package carries no Vulkan probe, DXVK config, or translation-layer payload.
+          ! unzip -Z1 "${APK}" | grep -Eq 'libgpuinfo|libvulkan|libdxvk|dxvk\.conf|libmain\.so'
+          AAPT2="${ANDROID_HOME}/build-tools/34.0.0/aapt2"
+          BADGING="$("${AAPT2}" dump badging "${APK}")"
+          grep -Fq "package: name='com.ports.zerohourreforged'" <<< "${BADGING}"
+          grep -Fq "native-code: 'arm64-v8a'" <<< "${BADGING}"
+          grep -Fq "sdkVersion:'34'" <<< "${BADGING}"
+          grep -Fq "targetSdkVersion:'34'" <<< "${BADGING}"
           GLES_ARCHIVE="$(find build-android-gles -type f -name 'libgles_backend.a' -print -quit)"
           SHADER_ARCHIVE="$(find build-android-gles -type f -name 'libsdl3shadercompile.a' -print -quit)"
           Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
@@ -265,6 +260,18 @@ jobs:
         with:
           name: zerohour-gles-unstripped-libgenerals
           path: |
+            artifacts/libgenerals-unstripped.so
+            artifacts/libgenerals-unstripped.sha256
+          if-no-files-found: warn
+
+      - name: Upload GLES validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerohour-gles-validation-logs
+          path: |
+            logs/
+            artifacts/ZeroHourReforged.apk
             artifacts/libgenerals-unstripped.so
             artifacts/libgenerals-unstripped.sha256
           if-no-files-found: warn
