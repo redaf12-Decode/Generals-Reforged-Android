@@ -17,6 +17,7 @@ CONTEXT_HEADER="$RENDER/GlesContext.h"
 DEVICE="$RENDER/GlesDevice9.cpp"
 DEVICE_HEADER="$RENDER/GlesDevice9.h"
 API="$RENDER/GlesApi.cpp"
+API_REQUIREMENTS="$RENDER/GlesApiRequirements.h"
 RESOURCES="$RENDER/GlesResources.cpp"
 
 fail()
@@ -37,10 +38,10 @@ ok()
 rm -f /tmp/gles_surface_selfcheck.$$
 ok "the four orientations and the rotated viewport/scissor rules"
 
-python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
+python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$API_REQUIREMENTS" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
 import sys
 
-context, context_header, device, device_header, api, sdl_engine, resources = (
+context, context_header, device, device_header, api, api_requirements, sdl_engine, resources = (
         open(path, encoding="utf-8").read() for path in sys.argv[1:])
 
 def require(text, needle, what):
@@ -65,8 +66,9 @@ require(context, "s_window_attributes_prepared", "the before-window ordering gua
 require(context, "SDL_GL_CreateContext", "the SDL-owned context")
 require(context, "eglQuerySurface", "the actual EGL drawable is queried")
 require(context, "GL_VIEWPORT", "the GL drawable is cross-checked at context creation")
-require(api, "GLES_REQUIRED(BlitFramebuffer, \"glBlitFramebuffer\")",
+require(api_requirements, "X(BlitFramebuffer, \"glBlitFramebuffer\")",
         "glBlitFramebuffer is a required GLES 3.1 entry point")
+require(api, "GLES_API_REQUIRED_FUNCTIONS", "the loader expands the required entry-point list")
 require(device, "Gl.Api().BlitFramebuffer == NULL", "Present rejects an unloaded blit")
 require(device, "presentTarget != 0 && SurfaceRotation != 0",
         "Present has a rotated offscreen composition path")

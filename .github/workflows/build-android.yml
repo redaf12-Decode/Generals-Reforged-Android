@@ -294,6 +294,7 @@ jobs:
           # them reads is missing from the key - the one thing no compiler can see across the two
           # files - and times the old text key against the new one so the cost per draw is a number.
           bash GeneralsMD/Code/Tests/run_gles_program_cache_test.sh 2>&1 | tee logs/gles-program-cache-tests.log
+          bash GeneralsMD/Code/Tests/run_gles_capabilities_test.sh 2>&1 | tee logs/gles-capabilities-tests.log
 
       - name: Run the GLES texture-coordinate host tests
         shell: bash

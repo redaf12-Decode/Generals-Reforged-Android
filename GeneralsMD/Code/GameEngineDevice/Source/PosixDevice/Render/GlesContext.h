@@ -21,6 +21,7 @@
 #define GLESCONTEXT_H
 
 #include "GlesApi.h"
+#include "GlesCapabilities.h"
 
 struct SDL_Window;
 
@@ -83,6 +84,18 @@ public:
         bool DefaultFramebufferRGBA8() const { return DefaultRGBA8; }
         const char *FramebufferFormat() const { return FramebufferFormatString; }
 
+        /// The values read from the current context after creation.  `CapabilitiesValid` is false
+        /// when the query could not read the identity strings; `CapabilityRefusal` says why.
+        const GlesCapabilities &Capabilities() const { return Caps; }
+        bool CapabilitiesValid() const { return CapsValid; }
+        const char *CapabilitySummary() const { return CapabilitySummaryString; }
+        const char *CapabilityRefusal() const { return CapabilityRefusalString; }
+
+        /// The selected EGLConfig was checked for the colour floor; a warning records a non-fatal
+        /// depth/stencil/alpha shortfall (the renderer's own FBO carries the depth it needs).
+        bool ConfigurationValid() const { return ConfigValid; }
+        const char *ConfigurationWarning() const { return ConfigurationWarningString; }
+
         GlesApi &Api() { return Gl; }
 
 private:
@@ -106,6 +119,12 @@ private:
         int StencilSize;
         bool DefaultRGBA8;
         bool VsyncOn;
+        GlesCapabilities Caps;
+        bool CapsValid;
+        char CapabilitySummaryString[512];
+        char CapabilityRefusalString[256];
+        bool ConfigValid;
+        char ConfigurationWarningString[256];
 };
 
 #endif // GLESCONTEXT_H

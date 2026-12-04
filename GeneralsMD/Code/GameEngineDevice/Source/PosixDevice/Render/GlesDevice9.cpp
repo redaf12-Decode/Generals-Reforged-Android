@@ -618,6 +618,11 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         FrameReady = true;
         fprintf(stderr, "GlesDevice9: OpenGL ES %d.%d, %s / %s (%s)\n", Gl.MajorVersion(), Gl.MinorVersion(),
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
+        if (Gl.CapabilitiesValid()) {
+                fprintf(stderr, "GlesDevice9: %s\n", Gles_Capability_Line(Gl.Capabilities()).c_str());
+        } else {
+                fprintf(stderr, "GlesDevice9: capability query failed: %s\n", Gl.CapabilityRefusal());
+        }
         Report_Frame_Target();
         return D3D_OK;
 }
@@ -3316,16 +3321,16 @@ std::string GlesDevice9::Backend_Details()
         if (!Gl.Valid()) {
                 return "no GLES context";
         }
-        GlesApi &api = Gl.Api();
-        GLint maxTexture = 0, maxUnits = 0, maxRenderbuffer = 0;
-        api.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
-        api.GetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxUnits);
-        api.GetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
-        char line[512];
-        snprintf(line, sizeof(line),
-                "GL_VENDOR: %s\nGL_RENDERER: %s\nGL_VERSION: %s\nGL_SHADING_LANGUAGE_VERSION: %s\n"
-                "GL_MAX_TEXTURE_SIZE: %d\nGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: %d\nGL_MAX_RENDERBUFFER_SIZE: %d",
-                Gl.Vendor(), Gl.Renderer(), Gl.Version(), Gl.ShadingLanguage(), maxTexture, maxUnits,
-                maxRenderbuffer);
-        return std::string(line);
+        if (!Gl.CapabilitiesValid()) {
+                std::string details = "GLES capability query failed: ";
+                details += Gl.CapabilityRefusal();
+                return details;
+        }
+        std::string details = Gles_Capability_Report(Gl.Capabilities());
+        if (Gl.ConfigurationWarning()[0] != '\0') {
+                details += "  EGLConfig warning: ";
+                details += Gl.ConfigurationWarning();
+                details += "\n";
+        }
+        return details;
 }
