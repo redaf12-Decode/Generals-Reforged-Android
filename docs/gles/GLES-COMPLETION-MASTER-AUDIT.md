@@ -3,7 +3,8 @@
 **Task:** RAW 00 — Master GLES completion audit
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
-**Audit HEAD:** `d4ddcc9` (`fix(gles): make render targets and sampler caps match the device`), plus the RAW 00 refresh in §12 and the RAW 04 fixed-function completion in §14
+**Audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
+original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07 refreshes in §§12–16
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -102,16 +103,16 @@ pure host-side GLES logic; they do not create a GL context.
 
 | Suite | Result |
 | --- | --- |
-| `run_gles_program_cache_test.sh` | **93 checks passed**; 41 key fields; cache/context/refusal checks |
-| `run_gles_validation_test.sh` | **303 checks passed** across 12 scenes; 24 scene programs compiled as GLSL ES 3.10; depth keys; flat/dither/engine-vertex integration |
-| `run_gles_state_test.sh` | **135 checks passed**; border-clamp sampler and colour conversion added |
+| `run_gles_program_cache_test.sh` | **94 checks passed**; 41 key fields; cache/context/refusal checks |
+| `run_gles_validation_test.sh` | **310 checks passed** across 12 scenes; 24 scene programs compiled as GLSL ES 3.10; depth keys; flat/dither/engine-vertex integration |
+| `run_gles_state_test.sh` | **151 checks passed**; border-clamp sampler and colour conversion added |
 | `run_gles_capabilities_test.sh` | **34 checks passed**; border-clamp derivation and report added |
-| `run_gles_texture_test.sh` | **162 checks passed**; packed target storage added |
-| `run_gles_stage_bindings_test.sh` | **23 checks passed** |
-| `run_gles_surface_test.sh` | **71 checks passed**; four orientations, present guards, target formats and limits |
+| `run_gles_texture_test.sh` | **170 checks passed**; packed and X-format target storage added |
+| `run_gles_stage_bindings_test.sh` | **27 checks passed** |
+| `run_gles_surface_test.sh` | **91 checks passed**; four orientations, present guards, source/destination rectangles, target formats and limits |
 | `run_gles_orientation_test.sh` | **117 checks passed** |
 | `run_gles_texcoord_test.sh` | **652 checks passed**; complete FVF/colour/coordinate matrix, lighting modes, combiner operations, refusals; **56 generated programs compiled as GLSL ES 3.10** |
-| `run_gles_engine_shader_test.sh` | **16 engine programs** compiled as HLSL, translated to SPIR-V/GLSL ES and compiled again |
+| `run_gles_engine_shader_test.sh` | **17 engine programs** compiled as HLSL, translated to SPIR-V/GLSL ES and compiled again |
 | `run_gles_probe2d_test.sh` | **76 checks passed** |
 | `run_gles_texture_levels_test.sh` | **89 checks passed**; 565 targets, limits, allocation failure, no reallocation |
 | `run_gles_buffer_test.sh` | **116 checks passed**; `D3DLOCK_NOOVERWRITE` in-place update |
@@ -240,8 +241,8 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 | `GlesProgramText` fixed vertex | **A/B** | 652 texcoord/lighting checks; XYZ/XYZRHW, colour and 0–4 coordinate-set matrix; hemi ambient, spot cone, normal transform and refusals; 56 programs compiled; device **F**. |
 | `GlesProgramText` fixed pixel | **A/B** | 652 texcoord/combiner checks; every advertised colour op and every alpha op the generator carries; fog-before-alpha and exact alpha-level comparisons; 56 programs compiled; device **F**. |
 | `GlesProgramText` engine pixel | **C** | Text generation exists, but constant binding contract is wrong (GLES-AUD-001). |
-| `GlesProgramKey` | **A** | 93 checks; 41 fields; every field the generators read is keyed, including refused D3D11-only flags. |
-| `GlesProgramCache` | **A** | 93 checks; hash lookup 97 ns vs 1042 ns text key; context invalidation and refusal caching tested. |
+| `GlesProgramKey` | **A** | 94 checks; 41 fields; every field the generators read is keyed, including refused D3D11-only flags. |
+| `GlesProgramCache` | **A** | 94 checks; hash lookup 97 ns vs 1042 ns text key; context invalidation and refusal caching tested. |
 | `EngineShader` | **B** | 19 engine programs transcribed; text tests exist; engine-pixel binding defect. |
 | `FFShader` | **B** | Fixed pixel description/generation exists; host tests exist but not executed in this audit. |
 | `FFVertex` | **B** | Fixed vertex description/generation exists; host tests exist but not executed in this audit. |
@@ -254,10 +255,10 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 | Component | Class | Basis |
 | --- | --- | --- |
 | `GlesResources` | **A/B** | 303 + 89 + 27 host checks; packed target storage, limits, depth/FBO/readback lifetime; device **F**. |
-| `GlesTexture` | **A** | 162 checks; upload and target storage, swizzle, cube/volume container/lock. |
-| `GlesState` | **A** | 135 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
+| `GlesTexture` | **A** | 170 checks; upload and target storage, swizzle, cube/volume container/lock. |
+| `GlesState` | **A** | 151 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
 | `GlesSurfaceCache` | **A** | 34 checks; per-frame surface query and invalidation. |
-| `GlesStageBindings` | **A** | 23 checks; resolve-then-bind contract. |
+| `GlesStageBindings` | **A** | 27 checks; resolve-then-bind contract. |
 | `PosixResources9` | **A/B** | Host resource tests; device **F**. |
 | `PosixImage` | **A** | Layout/conversion host tests. |
 | `PosixPixelCodec` | **A** | DXT decode host tests. |
@@ -635,7 +636,7 @@ The format matrix is one contract: every format the engine can ask for is either
 
 **Related existing tests**
 
-`run_gles_texture_test.sh` (162 checks) now covers packed target storage and the no-swizzle
+`run_gles_texture_test.sh` (170 checks) now covers packed/X-format target storage and the no-swizzle
 contract. `run_gles_texture_levels_test.sh` (89 checks) covers a 565 target allocation and the
 target-size refusal. Neither walks the caps matrix.
 
@@ -1458,6 +1459,84 @@ transcription's larger block.
 
 Device validation remains **F**. The map of engine programs and their call sites is
 `docs/gles/GLES-ENGINE-SHADER-MAP.md`.
+
+## 16. RAW 06/07 — state, draw, framebuffer and presentation
+
+The master audit is refreshed at `443f678`.  The detailed RAW 07 report is
+`docs/gles/GLES-RAW07-FRAMEBUFFER-PRESENTATION.md`; this section records what changed in the
+classification above.
+
+### 16.1 RAW 06 — state and draw submission
+
+- `DrawPrimitiveUP` now uploads `reads * stride` using the topology's vertex count, not
+  `PrimitiveCount * 3 * stride`; points/lines/strips/fans no longer over-read.
+- `GlesPrimitiveOrder::GL_Mode` validates every topology and `Gpu_Draw` refuses an unknown
+  primitive instead of defaulting to triangles.
+- Unsupported sampler filters, address modes and anisotropy are named refusals, not silent
+  clamp/linear.
+- `Gles_Translate_Cull` owns D3D's CW front face and the flat-reversal CCW front face; all four
+  cull combinations are host-tested.
+- `Check_Gpu_Error` returns a bool plus a stage-prefixed refusal; `Validate_State` refuses
+  `COLORWRITEENABLE` high bits and `LASTPIXEL == 0`.
+- `Reset` clears the index-scan cache.
+
+### 16.2 RAW 07 — framebuffer and presentation
+
+- `Back_Target` sizes from `Parameters.BackBufferWidth/Height`, not the last render target's
+  `FrameWidth/Height`; readback and `StretchRect` cannot build a back target at a custom target's
+  size.
+- The back target uses the logical format through `Gles_Target_Storage_Of` (565/4444/5551 are no
+  longer silently RGBA8).  The direct default path requires an 8888 logical back buffer and an
+  actual `DefaultFramebufferRGBA8`.
+- Direct-path depth must equal the D3D depth precision; a `D16` surface no longer rides on a
+  24-bit default.
+- A missing EGL drawable is a named refusal, not a silent fallback to an undefined default.
+- Rotated `Present_Rotated` takes a top-left source crop and a fitted or explicit physical
+  destination.  `Gles_Rotation_Uv_Rect` and `Gles_Present_Destination` are pure rules with host
+  tests; a direct present with rectangles returns `D3DERR_NOTAVAILABLE`.
+- `StretchRect` to `BackBuffer` writes the target `Present` swaps, not a third texture, and a
+  failed back-buffer GPU blit is refused instead of falling back to an invisible CPU copy.
+- GPU `UpdateSurface` downloads the target, copies the region, then `GlesResources::Upload_Target`
+  decodes it to RGBA8 and calls `glTexSubImage2D`; the back buffer is a named refusal.
+- `X8R8G8B8`, `X8B8G8R8`, `X1R5G5B5` and `X4R4G4B4` targets force sampler alpha 1; A variants
+  keep alpha.
+- `Make_Default_Opaque` reads the actual `GL_ALPHA_BITS` and clears the default framebuffer's
+  alpha to 1 after composition; the actual EGLConfig is read with `SDL_GL_GetAttribute`.
+
+### 16.3 Classification changes
+
+| Item | Before | After |
+| --- | --- | --- |
+| Back-target size/format | C | A/B |
+| Direct-path 565 | C | A/B |
+| Exact direct depth | C | A/B |
+| Missing drawable | C | E (named) |
+| Rotated present source/dest | C | A/B |
+| Direct present rectangles | C | E (named) |
+| StretchRect to back buffer | C | A/B |
+| GPU UpdateSurface | C | A/B (back buffer E) |
+| X-format alpha | C | A/B |
+| MSAA | D | D/F |
+| Gamma | D | D (unchanged) |
+
+### 16.4 Tests
+
+All 19 `run_gles_*_test.sh` scripts pass at `443f678`: surface 91, orientation 117, probe2d 76,
+validation 310, texture 170, resource lifetime 27, texture levels 89, state 151, stage bindings 27,
+program cache 94, engine shader 17 programs, texcoord 56 programs, buffer 116, surface cache 34,
+profiler 44, milestones 41, draw-path cost 78, capabilities 34, architecture assertions.
+`GlesDevice9.cpp` and `PosixDevice9Draw.cpp` also pass a host `-fsyntax-only` with the SDL stub and
+`ZH_RENDERER_GLES_ONLY`.
+
+### 16.5 What remains open
+
+- MSAA is still not implemented (F-12 in the RAW 07 report).  A non-`D3DMULTISAMPLE_NONE` target
+  must be refused or given a real multisample/resolve path.
+- Gamma remains a no-op (GLES-AUD-002).
+- The actual EGLConfig, 565 banding, packed FBO completeness, panel rotation, compositor alpha,
+  custom depth/stencil, back-target readback/blit, UpdateSurface and 2D probe pixels remain **F**.
+- The format matrix still does not advertise `A1R5G5B5`, `A4R4G4B4`, `A8B8G8R8` or `X8B8G8R8`
+  render targets even though storage exists; either advertise them or keep them internal by design.
 
 ## Appendix A — Primary files audited
 
