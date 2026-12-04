@@ -141,6 +141,10 @@ public:
         unsigned Program_Switches() const { return ProgramSwitches; }
         /// Sampler objects made so far: a shared one is not made twice.
         unsigned Samplers_Made() const { return SamplerMades; }
+        /// How often a repeated sampler state was answered from the unit's last key without walking
+        /// the sampler map, and how often the map was actually walked.
+        unsigned Sampler_Key_Hits() const { return SamplerKeyHits; }
+        unsigned Sampler_Map_Lookups() const { return SamplerMapLookups; }
         unsigned Target_Switches() const { return TargetSwitches; }
         /// The last viewport and scissor the cache was given, for the diagnostic record.
         GLsizei Viewport_Width() const { return ViewportWidth; }
@@ -177,6 +181,21 @@ private:
                 GLfloat MinLod;
                 bool Border;
                 GLfloat BorderColour[4];
+                bool operator==(const SamplerKey &other) const
+                {
+                        if (MinFilter != other.MinFilter || MagFilter != other.MagFilter
+                                || WrapS != other.WrapS || WrapT != other.WrapT
+                                || MaxAnisotropy != other.MaxAnisotropy || LodBias != other.LodBias
+                                || MinLod != other.MinLod || Border != other.Border) {
+                                return false;
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return false;
+                                }
+                        }
+                        return true;
+                }
                 bool operator<(const SamplerKey &other) const
                 {
                         if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
@@ -308,6 +327,10 @@ private:
         std::map<GLuint, SamplerKey> SamplerStates;      // back the other way, for ForgetSampler
         GLuint BoundSampler[TEXTURE_UNITS];
         bool SamplerUnitKnown[TEXTURE_UNITS];
+        /// The key the unit's bound sampler was chosen for.  A repeated draw compares this before
+        /// walking the sampler map, which is one lookup per active stage per draw otherwise.
+        SamplerKey BoundSamplerKey[TEXTURE_UNITS];
+        bool BoundSamplerKeyKnown[TEXTURE_UNITS];
         AttributeEntry Attributes[ATTRIBUTE_SLOTS];
 
         unsigned Calls;
@@ -318,6 +341,8 @@ private:
         unsigned ProgramSwitches;
         unsigned TargetSwitches;
         unsigned SamplerMades;
+        unsigned SamplerKeyHits;
+        unsigned SamplerMapLookups;
 };
 
 // --- D3D9 state translation ------------------------------------------------------------

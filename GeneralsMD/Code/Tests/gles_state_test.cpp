@@ -466,9 +466,19 @@ void test_sampler_separates_stages()
 
         // Asking again for the first combination finds the same object: nothing is made.
         reset_counters();
+        const unsigned mapLookups = state.Sampler_Map_Lookups();
+        const unsigned keyHits = state.Sampler_Key_Hits();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
         expect(calls(CALL_GenSamplers), 0, "a known combination is reused");
         expect(calls(CALL_BindSampler), 0, "and unit 0 still holds it, so binding it again is skipped");
+        expect(state.Sampler_Map_Lookups(), mapLookups,
+                "a repeated sampler state does not walk the sampler map");
+        expect(state.Sampler_Key_Hits(), keyHits + 1, "the unit's cached key answered the repeat");
+
+        const unsigned changedLookups = state.Sampler_Map_Lookups();
+        state.TextureParameters(0, 7, GL_NEAREST, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(state.Sampler_Map_Lookups(), changedLookups + 1,
+                "a changed sampler state reaches the map once");
 
         // An empty stage clears the unit's sampler rather than leaving the last draw's.
         reset_counters();
@@ -482,8 +492,8 @@ void test_sampler_separates_stages()
         // Release deletes every sampler once.
         reset_counters();
         state.Release_Samplers();
-        expect(calls(CALL_DeleteSamplers), 2, "both samplers are deleted");
-        expect(state.Samplers_Made(), 2, "and the count of what was made does not change");
+        expect(calls(CALL_DeleteSamplers), 3, "every sampler is deleted");
+        expect(state.Samplers_Made(), 3, "and the count of what was made does not change");
 }
 
 // The texture object keeps its own parameters: what it samples with when no sampler is bound.

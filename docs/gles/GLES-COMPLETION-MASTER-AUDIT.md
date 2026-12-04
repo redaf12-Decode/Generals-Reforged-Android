@@ -4,7 +4,7 @@
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
 **Audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
-original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08 refreshes in §§12–17
+original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08/09 refreshes in §§12–18
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -1582,6 +1582,41 @@ fallbacks are still present.
 `gles_state_test` now covers front/back stencil functions, operations and masks (160 checks).
 `run_gles_texcoord_test.sh` checks the advertised caps and the two-sided application, and the full
 GLES host suite passes.
+
+## 18. RAW 09 — shader and rendering performance
+
+The detailed report is `docs/gles/GLES-RAW09-PERFORMANCE-AUDIT.md`.
+
+### 18.1 Measured reductions
+
+- `GlesState::TextureParameters` caches the sampler key per unit.  A repeated state now costs a key
+  comparison instead of a `std::map` walk per active stage (host: 8.55 -> 2.66 ns/stage).
+- `GlesDevice9::Gpu_Draw` looks up the linked program before building constants and builds only the
+  blocks the program declares.  An engine vertex program no longer builds `SdlVertexConstants`, and
+  a program with no pixel block no longer builds `SdlPixelConstants`.
+- The engine pixel constant block is zero-filled only when its size changes; its tail is never
+  written, so re-zeroing it per draw was wasted work.
+- `GlesFrameStats` reports `UniformBuilds`/`UniformBuildSkips`, so the device can measure how often
+  constant construction was skipped.
+
+### 18.2 What was already in place
+
+The hash-keyed program cache, hit/miss counters, refused-program memoization, byte-compared uniform
+uploads, per-level texture versions, cached render targets, state suppression and the profiler's
+cold-start/first-frame/running phases were already present and remain the load-bearing work.
+
+### 18.3 Persistent binary cache
+
+Not enabled: `GlesApi` exposes no program-binary entry points, and there is no driver-identity or
+hardware-validation matrix.  The gate for enabling one is recorded in the RAW 09 report: runtime
+support query, vendor/renderer/driver/GLES/variant key, validation after restore, source-compilation
+fallback, corruption-is-a-miss policy, and target-driver validation.
+
+### 18.4 Tests
+
+`gles_state_test` now covers sampler key hits/map lookups (163 checks); `run_gles_draw_path_cost_test`
+measures the sampler key and checks constant-block selection (80 checks); profiler and program-cache
+tests pass.  The full GLES host suite passes.
 
 ## Appendix A — Primary files audited
 

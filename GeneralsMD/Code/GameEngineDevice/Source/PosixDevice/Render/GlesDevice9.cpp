@@ -1948,8 +1948,11 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                         // The GLES engine-pixel HLSL declares only the fixed CombinerConstants
                         // prefix.  Keep the zero fill so a driver that reports a larger block still
                         // gets a complete upload, and never substitute the raw c0..c95 bank, whose
-                        // layout is unrelated to this block.
-                        EnginePixelBlock.assign(program.PixelBlockBytes, 0);
+                        // layout is unrelated to this block.  The tail is only ever written as zero,
+                        // so re-zeroing an unchanged-size block every draw is wasted work.
+                        if (EnginePixelBlock.size() != program.PixelBlockBytes) {
+                                EnginePixelBlock.assign(program.PixelBlockBytes, 0);
+                        }
                         const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
                                 ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();
                         memcpy(&EnginePixelBlock[0], &pixel, copy);
@@ -2344,15 +2347,26 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         SdlPixelConstants pixelConstants;
         const bool engineVertex = vertexEngine != ENGINE_SHADER_NONE;
         const bool enginePixel = pixelEngine != ENGINE_SHADER_NONE;
-        if (!engineVertex || !enginePixel) {
-                Build_Constants(vertexConstants, pixelConstants);
-        }
 
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
                 Refuse("the shader: " + program.Refusal);
                 return D3DERR_NOTAVAILABLE;
+        }
+        // The linked program says which blocks it actually reads.  An engine vertex program reads
+        // its own constant bank, not SdlVertexConstants; a program with no pixel block reads no
+        // pixel constants.  Building a block that Bind_Constants cannot upload is per-draw matrix,
+        // light and fog work thrown away.
+        const bool buildVertexConstants = !engineVertex
+                && program.VertexBlock >= 0 && program.VertexBlockBytes > 0;
+        const bool buildPixelConstants = program.PixelBlock >= 0 && program.PixelBlockBytes > 0;
+        if (buildVertexConstants || buildPixelConstants) {
+                Build_Constants(vertexConstants, pixelConstants, false,
+                        buildVertexConstants, buildPixelConstants);
+                ++FrameWork.UniformBuilds;
+        } else {
+                ++FrameWork.UniformBuildSkips;
         }
 
         // D3D9 flat shading provokes the first vertex; GLES provokes the last.  Rewrite the

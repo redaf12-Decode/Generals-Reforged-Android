@@ -57,7 +57,9 @@ GlesState::GlesState(GlesApi &api) :
         UnpackAlignment(0),
         Calls(0),
         Suppressed(0),
-        SamplerMades(0)
+        SamplerMades(0),
+        SamplerKeyHits(0),
+        SamplerMapLookups(0)
 {
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
                 UniformBlockKnown[block] = false;
@@ -66,6 +68,7 @@ GlesState::GlesState(GlesApi &api) :
         for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                 BoundTexture[unit] = 0;
                 TextureUnitKnown[unit] = false;
+                BoundSamplerKeyKnown[unit] = false;
         }
         for (unsigned slot = 0; slot < ATTRIBUTE_SLOTS; ++slot) {
                 Attributes[slot].EnabledKnown = false;
@@ -102,6 +105,7 @@ void GlesState::Reset()
         for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                 BoundSampler[unit] = 0;
                 SamplerUnitKnown[unit] = false;
+                BoundSamplerKeyKnown[unit] = false;
         }
         // Uniform-block bindings are context state too.  They are tracked outside `Known`, so
         // leaving them set would make BindUniformBlock skip the call in the new context.
@@ -116,6 +120,7 @@ void GlesState::Forget_All_Bindings()
         Known = 0;
         for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                 SamplerUnitKnown[unit] = false;
+                BoundSamplerKeyKnown[unit] = false;
                 TextureUnitKnown[unit] = false;
         }
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
@@ -139,6 +144,8 @@ void GlesState::Reset_Counters()
         ProgramSwitches = 0;
         TargetSwitches = 0;
         SamplerMades = 0;
+        SamplerKeyHits = 0;
+        SamplerMapLookups = 0;
 }
 
 void GlesState::Set_Capability(GLenum capability, bool enabled, unsigned bit)
@@ -625,6 +632,13 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
         for (int i = 0; i < 4; ++i) {
                 key.BorderColour[i] = border && borderColour != NULL ? borderColour[i] : 0.0f;
         }
+        if (unit >= 0 && unit < TEXTURE_UNITS && BoundSamplerKeyKnown[unit]
+                && BoundSamplerKey[unit] == key) {
+                ++SamplerKeyHits;
+                Note(false);
+                return;
+        }
+        ++SamplerMapLookups;
         GLuint sampler = 0;
         std::map<SamplerKey, GLuint>::iterator it = Samplers.find(key);
         if (it != Samplers.end()) {
@@ -671,6 +685,8 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
         }
         Api.BindSampler((GLuint)unit, sampler);
         BoundSampler[unit] = sampler;
+        BoundSamplerKey[unit] = key;
+        BoundSamplerKeyKnown[unit] = true;
         SamplerUnitKnown[unit] = true;
         Note(true);
 }
@@ -783,6 +799,7 @@ void GlesState::ForgetSampler(GLuint name)
         for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                 if (SamplerUnitKnown[unit] && BoundSampler[unit] == name) {
                         SamplerUnitKnown[unit] = false;
+                        BoundSamplerKeyKnown[unit] = false;
                 }
         }
 }
@@ -795,6 +812,7 @@ void GlesState::Release_Samplers()
                 for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                         if (SamplerUnitKnown[unit] && BoundSampler[unit] == name) {
                                 SamplerUnitKnown[unit] = false;
+                                BoundSamplerKeyKnown[unit] = false;
                         }
                 }
                 if (Api.DeleteSamplers != NULL) {
@@ -821,6 +839,7 @@ void GlesState::Clear_Sampler(GLint unit)
         }
         Api.BindSampler((GLuint)unit, 0);
         BoundSampler[unit] = 0;
+        BoundSamplerKeyKnown[unit] = false;
         SamplerUnitKnown[unit] = true;
         Note(true);
 }
