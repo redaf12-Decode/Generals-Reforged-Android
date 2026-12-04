@@ -1318,9 +1318,13 @@ replace the D3D9 compatibility layer.
 
 The refresh does not change these findings:
 
-- **GLES-AUD-001 (P0)** — engine pixel programs still receive `PixelShaderConstants` instead of
-  the `CombinerConstants` block (`TextureFactor`, `FogColour`, `AlphaReference`). This is the
-  highest-risk remaining defect and should be the first RAW 01 item.
+- **GLES-AUD-001 (P0, partly repaired in RAW 03)** — engine pixel programs used to receive the
+  raw `PixelShaderConstants` bank. `GlesShaders::Introspect` now finds `CombinerConstants`, and
+  `GlesDevice9::Bind_Constants` uploads a zero-padded block whose first three fields are
+  `TextureFactor`, `FogColour` and `AlphaReference`. The D3D11-only lighting, shadow and water
+  fields behind that prefix are still zero, so terrain relight, sun shadows and the Modern water
+  remain unsupported on GLES. This is no longer a wrong-layout upload, but it is not a complete
+  implementation of the extended block.
 - **GLES-AUD-002** — gamma/brightness remains a stored no-op on Android.
 - **GLES-AUD-003** — `MaxActiveLights` (8 vs 4), `MaxStreams` (16 vs 1),
   `MaxUserClipPlanes` (6 vs 0), point sprites, and the 8-vs-4 stage/sampler values remain
@@ -1333,14 +1337,53 @@ The refresh does not change these findings:
 
 ### 12.3 Revised next steps
 
-1. Fix GLES-AUD-001 and add a host test that checks the engine-pixel block offsets against the
-   `CombinerConstants` layout.
+1. Finish GLES-AUD-001: the block is now found and its fixed-function prefix is uploaded, but the
+   extended lighting/shadow/water fields still need a device-side source and a layout test.
 2. Lower or implement the remaining over-advertised caps, starting with `MaxActiveLights`,
    `MaxStreams` and `MaxUserClipPlanes`.
 3. Make the format matrix one table used by `CheckDeviceFormat`, `Gles_Target_Storage_Of` and
    `Gles_Texture_Storage_Of`, then walk it in a host test.
 4. Run the full host suite and then a device probe; record the refusal count and the first
    frame's caps line.
+
+## 13. RAW 03 shader-pipeline completion
+
+RAW 03 audited the generated-program path against the actual GLES device rather than against
+filenames. The path was not backend-neutral: `GlesShaders` asked the generators for
+`VERTEX_SHADER_TARGET_SDL3_GPU` / `COMBINER_SHADER_TARGET_SDL3_GPU`. That target applies SDL3 GPU
+register spaces (`space0`..`space3`), SDL3 sampler-slot pairing and a `// SDL3 slot N` plan, none of
+which the GLES device consumes. It also applied semantic varying locations and the BGRA vertex
+colour swap, which GLES does need.
+
+### 13.1 Verified changes
+
+| Finding | Before | After | Evidence |
+| --- | --- | --- | --- |
+| GLES shader programs used the SDL3 GPU target | `GlesShaders` compiled engine programs through `*_SDL3_GPU`, so SDL3-only register spaces and sampler plans reached the GLES text. | Added `VERTEX_SHADER_TARGET_GLES` / `COMBINER_SHADER_TARGET_GLES` and `Shader_Retarget_GLES`. The GLES target keeps semantic attribute/varying locations and the BGRA swap, and omits SDL3 register spaces and sampler-slot pairing. | `gles_engine_shader_test` 18 text checks; generated GLSL has locations 0/1/2/4/10 and no `, space` or `// SDL3 slot`. |
+| Engine pixel uniform block was never found | `Introspect` looked for `EngineConstants` on an engine pixel program, but both pixel generators declare `CombinerConstants`. | The pixel block is always looked up as `CombinerConstants`. | `gles_engine_shader_test` source pin; `GlesShaders.cpp` check. |
+| Engine pixel constants had the wrong layout | The raw `PixelShaderConstants` bank was uploaded into `CombinerConstants`. | The device uploads a zero-padded block whose prefix is `SdlPixelConstants` (`TextureFactor`, `FogColour`, `AlphaReference`). | `GlesDevice9.cpp` `EnginePixelBlock`; source pin in the new test. |
+| SPIRV-Cross emitted `mediump` as the default float precision | Fragment programs could use 10-bit intermediates on mobile. | `SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP` and the integer equivalent are set. | Source pin in the new test. |
+| Modern water could be silently compiled as classic water | The GLES branch would have generated the classic trapezoid/river arithmetic under the Modern water names. | The GLES target refuses the two Modern water programs; the classic names remain the only GLES water. | `gles_engine_shader_test` expects 14 pixel programs, not 16. |
+| Shader validation could skip | `run_gles_texcoord_test.sh` and `run_gles_validation_test.sh` printed `SKIP` and exited 0 when `glslangValidator` was missing. | Both fail; the new engine-shader test requires both `glslangValidator` and `spirv-cross`. | Test scripts; CI installs `glslang-tools` and `spirv-cross`. |
+
+### 13.2 Test evidence
+
+`run_gles_engine_shader_test.sh` generates every transcribed engine program for the GLES target,
+compiles it as HLSL to SPIR-V with glslang, translates it to GLSL ES 3.10 with SPIRV-Cross, and
+compiles the result again with `glslangValidator`. It also checks that an invalid HLSL program is
+refused with a diagnostic. The run covers 2 engine vertex programs and 14 engine pixel programs.
+
+### 13.3 What remains open after RAW 03
+
+- **Extended engine pixel block** — terrain relight, sun shadows, soft particles and the Modern
+  water fields are declared in `CombinerConstants` but still have no GLES-side source. The zeroed
+  tail is safe, not correct.
+- **Modern water** — refused by design on GLES; `WaterVisualBlock0..3`, scene colour/depth and the
+  FFT constants have no GLES upload path.
+- **Device validation** — the HLSL -> SPIR-V -> GLSL ES -> driver path is host-tested; no Adreno or
+  Mali capture is attached, so every device-dependent claim remains **F**.
+- **Fixed-function `ffvertex`/`ffshader` GLES targets** — added for completeness and compile-time
+  checking, but `GlesShaders` still builds fixed-function programs directly as GLSL ES text.
 
 ## Appendix A — Primary files audited
 
@@ -1405,6 +1448,7 @@ bash GeneralsMD/Code/Tests/run_gles_stage_bindings_test.sh
 bash GeneralsMD/Code/Tests/run_gles_surface_test.sh
 bash GeneralsMD/Code/Tests/run_gles_orientation_test.sh
 bash GeneralsMD/Code/Tests/run_gles_texcoord_test.sh
+bash GeneralsMD/Code/Tests/run_gles_engine_shader_test.sh
 bash GeneralsMD/Code/Tests/run_gles_probe2d_test.sh
 bash GeneralsMD/Code/Tests/run_gles_texture_levels_test.sh
 bash GeneralsMD/Code/Tests/run_gles_buffer_test.sh
