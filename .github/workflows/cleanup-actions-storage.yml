@@ -5,7 +5,8 @@ name: Cleanup Actions caches and artifacts
 # approaches the 10 GB cache limit, at which point GitHub evicts the entries the next build needs.
 # This workflow normally deletes what is older than the threshold and leaves the newest entries
 # alone.  A confirmed full cleanup deletes every cache and artifact in the repository, across all
-# branches and workflows, regardless of age.
+# branches and workflows, regardless of age.  Run a full cleanup only when no build is active: a
+# build restoring a cache that disappears mid-run can fail or fall back to a cold compile.
 on:
   schedule:
     # Weekly, Sunday 03:00 UTC.  Cheap and predictable: the repository does not need a daily sweep,
@@ -34,7 +35,7 @@ on:
         default: true
         type: boolean
       delete_old_runs:
-        description: "Delete completed runs older than the threshold (also deletes their artifacts)"
+        description: "Delete completed runs (all completed runs in full mode; also deletes their artifacts)"
         required: false
         default: false
         type: boolean
