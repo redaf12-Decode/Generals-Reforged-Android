@@ -66,8 +66,14 @@
     <string name="setup_data_zero_hour">نواة Zero Hour</string>
     <string name="setup_data_base_game">Generals الأصلي</string>
     <string name="setup_data_art">فن Reforged</string>
-    <string name="setup_share_diagnostics">مشاركة التشخيصات (ZIP)</string>
-    <string name="setup_clear_logs">مسح السجلات</string>
+    <string name="setup_view_logs">عرض السجلات</string>
+    <string name="logs_title">السجلات</string>
+    <string name="logs_status_title">التشخيص</string>
+    <string name="logs_share">مشاركة ZIP</string>
+    <string name="logs_copy">نسخ</string>
+    <string name="logs_refresh">تحديث</string>
+    <string name="logs_clear">مسح السجلات</string>
+    <string name="logs_missing">هذا السجل غير موجود بعد.</string>
     <string name="logs_clear_title">مسح كل السجلات؟</string>
     <string name="logs_clear_message">يحذف هذا crash.log وسجل المحرك وسجل المشغّل، بما في ذلك نسخها السابقة. لا تُمس الملفات المحفوظة أو الإعادات أو Options.ini أو تثبيت لعبتك.</string>
     <string name="logs_clear_action">مسح</string>
@@ -197,9 +203,25 @@
     <string name="compat_detail_vulkan_enumeration_failed">تعذّر على محمّل Vulkan سرد الأجهزة الفيزيائية (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
     <string name="compat_detail_vulkan_probe_failed">فشلت أداة فحص وحدة الرسوميات (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
     <string name="compat_detail_emulator">يبدو أن هذا محاكٍ. سلوك الرسومات على المحاكي ليس كسلوكه على هاتف، لذا لا يُدّعى التوافق.</string>
-    <string name="logs_zip_failed">تعذّر إنشاء ZIP للتشخيصات: %1$s</string>
-    <string name="logs_share_chooser">مشاركة التشخيصات</string>
+    <string name="logs_status_summary">%1$d من %2$d ملف سجل متاح. تصدّر المشاركة الملفات الكاملة، وليس المعاينة المقتطعة.</string>
+    <string name="logs_building_zip">جارٍ إنشاء ZIP…</string>
+    <string name="logs_no_files_share">لا توجد ملفات سجلات للمشاركة.</string>
+    <string name="logs_sharing_zip">جارٍ مشاركة %1$d ملف سجل باسم %2$s.</string>
+    <string name="logs_zip_failed">تعذّر إنشاء ZIP للسجلات: %1$s</string>
+    <string name="logs_share_chooser">مشاركة السجلات</string>
+    <string name="logs_no_files_copy">لا توجد ملفات سجلات للنسخ.</string>
+    <string name="logs_copied">نُسخت معاينات السجلات الظاهرة إلى الحافظة.</string>
+    <string name="logs_clipboard_unavailable">الحافظة غير متاحة على هذا الجهاز.</string>
     <string name="logs_cleared">تم مسح السجلات</string>
+    <string name="logs_missing_detail">مفقود: %1$s</string>
+    <string name="logs_file_detail">%1$d بايت، عُدّل %2$s - %3$s</string>
+    <string name="logs_clip_label">سجلات Zero Hour Reforged</string>
+    <string name="logs_title_current_crash">سجل التعطل الحالي</string>
+    <string name="logs_title_previous_crash">سجل التعطل السابق</string>
+    <string name="logs_title_current_engine">سجل المحرك الحالي</string>
+    <string name="logs_title_previous_engine">سجل المحرك السابق</string>
+    <string name="logs_title_launcher">سجل المشغّل</string>
+    <string name="logs_title_previous_launcher">سجل المشغّل السابق</string>
     <string name="native_missing_game_folder">تحتاج Zero Hour Reforged إلى مجلد لعبتها. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
     <!-- الوجهات الخمس لشريط التنقل السفلي. -->
     <string name="nav_home">الرئيسية</string>
@@ -214,10 +236,11 @@
     <!-- صفحة المساعدة: معلومات التطبيق وطريقة اختيار مجلد اللعبة وسجلات الأخطاء. -->
     <string name="help_about_title">حول التطبيق</string>
     <string name="help_about_version">الإصدار</string>
+    <string name="help_about_build">رقم البناء</string>
     <string name="help_usage_title">طريقة الاستخدام</string>
     <string name="help_usage_body">اختر المجلد الذي يحتوي على INIZH.big. تقرأ اللعبة ملفاتها مباشرةً من مجلد التثبيت هذا، وتُخزَّن إعداداتك وحفظاتك وإعاداتك في Documents/Generals/Reforged. بعد التحقق من المجلد وإذن الوصول إليه، اضغط «تشغيل اللعبة».</string>
     <string name="help_support_title">حل المشكلات</string>
-    <string name="help_logs_body">إذا لم تبدأ اللعبة، فشارك التشخيصات: يحمل ملف ZIP سجل المشغّل وسجل المحرك وcrash.log مع ملخّص للبناء والجهاز. لا يُعرض شيء على الشاشة؛ أرسل الملف عبر التطبيق الذي تختاره.</string>
+    <string name="help_logs_body">إذا لم تبدأ اللعبة فافتح السجلات: يسجّل سجل المشغّل كل مرحلة من مراحل بدء التشغيل، ويسجّل سجل المحرك ما فعله نظام العرض، ويحتفظ crash.log بآخر انهيار أصلي. شاركها كملف ZIP أو انسخها إلى الحافظة.</string>
 
     <!-- الشروح السياقية التي تُفتح من علامة الاستفهام بجوار عنصر التحكم. -->
     <string name="help_open">شرح</string>

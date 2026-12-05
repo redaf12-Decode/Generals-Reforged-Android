@@ -69,8 +69,7 @@ class LauncherHost(
         fun onLaunchGame()
         fun onClearFolder()
         fun onShowRequirements()
-        fun onShareDiagnostics()
-        fun onClearDiagnostics()
+        fun onShowLogs()
 
         /** The shortcut-button switch was flipped; the Activity persists it and tells the game. */
         fun onTouchButtonsChange(enabled: Boolean)
@@ -151,8 +150,7 @@ class LauncherHost(
                     onLaunchGame = callbacks::onLaunchGame,
                     onClearFolder = callbacks::onClearFolder,
                     onShowRequirements = callbacks::onShowRequirements,
-                    onShareDiagnostics = callbacks::onShareDiagnostics,
-                    onClearDiagnostics = callbacks::onClearDiagnostics,
+                    onShowLogs = callbacks::onShowLogs,
                     appearance = appearance,
                     dynamicColor = dynamicColor,
                     onAppearanceChange = ::onAppearanceChange,

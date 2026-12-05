@@ -34,7 +34,7 @@ if not match:
 sources = match.group(1)
 for forbidden in ("SdlGpuFrame", "SdlPipelineCache", "SdlProgramCache", "SdlResourceMirror",
                   "PosixDevice9Post", "PosixDevice9SunShadow", "PosixDevice9Capture",
-                  "PosixDevice9Timing", "ParticleGpuShader", "PosixVulkanDevice9"):
+                  "PosixDevice9Timing", "ParticleGpuShader"):
     if forbidden in sources:
         print("FAIL gles_backend compiles %s" % forbidden)
         sys.exit(1)
@@ -66,17 +66,6 @@ grep -q 'GlesWaterFactories.cpp' "$CMAKE" \
 grep -q 'if(NOT ZH_RENDERER_GLES_ONLY)' "$CMAKE" \
         || fail "the SDL_GPU W3DDevice sources are not guarded from GLES"
 ok "the shared front end compiles its SDL_GPU bodies out under ZH_RENDERER_GLES_ONLY"
-
-# The Vulkan/SDL_GPU implementation is in files of its own, outside the GLES library: the GLES
-# archive is built from the neutral front end (PosixDevice9*.cpp) and the Gles* files only.
-for f in PosixVulkanDevice9.cpp PosixVulkanDevice9Draw.cpp; do
-        test -s "$RENDER/$f" || fail "the Vulkan renderer implementation is not in $f"
-done
-grep -q 'PosixDevice9::Gpu_Draw' "$RENDER/PosixVulkanDevice9Draw.cpp" \
-        || fail "PosixVulkanDevice9Draw.cpp does not hold the SDL_GPU draw"
-grep -q 'PosixDevice9::Gpu_Clear' "$RENDER/PosixVulkanDevice9.cpp" \
-        || fail "PosixVulkanDevice9.cpp does not hold the SDL_GPU clear"
-ok "the Vulkan implementation lives in PosixVulkanDevice9*.cpp, outside the GLES library"
 
 if grep -R -n -E 'SDL_CreateGPUDevice|SDL_CreateGPUShader|SDL_GPUTexture|SDL_GPUDevice' \
         "$RENDER"/Gles*.cpp "$RENDER"/Gles*.h >/dev/null; then

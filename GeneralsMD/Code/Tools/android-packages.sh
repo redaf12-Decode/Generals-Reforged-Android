@@ -171,17 +171,8 @@ fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
 # The library carries a compile-time marker.  It is the native half of the identity contract: the
 # packaging step refuses a library built for the other renderer before Gradle can package it.
-# When the renderer is split out (ZH_RENDERER_SEPARATE_SO, the Android default), the marker lives in
-# libzh_gles.so / libzh_vulkan.so instead of libgenerals.so, so both are searched.
-MARKER_LIB="$GAME_LIB"
-if ! grep -aq "$RENDERER_MARKER" "$GAME_LIB"; then
-    BACKEND_SO=$(find "$BUILD_DIR" -name "libzh_${RENDERER_BACKEND_LOWER}.so" -not -path "*/_deps/*" 2>/dev/null | head -1)
-    [[ -n "$BACKEND_SO" ]] \
-        || fail "libgenerals.so has no $RENDERER_MARKER marker and no libzh_${RENDERER_BACKEND_LOWER}.so was produced; the build is not a $ZH_RENDERER_BACKEND build"
-    MARKER_LIB="$BACKEND_SO"
-fi
-grep -aq "$RENDERER_MARKER" "$MARKER_LIB" \
-    || fail "$(basename "$MARKER_LIB") has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
+grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
+    || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
 grep -aq "$SOURCE_COMMIT" "$GAME_LIB" \
     || fail "libgenerals.so does not carry source commit $SOURCE_COMMIT; the build tree is stale (reconfigure CMake with ZH_SOURCE_COMMIT=$SOURCE_COMMIT)"
 say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER] commit=$SOURCE_COMMIT"
@@ -637,17 +628,8 @@ if [[ -f "$APK_PATH" ]]; then
     trap 'rm -rf "$VERIFY_TMP"' EXIT
     unzip -p "$APK" lib/arm64-v8a/libgenerals.so > "$VERIFY_TMP/libgenerals.so" 2>/dev/null \
         || fail "the APK has no lib/arm64-v8a/libgenerals.so"
-    # The renderer marker is in libgenerals.so only in the archive layout; in the split layout it is
-    # in libzh_gles.so / libzh_vulkan.so.  Extract the renderer too and read the marker from
-    # whichever library carries it.
-    unzip -p "$APK" "lib/arm64-v8a/libzh_${RENDERER_BACKEND_LOWER}.so" \
-        > "$VERIFY_TMP/libzh_${RENDERER_BACKEND_LOWER}.so" 2>/dev/null || true
-    MARKER_IN_APK="$VERIFY_TMP/libgenerals.so"
-    if ! grep -aq "$RENDERER_MARKER" "$MARKER_IN_APK"; then
-        MARKER_IN_APK="$VERIFY_TMP/libzh_${RENDERER_BACKEND_LOWER}.so"
-    fi
-    grep -aq "$RENDERER_MARKER" "$MARKER_IN_APK" \
-        || fail "the packaged renderer (libgenerals.so or libzh_${RENDERER_BACKEND_LOWER}.so) is not a $ZH_RENDERER_BACKEND build (stale library)"
+    grep -aq "$RENDERER_MARKER" "$VERIFY_TMP/libgenerals.so" \
+        || fail "the packaged libgenerals.so is not a $ZH_RENDERER_BACKEND build (stale library)"
     grep -aq "$SOURCE_COMMIT" "$VERIFY_TMP/libgenerals.so" \
         || fail "the packaged libgenerals.so does not carry source commit $SOURCE_COMMIT (stale library)"
     PACKAGED_BUILD_ID=$("$READELF" -n "$VERIFY_TMP/libgenerals.so" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
@@ -656,14 +638,14 @@ if [[ -f "$APK_PATH" ]]; then
     [[ "$(hash_file "$VERIFY_TMP/libgenerals.so")" == "$PACKAGED_SHA256" ]] \
         || fail "packaged libgenerals.so SHA-256 does not match the staged library"
     if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
-        if grep -aq "zh-renderer=vulkan" "$MARKER_IN_APK"; then
+        if grep -aq "zh-renderer=vulkan" "$VERIFY_TMP/libgenerals.so"; then
             fail "the GLES APK carries a Vulkan renderer library"
         fi
         if [[ -e "$JNILIBS/libgpuinfo.so" ]]; then
             fail "the GLES APK staged the Vulkan GPU probe"
         fi
     else
-        if grep -aq "zh-renderer=gles" "$MARKER_IN_APK"; then
+        if grep -aq "zh-renderer=gles" "$VERIFY_TMP/libgenerals.so"; then
             fail "the Vulkan APK carries a GLES renderer library"
         fi
         if [[ ! -e "$JNILIBS/libgpuinfo.so" ]]; then
