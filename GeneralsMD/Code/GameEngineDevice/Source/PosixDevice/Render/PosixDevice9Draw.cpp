@@ -446,10 +446,16 @@ static void colour_value(const D3DCOLORVALUE &colour, float out[4])
 	out[3] = colour.a;
 }
 
-void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights) const
+void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights,
+        bool buildVertex, bool buildPixel) const
 {
+	if (buildPixel) {
+		Build_Pixel_Constants(pixel);
+	}
+	if (!buildVertex) {
+		return;
+	}
 	memset(&vertex, 0, sizeof(vertex));
-	Build_Pixel_Constants(pixel);
 
 	const float *world = &Transforms[D3DTS_WORLD]._11;
 	const float *view = &Transforms[D3DTS_VIEW]._11;
@@ -793,6 +799,7 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
 	unsigned int stride)
 {
 	if (vertices == NULL) {
+		Refuse_Draw("a DrawPrimitiveUP with no vertices");
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}

@@ -69,7 +69,7 @@ require(device, "sdl_drawable=%ux%u", "the log names the SDL pixel size")
 require(device, "SurfaceRotationApplies = default_framebuffer",
         "the surface rotation applies to the default framebuffer only")
 require(device, "SurfaceRotationApplies = false", "render targets are not surface-rotated")
-require(device, "Gles_Rotation_Uv(SurfaceRotation)", "the present takes its turn from the same rotation")
+require(device, "Gles_Rotation_Uv_Rect(SurfaceRotation", "the present takes its turn from the same rotation")
 require(device, "Gles_Map_Rect_To_Target", "viewport, scissor and clear share one rectangle rule")
 
 # A rotated surface must not take the direct path, even when the rotated canvas equals the logical
@@ -81,7 +81,7 @@ direct = back.find("Release_Back_Target();")
 if rotated < 0 or direct < 0 or rotated > direct:
     print("FAIL the rotation test must come before the direct-path return in Back_Target")
     sys.exit(1)
-if "else if (!force_offscreen && drawableWidth == FrameWidth" not in back[rotated:direct]:
+if "else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth" not in back[rotated:direct]:
     print("FAIL the direct path must be the else-branch of the rotation test")
     sys.exit(1)
 

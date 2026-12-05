@@ -134,10 +134,15 @@ if [ -n "$ARCHIVE" ] && [ -f "$ARCHIVE" ]; then
   fi
   grep -q 'GlesDevice9' <<< "$members" && ok "GlesDevice9 is in gles_backend" || bad "GlesDevice9 is absent from gles_backend"
   grep -q 'GlesContext' <<< "$members" && ok "GlesContext is in gles_backend" || bad "GlesContext is absent from gles_backend"
-  if "$NM" -A "$ARCHIVE" 2>/dev/null | grep -Eq 'SDL3_Create_Shader|SDL3_Translate_SPIRV_To_MSL|SDL3_Shader_Slots'; then
+  if "$NM" -A "$ARCHIVE" 2>/dev/null | grep -Eq 'SDL3_Create_Shader|SDL3_Translate_SPIRV_To_MSL|SDL3_Shader_Slots|SDL_ShaderCross_'; then
     bad "the SDL_GPU shader-object path was compiled into gles_backend"
   else
     ok "gles_backend contains no SDL_GPU shader-object path"
+  fi
+  if "$NM" -A "$ARCHIVE" 2>/dev/null | grep -Eq 'vk(Create|Destroy|Enumerate|Get)[A-Za-z]+|SDL_CreateGPU(Device|Shader|GraphicsPipeline)'; then
+    bad "a Vulkan/SDL_GPU entry point was compiled into gles_backend"
+  else
+    ok "gles_backend contains no Vulkan/SDL_GPU entry point"
   fi
 else
   echo "GLES-ELF SKIP no libgles_backend.a beside $LIB; renderer archive checks skipped"
@@ -148,12 +153,12 @@ fi
 # while the SDL_GPU shader-object functions must be absent from this archive.
 if [ -n "$SHADER_ARCHIVE" ] && [ -f "$SHADER_ARCHIVE" ]; then
   echo "GLES-ELF shader compiler archive: $SHADER_ARCHIVE"
-  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep -q 'SDL3_Translate_SPIRV_To_GLSL_ES'; then
+  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep 'SDL3_Translate_SPIRV_To_GLSL_ES' >/dev/null; then
     ok "shader compiler keeps SPIR-V-to-GLSL-ES"
   else
     bad "shader compiler is missing SDL3_Translate_SPIRV_To_GLSL_ES"
   fi
-  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep -q 'SDL3_Compile_HLSL_To_SPIRV'; then
+  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep 'SDL3_Compile_HLSL_To_SPIRV' >/dev/null; then
     ok "shader compiler keeps HLSL-to-SPIR-V"
   else
     bad "shader compiler is missing SDL3_Compile_HLSL_To_SPIRV"

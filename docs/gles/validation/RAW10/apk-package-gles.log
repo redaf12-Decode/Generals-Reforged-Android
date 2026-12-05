@@ -1,0 +1,159 @@
+[android-packages] Renderer backend: GLES (CMake GLES)
+[android-packages] Source commit: 054d3b98d6ac637c7ac908952f83eaa39f7c07c2
+[android-packages] Staging native libraries...
+[android-packages] Packaging game library: libgenerals.so (299M) [zh-renderer=gles] commit=054d3b98d6ac637c7ac908952f83eaa39f7c07c2
+[android-packages] Skipping libgpuinfo.so: a GLES APK carries no Vulkan loader dependency
+[android-packages]   Staged dynamic dependency: libc++_shared.so
+[android-packages] Native dependency audit:
+  library                  mode       packaged  verified evidence
+  libSDL3.so               static     no        symbol ^SDL_Init$ /workspace/project/Generals-Reforged-Android/build-android-gles/SDL3/libSDL3.a
+  libSDL3_image.so         not built  no        no archive, no DT_NEEDED -
+  libfreetype.so           static     no        symbol ^FT_Init_FreeType$ /workspace/project/Generals-Reforged-Android/build-android-gles/freetype/libfreetype.a
+  libglslang.so            static     no        symbol ^glslang_initialize_process$ /workspace/project/Generals-Reforged-Android/build-android-gles/glslang/glslang/libglslang.a
+  libspirv_cross.so        static     no        symbol CompilerGLSL /workspace/project/Generals-Reforged-Android/build-android-gles/SPIRV-Cross/libspirv-cross-core.a
+  libspirv_cross_c.so      static     no        symbol ^spvc_context_create$ /workspace/project/Generals-Reforged-Android/build-android-gles/SPIRV-Cross/libspirv-cross-c.a
+  libspirv_cross_glsl.so   static     no        symbol CompilerGLSL /workspace/project/Generals-Reforged-Android/build-android-gles/SPIRV-Cross/libspirv-cross-glsl.a
+  libmbedtls.so            static     no        symbol ^mbedtls_ssl_init$ /workspace/project/Generals-Reforged-Android/build-android-gles/libmbedtls.a
+  libmbedx509.so           static     no        symbol ^mbedtls_x509_crt_init$ /workspace/project/Generals-Reforged-Android/build-android-gles/libmbedtls.a
+  libmbedcrypto.so         static     no        symbol ^mbedtls_aes_init$ /workspace/project/Generals-Reforged-Android/build-android-gles/libmbedtls.a
+  libminiaudio.so          static     no        symbol ^ma_context_init$ /workspace/project/Generals-Reforged-Android/build-android-gles/libminiaudio.a
+  libgamespy.so            static     no        symbol ^GSIStartAvailableCheckA$ /workspace/project/Generals-Reforged-Android/build-android-gles/libgamespy.a
+[android-packages]   Stripped 2 libraries with llvm-strip
+[android-packages] Verifying native libraries...
+[verify-libs] ok: libc++_shared.so (3 dependencies, 161 undefined symbols)
+[verify-libs] ok: libgenerals.so (12 dependencies, 609 undefined symbols)
+[verify-libs] all native libraries verified
+[android-packages] Staging SDL3 Java glue...
+[android-packages]   Staged 12 SDL Java files
+[android-packages] Game sources in the project: 56 Java files, 53 Kotlin files, 28 Kotlin test files
+[android-packages] Staging runtime assets...
+[android-packages]   No bundled fonts (none shipped): the engine registers the device's own /system/fonts faces
+[android-packages]   No dxvk.conf: the native GLES backend does not use a D3D translation layer
+[android-packages]   Staged: DefaultOptions.ini
+[android-packages]   Staged: gamecontrollerdb.txt
+[android-packages]   Staged the game overlay (179M)
+[android-packages]   Wrote assets/overlay-manifest.txt (1164 files)
+[android-packages] Manifest: app/src/main/AndroidManifest.xml
+[android-packages] Resources in the project: 11 XML files and 12 images
+[android-packages] res/xml: network_security_config.xml, file_paths.xml
+[android-packages] Gradle project: android/ (checked in)
+[android-packages] Renderer identity: /workspace/project/Generals-Reforged-Android/android/app/src/main/assets/renderer-identity.txt
+[android-packages] Native build: commit=054d3b98d6ac637c7ac908952f83eaa39f7c07c2 elf_build_id=f1cd5c3f5906bb7976b24ac35ac93a02c39c97af
+[android-packages] Running the launcher's host tests...
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :app:generateReleaseBuildConfig
+> Task :app:checkReleaseAarMetadata UP-TO-DATE
+> Task :app:generateReleaseResValues UP-TO-DATE
+> Task :app:mapReleaseSourceSetPaths UP-TO-DATE
+> Task :app:generateReleaseResources UP-TO-DATE
+> Task :app:mergeReleaseResources UP-TO-DATE
+> Task :app:packageReleaseResources UP-TO-DATE
+> Task :app:parseReleaseLocalResources UP-TO-DATE
+> Task :app:createReleaseCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksRelease UP-TO-DATE
+> Task :app:processReleaseMainManifest UP-TO-DATE
+> Task :app:processReleaseManifest UP-TO-DATE
+> Task :app:processReleaseManifestForPackage UP-TO-DATE
+> Task :app:processReleaseResources UP-TO-DATE
+> Task :app:javaPreCompileRelease UP-TO-DATE
+> Task :app:preReleaseUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileReleaseUnitTest UP-TO-DATE
+> Task :app:mergeReleaseShaders UP-TO-DATE
+> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:mergeReleaseAssets
+> Task :app:packageReleaseUnitTestForUnitTest
+> Task :app:generateReleaseUnitTestConfig
+> Task :app:compileReleaseKotlin
+
+> Task :app:compileReleaseJavaWithJavac
+Note: /workspace/project/Generals-Reforged-Android/android/app/src/main/java/com/ports/zerohourreforged/SetupActivity.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+
+> Task :app:processReleaseJavaRes UP-TO-DATE
+> Task :app:bundleReleaseClassesToRuntimeJar
+> Task :app:bundleReleaseClassesToCompileJar
+> Task :app:compileReleaseUnitTestKotlin
+> Task :app:compileReleaseUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processReleaseUnitTestJavaRes UP-TO-DATE
+> Task :app:testReleaseUnitTest
+
+BUILD SUCCESSFUL in 1m 42s
+29 actionable tasks: 10 executed, 19 up-to-date
+[android-packages] Building APK with Gradle...
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :app:generateReleaseBuildConfig UP-TO-DATE
+> Task :app:checkReleaseAarMetadata UP-TO-DATE
+> Task :app:generateReleaseResValues UP-TO-DATE
+> Task :app:mapReleaseSourceSetPaths UP-TO-DATE
+> Task :app:generateReleaseResources UP-TO-DATE
+> Task :app:mergeReleaseResources UP-TO-DATE
+> Task :app:packageReleaseResources UP-TO-DATE
+> Task :app:parseReleaseLocalResources UP-TO-DATE
+> Task :app:createReleaseCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksRelease UP-TO-DATE
+> Task :app:processReleaseMainManifest UP-TO-DATE
+> Task :app:processReleaseManifest UP-TO-DATE
+> Task :app:processReleaseManifestForPackage UP-TO-DATE
+> Task :app:processReleaseResources UP-TO-DATE
+> Task :app:compileReleaseKotlin UP-TO-DATE
+> Task :app:javaPreCompileRelease UP-TO-DATE
+> Task :app:compileReleaseJavaWithJavac UP-TO-DATE
+> Task :app:extractProguardFiles UP-TO-DATE
+> Task :app:generateReleaseLintVitalReportModel
+> Task :app:mergeReleaseJniLibFolders
+> Task :app:checkReleaseDuplicateClasses UP-TO-DATE
+> Task :app:mergeReleaseNativeLibs
+> Task :app:dexBuilderRelease
+> Task :app:desugarReleaseFileDependencies UP-TO-DATE
+> Task :app:mergeReleaseStartupProfile UP-TO-DATE
+
+> Task :app:stripReleaseDebugSymbols
+[CXX1104] NDK from ndk.dir at /home/openhands/android-sdk/ndk/27.2.12479018 had version [27.2.12479018] which disagrees with android.ndkVersion [26.1.10909125]
+Unable to strip the following libraries, packaging them as they are: libgenerals.so.
+
+> Task :app:mergeExtDexRelease UP-TO-DATE
+
+> Task :app:extractReleaseNativeSymbolTables
+[CXX1104] NDK from ndk.dir at /home/openhands/android-sdk/ndk/27.2.12479018 had version [27.2.12479018] which disagrees with android.ndkVersion [26.1.10909125]
+
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:mergeReleaseArtProfile UP-TO-DATE
+> Task :app:mergeReleaseGlobalSynthetics UP-TO-DATE
+> Task :app:mergeReleaseShaders UP-TO-DATE
+> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:mergeReleaseAssets UP-TO-DATE
+> Task :app:extractReleaseVersionControlInfo UP-TO-DATE
+> Task :app:processReleaseJavaRes UP-TO-DATE
+> Task :app:mergeReleaseJavaResource UP-TO-DATE
+> Task :app:optimizeReleaseResources UP-TO-DATE
+> Task :app:collectReleaseDependencies UP-TO-DATE
+> Task :app:sdkReleaseDependencyData UP-TO-DATE
+> Task :app:validateSigningRelease UP-TO-DATE
+> Task :app:writeReleaseAppMetadata UP-TO-DATE
+> Task :app:writeReleaseSigningConfigVersions UP-TO-DATE
+> Task :app:compressReleaseAssets
+> Task :app:mergeDexRelease
+> Task :app:compileReleaseArtProfile
+> Task :app:packageRelease
+> Task :app:createReleaseApkListingFileRedirect UP-TO-DATE
+> Task :app:lintVitalAnalyzeRelease
+> Task :app:lintVitalReportRelease UP-TO-DATE
+> Task :app:lintVitalRelease
+> Task :app:assembleRelease
+
+BUILD SUCCESSFUL in 29s
+50 actionable tasks: 12 executed, 38 up-to-date
+[android-packages] APK created: /workspace/project/Generals-Reforged-Android/artifacts/ZeroHourReforged.apk (renderer GLES verified)
+[android-packages] Packaging complete!

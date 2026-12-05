@@ -121,12 +121,28 @@ public:
         /// Whether the driver takes compressed textures at all.  A format it does not take is decoded on
         /// the CPU to RGBA8, which is the same image, never a different one.
         bool Compressed_Textures() const { return S3TC; }
-        /// Whether GL_EXT_texture_filter_anisotropic is present.  The sampler uses it only when this
-        /// is true; the D3D9 state is otherwise reported as unsupported rather than silently ignored.
-        bool Anisotropic_Textures() const { return Anisotropic; }
+        /// Whether GL_EXT_texture_filter_anisotropic is usable.  The sampler uses it only when the
+        /// extension, the entry point and a maximum greater than one are all present; the D3D9 state
+        /// is otherwise reported as unsupported rather than silently ignored.
+        bool Anisotropic_Textures() const { return Anisotropic && MaxAnisotropy > 1; }
+        /// The largest anisotropy the driver actually accepts.
+        GLint Max_Anisotropy() const { return Anisotropic_Textures() ? MaxAnisotropy : 1; }
+        /// Whether GL_EXT_texture_border_clamp is usable for a D3D9 border address mode.
+        bool Border_Clamp_Textures() const { return BorderClamp; }
         /// Re-reads the extension strings after a context is made current again.  The S3TC answer can
         /// change with a new context, and the anisotropic answer must not outlive it.
         void Refresh_Extensions();
+        /// Applies the values the context's capability query read.  The extension-string fallback in
+        /// Refresh_Extensions is deliberately weaker: a capability is only claimed here when the
+        /// driver lists the format / entry point / limit that makes it usable.
+        void Set_Capabilities(bool s3tc, bool anisotropic, GLint maxAnisotropy, bool borderClamp,
+                unsigned maxTextureSize, unsigned maxRenderbufferSize);
+        /// Limits from GL_MAX_TEXTURE_SIZE and GL_MAX_RENDERBUFFER_SIZE.  Zero means unknown, which
+        /// is the host-test state; a real device always supplies both.
+        void Set_Texture_Limits(unsigned maxTextureSize, unsigned maxRenderbufferSize);
+        /// Checked size checks for the upload paths.  A refusal names the limit and the dimensions.
+        bool Texture_Size_Allowed(unsigned width, unsigned height, std::string &refusal) const;
+        bool Target_Size_Allowed(unsigned width, unsigned height, std::string &refusal) const;
 
         /// The GL buffer for a vertex or index buffer's storage, re-uploaded when the version changed.
         /// `target` is GL_ARRAY_BUFFER or GL_ELEMENT_ARRAY_BUFFER, and `owner` is the D3D9 buffer object
@@ -221,6 +237,14 @@ public:
         /// Reads `surface`'s GL pixels back into its CPU image (GetRenderTargetData).  False with the
         /// reason when the surface has no GL texture or the read failed.
         bool Download(IDirect3DSurface9 *surface, std::string &refusal);
+
+        /// Writes a top-left region of a render target's CPU image into its GL texture
+        /// (UpdateSurface's GPU destination).  The D3D9 image is decoded to RGBA8 and uploaded with
+        /// glTexSubImage2D; no sampler swizzle is involved because this is shader storage, not a
+        /// D3D9 upload.  False with the reason for an unsupported format, an out-of-range region or a
+        /// driver upload failure.
+        bool Upload_Target(IDirect3DSurface9 *surface, unsigned x, unsigned y, unsigned width,
+                unsigned height, std::string &refusal);
 
         /// Reads a framebuffer's `width` x `height` top-left pixels into `image` in its D3D9 format
         /// and top-down row order.  `framebuffer` 0 is the default framebuffer.  This is the one
@@ -400,6 +424,10 @@ private:
 	unsigned Dropped;
         bool S3TC;
         bool Anisotropic;
+        GLint MaxAnisotropy;
+        bool BorderClamp;
+        unsigned MaxTextureSize;
+        unsigned MaxRenderbufferSize;
         unsigned Uploads;
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;

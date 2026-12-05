@@ -232,7 +232,7 @@ option(RELEASE_DEBUG_LOGGING "Write the startup debug log in Release builds" ON)
 # renderer exactly as it was; GLES selects a separate static backend that compiles no SdlGpu* source
 # and links no Vulkan system library.  This is a build-time choice, not a runtime fallback: an APK
 # built with GLES cannot fall back to Vulkan, and the Vulkan build cannot fall back to GLES.
-set(ANDROID_RENDERER_BACKEND "VULKAN" CACHE STRING "Renderer backend: VULKAN (SDL_GPU) or GLES (native OpenGL ES 3.x)")
+set(ANDROID_RENDERER_BACKEND "VULKAN" CACHE STRING "Renderer backend: VULKAN (SDL_GPU) or GLES (native OpenGL ES 3.1)")
 set_property(CACHE ANDROID_RENDERER_BACKEND PROPERTY STRINGS VULKAN GLES)
 string(TOUPPER "${ANDROID_RENDERER_BACKEND}" ANDROID_RENDERER_BACKEND)
 if(NOT ANDROID_RENDERER_BACKEND STREQUAL "VULKAN" AND NOT ANDROID_RENDERER_BACKEND STREQUAL "GLES")
@@ -1732,6 +1732,7 @@ if(ZH_PLATFORM_POSIX)
   if(ZH_RENDERER_GLES_ONLY)
     set(GLSE_BACKEND_SOURCES
     ${ZH_POSIX_RENDER_DIR}/GlesApi.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCapabilities.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesContext.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesDevice9.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesDiagnostics.cpp
@@ -1796,6 +1797,13 @@ if(ZH_PLATFORM_POSIX)
   target_include_directories(gles_program_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
   set_target_properties(gles_program_cache_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_program_cache_selfcheck COMMAND gles_program_cache_selfcheck)
+
+  add_executable(gles_capabilities_selfcheck
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_capabilities_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCapabilities.cpp)
+  target_include_directories(gles_capabilities_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_capabilities_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_capabilities_selfcheck COMMAND gles_capabilities_selfcheck)
 
   add_executable(gles_state_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_state_test.cpp)
   target_link_libraries(gles_state_selfcheck PRIVATE test_harness ffshader ffvertex)

@@ -55,6 +55,11 @@ struct Gles_Texture_Storage
 /// reason for a format this backend cannot hold at all.
 bool Gles_Texture_Storage_Of(D3DFORMAT format, bool s3tc, Gles_Texture_Storage &storage, std::string &refusal);
 
+/// Storage for a render-target texture.  A shader writes logical RGBA, so no D3D9 upload swizzle or
+/// repack applies; only the internal format that holds the target's channels is chosen.  False with
+/// the reason for a format GLES cannot use as a colour attachment.
+bool Gles_Target_Storage_Of(D3DFORMAT format, Gles_Texture_Storage &storage, std::string &refusal);
+
 /// A mip chain as D3D9 and GLES each count it.
 struct Gles_Mip_Plan
 {

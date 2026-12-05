@@ -137,30 +137,16 @@ jobs:
           bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh 2>&1 | tee logs/gles-architecture-tests.log
           bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
 
-      - name: Run the GLES rendering host tests
+      - name: Run the complete GLES host suite
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p logs
-          for entry in \
-            validation:run_gles_validation_test.sh \
-            texcoord:run_gles_texcoord_test.sh \
-            texture:run_gles_texture_test.sh \
-            state:run_gles_state_test.sh \
-            surface:run_gles_surface_test.sh \
-            program-cache:run_gles_program_cache_test.sh \
-            stage-bindings:run_gles_stage_bindings_test.sh \
-            texture-levels:run_gles_texture_levels_test.sh \
-            buffer:run_gles_buffer_test.sh \
-            resource-lifetime:run_gles_resource_lifetime_test.sh \
-            profiler:run_gles_profiler_test.sh \
-            draw-path-cost:run_gles_draw_path_cost_test.sh \
-            milestones:run_gles_milestones_test.sh \
-            probe2d:run_gles_probe2d_test.sh; do
-            name="${entry%%:*}"
-            script="${entry#*:}"
-            bash "GeneralsMD/Code/Tests/${script}" 2>&1 | tee "logs/gles-${name}-tests.log"
-          done
+          # One runner owns the whole GLES suite, including the integration contract.  It fails
+          # rather than skips when glslangValidator or spirv-cross is absent, so a shader-language
+          # regression cannot pass as an environment limitation.
+          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/gles-suite" \
+            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/gles-suite.log
 
       - name: Run the Vulkan probe host tests
         shell: bash
@@ -390,6 +376,15 @@ jobs:
           grep -Eq '^packaged_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
           BUILD_LIB="$(find "${BUILD_DIR}" -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
           grep -Fxq "build_sha256=$(sha256sum "${BUILD_LIB}" | cut -d' ' -f1)" <<< "${IDENTITY}"
+          # The bytes in the APK, not only the build tree, must match the identity record.
+          VERIFY_TMP="$(mktemp -d)"
+          trap 'rm -rf "${VERIFY_TMP}"' EXIT
+          unzip -q "${APK}" 'lib/arm64-v8a/libgenerals.so' -d "${VERIFY_TMP}"
+          PACKAGED_LIB="${VERIFY_TMP}/lib/arm64-v8a/libgenerals.so"
+          PACKAGED_SHA256="$(sha256sum "${PACKAGED_LIB}" | cut -d' ' -f1)"
+          grep -Fxq "packaged_sha256=${PACKAGED_SHA256}" <<< "${IDENTITY}"
+          PACKAGED_BUILD_ID="$("${READELF}" -n "${PACKAGED_LIB}" | sed -n 's/.*Build ID: //p' | head -1)"
+          grep -Fxq "elf_build_id=${PACKAGED_BUILD_ID}" <<< "${IDENTITY}"
 
           BADGING="$("${AAPT}" dump badging "${APK}")"
           printf '%s\n' "${BADGING}" | grep -F \

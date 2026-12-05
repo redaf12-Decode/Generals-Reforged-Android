@@ -1,0 +1,7 @@
+== the coordinate rules, the padding and the generated text
+wrote 56 programs to /tmp/tmp.fNUr56fw07
+OK 652 checks passed
+== the generated programs compile as GLSL ES 3.10
+OK 56 programs compiled
+== the advertised caps and the vertex layout match the fixed-function generator
+OK caps and layout agree with the generator

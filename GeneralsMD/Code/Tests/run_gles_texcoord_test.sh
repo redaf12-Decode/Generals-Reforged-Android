@@ -6,8 +6,8 @@
 # the text itself through a GLSL ES 3.10 front end.  A device is not needed and would not help - what
 # went wrong was the text, not the driver.
 #
-# glslangValidator is optional so the test still runs on a machine without it; CI installs it, so a
-# program that does not compile is caught there rather than on a phone.
+# glslangValidator is required: a missing validator is a failed test, not a skipped one.  A program
+# that does not compile is caught here rather than on a phone.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,8 +40,8 @@ echo "== the coordinate rules, the padding and the generated text"
 
 VALIDATOR=${GLSLANG_VALIDATOR:-glslangValidator}
 if ! command -v "$VALIDATOR" >/dev/null 2>&1; then
-        echo "SKIP glslangValidator is not installed: the generated GLSL was not compiled"
-        exit 0
+        echo "FAIL glslangValidator is not installed; GLES shader validation may not be skipped"
+        exit 2
 fi
 
 echo "== the generated programs compile as GLSL ES 3.10"
@@ -60,3 +60,37 @@ for program in "$OUT"/program*.vert "$OUT"/program*.frag; do
 done
 [ "$COUNT" -ge 7 ] || fail "only $COUNT programs reached the validator"
 echo "OK $COUNT programs compiled"
+
+echo "== the advertised caps and the vertex layout match the fixed-function generator"
+CAPS="$RENDER/PosixD3D9Caps.cpp"
+grep -qF '#ifdef ZH_RENDERER_GLES_ONLY' "$CAPS" || fail "the caps have no GLES branch"
+for field in MaxTextureBlendStages MaxSimultaneousTextures MaxActiveLights; do
+        grep -qF "caps->$field = 4;" "$CAPS" || fail "GLES does not advertise four $field"
+done
+grep -qF 'caps->MaxUserClipPlanes = 0;' "$CAPS" || fail "GLES advertises user clip planes"
+grep -qF 'caps->MaxStreams = 1;' "$CAPS" || fail "GLES advertises more than one vertex stream"
+grep -qF 'caps->MaxPointSize = 1.0f;' "$CAPS" || fail "GLES advertises point sprites it refuses"
+grep -qF 'caps->StencilCaps = D3DSTENCILCAPS_KEEP' "$CAPS" \
+    || fail "GLES does not advertise the stencil operations it executes"
+grep -qF 'D3DSTENCILCAPS_TWOSIDED' "$CAPS" \
+    || fail "GLES does not advertise two-sided stencil after implementing it"
+grep -qF 'D3DPMISCCAPS_BLENDOP' "$CAPS" \
+    || fail "GLES does not advertise blend equations it executes"
+grep -qF 'D3DPMISCCAPS_SEPARATEALPHABLEND' "$CAPS" \
+    || fail "GLES does not advertise separate alpha blending it executes"
+grep -qF 'D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS' "$CAPS" \
+    || fail "GLES does not advertise slope-scaled depth bias it executes"
+grep -qF 'StencilFuncSeparate(GL_FRONT' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not apply the front-face stencil"
+grep -qF 'StencilFuncSeparate(GL_BACK' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not apply the back-face stencil"
+if grep -qF 'refusal = "two-sided stencil"' "$RENDER/GlesDevice9.cpp"; then
+    fail "the device still refuses two-sided stencil"
+fi
+grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesShaders.cpp" \
+    || fail "the vertex layout does not use the shared position refusal"
+grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesProgramText.cpp" \
+    || fail "the vertex generator does not use the shared position refusal"
+grep -q 'D3DFVF_XYZW' "$RENDER/GlesTexCoord.h" \
+    || fail "the explicit-w position is not named by the shared refusal"
+echo "OK caps and layout agree with the generator"

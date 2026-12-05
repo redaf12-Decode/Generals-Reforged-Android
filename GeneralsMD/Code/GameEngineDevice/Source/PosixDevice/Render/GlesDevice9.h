@@ -64,6 +64,18 @@ public:
         /// Not a frame counter - see GlesMilestones for what each number is and is not.
         const GlesMilestones &Start_Milestones() const { return Milestones; }
 
+        /// The adapter's D3D9 caps, clamped to what this context actually exposes.  The adapter
+        /// cannot know the context's limits; this device can, so the engine never creates a texture
+        /// the GLES implementation will refuse at upload.
+        RenderResult GetDeviceCaps(D3DCAPS9 *caps) override;
+        RenderResult CreateTexture(unsigned int width, unsigned int height, unsigned int levels, RenderUInt32 usage,
+                D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared) override;
+        RenderResult CreateRenderTarget(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable,
+                IDirect3DSurface9 **surface, void **shared) override;
+        RenderResult CreateDepthStencilSurface(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard,
+                IDirect3DSurface9 **surface, void **shared) override;
         RenderResult Gpu_Draw(const DrawCall &call) override;
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
@@ -84,6 +96,8 @@ public:
 
 private:
         bool Bind_Target(std::string &refusal);
+        /// Applies the context's capability record to the resource registry and the state cache.
+        void Apply_Context_Capabilities();
         void Apply_State();
         void Apply_Scissor_State();
         /// A newly made private depth renderbuffer starts undefined.  D3D9's shared depth surface does
@@ -144,8 +158,9 @@ private:
         void Drawable_Rotated(unsigned &w, unsigned &h) const;
         /// Presents an offscreen frame through a full-target textured triangle when the surface is
         /// rotated.  glBlitFramebuffer cannot rotate; refusing the frame was not a presentation.
+        /// `sourceRect` is in source top-left pixels and `destination` is GL bottom-left pixels.
         bool Present_Rotated(GLuint source, unsigned sourceWidth, unsigned sourceHeight,
-                const GlesRect &destination);
+                const GlesRect &sourceRect, const GlesRect &destination);
         bool Ensure_Present_Program(std::string &refusal);
 
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
@@ -195,8 +210,9 @@ private:
         void Report_Unsupported(const char *what);
         /// Drains and reports a GL error at a named site.  The first error of each site is printed;
         /// later ones are counted.  Called only on the first few draws/presents unless
-        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.
-        void Check_Gpu_Error(const char *where);
+        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.  False
+        /// means an error was found; `refusal`, when given, names the error and the site.
+        bool Check_Gpu_Error(const char *where, std::string *refusal = NULL);
 
         GlesContext Gl;
         /// The one state cache: every state change and binding in this backend goes through it.
@@ -323,6 +339,9 @@ private:
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
         std::vector<unsigned char> PixelUploaded;
+        /// An engine pixel program declares the whole CombinerConstants block, whose first three
+        /// fields are the fixed-function pixel block.  The device fills those and zeroes the rest.
+        std::vector<unsigned char> EnginePixelBlock;
         bool VertexUploadedValid;
         bool PixelUploadedValid;
         /// A draw was issued that reads the block since it was last uploaded: a change then has to

@@ -1,0 +1,65 @@
+GlesResources: framebuffer 201 complete 16x16 colour=102 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 16x16 format=0x0 depth none
+GlesResources: depth surface 0x648ac8d76dd0 lifetime=5 made renderbuffer 300: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 202 complete 8x8 colour=103 depth=300 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76dd0 lifetime=5 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d773e0 lifetime=6 made renderbuffer 301: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 300 deleted with its last reference
+GlesResources: framebuffer 203 complete 8x8 colour=103 depth=301 with-stencil shared-depth refs=1 depth-surface 0x648ac8d773e0 lifetime=6 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d76dd0 lifetime=5 made renderbuffer 302: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 301 deleted with its last reference
+GlesResources: framebuffer 204 complete 8x8 colour=103 depth=302 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76dd0 lifetime=5 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d781a0 lifetime=7 made renderbuffer 303: target 8x8 depth-surface-image 8x8 format=0x4d stencil=0 refs=1
+GlesResources: depth renderbuffer 302 deleted with its last reference
+GlesResources: framebuffer 205 complete 8x8 colour=103 depth=303 depth-only shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=7 image 8x8 depth-storage 8x8 format=0x4d depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d78100 lifetime=8 made renderbuffer 304: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 303 deleted with its last reference
+GlesResources: framebuffer 206 complete 8x8 colour=103 depth=304 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78100 lifetime=8 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d781a0 lifetime=9 made renderbuffer 305: target 8x8 depth-surface-image 16x16 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 304 deleted with its last reference
+GlesResources: framebuffer 207 complete 8x8 colour=103 depth=305 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=9 image 16x16 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 305 deleted with its last reference
+GlesResources: depth surface 0x648ac8d76e70 lifetime=12 made renderbuffer 306: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 208 complete 8x8 colour=104 depth=306 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76e70 lifetime=12 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d76e70 lifetime=12 reuses renderbuffer 306: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 209 complete 8x8 colour=105 depth=306 with-stencil shared-depth refs=2 depth-surface 0x648ac8d76e70 lifetime=12 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 306 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 306 deleted with its last reference
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 made renderbuffer 307: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 210 complete 8x8 colour=106 depth=307 with-stencil shared-depth refs=1 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 made renderbuffer 308: target 4x4 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 211 complete 4x4 colour=107 depth=308 with-stencil shared-depth refs=1 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 4x4 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 reuses renderbuffer 307: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 212 complete 8x8 colour=108 depth=307 with-stencil shared-depth refs=2 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 307 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 307 deleted with its last reference
+GlesResources: depth renderbuffer 308 deleted with its last reference
+GlesResources: depth surface 0x648ac8d781a0 lifetime=19 made renderbuffer 309: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 213 complete 8x8 colour=109 depth=309 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=19 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d781a0 lifetime=19 made renderbuffer 310: target 4x4 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 214 complete 4x4 colour=110 depth=310 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=19 image 8x8 depth-storage 4x4 format=0x4b depth created
+GlesResources: depth renderbuffer 309 deleted with its last reference
+GlesResources: depth renderbuffer 310 deleted with its last reference
+GlesResources: framebuffer 215 complete 8x8 colour=111 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 8x8 format=0x0 depth none
+GlesResources: depth surface 0x648ac8d78100 lifetime=22 made renderbuffer 311: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 216 complete 8x8 colour=112 depth=311 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78100 lifetime=22 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 311 deleted with its last reference
+GlesResources: depth surface 0x648ac8d76e70 lifetime=23 made renderbuffer 312: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 217 complete 8x8 colour=112 depth=312 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76e70 lifetime=23 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 312 deleted with its last reference
+GlesResources: framebuffer 218 complete 8x8 colour=113 depth=900 depth-only borrowed-depth refs=0 depth-surface 0x648ac8d78100 lifetime=25 image 8x8 depth-storage 8x8 format=0x4b depth borrowed
+GlesResources: depth surface 0x648ac8d78240 lifetime=28 made renderbuffer 313: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 219 complete 8x8 colour=114 depth=313 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: framebuffer 220 complete 8x8 colour=115 depth=313 depth-only borrowed-depth refs=0 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth borrowed
+GlesResources: depth renderbuffer 313 deleted with its last reference
+GlesResources: depth surface 0x648ac8d78240 lifetime=28 made renderbuffer 314: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 221 complete 8x8 colour=115 depth=314 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 314 deleted with its last reference
+OK 310 checks passed across 12 GLES validation scenes
+OK 24 scene programs compiled as GLSL ES 3.10
+OK diagnostic integration points are present
+OK depth attachments are keyed by the target size
+OK flat-shading, dither and engine-vertex integration points are present

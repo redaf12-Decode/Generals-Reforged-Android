@@ -16,8 +16,10 @@
 **   Engine programs  The game's own D3D8 shader programs have no hand-written GLSL; they are D3's
 **                    transcription to HLSL (engineshader.cpp), compiled to SPIR-V by the same glslang
 **                    front end the Vulkan path uses, and translated SPIR-V -> GLSL ES 3.10 by
-**                    SPIRV-Cross.  The engine's constant buffer is a plain float4 array, so the
-**                    device uploads the raw VertexShaderConstants/PixelShaderConstants block.
+**                    SPIRV-Cross.  A vertex transcription reads the engine's plain float4 bank, so
+**                    that half uploads VertexShaderConstants.  A pixel transcription reads the
+**                    fixed CombinerConstants prefix the GLES device can fill; the D3D11-only
+**                    shadow, smoke and scene-depth fields are not declared on this target.
 **
 ** Cache identity carries the backend and the shader-language version ("gles-3.10"), so a program
 ** compiled for one backend or version is never handed to another.  A description or program the
@@ -55,10 +57,18 @@ struct GlesProgram
         GLuint Program = 0;
         std::string Key;
         std::string Refusal;                    // set when Program == 0
+        std::string EngineVertexName;           // "fixed-function" or the EngineShader name
+        std::string EnginePixelName;
         int VertexBlock = -1;                   // "VertexPipeline" / "EngineConstants"
-        int PixelBlock = -1;                    // "CombinerConstants" / "EngineConstants"
+        int PixelBlock = -1;                    // "CombinerConstants"
         unsigned VertexBlockBytes = 0;
         unsigned PixelBlockBytes = 0;
+        int AttributeLocation[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+        unsigned ActiveAttributes = 0;
+        double GenerateMs = 0.0;
+        double TranslateMs = 0.0;
+        double CompileMs = 0.0;
+        double LinkMs = 0.0;
         // Per texture stage (D3D9's sixteen): sampler uniform location, -1 if unused.  Fixed-function
         // programs use the first four; an engine program may sample any of the sixteen.
         enum { MAXIMUM_SAMPLERS = 16 };
@@ -147,7 +157,7 @@ public:
 
 private:
         GlesProgram &Make(const std::string &key, const std::string &vertex_text, const std::string &pixel_text,
-                bool engine_vertex, bool engine_pixel);
+                bool engine_vertex, bool engine_pixel, const char *engine_vertex_name, const char *engine_pixel_name);
         bool Compile_Stage(GLuint program, GLenum stage, const std::string &text, std::string &log);
         void Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel);
         void Dump(const std::string &key, const std::string &vertex_text, const std::string &pixel_text);

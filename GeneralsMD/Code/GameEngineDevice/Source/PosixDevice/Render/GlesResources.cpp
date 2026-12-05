@@ -17,12 +17,30 @@
 
 namespace {
 
+bool rgba_byte_count(unsigned width, unsigned height, size_t &bytes)
+{
+        if (width == 0 || height == 0) {
+                bytes = 0;
+                return true;
+        }
+        if ((size_t)width > std::numeric_limits<size_t>::max() / height) {
+                return false;
+        }
+        const size_t pixels = (size_t)width * height;
+        if (pixels > std::numeric_limits<size_t>::max() / 4) {
+                return false;
+        }
+        bytes = pixels * 4;
+        return true;
+}
+
 /// Writes the RGBA8 pixels GL returned into a D3D9 image: GL rows are bottom-up, D3D9 rows are
 /// top-down, and the format's own encoder restores its channel order and bit packing.
 bool write_readback(PosixImage &image, const std::vector<unsigned char> &rgba, std::string &refusal)
 {
+        size_t expected = 0;
         if (image.width() == 0 || image.height() == 0 || image.bytes() == NULL
-                || rgba.size() < (size_t)image.width() * image.height() * 4) {
+                || !rgba_byte_count(image.width(), image.height(), expected) || rgba.size() < expected) {
                 refusal = "the render-target readback has no image to fill";
                 return false;
         }
@@ -276,6 +294,10 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Dropped(0),
         S3TC(compressed_textures(api)),
         Anisotropic(anisotropic_textures(api)),
+        MaxAnisotropy(1),
+        BorderClamp(false),
+        MaxTextureSize(0),
+        MaxRenderbufferSize(0),
         Uploads(0),
         UploadedBytes(0),
         UploadedBufferBytes(0),
@@ -304,6 +326,53 @@ void GlesResources::Refresh_Extensions()
 {
         S3TC = compressed_textures(Api);
         Anisotropic = anisotropic_textures(Api);
+        // The extension string alone is not the capability: until Set_Capabilities names the
+        // driver's real maximum, anisotropy is not used.
+        MaxAnisotropy = 1;
+        BorderClamp = false;
+}
+
+void GlesResources::Set_Capabilities(bool s3tc, bool anisotropic, GLint maxAnisotropy, bool borderClamp,
+        unsigned maxTextureSize, unsigned maxRenderbufferSize)
+{
+        S3TC = s3tc;
+        Anisotropic = anisotropic;
+        MaxAnisotropy = (anisotropic && maxAnisotropy > 1) ? maxAnisotropy : 1;
+        BorderClamp = borderClamp;
+        Set_Texture_Limits(maxTextureSize, maxRenderbufferSize);
+}
+
+void GlesResources::Set_Texture_Limits(unsigned maxTextureSize, unsigned maxRenderbufferSize)
+{
+        MaxTextureSize = maxTextureSize;
+        MaxRenderbufferSize = maxRenderbufferSize;
+}
+
+bool GlesResources::Texture_Size_Allowed(unsigned width, unsigned height, std::string &refusal) const
+{
+        if (MaxTextureSize != 0 && (width > MaxTextureSize || height > MaxTextureSize)) {
+                char why[160];
+                snprintf(why, sizeof(why), "a %ux%u texture exceeds GL_MAX_TEXTURE_SIZE %u", width, height,
+                        MaxTextureSize);
+                refusal = why;
+                return false;
+        }
+        return true;
+}
+
+bool GlesResources::Target_Size_Allowed(unsigned width, unsigned height, std::string &refusal) const
+{
+        if (!Texture_Size_Allowed(width, height, refusal)) {
+                return false;
+        }
+        if (MaxRenderbufferSize != 0 && (width > MaxRenderbufferSize || height > MaxRenderbufferSize)) {
+                char why[160];
+                snprintf(why, sizeof(why), "a %ux%u target exceeds GL_MAX_RENDERBUFFER_SIZE %u", width, height,
+                        MaxRenderbufferSize);
+                refusal = why;
+                return false;
+        }
+        return true;
 }
 
 void GlesResources::Resource_Destroyed(const void *identity, D3DRESOURCETYPE type, PosixResourceLifetime lifetime)
@@ -335,23 +404,25 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 return 0;
         }
         Gles_Texture_Storage storage;
-        if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
-                return 0;
-        }
         if (target) {
-                // A shader writes logical RGBA into a framebuffer texture.  The swizzle belongs to an
-                // uploaded D3D9 image, whose stored bytes are BGRA; applying it here would exchange
-                // red and blue every time the result is sampled.  Only four-byte formats are render
-                // targets here: a packed target's CPU bytes are not the shader's RGBA8 storage.
-                if (first.format() != D3DFMT_A8R8G8B8 && first.format() != D3DFMT_X8R8G8B8
-                        && first.format() != D3DFMT_A8B8G8R8 && first.format() != D3DFMT_X8B8G8R8) {
-                        refusal = "a render target whose D3D9 format is not four-byte RGBA";
+                // A shader writes logical RGBA into a framebuffer texture, so the D3D9 upload swizzle
+                // and repack do not apply.  The target's channel widths still decide its GL storage:
+                // a 565 target must not silently become RGBA8, and a 4444 target must stay 4444.
+                if (!Gles_Target_Storage_Of(first.format(), storage, refusal)) {
                         return 0;
                 }
-                storage = Gles_Texture_Storage();
-                storage.Internal = GL_RGBA8;
-                storage.External = GL_RGBA;
-                storage.Type = GL_UNSIGNED_BYTE;
+                if (!Target_Size_Allowed(first.width(), first.height(), refusal)) {
+                        ++UploadFailures;
+                        return 0;
+                }
+        } else {
+                if (!Gles_Texture_Storage_Of(first.format(), S3TC, storage, refusal)) {
+                        return 0;
+                }
+                if (!Texture_Size_Allowed(first.width(), first.height(), refusal)) {
+                        ++UploadFailures;
+                        return 0;
+                }
         }
         const unsigned levels = texture != NULL ? texture->levelCount() : 1;
         const bool autogen = texture != NULL && (texture->usage() & D3DUSAGE_AUTOGENMIPMAP) != 0;
@@ -396,11 +467,11 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
         }
         const bool fresh = found == Textures.end() || found->second.Texture == 0;
         TextureEntry &entry = Textures[&first];
-        if (!fresh && entry.Target && !target) {
+        if (!fresh && entry.Target) {
                 // A render-target texture keeps the GL object the framebuffer wrote, and its CPU image
-                // is not the source of truth.  Returning it here is what lets the engine sample a
-                // render-to-texture result; uploading the CPU image would replace the result with stale
-                // bytes and would also apply the upload swizzle to shader RGBA.
+                // is not the source of truth.  Returning it here - for a later target bind as well as
+                // for sampling - is what prevents a readback-updated CPU copy from reallocating the
+                // texture and wiping the pixels the framebuffer wrote.
                 return entry.Texture;
         }
         if (!fresh && (entry.Levels != plan.Uploaded || entry.MaxLevel != plan.MaxLevel)) {
@@ -452,6 +523,42 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 // The end of the chain is what makes a mipmapped min filter complete, and a chain that
                 // stops at level 0 says so here rather than sampling black through an incomplete one.
                 Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
+        }
+
+        if (target) {
+                // A target texture is storage, not an upload: the framebuffer writes it.  Allocating it
+                // with a null pointer is deliberate; uploading the CPU image would put stale bytes
+                // into a target that has never been drawn into.
+                GLsizei width = 0, height = 0;
+                if (!Size_To_GLsizei(first.width(), width, refusal)
+                        || !Size_To_GLsizei(first.height(), height, refusal)) {
+                        ++UploadFailures;
+                        Drop_Image(&first);
+                        return 0;
+                }
+                State.BindTexture2D(0, entry.Texture);
+                State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
+                Drain_Gpu_Errors(Api, "render-target texture allocation");
+                Api.TexImage2D(GL_TEXTURE_2D, 0, (GLint)storage.Internal, width, height, 0, storage.External,
+                        storage.Type, NULL);
+                const GLenum error = Api.GetError != NULL ? Api.GetError() : GL_NO_ERROR;
+                if (error != GL_NO_ERROR) {
+                        char why[160];
+                        snprintf(why, sizeof(why), "the render-target allocation failed (GL error 0x%04x)",
+                                (unsigned)error);
+                        refusal = why;
+                        if (Upload_Log_Enabled()) {
+                                fprintf(stderr, "GlesResources: render-target allocation failed %ux%u "
+                                        "format=0x%x internal=0x%x: %s\n", first.width(), first.height(),
+                                        (unsigned)first.format(), (unsigned)storage.Internal, refusal.c_str());
+                        }
+                        ++UploadFailures;
+                        Drop_Image(&first);
+                        return 0;
+                }
+                entry.LevelVersions[0] = first.version();
+                ++Uploads;
+                return entry.Texture;
         }
 
         // Level by level, because each level is its own image with its own write counter: a level 1
@@ -807,11 +914,12 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         if (whole) {
                 // A new store, or one the writer did not keep: the whole buffer in one call.
                 Api.BufferData(target, glLength, length != 0 ? storage.bytes() : NULL, entry.Usage);
-        } else if (entry.Referenced) {
+        } else if (entry.Referenced && !storage.nooverwrite()) {
                 // A draw may still be reading the old store, so a new one avoids a GPU/CPU sync.
                 // It cannot be filled only in the dirty range: that would leave every untouched
                 // byte of the new store undefined, which is missing geometry.  The CPU shadow has
-                // the complete image, so re-specify it whole.
+                // the complete image, so re-specify it whole.  A NOOVERWRITE lock promises its
+                // dirty range is not the part the draw reads, so that case stays an in-place update.
                 Api.BufferData(target, glLength, storage.bytes(), entry.Usage);
         } else {
                 uploadedBytes = end - begin;
@@ -957,6 +1065,9 @@ GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned widt
                 refusal = "a depth renderbuffer was requested with no depth surface";
                 return 0;
         }
+        if (!Target_Size_Allowed(width, height, refusal)) {
+                return 0;
+        }
         PosixSurface9 *surface = static_cast<PosixSurface9 *>(depth);
         const PosixImage &image = surface->image();
         GLenum internalFormat = 0;
@@ -998,19 +1109,30 @@ GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned widt
         }
 
         GLuint renderbuffer = 0;
+        Drain_Gpu_Errors(Api, "depth renderbuffer creation");
         Api.GenRenderbuffers(1, &renderbuffer);
-        if (renderbuffer == 0) {
-                char why[320];
-                snprintf(why, sizeof(why),
-                        "the driver did not allocate a %ux%u depth renderbuffer for depth surface %p "
-                        "lifetime=%llu (image %ux%u format=0x%x stencil=%d)", width, height,
-                        key.Surface.Identity, (unsigned long long)key.Surface.Lifetime, image.width(),
-                        image.height(), (unsigned)image.format(), hasStencil ? 1 : 0);
-                refusal = why;
+        if (renderbuffer == 0 || Upload_Error(Api, "depth renderbuffer creation", refusal)) {
+                if (renderbuffer != 0) {
+                        Api.DeleteRenderbuffers(1, &renderbuffer);
+                }
+                if (refusal.empty()) {
+                        char why[320];
+                        snprintf(why, sizeof(why),
+                                "the driver did not allocate a %ux%u depth renderbuffer for depth surface %p "
+                                "lifetime=%llu (image %ux%u format=0x%x stencil=%d)", width, height,
+                                key.Surface.Identity, (unsigned long long)key.Surface.Lifetime, image.width(),
+                                image.height(), (unsigned)image.format(), hasStencil ? 1 : 0);
+                        refusal = why;
+                }
                 return 0;
         }
         Api.BindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+        Drain_Gpu_Errors(Api, "depth renderbuffer storage");
         Api.RenderbufferStorage(GL_RENDERBUFFER, internalFormat, (GLsizei)width, (GLsizei)height);
+        if (Upload_Error(Api, "depth renderbuffer storage", refusal)) {
+                Api.DeleteRenderbuffers(1, &renderbuffer);
+                return 0;
+        }
         DepthEntry entry;
         entry.Renderbuffer = renderbuffer;
         entry.Width = width;
@@ -1023,7 +1145,13 @@ GLuint GlesResources::Depth_Renderbuffer(IDirect3DSurface9 *depth, unsigned widt
         entry.References = 1;
         entry.Key = key;
         entry.Owner = owner;
-        Depths.insert(std::make_pair(key, entry));
+        try {
+                Depths.insert(std::make_pair(key, entry));
+        } catch (const std::exception &) {
+                refusal = "a depth renderbuffer registry entry that cannot be allocated";
+                Api.DeleteRenderbuffers(1, &renderbuffer);
+                return 0;
+        }
         ++DepthCreated;
         stencil = hasStencil;
         if (created != NULL) {
@@ -1148,6 +1276,9 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         if (colour == NULL || width == 0 || height == 0) {
                 refusal = "a render target with no surface or no pixels";
+                return 0;
+        }
+        if (!Target_Size_Allowed(width, height, refusal)) {
                 return 0;
         }
         PosixSurface9 *surface = static_cast<PosixSurface9 *>(colour);
@@ -1365,6 +1496,75 @@ bool GlesResources::Download(IDirect3DSurface9 *surface, std::string &refusal)
         return true;
 }
 
+bool GlesResources::Upload_Target(IDirect3DSurface9 *surface, unsigned x, unsigned y, unsigned width,
+        unsigned height, std::string &refusal)
+{
+        if (surface == NULL || width == 0 || height == 0) {
+                refusal = "a target upload with no surface or no pixels";
+                return false;
+        }
+        PosixSurface9 *posix = static_cast<PosixSurface9 *>(surface);
+        PosixImage &image = posix->image();
+        if (image.bytes() == NULL || x > image.width() || y > image.height()
+                || width > image.width() - x || height > image.height() - y) {
+                refusal = "a target upload region outside the surface image";
+                return false;
+        }
+        Gles_Texture_Storage storage;
+        if (!Gles_Target_Storage_Of(image.format(), storage, refusal)) {
+                return false;
+        }
+        if (!posixCanDecode(image.format())) {
+                refusal = "a target format that cannot be decoded for an upload";
+                return false;
+        }
+        size_t bytes = 0;
+        if (!rgba_byte_count(width, height, bytes)) {
+                refusal = "a target upload size that overflows";
+                return false;
+        }
+        std::vector<unsigned char> rgba;
+        try {
+                rgba.resize(bytes);
+        } catch (const std::exception &) {
+                refusal = "no memory for the target upload";
+                return false;
+        }
+        const unsigned blockBytes = image.layout().bytesPerBlock;
+        for (unsigned row = 0; row < height; ++row) {
+                const unsigned char *source = image.bytes()
+                        + (size_t)(y + row) * image.rowPitch() + (size_t)x * blockBytes;
+                unsigned char *destination = &rgba[(size_t)row * width * 4];
+                for (unsigned column = 0; column < width; ++column) {
+                        PosixColor colour;
+                        if (!posixDecodeBlock(image.format(), source + (size_t)column * blockBytes,
+                                &colour)) {
+                                refusal = "a target pixel that cannot be decoded for an upload";
+                                return false;
+                        }
+                        destination[column * 4 + 0] = (unsigned char)(colour.r * 255.0f + 0.5f);
+                        destination[column * 4 + 1] = (unsigned char)(colour.g * 255.0f + 0.5f);
+                        destination[column * 4 + 2] = (unsigned char)(colour.b * 255.0f + 0.5f);
+                        destination[column * 4 + 3] = (unsigned char)(colour.a * 255.0f + 0.5f);
+                }
+        }
+        const GLuint texture = Texture(image, Gles_Owner_Of(posix), refusal, true);
+        if (texture == 0) {
+                return false;
+        }
+        State.BindTexture2D(0, texture);
+        State.PixelStore(GL_UNPACK_ALIGNMENT, 1);
+        Drain_Gpu_Errors(Api, "target sub-image upload");
+        Api.TexSubImage2D(GL_TEXTURE_2D, 0, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)height,
+                GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
+        if (Upload_Error(Api, "target sub-image upload", refusal)) {
+                return false;
+        }
+        Mark_Uploaded(image);
+        ++Uploads;
+        return true;
+}
+
 bool GlesResources::Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &image, unsigned width,
         unsigned height, std::string &refusal)
 {
@@ -1373,7 +1573,18 @@ bool GlesResources::Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &
                 refusal = "a readback destination has no pixels for the requested region";
                 return false;
         }
-        std::vector<unsigned char> rgba((size_t)width * height * 4);
+        size_t readbackBytes = 0;
+        if (!rgba_byte_count(width, height, readbackBytes)) {
+                refusal = "a render-target readback size overflows";
+                return false;
+        }
+        std::vector<unsigned char> rgba;
+        try {
+                rgba.resize(readbackBytes);
+        } catch (const std::exception &) {
+                refusal = "no memory for the render-target readback";
+                return false;
+        }
         State.BindFramebuffer(framebuffer);
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
         Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
@@ -1412,11 +1623,20 @@ bool GlesResources::Read_Default_Framebuffer(unsigned width, unsigned height, st
         if (width == 0 || height == 0) {
                 return false;
         }
-        std::vector<unsigned char> rgba((size_t)width * height * 4);
+        size_t readbackBytes = 0;
+        if (!rgba_byte_count(width, height, readbackBytes)) {
+                return false;
+        }
+        std::vector<unsigned char> rgba;
+        try {
+                rgba.resize(readbackBytes);
+                pixels.resize(readbackBytes);
+        } catch (const std::exception &) {
+                return false;
+        }
         State.BindFramebuffer(0);
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
         Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
-        pixels.resize((size_t)width * height * 4);
         for (unsigned y = 0; y < height; ++y) {
                 const unsigned char *source = &rgba[(size_t)(height - 1 - y) * width * 4];
                 unsigned char *destination = &pixels[(size_t)y * width * 4];

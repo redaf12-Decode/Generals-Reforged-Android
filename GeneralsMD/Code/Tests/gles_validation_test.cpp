@@ -424,6 +424,9 @@ static void Generate_Scene_Programs(const ValidationScene &scene, unsigned index
         vertex.FVF = scene.FVF;
         vertex.LightingEnabled = scene.Lighting;
         vertex.FogEnabled = scene.Fog;
+        if (scene.Fog) {
+                vertex.FogVertexMode = D3DFOG_LINEAR;
+        }
         vertex.StageCount = scene.Stages;
         for (unsigned stage = 0; stage < scene.Stages; ++stage) {
                 vertex.Stages[stage].TextureCoordinateIndex = D3DTSS_TCI_PASSTHRU | stage;
@@ -931,6 +934,21 @@ static void Test_Flat_Primitive_Order()
         const auto same = [](const std::vector<unsigned> &actual, const std::vector<unsigned> &wanted, const char *what) {
                 check(actual == wanted, what);
         };
+
+        GLenum mode = 0;
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_POINTLIST, mode) && mode == GL_POINTS,
+                "a point list becomes GL_POINTS");
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_LINELIST, mode) && mode == GL_LINES,
+                "a line list becomes GL_LINES");
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_LINESTRIP, mode) && mode == GL_LINE_STRIP,
+                "a line strip becomes GL_LINE_STRIP");
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_TRIANGLELIST, mode) && mode == GL_TRIANGLES,
+                "a triangle list becomes GL_TRIANGLES");
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_TRIANGLESTRIP, mode) && mode == GL_TRIANGLE_STRIP,
+                "a triangle strip becomes GL_TRIANGLE_STRIP");
+        check(GlesPrimitiveOrder::GL_Mode(D3DPT_TRIANGLEFAN, mode) && mode == GL_TRIANGLE_FAN,
+                "a triangle fan becomes GL_TRIANGLE_FAN");
+        check(!GlesPrimitiveOrder::GL_Mode(99, mode), "an unknown primitive has no GLES mode");
 
         check(GlesPrimitiveOrder::Rewrite(D3DPT_TRIANGLELIST, 2, 0, NULL, order, refusal), "a triangle list rewrites");
         same(order, { 2, 1, 0, 5, 4, 3 }, "a triangle list provokes its first vertex after the rewrite");

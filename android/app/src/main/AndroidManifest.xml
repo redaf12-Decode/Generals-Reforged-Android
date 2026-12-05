@@ -48,9 +48,10 @@
         android:name="android.hardware.vulkan.version"
         android:version="0x00400000"
         android:required="false" />
-    <!-- The GLES backend renders with OpenGL ES 3.1 (ES 3.2 where base-vertex draws are used); the
-         floor advertised here is ES 3.0, and the compatibility screen tests the real renderer. -->
-    <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+    <!-- The GLES backend renders with OpenGL ES 3.1; 0x00030001 is GLES 3.1.  The manifest and
+         AndroidRequirements.REQUIRED_GLES_VERSION must name the same floor, and the compatibility
+         screen still tests the real renderer before a session. -->
+    <uses-feature android:glEsVersion="0x00030001" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />

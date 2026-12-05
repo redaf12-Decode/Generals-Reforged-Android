@@ -68,7 +68,7 @@ require(draw, "if (!Bind_Constants(", "a draw refuses a failed constant upload")
 require(draw, "GlesResources::Upload_Error(api, \"streaming vertex upload\"",
         "the streaming vertex store is checked")
 require(draw, "UpVertexBuffer = 0", "a failed streaming store drops its buffer")
-require(draw, "Size_Multiply(call.PrimitiveCount, 3", "the streaming size is overflow checked")
+require(draw, "Size_Multiply(reads, stride", "the streaming size is overflow checked for the vertices read")
 require(draw, "baseVertexFallback = call.BaseVertex != 0 && api.DrawElementsBaseVertex == NULL",
         "the BaseVertex fallback is selected only when the entry point is absent")
 require(draw, "Resources->Buffer_Vertex_Range(indexedVertexBufferLength", "the actual vertex range is checked")

@@ -236,7 +236,7 @@ static void write_trees(std::string & hlsl, bool grass = false)
 // is bound with the same constant buffer, the same textures and the same samplers as a generated
 // one.  Reading fewer of them than are declared costs nothing.
 static void write_pixel_preamble(std::string & hlsl, bool volumetric = false,
-	const char * declarations = NULL)
+	const char * declarations = NULL, bool shadows = true)
 {
 	for (unsigned stage = 0; stage < MAXIMUM_COMBINER_STAGES; ++stage) {
 		char line[128];
@@ -253,35 +253,39 @@ static void write_pixel_preamble(std::string & hlsl, bool volumetric = false,
 		"    float4 TextureFactor;\n"
 		"    float4 FogColour;\n"
 		"    float4 AlphaReference;\n";
-	{
-		// The whole of DX11BackendClass::PixelConstantBlock up to the sun, in its order.  Declared
-		// whether this program lights with it or not, because what follows is found by offset.
-		char line[256];
-		snprintf(line, sizeof(line),
-			"    float4 NormalLightDirection[%u];\n"
-			"    float4 NormalLightDiffuse[%u];\n"
-			"    float4 NormalMapParameters;\n"
-			"    float4 TerrainSunDirection;\n",
-			NORMAL_MAPPED_LIGHTS, NORMAL_MAPPED_LIGHTS);
-		hlsl += line;
-	}
-	// The shadow fields close the block, in the backend's order, and every transcribed program
-	// declares them whether it reads them or not: a field is found by what comes before it.
-	hlsl +=
-		"    row_major float4x4 ShadowFromClip;\n"
-		"    float4 ShadowParameters;\n"
-		"    float4 ShadowViewport;\n"
-		"    float4 ShadowSoftness;\n"
-		"    float4 Sky;\n"
-		"    float4 SkyUp;\n";
-	// The smoke's field follows them, on the Direct3D 11 text alone (VOLUMETRIC_SAMPLING).
-	if (volumetric) {
-		hlsl += VOLUMETRIC_CONSTANTS;
+	if (shadows) {
+		{
+			// The whole of DX11BackendClass::PixelConstantBlock up to the sun, in its order.  Declared
+			// whether this program lights with it or not, because what follows is found by offset.
+			char line[256];
+			snprintf(line, sizeof(line),
+				"    float4 NormalLightDirection[%u];\n"
+				"    float4 NormalLightDiffuse[%u];\n"
+				"    float4 NormalMapParameters;\n"
+				"    float4 TerrainSunDirection;\n",
+				NORMAL_MAPPED_LIGHTS, NORMAL_MAPPED_LIGHTS);
+			hlsl += line;
+		}
+		// The shadow fields close the block, in the backend's order, and every transcribed program
+		// declares them whether it reads them or not: a field is found by what comes before it.
+		hlsl +=
+			"    row_major float4x4 ShadowFromClip;\n"
+			"    float4 ShadowParameters;\n"
+			"    float4 ShadowViewport;\n"
+			"    float4 ShadowSoftness;\n"
+			"    float4 Sky;\n"
+			"    float4 SkyUp;\n";
+		// The smoke's field follows them, on the Direct3D 11 text alone (VOLUMETRIC_SAMPLING).
+		if (volumetric) {
+			hlsl += VOLUMETRIC_CONSTANTS;
+		}
 	}
 	hlsl += "};\n";
-	hlsl += SHADOW_SAMPLING;
-	if (volumetric) {
-		hlsl += VOLUMETRIC_SAMPLING;
+	if (shadows) {
+		hlsl += SHADOW_SAMPLING;
+		if (volumetric) {
+			hlsl += VOLUMETRIC_SAMPLING;
+		}
 	}
 	if (declarations != NULL) {
 		hlsl += declarations;
@@ -335,9 +339,9 @@ static void write_pixel_preamble(std::string & hlsl, bool volumetric = false,
 ** The alpha is the vertex alpha times the water texture's and the shroud never touches it: a
 ** shrouded stretch of water is dark, not transparent.
 */
-static void write_trapezoid_water(std::string & hlsl)
+static void write_trapezoid_water(std::string & hlsl, bool shadows = true)
 {
-	write_pixel_preamble(hlsl);
+	write_pixel_preamble(hlsl, false, NULL, shadows);
 	hlsl +=
 		"    float4 current = saturate(input.Diffuse * texel0);\n"
 		"    current.rgb = saturate(texel1.rgb * texel2.rgb + current.rgb);\n"
@@ -358,9 +362,9 @@ static void write_trapezoid_water(std::string & hlsl)
 ** The + pairs that alpha instruction with the colour one above it, so it reads r0.a as the previous
 ** line left it and writes the shroud's alpha into it.
 */
-static void write_river_water(std::string & hlsl)
+static void write_river_water(std::string & hlsl, bool shadows = true)
 {
-	write_pixel_preamble(hlsl);
+	write_pixel_preamble(hlsl, false, NULL, shadows);
 	hlsl +=
 		"    float4 current;\n"
 		"    current.rgb = saturate(input.Diffuse.rgb * texel0.rgb);\n"
@@ -548,9 +552,9 @@ bool EngineShader_Uses_Extended_Pixel_Constants(EngineShaderProgram program)
 ** constant buffer and not the engine's register bank, so here it is the texture factor's alpha,
 ** which W3DWater sets to the same value.
 */
-static void write_water_reflection(std::string & hlsl)
+static void write_water_reflection(std::string & hlsl, bool shadows = true)
 {
-	write_pixel_preamble(hlsl);
+	write_pixel_preamble(hlsl, false, NULL, shadows);
 	hlsl +=
 		"    float coverage = saturate((1.0 - dot(texel0.rgb, float3(0.333333, 0.333333, 0.333333))) * 4.0);\n"
 		"    float4 current = float4((1.0 - TextureFactor.a * coverage).xxx, TextureFactor.a);\n";
@@ -568,9 +572,9 @@ static void write_water_reflection(std::string & hlsl)
 ** the colour and fade in the alpha, which ScreenBWFilter sets beside the constants.  c2.w is one
 ** whatever the fade, so the alpha comes out as the luminance at every step of it.
 */
-static void write_monochrome(std::string & hlsl)
+static void write_monochrome(std::string & hlsl, bool shadows = true)
 {
-	write_pixel_preamble(hlsl);
+	write_pixel_preamble(hlsl, false, NULL, shadows);
 	hlsl +=
 		"    float luminance = saturate(dot(texel0.rgb, float3(0.3, 0.59, 0.11)));\n"
 		"    float4 tinted = saturate(luminance * float4(TextureFactor.rgb, 1.0));\n"
@@ -582,11 +586,11 @@ static void write_monochrome(std::string & hlsl)
 // matters is the one at the top, and it applies at every step, not only the last: a chain that
 // overflows in the middle and comes back down is a different colour with the clamps than without them.
 static void write_multiply_chain(std::string & hlsl, const EngineShaderEntry & entry,
-	bool volumetric, bool relight)
+	bool volumetric, bool relight, bool shadows)
 {
 	// The sun per pixel needs WorldFromClip, which only the Direct3D 11 text declares.
-	relight = relight && volumetric;
-	write_pixel_preamble(hlsl, volumetric, relight ? TERRAIN_RELIGHT_SAMPLING : NULL);
+	relight = relight && volumetric && shadows;
+	write_pixel_preamble(hlsl, volumetric, relight ? TERRAIN_RELIGHT_SAMPLING : NULL, shadows);
 	if (relight) {
 		hlsl += TERRAIN_RELIGHT_APPLY;
 	}
@@ -602,7 +606,9 @@ static void write_multiply_chain(std::string & hlsl, const EngineShaderEntry & e
 	}
 
 	// The ground is where a shadow is read, so every transcribed program that paints it takes one.
-	hlsl += volumetric ? VOLUMETRIC_SHADOW_APPLY : SHADOW_APPLY;
+	if (shadows) {
+		hlsl += volumetric ? VOLUMETRIC_SHADOW_APPLY : SHADOW_APPLY;
+	}
 }
 
 bool EngineShader_Paints_Ground(EngineShaderProgram program)
@@ -660,6 +666,10 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
 			&& SDL3_Shader_Retarget(hlsl, true);
 	}
+	if (target == VERTEX_SHADER_TARGET_GLES) {
+		return EngineShader_Vertex_Program(program, hlsl, VERTEX_SHADER_TARGET_D3D11)
+			&& Shader_Retarget_GLES(hlsl, true);
+	}
 
 	hlsl.clear();
 	switch (program) {
@@ -675,7 +685,8 @@ bool EngineShader_Vertex_Program(EngineShaderProgram program, std::string & hlsl
 }
 
 static bool write_engine_pixel_program(EngineShaderProgram program,
-	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric);
+	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric,
+	bool shadows = true);
 
 // SDL map water has a dedicated, explicitly packed uniform block (SdlWaterPixelConstants).
 // Runtime-generated normal detail, terrain depth, refraction and the coloured planar reflection
@@ -1674,8 +1685,22 @@ float4 main(Input input) : SV_Target
 	}
 }
 
+// The fixed vertex half writes flat colour varyings when D3DSHADE_FLAT is set.  An engine pixel
+// half bound with it must declare the same interpolation or the program does not link.
+static void mark_flat_inputs(std::string & hlsl)
+{
+	const char * const fields[] = { "float4 Diffuse", "float4 Specular" };
+	for (const char * field : fields) {
+		const size_t at = hlsl.find(field);
+		if (at != std::string::npos && (at < 18 || hlsl.compare(at - 18, 18, "nointerpolation ") != 0)) {
+			hlsl.insert(at, "nointerpolation ");
+		}
+	}
+}
+
 bool EngineShader_Pixel_Program(EngineShaderProgram program,
-	const PixelPipelineDescription & pipeline, std::string & hlsl, CombinerShaderTarget target, bool waveHeading)
+	const PixelPipelineDescription & pipeline, std::string & hlsl, CombinerShaderTarget target, bool waveHeading,
+	bool flatShading)
 {
 	// As the vertex half: D3D11 only, and SDL3 GPU as the D3D11 text rebound, without the smoke the
 	// SDL3 backend has no map for.
@@ -1684,6 +1709,28 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 		return false;
 	}
 	const bool modern_water = EngineShader_Is_Modern_Water(program);
+	if (target == COMBINER_SHADER_TARGET_GLES) {
+		// The Modern water reads the water visual blocks and the scene's colour/depth copies, none
+		// of which the GLES device uploads.  Refusing it keeps the classic names the only water the
+		// backend draws rather than quietly compiling the classic arithmetic under a modern name.
+		if (modern_water) {
+			hlsl.clear();
+			return false;
+		}
+		// GLES has no sun-shadow, smoke, scene-depth or terrain-height upload.  The fixed prefix
+		// is the whole block the device can fill, so do not declare fields it would leave zero.
+		if (pipeline.TerrainRelight) {
+			hlsl.clear();
+			return false;
+		}
+		if (!write_engine_pixel_program(program, pipeline, hlsl, false, false)) {
+			return false;
+		}
+		if (flatShading) {
+			mark_flat_inputs(hlsl);
+		}
+		return Shader_Retarget_GLES(hlsl, false);
+	}
 	if (target == COMBINER_SHADER_TARGET_SDL3_GPU) {
 #if defined(__linux__)
 		if (modern_water) {
@@ -1708,29 +1755,29 @@ bool EngineShader_Pixel_Program(EngineShaderProgram program,
 }
 
 static bool write_engine_pixel_program(EngineShaderProgram program,
-	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric)
+	const PixelPipelineDescription & pipeline, std::string & hlsl, bool volumetric, bool shadows)
 {
 	hlsl.clear();
 
 	const EngineShaderEntry * entry = entry_for(program);
 	if (entry != NULL && entry->Opening != NULL) {
-		write_multiply_chain(hlsl, *entry, volumetric, pipeline.TerrainRelight);
+		write_multiply_chain(hlsl, *entry, volumetric, pipeline.TerrainRelight, shadows);
 	}
 	else if (program == ENGINE_SHADER_WATER_TRAPEZOID || program == ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID) {
-		write_trapezoid_water(hlsl);
+		write_trapezoid_water(hlsl, shadows);
 	}
 	else if (program == ENGINE_SHADER_WATER_RIVER || program == ENGINE_SHADER_WATER_CLASSIC_RIVER) {
-		write_river_water(hlsl);
+		write_river_water(hlsl, shadows);
 	}
 	else if (program == ENGINE_SHADER_WATER_REFLECTION) {
-		write_water_reflection(hlsl);
+		write_water_reflection(hlsl, shadows);
 	}
 	else if (program == ENGINE_SHADER_WATER_TRAPEZOID_FOAM) {
 		if (volumetric) {
 			write_trapezoid_water_foam(hlsl);
 		}
 		else {
-			write_trapezoid_water(hlsl);	// SDL3: no scene depth and no WorldFromClip in its block
+			write_trapezoid_water(hlsl, shadows);	// SDL3: no scene depth and no WorldFromClip in its block
 		}
 	}
 	else if (program == ENGINE_SHADER_WATER_RIVER_FOAM) {
@@ -1738,11 +1785,11 @@ static bool write_engine_pixel_program(EngineShaderProgram program,
 			write_river_water_foam(hlsl);
 		}
 		else {
-			write_river_water(hlsl);
+			write_river_water(hlsl, shadows);
 		}
 	}
 	else if (program == ENGINE_SHADER_MONOCHROME) {
-		write_monochrome(hlsl);
+		write_monochrome(hlsl, shadows);
 	}
 	else {
 		return false;

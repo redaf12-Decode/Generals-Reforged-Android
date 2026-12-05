@@ -62,6 +62,7 @@ runs:
           pkg-config \
           ninja-build \
           glslang-tools \
+          spirv-cross \
           file
 
     # The SDK cache is one archive for the cmdline-tools, the platform, build-tools and the NDK.

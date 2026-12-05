@@ -160,6 +160,12 @@ bool alpha_operation(RenderUInt32 op, const std::string &a0, const std::string &
         case D3DTOP_SUBTRACT: expr = "(" + a1 + " - " + a2 + ")"; return true;
         case D3DTOP_ADDSMOOTH: expr = "(" + a1 + " + " + a2 + " - " + a1 + " * " + a2 + ")"; return true;
         case D3DTOP_MULTIPLYADD: expr = "(" + a0 + " + " + a1 + " * " + a2 + ")"; return true;
+        case D3DTOP_LERP: expr = "mix(" + a2 + ", " + a1 + ", " + a0 + ")"; return true;
+        case D3DTOP_DOTPRODUCT3:
+                // DOTPRODUCT3 is a colour operation: its signed dot needs the RGB arguments, and
+                // D3D9 does not define it as an alpha operation the engine can ask for.
+                refusal = "DOTPRODUCT3 as an alpha operation";
+                return false;
         case D3DTOP_BLENDDIFFUSEALPHA: expr = "mix(" + a2 + ", " + a1 + ", vDiffuse.a)"; return true;
         case D3DTOP_BLENDTEXTUREALPHA: expr = "mix(" + a2 + ", " + a1 + ", stageTex.a)"; return true;
         case D3DTOP_BLENDFACTORALPHA: expr = "mix(" + a2 + ", " + a1 + ", TextureFactor.a)"; return true;
@@ -180,21 +186,21 @@ const char *compare_operator(RenderUInt32 function)
 {
         switch (function) {
         case D3DCMP_NEVER: return "false";
-        case D3DCMP_LESS: return "(alphaValue < alphaReference)";
-        case D3DCMP_EQUAL: return "(abs(alphaValue - alphaReference) < 1.0e-5)";
-        case D3DCMP_LESSEQUAL: return "(alphaValue <= alphaReference)";
-        case D3DCMP_GREATER: return "(alphaValue > alphaReference)";
-        case D3DCMP_NOTEQUAL: return "(abs(alphaValue - alphaReference) >= 1.0e-5)";
-        case D3DCMP_GREATEREQUAL: return "(alphaValue >= alphaReference)";
+        case D3DCMP_LESS: return "(alphaLevel < alphaReference)";
+        case D3DCMP_EQUAL: return "(abs(alphaLevel - alphaReference) < 0.5)";
+        case D3DCMP_LESSEQUAL: return "(alphaLevel <= alphaReference)";
+        case D3DCMP_GREATER: return "(alphaLevel > alphaReference)";
+        case D3DCMP_NOTEQUAL: return "(abs(alphaLevel - alphaReference) >= 0.5)";
+        case D3DCMP_GREATEREQUAL: return "(alphaLevel >= alphaReference)";
         case D3DCMP_ALWAYS: return "true";
-        default: return "(alphaValue >= alphaReference)";
+        default: return "false";
         }
 }
 
 const char *fog_expression(RenderUInt32 mode)
 {
         switch (mode) {
-        case D3DFOG_LINEAR: return "clamp((FogParameters.y - fogDepth) / max(FogParameters.y - FogParameters.x, 1.0e-6), 0.0, 1.0)";
+        case D3DFOG_LINEAR: return "clamp((FogParameters.y - fogDepth) / max(FogParameters.y - FogParameters.x, 0.0001), 0.0, 1.0)";
         case D3DFOG_EXP: return "clamp(exp(-FogParameters.z * fogDepth), 0.0, 1.0)";
         case D3DFOG_EXP2: return "clamp(exp(-(FogParameters.z * fogDepth) * (FogParameters.z * fogDepth)), 0.0, 1.0)";
         default: return "1.0";
@@ -218,8 +224,46 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         const bool has_specular = has_bit(fvf, D3DFVF_SPECULAR);
         const bool lighting = description.LightingEnabled && !pretransformed;
 
-        if (!pretransformed && (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ) {
-                refusal = "a blend-weighted position";
+        if (const char *position = GlesTexCoord::Position_Refusal(fvf)) {
+                refusal = position;
+                return false;
+        }
+        if (description.StageCount > MAXIMUM_VERTEX_STAGES) {
+                refusal = "more vertex stages than the generator carries";
+                return false;
+        }
+        if (description.LightCount > MAXIMUM_VERTEX_LIGHTS) {
+                refusal = "more lights enabled than the generator carries";
+                return false;
+        }
+        if (GlesTexCoord::Set_Count(fvf) > MAXIMUM_VERTEX_STAGES) {
+                refusal = "more than four texture coordinate sets";
+                return false;
+        }
+        if (description.SmokeGlow || description.SoftParticle || description.FireLook) {
+                refusal = "a D3D11 sprite enhancement the GLES fixed-function generator does not carry";
+                return false;
+        }
+        if (description.HemiAmbient && !description.LightingEnabled) {
+                refusal = "a hemispheric ambient on an unlit draw";
+                return false;
+        }
+        for (unsigned stage = 0; stage < description.StageCount; ++stage) {
+                if (const char *transform = GlesTexCoord::Transform_Refusal(description.Stages[stage].TextureTransformFlags)) {
+                        refusal = transform;
+                        return false;
+                }
+        }
+        for (unsigned light = 0; light < description.LightCount; ++light) {
+                const RenderUInt32 type = description.Lights[light].Type;
+                if (type != D3DLIGHT_DIRECTIONAL && type != D3DLIGHT_POINT && type != D3DLIGHT_SPOT) {
+                        refusal = "a light type other than directional, point or spot";
+                        return false;
+                }
+        }
+        if (description.FogEnabled && description.FogVertexMode != D3DFOG_LINEAR
+                && description.FogVertexMode != D3DFOG_EXP && description.FogVertexMode != D3DFOG_EXP2) {
+                refusal = "a vertex fog mode other than linear, exp or exp2";
                 return false;
         }
 
@@ -336,14 +380,12 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                 append(text, "    vec3 normal = vec3(0.0, 0.0, 1.0);\n");
                 if (has_normal) {
                         if (description.NormalizeNormals) {
-                                append(text, "    normal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
-                                append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                                append(text, "    normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
                         } else {
                                 // D3D9 leaves the inverse-transpose normal at its transformed length
                                 // unless D3DRS_NORMALIZENORMALS is on; normalizing here would brighten
                                 // or dim a scaled mesh away from what the original renderer computed.
-                                append(text, "    normal = vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
-                                append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0)));\n");
+                                append(text, "    normal = mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz;\n");
                         }
                 }
                 append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, -1.0)");
@@ -367,12 +409,12 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         } else {
                                 append(text, "        vec3 toLight = lightPosition.xyz - viewPosition.xyz;\n");
                                 append(text, "        float distance = length(toLight);\n");
-                                append(text, "        lightVector = distance > 0.0 ? toLight / distance : vec3(0.0, 0.0, 1.0);\n");
+                                append(text, "        lightVector = toLight / max(distance, 0.0001);\n");
                                 append(text, "        attenuation = 1.0 / max(lightAttenuation.x + lightAttenuation.y * distance + lightAttenuation.z * distance * distance, 1.0e-6);\n");
                                 append(text, "        if (lightAttenuation.w > 0.0 && distance > lightAttenuation.w) attenuation = 0.0;\n");
                                 if (type == D3DLIGHT_SPOT) {
                                         append(text, "        float cosAngle = dot(-lightVector, normalize(lightDirection.xyz));\n");
-                                        append(text, "        float spotFactor = clamp((cosAngle - lightSpot.x) / max(lightSpot.y - lightSpot.x, 1.0e-6), 0.0, 1.0);\n");
+                                        append(text, "        float spotFactor = clamp((cosAngle - lightSpot.y) / max(lightSpot.x - lightSpot.y, 0.0001), 0.0, 1.0);\n");
                                         append(text, "        attenuation *= pow(spotFactor, max(lightSpot.z, 0.0));\n");
                                 }
                         }
@@ -385,7 +427,12 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         append(text, "        }\n");
                         append(text, "    }\n");
                 }
-                append(text, "    vec3 litAmbient = (%s).rgb * (GlobalAmbient.rgb + ambientAccum);\n", ambientSource);
+                if (description.HemiAmbient) {
+                        append(text, "    vec3 sceneAmbient = GlobalAmbient.rgb * (1.0 + vec3(0.25, 0.30, 0.40) * dot(normalize(normal), MaterialPower.yzw));\n");
+                } else {
+                        append(text, "    vec3 sceneAmbient = GlobalAmbient.rgb;\n");
+                }
+                append(text, "    vec3 litAmbient = (%s).rgb * (sceneAmbient + ambientAccum);\n", ambientSource);
                 append(text, "    vec3 litDiffuse = (%s).rgb * diffuseAccum;\n", diffuseSource);
                 if (description.SpecularEnabled) {
                         append(text, "    vec3 litSpecular = (%s).rgb * specularAccum;\n", specularSource);
@@ -393,16 +440,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         append(text, "    vec3 litSpecular = vec3(0.0);\n");
                 }
                 append(text, "    vec3 emissive = (%s).rgb;\n", emissiveSource);
-                append(text, "    vDiffuse = vec4(emissive + litAmbient + litDiffuse, (%s).a);\n", diffuseSource);
-                append(text, "    vSpecular = vec4(litSpecular, (%s).a);\n", specularSource);
+                append(text, "    vDiffuse = vec4(clamp(emissive + litAmbient + litDiffuse, 0.0, 1.0), (%s).a);\n", diffuseSource);
+                append(text, "    vSpecular = vec4(clamp(litSpecular, 0.0, 1.0), 0.0);\n");
         } else {
-                if (useVertexColour && has_diffuse) {
-                        append(text, "    vDiffuse = vertexDiffuse;\n");
-                } else {
-                        append(text, "    vDiffuse = MaterialDiffuse;\n");
-                }
+                // D3D9 with lighting off takes the diffuse from the vertex colour where the format has
+                // one and white otherwise; it does not fall back to the material.  The specular slot is
+                // the vertex's own colour, or zero when the format has none.
+                append(text, has_diffuse ? "    vDiffuse = vertexDiffuse;\n" : "    vDiffuse = vec4(1.0);\n");
                 if (description.SpecularEnabled) {
-                        append(text, "    vSpecular = %s;\n", useVertexColour && has_specular ? "vertexSpecular" : "MaterialSpecular");
+                        append(text, has_specular ? "    vSpecular = vertexSpecular;\n" : "    vSpecular = vec4(0.0);\n");
                 } else {
                         append(text, "    vSpecular = vec4(0.0);\n");
                 }
@@ -422,8 +468,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         // declared once, and only when a stage asks for it.
         if (needs_camera_normal) {
                 if (has_normal && !pretransformed) {
-                        append(text, "    vec3 texCoordNormal = normalize(vec3(dot(NormalTransform[0], vec4(aNormal, 0.0)),\n");
-                        append(text, "        dot(NormalTransform[1], vec4(aNormal, 0.0)), dot(NormalTransform[2], vec4(aNormal, 0.0))));\n");
+                        append(text, "    vec3 texCoordNormal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
                 } else {
                         // D3D9 has no normal to generate from here; the reference D3D9 program (ffvertex.cpp)
                         // declares the same (0, 0, 1) rather than refusing, so both backends draw the same
@@ -466,7 +511,7 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                         // D3D9 uses without D3DRS_LOCALVIEWER.
                         append(text, description.LocalViewer
                                 ? "    vec4 generated%u = vec4(reflect(normalize(viewPosition.xyz), texCoordNormal), 1.0);\n"
-                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, -1.0), texCoordNormal), 1.0);\n",
+                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, 1.0), texCoordNormal), 1.0);\n",
                                 stage);
                         break;
                 case GlesTexCoord::UNSUPPORTED:
@@ -497,14 +542,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
 
         // Fog.  D3DRS_RANGEFOGENABLE switches the vertex-fog distance from camera-space z to the
         // distance from the eye, which the reference D3D9 pipeline writes as sqrt(dot(cam, cam)).
-        // The pretransformed case has no camera-space position; its reciprocal w is the depth D3D9
-        // uses there, and range fog does not change that.
-        if (description.FogEnabled) {
-                const char *fogDepth = pretransformed ? "1.0 / max(1.0 / max(position.w, 1.0e-6), 1.0e-6)"
-                        : (description.RangeFog ? "length(viewPosition.xyz)" : "-viewPosition.z");
+        // A pretransformed vertex has no camera-space position, so the reference program leaves it
+        // unfogged.
+        if (description.FogEnabled && !pretransformed) {
+                const char *fogDepth = description.RangeFog ? "length(viewPosition.xyz)" : "-viewPosition.z";
                 append(text, "    float fogDepth = %s;\n", fogDepth);
                 append(text, "    vFog = %s;\n", fog_expression(description.FogVertexMode));
         } else {
+                // A pretransformed vertex has no camera-space depth; D3D9's fixed-function program
+                // writes 1.0 there rather than inventing one from the reciprocal w.
                 append(text, "    vFog = 1.0;\n");
         }
         append(text, "}\n");
@@ -518,6 +564,36 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
 bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std::string &text, std::string &refusal)
 {
         text.clear();
+        if (description.StageCount > MAXIMUM_COMBINER_STAGES) {
+                refusal = "more combiner stages than the generator carries";
+                return false;
+        }
+        if (description.ShadowReceiving || description.SmokeGlow || description.SoftParticle
+                || description.DrawEffect || description.FireLook || description.TeamGlow) {
+                refusal = "a D3D11-only pixel effect the GLES fixed-function generator does not carry";
+                return false;
+        }
+        if (description.PixelPipeline.AlphaToCoverage) {
+                refusal = "alpha-to-coverage, which the GLES fixed-function generator does not carry";
+                return false;
+        }
+        if (description.PixelPipeline.TerrainRelight) {
+                refusal = "terrain relight, which the GLES fixed-function generator does not carry";
+                return false;
+        }
+        if (description.PixelPipeline.AlphaTestEnabled
+                && description.PixelPipeline.AlphaFunction != D3DCMP_NEVER
+                && description.PixelPipeline.AlphaFunction != D3DCMP_LESS
+                && description.PixelPipeline.AlphaFunction != D3DCMP_EQUAL
+                && description.PixelPipeline.AlphaFunction != D3DCMP_LESSEQUAL
+                && description.PixelPipeline.AlphaFunction != D3DCMP_GREATER
+                && description.PixelPipeline.AlphaFunction != D3DCMP_NOTEQUAL
+                && description.PixelPipeline.AlphaFunction != D3DCMP_GREATEREQUAL
+                && description.PixelPipeline.AlphaFunction != D3DCMP_ALWAYS) {
+                refusal = "an alpha comparison other than the D3DCMP values";
+                return false;
+        }
+
         append(text, "#version 310 es\n");
         append(text, "precision highp float;\n");
         append(text, "precision highp int;\n");
@@ -619,15 +695,17 @@ bool Gles_Fixed_Function_Pixel_GLSL(const CombinerDescription &description, std:
         }
 
         if (description.SpecularAdd) {
-                append(text, "    current.rgb += vSpecular.rgb;\n");
+                append(text, "    current.rgb = clamp(current.rgb + vSpecular.rgb, 0.0, 1.0);\n");
+        }
+        // D3D9 applies fog before the alpha test.  The test reads only alpha and fog only changes
+        // rgb, but the order is the pipeline's and keeping it makes the two programs comparable.
+        if (description.PixelPipeline.FogEnabled) {
+                append(text, "    current.rgb = mix(FogColour.rgb, current.rgb, clamp(vFog, 0.0, 1.0));\n");
         }
         if (description.PixelPipeline.AlphaTestEnabled) {
-                append(text, "    float alphaValue = clamp(current.a, 0.0, 1.0) * 255.0;\n");
+                append(text, "    float alphaLevel = floor(clamp(current.a, 0.0, 1.0) * 255.0 + 0.5);\n");
                 append(text, "    float alphaReference = AlphaReference.x;\n");
                 append(text, "    if (!(%s)) discard;\n", compare_operator(description.PixelPipeline.AlphaFunction));
-        }
-        if (description.PixelPipeline.FogEnabled) {
-                append(text, "    current.rgb = mix(FogColour.rgb, current.rgb, vFog);\n");
         }
         append(text, "    outColor = current;\n");
         append(text, "}\n");

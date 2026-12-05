@@ -177,7 +177,9 @@ enum VertexShaderTarget
 {
 	VERTEX_SHADER_TARGET_D3D9,
 	VERTEX_SHADER_TARGET_D3D11,
-	VERTEX_SHADER_TARGET_SDL3_GPU
+	VERTEX_SHADER_TARGET_SDL3_GPU,
+	// D3D11 text with semantic locations and, for a vertex program, the BGRA colour swap, for GLES.
+	VERTEX_SHADER_TARGET_GLES
 };
 
 bool VertexShader_Generate(const VertexPipelineDescription & description,

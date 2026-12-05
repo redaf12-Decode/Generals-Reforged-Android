@@ -284,6 +284,12 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         spvc_compiler_create_compiler_options(compiler, &options);
         spvc_compiler_options_set_uint(options, SPVC_COMPILER_OPTION_GLSL_VERSION, 310);
         spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES, SPVC_TRUE);
+        // SPIRV-Cross otherwise writes "precision mediump float" for a fragment program, and a
+        // mediump interpolant or intermediate is 10-bit on the mobile parts this targets.  The
+        // engine's pixel arithmetic was authored for D3D9's 24-bit minimum, so keep the default at
+        // highp; explicit lower precision in the source still wins.
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP, SPVC_TRUE);
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_INT_PRECISION_HIGHP, SPVC_TRUE);
         // No Vulkan-specific layout qualifiers: GLSL ES 3.10 has no binding decorations, and the
         // device binds blocks and samplers by name.
         spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_VULKAN_SEMANTICS, SPVC_FALSE);

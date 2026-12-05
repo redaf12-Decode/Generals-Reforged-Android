@@ -248,6 +248,10 @@ bool CombinerShader_Generate(const CombinerDescription & description, CombinerSh
 {
 	// SDL shares D3D11 arithmetic and constant layouts, then rewrites resource bindings.
 	// Its cloak caster needs only ordered coverage, without cosmetic scene resources.
+	if (target == COMBINER_SHADER_TARGET_GLES) {
+		return generate_combiners(description, COMBINER_SHADER_TARGET_D3D11, hlsl, true)
+			&& Shader_Retarget_GLES(hlsl, false);
+	}
 	if (target == COMBINER_SHADER_TARGET_SDL3_GPU) {
 		CombinerDescription supported = description;
 		// Sorted native billboards now supply the original width/age payload

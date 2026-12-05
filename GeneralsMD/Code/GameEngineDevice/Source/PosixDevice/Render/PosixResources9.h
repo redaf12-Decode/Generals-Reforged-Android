@@ -313,7 +313,8 @@ private:
 class PosixBufferStorage
 {
 public:
-	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ), m_dirtyBegin( 0 ), m_dirtyEnd( 0 ), m_discarded( false ) {}
+	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ), m_dirtyBegin( 0 ), m_dirtyEnd( 0 ),
+		m_discarded( false ), m_nooverwrite( false ) {}
 	bool create( unsigned int length );
 	RenderResult lock( unsigned int offset, unsigned int size, void **data, RenderUInt32 flags );
 	RenderResult unlock();
@@ -328,7 +329,10 @@ public:
 	unsigned int dirtyBegin() const { return m_dirtyBegin; }
 	unsigned int dirtyEnd() const { return m_dirtyEnd; }
 	bool discarded() const { return m_discarded; }
-	void clear_dirty() { m_dirtyBegin = m_dirtyEnd = 0; m_discarded = false; }
+	/// D3DLOCK_NOOVERWRITE: the writer promises the locked range is not read by an in-flight draw.
+	/// A mirror may therefore update that range in place even when the buffer has been referenced.
+	bool nooverwrite() const { return m_nooverwrite; }
+	void clear_dirty() { m_dirtyBegin = m_dirtyEnd = 0; m_discarded = false; m_nooverwrite = false; }
 
 private:
 	void mark_dirty( unsigned int offset, unsigned int length );
@@ -339,6 +343,7 @@ private:
 	unsigned int m_dirtyBegin;
 	unsigned int m_dirtyEnd;
 	bool m_discarded;
+	bool m_nooverwrite;
 };
 
 class PosixVertexBuffer9 : public PosixRefCounted<IDirect3DVertexBuffer9>

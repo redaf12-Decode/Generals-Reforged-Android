@@ -322,7 +322,10 @@ public:
 	/// specular alpha.
 	bool Build_Vertex_Description(VertexPipelineDescription &description, std::string *refusal = NULL, bool staticLights = false) const;
 	/// The two constant blocks, packed to match the descriptions above.
-	void Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights = false) const;
+	/// `buildVertex`/`buildPixel` let a caller that knows the linked program skip a block it will
+	/// not upload.  The default builds both, which is what the SDL_GPU path uses.
+	void Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights = false,
+		bool buildVertex = true, bool buildPixel = true) const;
 	void Build_Pixel_Constants(SdlPixelConstants &pixel) const;
 	void Build_Water_Constants(const SdlPixelConstants &pixel, SdlWaterPixelConstants &water) const;
 	void Build_Water_Visual_Constants(const SdlWaterPixelConstants &water, SdlWaterVisualPixelConstants &visual) const;

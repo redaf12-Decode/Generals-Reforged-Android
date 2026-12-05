@@ -29,7 +29,8 @@ CXX=${CXX:-c++}
 
 VALIDATOR=${GLSLANG_VALIDATOR:-glslangValidator}
 if ! command -v "$VALIDATOR" >/dev/null 2>&1; then
-        echo "SKIP glslangValidator is not installed: the generated scene GLSL was not compiled"
+        echo "FAIL glslangValidator is not installed; GLES shader validation may not be skipped"
+        exit 2
 else
         COUNT=0
         for program in "$OUT"/scene*.vert "$OUT"/scene*.frag; do
@@ -80,8 +81,8 @@ grep -q 'Gles_Depth_Key_Of' "$RENDER/GlesResources.cpp" || {
         echo "FAIL: GlesResources does not build the size-aware depth key"
         exit 2
 }
-grep -q 'Gles_Depth_Key_Of( depth, FrameWidth, FrameHeight )' "$RENDER/GlesDevice9.cpp" \
-        || grep -q 'Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight)' "$RENDER/GlesDevice9.cpp" || {
+grep -q 'Gles_Depth_Key_Of( depth, backWidth, backHeight )' "$RENDER/GlesDevice9.cpp" \
+        || grep -q 'Gles_Depth_Key_Of(depth, backWidth, backHeight)' "$RENDER/GlesDevice9.cpp" || {
         echo "FAIL: the back-buffer target does not key its depth by its own size"
         exit 2
 }
@@ -97,10 +98,26 @@ grep -q 'GlesPrimitiveOrder::Rewrite' "$RENDER/GlesDevice9.cpp" || {
         echo "FAIL: Gpu_Draw does not invoke the flat primitive-order rewrite"
         exit 2
 }
-grep -qF 'State.FrontFace(ReversedPrimitiveOrder ? GL_CCW : GL_CW)' "$RENDER/GlesDevice9.cpp" || {
-        echo "FAIL: Apply_State does not flip the front face for a reversed flat draw"
+grep -qF 'Gles_Translate_Cull(state[D3DRS_CULLMODE], ReversedPrimitiveOrder' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Apply_State does not translate the cull mode with the flat reversal"
         exit 2
 }
+grep -qF 'State.FrontFace(frontFace)' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Apply_State does not apply the translated front face"
+        exit 2
+}
+grep -qF 'GlesPrimitiveOrder::GL_Mode(call.Type' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: Gpu_Draw does not validate the primitive against GLES modes"
+        exit 2
+}
+grep -qF 'Size_Multiply(reads, stride' "$RENDER/GlesDevice9.cpp" || {
+        echo "FAIL: a streaming draw uploads a count other than the vertices it reads"
+        exit 2
+}
+if grep -qF 'Size_Multiply(call.PrimitiveCount, 3' "$RENDER/GlesDevice9.cpp"; then
+        echo "FAIL: a streaming draw still assumes three vertices per primitive"
+        exit 2
+fi
 grep -qF 'State.Dither(state[D3DRS_DITHERENABLE]' "$RENDER/GlesDevice9.cpp" || {
         echo "FAIL: Apply_State does not translate D3DRS_DITHERENABLE"
         exit 2

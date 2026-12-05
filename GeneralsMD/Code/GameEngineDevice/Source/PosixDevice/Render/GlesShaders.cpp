@@ -127,6 +127,9 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 pixelKey = std::string("engine:") + EngineShader_Name((EngineShaderProgram)pixelEngine);
                 // The pipeline flags are written into an engine pixel program, so they are part of it.
                 pixelKey += CombinerShader_Pipeline_Key(combiner.PixelPipeline);
+                if (combiner.FlatShading) {
+                        pixelKey += ":FF";
+                }
         } else {
                 pixelKey = Gles_Combiner_Text_Key(combiner);
         }
@@ -144,7 +147,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         bool ok = true;
         const Uint64 generateStart = SDL_GetTicksNS();
         if (engineVertex) {
-                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_SDL3_GPU)) {
+                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
                         refusal = std::string("no GLES transcription for the engine vertex program ")
                                 + EngineShader_Name((EngineShaderProgram)vertexEngine);
                         ok = false;
@@ -155,7 +158,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         if (ok) {
                 if (enginePixel) {
                         if (!EngineShader_Pixel_Program((EngineShaderProgram)pixelEngine, combiner.PixelPipeline, pixelHlsl,
-                                COMBINER_SHADER_TARGET_SDL3_GPU)) {
+                                COMBINER_SHADER_TARGET_GLES, false, combiner.FlatShading)) {
                                 refusal = std::string("no GLES transcription for the engine pixel program ")
                                         + EngineShader_Name((EngineShaderProgram)pixelEngine);
                                 ok = false;
@@ -187,13 +190,24 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 GlesProgram refused;
                 refused.Key = key;
                 refused.Refusal = refusal;
+                refused.EngineVertexName = engineVertex
+                        ? EngineShader_Name((EngineShaderProgram)vertexEngine) : "fixed-function";
+                refused.EnginePixelName = enginePixel
+                        ? EngineShader_Name((EngineShaderProgram)pixelEngine) : "fixed-function";
+                refused.GenerateMs = BuildGenerateMs;
+                refused.TranslateMs = BuildTranslateMs;
                 ++Refused;
-                fprintf(stderr, "GlesShaders: program %s refused: %s\n", key.c_str(), refusal.c_str());
+                fprintf(stderr, "GlesShaders: program %s refused engine=%s|%s "
+                        "generate=%.3f translate=%.3f: %s\n", key.c_str(),
+                        refused.EngineVertexName.c_str(), refused.EnginePixelName.c_str(),
+                        refused.GenerateMs, refused.TranslateMs, refusal.c_str());
                 GlesProgram &stored = Programs[key] = refused;
                 Quick.Insert(identity, &stored);
                 return stored;
         }
-        GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel);
+        GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel,
+                engineVertex ? EngineShader_Name((EngineShaderProgram)vertexEngine) : "fixed-function",
+                enginePixel ? EngineShader_Name((EngineShaderProgram)pixelEngine) : "fixed-function");
         Quick.Insert(identity, &made);
         return made;
 }
@@ -227,11 +241,13 @@ bool GlesShaders::Compile_Stage(GLuint program, GLenum stage, const std::string 
 }
 
 GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex_text, const std::string &pixel_text,
-        bool engine_vertex, bool engine_pixel)
+        bool engine_vertex, bool engine_pixel, const char *engine_vertex_name, const char *engine_pixel_name)
 {
         GlesProgram &program = Programs[key];
         program.Key = key;
         program.Program = 0;
+        program.EngineVertexName = engine_vertex_name != NULL ? engine_vertex_name : "fixed-function";
+        program.EnginePixelName = engine_pixel_name != NULL ? engine_pixel_name : "fixed-function";
         GLuint linked = Api.CreateProgram();
         std::string log;
         bool ok = linked != 0;
@@ -260,22 +276,37 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                 LinkMs += (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
                 if (linked != 0) Api.DeleteProgram(linked);
                 program.Refusal = log.empty() ? "the driver refused the program" : log;
+                program.GenerateMs = BuildGenerateMs;
+                program.TranslateMs = BuildTranslateMs;
+                program.CompileMs = BuildCompileMs;
                 ++Refused;
                 Dump(key, vertex_text, pixel_text);
-                fprintf(stderr, "GlesShaders: program %s refused: %s\n", key.c_str(), program.Refusal.c_str());
+                fprintf(stderr, "GlesShaders: program %s refused engine=%s|%s "
+                        "generate=%.3f translate=%.3f compile=%.3f: %s\n", key.c_str(),
+                        program.EngineVertexName.c_str(), program.EnginePixelName.c_str(),
+                        program.GenerateMs, program.TranslateMs, program.CompileMs,
+                        program.Refusal.c_str());
                 return program;
         }
         program.Program = linked;
         Introspect(program, engine_vertex, engine_pixel);
         const double linkMs = (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
         LinkMs += linkMs;
+        program.GenerateMs = BuildGenerateMs;
+        program.TranslateMs = BuildTranslateMs;
+        program.CompileMs = BuildCompileMs;
+        program.LinkMs = linkMs;
         ++Built;
         // One line per linked program, not per draw: the id and the key identify the program a
         // FIRST_DRAW_SUBMITTED line names, and the block sizes catch a translator that dropped a
         // uniform block.  Compile and link failures already carry the driver's info log above.
-        fprintf(stderr, "GlesShaders: program %s linked id=%u vertex_block=%d(%u) pixel_block=%d(%u)\n",
-                key.c_str(), (unsigned)program.Program, program.VertexBlock, program.VertexBlockBytes,
-                program.PixelBlock, program.PixelBlockBytes);
+        fprintf(stderr, "GlesShaders: program %s linked id=%u engine=%s|%s "
+                "generate=%.3f translate=%.3f compile=%.3f link=%.3f "
+                "vertex_block=%d(%u) pixel_block=%d(%u) attributes=%u\n",
+                key.c_str(), (unsigned)program.Program, program.EngineVertexName.c_str(),
+                program.EnginePixelName.c_str(), program.GenerateMs, program.TranslateMs,
+                program.CompileMs, program.LinkMs, program.VertexBlock, program.VertexBlockBytes,
+                program.PixelBlock, program.PixelBlockBytes, program.ActiveAttributes);
         if (Reporter != NULL) {
                 // Named once per build, which is rare: one variant that costs 40 ms is the thing a
                 // frame average hides.
@@ -286,8 +317,11 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
 
 void GlesShaders::Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel)
 {
+        (void)engine_pixel;
         const char *vertexBlock = engine_vertex ? "EngineConstants" : "VertexPipeline";
-        const char *pixelBlock = engine_pixel ? "EngineConstants" : "CombinerConstants";
+        // Both pixel generators declare CombinerConstants: the fixed-function GLSL and the GLES
+        // transcription write the three fields the device can fill.
+        const char *pixelBlock = "CombinerConstants";
 
         GLuint block = Api.GetUniformBlockIndex(program.Program, vertexBlock);
         if (block != GL_INVALID_INDEX) {
@@ -332,6 +366,18 @@ void GlesShaders::Introspect(GlesProgram &program, bool engine_vertex, bool engi
                         program.SamplerLocation[stage] = Api.GetUniformLocation(program.Program, name);
                 }
         }
+        // The vertex layout is generated with explicit locations; record what the driver actually
+        // exposed so a dropped attribute is visible in the program report instead of a black draw.
+        static const char *const attribute_names[9] = {
+                "aPosition", "aNormal", "aDiffuse", "aSpecular",
+                "aTexCoord0", "aTexCoord1", "aTexCoord2", "aTexCoord3", "aPointSize"
+        };
+        GLint active_attributes = 0;
+        Api.GetProgramiv(program.Program, GL_ACTIVE_ATTRIBUTES, &active_attributes);
+        program.ActiveAttributes = active_attributes > 0 ? (unsigned)active_attributes : 0;
+        for (unsigned attribute = 0; attribute < 9; ++attribute) {
+                program.AttributeLocation[attribute] = Api.GetAttribLocation(program.Program, attribute_names[attribute]);
+        }
 }
 
 void GlesShaders::Dump(const std::string &key, const std::string &vertex_text, const std::string &pixel_text)
@@ -368,6 +414,10 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
 {
         memset(&layout, 0, sizeof(layout));
         unsigned offset = 0;
+        if (const char *position = GlesTexCoord::Position_Refusal(fvf)) {
+                refusal = position;
+                return false;
+        }
         const RenderUInt32 position = fvf & D3DFVF_POSITION_MASK;
         const auto add = [&layout](GLuint location, GLint components, GLenum type, GLboolean normalised, unsigned at) {
                 if (layout.Count >= Layout::MAXIMUM) return;
@@ -388,7 +438,9 @@ bool GlesShaders::Vertex_Layout(RenderUInt32 fvf, Layout &layout, std::string &r
                 add(0, 4, GL_FLOAT, GL_FALSE, offset);
                 offset += 16;
         } else {
-                refusal = "a blend-weighted position (vertex blending)";
+                // Position_Refusal above is the authority; this is unreachable unless that rule and
+                // this switch disagree, which the fixed-function matrix test checks.
+                refusal = "an unsupported position format";
                 return false;
         }
         if (fvf & D3DFVF_NORMAL) {

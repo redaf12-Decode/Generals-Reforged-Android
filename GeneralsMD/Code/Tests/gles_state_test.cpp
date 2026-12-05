@@ -52,6 +52,7 @@ enum Call
         CALL_BindSampler,
         CALL_SamplerParameteri,
         CALL_SamplerParameterf,
+        CALL_SamplerParameterfv,
         CALL_DeleteSamplers,
         CALL_Count
 };
@@ -69,6 +70,9 @@ GLenum g_lastFrontFace;
 GLenum g_lastViewport[4];
 GLenum g_lastStencilFunction;
 GLint g_lastStencilReference;
+GLenum g_lastStencilFace;
+GLenum g_lastStencilFail, g_lastStencilDepthFail, g_lastStencilPass;
+GLuint g_lastStencilMask;
 GLenum g_lastActiveTexture;
 GLenum g_lastBoundTextureName;
 GLenum g_lastTexParameterPname;
@@ -79,6 +83,7 @@ GLuint g_lastBindSamplerUnit, g_lastBindSamplerName;
 GLenum g_lastSamplerPname;
 GLint g_lastSamplerValue;
 GLfloat g_lastSamplerFloat;
+GLfloat g_lastBorderColour[4];
 GLenum g_lastBindBufferTarget;
 GLuint g_lastBindBufferName;
 GLint g_lastAttributeLocation;
@@ -143,14 +148,27 @@ void mock_Viewport(GLint x, GLint y, GLsizei width, GLsizei height)
         g_lastViewport[2] = (GLenum)width;
         g_lastViewport[3] = (GLenum)height;
 }
-void mock_StencilFuncSeparate(GLenum function, GLenum, GLint reference, GLuint)
+void mock_StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint)
 {
         note(CALL_StencilFuncSeparate);
+        g_lastStencilFace = face;
         g_lastStencilFunction = function;
         g_lastStencilReference = reference;
 }
-void mock_StencilOpSeparate(GLenum, GLenum, GLenum, GLenum) { note(CALL_StencilOpSeparate); }
-void mock_StencilMaskSeparate(GLenum, GLuint) { note(CALL_StencilMaskSeparate); }
+void mock_StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass)
+{
+        note(CALL_StencilOpSeparate);
+        g_lastStencilFace = face;
+        g_lastStencilFail = fail;
+        g_lastStencilDepthFail = depthFail;
+        g_lastStencilPass = pass;
+}
+void mock_StencilMaskSeparate(GLenum face, GLuint mask)
+{
+        note(CALL_StencilMaskSeparate);
+        g_lastStencilFace = face;
+        g_lastStencilMask = mask;
+}
 void mock_PixelStorei(GLenum, GLint) { note(CALL_PixelStorei); }
 void mock_UseProgram(GLuint) { note(CALL_UseProgram); }
 void mock_BindFramebuffer(GLenum, GLuint) { note(CALL_BindFramebuffer); }
@@ -207,6 +225,15 @@ void mock_SamplerParameterf(GLuint sampler, GLenum pname, GLfloat value)
         g_lastSamplerName = sampler;
         g_lastSamplerPname = pname;
         g_lastSamplerFloat = value;
+}
+void mock_SamplerParameterfv(GLuint sampler, GLenum pname, const GLfloat *value)
+{
+        note(CALL_SamplerParameterfv);
+        g_lastSamplerName = sampler;
+        g_lastSamplerPname = pname;
+        for (int i = 0; i < 4; ++i) {
+                g_lastBorderColour[i] = value[i];
+        }
 }
 void mock_DeleteSamplers(GLsizei, const GLuint *) { note(CALL_DeleteSamplers); }
 void mock_EnableVertexAttribArray(GLuint) {}
@@ -266,6 +293,7 @@ GlesApi mock_api()
         api.BindSampler = mock_BindSampler;
         api.SamplerParameteri = mock_SamplerParameteri;
         api.SamplerParameterf = mock_SamplerParameterf;
+        api.SamplerParameterfv = mock_SamplerParameterfv;
         api.DeleteSamplers = mock_DeleteSamplers;
         api.EnableVertexAttribArray = mock_EnableVertexAttribArray;
         api.DisableVertexAttribArray = mock_DisableVertexAttribArray;
@@ -438,9 +466,19 @@ void test_sampler_separates_stages()
 
         // Asking again for the first combination finds the same object: nothing is made.
         reset_counters();
+        const unsigned mapLookups = state.Sampler_Map_Lookups();
+        const unsigned keyHits = state.Sampler_Key_Hits();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT);
         expect(calls(CALL_GenSamplers), 0, "a known combination is reused");
         expect(calls(CALL_BindSampler), 0, "and unit 0 still holds it, so binding it again is skipped");
+        expect(state.Sampler_Map_Lookups(), mapLookups,
+                "a repeated sampler state does not walk the sampler map");
+        expect(state.Sampler_Key_Hits(), keyHits + 1, "the unit's cached key answered the repeat");
+
+        const unsigned changedLookups = state.Sampler_Map_Lookups();
+        state.TextureParameters(0, 7, GL_NEAREST, GL_LINEAR, GL_REPEAT, GL_REPEAT);
+        expect(state.Sampler_Map_Lookups(), changedLookups + 1,
+                "a changed sampler state reaches the map once");
 
         // An empty stage clears the unit's sampler rather than leaving the last draw's.
         reset_counters();
@@ -454,8 +492,8 @@ void test_sampler_separates_stages()
         // Release deletes every sampler once.
         reset_counters();
         state.Release_Samplers();
-        expect(calls(CALL_DeleteSamplers), 2, "both samplers are deleted");
-        expect(state.Samplers_Made(), 2, "and the count of what was made does not change");
+        expect(calls(CALL_DeleteSamplers), 3, "every sampler is deleted");
+        expect(state.Samplers_Made(), 3, "and the count of what was made does not change");
 }
 
 // The texture object keeps its own parameters: what it samples with when no sampler is bound.
@@ -668,6 +706,13 @@ void test_state_translation()
                         "every D3D blend factor maps to its GLES factor");
         }
         expect_true(!Gles_Translate_AddressMode(D3DTADDRESS_BORDER, value), "border addressing is refused");
+        expect_true(Gles_Translate_AddressMode(D3DTADDRESS_BORDER, true, value)
+                        && value == GL_CLAMP_TO_BORDER_EXT,
+                "and is translated when GL_EXT_texture_border_clamp is present");
+        GLfloat borderColour[4];
+        Gles_Translate_Border_Colour(0x80402010u, borderColour);
+        expect_true(borderColour[0] > 0.2509f && borderColour[0] < 0.2510f, "border red is the D3D red byte");
+        expect_true(borderColour[3] > 0.5019f && borderColour[3] < 0.5020f, "border alpha is the D3D alpha byte");
         expect_true(Gles_Translate_AddressMode(D3DTADDRESS_CLAMP, value) && value == GL_CLAMP_TO_EDGE,
                 "clamp addressing is translated");
         expect_true(Gles_Translate_TextureFilter(D3DTEXF_LINEAR, true, value) && value == GL_LINEAR_MIPMAP_LINEAR,
@@ -715,6 +760,28 @@ void test_screen_clear_alpha()
                 "including a fully transparent one");
 }
 
+void test_border_sampler()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.Set_Border_Clamp_Supported(true);
+        const GLfloat colour[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
+        state.TextureParameters(0, 7, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_BORDER_EXT, GL_CLAMP_TO_BORDER_EXT,
+                1, 0.0f, 0.0f, true, colour);
+        expect(calls(CALL_SamplerParameterfv), 1, "a border sampler sends the border colour");
+        expect_true(g_lastSamplerPname == GL_TEXTURE_BORDER_COLOR, "through GL_TEXTURE_BORDER_COLOR");
+        expect_true(g_lastBorderColour[0] == 0.25f && g_lastBorderColour[1] == 0.5f
+                        && g_lastBorderColour[2] == 0.75f && g_lastBorderColour[3] == 1.0f,
+                "with the D3D colour converted to RGBA");
+
+        reset_counters();
+        state.Set_Border_Clamp_Supported(false);
+        state.TextureParameters(0, 8, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE,
+                1, 0.0f, 0.0f, true, colour);
+        expect(calls(CALL_SamplerParameterfv), 0, "without the extension no border parameter is sent");
+}
+
 void test_anisotropic_and_lod_sampler()
 {
         reset_counters();
@@ -737,6 +804,129 @@ void test_anisotropic_and_lod_sampler()
         expect(calls(CALL_SamplerParameteri), 4, "without the extension anisotropy is not sent");
 }
 
+void test_cull_translation()
+{
+        bool enabled = false;
+        GLenum front = 0;
+        GLenum face = 0;
+        expect_true(Gles_Translate_Cull(D3DCULL_CW, false, enabled, front, face) && enabled
+                        && front == GL_CW && face == GL_FRONT,
+                "D3D cull-CW culls the clockwise front face");
+        expect_true(Gles_Translate_Cull(D3DCULL_CCW, false, enabled, front, face) && enabled
+                        && front == GL_CW && face == GL_BACK,
+                "D3D cull-CCW culls the counter-clockwise back face");
+        expect_true(Gles_Translate_Cull(D3DCULL_CW, true, enabled, front, face) && enabled
+                        && front == GL_CCW && face == GL_FRONT,
+                "a reversed flat draw keeps cull-CW on the same geometric faces");
+        expect_true(Gles_Translate_Cull(D3DCULL_CCW, true, enabled, front, face) && enabled
+                        && front == GL_CCW && face == GL_BACK,
+                "a reversed flat draw keeps cull-CCW on the same geometric faces");
+        expect_true(Gles_Translate_Cull(D3DCULL_NONE, false, enabled, front, face) && !enabled
+                        && front == GL_CW,
+                "cull-none leaves culling disabled and the D3D front face in place");
+        expect_true(!Gles_Translate_Cull(99, false, enabled, front, face),
+                "an invalid cull mode is refused");
+}
+
+void test_two_sided_stencil()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.StencilTest(true);
+
+        state.StencilFuncSeparate(GL_FRONT, GL_EQUAL, 3, 0x0Fu);
+        state.StencilFuncSeparate(GL_BACK, GL_ALWAYS, 0, 0xFFu);
+        expect(calls(CALL_StencilFuncSeparate), 2, "two-sided stencil sets each face separately");
+        expect((unsigned)g_lastStencilFace, GL_BACK, "the back face reaches GL_BACK");
+
+        state.StencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR);
+        state.StencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR);
+        expect(calls(CALL_StencilOpSeparate), 2, "two-sided stencil sets each face's operations");
+        expect((unsigned)g_lastStencilPass, GL_DECR, "the back pass operation reaches GL");
+        state.StencilWriteMaskSeparate(GL_FRONT, 0x0Fu);
+        state.StencilWriteMaskSeparate(GL_BACK, 0xF0u);
+        expect(calls(CALL_StencilMaskSeparate), 2, "two-sided stencil sets each face's write mask");
+        expect((unsigned)g_lastStencilMask, 0xF0u, "the back write mask reaches GL");
+
+        const unsigned after_first = total_calls();
+        state.StencilFuncSeparate(GL_FRONT, GL_EQUAL, 3, 0x0Fu);
+        state.StencilFuncSeparate(GL_BACK, GL_ALWAYS, 0, 0xFFu);
+        state.StencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR);
+        state.StencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR);
+        state.StencilWriteMaskSeparate(GL_FRONT, 0x0Fu);
+        state.StencilWriteMaskSeparate(GL_BACK, 0xF0u);
+        expect(total_calls(), after_first, "repeating two-sided state issues no new calls");
+
+        state.StencilFunc(GL_LESS, 1, 0xFFu);
+        expect((unsigned)g_lastStencilFace, GL_FRONT_AND_BACK,
+                "the one-sided form restores both faces");
+        const unsigned after_onesided = calls(CALL_StencilFuncSeparate);
+        state.StencilFuncSeparate(GL_FRONT, GL_LESS, 1, 0xFFu);
+        state.StencilFuncSeparate(GL_BACK, GL_LESS, 1, 0xFFu);
+        expect(calls(CALL_StencilFuncSeparate), after_onesided,
+                "separate faces matching the one-sided state are already current");
+}
+
+void test_material_draw_state_transitions()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+
+        const auto opaque = [&state]() {
+                state.BlendEnabled(false);
+                state.DepthTest(true);
+                state.DepthFunc(GL_LEQUAL);
+                state.DepthMask(true);
+                state.StencilTest(false);
+                state.CullFace(true, GL_BACK);
+                state.ColorMask(true, true, true, true);
+                state.PolygonOffset(false, 0.0f, 0.0f);
+                state.ScissorTest(false);
+                state.Viewport(0, 0, 1920, 1080);
+        };
+        const auto transparent = [&state]() {
+                state.BlendEnabled(true);
+                state.BlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                state.BlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+                state.DepthTest(true);
+                state.DepthFunc(GL_LEQUAL);
+                state.DepthMask(false);
+                state.StencilTest(true);
+                state.StencilFunc(GL_EQUAL, 1, 0xFFu);
+                state.StencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+                state.CullFace(false, GL_BACK);
+                state.ColorMask(true, true, true, false);
+                state.PolygonOffset(true, 1.0f, 2.0f);
+                state.ScissorTest(true);
+                state.Scissor(10, 20, 30, 40);
+                state.Viewport(0, 0, 1920, 1080);
+        };
+
+        opaque();
+        const unsigned opaque_calls = total_calls();
+        expect_true(opaque_calls > 0, "the opaque material configures the draw state");
+
+        transparent();
+        const unsigned transparent_calls = total_calls();
+        expect_true(transparent_calls > opaque_calls, "the transparent material changes state");
+        expect((unsigned)g_lastBlendSource, GL_SRC_ALPHA, "the transparent blend source reaches GL");
+        expect((unsigned)g_lastBlendDestinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "the separate alpha destination reaches GL");
+        expect((unsigned)g_lastDepthMask, GL_FALSE, "the transparent pass disables depth writes");
+        expect((unsigned)g_lastStencilFunction, GL_EQUAL, "the stencil comparison reaches GL");
+
+        transparent();
+        expect(total_calls(), transparent_calls, "re-applying the same material issues no new state");
+
+        opaque();
+        expect_true(total_calls() > transparent_calls, "returning to the opaque material changes state back");
+        expect((unsigned)g_lastDepthMask, GL_TRUE, "the opaque pass restores depth writes");
+        expect((unsigned)g_lastBlendDestinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "the alpha factor is still the last one sent, not a default");
+}
+
 int main()
 {
         test_state_is_applied_once();
@@ -752,6 +942,10 @@ int main()
         test_state_translation();
         test_anisotropic_and_lod_sampler();
         test_screen_clear_alpha();
+        test_border_sampler();
+        test_cull_translation();
+        test_material_draw_state_transitions();
+        test_two_sided_stencil();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

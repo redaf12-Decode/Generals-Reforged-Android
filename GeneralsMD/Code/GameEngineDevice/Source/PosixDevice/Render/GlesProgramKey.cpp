@@ -48,6 +48,12 @@ void put_vertex_description(GlesProgramKey &key, const VertexPipelineDescription
         put_flag(key, lighting);
         put_flag(key, description.SpecularEnabled);
         put_flag(key, description.FlatShading);
+        put_flag(key, description.HemiAmbient);
+        // These are refused by the generator, but a refusal is still a keyed answer: two descriptions
+        // that differ only here must not share the cached refusal of one of them.
+        put_flag(key, description.SmokeGlow);
+        put_flag(key, description.SoftParticle);
+        put_flag(key, description.FireLook);
         if (lighting && (fvf & D3DFVF_NORMAL)) {
                 put_flag(key, description.NormalizeNormals);
         }
@@ -107,12 +113,11 @@ void put_pipeline(GlesProgramKey &key, const PixelPipelineDescription &pipeline,
                 put_u32(key, (unsigned)pipeline.AlphaFunction);
         }
         put_flag(key, pipeline.FogEnabled);
-        if (whole) {
-                // An engine pixel program is generated from the whole pipeline, so the two flags only
-                // the D3D11-shaped generator reads are part of what it is asked for.
-                put_flag(key, pipeline.AlphaToCoverage);
-                put_flag(key, pipeline.TerrainRelight);
-        }
+        // The fixed-function generator refuses both of these rather than drawing a D3D11 effect as
+        // something else, and the refusal is cached under the same key as a successful program.
+        put_flag(key, pipeline.AlphaToCoverage);
+        put_flag(key, pipeline.TerrainRelight);
+        (void)whole;
 }
 
 void put_combiner_description(GlesProgramKey &key, const CombinerDescription &description)
@@ -136,6 +141,12 @@ void put_combiner_description(GlesProgramKey &key, const CombinerDescription &de
         }
         put_flag(key, description.SpecularAdd);
         put_flag(key, description.FlatShading);
+        put_flag(key, description.ShadowReceiving);
+        put_flag(key, description.SmokeGlow);
+        put_flag(key, description.TeamGlow);
+        put_u32(key, description.SoftParticle);
+        put_u32(key, description.DrawEffect);
+        put_u32(key, description.FireLook);
         put_pipeline(key, description.PixelPipeline, false);
 }
 
@@ -156,6 +167,18 @@ std::string Gles_Vertex_Text_Key(const VertexPipelineDescription &vertex)
         if (vertex.LightingEnabled && (vertex.FVF & D3DFVF_NORMAL) && vertex.NormalizeNormals) {
                 key += ":NN";
         }
+        if (vertex.HemiAmbient) {
+                key += ":HA";
+        }
+        if (vertex.SmokeGlow) {
+                key += ":SG";
+        }
+        if (vertex.SoftParticle) {
+                key += ":SP";
+        }
+        if (vertex.FireLook) {
+                key += ":FL";
+        }
         return key;
 }
 
@@ -164,6 +187,30 @@ std::string Gles_Combiner_Text_Key(const CombinerDescription &combiner)
         std::string key = CombinerShader_Key(combiner);
         if (combiner.FlatShading) {
                 key += ":FF";
+        }
+        if (combiner.ShadowReceiving) {
+                key += ":SR";
+        }
+        if (combiner.SmokeGlow) {
+                key += ":SG";
+        }
+        if (combiner.TeamGlow) {
+                key += ":TG";
+        }
+        if (combiner.SoftParticle != 0) {
+                key += ":SP";
+        }
+        if (combiner.DrawEffect != 0) {
+                key += ":DE";
+        }
+        if (combiner.FireLook != 0) {
+                key += ":FL";
+        }
+        if (combiner.PixelPipeline.AlphaToCoverage) {
+                key += ":AC";
+        }
+        if (combiner.PixelPipeline.TerrainRelight) {
+                key += ":TR";
         }
         // D3DTSS_CONSTANT is written into the generated expression, and D3DTSS_RESULTARG chooses
         // whether the stage writes CURRENT or TEMP; neither is in CombinerShader_Key.
@@ -196,6 +243,9 @@ void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelin
         }
         if (enginePixel) {
                 put_u32(key, (unsigned)pixelEngine);
+                // The GLES engine-pixel text marks the colour inputs flat when the fixed vertex half
+                // provokes, so the interpolation is part of the program identity.
+                put_flag(key, combiner.FlatShading);
                 put_pipeline(key, combiner.PixelPipeline, true);
         } else {
                 put_combiner_description(key, combiner);

@@ -296,6 +296,12 @@ void test_engine_halves_ignore_the_description()
         changed.PixelPipeline.AlphaTestEnabled = false;
         Gles_Program_Key(enginePixelChanged, -1, clean, 5, changed);
         expect_true(enginePixel != enginePixelChanged, "an engine pixel program carries its pipeline");
+
+        changed = combiner;
+        changed.FlatShading = true;
+        Gles_Program_Key(enginePixelChanged, -1, clean, 5, changed);
+        expect_true(enginePixel != enginePixelChanged,
+                "an engine pixel program carries the flat-interpolation variant");
 }
 
 void test_the_four_kinds_are_distinct()
@@ -339,6 +345,10 @@ void test_padding_and_unread_bytes_do_not_reach_the_key()
         noisy.FogEnabled = zeroed.FogEnabled;
         noisy.FogVertexMode = zeroed.FogVertexMode;
         noisy.RangeFog = zeroed.RangeFog;
+        noisy.HemiAmbient = zeroed.HemiAmbient;
+        noisy.SmokeGlow = zeroed.SmokeGlow;
+        noisy.SoftParticle = zeroed.SoftParticle;
+        noisy.FireLook = zeroed.FireLook;
         expect_true(vertex_key(zeroed) == vertex_key(noisy),
                 "unread bytes - padding, and the stages past the count - are not part of the key");
 
@@ -415,23 +425,23 @@ void test_every_field_the_generator_reads_is_in_the_key()
         }
 }
 
-void test_fields_the_generator_ignores_are_not_in_the_key()
+void test_refused_fields_are_still_in_the_key()
 {
-        // The D3D11 and Vulkan generators read these; the GLES one writes nothing for them, so two
-        // draws differing only in one are one program here.
+        // The GLES generator refuses these rather than drawing a different effect.  A refusal is a
+        // cached answer, so two descriptions that differ only here must not share one entry.
         const VertexPipelineDescription vertex = make_vertex();
         VertexPipelineDescription changed = vertex;
         changed.SmokeGlow = true;
-        expect_true(vertex_key(vertex) == vertex_key(changed), "the smoke glow is not in the GLES vertex key");
+        expect_true(vertex_key(vertex) != vertex_key(changed), "the smoke glow is in the GLES vertex key");
         changed = vertex;
         changed.SoftParticle = true;
-        expect_true(vertex_key(vertex) == vertex_key(changed), "the soft particle flag is not in the GLES vertex key");
+        expect_true(vertex_key(vertex) != vertex_key(changed), "the soft particle flag is in the GLES vertex key");
         changed = vertex;
         changed.FireLook = true;
-        expect_true(vertex_key(vertex) == vertex_key(changed), "the fire look is not in the GLES vertex key");
+        expect_true(vertex_key(vertex) != vertex_key(changed), "the fire look is in the GLES vertex key");
         changed = vertex;
         changed.HemiAmbient = true;
-        expect_true(vertex_key(vertex) == vertex_key(changed), "the hemispheric ambient is not in the GLES vertex key");
+        expect_true(vertex_key(vertex) != vertex_key(changed), "the hemispheric ambient is in the GLES vertex key");
 
         // A read only inside a branch is keyed only under the same condition.
         changed = vertex;
@@ -459,8 +469,8 @@ void test_fields_the_generator_ignores_are_not_in_the_key()
         combinerChanged = combiner;
         combinerChanged.PixelPipeline.AlphaToCoverage = true;
         combinerChanged.PixelPipeline.TerrainRelight = true;
-        expect_true(combiner_key(combiner) == combiner_key(combinerChanged),
-                "alpha to coverage and terrain relight are not in the GLES key");
+        expect_true(combiner_key(combiner) != combiner_key(combinerChanged),
+                "alpha to coverage and terrain relight are in the GLES key");
         combinerChanged = combiner;
         combinerChanged.ShadowReceiving = true;
         combinerChanged.SmokeGlow = true;
@@ -468,8 +478,8 @@ void test_fields_the_generator_ignores_are_not_in_the_key()
         combinerChanged.SoftParticle = 2;
         combinerChanged.DrawEffect = 4;
         combinerChanged.FireLook = 1;
-        expect_true(combiner_key(combiner) == combiner_key(combinerChanged),
-                "the D3D11-only combiner flags are not in the GLES key");
+        expect_true(combiner_key(combiner) != combiner_key(combinerChanged),
+                "the D3D11-only combiner flags are in the GLES key");
         combinerChanged = combiner;
         combinerChanged.PixelPipeline.AlphaTestEnabled = false;
         CombinerDescription noTest = combinerChanged;
@@ -731,7 +741,7 @@ int main()
         test_padding_and_unread_bytes_do_not_reach_the_key();
         test_the_gles_text_key_carries_what_the_shared_key_does_not();
         test_every_field_the_generator_reads_is_in_the_key();
-        test_fields_the_generator_ignores_are_not_in_the_key();
+        test_refused_fields_are_still_in_the_key();
         test_a_repeated_description_is_a_hit();
         test_five_descriptions_alternate_without_losing_the_cache();
         test_many_programs_grow_the_table();

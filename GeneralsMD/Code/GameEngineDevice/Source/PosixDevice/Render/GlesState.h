@@ -51,9 +51,16 @@ public:
         void DepthFunc(GLenum function);
         void DepthMask(bool write);
         void StencilTest(bool enabled);
+        /// D3D9's one-sided form: both faces receive the same function, operations and write mask.
         void StencilFunc(GLenum function, GLint reference, GLuint valueMask);
         void StencilOp(GLenum fail, GLenum depthFail, GLenum pass);
         void StencilWriteMask(GLuint mask);
+        /// The two-sided form.  `face` is GL_FRONT or GL_BACK; D3D9's normal stencil registers are
+        /// the clockwise/front face and its CCW_STENCIL registers are the counter-clockwise/back
+        /// face.  The cache keeps the two faces separately, so a later one-sided draw restores both.
+        void StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint valueMask);
+        void StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass);
+        void StencilWriteMaskSeparate(GLenum face, GLuint mask);
         void CullFace(bool enabled, GLenum face);
         void FrontFace(GLenum winding);
         void ColorMask(bool red, bool green, bool blue, bool alpha);
@@ -86,10 +93,14 @@ public:
         /// `maxAnisotropy` is 1 unless the anisotropic extension is present and the stage asks for
         /// more; `lodBias` and `minLod` are applied only when non-zero.
         void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
-                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod);
+                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod, bool border = false,
+                const GLfloat *borderColour = NULL);
         /// The context's extension answer, set when the resources object is made and after a context
         /// loss.  A false answer leaves D3DSAMP_MAXANISOTROPY at its GLES default of 1.
         void Set_Anisotropic_Supported(bool supported) { AnisotropicSupported = supported; }
+        /// The context's GL_EXT_texture_border_clamp answer.  A false answer keeps a border address
+        /// mode refused instead of quietly turning it into clamp-to-edge.
+        void Set_Border_Clamp_Supported(bool supported) { BorderClampSupported = supported; }
         /// The four texels-a-texture-object parameters, set once when the object is made: what it samples
         /// as when no sampler is bound to its unit.
         void Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
@@ -130,6 +141,10 @@ public:
         unsigned Program_Switches() const { return ProgramSwitches; }
         /// Sampler objects made so far: a shared one is not made twice.
         unsigned Samplers_Made() const { return SamplerMades; }
+        /// How often a repeated sampler state was answered from the unit's last key without walking
+        /// the sampler map, and how often the map was actually walked.
+        unsigned Sampler_Key_Hits() const { return SamplerKeyHits; }
+        unsigned Sampler_Map_Lookups() const { return SamplerMapLookups; }
         unsigned Target_Switches() const { return TargetSwitches; }
         /// The last viewport and scissor the cache was given, for the diagnostic record.
         GLsizei Viewport_Width() const { return ViewportWidth; }
@@ -164,6 +179,23 @@ private:
                 GLint MaxAnisotropy;
                 GLfloat LodBias;
                 GLfloat MinLod;
+                bool Border;
+                GLfloat BorderColour[4];
+                bool operator==(const SamplerKey &other) const
+                {
+                        if (MinFilter != other.MinFilter || MagFilter != other.MagFilter
+                                || WrapS != other.WrapS || WrapT != other.WrapT
+                                || MaxAnisotropy != other.MaxAnisotropy || LodBias != other.LodBias
+                                || MinLod != other.MinLod || Border != other.Border) {
+                                return false;
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return false;
+                                }
+                        }
+                        return true;
+                }
                 bool operator<(const SamplerKey &other) const
                 {
                         if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
@@ -172,7 +204,14 @@ private:
                         if (WrapT != other.WrapT) return WrapT < other.WrapT;
                         if (MaxAnisotropy != other.MaxAnisotropy) return MaxAnisotropy < other.MaxAnisotropy;
                         if (LodBias != other.LodBias) return LodBias < other.LodBias;
-                        return MinLod < other.MinLod;
+                        if (MinLod != other.MinLod) return MinLod < other.MinLod;
+                        if (Border != other.Border) return Border < other.Border;
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return BorderColour[i] < other.BorderColour[i];
+                                }
+                        }
+                        return false;
                 }
         };
         struct TextureEntry
@@ -217,6 +256,9 @@ private:
                 KNOWN_STENCIL_FUNCTION,
                 KNOWN_STENCIL_OPERATION,
                 KNOWN_STENCIL_WRITE,
+                KNOWN_BACK_STENCIL_FUNCTION,
+                KNOWN_BACK_STENCIL_OPERATION,
+                KNOWN_BACK_STENCIL_WRITE,
                 KNOWN_CULL_FACE_MODE,
                 KNOWN_FRONT_FACE,
                 KNOWN_COLOUR_MASK,
@@ -238,6 +280,7 @@ private:
 
         GlesApi &Api;
         bool AnisotropicSupported;
+        bool BorderClampSupported;
         unsigned Capabilities;
         uint32_t Known;
 
@@ -250,6 +293,10 @@ private:
         GLint StencilReference;
         GLuint StencilValueMask, StencilWrite;
         GLenum StencilFail, StencilDepthFail, StencilPass;
+        GLenum BackStencilFunction;
+        GLint BackStencilReference;
+        GLuint BackStencilValueMask, BackStencilWrite;
+        GLenum BackStencilFail, BackStencilDepthFail, BackStencilPass;
         GLenum CullFaceMode;
         GLenum FrontFaceWinding;
         unsigned ColourMaskBits;
@@ -280,6 +327,10 @@ private:
         std::map<GLuint, SamplerKey> SamplerStates;      // back the other way, for ForgetSampler
         GLuint BoundSampler[TEXTURE_UNITS];
         bool SamplerUnitKnown[TEXTURE_UNITS];
+        /// The key the unit's bound sampler was chosen for.  A repeated draw compares this before
+        /// walking the sampler map, which is one lookup per active stage per draw otherwise.
+        SamplerKey BoundSamplerKey[TEXTURE_UNITS];
+        bool BoundSamplerKeyKnown[TEXTURE_UNITS];
         AttributeEntry Attributes[ATTRIBUTE_SLOTS];
 
         unsigned Calls;
@@ -290,6 +341,8 @@ private:
         unsigned ProgramSwitches;
         unsigned TargetSwitches;
         unsigned SamplerMades;
+        unsigned SamplerKeyHits;
+        unsigned SamplerMapLookups;
 };
 
 // --- D3D9 state translation ------------------------------------------------------------
@@ -298,8 +351,16 @@ private:
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor);
 bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
 bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
+/// D3D9's cull mode plus whether the draw reversed its primitive order.  D3D9's front face is
+/// clockwise; a flat draw reverses the winding, so its front face is counter-clockwise.  The cull
+/// face is chosen in that same front-face space, which preserves the faces D3D9 would keep.
+bool Gles_Translate_Cull(RenderUInt32 cull, bool reversed, bool &enabled, GLenum &frontFace, GLenum &cullFace);
 bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
 bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
+/// The same, with GL_EXT_texture_border_clamp as an available answer for D3DTADDRESS_BORDER.
+bool Gles_Translate_AddressMode(RenderUInt32 address, bool borderClampSupported, GLenum &mode);
+/// D3DCOLOR (0xAARRGGBB) to the RGBA floats glSamplerParameterfv(GL_TEXTURE_BORDER_COLOR) takes.
+void Gles_Translate_Border_Colour(RenderUInt32 colour, GLfloat out[4]);
 bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
 /// D3D9's separate MINFILTER and MIPFILTER, as one GLES minification filter.  A texture whose chain
 /// stops at level 0 must pass D3DTEXF_NONE as `mipFilter`, even if the sampler asks for mips: D3D9

@@ -18,6 +18,7 @@
 #ifndef GLESPRIMITIVEORDER_H
 #define GLESPRIMITIVEORDER_H
 
+#include "GlesApi.h"
 #include "Platform/D3D9Posix.h"
 
 #include <exception>
@@ -83,6 +84,21 @@ inline unsigned Vertex_Count(unsigned primitiveType, unsigned primitiveCount, bo
                 return 0;
         }
         return count;
+}
+
+/// The GLES primitive for a D3D9 primitive type.  False for a type GLES has no equivalent
+/// for, rather than silently drawing it as a triangle.
+inline bool GL_Mode(unsigned primitiveType, GLenum &mode)
+{
+        switch (primitiveType) {
+        case D3DPT_POINTLIST: mode = GL_POINTS; return true;
+        case D3DPT_LINELIST: mode = GL_LINES; return true;
+        case D3DPT_LINESTRIP: mode = GL_LINE_STRIP; return true;
+        case D3DPT_TRIANGLELIST: mode = GL_TRIANGLES; return true;
+        case D3DPT_TRIANGLESTRIP: mode = GL_TRIANGLE_STRIP; return true;
+        case D3DPT_TRIANGLEFAN: mode = GL_TRIANGLE_FAN; return true;
+        default: return false;
+        }
 }
 
 /// 0 points, 1 lines, 2 triangles; -1 for a primitive this backend cannot rewrite.

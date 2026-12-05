@@ -38,6 +38,10 @@ struct Upload
         GLint Level;
         GLsizei Width;
         GLsizei Height;
+        GLint Internal;
+        GLenum External;
+        GLenum Type;
+        bool NullData;
 };
 
 static std::vector<Upload> Uploaded;
@@ -64,13 +68,17 @@ static void Stub_ActiveTexture(GLenum) {}
 static void Stub_TexParameteri(GLenum, GLenum, GLint) {}
 static void Stub_PixelStorei(GLenum, GLint) {}
 
-static void Stub_TexImage2D(GLenum, GLint level, GLint, GLsizei width, GLsizei height, GLint, GLenum, GLenum,
-        const void *)
+static void Stub_TexImage2D(GLenum, GLint level, GLint internal, GLsizei width, GLsizei height, GLint,
+        GLenum external, GLenum type, const void *data)
 {
         Upload upload;
         upload.Level = level;
         upload.Width = width;
         upload.Height = height;
+        upload.Internal = internal;
+        upload.External = external;
+        upload.Type = type;
+        upload.NullData = data == NULL;
         Uploaded.push_back(upload);
         if (FailNextTexImage) {
                 NextError = GL_INVALID_ENUM;
@@ -93,6 +101,10 @@ static void Stub_CompressedTexImage2D(GLenum, GLint level, GLenum, GLsizei width
         upload.Level = level;
         upload.Width = width;
         upload.Height = height;
+        upload.Internal = 0;
+        upload.External = 0;
+        upload.Type = 0;
+        upload.NullData = false;
         Uploaded.push_back(upload);
 }
 
@@ -440,6 +452,80 @@ int main()
                         check(Deleted.empty(), "sampling it does not drop the framebuffer texture");
                         const GLuint again = resources.Framebuffer(surface, NULL, 8, 8, refusal);
                         check(again == framebuffer, "the framebuffer still attaches the same texture");
+                }
+                if (surface != NULL) {
+                        surface->Release();
+                }
+                if (texture != NULL) {
+                        texture->Release();
+                }
+                resources.Collect_Dead();
+        }
+
+        // --- a 565 render target keeps 565 storage and is allocated, not uploaded ----------------
+        {
+                PosixTexture9 *texture = PosixTexture9::create(4, 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R5G6B5,
+                        D3DPOOL_DEFAULT);
+                check(texture != NULL, "a 565 render-target texture was made");
+                IDirect3DSurface9 *surface = NULL;
+                if (texture != NULL && texture->GetSurfaceLevel(0, &surface) == D3D_OK) {
+                        std::string refusal;
+                        Reset_Log();
+                        const GLuint framebuffer = resources.Framebuffer(surface, NULL, 4, 4, refusal);
+                        check(framebuffer != 0, "its 565 framebuffer is complete");
+                        check(Uploaded.size() == 1, "the target allocates one level");
+                        check(Uploaded.size() == 1 && Uploaded[0].Internal == GL_RGB565,
+                                "with GL_RGB565 storage, not RGBA8");
+                        check(Uploaded.size() == 1 && Uploaded[0].NullData,
+                                "and a null upload: the framebuffer writes the pixels");
+                        Reset_Log();
+                        Write_Level(*texture, 0);
+                        check(resources.Texture(*texture, refusal) != 0, "the target can still be sampled");
+                        check(Uploaded.empty(), "a CPU write to a target does not reallocate it");
+                }
+                if (surface != NULL) {
+                        surface->Release();
+                }
+                if (texture != NULL) {
+                        texture->Release();
+                }
+                resources.Collect_Dead();
+        }
+
+        // --- the context limits are checked before an upload is attempted ------------------------
+        {
+                resources.Set_Texture_Limits(4, 4);
+                PosixTexture9 *tooLarge = Make_Texture(8, 8, 1, 0);
+                check(tooLarge != NULL, "an oversized texture was made on the CPU");
+                std::string refusal;
+                Reset_Log();
+                check(resources.Texture(*tooLarge, refusal) == 0, "a texture over GL_MAX_TEXTURE_SIZE is refused");
+                check(refusal.find("GL_MAX_TEXTURE_SIZE") != std::string::npos, "the refusal names the limit");
+                check(Uploaded.empty(), "and no GL upload is attempted");
+                if (tooLarge != NULL) {
+                        tooLarge->Release();
+                }
+                resources.Set_Texture_Limits(0, 0);
+                resources.Collect_Dead();
+        }
+
+        // --- a refused target allocation leaves no half-created texture --------------------------
+        {
+                PosixTexture9 *texture = PosixTexture9::create(4, 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                        D3DPOOL_DEFAULT);
+                check(texture != NULL, "a render-target texture was made for the allocation failure");
+                IDirect3DSurface9 *surface = NULL;
+                if (texture != NULL && texture->GetSurfaceLevel(0, &surface) == D3D_OK) {
+                        std::string refusal;
+                        Reset_Log();
+                        FailNextTexImage = true;
+                        check(resources.Framebuffer(surface, NULL, 4, 4, refusal) == 0,
+                                "a refused target allocation fails the framebuffer");
+                        check(!refusal.empty(), "and says why");
+                        check(Deleted.size() == 1, "the half-created target texture is deleted");
+                        Reset_Log();
+                        check(resources.Framebuffer(surface, NULL, 4, 4, refusal) != 0,
+                                "the next attempt allocates a fresh target");
                 }
                 if (surface != NULL) {
                         surface->Release();

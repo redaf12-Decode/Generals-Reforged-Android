@@ -18,6 +18,7 @@
 #include "GlesMilestones.h"
 
 #include <chrono>
+#include <map>
 #include <stdio.h>
 #include <string.h>
 
@@ -89,6 +90,48 @@ static unsigned Disabled_By_Mask(const Layout &layout, unsigned &enabled)
         }
         return disabled;
 }
+
+// The sampler cache's shape: a draw used to walk a std::map keyed by the whole sampler state for
+// every active stage, even when the unit already held the sampler that state names.  The unit's last
+// key is now compared first; the map is only walked when the state changes.
+struct SamplerKey
+{
+        int MinFilter;
+        int MagFilter;
+        int WrapS;
+        int WrapT;
+        int MaxAnisotropy;
+        float LodBias;
+        float MinLod;
+        bool Border;
+        float BorderColour[4];
+        bool operator<(const SamplerKey &other) const
+        {
+                if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
+                if (MagFilter != other.MagFilter) return MagFilter < other.MagFilter;
+                if (WrapS != other.WrapS) return WrapS < other.WrapS;
+                if (WrapT != other.WrapT) return WrapT < other.WrapT;
+                if (MaxAnisotropy != other.MaxAnisotropy) return MaxAnisotropy < other.MaxAnisotropy;
+                if (LodBias != other.LodBias) return LodBias < other.LodBias;
+                if (MinLod != other.MinLod) return MinLod < other.MinLod;
+                if (Border != other.Border) return Border < other.Border;
+                for (int i = 0; i < 4; ++i) {
+                        if (BorderColour[i] != other.BorderColour[i]) return BorderColour[i] < other.BorderColour[i];
+                }
+                return false;
+        }
+        bool operator==(const SamplerKey &other) const
+        {
+                if (MinFilter != other.MinFilter || MagFilter != other.MagFilter
+                        || WrapS != other.WrapS || WrapT != other.WrapT
+                        || MaxAnisotropy != other.MaxAnisotropy || LodBias != other.LodBias
+                        || MinLod != other.MinLod || Border != other.Border) return false;
+                for (int i = 0; i < 4; ++i) {
+                        if (BorderColour[i] != other.BorderColour[i]) return false;
+                }
+                return true;
+        }
+};
 
 template <class Fn> static double Best_Milliseconds(Fn fn, unsigned iterations)
 {
@@ -217,6 +260,36 @@ int main()
                                 check(scan_used == mask_used, "the mask agrees with the scan");
                         }
                 }
+        }
+
+        // --- 4. the sampler key: a map lookup per stage, or a comparison with the unit's key ----
+        {
+                SamplerKey key = {};
+                key.MinFilter = 0x2601;
+                key.MagFilter = 0x2601;
+                key.WrapS = 0x2901;
+                key.WrapT = 0x2901;
+                key.MaxAnisotropy = 1;
+                std::map<SamplerKey, unsigned> samplers;
+                samplers[key] = 7;
+                const SamplerKey cached = key;
+                unsigned sink = 0;
+                const unsigned iterations = 2000000;
+                const double before = Best_Milliseconds([&](unsigned n) {
+                        for (unsigned i = 0; i < n; ++i) {
+                                sink += samplers.find(key)->second;
+                        }
+                }, iterations);
+                const double after = Best_Milliseconds([&](unsigned n) {
+                        for (unsigned i = 0; i < n; ++i) {
+                                if (cached == key) sink += 7;
+                        }
+                }, iterations);
+                const double per_before = before * 1.0e6 / (double)iterations;
+                const double per_after = after * 1.0e6 / (double)iterations;
+                printf("sampler state: %.2f ns/stage before, %.2f ns/stage after\n", per_before, per_after);
+                check(per_after < per_before, "a unit key costs less than a map lookup per stage");
+                check(sink != 0, "the sampler measurement is not optimized away");
         }
 
         printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);

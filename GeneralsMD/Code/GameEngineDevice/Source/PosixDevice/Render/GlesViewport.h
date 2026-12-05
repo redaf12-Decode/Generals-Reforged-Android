@@ -120,6 +120,23 @@ inline void Gles_Outside_Rects(const GlesRect &inside, int width, int height, Gl
         rects[3] = GlesRect(right, inside.Y, width - right, inside.Height);
 }
 
+/// Clips a top-left rectangle to a canvas.  Negative origins and overhanging edges are clipped;
+/// a rectangle with no remaining pixels is empty.  Used for present source/destination rectangles.
+inline GlesRect Gles_Clamp_Rect(const GlesRect &rectangle, int width, int height)
+{
+        if (rectangle.empty() || width <= 0 || height <= 0) {
+                return GlesRect();
+        }
+        const int64_t left = std::max<int64_t>(0, rectangle.X);
+        const int64_t top = std::max<int64_t>(0, rectangle.Y);
+        const int64_t right = std::min<int64_t>(width, (int64_t)rectangle.X + rectangle.Width);
+        const int64_t bottom = std::min<int64_t>(height, (int64_t)rectangle.Y + rectangle.Height);
+        if (right <= left || bottom <= top) {
+                return GlesRect();
+        }
+        return GlesRect((int)left, (int)top, (int)(right - left), (int)(bottom - top));
+}
+
 /// D3D9's top-left rectangle to GL's bottom-left rectangle in a target of this height.
 inline GlesRect Gles_Flip_Rect_Y(const GlesRect &rectangle, int targetHeight)
 {
@@ -348,6 +365,63 @@ inline GlesUvTransform Gles_Rotation_Uv(unsigned rotation)
                 break;
         }
         return transform;
+}
+
+/// The same turn, restricted to a top-left source rectangle in a source texture of `sourceWidth` x
+/// `sourceHeight`.  A full-source rectangle returns exactly Gles_Rotation_Uv(); a sub-rectangle
+/// composes the turn with the rectangle's normalized bounds, so a present of a crop keeps the same
+/// orientation instead of sampling the whole texture.  The v bounds are inverted because the source
+/// framebuffer's v=1 is its logical top, as in Gles_Rotation_Uv().
+inline GlesUvTransform Gles_Rotation_Uv_Rect(unsigned rotation, const GlesRect &source,
+        unsigned sourceWidth, unsigned sourceHeight)
+{
+        GlesUvTransform transform = Gles_Rotation_Uv(rotation);
+        if (source.empty() || sourceWidth == 0 || sourceHeight == 0) {
+                return transform;
+        }
+        const float u0 = (float)source.X / (float)sourceWidth;
+        const float u1 = (float)(source.X + source.Width) / (float)sourceWidth;
+        const float v0 = 1.0f - (float)(source.Y + source.Height) / (float)sourceHeight;
+        const float v1 = 1.0f - (float)source.Y / (float)sourceHeight;
+        const float uScale = u1 - u0;
+        const float vScale = v1 - v0;
+        transform.Xx *= uScale;
+        transform.Xy *= uScale;
+        transform.OffsetX = u0 + transform.OffsetX * uScale;
+        transform.Yx *= vScale;
+        transform.Yy *= vScale;
+        transform.OffsetY = v0 + transform.OffsetY * vScale;
+        return transform;
+}
+
+/// The physical GL destination of a present.  With an explicit D3D9 destination rectangle the
+/// rectangle is physical drawable pixels and only the Y flip applies.  Without one, the source's
+/// aspect is fitted into the rotated canvas and the whole placement is turned into the physical
+/// drawable.  An empty result means the caller has no pixels to present.
+inline GlesRect Gles_Present_Destination(const GlesRect &source, unsigned logicalWidth,
+        unsigned logicalHeight, unsigned drawableWidth, unsigned drawableHeight, unsigned rotation,
+        const GlesRect *destination)
+{
+        if (source.empty() || logicalWidth == 0 || logicalHeight == 0
+                || drawableWidth == 0 || drawableHeight == 0) {
+                return GlesRect();
+        }
+        if (destination != NULL) {
+                const GlesRect clipped = Gles_Clamp_Rect(*destination, (int)drawableWidth,
+                        (int)drawableHeight);
+                return clipped.empty() ? GlesRect() : Gles_Flip_Rect_Y(clipped, (int)drawableHeight);
+        }
+        const GlesTargetGeometry geometry = Gles_Target_Geometry(logicalWidth, logicalHeight,
+                drawableWidth, drawableHeight, rotation);
+        if (!geometry.Known) {
+                return GlesRect();
+        }
+        const GlesRect fitted = Gles_Fit_Rect((unsigned)source.Width, (unsigned)source.Height,
+                geometry.Width, geometry.Height);
+        if (fitted.empty()) {
+                return GlesRect();
+        }
+        return Gles_Rotate_Rect(fitted, rotation, (int)geometry.Width, (int)geometry.Height);
 }
 
 /// Maps one D3D9 top-left rectangle from the logical target to the GL target: scale into the

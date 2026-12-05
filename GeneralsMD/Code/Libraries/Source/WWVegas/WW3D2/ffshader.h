@@ -1026,7 +1026,9 @@ enum CombinerShaderTarget
 {
 	COMBINER_SHADER_TARGET_D3D9,
 	COMBINER_SHADER_TARGET_D3D11,
-	COMBINER_SHADER_TARGET_SDL3_GPU
+	COMBINER_SHADER_TARGET_SDL3_GPU,
+	// D3D11 text with semantic locations and, for a vertex program, the BGRA colour swap, for GLES.
+	COMBINER_SHADER_TARGET_GLES
 };
 
 bool CombinerShader_Generate(const CombinerDescription & description, CombinerShaderTarget target,

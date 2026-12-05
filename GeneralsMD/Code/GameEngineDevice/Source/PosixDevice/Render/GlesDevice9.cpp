@@ -10,6 +10,7 @@
 #include "GlesDiagnostics.h"
 #include "PosixD3D9Caps.h"
 
+#include "PosixImageOps.h"
 #include "PosixResources9.h"
 #include "SdlConstants.h"
 #include "SdlDevice/Common/SdlSurfaceEvents.h"
@@ -64,19 +65,6 @@ unsigned vertex_count(D3DPRIMITIVETYPE type, unsigned primitives)
         bool valid = false;
         const unsigned count = GlesPrimitiveOrder::Vertex_Count(type, primitives, valid);
         return valid ? count : 0;
-}
-
-GLenum primitive_mode(D3DPRIMITIVETYPE type)
-{
-        switch (type) {
-        case D3DPT_POINTLIST: return GL_POINTS;
-        case D3DPT_LINELIST: return GL_LINES;
-        case D3DPT_LINESTRIP: return GL_LINE_STRIP;
-        case D3DPT_TRIANGLELIST: return GL_TRIANGLES;
-        case D3DPT_TRIANGLESTRIP: return GL_TRIANGLE_STRIP;
-        case D3DPT_TRIANGLEFAN: return GL_TRIANGLE_FAN;
-        default: return GL_TRIANGLES;
-        }
 }
 
 double now_seconds()
@@ -606,7 +594,7 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         Shaders->Set_Profiling(Profiler.Enabled());
         Shaders->Set_Build_Reporter(&GlesDevice9::Build_Reported, this);
         Resources = new GlesResources(Gl.Api(), State);
-        State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+        Apply_Context_Capabilities();
         Make_Constant_Buffers();
         FrameWidth = Parameters.BackBufferWidth;
         FrameHeight = Parameters.BackBufferHeight;
@@ -618,8 +606,104 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         FrameReady = true;
         fprintf(stderr, "GlesDevice9: OpenGL ES %d.%d, %s / %s (%s)\n", Gl.MajorVersion(), Gl.MinorVersion(),
                 Gl.Vendor(), Gl.Renderer(), Gl.Version());
+        if (Gl.CapabilitiesValid()) {
+                fprintf(stderr, "GlesDevice9: %s\n", Gles_Capability_Line(Gl.Capabilities()).c_str());
+        } else {
+                fprintf(stderr, "GlesDevice9: capability query failed: %s\n", Gl.CapabilityRefusal());
+        }
         Report_Frame_Target();
         return D3D_OK;
+}
+
+void GlesDevice9::Apply_Context_Capabilities()
+{
+        if (Resources == NULL) {
+                return;
+        }
+        if (Gl.CapabilitiesValid()) {
+                const GlesCapabilities &caps = Gl.Capabilities();
+                Resources->Set_Capabilities(caps.S3TC, caps.Anisotropy, caps.MaxAnisotropy, caps.BorderClamp,
+                        caps.MaxTextureSize > 0 ? (unsigned)caps.MaxTextureSize : 0,
+                        caps.MaxRenderbufferSize > 0 ? (unsigned)caps.MaxRenderbufferSize : 0);
+        }
+        State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+        State.Set_Border_Clamp_Supported(Resources->Border_Clamp_Textures());
+}
+
+RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
+{
+        RenderResult result = PosixDevice9::GetDeviceCaps(caps);
+        if (result != D3D_OK || caps == NULL || !Gl.CapabilitiesValid()) {
+                return result;
+        }
+        const GlesCapabilities &actual = Gl.Capabilities();
+        if (actual.MaxTextureSize > 0) {
+                caps->MaxTextureWidth = (RenderUInt32)actual.MaxTextureSize;
+                caps->MaxTextureHeight = (RenderUInt32)actual.MaxTextureSize;
+                caps->MaxTextureRepeat = (RenderUInt32)actual.MaxTextureSize;
+        }
+        // The GLES stage binder samples 2D textures only; the CPU cube/volume containers cannot be
+        // attached to a stage, so the device must not claim them.
+        caps->TextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
+        caps->CubeTextureFilterCaps = 0;
+        caps->MaxVolumeExtent = 0;
+        caps->MaxAnisotropy = (actual.Anisotropy && actual.MaxAnisotropy > 1)
+                ? (RenderUInt32)actual.MaxAnisotropy : 1;
+        if (caps->MaxAnisotropy <= 1) {
+                caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
+                        | D3DPTFILTERCAPS_MAGFANISOTROPIC);
+        }
+        if (actual.MaxTextureImageUnits > 0) {
+                if (caps->MaxTextureBlendStages > (RenderUInt32)actual.MaxTextureImageUnits) {
+                        caps->MaxTextureBlendStages = (RenderUInt32)actual.MaxTextureImageUnits;
+                }
+                if (caps->MaxSimultaneousTextures > (RenderUInt32)actual.MaxTextureImageUnits) {
+                        caps->MaxSimultaneousTextures = (RenderUInt32)actual.MaxTextureImageUnits;
+                }
+        }
+        return result;
+}
+
+RenderResult GlesDevice9::CreateTexture(unsigned int width, unsigned int height, unsigned int levels,
+        RenderUInt32 usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared)
+{
+        if (Gl.CapabilitiesValid() && texture != NULL) {
+                const int limit = Gl.Capabilities().MaxTextureSize;
+                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateTexture(width, height, levels, usage, format, pool, texture, shared);
+}
+
+RenderResult GlesDevice9::CreateRenderTarget(unsigned int width, unsigned int height, D3DFORMAT format,
+        D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable, IDirect3DSurface9 **surface,
+        void **shared)
+{
+        if (Gl.CapabilitiesValid() && surface != NULL) {
+                const int limit = Gl.Capabilities().MaxTextureSize;
+                const int rbLimit = Gl.Capabilities().MaxRenderbufferSize;
+                if ((limit > 0 && (width > (unsigned)limit || height > (unsigned)limit))
+                        || (rbLimit > 0 && (width > (unsigned)rbLimit || height > (unsigned)rbLimit))) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateRenderTarget(width, height, format, multisample, quality, lockable, surface,
+                shared);
+}
+
+RenderResult GlesDevice9::CreateDepthStencilSurface(unsigned int width, unsigned int height, D3DFORMAT format,
+        D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard, IDirect3DSurface9 **surface,
+        void **shared)
+{
+        if (Gl.CapabilitiesValid() && surface != NULL) {
+                const int limit = Gl.Capabilities().MaxRenderbufferSize;
+                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+                        return D3DERR_INVALIDCALL;
+                }
+        }
+        return PosixDevice9::CreateDepthStencilSurface(width, height, format, multisample, quality, discard,
+                surface, shared);
 }
 
 void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
@@ -944,7 +1028,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         if (Resources != NULL) {
                 Resources->Release_All();
                 Resources->Refresh_Extensions();
-                State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
+                Apply_Context_Capabilities();
         }
         SamplerProgram = 0;
         VertexReferenced = PixelReferenced = false;
@@ -1010,7 +1094,8 @@ bool GlesDevice9::Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsSten
         // The default framebuffer's depth storage has the EGL drawable's geometry.  A D3D depth
         // surface of another size, or a rotated target, cannot be that storage: the back-buffer
         // FBO must own both colour and depth at the logical size.
-        if (SurfaceRotation != 0 || DrawableWidth != FrameWidth || DrawableHeight != FrameHeight) {
+        if (SurfaceRotation != 0 || DrawableWidth != Parameters.BackBufferWidth
+                || DrawableHeight != Parameters.BackBufferHeight) {
                 return false;
         }
         unsigned requiredDepth = 0;
@@ -1019,7 +1104,9 @@ bool GlesDevice9::Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsSten
                 // unknown surface ride on whatever depth the EGL config happened to provide.
                 return false;
         }
-        if ((unsigned)Gl.DepthBits() < requiredDepth) {
+        // A D16 depth surface is not the EGL default's 24-bit storage, and a D24 surface is not a
+        // 16-bit one: the direct path is only the same depth format, never merely "at least" it.
+        if ((unsigned)Gl.DepthBits() != requiredDepth) {
                 return false;
         }
         if (needsStencil && Gl.StencilBits() < 8) {
@@ -1033,9 +1120,23 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         if (refusal != NULL) {
                 refusal->clear();
         }
-        if (!FrameReady || Window == NULL || FrameWidth == 0 || FrameHeight == 0) {
+        const unsigned backWidth = Parameters.BackBufferWidth;
+        const unsigned backHeight = Parameters.BackBufferHeight;
+        if (!FrameReady || Window == NULL || backWidth == 0 || backHeight == 0) {
                 return 0;
         }
+        const D3DFORMAT backFormat = Parameters.BackBufferFormat == D3DFMT_UNKNOWN
+                ? D3DFMT_X8R8G8B8 : Parameters.BackBufferFormat;
+        Gles_Texture_Storage colourStorage;
+        std::string storageRefusal;
+        std::string &backStorageRefusal = refusal != NULL ? *refusal : storageRefusal;
+        if (!Gles_Target_Storage_Of(backFormat, colourStorage, backStorageRefusal)) {
+                return 0;
+        }
+        // The direct path is only the D3D9 back buffer when the logical format is 8888 and the EGL
+        // default really has RGBA8.  A 565 logical back buffer must keep its own storage, even when
+        // the default happens to be RGBA8; otherwise the game's 565 target silently gains channels.
+        const bool backIsRGBA8 = backFormat == D3DFMT_A8R8G8B8 || backFormat == D3DFMT_X8R8G8B8;
         // RAW 7.1: use the surface dimensions captured at frame start, not a fresh SDL query.
         // Compare in the unrotated canvas space; at 90/270 the physical drawable is swapped.
         unsigned drawableWidth = 0, drawableHeight = 0;
@@ -1049,9 +1150,12 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         if (drawableWidth <= 0 || drawableHeight <= 0) {
                 if (!DrawableMissingReported) {
                         DrawableMissingReported = true;
-                        fprintf(stderr, "GlesDevice9: no drawable yet (%ux%u); drawing %ux%u to the default"
-                                " framebuffer until the surface arrives\n", drawableWidth, drawableHeight,
-                                FrameWidth, FrameHeight);
+                        fprintf(stderr, "GlesDevice9: no drawable yet (%ux%u); refusing to build a %ux%u "
+                                "target on an undefined surface\n", drawableWidth, drawableHeight,
+                                backWidth, backHeight);
+                }
+                if (refusal != NULL) {
+                        *refusal = "the EGL drawable has no positive size";
                 }
                 return 0;
         }
@@ -1070,17 +1174,17 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         if (SurfaceRotation != 0) {
                 fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
                         "will rotate the FBO\n");
-        } else if (!force_offscreen && drawableWidth == FrameWidth && drawableHeight == FrameHeight
-                && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
+        } else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth
+                && drawableHeight == backHeight && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
                 Release_Back_Target();
                 return 0;
         }
         // The key names the surface, its lifetime and this target's size: the same depth surface used
         // at two sizes is two renderbuffers, because GL requires the attachment to match the target.
         Gles_Depth_Key depthKey = depth != NULL
-                ? Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight) : Gles_Depth_Key();
+                ? Gles_Depth_Key_Of(depth, backWidth, backHeight) : Gles_Depth_Key();
         const bool depthAlive = depth == NULL || (Resources != NULL && Resources->Depth_Resource_Alive(depthKey));
-        if (BackTarget != 0 && BackTargetWidth == FrameWidth && BackTargetHeight == FrameHeight
+        if (BackTarget != 0 && BackTargetWidth == backWidth && BackTargetHeight == backHeight
                 && BackTargetGeneration == SurfaceGeneration && BackTargetDepthKey == depthKey
                 && depthAlive) {
                 return BackTarget;
@@ -1090,14 +1194,41 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         }
         Release_Back_Target();
         GlesApi &api = Gl.Api();
+        if (Resources != NULL) {
+                std::string sizeRefusal;
+                if (!Resources->Target_Size_Allowed(backWidth, backHeight, sizeRefusal)) {
+                        if (refusal != NULL) *refusal = sizeRefusal;
+                        return 0;
+                }
+        }
         api.GenTextures(1, &BackTargetColour);
         if (BackTargetColour == 0) {
                 if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer colour texture";
                 return 0;
         }
         State.BindTexture2D(0, BackTargetColour);
-        api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)FrameWidth, (GLsizei)FrameHeight, 0, GL_RGBA,
-                GL_UNSIGNED_BYTE, NULL);
+        GlesResources::Drain_Gpu_Errors(api, "back-buffer colour allocation");
+        api.TexImage2D(GL_TEXTURE_2D, 0, (GLint)colourStorage.Internal, (GLsizei)backWidth,
+                (GLsizei)backHeight, 0, colourStorage.External, colourStorage.Type, NULL);
+        if (colourStorage.Swizzle) {
+                api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, colourStorage.Swizzle_Channels[0]);
+                api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, colourStorage.Swizzle_Channels[1]);
+                api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, colourStorage.Swizzle_Channels[2]);
+                api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, colourStorage.Swizzle_Channels[3]);
+        }
+        if (api.GetError != NULL) {
+                const GLenum error = api.GetError();
+                if (error != GL_NO_ERROR) {
+                        if (refusal != NULL) {
+                                char why[160];
+                                snprintf(why, sizeof(why), "the back-buffer colour allocation failed "
+                                        "(GL error 0x%04x)", (unsigned)error);
+                                *refusal = why;
+                        }
+                        Release_Back_Target();
+                        return 0;
+                }
+        }
         api.GenFramebuffers(1, &BackTarget);
         if (BackTarget == 0) {
                 if (refusal != NULL) *refusal = "the driver did not allocate the back-buffer framebuffer";
@@ -1114,7 +1245,7 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                         Release_Back_Target();
                         return 0;
                 }
-                BackTargetDepth = Resources->Depth_Renderbuffer(depth, FrameWidth, FrameHeight, depthRefusal,
+                BackTargetDepth = Resources->Depth_Renderbuffer(depth, backWidth, backHeight, depthRefusal,
                         &depthCreated, depthKey, depthOwner, BackTargetHasStencil);
                 if (BackTargetDepth == 0) {
                         if (refusal != NULL && refusal->empty()) {
@@ -1150,17 +1281,17 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         if (status != GL_FRAMEBUFFER_COMPLETE) {
                 char why[128];
                 snprintf(why, sizeof(why), "the %ux%u back-buffer framebuffer is incomplete (0x%x)",
-                        FrameWidth, FrameHeight, status);
+                        backWidth, backHeight, status);
                 fprintf(stderr, "GlesDevice9: %s\n", why);
                 if (refusal != NULL) *refusal = why;
                 Release_Back_Target();
                 return 0;
         }
-        BackTargetWidth = FrameWidth;
-        BackTargetHeight = FrameHeight;
+        BackTargetWidth = backWidth;
+        BackTargetHeight = backHeight;
         BackTargetGeneration = SurfaceGeneration;
         fprintf(stderr, "GlesDevice9: drawing %ux%u into a framebuffer, scaled to the %ux%u physical surface "
-                "(unrotated canvas %ux%u), depth=%u%s\n", FrameWidth, FrameHeight, physicalWidth, physicalHeight,
+                "(unrotated canvas %ux%u), depth=%u%s\n", backWidth, backHeight, physicalWidth, physicalHeight,
                 drawableWidth, drawableHeight, BackTargetDepth,
                 BackTargetDepth != 0 ? (BackTargetHasStencil ? " with-stencil" : " depth-only") : " colour-only");
         return BackTarget;
@@ -1615,23 +1746,51 @@ void GlesDevice9::Apply_State()
         if (stencil) {
                 GLenum stencilFunction = GL_ALWAYS;
                 Gles_Translate_DepthFunction(state[D3DRS_STENCILFUNC], stencilFunction);
-                State.StencilFunc(stencilFunction, (GLint)(state[D3DRS_STENCILREF] & 0xFF),
-                        (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
                 GLenum fail = GL_KEEP, depthFail = GL_KEEP, pass = GL_KEEP;
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILFAIL], fail);
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILZFAIL], depthFail);
                 Gles_Translate_StencilOperation(state[D3DRS_STENCILPASS], pass);
-                State.StencilOp(fail, depthFail, pass);
-                State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
+                        // D3D9's ordinary stencil registers are the clockwise/front face and its
+                        // CCW_STENCIL registers are the counter-clockwise/back face.  GL's
+                        // FrontFace() has already mapped D3D's clockwise front to GL_FRONT, so the
+                        // two sides map directly even for a reversed flat draw.
+                        GLenum backFunction = GL_ALWAYS;
+                        Gles_Translate_DepthFunction(state[D3DRS_CCW_STENCILFUNC], backFunction);
+                        GLenum backFail = GL_KEEP, backDepthFail = GL_KEEP, backPass = GL_KEEP;
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILFAIL], backFail);
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILZFAIL], backDepthFail);
+                        Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILPASS], backPass);
+                        State.StencilFuncSeparate(GL_FRONT, stencilFunction,
+                                (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilFuncSeparate(GL_BACK, backFunction,
+                                (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilOpSeparate(GL_FRONT, fail, depthFail, pass);
+                        State.StencilOpSeparate(GL_BACK, backFail, backDepthFail, backPass);
+                        State.StencilWriteMaskSeparate(GL_FRONT,
+                                (GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                        State.StencilWriteMaskSeparate(GL_BACK,
+                                (GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                } else {
+                        State.StencilFunc(stencilFunction, (GLint)(state[D3DRS_STENCILREF] & 0xFF),
+                                (GLuint)(state[D3DRS_STENCILMASK] & 0xFF));
+                        State.StencilOp(fail, depthFail, pass);
+                        State.StencilWriteMask((GLuint)(state[D3DRS_STENCILWRITEMASK] & 0xFF));
+                }
         }
 
         // Culling.  Direct3D's front face is clockwise; GLES's default is counter-clockwise.  A flat
         // draw's primitive order is reversed (see GlesPrimitiveOrder.h), so the winding it sees is the
         // opposite; keeping the same cull face with the opposite front face preserves the faces D3D9
         // would have kept and culled.
-        State.FrontFace(ReversedPrimitiveOrder ? GL_CCW : GL_CW);
-        const RenderUInt32 cull = state[D3DRS_CULLMODE];
-        State.CullFace(cull != D3DCULL_NONE, cull == D3DCULL_CW ? GL_FRONT : GL_BACK);
+        GLenum frontFace = GL_CW;
+        GLenum cullFace = GL_BACK;
+        bool cullEnabled = false;
+        Gles_Translate_Cull(state[D3DRS_CULLMODE], ReversedPrimitiveOrder, cullEnabled, frontFace, cullFace);
+        State.FrontFace(frontFace);
+        State.CullFace(cullEnabled, cullFace);
 
         // Dithering.  GLES defaults it on; D3D9's default is off, so without this a 565 draw gets
         // the driver's ordered dither the original did not ask for.
@@ -1677,8 +1836,12 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "D3DRS_CLIPPING disabled (GLES has no per-draw clip toggle)";
                 return false;
         }
-        if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0) {
-                refusal = "two-sided stencil";
+        if ((state[D3DRS_COLORWRITEENABLE] & ~0x0000000Fu) != 0) {
+                refusal = "a colour-write mask bit outside the four D3D9 channels";
+                return false;
+        }
+        if (state[D3DRS_LASTPIXEL] == 0) {
+                refusal = "D3DRS_LASTPIXEL disabled (GLES has no last-pixel rule)";
                 return false;
         }
         bool depthTest = false;
@@ -1733,6 +1896,14 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                         refusal = "an invalid stencil function or operation";
                         return false;
                 }
+                if (state[D3DRS_TWOSIDEDSTENCILMODE] != 0
+                        && (!Gles_Translate_DepthFunction(state[D3DRS_CCW_STENCILFUNC], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILZFAIL], ignored)
+                        || !Gles_Translate_StencilOperation(state[D3DRS_CCW_STENCILPASS], ignored))) {
+                        refusal = "an invalid counter-clockwise stencil function or operation";
+                        return false;
+                }
         }
         if (state[D3DRS_CULLMODE] != D3DCULL_NONE && state[D3DRS_CULLMODE] != D3DCULL_CW
                 && state[D3DRS_CULLMODE] != D3DCULL_CCW) {
@@ -1771,9 +1942,25 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                 }
         }
         if (program.PixelBlock >= 0 && program.PixelBlockBytes > 0) {
-                const void *data = engine_pixel ? (const void *)&PixelShaderConstants[0][0] : (const void *)&pixel;
-                const size_t available = engine_pixel ? sizeof(PixelShaderConstants) : sizeof(SdlPixelConstants);
-                const size_t bytes = program.PixelBlockBytes < available ? program.PixelBlockBytes : available;
+                const void *data = (const void *)&pixel;
+                size_t bytes = sizeof(SdlPixelConstants);
+                if (engine_pixel) {
+                        // The GLES engine-pixel HLSL declares only the fixed CombinerConstants
+                        // prefix.  Keep the zero fill so a driver that reports a larger block still
+                        // gets a complete upload, and never substitute the raw c0..c95 bank, whose
+                        // layout is unrelated to this block.  The tail is only ever written as zero,
+                        // so re-zeroing an unchanged-size block every draw is wasted work.
+                        if (EnginePixelBlock.size() != program.PixelBlockBytes) {
+                                EnginePixelBlock.assign(program.PixelBlockBytes, 0);
+                        }
+                        const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
+                                ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();
+                        memcpy(&EnginePixelBlock[0], &pixel, copy);
+                        data = &EnginePixelBlock[0];
+                        bytes = EnginePixelBlock.size();
+                } else if (program.PixelBlockBytes < bytes) {
+                        bytes = program.PixelBlockBytes;
+                }
                 if (!Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
                                 PixelReferenced, refusal)) {
                         return false;
@@ -1799,7 +1986,8 @@ struct Device_Texture_Units : GlesTextureUnits
                         return;
                 }
                 State.TextureParameters(unit, name, sampler.MinFilter, sampler.MagFilter, sampler.WrapS,
-                        sampler.WrapT, sampler.MaxAnisotropy, sampler.LodBias, sampler.MinLod);
+                        sampler.WrapT, sampler.MaxAnisotropy, sampler.LodBias, sampler.MinLod,
+                        sampler.Border, sampler.BorderColour);
         }
         GlesState &State;
 };
@@ -1860,18 +2048,31 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 const RenderUInt32 mipFilter = (name != 0 && filtered)
                         ? sampler[D3DSAMP_MIPFILTER] : (RenderUInt32)D3DTEXF_NONE;
                 if (!Gles_Translate_MinFilter(sampler[D3DSAMP_MINFILTER], mipFilter, minFilter)) {
-                        Report_Unsupported("a sampler min filter with no GLES equivalent");
+                        refusal = "the sampler: its minification filter has no GLES equivalent";
+                        return false;
                 }
                 if (!Gles_Translate_TextureFilter(sampler[D3DSAMP_MAGFILTER], false, magFilter)) {
-                        Report_Unsupported("a sampler mag filter with no GLES equivalent");
+                        refusal = "the sampler: its magnification filter has no GLES equivalent";
+                        return false;
                 }
-                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], wrapS)) {
-                        Report_Unsupported("a border or mirror-once U address mode (GLES core has neither)");
-                        wrapS = GL_CLAMP_TO_EDGE;
+                const bool borderClamp = Resources->Border_Clamp_Textures();
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSU], borderClamp, wrapS)) {
+                        refusal = "the sampler: its U address mode has no GLES equivalent";
+                        return false;
                 }
-                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], wrapT)) {
-                        Report_Unsupported("a border or mirror-once V address mode (GLES core has neither)");
-                        wrapT = GL_CLAMP_TO_EDGE;
+                if (!Gles_Translate_AddressMode(sampler[D3DSAMP_ADDRESSV], borderClamp, wrapT)) {
+                        refusal = "the sampler: its V address mode has no GLES equivalent";
+                        return false;
+                }
+                if (!Resources->Anisotropic_Textures()
+                        && (sampler[D3DSAMP_MINFILTER] == D3DTEXF_ANISOTROPIC
+                                || sampler[D3DSAMP_MAGFILTER] == D3DTEXF_ANISOTROPIC)) {
+                        refusal = "the sampler: anisotropic filtering without the GLES extension";
+                        return false;
+                }
+                parameters.Border = wrapS == GL_CLAMP_TO_BORDER_EXT || wrapT == GL_CLAMP_TO_BORDER_EXT;
+                if (parameters.Border) {
+                        Gles_Translate_Border_Colour(sampler[D3DSAMP_BORDERCOLOR], parameters.BorderColour);
                 }
                 parameters.MinFilter = (GLint)minFilter;
                 parameters.MagFilter = (GLint)magFilter;
@@ -1884,6 +2085,9 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 }
                 parameters.MaxAnisotropy = Gles_Translate_Anisotropy(requestedAnisotropy,
                         Resources->Anisotropic_Textures());
+                if (parameters.MaxAnisotropy > Resources->Max_Anisotropy()) {
+                        parameters.MaxAnisotropy = Resources->Max_Anisotropy();
+                }
                 parameters.LodBias = Gles_Translate_LodBias(sampler[D3DSAMP_MIPMAPLODBIAS]);
                 RenderUInt32 maxMipLevel = sampler[D3DSAMP_MAXMIPLEVEL];
                 if (sampledLevels != 0 && maxMipLevel >= sampledLevels) {
@@ -1941,31 +2145,40 @@ void GlesDevice9::Report_Unsupported(const char *what)
         fprintf(stderr, "GlesDevice9: unsupported D3D9 state: %s\n", what);
 }
 
-void GlesDevice9::Check_Gpu_Error(const char *where)
+bool GlesDevice9::Check_Gpu_Error(const char *where, std::string *refusal)
 {
+        if (refusal != NULL) {
+                refusal->clear();
+        }
         GlesApi &api = Gl.Api();
         if (api.GetError == NULL) {
-                return;
+                return true;
         }
         const char *site = where != NULL ? where : "unknown";
         // The first few draws and presents are the ones that expose a bad format, attribute or
         // framebuffer; after that this is opt-in so a release frame does not pay for a sync point.
         static const bool all_sites = getenv("ZH_GLES_GPU_ERRORS") != NULL;
         if (!all_sites && Draws >= 8 && PresentCount >= 8) {
-                return;
+                return true;
         }
         GLenum error = api.GetError();
         if (error == GL_NO_ERROR) {
-                return;
+                return true;
         }
         unsigned &count = GpuErrors[site];
         if (count == 0) {
                 fprintf(stderr, "GlesDevice9: %s (0x%04x) at %s\n", gl_error_name(error), (unsigned)error, site);
         }
         ++count;
+        if (refusal != NULL) {
+                char why[160];
+                snprintf(why, sizeof(why), "%s (0x%04x) at %s", gl_error_name(error), (unsigned)error, site);
+                *refusal = why;
+        }
         // Drain the rest: a later site must report its own error, not this one's backlog.
         while ((error = api.GetError()) != GL_NO_ERROR) {
         }
+        return false;
 }
 
 bool GlesDevice9::Sample_Frame(GLuint target, std::string &text)
@@ -2012,8 +2225,14 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (call.PrimitiveCount == 0) {
                 return D3D_OK;
         }
+        GLenum primitiveMode = GL_TRIANGLES;
+        if (!GlesPrimitiveOrder::GL_Mode(call.Type, primitiveMode)) {
+                Refuse("the primitive type: no GLES primitive for this D3D9 type");
+                return D3DERR_INVALIDCALL;
+        }
         const unsigned reads = vertex_count(call.Type, call.PrimitiveCount);
         if (reads == 0) {
+                Refuse("the primitive count: its vertex count overflows");
                 return D3DERR_INVALIDCALL;
         }
         std::string refusal;
@@ -2023,7 +2242,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 return D3DERR_NOTAVAILABLE;
         }
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A draw is not a frame.  The surface is validated at the frame's first draw, and every
@@ -2060,35 +2279,33 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 FrameCpuStart = now_seconds();
         }
         if (RenderStates[D3DRS_FILLMODE] == D3DFILL_WIREFRAME) {
-                refusal = "a wireframe fill mode (GLES has none)";
-                Refuse(refusal);
+                Refuse("the state: a wireframe fill mode (GLES has none)");
                 return D3DERR_NOTAVAILABLE;
         }
         if (RenderStates[D3DRS_CLIPPLANEENABLE] != 0) {
-                refusal = "user clip planes";
-                Refuse(refusal);
+                Refuse("the state: user clip planes");
                 return D3DERR_NOTAVAILABLE;
         }
         if (!Validate_State(refusal)) {
-                Refuse(refusal);
+                Refuse("the state: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (FVF == 0) {
-                refusal = "a vertex declaration and no FVF";
-                Refuse(refusal);
+                Refuse("the vertex format: a vertex declaration and no FVF");
                 return D3DERR_NOTAVAILABLE;
         }
 
         int vertexEngine = ENGINE_SHADER_NONE, pixelEngine = ENGINE_SHADER_NONE;
         if (VertexShader != NULL && !Engine_Program_Of(VertexShader, "vertex", vertexEngine)) {
+                Refuse("the shader: a vertex shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (PixelShader != NULL && !Engine_Program_Of(PixelShader, "pixel", pixelEngine)) {
+                Refuse("the shader: a pixel shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine != ENGINE_SHADER_NONE && pixelEngine != ENGINE_SHADER_NONE) {
-                refusal = "an engine vertex program with an engine pixel program";
-                Refuse(refusal);
+                Refuse("the shader: an engine vertex program with an engine pixel program");
                 return D3DERR_NOTAVAILABLE;
         }
         // D3D9 ignores D3DRS_SHADEMODE while a vertex shader is active.  Only the fixed-function
@@ -2096,8 +2313,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (vertexEngine == ENGINE_SHADER_NONE
                 && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_FLAT
                 && RenderStates[D3DRS_SHADEMODE] != D3DSHADE_GOURAUD) {
-                refusal = "a shading mode other than flat or Gouraud (D3DSHADE_PHONG is not fixed-function)";
-                Refuse(refusal);
+                Refuse("the state: a shading mode other than flat or Gouraud "
+                        "(D3DSHADE_PHONG is not fixed-function)");
                 return D3DERR_NOTAVAILABLE;
         }
 
@@ -2115,7 +2332,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         VertexPipelineDescription vertex = {};
         Build_Combiner_Description(combiner);
         if (vertexEngine == ENGINE_SHADER_NONE && !Build_Vertex_Description(vertex, &refusal)) {
-                Refuse(refusal);
+                Refuse("the vertex pipeline: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine == ENGINE_SHADER_NONE) {
@@ -2130,15 +2347,26 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         SdlPixelConstants pixelConstants;
         const bool engineVertex = vertexEngine != ENGINE_SHADER_NONE;
         const bool enginePixel = pixelEngine != ENGINE_SHADER_NONE;
-        if (!engineVertex || !enginePixel) {
-                Build_Constants(vertexConstants, pixelConstants);
-        }
 
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
-                Refuse(program.Refusal);
+                Refuse("the shader: " + program.Refusal);
                 return D3DERR_NOTAVAILABLE;
+        }
+        // The linked program says which blocks it actually reads.  An engine vertex program reads
+        // its own constant bank, not SdlVertexConstants; a program with no pixel block reads no
+        // pixel constants.  Building a block that Bind_Constants cannot upload is per-draw matrix,
+        // light and fog work thrown away.
+        const bool buildVertexConstants = !engineVertex
+                && program.VertexBlock >= 0 && program.VertexBlockBytes > 0;
+        const bool buildPixelConstants = program.PixelBlock >= 0 && program.PixelBlockBytes > 0;
+        if (buildVertexConstants || buildPixelConstants) {
+                Build_Constants(vertexConstants, pixelConstants, false,
+                        buildVertexConstants, buildPixelConstants);
+                ++FrameWork.UniformBuilds;
+        } else {
+                ++FrameWork.UniformBuildSkips;
         }
 
         // D3D9 flat shading provokes the first vertex; GLES provokes the last.  Rewrite the
@@ -2175,7 +2403,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse("the texture: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
-        Check_Gpu_Error("draw-bind");
+        std::string gpuRefusal;
+        if (!Check_Gpu_Error("draw-bind", &gpuRefusal)) {
+                Refuse("the GL bind: " + gpuRefusal);
+                return D3DERR_NOTAVAILABLE;
+        }
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
@@ -2193,17 +2425,27 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         unsigned baseOffset = 0;
         unsigned stride = call.UserVertices != NULL ? call.UserStride : StreamStrides[0];
         if (stride == 0) {
-                Refuse("a vertex stream with no stride");
+                Refuse("the vertex stream: no stride");
+                return D3DERR_NOTAVAILABLE;
+        }
+        if (stride < layout.Stride) {
+                char why[160];
+                snprintf(why, sizeof(why),
+                        "the vertex stream: its stride %u is smaller than the FVF layout's %u",
+                        stride, layout.Stride);
+                Refuse(why);
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.Indexed && call.UserVertices != NULL) {
-                Refuse("an indexed draw with user vertices");
+                Refuse("the vertex stream: an indexed draw with user vertices");
                 return D3DERR_NOTAVAILABLE;
         }
         if (call.UserVertices != NULL) {
                 size_t bytes = 0;
-                if (!GlesResources::Size_Multiply(call.PrimitiveCount, 3, bytes, refusal)
-                        || !GlesResources::Size_Multiply(bytes, stride, bytes, refusal)) {
+                // The user pointer holds the vertices the primitive actually reads, not three per
+                // primitive: a line list reads two and a point list one, and uploading three would
+                // read past the engine's array.
+                if (!GlesResources::Size_Multiply(reads, stride, bytes, refusal)) {
                         Refuse("the streaming vertex upload: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
@@ -2432,7 +2674,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         }
                 }
         } else if (call.Indexed) {
-                const GLenum mode = primitive_mode(call.Type);
+                const GLenum mode = primitiveMode;
                 if (baseVertexFallback) {
                         GLsizei fallbackCount = 0;
                         if (baseVertexOrder.size() != reads) {
@@ -2476,9 +2718,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         Refuse("the start vertex: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
-                api.DrawArrays(primitive_mode(call.Type), (GLint)startVertex, drawCount);
+                api.DrawArrays(primitiveMode, (GLint)startVertex, drawCount);
         }
-        Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"));
+        if (!Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"),
+                        &gpuRefusal)) {
+                Refuse("the GL submission: " + gpuRefusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
@@ -2542,7 +2788,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         }
         std::string refusal;
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A clear is normally the first call of a frame, and it binds a target before it runs, so
@@ -2764,10 +3010,12 @@ bool GlesDevice9::Ensure_Present_Program(std::string &refusal)
 }
 
 bool GlesDevice9::Present_Rotated(GLuint source, unsigned sourceWidth, unsigned sourceHeight,
-        const GlesRect &destination)
+        const GlesRect &sourceRect, const GlesRect &destination)
 {
-        (void)sourceWidth;
-        (void)sourceHeight;
+        if (source == 0 || sourceRect.empty() || destination.empty()) {
+                Gles_Log("GlesDevice9: rotated present refused: an empty source or destination\n");
+                return false;
+        }
         std::string refusal;
         if (!Ensure_Present_Program(refusal)) {
                 Gles_Log("GlesDevice9: rotated present unavailable: %s\n", refusal.c_str());
@@ -2787,7 +3035,8 @@ bool GlesDevice9::Present_Rotated(GLuint source, unsigned sourceWidth, unsigned 
         State.BindTexture2D(0, source);
         State.TextureParameters(0, source, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
         api.Uniform1i(PresentSampler, 0);
-        const GlesUvTransform uv = Gles_Rotation_Uv(SurfaceRotation);
+        const GlesUvTransform uv = Gles_Rotation_Uv_Rect(SurfaceRotation, sourceRect, sourceWidth,
+                sourceHeight);
         api.Uniform2f(PresentUvX, uv.Xx, uv.Xy);
         api.Uniform2f(PresentUvY, uv.Yx, uv.Yy);
         api.Uniform2f(PresentUvOffset, uv.OffsetX, uv.OffsetY);
@@ -2849,6 +3098,14 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         // The present is always the default framebuffer's geometry.  An offscreen frame is
         // composed into that target: blitted when unrotated, textured when the surface is rotated.
         Set_Target_Geometry(true);
+        if (presentTarget == 0 && (source != NULL || dest != NULL)) {
+                // The direct path drew straight into the default framebuffer, which cannot be bound
+                // as a texture and cannot be the source and destination of one glBlitFramebuffer.
+                // Refuse the rectangle instead of silently presenting the whole frame.
+                Gles_Log("GlesDevice9: Present refused a source/destination rectangle on the direct "
+                        "default-framebuffer path; the offscreen path honours them\n");
+                return D3DERR_NOTAVAILABLE;
+        }
         std::string sample;
         if (FrameSampleArmed) {
                 FrameSampleArmed = false;
@@ -2867,19 +3124,39 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         }
         if (presentTarget != 0 && SurfaceRotation != 0) {
                 // glBlitFramebuffer cannot rotate.  Compose the FBO through the presentation
-                // program with the same fitted placement and bars the direct path uses.
+                // program.  The source and destination rectangles are honoured here too; a null
+                // pair is the engine's normal full-frame present.
                 const unsigned presentWidth = BackTargetWidth;
                 const unsigned presentHeight = BackTargetHeight;
-                const GlesRect targetContent = TargetPlacement;
-                PresentSourceRect = GlesRect(0, 0, (int)presentWidth, (int)presentHeight);
-                Clear_Default_Bars();
-                const GlesRect destination = Target_Rect_To_GL(targetContent);
+                const GlesRect requestedSource = source != NULL
+                        ? GlesRect(source->left, source->top, source->right - source->left,
+                                source->bottom - source->top)
+                        : GlesRect(0, 0, (int)presentWidth, (int)presentHeight);
+                const GlesRect presentSource = Gles_Clamp_Rect(requestedSource, (int)presentWidth,
+                        (int)presentHeight);
+                const GlesRect requestedDestination = dest != NULL
+                        ? GlesRect(dest->left, dest->top, dest->right - dest->left,
+                                dest->bottom - dest->top)
+                        : GlesRect();
+                const GlesRect destination = Gles_Present_Destination(presentSource, presentWidth,
+                        presentHeight, DrawableWidth, DrawableHeight, SurfaceRotation,
+                        dest != NULL ? &requestedDestination : NULL);
+                PresentSourceRect = presentSource;
                 PresentDestinationRect = destination;
-                if (!destination.empty() && Present_Rotated(BackTargetColour, presentWidth,
-                        presentHeight, destination)) {
-                        ++FrameWork.Blits;
+                if (!presentSource.empty() && !destination.empty()) {
+                        // The rotated shader writes only the destination rectangle; clear the whole
+                        // default framebuffer first so bars and an explicit destination both have a
+                        // defined colour.
+                        Clear_Default_Colour();
+                        if (Present_Rotated(BackTargetColour, presentWidth, presentHeight,
+                                presentSource, destination)) {
+                                ++FrameWork.Blits;
+                        } else {
+                                Gles_Log("GlesDevice9: rotated present failed\n");
+                        }
                 } else {
-                        Gles_Log("GlesDevice9: rotated present failed\n");
+                        Gles_Log("GlesDevice9: rotated present refused: the source or destination "
+                                "has no pixels\n");
                 }
                 State.Invalidate_Framebuffer();
                 State.BindFramebuffer(0);
@@ -3100,10 +3377,15 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         FrameHeight = Parameters.BackBufferHeight;
         Release_Back_Target();
         State.Forget_All_Bindings();
+        // The index scan names a storage address and a version.  A reset retires every buffer, and
+        // the allocator can hand the same address to the next one; the old scan must not answer for it.
+        IndexScanCached = false;
+        IndexScanValid = false;
+        IndexScanStorage = NULL;
         SamplerProgram = 0;
         std::string refusal;
         if (!Ensure_Context(refusal)) {
-                ++Refusals[refusal];
+                Refuse("the context: " + refusal);
                 return D3DERR_DEVICELOST;
         }
         // A reset retires the surface the cached dimensions described.
@@ -3175,10 +3457,14 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         if (api.BlitFramebuffer == NULL || source == NULL || dest == NULL || Resources == NULL) {
                 return false;
         }
+        if (source == dest) {
+                return false;
+        }
         // A destination nobody draws into is not a render target, and its CPU image is the copy the
         // engine reads: only a surface whose usage says render target has the same "the GPU owns it
-        // until it is downloaded" contract the blit assumes.
-        if (!Is_Gpu_Surface(dest) || dest == DepthSurface) {
+        // until it is downloaded" contract the blit assumes.  The back buffer is the one GPU
+        // surface whose storage is not a texture in the resource registry.
+        if ((!Is_Gpu_Surface(dest) && dest != BackBuffer) || dest == DepthSurface) {
                 return false;
         }
         PosixSurface9 *from = static_cast<PosixSurface9 *>(source);
@@ -3210,7 +3496,10 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         const int dstTop = dest_rect != NULL ? dest_rect->top : 0;
         const int dstRight = dest_rect != NULL ? dest_rect->right : destWidth;
         const int dstBottom = dest_rect != NULL ? dest_rect->bottom : destHeight;
-        if (srcRight <= srcLeft || srcBottom <= srcTop || dstRight <= dstLeft || dstBottom <= dstTop) {
+        if (srcLeft < 0 || srcTop < 0 || srcRight > sourceWidth || srcBottom > sourceHeight
+                || dstLeft < 0 || dstTop < 0 || dstRight > destWidth || dstBottom > destHeight
+                || srcRight <= srcLeft || srcBottom <= srcTop || dstRight <= dstLeft
+                || dstBottom <= dstTop) {
                 return false;
         }
 
@@ -3230,9 +3519,29 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
                 }
                 readFramebuffer = framebuffer;
         }
-        const GLuint drawFramebuffer = Resources->Blit_Target(dest_image, Gles_Owner_Of(to), refusal);
-        if (drawFramebuffer == 0) {
-                return false;
+        GLuint drawFramebuffer = 0;
+        if (dest == BackBuffer) {
+                // A blit to the back buffer must write the storage the next Present will hand over:
+                // the offscreen back target when one exists, or the default framebuffer on the
+                // direct path.  A texture made from BackBuffer's CPU image would be a third,
+                // never-presented copy.
+                if (DrawableWidth == 0 || DrawableHeight == 0) {
+                        return false;
+                }
+                const bool customDepth = DepthStencil != NULL && DepthStencil != DepthSurface;
+                std::string backRefusal;
+                drawFramebuffer = Back_Target(&backRefusal, DepthStencil, customDepth);
+                if (drawFramebuffer == 0 && !backRefusal.empty()) {
+                        refusal = backRefusal;
+                        return false;
+                }
+                FrameBackTarget = drawFramebuffer;
+                FrameBackTargetKnown = true;
+        } else {
+                drawFramebuffer = Resources->Blit_Target(dest_image, Gles_Owner_Of(to), refusal);
+                if (drawFramebuffer == 0) {
+                        return false;
+                }
         }
 
         api.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
@@ -3255,6 +3564,11 @@ RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRec
         if (Blit_To_Target(source, source_rect, dest, dest_rect, filter)) {
                 return D3D_OK;
         }
+        if (dest == BackBuffer) {
+                Gles_Log("GlesDevice9: StretchRect refused the back buffer after the GPU blit failed; "
+                        "a CPU fallback would write a copy Present never sees\n");
+                return D3DERR_INVALIDCALL;
+        }
         if (Is_Gpu_Surface(source)) {
                 const RenderResult download = GetRenderTargetData(source, source);
                 if (Render_Failed(download)) {
@@ -3267,14 +3581,52 @@ RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRec
 RenderResult GlesDevice9::UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
         IDirect3DSurface9 *dest, const RenderPoint *dest_point)
 {
+        if (source == NULL || dest == NULL || Resources == NULL) {
+                return D3DERR_INVALIDCALL;
+        }
+        PosixSurface9 *from = static_cast<PosixSurface9 *>(source);
+        PosixSurface9 *to = static_cast<PosixSurface9 *>(dest);
+        if (from->image().format() != to->image().format()) {
+                return D3DERR_INVALIDCALL;
+        }
+        PosixRegion sourceRegion;
+        if (!posixRegionOf(from->image(), source_rect, &sourceRegion)) {
+                return D3DERR_INVALIDCALL;
+        }
+        const int destX = dest_point != NULL ? dest_point->x : 0;
+        const int destY = dest_point != NULL ? dest_point->y : 0;
+        const unsigned width = sourceRegion.right - sourceRegion.left;
+        const unsigned height = sourceRegion.bottom - sourceRegion.top;
+        if (destX < 0 || destY < 0 || (unsigned)destX + width > to->image().width()
+                || (unsigned)destY + height > to->image().height()) {
+                return D3DERR_INVALIDCALL;
+        }
         // D3D9 requires UpdateSurface's source to be a system-memory surface, so it is always current
-        // on the CPU.  A render-target destination is not: its pixels are the framebuffer's, and the
-        // base class's partial write would otherwise merge into a stale image.
+        // on the CPU.  A render-target destination is not: its pixels are the framebuffer's.  Copy
+        // into its CPU image first, then push that region back into the target texture; a CPU-only
+        // write would leave the GPU sampling the old pixels forever.
         if (Is_Gpu_Surface(dest)) {
+                if (dest == BackBuffer) {
+                        Gles_Log("GlesDevice9: UpdateSurface refused the back buffer; use StretchRect "
+                                "so the write reaches the target Present will swap\n");
+                        return D3DERR_INVALIDCALL;
+                }
                 const RenderResult download = GetRenderTargetData(dest, dest);
                 if (Render_Failed(download)) {
                         return download;
                 }
+                const RenderResult copied = PosixDevice9::UpdateSurface(source, source_rect, dest,
+                        dest_point);
+                if (Render_Failed(copied)) {
+                        return copied;
+                }
+                std::string refusal;
+                if (!Resources->Upload_Target(dest, (unsigned)destX, (unsigned)destY, width, height,
+                        refusal)) {
+                        ++Refusals[refusal];
+                        return D3DERR_INVALIDCALL;
+                }
+                return D3D_OK;
         }
         return PosixDevice9::UpdateSurface(source, source_rect, dest, dest_point);
 }
@@ -3319,16 +3671,16 @@ std::string GlesDevice9::Backend_Details()
         if (!Gl.Valid()) {
                 return "no GLES context";
         }
-        GlesApi &api = Gl.Api();
-        GLint maxTexture = 0, maxUnits = 0, maxRenderbuffer = 0;
-        api.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
-        api.GetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxUnits);
-        api.GetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
-        char line[512];
-        snprintf(line, sizeof(line),
-                "GL_VENDOR: %s\nGL_RENDERER: %s\nGL_VERSION: %s\nGL_SHADING_LANGUAGE_VERSION: %s\n"
-                "GL_MAX_TEXTURE_SIZE: %d\nGL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: %d\nGL_MAX_RENDERBUFFER_SIZE: %d",
-                Gl.Vendor(), Gl.Renderer(), Gl.Version(), Gl.ShadingLanguage(), maxTexture, maxUnits,
-                maxRenderbuffer);
-        return std::string(line);
+        if (!Gl.CapabilitiesValid()) {
+                std::string details = "GLES capability query failed: ";
+                details += Gl.CapabilityRefusal();
+                return details;
+        }
+        std::string details = Gles_Capability_Report(Gl.Capabilities());
+        if (Gl.ConfigurationWarning()[0] != '\0') {
+                details += "  EGLConfig warning: ";
+                details += Gl.ConfigurationWarning();
+                details += "\n";
+        }
+        return details;
 }

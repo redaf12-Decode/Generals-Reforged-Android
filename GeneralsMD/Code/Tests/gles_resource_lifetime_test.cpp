@@ -38,10 +38,14 @@ static void check(bool condition, const char *what)
 // --- a recording GLES ---------------------------------------------------------------------------
 static std::vector<GLuint> DeletedTextures;
 static std::vector<GLuint> DeletedBuffers;
+static std::vector<GLuint> DeletedFramebuffers;
+static std::vector<GLuint> DeletedRenderbuffers;
 static std::vector<GLuint> GeneratedTextures;
 static std::vector<GLuint> GeneratedBuffers;
 static GLuint NextTextureName = 1000;
 static GLuint NextBufferName = 5000;
+static GLuint NextFramebufferName = 7000;
+static GLuint NextRenderbufferName = 9000;
 
 static void Stub_Any() {}
 
@@ -75,6 +79,35 @@ static void Stub_DeleteBuffers(GLsizei count, const GLuint *names)
         }
 }
 
+static void Stub_GenFramebuffers(GLsizei count, GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = NextFramebufferName++;
+        }
+}
+
+static void Stub_GenRenderbuffers(GLsizei count, GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                names[i] = NextRenderbufferName++;
+        }
+}
+
+static void Stub_DeleteFramebuffers(GLsizei count, const GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                DeletedFramebuffers.push_back(names[i]);
+        }
+}
+
+static void Stub_DeleteRenderbuffers(GLsizei count, const GLuint *names)
+{
+        for (GLsizei i = 0; i < count; ++i) {
+                DeletedRenderbuffers.push_back(names[i]);
+        }
+}
+
+static GLenum Stub_CheckFramebufferStatus(GLenum) { return GL_FRAMEBUFFER_COMPLETE; }
 static const GLubyte *Stub_GetString(GLenum) { return (const GLubyte *)"GL_OES_texture_compression_astc"; }
 static GLenum Stub_GetError() { return GL_NO_ERROR; }
 
@@ -90,6 +123,11 @@ static GlesApi Make_Api()
         api.DeleteTextures = &Stub_DeleteTextures;
         api.GenBuffers = &Stub_GenBuffers;
         api.DeleteBuffers = &Stub_DeleteBuffers;
+        api.GenFramebuffers = &Stub_GenFramebuffers;
+        api.GenRenderbuffers = &Stub_GenRenderbuffers;
+        api.DeleteFramebuffers = &Stub_DeleteFramebuffers;
+        api.DeleteRenderbuffers = &Stub_DeleteRenderbuffers;
+        api.CheckFramebufferStatus = &Stub_CheckFramebufferStatus;
         api.GetString = &Stub_GetString;
         api.GetError = &Stub_GetError;
         return api;
@@ -99,6 +137,8 @@ static void Reset_Log()
 {
         DeletedTextures.clear();
         DeletedBuffers.clear();
+        DeletedFramebuffers.clear();
+        DeletedRenderbuffers.clear();
         GeneratedTextures.clear();
         GeneratedBuffers.clear();
 }
@@ -225,6 +265,39 @@ int main()
                 second->Release();
                 resources.Collect_Dead();
                 check(Count_Of(DeletedBuffers, liveName) == 1, "and is released when it dies");
+        }
+
+        // --- a shared depth renderbuffer lives until its last target is released -------------------
+        {
+                PosixSurface9 *colourA = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                        D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                PosixSurface9 *colourB = PosixSurface9::createStandalone(8, 8, D3DFMT_A8R8G8B8,
+                        D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                PosixSurface9 *depth = PosixSurface9::createStandalone(8, 8, D3DFMT_D24S8,
+                        D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT, D3DMULTISAMPLE_NONE, 0);
+                check(colourA != NULL && colourB != NULL && depth != NULL, "two targets and one depth were made");
+                if (colourA != NULL && colourB != NULL && depth != NULL) {
+                        std::string refusal;
+                        Reset_Log();
+                        check(resources.Framebuffer(colourA, depth, 8, 8, refusal) != 0,
+                                "the first target attaches the depth");
+                        check(resources.Framebuffer(colourB, depth, 8, 8, refusal) != 0,
+                                "the second target shares it");
+                        check(DeletedRenderbuffers.empty(), "no depth renderbuffer is deleted while two targets hold it");
+                        colourA->Release();
+                        resources.Collect_Dead();
+                        check(DeletedRenderbuffers.empty(),
+                                "releasing one target leaves the shared depth alive");
+                        colourB->Release();
+                        resources.Collect_Dead();
+                        check(DeletedRenderbuffers.size() == 1,
+                                "the last target release deletes the depth renderbuffer once");
+                        check(DeletedFramebuffers.size() == 2, "and both framebuffers are deleted");
+                }
+                if (depth != NULL) {
+                        depth->Release();
+                }
+                resources.Collect_Dead();
         }
 
         // --- an unregistered cache is never called back ------------------------------------------

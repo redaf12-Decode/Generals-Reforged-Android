@@ -17,7 +17,9 @@ CONTEXT_HEADER="$RENDER/GlesContext.h"
 DEVICE="$RENDER/GlesDevice9.cpp"
 DEVICE_HEADER="$RENDER/GlesDevice9.h"
 API="$RENDER/GlesApi.cpp"
+API_REQUIREMENTS="$RENDER/GlesApiRequirements.h"
 RESOURCES="$RENDER/GlesResources.cpp"
+TEXTURE="$RENDER/GlesTexture.cpp"
 
 fail()
 {
@@ -37,10 +39,10 @@ ok()
 rm -f /tmp/gles_surface_selfcheck.$$
 ok "the four orientations and the rotated viewport/scissor rules"
 
-python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$SDL_ENGINE" "$RESOURCES" <<'PY' || exit 1
+python3 - "$CONTEXT" "$CONTEXT_HEADER" "$DEVICE" "$DEVICE_HEADER" "$API" "$API_REQUIREMENTS" "$SDL_ENGINE" "$RESOURCES" "$TEXTURE" <<'PY' || exit 1
 import sys
 
-context, context_header, device, device_header, api, sdl_engine, resources = (
+context, context_header, device, device_header, api, api_requirements, sdl_engine, resources, texture = (
         open(path, encoding="utf-8").read() for path in sys.argv[1:])
 
 def require(text, needle, what):
@@ -65,8 +67,9 @@ require(context, "s_window_attributes_prepared", "the before-window ordering gua
 require(context, "SDL_GL_CreateContext", "the SDL-owned context")
 require(context, "eglQuerySurface", "the actual EGL drawable is queried")
 require(context, "GL_VIEWPORT", "the GL drawable is cross-checked at context creation")
-require(api, "GLES_REQUIRED(BlitFramebuffer, \"glBlitFramebuffer\")",
+require(api_requirements, "X(BlitFramebuffer, \"glBlitFramebuffer\")",
         "glBlitFramebuffer is a required GLES 3.1 entry point")
+require(api, "GLES_API_REQUIRED_FUNCTIONS", "the loader expands the required entry-point list")
 require(device, "Gl.Api().BlitFramebuffer == NULL", "Present rejects an unloaded blit")
 require(device, "presentTarget != 0 && SurfaceRotation != 0",
         "Present has a rotated offscreen composition path")
@@ -90,7 +93,32 @@ require(device, "Drawable_Rotated(drawableWidth, drawableHeight)", "the rotated 
 require(device, "SurfaceRotationApplies = false", "render targets are not surface-rotated")
 require(device, "srcLeft = std::max(0, std::min(srcLeft", "the present source is clamped")
 require(device, "dstLeft = std::max(0, std::min(dstLeft", "the present destination is clamped")
-require(device, "GL_RGBA8", "the internal RGBA8 back-buffer target")
+require(device, "Gles_Target_Storage_Of(backFormat", "the back target chooses storage from the logical back-buffer format")
+require(device, "backFormat == D3DFMT_A8R8G8B8 || backFormat == D3DFMT_X8R8G8B8",
+        "only an 8888 logical back buffer may take the direct default-framebuffer path")
+require(device, "Parameters.BackBufferWidth", "the back target is sized by the D3D9 back buffer, not the last render target")
+require(device, "Gles_Present_Destination", "the present source/destination rectangles have one pure rule")
+require(device, "Gles_Rotation_Uv_Rect(SurfaceRotation", "a cropped rotated present keeps its source rectangle")
+require(device, "dest == BackBuffer", "StretchRect can target the back buffer without making a texture copy")
+require(device, "FrameBackTarget = drawFramebuffer", "a back-buffer StretchRect records the target Present will use")
+require(device, "the EGL drawable has no positive size", "a missing drawable is a named refusal, not a silent fallback")
+require(device, "Gl.DepthBits() != requiredDepth", "the direct path requires the exact depth precision")
+require(device, "Present refused a source/destination rectangle", "a direct present refuses rectangles it cannot honour")
+require(device, "customDepth = depth != NULL && depth != DepthSurface",
+        "a custom DepthStencil still forces the offscreen target")
+require(device, "BackTargetGeneration", "a recreated surface rebuilds the back target")
+require(device, "FrameBackTarget = 0", "a reset retires the recorded frame target")
+require(device, "Resources->Upload_Target", "a GPU UpdateSurface pushes its region back into the target texture")
+require(device, "UpdateSurface refused the back buffer", "an unsupported back-buffer UpdateSurface is named")
+require(device, "StretchRect refused the back buffer after the GPU blit failed",
+        "a failed back-buffer blit never falls back to a CPU copy Present cannot see")
+require(resources, "GlesResources::Upload_Target", "the target sub-image upload is a resource operation")
+require(resources, "Api.TexSubImage2D", "the target upload uses a sub-image store, not a reallocation")
+require(resources, "Gles_Target_Storage_Of(first.format()", "render targets choose shader RGBA storage")
+require(resources, "Target_Size_Allowed(width, height", "targets check the context size limits")
+require(device, "MaxRenderbufferSize", "device caps expose the renderbuffer limit")
+require(device, "CreateRenderTarget", "the device checks target creation limits")
+require(texture, "Gles_Target_Storage_Of", "the target storage rule is a texture-layer function")
 require(resources, "Depths.find", "depth resources are looked up by surface identity")
 require(resources, "Gles_Depth_Key_Of(depthSurface, width, height)",
         "the depth key is the surface plus the target size it is attached to")
@@ -98,9 +126,9 @@ require(resources, "depth_storage_format(key.Format, internalFormat, key.Stencil
         "the depth key carries the format and the stencil flag")
 require(resources, "own size is not part of the storage decision",
         "the surface's own image size is reported, not enforced")
-require(device, "Gles_Depth_Key_Of(depth, FrameWidth, FrameHeight)",
-        "the back-buffer depth is keyed by the logical target's size")
-require(device, "Gles_Rotation_Uv(SurfaceRotation)", "the rotated present uses the one UV rule")
+require(device, "Gles_Depth_Key_Of(depth, backWidth, backHeight)",
+        "the back-buffer depth is keyed by the logical back-buffer size")
+require(device, "Gles_Rotation_Uv_Rect(SurfaceRotation", "the rotated present uses the one UV rule for its source rectangle")
 require(device_header, "int NaturalOrientationDegrees", "the natural orientation is kept for the log")
 require(device, "rotation_source=%s", "the surface log names what decided the rotation")
 require(resources, "entry.References > 1", "shared depth resources are reference counted")
