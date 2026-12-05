@@ -3,7 +3,9 @@ name: Cleanup Actions caches and artifacts
 # GitHub keeps caches and artifacts until they age out, and a matrix build writes a new ccache,
 # Gradle home, SDK and vendored-source cache on every dependency change.  Left alone the repository
 # approaches the 10 GB cache limit, at which point GitHub evicts the entries the next build needs.
-# This workflow deletes what is older than the threshold and leaves the newest entries alone.
+# This workflow normally deletes what is older than the threshold and leaves the newest entries
+# alone.  A confirmed full cleanup deletes every cache and artifact in the repository, across all
+# branches and workflows, regardless of age.
 on:
   schedule:
     # Weekly, Sunday 03:00 UTC.  Cheap and predictable: the repository does not need a daily sweep,
@@ -36,6 +38,16 @@ on:
         required: false
         default: false
         type: boolean
+      full_cleanup:
+        description: "Delete every cache and artifact regardless of age (requires confirmation)"
+        required: false
+        default: false
+        type: boolean
+      confirm_full_cleanup:
+        description: "Type DELETE-ALL to confirm full_cleanup"
+        required: false
+        default: ""
+        type: string
       dry_run:
         description: "Report what would be deleted without deleting anything"
         required: false
@@ -71,6 +83,8 @@ jobs:
           DELETE_CACHES: ${{ github.event.inputs.delete_caches || 'true' }}
           DELETE_ARTIFACTS: ${{ github.event.inputs.delete_artifacts || 'true' }}
           DELETE_OLD_RUNS: ${{ github.event.inputs.delete_old_runs || 'false' }}
+          FULL_CLEANUP: ${{ github.event.inputs.full_cleanup || 'false' }}
+          CONFIRM_FULL_CLEANUP: ${{ github.event.inputs.confirm_full_cleanup || '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
