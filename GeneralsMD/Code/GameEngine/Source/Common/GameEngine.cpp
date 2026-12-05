@@ -3906,7 +3906,15 @@ void GameEngine::execute( void )
 				{
 					firstPassReported = TRUE;
 					ZH_STAGE("MAIN_LOOP", "ok", "the first pass of the engine's loop completed");
-					ZH_RUN_STAGE("RUNNING", "the engine's main loop is iterating");
+					// The loop iterating is not a picture.  The report names how many frames the
+					// device actually took, so a session that runs without presenting anything reads as
+					// that instead of as a start that worked.
+					char runningDetail[ 192 ];
+					const UnsignedInt presented =
+						TheDisplay != NULL ? TheDisplay->getPresentedFrameCount() : 0;
+					snprintf( runningDetail, sizeof(runningDetail),
+						"the engine's main loop is iterating; %u frame(s) presented", presented );
+					ZH_RUN_STAGE("RUNNING", runningDetail);
 				}
 				GameEngine_noteFrameTime( thisFrameMS,
 																	TheGameLogic ? TheGameLogic->getFrame() : 0 );

@@ -1,0 +1,10 @@
+OK gles_backend has no SDL_GPU/Vulkan source and does not link posixd3d9
+OK the shared front end compiles its SDL_GPU bodies out under ZH_RENDERER_GLES_ONLY
+OK no Gles* file names SDL_GPU objects
+OK the GLES shader compiler keeps its compilers and excludes SDL_GPU/Vulkan objects
+OK GlesContext requests an OpenGL ES context
+OK the build script and launcher carry the backend choice
+OK renderer capability is compile-time, checked before the window, and packaged as identity
+OK graphics backend capability test
+OK both SDL activities share the JNI contract and the probe reaches GRAPHICS_PROBE safely
+OK the native build commit, ELF build ID and packaged library are independently verified

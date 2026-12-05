@@ -21,6 +21,7 @@
 #define GLESCONTEXT_H
 
 #include "GlesApi.h"
+#include "GlesCapabilities.h"
 
 struct SDL_Window;
 
@@ -30,13 +31,16 @@ public:
         GlesContext();
         ~GlesContext();
 
-        /// Configures the SDL GL attributes (ES 3.1, depth 24, stencil 8) before SDL_CreateWindow.
-        /// SdlGameEngine calls this when the GLES backend is selected; it is static because it must
-        /// happen before the window exists.
-        static void Set_Window_Attributes();
+        /// Configures the SDL GL attributes (ES 3.1, RGBA8888, depth 24, stencil 8) after SDL's
+        /// video subsystem exists and before SDL_CreateWindow.  The backend's window preparation
+        /// calls this when the GLES backend is selected; it is static because it must happen before
+        /// the window exists.  Returns false with the failed attribute in `error`; SDL ignores a
+        /// late change, so a caller must not silently continue.
+        static bool Set_Window_Attributes(char *error, size_t error_size);
 
         /// Creates the context for `window`, makes it current and loads the GLES entry points.
-        /// False, with the reason in `error`, on a driver below ES 3.1 or a missing entry point.
+        /// False, with the reason in `error`, on a driver below ES 3.1, a missing entry point, or
+        /// an unreadable framebuffer configuration.
         bool Create(SDL_Window *window, bool vsync, char *error, size_t error_size);
 
         /// Destroys the context, if any.  Idempotent.
@@ -59,6 +63,39 @@ public:
         int MajorVersion() const { return Major; }
         int MinorVersion() const { return Minor; }
 
+        /// The actual EGL drawable in pixels, queried from the current draw surface (EGL_WIDTH /
+        /// EGL_HEIGHT) and cross-checked against GL_VIEWPORT at context creation.  This is not
+        /// SDL_GetWindowSize's point size and not necessarily SDL_GetWindowSizeInPixels on Android.
+        int DrawableWidth() const { return DrawablePixelsW; }
+        int DrawableHeight() const { return DrawablePixelsH; }
+
+        /// Re-reads the current EGL draw surface.  Called at frame boundaries so a surface resize
+        /// without a context loss cannot leave the geometry at the previous surface's size.
+        void Refresh_Drawable_Size();
+
+        /// The default framebuffer's actual EGL config, queried with SDL_GL_GetAttribute after
+        /// the context is current.  These are not the requested values.
+        int RedBits() const { return RedSize; }
+        int GreenBits() const { return GreenSize; }
+        int BlueBits() const { return BlueSize; }
+        int AlphaBits() const { return AlphaSize; }
+        int DepthBits() const { return DepthSize; }
+        int StencilBits() const { return StencilSize; }
+        bool DefaultFramebufferRGBA8() const { return DefaultRGBA8; }
+        const char *FramebufferFormat() const { return FramebufferFormatString; }
+
+        /// The values read from the current context after creation.  `CapabilitiesValid` is false
+        /// when the query could not read the identity strings; `CapabilityRefusal` says why.
+        const GlesCapabilities &Capabilities() const { return Caps; }
+        bool CapabilitiesValid() const { return CapsValid; }
+        const char *CapabilitySummary() const { return CapabilitySummaryString; }
+        const char *CapabilityRefusal() const { return CapabilityRefusalString; }
+
+        /// The selected EGLConfig was checked for the colour floor; a warning records a non-fatal
+        /// depth/stencil/alpha shortfall (the renderer's own FBO carries the depth it needs).
+        bool ConfigurationValid() const { return ConfigValid; }
+        const char *ConfigurationWarning() const { return ConfigurationWarningString; }
+
         GlesApi &Api() { return Gl; }
 
 private:
@@ -69,9 +106,25 @@ private:
         char RendererString[256];
         char VersionString[256];
         char ShadingLanguageString[256];
+        char FramebufferFormatString[64];
+        int DrawablePixelsW;
+        int DrawablePixelsH;
         int Major;
         int Minor;
+        int RedSize;
+        int GreenSize;
+        int BlueSize;
+        int AlphaSize;
+        int DepthSize;
+        int StencilSize;
+        bool DefaultRGBA8;
         bool VsyncOn;
+        GlesCapabilities Caps;
+        bool CapsValid;
+        char CapabilitySummaryString[512];
+        char CapabilityRefusalString[256];
+        bool ConfigValid;
+        char ConfigurationWarningString[256];
 };
 
 #endif // GLESCONTEXT_H

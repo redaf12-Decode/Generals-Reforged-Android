@@ -502,6 +502,10 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 		return VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
 			&& SDL3_Shader_Retarget(hlsl, true);
 	}
+	if (target == VERTEX_SHADER_TARGET_GLES) {
+		return VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D11, hlsl)
+			&& Shader_Retarget_GLES(hlsl, true);
+	}
 	if (description.StageCount > MAXIMUM_VERTEX_STAGES
 		|| description.LightCount > MAXIMUM_VERTEX_LIGHTS) {
 		return false;

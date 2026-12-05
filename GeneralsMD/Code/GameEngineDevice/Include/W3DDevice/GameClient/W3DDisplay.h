@@ -71,6 +71,8 @@ public:
 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );
  	virtual void setGamma(Real gamma, Real bright, Real contrast, Bool calibrate);
 	virtual void doSmartAssetPurgeAndPreload(const char* usageFileName);
+	/// Presents WW3D's own end of the frame accepted: what the engine's "running" report names.
+	virtual UnsignedInt getPresentedFrameCount( void );
 #if defined(_DEBUG) || defined(_INTERNAL)
 	virtual void dumpAssetUsage(const char* mapname);
 #endif

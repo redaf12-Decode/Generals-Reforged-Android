@@ -108,7 +108,7 @@ class LauncherHost(
     private var touchDebugEnabled by mutableStateOf(false)
     private var touchDebugAvailable by mutableStateOf(false)
 
-    /** The saved graphics backend and each backend's last test report. */
+    /** The compiled graphics backend and its last test report. */
     private var graphicsBackend by mutableStateOf(GraphicsSettings.backend(activity))
 
     /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
@@ -210,11 +210,18 @@ class LauncherHost(
 
     private fun onGraphicsBackendChange(value: String) {
         val backend = GraphicsBackendValue.normalise(value)
+        if (!GraphicsSettings.supportsBackend(backend)) {
+            // The page only offers the compiled renderer; reject anything else rather than
+            // writing a preference the native library cannot start.
+            return
+        }
         if (graphicsBackend == backend) {
             return
         }
+        if (!GraphicsSettings.setBackend(activity, backend)) {
+            return
+        }
         graphicsBackend = backend
-        GraphicsSettings.setBackend(activity, backend)
         callbacks.onGraphicsBackendChange(backend)
     }
 
@@ -232,6 +239,12 @@ class LauncherHost(
             return
         }
         val backend = GraphicsBackendValue.normalise(value)
+        if (!GraphicsSettings.supportsBackend(backend)) {
+            graphicsResults = graphicsResults + (backend to
+                GraphicsBackendValue.unsupportedReport(
+                    GraphicsSettings.compiledBackend(), backend))
+            return
+        }
         graphicsTesting = backend
         callbacks.onTestGraphics(backend)
     }
@@ -252,7 +265,7 @@ class LauncherHost(
 
     private fun readGraphicsResults(context: android.content.Context): Map<String, String> {
         val results = HashMap<String, String>()
-        for (backend in listOf(GraphicsBackendValue.VULKAN, GraphicsBackendValue.GLES)) {
+        for (backend in listOf(GraphicsSettings.compiledBackend())) {
             val report = GraphicsSettings.result(context, backend)
             if (report.isNotEmpty()) {
                 results[backend] = report

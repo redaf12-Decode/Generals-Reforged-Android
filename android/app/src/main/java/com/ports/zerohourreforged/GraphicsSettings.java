@@ -27,16 +27,53 @@ public final class GraphicsSettings {
     private GraphicsSettings() {
     }
 
-    /** The backend to start the game with, [GraphicsBackendValue.VULKAN] by default. */
-    public static String backend(Context context) {
-        return GraphicsBackendValue.normalise(
-                preferences(context).getString(KEY_BACKEND, GraphicsBackendValue.VULKAN));
+    /** The renderer compiled into this APK.  The build capability is the only authority. */
+    public static String compiledBackend() {
+        return GraphicsBackendValue.compiled(BuildConfig.DEFAULT_GRAPHICS_BACKEND);
     }
 
-    public static void setBackend(Context context, String backend) {
+    /** Whether this APK contains [backend]. */
+    public static boolean supportsBackend(String backend) {
+        return GraphicsBackendValue.supports(BuildConfig.DEFAULT_GRAPHICS_BACKEND, backend);
+    }
+
+    /**
+     * The backend to start the game with.  Always the compiled renderer: an old preference for
+     * the other backend is a record of a previous installation, not a capability of this one.
+     */
+    public static String backend(Context context) {
+        // The stored preference is deliberately not consulted: an old installation's choice is a
+        // record of what it used, not evidence that this library contains that renderer.
+        return compiledBackend();
+    }
+
+    /** The preference the installation held, for diagnostics only; never used to start the game. */
+    public static String requestedBackend(Context context) {
+        return GraphicsBackendValue.normalise(
+                preferences(context).getString(KEY_BACKEND, compiledBackend()));
+    }
+
+    /** The one line the startup journal and logcat carry for the renderer decision. */
+    public static String backendDiagnostic(Context context) {
+        final String requested = requestedBackend(context);
+        final String selected = backend(context);
+        return "compiled=" + compiledBackend() + " requested=" + requested
+                + " selected=" + selected;
+    }
+
+    /**
+     * Persists a choice only when this APK contains that renderer.  Returns false for an
+     * unsupported choice instead of writing a value the native library cannot honour.
+     */
+    public static boolean setBackend(Context context, String backend) {
+        if (!supportsBackend(backend)) {
+            preferences(context).edit().remove(KEY_BACKEND).apply();
+            return false;
+        }
         preferences(context).edit()
                 .putString(KEY_BACKEND, GraphicsBackendValue.normalise(backend))
                 .apply();
+        return true;
     }
 
     /**
@@ -56,12 +93,18 @@ public final class GraphicsSettings {
 
     /** The last report for [backend], or an empty string when it has not been tested. */
     public static String result(Context context, String backend) {
+        if (!supportsBackend(backend)) {
+            return "";
+        }
         final String key = KEY_RESULT_PREFIX + GraphicsBackendValue.normalise(backend);
         final String value = preferences(context).getString(key, "");
         return value == null ? "" : value;
     }
 
     public static void setResult(Context context, String backend, String report) {
+        if (!supportsBackend(backend)) {
+            return;
+        }
         final String key = KEY_RESULT_PREFIX + GraphicsBackendValue.normalise(backend);
         preferences(context).edit()
                 .putString(key, report == null ? "" : report)

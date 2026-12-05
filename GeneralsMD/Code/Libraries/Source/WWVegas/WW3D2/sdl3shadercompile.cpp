@@ -19,7 +19,9 @@
 #include "sdl3shadercompile.h"
 
 #include <SDL3/SDL.h>
+#ifndef ZH_RENDERER_GLES_ONLY
 #include <SDL3_shadercross/SDL_shadercross.h>
+#endif
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 #include <spirv_cross_c.h>
@@ -30,8 +32,12 @@
 
 namespace {
 
-// Both libraries want one process-wide initialisation and neither says what happens on a second.
+// glslang wants one process-wide initialisation and does not say what a second does.
 std::once_flag glslang_ready;
+
+#ifndef ZH_RENDERER_GLES_ONLY
+// shadercross is the SDL_GPU path's SPIR-V-to-MSL front end, not the GLES path's.  Keeping it out
+// of a GLES compilation lets gles_backend link the HLSL compiler without any SDL_GPU object.
 std::once_flag shadercross_ready;
 bool shadercross_ok = false;
 
@@ -51,6 +57,7 @@ SDL_ShaderCross_SPIRV_Info spirv_info(const std::vector<unsigned char> & spirv, 
 		: stage == SDL3_ShaderStage::Vertex ? SDL_SHADERCROSS_SHADERSTAGE_VERTEX : SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT;
 	return info;
 }
+#endif
 
 } // namespace
 
@@ -114,6 +121,7 @@ bool SDL3_Compile_HLSL_To_SPIRV(const std::string & hlsl, SDL3_ShaderStage shade
 	return ok;
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 bool SDL3_Translate_SPIRV_To_MSL(const std::vector<unsigned char> & spirv, bool vertex_stage, std::string & msl,
 	std::string & log)
 {
@@ -140,7 +148,9 @@ bool SDL3_Translate_SPIRV_To_MSL(const std::vector<unsigned char> & spirv, SDL3_
 	SDL_free(text);
 	return true;
 }
+#endif
 
+#ifndef ZH_RENDERER_GLES_ONLY
 void SDL3_Shader_Slots(const std::vector<unsigned char> & spirv, bool vertex_stage, unsigned & samplers,
 	unsigned & uniform_buffers)
 {
@@ -180,7 +190,9 @@ void SDL3_Shader_Slots(const std::vector<unsigned char> & spirv, bool vertex_sta
 		if (set_of[id] == uniform_set && binding_of[id] + 1 > uniform_buffers) uniform_buffers = binding_of[id] + 1;
 	}
 }
+#endif
 
+#ifndef ZH_RENDERER_GLES_ONLY
 SDL_GPUShader * SDL3_Create_Shader(SDL_GPUDevice * device, const std::vector<unsigned char> & spirv,
 	bool vertex_stage, std::string & log)
 {
@@ -223,6 +235,7 @@ SDL_GPUShader * SDL3_Create_Shader(SDL_GPUDevice * device, const std::vector<uns
 	}
 	return shader;
 }
+#endif
 
 // SPIR-V -> GLSL ES 3.10 for the GLES backend, through SPIRV-Cross's GLSL backend directly.  SDL's
 // shadercross has no GLSL entry point, so this is the one place the C API is named; the text it
@@ -271,6 +284,12 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         spvc_compiler_create_compiler_options(compiler, &options);
         spvc_compiler_options_set_uint(options, SPVC_COMPILER_OPTION_GLSL_VERSION, 310);
         spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES, SPVC_TRUE);
+        // SPIRV-Cross otherwise writes "precision mediump float" for a fragment program, and a
+        // mediump interpolant or intermediate is 10-bit on the mobile parts this targets.  The
+        // engine's pixel arithmetic was authored for D3D9's 24-bit minimum, so keep the default at
+        // highp; explicit lower precision in the source still wins.
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP, SPVC_TRUE);
+        spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_INT_PRECISION_HIGHP, SPVC_TRUE);
         // No Vulkan-specific layout qualifiers: GLSL ES 3.10 has no binding decorations, and the
         // device binds blocks and samplers by name.
         spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_VULKAN_SEMANTICS, SPVC_FALSE);

@@ -294,6 +294,40 @@ jobs:
 
           say "All test-APK checks passed."
 
+      # An APK is a zip of DEX and resources, so re-compressing it as data is worth doing: LZMA2 at
+      # ultra settings takes the ~25 MB debug APK to roughly a third of that, which is the number a
+      # phone downloading it over mobile data cares about. The archive is what the artifact carries;
+      # the raw APK stays in the build directory for the validation above.
+      - name: Compress the APK with 7z (ultra)
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          if ! command -v 7z >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq 7zip || sudo apt-get install -y -qq p7zip-full
+          fi
+          # Bare `7z` prints its banner and exits 1; the banner is the point, the exit code is not.
+          7z | head -2 || true
+
+          ARCHIVE="artifacts/Generals-Reforged-Android-Test.7z"
+          mkdir -p artifacts
+          rm -f "${ARCHIVE}"
+          # -t7z: the container.  -m0=lzma2: the method.  -mx=9: ultra.  -ms=on: one solid block, so
+          # the shared tables across entries are only stored once.  -bd: no progress bar in CI logs.
+          7z a -t7z -m0=lzma2 -mx=9 -ms=on -mmt=on -bd "${ARCHIVE}" "${APK_PATH}"
+          test -f "${ARCHIVE}" || { echo "::error::7z produced no archive"; exit 1; }
+          7z t -bd "${ARCHIVE}" | tail -3
+
+          APK_BYTES=$(stat -c%s "${APK_PATH}")
+          ARCHIVE_BYTES=$(stat -c%s "${ARCHIVE}")
+          PERCENT=$(( 100 * ARCHIVE_BYTES / APK_BYTES ))
+          {
+            echo "ok: 7z archive ${ARCHIVE} (${ARCHIVE_BYTES} bytes, ${PERCENT}% of the ${APK_BYTES}-byte APK)"
+            echo "     settings: -t7z -m0=lzma2 -mx=9 (ultra) -ms=on"
+          } | tee -a artifacts/test-apk-validation.txt
+          echo "SEVEN_ZIP_PATH=${ARCHIVE}" >> "${GITHUB_ENV}"
+
       - name: Write the build description
         shell: bash
         run: |
@@ -321,7 +355,7 @@ jobs:
             echo
             echo "Excluded (this is what makes it lightweight)"
             echo "  - libgenerals.so: the game engine, SDL3 and the whole game"
-            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be asked')"
+            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be checked')"
             echo "  - libc++_shared.so and every other native library"
             echo "  - game assets: Assets/, .big archives, maps and mod content"
             echo "  - the native build: no CMake, no ndk-build, no engine compilation"
@@ -331,7 +365,12 @@ jobs:
             echo "  are not in this build and does not start the game process. Install a full build"
             echo "  (build-android.yml) to play."
             echo
+            echo "Archive"
+            echo "  Generals-Reforged-Android-Test.7z holds the APK, written at 7z ultra settings"
+            echo "  (-t7z -m0=lzma2 -mx=9 -ms=on). Unpack it before installing."
+            echo
             echo "Install"
+            echo "  7z x Generals-Reforged-Android-Test.7z"
             echo "  adb install -r $(basename "${APK_PATH}")"
           } > "${OUT}"
           cat "${OUT}"
@@ -342,10 +381,13 @@ jobs:
         with:
           name: Generals-Reforged-Android-Test
           path: |
-            android/app/build/outputs/apk/*/*.apk
+            android/artifacts/Generals-Reforged-Android-Test.7z
             artifacts/TEST-BUILD.txt
             android/artifacts/test-apk-validation.txt
           retention-days: 14
+          # The archive is already at 7z ultra settings; zipping it again would only spend runner
+          # time to make it marginally larger.
+          compression-level: 0
           if-no-files-found: error
 
       - name: Summarize
@@ -356,6 +398,9 @@ jobs:
             echo "### Lightweight test APK built"
             echo
             echo "Artifact: \`Generals-Reforged-Android-Test\` (14 days)"
+            echo
+            echo "It holds \`Generals-Reforged-Android-Test.7z\` - the APK at 7z ultra settings"
+            echo "(\`-t7z -m0=lzma2 -mx=9 -ms=on\`) - plus this report. Unpack with \`7z x\`."
             echo
             echo "No engine, no native libraries, no game assets. The launcher is complete;"
             echo "Play reports that this is a test build instead of starting the game."

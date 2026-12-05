@@ -283,6 +283,7 @@ static void check_constants(PosixDevice9 *device)
 
 	CHECK(vertex.FogParameters[0] == 100.0f && vertex.FogParameters[1] == 2000.0f);
 	CHECK(near_value(vertex.ViewportInverse[0], 1.0 / 64) && near_value(vertex.ViewportInverse[1], 1.0 / 32));
+	CHECK(vertex.ViewportInverse[2] == 0.0f && vertex.ViewportInverse[3] == 0.0f);
 	CHECK(pixel.AlphaReference[0] == 96.0f);
 	CHECK(pixel.TextureFactor[0] == 1.0f && near_value(pixel.TextureFactor[1], 0x40 / 255.0)
 		&& pixel.TextureFactor[2] == 0.0f && near_value(pixel.TextureFactor[3], 0x80 / 255.0));

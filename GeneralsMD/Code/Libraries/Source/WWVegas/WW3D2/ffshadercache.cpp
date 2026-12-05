@@ -22,15 +22,18 @@
 #include "d3dx9runtime.h"
 
 #include <map>
+#include <stdio.h>
 #include <string.h>
 #include <string>
 #include "Platform/RenderTypes.h"
 
+#if defined(_WIN32)
 // ps_2_0 rather than ps_1_1: the generated arithmetic is written as HLSL and a two-stage combiner
 // with a dot product does not fit the older model's instruction set.  Every card that runs this
 // fork has it, and a card that does not fails the compile and keeps the fixed-function path.
 static const char * const COMPILE_PROFILE = "ps_2_0";
 static const char * const COMPILE_ENTRY_POINT = "main";
+#endif
 
 static std::map<std::string, IDirect3DPixelShader9 *> _Shaders;
 static unsigned _Compiled = 0;
@@ -106,6 +109,25 @@ IDirect3DPixelShader9 * CombinerShaderCache_Get(IDirect3DDevice9 * device,
 		return known->second;
 	}
 
+#if !defined(_WIN32)
+	// D3DXCompileShader is the Windows D3D9 bytecode compiler.  The POSIX/Android D3DX runtime
+	// deliberately has no bytecode compiler, and the GLES backend generates and compiles its own
+	// GLSL ES programs in GlesShaders.  Do not ask the Windows-only path for a program here: that
+	// produced the misleading "D3DXCompileShader unavailable" log and left the draw on the
+	// fixed-function path after a pointless compile attempt.  Other native backends keep their own
+	// shader path; this cache only serves the Windows D3D9 bytecode path.
+	(void)device;
+	static bool reported = false;
+	if (!reported) {
+		reported = true;
+		fprintf(stderr, "CombinerShaderCache: D3D9 HLSL bytecode compilation is Windows-only; "
+			"native shader backends compile their own programs\n");
+	}
+	_Shaders[key] = NULL;
+	++_RefusedDescriptions;
+	++_RefusedDraws;
+	return NULL;
+#else
 	std::string hlsl;
 	if (!CombinerShader_Generate(description, COMBINER_SHADER_TARGET_D3D9, hlsl)) {
 		_Shaders[key] = NULL;
@@ -140,6 +162,7 @@ IDirect3DPixelShader9 * CombinerShaderCache_Get(IDirect3DDevice9 * device,
 		++_RefusedDraws;
 	}
 	return shader;
+#endif
 }
 
 void CombinerShaderCache_Release()

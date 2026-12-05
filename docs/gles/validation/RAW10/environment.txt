@@ -1,0 +1,11 @@
+date=2026-12-04T23:51:55Z
+host=Linux runtime-rqpbjlgeabtumlyi-56475dd9c-j6lff 6.8.0-1055-gke #61-Ubuntu SMP Tue May 26 22:57:42 UTC 2026 x86_64 GNU/Linux
+cmake=cmake version 3.31.6
+ninja=1.12.1
+java=openjdk version "21.0.13.1" 2026-11-17
+ndk=Pkg.Desc = Android NDK Pkg.Revision = 27.2.12479018 Pkg.BaseRevision = 27.2.12479018 Pkg.ReleaseName = r27c 
+sdk_platform=android-34
+build_tools=34.0.0
+glslang=Glslang Version: 11:15.2.0
+spirv_cross=(Debian package)
+source_commit=054d3b98d6ac637c7ac908952f83eaa39f7c07c2

@@ -322,7 +322,10 @@ public:
 	/// specular alpha.
 	bool Build_Vertex_Description(VertexPipelineDescription &description, std::string *refusal = NULL, bool staticLights = false) const;
 	/// The two constant blocks, packed to match the descriptions above.
-	void Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights = false) const;
+	/// `buildVertex`/`buildPixel` let a caller that knows the linked program skip a block it will
+	/// not upload.  The default builds both, which is what the SDL_GPU path uses.
+	void Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights = false,
+		bool buildVertex = true, bool buildPixel = true) const;
 	void Build_Pixel_Constants(SdlPixelConstants &pixel) const;
 	void Build_Water_Constants(const SdlPixelConstants &pixel, SdlWaterPixelConstants &water) const;
 	void Build_Water_Visual_Constants(const SdlWaterPixelConstants &water, SdlWaterVisualPixelConstants &visual) const;
@@ -392,6 +395,8 @@ public:
 	RenderResult GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX *matrix) override;
 	RenderResult SetViewport(const D3DVIEWPORT9 *viewport) override;
 	RenderResult GetViewport(D3DVIEWPORT9 *viewport) override;
+	RenderResult SetScissorRect(const D3DRECT *rect) override;
+	RenderResult GetScissorRect(D3DRECT *rect) override;
 	RenderResult SetMaterial(const D3DMATERIAL9 *material) override;
 	RenderResult SetLight(RenderUInt32 index, const D3DLIGHT9 *light) override;
 	RenderResult LightEnable(RenderUInt32 index, int enable) override;
@@ -570,6 +575,7 @@ protected:
 	RenderUInt32 SamplerStates[SAMPLER_COUNT][SAMPLER_STATE_COUNT];
 	D3DMATRIX Transforms[TRANSFORM_COUNT];
 	D3DVIEWPORT9 Viewport;
+	D3DRECT ScissorRect;
 	D3DMATERIAL9 Material;
 	struct TerrainLightPolicy {
 		bool Committed = false, Pixel = false;

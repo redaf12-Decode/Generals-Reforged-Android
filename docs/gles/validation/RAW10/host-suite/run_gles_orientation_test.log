@@ -1,0 +1,49 @@
+rotation   0  landscape/landscape  logical 800x600 -> drawable 2390x1077  canvas 2390x1077  placement 477,0,1436,1077
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation 180  landscape/landscape reversed  logical 800x600 -> drawable 2390x1077  canvas 2390x1077  placement 477,0,1436,1077
+    TOP-LEFT     -> BOTTOM-RIGHT  uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-LEFT   uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-RIGHT     uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-LEFT      uv 1.0,0.0
+rotation  90  landscape/portrait  logical 800x600 -> drawable 1200x2640  canvas 2640x1200  placement 520,0,1600,1200
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation 270  landscape/portrait other way  logical 800x600 -> drawable 1200x2640  canvas 2640x1200  placement 520,0,1600,1200
+    TOP-LEFT     -> BOTTOM-LEFT   uv 0.0,1.0
+    TOP-RIGHT    -> TOP-LEFT      uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-RIGHT  uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-RIGHT     uv 1.0,0.0
+rotation  90  portrait/landscape  logical 600x800 -> drawable 2390x1077  canvas 1077x2390  placement 0,477,1077,1436
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation   0  exact  logical 800x600 -> drawable 800x600  canvas 800x600  placement 0,0,800,600
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation   0  exact portrait  logical 600x800 -> drawable 600x800  canvas 600x800  placement 0,0,600,800
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation  90  letterboxed 90  logical 800x600 -> drawable 1080x1920  canvas 1920x1080  placement 240,0,1440,1080
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation 270  letterboxed 270  logical 800x600 -> drawable 1080x1920  canvas 1920x1080  placement 240,0,1440,1080
+    TOP-LEFT     -> BOTTOM-LEFT   uv 0.0,1.0
+    TOP-RIGHT    -> TOP-LEFT      uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-RIGHT  uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-RIGHT     uv 1.0,0.0
+OK 117 GLES orientation checks
+OK the four corner labels through all four quarter turns
+OK the source pins one rotation authority, its log, and the direct-path guard
+OK GLES orientation source checks

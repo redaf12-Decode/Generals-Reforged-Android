@@ -277,6 +277,32 @@ inline bool pair_samplers(std::string & hlsl)
 
 } // namespace sdl3target_detail
 
+namespace sdl3target_detail {
+
+// D3DCOLOR is BGRA in memory and every backend reads the vertex colour as a normalised byte4, so
+// the program swaps it back at the top of main.  The names are the ones locate_members found.
+inline bool swap_vertex_colours(std::string & hlsl, const std::string colours[2])
+{
+	if (colours[0].empty() && colours[1].empty()) {
+		return true;
+	}
+	static const char ENTRY[] = "main(Input input)\n{\n";
+	const size_t entry = hlsl.find(ENTRY);
+	if (entry == std::string::npos) {
+		return false;
+	}
+	std::string swaps;
+	for (int k = 0; k < 2; ++k) {
+		if (!colours[k].empty()) {
+			swaps += "    input." + colours[k] + " = input." + colours[k] + ".bgra;\n";
+		}
+	}
+	hlsl.insert(entry + sizeof(ENTRY) - 1, swaps);
+	return true;
+}
+
+} // namespace sdl3target_detail
+
 // Rewrites one generated D3D11 program for SDL3 GPU in place.  False, leaving hlsl in an unspecified
 // state, when the text holds something this does not know how to place.
 inline bool SDL3_Shader_Retarget(std::string & hlsl, bool vertex_stage)
@@ -294,22 +320,30 @@ inline bool SDL3_Shader_Retarget(std::string & hlsl, bool vertex_stage)
 	else if (!locate_members(hlsl, "Input", false, varying_colours)) {
 		return false;
 	}
+	return !vertex_stage || swap_vertex_colours(hlsl, attribute_colours);
+}
 
-	if (vertex_stage && (!attribute_colours[0].empty() || !attribute_colours[1].empty())) {
-		static const char ENTRY[] = "main(Input input)\n{\n";
-		const size_t entry = hlsl.find(ENTRY);
-		if (entry == std::string::npos) {
+// Rewrites one generated D3D11 program for the GLES backend.  GLES needs the same semantic
+// locations as SDL3 GPU - the fixed-function GLSL names its varyings and attributes by location,
+// so declaration order would link a program's fog to the pixel's third coordinate set - and the
+// same BGRA swap for vertex colours.  It does not need SDL's register spaces or its sampler-slot
+// pairing: glslang keeps the D3D11 register numbers as SPIR-V bindings and SPIRV-Cross combines the
+// separate texture and sampler declarations by those bindings.  Applying the SDL3-only rewrites
+// here would add descriptor-set assumptions GLES does not have and extra samplers the device's
+// stage table cannot name.
+inline bool Shader_Retarget_GLES(std::string & hlsl, bool vertex_stage)
+{
+	using namespace sdl3target_detail;
+	std::string attribute_colours[2], varying_colours[2];
+	if (vertex_stage) {
+		if (!locate_members(hlsl, "Input", true, attribute_colours) || !locate_members(hlsl, "Output", false, varying_colours)) {
 			return false;
 		}
-		std::string swaps;
-		for (int k = 0; k < 2; ++k) {
-			if (!attribute_colours[k].empty()) {
-				swaps += "    input." + attribute_colours[k] + " = input." + attribute_colours[k] + ".bgra;\n";
-			}
-		}
-		hlsl.insert(entry + sizeof(ENTRY) - 1, swaps);
 	}
-	return true;
+	else if (!locate_members(hlsl, "Input", false, varying_colours)) {
+		return false;
+	}
+	return !vertex_stage || swap_vertex_colours(hlsl, attribute_colours);
 }
 
 #endif

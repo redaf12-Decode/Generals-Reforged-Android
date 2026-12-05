@@ -139,6 +139,7 @@
     <string name="compat_label_vulkan_driver">Vulkan driver</string>
     <string name="compat_gpu_detecting">Detecting the graphics processor…</string>
     <string name="compat_gpu_unavailable">The graphics driver did not name this device\'s GPU.</string>
+    <string name="compat_gpu_unverified">The graphics driver could not be queried.</string>
     <string name="compat_gpu_refresh">Detect again</string>
     <string name="compat_gpu_source_vulkan">Reported by the Vulkan driver</string>
     <string name="compat_gpu_source_gles">Reported by the OpenGL ES driver</string>
@@ -147,6 +148,11 @@
     <string name="compat_value_vulkan_absent">Not available</string>
     <string name="compat_value_vulkan_software">Software rendering on the CPU</string>
     <string name="compat_value_vulkan_software_version">Software rendering on the CPU (Vulkan %1$s)</string>
+    <!-- A probe that could not answer is not "Not available": the device was never asked. -->
+    <string name="compat_value_vulkan_probe_missing">Could not be checked: the GPU probe is missing from this build.</string>
+    <string name="compat_value_vulkan_instance_failed">Could not be checked: the Vulkan loader refused an instance.</string>
+    <string name="compat_value_vulkan_enumeration_failed">Could not be checked: the device list could not be read.</string>
+    <string name="compat_value_vulkan_unverified">Could not be checked.</string>
 
     <string name="setup_permission_title">Storage access needed</string>
     <string name="setup_permission_continue">Continue</string>
@@ -240,6 +246,11 @@
     <string name="compat_detail_vulkan_extensions_missing">%1$s does not support %2$s.</string>
     <string name="compat_detail_vulkan_features_missing">%1$s lacks %2$s.</string>
     <string name="compat_detail_vulkan_ok">%1$s reports Vulkan %2$s with the extensions and features the renderer needs.</string>
+    <!-- A probe that ran and could not answer: the reason, never a verdict on the device. -->
+    <string name="compat_detail_vulkan_probe_missing">Vulkan is present, but this build does not carry the GPU probe library, so the extensions and features the renderer needs are unconfirmed. Install the full build to check them.</string>
+    <string name="compat_detail_vulkan_instance_failed">The Vulkan loader refused to create an instance (%1$s), so the driver\'s extensions and features could not be read. This is not a verdict on the device.</string>
+    <string name="compat_detail_vulkan_enumeration_failed">The Vulkan loader could not list the physical devices (%1$s), so the extensions and features the renderer needs are unconfirmed.</string>
+    <string name="compat_detail_vulkan_probe_failed">The GPU probe failed (%1$s), so the extensions and features the renderer needs are unconfirmed.</string>
     <string name="compat_detail_emulator">This looks like an emulator. Graphics behaviour on an emulator is not the same as on a phone, so compatibility is not claimed.</string>
 
     <!-- Log viewer and launcher hand-off messages. -->
@@ -399,10 +410,11 @@
     <string name="graphics_title">Renderer</string>
     <string name="help_graphics_title">Graphics backend</string>
     <string name="help_graphics_body">Both Vulkan and OpenGL ES are built into the game. The selected backend is used the next time the game starts.</string>
-    <string name="graphics_backend_body">Choose the backend the game renders with. Vulkan is the default. A change applies the next time the game starts.</string>
+    <string name="graphics_backend_body">The backend is chosen when the APK is built. This build contains one renderer.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_restart_note">A change applies the next time the game starts. A running game keeps the renderer it made.</string>
+    <string name="graphics_backend_capability">This APK contains only the %1$s renderer. It is fixed at build time and cannot be switched at runtime.</string>
+    <string name="graphics_restart_note">The renderer is fixed by this build; no restart can switch it.</string>
 
     <string name="graphics_resolution_title">Render resolution</string>
     <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>
@@ -427,7 +439,7 @@
     <string name="graphics_resolution_uhd">3840 × 2160 — Ultra HD / 4K (16:9)</string>
 
     <string name="graphics_tests_title">Graphics tests</string>
-    <string name="graphics_tests_body">Each test starts that backend for real, draws a frame and presents it. A test never changes the backend the game uses: only the choice above does.</string>
+    <string name="graphics_tests_body">Each test starts the compiled backend for real, draws a frame and presents it. A test never changes the backend the game uses.</string>
     <string name="graphics_test_action_vulkan">Test Vulkan</string>
     <string name="graphics_test_action_gles">Test GLES</string>
     <string name="graphics_test_not_tested">Not tested yet</string>

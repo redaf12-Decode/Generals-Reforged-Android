@@ -90,6 +90,9 @@ public:
 	virtual UnsignedInt getHeight( void ) { return m_height; }		///< Returns the height of the display
 	virtual void setBitDepth( UnsignedInt bitDepth ) { m_bitDepth = bitDepth; }
 	virtual UnsignedInt getBitDepth( void ) { return m_bitDepth; }
+	/// Frames whose present the device accepted, as far as this display tracks them.  Zero
+	/// means "not tracked here", not "none presented"; it is not proof a picture is visible.
+	virtual UnsignedInt getPresentedFrameCount( void ) { return 0; }
 	virtual void setWindowed( Bool windowed ) { m_windowed = windowed; }  ///< set windowd/fullscreen flag
 	virtual Bool getWindowed( void ) { return m_windowed; }				///< return widowed/fullscreen flag
 	virtual Bool setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed );	///<sets screen resolution/mode

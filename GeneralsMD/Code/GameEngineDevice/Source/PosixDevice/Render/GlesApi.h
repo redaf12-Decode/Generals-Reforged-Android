@@ -73,6 +73,10 @@ typedef void GLvoid;
 #define GL_DST_COLOR 0x0306
 #define GL_ONE_MINUS_DST_COLOR 0x0307
 #define GL_SRC_ALPHA_SATURATE 0x0308
+#define GL_CONSTANT_COLOR 0x8001
+#define GL_ONE_MINUS_CONSTANT_COLOR 0x8002
+#define GL_CONSTANT_ALPHA 0x8003
+#define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
 
 #define GL_FUNC_ADD 0x8006
 #define GL_FUNC_SUBTRACT 0x800A
@@ -121,6 +125,9 @@ typedef void GLvoid;
 #define GL_TEXTURE_COMPARE_MODE 0x884C
 #define GL_TEXTURE_COMPARE_FUNC 0x884D
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#define GL_TEXTURE_MIN_LOD 0x813A
+#define GL_TEXTURE_MAX_LOD 0x813B
+#define GL_TEXTURE_LOD_BIAS 0x8501
 
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_TEXTURE_3D 0x806F
@@ -128,8 +135,18 @@ typedef void GLvoid;
 #define GL_TEXTURE_CUBE_MAP_POSITIVE_X 0x8515
 #define GL_TEXTURE0 0x84C0
 
+#define GL_TEXTURE_MAX_LEVEL 0x813D
+#define GL_TEXTURE_SWIZZLE_R 0x8E42
+#define GL_TEXTURE_SWIZZLE_G 0x8E43
+#define GL_TEXTURE_SWIZZLE_B 0x8E44
+#define GL_TEXTURE_SWIZZLE_A 0x8E45
 #define GL_UNPACK_ALIGNMENT 0x0CF5
 #define GL_PACK_ALIGNMENT 0x0D05
+#define GL_VIEWPORT 0x0BA2
+#define GL_RED_BITS 0x0D52
+#define GL_GREEN_BITS 0x0D53
+#define GL_BLUE_BITS 0x0D54
+#define GL_ALPHA_BITS 0x0D55
 
 #define GL_RGBA 0x1908
 #define GL_RGB 0x1907
@@ -141,7 +158,11 @@ typedef void GLvoid;
 #define GL_RGB565 0x8D62
 #define GL_RGBA4 0x8056
 #define GL_R8 0x8229
+#define GL_RG 0x8227
 #define GL_RG8 0x822B
+#define GL_GREEN 0x1904
+#define GL_BLUE 0x1905
+#define GL_ALPHA 0x1906
 #define GL_R16F 0x822D
 #define GL_RG16F 0x822F
 #define GL_RGBA16F 0x881A
@@ -208,11 +229,22 @@ typedef void GLvoid;
 #define GL_MAX_CUBE_MAP_TEXTURE_SIZE 0x851C
 #define GL_MAX_VERTEX_ATTRIBS 0x8869
 #define GL_MAX_TEXTURE_IMAGE_UNITS 0x8872
+#define GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS 0x8B4C
 #define GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS 0x8B4D
 #define GL_MAX_RENDERBUFFER_SIZE 0x84E8
 #define GL_RED 0x1903
+#define GL_MAX_UNIFORM_BLOCK_SIZE 0x8A30
 #define GL_MAX_UNIFORM_BUFFER_BINDINGS 0x8A2F
 #define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
+#define GL_MAX_DRAW_BUFFERS 0x8824
+#define GL_MAX_SAMPLES 0x8D57
+#define GL_SAMPLES 0x80A9
+#define GL_DEPTH_BITS 0x0D56
+#define GL_STENCIL_BITS 0x0D57
+#define GL_NUM_COMPRESSED_TEXTURE_FORMATS 0x86A2
+#define GL_COMPRESSED_TEXTURE_FORMATS 0x86A3
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#define GL_CLAMP_TO_BORDER_EXT 0x812D
 
 #define GL_VENDOR 0x1F00
 #define GL_RENDERER 0x1F01
@@ -237,6 +269,7 @@ struct GlesApi
         // State
         void (*GetIntegerv)(GLenum, GLint *);
         const GLubyte *(*GetString)(GLenum);
+        const GLubyte *(*GetStringi)(GLenum, GLuint);
         GLenum (*GetError)(void);
         void (*Enable)(GLenum);
         void (*Disable)(GLenum);
@@ -320,6 +353,17 @@ struct GlesApi
         void (*TexParameterfv)(GLenum, GLenum, const GLfloat *);
         void (*DeleteTextures)(GLsizei, const GLuint *);
         void (*GenerateMipmap)(GLenum);
+
+        // Sampler objects: core in GLES 3.0, so every context the renderer asks for has them.  The
+        // filters and wrap modes are sampler state, which is what lets two textures share one set and
+        // one texture be sampled two ways; a driver that did not export these could not give an ES 3.1
+        // context, so they are required rather than optional.
+        void (*GenSamplers)(GLsizei, GLuint *);
+        void (*DeleteSamplers)(GLsizei, const GLuint *);
+        void (*BindSampler)(GLuint, GLuint);
+        void (*SamplerParameteri)(GLuint, GLenum, GLint);
+        void (*SamplerParameterf)(GLuint, GLenum, GLfloat);
+        void (*SamplerParameterfv)(GLuint, GLenum, const GLfloat *);
 
         // Framebuffers
         void (*GenFramebuffers)(GLsizei, GLuint *);

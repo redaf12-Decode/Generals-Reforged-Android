@@ -1,0 +1,9 @@
+== every transcribed engine program for the GLES target
+OK 2 engine vertex and 14 engine pixel programs
+== the GLES target does not use SDL3's register spaces or sampler plan
+== the device finds the block the engine pixel programs declare
+== the program report names the engine shader and the refused reason
+== every generated HLSL program compiles to SPIR-V, translates, and compiles as GLSL ES 3.10
+OK 17 engine programs compiled, translated and compiled again
+== the flat variant keeps its interpolation through SPIRV-Cross
+OK an invalid program is refused with a diagnostic

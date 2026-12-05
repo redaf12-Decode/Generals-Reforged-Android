@@ -13,11 +13,11 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.Display;
 import android.view.SurfaceHolder;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
-import org.libsdl.app.SDLActivity;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -53,7 +53,7 @@ import java.lang.ref.WeakReference;
  * SDL must see the old state), and SDL keeps ownership of the surface, input dispatch and the
  * native shutdown in {@code SDLActivity.onDestroy}.
  */
-public class NativeActivity extends SDLActivity {
+public class NativeActivity extends GeneralsSdlActivity {
 
     private static final String TAG = "GeneralsAndroid";
 
@@ -93,12 +93,6 @@ public class NativeActivity extends SDLActivity {
      */
     private String runId = "";
 
-    /**
-     * The moment the player pressed Play, on the same monotonic clock the launcher uses
-     * ({@link SystemClock#elapsedRealtimeNanos()}), so every stage can be reported as a duration
-     * since the press.  Zero when the activity was not started by the launcher.
-     */
-    private long launchNanos;
 
     /** The previous timing mark, for each stage's own duration. */
     private long lastMarkNanos;
@@ -160,6 +154,9 @@ public class NativeActivity extends SDLActivity {
         // unavailable.  /proc/self/exe and HOME are not useful on Android; these paths come from
         // the application's own context, not from a guess.
         applyNativeStorageEnvironment();
+        final String backendDiagnostic = GraphicsSettings.backendDiagnostic(this);
+        journal(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
+        startupMark(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
 
         super.onCreate(savedInstanceState);
         if (mBrokenLibraries) {
@@ -173,6 +170,7 @@ public class NativeActivity extends SDLActivity {
         }
         journal(GameRunJournal.ACTIVITY_CREATE, "native_library_dir="
                 + getApplicationInfo().nativeLibraryDir);
+        logOrientation("create");
 
         // One engine per process: the engine keeps its state in globals and takes a process-wide
         // lock file. singleTop makes the system deliver a second start to onNewIntent, so this is
@@ -315,10 +313,42 @@ public class NativeActivity extends SDLActivity {
             // path before SDL_CreateWindow; the game never re-reads it, so a session cannot change
             // its backend.  The probe variable is cleared here: this activity runs the game, never
             // a test, even if the process was last used for one.
+            // The stored preference is diagnostic only; the compiled renderer is what starts.
+            final String requestedBackend = GraphicsSettings.requestedBackend(this);
             final String graphicsBackend = GraphicsSettings.backend(this);
             Os.setenv("ZH_GRAPHICS_BACKEND", graphicsBackend, true);
+            Os.setenv("ZH_GRAPHICS_BACKEND_REQUESTED", requestedBackend, true);
             Os.unsetenv("ZH_GRAPHICS_PROBE");
-            Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend);
+            Log.i(TAG, "NATIVE_ENV: ZH_GRAPHICS_BACKEND=" + graphicsBackend
+                    + " requested=" + requestedBackend
+                    + " compiled=" + GraphicsSettings.compiledBackend());
+            // Opt-in GLES diagnostic record for a device capture:
+            //   adb shell am start -n com.ports.zerohourreforged/.NativeActivity
+            //       --ez gles_diagnostics true --ei gles_diagnostics_frames 30
+            // Native code never enables it by itself; a normal play session is unaffected.
+            Intent launch = getIntent();
+            if (launch != null && launch.getBooleanExtra("gles_diagnostics", false)) {
+                final int frames = launch.getIntExtra("gles_diagnostics_frames", 60);
+                Os.setenv("ZH_GLES_DIAGNOSTICS", "1", true);
+                Os.setenv("ZH_GLES_DIAGNOSTICS_FRAMES", Integer.toString(frames > 0 ? frames : 60), true);
+                Log.i(TAG, "NATIVE_ENV: ZH_GLES_DIAGNOSTICS=1 frames=" + (frames > 0 ? frames : 60));
+            } else {
+                Os.unsetenv("ZH_GLES_DIAGNOSTICS");
+                Os.unsetenv("ZH_GLES_DIAGNOSTICS_FRAMES");
+            }
+            // Opt-in GLES profiler for the same kind of capture:
+            //   adb shell am start -n com.ports.zerohourreforged/.NativeActivity --ez gles_profile true
+            // The record above prints the state of one frame; this one prints where each window's
+            // time went, every two seconds, and needs no second run to be read against it.  Android
+            // has no environment for a player to set, so without this extra the profiler could only
+            // ever run on a desktop - which is why a device capture could not answer "is the loop
+            // slow, or was that the map load".
+            if (launch != null && launch.getBooleanExtra("gles_profile", false)) {
+                Os.setenv("ZH_GLES_PROFILE", "1", true);
+                Log.i(TAG, "NATIVE_ENV: ZH_GLES_PROFILE=1");
+            } else {
+                Os.unsetenv("ZH_GLES_PROFILE");
+            }
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);
@@ -434,34 +464,6 @@ public class NativeActivity extends SDLActivity {
      */
     public String getRunId() {
         return runId;
-    }
-
-    /**
-     * The monotonic time of the Play press ({@link SystemClock#elapsedRealtimeNanos()}), so the
-     * native start-up can report every stage as a duration since the press.  Zero when unknown.
-     */
-    public long getLaunchElapsedNanos() {
-        return launchNanos;
-    }
-
-    /**
-     * The application's own external files directory, for the native start-up.  It is where the
-     * APK overlay is extracted and where application-owned working files live; it is never the game
-     * installation.  Null when Android does not provide it, which the native side reports.
-     */
-    public String getAppStoragePath() {
-        String path = GameBootstrap.appStoragePath(this);
-        return path != null ? path : "";
-    }
-
-    /**
-     * The engine's user-data directory, {@code <shared storage>/zerohourReforged}.  The native
-     * start-up puts it in {@code ZH_USER_DATA_DIR}; the logical spelling the engine sees is
-     * {@code 0/zerohourReforged}.
-     */
-    public String getUserDataPath() {
-        String path = GameBootstrap.userDataPath(this);
-        return path != null ? path : "";
     }
 
     // --- Lifecycle ------------------------------------------------------------------------
@@ -617,6 +619,33 @@ public class NativeActivity extends SDLActivity {
         // rather than a recreation: the surface SDL draws into is kept, and only the window's
         // immersive mode has to be re-applied.
         hideSystemUI();
+        logOrientation("configuration_changed");
+    }
+
+    /**
+     * Logs the orientation contract at the Android end, naming the API behind every value so the
+     * line can be read next to the native {@code GlesDevice9: surface ...} line: what the activity
+     * asked for, what configuration Android actually gave it, the display's rotation, and the
+     * panel's natural size.  This decides nothing - it is the evidence the GLES rotation audit
+     * needs to tell an Android-side turn from a renderer-side one.
+     */
+    private void logOrientation(String when) {
+        try {
+            final Display display = getDisplay();
+            final Configuration configuration = getResources().getConfiguration();
+            final int rotation = display != null ? display.getRotation() : -1;
+            final Display.Mode mode = display != null ? display.getMode() : null;
+            final String natural = mode != null
+                    ? mode.getPhysicalWidth() + "x" + mode.getPhysicalHeight() : "?";
+            Log.i(TAG, "orientation@" + when
+                    + " requested=" + getRequestedOrientation() + "(getRequestedOrientation)"
+                    + " configured=" + configuration.orientation + "(Configuration.orientation)"
+                    + " display_rotation=" + rotation + "(Display.getRotation)"
+                    + " natural=" + natural + "(Display.Mode physical)");
+        } catch (RuntimeException failure) {
+            // Evidence, not a dependency: a device that cannot answer must not stop the game.
+            Log.w(TAG, "orientation@" + when + " unavailable: " + failure);
+        }
     }
 
     // --- Audio focus ----------------------------------------------------------------------

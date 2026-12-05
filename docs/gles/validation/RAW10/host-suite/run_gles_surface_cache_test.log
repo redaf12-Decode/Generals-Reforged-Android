@@ -1,0 +1,4 @@
+OK 34 surface-cache checks
+OK a frame's draws share one read; an event or a recreation reads again
+OK the per-draw surface query is gone and every invalidation path is wired
+OK GLES surface-cache source checks

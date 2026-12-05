@@ -1,0 +1,169 @@
+name: Prepare Android build
+description: >-
+  Restore, or install and save, the reusable parts of an Android build: the SDK/NDK, the vendored
+  third-party sources and the ccache directory.  The production build and the warm-cache workflow
+  both call this action, so they write and read the same keys and a warm run is a real head start.
+
+inputs:
+  renderer-backend:
+    description: VULKAN or GLES. Only the ccache key depends on it.
+    required: true
+  ndk-version:
+    description: Exact NDK package version, for example 27.2.12479018.
+    required: true
+  android-api:
+    description: Android platform API level, for example 34.
+    required: true
+  build-tools-version:
+    description: Android build-tools version, for example 34.0.0.
+    required: true
+  android-abi:
+    description: Target ABI, used in the ccache key.
+    required: false
+    default: arm64-v8a
+  ccache-max-size:
+    description: Maximum ccache size.
+    required: false
+    default: 3G
+  with-sdk:
+    description: Restore/install the Android SDK and NDK.
+    required: false
+    default: "true"
+  with-ccache:
+    description: Restore the compiler cache.
+    required: false
+    default: "true"
+  with-vendor:
+    description: Restore or fetch the vendored third-party sources.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # First, because vendor.sh needs curl/unzip/patch and the CMake build needs ninja and ccache.
+    - name: Install host build tools
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential \
+          ccache \
+          git \
+          curl \
+          wget \
+          unzip \
+          zip \
+          xz-utils \
+          bzip2 \
+          patch \
+          python3 \
+          pkg-config \
+          ninja-build \
+          glslang-tools \
+          spirv-cross \
+          file
+
+    # The SDK cache is one archive for the cmdline-tools, the platform, build-tools and the NDK.
+    # It is keyed by the exact versions, so bumping one of them creates a new cache instead of
+    # restoring a tree that cannot build the current target.
+    - name: Restore Android SDK and NDK
+      id: sdk-cache
+      if: inputs.with-sdk == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/android-sdk
+        key: android-sdk-${{ runner.os }}-ndk${{ inputs.ndk-version }}-api${{ inputs.android-api }}-bt${{ inputs.build-tools-version }}-v1
+
+    - name: Install Android SDK and NDK
+      if: inputs.with-sdk == 'true' && steps.sdk-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        SDK_ROOT="${RUNNER_TEMP}/android-sdk"
+        mkdir -p "${SDK_ROOT}/cmdline-tools"
+        curl -fsSL -o /tmp/cmdline-tools.zip \
+          https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+        unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+        mv /tmp/cmdline-tools/cmdline-tools "${SDK_ROOT}/cmdline-tools/latest"
+
+        SDKM="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+        yes | "${SDKM}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+        "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
+          "platform-tools" \
+          "platforms;android-${{ inputs.android-api }}" \
+          "build-tools;${{ inputs.build-tools-version }}" \
+          "ndk;${{ inputs.ndk-version }}"
+
+        NDK_ROOT="${SDK_ROOT}/ndk/${{ inputs.ndk-version }}"
+        test -d "${SDK_ROOT}/platforms/android-${{ inputs.android-api }}"
+        test -d "${SDK_ROOT}/build-tools/${{ inputs.build-tools-version }}"
+        test -d "${NDK_ROOT}"
+
+    - name: Export Android toolchain
+      if: inputs.with-sdk == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        SDK_ROOT="${RUNNER_TEMP}/android-sdk"
+        NDK_ROOT="${SDK_ROOT}/ndk/${{ inputs.ndk-version }}"
+        CLANG="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${{ inputs.android-api }}-clang"
+        test -x "${CLANG}"
+        {
+          echo "ANDROID_HOME=${SDK_ROOT}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+          echo "ANDROID_NDK_HOME=${NDK_ROOT}"
+        } >> "${GITHUB_ENV}"
+        echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "${GITHUB_PATH}"
+        echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
+
+    # vendor.sh downloads and patches the exact sources CMakeLists.txt expects (SDL3, FFmpeg,
+    # mbedTLS, ...).  The key covers the script and the fork's patches, so an edited download or a
+    # new patch is a cache miss rather than a stale tree.
+    - name: Restore vendored dependencies
+      id: vendor-cache
+      if: inputs.with-vendor == 'true'
+      uses: actions/cache@v4
+      with:
+        path: GeneralsMD/Code/Libraries/Source
+        key: android-vendor-${{ runner.os }}-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/Tools/ffmpeg-build-android.sh', 'GeneralsMD/Code/Libraries/Source/*.patch') }}
+
+    - name: Fetch and prepare project dependencies
+      if: inputs.with-vendor == 'true' && steps.vendor-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        chmod +x GeneralsMD/Code/Tools/vendor.sh
+        GeneralsMD/Code/Tools/vendor.sh
+        test -f GeneralsMD/Code/Libraries/Source/SDL3/CMakeLists.txt
+        test -f GeneralsMD/Code/Libraries/Source/FFmpeg/ffmpeg-8.1.2.tar.xz
+        test -f GeneralsMD/Code/Libraries/Source/miniaudio/miniaudio.c
+        test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
+
+    - name: Restore compiler cache
+      id: ccache-cache
+      if: inputs.with-ccache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ccache
+        key: ccache-android-${{ inputs.renderer-backend }}-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
+        restore-keys: |
+          ccache-android-${{ inputs.renderer-backend }}-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-
+
+    - name: Prepare compiler cache
+      if: inputs.with-ccache == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export CCACHE_DIR="${HOME}/.cache/ccache"
+        export CCACHE_MAXSIZE="${{ inputs.ccache-max-size }}"
+        export CCACHE_COMPILERCHECK=content
+        mkdir -p "${CCACHE_DIR}"
+        ccache --version
+        ccache --show-config
+        {
+          echo "CCACHE_DIR=${CCACHE_DIR}"
+          echo "CCACHE_MAXSIZE=${CCACHE_MAXSIZE}"
+          echo "CCACHE_COMPILERCHECK=${CCACHE_COMPILERCHECK}"
+        } >> "${GITHUB_ENV}"

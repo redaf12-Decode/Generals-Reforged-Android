@@ -1,0 +1,4 @@
+OK 91 GLES surface checks
+OK the four orientations and the rotated viewport/scissor rules
+OK the source pins the EGL format, display orientation, rotation and Present guards
+OK GLES surface source checks

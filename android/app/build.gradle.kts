@@ -33,6 +33,11 @@ android {
         // workflow passes the commit in, and an unset value says so rather than guessing.
         val sourceCommit = System.getenv("ZH_SOURCE_COMMIT") ?: "unknown"
         buildConfigField("String", "SOURCE_COMMIT", "\"${sourceCommit}\"")
+        // The renderer this APK's native library was built with.  A GLES-only APK has no Vulkan
+        // device in libgenerals.so, so the launcher must not offer one as the default.
+        val rendererBackend = (System.getenv("ZH_RENDERER_BACKEND") ?: "VULKAN").lowercase()
+        buildConfigField("String", "DEFAULT_GRAPHICS_BACKEND",
+            "\"${if (rendererBackend == "gles") "gles" else "vulkan"}\"")
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())
@@ -151,6 +156,14 @@ kotlin {
 // inferred from the JVM's working directory.
 tasks.withType<Test>().configureEach {
     systemProperty("zerohour.module.dir", projectDir.absolutePath)
+    // One JVM per test class.  Robolectric isolates each class in its own sandbox but keeps them in
+    // one process, and a Compose test that ends while a frame is still being awaited leaves the
+    // shared frame clock non-idle: the Compose classes that run last in a full run then time out
+    // ("Compose did not get idle after N attempts in 60 SECONDS") on a run that is otherwise green.
+    // It reproduces roughly once in four full runs and never when those classes run alone, which is
+    // what points at shared process state rather than at those classes.  A fork per class costs a
+    // few seconds each and removes the state they share.
+    forkEvery = 1
 }
 
 dependencies {

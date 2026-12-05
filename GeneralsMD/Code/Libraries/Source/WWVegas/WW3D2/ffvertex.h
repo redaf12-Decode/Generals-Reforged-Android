@@ -102,10 +102,19 @@ struct VertexPipelineDescription
 	bool LightingEnabled;
 	bool SpecularEnabled;
 
+	// D3DRS_SHADEMODE: D3DSHADE_GOURAUD (smooth interpolation) or D3DSHADE_FLAT (provoking-vertex
+	// colour).  Written into the program key so flat and Gouraud draws get separate cache entries.
+	bool FlatShading = false;
+
+	// D3DRS_NORMALIZENORMALS.  False leaves the inverse-transpose normal at its transformed
+	// length, as D3D9 does; true normalizes it before every lighting dot product.  Read only by a
+	// lit program with a vertex normal.
+	bool NormalizeNormals = false;
+
 	// D3DRS_LOCALVIEWER, whose Direct3D 9 default is TRUE and which the engine never turns off: the
 	// specular halfway vector is taken towards the vertex's own direction to the eye rather than the
-	// fixed (0, 0, 1).  Only a lit, specular program reads it.  Initialised here for a caller that fills
-	// the rest field by field.
+	// fixed (0, 0, -1) measured from Windows D3D9.  Only a lit, specular program reads it.
+	// Initialised here for a caller that fills the rest field by field.
 	bool LocalViewer = false;
 
 	// D3DRS_COLORVERTEX.  With it off the vertex colour is ignored whatever the material sources
@@ -130,6 +139,10 @@ struct VertexPipelineDescription
 	// D3DRS_FOGVERTEXMODE: D3DFOG_LINEAR, D3DFOG_EXP or D3DFOG_EXP2.  D3DFOG_NONE with the fog
 	// enabled is table fog, which is the pixel half's business and not this one's.
 	FixedFunctionValue FogVertexMode;
+
+	// D3DRS_RANGEFOGENABLE: camera-space distance rather than the depth along the camera z axis.
+	// Read only when FogEnabled is true.
+	bool RangeFog = false;
 
 	// An unlit draw whose normal is not a normal: the sorted smoke billboards put the glow of the
 	// fires near them there, and the program hands it on in the specular colour, which an unlit draw
@@ -164,7 +177,9 @@ enum VertexShaderTarget
 {
 	VERTEX_SHADER_TARGET_D3D9,
 	VERTEX_SHADER_TARGET_D3D11,
-	VERTEX_SHADER_TARGET_SDL3_GPU
+	VERTEX_SHADER_TARGET_SDL3_GPU,
+	// D3D11 text with semantic locations and, for a vertex program, the BGRA colour swap, for GLES.
+	VERTEX_SHADER_TARGET_GLES
 };
 
 bool VertexShader_Generate(const VertexPipelineDescription & description,

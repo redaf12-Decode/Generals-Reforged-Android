@@ -227,6 +227,24 @@ endif()
 # friends call DebugLog(), which only exists in gameengine - every leaf test exe then
 # fails to link.  The WW libraries' own chatter is not what we are after anyway.
 option(RELEASE_DEBUG_LOGGING "Write the startup debug log in Release builds" ON)
+
+# Which renderer the Android/POSIX build links.  The default keeps the existing SDL_GPU/Vulkan
+# renderer exactly as it was; GLES selects a separate static backend that compiles no SdlGpu* source
+# and links no Vulkan system library.  This is a build-time choice, not a runtime fallback: an APK
+# built with GLES cannot fall back to Vulkan, and the Vulkan build cannot fall back to GLES.
+set(ANDROID_RENDERER_BACKEND "VULKAN" CACHE STRING "Renderer backend: VULKAN (SDL_GPU) or GLES (native OpenGL ES 3.1)")
+set_property(CACHE ANDROID_RENDERER_BACKEND PROPERTY STRINGS VULKAN GLES)
+string(TOUPPER "${ANDROID_RENDERER_BACKEND}" ANDROID_RENDERER_BACKEND)
+if(NOT ANDROID_RENDERER_BACKEND STREQUAL "VULKAN" AND NOT ANDROID_RENDERER_BACKEND STREQUAL "GLES")
+  message(FATAL_ERROR "ANDROID_RENDERER_BACKEND must be VULKAN or GLES, not '${ANDROID_RENDERER_BACKEND}'")
+endif()
+set(ZH_RENDERER_GLES_ONLY FALSE)
+if(ANDROID_RENDERER_BACKEND STREQUAL "GLES")
+  set(ZH_RENDERER_GLES_ONLY TRUE)
+  message(STATUS "Renderer backend: GLES (native OpenGL ES; SDL_GPU/Vulkan source excluded)")
+else()
+  message(STATUS "Renderer backend: VULKAN (SDL_GPU)")
+endif()
 if(MSVC)
   # /permissive- is off on purpose: this is 2003-era code and templates here rely on
   # pre-two-phase-lookup name binding (simplevec.h et al).
@@ -956,9 +974,9 @@ if(ZH_PLATFORM_POSIX)
   # GPU (the renderer - Metal on macOS, Vulkan on Linux) and dialog (the first launch's folder chooser,
   # PosixMain.cpp: NSOpenPanel on macOS, the portal or zenity on Linux; with it off, SDL answers every
   # dialog at once with "not built with dialog support", and the chooser quit before showing anything).
-  # Off: audio (miniaudio has that job), render (SDL's 2D renderer; D4 uses the GPU API directly),
-  # camera, haptic, hidapi, power, sensor and tray, and the OpenGL/GLES video drivers, which
-  # the GPU API does not use.  Tests, examples and install are off.
+  # Off: audio (miniaudio has that job), render (SDL's 2D renderer), camera, haptic, hidapi, power,
+  # sensor and tray.  The GL/GLES video driver is on for the GLES backend and off for the SDL_GPU
+  # one, which does not use it.  Tests, examples and install are off.
   #
   # Joystick is the exception and is decided below: SDL_INIT_GAMEPAD (what the Android input layer
   # initialises) is compiled only when the joystick subsystem is, and SDL_Init answers a request for
@@ -970,14 +988,26 @@ if(ZH_PLATFORM_POSIX)
                    SDL_SENSOR SDL_TRAY)
     set(${_sdl_off} OFF CACHE BOOL "" FORCE)
   endforeach()
-  foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_GPU SDL_DIALOG)
+  foreach(_sdl_on SDL_STATIC SDL_VIDEO SDL_DIALOG)
     set(${_sdl_on} ON CACHE BOOL "" FORCE)
   endforeach()
+  # A GLES-only build does not need SDL's GPU API or its Vulkan backend.  The headers remain
+  # available for the backend-neutral types, but no SDL_GPU object is linked and no Vulkan loader
+  # is required.  The Vulkan build keeps both exactly as before.
+  if(ZH_RENDERER_GLES_ONLY)
+    set(SDL_GPU OFF CACHE BOOL "" FORCE)
+    # SDL's video layer has a Vulkan surface path independent of SDL_GPU.  The GLES build never
+    # uses it, so leave it out rather than carry a dormant Vulkan loader path in libSDL3.
+    set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
+  else()
+    set(SDL_GPU ON CACHE BOOL "" FORCE)
+    set(SDL_VULKAN ON CACHE BOOL "" FORCE)
+  endif()
   # The GLES backend renders through an SDL OpenGL ES context, so SDL's GL/EGL video support is on
   # too (it was off while SDL_GPU was the only renderer).  Android asks SDL for GLES and EGL; the
   # desktop GLES backend asks for desktop GL, which SDL maps to its GLX/EGL path.  SDL links the
   # platform's own EGL/GLES, never a private copy.
-  if(ZH_PLATFORM_ANDROID)
+  if(ZH_PLATFORM_ANDROID OR ZH_RENDERER_GLES_ONLY)
     set(SDL_OPENGLES ON CACHE BOOL "" FORCE)
     set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
   else()
@@ -990,6 +1020,11 @@ if(ZH_PLATFORM_POSIX)
     set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
   else()
     set(SDL_JOYSTICK OFF CACHE BOOL "" FORCE)
+  endif()
+  if(ZH_RENDERER_GLES_ONLY)
+    message(STATUS "SDL backend: SDL_GPU=OFF SDL_VULKAN=OFF SDL_OPENGLES=ON")
+  else()
+    message(STATUS "SDL backend: SDL_GPU=ON SDL_VULKAN=ON SDL_OPENGLES=OFF")
   endif()
   add_subdirectory(${LIBSRC}/SDL3 ${CMAKE_CURRENT_BINARY_DIR}/SDL3)
 
@@ -1133,17 +1168,32 @@ if(ZH_PLATFORM_POSIX)
   # SDL_shadercross is one C file, built here rather than through its own CMakeLists, whose vendored
   # mode insists on DXC's source even with DXC off.  No SDL_SHADERCROSS_DXC: it takes the SPIR-V glslang
   # wrote.  DXIL (and so DXC) is not used.
-  add_library(sdl3_shadercross STATIC ${LIBSRC}/SDL_shadercross/src/SDL_shadercross.c)
-  target_include_directories(sdl3_shadercross PUBLIC ${LIBSRC}/SDL_shadercross/include)
-  target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    add_library(sdl3_shadercross STATIC ${LIBSRC}/SDL_shadercross/src/SDL_shadercross.c)
+    target_include_directories(sdl3_shadercross PUBLIC ${LIBSRC}/SDL_shadercross/include)
+    target_link_libraries(sdl3_shadercross PUBLIC SDL3::SDL3-static PRIVATE spirv-cross-c)
+  endif()
 
   # HLSL to SPIR-V to what a device takes, behind the one function that names the HLSL front end.
-  add_library(sdl3shadercompile STATIC ${WW}/WW3D2/sdl3shadercompile.cpp ${WW}/WW3D2/sdl3storage.cpp)
+  # sdl3storage.cpp is the SDL_GPU storage-buffer shader path and is not part of GLES at all.
+  set(SDL3SHADERCOMPILE_SOURCES ${WW}/WW3D2/sdl3shadercompile.cpp)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    list(APPEND SDL3SHADERCOMPILE_SOURCES ${WW}/WW3D2/sdl3storage.cpp)
+  endif()
+  add_library(sdl3shadercompile STATIC ${SDL3SHADERCOMPILE_SOURCES})
   target_include_directories(sdl3shadercompile PUBLIC ${WW}/WW3D2)
-  # spirv-cross-c: the GLES backend translates the engine's SPIR-V to GLSL ES through SPIRV-Cross's
-  # GLSL backend (SDL3_Translate_SPIRV_To_GLSL_ES).  The GLSL emitter is enabled above.
-  target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
-    PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  if(ZH_RENDERER_GLES_ONLY)
+    # The GLES backend uses the same HLSL front end and SPIRV-Cross GLSL emitter, but none of the
+    # SDL_GPU shader object path.  The source compiles that path out under this define, and the
+    # target must not link SDL_shadercross or any SDL_GPU object.
+    target_compile_definitions(sdl3shadercompile PUBLIC ZH_RENDERER_GLES_ONLY=1)
+    target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
+      PRIVATE glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  else()
+    # spirv-cross-c: the Vulkan backend translates through SPIRV-Cross and SDL_shadercross.
+    target_link_libraries(sdl3shadercompile PUBLIC SDL3::SDL3-static
+      PRIVATE sdl3_shadercross glslang::glslang glslang::glslang-default-resource-limits spirv-cross-c)
+  endif()
 
 endif()
 
@@ -1580,6 +1630,7 @@ endif()
 # probe included, so a change that breaks the renderer off Windows fails the Mac build.
 if(ZH_PLATFORM_POSIX)
   set(ZH_POSIX_D3D9_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include/Platform/PosixD3D9)
+  set(ZH_POSIX_RENDER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
 
   # ---- d3dx9runtime: the same library name as Windows's, with d3dx9posix.cpp's bodies ---------------
   # d3dx9posix_texture.cpp is phase A2's texture helpers, d3dx9posix.cpp the rest.
@@ -1591,7 +1642,7 @@ if(ZH_PLATFORM_POSIX)
     # The texture helpers are CPU work over the device's own images (PosixImageOps), so they see
     # the device's headers - privately: nothing else outside the device does.
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
-  target_link_libraries(d3dx9runtime PRIVATE posixd3d9)
+  target_link_libraries(d3dx9runtime PRIVATE d3d9_backend)
 
   # The matrix functions and the FVF size against independent answers, and the binding's contract;
   # the header says what it does not prove.
@@ -1609,8 +1660,10 @@ if(ZH_PLATFORM_POSIX)
   target_link_libraries(d3dx_assemble_stub_selfcheck PRIVATE d3dx9runtime)
   add_test(NAME d3dx_assemble_stub_selfcheck COMMAND d3dx_assemble_stub_selfcheck)
 
-  # ---- posixd3d9: the device, in the place d3d9.lib has on Windows -----------------------------------
+  # ---- posixd3d9: the Vulkan/SDL_GPU device, in the place d3d9.lib has on Windows --------------------
   file(GLOB_RECURSE POSIXD3D9_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/*.cpp)
+  # Exclude GLES-only sources: they belong to gles_backend, not the Vulkan backend.
+  list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/Gles[A-Z][^/]*\\.cpp$")
   # Hazard clouds bridge the scene and SDL device; keep that bridge above the
   # D3D compatibility library so low-level device tests stay independent.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlHazardCloud[^/]*\\.cpp$")
@@ -1623,6 +1676,122 @@ if(ZH_PLATFORM_POSIX)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    # The build, not an environment value, is the renderer capability.  GraphicsBackend.cpp reads
+    # this define; a Vulkan-only library cannot be switched to GLES at run time.
+    target_compile_definitions(posixd3d9 PUBLIC ZH_RENDERER_VULKAN_ONLY=1 ANDROID_RENDERER_BACKEND=VULKAN)
+  endif()
+
+  # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
+  # A separate static library, selected at configure time.  Its sources are the GLES device and the
+  # backend-neutral Direct3D 9 front end only; the SDL_GPU files (SdlGpuFrame, SdlPipelineCache,
+  # SdlProgramCache, SdlResourceMirror, the post/sun-shadow/capture backends) are not compiled into it.
+  # The front-end files carry #ifdef ZH_RENDERER_GLES_ONLY around the few functions that used them, so
+  # the archive's undefined-symbol table contains no SDL_GPU or Vulkan entry point.
+  if(ZH_RENDERER_GLES_ONLY)
+    set(GLSE_BACKEND_SOURCES
+    ${ZH_POSIX_RENDER_DIR}/GlesApi.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCapabilities.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesContext.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDevice9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDiagnostics.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesDirect3D9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesMilestones.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProbe2D.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProgramKey.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProgramText.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesResources.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesShaders.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesState.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTexture.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesIndexedDraw.h
+    ${ZH_POSIX_RENDER_DIR}/GlesPrimitiveOrder.h
+    ${ZH_POSIX_RENDER_DIR}/GlesViewport.h
+    ${ZH_POSIX_RENDER_DIR}/GraphicsBackend.cpp
+    ${ZH_POSIX_RENDER_DIR}/GraphicsProbe.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDirect3D9.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Draw.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Lighting.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixDevice9Resources.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixD3D9Caps.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixImage.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixImageOps.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixPixelCodec.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixResources9.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp)
+    add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
+    set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
+    target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
+    target_compile_definitions(gles_backend PUBLIC ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES)
+    target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
+    if(ZH_PLATFORM_ANDROID)
+      # Direct GLES/EGL are the platform's own; no Vulkan loader, no DXVK, no libvulkan.so.
+      target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)
+    endif()
+  endif()
+
+  # RAW 7.6: host tests for the GLES backend - pure logic, no GL, no device.
+  add_executable(gles_program_cache_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_program_cache_test.cpp)
+  target_link_libraries(gles_program_cache_selfcheck PRIVATE test_harness ffshader ffvertex)
+  target_include_directories(gles_program_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_program_cache_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_program_cache_selfcheck COMMAND gles_program_cache_selfcheck)
+
+  add_executable(gles_capabilities_selfcheck
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_capabilities_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesCapabilities.cpp)
+  target_include_directories(gles_capabilities_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_capabilities_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_capabilities_selfcheck COMMAND gles_capabilities_selfcheck)
+
+  add_executable(gles_state_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_state_test.cpp)
+  target_link_libraries(gles_state_selfcheck PRIVATE test_harness ffshader ffvertex)
+  target_include_directories(gles_state_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_state_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_state_selfcheck COMMAND gles_state_selfcheck)
+
+  add_executable(gles_stage_bindings_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_stage_bindings_test.cpp)
+  target_link_libraries(gles_stage_bindings_selfcheck PRIVATE test_harness)
+  target_include_directories(gles_stage_bindings_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_stage_bindings_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_stage_bindings_selfcheck COMMAND gles_stage_bindings_selfcheck)
+
+  add_executable(gles_texcoord_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_texcoord_test.cpp)
+  target_link_libraries(gles_texcoord_selfcheck PRIVATE test_harness ffvertex)
+  target_include_directories(gles_texcoord_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_texcoord_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_texcoord_selfcheck COMMAND gles_texcoord_selfcheck)
+
+  add_executable(gles_surface_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_surface_test.cpp)
+  target_include_directories(gles_surface_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_surface_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_surface_selfcheck COMMAND gles_surface_selfcheck)
+
+  # The orientation calibration: four corner labels, four quarter turns, through both the
+  # rectangle transform and the presentation UVs.  Pure arithmetic, no SDL, EGL or device.
+  add_executable(gles_orientation_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_orientation_test.cpp)
+  target_include_directories(gles_orientation_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_orientation_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_orientation_selfcheck COMMAND gles_orientation_selfcheck)
+
+  # The surface-dimension cache: a draw is not a frame, and a frame's draws must share one read of
+  # the surface.  Pure logic, so it needs no SDL, EGL or device.
+  add_executable(gles_surface_cache_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_surface_cache_test.cpp)
+  target_include_directories(gles_surface_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_surface_cache_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_surface_cache_selfcheck COMMAND gles_surface_cache_selfcheck)
+
+  # The one name the rest of the build links: the selected backend, never both.
+  add_library(d3d9_backend INTERFACE)
+  if(ZH_RENDERER_GLES_ONLY)
+    target_link_libraries(d3d9_backend INTERFACE gles_backend)
+  else()
+    target_link_libraries(d3d9_backend INTERFACE posixd3d9)
+  endif()
 
   add_executable(test_sdl_reach ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_reach.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlay.cpp
@@ -1888,7 +2057,7 @@ if(ZH_PLATFORM_POSIX)
     PUBLIC ${WW}/WW3D2 ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${WW}/WWLib ${WW}/WWMath ${WW}/WWDebug ${WW}/WWSaveLoad ${WW}/Wwutil
             ${WW}/wwshade ${WW}/WWAudio ${WW}/Miles6/include)
-  target_link_libraries(ww3d2 PUBLIC posixd3d9 d3dx9runtime ffshader
+  target_link_libraries(ww3d2 PUBLIC d3d9_backend d3dx9runtime ffshader
     PRIVATE wwlib wwmath wwdebug wwsaveload)
 
   # ---- w3ddevice: GameEngineDevice's W3DDevice, gameenginedevice's renderer half ---------------------
@@ -1905,6 +2074,13 @@ if(ZH_PLATFORM_POSIX)
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/(HazardCloudUnsupported|DX11HazardCloud)\\.cpp$")
   # Native SDL supplies the manager API; shader storage is in the low-level native library.
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/(GpuParticlesUnsupported|ParticleGpuShader)\\.cpp$")
+  if(ZH_RENDERER_GLES_ONLY)
+    # The native GLES build has no SDL_GPU particle adapter; keep the CPU manager and the
+    # backend-neutral unsupported factories instead.
+    list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/SdlGpuParticlesAdapter\\.cpp$")
+    list(APPEND W3DDEVICE_SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/GpuParticlesUnsupported.cpp)
+  endif()
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/SdlGpuParticlesAdapter.cpp
     PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render")
   list(FILTER W3DDEVICE_SOURCES EXCLUDE REGEX "/DX11GpuParticles\\.cpp$")
@@ -2004,15 +2180,17 @@ if(ZH_PLATFORM_POSIX)
   set(ZH_POSIX_RENDER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
   # This entire device branch is ZH_PLATFORM_POSIX: Linux and macOS share
   # the SDL GPU cloud backend and its runtime capability query.
-  target_sources(w3ddevice PRIVATE
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
-  target_sources(w3ddevice PRIVATE
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
-    ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+  if(NOT ZH_RENDERER_GLES_ONLY)
+    target_sources(w3ddevice PRIVATE
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
+    target_sources(w3ddevice PRIVATE
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
+      ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayAdapter.cpp)
+  endif()
   set_target_properties(w3ddevice PROPERTIES CXX_STANDARD 17)
   target_include_directories(w3ddevice PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Stubs ${CMAKE_CURRENT_SOURCE_DIR}/Main
@@ -2352,10 +2530,20 @@ if(ZH_PLATFORM_POSIX)
     add_library(generals SHARED ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidMain.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/Main/AndroidCrashLog.cpp)
     if(DEFINED ENV{ZH_SOURCE_COMMIT} AND NOT "$ENV{ZH_SOURCE_COMMIT}" STREQUAL "")
-      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="$ENV{ZH_SOURCE_COMMIT}")
+      set(ZH_BUILD_COMMIT "$ENV{ZH_SOURCE_COMMIT}")
     else()
-      target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="unknown")
+      execute_process(
+        COMMAND git -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse HEAD
+        OUTPUT_VARIABLE ZH_BUILD_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE ZH_BUILD_COMMIT_RESULT
+        ERROR_QUIET)
+      if(NOT ZH_BUILD_COMMIT_RESULT EQUAL 0 OR ZH_BUILD_COMMIT STREQUAL "")
+        set(ZH_BUILD_COMMIT "unknown")
+      endif()
     endif()
+    target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="${ZH_BUILD_COMMIT}")
+    message(STATUS "Android native build commit: ${ZH_BUILD_COMMIT}")
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17
@@ -2369,6 +2557,7 @@ if(ZH_PLATFORM_POSIX)
     # and does not exist on the device; see the zh_zlib comment.  The options precede the library
     # list, so the tables are defined before libz.so is even considered.
     target_link_options(generals PRIVATE
+      "LINKER:--build-id=sha1"
       "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
     # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
     # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script
@@ -2400,6 +2589,15 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(test_sdl_platform PROPERTIES CXX_STANDARD 17)
   target_link_libraries(test_sdl_platform PRIVATE sdldevice test_harness)
   add_test(NAME test_sdl_platform COMMAND test_sdl_platform)
+
+  # RAW 04: the launcher's render size as the engine reads it - ResolutionRequest.h's rule and
+  # Monitors.h's displayResolution over a fake display table.  Headers only: no SDL, no device.
+  add_executable(test_resolution_request ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_resolution_request.cpp)
+  target_include_directories(test_resolution_request PRIVATE $<TARGET_PROPERTY:gameengine,INCLUDE_DIRECTORIES>)
+  target_compile_definitions(test_resolution_request PRIVATE $<TARGET_PROPERTY:gameengine,COMPILE_DEFINITIONS>)
+  set_target_properties(test_resolution_request PROPERTIES CXX_STANDARD 17)
+  target_link_libraries(test_resolution_request PRIVATE test_harness)
+  add_test(NAME test_resolution_request COMMAND test_resolution_request)
 
   # C4's upper half: Windows' MilesAudioManager over the Miles surface on miniaudio's null backend, fed
   # the install's own INIs and sounds through a read-only farm of its archives (rule 9), heard through

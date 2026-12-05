@@ -45,6 +45,7 @@ import com.ports.zerohourreforged.GpuInfo
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.VulkanDeviceInfo
+import com.ports.zerohourreforged.VulkanProbeOutcome
 import com.ports.zerohourreforged.ui.components.ApplicationTopBar
 import com.ports.zerohourreforged.ui.components.CheckRow
 import com.ports.zerohourreforged.ui.components.CompatibilityCheckList
@@ -85,14 +86,11 @@ fun CompatibilityScreen(
     modifier: Modifier = Modifier,
     onNavigateBack: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    // The cached answer, if an earlier visit already detected one: the common case is that the
-    // screen opens with the GPU already named and no probe runs at all.
     var gpu by remember(backend) { mutableStateOf(GpuDetection.peek(backend)) }
     var refreshToken by remember(backend) { mutableIntStateOf(0) }
 
     LaunchedEffect(backend, refreshToken) {
-        gpu = GpuDetection.get(context, backend, refresh = refreshToken > 0)
+        gpu = GpuDetection.get(backend, refresh = refreshToken > 0)
     }
 
     CompatibilityContent(
@@ -300,6 +298,9 @@ private fun gpuName(gpu: GpuInfo?): String {
     return when {
         gpu == null -> stringResource(R.string.compat_gpu_detecting)
         name != null -> name
+        // "Not named" and "could not ask" are different statements, and only the first is about
+        // the device: a probe that could not be loaded leaves this app without an answer.
+        gpu.vulkanOutcome.couldNotVerify() -> stringResource(R.string.compat_gpu_unverified)
         else -> stringResource(R.string.compat_gpu_unavailable)
     }
 }
@@ -325,17 +326,33 @@ private fun glesSummary(gpu: GpuInfo?): String {
 }
 
 /**
- * What Vulkan reports, with software rendering called out.
+ * What Vulkan reports, with software rendering called out and every failure named as a failure.
  *
  * <p>A CPU implementation is named as one: "Vulkan 1.1" on SwiftShader would otherwise read as a
  * pass on a device that has no GPU driver at all, which is the misreading this screen exists to
  * prevent.
+ *
+ * <p>When there is no device the row says which of the two situations it is: the loader answered
+ * that there is none, or the probe could not answer. Only the first is "not available"; the second
+ * is "could not be checked", and the check list below names the reason.
  */
 @Composable
 private fun vulkanSummary(gpu: GpuInfo?): String {
     // Still detecting: nothing has been asked yet, which is not the same as "no Vulkan".
-    val device: VulkanDeviceInfo = gpu?.vulkan ?: return stringResource(
-        if (gpu == null) R.string.compat_value_not_reported else R.string.compat_value_vulkan_absent,
+    if (gpu == null) {
+        return stringResource(R.string.compat_value_not_reported)
+    }
+    val device: VulkanDeviceInfo = gpu.vulkan ?: return stringResource(
+        when (gpu.vulkanOutcome.status) {
+            VulkanProbeOutcome.Status.NO_DEVICE -> R.string.compat_value_vulkan_absent
+            VulkanProbeOutcome.Status.LIBRARY_UNAVAILABLE ->
+                R.string.compat_value_vulkan_probe_missing
+            VulkanProbeOutcome.Status.INSTANCE_CREATE_FAILED ->
+                R.string.compat_value_vulkan_instance_failed
+            VulkanProbeOutcome.Status.ENUMERATION_FAILED ->
+                R.string.compat_value_vulkan_enumeration_failed
+            else -> R.string.compat_value_vulkan_unverified
+        },
     )
     val version = if (device.apiVersion > 0) {
         AndroidRequirements.formatVulkanVersion(device.apiVersion)

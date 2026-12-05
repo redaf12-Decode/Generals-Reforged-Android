@@ -33,14 +33,14 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
  * window, and both apply to the next time the game starts. Settings holds what the launcher itself
  * draws - language, appearance, the touch layers - and this page holds what the game draws with.
  *
- * <p>Two sections: the backend, with each backend's own test under it, and the render size. The
+ * <p>Two sections: the compiled backend, with its own test under it, and the render size. The
  * tests live with the backend they test because a failing GLES test is the explanation for a GLES
  * session that does not start.
  *
- * @param backend the saved backend, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param backend the compiled backend, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
  * @param resolution the saved render size, [com.ports.zerohourreforged.DisplayResolution.AUTO] or a
  *   mode's key.
- * @param results each backend's stored test report, and [testing] the backend whose test runs now.
+ * @param results the compiled backend's stored test report, and [testing] the backend whose test runs now.
  */
 @Composable
 internal fun ColumnScope.GraphicsPage(

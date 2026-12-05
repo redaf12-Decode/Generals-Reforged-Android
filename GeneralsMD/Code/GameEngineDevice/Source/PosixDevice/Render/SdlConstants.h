@@ -52,8 +52,9 @@ struct SdlVertexConstants
 	float MaterialPower[4];
 	float GlobalAmbient[4];
 	float FogParameters[4];			///< start, end, density
-	float ViewportInverse[4];		///< one over the viewport's width and height
+	float ViewportInverse[4];		///< .xy one over width/height; .zw D3D viewport origin
 	float LightFields[MAXIMUM_VERTEX_LIGHTS][VERTEX_REGISTERS_PER_LIGHT][4];	///< position, direction, diffuse, specular, attenuation, spot, ambient
+	float PointSize[4];			///< .x D3DRS_POINTSIZE when the FVF has no PSIZE; .y minimum
 };
 
 struct SdlPixelConstants
@@ -156,9 +157,44 @@ static_assert(sizeof(SdlEnginePixelConstants) == 159 * 16, "shared PixelConstant
 static_assert(offsetof(SdlEnginePixelConstants, VolumeParameters) == 22 * 16, "smoke follows SkyUp");
 static_assert(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16, "caster opacity follows soft depth");
 
+static_assert(offsetof(SdlVertexConstants, WorldViewProjection) == 0 * 16, "vertex block starts with WVP");
+static_assert(offsetof(SdlVertexConstants, WorldView) == 4 * 16, "WorldView follows WVP");
+static_assert(offsetof(SdlVertexConstants, NormalTransform) == 8 * 16, "NormalTransform follows WorldView");
+static_assert(offsetof(SdlVertexConstants, TextureMatrix) == 12 * 16, "four texture matrices follow NormalTransform");
+static_assert(offsetof(SdlVertexConstants, MaterialAmbient) == 28 * 16, "material follows the texture matrices");
+static_assert(offsetof(SdlVertexConstants, LightFields) == 36 * 16, "lights follow the material and fog/viewport");
+static_assert(offsetof(SdlVertexConstants, PointSize) == 64 * 16, "point size closes the vertex block");
+
+static_assert(offsetof(SdlPixelConstants, TextureFactor) == 0 * 16, "pixel block starts with TextureFactor");
+static_assert(offsetof(SdlPixelConstants, FogColour) == 1 * 16, "FogColour follows TextureFactor");
+static_assert(offsetof(SdlPixelConstants, AlphaReference) == 2 * 16, "AlphaReference closes the prefix");
+static_assert(sizeof(SdlPixelConstants) == 3 * 16, "the fixed pixel block is exactly three float4s");
+
+static_assert(offsetof(SdlEnginePixelConstants, NormalLightDirection) == 3 * 16, "normal lights follow the prefix");
+static_assert(offsetof(SdlEnginePixelConstants, NormalLightDiffuse) == 7 * 16, "normal diffuse follows direction");
+static_assert(offsetof(SdlEnginePixelConstants, NormalMapParameters) == 11 * 16, "normal map parameters");
+static_assert(offsetof(SdlEnginePixelConstants, TerrainSunDirection) == 12 * 16, "terrain sun direction");
+static_assert(offsetof(SdlEnginePixelConstants, ShadowFromClip) == 13 * 16, "shadow matrix follows terrain sun");
+static_assert(offsetof(SdlEnginePixelConstants, ShadowParameters) == 17 * 16, "shadow parameters");
+static_assert(offsetof(SdlEnginePixelConstants, ShadowViewport) == 18 * 16, "shadow viewport");
+static_assert(offsetof(SdlEnginePixelConstants, ShadowSoftness) == 19 * 16, "shadow softness");
+static_assert(offsetof(SdlEnginePixelConstants, Sky) == 20 * 16, "sky colour");
+static_assert(offsetof(SdlEnginePixelConstants, SkyUp) == 21 * 16, "sky up");
+static_assert(offsetof(SdlEnginePixelConstants, VolumeParameters) == 22 * 16, "volume follows sky");
+static_assert(offsetof(SdlEnginePixelConstants, WorldFromClip) == 23 * 16, "world from clip follows volume");
+static_assert(offsetof(SdlEnginePixelConstants, HeadlightParameters) == 27 * 16, "headlight count follows the matrix");
+static_assert(offsetof(SdlEnginePixelConstants, HeadlightPosition) == 28 * 16, "headlight slots");
+static_assert(offsetof(SdlEnginePixelConstants, HeadlightDirection) == 44 * 16, "headlight directions");
+static_assert(offsetof(SdlEnginePixelConstants, BlastLightParameters) == 60 * 16, "blast light count");
+static_assert(offsetof(SdlEnginePixelConstants, BlastLightPosition) == 61 * 16, "blast light positions");
+static_assert(offsetof(SdlEnginePixelConstants, BlastLightDiffuse) == 93 * 16, "blast light diffuse");
+static_assert(offsetof(SdlEnginePixelConstants, BlastLightAmbient) == 125 * 16, "blast light ambient");
+static_assert(offsetof(SdlEnginePixelConstants, SoftParticleDepth) == 157 * 16, "soft depth closes volumetric");
+static_assert(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16, "draw effect is last");
+
 static_assert(sizeof(SdlVertexConstants) % 16 == 0 && sizeof(SdlPixelConstants) % 16 == 0,
 	"whole float4s, as std140 lays them out");
-static_assert(sizeof(SdlVertexConstants) == (3 + MAXIMUM_VERTEX_STAGES) * 64 + 8 * 16 + MAXIMUM_VERTEX_LIGHTS * VERTEX_REGISTERS_PER_LIGHT * 16,
+static_assert(sizeof(SdlVertexConstants) == (3 + MAXIMUM_VERTEX_STAGES) * 64 + 8 * 16 + MAXIMUM_VERTEX_LIGHTS * VERTEX_REGISTERS_PER_LIGHT * 16 + 16,
 	"the generated VertexPipeline block, field for field");
 
 #endif // SDLCONSTANTS_H

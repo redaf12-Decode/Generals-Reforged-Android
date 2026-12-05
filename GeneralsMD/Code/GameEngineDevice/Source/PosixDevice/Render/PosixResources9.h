@@ -59,6 +59,43 @@
 	* key.  Null (the default, and headless) calls nothing. */
 extern void (*posixResourceDestroyed)( const void *resource );
 
+/** A resource's lifetime: a number no two resources share, given when the object is made.  A destruction
+        * notification carries it, so a record can say which object died rather than which address it used - the
+        * allocator hands an address out again, and a backend that keyed on the address alone could delete a
+        * newer resource that happened to land where an older one had been. */
+typedef uint64_t PosixResourceLifetime;
+
+/** The next lifetime: unique for the life of the process, never 0. */
+PosixResourceLifetime posixResourceNextLifetime();
+
+/** A listener for resource destruction.  Both the hook above and every listener hear about a destruction
+        * exactly once; a listener is not called with anything else, and the order between them is not defined.
+        *
+        * This single-slot hook is kept for the backend that owns it (SdlResourceMirrors); a second consumer
+        * must not overwrite it.  PosixResource_Listen takes any number of listeners beside it, so two backends
+        * can both hear about a destruction without one switching the other off.
+        *
+        * A notification is delivered on whatever thread dropped the last reference, from inside the
+        * destructor, and must be cheap and must not touch the GPU: record the identity and return.  A listener
+        * must also not register or unregister inside the callback, which is delivered with the registry's lock
+        * held (that is what makes unregistering wait for a delivery in flight). */
+class PosixResourceListener
+{
+public:
+        virtual ~PosixResourceListener() {}
+        /** `identity` is the destroyed object's complete-object address and `type` is what it was: a texture, a
+                * standalone surface, a vertex or index buffer.  A texture's level surfaces are not announced on
+                * their own; their texture's notification covers them. */
+        virtual void Resource_Destroyed( const void *identity, D3DRESOURCETYPE type,
+		PosixResourceLifetime lifetime ) = 0;
+};
+
+/** Registers a listener.  False if it already is one (a listener hears a destruction once, never twice). */
+bool PosixResource_Listen( PosixResourceListener *listener );
+/** Unregisters a listener, waiting for a delivery in flight to finish.  Unregistering one that is not
+        registered does nothing.  Other listeners, and the hook, are untouched. */
+void PosixResource_Unlisten( PosixResourceListener *listener );
+
 /** COM's "no such interface", which GetContainer answers for a container that is not the one asked for. */
 #define POSIX_D3D_NOINTERFACE			((RenderResult)0x80004002u)
 
@@ -88,7 +125,7 @@ public:
 		RenderUInt32 usage, D3DPOOL pool, D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality );
 	/** A texture's level: the texture owns the image and holds this object until it goes. */
 	PosixSurface9( IDirect3DBaseTexture9 *container, D3DRESOURCETYPE containerType, PosixImage *image,
-		const PosixResourceInfo &info );
+		const PosixResourceInfo &info, PosixResourceLifetime containerLifetime );
 
 	virtual uint32_t AddRef();
 	virtual uint32_t Release();
@@ -102,6 +139,16 @@ public:
 
 	/** The pixels, for the device's copies and fills. */
 	PosixImage &image() { return *m_image; }
+	/** This surface's own lifetime: for a standalone surface, what its notification carries; for a level
+		* surface, a number no backend uses (its texture's lifetime is the one that matters). */
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
+	/** The lifetime of the texture this surface is a level of, 0 for a standalone surface.  A level surface
+		* belongs to its texture, so its GPU objects are released by the texture's notification. */
+		PosixResourceLifetime containerLifetime() const { return m_containerLifetime; }
+	/** The texture this surface is a level of, NULL for a standalone surface.  A backend ties the GPU
+		objects made from a level surface to this texture, because a level surface is not announced on its
+		own: its texture's destruction is the event. */
+	IDirect3DBaseTexture9 *container() const { return m_container; }
 	/** Deletes a texture-owned surface; only its texture calls this. */
 	void destroyOwned() { delete this; }
 
@@ -110,6 +157,9 @@ protected:
 
 private:
 	PosixSurface9();
+
+	PosixResourceLifetime m_lifetime;
+	PosixResourceLifetime m_containerLifetime;
 
 	IDirect3DBaseTexture9 *m_container;		///< NULL for a standalone surface
 	D3DRESOURCETYPE m_containerType;
@@ -142,7 +192,10 @@ public:
 	virtual RenderResult AddDirtyRect( const RenderRect *dirty );
 
 	PosixImage &level( unsigned int index ) { return m_levels[index]; }
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
 	unsigned int levelCount() const { return (unsigned int)m_levels.size(); }
+	RenderUInt32 usage() const { return m_info.usage; }
+	D3DFORMAT format() const { return m_levels.empty() ? D3DFMT_UNKNOWN : m_levels[0].format(); }
 
 protected:
 	virtual ~PosixTexture9();
@@ -152,6 +205,7 @@ private:
 
 	std::vector<PosixImage> m_levels;
 	std::vector<PosixSurface9 *> m_surfaces;	///< made on first GetSurfaceLevel
+		PosixResourceLifetime m_lifetime;
 	PosixResourceInfo m_info;
 	RenderUInt32 m_lod;
 };
@@ -177,6 +231,7 @@ public:
 	virtual RenderResult AddDirtyRect( D3DCUBEMAP_FACES face, const RenderRect *dirty );
 
 	PosixImage *image( unsigned int face, unsigned int level );
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
 	unsigned int levelCount() const { return m_levelCount; }
 
 protected:
@@ -185,6 +240,7 @@ protected:
 private:
 	PosixCubeTexture9();
 
+	PosixResourceLifetime m_lifetime;
 	unsigned int m_levelCount;
 	std::vector<PosixImage> m_images;					///< face-major: face * levels + level
 	std::vector<PosixSurface9 *> m_surfaces;
@@ -236,6 +292,7 @@ public:
 	virtual RenderResult UnlockBox( unsigned int level );
 
 	PosixImage &level( unsigned int index ) { return m_levels[index]; }
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
 
 protected:
 	virtual ~PosixVolumeTexture9();
@@ -245,6 +302,7 @@ private:
 
 	std::vector<PosixImage> m_levels;
 	std::vector<PosixVolume9 *> m_volumes;
+		PosixResourceLifetime m_lifetime;
 	PosixResourceInfo m_info;
 	RenderUInt32 m_lod;
 };
@@ -255,7 +313,8 @@ private:
 class PosixBufferStorage
 {
 public:
-	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ), m_dirtyBegin( 0 ), m_dirtyEnd( 0 ), m_discarded( false ) {}
+	PosixBufferStorage() : m_locks( 0 ), m_version( 0 ), m_dirtyBegin( 0 ), m_dirtyEnd( 0 ),
+		m_discarded( false ), m_nooverwrite( false ) {}
 	bool create( unsigned int length );
 	RenderResult lock( unsigned int offset, unsigned int size, void **data, RenderUInt32 flags );
 	RenderResult unlock();
@@ -270,7 +329,10 @@ public:
 	unsigned int dirtyBegin() const { return m_dirtyBegin; }
 	unsigned int dirtyEnd() const { return m_dirtyEnd; }
 	bool discarded() const { return m_discarded; }
-	void clear_dirty() { m_dirtyBegin = m_dirtyEnd = 0; m_discarded = false; }
+	/// D3DLOCK_NOOVERWRITE: the writer promises the locked range is not read by an in-flight draw.
+	/// A mirror may therefore update that range in place even when the buffer has been referenced.
+	bool nooverwrite() const { return m_nooverwrite; }
+	void clear_dirty() { m_dirtyBegin = m_dirtyEnd = 0; m_discarded = false; m_nooverwrite = false; }
 
 private:
 	void mark_dirty( unsigned int offset, unsigned int length );
@@ -281,6 +343,7 @@ private:
 	unsigned int m_dirtyBegin;
 	unsigned int m_dirtyEnd;
 	bool m_discarded;
+	bool m_nooverwrite;
 };
 
 class PosixVertexBuffer9 : public PosixRefCounted<IDirect3DVertexBuffer9>
@@ -296,13 +359,16 @@ public:
 	virtual RenderResult GetDesc( D3DVERTEXBUFFER_DESC *desc );
 
 	PosixBufferStorage &storage() { return m_storage; }
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
+	RenderUInt32 usage() const { return m_info.usage; }
 
 protected:
 	virtual ~PosixVertexBuffer9();
 
 private:
-	PosixVertexBuffer9() : m_fvf( 0 ) {}
+	PosixVertexBuffer9() : m_lifetime( posixResourceNextLifetime() ), m_fvf( 0 ) {}
 	PosixBufferStorage m_storage;
+		PosixResourceLifetime m_lifetime;
 	PosixResourceInfo m_info;
 	RenderUInt32 m_fvf;
 };
@@ -321,14 +387,17 @@ public:
 	virtual RenderResult GetDesc( D3DINDEXBUFFER_DESC *desc );
 
 	PosixBufferStorage &storage() { return m_storage; }
+		PosixResourceLifetime lifetime() const { return m_lifetime; }
+	RenderUInt32 usage() const { return m_info.usage; }
 	D3DFORMAT format() const { return m_format; }
 
 protected:
 	virtual ~PosixIndexBuffer9();
 
 private:
-	PosixIndexBuffer9() : m_format( D3DFMT_INDEX16 ) {}
+	PosixIndexBuffer9() : m_lifetime( posixResourceNextLifetime() ), m_format( D3DFMT_INDEX16 ) {}
 	PosixBufferStorage m_storage;
+		PosixResourceLifetime m_lifetime;
 	PosixResourceInfo m_info;
 	D3DFORMAT m_format;
 };

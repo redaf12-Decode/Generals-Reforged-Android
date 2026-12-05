@@ -1,0 +1,237 @@
+===== run_gles_architecture_test.sh =====
+OK gles_backend has no SDL_GPU/Vulkan source and does not link posixd3d9
+OK the shared front end compiles its SDL_GPU bodies out under ZH_RENDERER_GLES_ONLY
+OK no Gles* file names SDL_GPU objects
+OK the GLES shader compiler keeps its compilers and excludes SDL_GPU/Vulkan objects
+OK GlesContext requests an OpenGL ES context
+OK the build script and launcher carry the backend choice
+OK renderer capability is compile-time, checked before the window, and packaged as identity
+OK graphics backend capability test
+OK both SDL activities share the JNI contract and the probe reaches GRAPHICS_PROBE safely
+OK the native build commit, ELF build ID and packaged library are independently verified
+===== run_gles_buffer_test.sh =====
+OK 116 checks passed
+OK constant, streaming, flat-index and full/rect clear source checks
+===== run_gles_capabilities_test.sh =====
+== capability rules, requirement table and report
+OK: 34 checks, 0 failures
+== the requirement list and the loader share one source
+OK capability rules and device contract
+===== run_gles_draw_path_cost_test.sh =====
+== constant blocks are built only for the linked program's blocks
+OK constant blocks follow the program and the sampler key avoids a map walk
+stage text: 612 ns/draw before, 1.21 ns/draw after
+lookup clock: 74 ns/draw before, 0.30 ns/draw after
+attribute disables: 8.74 ns/draw before, 5.66 ns/draw after
+sampler state: 15.88 ns/stage before, 3.76 ns/stage after
+OK 80 checks passed
+===== run_gles_effect_fallbacks_test.sh =====
+OK GLES effects are unavailable by design and every classic fallback is present
+===== run_gles_engine_shader_test.sh =====
+== every transcribed engine program for the GLES target
+OK 2 engine vertex and 14 engine pixel programs
+== the GLES target does not use SDL3's register spaces or sampler plan
+== the device finds the block the engine pixel programs declare
+== the program report names the engine shader and the refused reason
+== every generated HLSL program compiles to SPIR-V, translates, and compiles as GLSL ES 3.10
+OK 17 engine programs compiled, translated and compiled again
+== the flat variant keeps its interpolation through SPIRV-Cross
+OK an invalid program is refused with a diagnostic
+===== run_gles_integration_test.sh =====
+OK GLES dependency graph, target selection, verifier and workflow separation
+OK GLES integration contract
+===== run_gles_milestones_test.sh =====
+OK 41 checks passed
+===== run_gles_orientation_test.sh =====
+rotation   0  landscape/landscape  logical 800x600 -> drawable 2390x1077  canvas 2390x1077  placement 477,0,1436,1077
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation 180  landscape/landscape reversed  logical 800x600 -> drawable 2390x1077  canvas 2390x1077  placement 477,0,1436,1077
+    TOP-LEFT     -> BOTTOM-RIGHT  uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-LEFT   uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-RIGHT     uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-LEFT      uv 1.0,0.0
+rotation  90  landscape/portrait  logical 800x600 -> drawable 1200x2640  canvas 2640x1200  placement 520,0,1600,1200
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation 270  landscape/portrait other way  logical 800x600 -> drawable 1200x2640  canvas 2640x1200  placement 520,0,1600,1200
+    TOP-LEFT     -> BOTTOM-LEFT   uv 0.0,1.0
+    TOP-RIGHT    -> TOP-LEFT      uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-RIGHT  uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-RIGHT     uv 1.0,0.0
+rotation  90  portrait/landscape  logical 600x800 -> drawable 2390x1077  canvas 1077x2390  placement 0,477,1077,1436
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation   0  exact  logical 800x600 -> drawable 800x600  canvas 800x600  placement 0,0,800,600
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation   0  exact portrait  logical 600x800 -> drawable 600x800  canvas 600x800  placement 0,0,600,800
+    TOP-LEFT     -> TOP-LEFT      uv 0.0,1.0
+    TOP-RIGHT    -> TOP-RIGHT     uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-LEFT   uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-RIGHT  uv 1.0,0.0
+rotation  90  letterboxed 90  logical 800x600 -> drawable 1080x1920  canvas 1920x1080  placement 240,0,1440,1080
+    TOP-LEFT     -> TOP-RIGHT     uv 0.0,1.0
+    TOP-RIGHT    -> BOTTOM-RIGHT  uv 1.0,1.0
+    BOTTOM-LEFT  -> TOP-LEFT      uv 0.0,0.0
+    BOTTOM-RIGHT -> BOTTOM-LEFT   uv 1.0,0.0
+rotation 270  letterboxed 270  logical 800x600 -> drawable 1080x1920  canvas 1920x1080  placement 240,0,1440,1080
+    TOP-LEFT     -> BOTTOM-LEFT   uv 0.0,1.0
+    TOP-RIGHT    -> TOP-LEFT      uv 1.0,1.0
+    BOTTOM-LEFT  -> BOTTOM-RIGHT  uv 0.0,0.0
+    BOTTOM-RIGHT -> TOP-RIGHT     uv 1.0,0.0
+OK 117 GLES orientation checks
+OK the four corner labels through all four quarter turns
+OK the source pins one rotation authority, its log, and the direct-path guard
+OK GLES orientation source checks
+===== run_gles_probe2d_test.sh =====
+OK 76 checks passed
+OK presentation alpha and the actual EGLConfig are pinned
+===== run_gles_profiler_test.sh =====
+== the device closes the first frame before describing it
+== every phase the profiler has is one the device sets
+== the first swap is the one the summary is about
+GLES profiler checks OK: the phases, the order and the first swap agree
+OK 44 checks passed
+===== run_gles_program_cache_test.sh =====
+== key properties, cache behaviour and the cost of the two key paths
+program identity cost on this machine, per draw:
+  VertexShader_Key()                   1516 ns
+  CombinerShader_Key()                  927 ns
+  text key + std::map lookup           2411 ns   (what a memo miss cost)
+  GlesProgramKey + hash lookup          152 ns   (15.9x cheaper)
+OK 94 checks passed
+== the key carries every field the GLSL generators read
+   41 fields, every one of them in the key
+== the draw path never hands an unbuilt description to the cache
+== the cache is looked up before any key string is built
+== a context change empties the cache
+== a refused program is stored, not retried
+== a program built for one backend cannot be found under another
+== a cache hit does not report a build
+== the only clock read on the lookup path is the profiler's
+GLES program cache checks OK: the key, the cache and the draw path agree
+===== run_gles_resource_lifetime_test.sh =====
+GlesResources: depth surface 0x5b0dc89e2e20 lifetime=11 made renderbuffer 9000: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 7000 complete 8x8 colour=1005 depth=9000 with-stencil shared-depth refs=1 depth-surface 0x5b0dc89e2e20 lifetime=11 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x5b0dc89e2e20 lifetime=11 reuses renderbuffer 9000: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 7001 complete 8x8 colour=1006 depth=9000 with-stencil shared-depth refs=2 depth-surface 0x5b0dc89e2e20 lifetime=11 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 9000 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 9000 deleted with its last reference
+OK 27 checks passed
+===== run_gles_stage_bindings_test.sh =====
+== the device binds through the two phases, not per stage
+GLES stage binding checks OK: resolved first, bound second
+OK 27 checks passed
+===== run_gles_state_test.sh =====
+OK 163 checks passed
+===== run_gles_surface_cache_test.sh =====
+OK 34 surface-cache checks
+OK a frame's draws share one read; an event or a recreation reads again
+OK the per-draw surface query is gone and every invalidation path is wired
+OK GLES surface-cache source checks
+===== run_gles_surface_test.sh =====
+OK 91 GLES surface checks
+OK the four orientations and the rotated viewport/scissor rules
+OK the source pins the EGL format, display orientation, rotation and Present guards
+OK GLES surface source checks
+===== run_gles_texcoord_test.sh =====
+== the coordinate rules, the padding and the generated text
+wrote 56 programs to /tmp/tmp.fNUr56fw07
+OK 652 checks passed
+== the generated programs compile as GLSL ES 3.10
+OK 56 programs compiled
+== the advertised caps and the vertex layout match the fixed-function generator
+OK caps and layout agree with the generator
+===== run_gles_texture_levels_test.sh =====
+GlesResources: compressed texture upload was refused; decoding DXT images on the CPU
+GlesResources: framebuffer 112 complete 8x8 colour=111 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 8x8 format=0x0 depth none
+GlesResources: framebuffer 114 complete 4x4 colour=113 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 4x4 format=0x0 depth none
+GlesResources: framebuffer 117 complete 4x4 colour=116 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 4x4 format=0x0 depth none
+GlesResources: framebuffer 119 complete 2x2 colour=118 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 2x2 format=0x0 depth none
+GlesResources: rebuilding 2x2 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x57b70d47a7c0 lifetime=18 made renderbuffer 120: target 2x2 depth-surface-image 2x2 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 121 complete 2x2 colour=118 depth=120 with-stencil shared-depth refs=1 depth-surface 0x57b70d47a7c0 lifetime=18 image 2x2 depth-storage 2x2 format=0x4b depth created
+GlesResources: rebuilding 2x2 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x57b70d47a860 lifetime=19 made renderbuffer 122: target 2x2 depth-surface-image 2x2 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 120 deleted with its last reference
+GlesResources: framebuffer 123 complete 2x2 colour=118 depth=122 with-stencil shared-depth refs=1 depth-surface 0x57b70d47a860 lifetime=19 image 2x2 depth-storage 2x2 format=0x4b depth created
+GlesResources: depth renderbuffer 122 deleted with its last reference
+OK 89 checks passed
+===== run_gles_texture_test.sh =====
+OK 170 checks passed
+===== run_gles_validation_test.sh =====
+GlesResources: framebuffer 201 complete 16x16 colour=102 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 16x16 format=0x0 depth none
+GlesResources: depth surface 0x648ac8d76dd0 lifetime=5 made renderbuffer 300: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 202 complete 8x8 colour=103 depth=300 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76dd0 lifetime=5 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d773e0 lifetime=6 made renderbuffer 301: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 300 deleted with its last reference
+GlesResources: framebuffer 203 complete 8x8 colour=103 depth=301 with-stencil shared-depth refs=1 depth-surface 0x648ac8d773e0 lifetime=6 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d76dd0 lifetime=5 made renderbuffer 302: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 301 deleted with its last reference
+GlesResources: framebuffer 204 complete 8x8 colour=103 depth=302 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76dd0 lifetime=5 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d781a0 lifetime=7 made renderbuffer 303: target 8x8 depth-surface-image 8x8 format=0x4d stencil=0 refs=1
+GlesResources: depth renderbuffer 302 deleted with its last reference
+GlesResources: framebuffer 205 complete 8x8 colour=103 depth=303 depth-only shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=7 image 8x8 depth-storage 8x8 format=0x4d depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d78100 lifetime=8 made renderbuffer 304: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 303 deleted with its last reference
+GlesResources: framebuffer 206 complete 8x8 colour=103 depth=304 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78100 lifetime=8 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: rebuilding 8x8 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x648ac8d781a0 lifetime=9 made renderbuffer 305: target 8x8 depth-surface-image 16x16 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 304 deleted with its last reference
+GlesResources: framebuffer 207 complete 8x8 colour=103 depth=305 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=9 image 16x16 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 305 deleted with its last reference
+GlesResources: depth surface 0x648ac8d76e70 lifetime=12 made renderbuffer 306: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 208 complete 8x8 colour=104 depth=306 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76e70 lifetime=12 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d76e70 lifetime=12 reuses renderbuffer 306: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 209 complete 8x8 colour=105 depth=306 with-stencil shared-depth refs=2 depth-surface 0x648ac8d76e70 lifetime=12 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 306 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 306 deleted with its last reference
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 made renderbuffer 307: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 210 complete 8x8 colour=106 depth=307 with-stencil shared-depth refs=1 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 made renderbuffer 308: target 4x4 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 211 complete 4x4 colour=107 depth=308 with-stencil shared-depth refs=1 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 4x4 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d783f0 lifetime=15 reuses renderbuffer 307: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 212 complete 8x8 colour=108 depth=307 with-stencil shared-depth refs=2 depth-surface 0x648ac8d783f0 lifetime=15 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 307 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 307 deleted with its last reference
+GlesResources: depth renderbuffer 308 deleted with its last reference
+GlesResources: depth surface 0x648ac8d781a0 lifetime=19 made renderbuffer 309: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 213 complete 8x8 colour=109 depth=309 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=19 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x648ac8d781a0 lifetime=19 made renderbuffer 310: target 4x4 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 214 complete 4x4 colour=110 depth=310 with-stencil shared-depth refs=1 depth-surface 0x648ac8d781a0 lifetime=19 image 8x8 depth-storage 4x4 format=0x4b depth created
+GlesResources: depth renderbuffer 309 deleted with its last reference
+GlesResources: depth renderbuffer 310 deleted with its last reference
+GlesResources: framebuffer 215 complete 8x8 colour=111 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 8x8 format=0x0 depth none
+GlesResources: depth surface 0x648ac8d78100 lifetime=22 made renderbuffer 311: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 216 complete 8x8 colour=112 depth=311 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78100 lifetime=22 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 311 deleted with its last reference
+GlesResources: depth surface 0x648ac8d76e70 lifetime=23 made renderbuffer 312: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 217 complete 8x8 colour=112 depth=312 with-stencil shared-depth refs=1 depth-surface 0x648ac8d76e70 lifetime=23 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 312 deleted with its last reference
+GlesResources: framebuffer 218 complete 8x8 colour=113 depth=900 depth-only borrowed-depth refs=0 depth-surface 0x648ac8d78100 lifetime=25 image 8x8 depth-storage 8x8 format=0x4b depth borrowed
+GlesResources: depth surface 0x648ac8d78240 lifetime=28 made renderbuffer 313: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 219 complete 8x8 colour=114 depth=313 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: framebuffer 220 complete 8x8 colour=115 depth=313 depth-only borrowed-depth refs=0 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth borrowed
+GlesResources: depth renderbuffer 313 deleted with its last reference
+GlesResources: depth surface 0x648ac8d78240 lifetime=28 made renderbuffer 314: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 221 complete 8x8 colour=115 depth=314 with-stencil shared-depth refs=1 depth-surface 0x648ac8d78240 lifetime=28 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth renderbuffer 314 deleted with its last reference
+OK 310 checks passed across 12 GLES validation scenes
+OK 24 scene programs compiled as GLSL ES 3.10
+OK diagnostic integration points are present
+OK depth attachments are keyed by the target size
+OK flat-shading, dither and engine-vertex integration points are present
+OK all 21 GLES test scripts passed

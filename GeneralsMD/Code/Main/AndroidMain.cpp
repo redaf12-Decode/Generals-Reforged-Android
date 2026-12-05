@@ -129,6 +129,31 @@ static long long s_launchNs = 0;         // the Play press, from Java (elapsedRe
 static bool s_failureReported = false;   // a start-up failure already has its reason in the journal
 static bool s_engineReady = false;       // GameEngine::init returned: the engine is initialised
 
+/** The process name Android started, including its :game or :probe suffix. */
+static const char *processName()
+{
+    static char name[128] = "unknown";
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        const int fd = open("/proc/self/cmdline", O_RDONLY);
+        if (fd >= 0) {
+            char buffer[127];
+            const ssize_t got = read(fd, buffer, sizeof(buffer) - 1);
+            close(fd);
+            if (got > 0) {
+                buffer[got] = 0;
+                const size_t length = strlen(buffer);
+                if (length > 0 && length < sizeof(name)) {
+                    memcpy(name, buffer, length);
+                    name[length] = 0;
+                }
+            }
+        }
+    }
+    return name;
+}
+
 /** One line per startup stage, with the result, the process and thread that reached it, and both the
  *  time since the process started and the time since the previous stage.  A launcher report that
  *  stops at a stage names the step that did not return, even when the process is killed before a
@@ -153,13 +178,13 @@ static void startupStage(const char *stage, const char *result, const char *form
     const long tid = (long)syscall(SYS_gettid);
     const long wall = (long)time(NULL);
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
-            "STARTUP stage=%s result=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s",
-            stage, result, pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
+            "STARTUP stage=%s result=%s process=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s",
+            stage, result, processName(), pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
 
-    char line[1280];
+    char line[1536];
     snprintf(line, sizeof(line),
-            "STARTUP stage=%s result=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s\n",
-            stage, result, pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
+            "STARTUP stage=%s result=%s process=%s pid=%d tid=%ld time=%ld since_start_ms=%lld since_prev_ms=%lld since_play_ms=%lld %s\n",
+            stage, result, processName(), pid, tid, wall, sinceStart, sincePrevious, sincePlay, detail);
     AndroidCrashLogLine(line);
 }
 
@@ -203,34 +228,105 @@ static Bool takeOneCopyLockAndroid(void);
 static void releaseOneCopyLockAndroid(void);
 
 // JNI and storage =====================================================================
-/** A String-returning, no-argument method of the activity, or "" when it is absent or answered null. */
-static std::string callActivityString(JNIEnv *env, jobject activity, jclass activityClass, const char *name)
+/** A description of the pending JNI exception, after clearing it.  The caller has decided the
+ *  exception is fatal; clearing is how the class and message can be read without leaving JNI in an
+ *  undefined state.  Returns an empty string when there was no exception. */
+static std::string jniExceptionSummary(JNIEnv *env, const char *operation)
 {
-    jmethodID method = env->GetMethodID(activityClass, name, "()Ljava/lang/String;");
-    if (method == NULL) {
-        LOGE("Activity.%s() is missing", name);
+    if (env == NULL || !env->ExceptionCheck())
         return std::string();
+    jthrowable exception = env->ExceptionOccurred();
+    env->ExceptionClear();
+    std::string summary = "JNI exception";
+    if (exception != NULL) {
+        jclass throwableClass = env->GetObjectClass(exception);
+        if (throwableClass != NULL) {
+            jmethodID toString = env->GetMethodID(throwableClass, "toString", "()Ljava/lang/String;");
+            if (toString != NULL) {
+                jstring text = (jstring)env->CallObjectMethod(exception, toString);
+                if (text != NULL) {
+                    const char *chars = env->GetStringUTFChars(text, NULL);
+                    if (chars != NULL) {
+                        summary = chars;
+                        env->ReleaseStringUTFChars(text, chars);
+                    }
+                    env->DeleteLocalRef(text);
+                }
+            }
+            env->DeleteLocalRef(throwableClass);
+        }
+        env->DeleteLocalRef(exception);
     }
-    jstring value = (jstring)env->CallObjectMethod(activity, method);
-    if (value == NULL)
-        return std::string();
-    const char *chars = env->GetStringUTFChars(value, NULL);
-    std::string result = chars != NULL ? chars : "";
-    if (chars != NULL)
-        env->ReleaseStringUTFChars(value, chars);
-    env->DeleteLocalRef(value);
-    return result;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        summary += " (exception description also failed)";
+    }
+    char buffer[768];
+    snprintf(buffer, sizeof(buffer), "%s: %s", operation, summary.c_str());
+    return std::string(buffer);
 }
 
-/** A long-returning, no-argument method of the activity, or 0 when it is absent. */
-static long long callActivityLong(JNIEnv *env, jobject activity, jclass activityClass, const char *name)
+/** True when no JNI exception is pending; otherwise fills error and clears the exception. */
+static bool jniCheck(JNIEnv *env, const char *operation, std::string &error)
 {
-    jmethodID method = env->GetMethodID(activityClass, name, "()J");
-    if (method == NULL) {
-        LOGW("Activity.%s() is missing", name);
-        return 0;
+    if (env == NULL) {
+        error = std::string(operation) + ": JNIEnv is NULL";
+        return false;
     }
-    return (long long)env->CallLongMethod(activity, method);
+    if (!env->ExceptionCheck())
+        return true;
+    error = jniExceptionSummary(env, operation);
+    return false;
+}
+
+/** A String-returning, no-argument method of the activity.  A missing method, a null result, a
+ *  failed GetStringUTFChars or a pending exception is a failure: storage is never treated as
+ *  initialized when the Java side did not answer. */
+static bool callActivityString(JNIEnv *env, jobject activity, jmethodID method, const char *name,
+        const char *stage, std::string &out, std::string &error)
+{
+    out.clear();
+    jstring value = (jstring)env->CallObjectMethod(activity, method);
+    if (!jniCheck(env, name, error)) {
+        startupStage(stage, "failed", "%s", error.c_str());
+        return false;
+    }
+    if (value == NULL) {
+        error = std::string("Activity.") + name + "() returned null";
+        startupStage(stage, "failed", "%s", error.c_str());
+        return false;
+    }
+    const char *chars = env->GetStringUTFChars(value, NULL);
+    if (!jniCheck(env, "GetStringUTFChars", error)) {
+        env->DeleteLocalRef(value);
+        startupStage(stage, "failed", "%s", error.c_str());
+        return false;
+    }
+    if (chars == NULL) {
+        env->DeleteLocalRef(value);
+        error = std::string("Activity.") + name + "() returned a string JNI could not read";
+        startupStage(stage, "failed", "%s", error.c_str());
+        return false;
+    }
+    out.assign(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    env->DeleteLocalRef(value);
+    return true;
+}
+
+/** A long-returning, no-argument method of the activity.  Missing methods and pending exceptions
+ *  are failures, not a silent zero. */
+static bool callActivityLong(JNIEnv *env, jobject activity, jmethodID method, const char *name,
+        const char *stage, long long &out, std::string &error)
+{
+    out = 0;
+    const jlong value = env->CallLongMethod(activity, method);
+    if (!jniCheck(env, name, error)) {
+        startupStage(stage, "failed", "%s", error.c_str());
+        return false;
+    }
+    out = (long long)value;
+    return true;
 }
 
 /** The activity, its asset manager, the application's external files directory and the user-data
@@ -243,40 +339,133 @@ static long long callActivityLong(JNIEnv *env, jobject activity, jclass activity
  *  (Documents/Generals/Reforged) - and the two sides agree by construction.  There is deliberately
  *  no fallback to the old internal /data/user/0 directory: if the application's external directory
  *  is unavailable the game must stop with a message, not quietly write where the player cannot
- *  reach. */
-static void androidSetupJni(void)
+ *  reach.
+ *
+ *  Every JNI handle is checked before use.  A missing method is a failed start-up, not an empty
+ *  path that later becomes a successful storage stage; the caller returns non-zero before any
+ *  renderer or engine work starts. */
+static bool androidSetupJni(std::string &failure)
 {
+    failure.clear();
+    startupStage("JNI_BEGIN", "begin", "calling SDL_GetAndroidJNIEnv");
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     if (env == NULL) {
-        LOGE("SDL_GetAndroidJNIEnv returned NULL");
-        return;
+        failure = "SDL_GetAndroidJNIEnv returned NULL";
+        startupStage("JNI_ENV_READY", "failed", "%s", failure.c_str());
+        return false;
     }
-    env->GetJavaVM(&g_vm);
+    startupStage("JNI_ENV_READY", "ok", "env=%p", (void *)env);
+
+    jclass activityClass = NULL;
+    auto fail = [&](const char *stage, const std::string &reason) {
+        failure = reason.empty() ? std::string("JNI setup failed") : reason;
+        startupStage(stage, "failed", "%s", failure.c_str());
+        if (activityClass != NULL) {
+            env->DeleteLocalRef(activityClass);
+            activityClass = NULL;
+        }
+        if (g_assets != NULL) {
+            env->DeleteGlobalRef(g_assets);
+            g_assets = NULL;
+            g_assetManager = NULL;
+        }
+        if (g_activity != NULL) {
+            env->DeleteGlobalRef(g_activity);
+            g_activity = NULL;
+        }
+        return false;
+    };
+
+    jint vmResult = env->GetJavaVM(&g_vm);
+    if (!jniCheck(env, "GetJavaVM", failure))
+        return fail("JAVA_VM_READY", failure);
+    if (vmResult != JNI_OK || g_vm == NULL) {
+        failure = "GetJavaVM did not return a usable JavaVM";
+        return fail("JAVA_VM_READY", failure);
+    }
+    startupStage("JAVA_VM_READY", "ok", "vm=%p", (void *)g_vm);
 
     jobject activity = (jobject)SDL_GetAndroidActivity();
-    if (activity != NULL) {
-        g_activity = env->NewGlobalRef(activity);
-        env->DeleteLocalRef(activity);
+    if (activity == NULL) {
+        failure = "SDL_GetAndroidActivity returned NULL";
+        return fail("ACTIVITY_READY", failure);
     }
+    g_activity = env->NewGlobalRef(activity);
+    env->DeleteLocalRef(activity);
+    if (!jniCheck(env, "NewGlobalRef(activity)", failure))
+        return fail("ACTIVITY_READY", failure);
     if (g_activity == NULL) {
-        LOGE("no activity: SDL_AndroidGetActivity returned NULL");
-        return;
+        failure = "NewGlobalRef(activity) returned NULL";
+        return fail("ACTIVITY_READY", failure);
     }
+    startupStage("ACTIVITY_READY", "ok", "activity=%p", (void *)g_activity);
 
-    jclass activityClass = env->GetObjectClass(g_activity);
-    const std::string appStorage = callActivityString(env, g_activity, activityClass, "getAppStoragePath");
-    const std::string userData = callActivityString(env, g_activity, activityClass, "getUserDataPath");
+    activityClass = env->GetObjectClass(g_activity);
+    if (!jniCheck(env, "GetObjectClass(activity)", failure))
+        return fail("ACTIVITY_CLASS_READY", failure);
+    if (activityClass == NULL) {
+        failure = "GetObjectClass(activity) returned NULL";
+        return fail("ACTIVITY_CLASS_READY", failure);
+    }
+    startupStage("ACTIVITY_CLASS_READY", "ok", "class=%p", (void *)activityClass);
+
+    jmethodID appStorageMethod = env->GetMethodID(activityClass, "getAppStoragePath",
+            "()Ljava/lang/String;");
+    if (!jniCheck(env, "GetMethodID(getAppStoragePath)", failure)) {
+        return fail("APP_STORAGE_METHOD_READY", failure);
+    }
+    if (appStorageMethod == NULL) {
+        failure = "Activity.getAppStoragePath() is missing; the activity is not a GeneralsSdlActivity";
+        return fail("APP_STORAGE_METHOD_READY", failure);
+    }
+    startupStage("APP_STORAGE_METHOD_READY", "ok", "method=getAppStoragePath");
+    std::string appStorage;
+    if (!callActivityString(env, g_activity, appStorageMethod, "getAppStoragePath",
+            "APP_STORAGE_RESOLVED", appStorage, failure)) {
+        return fail("APP_STORAGE_RESOLVED", failure);
+    }
+    if (appStorage.empty()) {
+        failure = "Activity.getAppStoragePath() returned an empty path";
+        return fail("APP_STORAGE_RESOLVED", failure);
+    }
+    g_internalDataPath = appStorage;
+    startupStage("APP_STORAGE_RESOLVED", "ok", "%s", g_internalDataPath.c_str());
+
+    jmethodID userDataMethod = env->GetMethodID(activityClass, "getUserDataPath",
+            "()Ljava/lang/String;");
+    if (!jniCheck(env, "GetMethodID(getUserDataPath)", failure))
+        return fail("USER_DATA_METHOD_READY", failure);
+    if (userDataMethod == NULL) {
+        failure = "Activity.getUserDataPath() is missing; the activity is not a GeneralsSdlActivity";
+        return fail("USER_DATA_METHOD_READY", failure);
+    }
+    startupStage("USER_DATA_METHOD_READY", "ok", "method=getUserDataPath");
+    std::string userData;
+    if (!callActivityString(env, g_activity, userDataMethod, "getUserDataPath",
+            "USER_DATA_RESOLVED", userData, failure)) {
+        return fail("USER_DATA_RESOLVED", failure);
+    }
+    if (userData.empty()) {
+        failure = "Activity.getUserDataPath() returned an empty path";
+        return fail("USER_DATA_RESOLVED", failure);
+    }
+    g_userDataPath = userData;
+    startupStage("USER_DATA_RESOLVED", "ok", "%s", g_userDataPath.c_str());
+
     // The Play press, on the clock the activity uses (elapsedRealtimeNanos is CLOCK_BOOTTIME, which
     // differs from CLOCK_MONOTONIC only by time spent suspended).  Every stage below reports its
-    // distance from it, which is the number the player waits.
-    s_launchNs = callActivityLong(env, g_activity, activityClass, "getLaunchElapsedNanos");
-
-    if (!appStorage.empty()) {
-        g_internalDataPath = appStorage;
-        LOGI("APPLICATION_STORAGE: %s", g_internalDataPath.c_str());
-    } else {
-        g_internalDataPath.clear();
-        LOGE("APPLICATION_STORAGE: the activity returned no external files directory; the game cannot start");
+    // distance from it, which is the number the player waits.  The probe has no Play press and
+    // correctly answers 0.
+    jmethodID launchMethod = env->GetMethodID(activityClass, "getLaunchElapsedNanos", "()J");
+    if (!jniCheck(env, "GetMethodID(getLaunchElapsedNanos)", failure))
+        return fail("JNI_SETUP_COMPLETE", failure);
+    if (launchMethod == NULL) {
+        failure = "Activity.getLaunchElapsedNanos() is missing; the activity is not a GeneralsSdlActivity";
+        return fail("JNI_SETUP_COMPLETE", failure);
+    }
+    if (!callActivityLong(env, g_activity, launchMethod, "getLaunchElapsedNanos",
+            "JNI_SETUP_COMPLETE", s_launchNs, failure)) {
+        return fail("JNI_SETUP_COMPLETE", failure);
     }
 
     // Android has no HOME: bionic carries none, and an app's uid has no passwd entry, so
@@ -285,46 +474,65 @@ static void androidSetupJni(void)
     // report, the one-copy lock - answers nothing either.  ZH_USER_DATA_DIR is the engine's own
     // override and names the directory itself; it is set to exactly the path the launcher made
     // (AppStorage.userDataRoot), so the engine reads and writes the files that belong to the
-    // player instead of an empty private directory.  HOME is pointed at
-    // application storage for anything that reads it directly.  findUserDataDirectory decides once
-    // per process, so this must happen before the engine's first write - and it does:
-    // androidSetupJni runs before any engine initialisation.
-    if (!userData.empty()) {
-        g_userDataPath = userData;
-        if (setenv("ZH_USER_DATA_DIR", userData.c_str(), 1) != 0)
-            LOGW("could not set ZH_USER_DATA_DIR to %s", userData.c_str());
-        else
-            LOGI("USER_DATA_STORAGE: 0/Documents/Generals/Reforged -> %s", userData.c_str());
-    } else {
-        LOGE("USER_DATA_STORAGE: the activity returned no user-data directory");
-    }
-    if (!g_internalDataPath.empty()) {
-        if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
-            LOGW("could not set HOME to %s", g_internalDataPath.c_str());
-        // SDL opens the controller database relative to the process's working directory.  The
-        // working directory is the player's installation, which must not be written to, so the
-        // packaged database in the app overlay is named directly.
-        const std::string controllerDb = g_internalDataPath + "/Assets/gamecontrollerdb.txt";
-        SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str());
-    }
+    // player instead of an empty private directory.  HOME is pointed at application storage for
+    // anything that reads it directly.  findUserDataDirectory decides once per process, so this
+    // must happen before the engine's first write - and it does: androidSetupJni runs before any
+    // engine initialisation.
+    if (setenv("ZH_USER_DATA_DIR", g_userDataPath.c_str(), 1) != 0)
+        LOGW("could not set ZH_USER_DATA_DIR to %s", g_userDataPath.c_str());
+    else
+        LOGI("USER_DATA_STORAGE: 0/Documents/Generals/Reforged -> %s", g_userDataPath.c_str());
+    if (setenv("HOME", g_internalDataPath.c_str(), 1) != 0)
+        LOGW("could not set HOME to %s", g_internalDataPath.c_str());
+    // SDL opens the controller database relative to the process's working directory.  The working
+    // directory is the player's installation, which must not be written to, so the packaged
+    // database in the app overlay is named directly.
+    const std::string controllerDb = g_internalDataPath + "/Assets/gamecontrollerdb.txt";
+    SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, controllerDb.c_str());
 
-    jmethodID getAssets = env->GetMethodID(activityClass, "getAssets", "()Landroid/content/res/AssetManager;");
-    if (getAssets != NULL) {
-        jobject assets = env->CallObjectMethod(g_activity, getAssets);
-        if (assets != NULL) {
-            g_assets = env->NewGlobalRef(assets);
-            g_assetManager = AAssetManager_fromJava(env, g_assets);
-            env->DeleteLocalRef(assets);
-        }
-    } else {
-        LOGE("Activity.getAssets() not found");
+    jmethodID getAssets = env->GetMethodID(activityClass, "getAssets",
+            "()Landroid/content/res/AssetManager;");
+    if (!jniCheck(env, "GetMethodID(getAssets)", failure))
+        return fail("ASSET_MANAGER_READY", failure);
+    if (getAssets == NULL) {
+        failure = "Activity.getAssets() is missing";
+        return fail("ASSET_MANAGER_READY", failure);
     }
+    jobject assets = env->CallObjectMethod(g_activity, getAssets);
+    if (!jniCheck(env, "CallObjectMethod(getAssets)", failure)) {
+        return fail("ASSET_MANAGER_READY", failure);
+    }
+    if (assets == NULL) {
+        failure = "Activity.getAssets() returned null";
+        return fail("ASSET_MANAGER_READY", failure);
+    }
+    g_assets = env->NewGlobalRef(assets);
+    env->DeleteLocalRef(assets);
+    if (!jniCheck(env, "NewGlobalRef(assets)", failure))
+        return fail("ASSET_MANAGER_READY", failure);
+    if (g_assets == NULL) {
+        failure = "NewGlobalRef(assets) returned NULL";
+        return fail("ASSET_MANAGER_READY", failure);
+    }
+    g_assetManager = AAssetManager_fromJava(env, g_assets);
+    if (g_assetManager == NULL) {
+        failure = "AAssetManager_fromJava returned NULL";
+        return fail("ASSET_MANAGER_READY", failure);
+    }
+    startupStage("ASSET_MANAGER_READY", "ok", "assets=%p", (void *)g_assetManager);
+
     env->DeleteLocalRef(activityClass);
+    activityClass = NULL;
+    startupStage("JNI_SETUP_COMPLETE", "ok", "application=%s user_data=%s launch_known=%d",
+            g_internalDataPath.c_str(), g_userDataPath.c_str(), s_launchNs > 0 ? 1 : 0);
+    return true;
 }
 
 /** Reports a lifecycle stage to the activity, which records it in the run journal the launcher
  *  reads.  This is how the engine's own thread says what it reached; nothing in Java may claim it.
- *  Safe to call before the activity is known: it then does nothing. */
+ *  Safe to call before the activity is known: it then does nothing.  A missing method or a JNI
+ *  exception is logged and cleared here because the caller cannot recover from either; it must
+ *  not leave a pending exception behind for the next JNI call. */
 extern "C" void AndroidRunStage(const char *state, const char *detail)
 {
     if (state == NULL || state[0] == '\0')
@@ -335,30 +543,52 @@ extern "C" void AndroidRunStage(const char *state, const char *detail)
     if (g_activity == NULL)
         return;
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
-    if (env == NULL)
+    if (env == NULL) {
+        LOGE("AndroidRunStage(%s): SDL_GetAndroidJNIEnv returned NULL", state);
         return;
+    }
+
+    std::string error;
     jclass activityClass = env->GetObjectClass(g_activity);
-    if (activityClass == NULL)
+    if (!jniCheck(env, "GetObjectClass(reportRunStage)", error)) {
+        LOGE("AndroidRunStage(%s): %s", state, error.c_str());
         return;
+    }
+    if (activityClass == NULL) {
+        LOGE("AndroidRunStage(%s): GetObjectClass returned NULL", state);
+        return;
+    }
     jmethodID report = env->GetMethodID(activityClass, "reportRunStage",
             "(Ljava/lang/String;Ljava/lang/String;)V");
-    if (report != NULL) {
-        jstring jstate = env->NewStringUTF(state);
-        jstring jdetail = env->NewStringUTF(detail != NULL ? detail : "");
-        if (jstate != NULL && jdetail != NULL)
+    if (!jniCheck(env, "GetMethodID(reportRunStage)", error)) {
+        LOGE("AndroidRunStage(%s): %s", state, error.c_str());
+        env->DeleteLocalRef(activityClass);
+        return;
+    }
+    if (report == NULL) {
+        LOGE("AndroidRunStage(%s): reportRunStage is missing", state);
+        env->DeleteLocalRef(activityClass);
+        return;
+    }
+
+    jstring jstate = env->NewStringUTF(state);
+    jstring jdetail = env->NewStringUTF(detail != NULL ? detail : "");
+    if (jniCheck(env, "NewStringUTF(reportRunStage)", error)) {
+        if (jstate != NULL && jdetail != NULL) {
             env->CallVoidMethod(g_activity, report, jstate, jdetail);
-        if (jstate != NULL)
-            env->DeleteLocalRef(jstate);
-        if (jdetail != NULL)
-            env->DeleteLocalRef(jdetail);
+            if (!jniCheck(env, "CallVoidMethod(reportRunStage)", error))
+                LOGE("AndroidRunStage(%s): %s", state, error.c_str());
+        } else {
+            LOGE("AndroidRunStage(%s): NewStringUTF returned NULL", state);
+        }
     } else {
-        LOGE("NativeActivity.reportRunStage not found");
+        LOGE("AndroidRunStage(%s): %s", state, error.c_str());
     }
+    if (jstate != NULL)
+        env->DeleteLocalRef(jstate);
+    if (jdetail != NULL)
+        env->DeleteLocalRef(jdetail);
     env->DeleteLocalRef(activityClass);
-    if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
-    }
 }
 
 /** Tells the activity why the engine is not starting, so the launcher can show the player.  TRUE when
@@ -371,26 +601,36 @@ static bool reportStartupFailure(const std::string &problem)
     if (env == NULL || g_activity == NULL)
         return false;
 
+    std::string error;
     jclass activityClass = env->GetObjectClass(g_activity);
+    if (!jniCheck(env, "GetObjectClass(reportStartupFailure)", error)) {
+        LOGE("reportStartupFailure: %s", error.c_str());
+        return false;
+    }
     if (activityClass == NULL)
         return false;
 
     bool reported = false;
     jmethodID report = env->GetMethodID(activityClass, "reportStartupFailure", "(Ljava/lang/String;)V");
-    if (report != NULL) {
-        jstring message = env->NewStringUTF(problem.c_str());
-        if (message != NULL) {
-            env->CallVoidMethod(g_activity, report, message);
-            env->DeleteLocalRef(message);
-            reported = true;
-        }
+    if (!jniCheck(env, "GetMethodID(reportStartupFailure)", error)) {
+        LOGE("reportStartupFailure: %s", error.c_str());
+    } else if (report == NULL) {
+        LOGE("reportStartupFailure: reportStartupFailure is missing");
     } else {
-        LOGE("NativeActivity.reportStartupFailure not found");
-    }
-    if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
-        reported = false;
+        jstring message = env->NewStringUTF(problem.c_str());
+        if (!jniCheck(env, "NewStringUTF(reportStartupFailure)", error)) {
+            LOGE("reportStartupFailure: %s", error.c_str());
+        } else if (message == NULL) {
+            LOGE("reportStartupFailure: NewStringUTF returned NULL");
+        } else {
+            env->CallVoidMethod(g_activity, report, message);
+            if (jniCheck(env, "CallVoidMethod(reportStartupFailure)", error)) {
+                reported = true;
+            } else {
+                LOGE("reportStartupFailure: %s", error.c_str());
+            }
+            env->DeleteLocalRef(message);
+        }
     }
     env->DeleteLocalRef(activityClass);
     return reported;
@@ -922,8 +1162,15 @@ int main(int argc, char *argv[])
     // java.* put the writable roots in the environment before SDLActivity loaded this library;
     // androidSetupJni is the native half of the same hand-off, and also fills the paths this
     // process logs.  The engine's signal handler is installed after it so its crash report has
-    // the user-data path, not an empty one and not the player's read-only installation.
-    androidSetupJni();
+    // the user-data path, not an empty one and not the player's read-only installation.  A JNI
+    // failure is terminal: storage is not "ok" just because the call returned.
+    std::string jniFailure;
+    if (!androidSetupJni(jniFailure)) {
+        startupStage("STORAGE", "failed", "%s", jniFailure.c_str());
+        installCrashHandlers();
+        reportStartupFailure("The Android start-up interface is unavailable: " + jniFailure);
+        return 1;
+    }
     startupStage("STORAGE", "ok", "application=%s user_data=%s launch_known=%d",
             g_internalDataPath.empty() ? "(missing)" : g_internalDataPath.c_str(),
             g_userDataPath.empty() ? "(missing)" : g_userDataPath.c_str(),

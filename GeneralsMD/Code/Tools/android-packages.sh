@@ -26,6 +26,14 @@ set -euo pipefail
 say()  { echo "[android-packages] $1"; }
 fail() { echo "[android-packages] ERROR: $1" >&2; exit 1; }
 
+hash_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
 # --- Parse arguments ---
 BUILD_DIR=""
 CONFIG="Release"
@@ -44,6 +52,14 @@ done
 [ -d "$BUILD_DIR" ] || fail "Build directory not found: $BUILD_DIR"
 [ -n "$OUT_DIR" ] || fail "--out <dir> required"
 
+# The build tree is the renderer capability.  A stale or mixed tree must not be packaged behind a
+# Gradle BuildConfig that names a different renderer.
+CMAKE_CACHE="$BUILD_DIR/CMakeCache.txt"
+[ -f "$CMAKE_CACHE" ] || fail "no CMakeCache.txt in $BUILD_DIR; the renderer backend cannot be verified"
+CMAKE_RENDERER=$(sed -n 's/^ANDROID_RENDERER_BACKEND:[^=]*=//p' "$CMAKE_CACHE" | tail -1)
+[ -n "$CMAKE_RENDERER" ] || fail "ANDROID_RENDERER_BACKEND is missing from $CMAKE_CACHE"
+CMAKE_RENDERER=$(echo "$CMAKE_RENDERER" | tr '[:lower:]' '[:upper:]')
+
 # Version values come from the workflow (or a local build).  They are embedded in the generated
 # Gradle defaultConfig, not just in the APK filename, so the package manager reports them too.
 VERSION_NAME="${ZH_VERSION_NAME:-1.0}"
@@ -56,6 +72,28 @@ VERSION_CODE="${ZH_VERSION_CODE:-1}"
 # app/build.gradle.kts reads these; exporting them is how a substituted generated file became a
 # checked-in one.
 export ZH_VERSION_NAME ZH_VERSION_CODE
+
+# The launcher's default backend must match the native library in --build.  The GLES build script
+# names its tree build-android-gles, so a caller who omits the variable still gets the right default;
+# a Vulkan tree keeps the historical Vulkan default.
+if [ -z "${ZH_RENDERER_BACKEND:-}" ]; then
+    case "$BUILD_DIR" in
+        *gles*) ZH_RENDERER_BACKEND=GLES ;;
+        *) ZH_RENDERER_BACKEND=VULKAN ;;
+    esac
+fi
+ZH_RENDERER_BACKEND=$(echo "$ZH_RENDERER_BACKEND" | tr '[:lower:]' '[:upper:]')
+case "$ZH_RENDERER_BACKEND" in
+    VULKAN|GLES) ;;
+    *) fail "ZH_RENDERER_BACKEND must be VULKAN or GLES" ;;
+esac
+export ZH_RENDERER_BACKEND
+if [[ "$ZH_RENDERER_BACKEND" != "$CMAKE_RENDERER" ]]; then
+    fail "package backend $ZH_RENDERER_BACKEND does not match CMake backend $CMAKE_RENDERER in $CMAKE_CACHE"
+fi
+RENDERER_BACKEND_LOWER=$(echo "$ZH_RENDERER_BACKEND" | tr '[:upper:]' '[:lower:]')
+RENDERER_MARKER="zh-renderer=$RENDERER_BACKEND_LOWER"
+say "Renderer backend: $ZH_RENDERER_BACKEND (CMake $CMAKE_RENDERER)"
 
 # Absolute, because the Gradle step below runs from the android/ directory.
 mkdir -p "$OUT_DIR"
@@ -84,6 +122,16 @@ PLATFORM_DIR=$(find "$ANDROID_HOME/platforms" -maxdepth 1 -name "android-34" -ty
 # Gradle in it.  SDL3's Java glue is refreshed over the repository's copy, because that glue must
 # match the SDL3 the native build actually linked against.
 PROJECT_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+# The commit is embedded in libgenerals.so at CMake configure time and in BuildConfig at Gradle
+# time.  Resolve it once here so both halves name the same source; a library built without the
+# same value is refused below instead of being shipped under a newer launcher identity.
+SOURCE_COMMIT="${ZH_SOURCE_COMMIT:-}"
+if [[ -z "$SOURCE_COMMIT" ]]; then
+    SOURCE_COMMIT=$(git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)
+fi
+[[ -n "$SOURCE_COMMIT" ]] || fail "cannot determine ZH_SOURCE_COMMIT; refusing to package an unidentified native library"
+export ZH_SOURCE_COMMIT="$SOURCE_COMMIT"
+say "Source commit: $SOURCE_COMMIT"
 ANDROID_PROJECT="$PROJECT_ROOT/android"
 APP_MAIN="$ANDROID_PROJECT/app/src/main"
 JNILIBS="$APP_MAIN/jniLibs/arm64-v8a"
@@ -121,15 +169,24 @@ if [[ -z "$GAME_LIB" ]]; then
     fail "libgenerals.so not found — run CMake build first."
 fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
-say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1))"
+# The library carries a compile-time marker.  It is the native half of the identity contract: the
+# packaging step refuses a library built for the other renderer before Gradle can package it.
+grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
+    || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
+grep -aq "$SOURCE_COMMIT" "$GAME_LIB" \
+    || fail "libgenerals.so does not carry source commit $SOURCE_COMMIT; the build tree is stale (reconfigure CMake with ZH_SOURCE_COMMIT=$SOURCE_COMMIT)"
+say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER] commit=$SOURCE_COMMIT"
 
 # The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
 # extensions the renderer needs means calling the loader from native code.  It is a second library
 # on purpose: loading libgenerals.so to ask a question would run the engine in the launcher process.
-# Built here rather than by Gradle so the APK the packaging script produces and the one Gradle
-# assembles alone differ only in whether the probe is present - the launcher handles both.
+# A GLES APK deliberately omits it: it would add a libvulkan.so DT_NEEDED entry to the package for a
+# backend this APK cannot start.  NativeVulkanProbe treats the missing library as "could not verify",
+# not as "no Vulkan", and EglGpuProbe still names the GPU for the GLES screen.
 GPU_PROBE_SRC="$APP_MAIN/cpp/gpu_info_jni.c"
-if [[ -f "$GPU_PROBE_SRC" ]]; then
+if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
+    say "Skipping libgpuinfo.so: a GLES APK carries no Vulkan loader dependency"
+elif [[ -f "$GPU_PROBE_SRC" ]]; then
     # minSdk's triple when the NDK has it, else the highest it ships.
     GPU_CLANG=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 4 \
         -name "aarch64-linux-android34-clang" 2>/dev/null | head -1)
@@ -359,14 +416,20 @@ else
     say "  No bundled fonts (none shipped): the engine registers the device's own /system/fonts faces"
 fi
 
-# dxvk.conf — tuned translation-layer defaults (even though we use SDL3 GPU, keep for compatibility)
-cat > "$ASSETS_OVERLAY/dxvk.conf" <<'EOF'
+# dxvk.conf — tuned translation-layer defaults for the Vulkan APK.  The GLES APK runs the native
+# D3D9-to-GLES backend and carries no DXVK object, so the file would only suggest a translation
+# layer that is not present.
+if [[ "$ZH_RENDERER_BACKEND" == "VULKAN" ]]; then
+    cat > "$ASSETS_OVERLAY/dxvk.conf" <<'EOF'
 # DXVK configuration for Zero Hour Reforged on Android.
 dxvk.logLevel = none
 d3d9.samplerAnisotropy = 16
 dxvk.enableMemoryDefrag = False
 EOF
-say "  Staged: dxvk.conf"
+    say "  Staged: dxvk.conf"
+else
+    say "  No dxvk.conf: the native GLES backend does not use a D3D translation layer"
+fi
 
 # DefaultOptions.ini — seed full detail on first run
 cat > "$ASSETS_OVERLAY/DefaultOptions.ini" <<'EOF'
@@ -416,13 +479,6 @@ say "  Staged the game overlay ($(du -sh "$ASSETS_OVERLAY" | cut -f1))"
     # before writing the completion marker and again on the next launch.  A version over the
     # overlay's names and contents makes a new APK replace the old extraction; the hashes make a
     # damaged extraction fail even when the marker says the version matches.
-    hash_file() {
-        if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$1" | cut -d' ' -f1
-        else
-            shasum -a 256 "$1" | cut -d' ' -f1
-        fi
-    }
     entries() {
         find . -type f ! -name '.extracted' -printf '%P\n' | LC_ALL=C sort \
             | while IFS= read -r f; do
@@ -515,6 +571,30 @@ if [[ ! -x gradlew ]]; then
     chmod +x gradlew
 fi
 
+# The renderer identity travels inside the APK.  It is generated from the same
+# ZH_RENDERER_BACKEND that Gradle reads for BuildConfig and that the native marker was checked
+# against, so a mismatch is visible in the packaged bytes.  The commit, ELF build ID and hashes
+# make the packaged library independently identifiable: the launcher commit alone is not proof.
+ASSETS_ROOT="$APP_MAIN/assets"
+mkdir -p "$ASSETS_ROOT"
+RENDERER_IDENTITY="$ASSETS_ROOT/renderer-identity.txt"
+ELF_BUILD_ID=$("$READELF" -n "$GAME_LIB" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
+[[ -n "$ELF_BUILD_ID" ]] || fail "libgenerals.so has no ELF Build ID; cannot identify the native build"
+BUILD_SHA256=$(hash_file "$GAME_LIB")
+PACKAGED_SHA256=$(hash_file "$JNILIBS/libgenerals.so")
+cat > "$RENDERER_IDENTITY" <<EOF
+backend=$RENDERER_BACKEND_LOWER
+native=$RENDERER_MARKER
+cmake=$CMAKE_RENDERER
+library=libgenerals.so
+commit=$SOURCE_COMMIT
+elf_build_id=$ELF_BUILD_ID
+build_sha256=$BUILD_SHA256
+packaged_sha256=$PACKAGED_SHA256
+EOF
+say "Renderer identity: $RENDERER_IDENTITY"
+say "Native build: commit=$SOURCE_COMMIT elf_build_id=$ELF_BUILD_ID"
+
 # --- 11. Test and build with Gradle ---
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
 # stop the APK rather than ship a screen whose rules are broken.
@@ -530,7 +610,51 @@ AAB_PATH="$ANDROID_PROJECT/app/build/outputs/bundle/release/app-release.aab"
 
 if [[ -f "$APK_PATH" ]]; then
     cp "$APK_PATH" "$OUT_DIR/ZeroHourReforged.apk"
-    say "APK created: $OUT_DIR/ZeroHourReforged.apk"
+    APK="$OUT_DIR/ZeroHourReforged.apk"
+    # Verify the bytes that ship, not just the inputs: the identity asset and the packaged engine
+    # must both name this build's renderer.
+    IDENTITY_IN_APK=$(unzip -p "$APK" assets/renderer-identity.txt 2>/dev/null || true)
+    grep -Fxq "backend=$RENDERER_BACKEND_LOWER" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name $RENDERER_BACKEND_LOWER"
+    grep -Fxq "native=$RENDERER_MARKER" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not carry $RENDERER_MARKER"
+    grep -Fxq "commit=$SOURCE_COMMIT" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name source commit $SOURCE_COMMIT"
+    grep -Fxq "elf_build_id=$ELF_BUILD_ID" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name ELF build ID $ELF_BUILD_ID"
+    grep -Fxq "packaged_sha256=$PACKAGED_SHA256" <<< "$IDENTITY_IN_APK" \
+        || fail "packaged renderer-identity.txt does not name the staged library hash"
+    VERIFY_TMP=$(mktemp -d)
+    trap 'rm -rf "$VERIFY_TMP"' EXIT
+    unzip -p "$APK" lib/arm64-v8a/libgenerals.so > "$VERIFY_TMP/libgenerals.so" 2>/dev/null \
+        || fail "the APK has no lib/arm64-v8a/libgenerals.so"
+    grep -aq "$RENDERER_MARKER" "$VERIFY_TMP/libgenerals.so" \
+        || fail "the packaged libgenerals.so is not a $ZH_RENDERER_BACKEND build (stale library)"
+    grep -aq "$SOURCE_COMMIT" "$VERIFY_TMP/libgenerals.so" \
+        || fail "the packaged libgenerals.so does not carry source commit $SOURCE_COMMIT (stale library)"
+    PACKAGED_BUILD_ID=$("$READELF" -n "$VERIFY_TMP/libgenerals.so" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
+    [[ "$PACKAGED_BUILD_ID" == "$ELF_BUILD_ID" ]] \
+        || fail "packaged libgenerals.so ELF build ID '$PACKAGED_BUILD_ID' does not match the built library '$ELF_BUILD_ID'"
+    [[ "$(hash_file "$VERIFY_TMP/libgenerals.so")" == "$PACKAGED_SHA256" ]] \
+        || fail "packaged libgenerals.so SHA-256 does not match the staged library"
+    if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
+        if grep -aq "zh-renderer=vulkan" "$VERIFY_TMP/libgenerals.so"; then
+            fail "the GLES APK carries a Vulkan renderer library"
+        fi
+        if [[ -e "$JNILIBS/libgpuinfo.so" ]]; then
+            fail "the GLES APK staged the Vulkan GPU probe"
+        fi
+    else
+        if grep -aq "zh-renderer=gles" "$VERIFY_TMP/libgenerals.so"; then
+            fail "the Vulkan APK carries a GLES renderer library"
+        fi
+        if [[ ! -e "$JNILIBS/libgpuinfo.so" ]]; then
+            fail "the Vulkan APK did not stage the Vulkan GPU probe"
+        fi
+    fi
+    rm -rf "$VERIFY_TMP"
+    trap - EXIT
+    say "APK created: $APK (renderer $ZH_RENDERER_BACKEND verified)"
 fi
 
 if [[ -f "$AAB_PATH" ]]; then

@@ -59,6 +59,10 @@ struct CombinerStage
 	FixedFunctionValue AlphaArgument2;
 	FixedFunctionValue TextureCoordinateIndex;
 	bool  TextureBound;
+	/// D3DTSS_CONSTANT: the colour a D3DTA_CONSTANT argument reads.
+	FixedFunctionValue Constant;
+	/// D3DTSS_RESULTARG: D3DTA_CURRENT or D3DTA_TEMP.
+	FixedFunctionValue ResultArgument;
 };
 
 // What a draw asks the combiners to compute.  Stages past StageCount are not read.
@@ -91,6 +95,10 @@ struct CombinerDescription
 {
 	CombinerStage Stages[MAXIMUM_COMBINER_STAGES];
 	unsigned      StageCount;
+
+	// D3DRS_SHADEMODE: D3DSHADE_GOURAUD (smooth interpolation) or D3DSHADE_FLAT (provoking-vertex
+	// colour).  Written into the program key so flat and Gouraud draws get separate cache entries.
+	bool FlatShading = false;
 
 	// Only read when generating for D3D11.  On D3D9 the device still applies both itself around a
 	// bound pixel shader, and generating them there would apply each of them twice.
@@ -1018,7 +1026,9 @@ enum CombinerShaderTarget
 {
 	COMBINER_SHADER_TARGET_D3D9,
 	COMBINER_SHADER_TARGET_D3D11,
-	COMBINER_SHADER_TARGET_SDL3_GPU
+	COMBINER_SHADER_TARGET_SDL3_GPU,
+	// D3D11 text with semantic locations and, for a vertex program, the BGRA colour swap, for GLES.
+	COMBINER_SHADER_TARGET_GLES
 };
 
 bool CombinerShader_Generate(const CombinerDescription & description, CombinerShaderTarget target,

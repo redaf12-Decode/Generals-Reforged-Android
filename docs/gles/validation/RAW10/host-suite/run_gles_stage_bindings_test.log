@@ -1,0 +1,3 @@
+== the device binds through the two phases, not per stage
+GLES stage binding checks OK: resolved first, bound second
+OK 27 checks passed

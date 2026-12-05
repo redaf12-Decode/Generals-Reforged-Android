@@ -1,0 +1,14 @@
+GlesResources: compressed texture upload was refused; decoding DXT images on the CPU
+GlesResources: framebuffer 112 complete 8x8 colour=111 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 8x8 format=0x0 depth none
+GlesResources: framebuffer 114 complete 4x4 colour=113 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 4x4 format=0x0 depth none
+GlesResources: framebuffer 117 complete 4x4 colour=116 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 4x4 format=0x0 depth none
+GlesResources: framebuffer 119 complete 2x2 colour=118 depth=0 colour-only refs=0 depth-surface (nil) lifetime=0 image 0x0 depth-storage 2x2 format=0x0 depth none
+GlesResources: rebuilding 2x2 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x57b70d47a7c0 lifetime=18 made renderbuffer 120: target 2x2 depth-surface-image 2x2 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 121 complete 2x2 colour=118 depth=120 with-stencil shared-depth refs=1 depth-surface 0x57b70d47a7c0 lifetime=18 image 2x2 depth-storage 2x2 format=0x4b depth created
+GlesResources: rebuilding 2x2 target (colourChanged=0 depthChanged=1)
+GlesResources: depth surface 0x57b70d47a860 lifetime=19 made renderbuffer 122: target 2x2 depth-surface-image 2x2 format=0x4b stencil=1 refs=1
+GlesResources: depth renderbuffer 120 deleted with its last reference
+GlesResources: framebuffer 123 complete 2x2 colour=118 depth=122 with-stencil shared-depth refs=1 depth-surface 0x57b70d47a860 lifetime=19 image 2x2 depth-storage 2x2 format=0x4b depth created
+GlesResources: depth renderbuffer 122 deleted with its last reference
+OK 89 checks passed

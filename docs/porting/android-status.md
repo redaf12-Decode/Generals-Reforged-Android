@@ -68,6 +68,13 @@ that runs.
   install-folder validator, SAF URI shapes, picker decision, preflight); the
   build workflow runs it before packaging and refuses an APK that declares a
   storage permission.
+- **Vulkan probe tests.** `GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh` runs the
+  real probe report parser over recorded answers - "no device" against a missing library, a
+  refused instance and a failed enumeration - and then checks the JNI contract the compiler
+  cannot see: the exported symbol, the status tokens, `VK_INCOMPLETE` handling and the
+  extension/feature names against `AndroidRequirements`.  The build workflow runs it, and also
+  refuses a packaged APK whose `libgpuinfo.so` is absent, not AArch64, does not export the probe
+  entry point, or does not link `libvulkan.so`.
 - **Theme contract.** A theme is a runtime string reference, so a missing style,
   a dropped night configuration or a game surface inheriting the presentation
   theme is a green build and a broken screen.  Two checks cover it: the host
@@ -270,24 +277,55 @@ uses; an APK assembled by Gradle alone (an Android Studio build) has no probe, a
 launcher reports the GPU from the GLES driver with the Vulkan requirement unverified
 rather than failing.
 
-Three rules keep the screen honest, and each has a host test:
+The probe answers with a header plus one report per physical device, and the header is what
+makes the difference between an answer and a failure visible.  `status=devices` and
+`status=no-device` mean the loader answered; `create-instance-failed`, `enumerate-failed` and
+`out-of-memory` mean it could not, and carry the `VkResult` that ended the attempt.  Every
+`VkResult` is checked, `VK_INCOMPLETE` is retried (a device list can change between the size
+query and the fetch), and the instance is destroyed on every exit path.  A device whose
+loader lists nothing has no Vulkan; a build without the library, a loader that refuses an
+instance and an enumeration that fails have not answered the question, and the screen says so
+in those words.
+
+Four rules keep the screen honest, and each has a host test:
 
 - The name shown is the driver's own string for the *selected* backend; nothing is inferred
   from the phone's model, and a device whose driver stayed silent says so.
+- "Could not be verified" is never shown as "not available".  `VulkanProbeOutcome` is the
+  single place that distinction is made, so the screen and `CompatibilityEvaluator` cannot
+  disagree about it, and each failure keeps the loader's own reason for the diagnostic log.
 - A missing extension or feature is named, in the check that failed, because that is the
   only actionable thing the screen can say about it.
 - Software Vulkan (`VK_PHYSICAL_DEVICE_TYPE_CPU`, which is what an emulator's SwiftShader
   reports) is called out as software.  It satisfies Vulkan on paper and cannot run the
   renderer.
 
-`CompatibilityScreenTest` composes the screen with fabricated driver reports (no device,
-no driver) and asserts what is shown, including that the removed rows stay removed;
-`CompatibilityEvaluatorTest`, `GpuInfoTest` and `VulkanDeviceInfoTest` cover the rules above
-without Android at all.
+"Detect again" is a real second probe, not a cached answer re-shown: `GpuDetectionCoordinator`
+runs at most one probe at a time, lets a screen that opens during a detection share it, and
+stamps each request with a generation so a slow probe cannot overwrite the answer of a
+detection pressed after it.  A probe that throws is not cached, so the next attempt retries
+instead of awaiting a task that has already failed.
 
-What is still unverified: the probe on real hardware.  It is compiled and its ELF is
-checked by the packaging script, but no device in this repository's CI has a Vulkan
-driver, so the first real `VkPhysicalDeviceProperties` this code reads will be on a phone.
+`CompatibilityScreenTest` composes the screen with fabricated driver reports (no device,
+no driver, a probe that could not be loaded) and asserts what is shown, including that the
+removed rows stay removed; `CompatibilityEvaluatorTest`, `GpuInfoTest` and
+`VulkanDeviceInfoTest` cover the rules above without Android at all, and
+`GpuDetectionCoordinatorTest` covers the refresh ordering with a probe that is a lambda.
+
+`GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh` runs on the build host: it executes
+the real report parser over recorded answers, then checks the JNI contract against the
+sources - the exported symbol the Java class declares, every status token the parser
+understands, `VK_INCOMPLETE` handling, and that the extension and feature names the library
+queries are the ones `AndroidRequirements` requires - because no compiler sees across JNI.
+The build workflow also inspects the packaged APK: `lib/arm64-v8a/libgpuinfo.so` must be
+present, be AArch64, export `Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate`,
+link `libvulkan.so` and not depend on `libgenerals.so`.
+
+What is still unverified: the probe on real hardware.  It is compiled, its ELF is checked
+in the packaged APK and its parser is exercised on the host, but no runner in this
+repository's CI has a Vulkan driver, so the first real `VkPhysicalDeviceProperties` this code
+reads will be on a phone or on an emulator with a working Vulkan implementation.  A green
+build therefore says the probe can answer, not that a given device answered.
 
 ## The launcher's first frame (fixed)
 

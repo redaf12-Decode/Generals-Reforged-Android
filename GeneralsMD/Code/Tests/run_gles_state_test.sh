@@ -9,11 +9,12 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 RENDER="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render"
+INCLUDE="$ROOT/GeneralsMD/Code/Libraries/Include"
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 CXX=${CXX:-c++}
-"$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -I"$RENDER" \
+"$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -I"$RENDER" -I"$INCLUDE" \
     "$HERE/gles_state_test.cpp" "$RENDER/GlesState.cpp" -o "$OUT/gles_state_test" || exit 2
 "$OUT/gles_state_test" || exit 2

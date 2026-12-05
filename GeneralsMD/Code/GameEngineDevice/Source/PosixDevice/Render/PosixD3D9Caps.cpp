@@ -87,6 +87,13 @@ const RenderUInt32 TEXTURE_OP_CAPS =
 
 bool posixFormatSupported( RenderUInt32 usage, D3DRESOURCETYPE resource_type, D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+        // The GLES stage binder samples GL_TEXTURE_2D only.  The POSIX containers can still hold a
+        // cube or volume image on the CPU, but no draw can bind one, so advertising them would make
+        // the engine create resources the renderer refuses at draw time.
+        if (resource_type == D3DRTYPE_CUBETEXTURE || resource_type == D3DRTYPE_VOLUMETEXTURE)
+                return false;
+#endif
 	if (usage & D3DUSAGE_DEPTHSTENCIL)
 		return resource_type == D3DRTYPE_SURFACE && isDepthFormat( format );		// no depth textures: nothing samples depth
 	if (usage & D3DUSAGE_RENDERTARGET)
@@ -117,7 +124,11 @@ RenderResult PosixDirect3D9::GetAdapterIdentifier( unsigned int adapter, RenderU
 		return D3DERR_INVALIDCALL;
 	memset( identifier, 0, sizeof( *identifier ) );
 	strncpy( identifier->Driver, "posixd3d9", sizeof( identifier->Driver ) - 1 );
+#ifdef ZH_RENDERER_GLES_ONLY
+	strncpy( identifier->Description, "Zero Hour Reforged D3D9 (OpenGL ES)", sizeof( identifier->Description ) - 1 );
+#else
 	strncpy( identifier->Description, "Zero Hour Reforged D3D9 (SDL3 GPU)", sizeof( identifier->Description ) - 1 );
+#endif
 	strncpy( identifier->DeviceName, "posixd3d9", sizeof( identifier->DeviceName ) - 1 );
 	identifier->DriverVersion = 1;		// nothing reads it but getChipset, which only stores it
 	identifier->VendorId = 0;					// no vendor: see the file's head
@@ -179,29 +190,57 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	caps->AdapterOrdinal = 0;
 	caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE | D3DPRESENT_INTERVAL_IMMEDIATE;
 	caps->DevCaps = D3DDEVCAPS_HWTRANSFORMANDLIGHT;			// no N-patches
-	caps->PrimitiveMiscCaps = D3DPMISCCAPS_COLORWRITEENABLE;
-	caps->RasterCaps = D3DPRASTERCAPS_DEPTHBIAS | D3DPRASTERCAPS_FOGRANGE;
+        caps->PrimitiveMiscCaps = D3DPMISCCAPS_COLORWRITEENABLE | D3DPMISCCAPS_MASKZ
+                | D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW
+                | D3DPMISCCAPS_BLENDOP | D3DPMISCCAPS_SEPARATEALPHABLEND;
+        caps->RasterCaps = D3DPRASTERCAPS_DEPTHBIAS | D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS
+                | D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGRANGE;
 	caps->Caps2 = 0;																		// no gamma ramp: headless has no display, SDL none to set
+#ifdef ZH_RENDERER_GLES_ONLY
+        caps->TextureCaps = 0;                                                          // 2D textures only
+#else
 	caps->TextureCaps = D3DPTEXTURECAPS_CUBEMAP;					// no power-of-two restriction
+#endif
 	caps->TextureFilterCaps = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MINFANISOTROPIC | D3DPTFILTERCAPS_MIPFLINEAR
 		| D3DPTFILTERCAPS_MAGFLINEAR | D3DPTFILTERCAPS_MAGFANISOTROPIC;
 	caps->CubeTextureFilterCaps = caps->TextureFilterCaps;
 	caps->StretchRectFilterCaps = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
 	caps->MaxTextureWidth = 8192;
 	caps->MaxTextureHeight = 8192;
+#ifdef ZH_RENDERER_GLES_ONLY
+        caps->MaxVolumeExtent = 0;                                                      // no volume stages
+#else
 	caps->MaxVolumeExtent = 2048;
+#endif
 	caps->MaxTextureRepeat = 8192;
 	caps->MaxTextureAspectRatio = 0;										// none
 	caps->MaxAnisotropy = 16;
 	caps->TextureOpCaps = TEXTURE_OP_CAPS;
+#ifdef ZH_RENDERER_GLES_ONLY
+	// The GLES fixed-function generator carries four stages and four lights, and its draw path
+	// reads stream 0 only and refuses clip planes.  Advertising the D3D9 maxima would make the
+	// engine build descriptions this backend cannot honour.
+	caps->MaxTextureBlendStages = 4;
+	caps->MaxSimultaneousTextures = 4;
+	caps->MaxActiveLights = 4;
+	caps->MaxUserClipPlanes = 0;
+	caps->MaxStreams = 1;
+        caps->StencilCaps = D3DSTENCILCAPS_KEEP | D3DSTENCILCAPS_ZERO | D3DSTENCILCAPS_REPLACE
+                | D3DSTENCILCAPS_INCRSAT | D3DSTENCILCAPS_DECRSAT | D3DSTENCILCAPS_INVERT
+                | D3DSTENCILCAPS_INCR | D3DSTENCILCAPS_DECR | D3DSTENCILCAPS_TWOSIDED;
+	// dx8caps derives Support_PointSprites from MaxPointSize > 1, and the GLES draw path refuses
+	// D3DRS_POINTSPRITEENABLE.  A value of 1 keeps the engine's point-sprite path off.
+	caps->MaxPointSize = 1.0f;
+#else
 	caps->MaxTextureBlendStages = 8;
 	caps->MaxSimultaneousTextures = 8;
 	caps->MaxActiveLights = 8;
 	caps->MaxUserClipPlanes = 6;
+	caps->MaxStreams = 16;
 	caps->MaxPointSize = 256.0f;
+#endif
 	caps->MaxPrimitiveCount = 0xffffff;
 	caps->MaxVertexIndex = 0xffffff;
-	caps->MaxStreams = 16;
 	caps->MaxStreamStride = 255;
 	// 1.1 and no higher (A3e): the device draws the engine's shaders from D3's transcriptions by the name
 	// each is registered under, and 1.1 is what the engine asks for (DC_GENERIC_PIXEL_SHADER_1_1, with the

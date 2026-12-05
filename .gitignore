@@ -51,4 +51,12 @@ android/gradle/wrapper/gradle-wrapper.jar
 android/app/src/main/jniLibs/
 android/app/src/main/assets/Assets/
 android/app/src/main/assets/overlay-manifest.txt
+android/app/src/main/assets/renderer-identity.txt
 artifacts/
+
+# The GLES backend build tree (Tools/build-android.sh --backend GLES).
+build-android-gles/
+build-android-vulkan-check/
+
+# Local build/validation logs; curated evidence lives under docs/gles/validation/.
+logs/

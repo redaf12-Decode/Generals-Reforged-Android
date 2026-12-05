@@ -26,6 +26,7 @@
 #define GLESSTATE_H
 
 #include "GlesApi.h"
+#include "Platform/D3D9Posix.h"
 
 #include <map>
 #include <stddef.h>
@@ -44,16 +45,27 @@ public:
         void BlendEnabled(bool enabled);
         void BlendFuncSeparate(GLenum source, GLenum destination, GLenum sourceAlpha, GLenum destinationAlpha);
         void BlendEquationSeparate(GLenum equation, GLenum alphaEquation);
+        /// D3DRS_BLENDFACTOR: the constant colour the BLENDFACTOR modes read.
+        void BlendColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
         void DepthTest(bool enabled);
         void DepthFunc(GLenum function);
         void DepthMask(bool write);
         void StencilTest(bool enabled);
+        /// D3D9's one-sided form: both faces receive the same function, operations and write mask.
         void StencilFunc(GLenum function, GLint reference, GLuint valueMask);
         void StencilOp(GLenum fail, GLenum depthFail, GLenum pass);
         void StencilWriteMask(GLuint mask);
+        /// The two-sided form.  `face` is GL_FRONT or GL_BACK; D3D9's normal stencil registers are
+        /// the clockwise/front face and its CCW_STENCIL registers are the counter-clockwise/back
+        /// face.  The cache keeps the two faces separately, so a later one-sided draw restores both.
+        void StencilFuncSeparate(GLenum face, GLenum function, GLint reference, GLuint valueMask);
+        void StencilOpSeparate(GLenum face, GLenum fail, GLenum depthFail, GLenum pass);
+        void StencilWriteMaskSeparate(GLenum face, GLuint mask);
         void CullFace(bool enabled, GLenum face);
         void FrontFace(GLenum winding);
         void ColorMask(bool red, bool green, bool blue, bool alpha);
+        /// D3DRS_DITHERENABLE.  GLES has the same capability, though a driver may treat it as a no-op.
+        void Dither(bool enabled);
         void PolygonOffset(bool enabled, GLfloat factor, GLfloat units);
         void Viewport(GLint x, GLint y, GLsizei width, GLsizei height);
         void DepthRange(GLfloat near, GLfloat far);
@@ -71,8 +83,32 @@ public:
         void ActiveTexture(GLint unit);
         /// Binds `name` to `unit` as a 2D texture, making the unit current.
         void BindTexture2D(GLint unit, GLuint name);
-        /// Applies the four sampler parameters to a texture object, each only when it changed.
+        /// The sampler object for one combination of filters and wrap modes, made on first use and shared
+        /// by every unit that asks for the same combination, then bound to `unit`.  D3D9's sampler state is
+        /// per stage and per texture independently; a texture object holds one set of parameters, so with
+        /// only texture-side state two stages asking for different filters of one texture cannot both be
+        /// honoured.  A sampler object per combination is that separation.
         void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+        /// The same, with the D3D9 sampler state that GLES expresses outside the four core filters:
+        /// `maxAnisotropy` is 1 unless the anisotropic extension is present and the stage asks for
+        /// more; `lodBias` and `minLod` are applied only when non-zero.
+        void TextureParameters(GLint unit, GLuint name, GLint minFilter, GLint magFilter, GLint wrapS,
+                GLint wrapT, GLint maxAnisotropy, GLfloat lodBias, GLfloat minLod, bool border = false,
+                const GLfloat *borderColour = NULL);
+        /// The context's extension answer, set when the resources object is made and after a context
+        /// loss.  A false answer leaves D3DSAMP_MAXANISOTROPY at its GLES default of 1.
+        void Set_Anisotropic_Supported(bool supported) { AnisotropicSupported = supported; }
+        /// The context's GL_EXT_texture_border_clamp answer.  A false answer keeps a border address
+        /// mode refused instead of quietly turning it into clamp-to-edge.
+        void Set_Border_Clamp_Supported(bool supported) { BorderClampSupported = supported; }
+        /// The four texels-a-texture-object parameters, set once when the object is made: what it samples
+        /// as when no sampler is bound to its unit.
+        void Texture_Object_Parameters(GLuint name, GLint minFilter, GLint magFilter, GLint wrapS, GLint wrapT);
+        /// Deletes every sampler object, for the teardown of a context that is still current.
+        void Release_Samplers();
+        /// Leaves `unit` with no sampler object, so its texture's own parameters are what it samples with.
+        /// A stage the draw left empty is cleared this way instead of keeping the previous draw's sampler.
+        void Clear_Sampler(GLint unit);
 
         // --- vertex input ------------------------------------------------------------------
         void EnableVertexAttribute(GLuint location, bool enabled);
@@ -87,6 +123,7 @@ public:
         void ForgetBuffer(GLuint name);
         void ForgetFramebuffer(GLuint name);
         void ForgetProgram(GLuint name);
+        void ForgetSampler(GLuint name);
 
         /// Everything goes unknown, but the cache keeps its counters.
         void Forget_All_Bindings();
@@ -102,7 +139,18 @@ public:
         unsigned Texture_Binds() const { return TextureBinds; }
         unsigned Unit_Switches() const { return UnitSwitches; }
         unsigned Program_Switches() const { return ProgramSwitches; }
+        /// Sampler objects made so far: a shared one is not made twice.
+        unsigned Samplers_Made() const { return SamplerMades; }
+        /// How often a repeated sampler state was answered from the unit's last key without walking
+        /// the sampler map, and how often the map was actually walked.
+        unsigned Sampler_Key_Hits() const { return SamplerKeyHits; }
+        unsigned Sampler_Map_Lookups() const { return SamplerMapLookups; }
         unsigned Target_Switches() const { return TargetSwitches; }
+        /// The last viewport and scissor the cache was given, for the diagnostic record.
+        GLsizei Viewport_Width() const { return ViewportWidth; }
+        GLsizei Viewport_Height() const { return ViewportHeight; }
+        GLsizei Scissor_Width() const { return ScissorWidth; }
+        GLsizei Scissor_Height() const { return ScissorHeight; }
         void Reset_Counters();
 
 private:
@@ -121,6 +169,51 @@ private:
         bool Known_Bit(unsigned bit) const { return (Known & (1u << bit)) != 0; }
         void Mark_Known(unsigned bit) { Known |= 1u << bit; }
 
+        /// One sampler object's state, packed into the key that finds it again.
+        struct SamplerKey
+        {
+                GLint MinFilter;
+                GLint MagFilter;
+                GLint WrapS;
+                GLint WrapT;
+                GLint MaxAnisotropy;
+                GLfloat LodBias;
+                GLfloat MinLod;
+                bool Border;
+                GLfloat BorderColour[4];
+                bool operator==(const SamplerKey &other) const
+                {
+                        if (MinFilter != other.MinFilter || MagFilter != other.MagFilter
+                                || WrapS != other.WrapS || WrapT != other.WrapT
+                                || MaxAnisotropy != other.MaxAnisotropy || LodBias != other.LodBias
+                                || MinLod != other.MinLod || Border != other.Border) {
+                                return false;
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return false;
+                                }
+                        }
+                        return true;
+                }
+                bool operator<(const SamplerKey &other) const
+                {
+                        if (MinFilter != other.MinFilter) return MinFilter < other.MinFilter;
+                        if (MagFilter != other.MagFilter) return MagFilter < other.MagFilter;
+                        if (WrapS != other.WrapS) return WrapS < other.WrapS;
+                        if (WrapT != other.WrapT) return WrapT < other.WrapT;
+                        if (MaxAnisotropy != other.MaxAnisotropy) return MaxAnisotropy < other.MaxAnisotropy;
+                        if (LodBias != other.LodBias) return LodBias < other.LodBias;
+                        if (MinLod != other.MinLod) return MinLod < other.MinLod;
+                        if (Border != other.Border) return Border < other.Border;
+                        for (int i = 0; i < 4; ++i) {
+                                if (BorderColour[i] != other.BorderColour[i]) {
+                                        return BorderColour[i] < other.BorderColour[i];
+                                }
+                        }
+                        return false;
+                }
+        };
         struct TextureEntry
         {
                 GLint MinFilter;
@@ -150,17 +243,22 @@ private:
                 CAPABILITY_CULL_FACE = 3,
                 CAPABILITY_POLYGON_OFFSET = 4,
                 CAPABILITY_SCISSOR_TEST = 5,
-                CAPABILITY_COUNT = 6
+                CAPABILITY_DITHER = 6,
+                CAPABILITY_COUNT = 7
         };
         enum
         {
                 KNOWN_BLEND_FUNC = 0,
                 KNOWN_BLEND_EQUATION,
+                KNOWN_BLEND_COLOUR,
                 KNOWN_DEPTH_FUNCTION,
                 KNOWN_DEPTH_WRITE,
                 KNOWN_STENCIL_FUNCTION,
                 KNOWN_STENCIL_OPERATION,
                 KNOWN_STENCIL_WRITE,
+                KNOWN_BACK_STENCIL_FUNCTION,
+                KNOWN_BACK_STENCIL_OPERATION,
+                KNOWN_BACK_STENCIL_WRITE,
                 KNOWN_CULL_FACE_MODE,
                 KNOWN_FRONT_FACE,
                 KNOWN_COLOUR_MASK,
@@ -181,17 +279,24 @@ private:
         enum { ATTRIBUTE_SLOTS = 16, TEXTURE_UNITS = 32 };
 
         GlesApi &Api;
+        bool AnisotropicSupported;
+        bool BorderClampSupported;
         unsigned Capabilities;
         uint32_t Known;
 
         GLenum BlendSource, BlendDestination, BlendSourceAlpha, BlendDestinationAlpha;
         GLenum BlendEquation, BlendAlphaEquation;
+        GLfloat BlendColourRed, BlendColourGreen, BlendColourBlue, BlendColourAlpha;
         GLenum DepthFunction;
         bool DepthWrite;
         GLenum StencilFunction;
         GLint StencilReference;
         GLuint StencilValueMask, StencilWrite;
         GLenum StencilFail, StencilDepthFail, StencilPass;
+        GLenum BackStencilFunction;
+        GLint BackStencilReference;
+        GLuint BackStencilValueMask, BackStencilWrite;
+        GLenum BackStencilFail, BackStencilDepthFail, BackStencilPass;
         GLenum CullFaceMode;
         GLenum FrontFaceWinding;
         unsigned ColourMaskBits;
@@ -218,6 +323,14 @@ private:
         bool TextureUnitKnown[TEXTURE_UNITS];
 
         std::map<GLuint, TextureEntry> Textures;        // per texture object, not per unit
+        std::map<SamplerKey, GLuint> Samplers;           // one object per combination, shared by every unit
+        std::map<GLuint, SamplerKey> SamplerStates;      // back the other way, for ForgetSampler
+        GLuint BoundSampler[TEXTURE_UNITS];
+        bool SamplerUnitKnown[TEXTURE_UNITS];
+        /// The key the unit's bound sampler was chosen for.  A repeated draw compares this before
+        /// walking the sampler map, which is one lookup per active stage per draw otherwise.
+        SamplerKey BoundSamplerKey[TEXTURE_UNITS];
+        bool BoundSamplerKeyKnown[TEXTURE_UNITS];
         AttributeEntry Attributes[ATTRIBUTE_SLOTS];
 
         unsigned Calls;
@@ -227,6 +340,41 @@ private:
         unsigned UnitSwitches;
         unsigned ProgramSwitches;
         unsigned TargetSwitches;
+        unsigned SamplerMades;
+        unsigned SamplerKeyHits;
+        unsigned SamplerMapLookups;
 };
+
+// --- D3D9 state translation ------------------------------------------------------------
+// Pure translation from D3D9 state values to GLES enums.  False means the value has no exact
+// GLES equivalent; callers report that rather than substituting a default silently.
+bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor);
+bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
+bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
+/// D3D9's cull mode plus whether the draw reversed its primitive order.  D3D9's front face is
+/// clockwise; a flat draw reverses the winding, so its front face is counter-clockwise.  The cull
+/// face is chosen in that same front-face space, which preserves the faces D3D9 would keep.
+bool Gles_Translate_Cull(RenderUInt32 cull, bool reversed, bool &enabled, GLenum &frontFace, GLenum &cullFace);
+bool Gles_Translate_StencilOperation(RenderUInt32 operation, GLenum &op);
+bool Gles_Translate_AddressMode(RenderUInt32 address, GLenum &mode);
+/// The same, with GL_EXT_texture_border_clamp as an available answer for D3DTADDRESS_BORDER.
+bool Gles_Translate_AddressMode(RenderUInt32 address, bool borderClampSupported, GLenum &mode);
+/// D3DCOLOR (0xAARRGGBB) to the RGBA floats glSamplerParameterfv(GL_TEXTURE_BORDER_COLOR) takes.
+void Gles_Translate_Border_Colour(RenderUInt32 colour, GLfloat out[4]);
+bool Gles_Translate_TextureFilter(RenderUInt32 filter, bool mip, GLenum &mode);
+/// D3D9's separate MINFILTER and MIPFILTER, as one GLES minification filter.  A texture whose chain
+/// stops at level 0 must pass D3DTEXF_NONE as `mipFilter`, even if the sampler asks for mips: D3D9
+/// clamps such a request to level 0, and an incomplete GLES chain would sample black instead.
+bool Gles_Translate_MinFilter(RenderUInt32 minFilter, RenderUInt32 mipFilter, GLenum &mode);
+/// D3DZB_FALSE/TRUE are exact; D3DZB_USEW has no GLES equivalent.
+bool Gles_Translate_DepthTest(RenderUInt32 value, bool &enabled);
+/// The default framebuffer's required depth/stencil bits for a D3D9 depth format.  False for a
+/// format the GLES backend cannot store.
+bool Gles_Depth_Format_Bits(RenderUInt32 format, unsigned &depthBits, bool &stencil);
+/// D3D9's MAXANISOTROPY as a GLES level: 1 when the extension is absent, otherwise the requested
+/// value clamped to the range a GLES sampler accepts (1..16).
+GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported);
+/// D3DSAMP_MIPMAPLODBIAS is a float stored in the DWORD's bits.
+GLfloat Gles_Translate_LodBias(RenderUInt32 bits);
 
 #endif // GLESSTATE_H

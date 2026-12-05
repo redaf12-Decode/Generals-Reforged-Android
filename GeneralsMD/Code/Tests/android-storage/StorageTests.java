@@ -12,6 +12,7 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -283,12 +284,16 @@ public final class StorageTests {
         section("LaunchArguments: -root and -generals");
 
         String[] both = LaunchArguments.forEngine(null, "/games/Zero Hour", "/games/Generals");
-        check("the Zero Hour folder and the base game are four arguments",
-                both.length == 4, Arrays.toString(both));
+        check("the Zero Hour folder and the base game are four arguments before the render size",
+                both.length == 8, Arrays.toString(both));
         check("the Zero Hour folder follows -root", both[0].equals("-root")
                 && both[1].equals("/games/Zero Hour"), Arrays.toString(both));
         check("the base game follows -generals", both[2].equals("-generals")
                 && both[3].equals("/games/Generals"), Arrays.toString(both));
+        check("the automatic render size follows the folders",
+                both[4].equals("-xres") && both[5].equals("auto")
+                        && both[6].equals("-yres") && both[7].equals("auto"),
+                Arrays.toString(both));
         check("a path with spaces stays one argument", both[1].contains(" "), both[1]);
         check("the arguments are recognised", LaunchArguments.hasRootOption(both)
                 && LaunchArguments.hasGeneralsOption(both), "");
@@ -300,7 +305,11 @@ public final class StorageTests {
 
         String[] explicit = LaunchArguments.forEngine("-root /explicit", "/games/Zero Hour");
         check("an explicit -root in the extras wins",
-                Arrays.toString(explicit).equals("[-root, /explicit]"), Arrays.toString(explicit));
+                Arrays.toString(explicit).equals("[-root, /explicit, -xres, auto, -yres, auto]"),
+                Arrays.toString(explicit));
+        check("an explicit -root is not duplicated by the stored folder",
+                Collections.frequency(Arrays.asList(explicit), "-root") == 1,
+                Arrays.toString(explicit));
 
         String[] sized = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1280x720");
         check("a render size follows the folder as -xres <w> -yres <h>",
@@ -308,13 +317,35 @@ public final class StorageTests {
                 Arrays.toString(sized));
 
         String[] automatic = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto");
-        check("the panel's own resolution adds no arguments",
-                automatic.length == 2, Arrays.toString(automatic));
+        check("Automatic is passed on as -xres auto -yres auto",
+                Arrays.toString(automatic).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto]"),
+                Arrays.toString(automatic));
+        check("Automatic is not translated into a fixed size here",
+                !Arrays.asList(automatic).contains("800") && !Arrays.asList(automatic).contains("600"),
+                Arrays.toString(automatic));
+
+        String[] unset = LaunchArguments.forEngine(null, "/games/Zero Hour", null, null);
+        check("an unset resolution is Automatic", Arrays.toString(unset).equals(Arrays.toString(automatic)),
+                Arrays.toString(unset));
+
+        String[] unknown = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1234x567");
+        check("a size the launcher does not offer is Automatic",
+                Arrays.toString(unknown).equals(Arrays.toString(automatic)), Arrays.toString(unknown));
+
+        String[] pair = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "1920x1080");
+        check("a manual size keeps both numbers, as one pair",
+                Arrays.toString(pair).equals("[-root, /games/Zero Hour, -xres, 1920, -yres, 1080]"),
+                Arrays.toString(pair));
 
         String[] overridden = LaunchArguments.forEngine("-xres 800", "/games/Zero Hour", null, "1920x1080");
         check("a developer's own -xres wins over the launcher's",
                 Arrays.toString(overridden).equals("[-xres, 800, -root, /games/Zero Hour]"),
                 Arrays.toString(overridden));
+
+        String[] overriddenAuto = LaunchArguments.forEngine("-yres 600", "/games/Zero Hour", null, "auto");
+        check("a developer's own -yres wins over Automatic too",
+                Arrays.toString(overriddenAuto).equals("[-yres, 600, -root, /games/Zero Hour]"),
+                Arrays.toString(overriddenAuto));
     }
 
     private static void displayResolution() {
@@ -849,6 +880,21 @@ public final class StorageTests {
         check("a session still alive and running is running",
                 killedSession != null && killedSession.outcome(true)
                         == GameRunJournal.Outcome.RUNNING, killedSession);
+
+        // A loop that iterates without presenting a frame is not a frame: the journal must not
+        // claim one, because the launcher would then report a picture nobody saw.
+        File loopOnly = tempDirectory("zh-session-loop-only");
+        GameRunJournal.record(loopOnly, GameRunJournal.LAUNCH_REQUESTED, launcherPid, run, "root=/games");
+        GameRunJournal.record(loopOnly, GameRunJournal.NATIVE_MAIN_ENTERED, gamePid, run, "SDL_main");
+        GameRunJournal.record(loopOnly, GameRunJournal.ENGINE_READY, gamePid, run, "ready");
+        GameRunJournal.record(loopOnly, GameRunJournal.RUNNING, gamePid, run,
+                "the engine's main loop is iterating; 0 frame(s) presented");
+        GameRunJournal.Session loopSession = GameRunJournal.session(loopOnly);
+        check("a loop that presented nothing has not reached a first frame",
+                loopSession != null && loopSession.reachedRunning && !loopSession.reachedFirstFrame,
+                loopSession);
+        check("a loop that presented nothing is still not a failed start",
+                loopSession != null && !loopSession.outcome(false).isStartupFailure(), loopSession);
 
         // A genuine failure keeps its reason, even with DESTROYED written after it.
         File failed = tempDirectory("zh-session-failed");

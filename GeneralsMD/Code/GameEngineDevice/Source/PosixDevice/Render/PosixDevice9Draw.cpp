@@ -1,4 +1,6 @@
+#ifndef ZH_RENDERER_GLES_ONLY
 #include "SdlSceneContext.h"
+#endif
 /*
 **	Copyright 2026 İlyas Akın
 **	Additional terms under GNU GPL section 7 apply: see LICENSE.md.
@@ -29,10 +31,12 @@
 #include "PosixResources9.h"
 #include "SdlConstants.h"
 #include "SdlCreationLog.h"
+#ifndef ZH_RENDERER_GLES_ONLY
 #include "SdlGpuFrame.h"
 #include "SdlPipelineCache.h"
 #include "SdlProgramCache.h"
 #include "SdlResourceMirror.h"
+#endif
 
 #include "engineshader.h"
 #include "ffshader.h"
@@ -216,6 +220,7 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 	}
 	description.PixelPipeline.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.SpecularAdd = RenderStates[D3DRS_SPECULARENABLE] != 0;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
 
 	if (Stage_Ends_Cascade(0)) {
 		// No texturing: D3D9 draws the diffuse colour and its alpha.  The generator ends its chain at a
@@ -231,6 +236,8 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		stage.AlphaArgument0 = D3DTA_CURRENT;
 		stage.TextureCoordinateIndex = 0;
 		stage.TextureBound = false;
+		stage.Constant = 0;
+		stage.ResultArgument = D3DTA_CURRENT;
 		description.StageCount = 1;
 		return;
 	}
@@ -251,6 +258,8 @@ void PosixDevice9::Build_Combiner_Description(CombinerDescription &description) 
 		stage.AlphaArgument2 = ts[D3DTSS_ALPHAARG2];
 		stage.TextureCoordinateIndex = ts[D3DTSS_TEXCOORDINDEX];
 		stage.TextureBound = Textures[index] != NULL;
+		stage.Constant = ts[D3DTSS_CONSTANT];
+		stage.ResultArgument = ts[D3DTSS_RESULTARG];
 		description.StageCount = index + 1;
 	}
 }
@@ -279,6 +288,8 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 	description.HemiAmbient = HemiAmbient && !SunActive && description.LightingEnabled;
 	description.SpecularEnabled = RenderStates[D3DRS_SPECULARENABLE] != 0;
 	description.LocalViewer = RenderStates[D3DRS_LOCALVIEWER] != 0;
+	description.FlatShading = RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
+	description.NormalizeNormals = RenderStates[D3DRS_NORMALIZENORMALS] != 0;
 	description.ColourVertexEnabled = RenderStates[D3DRS_COLORVERTEX] != 0;
 	const bool colour_vertex = description.ColourVertexEnabled;
 	description.DiffuseMaterialSource = material_source(RenderStates[D3DRS_DIFFUSEMATERIALSOURCE], FVF, colour_vertex);
@@ -326,6 +337,7 @@ bool PosixDevice9::Build_Vertex_Description(VertexPipelineDescription &descripti
 
 	description.FogEnabled = RenderStates[D3DRS_FOGENABLE] != 0;
 	description.FogVertexMode = RenderStates[D3DRS_FOGVERTEXMODE];
+	description.RangeFog = RenderStates[D3DRS_RANGEFOGENABLE] != 0;
 	// The engine fogs per vertex, LINEAR (dx8wrapper's defaults); the generator has no table fog, and no
 	// fog factor taken from the specular alpha, which is D3D9's answer with both modes NONE.
 	if (description.FogEnabled && RenderStates[D3DRS_FOGTABLEMODE] != D3DFOG_NONE) {
@@ -443,10 +455,16 @@ static void colour_value(const D3DCOLORVALUE &colour, float out[4])
 	out[3] = colour.a;
 }
 
-void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights) const
+void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants &pixel, bool staticLights,
+        bool buildVertex, bool buildPixel) const
 {
+	if (buildPixel) {
+		Build_Pixel_Constants(pixel);
+	}
+	if (!buildVertex) {
+		return;
+	}
 	memset(&vertex, 0, sizeof(vertex));
-	Build_Pixel_Constants(pixel);
 
 	const float *world = &Transforms[D3DTS_WORLD]._11;
 	const float *view = &Transforms[D3DTS_VIEW]._11;
@@ -475,6 +493,15 @@ void PosixDevice9::Build_Constants(SdlVertexConstants &vertex, SdlPixelConstants
 	memcpy(&vertex.FogParameters[2], &RenderStates[D3DRS_FOGDENSITY], sizeof(float));
 	vertex.ViewportInverse[0] = Viewport.Width != 0 ? 1.0f / (float)Viewport.Width : 0.0f;
 	vertex.ViewportInverse[1] = Viewport.Height != 0 ? 1.0f / (float)Viewport.Height : 0.0f;
+	// D3D9's XYZRHW positions are absolute screen coordinates; the viewport origin is what turns
+	// them into the viewport-relative coordinates the clip-space conversion needs.  The GLES
+	// fixed-function generator reads these two components as ViewportInverse.zw; the HLSL/D3D11
+	// path ignores them and keeps its viewport-shift convention.
+	vertex.ViewportInverse[2] = (float)Viewport.X;
+	vertex.ViewportInverse[3] = (float)Viewport.Y;
+	vertex.PointSize[0] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE]);
+	vertex.PointSize[1] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE_MIN]);
+	vertex.PointSize[2] = *reinterpret_cast<const float *>(&RenderStates[D3DRS_POINTSIZE_MAX]);
 
 	// The enabled lights in the order Build_Vertex_Description packed them.  The attenuation and the
 	// spot cone as DX8Wrapper hands them to the Direct3D 11 backend: {a0, a1, a2, range} and
@@ -739,6 +766,7 @@ void PosixDevice9::Trace_Draw_If_Asked(const DrawCall &call, const std::string &
 	}
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 SDL_GPUTexture *PosixDevice9::Gpu_Texture_Of(IDirect3DSurface9 *surface, std::string &refusal)
 {
 	if (surface == BackBuffer) {
@@ -814,6 +842,8 @@ bool PosixDevice9::Resolve_Target(SdlTarget &target, std::string &refusal)
 	return true;
 }
 
+#endif
+
 bool PosixDevice9::Engine_Program_Of(const void *shader, const char *stage, int &program)
 {
 	const std::string name = Engine_Name_Of(shader);
@@ -855,6 +885,7 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
 	unsigned int stride)
 {
 	if (vertices == NULL) {
+		Refuse_Draw("a DrawPrimitiveUP with no vertices");
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}
@@ -872,6 +903,7 @@ RenderResult PosixDevice9::DrawPrimitiveUP(D3DPRIMITIVETYPE type, unsigned int p
 	return result;
 }
 
+#ifndef ZH_RENDERER_GLES_ONLY
 RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 {
 	// PERF1: the CPU time spent here, added to the frame's when ZH_GPU_TIMING asks.
@@ -922,6 +954,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 
 	const unsigned int reads = vertices_of(call.Type, call.PrimitiveCount);
 	if (reads == 0 && call.PrimitiveCount != 0) {
+		Refuse_Draw("the primitive type or count: no vertex count for this draw");
 		if (SunActive) SunFailed = true;
 		return D3DERR_INVALIDCALL;
 	}
@@ -1806,3 +1839,9 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 	}
 	return D3D_OK;
 }
+#else
+RenderResult PosixDevice9::Gpu_Draw(const DrawCall &)
+{
+	return D3DERR_NOTAVAILABLE;
+}
+#endif

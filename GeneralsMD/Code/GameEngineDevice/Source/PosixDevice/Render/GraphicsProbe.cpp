@@ -6,6 +6,9 @@
 #include "GraphicsProbe.h"
 
 #include "GraphicsBackend.h"
+#ifdef ZH_RENDERER_GLES_ONLY
+#include "GlesProbe2D.h"
+#endif
 #include "PosixDevice9.h"
 
 #include <SDL3/SDL.h>
@@ -135,6 +138,233 @@ bool Probe_Textured_Draw(IDirect3DDevice9 *device, std::string &stage, std::stri
         return true;
 }
 
+/// Draws the 2D cases into a square render target and reads every one of them back.  These are the
+/// shapes the interface is made of - a fill, a bar, an outline, an image, a glyph, a faded panel, a
+/// viewport - and none of them needs a model, a light or a terrain shader.  A case that draws nothing
+/// or draws the wrong pixel fails here, with the pixel named, instead of being reported as a loading
+/// screen the player never saw.
+bool Probe_2D_Cases(IDirect3DDevice9 *device, std::string &stage, std::string &error, std::string &passed)
+{
+#ifdef ZH_RENDERER_GLES_ONLY
+        struct Vertex
+        {
+                float x, y, z, w;
+                unsigned int colour;
+                float u, v;
+        };
+        struct PlainVertex
+        {
+                float x, y, z;
+                unsigned int colour;
+        };
+        const unsigned size = Probe2D_Target_Size();
+        stage = "2D render target";
+        IDirect3DTexture9 *target = NULL;
+        const RenderResult created = device->CreateTexture(size, size, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                D3DPOOL_DEFAULT, &target, NULL);
+        if (Render_Failed(created) || target == NULL) {
+                error = "CreateTexture(D3DUSAGE_RENDERTARGET) returned " + hex(created);
+                return false;
+        }
+        IDirect3DSurface9 *colour = NULL;
+        if (Render_Failed(target->GetSurfaceLevel(0, &colour)) || colour == NULL) {
+                target->Release();
+                error = "the render target has no surface";
+                return false;
+        }
+        // The two textures the plan describes, filled from the plan itself so the device and the
+        // expectation cannot disagree about what a texel is.
+        stage = "2D textures";
+        IDirect3DTexture9 *textures[3] = { NULL, NULL, NULL };
+        for (unsigned slot = 1; slot <= 2; ++slot) {
+                if (Render_Failed(device->CreateTexture(size, size, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                &textures[slot], NULL)) || textures[slot] == NULL) {
+                        for (unsigned i = 1; i <= 2; ++i) {
+                                if (textures[i] != NULL) textures[i]->Release();
+                        }
+                        colour->Release();
+                        target->Release();
+                        error = "a case texture could not be made";
+                        return false;
+                }
+                D3DLOCKED_RECT locked = { 0, NULL };
+                if (Render_Failed(textures[slot]->LockRect(0, &locked, NULL, 0)) || locked.pBits == NULL) {
+                        for (unsigned i = 1; i <= 2; ++i) {
+                                if (textures[i] != NULL) textures[i]->Release();
+                        }
+                        colour->Release();
+                        target->Release();
+                        error = "a case texture could not be locked";
+                        return false;
+                }
+                for (unsigned y = 0; y < size; ++y) {
+                        unsigned int *row = reinterpret_cast<unsigned int *>(
+                                reinterpret_cast<unsigned char *>(locked.pBits) + y * (size_t)locked.Pitch);
+                        for (unsigned x = 0; x < size; ++x) {
+                                row[x] = Probe2D_Texture_Colour(slot, (int)x, (int)y);
+                        }
+                }
+                textures[slot]->UnlockRect(0);
+        }
+
+        IDirect3DSurface9 *previous = NULL;
+        if (Render_Failed(device->GetRenderTarget(0, &previous))) {
+                error = "the current render target could not be read";
+        }
+        IDirect3DSurface9 *readback = NULL;
+        if (Render_Failed(device->CreateOffscreenPlainSurface(size, size, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
+                        &readback, NULL)) || readback == NULL) {
+                error = "the read-back surface could not be made";
+        }
+        bool allPassed = error.empty();
+        std::vector<unsigned int> pixels;
+        if (allPassed && Render_Failed(device->SetRenderTarget(0, colour))) {
+                error = "SetRenderTarget refused the case target";
+                allPassed = false;
+        }
+
+        unsigned caseCount = 0;
+        const Probe2DCase *cases = Probe2D_Cases(caseCount);
+        for (unsigned index = 0; allPassed && index < caseCount; ++index) {
+                const Probe2DCase &probeCase = cases[index];
+                stage = probeCase.Name;
+                device->Clear(0, NULL, D3DCLEAR_TARGET, probeCase.Background, 1.0f, 0);
+                D3DVIEWPORT9 viewport;
+                viewport.X = (unsigned)probeCase.Viewport[0];
+                viewport.Y = (unsigned)probeCase.Viewport[1];
+                viewport.Width = (unsigned)probeCase.Viewport[2];
+                viewport.Height = (unsigned)probeCase.Viewport[3];
+                viewport.MinZ = 0.0f;
+                viewport.MaxZ = 1.0f;
+                device->SetViewport(&viewport);
+                device->SetRenderState(D3DRS_LIGHTING, 0);
+                device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+                device->SetRenderState(D3DRS_ALPHATESTENABLE, 0);
+                device->SetRenderState(D3DRS_ALPHABLENDENABLE, probeCase.AlphaBlend ? 1 : 0);
+                if (probeCase.AlphaBlend) {
+                        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+                        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+                }
+                if (Render_Failed(device->BeginScene())) {
+                        error = "the device refused the scene";
+                        allPassed = false;
+                        break;
+                }
+                for (unsigned quad = 0; quad < probeCase.QuadCount && allPassed; ++quad) {
+                        const Probe2DQuad &shape = probeCase.Quads[quad];
+                        const bool textured = shape.Texture > 0 && shape.Texture <= 2;
+                        device->SetTexture(0, textured ? textures[shape.Texture] : NULL);
+                        if (textured) {
+                                device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+                                device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+                                device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+                                device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+                                device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+                                device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+                                device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+                        } else {
+                                device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+                                device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+                                device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+                                device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+                        }
+                        RenderResult drawn;
+                        if (probeCase.PreTransformedInverse) {
+                                const PlainVertex corners[4] = {
+                                        { shape.X0, shape.Y1, 0.0f, shape.Colour },
+                                        { shape.X1, shape.Y1, 0.0f, shape.Colour },
+                                        { shape.X1, shape.Y0, 0.0f, shape.Colour },
+                                        { shape.X0, shape.Y0, 0.0f, shape.Colour },
+                                };
+                                const PlainVertex triangles[6] = { corners[0], corners[1], corners[2],
+                                        corners[0], corners[2], corners[3] };
+                                device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+                                drawn = device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, triangles, sizeof(PlainVertex));
+                        } else {
+                                const Vertex corners[4] = {
+                                        { shape.X0, shape.Y0, 0.0f, 1.0f, shape.Colour, shape.U0, shape.V0 },
+                                        { shape.X1, shape.Y0, 0.0f, 1.0f, shape.Colour, shape.U1, shape.V0 },
+                                        { shape.X1, shape.Y1, 0.0f, 1.0f, shape.Colour, shape.U1, shape.V1 },
+                                        { shape.X0, shape.Y1, 0.0f, 1.0f, shape.Colour, shape.U0, shape.V1 },
+                                };
+                                const Vertex triangles[6] = { corners[0], corners[1], corners[2],
+                                        corners[0], corners[2], corners[3] };
+                                device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+                                drawn = device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, triangles, sizeof(Vertex));
+                        }
+                        if (Render_Failed(drawn)) {
+                                error = std::string(probeCase.Name) + ": the draw was refused";
+                                allPassed = false;
+                        }
+                }
+                device->SetTexture(0, NULL);
+                if (Render_Failed(device->EndScene())) {
+                        if (allPassed) error = std::string(probeCase.Name) + ": the scene did not end";
+                        allPassed = false;
+                        break;
+                }
+                // The device's own refusals name the reason; a case that drew nothing is a refusal
+                // even when DrawPrimitiveUP returned success, so both are checked.
+                const PosixDevice9 *posix = static_cast<const PosixDevice9 *>(device);
+                if (!posix->Draw_Refusals().empty() && index == 0) {
+                        error = std::string(probeCase.Name) + ": the device refused a draw: "
+                                + posix->Draw_Refusals().begin()->first;
+                        allPassed = false;
+                        break;
+                }
+                if (Render_Failed(device->GetRenderTargetData(colour, readback))) {
+                        error = std::string(probeCase.Name) + ": the target could not be read back";
+                        allPassed = false;
+                        break;
+                }
+                D3DLOCKED_RECT locked = { 0, NULL };
+                if (Render_Failed(readback->LockRect(&locked, NULL, 0)) || locked.pBits == NULL) {
+                        error = std::string(probeCase.Name) + ": the read-back could not be locked";
+                        allPassed = false;
+                        break;
+                }
+                pixels.assign((size_t)size * size, 0u);
+                for (unsigned y = 0; y < size; ++y) {
+                        const unsigned int *row = reinterpret_cast<const unsigned int *>(
+                                reinterpret_cast<const unsigned char *>(locked.pBits) + y * (size_t)locked.Pitch);
+                        for (unsigned x = 0; x < size; ++x) {
+                                pixels[(size_t)y * size + x] = row[x];
+                        }
+                }
+                readback->UnlockRect();
+                std::string failure;
+                if (!Probe2D_Verify(probeCase, &pixels[0], size, size, failure)) {
+                        error = std::string(probeCase.Name) + ": " + failure;
+                        allPassed = false;
+                        break;
+                }
+                passed += "\n2d: ";
+                passed += probeCase.Name;
+                passed += ": drawn and read back";
+        }
+        device->SetTexture(0, NULL);
+        if (previous != NULL) {
+                device->SetRenderTarget(0, previous);
+                previous->Release();
+        }
+        if (readback != NULL) readback->Release();
+        for (unsigned i = 1; i <= 2; ++i) {
+                if (textures[i] != NULL) textures[i]->Release();
+        }
+        colour->Release();
+        target->Release();
+        return allPassed;
+#else
+        // Vulkan/SDL_GPU backend: no GLES fixed-function emulation to test
+        (void)device;
+        (void)stage;
+        (void)error;
+        passed = "\n2d: skipped (Vulkan backend)";
+        return true;
+#endif
+}
+
 /// Draws into a render-target texture and reads the result back.  A cleared grey is used because
 /// every channel is equal, so the check does not depend on the image's channel order.
 bool Probe_Render_Target(IDirect3DDevice9 *device, std::string &stage, std::string &error)
@@ -229,6 +459,7 @@ std::string Graphics_Probe_Run(const char *backend)
         Graphics_Backend_Select(kind);
 
         Report report(Graphics_Backend_Name(kind));
+        std::string report_2d;
         const bool started_video = !SDL_WasInit(SDL_INIT_VIDEO);
         SDL_Window *window = NULL;
         RenderWindow render_window = NULL;
@@ -242,7 +473,10 @@ std::string Graphics_Probe_Run(const char *backend)
 
         // The GLES window must be created with SDL_WINDOW_OPENGL and with its attributes already
         // set; the Vulkan window must not be.  This is the same call the game's window path makes.
-        Graphics_Backend_Prepare_Window();
+        if (!Graphics_Backend_Prepare_Window()) {
+                report.fail("Graphics_Backend_Prepare_Window", SDL_GetError());
+                goto done;
+        }
         {
                 SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
                 if (Graphics_Backend_Wants_OpenGL()) {
@@ -336,6 +570,14 @@ std::string Graphics_Probe_Run(const char *backend)
                         report.fail(stage.c_str(), error);
                         goto done;
                 }
+                {
+                        std::string passed;
+                        if (!Probe_2D_Cases(device, stage, error, passed)) {
+                                report.fail(stage.c_str(), error);
+                                goto done;
+                        }
+                        report_2d = passed;
+                }
                 if (Render_Failed(device->Present(NULL, NULL, render_window, NULL))) {
                         report.fail("Present", "the textured frame was not presented");
                         goto done;
@@ -355,7 +597,9 @@ std::string Graphics_Probe_Run(const char *backend)
                 details += counts;
                 details += "\npresent: ok";
                 details += "\ntexture: created, locked, sampled";
-                details += "\nrender target: drawn and read back\n";
+                details += "\nrender target: drawn and read back";
+                details += report_2d;
+                details += "\n";
                 report.pass(details);
         }
 

@@ -29,12 +29,18 @@
 
 #include "PosixDevice9.h"
 #include "GlesContext.h"
+#include "GlesMilestones.h"
 #include "GlesProfiler.h"
 #include "GlesResources.h"
 #include "GlesShaders.h"
+#include "GlesStageBindings.h"
 #include "GlesState.h"
+#include "GlesSurfaceCache.h"
+#include "GlesViewport.h"
 
 #include <map>
+#include <set>
+#include <stdint.h>
 #include <string>
 #include <vector>
 
@@ -54,11 +60,29 @@ public:
         /// The context, for the probe's identity strings.
         const GlesContext &Context() const { return Gl; }
 
+        /// What the session's start proved: which firsts happened, and whether a swap returned.
+        /// Not a frame counter - see GlesMilestones for what each number is and is not.
+        const GlesMilestones &Start_Milestones() const { return Milestones; }
+
+        /// The adapter's D3D9 caps, clamped to what this context actually exposes.  The adapter
+        /// cannot know the context's limits; this device can, so the engine never creates a texture
+        /// the GLES implementation will refuse at upload.
+        RenderResult GetDeviceCaps(D3DCAPS9 *caps) override;
+        RenderResult CreateTexture(unsigned int width, unsigned int height, unsigned int levels, RenderUInt32 usage,
+                D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared) override;
+        RenderResult CreateRenderTarget(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable,
+                IDirect3DSurface9 **surface, void **shared) override;
+        RenderResult CreateDepthStencilSurface(unsigned int width, unsigned int height, D3DFORMAT format,
+                D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard,
+                IDirect3DSurface9 **surface, void **shared) override;
         RenderResult Gpu_Draw(const DrawCall &call) override;
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
         RenderResult Present(const RenderRect *source, const RenderRect *dest, RenderWindow override_window,
                 const void *dirty_region) override;
+        RenderResult SetRenderTarget(RenderUInt32 index, IDirect3DSurface9 *surface) override;
+        RenderResult SetViewport(const D3DVIEWPORT9 *viewport) override;
         RenderResult Reset(D3DPRESENT_PARAMETERS *parameters) override;
         RenderResult GetRenderTargetData(IDirect3DSurface9 *render_target, IDirect3DSurface9 *dest) override;
         /// A render target's pixels are the framebuffer's until they are read back, so the base
@@ -72,30 +96,123 @@ public:
 
 private:
         bool Bind_Target(std::string &refusal);
+        /// Applies the context's capability record to the resource registry and the state cache.
+        void Apply_Context_Capabilities();
         void Apply_State();
-        void Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
-                const SdlVertexConstants &vertex, const SdlPixelConstants &pixel);
-        void Bind_Textures(const GlesProgram &program);
+        void Apply_Scissor_State();
+        /// A newly made private depth renderbuffer starts undefined.  D3D9's shared depth surface does
+        /// not; clearing it to 1.0 is the only safe value before the first draw.
+        void Clear_Fresh_Target_Depth();
+        /// D3D9's Present does not composite the back-buffer alpha.  If the SDL/EGL config has an
+        /// alpha channel, leave it opaque so the Android compositor cannot make the window translucent.
+        void Make_Default_Opaque();
+        /// Clears the default framebuffer to black before a scaled present writes a letterboxed frame,
+        /// so the bars cannot retain the previous frame.
+        void Clear_Default_Colour();
+        /// Clears only the letterbox/pillarbox bars around the direct-path frame.  A direct-path
+        /// frame is drawn straight into the default framebuffer, so D3D9's Clear (which is limited
+        /// to the logical viewport) never touches the bars.
+        void Clear_Default_Bars();
+        /// True when the EGL default framebuffer can hold the depth/stencil storage the bound D3D9
+        /// depth surface requires.  A 565/444 colour config can still have no depth, and a direct
+        /// draw then silently loses depth testing.
+        bool Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsStencil) const;
+        /// Logs the logical back buffer, SDL window points, drawable pixels, viewport and target once
+        /// per distinct combination.  A mismatch here is a scale/crop report, not a guess.
+        void Report_Frame_Target();
+        bool Validate_State(std::string &refusal) const;
+        bool Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
+                const SdlVertexConstants &vertex, const SdlPixelConstants &pixel, std::string &refusal);
+        bool Bind_Textures(const GlesProgram &program, std::string &refusal);
         bool Ensure_Context(std::string &refusal);
+        /// The frame the device is building: presents are counted as they are entered, so between
+        /// one present and the next the frame under construction is the count plus one.
+        unsigned long long Current_Frame() const { return (unsigned long long)PresentCount + 1; }
         bool Is_Gpu_Surface(IDirect3DSurface9 *surface) const;
         /// A render-target copy kept on the GPU with glBlitFramebuffer.  False when the source, the
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
         bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
                 const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
+        /// Queries SDL for the window's point size, the surface's drawable pixels and the display
+        /// orientation associated with this window, and stores them.  Called at frame start and
+        /// after any surface event.  Returns false when the surface has no size yet.
+        bool Update_Surface_Dimensions();
+        /// Validates the cached dimensions for the frame about to be drawn: consumes the platform's
+        /// surface-event counter, and reads SDL/EGL only when something invalidated the cache.
+        /// Every draw in a frame after the first reuses the answer; a frame boundary is the first
+        /// draw/clear after a present.  Returns false only when the surface still has no size.
+        bool Ensure_Surface_Dimensions();
+        /// Drops the cached dimensions after a resize event, a context re-creation or a reset.
+        /// Rate-limits its own log line so a storm of events cannot flood a phone log.
+        void Invalidate_Surface_Dimensions(const char *reason);
+        /// The active draw target's geometry: the actual pixel size and where the logical render
+        /// target lands inside it.  A back-buffer FBO and a custom FBO fill their target; the
+        /// default framebuffer may need a letterbox and is the only case that differs.
+        void Set_Target_Geometry(bool default_framebuffer);
+        /// Maps a D3D9 top-left rectangle from the logical render target into the active GL target.
+        GlesRect Map_Target_Rect(const GlesRect &rectangle) const;
+        /// Applies the surface rotation to a rectangle already in the target canvas, returning
+        /// the GLES bottom-left rectangle.  Exactly once per frame.
+        GlesRect Target_Rect_To_GL(const GlesRect &rectangle) const;
+        /// The drawable (surface) width and height after rotation, for the present blit.
+        void Drawable_Rotated(unsigned &w, unsigned &h) const;
+        /// Presents an offscreen frame through a full-target textured triangle when the surface is
+        /// rotated.  glBlitFramebuffer cannot rotate; refusing the frame was not a presentation.
+        /// `sourceRect` is in source top-left pixels and `destination` is GL bottom-left pixels.
+        bool Present_Rotated(GLuint source, unsigned sourceWidth, unsigned sourceHeight,
+                const GlesRect &sourceRect, const GlesRect &destination);
+        bool Ensure_Present_Program(std::string &refusal);
+
         /// The framebuffer the back buffer is drawn into: 0 when the frame is the surface's own
         /// size and goes straight to the default framebuffer, otherwise the offscreen target, made
         /// again when the frame's size changes.  A target that cannot be completed returns 0 so the
-        /// frame is still drawn - unscaled - rather than not drawn.
-        GLuint Back_Target();
+        /// frame is still drawn through the default framebuffer's letterboxed placement rather than
+        /// not drawn.
+        /// The offscreen back-buffer target.  `depth` is the D3D9 depth surface that must be attached;
+        /// a custom DepthStencil forces an offscreen target because the EGL default framebuffer's depth
+        /// is not that surface.  A refusal is returned in `refusal` (NULL for a direct-path query);
+        /// 0 with an empty refusal is the legitimate direct default-framebuffer path.
+        GLuint Back_Target(std::string *refusal = NULL, IDirect3DSurface9 *depth = NULL,
+                bool force_offscreen = false);
         void Release_Back_Target();
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
-        void Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
-                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced);
-        void Make_Constant_Buffers();
+        bool Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
+        bool Make_Constant_Buffers();
+        /// Scans the exact indices a draw reads, with a version/lifetime cache.  When `rewritten` is
+        /// non-null it also receives the BaseVertex-applied 32-bit fallback list.
+        bool Scan_Indexed_Draw(PosixIndexBuffer9 *indices, unsigned indexSize, unsigned indexCount,
+                unsigned startIndex, int baseVertex, std::vector<unsigned> *rewritten,
+                unsigned &minVertex, unsigned &maxVertex, std::string &refusal);
+        /// Uploads a transient index list (flat ordering or BaseVertex fallback) transactionally.
+        bool Upload_Index_List(GLuint &buffer, const std::vector<unsigned> &indices, const char *operation,
+                GLsizei &count, std::string &refusal);
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
+        /// The draw's texture units: phase A records each resolved stage, phase B binds them.
+        GlesStageBindings StageBindings;
+        std::set<std::string> UnsupportedSeen;
+        /// The shader cache's build reporter: names the one program build that cost the most.
+        static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
+                double compile_ms, double link_ms);
+        /// Prints a milestone once, to stderr and - on Android - to the launcher's log tag.
+        void Milestone(const GlesMilestone &line);
+        /// A context became current: on the first one and on each re-creation after a loss.
+        void Report_Context_Ready(const char *how);
+        /// Reads a few blocks of the frame that is about to be swapped: is there anything but black?
+        /// One-shot by contract - called while the frame sample is armed, never per frame.
+        bool Sample_Frame(GLuint target, std::string &text);
+        /// A refusal from the draw path: the shared counter, and the first of each reason named once.
+        void Refuse(const std::string &reason);
+        /// A D3D9 state combination with no GLES equivalent, named once per session.
+        void Report_Unsupported(const char *what);
+        /// Drains and reports a GL error at a named site.  The first error of each site is printed;
+        /// later ones are counted.  Called only on the first few draws/presents unless
+        /// ZH_GLES_GPU_ERRORS is set, so it is diagnostic without becoming a per-draw stall.  False
+        /// means an error was found; `refusal`, when given, names the error and the site.
+        bool Check_Gpu_Error(const char *where, std::string *refusal = NULL);
 
         GlesContext Gl;
         /// The one state cache: every state change and binding in this backend goes through it.
@@ -108,21 +225,123 @@ private:
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
+        /// The actual GL target pixels and the placement of the logical frame in them.  These are
+        /// set by Bind_Target and used by the viewport, scissor, clear and present paths, so a
+        /// logical 1920x1080 frame can be letterboxed on a 2390x1077 drawable without a hardcoded
+        /// size or a second EGL surface.
+        unsigned TargetWidth;
+        unsigned TargetHeight;
+        GlesRect TargetPlacement;
+        bool TargetPlacementKnown;
+
+        /// The SDL window in points.  It is not the drawable in pixels and not the logical back
+        /// buffer, and is reported separately so a density/inset mismatch is visible.
+        unsigned WindowWidth;
+        unsigned WindowHeight;
+        /// SDL_GetWindowSizeInPixels.  Kept only for the diagnostic; it is not authoritative when
+        /// it disagrees with the EGL surface, which is what GL actually draws into.
+        unsigned SdlDrawableWidth;
+        unsigned SdlDrawableHeight;
+        /// The actual EGL/GL drawable pixels, queried from the draw surface.  Separate from
+        /// FrameWidth/FrameHeight (the logical back buffer) so rotation and letterboxing can be
+        /// computed exactly once, in one place.
+        unsigned DrawableWidth;
+        unsigned DrawableHeight;
+        /// The display's natural-to-current delta, reported separately from the surface rotation.
+        unsigned DisplayRotation;
+        /// SDL's natural and current display orientations in degrees (0/90/180/270), or -1 when SDL
+        /// does not know.  Reported with the delta so a capture can tell "the panel is portrait-
+        /// native and the display is landscape" from "the display is landscape-native".
+        int NaturalOrientationDegrees;
+        int CurrentOrientationDegrees;
+        /// Clockwise turn the renderer applies to the logical frame so it matches the drawable.
+        /// It is zero when the logical and drawable orientations already agree: Android/SDL have
+        /// already oriented the SurfaceView, and applying the display delta again double-rotates it.
+        unsigned SurfaceRotation;
+        bool SurfaceRotationKnown;
+        bool RotationUnknownReported;
+        /// True only while the default framebuffer is the draw target.  Render targets hold logical
+        /// D3D9 pixels and must not be rotated; the transform belongs to the window's presentation.
+        bool SurfaceRotationApplies;
+        /// Incremented whenever the actual drawable size or effective rotation changes.  The
+        /// diagnostic and the target cache use it to distinguish a new surface from a stale one.
+        unsigned SurfaceGeneration;
+        /// Whether the dimensions above may be used, and how often they were read and dropped.
+        /// A draw is not a frame: the device validates once per frame boundary, so a frame's
+        /// thousands of draws share one read of SDL and EGL.
+        GlesSurfaceCache SurfaceCache;
+        /// True between the first draw/clear of a frame and the present that closes it.
+        bool FrameInProgress;
+        /// eglQuerySurface pairs issued, counted where they are issued so the cost is visible.
+        unsigned EglQueries;
+        /// How many invalidation lines were printed; the log is capped, the counter is not.
+        unsigned SurfaceInvalidationsLogged;
+        /// The frame of the last periodic re-read, so a change no event reported is still seen.
+        unsigned long long LastSurfaceSafetyFrame;
+        /// Cumulative wall-clock frame processing and swap time over the session, in milliseconds.
+        /// These are CPU-observed spans (the same two the profiler uses), never GPU time.
+        double CpuMillisecondsTotal;
+        double SwapMillisecondsTotal;
+        /// True once Apply_State has set a viewport for the current target; startup diagnostics
+        /// must not compare GL's default viewport with the engine's target before this.
+        bool ViewportApplied;
+        /// The last present rectangles, in their own spaces, for the diagnostic.
+        GlesRect PresentSourceRect;
+        GlesRect PresentDestinationRect;
+        /// The last drawable/SDL/EGL tuple reported, so a mismatch is logged once per change.
+        std::string ReportedSurfaceTuple;
+        /// The presentation program for a rotated offscreen target.  Built lazily; zero means it
+        /// has not been built or the driver refused it.
+        GLuint PresentProgram;
+        GLint PresentSampler;
+        GLint PresentUvX;
+        GLint PresentUvY;
+        GLint PresentUvOffset;
+        bool PresentProgramTried;
+        std::string PresentProgramRefusal;
 
         /// The frame's own framebuffer, used only when the game's back buffer is not the window's
-        /// size: GLES presents whatever the default framebuffer holds at the surface's size, with no
-        /// scaling of its own, so a frame asked for with -xres/-yres is drawn here and blitted to the
-        /// default framebuffer at the drawable's size.  All zero is the direct path, which is what a
-        /// frame at the surface's size takes - no copy, no extra target.
+        /// size or a custom DepthStencil must be attached: GLES presents whatever the default
+        /// framebuffer holds at the surface's size, with no scaling of its own, so a frame asked for
+        /// with -xres/-yres is drawn here and blitted to the default framebuffer at the drawable's
+        /// size.  All zero is the direct path, which is what a frame at the surface's size takes - no
+        /// copy, no extra target.
         GLuint BackTarget;
+        /// The shared depth renderbuffer attached to BackTarget.  It is registry-owned; this
+        /// device holds one reference through BackTargetDepthKey and never deletes the name itself.
         GLuint BackTargetDepth;
+        /// The surface, its lifetime and this target's size: the same depth surface used at another
+        /// size is a different renderbuffer, so the key has to carry the size.
+        Gles_Depth_Key BackTargetDepthKey;
         GLuint BackTargetColour;
         unsigned BackTargetWidth;
         unsigned BackTargetHeight;
+        /// The surface generation that produced this target.  A resized/recreated surface must not
+        /// reuse an FBO made for the previous drawable, but Present still needs the frame that was
+        /// actually drawn into it.
+        unsigned BackTargetGeneration;
+        /// Whether the back target's depth attachment also has stencil.  A driver that rejected a
+        /// packed depth/stencil renderbuffer was given depth-only storage instead.
+        bool BackTargetHasStencil;
+        /// The target the frame's back-buffer draws actually used.  0 means the default framebuffer,
+        /// and a non-zero value is the offscreen target that was drawn into.  Present and the frame
+        /// sample read this rather than asking for a new target after the draws.
+        GLuint FrameBackTarget;
+        bool FrameBackTargetKnown;
+        /// The depth storage the frame's target uses: the D3D9 surface, the target size, the format
+        /// and stencil, exactly the registry key.  Invalid means the target has no depth attachment;
+        /// the EGL default framebuffer's own depth is not a registry entry and is reported as such.
+        Gles_Depth_Key FrameDepthKey;
+        /// How many times an existing back-buffer target had to be released and made again.  A target
+        /// rebuilt every frame is the resource churn RAW 01 removed, made countable.
+        unsigned BackTargetRebuilds;
 
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
         std::vector<unsigned char> PixelUploaded;
+        /// An engine pixel program declares the whole CombinerConstants block, whose first three
+        /// fields are the fixed-function pixel block.  The device fills those and zeroes the rest.
+        std::vector<unsigned char> EnginePixelBlock;
         bool VertexUploadedValid;
         bool PixelUploadedValid;
         /// A draw was issued that reads the block since it was last uploaded: a change then has to
@@ -145,16 +364,73 @@ private:
         unsigned LastTextureBytes;
         unsigned LastBufferBytes;
         unsigned LastProgramsBuilt;
+        unsigned LastProgramLookups;
+        unsigned LastProgramHits;
+        unsigned LastProgramMisses;
+        unsigned LastProgramMapHits;
+        double LastProgramLookupMs;
+        double LastProgramGenerateMs;
+        double LastProgramTranslateMs;
+        double LastProgramCompileMs;
+        double LastProgramLinkMs;
         double FrameCpuStart;   ///< seconds, at the frame's first state work
         struct GlesFrameStats FrameWork;
 
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
         GLuint UpVertexBuffer;
         size_t UpVertexCapacity;
+
+        // A flat-shaded draw's reversed primitive order is uploaded here and drawn as index lists,
+        // so the GLES last-vertex flat convention provokes D3D9's first vertex.  Re-used, and reset
+        // when the context is replaced because the name belongs to the old context.
+        GLuint FlatIndexBuffer;
+        // A non-flat draw's BaseVertex-applied index list when glDrawElementsBaseVertex is absent.
+        // Separate from FlatIndexBuffer because a flat draw's order must not be overwritten by a
+        // following non-flat draw's fallback (or the reverse).
+        GLuint RewrittenIndexBuffer;
+        // The last validated index range.  The key includes the CPU shadow version and the resource
+        // lifetime, so a recycled address or an edited index buffer cannot reuse a stale answer.
+        const void *IndexScanStorage;
+        unsigned long long IndexScanLifetime;
+        uint32_t IndexScanVersion;
+        unsigned IndexScanLength;
+        unsigned IndexScanIndexSize;
+        unsigned IndexScanStartIndex;
+        unsigned IndexScanIndexCount;
+        int IndexScanBaseVertex;
+        bool IndexScanCached;
+        bool IndexScanValid;
+        unsigned IndexScanMinVertex;
+        unsigned IndexScanMaxVertex;
+        unsigned IndexScanInvalidIndex;
+        int64_t IndexScanInvalidFinalVertex;
+        std::string IndexScanRefusal;
+        /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
+        bool ReversedPrimitiveOrder;
         unsigned Draws;
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;
+        /// GL errors seen at each diagnostic site; the value is the count, printed only on the first.
+        std::map<std::string, unsigned> GpuErrors;
+
+        GlesMilestones Milestones;
+        /// Counts the contexts this device has made current, so a recovery is not read as the first.
+        unsigned ContextSerial;
+        /// Armed by Reset, disarmed by the next present: one sample per context, never per frame.
+        bool FrameSampleArmed;
+        /// How many surface resets the device has made: a recovery is the second or later one.
+        unsigned Resets;
+        /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
+        std::string ReportedFrameTarget;
+        /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
+        bool DiagnosticsEnabled;
+        unsigned DiagnosticInterval;
+        void Report_Diagnostics(const char *where);
+        /// A zero-sized drawable is reported once, not once per frame while the surface is pending.
+        bool DrawableMissingReported;
+        /// When the device was made: the cold start's own elapsed time is measured from here.
+        double SessionStart;
 };
 
 #endif // GLESDEVICE9_H

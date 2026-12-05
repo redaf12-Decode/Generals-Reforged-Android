@@ -99,6 +99,7 @@
     <string name="compat_label_vulkan_driver">برنامج تشغيل Vulkan</string>
     <string name="compat_gpu_detecting">جارٍ التعرّف على معالج الرسومات…</string>
     <string name="compat_gpu_unavailable">لم يذكر برنامج تشغيل الرسومات اسم معالج الرسومات في هذا الجهاز.</string>
+    <string name="compat_gpu_unverified">تعذّر سؤال برنامج تشغيل الرسومات.</string>
     <string name="compat_gpu_refresh">إعادة الكشف</string>
     <string name="compat_gpu_source_vulkan">بحسب برنامج تشغيل Vulkan</string>
     <string name="compat_gpu_source_gles">بحسب برنامج تشغيل OpenGL ES</string>
@@ -107,6 +108,10 @@
     <string name="compat_value_vulkan_absent">غير متاح</string>
     <string name="compat_value_vulkan_software">عرض برمجي على المعالج</string>
     <string name="compat_value_vulkan_software_version">عرض برمجي على المعالج (Vulkan %1$s)</string>
+    <string name="compat_value_vulkan_probe_missing">تعذّر التحقق: أداة فحص Vulkan غير موجودة في هذا الإصدار.</string>
+    <string name="compat_value_vulkan_instance_failed">تعذّر التحقق: رفض محمّل Vulkan إنشاء نسخة.</string>
+    <string name="compat_value_vulkan_enumeration_failed">تعذّر التحقق: تعذّرت قراءة قائمة الأجهزة.</string>
+    <string name="compat_value_vulkan_unverified">تعذّر التحقق.</string>
     <string name="setup_permission_title">يلزم الوصول إلى التخزين</string>
     <string name="setup_permission_continue">متابعة</string>
     <string name="setup_permission_dismiss">ليس الآن</string>
@@ -193,6 +198,10 @@
     <string name="compat_detail_vulkan_extensions_missing">%1$s لا يدعم %2$s.</string>
     <string name="compat_detail_vulkan_features_missing">%1$s يفتقر إلى %2$s.</string>
     <string name="compat_detail_vulkan_ok">يبلّغ %1$s عن Vulkan %2$s مع الإضافات والميزات التي يحتاجها محرك العرض.</string>
+    <string name="compat_detail_vulkan_probe_missing">Vulkan موجود، لكن هذا الإصدار لا يتضمن مكتبة فحص وحدة الرسوميات، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض. ثبّت الإصدار الكامل للتحقق منها.</string>
+    <string name="compat_detail_vulkan_instance_failed">رفض محمّل Vulkan إنشاء نسخة (%1$s)، لذا تعذّرت قراءة إضافات وميزات برنامج التشغيل. هذا ليس حكمًا على الجهاز.</string>
+    <string name="compat_detail_vulkan_enumeration_failed">تعذّر على محمّل Vulkan سرد الأجهزة الفيزيائية (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
+    <string name="compat_detail_vulkan_probe_failed">فشلت أداة فحص وحدة الرسوميات (%1$s)، لذا لم يتم التأكد من الإضافات والميزات التي يحتاجها محرك العرض.</string>
     <string name="compat_detail_emulator">يبدو أن هذا محاكٍ. سلوك الرسومات على المحاكي ليس كسلوكه على هاتف، لذا لا يُدّعى التوافق.</string>
     <string name="logs_status_summary">%1$d من %2$d ملف سجل متاح. تصدّر المشاركة الملفات الكاملة، وليس المعاينة المقتطعة.</string>
     <string name="logs_building_zip">جارٍ إنشاء ZIP…</string>
@@ -342,10 +351,11 @@
     <string name="graphics_title">محرك الرسومات</string>
     <string name="help_graphics_title">محرك الرسومات</string>
     <string name="help_graphics_body">Vulkan وOpenGL ES مدمجان في اللعبة. يُستخدم المحرك المحدد في المرة التالية التي تبدأ فيها اللعبة.</string>
-    <string name="graphics_backend_body">اختر المحرك الذي ترسم به اللعبة. Vulkan هو الافتراضي. يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة.</string>
+    <string name="graphics_backend_body">يُختار المحرك عند بناء التطبيق. يحتوي هذا البناء على محرك واحد.</string>
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
-    <string name="graphics_restart_note">يُطبَّق التغيير في المرة التالية التي تبدأ فيها اللعبة. أما اللعبة العاملة فتحتفظ بالمحرك الذي أنشأته.</string>
+    <string name="graphics_backend_capability">يحتوي هذا التطبيق على محرك %1$s فقط. وهو ثابت وقت البناء ولا يمكن تبديله أثناء التشغيل.</string>
+    <string name="graphics_restart_note">المحرك ثابت في هذا البناء، ولا يمكن تبديله بإعادة التشغيل.</string>
 
     <string name="graphics_resolution_title">دقة العرض</string>
     <string name="graphics_resolution_body">الحجم الذي ترسم به اللعبة. تُكبَّر الصورة لتملأ الشاشة، فالحجم الأصغر يرسم بكسلات أقل ويبدو أنعم، والأكبر أحدّ وأبطأ. «تلقائي» يرسم بحجم الشاشة نفسه، وهو ما كانت تفعله اللعبة قبل وجود هذا الإعداد.</string>
@@ -370,7 +380,7 @@
     <string name="graphics_resolution_uhd">3840 × 2160 — فائقة 4K (16:9)</string>
 
     <string name="graphics_tests_title">اختبارات الرسومات</string>
-    <string name="graphics_tests_body">كل اختبار يشغّل ذلك المحرك فعليًا، ويرسم إطارًا ويعرضه. والاختبار لا يغيّر محرك اللعبة أبدًا: الاختيار أعلاه هو الذي يغيّره.</string>
+    <string name="graphics_tests_body">يبدأ كل اختبار المحرك المُجمَّع فعليًا، ويرسم إطارًا ويعرضه. لا يغيّر الاختبار المحرك الذي تستخدمه اللعبة.</string>
     <string name="graphics_test_action_vulkan">اختبار Vulkan</string>
     <string name="graphics_test_action_gles">اختبار GLES</string>
     <string name="graphics_test_not_tested">لم يُختبر بعد</string>

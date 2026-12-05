@@ -704,6 +704,15 @@ Bool IS_FOUR_BY_THREE_ASPECT( Real x, Real y )
 }
 
 
+// W3DDisplay::getPresentedFrameCount ========================================
+/** Frames whose present the device accepted.  DX8Wrapper counts a frame only when Present returned
+        success, so this is the closest a display can come to "a frame was handed over" without the
+        backend's own evidence; it says nothing about what the frame contained. */
+UnsignedInt W3DDisplay::getPresentedFrameCount( void )
+{
+        return (UnsignedInt)DX8Wrapper::Get_FrameCount();
+}
+
 void W3DDisplay::setGamma(Real gamma, Real bright, Real contrast, Bool calibrate)
 {
 	if (m_windowed)

@@ -170,6 +170,21 @@ inline MonitorEntry findMonitor( const char *device )
 	return screen;
 }
 
+/** The display's own size, in pixels: the monitor the device name picks, or the primary.  Windows draws
+	* the desktop one to one, so there is no panel to fit to (the POSIX branch has one for macOS's
+	* scaled modes).  False when the monitor has no area at all. */
+inline bool displayResolution( const char *device, int *width, int *height )
+{
+	const MonitorEntry monitor = findMonitor( device );
+	const int pixelsWidth = (int)(monitor.rect.right - monitor.rect.left);
+	const int pixelsHeight = (int)(monitor.rect.bottom - monitor.rect.top);
+	if (pixelsWidth <= 0 || pixelsHeight <= 0)
+		return false;
+	*width = pixelsWidth;
+	*height = pixelsHeight;
+	return true;
+}
+
 /** The sizes this monitor can be set to, smallest first and each once, whatever refresh rates and
 	* colour depths Windows lists it under.  Only the modes the monitor itself accepts: without
 	* EDS_RAWMODE Windows leaves out what the monitor's own description rules out. */
@@ -250,21 +265,41 @@ inline int listMonitors( MonitorEntry *entries, int capacity )
 	return 1;
 }
 
-/** The monitor with this device name, or the primary when none has it; as on Windows. */
-inline MonitorEntry findMonitor( const char *device )
+/** The monitor with this device name, or the primary when none has it; as on Windows.  False when
+	* the platform layer has no display table at all, so the caller can tell "no display" from "the
+	* fallback monitor": firstRunResolution needs the floor, a resolution request does not. */
+inline bool platformMonitorEntry( const char *device, MonitorEntry *entry )
 {
+	if (ThePlatformDisplays == NULL || entry == NULL)
+		return false;
+
 	MonitorEntry monitors[MAX_MONITOR_ENTRIES];
-	const int count = listMonitors( monitors, MAX_MONITOR_ENTRIES );
+	const int count = ThePlatformDisplays->listMonitors( monitors, MAX_MONITOR_ENTRIES );
+	if (count <= 0)
+		return false;
 
 	int primary = -1;
 	for (int index = 0; index < count; ++index)
 	{
 		if (device != NULL && ::strcasecmp( monitors[index].device, device ) == 0)
-			return monitors[index];
+		{
+			*entry = monitors[index];
+			return true;
+		}
 		if (monitors[index].primary)
 			primary = index;
 	}
-	return monitors[primary >= 0 ? primary : 0];
+	*entry = monitors[primary >= 0 ? primary : 0];
+	return true;
+}
+
+/** The monitor with this device name, or the primary when none has it; as on Windows. */
+inline MonitorEntry findMonitor( const char *device )
+{
+	MonitorEntry entry;
+	if (platformMonitorEntry( device, &entry ))
+		return entry;
+	return fallbackMonitorEntry();
 }
 
 inline int listDisplayModes( const char *device, DisplayModeEntry *entries, int capacity )
@@ -308,6 +343,31 @@ inline void fitToPanel( int monitorWidth, int monitorHeight, int panelWidth, int
 	*height = (int)(monitorHeight * scale + 0.5);
 }
 
+/** The display's own size, in pixels: the monitor the device name picks (the primary when it names none),
+	* brought down to its panel's where the panel has fewer pixels (fitToPanel).
+	* False when the platform layer names no display at all - a headless run, a harness - so the caller
+	* decides what to do without one.  There is no floor here: a caller that needs one uses
+	* firstRunResolution, and a caller that already has a size keeps it. */
+inline bool displayResolution( const char *device, int *width, int *height )
+{
+	MonitorEntry monitor;
+	if (!platformMonitorEntry( device, &monitor ))
+		return false;
+
+	int panelWidth = 0, panelHeight = 0;
+	if (ThePlatformDisplays->panelSize != NULL
+			&& !ThePlatformDisplays->panelSize( monitor.device, &panelWidth, &panelHeight ))
+		panelWidth = panelHeight = 0;
+	int pixelsWidth = (int)(monitor.rect.right - monitor.rect.left);
+	int pixelsHeight = (int)(monitor.rect.bottom - monitor.rect.top);
+	fitToPanel( pixelsWidth, pixelsHeight, panelWidth, panelHeight, &pixelsWidth, &pixelsHeight );
+	if (pixelsWidth <= 0 || pixelsHeight <= 0)
+		return false;
+	*width = pixelsWidth;
+	*height = pixelsHeight;
+	return true;
+}
+
 /** The resolution a first run starts at, when Options.ini names none: the monitor's own size, in pixels,
 	* or its panel's where that is smaller (fitToPanel).
 	* Windows starts at GameData's 800x600, and its fullscreen sets the monitor to that size.  Fullscreen
@@ -316,12 +376,11 @@ inline void fitToPanel( int monitorWidth, int monitorHeight, int panelWidth, int
 	* monitor's 800x600, as before. */
 inline void firstRunResolution( const char *device, int *width, int *height )
 {
-	const MonitorEntry monitor = findMonitor( device );
-	int panelWidth = 0, panelHeight = 0;
-	if (ThePlatformDisplays != NULL && ThePlatformDisplays->panelSize != NULL
-			&& !ThePlatformDisplays->panelSize( monitor.device, &panelWidth, &panelHeight ))
-		panelWidth = panelHeight = 0;
+	if (displayResolution( device, width, height ))
+		return;
+
+	const MonitorEntry monitor = fallbackMonitorEntry();
 	fitToPanel( (int)(monitor.rect.right - monitor.rect.left), (int)(monitor.rect.bottom - monitor.rect.top),
-		panelWidth, panelHeight, width, height );
+		0, 0, width, height );
 }
 #endif

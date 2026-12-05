@@ -50,6 +50,8 @@ public final class GameRunJournal {
 
     public static final String PROCESS_START = "PROCESS_START";
     public static final String ACTIVITY_CREATE = "ACTIVITY_CREATE";
+    /** The renderer resolved from the APK's build capability, before SDL creates a window. */
+    public static final String GRAPHICS_BACKEND = "GRAPHICS_BACKEND";
     public static final String ACTIVITY_READY = "ACTIVITY_READY";
     public static final String RESUME = "RESUME";
     /** SDL's arguments were built.  This is not the engine running, and must never be read as it. */
@@ -116,9 +118,9 @@ public final class GameRunJournal {
         /** A state written before the native engine has reported that it is running. */
         public boolean isIncompleteStartup() {
             return PROCESS_START.equals(state) || ACTIVITY_CREATE.equals(state)
-                    || ACTIVITY_READY.equals(state) || RESUME.equals(state)
-                    || SDL_ARGUMENTS_READY.equals(state) || NATIVE_MAIN_ENTERED.equals(state)
-                    || ENGINE_INIT.equals(state);
+                    || GRAPHICS_BACKEND.equals(state) || ACTIVITY_READY.equals(state)
+                    || RESUME.equals(state) || SDL_ARGUMENTS_READY.equals(state)
+                    || NATIVE_MAIN_ENTERED.equals(state) || ENGINE_INIT.equals(state);
         }
 
         /** A state that only the engine itself writes, after a frame reached the display. */
@@ -190,6 +192,8 @@ public final class GameRunJournal {
         public final Run terminal;
         public final boolean reachedNativeMain;
         public final boolean reachedEngineReady;
+        /** A frame reached the display.  Only FIRST_FRAME_PRESENTED sets it: a loop that iterates
+         *  without presenting anything is reachedRunning and not this. */
         public final boolean reachedFirstFrame;
         public final boolean reachedRunning;
 
@@ -367,7 +371,9 @@ public final class GameRunJournal {
                     || RUNNING.equals(run.state)) {
                 engineReady = true;
             }
-            if (FIRST_FRAME_PRESENTED.equals(run.state) || RUNNING.equals(run.state)) {
+            // A frame is claimed by the frame, not by the loop: RUNNING says the engine iterates,
+            // which it can do without handing the display a picture.
+            if (FIRST_FRAME_PRESENTED.equals(run.state)) {
                 firstFrame = true;
             }
             if (RUNNING.equals(run.state)) {
