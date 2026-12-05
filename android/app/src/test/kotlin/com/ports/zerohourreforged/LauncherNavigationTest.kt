@@ -146,10 +146,10 @@ class LauncherNavigationTest {
     }
 
     @Test
-    fun theErrorLogsStayOnTheHelpPage() {
+    fun theDiagnosticsExportStaysOnTheHelpPage() {
         rule.onNodeWithText(string(R.string.nav_help)).performClick()
         rule.onNodeWithText(string(R.string.help_support_title)).assertExists()
-        rule.onNodeWithText(string(R.string.setup_view_logs)).performScrollTo().assertExists()
+        rule.onNodeWithText(string(R.string.setup_share_diagnostics)).performScrollTo().assertExists()
     }
 
     @Test
@@ -204,7 +204,7 @@ class LauncherNavigationTest {
     @Config(sdk = [34], application = NativeApplication::class, qualifiers = "w411dp-h600dp-xxhdpi")
     fun theBottomBarDoesNotCoverThePage() {
         rule.onNodeWithText(string(R.string.nav_help)).performClick()
-        val last = rule.onNodeWithText(string(R.string.setup_view_logs))
+        val last = rule.onNodeWithText(string(R.string.setup_clear_logs))
         last.performScrollTo()
         val barTop = rule.onNodeWithText(string(R.string.nav_help)).getUnclippedBoundsInRoot().top
         assertTrue(

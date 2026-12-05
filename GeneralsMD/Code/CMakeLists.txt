@@ -245,6 +245,26 @@ if(ANDROID_RENDERER_BACKEND STREQUAL "GLES")
 else()
   message(STATUS "Renderer backend: VULKAN (SDL_GPU)")
 endif()
+
+# How the renderer reaches the packaged app.  Linking it into libgenerals.so is the historical
+# layout and the only one the desktop build and the host test suite use.  A shared object of its own
+# is the Android default: the graphics layer then ships as libzh_gles.so or libzh_vulkan.so beside
+# the engine, and libgenerals.so contains no renderer object.  The type and file name are decided by
+# cmake/RendererBackendLibrary.cmake, pinned by Tests/test_renderer_backend_library.cmake.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/RendererBackendLibrary.cmake)
+set(_zh_separate_so_default OFF)
+if(ZH_PLATFORM_ANDROID)
+  set(_zh_separate_so_default ON)
+endif()
+option(ZH_RENDERER_SEPARATE_SO
+  "Build the graphics backend as its own shared library (libzh_gles.so / libzh_vulkan.so) instead of linking it into libgenerals.so"
+  ${_zh_separate_so_default})
+zh_renderer_backend_library("${ANDROID_RENDERER_BACKEND}" "${ZH_RENDERER_SEPARATE_SO}" "${ZH_PLATFORM_ANDROID}"
+  ZH_RENDERER_BACKEND_LIB_TYPE ZH_RENDERER_BACKEND_LIB_NAME)
+if(ZH_RENDERER_SEPARATE_SO AND NOT ZH_PLATFORM_ANDROID)
+  message(STATUS "Renderer separate .so requested, but only Android splits the backend; using the archive")
+endif()
+message(STATUS "Renderer backend library: ${ZH_RENDERER_BACKEND_LIB_TYPE} ${ZH_RENDERER_BACKEND_LIB_NAME}")
 if(MSVC)
   # /permissive- is off on purpose: this is 2003-era code and templates here rely on
   # pre-two-phase-lookup name binding (simplevec.h et al).
@@ -1668,14 +1688,34 @@ if(ZH_PLATFORM_POSIX)
   # D3D compatibility library so low-level device tests stay independent.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlHazardCloud[^/]*\\.cpp$")
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/SdlReachOverlay[^/]*\\.cpp$")
-  add_library(posixd3d9 STATIC ${POSIXD3D9_SOURCES}
+  add_library(posixd3d9 ${ZH_RENDERER_BACKEND_LIB_TYPE} ${POSIXD3D9_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
+  # Only the selected backend takes the renderer file name; the other target still exists (some
+  # tests link it) but must keep its own output name, or ninja sees two rules for one .so.
+  if(ZH_RENDERER_BACKEND_LIB_NAME AND NOT ZH_RENDERER_GLES_ONLY)
+    set_target_properties(posixd3d9 PROPERTIES OUTPUT_NAME "${ZH_RENDERER_BACKEND_LIB_NAME}")
+  endif()
   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
-  target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+  if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
+    # SDL3 and sdl3shadercompile stay inside libgenerals.so so the whole app shares one SDL instance;
+    # this library resolves their symbols from it at load.  Taking only the header directories (not
+    # the archives) is what keeps a second SDL copy out of the renderer.
+    target_include_directories(posixd3d9 PRIVATE
+      $<TARGET_PROPERTY:SDL3::SDL3-static,INTERFACE_INCLUDE_DIRECTORIES>
+      $<TARGET_PROPERTY:sdl3shadercompile,INTERFACE_INCLUDE_DIRECTORIES>)
+    target_link_libraries(posixd3d9 PRIVATE engineshader ffshader ffvertex postprocess)
+    # The NDK toolchain links shared libraries with -Wl,--no-undefined.  The renderer is a plugin
+    # resolved against libgenerals.so (SDL3, sdl3shadercompile and the engine's AndroidStartupStage/
+    # SdlSurfaceEvents), so it must be allowed to leave those to load time.  -z undefs, after the
+    # toolchain's --no-undefined on the link line, restores the default.
+    target_link_options(posixd3d9 PRIVATE "LINKER:-z,undefs")
+  else()
+    target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
+  endif()
   if(NOT ZH_RENDERER_GLES_ONLY)
     # The build, not an environment value, is the renderer capability.  GraphicsBackend.cpp reads
     # this define; a Vulkan-only library cannot be switched to GLES at run time.
@@ -1683,11 +1723,12 @@ if(ZH_PLATFORM_POSIX)
   endif()
 
   # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
-  # A separate static library, selected at configure time.  Its sources are the GLES device and the
-  # backend-neutral Direct3D 9 front end only; the SDL_GPU files (SdlGpuFrame, SdlPipelineCache,
-  # SdlProgramCache, SdlResourceMirror, the post/sun-shadow/capture backends) are not compiled into it.
-  # The front-end files carry #ifdef ZH_RENDERER_GLES_ONLY around the few functions that used them, so
-  # the archive's undefined-symbol table contains no SDL_GPU or Vulkan entry point.
+  # A separate library, selected at configure time.  Its sources are the GLES device and the
+  # backend-neutral Direct3D 9 front end only.  The SDL_GPU implementation now lives in files of its
+  # own (PosixVulkanDevice9.cpp, PosixVulkanDevice9Draw.cpp, the post/sun-shadow/capture backends,
+  # SdlGpuFrame, SdlPipelineCache, SdlProgramCache, SdlResourceMirror) and is not compiled here.
+  # PosixDevice9*.cpp is the neutral front end; it keeps #ifdef ZH_RENDERER_GLES_ONLY around the few
+  # functions that used the SDL_GPU objects, so the archive contains no Vulkan entry point.
   if(ZH_RENDERER_GLES_ONLY)
     set(GLSE_BACKEND_SOURCES
     ${ZH_POSIX_RENDER_DIR}/GlesApi.cpp
@@ -1722,15 +1763,31 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp)
-    add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
+    add_library(gles_backend ${ZH_RENDERER_BACKEND_LIB_TYPE} ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
+    if(ZH_RENDERER_BACKEND_LIB_NAME)
+      set_target_properties(gles_backend PROPERTIES OUTPUT_NAME "${ZH_RENDERER_BACKEND_LIB_NAME}")
+    endif()
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
     target_compile_definitions(gles_backend PUBLIC ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES)
-    target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
+    if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
+      # SDL3 and sdl3shadercompile stay inside libgenerals.so (one SDL instance for the whole app);
+      # this library resolves them from it at load.  Only the header directories are taken here.
+      target_include_directories(gles_backend PRIVATE
+        $<TARGET_PROPERTY:SDL3::SDL3-static,INTERFACE_INCLUDE_DIRECTORIES>
+        $<TARGET_PROPERTY:sdl3shadercompile,INTERFACE_INCLUDE_DIRECTORIES>)
+      target_link_libraries(gles_backend PRIVATE engineshader ffshader ffvertex)
+      # The NDK toolchain links shared libraries with -Wl,--no-undefined; the renderer is a plugin
+      # resolved against libgenerals.so, so it leaves SDL3, sdl3shadercompile and the engine's
+      # AndroidStartupStage/SdlSurfaceEvents to load time.  -z undefs restores the default.
+      target_link_options(gles_backend PRIVATE "LINKER:-z,undefs")
+    else()
+      target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
+    endif()
     if(ZH_PLATFORM_ANDROID)
       # Direct GLES/EGL are the platform's own; no Vulkan loader, no DXVK, no libvulkan.so.
-      target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)
+      target_link_libraries(gles_backend PRIVATE GLESv3 EGL android log)
     endif()
   endif()
 
@@ -1784,6 +1841,11 @@ if(ZH_PLATFORM_POSIX)
   target_include_directories(gles_surface_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
   set_target_properties(gles_surface_cache_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_surface_cache_selfcheck COMMAND gles_surface_cache_selfcheck)
+
+  # The renderer-backend library rule (archive on desktop, a shared object of its own on Android),
+  # exercised under `cmake -P` so the split is checkable without configuring the engine.
+  add_test(NAME renderer_backend_library_check
+           COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_renderer_backend_library.cmake)
 
   # The one name the rest of the build links: the selected backend, never both.
   add_library(d3d9_backend INTERFACE)
@@ -2552,13 +2614,27 @@ if(ZH_PLATFORM_POSIX)
       SUFFIX ".so"
     )
     target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
+    if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
+      # The renderer is libzh_gles.so / libzh_vulkan.so and resolves SDL3 and sdl3shadercompile from
+      # this library.  They are put on the link line here and whole-archived with zlib below.
+      target_link_libraries(generals PRIVATE SDL3::SDL3-static sdl3shadercompile)
+    endif()
     # zlib is linked whole: every object, trees.o included, has to end up in libgenerals.so.  A
     # partial link resolves _dist_code and friends against the NDK's libz stub, which is not shipped
     # and does not exist on the device; see the zh_zlib comment.  The options precede the library
     # list, so the tables are defined before libz.so is even considered.
+    # One --whole-archive group, not two: the link line keeps a single pair, and a second pair for
+    # SDL3/sdl3shadercompile would displace zlib's.
+    set(_zh_whole_archive_libs "$<TARGET_FILE:zh_zlib>")
+    if(ZH_RENDERER_BACKEND_LIB_TYPE STREQUAL "SHARED")
+      # The renderer resolves SDL3 and sdl3shadercompile from this library, so every object they
+      # carry (not just the ones libgenerals.so references itself) must be present and exported.
+      list(APPEND _zh_whole_archive_libs
+        "$<TARGET_FILE:SDL3::SDL3-static>" "$<TARGET_FILE:sdl3shadercompile>")
+    endif()
     target_link_options(generals PRIVATE
       "LINKER:--build-id=sha1"
-      "LINKER:--whole-archive" "$<TARGET_FILE:zh_zlib>" "LINKER:--no-whole-archive")
+      "LINKER:--whole-archive" ${_zh_whole_archive_libs} "LINKER:--no-whole-archive")
     # Gate the library the APK ships: AArch64 ELF, no zlib internal left to the platform, every
     # DT_NEEDED packaged or part of the NDK's stable ABI.  android-packages.sh runs the same script
     # over the staged jniLibs, so a bad library cannot reach an APK either.

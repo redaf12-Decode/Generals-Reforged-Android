@@ -1,0 +1,148 @@
+name: Warm Android build caches
+
+# Fills the caches the production build restores: the Android SDK/NDK, the vendored third-party
+# sources, the Gradle home and ccache.  The production workflow saves those caches on its own, but
+# the first run after a toolchain or dependency change pays for all of it.  Running this workflow
+# once - or on a schedule - makes the next build-android run a restore instead of a download and a
+# cold compile.
+#
+# It compiles the same targets as the production build, so the ccache it saves is the compiler
+# output the production build would otherwise produce.  It does not package an APK and uploads
+# nothing; its only output is the caches.
+on:
+  workflow_dispatch:
+    inputs:
+      backends:
+        description: "Which renderer caches to warm"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - vulkan
+          - gles
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_ABI: arm64-v8a
+  ZH_SOURCE_COMMIT: ${{ github.sha }}
+  ANDROID_API: "34"
+  NDK_VERSION: "27.2.12479018"
+  BUILD_TOOLS_VERSION: "34.0.0"
+  GRADLE_VERSION: "8.9"
+  JAVA_VERSION: "17"
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
+
+jobs:
+  setup:
+    name: Resolve build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Choose backends
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ github.event.inputs.backends || 'both' }}" in
+            vulkan) backends='["VULKAN"]' ;;
+            gles) backends='["GLES"]' ;;
+            both|*) backends='["VULKAN","GLES"]' ;;
+          esac
+          printf 'matrix={"backend":%s}\n' "${backends}" >> "${GITHUB_OUTPUT}"
+
+  warm:
+    name: Warm ${{ matrix.backend }} caches
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      ZH_RENDERER_BACKEND: ${{ matrix.backend }}
+      BUILD_DIR: ${{ matrix.backend == 'GLES' && 'build-android-gles' || 'build-android' }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # setup-gradle validates every gradle-wrapper.jar in the checkout.  The vendored SDL3 tree
+      # carries its own wrapper, which is not in Gradle's known-good list, so this step must run
+      # before the vendored sources are restored.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
+
+      # Restores each cache when it exists and saves it at the end of the job when it does not.
+      # The keys are the production workflow's keys, so this run is exactly what that workflow
+      # would restore.
+      - name: Prepare Android build caches
+        uses: ./.github/actions/prepare-android-build
+        with:
+          renderer-backend: ${{ matrix.backend }}
+          ndk-version: ${{ env.NDK_VERSION }}
+          android-api: ${{ env.ANDROID_API }}
+          build-tools-version: ${{ env.BUILD_TOOLS_VERSION }}
+          android-abi: ${{ env.ANDROID_ABI }}
+          ccache-max-size: ${{ env.CCACHE_MAXSIZE }}
+
+      # setup-gradle caches the Gradle home, but the Kotlin/Compose/AGP artifacts only enter it
+      # when a build resolves them.  This is the same task the production workflow resolves
+      # offline before packaging, so a warm run leaves exactly the dependencies that check needs.
+      - name: Warm the Gradle dependency cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          gradle --no-daemon --console=plain :app:compileReleaseKotlin
+
+      - name: Configure ${{ matrix.backend }} Android CMake build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake \
+            -S GeneralsMD/Code \
+            -B "${BUILD_DIR}" \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${ANDROID_ABI}" \
+            -DANDROID_PLATFORM="android-${ANDROID_API}" \
+            -DANDROID_STL=c++_shared \
+            -DZH_PLATFORM_ANDROID=ON \
+            -DANDROID_RENDERER_BACKEND="${ZH_RENDERER_BACKEND}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=17 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Compile the targets the production build compiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build "${BUILD_DIR}" --target generals zh_overlay --config Release --parallel 4
+
+      - name: Report the warmed cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          ccache --show-stats
+          du -sh "${CCACHE_DIR}" 2>/dev/null || true
+          echo "Warmed ${ZH_RENDERER_BACKEND} caches; the next build restores them."

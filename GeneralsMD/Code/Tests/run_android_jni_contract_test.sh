@@ -14,7 +14,7 @@ NATIVE="$ROOT/GeneralsMD/Code/Main/AndroidMain.cpp"
 CMAKE="$ROOT/GeneralsMD/Code/CMakeLists.txt"
 PACKAGES="$ROOT/GeneralsMD/Code/Tools/android-packages.sh"
 MANIFEST="$ROOT/android/app/src/main/AndroidManifest.xml"
-GLES_WORKFLOW="$ROOT/.github/workflows/build-android-gles.yml"
+GLES_WORKFLOW="$ROOT/.github/workflows/build-android.yml"
 VULKAN_WORKFLOW="$ROOT/.github/workflows/build-android.yml"
 
 python3 - "$JAVA" "$NATIVE" "$CMAKE" "$PACKAGES" "$MANIFEST" "$GLES_WORKFLOW" "$VULKAN_WORKFLOW" <<'PY'

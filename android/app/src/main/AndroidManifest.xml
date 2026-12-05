@@ -120,19 +120,6 @@
             android:exported="false" />
 
         <!--
-          The launcher's diagnostic viewer: crash.log, the engine log and the launcher log.  Not
-          exported: only SetupActivity opens it.  It reads the app's private files and shares a ZIP
-          through the provider below.
-        -->
-        <activity
-            android:name="com.ports.zerohourreforged.LogViewerActivity"
-            android:label="@string/logs_title"
-            android:theme="@style/Theme.ZeroHourReforged.Setup"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
-            android:parentActivityName="com.ports.zerohourreforged.SetupActivity"
-            android:exported="false" />
-
-        <!--
           The Touch Controls Editor: the full-screen page where a shortcut layout is built without
           the game running.  It is the launcher's page (same process), started only by
           SetupActivity, and it handles its own rotation so a layout being edited survives one.
@@ -145,8 +132,8 @@
             android:parentActivityName="com.ports.zerohourreforged.SetupActivity"
             android:exported="false" />
 
-        <!-- Share hands the ZIP in the app's cache to the system's share sheet.  No other app can
-             read the logs directly; the grant is per-URI and read-only. -->
+        <!-- Share hands the diagnostics ZIP in the app's cache to the system's share sheet.  No
+             other app can read the logs directly; the grant is per-URI and read-only. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

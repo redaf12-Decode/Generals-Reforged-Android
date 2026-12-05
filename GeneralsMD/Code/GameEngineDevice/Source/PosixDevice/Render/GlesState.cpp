@@ -904,6 +904,14 @@ GLfloat Gles_Translate_LodBias(RenderUInt32 bits)
         return value;
 }
 
+GLfloat Gles_Screen_Clear_Alpha(RenderUInt32 colour, bool screenTarget)
+{
+        if (screenTarget) {
+                return 1.0f;
+        }
+        return (GLfloat)((colour >> 24) & 0xFF) / 255.0f;
+}
+
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor)
 {
         switch (blend) {

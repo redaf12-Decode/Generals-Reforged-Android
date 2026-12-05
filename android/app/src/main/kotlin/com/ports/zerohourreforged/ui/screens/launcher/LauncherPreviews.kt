@@ -314,7 +314,8 @@ private fun LauncherHelpPreview() {
             ) {
                 HelpPage(
                     logsAvailable = true,
-                    onShowLogs = {},
+                    onShareDiagnostics = {},
+                    onClearDiagnostics = {},
                 )
             }
         }

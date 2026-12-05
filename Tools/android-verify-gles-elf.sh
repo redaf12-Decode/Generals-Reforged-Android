@@ -36,6 +36,12 @@ if [ -z "$SHADER_ARCHIVE" ]; then
   SHADER_ARCHIVE=$(find "$(dirname "$LIB")" -maxdepth 3 -name 'libsdl3shadercompile.a' -print -quit 2>/dev/null || true)
 fi
 
+# When the renderer is split out (ZH_RENDERER_SEPARATE_SO, the Android default), the GLES NEEDED
+# entries and the renderer's own symbols live in libzh_gles.so, not in libgenerals.so.  Point the
+# renderer checks at whichever object actually carries them.
+RENDERER_SO=$(find "$(dirname "$LIB")" -maxdepth 3 -name 'libzh_gles.so' -print -quit 2>/dev/null || true)
+RENDERER_ELF="${RENDERER_SO:-$LIB}"
+
 fail=0
 ok() { echo "GLES-ELF OK: $1"; }
 bad() { echo "GLES-ELF FAIL: $1" >&2; fail=1; }
@@ -76,23 +82,26 @@ case "$machine" in
 esac
 
 game_needed=$(needed_of "$LIB")
-echo "GLES-ELF NEEDED:"; printf '  %s\n' $game_needed
+renderer_needed=$(needed_of "$RENDERER_ELF")
+echo "GLES-ELF NEEDED (renderer $RENDERER_ELF):"; printf '  %s\n' $renderer_needed
 for required in libGLESv3.so libEGL.so; do
-  if grep -qx "$required" <<< "$game_needed"; then ok "NEEDED $required"; else bad "NEEDED $required missing"; fi
+  if grep -qx "$required" <<< "$renderer_needed"; then ok "NEEDED $required"; else bad "NEEDED $required missing"; fi
 done
-if grep -qx 'libvulkan.so' <<< "$game_needed"; then
+if grep -qx 'libvulkan.so' <<< "$renderer_needed"; then
   bad "NEEDED libvulkan.so in a GLES-only library"
 else
-  ok "libgenerals.so has no libvulkan.so dependency"
+  ok "the GLES renderer has no libvulkan.so dependency"
 fi
-if grep -Eq 'libdxvk|libd3d[0-9]|angle|adrenotools' <<< "$game_needed"; then
-  bad "libgenerals.so needs a DXVK/ANGLE/adrenotools library"
+if grep -Eq 'libdxvk|libd3d[0-9]|angle|adrenotools' <<< "$renderer_needed"; then
+  bad "the GLES renderer needs a DXVK/ANGLE/adrenotools library"
 else
-  ok "libgenerals.so has no DXVK/ANGLE/adrenotools dependency"
+  ok "the GLES renderer has no DXVK/ANGLE/adrenotools dependency"
 fi
 
-game_undef=$(undef_of "$LIB")
-game_defined=$(defined_of "$LIB")
+renderer_undef=$(undef_of "$RENDERER_ELF")
+renderer_defined=$(defined_of "$RENDERER_ELF")
+game_undef=$renderer_undef
+game_defined=$renderer_defined
 for forbidden in vkCreateInstance vkCreateDevice vkEnumeratePhysicalDevices vkGetInstanceProcAddr \
                  SDL_CreateGPUDevice SDL_CreateGPUShader SDL_CreateGPUGraphicsPipeline \
                  SDL_AcquireGPUCommandBuffer SDL_SubmitGPUCommandBuffer SDL_GetGPUShaderFormats \
@@ -144,12 +153,12 @@ fi
 # while the SDL_GPU shader-object functions must be absent from this archive.
 if [ -n "$SHADER_ARCHIVE" ] && [ -f "$SHADER_ARCHIVE" ]; then
   echo "GLES-ELF shader compiler archive: $SHADER_ARCHIVE"
-  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep -q 'SDL3_Translate_SPIRV_To_GLSL_ES'; then
+  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep 'SDL3_Translate_SPIRV_To_GLSL_ES' >/dev/null; then
     ok "shader compiler keeps SPIR-V-to-GLSL-ES"
   else
     bad "shader compiler is missing SDL3_Translate_SPIRV_To_GLSL_ES"
   fi
-  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep -q 'SDL3_Compile_HLSL_To_SPIRV'; then
+  if "$NM" -A "$SHADER_ARCHIVE" 2>/dev/null | grep 'SDL3_Compile_HLSL_To_SPIRV' >/dev/null; then
     ok "shader compiler keeps HLSL-to-SPIR-V"
   else
     bad "shader compiler is missing SDL3_Compile_HLSL_To_SPIRV"
@@ -214,10 +223,13 @@ if [ -n "$APK" ]; then
   for required in libgenerals.so libc++_shared.so; do
     grep -q "/$required\$" <<< "$entries_arm" && ok "APK carries $required" || bad "APK is missing $required"
   done
+  if grep -q '/libzh_gles.so$' <<< "$entries_arm"; then
+    ok "APK carries the split GLES renderer libzh_gles.so"
+  fi
   for entry in $entries_arm; do
     base=${entry##*/}
     case "$base" in
-      libgenerals.so|libc++_shared.so) ;;
+      libgenerals.so|libc++_shared.so|libzh_gles.so|libzh_vulkan.so) ;;
       *) bad "unexpected APK native library: $entry" ;;
     esac
   done

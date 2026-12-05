@@ -376,5 +376,10 @@ bool Gles_Depth_Format_Bits(RenderUInt32 format, unsigned &depthBits, bool &sten
 GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported);
 /// D3DSAMP_MIPMAPLODBIAS is a float stored in the DWORD's bits.
 GLfloat Gles_Translate_LodBias(RenderUInt32 bits);
+/// The alpha a D3D9 clear writes.  A back buffer is colour-only on Windows, so a screen-equivalent
+/// target - the default framebuffer, or the offscreen target that stands in for it - is cleared
+/// opaque.  A true render target keeps the caller's alpha, because the engine blends against it
+/// (D3DBLEND_DESTALPHA).
+GLfloat Gles_Screen_Clear_Alpha(RenderUInt32 colour, bool screenTarget);
 
 #endif // GLESSTATE_H

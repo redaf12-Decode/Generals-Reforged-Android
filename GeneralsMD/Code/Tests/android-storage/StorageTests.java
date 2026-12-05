@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.zip.ZipFile;
 
 /**
  * Host tests for the Android storage rules: the three storage roots, the install-folder validator
@@ -709,11 +710,18 @@ public final class StorageTests {
         File zip = new File(external, "logs.zip");
         int count = 0;
         try {
-            count = LogFiles.zipAll(zip, sources);
+            count = LogFiles.zipAll(zip, sources, "diagnostics.txt", "build=abc\n");
         } catch (IOException e) {
             check("the log ZIP is written", false, e);
         }
         check("the ZIP holds the existing logs", count == 3 && zip.isFile(), count);
+        boolean hasSummary = false;
+        try (ZipFile archive = new ZipFile(zip)) {
+            hasSummary = archive.getEntry("diagnostics.txt") != null;
+        } catch (IOException e) {
+            check("the ZIP carries the diagnostics summary", false, e);
+        }
+        check("the ZIP carries the diagnostics summary", hasSummary, "");
 
         LogFiles.clear(internal, external);
         check("clearing removes crash.log", !LogFiles.crashFile(internal).exists(), "");
