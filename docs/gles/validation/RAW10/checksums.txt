@@ -1,0 +1,3 @@
+01b42d0f9a73481a8d412bcc1a31d21e4a91653e361a20199b6e6d67864e024f  build-android-gles/libgenerals.so
+9d4cdcfac5c096abc3d4bdc18623da43f361b2c95ac3452069b16099600074a8  artifacts/ZeroHourReforged.apk
+1def29e2844a0a4de97b364d4ac43e9fbabed129596e41e2b4e8627754153891  build-android-vulkan-check/libgenerals.so

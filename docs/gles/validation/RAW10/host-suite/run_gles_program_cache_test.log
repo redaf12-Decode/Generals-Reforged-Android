@@ -1,0 +1,17 @@
+== key properties, cache behaviour and the cost of the two key paths
+program identity cost on this machine, per draw:
+  VertexShader_Key()                   1516 ns
+  CombinerShader_Key()                  927 ns
+  text key + std::map lookup           2411 ns   (what a memo miss cost)
+  GlesProgramKey + hash lookup          152 ns   (15.9x cheaper)
+OK 94 checks passed
+== the key carries every field the GLSL generators read
+   41 fields, every one of them in the key
+== the draw path never hands an unbuilt description to the cache
+== the cache is looked up before any key string is built
+== a context change empties the cache
+== a refused program is stored, not retried
+== a program built for one backend cannot be found under another
+== a cache hit does not report a build
+== the only clock read on the lookup path is the profiler's
+GLES program cache checks OK: the key, the cache and the draw path agree

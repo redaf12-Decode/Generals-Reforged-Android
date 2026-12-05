@@ -1,0 +1,5 @@
+== the device closes the first frame before describing it
+== every phase the profiler has is one the device sets
+== the first swap is the one the summary is about
+GLES profiler checks OK: the phases, the order and the first swap agree
+OK 44 checks passed

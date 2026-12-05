@@ -1,0 +1,28 @@
+GLES-ELF OK: AArch64 ELF (AArch64)
+GLES-ELF NEEDED:
+  libEGL.so
+  libGLESv1_CM.so
+  libGLESv2.so
+  libGLESv3.so
+  libandroid.so
+  libc++_shared.so
+  libc.so
+  libdl.so
+  liblog.so
+  libm.so
+  libmediandk.so
+  libz.so
+GLES-ELF OK: NEEDED libGLESv3.so
+GLES-ELF OK: NEEDED libEGL.so
+GLES-ELF OK: libgenerals.so has no libvulkan.so dependency
+GLES-ELF OK: libgenerals.so has no DXVK/ANGLE/adrenotools dependency
+GLES-ELF OK: libgenerals.so defines no SDL_GPU device/shader entry point
+GLES-ELF archive: build-android-gles/libgles_backend.a
+GLES-ELF OK: no SdlGpuFrame/SdlProgramCache/SdlPipelineCache/SdlResourceMirrors in gles_backend
+GLES-ELF OK: GlesDevice9 is in gles_backend
+GLES-ELF OK: GlesContext is in gles_backend
+GLES-ELF OK: gles_backend contains no SDL_GPU shader-object path
+GLES-ELF shader compiler archive: build-android-gles/libsdl3shadercompile.a
+GLES-ELF OK: shader compiler keeps SPIR-V-to-GLSL-ES
+GLES-ELF OK: shader compiler keeps HLSL-to-SPIR-V
+GLES-ELF OK: the GLES shader compiler has no SDL_GPU shader-object path

@@ -1,0 +1,398 @@
+[0/2] Re-checking globbed directories...
+[1/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-core.dir/spirv_cfg.cpp.o
+[2/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-core.dir/spirv_cross_parsed_ir.cpp.o
+[3/325] Building CXX object SDL3/CMakeFiles/SDL3-static.dir/cmake_pch.hxx.pch
+[4/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-core.dir/spirv_parser.cpp.o
+[5/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/cmake_pch.h.pch
+[6/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL.c.o
+[7/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_assert.c.o
+[8/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_error.c.o
+[9/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_guid.c.o
+[10/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_hashtable.c.o
+[11/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_hints.c.o
+[12/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_list.c.o
+[13/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_log.c.o
+[14/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_properties.c.o
+[15/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/SDL_utils.c.o
+[16/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/atomic/SDL_atomic.c.o
+[17/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/atomic/SDL_spinlock.c.o
+[18/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audio.c.o
+[19/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiocvt.c.o
+[20/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiodev.c.o
+[21/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audioqueue.c.o
+[22/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audioresample.c.o
+[23/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_audiotypecvt.c.o
+[24/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_mixer.c.o
+[25/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/SDL_wave.c.o
+[26/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/camera/SDL_camera.c.o
+[27/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/core/SDL_core_unsupported.c.o
+[28/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/cpuinfo/SDL_cpuinfo.c.o
+[29/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/dynapi/SDL_dynapi.c.o
+[30/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_categories.c.o
+[31/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_clipboardevents.c.o
+[32/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_displayevents.c.o
+[33/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_dropevents.c.o
+[34/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_events.c.o
+[35/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_eventwatch.c.o
+[36/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-core.dir/spirv_cross.cpp.o
+[37/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keyboard.c.o
+[38/325] Linking CXX static library SPIRV-Cross/libspirv-cross-core.a
+[39/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keysym_to_keycode.c.o
+[40/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keysym_to_scancode.c.o
+[41/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_keymap.c.o
+[42/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_pen.c.o
+[43/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_quit.c.o
+[44/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_scancode_tables.c.o
+[45/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_mouse.c.o
+[46/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_windowevents.c.o
+[47/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/SDL_touch.c.o
+[48/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/events/imKStoUCS.c.o
+[49/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/SDL_filesystem.c.o
+[50/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/haptic/SDL_haptic.c.o
+[51/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/hidapi/SDL_hidapi.c.o
+[52/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/io/SDL_asyncio.c.o
+[53/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/gpu/SDL_gpu.c.o
+[54/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/io/SDL_iostream.c.o
+[55/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/io/generic/SDL_asyncio_generic.c.o
+[56/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_gamepad.c.o
+[57/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_joystick.c.o
+[58/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/joystick/SDL_steam_virtual_gamepad.c.o
+[59/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/joystick/controller_type.c.o
+[60/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/locale/SDL_locale.c.o
+[61/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/main/SDL_runapp.c.o
+[62/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/main/SDL_main_callbacks.c.o
+[63/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/misc/SDL_libusb.c.o
+[64/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/misc/SDL_url.c.o
+[65/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/power/SDL_power.c.o
+[66/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_render_unsupported.c.o
+[67/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_yuv_sw.c.o
+[68/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d/SDL_render_d3d.c.o
+[69/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d/SDL_shaders_d3d.c.o
+[70/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d11/SDL_render_d3d11.c.o
+[71/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d11/SDL_shaders_d3d11.c.o
+[72/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d12/SDL_render_d3d12.c.o
+[73/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/direct3d12/SDL_shaders_d3d12.c.o
+[74/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_pipeline_gpu.c.o
+[75/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_render_gpu.c.o
+[76/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/gpu/SDL_shaders_gpu.c.o
+[77/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/ngage/SDL_render_ngage.c.o
+[78/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/opengl/SDL_render_gl.c.o
+[79/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/opengl/SDL_shaders_gl.c.o
+[80/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/opengles2/SDL_render_gles2.c.o
+[81/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/opengles2/SDL_shaders_gles2.c.o
+[82/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/ps2/SDL_render_ps2.c.o
+[83/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/psp/SDL_render_psp.c.o
+[84/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendfillrect.c.o
+[85/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendline.c.o
+[86/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_blendpoint.c.o
+[87/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_drawline.c.o
+[88/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_drawpoint.c.o
+[89/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_render_sw.c.o
+[90/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/software/SDL_triangle.c.o
+[91/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm.c.o
+[92/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm_memory.c.o
+[93/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/vitagxm/SDL_render_vita_gxm_tools.c.o
+[94/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/vulkan/SDL_render_vulkan.c.o
+[95/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/vulkan/SDL_shaders_vulkan.c.o
+[96/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/sensor/SDL_sensor.c.o
+[97/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_crc16.c.o
+[98/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_crc32.c.o
+[99/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_getenv.c.o
+[100/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_iconv.c.o
+[101/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/render/SDL_render.c.o
+[102/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_malloc.c.o
+[103/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memcpy.c.o
+[104/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memmove.c.o
+[105/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_memset.c.o
+[106/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_mslibc.c.o
+[107/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_murmur3.c.o
+[108/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_random.c.o
+[109/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_stdlib.c.o
+[110/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_qsort.c.o
+[111/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_strtokr.c.o
+[112/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/storage/SDL_storage.c.o
+[113/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/stdlib/SDL_string.c.o
+[114/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/SDL_thread.c.o
+[115/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/time/SDL_time.c.o
+[116/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/timer/SDL_timer.c.o
+[117/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit.c.o
+[118/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_RLEaccel.c.o
+[119/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_0.c.o
+[120/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_1.c.o
+[121/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_A.c.o
+[122/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_N.c.o
+[123/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_copy.c.o
+[124/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_slow.c.o
+[125/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_bmp.c.o
+[126/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_clipboard.c.o
+[127/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_egl.c.o
+[128/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_fillrect.c.o
+[129/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_pixels.c.o
+[130/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_rect.c.o
+[131/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_rotate.c.o
+[132/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_blit_auto.c.o
+[133/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_stretch.c.o
+[134/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_surface.c.o
+[135/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_stb.c.o
+[136/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_video_unsupported.c.o
+[137/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_vulkan_utils.c.o
+[138/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_video.c.o
+[139/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_lsx.c.o
+[140/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_sse.c.o
+[141/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/SDL_yuv.c.o
+[142/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_atan2.c.o
+[143/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_exp.c.o
+[144/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_fmod.c.o
+[145/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_log.c.o
+[146/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_log10.c.o
+[147/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_pow.c.o
+[148/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_rem_pio2.c.o
+[149/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/e_sqrt.c.o
+[150/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_cos.c.o
+[151/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_rem_pio2.c.o
+[152/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_sin.c.o
+[153/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/k_tan.c.o
+[154/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_atan.c.o
+[155/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_copysign.c.o
+[156/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/yuv2rgb/yuv_rgb_std.c.o
+[157/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_cos.c.o
+[158/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_fabs.c.o
+[159/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_floor.c.o
+[160/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isinf.c.o
+[161/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isinff.c.o
+[162/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isnan.c.o
+[163/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_isnanf.c.o
+[164/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_modf.c.o
+[165/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_sin.c.o
+[166/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_scalbn.c.o
+[167/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/libm/s_tan.c.o
+[168/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/loadso/dlopen/SDL_sysloadso.c.o
+[169/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullevents.c.o
+[170/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullframebuffer.c.o
+[171/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/dummy/SDL_nullvideo.c.o
+[172/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/misc/android/SDL_sysurl.c.o
+[173/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/android/SDL_sysfilesystem.c.o
+[174/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/filesystem/posix/SDL_sysfsops.c.o
+[175/325] Building CXX object SDL3/CMakeFiles/SDL3-static.dir/src/hidapi/android/hid.cpp.o
+[176/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/joystick/android/SDL_sysjoystick.c.o
+[177/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/locale/android/SDL_syslocale.c.o
+[178/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/time/unix/SDL_systime.c.o
+[179/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/timer/unix/SDL_systimer.c.o
+[180/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/core/android/SDL_android.c.o
+[181/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidclipboard.c.o
+[182/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidgl.c.o
+[183/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidevents.c.o
+[184/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidmessagebox.c.o
+[185/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidkeyboard.c.o
+[186/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidmouse.c.o
+[187/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidpen.c.o
+[188/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidtouch.c.o
+[189/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidvideo.c.o
+[190/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidvulkan.c.o
+[191/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/android/SDL_androidwindow.c.o
+[192/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_systhread.c.o
+[193/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_sysmutex.c.o
+[194/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_syscond.c.o
+[195/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_sysrwlock.c.o
+[196/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_systls.c.o
+[197/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/thread/pthread/SDL_syssem.c.o
+[198/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/dialog/SDL_dialog.c.o
+[199/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/dialog/android/SDL_androiddialog.c.o
+[200/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/dialog/SDL_dialog_utils.c.o
+[201/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/process/SDL_process.c.o
+[202/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/dialog/unix/SDL_zenitymessagebox.c.o
+[203/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenevents.c.o
+[204/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenframebuffer.c.o
+[205/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenopengles.c.o
+[206/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenvideo.c.o
+[207/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenwindow.c.o
+[208/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/video/offscreen/SDL_offscreenvulkan.c.o
+[209/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/tray/SDL_tray_utils.c.o
+[210/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/audio/dummy/SDL_dummyaudio.c.o
+[211/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/haptic/dummy/SDL_syshaptic.c.o
+[212/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/sensor/dummy/SDL_dummysensor.c.o
+[213/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/storage/generic/SDL_genericstorage.c.o
+[214/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/process/dummy/SDL_dummyprocess.c.o
+[215/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/tray/dummy/SDL_tray.c.o
+[216/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/camera/dummy/SDL_camera_dummy.c.o
+[217/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/main/generic/SDL_sysmain_callbacks.c.o
+[218/325] Building C object SDL3/CMakeFiles/SDL3-static.dir/src/gpu/vulkan/SDL_gpu_vulkan.c.o
+[219/325] Building CXX object CMakeFiles/ffshader.dir/Libraries/Source/WWVegas/WW3D2/ffshader.cpp.o
+[220/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-c.dir/spirv_cross_c.cpp.o
+[221/325] Linking CXX static library SDL3/libSDL3.a
+[222/325] Building C object CMakeFiles/sdl3_shadercross.dir/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c.o
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:691:13: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  691 |     HRESULT(__stdcall *QueryInterface)
+      |             ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:691:13: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  691 |     HRESULT(__stdcall *QueryInterface)
+      |             ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:693:11: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  693 |     ULONG(__stdcall *AddRef)
+      |           ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:693:11: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  693 |     ULONG(__stdcall *AddRef)
+      |           ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:695:11: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  695 |     ULONG(__stdcall *Release)
+      |           ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:695:11: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  695 |     ULONG(__stdcall *Release)
+      |           ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:697:12: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  697 |     LPVOID(__stdcall *GetBufferPointer)
+      |            ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:697:12: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  697 |     LPVOID(__stdcall *GetBufferPointer)
+      |            ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:699:12: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  699 |     SIZE_T(__stdcall *GetBufferSize)
+      |            ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:699:12: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  699 |     SIZE_T(__stdcall *GetBufferSize)
+      |            ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:711:17: warning: '__stdcall__' calling convention is not supported for this target [-Wignored-attributes]
+  711 | typedef HRESULT(__stdcall *pfn_D3DCompile)(
+      |                 ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:34: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                  ^
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:711:17: warning: unknown attribute '__force_align_arg_pointer__' ignored [-Wunknown-attributes]
+  711 | typedef HRESULT(__stdcall *pfn_D3DCompile)(
+      |                 ^~~~~~~~~
+/workspace/project/Generals-Reforged-Android/GeneralsMD/Code/Libraries/Source/SDL_shadercross/src/SDL_shadercross.c:680:63: note: expanded from macro '__stdcall'
+  680 | #define __stdcall __attribute__((__stdcall__)) __attribute__((__force_align_arg_pointer__))
+      |                                                               ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+12 warnings generated.
+[223/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/GenericCodeGen/CodeGen.cpp.o
+[224/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/GenericCodeGen/Link.cpp.o
+[225/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/OSDependent/Unix/ossource.cpp.o
+[226/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/CInterface/glslang_c_interface.cpp.o
+[227/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/attribute.cpp.o
+[228/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-glsl.dir/spirv_glsl.cpp.o
+[229/325] Linking CXX static library SPIRV-Cross/libspirv-cross-glsl.a
+[230/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/Constant.cpp.o
+[231/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/InfoSink.cpp.o
+[232/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/glslang_tab.cpp.o
+[233/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/IntermTraverse.cpp.o
+[234/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/iomapper.cpp.o
+[235/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/Intermediate.cpp.o
+[236/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/ParseContextBase.cpp.o
+[237/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/PoolAlloc.cpp.o
+[238/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/Initialize.cpp.o
+[239/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/RemoveTree.cpp.o
+[240/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/Scan.cpp.o
+[241/325] Building CXX object SPIRV-Cross/CMakeFiles/spirv-cross-msl.dir/spirv_msl.cpp.o
+[242/325] Linking CXX static library SPIRV-Cross/libspirv-cross-msl.a
+[243/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/ShaderLang.cpp.o
+[244/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/SpirvIntrinsics.cpp.o
+[245/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/ParseHelper.cpp.o
+[246/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/limits.cpp.o
+[247/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/SymbolTable.cpp.o
+[248/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/Versions.cpp.o
+[249/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/intermOut.cpp.o
+[250/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/parseConst.cpp.o
+[251/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/reflection.cpp.o
+[252/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/preprocessor/Pp.cpp.o
+[253/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/preprocessor/PpAtom.cpp.o
+[254/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/linkValidate.cpp.o
+[255/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/preprocessor/PpContext.cpp.o
+[256/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/preprocessor/PpTokens.cpp.o
+[257/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/preprocessor/PpScanner.cpp.o
+[258/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslAttributes.cpp.o
+[259/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/MachineIndependent/propagateNoContraction.cpp.o
+[260/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslOpMap.cpp.o
+[261/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslScanContext.cpp.o
+[262/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslTokenStream.cpp.o
+[263/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslParseables.cpp.o
+[264/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslGrammar.cpp.o
+[265/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/InReadableOrder.cpp.o
+[266/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/Logger.cpp.o
+[267/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/SpvPostProcess.cpp.o
+[268/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/HLSL/hlslParseHelper.cpp.o
+[269/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/SpvTools.cpp.o
+[270/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/doc.cpp.o
+[271/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/CInterface/spirv_c_interface.cpp.o
+[272/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/disassemble.cpp.o
+[273/325] Building CXX object glslang/glslang/CMakeFiles/glslang-default-resource-limits.dir/ResourceLimits/resource_limits_c.cpp.o
+[274/325] Linking CXX static library SPIRV-Cross/libspirv-cross-c.a
+[275/325] Linking CXX static library libffshader.a
+[276/325] Building CXX object glslang/glslang/CMakeFiles/glslang-default-resource-limits.dir/ResourceLimits/ResourceLimits.cpp.o
+[277/325] Building CXX object CMakeFiles/ffvertex.dir/Libraries/Source/WWVegas/WW3D2/ffvertex.cpp.o
+[278/325] Linking CXX static library libsdl3_shadercross.a
+[279/325] Building CXX object CMakeFiles/sdl3shadercompile.dir/Libraries/Source/WWVegas/WW3D2/sdl3shadercompile.cpp.o
+[280/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/SpvBuilder.cpp.o
+[281/325] Building CXX object CMakeFiles/postprocess.dir/Libraries/Source/WWVegas/WW3D2/postprocess.cpp.o
+[282/325] Building CXX object CMakeFiles/engineshader.dir/Libraries/Source/WWVegas/WW3D2/engineshader.cpp.o
+[283/325] Linking CXX static library glslang/glslang/libglslang-default-resource-limits.a
+[284/325] Linking CXX static library libffvertex.a
+[285/325] Linking CXX static library libengineshader.a
+[286/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/GraphicsBackend.cpp.o
+[287/325] Building CXX object CMakeFiles/postprocess.dir/Libraries/Source/WWVegas/WW3D2/postshader.cpp.o
+[288/325] Linking CXX static library libpostprocess.a
+[289/325] Building CXX object glslang/glslang/CMakeFiles/glslang.dir/__/SPIRV/GlslangToSpv.cpp.o
+[290/325] Building CXX object CMakeFiles/sdl3shadercompile.dir/Libraries/Source/WWVegas/WW3D2/sdl3storage.cpp.o
+[291/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/GraphicsProbe.cpp.o
+[292/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixD3D9Caps.cpp.o
+[293/325] Linking CXX static library glslang/glslang/libglslang.a
+[294/325] Linking CXX static library libsdl3shadercompile.a
+[295/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Lighting.cpp.o
+[296/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Capture.cpp.o
+[297/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9.cpp.o
+[298/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Post.cpp.o
+[299/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Resources.cpp.o
+[300/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Draw.cpp.o
+[301/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDirect3D9.cpp.o
+[302/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9SunShadow.cpp.o
+[303/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixPixelCodec.cpp.o
+[304/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixImage.cpp.o
+[305/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixDevice9Timing.cpp.o
+[306/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixImageOps.cpp.o
+[307/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/PosixResources9.cpp.o
+[308/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameSmoke.cpp.o
+[309/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameBatch.cpp.o
+[310/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrameSunShadow.cpp.o
+[311/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuFrame.cpp.o
+[312/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPipelineCache.cpp.o
+[313/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPostAtmosphere.cpp.o
+[314/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuParticles.cpp.o
+[315/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlGpuStorage.cpp.o
+[316/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPostOcclusion.cpp.o
+[317/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPostProcess.cpp.o
+[318/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPostShader.cpp.o
+[319/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlPostDistortion.cpp.o
+[320/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlSceneCapture.cpp.o
+[321/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlResourceMirror.cpp.o
+[322/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp.o
+[323/325] Building CXX object CMakeFiles/posixd3d9.dir/GameEngineDevice/Source/PosixDevice/Render/SdlProgramCache.cpp.o
+[324/325] Linking CXX static library libposixd3d9.a

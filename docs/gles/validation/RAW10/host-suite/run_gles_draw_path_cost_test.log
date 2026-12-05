@@ -1,0 +1,7 @@
+== constant blocks are built only for the linked program's blocks
+OK constant blocks follow the program and the sampler key avoids a map walk
+stage text: 612 ns/draw before, 1.21 ns/draw after
+lookup clock: 74 ns/draw before, 0.30 ns/draw after
+attribute disables: 8.74 ns/draw before, 5.66 ns/draw after
+sampler state: 15.88 ns/stage before, 3.76 ns/stage after
+OK 80 checks passed

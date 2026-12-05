@@ -1,0 +1,8 @@
+backend=gles
+native=zh-renderer=gles
+cmake=GLES
+library=libgenerals.so
+commit=054d3b98d6ac637c7ac908952f83eaa39f7c07c2
+elf_build_id=f1cd5c3f5906bb7976b24ac35ac93a02c39c97af
+build_sha256=01b42d0f9a73481a8d412bcc1a31d21e4a91653e361a20199b6e6d67864e024f
+packaged_sha256=17aea6dc87016bbea1732e9524a0beecf375a997ced2385f72c94efd790dd1fd

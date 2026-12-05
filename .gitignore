@@ -57,3 +57,6 @@ artifacts/
 # The GLES backend build tree (Tools/build-android.sh --backend GLES).
 build-android-gles/
 build-android-vulkan-check/
+
+# Local build/validation logs; curated evidence lives under docs/gles/validation/.
+logs/

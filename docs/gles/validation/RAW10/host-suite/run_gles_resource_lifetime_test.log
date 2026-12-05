@@ -1,0 +1,7 @@
+GlesResources: depth surface 0x5b0dc89e2e20 lifetime=11 made renderbuffer 9000: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=1
+GlesResources: framebuffer 7000 complete 8x8 colour=1005 depth=9000 with-stencil shared-depth refs=1 depth-surface 0x5b0dc89e2e20 lifetime=11 image 8x8 depth-storage 8x8 format=0x4b depth created
+GlesResources: depth surface 0x5b0dc89e2e20 lifetime=11 reuses renderbuffer 9000: target 8x8 depth-surface-image 8x8 format=0x4b stencil=1 refs=2
+GlesResources: framebuffer 7001 complete 8x8 colour=1006 depth=9000 with-stencil shared-depth refs=2 depth-surface 0x5b0dc89e2e20 lifetime=11 image 8x8 depth-storage 8x8 format=0x4b depth reused
+GlesResources: depth renderbuffer 9000 released; 1 reference(s) remain
+GlesResources: depth renderbuffer 9000 deleted with its last reference
+OK 27 checks passed

@@ -1618,6 +1618,39 @@ fallback, corruption-is-a-miss policy, and target-driver validation.
 measures the sampler key and checks constant-block selection (80 checks); profiler and program-cache
 tests pass.  The full GLES host suite passes.
 
+## 19. RAW 10 — integration and regression validation
+
+The detailed report is `docs/gles/GLES-RAW10-INTEGRATION-VALIDATION.md`; evidence is under
+`docs/gles/validation/RAW10/`.
+
+RAW 10 changed no renderer source.  It added the complete host-suite runner, a source-level
+integration contract, complete-suite CI wiring, APK byte/identity checks and an archive-level
+Vulkan/SDL_GPU scan.
+
+### 19.1 Build and package result
+
+- GLES configure: `ANDROID_RENDERER_BACKEND=GLES`, `SDL_GPU=OFF`, `SDL_VULKAN=OFF`,
+  `SDL_OPENGLES=ON`, ABI arm64-v8a, API 34, NDK 27.2.12479018.
+- Native build: 1,633/1,633 steps, 0 errors; `libgenerals.so` is AArch64.
+- APK: `com.ports.zerohourreforged`, version 1.0 (1), native code `arm64-v8a`.
+- Packaged payload: only `libgenerals.so` and `libc++_shared.so`; no Vulkan loader, DXVK,
+  ANGLE, `libgpuinfo.so`, `libmain.so` or `dxvk.conf`.
+- Identity asset and packaged ELF build ID/hash match the build tree.
+
+### 19.2 Tests
+
+- 21/21 `run_gles_*_test.sh` scripts passed.
+- 310 scene validation checks; 24 scene programs compiled as GLSL ES 3.10.
+- 17 engine programs compiled to SPIR-V, translated to GLSL ES and compiled again.
+- The suite fails, rather than skips, when `glslangValidator` or `spirv-cross` is missing.
+- Vulkan control: `posixd3d9` 325/325 and the full `generals` target built with 0 errors.
+
+### 19.3 Class F remains
+
+No Android device was attached.  Runtime driver shader compilation, first-frame appearance,
+orientation/present behaviour, visual artifacts and frame time remain class F.  The packaged APK
+and its logs are the handoff for that device run.
+
 ## Appendix A — Primary files audited
 
 Device/context:
@@ -1691,6 +1724,9 @@ bash GeneralsMD/Code/Tests/run_gles_profiler_test.sh
 bash GeneralsMD/Code/Tests/run_gles_milestones_test.sh
 bash GeneralsMD/Code/Tests/run_gles_draw_path_cost_test.sh
 bash GeneralsMD/Code/Tests/run_gles_architecture_test.sh
+bash GeneralsMD/Code/Tests/run_gles_integration_test.sh
+ZH_GLES_LOG_DIR=docs/gles/validation/RAW10/host-suite \
+  bash GeneralsMD/Code/Tests/run_gles_suite.sh
 bash GeneralsMD/Code/Tests/run_graphics_backend_test.sh
 ```
 
