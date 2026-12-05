@@ -18,69 +18,49 @@
 
 package com.ports.zerohourreforged.ui.screens.launcher
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import com.ports.zerohourreforged.BuildConfig
 import com.ports.zerohourreforged.R
-import com.ports.zerohourreforged.ui.components.ConfirmDialog
 import com.ports.zerohourreforged.ui.components.InformationRow
-import com.ports.zerohourreforged.ui.components.PrimaryActionButton
 import com.ports.zerohourreforged.ui.components.SecondaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
-import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The launcher's Help page: what this application is, how to use it, and how to send a report.
+ * The launcher's Help page: what this application is, how to use it, and where to go when it fails.
  *
- * <p>Help is what a player reads, not what a player configures. It holds the version of the
- * installed APK, the short instructions for choosing the game folder, and one action that packages
- * the logs and the build/device summary into a ZIP and hands it to the system share sheet. The
- * technical report is not drawn on a screen: a normal player never needs the build commit or the
- * ABI, and a support report needs all of it next to the logs.
+ * <p>Help is what a player reads, not what a player configures. It holds the version and the build
+ * the installed APK came from, the short instructions for choosing the game folder, and the error
+ * log viewer - the three things a working installation never needs and a broken one always does.
+ * The device requirements left this page for [AdvancedOptionsPage]: a compatibility check is a
+ * diagnostic, not an explanation, and mixing the two made the page read as a manual.
  *
- * <p>The version is drawn from [BuildConfig] rather than from a hard-coded string: it describes the
- * APK that is actually installed.
+ * <p>The version and the build's commit are drawn from [BuildConfig] rather than from a hard-coded
+ * string: they are the first two things a bug report needs, and they describe the APK that is
+ * actually installed.
  *
- * @param logsAvailable whether any log file exists; the share action is enabled when it does. The
- *   ZIP always carries the build/device summary, so a report is useful even with few logs.
- * @param onShareDiagnostics builds the ZIP and opens the share sheet.
- * @param onClearDiagnostics deletes the logs after the player confirms.
+ * @param logsAvailable whether any log file exists; the viewer's button is disabled when none does.
+ * @param onShowLogs opens the log viewer.
  */
 @Composable
 internal fun ColumnScope.HelpPage(
     logsAvailable: Boolean,
-    onShareDiagnostics: () -> Unit,
-    onClearDiagnostics: () -> Unit,
+    onShowLogs: () -> Unit,
 ) {
-    var confirmingClear by remember { mutableStateOf(false) }
-
-    if (confirmingClear) {
-        ConfirmDialog(
-            title = stringResource(R.string.logs_clear_title),
-            message = stringResource(R.string.logs_clear_message),
-            confirmText = stringResource(R.string.logs_clear_action),
-            dismissText = stringResource(R.string.setup_cancel),
-            onConfirm = {
-                confirmingClear = false
-                onClearDiagnostics()
-            },
-            onDismiss = { confirmingClear = false },
-        )
-    }
-
+    // The subtitle is already under the application's name in the header above; repeating it here
+    // would be the same sentence twice on one screen.
     SectionContainer(title = stringResource(R.string.help_about_title)) {
         InformationRow(
             label = stringResource(R.string.help_about_version),
             value = BuildConfig.VERSION_NAME,
+        )
+        InformationRow(
+            label = stringResource(R.string.help_about_build),
+            value = BuildConfig.SOURCE_COMMIT,
+            stacked = true,
         )
     }
 
@@ -93,21 +73,15 @@ internal fun ColumnScope.HelpPage(
     }
 
     SectionContainer(title = stringResource(R.string.help_support_title)) {
-        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium)) {
-            Text(
-                text = stringResource(R.string.help_logs_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            PrimaryActionButton(
-                text = stringResource(R.string.setup_share_diagnostics),
-                onClick = onShareDiagnostics,
-                enabled = logsAvailable,
-            )
-            SecondaryActionButton(
-                text = stringResource(R.string.setup_clear_logs),
-                onClick = { confirmingClear = true },
-            )
-        }
+        Text(
+            text = stringResource(R.string.help_logs_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SecondaryActionButton(
+            text = stringResource(R.string.setup_view_logs),
+            onClick = onShowLogs,
+            enabled = logsAvailable,
+        )
     }
 }

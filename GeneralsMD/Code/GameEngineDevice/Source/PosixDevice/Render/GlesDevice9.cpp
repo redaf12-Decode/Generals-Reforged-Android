@@ -2869,10 +2869,7 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         const float red = (float)((color >> 16) & 0xFF) / 255.0f;
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
         const float blue = (float)(color & 0xFF) / 255.0f;
-        // RenderTargets[0] == BackBuffer covers both screen-equivalent targets: the EGL default
-        // framebuffer, and the offscreen back target that replaces it when the drawable size,
-        // rotation or depth rules require one.
-        const float alpha = Gles_Screen_Clear_Alpha(color, RenderTargets[0] == BackBuffer);
+        const float alpha = (float)((color >> 24) & 0xFF) / 255.0f;
         api.ClearColor(red, green, blue, alpha);
         api.ClearDepthf(z);
         api.ClearStencil((GLint)stencil);

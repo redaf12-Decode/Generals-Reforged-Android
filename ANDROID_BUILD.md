@@ -184,28 +184,12 @@ paths; it never deletes the player's files.  The engine's root is marked read-on
 
 ## CI/CD
 
-`.github/workflows/build-android.yml` ("Build Android APK") is the one production
-workflow for both renderers. VULKAN and GLES are the same job run twice with a
-different CMake backend (a matrix), so packaging, validation and caching cannot
-drift between the two APKs; a push or pull request builds both, and a manual run
-may choose `vulkan`, `gles` or `both`. It vendors, configures, builds, packages,
-then validates each APK (package name, launch activity, SDK levels, arm64-v8a
-only, AArch64 ELF for every packaged library, only the engine's libraries
-packaged, every non-system `DT_NEEDED` present, the renderer identity, and the
-theme/manifest contract). The GLES leg additionally proves the package carries
-no Vulkan loader or probe. Each leg uploads its APK, validation report and logs
-as `ZeroHourReforged-<BACKEND>-arm64-v8a`, and the release job attaches both when
-`publish_release` is set.
-
-The reusable action `.github/actions/prepare-android-build` is the cache system:
-it restores or installs the Android SDK/NDK, restores or fetches the vendored
-third-party sources, and restores ccache, keyed by the exact toolchain versions
-and the fork's patches. `.github/workflows/warm-build-cache.yml` fills those
-caches on demand (a cold toolchain or dependency change), so the next production
-run is a restore instead of a download and a full compile.
-`.github/workflows/cleanup-actions-storage.yml` runs weekly (or on demand) and
-deletes caches and artifacts older than the configured age, keeping the newest
-entries so the 10 GB cache limit never evicts what the next build needs.
+`.github/workflows/build-android.yml` ("Build Android APK") is the workflow that
+builds this port: it vendors, configures, builds, packages, then validates the
+APK (package name, launch activity, SDK levels, arm64-v8a only, AArch64 ELF for
+every packaged library, only the engine's libraries packaged, every non-system
+`DT_NEEDED` present, and the theme/manifest contract) and uploads the APK, the
+validation report and the logs.
 
 `.github/workflows/android-test-build.yml` ("Android Test APK (launcher only)")
 is the other one, and it answers a smaller question: does the launcher work. It

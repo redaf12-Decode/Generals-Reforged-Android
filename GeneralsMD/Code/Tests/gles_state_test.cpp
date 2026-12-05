@@ -747,19 +747,6 @@ void test_state_translation()
         expect_true(Gles_Translate_LodBias(half) == 0.5f, "a D3D float LOD bias is read from its bits");
 }
 
-void test_screen_clear_alpha()
-{
-        expect_true(Gles_Screen_Clear_Alpha(0x00112233u, true) == 1.0f,
-                "a screen clear is opaque whatever alpha the caller passed");
-        expect_true(Gles_Screen_Clear_Alpha(0x80112233u, true) == 1.0f,
-                "including a half-transparent caller alpha");
-        const GLfloat offscreen = Gles_Screen_Clear_Alpha(0x80112233u, false);
-        expect_true(offscreen > 0.50f && offscreen < 0.51f,
-                "an offscreen target keeps the caller's alpha");
-        expect_true(Gles_Screen_Clear_Alpha(0x00112233u, false) == 0.0f,
-                "including a fully transparent one");
-}
-
 void test_border_sampler()
 {
         reset_counters();
@@ -941,7 +928,6 @@ int main()
         test_blend_factor_state();
         test_state_translation();
         test_anisotropic_and_lod_sampler();
-        test_screen_clear_alpha();
         test_border_sampler();
         test_cull_translation();
         test_material_draw_state_transitions();
