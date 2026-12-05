@@ -437,7 +437,7 @@ jobs:
               echo "::error::llvm-nm is missing from the NDK; the probe's entry point cannot be verified"
               exit 1
             }
-            GPU_SYMBOLS="$("${NM}" -D --defined-only "${GPU_LIB}")"
+            GPU_SYMBOLS="$("${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }')"
             grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' <<< "${GPU_SYMBOLS}" || {
               echo "::error::libgpuinfo.so does not export NativeVulkanProbe.nativeEnumerate; the probe would throw UnsatisfiedLinkError"
               exit 1
