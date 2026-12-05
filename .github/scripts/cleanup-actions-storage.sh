@@ -26,6 +26,8 @@
 #   DELETE_CACHES            true/false (default true)
 #   DELETE_ARTIFACTS         true/false (default true)
 #   DELETE_OLD_RUNS          true/false; deleting a run deletes its artifacts (default false)
+#   FULL_CLEANUP             true deletes every cache and artifact, ignoring age and keep-latest
+#   CONFIRM_FULL_CLEANUP     must equal DELETE-ALL when FULL_CLEANUP=true
 #   DRY_RUN                  true prints what would be deleted and changes nothing (default false)
 #   GITHUB_TOKEN             token with actions: write (provided by Actions)
 #
@@ -39,7 +41,14 @@ KEEP_LATEST_CACHES="${KEEP_LATEST_CACHES:-20}"
 DELETE_CACHES="${DELETE_CACHES:-true}"
 DELETE_ARTIFACTS="${DELETE_ARTIFACTS:-true}"
 DELETE_OLD_RUNS="${DELETE_OLD_RUNS:-false}"
+FULL_CLEANUP="${FULL_CLEANUP:-false}"
+CONFIRM_FULL_CLEANUP="${CONFIRM_FULL_CLEANUP:-}"
 DRY_RUN="${DRY_RUN:-false}"
+
+if [[ "${FULL_CLEANUP}" == "true" && "${CONFIRM_FULL_CLEANUP}" != "DELETE-ALL" ]]; then
+    printf '%s\n' "ERROR: full_cleanup requires confirm_full_cleanup=DELETE-ALL" >&2
+    exit 2
+fi
 
 CUTOFF="$(date -u -d "${MAX_AGE_DAYS} days ago" +%s)"
 DELETED=0
@@ -69,7 +78,11 @@ epoch_of() {
 
 # --- Caches -----------------------------------------------------------------------------------
 if [[ "${DELETE_CACHES}" == "true" ]]; then
-    log "== Caches older than ${MAX_AGE_DAYS} days (keeping the newest ${KEEP_LATEST_CACHES})"
+    if [[ "${FULL_CLEANUP}" == "true" ]]; then
+        log "== All caches (full cleanup; age and keep-latest ignored)"
+    else
+        log "== Caches older than ${MAX_AGE_DAYS} days (keeping the newest ${KEEP_LATEST_CACHES})"
+    fi
     mapfile -t CACHE_ROWS < <(
         gh api --paginate "repos/${REPO}/actions/caches?per_page=100" \
             --jq '.actions_caches[] | [.id, .key, (.last_accessed_at // .created_at)] | @tsv' \
@@ -81,6 +94,10 @@ if [[ "${DELETE_CACHES}" == "true" ]]; then
     while IFS=$'\t' read -r ID KEY WHEN; do
         [[ -n "${ID:-}" ]] || continue
         INDEX=$((INDEX + 1))
+        if [[ "${FULL_CLEANUP}" == "true" ]]; then
+            delete_url "repos/${REPO}/actions/caches/${ID}" "cache ${ID} ${KEY} (${WHEN})"
+            continue
+        fi
         if (( INDEX <= KEEP_LATEST_CACHES )); then
             log "keep   cache ${KEY} (${WHEN})"
             continue
@@ -96,11 +113,15 @@ fi
 
 # --- Artifacts --------------------------------------------------------------------------------
 if [[ "${DELETE_ARTIFACTS}" == "true" ]]; then
-    log "== Artifacts older than ${MAX_AGE_DAYS} days, or already expired"
+    if [[ "${FULL_CLEANUP}" == "true" ]]; then
+        log "== All artifacts (full cleanup; age and expiry ignored)"
+    else
+        log "== Artifacts older than ${MAX_AGE_DAYS} days, or already expired"
+    fi
     while IFS=$'\t' read -r ID NAME WHEN EXPIRED; do
         [[ -n "${ID:-}" ]] || continue
         TS="$(epoch_of "${WHEN}")"
-        if [[ "${EXPIRED}" == "true" ]] || (( TS < CUTOFF )); then
+        if [[ "${FULL_CLEANUP}" == "true" || "${EXPIRED}" == "true" ]] || (( TS < CUTOFF )); then
             delete_url "repos/${REPO}/actions/artifacts/${ID}" \
                 "artifact ${ID} ${NAME} (${WHEN}, expired=${EXPIRED})"
         fi
@@ -115,13 +136,17 @@ fi
 # Off by default: a run is history, and deleting it also deletes its artifacts and logs.  It is
 # the only way to reclaim the storage a repository's own log retention has already released.
 if [[ "${DELETE_OLD_RUNS}" == "true" ]]; then
-    log "== Completed workflow runs older than ${MAX_AGE_DAYS} days"
+    if [[ "${FULL_CLEANUP}" == "true" ]]; then
+        log "== All completed workflow runs (full cleanup; current run excluded)"
+    else
+        log "== Completed workflow runs older than ${MAX_AGE_DAYS} days"
+    fi
     while IFS=$'\t' read -r ID NAME WHEN STATUS EVENT; do
         [[ -n "${ID:-}" ]] || continue
         [[ "${STATUS}" == "completed" ]] || continue
         [[ "${ID}" != "${GITHUB_RUN_ID:-}" ]] || continue
         TS="$(epoch_of "${WHEN}")"
-        if (( TS < CUTOFF )); then
+        if [[ "${FULL_CLEANUP}" == "true" ]] || (( TS < CUTOFF )); then
             delete_url "repos/${REPO}/actions/runs/${ID}" \
                 "run ${ID} ${NAME} (${EVENT}, ${WHEN})"
         fi
@@ -140,7 +165,12 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         echo
         echo "| | |"
         echo "|---|---|"
-        echo "| Age threshold | ${MAX_AGE_DAYS} days |"
+        if [[ "${FULL_CLEANUP}" == "true" ]]; then
+            echo "| Mode | full cleanup (all branches and workflows) |"
+        else
+            echo "| Mode | stale entries only |"
+            echo "| Age threshold | ${MAX_AGE_DAYS} days |"
+        fi
         echo "| Caches | ${DELETE_CACHES} |"
         echo "| Artifacts | ${DELETE_ARTIFACTS} |"
         echo "| Old runs | ${DELETE_OLD_RUNS} |"

@@ -205,7 +205,12 @@ caches on demand (a cold toolchain or dependency change), so the next production
 run is a restore instead of a download and a full compile.
 `.github/workflows/cleanup-actions-storage.yml` runs weekly (or on demand) and
 deletes caches and artifacts older than the configured age, keeping the newest
-entries so the 10 GB cache limit never evicts what the next build needs.
+entries so the 10 GB cache limit never evicts what the next build needs. For a
+repository-wide reset, set `full_cleanup` and type `DELETE-ALL` in
+`confirm_full_cleanup`: that deletes every cache and artifact on every branch
+and workflow regardless of age. Use `dry_run` first, and run it only when no
+build is active; full cleanup ignores `max_age_days` and `keep_latest_caches`.
+Set `delete_old_runs` to remove completed run history too.
 
 `.github/workflows/android-test-build.yml` ("Android Test APK (launcher only)")
 is the other one, and it answers a smaller question: does the launcher work. It
