@@ -277,12 +277,14 @@ jobs:
             echo "::error::libgenerals.so does not carry ${GITHUB_SHA}; the build tree is stale"
             exit 1
           }
-          "${READELF}" -n "${GAME_LIB}" | grep -q "Build ID:" || {
+          READELF_NOTES="$("${READELF}" -n "${GAME_LIB}")"
+          grep -q "Build ID:" <<< "${READELF_NOTES}" || {
             echo "::error::libgenerals.so has no ELF Build ID"
             exit 1
           }
           "${READELF}" -h "${GAME_LIB}" | tee "logs/native-elf-header-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
-          "${READELF}" -h "${GAME_LIB}" | grep -q 'Machine:.*AArch64' || {
+          READELF_HEADER="$("${READELF}" -h "${GAME_LIB}")"
+          grep -q 'Machine:.*AArch64' <<< "${READELF_HEADER}" || {
             echo "::error::libgenerals.so is not an AArch64 ELF binary"
             exit 1
           }
@@ -425,7 +427,8 @@ jobs:
               echo "::error::the APK does not carry lib/arm64-v8a/libgpuinfo.so; the launcher cannot read the Vulkan driver"
               exit 1
             }
-            "${READELF}" -h "${GPU_LIB}" | grep -q 'Machine:.*AArch64' || {
+            GPU_HEADER="$("${READELF}" -h "${GPU_LIB}")"
+            grep -q 'Machine:.*AArch64' <<< "${GPU_HEADER}" || {
               echo "::error::libgpuinfo.so is not an AArch64 ELF binary"
               exit 1
             }
@@ -434,19 +437,20 @@ jobs:
               echo "::error::llvm-nm is missing from the NDK; the probe's entry point cannot be verified"
               exit 1
             }
-            "${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }' \
-              | grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' || {
+            GPU_SYMBOLS="$("${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }')"
+            grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' <<< "${GPU_SYMBOLS}" || {
               echo "::error::libgpuinfo.so does not export NativeVulkanProbe.nativeEnumerate; the probe would throw UnsatisfiedLinkError"
               exit 1
             }
-            "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libvulkan.so\]' || {
+            GPU_DYNAMIC="$("${READELF}" -d "${GPU_LIB}")"
+            grep -q 'Shared library: \[libvulkan.so\]' <<< "${GPU_DYNAMIC}" || {
               echo "::error::libgpuinfo.so is not linked against libvulkan.so, so it cannot reach the Vulkan loader"
               exit 1
             }
             # The probe is a second library precisely so that asking a question never loads the
             # engine: a dependency on libgenerals.so would run its static initialisers in the
             # launcher process, which is the thing this split exists to prevent.
-            if "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libgenerals.so\]'; then
+            if grep -q 'Shared library: \[libgenerals.so\]' <<< "${GPU_DYNAMIC}"; then
               echo "::error::libgpuinfo.so depends on libgenerals.so; the probe must stay independent of the engine"
               exit 1
             fi
@@ -482,7 +486,8 @@ jobs:
           fi
 
           for lib in "${APK_LIBS[@]}"; do
-            "${READELF}" -h "${lib}" | grep -q 'Machine:.*AArch64' || {
+            LIB_HEADER="$("${READELF}" -h "${lib}")"
+            grep -q 'Machine:.*AArch64' <<< "${LIB_HEADER}" || {
               echo "::error::Non-AArch64 library in APK: ${lib}"
               exit 1
             }
