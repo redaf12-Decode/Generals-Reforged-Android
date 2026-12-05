@@ -10,22 +10,24 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 CMAKE="$ROOT/GeneralsMD/Code/CMakeLists.txt"
 RENDER="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render"
-GLES_WORKFLOW="$ROOT/.github/workflows/build-android-gles.yml"
-VULKAN_WORKFLOW="$ROOT/.github/workflows/build-android.yml"
+WORKFLOW="$ROOT/.github/workflows/build-android.yml"
+PREPARE="$ROOT/.github/actions/prepare-android-build/action.yml"
 ELF_VERIFY="$ROOT/Tools/android-verify-gles-elf.sh"
 
 fail() { echo "FAIL $1" >&2; exit 1; }
 
-python3 - "$CMAKE" "$RENDER" "$GLES_WORKFLOW" "$VULKAN_WORKFLOW" "$ELF_VERIFY" <<'PY'
+python3 - "$CMAKE" "$RENDER" "$WORKFLOW" "$PREPARE" "$ELF_VERIFY" <<'PY'
 import os
 import re
 import sys
 
-cmake_path, render, gles_workflow_path, vulkan_workflow_path, elf_verify_path = sys.argv[1:]
+cmake_path, render, workflow_path, prepare_path, elf_verify_path = sys.argv[1:]
 cmake = open(cmake_path, encoding="utf-8").read()
-gles_workflow = open(gles_workflow_path, encoding="utf-8").read()
-vulkan_workflow = open(vulkan_workflow_path, encoding="utf-8").read()
+workflow = open(workflow_path, encoding="utf-8").read()
+prepare = open(prepare_path, encoding="utf-8").read()
 elf_verify = open(elf_verify_path, encoding="utf-8").read()
+if os.path.exists(os.path.join(os.path.dirname(workflow_path), "build-android-gles.yml")):
+    fail("the separate GLES workflow still exists; the unified matrix must own both backends")
 
 def fail(message):
     print("FAIL " + message, file=sys.stderr)
@@ -63,10 +65,10 @@ for forbidden in [
     if forbidden in sources:
         fail("gles_backend compiles forbidden renderer object " + forbidden)
 
-link = re.search(r"target_link_libraries\(gles_backend(.*?)\)", cmake, re.S)
-if not link:
+links = re.findall(r"target_link_libraries\(gles_backend(.*?)\)", cmake, re.S)
+if not links:
     fail("gles_backend has no target_link_libraries")
-link_text = link.group(1)
+link_text = "\n".join(links)
 for required_link in ["SDL3::SDL3-static", "sdl3shadercompile", "engineshader", "ffshader", "ffvertex"]:
     if required_link not in link_text:
         fail("gles_backend does not link " + required_link)
@@ -74,8 +76,9 @@ for forbidden_link in ["posixd3d9", "postprocess", "sdl3_shadercross", "spirv-cr
     if forbidden_link in link_text:
         fail("gles_backend links forbidden target " + forbidden_link)
 
-need(cmake, "target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)",
-     "the Android GLES link block is missing GLESv3/EGL/android/log")
+if "target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)" not in cmake and \
+   "target_link_libraries(gles_backend PRIVATE GLESv3 EGL android log)" not in cmake:
+    fail("the Android GLES link block is missing GLESv3/EGL/android/log")
 
 need(cmake, "list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX \"/Gles[A-Z][^/]*\\\\.cpp$\")",
      "the Vulkan target does not exclude Gles sources")
@@ -108,19 +111,16 @@ for needle in ["libGLESv3.so", "libEGL.so", "libvulkan.so", "libmain.so", "libgp
                "SDL_CreateGPUDevice", "vkCreateInstance", "SDL_ShaderCross_"]:
     need(elf_verify, needle, "the GLES ELF/APK verifier lost a check for " + needle)
 
-for needle in ["ANDROID_RENDERER_BACKEND=GLES", "run_gles_suite.sh", "glslang-tools",
-               "spirv-cross", "android-verify-gles-elf.sh", "renderer-identity.txt",
+for needle in ["ANDROID_RENDERER_BACKEND", "run_gles_suite.sh",
+               "android-verify-gles-elf.sh", "renderer-identity.txt",
                "packaged_sha256", "elf_build_id", "com.ports.zerohourreforged"]:
-    need(gles_workflow, needle, "the GLES workflow lost " + needle)
-if "run_gles_suite.sh" not in gles_workflow:
-    fail("the GLES workflow does not run the complete suite")
-
-for needle in ["ANDROID_RENDERER_BACKEND=VULKAN", "Renderer backend: VULKAN"]:
-    need(vulkan_workflow, needle, "the Vulkan workflow lost " + needle)
-if "ANDROID_RENDERER_BACKEND=GLES" in vulkan_workflow:
-    fail("the Vulkan workflow was changed to configure a GLES build")
-if "run_gles_suite.sh" in vulkan_workflow:
-    fail("the Vulkan workflow now runs the GLES host suite as its own build")
+    need(workflow, needle, "the unified workflow lost " + needle)
+for needle in ["glslang-tools", "spirv-cross"]:
+    need(prepare, needle, "the shared prepare action lost " + needle)
+if "run_gles_suite.sh" not in workflow:
+    fail("the unified workflow does not run the complete GLES suite")
+if "backends='[\"VULKAN\",\"GLES\"]'" not in workflow:
+    fail("the unified workflow does not build both VULKAN and GLES by default")
 
 print("OK GLES dependency graph, target selection, verifier and workflow separation")
 PY

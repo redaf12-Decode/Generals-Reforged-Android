@@ -1,0 +1,77 @@
+name: Cleanup Actions caches and artifacts
+
+# GitHub keeps caches and artifacts until they age out, and a matrix build writes a new ccache,
+# Gradle home, SDK and vendored-source cache on every dependency change.  Left alone the repository
+# approaches the 10 GB cache limit, at which point GitHub evicts the entries the next build needs.
+# This workflow deletes what is older than the threshold and leaves the newest entries alone.
+on:
+  schedule:
+    # Weekly, Sunday 03:00 UTC.  Cheap and predictable: the repository does not need a daily sweep,
+    # and a run that overlaps a build could delete a cache the build is restoring.
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      max_age_days:
+        description: "Delete caches and artifacts older than this many days"
+        required: false
+        default: "14"
+        type: string
+      keep_latest_caches:
+        description: "Always keep this many newest caches"
+        required: false
+        default: "20"
+        type: string
+      delete_caches:
+        description: "Delete stale caches"
+        required: false
+        default: true
+        type: boolean
+      delete_artifacts:
+        description: "Delete stale and expired artifacts"
+        required: false
+        default: true
+        type: boolean
+      delete_old_runs:
+        description: "Delete completed runs older than the threshold (also deletes their artifacts)"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Report what would be deleted without deleting anything"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cleanup-actions-storage
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Sweep caches and artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: /.github/scripts/
+          sparse-checkout-cone-mode: false
+
+      - name: Delete accumulated storage
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_AGE_DAYS: ${{ github.event.inputs.max_age_days || '14' }}
+          KEEP_LATEST_CACHES: ${{ github.event.inputs.keep_latest_caches || '20' }}
+          DELETE_CACHES: ${{ github.event.inputs.delete_caches || 'true' }}
+          DELETE_ARTIFACTS: ${{ github.event.inputs.delete_artifacts || 'true' }}
+          DELETE_OLD_RUNS: ${{ github.event.inputs.delete_old_runs || 'false' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/cleanup-actions-storage.sh
