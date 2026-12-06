@@ -242,7 +242,32 @@ baseline above.
 - `GeneralsMD/Code/Tests/gles_constant_cache_test.cpp` (new)
 - `GeneralsMD/Code/Tests/run_gles_constant_cache_test.sh` (new)
 
-## 8. Status
+## 8. CI verification
+
+The first run of this change exposed two build-infrastructure defects that were not part of the
+performance code but blocked every GLES validation:
+
+- The vendor cache stores the whole `GeneralsMD/Code/Libraries/Source` tree, including the tracked
+  `WWVegas` engine sources. A cache hit from before `gles(terrain): convert D3D clip depth to GL`
+  restored the old `WW3D2/sdl3shadercompile.cpp`, so `run_gles_engine_shader_test.sh` read
+  yesterday's file and failed on code that was already fixed. The prepare action now runs
+  `git checkout -- GeneralsMD/Code/Libraries/Source/WWVegas` after the cache restore.
+- `PosixD3D9Caps.cpp` called the GLES-only format helpers from the Vulkan build, so the Vulkan link
+  failed on `Gles_Target_Format_Supported` / `Gles_Texture_Format_Supported`. The helpers are now
+  behind `ZH_RENDERER_GLES_ONLY`, and the Vulkan build keeps its own table.
+
+After those two fixes, run
+[`47694985110`](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/47694985110)
+at commit `9d9d08006` is green:
+
+```text
+Host tests (backend-independent)        success  (23/23 GLES scripts)
+Configure, Build and Package GLES       success
+Configure, Build and Package VULKAN     success
+Build Summary                           success
+```
+
+## 9. Status
 
 - **Image correctness:** preserved. No draw order, triangle data, shader text, blend state,
   depth state or present path changed.
