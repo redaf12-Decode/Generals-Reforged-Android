@@ -322,6 +322,11 @@ private:
                 /// has been drawn from is re-specified whole (glBufferData orphans the old store and
                 /// the issue dithers out) rather than written into with glBufferSubData.
                 bool Referenced;
+                /// The bytes last uploaded for a dynamic buffer.  A lock that rewrites the same
+                /// values (a static transform rewritten every frame) would otherwise re-send the
+                /// whole store; the comparison turns that into no GL call.  Static buffers keep no
+                /// shadow: their CPU image is large and their version only moves on a real edit.
+                std::vector<unsigned char> Shadow;
         };
         /// One shared depth renderbuffer.  `Key` names the D3D9 surface object, its lifetime and the
         /// target size it was made for; `Owner` names the object whose destruction notification

@@ -811,6 +811,7 @@ RenderResult PosixDevice9::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMA
 		return D3DERR_INVALIDCALL;
 	}
 	Transforms[state] = *matrix;
+	Touch_Constants();
 	return D3D_OK;
 }
 
@@ -829,6 +830,7 @@ RenderResult PosixDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
 		return D3DERR_INVALIDCALL;
 	}
 	Viewport = *viewport;
+	Touch_Constants();
 	return D3D_OK;
 }
 
@@ -865,6 +867,7 @@ RenderResult PosixDevice9::SetMaterial(const D3DMATERIAL9 *material)
 		return D3DERR_INVALIDCALL;
 	}
 	Material = *material;
+	Touch_Constants();
 	return D3D_OK;
 }
 
@@ -874,6 +877,7 @@ RenderResult PosixDevice9::SetLight(RenderUInt32 index, const D3DLIGHT9 *light)
 		return D3DERR_INVALIDCALL;
 	}
 	Lights[index] = *light;
+	Touch_Constants();
 	return D3D_OK;
 }
 
@@ -883,6 +887,7 @@ RenderResult PosixDevice9::LightEnable(RenderUInt32 index, int enable)
 		return D3DERR_INVALIDCALL;
 	}
 	LightsEnabled[index] = enable != 0;
+	Touch_Constants();
 	return D3D_OK;
 }
 
@@ -901,6 +906,7 @@ RenderResult PosixDevice9::SetRenderState(D3DRENDERSTATETYPE state, RenderUInt32
 		return D3DERR_INVALIDCALL;
 	}
 	RenderStates[state] = value;
+	Touch_Constants();
 	return D3D_OK;
 }
 

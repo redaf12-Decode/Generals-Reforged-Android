@@ -892,6 +892,23 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         const unsigned begin = storage.dirtyBegin();
         const unsigned end = storage.dirtyEnd();
         const bool whole = resized || storage.discarded() || begin >= end || end > length;
+        // A dynamic buffer whose writer rewrote the same bytes (a per-frame transform or a
+        // re-issued particle batch) needs no GL store.  Static buffers keep no shadow: their CPU
+        // image is large and their version only moves when the content really changed.
+        const bool trackContents = entry.Usage != GL_STATIC_DRAW;
+        if (!resized && trackContents && entry.Version != ~0u
+                && entry.Shadow.size() == length && entry.Version != storage.version()) {
+                const unsigned compareBegin = whole ? 0 : begin;
+                const unsigned compareEnd = whole ? length : end;
+                if (compareBegin <= compareEnd && compareEnd <= length
+                        && (compareEnd == compareBegin
+                                || memcmp(&entry.Shadow[compareBegin], storage.bytes() + compareBegin,
+                                                compareEnd - compareBegin) == 0)) {
+                        entry.Version = storage.version();
+                        storage.clear_dirty();
+                        return entry.Buffer;
+                }
+        }
         GLsizeiptr glCount = glLength;
         GLintptr glBegin = 0;
         if (!whole) {
@@ -944,6 +961,20 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         entry.Version = storage.version();
         entry.Length = length;
         entry.Referenced = false;
+        if (trackContents) {
+                if (whole) {
+                        if (length != 0) {
+                                entry.Shadow.assign(storage.bytes(), storage.bytes() + length);
+                        } else {
+                                entry.Shadow.clear();
+                        }
+                } else {
+                        if (entry.Shadow.size() != length) {
+                                entry.Shadow.assign(storage.bytes(), storage.bytes() + length);
+                        }
+                        memcpy(&entry.Shadow[begin], storage.bytes() + begin, end - begin);
+                }
+        }
         storage.clear_dirty();
         UploadedBufferBytes += uploadedBytes;
         return entry.Buffer;

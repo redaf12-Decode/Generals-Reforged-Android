@@ -247,6 +247,11 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
+        TerrainDraws(0),
+        ModelDraws(0),
+        WaterDraws(0),
+        ShadowDraws(0),
+        UiDraws(0),
         LossReported(false),
         ContextSerial(0),
         FrameSampleArmed(false),
@@ -540,6 +545,11 @@ GlesDevice9::~GlesDevice9()
                         " presents=%u swaps=%llu\n",
                         Milestones.Requests_Count(), Milestones.Submitted_Count(), Milestones.Refused_Count(),
                         PresentCount, Milestones.Swaps_Count());
+                // The draw-category split the 892-draw capture lacked.  Terrain, models, water,
+                // the sun capture and the interface are counted at the one place every draw passes.
+                fprintf(stderr, "GlesDevice9: GLES session draw categories terrain=%llu model=%llu"
+                        " water=%llu shadow=%llu ui=%llu\n",
+                        TerrainDraws, ModelDraws, WaterDraws, ShadowDraws, UiDraws);
                 // What the program cache cost over the run: the lookups it answered from the table,
                 // the probes a collision cost, and the slots it needed for the programs that exist.
                 fprintf(stderr, "GlesDevice9: GLES session programs built=%u refused=%u, cache %u/%u lookups"
@@ -783,6 +793,7 @@ bool GlesDevice9::Make_Constant_Buffers()
         };
         // A retry after a failed creation must not adopt a name from the failed attempt.
         release();
+        ConstantMemo.Invalidate();
         VertexUploadedValid = false;
         PixelUploadedValid = false;
         VertexReferenced = false;
@@ -2362,9 +2373,26 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 && program.VertexBlock >= 0 && program.VertexBlockBytes > 0;
         const bool buildPixelConstants = program.PixelBlock >= 0 && program.PixelBlockBytes > 0;
         if (buildVertexConstants || buildPixelConstants) {
-                Build_Constants(vertexConstants, pixelConstants, false,
-                        buildVertexConstants, buildPixelConstants);
-                ++FrameWork.UniformBuilds;
+                // The terrain's tiles share a transform, a material, lights, fog and a viewport.
+                // The serial says whether any setter that feeds Build_Constants ran since the last
+                // build; when none did, the matrices and light packing are already in the memo.
+                const unsigned serial = Constants_Serial();
+                const bool buildVertex = buildVertexConstants && ConstantMemo.Needs_Vertex(serial);
+                const bool buildPixel = buildPixelConstants && ConstantMemo.Needs_Pixel(serial);
+                if (buildVertex || buildPixel) {
+                        Build_Constants(CachedVertexConstants, CachedPixelConstants, false,
+                                buildVertex, buildPixel);
+                        ConstantMemo.Built(buildVertex, buildPixel, serial);
+                        ++FrameWork.UniformBuilds;
+                } else {
+                        ++FrameWork.ConstantBuildSkips;
+                }
+                if (buildVertexConstants) {
+                        vertexConstants = CachedVertexConstants;
+                }
+                if (buildPixelConstants) {
+                        pixelConstants = CachedPixelConstants;
+                }
         } else {
                 ++FrameWork.UniformBuildSkips;
         }
@@ -2748,6 +2776,28 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++Draws;
         ++DrawsRecorded;
         ++FrameWork.Draws;
+        {
+                // The session summary's 892 draws could not be split; this is the split.  The
+                // terrain FVFs are the ones HeightMap uses (with and without normals), the water
+                // keys name the water programs, and pretransformed vertices are the interface.
+                const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
+                        || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
+                const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
+                const bool waterKey = program.Key.find("water") != std::string::npos
+                        || program.Key.find("river") != std::string::npos
+                        || program.Key.find("ocean") != std::string::npos;
+                if (SunActive) {
+                        ++ShadowDraws;
+                } else if (terrainFvf) {
+                        ++TerrainDraws;
+                } else if (waterKey) {
+                        ++WaterDraws;
+                } else if (uiFvf) {
+                        ++UiDraws;
+                } else {
+                        ++ModelDraws;
+                }
+        }
         Milestones.Submitted();
         if (!Milestones.Has_Fired(GlesStage::DrawSubmitted)) {
                 GlesMilestone submitted;
@@ -3340,6 +3390,7 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         Viewport.Height = Parameters.BackBufferHeight;
         Viewport.MinZ = 0.0f;
         Viewport.MaxZ = 1.0f;
+        ConstantMemo.Invalidate();
         ScissorRect.x1 = 0;
         ScissorRect.y1 = 0;
         ScissorRect.x2 = Parameters.BackBufferWidth;

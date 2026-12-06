@@ -28,6 +28,7 @@
 #define GLESDEVICE9_H
 
 #include "PosixDevice9.h"
+#include "GlesConstantCache.h"
 #include "GlesContext.h"
 #include "GlesMilestones.h"
 #include "GlesProfiler.h"
@@ -37,6 +38,7 @@
 #include "GlesState.h"
 #include "GlesSurfaceCache.h"
 #include "GlesViewport.h"
+#include "SdlConstants.h"
 
 #include <map>
 #include <set>
@@ -339,6 +341,13 @@ private:
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
         std::vector<unsigned char> PixelUploaded;
+        /// The last fixed-function constant blocks built, and the state serial they were built
+        /// from.  A terrain pass changes none of the inputs between tiles, so the matrix, light and
+        /// material work happens once instead of once per tile.  The upload byte comparison above
+        /// still decides whether the GPU store changes.
+        SdlVertexConstants CachedVertexConstants;
+        SdlPixelConstants CachedPixelConstants;
+        GlesConstantMemo ConstantMemo;
         /// An engine pixel program declares the whole CombinerConstants block, whose first three
         /// fields are the fixed-function pixel block.  The device fills those and zeroes the rest.
         std::vector<unsigned char> EnginePixelBlock;
@@ -408,6 +417,15 @@ private:
         /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
         bool ReversedPrimitiveOrder;
         unsigned Draws;
+        /// What the session submitted, split by the only categories the device can tell apart
+        /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
+        /// pretransformed UI vertices, and everything else.  This is the draw-category evidence the
+        /// 892-draw session could not provide.
+        unsigned long long TerrainDraws;
+        unsigned long long ModelDraws;
+        unsigned long long WaterDraws;
+        unsigned long long ShadowDraws;
+        unsigned long long UiDraws;
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;

@@ -56,6 +56,9 @@ struct GlesFrameStats
         /// needed no block at all and the CPU build was skipped.
         unsigned UniformBuilds;
         unsigned UniformBuildSkips;
+        /// Fixed-function blocks whose inputs had not changed since the last build: the memo
+        /// answered them without a matrix, light or material pass.
+        unsigned ConstantBuildSkips;
         unsigned TextureUploads;
         unsigned TextureBytes;
         unsigned Blits;
@@ -218,13 +221,13 @@ public:
         {
                 snprintf(text, size,
                         "frames=%u cpu=%.1fms swap=%.1fms draws=%u state=%u/%u buf=%u/%u bytes uniform=%u/%u bytes"
-                        " prog=%u/%u memo=%u/%u ubuild=%u/%u gen=%.1f tr=%.1f cmp=%.1f lnk=%.1f ms",
+                        " prog=%u/%u memo=%u/%u ubuild=%u/%u cbuild=%u gen=%.1f tr=%.1f cmp=%.1f lnk=%.1f ms",
                         Frames, (float)CumulativeCpuMs, (float)CumulativePresentMs, CumulativeDraws,
                         CumulativeStateIssued, CumulativeStateSuppressed, CumulativeBufferUploads,
                         CumulativeBufferBytes, CumulativeUniformUploads, CumulativeUniformBytes,
                         CumulativeShaderBuilds, CumulativeShaderRefused, CumulativeHits,
                         CumulativeLookups > CumulativeHits ? CumulativeLookups - CumulativeHits : 0u,
-                        CumulativeUniformBuilds, CumulativeUniformBuildSkips,
+                        CumulativeUniformBuilds, CumulativeUniformBuildSkips, CumulativeConstantBuildSkips,
                         (float)CumulativeShaderGenerationMs, (float)CumulativeShaderTranslationMs,
                         (float)CumulativeShaderCompilationMs, (float)CumulativeShaderLinkingMs);
         }
@@ -274,6 +277,7 @@ private:
                 CumulativeUniformBytes += Stats.UniformBytes;
                 CumulativeUniformBuilds += Stats.UniformBuilds;
                 CumulativeUniformBuildSkips += Stats.UniformBuildSkips;
+                CumulativeConstantBuildSkips += Stats.ConstantBuildSkips;
                 CumulativeTextureUploads += Stats.TextureUploads;
                 CumulativeTextureBytes += Stats.TextureBytes;
 
@@ -340,12 +344,12 @@ private:
                         "GLES perf: %5.1f fps  frame avg %.1f min %.1f max %.1f p95 %.1f ms"
                         "  cpu %.1f swap %.1f ms"
                         "  draws %u (%u indexed)  prog %u  tex %u  fb %u  state %u/%u"
-                        "  buf %u/%u B  ubuf %u/%u B  ubuild %u/%u  texupload %u/%u B  blits %u  readback %u/%u B %.1f ms  shaders %u\n",
+                        "  buf %u/%u B  ubuf %u/%u B  ubuild %u/%u cbuild %u  texupload %u/%u B  blits %u  readback %u/%u B %.1f ms  shaders %u\n",
                         fps, average, (double)minimum, (double)maximum, (double)Percentile(0.95f),
                         cpu_ms, present_ms, Stats.Draws, Stats.IndexedDraws, Stats.ProgramSwitches,
                         Stats.TextureBinds, Stats.TargetSwitches, Stats.StateIssued, Stats.StateSuppressed,
                         Stats.BufferUploads, Stats.BufferBytes, Stats.UniformUploads, Stats.UniformBytes,
-                        Stats.UniformBuilds, Stats.UniformBuildSkips,
+                        Stats.UniformBuilds, Stats.UniformBuildSkips, Stats.ConstantBuildSkips,
                         Stats.TextureUploads, Stats.TextureBytes, Stats.Blits, Stats.Readbacks, Stats.ReadbackBytes,
                         Stats.ReadbackMilliseconds, Stats.ShaderCompiles);
                 fprintf(stderr,
@@ -462,6 +466,7 @@ private:
         unsigned CumulativeUniformBytes = 0;
         unsigned CumulativeUniformBuilds = 0;
         unsigned CumulativeUniformBuildSkips = 0;
+        unsigned CumulativeConstantBuildSkips = 0;
         unsigned CumulativeTextureUploads = 0;
         unsigned CumulativeTextureBytes = 0;
         double CumulativeCpuMs = 0.0;

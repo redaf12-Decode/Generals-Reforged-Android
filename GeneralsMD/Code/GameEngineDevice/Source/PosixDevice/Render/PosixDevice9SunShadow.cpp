@@ -99,6 +99,7 @@ bool PosixDevice9::Begin_Sun_Shadow(unsigned size)
     SunCasterEffect = DRAW_EFFECT_NONE;
     SunFailed = false;
     Viewport = {0, 0, size, size, 0.0f, 1.0f};
+    Touch_Constants();
     Gpu->Set_Target(target);
     Gpu->Clear_Back_Buffer(false, true, false, 0, 1.0f, 0);
     return true;
@@ -129,6 +130,7 @@ bool PosixDevice9::End_Sun_Shadow(bool *submission_ok)
     const bool submitted = Gpu->Flush();
     SunActive = false;
     SunCasterEffect = DRAW_EFFECT_NONE;
+    Touch_Constants();
     Sun->Restore(*this);
     SdlTarget scene;
     std::string error;
