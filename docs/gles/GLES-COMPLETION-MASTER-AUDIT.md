@@ -4,7 +4,9 @@
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
 **Audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
-original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08/09 refreshes in §§12–18
+original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08/09 refreshes in §§12–18.
+**RAW 00-B audit HEAD:** `b252809e7` (`docs(ci): clarify full cleanup scope and safety`); the
+terrain forensic re-audit and device performance baseline are in §20.
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -240,10 +242,10 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 | `GlesShaders` compile/introspect | **B** | Real HLSL→SPIR-V→GLSL ES path and block/sampler introspection; no host compile because `glslangValidator` absent; device **F**. |
 | `GlesProgramText` fixed vertex | **A/B** | 652 texcoord/lighting checks; XYZ/XYZRHW, colour and 0–4 coordinate-set matrix; hemi ambient, spot cone, normal transform and refusals; 56 programs compiled; device **F**. |
 | `GlesProgramText` fixed pixel | **A/B** | 652 texcoord/combiner checks; every advertised colour op and every alpha op the generator carries; fog-before-alpha and exact alpha-level comparisons; 56 programs compiled; device **F**. |
-| `GlesProgramText` engine pixel | **C** | Text generation exists, but constant binding contract is wrong (GLES-AUD-001). |
+| `GlesProgramText` engine pixel | **A/B** | Text generation exists; the GLES-AUD-001 constant-binding defect was fixed in RAW 05; 14 engine pixel programs are host-tested and `terrainnoise2` is device-used. |
 | `GlesProgramKey` | **A** | 94 checks; 41 fields; every field the generators read is keyed, including refused D3D11-only flags. |
-| `GlesProgramCache` | **A** | 94 checks; hash lookup 97 ns vs 1042 ns text key; context invalidation and refusal caching tested. |
-| `EngineShader` | **B** | 19 engine programs transcribed; text tests exist; engine-pixel binding defect. |
+| `GlesProgramCache` | **A** | 94 checks; hash lookup 133 ns vs 1,019 ns text key; context invalidation and refusal caching tested. |
+| `EngineShader` | **A/B** | 17 engine programs transcribed (14 pixel, 2 vertex, 1 refusal); text tests exist; engine-pixel binding fixed in RAW 05; `terrainnoise2` device-used. |
 | `FFShader` | **B** | Fixed pixel description/generation exists; host tests exist but not executed in this audit. |
 | `FFVertex` | **B** | Fixed vertex description/generation exists; host tests exist but not executed in this audit. |
 | `sdl3shadercompile` | **B** | HLSL→SPIR-V wrapper; runtime only. |
@@ -292,11 +294,11 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 
 | Component | Class | Basis |
 | --- | --- | --- |
-| `W3DShaderManager` | **B/C** | Chipset/RTT/filter management; bloom/crossfade/motion blur use fixed pixel; B&W uses engine pixel and is broken by GLES-AUD-001. |
+| `W3DShaderManager` | **B** | Chipset/RTT/filter management; bloom/crossfade/motion blur use fixed pixel; B&W uses the fixed RAW 05 engine-pixel path; modern effect families fall back. |
 | `W3DDisplay` | **B/C** | Init, present, screenshot and gamma; gamma no-op (GLES-AUD-002). |
 | `W3DScene` | **B** | Fixed-function scene, lights, render state; device **F**. |
 | `W3DView` | **B** | Camera/viewport; device **F**. |
-| Terrain | **C** | Fixed-function and engine-pixel terrain work; CPU lightmap instead of per-pixel lighting; fog constant defect. |
+| Terrain | **C/F** | Single-pass engine-pixel terrain (`terrainnoise2` observed), tile culling and classic CPU lightmap; no per-pixel sun/subdivision; LOD flag transition and device visual remain unverified. |
 | Models | **C** | Fixed-function lighting; per-pixel/normal-map path disabled. |
 | Particles | **C** | CPU/classic particles; soft/GPU enhancements absent. |
 | Water | **C** | Classic fixed/engine-pixel water; modern water, reflection and foam absent. |
@@ -1650,6 +1652,508 @@ Vulkan/SDL_GPU scan.
 No Android device was attached.  Runtime driver shader compilation, first-frame appearance,
 orientation/present behaviour, visual artifacts and frame time remain class F.  The packaged APK
 and its logs are the handoff for that device run.
+
+## 20. RAW 00-B — Terrain forensic re-audit and performance baseline
+
+**Date:** 2026-12-04
+**Audit HEAD:** `b252809e7` (`docs(ci): clarify full cleanup scope and safety`, target branch)
+**Target branch:** `Kilo/dist-code-link-fix`
+**Device capture:** Android, Qualcomm Adreno 810, OpenGL ES 3.2, 2640x1200 logical back buffer
+**Scope:** the terrain path, the GLES draw path that feeds it, and the device evidence for both.
+This pass adds evidence and findings only. It changes no rendering code, creates no second renderer,
+and does not replace the D3D9 compatibility layer.
+
+### 20.1 What this pass adds
+
+The earlier sections answer “is the GLES backend real?” and classify every component at the source
+level. This pass answers the narrower question that the terrain report needs:
+
+1. Which terrain path actually runs on the device, and how many draws it contributes.
+2. Whether the observed 892 draws/frame and 115 ms/frame can be attributed to terrain.
+3. Which terrain features are absent, which are fallbacks, and which are only unverified.
+4. Which diagnostics are missing before a performance change can be justified.
+
+The short answer is: **the terrain path is not the proven cause of the slow frame.** The capture
+proves a CPU/submission-bound session, a warm program cache, and a stable presentation path. It
+does **not** contain a draw-category breakdown, a GPU timer, or a profile window, so the 892 draws
+cannot yet be split between terrain, models, effects, shadows and the interface. The audit therefore
+classifies the terrain path precisely and makes the missing measurement the first repair item.
+
+### 20.2 Evidence used
+
+#### 20.2.1 Device session
+
+The capture is a normal game session on the Adreno 810 device, not a synthetic test. The useful
+numbers are from the device’s own shutdown summary and from the program-build lines:
+
+| Measurement | Value | Source |
+| --- | --- | --- |
+| GLES version / renderer | OpenGL ES 3.2, Adreno 810 | `GlesDevice9: OpenGL ES ...` |
+| Logical back buffer | 2640x1200 | `GlesDevice9: backend=...` |
+| Physical drawable (stable frames) | 2640x1200 | same |
+| Depth / stencil | 24 / 8 bits | `GlesDevice9: GLES 3.2 ... depth=24 stencil=8` |
+| S3TC | yes | same |
+| Anisotropy | yes | same |
+| Texture units / vertex units | 16 / 16 | same |
+| Draw requests / submissions / refusals | 1,842,091 / 1,842,091 / 0 | `GLES session draws=...` |
+| Presents / swaps | 2,065 / 2,065 | same |
+| CPU time before swap | 237,246.5 ms | `GLES session cpu=...` |
+| Swap time | 1,881.6 ms | same |
+| Programs built / refused | 98 / 0 | `GLES session programs ...` |
+| Program-cache lookups answered | 1,841,993 of 1,842,091 | same |
+| Cache probes / rehashes / distinct | 627,715 / 2 / 98 | same |
+| Surface refreshes / EGL queries | 18 / 18 | `GLES session surface ...` |
+| Framebuffer binds | 2,939 | same |
+| Back targets rebuilt | 0 | same |
+| Depth renderbuffers live / created / reused | 1 / 2 / 0 | same |
+| Last-256-frame median / p95 / worst | 274.4 / 968.6 / 1,692.8 ms | `GLES session frame times: ...` |
+| Frames over 50 ms in that window | 219 of 256 | same |
+
+The session includes cold start and map loading, so the total CPU time is not a frame rate. The
+last-256-frame window is the only part that resembles play, and it is still slow: 219 of 256
+samples are over 50 ms, and the median is 274 ms. That is a device fact, not a terrain attribution.
+
+#### 20.2.2 Program-build lines
+
+The capture contains 98 complete `GlesShaders: program ... linked id=...` lines. Summing the
+generator’s own timings gives:
+
+| Phase | Total | Worst single program |
+| --- | --- | --- |
+| generate | 4.057 ms | 0.074 ms |
+| translate | 47.427 ms | 29.687 ms (`terrainnoise2`) |
+| compile | 423.282 ms | 17.401 ms |
+| link | 933.285 ms | 14.729 ms |
+| **total** | **1,408.051 ms** | **45.756 ms (`terrainnoise2`)** |
+
+`terrainnoise2` is the only terrain pixel program observed in the capture:
+
+```
+GlesShaders: program gles-3.10:v:578:001:1,0,0,0:T0,0:T1,0:T131072,2:T131072,2:F0,0
+|p:engine:engine:terrainnoise2:A0,0,F0 linked id=22
+engine=fixed-function|engine:terrainnoise2
+generate=0.049 translate=29.687 compile=7.736 link=8.284
+vertex_block=1(1040) pixel_block=0(48) attributes=4
+```
+
+This is direct evidence that the terrain’s engine pixel program is transcribed, linked, and used.
+It is also direct evidence that the 29.7 ms translation is a **cold-start** cost, not a per-frame
+cost: the program is built once, and the cache answers the other 1,841,993 lookups.
+
+#### 20.2.3 Host tests run in this pass
+
+| Suite | Result | What it proves |
+| --- | --- | --- |
+| `run_gles_draw_path_cost_test.sh` | **80 checks passed** | constant blocks follow the linked program; sampler key avoids a map walk; stage text 288 → 0.58 ns/draw; lookup 59 → 0.29 ns/draw; attribute disables 7.09 → 3.89 ns/draw; sampler state 8.54 → 2.64 ns/stage |
+| `run_gles_program_cache_test.sh` | **94 checks passed** | 41 key fields; `VertexShader_Key` 503 ns, `CombinerShader_Key` 439 ns, text key + map 1,019 ns, key + hash 133 ns |
+| `run_gles_texture_test.sh` | **170 checks passed** | format table, packed decode, DXT decode, target storage |
+| `run_gles_texcoord_test.sh` | **652 checks passed** | complete FVF/colour/coordinate matrix; 56 generated programs written |
+| `run_gles_effect_fallbacks_test.sh` | **OK** | every effect stub is false/no-op and the classic fallbacks are present |
+
+Two limits on this evidence:
+
+- `glslangValidator` is not installed in this workspace, so the texcoord suite printed
+  `FAIL glslangValidator is not installed; GLES shader validation may not be skipped`. The 652
+  text-level checks passed; the final compiler pass was skipped locally. The device capture did
+  compile 98 programs through the shipped glslang/SPIRV-Cross path, so this is a host-environment
+  gap, not evidence that the shaders fail.
+- No terrain-specific host test exists. The texcoord suite covers the FVF and coordinate rules,
+  and the engine-shader suite covers the transcribed programs, but neither builds a terrain
+  pipeline request, a terrain tile cull, or a terrain draw.
+
+### 20.3 The terrain path, exactly
+
+#### 20.3.1 Entry and pass selection
+
+`HeightMapRenderObjClass::Render` is at
+`GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp:2182`.
+It selects the terrain shader from the global settings:
+
+- `ST_TERRAIN_BASE` when there is no cloud/light map;
+- `ST_TERRAIN_BASE_NOISE1` for cloud only;
+- `ST_TERRAIN_BASE_NOISE2` for light map only;
+- `ST_TERRAIN_BASE_NOISE12` for both.
+
+`TerrainShaderPixelShader::init` (`W3DShaderManager.cpp:2630`) installs the engine pixel shader and
+sets all four terrain shader types to **one pass** when `getChipset() >= DC_GENERIC_PIXEL_SHADER_1_1`.
+The GLES device advertises `PixelShaderVersion = D3DPS_VERSION(1, 1)` in
+`PosixD3D9Caps.cpp:GetDeviceCaps`, so the generic pixel-shader path is selected. The device log
+confirms it: the active terrain program is `engine:terrainnoise2`, not a two-stage fixed-function
+program.
+
+**Consequence:** the terrain base pass is **one draw per visible tile**, not two or three. The old
+two-stage/8-stage terrain shaders are fallbacks for older chipsets; they are not the GLES path.
+The extra draws around terrain come from separate work: `renderExtraBlendTiles`, roads, skirt,
+shorelines, props and trees.
+
+#### 20.3.2 Tile culling and geometry
+
+`HeightMapRenderObjClass::tileInView` (`HeightMap.cpp:1180`) builds an AABB from the tile’s map
+position and its cached min/max height, and tests it with `CollisionMath::Overlap_Test`. The bounds
+are filled by `takeTileBounds` (`HeightMap.cpp:1144`) from the raw height bytes. The cull is applied
+in both the main pass and `renderTerrainPass` (`HeightMap.cpp:2547`).
+
+The tile geometry is fixed:
+
+- `VERTEX_BUFFER_TILE_LENGTH = 32` cells per side;
+- four vertices per cell and six indices per cell when not subdivided;
+- 4,096 vertices and 24,576 indices per full tile;
+- `DX8_FVF_XYZDUV2` (position, diffuse, two coordinate sets), 32 bytes per vertex.
+
+There is no per-tile distance LOD in this path. Every visible tile draws the same 4,096 vertices.
+`subdivideWanted()` (`HeightMap.cpp:1053`) requires `Direct3D11_Present_Is_Enabled()` and is false
+on GLES, so the nine-vertex subdivided cell is not used. This is a deliberate classic-path
+fallback, not a broken test.
+
+#### 20.3.3 Vertex-buffer updates
+
+`updateVB` (`HeightMap.cpp:288`) locks the whole tile with `DX8VertexBufferClass::WriteLockClass`.
+That class calls `IDirect3DVertexBuffer9::Lock(0, 0, ...)`, which is a whole-buffer lock with no
+`DISCARD`/`NOOVERWRITE` flag. `PosixBufferStorage::lock` (`PosixResources9.cpp:661`) therefore marks
+the whole store dirty, and `GlesResources::Buffer` (`GlesResources.cpp:842`) uploads the whole tile.
+
+This is not automatically a per-frame cost. `updateVB` is called by `UpdateBlock` when the terrain
+geometry or its static lighting changes; `updateVBForLight` (`HeightMap.cpp:564`) is the separate
+dynamic-light path and already locks only the changed vertex range. The capture contains no
+terrain-upload counter, so this audit does not claim a per-frame full-tile upload. It records the
+path and makes it a measurement item.
+
+#### 20.3.4 Terrain lighting
+
+`sunPerPixelWanted` (`HeightMap.cpp:1018`) requires `Direct3D11_Present_Is_Enabled()`. On GLES it is
+false. `PosixDevice9::Commit_Terrain_Lighting` in `GlesEffectStubs.cpp:44` returns false. The terrain
+therefore uses the CPU-baked vertex light/light map path; the engine’s `terrain relight` program is
+refused by design and the engine-shader test asserts that refusal.
+
+This is the correct classic fallback, but it is not equivalent to the modern per-pixel sun. The
+class is **C** for the terrain lighting feature and **E** for the D3D11-only relight program.
+
+#### 20.3.5 Terrain LOD transition
+
+`HeightMapRenderObjClass::adjustTerrainLOD` is at `HeightMap.cpp:1356`. In this tree its body is:
+
+```
+BaseHeightMapRenderObjClass::adjustTerrainLOD(adj);
+return;
+#if 0
+...
+m_map->setDrawOrg(m_map->getDrawOrgX(), m_map->getDrawOrgX());
+...
+#endif
+```
+
+The `setDrawOrg(getDrawOrgX(), getDrawOrgX())` typo is real, but it is inside `#if 0` and is not
+reachable in the Zero Hour Android build. The active path is
+`BaseHeightMapRenderObjClass::adjustTerrainLOD` (`BaseHeightMap.cpp:431`), which swaps the render
+object between `HeightMapRenderObjClass` and `FlatHeightMapRenderObjClass` and calls
+`initHeightData`. It does **not** apply the old body’s `m_useCloudMap`, `m_useLightMap`,
+`m_stretchTerrain` or `m_useHalfHeightMap` updates.
+
+So the reference’s `setDrawOrg` fix is not a live fix for this branch, but the LOD flag update is a
+live behavioral gap: changing terrain detail can leave the flat terrain using the previous
+cloud/light/stretch/half-height settings. This needs a device test before it is called a visual
+defect. Class **C/F**.
+
+### 20.4 What the baseline actually says
+
+#### 20.4.1 Arithmetic
+
+- Draws per present: `1,842,091 / 2,065 = 892.05`.
+- CPU per present: `237,246.5 ms / 2,065 = 114.89 ms`.
+- CPU per requested draw: `114.89 ms / 892.05 = 128.8 µs`.
+- Swap per present: `1,881.6 ms / 2,065 = 0.911 ms`.
+- Cache hit rate: `1,841,993 / 1,842,091 = 99.9947%`.
+
+The CPU/draw figure is a **span**, not a profiler sample. The device measures the time from the
+first draw work to the swap; it includes engine scene traversal, state changes, buffer lookups,
+constant construction, driver submission and any driver back-pressure. It is not “the cost of one
+`glDrawElements`”. It is still useful because it is the only per-draw number the session recorded.
+
+#### 20.4.2 Conclusions that are supported
+
+1. **The swap is not the bottleneck.** 0.91 ms/present is small against 114.9 ms/present.
+2. **Shader compilation is not the steady-state bottleneck.** 98 programs were built once; the
+   cache answered 99.995% of lookups. The 1.4 s of build time is cold start, not per-frame.
+3. **The session is CPU/submission bound.** The CPU span dominates the swap by two orders of
+   magnitude, and 219 of the last 256 frames exceed 50 ms.
+4. **The terrain path is single-pass and culled.** The active engine pixel shader has one pass and
+   `tileInView` skips tiles outside the frustum. There is no evidence that terrain is drawing every
+   tile twice.
+5. **The 892 draws are not attributed.** The backend has no draw-category counters and the capture
+   did not enable the profiler. Terrain, models, effects, shadows and UI are indistinguishable in
+   the summary.
+
+#### 20.4.3 Conclusions that are not supported
+
+- “Terrain is the bottleneck.” The capture does not say that. The terrain path is a plausible
+  contributor, but 892 draws could be dominated by models or UI.
+- “The driver is the bottleneck.” The CPU span includes driver time, but there is no GPU timer and
+  no per-call breakdown.
+- “The terrain LOD typo is causing the slow frame.” The typo is dead code in this build.
+- “The program cache is missing programs.” It built 98 and refused 0.
+
+### 20.5 Per-draw cost map
+
+This is the code path that the 128.8 µs/draw span covers. The table names what is cached and what
+is rebuilt on every draw.
+
+| Step | Source | Current behavior | Measured / inferred | Audit note |
+| --- | --- | --- | --- | --- |
+| Program lookup | `GlesDevice9::Gpu_Draw` (`GlesDevice9.cpp:2220`), `GlesShaders::Program` | hash key + cache; 41-field key | 133 ns/key host; 99.995% device hit | not a steady-state cost |
+| Vertex layout | `GlesShaders::Vertex_Layout` | computed per draw from FVF | 3.89 ns/draw attribute disables host | small |
+| Target bind | `GlesDevice9::Bind_Target` (`1331`), `Back_Target` (`1118`), `Ensure_Surface_Dimensions` (`391`) | atomic surface check; cached back target; 0 rebuilds | 2,939 binds / 2,065 presents | stable |
+| State apply | `GlesDevice9::Apply_State` (`1696`) | state cache suppresses unchanged GL calls | no profile | unmeasured |
+| Constant build | `PosixDevice9::Build_Constants` (`PosixDevice9Draw.cpp:458`), call at `GlesDevice9.cpp:2365` | rebuilds matrices, lights, fog and pixel prefix **every draw**; `Bind_Constants` then byte-compares and may skip the upload | no profile | strongest per-draw CPU candidate; not proven |
+| Texture bind | `GlesDevice9::Bind_Textures` (`1997`) | map lookup + state cache per stage | no profile | unmeasured |
+| Index scan | `GlesDevice9::Scan_Indexed_Draw` (`894`) | single-entry cache keyed by storage/version/start/count/base | terrain tiles share one key and hit; model draws often miss | unmeasured |
+| Buffer lookup | `GlesResources::Buffer` (`842`) | map lookup; static buffers stable; dynamic range uploads | buffer tests 116 | unmeasured |
+| Draw submission | `glDrawElements` / `glDrawArrays` | one GL draw per engine draw | no GPU timer | driver cost unknown |
+
+The important structural observation is the constant-build row. Terrain tiles in one pass share
+the same world/view/projection, material, lights and fog, but `Build_Constants` is called for every
+tile. `Bind_Constants` avoids the **upload** when the bytes are equal; it does not avoid the
+**construction**. A run of 100 terrain tiles therefore rebuilds the same matrices and light block
+100 times. That is a real per-draw CPU opportunity, but this audit does not claim it is the
+dominant cost without a profile.
+
+### 20.6 Findings
+
+The table uses the audit classes from §1. “Class” is the current evidence level, not a promise.
+
+#### 20.6.1 Terrain and feature findings
+
+| ID | Class | Source / function | Current implementation | Expected behavior | Missing functionality | Dependencies | Existing tests | Required repair | Regression risk |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| T1 | **C** | `HeightMapRenderObjClass::adjustTerrainLOD`, `HeightMap.cpp:1356` | Calls base, then returns; old body is `#if 0`; old body contains `setDrawOrg(getDrawOrgX(), getDrawOrgX())` | If the old body is ever enabled, set the Y origin from `getDrawOrgY()`; the active base path should apply the LOD flags | Live `setDrawOrg` fix is not reachable in this build; live LOD flag update is missing in the base path | `WorldHeightMap::setDrawOrg`, `GlobalData` LOD flags | none | Do not change dead code for this build. If re-enabled, fix the Y argument and add a terrain-LOD test. | Low for current build; medium if the old body is restored |
+| T2 | **C/F** | `BaseHeightMapRenderObjClass::adjustTerrainLOD`, `BaseHeightMap.cpp:431` | Swaps `HeightMapRenderObjClass` / `FlatHeightMapRenderObjClass`; calls `initHeightData`; does not set `m_useCloudMap`, `m_useLightMap`, `m_stretchTerrain`, `m_useHalfHeightMap` | The selected terrain LOD should also select the matching cloud/light/stretch/half-height flags | The old `HeightMap` body’s flag switch has no active equivalent | `GlobalData`, `FlatHeightMap`, `WorldHeightMap` | none | Add a device test that changes terrain detail at runtime and compares terrain, cloud and light-map behavior; add the missing flag switch if the test fails | Medium: visual and performance behavior can change |
+| T3 | **C/E** | `PosixDevice9::Commit_Terrain_Lighting`, `GlesEffectStubs.cpp:44`; `sunPerPixelWanted`, `HeightMap.cpp:1018` | Returns false; `sunPerPixelWanted` requires D3D11; terrain uses CPU-baked light/light map | Per-pixel sun and terrain relight on the modern path | Height texture, `WorldFromClip`, relight program constants | `ENGINE_SHADER_TERRAIN` relight, D3D11-only constants | `run_gles_engine_shader_test.sh` asserts relight refusal | Keep the classic path; implement only as a separate feature with a height-texture upload and a device comparison | Medium: lighting and performance change |
+| T4 | **E** | `HeightMapRenderObjClass::subdivideWanted`, `HeightMap.cpp:1053` | Requires `Direct3D11_Present_Is_Enabled()`; false on GLES | Nine-vertex subdivided cells on the modern path | Subdivision and its drawn-half table | D3D11 presentation, `TerrainSubdivide` | none | Not required for the classic GLES path; document as unsupported by design | Low |
+| T5 | **C/E** | `HeightMapRenderObjClass::Render`, `HeightMap.cpp:2343`; `renderTerrainPass`, `HeightMap.cpp:2547` | Every visible tile draws 4,096 vertices; no per-tile distance LOD | Distance/quality LOD inside the terrain | Per-tile index/vertex LOD selection | tile buffers, camera distance | none | Only after a category capture shows terrain vertex load matters; add an LOD index variant, not a new renderer | Medium: geometry and seams |
+| T6 | **B/F** | `HeightMapRenderObjClass::updateVB`, `HeightMap.cpp:288`; `PosixBufferStorage::lock`, `PosixResources9.cpp:661` | Whole-tile `WriteLockClass` with no range flags; whole store dirty and uploaded | Upload only the changed rows/cells for a partial terrain update | Range lock in the static terrain path | `PosixVertexBuffer9`, `GlesResources::Buffer` | `run_gles_buffer_test.sh` 116 checks; no terrain upload test | If a profile shows terrain uploads, switch `updateVB` to a ranged lock or an append lock; keep the full lock for a whole-tile rebuild | Medium: partial-upload correctness |
+| T7 | **D** | `GlesFrameStats` (`GlesProfiler.h:43`), `GlesDevice9::Gpu_Draw` | Counts total draws, indexed draws, uploads, uniforms, programs; no category or FVF histogram | Per-category draw counts (terrain, models, effects, shadows, UI) and a bounded FVF/program histogram | Category tags and a bounded histogram | engine draw sites, `GlesDevice9` | none | Add a diagnostic-only category/FVF histogram; do not change rendering | Low |
+| T8 | **D** | `GlesDevice9::Check_Gpu_Error`, `GlesDevice9.cpp:2148` | After `Draws >= 8 && PresentCount >= 8`, returns without calling `glGetError` unless `ZH_GLES_GPU_ERRORS` is set | A bounded error sample at present for the whole session | Post-warmup GPU error sampling on Android | Android intent plumbing, `GlesApi::GetError` | none | Wire a `gles_gpu_errors` intent or sample once per present; print `GpuErrors` in the shutdown summary | Low |
+| T9 | **D/F** | tests | No terrain-specific host test; `GraphicsProbe` covers 2D cases only | A terrain FVF/program/cull test and a device terrain probe | Terrain test fixture and probe scene | `run_gles_texcoord_test`, `run_gles_engine_shader_test`, `GraphicsProbe` | none | Add a host terrain pipeline test and a small device probe that draws a textured terrain tile | Low |
+| T10 | **F** | `EngineShader` table, `engineshader.cpp` | All terrain variants are transcribed in the table; only `terrainnoise2` is observed on this device | Every terrain variant exercised on a device | Device evidence for `terrain.pso`, `terrainnoise.pso`, `fterrain*` | map settings, terrain LOD | engine-shader host test writes the variants | Capture a map with no cloud/light map and a flat-terrain LOD, then check the program names | Low |
+| T11 | **C** | `PosixD3D9Caps.cpp:isTextureFormat/isRenderTargetFormat`; `GlesTexture.cpp:Gles_Texture_Storage_Of/Gles_Target_Storage_Of` | Caps advertise a subset; storage supports additional `A8B8G8R8`, `X8B8G8R8`, `X1R5G5B5`, `X4R4G4B4`, `R8G8B8` and extra target formats | Every storage-supported format the engine may create is either advertised or explicitly refused with a fallback | A single format table shared by caps and storage | `CheckDeviceFormat`, `Chain` | `run_gles_texture_test.sh` 170 checks | Decide which formats the engine actually requests; derive both predicates from one table; add a caps-matrix test | Medium: engine format/LOD selection |
+| T12 | **C** | `PosixD3D9Caps.cpp:GetDeviceCaps` | `D3DCAPS9.TextureAddressCaps` is left zero while the device reports `border_clamp=yes` and `GlesState` supports border clamp | Advertise wrap/clamp/border when the sampler path supports them | `TextureAddressCaps` bits | `GlesState::TextureParameters`, `GlesCapabilities` | `run_gles_capabilities_test.sh` 34 checks; `run_gles_state_test.sh` 151 checks | Set the address caps from the actual border-clamp/address support; only if an engine path gates on it | Low/medium: sampler selection |
+| T13 | **D/E** | `GlesEffectStubs.cpp:SunShadow`; `RenderPost` | All sun-shadow and post entries return false/empty; classic projected/volumetric shadows and legacy bloom remain | Modern sun shadows, soft shadows, heat/distortion/bloom | The effect families | D3D11 scene depth/shadow textures | `run_gles_effect_fallbacks_test.sh` OK | Keep the fallback; do not claim equivalence. Implement only as separate features. | Visual only |
+| T14 | **C/F** | `GlesTexture.cpp:Gles_Texture_Decode_DXT`, `Gles_Texture_Storage_Of` | DXT2/4 use the same explicit/interpolated alpha decode as DXT3/5; no premultiply step | DXT2/4’s premultiplied-alpha semantics where the engine relies on them | Premultiply or a documented pass-through decision | DDS assets, blend state | texture suite 170 checks; no DXT2/4 blend test | Add a DXT2/4 asset/blend test; if any terrain alpha atlas uses them, either premultiply or set the blend accordingly | Medium if such assets exist |
+
+#### 20.6.2 Why T1 is not a live `setDrawOrg` fix
+
+The reference repository’s fix changes `setDrawOrg(getDrawOrgX(), getDrawOrgX())` to
+`setDrawOrg(getDrawOrgX(), getDrawOrgY())`. In this branch the line is inside `#if 0` in
+`HeightMapRenderObjClass::adjustTerrainLOD`; the function returns before it. Repeating that edit
+would not change a single frame. The live issue is T2: the active base function does not perform
+the old body’s LOD flag switch. This distinction matters because a “fixed” dead line would create a
+false green result.
+
+### 20.7 `GlesEffectStubs.cpp` — terrain-relevant function audit
+
+The complete 52-function table is §6 and is still current at `b252809e7`. Every entry was checked
+against the file in this pass. The count is unchanged: 52 functions, 2 positive answers
+(`SunShadow::Report` diagnostic, `PosixRenderer_Name` identity), 49 false/no-op entries, and one
+terrain-quality decision (`Commit_Terrain_Lighting`, class C).
+
+Terrain-relevant subset:
+
+| Function(s) | Current body | Terrain consequence | Class |
+| --- | --- | --- | --- |
+| `PosixDevice9::Commit_Terrain_Lighting` | `return false` | CPU light map / classic vertex lighting; no per-pixel sun | **C** |
+| `SunShadow::Begin/End/Clear/FillSmoke/CasterEffects/SetCasterEffect/GetCasterEffect/SetSmokeGlow/Parameters/ReceivesView/OwnsSceneShadows/EnterScene/LeaveScene/ExcludeReceivers/ReceiversExcluded` | false/empty | No modern sun shadow on terrain; classic projected/volumetric shadows remain | **D/E** |
+| `RenderParticles::AllowEnhancements/SetSoftParticles/SetFireLook/TakeSceneDepth` | empty | Classic particles only; no soft particles or fire-look enhancement on terrain effects | **D** |
+| `RenderEffects::*` | false/empty/0 | No draw effects on terrain or units | **D** |
+| `RenderWaterFoam::Available/Ready` | false | Classic water, no foam | **D** |
+| `RenderPost::EnvironmentAvailable/DistortionAvailable/ReplacesLegacyBloom` and the rest of `RenderPost` | false/empty | Legacy bloom remains; no heat distortion or environment pass over terrain | **D/E** |
+| `PosixRenderer_Name` | `u"OpenGL ES"` | identity only | **A** |
+
+`GlesWaterFactories.cpp` (`HazardCloud::Supported/CreateLayer/ReleaseDevice`,
+`HazardCloudShared::Supported/CreateRenderer`) is the same boundary: all false/null, classic
+fallbacks. Class **D/E**.
+
+The important audit conclusion is not “the stub file is large”. It is that **no stub advertises a
+terrain capability it does not have**. The terrain’s modern lighting and shadow features are absent,
+but the classic path still renders, and the engine’s fallback checks are present in
+`W3DScene.cpp`, `W3DParticleSys.cpp`, `W3DWater.cpp`, `W3DDisplay.cpp` and `W3DSnow.cpp` (the
+effect-fallback test pins those source checks).
+
+### 20.8 `GlesProgramText.cpp` against the actual terrain requests
+
+#### 20.8.1 Requested programs
+
+| Engine request | Generator entry | Status | Evidence |
+| --- | --- | --- | --- |
+| `terrain.pso` | `ENGINE_SHADER_TERRAIN`, opening `lerp(texel0, texel1, diffuse.a)`, chain `diffuse` | implemented; host-tested; not observed on this device | engine-shader test writes it; device used noise2 |
+| `terrainnoise.pso` | `ENGINE_SHADER_TERRAIN_NOISE` | implemented; host-tested; not observed | same |
+| `terrainnoise2.pso` | `ENGINE_SHADER_TERRAIN_NOISE_2` | **implemented and device-used** | program id 22, 45.756 ms build |
+| `fterrain.pso` | `ENGINE_SHADER_FLAT_TERRAIN` | implemented; host-tested; not observed | flat-terrain LOD not captured |
+| `fterrain0.pso` | `ENGINE_SHADER_FLAT_TERRAIN_BASE` | implemented; host-tested; not observed | same |
+| `fterrainnoise.pso` | `ENGINE_SHADER_FLAT_TERRAIN_NOISE` | implemented; host-tested; not observed | same |
+| `fterrainnoise2.pso` | `ENGINE_SHADER_FLAT_TERRAIN_NOISE_2` | implemented; host-tested; not observed | same |
+| `roadnoise2.pso` | `ENGINE_SHADER_ROAD_NOISE_2` | implemented and device-used | program id 172 |
+| `trees.vso` | `ENGINE_SHADER_TREES` | implemented and device-used | program id 274 |
+| `grass.vso` | `ENGINE_SHADER_GRASS` | implemented; host-tested | no device line observed |
+| `waterreflection` | `ENGINE_SHADER_WATER_REFLECTION` | implemented and device-used | program id 157 |
+| `classicriverwater` | `ENGINE_SHADER_WATER_CLASSIC_RIVER` | implemented and device-used | program id 154 |
+| terrain relight | `TerrainRelight` flag | **refused by design** | engine-shader test asserts refusal |
+
+The generator’s terrain chain is the shipped ps_1_1 arithmetic:
+
+```
+terrain.pso        lerp(t0, t1, v0.a); mul by v0
+terrainnoise.pso   the same, then multiply by t2
+terrainnoise2.pso  the same, then multiply by t3
+```
+
+The device’s `terrainnoise2` key shows `v:578` (XYZ|DIFFUSE|TEX2), four attributes, a 48-byte
+pixel block and no refusal. That is the correct terrain layout, not a generic model layout.
+
+#### 20.8.2 Fixed-function terrain requests
+
+The fixed-function generator still matters for the base terrain when the engine chooses a
+fixed-function combiner, and for the skirt/roads/2D paths. The host texcoord suite covers:
+
+- FVF/colour/coordinate combinations, including two texture sets;
+- `D3DTSS_TEXCOORDINDEX` and texture transforms;
+- lighting modes and the four-light limit;
+- combiner operations and refusal strings;
+- 56 generated programs.
+
+The device capture shows 98 fixed-function/engine variants, including `v:274`, `v:322`, `v:338`,
+`v:578` and `v:594` layouts. No program was refused. The remaining gap is terrain-specific
+end-to-end coverage, not a generator hole.
+
+### 20.9 Advertised D3D9 capabilities versus the device
+
+The complete table is §8. This pass adds the device values and checks the terrain-relevant rows.
+
+| Cap / answer | Advertised | Device / actual | Verdict |
+| --- | --- | --- | --- |
+| `MaxTextureWidth/Height` | 8192 in `PosixD3D9Caps`, overridden from `GL_MAX_TEXTURE_SIZE` | 16384 | Honest, conservative if the override is not applied |
+| `MaxTextureRepeat` | 8192, overridden | 16384 | Honest; generator has no explicit clamp |
+| `MaxTextureBlendStages` | 4 | 16 texture units; caps keep 4 | Honest; generator is 4 |
+| `MaxSimultaneousTextures` | 4 | 16 units; caps keep 4 | Honest; generator is 4 |
+| `MaxActiveLights` | 4 | generator 4 | Honest |
+| `MaxStreams` | 1 | draw reads stream 0 | Honest |
+| `MaxPointSize` | 1 | point sprites refused | Honest |
+| `MaxAnisotropy` | 16, overridden from extension | anisotropy yes | Honest |
+| `TextureCaps` | 0 (2D only) | 2D stage binder; cube/volume refused | Honest |
+| `CubeTextureFilterCaps` | 0 | no cube sampling | Honest |
+| `MaxVolumeExtent` | 0 | no volume | Honest |
+| `StencilCaps` | KEEP/ZERO/REPLACE/INCRSAT/DECRSAT/INVERT/INCR/DECR/TWOSIDED | depth=24 stencil=8; `GlesState` implements | Honest |
+| `CheckDeviceMultiSampleType` | false for non-NONE | samples=0 | Honest |
+| `TextureAddressCaps` | 0 (not set) | `border_clamp=yes`; `GlesState` supports border/wrap/clamp | **Under-advertised** |
+| `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | false | storage exists for several | **Under-advertised** |
+| `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8/A1R5G5B5/A4R4G4B4)` | false | target storage exists | **Under-advertised** |
+| `CheckDeviceFormat(TEXTURE, DXT1-5)` | true | S3TC yes; decode fallback exists | Honest |
+| `CheckDeviceFormat(DEPTHSTENCIL, D24S8/D24X8/D16)` | true | depth=24 stencil=8; renderbuffer path | Honest |
+| `PixelShaderVersion` | 1.1 | terrainnoise2 ps_1_1 transcription | Honest |
+| `MaxVertexShaderConst` | 96 | terrainnoise2 vertex block 1,040 bytes (65 vec4), inside the 96-vec4 bank | Honest |
+| `NumSimultaneousRTs` | 1 | one colour target | Honest |
+| `PresentationIntervals` | ONE/IMMEDIATE | SDL swap interval | Honest |
+
+No false advertised cap was found. The under-advertisements are safe for the current engine (it
+does not create the extra formats), but they are a maintenance trap: a future asset or render target
+using one of those formats will be refused by `CheckDeviceFormat` even though the upload path could
+handle it. The caps and storage tables should be derived from one source, as T11 recommends.
+
+### 20.10 Performance interpretation and the next capture
+
+#### 20.10.1 What to measure before changing terrain
+
+The current capture cannot answer “is terrain 20% of the frame or 2%?”. The next capture should run
+a normal skirmish for 60 seconds after loading, not during loading, with:
+
+```sh
+adb shell am start -n com.ports.zerohourreforged/.NativeActivity \
+  --ez gles_profile true \
+  --ez gles_diagnostics true \
+  --ei gles_diagnostics_frames 60
+```
+
+`gles_profile` is wired in `NativeActivity.java:340-350` and prints the profiler’s per-window
+`draws`, `texupload`, `buf`, `ubuild`, `state`, `shader` and `cpu/swap` fields from
+`GlesProfiler::Print` (`GlesProfiler.h:340`). `gles_diagnostics` prints the one-frame snapshot from
+`GlesDevice9::Report_Diagnostics` (`GlesDevice9.cpp:1615`), including `GpuErrorKinds` and counts.
+
+What the current capture lacks, and what must be added for the terrain question:
+
+1. **Draw categories.** No `terrain`, `model`, `effect`, `shadow`, `ui` counters. A bounded
+   FVF/program histogram in `Gpu_Draw` would at least separate terrain’s `0x242` layout from the
+   model layouts; a category tag at the engine draw sites would be better.
+2. **Post-warmup GPU errors.** `Check_Gpu_Error` stops sampling after eight draws/presents unless
+   `ZH_GLES_GPU_ERRORS` is set. Android has no way to set that variable from the launcher.
+3. **GPU time.** The capture measures CPU and swap only. It cannot distinguish driver submission
+   cost from GPU execution. A timer query or a vendor GPU trace is required for that claim.
+4. **Terrain upload bytes.** `GlesProfiler` has `TextureUploads/Bytes` and `BufferUploads/Bytes`,
+   but the session summary does not print them. The profile window does.
+
+#### 20.10.2 Decision rules
+
+Do not change terrain based on the 892-draw total alone. Use these rules after the next capture:
+
+| Observation | Action |
+| --- | --- |
+| Terrain draws are a large share of the frame and terrain tiles are state-identical | Batch adjacent terrain tiles into a larger static vertex buffer, or a row/region buffer, before touching shaders. This is the only terrain change that directly reduces draw calls. |
+| `UniformBuilds` is high and `UniformUploads` is much lower | Add a constant-block build cache keyed by the render-state/transform/light versions, so a run of terrain tiles builds once. Measure before/after. |
+| `BufferUploads`/`TextureUploads` are high during play | Investigate the terrain relight or light-map update path; `updateVBForLight` is already range-limited, `updateVB` is not. |
+| `ShaderCompiles` continues after the first seconds | The cache is missing a variant; inspect the new program key. The current capture has 98 builds and no refusals. |
+| `GpuErrorKinds` is non-zero | Fix the GL error before any performance work; an error path can serialize the driver. |
+| CPU/draw remains ~129 µs after terrain is excluded | The cost is in models/UI/state/driver, not terrain; do not optimize terrain. |
+
+#### 20.10.3 Terrain-specific optimization candidates (not implemented)
+
+These are candidates for later RAWs, in order of expected value and risk:
+
+1. **Batch terrain tiles.** The terrain already shares one index buffer and one shader per pass.
+   Merging adjacent tiles into a larger vertex buffer (for example, a row of four tiles) reduces
+   the number of draws without changing the vertex format or the shader. It costs memory and a
+   rebuild when a tile changes.
+2. **Cache the constant block.** Terrain tiles share the same world/view/projection, material,
+   lights and fog. Building the block once per run and uploading it once is safe if the cache key
+   includes every source state and the target/viewport. This is a per-draw CPU reduction, not a
+   draw-count reduction.
+3. **Per-tile LOD.** A lower-detail index/vertex variant for distant tiles reduces vertex load, not
+   draw count. It needs seam handling and a device comparison.
+4. **Per-pixel sun.** A real implementation needs a height texture, `WorldFromClip`, and the
+   relight program; that is a feature, not a performance fix, and should not be mixed into RAW 01.
+
+None of these is justified by the current capture. The audit records them so the next RAW does not
+re-derive them.
+
+### 20.11 Test coverage and gaps
+
+| Area | Existing coverage | Gap | Class |
+| --- | --- | --- | --- |
+| Program key/cache | 94 checks; 41 fields; device 98 builds, 0 refused | no terrain-specific key case | A/B |
+| Fixed-function generator | 652 checks; 56 programs | `glslangValidator` missing in this workspace; no terrain FVF end-to-end | B |
+| Engine shader | 17 programs; relight refusal asserted | only `terrainnoise2` observed on device; flat variants not exercised | B/F |
+| Texture formats | 170 checks; DXT decode; target storage | no terrain asset format audit; DXT2/4 blend semantics | B/C |
+| Buffers | 116 checks; NOOVERWRITE; range upload | no terrain whole-tile upload test | B |
+| Surface cache | 34 checks; device 18 refreshes | no rotation/resize during terrain play | B/F |
+| Orientation/present | 117/91 checks; device letterbox 10 px | no 90/270 device capture (`surface_rotation=0`) | F |
+| Terrain culling | source only | no host/device test | D/F |
+| Terrain LOD | source only | no runtime detail-change test | C/F |
+| Draw categories | none | no histogram/category tags | D |
+| GPU errors | first 8 draws/presents only | no post-warmup sampling on Android | D |
+| Device visual | one session, no screenshots | no terrain/water/shadow comparison frames | F |
+
+### 20.12 Status statement for this pass
+
+- **Code changed:** none. This is an audit and roadmap commit.
+- **Host tests run:** draw-path cost (80), program cache (94), texture (170), texcoord (652),
+  effect fallbacks (OK). The texcoord suite’s final `glslangValidator` step was skipped because the
+  tool is absent in this workspace.
+- **Device evidence:** one Adreno 810 session, 2,065 presents, 1,842,091 draws, 98 programs,
+  0 refusals, 0 back-target rebuilds. No GPU timer, no category breakdown, no screenshots.
+- **Live terrain defect proven:** none. The `setDrawOrg(X, X)` typo is dead code in this build.
+  The live gaps are the LOD flag transition, the absent modern terrain lighting/shadow features,
+  the missing terrain test/probe, and the missing diagnostics.
+- **Performance claim:** the session is CPU/submission bound and the program cache is warm. Terrain
+  is single-pass and culled. Terrain is **not** proven to be the dominant cost.
+- **Next:** RAW 01 should add the diagnostic category/FVF histogram and the post-warmup GPU error
+  sample, then capture a 60-second skirmish profile before any terrain rendering change.
+
 
 ## Appendix A — Primary files audited
 
