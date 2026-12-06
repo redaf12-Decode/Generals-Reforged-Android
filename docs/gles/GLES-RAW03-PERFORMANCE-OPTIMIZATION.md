@@ -262,8 +262,8 @@ performance code but blocked every GLES validation:
   behind `ZH_RENDERER_GLES_ONLY`, and the Vulkan build keeps its own table.
 
 After those two fixes, run
-[`47694985110`](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/47694985110)
-at commit `9d9d08006` is green:
+[`47697663689`](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/47697663689)
+at commit `66b9dc82f` is green:
 
 ```text
 Host tests (backend-independent)        success  (23/23 GLES scripts)
