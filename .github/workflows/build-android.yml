@@ -174,50 +174,50 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs/gles-suite
-          glslangValidator --version 2>&1 | tee logs/shader-tools-gles.log
-          spirv-cross --revision 2>&1 | tee -a logs/shader-tools-gles.log
-          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/gles-suite" \
-            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/gles-suite.log
+          mkdir -p logs/host/gles-suite
+          glslangValidator --version 2>&1 | tee logs/host/shader-tools-gles.log
+          spirv-cross --revision 2>&1 | tee -a logs/host/shader-tools-gles.log
+          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/host/gles-suite" \
+            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/host/gles-suite.log
 
       - name: Run the Android storage host tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/host/android-storage-tests.log
 
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
+          mkdir -p logs/host
           # The report parser decides whether a probe answer describes the device or only the
           # probe's own failure, and the JNI contract is checked across the sources.  Both are
           # backend-independent and run before either native build.
           bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
-            | tee logs/android-vulkan-probe-tests.log
+            | tee logs/host/android-vulkan-probe-tests.log
 
       - name: Run the adaptive parallelism tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/test_build_jobs.sh 2>&1 | tee logs/build-jobs-tests.log
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_build_jobs.sh 2>&1 | tee logs/host/build-jobs-tests.log
 
       - name: Run the APK validator tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/test_validate_android_apk.sh 2>&1 | tee logs/apk-validator-tests.log
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_validate_android_apk.sh 2>&1 | tee logs/host/apk-validator-tests.log
 
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Android-host-test-logs
-          path: logs/
+          path: logs/host/
           # Failure logs matter more than a passing run's; five days is enough to investigate a
           # regression without keeping every green run's output for a week.
           retention-days: 5
@@ -301,8 +301,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          LOG="logs/cmake-configure-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+          BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
+          mkdir -p "logs/${BACKEND_LOWER}"
+          LOG="logs/${BACKEND_LOWER}/cmake-configure.log"
 
           cmake \
             -S GeneralsMD/Code \
@@ -334,7 +335,7 @@ jobs:
         run: |
           set -euo pipefail
           BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
-          LOG="logs/native-build-${BACKEND_LOWER}.log"
+          LOG="logs/${BACKEND_LOWER}/native-build.log"
           # zh_overlay stages the fork's own Data/ and Art/ (Tools/stage-overlay.sh); the APK
           # carries it in assets/Assets, and the game reads it through PosixPath_Set_Overlays.
           CMAKE_ARGS=(
@@ -390,7 +391,7 @@ jobs:
             echo "::error::libgenerals.so has no ELF Build ID"
             exit 1
           }
-          "${READELF}" -h "${GAME_LIB}" | tee "logs/native-elf-header-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+          "${READELF}" -h "${GAME_LIB}" | tee "logs/$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')/native-elf-header.log"
           READELF_HEADER="$("${READELF}" -h "${GAME_LIB}")"
           grep -q 'Machine:.*AArch64' <<< "${READELF_HEADER}" || {
             echo "::error::libgenerals.so is not an AArch64 ELF binary"
@@ -409,8 +410,9 @@ jobs:
               echo "::error::the GLES build did not produce libsdl3shadercompile.a"
               exit 1
             }
+            mkdir -p logs/validation
             Tools/android-verify-gles-elf.sh "${GAME_LIB}" "" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
-              2>&1 | tee logs/gles-elf.log
+              2>&1 | tee logs/validation/gles-elf.log
           fi
 
           echo "Verified: ${ZH_RENDERER_BACKEND} libgenerals.so is AArch64"
@@ -423,7 +425,7 @@ jobs:
           ZH_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts logs
+          mkdir -p artifacts "logs/${BACKEND_LOWER}"
           chmod +x GeneralsMD/Code/Tools/android-packages.sh
 
           # The APK must be built from the commit this run is for: a stale checkout would produce a
@@ -437,7 +439,7 @@ jobs:
             --build "${GITHUB_WORKSPACE}/${BUILD_DIR}" \
             --config Release \
             --out "${GITHUB_WORKSPACE}/artifacts" \
-            2>&1 | tee "logs/apk-package-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+            2>&1 | tee "logs/${BACKEND_LOWER}/apk-package.log"
 
       - name: Verify offline dependency resolution and Kotlin compilation
         shell: bash
@@ -449,7 +451,8 @@ jobs:
           # One daemon serves both invocations and is stopped on every exit path, so the two
           # validations do not each pay a JVM start; --offline and the dependency assertions are
           # unchanged, and a failing command still fails the step.
-          LOG="${GITHUB_WORKSPACE}/logs/gradle-offline-dependencies.log"
+          LOG="${GITHUB_WORKSPACE}/logs/validation/gradle-offline-dependencies.log"
+          mkdir -p "${GITHUB_WORKSPACE}/logs/validation"
           cd "${GITHUB_WORKSPACE}/android"
           trap './gradlew --stop >/dev/null 2>&1 || true' EXIT
           ./gradlew --offline --console=plain \
@@ -464,7 +467,7 @@ jobs:
         run: |
           set -euo pipefail
           BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
-          mkdir -p artifacts logs
+          mkdir -p artifacts logs/validation
           # All mandatory APK checks live in the script, so they can be tested and cannot drift
           # from the packaging script. pipefail keeps the validator's exit status through tee.
           set +e
@@ -482,7 +485,7 @@ jobs:
             --branch "${GITHUB_REF_NAME}" \
             --repository "${GITHUB_REPOSITORY}" \
             --report "${GITHUB_WORKSPACE}/artifacts/validation_report-${BACKEND_LOWER}" \
-            2>&1 | tee "logs/validate-apk-${BACKEND_LOWER}.log"
+            2>&1 | tee "logs/validation/validate-apk-${BACKEND_LOWER}.log"
           VALIDATION_STATUS=${PIPESTATUS[0]}
           set -e
           ccache --show-stats || true
@@ -597,6 +600,9 @@ jobs:
           VERSION_CODE: ${{ needs.setup.outputs.version_code }}
         run: |
           set -euo pipefail
+          mkdir -p logs/release
+          exec > >(tee -a logs/release/publish.log) 2>&1
+          trap 'rm -f "${NOTES:-}"' EXIT
           TAG="v${VERSION_NAME}"
           APKS=(release/*.apk)
           if [[ "${#APKS[@]}" -eq 0 || ! -s "${APKS[0]}" ]]; then
@@ -643,23 +649,60 @@ jobs:
             --notes-file "${NOTES}"
           echo "Published ${TAG}"
 
+      - name: Upload release logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-release-logs
+          path: logs/release/
+          retention-days: 5
+          if-no-files-found: ignore
+
   summary:
     name: Build Summary
     runs-on: ubuntu-latest
-    needs: [build, release]
+    needs: [setup, build, release]
     if: always()
     steps:
       - name: Report result
         shell: bash
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          RELEASE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
+          VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+          VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+          BACKENDS: ${{ needs.setup.outputs.backends }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          echo "Android build job: ${{ needs.build.result }}"
-          echo "Release job: ${{ needs.release.result }}"
-          if [[ "${{ needs.build.result }}" != "success" ]]; then
-            echo "::error::Android build, packaging or validation failed"
+          set -euo pipefail
+          {
+            echo "## Zero Hour Reforged Android"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Version | ${VERSION_NAME} (${VERSION_CODE}) |"
+            echo "| Backends | ${BACKENDS} |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| Build | ${BUILD_RESULT} |"
+            echo "| Release requested | ${RELEASE_REQUESTED} |"
+            echo "| Release | ${RELEASE_RESULT} |"
+            echo
+            echo "Artifacts: ${RUN_URL}#artifacts"
+            echo
+            echo "Static APK validation does not prove the game runs on a physical Android device."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${BUILD_RESULT}" != "success" ]; then
+            echo "::error::Android build, packaging or validation failed (${BUILD_RESULT})"
             exit 1
           fi
-          if [[ "${{ needs.release.result }}" == "failure" ]]; then
-            echo "::error::The release was requested but could not be published"
-            exit 1
+          if [ "${RELEASE_REQUESTED}" = "true" ]; then
+            if [ "${RELEASE_RESULT}" != "success" ]; then
+              echo "::error::The release was requested but ended as ${RELEASE_RESULT}"
+              exit 1
+            fi
+          else
+            echo "Release was not requested; a skipped release is expected."
           fi
           echo "APKs were packaged and statically validated. Physical-device testing is still required."
