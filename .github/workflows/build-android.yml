@@ -71,6 +71,9 @@ env:
   ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
   CCACHE_MAXSIZE: 3G
   CCACHE_COMPILERCHECK: content
+  # Adaptive parallelism (Tools/build-jobs.sh): auto-detect CPUs and effective memory, cap the
+  # result, and let ZH_BUILD_JOBS override it after validation.
+  ZH_BUILD_JOBS_MAX: "16"
 
 jobs:
   # The dispatch input chooses the matrix; push and pull request runs build both backends.
@@ -168,6 +171,13 @@ jobs:
           bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
             | tee logs/android-vulkan-probe-tests.log
 
+      - name: Run the adaptive parallelism tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          bash GeneralsMD/Code/Tests/test_build_jobs.sh 2>&1 | tee logs/build-jobs-tests.log
+
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -226,6 +236,15 @@ jobs:
           android-abi: ${{ env.ANDROID_ABI }}
           ccache-max-size: ${{ env.CCACHE_MAXSIZE }}
 
+      - name: Resolve adaptive native build parallelism
+        shell: bash
+        run: |
+          set -euo pipefail
+          . GeneralsMD/Code/Tools/build-jobs.sh
+          JOBS=$(zh_ci_build_jobs)
+          echo "ZH_BUILD_JOBS=${JOBS}" >> "${GITHUB_ENV}"
+          echo "Native build parallelism: ${JOBS}"
+
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash
         run: |
@@ -267,7 +286,7 @@ jobs:
           cmake --build "${BUILD_DIR}" \
             --target generals zh_overlay \
             --config Release \
-            --parallel 4 \
+            --parallel "${ZH_BUILD_JOBS}" \
             --verbose \
             2>&1 | tee "logs/native-build-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
 
