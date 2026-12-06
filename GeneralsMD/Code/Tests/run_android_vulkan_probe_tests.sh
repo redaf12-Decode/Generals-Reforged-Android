@@ -39,6 +39,7 @@ CPP="$ROOT/android/app/src/main/cpp/gpu_info_jni.c"
 TEST="$HERE/android-vulkan/VulkanProbeTests.java"
 PACKAGES="$ROOT/GeneralsMD/Code/Tools/android-packages.sh"
 WORKFLOW="$ROOT/.github/workflows/build-android.yml"
+VALIDATOR="$ROOT/GeneralsMD/Code/Tools/validate-android-apk.sh"
 TEST_WORKFLOW="$ROOT/.github/workflows/android-test-build.yml"
 
 OUT=$(mktemp -d)
@@ -61,7 +62,7 @@ SOURCES=(
     "$TEST"
 )
 
-for source in "${SOURCES[@]}" "$CPP" "$PACKAGES" "$WORKFLOW"; do
+for source in "${SOURCES[@]}" "$CPP" "$PACKAGES" "$WORKFLOW" "$VALIDATOR"; do
     if [[ ! -f "$source" ]]; then
         echo "missing source: $source" >&2
         exit 2
@@ -140,14 +141,20 @@ else
     fail "android-packages.sh does not build libgpuinfo.so"
 fi
 
-# The APK is the only place that knows whether the library a player installs can answer.  These
-# assertions live in the workflow; this check keeps them from being dropped silently.
+# The APK is the only place that knows whether the library a player installs can answer.  The
+# assertions moved from the workflow into the standalone validator, so both are checked: the
+# workflow must call it, and the validator must still verify every probe property.
+if grep -Fq 'validate-android-apk.sh' "$WORKFLOW"; then
+    echo "  ok   build-android.yml calls validate-android-apk.sh"
+else
+    fail "build-android.yml does not call validate-android-apk.sh"
+fi
 for needle in 'libgpuinfo.so' 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' \
               'libvulkan.so' 'AArch64'; do
-    if grep -Fq "$needle" "$WORKFLOW"; then
-        echo "  ok   build-android.yml verifies $needle in the packaged APK"
+    if grep -Fq "$needle" "$VALIDATOR" || grep -Fq "$needle" "$WORKFLOW"; then
+        echo "  ok   the APK validator verifies $needle in the packaged APK"
     else
-        fail "build-android.yml does not verify $needle in the packaged APK"
+        fail "neither the APK validator nor build-android.yml verifies $needle in the packaged APK"
     fi
 done
 

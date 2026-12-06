@@ -169,12 +169,6 @@ if [[ -z "$GAME_LIB" ]]; then
     fail "libgenerals.so not found — run CMake build first."
 fi
 cp "$GAME_LIB" "$JNILIBS/libgenerals.so"
-# The library carries a compile-time marker.  It is the native half of the identity contract: the
-# packaging step refuses a library built for the other renderer before Gradle can package it.
-grep -aq "$RENDERER_MARKER" "$GAME_LIB" \
-    || fail "libgenerals.so has no $RENDERER_MARKER marker; it is not a $ZH_RENDERER_BACKEND build"
-grep -aq "$SOURCE_COMMIT" "$GAME_LIB" \
-    || fail "libgenerals.so does not carry source commit $SOURCE_COMMIT; the build tree is stale (reconfigure CMake with ZH_SOURCE_COMMIT=$SOURCE_COMMIT)"
 say "Packaging game library: libgenerals.so ($(du -h "$GAME_LIB" | cut -f1)) [$RENDERER_MARKER] commit=$SOURCE_COMMIT"
 
 # The launcher's GPU probe.  Android has no Java Vulkan binding, so naming the GPU and checking the
@@ -208,7 +202,34 @@ NDK_TOOL_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 2 -ty
 [[ -n "$NDK_TOOL_BIN" ]] || fail "no LLVM toolchain under $ANDROID_NDK_HOME"
 READELF="$NDK_TOOL_BIN/llvm-readelf"
 NM="$NDK_TOOL_BIN/llvm-nm"
+STRINGS="$NDK_TOOL_BIN/llvm-strings"
 [[ -x "$READELF" && -x "$NM" ]] || fail "llvm-readelf/llvm-nm not found in $NDK_TOOL_BIN"
+[[ -x "$STRINGS" ]] || STRINGS=strings
+
+# The native identity is an explicit metadata section (.zh_build), not an incidental occurrence of
+# the SHA in the binary.  Read the section first; fall back to whole-file strings only if a
+# toolchain stripped the section, and still require the exact "key=value" line.
+native_metadata_field() {
+    local lib=$1 key=$2
+    if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
+        "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=//p" | head -1
+    else
+        "$STRINGS" "$lib" 2>/dev/null | sed -n "s/^${key}=//p" | head -1
+    fi
+}
+
+verify_native_identity() {
+    local lib=$1 commit renderer
+    commit=$(native_metadata_field "$lib" zh-commit)
+    renderer=$(native_metadata_field "$lib" zh-renderer)
+    [[ "$commit" == "$SOURCE_COMMIT" ]] \
+        || fail "$lib does not carry source commit $SOURCE_COMMIT (found '${commit:-none}'); the build tree is stale or the metadata section is missing"
+    [[ "$renderer" == "$ZH_RENDERER_BACKEND" ]] \
+        || fail "$lib names renderer '${renderer:-none}', not $ZH_RENDERER_BACKEND"
+    say "Native identity: $(basename "$lib") commit=$commit renderer=$renderer"
+}
+
+verify_native_identity "$GAME_LIB"
 
 read_needed() {
     "$READELF" -d "$1" 2>/dev/null \
@@ -628,26 +649,17 @@ if [[ -f "$APK_PATH" ]]; then
     trap 'rm -rf "$VERIFY_TMP"' EXIT
     unzip -p "$APK" lib/arm64-v8a/libgenerals.so > "$VERIFY_TMP/libgenerals.so" 2>/dev/null \
         || fail "the APK has no lib/arm64-v8a/libgenerals.so"
-    grep -aq "$RENDERER_MARKER" "$VERIFY_TMP/libgenerals.so" \
-        || fail "the packaged libgenerals.so is not a $ZH_RENDERER_BACKEND build (stale library)"
-    grep -aq "$SOURCE_COMMIT" "$VERIFY_TMP/libgenerals.so" \
-        || fail "the packaged libgenerals.so does not carry source commit $SOURCE_COMMIT (stale library)"
+    verify_native_identity "$VERIFY_TMP/libgenerals.so"
     PACKAGED_BUILD_ID=$("$READELF" -n "$VERIFY_TMP/libgenerals.so" 2>/dev/null | sed -n 's/.*Build ID: //p' | head -1)
     [[ "$PACKAGED_BUILD_ID" == "$ELF_BUILD_ID" ]] \
         || fail "packaged libgenerals.so ELF build ID '$PACKAGED_BUILD_ID' does not match the built library '$ELF_BUILD_ID'"
     [[ "$(hash_file "$VERIFY_TMP/libgenerals.so")" == "$PACKAGED_SHA256" ]] \
         || fail "packaged libgenerals.so SHA-256 does not match the staged library"
     if [[ "$ZH_RENDERER_BACKEND" == "GLES" ]]; then
-        if grep -aq "zh-renderer=vulkan" "$VERIFY_TMP/libgenerals.so"; then
-            fail "the GLES APK carries a Vulkan renderer library"
-        fi
         if [[ -e "$JNILIBS/libgpuinfo.so" ]]; then
             fail "the GLES APK staged the Vulkan GPU probe"
         fi
     else
-        if grep -aq "zh-renderer=gles" "$VERIFY_TMP/libgenerals.so"; then
-            fail "the Vulkan APK carries a GLES renderer library"
-        fi
         if [[ ! -e "$JNILIBS/libgpuinfo.so" ]]; then
             fail "the Vulkan APK did not stage the Vulkan GPU probe"
         fi

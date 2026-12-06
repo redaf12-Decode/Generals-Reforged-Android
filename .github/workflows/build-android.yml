@@ -181,6 +181,13 @@ jobs:
           mkdir -p logs
           bash GeneralsMD/Code/Tests/test_build_jobs.sh 2>&1 | tee logs/build-jobs-tests.log
 
+      - name: Run the APK validator tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          bash GeneralsMD/Code/Tests/test_validate_android_apk.sh 2>&1 | tee logs/apk-validator-tests.log
+
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -324,10 +331,18 @@ jobs:
           fi
 
           echo "Native game library: ${GAME_LIB}"
-          grep -aq "${GITHUB_SHA}" "${GAME_LIB}" || {
-            echo "::error::libgenerals.so does not carry ${GITHUB_SHA}; the build tree is stale"
+          # The commit and renderer live in an explicit .zh_build section, not as incidental bytes.
+          NATIVE_COMMIT=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-commit=//p' | head -1)
+          NATIVE_RENDERER=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-renderer=//p' | head -1)
+          if [[ "${NATIVE_COMMIT}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::libgenerals.so does not carry zh-commit=${GITHUB_SHA} (found '${NATIVE_COMMIT:-none}'); the build tree is stale"
             exit 1
-          }
+          fi
+          if [[ "${NATIVE_RENDERER}" != "${ZH_RENDERER_BACKEND}" ]]; then
+            echo "::error::libgenerals.so names renderer '${NATIVE_RENDERER:-none}', not ${ZH_RENDERER_BACKEND}"
+            exit 1
+          fi
+          echo "Native build identity: commit=${NATIVE_COMMIT} renderer=${NATIVE_RENDERER}"
           READELF_NOTES="$("${READELF}" -n "${GAME_LIB}")"
           grep -q "Build ID:" <<< "${READELF_NOTES}" || {
             echo "::error::libgenerals.so has no ELF Build ID"
@@ -403,275 +418,28 @@ jobs:
         run: |
           set -euo pipefail
           BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
-          APK="${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk"
-          AAPT="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt"
-          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-
-          test -s "${APK}"
-          test -x "${AAPT}"
-          unzip -tq "${APK}"
-          # The renderer is a build capability, and the packaged bytes must name the same one the
-          # workflow configured and the native library was compiled with.  The identity also names
-          # the commit, ELF build ID and hashes that make the packaged library identifiable.
-          IDENTITY="$(unzip -p "${APK}" assets/renderer-identity.txt)"
-          grep -Fxq "backend=${BACKEND_LOWER}" <<< "${IDENTITY}"
-          grep -Fxq "commit=${GITHUB_SHA}" <<< "${IDENTITY}"
-          grep -Eq '^elf_build_id=[0-9a-f]+$' <<< "${IDENTITY}"
-          grep -Eq '^build_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
-          grep -Eq '^packaged_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
-          BUILD_LIB="$(find "${BUILD_DIR}" -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
-          grep -Fxq "build_sha256=$(sha256sum "${BUILD_LIB}" | cut -d' ' -f1)" <<< "${IDENTITY}"
-
-          BADGING="$("${AAPT}" dump badging "${APK}")"
-          printf '%s\n' "${BADGING}" | grep -F \
-            "package: name='com.ports.zerohourreforged"
-          # The launcher/setup screen is the LAUNCHER entry point; the game (NativeActivity) is
-          # started by it with the folder the player chose.
-          printf '%s\n' "${BADGING}" | grep -F \
-            "launchable-activity: name='com.ports.zerohourreforged.SetupActivity'"
-          printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
-          printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
-          printf '%s\n' "${BADGING}" | grep -F \
-            "versionCode='${ZH_VERSION_CODE}' versionName='${ZH_VERSION_NAME}'"
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
-          fi
-
-          # The launcher is Compose (Material 3), hosted by SetupActivity, and the system
-          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources.
-          # A theme is a runtime string reference: a style that was never packaged, a dropped night
-          # configuration or a game surface that inherits the presentation theme is a green build
-          # and a broken screen, and `aapt dump xmltree` prints only the compiled resource id - so
-          # the ids are resolved back to names by the verifier instead of grepped.
-          python3 GeneralsMD/Code/Tools/verify-android-themes.py --apk "${APK}" --aapt "${AAPT}"
-
-          # The engine reads its .big archives through POSIX calls and needs a real path, so the
-          # app browses real folders and holds All files access.  MANAGE_EXTERNAL_STORAGE must be
-          # declared; the legacy READ/WRITE pair must not be (minSdk 34 makes it dead weight).
-          PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"
-          if ! printf '%s\n' "${PERMISSIONS}" | grep -q "MANAGE_EXTERNAL_STORAGE"; then
-            echo "::error::The APK does not declare MANAGE_EXTERNAL_STORAGE; the engine cannot read the selected installation"
-            exit 1
-          fi
-          if printf '%s\n' "${PERMISSIONS}" | grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
-            echo "::error::The APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
-            exit 1
-          fi
-
-          TMP="$(mktemp -d)"
-          trap 'rm -rf "${TMP}"' EXIT
-          unzip -q "${APK}" 'lib/arm64-v8a/*.so' -d "${TMP}"
-
-          MAIN_LIB="${TMP}/lib/arm64-v8a/libgenerals.so"
-          CXX_LIB="${TMP}/lib/arm64-v8a/libc++_shared.so"
-          GPU_LIB="${TMP}/lib/arm64-v8a/libgpuinfo.so"
-          test -s "${MAIN_LIB}"
-          test -s "${CXX_LIB}"
-
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            # The launcher's Vulkan probe, checked on the bytes that ship.  Without it every GPU
-            # question answers "could not be verified", and a bug report that says "no Vulkan"
-            # would be about this APK rather than the device - so its absence fails the build here
-            # instead of on a phone.  A library that is present but not AArch64, does not export the
-            # entry point the Java class declares, or does not link the loader fails the same way.
-            test -s "${GPU_LIB}" || {
-              echo "::error::the APK does not carry lib/arm64-v8a/libgpuinfo.so; the launcher cannot read the Vulkan driver"
-              exit 1
-            }
-            GPU_HEADER="$("${READELF}" -h "${GPU_LIB}")"
-            grep -q 'Machine:.*AArch64' <<< "${GPU_HEADER}" || {
-              echo "::error::libgpuinfo.so is not an AArch64 ELF binary"
-              exit 1
-            }
-            NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-            test -x "${NM}" || {
-              echo "::error::llvm-nm is missing from the NDK; the probe's entry point cannot be verified"
-              exit 1
-            }
-            GPU_SYMBOLS="$("${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }')"
-            grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' <<< "${GPU_SYMBOLS}" || {
-              echo "::error::libgpuinfo.so does not export NativeVulkanProbe.nativeEnumerate; the probe would throw UnsatisfiedLinkError"
-              exit 1
-            }
-            GPU_DYNAMIC="$("${READELF}" -d "${GPU_LIB}")"
-            grep -q 'Shared library: \[libvulkan.so\]' <<< "${GPU_DYNAMIC}" || {
-              echo "::error::libgpuinfo.so is not linked against libvulkan.so, so it cannot reach the Vulkan loader"
-              exit 1
-            }
-            # The probe is a second library precisely so that asking a question never loads the
-            # engine: a dependency on libgenerals.so would run its static initialisers in the
-            # launcher process, which is the thing this split exists to prevent.
-            if grep -q 'Shared library: \[libgenerals.so\]' <<< "${GPU_DYNAMIC}"; then
-              echo "::error::libgpuinfo.so depends on libgenerals.so; the probe must stay independent of the engine"
-              exit 1
-            fi
-            echo "Verified: libgpuinfo.so is present, AArch64, exports the probe entry point, links libvulkan.so and not libgenerals.so"
-          else
-            # A GLES APK carries no Vulkan loader dependency; a staged probe is a package that can
-            # ask a question its renderer cannot use.
-            if [[ -e "${GPU_LIB}" ]]; then
-              echo "::error::the GLES APK carries libgpuinfo.so; a GLES package must not depend on libvulkan.so"
-              exit 1
-            fi
-          fi
-
-          # A dependency's AAR can carry JNI code for ABIs this build never targets.  abiFilters is
-          # what keeps it out; this fails if one leaks in, instead of letting a library nobody
-          # vetted sit under a directory no other check looks at.
-          mapfile -t ABI_DIRS < <(
-            unzip -Z1 "${APK}" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u
-          )
-          for abi_dir in "${ABI_DIRS[@]}"; do
-            if [[ "${abi_dir}" != "${ANDROID_ABI}" ]]; then
-              echo "::error::the APK packages a foreign ABI: lib/${abi_dir}"
-              exit 1
-            fi
-          done
-
-          mapfile -t APK_LIBS < <(
-            find "${TMP}/lib/arm64-v8a" -maxdepth 1 -type f -name '*.so' -print
-          )
-          if [[ "${#APK_LIBS[@]}" -eq 0 ]]; then
-            echo "::error::No arm64-v8a shared libraries were packaged"
-            exit 1
-          fi
-
-          for lib in "${APK_LIBS[@]}"; do
-            LIB_HEADER="$("${READELF}" -h "${lib}")"
-            grep -q 'Machine:.*AArch64' <<< "${LIB_HEADER}" || {
-              echo "::error::Non-AArch64 library in APK: ${lib}"
-              exit 1
-            }
-          done
-
-          # The native payload is the engine's own libraries, the C++ runtime, the Compose backport
-          # that app/build.gradle.kts documents, and any library that is actually required by a
-          # DT_NEEDED entry of a packaged library.  A random dependency's JNI code is still rejected;
-          # a real dynamically linked dependency staged by android-packages.sh is accepted.
-          declare -A APK_NEEDED=()
-          for lib in "${APK_LIBS[@]}"; do
-            while IFS= read -r dep; do
-              if [[ -n "${dep}" ]]; then
-                APK_NEEDED["${dep}"]=1
-              fi
-            done < <("${READELF}" -d "${lib}" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
-          done
-          # libgpuinfo.so is the launcher's Vulkan probe: Android has no Java Vulkan binding, so
-          # naming the GPU and checking the extensions the renderer needs is a small JNI library
-          # built by android-packages.sh.  It links only platform libraries.
-          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so libgpuinfo.so "
-          for lib in "${APK_LIBS[@]}"; do
-            base="$(basename "${lib}")"
-            if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
-              echo "::error::unexpected native library in the APK: ${base}"
-              exit 1
-            fi
-          done
-          echo "Native payload: $(basename -a "${APK_LIBS[@]}" | tr '\n' ' ')"
-
-          # Verify every non-system DT_NEEDED entry of libgenerals.so is actually present in the
-          # APK. Do not require optional libraries that CMake linked statically.
-          while IFS= read -r dep; do
-            [[ -n "${dep}" ]] || continue
-            case "${dep}" in
-              libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libEGL.so|\
-              libGLESv1_CM.so|libGLESv2.so|libGLESv3.so|libvulkan.so|libOpenSLES.so|\
-              libaaudio.so|libnativewindow.so|libmediandk.so|libjnigraphics.so|\
-              libz.so|libcamera2ndk.so|libsync.so|libhardware.so)
-                continue
-                ;;
-            esac
-
-            if [[ ! -f "${TMP}/lib/arm64-v8a/${dep}" ]]; then
-              echo "::error::APK is missing runtime dependency '${dep}' required by libgenerals.so"
-              exit 1
-            fi
-          done < <(
-            "${READELF}" -d "${MAIN_LIB}" |
-              sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
-          )
-
-          # The link-time gate runs on the build tree; this runs it again on the bytes that are
-          # actually packaged.  A stub zlib or a stale object that the link accepted would fail here
-          # with `_dist_code`/`_length_code` undefined or with a libz.so in the APK, which is the
-          # failure the gate exists for.
-          ANDROID_NDK_HOME="${ANDROID_NDK_HOME}" bash \
-            GeneralsMD/Code/Tools/verify-android-libs.sh "${TMP}/lib/arm64-v8a"
-
-          if [[ "${ZH_RENDERER_BACKEND}" == "GLES" ]]; then
-            # The GLES package is checked against the bytes that ship: the engine must ask for
-            # GLESv3/EGL and not libvulkan.so, and no Vulkan loader or DXVK object may be inside.
-            GAME_LIB="$(find "${BUILD_DIR}" -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
-            GLES_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libgles_backend.a' -print -quit)"
-            SHADER_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libsdl3shadercompile.a' -print -quit)"
-            chmod +x Tools/android-verify-gles-elf.sh
-            Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
-              2>&1 | tee logs/gles-apk.log
-          fi
-
-          APK_SIZE="$(stat -c%s "${APK}")"
-          APK_SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
-
-          cat > "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          Zero Hour Reforged Android Build Validation (${ZH_RENDERER_BACKEND})
-          ================================================================
-          Commit: ${GITHUB_SHA}
-          Branch: ${GITHUB_REF_NAME}
-          Renderer: ${ZH_RENDERER_BACKEND}
-          ABI: ${ANDROID_ABI}
-          Android API: ${ANDROID_API}
-          NDK: ${NDK_VERSION}
-          Gradle: ${GRADLE_VERSION}
-          APK: ZeroHourReforged.apk
-          Version name: ${ZH_VERSION_NAME}
-          Version code: ${ZH_VERSION_CODE}
-          Size: ${APK_SIZE} bytes
-          SHA256: ${APK_SHA256}
-
-          Verified:
-          - APK archive integrity
-          - Application package and launch activity
-          - Min SDK and target SDK
-          - Renderer identity matches ${ZH_RENDERER_BACKEND}
-          - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
-          - libgenerals.so is present
-          - libc++_shared.so is present
-          - Only the arm64-v8a ABI is packaged
-          - Every packaged native library is AArch64
-          - Every non-system DT_NEEDED dependency of libgenerals.so is packaged
-          - The APK's own libraries leave no zlib internal (_dist_code, _length_code, _tr_*)
-            undefined, export none, and package no libz.so/liblzhl.so
-          - Theme contract: styles, activity themes, inheritance, night configuration and strings
-          - Launcher startup: SetupActivity and CompatibilityActivity compose, survive
-            background/foreground, and are recreated from saved state (Robolectric, API 34)
-          - Vulkan probe report: "no device" is distinguished from "the probe could not answer"
-            (host test over the real parser)
-          EOF
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          - libgpuinfo.so is present, AArch64 and exports NativeVulkanProbe.nativeEnumerate
-          - libgpuinfo.so links libvulkan.so and does not depend on libgenerals.so
-          EOF
-          else
-            cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          - libgenerals.so asks for GLESv3/EGL and not libvulkan.so
-          - libgles_backend.a and libsdl3shadercompile.a are GLES-only
-          - The APK carries no Vulkan loader, DXVK object or libgpuinfo.so
-          EOF
-          fi
-          cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-
-          Not verified:
-          - Installation or launch on a physical Android device
-          - A real ${ZH_RENDERER_BACKEND} session: driver enumeration, SDL3 initialisation,
-            libgenerals.so loading and the engine's first rendered frame
-          - Runtime graphics/audio behavior
-          - Touch controls, game data access, networking or gameplay
-
-          Status: APK-PACKAGED AND STATICALLY VALIDATED; LAUNCHER EXERCISED ON THE HOST;
-                  NOT DEVICE-TESTED
-          EOF
-
+          mkdir -p artifacts logs
+          # All mandatory APK checks live in the script, so they can be tested and cannot drift
+          # from the packaging script. pipefail keeps the validator's exit status through tee.
+          set +e
+          GeneralsMD/Code/Tools/validate-android-apk.sh \
+            --apk "${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk" \
+            --build-dir "${GITHUB_WORKSPACE}/${BUILD_DIR}" \
+            --backend "${ZH_RENDERER_BACKEND}" \
+            --abi "${ANDROID_ABI}" \
+            --android-api "${ANDROID_API}" \
+            --build-tools-version "${BUILD_TOOLS_VERSION}" \
+            --ndk-home "${ANDROID_NDK_HOME}" \
+            --version-name "${ZH_VERSION_NAME}" \
+            --version-code "${ZH_VERSION_CODE}" \
+            --commit "${GITHUB_SHA}" \
+            --branch "${GITHUB_REF_NAME}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --report "${GITHUB_WORKSPACE}/artifacts/validation_report-${BACKEND_LOWER}" \
+            2>&1 | tee "logs/validate-apk-${BACKEND_LOWER}.log"
+          VALIDATION_STATUS=${PIPESTATUS[0]}
+          set -e
+          ccache --show-stats || true
           {
             echo "### Zero Hour Reforged Android build (${ZH_RENDERER_BACKEND})"
             echo
@@ -680,15 +448,16 @@ jobs:
             echo "| Renderer | \`${ZH_RENDERER_BACKEND}\` |"
             echo "| Source commit | \`${GITHUB_SHA}\` |"
             echo "| Branch | \`${GITHUB_REF_NAME}\` |"
-            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
-            echo "| APK size | ${APK_SIZE} bytes |"
             echo
-            echo "The commit is compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an"
-            echo "installed APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
+            if [ -f "artifacts/validation_report-${BACKEND_LOWER}.txt" ]; then
+              echo '```'
+              cat "artifacts/validation_report-${BACKEND_LOWER}.txt"
+              echo '```'
+            else
+              echo "The APK validator did not produce a report; see the job log."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
-
-          cat "artifacts/validation_report-${BACKEND_LOWER}.txt"
-          ccache --show-stats
+          exit "${VALIDATION_STATUS}"
 
       - name: Preserve unstripped ${{ matrix.backend }} native library
         if: always()

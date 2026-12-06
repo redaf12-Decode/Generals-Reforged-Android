@@ -2542,8 +2542,11 @@ if(ZH_PLATFORM_POSIX)
         set(ZH_BUILD_COMMIT "unknown")
       endif()
     endif()
-    target_compile_definitions(generals PRIVATE ZH_BUILD_COMMIT="${ZH_BUILD_COMMIT}")
+    target_compile_definitions(generals PRIVATE
+      ZH_BUILD_COMMIT="${ZH_BUILD_COMMIT}"
+      ZH_BUILD_RENDERER="${ANDROID_RENDERER_BACKEND}")
     message(STATUS "Android native build commit: ${ZH_BUILD_COMMIT}")
+    message(STATUS "Android native build renderer: ${ANDROID_RENDERER_BACKEND}")
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17
