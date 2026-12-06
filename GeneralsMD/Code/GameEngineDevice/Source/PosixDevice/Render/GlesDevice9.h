@@ -126,6 +126,9 @@ private:
         bool Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
                 const SdlVertexConstants &vertex, const SdlPixelConstants &pixel, std::string &refusal);
         bool Bind_Textures(const GlesProgram &program, std::string &refusal);
+        /// The opaque white D3D9 leaves in a sampled stage the draw left empty.  Made once, on first
+        /// use; a new context makes a new one.
+        GLuint White_Texture(std::string &refusal);
         bool Ensure_Context(std::string &refusal);
         /// The frame the device is building: presents are counted as they are entered, so between
         /// one present and the next the frame under construction is the count plus one.
@@ -388,6 +391,8 @@ private:
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
         GLuint UpVertexBuffer;
         size_t UpVertexCapacity;
+        // The opaque white a sampled stage the draw left empty would sample as in D3D9.
+        GLuint WhiteTexture;
 
         // A flat-shaded draw's reversed primitive order is uploaded here and drawn as index lists,
         // so the GLES last-vertex flat convention provokes D3D9's first vertex.  Re-used, and reset

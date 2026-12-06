@@ -229,6 +229,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameCpuStart(0.0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
+        WhiteTexture(0),
         FlatIndexBuffer(0),
         RewrittenIndexBuffer(0),
         IndexScanStorage(NULL),
@@ -527,6 +528,7 @@ GlesDevice9::~GlesDevice9()
                 // The sampler objects are the state cache's, and they die with the context.
                 State.Release_Samplers();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
+                if (WhiteTexture != 0) api.DeleteTextures(1, &WhiteTexture);
                 if (FlatIndexBuffer != 0) api.DeleteBuffers(1, &FlatIndexBuffer);
                 if (RewrittenIndexBuffer != 0) api.DeleteBuffers(1, &RewrittenIndexBuffer);
                 if (VertexUniformBuffer != 0) api.DeleteBuffers(1, &VertexUniformBuffer);
@@ -1046,6 +1048,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         UpReferenced = false;
         UpVertexBuffer = 0;
         UpVertexCapacity = 0;
+        WhiteTexture = 0;
         VertexUniformBuffer = PixelUniformBuffer = 0;
         FlatIndexBuffer = 0;
         RewrittenIndexBuffer = 0;
@@ -2005,8 +2008,41 @@ struct Device_Texture_Units : GlesTextureUnits
 
 } // namespace
 
+GLuint GlesDevice9::White_Texture(std::string &refusal)
+{
+        if (WhiteTexture != 0) {
+                return WhiteTexture;
+        }
+        GlesApi &api = Gl.Api();
+        api.GenTextures(1, &WhiteTexture);
+        if (WhiteTexture == 0) {
+                refusal = "the driver did not create the white fallback texture";
+                return 0;
+        }
+        State.BindTexture2D(0, WhiteTexture);
+        static const unsigned char white[4] = { 255, 255, 255, 255 };
+        api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        State.Texture_Object_Parameters(WhiteTexture, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE,
+                GL_CLAMP_TO_EDGE);
+        return WhiteTexture;
+}
+
 bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal)
 {
+        // An engine pixel program samples every stage its text names; a stage the draw leaves empty
+        // must read D3D9's opaque white, not the black an unbound GLES unit returns.
+        const bool enginePixel = !program.EnginePixelName.empty()
+                && program.EnginePixelName != "fixed-function";
+        GLuint white = 0;
+        if (enginePixel) {
+                std::string whiteRefusal;
+                white = White_Texture(whiteRefusal);
+                if (white == 0) {
+                        refusal = "the white fallback for an empty sampled stage: " + whiteRefusal;
+                        return false;
+                }
+        }
         // Phase A: resolve every active stage.  Resolving a stage can create and upload a texture, and
         // an upload binds its own texture to unit 0 to write into it - which is why the units are not
         // bound until every stage has been resolved.  Binding here was the bug: the last stage that
@@ -2105,6 +2141,11 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         maxMipLevel = sampledLevels - 1;
                 }
                 parameters.MinLod = (GLfloat)maxMipLevel;
+                if (enginePixel && name == 0) {
+                        Report_Unsupported("a sampled texture stage with no texture (D3D9 samples "
+                                "opaque white)");
+                }
+                name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
                 StageBindings.Set((GLint)stage, name, parameters);
         }
         // Phase B: the units, now that nothing can upload over them.

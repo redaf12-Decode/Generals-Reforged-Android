@@ -204,8 +204,9 @@ void test_indexed_ranges_and_base_vertex()
         GlesResources resources(api, state);
         std::string refusal;
 
-        // The engine's stream is 44 bytes (FVF 0x252), or 48 when the driver aligns it.
-        for (unsigned stride = 44; stride <= 48; stride += 4) {
+        // HeightMap draws terrain without normals (FVF 0x242, 32 bytes) and with them
+        // (FVF 0x252, 44 bytes); a driver may align either stream up to a multiple of four.
+        for (unsigned stride = 32; stride <= 48; stride += 4) {
                 GlesResources::BufferRange range;
                 expect(resources.Buffer_Vertex_Range(grid.width * grid.height * stride, 0, stride, 0,
                                 grid.width * grid.height, range, refusal),
@@ -270,6 +271,16 @@ void test_primitive_order_and_layout()
                 "the two terrain UV sets follow position, normal and diffuse");
         expect(GlesTexCoord::Set_Size(fvf, 0) == 2 && GlesTexCoord::Set_Size(fvf, 1) == 2,
                 "both terrain UV sets are two floats");
+
+        // The main HeightMap stream has no normal; the device log's terrain key is this layout.
+        const RenderUInt32 noNormal = D3DFVF_XYZ | D3DFVF_DIFFUSE
+                | (2u << D3DFVF_TEXCOUNT_SHIFT);
+        expect(noNormal == 0x242, "the normal-free terrain FVF is 0x242");
+        expect(GlesTexCoord::Stride(noNormal) == 32, "the normal-free terrain vertex is 32 bytes");
+        expect(GlesTexCoord::Set_Offset(noNormal, 0) == 16 && GlesTexCoord::Set_Offset(noNormal, 1) == 24,
+                "the two terrain UV sets follow position and diffuse");
+        expect(GlesTexCoord::Set_Size(noNormal, 0) == 2 && GlesTexCoord::Set_Size(noNormal, 1) == 2,
+                "both normal-free terrain UV sets are two floats");
 }
 
 } // namespace

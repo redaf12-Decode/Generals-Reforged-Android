@@ -27,6 +27,14 @@
 
 #include "GlesApi.h"
 
+/// D3D9 samples a stage with no texture bound as opaque white; GLES samples an unbound unit as
+/// black.  An engine pixel program samples every stage its text names, whether the draw bound a
+/// texture there or not, so the device substitutes this white for the empty stage.
+inline GLuint Gles_Sampled_Texture(GLuint bound, GLuint white)
+{
+        return bound != 0 ? bound : white;
+}
+
 /// The sampler parameters a stage applies to its texture object (object state, not unit state).
 struct GlesStageSampler
 {
