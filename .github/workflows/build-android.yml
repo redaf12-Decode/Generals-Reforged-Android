@@ -212,6 +212,13 @@ jobs:
           mkdir -p logs/host
           bash GeneralsMD/Code/Tests/test_validate_android_apk.sh 2>&1 | tee logs/host/apk-validator-tests.log
 
+      - name: Audit the CI invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_ci_invariants.sh 2>&1 | tee logs/host/ci-invariants.log
+
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4

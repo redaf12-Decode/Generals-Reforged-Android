@@ -409,3 +409,34 @@ as `ZH_SOURCE_COMMIT`); `NativeApplication` logs it as its first line:
 ```bash
 adb logcat -s GeneralsAndroid | head -3
 ```
+
+## CI reproducibility and validation evidence
+
+Every build job checks out the commit recorded by the setup job and fails if `git rev-parse HEAD`
+does not match it, so the Vulkan and GLES legs always build the same source.  The native engine
+carries an explicit `.zh_build` section:
+
+```bash
+llvm-readelf -p .zh_build lib/arm64-v8a/libgenerals.so
+# zh-commit=<40-char SHA>
+# zh-renderer=VULKAN   (or GLES)
+```
+
+`Tools/validate-android-apk.sh` writes `validation_report-<backend>.json` and `.txt`.  The JSON
+records the repository, branch, commit, backend, ABI, API, NDK and build-tools versions, package and
+version, APK SHA-256, every packaged native library's SHA-256, ELF architecture, ELF Build ID and
+`DT_NEEDED` list, plus passed, failed and warning checks.  The release job refuses to publish an APK
+unless the report from the same run says `status: pass` and its backend, commit, version and
+SHA-256 match the APK.
+
+To compare two builds, compare those report fields rather than the workflow's wall-clock time:
+
+- `commit`, `backend`, `android_api`, `ndk_version`, `build_tools_version`
+- `apk_sha256`
+- each `native_libraries[].sha256` and `elf_build_id`
+
+The ELF Build ID identifies the linked binary; it is not a Git commit identity.  The commit is the
+separate `zh-commit` metadata line.
+
+Static APK validation does not prove that the game runs on a physical Android device.  No CI job
+claims otherwise, and the report always records `physical_device_tested: false`.
