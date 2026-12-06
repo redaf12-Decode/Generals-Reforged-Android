@@ -151,6 +151,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -256,6 +257,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
 
       - name: Verify the checkout is the run's commit
         shell: bash

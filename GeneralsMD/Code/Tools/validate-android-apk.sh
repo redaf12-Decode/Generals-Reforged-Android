@@ -193,6 +193,8 @@ fi
 if [ -z "$BRANCH" ]; then
     BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 fi
+# A remote URL can carry credentials; the report is uploaded as an artifact, so strip them.
+REPOSITORY=$(printf '%s' "$REPOSITORY" | sed -E 's#(https?://)[^@/]+@#\1#')
 
 # --- Tool discovery -------------------------------------------------------------------------
 if [ -z "$AAPT" ]; then

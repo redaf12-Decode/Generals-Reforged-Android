@@ -126,6 +126,44 @@ if [ "$?" -ne 0 ]; then
     failures=$((failures + 1))
 fi
 
+echo "== Workflow security"
+python3 - "$ROOT/.github/workflows" <<'PY'
+import glob
+import os
+import sys
+
+import yaml
+
+problems = []
+for name in ("build-android.yml", "warm-build-cache.yml", "android-test-build.yml"):
+    path = os.path.join(sys.argv[1], name)
+    with open(path, encoding="utf-8") as handle:
+        workflow = yaml.safe_load(handle)
+    name = os.path.basename(path)
+    if "pull_request_target" in (workflow.get("on") or {}):
+        problems.append(f"{name}: uses pull_request_target")
+    for job_name, job in (workflow.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                with_block = step.get("with") or {}
+                if with_block.get("persist-credentials") is not False:
+                    problems.append(f"{name}:{job_name}: checkout persists credentials")
+            run = step.get("run", "")
+            if not isinstance(run, str):
+                continue
+            for marker in ("${{ github.event.inputs", "${{ github.head_ref", "${{ github.event.pull_request"):
+                if marker in run:
+                    problems.append(f"{name}:{job_name}: run block interpolates {marker}")
+if problems:
+    for problem in problems:
+        print("FAIL:", problem, file=sys.stderr)
+    raise SystemExit(1)
+print("  ok   no input interpolation, no pull_request_target, checkouts do not persist credentials")
+PY
+if [ "$?" -ne 0 ]; then
+    failures=$((failures + 1))
+fi
+
 echo "== Native build identity and renderer isolation"
 need "$PACKAGES" 'verify_native_identity' "packaging verifies the native identity section"
 need "$PACKAGES" '.zh_build' "packaging reads the .zh_build section"

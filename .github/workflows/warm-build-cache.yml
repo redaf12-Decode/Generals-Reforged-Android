@@ -76,6 +76,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
 
       - name: Set up Java
         uses: actions/setup-java@v4

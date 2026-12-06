@@ -70,12 +70,16 @@ jobs:
     name: Build the launcher test APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Read through env; a workflow input is never interpolated into a shell command.
+      VARIANT: ${{ github.event.inputs.variant || 'debug' }}
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
+          persist-credentials: false
           submodules: false
 
       - name: Set up Java
@@ -192,7 +196,10 @@ jobs:
         working-directory: android
         run: |
           set -euo pipefail
-          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
+          case "${VARIANT}" in
+            debug|release) ;;
+            *) echo "::error::variant must be debug or release, got '${VARIANT}'"; exit 1 ;;
+          esac
           ./gradlew ":app:assemble${VARIANT^}" --dry-run --no-daemon | tee /tmp/dry-run.txt
           # mergeDebugNativeLibs and stripDebugDebugSymbols are always in AGP's graph; with no
           # jniLibs they are NO-SOURCE and do nothing, which is why the pattern below matches the
@@ -217,7 +224,6 @@ jobs:
         working-directory: android
         run: |
           set -euo pipefail
-          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
           ./gradlew ":app:assemble${VARIANT^}" --no-daemon
           APK="app/build/outputs/apk/${VARIANT}/app-${VARIANT}.apk"
           test -f "${APK}" || { echo "::error::no APK at ${APK}"; exit 1; }
@@ -229,7 +235,6 @@ jobs:
         run: |
           set -euo pipefail
           APK="${APK_PATH}"
-          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
           AAPT2="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt2"
           APKSIGNER="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/apksigner"
           REPORT=artifacts/test-apk-validation.txt
@@ -332,7 +337,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VARIANT="${{ github.event.inputs.variant || 'debug' }}"
           mkdir -p artifacts
           OUT=artifacts/TEST-BUILD.txt
           {
