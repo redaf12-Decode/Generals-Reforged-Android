@@ -241,6 +241,7 @@ jobs:
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       ZH_RENDERER_BACKEND: ${{ matrix.backend }}
+      BACKEND_LOWER: ${{ matrix.backend == 'GLES' && 'gles' || 'vulkan' }}
       BUILD_DIR: ${{ matrix.backend == 'GLES' && 'build-android-gles' || 'build-android' }}
       # Every downstream value comes from the validated setup job, not from raw event inputs.
       ZH_VERSION_NAME: ${{ needs.setup.outputs.version_name }}
