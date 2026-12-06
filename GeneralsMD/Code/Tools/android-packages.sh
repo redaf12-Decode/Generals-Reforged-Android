@@ -187,7 +187,7 @@ elif [[ -f "$GPU_PROBE_SRC" ]]; then
     [[ -n "$GPU_CLANG" ]] || GPU_CLANG=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" \
         -maxdepth 4 -name "aarch64-linux-android*-clang" 2>/dev/null | sort | tail -1)
     [[ -n "$GPU_CLANG" ]] || fail "no aarch64 clang under $ANDROID_NDK_HOME"
-    "$GPU_CLANG" -shared -fPIC -O2 -Wall -Werror \
+    "$GPU_CLANG" -shared -fPIC -O2 -Wall -Werror -Wl,--build-id=sha1 \
         -o "$JNILIBS/libgpuinfo.so" "$GPU_PROBE_SRC" -lvulkan || \
         fail "libgpuinfo.so did not build"
     say "Packaging GPU probe: libgpuinfo.so"
