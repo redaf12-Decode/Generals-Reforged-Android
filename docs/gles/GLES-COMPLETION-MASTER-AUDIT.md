@@ -2006,7 +2006,9 @@ terrainnoise2.pso  the same, then multiply by t3
 ```
 
 The device’s `terrainnoise2` key shows `v:578` (XYZ|DIFFUSE|TEX2), four attributes, a 48-byte
-pixel block and no refusal. That is the correct terrain layout, not a generic model layout.
+pixel block and no refusal. That is the correct terrain layout, not a generic model layout. The
+packed vertex is 32 bytes (position 12, diffuse 4, two UV sets 16); HeightMap’s stream stride is 36,
+so the device attributes use offsets 16 and 24 against a 36-byte stride.
 
 #### 20.8.2 Fixed-function terrain requests
 
@@ -2022,6 +2024,26 @@ fixed-function combiner, and for the skirt/roads/2D paths. The host texcoord sui
 The device capture shows 98 fixed-function/engine variants, including `v:274`, `v:322`, `v:338`,
 `v:578` and `v:594` layouts. No program was refused. The remaining gap is terrain-specific
 end-to-end coverage, not a generator hole.
+
+#### 20.8.3 An empty sampled stage was black, not white
+
+**Class:** D before this pass, B after it. The engine pixel programs name every stage their text
+reads, and `GlesDevice9::Bind_Textures` used to leave an empty stage unbound. GLES samples an
+unbound unit as black; D3D9 samples a stage with no texture as opaque white, which `ffshader`
+already implements for the fixed-function generator. A terrain or water program whose cloud,
+lightmap or noise texture resolved to a null `IDirect3DTexture9` therefore darkened its whole
+output by that stage instead of leaving it unchanged.
+
+The fix creates one 1x1 `GL_RGBA8` white texture on first engine-pixel use, binds it to every
+sampled stage with no texture, and leaves the fixed-function path alone because its generator
+already emits white. `Gles_Sampled_Texture` in `GlesStageBindings.h` names the rule and
+`gles_stage_bindings_test.cpp` pins both branches. The device still reports the condition once as
+an unsupported D3D9 state, so a capture shows whether an empty stage was actually reached.
+
+This does not replace the engine program’s texture: a bound stage keeps its own texture. It is a
+D3D9 parity fallback, not a new renderer. The terrain layout test also now covers the normal-free
+FVF 0x242 (packed 32, stream 36) alongside FVF 0x252 (packed 44), because the device log’s terrain
+key is 0x242 and the old test only asserted the normal-bearing layout.
 
 ### 20.9 Advertised D3D9 capabilities versus the device
 
