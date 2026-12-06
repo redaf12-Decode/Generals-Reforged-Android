@@ -257,7 +257,7 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 | Component | Class | Basis |
 | --- | --- | --- |
 | `GlesResources` | **A/B** | 303 + 89 + 27 host checks; packed target storage, limits, depth/FBO/readback lifetime; device **F**. |
-| `GlesTexture` | **A** | 170 checks; upload and target storage, swizzle, cube/volume container/lock. |
+| `GlesTexture` | **A** | 249 checks; upload and target storage, swizzle, cube/volume container/lock, caps/storage predicate agreement. |
 | `GlesState` | **A** | 151 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
 | `GlesSurfaceCache` | **A** | 34 checks; per-frame surface query and invalidation. |
 | `GlesStageBindings` | **A** | 27 checks; resolve-then-bind contract. |
@@ -1746,7 +1746,7 @@ cost: the program is built once, and the cache answers the other 1,841,993 looku
 | --- | --- | --- |
 | `run_gles_draw_path_cost_test.sh` | **80 checks passed** | constant blocks follow the linked program; sampler key avoids a map walk; stage text 288 → 0.58 ns/draw; lookup 59 → 0.29 ns/draw; attribute disables 7.09 → 3.89 ns/draw; sampler state 8.54 → 2.64 ns/stage |
 | `run_gles_program_cache_test.sh` | **94 checks passed** | 41 key fields; `VertexShader_Key` 503 ns, `CombinerShader_Key` 439 ns, text key + map 1,019 ns, key + hash 133 ns |
-| `run_gles_texture_test.sh` | **170 checks passed** | format table, packed decode, DXT decode, target storage |
+| `run_gles_texture_test.sh` | **249 checks passed** | format table, packed decode, DXT decode, target storage, caps/storage predicate agreement |
 | `run_gles_texcoord_test.sh` | **652 checks passed** | complete FVF/colour/coordinate matrix; 56 generated programs written |
 | `run_gles_effect_fallbacks_test.sh` | **OK** | every effect stub is false/no-op and the classic fallbacks are present |
 
@@ -2128,7 +2128,7 @@ re-derive them.
 | Program key/cache | 94 checks; 41 fields; device 98 builds, 0 refused | no terrain-specific key case | A/B |
 | Fixed-function generator | 652 checks; 56 programs | `glslangValidator` missing in this workspace; no terrain FVF end-to-end | B |
 | Engine shader | 17 programs; relight refusal asserted | only `terrainnoise2` observed on device; flat variants not exercised | B/F |
-| Texture formats | 170 checks; DXT decode; target storage | no terrain asset format audit; DXT2/4 blend semantics | B/C |
+| Texture formats | 249 checks; DXT decode; target storage; caps/storage predicate agreement | no terrain asset format audit; DXT2/4 blend semantics | B/C |
 | Buffers | 116 checks; NOOVERWRITE; range upload | no terrain whole-tile upload test | B |
 | Surface cache | 34 checks; device 18 refreshes | no rotation/resize during terrain play | B/F |
 | Orientation/present | 117/91 checks; device letterbox 10 px | no 90/270 device capture (`surface_rotation=0`) | F |
@@ -2154,6 +2154,62 @@ re-derive them.
 - **Next:** RAW 01 should add the diagnostic category/FVF histogram and the post-warmup GPU error
   sample, then capture a 60-second skirmish profile before any terrain rendering change.
 
+
+## 21. RAW 01 — format-table unification
+
+**Date:** 2026-12-04
+**Scope:** the T11 finding from §20.6.1. This is the first repair after the audit, not a new
+renderer and not a cap increase by guesswork.
+
+### 21.1 Change
+
+`GlesTexture.h`/`GlesTexture.cpp` now expose the two predicates the caps need:
+
+- `Gles_Texture_Format_Supported(format)` — true when `Gles_Texture_Storage_Of` has a storage
+  decision, with S3TC enabled because a driver without S3TC uses the CPU decode rather than a
+  refusal.
+- `Gles_Target_Format_Supported(format)` — true when `Gles_Target_Storage_Of` has a colour-target
+  storage decision.
+
+`PosixD3D9Caps.cpp` now answers `isTextureFormat` and `isRenderTargetFormat` from those predicates.
+The old second switch in the caps file is gone. The caps and the uploader therefore cannot disagree
+about a format again.
+
+The advertised set grows only where the storage table already had a real path:
+
+- textures: `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5`, `X4R4G4B4` are now advertised in
+  addition to the previous set;
+- colour targets: `A8B8G8R8`, `X8B8G8R8`, `A1R5G5B5`, `X1R5G5B5`, `A4R4G4B4`, `X4R4G4B4` are
+  now advertised in addition to the previous three.
+
+Compressed formats remain excluded from `AUTOGENMIPMAP` and from colour targets, and depth formats
+remain outside the colour-target predicate.
+
+### 21.2 Terrain origin typo
+
+`HeightMapRenderObjClass::adjustTerrainLOD`’s `setDrawOrg(getDrawOrgX(), getDrawOrgX())` was corrected
+to `getDrawOrgY()` in both the Zero Hour and Generals trees. In the Zero Hour Android build the line is
+inside `#if 0`, so this is a future-proofing fix with no live frame change. The active base LOD path
+and its missing cloud/light/stretch/half-height flag switch remain the T2 finding; they were not
+changed without a device test.
+
+### 21.3 Verification
+
+| Check | Result |
+| --- | --- |
+| `run_gles_texture_test.sh` | **249 checks passed** (170 existing + 79 new predicate/storage checks) |
+| `run_gles_capabilities_test.sh` | **34 checks passed** |
+| Host syntax check of `PosixD3D9Caps.cpp` with the GLES include set | **exit 0** |
+| Source guard in `run_gles_texture_test.sh` | fails if either caps predicate stops calling the shared storage table |
+| Native Android build | not run in this workspace: `cmake` and the Android NDK are absent; CI must build the APK |
+
+### 21.4 Risk
+
+This is a capability-selection change, not a pixel-path change. The engine may now choose a format
+it previously avoided, so the required evidence is a device build plus a terrain/model/UI frame
+comparison, not just the host predicates. The storage table already accepted every newly advertised
+format; the risk is in engine format selection, which is why the change is class **B** until the
+device run confirms the selected paths.
 
 ## Appendix A — Primary files audited
 

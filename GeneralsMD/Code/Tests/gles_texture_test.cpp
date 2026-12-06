@@ -430,6 +430,50 @@ void test_the_render_target_storage_is_shader_rgba()
                 "an eight-bit luminance format is not a colour attachment either");
 }
 
+void test_the_capability_predicates_match_storage()
+{
+        const D3DFORMAT textures[] = {
+                D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_A8B8G8R8, D3DFMT_X8B8G8R8, D3DFMT_R8G8B8,
+                D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_X1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4,
+                D3DFMT_L8, D3DFMT_A8, D3DFMT_A8L8,
+                D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5,
+        };
+        for (unsigned i = 0; i < sizeof(textures) / sizeof(textures[0]); ++i) {
+                char what[160];
+                Gles_Texture_Storage with_s3tc;
+                Gles_Texture_Storage without_s3tc;
+                std::string refusal;
+                snprintf(what, sizeof(what), "texture format 0x%08x is supported", (unsigned)textures[i]);
+                expect(Gles_Texture_Format_Supported(textures[i]), what);
+                snprintf(what, sizeof(what), "texture format 0x%08x is stored with S3TC", (unsigned)textures[i]);
+                expect(Gles_Texture_Storage_Of(textures[i], true, with_s3tc, refusal), what);
+                snprintf(what, sizeof(what), "texture format 0x%08x is stored without S3TC", (unsigned)textures[i]);
+                expect(Gles_Texture_Storage_Of(textures[i], false, without_s3tc, refusal), what);
+        }
+
+        const D3DFORMAT targets[] = {
+                D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_A8B8G8R8, D3DFMT_X8B8G8R8,
+                D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_X1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4,
+        };
+        for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+                char what[160];
+                Gles_Texture_Storage storage;
+                std::string refusal;
+                snprintf(what, sizeof(what), "render-target format 0x%08x is supported", (unsigned)targets[i]);
+                expect(Gles_Target_Format_Supported(targets[i]), what);
+                snprintf(what, sizeof(what), "render-target format 0x%08x has storage", (unsigned)targets[i]);
+                expect(Gles_Target_Storage_Of(targets[i], storage, refusal), what);
+        }
+
+        expect(!Gles_Texture_Format_Supported(D3DFMT_UNKNOWN), "an unknown texture format is not supported");
+        expect(!Gles_Texture_Format_Supported(D3DFMT_P8), "a palette texture is not supported");
+        expect(!Gles_Texture_Format_Supported(D3DFMT_V8U8), "a bump texture is not supported");
+        expect(!Gles_Target_Format_Supported(D3DFMT_L8), "L8 is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_DXT1), "a compressed texture is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_R8G8B8), "24-bit RGB is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_D16), "a depth format is not a colour target");
+}
+
 void test_the_extension_list()
 {
         const char *list = "GL_EXT_texture_compression_s3tc GL_OES_texture_3D GL_EXT_texture_filter_anisotropic";
@@ -456,6 +500,7 @@ int main()
         test_the_mip_plan_for_non_power_of_two_sizes();
         test_the_dxt_decoder();
         test_the_render_target_storage_is_shader_rgba();
+        test_the_capability_predicates_match_storage();
         test_the_extension_list();
 
         if (g_failures != 0) {

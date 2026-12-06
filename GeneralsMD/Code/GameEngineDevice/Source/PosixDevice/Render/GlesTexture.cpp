@@ -300,6 +300,20 @@ bool Gles_Target_Storage_Of(D3DFORMAT format, Gles_Texture_Storage &storage, std
         }
 }
 
+bool Gles_Texture_Format_Supported(D3DFORMAT format)
+{
+        Gles_Texture_Storage storage;
+        std::string refusal;
+        return Gles_Texture_Storage_Of(format, true, storage, refusal);
+}
+
+bool Gles_Target_Format_Supported(D3DFORMAT format)
+{
+        Gles_Texture_Storage storage;
+        std::string refusal;
+        return Gles_Target_Storage_Of(format, storage, refusal);
+}
+
 bool Gles_Texture_Row_Plan_Of(D3DFORMAT format, unsigned width, unsigned height, unsigned sourcePitch,
         size_t sourceBytes, Gles_Texture_Row_Plan &plan, std::string &refusal)
 {

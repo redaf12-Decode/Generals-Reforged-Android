@@ -19,3 +19,14 @@ CXX=${CXX:-c++}
     "$HERE/gles_texture_test.cpp" "$RENDER/GlesTexture.cpp" "$RENDER/PosixImage.cpp" \
     "$RENDER/PosixPixelCodec.cpp" -o "$OUT/gles_texture_test" || exit 2
 "$OUT/gles_texture_test" || exit 2
+
+# The caps answers and the storage tables must stay one source.  A second switch in
+# PosixD3D9Caps.cpp is how the two drifted apart in the first place.
+grep -q 'Gles_Texture_Format_Supported' "$RENDER/PosixD3D9Caps.cpp" || {
+    echo "FAIL PosixD3D9Caps.cpp does not use Gles_Texture_Format_Supported" >&2
+    exit 2
+}
+grep -q 'Gles_Target_Format_Supported' "$RENDER/PosixD3D9Caps.cpp" || {
+    echo "FAIL PosixD3D9Caps.cpp does not use Gles_Target_Format_Supported" >&2
+    exit 2
+}
