@@ -66,9 +66,6 @@ env:
   BUILD_TOOLS_VERSION: "34.0.0"
   GRADLE_VERSION: "8.9"
   JAVA_VERSION: "17"
-  # Manual runs override these; push/PR runs keep the project's existing defaults.
-  ZH_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
-  ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
   CCACHE_MAXSIZE: 3G
   CCACHE_COMPILERCHECK: content
   # Adaptive parallelism (Tools/build-jobs.sh): auto-detect CPUs and effective memory, cap the
@@ -81,37 +78,64 @@ env:
 jobs:
   # The dispatch input chooses the matrix; push and pull request runs build both backends.
   setup:
-    name: Resolve build matrix
+    name: Validate configuration
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
+      matrix: ${{ steps.config.outputs.matrix }}
+      version_name: ${{ steps.config.outputs.version_name }}
+      version_code: ${{ steps.config.outputs.version_code }}
+      backends: ${{ steps.config.outputs.backends }}
+      android_abi: ${{ steps.config.outputs.android_abi }}
+      android_api: ${{ steps.config.outputs.android_api }}
+      ndk_version: ${{ steps.config.outputs.ndk_version }}
+      build_tools_version: ${{ steps.config.outputs.build_tools_version }}
+      gradle_version: ${{ steps.config.outputs.gradle_version }}
+      source_commit: ${{ steps.config.outputs.source_commit }}
+    env:
+      # Read through env, never interpolated into a shell command, so an input cannot become code.
+      REQUESTED_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
+      REQUESTED_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+      REQUESTED_BACKENDS: ${{ github.event.inputs.backends || 'both' }}
     steps:
-      - name: Validate requested version
+      - name: Validate and normalize configuration
+        id: config
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "${ZH_VERSION_CODE}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::version_code must be a positive integer, got '${ZH_VERSION_CODE}'"
+          version_name=${REQUESTED_VERSION_NAME}
+          version_code=${REQUESTED_VERSION_CODE}
+          backends=${REQUESTED_BACKENDS}
+          if [[ ! "${version_code}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version_code must be a positive integer, got '${version_code}'"
             exit 1
           fi
-          if [[ ! "${ZH_VERSION_NAME}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
-            echo "::error::version_name must be a non-empty version/tag-safe string, got '${ZH_VERSION_NAME}'"
+          if [[ ! "${version_name}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::version_name must be a non-empty version/tag-safe string, got '${version_name}'"
             exit 1
           fi
-          echo "Version name: ${ZH_VERSION_NAME}"
-          echo "Version code: ${ZH_VERSION_CODE}"
-
-      - name: Choose backends
-        id: matrix
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ github.event.inputs.backends || 'both' }}" in
-            vulkan) backends='["VULKAN"]' ;;
-            gles) backends='["GLES"]' ;;
-            both|*) backends='["VULKAN","GLES"]' ;;
+          case "${backends}" in
+            both) matrix='{"backend":["VULKAN","GLES"]}' ;;
+            vulkan) matrix='{"backend":["VULKAN"]}' ;;
+            gles) matrix='{"backend":["GLES"]}' ;;
+            *) echo "::error::backends must be both, vulkan or gles, got '${backends}'"; exit 1 ;;
           esac
-          printf 'matrix={"backend":%s}\n' "${backends}" >> "${GITHUB_OUTPUT}"
+          [[ "${ANDROID_ABI}" == "arm64-v8a" ]] \
+            || { echo "::error::unsupported ABI '${ANDROID_ABI}'"; exit 1; }
+          [[ "${ANDROID_API}" =~ ^[1-9][0-9]*$ ]] \
+            || { echo "::error::invalid Android API '${ANDROID_API}'"; exit 1; }
+          {
+            echo "matrix=${matrix}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "backends=${backends}"
+            echo "android_abi=${ANDROID_ABI}"
+            echo "android_api=${ANDROID_API}"
+            echo "ndk_version=${NDK_VERSION}"
+            echo "build_tools_version=${BUILD_TOOLS_VERSION}"
+            echo "gradle_version=${GRADLE_VERSION}"
+            echo "source_commit=${ZH_SOURCE_COMMIT}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Version: ${version_name} (${version_code}); backends: ${backends}"
 
   # The host tests are backend-independent: they read sources, compile pure logic and run Java
   # classes that have no android.* imports.  Running them once here keeps them off the two long
@@ -210,12 +234,30 @@ jobs:
     env:
       ZH_RENDERER_BACKEND: ${{ matrix.backend }}
       BUILD_DIR: ${{ matrix.backend == 'GLES' && 'build-android-gles' || 'build-android' }}
+      # Every downstream value comes from the validated setup job, not from raw event inputs.
+      ZH_VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+      ZH_VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+      ANDROID_ABI: ${{ needs.setup.outputs.android_abi }}
+      ANDROID_API: ${{ needs.setup.outputs.android_api }}
+      NDK_VERSION: ${{ needs.setup.outputs.ndk_version }}
+      BUILD_TOOLS_VERSION: ${{ needs.setup.outputs.build_tools_version }}
+      GRADLE_VERSION: ${{ needs.setup.outputs.gradle_version }}
+      ZH_SOURCE_COMMIT: ${{ needs.setup.outputs.source_commit }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: false
+
+      - name: Verify the checkout is the run's commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${ZH_SOURCE_COMMIT}" || {
+            echo "::error::the checkout is not at ${ZH_SOURCE_COMMIT}; both matrix legs must build the same source"
+            exit 1
+          }
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -530,7 +572,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [setup, build]
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -547,8 +589,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ github.event.inputs.version_name }}
-          VERSION_CODE: ${{ github.event.inputs.version_code }}
+          VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+          VERSION_CODE: ${{ needs.setup.outputs.version_code }}
         run: |
           set -euo pipefail
           TAG="v${VERSION_NAME}"

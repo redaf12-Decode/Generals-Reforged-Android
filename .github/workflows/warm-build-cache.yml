@@ -47,12 +47,15 @@ jobs:
       - name: Choose backends
         id: matrix
         shell: bash
+        env:
+          REQUESTED_BACKENDS: ${{ github.event.inputs.backends || 'both' }}
         run: |
           set -euo pipefail
-          case "${{ github.event.inputs.backends || 'both' }}" in
+          case "${REQUESTED_BACKENDS}" in
             vulkan) backends='["VULKAN"]' ;;
             gles) backends='["GLES"]' ;;
-            both|*) backends='["VULKAN","GLES"]' ;;
+            both) backends='["VULKAN","GLES"]' ;;
+            *) echo "::error::backends must be both, vulkan or gles, got '${REQUESTED_BACKENDS}'"; exit 1 ;;
           esac
           printf 'matrix={"backend":%s}\n' "${backends}" >> "${GITHUB_OUTPUT}"
 
