@@ -439,20 +439,24 @@ jobs:
             --out "${GITHUB_WORKSPACE}/artifacts" \
             2>&1 | tee "logs/apk-package-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
 
-      - name: Verify offline dependency resolution
+      - name: Verify offline dependency resolution and Kotlin compilation
         shell: bash
         run: |
           set -euo pipefail
           # The packaging step resolved every Kotlin and Compose artifact, so the Gradle home this
           # job restored now holds them.  Resolving again with --offline proves the cache is
           # complete: a later run needs the network only for what changed since the last one.
+          # One daemon serves both invocations and is stopped on every exit path, so the two
+          # validations do not each pay a JVM start; --offline and the dependency assertions are
+          # unchanged, and a failing command still fails the step.
           LOG="${GITHUB_WORKSPACE}/logs/gradle-offline-dependencies.log"
           cd "${GITHUB_WORKSPACE}/android"
-          ./gradlew --offline --no-daemon --console=plain \
+          trap './gradlew --stop >/dev/null 2>&1 || true' EXIT
+          ./gradlew --offline --console=plain \
             :app:dependencies --configuration releaseRuntimeClasspath > "${LOG}"
           grep -q "androidx.compose.material3:material3" "${LOG}"
           grep -q "org.jetbrains.kotlin:kotlin-stdlib" "${LOG}"
-          ./gradlew --offline --no-daemon --console=plain :app:compileReleaseKotlin
+          ./gradlew --offline --console=plain :app:compileReleaseKotlin
           echo "Offline resolution OK: release runtime classpath and Kotlin compilation"
 
       - name: Validate ${{ matrix.backend }} APK, ABI and runtime dependencies
