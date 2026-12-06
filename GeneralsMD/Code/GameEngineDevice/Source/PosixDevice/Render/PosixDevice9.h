@@ -260,7 +260,12 @@ public:
 	void Set_Headlights(const float *lights, unsigned count, const float gain[3]);
 	void Set_Blast_Lights(const float *lights, unsigned count);
 	bool Lights_Per_Pixel();
-	void Set_Hemi_Ambient(bool enabled) { HemiAmbient = enabled; Touch_Constants(); }
+	void Set_Hemi_Ambient(bool enabled) {
+		if (HemiAmbient != enabled) {
+			HemiAmbient = enabled;
+			Touch_Constants();
+		}
+	}
 	/// Bumped by every setter that feeds Build_Constants.  The GLES device uses it to build
 	/// the fixed-function blocks once for a run of draws that changed none of their inputs.
 	void Touch_Constants() { ++ConstantsSerial; }

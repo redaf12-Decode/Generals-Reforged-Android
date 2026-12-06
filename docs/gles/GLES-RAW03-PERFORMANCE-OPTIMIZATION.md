@@ -101,6 +101,11 @@ program that declares the other half still builds it.
 | `Set_Hemi_Ambient` | `PosixDevice9.h` |
 | `Begin_Sun_Shadow` / `End_Sun_Shadow` | `PosixDevice9SunShadow.cpp` |
 
+A setter that is handed the value it already holds does not bump the serial. `DX8Wrapper` defers
+world and view transforms and can re-issue the same matrix on a later draw; without the comparison
+the memo would be invalidated by a no-op and the terrain run would rebuild every tile anyway. The
+comparison changes no stored value: it only avoids counting a write that wrote nothing.
+
 `GlesDevice9::Make_Constant_Buffers` and `GlesDevice9::Reset` call `ConstantMemo.Invalidate()`,
 because a new constant store or a reset can rewrite the inputs behind the setters. A context loss
 goes through the same path.

@@ -810,8 +810,10 @@ RenderResult PosixDevice9::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMA
 	if ((unsigned int)state >= TRANSFORM_COUNT || matrix == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	Transforms[state] = *matrix;
-	Touch_Constants();
+	if (memcmp(&Transforms[state], matrix, sizeof(D3DMATRIX)) != 0) {
+		Transforms[state] = *matrix;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
@@ -829,8 +831,12 @@ RenderResult PosixDevice9::SetViewport(const D3DVIEWPORT9 *viewport)
 	if (viewport == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	Viewport = *viewport;
-	Touch_Constants();
+	if (Viewport.X != viewport->X || Viewport.Y != viewport->Y
+			|| Viewport.Width != viewport->Width || Viewport.Height != viewport->Height
+			|| Viewport.MinZ != viewport->MinZ || Viewport.MaxZ != viewport->MaxZ) {
+		Viewport = *viewport;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
@@ -866,8 +872,10 @@ RenderResult PosixDevice9::SetMaterial(const D3DMATERIAL9 *material)
 	if (material == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	Material = *material;
-	Touch_Constants();
+	if (memcmp(&Material, material, sizeof(D3DMATERIAL9)) != 0) {
+		Material = *material;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
@@ -876,8 +884,10 @@ RenderResult PosixDevice9::SetLight(RenderUInt32 index, const D3DLIGHT9 *light)
 	if (index >= LIGHT_COUNT || light == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
-	Lights[index] = *light;
-	Touch_Constants();
+	if (memcmp(&Lights[index], light, sizeof(D3DLIGHT9)) != 0) {
+		Lights[index] = *light;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
@@ -886,8 +896,11 @@ RenderResult PosixDevice9::LightEnable(RenderUInt32 index, int enable)
 	if (index >= LIGHT_COUNT) {
 		return D3DERR_INVALIDCALL;
 	}
-	LightsEnabled[index] = enable != 0;
-	Touch_Constants();
+	const bool enabled = enable != 0;
+	if (LightsEnabled[index] != enabled) {
+		LightsEnabled[index] = enabled;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
@@ -905,8 +918,10 @@ RenderResult PosixDevice9::SetRenderState(D3DRENDERSTATETYPE state, RenderUInt32
 	if ((unsigned int)state >= RENDER_STATE_COUNT) {
 		return D3DERR_INVALIDCALL;
 	}
-	RenderStates[state] = value;
-	Touch_Constants();
+	if (RenderStates[state] != value) {
+		RenderStates[state] = value;
+		Touch_Constants();
+	}
 	return D3D_OK;
 }
 
