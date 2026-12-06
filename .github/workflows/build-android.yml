@@ -174,7 +174,9 @@ jobs:
         with:
           name: Android-host-test-logs
           path: logs/
-          retention-days: 7
+          # Failure logs matter more than a passing run's; five days is enough to investigate a
+          # regression without keeping every green run's output for a week.
+          retention-days: 5
           if-no-files-found: ignore
 
   build:
@@ -673,7 +675,9 @@ jobs:
           path: |
             artifacts/libgenerals-unstripped.so
             artifacts/libgenerals-unstripped.sha256
-          retention-days: 14
+          # Kept for crash investigation. Seven days covers the useful window after a release
+          # without retaining large unstripped binaries for two weeks.
+          retention-days: 7
           if-no-files-found: warn
 
       # Both legs produce ZeroHourReforged.apk.  A release merges the two artifacts into one
@@ -693,7 +697,9 @@ jobs:
         with:
           name: ZeroHourReforged-${{ matrix.backend }}-arm64-v8a
           path: artifacts/ZeroHourReforged-${{ matrix.backend }}.apk
-          retention-days: 14
+          # The release job consumes this within the same run; seven days is ample for a manual
+          # download after the run while halving the repository's artifact storage.
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload ${{ matrix.backend }} validation report
@@ -701,8 +707,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Android-${{ matrix.backend }}-build-validation-report
-          path: artifacts/validation_report-*.txt
-          retention-days: 14
+          path: artifacts/validation_report-*
+          retention-days: 7
 
       - name: Upload ${{ matrix.backend }} build logs
         if: always()
@@ -710,7 +716,9 @@ jobs:
         with:
           name: Android-${{ matrix.backend }}-build-logs
           path: logs/
-          retention-days: 7
+          # Uploaded with if: always(), so a failed configuration, compile, link, package or
+          # validation leaves its log behind. Temporary APK extraction dirs are not under logs/.
+          retention-days: 5
           if-no-files-found: ignore
 
   release:
