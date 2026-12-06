@@ -74,6 +74,9 @@ env:
   # Adaptive parallelism (Tools/build-jobs.sh): auto-detect CPUs and effective memory, cap the
   # result, and let ZH_BUILD_JOBS override it after validation.
   ZH_BUILD_JOBS_MAX: "16"
+  # 0 keeps normal builds readable; set 1 (workflow_dispatch has no input for it, so edit the
+  # workflow or export it in a local run) to see every compiler and linker command line.
+  ZH_BUILD_VERBOSE: "0"
 
 jobs:
   # The dispatch input chooses the matrix; push and pull request runs build both backends.
@@ -281,14 +284,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
+          LOG="logs/native-build-${BACKEND_LOWER}.log"
           # zh_overlay stages the fork's own Data/ and Art/ (Tools/stage-overlay.sh); the APK
           # carries it in assets/Assets, and the game reads it through PosixPath_Set_Overlays.
-          cmake --build "${BUILD_DIR}" \
-            --target generals zh_overlay \
-            --config Release \
-            --parallel "${ZH_BUILD_JOBS}" \
-            --verbose \
-            2>&1 | tee "logs/native-build-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+          CMAKE_ARGS=(
+            --build "${BUILD_DIR}"
+            --target generals zh_overlay
+            --config Release
+            --parallel "${ZH_BUILD_JOBS}"
+          )
+          # --verbose prints every command line. It is diagnostic only: warnings, errors and
+          # CMake configuration failures are printed either way, and pipefail keeps tee from
+          # turning a failed build into a successful one.
+          if [ "${ZH_BUILD_VERBOSE}" = "1" ]; then
+            CMAKE_ARGS+=(--verbose)
+            echo "Native build verbosity: verbose (ZH_BUILD_VERBOSE=1)"
+          else
+            echo "Native build verbosity: normal (set ZH_BUILD_VERBOSE=1 for command lines)"
+          fi
+          cmake "${CMAKE_ARGS[@]}" 2>&1 | tee "${LOG}"
+          if [ "${ZH_BUILD_VERBOSE}" != "1" ]; then
+            echo "Last native build lines:"
+            tail -n 15 "${LOG}"
+          fi
 
       - name: Verify ${{ matrix.backend }} native ELF output
         shell: bash

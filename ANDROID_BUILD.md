@@ -112,7 +112,9 @@ fork's whole overlay, Art included, and the native libraries are stripped first)
 | `ANDROID_NDK_HOME` | (required) | Path to Android NDK |
 | `ANDROID_HOME` | (required) | Path to Android SDK |
 | `BUILD` | `build-android` | Build directory |
-| `ZH_BUILD_JOBS` | auto | Parallel build jobs |
+| `ZH_BUILD_JOBS` | auto | Parallel build jobs. `auto` uses the CPU count and effective memory (cgroup limit first); an explicit positive integer is validated and capped. |
+| `ZH_BUILD_JOBS_MAX` | `16` | Upper bound applied to the calculated or overridden job count |
+| `ZH_BUILD_VERBOSE` | `0` | `1` prints every native compiler and linker command line; normal builds print warnings and errors only |
 
 ## Running on Device/Emulator
 
