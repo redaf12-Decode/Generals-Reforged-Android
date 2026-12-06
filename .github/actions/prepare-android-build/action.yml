@@ -141,15 +141,19 @@ runs:
         test -f GeneralsMD/Code/Libraries/Source/miniaudio/miniaudio.c
         test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
 
+    # The key is renderer-specific on purpose: a GLES object compiled from the same source is not
+    # interchangeable with a Vulkan one, and the release/cxx17 component invalidates objects built
+    # under different flags.  ccache itself also hashes the command line and compiler content, so a
+    # cache entry restored across a flag change is a miss rather than a wrong object.
     - name: Restore compiler cache
       id: ccache-cache
       if: inputs.with-ccache == 'true'
       uses: actions/cache@v4
       with:
         path: ~/.cache/ccache
-        key: ccache-android-${{ inputs.renderer-backend }}-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
+        key: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
         restore-keys: |
-          ccache-android-${{ inputs.renderer-backend }}-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-
+          ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-
 
     - name: Prepare compiler cache
       if: inputs.with-ccache == 'true'
@@ -160,10 +164,36 @@ runs:
         export CCACHE_MAXSIZE="${{ inputs.ccache-max-size }}"
         export CCACHE_COMPILERCHECK=content
         mkdir -p "${CCACHE_DIR}"
+        echo "ccache cache-hit: ${{ steps.ccache-cache.outputs.cache-hit }}"
+        echo "ccache key prefix: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}"
         ccache --version
         ccache --show-config
+        ccache --show-stats
         {
           echo "CCACHE_DIR=${CCACHE_DIR}"
           echo "CCACHE_MAXSIZE=${CCACHE_MAXSIZE}"
           echo "CCACHE_COMPILERCHECK=${CCACHE_COMPILERCHECK}"
         } >> "${GITHUB_ENV}"
+
+    # A cache hit only means "these objects may be reused"; the build still has to compile and link,
+    # and the workflow separately verifies the commit and renderer identity of the output.  This
+    # records the toolchain and every cache decision so a surprising build can be explained.
+    - name: Report toolchain and cache identity
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "Renderer: ${{ inputs.renderer-backend }}"
+        echo "ABI: ${{ inputs.android-abi }} API: ${{ inputs.android-api }} NDK: ${{ inputs.ndk-version }}"
+        echo "SDK cache hit: ${{ steps.sdk-cache.outputs.cache-hit }}"
+        echo "Vendor cache hit: ${{ steps.vendor-cache.outputs.cache-hit }}"
+        echo "Ccache hit: ${{ steps.ccache-cache.outputs.cache-hit }}"
+        CLANG="${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${{ inputs.android-api }}-clang"
+        if [ -x "${CLANG}" ]; then
+          echo "Compiler: $("${CLANG}" --version | head -n 1)"
+          echo "Compiler target: $("${CLANG}" -dumpmachine)"
+        else
+          echo "Compiler: NDK not installed in this job (with-sdk=false)"
+        fi
+        if [ "${{ inputs.with-ccache }}" = "true" ]; then
+          ccache --show-stats | sed 's/^/ccache: /'
+        fi
