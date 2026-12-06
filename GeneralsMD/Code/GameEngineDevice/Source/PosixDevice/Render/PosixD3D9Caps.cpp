@@ -35,7 +35,9 @@
 #include "PosixDevice9.h"
 #include "PosixD3D9Caps.h"
 #include "PosixResources9.h"
+#ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesTexture.h"
+#endif
 
 #include <string.h>
 
