@@ -585,30 +585,66 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Both downloads use the current run's artifacts.  The APK and its validation report are
+      # paired below by backend, so a release cannot publish an APK that this run did not validate.
       - name: Download the built APKs
         uses: actions/download-artifact@v4
         with:
           pattern: ZeroHourReforged-*-arm64-v8a
-          path: release
+          path: release/apk
           merge-multiple: true
 
-      - name: Create the release without replacing anything
+      - name: Download the APK validation reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Android-*-build-validation-report
+          path: release/validation
+          merge-multiple: true
+
+      - name: Verify validated APKs and create the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ needs.setup.outputs.version_name }}
           VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+          BACKENDS: ${{ needs.setup.outputs.backends }}
+          SOURCE_COMMIT: ${{ needs.setup.outputs.source_commit }}
         run: |
           set -euo pipefail
           mkdir -p logs/release
           exec > >(tee -a logs/release/publish.log) 2>&1
           trap 'rm -f "${NOTES:-}"' EXIT
           TAG="v${VERSION_NAME}"
-          APKS=(release/*.apk)
-          if [[ "${#APKS[@]}" -eq 0 || ! -s "${APKS[0]}" ]]; then
-            echo "::error::no APK artifacts were downloaded"
-            exit 1
-          fi
+          case "${BACKENDS}" in
+            both) EXPECTED=(VULKAN GLES) ;;
+            vulkan) EXPECTED=(VULKAN) ;;
+            gles) EXPECTED=(GLES) ;;
+            *) echo "::error::unexpected backend selection '${BACKENDS}'"; exit 1 ;;
+          esac
+
+          APKS=()
+          for backend in "${EXPECTED[@]}"; do
+            lower=$(echo "${backend}" | tr '[:upper:]' '[:lower:]')
+            apk="release/apk/ZeroHourReforged-${backend}.apk"
+            report="release/validation/validation_report-${lower}.json"
+            [ -s "${apk}" ] || { echo "::error::missing APK artifact ${apk}"; exit 1; }
+            [ -s "${report}" ] || { echo "::error::missing validation report ${report}"; exit 1; }
+            python3 GeneralsMD/Code/Tools/verify-release-artifacts.py \
+              --report "${report}" --apk "${apk}" --backend "${backend}" \
+              --commit "${SOURCE_COMMIT}" --version-name "${VERSION_NAME}" \
+              --version-code "${VERSION_CODE}"
+            APKS+=("${apk}")
+          done
+
+          # Reject an APK from an unexpected backend, a stale artifact, or a partial download.
+          for apk in release/apk/*.apk; do
+            [ -e "${apk}" ] || continue
+            keep=0
+            for expected in "${APKS[@]}"; do
+              [ "${apk}" = "${expected}" ] && keep=1
+            done
+            [ "${keep}" -eq 1 ] || { echo "::error::unexpected APK artifact ${apk}"; exit 1; }
+          done
 
           # A release is immutable here: an existing tag or release is an error, never silently
           # overwritten with a different build.
@@ -627,7 +663,7 @@ jobs:
             echo
             echo "- Version name: ${VERSION_NAME}"
             echo "- Version code: ${VERSION_CODE}"
-            echo "- Source commit: ${GITHUB_SHA}"
+            echo "- Source commit: ${SOURCE_COMMIT}"
             echo "- Branch: ${GITHUB_REF_NAME}"
             echo
             echo "Install the APK that matches your device. Both APKs target arm64-v8a Android 14"
@@ -635,7 +671,7 @@ jobs:
             echo "driver does not provide the Vulkan features the renderer needs."
             echo
             for apk in "${APKS[@]}"; do
-              echo "- $(basename "${apk}"): $(sha256sum "${apk}" | awk '{print $1}')"
+              echo "- $(basename "${apk}"): $(sha256sum "${apk}" | awk '{print $1}') (static APK validation passed)"
             done
             echo
             echo "The APK is signed with the project's debug key; it is a sideload build, not a"
@@ -644,10 +680,10 @@ jobs:
 
           gh release create "${TAG}" "${APKS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
+            --target "${SOURCE_COMMIT}" \
             --title "Zero Hour Reforged ${VERSION_NAME}" \
             --notes-file "${NOTES}"
-          echo "Published ${TAG}"
+          echo "Published ${TAG} from ${SOURCE_COMMIT}"
 
       - name: Upload release logs
         if: always()
