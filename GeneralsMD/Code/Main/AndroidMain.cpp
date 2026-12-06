@@ -106,8 +106,9 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
 // Build identity, in a dedicated allocated section rather than as incidental bytes in .rodata.
-// CI reads it with `llvm-readelf -p .zh_build` and compares the exact commit and renderer lines;
-// the section survives symbol stripping because it is allocated and the symbol is exported.
+// CI reads it with `llvm-readelf -p .zh_build` and compares the exact commit and renderer lines.
+// `retain` is what keeps the section through the linker's --gc-sections pass: `used` alone only
+// stops the compiler from dropping the variable.
 #ifndef ZH_BUILD_COMMIT
 #define ZH_BUILD_COMMIT "unknown"
 #endif
@@ -115,7 +116,7 @@
 #define ZH_BUILD_RENDERER "unknown"
 #endif
 extern "C" {
-__attribute__((used, visibility("default"), section(".zh_build")))
+__attribute__((used, retain, section(".zh_build")))
 const char ZH_BuildMetadata[] =
     "zh-build-metadata\n"
     "zh-commit=" ZH_BUILD_COMMIT "\n"
