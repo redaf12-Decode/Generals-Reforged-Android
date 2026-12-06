@@ -49,12 +49,28 @@ namespace {
 
 bool isTextureFormat( D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
 	return Gles_Texture_Format_Supported( format );
+#else
+	switch (format)
+	{
+		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_R5G6B5: case D3DFMT_A1R5G5B5: case D3DFMT_A4R4G4B4:
+		case D3DFMT_L8: case D3DFMT_A8: case D3DFMT_A8L8:
+		case D3DFMT_DXT1: case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5:
+			return true;
+		default:
+			return false;
+	}
+#endif
 }
 
 bool isRenderTargetFormat( D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
 	return Gles_Target_Format_Supported( format );
+#else
+	return format == D3DFMT_A8R8G8B8 || format == D3DFMT_X8R8G8B8 || format == D3DFMT_R5G6B5;
+#endif
 }
 
 bool isDepthFormat( D3DFORMAT format )
