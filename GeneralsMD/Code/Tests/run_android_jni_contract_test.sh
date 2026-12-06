@@ -118,7 +118,7 @@ need(cmake_text, "git -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse HEAD",
 
 packages_text = read(packages)
 for needle in ("SOURCE_COMMIT", "elf_build_id=", "build_sha256=", "packaged_sha256=",
-               "grep -aq \"$SOURCE_COMMIT\" \"$GAME_LIB\"",
+               "verify_native_identity", ".zh_build",
                "PACKAGED_BUILD_ID", "hash_file \"$VERIFY_TMP/libgenerals.so\""):
     need(packages_text, needle, "android-packages.sh does not verify " + needle)
 
@@ -127,8 +127,8 @@ top = text.split("jobs:", 1)[0]
 need(top, "ZH_SOURCE_COMMIT: ${{ github.sha }}",
      "the unified workflow does not set ZH_SOURCE_COMMIT before CMake configure")
 need(text, "libgenerals-unstripped.so", "the unified workflow does not preserve the unstripped library")
-need(text, "commit=${GITHUB_SHA}", "the unified workflow does not verify the packaged commit")
-need(text, "elf_build_id=", "the unified workflow does not verify the packaged ELF build ID")
+need(text, "validate-android-apk.sh", "the unified workflow does not run the APK validator")
+need(text, "--commit \"${GITHUB_SHA}\"", "the unified workflow does not pass the source commit to validation")
 
 print("OK both SDL activities share the JNI contract and the probe reaches GRAPHICS_PROBE safely")
 print("OK the native build commit, ELF build ID and packaged library are independently verified")
