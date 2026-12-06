@@ -47,6 +47,17 @@ on:
 permissions:
   contents: read
 
+# One group per workflow and Git reference.  A push that supersedes an earlier push to the same
+# branch cancels the obsolete run instead of paying for two full matrix builds; a different branch
+# has a different group, so its runs never cancel this one.  Manual dispatch is excluded from
+# cancel-in-progress: an operator who started a run should not lose it to an unrelated push, and a
+# release that was explicitly requested must not be cancelled by a newer commit.  The group is
+# deliberately not per matrix leg: cancelling a superseded run must cancel the complete run
+# (Vulkan and GLES together), never one leg leaving its sibling to finish against stale inputs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 env:
   ANDROID_ABI: arm64-v8a
   ZH_SOURCE_COMMIT: ${{ github.sha }}
