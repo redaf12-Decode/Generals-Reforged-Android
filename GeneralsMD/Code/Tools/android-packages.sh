@@ -212,7 +212,7 @@ STRINGS="$NDK_TOOL_BIN/llvm-strings"
 native_metadata_field() {
     local lib=$1 key=$2
     if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
-        "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=//p" | head -1
+        "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=\([^.]*\).*/\1/p" | head -1
     else
         "$STRINGS" "$lib" 2>/dev/null | sed -n "s/^${key}=//p" | head -1
     fi

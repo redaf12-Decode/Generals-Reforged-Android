@@ -118,9 +118,9 @@
 extern "C" {
 __attribute__((used, retain, section(".zh_build")))
 const char ZH_BuildMetadata[] =
-    "zh-build-metadata\n"
-    "zh-commit=" ZH_BUILD_COMMIT "\n"
-    "zh-renderer=" ZH_BUILD_RENDERER "\n";
+    "zh-build-metadata\0"
+    "zh-commit=" ZH_BUILD_COMMIT "\0"
+    "zh-renderer=" ZH_BUILD_RENDERER "\0";
 }
 
 /** Appends a line to the app-private crash.log, which the launcher can show without adb. */

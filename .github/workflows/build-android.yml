@@ -384,8 +384,8 @@ jobs:
 
           echo "Native game library: ${GAME_LIB}"
           # The commit and renderer live in an explicit .zh_build section, not as incidental bytes.
-          NATIVE_COMMIT=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-commit=//p' | head -1)
-          NATIVE_RENDERER=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-renderer=//p' | head -1)
+          NATIVE_COMMIT=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-commit=\([0-9a-f]\{40\}\).*/\1/p' | head -1)
+          NATIVE_RENDERER=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-renderer=\([A-Za-z]*\).*/\1/p' | head -1)
           if [[ "${NATIVE_COMMIT}" != "${GITHUB_SHA}" ]]; then
             echo "::error::libgenerals.so does not carry zh-commit=${GITHUB_SHA} (found '${NATIVE_COMMIT:-none}'); the build tree is stale"
             exit 1
