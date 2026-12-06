@@ -636,7 +636,17 @@ say "Native build: commit=$SOURCE_COMMIT elf_build_id=$ELF_BUILD_ID"
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
 # stop the APK rather than ship a screen whose rules are broken.
 say "Running the launcher's host tests..."
-./gradlew testReleaseUnitTest --no-daemon || fail "The launcher's host tests failed"
+# Robolectric fetches its android-all runtime from Maven on first use; a transient network
+# failure must not fail an otherwise valid APK. A real assertion fails both attempts.
+test_attempt=1
+until ./gradlew testReleaseUnitTest --no-daemon; do
+    if (( test_attempt >= 2 )); then
+        fail "The launcher's host tests failed"
+    fi
+    say "  launcher host tests failed (attempt ${test_attempt}); retrying once"
+    test_attempt=$((test_attempt + 1))
+    sleep 10
+done
 
 say "Building APK with Gradle..."
 ./gradlew assembleRelease --no-daemon || fail "Gradle build failed"
