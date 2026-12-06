@@ -141,6 +141,18 @@ runs:
         test -f GeneralsMD/Code/Libraries/Source/miniaudio/miniaudio.c
         test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
 
+    # The vendor cache holds the whole Libraries/Source tree, including the tracked WWVegas engine
+    # sources.  A cache hit from before an engine edit would otherwise restore the old WW3D2 files
+    # over the checked-out commit; the shader tests then read yesterday's source and fail on code
+    # that is already fixed.  The cache is only for downloaded dependencies, so put every tracked
+    # file under it back to the commit that is actually being built.
+    - name: Restore tracked engine sources after vendor cache
+      if: inputs.with-vendor == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        git checkout -- GeneralsMD/Code/Libraries/Source/WWVegas
+
     # The key is renderer-specific on purpose: a GLES object compiled from the same source is not
     # interchangeable with a Vulkan one, and the release/cxx17 component invalidates objects built
     # under different flags.  ccache itself also hashes the command line and compiler content, so a
