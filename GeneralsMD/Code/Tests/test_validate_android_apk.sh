@@ -164,9 +164,10 @@ make_fixture "$TMP/gles" GLES
 expect_result "GLES baseline" 0 "$TMP/gles" GLES
 expect_report_status "GLES baseline" "$TMP/gles/report.json" pass
 
-# The .zh_build section is the preferred source, but the exact-string fallback must also work.
+# Incidental strings are not build identity: without the explicit .zh_build section the
+# validator must reject the APK even when the right bytes appear somewhere in the file.
 make_fixture "$TMP/no-section" VULKAN MUT_MISSING_SECTION=1
-expect_result "metadata string fallback" 0 "$TMP/no-section" VULKAN
+expect_result "incidental metadata strings are rejected" 1 "$TMP/no-section" VULKAN
 
 echo "== Negative fixtures"
 mkdir -p "$TMP/missing-apk/apk" "$TMP/missing-apk/build"

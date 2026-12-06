@@ -527,7 +527,7 @@ fi
 # The native identity is an explicit .zh_build section (or the exact zh-commit=/zh-renderer=
 # strings if a toolchain stripped the section), never an incidental occurrence of the SHA.
 verify_native_metadata() {
-    local lib=$1 commit_line renderer_line
+    local lib=$1 commit_line="" renderer_line=""
     if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
         commit_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-commit=[^.]*\).*/\1/p' | head -1)
         renderer_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-renderer=[^.]*\).*/\1/p' | head -1)
