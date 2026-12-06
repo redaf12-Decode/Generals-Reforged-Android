@@ -211,20 +211,18 @@ STRINGS="$NDK_TOOL_BIN/llvm-strings"
 # toolchain stripped the section, and still require the exact "key=value" line.
 native_metadata_field() {
     local lib=$1 key=$2
-    if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
-        "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=\([^.]*\).*/\1/p" | head -1
-    else
-        "$STRINGS" "$lib" 2>/dev/null | sed -n "s/^${key}=//p" | head -1
-    fi
+    "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build' \
+        || fail "$lib has no .zh_build metadata section; the build tree is stale"
+    "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=\([^.]*\).*/\1/p" | head -1
 }
 
 verify_native_identity() {
     local lib=$1 commit renderer
     commit=$(native_metadata_field "$lib" zh-commit)
     renderer=$(native_metadata_field "$lib" zh-renderer)
-    [[ "$commit" == "$SOURCE_COMMIT" ]] \
-        || fail "$lib does not carry source commit $SOURCE_COMMIT (found '${commit:-none}'); the build tree is stale or the metadata section is missing"
-    [[ "$renderer" == "$ZH_RENDERER_BACKEND" ]] \
+    [[ "${commit,,}" == "${SOURCE_COMMIT,,}" ]] \
+        || fail "$lib does not carry source commit $SOURCE_COMMIT (found '${commit:-none}'); the build tree is stale"
+    [[ "${renderer,,}" == "${ZH_RENDERER_BACKEND,,}" ]] \
         || fail "$lib names renderer '${renderer:-none}', not $ZH_RENDERER_BACKEND"
     say "Native identity: $(basename "$lib") commit=$commit renderer=$renderer"
 }

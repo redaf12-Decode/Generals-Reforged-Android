@@ -391,7 +391,7 @@ jobs:
             echo "::error::libgenerals.so does not carry zh-commit=${GITHUB_SHA} (found '${NATIVE_COMMIT:-none}'); the build tree is stale"
             exit 1
           fi
-          if [[ "${NATIVE_RENDERER}" != "${ZH_RENDERER_BACKEND}" ]]; then
+          if [[ "${NATIVE_RENDERER,,}" != "${ZH_RENDERER_BACKEND,,}" ]]; then
             echo "::error::libgenerals.so names renderer '${NATIVE_RENDERER:-none}', not ${ZH_RENDERER_BACKEND}"
             exit 1
           fi

@@ -531,14 +531,11 @@ verify_native_metadata() {
     if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
         commit_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-commit=[^.]*\).*/\1/p' | head -1)
         renderer_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-renderer=[^.]*\).*/\1/p' | head -1)
-    elif [ -n "$STRINGS" ] && [ -x "$STRINGS" ]; then
-        commit_line=$("$STRINGS" "$lib" 2>/dev/null | grep -m1 '^zh-commit=' || true)
-        renderer_line=$("$STRINGS" "$lib" 2>/dev/null | grep -m1 '^zh-renderer=' || true)
     fi
-    [ "$commit_line" = "zh-commit=${COMMIT}" ] \
+    [ "${commit_line#zh-commit=}" = "$COMMIT" ] || [ "${commit_line#zh-commit=}" = "${COMMIT,,}" ] \
         && pass_check "$(basename "$lib") carries explicit zh-commit metadata" \
         || fail_check "$(basename "$lib") does not carry zh-commit=${COMMIT} (found '${commit_line:-none}')"
-    [ "$renderer_line" = "zh-renderer=${BACKEND}" ] \
+    [ "${renderer_line#zh-renderer=}" = "$BACKEND" ] || [ "${renderer_line#zh-renderer=}" = "${BACKEND,,}" ] \
         && pass_check "$(basename "$lib") carries explicit zh-renderer=${BACKEND} metadata" \
         || fail_check "$(basename "$lib") does not carry zh-renderer=${BACKEND} (found '${renderer_line:-none}')"
 }
