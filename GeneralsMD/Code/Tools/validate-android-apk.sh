@@ -63,6 +63,7 @@ AAPT=""
 READELF=""
 NM=""
 STRINGS=""
+OBJCOPY=""
 THEMES_SCRIPT="$TOOLS_DIR/verify-android-themes.py"
 LIBS_VERIFIER="$TOOLS_DIR/verify-android-libs.sh"
 GLES_VERIFIER="$ROOT/Tools/android-verify-gles-elf.sh"
@@ -212,6 +213,10 @@ if [ -z "$READELF" ] || [ -z "$NM" ]; then
     [ -z "$READELF" ] && READELF="${TOOL_BIN:+$TOOL_BIN/llvm-readelf}"
     [ -z "$NM" ] && NM="${TOOL_BIN:+$TOOL_BIN/llvm-nm}"
     [ -z "$STRINGS" ] && STRINGS="${TOOL_BIN:+$TOOL_BIN/llvm-strings}"
+    if [ -z "$OBJCOPY" ] && [ -n "$READELF" ]; then
+        candidate="${READELF%/*}/llvm-objcopy"
+        [ -x "$candidate" ] && OBJCOPY="$candidate"
+    fi
 fi
 [ -n "$READELF" ] && [ -x "$READELF" ] || die "llvm-readelf not found; pass --readelf or --ndk-home"
 [ -n "$NM" ] && [ -x "$NM" ] || die "llvm-nm not found; pass --nm or --ndk-home"
@@ -527,8 +532,16 @@ fi
 # The native identity is an explicit .zh_build section (or the exact zh-commit=/zh-renderer=
 # strings if a toolchain stripped the section), never an incidental occurrence of the SHA.
 verify_native_metadata() {
-    local lib=$1 commit_line="" renderer_line=""
-    if "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build'; then
+    local lib=$1 commit_line="" renderer_line="" section_dump
+    if [ -n "$OBJCOPY" ]; then
+        section_dump=$(mktemp)
+        if "$OBJCOPY" --dump-section .zh_build="$section_dump" "$lib" >/dev/null 2>&1; then
+            commit_line=$(tr '\0' '\n' < "$section_dump" | grep -m1 '^zh-commit=' || true)
+            renderer_line=$(tr '\0' '\n' < "$section_dump" | grep -m1 '^zh-renderer=' || true)
+        fi
+        rm -f "$section_dump"
+    fi
+    if [ -z "$commit_line" ]; then
         commit_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-commit=[^.]*\).*/\1/p' | head -1)
         renderer_line=$("$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n 's/.*\(zh-renderer=[^.]*\).*/\1/p' | head -1)
     fi

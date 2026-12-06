@@ -203,16 +203,29 @@ NDK_TOOL_BIN=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -maxdepth 2 -ty
 READELF="$NDK_TOOL_BIN/llvm-readelf"
 NM="$NDK_TOOL_BIN/llvm-nm"
 STRINGS="$NDK_TOOL_BIN/llvm-strings"
+OBJCOPY="$NDK_TOOL_BIN/llvm-objcopy"
 [[ -x "$READELF" && -x "$NM" ]] || fail "llvm-readelf/llvm-nm not found in $NDK_TOOL_BIN"
 [[ -x "$STRINGS" ]] || STRINGS=strings
+[[ -x "$OBJCOPY" ]] || OBJCOPY=""
 
 # The native identity is an explicit metadata section (.zh_build), not an incidental occurrence of
-# the SHA in the binary.  Read the section first; fall back to whole-file strings only if a
-# toolchain stripped the section, and still require the exact "key=value" line.
+# the SHA in the binary.  Dump the raw section so a readelf formatting difference cannot change
+# the answer; `readelf -p` remains the fallback for a toolchain without llvm-objcopy.
 native_metadata_field() {
-    local lib=$1 key=$2
-    "$READELF" -S "$lib" 2>/dev/null | grep -q '\.zh_build' \
-        || fail "$lib has no .zh_build metadata section; the build tree is stale"
+    local lib=$1 key=$2 tmp value
+    if [[ -n "$OBJCOPY" ]]; then
+        tmp=$(mktemp)
+        if "$OBJCOPY" --dump-section .zh_build="$tmp" "$lib" >/dev/null 2>&1; then
+            value=$(tr '\0' '\n' < "$tmp" | sed -n "s/^${key}=//p" | head -1)
+            rm -f "$tmp"
+            if [[ -n "$value" ]]; then
+                printf '%s\n' "$value"
+                return 0
+            fi
+        else
+            rm -f "$tmp"
+        fi
+    fi
     "$READELF" -p .zh_build "$lib" 2>/dev/null | sed -n "s/.*${key}=\([^.]*\).*/\1/p" | head -1
 }
 
@@ -220,6 +233,11 @@ verify_native_identity() {
     local lib=$1 commit renderer
     commit=$(native_metadata_field "$lib" zh-commit)
     renderer=$(native_metadata_field "$lib" zh-renderer)
+    if [[ -z "$commit" || -z "$renderer" ]]; then
+        say "  identity probe failed: lib=$lib readelf=$READELF objcopy=${OBJCOPY:-none}"
+        "$READELF" -S "$lib" 2>&1 | grep -i 'zh_build' || say "  .zh_build is absent from the section table"
+        "$READELF" -p .zh_build "$lib" 2>&1 | head -5 || true
+    fi
     [[ "${commit,,}" == "${SOURCE_COMMIT,,}" ]] \
         || fail "$lib does not carry source commit $SOURCE_COMMIT (found '${commit:-none}'); the build tree is stale"
     [[ "${renderer,,}" == "${ZH_RENDERER_BACKEND,,}" ]] \
