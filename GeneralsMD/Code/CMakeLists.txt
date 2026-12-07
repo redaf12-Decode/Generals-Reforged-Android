@@ -1660,7 +1660,9 @@ if(ZH_PLATFORM_POSIX)
   target_link_libraries(d3dx_assemble_stub_selfcheck PRIVATE d3dx9runtime)
   add_test(NAME d3dx_assemble_stub_selfcheck COMMAND d3dx_assemble_stub_selfcheck)
 
-  # ---- posixd3d9: the Vulkan/SDL_GPU device, in the place d3d9.lib has on Windows --------------------
+  if(NOT ZH_RENDERER_GLES_ONLY)
+  # Vulkan-only targets: posixd3d9 is the SDL_GPU device; a GLES build must not compile or link it.
+    # ---- posixd3d9: the Vulkan/SDL_GPU device, in the place d3d9.lib has on Windows --------------------
   file(GLOB_RECURSE POSIXD3D9_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/*.cpp)
   # Exclude GLES-only sources: they belong to gles_backend, not the Vulkan backend.
   list(FILTER POSIXD3D9_SOURCES EXCLUDE REGEX "/Gles[A-Z][^/]*\\.cpp$")
@@ -1676,10 +1678,9 @@ if(ZH_PLATFORM_POSIX)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
-  if(NOT ZH_RENDERER_GLES_ONLY)
-    # The build, not an environment value, is the renderer capability.  GraphicsBackend.cpp reads
-    # this define; a Vulkan-only library cannot be switched to GLES at run time.
-    target_compile_definitions(posixd3d9 PUBLIC ZH_RENDERER_VULKAN_ONLY=1 ANDROID_RENDERER_BACKEND=VULKAN)
+  # The build, not an environment value, is the renderer capability.  GraphicsBackend.cpp reads
+  # this define; a Vulkan-only library cannot be switched to GLES at run time.
+  target_compile_definitions(posixd3d9 PUBLIC ZH_RENDERER_VULKAN_ONLY=1 ANDROID_RENDERER_BACKEND=VULKAN)
   endif()
 
   # ---- gles_backend: the native OpenGL ES renderer, with no SDL_GPU/Vulkan object -------------------
@@ -1793,7 +1794,9 @@ if(ZH_PLATFORM_POSIX)
     target_link_libraries(d3d9_backend INTERFACE posixd3d9)
   endif()
 
-  add_executable(test_sdl_reach ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_reach.cpp
+  if(NOT ZH_RENDERER_GLES_ONLY)
+  # Vulkan-only tests: these targets link posixd3d9 or drive SDL_GPU directly.
+    add_executable(test_sdl_reach ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_reach.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render/SdlReachOverlayShader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/HazardCloudShader.cpp)
@@ -1845,12 +1848,16 @@ if(ZH_PLATFORM_POSIX)
   add_test(NAME test_sdl_atmosphere COMMAND test_sdl_atmosphere)
   add_test(NAME test_sdl_atmosphere_gpu COMMAND test_sdl_atmosphere --gpu)
   set_tests_properties(test_sdl_atmosphere_gpu PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+  endif()
+
   add_executable(test_post_environment_producers ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_post_environment_producers.cpp)
   set_target_properties(test_post_environment_producers PROPERTIES CXX_STANDARD 17)
   target_sources(test_post_environment_producers PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_gameengine_stubs.cpp)
   target_link_libraries(test_post_environment_producers PRIVATE w3ddevice posixdevice)
   add_test(NAME test_post_environment_producers COMMAND test_post_environment_producers)
 
+  if(NOT ZH_RENDERER_GLES_ONLY)
+  # Vulkan-only tests: these targets link posixd3d9 or drive SDL_GPU directly.
   add_executable(test_sdl_post ${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_sdl_post.cpp)
   set_target_properties(test_sdl_post PROPERTIES CXX_STANDARD 17)
   target_include_directories(test_sdl_post PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/PosixDevice/Render)
@@ -2047,6 +2054,7 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(test_posix_resources PROPERTIES CXX_STANDARD 17)
   target_link_libraries(test_posix_resources PRIVATE posixd3d9 d3dx9runtime ffshader test_harness)
   add_test(NAME test_posix_resources COMMAND test_posix_resources)
+  endif()
 
   # ---- ww3d2 -----------------------------------------------------------------------------------------
   add_library(ww3d2 STATIC ${ZH_WW3D2_SOURCES} ${WW}/WW3D2/dx11runtime_posix.cpp)
