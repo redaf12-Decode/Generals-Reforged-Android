@@ -9,6 +9,7 @@
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
 #include "GlesDevicePolicy.h"
+#include "GlesPixelBlockPolicy.h"
 #include "PosixD3D9Caps.h"
 
 #include "PosixImageOps.h"
@@ -1991,8 +1992,13 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                         memcpy(&EnginePixelBlock[0], &pixel, copy);
                         data = &EnginePixelBlock[0];
                         bytes = EnginePixelBlock.size();
-                } else if (program.PixelBlockBytes < bytes) {
-                        bytes = program.PixelBlockBytes;
+                } else {
+                        unsigned declaredBytes = 0;
+                        if (!Gles_Fixed_Pixel_Block_Upload(program.PixelBlockBytes,
+                                        (unsigned)sizeof(SdlPixelConstants), declaredBytes, refusal)) {
+                                return false;
+                        }
+                        bytes = declaredBytes;
                 }
                 if (!Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
                                 PixelReferenced, refusal)) {

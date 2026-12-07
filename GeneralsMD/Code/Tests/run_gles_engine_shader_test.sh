@@ -59,6 +59,13 @@ grep -q 'const char \*pixelBlock = "CombinerConstants"' "$RENDER/GlesShaders.cpp
     || fail "GlesShaders does not introspect the engine pixel program's CombinerConstants block"
 grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
     || fail "GlesDevice9 does not zero-pad the engine pixel constant block"
+grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesDevice9.cpp" \
+    || fail "GlesDevice9 does not validate the fixed-function pixel block"
+grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesShaders.cpp" \
+    || fail "GlesShaders does not refuse an oversized fixed-function pixel block at build"
+if grep -q 'program.PixelBlockBytes < bytes' "$RENDER/GlesDevice9.cpp"; then
+        fail "GlesDevice9 still silently truncates an oversized fixed-function pixel block"
+fi
 grep -q 'SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP' "$WW/WW3D2/sdl3shadercompile.cpp" \
     || fail "SPIRV-Cross still emits mediump as the default float precision"
 grep -q 'SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION' "$WW/WW3D2/sdl3shadercompile.cpp" \

@@ -5,8 +5,10 @@
 
 #include "GlesShaders.h"
 
+#include "GlesPixelBlockPolicy.h"
 #include "GlesProgramText.h"
 #include "GlesTexCoord.h"
+#include "SdlConstants.h"
 
 #include "Platform/D3D9Posix.h"
 #include "ffvertex.h"
@@ -296,6 +298,24 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         program.TranslateMs = BuildTranslateMs;
         program.CompileMs = BuildCompileMs;
         program.LinkMs = linkMs;
+        if (!engine_pixel) {
+                unsigned uploadBytes = 0;
+                std::string blockRefusal;
+                if (!Gles_Fixed_Pixel_Block_Upload(program.PixelBlockBytes,
+                                (unsigned)sizeof(SdlPixelConstants), uploadBytes, blockRefusal)) {
+                        Api.DeleteProgram(linked);
+                        program.Program = 0;
+                        program.Refusal = blockRefusal;
+                        ++Refused;
+                        Dump(key, vertex_text, pixel_text);
+                        fprintf(stderr, "GlesShaders: program %s refused engine=%s|%s "
+                                "generate=%.3f translate=%.3f compile=%.3f link=%.3f: %s\n", key.c_str(),
+                                program.EngineVertexName.c_str(), program.EnginePixelName.c_str(),
+                                program.GenerateMs, program.TranslateMs, program.CompileMs, program.LinkMs,
+                                program.Refusal.c_str());
+                        return program;
+                }
+        }
         ++Built;
         // One line per linked program, not per draw: the id and the key identify the program a
         // FIRST_DRAW_SUBMITTED line names, and the block sizes catch a translator that dropped a

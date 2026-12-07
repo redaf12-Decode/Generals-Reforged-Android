@@ -14,6 +14,7 @@
 
 #include "engineshader.h"
 #include "ffshader.h"
+#include "GlesPixelBlockPolicy.h"
 #include "SdlConstants.h"
 
 #include <cstddef>
@@ -148,6 +149,43 @@ int main(int argc, char **argv)
         Check(offsetof(SdlPixelConstants, FogColour) == 16, "FogColour follows TextureFactor");
         Check(offsetof(SdlPixelConstants, AlphaReference) == 32, "AlphaReference closes the prefix");
         Check(sizeof(SdlPixelConstants) == 48, "the GLES pixel block is three float4s");
+
+        // The fixed-function pixel block may be a prefix of the 48-byte bank, but never longer.
+        // A longer declaration is refused; it must not be truncated to the bank size.
+        {
+                unsigned bytes = 99;
+                std::string refusal;
+                Check(Gles_Fixed_Pixel_Block_Upload(0, sizeof(SdlPixelConstants), bytes, refusal),
+                        "a zero-byte fixed-function block is accepted as no block");
+                Check(bytes == 0 && refusal.empty(), "a zero-byte block uploads nothing");
+
+                bytes = 99;
+                Check(Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants), sizeof(SdlPixelConstants),
+                                bytes, refusal),
+                        "the exact 48-byte fixed-function block is accepted");
+                Check(bytes == sizeof(SdlPixelConstants), "the exact 48-byte block uploads 48 bytes");
+
+                bytes = 99;
+                Check(Gles_Fixed_Pixel_Block_Upload(32, sizeof(SdlPixelConstants), bytes, refusal),
+                        "a smaller fixed-function block is accepted");
+                Check(bytes == 32, "a smaller block uploads its declared size");
+
+                bytes = 99;
+                Check(!Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants) + 16,
+                                sizeof(SdlPixelConstants), bytes, refusal),
+                        "an oversized fixed-function block is refused");
+                Check(bytes == 0, "an oversized block uploads nothing");
+                Check(refusal.find("fixed-function pixel constant block") != std::string::npos,
+                        "the oversized block has a stable named refusal");
+
+                std::string repeated;
+                unsigned repeatedBytes = 99;
+                Check(!Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants) + 16,
+                                sizeof(SdlPixelConstants), repeatedBytes, repeated),
+                        "a repeated oversized request is still refused");
+                Check(repeated == refusal && repeatedBytes == 0,
+                        "a repeated oversized request gives the same refusal and no upload");
+        }
         Check(offsetof(SdlEnginePixelConstants, ShadowFromClip) == 13 * 16,
                 "the extended block keeps the D3D11 shadow offset");
         Check(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16,
