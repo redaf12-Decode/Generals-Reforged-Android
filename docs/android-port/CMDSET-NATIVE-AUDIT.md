@@ -396,7 +396,7 @@ in any original EA CommandSet.
 | 2 | Removed `ControlBar::initTouchModeButtons()`, `addTouchOrderButtons()`, `toggleOrderPage()`, the four `GX_Command_Touch*` buttons, the three `GUI_COMMAND_GX_*` enum values and names, the `CommandButton::initTouchModeButton()` helper, and the `CommandStore::friend_newCommandButton()` accessor. Removed `Command_ForceAttack` and `Command_EvacuateAt` from the INI. Restored `GUI_COMMAND_EVACUATE` to retail (`NEED_TARGET_POS` only cancels GUI mode) and restored `AIGroup::groupEvacuate(CommandSourceType)` and the `MSG_EVACUATE` dispatch. Removed the Alt+Evacuate hotkey shortcut and the targeted-unload tooltip override. |
 | 3 | `populateCommand()` now clears `GadgetButtonSetData` on a hidden empty slot so a switched selection cannot leave stale command data or input behind. Keyboard place mapping was not changed: it maps keys to visible buttons and does not create, remove, duplicate, or replace CommandButtons. |
 | 4 | `CMDSET-NATIVE-VALIDATION.md` records the sets checked, expected slot counts, and results. |
-| 5 | Final build/CI on the Android workflow; results recorded in the validation document. |
+| 5 | Final build/CI attempted on `build-android.yml`; GitHub Actions assigned no runner (account quota / runner provisioning), so no build result is claimed. See `CMDSET-NATIVE-VALIDATION.md` section 6. |
 
 ## 13. Remaining items for real-device verification
 

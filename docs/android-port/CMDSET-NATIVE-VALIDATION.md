@@ -126,7 +126,23 @@ Ctrl/Alt input to the engine's force-attack and waypoint modes.
 | `bash GeneralsMD/Code/Tests/test_commandset_native.sh` (local) | Pass — 159 blocks checked |
 | `bash GeneralsMD/Code/Tests/test_ci_invariants.sh` (local) | Pass |
 | `build-android.yml` host-tests job | Runs `test_commandset_native.sh` as “Validate the original command sets” |
-| `build-android.yml` Vulkan + GLES build | Result recorded after the push; see the workflow run on `Kilo/dist-code-link-fix` |
+| `build-android.yml` Vulkan + GLES build | **Not run.** GitHub Actions did not assign a runner (see below). |
+
+### CI blocker (infrastructure, not a build failure)
+
+The push run `47887346958` (head `0e85531`) and two manual runs,
+`47888066799` (`build-android.yml`) and `47888225885`
+(`android-test-build.yml`, the launcher-only workflow that this task did not
+modify), all failed in about two seconds with `runner_name` empty and zero
+steps. A job that never receives a runner cannot have compiled or tested
+anything. The launcher-only workflow failing the same way isolates the cause
+to runner provisioning / account Actions quota, not to this change or to the
+workflow edit.
+
+The workflow edit itself is clean: `actionlint 1.7.12` reports no issues and
+`test_ci_invariants.sh` passes locally. The build and the new host test must be
+re-run after the account's Actions runner quota is restored; until then no
+build or CI pass is claimed.
 
 No device or emulator was available. No gameplay or visual result is claimed.
 
