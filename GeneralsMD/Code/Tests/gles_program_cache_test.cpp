@@ -120,6 +120,64 @@ CombinerDescription make_combiner()
         return combiner;
 }
 
+// A description sized to exercise the key's capacity: the audit measured 300/312/316/352/364 bytes
+// for the cases below, all of them wider than the old 288-byte buffer.
+VertexPipelineDescription make_sized_vertex(bool lit, bool colour_vertex, unsigned lights,
+        unsigned stages, bool fog, bool normal)
+{
+        VertexPipelineDescription vertex = {};
+        vertex.FVF = D3DFVF_XYZ
+                | (normal ? D3DFVF_NORMAL : 0)
+                | (colour_vertex ? D3DFVF_DIFFUSE : 0)
+                | (stages >= 4 ? D3DFVF_TEX4 : stages == 3 ? D3DFVF_TEX3
+                        : stages == 2 ? D3DFVF_TEX2 : D3DFVF_TEX1);
+        vertex.LightingEnabled = lit;
+        vertex.SpecularEnabled = true;
+        vertex.LocalViewer = true;
+        vertex.NormalizeNormals = normal;
+        vertex.ColourVertexEnabled = colour_vertex;
+        vertex.DiffuseMaterialSource = D3DMCS_COLOR1;
+        vertex.AmbientMaterialSource = D3DMCS_COLOR1;
+        vertex.EmissiveMaterialSource = D3DMCS_COLOR1;
+        vertex.SpecularMaterialSource = D3DMCS_COLOR2;
+        vertex.LightCount = lights;
+        for (unsigned i = 0; i < lights; ++i) {
+                vertex.Lights[i].Type = D3DLIGHT_DIRECTIONAL;
+        }
+        vertex.StageCount = stages;
+        for (unsigned i = 0; i < stages; ++i) {
+                vertex.Stages[i].TextureCoordinateIndex = i;
+                vertex.Stages[i].TextureTransformFlags = D3DTTFF_COUNT2;
+        }
+        vertex.FogEnabled = fog;
+        vertex.FogVertexMode = D3DFOG_LINEAR;
+        return vertex;
+}
+
+CombinerDescription make_sized_combiner(unsigned stages, bool fog)
+{
+        CombinerDescription combiner = {};
+        combiner.StageCount = stages;
+        for (unsigned i = 0; i < stages; ++i) {
+                combiner.Stages[i].ColourOperation = D3DTOP_MODULATE;
+                combiner.Stages[i].ColourArgument0 = D3DTA_CURRENT;
+                combiner.Stages[i].ColourArgument1 = D3DTA_TEXTURE;
+                combiner.Stages[i].ColourArgument2 = D3DTA_DIFFUSE;
+                combiner.Stages[i].AlphaOperation = D3DTOP_MODULATE;
+                combiner.Stages[i].AlphaArgument0 = D3DTA_CURRENT;
+                combiner.Stages[i].AlphaArgument1 = D3DTA_TEXTURE;
+                combiner.Stages[i].AlphaArgument2 = D3DTA_DIFFUSE;
+                combiner.Stages[i].TextureBound = true;
+                combiner.Stages[i].Constant = 0;
+                combiner.Stages[i].ResultArgument = D3DTA_CURRENT;
+        }
+        combiner.PixelPipeline.AlphaTestEnabled = true;
+        combiner.PixelPipeline.AlphaFunction = D3DCMP_GREATER;
+        combiner.PixelPipeline.FogEnabled = fog;
+        return combiner;
+}
+
+
 GlesProgramKey vertex_key(const VertexPipelineDescription &vertex)
 {
         CombinerDescription combiner = make_combiner();
@@ -257,13 +315,117 @@ void test_key_is_stable()
         const VertexPipelineDescription vertex = make_vertex();
         const CombinerDescription combiner = make_combiner();
         GlesProgramKey first, second;
-        Gles_Program_Key(first, -1, vertex, -1, combiner);
-        Gles_Program_Key(second, -1, vertex, -1, combiner);
+        expect_true(Gles_Program_Key(first, -1, vertex, -1, combiner), "the realistic key builds");
+        expect_true(Gles_Program_Key(second, -1, vertex, -1, combiner), "the realistic key builds twice");
+        expect_true(!first.Overflow, "the realistic key does not overflow");
         expect_true(first == second, "the same descriptions make the same key twice");
         expect(first.Length, second.Length, "and the same length");
         expect(first.Hash, second.Hash, "and the same hash");
+        expect(first.Length, 196, "the realistic fixed/fixed key is 196 bytes");
         expect_true(first.Length <= GlesProgramKey::MAXIMUM_BYTES, "the key fits its buffer");
 }
+
+// The audit's GLES-PK-01: a maximal fixed/fixed key is 364 bytes, but the buffer was 288.  Every
+// named case is pinned by its exact serialized size, so a field added to the builder without a
+// matching capacity update fails here as well as at the static assertion.
+void test_key_capacity()
+{
+        struct Case
+        {
+                const char *What;
+                bool Lit;
+                bool ColourVertex;
+                unsigned Lights;
+                unsigned VertexStages;
+                unsigned CombinerStages;
+                bool Fog;
+                bool Normal;
+                unsigned Bytes;
+        };
+        static const Case cases[] = {
+                { "the realistic fixed/fixed key", true, true, 1, 1, 1, true, true, 196 },
+                { "a lit 3-stage key", true, true, 1, 3, 3, true, true, 300 },
+                { "a lit 3-stage key with four lights", true, true, 4, 3, 3, true, true, 312 },
+                { "an unlit 4-stage key", false, false, 0, 4, 4, false, false, 316 },
+                { "a lit 4-stage key", true, true, 1, 4, 4, true, true, 352 },
+                { "the maximum supported description", true, true, 4, 4, 4, true, true, 364 },
+        };
+        for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+                const Case &c = cases[i];
+                const VertexPipelineDescription vertex = make_sized_vertex(
+                        c.Lit, c.ColourVertex, c.Lights, c.VertexStages, c.Fog, c.Normal);
+                const CombinerDescription combiner = make_sized_combiner(c.CombinerStages, c.Fog);
+                GlesProgramKey key;
+                expect_true(Gles_Program_Key(key, -1, vertex, -1, combiner), c.What);
+                expect_true(!key.Overflow, c.What);
+                expect(key.Length, c.Bytes, c.What);
+                expect_true(key.Length <= GlesProgramKey::MAXIMUM_BYTES, c.What);
+        }
+}
+
+// Two identical maximal descriptions must make the same key; a description differing only in the
+// last words serialized must not.  The last word is the pixel pipeline's terrain-relight flag, and
+// the last stage's result argument is the latest word written inside the stage loop.
+void test_late_fields_are_distinct()
+{
+        const VertexPipelineDescription vertex = make_sized_vertex(true, true, 4, 4, true, true);
+        CombinerDescription combiner = make_sized_combiner(4, true);
+        combiner.PixelPipeline.TerrainRelight = true;
+
+        GlesProgramKey first, second;
+        expect_true(Gles_Program_Key(first, -1, vertex, -1, combiner), "the maximal key builds");
+        expect_true(Gles_Program_Key(second, -1, vertex, -1, combiner), "the maximal key builds twice");
+        expect_true(first == second, "identical maximal descriptions make the same key");
+        expect(first.Length, second.Length, "and the same length");
+        expect(first.Hash, second.Hash, "and the same hash");
+        expect(first.Length, GlesProgramKey::MAXIMUM_BYTES, "the maximal key fills the buffer exactly");
+
+        CombinerDescription late = combiner;
+        late.PixelPipeline.TerrainRelight = false;
+        GlesProgramKey changed;
+        expect_true(Gles_Program_Key(changed, -1, vertex, -1, late), "the late-field key builds");
+        expect_true(first != changed, "the last serialized field changes the key");
+
+        CombinerDescription stage_late = combiner;
+        stage_late.Stages[3].ResultArgument = D3DTA_TEMP;
+        GlesProgramKey stage_changed;
+        expect_true(Gles_Program_Key(stage_changed, -1, vertex, -1, stage_late),
+                "the late-stage key builds");
+        expect_true(first != stage_changed, "a late stage field changes the key");
+}
+
+// The builder clamps StageCount and LightCount to the arrays it serializes, so a description that
+// claims more than the arrays hold is clamped to the maximum key, not rejected and not overrun.
+void test_capacity_boundary_clamps_counts()
+{
+        const VertexPipelineDescription maximal_vertex = make_sized_vertex(true, true, 4, 4, true, true);
+        const CombinerDescription maximal_combiner = make_sized_combiner(4, true);
+        GlesProgramKey maximal;
+        expect_true(Gles_Program_Key(maximal, -1, maximal_vertex, -1, maximal_combiner),
+                "the maximum builds");
+
+        VertexPipelineDescription over_vertex = maximal_vertex;
+        over_vertex.LightCount = 1000;
+        over_vertex.StageCount = 1000;
+        CombinerDescription over_combiner = maximal_combiner;
+        over_combiner.StageCount = 1000;
+        GlesProgramKey over;
+        expect_true(Gles_Program_Key(over, -1, over_vertex, -1, over_combiner),
+                "an over-large count still builds");
+        expect_true(!over.Overflow, "an over-large count does not overflow");
+        expect_true(over == maximal, "counts past the arrays are clamped to the maximum");
+        expect(over.Length, GlesProgramKey::MAXIMUM_BYTES, "and the key is exactly the maximum");
+
+        VertexPipelineDescription none = maximal_vertex;
+        none.StageCount = 0;
+        CombinerDescription no_combiner = maximal_combiner;
+        no_combiner.StageCount = 0;
+        GlesProgramKey empty;
+        expect_true(Gles_Program_Key(empty, -1, none, -1, no_combiner), "a zero-stage description builds");
+        expect_true(!empty.Overflow, "a zero-stage description does not overflow");
+        expect_true(empty.Length < maximal.Length, "and it is shorter than the maximum");
+}
+
 
 // The bug: GlesDevice9::Gpu_Draw built no vertex description for an engine-vertex draw, and the memo
 // compared the whole struct with memcmp, so every engine draw compared stack garbage.
@@ -582,6 +744,38 @@ void test_many_programs_grow_the_table()
         expect_true(right, "and every one of them is still found after the growth");
 }
 
+// The capacity fix must not weaken the cache: the widest keys still insert, grow the table and find
+// their own program.
+void test_maximal_keys_survive_cache_growth()
+{
+        GlesProgramCache<Program> cache;
+        enum { COUNT = 96 };
+        Program programs[COUNT];
+        GlesProgramKey keys[COUNT];
+        for (unsigned i = 0; i < COUNT; ++i) {
+                programs[i].Id = (int)i;
+                programs[i].Refused = false;
+                VertexPipelineDescription vertex = make_sized_vertex(true, true, 4, 4, true, true);
+                vertex.FogVertexMode = D3DFOG_LINEAR + (i % 3);
+                CombinerDescription combiner = make_sized_combiner(4, true);
+                combiner.Stages[3].ColourArgument0 = D3DTA_CURRENT + i;
+                expect_true(Gles_Program_Key(keys[i], -1, vertex, -1, combiner), "a maximal key builds");
+                expect_true(!keys[i].Overflow, "a maximal key does not overflow");
+                cache.Insert(keys[i], &programs[i]);
+        }
+        expect(cache.Entries(), COUNT, "every maximal key is in the table");
+        expect_true(cache.Growth_Count() >= 1, "the table grew to hold them");
+        bool right = true;
+        for (unsigned i = 0; i < COUNT; ++i) {
+                const Program *found = cache.Find(keys[i]);
+                if (found == NULL || found->Id != (int)i) {
+                        right = false;
+                }
+        }
+        expect_true(right, "every maximal key still finds its own program after growth");
+}
+
+
 // Two keys that hash alike are told apart by their bytes: the hash picks the slot, the comparison
 // decides.  The collision is forced rather than waited for, so the probe path is always exercised.
 void test_a_hash_collision_is_resolved_by_the_bytes()
@@ -736,6 +930,9 @@ void test_the_new_path_is_the_cheaper_one()
 int main()
 {
         test_key_is_stable();
+        test_key_capacity();
+        test_late_fields_are_distinct();
+        test_capacity_boundary_clamps_counts();
         test_engine_halves_ignore_the_description();
         test_the_four_kinds_are_distinct();
         test_padding_and_unread_bytes_do_not_reach_the_key();
@@ -745,6 +942,7 @@ int main()
         test_a_repeated_description_is_a_hit();
         test_five_descriptions_alternate_without_losing_the_cache();
         test_many_programs_grow_the_table();
+        test_maximal_keys_survive_cache_growth();
         test_a_hash_collision_is_resolved_by_the_bytes();
         test_a_refusal_is_cached();
         test_clear_forgets_everything();

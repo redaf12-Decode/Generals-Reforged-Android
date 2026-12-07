@@ -106,8 +106,8 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         // frame, so the lookup is only timed while the profiler asked for numbers.
         const Uint64 lookupStart = Profiling ? SDL_GetTicksNS() : 0;
         GlesProgramKey identity;
-        Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
-        const GlesProgram *memoized = Quick.Find(identity);
+        const bool keyComplete = Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
+        const GlesProgram *memoized = keyComplete ? Quick.Find(identity) : NULL;
         if (Profiling) {
                 LookupMs += (double)(SDL_GetTicksNS() - lookupStart) / 1.0e6;
         }
@@ -138,7 +138,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         const std::string key = std::string(BACKEND_TAG) + ":v:" + vertexKey + "|p:" + pixelKey;
 
         std::map<std::string, GlesProgram>::iterator existing = Programs.find(key);
-        if (existing != Programs.end()) {
+        if (keyComplete && existing != Programs.end()) {
                 // Already compiled: the table was emptied by a context change, the programs were not.
                 ++Found;
                 Quick.Insert(identity, &existing->second);
@@ -146,16 +146,24 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         }
 
         std::string vertexText, pixelText, refusal, vertexHlsl, pixelHlsl;
-        bool ok = true;
+        bool ok = keyComplete;
+        if (!keyComplete) {
+                // The binary key is a fixed-size buffer sized to the builder's computed maximum, so
+                // this is a builder/buffer disagreement, not a content case.  Refuse rather than key
+                // a partial identity; the text key still records why.
+                refusal = "the program key does not fit its buffer";
+        }
         const Uint64 generateStart = SDL_GetTicksNS();
-        if (engineVertex) {
-                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
-                        refusal = std::string("no GLES transcription for the engine vertex program ")
-                                + EngineShader_Name((EngineShaderProgram)vertexEngine);
+        if (ok) {
+                if (engineVertex) {
+                        if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
+                                refusal = std::string("no GLES transcription for the engine vertex program ")
+                                        + EngineShader_Name((EngineShaderProgram)vertexEngine);
+                                ok = false;
+                        }
+                } else if (!Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal)) {
                         ok = false;
                 }
-        } else if (!Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal)) {
-                ok = false;
         }
         if (ok) {
                 if (enginePixel) {
@@ -204,7 +212,9 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                         refused.EngineVertexName.c_str(), refused.EnginePixelName.c_str(),
                         refused.GenerateMs, refused.TranslateMs, refusal.c_str());
                 GlesProgram &stored = Programs[key] = refused;
-                Quick.Insert(identity, &stored);
+                if (keyComplete) {
+                        Quick.Insert(identity, &stored);
+                }
                 return stored;
         }
         GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel,
