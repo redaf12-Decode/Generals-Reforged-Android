@@ -8,6 +8,7 @@
 #include "GlesIndexedDraw.h"
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
+#include "GlesDevicePolicy.h"
 #include "PosixD3D9Caps.h"
 
 #include "PosixImageOps.h"
@@ -598,6 +599,14 @@ RenderResult GlesDevice9::Gles_Create_Frame()
                 fprintf(stderr, "GlesDevice9: %s\n", error);
                 return D3DERR_NOTAVAILABLE;
         }
+        GlesCapabilityPolicyResult policy;
+        if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                const std::string refusal = Gles_Device_Capability_Refusal(Gl.CapabilityRefusal());
+                fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
+                GLES_RUN_STAGE("GLES_DEVICE", refusal.c_str());
+                Gl.Destroy();
+                return D3DERR_NOTAVAILABLE;
+        }
         // A new context knows nothing: the cache is told so before anything is bound through it.
         State.Reset();
         Shaders = new GlesShaders(Gl.Api());
@@ -632,11 +641,12 @@ void GlesDevice9::Apply_Context_Capabilities()
         if (Resources == NULL) {
                 return;
         }
-        if (Gl.CapabilitiesValid()) {
+        GlesCapabilityPolicyResult policy;
+        if (Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
                 const GlesCapabilities &caps = Gl.Capabilities();
-                Resources->Set_Capabilities(caps.S3TC, caps.Anisotropy, caps.MaxAnisotropy, caps.BorderClamp,
-                        caps.MaxTextureSize > 0 ? (unsigned)caps.MaxTextureSize : 0,
-                        caps.MaxRenderbufferSize > 0 ? (unsigned)caps.MaxRenderbufferSize : 0);
+                Resources->Set_Capabilities(caps.S3TC, policy.AnisotropicFiltering,
+                        (GLint)policy.MaxAnisotropy, caps.BorderClamp, policy.MaxTextureExtent,
+                        policy.MaxRenderbufferExtent);
         }
         State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
         State.Set_Border_Clamp_Supported(Resources->Border_Clamp_Textures());
@@ -645,43 +655,47 @@ void GlesDevice9::Apply_Context_Capabilities()
 RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
 {
         RenderResult result = PosixDevice9::GetDeviceCaps(caps);
-        if (result != D3D_OK || caps == NULL || !Gl.CapabilitiesValid()) {
+        if (result != D3D_OK || caps == NULL) {
                 return result;
         }
-        const GlesCapabilities &actual = Gl.Capabilities();
-        if (actual.MaxTextureSize > 0) {
-                caps->MaxTextureWidth = (RenderUInt32)actual.MaxTextureSize;
-                caps->MaxTextureHeight = (RenderUInt32)actual.MaxTextureSize;
-                caps->MaxTextureRepeat = (RenderUInt32)actual.MaxTextureSize;
+        const unsigned baseStages = caps->MaxTextureBlendStages;
+        const unsigned baseTextures = caps->MaxSimultaneousTextures;
+        GlesCapabilityPolicyResult policy;
+        if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                // The base caps carry 8192 and anisotropy 16.  On a failed query those are guesses,
+                // not device facts, so no caller may see them.
+                *caps = D3DCAPS9();
+                return D3DERR_NOTAVAILABLE;
         }
+        caps->MaxTextureWidth = policy.MaxTextureExtent;
+        caps->MaxTextureHeight = policy.MaxTextureExtent;
+        caps->MaxTextureRepeat = policy.MaxTextureExtent;
         // The GLES stage binder samples 2D textures only; the CPU cube/volume containers cannot be
         // attached to a stage, so the device must not claim them.
         caps->TextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
         caps->CubeTextureFilterCaps = 0;
         caps->MaxVolumeExtent = 0;
-        caps->MaxAnisotropy = (actual.Anisotropy && actual.MaxAnisotropy > 1)
-                ? (RenderUInt32)actual.MaxAnisotropy : 1;
-        if (caps->MaxAnisotropy <= 1) {
+        caps->MaxAnisotropy = policy.MaxAnisotropy;
+        if (!policy.AnisotropicFiltering) {
                 caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
                         | D3DPTFILTERCAPS_MAGFANISOTROPIC);
         }
-        if (actual.MaxTextureImageUnits > 0) {
-                if (caps->MaxTextureBlendStages > (RenderUInt32)actual.MaxTextureImageUnits) {
-                        caps->MaxTextureBlendStages = (RenderUInt32)actual.MaxTextureImageUnits;
-                }
-                if (caps->MaxSimultaneousTextures > (RenderUInt32)actual.MaxTextureImageUnits) {
-                        caps->MaxSimultaneousTextures = (RenderUInt32)actual.MaxTextureImageUnits;
-                }
-        }
+        caps->MaxTextureBlendStages = baseStages < policy.MaxTextureStages
+                ? baseStages : policy.MaxTextureStages;
+        caps->MaxSimultaneousTextures = baseTextures < policy.MaxSimultaneousTextures
+                ? baseTextures : policy.MaxSimultaneousTextures;
         return result;
 }
 
 RenderResult GlesDevice9::CreateTexture(unsigned int width, unsigned int height, unsigned int levels,
         RenderUInt32 usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared)
 {
-        if (Gl.CapabilitiesValid() && texture != NULL) {
-                const int limit = Gl.Capabilities().MaxTextureSize;
-                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+        if (texture != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxTextureExtent || height > policy.MaxTextureExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }
@@ -692,11 +706,13 @@ RenderResult GlesDevice9::CreateRenderTarget(unsigned int width, unsigned int he
         D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable, IDirect3DSurface9 **surface,
         void **shared)
 {
-        if (Gl.CapabilitiesValid() && surface != NULL) {
-                const int limit = Gl.Capabilities().MaxTextureSize;
-                const int rbLimit = Gl.Capabilities().MaxRenderbufferSize;
-                if ((limit > 0 && (width > (unsigned)limit || height > (unsigned)limit))
-                        || (rbLimit > 0 && (width > (unsigned)rbLimit || height > (unsigned)rbLimit))) {
+        if (surface != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxTextureExtent || height > policy.MaxTextureExtent
+                        || width > policy.MaxRenderbufferExtent || height > policy.MaxRenderbufferExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }
@@ -708,9 +724,12 @@ RenderResult GlesDevice9::CreateDepthStencilSurface(unsigned int width, unsigned
         D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard, IDirect3DSurface9 **surface,
         void **shared)
 {
-        if (Gl.CapabilitiesValid() && surface != NULL) {
-                const int limit = Gl.Capabilities().MaxRenderbufferSize;
-                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+        if (surface != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxRenderbufferExtent || height > policy.MaxRenderbufferExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }

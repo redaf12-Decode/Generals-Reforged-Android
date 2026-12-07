@@ -49,4 +49,18 @@ grep -q 'REQUIRED_GLES_VERSION = 0x00030001' \
         "$ROOT/android/app/src/main/java/com/ports/zerohourreforged/AndroidRequirements.java" \
         || fail "the compatibility screen does not require GLES 3.1"
 
+echo "== the device refuses an unusable capability block instead of returning base values"
+grep -q 'Gles_Device_Capabilities_Usable' "$RENDER/GlesDevice9.cpp" \
+        || fail "GlesDevice9 does not apply the capability policy"
+grep -q 'GLES device initialization refused' "$RENDER/GlesDevicePolicy.h" \
+        || fail "the capability refusal is not named"
+grep -q 'Gl.Destroy();' "$RENDER/GlesDevice9.cpp" \
+        || fail "Gles_Create_Frame does not destroy the rejected context"
+grep -q '\*caps = D3DCAPS9();' "$RENDER/GlesDevice9.cpp" \
+        || fail "GetDeviceCaps can still hand back fabricated base caps"
+grep -q 'caps->MaxAnisotropy = policy.MaxAnisotropy' "$RENDER/GlesDevice9.cpp" \
+        || fail "GetDeviceCaps does not advertise the policy's anisotropy"
+grep -q 'caps->MaxTextureWidth = policy.MaxTextureExtent' "$RENDER/GlesDevice9.cpp" \
+        || fail "GetDeviceCaps does not advertise the policy's texture limit"
+
 echo "OK capability rules and device contract"

@@ -116,7 +116,7 @@ require(resources, "GlesResources::Upload_Target", "the target sub-image upload 
 require(resources, "Api.TexSubImage2D", "the target upload uses a sub-image store, not a reallocation")
 require(resources, "Gles_Target_Storage_Of(first.format()", "render targets choose shader RGBA storage")
 require(resources, "Target_Size_Allowed(width, height", "targets check the context size limits")
-require(device, "MaxRenderbufferSize", "device caps expose the renderbuffer limit")
+require(device, "MaxRenderbufferExtent", "device caps expose the validated renderbuffer limit")
 require(device, "CreateRenderTarget", "the device checks target creation limits")
 require(texture, "Gles_Target_Storage_Of", "the target storage rule is a texture-layer function")
 require(resources, "Depths.find", "depth resources are looked up by surface identity")
