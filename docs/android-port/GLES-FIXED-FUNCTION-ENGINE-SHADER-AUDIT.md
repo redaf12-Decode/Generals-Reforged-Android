@@ -902,9 +902,22 @@ The runner also asserts from the sources that:
 
 Local result: **73 checks, 0 failures**, also clean under ASan+UBSan.  `run_gles_program_cache_test.sh`,
 `run_gles_integration_test.sh`, `run_gles_architecture_test.sh` and
-`run_gles_effect_fallbacks_test.sh` were re-run locally and pass.  The full `run_gles_suite.sh` and
-both arm64 builds are run in GitHub Actions on the pushed commit; the run and job results are
-recorded in the task report.
+`run_gles_effect_fallbacks_test.sh` were re-run locally and pass.
+
+CI verification (commit `1a47e3a`, workflow **Build Android APK**, run **47844840571**, `push`):
+
+| Job | Result |
+| --- | --- |
+| Validate configuration | success |
+| Host tests (backend-independent) | success |
+| Configure, Build and Package GLES (arm64-v8a) | success |
+| Configure, Build and Package VULKAN (arm64-v8a) | success |
+| Build Summary | success |
+| Publish GitHub Release | skipped (no release requested) |
+
+The host-tests job ran `run_gles_suite.sh` (24 scripts, including the new one) and the
+storage/Vulkan-probe/build-jobs/APK-validator/CI-invariant tests.  No on-device or emulator GPU
+runtime was run; the GLES and Vulkan jobs compile and package the APKs only.
 
 ### 17.7 Remaining GLES-FB-02 limitation
 
