@@ -494,3 +494,49 @@ reached.
    `m_stageThreeTexture` (light map/noise) or `m_stageTwoTexture` (cloud).
 4. Toggle **Fog of War off** on the shell map. If the black ground becomes visible, the shell map
    shroud is the cause.
+
+## 12. The reference repo (`koreazolfakar-droid/GeneralsZH-Android-Port`)
+
+The reference is the GeneralsX port. Its terrain handling is the **original 64 px
+`A1R5G5B5`** atlas: `TerrainTextureClass` is always `WW3D_FORMAT_A1R5G5B5`, and the repo has
+no `MAX_TILE_PIXEL_EXTENT`, `TheTilePixelExtent` or `TERRAIN_HD_TGA_DIR_PATH`. The HD
+`A8R8G8B8` atlas in this target is therefore a Reforged-only addition, and the first suspect
+for the rainbow: it is the one terrain path the reference does not exercise.
+
+Its terrain documents are:
+
+* `docs/WORKDIR/archive/reports/SESSION_44_MAGENTA_ROOT_CAUSE.md`
+* `docs/WORKDIR/lessons/LESSON_44_MISSING_TEXTURE_DEBUG.md`
+
+They establish that **a failed texture load becomes `MissingTexture`**, a 128×128 tile of
+`0x7FFF00FF` — ARGB `A=127, R=255, G=0, B=255`, semi-transparent **magenta** (see
+`missingtexture.cpp:97` in the reference, `missingtexture.cpp:109` here). At render scale,
+multiplied by the terrain lighting and the cloud/light-map layers, that is exactly the
+rainbow patch in the mission screenshot. A whole-map failure would be solid magenta; a
+per-tile failure is the tile grid of magenta seen here.
+
+The reference's fix for the TGA/DDS mismatch is the **cross-extension fallback** in
+`GameFileClass::Set_Name` (`GeneralsMD/.../W3DFileSystem.cpp:321`, BenderAI 18/02/2026):
+regional installs (e.g. Brazilian Steam) store textures with the other extension than the
+W3D/INI data requests, so a failed lookup is retried with `.tga` and `.dds` swapped. This
+target did not have it.
+
+Ported in `a92dc30`:
+
+* `GameFileClass::Set_Name` retries the localized `Art/Textures/` and `TGA_DIR_PATH`
+  lookups with the extension swapped when every other lookup failed.
+* `[TEX_MISSING] '<name>'` in `TextureLoadTaskClass::Apply_Missing_Texture`.
+* `[GX-TERRAIN-TILE-MISSING] class='...' path='...'` in `WorldHeightMap::readTexClass`
+  for a terrain class whose `.tga`/`.dds` is in no archive.
+
+CI run `47946667705` is green at `a92dc30` (GLES + Vulkan).
+
+### What to read in the next device log
+
+* Any `[TEX_MISSING]` line names a texture that fell back to magenta. If `tscloud*.tga`,
+  `tsnoise*.tga` or the terrain `.tga` names appear, the rainbow is the missing-texture
+  sentinel, not the atlas packing.
+* Any `[GX-TERRAIN-TILE-MISSING]` line names a terrain class whose image is in no archive
+  and whose tiles are therefore never placed in the atlas (a black or hole-punched ground).
+* `[GX-TERRAIN-ATLAS]` still separates an unwritten atlas (`sample=00000000`) from a
+  written one that is sampled with the wrong format.
