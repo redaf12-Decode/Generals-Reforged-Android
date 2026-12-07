@@ -156,13 +156,20 @@ kotlin {
 // before a single test runs.  Resolve the exact jars Gradle does cache, stage them under the build
 // directory, and point Robolectric at them in offline mode.  Tests run on API 34 (@Config), and
 // Robolectric always also loads its newest supported SDK as the compile SDK, which is API 35.
-val robolectricSdk by configurations.creating {
+// Separate configurations are needed because both artifacts share a group and artifact id, and one
+// configuration would resolve the two versions to the single newest jar.
+val robolectricRuntimeSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val robolectricCompileSdk by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
 
 val stageRobolectricSdk by tasks.registering(Copy::class) {
-    from(robolectricSdk)
+    from(robolectricRuntimeSdk)
+    from(robolectricCompileSdk)
     into(layout.buildDirectory.dir("robolectric-sdk"))
     doLast {
         val dir = layout.buildDirectory.dir("robolectric-sdk").get().asFile
@@ -227,8 +234,8 @@ dependencies {
     // supported SDK, which it always also loads as the compile SDK).  They are staged by
     // stageRobolectricSdk instead of being fetched by the test JVM at runtime; see the
     // configuration above.
-    add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
-    add("robolectricSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+    add("robolectricRuntimeSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add("robolectricCompileSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
     // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
     // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
