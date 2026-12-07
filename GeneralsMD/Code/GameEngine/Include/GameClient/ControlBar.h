@@ -244,15 +244,6 @@ enum GUICommandType : Int
 
 	// add more commands here, don't forget to update the string command list below too ...
 
-	// GeneralsX @feature Android port: the touchscreen's own command buttons.  Built in code by
-	// ControlBar::initTouchModeButtons -- they have no INI definition and no button in the shipped
-	// game, and they are never sent to the logic as themselves: each one only changes a mode the
-	// ordinary mouse path already reads, so the orders that follow are the ordinary MSG_DO_*
-	// messages.  Appended last so no existing value moves.
-	GUI_COMMAND_GX_FORCE_ATTACK,		///< latch Ctrl for the next order; see InGameUI::isForceAttackMode
-	GUI_COMMAND_GX_WAYPOINT,			///< latch Alt for the next orders; see InGameUI::isWaypointMode
-	GUI_COMMAND_GX_BUILDER_PAGE,	///< page a builder's palette; a UI state only
-
 	GUI_COMMAND_NUM_COMMANDS							// keep this last
 };
 
@@ -301,9 +292,6 @@ static const char *TheGuiCommandNames[] =
 	"SPECIAL_POWER_CONSTRUCT_FROM_SHORTCUT", 
 	"SELECT_ALL_UNITS_OF_TYPE",
 	"FORCE_ATTACK",
-	"GX_FORCE_ATTACK",
-	"GX_WAYPOINT",
-	"GX_BUILDER_PAGE",
 
 	NULL
 };
@@ -404,12 +392,6 @@ public:
 	// only for ControlBar!
 	void friend_addToList(CommandButton** list) {	m_next = *list;	*list = this; }
 
-	/** Make one of the touchscreen's mode buttons (ControlBar::initTouchModeButtons).  Such a button
-			is built in code because the shipped game has no INI definition and no art for it: it sets
-			the type, the two GameText labels, the picture, and the two options that make the bar draw it
-			pressed while its mode is on (CHECK_LIKE, driven every frame by getCommandAvailability). */
-	void initTouchModeButton( GUICommandType command, const char *textLabel,
-			const char *descriptionLabel, const char *buttonImageName );
 	void friend_setCommandType(GUICommandType c) { m_command = c; }
 	void friend_setBorderType(CommandButtonMappedBorderType t) { m_commandButtonBorder = t; }
 	CommandButton* friend_getNext() { return m_next; }
@@ -1606,27 +1588,6 @@ public:
 		m_touchHoldPoint.x = x;
 		m_touchHoldPoint.y = y;
 	}
-	//
-	// THE TOUCHSCREEN'S COMMAND BUTTONS //////////////////////////////////////////////////////
-	//
-	// A touchscreen has no Ctrl or Alt key to hold and no room for a second row of buttons, so the
-	// bar grows the modes those keys express: force attack (Ctrl), waypoint (Alt), and the page
-	// arrows that let a builder's palette reach them.  They are built in code (they have no INI
-	// definition) and are never sent to the logic as themselves -- each one only flips a mode the
-	// ordinary click path already reads, so the order that follows is the ordinary MSG_DO_* one.
-	//
-	void initTouchModeButtons( void );
-	/// add them to a populated palette; slot[] is the set's commands, one per bar slot
-	void addTouchOrderButtons( const CommandSet *commandSet, const CommandButton *slot[ MAX_COMMANDS_PER_SET ] );
-	/// the page arrow was pressed: show the other page and repopulate the bar
-	void toggleOrderPage( void );
-	CommandButton *m_touchForceAttackButton;
-	CommandButton *m_touchWaypointButton;
-	CommandButton *m_touchBuilderMoreButton;
-	CommandButton *m_touchBuilderBackButton;
-	ObjectID m_orderPageObject;			///< whose palette the page belongs to
-	Bool m_orderPageTwo;				///< which of the two pages that palette is showing
-
 	void populateBuildTooltipLayout( const CommandButton *commandButton, GameWindow *tooltipWin = NULL );
 	/// the same with the prices and figures counted for player rather than the local one
 	void populateBuildTooltipLayout( const CommandButton *commandButton, GameWindow *tooltipWin, Player *player );

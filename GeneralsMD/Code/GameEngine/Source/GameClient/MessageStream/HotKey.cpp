@@ -140,21 +140,12 @@ Bool HotKeyManager::strokePressesBar( Int key )
 	return !command;
 }
 
-// Alt and the Evacuate button's key empty a transport where it stands instead of asking where
-// (ControlBar::processCommandUI), so that chord is the bar's
-static Bool isEvacuateButton( GameWindow *win )
-{
-	const CommandButton *command = win ? (const CommandButton *)GadgetButtonGetData( win ) : NULL;
-	return command && command->getCommandType() == GUI_COMMAND_EVACUATE;
-}
 
 Bool HotKeyManager::barHoldsKey( Int key, Int modState )
 {
-	// the release presses a button bare or with shift (a batch); a chord with Ctrl or Alt is the
-	// command's, but for Alt with the Evacuate button's key
-	const Bool alt = modState == ALT;
+	// the release presses a button bare or with shift (a batch); a chord with Ctrl or Alt is the command's
 	if( TheHotKeyManager == NULL || TheKeyboard == NULL || key < 0 || key >= STROKE_KEYS ||
-			( ( modState & ~SHIFT ) != 0 && !alt ) )
+			( ( modState & ~SHIFT ) != 0 ) )
 		return FALSE;
 	if( TheShell && TheShell->isShellActive() )
 		return FALSE;	// the menus have no command bar, whatever the map still names
@@ -163,7 +154,7 @@ Bool HotKeyManager::barHoldsKey( Int key, Int modState )
 		return FALSE;
 	Bool pressable = FALSE;
 	GameWindow *win = TheHotKeyManager->findHotKey( nameOf( letter ), &pressable );
-	return win != NULL && !BitTest( win->winGetStatus(), WIN_STATUS_HIDDEN ) && ( !alt || isEvacuateButton( win ) );
+	return win != NULL && !BitTest( win->winGetStatus(), WIN_STATUS_HIDDEN );
 }
 
 Bool HotKeyManager::commandMapHolds( const AsciiString& key )
@@ -213,25 +204,6 @@ GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage 
 		{
 			newModState |= ALT;
 		}
-		// Alt and the Evacuate button's key (barHoldsKey), whichever was let go first: the transport
-		// empties where it stands, as an Alt-click on the button does (ControlBar::processCommandUI)
-		if( barHeld && ( keyState & ( KEY_STATE_ALT | KEY_STATE_PRESSED_WITH_CTRL_ALT ) ) && !( keyState & KEY_STATE_CONTROL ) )
-		{
-			Bool pressable = FALSE;
-			GameWindow *win = TheHotKeyManager ? TheHotKeyManager->findHotKey(
-				HotKeyManager::nameOf( typedLetter( (UnsignedByte)msg->getArgument(0)->integer ) ), &pressable ) : NULL;
-			if( pressable && isEvacuateButton( win ) )
-			{
-				TheInGameUI->setGUICommand( NULL );
-				pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
-				TheMessageStream->appendMessage( GameMessage::MSG_EVACUATE );
-				AudioEventRTS buttonClick( "GUIClick" );
-				if( TheAudio )
-					TheAudio->addAudioEvent( &buttonClick );
-				return DESTROY_MESSAGE;
-			}
-		}
-
 		// Ctrl+Alt and a build button's key puts its unit on repeat or takes it off
 		const Bool repeatChord = newModState == ( CTRL | ALT );
 		// shift is allowed through: a shift-click on a build button queues a batch of units, and

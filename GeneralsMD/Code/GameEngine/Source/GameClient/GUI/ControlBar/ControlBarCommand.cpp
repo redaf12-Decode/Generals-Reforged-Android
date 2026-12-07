@@ -556,11 +556,6 @@ void ControlBar::populateCommand( Object *obj )
 		}
 	}
 
-	// the touchscreen's own orders: force attack and waypoints, or the arrow to a page that has
-	// them when the palette is full.  Into free slots only, so a mouse or keyboard player's bar is
-	// untouched (the buttons do not exist off a touch platform).
-	addTouchOrderButtons( commandSet, slot );
-
 	// the order of the bar's upgrades, which the command bar grid keys X C V B N
 	{
 		Int types[ MAX_COMMANDS_PER_SET ];
@@ -583,7 +578,8 @@ void ControlBar::populateCommand( Object *obj )
 		if( commandButton == NULL )
 		{
 
-			// hide window on interface
+			// clear the slot's old command so a hidden place keeps no stale data or input
+			GadgetButtonSetData( m_commandWindows[ i ], NULL );
 			m_commandWindows[ i ]->winHide( TRUE );
 
 		}  // end if
@@ -1449,15 +1445,6 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			obj = NULL;
 	}
 
-	// The touchscreen's mode buttons have no per-object rules of their own.  CHECK_LIKE draws a
-	// button pressed only for COMMAND_ACTIVE, so this is also how the player sees whether force
-	// attack or waypoints is on -- the engine's own state, never a copy in Java.
-	if( command->getCommandType() == GUI_COMMAND_GX_FORCE_ATTACK )
-		return TheInGameUI->isInForceAttackMode() ? COMMAND_ACTIVE : COMMAND_AVAILABLE;
-	if( command->getCommandType() == GUI_COMMAND_GX_WAYPOINT )
-		return TheInGameUI->isInWaypointMode() ? COMMAND_ACTIVE : COMMAND_AVAILABLE;
-	if( command->getCommandType() == GUI_COMMAND_GX_BUILDER_PAGE )
-		return COMMAND_AVAILABLE;
 
 	//If we modify the button (like a gadget clock overlay), then sometimes we may wish to apply it to a specific different button.
 	//But if we don't specify anything (default), then make them the same.
