@@ -3,10 +3,12 @@
 **Task:** RAW 00 — Master GLES completion audit
 **Repository:** `redaf12-Decode/Generals-Reforged-Android`
 **Branch:** `Kilo/dist-code-link-fix`
-**Audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
+**Original audit HEAD:** `443f678` (`gles: complete framebuffer and presentation pipeline`), with the
 original baseline at `d4ddcc9` and the RAW 00/03/04/05/06/07/08/09 refreshes in §§12–18.
 **RAW 00-B audit HEAD:** `b252809e7` (`docs(ci): clarify full cleanup scope and safety`); the
 terrain forensic re-audit and device performance baseline are in §20.
+**Current re-baseline HEAD:** `91ddcb708` (`fix(android): resolve both Robolectric SDK jars
+separately`). The full host GLES suite was re-run at this HEAD; see §22.
 **Date:** 2026-12-04
 **Reference:** `supertuxkart/stk-code`
 - `src/graphics/shader_files_manager.cpp`
@@ -63,17 +65,29 @@ It also found:
    nothing.
 3. **The D3D9 caps now describe the GLES draw path** for the remaining fixed-function limits:
    four texture stages, four samplers, four active lights, one vertex stream, no user clip planes,
-   and `MaxPointSize = 1` so `Support_PointSprites()` stays off. The cubemap, volume,
-   maximum-texture-size and anisotropy claims were already derived from the device (§12). This
-   closes GLES-AUD-003 except for a device-side caps-versus-refusal walk, which remains **F**.
-4. **Render-target format support is now implemented for packed 16-bit targets**, but the format
-   matrix is still incomplete: `A1R5G5B5`/`A4R4G4B4` targets work in `Gles_Target_Storage_Of` yet
-   are not advertised, and `A8B8G8R8`/`X8B8G8R8` targets are accepted by `Chain` but not
-   advertised. `R5G6B5` is no longer refused.
+   and `MaxPointSize = 1` so `Support_PointSprites()` stays off. Cubemap, volume,
+   maximum-texture-size, anisotropy, texture and render-target formats are derived from the
+   device where the capability query is valid. The only remaining under-advertisement is
+   `TextureAddressCaps`; the only remaining cap/refusal mismatch is the invalid-capability-query
+   path (GLES-AUD-011).
+4. **Render-target and texture format support is now implemented for the full storage table.**
+   `A1R5G5B5`, `A4R4G4B4`, `A8B8G8R8` and `X8B8G8R8` targets are advertised and stored;
+   `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5` and `X4R4G4B4` textures are advertised and
+   stored (`R8G8B8` expands on upload, X formats swizzle alpha to 1). `R5G6B5` remains supported.
 5. **Modern effects are absent by design**: sun shadows, soft particles, draw effects, team glow,
    water foam, post environment/distortion, GPU particles, reach overlay, hazard clouds, modern
    water and screen-space water reflection. The engine's classic/CPU fallbacks are present, but
    they are not equivalent.
+6. **Terrain per-pixel lighting is absent**: `PosixDevice9::Commit_Terrain_Lighting` returns
+   `false`, so `HeightMap` keeps the CPU/classic lightmap and per-vertex dynamic lighting.
+7. **Gamma/brightness remains a no-op** on Android, as described in point 2.
+
+The original high-severity defect (engine pixel programs reading the wrong constant block) is
+closed. The concrete defects that remain at `91ddcb708` are GLES-AUD-002 (gamma), GLES-AUD-003
+(`TextureAddressCaps` under-advertisement), GLES-AUD-005 (terrain per-pixel lighting), GLES-AUD-006
+(modern effect families), GLES-AUD-007 (probe coverage), GLES-AUD-008 (latent oversized fixed
+pixel block), GLES-AUD-010 (GLES 3.1 requirement) and GLES-AUD-011 (invalid-capability-query
+caps mismatch). §22 records them with exact source, repair and regression risk.
 
 No device, emulator or GPU was available in this audit. Device-only claims are therefore marked
 **F** and must not be read as “tested on hardware”.
@@ -148,6 +162,42 @@ swap-chain alpha, program compilation on a specific GPU and frame cost is **F**,
 This document does not reopen the completed RAW 00–08 repair series. Their status is recorded in
 `docs/gles/repair/REPAIR-STATUS.md`. This audit only records a defect again where a concrete
 defect remains at HEAD.
+
+### 2.4 Current re-baseline run at `91ddcb708`
+
+The complete host suite, `GeneralsMD/Code/Tests/run_gles_suite.sh`, was executed at the current
+HEAD with `glslang` 16.7.0 and `spirv-cross` (2021-01-15 build) on `PATH`. All 23 scripts passed.
+The suite is the CI entry point and refuses to run when either shader tool is missing.
+
+| Script | Result at current HEAD |
+| --- | --- |
+| `run_gles_architecture_test.sh` | all architecture assertions passed |
+| `run_gles_buffer_test.sh` | **125 checks passed** |
+| `run_gles_capabilities_test.sh` | **34 checks, 0 failures** |
+| `run_gles_constant_cache_test.sh` | **18 checks passed** |
+| `run_gles_draw_path_cost_test.sh` | **80 checks passed** |
+| `run_gles_effect_fallbacks_test.sh` | every GLES effect is unavailable and every classic fallback is present |
+| `run_gles_engine_shader_test.sh` | **2 engine vertex + 14 engine pixel** programs compiled, translated and re-compiled; **17 engine programs**; invalid program refused |
+| `run_gles_integration_test.sh` | dependency graph, target selection, verifier and workflow separation |
+| `run_gles_milestones_test.sh` | **41 checks passed** |
+| `run_gles_orientation_test.sh` | **117 checks passed** |
+| `run_gles_probe2d_test.sh` | **76 checks passed** |
+| `run_gles_profiler_test.sh` | **44 checks passed** |
+| `run_gles_program_cache_test.sh` | **94 checks passed** |
+| `run_gles_resource_lifetime_test.sh` | **27 checks passed** |
+| `run_gles_stage_bindings_test.sh` | **29 checks passed** |
+| `run_gles_state_test.sh` | **163 checks passed** |
+| `run_gles_surface_cache_test.sh` | **34 checks passed** |
+| `run_gles_surface_test.sh` | **91 checks passed** |
+| `run_gles_terrain_render_test.sh` | **922 checks passed** |
+| `run_gles_texcoord_test.sh` | **668 checks passed**; **56 programs compiled** |
+| `run_gles_texture_levels_test.sh` | **89 checks passed** |
+| `run_gles_texture_test.sh` | **249 checks passed** |
+| `run_gles_validation_test.sh` | **310 checks passed** across 12 scenes; **24 programs compiled** |
+| `run_graphics_backend_test.sh` | capability test passed |
+
+This run is the strongest local gate available. It still does not create a GL context and does not
+replace the device class **F** evidence.
 
 ---
 
@@ -239,15 +289,15 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 
 | Component | Class | Basis |
 | --- | --- | --- |
-| `GlesShaders` compile/introspect | **B** | Real HLSL→SPIR-V→GLSL ES path and block/sampler introspection; no host compile because `glslangValidator` absent; device **F**. |
-| `GlesProgramText` fixed vertex | **A/B** | 652 texcoord/lighting checks; XYZ/XYZRHW, colour and 0–4 coordinate-set matrix; hemi ambient, spot cone, normal transform and refusals; 56 programs compiled; device **F**. |
-| `GlesProgramText` fixed pixel | **A/B** | 652 texcoord/combiner checks; every advertised colour op and every alpha op the generator carries; fog-before-alpha and exact alpha-level comparisons; 56 programs compiled; device **F**. |
+| `GlesShaders` compile/introspect | **B** | Real HLSL→SPIR-V→GLSL ES path and block/sampler introspection; the engine-shader suite compiles every transcription through the real tools, but `GlesShaders` itself is runtime/device **F**. |
+| `GlesProgramText` fixed vertex | **A/B** | 668 texcoord/lighting checks; XYZ/XYZRHW, colour and 0–4 coordinate-set matrix; hemi ambient, spot cone, normal transform and refusals; 56 programs compiled; device **F**. |
+| `GlesProgramText` fixed pixel | **A/B** | 668 texcoord/combiner checks; every advertised colour op and every alpha op the generator carries; fog-before-alpha and exact alpha-level comparisons; 56 programs compiled; device **F**. |
 | `GlesProgramText` engine pixel | **A/B** | Text generation exists; the GLES-AUD-001 constant-binding defect was fixed in RAW 05; 14 engine pixel programs are host-tested and `terrainnoise2` is device-used. |
 | `GlesProgramKey` | **A** | 94 checks; 41 fields; every field the generators read is keyed, including refused D3D11-only flags. |
 | `GlesProgramCache` | **A** | 94 checks; hash lookup 133 ns vs 1,019 ns text key; context invalidation and refusal caching tested. |
 | `EngineShader` | **A/B** | 17 engine programs transcribed (14 pixel, 2 vertex, 1 refusal); text tests exist; engine-pixel binding fixed in RAW 05; `terrainnoise2` device-used. |
-| `FFShader` | **B** | Fixed pixel description/generation exists; host tests exist but not executed in this audit. |
-| `FFVertex` | **B** | Fixed vertex description/generation exists; host tests exist but not executed in this audit. |
+| `FFShader` | **A/B** | Fixed pixel description/generation exists; 668-check combiner suite passes. |
+| `FFVertex` | **A/B** | Fixed vertex description/generation exists; 668-check texcoord suite passes. |
 | `sdl3shadercompile` | **B** | HLSL→SPIR-V wrapper; runtime only. |
 | `glslang` | **B** | SPIR-V compilation; runtime only. |
 | `SPIRV-Cross` | **B** | SPIR-V→GLSL ES; runtime only. |
@@ -256,11 +306,11 @@ upload swizzle. `GlesResources::Depth_Renderbuffer` keys depth by target size an
 
 | Component | Class | Basis |
 | --- | --- | --- |
-| `GlesResources` | **A/B** | 303 + 89 + 27 host checks; packed target storage, limits, depth/FBO/readback lifetime; device **F**. |
+| `GlesResources` | **A/B** | 249 + 89 + 27 host checks; packed target storage, limits, depth/FBO/readback lifetime; device **F**. |
 | `GlesTexture` | **A** | 249 checks; upload and target storage, swizzle, cube/volume container/lock, caps/storage predicate agreement. |
-| `GlesState` | **A** | 151 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
+| `GlesState` | **A** | 163 checks; blend, depth, stencil, sampler, border clamp, cull, scissor. |
 | `GlesSurfaceCache` | **A** | 34 checks; per-frame surface query and invalidation. |
-| `GlesStageBindings` | **A** | 27 checks; resolve-then-bind contract. |
+| `GlesStageBindings` | **A** | 29 checks; resolve-then-bind contract and empty-stage white substitution. |
 | `PosixResources9` | **A/B** | Host resource tests; device **F**. |
 | `PosixImage` | **A** | Layout/conversion host tests. |
 | `PosixPixelCodec` | **A** | DXT decode host tests. |
@@ -517,17 +567,18 @@ path; the device-side caps-versus-refusal walk remains **F**.
 **Exact source**
 
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/PosixD3D9Caps.cpp`,
-  `GetDeviceCaps` (around line 180) and `posixFormatSupported` (line 88).
+  `GetDeviceCaps` (line 195) and `posixFormatSupported` (line 99).
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesDevice9.cpp`,
-  `GlesDevice9::Validate_State` (around line 1670), `GlesDevice9::Bind_Textures` (line 1808),
-  `GlesDevice9::Gpu_Draw` (around line 2040).
+  `GlesDevice9::Validate_State` (line 1842), `GlesDevice9::Bind_Textures` (line 2031),
+  `GlesDevice9::Gpu_Draw` (line 2272).
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesProgramText.cpp`,
   `MAXIMUM_COMBINER_STAGES`, `MAXIMUM_VERTEX_STAGES`, `MAXIMUM_VERTEX_LIGHTS`.
 
-**Current implementation at the RAW 04 HEAD**
+**Current implementation at `91ddcb708`**
 
 The fixed-function limits now match the draw path. The queried limits were corrected in the RAW
-00 refresh; the remaining fixed-function limits were corrected in RAW 04.
+00 refresh; the remaining fixed-function limits were corrected in RAW 04. Format advertising was
+unified with the storage tables in RAW 01 (§21).
 
 | Cap | Advertised | Actual GLES path |
 | --- | --- | --- |
@@ -541,6 +592,7 @@ The fixed-function limits now match the draw path. The queried limits were corre
 | `MaxVolumeExtent` | 0 | volume textures refused at creation — *fixed* |
 | `MaxTextureWidth/Height` | `GL_MAX_TEXTURE_SIZE` | queried and enforced before allocation — *fixed* |
 | `MaxAnisotropy` | queried | extension, entry point and maximum checked; requested value clamped — *fixed* |
+| `TextureAddressCaps` | 0 (not set) | `GlesState` supports wrap/clamp/border; still under-advertised — **open (C)** |
 
 The engine uses `MaxTexturesPerPass`, `MaxActiveLights`, `Support_PointSprites`,
 `SupportCubemaps`, `MaxUserClipPlanes` and the format checks to choose paths. If a path is chosen
@@ -594,7 +646,8 @@ skirmish run.
 ### GLES-AUD-004 — Render-target and texture format support is inconsistent
 
 **Severity:** Medium (a format can be advertised and then refused, or supported and not advertised).
-**Class:** B/C — the packed-target defect is repaired, the format matrix is still not one contract.
+**Class:** **A** — closed by the RAW 01 format-table unification (§21) and the current 249-check
+texture suite.
 
 **Exact source**
 
@@ -605,32 +658,32 @@ skirmish run.
 - `GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render/GlesTexture.cpp`,
   `Gles_Texture_Storage_Of`, `Gles_Target_Storage_Of`.
 
-**Current implementation at `d4ddcc9`**
+**Current implementation at `91ddcb708`**
 
-- `GlesResources::Chain(target=true)` now calls `Gles_Target_Storage_Of`, so the target's channel
+- `GlesResources::Chain(target=true)` calls `Gles_Target_Storage_Of`, so the target's channel
   widths are preserved instead of forcing every target to `GL_RGBA8`:
   `A8R8G8B8`/`X8R8G8B8`/`A8B8G8R8`/`X8B8G8R8` → `GL_RGBA8`, `R5G6B5` → `GL_RGB565`,
   `A1R5G5B5`/`X1R5G5B5` → `GL_RGB5_A1`, `A4R4G4B4`/`X4R4G4B4` → `GL_RGBA4`.
 - A target texture is allocated with a null `TexImage2D`, not uploaded from its CPU image. A later
   CPU write through `LockRect` does not reallocate the target.
-- `isRenderTargetFormat` still lists only `A8R8G8B8`, `X8R8G8B8` and `R5G6B5`. The packed
-  `A1R5G5B5`/`A4R4G4B4` targets that `Gles_Target_Storage_Of` accepts are not advertised, and
-  `A8B8G8R8`/`X8B8G8R8` are accepted by `Chain` but not advertised.
-- `isTextureFormat` still excludes `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5` and `X4R4G4B4`,
-  although `Gles_Texture_Storage_Of` has storage for them.
-- `CheckDeviceFormat` returns these answers to the engine.
+- `isRenderTargetFormat` calls `Gles_Target_Format_Supported`, which walks the same table as
+  `Gles_Target_Storage_Of`. All packed and BGR targets are advertised.
+- `isTextureFormat` calls `Gles_Texture_Format_Supported`, which walks the same table as
+  `Gles_Texture_Storage_Of`. `A8B8G8R8`, `X8B8G8R8`, `R8G8B8`, `X1R5G5B5` and `X4R4G4B4` are
+  advertised and stored; `R8G8B8` expands on upload and the X formats swizzle alpha to 1.
+- `CheckDeviceFormat` returns those answers to the engine.
 
 **Expected behaviour**
 
 The format matrix is one contract: every format the engine can ask for is either accepted by
-`Chain`/`Bind_Textures` or refused consistently at `CheckDeviceFormat`.
+`Chain`/`Bind_Textures` or refused consistently at `CheckDeviceFormat`. That is now true for the
+storage table.
 
-**Missing functionality**
+**Remaining work**
 
-- A single table shared by `isTextureFormat`/`isRenderTargetFormat`,
-  `Gles_Texture_Storage_Of` and `Gles_Target_Storage_Of`.
-- A decision whether `A1R5G5B5`, `A4R4G4B4`, `A8B8G8R8` and `X8B8G8R8` targets are advertised.
-- A test that walks the table instead of checking formats one by one.
+- A host test that iterates every table entry and asserts caps, upload and target answers agree is
+  the only useful addition. `run_gles_texture_test.sh` already checks the shared predicate from both
+  sides, but it does not enumerate a generated table.
 
 **Dependencies**
 
@@ -638,23 +691,14 @@ The format matrix is one contract: every format the engine can ask for is either
 
 **Related existing tests**
 
-`run_gles_texture_test.sh` (170 checks) now covers packed/X-format target storage and the no-swizzle
-contract. `run_gles_texture_levels_test.sh` (89 checks) covers a 565 target allocation and the
-target-size refusal. Neither walks the caps matrix.
-
-**Required repair**
-
-1. Make `isTextureFormat`/`isRenderTargetFormat` derive from the same format table as
-   `Gles_Texture_Storage_Of`/`Gles_Target_Storage_Of`.
-2. Decide whether the extra target formats are advertised; if not, keep `Chain` refusing them at
-   `CheckDeviceFormat` time rather than accepting a manually created surface.
-3. Add a host test that iterates every table entry and asserts the caps, upload and target answers
-   agree.
+`run_gles_texture_test.sh` (**249 checks**) covers packed/X-format target storage, the no-swizzle
+contract and the caps predicate. `run_gles_texture_levels_test.sh` (**89 checks**) covers a 565
+target allocation and the target-size refusal.
 
 **Regression risk**
 
-Low for table alignment; medium if new 16-bit FBO formats are advertised to the engine (driver
-completeness and blit compatibility must be checked on device).
+Low: the storage table already accepts every newly advertised format; the device run must confirm
+the selected paths (§21.4).
 
 ### GLES-AUD-005 — Terrain per-pixel lighting is absent
 
@@ -1073,22 +1117,33 @@ and pixel constant blocks.
 | --- | --- | --- | --- | --- | --- |
 | `ENGINE_SHADER_TREES` | `trees.vso` | engine vertex | `write_trees` | engine vertex + fixed pixel; `EngineConstants` | **B** |
 | `ENGINE_SHADER_GRASS` | `grass.vso` | engine vertex | `write_grass` | engine vertex + fixed pixel; `EngineConstants` | **B** |
-| `ENGINE_SHADER_WATER_TRAPEZOID` | `trapezoid water ps.1.1` | engine pixel | `write_trapezoid_water` | engine pixel + fixed vertex; `CombinerConstants` (wrong bank) | **C** |
-| `ENGINE_SHADER_WATER_RIVER` | `river water ps.1.1` | engine pixel | `write_river_water` | same | **C** |
-| `ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID` | `classic trapezoid water ps.1.1` | engine pixel | `write_classic_trapezoid_water` | same | **C** |
-| `ENGINE_SHADER_WATER_CLASSIC_RIVER` | `classic river water ps.1.1` | engine pixel | `write_classic_river_water` | same | **C** |
-| `ENGINE_SHADER_WATER_REFLECTION` | `water reflection ps.1.1` | engine pixel | `write_water_reflection` | path disabled by `WaterScreenReflection::Supported` | **D** |
-| `ENGINE_SHADER_WATER_TRAPEZOID_FOAM` | `trapezoid water foam ps.1.1` | engine pixel | `write_water_foam` | path disabled by `RenderWaterFoam::Available` | **D** |
-| `ENGINE_SHADER_WATER_RIVER_FOAM` | `river water foam ps.1.1` | engine pixel | `write_water_foam` | same | **D** |
-| `ENGINE_SHADER_TERRAIN` | `terrain.pso` | engine pixel | `write_multiply_chain` | engine pixel + fixed vertex; wrong bank | **C** |
-| `ENGINE_SHADER_TERRAIN_NOISE` | `terrainnoise.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_TERRAIN_NOISE_2` | `terrainnoise2.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_FLAT_TERRAIN` | `fterrain.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_FLAT_TERRAIN_BASE` | `fterrain0.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_FLAT_TERRAIN_NOISE` | `fterrainnoise.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_FLAT_TERRAIN_NOISE_2` | `fterrainnoise2.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_ROAD_NOISE_2` | `roadnoise2.pso` | engine pixel | `write_multiply_chain` | same | **C** |
-| `ENGINE_SHADER_MONOCHROME` | `monochrome.pso` | engine pixel | `write_monochrome` | engine pixel + fixed vertex; wrong bank; B&W broken | **C** |
+| `ENGINE_SHADER_WATER_TRAPEZOID` | `trapezoid water ps.1.1` | engine pixel | `write_trapezoid_water` | engine pixel + fixed vertex; `CombinerConstants` (`SdlPixelConstants` prefix) | **B** |
+| `ENGINE_SHADER_WATER_RIVER` | `river water ps.1.1` | engine pixel | `write_river_water` | same | **B** |
+| `ENGINE_SHADER_WATER_CLASSIC_TRAPEZOID` | `classic trapezoid water ps.1.1` | engine pixel | `write_classic_trapezoid_water` | same | **B** |
+| `ENGINE_SHADER_WATER_CLASSIC_RIVER` | `classic river water ps.1.1` | engine pixel | `write_classic_river_water` | same | **B** |
+| `ENGINE_SHADER_WATER_REFLECTION` | `water reflection ps.1.1` | engine pixel | `write_water_reflection` | path disabled by `WaterScreenReflection::Supported` (`PosixWaterGpuAvailable` is false on GLES) | **D/E** |
+| `ENGINE_SHADER_WATER_TRAPEZOID_FOAM` | `trapezoid water foam ps.1.1` | engine pixel | `write_water_foam` | path disabled by `RenderWaterFoam::Available` | **D/E** |
+| `ENGINE_SHADER_WATER_RIVER_FOAM` | `river water foam ps.1.1` | engine pixel | `write_water_foam` | same | **D/E** |
+| `ENGINE_SHADER_TERRAIN` | `terrain.pso` | engine pixel | `write_multiply_chain` | engine pixel + fixed vertex; `SdlPixelConstants` prefix | **B** |
+| `ENGINE_SHADER_TERRAIN_NOISE` | `terrainnoise.pso` | engine pixel | `write_multiply_chain` | same | **B** |
+| `ENGINE_SHADER_TERRAIN_NOISE_2` | `terrainnoise2.pso` | engine pixel | `write_multiply_chain` | same; device-used | **B** |
+| `ENGINE_SHADER_FLAT_TERRAIN` | `fterrain.pso` | engine pixel | `write_multiply_chain` | same | **B** |
+| `ENGINE_SHADER_FLAT_TERRAIN_BASE` | `fterrain0.pso` | engine pixel | `write_multiply_chain` | same | **B** |
+| `ENGINE_SHADER_FLAT_TERRAIN_NOISE` | `fterrainnoise.pso` | engine pixel | `write_multiply_chain` | same | **B** |
+| `ENGINE_SHADER_FLAT_TERRAIN_NOISE_2` | `fterrainnoise2.pso` | engine pixel | `write_multiply_chain` | same | **B** |
+| `ENGINE_SHADER_ROAD_NOISE_2` | `roadnoise2.pso` | engine pixel | `write_multiply_chain` | same; device-used | **B** |
+| `ENGINE_SHADER_MONOCHROME` | `monochrome.pso` | engine pixel | `write_monochrome` | engine pixel + fixed vertex; `SdlPixelConstants` prefix | **B** |
+
+The former GLES-AUD-001 wrong-bank defect is **closed**. `GlesDevice9::Bind_Constants` copies the
+first `sizeof(SdlPixelConstants)` bytes into `EnginePixelBlock`, zero-fills the remainder, and never
+uploads the raw `c0..c95` bank for an engine pixel program. Every engine-pixel row above therefore
+uses the fixed 48-byte prefix, not the raw pixel-constant bank. `GlesShaders::Introspect` looks up
+`CombinerConstants` for engine pixel programs, and the engine-shader suite pins that lookup.
+
+The empty-stage parity fallback is also in place: `GlesDevice9::Bind_Textures` binds a 1x1 white
+texture to every sampled stage with no texture for an engine pixel program, matching D3D9's opaque
+white sample. The fixed-function generator already emits `vec4(1.0)` for an unbound stage, so the
+white texture is not bound there.
 
 Fixed-function programs are generated by `Gles_Fixed_Function_Vertex_GLSL` and
 `Gles_Fixed_Function_Pixel_GLSL` and cover the engine's fixed-function state machine. The
@@ -1122,14 +1177,15 @@ Source of the advertised values: `PosixD3D9Caps.cpp`, `GetDeviceCaps` and
 | `RasterCaps` | `DEPTHBIAS or FOGRANGE` | `glPolygonOffset`, range fog | Honest |
 | `Caps2` | 0 | No gamma, no sRGB, no autogen-managed caps | Honest, but engine still calls gamma |
 | `TextureCaps` | 0 | 2D-only stage binder; cube/volume refused at creation | Honest |
-| `TextureFilterCaps` | min/mag linear, mip linear, anisotropic | Linear/mip always; anisotropic only with extension | **Conditional mismatch** |
+| `TextureFilterCaps` | min/mag linear, mip linear, anisotropic | Linear/mip always; anisotropic only with extension, and `GetDeviceCaps` clears the anisotropic bits when the extension is absent | Honest |
 | `CubeTextureFilterCaps` | 0 | Cube sampling unavailable | Honest |
 | `StretchRectFilterCaps` | min/mag linear | CPU stretch path; linear only where implemented | Partial |
 | `MaxTextureWidth/Height` | `GL_MAX_TEXTURE_SIZE` | Queried and enforced before allocation | Honest |
 | `MaxVolumeExtent` | 0 | Volume textures refused at creation | Honest |
-| `MaxTextureRepeat` | 8192 | No explicit clamp in the generator | Unverified |
+| `MaxTextureRepeat` | `GL_MAX_TEXTURE_SIZE` | No explicit clamp in the generator | **F / unverified** |
 | `MaxTextureAspectRatio` | 0 (none) | No restriction | Honest |
 | `MaxAnisotropy` | queried | Extension, entry point and queried maximum; requested value clamped | Honest |
+| `TextureAddressCaps` | 0 (not set) | `GlesState` supports wrap/clamp/border when the driver does | **Under-advertised** |
 | `TextureOpCaps` | all generated stage ops | `GlesProgramText` covers the listed ops | Honest |
 | `MaxTextureBlendStages` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) | Honest |
 | `MaxSimultaneousTextures` | 4 | 4 (`MAXIMUM_COMBINER_STAGES`) | Honest |
@@ -1146,11 +1202,11 @@ Source of the advertised values: `PosixD3D9Caps.cpp`, `GetDeviceCaps` and
 | `PixelShader1xMaxValue` | 1.0 | GLSL clamp semantics match | Honest |
 | `NumSimultaneousRTs` | 1 | One colour attachment | Honest |
 | `CheckDeviceFormat(TEXTURE, A8R8G8B8/X8R8G8B8/R5G6B5/A1R5G5B5/A4R4G4B4/L8/A8/A8L8/DXT1-5)` | true | `Gles_Texture_Storage_Of` supports these | Honest |
-| `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | false | Storage exists for several of these | **Under-advertised** |
-| `CheckDeviceFormat(RENDERTARGET, A8R8G8B8/X8R8G8B8)` | true | `Chain(target)` supports | Honest |
+| `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | true | `Gles_Texture_Storage_Of` supports these (X formats swizzle alpha to 1; R8G8B8 expands on upload) | Honest |
+| `CheckDeviceFormat(RENDERTARGET, A8R8G8B8/X8R8G8B8)` | true | `Gles_Target_Storage_Of` supports | Honest |
 | `CheckDeviceFormat(RENDERTARGET, R5G6B5)` | true | `Gles_Target_Storage_Of` stores `GL_RGB565` | Honest |
-| `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8)` | false | `Chain(target)` supports | **Under-advertised** |
-| `CheckDeviceFormat(RENDERTARGET, A1R5G5B5/A4R4G4B4)` | false | `Gles_Target_Storage_Of` supports | **Under-advertised** |
+| `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8)` | true | `Gles_Target_Storage_Of` supports | Honest |
+| `CheckDeviceFormat(RENDERTARGET, A1R5G5B5/A4R4G4B4)` | true | `Gles_Target_Storage_Of` supports | Honest |
 | `CheckDeviceFormat(DEPTHSTENCIL, D16/D24S8/D24X8)` | true | `GlesResources::Depth_Renderbuffer` supports | Honest |
 | `CheckDeviceFormat(DEPTHSTENCIL, TEXTURE)` | false | No depth textures | Honest |
 | `CheckDeviceFormat(AUTOGENMIPMAP, compressed)` | false | `Chain` refuses compressed autogen | Honest |
@@ -1199,14 +1255,14 @@ skirmish run, not just a compile.
 
 | Area | Host test | Device test | Gap |
 | --- | --- | --- | --- |
-| Program key/cache | `gles_program_cache_test` (93) | none | Engine program key variants not compiled |
-| Fixed vertex/pixel generation | `gles_texcoord_test` (126), validation (303) | none | Driver compilation **F** |
-| Engine pixel generation | text tests | none | Constant binding (GLES-AUD-001) |
-| Blend/depth/stencil/sampler | `gles_state_test` (135) | none | Driver-specific blend limits **F** |
-| Texture/target formats and swizzle | `gles_texture_test` (162), capabilities (34) | none | A1/A4/BGR target caps still under-advertised (GLES-AUD-004) |
-| Depth/FBO/limits | `gles_texture_levels_test` (89), validation (303) | none | Driver completeness **F** |
-| Buffers | `gles_buffer_test` (116) | none | Driver upload paths **F** |
-| Surface/rotation/letterbox | `gles_surface_test` (71), orientation (117), cache (34) | none | Real panel **F** |
+| Program key/cache | `gles_program_cache_test` (94) | none | Engine program key variants not compiled |
+| Fixed vertex/pixel generation | `gles_texcoord_test` (668), validation (310) | none | Driver compilation **F** |
+| Engine pixel generation | `gles_engine_shader_test` (17); text tests | `terrainnoise2` device-used | Constant binding closed; other engine programs not device-compiled |
+| Blend/depth/stencil/sampler | `gles_state_test` (163) | none | Driver-specific blend limits **F** |
+| Texture/target formats and swizzle | `gles_texture_test` (249), capabilities (34) | none | Table contract closed (§21); address caps still under-advertised (GLES-AUD-003) |
+| Depth/FBO/limits | `gles_texture_levels_test` (89), validation (310) | none | Driver completeness **F** |
+| Buffers | `gles_buffer_test` (125) | none | Driver upload paths **F** |
+| Surface/rotation/letterbox | `gles_surface_test` (91), orientation (117), cache (34) | none | Real panel **F** |
 | Resource lifetime | `gles_resource_lifetime_test` (27) | none | Context loss **F** |
 | Profiler | `gles_profiler_test` (44) | partial device evidence in RAW 07/08 | Frame distribution **F** |
 | Probe | `gles_probe2d_test` (76), `GraphicsProbe` | probe runs on device | No engine pixel/B&W/fog/gamma/caps case |
@@ -1328,8 +1384,9 @@ The refresh does not change these findings:
 - **GLES-AUD-003** — closed for the fixed-function limits in RAW 04: the GLES caps now advertise
   4 stages, 4 samplers, 4 lights, 1 stream, 0 clip planes and `MaxPointSize = 1`, matching
   `Validate_State` and `Gpu_Draw`. A device-side caps-versus-refusal walk remains **F**.
-- **GLES-AUD-004** — `A1R5G5B5`/`A4R4G4B4` targets and `A8B8G8R8`/`X8B8G8R8` targets are still
-  under-advertised; the caps/format table should become one table-driven contract.
+- **GLES-AUD-004** — historical note: now closed by the RAW 01 format-table unification (§21);
+  the current source advertises A1R5G5B5/A4R4G4B4 and A8B8G8R8/X8B8G8R8 targets. The current
+  status is in §22.
 - **GLES-AUD-005 to GLES-AUD-010** — unchanged.
 - **Device evidence** — still absent. All `F` claims remain `F`.
 
@@ -1993,7 +2050,7 @@ effect-fallback test pins those source checks).
 | `roadnoise2.pso` | `ENGINE_SHADER_ROAD_NOISE_2` | implemented and device-used | program id 172 |
 | `trees.vso` | `ENGINE_SHADER_TREES` | implemented and device-used | program id 274 |
 | `grass.vso` | `ENGINE_SHADER_GRASS` | implemented; host-tested | no device line observed |
-| `waterreflection` | `ENGINE_SHADER_WATER_REFLECTION` | implemented and device-used | program id 157 |
+| `waterreflection` | `ENGINE_SHADER_WATER_REFLECTION` | transcription exists; feature gate false on GLES | `WaterScreenReflection::Supported` is false, so the program is not selected even though the text is available |
 | `classicriverwater` | `ENGINE_SHADER_WATER_CLASSIC_RIVER` | implemented and device-used | program id 154 |
 | terrain relight | `TerrainRelight` flag | **refused by design** | engine-shader test asserts refusal |
 
@@ -2052,7 +2109,7 @@ The complete table is §8. This pass adds the device values and checks the terra
 | Cap / answer | Advertised | Device / actual | Verdict |
 | --- | --- | --- | --- |
 | `MaxTextureWidth/Height` | 8192 in `PosixD3D9Caps`, overridden from `GL_MAX_TEXTURE_SIZE` | 16384 | Honest, conservative if the override is not applied |
-| `MaxTextureRepeat` | 8192, overridden | 16384 | Honest; generator has no explicit clamp |
+| `MaxTextureRepeat` | 8192, overridden | 16384 | Honest; generator has no explicit clamp (**F**) |
 | `MaxTextureBlendStages` | 4 | 16 texture units; caps keep 4 | Honest; generator is 4 |
 | `MaxSimultaneousTextures` | 4 | 16 units; caps keep 4 | Honest; generator is 4 |
 | `MaxActiveLights` | 4 | generator 4 | Honest |
@@ -2065,8 +2122,8 @@ The complete table is §8. This pass adds the device values and checks the terra
 | `StencilCaps` | KEEP/ZERO/REPLACE/INCRSAT/DECRSAT/INVERT/INCR/DECR/TWOSIDED | depth=24 stencil=8; `GlesState` implements | Honest |
 | `CheckDeviceMultiSampleType` | false for non-NONE | samples=0 | Honest |
 | `TextureAddressCaps` | 0 (not set) | `border_clamp=yes`; `GlesState` supports border/wrap/clamp | **Under-advertised** |
-| `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | false | storage exists for several | **Under-advertised** |
-| `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8/A1R5G5B5/A4R4G4B4)` | false | target storage exists | **Under-advertised** |
+| `CheckDeviceFormat(TEXTURE, A8B8G8R8/X8B8G8R8/R8G8B8/X1R5G5B5/X4R4G4B4)` | true | `Gles_Texture_Storage_Of` supports each of them | Honest |
+| `CheckDeviceFormat(RENDERTARGET, A8B8G8R8/X8B8G8R8/A1R5G5B5/A4R4G4B4)` | true | `Gles_Target_Storage_Of` supports each of them | Honest |
 | `CheckDeviceFormat(TEXTURE, DXT1-5)` | true | S3TC yes; decode fallback exists | Honest |
 | `CheckDeviceFormat(DEPTHSTENCIL, D24S8/D24X8/D16)` | true | depth=24 stencil=8; renderbuffer path | Honest |
 | `PixelShaderVersion` | 1.1 | terrainnoise2 ps_1_1 transcription | Honest |
@@ -2074,10 +2131,12 @@ The complete table is §8. This pass adds the device values and checks the terra
 | `NumSimultaneousRTs` | 1 | one colour target | Honest |
 | `PresentationIntervals` | ONE/IMMEDIATE | SDL swap interval | Honest |
 
-No false advertised cap was found. The under-advertisements are safe for the current engine (it
-does not create the extra formats), but they are a maintenance trap: a future asset or render target
-using one of those formats will be refused by `CheckDeviceFormat` even though the upload path could
-handle it. The caps and storage tables should be derived from one source, as T11 recommends.
+No false advertised cap was found at this HEAD. The one remaining under-advertisement is
+`TextureAddressCaps`: the state path can use wrap, clamp and border address modes when the driver
+supports them, but the caps field is left at zero. That does not break the current engine, which
+does not ask for a mode the caps do not advertise; it is a maintenance trap for a future asset or
+render target. Derive the address caps and the state table from one source when the format table is
+next touched.
 
 ### 20.10 Performance interpretation and the next capture
 
@@ -2232,6 +2291,99 @@ it previously avoided, so the required evidence is a device build plus a terrain
 comparison, not just the host predicates. The storage table already accepted every newly advertised
 format; the risk is in engine format selection, which is why the change is class **B** until the
 device run confirms the selected paths.
+
+## 22. RAW 00-C — current-HEAD completion re-baseline
+
+This section is the audit at `91ddcb708`. It does not replace the RAW 00/03/04/05/06/07/08/09/10
+repair record; it corrects statements that were true at an earlier HEAD, records the current test
+evidence and states which concrete defects remain.
+
+### 22.1 Method
+
+1. Read the current GLES device, shader, resource, presentation and engine-integration files
+   (§4, §5 and Appendix A) rather than trusting the presence of a filename.
+2. Re-ran every GLES host script through `run_gles_suite.sh` with `glslang` 16.7.0 and
+   `spirv-cross`; all 23 scripts passed (§2.4).
+3. Compared every advertised D3D9 cap and `CheckDeviceFormat` answer against the current
+   `posixFormatSupported`, `Gles_Texture_Storage_Of`, `Gles_Target_Storage_Of`, `GlesState`,
+   `GlesProgramText` and `Validate_State` (§8 and §20.9, corrected below).
+4. Re-read every function in `GlesEffectStubs.cpp` and `GlesWaterFactories.cpp`; the function
+   count and bodies still match §6 and §6.1.
+5. Re-read `GlesProgramText.cpp`, `EngineShader` and `engineshader.cpp` for the engine programs
+   the renderer actually requests (§7 and §20.8, corrected below).
+
+No device, emulator, APK install or gameplay session was available. Every driver, rotation,
+letterbox-pixel, swap-chain-alpha and frame-cost claim remains **F**.
+
+### 22.2 Corrections to earlier sections
+
+These are not new defects; they are stale statements that the current source disproves.
+
+| Earlier statement | Current source | Correct status |
+| --- | --- | --- |
+| §7 said engine pixel programs bind the “wrong bank” and B&W is broken. | `GlesDevice9::Bind_Constants` copies `SdlPixelConstants` into `EnginePixelBlock`, zero-fills the tail and never uploads the raw `c0..c95` bank; `GlesShaders::Introspect` looks up `CombinerConstants`. | **Closed**; every engine-pixel row is **B**, not **C**. |
+| §8 and §20.9 said A8B8G8R8, X8B8G8R8, R8G8B8, X1R5G5B5 and X4R4G4B4 texture formats were refused. | `Gles_Texture_Storage_Of` implements each; `R8G8B8` uses `ExpandRGB888`, the X formats use a sampler swizzle. | **Advertised and honest**. |
+| §8 and §20.9 said A8B8G8R8/X8B8G8R8/A1R5G5B5/A4R4G4B4 render targets were refused. | `Gles_Target_Storage_Of` implements all four; `PosixD3D9Caps::isRenderTargetFormat` calls `Gles_Target_Format_Supported`. | **Advertised and honest**. |
+| §4.2 said `GlesShaders` had no host compile because `glslangValidator` was absent. | `run_gles_engine_shader_test.sh` compiled 2 engine vertex and 14 engine pixel programs through HLSL→SPIR-V→GLSL ES and recompiled them. | **B**; runtime `GlesShaders` compilation remains **F**. |
+| §4.2 said `FFShader`/`FFVertex` host tests existed but were not run. | The 668-check texcoord suite and the validation suite ran through the complete suite. | **A/B** host tests. |
+| §20.8 said `waterreflection` was device-used. | `WaterScreenReflection::Supported()` is `PosixWaterGpuAvailable()`, which is false because `Get_Gpu()` is null on GLES. | **D/E**: transcription exists, feature gate stays off. |
+| §2.1 counts were from an earlier run. | Current counts are in §2.4; state 163, texture 249, texcoord 668, buffer 125, stage bindings 29, terrain 922, validation 310. | Current run recorded. |
+
+### 22.3 Remaining concrete defects
+
+| ID | Class | Exact source | Current behaviour | Why it is still a defect | Required repair | Regression risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| GLES-AUD-002 | **C** | `W3DDisplay::setGamma` (`W3DDisplay.cpp:716`), `DX8Wrapper::Set_Gamma` (`dx8wrapper.cpp:4745`), `PosixDevice9::SetGammaRamp` (`PosixDevice9.cpp:779`) | Caps `Caps2 = 0`; `Set_Gamma` takes the non-Windows windowed branch and does nothing; `SetGammaRamp` only stores the ramp. | The options menu still offers brightness/gamma, but the GLES swap chain never applies a ramp. The user-visible control is a no-op. | Either implement a presentation-side ramp (shader or swap-chain post step) or remove/disable the option when `Support_Gamma()` is false. Keep the current stored ramp only as input to that implementation. | Medium: a presentation shader touches every frame; disabling the option is lower risk. |
+| GLES-AUD-003 | **C** | `PosixD3D9Caps::GetDeviceCaps` (`PosixD3D9Caps.cpp:195`), `GlesDevice9::GetDeviceCaps` (`GlesDevice9.cpp:645`), `GlesState` address modes | Advertised values now match the draw path except `TextureAddressCaps`, which stays 0 while `GlesState` can use wrap, clamp and border. | No current engine path is broken, but a future asset or render target that asks for border/clamp is refused by the caps even though the state path supports it. | Set `TextureAddressCaps` from the same capability table that drives `GlesState`; add a host assertion that every advertised address bit has a state translation. | Low. |
+| GLES-AUD-005 | **C** | `PosixDevice9::Commit_Terrain_Lighting` (`GlesEffectStubs.cpp:44`), `RenderLighting::PrepareTerrainLighting` (`PosixDevice9Lighting.cpp:92`), `HeightMap::render` (`HeightMap.cpp:1600`) | Returns `false`; terrain keeps the CPU/classic lightmap and per-vertex dynamic lighting; `m_dynamicLightingPerPixel` is cleared. | Per-pixel terrain sun and blast lights are not present; terrain looks flatter than the D3D11 path and dynamic lights are coarser. | Implement the terrain engine-pixel lighting path and a real `Commit_Terrain_Lighting` that uploads the terrain light constants; keep the CPU path as fallback. | High: changes terrain pixels and performance. Gate it behind the existing option and compare frames. |
+| GLES-AUD-006 | **D/E** | `GlesEffectStubs.cpp` (52 functions), `GlesWaterFactories.cpp` (5 functions) | All modern post/sun-shadow/particle/effect/water entry points return false, no-op or zero; the classic paths remain. | Sun shadows, soft particles, draw effects, team glow, foam, environment/distortion, GPU particles, reach overlay, hazard clouds and modern water are absent. | Add effect families in player-impact order: water reflection/foam, sun shadows, soft particles, post environment/distortion, team glow, GPU particles, hazard clouds. Keep every new entry point behind its existing `Available()`/`Supported()` gate. | Medium-high per effect; each is a new render path and needs a device frame comparison. |
+| GLES-AUD-007 | **B/F** | `GraphicsProbe`, `gles_probe2d_test.cpp` | Probe covers fixed-function, texture, RTT and 2D, but not engine pixel programs, B&W, gamma or the caps-versus-refusal walk. | A working fixed-function probe does not prove the engine pixel path is reachable on a device. | Extend the probe/device report to build and draw one engine pixel program (`terrainnoise2` and `monochrome`), report the block bytes and any refusal, and capture the result. | Low: diagnostic only. |
+| GLES-AUD-008 | **C/F** | `GlesDevice9::Bind_Constants` (`GlesDevice9.cpp:1943`) | Fixed-function pixel upload is `min(program.PixelBlockBytes, sizeof(SdlPixelConstants))`; an engine block is zero-filled to its declared size. | A future fixed-function program that declares a pixel block larger than 48 bytes is silently truncated; no named refusal exists. Current generators declare only the 48-byte prefix, so this is latent. | Refuse `program.PixelBlockBytes > sizeof(SdlPixelConstants)` for fixed-function programs with a named diagnostic, or allocate a zero-filled block as the engine path already does. Add a synthetic oversized-block test. | Low. |
+| GLES-AUD-010 | **E** | `GlesContext::Create`, `GlesContext::Set_Window_Attributes`, `GlesApi_Load` | Requests GLES 3.1; a 3.0 context is refused. | Devices limited to GLES 3.0 cannot run the backend. This is a documented hardware requirement, not an implementation accident. | Keep as a named requirement; if a lower tier is wanted, a separate compatibility audit must remove the 3.1-only calls (`glDrawElementsBaseVertex`, UBO/sampler assumptions). | High if the gate is relaxed; none while it stays. |
+| GLES-AUD-011 | **C/F** | `GlesDevice9::GetDeviceCaps` (`GlesDevice9.cpp:645`), `Apply_Context_Capabilities` (`GlesDevice9.cpp:630`), `PosixD3D9Caps::GetDeviceCaps` (`PosixD3D9Caps.cpp:195`) | If `Gl.CapabilitiesValid()` is false, `GetDeviceCaps` returns the base caps (`MaxAnisotropy = 16`, anisotropic filter bits, `MaxTextureWidth = 8192`) while `Apply_Context_Capabilities` never propagates the real limits and `Bind_Textures` may refuse anisotropic sampling. | This is a caps-versus-refusal mismatch on the capability-query failure path. It is masked today because a context that fails capability query does not normally reach a draw, but the device still reports a dishonest caps block. | Fail device creation with a named error when the capability query fails, or return conservative caps there (`MaxAnisotropy = 1`, clear anisotropic filter bits, texture limits 0/refused) and report the refusal. Add a synthetic invalid-capabilities test. | Low. |
+
+### 22.4 Function-by-function and request-by-request status
+
+- **`GlesEffectStubs.cpp`:** 52 functions, re-read at this HEAD. The callable bodies still match
+  §6 exactly: 49 false/empty/zero answers, one diagnostic (`SunShadow::Report`), one identity
+  (`PosixRenderer_Name`), and `Commit_Terrain_Lighting` is the only quality decision. No function
+  advertises a feature it does not have. `GlesWaterFactories.cpp` still has five false/null
+  entries. The `run_gles_effect_fallbacks_test.sh` source pins every entry point and the classic
+  fallbacks in `W3DScene.cpp`, `W3DParticleSys.cpp`, `W3DWater.cpp`, `W3DDisplay.cpp` and
+  `W3DSnow.cpp`.
+- **`GlesProgramText.cpp`:** the fixed-function vertex and pixel generators pass 668 checks and
+  compile 56 programs. The engine pixel path is not text generated by `GlesProgramText`; it is
+  transcribed by `EngineShader` and translated by `GlesShaders`. The current request table is §7:
+  water trapezoid/river/classic and all terrain/road/monochrome programs are **B**, water
+  reflection/foam are **D/E** because `WaterScreenReflection::Supported()` and
+  `RenderWaterFoam::Available()` are false, and trees/grass are **B**. The empty-stage white
+  substitution is implemented and pinned by `gles_stage_bindings_test`.
+- **Advertised caps:** the corrected table is §8. Every texture and render-target format in the
+  storage tables is now advertised; the only remaining under-advertisement is
+  `TextureAddressCaps`. `MaxTextureWidth/Height`, `MaxTextureRepeat`, `MaxAnisotropy`,
+  `MaxTextureBlendStages` and `MaxSimultaneousTextures` are device-derived where the capability
+  query is valid. The invalid-query path is GLES-AUD-011.
+
+### 22.5 Completion roadmap at this HEAD
+
+| Priority | Work | Acceptance |
+| --- | --- | --- |
+| P0 | Close GLES-AUD-011: refuse or conservatively cap a device whose capability query failed. | Host test for an invalid `GlesCapabilities`; a device log that never advertises anisotropic caps while refusing anisotropic draws. |
+| P0 | Close GLES-AUD-008: refuse an oversized fixed-function pixel block, or zero-fill it like the engine path. | Synthetic oversized-block test; refusal string appears once in the program cache. |
+| P1 | Close GLES-AUD-002: apply or remove gamma/brightness. | A frame comparison with the option at both extremes, or the option disabled when `Support_Gamma()` is false. |
+| P1 | Close GLES-AUD-003: advertise `TextureAddressCaps` from the state table. | Cap/state assertion plus a device draw using clamp and border. |
+| P2 | Implement terrain per-pixel lighting (`Commit_Terrain_Lighting`). | Terrain frame comparison with and without a dynamic light; no change when the option is off. |
+| P2 | Implement water reflection/foam, then sun shadows, then soft particles. | Each effect has an `Available()`/`Supported()` gate, a classic fallback and a captured frame. |
+| P3 | Device evidence: build, install, run the probe, capture one frame for every class **F** row. | Device report with GLES version, caps line, every program build/refusal and a screenshot. |
+
+### 22.6 Status statement
+
+At `91ddcb708` the native GLES backend is a working D3D9-compatibility renderer, not a stub. Its
+host-testable fixed-function, program-cache, state, resource, format and presentation logic passes
+all 23 GLES scripts. It is not feature-complete against the D3D11/SDL_GPU renderer: terrain
+per-pixel lighting, gamma, modern water, sun shadows, post effects, soft particles and the other
+modern effect families remain absent or deliberately stubbed. No device was available, so no
+claim in this document should be read as “tested on hardware” unless it names a host test.
 
 ## Appendix A — Primary files audited
 
