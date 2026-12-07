@@ -83,11 +83,12 @@ It also found:
 7. **Gamma/brightness remains a no-op** on Android, as described in point 2.
 
 The original high-severity defect (engine pixel programs reading the wrong constant block) is
-closed. The concrete defects that remain at `91ddcb708` are GLES-AUD-002 (gamma), GLES-AUD-003
-(`TextureAddressCaps` under-advertisement), GLES-AUD-005 (terrain per-pixel lighting), GLES-AUD-006
-(modern effect families), GLES-AUD-007 (probe coverage), GLES-AUD-008 (latent oversized fixed
-pixel block), GLES-AUD-010 (GLES 3.1 requirement) and GLES-AUD-011 (invalid-capability-query
-caps mismatch). §22 records them with exact source, repair and regression risk.
+closed. RAW 01 also closed GLES-AUD-008 (latent oversized fixed-function pixel block) and
+GLES-AUD-011 (invalid-capability-query caps mismatch). The concrete defects that remain at the
+current HEAD are GLES-AUD-002 (gamma), GLES-AUD-003 (`TextureAddressCaps` under-advertisement),
+GLES-AUD-005 (terrain per-pixel lighting), GLES-AUD-006 (modern effect families), GLES-AUD-007
+(probe coverage) and GLES-AUD-010 (GLES 3.1 requirement). §22 records them with exact source,
+repair and regression risk; §23 records the RAW 01 closure.
 
 No device, emulator or GPU was available in this audit. Device-only claims are therefore marked
 **F** and must not be read as “tested on hardware”.
@@ -893,7 +894,14 @@ Low; tests only. The device probe adds a few startup frames.
 ### GLES-AUD-008 — `Bind_Constants` silently truncates an oversized block
 
 **Severity:** Low (not currently hit, but a future engine shader would read past the uploaded data).
-**Class:** B — implemented, defensive gap.
+**Class:** A — closed by RAW 01 (`2d4a2561a`); the text below is the RAW 00 finding.
+
+**Closure (RAW 01, `2d4a2561a`)**
+
+`GlesShaders::Make` now refuses a fixed-function program whose `CombinerConstants` block exceeds
+`sizeof(SdlPixelConstants)`, stores the named refusal in the program cache, and
+`GlesDevice9::Bind_Constants` applies the same rule before upload. Zero/48/smaller/oversized/repeated
+host checks pass. See §23.2; the text below is retained as the original finding.
 
 **Exact source**
 
@@ -2338,9 +2346,9 @@ These are not new defects; they are stale statements that the current source dis
 | GLES-AUD-005 | **C** | `PosixDevice9::Commit_Terrain_Lighting` (`GlesEffectStubs.cpp:44`), `RenderLighting::PrepareTerrainLighting` (`PosixDevice9Lighting.cpp:92`), `HeightMap::render` (`HeightMap.cpp:1600`) | Returns `false`; terrain keeps the CPU/classic lightmap and per-vertex dynamic lighting; `m_dynamicLightingPerPixel` is cleared. | Per-pixel terrain sun and blast lights are not present; terrain looks flatter than the D3D11 path and dynamic lights are coarser. | Implement the terrain engine-pixel lighting path and a real `Commit_Terrain_Lighting` that uploads the terrain light constants; keep the CPU path as fallback. | High: changes terrain pixels and performance. Gate it behind the existing option and compare frames. |
 | GLES-AUD-006 | **D/E** | `GlesEffectStubs.cpp` (52 functions), `GlesWaterFactories.cpp` (5 functions) | All modern post/sun-shadow/particle/effect/water entry points return false, no-op or zero; the classic paths remain. | Sun shadows, soft particles, draw effects, team glow, foam, environment/distortion, GPU particles, reach overlay, hazard clouds and modern water are absent. | Add effect families in player-impact order: water reflection/foam, sun shadows, soft particles, post environment/distortion, team glow, GPU particles, hazard clouds. Keep every new entry point behind its existing `Available()`/`Supported()` gate. | Medium-high per effect; each is a new render path and needs a device frame comparison. |
 | GLES-AUD-007 | **B/F** | `GraphicsProbe`, `gles_probe2d_test.cpp` | Probe covers fixed-function, texture, RTT and 2D, but not engine pixel programs, B&W, gamma or the caps-versus-refusal walk. | A working fixed-function probe does not prove the engine pixel path is reachable on a device. | Extend the probe/device report to build and draw one engine pixel program (`terrainnoise2` and `monochrome`), report the block bytes and any refusal, and capture the result. | Low: diagnostic only. |
-| GLES-AUD-008 | **C/F** | `GlesDevice9::Bind_Constants` (`GlesDevice9.cpp:1943`) | Fixed-function pixel upload is `min(program.PixelBlockBytes, sizeof(SdlPixelConstants))`; an engine block is zero-filled to its declared size. | A future fixed-function program that declares a pixel block larger than 48 bytes is silently truncated; no named refusal exists. Current generators declare only the 48-byte prefix, so this is latent. | Refuse `program.PixelBlockBytes > sizeof(SdlPixelConstants)` for fixed-function programs with a named diagnostic, or allocate a zero-filled block as the engine path already does. Add a synthetic oversized-block test. | Low. |
+| GLES-AUD-008 | **A** | `GlesShaders::Make` (`GlesShaders.cpp:293`), `GlesDevice9::Bind_Constants` (`GlesDevice9.cpp:1969`) | **Closed in RAW 01 (`2d4a2561a`).** A fixed-function program whose `CombinerConstants` block exceeds `sizeof(SdlPixelConstants)` is refused after link with a stable diagnostic and is stored in the program cache as a refusal. `Bind_Constants` applies the same rule before upload, so no truncated block can reach `Upload_Constants`. The engine-pixel zero-fill path is unchanged. | No known defect remains. The only residual is device confirmation that the refusal is printed once for a synthetic oversized program; the host rule and cache/source contracts are tested. | Keep the rule in `GlesPixelBlockPolicy.h`; if a future fixed-function generator needs a larger block, grow `SdlPixelConstants` and the GLSL block together, then update the 48-byte assertion. | Low: generator and translator for current programs still declare 48 bytes. Device evidence is **F**. |
 | GLES-AUD-010 | **E** | `GlesContext::Create`, `GlesContext::Set_Window_Attributes`, `GlesApi_Load` | Requests GLES 3.1; a 3.0 context is refused. | Devices limited to GLES 3.0 cannot run the backend. This is a documented hardware requirement, not an implementation accident. | Keep as a named requirement; if a lower tier is wanted, a separate compatibility audit must remove the 3.1-only calls (`glDrawElementsBaseVertex`, UBO/sampler assumptions). | High if the gate is relaxed; none while it stays. |
-| GLES-AUD-011 | **C/F** | `GlesDevice9::GetDeviceCaps` (`GlesDevice9.cpp:645`), `Apply_Context_Capabilities` (`GlesDevice9.cpp:630`), `PosixD3D9Caps::GetDeviceCaps` (`PosixD3D9Caps.cpp:195`) | If `Gl.CapabilitiesValid()` is false, `GetDeviceCaps` returns the base caps (`MaxAnisotropy = 16`, anisotropic filter bits, `MaxTextureWidth = 8192`) while `Apply_Context_Capabilities` never propagates the real limits and `Bind_Textures` may refuse anisotropic sampling. | This is a caps-versus-refusal mismatch on the capability-query failure path. It is masked today because a context that fails capability query does not normally reach a draw, but the device still reports a dishonest caps block. | Fail device creation with a named error when the capability query fails, or return conservative caps there (`MaxAnisotropy = 1`, clear anisotropic filter bits, texture limits 0/refused) and report the refusal. Add a synthetic invalid-capabilities test. | Low. |
+| GLES-AUD-011 | **A** | `GlesDevice9::Gles_Create_Frame` (`GlesDevice9.cpp:602`), `GlesDevice9::GetDeviceCaps` (`GlesDevice9.cpp:655`), `GlesDevice9::Apply_Context_Capabilities` (`GlesDevice9.cpp:639`), `GlesDevicePolicy.h` | **Closed in RAW 01 (`72ac274f7`).** `Gles_Create_Frame` refuses and destroys the context when the policy rejects the capability query; `GetDeviceCaps` returns `D3DERR_NOTAVAILABLE` with zeroed caps; texture/target/depth creation refuses when limits are unknown; anisotropy is advertised only from the validated policy. | No known defect remains in the query-failure path. The invalid-capabilities host rule and source contract are tested. A real driver that fails the query after context creation is still device-only evidence. | Keep the policy as the single source for caps, resource limits and init refusal. Add device log confirmation when a released driver can be made to fail the query. | Low: valid devices take the same limits; the rejection path now prevents device availability. Device evidence is **F**. |
 
 ### 22.4 Function-by-function and request-by-request status
 
@@ -2365,14 +2373,15 @@ These are not new defects; they are stale statements that the current source dis
   GLES storage helpers are not linked there (a previous unguarded call was a link failure). The only
   remaining under-advertisement is `TextureAddressCaps`. `MaxTextureWidth/Height`,
   `MaxTextureRepeat`, `MaxAnisotropy`, `MaxTextureBlendStages` and `MaxSimultaneousTextures` are
-  device-derived where the capability query is valid. The invalid-query path is GLES-AUD-011.
+  device-derived from the validated policy where the capability query is valid. The invalid-query
+  path is closed by RAW 01: the device refuses initialization and `GetDeviceCaps` returns no caps.
 
 ### 22.5 Completion roadmap at this HEAD
 
 | Priority | Work | Acceptance |
 | --- | --- | --- |
-| P0 | Close GLES-AUD-011: refuse or conservatively cap a device whose capability query failed. | Host test for an invalid `GlesCapabilities`; a device log that never advertises anisotropic caps while refusing anisotropic draws. |
-| P0 | Close GLES-AUD-008: refuse an oversized fixed-function pixel block, or zero-fill it like the engine path. | Synthetic oversized-block test; refusal string appears once in the program cache. |
+| P0 | **Done in RAW 01 (`72ac274f7`)**: close GLES-AUD-011 — refuse a device whose capability query failed. | Host test for invalid `GlesCapabilities` (53 capability checks pass); `Gles_Create_Frame` destroys the context and returns `D3DERR_NOTAVAILABLE`; `GetDeviceCaps` zeroes the caps. Device-side query-failure injection remains **F**. |
+| P0 | **Done in RAW 01 (`2d4a2561a`)**: close GLES-AUD-008 — refuse an oversized fixed-function pixel block. | Synthetic zero/48/smaller/oversized/repeated checks pass; `GlesShaders::Make` refuses at build and `Bind_Constants` refuses before upload; no `program.PixelBlockBytes < bytes` truncation remains. Device-side check remains **F**. |
 | P1 | Close GLES-AUD-002: apply or remove gamma/brightness. | A frame comparison with the option at both extremes, or the option disabled when `Support_Gamma()` is false. |
 | P1 | Close GLES-AUD-003: advertise `TextureAddressCaps` from the state table. | Cap/state assertion plus a device draw using clamp and border. |
 | P2 | Implement terrain per-pixel lighting (`Commit_Terrain_Lighting`). | Terrain frame comparison with and without a dynamic light; no change when the option is off. |
@@ -2381,12 +2390,136 @@ These are not new defects; they are stale statements that the current source dis
 
 ### 22.6 Status statement
 
-At `91ddcb708` the native GLES backend is a working D3D9-compatibility renderer, not a stub. Its
-host-testable fixed-function, program-cache, state, resource, format and presentation logic passes
-all 23 GLES scripts. It is not feature-complete against the D3D11/SDL_GPU renderer: terrain
-per-pixel lighting, gamma, modern water, sun shadows, post effects, soft particles and the other
-modern effect families remain absent or deliberately stubbed. No device was available, so no
-claim in this document should be read as “tested on hardware” unless it names a host test.
+At the RAW 01 HEAD the native GLES backend is a working D3D9-compatibility renderer, not a stub.
+Its host-testable fixed-function, program-cache, state, resource, format and presentation logic
+passes all 23 GLES scripts. RAW 01 added 19 capability-policy checks (53 total in that script) and
+the fixed-block boundary checks in the engine-shader suite. It is not feature-complete against the
+D3D11/SDL_GPU renderer: terrain per-pixel lighting, gamma, modern water, sun shadows, post effects,
+soft particles and the other modern effect families remain absent or deliberately stubbed. No
+device was available, so no claim in this document should be read as “tested on hardware” unless it
+names a host test.
+
+## 23. RAW 01 — P0 capability integrity and constant-block safety
+
+RAW 01 re-baselined at `91ddcb708 + c41cdc410 + 089256102` and changed only the two P0 defects.
+No Vulkan path, SDL_GPU path, renderer architecture or unrelated engine decision was touched.
+
+### 23.1 GLES-AUD-011 — capability integrity (`72ac274f7`)
+
+**Files modified**
+
+- `GlesDevice9.cpp`
+- `GlesDevicePolicy.h` (new, pure host-testable policy)
+- `Tests/gles_capabilities_test.cpp`
+- `Tests/run_gles_capabilities_test.sh`
+- `Tests/run_gles_surface_test.sh` (assertion renamed to the validated limit field)
+
+**Previous behaviour**
+
+`GetDeviceCaps` returned early when `Gl.CapabilitiesValid()` was false, leaving the base block:
+`MaxTextureWidth = 8192`, `MaxAnisotropy = 16` and the anisotropic filter bits. `CreateTexture`,
+`CreateRenderTarget` and `CreateDepthStencilSurface` skipped their limit checks when the query was
+invalid. `Apply_Context_Capabilities` did not propagate the real limits.
+
+**New behaviour**
+
+- `Gles_Create_Frame` calls `Gles_Device_Capabilities_Usable` immediately after context creation.
+  If the query failed, or a mandatory limit (`MaxTextureSize`, `MaxRenderbufferSize`,
+  `MaxTextureImageUnits`) is unknown, it logs
+  `GLES device initialization refused: capability query failed or returned unusable limits`,
+  destroys the context and returns `D3DERR_NOTAVAILABLE` before `FrameReady` or any resource exists.
+- `GetDeviceCaps` applies the same policy. On an unusable query it zeroes the `D3DCAPS9` and returns
+  `D3DERR_NOTAVAILABLE`, so the base 8192/16 block cannot escape.
+- Valid caps copy the queried texture/renderbuffer limits; anisotropy is advertised only when both
+  `Anisotropy` and `MaxAnisotropy > 1` are true, otherwise `MaxAnisotropy = 1` and both anisotropic
+  filter bits are cleared. Stage limits are clamped to four and to the queried texture units.
+- Texture, render-target and depth-stencil creation refuse with `D3DERR_NOTAVAILABLE` if the policy
+  is unusable and `D3DERR_INVALIDCALL` if a dimension exceeds the validated limit.
+- `Apply_Context_Capabilities` passes the policy's anisotropic flag/maximum and verified sizes to
+  `GlesResources`; no longer passes raw possibly-zero limits.
+
+**Tests added**
+
+`gles_capabilities_test.cpp` now covers: invalid query refusing the device; no fabricated texture,
+anisotropy or stage values; valid limits copied; anisotropy 16 without the flag not advertised;
+anisotropy maximum 8 advertised; anisotropy maximum 1 not advertised; stage clamp to 2 units;
+unknown texture size, unknown renderbuffer size and unknown texture-unit count each refusing.
+`run_gles_capabilities_test.sh` adds source guards for the policy call, the named refusal, context
+destruction, zeroed caps and policy-driven anisotropy/texture limits.
+
+**Results**
+
+`run_gles_capabilities_test.sh`: `OK: 53 checks, 0 failures` (was 34). Full suite: all 23 scripts.
+Device query-failure injection was not possible here; that remains **F**.
+
+**Regression risk**
+
+Low. Valid contexts take the same limits as before; the only changed runtime path is the previously
+dishonest invalid-query path, which now refuses the device. Texture/target/depth creation now
+refuses before allocation when the query is unusable instead of proceeding with unknown limits.
+
+### 23.2 GLES-AUD-008 — fixed-function pixel constant block (`2d4a2561a`)
+
+**Files modified**
+
+- `GlesDevice9.cpp`
+- `GlesShaders.cpp`
+- `GlesPixelBlockPolicy.h` (new, pure host-testable rule)
+- `Tests/gles_engine_shader_test.cpp`
+- `Tests/run_gles_engine_shader_test.sh`
+
+**Previous behaviour**
+
+In `Bind_Constants`, the fixed-function path did:
+`bytes = min(program.PixelBlockBytes, sizeof(SdlPixelConstants))` through
+`else if (program.PixelBlockBytes < bytes)`. A program declaring more than 48 bytes uploaded only
+48 bytes and the shader could read past the declaration. No diagnostic existed.
+
+**New behaviour**
+
+- `GlesShaders::Make` validates a fixed-function program's `CombinerConstants` block immediately
+  after introspection. More than `sizeof(SdlPixelConstants)` bytes deletes the linked program, stores
+  the named refusal in the cache (`Program == 0`) and returns it; repeated requests hit the stored
+  refusal rather than rebuilding.
+- `GlesDevice9::Bind_Constants` applies `Gles_Fixed_Pixel_Block_Upload` before every fixed-function
+  upload. It refuses with
+  `a fixed-function pixel constant block larger than the device bank (N > 48 bytes)` and never calls
+  `Upload_Constants` with a truncated size.
+- Zero declares no block (no upload); 1..48 uploads exactly the declared bytes. The 48-byte valid
+  prefix is unchanged.
+- The engine-pixel path is untouched: it still copies `SdlPixelConstants` into `EnginePixelBlock`,
+  zero-fills the tail to the declared GLES block size and uploads that complete block.
+
+**Tests added**
+
+`gles_engine_shader_test.cpp` covers zero bytes, exact 48 bytes, a smaller 32-byte block, an
+oversized 64-byte block, and a repeated oversized request. It asserts zero upload for zero/oversized,
+exact declared bytes for valid blocks, a stable named refusal and no upload on refusal. The 48-byte
+`sizeof(SdlPixelConstants)` assertion remains. `run_gles_engine_shader_test.sh` guards both the
+build-time and bind-time policy calls and fails if the old
+`program.PixelBlockBytes < bytes` truncation returns.
+
+**Results**
+
+`run_gles_engine_shader_test.sh`: all checks pass, including 2 engine vertex and 14 engine pixel
+programs and 17 HLSL→SPIR-V→GLSL ES compilations. Full suite: all 23 scripts. A real oversized
+program on a device remains **F**.
+
+**Regression risk**
+
+Low. Current fixed-function generators declare 48 bytes and continue to upload 48. Engine-pixel
+zero-fill and layout are unchanged. The only rejected inputs are declarations that previously would
+have been truncated.
+
+### 23.3 Hardware-only validation still open
+
+- Force or emulate a capability query failure on a GLES device and confirm the named initialization
+  refusal, context destruction and zeroed caps in logcat.
+- Confirm on a device that a GLES context with anisotropy unavailable reports `MaxAnisotropy = 1`
+  and never receives an anisotropic sampler request.
+- Build/run a synthetic fixed-function program declaring a 64-byte `CombinerConstants` block and
+  confirm the one-time build refusal in the program report.
+- Re-run the probe on a valid device to confirm none of the new refusal paths fire in normal play.
 
 ## Appendix A — Primary files audited
 
