@@ -151,11 +151,29 @@ kotlin {
     }
 }
 
+// Robolectric downloads its Android SDK jar on the test JVM's first use.  That download is outside
+// Gradle's dependency cache, so a fresh CI job can fail with a MavenArtifactFetcher IOException
+// before a single test runs.  Resolve the exact jar Gradle does cache, stage it under the build
+// directory, and point Robolectric at it in offline mode.  Tests pin @Config(sdk = [34]).
+val robolectricSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val stageRobolectricSdk by tasks.registering(Copy::class) {
+    from(robolectricSdk)
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+}
+
 // The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
 // rather than a copy of them, so the module directory is handed over explicitly instead of being
 // inferred from the JVM's working directory.
 tasks.withType<Test>().configureEach {
+    dependsOn(stageRobolectricSdk)
     systemProperty("zerohour.module.dir", projectDir.absolutePath)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath)
     // One JVM per test class.  Robolectric isolates each class in its own sandbox but keeps them in
     // one process, and a Compose test that ends while a frame is still being awaited leaves the
     // shared frame clock non-idle: the Compose classes that run last in a full run then time out
@@ -195,6 +213,9 @@ dependencies {
     // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
     // sees.
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // The SDK jar Robolectric 4.14.1 maps to API 34.  It is staged by stageRobolectricSdk instead of
+    // being fetched by the test JVM at runtime; see the configuration above.
+    add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
     // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
     // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
     // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
