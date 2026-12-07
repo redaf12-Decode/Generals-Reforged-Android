@@ -2359,10 +2359,13 @@ These are not new defects; they are stale statements that the current source dis
   `RenderWaterFoam::Available()` are false, and trees/grass are **B**. The empty-stage white
   substitution is implemented and pinned by `gles_stage_bindings_test`.
 - **Advertised caps:** the corrected table is §8. Every texture and render-target format in the
-  storage tables is now advertised; the only remaining under-advertisement is
-  `TextureAddressCaps`. `MaxTextureWidth/Height`, `MaxTextureRepeat`, `MaxAnisotropy`,
-  `MaxTextureBlendStages` and `MaxSimultaneousTextures` are device-derived where the capability
-  query is valid. The invalid-query path is GLES-AUD-011.
+  GLES storage tables is now advertised by the GLES build. `isTextureFormat` and
+  `isRenderTargetFormat` call `Gles_Texture_Format_Supported`/`Gles_Target_Format_Supported` only
+  inside `#ifdef ZH_RENDERER_GLES_ONLY`; the Vulkan build keeps its older format switch because the
+  GLES storage helpers are not linked there (a previous unguarded call was a link failure). The only
+  remaining under-advertisement is `TextureAddressCaps`. `MaxTextureWidth/Height`,
+  `MaxTextureRepeat`, `MaxAnisotropy`, `MaxTextureBlendStages` and `MaxSimultaneousTextures` are
+  device-derived where the capability query is valid. The invalid-query path is GLES-AUD-011.
 
 ### 22.5 Completion roadmap at this HEAD
 
