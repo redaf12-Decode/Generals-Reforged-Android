@@ -210,6 +210,26 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 		}
 
 	}
+	{
+		static bool s_loggedAtlas = false;
+		if (!s_loggedAtlas) {
+			s_loggedAtlas = true;
+			const int pixelBytes = (surface_desc.Format == D3DFMT_A8R8G8B8) ? 4 : 2;
+			TileData *first = htMap->getSourceTile(0);
+			Int posX = 0, posY = 0;
+			if (first) {
+				posX = first->m_tileLocationInTexture.x;
+				posY = first->m_tileLocationInTexture.y;
+			}
+			const UnsignedByte *sample = (const UnsignedByte *)locked_rect.pBits;
+			if (first && posX > 0 && posY > 0)
+				sample += (posY * surface_desc.Width + posX) * pixelBytes;
+			fprintf(stderr, "[GX-TERRAIN-ATLAS] fmt=%u %dx%d pitch=%d tiles=%d classes=%d firstTile=%d,%d sample=%02x%02x%02x%02x\n",
+				(unsigned)surface_desc.Format, (int)surface_desc.Width, (int)surface_desc.Height,
+				(int)locked_rect.Pitch, (int)htMap->m_numBitmapTiles, (int)htMap->m_numTextureClasses,
+				(int)posX, (int)posY, sample[0], sample[1], sample[2], sample[3]);
+		}
+	}
 	surface_level->UnlockRect();
 	surface_level->Release();
 	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), NULL, 0, D3DX_FILTER_BOX));	

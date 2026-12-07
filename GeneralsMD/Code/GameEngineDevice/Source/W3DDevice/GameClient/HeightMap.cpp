@@ -2330,9 +2330,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			{
 				s_loggedShader = (Int)st;
 				s_loggedPasses = devicePasses;
-				fprintf(stderr, "[GX-TERRAIN] shader=%d passes=%d cloudMap=%d lightMap=%d night=%d cloudTex=%s (%s) noiseTex=%s\n",
+				fprintf(stderr, "[GX-TERRAIN] shader=%d passes=%d cloudMap=%d lightMap=%d night=%d atlas=%s (%s) cloudTex=%s (%s) noiseTex=%s\n",
 					(Int)st, devicePasses, (Int)TheGlobalData->m_useCloudMap, (Int)TheGlobalData->m_useLightMap,
 					(Int)(TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT),
+					m_stageZeroTexture ? (const char *)m_stageZeroTexture->Get_Texture_Name() : "none",
+					(m_stageZeroTexture && m_stageZeroTexture->Is_Initialized()) ? "loaded" : "not loaded",
 					m_stageTwoTexture ? (const char *)m_stageTwoTexture->Get_Texture_Name() : "none",
 					(m_stageTwoTexture && m_stageTwoTexture->Is_Initialized()) ? "loaded" : "not loaded",
 					m_stageThreeTexture ? (const char *)m_stageThreeTexture->Get_Texture_Name() : "none");
