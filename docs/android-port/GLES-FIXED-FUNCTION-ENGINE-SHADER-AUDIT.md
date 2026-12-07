@@ -911,7 +911,7 @@ The runner also asserts from the sources that:
 * the setters keep the base result;
 * `GlesDevice9.h` exposes `Last_Shader_Failure`.
 
-Local result: **73 checks, 0 failures**, also clean under ASan+UBSan.  `run_gles_program_cache_test.sh`,
+Local result: **79 checks, 0 failures**, also clean under ASan+UBSan.  `run_gles_program_cache_test.sh`,
 `run_gles_integration_test.sh`, `run_gles_architecture_test.sh` and
 `run_gles_effect_fallbacks_test.sh` were re-run locally and pass.
 
@@ -929,6 +929,9 @@ CI verification (commit `1a47e3a`, workflow **Build Android APK**, run **4784484
 The host-tests job ran `run_gles_suite.sh` (24 scripts, including the new one) and the
 storage/Vulkan-probe/build-jobs/APK-validator/CI-invariant tests.  No on-device or emulator GPU
 runtime was run; the GLES and Vulkan jobs compile and package the APKs only.
+
+The GLES-VI-01 guard (`c3036ba`) was verified by run **47850429939** on the same workflow:
+validate, host tests (79 checks), GLES and VULKAN arm64-v8a all success.
 
 ### 17.7 Remaining GLES-FB-02 limitation
 
