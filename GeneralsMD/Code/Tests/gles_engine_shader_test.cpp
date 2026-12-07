@@ -186,6 +186,33 @@ int main(int argc, char **argv)
                 Check(repeated == refusal && repeatedBytes == 0,
                         "a repeated oversized request gives the same refusal and no upload");
         }
+
+        // The engine-pixel path keeps the fixed 48-byte prefix and zero-fills a larger declared
+        // block; a repeat of the same size must not retain stale prefix or tail bytes.
+        {
+                unsigned char prefix[48];
+                std::memset(prefix, 0xAB, sizeof(prefix));
+                std::vector<unsigned char> block;
+                Gles_Engine_Pixel_Block_Fill(block, sizeof(prefix), prefix, sizeof(prefix));
+                Check(block.size() == sizeof(prefix), "the engine pixel block keeps its 48-byte size");
+                Check(block[0] == 0xAB && block[47] == 0xAB, "the engine pixel prefix is copied");
+
+                Gles_Engine_Pixel_Block_Fill(block, 64, prefix, sizeof(prefix));
+                Check(block.size() == 64, "a larger engine pixel block keeps its declared size");
+                Check(block[47] == 0xAB, "the larger engine block copies the fixed prefix");
+                Check(block[48] == 0 && block[63] == 0, "the larger engine block zero-fills its tail");
+
+                std::memset(prefix, 0xCD, sizeof(prefix));
+                Gles_Engine_Pixel_Block_Fill(block, 64, prefix, sizeof(prefix));
+                Check(block[0] == 0xCD && block[47] == 0xCD,
+                        "a same-size repeat refreshes the engine pixel prefix");
+                Check(block[48] == 0 && block[63] == 0,
+                        "a same-size repeat leaves the engine pixel tail zeroed");
+
+                Gles_Engine_Pixel_Block_Fill(block, 32, prefix, sizeof(prefix));
+                Check(block.size() == 32, "a smaller engine pixel block keeps its declared size");
+                Check(block[31] == 0xCD, "a smaller engine block copies only its declared prefix");
+        }
         Check(offsetof(SdlEnginePixelConstants, ShadowFromClip) == 13 * 16,
                 "the extended block keeps the D3D11 shadow offset");
         Check(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16,

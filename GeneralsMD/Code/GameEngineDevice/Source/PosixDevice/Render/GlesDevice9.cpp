@@ -1982,14 +1982,9 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                         // The GLES engine-pixel HLSL declares only the fixed CombinerConstants
                         // prefix.  Keep the zero fill so a driver that reports a larger block still
                         // gets a complete upload, and never substitute the raw c0..c95 bank, whose
-                        // layout is unrelated to this block.  The tail is only ever written as zero,
-                        // so re-zeroing an unchanged-size block every draw is wasted work.
-                        if (EnginePixelBlock.size() != program.PixelBlockBytes) {
-                                EnginePixelBlock.assign(program.PixelBlockBytes, 0);
-                        }
-                        const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
-                                ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();
-                        memcpy(&EnginePixelBlock[0], &pixel, copy);
+                        // layout is unrelated to this block.
+                        Gles_Engine_Pixel_Block_Fill(EnginePixelBlock, program.PixelBlockBytes, &pixel,
+                                (unsigned)sizeof(SdlPixelConstants));
                         data = &EnginePixelBlock[0];
                         bytes = EnginePixelBlock.size();
                 } else {

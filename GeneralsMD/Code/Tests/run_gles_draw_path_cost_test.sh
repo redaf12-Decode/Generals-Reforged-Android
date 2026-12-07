@@ -45,7 +45,9 @@ printf '%s\n' "$BUILD_BODY" | grep -q 'if (buildPixel)' \
     || fail "Build_Constants ignores its pixel-block flag"
 printf '%s\n' "$BUILD_BODY" | grep -q 'if (!buildVertex)' \
     || fail "Build_Constants ignores its vertex-block flag"
-grep -q 'EnginePixelBlock.size() != program.PixelBlockBytes' "$RENDER/GlesDevice9.cpp" \
+grep -q 'Gles_Engine_Pixel_Block_Fill' "$RENDER/GlesDevice9.cpp" \
+    || fail "the engine pixel block no longer uses the size-checked fill rule"
+grep -q 'block.size() != declared' "$RENDER/GlesPixelBlockPolicy.h" \
     || fail "the engine pixel block is re-zeroed on every draw instead of only when its size changes"
 
 echo "OK constant blocks follow the program and the sampler key avoids a map walk"

@@ -57,8 +57,10 @@ fi
 echo "== the device finds the block the engine pixel programs declare"
 grep -q 'const char \*pixelBlock = "CombinerConstants"' "$RENDER/GlesShaders.cpp" \
     || fail "GlesShaders does not introspect the engine pixel program's CombinerConstants block"
-grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
+grep -q 'Gles_Engine_Pixel_Block_Fill' "$RENDER/GlesDevice9.cpp" \
     || fail "GlesDevice9 does not zero-pad the engine pixel constant block"
+grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
+    || fail "GlesDevice9 does not keep the engine pixel constant block"
 grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesDevice9.cpp" \
     || fail "GlesDevice9 does not validate the fixed-function pixel block"
 grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesShaders.cpp" \
