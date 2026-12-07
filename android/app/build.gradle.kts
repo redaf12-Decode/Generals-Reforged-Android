@@ -163,6 +163,12 @@ val robolectricSdk by configurations.creating {
 val stageRobolectricSdk by tasks.registering(Copy::class) {
     from(robolectricSdk)
     into(layout.buildDirectory.dir("robolectric-sdk"))
+    rename { "android-all-instrumented-14-robolectric-10818077-i7.jar" }
+    doLast {
+        val dir = layout.buildDirectory.dir("robolectric-sdk").get().asFile
+        logger.lifecycle("Robolectric SDK directory: ${dir.absolutePath}")
+        dir.listFiles()?.forEach { logger.lifecycle("  ${it.name} (${it.length()} bytes)") }
+    }
 }
 
 // The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
@@ -174,6 +180,10 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir",
         layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath)
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
     // One JVM per test class.  Robolectric isolates each class in its own sandbox but keeps them in
     // one process, and a Compose test that ends while a frame is still being awaited leaves the
     // shared frame clock non-idle: the Compose classes that run last in a full run then time out
