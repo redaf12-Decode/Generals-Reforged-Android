@@ -67,22 +67,20 @@ Rendering only: the shroud data and the logic side are unchanged.
 
 File: `Core/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp` (+3/−1).
 
-`adjustTerrainLOD()` ended with:
+`adjustTerrainLOD()` ended with a retail typo: the X origin was passed twice as the Y origin.
 
 ```cpp
-m_map->setDrawOrg(m_map->getDrawOrgX(), 0);
-```
-
-The second argument is the **draw origin Y**, not a "reset". When the map's `m_originY` is not
-zero (maps whose source art is shifted), the terrain's vertex data is built for `m_originY` while
-the render pass samples from row 0. The fix passes the real origin:
-
-```cpp
+// before
+m_map->setDrawOrg(m_map->getDrawOrgX(), m_map->getDrawOrgX());
+// after
 m_map->setDrawOrg(m_map->getDrawOrgX(), m_map->getDrawOrgY());
 ```
 
-The other files in that commit (focus loss, LAN map path, sorting pool, manifest) are outside
-the terrain question.
+The second argument is the **draw origin Y**. After a terrain-detail (LOD) change the draw window
+was moved to `(originX, originX)` instead of `(originX, originY)`, which moved the drawn terrain
+off the camera on maps whose two origins differ. The fix passes the real Y origin. The other files
+in that commit (focus loss, LAN map path, sorting pool, manifest) are outside the terrain
+question.
 
 ### 2.3 `8962a3ee32bf0708f00817071f4cee43f442a6d7` — terrain shader diagnostic
 
