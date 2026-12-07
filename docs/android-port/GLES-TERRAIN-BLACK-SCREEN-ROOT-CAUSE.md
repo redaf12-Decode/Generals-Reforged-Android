@@ -33,7 +33,9 @@ source evidence and §8 gives the minimal repair and confirmation plan.
 
 No claim is made that the terrain is fixed on a device. The two code changes in this commit are
 exact ports of the reference commits and remove two confirmed gaps; they do not by themselves
-prove the Zero Hour frame.
+prove the Zero Hour frame. The Android build and host suite are green in run
+[47932033497](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/47932033497)
+(VULKAN and GLES APKs, host tests); that is a build check, not a device frame.
 
 ## 2. The reference changes, in full
 
@@ -383,13 +385,18 @@ Local results for this investigation (2026-12-07):
 * `run_gles_engine_shader_test.sh`: the text checks passed; the same `glslangValidator`
   environment gap stopped the final compile step.
 
-Build:
+Build and CI:
 
 * `ZH_RENDERER_BACKEND=GLES ./build-android.sh Release` — requires the Android NDK; not run in
   this environment.
-* GitHub Actions `build-android.yml` on `Kilo/dist-code-link-fix`. The runner-provisioning
-  blocker recorded in `docs/android-port/CMDSET-NATIVE-VALIDATION.md` still applies; do not
-  report a CI pass unless a run actually assigns a runner.
+* GitHub Actions `build-android.yml` on `Kilo/dist-code-link-fix`, run
+  [47932033497](https://github.com/redaf12-Decode/Generals-Reforged-Android/actions/runs/47932033497)
+  at `e6c6e47` (the commit that contains the code changes of `995047e`): **all jobs success** —
+  Validate configuration, Host tests (backend-independent), Configure/Build/Package VULKAN
+  (arm64-v8a), Configure/Build/Package GLES (arm64-v8a), Build Summary. The host-tests job runs
+  the `run_gles_*` suite with `glslangValidator` present. The base-game `Generals/Code` file is
+  **not** part of the APK build, so this run does not compile the base-game shroud port; that port
+  is an exact reference change, not a CI-verified one.
 
 Device (the only proof of the frame):
 
