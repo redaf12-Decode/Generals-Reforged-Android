@@ -151,10 +151,11 @@ kotlin {
     }
 }
 
-// Robolectric downloads its Android SDK jar on the test JVM's first use.  That download is outside
+// Robolectric downloads its Android SDK jars on the test JVM's first use.  That download is outside
 // Gradle's dependency cache, so a fresh CI job can fail with a MavenArtifactFetcher IOException
-// before a single test runs.  Resolve the exact jar Gradle does cache, stage it under the build
-// directory, and point Robolectric at it in offline mode.  Tests pin @Config(sdk = [34]).
+// before a single test runs.  Resolve the exact jars Gradle does cache, stage them under the build
+// directory, and point Robolectric at them in offline mode.  Tests run on API 34 (@Config), and
+// Robolectric always also loads its newest supported SDK as the compile SDK, which is API 35.
 val robolectricSdk by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
@@ -163,7 +164,6 @@ val robolectricSdk by configurations.creating {
 val stageRobolectricSdk by tasks.registering(Copy::class) {
     from(robolectricSdk)
     into(layout.buildDirectory.dir("robolectric-sdk"))
-    rename { "android-all-instrumented-14-robolectric-10818077-i7.jar" }
     doLast {
         val dir = layout.buildDirectory.dir("robolectric-sdk").get().asFile
         logger.lifecycle("Robolectric SDK directory: ${dir.absolutePath}")
@@ -223,9 +223,12 @@ dependencies {
     // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
     // sees.
     testImplementation("org.robolectric:robolectric:4.14.1")
-    // The SDK jar Robolectric 4.14.1 maps to API 34.  It is staged by stageRobolectricSdk instead of
-    // being fetched by the test JVM at runtime; see the configuration above.
+    // The SDK jars Robolectric 4.14.1 maps to API 34 (test runtime) and API 35 (its newest
+    // supported SDK, which it always also loads as the compile SDK).  They are staged by
+    // stageRobolectricSdk instead of being fetched by the test JVM at runtime; see the
+    // configuration above.
     add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add("robolectricSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
     // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
     // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.
