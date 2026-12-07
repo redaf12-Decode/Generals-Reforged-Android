@@ -418,3 +418,79 @@ Device (the only proof of the frame):
   missing half.
 * No device, emulator, or CI runner was available. Nothing in this document claims visual or
   gameplay validation.
+
+## 11. Device log and screenshots (build `fd54d10`, GLES)
+
+A device log from the GLES build `fd54d10` (the commit that added the `[GX-TERRAIN]` line) and two
+screenshots were supplied. They change the picture from §1-§10: the log rules out a refused shader
+and shows the terrain drawn, so the black/rainbow ground is a texture-content or shroud problem,
+not the H1 silent-refusal mechanism.
+
+### 11.1 What the log says
+
+Session: Qualcomm Adreno 810, GLES 3.2, 2640x1200, `ZH_GLES` GLES backend.
+
+| Reading | Value |
+|---|---|
+| Programs built / refused | 39 / **0** |
+| Draw requests / submitted / refused | 101081 / 101081 / **0** |
+| Terrain / model / water / shadow / UI draws | 58337 / 42554 / 0 / 0 / 190 |
+| Frame times (last 256) | median 10.0 ms, p95 **930.2 ms**, worst **1065.2 ms**, 104 over 50 ms |
+| CPU before swap | 72800.3 ms over 545 presents (≈133 ms/frame) |
+| Surface | logical 2640x1200; first frame letterboxed to 2390x1077, then generation 2 is 2640x1200 |
+| `[GX-TERRAIN]` | `shader=1` (`ST_TERRAIN_BASE`) and `shader=4` (`ST_TERRAIN_BASE_NOISE12`), `passes=1`, `cloudMap=1`, `lightMap=1`, `cloudTex=TSCloudMed.tga (loaded)`, `noiseTex=TSNoiseUrb.tga` |
+
+There is **no** `Refus`, `program.Program == 0`, `GL_INVALID`, `incomplete texture`, or texture
+upload refusal in the log. The only refusal is `ffprobe.txt` (the install root is read-only),
+which is unrelated. H1 (a refused terrain program) is therefore **not** the mechanism for this
+frame, and H3's upload-failure form is not present either: the terrain programs link and the
+draws submit.
+
+The terrain is drawn in **three** passes: the main ground (`shader=4`, noise12), the reflection
+(`shader=1`, base only), and the shroud pass (`ShroudTextureShader`). That is ≈107 terrain draws
+per frame at ≈35 visible tiles. It is also the frame-time cost: 58k terrain draws, a 930 ms p95
+and 104 frames over 50 ms. The `terrainnoise2` engine program is the only engine terrain program
+in the log (`p:engine:engine:terrainnoise2`, 4 texcoords `T0,0:T1,0:T131072,2:T131072,2`); the
+base/single-noise `.pso` programs are not used and the base pass falls back to the fixed-function
+combiner. That fallback is harmless for the base texture, but it says the base `.pso` is not
+reached.
+
+### 11.2 What the screenshots show
+
+* **Shell map**: the ground is black; the ship, rocks and red haze/sun render. The red haze is the
+  shroud colour over the far ground, and the near ground is black. The shell map should not carry
+  an opaque shroud; a fully opaque shroud (or an unwritten terrain atlas) is the likely cause.
+* **Mission**: the ground is black with large rainbow (green/blue/red/purple) rectangular patches
+  aligned to the terrain tile grid, plus wide diagonal light streaks. Buildings and units render
+  correctly. The rainbow is a **texture-content** signature: the terrain atlas (or the cloud /
+  light-map layer) is sampled with garbage or with the wrong format/tile, not a shader failure.
+  The diagonal streaks are the camera-space cloud/light-map projection (`T131072,2`).
+
+### 11.3 What this changes
+
+* H1 (refused terrain program) is **ruled out** for this frame.
+* H2 (black shroud) is still possible for the shell map, and the red haze says the shroud is
+  being sampled.
+* H3 (16-bit terrain upload) is **not** an upload refusal, but a **content/format** problem
+  remains possible: the rainbow grid is the atlas tiles, and the HD atlas is `A8R8G8B8` (128 px
+  tiles) rather than the 16-bit path.
+* The performance finding (58k terrain draws, 930 ms p95) is confirmed and is the likely cause of
+  the "distortion" that appears while the camera moves.
+
+### 11.4 New diagnostic (commit `36f8f3d`)
+
+* `[GX-TERRAIN]` now also names the terrain atlas (`m_stageZeroTexture`) and whether it is loaded.
+* `[GX-TERRAIN-ATLAS]` is printed once per map by `TerrainTextureClass::update`:
+  `fmt=%u %dx%d pitch=%d tiles=%d classes=%d firstTile=%d,%d sample=%02x%02x%02x%02x`.
+  A black `sample` with a written atlas means the tiles are not placed (or the atlas is not the
+  sampled texture); a garbage `sample` means the tile data or the format is wrong.
+
+### 11.5 Next device run
+
+1. Capture the new `[GX-TERRAIN]` / `[GX-TERRAIN-ATLAS]` lines on the shell map and on a skirmish.
+2. Toggle **HD Textures off** (falls back to the `A1R5G5B5` atlas). If the rainbow goes away, the
+   bug is the HD `A8R8G8B8` atlas path; if it stays, it is the base atlas or the cloud/light-map.
+3. Toggle **Light Map off** and **Cloud shadows off** in turn. A change points at
+   `m_stageThreeTexture` (light map/noise) or `m_stageTwoTexture` (cloud).
+4. Toggle **Fog of War off** on the shell map. If the black ground becomes visible, the shell map
+   shroud is the cause.
