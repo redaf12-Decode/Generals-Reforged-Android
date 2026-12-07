@@ -2209,6 +2209,50 @@ void GlesDevice9::Refuse(const std::string &reason)
         }
 }
 
+void GlesDevice9::Record_Shader_Failure(GlesShaderStatus status, GlesShaderStage stage,
+        const std::string &program, const std::string &reason, const std::string &log)
+{
+        GlesShaderFailure failure;
+        failure.Status = status;
+        failure.Stage = stage;
+        failure.Program = program;
+        failure.Reason = reason;
+        failure.Log = log;
+        // The record is kept either way; only the first of each distinct failure is printed, so a
+        // draw refused every frame costs one line, not one a frame.
+        if (ShaderFailures.Record(failure)) {
+                const std::string line = Gles_Shader_Failure_Line(failure);
+                Gles_Log("%s\n", line.c_str());
+        }
+}
+
+void GlesDevice9::Record_Bound_Shader(const void *shader, GlesShaderStage stage)
+{
+        if (shader == NULL) {
+                return;
+        }
+        const std::string name = Engine_Name_Of(shader);
+        if (EngineShader_From_File(name.c_str()) == ENGINE_SHADER_NONE) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, stage,
+                        name.empty() ? std::string("unnamed engine shader") : name,
+                        "no GLES transcription for this engine shader");
+        }
+}
+
+RenderResult GlesDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
+{
+        const RenderResult result = PosixDevice9::SetVertexShader(shader);
+        Record_Bound_Shader(shader, GLES_SHADER_STAGE_VERTEX);
+        return result;
+}
+
+RenderResult GlesDevice9::SetPixelShader(IDirect3DPixelShader9 *shader)
+{
+        const RenderResult result = PosixDevice9::SetPixelShader(shader);
+        Record_Bound_Shader(shader, GLES_SHADER_STAGE_PIXEL);
+        return result;
+}
+
 void GlesDevice9::Report_Unsupported(const char *what)
 {
         if (what == NULL || !UnsupportedSeen.insert(what).second) {
@@ -2369,14 +2413,21 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         int vertexEngine = ENGINE_SHADER_NONE, pixelEngine = ENGINE_SHADER_NONE;
         if (VertexShader != NULL && !Engine_Program_Of(VertexShader, "vertex", vertexEngine)) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_VERTEX,
+                        Engine_Name_Of(VertexShader), "a vertex shader with no GLES transcription");
                 Refuse("the shader: a vertex shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (PixelShader != NULL && !Engine_Program_Of(PixelShader, "pixel", pixelEngine)) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_PIXEL,
+                        Engine_Name_Of(PixelShader), "a pixel shader with no GLES transcription");
                 Refuse("the shader: a pixel shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine != ENGINE_SHADER_NONE && pixelEngine != ENGINE_SHADER_NONE) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_BOTH,
+                        Engine_Name_Of(VertexShader) + "|" + Engine_Name_Of(PixelShader),
+                        "an engine vertex program with an engine pixel program");
                 Refuse("the shader: an engine vertex program with an engine pixel program");
                 return D3DERR_NOTAVAILABLE;
         }
@@ -2423,7 +2474,29 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
-                Refuse("the shader: " + program.Refusal);
+                GlesShaderStatus status = Gles_Shader_Status(program.RefusalPhase, engineVertex, enginePixel);
+                if (!Gles_Shader_Status_Is_Failure(status)) {
+                        // A program with no GL id is a refusal whatever its phase says; never let it
+                        // read as the normal Fixed Function path.
+                        status = GLES_SHADER_DRAW_REJECTED_SHADER_FAILURE;
+                }
+                const GlesShaderStage stage = program.RefusalStage != GLES_SHADER_STAGE_NONE
+                        ? program.RefusalStage
+                        : (engineVertex && enginePixel ? GLES_SHADER_STAGE_BOTH
+                                : engineVertex ? GLES_SHADER_STAGE_VERTEX
+                                : enginePixel ? GLES_SHADER_STAGE_PIXEL : GLES_SHADER_STAGE_NONE);
+                Record_Shader_Failure(status, stage,
+                        Gles_Shader_Program_Id(program.EngineVertexName, program.EnginePixelName, program.Key),
+                        program.Refusal);
+                // A failed engine program is not an unbound one.  Replacing it with the
+                // fixed-function program is allowed only with a proof that the two are equivalent for
+                // this draw; no engine program has one, so the gate refuses and the draw is not drawn.
+                std::string reason = std::string("the shader: ") + Gles_Shader_Status_Name(status);
+                if ((engineVertex || enginePixel)
+                        && Gles_Shader_Fallback_Decision(true, false) == GLES_SHADER_FALLBACK_REFUSED) {
+                        reason += " (no proven fixed-function equivalent)";
+                }
+                Refuse(reason);
                 return D3DERR_NOTAVAILABLE;
         }
         // The linked program says which blocks it actually reads.  An engine vertex program reads

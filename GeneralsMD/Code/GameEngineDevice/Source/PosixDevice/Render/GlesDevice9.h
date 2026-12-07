@@ -79,6 +79,20 @@ public:
                 D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard,
                 IDirect3DSurface9 **surface, void **shared) override;
         RenderResult Gpu_Draw(const DrawCall &call) override;
+        /// Binding is where the engine's shader name is known, so an engine program with no GLES
+        /// transcription is recorded here, before any draw.  The return value is still D3D_OK: the
+        /// engine's DX8CALL discards it, and DX8_ErrorCode asserts on a failure in debug, so an
+        /// error here would not inform the engine - it would abort it.
+        RenderResult SetVertexShader(IDirect3DVertexShader9 *shader) override;
+        RenderResult SetPixelShader(IDirect3DPixelShader9 *shader) override;
+
+        /// The last shader failure this device recorded, and how many distinct ones it has seen.
+        /// The engine's draw result is discarded, so this is the safe place for a test, a debug
+        /// overlay or a future engine integration to read a refusal.
+        const GlesShaderFailure &Last_Shader_Failure() const { return ShaderFailures.Last(); }
+        bool Has_Shader_Failure() const { return ShaderFailures.Has_Failure(); }
+        unsigned Shader_Failure_Count() const { return ShaderFailures.Total(); }
+        unsigned Shader_Failure_Kinds() const { return ShaderFailures.Distinct(); }
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
         RenderResult Present(const RenderRect *source, const RenderRect *dest, RenderWindow override_window,
@@ -199,6 +213,9 @@ private:
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
         GlesStageBindings StageBindings;
         std::set<std::string> UnsupportedSeen;
+        /// The classified shader failures: the dedup key is (status, stage, program), so a draw that
+        /// fails every frame prints once, not once a frame.
+        GlesShaderFailureLog ShaderFailures;
         /// The shader cache's build reporter: names the one program build that cost the most.
         static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
                 double compile_ms, double link_ms);
@@ -211,6 +228,13 @@ private:
         bool Sample_Frame(GLuint target, std::string &text);
         /// A refusal from the draw path: the shared counter, and the first of each reason named once.
         void Refuse(const std::string &reason);
+        /// Records a classified shader failure; the one-line record is printed the first time this
+        /// (status, stage, program) is seen, never per draw.
+        void Record_Shader_Failure(GlesShaderStatus status, GlesShaderStage stage,
+                const std::string &program, const std::string &reason,
+                const std::string &log = std::string());
+        /// Records an engine shader with no GLES transcription at bind time, where its name is known.
+        void Record_Bound_Shader(const void *shader, GlesShaderStage stage);
         /// A D3D9 state combination with no GLES equivalent, named once per session.
         void Report_Unsupported(const char *what);
         /// Drains and reports a GL error at a named site.  The first error of each site is printed;

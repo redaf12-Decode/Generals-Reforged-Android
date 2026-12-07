@@ -50,6 +50,7 @@ required = [
     "GlesApi.cpp", "GlesCapabilities.cpp", "GlesContext.cpp", "GlesDevice9.cpp",
     "GlesDiagnostics.cpp", "GlesDirect3D9.cpp", "GlesMilestones.cpp", "GlesProbe2D.cpp",
     "GlesProgramKey.cpp", "GlesProgramText.cpp", "GlesResources.cpp", "GlesShaders.cpp",
+    "GlesShaderFailure.cpp",
     "GlesState.cpp", "GlesTexture.cpp", "GraphicsBackend.cpp", "GraphicsProbe.cpp",
     "PosixDirect3D9.cpp", "PosixDevice9.cpp", "PosixDevice9Draw.cpp",
     "PosixDevice9Lighting.cpp", "PosixDevice9Resources.cpp", "PosixD3D9Caps.cpp",

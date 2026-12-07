@@ -540,7 +540,7 @@ Gaps found:
   lit 3-stage description, asserting `Length <= MAXIMUM_BYTES` and that two descriptions differing in
   a late field produce different keys.
 
-### GLES-FB-01 - a refused engine program silently drops the draw; no fallback (P2)
+### GLES-FB-01 - a refused engine program silently drops the draw; no fallback (P2, Fixed)
 
 * **File/function**: `PosixDevice9.cpp:1113-1117,1165-1170` (`SetVertexShader`/`SetPixelShader`
   always `D3D_OK`), `GlesDevice9.cpp:2425-2428` (refusal), `PosixDevice9Draw.cpp:847-857`
@@ -554,12 +554,20 @@ Gaps found:
 * **Actual**: silent drop (one stderr line), no engine-visible failure.
 * **Classification**: Confirmed behaviour; impact Suspected (needs a driver that refuses a generated
   program, or a future shader without a transcription).
-* **Proposed correction**: surface the failure at bind time (`SetVertexShader`/`SetPixelShader`
+* **Repair (RAW GLES-FIX-02)**: fixed in `fix(gles): handle engine shader failures safely`.  The
+  setter return is deliberately **not** changed: `DX8CALL` discards it, and `DX8_ErrorCode` asserts
+  in debug, so an error there would abort the engine rather than inform it.  The device instead
+  classifies every refusal, records it once, and exposes it through
+  `GlesDevice9::Last_Shader_Failure()`.  The draw is still refused and is never replaced by the
+  fixed-function program; see section 17 for the classification, the fallback gate and the tests.
+* **Original proposal (superseded)**: surface the failure at bind time (`SetVertexShader`/`SetPixelShader`
   return `D3DERR_NOTAVAILABLE` when `EngineShader_From_File(name) == NONE` or when the GLES
   transcription does not exist), so `W3DShaderManager` can choose a classic path; keep the draw-time
-  refusal as the last line of defence.
-* **Test needed**: a host test that binds an untranscribed shader and asserts a non-OK result; an
-  engine-level test that the classic path is selected.
+  refusal as the last line of defence.  Rejected in the repair: `DX8CALL` discards the result and
+  `DX8_ErrorCode` asserts in debug, so the error would not reach `W3DShaderManager`.
+* **Test added**: `gles_shader_failure_test.cpp` / `run_gles_shader_failure_test.sh` (73 checks)
+  pins the classification, the bounded line and the fallback gate; the runner also source-asserts
+  that the device records the failure and refuses the draw without asking for a second program.
 
 ### GLES-FB-02 - a refusal is cached for the session; no retry (P2)
 
@@ -665,11 +673,14 @@ Phase A of `Bind_Textures` does not bind framebuffers.
 
 ## 14. Recommended fixes ordered by priority
 
-1. **P1 - GLES-PK-01**: bound-check `put_u32`, raise `MAXIMUM_BYTES` to the true maximum (>= 368),
-   add a static assertion and a host test with the maximal and 3-stage descriptions. This is the only
-   confirmed memory-safety defect found and it is on the hot, shared program-key path.
-2. **P2 - GLES-FB-01**: make an untranscribed engine shader fail at bind time so the engine can pick
-   a classic path, instead of dropping the draw silently. Keep the draw-time refusal.
+1. **P1 - GLES-PK-01 (fixed in `33f4d7a`)**: bound-check `put_u32`, raise `MAXIMUM_BYTES` to the
+   true maximum (>= 368), add a static assertion and a host test with the maximal and 3-stage
+   descriptions. This is the only confirmed memory-safety defect found and it is on the hot, shared
+   program-key path.
+2. **P2 - GLES-FB-01 (fixed; see section 17)**: classify and record a failed engine program at bind
+   and draw time and expose the record; do not return an error from the setter (`DX8CALL` discards
+   it and `DX8_ErrorCode` asserts in debug). Keep the draw-time refusal, and never replace the
+   program with an unproven Fixed Function one.
 3. **P2 - GLES-FB-02**: distinguish permanent from retryable program refusals and add a bounded retry
    (or clear compile/link refusals on context change).
 4. **P2 - GLES-SM-01**: align the GLES sampler-stage mapping with the SDL path (`pair_samplers` or
@@ -751,3 +762,162 @@ host suite and both native builds are expected to be unchanged.
   of the committed suite.
 * This verification addendum is a docs-only change on top of `25c42e3`; the tree the CI built is the
   audit report, and the addendum records its results.
+
+---
+
+## 17. GLES-FB-01 repair: safe engine-shader failure handling
+
+This section records the RAW GLES-FIX-02 repair.  It changes only the GLES failure-handling path;
+shader selection, the Fixed Function generator, the Engine Shader translator, the FVF/vertex
+layouts and the Vulkan backend are untouched.
+
+### 17.1 What was wrong, restated from the source
+
+The audit's GLES-FB-01 was two facts:
+
+1. `PosixDevice9::SetVertexShader`/`SetPixelShader` always return `D3D_OK`.  That is not a bug on
+   its own - the engine's `DX8CALL` macro discards the result, and in a debug build
+   `DX8_ErrorCode` reaches `Log_DX8_ErrorCode`, which does `WWASSERT(0)`.  Returning an error from
+   the setter would therefore **assert in debug and be ignored in release**, not inform the engine.
+2. The device already refuses the draw (`D3DERR_NOTAVAILABLE`) when an engine program has no
+   transcription, fails to translate, or is refused by the driver, but the refusal was a free-text
+   `Refuse_Draw` line and the draw result is discarded by `DX8CALL`.  Nothing classified the
+   failure, and a test or a future engine integration had no place to read it.
+
+The correct repair is therefore not a setter error.  It is a classified, deduplicated, queryable
+record at the two points the device actually knows the answer: binding (the shader name) and the
+draw (the program build).
+
+### 17.2 Files and functions changed
+
+| File | Change |
+| --- | --- |
+| `GlesShaderFailure.h` / `.cpp` (new) | The pure classification: `GlesProgramRefusalPhase`, `GlesShaderStatus`, `GlesShaderStage`, `GlesShaderFailure`, the bounded `Gles_Shader_Failure_Line`, the program id, the fallback gate and the deduplicating `GlesShaderFailureLog`. |
+| `GlesShaders.h` | `GlesProgram` carries `RefusalPhase` and `RefusalStage`; includes the new header. |
+| `GlesShaders.cpp` | `Program`/`Make` set the phase and stage where the refusal happens (`KEY`, `GENERATE`, `TRANSLATE`, `COMPILE`, `LINK`, `POLICY`).  No build behaviour changes. |
+| `GlesDevice9.h` | `SetVertexShader`/`SetPixelShader` overrides; `Last_Shader_Failure()`, `Has_Shader_Failure()`, `Shader_Failure_Count()`, `Shader_Failure_Kinds()`; `Record_Shader_Failure`, `Record_Bound_Shader`; the `GlesShaderFailureLog`. |
+| `GlesDevice9.cpp` | Binding records an untranscribed shader; `Gpu_Draw` classifies the program refusal, records it once, and refuses the draw through the fallback gate.  The setter still returns the base result (`D3D_OK`). |
+| `CMakeLists.txt`, `run_gles_integration_test.sh` | The new source joins `GLSE_BACKEND_SOURCES` and the integration contract. |
+| `Tests/gles_shader_failure_test.cpp`, `Tests/run_gles_shader_failure_test.sh` (new) | 73 host checks plus source assertions. |
+
+### 17.3 Failure classification
+
+`Gles_Shader_Status(phase, engineVertex, enginePixel)` derives the draw-visible status from where the
+build was refused, not from the reason text:
+
+| Phase | No engine half | Engine half |
+| --- | --- | --- |
+| `NONE` | `UNBOUND_FIXED_FUNCTION` | `ENGINE_SHADER_READY` |
+| `KEY` | `PROGRAM_KEY_INVALID` | `PROGRAM_KEY_INVALID` |
+| `GENERATE` | `FIXED_FUNCTION_UNSUPPORTED` | `FIXED_FUNCTION_UNSUPPORTED` (the fixed half failed) |
+| `TRANSLATE` | `FIXED_FUNCTION_UNSUPPORTED` | `ENGINE_SHADER_TRANSLATION_FAILED` |
+| `COMPILE` | `FIXED_FUNCTION_UNSUPPORTED` | `ENGINE_SHADER_COMPILE_FAILED` |
+| `LINK` | `FIXED_FUNCTION_UNSUPPORTED` | `ENGINE_SHADER_LINK_FAILED` |
+| `POLICY` | `FIXED_FUNCTION_UNSUPPORTED` | `ENGINE_SHADER_UNSUPPORTED` |
+
+`DRAW_REJECTED_SHADER_FAILURE` is the guard for a program with no GL id whose phase somehow says
+`NONE`; the device never lets such a program read as the normal Fixed Function path.  A failed
+engine program is never reported as `UNBOUND_FIXED_FUNCTION`.
+
+The stage is recorded at the same place (`VERTEX`, `PIXEL`, `BOTH`).  The record is:
+
+```
+GLES_SHADER_FAILURE status=ENGINE_SHADER_COMPILE_FAILED stage=PIXEL program=trees.vso|fixed-function#a1b2c3d4 reason="pixel: ERROR: ..."
+```
+
+The program identity is the two engine names plus an eight-hex FNV-1a of the text key.  The reason and
+log are flattened (newlines and quotes) and truncated (384 bytes each, 1024-byte line), so a driver
+log cannot flood a logcat line and the shader source is never printed.
+
+### 17.4 Propagation behaviour
+
+* **Bind time** (`SetVertexShader`/`SetPixelShader`): the device looks the registered name up with
+  `EngineShader_From_File`.  A name with no transcription is recorded as
+  `ENGINE_SHADER_UNSUPPORTED` before any draw.  The setter still returns `D3D_OK`, because an error
+  would assert in debug and be discarded in release (section 17.1).
+* **Draw time** (`Gpu_Draw`): an `Engine_Program_Of` failure, the engine-vertex-plus-engine-pixel
+  case, and a `GlesShaders::Program` refusal are each classified and recorded.  The draw is refused
+  with `D3DERR_NOTAVAILABLE`; the `Refuse` reason now names the status (for example
+  `the shader: ENGINE_SHADER_COMPILE_FAILED`).
+* **The engine's signal**: the engine's `DX8CALL` discards the draw result, so the safe signal is
+  the device record.  `GlesDevice9::Last_Shader_Failure()` returns the classified failure, and
+  `Draw_Refusals()` already carries the status-named reason.  A future engine integration can read
+  the record; this phase does not change the engine's shader selection or `W3DShaderManager`.
+* **Deduplication**: `GlesShaderFailureLog` keys on `(status, stage, program)`.  A draw that fails
+  every frame prints one line, not one a frame.  The existing `Refuse_Draw` map is also first-only.
+
+### 17.5 Fixed Function fallback eligibility
+
+The gate is `Gles_Shader_Fallback_Decision(engine_shader_bound, equivalence_proven)`:
+
+* `NOT_NEEDED` when no engine shader is bound - the normal Fixed Function path, not an error.
+* `REFUSED` when an engine shader is bound and equivalence is not proven.
+* `ALLOWED` only when the caller passes `equivalence_proven = true`.
+
+The device passes `false`: no engine program has a proof that the Fixed Function generator reproduces
+it for the current draw (custom vertex transforms, lighting, texture operations, fog, clipping).  The
+draw is therefore refused, never replaced by an unrelated Fixed Function program.  A future phase
+that proves equivalence for a specific program must also implement the fall-through, not just flip
+the flag.
+
+**Intentionally rejected** (no rendering, a recorded failure):
+
+* an engine vertex or pixel shader with no transcription;
+* an engine vertex program combined with an engine pixel program;
+* an engine program the translator, glslang/SPIRV-Cross, the driver or a GLES policy refuses;
+* a program whose binary key does not fit (the 33f4d7a guard);
+* a Fixed Function program the generator or the driver refuses.
+
+Normal Fixed Function draws (`UNBOUND_FIXED_FUNCTION`), successful engine programs
+(`ENGINE_SHADER_READY`) and the mixed halves (Fixed vertex + Engine pixel, Engine vertex + Fixed
+pixel) are unchanged.
+
+### 17.6 Tests added and results
+
+`gles_shader_failure_test.cpp` (compiled and run by `run_gles_shader_failure_test.sh`, picked up by
+`run_gles_suite.sh`):
+
+1. No engine half is `UNBOUND_FIXED_FUNCTION`, and is not a failure.
+2. A ready engine vertex, pixel or mixed half is `ENGINE_SHADER_READY`.
+3. Unsupported and translation are distinct; a fixed half's refusal stays fixed-function.
+4. Compile and link are distinct; a fixed program's driver refusal is not an engine-shader failure.
+5. An invalid key is `PROGRAM_KEY_INVALID`.
+6. A failed engine shader is never the unbound status and always reads as a failure.
+7. The status/stage names are the exact log contract.
+8. The program identity is stable, bounded and changes with the text key.
+9. The line names the status, stage, program and reason, has no newline, flattens quotes and
+   truncates a long reason.
+10. The fallback gate: not needed when unbound, refused when unproven, allowed only with a proof.
+11. The record is one line per distinct `(status, stage, program)`; a repeat is counted, not printed.
+
+The runner also asserts from the sources that:
+
+* `GlesShaders.cpp` sets every refusal phase and copies the phase/stage into the refused program;
+* `Gpu_Draw` classifies the refusal, identifies the program, names the status and consults the
+  fallback gate;
+* the `program.Program == 0` block returns `D3DERR_NOTAVAILABLE`, does not call `Shaders->Program`
+  a second time, and does not clear the cache;
+* the setters keep the base result;
+* `GlesDevice9.h` exposes `Last_Shader_Failure`.
+
+Local result: **73 checks, 0 failures**, also clean under ASan+UBSan.  `run_gles_program_cache_test.sh`,
+`run_gles_integration_test.sh`, `run_gles_architecture_test.sh` and
+`run_gles_effect_fallbacks_test.sh` were re-run locally and pass.  The full `run_gles_suite.sh` and
+both arm64 builds are run in GitHub Actions on the pushed commit; the run and job results are
+recorded in the task report.
+
+### 17.7 Remaining GLES-FB-02 limitation
+
+A refusal is still cached for the session: `GlesShaders` stores it in `Programs` and `Quick` and
+returns it for every later draw, with no retry budget and no transient/permanent distinction.  This
+phase deliberately does not change that (the task forbids a broad retry redesign).  What it does
+guarantee is that a refused program is never mistaken for a successful one: it is stored with
+`Program == 0` and `Refusal`/`RefusalPhase` set, and `Gpu_Draw` checks `program.Program == 0` before
+using it.  A bounded retry policy for transient driver failures remains a separate phase.
+
+### 17.8 What was not tested
+
+No physical-device or emulator GPU runtime test was performed.  The classification, line and gate
+are host-tested; the device path is source-asserted and compiled by the GLES arm64 build.  The
+compiler/linker diagnostics in a real refusal are exercised only by the driver on a device, not by
+this host test.

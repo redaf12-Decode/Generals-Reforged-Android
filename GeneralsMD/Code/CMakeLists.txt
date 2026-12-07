@@ -1702,6 +1702,7 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesProgramText.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesResources.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesShaders.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesShaderFailure.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesState.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesTexture.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesIndexedDraw.h
@@ -1740,6 +1741,13 @@ if(ZH_PLATFORM_POSIX)
   target_include_directories(gles_program_cache_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
   set_target_properties(gles_program_cache_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_program_cache_selfcheck COMMAND gles_program_cache_selfcheck)
+
+  add_executable(gles_shader_failure_selfcheck
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_shader_failure_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesShaderFailure.cpp)
+  target_include_directories(gles_shader_failure_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
+  set_target_properties(gles_shader_failure_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_shader_failure_selfcheck COMMAND gles_shader_failure_selfcheck)
 
   add_executable(gles_capabilities_selfcheck
     ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_capabilities_test.cpp
