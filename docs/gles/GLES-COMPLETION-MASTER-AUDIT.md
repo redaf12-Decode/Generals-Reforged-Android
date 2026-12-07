@@ -2458,7 +2458,7 @@ Low. Valid contexts take the same limits as before; the only changed runtime pat
 dishonest invalid-query path, which now refuses the device. Texture/target/depth creation now
 refuses before allocation when the query is unusable instead of proceeding with unknown limits.
 
-### 23.2 GLES-AUD-008 — fixed-function pixel constant block (`2d4a2561a`)
+### 23.2 GLES-AUD-008 — fixed-function pixel constant block (`2d4a2561a`, engine coverage `d4ece9827`)
 
 **Files modified**
 
@@ -2467,6 +2467,7 @@ refuses before allocation when the query is unusable instead of proceeding with 
 - `GlesPixelBlockPolicy.h` (new, pure host-testable rule)
 - `Tests/gles_engine_shader_test.cpp`
 - `Tests/run_gles_engine_shader_test.sh`
+- `Tests/run_gles_draw_path_cost_test.sh`
 
 **Previous behaviour**
 
@@ -2487,17 +2488,22 @@ In `Bind_Constants`, the fixed-function path did:
   `Upload_Constants` with a truncated size.
 - Zero declares no block (no upload); 1..48 uploads exactly the declared bytes. The 48-byte valid
   prefix is unchanged.
-- The engine-pixel path is untouched: it still copies `SdlPixelConstants` into `EnginePixelBlock`,
-  zero-fills the tail to the declared GLES block size and uploads that complete block.
+- The engine-pixel path keeps its previous layout: it copies `SdlPixelConstants` into
+  `EnginePixelBlock`, zero-fills the tail to the declared GLES block size and uploads that complete
+  block. The shared `Gles_Engine_Pixel_Block_Fill` rule reallocates only when the declared size
+  changes and always refreshes the prefix, so a same-size repeat cannot retain stale bytes.
 
 **Tests added**
 
 `gles_engine_shader_test.cpp` covers zero bytes, exact 48 bytes, a smaller 32-byte block, an
 oversized 64-byte block, and a repeated oversized request. It asserts zero upload for zero/oversized,
 exact declared bytes for valid blocks, a stable named refusal and no upload on refusal. The 48-byte
-`sizeof(SdlPixelConstants)` assertion remains. `run_gles_engine_shader_test.sh` guards both the
-build-time and bind-time policy calls and fails if the old
-`program.PixelBlockBytes < bytes` truncation returns.
+`sizeof(SdlPixelConstants)` assertion remains. The engine-pixel regression now exercises the shared
+fill rule directly: 48-byte prefix, 64-byte declared block with a zeroed tail, same-size repeat with
+a refreshed prefix and still-zero tail, and a smaller 32-byte block. `run_gles_engine_shader_test.sh`
+guards both the build-time and bind-time policy calls and fails if the old
+`program.PixelBlockBytes < bytes` truncation returns; `run_gles_draw_path_cost_test.sh` guards the
+size-change-only allocation rule.
 
 **Results**
 
