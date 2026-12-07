@@ -623,6 +623,11 @@ void WorldHeightMap::readTexClass(TXTextureClass *texClass, TileData **tileData)
 		theFile = TheFileSystem->openFile( texturePath, File::READ|File::BINARY);
 	}
 
+	if (theFile == NULL && terrain != NULL) {
+		fprintf(stderr, "[GX-TERRAIN-TILE-MISSING] class='%s' path='%s'\n",
+			texClass->name.str(), texturePath);
+	}
+
 	if (theFile != NULL) {
 		GDIFileStream theStream(theFile);
 		InputStream *pStr = &theStream;
