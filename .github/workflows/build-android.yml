@@ -220,6 +220,13 @@ jobs:
           mkdir -p logs/host
           bash GeneralsMD/Code/Tests/test_ci_invariants.sh 2>&1 | tee logs/host/ci-invariants.log
 
+      - name: Validate the original command sets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_commandset_native.sh 2>&1 | tee logs/host/commandset-native.log
+
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4
