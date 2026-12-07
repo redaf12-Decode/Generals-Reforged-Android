@@ -630,18 +630,29 @@ Gaps found:
 * **Device validation**: capture the program's active uniforms on an Adreno/Mali and compare the
   stage number to the texture register.
 
-### GLES-VI-01 - engine vertex program writes fewer texcoords than the fixed pixel half reads (P2, Suspected)
+### GLES-VI-01 - engine vertex program writes fewer texcoords than the fixed pixel half reads (P2, Fixed)
 
-* **File/function**: `engineshader.cpp:225-232` (`write_trees` writes `TexCoord0/1`),
-  `GlesProgramText.cpp:315-317` (fixed vertex always writes four),
-  `GlesProgramText.cpp:622-625` (fixed pixel always declares four), `GlesProgramKey.cpp` (the
-  combiner stages are keyed independently of the engine vertex program).
-* **Evidence**: an engine vertex half that writes two coordinates paired with a fixed pixel half that
-  reads `vTexCoord2/3` links, but stages 2/3 read undefined varyings.
-* **Why suspected**: tree/grass materials use at most two stages today.
-* **Proposed correction**: generate the fixed pixel stage count from the engine vertex program's
-  outputs, or refuse a combiner with more stages than the engine vertex program writes.
-* **Test needed**: pair `trees.vso` with a three-stage combiner and assert a refusal.
+* **File/function**: `engineshader.cpp:225-233` (`write_trees` writes `TexCoord0/1` and
+  `write_unused_coordinates` fills `TexCoord2/3` with zero), `GlesProgramText.cpp:315-317` (fixed
+  vertex always writes four), `GlesProgramText.cpp:622-625` (fixed pixel always declares four),
+  `GlesShaders.cpp` (`GlesShaders::Program`).
+* **Evidence**: an engine vertex half that writes two meaningful coordinates paired with a fixed
+  pixel half that reads `vTexCoord2/3` links, but stages 2/3 sample `(0, 0)` instead of the
+  material's coordinate.  The audit's earlier "undefined varyings" wording is corrected: the
+  engine transcription zeroes the unused coordinates, so the link is defined, but the sample is
+  still wrong.
+* **Why it matters**: tree/grass materials use at most two stages today, so no shipped draw is
+  affected; a future 3+ stage material would draw with a constant sample.
+* **Repair**: `GlesShaders::Program` now refuses an engine vertex + fixed pixel pair when the
+  combiner's stage count exceeds the number of coordinates the engine vertex program writes
+  (`engine_vertex_texcoords`: trees/grass 2, anything else four).  The refusal is a
+  `GENERATE`/`PIXEL` refusal, so it is classified and recorded by the same path as a failed engine
+  program.  It does not change `GlesProgramText.cpp`, `engineshader.cpp`, the FVF or the vertex
+  layout.
+* **Test**: `gles_shader_failure_test.cpp` checks the gate at 0/1, 2/2, 2/3, 2/4 and 4/4;
+  `run_gles_shader_failure_test.sh` source-asserts the `GlesShaders.cpp` guard and the trees/grass
+  table.  A real `trees.vso` + 3-stage combiner needs a GL context to compile and link, so it is
+  covered by the source assertion rather than a host GPU test.
 
 ### GLES-AT-01 - alpha-to-coverage differs between the paths (P3, Not Reproducible)
 
@@ -685,13 +696,13 @@ Phase A of `Bind_Textures` does not bind framebuffers.
    (or clear compile/link refusals on context change).
 4. **P2 - GLES-SM-01**: align the GLES sampler-stage mapping with the SDL path (`pair_samplers` or
    SPIR-V texture/sampler decorations), and add the mismatched-register host test.
-5. **P2 - GLES-VI-01**: refuse (or generate correctly) a fixed pixel cascade with more stages than
-   the engine vertex program writes.
+5. **P2 - GLES-VI-01**: fixed - `GlesShaders::Program` refuses a fixed pixel cascade with more
+   stages than the engine vertex program writes (trees/grass: two).
 6. **P3 - GLES-RP-01**: report the engine vertex program's real attribute locations.
 7. **P3 - GLES-DC-01**: add the opt-in structured draw record (section 15).
 8. **P3 - GLES-AT-01**: document or unify the alpha-to-coverage rule before it becomes reachable.
 
-No fix was implemented in this phase, per the mission.
+GLES-PK-01, GLES-FB-01 and GLES-VI-01 were fixed in the follow-up phases; the rest remain open.
 
 ---
 

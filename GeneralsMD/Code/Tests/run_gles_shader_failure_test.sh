@@ -87,4 +87,12 @@ echo "== the device exposes the record"
 grep -q 'Last_Shader_Failure' "$RENDER/GlesDevice9.h" \
     || fail "the device does not expose the last shader failure"
 
+echo "== GLES-VI-01: the mixed program refuses an unwritten texture coordinate"
+grep -q 'Gles_Shader_Mixed_TexCoord_Refused(engine_vertex_texcoords(vertexEngine), combiner.StageCount)' "$RENDER/GlesShaders.cpp" \
+    || fail "the shader cache does not refuse a fixed pixel half past the engine vertex half's coordinates"
+grep -q 'case ENGINE_SHADER_TREES' "$RENDER/GlesShaders.cpp" \
+    || fail "the engine vertex texcoord table does not name trees"
+grep -q 'case ENGINE_SHADER_GRASS' "$RENDER/GlesShaders.cpp" \
+    || fail "the engine vertex texcoord table does not name grass"
+
 echo "GLES shader failure checks OK"

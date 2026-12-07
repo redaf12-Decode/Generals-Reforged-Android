@@ -136,6 +136,11 @@ GlesShaderFallback Gles_Shader_Fallback_Decision(bool engine_shader_bound, bool 
         return equivalence_proven ? GLES_SHADER_FALLBACK_ALLOWED : GLES_SHADER_FALLBACK_REFUSED;
 }
 
+bool Gles_Shader_Mixed_TexCoord_Refused(unsigned vertex_texcoords, unsigned combiner_stages)
+{
+        return combiner_stages > vertex_texcoords;
+}
+
 bool GlesShaderFailureLog::Record(const GlesShaderFailure &failure)
 {
         ++Recorded;

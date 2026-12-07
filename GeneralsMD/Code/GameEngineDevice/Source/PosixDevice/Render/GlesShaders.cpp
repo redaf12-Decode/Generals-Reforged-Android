@@ -56,6 +56,22 @@ int sampler_stage(const char *name)
         return (last >= 0 && last < (int)GlesProgram::MAXIMUM_SAMPLERS) ? last : -1;
 }
 
+// The engine vertex programs this backend transcribes write two meaningful texture coordinates:
+// trees/grass write TexCoord0 from the mesh and TexCoord1 from the light map, and
+// write_unused_coordinates fills TexCoord2/3 with zero.  A fixed pixel half with a third stage
+// would link but sample (0, 0), so the pair is refused (GLES-VI-01).  A future vertex program with
+// more coordinates extends this table.
+unsigned engine_vertex_texcoords(int engine)
+{
+        switch ((EngineShaderProgram)engine) {
+                case ENGINE_SHADER_TREES:
+                case ENGINE_SHADER_GRASS:
+                        return 2;
+                default:
+                        return MAXIMUM_VERTEX_STAGES;
+        }
+}
+
 } // namespace
 
 GlesShaders::GlesShaders(GlesApi &api) :
@@ -183,6 +199,12 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                                 refusalStage = GLES_SHADER_STAGE_PIXEL;
                                 ok = false;
                         }
+                } else if (engineVertex
+                        && Gles_Shader_Mixed_TexCoord_Refused(engine_vertex_texcoords(vertexEngine), combiner.StageCount)) {
+                        refusal = "the fixed pixel program reads more texture coordinates than the engine vertex program writes";
+                        refusalPhase = GLES_PROGRAM_REFUSAL_GENERATE;
+                        refusalStage = GLES_SHADER_STAGE_PIXEL;
+                        ok = false;
                 } else if (!Gles_Fixed_Function_Pixel_GLSL(combiner, pixelText, refusal)) {
                         refusalPhase = GLES_PROGRAM_REFUSAL_GENERATE;
                         refusalStage = GLES_SHADER_STAGE_PIXEL;

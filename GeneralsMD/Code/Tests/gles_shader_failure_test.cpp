@@ -184,6 +184,15 @@ int main()
         check(Gles_Shader_Fallback_Decision(true, true) == GLES_SHADER_FALLBACK_ALLOWED,
                 "a proven equivalent engine shader may fall back");
 
+        // GLES-VI-01: a fixed pixel half with more stages than the engine vertex half writes would
+        // link but sample the zeroed coordinates, so the pair is refused.
+        check(!Gles_Shader_Mixed_TexCoord_Refused(2, 1), "one stage within two written coordinates is accepted");
+        check(!Gles_Shader_Mixed_TexCoord_Refused(2, 2), "two stages within two written coordinates are accepted");
+        check(Gles_Shader_Mixed_TexCoord_Refused(2, 3), "a third stage past two written coordinates is refused");
+        check(Gles_Shader_Mixed_TexCoord_Refused(2, 4), "a fourth stage past two written coordinates is refused");
+        check(!Gles_Shader_Mixed_TexCoord_Refused(4, 4), "four stages within four written coordinates are accepted");
+        check(Gles_Shader_Mixed_TexCoord_Refused(0, 1), "a stage with no written coordinate is refused");
+
         // The record prints one line per distinct failure, not one per draw.
         GlesShaderFailureLog log;
         check(!log.Has_Failure(), "a new log has no failure");

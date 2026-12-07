@@ -98,6 +98,13 @@ enum GlesShaderFallback
 
 GlesShaderFallback Gles_Shader_Fallback_Decision(bool engine_shader_bound, bool equivalence_proven);
 
+/// True when a fixed pixel half reads a texture coordinate the engine vertex half does not write.
+/// `vertex_texcoords` is the count the engine vertex program writes; `combiner_stages` is the
+/// number of fixed pixel stages, each of which reads one coordinate.  GLES-VI-01: the engine vertex
+/// program writes its unused coordinates as zero, so the pair links, but a stage past the written
+/// count samples (0, 0) instead of the material's coordinate; the pair is refused instead.
+bool Gles_Shader_Mixed_TexCoord_Refused(unsigned vertex_texcoords, unsigned combiner_stages);
+
 /// The deduplicating record: one line per distinct (status, stage, program), never per draw.
 class GlesShaderFailureLog
 {
