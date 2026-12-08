@@ -540,3 +540,47 @@ CI run `47946667705` is green at `a92dc30` (GLES + Vulkan).
   and whose tiles are therefore never placed in the atlas (a black or hole-punched ground).
 * `[GX-TERRAIN-ATLAS]` still separates an unwritten atlas (`sample=00000000`) from a
   written one that is sampled with the wrong format.
+
+## 13. Root cause confirmed: the A1R5G5B5 upload repack used 1-5-5-5-REV order
+
+The device log for build `07d5c58` (`generals-logs(5).zip`) settled it:
+
+```
+[GX-TERRAIN-ATLAS] fmt=25 2048x1024 pitch=4096 tiles=225 classes=16 firstTile=436,196 sample=668c0180
+[TEX_MISSING] 'trstrtholecvr.tga'
+```
+
+There is **no** `[GX-TERRAIN-TILE-MISSING]` line, and the only missing texture is one road
+image (`trstrtholecvr.tga`). So the ground was neither the missing-texture sentinel nor a
+missing terrain class.
+
+* `fmt=25` is `D3DFMT_A1R5G5B5`, not `A8R8G8B8` (21): the HD atlas path was **not** active.
+* `2048x1024` with `pitch=4096` = 2048 × 2 bytes: the original 16-bit atlas.
+* `sample=668c0180` is the first tile's first two D3D words; `0x8c66` is a valid
+  `A1R5G5B5` word (A=1, R=3, G=3, B=6), so the atlas **data** was written correctly.
+
+The defect was one step later, in the upload:
+
+```cpp
+// before (wrong)
+return (unsigned short)((red << 11) | (green << 6) | (blue << 1) | alpha);
+```
+
+That is `GL_UNSIGNED_SHORT_1_5_5_5_REV` (A in bit 0, B in 1-5, G in 6-10, R in 11-15),
+while `Gles_Texture_Storage_Of` declared `GL_UNSIGNED_SHORT_5_5_5_1` (R in 0-4, G in 5-9,
+B in 10-14, A in 15). The GL read every channel from the wrong bits: R got A+B, G got B+G,
+B got G+R, A got R's top bit. Every `A1R5G5B5` texture — the terrain atlas above all —
+rendered as a channel-shifted rainbow. The host test had encoded the same wrong order, so
+it passed.
+
+Fix `ad08acb`:
+
+* repack to `(red << 0) | (green << 5) | (blue << 10) | (alpha << 15)`;
+* force the `X1R5G5B5` opaque alpha in bit 15, not bit 0;
+* correct the test expectation.
+
+CI run `47952443915` is green at `ad08acb`: host GLES suite (including `gles_texture_test`,
+249 checks) plus the GLES and Vulkan APK builds.
+
+Still needs a device: a skirmish screenshot and the shell map, to confirm the ground is
+textured and the red shroud on the shell map is a separate shell-map setting.
