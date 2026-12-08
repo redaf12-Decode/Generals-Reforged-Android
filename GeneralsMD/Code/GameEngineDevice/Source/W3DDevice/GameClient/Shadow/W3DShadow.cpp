@@ -33,6 +33,10 @@
 //
 //
 
+// SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include <stdio.h>
+#include <stdlib.h>
+
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Platform/SunShadow.h"
 #include "always.h"
@@ -108,15 +112,31 @@ void DoShadows(RenderInfoClass & rinfo, Bool stencilPass)
 	shadowCameraFrustum=&rinfo.Camera.Get_Frustum();
 	Int projectionCount=0;
 
+	// Diagnostic A/B only: GENERALS_DISABLE_CLASSIC_SHADOWS=1 skips the engine's classic
+	// projected and volumetric shadows so a device test can tell them from terrain geometry.
+	// Unset in normal play, so the default behaviour is unchanged; the switch only reads it.
+	static const bool classicShadowsDisabled = getenv("GENERALS_DISABLE_CLASSIC_SHADOWS") != NULL;
+	{
+		static bool s_logged = false;
+		if (!s_logged) {
+			s_logged = true;
+			fprintf(stderr, "[GX-SHADOW] classic shadow pass: projected=%d volumetric=%d"
+				" scene=%d disabled_by_env=%d\n",
+				TheW3DProjectedShadowManager != NULL, TheW3DVolumetricShadowManager != NULL,
+				(TheW3DShadowManager && TheW3DShadowManager->isShadowScene()) ? 1 : 0,
+				classicShadowsDisabled ? 1 : 0);
+		}
+	}
+
 	//Projected shadows render first because they may fill the stencil buffer
 	//which will be used by the shadow volumes
-	if (stencilPass == FALSE  && TheW3DProjectedShadowManager)
+	if (!classicShadowsDisabled && stencilPass == FALSE  && TheW3DProjectedShadowManager)
 	{
 			if (TheW3DShadowManager->isShadowScene())
 				projectionCount=TheW3DProjectedShadowManager->renderShadows(rinfo);
 	}
 
-	if (stencilPass == TRUE && TheW3DVolumetricShadowManager)
+	if (!classicShadowsDisabled && stencilPass == TRUE && TheW3DVolumetricShadowManager)
 	{
 
 //		TheW3DShadowManager->loadTerrainShadows();

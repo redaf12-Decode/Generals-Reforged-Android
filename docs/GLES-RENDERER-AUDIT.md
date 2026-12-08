@@ -229,3 +229,101 @@ No Vulkan, renderer-architecture, packaging or game-data change.
 * Confirm the black wedges with the procedure in section 10.
 * Measure GLES frame time after the probe fix; no FPS claim is made here.
 * Verify terrain colour on a build that includes `ad08acb`.
+
+## 14. Black Terrain Wedges and GLES Performance — Diagnostic Results
+
+Phase 14 investigated the wedges and the frame-time spikes at the source level and added the
+instrumentation a device run needs. No device was available here, so every device-only step is
+instrumented and documented, not claimed as run. Findings are labelled CONFIRMED, REPRODUCED,
+STRONGLY INDICATED, NOT PROVEN or REJECTED.
+
+### 14.1 Files and functions inspected
+
+* `W3DVolumetricShadow.cpp` — `W3DVolumetricShadowManager::renderStencilShadows` (full-screen
+  `XYZRHW | DIFFUSE` quad, `SRCBLEND=DESTCOLOR`, `DESTBLEND=ZERO`, `STENCILFUNC=LESS_EQUAL`,
+  `STENCILREF=1`, `STENCILPASS=KEEP`, `ZENABLE=TRUE`, `ZFUNC=ALWAYS`, `SHADEMODE=FLAT`).
+* `W3DShadow.cpp` — `DoShadows` is the only place both classic shadows are dispatched, gated on
+  `TheW3DShadowManager->isShadowScene()`; `W3DShadowManager` defaults `m_shadowColor` to
+  `0x7fa0a0a0` and the map overrides it (`WorldHeightMap.cpp`, `setShadowColor`).
+* `HeightMap.cpp` — `renderTerrainPass` (per-tile `Draw_Triangles`) and `tileInView` (AABB /
+  frustum overlap).
+* `PosixDevice9Draw.cpp`, `GlesDevice9.cpp`, `GlesState.cpp`, `GlesResources.cpp`,
+  `GlesShaders.cpp::Vertex_Layout`, `GlesEffectStubs.cpp` (`SunShadow` all return false).
+
+### 14.2 Findings
+
+* **CONFIRMED — the classic stencil shadow runs on every GLES frame.** `SunShadow::OwnsSceneShadows`
+  is `false` in `GlesEffectStubs.cpp`, and `DoShadows` gates only on `isShadowScene()`. Vulkan's
+  sun-shadow path is what replaces the classic shadow; GLES has no replacement.
+* **CONFIRMED — the compositing draw multiplies by `getShadowColor()`.** The quad's vertex colour
+  is `TheW3DShadowManager->getShadowColor()` and the draw uses `DESTCOLOR * ZERO` (verified in the
+  checkout, not from the earlier report's line numbers).
+* **CONFIRMED — the GLES blend mapping is applied, not merely tabulated.** `GlesState.cpp` maps
+  `D3DBLEND_DESTCOLOR → GL_DST_COLOR` and `D3DBLEND_ZERO → GL_ZERO`, and `GlesDevice9::Apply_State`
+  hands the translated factors to `glBlendFuncSeparate`.
+* **REJECTED — a wrong vertex layout for the shadow quad.** `GlesShaders::Vertex_Layout` places
+  the `XYZRHW` position at offset 0 and the `DIFFUSE` colour at offset 16, matching
+  `_TRANSLITVERTEX` exactly.
+* **REJECTED — a missing stencil attachment.** `GlesResources` reports the back target
+  `with-stencil` and the depth renderbuffer is created with `stencil=1`.
+* **STRONGLY INDICATED — the wedges are the classic shadow, not missing geometry.** The
+  silhouette is hard-edged and stepped and the interior is pure black. A multiply by a non-zero
+  shadow colour leaves darkened terrain, not `0xff000000`; only a zero shadow colour makes the
+  classic shadow pure black. Terrain is submitted (`refused=0`, `terrain=58337`) and the near
+  terrain is lit, so a rejected draw is unlikely.
+* **NOT PROVEN — whether the map's stored shadow colour is zero.** The map file is not in the
+  repository and the supplied logs do not record `getShadowColor()`.
+* **NOT PROVEN — a terrain draw-range or index defect.** No draw was refused; the new
+  `[GX-TERRAIN-DRAW]` counter settles it on the device.
+* **CONFIRMED — the blocking readback was timed but not reported.** The per-frame counters
+  existed; the session summary did not print them. It now does.
+* **STRONGLY INDICATED — the reflection pass runs without water.** `[GX-TERRAIN]` shows
+  `shader=1` (reflection, `drawGround == false`) and `shader=4` (main) each frame while the
+  session records `water=0`. It is shared-engine work, not a GLES defect, and is not removed.
+
+### 14.3 Instrumentation added (one-shot / default-off)
+
+| File | Change |
+|---|---|
+| `GlesDevice9.h`, `GlesDevice9.cpp` | Session readback totals and one summary line `GLES session readbacks=… bytes=… cpu=… max=…`. |
+| `W3DVolumetricShadow.cpp` | One `[GX-SHADOW] classic stencil compositing draw` line per session: real colour (hex + RGBA), quad rect, stencil ref/mask, blend `DESTCOLOR*ZERO`, depth `ALWAYS`, colour-write mask. One `GetRenderState` per session. |
+| `W3DShadow.cpp` | One `[GX-SHADOW] classic shadow pass` line, plus the A/B switch `GENERALS_DISABLE_CLASSIC_SHADOWS` (unset by default; only skips the classic shadows, never changes their colour or blend). |
+| `HeightMap.cpp` | One `[GX-TERRAIN-DRAW] tiles drawn=… culled=…` line per session. |
+| `Tests/run_gles_forensics_test.sh` | Source guards that keep the four diagnostics present (no compilation). |
+
+`w3ddevice` does not link `gles_backend`, so `ZH_RENDERER_GLES_ONLY` is not defined there; the
+diagnostics are therefore compiled in both backends. They are inert (logs only) and the switch is
+unset by default, so Vulkan behaviour is unchanged.
+
+### 14.4 A/B procedure (device only)
+
+1. Install a GLES build from this branch; start the same map and camera as the recording.
+2. Read `[GX-SHADOW] classic stencil compositing draw` and record `colour=`.
+3. Test A: normal launch. Test B: launch with `GENERALS_DISABLE_CLASSIC_SHADOWS` set in the
+   process environment. The native process only receives `ZH_USER_DATA_DIR` and `HOME` from
+   `AndroidMain.cpp`, so for the test add `setenv("GENERALS_DISABLE_CLASSIC_SHADOWS","1",1)`
+   beside them (a one-line, diagnostic-only change) and rebuild through CI.
+4. Compare the same map and camera. Wedges gone → shadow path; unchanged → terrain; mixed → both.
+
+### 14.5 Readback and performance
+
+* `GetRenderTargetData` / `GetFrontBufferData` → `Read_Framebuffer_Into_Image` → `glReadPixels`
+  synchronises with the GPU. The session line now prints count, bytes, total CPU span and
+  maximum; these are CPU-observed spans, not GPU time, and no FPS is derived.
+* The reflection pass (`shader=1`) runs while `water=0`. Removing it needs a regression test and
+  is out of scope; it is documented, not changed.
+
+### 14.6 Code fix
+
+No rendering fix is justified from the current evidence. The blend and vertex-layout paths are
+correct, the stencil attachment exists, and the remaining unknown is the map's shadow colour and
+the actual stencil coverage, which need the device log. The `0801d48` probe fix remains the only
+confirmed rendering change in this branch.
+
+### 14.7 Device tests still required
+
+* `[GX-SHADOW] classic stencil compositing draw` `colour=` on the affected map.
+* A/B run with `GENERALS_DISABLE_CLASSIC_SHADOWS`.
+* `[GX-TERRAIN-DRAW] tiles drawn=… culled=…`.
+* `GLES session readbacks=… cpu=… max=…`.
+* Frame times after the probe fix.

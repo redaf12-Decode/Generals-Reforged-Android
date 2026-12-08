@@ -38,6 +38,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <assert.h>
+#include <stdio.h>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "always.h"
@@ -3829,6 +3830,27 @@ void W3DVolumetricShadowManager::renderStencilShadows( void )
 	//pixels and only use the lower bits for shadow calculations.
 	DX8Wrapper::Set_DX8_Render_State( D3DRS_STENCILMASK,     ~TheW3DShadowManager->getStencilShadowMask());
     DX8Wrapper::Set_DX8_Render_State( D3DRS_STENCILREF,      0x1 );
+
+        // One line per session, at the compositing draw: the shadow colour, the quad and the exact
+        // state the multiply runs with.  No per-frame queries, no state change.
+        {
+                static bool s_logged = false;
+                if (!s_logged) {
+                        s_logged = true;
+                        const UnsignedInt colour = TheW3DShadowManager->getShadowColor();
+                        RenderUInt32 colourWrite = 0;
+                        DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_COLORWRITEENABLE, &colourWrite);
+                        fprintf(stderr, "[GX-SHADOW] classic stencil compositing draw: colour=0x%08x"
+                                " rgba=%u/%u/%u/%u quad=%d,%d %dx%d"
+                                " stencil=LESS_EQUAL ref=1 mask=0x%08x pass=KEEP"
+                                " blend=DESTCOLOR*ZERO depth=ALWAYS/on colourwrite=0x%x\n",
+                                colour, (colour >> 16) & 0xff, (colour >> 8) & 0xff,
+                                colour & 0xff, (colour >> 24) & 0xff,
+                                xpos, ypos, width, height,
+                                (UnsignedInt)~TheW3DShadowManager->getStencilShadowMask(),
+                                (unsigned)colourWrite);
+                }
+        }
 
 
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_SHADEMODE, D3DSHADE_FLAT);

@@ -2571,13 +2571,18 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 	
 	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
 
+	Int drawnTiles = 0;
+	Int culledTiles = 0;
 	for (Int j=0; j<m_numVBTilesY; j++)
 		for (Int i=0; i<m_numVBTilesX; i++)
 		{
 			static int count = 0;
 			count++;
-			if (!tileInView(pCamera->Get_Frustum(), i, j))
+			if (!tileInView(pCamera->Get_Frustum(), i, j)) {
+				++culledTiles;
 				continue;	// a tile the camera cannot see
+			}
+			++drawnTiles;
 			Int numPolys = VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*polysPerCell();
 			Int numVertex = VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*vertsPerCell();
 			if (HALF_RES_MESH) {
@@ -2606,6 +2611,17 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 				DX8Wrapper::Draw_Triangles(	0,numPolys, 0,	numVertex);
 			}
 		}
+	{
+		static bool s_logged = false;
+		if (!s_logged) {
+			s_logged = true;
+			fprintf(stderr, "[GX-TERRAIN-DRAW] tiles drawn=%d culled=%d of %dx%d"
+				" polysPerTile=%d vertsPerTile=%d\n",
+				drawnTiles, culledTiles, m_numVBTilesX, m_numVBTilesY,
+				VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*polysPerCell(),
+				VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*vertsPerCell());
+		}
+	}
 }
 
 //=============================================================================

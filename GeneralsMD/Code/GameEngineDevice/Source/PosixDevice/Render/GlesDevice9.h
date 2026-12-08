@@ -455,6 +455,13 @@ private:
         unsigned long long WaterDraws;
         unsigned long long ShadowDraws;
         unsigned long long UiDraws;
+        /// Session totals for the blocking GPU readback (GetRenderTargetData and the default-target
+        /// read), kept beside the draw counters so the summary can say how much CPU time the
+        /// synchronisation cost.  CPU-observed spans, not GPU time.
+        unsigned long long ReadbackCount;
+        unsigned long long ReadbackBytesTotal;
+        double ReadbackMillisecondsTotal;
+        double ReadbackMaxMilliseconds;
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;

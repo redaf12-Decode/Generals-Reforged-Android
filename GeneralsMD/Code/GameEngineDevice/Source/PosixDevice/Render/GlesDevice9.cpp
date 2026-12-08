@@ -255,6 +255,10 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         WaterDraws(0),
         ShadowDraws(0),
         UiDraws(0),
+        ReadbackCount(0),
+        ReadbackBytesTotal(0),
+        ReadbackMillisecondsTotal(0.0),
+        ReadbackMaxMilliseconds(0.0),
         LossReported(false),
         ContextSerial(0),
         FrameSampleArmed(false),
@@ -573,6 +577,12 @@ GlesDevice9::~GlesDevice9()
                 fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
                         " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
                         CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                // The blocking readback: GetRenderTargetData and the default-target read call
+                // glReadPixels, which stalls the GPU.  The count and the CPU span are what the
+                // frame-time spikes can be checked against; this is not GPU time.
+                fprintf(stderr, "GlesDevice9: GLES session readbacks=%llu bytes=%llu cpu=%.1f ms max=%.1f ms"
+                        " (blocking glReadPixels; CPU-observed)\n",
+                        ReadbackCount, ReadbackBytesTotal, ReadbackMillisecondsTotal, ReadbackMaxMilliseconds);
                 // The totals above answer "how much", never "was it the loop or the loading": a
                 // session that spent its time in one map load and one that ran slowly throughout
                 // produce the same average.  The last frames' own times separate them.
@@ -3615,7 +3625,12 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
         }
         ++FrameWork.Readbacks;
         FrameWork.ReadbackBytes += source.width() * source.height() * 4;
-        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
+        const double elapsed = (now_seconds() - started) * 1000.0;
+        FrameWork.ReadbackMilliseconds += elapsed;
+        ++ReadbackCount;
+        ReadbackBytesTotal += (unsigned long long)source.width() * source.height() * 4;
+        ReadbackMillisecondsTotal += elapsed;
+        if (elapsed > ReadbackMaxMilliseconds) ReadbackMaxMilliseconds = elapsed;
         return D3D_OK;
 }
 
@@ -3832,7 +3847,12 @@ RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DS
         }
         ++FrameWork.Readbacks;
         FrameWork.ReadbackBytes += back->image().width() * back->image().height() * 4;
-        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
+        const double elapsed = (now_seconds() - started) * 1000.0;
+        FrameWork.ReadbackMilliseconds += elapsed;
+        ++ReadbackCount;
+        ReadbackBytesTotal += (unsigned long long)back->image().width() * back->image().height() * 4;
+        ReadbackMillisecondsTotal += elapsed;
+        if (elapsed > ReadbackMaxMilliseconds) ReadbackMaxMilliseconds = elapsed;
         return D3D_OK;
 }
 
