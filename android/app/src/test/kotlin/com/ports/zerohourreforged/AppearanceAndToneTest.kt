@@ -23,6 +23,7 @@ import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherUiState
 import com.ports.zerohourreforged.ui.screens.launcher.formatBytes
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,6 +65,24 @@ class AppearanceAndToneTest {
         AppearanceMode.entries.forEach { mode ->
             assertEquals(mode, AppearanceMode.fromStorage(mode.storageValue()))
         }
+    }
+
+    /** The button style round-trips the same way, and defaults to the solid surface. */
+    @Test
+    fun themeStyleRoundTrips() {
+        assertEquals(ThemeStyle.STANDARD, ThemeStyle.DEFAULT)
+        ThemeStyle.entries.forEach { style ->
+            assertEquals(style, ThemeStyle.fromStorage(style.storageValue()))
+        }
+    }
+
+    /** A stale or absent style falls back instead of leaving the launcher unstyled. */
+    @Test
+    fun unknownThemeStyleFallsBackToTheDefault() {
+        assertEquals(ThemeStyle.DEFAULT, ThemeStyle.fromStorage(null))
+        assertEquals(ThemeStyle.DEFAULT, ThemeStyle.fromStorage(""))
+        assertEquals(ThemeStyle.DEFAULT, ThemeStyle.fromStorage("frosted"))
+        assertEquals(ThemeStyle.DEFAULT, ThemeStyle.fromStorage("liquid_glass"))
     }
 
     /**

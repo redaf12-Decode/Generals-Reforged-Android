@@ -33,6 +33,7 @@ import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherUiState
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
 import com.ports.zerohourreforged.ui.theme.AppearanceStore
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.enableEdgeToEdgeWindow
 
@@ -100,6 +101,7 @@ class LauncherHost(
     private var state by mutableStateOf(LauncherUiState())
     private var appearance by mutableStateOf(AppearanceStore.mode(activity))
     private var dynamicColor by mutableStateOf(AppearanceStore.dynamicColor(activity))
+    private var themeStyle by mutableStateOf(AppearanceStore.themeStyle(activity))
     private var language by mutableStateOf(AppLanguage.current(activity))
 
     /** The two touchscreen switches, read by the Activity from the same stores the game reads. */
@@ -142,7 +144,11 @@ class LauncherHost(
         activity.enableEdgeToEdgeWindow()
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
-            ZeroHourTheme(appearance = appearance, dynamicColor = dynamicColor) {
+            ZeroHourTheme(
+                appearance = appearance,
+                dynamicColor = dynamicColor,
+                themeStyle = themeStyle,
+            ) {
                 LauncherScreen(
                     state = state,
                     onSelectFolder = callbacks::onSelectFolder,
@@ -153,6 +159,7 @@ class LauncherHost(
                     onShowLogs = callbacks::onShowLogs,
                     appearance = appearance,
                     dynamicColor = dynamicColor,
+                    themeStyle = themeStyle,
                     onAppearanceChange = ::onAppearanceChange,
                     language = language,
                     onLanguageChange = ::onLanguageChange,
@@ -274,10 +281,15 @@ class LauncherHost(
         return results
     }
 
-    private fun onAppearanceChange(mode: AppearanceMode, useDynamicColor: Boolean) {
+    private fun onAppearanceChange(
+        mode: AppearanceMode,
+        useDynamicColor: Boolean,
+        style: ThemeStyle,
+    ) {
         appearance = mode
         dynamicColor = useDynamicColor
-        AppearanceStore.save(activity, mode, useDynamicColor)
+        themeStyle = style
+        AppearanceStore.save(activity, mode, useDynamicColor, style)
     }
 
     private fun onLanguageChange(value: String) {

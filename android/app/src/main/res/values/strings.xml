@@ -120,6 +120,9 @@
     <string name="appearance_dark">Dark</string>
     <string name="appearance_dynamic_color">Use wallpaper colours</string>
     <string name="appearance_dynamic_color_unavailable">Wallpaper colours need Android 12 or newer.</string>
+    <string name="appearance_style_title">Button style</string>
+    <string name="appearance_style_standard">Standard</string>
+    <string name="appearance_style_liquid_glass">Liquid glass</string>
 
     <!-- The compatibility screen's field labels and formatted values, so the screen itself holds no
          user-visible English. The technical values come from AndroidRequirements. -->
@@ -300,8 +303,8 @@
     <string name="help_open">Explanation</string>
     <string name="help_close">Close</string>
     <string name="help_game_folder_title">Choosing the folder</string>
-    <string name="help_appearance_title">Wallpaper colours</string>
-    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
+    <string name="help_appearance_title">Appearance</string>
+    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. The button style switches between the solid gold buttons and a translucent liquid-glass finish. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
     <string name="help_language_title">Launcher language</string>
     <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while the launcher is busy starting the game. The texts inside the game are not changed: they come from your installation.</string>
 

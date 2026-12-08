@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -60,17 +62,26 @@ internal fun SectionContainer(
     help: HelpTopic? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
+    val body: @Composable () -> Unit = {
         Column(
             modifier = Modifier.padding(MaterialTheme.spacing.large),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small),
         ) {
             SectionHeading(title = title, help = help)
             content()
+        }
+    }
+    if (LocalThemeStyle.current == ThemeStyle.LIQUID_GLASS) {
+        GlassSurface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+            body()
+        }
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            body()
         }
     }
 }

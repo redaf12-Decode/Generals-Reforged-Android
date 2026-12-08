@@ -54,6 +54,7 @@ import com.ports.zerohourreforged.ui.components.LauncherBottomBar
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 import kotlinx.coroutines.launch
 
@@ -136,7 +137,8 @@ fun LauncherScreen(
     modifier: Modifier = Modifier,
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
-    onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)? = null,
+    themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
+    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle) -> Unit)? = null,
     language: String = AppLanguage.SYSTEM,
     onLanguageChange: (String) -> Unit = {},
     graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
@@ -306,6 +308,7 @@ fun LauncherScreen(
                         LauncherDestination.SETTINGS -> SettingsPage(
                             appearance = appearance,
                             dynamicColor = dynamicColor,
+                            themeStyle = themeStyle,
                             onAppearanceChange = onAppearanceChange,
                             language = language,
                             onLanguageChange = onLanguageChange,

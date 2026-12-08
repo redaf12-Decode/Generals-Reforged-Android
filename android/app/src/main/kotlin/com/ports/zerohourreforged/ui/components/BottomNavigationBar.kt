@@ -58,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
+import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -107,10 +110,7 @@ internal fun LauncherBottomBar(
     onSelect: (LauncherDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
+    val bar: @Composable () -> Unit = {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column {
                 // A hairline rather than a shadow: the two tones are already close, and the line is
@@ -137,6 +137,18 @@ internal fun LauncherBottomBar(
                     }
                 }
             }
+        }
+    }
+    if (LocalThemeStyle.current == ThemeStyle.LIQUID_GLASS) {
+        GlassSurface(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
+            bar()
+        }
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            bar()
         }
     }
 }

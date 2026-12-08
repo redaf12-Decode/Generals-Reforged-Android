@@ -31,11 +31,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+
+/**
+ * The finish the launcher's controls draw in, provided by [ZeroHourTheme].
+ *
+ * <p>A composition local rather than a parameter on every button: the style is a property of the
+ * whole tree, and a control nested inside a card three levels down should not have to be threaded
+ * through every call. The default is [ThemeStyle.STANDARD], so a host that never provides one - the
+ * log viewer and the compatibility screen - draws exactly what it drew before.
+ */
+val LocalThemeStyle = staticCompositionLocalOf { ThemeStyle.STANDARD }
 
 /**
  * The application theme: one [MaterialTheme] carrying the project's colour, type, shape and spacing
@@ -54,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 fun ZeroHourTheme(
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
+    themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     content: @Composable () -> Unit,
 ) {
     val dark = appearance.resolve(isSystemInDarkTheme())
@@ -79,6 +91,7 @@ fun ZeroHourTheme(
         CompositionLocalProvider(
             LocalStatusColors provides statusColors,
             LocalSpacing provides ZeroHourSpacing,
+            LocalThemeStyle provides themeStyle,
         ) {
             // Both Activities use a plain fullscreen window theme with no windowBackground, so
             // without this Surface the platform's default black would show through and the light
