@@ -544,5 +544,7 @@ unsigned short Gles_Texture_Repack_A1R5G5B5(unsigned short word)
         const unsigned short red = (word >> 10) & 0x1F;
         const unsigned short green = (word >> 5) & 0x1F;
         const unsigned short blue = word & 0x1F;
-        return (unsigned short)((red << 11) | (green << 6) | (blue << 1) | alpha);
+        // GL_UNSIGNED_SHORT_5_5_5_1 keeps R in the low five bits and A in bit 15; the
+        // old shift put A low and R high (1_5_5_5_REV), which the GL read as garbage.
+        return (unsigned short)((red << 0) | (green << 5) | (blue << 10) | (alpha << 15));
 }

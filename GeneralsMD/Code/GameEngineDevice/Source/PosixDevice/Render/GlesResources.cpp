@@ -733,7 +733,7 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                                 memcpy(&word, row + (size_t)x * 2, sizeof(word));
                                 word = Gles_Texture_Repack_A1R5G5B5(word);
                                 if (storage.OpaqueAlpha) {
-                                        word = (unsigned short)(word | 1u);
+                                        word = (unsigned short)(word | 0x8000u);
                                 }
                                 words[(size_t)y * width + x] = word;
                         }

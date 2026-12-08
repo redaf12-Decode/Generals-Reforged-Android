@@ -84,8 +84,8 @@ void test_the_channel_order_is_d3d9_s()
         expect(!storage.Swizzle, "and no sampler swizzle: the repack already made red red");
 
         expect(Gles_Texture_Repack_A1R5G5B5((unsigned short)((1u << 15) | (0x1Fu << 10) | (0u << 5) | 0u))
-                == (unsigned short)((0x1Fu << 11) | (0u << 6) | (0u << 1) | 1u),
-                "A1R5G5B5 red and alpha move to GL's 5-5-5-1 fields");
+                == (unsigned short)((0x1Fu << 0) | (0u << 5) | (0u << 10) | (1u << 15)),
+                "A1R5G5B5 red and alpha move to GL's 5-5-5-1 fields (R low, A high)");
 
         expect(Gles_Texture_Storage_Of(D3DFMT_R5G6B5, true, storage, refusal), "R5G6B5 is stored");
         expect(storage.Internal == GL_RGB565, "as RGB565");
