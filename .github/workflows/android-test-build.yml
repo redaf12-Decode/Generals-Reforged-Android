@@ -4,13 +4,15 @@
 # libgenerals.so, stages the game data and validates the distribution. That takes about twenty
 # minutes and needs the NDK, the vendored third-party libraries and the game assets.
 #
-# This workflow answers a different question - "does the launcher work" - and needs none of it. The
-# Android module has no externalNativeBuild and no checked-in jniLibs or assets: everything native
-# arrives only when android-packages.sh stages it. So `:app:assembleDebug` with ANDROID_TEST_BUILD=true
+# This workflow answers a different question - "does the launcher work" - and needs almost none of
+# it. The Android module has no externalNativeBuild and no checked-in jniLibs or assets. The single
+# exception is the Vulkan GPU probe: libgpuinfo.so is one C file built here with the NDK, so the
+# compatibility screen can name the real Vulkan device instead of "could not be checked". No engine
+# is compiled and no game library is packaged. `:app:assembleDebug` with ANDROID_TEST_BUILD=true
 # compiles the Java, the Kotlin and the resources and produces an APK with no engine and no game
-# data, in about a minute. The launcher is complete in it - folder picker, graphics and language
-# settings, touch editor, logs, the compatibility screen - and pressing Play says that this is a test
-# build instead of handing a start to a game process with no engine.
+# data. The launcher is complete in it - folder picker, graphics and language settings, touch editor,
+# logs, the compatibility screen - and pressing Play says that this is a test build instead of
+# handing a start to a game process with no engine.
 #
 # Nothing here touches the production pipeline: it sets ANDROID_TEST_BUILD, which no other workflow
 # sets, and it writes only to android/app/build.
@@ -48,10 +50,13 @@ permissions:
   contents: read
 
 env:
-  # The project's own toolchain versions (see build-android.yml). No NDK: this build compiles no
-  # native code, and its absence is what makes that impossible rather than merely unlikely.
+  # The project's own toolchain versions (see build-android.yml). The NDK is used only for the
+  # Vulkan GPU probe (one C file); the engine is still never compiled, and the module has no
+  # externalNativeBuild to compile it.
   ANDROID_API: "34"
   BUILD_TOOLS_VERSION: "34.0.0"
+  # Only the Vulkan GPU probe is compiled; the engine is not. Same NDK as build-android.yml.
+  NDK_VERSION: "27.2.12479018"
   GRADLE_VERSION: "8.9"
   JAVA_VERSION: "17"
 
@@ -90,7 +95,7 @@ jobs:
 
       # The same command-line tools path build-android.yml uses, minus the NDK. platform-tools is
       # here only for apksigner and aapt2's dependencies; nothing is installed for native builds.
-      - name: Install Android SDK (no NDK)
+      - name: Install Android SDK and the NDK for the GPU probe
         shell: bash
         run: |
           set -euo pipefail
@@ -112,18 +117,21 @@ jobs:
           "${SDKM}" --sdk_root="${SDK_ROOT}" --install \
             "platform-tools" \
             "platforms;android-${ANDROID_API}" \
-            "build-tools;${BUILD_TOOLS_VERSION}"
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}"
 
           test -d "${SDK_ROOT}/platforms/android-${ANDROID_API}"
           test -d "${SDK_ROOT}/build-tools/${BUILD_TOOLS_VERSION}"
-          if compgen -G "${SDK_ROOT}/ndk/*" >/dev/null; then
-            echo "::error::an NDK is installed; this build must not be able to compile native code"
+          NDK_ROOT="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          test -d "${NDK_ROOT}" || {
+            echo "::error::the NDK did not install at ${NDK_ROOT}"
             exit 1
-          fi
+          }
 
           {
             echo "ANDROID_HOME=${SDK_ROOT}"
             echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+            echo "ANDROID_NDK_HOME=${NDK_ROOT}"
           } >> "${GITHUB_ENV}"
           echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
 
@@ -189,8 +197,32 @@ jobs:
           fi
           echo "version ${ZH_VERSION_NAME} (${ZH_VERSION_CODE}) from ${ZH_SOURCE_COMMIT}"
 
-      # The task graph is the evidence, not an assumption: if anything in it would compile native
-      # code, this step fails before the build starts.
+      # The launcher's Vulkan GPU name comes from one native call: libgpuinfo.so.  The engine is
+      # still not compiled here - this is a single C file, built ahead of Gradle exactly as
+      # android-packages.sh builds it - so the test APK can show the real Vulkan device instead of
+      # "could not be checked", while carrying no game library.
+      - name: Build the GPU probe (libgpuinfo.so)
+        shell: bash
+        working-directory: android
+        run: |
+          set -euo pipefail
+          SRC=app/src/main/cpp/gpu_info_jni.c
+          test -f "${SRC}" || { echo "::error::${SRC} is missing"; exit 1; }
+          GPU_CLANG=$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -maxdepth 4 \
+            -name "aarch64-linux-android34-clang" 2>/dev/null | head -1)
+          [[ -n "${GPU_CLANG}" ]] || GPU_CLANG=$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" \
+            -maxdepth 4 -name "aarch64-linux-android*-clang" 2>/dev/null | sort | tail -1)
+          [[ -n "${GPU_CLANG}" ]] || { echo "::error::no aarch64 clang under ${ANDROID_NDK_HOME}"; exit 1; }
+          OUT=app/src/main/jniLibsTest/arm64-v8a
+          mkdir -p "${OUT}"
+          "${GPU_CLANG}" -shared -fPIC -O2 -Wall -Werror -Wl,--build-id=sha1 \
+            -o "${OUT}/libgpuinfo.so" "${SRC}" -lvulkan
+          test -f "${OUT}/libgpuinfo.so" || { echo "::error::libgpuinfo.so did not build"; exit 1; }
+          echo "libgpuinfo.so: $(stat -c%s "${OUT}/libgpuinfo.so") bytes"
+
+      # The task graph is the evidence, not an assumption: no task may compile native code.  The
+      # prebuilt probe is packaged by merge*NativeLibs/strip*Symbols, which are allowed to run; the
+      # APK check below requires libgpuinfo.so to be the only library they produce.
       - name: Prove the task graph contains no native compilation
         shell: bash
         working-directory: android
@@ -200,24 +232,20 @@ jobs:
             debug|release) ;;
             *) echo "::error::variant must be debug or release, got '${VARIANT}'"; exit 1 ;;
           esac
+          # Exactly one prebuilt library is staged, and it is the probe.
+          STAGED=$(find app/src/main/jniLibsTest -type f -name '*.so' -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ')
+          [[ "${STAGED}" == "libgpuinfo.so " ]] \
+            || { echo "::error::unexpected staged jniLibs: ${STAGED:-none}"; exit 1; }
           ./gradlew ":app:assemble${VARIANT^}" --dry-run --no-daemon | tee /tmp/dry-run.txt
-          # mergeDebugNativeLibs and stripDebugDebugSymbols are always in AGP's graph; with no
-          # jniLibs they are NO-SOURCE and do nothing, which is why the pattern below matches the
-          # tasks that would actually run a compiler.
           if grep -Ei 'externalNativeBuild|CMake|ndkBuild|buildNdk' /tmp/dry-run.txt; then
-            echo "::error::the task graph contains a native compile task; the test APK must not build .so files"
-            exit 1
-          fi
-          if grep -E ':(app:)?(merge.*NativeLibs|strip.*Symbols)' /tmp/dry-run.txt \
-              | grep -vq 'SKIPPED'; then
-            echo "::error::a native packaging task is scheduled to do work; this build must have no native libraries"
+            echo "::error::the task graph contains a native compile task; the test APK must not compile .so files"
             exit 1
           fi
           if ! grep -q ":app:assemble${VARIANT^}" /tmp/dry-run.txt; then
             echo "::error::the dry run did not list :app:assemble${VARIANT^}"
             exit 1
           fi
-          echo "Task graph clean: no externalNativeBuild, CMake, ndk-build or strip task."
+          echo "Task graph clean: no externalNativeBuild, CMake or ndk-build; only the prebuilt probe is packaged."
 
       - name: Build the test APK
         shell: bash
@@ -258,12 +286,28 @@ jobs:
           grep -E "^sdkVersion|^targetSdkVersion|^application-label:" <<<"${BADGING}" \
             | tee -a "${REPORT}" || true
 
-          # 3. No native code: no .so anywhere, and no lib/ directory at all.
+          # 3. Exactly one native library: the Vulkan GPU probe.  The engine, the C++ runtime and
+          #    every other .so stay out.
           LISTING=$(unzip -Z1 "${APK}")
-          if grep -E '^lib/.*\.so$' <<<"${LISTING}"; then
-            die "the APK contains native libraries; a test APK must not"
+          NATIVE=$(grep -E '^lib/.*\.so$' <<<"${LISTING}" || true)
+          if [[ "${NATIVE}" != "lib/arm64-v8a/libgpuinfo.so" ]]; then
+            echo "${NATIVE:-<none>}"
+            die "the APK must contain exactly lib/arm64-v8a/libgpuinfo.so, nothing else"
           fi
-          say "ok: no native libraries (libgenerals.so, libgpuinfo.so and libc++_shared.so are absent)"
+          say "ok: the only native library is lib/arm64-v8a/libgpuinfo.so (the Vulkan GPU probe)"
+
+          # 3b. The probe is a real AArch64 library that exports the JNI entry point.
+          TMP_GPU=$(mktemp -d)
+          unzip -q -o "${APK}" 'lib/arm64-v8a/libgpuinfo.so' -d "${TMP_GPU}"
+          GPU_LIB="${TMP_GPU}/lib/arm64-v8a/libgpuinfo.so"
+          NDK_BIN=$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -maxdepth 2 -type d -name bin | head -1)
+          "${NDK_BIN}/llvm-readelf" -h "${GPU_LIB}" | grep -q 'AArch64' \
+            || die "libgpuinfo.so is not an AArch64 ELF"
+          "${NDK_BIN}/llvm-nm" -D "${GPU_LIB}" \
+            | grep -q 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' \
+            || die "libgpuinfo.so does not export the Vulkan probe entry point"
+          say "ok: libgpuinfo.so is AArch64 and exports the Vulkan probe entry point"
+          rm -rf "${TMP_GPU}"
 
           # 4. No game or mod data: no assets/ entry beyond the baseline profile a release build
           #    always carries, and no .big archive.
@@ -291,11 +335,14 @@ jobs:
             say "ok: BuildConfig.TEST_BUILD = true"
           fi
 
-          # 7. No native build output was produced anywhere in the module.
-          if find app/build -name '*.so' -print -quit | grep -q .; then
-            die "native libraries were produced under app/build"
+          # 7. The only .so anywhere in the build output is the prebuilt GPU probe; nothing was
+          #    compiled by Gradle and no other library was copied in.
+          STRAY=$(find app/build -name '*.so' ! -name 'libgpuinfo.so' -print -quit)
+          if [[ -n "${STRAY}" ]]; then
+            echo "${STRAY}"
+            die "unexpected native libraries under app/build"
           fi
-          say "ok: no .so was produced by this build"
+          say "ok: the only .so under app/build is libgpuinfo.so"
 
           say "All test-APK checks passed."
 
@@ -355,11 +402,12 @@ jobs:
             echo "  - the launcher: Home, Graphics, Settings, Advanced options, Help (Compose)"
             echo "  - its Java/Kotlin logic: folder picker, validation, SAF access, touch editor,"
             echo "    graphics settings, log viewer, compatibility screen"
+            echo "  - libgpuinfo.so: the Vulkan GPU probe, so the compatibility screen names the"
+            echo "    real Vulkan device instead of reporting 'could not be checked'"
             echo "  - resources: icons, themes, layouts, English and Arabic localizations"
             echo
             echo "Excluded (this is what makes it lightweight)"
             echo "  - libgenerals.so: the game engine, SDL3 and the whole game"
-            echo "  - libgpuinfo.so: the Vulkan probe (GPU detection reports 'could not be checked')"
             echo "  - libc++_shared.so and every other native library"
             echo "  - game assets: Assets/, .big archives, maps and mod content"
             echo "  - the native build: no CMake, no ndk-build, no engine compilation"
@@ -406,7 +454,7 @@ jobs:
             echo "It holds \`Generals-Reforged-Android-Test.7z\` - the APK at 7z ultra settings"
             echo "(\`-t7z -m0=lzma2 -mx=9 -ms=on\`) - plus this report. Unpack with \`7z x\`."
             echo
-            echo "No engine, no native libraries, no game assets. The launcher is complete;"
+            echo "No engine, no game libraries, no game assets. The launcher is complete;"
             echo "Play reports that this is a test build instead of starting the game."
             echo
             echo '```'

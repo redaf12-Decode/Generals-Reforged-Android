@@ -62,6 +62,12 @@ android {
                 // payload into src/main/assets, and a test APK must not carry either even on a
                 // machine that has already staged them.  Only the test build loses them.
                 assets.setSrcDirs(emptyList<String>())
+                // The test APK carries exactly one native library: the Vulkan GPU probe,
+                // libgpuinfo.so, compiled by android-test-build.yml into src/main/jniLibsTest.
+                // Pointing jniLibs at that dedicated root keeps a staged full build's
+                // src/main/jniLibs (libgenerals.so and friends) out of the test APK, so the
+                // engine still cannot be packaged by accident.
+                jniLibs.setSrcDirs(listOf("src/main/jniLibsTest"))
             }
         }
         getByName("test") {
@@ -133,12 +139,9 @@ android {
             // accepts it as an allowed optional library and still requires it to be AArch64, so
             // re-enabling needs no change to the workflow.
             excludes.add("**/libandroidx.graphics.path.so")
-            if (testBuild) {
-                // No native code at all in the test APK, whatever jniLibs a staged build left
-                // behind: the launcher does not load the engine in its own process, and
-                // EngineLibraries reads this absence to show the test-build message.
-                excludes.add("**/*.so")
-            }
+            // The test build's jniLibs root is src/main/jniLibsTest (see the main source set
+            // above), and it holds only libgpuinfo.so.  Everything else stays out by construction,
+            // so a staged full build cannot leak libgenerals.so into the test APK.
         }
     }
 }
