@@ -67,6 +67,16 @@ if start < 0 or end < 0 or "Touch_Constants()" not in lighting[start:end]:
     print("FAIL Set_Light_Environments does not invalidate the constant memo")
     sys.exit(2)
 
+# A new render target 0 resets the viewport directly.  That reset must invalidate the memo here:
+# the caller's SetViewport that follows repeats the same rectangle, and a redundant setter leaves
+# the serial alone, so without this the block keeps the previous target's ViewportInverse.
+device_resources = read("PosixDevice9Resources.cpp")
+start = device_resources.find("RenderResult PosixDevice9::SetRenderTarget(")
+end = device_resources.find("\n}", start)
+if start < 0 or end < 0 or "Touch_Constants()" not in device_resources[start:end]:
+    print("FAIL SetRenderTarget does not invalidate the constant memo after resetting the viewport")
+    sys.exit(2)
+
 sun = read("PosixDevice9SunShadow.cpp")
 if sun.count("Touch_Constants()") < 2:
     print("FAIL the sun capture's viewport change does not invalidate the constant memo")

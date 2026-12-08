@@ -405,12 +405,21 @@ RenderResult PosixDevice9::SetRenderTarget( RenderUInt32 index, IDirect3DSurface
 	{
 		// D3D9: a new render target 0 resets the viewport to all of it.
 		const PosixImage &image = imageOf( surface );
+		// The fixed-function constant block carries ViewportInverse.  A target change that resets
+		// the viewport must invalidate the memo here: the caller's SetViewport that follows repeats
+		// the same rectangle, and a redundant setter deliberately leaves the serial alone, so this
+		// reset would otherwise keep a block built for the previous target's size.
+		const bool viewportChanged = Viewport.X != 0 || Viewport.Y != 0
+			|| Viewport.Width != image.width() || Viewport.Height != image.height()
+			|| Viewport.MinZ != 0.0f || Viewport.MaxZ != 1.0f;
 		Viewport.X = 0;
 		Viewport.Y = 0;
 		Viewport.Width = image.width();
 		Viewport.Height = image.height();
 		Viewport.MinZ = 0.0f;
 		Viewport.MaxZ = 1.0f;
+		if (viewportChanged)
+			Touch_Constants();
 	}
 	return D3D_OK;
 }
