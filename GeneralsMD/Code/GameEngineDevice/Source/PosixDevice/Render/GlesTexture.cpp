@@ -544,7 +544,10 @@ unsigned short Gles_Texture_Repack_A1R5G5B5(unsigned short word)
         const unsigned short red = (word >> 10) & 0x1F;
         const unsigned short green = (word >> 5) & 0x1F;
         const unsigned short blue = word & 0x1F;
-        // GL_UNSIGNED_SHORT_5_5_5_1 keeps R in the low five bits and A in bit 15; the
-        // old shift put A low and R high (1_5_5_5_REV), which the GL read as garbage.
-        return (unsigned short)((red << 0) | (green << 5) | (blue << 10) | (alpha << 15));
+        // GL_UNSIGNED_SHORT_5_5_5_1 is R15-11, G10-6, B5-1, A0: red in the most significant bits,
+        // alpha in the least.  (1_5_5_5_REV is the opposite order, A15-15, R14-10, G9-5, B4-0.)  The
+        // D3D word is A15, R14-10, G9-5, B4-0, so every field moves one bit toward the top and alpha
+        // moves to bit 0.  Packing it the other way round (A high) makes GL read alpha as red, red as
+        // green and blue as alpha, which is the red/green grid on the 16-bit terrain atlas.
+        return (unsigned short)((red << 11) | (green << 6) | (blue << 1) | alpha);
 }

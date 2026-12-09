@@ -733,7 +733,9 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                                 memcpy(&word, row + (size_t)x * 2, sizeof(word));
                                 word = Gles_Texture_Repack_A1R5G5B5(word);
                                 if (storage.OpaqueAlpha) {
-                                        word = (unsigned short)(word | 0x8000u);
+                                        // GL_UNSIGNED_SHORT_5_5_5_1 puts alpha in bit 0, not bit 15 (which
+                                        // is red's high bit): an X1R5G5B5 texture must not brighten red.
+                                        word = (unsigned short)(word | 0x0001u);
                                 }
                                 words[(size_t)y * width + x] = word;
                         }

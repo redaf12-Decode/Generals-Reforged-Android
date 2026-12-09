@@ -414,3 +414,67 @@ were not run here because `glslangValidator` and `spirv-cross` are not installed
 * `[GX-TERRAIN-WINDOW]` needs a device run at normal and maximum zoom, and after a terrain detail
   change, to confirm the window covers the screen and the rebuild cost.
 * A map with steep cliffs and water is needed to judge the restored cliff UV trade-off in 15.3.
+
+## 16. The 16-bit terrain atlas was uploaded in the wrong bit order
+
+### 16.1 Symptom and evidence
+
+The shell map's ground drew as a green/black tile grid with large solid red polygons, while models,
+UI and the water plane drew correctly. The device log names the terrain atlas:
+
+```
+[GX-TERRAIN-ATLAS] fmt=25 2048x1024 pitch=4096 tiles=225 classes=16 firstTile=436,196 sample=668c0180
+```
+
+`fmt=25` is `D3DFMT_A1R5G5B5`, the standard (non-HD) terrain atlas. The atlas is uploaded through
+`Gles_Texture_Storage_Of`, which declares `GL_UNSIGNED_SHORT_5_5_5_1` and `Repack = true`, and
+`Gles_Texture_Repack_A1R5G5B5` moves each field.
+
+### 16.2 The bug
+
+GL ES 3.2 defines `GL_UNSIGNED_SHORT_5_5_5_1` as red in the **most** significant five bits and alpha
+in the **least** significant bit (`R15-11, G10-6, B5-1, A0`). `GL_UNSIGNED_SHORT_1_5_5_5_REV` is the
+opposite order (`A15-15, R14-10, G9-5, B4-0`). The repack had been changed to the `_REV` order while
+the declared upload type stayed `5_5_5_1`:
+
+```c
+// wrong: alpha at bit 15, red at bit 0 (1_5_5_5_REV), read back as 5_5_5_1
+return (red << 0) | (green << 5) | (blue << 10) | (alpha << 15);
+```
+
+GL then read the atlas with every field in the wrong place: alpha became red's high bit, red became
+green, green became blue and blue became alpha. On the 16-bit atlas that is exactly the observed
+picture: blue water/shore tiles become red polygons, green tiles lose half their green, and the alpha
+bit (always one in the atlas builder) lifts the red channel by half scale everywhere.
+
+The correct packing is the one the header comment already described:
+
+```c
+// 5_5_5_1: R15-11, G10-6, B5-1, A0
+return (red << 11) | (green << 6) | (blue << 1) | alpha;
+```
+
+`GlesResources.cpp` also forced `X1R5G5B5` opaque with `word | 0x8000u`; under `5_5_5_1` bit 15 is
+red's high bit, so the same shift is now `word | 0x0001u` (alpha).
+
+### 16.3 Why the previous test did not catch it
+
+`gles_texture_test.cpp` asserted the same swapped order as the implementation, so the test passed
+while the ground was wrong. The test now decodes the repacked word with the GL ES bit positions
+(`R15-11, G10-6, B5-1, A0`) and checks pure red, green, blue, alpha-only and the atlas's dark green
+independently of the implementation. `run_gles_texture_test.sh` also refuses a `GlesResources.cpp`
+that forces opaque alpha at bit 15.
+
+### 16.4 Scope
+
+Only the 16-bit `A1R5G5B5`/`X1R5G5B5` upload path changes. The HD `A8R8G8B8` atlas, the Vulkan
+`SDL_GPU` uploader, the terrain UVs and the draw window are untouched. `A4R4G4B4`, `R5G6B5`,
+`A8R8G8B8` and the render-target storage path were re-checked and are already in the right order.
+
+### 16.5 Still open
+
+* A device run is needed to confirm the ground's colours; the fix is a bit-order correction that no
+  host test can see on a screen.
+* The log shows the main pass selecting `ST_TERRAIN_BASE_NOISE1` (`shader=1`) but linking
+  `engine:terrain` (the base program) with stage 2 still passthru. That is a separate, colour-neutral
+  question (the cloud layer may be skipped); it is recorded here rather than changed without a device.

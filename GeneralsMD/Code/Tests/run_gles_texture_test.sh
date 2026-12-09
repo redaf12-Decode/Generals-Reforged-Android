@@ -30,3 +30,14 @@ grep -q 'Gles_Target_Format_Supported' "$RENDER/PosixD3D9Caps.cpp" || {
     echo "FAIL PosixD3D9Caps.cpp does not use Gles_Target_Format_Supported" >&2
     exit 2
 }
+
+# GL_UNSIGNED_SHORT_5_5_5_1 keeps alpha in bit 0; forcing an X1R5G5B5 texture opaque at bit 15
+# brightens red instead (the same swapped-field bug the repack test now pins).
+if ! grep -q 'word | 0x0001u' "$RENDER/GlesResources.cpp"; then
+    echo "FAIL GlesResources.cpp does not force opaque alpha in GL's bit 0" >&2
+    exit 2
+fi
+if grep -q 'word | 0x8000u' "$RENDER/GlesResources.cpp"; then
+    echo "FAIL GlesResources.cpp forces opaque alpha in bit 15 (red's high bit)" >&2
+    exit 2
+fi
