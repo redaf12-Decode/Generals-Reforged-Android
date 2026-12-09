@@ -212,6 +212,28 @@ private:
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
         GlesStageBindings StageBindings;
+        /// The last resolved answer per stage.  A run of draws that samples the same textures with
+        /// the same sampler states (terrain tiles, road decals) skips the per-stage resolution:
+        /// Resources->Texture, the filter/address translation and the mip plan are not repeated.
+        /// The key carries the texture's lifetime and the sum of every level's write version, so a
+        /// texture that is written or recycled is resolved again.  The table is dropped when the
+        /// GL context is replaced, because the names belong to the old one.
+        struct Stage_Resolution
+        {
+                IDirect3DBaseTexture9 *Texture = NULL;
+                PosixResourceLifetime Lifetime = 0;
+                uint64_t Version = 0;
+                unsigned LevelCount = 0;
+                RenderUInt32 Usage = 0;
+                D3DFORMAT Format = D3DFMT_UNKNOWN;
+                bool EnginePixel = false;
+                RenderUInt32 Sampler[SAMPLER_STATE_COUNT] = {};
+                GLuint Name = 0;
+                GlesStageSampler SamplerParameters = GlesStageSampler();
+                bool Valid = false;
+        };
+        Stage_Resolution StageResolutions[SAMPLER_COUNT];
+        void Clear_Stage_Resolutions();
         std::set<std::string> UnsupportedSeen;
         /// The classified shader failures: the dedup key is (status, stage, program), so a draw that
         /// fails every frame prints once, not once a frame.

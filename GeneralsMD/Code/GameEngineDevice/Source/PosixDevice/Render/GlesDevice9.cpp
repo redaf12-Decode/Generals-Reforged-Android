@@ -146,6 +146,11 @@ const char *PRESENT_PIXEL =
 
 } // namespace
 
+void GlesDevice9::Clear_Stage_Resolutions()
+{
+        memset(StageResolutions, 0, sizeof(StageResolutions));
+}
+
 GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3DPRESENT_PARAMETERS &parameters) :
         PosixDevice9(adapter, window, parameters),
         State(Gl.Api()),
@@ -268,6 +273,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         DrawableMissingReported(false),
         SessionStart(now_seconds())
 {
+        Clear_Stage_Resolutions();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2085,6 +2091,29 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         continue;
                 }
                 IDirect3DBaseTexture9 *texture = Textures[stage];
+                // A run of draws that samples the same texture with the same sampler state reuses
+                // the answer: resolving a stage costs Resources->Texture, a filter/address
+                // translation and a mip plan, and terrain tiles repeat all three.
+                Stage_Resolution &cached = StageResolutions[stage];
+                if (cached.Valid && cached.Texture == texture && cached.EnginePixel == enginePixel
+                                && memcmp(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler)) == 0) {
+                        bool stale = false;
+                        if (texture != NULL) {
+                                PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                                uint64_t version = 0;
+                                const unsigned levels = posix->levelCount();
+                                for (unsigned level = 0; level < levels; ++level) {
+                                        version += posix->level(level).version();
+                                }
+                                stale = cached.Lifetime != posix->lifetime() || cached.Version != version
+                                                || cached.LevelCount != levels || cached.Usage != posix->usage()
+                                                || cached.Format != posix->format();
+                        }
+                        if (!stale) {
+                                StageBindings.Set((GLint)stage, cached.Name, cached.SamplerParameters);
+                                continue;
+                        }
+                }
                 GLuint name = 0;
                 bool filtered = false;
                 unsigned sampledLevels = 0;
@@ -2176,6 +2205,31 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                                 "opaque white)");
                 }
                 name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
+                cached.Texture = texture;
+                cached.EnginePixel = enginePixel;
+                memcpy(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler));
+                cached.Name = name;
+                cached.SamplerParameters = parameters;
+                cached.Valid = true;
+                if (texture != NULL) {
+                        PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                        uint64_t version = 0;
+                        const unsigned levels = posix->levelCount();
+                        for (unsigned level = 0; level < levels; ++level) {
+                                version += posix->level(level).version();
+                        }
+                        cached.Lifetime = posix->lifetime();
+                        cached.Version = version;
+                        cached.LevelCount = levels;
+                        cached.Usage = posix->usage();
+                        cached.Format = posix->format();
+                } else {
+                        cached.Lifetime = 0;
+                        cached.Version = 0;
+                        cached.LevelCount = 0;
+                        cached.Usage = 0;
+                        cached.Format = D3DFMT_UNKNOWN;
+                }
                 StageBindings.Set((GLint)stage, name, parameters);
         }
         // Phase B: the units, now that nothing can upload over them.
@@ -2194,6 +2248,7 @@ void GlesDevice9::Milestone(const GlesMilestone &line)
 void GlesDevice9::Report_Context_Ready(const char *how)
 {
         ++ContextSerial;
+        Clear_Stage_Resolutions();
         // The context number is part of the line: a recovery is the second or later one, and a
         // renderer that lost its context must not be read as a start that never had one.
         Gles_Log("GlesDevice9: GLES_CONTEXT_READY context=%u frame=%llu how=%s renderer=%s version=%s "
