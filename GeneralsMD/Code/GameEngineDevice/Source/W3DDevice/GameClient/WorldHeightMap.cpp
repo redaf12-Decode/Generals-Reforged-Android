@@ -250,12 +250,12 @@ WorldHeightMap::WorldHeightMap(ChunkInputStream *pStrm, Bool logicalDataOnly):
 		}
 	}
 	//
-	// Always draw the entire terrain (GameData.ini says DrawEntireTerrain = No, a 2003
-	// performance choice): the 129x129 draw window that follows the camera was sized for the
-	// retail maximum camera height, and with this fork's higher zoom-out the view reaches past
-	// the window and the far screen corners go black.  A modern GPU draws a whole map easily.
+	// The draw window is the retail 129x129 (or 65x65 stretched) subset of the map, moved by
+	// HeightMapRenderObjClass::updateCenter to follow the camera.  updateCenter grows it to
+	// cover the ground the frustum actually sees; forcing the whole map here made every map pay
+	// for a full-map vertex buffer and full rebuild even at the closest zoom.
 	//
-	{
+	if (TheGlobalData && TheGlobalData->m_drawEntireTerrain) {
 		m_drawWidthX=m_width;
 		m_drawHeightY=m_height;
 	}
@@ -1393,12 +1393,10 @@ Bool WorldHeightMap::getUVForTileIndex(Int ndx, Short tileNdx, float U[4], float
 				return info.flip;
 			}
 		}
-// The block below is a second copy of the setup thirty lines above plus a heuristic that pulls one
-// corner's V toward the other three when a cell is steep.  On steep diagonal ground it produces
-// visibly wrong tiles, and it is not buying any performance either.  Off, the function falls to the
-// plain tiling already written into U and V at the top, which is what WorldBuilder's baked cliff
-// info uses when there is any.  Kept rather than deleted until something is seen to need it.
-//#define DO_OLD_UV
+// TheSuperHackers @info xezon 11/12/2025 The old uv adjustment for cliffs produces bad uv tiles on
+// steep terrain and is also not helping performance. But we cannot just remove it, because it is
+// required to render smooth steep diagonal slopes.
+#define DO_OLD_UV
 #ifdef DO_OLD_UV
 // old uv adjustment for cliffs
 		static Real STRETCH_LIMIT = 1.5f;	 // If it is stretching less than this, don't adjust.

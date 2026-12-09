@@ -327,3 +327,75 @@ confirmed rendering change in this branch.
 * `[GX-TERRAIN-DRAW] tiles drawn=… culled=…`.
 * `GLES session readbacks=… cpu=… max=…`.
 * Frame times after the probe fix.
+
+## 15. Terrain Coverage, Missing Texture and Cliff UV — Source Fixes
+
+Section 14 left the black wedges to the shadow A/B and did not touch terrain coverage. The fixes
+below are independent of that hypothesis: they make the terrain path correct on its own terms and
+are verified at the source level only (no device here).
+
+### 15.1 The draw window followed the camera only while it was small
+
+`WorldHeightMap` used to be forced to `m_drawWidthX = m_width` for every map (the earlier
+`DrawEntireTerrain` workaround), so `HeightMapRenderObjClass::updateCenter` always took its
+`m_x >= extent` early-out and never moved the window. That hid two defects:
+
+* `updateCenter` projected the four screen corners onto a plane at the **raw height sample**
+  (`minHt`, 0..255), while a terrain vertex's Z is that sample times `MAP_HEIGHT_SCALE`. On ground
+  above zero the plane was too high, so the projected footprint was too small.
+* The retail window is 129x129 (`NORMAL_DRAW_WIDTH`) and was sized for the stock camera ceiling.
+  The fork zooms out further, so at maximum zoom the corners fell outside the window and the far
+  ground had no tiles at all.
+
+**Fix.** The constructor honours `DrawEntireTerrain` again (default `No`, the retail window). In
+`updateCenter` the ground plane is `m_minHeight` (world units), a corner whose ray does not meet
+the plane is skipped instead of being clamped to the whole map, and after `calcVis` the window is
+grown (never shrunk) to cover the union of the projected footprint and the visible tile bounds,
+rounded up to a `VERTEX_BUFFER_TILE_LENGTH` tile and bounded by the map. Growth reallocates and
+rebuilds once, logs `[GX-TERRAIN-WINDOW] grow …`, and the render pass still culls each 32-cell
+tile, so the extra window costs memory, not draw calls. `oversizeTerrain` grows from the current
+window rather than resetting it, and the first full rebuild after a map load centres the window on
+the camera's ground focus instead of leaving it at the map origin.
+
+The window move itself rebuilds the whole window instead of sliding the retail ring buffer. This
+fork's `takeTileBounds` and `tileInView` read the map at its own place and assert `m_originX == 0`
+(`takeTileBounds`: "the whole map is drawn, so the origin never slides"); a sliding origin makes
+their tile heights and world boxes wrong and culls visible ground. A 129-cell window rebuilds in a
+few milliseconds, and only when the camera has moved more than `CENTER_LIMIT` cells.
+
+### 15.2 The missing-texture placeholder tinted MODULATE stages
+
+`MissingTexture::_Init` filled every pixel with semi-transparent magenta (`0x7FFF00FF`). Terrain
+materials bind the placeholder into a MODULATE stage, so a missing tile zeroed the green channel
+and painted the ground pink. The pixel is now opaque white (`0x7FFFFFFF`), which leaves the
+destination colour alone; `TextureLoadTaskClass::Apply_Missing_Texture` still logs the missing file
+name as `[TEX_MISSING]`.
+
+### 15.3 The retail cliff UV adjustment was off
+
+`WorldHeightMap::getUVForTileIndex` had `DO_OLD_UV` commented out. Upstream keeps the adjustment
+because it is required to render smooth steep diagonal slopes; without it the 45-degree cliffs
+zag. It is enabled again, matching upstream.
+
+### 15.4 Already correct, verified not changed
+
+* Case handling: loose files resolve component-by-component without regard to case
+  (`posixpath.cpp`, `match_in`/`fold`), and archive keys are lower-cased
+  (`ArchiveFileSystem.cpp`).
+* D3D9 defaults: `D3DRS_ZENABLE` follows `EnableAutoDepthStencil`, `D3DRS_DEPTHBIAS` is zero, and
+  `D3DTOP_ADDSIGNED` has a real translation in `GlesProgramText.cpp`.
+
+### 15.5 Tests
+
+`Tests/run_gles_terrain_window_test.sh` guards the window growth, the world-unit ground plane, the
+horizon guard, the initial centring, the missing-texture colour, the cliff UV switch, the case
+handling and the state defaults from source. The 22 host GLES tests that need no shader compiler
+pass. The four shader-compiling tests (`engine_shader`, `integration`, `texcoord`, `validation`)
+were not run here because `glslangValidator` and `spirv-cross` are not installed.
+
+### 15.6 Still open
+
+* The classic-shadow A/B from 14.4 still decides the black wedges; these fixes do not claim them.
+* `[GX-TERRAIN-WINDOW]` needs a device run at normal and maximum zoom, and after a terrain detail
+  change, to confirm the window covers the screen and the rebuild cost.
+* A map with steep cliffs and water is needed to judge the restored cliff UV trade-off in 15.3.
