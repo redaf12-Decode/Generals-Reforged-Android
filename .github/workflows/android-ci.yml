@@ -45,6 +45,7 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
       # --- Setup Java ---
       - name: Setup JDK 17
@@ -92,12 +93,15 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
       # --- Cache vendor sources ---
+      # The cache holds the whole Libraries/Source tree, tracked engine sources included.  The key
+      # covers the download script and the fork's patches, not the commit, so a hit can carry
+      # sources from an older commit; the restore step below puts every tracked file back.
       - name: Cache vendor sources
         uses: actions/cache@v4
         with:
           path: |
             GeneralsMD/Code/Libraries/Source
-          key: ${{ runner.os }}-vendor-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh') }}
+          key: ${{ runner.os }}-vendor-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/Libraries/Source/*.patch') }}
           restore-keys: |
             ${{ runner.os }}-vendor-
 
@@ -106,6 +110,13 @@ jobs:
         run: |
           cd GeneralsMD/Code/Tools
           ./vendor.sh
+
+      # --- Restore tracked sources a cache hit may have reverted ---
+      - name: Restore tracked engine sources after vendor cache
+        run: |
+          set -euo pipefail
+          git checkout -- GeneralsMD/Code/Libraries/Source
+          git diff --quiet -- GeneralsMD/Code/Libraries/Source
 
       # --- Build FFmpeg for Android ---
       - name: Build FFmpeg for Android

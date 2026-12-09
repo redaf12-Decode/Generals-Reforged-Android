@@ -4,19 +4,18 @@ name: Build Android APK
 # different CMake backend, so a change to packaging, validation or caching cannot reach one APK and
 # miss the other.  The matrix comes from the dispatch input; a push or pull request builds both.
 on:
+  # Every branch, deliberately.  The job builds the ref that triggered the run (actions/checkout
+  # with no `ref:`), so it always compiles the newest commit of the branch being pushed or of the
+  # pull request's target - never a branch named here.  A fixed allowlist went stale: a push to a
+  # new working branch ran nothing, and the next APK anyone installed was whatever the last
+  # unrelated run had produced.  To exclude backup branches later, add `branches-ignore`; do not
+  # replace this with a list of names.
   push:
     branches:
-      # The port branch, the branch the application is currently developed on, and the release
-      # branch.  Without these, a push ran nothing and the next APK anyone installed was whatever
-      # the last unrelated run had produced - which is how a build that crashed on its first frame
-      # was installed as if it were current.
-      - "Kilo/Android-Port-Completion"
-      - "Kilo/dist-code-link-fix"
-      - "Release-1.0"
+      - "**"
   pull_request:
     branches:
-      - "main"
-      - "Release-1.0"
+      - "**"
   workflow_dispatch:
     inputs:
       version_name:

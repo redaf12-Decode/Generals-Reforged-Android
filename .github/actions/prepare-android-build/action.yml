@@ -142,16 +142,22 @@ runs:
         test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
 
     # The vendor cache holds the whole Libraries/Source tree, including the tracked WWVegas engine
-    # sources.  A cache hit from before an engine edit would otherwise restore the old WW3D2 files
-    # over the checked-out commit; the shader tests then read yesterday's source and fail on code
-    # that is already fixed.  The cache is only for downloaded dependencies, so put every tracked
-    # file under it back to the commit that is actually being built.
+    # sources.  A cache hit from before an engine edit would otherwise restore the old files over the
+    # checked-out commit; the tests then read yesterday's source and fail on code that is already
+    # fixed.  The key covers the download inputs, not the commit, and caches are shared across
+    # branches, so a hit can come from any older commit.  The cache is only for downloaded
+    # dependencies, so put every tracked file under it back to the commit being built - the whole
+    # tree, not only WWVegas - and fail if any tracked file still differs.
     - name: Restore tracked engine sources after vendor cache
       if: inputs.with-vendor == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        git checkout -- GeneralsMD/Code/Libraries/Source/WWVegas
+        git checkout -- GeneralsMD/Code/Libraries/Source
+        git diff --quiet -- GeneralsMD/Code/Libraries/Source || {
+          echo "::error::the vendor cache left tracked sources different from ${GITHUB_SHA}"
+          exit 1
+        }
 
     # The key is renderer-specific on purpose: a GLES object compiled from the same source is not
     # interchangeable with a Vulkan one, and the release/cxx17 component invalidates objects built
