@@ -471,10 +471,16 @@ Only the 16-bit `A1R5G5B5`/`X1R5G5B5` upload path changes. The HD `A8R8G8B8` atl
 `SDL_GPU` uploader, the terrain UVs and the draw window are untouched. `A4R4G4B4`, `R5G6B5`,
 `A8R8G8B8` and the render-target storage path were re-checked and are already in the right order.
 
-### 16.5 Still open
+### 16.5 Verified not changed
+
+* The log's `[GX-TERRAIN] shader=1 ... cloudMap=0` is the **base** terrain shader: the enum starts at
+  `ST_INVALID = 0`, so `ST_TERRAIN_BASE = 1` and `ST_TERRAIN_BASE_NOISE1 = 2`. The linked
+  `engine:terrain` program and the four passthru stages agree with that, and the shell map has the
+  cloud map off. No shader-selection change was needed.
+* The HD `A8R8G8B8` atlas, the Vulkan `SDL_GPU` uploader, the terrain UVs and the draw window are
+  untouched.
+
+### 16.6 Still open
 
 * A device run is needed to confirm the ground's colours; the fix is a bit-order correction that no
   host test can see on a screen.
-* The log shows the main pass selecting `ST_TERRAIN_BASE_NOISE1` (`shader=1`) but linking
-  `engine:terrain` (the base program) with stage 2 still passthru. That is a separate, colour-neutral
-  question (the cloud layer may be skipped); it is recorded here rather than changed without a device.
