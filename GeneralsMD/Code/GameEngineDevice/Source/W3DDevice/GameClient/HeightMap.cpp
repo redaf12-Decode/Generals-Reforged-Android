@@ -2348,16 +2348,16 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		// Say once per change which terrain shader runs and whether its cloud texture is there, so a
 		// log tells "never asked for" from "asked for and drawn wrong".
 		{
-			static Int s_loggedShader = -1;
-			static Int s_loggedPasses = -1;
-			// Only the pass that draws the ground says something about the picture.  The
-			// reflection pass asks for the base shader and then draws nothing (the loop
-			// below is gated on drawGround), so logging it made the line alternate every
-			// frame and buried the rest of the log.
-			if (drawGround && ((Int)st != s_loggedShader || devicePasses != s_loggedPasses))
+			// One line per terrain shader per session.  The ground and reflection passes
+			// alternate shader 4 and 1 every frame, so a "changed since last time" test wrote
+			// 3074 lines in a two-minute run; logcat I/O at that rate is a real part of the
+			// GLES frame time.
+			static unsigned s_loggedShaders = 0;
+			const Int shaderId = (Int)st;
+			if (drawGround && shaderId >= 0 && shaderId < 32
+					&& (s_loggedShaders & (1u << shaderId)) == 0)
 			{
-				s_loggedShader = (Int)st;
-				s_loggedPasses = devicePasses;
+				s_loggedShaders |= 1u << shaderId;
 				fprintf(stderr, "[GX-TERRAIN] shader=%d passes=%d cloudMap=%d lightMap=%d night=%d atlas=%s (%s) cloudTex=%s (%s) noiseTex=%s\n",
 					(Int)st, devicePasses, (Int)TheGlobalData->m_useCloudMap, (Int)TheGlobalData->m_useLightMap,
 					(Int)(TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT),
