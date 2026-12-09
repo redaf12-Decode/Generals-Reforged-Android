@@ -2350,7 +2350,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		{
 			static Int s_loggedShader = -1;
 			static Int s_loggedPasses = -1;
-			if ((Int)st != s_loggedShader || devicePasses != s_loggedPasses)
+			// Only the pass that draws the ground says something about the picture.  The
+			// reflection pass asks for the base shader and then draws nothing (the loop
+			// below is gated on drawGround), so logging it made the line alternate every
+			// frame and buried the rest of the log.
+			if (drawGround && ((Int)st != s_loggedShader || devicePasses != s_loggedPasses))
 			{
 				s_loggedShader = (Int)st;
 				s_loggedPasses = devicePasses;
