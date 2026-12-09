@@ -5,8 +5,10 @@
 
 #include "GlesShaders.h"
 
+#include "GlesPixelBlockPolicy.h"
 #include "GlesProgramText.h"
 #include "GlesTexCoord.h"
+#include "SdlConstants.h"
 
 #include "Platform/D3D9Posix.h"
 #include "ffvertex.h"
@@ -52,6 +54,22 @@ int sampler_stage(const char *name)
                 }
         }
         return (last >= 0 && last < (int)GlesProgram::MAXIMUM_SAMPLERS) ? last : -1;
+}
+
+// The engine vertex programs this backend transcribes write two meaningful texture coordinates:
+// trees/grass write TexCoord0 from the mesh and TexCoord1 from the light map, and
+// write_unused_coordinates fills TexCoord2/3 with zero.  A fixed pixel half with a third stage
+// would link but sample (0, 0), so the pair is refused (GLES-VI-01).  A future vertex program with
+// more coordinates extends this table.
+unsigned engine_vertex_texcoords(int engine)
+{
+        switch ((EngineShaderProgram)engine) {
+                case ENGINE_SHADER_TREES:
+                case ENGINE_SHADER_GRASS:
+                        return 2;
+                default:
+                        return MAXIMUM_VERTEX_STAGES;
+        }
 }
 
 } // namespace
@@ -104,8 +122,8 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         // frame, so the lookup is only timed while the profiler asked for numbers.
         const Uint64 lookupStart = Profiling ? SDL_GetTicksNS() : 0;
         GlesProgramKey identity;
-        Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
-        const GlesProgram *memoized = Quick.Find(identity);
+        const bool keyComplete = Gles_Program_Key(identity, vertexEngine, vertex, pixelEngine, combiner);
+        const GlesProgram *memoized = keyComplete ? Quick.Find(identity) : NULL;
         if (Profiling) {
                 LookupMs += (double)(SDL_GetTicksNS() - lookupStart) / 1.0e6;
         }
@@ -136,7 +154,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         const std::string key = std::string(BACKEND_TAG) + ":v:" + vertexKey + "|p:" + pixelKey;
 
         std::map<std::string, GlesProgram>::iterator existing = Programs.find(key);
-        if (existing != Programs.end()) {
+        if (keyComplete && existing != Programs.end()) {
                 // Already compiled: the table was emptied by a context change, the programs were not.
                 ++Found;
                 Quick.Insert(identity, &existing->second);
@@ -144,16 +162,32 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         }
 
         std::string vertexText, pixelText, refusal, vertexHlsl, pixelHlsl;
-        bool ok = true;
+        bool ok = keyComplete;
+        GlesProgramRefusalPhase refusalPhase = GLES_PROGRAM_REFUSAL_NONE;
+        GlesShaderStage refusalStage = GLES_SHADER_STAGE_NONE;
+        if (!keyComplete) {
+                // The binary key is a fixed-size buffer sized to the builder's computed maximum, so
+                // this is a builder/buffer disagreement, not a content case.  Refuse rather than key
+                // a partial identity; the text key still records why.
+                refusal = "the program key does not fit its buffer";
+                refusalPhase = GLES_PROGRAM_REFUSAL_KEY;
+                refusalStage = GLES_SHADER_STAGE_BOTH;
+        }
         const Uint64 generateStart = SDL_GetTicksNS();
-        if (engineVertex) {
-                if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
-                        refusal = std::string("no GLES transcription for the engine vertex program ")
-                                + EngineShader_Name((EngineShaderProgram)vertexEngine);
+        if (ok) {
+                if (engineVertex) {
+                        if (!EngineShader_Vertex_Program((EngineShaderProgram)vertexEngine, vertexHlsl, VERTEX_SHADER_TARGET_GLES)) {
+                                refusal = std::string("no GLES transcription for the engine vertex program ")
+                                        + EngineShader_Name((EngineShaderProgram)vertexEngine);
+                                refusalPhase = GLES_PROGRAM_REFUSAL_TRANSLATE;
+                                refusalStage = GLES_SHADER_STAGE_VERTEX;
+                                ok = false;
+                        }
+                } else if (!Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal)) {
+                        refusalPhase = GLES_PROGRAM_REFUSAL_GENERATE;
+                        refusalStage = GLES_SHADER_STAGE_VERTEX;
                         ok = false;
                 }
-        } else if (!Gles_Fixed_Function_Vertex_GLSL(vertex, vertexText, refusal)) {
-                ok = false;
         }
         if (ok) {
                 if (enginePixel) {
@@ -161,9 +195,19 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                                 COMBINER_SHADER_TARGET_GLES, false, combiner.FlatShading)) {
                                 refusal = std::string("no GLES transcription for the engine pixel program ")
                                         + EngineShader_Name((EngineShaderProgram)pixelEngine);
+                                refusalPhase = GLES_PROGRAM_REFUSAL_TRANSLATE;
+                                refusalStage = GLES_SHADER_STAGE_PIXEL;
                                 ok = false;
                         }
+                } else if (engineVertex
+                        && Gles_Shader_Mixed_TexCoord_Refused(engine_vertex_texcoords(vertexEngine), combiner.StageCount)) {
+                        refusal = "the fixed pixel program reads more texture coordinates than the engine vertex program writes";
+                        refusalPhase = GLES_PROGRAM_REFUSAL_GENERATE;
+                        refusalStage = GLES_SHADER_STAGE_PIXEL;
+                        ok = false;
                 } else if (!Gles_Fixed_Function_Pixel_GLSL(combiner, pixelText, refusal)) {
+                        refusalPhase = GLES_PROGRAM_REFUSAL_GENERATE;
+                        refusalStage = GLES_SHADER_STAGE_PIXEL;
                         ok = false;
                 }
         }
@@ -174,10 +218,14 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 const Uint64 translateStart = SDL_GetTicksNS();
                 if (engineVertex && !translate_hlsl(vertexHlsl, true, vertexText, refusal)) {
                         refusal = "engine vertex program: " + refusal;
+                        refusalPhase = GLES_PROGRAM_REFUSAL_TRANSLATE;
+                        refusalStage = GLES_SHADER_STAGE_VERTEX;
                         ok = false;
                 }
                 if (ok && enginePixel && !translate_hlsl(pixelHlsl, false, pixelText, refusal)) {
                         refusal = "engine pixel program: " + refusal;
+                        refusalPhase = GLES_PROGRAM_REFUSAL_TRANSLATE;
+                        refusalStage = GLES_SHADER_STAGE_PIXEL;
                         ok = false;
                 }
                 BuildTranslateMs = (double)(SDL_GetTicksNS() - translateStart) / 1.0e6;
@@ -190,6 +238,8 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                 GlesProgram refused;
                 refused.Key = key;
                 refused.Refusal = refusal;
+                refused.RefusalPhase = refusalPhase;
+                refused.RefusalStage = refusalStage;
                 refused.EngineVertexName = engineVertex
                         ? EngineShader_Name((EngineShaderProgram)vertexEngine) : "fixed-function";
                 refused.EnginePixelName = enginePixel
@@ -202,7 +252,9 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
                         refused.EngineVertexName.c_str(), refused.EnginePixelName.c_str(),
                         refused.GenerateMs, refused.TranslateMs, refusal.c_str());
                 GlesProgram &stored = Programs[key] = refused;
-                Quick.Insert(identity, &stored);
+                if (keyComplete) {
+                        Quick.Insert(identity, &stored);
+                }
                 return stored;
         }
         GlesProgram &made = Make(key, vertexText, pixelText, engineVertex, enginePixel,
@@ -246,14 +298,32 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         GlesProgram &program = Programs[key];
         program.Key = key;
         program.Program = 0;
+        program.RefusalPhase = GLES_PROGRAM_REFUSAL_NONE;
+        program.RefusalStage = GLES_SHADER_STAGE_NONE;
         program.EngineVertexName = engine_vertex_name != NULL ? engine_vertex_name : "fixed-function";
         program.EnginePixelName = engine_pixel_name != NULL ? engine_pixel_name : "fixed-function";
         GLuint linked = Api.CreateProgram();
         std::string log;
         bool ok = linked != 0;
+        if (!ok) {
+                program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
+                program.RefusalStage = GLES_SHADER_STAGE_BOTH;
+        }
         const Uint64 compileStart = SDL_GetTicksNS();
-        if (ok) ok = Compile_Stage(linked, GL_VERTEX_SHADER, vertex_text, log);
-        if (ok) ok = Compile_Stage(linked, GL_FRAGMENT_SHADER, pixel_text, log);
+        if (ok) {
+                program.RefusalStage = GLES_SHADER_STAGE_VERTEX;
+                if (!Compile_Stage(linked, GL_VERTEX_SHADER, vertex_text, log)) {
+                        program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
+                        ok = false;
+                }
+        }
+        if (ok) {
+                program.RefusalStage = GLES_SHADER_STAGE_PIXEL;
+                if (!Compile_Stage(linked, GL_FRAGMENT_SHADER, pixel_text, log)) {
+                        program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
+                        ok = false;
+                }
+        }
         BuildCompileMs = (double)(SDL_GetTicksNS() - compileStart) / 1.0e6;
         CompileMs += BuildCompileMs;
         const Uint64 linkStart = SDL_GetTicksNS();
@@ -269,6 +339,8 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                         Api.GetProgramInfoLog(linked, length, &written, &info[0]);
                         info.resize(written > 0 ? (size_t)written : 0);
                         log = "link: " + info;
+                        program.RefusalPhase = GLES_PROGRAM_REFUSAL_LINK;
+                        program.RefusalStage = GLES_SHADER_STAGE_BOTH;
                         ok = false;
                 }
         }
@@ -296,6 +368,26 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         program.TranslateMs = BuildTranslateMs;
         program.CompileMs = BuildCompileMs;
         program.LinkMs = linkMs;
+        if (!engine_pixel) {
+                unsigned uploadBytes = 0;
+                std::string blockRefusal;
+                if (!Gles_Fixed_Pixel_Block_Upload(program.PixelBlockBytes,
+                                (unsigned)sizeof(SdlPixelConstants), uploadBytes, blockRefusal)) {
+                        Api.DeleteProgram(linked);
+                        program.Program = 0;
+                        program.Refusal = blockRefusal;
+                        program.RefusalPhase = GLES_PROGRAM_REFUSAL_POLICY;
+                        program.RefusalStage = GLES_SHADER_STAGE_PIXEL;
+                        ++Refused;
+                        Dump(key, vertex_text, pixel_text);
+                        fprintf(stderr, "GlesShaders: program %s refused engine=%s|%s "
+                                "generate=%.3f translate=%.3f compile=%.3f link=%.3f: %s\n", key.c_str(),
+                                program.EngineVertexName.c_str(), program.EnginePixelName.c_str(),
+                                program.GenerateMs, program.TranslateMs, program.CompileMs, program.LinkMs,
+                                program.Refusal.c_str());
+                        return program;
+                }
+        }
         ++Built;
         // One line per linked program, not per draw: the id and the key identify the program a
         // FIRST_DRAW_SUBMITTED line names, and the block sizes catch a translator that dropped a

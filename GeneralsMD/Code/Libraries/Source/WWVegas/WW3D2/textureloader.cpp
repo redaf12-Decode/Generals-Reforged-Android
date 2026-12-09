@@ -1406,6 +1406,14 @@ void TextureLoadTaskClass::Apply_Missing_Texture(void)
 	WWASSERT(TextureLoader::Is_DX8_Thread());
 	WWASSERT(!D3DTexture);
 
+#ifndef _WIN32
+	{
+		TextureBaseClass *missing = Peek_Texture();
+		fprintf(stderr, "[TEX_MISSING] '%s'\n",
+			missing ? (const char *)missing->Get_Texture_Name() : "?");
+	}
+#endif
+
 	D3DTexture = MissingTexture::_Get_Missing_Texture();
 	Apply(true);
 }

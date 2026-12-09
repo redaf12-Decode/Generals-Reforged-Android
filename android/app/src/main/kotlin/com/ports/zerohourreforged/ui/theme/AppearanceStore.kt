@@ -36,6 +36,7 @@ internal object AppearanceStore {
     private const val PREFERENCES = "appearance"
     private const val KEY_MODE = "mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+    private const val KEY_THEME_STYLE = "theme_style"
 
     fun mode(context: Context): AppearanceMode =
         AppearanceMode.fromStorage(preferences(context).getString(KEY_MODE, null))
@@ -43,10 +44,24 @@ internal object AppearanceStore {
     fun dynamicColor(context: Context): Boolean =
         preferences(context).getBoolean(KEY_DYNAMIC_COLOR, false)
 
+    fun themeStyle(context: Context): ThemeStyle =
+        ThemeStyle.fromStorage(preferences(context).getString(KEY_THEME_STYLE, null))
+
+    /**
+     * Saves the scheme pair while keeping the style the player already chose.
+     *
+     * <p>The two-value form is kept for the hosts that do not expose a style control; it reads the
+     * stored style back so a scheme change never silently resets the finish to [ThemeStyle.DEFAULT].
+     */
     fun save(context: Context, mode: AppearanceMode, dynamicColor: Boolean) {
+        save(context, mode, dynamicColor, themeStyle(context))
+    }
+
+    fun save(context: Context, mode: AppearanceMode, dynamicColor: Boolean, themeStyle: ThemeStyle) {
         preferences(context).edit()
             .putString(KEY_MODE, mode.storageValue())
             .putBoolean(KEY_DYNAMIC_COLOR, dynamicColor)
+            .putString(KEY_THEME_STYLE, themeStyle.storageValue())
             .apply()
     }
 

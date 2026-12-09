@@ -41,6 +41,7 @@ void PosixDevice9::Set_Light_Environments(const RenderLighting::VertexEnvironmen
     const RenderLighting::VertexEnvironment *staticOnly)
 {
     StaticLightingAvailable=staticOnly && full.Count<=4 && staticOnly->Count<=4;
+    Touch_Constants();
     if (!StaticLightingAvailable) return;
     FullEnvironmentCount=full.Count;
     FullEnvironmentAmbient=full.Ambient;

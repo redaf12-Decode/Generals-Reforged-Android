@@ -105,6 +105,24 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 
+// Build identity, in a dedicated allocated section rather than as incidental bytes in .rodata.
+// CI reads it with `llvm-readelf -p .zh_build` and compares the exact commit and renderer lines.
+// `retain` is what keeps the section through the linker's --gc-sections pass: `used` alone only
+// stops the compiler from dropping the variable.
+#ifndef ZH_BUILD_COMMIT
+#define ZH_BUILD_COMMIT "unknown"
+#endif
+#ifndef ZH_BUILD_RENDERER
+#define ZH_BUILD_RENDERER "unknown"
+#endif
+extern "C" {
+__attribute__((used, retain, section(".zh_build")))
+const char ZH_BuildMetadata[] =
+    "zh-build-metadata\0"
+    "zh-commit=" ZH_BUILD_COMMIT "\0"
+    "zh-renderer=" ZH_BUILD_RENDERER "\0";
+}
+
 /** Appends a line to the app-private crash.log, which the launcher can show without adb. */
 extern "C" void AndroidCrashLogLine(const char *text);
 

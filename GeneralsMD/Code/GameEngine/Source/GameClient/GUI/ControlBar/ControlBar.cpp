@@ -1764,12 +1764,6 @@ ControlBar::ControlBar( void )
 	m_showBuildToolTipLayout = FALSE;
 	m_touchHoldActive = FALSE;
 	m_touchHoldPoint.x = m_touchHoldPoint.y = 0;
-	m_touchForceAttackButton = NULL;
-	m_touchWaypointButton = NULL;
-	m_touchBuilderMoreButton = NULL;
-	m_touchBuilderBackButton = NULL;
-	m_orderPageObject = INVALID_ID;
-	m_orderPageTwo = FALSE;
 
 	// Added By Sadullah Nader
 	// initializing vars to zero
@@ -3326,10 +3320,6 @@ void ControlBar::init( void )
 
 	// TheCommandStore loaded the buttons and sets before the game logic existed; their images are ours
 	postProcessCommands();
-
-	// The touchscreen's own command buttons exist only in code, so they are made here, after the
-	// store has loaded every INI button and before the bar can draw anything.
-	initTouchModeButtons();
 
 	// Init the scheme manager, this will call it's won INI init funciton.
 	m_controlBarSchemeManager = NEW ControlBarSchemeManager;
@@ -5452,158 +5442,6 @@ void CommandButton::cacheButtonImage()
 	}
 }
 
-//-------------------------------------------------------------------------------------------------
-/** Make one of the touchscreen's mode buttons.  See ControlBar.h for why they are built in code. */
-//-------------------------------------------------------------------------------------------------
-void CommandButton::initTouchModeButton( GUICommandType command, const char *textLabel,
-	const char *descriptionLabel, const char *buttonImageName )
-{
-	m_command = command;
-	// CHECK_LIKE keeps the button drawn pressed while its mode is on: getCommandAvailability()
-	// returns COMMAND_ACTIVE for it.  OK_FOR_MULTI_SELECT: both modes apply to whatever is selected.
-	m_options = CHECK_LIKE | OK_FOR_MULTI_SELECT;
-	m_textLabel = textLabel;
-	m_descriptionLabel = descriptionLabel;
-	m_buttonImageName = buttonImageName;
-	m_commandButtonBorder = COMMAND_BUTTON_BORDER_ACTION;
-	cacheButtonImage();
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The touchscreen's own command buttons (issue #25).
-
-	Only on a touch platform: everywhere else Ctrl and Alt already express both modes, and the
-	buttons would only take room on the bar.
-
-	The pictures are the game's own.  SCCAttack is the art of the attack cursor (Mouse.ini's
-	AttackObj, ForceAttackObj and ForceAttackGround all name it), which is what the player sees when
-	a force attack is about to happen; SSRally is the flag the game puts on a rally point.  The
-	waypoint strings are the game's own (CONTROLBAR:Waypoints, CONTROLBAR:ToolTipWayPoints); force
-	attack's are in Patch.str beside them.  A button whose picture is missing is not made at all:
-	the bar only ever sets a slot's image and never clears one, so an empty picture would keep
-	showing the previous command's art. */
-//-------------------------------------------------------------------------------------------------
-void ControlBar::initTouchModeButtons( void )
-{
-#if defined(ZH_PLATFORM_ANDROID)
-	if( TheCommandStore == NULL )
-		return;
-
-	CommandButton *forceAttack = TheCommandStore->friend_newCommandButton( "GX_Command_TouchForceAttack" );
-	forceAttack->initTouchModeButton( GUI_COMMAND_GX_FORCE_ATTACK,
-		"CONTROLBAR:ForceAttack", "CONTROLBAR:ToolTipForceAttack", "SCCAttack" );
-	m_touchForceAttackButton = forceAttack->getButtonImage() != NULL ? forceAttack : NULL;
-
-	CommandButton *waypoints = TheCommandStore->friend_newCommandButton( "GX_Command_TouchWaypoints" );
-	waypoints->initTouchModeButton( GUI_COMMAND_GX_WAYPOINT,
-		"CONTROLBAR:Waypoints", "CONTROLBAR:ToolTipWayPoints", "SSRally" );
-	m_touchWaypointButton = waypoints->getButtonImage() != NULL ? waypoints : NULL;
-
-	// The page arrows: SUFakeToggle is the GLA worker's own "other page" arrow, the one picture the
-	// game already has for the idea.
-	CommandButton *builderMore = TheCommandStore->friend_newCommandButton( "GX_Command_TouchBuilderPageMore" );
-	builderMore->initTouchModeButton( GUI_COMMAND_GX_BUILDER_PAGE,
-		"CONTROLBAR:BuilderPageMore", "CONTROLBAR:ToolTipBuilderPageMore", "SUFakeToggle" );
-
-	CommandButton *builderBack = TheCommandStore->friend_newCommandButton( "GX_Command_TouchBuilderPageBack" );
-	builderBack->initTouchModeButton( GUI_COMMAND_GX_BUILDER_PAGE,
-		"CONTROLBAR:BuilderPageBack", "CONTROLBAR:ToolTipBuilderPageBack", "SUFakeToggle" );
-
-	if( builderMore->getButtonImage() != NULL && builderBack->getButtonImage() != NULL )
-	{
-		m_touchBuilderMoreButton = builderMore;
-		m_touchBuilderBackButton = builderBack;
-	}
-#endif
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Put the touchscreen's mode buttons on the bar.
-
-	They go into slots the command set left empty, so nothing the player already had is displaced.
-	When the palette is full -- a builder's is, structures fill every slot -- the last slot becomes
-	a "more orders" arrow and the second page holds the mode buttons alone.  Only the page arrow
-	changes what the bar shows; the modes themselves are the engine's own state
-	(InGameUI::isForceAttackMode, isWaypointMode), so nothing here has to remember them. */
-//-------------------------------------------------------------------------------------------------
-void ControlBar::addTouchOrderButtons( const CommandSet *commandSet, const CommandButton *slot[ MAX_COMMANDS_PER_SET ] )
-{
-	if( commandSet == NULL || m_currentSelectedDrawable == NULL )
-		return;
-
-	Object *obj = m_currentSelectedDrawable->getObject();
-	if( obj == NULL )
-		return;
-
-	// The page belongs to one selection: another object starts again on the first page.
-	if( m_orderPageObject != obj->getID() )
-	{
-		m_orderPageObject = obj->getID();
-		m_orderPageTwo = FALSE;
-	}
-
-	// force attack needs a weapon, waypoints need to be able to move
-	const CommandButton *wanted[ 2 ];
-	Int wantedCount = 0;
-	if( m_touchForceAttackButton != NULL && obj->hasAnyDamageWeapon() )
-		wanted[ wantedCount++ ] = m_touchForceAttackButton;
-	if( m_touchWaypointButton != NULL && !obj->isKindOf( KINDOF_IMMOBILE ) )
-		wanted[ wantedCount++ ] = m_touchWaypointButton;
-
-	if( wantedCount == 0 )
-		return;
-
-	if( m_orderPageTwo )
-	{
-		// the second page is theirs alone
-		for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-			slot[ i ] = NULL;
-
-		Int next = MAX_COMMANDS_PER_SET - 1;
-		if( m_touchBuilderBackButton != NULL && next >= 0 )
-			slot[ next-- ] = m_touchBuilderBackButton;
-		for( Int i = wantedCount - 1; i >= 0 && next >= 0; i-- )
-			slot[ next-- ] = wanted[ i ];
-		return;
-	}
-
-	// free slots, from the front of the bar backwards
-	Int freeSlots = 0;
-	for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
-		if( slot[ i ] == NULL )
-			freeSlots++;
-
-	if( wantedCount > freeSlots )
-	{
-		// Not room for them: a page arrow replaces the last command, and the second page holds
-		// the modes.  Without a picture for the arrow there is nothing to say so, and the modes
-		// are simply absent -- Ctrl and Alt are still there for a mouse or a keyboard.
-		if( m_touchBuilderMoreButton == NULL )
-			return;
-		slot[ MAX_COMMANDS_PER_SET - 1 ] = m_touchBuilderMoreButton;
-		return;
-	}
-
-	Int placed = 0;
-	for( Int i = 0; i < MAX_COMMANDS_PER_SET && placed < wantedCount; i++ )
-		if( slot[ i ] == NULL )
-			slot[ i ] = wanted[ placed++ ];
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The page arrow was pressed: show the other page.  Nothing is sent to the logic; the bar rebuilds
-	itself from the same command set, this time with the other page's buttons. */
-//-------------------------------------------------------------------------------------------------
-void ControlBar::toggleOrderPage( void )
-{
-	m_orderPageTwo = !m_orderPageTwo;
-	if( m_currentSelectedDrawable != NULL && m_currentSelectedDrawable->getObject() != NULL )
-	{
-		populateCommand( m_currentSelectedDrawable->getObject() );
-		updateContextCommand();
-	}
-	markUIDirty();
-}
 
 //-------------------------------------------------------------------------------------------------
 /** post process step, after all commands and command sets are loaded */

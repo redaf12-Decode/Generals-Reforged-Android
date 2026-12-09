@@ -57,10 +57,21 @@ fi
 echo "== the device finds the block the engine pixel programs declare"
 grep -q 'const char \*pixelBlock = "CombinerConstants"' "$RENDER/GlesShaders.cpp" \
     || fail "GlesShaders does not introspect the engine pixel program's CombinerConstants block"
-grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
+grep -q 'Gles_Engine_Pixel_Block_Fill' "$RENDER/GlesDevice9.cpp" \
     || fail "GlesDevice9 does not zero-pad the engine pixel constant block"
+grep -q 'EnginePixelBlock' "$RENDER/GlesDevice9.cpp" \
+    || fail "GlesDevice9 does not keep the engine pixel constant block"
+grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesDevice9.cpp" \
+    || fail "GlesDevice9 does not validate the fixed-function pixel block"
+grep -q 'Gles_Fixed_Pixel_Block_Upload' "$RENDER/GlesShaders.cpp" \
+    || fail "GlesShaders does not refuse an oversized fixed-function pixel block at build"
+if grep -q 'program.PixelBlockBytes < bytes' "$RENDER/GlesDevice9.cpp"; then
+        fail "GlesDevice9 still silently truncates an oversized fixed-function pixel block"
+fi
 grep -q 'SPVC_COMPILER_OPTION_GLSL_ES_DEFAULT_FLOAT_PRECISION_HIGHP' "$WW/WW3D2/sdl3shadercompile.cpp" \
     || fail "SPIRV-Cross still emits mediump as the default float precision"
+grep -q 'SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION' "$WW/WW3D2/sdl3shadercompile.cpp" \
+    || fail "SPIRV-Cross does not convert D3D's [0,1] clip depth to GL's [-1,1]"
 
 echo "== the program report names the engine shader and the refused reason"
 grep -q 'engine=%s|%s' "$RENDER/GlesShaders.cpp" || fail "the program report does not name the engine shader"
@@ -84,7 +95,9 @@ for source in "$OUT"/*.vert.hlsl "$OUT"/*.frag.hlsl; do
                 cat "$base.glslang.log"
                 fail "$(basename "$source") does not compile as HLSL"
         fi
-        if ! "$CROSS" --version 310 --es --stage "$stage" "$spv" > "$glsl" 2> "$base.cross.log"; then
+        cross_args=(--version 310 --es --stage "$stage")
+        [ "$stage" = vert ] && cross_args+=(--fixup-clipspace)
+        if ! "$CROSS" "${cross_args[@]}" "$spv" > "$glsl" 2> "$base.cross.log"; then
                 cat "$base.cross.log"
                 fail "$(basename "$source") does not translate to GLSL ES"
         fi
@@ -96,6 +109,11 @@ for source in "$OUT"/*.vert.hlsl "$OUT"/*.frag.hlsl; do
 done
 [ "$COUNT" -ge 16 ] || fail "only $COUNT engine programs reached the validator"
 echo "OK $COUNT engine programs compiled, translated and compiled again"
+
+VERT=$(find "$OUT" -name '*.vert.glsl' | head -n 1)
+[ -n "$VERT" ] || fail "no engine vertex program was translated"
+grep -q 'gl_Position.z = 2.0 \* gl_Position.z - gl_Position.w;' "$VERT" \
+    || fail "the translated vertex program still writes D3D's [0,1] clip depth"
 
 echo "== the flat variant keeps its interpolation through SPIRV-Cross"
 FLAT=$(find "$OUT" -name '*.flat.frag.glsl' | head -n 1)

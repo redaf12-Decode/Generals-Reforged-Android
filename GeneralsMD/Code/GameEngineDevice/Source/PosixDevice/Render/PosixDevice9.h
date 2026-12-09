@@ -260,7 +260,16 @@ public:
 	void Set_Headlights(const float *lights, unsigned count, const float gain[3]);
 	void Set_Blast_Lights(const float *lights, unsigned count);
 	bool Lights_Per_Pixel();
-	void Set_Hemi_Ambient(bool enabled) { HemiAmbient = enabled; }
+	void Set_Hemi_Ambient(bool enabled) {
+		if (HemiAmbient != enabled) {
+			HemiAmbient = enabled;
+			Touch_Constants();
+		}
+	}
+	/// Bumped by every setter that feeds Build_Constants.  The GLES device uses it to build
+	/// the fixed-function blocks once for a run of draws that changed none of their inputs.
+	void Touch_Constants() { ++ConstantsSerial; }
+	unsigned Constants_Serial() const { return ConstantsSerial; }
 	void Set_Light_Environments(const RenderLighting::VertexEnvironment &full, const RenderLighting::VertexEnvironment *staticOnly);
 	bool Static_Lighting_Matches() const;
 	void Build_Light_Constants(struct SdlEnginePixelConstants &constants, bool pointLights = true) const;
@@ -587,6 +596,7 @@ protected:
 		float WorldFromClip[16] = {}, ShadowViewport[4] = {};
 	} TerrainLighting;
 	bool HemiAmbient = false;
+	unsigned ConstantsSerial = 0;
 	float Headlights[16][8] = {}, HeadlightGain[3] = {};
 	unsigned HeadlightCount = 0;
 	float BlastLights[32][12] = {};

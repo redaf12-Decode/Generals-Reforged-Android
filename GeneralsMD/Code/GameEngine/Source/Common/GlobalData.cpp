@@ -125,6 +125,7 @@ static const INI::RealRange PARTITION_CELL_SIZE_RANGE = { 20.0f, 400.0f };
 	{ "UseCloudPlane",							INI::parseBool,				NULL,			offsetof( GlobalData, m_useCloudPlane ) },
 	{ "DownwindAngle",							INI::parseReal,				NULL,			offsetof( GlobalData, m_downwindAngle ) },
 	{ "UseShadowVolumes",						INI::parseBool,				NULL,			offsetof( GlobalData, m_useShadowVolumes ) },
+	{ "ClassicStencilShadows",					INI::parseBool,				NULL,			offsetof( GlobalData, m_classicStencilShadows ) },
 	{ "UseShadowVolumesForSkins",		INI::parseBool,				NULL,			offsetof( GlobalData, m_useShadowVolumesForSkins ) },
 	{ "UseShadowDecals",						INI::parseBool,				NULL,			offsetof( GlobalData, m_useShadowDecals ) },
 	{ "ShadowsForProjectiles",						INI::parseBool,				NULL,			offsetof( GlobalData, m_shadowsForProjectiles ) },
@@ -698,6 +699,7 @@ GlobalData::GlobalData()
 	m_useCloudPlane = FALSE;
 	m_downwindAngle = ( -0.785f );//Northeast!
 	m_useShadowVolumes = FALSE;
+	m_classicStencilShadows = TRUE;		//the classic volumetric pass, until a device run or an ini says otherwise
 	m_useShadowVolumesForSkins = FALSE;	//the fork's; retail infantry wear their round decal until a box says otherwise
 	m_useShadowDecals = FALSE;
 	m_shadowsForProjectiles = FALSE;

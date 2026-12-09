@@ -4,19 +4,18 @@ name: Build Android APK
 # different CMake backend, so a change to packaging, validation or caching cannot reach one APK and
 # miss the other.  The matrix comes from the dispatch input; a push or pull request builds both.
 on:
+  # Every branch, deliberately.  The job builds the ref that triggered the run (actions/checkout
+  # with no `ref:`), so it always compiles the newest commit of the branch being pushed or of the
+  # pull request's target - never a branch named here.  A fixed allowlist went stale: a push to a
+  # new working branch ran nothing, and the next APK anyone installed was whatever the last
+  # unrelated run had produced.  To exclude backup branches later, add `branches-ignore`; do not
+  # replace this with a list of names.
   push:
     branches:
-      # The port branch, the branch the application is currently developed on, and the release
-      # branch.  Without these, a push ran nothing and the next APK anyone installed was whatever
-      # the last unrelated run had produced - which is how a build that crashed on its first frame
-      # was installed as if it were current.
-      - "Kilo/Android-Port-Completion"
-      - "Kilo/dist-code-link-fix"
-      - "Release-1.0"
+      - "**"
   pull_request:
     branches:
-      - "main"
-      - "Release-1.0"
+      - "**"
   workflow_dispatch:
     inputs:
       version_name:
@@ -47,6 +46,17 @@ on:
 permissions:
   contents: read
 
+# One group per workflow and Git reference.  A push that supersedes an earlier push to the same
+# branch cancels the obsolete run instead of paying for two full matrix builds; a different branch
+# has a different group, so its runs never cancel this one.  Manual dispatch is excluded from
+# cancel-in-progress: an operator who started a run should not lose it to an unrelated push, and a
+# release that was explicitly requested must not be cancelled by a newer commit.  The group is
+# deliberately not per matrix leg: cancelling a superseded run must cancel the complete run
+# (Vulkan and GLES together), never one leg leaving its sibling to finish against stale inputs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 env:
   ANDROID_ABI: arm64-v8a
   ZH_SOURCE_COMMIT: ${{ github.sha }}
@@ -55,46 +65,76 @@ env:
   BUILD_TOOLS_VERSION: "34.0.0"
   GRADLE_VERSION: "8.9"
   JAVA_VERSION: "17"
-  # Manual runs override these; push/PR runs keep the project's existing defaults.
-  ZH_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
-  ZH_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
   CCACHE_MAXSIZE: 3G
   CCACHE_COMPILERCHECK: content
+  # Adaptive parallelism (Tools/build-jobs.sh): auto-detect CPUs and effective memory, cap the
+  # result, and let ZH_BUILD_JOBS override it after validation.
+  ZH_BUILD_JOBS_MAX: "16"
+  # 0 keeps normal builds readable; set 1 (workflow_dispatch has no input for it, so edit the
+  # workflow or export it in a local run) to see every compiler and linker command line.
+  ZH_BUILD_VERBOSE: "0"
 
 jobs:
   # The dispatch input chooses the matrix; push and pull request runs build both backends.
   setup:
-    name: Resolve build matrix
+    name: Validate configuration
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
+      matrix: ${{ steps.config.outputs.matrix }}
+      version_name: ${{ steps.config.outputs.version_name }}
+      version_code: ${{ steps.config.outputs.version_code }}
+      backends: ${{ steps.config.outputs.backends }}
+      android_abi: ${{ steps.config.outputs.android_abi }}
+      android_api: ${{ steps.config.outputs.android_api }}
+      ndk_version: ${{ steps.config.outputs.ndk_version }}
+      build_tools_version: ${{ steps.config.outputs.build_tools_version }}
+      gradle_version: ${{ steps.config.outputs.gradle_version }}
+      source_commit: ${{ steps.config.outputs.source_commit }}
+    env:
+      # Read through env, never interpolated into a shell command, so an input cannot become code.
+      REQUESTED_VERSION_NAME: ${{ github.event.inputs.version_name || '1.0' }}
+      REQUESTED_VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+      REQUESTED_BACKENDS: ${{ github.event.inputs.backends || 'both' }}
     steps:
-      - name: Validate requested version
+      - name: Validate and normalize configuration
+        id: config
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "${ZH_VERSION_CODE}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::version_code must be a positive integer, got '${ZH_VERSION_CODE}'"
+          version_name=${REQUESTED_VERSION_NAME}
+          version_code=${REQUESTED_VERSION_CODE}
+          backends=${REQUESTED_BACKENDS}
+          if [[ ! "${version_code}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version_code must be a positive integer, got '${version_code}'"
             exit 1
           fi
-          if [[ ! "${ZH_VERSION_NAME}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
-            echo "::error::version_name must be a non-empty version/tag-safe string, got '${ZH_VERSION_NAME}'"
+          if [[ ! "${version_name}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::version_name must be a non-empty version/tag-safe string, got '${version_name}'"
             exit 1
           fi
-          echo "Version name: ${ZH_VERSION_NAME}"
-          echo "Version code: ${ZH_VERSION_CODE}"
-
-      - name: Choose backends
-        id: matrix
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ github.event.inputs.backends || 'both' }}" in
-            vulkan) backends='["VULKAN"]' ;;
-            gles) backends='["GLES"]' ;;
-            both|*) backends='["VULKAN","GLES"]' ;;
+          case "${backends}" in
+            both) matrix='{"backend":["VULKAN","GLES"]}' ;;
+            vulkan) matrix='{"backend":["VULKAN"]}' ;;
+            gles) matrix='{"backend":["GLES"]}' ;;
+            *) echo "::error::backends must be both, vulkan or gles, got '${backends}'"; exit 1 ;;
           esac
-          printf 'matrix={"backend":%s}\n' "${backends}" >> "${GITHUB_OUTPUT}"
+          [[ "${ANDROID_ABI}" == "arm64-v8a" ]] \
+            || { echo "::error::unsupported ABI '${ANDROID_ABI}'"; exit 1; }
+          [[ "${ANDROID_API}" =~ ^[1-9][0-9]*$ ]] \
+            || { echo "::error::invalid Android API '${ANDROID_API}'"; exit 1; }
+          {
+            echo "matrix=${matrix}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "backends=${backends}"
+            echo "android_abi=${ANDROID_ABI}"
+            echo "android_api=${ANDROID_API}"
+            echo "ndk_version=${NDK_VERSION}"
+            echo "build_tools_version=${BUILD_TOOLS_VERSION}"
+            echo "gradle_version=${GRADLE_VERSION}"
+            echo "source_commit=${ZH_SOURCE_COMMIT}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Version: ${version_name} (${version_code}); backends: ${backends}"
 
   # The host tests are backend-independent: they read sources, compile pure logic and run Java
   # classes that have no android.* imports.  Running them once here keeps them off the two long
@@ -110,6 +150,7 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -133,37 +174,67 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs/gles-suite
-          glslangValidator --version 2>&1 | tee logs/shader-tools-gles.log
-          spirv-cross --revision 2>&1 | tee -a logs/shader-tools-gles.log
-          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/gles-suite" \
-            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/gles-suite.log
+          mkdir -p logs/host/gles-suite
+          glslangValidator --version 2>&1 | tee logs/host/shader-tools-gles.log
+          spirv-cross --revision 2>&1 | tee -a logs/host/shader-tools-gles.log
+          ZH_GLES_LOG_DIR="${GITHUB_WORKSPACE}/logs/host/gles-suite" \
+            bash GeneralsMD/Code/Tests/run_gles_suite.sh 2>&1 | tee logs/host/gles-suite.log
 
       - name: Run the Android storage host tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/android-storage-tests.log
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/host/android-storage-tests.log
 
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
+          mkdir -p logs/host
           # The report parser decides whether a probe answer describes the device or only the
           # probe's own failure, and the JNI contract is checked across the sources.  Both are
           # backend-independent and run before either native build.
           bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
-            | tee logs/android-vulkan-probe-tests.log
+            | tee logs/host/android-vulkan-probe-tests.log
+
+      - name: Run the adaptive parallelism tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_build_jobs.sh 2>&1 | tee logs/host/build-jobs-tests.log
+
+      - name: Run the APK validator tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_validate_android_apk.sh 2>&1 | tee logs/host/apk-validator-tests.log
+
+      - name: Audit the CI invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_ci_invariants.sh 2>&1 | tee logs/host/ci-invariants.log
+
+      - name: Validate the original command sets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/test_commandset_native.sh 2>&1 | tee logs/host/commandset-native.log
 
       - name: Upload host test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Android-host-test-logs
-          path: logs/
-          retention-days: 7
+          path: logs/host/
+          # Failure logs matter more than a passing run's; five days is enough to investigate a
+          # regression without keeping every green run's output for a week.
+          retention-days: 5
           if-no-files-found: ignore
 
   build:
@@ -176,13 +247,33 @@ jobs:
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       ZH_RENDERER_BACKEND: ${{ matrix.backend }}
+      BACKEND_LOWER: ${{ matrix.backend == 'GLES' && 'gles' || 'vulkan' }}
       BUILD_DIR: ${{ matrix.backend == 'GLES' && 'build-android-gles' || 'build-android' }}
+      # Every downstream value comes from the validated setup job, not from raw event inputs.
+      ZH_VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+      ZH_VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+      ANDROID_ABI: ${{ needs.setup.outputs.android_abi }}
+      ANDROID_API: ${{ needs.setup.outputs.android_api }}
+      NDK_VERSION: ${{ needs.setup.outputs.ndk_version }}
+      BUILD_TOOLS_VERSION: ${{ needs.setup.outputs.build_tools_version }}
+      GRADLE_VERSION: ${{ needs.setup.outputs.gradle_version }}
+      ZH_SOURCE_COMMIT: ${{ needs.setup.outputs.source_commit }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: false
+          persist-credentials: false
+
+      - name: Verify the checkout is the run's commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${ZH_SOURCE_COMMIT}" || {
+            echo "::error::the checkout is not at ${ZH_SOURCE_COMMIT}; both matrix legs must build the same source"
+            exit 1
+          }
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -213,12 +304,22 @@ jobs:
           android-abi: ${{ env.ANDROID_ABI }}
           ccache-max-size: ${{ env.CCACHE_MAXSIZE }}
 
+      - name: Resolve adaptive native build parallelism
+        shell: bash
+        run: |
+          set -euo pipefail
+          . GeneralsMD/Code/Tools/build-jobs.sh
+          JOBS=$(zh_ci_build_jobs)
+          echo "ZH_BUILD_JOBS=${JOBS}" >> "${GITHUB_ENV}"
+          echo "Native build parallelism: ${JOBS}"
+
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p logs
-          LOG="logs/cmake-configure-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+          BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
+          mkdir -p "logs/${BACKEND_LOWER}"
+          LOG="logs/${BACKEND_LOWER}/cmake-configure.log"
 
           cmake \
             -S GeneralsMD/Code \
@@ -249,14 +350,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
+          LOG="logs/${BACKEND_LOWER}/native-build.log"
           # zh_overlay stages the fork's own Data/ and Art/ (Tools/stage-overlay.sh); the APK
           # carries it in assets/Assets, and the game reads it through PosixPath_Set_Overlays.
-          cmake --build "${BUILD_DIR}" \
-            --target generals zh_overlay \
-            --config Release \
-            --parallel 4 \
-            --verbose \
-            2>&1 | tee "logs/native-build-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+          CMAKE_ARGS=(
+            --build "${BUILD_DIR}"
+            --target generals zh_overlay
+            --config Release
+            --parallel "${ZH_BUILD_JOBS}"
+          )
+          # --verbose prints every command line. It is diagnostic only: warnings, errors and
+          # CMake configuration failures are printed either way, and pipefail keeps tee from
+          # turning a failed build into a successful one.
+          if [ "${ZH_BUILD_VERBOSE}" = "1" ]; then
+            CMAKE_ARGS+=(--verbose)
+            echo "Native build verbosity: verbose (ZH_BUILD_VERBOSE=1)"
+          else
+            echo "Native build verbosity: normal (set ZH_BUILD_VERBOSE=1 for command lines)"
+          fi
+          cmake "${CMAKE_ARGS[@]}" 2>&1 | tee "${LOG}"
+          if [ "${ZH_BUILD_VERBOSE}" != "1" ]; then
+            echo "Last native build lines:"
+            tail -n 15 "${LOG}"
+          fi
 
       - name: Verify ${{ matrix.backend }} native ELF output
         shell: bash
@@ -273,16 +390,26 @@ jobs:
           fi
 
           echo "Native game library: ${GAME_LIB}"
-          grep -aq "${GITHUB_SHA}" "${GAME_LIB}" || {
-            echo "::error::libgenerals.so does not carry ${GITHUB_SHA}; the build tree is stale"
+          # The commit and renderer live in an explicit .zh_build section, not as incidental bytes.
+          NATIVE_COMMIT=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-commit=\([0-9a-f]\{40\}\).*/\1/p' | head -1)
+          NATIVE_RENDERER=$("${READELF}" -p .zh_build "${GAME_LIB}" 2>/dev/null | sed -n 's/.*zh-renderer=\([A-Za-z]*\).*/\1/p' | head -1)
+          if [[ "${NATIVE_COMMIT}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::libgenerals.so does not carry zh-commit=${GITHUB_SHA} (found '${NATIVE_COMMIT:-none}'); the build tree is stale"
             exit 1
-          }
-          "${READELF}" -n "${GAME_LIB}" | grep -q "Build ID:" || {
+          fi
+          if [[ "${NATIVE_RENDERER,,}" != "${ZH_RENDERER_BACKEND,,}" ]]; then
+            echo "::error::libgenerals.so names renderer '${NATIVE_RENDERER:-none}', not ${ZH_RENDERER_BACKEND}"
+            exit 1
+          fi
+          echo "Native build identity: commit=${NATIVE_COMMIT} renderer=${NATIVE_RENDERER}"
+          READELF_NOTES="$("${READELF}" -n "${GAME_LIB}")"
+          grep -q "Build ID:" <<< "${READELF_NOTES}" || {
             echo "::error::libgenerals.so has no ELF Build ID"
             exit 1
           }
-          "${READELF}" -h "${GAME_LIB}" | tee "logs/native-elf-header-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
-          "${READELF}" -h "${GAME_LIB}" | grep -q 'Machine:.*AArch64' || {
+          "${READELF}" -h "${GAME_LIB}" | tee "logs/$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')/native-elf-header.log"
+          READELF_HEADER="$("${READELF}" -h "${GAME_LIB}")"
+          grep -q 'Machine:.*AArch64' <<< "${READELF_HEADER}" || {
             echo "::error::libgenerals.so is not an AArch64 ELF binary"
             exit 1
           }
@@ -299,8 +426,9 @@ jobs:
               echo "::error::the GLES build did not produce libsdl3shadercompile.a"
               exit 1
             }
+            mkdir -p logs/validation
             Tools/android-verify-gles-elf.sh "${GAME_LIB}" "" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
-              2>&1 | tee logs/gles-elf.log
+              2>&1 | tee logs/validation/gles-elf.log
           fi
 
           echo "Verified: ${ZH_RENDERER_BACKEND} libgenerals.so is AArch64"
@@ -313,7 +441,7 @@ jobs:
           ZH_SOURCE_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts logs
+          mkdir -p artifacts "logs/${BACKEND_LOWER}"
           chmod +x GeneralsMD/Code/Tools/android-packages.sh
 
           # The APK must be built from the commit this run is for: a stale checkout would produce a
@@ -327,22 +455,27 @@ jobs:
             --build "${GITHUB_WORKSPACE}/${BUILD_DIR}" \
             --config Release \
             --out "${GITHUB_WORKSPACE}/artifacts" \
-            2>&1 | tee "logs/apk-package-$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]').log"
+            2>&1 | tee "logs/${BACKEND_LOWER}/apk-package.log"
 
-      - name: Verify offline dependency resolution
+      - name: Verify offline dependency resolution and Kotlin compilation
         shell: bash
         run: |
           set -euo pipefail
           # The packaging step resolved every Kotlin and Compose artifact, so the Gradle home this
           # job restored now holds them.  Resolving again with --offline proves the cache is
           # complete: a later run needs the network only for what changed since the last one.
-          LOG="${GITHUB_WORKSPACE}/logs/gradle-offline-dependencies.log"
+          # One daemon serves both invocations and is stopped on every exit path, so the two
+          # validations do not each pay a JVM start; --offline and the dependency assertions are
+          # unchanged, and a failing command still fails the step.
+          LOG="${GITHUB_WORKSPACE}/logs/validation/gradle-offline-dependencies.log"
+          mkdir -p "${GITHUB_WORKSPACE}/logs/validation"
           cd "${GITHUB_WORKSPACE}/android"
-          ./gradlew --offline --no-daemon --console=plain \
+          trap './gradlew --stop >/dev/null 2>&1 || true' EXIT
+          ./gradlew --offline --console=plain \
             :app:dependencies --configuration releaseRuntimeClasspath > "${LOG}"
           grep -q "androidx.compose.material3:material3" "${LOG}"
           grep -q "org.jetbrains.kotlin:kotlin-stdlib" "${LOG}"
-          ./gradlew --offline --no-daemon --console=plain :app:compileReleaseKotlin
+          ./gradlew --offline --console=plain :app:compileReleaseKotlin
           echo "Offline resolution OK: release runtime classpath and Kotlin compilation"
 
       - name: Validate ${{ matrix.backend }} APK, ABI and runtime dependencies
@@ -350,272 +483,28 @@ jobs:
         run: |
           set -euo pipefail
           BACKEND_LOWER="$(echo "${ZH_RENDERER_BACKEND}" | tr '[:upper:]' '[:lower:]')"
-          APK="${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk"
-          AAPT="${ANDROID_HOME}/build-tools/${BUILD_TOOLS_VERSION}/aapt"
-          READELF="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-
-          test -s "${APK}"
-          test -x "${AAPT}"
-          unzip -tq "${APK}"
-          # The renderer is a build capability, and the packaged bytes must name the same one the
-          # workflow configured and the native library was compiled with.  The identity also names
-          # the commit, ELF build ID and hashes that make the packaged library identifiable.
-          IDENTITY="$(unzip -p "${APK}" assets/renderer-identity.txt)"
-          grep -Fxq "backend=${BACKEND_LOWER}" <<< "${IDENTITY}"
-          grep -Fxq "commit=${GITHUB_SHA}" <<< "${IDENTITY}"
-          grep -Eq '^elf_build_id=[0-9a-f]+$' <<< "${IDENTITY}"
-          grep -Eq '^build_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
-          grep -Eq '^packaged_sha256=[0-9a-f]{64}$' <<< "${IDENTITY}"
-          BUILD_LIB="$(find "${BUILD_DIR}" -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
-          grep -Fxq "build_sha256=$(sha256sum "${BUILD_LIB}" | cut -d' ' -f1)" <<< "${IDENTITY}"
-
-          BADGING="$("${AAPT}" dump badging "${APK}")"
-          printf '%s\n' "${BADGING}" | grep -F \
-            "package: name='com.ports.zerohourreforged"
-          # The launcher/setup screen is the LAUNCHER entry point; the game (NativeActivity) is
-          # started by it with the folder the player chose.
-          printf '%s\n' "${BADGING}" | grep -F \
-            "launchable-activity: name='com.ports.zerohourreforged.SetupActivity'"
-          printf '%s\n' "${BADGING}" | grep -F "sdkVersion:'34'"
-          printf '%s\n' "${BADGING}" | grep -F "targetSdkVersion:'34'"
-          printf '%s\n' "${BADGING}" | grep -F \
-            "versionCode='${ZH_VERSION_CODE}' versionName='${ZH_VERSION_NAME}'"
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            printf '%s\n' "${BADGING}" | grep -F "android.hardware.vulkan.version"
-          fi
-
-          # The launcher is Compose (Material 3), hosted by SetupActivity, and the system
-          # requirements screen is a second Compose Activity. Both are Java/Kotlin plus resources.
-          # A theme is a runtime string reference: a style that was never packaged, a dropped night
-          # configuration or a game surface that inherits the presentation theme is a green build
-          # and a broken screen, and `aapt dump xmltree` prints only the compiled resource id - so
-          # the ids are resolved back to names by the verifier instead of grepped.
-          python3 GeneralsMD/Code/Tools/verify-android-themes.py --apk "${APK}" --aapt "${AAPT}"
-
-          # The engine reads its .big archives through POSIX calls and needs a real path, so the
-          # app browses real folders and holds All files access.  MANAGE_EXTERNAL_STORAGE must be
-          # declared; the legacy READ/WRITE pair must not be (minSdk 34 makes it dead weight).
-          PERMISSIONS="$("${AAPT}" dump permissions "${APK}")"
-          if ! printf '%s\n' "${PERMISSIONS}" | grep -q "MANAGE_EXTERNAL_STORAGE"; then
-            echo "::error::The APK does not declare MANAGE_EXTERNAL_STORAGE; the engine cannot read the selected installation"
-            exit 1
-          fi
-          if printf '%s\n' "${PERMISSIONS}" | grep -qE "READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE"; then
-            echo "::error::The APK declares a legacy storage permission; minSdk 34 needs only MANAGE_EXTERNAL_STORAGE"
-            exit 1
-          fi
-
-          TMP="$(mktemp -d)"
-          trap 'rm -rf "${TMP}"' EXIT
-          unzip -q "${APK}" 'lib/arm64-v8a/*.so' -d "${TMP}"
-
-          MAIN_LIB="${TMP}/lib/arm64-v8a/libgenerals.so"
-          CXX_LIB="${TMP}/lib/arm64-v8a/libc++_shared.so"
-          GPU_LIB="${TMP}/lib/arm64-v8a/libgpuinfo.so"
-          test -s "${MAIN_LIB}"
-          test -s "${CXX_LIB}"
-
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            # The launcher's Vulkan probe, checked on the bytes that ship.  Without it every GPU
-            # question answers "could not be verified", and a bug report that says "no Vulkan"
-            # would be about this APK rather than the device - so its absence fails the build here
-            # instead of on a phone.  A library that is present but not AArch64, does not export the
-            # entry point the Java class declares, or does not link the loader fails the same way.
-            test -s "${GPU_LIB}" || {
-              echo "::error::the APK does not carry lib/arm64-v8a/libgpuinfo.so; the launcher cannot read the Vulkan driver"
-              exit 1
-            }
-            "${READELF}" -h "${GPU_LIB}" | grep -q 'Machine:.*AArch64' || {
-              echo "::error::libgpuinfo.so is not an AArch64 ELF binary"
-              exit 1
-            }
-            NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-            test -x "${NM}" || {
-              echo "::error::llvm-nm is missing from the NDK; the probe's entry point cannot be verified"
-              exit 1
-            }
-            "${NM}" -D --defined-only "${GPU_LIB}" | awk 'NF { print $NF }' \
-              | grep -qx 'Java_com_ports_zerohourreforged_NativeVulkanProbe_nativeEnumerate' || {
-              echo "::error::libgpuinfo.so does not export NativeVulkanProbe.nativeEnumerate; the probe would throw UnsatisfiedLinkError"
-              exit 1
-            }
-            "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libvulkan.so\]' || {
-              echo "::error::libgpuinfo.so is not linked against libvulkan.so, so it cannot reach the Vulkan loader"
-              exit 1
-            }
-            # The probe is a second library precisely so that asking a question never loads the
-            # engine: a dependency on libgenerals.so would run its static initialisers in the
-            # launcher process, which is the thing this split exists to prevent.
-            if "${READELF}" -d "${GPU_LIB}" | grep -q 'Shared library: \[libgenerals.so\]'; then
-              echo "::error::libgpuinfo.so depends on libgenerals.so; the probe must stay independent of the engine"
-              exit 1
-            fi
-            echo "Verified: libgpuinfo.so is present, AArch64, exports the probe entry point, links libvulkan.so and not libgenerals.so"
-          else
-            # A GLES APK carries no Vulkan loader dependency; a staged probe is a package that can
-            # ask a question its renderer cannot use.
-            if [[ -e "${GPU_LIB}" ]]; then
-              echo "::error::the GLES APK carries libgpuinfo.so; a GLES package must not depend on libvulkan.so"
-              exit 1
-            fi
-          fi
-
-          # A dependency's AAR can carry JNI code for ABIs this build never targets.  abiFilters is
-          # what keeps it out; this fails if one leaks in, instead of letting a library nobody
-          # vetted sit under a directory no other check looks at.
-          mapfile -t ABI_DIRS < <(
-            unzip -Z1 "${APK}" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u
-          )
-          for abi_dir in "${ABI_DIRS[@]}"; do
-            if [[ "${abi_dir}" != "${ANDROID_ABI}" ]]; then
-              echo "::error::the APK packages a foreign ABI: lib/${abi_dir}"
-              exit 1
-            fi
-          done
-
-          mapfile -t APK_LIBS < <(
-            find "${TMP}/lib/arm64-v8a" -maxdepth 1 -type f -name '*.so' -print
-          )
-          if [[ "${#APK_LIBS[@]}" -eq 0 ]]; then
-            echo "::error::No arm64-v8a shared libraries were packaged"
-            exit 1
-          fi
-
-          for lib in "${APK_LIBS[@]}"; do
-            "${READELF}" -h "${lib}" | grep -q 'Machine:.*AArch64' || {
-              echo "::error::Non-AArch64 library in APK: ${lib}"
-              exit 1
-            }
-          done
-
-          # The native payload is the engine's own libraries, the C++ runtime, the Compose backport
-          # that app/build.gradle.kts documents, and any library that is actually required by a
-          # DT_NEEDED entry of a packaged library.  A random dependency's JNI code is still rejected;
-          # a real dynamically linked dependency staged by android-packages.sh is accepted.
-          declare -A APK_NEEDED=()
-          for lib in "${APK_LIBS[@]}"; do
-            while IFS= read -r dep; do
-              if [[ -n "${dep}" ]]; then
-                APK_NEEDED["${dep}"]=1
-              fi
-            done < <("${READELF}" -d "${lib}" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
-          done
-          # libgpuinfo.so is the launcher's Vulkan probe: Android has no Java Vulkan binding, so
-          # naming the GPU and checking the extensions the renderer needs is a small JNI library
-          # built by android-packages.sh.  It links only platform libraries.
-          ALLOWED_LIBS=" libgenerals.so libc++_shared.so libandroidx.graphics.path.so libgpuinfo.so "
-          for lib in "${APK_LIBS[@]}"; do
-            base="$(basename "${lib}")"
-            if [[ "${ALLOWED_LIBS}" != *" ${base} "* && -z "${APK_NEEDED[${base}]:-}" ]]; then
-              echo "::error::unexpected native library in the APK: ${base}"
-              exit 1
-            fi
-          done
-          echo "Native payload: $(basename -a "${APK_LIBS[@]}" | tr '\n' ' ')"
-
-          # Verify every non-system DT_NEEDED entry of libgenerals.so is actually present in the
-          # APK. Do not require optional libraries that CMake linked statically.
-          while IFS= read -r dep; do
-            [[ -n "${dep}" ]] || continue
-            case "${dep}" in
-              libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libEGL.so|\
-              libGLESv1_CM.so|libGLESv2.so|libGLESv3.so|libvulkan.so|libOpenSLES.so|\
-              libaaudio.so|libnativewindow.so|libmediandk.so|libjnigraphics.so|\
-              libz.so|libcamera2ndk.so|libsync.so|libhardware.so)
-                continue
-                ;;
-            esac
-
-            if [[ ! -f "${TMP}/lib/arm64-v8a/${dep}" ]]; then
-              echo "::error::APK is missing runtime dependency '${dep}' required by libgenerals.so"
-              exit 1
-            fi
-          done < <(
-            "${READELF}" -d "${MAIN_LIB}" |
-              sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
-          )
-
-          # The link-time gate runs on the build tree; this runs it again on the bytes that are
-          # actually packaged.  A stub zlib or a stale object that the link accepted would fail here
-          # with `_dist_code`/`_length_code` undefined or with a libz.so in the APK, which is the
-          # failure the gate exists for.
-          ANDROID_NDK_HOME="${ANDROID_NDK_HOME}" bash \
-            GeneralsMD/Code/Tools/verify-android-libs.sh "${TMP}/lib/arm64-v8a"
-
-          if [[ "${ZH_RENDERER_BACKEND}" == "GLES" ]]; then
-            # The GLES package is checked against the bytes that ship: the engine must ask for
-            # GLESv3/EGL and not libvulkan.so, and no Vulkan loader or DXVK object may be inside.
-            GAME_LIB="$(find "${BUILD_DIR}" -type f -name 'libgenerals.so' -not -path '*/_deps/*' -print -quit)"
-            GLES_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libgles_backend.a' -print -quit)"
-            SHADER_ARCHIVE="$(find "${BUILD_DIR}" -type f -name 'libsdl3shadercompile.a' -print -quit)"
-            chmod +x Tools/android-verify-gles-elf.sh
-            Tools/android-verify-gles-elf.sh "${GAME_LIB}" "${APK}" "${GLES_ARCHIVE}" "${SHADER_ARCHIVE}" \
-              2>&1 | tee logs/gles-apk.log
-          fi
-
-          APK_SIZE="$(stat -c%s "${APK}")"
-          APK_SHA256="$(sha256sum "${APK}" | awk '{print $1}')"
-
-          cat > "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          Zero Hour Reforged Android Build Validation (${ZH_RENDERER_BACKEND})
-          ================================================================
-          Commit: ${GITHUB_SHA}
-          Branch: ${GITHUB_REF_NAME}
-          Renderer: ${ZH_RENDERER_BACKEND}
-          ABI: ${ANDROID_ABI}
-          Android API: ${ANDROID_API}
-          NDK: ${NDK_VERSION}
-          Gradle: ${GRADLE_VERSION}
-          APK: ZeroHourReforged.apk
-          Version name: ${ZH_VERSION_NAME}
-          Version code: ${ZH_VERSION_CODE}
-          Size: ${APK_SIZE} bytes
-          SHA256: ${APK_SHA256}
-
-          Verified:
-          - APK archive integrity
-          - Application package and launch activity
-          - Min SDK and target SDK
-          - Renderer identity matches ${ZH_RENDERER_BACKEND}
-          - MANAGE_EXTERNAL_STORAGE is declared (the selected installation is read in place)
-          - libgenerals.so is present
-          - libc++_shared.so is present
-          - Only the arm64-v8a ABI is packaged
-          - Every packaged native library is AArch64
-          - Every non-system DT_NEEDED dependency of libgenerals.so is packaged
-          - The APK's own libraries leave no zlib internal (_dist_code, _length_code, _tr_*)
-            undefined, export none, and package no libz.so/liblzhl.so
-          - Theme contract: styles, activity themes, inheritance, night configuration and strings
-          - Launcher startup: SetupActivity and CompatibilityActivity compose, survive
-            background/foreground, and are recreated from saved state (Robolectric, API 34)
-          - Vulkan probe report: "no device" is distinguished from "the probe could not answer"
-            (host test over the real parser)
-          EOF
-          if [[ "${ZH_RENDERER_BACKEND}" == "VULKAN" ]]; then
-            cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          - libgpuinfo.so is present, AArch64 and exports NativeVulkanProbe.nativeEnumerate
-          - libgpuinfo.so links libvulkan.so and does not depend on libgenerals.so
-          EOF
-          else
-            cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-          - libgenerals.so asks for GLESv3/EGL and not libvulkan.so
-          - libgles_backend.a and libsdl3shadercompile.a are GLES-only
-          - The APK carries no Vulkan loader, DXVK object or libgpuinfo.so
-          EOF
-          fi
-          cat >> "artifacts/validation_report-${BACKEND_LOWER}.txt" <<EOF
-
-          Not verified:
-          - Installation or launch on a physical Android device
-          - A real ${ZH_RENDERER_BACKEND} session: driver enumeration, SDL3 initialisation,
-            libgenerals.so loading and the engine's first rendered frame
-          - Runtime graphics/audio behavior
-          - Touch controls, game data access, networking or gameplay
-
-          Status: APK-PACKAGED AND STATICALLY VALIDATED; LAUNCHER EXERCISED ON THE HOST;
-                  NOT DEVICE-TESTED
-          EOF
-
+          mkdir -p artifacts logs/validation
+          # All mandatory APK checks live in the script, so they can be tested and cannot drift
+          # from the packaging script. pipefail keeps the validator's exit status through tee.
+          set +e
+          GeneralsMD/Code/Tools/validate-android-apk.sh \
+            --apk "${GITHUB_WORKSPACE}/artifacts/ZeroHourReforged.apk" \
+            --build-dir "${GITHUB_WORKSPACE}/${BUILD_DIR}" \
+            --backend "${ZH_RENDERER_BACKEND}" \
+            --abi "${ANDROID_ABI}" \
+            --android-api "${ANDROID_API}" \
+            --build-tools-version "${BUILD_TOOLS_VERSION}" \
+            --ndk-home "${ANDROID_NDK_HOME}" \
+            --version-name "${ZH_VERSION_NAME}" \
+            --version-code "${ZH_VERSION_CODE}" \
+            --commit "${GITHUB_SHA}" \
+            --branch "${GITHUB_REF_NAME}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --report "${GITHUB_WORKSPACE}/artifacts/validation_report-${BACKEND_LOWER}" \
+            2>&1 | tee "logs/validation/validate-apk-${BACKEND_LOWER}.log"
+          VALIDATION_STATUS=${PIPESTATUS[0]}
+          set -e
+          ccache --show-stats || true
           {
             echo "### Zero Hour Reforged Android build (${ZH_RENDERER_BACKEND})"
             echo
@@ -624,15 +513,16 @@ jobs:
             echo "| Renderer | \`${ZH_RENDERER_BACKEND}\` |"
             echo "| Source commit | \`${GITHUB_SHA}\` |"
             echo "| Branch | \`${GITHUB_REF_NAME}\` |"
-            echo "| APK SHA-256 | \`${APK_SHA256}\` |"
-            echo "| APK size | ${APK_SIZE} bytes |"
             echo
-            echo "The commit is compiled into the APK as \`BuildConfig.SOURCE_COMMIT\`, so an"
-            echo "installed APK identifies itself: \`adb logcat -s ZeroHourReforged | head -1\`."
+            if [ -f "artifacts/validation_report-${BACKEND_LOWER}.txt" ]; then
+              echo '```'
+              cat "artifacts/validation_report-${BACKEND_LOWER}.txt"
+              echo '```'
+            else
+              echo "The APK validator did not produce a report; see the job log."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
-
-          cat "artifacts/validation_report-${BACKEND_LOWER}.txt"
-          ccache --show-stats
+          exit "${VALIDATION_STATUS}"
 
       - name: Preserve unstripped ${{ matrix.backend }} native library
         if: always()
@@ -657,7 +547,9 @@ jobs:
           path: |
             artifacts/libgenerals-unstripped.so
             artifacts/libgenerals-unstripped.sha256
-          retention-days: 14
+          # Kept for crash investigation. Seven days covers the useful window after a release
+          # without retaining large unstripped binaries for two weeks.
+          retention-days: 7
           if-no-files-found: warn
 
       # Both legs produce ZeroHourReforged.apk.  A release merges the two artifacts into one
@@ -677,7 +569,9 @@ jobs:
         with:
           name: ZeroHourReforged-${{ matrix.backend }}-arm64-v8a
           path: artifacts/ZeroHourReforged-${{ matrix.backend }}.apk
-          retention-days: 14
+          # The release job consumes this within the same run; seven days is ample for a manual
+          # download after the run while halving the repository's artifact storage.
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload ${{ matrix.backend }} validation report
@@ -685,8 +579,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Android-${{ matrix.backend }}-build-validation-report
-          path: artifacts/validation_report-*.txt
-          retention-days: 14
+          path: artifacts/validation_report-*
+          retention-days: 7
 
       - name: Upload ${{ matrix.backend }} build logs
         if: always()
@@ -694,38 +588,79 @@ jobs:
         with:
           name: Android-${{ matrix.backend }}-build-logs
           path: logs/
-          retention-days: 7
+          # Uploaded with if: always(), so a failed configuration, compile, link, package or
+          # validation leaves its log behind. Temporary APK extraction dirs are not under logs/.
+          retention-days: 5
           if-no-files-found: ignore
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [setup, build]
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      # Both downloads use the current run's artifacts.  The APK and its validation report are
+      # paired below by backend, so a release cannot publish an APK that this run did not validate.
       - name: Download the built APKs
         uses: actions/download-artifact@v4
         with:
           pattern: ZeroHourReforged-*-arm64-v8a
-          path: release
+          path: release/apk
           merge-multiple: true
 
-      - name: Create the release without replacing anything
+      - name: Download the APK validation reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Android-*-build-validation-report
+          path: release/validation
+          merge-multiple: true
+
+      - name: Verify validated APKs and create the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ github.event.inputs.version_name }}
-          VERSION_CODE: ${{ github.event.inputs.version_code }}
+          VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+          VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+          BACKENDS: ${{ needs.setup.outputs.backends }}
+          SOURCE_COMMIT: ${{ needs.setup.outputs.source_commit }}
         run: |
           set -euo pipefail
+          mkdir -p logs/release
+          exec > >(tee -a logs/release/publish.log) 2>&1
+          trap 'rm -f "${NOTES:-}"' EXIT
           TAG="v${VERSION_NAME}"
-          APKS=(release/*.apk)
-          if [[ "${#APKS[@]}" -eq 0 || ! -s "${APKS[0]}" ]]; then
-            echo "::error::no APK artifacts were downloaded"
-            exit 1
-          fi
+          case "${BACKENDS}" in
+            both) EXPECTED=(VULKAN GLES) ;;
+            vulkan) EXPECTED=(VULKAN) ;;
+            gles) EXPECTED=(GLES) ;;
+            *) echo "::error::unexpected backend selection '${BACKENDS}'"; exit 1 ;;
+          esac
+
+          APKS=()
+          for backend in "${EXPECTED[@]}"; do
+            lower=$(echo "${backend}" | tr '[:upper:]' '[:lower:]')
+            apk="release/apk/ZeroHourReforged-${backend}.apk"
+            report="release/validation/validation_report-${lower}.json"
+            [ -s "${apk}" ] || { echo "::error::missing APK artifact ${apk}"; exit 1; }
+            [ -s "${report}" ] || { echo "::error::missing validation report ${report}"; exit 1; }
+            python3 GeneralsMD/Code/Tools/verify-release-artifacts.py \
+              --report "${report}" --apk "${apk}" --backend "${backend}" \
+              --commit "${SOURCE_COMMIT}" --version-name "${VERSION_NAME}" \
+              --version-code "${VERSION_CODE}"
+            APKS+=("${apk}")
+          done
+
+          # Reject an APK from an unexpected backend, a stale artifact, or a partial download.
+          for apk in release/apk/*.apk; do
+            [ -e "${apk}" ] || continue
+            keep=0
+            for expected in "${APKS[@]}"; do
+              [ "${apk}" = "${expected}" ] && keep=1
+            done
+            [ "${keep}" -eq 1 ] || { echo "::error::unexpected APK artifact ${apk}"; exit 1; }
+          done
 
           # A release is immutable here: an existing tag or release is an error, never silently
           # overwritten with a different build.
@@ -744,7 +679,7 @@ jobs:
             echo
             echo "- Version name: ${VERSION_NAME}"
             echo "- Version code: ${VERSION_CODE}"
-            echo "- Source commit: ${GITHUB_SHA}"
+            echo "- Source commit: ${SOURCE_COMMIT}"
             echo "- Branch: ${GITHUB_REF_NAME}"
             echo
             echo "Install the APK that matches your device. Both APKs target arm64-v8a Android 14"
@@ -752,7 +687,7 @@ jobs:
             echo "driver does not provide the Vulkan features the renderer needs."
             echo
             for apk in "${APKS[@]}"; do
-              echo "- $(basename "${apk}"): $(sha256sum "${apk}" | awk '{print $1}')"
+              echo "- $(basename "${apk}"): $(sha256sum "${apk}" | awk '{print $1}') (static APK validation passed)"
             done
             echo
             echo "The APK is signed with the project's debug key; it is a sideload build, not a"
@@ -761,28 +696,65 @@ jobs:
 
           gh release create "${TAG}" "${APKS[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
+            --target "${SOURCE_COMMIT}" \
             --title "Zero Hour Reforged ${VERSION_NAME}" \
             --notes-file "${NOTES}"
-          echo "Published ${TAG}"
+          echo "Published ${TAG} from ${SOURCE_COMMIT}"
+
+      - name: Upload release logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-release-logs
+          path: logs/release/
+          retention-days: 5
+          if-no-files-found: ignore
 
   summary:
     name: Build Summary
     runs-on: ubuntu-latest
-    needs: [build, release]
+    needs: [setup, build, release]
     if: always()
     steps:
       - name: Report result
         shell: bash
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          RELEASE_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
+          VERSION_NAME: ${{ needs.setup.outputs.version_name }}
+          VERSION_CODE: ${{ needs.setup.outputs.version_code }}
+          BACKENDS: ${{ needs.setup.outputs.backends }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          echo "Android build job: ${{ needs.build.result }}"
-          echo "Release job: ${{ needs.release.result }}"
-          if [[ "${{ needs.build.result }}" != "success" ]]; then
-            echo "::error::Android build, packaging or validation failed"
+          set -euo pipefail
+          {
+            echo "## Zero Hour Reforged Android"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Version | ${VERSION_NAME} (${VERSION_CODE}) |"
+            echo "| Backends | ${BACKENDS} |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| Build | ${BUILD_RESULT} |"
+            echo "| Release requested | ${RELEASE_REQUESTED} |"
+            echo "| Release | ${RELEASE_RESULT} |"
+            echo
+            echo "Artifacts: ${RUN_URL}#artifacts"
+            echo
+            echo "Static APK validation does not prove the game runs on a physical Android device."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [ "${BUILD_RESULT}" != "success" ]; then
+            echo "::error::Android build, packaging or validation failed (${BUILD_RESULT})"
             exit 1
           fi
-          if [[ "${{ needs.release.result }}" == "failure" ]]; then
-            echo "::error::The release was requested but could not be published"
-            exit 1
+          if [ "${RELEASE_REQUESTED}" = "true" ]; then
+            if [ "${RELEASE_RESULT}" != "success" ]; then
+              echo "::error::The release was requested but ended as ${RELEASE_RESULT}"
+              exit 1
+            fi
+          else
+            echo "Release was not requested; a skipped release is expected."
           fi
           echo "APKs were packaged and statically validated. Physical-device testing is still required."

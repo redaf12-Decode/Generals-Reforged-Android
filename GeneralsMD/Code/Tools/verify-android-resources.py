@@ -23,6 +23,7 @@ MANIFEST = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
 PACKAGES = ROOT / "GeneralsMD" / "Code" / "Tools" / "android-packages.sh"
 APP_BUILD = ROOT / "android" / "app" / "build.gradle.kts"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-android.yml"
+VALIDATOR = ROOT / "GeneralsMD" / "Code" / "Tools" / "validate-android-apk.sh"
 
 failures: list[str] = []
 
@@ -214,9 +215,14 @@ def check_version_and_release_wiring() -> None:
 
     workflow = WORKFLOW.read_text(encoding="utf-8")
     for needle in ("version_name:", "version_code:", "publish_release:",
-                   "contents: write", "gh release create", "versionCode='${ZH_VERSION_CODE}'"):
+                   "contents: write", "gh release create",
+                   '--version-code "${ZH_VERSION_CODE}"', '--version-name "${ZH_VERSION_NAME}"'):
         if needle not in workflow:
             fail(f"build-android.yml does not contain {needle!r}")
+    validator = VALIDATOR.read_text(encoding="utf-8")
+    for needle in ("versionCode='${VERSION_CODE}'", "versionName='${VERSION_NAME}'"):
+        if needle not in validator:
+            fail(f"validate-android-apk.sh does not verify {needle!r}")
 
 
 def main() -> int:

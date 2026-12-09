@@ -33,6 +33,7 @@
 #include "ffshader.h"
 #include "ffvertex.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -295,6 +296,91 @@ void test_the_projection()
         const size_t divide = text.find("generated0.xy /=");
         expect(matrix != std::string::npos && divide != std::string::npos && matrix < divide,
                 "the matrix is applied before the divide");
+}
+
+/// D3D9's row-vector product, written independently of the generated GLSL.  The generated
+/// mul_rows() is checked against this formula below, so a transposed dot product fails here even
+/// when the shader still compiles.
+void row_vector_product(const float matrix[4][4], const float vector[4], float result[4])
+{
+        for (unsigned column = 0; column < 4; ++column) {
+                result[column] = vector[0] * matrix[0][column] + vector[1] * matrix[1][column]
+                        + vector[2] * matrix[2][column] + vector[3] * matrix[3][column];
+        }
+}
+
+void test_the_clip_space_depth_is_converted()
+{
+        const unsigned two[2] = { 2, 2 };
+        VertexPipelineDescription description = vertex_of(fvf_of(2, two, false, true), 1);
+        std::string text;
+        expect(vertex_text(description, text), "an ordinary terrain-like draw is carried");
+        expect_text(text, "gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;",
+                "D3D's [0,1] clip depth becomes GL's [-1,1] clip depth");
+        expect_text(text, "return vec4(dot(vec4(rows[0].x, rows[1].x, rows[2].x, rows[3].x), v),",
+                "the row-vector product reads the matrix's first column");
+        expect_text(text, "dot(vec4(rows[0].w, rows[1].w, rows[2].w, rows[3].w), v));",
+                "and its fourth column, not its fourth row");
+
+        // A left-handed D3D projection: near and far map to clip z 0 and w, so the unmodified
+        // product puts them at NDC 0 and 1.  After the emitted conversion they must be -1 and 1.
+        const float nearPlane = 1.0f, farPlane = 100.0f;
+        const float projection[4][4] = {
+                { 1.0f, 0.0f, 0.0f, 0.0f },
+                { 0.0f, 1.0f, 0.0f, 0.0f },
+                { 0.0f, 0.0f, farPlane / (farPlane - nearPlane), 1.0f },
+                { 0.0f, 0.0f, -nearPlane * farPlane / (farPlane - nearPlane), 0.0f }
+        };
+        const float nearPoint[4] = { 0.0f, 0.0f, nearPlane, 1.0f };
+        const float farPoint[4] = { 0.0f, 0.0f, farPlane, 1.0f };
+        float nearClip[4], farClip[4];
+        row_vector_product(projection, nearPoint, nearClip);
+        row_vector_product(projection, farPoint, farClip);
+        expect(fabsf(nearClip[2]) < 1e-5f && fabsf(nearClip[3] - nearPlane) < 1e-5f,
+                "D3D's near plane has clip z zero, not minus w");
+        expect(fabsf(farClip[2] - farClip[3]) < 1e-5f, "D3D's far plane has clip z equal to w");
+        expect(fabsf((nearClip[2] * 2.0f - nearClip[3]) / nearClip[3] + 1.0f) < 1e-5f,
+                "the emitted conversion puts the near plane at GL's -1");
+        expect(fabsf((farClip[2] * 2.0f - farClip[3]) / farClip[3] - 1.0f) < 1e-5f,
+                "and the far plane at GL's +1");
+}
+
+CombinerDescription combiner_of(unsigned stages);
+bool pixel_text(const CombinerDescription &description, std::string &text);
+
+void test_terrain_two_pass_texture_state()
+{
+        // TerrainShader2Stage pass 0: texture * diffuse, alpha disabled.
+        CombinerDescription pass0 = combiner_of(1);
+        pass0.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+        pass0.Stages[0].ColourArgument2 = D3DTA_DIFFUSE;
+        pass0.Stages[0].AlphaOperation = D3DTOP_DISABLE;
+        std::string text;
+        expect(pixel_text(pass0, text), "the terrain base pass is carried");
+        expect_text(text, "current.rgb = clamp((stageC1.rgb * stageC2.rgb), 0.0, 1.0);",
+                "the base texture modulates the baked diffuse light");
+        expect_text(text, "current.a = clamp(current.a, 0.0, 1.0);",
+                "the base pass leaves the diffuse alpha alone");
+
+        // TerrainShader2Stage pass 1: the alpha texture modulates the diffuse alpha, then blends.
+        CombinerDescription pass1 = combiner_of(1);
+        pass1.Stages[0].ColourArgument1 = D3DTA_TEXTURE;
+        pass1.Stages[0].ColourArgument2 = D3DTA_DIFFUSE;
+        pass1.Stages[0].AlphaOperation = D3DTOP_MODULATE;
+        pass1.Stages[0].AlphaArgument1 = D3DTA_TEXTURE;
+        pass1.Stages[0].AlphaArgument2 = D3DTA_CURRENT;
+        expect(pixel_text(pass1, text), "the terrain alpha pass is carried");
+        expect_text(text, "current.a = clamp((stageA1 * stageA2), 0.0, 1.0);",
+                "the alpha texture multiplies the diffuse alpha");
+
+        // Pass 1 reads UV set 1; the vertex generator must carry the set the stage names.
+        const unsigned two[2] = { 2, 2 };
+        VertexPipelineDescription vertex = vertex_of(fvf_of(2, two, false, true), 1);
+        vertex.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_PASSTHRU | 1;
+        expect(vertex_text(vertex, text), "a terrain pass reading UV set 1 is carried");
+        expect_text(text, "vec4 generated0 = vec4(aTexCoord1, 1.0, 0.0);",
+                "the second terrain UV set is read as a two-component coordinate");
+        expect_text(text, "vTexCoord0 = generated0.xy;", "and reaches the alpha pass");
 }
 
 void test_normalization_and_range_fog()
@@ -822,10 +908,12 @@ int main(int argc, char **argv)
         test_the_padding_is_the_one_the_texture_matrices_are_written_for();
         test_the_generated_modes();
         test_the_projection();
+        test_the_clip_space_depth_is_converted();
         test_the_complete_fvf_matrix();
         test_the_vertex_limits_are_refused();
         test_the_lit_and_unlit_colour_rules();
         test_the_pixel_pipeline();
+        test_terrain_two_pass_texture_state();
         test_normalization_and_range_fog();
         test_a_pretransformed_draw_is_carried();
         test_fvf_0x252_layout();

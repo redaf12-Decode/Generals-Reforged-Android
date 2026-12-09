@@ -44,35 +44,45 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.LayoutRules
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The appearance controls: light, dark or follow the device, and whether to use wallpaper colours.
+ * The appearance controls: light, dark or follow the device, whether to use wallpaper colours, and
+ * which finish the launcher's controls draw in.
  *
  * <p>The mode is a [SingleChoiceSegmentedButtonRow]: three mutually exclusive choices with the
  * current one visibly selected, which is exactly what a segmented button expresses. The dynamic
- * colour option is a [Switch] on a toggleable row, because it is a single on/off preference.
+ * colour option is a [Switch] on a toggleable row, because it is a single on/off preference. The
+ * button style is a second segmented row of two choices - the solid surface or the translucent
+ * liquid glass - so the player can see and pick the finish without leaving the screen.
  *
  * <p>The dynamic-colour row is disabled below Android 12 and says why, rather than disappearing:
  * a control that vanishes between devices is more confusing than one that explains it needs a newer
  * version.
  *
- * @param onAppearanceChange called with the new mode and dynamic-colour flag together, so the store
- *   writes one consistent pair.
+ * @param themeStyle the finish the launcher's controls currently draw in.
+ * @param onAppearanceChange called with the new mode, dynamic-colour flag and style together, so
+ *   the store writes one consistent triple.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppearanceSection(
     appearance: AppearanceMode,
     dynamicColor: Boolean,
-    onAppearanceChange: (AppearanceMode, Boolean) -> Unit,
+    themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
+    onAppearanceChange: (AppearanceMode, Boolean, ThemeStyle) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val modes = listOf(
         AppearanceMode.SYSTEM to stringResource(R.string.appearance_system),
         AppearanceMode.LIGHT to stringResource(R.string.appearance_light),
         AppearanceMode.DARK to stringResource(R.string.appearance_dark),
+    )
+    val styles = listOf(
+        ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
+        ThemeStyle.LIQUID_GLASS to stringResource(R.string.appearance_style_liquid_glass),
     )
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -97,7 +107,7 @@ internal fun AppearanceSection(
                         AppearanceChoiceRow(
                             label = label,
                             selected = appearance == mode,
-                            onClick = { onAppearanceChange(mode, dynamicColor) },
+                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle) },
                         )
                     }
                 }
@@ -106,7 +116,7 @@ internal fun AppearanceSection(
                     modes.forEachIndexed { index, (mode, label) ->
                         SegmentedButton(
                             selected = appearance == mode,
-                            onClick = { onAppearanceChange(mode, dynamicColor) },
+                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle) },
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = modes.size,
@@ -132,7 +142,7 @@ internal fun AppearanceSection(
                     value = dynamicColor && dynamicAvailable,
                     enabled = dynamicAvailable,
                     role = Role.Switch,
-                    onValueChange = { onAppearanceChange(appearance, it) },
+                    onValueChange = { onAppearanceChange(appearance, it, themeStyle) },
                 ),
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
             verticalAlignment = Alignment.CenterVertically,
@@ -156,6 +166,49 @@ internal fun AppearanceSection(
                 onCheckedChange = null,
                 enabled = dynamicAvailable,
             )
+        }
+
+        Text(
+            text = stringResource(R.string.appearance_style_title),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stacked = LayoutRules.stackSegmentControls(
+                contentWidthDp = maxWidth.value,
+                fontScale = LocalDensity.current.fontScale,
+            )
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.tight)) {
+                    styles.forEach { (style, label) ->
+                        AppearanceChoiceRow(
+                            label = label,
+                            selected = themeStyle == style,
+                            onClick = { onAppearanceChange(appearance, dynamicColor, style) },
+                        )
+                    }
+                }
+            } else {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    styles.forEachIndexed { index, (style, label) ->
+                        SegmentedButton(
+                            selected = themeStyle == style,
+                            onClick = { onAppearanceChange(appearance, dynamicColor, style) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = styles.size,
+                            ),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

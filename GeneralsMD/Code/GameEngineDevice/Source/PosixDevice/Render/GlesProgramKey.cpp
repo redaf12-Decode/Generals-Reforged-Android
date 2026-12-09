@@ -28,6 +28,13 @@ const unsigned HASH_PRIME = 16777619u;
 
 void put_u32(GlesProgramKey &key, unsigned value)
 {
+        // A write that would leave Bytes is refused rather than allowed to overwrite Length/Hash or
+        // the stack behind them.  The buffer is the builder's computed maximum, so no legal
+        // description reaches this; the guard is what keeps a future field from corrupting the key.
+        if (key.Overflow || key.Length > GlesProgramKey::MAXIMUM_BYTES - 4u) {
+                key.Overflow = true;
+                return;
+        }
         unsigned char *at = key.Bytes + key.Length;
         at[0] = (unsigned char)(value & 0xFFu);
         at[1] = (unsigned char)((value >> 8) & 0xFFu);
@@ -224,11 +231,12 @@ std::string Gles_Combiner_Text_Key(const CombinerDescription &combiner)
         return key;
 }
 
-void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelineDescription &vertex,
+bool Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelineDescription &vertex,
         int pixelEngine, const CombinerDescription &combiner)
 {
         key.Length = 0;
         key.Hash = HASH_SEED;
+        key.Overflow = false;
 
         const bool engineVertex = vertexEngine >= 0;
         const bool enginePixel = pixelEngine >= 0;
@@ -250,4 +258,5 @@ void Gles_Program_Key(GlesProgramKey &key, int vertexEngine, const VertexPipelin
         } else {
                 put_combiner_description(key, combiner);
         }
+        return !key.Overflow;
 }

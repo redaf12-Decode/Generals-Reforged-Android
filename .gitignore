@@ -49,6 +49,8 @@ android/gradlew
 android/gradlew.bat
 android/gradle/wrapper/gradle-wrapper.jar
 android/app/src/main/jniLibs/
+# The test APK's single native library (libgpuinfo.so), built by android-test-build.yml.
+android/app/src/main/jniLibsTest/
 android/app/src/main/assets/Assets/
 android/app/src/main/assets/overlay-manifest.txt
 android/app/src/main/assets/renderer-identity.txt

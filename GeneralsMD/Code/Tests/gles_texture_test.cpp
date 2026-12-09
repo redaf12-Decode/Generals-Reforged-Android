@@ -51,6 +51,23 @@ void expect_channel(GLint actual, GLint wanted, const char *what)
         }
 }
 
+/// Decode a GL_UNSIGNED_SHORT_5_5_5_1 word with the GL ES 3.2 field positions (R15-11, G10-6, B5-1,
+/// A0), independently of how the repack is written.
+void expect_repack(unsigned short d3d, unsigned red, unsigned green, unsigned blue, unsigned alpha,
+        const char *what)
+{
+        const unsigned short word = Gles_Texture_Repack_A1R5G5B5(d3d);
+        const unsigned gotRed = (word >> 11) & 0x1Fu;
+        const unsigned gotGreen = (word >> 6) & 0x1Fu;
+        const unsigned gotBlue = (word >> 1) & 0x1Fu;
+        const unsigned gotAlpha = word & 0x1u;
+        expect(gotRed == red && gotGreen == green && gotBlue == blue && gotAlpha == alpha, what);
+        if (gotRed != red || gotGreen != green || gotBlue != blue || gotAlpha != alpha) {
+                printf("      got R%u G%u B%u A%u, wanted R%u G%u B%u A%u\n",
+                        gotRed, gotGreen, gotBlue, gotAlpha, red, green, blue, alpha);
+        }
+}
+
 void test_the_channel_order_is_d3d9_s()
 {
         Gles_Texture_Storage storage;
@@ -85,7 +102,16 @@ void test_the_channel_order_is_d3d9_s()
 
         expect(Gles_Texture_Repack_A1R5G5B5((unsigned short)((1u << 15) | (0x1Fu << 10) | (0u << 5) | 0u))
                 == (unsigned short)((0x1Fu << 11) | (0u << 6) | (0u << 1) | 1u),
-                "A1R5G5B5 red and alpha move to GL's 5-5-5-1 fields");
+                "A1R5G5B5 red and alpha move to GL's 5-5-5-1 fields (R high, A low)");
+
+        // Decode with GL ES 3.2's own bit positions (R15-11, G10-6, B5-1, A0), never with the
+        // implementation's: a test written from the implementation passes a swapped order.
+        expect_repack(0xFC00u, 31, 0, 0, 1, "A1R5G5B5 pure red stays red");
+        expect_repack(0x83E0u, 0, 31, 0, 1, "A1R5G5B5 pure green stays green");
+        expect_repack(0x801Fu, 0, 0, 31, 1, "A1R5G5B5 pure blue stays blue");
+        expect_repack(0x7C00u, 31, 0, 0, 0, "A1R5G5B5 red with alpha 0 keeps alpha 0");
+        expect_repack(0x8000u, 0, 0, 0, 1, "A1R5G5B5 alpha lands in GL's bit 0");
+        expect_repack(0x8000u | (12u << 5), 0, 12, 0, 1, "the atlas's dark green is not halved or shifted");
 
         expect(Gles_Texture_Storage_Of(D3DFMT_R5G6B5, true, storage, refusal), "R5G6B5 is stored");
         expect(storage.Internal == GL_RGB565, "as RGB565");
@@ -430,6 +456,50 @@ void test_the_render_target_storage_is_shader_rgba()
                 "an eight-bit luminance format is not a colour attachment either");
 }
 
+void test_the_capability_predicates_match_storage()
+{
+        const D3DFORMAT textures[] = {
+                D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_A8B8G8R8, D3DFMT_X8B8G8R8, D3DFMT_R8G8B8,
+                D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_X1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4,
+                D3DFMT_L8, D3DFMT_A8, D3DFMT_A8L8,
+                D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5,
+        };
+        for (unsigned i = 0; i < sizeof(textures) / sizeof(textures[0]); ++i) {
+                char what[160];
+                Gles_Texture_Storage with_s3tc;
+                Gles_Texture_Storage without_s3tc;
+                std::string refusal;
+                snprintf(what, sizeof(what), "texture format 0x%08x is supported", (unsigned)textures[i]);
+                expect(Gles_Texture_Format_Supported(textures[i]), what);
+                snprintf(what, sizeof(what), "texture format 0x%08x is stored with S3TC", (unsigned)textures[i]);
+                expect(Gles_Texture_Storage_Of(textures[i], true, with_s3tc, refusal), what);
+                snprintf(what, sizeof(what), "texture format 0x%08x is stored without S3TC", (unsigned)textures[i]);
+                expect(Gles_Texture_Storage_Of(textures[i], false, without_s3tc, refusal), what);
+        }
+
+        const D3DFORMAT targets[] = {
+                D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8, D3DFMT_A8B8G8R8, D3DFMT_X8B8G8R8,
+                D3DFMT_R5G6B5, D3DFMT_A1R5G5B5, D3DFMT_X1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_X4R4G4B4,
+        };
+        for (unsigned i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+                char what[160];
+                Gles_Texture_Storage storage;
+                std::string refusal;
+                snprintf(what, sizeof(what), "render-target format 0x%08x is supported", (unsigned)targets[i]);
+                expect(Gles_Target_Format_Supported(targets[i]), what);
+                snprintf(what, sizeof(what), "render-target format 0x%08x has storage", (unsigned)targets[i]);
+                expect(Gles_Target_Storage_Of(targets[i], storage, refusal), what);
+        }
+
+        expect(!Gles_Texture_Format_Supported(D3DFMT_UNKNOWN), "an unknown texture format is not supported");
+        expect(!Gles_Texture_Format_Supported(D3DFMT_P8), "a palette texture is not supported");
+        expect(!Gles_Texture_Format_Supported(D3DFMT_V8U8), "a bump texture is not supported");
+        expect(!Gles_Target_Format_Supported(D3DFMT_L8), "L8 is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_DXT1), "a compressed texture is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_R8G8B8), "24-bit RGB is not a colour target");
+        expect(!Gles_Target_Format_Supported(D3DFMT_D16), "a depth format is not a colour target");
+}
+
 void test_the_extension_list()
 {
         const char *list = "GL_EXT_texture_compression_s3tc GL_OES_texture_3D GL_EXT_texture_filter_anisotropic";
@@ -456,6 +526,7 @@ int main()
         test_the_mip_plan_for_non_power_of_two_sizes();
         test_the_dxt_decoder();
         test_the_render_target_storage_is_shader_rgba();
+        test_the_capability_predicates_match_storage();
         test_the_extension_list();
 
         if (g_failures != 0) {

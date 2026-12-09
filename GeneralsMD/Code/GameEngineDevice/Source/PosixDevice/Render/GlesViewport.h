@@ -286,7 +286,9 @@ inline void Gles_Rotated_Canvas(unsigned drawableWidth, unsigned drawableHeight,
 }
 
 /// The active target's geometry.  Width/Height are the GL target's pixel size; Placement is the
-/// fitted logical frame inside that target, in target top-left coordinates.
+/// logical frame inside that target, in target top-left coordinates.  It fills the target: the
+/// Vulkan path presents the back buffer at the swapchain's full size and never letterboxes, and
+/// the two backends must look the same on the same device.
 struct GlesTargetGeometry
 {
         unsigned Width;
@@ -305,8 +307,7 @@ inline GlesTargetGeometry Gles_Target_Geometry(unsigned logicalWidth, unsigned l
         if (logicalWidth == 0 || logicalHeight == 0 || geometry.Width == 0 || geometry.Height == 0) {
                 return geometry;
         }
-        geometry.Placement = Gles_Fit_Rect(logicalWidth, logicalHeight, geometry.Width,
-                geometry.Height);
+        geometry.Placement = GlesRect(0, 0, (int)geometry.Width, (int)geometry.Height);
         geometry.Known = !geometry.Placement.empty();
         return geometry;
 }
@@ -395,9 +396,10 @@ inline GlesUvTransform Gles_Rotation_Uv_Rect(unsigned rotation, const GlesRect &
 }
 
 /// The physical GL destination of a present.  With an explicit D3D9 destination rectangle the
-/// rectangle is physical drawable pixels and only the Y flip applies.  Without one, the source's
-/// aspect is fitted into the rotated canvas and the whole placement is turned into the physical
-/// drawable.  An empty result means the caller has no pixels to present.
+/// rectangle is physical drawable pixels and only the Y flip applies.  Without one, the source
+/// fills the rotated canvas and the whole canvas is turned into the physical drawable: a full
+/// present, matching Vulkan's swapchain-sized back buffer rather than a letterboxed one.  An
+/// empty result means the caller has no pixels to present.
 inline GlesRect Gles_Present_Destination(const GlesRect &source, unsigned logicalWidth,
         unsigned logicalHeight, unsigned drawableWidth, unsigned drawableHeight, unsigned rotation,
         const GlesRect *destination)
@@ -416,11 +418,7 @@ inline GlesRect Gles_Present_Destination(const GlesRect &source, unsigned logica
         if (!geometry.Known) {
                 return GlesRect();
         }
-        const GlesRect fitted = Gles_Fit_Rect((unsigned)source.Width, (unsigned)source.Height,
-                geometry.Width, geometry.Height);
-        if (fitted.empty()) {
-                return GlesRect();
-        }
+        const GlesRect fitted(0, 0, (int)geometry.Width, (int)geometry.Height);
         return Gles_Rotate_Rect(fitted, rotation, (int)geometry.Width, (int)geometry.Height);
 }
 

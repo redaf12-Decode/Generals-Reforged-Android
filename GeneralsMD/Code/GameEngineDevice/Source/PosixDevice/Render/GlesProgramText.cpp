@@ -344,6 +344,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                 append(text, "                       (position.z * 2.0 - 1.0) * w, w);\n");
         } else {
                 append(text, "    gl_Position = mul_rows(WorldViewProjection, position);\n");
+                // The engine's projection maps depth to D3D9's [0,1] clip range; GL clips and maps
+                // depth over [-1,1].  Without this the whole scene occupies the upper half of the
+                // depth buffer and the near plane is not where D3D9 put it.
+                append(text, "    gl_Position.z = gl_Position.z * 2.0 - gl_Position.w;\n");
         }
         // D3DFVF_PSIZE carries a per-vertex point size; without it D3D9 uses D3DRS_POINTSIZE.
         // gl_PointSize is ignored for non-point primitives.

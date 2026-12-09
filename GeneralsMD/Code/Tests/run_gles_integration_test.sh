@@ -13,19 +13,23 @@ RENDER="$ROOT/GeneralsMD/Code/GameEngineDevice/Source/PosixDevice/Render"
 WORKFLOW="$ROOT/.github/workflows/build-android.yml"
 PREPARE="$ROOT/.github/actions/prepare-android-build/action.yml"
 ELF_VERIFY="$ROOT/Tools/android-verify-gles-elf.sh"
+PACKAGES="$ROOT/GeneralsMD/Code/Tools/android-packages.sh"
+VALIDATOR="$ROOT/GeneralsMD/Code/Tools/validate-android-apk.sh"
 
 fail() { echo "FAIL $1" >&2; exit 1; }
 
-python3 - "$CMAKE" "$RENDER" "$WORKFLOW" "$PREPARE" "$ELF_VERIFY" <<'PY'
+python3 - "$CMAKE" "$RENDER" "$WORKFLOW" "$PREPARE" "$ELF_VERIFY" "$PACKAGES" "$VALIDATOR" <<'PY'
 import os
 import re
 import sys
 
-cmake_path, render, workflow_path, prepare_path, elf_verify_path = sys.argv[1:]
+cmake_path, render, workflow_path, prepare_path, elf_verify_path, packages_path, validator_path = sys.argv[1:]
 cmake = open(cmake_path, encoding="utf-8").read()
 workflow = open(workflow_path, encoding="utf-8").read()
 prepare = open(prepare_path, encoding="utf-8").read()
 elf_verify = open(elf_verify_path, encoding="utf-8").read()
+packages = open(packages_path, encoding="utf-8").read()
+validator = open(validator_path, encoding="utf-8").read()
 if os.path.exists(os.path.join(os.path.dirname(workflow_path), "build-android-gles.yml")):
     fail("the separate GLES workflow still exists; the unified matrix must own both backends")
 
@@ -46,6 +50,7 @@ required = [
     "GlesApi.cpp", "GlesCapabilities.cpp", "GlesContext.cpp", "GlesDevice9.cpp",
     "GlesDiagnostics.cpp", "GlesDirect3D9.cpp", "GlesMilestones.cpp", "GlesProbe2D.cpp",
     "GlesProgramKey.cpp", "GlesProgramText.cpp", "GlesResources.cpp", "GlesShaders.cpp",
+    "GlesShaderFailure.cpp",
     "GlesState.cpp", "GlesTexture.cpp", "GraphicsBackend.cpp", "GraphicsProbe.cpp",
     "PosixDirect3D9.cpp", "PosixDevice9.cpp", "PosixDevice9Draw.cpp",
     "PosixDevice9Lighting.cpp", "PosixDevice9Resources.cpp", "PosixD3D9Caps.cpp",
@@ -111,15 +116,17 @@ for needle in ["libGLESv3.so", "libEGL.so", "libvulkan.so", "libmain.so", "libgp
                "SDL_CreateGPUDevice", "vkCreateInstance", "SDL_ShaderCross_"]:
     need(elf_verify, needle, "the GLES ELF/APK verifier lost a check for " + needle)
 
-for needle in ["ANDROID_RENDERER_BACKEND", "run_gles_suite.sh",
-               "android-verify-gles-elf.sh", "renderer-identity.txt",
-               "packaged_sha256", "elf_build_id", "com.ports.zerohourreforged"]:
+for needle in ["ANDROID_RENDERER_BACKEND", "run_gles_suite.sh", "android-verify-gles-elf.sh"]:
     need(workflow, needle, "the unified workflow lost " + needle)
+for needle in ["renderer-identity.txt", "packaged_sha256", "elf_build_id"]:
+    need(packages, needle, "android-packages.sh lost " + needle)
+for needle in ["com.ports.zerohourreforged", "NativeVulkanProbe"]:
+    need(validator, needle, "the APK validator lost " + needle)
 for needle in ["glslang-tools", "spirv-cross"]:
     need(prepare, needle, "the shared prepare action lost " + needle)
 if "run_gles_suite.sh" not in workflow:
     fail("the unified workflow does not run the complete GLES suite")
-if "backends='[\"VULKAN\",\"GLES\"]'" not in workflow:
+if 'both) matrix=\'{"backend":["VULKAN","GLES"]}\'' not in workflow:
     fail("the unified workflow does not build both VULKAN and GLES by default")
 
 print("OK GLES dependency graph, target selection, verifier and workflow separation")

@@ -62,6 +62,12 @@ android {
                 // payload into src/main/assets, and a test APK must not carry either even on a
                 // machine that has already staged them.  Only the test build loses them.
                 assets.setSrcDirs(emptyList<String>())
+                // The test APK carries exactly one native library: the Vulkan GPU probe,
+                // libgpuinfo.so, compiled by android-test-build.yml into src/main/jniLibsTest.
+                // Pointing jniLibs at that dedicated root keeps a staged full build's
+                // src/main/jniLibs (libgenerals.so and friends) out of the test APK, so the
+                // engine still cannot be packaged by accident.
+                jniLibs.setSrcDirs(listOf("src/main/jniLibsTest"))
             }
         }
         getByName("test") {
@@ -133,12 +139,9 @@ android {
             // accepts it as an allowed optional library and still requires it to be AArch64, so
             // re-enabling needs no change to the workflow.
             excludes.add("**/libandroidx.graphics.path.so")
-            if (testBuild) {
-                // No native code at all in the test APK, whatever jniLibs a staged build left
-                // behind: the launcher does not load the engine in its own process, and
-                // EngineLibraries reads this absence to show the test-build message.
-                excludes.add("**/*.so")
-            }
+            // The test build's jniLibs root is src/main/jniLibsTest (see the main source set
+            // above), and it holds only libgpuinfo.so.  Everything else stays out by construction,
+            // so a staged full build cannot leak libgenerals.so into the test APK.
         }
     }
 }
@@ -151,11 +154,46 @@ kotlin {
     }
 }
 
+// Robolectric downloads its Android SDK jars on the test JVM's first use.  That download is outside
+// Gradle's dependency cache, so a fresh CI job can fail with a MavenArtifactFetcher IOException
+// before a single test runs.  Resolve the exact jars Gradle does cache, stage them under the build
+// directory, and point Robolectric at them in offline mode.  Tests run on API 34 (@Config), and
+// Robolectric always also loads its newest supported SDK as the compile SDK, which is API 35.
+// Separate configurations are needed because both artifacts share a group and artifact id, and one
+// configuration would resolve the two versions to the single newest jar.
+val robolectricRuntimeSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val robolectricCompileSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val stageRobolectricSdk by tasks.registering(Copy::class) {
+    from(robolectricRuntimeSdk)
+    from(robolectricCompileSdk)
+    into(layout.buildDirectory.dir("robolectric-sdk"))
+    doLast {
+        val dir = layout.buildDirectory.dir("robolectric-sdk").get().asFile
+        logger.lifecycle("Robolectric SDK directory: ${dir.absolutePath}")
+        dir.listFiles()?.forEach { logger.lifecycle("  ${it.name} (${it.length()} bytes)") }
+    }
+}
+
 // The theme-contract and Compose-dependency tests read the staged manifest, resources and build file
 // rather than a copy of them, so the module directory is handed over explicitly instead of being
 // inferred from the JVM's working directory.
 tasks.withType<Test>().configureEach {
+    dependsOn(stageRobolectricSdk)
     systemProperty("zerohour.module.dir", projectDir.absolutePath)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-sdk").get().asFile.absolutePath)
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
     // One JVM per test class.  Robolectric isolates each class in its own sandbox but keeps them in
     // one process, and a Compose test that ends while a frame is still being awaited leaves the
     // shared frame clock non-idle: the Compose classes that run last in a full run then time out
@@ -195,6 +233,12 @@ dependencies {
     // because Compose cannot decode an adaptive-icon XML, which no compile-time or resource check
     // sees.
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // The SDK jars Robolectric 4.14.1 maps to API 34 (test runtime) and API 35 (its newest
+    // supported SDK, which it always also loads as the compile SDK).  They are staged by
+    // stageRobolectricSdk instead of being fetched by the test JVM at runtime; see the
+    // configuration above.
+    add("robolectricRuntimeSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add("robolectricCompileSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     // The Compose test rule: Robolectric runs the launcher's real composition on the host, so the
     // bottom bar, the help dialogs and the page switch can be driven by their semantics (found by
     // label, not by pixel) instead of only compiled. Test-only: nothing here reaches the APK.

@@ -225,7 +225,10 @@ void MatrixMapperClass::Compute_Texture_Coordinate(const Vector3 & point,Vector3
  *=============================================================================================*/
 void MatrixMapperClass::Apply(int uv_array_index)
 {
-	Matrix4x4 m;
+	// A default Matrix4x4 leaves its rows uninitialised and the branches below fill only the
+	// rows they use.  On a column-major backend the untouched fourth row becomes a translation
+	// added to (u,v,q), so the projected shadow slides with whatever was on the stack.
+	Matrix4x4 m(true);
 
 	switch (Type) 
 	{

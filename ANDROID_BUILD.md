@@ -112,7 +112,9 @@ fork's whole overlay, Art included, and the native libraries are stripped first)
 | `ANDROID_NDK_HOME` | (required) | Path to Android NDK |
 | `ANDROID_HOME` | (required) | Path to Android SDK |
 | `BUILD` | `build-android` | Build directory |
-| `ZH_BUILD_JOBS` | auto | Parallel build jobs |
+| `ZH_BUILD_JOBS` | auto | Parallel build jobs. `auto` uses the CPU count and effective memory (cgroup limit first); an explicit positive integer is validated and capped. |
+| `ZH_BUILD_JOBS_MAX` | `16` | Upper bound applied to the calculated or overridden job count |
+| `ZH_BUILD_VERBOSE` | `0` | `1` prints every native compiler and linker command line; normal builds print warnings and errors only |
 
 ## Running on Device/Emulator
 
@@ -205,7 +207,12 @@ caches on demand (a cold toolchain or dependency change), so the next production
 run is a restore instead of a download and a full compile.
 `.github/workflows/cleanup-actions-storage.yml` runs weekly (or on demand) and
 deletes caches and artifacts older than the configured age, keeping the newest
-entries so the 10 GB cache limit never evicts what the next build needs.
+entries so the 10 GB cache limit never evicts what the next build needs. For a
+repository-wide reset, set `full_cleanup` and type `DELETE-ALL` in
+`confirm_full_cleanup`: that deletes every cache and artifact on every branch
+and workflow regardless of age. Use `dry_run` first, and run it only when no
+build is active; full cleanup ignores `max_age_days` and `keep_latest_caches`.
+Set `delete_old_runs` to remove completed run history too.
 
 `.github/workflows/android-test-build.yml` ("Android Test APK (launcher only)")
 is the other one, and it answers a smaller question: does the launcher work. It
@@ -402,3 +409,34 @@ as `ZH_SOURCE_COMMIT`); `NativeApplication` logs it as its first line:
 ```bash
 adb logcat -s GeneralsAndroid | head -3
 ```
+
+## CI reproducibility and validation evidence
+
+Every build job checks out the commit recorded by the setup job and fails if `git rev-parse HEAD`
+does not match it, so the Vulkan and GLES legs always build the same source.  The native engine
+carries an explicit `.zh_build` section:
+
+```bash
+llvm-readelf -p .zh_build lib/arm64-v8a/libgenerals.so
+# zh-commit=<40-char SHA>
+# zh-renderer=VULKAN   (or GLES)
+```
+
+`Tools/validate-android-apk.sh` writes `validation_report-<backend>.json` and `.txt`.  The JSON
+records the repository, branch, commit, backend, ABI, API, NDK and build-tools versions, package and
+version, APK SHA-256, every packaged native library's SHA-256, ELF architecture, ELF Build ID and
+`DT_NEEDED` list, plus passed, failed and warning checks.  The release job refuses to publish an APK
+unless the report from the same run says `status: pass` and its backend, commit, version and
+SHA-256 match the APK.
+
+To compare two builds, compare those report fields rather than the workflow's wall-clock time:
+
+- `commit`, `backend`, `android_api`, `ndk_version`, `build_tools_version`
+- `apk_sha256`
+- each `native_libraries[].sha256` and `elf_build_id`
+
+The ELF Build ID identifies the linked binary; it is not a Git commit identity.  The commit is the
+separate `zh-commit` metadata line.
+
+Static APK validation does not prove that the game runs on a physical Android device.  No CI job
+claims otherwise, and the report always records `physical_device_tested: false`.

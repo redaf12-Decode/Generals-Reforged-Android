@@ -333,6 +333,48 @@ static void Test_Usage_Hint_And_Upload_Failure()
         resources.Collect_Dead();
 }
 
+static void Test_Identical_Dynamic_Upload()
+{
+        GlesApi api = Make_Api();
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(32, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        check(buffer != NULL, "a dynamic buffer for the identical-content test was made");
+        if (buffer == NULL) {
+                return;
+        }
+
+        Fill(*buffer, 0, 0, 0x77);
+        const GLuint name = Upload(resources, *buffer, GL_STREAM_DRAW);
+        check(name != 0, "the dynamic buffer's first image uploaded");
+
+        WholeUploads = SubUploads = 0;
+        Fill(*buffer, 0, 0, 0x77);
+        check(Upload(resources, *buffer, GL_STREAM_DRAW) == name,
+                "a whole rewrite of the same bytes reuses the buffer");
+        check(WholeUploads == 0 && SubUploads == 0,
+                "a whole rewrite of the same bytes issues no GL store");
+
+        WholeUploads = SubUploads = 0;
+        Fill(*buffer, 4, 4, 0x77);
+        check(Upload(resources, *buffer, GL_STREAM_DRAW) == name,
+                "a partial rewrite of the same bytes reuses the buffer");
+        check(WholeUploads == 0 && SubUploads == 0,
+                "a partial rewrite of the same bytes issues no GL store");
+
+        WholeUploads = SubUploads = 0;
+        Fill(*buffer, 4, 4, 0x88);
+        check(Upload(resources, *buffer, GL_STREAM_DRAW) == name,
+                "a changed partial rewrite reuses the buffer");
+        check(WholeUploads == 0 && SubUploads == 1,
+                "a changed partial rewrite still reaches the driver");
+        check(Bytes_Are(Stores[name], 4, 8, 0x88) && Bytes_Are(Stores[name], 0, 4, 0x77),
+                "the changed range is written and the rest is untouched");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
 static void Test_Upload_Sizes()
 {
         std::string refusal;
@@ -578,6 +620,7 @@ int main()
         Test_Ranges();
         Test_Partial_Update_Preserves_Untouched_Bytes();
         Test_Usage_Hint_And_Upload_Failure();
+        Test_Identical_Dynamic_Upload();
         Test_Upload_Sizes();
         Test_GenBuffers_Failure();
         Test_Store_And_Update_Failure();

@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -70,6 +72,19 @@ internal fun PrimaryActionButton(
     busy: Boolean = false,
     icon: ImageVector? = null,
 ) {
+    if (LocalThemeStyle.current == ThemeStyle.LIQUID_GLASS) {
+        GlassActionButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            busy = busy,
+            icon = icon,
+            primary = true,
+        )
+        return
+    }
+
     val progressDescription = stringResource(R.string.action_in_progress)
     Button(
         onClick = onClick,
@@ -135,6 +150,17 @@ internal fun SecondaryActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
+    if (LocalThemeStyle.current == ThemeStyle.LIQUID_GLASS) {
+        GlassActionButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            primary = false,
+        )
+        return
+    }
+
     OutlinedButton(
         onClick = onClick,
         modifier = modifier

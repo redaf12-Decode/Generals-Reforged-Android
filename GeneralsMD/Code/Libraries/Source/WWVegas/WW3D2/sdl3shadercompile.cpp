@@ -293,6 +293,12 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         // No Vulkan-specific layout qualifiers: GLSL ES 3.10 has no binding decorations, and the
         // device binds blocks and samplers by name.
         spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_GLSL_VULKAN_SEMANTICS, SPVC_FALSE);
+        // D3D9's projection and the engine's HLSL write clip z in [0,1]; GLSL clips and maps depth
+        // over [-1,1].  SPIRV-Cross's fixup inserts "gl_Position.z = 2*z - w" in the vertex stage,
+        // so engine shaders and the fixed-function generator share one depth convention.
+        if (vertex_stage) {
+                spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_FIXUP_DEPTH_CONVENTION, SPVC_TRUE);
+        }
         spvc_compiler_install_compiler_options(compiler, options);
         // Separate images and samplers are combined into sampler2D uniforms, which is what GLES
         // binds.

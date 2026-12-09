@@ -973,28 +973,6 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		case GUI_COMMAND_WAYPOINTS:
 			break;
 
-		//---------------------------------------------------------------------------------------------
-		// The touchscreen's mode buttons.  Nothing is sent to the logic: each one latches the same
-		// engine state the Ctrl and Alt keys set, so the order the player issues next is the ordinary
-		// MSG_DO_* one and a replay sees exactly what a mouse player's game sends.
-		case GUI_COMMAND_GX_FORCE_ATTACK:
-		{
-			TheInGameUI->setForceAttackMode( !TheInGameUI->isInForceAttackMode() );
-			break;
-		}
-
-		case GUI_COMMAND_GX_WAYPOINT:
-		{
-			TheInGameUI->setWaypointMode( !TheInGameUI->isInWaypointMode() );
-			break;
-		}
-
-		case GUI_COMMAND_GX_BUILDER_PAGE:
-		{
-			toggleOrderPage();
-			break;
-		}
-
 		//-------------------------------------------------------------------------------------------------
 		case GUI_COMMAND_EXIT_CONTAINER:
 		{
@@ -1050,31 +1028,17 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		//---------------------------------------------------------------------------------------------
 		case GUI_COMMAND_EVACUATE:
 		{
-			// A vehicle transport asks where: Command_EvacuateAt's cursor takes the spot, and the
-			// transport drives or flies there and unloads (AIGroup::groupEvacuate).  Alt held, here or
-			// with the button's key (HotKeyTranslator), empties it where it stands, as a building does
-			const CommandButton *evacuateAt = TheKeyboard->isAlt() ? NULL : findCommandButton( "Command_EvacuateAt" );
-			if( evacuateAt )
-			{
-				const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
-				for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
-				{
-					const Object *transport = (*it)->getObject();
-					if( transport && AIGroup::unloadsWhereSent( transport ) )
-					{
-						TheInGameUI->setGUICommand( evacuateAt );
-						return CBC_COMMAND_USED;
-					}
-				}
-			}
-
 			// Cancel GUI command mode.
 			TheInGameUI->setGUICommand( NULL );
-			pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
-			// shift: unload where its list ends, after the moves before it
-			if( TheInGameUI->isInWaypointMode() )
-				TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
-			TheMessageStream->appendMessage( GameMessage::MSG_EVACUATE );
+
+			if( BitTest( commandButton->getOptions(), NEED_TARGET_POS ) == FALSE )
+			{
+				pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
+				// shift: unload where its list ends, after the moves before it
+				if( TheInGameUI->isInWaypointMode() )
+					TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
+				TheMessageStream->appendMessage( GameMessage::MSG_EVACUATE );
+			}
 			break;
 		}  // end evacuate
 

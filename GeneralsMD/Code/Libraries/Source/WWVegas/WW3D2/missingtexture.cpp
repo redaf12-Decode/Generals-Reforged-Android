@@ -29,6 +29,13 @@ static unsigned missing_image_width=128;
 static unsigned missing_image_height=128;
 static unsigned missing_image_depth=24;
 
+// A missing texture must not tint what it is blended into.  Retail used semi-transparent magenta
+// (0x7FFF00FF); bound into the terrain's MODULATE stage that zeroes the green channel and paints
+// the ground pink.  White leaves the destination colour alone; the alpha keeps the placeholder
+// recognisable where it is drawn on its own.  The file name is logged by
+// TextureLoadTaskClass::Apply_Missing_Texture as [TEX_MISSING].
+static const unsigned MISSING_TEXTURE_PIXEL = 0x7FFFFFFF;
+
 extern unsigned int missing_image_palette[];
 extern unsigned int missing_image_pixels[];
 
@@ -106,7 +113,7 @@ void MissingTexture::_Init()
 		for (unsigned x=0; x<missing_image_width; x++)
 		{
 			//*buffer++=missing_image_palette[*pixels++];
-			*buffer++=0x7FFF00FF;
+			*buffer++=MISSING_TEXTURE_PIXEL;
 		}
 		buffer=(unsigned*)locked_rect.pBits;
 		buffer+=locked_rect.Pitch/sizeof(unsigned)*y;

@@ -59,7 +59,7 @@ private fun LauncherNoFolderPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -83,7 +83,7 @@ private fun LauncherReadyPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -105,7 +105,7 @@ private fun LauncherIncompletePreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -126,7 +126,7 @@ private fun LauncherPermissionLostPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -147,7 +147,7 @@ private fun LauncherInvalidPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -173,7 +173,7 @@ private fun LauncherLandscapePreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -199,7 +199,7 @@ private fun LauncherTabletPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -227,7 +227,7 @@ private fun LauncherLargeFontPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _ -> },
+            onAppearanceChange = { _, _, _ -> },
         )
     }
 }
@@ -248,7 +248,7 @@ private fun LauncherSettingsPreview() {
                 SettingsPage(
                     appearance = AppearanceMode.DARK,
                     dynamicColor = true,
-                    onAppearanceChange = { _, _ -> },
+                    onAppearanceChange = { _, _, _ -> },
                     language = AppLanguage.ARABIC,
                     onLanguageChange = {},
                     languageEnabled = true,

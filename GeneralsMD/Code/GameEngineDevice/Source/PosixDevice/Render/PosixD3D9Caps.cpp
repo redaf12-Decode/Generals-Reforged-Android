@@ -35,6 +35,9 @@
 #include "PosixDevice9.h"
 #include "PosixD3D9Caps.h"
 #include "PosixResources9.h"
+#ifdef ZH_RENDERER_GLES_ONLY
+#include "GlesTexture.h"
+#endif
 
 #include <string.h>
 
@@ -46,6 +49,9 @@ namespace {
 
 bool isTextureFormat( D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+	return Gles_Texture_Format_Supported( format );
+#else
 	switch (format)
 	{
 		case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_R5G6B5: case D3DFMT_A1R5G5B5: case D3DFMT_A4R4G4B4:
@@ -55,11 +61,16 @@ bool isTextureFormat( D3DFORMAT format )
 		default:
 			return false;
 	}
+#endif
 }
 
 bool isRenderTargetFormat( D3DFORMAT format )
 {
+#ifdef ZH_RENDERER_GLES_ONLY
+	return Gles_Target_Format_Supported( format );
+#else
 	return format == D3DFMT_A8R8G8B8 || format == D3DFMT_X8R8G8B8 || format == D3DFMT_R5G6B5;
+#endif
 }
 
 bool isDepthFormat( D3DFORMAT format )

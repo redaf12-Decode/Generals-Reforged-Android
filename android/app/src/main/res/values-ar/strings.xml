@@ -83,6 +83,9 @@
     <string name="appearance_dark">داكن</string>
     <string name="appearance_dynamic_color">استخدام ألوان الخلفية</string>
     <string name="appearance_dynamic_color_unavailable">تتطلب ألوان الخلفية أندرويد 12 أو أحدث.</string>
+    <string name="appearance_style_title">نمط الأزرار</string>
+    <string name="appearance_style_standard">قياسي</string>
+    <string name="appearance_style_liquid_glass">زجاج سائل</string>
     <string name="compat_result_summary">ما جرى التحقق منه، وما أبلغ عنه هذا الجهاز.</string>
 
     <string name="compat_label_model">الطراز</string>
@@ -246,8 +249,8 @@
     <string name="help_open">شرح</string>
     <string name="help_close">إغلاق</string>
     <string name="help_game_folder_title">اختيار المجلد</string>
-    <string name="help_appearance_title">ألوان الخلفية</string>
-    <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. عند إيقاف هذا الخيار، أو على جهاز أقدم، يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
+    <string name="help_appearance_title">المظهر</string>
+    <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. ويبدّل نمط الأزرار بين الأزرار الذهبية الصلبة ولمسة زجاج سائل شفافة. عند إيقاف هذا الخيار، أو على جهاز أقدم، يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
     <string name="help_language_title">لغة المشغّل</string>
     <string name="help_language_body">يغيّر لغة المشغّل نفسه ويعيد رسم الشاشة، ويُقفل الخيار أثناء انشغال المشغّل ببدء اللعبة. لا تتغيّر نصوص اللعبة الداخلية لأنها تأتي من تثبيتك.</string>
 

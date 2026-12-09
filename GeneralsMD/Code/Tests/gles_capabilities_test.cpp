@@ -7,6 +7,7 @@
 #include "GlesApi.h"
 #include "GlesApiRequirements.h"
 #include "GlesCapabilities.h"
+#include "GlesDevicePolicy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -243,6 +244,87 @@ int main()
                 const std::string line = Gles_Capability_Line(caps);
                 check(line.find("GLES 3.1") != std::string::npos, "line has the version");
                 check(line.find("base_vertex=yes") != std::string::npos, "line has base vertex");
+        }
+
+        // Device policy: a failed capability query must not expose the base caps as if they were
+        // device facts.  These are the values the old fabricated block returned.
+        {
+                GlesCapabilities caps = GlesCapabilities();
+                GlesCapabilityPolicyResult policy;
+                check(!Gles_Device_Capabilities_Usable(caps, false, policy),
+                        "an invalid capability query is not usable");
+                check(policy.MaxTextureExtent == 0,
+                        "invalid capabilities advertise no texture limit");
+                check(policy.MaxAnisotropy == 1 && !policy.AnisotropicFiltering,
+                        "invalid capabilities advertise no anisotropy");
+                const std::string refusal = Gles_Device_Capability_Refusal("glGetIntegerv failed");
+                check(refusal.find("GLES device initialization refused") == 0,
+                        "the refusal is named and stable");
+                check(refusal.find("glGetIntegerv failed") != std::string::npos,
+                        "the refusal carries the query failure");
+        }
+
+        // Device policy: valid limits are copied; anisotropy is advertised only when the query says
+        // both the extension and a maximum above one are present.
+        {
+                GlesCapabilities caps = GlesCapabilities();
+                caps.MaxTextureSize = 16384;
+                caps.MaxRenderbufferSize = 16384;
+                caps.MaxTextureImageUnits = 16;
+                caps.Anisotropy = false;
+                caps.MaxAnisotropy = 16;
+                GlesCapabilityPolicyResult policy;
+                check(Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "a complete capability block is usable");
+                check(policy.MaxTextureExtent == 16384 && policy.MaxRenderbufferExtent == 16384,
+                        "the queried texture and renderbuffer limits are copied");
+                check(policy.MaxAnisotropy == 1 && !policy.AnisotropicFiltering,
+                        "anisotropy 16 is not advertised without the anisotropy flag");
+                check(policy.MaxTextureStages == 4 && policy.MaxSimultaneousTextures == 4,
+                        "the stage limit is the fixed-function four");
+
+                caps.Anisotropy = true;
+                caps.MaxAnisotropy = 8;
+                check(Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "a complete anisotropic capability block is usable");
+                check(policy.AnisotropicFiltering && policy.MaxAnisotropy == 8,
+                        "anisotropy is advertised only from the queried maximum");
+
+                caps.Anisotropy = true;
+                caps.MaxAnisotropy = 1;
+                check(Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "anisotropy max 1 is still a usable device");
+                check(policy.MaxAnisotropy == 1 && !policy.AnisotropicFiltering,
+                        "anisotropy max 1 is not advertised as anisotropic");
+
+                caps.MaxTextureImageUnits = 2;
+                check(Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "a two-unit device is usable");
+                check(policy.MaxTextureStages == 2 && policy.MaxSimultaneousTextures == 2,
+                        "the stage limit cannot exceed the device's texture units");
+        }
+
+        // Device policy: an unknown mandatory limit is a refusal, not a fabricated value.
+        {
+                GlesCapabilities caps = GlesCapabilities();
+                caps.MaxTextureSize = 0;
+                caps.MaxRenderbufferSize = 16384;
+                caps.MaxTextureImageUnits = 16;
+                GlesCapabilityPolicyResult policy;
+                check(!Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "an unknown texture limit refuses the device");
+                check(policy.MaxTextureExtent == 0,
+                        "an unknown texture limit advertises nothing");
+
+                caps.MaxTextureSize = 16384;
+                caps.MaxRenderbufferSize = 0;
+                check(!Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "an unknown renderbuffer limit refuses the device");
+
+                caps.MaxRenderbufferSize = 16384;
+                caps.MaxTextureImageUnits = 0;
+                check(!Gles_Device_Capabilities_Usable(caps, true, policy),
+                        "an unknown texture-unit limit refuses the device");
         }
 
         printf("%s: %d checks, %d failures\n", failures == 0 ? "OK" : "FAILED", checks, failures);

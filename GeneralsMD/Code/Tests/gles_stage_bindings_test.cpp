@@ -202,6 +202,14 @@ int main()
                         "right up to the last unit the sink can hold");
         }
 
+        // --- an engine program's empty stage reads white, not the unbound unit's black --------------
+        {
+                check(Gles_Sampled_Texture(0, 77) == 77,
+                        "an empty sampled stage uses the opaque-white fallback");
+                check(Gles_Sampled_Texture(42, 77) == 42,
+                        "a bound sampled stage keeps its own texture");
+        }
+
         printf("%s %d checks passed\n", failures == 0 ? "OK" : "FAILED", checks);
         return failures == 0 ? 0 : 1;
 }

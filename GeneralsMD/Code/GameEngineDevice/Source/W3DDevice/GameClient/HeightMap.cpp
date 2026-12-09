@@ -1402,7 +1402,7 @@ void HeightMapRenderObjClass::adjustTerrainLOD(Int adj)
 									break;
 	}
 	if (m_map==NULL) return;
-	m_map->setDrawOrg(m_map->getDrawOrgX(), m_map->getDrawOrgX());
+	m_map->setDrawOrg(m_map->getDrawOrgX(), m_map->getDrawOrgY());
 	if (m_shroud)
 		m_shroud->reset();	//need reset here since initHeightData will load new shroud.
 	this->initHeightData(m_map->getDrawWidth(), 
@@ -1453,10 +1453,37 @@ void HeightMapRenderObjClass::reset(void)
 //=============================================================================
 void HeightMapRenderObjClass::oversizeTerrain(Int tilesToOversize)
 {
-	// Nothing left to widen: WorldHeightMap now draws the whole map on every map, so the 129x129
-	// window this used to push out to 129+32n no longer exists.  Running the old arithmetic
-	// anyway set the draw size to 161..257 vertices, which on any map bigger than that took
-	// terrain away from the script that asked for more of it.
+	// The script action asks for NORMAL_DRAW_WIDTH+32n terrain around the camera, usually for a
+	// cinematic.  Take the larger of that and the current window: the window may already be bigger
+	// because updateCenter followed a zoomed-out camera, and retail arithmetic would then take
+	// terrain away from the script that asked for more.  Idempotent, unlike growing by 32n each call.
+	if (!m_map || tilesToOversize <= 0 || tilesToOversize >= 5) {
+		return;
+	}
+
+	Int width = max(m_map->getDrawWidth(), WorldHeightMap::NORMAL_DRAW_WIDTH + 32*tilesToOversize);
+	Int height = max(m_map->getDrawHeight(), WorldHeightMap::NORMAL_DRAW_HEIGHT + 32*tilesToOversize);
+	if (width > m_map->getXExtent()) width = m_map->getXExtent();
+	if (height > m_map->getYExtent()) height = m_map->getYExtent();
+	if (width == m_map->getDrawWidth() && height == m_map->getDrawHeight()) {
+		return;
+	}
+
+	const Int dx = (width - m_map->getDrawWidth())/2;
+	const Int dy = (height - m_map->getDrawHeight())/2;
+	m_map->setDrawWidth(width);
+	m_map->setDrawHeight(height);
+	m_map->setDrawOrg(m_map->getDrawOrgX() - dx, m_map->getDrawOrgY() - dy);
+	m_originX = 0;
+	m_originY = 0;
+	if (m_shroud) {
+		m_shroud->reset();
+	}
+	fprintf(stderr, "[GX-TERRAIN-WINDOW] oversize %d -> %dx%d at %d,%d\n",
+		tilesToOversize, m_map->getDrawWidth(), m_map->getDrawHeight(),
+		m_map->getDrawOrgX(), m_map->getDrawOrgY());
+	initHeightData(m_map->getDrawWidth(), m_map->getDrawHeight(), m_map, NULL);
+	m_needFullUpdate = true;
 }
 
 
@@ -1923,6 +1950,23 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 	if (m_needFullUpdate)
   {
 		m_needFullUpdate = false;
+		// The window starts at the map origin.  A full rebuild bakes heights for the window's
+		// current origin, so centre it on what the camera looks at before the rebuild; otherwise
+		// the first frame after a map load (or a device reset) draws the top-left corner of the map.
+		if (m_map && (m_x < m_map->getXExtent() || m_y < m_map->getYExtent())) {
+			const Vector3 cam = camera->Get_Position();
+			const Vector3 forward = -camera->Get_Transform().Get_Z_Vector();
+			Vector3 focus = cam;
+			if (forward.Z < -0.0001f) {
+				const Real distance = (m_minHeight - cam.Z) / forward.Z;
+				if (distance > 0.0f) {
+					focus = cam + forward * distance;
+				}
+			}
+			const Int border = m_map->getBorderSizeInline();
+			m_map->setDrawOrg((Int)(focus.X / MAP_XY_FACTOR) + border - m_x/2,
+				(Int)(focus.Y / MAP_XY_FACTOR) + border - m_y/2);
+		}
 		/* Rebuilding and re-lighting every rendered vertex of the terrain.  This is tens of
 			 milliseconds - a visible stutter - and something as small as one grid cell being lowered
 			 by a building foundation asks for it (W3DTerrainVisual::setRawMapHeight).  Logged with
@@ -1947,10 +1991,6 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 		return; // no need to center. 
 	}
 
-	Int cellOffset = 1;
-	if (HALF_RES_MESH) {
-		cellOffset = 2;
-	}
 	// determine the ray corresponding to the camera and distance to projection plane
 	Matrix3D camera_matrix = camera->Get_Transform();
 	
@@ -1963,19 +2003,13 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 	rayLocation = camera_location; 
 	// determine the location of the screen coordinate in camera-model space
 	const ViewportClass &viewport = camera->Get_Viewport();
-	Int i, j, minHt;
+	Int i, j;
 
-	Real intersectionZ;
-	minHt = m_map->getMaxHeightValue();
-	// row major: getDisplayHeight indexes x + width*y, so y belongs on the outside.  The answer is
-	// a minimum and does not care about the order; the cache does.
-	for (j=0; j<m_y; j++) {
-		for (i=0; i<m_x; i++) {
-			Short cur = m_map->getDisplayHeight(i,j);
-			if (cur<minHt) minHt = cur;
-		}
-	}
-	intersectionZ = (float)minHt;
+	// The ground plane the screen corners are projected onto is the lowest ground the whole map
+	// has, in world units.  Retail used the raw height sample here (0..255) while a vertex's Z is
+	// that sample times MAP_HEIGHT_SCALE, so on ground that sits above zero the plane was too high
+	// and the visible footprint came out too small.  m_minHeight is the map minimum in world units.
+	const Real intersectionZ = m_minHeight;
 //	float aspect = camera->Get_Aspect_Ratio();
 
 	Vector2 min,max;
@@ -2002,6 +2036,12 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 			rayDirection.Normalize();
 			rayDirectionPt = rayLocation+rayDirection;
 
+			// A corner whose ray points at or above the horizon never meets the ground plane;
+			// Find_X_At_Z would divide by (almost) zero and report a position off the map, which
+			// then clamps to the whole map.  Such a corner sees no ground, so leave it out.
+			if (rayDirection.Z >= 0.0f) {
+				continue;
+			}
 			x = Vector3::Find_X_At_Z(intersectionZ, rayLocation, rayDirectionPt);
 			y = Vector3::Find_Y_At_Z(intersectionZ, rayLocation, rayDirectionPt);
 			if (x<minX) minX = x;
@@ -2040,6 +2080,58 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 	}
 	calcVis(frustum, m_map, minX-WIDE_STEP/2, minY-WIDE_STEP/2, maxX+WIDE_STEP/2, maxY+WIDE_STEP/2, limit);
 
+	// The retail 129-cell window was sized for the stock camera ceiling.  This fork zooms out
+	// further, and the screen corners then fall outside the window: no terrain is drawn there, so
+	// the far ground is black.  Grow the window (never shrink it) until it covers the ground the
+	// frustum can see.  Growth reallocates and rebuilds once; the render pass still culls each
+	// 32-cell tile, so the extra window costs memory, not draw calls.
+	if (m_map && (!TheGlobalData || !TheGlobalData->m_stretchTerrain)) {
+		const Int footMinX = (Int)minX;
+		const Int footMaxX = (Int)maxX;
+		const Int footMinY = (Int)minY;
+		const Int footMaxY = (Int)maxY;
+		// calcVis leaves visMax < visMin when no tile is visible; ignore that case.
+		const Bool haveVisible = visMaxX >= visMinX && visMaxY >= visMinY;
+		const Int loX = haveVisible ? min(footMinX, visMinX) : footMinX;
+		const Int hiX = haveVisible ? max(footMaxX, visMaxX) : footMaxX;
+		const Int loY = haveVisible ? min(footMinY, visMinY) : footMinY;
+		const Int hiY = haveVisible ? max(footMaxY, visMaxY) : footMaxY;
+
+		// Cells lo..hi need hi-lo+1 cells, so hi-lo+2 vertices.  Round up to a vertex-buffer
+		// tile so a one-cell jitter does not reallocate.
+		Int needW = hiX - loX + 2 + 2*CENTER_LIMIT;
+		Int needH = hiY - loY + 2 + 2*CENTER_LIMIT;
+		needW = ((needW + VERTEX_BUFFER_TILE_LENGTH - 1) / VERTEX_BUFFER_TILE_LENGTH) * VERTEX_BUFFER_TILE_LENGTH;
+		needH = ((needH + VERTEX_BUFFER_TILE_LENGTH - 1) / VERTEX_BUFFER_TILE_LENGTH) * VERTEX_BUFFER_TILE_LENGTH;
+		if (needW > m_map->getXExtent()) needW = m_map->getXExtent();
+		if (needH > m_map->getYExtent()) needH = m_map->getYExtent();
+
+		if (needW > m_x || needH > m_y) {
+			if (needW < m_x) needW = m_x;
+			if (needH < m_y) needH = m_y;
+			const Int newOrgX = (loX + hiX)/2 - needW/2;
+			const Int newOrgY = (loY + hiY)/2 - needH/2;
+			m_map->setDrawWidth(needW);
+			m_map->setDrawHeight(needH);
+			m_map->setDrawOrg(newOrgX, newOrgY);
+			m_originX = 0;
+			m_originY = 0;
+			const Int oldW = m_x;
+			const Int oldH = m_y;
+			const UnsignedInt growStart = Clock_Milliseconds();
+			initHeightData(m_map->getDrawWidth(), m_map->getDrawHeight(), m_map, pLightsIterator);
+			// initHeightData just rebuilt the new window with this frame's lights; do not ask
+			// updateCenter for a second full rebuild next frame.
+			m_needFullUpdate = false;
+			fprintf(stderr, "[GX-TERRAIN-WINDOW] grow %dx%d at %d,%d (was %dx%d) footprint %d..%d,%d..%d %dms\n",
+				m_map->getDrawWidth(), m_map->getDrawHeight(),
+				m_map->getDrawOrgX(), m_map->getDrawOrgY(), oldW, oldH,
+				loX, hiX, loY, hiY, (Int)(Clock_Milliseconds() - growStart));
+			m_updating = false;
+			return;
+		}
+	}
+
 	if (m_map) {
 		Int newOrgX;
 		if (visMaxX-visMinX > m_x) {
@@ -2062,84 +2154,16 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera , RefRenderObjLis
 			newOrgX &= 0xFFFFFFFE;
 			newOrgY &= 0xFFFFFFFE;
 		}
-		Int deltaX = newOrgX - m_map->getDrawOrgX();
-		Int deltaY = newOrgY - m_map->getDrawOrgY();
-		if (IABS(deltaX) > m_x/2 || IABS(deltaY)>m_x/2) {
+		if (newOrgX != m_map->getDrawOrgX() || newOrgY != m_map->getDrawOrgY()) {
+			// Move the window and rebuild it whole.  The retail ring buffer slid the origin to
+			// rewrite only the strip that scrolled in, but this fork's takeTileBounds and
+			// tileInView read the map at its own place (m_originX == 0): a sliding origin makes
+			// their tile heights and world boxes wrong and culls visible ground.  A 129-cell
+			// window rebuilds in a few milliseconds, and only when the camera moved.
 			m_map->setDrawOrg(newOrgX, newOrgY);
-			m_originY = 0;
 			m_originX = 0;
-			updateBlock(0, 0, m_x-1, m_y-1, m_map, pLightsIterator); 
-			m_updating = false;
-			return;
-		}
-
-		if (abs(deltaX)>CENTER_LIMIT || abs(deltaY)>CENTER_LIMIT) {
-			// The row test was >= where the guard above and the column test below are both >, so a
-			// sideways scroll of exactly CENTER_LIMIT rows also rebuilt the rows - and then took
-			// the early return below and left the columns for the next frame.
-			if (abs(deltaY) > CENTER_LIMIT) {
-				if (m_map->setDrawOrg(m_map->getDrawOrgX(), newOrgY)) {
-					Int minY = 0;
-					Int maxY = 0;
-					deltaY -= newOrgY - m_map->getDrawOrgY(); 
-					m_originY += deltaY;
-					if (m_originY >= m_y-1) m_originY -= m_y-1;
-					if (deltaY<0) {
-						minY = m_originY;
-						maxY = m_originY-deltaY;
-					} else {
-						minY = m_originY - deltaY;
-						maxY = m_originY;
-					}
-					minY-=cellOffset;
-					if (m_originY < 0) m_originY += m_y-1;
-					if (minY<0) {
-						minY += m_y-1;
-						if (minY<0) minY = 0;
-						updateBlock(0, minY, m_x-1, m_y-1, m_map, pLightsIterator);
-						updateBlock(0, 0, m_x-1, maxY, m_map, pLightsIterator);
-					} else {
-						updateBlock(0, minY, m_x-1, maxY, m_map, pLightsIterator);
-					}
-				}
-				// It is much more efficient to update a cople of columns one frame, and then
-				// a couple of rows.  So if we aren't "jumping" to a new view, and have done X
-				// recently, return.
-				if (abs(deltaX) < BIG_JUMP && !m_doXNextTime) {
-					m_updating = false;
-					m_doXNextTime = true;
-					return;	// Only do the y this frame.  Do x next frame.  jba.
-				}
-			}
-			if (abs(deltaX) > CENTER_LIMIT) {
-				m_doXNextTime = false;
-				newOrgX = m_map->getDrawOrgX() + deltaX;
-				if (m_map->setDrawOrg(newOrgX, m_map->getDrawOrgY())) {
-					Int minX = 0;
-					Int maxX = 0;
-					deltaX -= newOrgX - m_map->getDrawOrgX(); 
-					m_originX += deltaX;
-					if (m_originX >= m_x-1) m_originX -= m_x-1;
-					if (deltaX<0) {
-						minX = m_originX;
-						maxX = m_originX-deltaX;
-					} else {
-						minX = m_originX - deltaX;
-						maxX = m_originX;
-					}
-					minX-=cellOffset;
-					maxX+=cellOffset;
-					if (m_originX < 0) m_originX += m_x-1;
-					if (minX<0) {
-						minX += m_x-1;
-						if (minX<0) minX = 0;
-						updateBlock(minX,0,m_x-1, m_y-1, m_map, pLightsIterator);
-						updateBlock(0,0,maxX, m_y-1, m_map, pLightsIterator);
-					} else {
-						updateBlock(minX,0,maxX, m_y-1, m_map, pLightsIterator);
-					}
-				}
-			} 
+			m_originY = 0;
+			updateBlock(0, 0, m_x-1, m_y-1, m_map, pLightsIterator);
 		}
 	}
 	m_updating = false;
@@ -2321,6 +2345,29 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
  
  		//Find number of passes required to render current shader
  		devicePasses=W3DShaderManager::getShaderPasses(st);
+		// Say once per change which terrain shader runs and whether its cloud texture is there, so a
+		// log tells "never asked for" from "asked for and drawn wrong".
+		{
+			// One line per terrain shader per session.  The ground and reflection passes
+			// alternate shader 4 and 1 every frame, so a "changed since last time" test wrote
+			// 3074 lines in a two-minute run; logcat I/O at that rate is a real part of the
+			// GLES frame time.
+			static unsigned s_loggedShaders = 0;
+			const Int shaderId = (Int)st;
+			if (drawGround && shaderId >= 0 && shaderId < 32
+					&& (s_loggedShaders & (1u << shaderId)) == 0)
+			{
+				s_loggedShaders |= 1u << shaderId;
+				fprintf(stderr, "[GX-TERRAIN] shader=%d passes=%d cloudMap=%d lightMap=%d night=%d atlas=%s (%s) cloudTex=%s (%s) noiseTex=%s\n",
+					(Int)st, devicePasses, (Int)TheGlobalData->m_useCloudMap, (Int)TheGlobalData->m_useLightMap,
+					(Int)(TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT),
+					m_stageZeroTexture ? (const char *)m_stageZeroTexture->Get_Texture_Name() : "none",
+					(m_stageZeroTexture && m_stageZeroTexture->Is_Initialized()) ? "loaded" : "not loaded",
+					m_stageTwoTexture ? (const char *)m_stageTwoTexture->Get_Texture_Name() : "none",
+					(m_stageTwoTexture && m_stageTwoTexture->Is_Initialized()) ? "loaded" : "not loaded",
+					m_stageThreeTexture ? (const char *)m_stageThreeTexture->Get_Texture_Name() : "none");
+			}
+		}
  
  		if (m_disableTextures)
  			devicePasses=1;	//force to 1 lighting-only pass
@@ -2552,13 +2599,18 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 	
 	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
 
+	Int drawnTiles = 0;
+	Int culledTiles = 0;
 	for (Int j=0; j<m_numVBTilesY; j++)
 		for (Int i=0; i<m_numVBTilesX; i++)
 		{
 			static int count = 0;
 			count++;
-			if (!tileInView(pCamera->Get_Frustum(), i, j))
+			if (!tileInView(pCamera->Get_Frustum(), i, j)) {
+				++culledTiles;
 				continue;	// a tile the camera cannot see
+			}
+			++drawnTiles;
 			Int numPolys = VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*polysPerCell();
 			Int numVertex = VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*vertsPerCell();
 			if (HALF_RES_MESH) {
@@ -2587,6 +2639,17 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 				DX8Wrapper::Draw_Triangles(	0,numPolys, 0,	numVertex);
 			}
 		}
+	{
+		static bool s_logged = false;
+		if (!s_logged) {
+			s_logged = true;
+			fprintf(stderr, "[GX-TERRAIN-DRAW] tiles drawn=%d culled=%d of %dx%d"
+				" polysPerTile=%d vertsPerTile=%d\n",
+				drawnTiles, culledTiles, m_numVBTilesX, m_numVBTilesY,
+				VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*polysPerCell(),
+				VERTEX_BUFFER_TILE_LENGTH*VERTEX_BUFFER_TILE_LENGTH*vertsPerCell());
+		}
+	}
 }
 
 //=============================================================================

@@ -25,6 +25,7 @@ import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.components.HelpTopic
 import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
+import com.ports.zerohourreforged.ui.theme.ThemeStyle
 
 /**
  * The launcher's Settings page: the preferences the launcher itself owns.
@@ -51,7 +52,8 @@ import com.ports.zerohourreforged.ui.theme.AppearanceMode
 internal fun ColumnScope.SettingsPage(
     appearance: AppearanceMode,
     dynamicColor: Boolean,
-    onAppearanceChange: ((AppearanceMode, Boolean) -> Unit)?,
+    themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
+    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle) -> Unit)? = null,
     language: String,
     onLanguageChange: (String) -> Unit,
     languageEnabled: Boolean,
@@ -90,6 +92,7 @@ internal fun ColumnScope.SettingsPage(
             AppearanceSection(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
+                themeStyle = themeStyle,
                 onAppearanceChange = onAppearanceChange,
             )
         }

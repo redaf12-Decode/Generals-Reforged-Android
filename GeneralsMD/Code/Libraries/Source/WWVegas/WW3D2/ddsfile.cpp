@@ -963,11 +963,30 @@ unsigned DDSFileClass::Get_Pixel(unsigned level,unsigned x,unsigned y) const
 		}
 		break;
 	case WW3D_FORMAT_DXT2:
-		return 0xffffffff;
 	case WW3D_FORMAT_DXT3:
-		return 0xffffffff;
-	case WW3D_FORMAT_DXT4:
-		return 0xffffffff;
+		{
+			const unsigned char* alpha_block=Get_Memory_Pointer(level)+(x/4)*16+((y/4)*(Get_Width(level)/4))*16;
+			const unsigned char* block_memory=alpha_block+8;
+
+			unsigned col0=RGB565_To_ARGB8888(*(unsigned short*)&block_memory[0]);
+			unsigned col1=RGB565_To_ARGB8888(*(unsigned short*)&block_memory[2]);
+			unsigned char line=block_memory[4+(y%4)];
+			line>>=(x%4)*2;
+
+			unsigned col=0;
+			switch (line&3) {
+			case 0: col=col0; break;
+			case 1: col=col1; break;
+			case 2: col=Combine_Colors(col1,col0,85); break;
+			case 3: col=Combine_Colors(col0,col1,85); break;
+			}
+
+			unsigned char alpha_byte=alpha_block[(y%4)*2+((x%4)>>1)];
+			unsigned alpha=((x%4)&1) ? (alpha_byte>>4) : (alpha_byte&0x0f);
+			alpha|=alpha<<4;
+			return (col&0x00ffffff)|(alpha<<24);
+		}
+	case WW3D_FORMAT_DXT4:  // premultiplied-alpha DXT5, same layout
 	case WW3D_FORMAT_DXT5:
 		{
 			const unsigned char* alpha_block=Get_Memory_Pointer(level)+(x/4)*16+((y/4)*(Get_Width(level)/4))*16;
@@ -1141,11 +1160,46 @@ bool DDSFileClass::Get_4x4_Block(
 		}
 		break;
 	case WW3D_FORMAT_DXT2:
-		return false;
 	case WW3D_FORMAT_DXT3:
-		return false;
-	case WW3D_FORMAT_DXT4:
-		return false;
+		{
+			const unsigned char* alpha_block=Get_Memory_Pointer(level)+(source_x/4)*16+((source_y/4)*(Get_Width(level)/4))*16;
+			const unsigned char* block_memory=alpha_block+8;
+
+			unsigned col0=RGB565_To_ARGB8888(*(unsigned short*)&block_memory[0]);
+			unsigned col1=RGB565_To_ARGB8888(*(unsigned short*)&block_memory[2]);
+			if (has_hsv_shift) {
+				Recolor(col0,hsv_shift);
+				Recolor(col1,hsv_shift);
+			}
+
+			bool contains_alpha=false;
+			for (int y=0;y<4;++y) {
+				unsigned char* tmp_dest_ptr=dest_ptr;
+				dest_ptr+=dest_pitch;
+				unsigned char line=block_memory[4+y];
+				for (int x=0;x<4;++x) {
+					unsigned dest_pixel=0;
+					switch (line&3) {
+					case 0: dest_pixel=col0; break;
+					case 1: dest_pixel=col1; break;
+					case 2: dest_pixel=Combine_Colors(col1,col0,85); break;
+					case 3: dest_pixel=Combine_Colors(col0,col1,85); break;
+					}
+					line>>=2;
+
+					unsigned char alpha_byte=alpha_block[y*2+(x>>1)];
+					unsigned alpha=(x&1) ? (alpha_byte>>4) : (alpha_byte&0x0f);
+					alpha|=alpha<<4;
+					if (alpha!=0xff) contains_alpha=true;
+
+					dest_pixel=(dest_pixel&0x00ffffff)|(alpha<<24);
+					BitmapHandlerClass::Write_B8G8R8A8(tmp_dest_ptr,dest_format,dest_pixel);
+					tmp_dest_ptr+=dest_bpp;
+				}
+			}
+			return contains_alpha;
+		}
+	case WW3D_FORMAT_DXT4:  // premultiplied-alpha DXT5, same layout
 	case WW3D_FORMAT_DXT5:
 		{
 			// Init alphas

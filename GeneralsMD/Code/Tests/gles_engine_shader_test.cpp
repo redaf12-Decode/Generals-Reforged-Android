@@ -14,6 +14,7 @@
 
 #include "engineshader.h"
 #include "ffshader.h"
+#include "GlesPixelBlockPolicy.h"
 #include "SdlConstants.h"
 
 #include <cstddef>
@@ -120,8 +121,19 @@ int main(int argc, char **argv)
                                 "the pixel half declares the device's CombinerConstants block");
                         Check(Contains(pixel, "[[vk::location(0)]] float4 Diffuse   : COLOR0;"),
                                 "the pixel diffuse input is at location 0");
+                        Check(Contains(pixel, "[[vk::location(1)]] float4 Specular  : COLOR1;"),
+                                "the pixel specular input is at location 1");
                         Check(Contains(pixel, "[[vk::location(2)]] float2 TexCoord0 : TEXCOORD0;"),
                                 "the pixel coordinate set 0 is at location 2");
+                        // The terrain samples its atlas through sets 0 and 1 and its cloud/noise
+                        // through 2 and 3; the fixed-function vertex writes vTexCoord0..3 at these
+                        // same locations.  A shift here would sample the wrong set.
+                        Check(Contains(pixel, "[[vk::location(3)]] float2 TexCoord1 : TEXCOORD1;"),
+                                "the pixel coordinate set 1 is at location 3");
+                        Check(Contains(pixel, "[[vk::location(4)]] float2 TexCoord2 : TEXCOORD2;"),
+                                "the pixel coordinate set 2 is at location 4");
+                        Check(Contains(pixel, "[[vk::location(5)]] float2 TexCoord3 : TEXCOORD3;"),
+                                "the pixel coordinate set 3 is at location 5");
                         Check(Contains(pixel, "[[vk::location(10)]] float Fog        : FOG;"),
                                 "the pixel fog input is at location 10");
                         Check(!Contains(pixel, ", space"), "no SDL3 register space reaches the GLES text");
@@ -148,6 +160,70 @@ int main(int argc, char **argv)
         Check(offsetof(SdlPixelConstants, FogColour) == 16, "FogColour follows TextureFactor");
         Check(offsetof(SdlPixelConstants, AlphaReference) == 32, "AlphaReference closes the prefix");
         Check(sizeof(SdlPixelConstants) == 48, "the GLES pixel block is three float4s");
+
+        // The fixed-function pixel block may be a prefix of the 48-byte bank, but never longer.
+        // A longer declaration is refused; it must not be truncated to the bank size.
+        {
+                unsigned bytes = 99;
+                std::string refusal;
+                Check(Gles_Fixed_Pixel_Block_Upload(0, sizeof(SdlPixelConstants), bytes, refusal),
+                        "a zero-byte fixed-function block is accepted as no block");
+                Check(bytes == 0 && refusal.empty(), "a zero-byte block uploads nothing");
+
+                bytes = 99;
+                Check(Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants), sizeof(SdlPixelConstants),
+                                bytes, refusal),
+                        "the exact 48-byte fixed-function block is accepted");
+                Check(bytes == sizeof(SdlPixelConstants), "the exact 48-byte block uploads 48 bytes");
+
+                bytes = 99;
+                Check(Gles_Fixed_Pixel_Block_Upload(32, sizeof(SdlPixelConstants), bytes, refusal),
+                        "a smaller fixed-function block is accepted");
+                Check(bytes == 32, "a smaller block uploads its declared size");
+
+                bytes = 99;
+                Check(!Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants) + 16,
+                                sizeof(SdlPixelConstants), bytes, refusal),
+                        "an oversized fixed-function block is refused");
+                Check(bytes == 0, "an oversized block uploads nothing");
+                Check(refusal.find("fixed-function pixel constant block") != std::string::npos,
+                        "the oversized block has a stable named refusal");
+
+                std::string repeated;
+                unsigned repeatedBytes = 99;
+                Check(!Gles_Fixed_Pixel_Block_Upload(sizeof(SdlPixelConstants) + 16,
+                                sizeof(SdlPixelConstants), repeatedBytes, repeated),
+                        "a repeated oversized request is still refused");
+                Check(repeated == refusal && repeatedBytes == 0,
+                        "a repeated oversized request gives the same refusal and no upload");
+        }
+
+        // The engine-pixel path keeps the fixed 48-byte prefix and zero-fills a larger declared
+        // block; a repeat of the same size must not retain stale prefix or tail bytes.
+        {
+                unsigned char prefix[48];
+                std::memset(prefix, 0xAB, sizeof(prefix));
+                std::vector<unsigned char> block;
+                Gles_Engine_Pixel_Block_Fill(block, sizeof(prefix), prefix, sizeof(prefix));
+                Check(block.size() == sizeof(prefix), "the engine pixel block keeps its 48-byte size");
+                Check(block[0] == 0xAB && block[47] == 0xAB, "the engine pixel prefix is copied");
+
+                Gles_Engine_Pixel_Block_Fill(block, 64, prefix, sizeof(prefix));
+                Check(block.size() == 64, "a larger engine pixel block keeps its declared size");
+                Check(block[47] == 0xAB, "the larger engine block copies the fixed prefix");
+                Check(block[48] == 0 && block[63] == 0, "the larger engine block zero-fills its tail");
+
+                std::memset(prefix, 0xCD, sizeof(prefix));
+                Gles_Engine_Pixel_Block_Fill(block, 64, prefix, sizeof(prefix));
+                Check(block[0] == 0xCD && block[47] == 0xCD,
+                        "a same-size repeat refreshes the engine pixel prefix");
+                Check(block[48] == 0 && block[63] == 0,
+                        "a same-size repeat leaves the engine pixel tail zeroed");
+
+                Gles_Engine_Pixel_Block_Fill(block, 32, prefix, sizeof(prefix));
+                Check(block.size() == 32, "a smaller engine pixel block keeps its declared size");
+                Check(block[31] == 0xCD, "a smaller engine block copies only its declared prefix");
+        }
         Check(offsetof(SdlEnginePixelConstants, ShadowFromClip) == 13 * 16,
                 "the extended block keeps the D3D11 shadow offset");
         Check(offsetof(SdlEnginePixelConstants, DrawEffectParameters) == 158 * 16,

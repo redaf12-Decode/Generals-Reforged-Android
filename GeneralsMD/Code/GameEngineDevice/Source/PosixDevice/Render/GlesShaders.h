@@ -39,6 +39,7 @@
 #include "GlesApi.h"
 #include "GlesProgramCache.h"
 #include "GlesProgramText.h"
+#include "GlesShaderFailure.h"
 #include "Platform/RenderTypes.h"
 
 #include <map>
@@ -57,6 +58,10 @@ struct GlesProgram
         GLuint Program = 0;
         std::string Key;
         std::string Refusal;                    // set when Program == 0
+        /// Where the refusal happened and which half it names, so the device reports a classified
+        /// failure rather than parsing the reason text.
+        GlesProgramRefusalPhase RefusalPhase = GLES_PROGRAM_REFUSAL_NONE;
+        GlesShaderStage RefusalStage = GLES_SHADER_STAGE_NONE;
         std::string EngineVertexName;           // "fixed-function" or the EngineShader name
         std::string EnginePixelName;
         int VertexBlock = -1;                   // "VertexPipeline" / "EngineConstants"

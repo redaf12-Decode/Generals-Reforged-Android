@@ -28,6 +28,7 @@
 #define GLESDEVICE9_H
 
 #include "PosixDevice9.h"
+#include "GlesConstantCache.h"
 #include "GlesContext.h"
 #include "GlesMilestones.h"
 #include "GlesProfiler.h"
@@ -37,6 +38,7 @@
 #include "GlesState.h"
 #include "GlesSurfaceCache.h"
 #include "GlesViewport.h"
+#include "SdlConstants.h"
 
 #include <map>
 #include <set>
@@ -77,6 +79,20 @@ public:
                 D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard,
                 IDirect3DSurface9 **surface, void **shared) override;
         RenderResult Gpu_Draw(const DrawCall &call) override;
+        /// Binding is where the engine's shader name is known, so an engine program with no GLES
+        /// transcription is recorded here, before any draw.  The return value is still D3D_OK: the
+        /// engine's DX8CALL discards it, and DX8_ErrorCode asserts on a failure in debug, so an
+        /// error here would not inform the engine - it would abort it.
+        RenderResult SetVertexShader(IDirect3DVertexShader9 *shader) override;
+        RenderResult SetPixelShader(IDirect3DPixelShader9 *shader) override;
+
+        /// The last shader failure this device recorded, and how many distinct ones it has seen.
+        /// The engine's draw result is discarded, so this is the safe place for a test, a debug
+        /// overlay or a future engine integration to read a refusal.
+        const GlesShaderFailure &Last_Shader_Failure() const { return ShaderFailures.Last(); }
+        bool Has_Shader_Failure() const { return ShaderFailures.Has_Failure(); }
+        unsigned Shader_Failure_Count() const { return ShaderFailures.Total(); }
+        unsigned Shader_Failure_Kinds() const { return ShaderFailures.Distinct(); }
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
         RenderResult Present(const RenderRect *source, const RenderRect *dest, RenderWindow override_window,
@@ -124,6 +140,9 @@ private:
         bool Bind_Constants(const GlesProgram &program, bool engine_vertex, bool engine_pixel,
                 const SdlVertexConstants &vertex, const SdlPixelConstants &pixel, std::string &refusal);
         bool Bind_Textures(const GlesProgram &program, std::string &refusal);
+        /// The opaque white D3D9 leaves in a sampled stage the draw left empty.  Made once, on first
+        /// use; a new context makes a new one.
+        GLuint White_Texture(std::string &refusal);
         bool Ensure_Context(std::string &refusal);
         /// The frame the device is building: presents are counted as they are entered, so between
         /// one present and the next the frame under construction is the count plus one.
@@ -193,7 +212,33 @@ private:
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
         GlesStageBindings StageBindings;
+        /// The last resolved answer per stage.  A run of draws that samples the same textures with
+        /// the same sampler states (terrain tiles, road decals) skips the per-stage resolution:
+        /// Resources->Texture, the filter/address translation and the mip plan are not repeated.
+        /// The key carries the texture's lifetime and the sum of every level's write version, so a
+        /// texture that is written or recycled is resolved again.  The table is dropped when the
+        /// GL context is replaced, because the names belong to the old one.
+        struct Stage_Resolution
+        {
+                IDirect3DBaseTexture9 *Texture = NULL;
+                PosixResourceLifetime Lifetime = 0;
+                uint64_t Version = 0;
+                unsigned LevelCount = 0;
+                RenderUInt32 Usage = 0;
+                D3DFORMAT Format = D3DFMT_UNKNOWN;
+                bool EnginePixel = false;
+                RenderUInt32 Sampler[SAMPLER_STATE_COUNT] = {};
+                GLuint Name = 0;
+                bool Filtered = false;
+                unsigned SampledLevels = 0;
+                bool Valid = false;
+        };
+        Stage_Resolution StageResolutions[SAMPLER_COUNT];
+        void Clear_Stage_Resolutions();
         std::set<std::string> UnsupportedSeen;
+        /// The classified shader failures: the dedup key is (status, stage, program), so a draw that
+        /// fails every frame prints once, not once a frame.
+        GlesShaderFailureLog ShaderFailures;
         /// The shader cache's build reporter: names the one program build that cost the most.
         static void Build_Reported(void *user, const char *key, double generate_ms, double translate_ms,
                 double compile_ms, double link_ms);
@@ -206,6 +251,13 @@ private:
         bool Sample_Frame(GLuint target, std::string &text);
         /// A refusal from the draw path: the shared counter, and the first of each reason named once.
         void Refuse(const std::string &reason);
+        /// Records a classified shader failure; the one-line record is printed the first time this
+        /// (status, stage, program) is seen, never per draw.
+        void Record_Shader_Failure(GlesShaderStatus status, GlesShaderStage stage,
+                const std::string &program, const std::string &reason,
+                const std::string &log = std::string());
+        /// Records an engine shader with no GLES transcription at bind time, where its name is known.
+        void Record_Bound_Shader(const void *shader, GlesShaderStage stage);
         /// A D3D9 state combination with no GLES equivalent, named once per session.
         void Report_Unsupported(const char *what);
         /// Drains and reports a GL error at a named site.  The first error of each site is printed;
@@ -339,6 +391,13 @@ private:
         // The constant blocks' last uploaded bytes, so an unchanged draw uploads nothing.
         std::vector<unsigned char> VertexUploaded;
         std::vector<unsigned char> PixelUploaded;
+        /// The last fixed-function constant blocks built, and the state serial they were built
+        /// from.  A terrain pass changes none of the inputs between tiles, so the matrix, light and
+        /// material work happens once instead of once per tile.  The upload byte comparison above
+        /// still decides whether the GPU store changes.
+        SdlVertexConstants CachedVertexConstants;
+        SdlPixelConstants CachedPixelConstants;
+        GlesConstantMemo ConstantMemo;
         /// An engine pixel program declares the whole CombinerConstants block, whose first three
         /// fields are the fixed-function pixel block.  The device fills those and zeroes the rest.
         std::vector<unsigned char> EnginePixelBlock;
@@ -379,6 +438,8 @@ private:
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
         GLuint UpVertexBuffer;
         size_t UpVertexCapacity;
+        // The opaque white a sampled stage the draw left empty would sample as in D3D9.
+        GLuint WhiteTexture;
 
         // A flat-shaded draw's reversed primitive order is uploaded here and drawn as index lists,
         // so the GLES last-vertex flat convention provokes D3D9's first vertex.  Re-used, and reset
@@ -408,6 +469,22 @@ private:
         /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
         bool ReversedPrimitiveOrder;
         unsigned Draws;
+        /// What the session submitted, split by the only categories the device can tell apart
+        /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
+        /// pretransformed UI vertices, and everything else.  This is the draw-category evidence the
+        /// 892-draw session could not provide.
+        unsigned long long TerrainDraws;
+        unsigned long long ModelDraws;
+        unsigned long long WaterDraws;
+        unsigned long long ShadowDraws;
+        unsigned long long UiDraws;
+        /// Session totals for the blocking GPU readback (GetRenderTargetData and the default-target
+        /// read), kept beside the draw counters so the summary can say how much CPU time the
+        /// synchronisation cost.  CPU-observed spans, not GPU time.
+        unsigned long long ReadbackCount;
+        unsigned long long ReadbackBytesTotal;
+        double ReadbackMillisecondsTotal;
+        double ReadbackMaxMilliseconds;
         /// A lost context is reported once, not once per frame, until it is re-created.
         bool LossReported;
         std::map<std::string, unsigned> Refusals;

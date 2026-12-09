@@ -8,6 +8,8 @@
 #include "GlesIndexedDraw.h"
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
+#include "GlesDevicePolicy.h"
+#include "GlesPixelBlockPolicy.h"
 #include "PosixD3D9Caps.h"
 
 #include "PosixImageOps.h"
@@ -144,6 +146,11 @@ const char *PRESENT_PIXEL =
 
 } // namespace
 
+void GlesDevice9::Clear_Stage_Resolutions()
+{
+        memset(StageResolutions, 0, sizeof(StageResolutions));
+}
+
 GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3DPRESENT_PARAMETERS &parameters) :
         PosixDevice9(adapter, window, parameters),
         State(Gl.Api()),
@@ -229,6 +236,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         FrameCpuStart(0.0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
+        WhiteTexture(0),
         FlatIndexBuffer(0),
         RewrittenIndexBuffer(0),
         IndexScanStorage(NULL),
@@ -247,6 +255,15 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
+        TerrainDraws(0),
+        ModelDraws(0),
+        WaterDraws(0),
+        ShadowDraws(0),
+        UiDraws(0),
+        ReadbackCount(0),
+        ReadbackBytesTotal(0),
+        ReadbackMillisecondsTotal(0.0),
+        ReadbackMaxMilliseconds(0.0),
         LossReported(false),
         ContextSerial(0),
         FrameSampleArmed(false),
@@ -256,6 +273,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         DrawableMissingReported(false),
         SessionStart(now_seconds())
 {
+        Clear_Stage_Resolutions();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -522,6 +540,7 @@ GlesDevice9::~GlesDevice9()
                 // The sampler objects are the state cache's, and they die with the context.
                 State.Release_Samplers();
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
+                if (WhiteTexture != 0) api.DeleteTextures(1, &WhiteTexture);
                 if (FlatIndexBuffer != 0) api.DeleteBuffers(1, &FlatIndexBuffer);
                 if (RewrittenIndexBuffer != 0) api.DeleteBuffers(1, &RewrittenIndexBuffer);
                 if (VertexUniformBuffer != 0) api.DeleteBuffers(1, &VertexUniformBuffer);
@@ -540,6 +559,11 @@ GlesDevice9::~GlesDevice9()
                         " presents=%u swaps=%llu\n",
                         Milestones.Requests_Count(), Milestones.Submitted_Count(), Milestones.Refused_Count(),
                         PresentCount, Milestones.Swaps_Count());
+                // The draw-category split the 892-draw capture lacked.  Terrain, models, water,
+                // the sun capture and the interface are counted at the one place every draw passes.
+                fprintf(stderr, "GlesDevice9: GLES session draw categories terrain=%llu model=%llu"
+                        " water=%llu shadow=%llu ui=%llu\n",
+                        TerrainDraws, ModelDraws, WaterDraws, ShadowDraws, UiDraws);
                 // What the program cache cost over the run: the lookups it answered from the table,
                 // the probes a collision cost, and the slots it needed for the programs that exist.
                 fprintf(stderr, "GlesDevice9: GLES session programs built=%u refused=%u, cache %u/%u lookups"
@@ -559,6 +583,12 @@ GlesDevice9::~GlesDevice9()
                 fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
                         " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
                         CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                // The blocking readback: GetRenderTargetData and the default-target read call
+                // glReadPixels, which stalls the GPU.  The count and the CPU span are what the
+                // frame-time spikes can be checked against; this is not GPU time.
+                fprintf(stderr, "GlesDevice9: GLES session readbacks=%llu bytes=%llu cpu=%.1f ms max=%.1f ms"
+                        " (blocking glReadPixels; CPU-observed)\n",
+                        ReadbackCount, ReadbackBytesTotal, ReadbackMillisecondsTotal, ReadbackMaxMilliseconds);
                 // The totals above answer "how much", never "was it the loop or the loading": a
                 // session that spent its time in one map load and one that ran slowly throughout
                 // produce the same average.  The last frames' own times separate them.
@@ -584,6 +614,14 @@ RenderResult GlesDevice9::Gles_Create_Frame()
         const bool vsync = Parameters.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE;
         if (!Gl.Create(reinterpret_cast<SDL_Window *>(Window), vsync, error, sizeof(error))) {
                 fprintf(stderr, "GlesDevice9: %s\n", error);
+                return D3DERR_NOTAVAILABLE;
+        }
+        GlesCapabilityPolicyResult policy;
+        if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                const std::string refusal = Gles_Device_Capability_Refusal(Gl.CapabilityRefusal());
+                fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
+                GLES_RUN_STAGE("GLES_DEVICE", refusal.c_str());
+                Gl.Destroy();
                 return D3DERR_NOTAVAILABLE;
         }
         // A new context knows nothing: the cache is told so before anything is bound through it.
@@ -620,11 +658,12 @@ void GlesDevice9::Apply_Context_Capabilities()
         if (Resources == NULL) {
                 return;
         }
-        if (Gl.CapabilitiesValid()) {
+        GlesCapabilityPolicyResult policy;
+        if (Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
                 const GlesCapabilities &caps = Gl.Capabilities();
-                Resources->Set_Capabilities(caps.S3TC, caps.Anisotropy, caps.MaxAnisotropy, caps.BorderClamp,
-                        caps.MaxTextureSize > 0 ? (unsigned)caps.MaxTextureSize : 0,
-                        caps.MaxRenderbufferSize > 0 ? (unsigned)caps.MaxRenderbufferSize : 0);
+                Resources->Set_Capabilities(caps.S3TC, policy.AnisotropicFiltering,
+                        (GLint)policy.MaxAnisotropy, caps.BorderClamp, policy.MaxTextureExtent,
+                        policy.MaxRenderbufferExtent);
         }
         State.Set_Anisotropic_Supported(Resources->Anisotropic_Textures());
         State.Set_Border_Clamp_Supported(Resources->Border_Clamp_Textures());
@@ -633,43 +672,47 @@ void GlesDevice9::Apply_Context_Capabilities()
 RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
 {
         RenderResult result = PosixDevice9::GetDeviceCaps(caps);
-        if (result != D3D_OK || caps == NULL || !Gl.CapabilitiesValid()) {
+        if (result != D3D_OK || caps == NULL) {
                 return result;
         }
-        const GlesCapabilities &actual = Gl.Capabilities();
-        if (actual.MaxTextureSize > 0) {
-                caps->MaxTextureWidth = (RenderUInt32)actual.MaxTextureSize;
-                caps->MaxTextureHeight = (RenderUInt32)actual.MaxTextureSize;
-                caps->MaxTextureRepeat = (RenderUInt32)actual.MaxTextureSize;
+        const unsigned baseStages = caps->MaxTextureBlendStages;
+        const unsigned baseTextures = caps->MaxSimultaneousTextures;
+        GlesCapabilityPolicyResult policy;
+        if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                // The base caps carry 8192 and anisotropy 16.  On a failed query those are guesses,
+                // not device facts, so no caller may see them.
+                *caps = D3DCAPS9();
+                return D3DERR_NOTAVAILABLE;
         }
+        caps->MaxTextureWidth = policy.MaxTextureExtent;
+        caps->MaxTextureHeight = policy.MaxTextureExtent;
+        caps->MaxTextureRepeat = policy.MaxTextureExtent;
         // The GLES stage binder samples 2D textures only; the CPU cube/volume containers cannot be
         // attached to a stage, so the device must not claim them.
         caps->TextureCaps &= ~D3DPTEXTURECAPS_CUBEMAP;
         caps->CubeTextureFilterCaps = 0;
         caps->MaxVolumeExtent = 0;
-        caps->MaxAnisotropy = (actual.Anisotropy && actual.MaxAnisotropy > 1)
-                ? (RenderUInt32)actual.MaxAnisotropy : 1;
-        if (caps->MaxAnisotropy <= 1) {
+        caps->MaxAnisotropy = policy.MaxAnisotropy;
+        if (!policy.AnisotropicFiltering) {
                 caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
                         | D3DPTFILTERCAPS_MAGFANISOTROPIC);
         }
-        if (actual.MaxTextureImageUnits > 0) {
-                if (caps->MaxTextureBlendStages > (RenderUInt32)actual.MaxTextureImageUnits) {
-                        caps->MaxTextureBlendStages = (RenderUInt32)actual.MaxTextureImageUnits;
-                }
-                if (caps->MaxSimultaneousTextures > (RenderUInt32)actual.MaxTextureImageUnits) {
-                        caps->MaxSimultaneousTextures = (RenderUInt32)actual.MaxTextureImageUnits;
-                }
-        }
+        caps->MaxTextureBlendStages = baseStages < policy.MaxTextureStages
+                ? baseStages : policy.MaxTextureStages;
+        caps->MaxSimultaneousTextures = baseTextures < policy.MaxSimultaneousTextures
+                ? baseTextures : policy.MaxSimultaneousTextures;
         return result;
 }
 
 RenderResult GlesDevice9::CreateTexture(unsigned int width, unsigned int height, unsigned int levels,
         RenderUInt32 usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture9 **texture, void **shared)
 {
-        if (Gl.CapabilitiesValid() && texture != NULL) {
-                const int limit = Gl.Capabilities().MaxTextureSize;
-                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+        if (texture != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxTextureExtent || height > policy.MaxTextureExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }
@@ -680,11 +723,13 @@ RenderResult GlesDevice9::CreateRenderTarget(unsigned int width, unsigned int he
         D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int lockable, IDirect3DSurface9 **surface,
         void **shared)
 {
-        if (Gl.CapabilitiesValid() && surface != NULL) {
-                const int limit = Gl.Capabilities().MaxTextureSize;
-                const int rbLimit = Gl.Capabilities().MaxRenderbufferSize;
-                if ((limit > 0 && (width > (unsigned)limit || height > (unsigned)limit))
-                        || (rbLimit > 0 && (width > (unsigned)rbLimit || height > (unsigned)rbLimit))) {
+        if (surface != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxTextureExtent || height > policy.MaxTextureExtent
+                        || width > policy.MaxRenderbufferExtent || height > policy.MaxRenderbufferExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }
@@ -696,9 +741,12 @@ RenderResult GlesDevice9::CreateDepthStencilSurface(unsigned int width, unsigned
         D3DMULTISAMPLE_TYPE multisample, RenderUInt32 quality, int discard, IDirect3DSurface9 **surface,
         void **shared)
 {
-        if (Gl.CapabilitiesValid() && surface != NULL) {
-                const int limit = Gl.Capabilities().MaxRenderbufferSize;
-                if (limit > 0 && (width > (unsigned)limit || height > (unsigned)limit)) {
+        if (surface != NULL) {
+                GlesCapabilityPolicyResult policy;
+                if (!Gles_Device_Capabilities_Usable(Gl.Capabilities(), Gl.CapabilitiesValid(), policy)) {
+                        return D3DERR_NOTAVAILABLE;
+                }
+                if (width > policy.MaxRenderbufferExtent || height > policy.MaxRenderbufferExtent) {
                         return D3DERR_INVALIDCALL;
                 }
         }
@@ -783,6 +831,7 @@ bool GlesDevice9::Make_Constant_Buffers()
         };
         // A retry after a failed creation must not adopt a name from the failed attempt.
         release();
+        ConstantMemo.Invalidate();
         VertexUploadedValid = false;
         PixelUploadedValid = false;
         VertexReferenced = false;
@@ -1035,6 +1084,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         UpReferenced = false;
         UpVertexBuffer = 0;
         UpVertexCapacity = 0;
+        WhiteTexture = 0;
         VertexUniformBuffer = PixelUniformBuffer = 0;
         FlatIndexBuffer = 0;
         RewrittenIndexBuffer = 0;
@@ -1948,18 +1998,18 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
                         // The GLES engine-pixel HLSL declares only the fixed CombinerConstants
                         // prefix.  Keep the zero fill so a driver that reports a larger block still
                         // gets a complete upload, and never substitute the raw c0..c95 bank, whose
-                        // layout is unrelated to this block.  The tail is only ever written as zero,
-                        // so re-zeroing an unchanged-size block every draw is wasted work.
-                        if (EnginePixelBlock.size() != program.PixelBlockBytes) {
-                                EnginePixelBlock.assign(program.PixelBlockBytes, 0);
-                        }
-                        const size_t copy = sizeof(SdlPixelConstants) < EnginePixelBlock.size()
-                                ? sizeof(SdlPixelConstants) : EnginePixelBlock.size();
-                        memcpy(&EnginePixelBlock[0], &pixel, copy);
+                        // layout is unrelated to this block.
+                        Gles_Engine_Pixel_Block_Fill(EnginePixelBlock, program.PixelBlockBytes, &pixel,
+                                (unsigned)sizeof(SdlPixelConstants));
                         data = &EnginePixelBlock[0];
                         bytes = EnginePixelBlock.size();
-                } else if (program.PixelBlockBytes < bytes) {
-                        bytes = program.PixelBlockBytes;
+                } else {
+                        unsigned declaredBytes = 0;
+                        if (!Gles_Fixed_Pixel_Block_Upload(program.PixelBlockBytes,
+                                        (unsigned)sizeof(SdlPixelConstants), declaredBytes, refusal)) {
+                                return false;
+                        }
+                        bytes = declaredBytes;
                 }
                 if (!Upload_Constants(PixelUniformBuffer, 1, data, bytes, PixelUploaded, PixelUploadedValid,
                                 PixelReferenced, refusal)) {
@@ -1994,8 +2044,41 @@ struct Device_Texture_Units : GlesTextureUnits
 
 } // namespace
 
+GLuint GlesDevice9::White_Texture(std::string &refusal)
+{
+        if (WhiteTexture != 0) {
+                return WhiteTexture;
+        }
+        GlesApi &api = Gl.Api();
+        api.GenTextures(1, &WhiteTexture);
+        if (WhiteTexture == 0) {
+                refusal = "the driver did not create the white fallback texture";
+                return 0;
+        }
+        State.BindTexture2D(0, WhiteTexture);
+        static const unsigned char white[4] = { 255, 255, 255, 255 };
+        api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        State.Texture_Object_Parameters(WhiteTexture, GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE,
+                GL_CLAMP_TO_EDGE);
+        return WhiteTexture;
+}
+
 bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal)
 {
+        // An engine pixel program samples every stage its text names; a stage the draw leaves empty
+        // must read D3D9's opaque white, not the black an unbound GLES unit returns.
+        const bool enginePixel = !program.EnginePixelName.empty()
+                && program.EnginePixelName != "fixed-function";
+        GLuint white = 0;
+        if (enginePixel) {
+                std::string whiteRefusal;
+                white = White_Texture(whiteRefusal);
+                if (white == 0) {
+                        refusal = "the white fallback for an empty sampled stage: " + whiteRefusal;
+                        return false;
+                }
+        }
         // Phase A: resolve every active stage.  Resolving a stage can create and upload a texture, and
         // an upload binds its own texture to unit 0 to write into it - which is why the units are not
         // bound until every stage has been resolved.  Binding here was the bug: the last stage that
@@ -2008,10 +2091,36 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         continue;
                 }
                 IDirect3DBaseTexture9 *texture = Textures[stage];
+                // A run of draws that samples the same texture with the same sampler state reuses
+                // only the GL name.  The sampler translation below is rebuilt every draw, so a
+                // cached stage can never carry a stale translated filter or address mode.
+                Stage_Resolution &cached = StageResolutions[stage];
+                bool cacheHit = false;
                 GLuint name = 0;
                 bool filtered = false;
                 unsigned sampledLevels = 0;
-                if (texture != NULL) {
+                if (cached.Valid && cached.Texture == texture && cached.EnginePixel == enginePixel
+                                && memcmp(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler)) == 0) {
+                        bool stale = false;
+                        if (texture != NULL) {
+                                PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                                uint64_t version = 0;
+                                const unsigned levels = posix->levelCount();
+                                for (unsigned level = 0; level < levels; ++level) {
+                                        version += posix->level(level).version();
+                                }
+                                stale = cached.Lifetime != posix->lifetime() || cached.Version != version
+                                                || cached.LevelCount != levels || cached.Usage != posix->usage()
+                                                || cached.Format != posix->format();
+                        }
+                        if (!stale) {
+                                cacheHit = true;
+                                name = cached.Name;
+                                filtered = cached.Filtered;
+                                sampledLevels = cached.SampledLevels;
+                        }
+                }
+                if (!cacheHit && texture != NULL) {
                         if (texture->GetType() != D3DRTYPE_TEXTURE) {
                                 refusal = "a cube or volume texture on a 2D GLES stage";
                                 return false;
@@ -2094,6 +2203,39 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         maxMipLevel = sampledLevels - 1;
                 }
                 parameters.MinLod = (GLfloat)maxMipLevel;
+                if (enginePixel && name == 0) {
+                        Report_Unsupported("a sampled texture stage with no texture (D3D9 samples "
+                                "opaque white)");
+                }
+                name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
+                if (!cacheHit) {
+                        cached.Texture = texture;
+                        cached.EnginePixel = enginePixel;
+                        memcpy(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler));
+                        cached.Name = name;
+                        cached.Filtered = filtered;
+                        cached.SampledLevels = sampledLevels;
+                        cached.Valid = true;
+                        if (texture != NULL) {
+                                PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                                uint64_t version = 0;
+                                const unsigned levels = posix->levelCount();
+                                for (unsigned level = 0; level < levels; ++level) {
+                                        version += posix->level(level).version();
+                                }
+                                cached.Lifetime = posix->lifetime();
+                                cached.Version = version;
+                                cached.LevelCount = levels;
+                                cached.Usage = posix->usage();
+                                cached.Format = posix->format();
+                        } else {
+                                cached.Lifetime = 0;
+                                cached.Version = 0;
+                                cached.LevelCount = 0;
+                                cached.Usage = 0;
+                                cached.Format = D3DFMT_UNKNOWN;
+                        }
+                }
                 StageBindings.Set((GLint)stage, name, parameters);
         }
         // Phase B: the units, now that nothing can upload over them.
@@ -2112,6 +2254,7 @@ void GlesDevice9::Milestone(const GlesMilestone &line)
 void GlesDevice9::Report_Context_Ready(const char *how)
 {
         ++ContextSerial;
+        Clear_Stage_Resolutions();
         // The context number is part of the line: a recovery is the second or later one, and a
         // renderer that lost its context must not be read as a start that never had one.
         Gles_Log("GlesDevice9: GLES_CONTEXT_READY context=%u frame=%llu how=%s renderer=%s version=%s "
@@ -2135,6 +2278,50 @@ void GlesDevice9::Refuse(const std::string &reason)
         if (Milestones.Refusal(reason, Current_Frame(), Milestones.Counters(), &line)) {
                 Milestone(line);
         }
+}
+
+void GlesDevice9::Record_Shader_Failure(GlesShaderStatus status, GlesShaderStage stage,
+        const std::string &program, const std::string &reason, const std::string &log)
+{
+        GlesShaderFailure failure;
+        failure.Status = status;
+        failure.Stage = stage;
+        failure.Program = program;
+        failure.Reason = reason;
+        failure.Log = log;
+        // The record is kept either way; only the first of each distinct failure is printed, so a
+        // draw refused every frame costs one line, not one a frame.
+        if (ShaderFailures.Record(failure)) {
+                const std::string line = Gles_Shader_Failure_Line(failure);
+                Gles_Log("%s\n", line.c_str());
+        }
+}
+
+void GlesDevice9::Record_Bound_Shader(const void *shader, GlesShaderStage stage)
+{
+        if (shader == NULL) {
+                return;
+        }
+        const std::string name = Engine_Name_Of(shader);
+        if (EngineShader_From_File(name.c_str()) == ENGINE_SHADER_NONE) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, stage,
+                        name.empty() ? std::string("unnamed engine shader") : name,
+                        "no GLES transcription for this engine shader");
+        }
+}
+
+RenderResult GlesDevice9::SetVertexShader(IDirect3DVertexShader9 *shader)
+{
+        const RenderResult result = PosixDevice9::SetVertexShader(shader);
+        Record_Bound_Shader(shader, GLES_SHADER_STAGE_VERTEX);
+        return result;
+}
+
+RenderResult GlesDevice9::SetPixelShader(IDirect3DPixelShader9 *shader)
+{
+        const RenderResult result = PosixDevice9::SetPixelShader(shader);
+        Record_Bound_Shader(shader, GLES_SHADER_STAGE_PIXEL);
+        return result;
 }
 
 void GlesDevice9::Report_Unsupported(const char *what)
@@ -2297,14 +2484,21 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         int vertexEngine = ENGINE_SHADER_NONE, pixelEngine = ENGINE_SHADER_NONE;
         if (VertexShader != NULL && !Engine_Program_Of(VertexShader, "vertex", vertexEngine)) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_VERTEX,
+                        Engine_Name_Of(VertexShader), "a vertex shader with no GLES transcription");
                 Refuse("the shader: a vertex shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (PixelShader != NULL && !Engine_Program_Of(PixelShader, "pixel", pixelEngine)) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_PIXEL,
+                        Engine_Name_Of(PixelShader), "a pixel shader with no GLES transcription");
                 Refuse("the shader: a pixel shader with no GLES transcription");
                 return D3DERR_NOTAVAILABLE;
         }
         if (vertexEngine != ENGINE_SHADER_NONE && pixelEngine != ENGINE_SHADER_NONE) {
+                Record_Shader_Failure(GLES_SHADER_ENGINE_UNSUPPORTED, GLES_SHADER_STAGE_BOTH,
+                        Engine_Name_Of(VertexShader) + "|" + Engine_Name_Of(PixelShader),
+                        "an engine vertex program with an engine pixel program");
                 Refuse("the shader: an engine vertex program with an engine pixel program");
                 return D3DERR_NOTAVAILABLE;
         }
@@ -2351,7 +2545,29 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
         if (program.Program == 0) {
-                Refuse("the shader: " + program.Refusal);
+                GlesShaderStatus status = Gles_Shader_Status(program.RefusalPhase, engineVertex, enginePixel);
+                if (!Gles_Shader_Status_Is_Failure(status)) {
+                        // A program with no GL id is a refusal whatever its phase says; never let it
+                        // read as the normal Fixed Function path.
+                        status = GLES_SHADER_DRAW_REJECTED_SHADER_FAILURE;
+                }
+                const GlesShaderStage stage = program.RefusalStage != GLES_SHADER_STAGE_NONE
+                        ? program.RefusalStage
+                        : (engineVertex && enginePixel ? GLES_SHADER_STAGE_BOTH
+                                : engineVertex ? GLES_SHADER_STAGE_VERTEX
+                                : enginePixel ? GLES_SHADER_STAGE_PIXEL : GLES_SHADER_STAGE_NONE);
+                Record_Shader_Failure(status, stage,
+                        Gles_Shader_Program_Id(program.EngineVertexName, program.EnginePixelName, program.Key),
+                        program.Refusal);
+                // A failed engine program is not an unbound one.  Replacing it with the
+                // fixed-function program is allowed only with a proof that the two are equivalent for
+                // this draw; no engine program has one, so the gate refuses and the draw is not drawn.
+                std::string reason = std::string("the shader: ") + Gles_Shader_Status_Name(status);
+                if ((engineVertex || enginePixel)
+                        && Gles_Shader_Fallback_Decision(true, false) == GLES_SHADER_FALLBACK_REFUSED) {
+                        reason += " (no proven fixed-function equivalent)";
+                }
+                Refuse(reason);
                 return D3DERR_NOTAVAILABLE;
         }
         // The linked program says which blocks it actually reads.  An engine vertex program reads
@@ -2362,9 +2578,26 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 && program.VertexBlock >= 0 && program.VertexBlockBytes > 0;
         const bool buildPixelConstants = program.PixelBlock >= 0 && program.PixelBlockBytes > 0;
         if (buildVertexConstants || buildPixelConstants) {
-                Build_Constants(vertexConstants, pixelConstants, false,
-                        buildVertexConstants, buildPixelConstants);
-                ++FrameWork.UniformBuilds;
+                // The terrain's tiles share a transform, a material, lights, fog and a viewport.
+                // The serial says whether any setter that feeds Build_Constants ran since the last
+                // build; when none did, the matrices and light packing are already in the memo.
+                const unsigned serial = Constants_Serial();
+                const bool buildVertex = buildVertexConstants && ConstantMemo.Needs_Vertex(serial);
+                const bool buildPixel = buildPixelConstants && ConstantMemo.Needs_Pixel(serial);
+                if (buildVertex || buildPixel) {
+                        Build_Constants(CachedVertexConstants, CachedPixelConstants, false,
+                                buildVertex, buildPixel);
+                        ConstantMemo.Built(buildVertex, buildPixel, serial);
+                        ++FrameWork.UniformBuilds;
+                } else {
+                        ++FrameWork.ConstantBuildSkips;
+                }
+                if (buildVertexConstants) {
+                        vertexConstants = CachedVertexConstants;
+                }
+                if (buildPixelConstants) {
+                        pixelConstants = CachedPixelConstants;
+                }
         } else {
                 ++FrameWork.UniformBuildSkips;
         }
@@ -2748,6 +2981,28 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++Draws;
         ++DrawsRecorded;
         ++FrameWork.Draws;
+        {
+                // The session summary's 892 draws could not be split; this is the split.  The
+                // terrain FVFs are the ones HeightMap uses (with and without normals), the water
+                // keys name the water programs, and pretransformed vertices are the interface.
+                const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
+                        || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
+                const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
+                const bool waterKey = program.Key.find("water") != std::string::npos
+                        || program.Key.find("river") != std::string::npos
+                        || program.Key.find("ocean") != std::string::npos;
+                if (SunActive) {
+                        ++ShadowDraws;
+                } else if (terrainFvf) {
+                        ++TerrainDraws;
+                } else if (waterKey) {
+                        ++WaterDraws;
+                } else if (uiFvf) {
+                        ++UiDraws;
+                } else {
+                        ++ModelDraws;
+                }
+        }
         Milestones.Submitted();
         if (!Milestones.Has_Fired(GlesStage::DrawSubmitted)) {
                 GlesMilestone submitted;
@@ -3340,6 +3595,7 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         Viewport.Height = Parameters.BackBufferHeight;
         Viewport.MinZ = 0.0f;
         Viewport.MaxZ = 1.0f;
+        ConstantMemo.Invalidate();
         ScissorRect.x1 = 0;
         ScissorRect.y1 = 0;
         ScissorRect.x2 = Parameters.BackBufferWidth;
@@ -3430,7 +3686,12 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
         }
         ++FrameWork.Readbacks;
         FrameWork.ReadbackBytes += source.width() * source.height() * 4;
-        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
+        const double elapsed = (now_seconds() - started) * 1000.0;
+        FrameWork.ReadbackMilliseconds += elapsed;
+        ++ReadbackCount;
+        ReadbackBytesTotal += (unsigned long long)source.width() * source.height() * 4;
+        ReadbackMillisecondsTotal += elapsed;
+        if (elapsed > ReadbackMaxMilliseconds) ReadbackMaxMilliseconds = elapsed;
         return D3D_OK;
 }
 
@@ -3647,7 +3908,12 @@ RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DS
         }
         ++FrameWork.Readbacks;
         FrameWork.ReadbackBytes += back->image().width() * back->image().height() * 4;
-        FrameWork.ReadbackMilliseconds += (now_seconds() - started) * 1000.0;
+        const double elapsed = (now_seconds() - started) * 1000.0;
+        FrameWork.ReadbackMilliseconds += elapsed;
+        ++ReadbackCount;
+        ReadbackBytesTotal += (unsigned long long)back->image().width() * back->image().height() * 4;
+        ReadbackMillisecondsTotal += elapsed;
+        if (elapsed > ReadbackMaxMilliseconds) ReadbackMaxMilliseconds = elapsed;
         return D3D_OK;
 }
 

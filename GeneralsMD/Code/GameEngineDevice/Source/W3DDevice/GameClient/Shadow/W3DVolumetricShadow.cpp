@@ -38,6 +38,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <assert.h>
+#include <stdio.h>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "always.h"
@@ -77,6 +78,9 @@
 #include "Platform/RenderEffects.h"
 #include "Platform/RenderTypes.h"
 #include "Platform/SunShadow.h"
+#if !defined(_WIN32)
+#include "Platform/RendererName.h"
+#endif
 #include "Lib/Clock.h"		// Clock_Ticks: QueryPerformanceCounter on Windows, a monotonic clock elsewhere
 #include "GameClient/ParticleSys.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
@@ -3774,6 +3778,41 @@ void W3DVolumetricShadow::resetSilhouette( Int meshIndex )
 
 }  // end resetSilhouette
 
+#if !defined(_WIN32)
+// "OpenGL ES" is the native GLES backend's name (GlesEffectStubs.cpp); the SDL3 GPU backends call
+// themselves "Vulkan ...", "Metal ..." or "Headless".  Set once, when the device first makes a frame.
+static Bool classicShadowRunsOnGles( void )
+{
+	static Int onGles = -1;
+	if (onGles < 0) {
+		const char16_t *name = PosixRenderer_Name();
+		static const char16_t kOpenGlEs[] = u"OpenGL ES";
+		Int i = 0;
+		while (name[i] != 0 && name[i] == kOpenGlEs[i])
+			++i;
+		onGles = (name[i] == kOpenGlEs[i]) ? 1 : 0;
+	}
+	return onGles != 0;
+}
+#endif
+
+// The classic stencil shadow is a full-screen multiply (SRCBLEND=DESTCOLOR, DESTBLEND=ZERO), so the
+// map's shadow colour is the darkest the ground can get.  A map that stores 0 there multiplies the
+// terrain to black - the black wedges.  The GLES backend has no modern sun-shadow path, so this is
+// the only shadow the ground gets; use the manager's default, as retail does for a map with no
+// colour at all.  Vulkan owns the scene through the sun's map and does not reach this with a black
+// colour, and the renderer name keeps the substitution to GLES.
+static UnsignedInt classicStencilShadowColour( void )
+{
+	UnsignedInt colour = TheW3DShadowManager->getShadowColor();
+#if !defined(_WIN32)
+	if (classicShadowRunsOnGles() && (colour & 0x00ffffff) < 0x00101010) {
+		colour = W3DShadowManager::DEFAULT_SHADOW_COLOUR;
+	}
+#endif
+	return colour;
+}
+
 // renderStencilShadows =======================================================
 // The stencil buffer now has our shadow information in it, take that
 // info and draw a big transparent rectangle over the screen for the final
@@ -3801,10 +3840,14 @@ void W3DVolumetricShadowManager::renderStencilShadows( void )
     v[1].p = D3DXVECTOR4( xpos+width, 0, 0.0f, 1.0f );
     v[2].p = D3DXVECTOR4(  xpos, ypos+height, 0.0f, 1.0f );
     v[3].p = D3DXVECTOR4(  xpos,  0, 0.0f, 1.0f );
-    v[0].color = TheW3DShadowManager->getShadowColor();
-    v[1].color = TheW3DShadowManager->getShadowColor();
-    v[2].color = TheW3DShadowManager->getShadowColor();
-    v[3].color = TheW3DShadowManager->getShadowColor();
+    // One colour for all four corners: the map's, or the manager's default when the map stores a
+    // black one on GLES (classicStencilShadowColour).
+    const UnsignedInt mapColour = TheW3DShadowManager->getShadowColor();
+    const UnsignedInt colour = classicStencilShadowColour();
+    v[0].color = colour;
+    v[1].color = colour;
+    v[2].color = colour;
+    v[3].color = colour;
 
 	//draw polygons like this is very inefficient but for only 2 triangles, it's
 	//not worth bothering with index/vertex buffers.
@@ -3829,6 +3872,31 @@ void W3DVolumetricShadowManager::renderStencilShadows( void )
 	//pixels and only use the lower bits for shadow calculations.
 	DX8Wrapper::Set_DX8_Render_State( D3DRS_STENCILMASK,     ~TheW3DShadowManager->getStencilShadowMask());
     DX8Wrapper::Set_DX8_Render_State( D3DRS_STENCILREF,      0x1 );
+
+        // One line per session, at the compositing draw: the colour the map stored, the colour the
+        // multiply actually runs with (they differ only for the GLES black-colour fallback), and the
+        // state it runs under.  No per-frame queries, no state change.
+        {
+                static bool s_logged = false;
+                if (!s_logged) {
+                        s_logged = true;
+                        RenderUInt32 colourWrite = 0;
+                        RenderUInt32 stencilEnable = 0;
+                        DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_COLORWRITEENABLE, &colourWrite);
+                        DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_STENCILENABLE, &stencilEnable);
+                        fprintf(stderr, "[GX-SHADOW] classic stencil compositing draw: map_colour=0x%08x"
+                                " draw_colour=0x%08x fallback=%d rgba=%u/%u/%u/%u quad=%d,%d %dx%d"
+                                " stencil_enabled=%u has_stencil=%d func=LESS_EQUAL ref=1 mask=0x%08x pass=KEEP"
+                                " blend=DESTCOLOR*ZERO depth=ALWAYS/on colourwrite=0x%x\n",
+                                mapColour, colour, colour != mapColour,
+                                (colour >> 16) & 0xff, (colour >> 8) & 0xff,
+                                colour & 0xff, (colour >> 24) & 0xff,
+                                xpos, ypos, width, height,
+                                (unsigned)stencilEnable, DX8Wrapper::Has_Stencil() ? 1 : 0,
+                                (UnsignedInt)~TheW3DShadowManager->getStencilShadowMask(),
+                                (unsigned)colourWrite);
+                }
+        }
 
 
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_SHADEMODE, D3DSHADE_FLAT);

@@ -334,6 +334,47 @@ char const * GameFileClass::Set_Name( char const *filename )
 
 	}  // end if
 
+	// Ported from the GeneralsX reference (BenderAI 18/02/2026): some regional game installs
+	// store textures with the other extension than the W3D/INI data requests.  If every lookup
+	// above failed, retry the same chain with .tga and .dds swapped.
+	if( m_fileExists == FALSE && isImageFileType(fileType) )
+	{
+		char altFilename[_MAX_PATH];
+		strlcpy(altFilename, filename, ARRAY_SIZE(altFilename));
+		char *ext = strrchr(altFilename, '.');
+		if (ext)
+		{
+			if (fileType == FILE_TYPE_DDS)
+			{
+				// Requested .dds but not found - try .tga
+				ext[1]='t'; ext[2]='g'; ext[3]='a'; ext[4]='\0';
+			}
+			else // FILE_TYPE_TGA
+			{
+				// Requested .tga but not found - try .dds
+				ext[1]='d'; ext[2]='d'; ext[3]='s'; ext[4]='\0';
+			}
+			// Replay the lookup chain with the alternate extension (localized path first).
+			static const char *localizedPathFormat = "Data/%s/Art/Textures/";
+			sprintf(m_filePath, localizedPathFormat, GetRegistryLanguage().str());
+			strlcat(m_filePath, altFilename, ARRAY_SIZE(m_filePath));
+			m_fileExists = TheFileSystem->doesFileExist(m_filePath);
+			if( m_fileExists == FALSE )
+			{
+				static_assert(ARRAY_SIZE(m_filePath) >= ARRAY_SIZE(TGA_DIR_PATH), "Incorrect array size");
+				strcpy(m_filePath, TGA_DIR_PATH);
+				strlcat(m_filePath, altFilename, ARRAY_SIZE(m_filePath));
+				m_fileExists = TheFileSystem->doesFileExist(m_filePath);
+			}
+			// If found, record the alternate filename as the real filename so callers
+			// (Targa::Open, DDSFileClass) use the correct extension.
+			if( m_fileExists )
+			{
+				strlcpy(m_filename, altFilename, ARRAY_SIZE(m_filename));
+			}
+		}
+	}
+
 	return m_filename;
 
 }
