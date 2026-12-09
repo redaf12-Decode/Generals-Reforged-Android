@@ -53,7 +53,8 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/HotkeyScheme.h"
 #include "GameClient/MetaEvent.h"
-#include "GameClient/LaneHud.h"
+#include "GameClient/DirectStrikeHud.h"
+#include "Lib/Clock.h"
 
 #include "GameLogic/GameLogic.h" // for TheGameLogic->getFrame()
 
@@ -218,11 +219,28 @@ static const LookupListRec GameMessageMetaTypeNames[] =
 	{ "SIGNAL_ATTACK",														GameMessage::MSG_META_SIGNAL_ATTACK },
 	{ "SIGNAL_DEFEND",														GameMessage::MSG_META_SIGNAL_DEFEND },
 	{ "SIGNAL_ATTENTION",													GameMessage::MSG_META_SIGNAL_ATTENTION },
+	{ "TOGGLE_KEY_GRID_TRAY",											GameMessage::MSG_META_TOGGLE_KEY_GRID_TRAY },
 	{ "REQUEST_MONEY",														GameMessage::MSG_META_REQUEST_MONEY },
 	{ "SELL_MODE",																GameMessage::MSG_META_SELL_MODE },
 	{ "REPAIR_MODE",															GameMessage::MSG_META_REPAIR_MODE },
 	{ "BEGIN_WAYPOINTS_KEY",											GameMessage::MSG_META_BEGIN_WAYPOINTS_KEY },
 	{ "END_WAYPOINTS_KEY",												GameMessage::MSG_META_END_WAYPOINTS_KEY },
+	{ "OBSERVER_CAMERA_FREE",											GameMessage::MSG_META_OBSERVER_CAMERA_FREE },
+	{ "OBSERVER_CAMERA_FOLLOW",										GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW },
+	{ "OBSERVER_CAMERA_DIRECTOR",									GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR },
+	{ "OBSERVER_VISION_ALL",											GameMessage::MSG_META_OBSERVER_VISION_ALL },
+	{ "OBSERVER_VISION_TEAM",											GameMessage::MSG_META_OBSERVER_VISION_TEAM },
+	{ "OBSERVER_VISION_PLAYER",										GameMessage::MSG_META_OBSERVER_VISION_PLAYER },
+	{ "OBSERVER_TOGGLE_RADAR",										GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR },
+	{ "OBSERVER_TOGGLE_BOARD",										GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD },
+	{ "OBSERVER_TOGGLE_DOSSIER",									GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER },
+	{ "OBSERVER_TOGGLE_HUD",											GameMessage::MSG_META_OBSERVER_TOGGLE_HUD },
+	{ "OBSERVER_NEXT_SEAT",												GameMessage::MSG_META_OBSERVER_NEXT_SEAT },
+	{ "OBSERVER_PREV_SEAT",												GameMessage::MSG_META_OBSERVER_PREV_SEAT },
+	{ "OBSERVER_NEXT_STAT",												GameMessage::MSG_META_OBSERVER_NEXT_STAT },
+	{ "OBSERVER_PREV_STAT",												GameMessage::MSG_META_OBSERVER_PREV_STAT },
+	{ "OBSERVER_TOGGLE_STANDINGS",								GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS },
+	{ "OBSERVER_VISION_CYCLE",										GameMessage::MSG_META_OBSERVER_VISION_CYCLE },
 	{ "OPTIONS",																	GameMessage::MSG_META_OPTIONS },
 	{ "TOGGLE_LOWER_DETAILS",											GameMessage::MSG_META_TOGGLE_LOWER_DETAILS },
 	{ "TOGGLE_CONTROL_BAR",												GameMessage::MSG_META_TOGGLE_CONTROL_BAR },
@@ -491,6 +509,36 @@ static Bool metaIgnoresShift(const MetaMapRec *map)
 	return ( slot || forceAttackHold || cameraRotate || waypointKey ) && (map->m_modState & SHIFT) == 0;
 }
 
+static Bool isCameraRotateMeta( GameMessage::Type meta )
+{
+	return meta >= GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT && meta <= GameMessage::MSG_META_END_CAMERA_ROTATE_RIGHT;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The modifiers a record does not care about.  Shift as above, and Ctrl for the camera's rotate
+	* keys: Ctrl held snaps the turn to 45 degrees (View_cameraTurnSnaps, GitHub #292), so Ctrl must
+	* neither stop the key from starting the turn nor, let go of or pressed late, from ending it.  A
+	* player who bound something else to Ctrl and the same key keeps it: then the rotate record wants
+	* Ctrl as it is written. */
+//-------------------------------------------------------------------------------------------------
+static Int metaIgnoredMods( const MetaMapRec *map )
+{
+	Int ignored = metaIgnoresShift( map ) ? SHIFT : 0;
+	if( isCameraRotateMeta( map->m_meta ) && ( map->m_modState & CTRL ) == 0 )
+	{
+		ignored |= CTRL;
+		for( const MetaMapRec *other = TheMetaMap->getFirstMetaMapRec(); other; other = other->m_next )
+		{
+			if( other->m_key == map->m_key && ( other->m_modState & CTRL ) && !isCameraRotateMeta( other->m_meta ) )
+			{
+				ignored &= ~CTRL;
+				break;
+			}
+		}
+	}
+	return ignored;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The waypoint key's release ends the mode whatever modifiers are down by then: Z held, then Ctrl
 	* pressed for a force-fire click, still has to let go of waypoint mode when Z comes up. */
@@ -498,6 +546,29 @@ static Bool metaIgnoresShift(const MetaMapRec *map)
 static Bool metaUpIgnoresModifiers( const MetaMapRec *map )
 {
 	return map->m_meta == GameMessage::MSG_META_END_WAYPOINTS_KEY && map->m_transition == UP;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The observer HUD's commands keep their own keys: a watcher's chord never takes a player's, and
+	* they only answer while the local player watches (Hotkeys_canClash says the same for the page). */
+//-------------------------------------------------------------------------------------------------
+static Bool isObserverMeta( GameMessage::Type meta )
+{
+	return meta >= GameMessage::MSG_META_OBSERVER_CAMERA_FREE && meta <= GameMessage::MSG_META_OBSERVER_VISION_CYCLE;
+}
+
+/// the select commands whose second press widens to the whole map (CommandXlat)
+static Bool widensOnSecondTap( GameMessage::Type meta )
+{
+	return meta == GameMessage::MSG_META_SELECT_MATCHING_UNITS ||
+		( meta >= GameMessage::MSG_META_SELECT_ALL && meta <= GameMessage::MSG_META_SELECT_ALL_IDLE_VEHICLES );
+}
+
+/// an observer, or knocked out and stayed (InGameUI's localPlayerWatching)
+static Bool localPlayerWatches( void )
+{
+	const Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+	return local != NULL && !local->isPlayerActive();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -550,9 +621,11 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 		if( !isModifierKey )
 		{
 			if( t == GameMessage::MSG_RAW_KEY_DOWN && ( keyState & KEY_STATE_DOWN ) && !( keyState & KEY_STATE_AUTOREPEAT ) )
-				HotKeyManager::strokeDown( key, HotKeyManager::barHoldsKey( key, newModState ) );
+				HotKeyManager::strokeDown( key, HotKeyManager::barHoldsKey( key, newModState ), Clock_Milliseconds() );
 			barKey = HotKeyManager::strokeToBar( key );
 		}
+
+		const Bool watching = localPlayerWatches();
 
 		if( isModifierKey && ( keyState & KEY_STATE_UP ) )
 		{
@@ -575,15 +648,16 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 
 					for( const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next )
 					{
-						if( map->m_key != keyIndex || map->m_transition != UP )
+						if( map->m_key != keyIndex || map->m_transition != UP || ( isObserverMeta( map->m_meta ) && !watching ) )
 							continue;
 
-						const Int wantedModState = metaIgnoresShift( map ) ? ( heldModState & ~SHIFT ) : heldModState;
+						const Int ignored = metaIgnoredMods( map );
+						const Int wantedModState = heldModState & ~ignored;
 						if( map->m_modState != wantedModState )
 							continue;
 
-						// letting go of shift alone does not end what never needed shift
-						if( metaIgnoresShift( map ) && ( ( newModState | SHIFT ) & heldModState ) == heldModState )
+						// letting go of shift (or a rotate key's Ctrl) alone does not end what never needed it
+						if( ignored != 0 && ( ( newModState | ignored ) & heldModState ) == heldModState )
 							continue;
 
 						TheMessageStream->appendMessage( map->m_meta );
@@ -602,21 +676,28 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			disp = DESTROY_MESSAGE;
 		}
 
-		// Lane War: Tab held lays the other seats' incomes and plots out, and is Tab's only job there (the
+		// Direct Strike: Tab held lays the other seats' incomes and plots out, and is Tab's only job there (the
 		// HUD has its own diplomacy key, and the window would cover it)
-		const Bool laneTab = !isModifierKey && key == MK_TAB && newModState == NONE && LaneHud_isShowing();
+		const Bool laneTab = !isModifierKey && key == MK_TAB && newModState == NONE && DirectStrikeHud_isShowing();
 		if( laneTab )
 		{
 			if( !( keyState & KEY_STATE_AUTOREPEAT ) )
-				LaneHud_holdScoreboard( ( keyState & KEY_STATE_DOWN ) != 0 );
+				DirectStrikeHud_holdScoreboard( ( keyState & KEY_STATE_DOWN ) != 0 );
 			disp = DESTROY_MESSAGE;
 		}
 
-    for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map && !replayPause && !laneTab; map = map->m_next)
+		// a watcher's records go first, so his chord beats a player's command on the same key wherever
+		// Hotkeys.ini left either record in the list; a player never sees them
+		Bool keyTaken = FALSE;
+		for( Int pass = watching ? 0 : 1; pass < 2 && !keyTaken; ++pass )
+    for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map && !replayPause && !laneTab && !keyTaken; map = map->m_next)
 		{
 			DEBUG_ASSERTCRASH(map->m_meta > GameMessage::MSG_BEGIN_META_MESSAGES &&
 				map->m_meta < GameMessage::MSG_END_META_MESSAGES, ("hmm, expected only meta-msgs here"));
-			
+
+			if( isObserverMeta( map->m_meta ) != ( pass == 0 ) )
+				continue;
+
 			//
 			// if this command is *only* usable in the game, we will ignore it if the game client
 			// has not yet incremented to frame 1 (keeps us from doing in-game commands during
@@ -642,7 +723,7 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 
 			// check for the special case of mods-only-changed.  A record that ignores shift sees the
 			// modifiers without it, so shift going down or up under Ctrl is no change at all to it.
-			const Int modMask = metaIgnoresShift(map) ? ~SHIFT : ~0;
+			const Int modMask = ~metaIgnoredMods(map);
 			const Int lastMods = m_lastModState & modMask;
 			const Int newMods = newModState & modMask;
 			if (
@@ -664,7 +745,7 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			}
 
 			// ok, now check for "normal" key transitions.
-			Int cmpModState = metaIgnoresShift(map) ? (newModState & ~SHIFT) : newModState;
+			Int cmpModState = newModState & ~metaIgnoredMods(map);
 			if (
 						!barKey &&
 						map->m_key == key &&
@@ -702,6 +783,7 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
   				      TheInGameUI->message( TheGlobalData->m_TiVOFastMode ? TheGameText->fetch("GUI:FF_ON") : TheGameText->fetch("GUI:FF_OFF") );
 			      }  
 			      disp = KEEP_MESSAGE; // cause for goodness sake, this key gets used a lot by non-replay hotkeys
+			      keyTaken = TRUE;
 			      break;
 		      }  
 
@@ -709,10 +791,12 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 					/*GameMessage *metaMsg =*/ TheMessageStream->appendMessage(map->m_meta);
 					//DEBUG_LOG(("Frame %d: MetaEventTranslator::translateGameMessage() normal: %s\n", TheGameLogic->getFrame(), findGameMessageNameByType(map->m_meta)));
 				}
-				// the press is the command's: its release presses no button
+				// the press is the command's: its release presses no button, and a select command's
+				// second tap is its own too, whatever button its first put on the letter (todo 930)
 				if( keyState & KEY_STATE_DOWN )
-					HotKeyManager::strokeToCommand( key );
+					HotKeyManager::strokeToCommand( key, widensOnSecondTap( map->m_meta ), Clock_Milliseconds() );
 				disp = DESTROY_MESSAGE;
+				keyTaken = TRUE;
 				break;
 			}
 		}
@@ -724,8 +808,8 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 				( keyState & KEY_STATE_DOWN ) && !( keyState & KEY_STATE_AUTOREPEAT ) &&
 				TheGameClient->getFrame() >= 1 && !( TheShell && TheShell->isShellActive() ) )
 		{
-			// on a Lane War map Home is the way back to the player's own plot
-			TheMessageStream->appendMessage( LaneHud_isShowing() ? GameMessage::MSG_META_VIEW_COMMAND_CENTER
+			// on a Direct Strike map Home is the way back to the player's own plot
+			TheMessageStream->appendMessage( DirectStrikeHud_isShowing() ? GameMessage::MSG_META_VIEW_COMMAND_CENTER
 																													: GameMessage::MSG_META_CAMERA_RESET );
 			disp = DESTROY_MESSAGE;
 		}
@@ -959,10 +1043,12 @@ void MetaMap::keepArrowsForCamera()
 	static const struct { GameMessage::Type meta; MappableKeyType key; MappableKeyModState mods; } DEFAULTS[] =
 	{
 		{ GameMessage::MSG_META_TOGGLE_RADAR_COLORS, MK_F11, NONE },
-		// the smoke signals on Alt with Z, X and C, the launcher's own default (HotKey.cpp's
-		// LAUNCHER_DEFAULTS), which it leaves out of Hotkeys.ini as no change of the player's: without
-		// these a game run with no launcher-written file had the signals on no key at all, and the
-		// signal keys' tooltips named none
+		// Key Grid's deck between the commands and the chosen squad's build tray, in every scheme so the
+		// Grid Keys box clear still has it; Ctrl+Tab, which no shipped file binds (Tab is diplomacy)
+		{ GameMessage::MSG_META_TOGGLE_KEY_GRID_TRAY, MK_TAB, CTRL },
+		// the smoke signals on Alt with Z, X and C, which Hotkeys_commandRows shows as the game's own:
+		// without these a game run with no launcher-written file had the signals on no key at all, and
+		// the signal keys' tooltips named none
 		{ GameMessage::MSG_META_SIGNAL_ATTACK, MK_Z, ALT },
 		{ GameMessage::MSG_META_SIGNAL_DEFEND, MK_X, ALT },
 		{ GameMessage::MSG_META_SIGNAL_ATTENTION, MK_C, ALT },
@@ -972,13 +1058,33 @@ void MetaMap::keepArrowsForCamera()
 		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT, MK_E, CTRL },
 		// and the sidebar's fourth tab, R beside them
 		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE, MK_R, CTRL },
+		// the observer HUD on Alt, in their own space: a player's command on the same chord takes nothing
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_FREE, MK_F, ALT },
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW, MK_G, ALT },
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR, MK_D, ALT },
+		{ GameMessage::MSG_META_OBSERVER_VISION_ALL, MK_A, ALT },
+		{ GameMessage::MSG_META_OBSERVER_VISION_TEAM, MK_T, ALT },
+		{ GameMessage::MSG_META_OBSERVER_VISION_PLAYER, MK_P, ALT },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR, MK_1, ALT },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD, MK_2, ALT },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER, MK_3, ALT },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_HUD, MK_0, ALT },
+		{ GameMessage::MSG_META_OBSERVER_NEXT_SEAT, MK_RIGHT, ALT },
+		{ GameMessage::MSG_META_OBSERVER_PREV_SEAT, MK_LEFT, ALT },
+		{ GameMessage::MSG_META_OBSERVER_NEXT_STAT, MK_DOWN, ALT },
+		{ GameMessage::MSG_META_OBSERVER_PREV_STAT, MK_UP, ALT },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS, MK_S, ALT },
+		{ GameMessage::MSG_META_OBSERVER_VISION_CYCLE, MK_V, ALT },
 	};
 	for( size_t each = 0; each < sizeof( DEFAULTS ) / sizeof( DEFAULTS[ 0 ] ); ++each )
 	{
+		// a chord is taken only by a command of the same space, the players' or the watchers'
+		const Bool observer = isObserverMeta( DEFAULTS[ each ].meta );
 		Bool taken = FALSE;
 		for( const MetaMapRec *map = m_metaMaps; map && !taken; map = map->m_next )
 			taken = map->m_meta == DEFAULTS[ each ].meta ||
-				( map->m_key == DEFAULTS[ each ].key && map->m_modState == DEFAULTS[ each ].mods && map->m_usableIn != COMMANDUSABLE_NONE );
+				( isObserverMeta( map->m_meta ) == observer &&
+					map->m_key == DEFAULTS[ each ].key && map->m_modState == DEFAULTS[ each ].mods && map->m_usableIn != COMMANDUSABLE_NONE );
 		if( taken )
 			continue;
 		MetaMapRec *rec = getMetaMapRec( DEFAULTS[ each ].meta );
@@ -1044,7 +1150,8 @@ void MetaMap::applyScheme( Int scheme )
 	// then whatever else sat on one of those chords comes off it, or one key would do two things
 	for( MetaMapRec *map = m_metaMaps; map; map = map->m_next )
 	{
-		if( map->m_key == MK_NONE )
+		// the scheme hands out players' chords, which a watcher's command shares without a clash
+		if( map->m_key == MK_NONE || isObserverMeta( map->m_meta ) )
 			continue;
 		Bool mine = FALSE, clash = FALSE;
 		for( size_t at = 0; at < placed.size(); ++at )

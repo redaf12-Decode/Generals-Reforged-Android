@@ -37,6 +37,7 @@
 #include "Common/GlobalData.h"
 #include "Common/Xfer.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/TerrainVisual.h"
 
 #include "GameClient/MapUtil.h"
 #include "GameLogic/AI.h"
@@ -190,6 +191,22 @@ Bool W3DTerrainLogic::loadMap( AsciiString filename , Bool query )
 	if( TerrainLogic::loadMap( filename, query ) == false )
 		return FALSE;
 
+	// The build check asks each footprint sample whether its ground tile forbids construction.
+	// That came from the visual's heightmap by texture name on every sample; take the answer for
+	// the whole map once, from the same heightmap the visual just loaded.
+	if( !query )
+	{
+		std::vector<UnsignedByte> restricted;
+		WorldHeightMap *tiles = TheTerrainVisual ? TheTerrainVisual->getLogicHeightMap() : NULL;
+		if( tiles )
+		{
+			tiles->getConstructionRestrictions( restricted );
+			setConstructionRestrictions( tiles->getXExtent(), tiles->getYExtent(), tiles->getBorderSizeInline(), restricted );
+		}
+		else
+			setConstructionRestrictions( 0, 0, 0, restricted );
+	}
+
 	// Map file now contains lighting & time of day info.
 	if( TheWritableGlobalData->setTimeOfDay( TheGlobalData->m_timeOfDay ) )
 		TheGameClient->setTimeOfDay( TheGlobalData->m_timeOfDay );
@@ -286,6 +303,10 @@ Bool W3DTerrainLogic::isClearLineOfSight(const Coord3D& pos, const Coord3D& posO
 //-------------------------------------------------------------------------------------------------
 Real W3DTerrainLogic::getGroundHeight( Real x, Real y, Coord3D* normal ) const
 {
+	// LOGIC-THREAD.md 7.4: the client inside the overlap window (the particle update beside the tick)
+	// asks the drawn map, which the tick does not write; it holds logic's heights as of the sync point
+	if (LogicThread::isInsideWindow() && TheTerrainRenderObject)
+		return TheTerrainRenderObject->getDrawHeight(x, y, normal);
 	LOGIC_WINDOW_READ( WINDOW_TERRAIN );
 #define USE_THE_TERRAIN_OBJECT
 #ifdef USE_THE_TERRAIN_OBJECT

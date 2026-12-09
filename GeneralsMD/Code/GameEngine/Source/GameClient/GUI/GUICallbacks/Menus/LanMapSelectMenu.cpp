@@ -41,6 +41,7 @@
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetRadioButton.h"
 #include "GameNetwork/LANAPICallbacks.h"
+#include "GameClient/MapPicker.h"
 #include "GameClient/MapUtil.h"
 #include "GameNetwork/GUIUtil.h"
 
@@ -87,6 +88,8 @@ static const char *gadgetsToHide[] =
 	"TextEntryMapDisplay",
 	"ButtonSelectMap",
 	"ButtonStart",
+	"ButtonBack",		// the room's way out: the picker's hint takes the foot's left
+	"ButtonCommunicator",
 
 	NULL // keep this last
 };
@@ -127,6 +130,7 @@ static void NullifyControls()
 		buttonMapStartPosition[i] = NULL;
 	}
 	RandomMapTabShutdown();
+	MapPickerShutdown();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -135,6 +139,10 @@ static void NullifyControls()
 void LanMapSelectMenuInit( WindowLayout *layout, void *userData )
 {
 	showLANGameOptionsUnderlyingGUIElements(FALSE);
+
+	// the radio selection below fills mapList before it is looked up: never the last picker's list,
+	// which a close and reopen in one frame leaves destroyed but not yet freed (v4.3.2 report 4639)
+	mapList = NULL;
 
 	// set keyboard focus to main parent
 	AsciiString parentName( "LanMapSelectMenu.wnd:LanMapSelectMenuParent" );
@@ -186,10 +194,10 @@ void LanMapSelectMenuInit( WindowLayout *layout, void *userData )
 	AsciiString listString( "LanMapSelectMenu.wnd:ListboxMap" );
 	NameKeyType mapListID = TheNameKeyGenerator->nameToKey( listString );
 	mapList = TheWindowManager->winGetWindowFromId( parent, mapListID );
+	// the list as a grid of map pictures and the preview at each map's shape, before the fill moves it
+	MapPickerInit( "LanMapSelectMenu.wnd", parent, mapList, winMapPreview, TheLAN->GetMyGame(), 0, FALSE );
 	if( mapList )
 	{
-		if (TheMapCache)
-			TheMapCache->updateCache();
 		populateMapListbox( mapList, usesSystemMapDir, TRUE, TheLAN->GetMyGame()->getMap() );
 	}
 	RandomMapTabInit( "LanMapSelectMenu.wnd", parent, winMapPreview, buttonMapStartPosition, TheLAN->GetMyGame(), TRUE );
@@ -260,6 +268,11 @@ WindowMsgHandledType LanMapSelectMenuInput( GameWindow *window, UnsignedInt msg,
 					return MSG_HANDLED;
 
 				}  // end escape
+
+				default:
+					if( MapPickerHandleKey( key, state ) )
+						return MSG_HANDLED;
+					break;
 
 			}  // end switch( key )
 

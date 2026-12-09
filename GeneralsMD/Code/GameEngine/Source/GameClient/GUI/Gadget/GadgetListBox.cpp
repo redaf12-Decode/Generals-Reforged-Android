@@ -66,6 +66,7 @@
 #include "GameClient/GadgetSlider.h"
 #include "GameClient/GameWindowGlobal.h"
 #include "GameClient/Keyboard.h"
+#include "GameClient/TouchUI.h"
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -276,9 +277,13 @@ static void adjustDisplay( GameWindow *window, Int adjustment,
 			sData->maxVal = 0;
 		}
 		
+		// a destroyed listbox's slider has already given up its thumb (v4.3.2 report 4639)
 		child = list->slider->winGetChild();
-		child->winGetSize( &sliderChildSize.x, &sliderChildSize.y );
-		sData->numTicks = (float)((sliderSize.y - sliderChildSize.y) / (float)sData->maxVal);
+		if( child )
+		{
+			child->winGetSize( &sliderChildSize.x, &sliderChildSize.y );
+			sData->numTicks = (float)((sliderSize.y - sliderChildSize.y) / (float)sData->maxVal);
+		}
 
 		if( updateSlider )
 			TheWindowManager->winSendSystemMsg( list->slider, 
@@ -332,6 +337,9 @@ static void computeTotalHeight( GameWindow *window )
 			if(cellHeight > tempHeight)
 				tempHeight = cellHeight;
 		}//for
+		// the phone UI's list row (minRowHeight is 0 on the desktop)
+		if( list->minRowHeight > tempHeight )
+			tempHeight = list->minRowHeight;
 		list->listData[i].height = tempHeight;
 		height += (list->listData[i].height + 1);
 		list->listData[i].listHeight = height;
@@ -523,6 +531,8 @@ static Int addEntry( UnicodeString *string, Int color, Int row, Int column, Game
 		}
 
 		displayString->getSize( NULL, &rowHeight );
+		if( rowHeight < list->minRowHeight )
+			rowHeight = list->minRowHeight;
 		if (rowHeight > oldRowHeight)
 		{
 			totalHeight = oldTotalHeight + (rowHeight - oldRowHeight);
@@ -1848,9 +1858,11 @@ WindowMsgHandledType GadgetListBoxSystem( GameWindow *window, UnsignedInt msg,
 			ICoord2D sliderChildSize = {0, 0};
 
 			// get needed window sizes
-			if (list->downButton)
+			// the phone UI's lists hide their arrows (GadgetListboxCreateScrollbar): the bar takes their room
+			const Bool touchBar = TouchUI_enabled();
+			if (list->downButton && !( touchBar && list->downButton->winIsHidden() ))
 				list->downButton->winGetSize( &downSize.x, &downSize.y );
-			if (list->upButton)
+			if (list->upButton && !( touchBar && list->upButton->winIsHidden() ))
 				list->upButton->winGetSize( &upSize.x, &upSize.y );
 			if (list->slider)
 			{
@@ -2423,6 +2435,26 @@ void GadgetListboxCreateScrollbar( GameWindow *listbox )
 	// we now have all the scrollbar parts, this better be set :)
 	listData->scrollBar = TRUE;
 
+	// The phone UI scrolls a list by drag and fling: its 21 px arrows were targets no finger hits, so
+	// they hide, and the bar is a thin mark of where the rows stand that takes no press, so the rows
+	// get its width.  GGM_RESIZED keeps the hidden arrows out of the bar's length.
+	if( TouchUI_enabled() )
+	{
+		if( listData->upButton )
+			listData->upButton->winHide( TRUE );
+		if( listData->downButton )
+			listData->downButton->winHide( TRUE );
+		if( listData->slider )
+		{
+			const Int thin = max( 2, TouchUI_dp( 3.0f ) );
+			listData->slider->winSetStatus( WIN_STATUS_NO_INPUT );
+			if( listData->slider->winGetChild() )
+				listData->slider->winGetChild()->winSetStatus( WIN_STATUS_NO_INPUT );
+			listData->slider->winSetSize( thin, max( 1, bottom - 4 ) );
+			listData->slider->winSetPosition( width - thin - 2, top + 2 );
+		}
+	}
+
 }  // end GadgetListBoxCreateScrollbar
 
 // GadgetListBoxAddMultiSelect ================================================
@@ -2532,8 +2564,14 @@ void GadgetListBoxSetListLength( GameWindow *listbox, Int newLength )
     if(listboxData->insertPos > newLength)
 			listboxData->insertPos = newLength;
 
-    listboxData->endPos = newLength;
-		//copy only the data that we'll be needing.		
+		/* EA set endPos to the new length here whatever it was, so a list emptied and then shortened (the
+			 skirmish room's presets: Reset, then a length of 62 under the layout's 64) claimed 62 rows it
+			 did not have, and every row added after counted on top of them: 93 rows in a 62-row array.  The
+			 wheel and computeTotalHeight then read past the array's end, garbage that scrolled the list or
+			 not as the memory behind it happened to hold.  endPos only ever comes down to the new length. */
+		if( listboxData->endPos > newLength )
+			listboxData->endPos = newLength;
+		//copy only the data that we'll be needing.
 		memcpy(newData,listboxData->listData,newLength * sizeof( ListEntryRow ) );
 	}
 
@@ -2797,6 +2835,56 @@ void GadgetListBoxSetTopVisibleEntry( GameWindow *window, Int newPos )
 
 	adjustDisplay(window, newPos - prevPos, true);
 } // void GadgetListBoxSetTopVisibleEntry( GameWindow *window, Int newPos )
+
+//-------------------------------------------------------------------------------------------------
+/** A pixel scroll, for the phone UI's drag and fling: the list's own displayPos is already a pixel
+	* offset (the draw starts its rows that far up), so a finger can move it a pixel at a time.  The
+	* foot is the slider's own end, so the thumb and the rows stay together. */
+//-------------------------------------------------------------------------------------------------
+Int GadgetListBoxScrollPixels( GameWindow *listbox, Int pixels )
+{
+	if( listbox == NULL || pixels == 0 )
+		return 0;
+	/* A list that draws its rows its own way (the map pickers' grid) keeps its own scroll: moving the hidden
+		 list's displayPos under it moved nothing on the screen, so a finger never scrolled the map grid. */
+	const GameWinInputFunc input = listbox->winGetInputFunc();
+	if( input != NULL && input != GadgetListBoxInput && input != GadgetListBoxMultiInput )
+	{
+		Int moved = 0;
+		if( TheWindowManager->winSendInputMsg( listbox, GWM_TOUCH_SCROLL, (WindowMsgData)pixels, (WindowMsgData)&moved ) == MSG_HANDLED )
+			return moved;
+	}
+	ListboxData *list = (ListboxData *)listbox->winGetUserData();
+	if( list == NULL || list->endPos <= 0 )
+		return 0;
+
+	const Int foot = max( 0, list->totalHeight - ( list->displayHeight - TOTAL_OUTLINE_HEIGHT ) + 1 );
+	const Int before = list->displayPos;
+	list->displayPos = min( foot, max( 0, before + pixels ) );
+	if( list->displayPos == before )
+		return 0;
+
+	adjustDisplay( listbox, 0, FALSE );
+	if( list->slider != NULL )
+	{
+		SliderData *sData = (SliderData *)list->slider->winGetUserData();
+		if( sData )
+			TheWindowManager->winSendSystemMsg( list->slider, GSM_SET_SLIDER, sData->maxVal - list->displayPos, 0 );
+	}
+	return list->displayPos - before;
+}
+
+//-------------------------------------------------------------------------------------------------
+void GadgetListBoxSetMinRowHeight( GameWindow *listbox, Int pixels )
+{
+	if( listbox == NULL )
+		return;
+	ListboxData *list = (ListboxData *)listbox->winGetUserData();
+	if( list == NULL || list->minRowHeight == pixels )
+		return;
+	list->minRowHeight = max( 0, pixels );
+	computeTotalHeight( listbox );
+}
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------

@@ -36,7 +36,6 @@
 #endif
 #include "Lib/Clock.h"
 #include "Lib/WideCharFns.h"
-#include <wctype.h>
 
 #define DEFINE_SHADOW_NAMES
 
@@ -66,6 +65,7 @@
 #include "Common/SpecialPower.h"
 #include "Common/OptionsCatalog.h"
 
+#include "GameClient/AllyViews.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
@@ -91,6 +91,8 @@
 #include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/PlayerColorScheme.h"
+#include "GameClient/ScoreScreenLayout.h"
+#include "GameClient/Shell.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/ObserverCamera.h"
@@ -100,6 +102,7 @@
 #include "GameClient/TerrainVisual.h"	
 #include "GameClient/CinemaDirector.h"
 #include "GameClient/ControlBar.h"
+#include "Common/MessageBoxFlags.h"	// MessageBoxWrapper and its flags
 #include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/LookAtXlat.h"
@@ -108,18 +111,30 @@
 #include "GameClient/ReachOverlay.h"
 #include "GameClient/SelectionXlat.h"
 #include "GameClient/Shadow.h"
+#include "GameClient/TouchControls.h"
+#include "GameClient/TouchBox.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/GroupPanel.h"
-#include "GameClient/LaneHud.h"
-#include "GameClient/LaneWarEndScreen.h"
+#include "GameClient/DirectStrikeHud.h"
+#include "GameClient/MatchClock.h"
+#include "GameClient/DirectStrikeEndScreen.h"
 #include "GameClient/AirliftPanel.h"
 #include "GameClient/UIStyle.h"
+#include "GameClient/DirectStrikeTheme.h"
+#include "GameClient/ObserverHudLayout.h"
+#include "GameClient/MapUtil.h"
 
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/Online/OnlineQueues.h"
 
 #include "GameLogic/AI.h"
 #include "GameLogic/AIGuard.h"
+#include "GameLogic/ApocalypseDirector.h"
+#include "GameLogic/FlowFieldPathfinder.h"
+#include "GameLogic/AodDirector.h"
+#include "GameLogic/KothDirector.h"
+#include "GameLogic/DeathmatchDirector.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameLogic/AIPathfind.h"
@@ -127,12 +142,12 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/JetAIUpdate.h"
+#include "GameLogic/Module/ParticleUplinkCannonUpdate.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Armor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/RankInfo.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/GhostObject.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/TerrainLogic.h"
@@ -145,6 +160,7 @@
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Module/MobMemberSlavedUpdate.h"//ML
 #include "GameLogic/Module/SpawnBehavior.h"
+#include "GameNetwork/GameSpy/LobbyUtils.h"		// LobbySlotPlatform
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 
@@ -258,8 +274,8 @@ struct HudTray
 	* to the cameo, and inside the button's 1-pixel border.  A scheme with no tray, Classic's, leaves
 	* the border alone, as its shipped column does.  What else is the side's is the plate under every
 	* readout, a piece of its own button sheet (<side>ProHudCellPlate in ReforgedHud<side>Powers).  A
-	* sheet without the plate yet gets HudReadout_draw's solid one.  A side no build is named for, an
-	* observer's, wears America's. */
+	* sheet without the plate yet gets HudReadout_draw's solid one.  An observer wears his own bar's
+	* (ObserverPro, ReforgedHudObsPieces); a side no build is named for wears America's. */
 //-------------------------------------------------------------------------------------------------
 struct HudCellStyle
 {
@@ -406,6 +422,38 @@ static UnicodeString groupThousands( const UnicodeString& text )
 	return out;
 }
 
+/** The IncomeReadout option's readings: the bar's own player's money earned, once a second, read on
+	* every pass whether the option is on or not so that switching it on mid-match shows a figure at
+	* once.  The score keeper is only read; nothing here reaches the logic.  Another player, or a frame
+	* behind the last reading (the next match), starts them again. */
+static IncomeReadings s_incomeReadings;
+static const Player *s_incomePlayer = NULL;
+static Int s_incomeShown = -1;			///< the figure drawIncomeReadout puts beside the money
+static Int s_incomeModeShown = 0;		///< and how, INCOME_READOUT_OFF for not at all
+static DisplayString *s_incomeText = NULL;	///< its words, made on first use
+
+/// the income a second or a minute for `player` (NULL: none, which also forgets the readings), and in
+/// `mode` which of the two, INCOME_READOUT_OFF when the option is off
+static Int incomeReadoutRate( const Player *player, Int *mode )
+{
+	*mode = INCOME_READOUT_OFF;
+	if( player != s_incomePlayer )
+	{
+		s_incomeReadings.clear();
+		s_incomePlayer = player;
+	}
+	if( player == NULL )
+		return -1;
+	s_incomeReadings.sample( TheGameLogic->getFrameForClient(),
+		const_cast< Player * >( player )->getScoreKeeper()->getTotalMoneyEarned(), LOGICFRAMES_PER_SECOND );
+	const Int option = TheGlobalData->m_incomeReadout;
+	if( option != INCOME_READOUT_PER_SECOND && option != INCOME_READOUT_PER_MINUTE )
+		return -1;
+	*mode = option;
+	const UnsignedInt unit = ( option == INCOME_READOUT_PER_MINUTE ? 60 : 1 ) * LOGICFRAMES_PER_SECOND;
+	return s_incomeReadings.rate( unit, LOGICFRAMES_PER_SECOND );
+}
+
 UnicodeString HudMoney_format( Int amount )
 {
 	UnicodeString text;
@@ -433,6 +481,8 @@ static HudCellStyle hudCellStyle( void )
 		prefix = "Gla";
 	else if( side.startsWith( "Turkiye" ) )
 		prefix = "Turkiye";
+	else if( side.startsWith( "Observer" ) )
+		prefix = "Observer";
 
 	AsciiString name;
 	name.format( "%sProHudCellPlate", prefix );
@@ -1660,6 +1710,7 @@ InGameUI::InGameUI()
 		m_moveHint[ i ].frame = 0;
 		m_moveHint[ i ].bornMs = 0;
 		m_moveHint[ i ].kind = ORDER_HINT_MOVE;
+		m_moveHint[ i ].hull = 0.0f;
 	}
 	m_nextMoveHint = 0;
 
@@ -1710,6 +1761,7 @@ InGameUI::InGameUI()
 		m_classicMessages[ i ].text = NULL;
 		m_classicMessages[ i ].frame = 0;
 		m_classicMessages[ i ].color = 0;
+		m_classicMessages[ i ].hasPlace = FALSE;
 	}
 	m_classicMessageFadeFrame = 0;
 
@@ -1808,16 +1860,11 @@ InGameUI::InGameUI()
 	m_superweaponTab = noHudTab();
 	m_hudCellPass = 0;
 	m_hudCellDrawnPass = 0;
-	m_rackShown = FALSE;
-	m_rackX = m_rackY = 0;
-	m_rackRows = 0;
-	m_rackStat = 0;
-	m_rackArmies = FALSE;
-	for( Int text = 0; text < RACK_TEXT_COUNT; text++ )
-	{
-		m_rackText[ text ] = NULL;
-		m_rackTextPx[ text ] = m_rackTextRoom[ text ] = 0;
-	}
+	m_ggCountdownActive = FALSE;
+	m_ggCountdownEndMs = 0;
+	m_ggCancelRect = noHudTab();
+	m_pauseResumeRect = noHudTab();
+	m_rackStat = OBSHUD_STAT_ARMY;	// the watcher's standings open on the armies, as the design shows them
 
 	m_superweaponPosition.x = 0.7f;
 	m_superweaponPosition.y = 0.7f;
@@ -1880,7 +1927,9 @@ InGameUI::InGameUI()
 	m_isAttackCircling	= FALSE;
 
 	m_curRcType = RADIUSCURSOR_NONE;
-	
+	memset( &m_markerAim, 0, sizeof( m_markerAim ) );
+	m_markerAim.type = RADIUSCURSOR_NONE;
+
 	m_soloNexusSelectedDrawableID = INVALID_DRAWABLE_ID;
 
 }  // end InGameUI
@@ -1925,8 +1974,6 @@ InGameUI::~InGameUI()
 		TheDisplayStringManager->freeDisplayString( m_superweaponCellText[ text ] );
 	TheDisplayStringManager->freeDisplayString( m_superweaponMoreText );
 	TheDisplayStringManager->freeDisplayString( m_productionListMoreText );
-	for( Int text = 0; text < RACK_TEXT_COUNT; text++ )
-		TheDisplayStringManager->freeDisplayString( m_rackText[ text ] );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2030,12 +2077,35 @@ void InGameUI::init( void )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTemplate* specPowTempl, WeaponSlotType weaponSlot)
 {
+	// EA aimed three powers with no radius cursor at all: the Particle Cannon, the Laser General's
+	// cannon and the supply crate drop.  The ground markers give them one; Classic keeps them bare
+	if (cursorType == RADIUSCURSOR_NONE && specPowTempl != NULL && groundMarkersOn())
+	{
+		switch (specPowTempl->getSpecialPowerType())
+		{
+			case SPECIAL_PARTICLE_UPLINK_CANNON:
+			case SUPW_SPECIAL_PARTICLE_UPLINK_CANNON:
+			case LAZR_SPECIAL_PARTICLE_UPLINK_CANNON:
+				cursorType = RADIUSCURSOR_PARTICLECANNON;
+				break;
+			case SPECIAL_CRATE_DROP:
+				cursorType = RADIUSCURSOR_PARADROP;
+				break;
+			default:
+				break;
+		}
+	}
+
 	if (cursorType == m_curRcType)
 		return;
 
 	m_curRadiusCursor.clear();
 	m_curRadiusCursorCentre.clear();
 	m_curRcType = RADIUSCURSOR_NONE;
+	// the ground marker's aim goes down with it, remembered a moment in case the same cursor comes
+	// straight back up (a mouse hint takes it down and puts it up again on every move)
+	if( m_markerAim.type != RADIUSCURSOR_NONE && m_markerAim.endMs == 0 )
+		m_markerAim.endMs = MAX( 1u, (UnsignedInt)Clock_Milliseconds() );
 
 	if (cursorType == RADIUSCURSOR_NONE)
 		return;
@@ -2119,6 +2189,26 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 
 	}
 
+	// the cannon's power names no radius: its beam sweeps an S along the line from the uplink, half
+	// its swath either side of the target and its amplitude across (ParticleUplinkCannonUpdate)
+	if (radius <= 0.0f && cursorType == RADIUSCURSOR_PARTICLECANNON)
+	{
+		const ModuleInfo &info = obj->getTemplate()->getBehaviorModuleInfo();
+		for (Int i = 0; i < info.getCount(); ++i)
+		{
+			if (info.getNthName( i ).compareNoCase( "ParticleUplinkCannonUpdate" ) != 0)
+				continue;
+			const ParticleUplinkCannonUpdateModuleData *data = (const ParticleUplinkCannonUpdateModuleData *)info.getNthData( i );
+			radius = MAX( 0.5f * data->m_swathOfDeathDistance, data->m_swathOfDeathAmplitude ) + 20.0f;
+			break;
+		}
+	}
+
+	// a weapon that does not scatter (the Maroon Beret's Kargu drones dive on the point) names no scatter
+	// area: under the Reforged markers its aim is drawn as wide as the blast, so the button has a marker
+	if (radius <= 0.0f && cursorType == RADIUSCURSOR_ATTACK_SCATTER_AREA && w != NULL && groundMarkersOn())
+		radius = MAX( w->getPrimaryDamageRadius( obj ), 40.0f );
+
 	if (radius <= 0.0f)
 		return;
 
@@ -2126,6 +2216,49 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 	const Real unwheeled = radius;
 	if (cursorType == RADIUSCURSOR_GUARD_AREA)
 		radius *= m_guardRadiusScale;
+
+	// The Machined Reticle markers draw the cursor themselves (W3DGroundMarkers), from what is kept
+	// here, and no decal is made.  The same cursor put back up within a moment (a mouse hint, the
+	// guard wheel remaking it at its new size) keeps its press, so the timeline does not restart, and
+	// a new size is eased to from the one on the ground
+	if (groundMarkersOn())
+	{
+		const UnsignedInt MARKER_AIM_KEEP_MS = 250;
+		const UnsignedInt MARKER_WHEEL_EASE_MS = 400;		// W3DGroundMarkers eases over the same
+		const UnsignedInt now = MAX( 1u, (UnsignedInt)Clock_Milliseconds() );
+		GroundMarkerAim &aim = m_markerAim;
+		const Bool same = aim.type == cursorType && aim.power == specPowTempl && aim.caster == obj->getID()
+										&& aim.endMs != 0 && now - aim.endMs < MARKER_AIM_KEEP_MS;
+		if (!same)
+		{
+			aim.pressMs = now;
+			aim.radiusFrom = radius;
+			aim.radiusMs = 0;
+			aim.hasPos = FALSE;
+		}
+		else if (radius != aim.radius)
+		{
+			// from wherever the last step's easing has got to
+			Real shown = aim.radius;
+			if (aim.radiusMs != 0 && now - aim.radiusMs < MARKER_WHEEL_EASE_MS)
+			{
+				const Real f = 1.0f - (Real)( now - aim.radiusMs ) / (Real)MARKER_WHEEL_EASE_MS;
+				shown = aim.radius + ( aim.radiusFrom - aim.radius ) * f * f * f;
+			}
+			aim.radiusFrom = shown;
+			aim.radiusMs = now;
+		}
+		aim.type = cursorType;
+		aim.power = specPowTempl;
+		aim.caster = obj->getID();
+		aim.radius = radius;
+		aim.unwheeled = unwheeled;
+		aim.endMs = 0;
+		m_curRcType = cursorType;
+		handleRadiusCursor();
+		return;
+	}
+
 	if (cursorType == RADIUSCURSOR_GUARD_AREA && m_radiusCursors[cursorType].getTexture().compareNoCase("SCCGuard_Generic") == 0)
 	{
 		// EA's guard marker is one picture, the ring with the shield in its middle, so sizing it to
@@ -2172,6 +2305,31 @@ void InGameUI::handleRadiusCursor()
 			m_pendingGUICommand->getWeaponSlot());
 	}
 #endif
+	// the ground markers' aim has no decal, only the point (W3DGroundMarkers reads it at the sync
+	// point, where this runs from preDraw)
+	if (m_curRcType != RADIUSCURSOR_NONE && m_markerAim.type == m_curRcType && m_markerAim.endMs == 0)
+	{
+		const MouseIO* mouseIO = TheMouse->getMouseStatus();
+		Coord3D pos;
+		const Bool radarOn = TheRadar->isRadarForced()
+									|| ( !TheRadar->isRadarHidden()
+												&& ThePlayerList->getLocalPlayer()
+												&& ThePlayerList->getLocalPlayer()->hasRadar() );
+		Bool hasPos = radarOn && TheRadar->screenPixelToWorld( &mouseIO->pos, &pos );
+		if( !hasPos )
+			hasPos = TheTacticalView->screenToTerrain( &mouseIO->pos, &pos );
+		if ( TheGlobalData->m_doubleClickAttackMove && m_duringDoubleClickAttackMoveGuardHintTimer > 0 )
+		{
+			m_markerAim.pos = m_duringDoubleClickAttackMoveGuardHintStashedPosition;
+			m_markerAim.hasPos = TRUE;
+		}
+		else if ( hasPos )
+		{
+			m_markerAim.pos = pos;
+			m_markerAim.hasPos = TRUE;
+		}
+		return;
+	}
 
 	if (!m_curRadiusCursor.isEmpty())
 	{
@@ -2223,6 +2381,57 @@ void InGameUI::handleRadiusCursor()
     }
 
   }
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The Machined Reticle markers are drawn under the Reforged graphics once their atlas loaded: every
+	* MappedImage of ReforgedGroundMarkers.ini found, and the sheet itself on disk and not the missing
+	* texture (W3DGroundMarkers' loadAtlas, at the sync point, says so here once).  Without it everything
+	* stays on the retail decals, so a build that lacks the sheet still marks the ground.  The delivery
+	* modules ask from the logic thread, so this only reads: a lookup there could add a name key beside
+	* the main thread. */
+//-------------------------------------------------------------------------------------------------
+static Bool theGroundMarkersLoaded = FALSE;
+
+void InGameUI::setGroundMarkersLoaded( Bool loaded )
+{
+	theGroundMarkersLoaded = loaded;
+}
+
+Bool InGameUI::groundMarkersOn( void )
+{
+	return theGroundMarkersLoaded && TheGlobalData != NULL && !TheGlobalData->m_classicGraphics && !TheGlobalData->m_classicTargetMarkers;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A ground order or a power at a location went out on this click: the cursor that aimed it, if one
+	* is still up or went down a moment ago, becomes a marker on the clicked point. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::noteGroundMarkerClick( const Coord3D &pos, const SpecialPowerTemplate *power )
+{
+	const UnsignedInt MARKER_AIM_KEEP_MS = 250;
+	if( !groundMarkersOn() || m_markerAim.type == RADIUSCURSOR_NONE )
+		return;
+	// only the cursor that aimed this order: the guard's for a guard, the power's own for a power, a
+	// weapon's area (the Comanche's rocket pods, clear mines, the Maroon Beret's Kargu) for a weapon
+	// fired at a location; this is the client's own click and sends nothing
+	const Bool weaponCursor = m_markerAim.power == NULL
+		&& ( m_markerAim.type == RADIUSCURSOR_ATTACK_SCATTER_AREA || m_markerAim.type == RADIUSCURSOR_ATTACK_DAMAGE_AREA
+				|| m_markerAim.type == RADIUSCURSOR_ATTACK_CONTINUE_AREA || m_markerAim.type == RADIUSCURSOR_CLEARMINES );
+	if( power != NULL ? m_markerAim.power != power : ( m_markerAim.type != RADIUSCURSOR_GUARD_AREA && !weaponCursor ) )
+		return;
+	const UnsignedInt now = MAX( 1u, (UnsignedInt)Clock_Milliseconds() );
+	if( m_markerAim.endMs != 0 && now - m_markerAim.endMs >= MARKER_AIM_KEEP_MS )
+		return;
+	GroundMarkerShot shot;
+	shot.aim = m_markerAim;
+	shot.aim.pos = pos;
+	shot.aim.hasPos = TRUE;
+	shot.clickMs = now;
+	m_markerShots.push_back( shot );
+	// a burst of clicks with nothing taking them (a hidden interface) stays bounded
+	if( m_markerShots.size() > 16 )
+		m_markerShots.erase( m_markerShots.begin() );
 }
 
 
@@ -2372,6 +2581,8 @@ enum
 //-------------------------------------------------------------------------------------------------
 /** Is the local player watching rather than playing - an observer, or knocked out and stayed? */
 //-------------------------------------------------------------------------------------------------
+static void restoreConsoleWindows( void );
+
 static Bool localPlayerWatching( void )
 {
 	const Player *local = ThePlayerList->getLocalPlayer();
@@ -2392,28 +2603,31 @@ struct SpectatorStats
 	Int losses;
 	Int rank;
 	Int power;			///< produced less consumed, negative when his base is browned out
+	Int produced;		///< the power his plants make
+	Int unitCount;	///< what the score counts: units, and the buildings EA's observer panel counted
+	Int buildingCount;
+	Bool underAttack;	///< a building of his took damage in the last few seconds
 	std::map< const ThingTemplate *, Int > units;	///< how many of each unit with a cameo he has standing
 };
 
-/** One of the rack's stat keys: the label it goes by, the unit its column head names (none where the
-	* label or the number already says it: kills and losses, "Rank 3") and the number the list is ranked by when it is picked, in the
-	* order of the keys that pick them (pickSpectatorStat). */
+/** One of the rack's stat keys: the label it goes by and the number the list is ranked by when it is
+	* picked, in the order of the keys that pick them (pickSpectatorStat).  The number says its own unit:
+	* "$14,700", "$1,200/min", "Rank 3", a power surplus green or red. */
 struct SpectatorStat
 {
 	const char *label;
-	const char *unit;
 	Int SpectatorStats::*value;
 };
 
 static const SpectatorStat SPECTATOR_STATS[] =
 {
-	{ "GUI:HudNetWorth",		"GUI:HudStatUnitMoney",		&SpectatorStats::networth },
-	{ "GUI:HudStatCash",		"GUI:HudStatUnitMoney",		&SpectatorStats::cash },
-	{ "GUI:HudStatIncome",	"GUI:HudStatUnitIncome",	&SpectatorStats::income },
-	{ "GUI:HudStatArmy",		"GUI:HudStatUnitMoney",		&SpectatorStats::army },
-	{ "GUI:HudStatKills",		NULL,											&SpectatorStats::kills },
-	{ "GUI:HudStatRank",		NULL,											&SpectatorStats::rank },
-	{ "GUI:HudStatPower",		"GUI:HudStatUnitPower",		&SpectatorStats::power }
+	{ "GUI:HudNetWorth",		&SpectatorStats::networth },
+	{ "GUI:HudStatCash",		&SpectatorStats::cash },
+	{ "GUI:HudStatIncome",	&SpectatorStats::income },
+	{ "GUI:HudStatArmy",		&SpectatorStats::army },
+	{ "GUI:HudStatKills",		&SpectatorStats::kills },
+	{ "GUI:HudStatRank",		&SpectatorStats::rank },
+	{ "GUI:HudStatPower",		&SpectatorStats::power }
 };
 enum { SPECTATOR_STAT_COUNT = ARRAY_SIZE( SPECTATOR_STATS ) };
 
@@ -2427,7 +2641,24 @@ static void addObjectStats( Object *obj, void *userData )
 	const Int cost = thing->calcCostToBuild( stats->player );
 	stats->networth += cost;
 	if( obj->isKindOf( KINDOF_STRUCTURE ) )
+	{
+		if( obj->isKindOf( KINDOF_SCORE ) || obj->isKindOf( KINDOF_SCORE_CREATE ) || obj->isKindOf( KINDOF_SCORE_DESTROY ) )
+			stats->buildingCount++;
+		// his base under attack: a building hit by an enemy in the last three seconds (not its own fire,
+		// a crush or the sell-off)
+		const BodyModuleInterface *body = obj->getBodyModule();
+		const UnsignedInt hit = body != NULL ? body->getLastDamageTimestamp() : 0;
+		if( hit > 0 && hit <= TheGameLogic->getFrame() && hit + 3 * LOGICFRAMES_PER_SECOND >= TheGameLogic->getFrame() )
+		{
+			const DamageInfo *damage = body->getLastDamageInfo();
+			const Object *source = damage != NULL ? TheGameLogic->findObjectByID( damage->in.m_sourceID ) : NULL;
+			if( source != NULL && source->getRelationship( obj ) == ENEMIES )
+				stats->underAttack = TRUE;
+		}
 		return;
+	}
+	if( obj->isKindOf( KINDOF_SCORE ) )
+		stats->unitCount++;
 
 	stats->army += cost;
 	if( cost > 0 && thing->getButtonImage() != NULL )
@@ -2485,6 +2716,10 @@ static std::vector< SpectatorStats > gatherSpectatorStats( const SpectatorStat &
 		stats.losses = score->getTotalUnitsLost() + score->getTotalBuildingsLost();
 		stats.rank = player->getRankLevel();
 		stats.power = player->getEnergy()->getProduction() - player->getEnergy()->getConsumption();
+		stats.produced = player->getEnergy()->getProduction();
+		stats.unitCount = 0;
+		stats.buildingCount = 0;
+		stats.underAttack = FALSE;
 		player->iterateObjects( addObjectStats, &stats );
 
 		for( size_t earlier = 0; earlier < players.size() && stats.team < 0; earlier++ )
@@ -2519,10 +2754,12 @@ static std::string spectatorClock( UnsignedInt frame )
 //-------------------------------------------------------------------------------------------------
 // Replay playback from the control socket: "replay:pause" pauses and resumes, "replay:seek:N" jumps
 // to frame N, and "replay:speed:N" plays at N percent of the logic rate the game was played at.
-// A seek forward fast-forwards, one picture in thirty drawn, until the frame
-// is reached.  A seek back loads the last checkpoint in front of the frame and runs forward from
-// there: the simulation keeps no history to step back through, so the replay saves the whole world
-// every half minute of it as it plays.  The load puts no loading screen up; the picture holds.
+// A seek back loads the last checkpoint in front of the frame and runs forward from there: the
+// simulation keeps no history to step back through, so the replay saves the whole world every half
+// minute of it as it plays.  A seek forward fast-forwards, one picture in thirty drawn, until the
+// frame is reached; with REPLAY_FORWARD_FROM_CHECKPOINT on, it loads a checkpoint already taken
+// between here and there instead when that beats simulating up to it (after a seek back, say).  The
+// load puts no loading screen up; the picture holds.
 //-------------------------------------------------------------------------------------------------
 static const std::string REPLAY_ACTION = "replay:";
 static const std::string REPLAY_SEEK_TO = REPLAY_ACTION + "seek:";
@@ -2549,6 +2786,8 @@ struct ReplayCheckpoint
 	RecorderClass::PlaybackCursor cursor;
 	GameLogicRandomState random;			///< a save game does not carry the logic's random stream
 	std::vector< std::pair< Int, Bool > > postedCRCs;
+	UnsignedInt line;									///< TheReplayLine when it was taken
+	Bool parted;											///< the line it was taken on had already gone out of sync
 };
 
 static const UnsignedInt REPLAY_CHECKPOINT_FRAMES = LOGICFRAMES_PER_SECOND * 30;
@@ -2568,13 +2807,52 @@ static Bool TheReplayRewindWaiting = FALSE;
 /// when the seek running now was asked for, for the log line when it lands
 static UnsignedInt TheReplaySeekStartMs = 0;
 
+/** What the last checkpoint load took and how many frames a second the last seek simulated, which
+	* decide whether a seek forward loads the checkpoint in front of its target.  Seeded with the
+	* slowest load measured, a late 8-player Twilight Flame (3.8 s), and a simulation rate above any
+	* measured there (43 to 55 a second headless), so until a seek has measured both the checkpoint
+	* has to be 400 frames ahead before it is taken. */
+static UnsignedInt TheReplayLoadMs = 4000;
+static UnsignedInt TheReplaySeekFramesPerSecond = 100;
+/// where the simulated part of the seek running now started, frame and clock
+static UnsignedInt TheReplaySimulatedFrom = 0;
+static UnsignedInt TheReplaySimulatedFromMs = 0;
+
+/** The line of play the replay is on: 0 is the replay played straight from its start, and every
+	* checkpoint load starts a new one.  Saving and loading do not yet carry every bit of the world, so
+	* a load can play on into a different game; the recorded CRCs catch it, and then the checkpoint
+	* loaded and those taken since on its line are dropped (recoverFromPartedReplayLine). */
+static UnsignedInt TheReplayLine = 0;
+static UnsignedInt TheReplayLineLoadedFrom = 0;	///< the checkpoint the line was loaded from
+static Bool TheReplayLineParted = FALSE;				///< it has gone out of sync, and been dealt with
+/** Loads of this replay that parted.  After one, a seek forward no longer trades the line it is on
+	* for a load; after two, loads have shown they cannot be trusted here and none is retried. */
+static Int TheReplayPartedLoads = 0;
+
+/** A seek forward may load a checkpoint in front of its target instead of simulating up to it.  Off
+	* until save/load parity holds, the condition REJOIN_FROM_CHECKPOINT (Network.cpp) waits on too: on
+	* an 8-player Twilight Flame replay of 2026-11-24 the load cut a 24,143 frame jump from 791 s to 38 s,
+	* and every load parted from the recording 100 frames later, so the fast jump ended on another game. */
+static const Bool REPLAY_FORWARD_FROM_CHECKPOINT = FALSE;
+
 static void seekReplay( UnsignedInt target )
 {
 	TheReplaySeekStartMs = Clock_Milliseconds();
 	TheGameLogic->setGamePaused( FALSE );
+	const UnsignedInt frame = TheGameLogic->getFrame();
 	// the first checkpoint is taken on the first frame, so only frame 0 has none behind it
-	TheReplayRewindWaiting = target <= TheGameLogic->getFrame() && !TheReplayCheckpoints.empty();
+	Bool load = target <= frame && !TheReplayCheckpoints.empty();
+	if( REPLAY_FORWARD_FROM_CHECKPOINT && target > frame && TheReplayPartedLoads == 0 )
+	{
+		// forward: the checkpoint at or before the target, if loading it beats simulating up to it
+		std::map< UnsignedInt, ReplayCheckpoint >::const_iterator at = TheReplayCheckpoints.upper_bound( target );
+		if( at != TheReplayCheckpoints.begin() && ( --at )->first > frame )
+			load = (UnsignedInt64)( at->first - frame ) * 1000 > (UnsignedInt64)TheReplayLoadMs * TheReplaySeekFramesPerSecond;
+	}
+	TheReplayRewindWaiting = load;
 	TheReplaySeekFrame = target;
+	TheReplaySimulatedFrom = frame;
+	TheReplaySimulatedFromMs = TheReplaySeekStartMs;
 }
 
 /** A folder of this process's own: two copies of the game watching replays at once each keep their
@@ -2604,6 +2882,9 @@ static void forgetReplayCheckpoints( void )
 	}
 	TheReplayCheckpoints.clear();
 	TheReplayCheckpointsFailed = FALSE;
+	TheReplayLine = 0;
+	TheReplayLineParted = FALSE;
+	TheReplayPartedLoads = 0;
 }
 
 static void collectPostedCRCs( GameMessageList *list, std::vector< std::pair< Int, Bool > > &crcs )
@@ -2625,6 +2906,8 @@ static void takeReplayCheckpoint( UnsignedInt frame )
 	checkpoint.path.format( "%s\\%u.sav", folder.str(), frame );
 	checkpoint.cursor = TheRecorder->getPlaybackCursor();
 	checkpoint.random = GetGameLogicRandomState();
+	checkpoint.line = TheReplayLine;
+	checkpoint.parted = checkpoint.cursor.crcInfo.sawCRCMismatch();
 	// the command list first: what it holds reaches the logic ahead of what the stream still holds
 	collectPostedCRCs( TheCommandList, checkpoint.postedCRCs );
 	collectPostedCRCs( TheMessageStream, checkpoint.postedCRCs );
@@ -2639,7 +2922,8 @@ static void takeReplayCheckpoint( UnsignedInt frame )
 	DEBUG_LOG(( "REPLAY CHECKPOINT frame %u in %u ms\n", frame, (UnsignedInt)( Clock_Milliseconds() - startMs ) ));
 }
 
-/** Load the last checkpoint at or before the frame, or the first one if the frame is before it.  The
+/** Load the last checkpoint at or before the frame, or the first one if the frame is before it, for a
+	* seek back or a seek forward past a checkpoint.  The
 	* camera, the speed and the observer's view stay as they were, the observer camera's mode, followed
 	* player and fog included: the checkpoint carries the camera it was taken with, which is not where
 	* the person watching is looking now. */
@@ -2649,6 +2933,7 @@ static void rewindReplay( UnsignedInt target )
 	if( at != TheReplayCheckpoints.begin() )
 		--at;
 	const ReplayCheckpoint &checkpoint = at->second;
+	const Bool forward = at->first > TheGameLogic->getFrame();
 
 	const AsciiString replayFile = TheRecorder->getCurrentReplayFilename();
 	// the reset forgets that the director raised the view over a fight, and the view keeps the raise;
@@ -2698,8 +2983,53 @@ static void rewindReplay( UnsignedInt target )
 	TheTacticalView->setPitch( pitch );
 	TheTacticalView->setZoom( zoom );
 	TheGameEngine->setFramesPerSecondLimit( framesPerSecond );
-	DEBUG_LOG(( "REPLAY REWIND to frame %u from the checkpoint at %u, loaded in %u ms\n",
-		target, at->first, (UnsignedInt)( Clock_Milliseconds() - startMs ) ));
+
+	TheReplayLine++;
+	TheReplayLineLoadedFrom = at->first;
+	TheReplayLineParted = checkpoint.parted;	// a line already out of sync has nothing left to catch
+	const UnsignedInt nowMs = Clock_Milliseconds();
+	TheReplayLoadMs = nowMs - startMs;
+	TheReplaySimulatedFrom = TheGameLogic->getFrame();
+	TheReplaySimulatedFromMs = nowMs;
+	DEBUG_LOG(( "REPLAY %s to frame %u from the checkpoint at %u, loaded in %u ms\n",
+		forward ? "FORWARD" : "REWIND", target, at->first, TheReplayLoadMs ));
+}
+
+/** The line a checkpoint load started has gone out of sync with the recording.  The load is what
+	* parted it, and loading the same file plays the same different game again, so that checkpoint and
+	* every one taken since on its line are dropped and the seek runs again once from an earlier one.  A
+	* second parted load ends it there: on an 8-player Twilight Flame replay of 2026-11-24 every load
+	* parted, the one at frame 1 by 9701, so stepping further back cost minutes and still ended out of
+	* sync.  The log says so either way.  The watcher sees the picture jump back and race forward again,
+	* as a seek. */
+static void recoverFromPartedReplayLine( UnsignedInt frame )
+{
+	TheReplayLineParted = TRUE;
+	TheReplayPartedLoads++;
+	Int dropped = 0;
+	for( std::map< UnsignedInt, ReplayCheckpoint >::iterator it = TheReplayCheckpoints.begin(); it != TheReplayCheckpoints.end(); )
+	{
+		if( it->first == TheReplayLineLoadedFrom || it->second.line == TheReplayLine )
+		{
+			TheLocalFileSystem->deleteFile( it->second.path.str() );
+			it = TheReplayCheckpoints.erase( it );
+			dropped++;
+		}
+		else
+			++it;
+	}
+	// a seek still running keeps its target; a line that parted after it landed goes back to where it is
+	const UnsignedInt target = TheReplaySeekFrame != 0 ? TheReplaySeekFrame : frame;
+	const Bool again = TheReplayPartedLoads < 2 && !TheReplayCheckpoints.empty() && TheReplayCheckpoints.begin()->first <= target;
+	DEBUG_LOG(( "REPLAY CHECKPOINT at %u parted from the recording by frame %u (parted load %d): %d checkpoints dropped, %s\n",
+		TheReplayLineLoadedFrom, frame, TheReplayPartedLoads, dropped,
+		again ? "seeking again from an earlier one" : "no load is retried on this replay, playback stays out of sync" ));
+	if( !again )
+		return;
+	if( TheReplaySeekFrame == 0 )
+		TheReplaySeekStartMs = Clock_Milliseconds();
+	TheReplaySeekFrame = target;
+	TheReplayRewindWaiting = TRUE;
 }
 
 /** Every client pass, between two logic frames: the checkpoints are taken here, a seek back is carried
@@ -2733,6 +3063,15 @@ static void updateReplaySeek( void )
 	}
 
 	const UnsignedInt frame = TheGameLogic->getFrame();
+	// a load never lands on frame 0, so this is the replay started over from the shell: the straight line
+	if( frame == 0 )
+		TheReplayLine = 0;
+	if( TheReplayLine != 0 && !TheReplayLineParted && TheRecorder->getPlaybackCursor().crcInfo.sawCRCMismatch() )
+	{
+		recoverFromPartedReplayLine( frame );
+		return;
+	}
+
 	if( TheRecorder->hasPlaybackLeft() && frame > 0 && !TheReplayCheckpointsFailed
 			&& ( TheReplayCheckpoints.empty() || frame >= TheReplayCheckpoints.rbegin()->first + REPLAY_CHECKPOINT_FRAMES ) )
 		takeReplayCheckpoint( frame );
@@ -2743,10 +3082,29 @@ static void updateReplaySeek( void )
 	TheWritableGlobalData->m_TiVOFastMode = seeking;
 	if( !seeking )
 	{
-		DEBUG_LOG(( "REPLAY SEEK to frame %u landed on %u in %u ms at %d fps\n", TheReplaySeekFrame, frame,
-			(UnsignedInt)( Clock_Milliseconds() - TheReplaySeekStartMs ), TheGameEngine->getFramesPerSecondLimit() ));
+		const UnsignedInt nowMs = Clock_Milliseconds();
+		const UnsignedInt simulated = frame > TheReplaySimulatedFrom ? frame - TheReplaySimulatedFrom : 0;
+		const UnsignedInt simulatedMs = nowMs - TheReplaySimulatedFromMs;
+		// a short tail measures the pass around it more than the simulation
+		if( simulated >= LOGICFRAMES_PER_SECOND && simulatedMs > 0 )
+			TheReplaySeekFramesPerSecond = (UnsignedInt)( (UnsignedInt64)simulated * 1000 / simulatedMs ) + 1;
+		DEBUG_LOG(( "REPLAY SEEK to frame %u landed on %u in %u ms at %d fps, %u frames simulated in %u ms\n", TheReplaySeekFrame,
+			frame, nowMs - TheReplaySeekStartMs, TheGameEngine->getFramesPerSecondLimit(), simulated, simulatedMs ));
 		TheReplaySeekFrame = 0;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/// the top seat of the standings by `stat` still in the game, NO_PLAYER with nobody left: who a key that wants a
+/// seat takes when nobody is followed
+static Int topActiveSeat( Int stat )
+{
+	const std::vector< SpectatorStats > ranked = gatherSpectatorStats( SPECTATOR_STATS[ stat ], ThePlayerList->getLocalPlayer(),
+		PLAYERMASK_ALL, TRUE );
+	for( size_t row = 0; row < ranked.size(); row++ )
+		if( ranked[ row ].player->isPlayerActive() )
+			return ranked[ row ].player->getPlayerIndex();
+	return ObserverCamera::NO_PLAYER;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2763,13 +3121,7 @@ void InGameUI::runSpectatorAction( const std::string &action )
 			// with nobody left in it the camera stays as it is
 			Int player = TheObserverCamera.getFollowedPlayerIndex();
 			if( player == ObserverCamera::NO_PLAYER )
-			{
-				const std::vector< SpectatorStats > ranked = gatherSpectatorStats( SPECTATOR_STATS[ m_rackStat ],
-					ThePlayerList->getLocalPlayer(), PLAYERMASK_ALL, TRUE );
-				for( size_t row = 0; row < ranked.size() && player == ObserverCamera::NO_PLAYER; row++ )
-					if( ranked[ row ].player->isPlayerActive() )
-						player = ranked[ row ].player->getPlayerIndex();
-			}
+				player = topActiveSeat( m_rackStat );
 			if( player != ObserverCamera::NO_PLAYER )
 				takePlayerCamera( player );
 		}
@@ -2823,754 +3175,73 @@ void InGameUI::letGoOfPlayerCamera( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-// The spectator's rack: drawers hung off the right edge under the superweapon tray, cut from one
-// reference drawer (ReforgedHudObsSpec, Tools/hud_command_bar.py paint_rack, every piece named
-// ObserverPro<piece>).  A camera drawer with three mode cells (Free, Director, Player) and the fog
-// and armies toggle cells, a standings drawer with seven stat keys and a row a player, an index tab
-// with the player's eye out of each row to watch him, and the armies drawer out to the left on its
-// runners.  Every number is a pixel at 1080 (experiments/hud-sides-modern/observer/round22/proto.py),
-// put through rackPx.  A sheet from before the steel repaint (no RackCamera and its cells) still
-// draws, as the lever, the rockers and the lens tabs did.
+// What a watcher's console ranks the seats by, and where the squad panel hangs under the superweapon
+// tray (the rack that used to hang there gave way to the observer console, below)
 //-------------------------------------------------------------------------------------------------
 enum
 {
-	RACK_W								= 306,	///< every rack piece; its right side is the screen's edge
-	RACK_SKIRT						= 6,		///< a drawer's shadow over and left of its plate
-	RACK_TRAY_GAP					= 8,		///< the superweapon tray's foot to the watch drawer's plate
+	RACK_TRAY_GAP					= 8,		///< the superweapon tray's foot to the squad panel's plate
 	RACK_NO_TRAY_DROP			= 4,		///< the info strip's foot to the plate, no superweapons up
-	RACK_TOP_H						= 28,
-	RACK_BODY_H						= 76,		///< the watch drawer's plain plate, RackBody stretched over the status well too
-	RACK_WATCH_H					= 112,	///< the watch drawer's plate ends this far under its top; the standings start there
-	RACK_STATUS_TOP				= 76,		///< the status well under the lever's and rockers' words, in the watch drawer
-	RACK_STATUS_BOTTOM		= 106,
-	RACK_STATUS_LINE_H		= 14,		///< each of its two lines
-	RACK_STATUS_PAD				= 6,		///< its words' clearance from its sides
-	RACK_HEAD_TOP					= 28,
-	RACK_ROWS_TOP					= 96,		///< the standings' first row under their top
-	RACK_ROW_H						= 30,
-	RACK_FOOT_SOLID				= 8,		///< RackBottom's rows above its shadow skirt
-	RACK_DRAWER_W					= 276,
-	RACK_DRAWER_TUCK			= 20,		///< the armies drawer's right end under the standings
-	RACK_DRAWER_TOP_H			= 12,
-	RACK_TAB_OUT					= 26,		///< a follow tab's left past what it hangs from
-	RACK_KEY_LEFT					= 23,		///< the first stat key in the standings drawer
-	RACK_KEY_TOP					= 31,
-	RACK_KEY_W						= 36,
-	RACK_KEY_H						= 26,
-	RACK_KEY_PITCH				= 39,
-	RACK_WELL_LEFT				= 20,		///< a standings row's well, which the hover and follow rims trace
-	RACK_WELL_RIGHT				= 296,
-	RACK_WELL_TOP					= 2,
-	RACK_WELL_BOTTOM			= 28,
-	RACK_MIN_PX						= 9,		///< the smallest a shrunk label goes
-	RACK_LEVER_WELL_LEFT	= 22,		///< the lever's well inside its bevel, which the stop words keep inside
-	RACK_LEVER_WELL_RIGHT	= 166,
-	RACK_STOP_PAD					= 3,		///< a stop word's clearance each side in its share of the well
-	RACK_MODE_LEFT				= 16,		///< the first mode cell; the three stand side by side
-	RACK_MODE_W						= 52,
-	RACK_CELL_TOP					= 30,		///< every mode and toggle cell's top in the camera drawer
-	RACK_CELL_H						= 32,
-	RACK_FOG_LEFT					= 186,
-	RACK_ARMIES_LEFT			= 246,
-	RACK_TOGGLE_W					= 46,
-	RACK_CELL_WORD_TOP		= 62,		///< the words under the cells
-	RACK_CELL_WORD_BOTTOM	= 75,
-	RACK_STEEL_TAB_OUT		= 40,		///< RackTab's left past what it hangs from
-	RACK_EYE_IN_TAB				= 7,		///< RackEye's left past the tab body's start
-	RACK_EYE_TOP					= 10,		///< and its top under the row's
-	RACK_STATUS_LEFT			= 16,		///< the status well RackCamera has painted in
-	RACK_STATUS_RIGHT			= 292,
-	RACK_TALLY_LEFT				= 160,
-	RACK_TITLE_RIGHT			= 158,	///< the drawer's name stops short of the tally lamp
-	CAM_PLATE_W						= 300,	///< CamPlate, the player camera's plate at the top of the picture
-	CAM_PLATE_H						= 34,
-	CAM_PLATE_TOP					= 34,
-	CAM_PLATE_TEXT_LEFT		= 52,
-	CAM_PLATE_TEXT_RIGHT	= 264,
 	RACK_REFRESH_FRAMES		= LOGICFRAMES_PER_SECOND / 2
 };
 
-static const char RACK_KEYS[] = "QWERTYA";		///< the stat keys' letters, the ones pickSpectatorStatKey answers
-static const Int RACK_LEVER_STOPS[ 3 ] = { 38, 94, 150 };	///< Free, Director, Player, as ObserverCameraMode counts
-static const char *const RACK_LEVERS[ 3 ] = { "RackLeverFree", "RackLeverDirector", "RackLeverPlayer" };
-static const char *const RACK_MODES[ 3 ] = { "RackModeFree", "RackModeDirector", "RackModePlayer" };
-static const char *const RACK_LEVER_LABELS[ 3 ] = { "GUI:HudCameraFree", "GUI:HudCameraDirector", "GUI:HudCameraPlayer" };
-static const std::string *const RACK_CAMERAS[ 3 ] = { &CAMERA_FREE, &CAMERA_DIRECTOR, &CAMERA_PLAYER };
-
-static std::vector< SpectatorStats > theRackStats;		///< ranked by the picked stat, gathered every RACK_REFRESH_FRAMES
+static std::vector< SpectatorStats > theRackStats;		///< every seat's standings, gathered every RACK_REFRESH_FRAMES
 static UnsignedInt theRackStatsFrame = 0;
 static Int theRackStatsStat = -1;
+static Bool theConsoleShown = FALSE;		///< the observer console's last draw put it up (drawObserverConsole)
+
+/// what a press on the observer HUD, or one of its hotkeys, does (InGameUI::runConsoleAction)
+enum ConsoleAction
+{
+	CON_PICK,				///< arg: the player index; the picked one again lets go
+	CON_STAT_STEP,	///< arg: +1 or -1
+	CON_SEAT_STEP,	///< arg: +1 or -1 round the board's order
+	CON_CAMERA,			///< arg: 0 free, 1 follow, 2 director
+	CON_VISION,			///< arg: 0 all, 1 the picked seat's team, 2 the picked seat
+	CON_HIDE,				///< arg: CON_MODULE_*
+	CON_HIDE_ALL,
+	CON_OPTIONS, CON_CHAT, CON_QUIT,
+	CON_LOOK,				///< arg: an object to look at
+	CON_STANDINGS,	///< the right box shows the standings in the roster's place, or the roster again
+	CON_VISION_CYCLE,	///< the vision key: all, the followed seat's team, the followed seat, round again
+	CON_DROP,				///< arg: the crown's dropdown (0 the camera, 1 the stat) opened or closed
+	CON_STAT_PICK		///< arg: the stat
+};
+
+/// the modules a watcher hides on his own, for the match
+enum { CON_MODULE_RADAR, CON_MODULE_BOARD, CON_MODULE_DOSSIER, CON_MODULES };
+static Bool theConsoleHidden[ CON_MODULES ];
+/// what the vision keys last chose: all, the picked seat's team, the picked seat
+static Int theConsoleVision = 0;
 
 static UnicodeString broadcastNumber( const char *prefix, Int value );
 
-/// a rack length at 1080, on this screen: the HUD's own scale, the one stripPixels uses
+/// a length at 1080, on this screen: the HUD's own scale, the one stripPixels uses
 static Int rackPx( Real at1080 )
 {
 	return REAL_TO_INT_FLOOR( at1080 * ControlBarHudPageScale() / 1.8f + 0.5f );
 }
 
-static const Image *rackPiece( const char *name )
-{
-	AsciiString full;
-	full.format( "ObserverPro%s", name );
-	return TheMappedImageCollection->findImageByName( full );
-}
-
-/// a piece at its own size, or stretched to width by height; tinted by colour
-static void drawRackPiece( const char *name, Int x, Int y, Int width = 0, Int height = 0, Color colour = 0xFFFFFFFF )
-{
-	const Image *piece = rackPiece( name );
-	if( width == 0 )
-		width = rackPx( piece->getImageWidth() );
-	if( height == 0 )
-		height = rackPx( piece->getImageHeight() );
-	TheDisplay->drawImage( piece, x, y, x + width, y + height, colour );
-}
-
-/// the sheet has the steel rack: the camera drawer, its cells, the tally's two lamps and the tab's eye
-static Bool rackSteel( void )
-{
-	static const char *const PIECES[] = { "RackCamera", "RackModeFreeOn", "RackModePlayerH", "RackFogOnH", "RackArmiesOffH",
-		"RackTallyOff", "RackEye", "RackEyeOn" };
-	for( Int piece = 0; piece < ARRAY_SIZE( PIECES ); piece++ )
-		if( rackPiece( PIECES[ piece ] ) == NULL )
-			return FALSE;
-	return TRUE;
-}
-
-/// the "H" state of a piece while the pointer is over it
-static void drawRackState( const char *name, Bool hover, Int x, Int y )
-{
-	AsciiString state;
-	state.format( "%s%s", name, hover ? "H" : "" );
-	drawRackPiece( state.str(), x, y );
-}
-
-/// where the rack's drawers stand, from the pieces' left and the watch drawer's top
-struct RackPlace
-{
-	Int x, y;					///< the watch drawer
-	Int standings;		///< the standings drawer's top
-	Int rows;					///< its first row's top
-	Int drawer;				///< the armies drawer's left
-	Int tabs;					///< the follow tabs' left
-	Int right;
-	Bool steel;				///< rackSteel: the cells and the eye tabs, not the lever and the lens tabs
-};
-
-static RackPlace rackPlace( Int x, Int y, Bool armies )
-{
-	RackPlace at;
-	at.steel = rackSteel();
-	at.x = x;
-	at.y = y;
-	at.standings = y + rackPx( RACK_WATCH_H );
-	at.rows = at.standings + rackPx( RACK_ROWS_TOP );
-	at.drawer = x - rackPx( RACK_DRAWER_W - RACK_DRAWER_TUCK );
-	at.tabs = ( armies ? at.drawer : x ) - rackPx( at.steel ? RACK_STEEL_TAB_OUT : RACK_TAB_OUT );
-	at.right = hudPlay().hi.x;
-	return at;
-}
-
-static Bool rackInside( const ICoord2D &mouse, Int left, Int top, Int right, Int bottom )
-{
-	return mouse.x >= left && mouse.x < right && mouse.y >= top && mouse.y < bottom;
-}
-
-/// a stat key's left edge
-static Int rackKeyLeft( const RackPlace &at, Int key )
-{
-	return at.x + rackPx( RACK_KEY_LEFT + RACK_KEY_PITCH * key );
-}
-
-/// a mode cell's left edge, as ObserverCameraMode counts
-static Int rackModeLeft( const RackPlace &at, Int mode )
-{
-	return at.x + rackPx( RACK_MODE_LEFT + RACK_MODE_W * mode );
-}
-
-/// the camera's mode under the pointer, which the caller has found over the lever or the cells: the
-/// cell it is in, or the lever's stop nearest it
-static Int rackLeverStop( const ICoord2D &mouse, const RackPlace &at )
-{
-	if( at.steel )
-	{
-		for( Int mode = 2; mode > 0; mode-- )
-			if( mouse.x >= rackModeLeft( at, mode ) )
-				return mode;
-		return 0;
-	}
-	Int stop = 0;
-	for( Int each = 1; each < 3; each++ )
-		if( abs( mouse.x - at.x - rackPx( RACK_LEVER_STOPS[ each ] ) ) < abs( mouse.x - at.x - rackPx( RACK_LEVER_STOPS[ stop ] ) ) )
-			stop = each;
-	return stop;
-}
-
-/// the stat key under the pointer, or -1
-static Int rackKeyAt( const ICoord2D &mouse, const RackPlace &at )
-{
-	const Int top = at.standings + rackPx( RACK_KEY_TOP ), bottom = at.standings + rackPx( RACK_KEY_TOP + RACK_KEY_H );
-	for( Int key = 0; key < SPECTATOR_STAT_COUNT; key++ )
-		if( rackInside( mouse, rackKeyLeft( at, key ), top, rackKeyLeft( at, key ) + rackPx( RACK_KEY_W ), bottom ) )
-			return key;
-	return -1;
-}
-
-/// the standings' head, keys, heading and column heads, where the wheel steps the stat
-static Bool rackOverHead( const ICoord2D &mouse, const RackPlace &at )
-{
-	return rackInside( mouse, at.x + rackPx( RACK_WELL_LEFT ), at.standings + rackPx( RACK_HEAD_TOP ), at.right, at.rows );
-}
-
-/// the player's colour, opaque: the tint the lens, the meter and the name take
+/// the player's colour as his units show it, opaque: the tint the console's stripes, lamps and bars take.
+/// The house colour itself is the texture's tint, and a dark red or navy one was lost on the steel
 static Color rackColour( const Player *player )
 {
-	UnsignedByte red, green, blue, alpha;
-	GameGetColorComponents( clientPlayerColor( player ), &red, &green, &blue, &alpha );
-	return GameMakeColor( red, green, blue, 255 );
-}
-
-/// where a follow tab's visible body starts past its piece's left, by its state: idle, the pointer
-/// over it, followed
-static Int rackTabOut( const RackPlace &at, Bool followed, Bool hover )
-{
-	if( at.steel )
-		return rackPx( followed ? 0 : ( hover ? 8 : 14 ) );
-	return rackPx( followed ? 2 : ( hover ? 15 : 22 ) );
-}
-
-/// a row's number as the standings write it
-static UnicodeString rackValueText( Int stat, const SpectatorStats &stats )
-{
-	const Int SpectatorStats::*field = SPECTATOR_STATS[ stat ].value;
-	const Int value = stats.*field;
-	UnicodeString text;
-	if( field == &SpectatorStats::cash && stats.unlimited )
-		text = TheGameText->fetch( "GUI:StartingMoneyUnlimited" );
-	else if( field == &SpectatorStats::income )
-		text.format( TheGameText->fetch( "GUI:HudStatIncomeValue" ), broadcastNumber( "$", value ).str() );
-	else if( field == &SpectatorStats::kills )
-		text.format( u"%d / %d", stats.kills, stats.losses );
-	else if( field == &SpectatorStats::rank )
-		text.format( TheGameText->fetch( "GUI:HudStatRankValue" ), value );
-	else if( field == &SpectatorStats::power )
-		text.format( u"%+d", value );
-	else
-		text = broadcastNumber( "$", value );
-	return text;
-}
-
-enum RackAlign { RACK_ALIGN_LEFT, RACK_ALIGN_CENTRE, RACK_ALIGN_RIGHT };
-
-/// bold, its shadow a pixel down and right, in the box left..right top..bottom, middled in height
-static void drawRackText( DisplayString *text, Int left, Int top, Int right, Int bottom, Int pad, RackAlign align, Color colour )
-{
-	Int width = 0, height = 0;
-	text->getSize( &width, &height );
-	Int x = left + pad;
-	if( align == RACK_ALIGN_CENTRE )
-		x = ( left + right - width ) / 2;
-	else if( align == RACK_ALIGN_RIGHT )
-		x = right - pad - width;
-	text->draw( x, ( top + bottom - height ) / 2, colour, GameMakeColor( 0, 0, 0, 255 ) );
-}
-
-DisplayString *InGameUI::rackText( Int slot, const UnicodeString &text, Int px, Int room, const UnicodeString &shortText,
-	const UnicodeString &keep )
-{
-	DisplayString *&string = m_rackText[ slot ];
-	if( string == NULL )
-		string = TheDisplayStringManager->newDisplayString();
-	else if( m_rackTextPx[ slot ] == px && m_rackTextRoom[ slot ] == room && m_rackTextSource[ slot ].compare( text ) == 0 )
-		return string;
-	m_rackTextPx[ slot ] = px;
-	m_rackTextRoom[ slot ] = room;
-	m_rackTextSource[ slot ] = text;
-	string->setText( text );
-	// the face's em is its point size at 96 dots an inch; one pixel smaller at most, then shortened,
-	// so no label shrinks past reading or runs into the next
-	GameFont *font = NULL;
-	const Int smallest = max( px - 1, min( px, (Int)RACK_MIN_PX ) );
-	for( Int size = px; size >= smallest; size-- )
-	{
-		font = TheFontLibrary->getFont( m_superweaponNormalFont, max( rackPx( size * 0.75f ), 1 ), TRUE );
-		string->setFont( font );
-		Int width = 0, height = 0;
-		string->getSize( &width, &height );
-		if( room <= 0 || width <= room )
-			return string;
-	}
-	const Bool name = slot == RACK_TEXT_STATE_NAME || slot == RACK_TEXT_PLATE_NAME || ( slot >= RACK_TEXT_NAME && slot < RACK_TEXT_NAME + RACK_ROWS );
-	if( font )
-		string->setText( name ? UIStyle::fitName( text, font, room ) : UIStyle::fitText( text, font, room, shortText, keep ) );
-	return string;
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The rack, while the local player watches.  plateTop is where the watch drawer's plate starts:
-	* 8 under the superweapon tray's foot, or under the info strip with no superweapons up.  Every
-	* player is read at most twice a second, ranked by the picked stat, the watcher left out.  Drawn
-	* in the order the pieces overlap: the tabs, the armies drawer, the watch drawer, the standings,
-	* then every word and number. */
-//-------------------------------------------------------------------------------------------------
-void InGameUI::drawSpectatorRack( Int plateTop )
-{
-	const UnsignedInt frame = TheGameLogic->getFrame();
-	if( theRackStatsStat != m_rackStat || frame < theRackStatsFrame || frame >= theRackStatsFrame + RACK_REFRESH_FRAMES )
-	{
-		theRackStats = gatherSpectatorStats( SPECTATOR_STATS[ m_rackStat ], ThePlayerList->getLocalPlayer(), PLAYERMASK_ALL, TRUE );
-		theRackStatsFrame = frame;
-		theRackStatsStat = m_rackStat;
-	}
-
-	const Color GREY = GameMakeColor( 138, 148, 159, 255 );
-	const Color WHITE = GameMakeColor( 240, 244, 246, 255 );
-	const Color LIT = GameMakeColor( 128, 149, 234, 255 );
-	const Color GOLD = GameMakeColor( 242, 194, 48, 255 );
-	const Color DIM = GameMakeColor( 92, 100, 110, 255 );
-
-	m_rackX = hudPlay().hi.x - rackPx( RACK_W );
-	m_rackY = plateTop - rackPx( RACK_SKIRT );
-	m_rackRows = min( (Int)theRackStats.size(), (Int)RACK_ROWS );
-	const RackPlace at = rackPlace( m_rackX, m_rackY, m_rackArmies );
-	const Int X = at.x, Y = at.y, Y2 = at.standings, rows = m_rackRows;
-	const ICoord2D mouse = TheMouse->getMouseStatus()->pos;
-	const Int followed = TheObserverCamera.getFollowedPlayerIndex();
-	auto rowTop = [ &at ]( Int row ) { return at.rows + rackPx( RACK_ROW_H * row ); };
-
-	// the most a stat's number is, which the meters are a share of
-	Int highest = 0;
-	for( Int row = 0; row < rows; row++ )
-		highest = max( highest, theRackStats[ row ].*SPECTATOR_STATS[ m_rackStat ].value );
-	if( highest <= 0 )
-		highest = 1;
-
-	typedef std::pair< const ThingTemplate *, Int > UnitCount;
-	std::vector< UnitCount > units[ RACK_ROWS ];
-
-	Bool rowHover[ RACK_ROWS ];
-
-	TheDisplay->beginBatch2D();
-	for( Int row = 0; row < rows; row++ )
-	{
-		const Int top = rowTop( row );
-		const Player *player = theRackStats[ row ].player;
-		m_rackRowPlayer[ row ] = player->getPlayerIndex();
-		const Bool on = m_rackRowPlayer[ row ] == followed;
-		const Bool hover = !on && rackInside( mouse, at.tabs + rackTabOut( at, FALSE, TRUE ), top + rackPx( 3 ), at.right, top + rackPx( 27 ) );
-		rowHover[ row ] = hover;
-		const Color colour = rackColour( player );
-		if( at.steel )
-		{
-			// the red lamp is on air: RackTabOn and the open eye only while his own screen is on ours.  Followed
-			// with his camera not on screen (scrolled off, the director kept to him, a computer) the tab stands
-			// out as far as a followed one, in its hover piece moved left by the hover body's offset, plain eye
-			const Bool onAir = on && TheObserverCamera.isShowingPlayerView();
-			const Int shift = on && !onAir ? rackTabOut( at, FALSE, TRUE ) - rackTabOut( at, TRUE, FALSE ) : 0;
-			drawRackPiece( onAir ? "RackTabOn" : ( on || hover ? "RackTabH" : "RackTab" ), at.tabs - shift, top + rackPx( 2 ) );
-			drawRackPiece( onAir ? "RackEyeOn" : "RackEye", at.tabs + rackTabOut( at, on, hover ) + rackPx( RACK_EYE_IN_TAB ),
-				top + rackPx( RACK_EYE_TOP ), 0, 0, colour );
-		}
-		else
-		{
-			drawRackPiece( on ? "RackTabOn" : ( hover ? "RackTabH" : "RackTab" ), at.tabs, top + rackPx( 2 ) );
-			drawRackPiece( "RackLens", at.tabs + rackTabOut( at, on, hover ) + rackPx( 4 ), top + rackPx( 9 ), 0, 0, colour );
-		}
-	}
-
-	if( m_rackArmies )
-	{
-		drawRackPiece( "DrawerTop", at.drawer, at.rows - rackPx( RACK_DRAWER_TOP_H ) );
-		for( Int row = 0; row < rows; row++ )
-			drawRackPiece( "DrawerRow", at.drawer, rowTop( row ) );
-		drawRackPiece( "DrawerBottom", at.drawer, rowTop( rows ) );
-		for( Int row = 0; row < rows; row++ )
-		{
-			std::vector< UnitCount > &kinds = units[ row ];
-			kinds.assign( theRackStats[ row ].units.begin(), theRackStats[ row ].units.end() );
-			std::stable_sort( kinds.begin(), kinds.end(), []( const UnitCount &a, const UnitCount &b ) { return a.second > b.second; } );
-			if( kinds.size() > RACK_ARMY_UNITS )
-				kinds.resize( RACK_ARMY_UNITS );
-			const Int top = rowTop( row );
-			for( Int cell = 0; cell < (Int)kinds.size(); cell++ )
-				TheDisplay->drawImage( kinds[ cell ].first->getButtonImage(),
-					at.drawer + rackPx( 22 + 39 * cell ) + 1, top + rackPx( 3 ) + 1,
-					at.drawer + rackPx( 58 + 39 * cell ) - 1, top + rackPx( 27 ) - 1 );
-		}
-	}
-
-	// the camera drawer: a cell a mode, the camera's lit, and the fog's and the armies drawer's toggles
-	// (on the old sheet the lever at the camera's stop and two rockers, in the same boxes)
-	const Int camera = (Int)TheObserverCamera.getMode();
-	const Int cellTop = Y + rackPx( RACK_CELL_TOP ), cellBottom = Y + rackPx( RACK_CELL_TOP + RACK_CELL_H );
-	const Bool overLever = rackInside( mouse, rackModeLeft( at, 0 ), cellTop, rackModeLeft( at, 3 ), cellBottom );
-	const Bool overFog = rackInside( mouse, X + rackPx( RACK_FOG_LEFT ), cellTop, X + rackPx( RACK_FOG_LEFT + RACK_TOGGLE_W ), cellBottom );
-	const Bool overArmies = rackInside( mouse, X + rackPx( RACK_ARMIES_LEFT ), cellTop, X + rackPx( RACK_ARMIES_LEFT + RACK_TOGGLE_W ), cellBottom );
-	const Bool fog = TheObserverCamera.isFogOn();
-	// the tally lamp is lit only while a player's own screen is what the camera shows
-	const Bool live = TheObserverCamera.isShowingPlayerView();
-	const Int hoverMode = overLever ? rackLeverStop( mouse, at ) : -1;
-	drawRackPiece( "RackTop", X, Y );
-	if( at.steel )
-	{
-		drawRackPiece( "RackCamera", X, Y + rackPx( RACK_TOP_H ) );
-		drawRackPiece( live ? "RackTally" : "RackTallyOff", X + rackPx( RACK_TALLY_LEFT ), Y + rackPx( 9 ) );
-		for( Int mode = 0; mode < 3; mode++ )
-		{
-			AsciiString piece;
-			piece.format( "%s%s", RACK_MODES[ mode ], mode == camera ? "On" : ( mode == hoverMode ? "H" : "" ) );
-			drawRackPiece( piece.str(), rackModeLeft( at, mode ), cellTop );
-		}
-		drawRackState( fog ? "RackFogOn" : "RackFogOff", overFog, X + rackPx( RACK_FOG_LEFT ), cellTop );
-		drawRackState( m_rackArmies ? "RackArmiesOn" : "RackArmiesOff", overArmies, X + rackPx( RACK_ARMIES_LEFT ), cellTop );
-	}
-	else
-	{
-		drawRackPiece( "RackBody", X, Y + rackPx( RACK_TOP_H ), rackPx( RACK_W ), rackPx( RACK_BODY_H ) );
-		drawRackPiece( "RackBottom", X, Y + rackPx( RACK_TOP_H + RACK_BODY_H ) );
-		drawRackPiece( "RackTally", X + rackPx( RACK_TALLY_LEFT ), Y + rackPx( 9 ), 0, 0, live ? 0xFFFFFFFF : GameMakeColor( 80, 80, 80, 255 ) );
-		drawRackState( RACK_LEVERS[ camera ], overLever, X + rackPx( 16 ), cellTop );
-		drawRackState( fog ? "RackRockerOn" : "RackRockerOff", overFog, X + rackPx( RACK_FOG_LEFT ), cellTop );
-		drawRackState( m_rackArmies ? "RackRockerOn" : "RackRockerOff", overArmies, X + rackPx( RACK_ARMIES_LEFT ), cellTop );
-	}
-
-	// the standings: the seven stat keys, a row a player with his colour, emblem and meter
-	const Int hoverKey = rackKeyAt( mouse, at );
-	drawRackPiece( "RackTop", X, Y2 );
-	drawRackPiece( "RackHead", X, Y2 + rackPx( RACK_HEAD_TOP ) );
-	for( Int row = 0; row < rows; row++ )
-		drawRackPiece( "RackRow", X, rowTop( row ) );
-	drawRackPiece( "RackBottom", X, rowTop( rows ) );
-	for( Int key = 0; key < SPECTATOR_STAT_COUNT; key++ )
-	{
-		AsciiString piece;
-		piece.format( "RackStat%c%s", RACK_KEYS[ key ], key == m_rackStat ? "On" : ( key == hoverKey ? "H" : "" ) );
-		drawRackPiece( piece.str(), rackKeyLeft( at, key ), Y2 + rackPx( RACK_KEY_TOP ) );
-	}
-	for( Int row = 0; row < rows; row++ )
-	{
-		const Int top = rowTop( row );
-		const SpectatorStats &stats = theRackStats[ row ];
-		const Color colour = rackColour( stats.player );
-		drawRackPiece( "RackMeter", X + rackPx( 22 ), top + rackPx( 4 ), rackPx( 3 ), rackPx( 22 ), colour );
-		TheDisplay->drawImage( stats.player->getPlayerTemplate()->getEnabledImage(),
-			X + rackPx( 42 ), top + rackPx( 5 ), X + rackPx( 72 ), top + rackPx( 25 ) );
-		const Real share = max( stats.*SPECTATOR_STATS[ m_rackStat ].value, 0 ) / (Real)highest;
-		const Int fill = REAL_TO_INT_FLOOR( rackPx( 216 ) * share );
-		if( fill > 0 )
-			drawRackPiece( "RackMeter", X + rackPx( 76 ), top + rackPx( 23 ), fill, rackPx( 2 ), colour );
-	}
-	TheDisplay->endBatch2D();
-
-	// the followed row in a double lit rim round its well, the row under the pointer in a gold one
-	for( Int row = 0; row < rows; row++ )
-	{
-		const Bool on = m_rackRowPlayer[ row ] == followed;
-		if( !on && !rowHover[ row ] )
-			continue;
-		const Int left = X + rackPx( RACK_WELL_LEFT ), top = rowTop( row ) + rackPx( RACK_WELL_TOP );
-		const Int width = rackPx( RACK_WELL_RIGHT - RACK_WELL_LEFT ), height = rackPx( RACK_WELL_BOTTOM - RACK_WELL_TOP );
-		TheDisplay->drawOpenRect( left, top, width, height, 1.0f, on ? LIT : GOLD );
-		if( on )
-			TheDisplay->drawOpenRect( left + 1, top + 1, width - 2, height - 2, 1.0f, GameMakeColor( 128, 149, 234, 160 ) );
-	}
-
-	// the words, all upper case but the names and the numbers
-	// the drawer's name stops short of the tally lamp
-	drawRackText( rackText( RACK_TEXT_WATCH, UIStyle::capitals( TheGameText->fetch( "GUI:HudWatch" ) ), 12,
-		rackPx( RACK_TITLE_RIGHT - 24 - 8 ) ), X + rackPx( 24 ), Y + rackPx( 9 ), X + rackPx( RACK_TITLE_RIGHT ), Y + rackPx( 23 ), rackPx( 8 ),
-		RACK_ALIGN_LEFT, GREY );
-	// each mode's word under its cell, or on the old sheet in its share of the lever's well split halfway
-	// between the stops; all three one size
-	const Int wordTop = Y + rackPx( at.steel ? RACK_CELL_WORD_TOP : 61 ), wordBottom = Y + rackPx( at.steel ? RACK_CELL_WORD_BOTTOM : 74 );
-	DisplayString *stopWords[ 3 ];
-	Int stopLefts[ 3 ], stopRights[ 3 ];
-	GameFont *stopFont = NULL;
-	for( Int stop = 0; stop < 3; stop++ )
-	{
-		stopLefts[ stop ] = at.steel ? rackModeLeft( at, stop )
-			: X + rackPx( stop == 0 ? RACK_LEVER_WELL_LEFT : ( RACK_LEVER_STOPS[ stop - 1 ] + RACK_LEVER_STOPS[ stop ] ) / 2 );
-		stopRights[ stop ] = at.steel ? rackModeLeft( at, stop + 1 )
-			: X + rackPx( stop == 2 ? RACK_LEVER_WELL_RIGHT : ( RACK_LEVER_STOPS[ stop ] + RACK_LEVER_STOPS[ stop + 1 ] ) / 2 );
-		// a stop's hand-written short form, "<label>_Short", goes before the automatic one
-		AsciiString shortLabel( RACK_LEVER_LABELS[ stop ] );
-		shortLabel.concat( "_Short" );
-		Bool known = FALSE;
-		const UnicodeString shortForm = TheGameText->fetch( shortLabel, &known );
-		stopWords[ stop ] = rackText( RACK_TEXT_STOP + stop, UIStyle::capitals( TheGameText->fetch( RACK_LEVER_LABELS[ stop ] ) ), 11,
-			stopRights[ stop ] - stopLefts[ stop ] - 2 * rackPx( RACK_STOP_PAD ), known ? UIStyle::capitals( shortForm ) : UnicodeString::TheEmptyString );
-		if( stopFont == NULL || stopWords[ stop ]->getFont()->pointSize < stopFont->pointSize )
-			stopFont = stopWords[ stop ]->getFont();
-	}
-	for( Int stop = 0; stop < 3; stop++ )
-	{
-		if( stopWords[ stop ]->getFont() != stopFont )
-			stopWords[ stop ]->setFont( stopFont );
-		drawRackText( stopWords[ stop ], stopLefts[ stop ], wordTop, stopRights[ stop ], wordBottom, 0, RACK_ALIGN_CENTRE,
-			stop == camera ? LIT : ( stop == hoverMode ? GOLD : GREY ) );
-	}
-	drawRackText( rackText( RACK_TEXT_FOG, UIStyle::capitals( TheGameText->fetch( "GUI:HudFog" ) ), 11, rackPx( 58 ) ),
-		X + rackPx( 180 ), wordTop, X + rackPx( 238 ), wordBottom, 0, RACK_ALIGN_CENTRE, fog ? LIT : GREY );
-	drawRackText( rackText( RACK_TEXT_ARMIES, UIStyle::capitals( TheGameText->fetch( "GUI:HudArmies" ) ), 11, rackPx( 58 ) ),
-		X + rackPx( 240 ), wordTop, X + rackPx( 298 ), wordBottom, 0, RACK_ALIGN_CENTRE, m_rackArmies ? LIT : GREY );
-
-	// the status well: what the camera does now, and what the control under the pointer would do
-	static const char *const STOP_HINTS[ 3 ] = { "GUI:HudCamHintFree", "GUI:HudCamNextDirector", "GUI:HudCamHintPlayer" };
-	const char *hoverLabel = NULL;
-	if( overLever )
-		hoverLabel = STOP_HINTS[ rackLeverStop( mouse, at ) ];
-	else if( overFog )
-		hoverLabel = "GUI:HudCamHintFog";
-	else if( overArmies )
-		hoverLabel = "GUI:HudCamHintArmies";
-	for( Int row = 0; row < rows && hoverLabel == NULL; row++ )
-	{
-		const Int top = rowTop( row );
-		const Bool on = m_rackRowPlayer[ row ] == followed;
-		if( rackInside( mouse, at.tabs + rackTabOut( at, on, !on ), top + rackPx( 3 ), at.right, top + rackPx( 27 ) ) )
-			hoverLabel = on && camera == OBSERVER_CAMERA_PLAYER ? "GUI:HudCamHintRowLive" : "GUI:HudCamHintRow";
-	}
-	drawRackStatus( X + rackPx( at.steel ? RACK_STATUS_LEFT : RACK_WELL_LEFT ), Y + rackPx( RACK_STATUS_TOP ),
-		X + rackPx( at.steel ? RACK_STATUS_RIGHT : RACK_WELL_RIGHT ), hoverLabel != NULL ? TheGameText->fetch( hoverLabel ) : UnicodeString(),
-		!at.steel );
-
-	drawRackText( rackText( RACK_TEXT_STANDINGS, UIStyle::capitals( TheGameText->fetch( "GUI:HudStandings" ) ), 12, 0 ),
-		X + rackPx( 24 ), Y2 + rackPx( 9 ), X + rackPx( 180 ), Y2 + rackPx( 23 ), rackPx( 8 ), RACK_ALIGN_LEFT, GREY );
-	// each key's letter small in its bottom right corner
-	for( Int key = 0; key < SPECTATOR_STAT_COUNT; key++ )
-	{
-		UnicodeString letter;
-		letter.format( u"%c", (WideChar)RACK_KEYS[ key ] );
-		const Int right = rackKeyLeft( at, key ) + rackPx( RACK_KEY_W - 1 ), bottom = Y2 + rackPx( RACK_KEY_TOP + RACK_KEY_H - 1 );
-		drawRackText( rackText( RACK_TEXT_KEY + key, letter, 8, 0 ), right - rackPx( 8 ), bottom - rackPx( 9 ), right, bottom, 0,
-			RACK_ALIGN_CENTRE, key == m_rackStat ? GREY : DIM );
-	}
-	// the heading: the picked stat by name; on its right the key under the pointer, or the order
-	const SpectatorStat &stat = SPECTATOR_STATS[ m_rackStat ];
-	const UnicodeString statName = UIStyle::capitals( TheGameText->fetch( stat.label ) );
-	UnicodeString hint;
-	if( hoverKey >= 0 )
-		hint.format( u"%ls (%c)", TheGameText->fetch( SPECTATOR_STATS[ hoverKey ].label ).str(), (WideChar)RACK_KEYS[ hoverKey ] );
-	else
-		hint = TheGameText->fetch( "GUI:HudHighestFirst" );
-	DisplayString *hintText = rackText( RACK_TEXT_HINT, hint, 9, rackPx( 144 ) );
-	Int hintWidth = 0, hintHeight = 0;
-	hintText->getSize( &hintWidth, &hintHeight );
-	drawRackText( hintText, X + rackPx( 150 ), Y2 + rackPx( 60 ), X + rackPx( 294 ), Y2 + rackPx( 76 ), 0, RACK_ALIGN_RIGHT,
-		hoverKey >= 0 ? GOLD : DIM );
-	drawRackText( rackText( RACK_TEXT_STAT, statName, 13,
-		rackPx( 294 - 22 - 8 ) - hintWidth ), X + rackPx( 22 ), Y2 + rackPx( 60 ), X + rackPx( 294 ), Y2 + rackPx( 76 ), 0, RACK_ALIGN_LEFT, WHITE );
-	// the column heads: place, player, and the stat with its unit over the numbers
-	UnicodeString valueHead = statName;
-	if( stat.unit != NULL )
-		valueHead.format( u"%ls (%ls)", statName.str(), TheGameText->fetch( stat.unit ).str() );
-	const Int headTop = Y2 + rackPx( 79 ), headBottom = Y2 + rackPx( 93 );
-	drawRackText( rackText( RACK_TEXT_PLACE_HEAD, UnicodeString( u"#" ), 9, 0 ), X + rackPx( 22 ), headTop, X + rackPx( 38 ), headBottom, 0,
-		RACK_ALIGN_CENTRE, DIM );
-	drawRackText( rackText( RACK_TEXT_PLAYER_HEAD, UIStyle::capitals( TheGameText->fetch( "GUI:HudPlayerHead" ) ), 9, rackPx( 60 ) ),
-		X + rackPx( 76 ), headTop, X + rackPx( 136 ), headBottom, 0, RACK_ALIGN_LEFT, DIM );
-	drawRackText( rackText( RACK_TEXT_VALUE_HEAD, valueHead, 9, rackPx( 154 ) ), X + rackPx( 140 ), headTop, X + rackPx( 294 ), headBottom, 0,
-		RACK_ALIGN_RIGHT, GREY );
-
-	for( Int row = 0; row < rows; row++ )
-	{
-		const Int top = rowTop( row );
-		const SpectatorStats &stats = theRackStats[ row ];
-		UnicodeString place;
-		place.format( u"%d", row + 1 );
-		drawRackText( rackText( RACK_TEXT_PLACE + row, place, 12, 0 ), X + rackPx( 26 ), top + rackPx( 2 ), X + rackPx( 40 ), top + rackPx( 28 ), 0,
-			RACK_ALIGN_CENTRE, row == 0 ? WHITE : GREY );
-		// the number first, so the name gets the room it leaves
-		DisplayString *value = rackText( RACK_TEXT_VALUE + row, rackValueText( m_rackStat, stats ), 14, rackPx( 114 - 12 ) );
-		Int valueWidth = 0, valueHeight = 0;
-		value->getSize( &valueWidth, &valueHeight );
-		drawRackText( value, X + rackPx( 180 ), top + rackPx( 2 ), X + rackPx( 294 ), top + rackPx( 22 ), rackPx( 4 ), RACK_ALIGN_RIGHT, WHITE );
-		drawRackText( rackText( RACK_TEXT_NAME + row, stats.player->getPlayerDisplayName(), 13, rackPx( 290 - 76 - 6 ) - valueWidth ),
-			X + rackPx( 76 ), top + rackPx( 2 ), X + rackPx( 190 ), top + rackPx( 22 ), 0, RACK_ALIGN_LEFT, rackColour( stats.player ) );
-
-		// each kind's count on a dark plate in its cell's bottom right
-		for( Int cell = 0; cell < (Int)units[ row ].size(); cell++ )
-		{
-			UnicodeString count;
-			count.format( u"%d", units[ row ][ cell ].second );
-			DisplayString *text = rackText( RACK_TEXT_UNITS + row * RACK_ARMY_UNITS + cell, count, 10, 0 );
-			Int width = 0, height = 0;
-			text->getSize( &width, &height );
-			const Int cellRight = at.drawer + rackPx( 58 + 39 * cell ), cellBottom = top + rackPx( 27 );
-			const Int plateLeft = cellRight - width - rackPx( 5 ), plateTopY = cellBottom - rackPx( 12 );
-			TheDisplay->drawFillRect( plateLeft, plateTopY, cellRight - rackPx( 2 ) - plateLeft, rackPx( 10 ), GameMakeColor( 6, 9, 15, 230 ) );
-			drawRackText( text, plateLeft, plateTopY, cellRight - rackPx( 3 ), plateTopY + rackPx( 10 ), 0, RACK_ALIGN_RIGHT, WHITE );
-		}
-	}
-	m_rackShown = TRUE;
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Two lines in a dark well, left..right from top: what the camera is doing, white with the player's
-	* name in his colour, and under it what to do next, or in gold what the control under the pointer
-	* does (hover, empty when none is). */
-//-------------------------------------------------------------------------------------------------
-void InGameUI::drawRackStatus( Int left, Int top, Int right, const UnicodeString &hover, Bool well )
-{
-	const Color GREY = GameMakeColor( 138, 148, 159, 255 );
-	const Color WHITE = GameMakeColor( 240, 244, 246, 255 );
-	const Color GOLD = GameMakeColor( 242, 194, 48, 255 );
-	const Int bottom = top + rackPx( RACK_STATUS_BOTTOM - RACK_STATUS_TOP );
-	if( well )
-	{
-		TheDisplay->drawFillRect( left, top, right - left, bottom - top, GameMakeColor( 6, 9, 15, 230 ) );
-		TheDisplay->drawFillRect( left, top, right - left, 1, GameMakeColor( 0, 0, 0, 255 ) );
-		TheDisplay->drawFillRect( left, bottom - 1, right - left, 1, GameMakeColor( 58, 66, 76, 255 ) );
-	}
-
-	const Int followed = TheObserverCamera.getFollowedPlayerIndex();
-	Player *player = followed != ObserverCamera::NO_PLAYER ? ThePlayerList->getNthPlayer( followed ) : NULL;
-	const ObserverCameraMode mode = TheObserverCamera.getMode();
-	const char *state = "GUI:HudCamStateFree";
-	const char *next = player != NULL ? "GUI:HudCamNextFreeFollowed" : "GUI:HudCamNextFree";
-	Bool named = FALSE;		///< the state line carries the player's name
-	if( mode == OBSERVER_CAMERA_PLAYER && player != NULL )
-	{
-		state = "GUI:HudCamStatePlayer";
-		named = TRUE;
-		if( TheObserverCamera.isShowingPlayerView() )
-			next = "GUI:HudCamNextPlayer";
-		else
-			next = player->getPlayerType() == PLAYER_COMPUTER ? "GUI:HudCamNextComputer" : "GUI:HudCamNextWaiting";
-	}
-	else if( mode == OBSERVER_CAMERA_DIRECTOR )
-	{
-		state = "GUI:HudCamStateDirector";
-		next = player != NULL ? "GUI:HudCamNextDirectorFollowed" : "GUI:HudCamNextDirector";
-	}
-
-	const Int pad = rackPx( RACK_STATUS_PAD );
-	const Int room = right - left - 2 * pad;
-	const Int line1 = top + rackPx( 1 ), line2 = line1 + rackPx( RACK_STATUS_LINE_H );
-	const UnicodeString name = player != NULL ? player->getPlayerDisplayName() : UnicodeString();
-
-	// the state: its words white either side of the name, the name in his colour fitted to what is left
-	const UnicodeString format = TheGameText->fetch( state );
-	UnicodeString head, tail;
-	Bool inName = FALSE;
-	for( Int at = 0; at < format.getLength(); at++ )
-	{
-		if( named && !inName && at + 2 < format.getLength() && format.getCharAt( at ) == u'%' && format.getCharAt( at + 1 ) == u'l'
-				&& format.getCharAt( at + 2 ) == u's' )
-		{
-			inName = TRUE;
-			at += 2;
-			continue;
-		}
-		( inName ? tail : head ).concat( format.getCharAt( at ) );
-	}
-	DisplayString *headText = rackText( RACK_TEXT_STATE, head, 11, room );
-	Int headWidth = 0, height = 0, tailWidth = 0;
-	headText->getSize( &headWidth, &height );
-	Int x = left + pad;
-	drawRackText( headText, x, line1, x + headWidth, line1 + rackPx( RACK_STATUS_LINE_H ), 0, RACK_ALIGN_LEFT, WHITE );
-	if( inName )
-	{
-		DisplayString *tailText = rackText( RACK_TEXT_STATE_TAIL, tail, 11, 0 );
-		tailText->getSize( &tailWidth, &height );
-		DisplayString *nameText = rackText( RACK_TEXT_STATE_NAME, name, 11, max( room - headWidth - tailWidth, 1 ) );
-		Int nameWidth = 0;
-		nameText->getSize( &nameWidth, &height );
-		x += headWidth;
-		drawRackText( nameText, x, line1, x + nameWidth, line1 + rackPx( RACK_STATUS_LINE_H ), 0, RACK_ALIGN_LEFT, rackColour( player ) );
-		x += nameWidth;
-		drawRackText( tailText, x, line1, x + tailWidth, line1 + rackPx( RACK_STATUS_LINE_H ), 0, RACK_ALIGN_LEFT, WHITE );
-	}
-
-	// the next step, or the hovered control's use
-	UnicodeString step = hover, stepShort;
-	if( step.isEmpty() )
-	{
-		// a step may carry a hand-written short form, "<label>_Short", tried before the automatic one
-		AsciiString shortLabel( next );
-		shortLabel.concat( "_Short" );
-		Bool known = FALSE;
-		const UnicodeString shortFormat = TheGameText->fetch( shortLabel, &known );
-		step = TheGameText->fetch( next );
-		if( known )
-			stepShort = shortFormat;
-		if( player != NULL && !named )
-		{
-			step.format( TheGameText->fetch( next ), name.str() );
-			if( known )
-				stepShort.format( shortFormat, name.str() );
-		}
-	}
-	drawRackText( rackText( RACK_TEXT_NEXT, step, 11, room, stepShort, name ), left + pad, line2, right - pad, line2 + rackPx( RACK_STATUS_LINE_H ), 0,
-		RACK_ALIGN_LEFT, hover.isEmpty() ? GREY : GOLD );
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The rack is drawn over the world rather than in a window, so a press anywhere on its plates, a
-	* follow tab or the armies drawer is its own, as on a HUD cell; between the watch drawer and the
-	* standings the world shows, and takes the click.  The boxes are the last draw's, under the same
-	* pass stamp as the cells (handleHudCellClick). */
-//-------------------------------------------------------------------------------------------------
-Bool InGameUI::handleSpectatorRackClick( const ICoord2D *mouse, Bool act )
-{
-	if( !m_rackShown || m_hudCellDrawnPass + 1 != m_hudCellPass )
-		return FALSE;
-
-	const RackPlace at = rackPlace( m_rackX, m_rackY, m_rackArmies );
-	const Int X = at.x, Y = at.y;
-	const Int foot = at.rows + rackPx( RACK_ROW_H * m_rackRows + RACK_FOOT_SOLID );
-	const Int followed = TheObserverCamera.getFollowedPlayerIndex();
-
-	// a row's tab with the whole row: his screen on the camera; the same row again while it is on lets
-	// go, and while the camera has fallen off him (scrolled, or the lever moved) takes it again
-	for( Int row = 0; row < m_rackRows; row++ )
-	{
-		const Int top = at.rows + rackPx( RACK_ROW_H * row );
-		const Bool on = m_rackRowPlayer[ row ] == followed;
-		if( !rackInside( *mouse, at.tabs + rackTabOut( at, on, !on ), top + rackPx( 3 ), at.right, top + rackPx( 27 ) ) )
-			continue;
-		if( act && on && TheObserverCamera.getMode() == OBSERVER_CAMERA_PLAYER )
-			letGoOfPlayerCamera();
-		else if( act )
-			takePlayerCamera( m_rackRowPlayer[ row ] );
-		return TRUE;
-	}
-
-	if( rackInside( *mouse, X + rackPx( RACK_SKIRT ), Y + rackPx( RACK_SKIRT ), at.right, Y + rackPx( RACK_WATCH_H ) ) )
-	{
-		if( !act )
-			return TRUE;
-		// the same boxes the draw lights: the three mode cells (or the lever) and the two toggles
-		const Int cellTop = Y + rackPx( RACK_CELL_TOP ), cellBottom = Y + rackPx( RACK_CELL_TOP + RACK_CELL_H );
-		if( rackInside( *mouse, rackModeLeft( at, 0 ), cellTop, rackModeLeft( at, 3 ), cellBottom ) )
-			runSpectatorAction( CAMERA_ACTION + *RACK_CAMERAS[ rackLeverStop( *mouse, at ) ] );
-		else if( rackInside( *mouse, X + rackPx( RACK_FOG_LEFT ), cellTop, X + rackPx( RACK_FOG_LEFT + RACK_TOGGLE_W ), cellBottom ) )
-			runSpectatorAction( FOG_ACTION );
-		else if( rackInside( *mouse, X + rackPx( RACK_ARMIES_LEFT ), cellTop, X + rackPx( RACK_ARMIES_LEFT + RACK_TOGGLE_W ), cellBottom ) )
-			m_rackArmies = !m_rackArmies;
-		return TRUE;
-	}
-
-	if( rackInside( *mouse, X + rackPx( RACK_SKIRT ), at.standings + rackPx( RACK_SKIRT ), at.right, foot ) )
-	{
-		const Int key = rackKeyAt( *mouse, at );
-		if( act && key >= 0 )
-			m_rackStat = key;
-		return TRUE;
-	}
-
-	return m_rackArmies && rackInside( *mouse, at.drawer + rackPx( RACK_SKIRT ), at.rows - rackPx( 9 ), X + rackPx( RACK_SKIRT ), foot );
-}
-
-Bool InGameUI::handleSpectatorRackWheel( const ICoord2D *mouse, Real notches )
-{
-	if( !handleSpectatorRackClick( mouse, FALSE ) )
-		return FALSE;
-	// down the wheel is the next key to the right, round to the first after the last
-	if( notches != 0.0f && rackOverHead( *mouse, rackPlace( m_rackX, m_rackY, m_rackArmies ) ) )
-		m_rackStat = ( m_rackStat + ( notches < 0.0f ? 1 : SPECTATOR_STAT_COUNT - 1 ) ) % SPECTATOR_STAT_COUNT;
-	return TRUE;
+	const Color house = clientPlayerColor( player );
+	if( !TouchUI_enabled() )
+		return readableHouseColor( house );
+	// a phone's watcher reads eight seats on one sheet: every colour lifted to one value made White, Silver
+	// and Charcoal one 230 grey, Brown and Rust one orange; lifted half the way it still pressed Forest, Sea
+	// Green and Mint into 165, 190 and 235 of one green on a 25 px swatch.  Here a house keeps its own value,
+	// the lobby's colour, and only one darker than 115 is lifted to it so a navy or a charcoal still reads on
+	// the glass: Forest 115, Sea Green 150, Mint 240; Charcoal 115, Silver 170, White 235
+	UnsignedByte r, g, b, a;
+	GameGetColorComponents( house, &r, &g, &b, &a );
+	const Int brightest = max( (Int)r, max( (Int)g, (Int)b ) );
+	if( brightest == 0 )
+		return GameMakeColor( 115, 115, 115, 255 );
+	const Real lift = brightest < 115 ? 115.0f / brightest : 1.0f;
+	return GameMakeColor( min( REAL_TO_INT( r * lift + 0.5f ), 255 ), min( REAL_TO_INT( g * lift + 0.5f ), 255 ),
+		min( REAL_TO_INT( b * lift + 0.5f ), 255 ), 255 );
 }
 
 /// under the cells' pass stamp, as a click on the panel is (handleHudCellClick)
@@ -3582,14 +3253,14 @@ Bool InGameUI::handleAirliftWheel( const ICoord2D *mouse, Real notches )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The command grid's first keys while the rack is up, Q W E R T Y A as shipped, pick the stat
+/** The command grid's first keys while the console is up, Q W E R T Y A as shipped, pick the stat
 	* keys' stats in their order.  A watcher has no commands to press; anything past the last stat is left to
 	* the command bar. */
 //-------------------------------------------------------------------------------------------------
 Bool InGameUI::pickSpectatorStat( Int commandSlot )
 {
 	// the last draw's flag outlives a pass that drew nothing, a load screen's; the watch is asked again
-	if( !m_rackShown || !localPlayerWatching() || commandSlot >= SPECTATOR_STAT_COUNT )
+	if( !theConsoleShown || !localPlayerWatching() || commandSlot >= SPECTATOR_STAT_COUNT )
 		return FALSE;
 	m_rackStat = commandSlot;
 	return TRUE;
@@ -3597,13 +3268,14 @@ Bool InGameUI::pickSpectatorStat( Int commandSlot )
 
 //-------------------------------------------------------------------------------------------------
 /** The same keys as letters, so the stat keys answer Q W E R T Y A with no CommandMap binding: the
-	* shipped one binds no command slot to a letter.  A plain press only, while the rack is up and the
-	* local player watches; a player's letters never come here. */
+	* shipped one binds no command slot to a letter.  A plain press only, while the console is up and the
+	* local player watches; a player's letters never come here.  The observer HUD's other keys are
+	* CommandMap commands a player rebinds (MSG_META_OBSERVER_*, runObserverCommand). */
 //-------------------------------------------------------------------------------------------------
 Bool InGameUI::pickSpectatorStatKey( Int key, Int keyState )
 {
 	static const Int KEYS[ SPECTATOR_STAT_COUNT ] = { KEY_Q, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y, KEY_A };
-	if( !m_rackShown || !localPlayerWatching() || ( keyState & ( KEY_STATE_CONTROL | KEY_STATE_SHIFT | KEY_STATE_ALT ) ) )
+	if( !theConsoleShown || !localPlayerWatching() || ( keyState & ( KEY_STATE_CONTROL | KEY_STATE_SHIFT | KEY_STATE_ALT ) ) )
 		return FALSE;
 	for( Int stat = 0; stat < SPECTATOR_STAT_COUNT; stat++ )
 	{
@@ -3663,8 +3335,8 @@ void InGameUI::handleBuildPlacements( void )
 #else
 			const MouseIO *mouseIO = TheMouse->getMouseStatus();
 
-			// location is the mouse position
-			loc = mouseIO->pos;
+			// location is the mouse position, or the touch controls' crosshair, which the camera carries
+			loc = TouchControls_enabled() ? TouchControls_crosshair() : mouseIO->pos;
 #endif
 
 		}  // end else
@@ -3930,10 +3602,10 @@ void InGameUI::preDraw( void )
 	// handle any "icons" for the act of building things and placing them in the world
 	handleBuildPlacements();
 
-	// a Lane War unit riding the pointer to its plot slot
-	LaneHud_preDraw();
-	// and a decided Lane War match's end, read here at the sync point
-	LaneWarEndScreen_preDraw();
+	// a Direct Strike unit riding the pointer to its plot slot
+	DirectStrikeHud_preDraw();
+	// and a decided Direct Strike match's end, read here at the sync point
+	DirectStrikeEndScreen_preDraw();
 
 	// handle radius-cursors, if any
 	handleRadiusCursor();
@@ -3969,6 +3641,12 @@ void InGameUI::update( void )
 	m_hudCellPass++;
 
 	updateReplaySeek();
+
+	// this machine's cursor and camera to the allies, and theirs made ready for the minimap
+	AllyViews_update();
+
+	updateAodZones();
+	updateGGCountdown();
 
 	// the wheeled radius belongs to the guard it was wheeled for; a shift-kept key keeps it
 	if( !m_guardArmed )
@@ -4204,6 +3882,11 @@ void InGameUI::update( void )
 			currentMoney = stepMoneyShown( m_lastMoneyDisplayed, purse, nowMs - m_moneyShownMs );
 		m_moneyShownPlayer = moneyPlayer;
 		m_moneyShownMs = nowMs;
+		// the IncomeReadout option, which drawIncomeReadout puts on a plate of its own at the money box:
+		// the player's own bar only (an observer's box is fitted to the figure) and never by Unlimited
+		s_incomeShown = incomeReadoutRate( TheControlBar->isObserverControlBarOn() ? NULL : moneyPlayer, &s_incomeModeShown );
+		if( unlimited )
+			s_incomeModeShown = INCOME_READOUT_OFF;
 		if( m_lastMoneyDisplayed != currentMoney )
 		{
 			UnicodeString buffer;
@@ -4232,6 +3915,7 @@ void InGameUI::update( void )
 		moneyWin->winHide(TRUE);
 		powerWin->winHide(TRUE);
 		m_moneyShownPlayer = NULL;
+		s_incomeModeShown = INCOME_READOUT_OFF;
 	}
 	
 	// Update the floating Text;
@@ -4300,8 +3984,9 @@ void InGameUI::update( void )
 	// interval, which is what the rotate keys do in Stronghold.
 	//
 	const UnsignedInt CAMERA_SNAP_REPEAT_MS = 250;
-	// Shift flips it while held, the same as on the middle-button drag (LookAtXlat).
-	if( TheGlobalData->m_snapCameraRotateTo45 != TheKeyboard->isShift() )
+	// Ctrl held snaps and Shift flips the option while held, the same as on the middle-button drag
+	// (LookAtXlat, View_cameraTurnSnaps).
+	if( View_cameraTurnSnaps( TheGlobalData->m_snapCameraRotateTo45, TheKeyboard->isShift(), TheKeyboard->isCtrl() ) )
 	{
 		if( (m_cameraRotatingLeft || m_cameraRotatingRight) && m_cameraRotatingLeft != m_cameraRotatingRight
 				&& cameraNowMs - m_cameraSnapRepeatMs >= CAMERA_SNAP_REPEAT_MS )
@@ -4362,11 +4047,17 @@ void InGameUI::unregisterWindowLayout( WindowLayout *layout )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::reset( void )
 {
+	// the watcher's console leaves the bar's windows down; the next match's seat may play
+	restoreConsoleWindows();
+
+	AllyViews_reset();
+
 	for( Int i = 0; i < MAX_MOVE_HINTS; i++ )
 	{
 		m_moveHint[ i ].pos.zero();
 		m_moveHint[ i ].frame = 0;
 		m_moveHint[ i ].bornMs = 0;
+		m_moveHint[ i ].hull = 0.0f;
 	}
 	m_nextMoveHint = 0;
 	m_commandedPoints.clear();
@@ -4376,12 +4067,16 @@ void InGameUI::reset( void )
 	m_pendingRallies.clear();
 
 	m_isQuitMenuVisible = FALSE;
+	for( Int n = 0; n < (Int)( sizeof( m_aodZones ) / sizeof( m_aodZones[0] ) ); n++ )
+		m_aodZones[ n ].clear();
 	TheObserverCamera.reset();
 	CinemaDirector_forgetHudHidden();
 	clearSignalMarks();
 	RadarContactMarks_reset();
 	// a load half picked does not outlive its match
 	AirliftPanel_close();
+	cancelGGCountdown();
+	m_pauseResumeRect = noHudTab();
 	m_armedSignal = SIGNAL_KIND_COUNT;
 	m_dozerCheckFrame = 0;
 	for( Int index = 0; index < MAX_PLAYER_COUNT; index++ )
@@ -4393,6 +4088,7 @@ void InGameUI::reset( void )
 	TheTacticalView->setDefaultView(0.0f, 0.0f, 1.0f);
 
 	ResetInGameChat();
+	InGameChat_forgetLog();
 
 	// stop any movie currently playing
 	stopMovie();
@@ -4459,6 +4155,9 @@ void InGameUI::reset( void )
 	m_preferSelection		= false;
 	m_isAttackCircling	= FALSE;
 	m_clientQuiet    = false;
+	m_markerShots.clear();
+	m_markerAim.type = RADIUSCURSOR_NONE;
+	m_markerAim.endMs = 0;
 
 	// TheSuperHackers @bugfix A key or button still held when the game ended left its camera
 	// interaction latched on, and the shell then scrolled or spun on its own.
@@ -4507,14 +4206,16 @@ void InGameUI::freeClassicMessages( void )
 /** EA's InGameUI::addMessageText: the oldest line falls off the end, the new one goes in at the top
 	* in white or grey by turns, or in the colour it was given. */
 //-------------------------------------------------------------------------------------------------
-void InGameUI::addClassicMessage( const UnicodeString &text, const Color *color )
+void InGameUI::addClassicMessage( const UnicodeString &text, const Color *color, const Coord3D *place )
 {
 	// a tick's line (message, playerMessage, chatMessage) is formatted at the call and added after it
 	if( LogicThread::defersEffects() )
 	{
 		const Bool hasColor = color != NULL;
 		const Color colorValue = hasColor ? *color : 0;
-		LogicThread::callAfterTick( [=]() { addClassicMessage( text, hasColor ? &colorValue : NULL ); } );
+		const Bool hasPlace = place != NULL;
+		const Coord3D placeValue = hasPlace ? *place : Coord3D();
+		LogicThread::callAfterTick( [=]() { addClassicMessage( text, hasColor ? &colorValue : NULL, hasPlace ? &placeValue : NULL ); } );
 		return;
 	}
 	LOGIC_CENSUS( CENSUS_INGAMEUI );
@@ -4533,6 +4234,41 @@ void InGameUI::addClassicMessage( const UnicodeString &text, const Color *color 
 		TheGlobalLanguageData->adjustFontSize( m_messagePointSize ), m_messageBold ) );
 	added.text->setText( text );
 	added.color = ( m_classicMessages[ 1 ].text == NULL || m_classicMessages[ 1 ].color == color2 ) ? color1 : color2;
+	added.hasPlace = place != NULL;
+	if( place != NULL )
+		added.place = *place;
+}
+
+//-------------------------------------------------------------------------------------------------
+static const Real POWER_PING_SECONDS = 6.0f;	///< a used power's ping on the watcher's radar, about as long as its line stays lit
+
+/// the feed lines a click looks from, as the last drawClassicMessages put them on the screen
+struct FeedHit
+{
+	IRegion2D box;
+	Coord3D place;
+};
+static std::vector< FeedHit > theFeedHits;
+
+void InGameUI::powerUsedMessage( const Player *owner, const UnicodeString &power, const Coord3D *at )
+{
+	if( !localPlayerWatching() || owner == NULL || at == NULL || power.isEmpty() )
+		return;
+	Player *user = const_cast< Player * >( owner );	// the getters below are not const; nothing is changed
+	UnicodeString text = user->getPlayerDisplayName();
+	text.concat( u':' );
+	text.concat( u' ' );
+	// the button's label, less its hotkey's '&'
+	for( const WideChar *letter = power.str(); *letter != 0; letter++ )
+		if( *letter != u'&' )
+			text.concat( *letter );
+	AsciiString logged;
+	logged.translate( text );
+	DEBUG_LOG(( "OBSERVER FEED frame %u player %d '%s' at (%.0f,%.0f)\n", TheGameLogic->getFrame(), owner->getPlayerIndex(),
+		logged.str(), at->x, at->y ));
+	const Color color = owner->getPlayerColor();
+	addClassicMessage( text, &color, at );
+	TheRadar->createPlayerEvent( user, at,RADAR_EVENT_INFORMATION, POWER_PING_SECONDS );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4585,11 +4321,27 @@ static Int hudEdgeX( Real fraction )
 void InGameUI::drawClassicMessages( void )
 {
 	fadeClassicMessages();
+	theFeedHits.clear();
 	if( !m_messagesOn )
 		return;
 
 	// the screen's own top left corner, not the menus' 4:3 box; HudWidth's centred area's on a screen
-	// wider than the choice
+	// wider than the choice; under touch, the touch HUD's rows at the top middle, newest first
+	if( TouchControls_enabled() )
+	{
+		UnicodeString lines[ CLASSIC_MESSAGES ];
+		Color colours[ CLASSIC_MESSAGES ];
+		Int count = 0;
+		for( Int i = 0; i < CLASSIC_MESSAGES; i++ )
+		{
+			if( m_classicMessages[ i ].text == NULL )
+				continue;
+			lines[ count ] = m_classicMessages[ i ].text->getText();
+			colours[ count++ ] = m_classicMessages[ i ].color;
+		}
+		TouchControls_drawMessages( lines, colours, count );
+		return;
+	}
 	const Int x = hudPlay().lo.x + m_messagePosition.x;
 	Int y = m_messagePosition.y;
 	for( Int i = CLASSIC_MESSAGES - 1; i >= 0; i-- )
@@ -4600,6 +4352,16 @@ void InGameUI::drawClassicMessages( void )
 		UnsignedByte r, g, b, a;
 		GameGetColorComponents( line.color, &r, &g, &b, &a );
 		line.text->draw( x, y, line.color, GameMakeColor( 0, 0, 0, a ) );
+		if( line.hasPlace )
+		{
+			FeedHit hit;
+			hit.box.lo.x = x;
+			hit.box.lo.y = y;
+			hit.box.hi.x = x + line.text->getWidth();
+			hit.box.hi.y = y + line.text->getFont()->height;
+			hit.place = line.place;
+			theFeedHits.push_back( hit );
+		}
 		y += line.text->getFont()->height;
 	}
 }
@@ -4614,6 +4376,8 @@ Int InGameUI::getMessageLinesBottom( void ) const
 {
 	GameFont *font = TheFontLibrary->getFont( m_messageFont,
 		TheGlobalLanguageData->adjustFontSize( m_messagePointSize ), m_messageBold );
+	if( TouchControls_enabled() )
+		return TouchControls_messageFoot();
 	return m_messagePosition.y + ( font != NULL ? CLASSIC_MESSAGES * font->height : 0 );
 }
 
@@ -4804,10 +4568,33 @@ static Int radarFrameTop( void )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::chatMessage( Player *player, const UnicodeString &text )
 {
+	Bool isAdmin = FALSE;
+	if( TheGameInfo != NULL && player != NULL )
+	{
+		for( Int slot = 0; slot < MAX_SLOTS; ++slot )
+		{
+			AsciiString slotKey;
+			slotKey.format( "player%d", slot );
+			if( TheNameKeyGenerator->nameToKey( slotKey ) != player->getPlayerNameKey() )
+				continue;
+			const GameSlot *gameSlot = TheGameInfo->getConstSlot( slot );
+			if( gameSlot != NULL && gameSlot->isHuman() )
+			{
+				AsciiString nick;
+				nick.translate( gameSlot->getName() );
+				isAdmin = UIStyle::isAdminNick( nick );
+			}
+			break;
+		}
+	}
 	UnicodeString said;
-	said.format( u"[%ls] %ls", player->getPlayerDisplayName().str(), text.str() );
+	if( isAdmin )
+		said.format( u"[ADMIN] [%ls] %ls", player->getPlayerDisplayName().str(), text.str() );
+	else
+		said.format( u"[%ls] %ls", player->getPlayerDisplayName().str(), text.str() );
 	const Color color = player->getPlayerColor();
 	addClassicMessage( said, &color );
+	InGameChat_remember( said, color );	// the touch Communicator's history
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5385,6 +5172,35 @@ void InGameUI::armOrderRings( OrderHintKind kind )
 		ring.armedMs = Clock_Milliseconds();
 		ring.bornMs = 0;
 		m_orderRings.push_back( ring );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Art of Defense: the ground round every lane's entry where nothing may be built (AOD_NO_BUILD_RADIUS, refused in
+	* BuildAssistant::isLocationLegalToBuild) wears the game's own danger mark, an offensive power's red target, so a
+	* player sees it before his ghost turns red at its edge.  Still at 60 percent, throbbing while a structure is being
+	* placed (the superweapon's softer dark red, tried first, was lost on an evening map).  Made once the director is on, cleared by reset; it reads the entries the map gave and writes nothing back. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::updateAodZones( void )
+{
+	Player *local = ThePlayerList->getLocalPlayer();
+	if( TheAodDirector == NULL || !TheAodDirector->isActive() || local == NULL )
+		return;
+	const Bool shown = TheGameLogic->getDrawIconUI() && !CinemaDirector_hidesHud();
+	const RadiusDecalTemplate &look = m_radiusCursors[ RADIUSCURSOR_OFFENSIVE_SPECIALPOWER ];
+	for( Int n = 0; n < (Int)( sizeof( m_aodZones ) / sizeof( m_aodZones[0] ) ); n++ )
+	{
+		const Coord3D *entry = TheAodDirector->getEntry( n );
+		if( entry == NULL )
+			break;
+		if( m_aodZones[ n ].isEmpty() )
+			look.createRadiusDecal( *entry, TheAodDirector->getNoBuildRadius(), local, m_aodZones[ n ] );
+		if( !shown )
+			m_aodZones[ n ].setOpacity( 0.0f );
+		else if( m_pendingPlaceType != NULL )
+			m_aodZones[ n ].update();
+		else
+			m_aodZones[ n ].setOpacity( 0.6f );
 	}
 }
 
@@ -6888,13 +6704,13 @@ void InGameUI::markNextOrderQueued( OrderQueueMode mode )
 	* (W3DInGameUI::drawMoveHints), and only for the moves EA gave it to; otherwise the order's own
 	* coloured marker closes in on the point (W3DInGameUI::drawOrderRings). */
 //-------------------------------------------------------------------------------------------------
-void InGameUI::createMoveHint( const Coord3D& at, OrderHintKind kind )
+void InGameUI::createMoveHint( const Coord3D& at, OrderHintKind kind, Real hull )
 {
 	if( TheGlobalData->m_classicGraphics && kind != ORDER_HINT_MOVE && kind != ORDER_HINT_ATTACK_MOVE && kind != ORDER_HINT_WAYPOINT )
 		return;
 
-	// a lone tower shooting the ground still marks the spot
-	if( kind != ORDER_HINT_ATTACK_GROUND && getSelectCount() == 1 )
+	// a lone tower shooting the ground or a unit still marks the spot
+	if( kind != ORDER_HINT_ATTACK_GROUND && !isAttackOrderHint( kind ) && getSelectCount() == 1 )
 	{
 		Drawable *draw = getFirstSelectedDrawable();
 		Object *obj = draw ? draw->getObject() : NULL;
@@ -6909,6 +6725,7 @@ void InGameUI::createMoveHint( const Coord3D& at, OrderHintKind kind )
 	m_moveHint[ m_nextMoveHint ].bornMs = MAX( 1u, (UnsignedInt)Clock_Milliseconds() );
 	m_moveHint[ m_nextMoveHint ].pos = at;
 	m_moveHint[ m_nextMoveHint ].kind = kind;
+	m_moveHint[ m_nextMoveHint ].hull = hull;
 
 	m_nextMoveHint++;
 	if (m_nextMoveHint == InGameUI::MAX_MOVE_HINTS)
@@ -7095,24 +6912,38 @@ void InGameUI::applyCommandedPoints( void )
 
 //-------------------------------------------------------------------------------------------------
 /** An attack command has occurred: the target flashes on the click, as a building being garrisoned
-	* does, instead of waiting for logic to run the order and the first shot. */
+	* does, instead of waiting for logic to run the order and the first shot, and the order's marker
+	* closes on the ground under it (an aircraft's too, a unit on a bridge on the deck). */
 //-------------------------------------------------------------------------------------------------
 void InGameUI::createAttackHint( const GameMessage *msg )
+{
+	markAttackTarget( msg, ORDER_HINT_ATTACK );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A force attack command has occurred: a unit or building aimed at flashes, as with an attack.
+	* Aimed at the ground the message holds a place, not an object, and the ground's marker is
+	* HintSpy's createMoveHint. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::createForceAttackHint( const GameMessage *msg )
+{
+	markAttackTarget( msg, ORDER_HINT_FORCE_ATTACK );
+}
+
+//-------------------------------------------------------------------------------------------------
+void InGameUI::markAttackTarget( const GameMessage *msg, OrderHintKind kind )
 {
 	if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_OBJECTID )
 		return;
 	const Object *target = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
-	Drawable *draw = target ? target->getDrawable() : NULL;
+	if( target == NULL )
+		return;
+	Drawable *draw = target->getDrawable();
 	if( draw )
 		draw->flashAsSelected();
-}
-
-//-------------------------------------------------------------------------------------------------
-/** A force attack command has occurred: a unit or building aimed at flashes, as with an attack. */
-//-------------------------------------------------------------------------------------------------
-void InGameUI::createForceAttackHint( const GameMessage *msg )
-{
-	createAttackHint( msg );
+	Coord3D under = *target->getPosition();
+	under.z = TheTerrainLogic->getLayerHeight( under.x, under.y, target->getLayer() );
+	createMoveHint( under, kind, target->getGeometryInfo().getBoundingCircleRadius() );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -8706,24 +8537,6 @@ void InGameUI::snapPlacementToNeighbour( Coord3D *world, const ThingTemplate *wh
 		neighbours.push_back( standing );
 	}
 
-	// and one that died in his fog, which he still sees standing in its ghost.  The ghost keeps no
-	// template, so its box is the bare geometry, without a factory's bib.
-	enum { MAX_GHOSTS = 16 };
-	const GhostObject *ghosts[ MAX_GHOSTS ];
-	const Int ghostCount = BuildAssistant_findDeadGhostsInFog( world, searchRadius, ghosts, MAX_GHOSTS );
-	for( Int g = 0; g < ghostCount; g++ )
-	{
-		PlacementBox remembered;
-		remembered.x = ghosts[ g ]->getParentPosition()->x;
-		remembered.y = ghosts[ g ]->getParentPosition()->y;
-		remembered.c = (Real)Cos( ghosts[ g ]->getParentAngle() );
-		remembered.s = (Real)Sin( ghosts[ g ]->getParentAngle() );
-		remembered.halfMajor = ghosts[ g ]->getGeometryMajorRadius();
-		remembered.halfMinor = ghosts[ g ]->getGeometryType() == GEOMETRY_BOX ?
-													 ghosts[ g ]->getGeometryMinorRadius() : remembered.halfMajor;
-		neighbours.push_back( remembered );
-	}
-
 	for( size_t i = 0; i < neighbours.size(); i++ )
 	{
 		PlacementBox moved = mine;
@@ -9211,12 +9024,160 @@ void InGameUI::disregardDrawable( Drawable *draw )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The IncomeReadout option's figure, "+2,400/min", on a readout plate of the side's own at the money
+	* box's right end: over the box's top edge on a bar along the bottom of the screen, under its foot
+	* on the sidebar, whose box stands at the top.  Its own plate and not the box's text, because the
+	* box is sized for the money: at 1920x1080 the Reforged bar's glass is about 151 pixels and
+	* "$ 15,400" already takes 100 of them, so "+2,400/min" beside it never fitted. */
+//-------------------------------------------------------------------------------------------------
+static Int hudReadoutFrame( void );
+static void drawIncomeReadout( void )
+{
+	if( s_incomeModeShown != INCOME_READOUT_PER_SECOND && s_incomeModeShown != INCOME_READOUT_PER_MINUTE )
+		return;
+	if( TheGameLogic == NULL || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() )
+		return;
+	static const NameKeyType moneyKey = NAMEKEY( "ControlBar.wnd:MoneyDisplay" );
+	GameWindow *money = TheWindowManager->winGetWindowFromId( NULL, moneyKey );
+	for( GameWindow *up = money; up != NULL; up = up->winGetParent() )
+		if( up->winIsHidden() )
+			return;
+	if( money == NULL )
+		return;
+
+	UnicodeString text;
+	text.format( TheGameText->fetch( s_incomeModeShown == INCOME_READOUT_PER_MINUTE ? "GUI:IncomeReadoutMinute" : "GUI:IncomeReadoutSecond" ),
+							 s_incomeShown );
+	text = groupThousands( text );
+	if( s_incomeText == NULL )
+		s_incomeText = TheDisplayStringManager->newDisplayString();
+	GameFont *font = TheFontLibrary->getFont( "Arial", max( REAL_TO_INT( 9.0f * TheDisplay->getHeight() / 1080.0f ), 7 ), TRUE );
+	if( s_incomeText->getFont() != font )
+		s_incomeText->setFont( font );
+	if( s_incomeText->getText().compare( text ) != 0 )
+		s_incomeText->setText( text );
+	Int textW = 0, textH = 0;
+	s_incomeText->getSize( &textW, &textH );
+
+	Int x, y, w, h;
+	money->winGetScreenPosition( &x, &y );
+	money->winGetSize( &w, &h );
+	// clear of the box's frame above it, which stands a third of the glass's height over the glass;
+	// the sidebar's box has a 16 pixel gap at 1080 to the radar under it, so a hair under its foot
+	const Bool above = y > TheDisplay->getHeight() / 2;
+	const Int air = above ? h / 3 : 1;
+	const Int tall = textH + 2 * hudReadoutFrame();
+	IRegion2D cell;
+	cell.lo.x = x;
+	cell.hi.x = x + w;
+	cell.lo.y = above ? y - air - tall : y + h + air;
+	cell.hi.y = cell.lo.y + tall;
+	HudReadout_draw( s_incomeText, cell, above ? HUD_READOUT_BOTTOM_RIGHT : HUD_READOUT_TOP_RIGHT,
+									 GameMakeColor( 120, 230, 90, 255 ), hudCellStyle().plate );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** This is called after the UI has been drawn. */
 //-------------------------------------------------------------------------------------------------
+Bool g_showFlowFieldDebug = FALSE;
+
+static void drawFlowFieldDebugOverlay()
+{
+	if (!g_showFlowFieldDebug || !TheTacticalView || !TheDisplay || !TheTerrainLogic)
+		return;
+	const FlowFieldEngine *ff = FlowFieldEngine::getActiveDebugInstance();
+	if (!ff || !ff->isReady())
+		return;
+
+	const Int screenW = TheDisplay->getWidth();
+	const Int screenH = TheDisplay->getHeight();
+	ICoord2D screenCenter;
+	screenCenter.x = screenW / 2;
+	screenCenter.y = screenH / 2;
+	Coord3D camPos;
+	if (!TheTacticalView->screenToTerrain(&screenCenter, &camPos))
+		return;
+
+	const Int cx = REAL_TO_INT_FLOOR(camPos.x / PATHFIND_CELL_SIZE_F);
+	const Int cy = REAL_TO_INT_FLOOR(camPos.y / PATHFIND_CELL_SIZE_F);
+	static constexpr Int kRadiusCells = 48;
+	static constexpr Int kStrideCells = 2;
+
+	static std::vector<FlowFieldEngine::FlowDebugArrow> s_arrows;
+	Real goalX = 0.0f;
+	Real goalY = 0.0f;
+	if (!ff->collectDebugArrows(cx - kRadiusCells, cy - kRadiusCells, cx + kRadiusCells, cy + kRadiusCells, kStrideCells, s_arrows, goalX, goalY))
+		return;
+
+	const Real kShaftLen = 14.0f;
+	const Real kHeadLen = 4.5f;
+	const Real kHeadSide = 3.0f;
+
+	for (size_t i = 0; i < s_arrows.size(); ++i)
+	{
+		const FlowFieldEngine::FlowDebugArrow &a = s_arrows[i];
+		Coord3D w0;
+		w0.x = a.worldX;
+		w0.y = a.worldY;
+		w0.z = TheTerrainLogic->getGroundHeight(w0.x, w0.y) + 2.0f;
+
+		Coord3D w1;
+		w1.x = a.worldX + a.dirX * kShaftLen;
+		w1.y = a.worldY + a.dirY * kShaftLen;
+		w1.z = TheTerrainLogic->getGroundHeight(w1.x, w1.y) + 2.0f;
+
+		ICoord2D s0, s1;
+		if (!TheTacticalView->worldToScreen(&w0, &s0) || !TheTacticalView->worldToScreen(&w1, &s1))
+			continue;
+		if ((s0.x < 0 && s1.x < 0) || (s0.x > screenW && s1.x > screenW) ||
+			(s0.y < 0 && s1.y < 0) || (s0.y > screenH && s1.y > screenH))
+			continue;
+
+		Color c = GameMakeColor(0, 230, 255, 200);
+		if (a.density >= 48)
+			c = GameMakeColor(255, 50, 50, 240);
+		else if (a.density > 0)
+			c = GameMakeColor(255, 200, 0, 220);
+
+		TheDisplay->drawLine(s0.x, s0.y, s1.x, s1.y, 1.5f, c);
+
+		const Real px = -a.dirY;
+		const Real py = a.dirX;
+		Coord3D wl;
+		wl.x = w1.x - a.dirX * kHeadLen + px * kHeadSide;
+		wl.y = w1.y - a.dirY * kHeadLen + py * kHeadSide;
+		wl.z = w1.z;
+		Coord3D wr;
+		wr.x = w1.x - a.dirX * kHeadLen - px * kHeadSide;
+		wr.y = w1.y - a.dirY * kHeadLen - py * kHeadSide;
+		wr.z = w1.z;
+		ICoord2D sl, sr;
+		if (TheTacticalView->worldToScreen(&wl, &sl))
+			TheDisplay->drawLine(s1.x, s1.y, sl.x, sl.y, 1.5f, c);
+		if (TheTacticalView->worldToScreen(&wr, &sr))
+			TheDisplay->drawLine(s1.x, s1.y, sr.x, sr.y, 1.5f, c);
+	}
+
+	Coord3D wg;
+	wg.x = goalX;
+	wg.y = goalY;
+	wg.z = TheTerrainLogic->getGroundHeight(goalX, goalY) + 3.0f;
+	ICoord2D sg;
+	if (TheTacticalView->worldToScreen(&wg, &sg))
+	{
+		const Color gc = GameMakeColor(50, 255, 80, 255);
+		TheDisplay->drawLine(sg.x - 10, sg.y, sg.x, sg.y - 10, 2.5f, gc);
+		TheDisplay->drawLine(sg.x, sg.y - 10, sg.x + 10, sg.y, 2.5f, gc);
+		TheDisplay->drawLine(sg.x + 10, sg.y, sg.x, sg.y + 10, 2.5f, gc);
+		TheDisplay->drawLine(sg.x, sg.y + 10, sg.x - 10, sg.y, 2.5f, gc);
+	}
+}
+
 void InGameUI::postDraw( void )
 {
 	// drawHudOverlay is NOT called here - it goes on top of everything, see W3DInGameUI::draw
 	m_hudCellDrawnPass = m_hudCellPass;
+	drawIncomeReadout();
 	drawRadarAlarmPointers();
 	drawProductionList();
 	drawClassicMessages();
@@ -9323,7 +9284,17 @@ void InGameUI::postDraw( void )
                   
                     Player *localPlayer = ThePlayerList->getLocalPlayer();
                   
-                    if( type == SPECIAL_PARTICLE_UPLINK_CANNON || type == SUPW_SPECIAL_PARTICLE_UPLINK_CANNON || type == LAZR_SPECIAL_PARTICLE_UPLINK_CANNON )
+                    // Turkiye's Kargu swarm, once announced as a Scud Storm, whose enum it rode
+                    if( type == SPECIAL_TURKIYE_KARGU_SWARM )
+                    {
+                      if ( localPlayer == owningObject->getControllingPlayer() )
+                        TheEva->setShouldPlay(EVA_SuperweaponReady_Own_KarguSwarm);
+                      else if ( localPlayer->getRelationship(owningObject->getTeam()) != ENEMIES )
+                        TheEva->setShouldPlay(EVA_SuperweaponReady_Ally_KarguSwarm);
+                      else
+                        TheEva->setShouldPlay(EVA_SuperweaponReady_Enemy_KarguSwarm);
+                    }
+                    else if( type == SPECIAL_PARTICLE_UPLINK_CANNON || type == SUPW_SPECIAL_PARTICLE_UPLINK_CANNON || type == LAZR_SPECIAL_PARTICLE_UPLINK_CANNON )
                     {
                       if ( localPlayer == owningObject->getControllingPlayer() )
                       {
@@ -9410,7 +9381,8 @@ void InGameUI::postDraw( void )
 			}
 		}
 
-		if( !m_superweaponHiddenByScript && !listed.empty() )
+		// a watcher reads every clock on the observer console's tiles and dossier: the top of his screen stays clear
+		if( !m_superweaponHiddenByScript && !listed.empty() && !localPlayerWatching() )
 		{
 			// the local player's own first, then everyone else's, each soonest first: twelve cells and a
 			// "+N" must never leave your own nuke behind the tag.  The Classic layout keeps EA's order
@@ -9699,8 +9671,10 @@ void InGameUI::postDraw( void )
 				// from the tray
 				const Int cameoW = style.cameoW;
 				const Int cameoH = style.cameoH;
-				// the cells stand the tray's closing edge in from the screen's edge (drawHudTray)
-				const Int right = rects.play.hi.x - ( style.superweapon.close != NULL ? style.superweapon.openW : 0 );
+				// the cells stand the tray's closing edge in from the screen's edge (drawHudTray); under
+				// touch left of the points plate, the top right corner being the touch HUD's
+				const Int edge = TouchControls_enabled() ? MIN( rects.play.hi.x, TouchControls_topTrayRight() ) : rects.play.hi.x;
+				const Int right = edge - ( style.superweapon.close != NULL ? style.superweapon.openW : 0 );
 				const Int top = max( hudStripBottom(), TheUIRect().y ) + stripPixels( SUPERWEAPON_TRAY_DROP ) + style.superweapon.footH;
 				const Bool more = (Int)listed.size() > SUPERWEAPON_LIST_CELLS;
 				const Int cameos = more ? SUPERWEAPON_LIST_CELLS : (Int)listed.size();
@@ -9741,10 +9715,91 @@ void InGameUI::postDraw( void )
 					drawOwnerRing( place[ each ], listed[ each ].owner, style.marginX );
 				TheDisplay->endBatch2D();
 
-				// a charged one wears no number: zero seconds says nothing the glow does not
-				for( Int each = 0; each < cameos; each++ )
-					if( !listed[ each ].ready )
-						drawCellSeconds( m_superweaponCellText[ each ], listed[ each ].seconds, place[ each ], style.plate );
+				//
+				// Each cameo says which power it is and how long it has left: the power's name across its top
+				// ("GUI:<power>", its _Short form where the whole one is wider than the picture), and under it
+				// the seconds left, large, in the owner's colour as his units show it, lifted where a dark house
+				// colour would sink into the picture.  Both stand on a soft shadow, a faint dark ring and a drop
+				// to the bottom right, so a light picture or the charge's scrim never swallows them.  A charged
+				// one keeps its name and wears no number: zero seconds says nothing the glow does not.  The type
+				// follows the cameo, so every HUD Size keeps it in proportion: a 49 pixel cameo at 1080 takes a
+				// 16 pixel name line and a 27 pixel clock line.  The strings are the timer's own two, which only
+				// the Red Alert style rows use otherwise; the fonts are worked out once per cameo size, and a
+				// name is fitted again only when its string holds none in that font or one too wide
+				//
+				static Int s_fitCameoW = -1;
+				static Int s_fitCameoH = -1;
+				static GameFont *s_nameFont = NULL;
+				static GameFont *s_clockFont = NULL;
+				const Int pad = max( cameoH / 16, 1 );
+				if( s_fitCameoW != cameoW || s_fitCameoH != cameoH )
+				{
+					s_fitCameoW = cameoW;
+					s_fitCameoH = cameoH;
+					// the largest bold size whose line fits, from the line's own height down: a font's line is
+					// taller than its size, so the search is a step or three
+					auto fitLine = [ this ]( Int line )
+					{
+						GameFont *fitted = NULL;
+						for( Int point = max( line, 5 ); point > 4 && fitted == NULL; point-- )
+						{
+							GameFont *font = TheFontLibrary->getFont( m_superweaponNormalFont,
+								TheGlobalLanguageData->adjustFontSize( point ), TRUE );
+							if( font != NULL && font->height <= line )
+								fitted = font;
+						}
+						return fitted;
+					};
+					s_nameFont = fitLine( cameoH * 16 / 49 );
+					s_clockFont = fitLine( cameoH * 27 / 49 );
+				}
+
+				const Color halo = GameMakeColor( 0, 0, 0, 90 );
+				const Color drop = GameMakeColor( 0, 0, 0, 200 );
+				const Color clear = GameMakeColor( 0, 0, 0, 0 );
+				const Int step = max( cameoH / 40, 1 );
+				auto shadowed = [ & ]( DisplayString *text, Int x, Int y, Color ink )
+				{
+					text->draw( x - step, y, halo, clear, 0, 0 );
+					text->draw( x + step, y, halo, clear, 0, 0 );
+					text->draw( x, y - step, halo, clear, 0, 0 );
+					text->draw( x, y + step, halo, clear, 0, 0 );
+					text->draw( x, y, ink, drop, step, step );
+				};
+
+				for( Int each = 0; each < cameos && s_nameFont != NULL && s_clockFont != NULL; each++ )
+				{
+					const ListedSuperweapon &line = listed[ each ];
+					const IRegion2D &cameo = place[ each ];
+					IRegion2D cell = m_superweaponPlace[ each ];
+					DisplayString *name = line.info->getNameString();
+					DisplayString *clock = line.info->getTimeString();
+
+					const Int nameRoom = cameoW - 2 * pad;
+					if( name->getFont() != s_nameFont || name->getTextLength() == 0 || name->getWidth() > nameRoom )
+					{
+						AsciiString label;
+						label.format( "GUI:%s", line.power.str() );
+						name->setFont( s_nameFont );
+						name->setText( UIStyle::fitKey( label.str(), s_nameFont, nameRoom ) );
+					}
+					name->setClipRegion( &cell );
+					const Int nameY = cameo.lo.y + pad / 2;
+					shadowed( name, cameo.lo.x + ( cameoW - name->getWidth() ) / 2, nameY, GameMakeColor( 236, 238, 242, 255 ) );
+
+					if( line.ready )
+						continue;
+					UnicodeString seconds;
+					seconds.format( u"%d", line.seconds > 0 ? line.seconds : 0 );
+					clock->setFont( s_clockFont );
+					clock->setText( seconds );
+					clock->setClipRegion( &cell );
+					// centred under the name; a figure has no descender, so the line sits a tenth of itself low
+					const Int roomTop = nameY + s_nameFont->height;
+					const Int clockY = roomTop + ( cameo.hi.y - roomTop - s_clockFont->height ) / 2 + s_clockFont->height / 10;
+					shadowed( clock, cameo.lo.x + ( cameoW - clock->getWidth() ) / 2, clockY,
+										UIStyle::readable( readableHouseColor( line.owner ) ) );
+				}
 				if( more )
 				{
 					UnicodeString rest;
@@ -9755,25 +9810,22 @@ void InGameUI::postDraw( void )
 		}
 	}
 
-	// the spectator's own controls and standings, only while watching: the other side's worth is not
-	// a player's to know
-	m_rackShown = FALSE;
+	// the watcher's radar box, only while watching: under the windows, so the radar paints on its glass; the
+	// rest of his HUD is drawn over everything in drawHudOverlay
 	if( TheGameLogic->getFrame() > 0 && !TheGameLogic->isInShellGame() && localPlayerWatching() )
-	{
-		drawSpectatorRack( rackPlateTop );
-		if( TheObserverCamera.isShowingPlayerView() )
-			drawPlayerCameraPlate( TheUIRect().y );
-	}
+		drawObserverConsoleBay();
 
 	// a player's squad list on the left, and the picked squad's build tray where a watcher's rack hangs
 	GroupPanel_draw( rackPlateTop );
 
-	// a Lane War map's own HUD, in the command bar's place, and over it the match's end
-	LaneHud_draw();
-	LaneWarEndScreen_draw();
+	// a Direct Strike map's own HUD, in the command bar's place, and over it the match's end
+	DirectStrikeHud_draw();
+	DirectStrikeEndScreen_draw();
 
 	// an airlift power's load being picked, over everything else at its spot
 	AirliftPanel_draw();
+
+	drawFlowFieldDebugOverlay();
 
 	// draw named timers
 	if (TheGameLogic->getFrame() > 0 && m_showNamedTimers)
@@ -9799,7 +9851,12 @@ void InGameUI::postDraw( void )
 				UnsignedInt readyFrame = TheGameLogic->getFrame();
 				if (framesLeft > 0)
 					readyFrame += ConvertRetailFrames( framesLeft );	// script timers count retail frames of game time
-				Int readySecs = ControlBar_secondsFromFrames( (Real)(readyFrame - TheGameLogic->getFrame()) );
+				// at the rate the match is paced to, not the one measured over the last second: that one
+				// wanders a frame or two either way (and far down after a load), and a countdown divided by
+				// it jumps a second or runs backwards.  The pacer's own rate, a cinematic's slower one included
+				// (GameEngine_missionTimeRate's), so the clock keeps real seconds under held input too
+				Int readySecs = ControlBar_secondsFromFramesAt( (Real)(readyFrame - TheGameLogic->getFrame()),
+						GameEngine_cinematicFramesPerSecond( TheGameEngine->getFramesPerSecondLimit(), GameEngine_isPacingCinematic() ) );
 				if ( (info->isCountdown && readySecs != info->timestamp) || (!info->isCountdown && framesLeft != info->timestamp) )
 				{
 					if (!readySecs && info->isCountdown)
@@ -9995,8 +10052,20 @@ void InGameUI::drawTouchDebug( void )
 	{
 	
 	TheWindowManager->winCreateFromScript( AsciiString("ControlBar.wnd") );
+
+	// winCreateFromScript hands back nothing for a missing file and destroys the whole tree when one
+	// child fails to parse, and everything after this (ControlBar::init first) stands on the bar's
+	// parent.  v4.1.0 died on that null in HideControlBar at every launch of one install, with no line
+	// saying which; say it, and stop with a message instead of an access violation.
+	if( TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ControlBarParent" ) ) == NULL )
+	{
+		DEBUG_LOG(( "InGameUI::createControlBar - Window\\ControlBar.wnd built no ControlBar.wnd:ControlBarParent (missing, or a window in it failed to parse)\n" ));
+		MessageBoxWrapper( "The command bar's layout (Window\\ControlBar.wnd) could not be read.\n\nRepair the game in the launcher, or remove any mod files from the game folder.", "Command & Conquer Generals Zero Hour", MSGBOX_OK | MSGBOX_TASKMODAL | MSGBOX_ICONERROR );
+		_exit(1);
+	}
+
 	HideControlBar();
-	/*
+/*
 	// hide all windows created from this layout
 	GameWindow *window = TheWindowManager->winGetWindowList();
 	for( ; window; window = window->winGetPrev() )
@@ -11204,82 +11273,156 @@ void InGameUI::addMoneyText( Int amount, const Coord3D *pos, const Player *owner
 	addFloatingText( text, pos, color );
 }
 
-/** Each signal's mark on the ground, by SignalKind: Art/Textures/<name>.tga, drawn by
-	* Tools/signal_marks.py, white where the sender's colour goes. */
-static const char *const SIGNAL_MARK_TEXTURES[ SIGNAL_KIND_COUNT ] =
+/** Each signal's mark on the ground, by SignalKind (the owner's V3, "Chevrons"): the glyph on a dark
+	* disc, and round it one shape that moves.  Every shape is Art/Textures/<name>.tga, white where the
+	* sender's colour goes, and <name>Edge.tga, a light keyline in a dark halo laid untinted so a dark
+	* colour still reads; Tools/signal_marks.py draws both, and its EXTENT sets the sizes here (2 x
+	* extent x 80 world units).  A moving layer's size is at scale 1; updateSignalMarks scales it. */
+struct SignalLayers
 {
-	"ReforgedSignalAttack", "ReforgedSignalDefend", "ReforgedSignalLook"
+	const char *glyph;
+	const char *moving;
+	Real movingSize;
+	Int copies;			///< attack runs two sets of chevrons half a cycle apart
+};
+static const SignalLayers SIGNAL_LAYERS[ SIGNAL_KIND_COUNT ] =
+{
+	{ "ReforgedSignalAttack",	"ReforgedSignalAttackChevrons",	108.0f,	2 },
+	{ "ReforgedSignalDefend",	"ReforgedSignalDefendChevrons",	144.0f,	1 },
+	{ "ReforgedSignalLook",		"ReforgedSignalLookBrackets",		108.0f,	1 },
 };
 
 enum
 {
-	SIGNAL_MARK_SIZE						= 160,	///< across, in world units: 90 read as a coin from the default camera
+	SIGNAL_MARK_SIZE						= 116,	///< the glyph layer across, in world units: the glyph itself is 50, its wall 106 (the owner had the first, twice this, as far too big)
 	SIGNAL_MARK_OPACITY					= 230	///< out of 255, so the ground under it still shows a little
 };
-#define SIGNAL_MARK_FADE_OUT_FRAMES ((Int)(LOGICFRAMES_PER_GAME_SECOND * 2))	///< the smoke's last steps, over which the mark fades
+#define SIGNAL_MARK_FADE_OUT_FRAMES ((UnsignedInt)( LOGICFRAMES_PER_SECOND * 2 ))	///< the signal's last two seconds, over which the mark fades
+
+static Real signalEaseOut( Real x )
+{
+	x = clamp( 0.0f, x, 1.0f );
+	return 1.0f - ( 1.0f - x ) * ( 1.0f - x ) * ( 1.0f - x );
+}
+
+/** A moving layer at `seconds`, the wall clock modulo 2 s (every motion repeats in 2 s, and the
+	* minimap's mark in W3DRadar takes the same clock, so the two move in step): its scale and how
+	* much of the mark's opacity it gets.  Attack: chevrons drive in from twice out to the glyph over 2 s, appearing and
+	* going.  Defend: the outward chevrons beat once a second.  Look: the brackets close in over 0.7 s
+	* of every second, like a camera finding focus. */
+static void signalMotion( SignalKind kind, Real seconds, Int copy, Real &scale, Real &strength )
+{
+	if( kind == SIGNAL_ATTACK )
+	{
+		const Real p = fmodf( seconds * 0.5f + copy * 0.5f, 1.0f );
+		scale = 2.0f - signalEaseOut( p );
+		strength = min( 1.0f, 4.0f * p ) * ( 1.0f - max( 0.0f, p - 0.75f ) * 4.0f );
+	}
+	else if( kind == SIGNAL_DEFEND )
+	{
+		const Real beat = 1.0f - fabsf( 2.0f * fmodf( seconds, 1.0f ) - 1.0f );
+		scale = ( 1.45f + 0.12f * beat ) / 1.45f;
+		strength = 0.6f + 0.4f * beat;
+	}
+	else
+	{
+		const Real p = signalEaseOut( fmodf( seconds, 1.0f ) / 0.7f );
+		scale = ( 1.9f - 0.7f * p ) / 1.2f;
+		strength = 0.5f + 0.5f * p;
+	}
+}
 
 //-------------------------------------------------------------------------------------------------
-/** The mark a signal lays on the ground: crossed swords, a shield or an eye in a ring, in `color`,
-	* turned to this viewer's camera as it stands now so it reads upright. */
+/** The mark a signal lays on the ground: crossed swords, a shield or an eye and its moving shape, in
+	* `color`, turned to this viewer's camera as it stands now so it reads upright. */
 //-------------------------------------------------------------------------------------------------
-void InGameUI::addSignalMark( SignalKind kind, const Coord3D &pos, Color color, ParticleSystemID smoke )
+void InGameUI::addSignalMark( SignalKind kind, const Coord3D &pos, Color color, UnsignedInt dieFrame )
 {
-	LOGIC_AFTER_TICK( [=]() { addSignalMark( kind, pos, color, smoke ); } );
+	LOGIC_AFTER_TICK( [=]() { addSignalMark( kind, pos, color, dieFrame ); } );
 	LOGIC_CENSUS( CENSUS_INGAMEUI );
 	// No decal manager without a renderer (headless, or off Windows until the D track): no mark.
 	// GameLogicDispatch calls this for every signal a player sends, replays included.
 	if( TheProjectedShadowManager == NULL )
 		return;
 
-	Shadow::ShadowTypeInfo decalInfo;
-	decalInfo.allowUpdates = FALSE;
-	decalInfo.allowWorldAlign = TRUE;		// wrapped over the terrain it lands on
-	// SHADOW_ALPHA_DECAL is the kind setColor and setOpacity reach, and removeShadow takes off
-	decalInfo.m_type = SHADOW_ALPHA_DECAL;
-	strcpy( decalInfo.m_ShadowName, SIGNAL_MARK_TEXTURES[ kind ] );
-	decalInfo.m_sizeX = SIGNAL_MARK_SIZE;
-	decalInfo.m_sizeY = SIGNAL_MARK_SIZE;
-	decalInfo.m_offsetX = 0.0f;
-	decalInfo.m_offsetY = 0.0f;
-
+	const SignalLayers &layers = SIGNAL_LAYERS[ kind ];
 	SignalMark mark;
-	mark.decal = TheProjectedShadowManager->addDecal( &decalInfo );
-	mark.decal->setAngle( TheTacticalView->getAngle() );
-	mark.decal->setColor( color );
-	mark.decal->setOpacity( 0 );
-	mark.decal->setPosition( pos.x, pos.y, pos.z );
-	mark.smoke = smoke;
+	for( Int slot = 0; slot < SIGNAL_MARK_DECALS; ++slot )
+	{
+		mark.decal[ slot ] = NULL;
+		const Int layer = slot / 2;		// 0 the glyph, then each moving copy
+		if( layer > layers.copies )
+			continue;
+		const Bool edge = ( slot & 1 ) != 0;
+		const Real size = layer == 0 ? (Real)SIGNAL_MARK_SIZE : layers.movingSize;
+
+		Shadow::ShadowTypeInfo decalInfo;
+		decalInfo.allowUpdates = FALSE;
+		decalInfo.allowWorldAlign = TRUE;		// wrapped over the terrain it lands on
+		// SHADOW_ALPHA_DECAL is the kind setColor and setOpacity reach, and removeShadow takes off
+		decalInfo.m_type = SHADOW_ALPHA_DECAL;
+		snprintf( decalInfo.m_ShadowName, sizeof( decalInfo.m_ShadowName ), "%s%s",
+			layer == 0 ? layers.glyph : layers.moving, edge ? "Edge" : "" );
+		decalInfo.m_sizeX = size;
+		decalInfo.m_sizeY = size;
+		decalInfo.m_offsetX = 0.0f;
+		decalInfo.m_offsetY = 0.0f;
+
+		Shadow *decal = TheProjectedShadowManager->addDecal( &decalInfo );
+		if( decal == NULL )
+			continue;
+		decal->setAngle( TheTacticalView->getAngle() );
+		decal->setColor( edge ? GameMakeColor( 255, 255, 255, 255 ) : color );	// the edge keeps its own greys
+		decal->setOpacity( 0 );
+		decal->setPosition( pos.x, pos.y, pos.z );
+		mark.decal[ slot ] = decal;
+	}
+	mark.kind = kind;
+	mark.dieFrame = dieFrame;
 	m_signalMarks.push_back( mark );
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Each mark lasts as long as its smoke and fades out over the smoke's last steps.  Both can't
-	* simply count logic frames: ParticleSystemManager::update steps once per pass that sees a new
-	* logic frame, so a network game catching up several frames in one pass keeps its smoke longer
-	* than the frame count says, and a mark on its own clock went a second early or late.  The smoke
-	* has left in it what it still has to emit plus the life of its youngest puff.  Hidden while
-	* scripts or -cinema hide the icons, like a radius decal. */
+/** Each mark lasts until its logic frame, the frame the radar's mark dies on too, and fades out
+	* over the last two seconds of it.  The moving layers run on the wall clock, so they stay smooth
+	* at any frame rate.  Hidden while scripts or -cinema hide the icons, like a radius decal. */
 //-------------------------------------------------------------------------------------------------
 void InGameUI::updateSignalMarks( void )
 {
 	const Bool shown = TheGameLogic->getDrawIconUI() && !CinemaDirector_hidesHud();
+	const Real seconds = (Real)( Clock_Milliseconds() % 2000u ) * 0.001f;	// W3DRadar's signal mark takes the same
+	const UnsignedInt frame = TheGameLogic->getFrame();
 	for( size_t index = 0; index < m_signalMarks.size(); )
 	{
 		SignalMark &mark = m_signalMarks[ index ];
-		const ParticleSystem *smoke = TheParticleSystemManager->findParticleSystem( mark.smoke );
-		if( smoke == NULL )
+		if( frame >= mark.dieFrame )
 		{
-			mark.decal->release();
+			for( Int slot = 0; slot < SIGNAL_MARK_DECALS; ++slot )
+				if( mark.decal[ slot ] )
+					mark.decal[ slot ]->release();
 			m_signalMarks.erase( m_signalMarks.begin() + index );
 			continue;
 		}
 
-		// puffs the GPU took have no Particle, and their system says how long the last of them lives
-		const Particle *youngest = smoke->getLastParticle();
-		const UnsignedInt puffLeft = max( youngest ? youngest->getLifetimeLeft() : 0, smoke->getGpuLifetimeLeft() );
-		const UnsignedInt left = smoke->getSystemLifetimeLeft() + puffLeft;
-		const UnsignedInt opacity = min( (UnsignedInt)SIGNAL_MARK_OPACITY, left * SIGNAL_MARK_OPACITY / SIGNAL_MARK_FADE_OUT_FRAMES );
-		mark.decal->setOpacity( shown ? (Int)opacity : 0 );
+		const UnsignedInt left = mark.dieFrame - frame;
+		const UnsignedInt opacity = shown ? min( (UnsignedInt)SIGNAL_MARK_OPACITY, left * SIGNAL_MARK_OPACITY / SIGNAL_MARK_FADE_OUT_FRAMES ) : 0;
+		const Real movingSize = SIGNAL_LAYERS[ mark.kind ].movingSize;
+		for( Int slot = 0; slot < SIGNAL_MARK_DECALS; ++slot )
+		{
+			Shadow *decal = mark.decal[ slot ];
+			if( decal == NULL )
+				continue;
+			const Int layer = slot / 2;
+			if( layer == 0 )
+			{
+				decal->setOpacity( (Int)opacity );
+				continue;
+			}
+			Real scale, strength;
+			signalMotion( mark.kind, seconds, layer - 1, scale, strength );
+			decal->setSize( movingSize * scale, movingSize * scale );
+			decal->setOpacity( REAL_TO_INT( opacity * strength ) );
+		}
 		index++;
 	}
 }
@@ -11287,7 +11430,9 @@ void InGameUI::updateSignalMarks( void )
 void InGameUI::clearSignalMarks( void )
 {
 	for( size_t index = 0; index < m_signalMarks.size(); index++ )
-		m_signalMarks[ index ].decal->release();
+		for( Int slot = 0; slot < SIGNAL_MARK_DECALS; ++slot )
+			if( m_signalMarks[ index ].decal[ slot ] )
+				m_signalMarks[ index ].decal[ slot ]->release();
 	m_signalMarks.clear();
 }
 
@@ -11982,7 +12127,7 @@ static UnicodeString windowCapitals( const UnicodeString &text )
 {
 	UnicodeString capitals;
 	for( Int index = 0; index < text.getLength(); index++ )
-		capitals.concat( (WideChar)towupper( (wint_t)text.getCharAt( index ) ) );
+		capitals.concat( (WideChar)WideCharToUpper( text.getCharAt( index ) ) );
 	return capitals;
 }
 
@@ -12447,7 +12592,18 @@ void InGameUI::drawDirectorBroadcast( void )
 	{
 		BroadcastPlate title, under;
 		bannerLines( ThePlayerList->getNthPlayer( defeat->player ), &title, &under );
-		DisplayString *word = broadcastText( "bannerdefeated", UnicodeString( u"Defeated" ), BROADCAST_WORDS,
+		UnicodeString defeatWord( u"Defeated" );
+		if( TheApocalypseDirector != NULL && TheApocalypseDirector->isActive() )
+		{
+			// Apocalypse has no defeat (the owner, 2026-11-23): the tab says how long the seat held
+			const UnsignedInt seconds = TheObserverCamera.getDefeatFrame( defeat->player ) / LOGICFRAMES_PER_SECOND;
+			UnicodeString held;
+			held.format( u"%d:%02d", seconds / 60, seconds % 60 );
+			defeatWord.format( TheGameText->fetch( "GUI:ApocalypseSurvived" ), held.str() );
+		}
+		else if( TheAodDirector != NULL && TheAodDirector->isActive() )
+			defeatWord.format( TheGameText->fetch( "GUI:AodSurvived" ), TheAodDirector->getWavesSurvived() );		// no defeat in Art of Defense either
+		DisplayString *word = broadcastText( "bannerdefeated", defeatWord, BROADCAST_WORDS,
 			broadcastPoints( BROADCAST_BANNER_WORD_POINTS ), TRUE );
 		TheObserverCamera.addBroadcast( drawBroadcastBanner( word, BROADCAST_DEFEAT, BROADCAST_INK, title, under, foot, defeatShown ) );
 	}
@@ -12484,45 +12640,845 @@ void InGameUI::drawDirectorBroadcast( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The watcher's reminder that the screen is a player's own: his eye, his name in his colour and the
-	* words on the steel plate (CamPlate, its trim in his colour), centred over the play area under top.
-	* A sheet without the plate draws the broadcast's, a pad under top. */
+/** The Art of Defense panel at the top middle of the world (the owner, 2026-11-28: what is coming now, when the
+	* next comes, what it is; then "too big and crude", so two slim lines).  Each line one of the side's trays: the
+	* first the lives the seats share, the wave under way and its units still to come down the local seat's lane
+	* or walking it; the second the next wave, its seconds to go once the last of this one is out (the panel's
+	* largest figure), and its units a lane.  A kind is a chip, a small cameo with one line beside it, its count
+	* and then its health as it comes (rank and the boss's share in): its rank's chevron on the cameo, AIR after a
+	* flyer's count, BOSS for the boss's count on a red well, and a boss wave's head on a red well.  Text is never
+	* under the 14 pixels a 1080 screen reads, so it stands beside the cameo rather than on it, every string
+	* measured and laid end to end, and a line as tall as its tallest chip text or cameo.  It reads TheAodDirector
+	* at the sync point and writes nothing back; the next wave is drawn a wave ahead in the logic, so what it
+	* shows is what comes. */
 //-------------------------------------------------------------------------------------------------
-void InGameUI::drawPlayerCameraPlate( Int top )
+enum
 {
-	// the vote kick's banner and -directorrecord's score bar have the top middle first
-	Player *player = ThePlayerList->getNthPlayer( TheObserverCamera.getFollowedPlayerIndex() );
-	if( player == NULL || TheGameLogic->getKickVoteTarget() >= 0 || TheGlobalData->m_directorRecord )
-		return;
-	if( rackPiece( "CamPlate" ) != NULL && rackPiece( "CamPlateTrim" ) != NULL && rackPiece( "RackEyeOn" ) != NULL )
+	AOD_CAMEO_W						= 27,		///< a kind's cameo, 800x600 units through stripPixels
+	AOD_CAMEO_H						= 20,
+	AOD_PAD								= 1,		///< round a chip's cameo and its text
+	AOD_HEAD_PAD					= 3,		///< round a head's words and between them
+	AOD_SMALL_POINTS			= 8,		///< words, counts and health: 15 pixels at 1080
+	AOD_NUMBER_POINTS			= 10,		///< the lives, the wave and the next wave's number
+	AOD_COUNTDOWN_POINTS	= 13,		///< the seconds to the next wave
+	AOD_ROW_GAP						= 1,		///< between the two trays
+	AOD_PLAY_SHARE				= 70		///< percent of the world's width a line may take before it shrinks
+};
+
+static IRegion2D s_aodPanel = { { 0, 0 }, { 0, 0 } };		///< the last draw's whole panel, which a click on is the panel's
+static std::vector<DisplayString *> s_aodStrings;				///< kept from draw to draw, used in the same order
+static UnsignedInt s_aodStringsUsed = 0;
+
+static DisplayString *aodString( const AsciiString &fontName, Int pixels, const UnicodeString &text )
+{
+	if( s_aodStringsUsed == s_aodStrings.size() )
+		s_aodStrings.push_back( TheDisplayStringManager->newDisplayString() );
+	DisplayString *string = s_aodStrings[ s_aodStringsUsed++ ];
+	GameFont *font = TheFontLibrary->getFont( fontName, max( pixels, 6 ), TRUE );
+	if( string->getFont() != font )
+		string->setFont( font );
+	if( string->getText().compare( text ) != 0 )
+		string->setText( text );
+	// drawn bare, so clipped to the screen alone
+	IRegion2D screen = { { 0, 0 }, { (Int)TheDisplay->getWidth(), (Int)TheDisplay->getHeight() } };
+	string->setClipRegion( &screen );
+	return string;
+}
+
+/// a run of text in one colour and size; a badge is a resistance's tag, framed in its colour
+struct AodRun
+{
+	UnicodeString text;
+	Color color;
+	Int points;
+	Bool badge;
+};
+
+/// one cell of a line: a head of words and numbers, or a kind's chip
+struct AodCell
+{
+	const ThingTemplate *thing;		///< the kind, NULL for a head
+	Int wave;											///< the wave whose rank it shows
+	Bool alarm;										///< the boss, or a boss wave's head: a red well
+	std::vector<AodRun> runs;			///< a head's words, or a chip's line beside its cameo
+};
+
+static void aodRun( AodCell &cell, const UnicodeString &text, Color color, Int points )
+{
+	AodRun run;
+	run.text = text;
+	run.color = color;
+	run.points = points;
+	run.badge = FALSE;
+	cell.runs.push_back( run );
+}
+
+/* A wave's resistances (AodDirector.h, AodBuff) as tags after a head or the boss's count, each framed in its kind's
+	 colour: EMP blue, toxin green, flame orange, rockets violet, armour-piercing steel, radiation yellow. */
+static void aodBuffRuns( AodCell &cell, Int buffs )
+{
+	static const Color COLORS[ AOD_BUFF_COUNT ] =
 	{
-		const IRegion2D play = hudPlay();
-		const Int width = rackPx( CAM_PLATE_W );
-		const Int left = ( play.lo.x + play.hi.x - width ) / 2, y = top + rackPx( CAM_PLATE_TOP );
-		const Color colour = rackColour( player );
-		drawRackPiece( "CamPlate", left, y );
-		drawRackPiece( "CamPlateTrim", left, y, 0, 0, colour );
-		drawRackPiece( "RackEyeOn", left + rackPx( 12 ), y + rackPx( 9 ), rackPx( 24 ), rackPx( 15 ), colour );
-		const Int textLeft = left + rackPx( CAM_PLATE_TEXT_LEFT ), textRight = left + rackPx( CAM_PLATE_TEXT_RIGHT );
-		drawRackText( rackText( RACK_TEXT_PLATE_NAME, player->getPlayerDisplayName(), 12, textRight - textLeft ),
-			textLeft, y + rackPx( 2 ), textRight, y + rackPx( 16 ), 0, RACK_ALIGN_LEFT, ObserverCamera_readableColor( colour ) );
-		// the words at the status lines' size, under the name and above the trim
-		drawRackText( rackText( RACK_TEXT_PLATE_WORD, TheGameText->fetch( "GUI:HudPlayerCamera" ), 11, textRight - textLeft ),
-			textLeft, y + rackPx( 16 ), textRight, y + rackPx( 30 ), 0, RACK_ALIGN_LEFT, GameMakeColor( 138, 148, 159, 255 ) );
-		return;
+		GameMakeColor( 90, 200, 255, 255 ), GameMakeColor( 120, 220, 70, 255 ), GameMakeColor( 255, 140, 40, 255 ),
+		GameMakeColor( 200, 150, 255, 255 ), GameMakeColor( 205, 210, 220, 255 ), GameMakeColor( 240, 225, 60, 255 )
+	};
+	for( Int k = 0; k < AOD_BUFF_COUNT; ++k )
+		if( buffs & ( 1 << k ) )
+		{
+			aodRun( cell, TheGameText->fetch( Aod_buffLabel( k ) ), COLORS[ k ], AOD_SMALL_POINTS );
+			cell.runs.back().badge = TRUE;
+		}
+}
+
+/// the side's tray hanging from a line, open on the right and closed on the left, its foot along the top, its
+/// edges as thick against a cell `cellH` high as the powers tray's are against its own
+static HudTray aodTray( Int cellH )
+{
+	HudTray tray = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, 0 };
+	const Image *const *pieces = TheControlBar != NULL ? TheControlBar->getControlBarSchemeManager()->getPowerTray() : NULL;
+	if( pieces == NULL || pieces[ ControlBarScheme::TRAY_CELL ] == NULL )
+		return tray;
+	const AsciiString side = ThePlayerList->getLocalPlayer()->getSide();
+	const char *prefix = "America";
+	if( side.startsWith( "China" ) || side.startsWith( "Boss" ) )
+		prefix = "China";
+	else if( side.startsWith( "GLA" ) )
+		prefix = "Gla";
+	else if( side.startsWith( "Turkiye" ) )
+		prefix = "Turkiye";
+	tray.cell = pieces[ ControlBarScheme::TRAY_CELL ];
+	tray.open = mirroredTrayPiece( prefix, "EdgeRight", pieces[ ControlBarScheme::TRAY_EDGE_LEFT ] );
+	tray.foot = pieces[ ControlBarScheme::TRAY_EDGE_TOP ];
+	tray.uncovered = pieces[ ControlBarScheme::TRAY_EDGE_BOTTOM ];
+	tray.cornerFoot = mirroredTrayPiece( prefix, "CornerTopRight", pieces[ ControlBarScheme::TRAY_CORNER_TL ] );
+	tray.cornerUncovered = mirroredTrayPiece( prefix, "CornerBottomRight", pieces[ ControlBarScheme::TRAY_CORNER_BL ] );
+	tray.step = pieces[ ControlBarScheme::TRAY_STEP ];
+	tray.close = pieces[ ControlBarScheme::TRAY_EDGE_LEFT ];
+	tray.closeFoot = pieces[ ControlBarScheme::TRAY_CORNER_TL ];
+	tray.closeUncovered = pieces[ ControlBarScheme::TRAY_CORNER_BL ];
+	const Real scale = (Real)cellH / tray.cell->getImageHeight();
+	sizeHudTray( &tray, scale, scale );
+	return tray;
+}
+
+/// the kinds of a wave a chip each, the boss first and then in the table's order, with how many of each
+static void aodKindCells( std::vector<AodCell> &cells, Int wave, const std::vector<Int> *kinds, Int lane )
+{
+	const Color white = GameMakeColor( 245, 245, 245, 255 );
+	const Color red = GameMakeColor( 240, 70, 50, 255 );
+	const Color air = GameMakeColor( 110, 200, 255, 255 );
+	const Color danger = GameMakeColor( 255, 150, 40, 255 );
+	const Int level = TheAodDirector->getLevel();
+	const Int rank = Aod_waveRank( wave, level );
+	for( Int kind = -1; kind < Aod_kindCount(); ++kind )
+	{
+		Int count = 0;
+		if( kinds != NULL )
+		{
+			for( size_t i = 0; i < kinds->size(); ++i )
+				count += ( *kinds )[ i ] == kind ? 1 : 0;
+		}
+		else
+			count = TheAodDirector->countLeft( lane, kind );
+		const ThingTemplate *thing = TheAodDirector->kindTemplate( kind );
+		if( count <= 0 || thing == NULL )
+			continue;
+		AodCell cell;
+		cell.thing = thing;
+		cell.wave = wave;
+		cell.alarm = kind < 0;
+
+		// the count, which for the boss is the word, and what it flies
+		UnicodeString text;
+		text.format( u"x%d", count );
+		if( cell.alarm )
+		{
+			UnicodeString boss = TheGameText->fetch( "GUI:AodBoss" );
+			if( count > 1 )
+			{
+				boss.concat( u' ' );
+				boss.concat( text );
+			}
+			aodRun( cell, boss, red, AOD_SMALL_POINTS );
+		}
+		else
+			aodRun( cell, text, white, AOD_SMALL_POINTS );
+		if( thing->isKindOf( KINDOF_AIRCRAFT ) )
+			aodRun( cell, TheGameText->fetch( "GUI:AodAir" ), air, AOD_SMALL_POINTS );
+		else if( Aod_firesOnTheMove( thing ) )		// a turret: it shoots the guns as it walks past them
+			aodRun( cell, TheGameText->fetch( "GUI:AodDanger" ), danger, AOD_SMALL_POINTS );
+
+		// its health as it comes, its rank and the boss's share in
+		Real hp = thing->calcMaxHealth( TRUE ) * TheGlobalData->m_healthBonus[ rank >= 0 && rank < LEVEL_COUNT ? rank : 0 ];
+		hp = hp * (Real)Aod_unitHealthPercent( wave, cell.alarm, level ) / 100.0f;
+		if( hp > 0.0f )
+		{
+			text.format( u"%d", REAL_TO_INT( hp + 0.5f ) );
+			aodRun( cell, text, GameMakeColor( 120, 230, 110, 255 ), AOD_SMALL_POINTS );
+		}
+		// the boss's own resistances after its health
+		if( cell.alarm )
+			aodBuffRuns( cell, TheAodDirector->getBuffs( wave, TRUE ) );
+		cells.push_back( cell );
 	}
-	// keyed by size, since a string keeps the font it was made with
-	const std::string size = std::to_string( broadcastPoints( BROADCAST_NAME_POINTS ) ) + ":";
-	BroadcastPlate plate;
-	plate.pieces.push_back( broadcastNameText( "cameraname" + size + std::to_string( player->getPlayerIndex() ), player,
-		BROADCAST_NAME_POINTS, BROADCAST_BANNER_NAME_WIDEST ) );
-	plate.colors.push_back( ObserverCamera_readableColor( clientPlayerColor( player ) ) );
-	plate.pieces.push_back( broadcastText( "cameraword" + size, TheGameText->fetch( "GUI:HudPlayerCamera" ), BROADCAST_WORDS,
-		broadcastPoints( BROADCAST_SIDE_POINTS ), TRUE ) );
-	plate.colors.push_back( BROADCAST_MUTED );
-	Int width = 0, height = 0;
-	broadcastPlateSize( plate, &width, &height );
-	drawBroadcastPlate( plate, ( TheDisplay->getWidth() - width ) / 2, top + broadcastPixels( BROADCAST_PAD ), 1.0f );
+}
+
+/// one line of cells in its tray, its top at `top`, centred on `middle`; the line's bottom
+static Int drawAodRow( const std::vector<AodCell> &cells, Int middle, Int top, Int widest, const AsciiString &fontName )
+{
+	const Int count = (Int)cells.size();
+	if( count == 0 )
+		return top;
+
+	// laid out at the HUD's size, and again smaller as a whole when the line is wider than its share; the
+	// strings each cell draws are made here, its runs in order, and measured: every run stands after the last
+	// one's width, and the line is as tall as the tallest chip text or the cameo, so nothing overlaps
+	const Real scale = ControlBarHudPageScale();
+	const UnsignedInt firstString = s_aodStringsUsed;
+	std::vector<Int> widths( count );
+	std::vector<DisplayString *> strings;
+	Real shrink = 1.0f;
+	Int cameoW = 0, cameoH = 0, pad = 0, headPad = 0, total = 0, chipTextH = 0;
+	for( Int pass = 0; pass < 2; ++pass )
+	{
+		auto pixels = [ & ]( Int nominal ) { return max( REAL_TO_INT_CEIL( nominal * scale * shrink ), 1 ); };
+		s_aodStringsUsed = firstString;
+		strings.clear();
+		cameoW = pixels( AOD_CAMEO_W );
+		cameoH = pixels( AOD_CAMEO_H );
+		pad = pixels( AOD_PAD );
+		headPad = pixels( AOD_HEAD_PAD );
+		total = 0;
+		chipTextH = 0;
+		for( Int i = 0; i < count; ++i )
+		{
+			const AodCell &c = cells[ i ];
+			Int runsW = 0;
+			for( size_t r = 0; r < c.runs.size(); ++r )
+			{
+				DisplayString *string = aodString( fontName, pixels( c.runs[ r ].points ), c.runs[ r ].text );
+				strings.push_back( string );
+				Int w = 0, h = 0;
+				string->getSize( &w, &h );
+				runsW += w + ( c.runs[ r ].badge ? 2 * ( pad + 1 ) : 0 );
+				if( c.thing != NULL )
+					chipTextH = max( chipTextH, h );
+			}
+			const Int gaps = headPad * max( (Int)c.runs.size() - 1, 0 );
+			if( c.thing == NULL )
+				widths[ i ] = headPad + runsW + gaps + headPad;
+			else
+				widths[ i ] = pad + cameoW + pad + runsW + gaps + 2 * pad;
+			total += widths[ i ];
+		}
+		if( total <= widest || widest <= 0 )
+			break;
+		shrink = (Real)widest / total;
+	}
+
+	const Int cellH = max( cameoH, chipTextH ) + 2 * pad;
+	const HudTray tray = aodTray( cellH );
+	// a scheme with no tray (Classic's) gets a plate of the bar's steel, a lip round the cells
+	const Int lip = tray.cell != NULL ? 0 : max( pad, 2 );
+	const Int left = middle - total / 2;
+	const Int cellTop = top + tray.footH + lip;
+	std::vector<IRegion2D> boxes( count );
+	for( Int i = 0, x = left; i < count; x += widths[ i++ ] )
+	{
+		boxes[ i ].lo.x = x;
+		boxes[ i ].hi.x = x + widths[ i ];
+		boxes[ i ].lo.y = cellTop;
+		boxes[ i ].hi.y = cellTop + cellH;
+	}
+	const Int bottom = cellTop + cellH + tray.uncoveredH + lip;
+	const Int side = tray.cell != NULL ? tray.openW : lip;
+	if( tray.cell != NULL )
+		drawHudTray( tray, &boxes[ 0 ], count, count, 1, -1 );
+	else
+	{
+		TheDisplay->drawFillRect( left - lip, top, total + 2 * lip, bottom - top, GameMakeColor( 20, 28, 36, 225 ) );
+		TheDisplay->drawOpenRect( left - lip, top, total + 2 * lip, bottom - top, 1.0f, GameMakeColor( 112, 132, 150, 235 ) );
+	}
+
+	const Color hole = GameMakeColor( 2, 4, 5, 255 );
+	const Color alarmWell = GameMakeColor( 90, 14, 10, 255 );
+	const Color red = GameMakeColor( 240, 70, 50, 255 );
+	const Color drop = GameMakeColor( 0, 0, 0, 255 );
+	static const char *const CHEVRONS[ LEVEL_COUNT ] = { NULL, "SCVeter1", "SCVeter2", "SCVeter3" };
+	// a run at x with its top at y; a badge on a dark plate framed in its colour, the text inside; the x after it
+	auto drawRun = [ & ]( DisplayString *string, const AodRun &run, Int x, Int y ) -> Int
+	{
+		Int runW = 0, runH = 0;
+		string->getSize( &runW, &runH );
+		if( !run.badge )
+		{
+			string->draw( x, y, run.color, drop );
+			return x + runW + headPad;
+		}
+		const Int inset = pad + 1;
+		TheDisplay->drawFillRect( x, y, runW + 2 * inset, runH, GameMakeColor( 8, 12, 16, 235 ) );
+		TheDisplay->drawOpenRect( x, y, runW + 2 * inset, runH, 1.0f, run.color );
+		string->draw( x + inset, y, run.color, drop );
+		return x + runW + 2 * inset + headPad;
+	};
+	size_t nextString = 0;
+	for( Int i = 0; i < count; ++i )
+	{
+		const AodCell &c = cells[ i ];
+		const IRegion2D &b = boxes[ i ];
+		const Int w = b.hi.x - b.lo.x, h = b.hi.y - b.lo.y;
+		// a dark well inside the cell piece's rim, red under the boss and a boss wave's head
+		TheDisplay->drawFillRect( b.lo.x + 1, b.lo.y + 1, w - 2, h - 2, c.alarm ? alarmWell : hole );
+		if( c.alarm )
+			TheDisplay->drawOpenRect( b.lo.x + 1, b.lo.y + 1, w - 2, h - 2, 1.0f, red );
+
+		if( c.thing == NULL )
+		{
+			// a head: its words and numbers on one baseline, about four fifths down the tallest
+			Int tallest = 0;
+			for( size_t r = 0; r < c.runs.size(); ++r )
+			{
+				Int runH = 0;
+				strings[ nextString + r ]->getSize( NULL, &runH );
+				tallest = max( tallest, runH );
+			}
+			const Int baseline = ( b.lo.y + b.hi.y - tallest ) / 2 + tallest * 4 / 5;
+			Int x = b.lo.x + headPad;
+			for( size_t r = 0; r < c.runs.size(); ++r )
+			{
+				DisplayString *string = strings[ nextString++ ];
+				Int runH = 0;
+				string->getSize( NULL, &runH );
+				x = drawRun( string, c.runs[ r ], x, baseline - runH * 4 / 5 );
+			}
+			continue;
+		}
+
+		// a chip: the cameo, the bar's own rank chevrons on it, the count and the health beside it on one line
+		IRegion2D cameo;
+		cameo.lo.x = b.lo.x + pad;
+		cameo.lo.y = ( b.lo.y + b.hi.y - cameoH ) / 2;
+		cameo.hi.x = cameo.lo.x + cameoW;
+		cameo.hi.y = cameo.lo.y + cameoH;
+		if( c.thing->getButtonImage() != NULL )
+			TheDisplay->drawImage( c.thing->getButtonImage(), cameo.lo.x, cameo.lo.y, cameo.hi.x, cameo.hi.y );
+		drawHudCellBorder( cameo, c.alarm ? red : hudCellBorder( COMMAND_BUTTON_BORDER_BUILD ) );
+		const Int rank = Aod_waveRank( c.wave, TheAodDirector->getLevel() );
+		const Image *chevron = rank > LEVEL_REGULAR && rank < LEVEL_COUNT ? TheMappedImageCollection->findImageByName( CHEVRONS[ rank ] ) : NULL;
+		if( chevron != NULL )
+		{
+			const Int size = max( cameoH / 3, 6 );
+			TheDisplay->drawImage( chevron, cameo.lo.x + 1, cameo.lo.y + 1, cameo.lo.x + 1 + size, cameo.lo.y + 1 + size );
+		}
+		Int x = cameo.hi.x + pad + 1;
+		for( size_t r = 0; r < c.runs.size(); ++r )
+		{
+			DisplayString *string = strings[ nextString++ ];
+			Int runH = 0;
+			string->getSize( NULL, &runH );
+			x = drawRun( string, c.runs[ r ], x, ( b.lo.y + b.hi.y - runH ) / 2 );
+		}
+	}
+
+	s_aodPanel.lo.x = s_aodPanel.hi.x > s_aodPanel.lo.x ? min( s_aodPanel.lo.x, left - side ) : left - side;
+	s_aodPanel.lo.y = s_aodPanel.hi.y > s_aodPanel.lo.y ? min( s_aodPanel.lo.y, top ) : top;
+	s_aodPanel.hi.x = max( s_aodPanel.hi.x, left + total + side );
+	s_aodPanel.hi.y = max( s_aodPanel.hi.y, bottom );
+	return bottom;
+}
+
+/// the whole panel under `top`; its bottom, or `top` when there is none
+static Int drawAodPanel( Int top, const AsciiString &fontName )
+{
+	s_aodPanel.lo.x = s_aodPanel.lo.y = s_aodPanel.hi.x = s_aodPanel.hi.y = 0;
+	s_aodStringsUsed = 0;
+	Player *local = ThePlayerList->getLocalPlayer();
+	if( TheAodDirector == NULL || !TheAodDirector->isActive() || TheAodDirector->isOver() || local == NULL || TheControlBar == NULL )
+		return top;
+
+	const IRegion2D play = hudPlay();
+	const Int middle = ( play.lo.x + play.hi.x ) / 2;
+	const Int widest = ( play.hi.x - play.lo.x ) * AOD_PLAY_SHARE / 100;
+	const Int lanes = TheAodDirector->getLaneCount();
+	const Int lane = lanes > 0 ? max( 0, min( local->getMpStartIndex(), lanes - 1 ) ) : 0;
+	const Int wave = TheAodDirector->getWave();
+	const Color white = GameMakeColor( 245, 245, 245, 255 );
+	const Color word = GameMakeColor( 190, 198, 206, 255 );
+	const Color alarmNumber = GameMakeColor( 255, 120, 100, 255 );
+
+	// the lives the seats share and the wave under way, with what of it is left down this seat's lane
+	std::vector<AodCell> now;
+	AodCell head;
+	head.thing = NULL;
+	head.wave = wave;
+	head.alarm = FALSE;
+	UnicodeString number;
+	number.format( u"%d", TheAodDirector->getLives() );
+	aodRun( head, TheGameText->fetch( "GUI:AodLives" ), word, AOD_SMALL_POINTS );
+	aodRun( head, number, white, AOD_NUMBER_POINTS );
+	now.push_back( head );
+	if( wave > 0 )
+	{
+		head.runs.clear();
+		head.alarm = Aod_isBossWave( wave );
+		number.format( u"%d", wave );
+		aodRun( head, TheGameText->fetch( "GUI:AodWave" ), word, AOD_SMALL_POINTS );
+		aodRun( head, number, head.alarm ? alarmNumber : white, AOD_NUMBER_POINTS );
+		aodBuffRuns( head, TheAodDirector->getBuffs( wave, FALSE ) );
+		now.push_back( head );
+		aodKindCells( now, wave, NULL, lane );
+	}
+
+	// the next wave, the seconds to it once this one is all out (the largest figure), and its units a lane
+	std::vector<AodCell> next;
+	const Int coming = TheAodDirector->getNextWave();
+	if( coming > 0 )
+	{
+		head.runs.clear();
+		head.wave = coming;
+		head.alarm = Aod_isBossWave( coming );
+		number.format( u"%d", coming );
+		aodRun( head, TheGameText->fetch( "GUI:AodNext" ), word, AOD_SMALL_POINTS );
+		aodRun( head, number, head.alarm ? alarmNumber : white, AOD_NUMBER_POINTS );
+		const UnsignedInt at = TheAodDirector->getNextWaveFrame(), frame = TheGameLogic->getFrame();
+		if( at > frame )
+		{
+			number.format( u"%ds", (Int)( ( at - frame + LOGICFRAMES_PER_SECOND - 1 ) / LOGICFRAMES_PER_SECOND ) );
+			aodRun( head, number, white, AOD_COUNTDOWN_POINTS );
+		}
+		aodBuffRuns( head, TheAodDirector->getBuffs( coming, FALSE ) );
+		next.push_back( head );
+		aodKindCells( next, coming, &TheAodDirector->getNextKinds(), lane );
+	}
+
+	TheDisplay->beginBatch2D();
+	Int bottom = drawAodRow( now, middle, top, widest, fontName );
+	bottom = drawAodRow( next, middle, bottom + stripPixels( AOD_ROW_GAP ), widest, fontName );
+	TheDisplay->endBatch2D();
+	return bottom;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** King of the Hill's summit board under the info strip, one width at every seat count and in every HUD
+	* layout, centred on the open world (hudPlay: left of the Red Alert sidebar, above the bar, the grid
+	* tray and the minimap, all of which sit lower or to the side).  Its crest carries the points to win on
+	* the left, the hill's tower in the holder's colour with his name in the middle and the time left on the
+	* right.  Under it a line a team, Koth_boardRows' top three and the viewer's team as a fourth when it is
+	* not among them: its place, a stripe of its colour, its name, a climb bar filled to its share of the
+	* target with the tower riding the holder's, and its points.  The viewer's line is framed in his colour
+	* with a pointer outside the board.  It reads TheKothDirector at the sync point and writes nothing back. */
+//-------------------------------------------------------------------------------------------------
+enum
+{
+	KOTH_BOARD_W						= 214,	///< the board, 800x600 units through stripPixels
+	KOTH_BOARD_CREST_H			= 17,
+	KOTH_BOARD_ROW_H				= 12,
+	KOTH_BOARD_PAD					= 3,
+	KOTH_BOARD_PLACE_W			= 10,
+	KOTH_BOARD_STRIPE_W			= 3,
+	KOTH_BOARD_BAR_W				= 64,
+	KOTH_BOARD_SCORE_W			= 26,
+	KOTH_BOARD_GAP					= 2,		///< over the viewer's own line when it stands below the top three
+	KOTH_BOARD_DROP					= 2,		///< between the info strip and the board
+	KOTH_BOARD_GLYPH_H			= 12,		///< the crest's tower
+	KOTH_BOARD_TAG_POINTS		= 7,		///< the crest's small words
+	KOTH_BOARD_TEXT_POINTS	= 8,		///< names and places
+	KOTH_BOARD_NUMBER_POINTS = 10,	///< points, target, time, the holder
+};
+
+/// a team colour lifted toward white when it is too dark to read on the board's near-black plate
+static Color kothVisible( Color color )
+{
+	const Int DARKEST = 90, LIFT_PERCENT = 45;
+	UnsignedByte red, green, blue, alpha;
+	GameGetColorComponents( color, &red, &green, &blue, &alpha );
+	const Int r = red, g = green, b = blue;
+	if( ( r * 3 + g * 6 + b ) / 10 >= DARKEST )
+		return color;
+	return GameMakeColor( r + ( 255 - r ) * LIFT_PERCENT / 100, g + ( 255 - g ) * LIFT_PERCENT / 100,
+		b + ( 255 - b ) * LIFT_PERCENT / 100, 255 );
+}
+
+static DisplayString *kothString( const AsciiString &fontName, Int points, const UnicodeString &text )
+{
+	return aodString( fontName, stripPixels( points ), text );
+}
+
+/** The hill's watch tower, `h` pixels tall standing on `foot` and centred on `x`: a pointed roof, the lookout
+	* with a dark window band, a shaft widening to its foot, all on a black outline so it reads on any colour. */
+static void drawKothTower( Int x, Int foot, Int h, Color color )
+{
+	const Int roofH = max( h / 5, 2 ), cabH = max( h / 4, 3 );
+	const Int cabW = max( h * 7 / 10, 5 ), shaftTopW = max( h * 3 / 10, 2 ), shaftFootW = max( h / 2, 3 );
+	const Int cabTop = foot - h + roofH, shaftTop = cabTop + cabH;
+	const Color ink = GameMakeColor( 0, 0, 0, 230 );
+	for( Int pass = 0; pass < 2; ++pass )
+	{
+		const Int grow = pass == 0 ? 1 : 0;
+		const Color c = pass == 0 ? ink : color;
+		// the roof, a row a pixel line, widening to the lookout
+		for( Int row = 0; row < roofH; ++row )
+		{
+			const Int w = cabW * ( row + 1 ) / roofH + 2 * grow;
+			TheDisplay->drawFillRect( x - w / 2, foot - h + row - grow, w, 1 + grow, c );
+		}
+		TheDisplay->drawFillRect( x - cabW / 2 - grow, cabTop - grow, cabW + 2 * grow, cabH + 2 * grow, c );
+		// the shaft, widening a step at a time to the foot
+		const Int shaftH = foot - shaftTop;
+		for( Int row = 0; row < shaftH; ++row )
+		{
+			const Int w = shaftTopW + ( shaftFootW - shaftTopW ) * row / max( shaftH - 1, 1 ) + 2 * grow;
+			TheDisplay->drawFillRect( x - w / 2, shaftTop + row, w, 1 + ( row == shaftH - 1 ? grow : 0 ), c );
+		}
+	}
+	TheDisplay->drawFillRect( x - cabW / 2 + 1, cabTop + cabH / 3, cabW - 2, max( cabH / 3, 1 ), ink );
+}
+
+/// a string with its left at x, centred on the line through `middleY`, clipped to [x, clipRight); its width
+static Int drawKothText( DisplayString *string, Int x, Int middleY, Int clipRight, Color color )
+{
+	Int w = 0, h = 0;
+	string->getSize( &w, &h );
+	IRegion2D clip = { { x, 0 }, { clipRight, (Int)TheDisplay->getHeight() } };
+	string->setClipRegion( &clip );
+	string->draw( x, middleY - h / 2, color, GameMakeColor( 0, 0, 0, 255 ) );
+	return w;
+}
+
+static Int drawKothPanel( Int top, const AsciiString &fontName )
+{
+	if( TheKothDirector == NULL || !TheKothDirector->isActive() || TheKothDirector->isOver() || TheControlBar == NULL )
+		return top;
+	// the strings are Art of Defense's pool, which never draws on this map; a watcher never runs its reset
+	s_aodStringsUsed = 0;
+	const IRegion2D play = hudPlay();
+	const Int boardW = min( stripPixels( KOTH_BOARD_W ), play.hi.x - play.lo.x );
+	const Int left = ( play.lo.x + play.hi.x - boardW ) / 2;
+	const Int pad = stripPixels( KOTH_BOARD_PAD );
+	const Color white = GameMakeColor( 245, 245, 245, 255 );
+	const Color word = GameMakeColor( 170, 180, 190, 255 );
+	const Color plate = GameMakeColor( 16, 22, 28, 228 );
+	const Color rim = GameMakeColor( 150, 128, 84, 240 );
+	const Color well = GameMakeColor( 4, 6, 8, 235 );
+
+	// the teams' scores in player order and the viewer's among them; a watcher has none
+	Int teamList[ MAX_PLAYER_COUNT ], scores[ MAX_PLAYER_COUNT ];
+	const Int count = TheKothDirector->teams( teamList );
+	Player *local = ThePlayerList->getLocalPlayer();
+	const Int localTeam = local != NULL && !localPlayerWatching() ? TheKothDirector->teamOf( local->getPlayerIndex() ) : -1;
+	Int own = -1;
+	for( Int t = 0; t < count; ++t )
+	{
+		scores[ t ] = TheKothDirector->teamScore( teamList[ t ] );
+		own = teamList[ t ] == localTeam ? t : own;
+	}
+	Int rows[ KOTH_BOARD_TOP + 1 ];
+	const Int shown = Koth_boardRows( scores, count, own, rows );
+	const Int holderIndex = TheKothDirector->getHolder();
+	const Int holderTeam = holderIndex >= 0 ? TheKothDirector->teamOf( holderIndex ) : -1;
+	Player *holder = holderIndex >= 0 ? ThePlayerList->getNthPlayer( holderIndex ) : NULL;
+	const Int target = max( TheKothDirector->getTarget(), 1 );
+
+	const Int crestH = stripPixels( KOTH_BOARD_CREST_H ), rowH = stripPixels( KOTH_BOARD_ROW_H );
+	const Bool ownBelow = shown > KOTH_BOARD_TOP;
+	const Int boardTop = top + stripPixels( KOTH_BOARD_DROP );
+	const Int bottom = boardTop + crestH + shown * rowH + ( ownBelow ? stripPixels( KOTH_BOARD_GAP ) : 0 ) + pad;
+
+	TheDisplay->beginBatch2D();
+	TheDisplay->drawFillRect( left, boardTop, boardW, bottom - boardTop, plate );
+	// the crest: a darker band with a bevel of the rim's brass under it
+	TheDisplay->drawFillRect( left, boardTop, boardW, crestH, well );
+	TheDisplay->drawLine( left, boardTop + crestH, left + boardW, boardTop + crestH, 1.0f, rim );
+	TheDisplay->drawOpenRect( left, boardTop, boardW, bottom - boardTop, 1.0f, rim );
+
+	const Int crestMiddle = boardTop + crestH / 2;
+	UnicodeString number;
+	number.format( u"%d", TheKothDirector->getTarget() );
+	Int x = left + pad;
+	x += drawKothText( kothString( fontName, KOTH_BOARD_TAG_POINTS, TheGameText->fetch( "GUI:KothGoal" ) ), x, crestMiddle, left + boardW / 3, word ) + pad;
+	drawKothText( kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number ), x, crestMiddle, left + boardW / 3, white );
+
+	const UnsignedInt end = TheKothDirector->getEndFrame(), frame = TheGameLogic->getFrame();
+	if( end > 0 )
+	{
+		const Int seconds = end > frame ? (Int)( ( end - frame + LOGICFRAMES_PER_SECOND - 1 ) / LOGICFRAMES_PER_SECOND ) : 0;
+		number.format( u"%d:%02d", seconds / 60, seconds % 60 );
+		DisplayString *clock = kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number );
+		DisplayString *tag = kothString( fontName, KOTH_BOARD_TAG_POINTS, TheGameText->fetch( "GUI:KothTimeLeft" ) );
+		Int clockW = 0, tagW = 0;
+		clock->getSize( &clockW, NULL );
+		tag->getSize( &tagW, NULL );
+		const Int right = left + boardW - pad;
+		drawKothText( tag, right - clockW - pad - tagW, crestMiddle, right, word );
+		drawKothText( clock, right - clockW, crestMiddle, right + 1, seconds < 60 ? GameMakeColor( 255, 120, 100, 255 ) : white );
+	}
+
+	// the middle: the tower in the holder's colour, grey on nobody, and his name
+	const Color holderColor = holder != NULL ? kothVisible( holder->getPlayerColor() ) : GameMakeColor( 120, 124, 130, 255 );
+	DisplayString *holderName = kothString( fontName, KOTH_BOARD_NUMBER_POINTS,
+		holder != NULL ? holder->getPlayerDisplayName() : TheGameText->fetch( "GUI:KothNobody" ) );
+	const Int glyphH = min( stripPixels( KOTH_BOARD_GLYPH_H ), crestH - 2 );
+	Int nameW = 0;
+	holderName->getSize( &nameW, NULL );
+	nameW = min( nameW, boardW / 3 - glyphH );
+	const Int crestLeft = left + boardW / 2 - ( glyphH + pad + nameW ) / 2;
+	drawKothTower( crestLeft + glyphH / 2, boardTop + crestH - 2, glyphH, holderColor );
+	drawKothText( holderName, crestLeft + glyphH + pad, crestMiddle, crestLeft + glyphH + pad + nameW, holder != NULL ? holderColor : word );
+
+	// the teams' lines
+	const Int placeW = stripPixels( KOTH_BOARD_PLACE_W ), stripeW = stripPixels( KOTH_BOARD_STRIPE_W );
+	const Int barW = stripPixels( KOTH_BOARD_BAR_W ), scoreW = stripPixels( KOTH_BOARD_SCORE_W );
+	Int rowTop = boardTop + crestH + 1;
+	for( Int r = 0; r < shown; ++r )
+	{
+		if( r == KOTH_BOARD_TOP )
+		{
+			// the viewer's line below the top three, set off by a dotted rule
+			rowTop += stripPixels( KOTH_BOARD_GAP );
+			for( Int dot = left + pad; dot < left + boardW - pad; dot += 4 )
+				TheDisplay->drawFillRect( dot, rowTop - stripPixels( KOTH_BOARD_GAP ) / 2 - 1, 2, 1, word );
+		}
+		const Int t = rows[ r ];
+		Player *leader = ThePlayerList->getNthPlayer( teamList[ t ] );
+		const Color color = leader != NULL ? kothVisible( leader->getPlayerColor() ) : word;
+		const Int middleY = rowTop + rowH / 2;
+		const Bool mine = t == own;
+		if( mine )
+		{
+			TheDisplay->drawFillRect( left + 1, rowTop, boardW - 2, rowH, GameMakeColor( 255, 255, 255, 22 ) );
+			TheDisplay->drawOpenRect( left + 1, rowTop, boardW - 2, rowH, 1.0f, color );
+			// the pointer outside the board's left edge
+			const Int tip = left - 2, reach = rowH / 2 - 1;
+			for( Int k = 0; k <= reach; ++k )
+				TheDisplay->drawLine( tip - reach - 2 + k, middleY - ( reach - k ), tip - reach - 2 + k, middleY + ( reach - k ) + 1, 1.0f, color );
+		}
+
+		x = left + pad;
+		number.format( u"%d", Koth_boardPlace( scores, count, t ) );
+		drawKothText( kothString( fontName, KOTH_BOARD_TEXT_POINTS, number ), x, middleY, x + placeW, mine ? white : word );
+		x += placeW;
+		TheDisplay->drawFillRect( x, rowTop + 2, stripeW, rowH - 4, color );
+		x += stripeW + pad;
+
+		// the name, "+n" for a team's other members
+		UnicodeString name = leader != NULL ? leader->getPlayerDisplayName() : UnicodeString::TheEmptyString;
+		Int members = 0;
+		for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+			members += TheKothDirector->teamOf( i ) == teamList[ t ] ? 1 : 0;
+		if( members > 1 )
+		{
+			number.format( u" +%d", members - 1 );
+			name.concat( number );
+		}
+		const Int barLeft = left + boardW - pad - scoreW - pad - barW;
+		drawKothText( kothString( fontName, KOTH_BOARD_TEXT_POINTS, name ), x, middleY, barLeft - pad, mine ? white : word );
+
+		// the climb: a well, filled to the team's share of the target in its colour, the tower riding the holder's
+		const Int barTop = rowTop + rowH / 3, barH = max( rowH / 3, 2 );
+		TheDisplay->drawFillRect( barLeft, barTop, barW, barH, well );
+		const Int filled = min( barW, barW * scores[ t ] / target );
+		if( filled > 0 )
+			TheDisplay->drawFillRect( barLeft, barTop, filled, barH, color );
+		TheDisplay->drawOpenRect( barLeft - 1, barTop - 1, barW + 2, barH + 2, 1.0f, GameMakeColor( 70, 78, 86, 255 ) );
+		if( teamList[ t ] == holderTeam )
+			drawKothTower( barLeft + max( filled, rowH / 4 ), rowTop + rowH - 1, rowH - 2, color );
+
+		number.format( u"%d", scores[ t ] );
+		DisplayString *points = kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number );
+		Int pointsW = 0;
+		points->getSize( &pointsW, NULL );
+		const Int right = left + boardW - pad;
+		drawKothText( points, right - pointsW, middleY, right + 1, white );
+		rowTop += rowH;
+	}
+	TheDisplay->endBatch2D();
+	return bottom;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Deathmatch's kill ledger, King of the Hill's board's twin in place and size (Koth_boardRows, the same lines)
+	* in its own dress: a gunmetal plate with a crimson rim, a crosshair in the leader's colour in the crest with
+	* his lead over the second team, and every line's kills as a tally of ten cells, each a tenth of the target,
+	* filled in the team's colour.  It reads TheDeathmatchDirector at the sync point and writes nothing back. */
+//-------------------------------------------------------------------------------------------------
+enum
+{
+	DEATHMATCH_TALLY_CELLS = 10,
+	DEATHMATCH_TALLY_GAP = 1,
+};
+
+/// a crosshair `size` pixels across centred on (x, y): a ring and four ticks through it, on a black outline
+static void drawDeathmatchCrosshair( Int x, Int y, Int size, Color color )
+{
+	const Color ink = GameMakeColor( 0, 0, 0, 230 );
+	const Int ring = size * 3 / 5, half = size / 2;
+	for( Int pass = 0; pass < 2; ++pass )
+	{
+		const Color c = pass == 0 ? ink : color;
+		const Real width = pass == 0 ? 3.0f : 1.0f;
+		TheDisplay->drawOpenRect( x - ring / 2, y - ring / 2, ring, ring, width, c );
+		TheDisplay->drawLine( x - half, y, x - ring / 4, y, width, c );
+		TheDisplay->drawLine( x + ring / 4, y, x + half, y, width, c );
+		TheDisplay->drawLine( x, y - half, x, y - ring / 4, width, c );
+		TheDisplay->drawLine( x, y + ring / 4, x, y + half, width, c );
+	}
+	TheDisplay->drawFillRect( x - 1, y - 1, 2, 2, color );
+}
+
+static Int drawDeathmatchPanel( Int top, const AsciiString &fontName )
+{
+	if( TheDeathmatchDirector == NULL || !TheDeathmatchDirector->isActive() || TheDeathmatchDirector->isOver() || TheControlBar == NULL )
+		return top;
+	// the strings are Art of Defense's pool, which never draws in a Deathmatch
+	s_aodStringsUsed = 0;
+	const IRegion2D play = hudPlay();
+	const Int boardW = min( stripPixels( KOTH_BOARD_W ), play.hi.x - play.lo.x );
+	const Int left = ( play.lo.x + play.hi.x - boardW ) / 2;
+	const Int pad = stripPixels( KOTH_BOARD_PAD );
+	const Color white = GameMakeColor( 245, 245, 245, 255 );
+	const Color word = GameMakeColor( 186, 170, 166, 255 );
+	const Color plate = GameMakeColor( 24, 20, 22, 230 );
+	const Color rim = GameMakeColor( 178, 44, 34, 245 );
+	const Color well = GameMakeColor( 6, 4, 4, 235 );
+
+	Int teamList[ MAX_PLAYER_COUNT ], scores[ MAX_PLAYER_COUNT ];
+	const Int count = TheDeathmatchDirector->teams( teamList );
+	Player *local = ThePlayerList->getLocalPlayer();
+	const Int localTeam = local != NULL && !localPlayerWatching() ? Koth_teamOf( local->getPlayerIndex() ) : -1;
+	Int own = -1;
+	for( Int t = 0; t < count; ++t )
+	{
+		scores[ t ] = TheDeathmatchDirector->teamScore( teamList[ t ] );
+		own = teamList[ t ] == localTeam ? t : own;
+	}
+	Int rows[ KOTH_BOARD_TOP + 1 ];
+	const Int shown = Koth_boardRows( scores, count, own, rows );
+	const Int target = max( TheDeathmatchDirector->getTarget(), 1 );
+
+	const Int crestH = stripPixels( KOTH_BOARD_CREST_H ), rowH = stripPixels( KOTH_BOARD_ROW_H );
+	const Bool ownBelow = shown > KOTH_BOARD_TOP;
+	const Int boardTop = top + stripPixels( KOTH_BOARD_DROP );
+	const Int bottom = boardTop + crestH + shown * rowH + ( ownBelow ? stripPixels( KOTH_BOARD_GAP ) : 0 ) + pad;
+
+	TheDisplay->beginBatch2D();
+	TheDisplay->drawFillRect( left, boardTop, boardW, bottom - boardTop, plate );
+	TheDisplay->drawFillRect( left, boardTop, boardW, crestH, well );
+	// the crest's foot and the plate's rim in crimson, the rim doubled at the corners like a gun sight's brackets
+	TheDisplay->drawFillRect( left, boardTop + crestH, boardW, 2, rim );
+	TheDisplay->drawOpenRect( left, boardTop, boardW, bottom - boardTop, 1.0f, rim );
+	const Int bracket = crestH / 2;
+	TheDisplay->drawFillRect( left - 2, boardTop - 2, bracket, 2, rim );
+	TheDisplay->drawFillRect( left - 2, boardTop - 2, 2, bracket, rim );
+	TheDisplay->drawFillRect( left + boardW + 2 - bracket, boardTop - 2, bracket, 2, rim );
+	TheDisplay->drawFillRect( left + boardW, boardTop - 2, 2, bracket, rim );
+	TheDisplay->drawFillRect( left - 2, bottom, bracket, 2, rim );
+	TheDisplay->drawFillRect( left - 2, bottom + 2 - bracket, 2, bracket, rim );
+	TheDisplay->drawFillRect( left + boardW + 2 - bracket, bottom, bracket, 2, rim );
+	TheDisplay->drawFillRect( left + boardW, bottom + 2 - bracket, 2, bracket, rim );
+
+	const Int crestMiddle = boardTop + crestH / 2;
+	UnicodeString number;
+	number.format( u"%d", TheDeathmatchDirector->getTarget() );
+	Int x = left + pad;
+	x += drawKothText( kothString( fontName, KOTH_BOARD_TAG_POINTS, TheGameText->fetch( "GUI:KothGoal" ) ), x, crestMiddle, left + boardW / 3, word ) + pad;
+	drawKothText( kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number ), x, crestMiddle, left + boardW / 3, white );
+
+	const UnsignedInt end = TheDeathmatchDirector->getEndFrame(), frame = TheGameLogic->getFrame();
+	if( end > 0 )
+	{
+		const Int seconds = end > frame ? (Int)( ( end - frame + LOGICFRAMES_PER_SECOND - 1 ) / LOGICFRAMES_PER_SECOND ) : 0;
+		number.format( u"%d:%02d", seconds / 60, seconds % 60 );
+		DisplayString *clock = kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number );
+		DisplayString *tag = kothString( fontName, KOTH_BOARD_TAG_POINTS, TheGameText->fetch( "GUI:KothTimeLeft" ) );
+		Int clockW = 0, tagW = 0;
+		clock->getSize( &clockW, NULL );
+		tag->getSize( &tagW, NULL );
+		const Int right = left + boardW - pad;
+		drawKothText( tag, right - clockW - pad - tagW, crestMiddle, right, word );
+		drawKothText( clock, right - clockW, crestMiddle, right + 1, seconds < 60 ? GameMakeColor( 255, 120, 100, 255 ) : white );
+	}
+
+	// the middle: the crosshair in the leader's colour and his lead over the next team, grey on a shared top
+	const Int leader = shown > 0 ? rows[ 0 ] : -1;
+	const Int lead = shown > 1 ? scores[ rows[ 0 ] ] - scores[ rows[ 1 ] ] : 0;
+	Player *leaderPlayer = leader >= 0 && lead > 0 ? ThePlayerList->getNthPlayer( teamList[ leader ] ) : NULL;
+	const Color leadColor = leaderPlayer != NULL ? kothVisible( leaderPlayer->getPlayerColor() ) : GameMakeColor( 140, 130, 128, 255 );
+	const Int sight = min( stripPixels( KOTH_BOARD_GLYPH_H ), crestH - 2 );
+	number.format( u"+%d", lead );
+	DisplayString *leadText = kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number );
+	Int leadW = 0;
+	leadText->getSize( &leadW, NULL );
+	const Int crestLeft = left + boardW / 2 - ( sight + pad + leadW ) / 2;
+	drawDeathmatchCrosshair( crestLeft + sight / 2, crestMiddle, sight, leadColor );
+	drawKothText( leadText, crestLeft + sight + pad, crestMiddle, crestLeft + sight + pad + leadW + 1, leadColor );
+
+	// the teams' lines: place, colour, name, the tally and the kills
+	const Int placeW = stripPixels( KOTH_BOARD_PLACE_W ), stripeW = stripPixels( KOTH_BOARD_STRIPE_W );
+	const Int tallyW = stripPixels( KOTH_BOARD_BAR_W ), scoreW = stripPixels( KOTH_BOARD_SCORE_W );
+	const Int cellGap = stripPixels( DEATHMATCH_TALLY_GAP );
+	const Int cellW = max( ( tallyW - ( DEATHMATCH_TALLY_CELLS - 1 ) * cellGap ) / DEATHMATCH_TALLY_CELLS, 2 );
+	Int rowTop = boardTop + crestH + 2;
+	for( Int r = 0; r < shown; ++r )
+	{
+		if( r == KOTH_BOARD_TOP )
+		{
+			rowTop += stripPixels( KOTH_BOARD_GAP );
+			TheDisplay->drawFillRect( left + pad, rowTop - stripPixels( KOTH_BOARD_GAP ) / 2 - 1, boardW - 2 * pad, 1, rim );
+		}
+		const Int t = rows[ r ];
+		Player *first = ThePlayerList->getNthPlayer( teamList[ t ] );
+		const Color color = first != NULL ? kothVisible( first->getPlayerColor() ) : word;
+		const Int middleY = rowTop + rowH / 2;
+		const Bool mine = t == own;
+		if( mine )
+		{
+			TheDisplay->drawFillRect( left + 1, rowTop, boardW - 2, rowH, GameMakeColor( 255, 255, 255, 22 ) );
+			TheDisplay->drawOpenRect( left + 1, rowTop, boardW - 2, rowH, 1.0f, color );
+			const Int tip = left - 4, reach = rowH / 2 - 1;
+			for( Int k = 0; k <= reach; ++k )
+				TheDisplay->drawLine( tip - reach - 2 + k, middleY - ( reach - k ), tip - reach - 2 + k, middleY + ( reach - k ) + 1, 1.0f, color );
+		}
+
+		x = left + pad;
+		number.format( u"%d", Koth_boardPlace( scores, count, t ) );
+		drawKothText( kothString( fontName, KOTH_BOARD_TEXT_POINTS, number ), x, middleY, x + placeW, mine ? white : word );
+		x += placeW;
+		TheDisplay->drawFillRect( x, rowTop + 2, stripeW, rowH - 4, color );
+		x += stripeW + pad;
+		UnicodeString name = first != NULL ? first->getPlayerDisplayName() : UnicodeString::TheEmptyString;
+		Int members = 0;
+		for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+			members += Koth_teamOf( i ) == teamList[ t ] ? 1 : 0;
+		if( members > 1 )
+		{
+			number.format( u" +%d", members - 1 );
+			name.concat( number );
+		}
+		const Int tallyLeft = left + boardW - pad - scoreW - pad - tallyW;
+		drawKothText( kothString( fontName, KOTH_BOARD_TEXT_POINTS, name ), x, middleY, tallyLeft - pad, mine ? white : word );
+
+		// ten cells a tenth of the target each, the one being filled filled part way from its foot
+		const Int cellH = max( rowH / 2, 3 ), cellTop = middleY - cellH / 2;
+		for( Int c = 0; c < DEATHMATCH_TALLY_CELLS; ++c )
+		{
+			const Int cellX = tallyLeft + c * ( cellW + cellGap );
+			TheDisplay->drawFillRect( cellX, cellTop, cellW, cellH, well );
+			const Int filledTenths = scores[ t ] * DEATHMATCH_TALLY_CELLS * cellH / target - c * cellH;
+			const Int filled = max( 0, min( cellH, filledTenths ) );
+			if( filled > 0 )
+				TheDisplay->drawFillRect( cellX, cellTop + cellH - filled, cellW, filled, color );
+		}
+
+		number.format( u"%d", scores[ t ] );
+		DisplayString *kills = kothString( fontName, KOTH_BOARD_NUMBER_POINTS, number );
+		Int killsW = 0;
+		kills->getSize( &killsW, NULL );
+		const Int right = left + boardW - pad;
+		drawKothText( kills, right - killsW, middleY, right + 1, white );
+		rowTop += rowH;
+	}
+	TheDisplay->endBatch2D();
+	return bottom + 2;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -12545,6 +13501,7 @@ void InGameUI::drawHudOverlay( void )
 	// the online notice stands under whatever of this the frame shows; laid out here, at the sync point,
 	// because the notice draws inside the overlap window, where peace time and the vote are not to be read
 	m_noticeTop = 0;
+	s_aodPanel.lo.x = s_aodPanel.lo.y = s_aodPanel.hi.x = s_aodPanel.hi.y = 0;		// drawn again below, or nothing to click
 
 	// the Classic layout's superweapon lines postDraw laid out, here so the health bars go under them
 	const Color drop = GameMakeColor( 0, 0, 0, 255 );
@@ -12563,8 +13520,35 @@ void InGameUI::drawHudOverlay( void )
 	if( TheGameLogic->getFrame() == 0 )
 		return;
 
+	// the observer console, here so the health bars and the cash floating off a refinery go under it
+	if( localPlayerWatching() )
+		drawObserverConsole();
+
+	// the match clock at the top middle, under the readout strip while that is up; a watcher's is on his
+	// console, and the top of his screen stays clear
+	// under touch both are the touch HUD's own sheets, which its chip opens (TouchControls.cpp)
+	const Bool touch = TouchControls_enabled();
+	if( MatchClock_wanted() && !localPlayerWatching() && !touch )
+	{
+		MatchClockState clock;
+		MatchClock_gather( TheGameLogic->getFrame(), clock );
+		MatchClock_draw( clock, hudStripBottom() );
+	}
+
+	// Art of Defense: the waves at the top middle, the online notice under them
+	if( !localPlayerWatching() && !touch )
+		m_noticeTop = max( m_noticeTop, drawAodPanel( hudStripBottom(), m_superweaponNormalFont ) );
+	// King of the Hill: the hill's holder, the teams' points and the time, an observer's too
+	if( !touch )
+		m_noticeTop = max( m_noticeTop, drawKothPanel( hudStripBottom(), m_superweaponNormalFont ) );
+	// Deathmatch: the teams' kills, in the same place
+	if( !touch )
+		m_noticeTop = max( m_noticeTop, drawDeathmatchPanel( hudStripBottom(), m_superweaponNormalFont ) );
+
 	// on top of the battlefield like this strip, but never behind the ShowNetBox switch
 	drawKickVoteBanner();
+	drawMatchPauseBanner();
+	drawGGSurrenderBanner();
 
 	// ShowNetBox is the player's switch for the readout.  Peace time is a rule of the match rather
 	// than a readout, so while it runs the strip stays up with only that segment in it.
@@ -12765,6 +13749,232 @@ void InGameUI::drawKickVoteBanner( void )
 	m_noticeTop = max( m_noticeTop, y + height + pad );		// the online notice goes under the vote
 }
 
+//-------------------------------------------------------------------------------------------------
+// 10-second surrender countdown after typing "gg" in in-game chat, with Cancel button.
+//-------------------------------------------------------------------------------------------------
+void InGameUI::startGGCountdown( void )
+{
+	m_ggCountdownActive = TRUE;
+	m_ggCountdownEndMs = Clock_Milliseconds() + 10000;
+	m_ggCancelRect = noHudTab();
+}
+
+void InGameUI::cancelGGCountdown( void )
+{
+	m_ggCountdownActive = FALSE;
+	m_ggCountdownEndMs = 0;
+	m_ggCancelRect = noHudTab();
+}
+
+void InGameUI::updateGGCountdown( void )
+{
+	if( !m_ggCountdownActive )
+		return;
+	const Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+	if( !local || local->isPlayerObserver() || !local->isPlayerActive()
+		|| (TheVictoryConditions && TheVictoryConditions->getEndFrame() > 0)
+		|| !TheGameLogic || TheGameLogic->isInShellGame() )
+	{
+		cancelGGCountdown();
+		return;
+	}
+	if( Clock_Milliseconds() >= m_ggCountdownEndMs )
+	{
+		cancelGGCountdown();
+		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_SELF_DESTRUCT );
+		msg->appendBooleanArgument( TRUE );
+	}
+}
+
+void InGameUI::drawGGSurrenderBanner( void )
+{
+	m_ggCancelRect = noHudTab();
+	if( !m_ggCountdownActive || !TheDisplay || !TheGameText )
+		return;
+
+	const UnsignedInt now = Clock_Milliseconds();
+	const UnsignedInt remMs = (m_ggCountdownEndMs > now) ? (m_ggCountdownEndMs - now) : 0;
+	const Int secs = (Int)((remMs + 999) / 1000);
+
+	UnicodeString text;
+	text.format( TheGameText->fetch( "GUI:GGSurrenderCountdown" ), secs );
+	DisplayString *label = broadcastText( "ggsurrender", text, m_superweaponNormalFont.str(),
+		TheGlobalLanguageData->adjustFontSize( HUD_OVERLAY_POINT_SIZE + 2 ), TRUE );
+	const Int btnPadX = UIStyle::px( 18.0f );
+	const Int btnPadY = UIStyle::px( 8.0f );
+	DisplayString *cancelStr = broadcastText( "ggcancel", UIStyle::capitals( TheGameText->fetch( "GUI:Cancel" ) ),
+		"Arial", TheGlobalLanguageData->adjustFontSize( HUD_OVERLAY_POINT_SIZE ), TRUE );
+	cancelStr->setFont( UIStyle::menuFont( UIStyle::MENU_TEXT_KEY, TRUE ) );
+	Int lw = 0, lh = 0, cw = 0, ch = 0;
+	label->getSize( &lw, &lh );
+	cancelStr->getSize( &cw, &ch );
+
+	const UIRect box = TheUIRect();
+	const Int padX = UIStyle::px( 20.0f );
+	const Int padY = UIStyle::px( 12.0f );
+	const Int btnW = max( UIStyle::px( 120.0f ), cw + btnPadX * 2 );
+	const Int btnH = max( UIStyle::px( 36.0f ), ch + btnPadY * 2 );
+	const Int gap = UIStyle::px( 20.0f );
+	const Int barH = max( 2, UIStyle::px( 4.0f ) );
+	const Int panelW = max( UIStyle::px( 380.0f ), lw + gap + btnW + padX * 2 );
+	const Int panelH = max( lh, btnH ) + padY * 2 + barH + UIStyle::px( 8.0f );
+	const Int x = box.x + ( box.w - panelW ) / 2;
+	const Int y = max( box.y + stripPixels( 56 ), m_noticeTop + stripPixels( 8 ) );
+
+	IRegion2D panelRect = { { x, y }, { x + panelW, y + panelH } };
+	UIStyle::glass( panelRect, 205 );
+	UIStyle::litEdge( panelRect, GameMakeColor( 240, 88, 60, 255 ) );
+
+	const Int contentY = y + padY;
+	const Int contentH = max( lh, btnH );
+	label->draw( x + padX, contentY + (contentH - lh) / 2, UIStyle::INK, UIStyle::SHADOW );
+
+	const Int btnX = x + panelW - padX - btnW;
+	const Int btnY = contentY + (contentH - btnH) / 2;
+	m_ggCancelRect.lo.x = btnX;
+	m_ggCancelRect.lo.y = btnY;
+	m_ggCancelRect.hi.x = btnX + btnW;
+	m_ggCancelRect.hi.y = btnY + btnH;
+
+	Bool hovered = FALSE;
+	if( TheMouse )
+	{
+		const MouseIO *mio = TheMouse->getMouseStatus();
+		if( mio && mio->pos.x >= btnX && mio->pos.x < btnX + btnW && mio->pos.y >= btnY && mio->pos.y < btnY + btnH )
+			hovered = TRUE;
+	}
+	UIStyle::menuKey( m_ggCancelRect, cancelStr, hovered ? UIStyle::KEY_HOVER : UIStyle::KEY_NORMAL, FALSE );
+
+	const Int barX = x + padX;
+	const Int barY = y + panelH - barH - UIStyle::px( 6.0f );
+	const Int barW = panelW - padX * 2;
+	const Real frac = max( 0.0f, min( 1.0f, (Real)remMs / 10000.0f ) );
+	TheDisplay->drawFillRect( barX, barY, barW, barH, UIStyle::withAlpha( UIStyle::FRAME, 80 ) );
+	const Int fillW = (Int)( (Real)barW * frac + 0.5f );
+	if( fillW > 0 )
+		UIStyle::litLine( barX, barY, fillW, barH, GameMakeColor( 240, 88, 60, 255 ) );
+
+	m_noticeTop = max( m_noticeTop, y + panelH + stripPixels( 4 ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Top-center banner while the match is paused via /pause, with a clickable Resume button.
+//-------------------------------------------------------------------------------------------------
+void InGameUI::drawMatchPauseBanner( void )
+{
+	m_pauseResumeRect = noHudTab();
+	if( !TheGameLogic || !TheGameLogic->isMatchPaused() || !TheDisplay || !TheGameText )
+		return;
+
+	const Int by = TheGameLogic->getMatchPausedBy();
+	UnicodeString byName;
+	if( ThePlayerList && by >= 0 && by < ThePlayerList->getPlayerCount() )
+	{
+		Player *p = ThePlayerList->getNthPlayer( by );
+		if( p )
+			byName = p->getPlayerDisplayName();
+	}
+	const Int remaining = (by >= 0) ? TheGameLogic->getMatchPausesRemaining( by ) : 0;
+
+	UnicodeString text;
+	text.format( TheGameText->fetch( "GUI:MatchPausedBanner" ), byName.str(), remaining, (Int)GameLogic::MATCH_PAUSE_MAX_PER_PLAYER );
+	DisplayString *label = broadcastText( "matchpause", text, m_superweaponNormalFont.str(),
+		TheGlobalLanguageData->adjustFontSize( HUD_OVERLAY_POINT_SIZE + 2 ), TRUE );
+	DisplayString *resumeStr = broadcastText( "matchresume", UIStyle::capitals( TheGameText->fetch( "GUI:MatchResume" ) ),
+		"Arial", TheGlobalLanguageData->adjustFontSize( HUD_OVERLAY_POINT_SIZE ), TRUE );
+	resumeStr->setFont( UIStyle::menuFont( UIStyle::MENU_TEXT_KEY, TRUE ) );
+
+	Int lw = 0, lh = 0, rw = 0, rh = 0;
+	label->getSize( &lw, &lh );
+	resumeStr->getSize( &rw, &rh );
+
+	const Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+	const Bool canResume = local && local->getPlayerType() == PLAYER_HUMAN && local->isPlayableSide() && local->isPlayerActive();
+
+	const UIRect box = TheUIRect();
+	const Int padX = UIStyle::px( 20.0f );
+	const Int padY = UIStyle::px( 12.0f );
+	const Int btnPadX = UIStyle::px( 18.0f );
+	const Int btnPadY = UIStyle::px( 8.0f );
+	const Int btnW = canResume ? max( UIStyle::px( 120.0f ), rw + btnPadX * 2 ) : 0;
+	const Int btnH = max( UIStyle::px( 36.0f ), rh + btnPadY * 2 );
+	const Int gap = canResume ? UIStyle::px( 20.0f ) : 0;
+	const Int panelW = max( UIStyle::px( 380.0f ), lw + gap + btnW + padX * 2 );
+	const Int panelH = max( lh, btnH ) + padY * 2;
+	const Int x = box.x + ( box.w - panelW ) / 2;
+	const Int y = max( box.y + stripPixels( 56 ), m_noticeTop + stripPixels( 8 ) );
+
+	IRegion2D panelRect = { { x, y }, { x + panelW, y + panelH } };
+	UIStyle::glass( panelRect, 205 );
+	UIStyle::litEdge( panelRect, UIStyle::EDGE_LIT );
+
+	const Int contentH = max( lh, btnH );
+	const Int contentY = y + padY;
+	label->draw( x + padX, contentY + (contentH - lh) / 2, UIStyle::INK, UIStyle::SHADOW );
+
+	if( canResume )
+	{
+		const Int btnX = x + panelW - padX - btnW;
+		const Int btnY = contentY + (contentH - btnH) / 2;
+		m_pauseResumeRect.lo.x = btnX;
+		m_pauseResumeRect.lo.y = btnY;
+		m_pauseResumeRect.hi.x = btnX + btnW;
+		m_pauseResumeRect.hi.y = btnY + btnH;
+
+		Bool hovered = FALSE;
+		if( TheMouse )
+		{
+			const MouseIO *mio = TheMouse->getMouseStatus();
+			if( mio && mio->pos.x >= btnX && mio->pos.x < btnX + btnW && mio->pos.y >= btnY && mio->pos.y < btnY + btnH )
+				hovered = TRUE;
+		}
+		UIStyle::menuKey( m_pauseResumeRect, resumeStr, hovered ? UIStyle::KEY_HOVER : UIStyle::KEY_NORMAL, TRUE );
+	}
+
+	m_noticeTop = max( m_noticeTop, y + panelH + stripPixels( 4 ) );
+}
+
+Bool InGameUI::handleOverlayClick( const ICoord2D *mouse )
+{
+	if( !mouse )
+		return FALSE;
+	auto inside = [ mouse ]( const IRegion2D &r )
+	{
+		return r.hi.x > r.lo.x && r.hi.y > r.lo.y
+			&& mouse->x >= r.lo.x && mouse->x < r.hi.x
+			&& mouse->y >= r.lo.y && mouse->y < r.hi.y;
+	};
+	if( m_ggCountdownActive && inside( m_ggCancelRect ) )
+	{
+		cancelGGCountdown();
+		if( TheGameText )
+			message( UnicodeString( u"%ls" ), TheGameText->fetch( "GUI:GGSurrenderCancelled" ).str() );
+		return TRUE;
+	}
+	if( TheGameLogic && TheGameLogic->isMatchPaused() && inside( m_pauseResumeRect ) )
+	{
+		if( TheMessageStream )
+		{
+			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_MATCH_PAUSE );
+			msg->appendBooleanArgument( FALSE );
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+Bool InGameUI::handleOverlayEscape( void )
+{
+	if( m_ggCountdownActive )
+	{
+		cancelGGCountdown();
+		if( TheGameText )
+			message( UnicodeString( u"%ls" ), TheGameText->fetch( "GUI:GGSurrenderCancelled" ).str() );
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /// the maintenance banner's warning: the hotkey page's clash colour, the one error colour the front end has
 static const Color NOTICE_WARNING = GameMakeColor( 255, 104, 72, 255 );
 /// the info banner's trim: Generals blue, the HUD's (BRAND.md, "The in-game HUD"), and its chip's label
@@ -12828,6 +14038,8 @@ void InGameUI::drawOnlineNotice( void )
 		return;
 
 	const Bool inMatch = TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() && !TheGameLogic->isLoadingMap();
+	if( !inMatch && UIStyle::onlinePageShowing() )
+		return;		// the online pages carry it in their head (menu package 9)
 	const Int margin = UIStyle::px( 16.0f );
 	Int left = 0, right = TheDisplay->getWidth(), top = 0;
 	Int limit = right;		// the plate's right edge goes no further
@@ -12938,7 +14150,7 @@ static Int productionListPlace( const InGameUI::ProductionListSlot *slots, Int c
 //-------------------------------------------------------------------------------------------------
 /** Append everything this object has queued, units and upgrades alike, into a list kept sorted by
 	* how long each item still has to wait - soonest first. Everything is counted in *total; only
-	* the PRODUCTION_LIST_CELLS items that finish first get a cell, whatever order they were met in.
+	* the `cells` items that finish first get a cell, whatever order they were met in.
 	*
 	* The wait is cumulative down a producer's queue: an entry only starts once everything ahead of
 	* it has popped, so its remaining time is the time left on the entry in front plus its own build
@@ -12947,7 +14159,7 @@ static Int productionListPlace( const InGameUI::ProductionListSlot *slots, Int c
 	* barracks' Red Guard pairs) does not multiply the wait - the entry overbuilds in place and all
 	* of its units pop in the same handful of frames. */
 //-------------------------------------------------------------------------------------------------
-static void appendProducerQueue( Object *obj, InGameUI::ProductionListSlot *slots, Int *count, Int *total )
+static void appendProducerQueue( Object *obj, InGameUI::ProductionListSlot *slots, Int *count, Int *total, Int cells )
 {
 	ProductionUpdateInterface *pu = obj->getProductionUpdateInterface();
 	if( pu == NULL )
@@ -13007,10 +14219,10 @@ static void appendProducerQueue( Object *obj, InGameUI::ProductionListSlot *slot
 		// something else has come between: whatever this producer queues next starts a new run
 		runAt = -1;
 
-		if( at >= InGameUI::PRODUCTION_LIST_CELLS )
+		if( at >= cells )
 			continue;						// everything already kept finishes sooner: counted, but not drawn
 
-		if( *count < InGameUI::PRODUCTION_LIST_CELLS )
+		if( *count < cells )
 			(*count)++;
 
 		for( Int j = *count - 1; j > at; j-- )
@@ -13037,7 +14249,7 @@ static void appendProducerQueue( Object *obj, InGameUI::ProductionListSlot *slot
 	* putting up is nowhere in a queue, it is an object on the ground with a construction percentage on
 	* it, sorted in among the queued items on the one thing they share - how long it still has. */
 //-------------------------------------------------------------------------------------------------
-static void appendStructureUnderConstruction( Object *obj, InGameUI::ProductionListSlot *slots, Int *count, Int *total )
+static void appendStructureUnderConstruction( Object *obj, InGameUI::ProductionListSlot *slots, Int *count, Int *total, Int cells )
 {
 	// a rebuild hole wears the same status while it puts a GLA structure back up
 	if( !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->isKindOf( KINDOF_REBUILD_HOLE ) )
@@ -13053,10 +14265,10 @@ static void appendStructureUnderConstruction( Object *obj, InGameUI::ProductionL
 	(*total)++;
 
 	const Int at = productionListPlace( slots, *count, remaining );
-	if( at >= InGameUI::PRODUCTION_LIST_CELLS )
+	if( at >= cells )
 		return;
 
-	if( *count < InGameUI::PRODUCTION_LIST_CELLS )
+	if( *count < cells )
 		(*count)++;
 
 	for( Int j = *count - 1; j > at; j-- )
@@ -13084,6 +14296,7 @@ struct ProductionListGather
 	Int *count;
 	Int *total;
 	ObjectID *hero;		///< the first living hero met, for the hero's cell
+	Int cells;				///< how many slot has room for
 };
 
 /** What drawProductionList's last sweep was of. */
@@ -13106,11 +14319,81 @@ static void gatherProductionList( Object *obj, void *userData )
 	// every module of everything the player owns
 	Drawable *draw = obj->getDrawable();
 	if( draw == NULL || draw->hasProductionModule() )
-		appendProducerQueue( obj, g->slot, g->count, g->total );
-	appendStructureUnderConstruction( obj, g->slot, g->count, g->total );
+		appendProducerQueue( obj, g->slot, g->count, g->total, g->cells );
+	appendStructureUnderConstruction( obj, g->slot, g->count, g->total, g->cells );
 	// the hero the SELECT_HERO key would pick: a body still on the list while it dies is not one
 	if( *g->hero == INVALID_ID && obj->isKindOf( KINDOF_HERO ) && !obj->isEffectivelyDead() )
 		*g->hero = obj->getID();
+}
+
+//-------------------------------------------------------------------------------------------------
+// What every seated player has coming, for the observer console's tiles (drawObserverConsole).
+//-------------------------------------------------------------------------------------------------
+enum
+{
+	OBS_QUEUE_CELLS		= 6		///< a player's soonest six
+};
+
+/// one player's queue
+struct ObserverQueue
+{
+	Player *player;
+	InGameUI::ProductionListSlot slot[ OBS_QUEUE_CELLS ];
+	Int count;
+	Int total;
+};
+
+/// the last sweep, once a logic frame, of everybody or of the picked player alone
+static std::vector< ObserverQueue > theObserverQueues;
+static Bool theObserverQueuesValid = FALSE;
+static UnsignedInt theObserverQueuesFrame = 0;
+static const Player *theObserverQueuesOf = NULL;
+
+static void forgetConsole( void );
+
+static void forgetObserverPanels( void )
+{
+	forgetConsole();
+}
+
+/// the player the watcher has picked, by his button, a standings row or a unit of his; NULL for none
+static Player *observerPickedPlayer( void )
+{
+	Player *player = TheControlBar != NULL ? TheControlBar->getObserverLookAtPlayer() : NULL;
+	const Int followed = TheObserverCamera.getFollowedPlayerIndex();
+	if( player == NULL && followed != ObserverCamera::NO_PLAYER )
+		player = ThePlayerList->getNthPlayer( followed );
+	if( player == NULL || player == ThePlayerList->getLocalPlayer() || !isObserverSeat( player ) )
+		return NULL;
+	return player;
+}
+
+static void gatherObserverQueues( const Player *picked )
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if( theObserverQueuesValid && theObserverQueuesFrame == frame && theObserverQueuesOf == picked )
+		return;
+	theObserverQueuesValid = TRUE;
+	theObserverQueuesFrame = frame;
+	theObserverQueuesOf = picked;
+	theObserverQueues.clear();
+	const Player *local = ThePlayerList->getLocalPlayer();
+	for( Int index = 0; index < ThePlayerList->getPlayerCount(); index++ )
+	{
+		Player *player = ThePlayerList->getNthPlayer( index );
+		if( player == NULL || player == local || !player->isPlayerActive() || !isObserverSeat( player ) )
+			continue;
+		if( picked != NULL && player != picked )
+			continue;
+		ObserverQueue queue;
+		queue.player = player;
+		queue.count = 0;
+		queue.total = 0;
+		ObjectID hero = INVALID_ID;
+		ProductionListGather gather = { queue.slot, &queue.count, &queue.total, &hero, OBS_QUEUE_CELLS };
+		player->iterateObjects( gatherProductionList, &gather );
+		theObserverQueues.push_back( queue );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -13276,11 +14559,16 @@ void InGameUI::drawProductionList( void )
 	m_productionListCells = 0;
 	m_productionListTab = noHudTab();
 	m_heroCell = noHudTab();
+	forgetObserverPanels();
 	if( !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() )
 		return;
 
 	// the Classic layout (HUD_LAYOUT_RETAIL) has neither the list nor the hero's cell over it
 	if( TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL )
+		return;
+
+	// the touch HUD's grid wears the queue on its own keys, and the strip would sit over the stick
+	if( TouchControls_enabled() )
 		return;
 
 	// a watcher has no queue of his own
@@ -13297,7 +14585,7 @@ void InGameUI::drawProductionList( void )
 		m_productionListCount = 0;
 		m_productionListTotal = 0;
 		m_hero = INVALID_ID;
-		ProductionListGather gather = { m_productionList, &m_productionListCount, &m_productionListTotal, &m_hero };
+		ProductionListGather gather = { m_productionList, &m_productionListCount, &m_productionListTotal, &m_hero, PRODUCTION_LIST_CELLS };
 		player->iterateObjects( gatherProductionList, &gather );
 		s_listGather.valid = TRUE;
 		s_listGather.frame = frame;
@@ -13308,7 +14596,10 @@ void InGameUI::drawProductionList( void )
 	// standing just clear of the radar's frame; the hero's cell stands over it, queue or none
 	const HudCellStyle style = hudCellStyle();
 	const Int foot = radarFrameTop() - stripPixels( PRODUCTION_LIST_LIFT ) - style.production.footH;
-	m_heroCell = drawHeroCell( style, foot - style.cellH, m_hero );
+	// the Direct Strike HUD sells and shows its own hero card, so the cell would be a second hero at the
+	// screen's edge; Apocalypse has no such HUD and keeps it
+	if( !DirectStrikeHud_isShowing() )
+		m_heroCell = drawHeroCell( style, foot - style.cellH, m_hero );
 	// the Red Alert style sidebar's cameos wear their own queue's clocks and counts; the hero's cell
 	// stays, over the selection card (radarFrameTop)
 	if( m_productionListCount == 0 || sidebarLayoutOn() )
@@ -13402,6 +14693,1844 @@ void InGameUI::drawProductionList( void )
 		drawHudTab( style.tabUp, m_productionListTab, -1, cellString( m_productionListMoreText, rest ) );
 	}
 }
+
+/// a number on a dark plate in a cameo's corner, the theme's small face
+static void drawObserverReadout( const UnicodeString &text, const IRegion2D &cameo, Bool top, Bool right, Color colour )
+{
+	// the broadcast floor: 14 px at 1080, on a dark (8,9,10) chip (PIECES.md)
+	DisplayString *string = DirectStrikeTheme::pooled( text, DirectStrikeTheme::font( 14 ) );
+	if( string == NULL )
+		return;
+	Int width = 0, height = 0;
+	string->getSize( &width, &height );
+	const Int x = right ? cameo.hi.x - width - 2 : cameo.lo.x + 2;
+	const Int y = top ? cameo.lo.y + 1 : cameo.hi.y - height - 1;
+	TheDisplay->drawFillRect( x - 2, y, width + 4, height, GameMakeColor( 8, 9, 10, 230 ) );
+	string->draw( x, y, colour, GameMakeColor( 0, 0, 0, 255 ) );
+}
+
+
+//=================================================================================================
+// The watcher's HUD, round 24: the owner's pick of 2026-11-24, the HUD as one more side bar (the
+// wrapper's experiments/proofs/2026-11-24/spirit/b-bar/README-spec.md).  America's radar box bottom left,
+// its square glass the radar and five keys beside it (standings, vision, chat, options, quit); China's
+// centre panel for the followed player where the command grid stands; Turkiye's box bottom right, as tall
+// as its list, holding the roster or, with the standings key down, the ranked standings.  The paintings
+// are Tools/hud_command_bar.py's (paint_obs_*), the rects GameClient/ObserverHudLayout.h's at 1920x1080
+// (obsMap puts them on the screen); the rows, rulings, words and pictures are drawn here.  Everything
+// reads the logic and writes nothing back.  The stock observer bar's windows are hidden but the radar's,
+// which stands in the radar box's glass (keepConsoleWindows).
+//=================================================================================================
+
+enum
+{
+	CON_STATS					= OBSHUD_STATS		///< Money, Income, Army, Kills, Power, Builds, Super, as the keys Q W E R T Y A
+};
+
+/** ObserverHudLayout.h's numbers on this screen: k turns a length into the screen's, the radar box hangs from
+	* the left edge (L), the right box from the right (R), the followed player's panel from the middle (C, moved
+	* by shift at 1080 to clear a wide roster), all on the screen's foot (Y). */
+struct ObsMap
+{
+	Real k;
+	Int left, right, bottom, shift;
+	Int S( Real at1080 ) const { return REAL_TO_INT_FLOOR( at1080 * k + 0.5f ); }
+	Int L( Real x ) const { return left + S( x ); }
+	Int R( Real x ) const { return right - S( 1920 - x ); }
+	Int C( Real x ) const { return ( left + right ) / 2 + S( x + shift - 960 ); }
+	Int Y( Real y ) const { return bottom - S( 1080 - y ); }
+	static IRegion2D box( Int x0, Int y0, Int x1, Int y1 ) { IRegion2D r; r.lo.x = x0; r.lo.y = y0; r.hi.x = x1; r.hi.y = y1; return r; }
+	IRegion2D atL( const ObsRect &r ) const { return box( L( r.x0 ), Y( r.y0 ), L( r.x1 ), Y( r.y1 ) ); }
+	IRegion2D atR( const ObsRect &r ) const { return box( R( r.x0 ), Y( r.y0 ), R( r.x1 ), Y( r.y1 ) ); }
+	IRegion2D atC( const ObsRect &r ) const { return box( C( r.x0 ), Y( r.y0 ), C( r.x1 ), Y( r.y1 ) ); }
+};
+
+static ObsMap obsMap( void )
+{
+	ObsMap m;
+	const IRegion2D play = hudPlay();
+	const Int screenW = play.hi.x - play.lo.x, screenH = TheDisplay->getHeight();
+	m.k = min( screenH / 1080.0f, screenW / 1920.0f );
+	m.left = play.lo.x;
+	m.right = play.hi.x;
+	m.bottom = screenH;
+	m.shift = 0;
+	return m;
+}
+
+/// a team's fixed colour, the same every match so a viewer can say "blue team"; gold is the followed seat's alone
+static Color consoleTeamColour( Int team )
+{
+	return DirectStrikeTheme::teamColour( team );
+}
+
+/// a pulse on the wall clock, 0 to 1 and back once a period: the motion cues run in real time, the same
+/// on a paused replay, a fast-forward and a slow machine
+static Real consolePulse( UnsignedInt periodMs )
+{
+	const UnsignedInt now = Clock_Milliseconds();
+	return 0.5f - 0.5f * Cos( 2.0f * PI * ( now % periodMs ) / (Real)periodMs );
+}
+
+/// dollars in one format in every row and every sum: thousands to one decimal, "$4.1k", "$206.6k"
+static UnicodeString consoleMoney( Int value )
+{
+	const Int tenths = ( max( value, 0 ) + 50 ) / 100;
+	UnicodeString text;
+	text.format( u"$%d.%dk", tenths / 10, tenths % 10 );
+	return text;
+}
+
+/// What the console knows of one seat, gathered each draw from the standings the rack's refresh keeps.
+struct ConsoleSeat
+{
+	const SpectatorStats *stats;
+	Player *player;
+	Int index;									///< the player's index
+	Bool out;										///< beaten: the dark tile with the skull
+	Int value[ CON_STATS ];
+	const ObserverQueue *queue;	///< NULL with nothing coming
+	Bool hasSuperweapon, superweaponReady;
+	Int superweaponPercent, superweaponSeconds;
+	const Image *superweaponCameo;	///< the soonest one's picture
+	Int power;									///< 0 enough, 1 short, 2 none
+	Int seat;										///< the lobby seat's number, 1 up: the roster's #
+	UnicodeString label;				///< the name, with the seat's number after it when another seat shares it
+	AsciiString nick;						///< the online nick the room knew him by, for his badges; empty for a computer or a replay
+	char platform;							///< his platform's letter (NetPlatform.h) for the mark before his name; 0 for none
+};
+
+struct ConsoleHit
+{
+	IRegion2D box;
+	Int action;		///< InGameUI::ConsoleAction
+	Int arg;
+};
+static std::vector< ConsoleHit > theConsoleHits;
+static IRegion2D theConsoleBlock[ 4 ];			///< radar, board, card: a press on any is the HUD's
+static Int theConsoleOrder[ MAX_PLAYER_COUNT ];	///< the player indices in the board's order, for prev and next
+static Int theConsoleOrderCount = 0;
+
+static void forgetConsole( void )
+{
+	theConsoleHits.clear();
+	for( Int each = 0; each < 4; each++ )
+		theConsoleBlock[ each ] = noHudTab();
+	theConsoleShown = FALSE;
+}
+
+static Bool consoleHot( const IRegion2D &r )
+{
+	const ICoord2D mouse = TheMouse->getMouseStatus()->pos;
+	return mouse.x >= r.lo.x && mouse.x < r.hi.x && mouse.y >= r.lo.y && mouse.y < r.hi.y;
+}
+
+/// one of the watcher's pieces (ReforgedHudObsPieces, ReforgedHudObsSpec), ObserverPro<name><state>
+static const Image *obsPiece( const char *name, const char *state = "" )
+{
+	AsciiString full;
+	full.format( "ObserverPro%s%s", name, state );
+	return TheMappedImageCollection != NULL ? TheMappedImageCollection->findImageByName( full ) : NULL;
+}
+
+/// a key of the watcher's sheet: its piece in the state the pointer and `lit` say (P lit or held down, H under
+/// the pointer), and a click that does `action`; TRUE while the pointer is on it.  A key that cannot act draws its
+/// I piece and takes no click (the radar box's steel still swallows it)
+static Bool consoleKey( const char *piece, const IRegion2D &r, Bool lit, Int action, Int arg, Bool usable = TRUE )
+{
+	const Bool hot = consoleHot( r );
+	if( !usable )
+	{
+		if( const Image *image = obsPiece( piece, "I" ) )
+			TheDisplay->drawImage( image, r.lo.x, r.lo.y, r.hi.x, r.hi.y );
+		return hot;
+	}
+	const Bool held = hot && TheMouse->getMouseStatus()->leftState != MBS_Up;
+	const Image *image = obsPiece( piece, lit || held ? "P" : hot ? "H" : "" );
+	if( image != NULL )
+		TheDisplay->drawImage( image, r.lo.x, r.lo.y, r.hi.x, r.hi.y );
+	else
+		TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, DirectStrikeTheme::KEY_FACE );
+	const ConsoleHit hit = { r, action, arg };
+	theConsoleHits.push_back( hit );
+	return hot;
+}
+
+/// the bar's windows keepConsoleWindows put down, by id: a shell rebuild between the two makes new windows
+static std::vector< Int > theConsoleHidWindows;
+static Bool theConsoleMovedRadar = FALSE;
+
+/// Keep the stock observer bar's windows out from under the HUD: every child of the bar's frame down but
+/// the radar, which stands in the radar box's glass (or is down too while the watcher hides it).
+static void keepConsoleWindows( const IRegion2D &glass )
+{
+	static NameKeyType parentKey = NAMEKEY( "ControlBar.wnd:ControlBarParent" );
+	static NameKeyType radarKey = NAMEKEY( "ControlBar.wnd:LeftHUD" );
+	GameWindow *parent = TheWindowManager->winGetWindowFromId( NULL, parentKey );
+	if( parent == NULL )
+		return;
+	for( GameWindow *child = parent->winGetChild(); child != NULL; child = child->winGetNext() )
+	{
+		const Bool radar = child->winGetWindowId() == radarKey;
+		if( !radar )
+		{
+			if( !child->winIsHidden() )
+			{
+				child->winHide( TRUE );
+				theConsoleHidWindows.push_back( child->winGetWindowId() );
+			}
+			continue;
+		}
+		theConsoleMovedRadar = TRUE;
+		if( child->winIsHidden() != theConsoleHidden[ CON_MODULE_RADAR ] )
+			child->winHide( theConsoleHidden[ CON_MODULE_RADAR ] );
+		Int px = 0, py = 0, x = 0, y = 0, w = 0, h = 0;
+		parent->winGetScreenPosition( &px, &py );
+		child->winGetScreenPosition( &x, &y );
+		child->winGetSize( &w, &h );
+		// the window is RadarUL/LR, the glass's rect, as Observer8x6 names it
+		const Int wantX = glass.lo.x, wantY = glass.lo.y;
+		const Int wantW = glass.hi.x - glass.lo.x, wantH = glass.hi.y - glass.lo.y;
+		if( x != wantX || y != wantY )
+			child->winSetPosition( wantX - px, wantY - py );
+		if( w != wantW || h != wantH )
+			child->winSetSize( wantW, wantH );
+	}
+}
+
+/** Between matches (InGameUI::reset): the bar's windows keepConsoleWindows put down come back, so the next
+	* match in the same run (a rematch, another Play vs AI, a game after a loss or a replay) has its bar.  Its
+	* scheme lays the bar out and puts the radar in its box as the match starts, and the context hides what
+	* it does not want.  Nothing else ever showed BackgroundMarker again, so the bar's painting, the radar's
+	* frame and the money plate stayed off until a layout change rebuilt the shell (v4.5.0 reports,
+	* 2026-11-28).  Laid out from here in the match, at its first frame, it ran under the bar's slide in and
+	* left the commands and the money's figure off the bar. */
+static void restoreConsoleWindows( void )
+{
+	if( ( theConsoleHidWindows.empty() && !theConsoleMovedRadar ) || TheWindowManager == NULL )
+		return;
+	static NameKeyType radarKey = NAMEKEY( "ControlBar.wnd:LeftHUD" );
+	for( size_t each = 0; each < theConsoleHidWindows.size(); ++each )
+	{
+		GameWindow *window = TheWindowManager->winGetWindowFromId( NULL, theConsoleHidWindows[ each ] );
+		if( window != NULL )
+			window->winHide( FALSE );
+	}
+	GameWindow *radar = TheWindowManager->winGetWindowFromId( NULL, radarKey );
+	if( radar != NULL )
+		radar->winHide( FALSE );
+	theConsoleHidWindows.clear();
+	theConsoleMovedRadar = FALSE;
+}
+
+/// the soonest of a player's superweapon clocks: ready ones first
+static void consoleSuperweapon( const SuperweaponMap &powers, ConsoleSeat *seat )
+{
+	seat->hasSuperweapon = FALSE;
+	seat->superweaponReady = FALSE;
+	seat->superweaponPercent = 0;
+	seat->superweaponSeconds = 0;
+	seat->superweaponCameo = NULL;
+	Int best = -1;
+	for( SuperweaponMap::const_iterator mapIt = powers.begin(); mapIt != powers.end(); ++mapIt )
+	{
+		for( SuperweaponList::const_iterator listIt = mapIt->second.begin(); listIt != mapIt->second.end(); ++listIt )
+		{
+			const SuperweaponInfo *info = *listIt;
+			if( info == NULL || info->m_hiddenByScript || info->m_hiddenByScience )
+				continue;
+			Object *building = TheGameLogic->findObjectByID( info->m_id );
+			if( building == NULL || building->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+				continue;
+			SpecialPowerModuleInterface *module = building->getSpecialPowerModule( info->getSpecialPowerTemplate() );
+			if( module == NULL )
+				continue;
+			const UnsignedInt now = TheGameLogic->getFrame();
+			const UnsignedInt wait = module->getReadyFrame() > now ? module->getReadyFrame() - now : 0;
+			const UnsignedInt reload = info->getSpecialPowerTemplate()->getReloadTime();
+			const Int rank = module->isReady() ? 0 : (Int)wait + 1;
+			if( best >= 0 && rank >= best )
+				continue;
+			best = rank;
+			seat->hasSuperweapon = TRUE;
+			seat->superweaponReady = module->isReady();
+			seat->superweaponCameo = superweaponCameo( info->getSpecialPowerTemplate() );
+			seat->superweaponSeconds = ControlBar_secondsFromFrames( (Real)wait );
+			seat->superweaponPercent = seat->superweaponReady || reload == 0 ? 100 : ( wait >= reload ? 0 : REAL_TO_INT( 100.0f * ( reload - wait ) / reload ) );
+		}
+	}
+}
+
+/// a seat's value of a console stat as the tile and the tab's scale write it
+static UnicodeString consoleValueText( Int stat, const ConsoleSeat &seat )
+{
+	UnicodeString text;
+	const Int v = seat.value[ stat ];
+	switch( stat )
+	{
+		case 0: return seat.stats->unlimited ? TheGameText->fetch( "GUI:StartingMoneyUnlimited" ) : consoleMoney( v );
+		case 1: return broadcastNumber( "+", max( v, 0 ) );
+		case 2: return consoleMoney( v );
+		case 4: text.format( u"%+d", v ); return text;
+		case 6:
+			if( !seat.hasSuperweapon )
+				return UnicodeString( u"-" );
+			if( seat.superweaponReady )
+				return TheGameText->fetch( "GUI:ObsConReady" );
+			text.format( u"%d:%02d", seat.superweaponSeconds / 60, seat.superweaponSeconds % 60 );
+			return text;
+		default: text.format( u"%d", v ); return text;
+	}
+}
+
+/// one of a player's general's powers and superweapons, its clock
+struct ConsolePower { const Image *cameo; Bool ready; Int seconds; Int percent; ObjectID building; };
+
+static std::vector< ConsolePower > consolePowers( const SuperweaponMap &powers )
+{
+	std::vector< ConsolePower > list;
+	for( SuperweaponMap::const_iterator mapIt = powers.begin(); mapIt != powers.end(); ++mapIt )
+		for( SuperweaponList::const_iterator listIt = mapIt->second.begin(); listIt != mapIt->second.end(); ++listIt )
+		{
+			const SuperweaponInfo *info = *listIt;
+			if( info == NULL || info->m_hiddenByScript || info->m_hiddenByScience )
+				continue;
+			Object *building = TheGameLogic->findObjectByID( info->m_id );
+			if( building == NULL || building->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+				continue;
+			SpecialPowerModuleInterface *module = building->getSpecialPowerModule( info->getSpecialPowerTemplate() );
+			if( module == NULL )
+				continue;
+			const UnsignedInt now = TheGameLogic->getFrame();
+			const UnsignedInt wait = module->getReadyFrame() > now ? module->getReadyFrame() - now : 0;
+			const UnsignedInt reload = info->getSpecialPowerTemplate()->getReloadTime();
+			ConsolePower power;
+			power.cameo = superweaponCameo( info->getSpecialPowerTemplate() );
+			power.ready = module->isReady();
+			power.seconds = ControlBar_secondsFromFrames( (Real)wait );
+			power.percent = power.ready || reload == 0 ? 100 : ( wait >= reload ? 0 : REAL_TO_INT( 100.0f * ( reload - wait ) / reload ) );
+			power.building = building->getID();
+			list.push_back( power );
+			if( info->getSpecialPowerTemplate()->isSharedNSync() )
+				break;
+		}
+	std::stable_sort( list.begin(), list.end(), []( const ConsolePower &a, const ConsolePower &b ) { return a.ready != b.ready ? a.ready : a.seconds < b.seconds; } );
+	return list;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The watcher's HUD's small drawing: the inks README-spec.md names, a hairline, a player's colour in its light
+// keyline, a picture set in a well as the bar sets a cameo, the power bar's flat fill, a caret, the best's rule
+//-------------------------------------------------------------------------------------------------
+static const Color OBS_PAPER		= GameMakeColor( 232, 234, 240, 255 );
+static const Color OBS_HAIR			= GameMakeColor( 66, 70, 78, 255 );
+static const Color OBS_HAIR_LIT	= GameMakeColor( 104, 108, 116, 255 );
+static const Color OBS_KEYLINE	= GameMakeColor( 170, 176, 186, 255 );
+static const Color OBS_CAMEO_RIM	= GameMakeColor( 92, 98, 108, 255 );
+
+static void obsFill( Int x0, Int y0, Int x1, Int y1, Color c )
+{
+	if( x1 > x0 && y1 > y0 )
+		TheDisplay->drawFillRect( x0, y0, x1 - x0, y1 - y0, c );
+}
+
+static void obsHair( Int x0, Int x1, Int y, Color c = OBS_HAIR )
+{
+	obsFill( x0, y, x1, y + 1, c );
+}
+
+static void obsSwatch( Int x0, Int y0, Int x1, Int y1, Color c )
+{
+	obsFill( x0 - 1, y0 - 1, x1 + 1, y1 + 1, OBS_KEYLINE );
+	obsFill( x0, y0, x1, y1, GameMakeColor( 8, 9, 10, 255 ) );
+	obsFill( x0 + 1, y0 + 1, x1 - 1, y1 - 1, c );
+}
+
+static void obsSlot( const IRegion2D &r, const Image *picture, Bool dim, Color rim = OBS_CAMEO_RIM )
+{
+	const Int w = r.hi.x - r.lo.x, h = r.hi.y - r.lo.y;
+	obsFill( r.lo.x, r.lo.y, r.hi.x, r.hi.y, GameMakeColor( 6, 7, 8, 255 ) );
+	if( picture != NULL )
+	{
+		const IRegion2D inner = ObsMap::box( r.lo.x + 1, r.lo.y + 1, r.hi.x - 1, r.hi.y - 1 );
+		UIStyle::coverImage( picture, inner.lo.x, inner.lo.y, w - 2, h - 2, &inner );
+		TheDisplay->enableClipping( FALSE );		// coverImage leaves its clip on for a caller that sets one
+		if( dim )
+			obsFill( inner.lo.x, inner.lo.y, inner.hi.x, inner.hi.y, GameMakeColor( 6, 7, 8, 150 ) );
+	}
+	TheDisplay->drawOpenRect( r.lo.x, r.lo.y, w, h, 1.0f, rim );
+	obsHair( r.lo.x + 1, r.hi.x - 1, r.lo.y + 1, GameMakeColor( 255, 255, 255, 60 ) );
+	obsHair( r.lo.x + 1, r.hi.x - 1, r.hi.y - 2, GameMakeColor( 0, 0, 0, 120 ) );
+}
+
+/// what the code pours into a power bar's channel: a flat fill with a lighter top line and a darker foot
+static void obsBar( Int x0, Int y0, Int x1, Int y1, Color c )
+{
+	if( x1 <= x0 )
+		return;
+	UnsignedByte r, g, b, a;
+	GameGetColorComponents( c, &r, &g, &b, &a );
+	obsFill( x0, y0, x1, y1, c );
+	obsHair( x0, x1, y0, GameMakeColor( min( 255, r * 135 / 100 + 30 ), min( 255, g * 135 / 100 + 30 ), min( 255, b * 135 / 100 + 30 ), 255 ) );
+	obsHair( x0, x1, y1 - 1, GameMakeColor( r * 55 / 100, g * 55 / 100, b * 55 / 100, 255 ) );
+}
+
+static void obsCaret( Int cx, Int cy, Int half, Color c )
+{
+	for( Int row = 0; row <= half; row++ )
+		obsFill( cx - half + row, cy - half / 2 + row, cx + half - row + 1, cy - half / 2 + row + 1, c );
+}
+
+/// the picture a seat goes by: his army's general, or his plain side's general face (UIStyle::factionPortrait)
+static const Image *obsPortrait( const Player *player )
+{
+	return UIStyle::factionPortrait( player->getPlayerTemplate() );
+}
+
+/// a word of the string table, or its language's short form (<key>_Short) when the long one is wider than room
+static UnicodeString obsWord( const char *key, GameFont *font, Int room )
+{
+	UnicodeString word = TheGameText->fetch( key );
+	if( room <= 0 || DirectStrikeTheme::textWidth( word, font ) <= room )
+		return word;
+	AsciiString shortKey;
+	shortKey.format( "%s_Short", key );
+	Bool exists = FALSE;
+	const UnicodeString shorter = TheGameText->fetch( shortKey, &exists );
+	return exists ? shorter : word;
+}
+
+/// the lobby seat a player sits in, 1 up, as the roster's # shows it
+static Int obsSeatNumber( const Player *player )
+{
+	for( Int slot = 0; slot < MAX_SLOTS; slot++ )
+	{
+		AsciiString name;
+		name.format( "player%d", slot );
+		if( TheNameKeyGenerator->nameToKey( name ) == player->getPlayerNameKey() )
+			return slot + 1;
+	}
+	return player->getPlayerIndex() + 1;
+}
+
+/// a human's lobby seat; NULL for a computer, outside a lobby and in a replay.  For his zerohour.gg badges and
+/// platform mark, drawn and never read by the logic
+static const GameSlot *obsHumanSlot( const Player *player )
+{
+	if( TheGameInfo == NULL || TheGameLogic->isInReplayGame() )
+		return NULL;
+	for( Int slot = 0; slot < MAX_SLOTS; slot++ )
+	{
+		AsciiString name;
+		name.format( "player%d", slot );
+		if( TheNameKeyGenerator->nameToKey( name ) != player->getPlayerNameKey() )
+			continue;
+		const GameSlot *gameSlot = TheGameInfo->getConstSlot( slot );
+		return gameSlot != NULL && gameSlot->isHuman() ? gameSlot : NULL;
+	}
+	return NULL;
+}
+
+/// the room a seat's platform mark takes before his name in f, its gap included; 0 for none
+static Int obsMarkRoom( const ConsoleSeat &seat, GameFont *f )
+{
+	return f != NULL ? UIStyle::platformRoom( seat.platform, f->height ) : 0;
+}
+
+/// the seat's platform mark at x, as the Diplomacy page draws it before a name; returns its room
+static Int drawObsMark( const ConsoleSeat &seat, GameFont *f, Int x, Int y, Int h, Color color )
+{
+	return f != NULL ? UIStyle::drawPlatform( seat.platform, x, y + h / 2, f->height, color ) : 0;
+}
+
+/// the room a seat's badges take after his name in f, the gap before them included; 0 for none or offline
+static Int obsBadgeRoom( const ConsoleSeat &seat, GameFont *f )
+{
+	if( seat.nick.isEmpty() || f == NULL )
+		return 0;
+	const Int badges = UIStyle::badgesWidth( seat.nick, f->height );
+	return badges > 0 ? badges + max( 2, f->height / 3 ) : 0;
+}
+
+/** A seat's name fitted to room with his zerohour.gg badges after it, the icons as high as the name's letters.
+	* The badges take their room off the name's, and stay off when that would leave the name less than half the
+	* room.  His platform's mark goes first, as on the Diplomacy page.  Returns the name's width. */
+static Int drawObsName( const ConsoleSeat &seat, const UnicodeString &name, GameFont *f, Int x, Int y, Int h, Int room, Color color )
+{
+	using namespace DirectStrikeTheme;
+	const Int mark = drawObsMark( seat, f, x, y, h, color );
+	x += mark;
+	room -= mark;
+	Int badges = obsBadgeRoom( seat, f );
+	if( badges > 0 && room - badges < room / 2 )
+		badges = 0;
+	const Int w = drawText( UIStyle::fitName( name, f, max( room - badges, 1 ) ), f, x, y, h, color );
+	if( badges > 0 )
+		UIStyle::drawBadges( seat.nick, x + w + max( 2, f->height / 3 ), y + h / 2, f->height );
+	return mark + w;
+}
+
+/// the stat words in the order of the stat keys
+static const char *const OBS_STAT_WORDS[ CON_STATS ] = { "GUI:ObsConStatMoney", "GUI:ObsConStatIncome", "GUI:ObsConStatArmy",
+	"GUI:ObsConStatKills", "GUI:ObsConStatPower", "GUI:ObsConStatBuilds", "GUI:ObsConStatSuper" };
+/// the camera dropdown's entries, in CON_CAMERA's order
+static const char *const OBS_CAMERA_WORDS[ 3 ] = { "GUI:ObsConCamFree", "GUI:ObsConCamFollow", "GUI:ObsConCamDirector" };
+
+/// the open dropdown (0 the camera, 1 the stat) or none, the standings key, and the pass the Tab screen last drew in
+static Int theDropOpen = -1;
+static Bool theStandingsOpen = FALSE;
+static UnsignedInt theTabDrawnPass = 0;
+/// the Tab screen's mute keys, drawn by drawObserverTab and pressed through clickObserverTab
+struct ObsTabMute { IRegion2D box; Int slot; };
+static std::vector< ObsTabMute > theTabMutes;
+
+/// every seat with its numbers, in the roster's order (team by team, each team in its seats' order)
+static void gatherConsoleSeats( std::vector< ConsoleSeat > &seats, const SuperweaponMap *superweapons )
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if( theRackStatsStat != 0 || frame < theRackStatsFrame || frame >= theRackStatsFrame + RACK_REFRESH_FRAMES || theRackStats.empty() )
+	{
+		theRackStats = gatherSpectatorStats( SPECTATOR_STATS[ 0 ], ThePlayerList->getLocalPlayer(), PLAYERMASK_ALL, TRUE );
+		theRackStatsFrame = frame;
+		theRackStatsStat = 0;
+	}
+	gatherObserverQueues( NULL );
+	seats.clear();
+	for( size_t row = 0; row < theRackStats.size() && seats.size() < (size_t)MAX_SLOTS; row++ )
+	{
+		ConsoleSeat seat;
+		seat.stats = &theRackStats[ row ];
+		seat.player = theRackStats[ row ].player;
+		seat.index = seat.player->getPlayerIndex();
+		seat.out = !seat.player->isPlayerActive();
+		seat.queue = NULL;
+		for( size_t q = 0; q < theObserverQueues.size(); q++ )
+			if( theObserverQueues[ q ].player == seat.player && theObserverQueues[ q ].count > 0 )
+				seat.queue = &theObserverQueues[ q ];
+		consoleSuperweapon( superweapons[ seat.index ], &seat );
+		const Energy *energy = seat.player->getEnergy();
+		seat.power = energy->getProduction() == 0 && energy->getConsumption() > 0 ? 2 : ( energy->hasSufficientPower() ? 0 : 1 );
+		seat.value[ 0 ] = seat.stats->unlimited ? 0 : seat.stats->cash;
+		seat.value[ 1 ] = seat.stats->income;
+		seat.value[ 2 ] = seat.stats->army;
+		seat.value[ 3 ] = seat.stats->kills;
+		seat.value[ 4 ] = seat.stats->power;
+		seat.value[ 5 ] = seat.queue != NULL ? seat.queue->total : 0;
+		seat.value[ 6 ] = seat.hasSuperweapon ? ( seat.superweaponReady ? 1000000 : seat.superweaponPercent ) : -1;
+		seat.seat = obsSeatNumber( seat.player );
+		seat.label = seat.player->getPlayerDisplayName();
+		const GameSlot *human = obsHumanSlot( seat.player );
+		seat.nick.clear();
+		if( human != NULL )
+			seat.nick.translate( human->getName() );
+		seat.platform = TheRecorder->isMultiplayer() ? LobbySlotPlatform( human ) : 0;
+		seats.push_back( seat );
+	}
+	// two seats with one name each carry their seat's number where a list sorts them away from the roster's #
+	for( size_t each = 0; each < seats.size(); each++ )
+		for( size_t other = 0; other < seats.size(); other++ )
+			if( other != each && seats[ other ].player->getPlayerDisplayName().compare( seats[ each ].player->getPlayerDisplayName() ) == 0 )
+			{
+				UnicodeString number;
+				number.format( u" %d", seats[ each ].seat );
+				seats[ each ].label = seats[ each ].player->getPlayerDisplayName();
+				seats[ each ].label.concat( number );
+				break;
+			}
+	std::stable_sort( seats.begin(), seats.end(), []( const ConsoleSeat &a, const ConsoleSeat &b )
+		{
+			return a.stats->team != b.stats->team ? a.stats->team < b.stats->team : a.seat < b.seat;
+		} );
+	theConsoleOrderCount = (Int)seats.size();
+	for( Int each = 0; each < theConsoleOrderCount; each++ )
+		theConsoleOrder[ each ] = seats[ each ].index;
+}
+
+/// the best of a stat among the seats still standing, when one seat alone holds it; -1 otherwise
+static Int obsBest( const std::vector< ConsoleSeat > &seats, Int stat )
+{
+	Int best = -1, holders = 0;
+	for( size_t each = 0; each < seats.size(); each++ )
+	{
+		if( seats[ each ].out )
+			continue;
+		const Int v = seats[ each ].value[ stat ];
+		if( holders == 0 || v > best )
+		{
+			best = v;
+			holders = 1;
+		}
+		else if( v == best )
+			holders++;
+	}
+	return holders == 1 ? best : -1;
+}
+
+/// The right box's painting at box (from its top to the screen's foot) and its mount: the box's four crop
+/// slices (ReforgedHudObsSpec), Big from the box's top left cut to its size, Right down the screen's edge, Bottom
+/// along its foot, the Corner in the screen's corner, each scaled by k
+static void drawObsBox( const ObsMap &m, const ObsRightBox &rb )
+{
+	const IRegion2D box = m.atR( rb.box );
+	const Int c = m.S( OBSHUD_BOX_CUT );
+	const Image *big = obsPiece( "BoxBig" ), *right = obsPiece( "BoxRight" ), *bottom = obsPiece( "BoxBottom" ), *corner = obsPiece( "BoxCorner" );
+	if( big == NULL || right == NULL || bottom == NULL || corner == NULL )
+	{
+		obsFill( box.lo.x, box.lo.y, box.hi.x, box.hi.y, DirectStrikeTheme::PLATE );
+		return;
+	}
+	const Int bigW = m.S( (Real)big->getImageWidth() ), bigH = m.S( (Real)big->getImageHeight() );
+	auto clipped = [ & ]( const Image *image, Int x, Int y, Int w, Int h, Int cx0, Int cy0, Int cx1, Int cy1 )
+	{
+		if( cx1 <= cx0 || cy1 <= cy0 )
+			return;
+		IRegion2D clip = ObsMap::box( cx0, cy0, cx1, cy1 );
+		TheDisplay->setClipRegion( &clip );
+		TheDisplay->enableClipping( TRUE );
+		TheDisplay->drawImage( image, x, y, x + w, y + h );
+		TheDisplay->enableClipping( FALSE );
+	};
+	clipped( big, box.lo.x, box.lo.y, bigW, bigH, box.lo.x, box.lo.y, box.hi.x - c, box.hi.y - c );
+	clipped( right, box.hi.x - c, box.lo.y, c, bigH, box.hi.x - c, box.lo.y, box.hi.x, box.hi.y - c );
+	clipped( bottom, box.lo.x, box.hi.y - c, bigW, c, box.lo.x, box.hi.y - c, box.hi.x - c, box.hi.y );
+	TheDisplay->drawImage( corner, box.hi.x - c, box.hi.y - c, box.hi.x, box.hi.y );
+	if( const Image *mount = obsPiece( "Mount" ) )
+	{
+		const IRegion2D r = m.atR( rb.mount );
+		TheDisplay->drawImage( mount, r.lo.x, r.lo.y, r.hi.x, r.hi.y );
+	}
+}
+
+/// "$1.0k HIGHEST" at the foot of a list: the key to the white rule under a column's best
+static void drawObsLegend( const ObsMap &m, Int x, Int y )
+{
+	using namespace DirectStrikeTheme;
+	GameFont *labelFont= font( OBSHUD_FLOOR );
+	const UnicodeString sample = consoleMoney( 1000 );
+	const Int w = drawText( sample, labelFont,x, y, m.S( 22 ), TEXT_WHITE );
+	obsFill( x, y + m.S( 19 ), x + w, y + m.S( 19 ) + max( 1, m.S( 2 ) ), TEXT_WHITE );
+	drawText( TheGameText->fetch( "GUI:ObsConHighest" ), labelFont,x + w + m.S( 8 ), y, m.S( 22 ), TEXT_GREY );
+}
+
+/// a seat's name struck through in red after his platform's mark, for a seat that is out
+static void drawObsStruck( const ConsoleSeat &seat, const UnicodeString &name, GameFont *f, Int x, Int y, Int h, Int room )
+{
+	using namespace DirectStrikeTheme;
+	const Int mark = drawObsMark( seat, f, x, y, h, TEXT_DIM );
+	x += mark;
+	room -= mark;
+	const UnicodeString shown = UIStyle::fitName( name, f, max( room, 1 ) );
+	const Int w = drawText( shown, f, x, y, h, TEXT_DIM );
+	obsFill( x, y + h / 2, x + w, y + h / 2 + max( 1, REAL_TO_INT( scale() * 2 ) ), TEXT_RED );
+}
+
+/// the parts of a seat's row the roster and the standings share: the gold rim of the followed seat, the red
+/// one of a seat under attack, the place or seat number, the team's tick, the picture, the colour; returns where
+/// the name starts
+static Int drawObsSeatHead( const ObsMap &m, const ConsoleSeat &seat, const IRegion2D &r, Int number, Int tickAt, Bool followed, Bool hot )
+{
+	using namespace DirectStrikeTheme;
+	const Int h = r.hi.y - r.lo.y, ym = ( r.lo.y + r.hi.y ) / 2;
+	if( hot )
+		obsHair( r.lo.x, r.hi.x, r.lo.y, OBS_HAIR_LIT );
+	if( followed )
+		TheDisplay->drawOpenRect( r.lo.x + 1, r.lo.y + 1, r.hi.x - r.lo.x - 2, h - 2, 1.0f, TEXT_GOLD );
+	else if( seat.stats->underAttack && !seat.out )
+		TheDisplay->drawOpenRect( r.lo.x + 1, r.lo.y + 1, r.hi.x - r.lo.x - 2, h - 2, max( 1.0f, m.k * 2 ),
+			UIStyle::withAlpha( TEXT_RED, REAL_TO_INT( 255 * ( 0.35f + 0.65f * consolePulse( 500 ) ) ) ) );
+	UnicodeString n;
+	n.format( u"%d", number );
+	drawText( n, font( OBSHUD_FLOOR ), r.lo.x + m.S( 13 ), r.lo.y, h, followed ? TEXT_GOLD : TEXT_GREY, 0 );
+	obsFill( r.lo.x + m.S( tickAt ), r.lo.y + m.S( 3 ), r.lo.x + m.S( tickAt + 3 ), r.hi.y - m.S( 4 ), consoleTeamColour( seat.stats->team ) );
+	const Int ps = h - m.S( 6 ), px = r.lo.x + m.S( tickAt + 5 );
+	obsSlot( ObsMap::box( px, r.lo.y + m.S( 3 ), px + ps, r.lo.y + m.S( 3 ) + ps ), obsPortrait( seat.player ), seat.out );
+	const Int sx = px + ps + m.S( 8 ), half = m.S( h > m.S( 28 ) ? 7.0f : 5.0f );
+	obsSwatch( sx, ym - half, sx + m.S( 9 ), ym + half, rackColour( seat.player ) );
+	return sx + m.S( 16 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The followed player's panel, China's centre panel where the command grid stands: his money in the tab with
+	* the painted gold sign, his power poured into the rail's channel, his picture with a star a rank, his name,
+	* income, kills and losses and power in the four fact wells, and in the cells' well his army (two rows, most
+	* first, each with its count), what he has coming (three, the first with its build sweep) and his two soonest
+	* powers with their clocks on readout plates.  Returns its blocker. */
+//-------------------------------------------------------------------------------------------------
+static IRegion2D drawObserverPanel( const ObsMap &m, const ConsoleSeat &seat, const SuperweaponMap &powerMap )
+{
+	using namespace DirectStrikeTheme;
+	const SpectatorStats &stats = *seat.stats;
+	auto at = [ & ]( const ObsRect &r ) { return m.atC( r ); };
+	const IRegion2D panel = at( ObsHud_panel() );
+	if( const Image *painting = obsPiece( "PlayerWindow" ) )
+		TheDisplay->drawImage( painting, panel.lo.x, panel.lo.y, panel.hi.x, panel.hi.y );
+
+	// the money tab: the gold sign at the well's left, the figure after it
+	const IRegion2D money = at( ObsHud_panelMoney() );
+	const Int mh = money.hi.y - money.lo.y;
+	drawText( UnicodeString( u"$" ), font( 20 ), money.lo.x + m.S( 14 ), money.lo.y, mh, TEXT_GOLD, 0 );
+	drawText( stats.unlimited ? TheGameText->fetch( "GUI:StartingMoneyUnlimited" ) : broadcastNumber( "", stats.cash ), font( 18 ),
+		money.lo.x + m.S( 26 ), money.lo.y, mh, TEXT_WHITE );
+
+	// the power poured into the rail's channel, green while it holds, red when the base is short
+	const Int used = max( stats.produced - stats.power, 0 );
+	const IRegion2D power = at( ObsHud_panelPower() );
+	if( stats.produced > 0 || used > 0 )
+	{
+		const Real share = stats.produced > 0 ? min( 1.0f, (Real)used / stats.produced ) : 1.0f;
+		obsBar( power.lo.x, power.lo.y, power.lo.x + REAL_TO_INT( ( power.hi.x - power.lo.x ) * share ), power.hi.y,
+			stats.power < 0 ? TEXT_RED : TEXT_GREEN );
+	}
+
+	// his picture in a gold keyline, a star a rank along its foot
+	const IRegion2D picture = at( ObsHud_panelPortrait() );
+	obsSlot( picture, obsPortrait( seat.player ), FALSE, TEXT_GOLD );
+	const Image *star = art( OBS_ICON_STAR );
+	const Int stars = max( 0, min( stats.rank, 6 ) );
+	for( Int each = 0; each < stars && star != NULL; each++ )
+	{
+		const Int s = m.S( 14 ), sx = picture.lo.x + m.S( 14 + 18 * each ) - s / 2, sy = picture.hi.y - m.S( 12 ) - s / 2;
+		TheDisplay->drawImage( star, sx, sy, sx + s, sy + s, GameMakeColor( 226, 230, 236, 255 ) );
+	}
+
+	// the four facts
+	GameFont *label = font( OBSHUD_FLOOR ), *figure = font( 16 );
+	const IRegion2D name = at( ObsHud_panelFact( 0 ) ), income = at( ObsHud_panelFact( 1 ) ), fight = at( ObsHud_panelFact( 2 ) ),
+		powerFact = at( ObsHud_panelFact( 3 ) );
+	const Int ix0 = name.lo.x + m.S( 10 ), ix1 = name.hi.x - m.S( 10 );
+	auto rowH = []( const IRegion2D &r ) { return r.hi.y - r.lo.y; };
+	drawObsName( seat, seat.player->getPlayerDisplayName(), font( 18 ), ix0, name.lo.y, rowH( name ), ix1 - ix0, TEXT_GOLD );
+	drawText( TheGameText->fetch( "GUI:ObsConStatIncome" ), label, ix0, income.lo.y, rowH( income ), TEXT_GREY );
+	UnicodeString incomeText = broadcastNumber( "+$", stats.income );
+	incomeText.concat( TheGameText->fetch( "GUI:ObsConPerMinute" ) );
+	drawText( incomeText, figure, ix1, income.lo.y, rowH( income ), TEXT_GREEN, 1 );
+	UnicodeString n;
+	drawText( TheGameText->fetch( "GUI:ObsConStatKills" ), label, ix0, fight.lo.y, rowH( fight ), TEXT_GREY );
+	n.format( u"%d", stats.kills );
+	drawText( n, figure, ix0 + m.S( 94 ), fight.lo.y, rowH( fight ), TEXT_WHITE, 1 );
+	drawText( TheGameText->fetch( "GUI:ObsConLost" ), label, ix0 + m.S( 104 ), fight.lo.y, rowH( fight ), TEXT_GREY );
+	n.format( u"%d", stats.losses );
+	drawText( n, figure, ix1, fight.lo.y, rowH( fight ), TEXT_WHITE, 1 );
+	drawText( TheGameText->fetch( "GUI:ObsConStatPower" ), label, ix0, powerFact.lo.y, rowH( powerFact ), TEXT_GREY );
+	n.format( u"%d / %d", used, stats.produced );
+	drawText( n, figure, ix1, powerFact.lo.y, rowH( powerFact ), stats.power < 0 ? TEXT_RED : TEXT_WHITE, 1 );
+
+	// the cells' well: the army in two rows, most first; the queue and the powers on the third
+	const IRegion2D cells = at( ObsHud_panelCells() );
+	auto cellRowLabel = [ & ]( const char *key, Int row )
+	{
+		const IRegion2D c = at( ObsHud_panelCell( row, 0 ) );
+		drawText( obsWord( key, label, c.lo.x - cells.lo.x - m.S( 12 ) ), label, cells.lo.x + m.S( 8 ), c.lo.y, c.hi.y - c.lo.y, TEXT_GREY );
+	};
+	typedef std::pair< const ThingTemplate *, Int > UnitCount;
+	std::vector< UnitCount > units( stats.units.begin(), stats.units.end() );
+	std::stable_sort( units.begin(), units.end(), []( const UnitCount &a, const UnitCount &b ) { return a.second > b.second; } );
+	cellRowLabel( "GUI:ObsConStatArmy", 0 );
+	for( Int each = 0; each < (Int)units.size() && each < 14; each++ )
+	{
+		const IRegion2D c = at( ObsHud_panelCell( each / 7, each % 7 ) );
+		obsSlot( c, units[ each ].first->getButtonImage(), FALSE );
+		n.format( u"%d", units[ each ].second );
+		drawObserverReadout( n, c, FALSE, TRUE, TEXT_WHITE );
+	}
+	cellRowLabel( "GUI:ObsConQueue", 2 );
+	if( seat.queue != NULL )
+		for( Int each = 0; each < seat.queue->count && each < 3; each++ )
+		{
+			const InGameUI::ProductionListSlot &slot = seat.queue->slot[ each ];
+			const IRegion2D c = at( ObsHud_panelCell( 2, each ) );
+			obsSlot( c, slot.cameo, FALSE );
+			TheDisplay->drawRemainingRectClock( c.lo.x + 1, c.lo.y + 1, c.hi.x - c.lo.x - 2, c.hi.y - c.lo.y - 2, slot.percent, GameMakeColor( 0, 0, 0, 150 ) );
+			if( slot.quantity > 1 )
+			{
+				n.format( u"%d", slot.quantity );
+				drawObserverReadout( n, c, FALSE, TRUE, TEXT_WHITE );
+			}
+		}
+	const IRegion2D word = at( ObsHud_panelPowersWord() );
+	drawText( obsWord( "GUI:ObsConPowers", label, word.hi.x - word.lo.x ), label, word.lo.x, word.lo.y, word.hi.y - word.lo.y, TEXT_GREY );
+	const std::vector< ConsolePower > powers = consolePowers( powerMap );
+	for( Int each = 0; each < (Int)powers.size() && each < 2; each++ )
+	{
+		const ConsolePower &p = powers[ each ];
+		const IRegion2D c = at( ObsHud_panelPower( each ) );
+		obsSlot( c, p.cameo, FALSE );
+		const Int plate = m.S( 19 );
+		obsFill( c.lo.x + 1, c.hi.y - plate, c.hi.x - 1, c.hi.y - 2, GameMakeColor( 6, 7, 8, 225 ) );
+		UnicodeString clock;
+		if( p.ready )
+			clock = TheGameText->fetch( "GUI:ObsConReady" );
+		else
+			clock.format( u"%d:%02d", p.seconds / 60, p.seconds % 60 );
+		drawText( clock, label, ( c.lo.x + c.hi.x ) / 2, c.hi.y - plate, plate - 2, p.ready ? TEXT_GREEN : TEXT_WHITE, 0 );
+		const ConsoleHit look = { c, CON_LOOK, (Int)p.building };
+		theConsoleHits.push_back( look );
+	}
+	obsHair( cells.lo.x + m.S( 8 ), cells.hi.x - m.S( 8 ), at( ObsHud_panelCell( 2, 0 ) ).lo.y - m.S( 4 ) );
+	obsFill( word.lo.x - m.S( 6 ), word.lo.y + m.S( 2 ), word.lo.x - m.S( 6 ) + 1, word.hi.y - m.S( 2 ), OBS_HAIR );
+	return at( ObsHud_panelBlock() );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The watcher's radar box, the Observer8x6 scheme's painting (ReforgedHudObsCommandBar), drawn before the
+	* windows so the radar paints on its glass.  The scheme's own draw stands on a window of the bar that
+	* keepConsoleWindows hides with the rest of EA's observer bar. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::drawObserverConsoleBay( void )
+{
+	ControlBarSchemeManager *schemes = TheControlBar != NULL ? TheControlBar->getControlBarSchemeManager() : NULL;
+	if( schemes == NULL || !schemes->isCurrentSchemePainted() || controlBarTop() >= TheDisplay->getHeight() )
+		return;
+	ICoord2D offset;
+	offset.x = offset.y = 0;
+	schemes->drawPainting( offset, FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The roster in the right box's well: a column to 16 seats and two past (the teams split by half), the column
+	* heads, a head a team when any team has two seats, a row a seat with its number, team tick, picture, colour,
+	* name and army, the best army ruled white, the key to the rule at the foot. */
+//-------------------------------------------------------------------------------------------------
+static void drawObsRoster( const ObsMap &m, const IRegion2D &well, const std::vector< std::vector< const ConsoleSeat * > > &columns,
+	const ObsRosterTier &tier, Int head, const std::vector< ConsoleSeat > &seats, const Player *picked )
+{
+	using namespace DirectStrikeTheme;
+	const Int nc = (Int)columns.size(), gap = m.S( 10 );
+	const Int cw = ( well.hi.x - well.lo.x - m.S( 16 ) - gap * ( nc - 1 ) ) / max( nc, 1 );
+	const Int best = obsBest( seats, OBSHUD_STAT_ARMY );
+	const Int rowH = m.S( tier.row ), headH = m.S( head );
+	GameFont *labelFont= font( OBSHUD_FLOOR ), *nameFont = font( tier.nameSize );
+	const Int teamSize = max( (Int)OBSHUD_FLOOR, tier.nameSize - 1 );
+	GameFont *teamFont = font( teamSize );
+	Int teamArmy[ MAX_PLAYER_COUNT ] = { 0 };
+	for( size_t each = 0; each < seats.size(); each++ )
+		teamArmy[ max( 0, min( seats[ each ].stats->team, (Int)MAX_PLAYER_COUNT - 1 ) ) ] += seats[ each ].stats->army;
+	for( Int c = 0; c < nc; c++ )
+	{
+		const Int cx0 = well.lo.x + m.S( 8 ) + c * ( cw + gap ), cx1 = cx0 + cw, vx1 = cx1 - m.S( 6 );
+		// a row's place is the well's top plus its offset at 1080, scaled once, so rounding never adds up down a list
+		Int at = 4;
+		Int y = well.lo.y + m.S( at );
+		drawText( UnicodeString( u"#" ), labelFont,cx0 + m.S( 14 ), y, m.S( 20 ), TEXT_GREY, 0 );
+		drawText( TheGameText->fetch( "GUI:ObsConPlayers" ), labelFont,cx0 + m.S( 30 ), y, m.S( 20 ), TEXT_GREY );
+		drawText( TheGameText->fetch( "GUI:ObsConStatArmy" ), labelFont,vx1, y, m.S( 20 ), TEXT_GREY, 1 );
+		at += 22;
+		y = well.lo.y + m.S( at );
+		obsHair( cx0, cx1, y, OBS_HAIR_LIT );
+		Int lastTeam = -1;
+		for( size_t each = 0; each < columns[ c ].size(); each++ )
+		{
+			const ConsoleSeat &seat = *columns[ c ][ each ];
+			const Int t = max( 0, min( seat.stats->team, (Int)MAX_PLAYER_COUNT - 1 ) );
+			if( head > 0 && t != lastTeam )
+			{
+				if( lastTeam >= 0 )
+					at += 6;
+				y = well.lo.y + m.S( at );
+				lastTeam = t;
+				obsSwatch( cx0 + m.S( 8 ), y + headH / 2 - m.S( 6 ), cx0 + m.S( 20 ), y + headH / 2 + m.S( 6 ), consoleTeamColour( t ) );
+				UnicodeString team;
+				team.format( TheGameText->fetch( "GUI:ObsConTeam" ), t + 1 );
+				drawSpaced( team, teamFont, cx0 + m.S( 30 ), y, headH, teamSize * 0.16f, TEXT_WHITE );
+				drawText( consoleMoney( teamArmy[ t ] ), teamFont, vx1, y, headH, TEXT_GREY, 1 );
+				at += head;
+				y = well.lo.y + m.S( at );
+			}
+			const IRegion2D r = ObsMap::box( cx0, y, cx1, y + rowH );
+			obsHair( cx0, cx1, y );
+			const Bool followed = seat.player == picked;
+			const Int nameX = drawObsSeatHead( m, seat, r, seat.seat, 25, followed, consoleHot( r ) );
+			const Int room = vx1 - m.S( 70 ) - nameX;
+			if( seat.out )
+			{
+				drawObsStruck( seat, seat.player->getPlayerDisplayName(), nameFont, nameX, y, rowH, room );
+				drawText( TheGameText->fetch( "GUI:ObsConOut" ), nameFont, vx1, y, rowH, TEXT_RED, 1 );
+			}
+			else
+			{
+				drawObsName( seat, seat.player->getPlayerDisplayName(), nameFont, nameX, y, rowH, room, followed ? TEXT_GOLD : TEXT_WHITE );
+				const Int w = drawText( consoleMoney( seat.stats->army ), nameFont, vx1, y, rowH, TEXT_WHITE, 1 );
+				if( seat.stats->army == best )
+					obsFill( vx1 - w, y + rowH / 2 + m.S( tier.nameSize * 0.55f ), vx1, y + rowH / 2 + m.S( tier.nameSize * 0.55f ) + max( 1, m.S( 2 ) ), TEXT_WHITE );
+			}
+			const ConsoleHit hit = { r, CON_PICK, seat.index };
+			theConsoleHits.push_back( hit );
+			at += tier.row;
+			y = well.lo.y + m.S( at );
+		}
+		obsHair( cx0, cx1, y, OBS_HAIR_LIT );
+		if( c == nc - 1 )
+			drawObsLegend( m, cx0 + m.S( 8 ), y + m.S( 4 ) );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The standings in the right box's well: one list ranked by the picked stat, seven columns (the picked one
+	* wider, lit and ruled), a break every eight places, the seats that are out at its foot, a column's best ruled
+	* white.  A column's word picks its stat. */
+//-------------------------------------------------------------------------------------------------
+static void drawObsStandings( const ObsMap &m, const IRegion2D &well, const std::vector< ConsoleSeat > &seats, Int stat, const Player *picked )
+{
+	using namespace DirectStrikeTheme;
+	const Int n = (Int)seats.size();
+	const Int rowH = m.S( ObsHud_standRow( n ) ), nameSize = ObsHud_standNameSize( n );
+	GameFont *labelFont= font( OBSHUD_FLOOR ), *f = font( nameSize );
+	const Int lx0 = well.lo.x + m.S( 8 ), lx1 = well.hi.x - m.S( 8 );
+	Int colX0[ CON_STATS ], colX1[ CON_STATS ];
+	Int x = lx1 - m.S( 4 );
+	for( Int k = CON_STATS - 1; k >= 0; k-- )
+	{
+		colX1[ k ] = x;
+		x -= m.S( k == stat ? OBSHUD_STAND_PICKED : OBSHUD_STAND_COL );
+		colX0[ k ] = x;
+	}
+	const Int nameX1 = x - m.S( 10 );
+	std::vector< const ConsoleSeat * > ranked;
+	for( Int each = 0; each < n; each++ )
+		ranked.push_back( &seats[ each ] );
+	std::stable_sort( ranked.begin(), ranked.end(), [ stat ]( const ConsoleSeat *a, const ConsoleSeat *b )
+		{
+			return a->out != b->out ? !a->out : a->value[ stat ] > b->value[ stat ];
+		} );
+	Int best[ CON_STATS ];
+	for( Int k = 0; k < CON_STATS; k++ )
+		best[ k ] = k == CON_STATS - 1 ? -1 : obsBest( seats, k );
+
+	// a row's place is the well's top plus its offset at 1080, scaled once, so rounding never adds up down a list
+	const Int row1080 = ObsHud_standRow( n );
+	Int at = 4;
+	Int y = well.lo.y + m.S( at );
+	const Int listFoot = well.lo.y + m.S( 4 + 30 + n * row1080 + 4 * ( n > 0 ? ( n - 1 ) / 8 : 0 ) );
+	obsFill( colX0[ stat ] - m.S( 2 ), y, colX1[ stat ] + m.S( 2 ), listFoot, GameMakeColor( 255, 255, 255, 12 ) );
+	drawText( UnicodeString( u"#" ), labelFont,lx0 + m.S( 13 ), y, m.S( 22 ), TEXT_GREY, 0 );
+	drawText( TheGameText->fetch( "GUI:ObsConPlayers" ), labelFont,lx0 + m.S( 34 ), y, m.S( 22 ), TEXT_GREY );
+	for( Int k = 0; k < CON_STATS; k++ )
+	{
+		const UnicodeString word = obsWord( OBS_STAT_WORDS[ k ], labelFont,colX1[ k ] - colX0[ k ] - m.S( 6 ) );
+		drawText( word, labelFont,colX1[ k ] - m.S( 4 ), y, m.S( 22 ), k == stat ? TEXT_WHITE : TEXT_GREY, 1 );
+		const ConsoleHit hit = { ObsMap::box( colX0[ k ], y, colX1[ k ], y + m.S( 22 ) ), CON_STAT_PICK, k };
+		theConsoleHits.push_back( hit );
+	}
+	obsHair( colX0[ stat ] + m.S( 6 ), colX1[ stat ] - m.S( 4 ), y + m.S( 21 ), TEXT_WHITE );
+	at += 26;
+	y = well.lo.y + m.S( at );
+	obsHair( lx0, lx1, y, OBS_HAIR_LIT );
+	for( Int place = 1; place <= n; place++ )
+	{
+		const ConsoleSeat &seat = *ranked[ place - 1 ];
+		if( place > 1 && ( place - 1 ) % 8 == 0 )
+		{
+			at += 4;
+			y = well.lo.y + m.S( at );
+			obsHair( lx0, lx1, y - m.S( 2 ), OBS_HAIR_LIT );
+		}
+		else if( place > 1 )
+			obsHair( lx0, lx1, y );
+		const IRegion2D r = ObsMap::box( lx0, y, lx1, y + rowH );
+		const Bool followed = seat.player == picked;
+		const Int nameX = drawObsSeatHead( m, seat, r, place, 28, followed, consoleHot( r ) );
+		if( seat.out )
+		{
+			drawObsStruck( seat, seat.label, f, nameX, y, rowH, nameX1 - nameX );
+			drawText( TheGameText->fetch( "GUI:ObsConOut" ), f, colX1[ 0 ] - m.S( 4 ), y, rowH, TEXT_RED, 1 );
+		}
+		else
+		{
+			drawObsName( seat, seat.label, f, nameX, y, rowH, nameX1 - nameX, followed ? TEXT_GOLD : TEXT_WHITE );
+			for( Int k = 0; k < CON_STATS; k++ )
+			{
+				const Bool ready = k == CON_STATS - 1 && seat.superweaponReady;
+				const Color ink = ready ? TEXT_GREEN : ( k == 4 && seat.value[ k ] < 0 ) ? TEXT_RED : k == stat ? TEXT_WHITE : TEXT_GREY;
+				const Int w = drawText( consoleValueText( k, seat ), f, colX1[ k ] - m.S( 4 ), y, rowH, ink, 1 );
+				if( best[ k ] >= 0 && seat.value[ k ] == best[ k ] )
+				{
+					const Int uy = y + rowH / 2 + m.S( nameSize * 0.55f );
+					obsFill( colX1[ k ] - m.S( 4 ) - w, uy, colX1[ k ] - m.S( 4 ), uy + max( 1, m.S( 2 ) ), TEXT_WHITE );
+				}
+			}
+		}
+		const ConsoleHit hit = { r, CON_PICK, seat.index };
+		theConsoleHits.push_back( hit );
+		at += row1080;
+		y = well.lo.y + m.S( at );
+	}
+	obsHair( lx0, lx1, y, OBS_HAIR_LIT );
+	drawObsLegend( m, lx0 + m.S( 8 ), y + m.S( 4 ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The watcher's HUD, over the windows and the world's bars: the five keys in the radar box (its painting is
+	* the scheme's, drawn with the bar), the right box with the roster or the standings, the followed player's
+	* panel, an open dropdown's list over all of it and the hovered key's tooltip on the radar's ledge.  See the
+	* section's head.  The right box steps away while the Tab screen is up: that lists every seat with more. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::drawObserverConsole( void )
+{
+	forgetConsole();
+	// the HUD stands where the bar stands, so not while the bar is hidden (hidehud, a script)
+	if( controlBarTop() >= TheDisplay->getHeight() )
+		return;
+	// nor while a menu is over the match: drawn after the windows (drawHudOverlay), it covered the Esc menu, the
+	// options' DEFAULTS and CANCEL, and any box.  Forgotten above, so its keys and rows take no click and its
+	// hotkeys wait until the menu goes (TODO Overlays and Seat Pips 5)
+	WindowLayout *optionsOver = TheShell != NULL ? TheShell->getOptionsLayout( FALSE ) : NULL;
+	if( isQuitMenuVisible() || TheWindowManager->winGetModalWindow() != NULL || ( optionsOver != NULL && !optionsOver->isHidden() ) )
+		return;
+	theConsoleShown = TRUE;
+	ObsMap m = obsMap();
+	keepConsoleWindows( m.atL( ObsHud_radarGlass() ) );
+	using namespace DirectStrikeTheme;
+	begin( SIDE_COMMON, m.k );
+
+	std::vector< ConsoleSeat > seats;
+	gatherConsoleSeats( seats, m_superweapons );
+	const Int n = (Int)seats.size();
+	const Int stat = max( 0, min( m_rackStat, (Int)CON_STATS - 1 ) );
+	const Player *picked = observerPickedPlayer();
+	const ConsoleSeat *pickedSeat = NULL;
+	for( size_t each = 0; each < seats.size(); each++ )
+		if( seats[ each ].player == picked )
+			pickedSeat = &seats[ each ];
+	const Bool tabOpen = theTabDrawnPass != 0 && theTabDrawnPass + 1 >= m_hudCellPass;
+
+	// the teams, and whether any holds two seats (a head each in the roster, a team's share in the channel)
+	Int teamSize[ MAX_PLAYER_COUNT ] = { 0 }, teamArmy[ MAX_PLAYER_COUNT ] = { 0 };
+	Int teamCount = 0;
+	Bool teamed = FALSE;
+	for( size_t each = 0; each < seats.size(); each++ )
+	{
+		const Int t = max( 0, min( seats[ each ].stats->team, (Int)MAX_PLAYER_COUNT - 1 ) );
+		teamCount = max( teamCount, t + 1 );
+		teamSize[ t ]++;
+		teamArmy[ t ] += seats[ each ].stats->army;
+		teamed = teamed || teamSize[ t ] >= 2;
+	}
+
+	// the radar box's steel is the HUD's, and its five keys
+	theConsoleBlock[ 0 ] = m.atL( ObsHud_radarBox() );
+	static const char *const KEY_PIECES[ OBSHUD_KEYS ] = { "Standings", "Vision", "Chat", "Options", "Back" };
+	static const Int KEY_ACTION[ OBSHUD_KEYS ] = { CON_STANDINGS, CON_VISION_CYCLE, CON_CHAT, CON_OPTIONS, CON_QUIT };
+	WindowLayout *options = TheShell != NULL ? TheShell->getOptionsLayout( FALSE ) : NULL;
+	const Bool lit[ OBSHUD_KEYS ] = { theStandingsOpen, FALSE, IsInGameChatActive(), options != NULL && !options->isHidden(), isQuitMenuVisible() };
+	// chat is dimmed where there is nobody to talk to (a skirmish watched alone, a replay)
+	const Bool usable[ OBSHUD_KEYS ] = { TRUE, TRUE, IsInGameChatAvailable(), TRUE, TRUE };
+	Int tip = -1;
+	for( Int each = 0; each < OBSHUD_KEYS; each++ )
+		if( consoleKey( KEY_PIECES[ each ], m.atL( ObsHud_key( each ) ), lit[ each ], KEY_ACTION[ each ], 0, usable[ each ] ) )
+			tip = each;
+
+	// the right box, as tall as its list
+	Int rightX0 = 1920;
+	IRegion2D dropAt[ 2 ];
+	Bool boxShown = FALSE;
+	if( !tabOpen && !theConsoleHidden[ CON_MODULE_BOARD ] && n > 0 )
+	{
+		boxShown = TRUE;
+		ObsRosterTier tier = ObsHud_rosterTier( n );
+		const Int head = teamed ? tier.head : 0;
+		std::vector< std::vector< const ConsoleSeat * > > columns( tier.columns );
+		Int x0 = 0, body = 0;
+		if( theStandingsOpen )
+		{
+			// as wide as the longest name needs, at 1080, measured when the standings are gathered again (twice a
+			// second) and before anything is drawn: the measure takes the theme's strings, which begin gives back
+			static UnsignedInt measuredAt = 0xFFFFFFFF;
+			static Int nameW1080 = 0;
+			if( measuredAt != theRackStatsFrame )
+			{
+				Int nameW = 0;
+				GameFont *f = font( ObsHud_standNameSize( n ) );
+				for( Int each = 0; each < n; each++ )
+					nameW = max( nameW, obsMarkRoom( seats[ each ], f ) + textWidth( seats[ each ].label, f ) + obsBadgeRoom( seats[ each ], f ) );
+				begin( SIDE_COMMON, m.k );
+				nameW1080 = REAL_TO_INT( nameW / m.k ) + 12;
+				measuredAt = theRackStatsFrame;
+			}
+			x0 = ObsHud_standX0( n, nameW1080 );
+			body = ObsHud_standBody( n );
+		}
+		else
+		{
+			// past 16 seats two columns, the teams split by half
+			std::vector< Int > teams;
+			for( Int each = 0; each < n; each++ )
+				if( teams.empty() || teams.back() != seats[ each ].stats->team )
+					teams.push_back( seats[ each ].stats->team );
+			const Int half = ( (Int)teams.size() + 1 ) / 2;
+			Int teamsIn = 0, rowsIn = 0;
+			for( Int each = 0; each < n; each++ )
+			{
+				Int at = 0;
+				for( Int t = 0; t < (Int)teams.size(); t++ )
+					if( teams[ t ] == seats[ each ].stats->team )
+						at = t;
+				columns[ tier.columns == 2 && at >= half ? 1 : 0 ].push_back( &seats[ each ] );
+			}
+			for( size_t c = 0; c < columns.size(); c++ )
+			{
+				Int distinct = 0, last = -1;
+				for( size_t each = 0; each < columns[ c ].size(); each++ )
+					if( columns[ c ][ each ]->stats->team != last || each == 0 )
+					{
+						distinct++;
+						last = columns[ c ][ each ]->stats->team;
+					}
+				teamsIn = max( teamsIn, distinct );
+				rowsIn = max( rowsIn, (Int)columns[ c ].size() );
+			}
+			x0 = tier.columns == 2 ? OBSHUD_ROSTER_X2 : OBSHUD_ROSTER_X1;
+			body = ObsHud_rosterBody( teamsIn, rowsIn, tier.row, head );
+		}
+		const ObsRightBox rb = ObsHud_rightBox( x0, body );
+		rightX0 = x0;
+		drawObsBox( m, rb );
+		theConsoleBlock[ 1 ] = m.atR( rb.block );
+
+		// the crown: the clock in the mount's well, the teams' (or the players') shares of the armies poured into
+		// the channel with a mark at its middle, the camera's and the stat's dropdowns
+		const IRegion2D clock = m.atR( rb.clock );
+		UnicodeString clockText;
+		clockText.translate( AsciiString( spectatorClock( TheGameLogic->getFrame() ).c_str() ) );
+		drawText( clockText, font( 24 ), ( clock.lo.x + clock.hi.x ) / 2, clock.lo.y, clock.hi.y - clock.lo.y, TEXT_WHITE, 0 );
+		const IRegion2D channel = m.atR( rb.channel );
+		std::vector< std::pair< Int, Color > > shares;
+		if( teamed )
+		{
+			for( Int t = 0; t < teamCount; t++ )
+				if( teamSize[ t ] > 0 )
+					shares.push_back( std::make_pair( teamArmy[ t ], consoleTeamColour( t ) ) );
+		}
+		else
+			for( Int each = 0; each < n; each++ )
+				if( !seats[ each ].out )
+					shares.push_back( std::make_pair( seats[ each ].stats->army, rackColour( seats[ each ].player ) ) );
+		Int total = 0;
+		for( size_t each = 0; each < shares.size(); each++ )
+			total += max( shares[ each ].first, 0 );
+		Int at = channel.lo.x;
+		for( size_t each = 0; each < shares.size() && total > 0; each++ )
+		{
+			const Int end = each + 1 == shares.size() ? channel.hi.x : at + ( channel.hi.x - channel.lo.x ) * max( shares[ each ].first, 0 ) / total;
+			obsBar( at, channel.lo.y, end, channel.hi.y, shares[ each ].second );
+			at = end;
+		}
+		const Int mid = ( channel.lo.x + channel.hi.x ) / 2;
+		obsFill( mid - max( 1, m.S( 1 ) ), channel.lo.y - m.S( 4 ), mid + max( 1, m.S( 1 ) ), channel.hi.y + m.S( 3 ), TEXT_WHITE );
+		const ObserverCameraMode mode = TheObserverCamera.getMode();
+		const Int camera = mode == OBSERVER_CAMERA_FREE ? 0 : mode == OBSERVER_CAMERA_PLAYER ? 1 : 2;
+		const char *const dropWords[ 2 ] = { OBS_CAMERA_WORDS[ camera ], OBS_STAT_WORDS[ stat ] };
+		GameFont *dropFont = font( 15 );
+		for( Int d = 0; d < 2; d++ )
+		{
+			const IRegion2D r = m.atR( rb.drop[ d ] );
+			dropAt[ d ] = r;
+			const Bool hot = consoleHot( r );
+			if( const Image *face = obsPiece( "Drop", theDropOpen == d ? "P" : hot ? "H" : "" ) )
+				TheDisplay->drawImage( face, r.lo.x, r.lo.y, r.hi.x, r.hi.y );
+			drawText( obsWord( dropWords[ d ], dropFont, r.hi.x - r.lo.x - m.S( 38 ) ), dropFont, r.lo.x + m.S( 12 ), r.lo.y, r.hi.y - r.lo.y,
+				hot || theDropOpen == d ? TEXT_WHITE : OBS_PAPER );
+			obsCaret( r.hi.x - m.S( 15 ), ( r.lo.y + r.hi.y ) / 2, max( 2, m.S( 5 ) ), hot || theDropOpen == d ? TEXT_WHITE : OBS_PAPER );
+			const ConsoleHit hit = { r, CON_DROP, d };
+			theConsoleHits.push_back( hit );
+		}
+
+		if( theStandingsOpen )
+			drawObsStandings( m, m.atR( rb.well ), seats, stat, picked );
+		else
+			drawObsRoster( m, m.atR( rb.well ), columns, tier, head, seats, picked );
+	}
+
+	// the followed player's panel, beside the roster; the standings show his row and leave the middle clear
+	if( pickedSeat != NULL && !theStandingsOpen && !theConsoleHidden[ CON_MODULE_DOSSIER ] )
+	{
+		m.shift = boxShown ? ObsHud_panelShift( rightX0 ) : 0;
+		theConsoleBlock[ 2 ] = drawObserverPanel( m, *pickedSeat, m_superweapons[ pickedSeat->index ] );
+		m.shift = 0;
+	}
+
+	// an open dropdown's list over everything, the current entry lit, the one under the pointer brighter
+	if( boxShown && theDropOpen >= 0 && theDropOpen < 2 )
+	{
+		const IRegion2D r = dropAt[ theDropOpen ];
+		const Int h = r.hi.y - r.lo.y;
+		const Int entries = theDropOpen == 0 ? 3 : CON_STATS;
+		const ObserverCameraMode mode = TheObserverCamera.getMode();
+		const Int current = theDropOpen == 0 ? ( mode == OBSERVER_CAMERA_FREE ? 0 : mode == OBSERVER_CAMERA_PLAYER ? 1 : 2 ) : stat;
+		GameFont *dropFont = font( 15 );
+		for( Int e = 0; e < entries; e++ )
+		{
+			const IRegion2D er = ObsMap::box( r.lo.x, r.hi.y + e * h, r.hi.x, r.hi.y + ( e + 1 ) * h );
+			const Bool hot = consoleHot( er );
+			if( const Image *face = obsPiece( "Drop", e == current ? "P" : hot ? "H" : "" ) )
+				TheDisplay->drawImage( face, er.lo.x, er.lo.y, er.hi.x, er.hi.y );
+			const char *key = theDropOpen == 0 ? OBS_CAMERA_WORDS[ e ] : OBS_STAT_WORDS[ e ];
+			drawText( obsWord( key, dropFont, er.hi.x - er.lo.x - m.S( 24 ) ), dropFont, er.lo.x + m.S( 12 ), er.lo.y, h,
+				e == current || hot ? TEXT_WHITE : OBS_PAPER );
+			const ConsoleHit hit = { er, theDropOpen == 0 ? CON_CAMERA : CON_STAT_PICK, e };
+			theConsoleHits.push_back( hit );
+		}
+		theConsoleBlock[ 3 ] = ObsMap::box( r.lo.x, r.hi.y, r.hi.x, r.hi.y + entries * h );
+	}
+
+	// the key under the pointer: its name and hotkey, and one line of what it does, on the radar's ledge
+	if( tip >= 0 )
+	{
+		static const char *const TIP_NAME[ OBSHUD_KEYS ] = { "GUI:ObsConTipStandings", NULL, "GUI:ObsConTipChat", "GUI:ObsConTipOptions", "GUI:ObsConTipQuit" };
+		static const char *const TIP_LINE[ OBSHUD_KEYS ] = { "GUI:ObsConTipStandingsLine", NULL, "GUI:ObsConTipChatLine", "GUI:ObsConTipOptionsLine",
+			"GUI:ObsConTipQuitLine" };
+		static const char *const VISION_NAME[ 3 ] = { "GUI:ObsConTipVisionAll", "GUI:ObsConTipVisionTeam", "GUI:ObsConTipVisionPlayer" };
+		static const char *const VISION_LINE[ 3 ] = { "GUI:ObsConTipVisionAllLine", "GUI:ObsConTipVisionTeamLine", "GUI:ObsConTipVisionPlayerLine" };
+		const Int vision = TheObserverCamera.isFogOn() ? ( theConsoleVision == 1 ? 1 : 2 ) : 0;
+		const UnicodeString name = TheGameText->fetch( tip == OBSHUD_KEY_VISION ? VISION_NAME[ vision ] : TIP_NAME[ tip ] );
+		const UnicodeString line = TheGameText->fetch( tip == OBSHUD_KEY_VISION ? VISION_LINE[ vision ] : TIP_LINE[ tip ] );
+		UnicodeString chord;
+		if( tip == OBSHUD_KEY_STANDINGS )
+			chord = MetaMap_chordLabel( GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS );
+		else if( tip == OBSHUD_KEY_VISION )
+			chord = MetaMap_chordLabel( GameMessage::MSG_META_OBSERVER_VISION_CYCLE );
+		GameFont *nameFont = font( 16 ), *labelFont= font( OBSHUD_FLOOR );
+		const Int nameW = textWidth( name, nameFont ), chordW = textWidth( chord, labelFont ), lineW = textWidth( line, labelFont );
+		const Int need = max( REAL_TO_INT( ( nameW + chordW ) / m.k ) + 56, REAL_TO_INT( lineW / m.k ) + 40 ) + 8;
+		const IRegion2D card = m.atL( ObsHud_tip( need ) );
+		const ControlBarTooltipImages &pieces = TheControlBar->getControlBarSchemeManager()->getTooltipImages();
+		if( !ControlBarDrawNinePieceBox( pieces.card, card, m.k ) )
+			obsFill( card.lo.x, card.lo.y, card.hi.x, card.hi.y, DirectStrikeTheme::PLATE );
+		const Int headY = card.lo.y + m.S( 6 ), headH = m.S( 26 );
+		drawText( name, nameFont, card.lo.x + m.S( 18 ), headY, headH, TEXT_WHITE );
+		if( !chord.isEmpty() )
+			drawText( chord, labelFont,card.hi.x - m.S( 20 ), headY, headH, TEXT_GREY, 1 );
+		drawText( line, labelFont,card.lo.x + m.S( 18 ), card.lo.y + m.S( 44 ), m.S( 30 ), TEXT_GREY );
+	}
+}
+
+/// the Tab screen's facts at its foot: the map, the match's length, its speed, how many watch
+static const char *const OBS_TAB_FACT_WORDS[ 4 ] = { "GUI:ObsConMap", "GUI:ObsConLength", "GUI:ObsConSpeed", "GUI:ObsConObservers" };
+
+/// what a watcher wants of the match that the HUD shows nowhere else but the clock, in OBS_TAB_FACT_WORDS's order
+static void obsTabFacts( UnicodeString values[ 4 ] )
+{
+	const MapMetaData *map = TheMapCache != NULL ? TheMapCache->findMap( TheGlobalData->m_mapName ) : NULL;
+	if( map != NULL )
+		values[ 0 ] = map->m_displayName;
+	else
+	{
+		AsciiString file = TheGlobalData->m_mapName;
+		const char *slash = strrchr( file.str(), '\\' );
+		values[ 0 ].translate( AsciiString( slash != NULL ? slash + 1 : file.str() ) );
+	}
+	values[ 1 ].translate( AsciiString( spectatorClock( TheGameLogic->getFrame() ).c_str() ) );
+	const Real pace = (Real)TheGameEngine->getFramesPerSecondLimit() / LOGICFRAMES_PER_SECOND * GAME_SPEED_PERCENT / 100.0f;
+	const Int hundredths = REAL_TO_INT( pace * 100.0f + 0.5f );
+	if( hundredths % 10 == 0 )
+		values[ 2 ].format( u"%d.%dx", hundredths / 100, hundredths / 10 % 10 );
+	else
+		values[ 2 ].format( u"%d.%02dx", hundredths / 100, hundredths % 100 );
+	// the watchers are read off the players: the start rewrites an observer seat's template to a side's, so the
+	// slots say nobody; the one watching here counts too when he has no seat (-observer)
+	Int watchers = 0;
+	const Player *local = ThePlayerList->getLocalPlayer();
+	Bool localSeated = FALSE;
+	for( Int slot = 0; slot < MAX_SLOTS && TheGameInfo != NULL; slot++ )
+	{
+		const GameSlot *s = TheGameInfo->getConstSlot( slot );
+		if( s == NULL || !s->isHuman() )
+			continue;
+		AsciiString name;
+		name.format( "player%d", slot );
+		const Player *player = ThePlayerList->findPlayerWithNameKey( TheNameKeyGenerator->nameToKey( name ) );
+		if( player == NULL || !player->isPlayerObserver() )
+			continue;
+		watchers++;
+		localSeated = localSeated || player == local;
+	}
+	if( local != NULL && local->isPlayerObserver() && !localSeated )
+		watchers++;
+	values[ 3 ].format( u"%d", watchers );
+}
+
+/// another human still in the game, whose mute key his Tab row carries (this machine's chat alone); NULL for anyone else
+static const GameSlot *obsTabMuteSlot( const ConsoleSeat &seat )
+{
+	const Int slot = seat.seat - 1;
+	const GameSlot *gameSlot = TheGameInfo != NULL && slot >= 0 && slot < MAX_SLOTS ? TheGameInfo->getConstSlot( slot ) : NULL;
+	const Bool mutable_ = gameSlot != NULL && gameSlot->isHuman() && slot != TheGameInfo->getLocalSlotNum()
+		&& ( TheNetwork == NULL || TheNetwork->isPlayerConnected( slot ) );
+	return mutable_ ? gameSlot : NULL;
+}
+
+/// a seat's army in f as room allows: its short name ("GLA Stealth") before a word of the long one is abbreviated
+static UnicodeString obsArmyName( const Player *player, GameFont *f, Int room )
+{
+	const PlayerTemplate *army = player->getPlayerTemplate();
+	if( army == NULL )
+		return UnicodeString::TheEmptyString;
+	const char *shortKey = ScoreScreen_armyShortKey( army->getName().str() );
+	const UnicodeString shortForm = shortKey != NULL && UIStyle::hasText( shortKey ) ? TheGameText->fetch( shortKey ) : UnicodeString::TheEmptyString;
+	return UIStyle::fitText( army->getDisplayName(), f, max( room, 1 ), shortForm );
+}
+
+/** The Tab screen on a phone, in the menus' blue lines over the sheet Diplomacy.cpp draws (TouchBox: BACK, the
+	* title, the glass over the safe area).  Where a team holds two seats, a column a team in the sheet's body under
+	* its number and money on a lit rule; in a 1v1 or a free for all no heads at all (four blank ones read as four
+	* teams of two), the seats down one column while they fit it, more past that.  A row a seat, grown into the
+	* body, with his picture, colour, name and another human's mute key; a wide row his army under his name and
+	* the standings' figures in cells at its right, a narrow one money, kills and his army after them under the
+	* name, so every seat shows his army.  The house colour is the one colour code: a head has no
+	* team swatch.  The match's facts across the key row, the map's name taking all the other three leave.  A seat
+	* whose name a seat before it had is numbered as the score screen numbers it, "Hard AI (2)". */
+static void drawObserverTabTouch( std::vector< ConsoleSeat > &seats, const std::vector< std::vector< const ConsoleSeat * > > &cells,
+	const std::vector< Int > &columnTeam, Bool byTeam, Int rows )
+{
+	using namespace DirectStrikeTheme;
+	const TouchBox::Sheet s = TouchBox::sheet( TRUE );
+	auto dp = []( Real v ) { return TouchUI_dp( v ); };
+	GameFont *nameFont = TouchUI_font( TOUCH_TEXT_BODY_DP, TRUE ), *valueFont = TouchUI_font( TOUCH_TEXT_BODY_DP, FALSE );
+	GameFont *labelFont = TouchUI_font( TOUCH_TEXT_SMALL_DP, TRUE );
+	const Color hair = UIStyle::withAlpha( UIStyle::FRAME, 90 );
+
+	std::vector< UnicodeString > names;
+	for( size_t each = 0; each < seats.size(); each++ )
+		names.push_back( seats[ each ].player->getPlayerDisplayName() );
+	const std::vector< Int > repeat = ScoreScreen_nameRepeats( names );
+	for( size_t each = 0; each < seats.size(); each++ )
+	{
+		seats[ each ].label = names[ each ];
+		if( repeat[ each ] > 1 )
+		{
+			UnicodeString number;
+			number.format( u" (%d)", repeat[ each ] );
+			seats[ each ].label.concat( number );
+		}
+	}
+
+	// teams only where one holds two seats: a 1v1 or a free for all draws no heads
+	Int teamSize[ MAX_PLAYER_COUNT ] = { 0 };
+	Bool teamed = FALSE;
+	for( size_t each = 0; each < seats.size(); each++ )
+	{
+		const Int t = max( 0, min( seats[ each ].stats->team, (Int)MAX_PLAYER_COUNT - 1 ) );
+		teamed = teamed || ++teamSize[ t ] >= 2;
+	}
+	const Bool heads = byTeam && teamed;
+
+	// with heads, the columns across the body, a team's head over each; the rows share what is left, 144 dp at most
+	// and never under a thumb's 48, so the mute key keeps its square: a column longer than that many runs on into
+	// the next, its team's head over both (seven seats against one: five and two beside the one).  Without, the
+	// seats down one column while 72 dp rows hold them all (more columns only past that), the rows grown into the
+	// body: a 1v1's two seats are two wide rows of 144 dp, not two 48 dp cards over a blank sheet
+	const Int colGap = dp( 24.0f ), headH = heads ? dp( 40.0f ) : 0, target = TouchUI_target(), rowFit = dp( 72.0f ), rowMost = dp( 144.0f );
+	const Int bodyH = s.body.hi.y - s.body.lo.y;
+	std::vector< std::vector< const ConsoleSeat * > > grid;
+	std::vector< Int > gridTeam;
+	if( heads )
+	{
+		const size_t fitRows = (size_t)max( ( bodyH - headH - s.gap ) / max( target, 1 ), 1 );
+		for( size_t c = 0; c < cells.size(); c++ )
+		{
+			const size_t size = cells[ c ].size();
+			for( size_t j = 0; j == 0 || j < size; j += fitRows )
+			{
+				grid.push_back( std::vector< const ConsoleSeat * >( cells[ c ].begin() + min( j, size ), cells[ c ].begin() + min( j + fitRows, size ) ) );
+				gridTeam.push_back( columnTeam[ c ] );
+			}
+		}
+		rows = min( rows, (Int)fitRows );
+	}
+	else
+	{
+		const Int n = (Int)seats.size();
+		const Int across = ScoreScreen_freeForAllColumns( n, bodyH / max( rowFit, 1 ) );
+		rows = max( ( n + max( across, 1 ) - 1 ) / max( across, 1 ), 1 );
+		for( Int c = 0; c < across; c++ )
+		{
+			std::vector< const ConsoleSeat * > column;
+			for( Int each = c * rows; each < min( ( c + 1 ) * rows, n ); each++ )
+				column.push_back( &seats[ each ] );
+			grid.push_back( column );
+			gridTeam.push_back( -1 );
+		}
+	}
+	const Int columns = max( (Int)grid.size(), 1 );
+	const Int colW = ( s.body.hi.x - s.body.lo.x - ( columns - 1 ) * colGap ) / columns;
+	const Int rowsRoom = bodyH - ( heads ? headH + s.gap : 0 );
+	const Int rowH = min( rowsRoom / max( rows, 1 ), rowMost );
+	const Int rowsTop = heads ? s.body.lo.y + headH + s.gap : s.body.lo.y + max( 0, ( bodyH - rows * rowH ) / 2 );
+	const Int pad = dp( 6.0f ), swatch = dp( 10.0f );
+	// the picture the row's height, 120 dp at most, and only where it still leaves a name 72 dp (and, where a human
+	// can be muted, the mute key's square)
+	Bool anyMute = FALSE;
+	for( size_t each = 0; each < seats.size(); each++ )
+		anyMute = anyMute || obsTabMuteSlot( seats[ each ] ) != NULL;
+	const Int ps = min( rowH - 2 * pad, dp( 120.0f ) );
+	// a row wide enough carries the figures the HUD's standings keep (money, income, army, kills, power, builds,
+	// superweapon) as cells of a word over its figure at its right, the most read first where not all fit, and his
+	// army's name under his own; a narrow one keeps money and kills on the line under the name
+	static const Int CELL_PRIORITY[ CON_STATS ] = { 0, 3, 2, 1, 5, 4, 6 };
+	const Int cellW = dp( 84.0f ), nameLeast = dp( 150.0f );
+	const Bool portrait = colW - ( 2 * pad + ps + dp( 6.0f ) ) - ( swatch + dp( 8.0f ) ) - pad - ( anyMute ? s.gap + target : 0 ) >= dp( 72.0f );
+	for( Int c = 0; c < (Int)grid.size(); c++ )
+	{
+		const Int x0 = s.body.lo.x + c * ( colW + colGap ), x1 = x0 + colW;
+		if( c > 0 )
+			obsFill( x0 - colGap / 2, heads ? s.body.lo.y : rowsTop, x0 - colGap / 2 + 1, heads ? s.body.hi.y : rowsTop + rows * rowH, hair );
+		if( heads )
+		{
+			const Int t = gridTeam[ c ];
+			UnicodeString team;
+			team.format( TheGameText->fetch( "GUI:ObsConTeam" ), t + 1 );
+			drawSpaced( team, nameFont, x0, s.body.lo.y, headH, 2.6f, UIStyle::INK );
+			Int money = 0;
+			for( size_t each = 0; each < seats.size(); each++ )
+				money += seats[ each ].stats->team == t ? seats[ each ].value[ 0 ] : 0;
+			drawText( consoleMoney( money ), valueFont, x1, s.body.lo.y, headH, UIStyle::MUTED, 1 );
+			UIStyle::litLine( x0, s.body.lo.y + headH - 1, colW, max( 1, dp( 1.0f ) ), UIStyle::FRAME );
+		}
+
+		for( size_t j = 0; j < grid[ c ].size(); j++ )
+		{
+			const ConsoleSeat &seat = *grid[ c ][ j ];
+			const Int y0 = rowsTop + (Int)j * rowH, ym = y0 + rowH / 2;
+			if( j % 2 )
+				obsFill( x0, y0, x1, y0 + rowH, GameMakeColor( 255, 255, 255, 10 ) );
+			if( portrait )
+				obsSlot( ObsMap::box( x0 + pad, ym - ps / 2, x0 + pad + ps, ym - ps / 2 + ps ), obsPortrait( seat.player ), seat.out, UIStyle::FRAME );
+			const Int sx = portrait ? x0 + 2 * pad + ps + dp( 6.0f ) : x0 + pad, nameX = sx + swatch + dp( 8.0f );
+			const Int nameY = ym - dp( 20.0f ), nameH = dp( 20.0f ), lineY = ym, lineH = dp( 18.0f );
+			obsSwatch( sx, nameY + nameH / 2 - swatch / 2, sx + swatch, nameY + nameH / 2 + swatch / 2, rackColour( seat.player ) );
+			// another human still in the game: his mute key, a thumb's square at the row's right, on this machine's chat alone
+			const Int slot = seat.seat - 1;
+			const GameSlot *gameSlot = obsTabMuteSlot( seat );
+			const Bool mutable_ = gameSlot != NULL;
+			// the row's right as far in as the picture stands from its left, so no figure or key touches the edge
+			const Int side = target, right = x1 - pad;
+			const IRegion2D key = ObsMap::box( right - side, ym - side / 2, right, ym - side / 2 + side );
+			const Int end = mutable_ ? key.lo.x - s.gap : right;
+			const Int statCells = min( (Int)CON_STATS, max( 0, ( end - nameX - nameLeast ) / max( cellW, 1 ) ) );
+			if( seat.out )
+			{
+				drawObsStruck( seat, seat.label, nameFont, nameX, nameY, nameH, end - nameX );
+				drawText( UIStyle::fitKey( "GUI:ObsConOut", labelFont, max( end - sx, 1 ) ), labelFont, sx, lineY, lineH, TEXT_RED );
+			}
+			else if( statCells >= 2 )
+			{
+				Bool shown[ CON_STATS ] = { FALSE };
+				for( Int each = 0; each < statCells; each++ )
+					shown[ CELL_PRIORITY[ each ] ] = TRUE;
+				Int cellRight = end;
+				for( Int k = CON_STATS - 1; k >= 0; k-- )
+				{
+					if( !shown[ k ] )
+						continue;
+					const UnicodeString word = UIStyle::fitText( UIStyle::capitals( TheGameText->fetch( OBS_STAT_WORDS[ k ] ) ), labelFont, cellW - dp( 8.0f ) );
+					drawText( word, labelFont, cellRight, nameY, nameH, UIStyle::MUTED, 1 );
+					const Bool ready = k == CON_STATS - 1 && seat.superweaponReady;
+					const Color ink = ready ? TEXT_GREEN : ( k == 4 && seat.value[ k ] < 0 ) ? TEXT_RED : UIStyle::INK;
+					drawText( consoleValueText( k, seat ), valueFont, cellRight, lineY, lineH, ink, 1 );
+					cellRight -= cellW;
+				}
+				const Int room = cellRight - dp( 12.0f ) - nameX;
+				drawObsName( seat, seat.label, nameFont, nameX, nameY, nameH, room, UIStyle::INK );
+				drawText( obsArmyName( seat.player, labelFont, cellRight - dp( 12.0f ) - sx ), labelFont, sx, lineY, lineH, UIStyle::MUTED );
+			}
+			else
+			{
+				drawObsName( seat, seat.label, nameFont, nameX, nameY, nameH, end - nameX, UIStyle::INK );
+				const Int moneyW = drawText( seat.stats->unlimited ? UIStyle::fitKey( "GUI:StartingMoneyUnlimited", labelFont, max( end - sx, 1 ) )
+					: consoleMoney( seat.value[ 0 ] ), labelFont, sx, lineY, lineH, UIStyle::INK );
+				// the kills after the money and before the key: the word shortened, then gone, never the number cut
+				UnicodeString kills;
+				kills.format( u"%d", seat.stats->kills );
+				const Int killsW = textWidth( kills, labelFont );
+				Int killsX = sx + moneyW + dp( 16.0f ), lineEnd = sx + moneyW;
+				if( killsX + killsW <= end )
+				{
+					const Int wordRoom = end - killsX - killsW - dp( 6.0f );
+					const UnicodeString word = wordRoom > 0 ? UIStyle::fitText( UIStyle::capitals( TheGameText->fetch( "GUI:ObsConStatKills" ) ), labelFont, wordRoom )
+						: UnicodeString::TheEmptyString;
+					if( !word.isEmpty() && textWidth( word, labelFont ) <= wordRoom )
+						killsX += drawText( word, labelFont, killsX, lineY, lineH, UIStyle::MUTED ) + dp( 6.0f );
+					lineEnd = killsX + drawText( kills, labelFont, killsX, lineY, lineH, UIStyle::INK );
+				}
+				// his army's name after the kills, picture or not, so every seat still shows what he plays
+				const Int armyX = lineEnd + dp( 16.0f );
+				if( end - armyX >= dp( 32.0f ) )
+					drawText( obsArmyName( seat.player, labelFont, end - armyX ), labelFont, armyX, lineY, lineH, UIStyle::MUTED );
+			}
+			if( mutable_ )
+			{
+				const Bool held = consoleHot( key ) && TheMouse->getMouseStatus()->leftState != MBS_Up;
+				UIStyle::menuKey( key, NULL, held ? UIStyle::KEY_PRESSED : UIStyle::KEY_NORMAL, FALSE );
+				if( const Image *image = TheControlBar->getControlBarSchemeManager()->getTabImage( gameSlot->isMuted() ? "Unmute" : "Mute" ) )
+					TheDisplay->drawImage( image, key.lo.x + side / 6, key.lo.y + side / 6, key.hi.x - side / 6, key.hi.y - side / 6 );
+				const ObsTabMute mute = { key, slot };
+				theTabMutes.push_back( mute );
+			}
+		}
+	}
+
+	// the facts across the key row: each of the last three as wide as its words, the map's name the rest, cut only
+	// where even that is short
+	UnicodeString values[ 4 ], words[ 4 ];
+	obsTabFacts( values );
+	const Int sep = dp( 24.0f ), lead = dp( 8.0f ), fh = s.keys.hi.y - s.keys.lo.y;
+	Int need[ 4 ], others = 0;
+	for( Int each = 0; each < 4; each++ )
+	{
+		words[ each ] = UIStyle::capitals( TheGameText->fetch( OBS_TAB_FACT_WORDS[ each ] ) );
+		need[ each ] = textWidth( words[ each ], labelFont ) + lead + textWidth( values[ each ], valueFont );
+		others += each > 0 ? need[ each ] + sep : 0;
+	}
+	Int x = s.body.lo.x;
+	for( Int each = 0; each < 4; each++ )
+	{
+		const Int width = each == 0 ? max( s.body.hi.x - s.body.lo.x - others, 1 ) : need[ each ];
+		if( each > 0 )
+			obsFill( x - sep / 2, s.keys.lo.y + dp( 12.0f ), x - sep / 2 + 1, s.keys.hi.y - dp( 12.0f ), hair );
+		const Int lw = drawText( words[ each ], labelFont, x, s.keys.lo.y, fh, UIStyle::MUTED );
+		const UnicodeString shown = each == 0 ? UIStyle::fitName( values[ 0 ], valueFont, max( width - lw - lead, 1 ) ) : values[ each ];
+		drawText( shown, valueFont, x + lw + lead, s.keys.lo.y, fh, UIStyle::INK );
+		x += width + sep;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The watcher's Tab screen over its painting (Diplomacy.cpp draws the painting and calls this with the
+	* window's rect, 1379x714 at 1080): the teams' titles, a column a team in the table (four columns of eight
+	* at most, past which the seats run on down four columns), a row a seat with his picture, colour, name,
+	* money, kills and, for another human, the mute key, and the match's facts at the foot.  The right box
+	* steps away while this is up. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::drawObserverTab( const IRegion2D &panel )
+{
+	theTabDrawnPass = m_hudCellPass;
+	theTabMutes.clear();
+	if( !localPlayerWatching() )
+		return;
+	using namespace DirectStrikeTheme;
+	const Real k = (Real)( panel.hi.x - panel.lo.x ) / 1379.0f;
+	begin( SIDE_COMMON, k );
+	auto X = [ & ]( Int x ) { return panel.lo.x + REAL_TO_INT_FLOOR( x * k + 0.5f ); };
+	auto Y = [ & ]( Int y ) { return panel.lo.y + REAL_TO_INT_FLOOR( y * k + 0.5f ); };
+	auto S = [ & ]( Real v ) { return REAL_TO_INT_FLOOR( v * k + 0.5f ); };
+	auto at = [ & ]( const ObsRect &r ) { return ObsMap::box( X( r.x0 ), Y( r.y0 ), X( r.x1 ), Y( r.y1 ) ); };
+
+	std::vector< ConsoleSeat > seats;
+	gatherConsoleSeats( seats, m_superweapons );
+	const Int n = (Int)seats.size();
+	std::vector< Int > teams;
+	for( Int each = 0; each < n; each++ )
+		if( teams.empty() || teams.back() != seats[ each ].stats->team )
+			teams.push_back( seats[ each ].stats->team );
+	Int needed = 0, tallest = 0;
+	for( size_t t = 0; t < teams.size(); t++ )
+	{
+		Int size = 0;
+		for( Int each = 0; each < n; each++ )
+			size += seats[ each ].stats->team == teams[ t ] ? 1 : 0;
+		needed += ( size + OBSHUD_TAB_ROWS - 1 ) / OBSHUD_TAB_ROWS;
+		tallest = max( tallest, min( size, (Int)OBSHUD_TAB_ROWS ) );
+	}
+	// a team a column (or two, past eight seats) while that fits; else the seats run on down four columns
+	const Bool byTeam = needed <= OBSHUD_TAB_COLUMNS;
+	const Int columns = byTeam ? max( needed, 1 ) : OBSHUD_TAB_COLUMNS;
+	const Int rows = byTeam ? max( tallest, 1 ) : ( n + OBSHUD_TAB_COLUMNS - 1 ) / OBSHUD_TAB_COLUMNS;
+	std::vector< std::vector< const ConsoleSeat * > > cells( columns );
+	std::vector< Int > columnTeam( columns, -1 );
+	{
+		Int column = 0;
+		for( size_t t = 0; t < teams.size() && byTeam; t++ )
+		{
+			Int inColumn = 0;
+			columnTeam[ column ] = teams[ t ];
+			for( Int each = 0; each < n; each++ )
+			{
+				if( seats[ each ].stats->team != teams[ t ] )
+					continue;
+				if( inColumn == OBSHUD_TAB_ROWS )
+				{
+					column++;
+					columnTeam[ column ] = teams[ t ];
+					inColumn = 0;
+				}
+				cells[ column ].push_back( &seats[ each ] );
+				inColumn++;
+			}
+			column++;
+		}
+		for( Int each = 0; each < n && !byTeam; each++ )
+			cells[ min( each / max( rows, 1 ), columns - 1 ) ].push_back( &seats[ each ] );
+	}
+	if( TouchUI_enabled() )
+	{
+		drawObserverTabTouch( seats, cells, columnTeam, byTeam, rows );
+		return;
+	}
+
+	const ObsRect titles = ObsHud_tabTitles(), table = ObsHud_tabTable();
+	GameFont *nameFont = font( 16 ), *labelFont = font( OBSHUD_FLOOR );
+	GameFont *teamFont = font( 17 ), *sumFont = font( 15 );
+	for( Int c = 0; c < columns; c++ )
+	{
+		const IRegion2D head = at( ObsHud_tabColumn( c, columns, titles ) );
+		const IRegion2D col = at( ObsHud_tabColumn( c, columns, table ) );
+		if( c > 0 )
+		{
+			obsFill( head.lo.x - S( 4 ), head.lo.y + S( 6 ), head.lo.x - S( 4 ) + 1, head.hi.y - S( 6 ), OBS_HAIR );
+			obsFill( col.lo.x - S( 4 ), col.lo.y + S( 6 ), col.lo.x - S( 4 ) + 1, col.hi.y - S( 6 ), OBS_HAIR );
+		}
+		const Int hh = head.hi.y - head.lo.y;
+		if( byTeam )
+		{
+			const Int t = columnTeam[ c ];
+			obsSwatch( head.lo.x + S( 8 ), head.lo.y + hh / 2 - S( 6 ), head.lo.x + S( 20 ), head.lo.y + hh / 2 + S( 6 ), consoleTeamColour( t ) );
+			UnicodeString team;
+			team.format( TheGameText->fetch( "GUI:ObsConTeam" ), t + 1 );
+			drawSpaced( team, teamFont, head.lo.x + S( 30 ), head.lo.y, hh, 2.6f, TEXT_WHITE );
+			Int money = 0;
+			for( Int each = 0; each < n; each++ )
+				money += seats[ each ].stats->team == t ? seats[ each ].value[ 0 ] : 0;
+			drawText( consoleMoney( money ), sumFont, head.hi.x - S( 8 ), head.lo.y, hh, TEXT_GREY, 1 );
+		}
+		else if( c == 0 )
+			drawText( TheGameText->fetch( "GUI:ObsConPlayers" ), teamFont, head.lo.x + S( 8 ), head.lo.y, hh, TEXT_WHITE );
+
+		for( size_t j = 0; j < cells[ c ].size(); j++ )
+		{
+			const ConsoleSeat &seat = *cells[ c ][ j ];
+			const ObsRect rowRect = ObsHud_tabRow( ObsHud_tabColumn( c, columns, table ), (Int)j, rows );
+			const IRegion2D r = at( rowRect );
+			if( j % 2 )
+				obsFill( r.lo.x - S( 4 ), r.lo.y, r.hi.x + S( 4 ), r.hi.y, GameMakeColor( 255, 255, 255, 10 ) );
+			else if( j > 0 )
+				obsHair( r.lo.x, r.hi.x, r.lo.y );
+			const Int ps = r.hi.y - r.lo.y - S( 14 );
+			obsSlot( ObsMap::box( r.lo.x + S( 4 ), r.lo.y + S( 7 ), r.lo.x + S( 4 ) + ps, r.lo.y + S( 7 ) + ps ), obsPortrait( seat.player ), seat.out );
+			const Int sx = r.lo.x + S( 4 ) + ps + S( 10 ), ym = ( r.lo.y + r.hi.y ) / 2;
+			obsSwatch( sx, ym - S( 18 ), sx + S( 10 ), ym - S( 4 ), rackColour( seat.player ) );
+			// another human still in the game: his mute key, on this machine's chat alone
+			Int slot = seat.seat - 1;
+			const GameSlot *gameSlot = TheGameInfo != NULL && slot >= 0 && slot < MAX_SLOTS ? TheGameInfo->getConstSlot( slot ) : NULL;
+			const Bool mutable_ = gameSlot != NULL && gameSlot->isHuman() && slot != TheGameInfo->getLocalSlotNum()
+				&& ( TheNetwork == NULL || TheNetwork->isPlayerConnected( slot ) );
+			const IRegion2D key = at( ObsHud_tabMute( rowRect ) );
+			const Int end = r.hi.x - S( mutable_ ? 48 : 8 );
+			// the name and the line under it stand round the row's middle, whatever the row's height
+			const Int nameY = ym - S( 30 ), nameH = S( 30 );
+			if( seat.out )
+			{
+				drawObsStruck( seat, seat.label, nameFont, sx + S( 18 ), nameY, nameH, end - sx - S( 18 ) );
+				drawText( TheGameText->fetch( "GUI:ObsConOut" ), labelFont,sx, ym + S( 2 ), S( 26 ), TEXT_RED );
+			}
+			else
+			{
+				drawObsName( seat, seat.label, nameFont, sx + S( 18 ), nameY, nameH, end - sx - S( 18 ), TEXT_WHITE );
+				const Int lineY = ym + S( 2 ), lineH = S( 26 );
+				drawText( seat.stats->unlimited ? TheGameText->fetch( "GUI:StartingMoneyUnlimited" ) : consoleMoney( seat.value[ 0 ] ), labelFont,sx, lineY, lineH, TEXT_WHITE );
+				drawText( TheGameText->fetch( "GUI:ObsConStatKills" ), labelFont,sx + S( 78 ), lineY, lineH, TEXT_GREY );
+				UnicodeString kills;
+				kills.format( u"%d", seat.stats->kills );
+				drawText( kills, labelFont,sx + S( 138 ), lineY, lineH, TEXT_WHITE );
+			}
+			if( mutable_ )
+			{
+				const Bool hot = consoleHot( key );
+				const Bool held = hot && TheMouse->getMouseStatus()->leftState != MBS_Up;
+				AsciiString piece;
+				piece.format( "%s%s", gameSlot->isMuted() ? "Unmute" : "Mute", held ? "P" : hot ? "H" : "" );
+				if( const Image *image = TheControlBar->getControlBarSchemeManager()->getTabImage( piece.str() ) )
+					TheDisplay->drawImage( image, key.lo.x, key.lo.y, key.hi.x, key.hi.y );
+				const ObsTabMute mute = { key, slot };
+				theTabMutes.push_back( mute );
+			}
+		}
+	}
+
+	// the foot: what a watcher wants of the match that the HUD shows nowhere else but the clock
+	const IRegion2D facts = at( ObsHud_tabFacts() );
+	UnicodeString values[ 4 ];
+	obsTabFacts( values );
+	const Int fw = ( facts.hi.x - facts.lo.x - S( 16 ) ) / 4, fh = facts.hi.y - facts.lo.y;
+	for( Int each = 0; each < 4; each++ )
+	{
+		const Int fx = facts.lo.x + S( 8 ) + each * fw;
+		if( each > 0 )
+			obsFill( fx - S( 4 ), facts.lo.y + S( 10 ), fx - S( 4 ) + 1, facts.hi.y - S( 10 ), OBS_HAIR );
+		const Int lw = drawText( TheGameText->fetch( OBS_TAB_FACT_WORDS[ each ] ), labelFont,fx + S( 10 ), facts.lo.y, fh, TEXT_GREY );
+		drawText( UIStyle::fitName( values[ each ], nameFont, max( fw - lw - S( 28 ), 1 ) ), nameFont, fx + S( 18 ) + lw, facts.lo.y, fh, TEXT_WHITE );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A click on the Tab screen at x, y: a mute key mutes or hears that human again, on this machine's chat alone,
+	* as Diplomacy.wnd's mute buttons do.  TRUE when a key took it. */
+//-------------------------------------------------------------------------------------------------
+Bool InGameUI::clickObserverTab( Int x, Int y )
+{
+	for( size_t each = 0; each < theTabMutes.size(); each++ )
+	{
+		const IRegion2D &r = theTabMutes[ each ].box;
+		if( x < r.lo.x || x >= r.hi.x || y < r.lo.y || y >= r.hi.y || TheGameInfo == NULL )
+			continue;
+		if( GameSlot *slot = TheGameInfo->getSlot( theTabMutes[ each ].slot ) )
+			slot->mute( !slot->isMuted() );
+		return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** What a press on the observer HUD or one of its hotkeys does.  The camera and the fog go through the
+	* spectator actions the control socket also drives, so a script and a click do the same thing. */
+//-------------------------------------------------------------------------------------------------
+void InGameUI::runConsoleAction( Int action, Int arg )
+{
+	const Player *picked = observerPickedPlayer();
+	auto follow = [ this ]( Int index )
+	{
+		AsciiString name;
+		if( index < 0 )
+			name.format( "%s%s", FOLLOW_ACTION.c_str(), FOLLOW_NOBODY.c_str() );
+		else
+			name.format( "%s%d", FOLLOW_ACTION.c_str(), index );
+		runSpectatorAction( name.str() );
+	};
+	// any press but a dropdown's own closes its list
+	if( action != CON_DROP )
+		theDropOpen = -1;
+	switch( action )
+	{
+		case CON_PICK:
+			follow( picked != NULL && picked->getPlayerIndex() == arg ? -1 : arg );
+			break;
+		case CON_STANDINGS:
+			theStandingsOpen = !theStandingsOpen;
+			break;
+		case CON_VISION_CYCLE:
+		{
+			// all, the team, the seat, round again.  The fog drawn is the followed seat's (ObserverCamera), so a
+			// press with nobody followed follows the seat picked on the bar, or the top of the standings, first,
+			// as the camera's follow key does; it used to stay on all and change nothing
+			Int seat = TheObserverCamera.getFollowedPlayerIndex();
+			if( seat == ObserverCamera::NO_PLAYER && picked != NULL )
+				seat = picked->getPlayerIndex();
+			if( seat == ObserverCamera::NO_PLAYER )
+				seat = topActiveSeat( m_rackStat );
+			if( seat == ObserverCamera::NO_PLAYER )
+				break;
+			if( seat != TheObserverCamera.getFollowedPlayerIndex() )
+				follow( seat );
+			runConsoleAction( CON_VISION, ( theConsoleVision + 1 ) % 3 );
+			break;
+		}
+		case CON_DROP:
+			theDropOpen = theDropOpen == arg ? -1 : arg;
+			break;
+		case CON_STAT_PICK:
+			m_rackStat = max( 0, min( arg, (Int)CON_STATS - 1 ) );
+			break;
+		case CON_STAT_STEP:
+			m_rackStat = ( m_rackStat + ( arg > 0 ? 1 : CON_STATS - 1 ) ) % CON_STATS;
+			break;
+		case CON_SEAT_STEP:
+		{
+			// the seat after or before the picked one, round the board's order
+			Int at = arg > 0 ? -1 : 0;
+			for( Int i = 0; i < theConsoleOrderCount; i++ )
+				if( picked != NULL && theConsoleOrder[ i ] == picked->getPlayerIndex() )
+					at = i;
+			if( theConsoleOrderCount > 0 )
+				follow( theConsoleOrder[ ( at + ( arg > 0 ? 1 : theConsoleOrderCount - 1 ) + theConsoleOrderCount ) % theConsoleOrderCount ] );
+			break;
+		}
+		case CON_CAMERA:
+			// follow takes the picked seat, or with nobody picked the top of the standings (runSpectatorAction)
+			runSpectatorAction( CAMERA_ACTION + ( arg == 0 ? CAMERA_FREE : arg == 1 ? CAMERA_PLAYER : CAMERA_DIRECTOR ) );
+			break;
+		case CON_VISION:
+			// a seat's sight wants a seat; with nobody picked the picture stays whole
+			theConsoleVision = picked != NULL ? arg : 0;
+			if( ( theConsoleVision != 0 ) != TheObserverCamera.isFogOn() )
+				runSpectatorAction( FOG_ACTION );
+			break;
+		case CON_HIDE:
+			if( arg >= 0 && arg < CON_MODULES )
+				theConsoleHidden[ arg ] = !theConsoleHidden[ arg ];
+			break;
+		case CON_HIDE_ALL:
+		{
+			const Bool hide = !( theConsoleHidden[ CON_MODULE_RADAR ] && theConsoleHidden[ CON_MODULE_BOARD ] && theConsoleHidden[ CON_MODULE_DOSSIER ] );
+			for( Int each = 0; each < CON_MODULES; each++ )
+				theConsoleHidden[ each ] = hide;
+			break;
+		}
+		case CON_OPTIONS:
+			if( WindowLayout *options = TheShell->getOptionsLayout( TRUE ) )
+			{
+				options->runInit();
+				options->hide( FALSE );
+				options->bringForward();
+			}
+			break;
+		case CON_CHAT:
+			ToggleInGameChat();
+			break;
+		case CON_QUIT:
+			ToggleQuitMenu();
+			break;
+		case CON_LOOK:
+			if( Object *thing = TheGameLogic->findObjectByID( (ObjectID)arg ) )
+				TheTacticalView->lookAt( thing->getPosition() );
+			break;
+	}
+}
+
+/// the observer HUD's CommandMap commands, each the press of one of its keys; nobody but a watcher's
+Bool InGameUI::runObserverCommand( Int meta )
+{
+	if( !localPlayerWatching() )
+		return FALSE;
+	struct Command { Int meta; Int action; Int arg; };
+	static const Command COMMANDS[] =
+	{
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_FREE, CON_CAMERA, 0 },
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW, CON_CAMERA, 1 },
+		{ GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR, CON_CAMERA, 2 },
+		{ GameMessage::MSG_META_OBSERVER_VISION_ALL, CON_VISION, 0 },
+		{ GameMessage::MSG_META_OBSERVER_VISION_TEAM, CON_VISION, 1 },
+		{ GameMessage::MSG_META_OBSERVER_VISION_PLAYER, CON_VISION, 2 },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR, CON_HIDE, CON_MODULE_RADAR },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD, CON_HIDE, CON_MODULE_BOARD },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER, CON_HIDE, CON_MODULE_DOSSIER },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_HUD, CON_HIDE_ALL, 0 },
+		{ GameMessage::MSG_META_OBSERVER_NEXT_SEAT, CON_SEAT_STEP, 1 },
+		{ GameMessage::MSG_META_OBSERVER_PREV_SEAT, CON_SEAT_STEP, -1 },
+		{ GameMessage::MSG_META_OBSERVER_NEXT_STAT, CON_STAT_STEP, 1 },
+		{ GameMessage::MSG_META_OBSERVER_PREV_STAT, CON_STAT_STEP, -1 },
+		{ GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS, CON_STANDINGS, 0 },
+		{ GameMessage::MSG_META_OBSERVER_VISION_CYCLE, CON_VISION_CYCLE, 0 }
+	};
+	for( Int each = 0; each < ARRAY_SIZE( COMMANDS ); each++ )
+		if( COMMANDS[ each ].meta == meta )
+		{
+			runConsoleAction( COMMANDS[ each ].action, COMMANDS[ each ].arg );
+			return TRUE;
+		}
+	return FALSE;
+}
+
+/// the wheel over the board steps the picked stat; TRUE when the board took it
+Bool InGameUI::handleConsoleWheel( const ICoord2D *mouse, Real notches )
+{
+	if( !theConsoleShown || m_hudCellDrawnPass + 1 != m_hudCellPass || theConsoleHidden[ CON_MODULE_BOARD ] )
+		return FALSE;
+	const IRegion2D &board = theConsoleBlock[ 1 ];
+	if( mouse->x < board.lo.x || mouse->x >= board.hi.x || mouse->y < board.lo.y || mouse->y >= board.hi.y )
+		return FALSE;
+	if( notches != 0.0f )
+		runConsoleAction( CON_STAT_STEP, notches < 0.0f ? 1 : -1 );
+	return TRUE;
+}
+
 
 //-------------------------------------------------------------------------------------------------
 /** A chevron at the edge of the view pointing at each alarm that is off the screen, in the alarm's
@@ -13651,8 +16780,8 @@ Bool InGameUI::handleHudCellClick( const ICoord2D *mouse, Bool cancel )
 	if( AirliftPanel_click( mouse, cancel ) )
 		return TRUE;
 
-	// a "+N" tab stands for no one item
-	if( inside( m_productionListTab ) || inside( m_superweaponTab ) )
+	// a "+N" tab stands for no one item, and the Art of Defense panel for none at all
+	if( inside( m_productionListTab ) || inside( m_superweaponTab ) || inside( s_aodPanel ) )
 		return TRUE;
 
 	// the hero's cell is the SELECT_HERO key: select him, or the transport he rides, and look at him.
@@ -13666,6 +16795,36 @@ Bool InGameUI::handleHudCellClick( const ICoord2D *mouse, Bool cancel )
 
 	if( GroupPanel_click( mouse, cancel ) )
 		return TRUE;
+
+	// a watcher's power line: the camera goes where the power went
+	for( size_t each = 0; each < theFeedHits.size(); each++ )
+	{
+		if( !inside( theFeedHits[ each ].box ) )
+			continue;
+		if( !cancel )
+			TheTacticalView->lookAt( &theFeedHits[ each ].place );
+		return TRUE;
+	}
+
+	// the observer HUD: its keys, rows and cells, the last drawn on top (an open list over the rows), and the
+	// rest of its steel is its own; a click anywhere else closes an open list and goes no further
+	for( size_t each = theConsoleHits.size(); each > 0; each-- )
+	{
+		const ConsoleHit &hit = theConsoleHits[ each - 1 ];
+		if( !inside( hit.box ) )
+			continue;
+		if( !cancel )
+			runConsoleAction( hit.action, hit.arg );
+		return TRUE;
+	}
+	const Bool listWasOpen = theDropOpen >= 0;
+	theDropOpen = -1;
+	for( Int each = 0; each < 4; each++ )
+		if( inside( theConsoleBlock[ each ] ) )
+			return TRUE;
+	if( listWasOpen )
+		return TRUE;
+
 
 	for( Int each = 0; each < m_productionListCells; each++ )
 	{
@@ -14106,16 +17265,17 @@ void InGameUI::removeIdleWorker( Object *obj, Int playerNumber )
 	return;
 }
 
-// The worker key and the worker button.  Reforged and Red Alert Style leave the camera where the
-// player has it; Classic is the original game's bar and centres it on the worker picked, or on what
-// carries it, as the original game's selectNextIdleWorker did (issue #232).
+// The worker key and the worker button.  With IdleWorkerCamera on (the default) every layout centres
+// the camera on the worker picked, or on what carries it, each press, as the original game's
+// selectNextIdleWorker did; off, only Classic, the original game's bar, does (issue #232) and Reforged
+// and Red Alert Style leave the camera where the player has it.
 Object *InGameUI::selectNextIdleWorker( void )
 {
 	// the same walk the button's light comes from, so a lit button always has a worker to give
 	KindOfMaskType mustBeSet, mustBeClear;
 	idleUnitKinds( GameMessage::MSG_META_SELECT_NEXT_IDLE_WORKER, &mustBeSet, &mustBeClear );
 	Object *picked = selectNextIdleUnit( mustBeSet, mustBeClear );
-	if( picked && TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL && TheTacticalView )
+	if( picked && ( TheGlobalData->m_idleWorkerCamera || TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL ) && TheTacticalView )
 		TheTacticalView->lookAt( picked->getPosition() );
 	return picked;
 }

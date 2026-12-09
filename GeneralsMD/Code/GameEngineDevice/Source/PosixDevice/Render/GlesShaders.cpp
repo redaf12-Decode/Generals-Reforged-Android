@@ -192,7 +192,7 @@ const GlesProgram &GlesShaders::Program(int vertexEngine, const VertexPipelineDe
         if (ok) {
                 if (enginePixel) {
                         if (!EngineShader_Pixel_Program((EngineShaderProgram)pixelEngine, combiner.PixelPipeline, pixelHlsl,
-                                COMBINER_SHADER_TARGET_GLES, false, combiner.FlatShading)) {
+                                COMBINER_SHADER_TARGET_GLES, false, false, combiner.FlatShading)) {
                                 refusal = std::string("no GLES transcription for the engine pixel program ")
                                         + EngineShader_Name((EngineShaderProgram)pixelEngine);
                                 refusalPhase = GLES_PROGRAM_REFUSAL_TRANSLATE;

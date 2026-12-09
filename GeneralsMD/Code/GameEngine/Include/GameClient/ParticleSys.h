@@ -45,6 +45,7 @@
 #include "WWMath/matrix3d.h"		///< @todo Replace with our own matrix library
 #include "Common/STLTypedefs.h"
 #include <functional>
+#include <mutex>
 #include <vector>
 
  
@@ -56,6 +57,8 @@ class ParticleSystemManager;
 class Drawable;
 class Object;
 struct FieldParse;
+struct ParticleGpuSpawn;
+struct ParticleGpuSystemEntry;
 class INI;
 class DebugWindowDialog;		// really ParticleEditorDialog
 class RenderInfoClass;			// ick
@@ -272,6 +275,10 @@ public:
 	Bool							m_inSystemList;
 	Bool							m_inOverallList;
 
+	/// -gpuparticlecheck: this particle is the CPU twin of a GPU spawn, whose birth record this is.  NULL
+	/// for every other particle; client-only, never saved, so a load makes its twins plain particles.
+	ParticleGpuSpawn *	m_gpuTwin;
+
 	union
 	{
 		ParticleSystem *	m_systemUnderControl;			///< the particle system attached to this particle (not the system that created us)
@@ -395,6 +402,13 @@ extern Bool particleSmokeBoostResolve( Real thickness, SmokeBoost *boost );
  * the shipped ParticleSystem.ini lives inside INIZH.big and there is nothing else to go on.
  */
 extern Bool particleSmokeNameMatches( const char *name );
+
+/**
+ * Does the Smoke option's Off take this system away?  Every smoke system but the ones a player reads
+ * the battle by: the beacons' coloured smoke and the toxin, anthrax and bio clouds that mark ground
+ * that hurts.  Nothing else on the field depends on smoke being drawn.
+ */
+extern Bool particleSmokeIsDecorative( const char *name );
 
 /**
  * The particle ceiling "-smoke" needs.  Smoke that lives longer is smoke that is alive at the
@@ -643,6 +657,10 @@ public:
 	}
 	void copyLookOf( const ParticleSystemTemplate *other ) { static_cast<ParticleSystemInfo&>( *this ) = *other; }
 
+	/** "ClassicLook = <EA system>": under Classic Graphics this fork-only system is that EA system instead
+		* of nothing, for a fork mode whose shots would otherwise fly unseen there (INIParticleSys.cpp). */
+	const AsciiString &getClassicLookName( void ) const { return m_classicLookName; }
+
 	ParticleSystemTemplate( const AsciiString &name );
 
 	AsciiString getName( void ) const { return m_name; }
@@ -653,10 +671,21 @@ public:
 	Bool isExplosionDebrisTrail( void ) const { return m_explosionDebrisTrail; }
 	void setExplosionDebrisTrail( Bool on ) { m_explosionDebrisTrail = on; }
 
+	/** The Smoke option at Off: a system built from this template lives and runs as it would, and
+		* makes no particles, so whoever holds it sees no difference but the picture. */
+	Bool isSmokeOff( void ) const { return m_smokeOff; }
+	void setSmokeOff( Bool on ) { m_smokeOff = on; }
+
 	/** "FireLook = Yes": a flame or explosion system, whose billboards the Direct3D 11 frame draws
 		* with a temperature ramp over their life, edges that burn away and a flicker
 		* (W3DParticleSys.cpp, FIRE_LOOK_SAMPLING in ffshader.h).  Drawing only. */
 	Bool isFireLook( void ) const { return m_fireLook; }
+
+	/** "HeatHaze = Yes": the system's particles bend the air behind them under the Heat Haze option,
+		* summed like a missile's exhaust (W3DParticleSys.cpp, m_frameExhausts), whatever its shader or
+		* priority: an afterburner, a hot gun barrel.  An alpha system keyed fully transparent still
+		* counts, its colour times its size, so a heat source can be invisible.  Drawing only. */
+	Bool isHeatHaze( void ) const { return m_heatHaze; }
 
 	/** "FlipbookGrid = 8": the card is a square atlas of 8 by 8 frames (2, 4, 8 or 16 a side), row by
 		* row from the top left, and each particle shows one at a time.  "FlipbookRate" is frames a
@@ -710,7 +739,10 @@ protected:
 protected:
 	AsciiString								m_name;													///< the name of this template
 	Bool											m_explosionDebrisTrail;						///< switched off with the DebrisTrails option (client only)
+	Bool											m_smokeOff;												///< makes no particles: the Smoke option is Off (client only)
 	Bool											m_fireLook;												///< drawn with the Direct3D 11 fire look (client only)
+	Bool											m_heatHaze;												///< bends the air behind it under the Heat Haze option (client only)
+	AsciiString								m_classicLookName;								///< the EA system it draws as under Classic Graphics (client only)
 	Bool											m_emissive;												///< alpha blended but takes no light and casts no smoke shadow (client only)
 	UnsignedByte							m_flipbookGridLog2;								///< log2 of the flipbook's frames a side, 0 for a plain card (client only)
 	Real											m_flipbookRate;										///< flipbook frames a second, looping; 0 plays once over the life (client only)
@@ -780,6 +812,12 @@ public:
 	/// then the dead particles, the ground blob and the lifetime serially in list order again.
 	Bool isUpdateIndependent( void ) const;
 	Bool updateEmission( Int localPlayerIndex, Bool *keepSystem );	///< FALSE when the update ended before the particles; *keepSystem is then the answer
+	/** LOGIC-THREAD.md 7.4.  What updateEmission and the wind read of the drawable or object the system
+		* rides on, taken at the sync point: the update then runs inside the overlap window, beside a tick
+		* that moves the object and writes its drawable's transform. */
+	void takeAttachForUpdate( Int localPlayerIndex );
+	const Coord3D *getWindOriginOffset( void ) const { return m_attachWindOffsetSet ? &m_attachWindOffset : NULL; }
+	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
 	Bool reapAndFinishUpdate( void );			///< remove the marked particles and finish; return false if the system is done
 	void updateWindMotion( void );							///< update wind motion
@@ -954,6 +992,25 @@ protected:
 	void addGpuSamplesToShadowBlob( ParticleShadowBlob *blob ) const;	///< the GPU particles' share of the ground blob, from the samples
 	Bool spawnOnGpu( const ParticleInfo *info );	///< hand one spawn to the manager's GPU path; TRUE if it took it
 
+public:
+	/** -gpuparticlecheck.  Every spawn the GPU takes also gets a CPU twin, a real Particle, and each
+		* update sets the twin against particleClosedFormEvaluate at the same k: the largest differences
+		* of this update, folded into the manager's GPUPARTICLECHECK line by finishUpdate.  Alpha and
+		* colour inside the fade window go apart, because the closed form only caps there. */
+	struct GpuCheckErrors
+	{
+		Real					pos, size, angle, alpha, color, fadeAlpha, fadeColor;
+		UnsignedInt		compared;					///< twin updates set against the closed form
+		UnsignedInt		cpuDiedFirst;			///< the twin died on an update the closed form says it lives through
+		UnsignedInt		closedDiedFirst;	///< the closed form says dead and the twin lives
+		UnsignedInt		grounded;					///< twins that touched the ground (ground collision) and left the position check
+	};
+protected:
+	void makeGpuTwin( const ParticleInfo *info );	///< the CPU twin of a spawn the GPU just took
+	/// one twin after its update; entry is built on the first twin of the update
+	void checkGpuTwin( Particle *p, Bool alive, ParticleGpuSystemEntry *entry, Bool *entryBuilt );
+	GpuCheckErrors		m_gpuCheck;														///< this update's, job-safe as only this system's job writes it
+
 	ParticleShadowBlob	m_pendingShadowBlob;				///< the survivors' footprint, gathered by updateParticlesMark
 	Bool								m_pendingCastsGroundShadow;	///< decided by updateEmission, where update() always decided it
 	UnsignedInt					m_pendingDeaths;						///< particles updateParticlesMark marked; the reap stops once it has removed them
@@ -975,6 +1032,15 @@ protected:
 	ObjectID					m_attachedToObjectID;						///< if non-zero, system is parented to this Object
 	Bool							m_rodeObject;										///< hasRiddenObject
 	DrawableID				m_attachedObjectDrawableForDraw;	///< that Object's drawable at the last update, for getStealthFade inside the overlap window
+	// takeAttachForUpdate's, client-only and never xfered
+	UnsignedInt				m_attachTakenFrame;							///< the logic frame it was taken on, 0xFFFFFFFF none
+	Bool							m_attachFound;									///< the drawable or object was there
+	Bool							m_attachShrouded;								///< and hidden from the local player
+	Bool							m_attachWindOffsetSet;
+	Matrix3D					m_attachTransform;							///< its transform, the drawable's when it has one
+	Coord3D						m_attachPos;
+	Coord3D						m_attachWindOffset;							///< what Particle::doWindMotion adds to the system's place
+	ObjectID					m_attachedDrawableObjectForDraw;	///< the attached drawable's object, for the frame view's owner
 
 	Matrix3D					m_localTransform;								///< local orientation & position of system
 	Matrix3D					m_transform;										///< composite transform of parent Drawable and local
@@ -1046,9 +1112,22 @@ public:
 	ParticleSystemManager( void );
 	virtual ~ParticleSystemManager();
 
+	/** A multiply over the colour of every smoke and dust particle drawn (ALPHA, not emissive), white
+		  for none: the Apocalypse map's red air.  Client only, read as the particles are drawn. */
+	void setSmokeTint( const RGBColor &tint ) { m_smokeTint = tint; }
+	const RGBColor &getSmokeTint( void ) const { return m_smokeTint; }
+
 	virtual void init( void );									///< initialize the manager
 	virtual void reset( void );									///< reset the manager and all particle systems
 	virtual void update( void );								///< update all particle systems
+	/// LOGIC-THREAD.md 7.4: each system's ParticleSystem::takeAttachForUpdate for the next update.  An
+	/// update outside the overlap window takes it first; for one inside, the device's takeReadsForRender
+	/// takes it at the sync point.
+	void takeReadsForUpdate( void );
+	/// The lock an update inside the overlap window holds against the tick's findParticleSystem.  The
+	/// device takes it before the window opens, so no tick can look a system up between the opening
+	/// and the update, and lets it go once the update is done.
+	std::unique_lock<std::recursive_mutex> holdForWindowUpdate( void );
 
 	virtual Int getOnScreenParticleCount( void ) = 0;   ///< returns the number of particles on screen
   virtual void setOnScreenParticleCount(int count);
@@ -1157,6 +1236,7 @@ protected:
 	UnsignedInt m_particleSystemCount;
 	Int m_onScreenParticleCount;                ///< number of particles displayed on screen per frame
 	UnsignedInt m_lastLogicFrameUpdate;
+	RGBColor m_smokeTint;									///< setSmokeTint's; client-only, never xfered
 	UnsignedInt m_particleFrame;		///< getParticleFrame; client-only, never xfered
 	Int m_localPlayerIndex;	///<used to tell particle systems which particles can be skipped due to player shroud status
 	std::vector<ParticleSystem *> m_independentUpdates;	///< this update's systems whose particles go to the job pool; kept so it does not reallocate

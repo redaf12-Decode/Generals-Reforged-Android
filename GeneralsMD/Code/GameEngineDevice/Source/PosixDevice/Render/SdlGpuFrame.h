@@ -37,6 +37,7 @@
 
 #include "Platform/RenderTypes.h"
 #include "Platform/WaterFftSpectrum.h"
+#include "Platform/WaterCleanPrecompute.h"
 
 #include <stdint.h>
 #include <string>
@@ -146,6 +147,11 @@ public:
 	static SdlGpuFrame * Create(RenderWindow window, unsigned int width, unsigned int height, std::string & error);
 	~SdlGpuFrame();
 
+	/// Whether the last device made has Vulkan's samplerAnisotropy.  Some Mali drivers lack it, and SDL
+	/// refuses such a GPU outright unless the device is asked for without it; the samplers then filter
+	/// linearly where the game asked for anisotropy.
+	static bool Anisotropy_Supported();
+
 	/// A failed flush or allocation retains the old attachments and dimensions.
 	/// Recording/submission failures still have Flush's batch-consumption semantics.
 	enum ResizeFailure { RESIZE_NONE, RESIZE_INVALID_SIZE, RESIZE_FLUSH_FAILED, RESIZE_ALLOCATION_FAILED };
@@ -243,6 +249,11 @@ public:
 	bool Configure_Presentation(bool vsync);
 	bool Presentation_Ready() const { return Window == NULL || PresentationKnown; }
 	bool Using_VSync() const { return Window != NULL && VSync; }
+	/// Android's lifecycle (SdlGameEngine): an app in the background has no surface to show on, so the
+	/// window is let go of at once, and the first Present after the app comes back claims it again, which
+	/// has SDL make a swapchain on the new surface.  Presents between show nothing (not_shown).  Nothing
+	/// calls it off Android, where the window stays claimed from Create to the end.
+	static void Set_Window_Suspended(bool suspended);
 
 	/// PERF1's timing aid (PosixDevice9's ZH_GPU_TIMING): with Serialize_Submits, every submit waits for
 	/// its fence, so the waits add up to the GPU's time for the work (CPU and GPU no longer overlap, so a
@@ -303,7 +314,13 @@ public:
 	SDL_GPUTexture * Ready_Scene_Depth(const SdlTarget &source, uint64_t &serial) const;
 	/// Lazy, GPU-only Phillips spectrum/IFFT. Previous draws finish recording before maps change;
 	/// repeated paused times reuse the same field. Failure leaves the analytic water fallback usable.
-	bool Prepare_Ocean(float time, unsigned resolution = WaterFftSpectrum::Resolution);
+	bool Prepare_Ocean(float time, unsigned resolution = WaterFftSpectrum::Resolution, bool clean = false);
+	bool Ocean_Is_Clean() const;
+    bool Prepare_Clean_Water(const WaterCleanPrecompute::Atlas &atlas);
+    void Clear_Clean_Water();
+    SDL_GPUTexture *Clean_Water_Texture() const {return CleanWaterTexture;}
+    SDL_GPUSampler *Clean_Water_Sampler() const {return CleanWaterSampler;}
+
 	WaterFftSpectrum::Configuration Ocean_Configuration() const;
 	void Fail_Next_Ocean_Rebuild_For_Test() { FailNextOceanRebuild = true; }
 	uint64_t Water_Colour_Captures() const { return WaterColourCaptures; }
@@ -377,6 +394,9 @@ private:
 
 	SDL_GPUDevice * GpuDevice;
 	SDL_Window * Window;				///< C2's, claimed; null for an offscreen frame
+	bool WindowClaimed;			///< Window is claimed for GpuDevice now: false only while Set_Window_Suspended holds it
+	/// Lets go of Window while suspended, claims it back once not; true when Present may acquire from it.
+	bool Hold_Window();
 	bool VSync;					///< last confirmed swapchain mode; SDL claims a window with VSYNC
 	bool PresentationKnown;		///< a failed backend change must be retried, never treated as a cache hit
 	SDL_GPUTexture * BackBuffer;
@@ -408,6 +428,11 @@ private:
 	SDL_GPUShader *SceneDepthVertex = NULL, *SceneDepthPixel = NULL;
 	SDL_GPUGraphicsPipeline *SceneDepthPipeline = NULL;
 	SDL_GPUSampler *SceneDepthSampler = NULL;
+    struct CleanWaterEntry {uint64_t revision;SDL_GPUTexture *texture;};
+    std::vector<CleanWaterEntry> CleanWaterEntries;
+    std::vector<uint64_t> CleanWaterFailed;
+    SDL_GPUTexture *CleanWaterTexture=nullptr;
+    SDL_GPUSampler *CleanWaterSampler=nullptr;
 	struct OceanResources;
 	OceanResources *Ocean = NULL;
 	bool OceanFailed = false, OceanReady = false;
@@ -415,8 +440,9 @@ private:
 	uint64_t OceanUpdates = 0;
 	uint64_t OceanPrepareFrame = UINT64_MAX;
 	unsigned OceanFailedResolution = 0, OceanRequestedResolution = 0;
+	bool OceanRequestedClean = false;
 	bool FailNextOceanRebuild = false;
-	bool Create_Ocean(WaterFftSpectrum::Configuration configuration);
+	bool Create_Ocean(WaterFftSpectrum::Configuration configuration, bool clean);
 	void Release_Ocean();
 	bool Fail_Ocean(const char *reason);
 
@@ -502,5 +528,8 @@ private:
 
 /// Whether the three ramps are D3D9's identity, value i as i * 257, which Present takes as a blit.
 bool Sdl_Gamma_Is_Identity(const uint16_t (*ramp)[256]);
+
+/// SdlGpuFrame::Set_Window_Suspended under a plain name, for SdlGameEngine.cpp, which declares it itself.
+void SdlGpuFrame_SetWindowSuspended(bool suspended);
 
 #endif // SDLGPUFRAME_H

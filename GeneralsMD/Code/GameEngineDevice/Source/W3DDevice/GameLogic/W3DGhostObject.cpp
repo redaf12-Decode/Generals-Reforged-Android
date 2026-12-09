@@ -192,6 +192,29 @@ void W3DRenderObjectSnapshot::crc( Xfer *xfer )
 
 }  // end crc
 
+// The Cold Fusion Reactor's rod glow keeps its HLod on a level that still carries the glow bone
+// (see setControlRodGlow in W3DModelDraw.cpp). A live ghost snapshot keeps that offset via Clone(),
+// while loading a save builds a fresh HLod and only restores each sub-object's hidden bit.
+static void restoreRequiredLodBone( RenderObjClass *robj )
+{
+	if( !robj || robj->Class_ID() != RenderObjClass::CLASSID_HLOD )
+		return;
+	HLodClass *hlod = static_cast<HLodClass *>( robj );
+	if( hlod->Get_LOD_Count() <= 1 )
+		return;
+	const char *name = hlod->Get_Name();
+	if( !name || strncasecmp( name, "abpwrplant", 10 ) != 0 )
+		return;
+	const HTreeClass *tree = hlod->Get_HTree();
+	if( !tree )
+		return;
+	int glowBone = tree->Get_Bone_Index( "POWER GLOW01" );
+	if( !glowBone )
+		glowBone = tree->Get_Bone_Index( "POWER GLOW01D" );
+	if( glowBone )
+		hlod->Sync_Required_LOD_Bone_Visibility( glowBone );
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Xfer method
 	* Version Info:
@@ -302,6 +325,9 @@ void W3DRenderObjectSnapshot::xfer( Xfer *xfer )
 
 	}  // end for, i
 
+	if( xfer->getXferMode() == XFER_LOAD )
+		restoreRequiredLodBone( m_robj );
+
 	// tell W3D that the transforms for our sub objects are all OK cause we've done them ourselves
 	m_robj->Set_Sub_Object_Transforms_Dirty( FALSE );
 
@@ -370,6 +396,10 @@ void W3DGhostObject::snapShot(int playerIndex)
 	Drawable *draw=m_parentObject->getDrawable();
 	if (draw->isDrawableEffectivelyHidden())
 		return;	//don't bother to snapshot things which nobody can see.
+	// nor a building the logic has just hidden that is still fading into its cloak's glass: the look,
+	// never the client's fade, decides, so the ghost is the one the old snap gave
+	if (draw->getStealthLook() == STEALTHLOOK_INVISIBLE)
+		return;
 	
 	W3DRenderObjectSnapshot *snap=m_parentSnapshots[playerIndex],*prevSnap=NULL;
 

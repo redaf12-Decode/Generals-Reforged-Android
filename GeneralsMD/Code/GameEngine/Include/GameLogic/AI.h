@@ -196,7 +196,7 @@ enum AISkillLevel
 #define AI_RATING_EASY		800.0f
 #define AI_RATING_MEDIUM	1300.0f
 #define AI_RATING_HARD		1800.0f
-/** The lobby's four levels above Hard (AILevelAboveHardRating); Brutal is also the Lane War bot's fourth anchor. */
+/** The lobby's four levels above Hard (AILevelAboveHardRating); Brutal is also the Direct Strike bot's fourth anchor. */
 #define AI_RATING_BRUTAL	2200.0f
 #define AI_RATING_VICIOUS	2600.0f
 #define AI_RATING_SAVAGE	3400.0f
@@ -311,6 +311,16 @@ enum AIPersonality
 	* ("GUI:AIPersona<Name>"), and the reverse; AIPERSONA_NORMAL for a name it does not know. */
 const char *aiPersonalityName( AIPersonality persona );
 AIPersonality aiPersonalityFromName( const char *name );
+
+/** The personality the lobby list shows for this one.  The list offers Normal, Rusher, Turtle,
+	* Economist, Infantry, Sneaky and Random, the five that play apart from Normal without losing to it
+	* (2026-11-28, 40 games each at 1800 Elo); the others still play as themselves from an old replay,
+	* save or -aipersona, and a lobby shows them as the nearest one it offers. */
+AIPersonality aiPersonalityOffered( AIPersonality persona );
+
+/** What a Random seat plays: one of the five offered personalities for a roll of 0..99, by the lean
+	* of its general (an AIGeneral; out of range is AIGENERAL_NONE, all five alike). */
+AIPersonality aiRandomPersona( Int general, Int roll );
 
 //-------------------------------------------------------------------------------------------------
 /** One rung of the ladder.  Every new AI behaviour adds a field here rather than a
@@ -539,6 +549,10 @@ Real aiTargetKillRate( Real value, Real framesToKill, Real gap, Real speed );
 	* the higher rate, then the nearer, then the lower ObjectID. */
 Bool aiTargetBeats( const AITargetRating &a, const AITargetRating &b );
 
+/// a long gun's first pick, the nearest enemy a laser paints (AI.cpp); NULL for any other shooter
+Object *aiPickPaintedTarget( const Object *me, const Coord3D *center, Real range, PartitionFilter **filters,
+														 PartitionFilter **moreFilters, const AttackPriorityInfo *info );
+
 /** One pairing as 0..1, money for money: 0.5 an even trade, 1 when my side kills sixteen times
 	* faster for its price (or cannot be hurt back), 0 when it cannot hurt the other side. */
 Real aiMatchupScore( Real myFramesToKill, Real theirFramesToKill, Real myCost, Real theirCost );
@@ -760,6 +774,15 @@ static const Int AI_ARMY_PER_DEFENSE = 3;
 static const Int AI_DEFENSE_PACE_SECONDS = 30;
 Int aiDefenseAllowance( Int army, UnsignedInt frame );
 
+/** The share of a spare superweapon's price a Hard-row computer's bank has to hold before it asks for one:
+	* the whole price at Hard and every rating under it, less past Hard (AIPlayer.cpp, SUPERWEAPON_SPARE_BANK). */
+Real aiSuperweaponSpareShare( Real rating );
+/** The most superweapons a computer at this rating keeps standing (AIPlayer.cpp, SUPERWEAPON_MOST_STANDING). */
+Int aiSuperweaponMostStanding( Real rating );
+/** Whether the next spare superweapon is due on the rating's clock, with this many standing, whatever the
+	* bank holds (SUPERWEAPON_SPARE_SECONDS). */
+Bool aiSpareSuperweaponDue( Real rating, Int standing, UnsignedInt frame );
+
 /** Which of the base defences a dozer can build goes up next, as an index into the candidates: the
 	* one with the fewest standing, so a side's guns come as a mix rather than a row of whatever button
 	* sits first.  A defence with no gun or spawn of its own (an empty bunker, a speaker tower) counts
@@ -820,6 +843,11 @@ static const Int AI_CHOKE_SLACK_PERCENT = 115;
 static const Int AI_CHOKE_BAND = 4 * AI_GROUND_STEP;
 Int aiFindChoke( const UnsignedShort *fromBase, const UnsignedShort *fromThreat, Int width, Int cells, Int routeLength,
 								 Int minDistance, Int maxDistance, Int *roadCells );
+/** aiFindChoke over the amongCount cells listed in among, in rising order.  The same answer as over every
+	* cell when the list holds every cell whose fromBase lies between minDistance and maxDistance, since no
+	* other cell can be on the road there; among NULL means every cell up to amongCount. */
+Int aiFindChokeAmong( const UnsignedShort *fromBase, const UnsignedShort *fromThreat, Int width, const Int *among, Int amongCount,
+											Int routeLength, Int minDistance, Int maxDistance, Int *roadCells );
 
 static const Int AI_SUPPORT_DEFENSE_WEIGHT = 3;
 Int aiPickBaseDefense( const Int *standing, const Bool *armed, Int count );
@@ -1023,8 +1051,11 @@ void aiPostTeamRequest( Player *from, AITeamRequestKind kind, Int enemy, const C
 /** The enemy of this player's who owns what stands nearest pos, -1 for none within reach. */
 Int aiEnemyNear( const Player *of, const Coord3D *pos );
 /** The nearest of this player's own buildings that mends this unit, a repair pad for a vehicle, an
-	* airfield for an aircraft, a heal pad for infantry, or NULL.  A unit at full health has none. */
-Object *aiFindMender( Player *player, Object *unit, CommandSourceType cmdSource );
+	* airfield for an aircraft, a heal pad for infantry, or NULL.  A unit at full health has none.  With
+	* auras, also a building that mends what stands round it (aiMendRadius) and a tunnel it can ride. */
+Object *aiFindMender( Player *player, Object *unit, CommandSourceType cmdSource, Bool auras = FALSE );
+/** How far this finished building mends the units round it, 0 for none. */
+Real aiMendRadius( const Object *building );
 /** The building within radius of center a soldier goes for next, or NULL: the one nearest center that
 	* is not in tried, that a player's order may enter, and that has a seat left after the owner's other
 	* men walking to it.  A building its owner has neither in sight nor remembers is left out, so nothing
@@ -1070,13 +1101,18 @@ struct AIPurchaseQueue
 	AIPurchaseQueue() : m_key( NONE ), m_cost( 0 ), m_score( 0 ), m_since( 0 ), m_seen( 0 ), m_held( 0 ),
 											m_lapsedKey( NONE ), m_lapsedUntil( 0 ) {}
 
-	Lapse expire( UnsignedInt frame );
+	Lapse expire( UnsignedInt frame );		///< with AI_PURCHASE_HOLD_FRAMES
+	Lapse expire( UnsignedInt frame, UnsignedInt holdFrames );
 	Verdict ask( Int key, Int cost, Int score, Bool startable, Int money, Int hoardAt, UnsignedInt frame );
 	void bought( Int key ) { if( key == m_key ) m_key = NONE; }
 };
 
 #define AI_PURCHASE_STALE_FRAMES ((UnsignedInt)(20 * LOGICFRAMES_PER_GAME_SECOND))
 #define AI_PURCHASE_HOLD_FRAMES ((UnsignedInt)(40 * LOGICFRAMES_PER_GAME_SECOND))
+/** How long a reservation of this price is held at this income (per game second): AI_PURCHASE_HOLD_FRAMES, or half
+	* again the time the income takes to earn the price when that is longer, up to three times as long.  A 5,000
+	* silo at 120 a second timed out at 4,885, 4,765 and 4,960 in the bank, six times in a row on the turtle bench. */
+UnsignedInt aiPurchaseHoldFrames( Int cost, Real incomePerSecond );
 
 /** How long a stretch of income is measured over before the rate is taken again. */
 #define AI_INCOME_WINDOW_FRAMES ((UnsignedInt)(30 * LOGICFRAMES_PER_GAME_SECOND))
@@ -2020,7 +2056,7 @@ public:
 	void groupAttackTeam( const Team *team, Int maxShotsToFire, CommandSourceType cmdSource );							///< attack the given team
 	void groupAttackPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );						///< attack given spot
 	void groupAttackMoveToPosition( const Coord3D *pos, Int maxShotsToFire, CommandSourceType cmdSource );	///< Attack move to the location
-	void groupLaneMarch( Real dx, Int maxShotsToFire, CommandSourceType cmdSource );	///< Lane War wave: one formation, each member attack-moving dx along x on its own y
+	void groupLaneMarch( Real dx, Int maxShotsToFire, CommandSourceType cmdSource );	///< Direct Strike wave: one formation, each member attack-moving dx along x on its own y
 	void groupHunt( CommandSourceType cmdSource );														///< begin "seek and destroy"
 	void groupRepair( Object *obj, CommandSourceType cmdSource );						///< repair the given object
 	void groupResumeConstruction( Object *obj, CommandSourceType cmdSource );	///< resume construction on the object

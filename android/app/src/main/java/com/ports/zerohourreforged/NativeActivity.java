@@ -820,6 +820,24 @@ public class NativeActivity extends GeneralsSdlActivity {
     }
 
     /**
+     * Called from native code (SdlGameEngine.cpp) when a network match enters or leaves the
+     * background. A foreground service in this process keeps the match answering its peers while
+     * another app is in front; see {@link MatchKeepAliveService}.
+     */
+    public void setMatchKeepAlive(boolean on) {
+        Intent service = new Intent(this, MatchKeepAliveService.class);
+        try {
+            if (on) {
+                startForegroundService(service);
+            } else {
+                startService(service.setAction(MatchKeepAliveService.ACTION_STOP));
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "match keep-alive " + (on ? "on" : "off") + " refused", e);
+        }
+    }
+
+    /**
      * The surface changed. SDL's callback (registered first) has just asked the native thread to
      * resume, which is right - a surface must be drawn into - unless an audio interruption is in
      * progress, in which case the pause is re-applied so a resize cannot restart the sound.

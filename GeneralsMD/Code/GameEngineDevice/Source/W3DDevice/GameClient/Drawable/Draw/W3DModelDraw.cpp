@@ -55,6 +55,8 @@
 #include "GameClient/Shadow.h"
 #include "GameClient/TankSkin.h"
 #include "GameNetwork/GameInfo.h"
+#include "GameLogic/ApocalypseDirector.h"
+#include "GameLogic/DayNightCycle.h"
 #include "GameLogic/GameLogic.h"		// for real-time frame
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/PartitionManager.h"
@@ -75,12 +77,17 @@
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "W3DDevice/GameClient/W3DTerrainTracks.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
+#include "W3DDevice/GameClient/W3DPropBuffer.h"
+#include "W3DDevice/GameClient/FireLights.h"
+#include "WW3D2/camera.h"
+#include "WW3D2/pointgr.h"
 #include "WW3D2/hanim.h"
 #include "WW3D2/hlod.h"
 #include "WW3D2/htree.h"
 #include "WW3D2/rendobj.h"
 #include "WW3D2/mesh.h"
 #include "WW3D2/meshmdl.h"
+#include "WW3D2/ww3d.h"
 #include "WW3D2/dx11runtime.h"
 #include "Platform/RenderLighting.h"
 #include "WW3D2/ffshader.h"
@@ -95,6 +102,21 @@
 static std::vector<W3DModelDraw*> s_headlightQueue;
 static UnsignedInt s_headlightPass = 1;
 static Bool s_headlightDrawn = FALSE;
+
+/// The night lights (FireLights.h's NightLights) the drawables put up while being drawn, and those of
+/// the last pass that drew, which pickNightLights reads: by value, so a drawable gone since leaves
+/// nothing behind.  And the lamp cards the last pick found in view.
+static std::vector<NightLights::Light> s_nightLit;
+static std::vector<NightLights::Light> s_nightShown;
+static std::vector<NightLights::Light> s_nightGlows;
+static Bool s_nightDrawn = FALSE;
+static Bool nightLightOf(RenderObjClass* robj, const Drawable* draw, const ModelConditionInfo* state, NightLights::Light& light);
+
+/// Models whose skin lights cards at night (TankSkin_nightGlow), kept like the headlights: the cards
+/// ride bones that the animation and the smooth motion move on every pass, drawn or not, so
+/// pickNightLights reads their bones every pass and a drawing pass prunes what it did not draw.
+static std::vector<W3DModelDraw*> s_skinGlowQueue;
+static UnsignedInt s_skinGlowPass = 1;
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -421,8 +443,34 @@ W3DAnimationInfo::~W3DAnimationInfo()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** ZHR_NIGHT_PRELOAD=0 in the environment leaves the NIGHT states out of the load, for the before half of
+	a measurement of what loading them costs and what the first nightfall reads from disk without them */
+static Bool nightPreloadOff( void )
+{
+	static Int s_off = -1;
+	if( s_off < 0 )
+	{
+		const char *e = getenv( "ZHR_NIGHT_PRELOAD" );
+		s_off = ( e != NULL && e[0] == '0' ) ? 1 : 0;
+		if( s_off )
+			DEBUG_LOG(( "ZHR_NIGHT_PRELOAD=0: NIGHT model states are not preloaded\n" ));
+	}
+	return s_off != 0;
+}
+
+//-------------------------------------------------------------------------------------------------
 void ModelConditionInfo::preloadAssets( TimeOfDay timeOfDay, Real scale )
 {
+	if( nightPreloadOff() && !m_conditionsYesVec.empty() )
+	{
+		Bool nightOnly = TRUE;
+		for( std::vector<ModelConditionFlags>::const_iterator it = m_conditionsYesVec.begin(); it != m_conditionsYesVec.end(); ++it )
+			if( !it->test( MODELCONDITION_NIGHT ) )
+				nightOnly = FALSE;
+		if( nightOnly )
+			return;
+	}
+
 	// load this asset
 	if( m_modelName.isEmpty() == FALSE )
 	{
@@ -1828,6 +1876,8 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_hasHeadlights = false;
 	m_headlightQueued = false;
 	m_headlightPass = 0;
+	m_skinGlowQueued = false;
+	m_skinGlowPass = 0;
 	m_pauseAnimation = false;
 	m_curState = NULL;
 	forgetProjectileShown();
@@ -1839,6 +1889,8 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_shadowEnabled = TRUE;
 	m_hasModelShadow = FALSE;
 	m_terrainDecal = NULL;
+	m_terrainDecalSizeX = 0.0f;
+	m_terrainDecalSizeY = 0.0f;
 	m_trackRenderObject = NULL;
 	m_whichAnimInCurState = -1;
 	m_nextState = NULL;
@@ -1855,6 +1907,13 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_groundMotionAngle = 0.0f;
 	m_groundMotionFrame = 0;
 	memset(&m_quad, 0, sizeof(m_quad));
+	m_ragdoll = NULL;
+	m_ragdollRefused = FALSE;
+	m_ragdollDying = FALSE;
+	m_ragdollSaved = NULL;
+	m_ragdollWanted =getDrawable() != NULL && W3DRagdoll::wants(getDrawable()->getTemplate());
+	if (m_ragdollWanted)
+		getDrawable()->setTakesImpacts();
 
 	ModelConditionFlags emptyFlags;
 	const ModelConditionInfo* info = findBestInfo(emptyFlags);
@@ -1908,8 +1967,16 @@ void W3DModelDraw::buildRenderObjects( Bool madeInTick )
 												TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT,
 												TheGlobalData->m_weather == WEATHER_SNOWY);
 		// ponytail: loads every map object's night and snow models once; validate per object override if memory bites
-		if (loadingMap)
+		if (loadingMap && !nightPreloadOff())
 			getW3DModelDrawModuleData()->validateStuffForTimeAndWeather(getDrawable(), TRUE, TRUE);
+		else if (loadingMap)
+			getW3DModelDrawModuleData()->validateStuffForTimeAndWeather(getDrawable(),
+												TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT, TRUE);
+		// under the day and night cycle or Apocalypse every object's lights turn at dusk, so its night
+		// states load here, with the day's, and not on the first bone query or dusk flip in a match
+		else if ((DayNight_isOn() || (TheApocalypseDirector != NULL && TheApocalypseDirector->isActive())) && !nightPreloadOff())
+			getW3DModelDrawModuleData()->validateStuffForTimeAndWeather(getDrawable(), TRUE,
+												TheGlobalData->m_weather == WEATHER_SNOWY);
 	}
 
 	ModelConditionFlags emptyFlags;
@@ -1935,6 +2002,12 @@ W3DModelDraw::~W3DModelDraw(void)
 		if (it != s_headlightQueue.end())
 			s_headlightQueue.erase(it);
 	}
+	if (m_skinGlowQueued)
+	{
+		std::vector<W3DModelDraw*>::iterator it = std::find(s_skinGlowQueue.begin(), s_skinGlowQueue.end(), this);
+		if (it != s_skinGlowQueue.end())
+			s_skinGlowQueue.erase(it);
+	}
 
 	if (m_trackRenderObject && TheTerrainTracksRenderObjClassSystem)
 	{	
@@ -1942,6 +2015,10 @@ W3DModelDraw::~W3DModelDraw(void)
 		m_trackRenderObject = NULL;
 	}
 
+	delete m_ragdoll;
+	m_ragdoll = NULL;
+	delete m_ragdollSaved;
+	m_ragdollSaved = NULL;
 	nukeCurrentRender(NULL);
 }
 
@@ -2240,6 +2317,12 @@ void W3DModelDraw::setShadowsEnabled(Bool enable)
 	m_shadowEnabled = enable;
 }
 
+void W3DModelDraw::holdShadowOff(void)
+{
+	if (m_shadow)
+		m_shadow->enableShadowRender(FALSE);
+}
+
 /**collect some stats about the rendering cost of this draw module */
 #if defined(_DEBUG) || defined(_INTERNAL)	
 void W3DModelDraw::getRenderCost(RenderCost & rc) const
@@ -2512,6 +2595,9 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 		m_renderObject->Set_Transform(mtx);
 	}
 
+	if (m_ragdollWanted)
+		updateRagdoll();
+
 	handleClientTurretPositioning();
 	recalcBonesForClientParticleSystems();
   
@@ -2576,6 +2662,92 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 			}
 		}
 	}
+
+	// What lights up at night throws light round it (pickNightLights), on the same terms: the NIGHT
+	// condition both a night map and the day and night cycle set, the Direct3D 11 frame, not Classic.
+	// A drawable's modules draw one after the other, so its second one finds its first's light last.
+	s_nightDrawn = TRUE;
+	// The cap keeps the list bounded should no frame pick it up.
+	if (m_renderObject && !m_renderObject->Is_Hidden() && getDrawable()->getModelConditionFlags().test(MODELCONDITION_NIGHT)
+		&& s_nightLit.size() < 4096 && RenderLighting::LightsPerPixel() && !TheGlobalData->m_classicGraphics)
+	{
+		const UnsignedInt id = (UnsignedInt)getDrawable()->getID();
+		NightLights::Light light;
+		if ((s_nightLit.empty() || s_nightLit.back().id != id)
+			&& nightLightOf(m_renderObject, getDrawable(), m_curState, light))
+		{
+			light.id = id;
+			s_nightLit.push_back(light);
+		}
+		// An enemy's stealthed unit is still drawn while it fades out, its look already INVISIBLE, and
+		// a lit lens there would give it away.  The owner and his allies see their own stealthed hero
+		// (VISIBLE_FRIENDLY) and keep its lights: the heroes stand in stealth whenever they are idle.
+		if (m_skin != 0 && TankSkin_nightGlowCount(m_skin) > 0 && !getDrawable()->isObjectDeadForDraw()
+			&& getDrawable()->getStealthLook() != STEALTHLOOK_INVISIBLE)
+		{
+			m_skinGlowPass = s_skinGlowPass;
+			if (!m_skinGlowQueued)
+			{
+				m_skinGlowQueued = true;
+				s_skinGlowQueue.push_back(this);
+			}
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::reactToImpact( const Coord3D &pos, Real radius, const Coord3D *source, DamageType damageType )
+{
+	if (!m_ragdollWanted || radius < 0.0f)
+		return;		// below zero: a kill with no point of impact (poison, a nuke's blast), which pushes no body
+	m_ragdollImpact.pos = pos;
+	m_ragdollImpact.radius = radius;
+	m_ragdollImpact.hasSource = source != NULL;
+	if (source)
+		m_ragdollImpact.source = *source;
+	m_ragdollImpact.valid = TRUE;
+	m_ragdollImpact.syncTime = WW3D::Get_Sync_Time();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The Ragdoll option, every draw of an infantry model once the drawable's transform is on it.  It goes
+	by the flags this module last applied, never the object, which the tick may be writing beside the
+	render.  Not by the state those flags chose: the retail paratrooper's and rappeller's states list
+	PARACHUTING DYING, FREEFALL DYING and RAPPELLING DYING among their aliases, so every Ranger under
+	a chute went limp alive and lay on the ground as a body once he landed.  The option is asked only
+	before a ragdoll starts, so one switched off mid-match lies down as it was going to. */
+void W3DModelDraw::updateRagdoll()
+{
+	if (m_renderObject == NULL || m_ragdollRefused)
+		return;
+	if (m_ragdoll == NULL)
+	{
+		if (!W3DRagdoll::enabled() || !m_ragdollDying)
+			return;
+		m_ragdoll = W3DRagdoll::create(m_renderObject, m_ragdollImpact, getDrawable()->getTemplate());
+		// a loaded save's body lies where it lay, not where the death clip's first frame stands
+		if (m_ragdoll != NULL && m_ragdollSaved != NULL)
+			m_ragdoll->restorePose(*m_ragdollSaved);
+		delete m_ragdollSaved;
+		m_ragdollSaved = NULL;
+		if (m_ragdoll == NULL)
+		{
+			m_ragdollRefused = TRUE;
+			return;
+		}
+	}
+	if (!m_ragdoll->update(m_renderObject))
+		dropRagdoll();
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::dropRagdoll()
+{
+	if (m_ragdoll == NULL)
+		return;
+	delete m_ragdoll;
+	m_ragdoll = NULL;
+	m_ragdollRefused = TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3102,6 +3274,49 @@ void ModelConditionInfo::WeaponBarrelInfo::setMuzzleFlashHidden(RenderObjClass *
 }
 
 //-------------------------------------------------------------------------------------------------
+// The Cold Fusion Reactor glow belongs to the control-rod animation. The HD meshes at distant
+// LODs can have shortened names, but share the retail glow bone. The Superweapon General's
+// extra glow plane has its own bone, attached directly to the root on the damaged model.
+static void setControlRodGlow(RenderObjClass& model, const ModelConditionFlags& conditions)
+{
+	const HTreeClass* tree = model.Get_HTree();
+	if (!tree)
+		return;
+
+	int glowBone = tree->Get_Bone_Index("POWER GLOW01");
+	if (!glowBone)
+		glowBone = tree->Get_Bone_Index("POWER GLOW01D");
+	if (!glowBone)
+		return;
+
+	const int planeBone = tree->Get_Bone_Index("PLANE01");
+	const bool hide = !conditions.test(MODELCONDITION_POWER_PLANT_UPGRADING)
+		&& !conditions.test(MODELCONDITION_POWER_PLANT_UPGRADED);
+	// Some HD rod attachments omit the glow mesh from their most distant level.
+	if (model.Class_ID() == RenderObjClass::CLASSID_HLOD && model.Get_LOD_Count() > 1)
+		static_cast<HLodClass&>(model).Set_Required_LOD_Bone(hide ? 0 : glowBone);
+	const int count = model.Get_Num_Sub_Objects();
+	for (int i = 0; i < count; ++i)
+	{
+		const int bone = model.Get_Sub_Object_Bone_Index(0, i);
+		if (bone != 0 && (bone == glowBone || bone == planeBone))
+		{
+			RenderObjClass* part = model.Get_Sub_Object(i);
+			part->Set_Hidden(hide);
+			part->Release_Ref();
+		}
+	}
+}
+
+void W3DModelDraw::applyConditionStateSubObjects(const ModelConditionInfo& state)
+{
+	if (m_renderObject && getDrawable()->isKindOf(KINDOF_FS_POWER)
+		&& state.m_modelName.startsWith("abpwrplant"))
+		setControlRodGlow(*m_renderObject, getDrawable()->getModelConditionFlags());	// the drawable's flags, not the state's: an alias or a transition carries other bits
+	doHideShowSubObjs(&state.m_hideShowVec);
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DModelDraw::doHideShowSubObjs(const std::vector<ModelConditionInfo::HideShowSubObjInfo>* vec)
 {
 	// a state's own hide/show can take in the projectile parts, so they are shown again after it
@@ -3551,12 +3766,18 @@ void W3DModelDraw::setTerrainDecal(TerrainDecalType type)
 	if (m_terrainDecal)
 	{	m_terrainDecal->enableShadowInvisible(m_fullyObscuredByShroud);
 		m_terrainDecal->enableShadowRender(m_shadowEnabled);
+		// a model state change rebuilds the decal at the template's size; the size asked for stays.
+		// HordeUpdate used to hand it over again every frame to win that back (its "weak solution")
+		if (m_terrainDecalSizeX > 0.0f)
+			m_terrainDecal->setSize(m_terrainDecalSizeX, m_terrainDecalSizeY);
 	}
 }
 
 //-------------------------------------------------------------------------------------------------
 void W3DModelDraw::setTerrainDecalSize(Real x, Real y)
 {
+	m_terrainDecalSizeX = x;
+	m_terrainDecalSizeY = y;
 	if (m_terrainDecal)
 	{
 		m_terrainDecal->setSize(x,y);
@@ -3647,19 +3868,20 @@ void W3DModelDraw::hideAllHeadlights(Bool hide)
 	* the beam starts at the mesh's pivot and runs along whichever of its own axes reaches furthest
 	* from it, +Y on 84 of the 95 beams in W3DZH.big and +X on the Avenger and the train.  The origin
 	* is the middle of the mesh across that axis, so a mesh holding both lamps puts one light between
-	* them.  Several meshes are averaged into one light.  FALSE when no beam is showing. */
-Bool W3DModelDraw::headlightBeam(Vector3& origin, Vector3& direction, Real& reach) const
+	* them.  Several meshes are averaged into one light.  FALSE when no beam is showing.  The
+	* searchlight's SEARCHLIGHTBEAM is read the same way (beamOf). */
+static Bool beamOf(RenderObjClass* robj, const char* name, Vector3& origin, Vector3& direction, Real& reach)
 {
 	origin.Set(0.0f, 0.0f, 0.0f);
 	direction.Set(0.0f, 0.0f, 0.0f);
 	reach = 0.0f;
-	if (m_renderObject == NULL)
+	if (robj == NULL)
 		return FALSE;
 	Int beams = 0;
-	for (Int subObj = 0; subObj < m_renderObject->Get_Num_Sub_Objects(); subObj++)
+	for (Int subObj = 0; subObj < robj->Get_Num_Sub_Objects(); subObj++)
 	{
-		RenderObjClass* test = m_renderObject->Get_Sub_Object(subObj);
-		if (!test->Is_Hidden() && strstr(test->Get_Name(), "HEADLIGHT"))
+		RenderObjClass* test = robj->Get_Sub_Object(subObj);
+		if (!test->Is_Hidden() && strstr(test->Get_Name(), name))
 		{
 			AABoxClass box;
 			test->Get_Obj_Space_Bounding_Box(box);
@@ -3698,6 +3920,246 @@ Bool W3DModelDraw::headlightBeam(Vector3& origin, Vector3& direction, Real& reac
 	origin /= (Real)beams;
 	direction.Normalize();
 	return TRUE;
+}
+
+Bool W3DModelDraw::headlightBeam(Vector3& origin, Vector3& direction, Real& reach) const
+{
+	return beamOf(m_renderObject, "HEADLIGHT", origin, direction, reach);
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A lamp's or a searchlight's light out of its render object, whichever made it (a drawable or a prop). */
+static Bool nightLampOf(RenderObjClass* robj, Int kind, NightLights::Light& light)
+{
+	if (kind == NightLights::LAMP)
+	{
+		AABoxClass box = robj->Get_Bounding_Box();
+		light = NightLights::lamp(box.Center.X, box.Center.Y, box.Center.Z + box.Extent.Z, 2.0f * box.Extent.Z);
+		return TRUE;
+	}
+	if (kind != NightLights::SPOT || TheTerrainRenderObject == NULL)
+		return FALSE;
+	// the pool where the beam comes down, on the ground under the beam's far end
+	Vector3 origin, direction;
+	Real reach;
+	if (!beamOf(robj, "SEARCHLIGHTBEAM", origin, direction, reach))
+		return FALSE;
+	const Vector3 end = origin + direction * reach;
+	light = NightLights::spot(end.X, end.Y, TheTerrainRenderObject->getDrawHeight(end.X, end.Y), origin.X, origin.Y, origin.Z);
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** What this model lights at night, if anything: a lamp or a searchlight by its model, or a structure
+	whose lit-window night model is showing.  A structure's light needs its object alive and built. */
+static Bool nightLightOf(RenderObjClass* robj, const Drawable* draw, const ModelConditionInfo* state, NightLights::Light& light)
+{
+	// a lamp post knocked over keeps its model for twenty seconds on the ground
+	if (state == NULL || draw->isObjectDeadForDraw())
+		return FALSE;
+	const char* model = state->m_modelName.str();
+	const Int kind = NightLights::kindOfModel(model);
+	if (kind != NightLights::NONE)
+		return nightLampOf(robj, kind, light);
+	if (!draw->isKindOf(KINDOF_STRUCTURE) || !NightLights::isLitNightModel(model))
+		return FALSE;
+	const ModelConditionFlags& flags = draw->getModelConditionFlags();
+	if (flags.test(MODELCONDITION_PARTIALLY_CONSTRUCTED) || flags.test(MODELCONDITION_RUBBLE))
+		return FALSE;
+	AABoxClass box = robj->Get_Bounding_Box();
+	light = NightLights::building(box.Center.X, box.Center.Y, box.Center.Z - box.Extent.Z,
+		box.Extent.X, box.Extent.Y, 2.0f * box.Extent.Z);
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A skin's night glows (TankSkin_nightGlow) on this frame's bones, as cards only: a lens or a line on
+	a soldier lights nothing round it, so none takes a light slot.  A glow sits on its bone, the name as
+	written or with its '_' read as spaces (an INI token cannot hold "AIHERO1 HEAD"), moved along the
+	bone's own axes; a glow whose bone the model lacks stays dark.  After the lamps, so a skinned army
+	never pushes a street's cards out of MAX_GLOWS. */
+// ponytail: two bone lookups a glow a pass, a few heroes in view; cache the index per module if a
+// skinned crowd ever shows in the frame time.
+static void addSkinGlowCards(RenderObjClass* robj, Int skin, Int houseColor, const CameraClass& camera)
+{
+	const Int count = TankSkin_nightGlowCount(skin);
+	for (Int i = 0; i < count && s_nightGlows.size() < NightLights::MAX_GLOWS; ++i)
+	{
+		const TankSkinGlow* glow = TankSkin_nightGlow(skin, i);
+		Matrix3D bone;
+		Int boneIndex = 0;
+		if (!findSingleBone(robj, glow->bone, bone, boneIndex) && !findSingleBone(robj, glow->spacedBone, bone, boneIndex))
+			continue;
+		Vector3 position;
+		Matrix3D::Transform_Vector(bone, Vector3(glow->offsetX, glow->offsetY, glow->offsetZ), &position);
+		if (camera.Cull_Sphere(SphereClass(position, glow->size)))
+			continue;
+
+		NightLights::Light card;
+		card.x = card.glowX = position.X;
+		card.y = card.glowY = position.Y;
+		card.z = card.glowZ = position.Z;
+		card.reach = card.inner = card.ambient = 0.0f;
+		card.glowSize = glow->size;
+		const Bool team = glow->teamColor && houseColor != 0;
+		card.red = team ? ((houseColor >> 16) & 0xFF) / 255.0f : glow->red;
+		card.green = team ? ((houseColor >> 8) & 0xFF) / 255.0f : glow->green;
+		card.blue = team ? (houseColor & 0xFF) / 255.0f : glow->blue;
+		card.id = 0;
+		s_nightGlows.push_back(card);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// ponytail: last frame's picks rank as if 1.3 times nearer, so lights near the cap do not swap as
+// the camera pans over a dense town; a fade over a few frames if a swap still pops.
+Int W3DModelDraw::pickNightLights(const CameraClass& camera, NightLights::Light* out)
+{
+	static Real kept[NightLights::MAX_LIGHTS][4];	// x, y, z, drawable id (0 a prop)
+	static Int keptCount = 0;
+	// a pass that drew the drawables replaces what the last one found lit
+	if (s_nightDrawn)
+	{
+		s_nightShown.swap(s_nightLit);
+		s_nightLit.clear();
+		s_nightDrawn = FALSE;
+		size_t kept = 0;
+		for (size_t i = 0; i < s_skinGlowQueue.size(); ++i)
+		{
+			W3DModelDraw* draw = s_skinGlowQueue[i];
+			if (draw->m_skinGlowPass == s_skinGlowPass)
+				s_skinGlowQueue[kept++] = draw;
+			else
+				draw->m_skinGlowQueued = false;
+		}
+		s_skinGlowQueue.resize(kept);
+		++s_skinGlowPass;
+	}
+	s_nightGlows.clear();
+	// Classic keeps the old picture: no sun's map, so no program would take the light, and no cards
+	if (TheGlobalData->m_classicGraphics)
+		return 0;
+
+	// the props: no NIGHT condition, so the night on screen, or the map's own hour with the cycle off
+	static std::vector<NightLights::Light> props;
+	props.clear();
+	const W3DPropBuffer* propBuffer = TheTerrainRenderObject ? TheTerrainRenderObject->getPropBuffer() : NULL;
+	if (propBuffer)
+	{
+		const Bool cycling = DayNight_isOn() || (TheApocalypseDirector != NULL && TheApocalypseDirector->isActive());
+		const Real night = cycling ? DayNight_lightAmount() : (TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT ? 1.0f : 0.0f);
+		enum { MAX_PROP_LAMPS = 512 };
+		RenderObjClass* robjs[MAX_PROP_LAMPS];
+		Int kinds[MAX_PROP_LAMPS];
+		const Int count = propBuffer->getNightLamps(camera, night, robjs, kinds, MAX_PROP_LAMPS);
+		for (Int i = 0; i < count; ++i)
+		{
+			NightLights::Light light;
+			if (nightLampOf(robjs[i], kinds[i], light))
+				props.push_back(light);
+		}
+	}
+
+	// While this frame's rays trace the slots' lights (the Ray Traced shadow level), a building's light,
+	// which sits inside the building, would be stopped by its own walls on every ray: the buildings
+	// (the lights with no card) sit it out and the lamps keep theirs.
+#ifdef _WIN32
+	const Bool traced = Direct3D11_Ray_Shade_Waiting();
+#else
+	const Bool traced = FALSE;
+#endif
+
+	const Vector3 eye = camera.Get_Position();
+	static std::vector< std::pair<Real, const NightLights::Light*> > nearest;
+	nearest.clear();
+	const std::vector<NightLights::Light>* lists[2] = { &s_nightShown, &props };
+	for (Int l = 0; l < 2; ++l)
+	{
+		for (size_t i = 0; i < lists[l]->size(); ++i)
+		{
+			const NightLights::Light& light = (*lists[l])[i];
+			if (light.glowSize > 0.0f && s_nightGlows.size() < NightLights::MAX_GLOWS
+				&& !camera.Cull_Sphere(SphereClass(Vector3(light.glowX, light.glowY, light.glowZ), light.glowSize)))
+				s_nightGlows.push_back(light);
+			if (traced && light.glowSize <= 0.0f)
+				continue;
+			const Vector3 at(light.x, light.y, light.z);
+			if (camera.Cull_Sphere(SphereClass(at, light.reach)))
+				continue;
+			Real distance2 = (at - eye).Length2();
+			// the same light as last frame: a drawable's by its id (an animated building's box moves),
+			// a prop's by where it stands
+			for (Int k = 0; k < keptCount; ++k)
+				if (light.id != 0 ? kept[k][3] == (Real)light.id
+					: (kept[k][3] == 0.0f && (Vector3(kept[k][0], kept[k][1], kept[k][2]) - at).Length2() < 16.0f))
+				{
+					distance2 *= 0.6f;	// 1.3 squared, upside down
+					break;
+				}
+			nearest.push_back(std::make_pair(distance2, &light));
+		}
+	}
+	const size_t count = nearest.size() < (size_t)NightLights::MAX_LIGHTS ? nearest.size() : (size_t)NightLights::MAX_LIGHTS;
+	std::partial_sort(nearest.begin(), nearest.begin() + count, nearest.end(),
+		[](const std::pair<Real, const NightLights::Light*>& a, const std::pair<Real, const NightLights::Light*>& b)
+		{ return a.first < b.first; });
+	for (size_t i = 0; i < count; ++i)
+	{
+		out[i] = *nearest[i].second;
+		kept[i][0] = out[i].x; kept[i][1] = out[i].y; kept[i][2] = out[i].z; kept[i][3] = (Real)out[i].id;
+	}
+	keptCount = (Int)count;
+
+	for (size_t i = 0; i < s_skinGlowQueue.size(); ++i)
+	{
+		const W3DModelDraw* draw = s_skinGlowQueue[i];
+		if (draw->m_renderObject && !draw->m_renderObject->Is_Hidden())
+			addSkinGlowCards(draw->m_renderObject, draw->m_skin, draw->m_hexColor, camera);
+	}
+
+#ifdef DEBUG_LOGGING
+	static UnsignedInt s_nextLog = 0;
+	const UnsignedInt frame = TheGameLogic ? TheGameLogic->getFrame() : 0;
+	if (frame >= s_nextLog && (count > 0 || !s_nightGlows.empty()))
+	{
+		s_nextLog = frame + 10 * LOGICFRAMES_PER_SECOND;
+		DEBUG_LOG(( "NIGHTLIGHTS frame %u: %d drawn lit, %d lamp props, %d in view, %d lit, %d cards\n",
+			frame, (Int)s_nightShown.size(), (Int)props.size(), (Int)nearest.size(), (Int)count, (Int)s_nightGlows.size() ));
+	}
+#endif
+	return (Int)count;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** One additive card a lamp, warm, the searchlight's white, into the sorting pool as the particles'
+	billboards go: the additive sprite preset carries GLOW_ENABLE, so the bloom takes them, and they
+	are emissive, so no moon shadow or smoke shade dims a lamp.  Buildings have none. */
+void W3DModelDraw::drawNightGlows(RenderInfoClass& /*rinfo*/)
+{
+	const ShaderClass shader = ShaderClass::_PresetAdditiveSpriteShader;
+	if (s_nightGlows.empty() || W3DDisplay::m_assetManager == NULL || !PointGroupClass::Would_Sort_Billboards(shader))
+		return;
+	// ponytail: taken once and kept for the process
+	static TextureClass* texture = W3DDisplay::m_assetManager->Get_Texture("EXFuzzyDot.tga");
+	if (texture == NULL)
+		return;	// an untextured additive card would be a white square
+	Matrix4x4 view;
+	DX8Wrapper::Get_Transform(D3DTS_VIEW, view);
+	const Int count = (Int)s_nightGlows.size();
+	PointGroupClass::SortingBillboardRange range;
+	PointGroupClass::Reserve_Sorted_Billboards(count, &range);
+	const Vector3 noGlow(0.0f, 0.0f, 0.0f);
+	for (Int i = 0; i < count; ++i)
+	{
+		const NightLights::Light& light = s_nightGlows[i];
+		// the light's own hue, brightest channel at 0.9
+		const Real peak = WWMath::Max(light.red, WWMath::Max(light.green, light.blue));
+		const Real scale = peak > 0.0f ? 0.9f / peak : 0.0f;
+		const unsigned colour = DX8Wrapper::Convert_Color_Clamp(Vector4(light.red * scale, light.green * scale, light.blue * scale, 1.0f));
+		PointGroupClass::Write_Billboard(range.Vertices + 4 * i, view, Vector3(light.glowX, light.glowY, light.glowZ),
+			light.glowSize, 0, colour, noGlow);
+	}
+	PointGroupClass::Insert_Sorted_Billboards(&range, count, texture, shader, false, false, true, false);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3948,6 +4410,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		)
 	{
 		Matrix3D transform;
+		dropRagdoll();	// its bones go with the old model
 		nukeCurrentRender(&transform);
 		Drawable* draw = getDrawable();
 
@@ -3978,7 +4441,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		// ensure that any muzzle flashes from the *new* state, start out hidden...
 //		hideAllMuzzleFlashes(newState, m_renderObject);//moved to above
 		rebuildWeaponRecoilInfo(newState);
-		doHideShowSubObjs(&newState->m_hideShowVec);
+		applyConditionStateSubObjects(*newState);
 
 #if defined(_DEBUG) || defined(_INTERNAL)	//art wants to see buildings without flags as a test.
 		if (TheGlobalData->m_hideGarrisonFlags && draw->isKindOf(KINDOF_STRUCTURE))
@@ -4110,14 +4573,15 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		//BONEPOS_LOG(("validateStuff() from within W3DModelDraw::setModelState()\n"));
 		//BONEPOS_DUMPREAL(getDrawable()->getScale());
 
-		newState->validateStuff(TheGameLogic->isInGameLogicUpdate() ? NULL : m_renderObject, getDrawable()->getScale(),
+		// nor while a ragdoll holds its bones: captured bones in the shared cache would reach logic
+		newState->validateStuff((TheGameLogic->isInGameLogicUpdate() || m_ragdoll) ? NULL : m_renderObject, getDrawable()->getScale(),
 			getW3DModelDrawModuleData()->m_extraPublicBones);	// the live model only outside a tick, as above
 		rebuildWeaponRecoilInfo(newState);
 
 		// ensure that any muzzle flashes from the *previous* state, are hidden...
 //		hideAllMuzzleFlashes(m_curState, m_renderObject);// moved to above
 		
-		doHideShowSubObjs(&newState->m_hideShowVec);
+		applyConditionStateSubObjects(*newState);
 	}
 	hideAllHeadlights(m_hideHeadlights);
 
@@ -4132,6 +4596,7 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 void W3DModelDraw::replaceModelConditionState(const ModelConditionFlags& c)
 {
 	m_hideHeadlights = c.test(MODELCONDITION_NIGHT) ? false : true;
+	m_ragdollDying = c.test(MODELCONDITION_DYING);
 
 	const ModelConditionInfo* info = findBestInfo(c);
 	if (info)
@@ -5111,7 +5576,8 @@ void W3DModelDraw::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 2;
+	// 3: the Ragdoll option's body
+	const XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -5332,6 +5798,39 @@ void W3DModelDraw::xfer( Xfer *xfer )
 		}  // end else, load
 
 	}  // end if, version with animation info
+
+	// the Ragdoll option's body: a lying soldier loaded went back to his death clip without it
+	if( version >= 3 )
+	{
+		Bool ragdoll = m_ragdoll != NULL;
+		xfer->xferBool( &ragdoll );
+		if( ragdoll )
+		{
+			W3DRagdoll::SavedPose *pose = new W3DRagdoll::SavedPose;
+			if( xfer->getXferMode() != XFER_LOAD )
+				m_ragdoll->savePose( *pose );
+			xfer->xferInt( &pose->numBones );
+			if( pose->numBones < 0 || pose->numBones > W3DRagdoll::MAX_SAVED_BONES )
+			{
+				delete pose;
+				throw XFER_INVALID_PARAMETERS;
+			}
+			for( Int i = 0; i < pose->numBones; ++i )
+			{
+				xfer->xferReal( &pose->x[ i ].X );
+				xfer->xferReal( &pose->x[ i ].Y );
+				xfer->xferReal( &pose->x[ i ].Z );
+			}
+			xfer->xferReal( &pose->height0 );
+			if( xfer->getXferMode() == XFER_LOAD )
+			{
+				delete m_ragdollSaved;
+				m_ragdollSaved = pose;
+			}
+			else
+				delete pose;
+		}
+	}
 
 	// when loading, update the sub objects if we have any
 	if( xfer->getXferMode() == XFER_LOAD && m_subObjectVec.empty() == FALSE )

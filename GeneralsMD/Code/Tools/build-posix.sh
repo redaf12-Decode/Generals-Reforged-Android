@@ -48,6 +48,15 @@ ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 
 fail() { echo "[build] ERROR: $1" >&2; exit 1; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# cmake --build, its output kept in $BUILD/build.log. On failure the first compiler errors are printed
+# again right above "build failed.", where a pasted report's last lines will catch them: issue 298 came
+# in with only ninja's "subcommand failed" and nothing to go on.
+build() {
+  if "$CMAKE" --build "$BUILD" "$@" 2>&1 | tee "$BUILD/build.log"; then return 0; fi
+  echo "[build] first errors (whole log: $BUILD/build.log):" >&2
+  grep -m 25 -E "error:|error [A-Z]+[0-9]+|undefined reference|FAILED:" "$BUILD/build.log" >&2 || true
+  fail "build failed."
+}
 
 case "$PLATFORM" in
   macos) [ "$(uname -s)" = Darwin ] || fail "build-macos.sh builds on macOS; on Linux run build-linux.sh." ;;
@@ -103,6 +112,13 @@ if [ "$PLATFORM" = macos ]; then
     || missing="$missing cmake"
   [ -z "$missing" ] || fail "missing:$missing
 [build]        Install them with Homebrew (https://brew.sh): brew install cmake ninja"
+  # Xcode 26's command line tools can leave an old usr/include/c++/v1 that hides the SDK's, and every
+  # file then stops on "'string' file not found" 90% into the build. Caught here in a second instead.
+  printf '#include <string>\nint main() {}\n' | c++ -x c++ -fsyntax-only - >/dev/null 2>&1 \
+    || fail "the C++ compiler cannot find <string>, a known Xcode 26 command line tools fault.
+[build]        Move the stale headers aside and run this again:
+[build]          sudo mv /Library/Developer/CommandLineTools/usr/include/c++/v1 ~/clt-c++-v1.backup
+[build]        If that folder is not there, reinstall the tools: sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install"
 else
   need cc c++ git curl unzip tar xz make ninja pkg-config
   [ -n "$CMAKE" ] || need cmake
@@ -170,16 +186,16 @@ fi
 # --- build ---
 if [ -n "$TARGET" ]; then
   echo "[build] building target $TARGET"
-  "$CMAKE" --build "$BUILD" --target "$TARGET" || fail "build failed."
+  build --target "$TARGET"
   echo "[build] done: $TARGET in $BUILD"
   exit 0
 fi
 # Without test, only what the staging below takes: the game and its overlay. A test binary that does
 # not compile on somebody's toolchain then cannot stop them getting a game; test builds everything.
 if [ -n "$RUNTESTS" ]; then
-  "$CMAKE" --build "$BUILD" || fail "build failed."
+  build
 else
-  "$CMAKE" --build "$BUILD" --target generals zh_overlay || fail "build failed."
+  build --target generals zh_overlay
 fi
 
 # --- tests ---

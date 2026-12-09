@@ -129,6 +129,10 @@ public:
 	virtual Int getProbabilityModifier( const DamageInfo *damageInfo ) const = 0;
 	virtual Bool isDieApplicable(const DamageInfo *damageInfo) const = 0;
 	virtual Bool canBeginSecondLife() const = 0;	///< can this module turn an UndeadBody's first death into its second life
+	/** For the client's sync walk only (Drawable::takeDissolve): TRUE for a death that will sink its
+		* object, once its destruction frame holds still (not flung, not sliding), with the frames left
+		* until it is destroyed and whether the sink has begun.  Reads, decides nothing. */
+	virtual Bool getSinkForDraw( UnsignedInt &framesLeft, Bool &sinking ) const { return FALSE; }
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -165,8 +169,17 @@ public:
 	virtual Int getProbabilityModifier( const DamageInfo *damageInfo ) const;
 	virtual Bool isDieApplicable(const DamageInfo *damageInfo) const { return getSlowDeathBehaviorModuleData()->m_dieMuxData.isDieApplicable(getObject(), damageInfo); }
 	virtual Bool canBeginSecondLife() const { return FALSE; }
+	virtual Bool getSinkForDraw( UnsignedInt &framesLeft, Bool &sinking ) const;
+
+	/// the structure whose footprint obj would cover at pos, and its roof's height; NULL for none
+	static Object* findStructureUnder(const Object* obj, const Coord3D& pos, Real& roofZ);
+	/// a body at pos is on that roof, not against the building's side below it
+	static Bool isOverRoof(const Object* obj, const Coord3D& pos, Real roofZ);
 
 protected:
+
+	/// the building damage and fire physics gives a vehicle falling onto a structure, without deleting it
+	static void crashIntoStructure(Object* obj, Object* structure);
 
 	/// what = SlowDeathBehaviorModuleData::HAS_FX / HAS_OCL / HAS_WEAPON, the lists of the phase to run
 	void doPhaseStuff(SlowDeathPhaseType sdphase, Int what = SlowDeathBehaviorModuleData::HAS_FX | SlowDeathBehaviorModuleData::HAS_NON_LOD_EFFECTS);

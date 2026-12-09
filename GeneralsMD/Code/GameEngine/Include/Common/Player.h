@@ -88,6 +88,8 @@ enum CheatKind
 	// toggles again; after the rest because a replay carries the number
 	CHEAT_UNLIMITED_POINTS,	///< sciences cost no general's points
 	CHEAT_BUILD_ANYWHERE,		///< a placed structure stands up finished at once, no builder walks, the ground barely asked
+	CHEAT_SPAWN_UNITS,			///< console 'spawn <n> [template]': spawn units at the cursor in single-player
+	CHEAT_MISSION_VICTORY,	///< -control "victory": a mission's own victory, solo or co-op, for the online missions proof
 
 	CHEAT_KIND_COUNT
 };
@@ -153,21 +155,34 @@ enum { SUPERWEAPON_CAP_BANNED = -1, SUPERWEAPON_CAP_UNLIMITED = 0 };
 Int SuperweaponBuildCap( Int restriction, const AsciiString &playerTemplateName,
                          const AsciiString &buildingName = AsciiString::TheEmptyString );
 
-// The lobby's unit limit is this many units for the whole match, shared out evenly between the
-// players who are not watching.  UnitLimitPerPlayer is one player's share.
-enum { UNIT_LIMIT_TOTAL = 840 };
+// The lobby's unit limit: 0 (UNIT_LIMIT_OFF) is unlimited, 1 (UNIT_LIMIT_AUTO) shares
+// UNIT_LIMIT_TOTAL evenly between non-observer players, and any value > 1 is a fixed per-player cap.
+enum { UNIT_LIMIT_OFF = 0, UNIT_LIMIT_AUTO = 1, UNIT_LIMIT_TOTAL = 840 };
 Int UnitLimitPerPlayer( Int nonObserverPlayers );
+Int UnitLimitCapForSetting( Int setting, Int nonObserverPlayers );
 // Whether a build that adds unitsItAdds (a transport and its payload) goes past the share.  0 is no cap.
 Bool UnitCapRefuses( Int unitsTowardCap, Int unitsItAdds, UnsignedInt unitCap );
 
-// A computer player's superweapons are paid for in base defences: every defensesPerSuperweapon
-// finished defences it stands allow it one superweapon, counted across every type.  The number is
+// A computer player's superweapons are paid for in base defences: the first is free, and every
+// defensesPerSuperweapon finished defences it stands allow it one more, counted across every type.  The number is
 // the rung's (AIDifficultyProfile::m_superweaponDefenses), DEFENSES_PER_SUPERWEAPON on Hard, and
 // 0 asks for none.  A human is held only by the lobby's rule and Pro Rules.  Whether one more is
 // refused, given the finished defences and the superweapons he already has, foundations included.
 // It sits on top of the lobby's rule and never loosens it.
 enum { DEFENSES_PER_SUPERWEAPON = 12 };
-Bool SuperweaponDefenseCapRefuses( Int finishedDefenses, Int superweapons, Int defensesPerSuperweapon );
+// ... and what each rung's ration now asks, flat on every rung so the levels above Hard never ask more
+// (a rising Int extrapolates: Easy 3 to Hard 12 asked 21 guns a superweapon at Elo 2800, 34 at 4200).
+// The owner, 2026-11-21: turtles win on many superweapons while the AI put up one or two.  Twelve made
+// Hard's first wait for the twelfth gun, six minutes on the defence clock, and the clock's 24 held it to
+// two; four put the first up at the fourth and let the clock alone pay for six.  Since 2026-12-04 the first
+// asks for none and the clock pays for seven (turtles stacked five while the AI waited).  How many a rating
+// keeps and when the spares are asked for is AIPlayer::doSuperweapons'; the ration only lets them through.
+// DEFENSES_PER_SUPERWEAPON stays the defence clock's measure (aiDefenseAllowance).
+enum { AI_HARD_DEFENSES_PER_SUPERWEAPON = 4 };
+Bool SuperweaponDefenseCapRefuses( Int finishedDefenses, Int superweapons, Real defensesPerSuperweapon );
+// The ration a computer at this rating is held to: the rung's, lowered past Hard (4 up to Hard, 3.16 at Brutal,
+// 2.61 at Vicious, 1.94 at Savage, 1.54 at Insane), never under one; 0 still asks none.
+Real SuperweaponDefensesAtRating( Int ration, Real rating );
 // Only a defence somebody paid for counts.  The Sneak Attack tunnel, its Start and every general's
 // copy are the only FS_BASE_DEFENSE templates with no BuildCost: a power drops them for free.
 Bool DefenseCountsForSuperweapons( Int buildCost );
@@ -175,6 +190,10 @@ Bool DefenseCountsForSuperweapons( Int buildCost );
 // cost.  Until that rebuild stands the hole counts as the superweapon, or a second one could go
 // down on the same allowance in those 20 seconds and the hole would make it two.
 Bool RebuildHoleHoldsSuperweapon( Bool rebuildsSuperweapon, Bool rebuildStanding );
+// What a computer counts as one of its superweapons, for the defence ration and for its own count
+// (AIPlayer's tallyBase) alike: one in the match, or a hole that will put one back for free.
+Bool SuperweaponCountsStanding( Bool superweaponInMatch, Bool rebuildHole, Bool rebuildsSuperweapon, Bool rebuildStanding );
+Bool ObjectHoldsSuperweapon( Object *obj );
 // The silo whose missile No Superweapons or Pro Rules silences is a shop for China's upgrades, not a
 // weapon, and is not asked for defences.  Neither is anything a human builds: computerPlayer is
 // getPlayerType() == PLAYER_COMPUTER, which every machine and the replay hold alike.
@@ -206,13 +225,18 @@ UnsignedInt EarnedAmount( UnsignedInt amount, Int percent );
 // maxBonus (the profile's IncomeBonusMaxPercent) at a quarter of it and below.  Integers only.
 Int IncomeBonusTarget( Int ownStrength, Int strongestEnemyStrength, Int maxBonus );
 // The strengths that target is fed: of count living players in list order, worth[i] each and allies[i]
-// a bit for every player mutually allied with i, self's side (itself and its allies) a player at a
-// time, and the highest per-player average of the other sides, each a leader in list order and the
-// players still ungrouped who are its mutual allies.  Free-for-all, every enemy is a side of one.
-void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count, Int self, Int *ownAverage, Int *strongestEnemyAverage );
+// a bit for every player mutually allied with i, the whole worth of self's side (itself and its allies),
+// and the highest whole worth of the other sides, each a leader in list order and the players still
+// ungrouped who are its mutual allies.  Free-for-all, every enemy is a side of one.  Whole, not a
+// player at a time: averaged, a computer beside a weak human in a two against one read itself behind
+// the lone enemy and banked the bonus while its side outnumbered him.
+void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count, Int self, Int *ownWorth, Int *strongestEnemyWorth );
 // One weighing's move from the bonus it has toward that target, at most maxBonus over
 // AI_INCOME_BONUS_STEPS rounded up, so every ceiling is reached in the same number of weighings.
 Int IncomeBonusStep( Int bonus, Int target, Int maxBonus );
+// What a skirmish computer banks in percent: its rung's IncomePercent plus the falling-behind bonus under
+// the lobby's Extreme AI box (GameLogic::isExtremeAI), and 100, a human's, without it.
+Int SkirmishAIIncomePercent( Bool extremeAI, Int ratedPercent, Int bonus );
 
 // Pro Rules, PRO-RULES.md: what every skirmish and network match refuses whoever plays it.
 // GameLogic::isProRules() says whether a match is under them; these say what they cover, by name
@@ -269,6 +293,12 @@ enum { NO_HOTKEY_SQUAD = -1 };
 inline Bool isValidHotkeySquadIndex( Int squadNumber )
 {
 	return squadNumber >= 0 && squadNumber < NUM_HOTKEY_SQUADS;
+}
+
+/// a group panel reinforcement's squad tag (Player::squadTag): a hotkey squad on one of a Player's seats
+inline Bool isValidSquadTag( Int tag )
+{
+	return tag >= 0 && tag < MAX_PLAYER_COUNT * NUM_HOTKEY_SQUADS;
 }
 
 //
@@ -559,7 +589,9 @@ public:
 	///< one of my command centers just fired a special power, let us reset timers for all command centers.
 	void resetOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *temp );
 	///< my new command center wants to init his timers to the status quo
-	UnsignedInt getOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *temp); 
+	UnsignedInt getOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate *temp);
+	///< the shared timer's ready frame without starting one; FALSE when none runs yet
+	Bool peekSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt *frame ) const;
 	void expressSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt frame );
 	void addNewSharedSpecialPowerTimer( const SpecialPowerTemplate *temp, UnsignedInt frame );
 
@@ -578,6 +610,7 @@ public:
 	void changeBattlePlan( BattlePlanStatus plan, Int delta, const BattlePlanBonuses *bonus );
 	Int getNumBattlePlansActive() const { return m_bombardBattlePlans + m_holdTheLineBattlePlans + m_searchAndDestroyBattlePlans; }
 	Int getBattlePlansActiveSpecific( BattlePlanStatus plan ) const;
+	const BattlePlanBonuses *getBattlePlanBonuses() const { return m_battlePlanBonuses; }	///< NULL with no plan; read by the mismatch dump
 	void applyBattlePlanBonusesForObject( Object *obj ) const;	//New object or converted object gaining our current battle plan bonuses.
 	void removeBattlePlanBonusesForObject( Object *obj ) const; //Object left team
 	void applyBattlePlanBonusesForPlayerObjects( const BattlePlanBonuses *bonus ); //Battle plan bonuses changing, so apply to all of our objects!
@@ -895,22 +928,44 @@ public:
 	// adds the given AIGroup to the current selection of this player.
 	void addAIGroupToCurrentSelection(AIGroup *group);
 
-	// return the requested hotkey squad
-	Squad *getHotkeySquad(Int squadNumber);
+	// return the requested hotkey squad of a seat (a co-op mission's, COOP-MISSIONS.md; 0 for every other
+	// game).  An explicit seat, never the active one, because the client asks it about its own.
+	Squad *getHotkeySquad(Int squadNumber, Int seat = 0);
+
+	/* Seats.  A co-op mission's Player is driven from several network slots, and each keeps its own
+		 selection and ten hotkey squads, so one seat's orders never move another's units.  Seat 0 is the
+		 Player's own m_squads and m_currentSelection, the only seat of every other Player.  The logic
+		 works on the active seat, which logicMessageDispatcher sets to the sender's for one message and
+		 puts back to 0 after it. */
+	void setSeatCount( Int count );
+	Int getSeatCount() const { return 1 + (Int)m_extraSeats.size(); }
+	void setActiveSeat( Int seat ) { m_activeSeat = (seat > 0 && seat < getSeatCount()) ? seat : 0; }
+	Int getActiveSeat() const { return m_activeSeat; }
+	// last seat standing: a seat that quit or forfeited is marked, and the Player surrenders only once
+	// every seat is.  markSeatGone answers whether that was the last one.
+	Bool markSeatGone( Int seat );
+	Bool isSeatGone( Int seat ) const { return seat >= 0 && seat < 32 && (m_seatsGone & (1u << seat)) != 0; }
 
 	// the orders this player has lined up with shift (fork)
 	OrderQueue *getOrderQueue() { return &m_orderQueue; }
 	const OrderQueue *getOrderQueue() const { return &m_orderQueue; }
 
-	// return the hotkey squad that a unit is in, or NO_HOTKEY_SQUAD if it isn't in one.
-	Int getSquadNumberForObject(const Object *objToFind) const;
+	// return the hotkey squad that a unit is in on a seat, or NO_HOTKEY_SQUAD if it isn't in one.
+	Int getSquadNumberForObject(const Object *objToFind, Int seat = 0) const;
 	
 	// remove an object from any hotkey squads that its in.
 	void removeObjectFromHotkeySquad(Object *objToRemove);
 
-	// group panel (fork).  The centre of a hotkey squad's live members, reinforcements still walking
-	// to it left out; FALSE when nobody else is left in it.
-	Bool getHotkeySquadCentroid( Int squad, Coord3D *centroid );
+	/* Group panel reinforcements name their squad by a tag: seat * NUM_HOTKEY_SQUADS + the hotkey number,
+		 so a shared Player's seats (Captain, co-op) each fill their own squads; on seat 0 the tag is the
+		 hotkey number itself.  The functions below that take a squad take this tag. */
+	static Int squadTag( Int seat, Int squad ) { return seat * NUM_HOTKEY_SQUADS + squad; }
+	Int getActiveSquadTag( Int squad ) const { return squadTag( m_activeSeat, squad ); }
+
+	// group panel (fork).  The centre of a hotkey squad's live members.  Reinforcements still walking
+	// to it are left out unless they are all that is left, and a member in a tunnel counts from where
+	// it is going, not the mouth it is waiting in.  FALSE when there is nobody to walk to.
+	Bool getHotkeySquadCentroid( Int squadTag, Coord3D *centroid );
 	// this player's finished factory that can queue the unit now: shortest queue, then nearest to
 	// squadCentre (left out when it is NULL), then lowest ObjectID.  NULL when none can.
 	Object *findFactoryForGroupUnit( const ThingTemplate *unit, const Coord3D *squadCentre ) const;
@@ -922,6 +977,9 @@ public:
 	void sendReinforcementToSquad( Object *unit, Int squad );
 	// a reinforcement went idle: re-sent once if the squad moved off, otherwise it has arrived
 	void onReinforcementIdle( Object *unit );
+	// a reinforcement still on a tunnel trip is pointed at the squad again before it picks a mouth,
+	// and again before the walk out of that mouth.  Once only, the same retarget as the idle one.
+	void refreshReinforcementTunnel( Object *unit );
 	// units queued for the squad in this player's factories plus those walking to it
 	Int countGroupReinforcements( Int squad ) const;
 
@@ -957,6 +1015,7 @@ public:
 	Int getSkillPoints() const						{ return m_skillPoints; }
 	Int getSciencePurchasePoints() const	{ return m_sciencePurchasePoints; }
 	Int getRankLevel() const							{ return m_rankLevel; }
+	const ScienceVec &getSciences() const	{ return m_sciences; }
 	Int getSkillPointsLevelUp() const			{ return m_levelUp;	}
 	Int getSkillPointsLevelDown() const			{ return m_levelDown;	}
 	/// How far from this rank to the next, 0 to 100.  A level a script disabled (-1 points) or two
@@ -1137,6 +1196,20 @@ private:
 
 	Squad									*m_squads[NUM_HOTKEY_SQUADS];	///< The hotkeyed squads
 	Squad									*m_currentSelection;		///< This player's currently selected group
+	struct SeatSquads
+	{
+		Squad *squads[NUM_HOTKEY_SQUADS];
+		Squad *selection;
+	};
+	std::vector<SeatSquads>	m_extraSeats;						///< seats 1..n-1 of a co-op mission's Player, empty otherwise
+	Int										m_activeSeat;						///< the seat the logic is acting for, 0 outside a co-op seat's message
+	UnsignedInt						m_seatsGone;						///< one bit per seat that left a co-op mission
+	void freeExtraSeats();
+	Squad *&seatSquad( Int seat, Int n ) { return seat > 0 && seat <= (Int)m_extraSeats.size() ? m_extraSeats[seat - 1].squads[n] : m_squads[n]; }
+	Squad *const &seatSquad( Int seat, Int n ) const { return seat > 0 && seat <= (Int)m_extraSeats.size() ? m_extraSeats[seat - 1].squads[n] : m_squads[n]; }
+	Squad *&seatSelection( Int seat ) { return seat > 0 && seat <= (Int)m_extraSeats.size() ? m_extraSeats[seat - 1].selection : m_currentSelection; }
+	/// the squad a reinforcement tag names (squadTag), NULL for a tag naming none
+	Squad *taggedSquad( Int tag ) const { return tag >= 0 && tag < getSeatCount() * NUM_HOTKEY_SQUADS ? seatSquad( tag / NUM_HOTKEY_SQUADS, tag % NUM_HOTKEY_SQUADS ) : NULL; }
 	OrderQueue						m_orderQueue;						///< shift-queued orders, handed out as the units finish each one (fork)
 
 	Bool									m_isPlayerDead;

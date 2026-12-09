@@ -319,10 +319,10 @@ public:
   inline Int getPeaceTime( void ) const;
   void setPeaceTime( Int minutes );
 
-  // The lobby's unit limit: UNIT_LIMIT_TOTAL units shared out evenly between the players.  Off is
-  // the retail game.  UnitLimitPerPlayer in Player.h turns the player count into each one's share.
-  inline Bool getUnitLimit( void ) const;
-  void setUnitLimit( Bool unitLimit );
+  // The lobby's unit limit: 0 is off (retail game), 1 (UNIT_LIMIT_AUTO) shares UNIT_LIMIT_TOTAL
+  // evenly between players, and any value > 1 is a fixed per-player cap (50, 100, 150, 200).
+  inline Int getUnitLimit( void ) const;
+  void setUnitLimit( Int unitLimit );
 
   // The lobby's Pro Rules check box (PRO-RULES.md, the list ProRulesBanThing and its neighbours in
   // Player.h hold).  On is the default for a lobby this build made; a host too old to send it is off.
@@ -344,12 +344,58 @@ public:
   inline Int getSupplyPileLimit( void ) const;
   void setSupplyPileLimit( Int players );
 
-  // A ranked Quick Match starts under the black shroud, where every other network game starts on a
-  // revealed, fogged map (MultiplayerSettings' UseShroud = No), and its load screen shows neither the
-  // map nor a start spot.  SH=1 in the options string, so a replay starts the same way; off writes
-  // nothing and every other string stays as it was.
+  // Hidden Map: the match starts under the black shroud, where every network game starts on a revealed,
+  // fogged map (MultiplayerSettings' UseShroud = No), and its load screen shows neither the map nor a
+  // start spot.  Only -startshrouded sets it now (ranked Quick Match played it from 2026-11-17 to
+  // 2026-12-02); SH=1 in the options string, so a replay starts the same way, and off writes nothing.
   Bool getStartShrouded( void ) const { return m_startShrouded; }
   void setStartShrouded( Bool shrouded ) { m_startShrouded = shrouded; }
+
+  // The day and night cycle (GameLogic/DayNightCycle.h): the host's box in a skirmish, LAN or custom
+  // online room, off in a Quick Match and Play vs AI.  DN=1 in the options string, written only when
+  // on, so an old replay and every string with it off stay as they were.
+  Bool getDayNight( void ) const { return m_dayNight; }
+  void setDayNight( Bool on ) { m_dayNight = on; }
+
+  // Extreme AI: the host's box in a skirmish, LAN or custom online room, off in a Quick Match and Play
+  // vs AI.  Only with it on does a skirmish computer earn its rung's IncomePercent and the falling-behind
+  // bonus (Player::incomePercent); off it earns what a human does.  Off writes EX=0 and on writes
+  // nothing, so a string without EX (every replay from before the box) plays the bonus it was played with.
+  Bool getExtremeAI( void ) const { return m_extremeAI; }
+  void setExtremeAI( Bool on ) { m_extremeAI = on; }
+
+  // Supply piles regrow (SupplyWarehouseDockUpdate::update), the fork's own rule since v0.1.0: the host's
+  // box in a skirmish, LAN or custom online room, on in a Quick Match and Play vs AI.  On is the default,
+  // so the options string carries RG=0 only when it is off and every string without it, old replays
+  // included, plays with the piles regrowing as they always did.
+  Bool getSupplyRegrow( void ) const { return m_supplyRegrow; }
+  void setSupplyRegrow( Bool on ) { m_supplyRegrow = on; }
+
+  // Direct Strike's Mixed option: every seat buys from its own random draw across the three sides'
+  // rosters (DirectStrikeDirector).  The host's chip in a Direct Strike room; MX=1 in the options string,
+  // written only when on.  Nothing reads it off a Direct Strike map.
+  Bool getDirectStrikeMixed( void ) const { return m_directStrikeMixed; }
+  void setDirectStrikeMixed( Bool on ) { m_directStrikeMixed = on; }
+
+  // Art of Defense's difficulty, AOD_LEVEL_* (AodDirector.h): the host's pick in an AOD room.  Easy (0) is the
+  // game before the setting and writes nothing, so a string without AL, every older replay, plays Easy; AL=<level>
+  // only on an AOD map.  Nothing reads it off one.
+  Int getAodLevel( void ) const { return m_aodLevel; }
+  void setAodLevel( Int level ) { m_aodLevel = level; }
+
+  // King of the Hill's room rules (KothDirector.h): points to win and the time limit in minutes, 0 for none.  KS and
+  // KM in the options string, written only off the room's defaults and only on a King of the Hill map.
+  Int getKothTarget( void ) const { return m_kothTarget; }
+  void setKothTarget( Int points ) { m_kothTarget = points; }
+  Int getKothMinutes( void ) const { return m_kothMinutes; }
+  void setKothMinutes( Int minutes ) { m_kothMinutes = minutes; }
+
+  // Deathmatch's room rules (DeathmatchDirector.h): kills to win, 0 for a game that is not a Deathmatch, and the time
+  // limit in minutes, 0 for none.  DM and DL in the options string, written only in a Deathmatch room.
+  Int getDeathmatchTarget( void ) const { return m_deathmatchTarget; }
+  void setDeathmatchTarget( Int kills ) { m_deathmatchTarget = kills; }
+  Int getDeathmatchMinutes( void ) const { return m_deathmatchMinutes; }
+  void setDeathmatchMinutes( Int minutes ) { m_deathmatchMinutes = minutes; }
 
   // Game speed in percent of retail's pace, one of PLAYER_GAME_SPEED_PERCENTS: the game time each tick
   // advances.  The skirmish lobby and the LAN and custom online rooms' hosts pick it, a matched Quick
@@ -363,6 +409,38 @@ public:
   virtual Int getDefaultGameSpeedPercent( void ) const { return NATIVE_GAME_SPEED_PERCENT; }
 
   Bool hasAIPlayers( void ) const;									///< is any slot held by a computer player?
+
+  // Co-op mission (docs/plans/COOP-MISSIONS.md): every human seat shares the one human country of a
+  // campaign mission or a Generals Challenge match.  Kind COOP_KIND_NONE writes nothing, so every
+  // other game's options string, replay and CRC are the ones they always were; otherwise CO=<kind>,
+  // CC=<campaign name> (a campaign mission only), CM=<mission index, 0-based in the campaign's list>,
+  // CD=<GameDifficulty 0..2> and CG=<challenge general index> ride the string.
+  enum { COOP_KIND_NONE = 0, COOP_KIND_CAMPAIGN = 1, COOP_KIND_CHALLENGE = 2 };
+  void setCoop( Int kind, AsciiString campaign, Int mission, Int difficulty, Int general );
+  Int getCoopKind() const { return m_coopKind; }
+  AsciiString getCoopCampaign() const { return m_coopCampaign; }
+  Int getCoopMission() const { return m_coopMission; }
+  Int getCoopDifficulty() const { return m_coopDifficulty; }
+  Int getCoopGeneral() const { return m_coopGeneral; }
+
+  // Captain mode (docs/plans/CAPTAIN-MODE.md): every team of humans commands one country.  CP=1 rides
+  // the string only when on.  The lowest occupied slot of a team owns its Side; captainOwnerSlot is that
+  // slot (the slot itself when the mode is off, or for a slot with no team), isCaptainMate a slot whose
+  // owner is another one.
+  void setCaptain( Bool captain ) { m_captain = captain; }
+  Bool getCaptain() const { return m_captain; }
+  Int captainOwnerSlot( Int slot ) const;
+  Bool isCaptainMate( Int slot ) const { return captainOwnerSlot( slot ) != slot; }
+  /// why a captain room cannot start, NULL when it can: a computer seat, a human with no team or alone
+  /// on his team, fewer than two teams
+  const char *captainStartRefusal() const;
+
+  // Small Map (docs/plans/SMALL-MAP-MODE.md): a builder each, no supply, income from the derricks a player
+  // builds, on a generated Tiny map.  SM=1 rides the string only when on.
+  void setSmallMap( Bool smallMap ) { m_smallMap = smallMap; }
+  Bool getSmallMap() const { return m_smallMap; }
+  /// why a Small Map room cannot start, NULL when it can: the stock computer cannot play it
+  const char *smallMapStartRefusal() const;
 
 protected:
 	SlotMask m_preorderMask;
@@ -386,13 +464,29 @@ protected:
   UnsignedShort m_superweaponRestriction;
   Bool m_oldFactionsOnly; // Only USA, China, GLA -- not USA Air Force General, GLA Toxic General, et al
   Int m_peaceTime; // minutes of enforced peace at the start of the match, 0 = off
-  Bool m_unitLimit; // the lobby's unit limit is on
+  Int m_unitLimit; // 0 off, 1 auto (840 / players), or fixed per-player cap
   Bool m_proRules; // the lobby's Pro Rules are on
   Int m_incomeSharing; // an IncomeSharing, INCOME_SHARING_OFF = the retail game
   Int m_techRespawn; // minutes before a destroyed tech building comes back, 0 = never
   Int m_supplyPileLimit; // players who may gather from one supply pile at once, 0 = any number
-  Bool m_startShrouded; // the map starts black for every player, a ranked Quick Match
+  Bool m_startShrouded; // the map starts black for every player, Hidden Map (-startshrouded, old replays)
+  Bool m_dayNight; // the day and night cycle runs, DN in the options string
+  Bool m_extremeAI; // skirmish computers earn their income bonus, EX=0 in the options string when not
+  Bool m_supplyRegrow; // supply piles regrow, RG=0 in the options string when not
+  Bool m_directStrikeMixed; // Direct Strike's Mixed rosters, MX in the options string
+  Int m_aodLevel; // Art of Defense's difficulty, AL in the options string
+  Int m_kothTarget; // King of the Hill's points to win, KS in the options string
+  Int m_kothMinutes; // and its time limit, KM
+  Int m_deathmatchTarget; // Deathmatch's kills to win, 0 off, DM in the options string
+  Int m_deathmatchMinutes; // and its time limit, DL
   Int m_gameSpeedPercent; // the lobby's game speed, getDefaultGameSpeedPercent until someone picks another
+  Int m_coopKind; // COOP_KIND_*, CO in the options string
+  AsciiString m_coopCampaign; // CC
+  Int m_coopMission; // CM
+  Int m_coopDifficulty; // CD
+  Int m_coopGeneral; // CG
+  Bool m_captain; // CP
+  Bool m_smallMap; // SM
 };
 
 extern GameInfo *TheGameInfo;
@@ -421,7 +515,7 @@ void        GameInfo::setOldFactionsOnly( Bool oldFactionsOnly ) { m_oldFactions
 	 read it here, so none of them has to remember.  The host's pick is kept, not cleared - take the
 	 bot back out and it is still there. */
 Int         GameInfo::getPeaceTime( void ) const            { return hasAIPlayers() ? 0 : m_peaceTime; }
-Bool        GameInfo::getUnitLimit( void ) const            { return m_unitLimit; }
+Int         GameInfo::getUnitLimit( void ) const            { return m_unitLimit; }
 Bool        GameInfo::getProRules( void ) const             { return m_proRules; }
 Int         GameInfo::getIncomeSharing( void ) const        { return m_incomeSharing; }
 Int         GameInfo::getTechRespawn( void ) const          { return m_techRespawn; }

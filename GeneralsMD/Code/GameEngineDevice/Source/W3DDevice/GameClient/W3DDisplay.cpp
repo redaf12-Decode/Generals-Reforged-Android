@@ -148,9 +148,8 @@ static void drawFramerateBar(void);
 
 #include "GameLogic/ScriptEngine.h"		// For TheScriptEngine - jkmcd
 #include "GameLogic/GameLogic.h"
-#ifdef DUMP_PERF_STATS
-#include "GameLogic/PartitionManager.h"
-#endif
+#include "GameLogic/PartitionManager.h"	// isCellAlwaysShrouded, the Apocalypse fog ring's thin shroud
+#include "GameLogic/ApocalypseDirector.h"	// isWarnedCell, the gates the next wave gathers at
 
 #if defined(_WIN32)
 #include "WinMain.h"
@@ -540,6 +539,13 @@ W3DDisplay::~W3DDisplay()
 		DEBUG_LOG(("-ffshader: %u programs compiled, %u descriptions refused; %I64u draws shaded, "
 			"%I64u left on the fixed-function path\n",
 			compiled, refusedDescriptions, shadedDraws, refusedDraws));
+	}
+
+	// a 2D batch that went past one draw's room and was split, on either device (WW3D2 cannot log it)
+	{
+		int splitVertices, splitIndices;
+		if( Render2DClass::Get_First_Split( splitVertices, splitIndices ) )
+			DEBUG_LOG(("Render2D: batch split at %d vertices %d indices\n", splitVertices, splitIndices));
 	}
 
 	// Same reason as above: WW3D2 has no logging in a shipping build, and a -dx11 run that made no
@@ -1227,37 +1233,95 @@ void W3DDisplay::init( void )
 		return;
 	}
 
-	if( WW3D::Set_Render_Device( 0,
-															 getWidth(),
-															 getHeight(),
-															 getBitDepth(),
-															 getWindowed(),
-															 true ) != WW3D_ERROR_OK )
+	/* The first try is the only one a working machine ever makes, and it is what it always was.  The
+		 rest run only after a refusal, in this order, each logged with what refused it and on which
+		 adapter the wrapper ended up (a refused CreateDevice on another adapter falls back to adapter 0
+		 inside the wrapper, so "the adapter of try 1" is whatever it left current):
+		   1. the preferred adapter, Direct3D 11 beside Direct3D 9 (or Direct3D 9 alone under -d3d9);
+		   2. Direct3D 11 released and turned off, everything as -d3d9 starts, and the adapter try 1 left
+		      current asked again, but only when Direct3D 11 had a device to release: the Direct3D 9 device
+		      then gets a window no flip chain holds (an RX 7900 GRE refused every start for twelve
+		      minutes with DEVICELOST while the chain was there, v4.2.0);
+		   3. every adapter Direct3D 9 lists (one per monitor) not yet left current by a try, adapter 0
+		      included, Direct3D 9 alone.
+		 Try 1 waits out a held display for up to 3 s as before; every later try for 0.5 s, and no new
+		 try starts past 15 s, so a machine that can make no device sees the message in about that.
+		 EA's second try at 16 bits is kept off Windows only: a windowed device takes the desktop's
+		 format, so on Windows it was the first try again, and every device here is windowed. */
+	const UnsignedInt deviceStart = Clock_Milliseconds();
+	enum { DEVICE_TRIES_MS = 15000, MAX_TRIED_ADAPTERS = 32 };
+	Bool adapterTried[MAX_TRIED_ADAPTERS] = { FALSE };
+	Int deviceTry = 1;
+	Bool haveDevice = WW3D::Set_Render_Device( 0, getWidth(), getHeight(), getBitDepth(), getWindowed(), true ) == WW3D_ERROR_OK;
+#if !defined(_WIN32)
+	if( !haveDevice )
 	{
 		// Getting the device at the default bit depth (32) didn't work, so try
 		// getting a 16 bit display.  (Voodoo 1-3 only supported 16 bit.) jba.
 		setBitDepth( 16 );
-		if( WW3D::Set_Render_Device( 0, 
-																 getWidth(), 
-																 getHeight(), 
-																 getBitDepth(), 
-																 getWindowed(), 
-																 true ) != WW3D_ERROR_OK ) 
+		haveDevice = WW3D::Set_Render_Device( 0, getWidth(), getHeight(), getBitDepth(), getWindowed(), true ) == WW3D_ERROR_OK;
+	}
+#endif
+	if( !haveDevice )
+	{
+		DX8Wrapper::Set_Device_Retries( 2 );
+		if( WW3D::Get_Render_Device() >= 0 && WW3D::Get_Render_Device() < MAX_TRIED_ADAPTERS )
+			adapterTried[ WW3D::Get_Render_Device() ] = TRUE;
+	}
+	if( !haveDevice && Direct3D11_Is_Enabled() )
+	{
+		const Bool hadDirect3D11 = Direct3D11_Is_Active();
+		DEBUG_LOG(("W3DDisplay::init - render device try %d refused (%s, adapter %d now current): %s\n",
+							 deviceTry, hadDirect3D11 ? "Direct3D 11" : "Direct3D 11 refused, Direct3D 9",
+							 WW3D::Get_Render_Device(), DX8Wrapper::Get_Device_Failures()));
+		DX8Wrapper::Clear_Device_Failures();
+		// Everything -d3d9 would have said, so nothing later asks for a frame that is not there and no
+		// later try makes a Direct3D 11 device again.
+		Direct3D11_Release();
+		Direct3D11_Enable( false );
+		Direct3D11_Present_Enable( false );
+		TheWritableGlobalData->m_direct3D11 = FALSE;
+		DX8Wrapper::Set_Requested_MultiSample_Level( msaaSamplesForLevel( TheGlobalData->m_msaaLevel ) );
+		if( hadDirect3D11 )
 		{
-			// WW3D2 logs nothing in a shipping build, so this line is all a crash report has to go on.
-			DEBUG_LOG(("W3DDisplay::init - no render device at %dx%d: %u adapters, %d usable; %s\n",
-								 getWidth(), getHeight(),
-								 DX8Wrapper::_Get_D3D() ? DX8Wrapper::_Get_D3D()->GetAdapterCount() : 0u,
-								 WW3D::Get_Render_Device_Count(), DX8Wrapper::Get_Device_Failures()));
-
-			WW3D::Shutdown();
-			WWMath::Shutdown();
-			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
-			DEBUG_ASSERTCRASH( 0, ("Unable to set render device\n") );
-			return;
+			++deviceTry;
+			haveDevice = WW3D::Set_Render_Device( -1, getWidth(), getHeight(), getBitDepth(), getWindowed(), true ) == WW3D_ERROR_OK;
 		}
+	}
+	for( Int adapter = 0; !haveDevice && adapter < WW3D::Get_Render_Device_Count() && adapter < MAX_TRIED_ADAPTERS; ++adapter )
+	{
+		if( WW3D::Get_Render_Device() >= 0 && WW3D::Get_Render_Device() < MAX_TRIED_ADAPTERS )
+			adapterTried[ WW3D::Get_Render_Device() ] = TRUE;
+		if( adapterTried[ adapter ] )
+			continue;
+		if( Clock_Milliseconds() - deviceStart > DEVICE_TRIES_MS )
+			break;
+		DEBUG_LOG(("W3DDisplay::init - render device try %d refused (Direct3D 9, adapter %d now current): %s\n",
+							 deviceTry, WW3D::Get_Render_Device(), DX8Wrapper::Get_Device_Failures()));
+		DX8Wrapper::Clear_Device_Failures();
+		++deviceTry;
+		DX8Wrapper::Select_Render_Device( adapter );
+		haveDevice = WW3D::Set_Render_Device( -1, getWidth(), getHeight(), getBitDepth(), getWindowed(), true ) == WW3D_ERROR_OK;
+	}
+	DX8Wrapper::Set_Device_Retries( 12 );
+	if( !haveDevice )
+	{
+		// WW3D2 logs nothing in a shipping build, so this line is all a crash report has to go on.
+		DEBUG_LOG(("W3DDisplay::init - no render device at %dx%d: %u adapters, %d usable, %d tries in %u ms; %s\n",
+							 getWidth(), getHeight(),
+							 DX8Wrapper::_Get_D3D() ? DX8Wrapper::_Get_D3D()->GetAdapterCount() : 0u,
+							 WW3D::Get_Render_Device_Count(), deviceTry, Clock_Milliseconds() - deviceStart,
+							 DX8Wrapper::Get_Device_Failures()));
 
-	}  // end if
+		WW3D::Shutdown();
+		WWMath::Shutdown();
+		throw ERROR_INVALID_D3D;	// GameEngine::init shows ERROR:D3DFailureMessage, what the player can try
+	}
+	if( deviceTry > 1 )
+	{
+		DEBUG_LOG(("W3DDisplay::init - render device on try %d (adapter %d) after %u ms\n",
+							 deviceTry, WW3D::Get_Render_Device(), Clock_Milliseconds() - deviceStart));
+	}
 
 	// Which backend draws what is on screen.  d3d9.dll is loaded either way, because the Direct3D 9
 	// device is always made and the Direct3D 11 one mirrors it, so the loaded dll says nothing.
@@ -2257,8 +2321,8 @@ extern UnsignedInt TheSceneDrawCalls;
 // one keeps its tick serial.  A picture with a tick beside it shows the state before that tick, which was due
 // when it was handed over, so it is a whole tick behind and blends nothing anyway.  A picture drawn again
 // beside it (phase 4) could only show that same state, since the next one is still being made, so while the
-// blend is on and the present waits for the refresh the window closes instead (drawAgainBesideTick): the
-// next pass's picture then blends toward the new tick on the refresh the held copy would have taken.
+// present waits for the refresh the window closes instead (drawAgainBesideTick): the next pass's picture
+// then shows, or blends toward, the new tick on the refresh the held copy would have taken.
 //=============================================================================
 bool TheSmoothMotionActive = false;
 float TheSmoothMotionAlpha = 1.0f;
@@ -2272,7 +2336,7 @@ static UnsignedInt s_pacingFrame = 0;
 /* Smooth motion's default: a blend only on a display that refreshes faster than the logic ticks.  A display
 	 at the logic's rate or slower shows a new tick every refresh already, and the blend would only draw each
 	 one a tick late.  The adapter's mode is asked once. */
-static Bool displayOutpacesLogic()
+static Int displayRefreshHz()
 {
 	static Int refresh = -1;
 	if (refresh < 0)
@@ -2284,7 +2348,12 @@ static Bool displayOutpacesLogic()
 		DEBUG_LOG(("smooth motion: the display refreshes at %d Hz, the logic ticks at %d: %s\n", refresh,
 			LOGICFRAMES_PER_SECOND, refresh > LOGICFRAMES_PER_SECOND ? "models drawn between ticks" : "no blend"));
 	}
-	return refresh > LOGICFRAMES_PER_SECOND;
+	return refresh;
+}
+
+static Bool displayOutpacesLogic()
+{
+	return displayRefreshHz() > LOGICFRAMES_PER_SECOND;
 }
 
 /* With ZH_SMOOTH_MOTION_STATS, how evenly the picture's game time follows the wall clock: per window of 120
@@ -2442,10 +2511,14 @@ static void smoothMotionDrawAgain()
 }
 
 /* Phase 4 asks whether to draw again while the tick runs on.  A picture drawn again holds the last tick's
-	 state, and with a present that waits for the refresh it holds it for a whole refresh.  While the blend is
-	 on, the pass that follows the tick shows a state between the last two ticks instead, so the window
-	 closes and waits for the tick.  On a display no faster than the logic the blend is off and nothing
-	 changes; nor does it without vsync, where the held copy costs no refresh of its own. */
+	 state, and with a present that waits for the refresh it holds it for a whole refresh, whatever its own
+	 length: the tick ends inside that refresh and its state waits for the next one, so with Smooth Motion
+	 off a vsynced screen showed one state a refresh too long and the next a refresh late.  With the blend
+	 on, the pass after the tick would show a state between the last two ticks instead.  Either way the
+	 window closes and waits for the tick.  With the blend off only while the last tick fitted in a
+	 refresh: a longer tick (a slow one, or 144 Hz and up) misses that refresh anyway, and the held copy
+	 gives it a fresh camera where waiting repeated the old picture and the scroll juddered at the tick's
+	 cadence.  Without vsync the held copy costs no refresh of its own and is still drawn. */
 static Bool drawAgainBesideTick( LogicThread::OverlapWindow &window, Real pictureMS )
 {
 #if defined(_WIN32)
@@ -2453,7 +2526,15 @@ static Bool drawAgainBesideTick( LogicThread::OverlapWindow &window, Real pictur
 #else
 	const Bool presentWaitsForRefresh = TRUE;	// the SDL GPU swapchain's VSYNC, whatever was asked for
 #endif
-	if (TheSmoothMotionActive && presentWaitsForRefresh && !GameEngine_videoBlends())
+	Bool tickFitsRefresh = TheSmoothMotionActive;
+	if (!tickFitsRefresh && presentWaitsForRefresh)
+	{
+		Real tickMS = 0.0f, waitMS = 0.0f;
+		LogicThread::takeOverlapTimes(tickMS, waitMS);	// a read: the last overlapped tick's length
+		const Int refresh = displayRefreshHz();
+		tickFitsRefresh = tickMS <= 1000.0f / (Real)(refresh > 0 ? refresh : 60);
+	}
+	if (presentWaitsForRefresh && tickFitsRefresh && !GameEngine_videoBlends())
 	{
 		window.close();
 		return FALSE;
@@ -2516,6 +2597,7 @@ static void takeReadsForRender( Bool renders )
 	// bar's painters ask
 	TheGameClient->takeFrameForDraw();
 	Drawable_flashOrderTargets();		// before the looks are taken, so a flash shows in this picture
+	Drawable::takeStealthClock();		// the stealth fades' clock, once for every look below
 	for( Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable() )
 	{
 		// flushes the conditions the client set; inside the window the scene's dirty walk is a no-op
@@ -2523,6 +2605,7 @@ static void takeReadsForRender( Bool renders )
 		draw->takeLookForDraw();
 	}
 	W3DControlBar_takeReadsForRender();
+	W3DFractureDraw::takeReadsForRender();		// a repaired structure's health, before the fragments step
 	if( !renders || TheGlobalData->m_breakTheMovie || TheGlobalData->m_disableRender )
 		return;
 	// the mobs' members for their health bars and selection rings, at the positions they are shown
@@ -2888,14 +2971,38 @@ AGAIN:
 			}
 			else
 			{
+				const Int64 tViewStart = Clock_Ticks();
 				smoothMotionBegin();
 //				if(TheGlobalData->m_loadScreenRender != TRUE)
 					updateViews();
-#ifdef DEBUG_LOGGING
-				Int64 tParticleStart, tParticleEnd;
-				tParticleStart = Clock_Ticks();
+				GameEngine_notePark( PARK_VIEW, tViewStart );
+
+				// a draw from inside a tick (the load screen the map start paints) is the tick's own.  The
+				// tick runs beside a render that reads logic only through the sync point's copies, which
+				// rules out the scripted camera's loop of renders, the debug overlays and displays that walk
+				// the objects live, -cinema's own interface, a blend on the models (the tick reads live
+				// bones; smoothMotionApply below makes one exactly when this holds) and the load screen.
+				const Bool blends = TheSmoothMotionActive && !s_smoothBehind;
+				Bool mayOverlap = !loopForCameraMovement && rendersThisPass() && !blends
+					&& m_debugDisplayCallback == NULL && !TheGlobalData->m_loadScreenRender
+					&& !TheGlobalData->m_breakTheMovie && !TheGlobalData->m_disableRender	// takeReadsForRender took nothing
+					&& !TheGlobalData->m_showLanes && !CinemaDirector_hidesHud()
+					&& !TheObserverCamera.isWindowDrawn();
+#if defined(_DEBUG) || defined(_INTERNAL)
+				mayOverlap = mayOverlap && !TheGlobalData->m_debugAI && !TheGlobalData->m_debugCamera
+					&& !TheGlobalData->m_showAudioLocations;
+#else
+				mayOverlap = mayOverlap && !TheGlobalData->m_debugAI;
 #endif
-	     		TheParticleSystemManager->update();//LORENZEN AND WILCZYNSKI MOVED THIS FROM ITS NATIVE POSITION, ABOVE
+				// LOGIC-THREAD.md 7.4: a window that may carry a tick runs the particle update inside it,
+				// beside the tick, on what takeReadsForRender took for it.  Everywhere else it runs here.
+				const Bool opensWindow = !TheGameLogic->isInGameLogicUpdate();
+				const Bool particlesInWindow = opensWindow && mayOverlap;
+				Int64 tParticleStart = 0, tParticleEnd = 0;
+				if( !particlesInWindow )
+				{
+					tParticleStart = Clock_Ticks();
+					TheParticleSystemManager->update();//LORENZEN AND WILCZYNSKI MOVED THIS FROM ITS NATIVE POSITION, ABOVE
 	                                           //FOR THE PURPOSE OF LETTING THE PARTICLE SYSTEM LOOK UP THE RENDER OBJECT"S
 	                                           //TRANSFORM MATRIX, WHILE IT IS STILL VALID (HAVING DONE ITS CLIENT TRANSFORMS
 	                                           //BUT NOT YET RESETTING TOT HE LOGICAL TRANSFORM)
@@ -2903,39 +3010,39 @@ AGAIN:
 	                                           //MOVE WITH THE CLIENT TRANSFORMS, NOW.
 	                                           //REVOLUTIONARY!
 	                                           //-LORENZEN
-
+					tParticleEnd = Clock_Ticks();
+					GameEngine_notePark( PARK_PARTICLES, tParticleStart );
 #ifdef DEBUG_LOGGING
-				tParticleEnd = Clock_Ticks();
-				TheParticleUpdateMS = w3dElapsedMS( tParticleStart, tParticleEnd );
+					TheParticleUpdateMS = w3dElapsedMS( tParticleStart, tParticleEnd );
 #endif
+				}
+				const Int64 tReadsStart = Clock_Ticks();
 				takeReadsForRender( rendersThisPass() );
 				// R1: after the particles read the logic bones (Lorenzen's note above) and the sync point
 				// flushed the models' conditions, before anything renders and before a tick may start
 				smoothMotionApply();
-				pictureStart = Clock_Ticks();
+				GameEngine_notePark( PARK_READS, tReadsStart );
 #ifdef DEBUG_LOGGING
 				tOverlapStart = Clock_Ticks();
 #endif
-				// a draw from inside a tick (the load screen the map start paints) is the tick's own.  The
-				// tick runs beside a render that reads logic only through the sync point's copies, which
-				// rules out the scripted camera's loop of renders, the debug overlays and displays that walk
-				// the objects live, -cinema's own interface, a blend on the models (the tick reads live
-				// bones) and the load screen.
-				if( !TheGameLogic->isInGameLogicUpdate() )
-				{
-					Bool mayOverlap = !loopForCameraMovement && rendersThisPass() && !s_smoothApplied
-						&& m_debugDisplayCallback == NULL && !TheGlobalData->m_loadScreenRender
-						&& !TheGlobalData->m_breakTheMovie && !TheGlobalData->m_disableRender	// takeReadsForRender took nothing
-						&& !TheGlobalData->m_showLanes && !CinemaDirector_hidesHud()
-						&& !TheObserverCamera.isWindowDrawn();
-#if defined(_DEBUG) || defined(_INTERNAL)
-					mayOverlap = mayOverlap && !TheGlobalData->m_debugAI && !TheGlobalData->m_debugCamera
-						&& !TheGlobalData->m_showAudioLocations;
-#else
-					mayOverlap = mayOverlap && !TheGlobalData->m_debugAI;
-#endif
+				// held from before the opening, so the tick it wakes finds no system until the update is done
+				std::unique_lock<std::recursive_mutex> particleHold;
+				if( particlesInWindow )
+					particleHold = TheParticleSystemManager->holdForWindowUpdate();
+				if( opensWindow )
 					overlapWindow.open( mayOverlap );
+				if( particlesInWindow )
+				{
+					// no model is blended (mayOverlap), so the bones it reads are the logic ones, as above
+					tParticleStart = Clock_Ticks();
+					TheParticleSystemManager->update();
+					particleHold.unlock();
+					tParticleEnd = Clock_Ticks();
+#ifdef DEBUG_LOGGING
+					TheParticleUpdateMS = w3dElapsedMS( tParticleStart, tParticleEnd );
+#endif
 				}
+				pictureStart = Clock_Ticks();
 			}
 
 			// After the smooth motion, so a lamp's light sits where its model is drawn this frame.
@@ -3174,9 +3281,12 @@ AGAIN:
 					const long removedReason = Direct3D11_Device_Removed_Reason();
 					if( removedReason != 0 )
 					{
-						char reason[ 256 ];
-						snprintf( reason, ARRAY_SIZE(reason), "Graphics device removed at frame %d (DXGI reason 0x%08X): the graphics driver reset or the graphics card stopped responding",
-							TheGameLogic->getFrame(), (UnsignedInt)removedReason );
+						/* Mostly an integrated GPU hanging under High or above (reports 5051-5053, 5071-5073), so
+							 the box tells the player what to change, in his language (UTF-8; ReleaseCrash shows it). */
+						char reason[ 1024 ];
+						snprintf( reason, ARRAY_SIZE(reason), "Graphics device removed at frame %d (DXGI reason 0x%08X): the graphics driver reset or the graphics card stopped responding\n\n%s",
+							TheGameLogic->getFrame(), (UnsignedInt)removedReason,
+							TheGameText ? WideCharAsUtf8( TheGameText->fetch( "GUI:GraphicsDeviceRemovedHint" ).str() ).str() : "" );
 						ReleaseCrash( reason );
 					}
 				}
@@ -3243,7 +3353,9 @@ AGAIN:
 
 	// LOGIC-THREAD.md phase 3, step 3b: the tick that ran beside the render hands the client its work here,
 	// after the restore, so the transforms it gives the models are the ones they keep
+	const Int64 tFlushStart = Clock_Ticks();
 	LogicThread::flushOverlap();
+	GameEngine_notePark( PARK_FLUSH, tFlushStart );
 
 #ifdef EXTENDED_STATS
 	if (DX8Wrapper::stats.m_disableOverhead) {
@@ -4299,6 +4411,28 @@ VideoBuffer*	W3DDisplay::createVideoBuffer( void )
 }
 
 
+// W3DDisplay::drawBackdropBlur ===============================================
+/** The menu backdrop, on Direct3D 11 alone.  The batch goes down first, so what the 2D calls drew
+	* before this is in the blur and nothing they drew lands on top of it afterwards. */
+//=============================================================================
+Bool W3DDisplay::drawBackdropBlur( Int startX, Int startY, Int endX, Int endY )
+{
+	// UI-STYLE.md's backdrop: radius 14 at 1080, the backend scaling it with the screen's height
+	static const Real MENU_BACKDROP_BLUR_RADIUS = 14.0f;
+
+	if( isRecording() ) { record( [=]() { drawBackdropBlur( startX, startY, endX, endY ); } ); return FALSE; }
+	if( endX > startX && endY > startY )
+		flush2D();
+	return Direct3D11_Draw_Backdrop( startX, startY, endX, endY, MENU_BACKDROP_BLUR_RADIUS ) ? TRUE : FALSE;
+
+}  // end drawBackdropBlur
+
+void W3DDisplay::staleBackdrop( void )
+{
+	if( isRecording() ) { record( [=]() { staleBackdrop(); } ); return; }
+	Direct3D11_Stale_Backdrop();
+}
+
 //============================================================================
 // W3DDisplay::drawVideoBuffer
 //============================================================================
@@ -4361,7 +4495,18 @@ void W3DDisplay::setShroudLevel( Int x, Int y, CellShroudStatus setting )
 		#ifdef INTENSE_DEBUG
 		TheTerrainRenderObject->getShroud()->setShroudFilter(false);
 		#endif
-		if( setting == CELLSHROUD_SHROUDED )
+		// the Apocalypse fog ring hides what is in it like shroud but draws as a thin fog, the ground
+		// showing through it: it is shroud nobody can lift, not ground nobody has seen
+		// and where the next wave gathers it heats up, brighter red: the gates' warning
+		// and over a gathering horde it glows: the thicker the dead stand, the brighter its red
+		if( setting == CELLSHROUD_SHROUDED && ThePartitionManager && ThePartitionManager->isCellAlwaysShrouded(x, y) )
+		{
+			const Int thin = TheApocalypseDirector->isWarnedCell(x, y)
+				? (Int)APOCALYPSE_WARN_GLOW : (Int)TheGlobalData->m_fogAlpha + (255 - (Int)TheGlobalData->m_fogAlpha) / 4;
+			const Int heat = Apocalypse_heatAt( x, y );
+			TheTerrainRenderObject->getShroud()->setShroudLevel(x, y, (W3DShroudLevel)( thin + ( APOCALYPSE_HEAT_GLOW - thin ) * heat / 255 ));
+		}
+		else if( setting == CELLSHROUD_SHROUDED )
 			TheTerrainRenderObject->getShroud()->setShroudLevel(x, y, (W3DShroudLevel)TheGlobalData->m_shroudAlpha );
 		else if( setting == CELLSHROUD_FOGGED )
 			TheTerrainRenderObject->getShroud()->setShroudLevel(x, y, (W3DShroudLevel)TheGlobalData->m_fogAlpha );///< @todo placeholder to get feedback on logic work while graphic side being decided

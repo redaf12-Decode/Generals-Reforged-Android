@@ -46,13 +46,16 @@
 #include "GameClient/InGameUI.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/LaneWarDirector.h"
+#include "GameLogic/ApocalypseDirector.h"
+#include "GameLogic/AodDirector.h"
+#include "GameLogic/DirectStrikeDirector.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/AISkirmishPlayer.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/AIIdentity.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/RebuildHoleBehavior.h"
@@ -130,7 +133,24 @@ void AISkirmishPlayer::processBaseBuilding( void )
 	// Once a second rather than every frame, because a pass walks the whole plan.
 	const Bool darkRush = runsOwnAI() && getSkillProfile()->m_economyBuildings && !m_player->getEnergy()->hasSufficientPower() &&
 		TheGameLogic->getFrame() % LOGICFRAMES_PER_GAME_SECOND == 0;
-	if (m_readyToBuildStructure || darkRush)
+	// The plan's Command Center stands at the start with no rebuilds (Rebuilds = 0 in every SkirmishBuildList, and
+	// newMap adds the rebuild the other entries get only to those not initially built), so a Command Center
+	// destroyed was never put up again at any rung, and the dozers it trains went with it.  The fork's AI takes
+	// it back on the plan, asked for, at every rung; from Hard up it goes ahead of every other entry and does not
+	// wait out the structure timer (centerRush), checked once a second as the dark rush is.
+	const Bool rebuildCenters = runsOwnAI() && !(knobsOffHere() && (TheGlobalData->m_aiKnobsOffMask2 & AIKNOB2_BUILDERS) != 0);
+	Bool centerRush = FALSE;
+	if (buildersHere() && TheGameLogic->getFrame() % LOGICFRAMES_PER_GAME_SECOND == 0 &&
+			m_player->countObjects(MAKE_KINDOF_MASK(KINDOF_DOZER), KINDOFMASK_NONE) > 0 &&
+			m_player->countObjects(MAKE_KINDOF_MASK(KINDOF_COMMANDCENTER), KINDOFMASK_NONE) == 0) {
+		for (BuildListInfo *info = m_player->getBuildList(); info && !centerRush; info = info->getNext()) {
+			if (!info->isPriorityBuild() || !info->isBuildable() || info->getTemplateName().isEmpty())
+				continue;
+			const ThingTemplate *tmpl = TheThingFactory->findTemplate(info->getTemplateName(), FALSE);
+			centerRush = tmpl && tmpl->isKindOf(KINDOF_COMMANDCENTER) && TheGameLogic->findObjectByID(info->getObjectID()) == NULL;
+		}
+	}
+	if (m_readyToBuildStructure || darkRush || centerRush)
 	{
 		const ThingTemplate *bldgPlan=NULL;
 		BuildListInfo	*bldgInfo = NULL;
@@ -140,6 +160,8 @@ void AISkirmishPlayer::processBaseBuilding( void )
 		const Bool rushBigGuns = runsOwnAI() && (getSkillProfile()->m_economyBuildings ||
 			(m_persona != AIPERSONA_NORMAL && aiRatingReaches( m_rating, AISKILL_MEDIUM ) && superweaponIsPlan()));
 		Bool rushTaken = false;
+		Bool centerTaken = false;
+		const Bool centerLost = buildersHere() && m_player->countObjects(MAKE_KINDOF_MASK(KINDOF_COMMANDCENTER), KINDOFMASK_NONE) == 0;
 		// With the purchase queue the priority entries are taken by its score, the first of the best in
 		// list order, so an early drop zone does not wait behind the scripts' bunkers.
 		const Bool byScore = purchaseQueueOn();
@@ -151,6 +173,7 @@ void AISkirmishPlayer::processBaseBuilding( void )
 		Bool isUnderPowered = !m_player->getEnergy()->hasSufficientPower();
 		const Bool powerThin = isPowerThin();
 		Bool powerUnderConstruction = false;
+		Bool relocated = false;
 		for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
 		{
 			AsciiString name = info->getTemplateName();
@@ -193,6 +216,12 @@ void AISkirmishPlayer::processBaseBuilding( void )
 					if (info->getObjectID() != INVALID_ID) {
 						continue;
 					}
+					if (rebuildCenters && curPlan->isKindOf(KINDOF_COMMANDCENTER) && !info->isBuildable()) {
+						info->incrementNumRebuilds();
+						info->markPriorityBuild();
+						DEBUG_LOG(("AI CENTER frame %d player %d lost its '%s', asks for it again\n", TheGameLogic->getFrame(),
+							m_player->getPlayerIndex(), name.str()));
+					}
 				}	else {
 					if (bldg->getControllingPlayer() == m_player) {
 						// Check for built or dozer missing.
@@ -225,8 +254,9 @@ void AISkirmishPlayer::processBaseBuilding( void )
 									continue;
 								}
 								myDozer->getAI()->aiResumeConstruction(bldg, CMD_FROM_AI);
-							}	else {
-								// make sure he is building.
+							}	else if (!(buildersHere() && builderUnderFire(myDozer))) {
+								// make sure he is building; one under fire is left to drive home first (doBuilders),
+								// which this sent straight back into the fire on the next pass
 								myDozer->getAI()->aiResumeConstruction(bldg, CMD_FROM_AI);
 							}
 						}
@@ -234,7 +264,11 @@ void AISkirmishPlayer::processBaseBuilding( void )
 						// oops, got captured.
 						info->setObjectID(INVALID_ID);
 						info->setObjectTimestamp(TheGameLogic->getFrame()+1);
-					}	
+						if (rebuildCenters && curPlan->isKindOf(KINDOF_COMMANDCENTER) && !info->isBuildable()) {
+							info->incrementNumRebuilds();
+							info->markPriorityBuild();
+						}
+					}
 				}
 			}
 			if (info->getObjectID()==INVALID_ID && info->getObjectTimestamp()>0) {
@@ -249,6 +283,10 @@ void AISkirmishPlayer::processBaseBuilding( void )
 			}
 			if (bldg) {
 				continue; // already built.
+			}
+			// Broke with a supply center asked for: the center goes first, and power (waitsForCenter).
+			if (waitsForCenter(curPlan)) {
+				continue;
 			}
 			// A second war factory, barracks or airfield of the plan's waits until the ones standing
 			// fall behind their queues, as an extra one would.  Only for the fork's AI: the queues are
@@ -274,10 +312,13 @@ void AISkirmishPlayer::processBaseBuilding( void )
 			const Bool rushThis = rushBigGuns && (IsSuperweaponInMatch(curPlan) || curPlan->isKindOf(KINDOF_FS_ADVANCED_TECH) ||
 				(powerThin && curPlan->isKindOf(KINDOF_FS_POWER) && !curPlan->isKindOf(KINDOF_CASH_GENERATOR)));
 			const AIPurchaseKind planKind = purchaseKindOf(curPlan);
-			const Int planScore = byScore ? aiPurchaseScore(planKind, earlyGame) +
+			const Int sharedScore = byScore ? aiPurchaseScore(planKind, earlyGame) +
 				(m_persona != AIPERSONA_NORMAL ? personaWeights().m_buy[planKind] + personaBuildingScore(curPlan) : 0) : 0;
-			const Bool couldBePriority = info->isPriorityBuild() &&
-				(!isPriority || (rushThis && !rushTaken) || planScore > bldgScore) && m_player->canBuild(curPlan);
+			const Int planScore = identityOn() ? m_identity->buildingScore(curPlan, sharedScore) : sharedScore;
+			// a lost Command Center from Hard up: nothing taken after it in this pass replaces it (centerRush)
+			const Bool centerFirst = centerLost && curPlan->isKindOf(KINDOF_COMMANDCENTER) && info->isPriorityBuild() && info->isBuildable();
+			const Bool couldBePriority = info->isPriorityBuild() && !centerTaken &&
+				(!isPriority || ((rushThis || centerFirst) && !rushTaken) || planScore > bldgScore) && m_player->canBuild(curPlan);
 			const Bool couldBePower = powerPlan==NULL && curPlan->isKindOf(KINDOF_FS_POWER) &&
 				!curPlan->isKindOf(KINDOF_CASH_GENERATOR) && (isUnderPowered || info->isAutomaticBuild());
 			// The rest of the plan, unasked: a seat its map scripts builds what the scripts ask and the
@@ -291,8 +332,27 @@ void AISkirmishPlayer::processBaseBuilding( void )
 			}
 			// Make sure it is safe to build here.
 			AIPlayer::profileBaseSubBegin();
-			const Bool locationSafe = isLocationSafe(info->getLocation(), curPlan);
+			Bool locationSafe = isLocationSafe(info->getLocation(), curPlan);
 			AIPlayer::profileBaseSubEnd( AIPlayer::BASE_SUB_SAFE );
+			// The plan's spot stays unsafe for as long as an enemy building stands near it, and EA's AI skipped
+			// the entry on every pass for the rest of the match. A turtle-bench human's power plant 360 from a
+			// Medium China's first plant spot kept that seat from building anything at all, and one 400 from an
+			// Elo 4200 China's War Factory spot left it with one barracks, 100,000 in the bank and an army of
+			// infantry for the tank push at minute 15. The fork's AI moves such an entry to the nearest safe spot
+			// inside its base, one entry a pass. A supply center stays by its dock; the expansion picks another.
+			// An Apocalypse seat plays as it did.
+			if (!locationSafe && !relocated && runsOwnAI() && m_baseCenterSet && (couldBePriority || couldBeBuilt || couldBePower) &&
+					!(TheApocalypseDirector != NULL && TheApocalypseDirector->isActive()) &&
+					!curPlan->isKindOf(KINDOF_FS_SUPPLY_CENTER)) {
+				relocated = true;
+				Coord3D spot;
+				if (homeSpotFor(curPlan, &spot)) {
+					DEBUG_LOG(("AI BUILD frame %d player %d moves '%s' from unsafe (%.0f,%.0f) to (%.0f,%.0f)\n", TheGameLogic->getFrame(),
+						m_player->getPlayerIndex(), name.str(), info->getLocation()->x, info->getLocation()->y, spot.x, spot.y));
+					info->setLocation(spot);
+					locationSafe = true;
+				}
+			}
 			if (!locationSafe) {
 				continue;
 			}
@@ -301,7 +361,8 @@ void AISkirmishPlayer::processBaseBuilding( void )
 				bldgPlan = curPlan;
 				bldgInfo = info;
 				isPriority = true;
-				rushTaken = rushThis;
+				rushTaken = rushThis || centerFirst;
+				centerTaken = centerFirst;
 				bldgScore = planScore;
 			}
 			if (curPlan->isKindOf(KINDOF_FS_POWER)) {
@@ -349,15 +410,15 @@ void AISkirmishPlayer::processBaseBuilding( void )
 				}
 			}
 		}
-		if (powerPlan && powerInfo && !powerPlan->isEquivalentTo(bldgPlan)) {
+		if (powerPlan && powerInfo && !powerPlan->isEquivalentTo(bldgPlan) && !centerTaken) {
 			if (!powerUnderConstruction) {
 				bldgPlan = powerPlan;
 				bldgInfo = powerInfo;
 				DEBUG_LOG(("Forcing build of power plant.\n"));
 			}
 		}
-		if (!m_readyToBuildStructure && bldgPlan != powerPlan) {
-			bldgPlan = NULL;		// the timer is only skipped for the power plant
+		if (!m_readyToBuildStructure && bldgPlan != powerPlan && !centerTaken) {
+			bldgPlan = NULL;		// the timer is only skipped for the power plant and a lost Command Center
 		}
 		if (bldgPlan && bldgInfo) {
 #ifdef USE_DOZER
@@ -709,8 +770,9 @@ void AISkirmishPlayer::acquireEnemy(void)
 	Player *bestEnemy = NULL;
 	Real bestDistanceSqr = HUGE_DIST*HUGE_DIST;
 
-	// a personality joins an ally's attack (the team board): his target is ours while it stands
-	if (m_persona != AIPERSONA_NORMAL && m_persona != AIPERSONA_OPPORTUNIST) {
+	// a personality joins an ally's attack (the team board): his target is ours while it stands; so does a
+	// Normal seat (teamPlayHere)
+	if ((m_persona != AIPERSONA_NORMAL || teamPlayHere()) && m_persona != AIPERSONA_OPPORTUNIST) {
 		const AITeamRequest *attack = freshRequest(AIREQ_ATTACK, AI_COOP_JOIN_FRAMES);
 		Player *target = attack && attack->enemy >= 0 ? ThePlayerList->getNthPlayer(attack->enemy) : NULL;
 		if (target && target != m_currentEnemy && m_player->getRelationship(target->getDefaultTeam()) == ENEMIES &&
@@ -752,7 +814,11 @@ void AISkirmishPlayer::acquireEnemy(void)
 			if (curPlayer->hasAnyObjects()==false) continue; // not much of an enemy.
 			// ok, we got an enemy;
 			// If a player is out of units, or out of build facilities, we can lower his priority.
+			// Through the fog only what it knows (-aiknobsoff scouting): his start found, and nothing of his in sight or
+			// remembered.  EA's asked the world for his units and factories, which no player sees through the fog
 			Bool inBadShape = !curPlayer->hasAnyUnits() || !curPlayer->hasAnyBuildFacility();
+			if (scoutingHere())
+				inBadShape = i < MAX_PLAYER_COUNT && m_playerStartNdx[i] >= 0 && estate[i] <= 0.0f;
 
 			Coord3D enemyPos = m_baseCenter;
 			Region2D bounds;
@@ -903,6 +969,9 @@ void AISkirmishPlayer::buildAIBaseDefenseStructure(const AsciiString &thingName,
 		DEBUG_CRASH(("Couldn't find base defense structure '%s' for side %s", thingName.str(), m_player->getSide().str()));
 		return;
 	}
+	// the general's own placement (AIIdentity::placeDefence)
+	if( identityOn() && m_identity->placeDefence( tTemplate, flank ) )
+		return;
 	do {
 		AsciiString pathLabel;
 		if (flank) {
@@ -1306,6 +1375,10 @@ static void pickTalents( Player *player )
  */
 void AISkirmishPlayer::update( void )
 {
+	// Art of Defense is for people alone (the owner, 2026-11-28): a computer seat that got in anyway, a
+	// headless test's, does nothing; the director's reference defence plays it when asked
+	if (TheAodDirector->isActive())
+		return;
 	if (!m_defenseRequests.empty()) {
 		const Bool flank = m_defenseRequests.front();
 		m_defenseRequests.erase(m_defenseRequests.begin());
@@ -1345,8 +1418,17 @@ static Int64 bankForSurrender( Player *player )
 
 // doSurrender's Easy, Medium and Hard, read at the seat's rating; extern for aiRatingTables
 extern const AIRungInt SURRENDER_EARLIEST_MINUTE = { { 6, 8, 10 }, AIKNOB_OPEN };	// never before this
-extern const AIRungInt SURRENDER_WORTH_PERCENT   = { { 20, 12, 8 }, AIKNOB_OPEN };	// of the strongest enemy's
-extern const AIRungInt SURRENDER_HOLD_SECONDS    = { { 30, 45, 60 }, AIKNOB_OPEN };	// lost this long before GG
+extern const AIRungInt SURRENDER_WORTH_PERCENT   = { { 20, 15, 12 }, AIKNOB_OPEN };	// of the strongest enemy's
+extern const AIRungInt SURRENDER_HOLD_SECONDS    = { { 30, 35, 40 }, AIKNOB_OPEN };	// lost this long before GG
+
+/** The rating the three are read at: past Hard they stay at Hard's.  Read on along their curves, an Insane
+	* seat (4200) waited 19.6 game minutes and 132 seconds and gave up only under 3% of the strongest enemy,
+	* so in six eight-seat Twilight Flame matches at Insane eleven seats were wiped out by frame 18000 without
+	* one GG.  A stronger player does not hold on longer to a lost match. */
+static Real surrenderRating( Real rating )
+{
+	return rating < AI_RATING_HARD ? rating : AI_RATING_HARD;
+}
 
 //----------------------------------------------------------------------------------------------------------
 /**
@@ -1356,14 +1438,14 @@ extern const AIRungInt SURRENDER_HOLD_SECONDS    = { { 30, 45, 60 }, AIKNOB_OPEN
  *   - nothing left that builds and nothing that could put a builder back up, while behind on worth;
  *   - worth (build cost of everything alive, plus the bank unless it is Unlimited) a small fraction of the strongest
  *     living enemy's.
- * Easy gives up soonest, Hard fights longest.  Only in skirmish and multiplayer, and their replays:
+ * Easy gives up soonest, Hard and every level past it fight longest.  Only in skirmish and multiplayer, and their replays:
  * a mission or Challenge opponent belongs to its script.  Every input is logic state, so every
  * machine and the replay say GG on the same frame; the chat line is a write to the client.
  */
 void AISkirmishPlayer::doSurrender( void )
 {
 	// a Direct Strike team loses only when its fortress falls; worth says nothing there
-	if( m_player->isPlayerDead() || TheLaneWarDirector->isActive() )
+	if( m_player->isPlayerDead() || TheDirectStrikeDirector->isActive() )
 		return;
 
 	const UnsignedInt now = TheGameLogic->getFrame();
@@ -1385,32 +1467,62 @@ void AISkirmishPlayer::doSurrender( void )
 	if( !TheRecorder->isMultiplayer() || !m_player->isPlayableSide() || !runsOwnAI() )
 		return;
 
-	if( now < (UnsignedInt)( aiRatingLerp( m_rating, SURRENDER_EARLIEST_MINUTE ) * 60 * LOGICFRAMES_PER_GAME_SECOND ) )
+	const Real rating = surrenderRating( m_rating );
+	if( now < (UnsignedInt)( aiRatingLerp( rating, SURRENDER_EARLIEST_MINUTE ) * 60 * LOGICFRAMES_PER_GAME_SECOND ) )
 		return;
 
 	SurrenderTally mine = { 0, 0 };
 	m_player->iterateObjects( tallyForSurrender, &mine );
 	mine.value += bankForSurrender( m_player );
 
+	// A seat is lost when its side is: seven Easy seats against one player with 180 tanks each weighed
+	// itself alone, and all seven said GG by frame 23800 before a shot was fired.  So the worth set
+	// against the enemy is this seat's plus every living ally's, and the enemy's is the strongest
+	// enemy side, an enemy plus his own living allies (in a free-for-all that is one player, as before).
+	Player *counted[ MAX_PLAYER_COUNT ];
+	Int64 worth[ MAX_PLAYER_COUNT ];
+	Bool isEnemy[ MAX_PLAYER_COUNT ];
+	Int numCounted = 0;
 	Int64 strongestEnemy = 0;
-	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	Int64 ourSide = mine.value;
+	for( Int i = 0; i < ThePlayerList->getPlayerCount() && numCounted < MAX_PLAYER_COUNT; ++i )
 	{
 		Player *other = ThePlayerList->getNthPlayer( i );
 		if( other == m_player || !other->isPlayableSide() || other->isPlayerObserver() )
 			continue;
-		if( m_player->getRelationship( other->getDefaultTeam() ) != ENEMIES )
+		const Relationship rel = m_player->getRelationship( other->getDefaultTeam() );
+		if( rel != ENEMIES && rel != ALLIES )
 			continue;
 		if( TheVictoryConditions->hasSinglePlayerBeenDefeated( other ) )
 			continue;
 		SurrenderTally theirs = { 0, 0 };
 		other->iterateObjects( tallyForSurrender, &theirs );
 		theirs.value += bankForSurrender( other );
-		if( theirs.value > strongestEnemy )
+		if( rel == ALLIES )
+			ourSide += theirs.value;
+		else if( theirs.value > strongestEnemy )
 			strongestEnemy = theirs.value;
+		counted[ numCounted ] = other;
+		worth[ numCounted ] = theirs.value;
+		isEnemy[ numCounted ] = rel == ENEMIES;
+		++numCounted;
+	}
+	Int64 enemySide = 0;
+	for( Int e = 0; e < numCounted; ++e )
+	{
+		if( !isEnemy[ e ] )
+			continue;
+		Int64 side = worth[ e ];
+		for( Int f = 0; f < numCounted; ++f )
+			if( f != e && isEnemy[ f ] && counted[ e ]->getRelationship( counted[ f ]->getDefaultTeam() ) == ALLIES )
+				side += worth[ f ];
+		if( side > enemySide )
+			enemySide = side;
 	}
 
+	// out of builders is this seat's own end: what is left goes to an ally either way
 	const Bool cannotRebuild = !m_player->hasAnyBuildFacility() && mine.builders == 0 && mine.value < strongestEnemy;
-	const Bool outweighed = mine.value * 100 < strongestEnemy * aiRatingLerp( m_rating, SURRENDER_WORTH_PERCENT );
+	const Bool outweighed = ourSide * 100 < enemySide * aiRatingLerp( rating, SURRENDER_WORTH_PERCENT );
 	if( !cannotRebuild && !outweighed )
 	{
 		m_hopelessSinceFrame = 0;
@@ -1421,11 +1533,11 @@ void AISkirmishPlayer::doSurrender( void )
 		m_hopelessSinceFrame = now;
 		return;
 	}
-	if( now - m_hopelessSinceFrame < (UnsignedInt)( aiRatingLerp( m_rating, SURRENDER_HOLD_SECONDS ) * LOGICFRAMES_PER_GAME_SECOND ) )
+	if( now - m_hopelessSinceFrame < (UnsignedInt)( aiRatingLerp( rating, SURRENDER_HOLD_SECONDS ) * LOGICFRAMES_PER_GAME_SECOND ) )
 		return;
 
-	DEBUG_LOG(( "AI GG player %d frame %u worth %lld enemy %lld rebuild %d\n", (Int)m_player->getPlayerIndex(),
-		now, (long long)mine.value, (long long)strongestEnemy, (Int)!cannotRebuild ));
+	DEBUG_LOG(( "AI GG player %d frame %u worth %lld side %lld enemy %lld enemies %lld rebuild %d\n", (Int)m_player->getPlayerIndex(),
+		now, (long long)mine.value, (long long)ourSide, (long long)strongestEnemy, (long long)enemySide, (Int)!cannotRebuild ));
 	TheInGameUI->chatMessage( m_player, UnicodeString( u"GG" ) );
 	m_surrenderFrame = now + 2 * LOGICFRAMES_PER_GAME_SECOND;
 }
@@ -1621,6 +1733,9 @@ Object * AISkirmishPlayer::findDozer( const Coord3D *pos )
  */
 Bool AISkirmishPlayer::computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord3D *retPos, Int playerNdx, Real weaponRadius)
 {
+	// the general's own aim first (AIIdentity::powerTarget)
+	if( identityOn() && m_identity->powerTarget( power, playerNdx, weaponRadius, retPos ) )
+		return TRUE;
 
 	// what this AI has seen of the target; EA's sees every building, as retail did
 	const Int observer = runsOwnAI() ? m_player->getPlayerIndex() : -1;

@@ -209,6 +209,7 @@ enum WeaponBonusConditionType : Int
 	WEAPONBONUSCONDITION_FRENZY_THREE,
 	WEAPONBONUSCONDITION_MARK_AND_RAIN,		///< Turkiye's guns, a few seconds after a kill an eye saw (MarkAndRainBehavior)
 	WEAPONBONUSCONDITION_FORWARD_POST,		///< Turkiye's guns, standing by a Siper (PropagandaTowerBehavior BonusCondition)
+	WEAPONBONUSCONDITION_DUG_IN,					///< Turkiye's infantry, standing still long enough to dig in (EntrenchUpdate)
 
 	WEAPONBONUSCONDITION_COUNT	// at most 32: WeaponBonusConditionFlags is an UnsignedInt
 };
@@ -249,6 +250,7 @@ static const char *TheWeaponBonusNames[] =
 	"FRENZY_THREE",
 	"MARK_AND_RAIN",
 	"FORWARD_POST",
+	"DUG_IN",
 
 	NULL
 };
@@ -425,8 +427,11 @@ public:
 	inline Real getMinWeaponSpeed() const { return m_minWeaponSpeed; }
 	inline Bool isScaleWeaponSpeed() const { return m_isScaleWeaponSpeed; }
 	inline UnsignedInt getBallisticFlightFrames() const { return m_ballisticFlightFrames; }
+	/// a lobbed shell flies over a building or a hill in its way, so its gun needs no clear line to the target
+	inline Bool firesOverObstacles() const { return m_ballisticFlightFrames > 0; }
 	inline Real getBallisticPeakHeight() const { return m_ballisticPeakHeight; }
 	Real getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to) const;
+	Real getBallisticGroundPeakHeight(const Coord3D& from, const Coord3D& to) const;	///< the least peak that clears the ground between, zero when the line does
 	inline Real getWeaponRecoilAmount() const { return m_weaponRecoil; }
 	inline Real getMinTargetPitch() const { return m_minTargetPitch; }
 	inline Real getMaxTargetPitch() const { return m_maxTargetPitch; }

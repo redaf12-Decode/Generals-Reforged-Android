@@ -35,7 +35,12 @@
 
 #include "gamespy/peer/peer.h"
 
+#include <map>
+#include <vector>
+
+#include "Lib/Clock.h"
 #include "Common/GameEngine.h"
+#include "Common/GameState.h"
 #include "Common/GameSpyMiscPreferences.h"
 #include "Common/CustomMatchPreferences.h"
 #include "Common/GlobalData.h"
@@ -48,7 +53,15 @@
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
 
+#include "Common/FileSystem.h"
+#include "Common/NameKeyGenerator.h"
+#include "GameClient/CampaignManager.h"
+#include "GameClient/ChallengeGenerals.h"
+#include "GameClient/GameClient.h"
+#include "GameClient/Mouse.h"
+#include "GameLogic/ScriptEngine.h"
 #include "GameClient/AnimateWindowManager.h"
+#include "GameClient/TankSkin.h"
 #include "GameClient/Display.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
@@ -60,10 +73,12 @@
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GadgetCheckBox.h"
+#include "GameClient/GadgetComboBox.h"
 #include "GameClient/MessageBox.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/MapUtil.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/UIStyle.h"
 
 #include "GameNetwork/FirewallHelper.h"
@@ -108,10 +123,12 @@ static NameKeyType buttonPlayAIID = NAMEKEY_INVALID;
 static NameKeyType buttonSignOutID = NAMEKEY_INVALID;
 // Window Pointers ------------------------------------------------------------------------
 static GameWindow *parentWOLWelcome = NULL;
+static GameWindow *s_coopHold = NULL;		///< NEXT MISSION's still over the hub (holdForCoop)
 static GameWindow *buttonBack = NULL;
 static GameWindow *buttonQuickMatch = NULL;
 static GameWindow *buttonLobby = NULL;
 static GameWindow *buttonPlayAI = NULL;
+static GameWindow *comboBoxTeamSize = NULL;		///< Team vs AI's size, 1V1 to 4V4, the same kind of combo as the speed
 static GameWindow *comboBoxAISpeed = NULL;		///< the speed ai.start asks for
 static GameWindow *listboxInfo = NULL;
 
@@ -137,11 +154,24 @@ static GameWindow *hubWindow( const char *name, NameKeyType *id = NULL )
 static Bool s_controlsLive = FALSE;		///< Find match and Browse games as the room list and joins allow
 static Bool s_joiningRoom = FALSE;		///< a chat room join is out (Browse games): the hub waits for its answer
 
-/// Find match also waits out the server's lock on a player who left a ranked match
+/// a Team vs AI party of two or more: Quick Match is one player's, so its card and tab wait until it ends
+static Bool inParty( void )
+{
+	if (!OnlineTeamAIAvailable())
+		return FALSE;
+	std::vector<OnlinePartyMember> party;
+	OnlineGetParty( party );
+	return party.size() >= 2;
+}
+
+/// Find match also waits out the server's lock on a player who left a ranked match, and a party
 static void applyControls( void )
 {
+	const Bool party = inParty();
 	if (buttonQuickMatch)
-		buttonQuickMatch->winEnable( s_controlsLive && OnlineGetQuickMatchLockSeconds() == 0 );
+		buttonQuickMatch->winEnable( s_controlsLive && OnlineGetQuickMatchLockSeconds() == 0 && !party );
+	if (GameWindow *tab = hubWindow( "TabQuickMatch" ))
+		tab->winEnable( !party );
 	if (buttonLobby)
 		buttonLobby->winEnable( s_controlsLive );
 }
@@ -168,6 +198,11 @@ static void shutdownComplete( WindowLayout *layout )
 
 	// hide the layout
 	layout->hide( TRUE );
+	if (s_coopHold)		// gone with the hub out of sight, the next screen up
+	{
+		TheWindowManager->winDestroy( s_coopHold );
+		s_coopHold = NULL;
+	}
 
 	// our shutdown is complete
 	TheShell->shutdownComplete( layout, (nextScreen != NULL) );
@@ -278,6 +313,8 @@ void UpdateLocalPlayerStats(void)
 static Bool s_aiAsked = FALSE;							///< ai.start is out
 static Int s_aiArmy = PLAYERTEMPLATE_RANDOM;	///< the army it named, which the player then plays
 static UnicodeString s_aiRefusal;					///< why the last Play did not start, shown on the card over Play
+static UnicodeString s_aiWaitLine;				///< while ai.start is out: "Starting the match...", later "still waiting"
+static UnsignedInt s_aiAskedAt = 0;				///< when it went out
 static Bool s_cardsDirty = TRUE;						///< the cards' words want laying out again
 static Bool s_playOnEntry = FALSE;					///< WOLWelcomeMenuStartPlayVsAIOnEntry: the next init presses Play
 
@@ -311,6 +348,8 @@ static Bool signedIn( void )
 	 in this game. */
 static Bool startAIMatch( const OnlineAIMatch &ai )
 {
+	if (ai.humans > 1)
+		return OnlineStartTeamAIMatch( ai );		// Team vs AI: the party's network match on the relay
 	const MapMetaData *md = TheMapCache ? TheMapCache->findMap( ai.map ) : NULL;
 	if (md == NULL || !md->m_isMultiplayer || md->m_numPlayers < 2)
 		return FALSE;
@@ -332,6 +371,9 @@ static Bool startAIMatch( const OnlineAIMatch &ai )
 	player.setPlayerTemplate( s_aiArmy );
 	player.setColor( -1 );
 	player.setStartPos( -1 );
+	// what the account wears, as the server last said: drawing only, the logic and its CRC never read it,
+	// and the server strips it from the replay it keeps of the match
+	player.setSkins( TankSkin_localLoadout() );
 
 	static const SlotState RUNG_STATES[ AISKILL_COUNT ] = { SLOT_EASY_AI, SLOT_MED_AI, SLOT_BRUTAL_AI };
 	const AISkillLevel rung = aiSkillOfRating( ai.aiRating );
@@ -374,23 +416,58 @@ void WOLPlayVsAI( void )
 	const PlayerTemplate *army = s_aiArmy >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate( s_aiArmy ) : NULL;
 	OnlineRequestAIMatch( army ? army->getName() : AsciiString( "Random" ), aiGameSpeed() );
 	s_aiAsked = TRUE;
+	// the card says the ask is out until the server answers it
+	s_aiAskedAt = Clock_Milliseconds();
+	s_aiWaitLine = TheGameText->fetch( "GUI:OnlineAIAsking" );
+	s_cardsDirty = TRUE;
 }
 
 /// the answer to Play: the match starts, or the reason it did not goes on the Play vs AI card
 Bool WOLPlayVsAIUpdate( void )
 {
-	if (!s_aiAsked)
+	// Team vs AI: a party member pressed Play, and this hub answers with the army it would play; the match's
+	// ai.ready then comes here unasked
+	AsciiString teamAsk, teamFrom;
+	if (OnlineTakeTeamAsk( teamAsk, teamFrom ))
+	{
+		const Int pick = quickMatchArmy();
+		const PlayerTemplate *mine = pick >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate( pick ) : NULL;
+		OnlineAnswerTeamAsk( teamAsk, mine ? mine->getName() : AsciiString( "Random" ) );
+	}
+	if (!s_aiAsked && !OnlineIsTeamAIMatchReady())
 		return FALSE;
 	OnlineAIMatch ai;
 	const OnlineAIMatchState state = OnlineGetAIMatch( ai );
 	if (state == ONLINE_AI_WAITING)
+	{
+		// a team start waits up to 15 s on the party's hubs; past AI_ASK_SLOW_MS the line says the server is slow.
+		// ponytail: no give-up, a late ai.ready still starts the match (giving up would leave it open, a loss)
+		static const UnsignedInt AI_ASK_SLOW_MS = 30000;
+		if (s_aiAsked && Clock_Milliseconds() - s_aiAskedAt > AI_ASK_SLOW_MS && s_aiWaitLine.compare( TheGameText->fetch( "GUI:OnlineAIStillWaiting" ) ) != 0)
+		{
+			s_aiWaitLine = TheGameText->fetch( "GUI:OnlineAIStillWaiting" );
+			s_cardsDirty = TRUE;
+			DEBUG_LOG(("ONLINE AI WAITING over %u ms\n", AI_ASK_SLOW_MS));
+		}
 		return TRUE;
+	}
 	s_aiAsked = FALSE;
+	s_aiWaitLine.clear();
+	s_cardsDirty = TRUE;
 	UnicodeString what;
 	if (state == ONLINE_AI_READY)
 	{
 		if (startAIMatch( ai ))
+		{
+			// the match is loading: no hub key (FIND TEAM, Back, Esc) answers until the next init clears
+			// buttonPushed; PLAY and Team greyed meanwhile, the next update after it wakes them
+			buttonPushed = TRUE;
+			if (buttonPlayAI)
+				buttonPlayAI->winEnable( FALSE );
+			if (comboBoxTeamSize)
+				comboBoxTeamSize->winEnable( FALSE );
 			return FALSE;
+		}
 		OnlineDropAIMatch();
 		DEBUG_LOG(("ONLINE AI START map=%s missing\n", ai.map.str()));
 		UnicodeString map;
@@ -431,61 +508,287 @@ void WOLWelcomeMenuStartPlayVsAIOnEntry( void )
 	s_playOnEntry = TRUE;
 }
 
+//-------------------------------------------------------------------------------------------------
+// Team vs AI on the Play vs AI card (docs/plans/TEAM-VS-AI.md), on a server that takes it: a Team fact
+// with a combo of 1V1, 2V2, 3V3, 4V4 (never under the party's size), the party on the status row
+// with LEAVE at its right, and PLAY that plays the party, queues for a team the party cannot fill
+// (FIND TEAM) or leaves the queue (CANCEL).  Friends join the party from the friends box's INVITE.
+//-------------------------------------------------------------------------------------------------
+static Int s_teamSize = 1;								///< humans a side; 1 is the 1v1
+static GameWindow *buttonLeaveParty = NULL;
+static UnicodeString s_teamLine;					///< the search or the party, on the status row when no refusal is up
+static UnicodeString s_playWords;					///< PLAY as the master words it
+static UnsignedInt s_teamQueuedAt = 0;		///< when the queue took us, for the wait's clock
+static UnsignedInt s_teamSerial = 0;			///< OnlineGetParty's serial as the card last showed it
+static Int s_teamQueued = -1;
+static Int s_teamSecond = -1;
+static Int s_teamShownSize = -1;
+static Int s_teamListSmallest = -1;				///< the smallest size the Team combo lists (the party's, or 1)
+static GameFont *labelFont( void );		// the cards' faces and lengths, further down
+static Int hpx( Real at1080 );
+
+/// a mode card's status line over its foot key, at 1080: 22 over the key's top (52 high on the desktop,
+/// 112 at touch's 48 dp), 24 over the card's foot
+static const Real CARD_STATUS_RISE = 98.0f, TOUCH_CARD_STATUS_RISE = 158.0f;
+
+static Real cardStatusRise()
+{
+	return TouchUI_enabled() ? TOUCH_CARD_STATUS_RISE : CARD_STATUS_RISE;
+}
+
+static Int partySize( void )
+{
+	std::vector<OnlinePartyMember> party;
+	OnlineGetParty( party );
+	return (Int)party.size();
+}
+
+/** A key the master has no window for, made once on the panel the cards sit on, drawn by the language.
+	* Not on the page's top window: opening a combo brings the combo and every ancestor below the top
+	* window to the front, so a key beside the panel went behind it for good. */
+static GameWindow *makeTeamKey( const char *name, const UnicodeString &label )
+{
+	GameWindow *panel = hubWindow( "GadgetParent" );
+	if (panel == NULL)
+		return NULL;
+	const NameKeyType id = TheNameKeyGenerator->nameToKey( name );
+	GameWindow *key = TheWindowManager->winGetWindowFromId( panel, id );		// the hub's next init
+	if (key == NULL)
+	{
+		WinInstanceData inst;
+		inst.init();
+		BitSet( inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
+		inst.m_decoratedNameString = name;
+		inst.m_id = (Int)id;
+		key = TheWindowManager->gogoGadgetPushButton( panel, WIN_STATUS_ENABLED, 0, 0, 1, 1, &inst, labelFont(), FALSE );
+		if (key == NULL)
+			return NULL;
+		key->winBringToTop();
+	}
+	GadgetButtonSetText( key, label );
+	UIStyle::setMenuKey( key, FALSE );
+	key->winHide( TRUE );
+	return key;
+}
+
+/// a key stood on the screen at x, y, w, h, whatever its parent
+static void placeTeamKey( GameWindow *key, Int x, Int y, Int w, Int h )
+{
+	if (key == NULL)
+		return;
+	Int px = 0, py = 0;
+	if (key->winGetParent())
+		key->winGetParent()->winGetScreenPosition( &px, &py );
+	key->winSetPosition( x - px, y - py );
+	key->winSetSize( w, h );
+}
+
+static void makeTeamKeys( void )
+{
+	// the master's Team combo, in the fourth fact's value under the speed's, drawn as the speed's
+	comboBoxTeamSize = hubWindow( "ComboBoxTeamSize" );
+	if (comboBoxTeamSize)
+	{
+		UIStyle::setMenuComboBox( comboBoxTeamSize );
+		comboBoxTeamSize->winHide( TRUE );
+	}
+	buttonLeaveParty = makeTeamKey( "WOLWelcomeMenu.wnd:ButtonLeaveParty", UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubLeaveParty" ) ) );
+	s_playWords = UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubPlay" ) );	// the master's word: the key may still read FIND TEAM
+	s_teamSerial = 0;
+	s_teamQueued = s_teamSecond = s_teamShownSize = s_teamListSmallest = -1;
+}
+
+/// the Team combo's rows: smallest (the party's size, or 1) to 4V4, each row's data its size
+static void fillTeamSizes( Int smallest )
+{
+	if (comboBoxTeamSize == NULL || smallest == s_teamListSmallest)
+		return;
+	s_teamListSmallest = smallest;
+	s_teamShownSize = -1;		// the selection is put back below
+	GadgetComboBoxReset( comboBoxTeamSize );
+	const Color color = comboBoxTeamSize->winGetEnabledTextColor();
+	for (Int size = smallest; size <= (Int)ONLINE_TEAM_SEATS; ++size)
+	{
+		UnicodeString words;
+		words.format( u"%dV%d", size, size );
+		const Int row = GadgetComboBoxAddEntry( comboBoxTeamSize, words, color );
+		GadgetComboBoxSetItemData( comboBoxTeamSize, row, (void *)(intptr_t)size );
+	}
+}
+
+/** The card's team state each update: the size held at the party's, the keys shown and placed on card (the
+	* Play vs AI card's window), PLAY's word, the status line. */
+static void updateTeam( GameWindow *card )
+{
+	const Bool on = OnlineTeamAIAvailable();
+	std::vector<OnlinePartyMember> party;
+	const UnsignedInt serial = OnlineGetParty( party );
+	const Int members = on ? (Int)party.size() : 0;
+	if (!on)
+		s_teamSize = 1;
+	else if (members > s_teamSize)
+		s_teamSize = min( members, (Int)ONLINE_TEAM_SEATS );
+	const Int queued = on ? OnlineGetTeamAIQueue() : 0;
+	if (queued > 0 && s_teamQueuedAt == 0)
+		s_teamQueuedAt = Clock_Milliseconds();
+	else if (queued == 0)
+		s_teamQueuedAt = 0;
+	const Int second = queued > 0 ? (Int)( ( Clock_Milliseconds() - s_teamQueuedAt ) / 1000 ) : -1;
+
+	if (comboBoxTeamSize)
+	{
+		fillTeamSizes( members >= 2 ? members : 1 );
+		comboBoxTeamSize->winHide( !on );
+		comboBoxTeamSize->winEnable( queued == 0 );
+	}
+	if (card && buttonLeaveParty)
+	{
+		Int x, y, w, h;
+		card->winGetScreenPosition( &x, &y );
+		card->winGetSize( &w, &h );
+		const Int right = x + w - hpx( 24.0f ), keyWidth = hpx( 110.0f );
+		placeTeamKey( buttonLeaveParty, right - keyWidth, y + h - hpx( cardStatusRise() ) - hpx( 14.0f ), keyWidth, hpx( 28.0f ) );
+		buttonLeaveParty->winHide( members < 2 );
+	}
+	if (serial == s_teamSerial && queued == s_teamQueued && second == s_teamSecond && s_teamSize == s_teamShownSize)
+		return;
+	s_teamSerial = serial;
+	s_teamQueued = queued;
+	s_teamSecond = second;
+	s_teamShownSize = s_teamSize;
+	s_cardsDirty = TRUE;
+
+	if (comboBoxTeamSize && s_teamListSmallest > 0)
+		GadgetComboBoxSetSelectedPos( comboBoxTeamSize, s_teamSize - s_teamListSmallest );
+	if (buttonPlayAI)
+	{
+		UnicodeString play = s_playWords;
+		if (queued > 0)
+			play = UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubCancelSearch" ) );
+		else if (s_teamSize > max( 1, members ))
+			play = UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubFindTeam" ) );
+		GadgetButtonSetText( buttonPlayAI, play );
+	}
+	s_teamLine.clear();
+	if (queued > 0)
+	{
+		UnicodeString wanted;
+		wanted.format( u"%dV%d", queued, queued );
+		s_teamLine.format( TheGameText->fetch( "GUI:OnlineHubFindingTeam" ), wanted.str(), second / 60, second % 60 );
+	}
+	else if (members >= 2)
+	{
+		UnicodeString names;
+		for (size_t each = 0; each < party.size(); ++each)
+		{
+			UnicodeString nick;
+			nick.translate( party[ each ].nick );
+			if (each)
+				names.concat( u", " );
+			names.concat( nick );
+		}
+		s_teamLine.format( u"%s  %s", UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubParty" ) ).str(), names.str() );
+	}
+}
+
 static void pressPlay( void )
 {
 	s_aiRefusal.clear();
 	s_cardsDirty = TRUE;
+	// Team vs AI: CANCEL leaves the queue; a team bigger than the party (or than a lone player) is found by it
+	if (OnlineTeamAIAvailable())
+	{
+		if (OnlineGetTeamAIQueue() > 0)
+		{
+			OnlineLeaveTeamAIQueue();
+			return;
+		}
+		if (s_teamSize > max( 1, partySize() ))
+		{
+			s_aiArmy = quickMatchArmy();
+			const PlayerTemplate *army = s_aiArmy >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate( s_aiArmy ) : NULL;
+			OnlineQueueTeamAI( s_teamSize, army ? army->getName() : AsciiString( "Random" ), aiGameSpeed() );
+			return;
+		}
+	}
 	WOLPlayVsAI();
 	if (buttonPlayAI)
 		buttonPlayAI->winEnable( FALSE );		// the update wakes it when the answer is in
 }
 
 //-------------------------------------------------------------------------------------------------
-// The hub's cards (ONLINE-UI-REDESIGN.md "Hub", experiments/online-redesign/hub.html), drawn in code
-// behind the master's buttons on the master's own boxes.  Every length is the mockup's at 1080 through
-// UIStyle::px, the scale the master's boxes were fitted at; the lettering shrinks with them at 4:3
-// (hubPoints), as the master's own does, so a card's words fit the card the master fitted.
+// The hub's cards in the menu language (menu package 9, screens/online-entry/README-online-entry.md
+// "Hub"), drawn in code behind the master's keys on the master's clear boxes.  Every length is the
+// design's at 1080 through UIStyle::px, the scale the master was fitted at; type through
+// UIStyle::menuFont.  The head, frame A and the foot's rule are UIStyle::onlineHeader's.
 //-------------------------------------------------------------------------------------------------
-enum { CARD_FACTS = 3, RECENT_ROWS = 6 };
-static const Real FACT_WIDTH = 190.0f;
-static const Real WIDE_FACT_WIDTH = 250.0f;		///< Custom games' one fact, whose label is long in Turkish
-static const Real LEAD_TOP = 56.0f;					///< the lead, or the status line in its place, from the card's top
-static const Real FACTS_TOP = 106.0f;				///< the facts and the figure's label under it
+enum { CARD_FACTS = 4, RECENT_ROWS = 5, FORM_RESULTS = 5, OPEN_GAME_ROWS = 3, LADDER_ROWS = 5 };
+static const Real FACT_WIDTH = 236.0f;		///< the facts' column, ending 24 in from the card's right
 
 struct HubCard
 {
 	GameWindow *window;
 	Bool portraitColumn;				///< Play vs AI and Quick Match keep the rank portrait's column
-	const Image *portrait;			///< NULL for an unranked player, who shows none
+	const Image *portrait;			///< NULL for an unranked player, who shows a "?" well
 	DisplayString *title, *lead, *label, *figure, *tier, *status;
 	DisplayString *factLabel[ CARD_FACTS ], *factValue[ CARD_FACTS ];
 	Int facts;
-	Real factWidth;							///< the facts' column at 1080
-	Int statusRoom;							///< pixels from the lead's top to the facts
+	/// LAST 5: the label, the two letters, the results newest first and how many there are
+	DisplayString *formLabel, *formWin, *formLoss;
+	Bool formWon[ FORM_RESULTS ];
+	Int formCount;
 };
 enum { CARD_AI, CARD_QUICK_MATCH, CARD_CUSTOM, CARD_COUNT };
 static HubCard s_cards[ CARD_COUNT ];
 
-/// a recent match's cells, left to right as the mockup's row
+/// the Custom games card's second figure and its first open games, from games.watch
+static DisplayString *s_customLabel2 = NULL, *s_customFigure2 = NULL;
+static DisplayString *s_openGame[ OPEN_GAME_ROWS ][ 3 ];		///< name, map, seats
+static Int s_openGameRows = 0;
+struct HubGame
+{
+	UnicodeString name;
+	AsciiString map;
+	Int players, maxPlayers;
+};
+static std::map<Int, HubGame> s_openGames;		///< by the server's game id, the open ones only
+static Bool s_openGamesStale = TRUE;
+
+/// a recent match's cells, left to right as the design's row
 enum RecentCell { CELL_CHIP, CELL_MODE, CELL_OPPONENT, CELL_RATING, CELL_MAP, CELL_CHANGE, CELL_AGE, CELL_COUNT };
-/// the cells' widths at 1080 (the rating shares the opponent's), 1080 in all, each padded CELL_PAD either side
-static const Real CELL_WIDTH[] = { 110.0f, 160.0f, 300.0f, 0.0f, 240.0f, 120.0f, 150.0f };
-static const Real CELL_PAD = 10.0f;
-static Int s_cellWidth[ CELL_COUNT ];		///< on this screen: the chip's as wide as its widest result, taken from the map's
+/// each head's left edge at 1080 from the box's inset; change and when are set from the right (CELL_RIGHT)
+static const Real CELL_LEFT[ CELL_COUNT ] = { 0.0f, 146.0f, 312.0f, 0.0f, 596.0f, 822.0f, 0.0f };
+static const Real CHANGE_RIGHT = 150.0f;	///< the change's right edge, this far in from the box's inner right
 static DisplayString *s_recent[ RECENT_ROWS ][ CELL_COUNT ];
 static Bool s_recentWon[ RECENT_ROWS ];
-static Color s_recentChange[ RECENT_ROWS ];
+static Real s_recentChange[ RECENT_ROWS ];
+static Real s_recentBiggest = 0.0f;		///< the largest change shown, the bars' full length
 static Int s_recentRows = 0;
 static DisplayString *s_recentTitle = NULL;
 static DisplayString *s_recentLine = NULL;		///< no matches, or no answer
+static DisplayString *s_recentHead[ CELL_COUNT ];
 static DisplayString *s_motdTitle = NULL;
+static DisplayString *s_serverHead = NULL;
+static DisplayString *s_serverFact[ 2 ][ 2 ];	///< Online now and In Quick Match: label, value
 static GameWindow *s_cardRecent = NULL;
 static GameWindow *s_cardMOTD = NULL;
 static UnsignedInt s_cardsSerial = 0;
 static Int s_cardsCounts[ 3 ];
 static Int s_cardsLock = 0;					///< the Quick Match lock's seconds the card last showed
-static UnsignedInt s_recentSerial = 0;		///< OnlineGetHistorySerial as the rows were last built
+static UnsignedInt s_recentSerial[ 2 ];	///< OnlineGetHistorySerial for Quick Match and AI as the rows were last built
 static Bool s_recentStale = TRUE;				///< new strings: build the rows whatever the serial says
+
+/* A new player has no history: the recent box shows the ladder's top five instead (the Ladder tab's
+	 ladder answer, asked here when both histories came back empty). */
+static Bool s_ladderShown = FALSE;
+static Bool s_ladderAsked = FALSE;
+static DisplayString *s_ladderHead = NULL;
+static DisplayString *s_ladderColumn[ 4 ];			///< #, PLAYER, ELO, W–L
+static DisplayString *s_ladder[ LADDER_ROWS ][ 4 ];
+static const Image *s_ladderPortrait[ LADDER_ROWS ];
+static Real s_ladderElo[ LADDER_ROWS ];
+static Int s_ladderRows = 0;
+static DisplayString *s_wellMark = NULL;			///< the "?" of every well
 
 /* A match the player dropped out of that the others still play (the sign-in's match.rejoinable): the
 	 recent matches' card shows it instead, its players in two columns, with Rejoin at its foot. */
@@ -506,6 +809,8 @@ static DisplayString *s_rejoinChip[ REJOIN_ROWS ];
 static DisplayString *s_rejoinNick[ REJOIN_ROWS ];
 static DisplayString *s_rejoinSide[ REJOIN_ROWS ];
 static Bool s_rejoinPresent[ REJOIN_ROWS ];
+static Bool s_rejoinLocal[ REJOIN_ROWS ];		///< the seat is the local player's, his nick gold
+static Bool s_playLit = TRUE;								///< PLAY is the lit key; REJOIN is while a match is offered
 static Int s_rejoinRows = 0;
 
 static std::vector<DisplayString *> s_strings;		///< every string the cards made, freed together
@@ -525,8 +830,14 @@ static void freeHubStrings( void )
 	s_strings.clear();
 	memset( s_cards, 0, sizeof( s_cards ) );
 	memset( s_recent, 0, sizeof( s_recent ) );
-	s_recentTitle = s_recentLine = s_motdTitle = NULL;
-	s_recentRows = 0;
+	memset( s_recentHead, 0, sizeof( s_recentHead ) );
+	memset( s_openGame, 0, sizeof( s_openGame ) );
+	memset( s_serverFact, 0, sizeof( s_serverFact ) );
+	memset( s_ladder, 0, sizeof( s_ladder ) );
+	memset( s_ladderColumn, 0, sizeof( s_ladderColumn ) );
+	s_recentTitle = s_recentLine = s_motdTitle = s_serverHead = s_ladderHead = s_wellMark = NULL;
+	s_customLabel2 = s_customFigure2 = NULL;
+	s_recentRows = s_openGameRows = s_ladderRows = 0;
 	memset( s_rejoinChip, 0, sizeof( s_rejoinChip ) );
 	memset( s_rejoinNick, 0, sizeof( s_rejoinNick ) );
 	memset( s_rejoinSide, 0, sizeof( s_rejoinSide ) );
@@ -534,216 +845,369 @@ static void freeHubStrings( void )
 	s_rejoinRows = 0;
 }
 
-/// a layout's points on the cards: UIStyle's size at 16:9 and wider, shrunk with the fitted board at 4:3
-static Int hubPoints( Int points )
-{
-	return max( 1, REAL_TO_INT( points * UIStyle::px( 1080.0f ) / (Real)UIStyle::tallPx( 1080.0f ) + 0.5f ) );
-}
-static GameFont *bodyFont( void )			{ return UIStyle::readableFont( hubPoints( UIStyle::TEXT_BODY ) ); }
-/// a card's heading, two points over the body's size whatever the readable floor grew the body to
-/// (UIStyle::sectionFont's rule on the hub's own body): on hubPoints( TEXT_STRONG ) alone it came out
-/// at 14 pixels over an 18 pixel body at 1280x720
-static GameFont *headingFont( void )
-{
-	const Int bodyHeight = bodyFont()->height;
-	Int bodyPoints = hubPoints( UIStyle::TEXT_BODY );
-	while (UIStyle::font( bodyPoints )->height < bodyHeight)
-		++bodyPoints;
-	return UIStyle::font( bodyPoints + UIStyle::TEXT_STRONG - UIStyle::TEXT_BODY );
-}
-static GameFont *chipFont( void )			{ return UIStyle::readableFont( hubPoints( UIStyle::TEXT_SMALL ), TRUE ); }
+/// the five sizes at 1080 (UIStyle::MENU_TEXT_*): body 18, a box's name and a row's figure 24, a key
+/// figure 40, the 14 px bold capital labels
+static GameFont *bodyFont( void )			{ return UIStyle::menuFont( UIStyle::MENU_TEXT_BODY ); }
+static GameFont *headingFont( void )	{ return UIStyle::menuFont( UIStyle::MENU_TEXT_ROW_FIGURE ); }
+static GameFont *figureFont( void )		{ return UIStyle::menuFont( UIStyle::MENU_TEXT_TEAM_FIGURE ); }
+static GameFont *labelFont( void )		{ return UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE ); }
+static Int hpx( Real at1080 )					{ return UIStyle::px( at1080 ); }
 
+/// a label in capitals, fitted
+static UnicodeString capsKey( const char *key, Int widest )
+{
+	return UIStyle::fitText( UIStyle::capitals( TheGameText->fetch( key ) ), labelFont(), widest );
+}
+
+/// words with their left edge (or right edge, right) at x, centred on middle; their width
+static Int drawAt( DisplayString *text, Int x, Int middle, Color color, Bool right = FALSE )
+{
+	Int w, h;
+	text->getSize( &w, &h );
+	text->draw( right ? x - w : x, middle - h / 2, color, UIStyle::SHADOW );
+	return w;
+}
+
+/// the box's name, 24, with the capitals after it 16 apart (UNRANKED, RANKED · 1V1); its bottom
+static void drawBoxName( DisplayString *name, DisplayString *lead, Int x, Int y )
+{
+	const Int middle = y + hpx( 33.0f );
+	const Int w = drawAt( name, x, middle, UIStyle::INK );
+	if (lead && lead->getTextLength())
+		drawAt( lead, x + w + hpx( 16.0f ), middle, UIStyle::MUTED );
+}
+
+/// a "?" well where a rank portrait would stand: an unranked player
+static void drawWell( Int x, Int y, Int size )
+{
+	TheDisplay->drawFillRect( x, y, size, size, GameMakeColor( 10, 12, 20, 230 ) );
+	TheDisplay->drawOpenRect( x, y, size, size, 1.0f, UIStyle::withAlpha( UIStyle::FRAME, 200 ) );
+	if (s_wellMark == NULL)
+		return;
+	GameFont *font = size >= hpx( 80.0f ) ? figureFont() : headingFont();
+	if (s_wellMark->getFont() != font)
+		s_wellMark->setFont( font );
+	Int w, h;
+	s_wellMark->getSize( &w, &h );
+	s_wellMark->draw( x + ( size - w ) / 2, y + ( size - h ) / 2, UIStyle::MUTED, UIStyle::SHADOW );
+}
+
+/// a rating's change as the row's figure, white up and MUTED down, a quiet bar of its size before it
+static void drawChange( DisplayString *figure, Real change, Real biggest, Int right, Int middle )
+{
+	const Int w = drawAt( figure, right, middle, change > 0.0f ? UIStyle::INK : UIStyle::MUTED, TRUE );
+	const Int bar = hpx( 110.0f ), barRight = right - w - hpx( 14.0f );
+	TheDisplay->drawFillRect( barRight - bar, middle - 1, bar, max( 1, hpx( 2.0f ) ), UIStyle::withAlpha( UIStyle::FRAME, 70 ) );
+	const Int length = biggest > 0.0f ? REAL_TO_INT( bar * fabs( change ) / biggest + 0.5f ) : 0;
+	if (length > 0)
+		TheDisplay->drawFillRect( barRight - length, middle - hpx( 2.0f ), length, max( 2, hpx( 4.0f ) ),
+			change > 0.0f ? UIStyle::EDGE : UIStyle::FRAME );
+}
+
+/** A card's words.  title is its name (24), lead the capitals after it, label the figure's (14 px capitals
+	* over the 40 px figure); facts are rows of 40 at the right; a mode card has the LAST 5 row. */
 static void makeCard( HubCard &card, const char *window, const char *title, const char *lead,
-	const char *label, Bool portraitColumn, Real factWidth, Int facts, const char *const factKeys[] )
+	const char *label, Bool portraitColumn, Int facts, const char *const factKeys[] )
 {
 	card.window = hubWindow( window );
 	card.portraitColumn = portraitColumn;
 	card.portrait = NULL;
-	card.factWidth = factWidth;
 	Int w = 0, h = 0;
 	if (card.window)
 		card.window->winGetSize( &w, &h );
-	// a status line takes the lead's place and its rule, down to the facts
-	card.statusRoom = UIStyle::px( FACTS_TOP - LEAD_TOP - 6.0f );
 	GameFont *body = bodyFont();
-	const Int inner = w - UIStyle::px( 48.0f );
+	const Int inner = w - hpx( 48.0f );
 	card.title = hubString( headingFont() );
-	card.title->setText( UIStyle::fitKey( title, headingFont(), inner ) );
-	card.lead = hubString( body );
-	card.lead->setText( UIStyle::fitKey( lead, body, inner ) );
-	// the figure's column runs from the portrait's right (or the card's inset) to the facts
-	const Int figureLeft = UIStyle::px( portraitColumn ? 148.0f : 24.0f );
-	const Int figureWidth = w - UIStyle::px( 24.0f + factWidth + 12.0f ) - figureLeft;
-	card.label = hubString( body );
-	card.label->setText( label ? UIStyle::fitKey( label, body, figureWidth ) : UnicodeString::TheEmptyString );
-	card.figure = hubString( UIStyle::titleFont( hubPoints( UIStyle::TEXT_DISPLAY ) ) );
+	card.title->setText( UIStyle::fitKey( title, headingFont(), inner / 2 ) );
+	Int titleWidth, titleHeight;
+	card.title->getSize( &titleWidth, &titleHeight );
+	card.lead = hubString( labelFont() );
+	card.lead->setText( capsKey( lead, inner - titleWidth - hpx( 16.0f ) ) );
+	card.label = hubString( labelFont() );
+	card.label->setText( label ? capsKey( label, hpx( 200.0f ) ) : UnicodeString::TheEmptyString );
+	card.figure = hubString( figureFont() );
 	card.tier = hubString( body );
 	card.status = hubString( body );
-	card.status->setWordWrap( inner );
 	card.facts = facts;
 	for (Int i = 0; i < facts; ++i)
 	{
 		card.factLabel[ i ] = hubString( body );
-		card.factLabel[ i ]->setText( UIStyle::fitKey( factKeys[ i ], body, UIStyle::px( factWidth - 60.0f ) ) );
+		card.factLabel[ i ]->setText( UIStyle::fitKey( factKeys[ i ], body, hpx( FACT_WIDTH / 2.0f ) ) );
 		card.factValue[ i ] = hubString( body );
 	}
+	card.formLabel = hubString( labelFont() );
+	card.formLabel->setText( capsKey( "GUI:OnlineHubLast5", hpx( 90.0f ) ) );
+	card.formWin = hubString( labelFont() );
+	card.formWin->setText( UIStyle::capitals( TheGameText->fetch( "GUI:OnlineWinLetter" ) ) );
+	card.formLoss = hubString( labelFont() );
+	card.formLoss->setText( UIStyle::capitals( TheGameText->fetch( "GUI:OnlineLossLetter" ) ) );
+	card.formCount = 0;
 }
 
-static void drawModeCard( const HubCard &card, Int x, Int y, Int w )
+/** A mode: its name and what it is, the key figure with the tier's portrait before it (a "?" well while
+	* unranked), the facts at the right, the last five results under the figure, the status (a refusal, the
+	* lock) over the key the master stands across its foot. */
+static void drawModeCard( const HubCard &card, Int x, Int y, Int w, Int h )
 {
-	const Int left = x + UIStyle::px( 24.0f );
-	UIStyle::heading( card.title, left, y + UIStyle::px( 22.0f ) );
-	if (card.status->getTextLength() == 0)
-	{
-		card.lead->draw( left, y + UIStyle::px( LEAD_TOP ), UIStyle::MUTED, UIStyle::SHADOW );
-		TheDisplay->drawFillRect( left, y + UIStyle::px( 92.0f ), w - UIStyle::px( 48.0f ), 1, UIStyle::GRID );
-	}
-	else
-		card.status->draw( left, y + UIStyle::px( LEAD_TOP ), UIStyle::INK, UIStyle::SHADOW );
+	const Int left = x + hpx( 24.0f ), right = x + w - hpx( 24.0f );
+	drawBoxName( card.title, card.lead, left, y );
 
 	Int figureX = left;
 	if (card.portraitColumn)
 	{
-		const Int top = y + UIStyle::px( 112.0f );
-		const Int size = UIStyle::px( 104.0f );
+		const Int top = y + hpx( 70.0f ), size = hpx( 112.0f );
 		if (card.portrait)
 			TheDisplay->drawImage( card.portrait, left, top, left + size, top + size );
-		figureX = x + UIStyle::px( 148.0f );
+		else
+			drawWell( left, top, size );
+		figureX = left + hpx( 132.0f );
 	}
-	card.label->draw( figureX, y + UIStyle::px( 112.0f ), UIStyle::MUTED, UIStyle::SHADOW );
-	card.figure->draw( figureX, y + UIStyle::px( 136.0f ), UIStyle::INK, UIStyle::SHADOW );
-	card.tier->draw( figureX, y + UIStyle::px( 204.0f ), UIStyle::INK, UIStyle::SHADOW );
+	card.label->draw( figureX, y + hpx( 70.0f ), UIStyle::MUTED, UIStyle::SHADOW );
+	card.figure->draw( figureX, y + hpx( 92.0f ), UIStyle::INK, UIStyle::SHADOW );
+	drawAt( card.tier, figureX, y + hpx( 158.0f ), UIStyle::INK );
 
-	const Int factsX = x + w - UIStyle::px( 24.0f + card.factWidth );
+	const Int factsX = right - hpx( FACT_WIDTH );
 	for (Int i = 0; i < card.facts; ++i)
-		UIStyle::fact( card.factLabel[ i ], card.factValue[ i ], factsX, y + UIStyle::px( FACTS_TOP + 36.0f * i ),
-			UIStyle::px( card.factWidth ), UIStyle::px( 36.0f ) );
+	{
+		const Int middle = y + hpx( 88.0f + 40.0f * i );
+		drawAt( card.factLabel[ i ], factsX, middle, UIStyle::MUTED );
+		if (card.factValue[ i ]->getTextLength())
+			drawAt( card.factValue[ i ], right, middle, UIStyle::INK, TRUE );
+	}
+
+	if (card.formCount > 0)
+	{
+		const Int middle = y + hpx( 217.0f );
+		Int cx = left + drawAt( card.formLabel, left, middle, UIStyle::MUTED ) + hpx( 16.0f );
+		for (Int i = 0; i < card.formCount; ++i)
+			cx += UIStyle::onlineChip( card.formWon[ i ] ? card.formWin : card.formLoss, cx, middle, card.formWon[ i ] ) + hpx( 6.0f );
+	}
+	if (card.status->getTextLength())
+		drawAt( card.status, left, y + h - hpx( cardStatusRise() ), UIStyle::INK );
 }
 
-/// a cell's words centred on the row, from x, or ending at x when right
-static void drawCell( DisplayString *text, Int x, Int top, Int height, Color color, Bool right = FALSE )
+/// Custom games: the two figures side by side, then the first open games (name, map, seats)
+static void drawCustomCard( const HubCard &card, Int x, Int y, Int w )
 {
-	Int w, h;
-	text->getSize( &w, &h );
-	text->draw( right ? x - w : x, top + ( height - h ) / 2, color, UIStyle::SHADOW );
+	const Int left = x + hpx( 24.0f ), right = x + w - hpx( 24.0f );
+	drawBoxName( card.title, card.lead, left, y );
+	card.label->draw( left, y + hpx( 70.0f ), UIStyle::MUTED, UIStyle::SHADOW );
+	card.figure->draw( left, y + hpx( 92.0f ), UIStyle::INK, UIStyle::SHADOW );
+	s_customLabel2->draw( left + hpx( 192.0f ), y + hpx( 70.0f ), UIStyle::MUTED, UIStyle::SHADOW );
+	s_customFigure2->draw( left + hpx( 192.0f ), y + hpx( 92.0f ), UIStyle::INK, UIStyle::SHADOW );
+	const Int pitch = hpx( 34.0f );
+	for (Int r = 0; r < s_openGameRows; ++r)
+	{
+		const Int top = y + hpx( 160.0f ) + r * pitch, middle = top + pitch / 2;
+		if (r % 2 == 0)
+			TheDisplay->drawFillRect( left - hpx( 8.0f ), top, right - left + hpx( 16.0f ), pitch, GameMakeColor( 255, 255, 255, 7 ) );
+		drawAt( s_openGame[ r ][ 0 ], left, middle, UIStyle::INK );
+		drawAt( s_openGame[ r ][ 1 ], left + hpx( 186.0f ), middle, UIStyle::MUTED );
+		drawAt( s_openGame[ r ][ 2 ], right, middle, UIStyle::INK, TRUE );
+	}
 }
 
-static void drawRecent( Int x, Int y, Int w )
+/// a head of the recent table or the ladder: 14 px capitals, MUTED, from its left or to its right edge
+static void drawHead( DisplayString *head, Int x, Int middle, Bool right = FALSE )
 {
-	UIStyle::heading( s_recentTitle, x + UIStyle::px( 24.0f ), y + UIStyle::px( 20.0f ) );
-	const Int rowTop = y + UIStyle::px( 60.0f );
-	const Int rowHeight = UIStyle::px( 44.0f );
+	drawAt( head, x, middle, UIStyle::MUTED, right );
+}
+
+/** The recent matches: heads over one lit rule, five rows 54 high with a faint zebra, the result's chip,
+	* the mode, the opponent and his rating, the map, the change as the row's figure with its bar, when. */
+/// rows of pitch from first under a box's top that its height holds; touch only, the desktop's boxes hold all five
+static Int rowsThatFit( Int rows, Int boxHeight, Int first, Int pitch )
+{
+	if (!TouchUI_enabled())
+		return rows;
+	return min( rows, max( 0, ( boxHeight - first - hpx( 8.0f ) ) / pitch ) );
+}
+
+static void drawRecent( Int x, Int y, Int w, Int h )
+{
+	const Int left = x + hpx( 24.0f ), right = x + w - hpx( 24.0f );
+	drawBoxName( s_recentTitle, NULL, left, y );
+	const Int headMiddle = y + hpx( 73.0f );
 	if (s_recentRows == 0)
 	{
-		drawCell( s_recentLine, x + UIStyle::px( 24.0f ), rowTop, rowHeight, UIStyle::MUTED );
+		drawAt( s_recentLine, left, headMiddle, UIStyle::MUTED );
 		return;
 	}
-	const Int rowX = x + UIStyle::px( 14.0f );
-	const Int pad = UIStyle::px( CELL_PAD );
-	Int start[ CELL_COUNT + 1 ];
-	start[ 0 ] = rowX;
+	const Int changeRight = right - hpx( CHANGE_RIGHT );
 	for (Int c = 0; c < CELL_COUNT; ++c)
-		start[ c + 1 ] = start[ c ] + s_cellWidth[ c ];
-	for (Int r = 0; r < s_recentRows; ++r)
+	{
+		if (c == CELL_RATING)
+			continue;
+		if (c == CELL_CHANGE)
+			drawHead( s_recentHead[ c ], changeRight, headMiddle, TRUE );
+		else if (c == CELL_AGE)
+			drawHead( s_recentHead[ c ], right, headMiddle, TRUE );
+		else
+			drawHead( s_recentHead[ c ], left + hpx( CELL_LEFT[ c ] ), headMiddle );
+	}
+	UIStyle::litLine( left, y + hpx( 88.0f ), right - left, 1, UIStyle::FRAME );
+	const Int pitch = hpx( 54.0f );
+	const Int shown = rowsThatFit( s_recentRows, h, hpx( 94.0f ), pitch );
+	for (Int r = 0; r < shown; ++r)
 	{
 		DisplayString **cell = s_recent[ r ];
-		const Int top = rowTop + r * rowHeight;
-		Int w0, h0;
-		cell[ CELL_CHIP ]->getSize( &w0, &h0 );
-		const Int chipHeight = h0 + UIStyle::tallPx( 5.0f ) + UIStyle::tallPx( 4.0f );
-		UIStyle::chip( cell[ CELL_CHIP ], start[ CELL_CHIP ] + pad, top + ( rowHeight - chipHeight ) / 2,
-			s_recentWon[ r ] ? UIStyle::GOLD : UIStyle::MUTED, s_recentWon[ r ] ? UIStyle::GOLD : UIStyle::FRAME );
-		drawCell( cell[ CELL_MODE ], start[ CELL_MODE ] + pad, top, rowHeight, UIStyle::MUTED );
-		drawCell( cell[ CELL_OPPONENT ], start[ CELL_OPPONENT ] + pad, top, rowHeight, UIStyle::INK );
-		cell[ CELL_OPPONENT ]->getSize( &w0, &h0 );
-		drawCell( cell[ CELL_RATING ], start[ CELL_OPPONENT ] + pad + w0 + UIStyle::px( 6.0f ), top, rowHeight, UIStyle::MUTED );
-		drawCell( cell[ CELL_MAP ], start[ CELL_MAP ] + pad, top, rowHeight, UIStyle::INK );
-		drawCell( cell[ CELL_CHANGE ], start[ CELL_AGE ] - pad, top, rowHeight, s_recentChange[ r ], TRUE );
-		drawCell( cell[ CELL_AGE ], start[ CELL_COUNT ] - pad, top, rowHeight, UIStyle::MUTED, TRUE );
-		TheDisplay->drawFillRect( rowX, top + rowHeight - 1, start[ CELL_COUNT ] - rowX, 1, UIStyle::GRID );
+		const Int top = y + hpx( 94.0f ) + r * pitch, middle = top + pitch / 2;
+		if (r % 2)
+			TheDisplay->drawFillRect( left - hpx( 8.0f ), top, right - left + hpx( 16.0f ), pitch, GameMakeColor( 255, 255, 255, 7 ) );
+		UIStyle::onlineChip( cell[ CELL_CHIP ], left, middle, s_recentWon[ r ] );
+		drawAt( cell[ CELL_MODE ], left + hpx( CELL_LEFT[ CELL_MODE ] ), middle, UIStyle::MUTED );
+		const Int opponent = left + hpx( CELL_LEFT[ CELL_OPPONENT ] );
+		const Int ow = drawAt( cell[ CELL_OPPONENT ], opponent, middle, UIStyle::INK );
+		drawAt( cell[ CELL_RATING ], opponent + ow + hpx( 10.0f ), middle, UIStyle::MUTED );
+		drawAt( cell[ CELL_MAP ], left + hpx( CELL_LEFT[ CELL_MAP ] ), middle, UIStyle::INK );
+		drawChange( cell[ CELL_CHANGE ], s_recentChange[ r ], s_recentBiggest, changeRight, middle );
+		drawAt( cell[ CELL_AGE ], right, middle, UIStyle::MUTED, TRUE );
 	}
 }
 
-/// the left of the card that Rejoin leaves free: the button's 300 and its 24 inset, and 24 more between
-static Int rejoinRoom( Int w )
+/** A new player: one line says there is no history yet, and the ladder's top five take the box under
+	* LADDER · TOP 5: place, rank portrait, name, ELO with its bar, W–L. */
+static void drawLadderTop( Int x, Int y, Int w, Int h )
 {
-	return w - UIStyle::px( 24.0f + 300.0f + 24.0f + 24.0f );
+	const Int left = x + hpx( 24.0f ), right = x + w - hpx( 24.0f );
+	Int titleWidth, titleHeight;
+	s_recentTitle->getSize( &titleWidth, &titleHeight );
+	drawBoxName( s_recentTitle, NULL, left, y );
+	drawAt( s_recentLine, left + titleWidth + hpx( 20.0f ), y + hpx( 35.0f ), UIStyle::MUTED );
+	const Int top = UIStyle::onlineSection( s_ladderHead, left, right, y + hpx( 74.0f ) );
+	const Int headMiddle = top + hpx( 17.0f );
+	drawHead( s_ladderColumn[ 0 ], left, headMiddle );
+	drawHead( s_ladderColumn[ 1 ], left + hpx( 104.0f ), headMiddle );
+	drawHead( s_ladderColumn[ 2 ], left + hpx( 900.0f ), headMiddle, TRUE );
+	drawHead( s_ladderColumn[ 3 ], right, headMiddle, TRUE );
+	const Int pitch = hpx( 52.0f );
+	const Real best = s_ladderRows > 0 ? s_ladderElo[ 0 ] : 0.0f;
+	const Int shown = rowsThatFit( s_ladderRows, h, top - y + hpx( 34.0f ), pitch );
+	for (Int r = 0; r < shown; ++r)
+	{
+		const Int rowTop = top + hpx( 34.0f ) + r * pitch, middle = rowTop + pitch / 2;
+		if (r % 2)
+			TheDisplay->drawFillRect( left - hpx( 8.0f ), rowTop, right - left + hpx( 16.0f ), pitch, GameMakeColor( 255, 255, 255, 7 ) );
+		drawAt( s_ladder[ r ][ 0 ], left, middle, UIStyle::MUTED );
+		const Int size = hpx( 40.0f );
+		if (s_ladderPortrait[ r ])
+			TheDisplay->drawImage( s_ladderPortrait[ r ], left + hpx( 52.0f ), middle - size / 2, left + hpx( 52.0f ) + size,
+				middle - size / 2 + size );
+		drawAt( s_ladder[ r ][ 1 ], left + hpx( 104.0f ), middle, UIStyle::INK );
+		const Int ew = drawAt( s_ladder[ r ][ 2 ], left + hpx( 900.0f ), middle, UIStyle::INK, TRUE );
+		// the bar: the rating's share of the leader's over the site's starting 1000
+		const Int bar = hpx( 200.0f ), barRight = left + hpx( 900.0f ) - ew - hpx( 14.0f );
+		TheDisplay->drawFillRect( barRight - bar, middle - 1, bar, max( 1, hpx( 2.0f ) ), UIStyle::withAlpha( UIStyle::FRAME, 70 ) );
+		const Real share = best > 1000.0f ? ( s_ladderElo[ r ] - 1000.0f ) / ( best - 1000.0f ) : 0.0f;
+		const Int length = REAL_TO_INT( bar * max( 0.0f, min( 1.0f, share ) ) + 0.5f );
+		if (length > 0)
+			TheDisplay->drawFillRect( barRight - length, middle - hpx( 2.0f ), length, max( 2, hpx( 4.0f ) ), UIStyle::EDGE );
+		drawAt( s_ladder[ r ][ 3 ], right, middle, UIStyle::INK, TRUE );
+	}
 }
 
-/// the match still running, on the recent matches' card: heading, mode and map with how long it has run,
-/// then each seat with a chip saying whether it plays on, in two columns of four, and the note at the foot
+/// the left of the card that Rejoin leaves free: the key's 300 and its 24 inset, and 24 more between
+static Int rejoinRoom( Int w )
+{
+	return w - hpx( 24.0f + 300.0f + 24.0f + 24.0f );
+}
+
+/** The match still running, in the recent matches' place: its name, mode and map with how long it has
+	* run, a lit rule, the seats in two columns of four with a chip saying who plays on (the local player
+	* gold), the note over REJOIN at the foot. */
 static void drawRejoin( Int x, Int y, Int w, Int h )
 {
-	const Int left = x + UIStyle::px( 24.0f );
-	UIStyle::heading( s_rejoinTitle, left, y + UIStyle::px( 20.0f ) );
-	s_rejoinLine->draw( left, y + UIStyle::px( 58.0f ), UIStyle::INK, UIStyle::SHADOW );
-	TheDisplay->drawFillRect( left, y + UIStyle::px( 92.0f ), w - UIStyle::px( 48.0f ), 1, UIStyle::GRID );
-	const Int rowTop = y + UIStyle::px( 102.0f );
-	const Int rowHeight = UIStyle::px( 34.0f );
+	const Int left = x + hpx( 24.0f );
+	drawBoxName( s_rejoinTitle, NULL, left, y );
+	drawAt( s_rejoinLine, left, y + hpx( 70.0f ), UIStyle::MUTED );
+	UIStyle::litLine( left, y + hpx( 96.0f ), w - hpx( 48.0f ), 1, UIStyle::FRAME );
+	const Int pitch = hpx( 60.0f );
 	const Int columnWidth = rejoinRoom( w ) / 2;
+	const AsciiString me = TheGameSpyInfo ? TheGameSpyInfo->getLocalName() : AsciiString::TheEmptyString;
 	for (Int r = 0; r < s_rejoinRows; ++r)
 	{
 		const Int cellX = left + ( r / REJOIN_COLUMN_ROWS ) * columnWidth;
-		const Int top = rowTop + ( r % REJOIN_COLUMN_ROWS ) * rowHeight;
-		Int cw, ch;
-		s_rejoinChip[ r ]->getSize( &cw, &ch );
-		const Int chipHeight = ch + UIStyle::tallPx( 5.0f ) + UIStyle::tallPx( 4.0f );
-		const Int chipWidth = UIStyle::chip( s_rejoinChip[ r ], cellX, top + ( rowHeight - chipHeight ) / 2,
-			s_rejoinPresent[ r ] ? UIStyle::ACTIVE : UIStyle::MUTED, UIStyle::FRAME );
-		const Int nickX = cellX + chipWidth + UIStyle::px( 10.0f );
-		drawCell( s_rejoinNick[ r ], nickX, top, rowHeight, s_rejoinPresent[ r ] ? UIStyle::INK : UIStyle::MUTED );
-		Int nw, nh;
-		s_rejoinNick[ r ]->getSize( &nw, &nh );
-		drawCell( s_rejoinSide[ r ], nickX + nw + UIStyle::px( 8.0f ), top, rowHeight, UIStyle::MUTED );
+		const Int middle = y + hpx( 136.0f ) + ( r % REJOIN_COLUMN_ROWS ) * pitch;
+		const Int chipWidth = UIStyle::onlineChip( s_rejoinChip[ r ], cellX, middle, s_rejoinPresent[ r ] );
+		const Int nickX = cellX + chipWidth + hpx( 14.0f );
+		const Color nick = s_rejoinLocal[ r ] ? UIStyle::GOLD : s_rejoinPresent[ r ] ? UIStyle::INK : UIStyle::MUTED;
+		const Int nw = drawAt( s_rejoinNick[ r ], nickX, middle, nick );
+		drawAt( s_rejoinSide[ r ], nickX + nw + hpx( 10.0f ), middle, UIStyle::MUTED );
 	}
-	Int nw, nh;
-	s_rejoinNote->getSize( &nw, &nh );
-	s_rejoinNote->draw( left, y + h - UIStyle::px( 24.0f ) - nh, s_rejoinNoteColor, UIStyle::SHADOW );
+	drawAt( s_rejoinNote, left, y + h - hpx( 50.0f ), s_rejoinNoteColor );
 }
 
-/// every card's draw: the card's box, then what it holds
+/// the server box: its name, the message of the day (the master's InfoListbox), the server's facts
+static void drawServerBox( Int x, Int y, Int w, Int h )
+{
+	const Int left = x + hpx( 24.0f ), right = x + w - hpx( 24.0f );
+	drawBoxName( s_motdTitle, NULL, left, y );
+	s_serverHead->draw( left, y + h - hpx( 150.0f ), UIStyle::MUTED, UIStyle::SHADOW );
+	for (Int i = 0; i < 2; ++i)
+	{
+		const Int middle = y + h - hpx( 108.0f ) + i * hpx( 36.0f );
+		drawAt( s_serverFact[ i ][ 0 ], left, middle, UIStyle::MUTED );
+		drawAt( s_serverFact[ i ][ 1 ], right, middle, UIStyle::INK, TRUE );
+	}
+}
+
+/// every box's draw: the box, then what it holds
 static void drawHubCard( GameWindow *window, WinInstanceData *instData )
 {
 	Int x, y, w, h;
 	window->winGetScreenPosition( &x, &y );
 	window->winGetSize( &w, &h );
-	UIStyle::panel( x, y, w, h, UIStyle::PANEL );
+	IRegion2D box;
+	box.lo.x = x;
+	box.lo.y = y;
+	box.hi.x = x + w;
+	box.hi.y = y + h;
+	UIStyle::onlineBox( box );
 	if (s_strings.empty())
 		return;
-	for (Int c = 0; c < CARD_COUNT; ++c)
-	{
-		if (s_cards[ c ].window == window)
-			drawModeCard( s_cards[ c ], x, y, w );
-	}
-	if (window == s_cardRecent && s_rejoinShown)
+	if (window == s_cards[ CARD_CUSTOM ].window)
+		drawCustomCard( s_cards[ CARD_CUSTOM ], x, y, w );
+	else if (window == s_cards[ CARD_AI ].window || window == s_cards[ CARD_QUICK_MATCH ].window)
+		drawModeCard( s_cards[ window == s_cards[ CARD_AI ].window ? CARD_AI : CARD_QUICK_MATCH ], x, y, w, h );
+	else if (window == s_cardRecent && s_rejoinShown)
 		drawRejoin( x, y, w, h );
+	else if (window == s_cardRecent && s_ladderShown)
+		drawLadderTop( x, y, w, h );
 	else if (window == s_cardRecent)
-		drawRecent( x, y, w );
-	if (window == s_cardMOTD)
-		UIStyle::heading( s_motdTitle, x + UIStyle::px( 24.0f ), y + UIStyle::px( 20.0f ) );
+		drawRecent( x, y, w, h );
+	else if (window == s_cardMOTD)
+		drawServerBox( x, y, w, h );
 }
 
-/// the header (wordmark and the player's line) on the see-through ButtonHolder, which draws over the
-/// panel; the master's StaticTextTitle and HeaderRule draw the title and its rule
+/// the page's panel, before everything on it: the online head, frame A and the foot's rule
 static void drawHubHeader( GameWindow *window, WinInstanceData *instData )
 {
-	UIStyle::onlineHeader( UnicodeString::TheEmptyString, UnicodeString::TheEmptyString );
+	UIStyle::onlineHeader( UnicodeString::TheEmptyString );
 }
 
 static void makeCards( void )
 {
 	freeHubStrings();
-	static const char *const aiFacts[] = { "GUI:OnlineGamesLabel", "GUI:OnlineWinRateLabel", "GUI:OnlineSpeedLabel" };
+	// the fourth, Team, shows only on a server with Team vs AI (refreshCards sets the count)
+	static const char *const aiFacts[] = { "GUI:OnlineGamesLabel", "GUI:OnlineWinRateLabel", "GUI:OnlineSpeedLabel", "GUI:OnlineHubTeamLabel" };
 	static const char *const qmFacts[] = { "GUI:OnlinePlaceLabel", "GUI:OnlineHubRecord", "GUI:OnlineHubInQueue" };
-	// the client knows players online and open games, not who sits in a room or plays: one fact
-	static const char *const customFacts[] = { "GUI:OnlineLoginOnlineNow" };
 	makeCard( s_cards[ CARD_AI ], "CardPlayVsAI", "GUI:OnlineHubVsAITitle", "GUI:OnlineHubVsAILead",
-		"GUI:OnlineAIRatingLabel", TRUE, FACT_WIDTH, 3, aiFacts );
+		"GUI:OnlineAIRatingLabel", TRUE, 4, aiFacts );
 	makeCard( s_cards[ CARD_QUICK_MATCH ], "CardQuickMatch", "GUI:OnlineQuickMatchLabel",
-		"GUI:OnlineHubQuickMatchLead", "GUI:OnlineLadderRatingLabel", TRUE, FACT_WIDTH, 3, qmFacts );
-	makeCard( s_cards[ CARD_CUSTOM ], "CardCustom", "GUI:OnlineHubCustomTitle", "GUI:OnlineHubCustomLead",
-		"GUI:OnlineOpenGamesLabel", FALSE, WIDE_FACT_WIDTH, 1, customFacts );
+		"GUI:OnlineHubQuickMatchLead", "GUI:OnlineLadderRatingLabel", TRUE, 3, qmFacts );
 	// the Speed fact's value is the master's ComboBoxGameSpeed, over its place
+	// Custom games: open games and players online as two figures, then the first open games
+	makeCard( s_cards[ CARD_CUSTOM ], "CardCustom", "GUI:OnlineHubCustomTitle", "GUI:OnlineHubCustomLead",
+		"GUI:OnlineOpenGamesLabel", FALSE, 0, NULL );
+	s_customLabel2 = hubString( labelFont() );
+	s_customLabel2->setText( capsKey( "GUI:OnlineLoginOnlineNow", hpx( 180.0f ) ) );
+	s_customFigure2 = hubString( figureFont() );
+	for (Int r = 0; r < OPEN_GAME_ROWS; ++r)
+		for (Int c = 0; c < 3; ++c)
+			s_openGame[ r ][ c ] = hubString( bodyFont() );
+	s_openGamesStale = TRUE;
+	s_wellMark = hubString( figureFont() );
+	s_wellMark->setText( UnicodeString( u"?" ) );
 
 	s_cardRecent = hubWindow( "CardRecent" );
 	s_cardMOTD = hubWindow( "CardMOTD" );
@@ -751,51 +1215,57 @@ static void makeCards( void )
 	if (s_cardRecent)
 		s_cardRecent->winGetSize( &w, &h );
 	s_recentTitle = hubString( headingFont() );
-	s_recentTitle->setText( UIStyle::fitKey( "GUI:OnlineHubRecent", headingFont(), w - UIStyle::px( 48.0f ) ) );
+	s_recentTitle->setText( UIStyle::fitKey( "GUI:OnlineHubRecent", headingFont(), w / 3 ) );
 	s_recentLine = hubString( bodyFont() );
+	static const char *const heads[ CELL_COUNT ] = { "GUI:OnlineHeadResult", "GUI:OnlineHeadMode", "GUI:OnlineHeadOpponent", NULL,
+		"GUI:OnlineHeadMap", "GUI:OnlineHeadChange", "GUI:OnlineHeadWhen" };
+	for (Int c = 0; c < CELL_COUNT; ++c)
+	{
+		s_recentHead[ c ] = hubString( labelFont() );
+		if (heads[ c ])
+			s_recentHead[ c ]->setText( capsKey( heads[ c ], hpx( 150.0f ) ) );
+	}
 	for (Int r = 0; r < RECENT_ROWS; ++r)
 		for (Int c = 0; c < CELL_COUNT; ++c)
-			s_recent[ r ][ c ] = hubString( c == CELL_CHIP ? chipFont() : bodyFont() );
+			s_recent[ r ][ c ] = hubString( c == CELL_CHIP ? labelFont() : c == CELL_CHANGE ? headingFont() : bodyFont() );
+	s_ladderHead = hubString( labelFont() );
+	s_ladderHead->setText( capsKey( "GUI:OnlineHubLadderTop", hpx( 400.0f ) ) );
+	static const char *const ladderHeads[ 4 ] = { NULL, "GUI:OnlineHeadPlayer", "GUI:OnlineLadderShort", "GUI:OnlineHubRecord" };
+	for (Int c = 0; c < 4; ++c)
+	{
+		s_ladderColumn[ c ] = hubString( labelFont() );
+		s_ladderColumn[ c ]->setText( ladderHeads[ c ] ? capsKey( ladderHeads[ c ], hpx( 200.0f ) ) : UnicodeString( u"#" ) );
+	}
+	for (Int r = 0; r < LADDER_ROWS; ++r)
+		for (Int c = 0; c < 4; ++c)
+			s_ladder[ r ][ c ] = hubString( c == 2 ? headingFont() : bodyFont() );
+	s_ladderShown = s_ladderAsked = FALSE;
 	s_rejoinTitle = hubString( headingFont() );
-	s_rejoinTitle->setText( UIStyle::fitKey( "GUI:OnlineRejoinTitle", headingFont(), w - UIStyle::px( 48.0f ) ) );
+	s_rejoinTitle->setText( UIStyle::fitKey( "GUI:OnlineRejoinTitle", headingFont(), w - hpx( 48.0f ) ) );
 	s_rejoinLine = hubString( bodyFont() );
 	s_rejoinNote = hubString( bodyFont() );
 	for (Int r = 0; r < REJOIN_ROWS; ++r)
 	{
-		s_rejoinChip[ r ] = hubString( chipFont() );
+		s_rejoinChip[ r ] = hubString( labelFont() );
 		s_rejoinNick[ r ] = hubString( bodyFont() );
 		s_rejoinSide[ r ] = hubString( bodyFont() );
 	}
 	s_rejoinStale = TRUE;
-	// the cells on this screen, each edge rounded once so the row keeps its width; the result column
-	// as wide as its widest chip (Turkish's loss outgrows "Loss"), the extra taken from the map's
-	Real at = 0.0f;
-	for (Int c = 0; c < CELL_COUNT; ++c)
-	{
-		s_cellWidth[ c ] = UIStyle::px( at + CELL_WIDTH[ c ] ) - UIStyle::px( at );
-		at += CELL_WIDTH[ c ];
-	}
-	static const char *const results[] = { "GUI:OnlineWinLabel", "GUI:OnlineLossLabel" };
-	Int widestChip = 0;
-	for (size_t i = 0; i < sizeof( results ) / sizeof( results[ 0 ] ); ++i)
-	{
-		s_recent[ 0 ][ CELL_CHIP ]->setText( TheGameText->fetch( results[ i ] ) );
-		Int chipWidth, chipHeight;
-		s_recent[ 0 ][ CELL_CHIP ]->getSize( &chipWidth, &chipHeight );
-		widestChip = max( widestChip, chipWidth + 2 * UIStyle::tallPx( 8.0f ) );		// UIStyle::chip's sides
-	}
-	const Int grown = UIStyle::px( CELL_PAD ) + widestChip - s_cellWidth[ CELL_CHIP ];
-	if (grown > 0)
-	{
-		s_cellWidth[ CELL_CHIP ] += grown;
-		s_cellWidth[ CELL_MAP ] -= grown;
-	}
 	if (s_cardMOTD)
 		s_cardMOTD->winGetSize( &w, &h );
 	UnicodeString from;
 	from.format( TheGameText->fetch( "GUI:OnlineHubFrom" ), LobbyServerLabel().str() );
 	s_motdTitle = hubString( headingFont() );
-	s_motdTitle->setText( UIStyle::fitText( from, headingFont(), w - UIStyle::px( 48.0f ) ) );
+	s_motdTitle->setText( UIStyle::fitText( from, headingFont(), w - hpx( 48.0f ) ) );
+	s_serverHead = hubString( labelFont() );
+	s_serverHead->setText( capsKey( "GUI:OnlineServerHead", w - hpx( 48.0f ) ) );
+	static const char *const serverFacts[ 2 ] = { "GUI:OnlineLoginOnlineNow", "GUI:OnlineLoginInQuickMatch" };
+	for (Int i = 0; i < 2; ++i)
+	{
+		s_serverFact[ i ][ 0 ] = hubString( bodyFont() );
+		s_serverFact[ i ][ 0 ]->setText( UIStyle::fitKey( serverFacts[ i ], bodyFont(), ( w - hpx( 48.0f ) ) * 7 / 10 ) );
+		s_serverFact[ i ][ 1 ] = hubString( bodyFont() );
+	}
 
 	GameWindow *boxes[] = { s_cards[ CARD_AI ].window, s_cards[ CARD_QUICK_MATCH ].window, s_cards[ CARD_CUSTOM ].window,
 		s_cardRecent, s_cardMOTD };
@@ -806,31 +1276,15 @@ static void makeCards( void )
 	s_recentStale = TRUE;
 }
 
-/** A card's status line (a refusal, the Quick Match lock) in the lead's place, empty for none: in the body
-	* face, then in each smaller size down to the layout's own body size, the size the master's fit gives (at
-	* 1280x720 and at 4:3 the readable floor grows the body face past what the room holds). */
-static void setCardStatus( HubCard &card, const UnicodeString &text )
+/// a card's status line (a refusal, the Quick Match lock) over its key, empty for none; a sentence, so it
+/// wraps to the card and is never abbreviated (two lines fit between LAST 5 and the key)
+static void setCardStatus( HubCard &card, const UnicodeString &text, Int reserve1080 = 0 )
 {
-	card.status->setFont( bodyFont() );
+	Int w = 0, h = 0;
+	if (card.window)
+		card.window->winGetSize( &w, &h );
+	card.status->setWordWrap( w - hpx( 48.0f + reserve1080 ) );
 	card.status->setText( text );
-	if (text.isEmpty())
-		return;
-	std::vector<GameFont *> faces( 1, bodyFont() );
-	for (Int points = hubPoints( UIStyle::TEXT_BODY ); ; ++points)
-	{
-		GameFont *face = UIStyle::font( points );
-		if (face == NULL || face->height >= faces[ 0 ]->height)
-			break;
-		faces.insert( faces.begin() + 1, face );		// largest of the smaller sizes first
-	}
-	for (size_t i = 0; i < faces.size(); ++i)
-	{
-		card.status->setFont( faces[ i ] );
-		Int width, height;
-		card.status->getSize( &width, &height );
-		if (height <= card.statusRoom)
-			return;
-	}
 }
 
 /// the three cards' numbers, laid out again when the player's numbers, the counts or the army change
@@ -865,12 +1319,17 @@ static void refreshCards( void )
 	ai.factValue[ 0 ]->setText( info.hasAIRating ? UIStyle::grouped( info.aiGames ) : none );
 	ai.factValue[ 1 ]->setText( info.hasAIRating && info.aiGames > 0
 		? UIStyle::percentText( UIStyle::percent( info.aiWins, info.aiGames ) ) : none );
-	setCardStatus( ai, s_aiRefusal );
+	// Team vs AI: the Team fact, and the search or the party on the status row while no refusal is up,
+	// clear of LEAVE at its right
+	ai.facts = OnlineTeamAIAvailable() ? 4 : 3;
+	const Bool leaveShown = buttonLeaveParty && !buttonLeaveParty->winIsHidden();
+	const UnicodeString &aiLine = !s_aiRefusal.isEmpty() ? s_aiRefusal : !s_aiWaitLine.isEmpty() ? s_aiWaitLine : s_teamLine;
+	setCardStatus( ai, aiLine, leaveShown ? 126 : 0 );
 
 	HubCard &qm = s_cards[ CARD_QUICK_MATCH ];
 	const UIStyle::RatingTier tier = UIStyle::playerTier( info );
 	qm.portrait = UIStyle::tierImage( tier, side );
-	qm.figure->setText( info.hasRating ? UIStyle::ratingText( info.exactRating ) : none );
+	qm.figure->setText( info.hasRating ? UIStyle::ladderText( info.shown(), info.hasElo ) : none );
 	qm.tier->setText( OnlineTierName( UIStyle::tierKey( tier ) ) );
 	// under five rated games the ladder places nobody: how far along instead (-1 is a count nobody sent)
 	if (info.hasRating && info.games >= 0 && info.games < UIStyle::RANKED_GAMES)
@@ -892,12 +1351,95 @@ static void refreshCards( void )
 	text.clear();
 	if (lock > 0)
 		text.format( TheGameText->fetch( "GUI:OnlineHubQuickMatchLocked" ), lock / SECONDS_PER_MINUTE, lock % SECONDS_PER_MINUTE );
+	else if (inParty())
+		text = TheGameText->fetch( "GUI:OnlineInParty" );		// Find match greyed: Quick Match is one player's
 	setCardStatus( qm, text );
 
 	HubCard &custom = s_cards[ CARD_CUSTOM ];
 	custom.figure->setText( counts[ 1 ] >= 0 ? UIStyle::grouped( counts[ 1 ] ) : none );
-	custom.factValue[ 0 ]->setText( counts[ 0 ] >= 0 ? UIStyle::grouped( counts[ 0 ] ) : none );
+	s_customFigure2->setText( counts[ 0 ] >= 0 ? UIStyle::grouped( counts[ 0 ] ) : none );
 	setCardStatus( custom, UnicodeString::TheEmptyString );
+	for (Int i = 0; i < 2; ++i)
+		s_serverFact[ i ][ 1 ]->setText( counts[ i == 0 ? 0 : 2 ] >= 0 ? UIStyle::grouped( counts[ i == 0 ? 0 : 2 ] ) : none );
+}
+
+/** The open games games.watch sends (PEERRESPONSE_STAGINGROOM, as the lobby reads them): the hub keeps the
+	* open ones by id, a started or full one going as it leaves the list.  FALSE for any other response. */
+static Bool takeOpenGame( const PeerResponse &resp )
+{
+	if (resp.peerResponseType == PeerResponse::PEERRESPONSE_STAGINGROOMLISTCOMPLETE)
+		return TRUE;
+	if (resp.peerResponseType != PeerResponse::PEERRESPONSE_STAGINGROOM)
+		return FALSE;
+	s_openGamesStale = TRUE;
+	const Int id = resp.stagingRoom.id;
+	if (resp.stagingRoom.action == PEER_CLEAR)
+		s_openGames.clear();
+	else if (resp.stagingRoom.action == PEER_REMOVE || resp.stagingRoomMapName.empty() || !resp.stagingRoom.isStaging
+		|| resp.stagingRoom.numPlayers >= resp.stagingRoom.maxPlayers)
+		s_openGames.erase( id );
+	else if (resp.stagingRoom.action == PEER_ADD || resp.stagingRoom.action == PEER_UPDATE)
+	{
+		HubGame &game = s_openGames[ id ];
+		game.name = UnicodeString( resp.stagingServerName.c_str() );
+		AsciiString map;
+		for (const char *c = resp.stagingRoomMapName.c_str(); *c; ++c)
+			map.concat( *c == '/' ? '\\' : *c );
+		game.map = TheGameState ? TheGameState->portableMapPathToRealMapPath( map ) : map;
+		game.players = resp.stagingRoom.numPlayers;
+		game.maxPlayers = resp.stagingRoom.maxPlayers;
+	}
+	return TRUE;
+}
+
+/// a map's shown name: the map cache's, "Random" for a generated one, else its file's stem
+static UnicodeString mapShownName( const AsciiString &path )
+{
+	AsciiString stem = path;
+	const char *slash = strrchr( stem.str(), '\\' );
+	stem = slash ? AsciiString( slash + 1 ) : stem;
+	if (stem.startsWithNoCase( "rmg_" ))
+		return TheGameText->fetch( "GUI:Random" );
+	if (const MapMetaData *md = TheMapCache ? TheMapCache->findMap( path ) : NULL)
+		return md->m_displayName;
+	if (stem.endsWithNoCase( ".map" ))
+		for (Int i = 0; i < 4; ++i)
+			stem.removeLastChar();
+	UnicodeString name;
+	name.translate( stem );
+	return name;
+}
+
+/// the Custom games card's rows: the first three open games by the server's order of ids
+static void refreshOpenGames( void )
+{
+	if (s_strings.empty() || !s_openGamesStale)
+		return;
+	s_openGamesStale = FALSE;
+	Int w = 0, h = 0;
+	if (s_cards[ CARD_CUSTOM ].window)
+		s_cards[ CARD_CUSTOM ].window->winGetSize( &w, &h );
+	const Int inner = w - hpx( 48.0f );
+	s_openGameRows = 0;
+	for (std::map<Int, HubGame>::const_iterator it = s_openGames.begin(); it != s_openGames.end() && s_openGameRows < OPEN_GAME_ROWS; ++it)
+	{
+		DisplayString **row = s_openGame[ s_openGameRows++ ];
+		UnicodeString seats;
+		seats.format( u"%d/%d", it->second.players, it->second.maxPlayers );
+		row[ 2 ]->setText( seats );
+		row[ 0 ]->setText( UIStyle::fitName( it->second.name, bodyFont(), hpx( 176.0f ) ) );
+		row[ 1 ]->setText( UIStyle::fitText( mapShownName( it->second.map ), bodyFont(), inner - hpx( 186.0f + 52.0f ) ) );
+	}
+}
+
+/// LAST 5 on a mode card, newest first, from that mode's history
+static void refreshForm( HubCard &card, OnlineHistoryMode mode )
+{
+	OnlineHistory history;
+	OnlineGetHistory( 0, mode, history );
+	card.formCount = history.arrived ? min( (Int)history.rows.size(), (Int)FORM_RESULTS ) : 0;
+	for (Int i = 0; i < card.formCount; ++i)
+		card.formWon[ i ] = history.rows[ i ].won;
 }
 
 /// how long ago, in the coarsest unit that says it
@@ -915,38 +1457,103 @@ static UnicodeString ageText( Int seconds )
 	return text;
 }
 
-/// the recent matches, copied and built again only when the history's serial moves
+/// the ladder's top five for a player with no history yet, asked once a visit; FALSE until it is in
+static Bool refreshLadderTop( void )
+{
+	if (!s_ladderAsked)
+	{
+		s_ladderAsked = TRUE;
+		OnlineRequestLadder( 0 );
+	}
+	Int offset = 0;
+	std::vector<OnlineLadderRow> rows;
+	OnlineLadderRow me;
+	Bool hasMe = FALSE;
+	if (OnlineGetLadder( offset, rows, me, hasMe ) != ONLINE_LADDER_READY || offset != 0)
+		return FALSE;
+	s_ladderRows = min( (Int)rows.size(), (Int)LADDER_ROWS );
+	for (Int r = 0; r < s_ladderRows; ++r)
+	{
+		const OnlineLadderRow &row = rows[ r ];
+		UnicodeString text;
+		text.format( u"%d", row.rank > 0 ? row.rank : r + 1 );
+		s_ladder[ r ][ 0 ]->setText( text );
+		text.translate( row.nick );
+		s_ladder[ r ][ 1 ]->setText( UIStyle::fitName( text, bodyFont(), hpx( 400.0f ) ) );
+		s_ladder[ r ][ 2 ]->setText( row.hasRating ? UIStyle::ladderText( row.shown(), row.hasElo ) : UnicodeString( u"\x2013" ) );
+		text.format( u"%d\x2013%d", row.wins, row.losses );
+		s_ladder[ r ][ 3 ]->setText( text );
+		s_ladderElo[ r ] = row.hasElo ? row.elo : 0.0f;
+		OnlinePlayerInfo info;
+		info.hasRating = row.hasRating;
+		info.hasElo = row.hasElo;
+		info.elo = row.elo;
+		info.exactRating = row.exactRating;
+		info.tier = row.tier;
+		info.games = row.wins + row.losses;
+		s_ladderPortrait[ r ] = UIStyle::tierImage( UIStyle::playerTier( info ), AsciiString( "Random" ) );
+	}
+	return TRUE;
+}
+
+/** The recent matches: each mode's last five (history asked per mode), merged newest first, five rows.
+	* Built again only when either history's serial moves.  With both answered and empty the box shows the
+	* ladder's top five instead. */
 static void refreshRecent( void )
 {
 	if (s_strings.empty())
 		return;
-	const UnsignedInt serial = OnlineGetHistorySerial( 0, ONLINE_HISTORY_ALL );
-	if (!s_recentStale && serial == s_recentSerial)
+	const UnsignedInt serial[ 2 ] = { OnlineGetHistorySerial( 0, ONLINE_HISTORY_QM ), OnlineGetHistorySerial( 0, ONLINE_HISTORY_AI ) };
+	if (s_ladderShown && s_ladderRows == 0)
+		refreshLadderTop();
+	if (!s_recentStale && serial[ 0 ] == s_recentSerial[ 0 ] && serial[ 1 ] == s_recentSerial[ 1 ])
 		return;
 	s_recentStale = FALSE;
-	s_recentSerial = serial;
-	OnlineHistory history;
-	const OnlineLadderState state = OnlineGetHistory( 0, ONLINE_HISTORY_ALL, history );
-	s_recentRows = history.arrived ? min( (Int)history.rows.size(), (Int)RECENT_ROWS ) : 0;
-	if (state == ONLINE_LADDER_READY && s_recentRows == 0)
+	s_recentSerial[ 0 ] = serial[ 0 ];
+	s_recentSerial[ 1 ] = serial[ 1 ];
+	OnlineHistory qm, ai;
+	const OnlineLadderState qmState = OnlineGetHistory( 0, ONLINE_HISTORY_QM, qm );
+	const OnlineLadderState aiState = OnlineGetHistory( 0, ONLINE_HISTORY_AI, ai );
+	refreshForm( s_cards[ CARD_QUICK_MATCH ], ONLINE_HISTORY_QM );
+	refreshForm( s_cards[ CARD_AI ], ONLINE_HISTORY_AI );
+
+	// newest first across both: the smaller age first, each list already newest first
+	std::vector<const OnlineHistoryRow *> rows;
+	size_t a = 0, b = 0;
+	const size_t qmRows = qm.arrived ? qm.rows.size() : 0, aiRows = ai.arrived ? ai.rows.size() : 0;
+	while (rows.size() < (size_t)RECENT_ROWS && (a < qmRows || b < aiRows))
+	{
+		if (b >= aiRows || (a < qmRows && qm.rows[ a ].age <= ai.rows[ b ].age))
+			rows.push_back( &qm.rows[ a++ ] );
+		else
+			rows.push_back( &ai.rows[ b++ ] );
+	}
+	s_recentRows = (Int)rows.size();
+	const Bool answered = qmState == ONLINE_LADDER_READY && aiState == ONLINE_LADDER_READY;
+	s_ladderShown = answered && s_recentRows == 0;
+	if (s_ladderShown)
+	{
 		s_recentLine->setText( TheGameText->fetch( "GUI:OnlineHubRecentNone" ) );
-	else if (state == ONLINE_LADDER_FAILED && s_recentRows == 0)
+		refreshLadderTop();
+	}
+	else if ((qmState == ONLINE_LADDER_FAILED || aiState == ONLINE_LADDER_FAILED) && s_recentRows == 0)
 		s_recentLine->setText( TheGameText->fetch( "GUI:OnlineHubRecentNoAnswer" ) );
 	else
 		s_recentLine->setText( UnicodeString::TheEmptyString );
 
 	GameFont *body = bodyFont();
-	const Int pad = UIStyle::px( 2.0f * CELL_PAD );
+	s_recentBiggest = 0.0f;
 	for (Int r = 0; r < s_recentRows; ++r)
 	{
-		const OnlineHistoryRow &row = history.rows[ r ];
+		const OnlineHistoryRow &row = *rows[ r ];
 		DisplayString **cell = s_recent[ r ];
 		s_recentWon[ r ] = row.won;
-		s_recentChange[ r ] = UIStyle::changeColor( row.change );
-		cell[ CELL_CHIP ]->setText( TheGameText->fetch( row.won ? "GUI:OnlineWinLabel" : "GUI:OnlineLossLabel" ) );
+		s_recentChange[ r ] = row.change;
+		s_recentBiggest = max( s_recentBiggest, (Real)fabs( row.change ) );
+		cell[ CELL_CHIP ]->setText( UIStyle::capitals( TheGameText->fetch( row.won ? "GUI:OnlineWinLabel" : "GUI:OnlineLossLabel" ) ) );
 		cell[ CELL_MODE ]->setText( UIStyle::fitKey( row.ai ? "GUI:OnlineHubMatchAI" : "GUI:OnlineQuickMatchLabel", body,
-			s_cellWidth[ CELL_MODE ] - pad ) );
-		cell[ CELL_RATING ]->setText( row.ai ? UIStyle::eloText( row.opponentRating ) : UIStyle::ratingText( row.opponentRating ) );
+			hpx( CELL_LEFT[ CELL_OPPONENT ] - CELL_LEFT[ CELL_MODE ] - 16.0f ) ) );
+		cell[ CELL_RATING ]->setText( UIStyle::ladderText( row.opponentRating, row.ai || row.hasElo ) );
 		Int ratingWidth, h;
 		cell[ CELL_RATING ]->getSize( &ratingWidth, &h );
 		UnicodeString opponent;
@@ -955,7 +1562,7 @@ static void refreshRecent( void )
 		else
 			opponent = UnicodeString( MultiByteToWideCharSingleLine( row.opponent.str() ).c_str() );
 		cell[ CELL_OPPONENT ]->setText( UIStyle::fitName( opponent, body,
-			s_cellWidth[ CELL_OPPONENT ] - pad - ratingWidth - UIStyle::px( 6.0f ) ) );
+			hpx( CELL_LEFT[ CELL_MAP ] - CELL_LEFT[ CELL_OPPONENT ] - 26.0f ) - ratingWidth ) );
 		// a ranked map is generated from the match seed and its name only says so ("rmg_v19_..."); an AI
 		// match's map is one of the official ones, by its shown name
 		UnicodeString map;
@@ -963,8 +1570,8 @@ static void refreshRecent( void )
 			map = TheGameText->fetch( "GUI:Random" );
 		else
 			map = UnicodeString( MultiByteToWideCharSingleLine( row.map.str() ).c_str() );
-		cell[ CELL_MAP ]->setText( UIStyle::fitText( map, body, s_cellWidth[ CELL_MAP ] - pad, UnicodeString::TheEmptyString, map ) );
-		cell[ CELL_CHANGE ]->setText( UIStyle::ratingText( row.change, TRUE ) );
+		cell[ CELL_MAP ]->setText( UIStyle::fitText( map, body, hpx( 210.0f ), UnicodeString::TheEmptyString, map ) );
+		cell[ CELL_CHANGE ]->setText( UIStyle::ladderText( row.change, row.hasElo, TRUE ) );
 		cell[ CELL_AGE ]->setText( ageText( row.age ) );
 	}
 }
@@ -1038,10 +1645,11 @@ static void refreshRejoin( void )
 		{
 			const OnlineRejoinSeat &seat = offer.players[ r ];
 			s_rejoinPresent[ r ] = seat.present;
-			s_rejoinChip[ r ]->setText( TheGameText->fetch( seat.present ? "GUI:OnlineRejoinPlaying" : "GUI:OnlineRejoinAway" ) );
+			s_rejoinLocal[ r ] = TheGameSpyInfo && seat.nick.compareNoCase( TheGameSpyInfo->getLocalName() ) == 0;
+			s_rejoinChip[ r ]->setText( UIStyle::capitals( TheGameText->fetch( seat.present ? "GUI:OnlineRejoinPlaying" : "GUI:OnlineRejoinAway" ) ) );
 			Int chipWidth, chipHeight;
 			s_rejoinChip[ r ]->getSize( &chipWidth, &chipHeight );
-			const Int room = column - chipWidth - 2 * UIStyle::tallPx( 8.0f ) - UIStyle::px( 10.0f + 8.0f + 12.0f );
+			const Int room = column - chipWidth - hpx( 18.0f + 14.0f + 10.0f + 16.0f );
 			const PlayerTemplate *pt = seat.side >= 0 && ThePlayerTemplateStore ? ThePlayerTemplateStore->getNthPlayerTemplate( seat.side ) : NULL;
 			const UnicodeString side = pt ? pt->getDisplayName() : TheGameText->fetch( "GUI:Random" );
 			// the nick has the room the side's words leave, at most two thirds of it
@@ -1200,6 +1808,711 @@ static void leaveForLogin( Bool forget )
 	TheShell->pop();
 }
 
+//-------------------------------------------------------------------------------------------------
+// Missions (COOP-MISSIONS.md), on a server whose welcome said coop:1: MISSIONS in the hub's foot opens a box
+// drawn in code over the hub, modal while it is up, in the main menu's campaign language.  The side as tabs
+// (USA, GLA, China, Generals' Challenge), Zero Hour or the original Generals campaign as the main menu's two
+// tabs where that one is installed, a Challenge's generals as portraits, the missions as numbered tiles
+// (won: a lit corner; the next: open; later: dimmed, no click), the difficulty as three tabs, and BACK,
+// SOLO and CO-OP in the foot.  The server's counts (missions{}) say which missions are open.
+//-------------------------------------------------------------------------------------------------
+static GameWindow *buttonMissions = NULL;
+static GameWindow *s_mpWindow = NULL;
+static Bool s_mpSinking = FALSE;				///< closed: the window eats input, unseen, until the next frame
+static UnsignedInt s_mpSinkFrame = 0;
+static Bool s_mpPressed = FALSE;
+static Int s_mpSide = 0;								///< 0 USA, 1 GLA, 2 China, 3 Generals' Challenge
+static Bool s_mpGenerals = FALSE;				///< the original Generals campaign of the side
+static Int s_mpGeneral = -1;						///< the Challenge's general
+static Int s_mpMission = 0;
+static Int s_mpDifficulty = DIFFICULTY_NORMAL;
+static UnsignedInt s_mpSerial = 0;			///< OnlineGetMissionsDone's serial the pick was made against
+
+enum MissionCell { MP_SIDE, MP_CAMPAIGN, MP_GENERAL, MP_MISSION, MP_DIFFICULTY, MP_BACK, MP_SOLO, MP_COOP };
+struct MpCell { IRegion2D at; Int kind, index; };		///< at is on the 1080 board
+static std::vector<MpCell> s_mpCells;
+enum { MP_TEXT_TITLE, MP_TEXT_LABEL1, MP_TEXT_LABEL2, MP_TEXT_SIDES, MP_TEXT_CAMPAIGNS = MP_TEXT_SIDES + 4,
+	MP_TEXT_DIFFICULTY = MP_TEXT_CAMPAIGNS + 2, MP_TEXT_KEYS = MP_TEXT_DIFFICULTY + 3, MP_TEXT_MISSIONS = MP_TEXT_KEYS + 3,
+	MP_TEXT_COUNT = MP_TEXT_MISSIONS + 16 };
+static DisplayString *s_mpTexts[ MP_TEXT_COUNT ];
+
+static const char *const MP_ZERO_HOUR[] = { "USA", "GLA", "China" };
+static const char *const MP_GENERALS[] = { "GEN_USA", "GEN_GLA", "GEN_CHINA" };
+enum { MP_CHALLENGE = 3, MP_BOX_W = UIStyle::BOX_LIST, MP_BOX_H = 600 };
+
+static DisplayString *mpText( Int slot, const UnicodeString &words, GameFont *font )
+{
+	DisplayString *&s = s_mpTexts[ slot ];
+	if (s == NULL)
+		s = TheDisplayStringManager->newDisplayString();
+	if (font && s->getFont() != font)
+		s->setFont( font );
+	if (s->getText().compare( words ) != 0)
+		s->setText( words );
+	return s;
+}
+
+/// the side's original Generals campaign, when Campaign.ini names it and its first map is installed
+static Bool mpGeneralsInstalled( Int side )
+{
+	Campaign *c = side < MP_CHALLENGE ? TheCampaignManager->findCampaign( MP_GENERALS[ side ] ) : NULL;
+	Mission *first = c ? c->getNextMission( NULL ) : NULL;
+	return first && TheFileSystem->doesFileExist( first->m_mapName.str() );
+}
+
+/// a Challenge general the data can play: starting enabled, his campaign there and its first map installed
+static Bool mpGeneralPlayable( Int index )
+{
+	const GeneralPersona *g = TheChallengeGenerals ? TheChallengeGenerals->getChallengeGenerals() : NULL;
+	if (g == NULL || index < 0 || index >= NUM_GENERALS || !g[ index ].isStartingEnabled())
+		return FALSE;
+	Campaign *c = TheCampaignManager->findCampaign( g[ index ].getCampaign() );
+	Mission *first = c ? c->getNextMission( NULL ) : NULL;
+	return first && TheFileSystem->doesFileExist( first->m_mapName.str() )
+		&& ThePlayerTemplateStore->getTemplateNumByName( g[ index ].getPlayerTemplateName() ) >= 0;
+}
+
+static Campaign *mpCampaign( void )
+{
+	if (s_mpSide == MP_CHALLENGE)
+	{
+		const GeneralPersona *g = TheChallengeGenerals ? TheChallengeGenerals->getChallengeGenerals() : NULL;
+		return g && s_mpGeneral >= 0 ? TheCampaignManager->findCampaign( g[ s_mpGeneral ].getCampaign() ) : NULL;
+	}
+	return TheCampaignManager->findCampaign( s_mpGenerals ? MP_GENERALS[ s_mpSide ] : MP_ZERO_HOUR[ s_mpSide ] );
+}
+
+static Int mpMissionCount( Campaign *c )
+{
+	Int n = 0;
+	for (Mission *m = c ? c->getNextMission( NULL ) : NULL; m && n < 16; m = c->getNextMission( m ))
+		++n;
+	return n;
+}
+
+static Mission *mpMissionAt( Campaign *c, Int index )
+{
+	Mission *m = c ? c->getNextMission( NULL ) : NULL;
+	for (Int i = 0; m && i < index; ++i)
+		m = c->getNextMission( m );
+	return m;
+}
+
+/// the missions won in order on the campaign's track, as the server last said
+static Int mpDone( Campaign *c )
+{
+	Int done = 0;
+	if (c)
+		OnlineGetMissionsDone( c->m_name, done );
+	return done;
+}
+
+/// the pick back on the next mission to play: the first not won, or the last when every one is
+static void mpRepick( void )
+{
+	if (s_mpSide == MP_CHALLENGE && !mpGeneralPlayable( s_mpGeneral ))
+	{
+		s_mpGeneral = -1;
+		for (Int i = 0; i < NUM_GENERALS && s_mpGeneral < 0; ++i)
+			if (mpGeneralPlayable( i ))
+				s_mpGeneral = i;
+	}
+	if (s_mpSide < MP_CHALLENGE && s_mpGenerals && !mpGeneralsInstalled( s_mpSide ))
+		s_mpGenerals = FALSE;
+	Campaign *c = mpCampaign();
+	const Int count = mpMissionCount( c );
+	s_mpMission = max( 0, min( mpDone( c ), count - 1 ) );
+}
+
+static void mpAdd( Int kind, Int index, Int left, Int top, Int right, Int bottom )
+{
+	MpCell cell;
+	cell.kind = kind;
+	cell.index = index;
+	cell.at.lo.x = left;
+	cell.at.lo.y = top;
+	cell.at.hi.x = right;
+	cell.at.hi.y = bottom;
+	s_mpCells.push_back( cell );
+}
+
+static const Int MP_SIDES_TOP = 104, MP_ROW2_TOP = 152, MP_LABEL_TOP = 268, MP_TILES_TOP = 296, MP_TILE_H = 72,
+	MP_DIFF_LABEL_TOP = 392, MP_DIFF_TOP = 420, MP_GAP = 8;
+
+/// the cells on the board, laid out again for every frame's state (a side, a campaign, a general changes the rows)
+static IRegion2D mpLayout( void )
+{
+	const IRegion2D box = UIStyle::boxRect1080( MP_BOX_W, MP_BOX_H, FALSE );
+	const Int left = box.lo.x + UIStyle::BOX_PAD, right = box.hi.x - UIStyle::BOX_PAD, width = right - left;
+	s_mpCells.clear();
+	const Int sideW = ( width - 3 * MP_GAP ) / 4;
+	for (Int i = 0; i < 4; ++i)
+		mpAdd( MP_SIDE, i, left + i * ( sideW + MP_GAP ), box.lo.y + MP_SIDES_TOP, left + i * ( sideW + MP_GAP ) + sideW, box.lo.y + MP_SIDES_TOP + 36 );
+	if (s_mpSide < MP_CHALLENGE && mpGeneralsInstalled( s_mpSide ))
+	{
+		for (Int i = 0; i < 2; ++i)
+			mpAdd( MP_CAMPAIGN, i, left + i * ( 180 + MP_GAP ), box.lo.y + MP_ROW2_TOP, left + i * ( 180 + MP_GAP ) + 180, box.lo.y + MP_ROW2_TOP + 32 );
+	}
+	else if (s_mpSide == MP_CHALLENGE)
+	{
+		std::vector<Int> playable;
+		for (Int i = 0; i < NUM_GENERALS; ++i)
+			if (mpGeneralPlayable( i ))
+				playable.push_back( i );
+		const Int n = (Int)playable.size();
+		const Int tile = n ? min( 96, ( width - ( n - 1 ) * MP_GAP ) / n ) : 96;
+		for (Int i = 0; i < n; ++i)
+			mpAdd( MP_GENERAL, playable[ i ], left + i * ( tile + MP_GAP ), box.lo.y + MP_ROW2_TOP, left + i * ( tile + MP_GAP ) + tile, box.lo.y + MP_ROW2_TOP + tile );
+	}
+	const Int count = mpMissionCount( mpCampaign() );
+	const Int tileW = count ? min( 110, ( width - ( count - 1 ) * MP_GAP ) / count ) : 110;
+	for (Int i = 0; i < count; ++i)
+		mpAdd( MP_MISSION, i, left + i * ( tileW + MP_GAP ), box.lo.y + MP_TILES_TOP, left + i * ( tileW + MP_GAP ) + tileW, box.lo.y + MP_TILES_TOP + MP_TILE_H );
+	for (Int i = 0; i < 3; ++i)
+		mpAdd( MP_DIFFICULTY, i, left + i * ( 200 + MP_GAP ), box.lo.y + MP_DIFF_TOP, left + i * ( 200 + MP_GAP ) + 200, box.lo.y + MP_DIFF_TOP + 48 );
+	static const Int keys[] = { MP_COOP, MP_SOLO, MP_BACK };
+	for (Int i = 0; i < 3; ++i)
+	{
+		const IRegion2D k = UIStyle::boxKeyRect1080( box, i );
+		mpAdd( keys[ i ], 0, k.lo.x, k.lo.y, k.hi.x, k.hi.y );
+	}
+	return box;
+}
+
+static IRegion2D mpScreen( const IRegion2D &at )
+{
+	return UIStyle::boardRect( at.lo.x, at.lo.y, at.hi.x, at.hi.y );
+}
+
+static Bool mpInside( const IRegion2D &r, Int x, Int y )
+{
+	return x >= r.lo.x && x < r.hi.x && y >= r.lo.y && y < r.hi.y;
+}
+
+static void mpDrawWords( DisplayString *s, Int x, Int middle, Color color, Bool centre = FALSE, Int right = 0 )
+{
+	Int w, h;
+	s->getSize( &w, &h );
+	s->draw( centre ? ( x + right - w ) / 2 : x, middle - h / 2, color, UIStyle::SHADOW );
+}
+
+static void drawMissionPicker( GameWindow *window, WinInstanceData *instData )
+{
+	if (s_mpSinking)
+	{
+		if (TheGameClient == NULL || TheGameClient->getFrame() != s_mpSinkFrame)
+		{
+			// the window goes, and the hub has the mouse and the keys again
+			GameWindow *going = s_mpWindow;
+			s_mpWindow = NULL;
+			s_mpSinking = FALSE;
+			going->winHide( TRUE );
+			TheWindowManager->winDestroy( going );
+		}
+		return;
+	}
+	// the server's answer moved: the pick goes to the mission it opens
+	Int unused = 0;
+	const UnsignedInt serial = OnlineGetMissionsDone( AsciiString::TheEmptyString, unused );
+	if (serial != s_mpSerial)
+	{
+		s_mpSerial = serial;
+		mpRepick();
+	}
+	const IRegion2D box = mpScreen( mpLayout() );
+	const ICoord2D mouse = TheMouse->getMouseStatus()->pos;
+	GameFont *label = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+	UIStyle::boxShell( box, mpText( MP_TEXT_TITLE, TheGameText->fetch( "GUI:OnlineHubMissions" ), NULL ), FALSE );
+	UIStyle::boxFootRule( box );
+
+	Campaign *campaign = mpCampaign();
+	const Int done = mpDone( campaign );
+	const GeneralPersona *generals = TheChallengeGenerals ? TheChallengeGenerals->getChallengeGenerals() : NULL;
+	static const char *const sideKeys[] = { "GUI:USA", "GUI:GLA", "GUI:CHINA_Caps", "GUI:Generals_Challenge" };
+	static const char *const campaignKeys[] = { "GUI:CampaignZeroHour", "GUI:CampaignGenerals" };
+	static const char *const difficultyKeys[] = { "GUI:EasyCaps", "GUI:MediumDifficultyCaps", "GUI:HardCaps" };
+	static const char *const footKeys[] = { "GUI:Back", "GUI:OnlineMissionSolo", "GUI:OnlineMissionCoop" };
+	for (size_t each = 0; each < s_mpCells.size(); ++each)
+	{
+		const MpCell &cell = s_mpCells[ each ];
+		const IRegion2D r = mpScreen( cell.at );
+		const Bool hovered = mpInside( r, mouse.x, mouse.y ) && !TouchUI_enabled();
+		switch (cell.kind)
+		{
+			case MP_SIDE:
+				UIStyle::menuTab( r, mpText( MP_TEXT_SIDES + cell.index, UIStyle::capitals( TheGameText->fetch( sideKeys[ cell.index ] ) ), NULL ),
+					cell.index == s_mpSide, hovered );
+				break;
+			case MP_CAMPAIGN:
+				UIStyle::menuTab( r, mpText( MP_TEXT_CAMPAIGNS + cell.index, UIStyle::capitals( TheGameText->fetch( campaignKeys[ cell.index ] ) ), NULL ),
+					( cell.index == 1 ) == s_mpGenerals, hovered );
+				break;
+			case MP_DIFFICULTY:
+				UIStyle::menuTab( r, mpText( MP_TEXT_DIFFICULTY + cell.index, UIStyle::capitals( TheGameText->fetch( difficultyKeys[ cell.index ] ) ), NULL ),
+					cell.index == s_mpDifficulty, hovered );
+				break;
+			case MP_GENERAL:
+			{
+				TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, GameMakeColor( 0, 0, 0, 150 ) );
+				if (generals)
+					UIStyle::coverImage( generals[ cell.index ].getBioPortraitSmall(), r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y );
+				if (cell.index == s_mpGeneral)
+					UIStyle::litEdge( r, UIStyle::ACTIVE );
+				else
+					TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, 1.0f, hovered ? UIStyle::EDGE : UIStyle::FRAME );
+				break;
+			}
+			case MP_MISSION:
+			{
+				// the main menu's tile: its number, the picked one green with a lit foot; a won one has a lit
+				// corner, a locked one is dimmed
+				const Bool picked = cell.index == s_mpMission, locked = cell.index > done, won = cell.index < done;
+				TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, GameMakeColor( 0, 0, 0, locked ? 90 : 150 ) );
+				if (picked)
+				{
+					TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, UIStyle::withAlpha( UIStyle::ACTIVE, 14 ) );
+					TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, 1.0f, GameMakeColor( 90, 120, 40, 255 ) );
+					const Int bar = max( 2, UIStyle::px( 3.0f ) );
+					UIStyle::litLine( r.lo.x, r.hi.y - bar, r.hi.x - r.lo.x, bar, UIStyle::ACTIVE );
+				}
+				else
+					TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, 1.0f,
+						hovered && !locked ? UIStyle::EDGE : UIStyle::FRAME );
+				if (won)
+				{
+					const Int corner = max( 4, UIStyle::px( 10.0f ) );
+					TheDisplay->drawFillRect( r.hi.x - corner - 2, r.lo.y + 2, corner, corner, UIStyle::ACTIVE );
+				}
+				UnicodeString number;
+				number.format( u"%d", cell.index + 1 );
+				DisplayString *s = mpText( MP_TEXT_MISSIONS + min( cell.index, 15 ), number, UIStyle::menuFont( UIStyle::MENU_TEXT_TITLE ) );
+				mpDrawWords( s, r.lo.x, ( r.lo.y + r.hi.y ) / 2, picked ? UIStyle::ACTIVE : locked ? UIStyle::withAlpha( UIStyle::MUTED, 110 ) : UIStyle::INK,
+					TRUE, r.hi.x );
+				break;
+			}
+			default:
+			{
+				const Int key = cell.kind - MP_BACK;
+				const Bool enabled = cell.kind == MP_BACK || campaign != NULL;
+				const Bool pressed = hovered && TheMouse->getMouseStatus()->leftState == MBS_Down;
+				UIStyle::menuKey( r, mpText( MP_TEXT_KEYS + key, UIStyle::capitals( TheGameText->fetch( footKeys[ key ] ) ), NULL ),
+					!enabled ? UIStyle::KEY_DISABLED : pressed ? UIStyle::KEY_PRESSED : hovered ? UIStyle::KEY_HOVER : UIStyle::KEY_NORMAL,
+					cell.kind == MP_COOP );
+				break;
+			}
+		}
+	}
+	// the row labels: MISSION, or the Challenge's general by name; DIFFICULTY
+	const IRegion2D board = UIStyle::boxRect1080( MP_BOX_W, MP_BOX_H, FALSE );
+	UnicodeString missionWords = UIStyle::capitals( TheGameText->fetch( "GUI:MainMenuMission" ) );
+	if (s_mpSide == MP_CHALLENGE && generals && s_mpGeneral >= 0)
+		missionWords = UIStyle::capitals( TheGameText->fetch( generals[ s_mpGeneral ].getBioName() ) );
+	IRegion2D at;
+	at.lo.x = board.lo.x + UIStyle::BOX_PAD;
+	at.lo.y = board.lo.y + MP_LABEL_TOP;
+	at.hi.x = board.hi.x - UIStyle::BOX_PAD;
+	at.hi.y = at.lo.y + 20;
+	IRegion2D on = mpScreen( at );
+	mpDrawWords( mpText( MP_TEXT_LABEL1, missionWords, label ), on.lo.x, ( on.lo.y + on.hi.y ) / 2, UIStyle::MUTED );
+	at.lo.y = board.lo.y + MP_DIFF_LABEL_TOP;
+	at.hi.y = at.lo.y + 20;
+	on = mpScreen( at );
+	mpDrawWords( mpText( MP_TEXT_LABEL2, UIStyle::capitals( TheGameText->fetch( "GUI:MainMenuDifficulty" ) ), label ), on.lo.x,
+		( on.lo.y + on.hi.y ) / 2, UIStyle::MUTED );
+}
+
+static void closeMissionPicker( void )
+{
+	if (s_mpWindow == NULL || s_mpSinking)
+		return;
+	s_mpSinking = TRUE;
+	s_mpSinkFrame = TheGameClient ? TheGameClient->getFrame() : 0;
+	s_mpPressed = FALSE;
+	s_mpCells.clear();
+	for (Int k = 0; k < MP_TEXT_COUNT; ++k)
+	{
+		if (s_mpTexts[ k ])
+			TheDisplayStringManager->freeDisplayString( s_mpTexts[ k ] );
+		s_mpTexts[ k ] = NULL;
+	}
+	TheWindowManager->winSetFocus( parentWOLWelcome );
+}
+
+/// SOLO: the mission alone, started as the main menu starts one (a Challenge as its screen does); the hub
+/// stays under it, so the score screen's way out lands here again.  Its win goes up as mission.done.
+static void startSoloMission( void )
+{
+	Campaign *campaign = mpCampaign();
+	Mission *mission = mpMissionAt( campaign, s_mpMission );
+	if (mission == NULL)
+		return;
+	const GameDifficulty diff = (GameDifficulty)s_mpDifficulty;
+	TheCampaignManager->setCampaignAndMission( campaign->m_name, mission->m_name );
+	TheCampaignManager->setGameDifficulty( diff );
+	TheScriptEngine->setGlobalDifficulty( diff );
+	if (TheGameLogic->isInGame())
+		TheGameLogic->clearGameData( FALSE );		// the shell map
+	TheWritableGlobalData->m_pendingFile = TheCampaignManager->getCurrentMap();
+	if (campaign->isChallengeCampaign() && TheChallengeGenerals && TheChallengeGameInfo)
+	{
+		const GeneralPersona *generals = TheChallengeGenerals->getChallengeGenerals();
+		const Int templateNum = ThePlayerTemplateStore->getTemplateNumByName( generals[ s_mpGeneral ].getPlayerTemplateName() );
+		TheChallengeGenerals->setCurrentPlayerTemplateNum( templateNum );
+		TheChallengeGenerals->setCurrentDifficulty( diff );
+		TheChallengeGameInfo->init();
+		TheChallengeGameInfo->clearSlotList();
+		TheChallengeGameInfo->reset();
+		TheChallengeGameInfo->enterGame();
+		TheChallengeGameInfo->setMap( TheCampaignManager->getCurrentMap() );
+		GameSlot slot;
+		slot.setState( SLOT_PLAYER, ThePlayerTemplateStore->getNthPlayerTemplate( templateNum )->getDisplayName() );
+		slot.setPlayerTemplate( templateNum );
+		TheChallengeGameInfo->setSlot( 0, slot );
+	}
+	OnlineSetMissionLive( TRUE );
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
+	msg->appendIntegerArgument( GAME_SINGLE_PLAYER );
+	msg->appendIntegerArgument( diff );
+	msg->appendIntegerArgument( TheCampaignManager->getRankPoints() );
+	GameEngine_appendNewGameRates( msg, TheGlobalData->m_missionGameSpeedPercent );
+	InitRandom( 0 );
+	buttonPushed = TRUE;		// the next init, after the score screen, wakes the hub
+	DEBUG_LOG(("ONLINE MISSION SOLO campaign=%s mission=%d map=%s difficulty=%d\n", campaign->m_name.str(), s_mpMission,
+		TheCampaignManager->getCurrentMap().str(), s_mpDifficulty));
+}
+
+static Bool s_coopAwaited = FALSE;		///< a co-op room asked for, its game.joined or refusal not in yet
+
+/* TheCoopPick's room, asked for from the hub as the host popup's Create Game asks: no password, no observers,
+	 unrated, no ladder, the mission's label for a name.  It goes in no list and through no lobby; the
+	 answer (CREATESTAGINGROOM) puts the room over the hub. */
+static void hostCoopRoom( void )
+{
+	if (s_coopAwaited || !s_controlsLive || TheGameSpyInfo == NULL || TheGameSpyGame == NULL)
+		return;		// the room list not in yet: Browse games is greyed for the same reason
+	TheHostGameMode = HOST_MODE_COOP;
+	const UnicodeString name = CoopMissionLabel( TheCoopPick.kind, TheCoopPick.campaign, TheCoopPick.mission,
+		TheCoopPick.difficulty, TheCoopPick.general );
+	TheGameSpyInfo->setCurrentGroupRoom( 0 );
+	PeerRequest req;
+	req.peerRequestType = PeerRequest::PEERREQUEST_CREATESTAGINGROOM;
+	req.text = name.str();
+	TheGameSpyGame->setGameName( name );
+	TheGameSpyGame->setAllowObservers( FALSE );
+	TheGameSpyGame->setOldFactionsOnly( FALSE );
+	TheGameSpyGame->setUseStats( FALSE );
+	req.stagingRoomCreation.allowObservers = FALSE;
+	req.stagingRoomCreation.useStats = FALSE;
+	req.stagingRoomCreation.exeCRC = TheGlobalData->m_exeCRC;
+	req.stagingRoomCreation.iniCRC = TheGlobalData->m_iniCRC;
+	req.stagingRoomCreation.gameVersion = TheGameSpyInfo->getInternalIP();
+	req.stagingRoomCreation.restrictGameList = TheGameSpyConfig->restrictGamesToLobby();
+	req.ladderIP = "localhost";
+	req.stagingRoomCreation.ladPort = 0;
+	TheGameSpyGame->setLadderIP( req.ladderIP.c_str() );
+	TheGameSpyGame->setLadderPort( 0 );
+	req.hostPingStr = TheGameSpyInfo->getPingString().str();
+	TheGameSpyPeerMessageQueue->addRequest( req );
+	s_coopAwaited = TRUE;
+	enableControls( FALSE );
+	DEBUG_LOG(("ONLINE MISSION COOP campaign=%s mission=%d difficulty=%d general=%d\n", TheCoopPick.campaign.str(),
+		TheCoopPick.mission, TheCoopPick.difficulty, TheCoopPick.general));
+}
+
+/// CO-OP: the picker's pick, hosted from here
+static void hostCoopMission( void )
+{
+	Campaign *campaign = mpCampaign();
+	if (campaign == NULL || mpMissionAt( campaign, s_mpMission ) == NULL)
+		return;
+	TheCoopPick.kind = campaign->isChallengeCampaign() ? 2 : 1;
+	TheCoopPick.campaign = campaign->m_name;
+	TheCoopPick.mission = s_mpMission;
+	TheCoopPick.difficulty = s_mpDifficulty;
+	TheCoopPick.general = campaign->isChallengeCampaign() ? s_mpGeneral : -1;
+	TheCoopContinue.until = 0;		// a pick of its own, not the last mission's sequel
+	hostCoopRoom();
+}
+
+/* NEXT MISSION's hold: the shell's still over the hub, from its init until the next room's co-op screen takes
+	 over, so the score screen goes to that screen without the hub between.  ponytail: a partner whose host
+	 never comes sees the hub after COOP_HOLD_MS; a "waiting for host" line if that wait wants words. */
+enum { COOP_HOLD_MS = 15000 };
+static UnsignedInt s_coopHoldSince = 0;
+
+static void drawCoopHold( GameWindow *window, WinInstanceData *instData )
+{
+	UIStyle::shell();
+}
+
+static void holdForCoop( Bool on )
+{
+	if (on == ( s_coopHold != NULL ))
+		return;
+	if (on)
+	{
+		// top level, raised every update (WOLWelcomeMenuUpdate): the hub's page and cards make windows after init
+		s_coopHold = TheWindowManager->winCreate( NULL, WIN_STATUS_ENABLED | WIN_STATUS_ABOVE, 0, 0,
+			TheDisplay->getWidth(), TheDisplay->getHeight(), GameWinDefaultSystem );
+		s_coopHold->winSetDrawFunc( drawCoopHold );
+		s_coopHold->winBringToTop();
+		s_coopHoldSince = Clock_Milliseconds();
+	}
+	else
+	{
+		TheWindowManager->winDestroy( s_coopHold );
+		s_coopHold = NULL;
+	}
+	DEBUG_LOG(("ONLINE COOP hold %s\n", on ? "on" : "off"));
+}
+
+/// the host's next-mission invite the partner is asked about in the middle of the screen; from 0: none asked
+static Int s_coopAskFrom = 0;
+static Int s_coopAskGame = 0;
+
+static void coopContinueYes( void )
+{
+	DEBUG_LOG(("ONLINE MISSION COOP next: yes to game %d\n", s_coopAskGame));
+	FriendsCornerJoin( s_coopAskFrom, s_coopAskGame );
+	TheCoopContinue.hostNick.clear();		// taken once; the room accepts while until lasts
+	s_coopAskFrom = s_coopAskGame = 0;
+}
+
+static void coopContinueNo( void )
+{
+	DEBUG_LOG(("ONLINE MISSION COOP next: no to game %d\n", s_coopAskGame));
+	OnlineAnswerInvite( s_coopAskFrom, s_coopAskGame, FALSE );		// the host is told (error{code:declined})
+	TheCoopContinue.until = 0;
+	TheCoopContinue.hostNick.clear();
+	s_coopAskFrom = s_coopAskGame = 0;
+}
+
+/* NEXT MISSION after a co-op win (TheCoopContinue), once the hub can host: the host hosts the next mission,
+	 its room then asking the partner; the partner is asked about that host's co-op invite in a centred box. */
+static void continueCoop( void )
+{
+	if (!CoopContinueLive() || !s_controlsLive || s_coopAwaited || s_coopAskFrom != 0)
+		return;
+	// the server's gate reads the site: wait for its mission{} on our win, or the room is refused as locked
+	if (!OnlineMissionStored( TheCoopPick.campaign, TheCoopPick.mission ))
+		return;
+	if (TheCoopContinue.host)
+	{
+		if (!TheCoopContinue.invited)
+			hostCoopRoom();		// the room's init asks the partner (WOLGameSetupMenu)
+		return;
+	}
+	std::vector<OnlineInvite> invites;
+	OnlineGetInvites( invites );
+	for (size_t each = 0; each < invites.size(); ++each)
+	{
+		const OnlineInvite &invite = invites[ each ];
+		if (IsCoopContinueInvite( invite.mode, invite.nick ))
+		{
+			DEBUG_LOG(("ONLINE MISSION COOP next: asking about %s's invite to game %d\n", invite.nick.str(), invite.game));
+			s_coopAskFrom = invite.from;
+			s_coopAskGame = invite.game;
+			holdForCoop( FALSE );		// raised every update, it would cover the box
+			GSMessageBoxYesNo( UIStyle::capitals( TheGameText->fetch( "GUI:OnlineMissionCoop" ) ),
+				TheGameText->fetch( "GUI:CoopContinueAsk" ), coopContinueYes, coopContinueNo );
+			return;
+		}
+	}
+}
+
+/// the answer to a co-op room asked for from here, or the join of one: the room over the hub
+static void takeCoopRoom( const PeerResponse &resp )
+{
+	const Bool hosted = resp.peerResponseType == PeerResponse::PEERRESPONSE_CREATESTAGINGROOM;
+	const Bool ok = hosted ? resp.createStagingRoom.result == PEERJoinSuccess : resp.joinStagingRoom.ok == PEERTrue;
+	s_coopAwaited = FALSE;
+	enableControls( TRUE );
+	DEBUG_LOG(("ONLINE MISSION COOP room %s ok=%d\n", hosted ? "hosted" : "joined", (Int)ok));
+	if (!ok)
+	{
+		if (hosted)
+			TheCoopContinue.until = 0;		// a mission not reached (the corner says so) or maintenance
+		else
+			TheGameSpyInfo->leaveStagingRoom();
+		OnlineShowMaintenanceRefusal();
+		return;
+	}
+	if (hosted)
+	{
+		TheGameSpyInfo->markAsStagingRoomHost();
+		TheGameSpyInfo->setGameOptions();
+	}
+	buttonPushed = TRUE;
+	TheCoopRoomComing = TRUE;
+	TheShell->push( "Menus/GameSpyGameOptionsMenu.wnd" );
+}
+
+static void mpRelease( Int x, Int y )
+{
+	mpLayout();
+	for (size_t each = 0; each < s_mpCells.size(); ++each)
+	{
+		const MpCell cell = s_mpCells[ each ];
+		if (!mpInside( mpScreen( cell.at ), x, y ))
+			continue;
+		switch (cell.kind)
+		{
+			case MP_SIDE:
+				s_mpSide = cell.index;
+				s_mpGenerals = FALSE;
+				mpRepick();
+				break;
+			case MP_CAMPAIGN:
+				s_mpGenerals = cell.index == 1;
+				mpRepick();
+				break;
+			case MP_GENERAL:
+				s_mpGeneral = cell.index;
+				mpRepick();
+				break;
+			case MP_MISSION:
+				if (cell.index <= mpDone( mpCampaign() ))
+					s_mpMission = cell.index;
+				break;
+			case MP_DIFFICULTY:
+			{
+				s_mpDifficulty = cell.index;
+				OptionPreferences pref;
+				pref.setCampaignDifficulty( s_mpDifficulty );
+				pref.write();
+				break;
+			}
+			case MP_BACK:
+				closeMissionPicker();
+				break;
+			case MP_SOLO:
+				if (mpCampaign())
+				{
+					closeMissionPicker();
+					startSoloMission();
+				}
+				break;
+			case MP_COOP:
+				if (mpCampaign())
+				{
+					closeMissionPicker();
+					hostCoopMission();
+				}
+				break;
+		}
+		return;
+	}
+}
+
+static WindowMsgHandledType missionPickerInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	if (s_mpSinking)
+		return MSG_HANDLED;
+	const Int x = (Int)( mData1 & 0xFFFF ), y = (Int)( ( mData1 >> 16 ) & 0xFFFF );
+	switch (msg)
+	{
+		case GWM_CHAR:
+			if (BitTest( mData2, KEY_STATE_UP ))
+			{
+				if (mData1 == KEY_ESC)
+					closeMissionPicker();
+				else if (mData1 == KEY_ENTER || mData1 == KEY_KPENTER)
+				{
+					closeMissionPicker();
+					hostCoopMission();
+				}
+			}
+			break;
+		case GWM_LEFT_DOWN:
+			s_mpPressed = TRUE;
+			break;
+		case GWM_LEFT_UP:
+			if (s_mpPressed)
+				mpRelease( x, y );
+			s_mpPressed = FALSE;
+			break;
+	}
+	return MSG_HANDLED;		// nothing under the box sees the mouse or the keys while it is up
+}
+
+static WindowMsgHandledType missionPickerSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	if (msg == GWM_INPUT_FOCUS)
+	{
+		if (mData1 == TRUE)
+			*(Bool *)mData2 = TRUE;
+		return MSG_HANDLED;
+	}
+	return GameWinDefaultSystem( window, msg, mData1, mData2 );
+}
+
+static void openMissionPicker( void )
+{
+	if (s_mpWindow || !OnlineCoopAvailable())
+		return;
+	OnlineRequestMissions();
+	OptionPreferences pref;
+	s_mpDifficulty = max( 0, min( 2, pref.getCampaignDifficulty() ) );
+	Int unused = 0;
+	s_mpSerial = OnlineGetMissionsDone( AsciiString::TheEmptyString, unused );
+	mpRepick();
+	s_mpPressed = FALSE;
+	s_mpWindow = TheWindowManager->winCreate( NULL, WIN_STATUS_ENABLED | WIN_STATUS_ABOVE, 0, 0,
+		TheDisplay->getWidth(), TheDisplay->getHeight(), missionPickerSystem );
+	static const char *const NAME = "WOLWelcomeMenu.wnd:MissionPicker";
+	s_mpWindow->winGetInstanceData()->m_decoratedNameString = NAME;
+	s_mpWindow->winSetWindowId( NAMEKEY( AsciiString( NAME ) ) );
+	s_mpWindow->winSetDrawFunc( drawMissionPicker );
+	s_mpWindow->winSetInputFunc( missionPickerInput );
+	TheWindowManager->winSetModal( s_mpWindow );
+	TheWindowManager->winSetFocus( s_mpWindow );
+	DEBUG_LOG(("ONLINE MISSIONS picker open side=%d next=%d\n", s_mpSide, s_mpMission));
+}
+
+/* -online scripting: -onlinemap "mission:<solo|coop>:<side>:<mission>:<difficulty>[:<general>]" makes the
+	 picker's pick and presses SOLO or CO-OP, side 0 USA, 1 GLA, 2 China, 3 Challenge (then the general). */
+static void scriptedMission( const AsciiString &script )
+{
+	char how[ 8 ] = { 0 };
+	Int side = 0, mission = 0, difficulty = DIFFICULTY_NORMAL, general = 0;
+	const Int read = sscanf( script.str(), "mission:%7[a-z]:%d:%d:%d:%d", how, &side, &mission, &difficulty, &general );
+	if (read < 4 || !OnlineCoopAvailable())
+	{
+		DEBUG_LOG(("ONLINE MISSION script refused '%s' fields=%d coop=%d\n", script.str(), read, (Int)OnlineCoopAvailable()));
+		return;
+	}
+	openMissionPicker();
+	s_mpSide = max( 0, min( (Int)MP_CHALLENGE, side ) );
+	s_mpGenerals = FALSE;
+	s_mpGeneral = s_mpSide == MP_CHALLENGE ? max( 0, min( NUM_GENERALS - 1, general ) ) : -1;
+	s_mpMission = mission;
+	s_mpDifficulty = max( 0, min( 2, difficulty ) );
+	if (strcmp( how, "coop" ) == 0)
+		hostCoopMission();
+	else
+		startSoloMission();
+	closeMissionPicker();
+}
+
+/// MISSIONS in the foot, left of MY CARD as MY CARD stands left of SIGN OUT; only on a server with co-op
+static void placeMissionsKey( void )
+{
+	GameWindow *myInfo = hubWindow( "ButtonMyInfo" ), *signOut = hubWindow( "ButtonSignOut" );
+	if (buttonMissions == NULL || myInfo == NULL || signOut == NULL)
+		return;
+	const Bool on = OnlineIsEnabled() && OnlineCoopAvailable() && signedIn();
+	if (buttonMissions->winIsHidden() == on)
+		buttonMissions->winHide( !on );
+	if (!on)
+		return;
+	Int mx, my, mw, mh, sx, sy;
+	myInfo->winGetScreenPosition( &mx, &my );
+	myInfo->winGetSize( &mw, &mh );
+	signOut->winGetScreenPosition( &sx, &sy );
+	const Int gap = sx - ( mx + mw );
+	placeTeamKey( buttonMissions, mx - gap - mw, my, mw, mh );
+}
+
 static Bool raiseMessageBoxes = FALSE;
 //-------------------------------------------------------------------------------------------------
 /** Initialize the WOL Welcome Menu */
@@ -1210,6 +2523,8 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 	buttonPushed = FALSE;
 	isShuttingDown = FALSE;
 	s_joiningRoom = FALSE;
+	s_coopAwaited = FALSE;
+	DEBUG_LOG(("ONLINE HUB open coopNext=%d host=%d\n", (Int)CoopContinueLive(), (Int)TheCoopContinue.host));
 
 	parentWOLWelcome = hubWindow( "WOLWelcomeMenuParent", &parentWOLWelcomeID );
 	buttonBack = hubWindow( "ButtonBack", &buttonBackID );
@@ -1229,11 +2544,33 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 	s_rejoinShown = FALSE;
 	s_rejoinAsked = FALSE;
 
-	// the master's frame: the tabs with Home open, the header over the panel, the cards behind the buttons
+	// the master's frame: the tabs with Home open, the head on the panel before the cards, the cards behind
+	// the keys, every key and the speed combo in the language
 	UIStyle::onlinePageInit( parentWOLWelcome, "WOLWelcomeMenu.wnd", UIStyle::ONLINE_TAB_HOME );
 	makeCards();
-	if (GameWindow *holder = hubWindow( "ButtonHolder" ))
-		holder->winSetDrawFunc( drawHubHeader );
+	if (GameWindow *panel = hubWindow( "GadgetParent" ))
+		panel->winSetDrawFunc( drawHubHeader );
+	static const char *const keys[] = { "ButtonBack", "ButtonMyInfo", "ButtonSignOut", "ButtonQuickMatch", "ButtonCustomMatch" };
+	for (size_t i = 0; i < sizeof( keys ) / sizeof( keys[ 0 ] ); ++i)
+	{
+		if (GameWindow *key = hubWindow( keys[ i ] ))
+		{
+			UIStyle::setMenuKey( key, FALSE );
+			GadgetButtonSetText( key, UIStyle::capitals( key->winGetText() ) );
+		}
+	}
+	s_playLit = TRUE;
+	UIStyle::setMenuKey( buttonPlayAI, TRUE );
+	UIStyle::setMenuKey( buttonRejoin, FALSE );
+	if (buttonPlayAI)
+		GadgetButtonSetText( buttonPlayAI, UIStyle::capitals( buttonPlayAI->winGetText() ) );
+	if (buttonRejoin)
+		GadgetButtonSetText( buttonRejoin, UIStyle::capitals( buttonRejoin->winGetText() ) );
+	// Team vs AI's Team key and LEAVE, hidden until a server with it and a party show them (updateTeam)
+	makeTeamKeys();
+	// Missions, on a server with co-op (placeMissionsKey); a mission the hub started alone is over once it is back
+	buttonMissions = makeTeamKey( "WOLWelcomeMenu.wnd:ButtonMissions", UIStyle::capitals( TheGameText->fetch( "GUI:OnlineHubMissions" ) ) );
+	OnlineSetMissionLive( FALSE );
 	// the recent matches are drawn on their card: a chip and a coloured change are more than a
 	// one-column listbox's text
 	if (GameWindow *recent = hubWindow( "ListboxRecent" ))
@@ -1248,20 +2585,19 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 		listboxInfo->winSetEnabledBorderColor( 0, none );
 		listboxInfo->winSetHiliteColor( 0, none );
 		listboxInfo->winSetHiliteBorderColor( 0, none );
+		if (TouchUI_enabled())
+			GadgetListBoxSetMinRowHeight( listboxInfo, 0 );		// the message of the day is prose
 	}
-	// Play is the card's first action, its label lit as the focused button's; Play vs AI and Sign out
-	// belong to the -online service
+	// Play vs AI and Sign out belong to the -online service
 	if (buttonPlayAI)
-	{
-		buttonPlayAI->winSetEnabledTextColors( UIStyle::ACTIVE, UIStyle::SHADOW );
 		buttonPlayAI->winHide( !OnlineIsEnabled() );
-	}
 	// Play vs AI's speed in the value's place of its card's Speed fact
 	comboBoxAISpeed = hubWindow( "ComboBoxGameSpeed" );
 	if (comboBoxAISpeed)
 	{
 		PopulatePlayerGameSpeedComboBox( comboBoxAISpeed, aiGameSpeed() );
 		comboBoxAISpeed->winHide( !OnlineIsEnabled() );
+		UIStyle::setMenuComboBox( comboBoxAISpeed );
 	}
 	if (buttonSignOut)
 		buttonSignOut->winHide( !OnlineIsEnabled() );
@@ -1287,7 +2623,21 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 		if (signedIn())
 		{
 			OnlineRequestStats(TheGameSpyInfo->getLocalName());
-			OnlineRequestHistory( 0, ONLINE_HISTORY_ALL, RECENT_ROWS );
+			// each mode's last five: the cards' LAST 5 and, merged, the recent matches
+			OnlineRequestHistory( 0, ONLINE_HISTORY_QM, FORM_RESULTS );
+			OnlineRequestHistory( 0, ONLINE_HISTORY_AI, FORM_RESULTS );
+			OnlineRequestMissions();		// nothing on a server without co-op
+			// the open games for the Custom games card: games.watch, answered as the lobby's list (PEER_CLEAR
+			// first, then a game a line, then each change); the lobby asks again over it
+			s_openGames.clear();
+			s_openGamesStale = TRUE;
+			if (TheGameSpyPeerMessageQueue)
+			{
+				PeerRequest req;
+				req.peerRequestType = PeerRequest::PEERREQUEST_STARTGAMELIST;
+				req.gameList.restrictGameList = FALSE;
+				TheGameSpyPeerMessageQueue->addRequest( req );
+			}
 		}
 	}
 	else
@@ -1304,6 +2654,8 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 
 	// Show Menu
 	layout->hide( FALSE );
+	s_coopAskFrom = s_coopAskGame = 0;		// a box the last hub left unanswered went with it
+	holdForCoop( CoopContinueLive() );
 
 	// Set Keyboard to Main Parent
 	TheWindowManager->winSetFocus( parentWOLWelcome );
@@ -1321,7 +2673,8 @@ void WOLWelcomeMenuInit( WindowLayout *layout, void *userData )
 	}
 
 	raiseMessageBoxes = TRUE;
-	TheTransitionHandler->setGroup("WOLWelcomeMenuFade");
+	if (s_coopHold == NULL)		// the fade draws the hub over every window, the hold's too
+		TheTransitionHandler->setGroup("WOLWelcomeMenuFade");
 
 	// the score screen's Play again lands here
 	if (s_playOnEntry)
@@ -1340,6 +2693,10 @@ void WOLWelcomeMenuShutdown( WindowLayout *layout, void *userData )
 {
 	listboxInfo = NULL;
 	buttonRejoin = NULL;
+	comboBoxTeamSize = NULL;		// the master's and the panel's; the next init finds them again
+	buttonLeaveParty = NULL;
+	buttonMissions = NULL;
+	closeMissionPicker();
 
 	if (TheFirewallHelper != NULL) {
 		delete TheFirewallHelper;
@@ -1359,7 +2716,8 @@ void WOLWelcomeMenuShutdown( WindowLayout *layout, void *userData )
 	}  //end if
 
 	TheShell->reverseAnimatewindow();
-	TheTransitionHandler->reverse("WOLWelcomeMenuFade");
+	if (s_coopHold == NULL)		// under the hold the hub never faded in, and it leaves unseen
+		TheTransitionHandler->reverse("WOLWelcomeMenuFade");
 
 
 	RaiseGSMessageBox();
@@ -1374,6 +2732,9 @@ void WOLWelcomeMenuUpdate( WindowLayout * layout, void *userData)
 	// We'll only be successful if we've requested to 
 	if(isShuttingDown && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 		shutdownComplete(layout);
+
+	if (s_coopHold)
+		s_coopHold->winBringToTop();
 
 	if (raiseMessageBoxes)
 	{
@@ -1480,6 +2841,14 @@ void WOLWelcomeMenuUpdate( WindowLayout * layout, void *userData)
 					TheShell->pop();
 				}
 				break;
+			case PeerResponse::PEERRESPONSE_CREATESTAGINGROOM:
+			case PeerResponse::PEERRESPONSE_JOINSTAGINGROOM:
+				sawImportantMessage = TRUE;
+				takeCoopRoom( resp );		// only a co-op room is hosted or joined from the hub
+				break;
+			default:
+				takeOpenGame( resp );		// games.watch's list, for the Custom games card
+				break;
 			}
 		}
 
@@ -1491,18 +2860,34 @@ void WOLWelcomeMenuUpdate( WindowLayout * layout, void *userData)
 			if (buttonPlayAI)
 			{
 				const Bool answerAwaited = WOLPlayVsAIUpdate();
-				buttonPlayAI->winEnable( !answerAwaited && !s_joiningRoom );
+				buttonPlayAI->winEnable( !answerAwaited && !s_joiningRoom && !buttonPushed );		// pushed: a match loads
 			}
+			if (!buttonPushed)
+				updateTeam( s_cards[ CARD_AI ].window );
 			applyControls();
+			placeMissionsKey();
 			refreshCards();
 			refreshRecent();
 			refreshRejoin();
+			refreshOpenGames();
+			if (s_coopHold && ( !CoopContinueLive() || Clock_Milliseconds() - s_coopHoldSince > COOP_HOLD_MS ))
+				holdForCoop( FALSE );
+			continueCoop();
+			// one lit key: PLAY, or REJOIN while a match still running is offered
+			if (s_playLit == s_rejoinShown)
+			{
+				s_playLit = !s_rejoinShown;
+				UIStyle::setMenuKey( buttonPlayAI, s_playLit );
+				UIStyle::setMenuKey( buttonRejoin, !s_playLit );
+			}
 		}
 
 		// -online scripting: once per process, the click a player would make next.  -quickmatch opens Quick
 		// Match; -onlinehost, -onlinejoin and -onlinesay go to the lobby, which carries them on.
 		static Bool s_onlineAutoDone = FALSE;
-		if (OnlineIsEnabled() && !s_onlineAutoDone && !buttonPushed && TheGameSpyInfo->gotGroupRoomList())
+		const Bool missionScript = TheGlobalData->m_onlineMap.startsWithNoCase( "mission:" );
+		if (OnlineIsEnabled() && !s_onlineAutoDone && !buttonPushed && TheGameSpyInfo->gotGroupRoomList()
+			&& (s_controlsLive || !missionScript))
 		{
 			s_onlineAutoDone = TRUE;
 			if (TheGlobalData->m_quickMatchOnStart)
@@ -1510,6 +2895,8 @@ void WOLWelcomeMenuUpdate( WindowLayout * layout, void *userData)
 				DEBUG_LOG(("ONLINE WELCOME to=quickmatch\n"));
 				hubLeave( UIStyle::ONLINE_TAB_QUICK_MATCH );
 			}
+			else if (missionScript)
+				scriptedMission( TheGlobalData->m_onlineMap );
 			else if (TheGlobalData->m_onlineHostGame.isNotEmpty() || TheGlobalData->m_onlineJoinGame.isNotEmpty()
 				|| TheGlobalData->m_onlineSay.isNotEmpty())
 			{
@@ -1611,6 +2998,14 @@ WindowMsgHandledType WOLWelcomeMenuSystem( GameWindow *window, UnsignedInt msg,
 					pref.setInt( "AIGameSpeed", PlayerGameSpeedFromComboBox( comboBoxAISpeed, RETAIL_GAME_SPEED_PERCENT ) );
 					pref.write();
 				}
+				// Team vs AI's size: the row's data, never under the party's (the rows start there)
+				else if (comboBoxTeamSize != NULL && (GameWindow *)mData1 == comboBoxTeamSize)
+				{
+					Int row = -1;
+					GadgetComboBoxGetSelectedPos( comboBoxTeamSize, &row );
+					if (row >= 0)
+						s_teamSize = (Int)(intptr_t)GadgetComboBoxGetItemData( comboBoxTeamSize, row );
+				}
 				break;
 			}
 
@@ -1653,6 +3048,15 @@ WindowMsgHandledType WOLWelcomeMenuSystem( GameWindow *window, UnsignedInt msg,
 				else if (controlID == buttonPlayAIID)
 				{
 					pressPlay();
+				}
+				else if (buttonMissions != NULL && control == buttonMissions)
+				{
+					openMissionPicker();
+				}
+				else if (buttonLeaveParty != NULL && control == buttonLeaveParty)
+				{
+					DEBUG_LOG(("ONLINE PARTY leave pressed\n"));
+					OnlineLeaveParty();
 				}
 				else if (controlID == buttonRejoinID)
 				{

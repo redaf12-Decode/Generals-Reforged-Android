@@ -27,6 +27,7 @@
 # is in place costs one directory check per library and nothing else.
 #
 #   --force   re-fetch even what is already there
+#   --no-art  leave the upscaled art alone (build-android.sh: a phone plays the shipped textures)
 #
 # What it cannot get is the game itself: the .big files from a Zero Hour install go next to the
 # executable in GeneralsMD/Run, and the base game's in Run/ZH_Generals. The game says so on startup
@@ -35,10 +36,12 @@
 set -euo pipefail
 
 force=
+art=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --force|-f) force=1 ;;
+    --no-art) art= ;;
     -h|--help) sed -n '3,$p' "$0" | sed -n '/^[^#]/q; s/^#\{1\} \{0,1\}//p'; exit 0 ;;
     *) echo "[vendor] ERROR: unknown argument '$1' (try --force)" >&2; exit 1 ;;
   esac
@@ -463,7 +466,8 @@ install_gamespy_thread_patch() {
 # milesaudio, so nothing before M2 needs it.
 
 # --- The fork's own upscaled art: every 3D texture at twice its size, and the ground, and the
-# rebuilt models, one Reforged<Side>.big per side that Tools/artpack.py packs. Not in git -
+# rebuilt models, one Reforged<Side>.big per side that Tools/artpack.py packs, and the structures'
+# fracture sets in ReforgedFracture.big, cut from retail models and so never in git either. Not in git -
 # ReforgedTextures.big alone is a gigabyte, ten times
 # what GitHub takes in a file, and LFS in a fork is billed to the parent repository.
 #
@@ -819,5 +823,5 @@ install_shadercross
 install_freetype
 install_ffmpeg
 install_mbedtls
-install_art
+[ -z "$art" ] || install_art
 step 'everything the build needs is in place'

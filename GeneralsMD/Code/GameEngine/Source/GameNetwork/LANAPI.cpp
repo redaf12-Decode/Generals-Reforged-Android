@@ -36,6 +36,7 @@
 #include "Common/GameState.h"
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameNetwork/NetPlatform.h"
 #include "GameNetwork/NetworkUtil.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomMapGenerator.h"
@@ -533,6 +534,7 @@ void LANAPI::update( void )
 			}
 
 			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
+			notePlatform(msg, m_transport->m_inBuffer[i].length, senderIP);	// before the terminator it sits in is cut
 			terminateLANMessageStrings(msg, m_transport->m_inBuffer[i].length);
 			//DEBUG_LOG(("LAN message type %s from %ls (%s@%s)\n", GetMessageTypeString(msg->LANMessageType).str(),
 			//	msg->name, msg->userName, msg->hostName));
@@ -790,14 +792,12 @@ void LANAPI::update( void )
 		// m_gameStartTime is when the next message goes out
 		// m_gameStartSeconds is how many seconds remain in the message
 
-		if (m_gameStartSeconds == 1)
-			LANDisableButtons();
-
 		RequestGameStartTimer( m_gameStartSeconds );
 	}
 	else if (m_gameStartTime && m_gameStartTime <= now)
 	{
 //		DEBUG_LOG(("m_gameStartTime=%d, now=%d, m_gameStartSeconds=%d\n", m_gameStartTime, now, m_gameStartSeconds));
+		LANDisableButtons();
 		ResetGameStartTimer();
 		RequestGameStart();
 	}
@@ -1065,6 +1065,27 @@ void LANAPI::RequestGameStartTimer( Int seconds )
 	OnGameStartTimer(seconds);
 }
 
+void LANAPI::RequestCancelGameStartTimer( void )
+{
+	if (m_inLobby || !m_currentGame || m_currentGame->isGameInProgress())
+		return;
+
+	if (m_currentGame->getIP(0) == m_localIP)
+		ResetGameStartTimer();
+
+	LANMessage msg;
+	msg.LANMessageType = LANMessage::MSG_GAME_START_TIMER;
+	msg.StartTimer.seconds = 0;
+	fillInLANMessage( &msg );
+	sendMessage(&msg);
+	m_transport->update();
+
+	UnicodeString text;
+	text.format(TheGameText->fetch("GUI:LobbyStartCancelled"), m_name.str());
+	OnChat(UnicodeString(u"SYSTEM"), m_localIP, text, LANCHAT_SYSTEM);
+	OnGameStartTimer(0);
+}
+
 void LANAPI::RequestGameOptions( AsciiString gameOptions, Bool isPublic, UnsignedInt ip /* = 0 */ )
 {
 	DEBUG_ASSERTCRASH(gameOptions.getLength() <= m_lanMaxOptionsLength, ("Game options string is too long!"));
@@ -1319,6 +1340,27 @@ void LANAPI::fillInLANMessage( LANMessage *msg )
 	msg->userName[g_lanLoginNameLength] = 0;
 	strncpy(msg->hostName, m_hostName.str(), g_lanHostNameLength);
 	msg->hostName[g_lanHostNameLength] = 0;
+	// our platform in the empty host name's terminator byte (LAN_PLATFORM_OFFSET); an empty name leaves it unread
+	if (msg->hostName[0] == 0)
+		msg->hostName[1] = NetLocalPlatform();
+}
+
+void LANAPI::notePlatform( const LANMessage *msg, Int length, UnsignedInt senderIP )
+{
+	// an older build's 0, or a datagram too short to hold the byte, forgets what the sender said before
+	const char platform = length > LAN_PLATFORM_OFFSET ? NetPlatformValid( msg->hostName[1] ) : 0;
+	if (platform)
+		m_platformByIP[senderIP] = platform;
+	else
+		m_platformByIP.erase( senderIP );
+}
+
+char LANAPI::getPlatform( UnsignedInt ip ) const
+{
+	if (ip == m_localIP)
+		return NetLocalPlatform();
+	std::map<UnsignedInt, char>::const_iterator it = m_platformByIP.find( ip );
+	return it != m_platformByIP.end() ? it->second : 0;
 }
 
 void LANAPI::RequestLobbyLeave( Bool forced )

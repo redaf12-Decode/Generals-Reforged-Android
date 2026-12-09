@@ -33,6 +33,7 @@
 #include "Common/GameCommon.h"
 #include "Common/Geometry.h"
 #include "Common/GlobalData.h"
+#include "Lib/Clock.h"
 #include "Common/MapObject.h"
 #include "Common/TerrainTypes.h"
 #include "Common/ThingTemplate.h"
@@ -85,9 +86,10 @@ static_assert(BUSH_VARIANTS == 6 && BUSH_CORNERS == 37, "W3DGrassBuffer::m_bushC
 #define SAPLING_HEIGHT			13.0f
 #define STUMP_HEIGHT				3.5f
 #define LITTER_HALF					3.5f		///< at the largest; a patch is 0.6 to 1 of it
-#define LITTER_TINT					0.65f		///< how far litter goes toward the ground's own colour, darkened: shaded ground, not a spot
-#define LITTER_SHADE				0.7f		///< that colour's darkening
-#define LITTER_GREY					0.4f		///< and how much of its saturation it loses
+#define LITTER_TOWARD				0.65f		///< how far litter's hue goes toward the ground's own: shaded ground, not a spot
+#define LITTER_LEVEL				0.8f		///< and its brightness, of the ground's
+#define LEAFY_TOWARD				0.6f		///< how far a leafy bush card's hue goes toward the grass under it
+#define LEAFY_LEVEL					0.85f		///< and its brightness, of the grass's: a darker clump, never lighter
 #define LOG_HALF						6.0f		///< the log lies corner to corner, so about seventeen long
 #define DEAD_TREE_HEIGHT		29.0f		///< at scale one: two to three tanks, so it reads from the default camera
 // The whorl painting is the retail pines' olive as it stands (opaque mean about 120/130/68).  On white
@@ -118,6 +120,7 @@ static_assert(BUSH_VARIANTS == 6 && BUSH_CORNERS == 37, "W3DGrassBuffer::m_bushC
 #define ROOT_SHADE					0.65f		///< the roots' share of the light
 #define NORMAL_TO_UP				0.5f		///< how far a card's normal goes from the ground's toward straight up
 #define GRASS_RADIUS				480.0f	///< around the tactical view's focus
+#define EDGE_FADE_CELLS			12			///< the heightmap's last cells, over which the cover thins to nothing
 #define FAR_RADIUS					1100.0f	///< the big trees': out past the edges of the view, as the map's own trees are drawn
 #define BIG_MESH_REACH			16.0f		///< how far a fir's tiers or a dead tree's branches lean past its chunk
 #define GRASS_FADE_WIDTH		140.0f	///< the last stretch of it, thinned on the CPU and folded on the GPU
@@ -128,6 +131,7 @@ static_assert(BUSH_VARIANTS == 6 && BUSH_CORNERS == 37, "W3DGrassBuffer::m_bushC
 #define SWAY_PERIOD_SHARE		0.6f		///< of the breeze's period: grass flutters faster than a tree sways
 #define ROAD_MARGIN					5.0f
 #define FOOTPRINT_MARGIN		3.0f
+#define BRIDGE_RAMP_GAP			10.0f		///< ground this close under a bridge's deck is under its ends or ramps
 #define DEFAULT_ROAD_WIDTH	30.0f
 #define GRASS_ALPHAREF			0x80		///< the atlas is straight alpha cut at a half
 #define GRASS_SUN_ALPHAREF	0x40		///< and in the sun's map, a quarter: endDraw invalidates the cached states, so the next draw sets its own
@@ -224,6 +228,42 @@ namespace
 		return clearCapsule(grid, pos.x, pos.y, pos.x, pos.y, r, range);
 	}
 
+	/// A bridge's footprint: the box its four corners make, FOOTPRINT_MARGIN wider each way (a model need not
+	/// be centred on the line it was drawn along), cleared only where the ground comes within BRIDGE_RAMP_GAP
+	/// of the deck, which is its ends and ramps resting on it.  A valley floor far under the span keeps its cover.
+	void clearBridge(Grid &grid, Bridge *bridge)
+	{
+		BridgeInfo info;
+		bridge->getBridgeInfo(&info);
+		const Real cx = (info.fromLeft.x + info.fromRight.x + info.toLeft.x + info.toRight.x) * 0.25f;
+		const Real cy = (info.fromLeft.y + info.fromRight.y + info.toLeft.y + info.toRight.y) * 0.25f;
+		const Real alongX = (info.toLeft.x + info.toRight.x - info.fromLeft.x - info.fromRight.x) * 0.5f;
+		const Real alongY = (info.toLeft.y + info.toRight.y - info.fromLeft.y - info.fromRight.y) * 0.5f;
+		const Real acrossX = info.fromLeft.x - info.fromRight.x, acrossY = info.fromLeft.y - info.fromRight.y;
+		const Real length = sqrtf(alongX * alongX + alongY * alongY);
+		const Real width = sqrtf(acrossX * acrossX + acrossY * acrossY);
+		if (length <= 0.0f || width <= 0.0f || TheTerrainLogic == NULL) {
+			return;
+		}
+		const Real c = alongX / length, s = alongY / length;
+		const Real halfX = length * 0.5f + FOOTPRINT_MARGIN, halfY = width * 0.5f + FOOTPRINT_MARGIN;
+		const Real ex = fabsf(c) * halfX + fabsf(s) * halfY, ey = fabsf(s) * halfX + fabsf(c) * halfY;
+		const Range r = cellRange(grid, cx - ex, cy - ey, cx + ex, cy + ey);
+		for (Int j = r.loY; j <= r.hiY; ++j) {
+			for (Int i = r.loX; i <= r.hiX; ++i) {
+				Coord3D at;
+				at.x = grid.originX + (i + 0.5f) * grid.cellSize;
+				at.y = grid.originY + (j + 0.5f) * grid.cellSize;
+				at.z = 0.0f;
+				const Real u = (at.x - cx) * c + (at.y - cy) * s, v = -(at.x - cx) * s + (at.y - cy) * c;
+				if (fabsf(u) <= halfX && fabsf(v) <= halfY
+						&& bridge->getBridgeHeight(&at, NULL) - TheTerrainLogic->getGroundHeight(at.x, at.y) <= BRIDGE_RAMP_GAP) {
+					clearCell(grid, i, j);
+				}
+			}
+		}
+	}
+
 	/// W3DTreeBuffer::doLighting without the vertex colour: the map's terrain lights on one normal.
 	UnsignedInt lightOn(const Vector3 &normal, Real scale)
 	{
@@ -271,6 +311,38 @@ namespace
 		return Vector3(1.0f, 1.0f, 1.0f) * (1.0f - GROUND_TINT) + hue * GROUND_TINT;
 	}
 
+	/// A pebble's or stone's tint on a cliff's scatter (FoliagePlacement::scatterTint): grey-olive, under
+	/// the rock's brightness.  texel is the mean luminance of the painting it multiplies.
+	Vector3 scatterGroundTint(WorldHeightMap *map, Real x, Real y, Real texel)
+	{
+		RGBColor c;
+		map->getTerrainColorAt(x, y, &c);
+		const float ground[3] = { c.red, c.green, c.blue };
+		float out[3];
+		scatterTint(ground, texel, out);
+		return Vector3(out[0], out[1], out[2]);
+	}
+
+	/// The atlas's stone paintings' mean luminance over their opaque texels, measured 2026-12-02.
+	Real stoneTexel(Int atlasCell)
+	{
+		return atlasCell == ATLAS_PEBBLES ? 0.445f : (atlasCell == ATLAS_SANDSTONE ? 0.574f : (atlasCell == ATLAS_BASALT ? 0.267f : 0.531f));
+	}
+
+	/// A stone's or boulder's painting on a cliff's shelves and moderate rock and at its foot: sandstone only
+	/// where the ground under it reads tan.  EA files olive ground as desert too (Bombardment Beach's
+	/// GrassMediumType27olive and GrassLargeType2), and it put orange sandstone loaves on green slopes.
+	Int cliffStoneCell(WorldHeightMap *map, Real x, Real y, Int rockAtlas, const UnsignedByte *cell)
+	{
+		if (rockAtlas != ATLAS_SANDSTONE || (scatterTier(cell) < SCATTER_SHELF && (cell[BYTE_FLAGS] & CF_CLIFF_FOOT) == 0)) {
+			return rockAtlas;
+		}
+		RGBColor c;
+		map->getTerrainColorAt(x, y, &c);
+		return cliffRock(REAL_TO_INT(c.red * 255.0f), REAL_TO_INT(c.green * 255.0f), REAL_TO_INT(c.blue * 255.0f)) == ROCK_SANDSTONE
+			? ATLAS_SANDSTONE : ATLAS_GRANITE;
+	}
+
 	/// A green bush's tint: the grass's hue under it at full brightness, BUSH_TINT of the way from
 	/// white, a little brighter, so it reads as living green and not as a dead patch.
 	Vector3 bushTint(WorldHeightMap *map, Real x, Real y)
@@ -286,17 +358,24 @@ namespace
 		return (Vector3(1.0f, 1.0f, 1.0f) * (1.0f - BUSH_TINT) + hue * BUSH_TINT) * BUSH_BRIGHT;
 	}
 
-	/// Leaf and needle litter's tint: LITTER_TINT of the way toward the ground's own colour, darkened
-	/// and greyed, so a grove's floor reads as the same ground in shade.  Taken raw, the painted
-	/// red-brown leaves were rust spots at the default camera.
-	Vector3 litterTint(WorldHeightMap *map, Real x, Real y)
+	/// A card painting's tint on the ground under it (FoliagePlacement::paintingTint), from that painting's
+	/// opaque mean, measured off the atlas 2026-12-03.  Leaf and needle litter at LITTER_LEVEL, so a grove's
+	/// floor reads as the same ground in shade: the old tint (white towards the ground darkened to 0.7)
+	/// left the leaves at about a third of the ground's brightness, dark discs under every tree.  A leafy
+	/// or berry bush card at LEAFY_LEVEL of its grass.
+	Vector3 cardTint(WorldHeightMap *map, Real x, Real y, Int atlasCell)
 	{
+		static const float leafy[3] = { 0.293f, 0.341f, 0.156f }, berry[3] = { 0.280f, 0.325f, 0.168f };
+		static const float leaves[3] = { 0.275f, 0.216f, 0.133f }, needles[3] = { 0.346f, 0.230f, 0.139f };
+		const float *paint = atlasCell == ATLAS_SHRUB_LEAFY ? leafy : (atlasCell == ATLAS_SHRUB_BERRY ? berry
+			: (atlasCell == ATLAS_NEEDLE_LITTER ? needles : leaves));
+		const Bool litter = atlasCell == ATLAS_LEAF_LITTER || atlasCell == ATLAS_NEEDLE_LITTER;
 		RGBColor c;
 		map->getTerrainColorAt(x, y, &c);
-		const Real grey = 0.3f * c.red + 0.59f * c.green + 0.11f * c.blue;
-		const Vector3 ground((c.red + (grey - c.red) * LITTER_GREY) * LITTER_SHADE,
-			(c.green + (grey - c.green) * LITTER_GREY) * LITTER_SHADE, (c.blue + (grey - c.blue) * LITTER_GREY) * LITTER_SHADE);
-		return Vector3(1.0f, 1.0f, 1.0f) * (1.0f - LITTER_TINT) + ground * LITTER_TINT;
+		const float ground[3] = { c.red, c.green, c.blue };
+		float out[3];
+		paintingTint(ground, paint, litter ? LITTER_TOWARD : LEAFY_TOWARD, litter ? LITTER_LEVEL : LEAFY_LEVEL, out);
+		return Vector3(out[0], out[1], out[2]);
 	}
 
 	/// A rock face: the ground's own light, falling to ROCK_DARK of it on the side away from the sun,
@@ -541,13 +620,25 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 		const TerrainClass terrainClass = terrain != NULL ? terrain->getClass() : TERRAIN_NONE;
 		TileInfo info;
 		info.grass = terrain != NULL ? kindDensity(kindOf(terrainClass), named) : (named ? 255 : 0);
-		const Bare bare = bareOf(terrainClass, name, info.grass == 255);
+		// the class's painting, its tiles mipped to one texel each as getTerrainColorAt reads them (BGRA)
+		Int sum[3] = { 0, 0, 0 }, painted = 0;
+		const Int lastTile = min(classes[i].firstTile + classes[i].numTiles, (Int)NUM_SOURCE_TILES);
+		for (Int t = classes[i].firstTile; t < lastTile; t++) {
+			TileData *tile = map->getSourceTile(t);
+			const UnsignedByte *texel = tile ? tile->getRGBDataForWidth(1) : NULL;
+			if (texel) {
+				sum[0] += texel[2]; sum[1] += texel[1]; sum[2] += texel[0];
+				++painted;
+			}
+		}
+		const Bare classBare = bareOf(terrainClass, name, info.grass == 255);
+		const Bare bare = painted ? cliffNamedBare(classBare, name, sum[0] / painted, sum[1] / painted, sum[2] / painted) : classBare;
 		info.stones = stoneDensity(bare);
 		info.twigs = twigDensity(info.grass, bare);
 		info.rock = (UnsignedByte)rockOf(bare, name);
 		info.known = 1;
 		info.bare = (UnsignedByte)bare;
-		for (Int t = classes[i].firstTile; t < classes[i].firstTile + classes[i].numTiles && t < NUM_SOURCE_TILES; t++) {
+		for (Int t = classes[i].firstTile; t < lastTile; t++) {
 			tileInfo[t] = info;
 			// the tile's painting mipped to one texel, as getTerrainColorAt reads it: its brightness
 			TileData *tile = map->getSourceTile(t);
@@ -561,6 +652,14 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 	for (Int y = 0; y < m_height - 1; y++) {
 		for (Int x = 0; x < m_width - 1; x++) {
 			const Int ndx = y * m_width + x;
+			// the heightmap's last EDGE_FADE_CELLS lose more cells the nearer the edge, everything a cell
+			// grows with them (the border's dead trees and firs too), so the cover ends in a ragged fringe and
+			// not a straight line where the land past the edge carries on bare
+			const Int edgeCells = min(min(x, y), min(m_width - 2 - x, m_height - 2 - y));
+			if (edgeCells < EDGE_FADE_CELLS
+					&& unit(hash(x, y, SALT_KIND + 0x42)) * EDGE_FADE_CELLS >= edgeCells + 0.5f) {
+				continue;
+			}
 			const Int baseTile = tiles[ndx] >> 2;
 			const TileInfo &base = (baseTile >= 0 && baseTile < NUM_SOURCE_TILES) ? tileInfo[baseTile] : none;
 			const Short b = blends ? blends[ndx] : 0;
@@ -586,7 +685,18 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 			const Bool steep = !cliff && ((cliffInfo && cliffInfo[ndx] != 0) || tooSteep(h00, h10, h01, h11, MAP_XY_FACTOR));
 			// the base tile's bare ground, and the border strip outside the playable map
 			const Bool border = x < m_border || y < m_border || x >= m_width - 1 - m_border || y >= m_height - 1 - m_border;
-			const UnsignedByte kind = (UnsignedByte)((base.known ? base.bare : overlay.bare) | (border ? KIND_BORDER : 0));
+			// grass blended with rock and no dirt or sand keeps green bushes (KIND_ROCK_EDGE)
+			const TileInfo *layers[3] = { &base, hasOverlay ? &overlay : NULL, hasExtra ? &extra : NULL };
+			Bool rockLayer = FALSE, dryLayer = FALSE;
+			for (Int l = 0; l < 3; l++) {
+				if (layers[l] && layers[l]->known) {
+					rockLayer = rockLayer || layers[l]->bare == BARE_ROCKY;
+					dryLayer = dryLayer || layers[l]->bare == BARE_DESERT || layers[l]->bare == BARE_DIRT
+						|| layers[l]->rock == ROCK_SANDSTONE;	// sandstone is dry ground, as dryGround reads it
+				}
+			}
+			const UnsignedByte kind = (UnsignedByte)((base.known ? base.bare : overlay.bare) | (border ? KIND_BORDER : 0)
+				| ((rockLayer && !dryLayer) ? KIND_ROCK_EDGE : 0));
 			if (grass == 0 && stones == 0 && twigs == 0 && !cliff && !steep) {
 				if (border && TheTerrainLogic
 					&& TheTerrainLogic->isUnderwater((x - m_border + 0.5f) * MAP_XY_FACTOR, (y - m_border + 0.5f) * MAP_XY_FACTOR)) {
@@ -604,17 +714,18 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 			cell[BYTE_FLAGS] = rock;
 			cell[BYTE_KIND] = kind;
 			cell[BYTE_LIGHT] = light;
-			if (cliff) {
-				// impassable: nothing grows, and the boulders gather at its foot; a gentle ledge
-				// holds the odd small stone
-				cell[BYTE_FLAGS] |= CF_CLIFF;
+			if (cliff || steep) {
+				// the class's own cover stays off it and the boulders gather at its foot; what grows on it
+				// is its scatter, by how steep it is, from its own grass and the grass round it
+				// (flagNeighbours), and a face past FACE_SPAN holds none
+				cell[BYTE_FLAGS] |= cliff ? CF_CLIFF : CF_STEEP;
 				if (!tooSteep(h00, h10, h01, h11, MAP_XY_FACTOR * LEDGE_SPAN / MAX_SLOPE)) {
 					cell[BYTE_FLAGS] |= CF_LEDGE;
 				}
-				continue;
-			}
-			if (steep) {
-				cell[BYTE_FLAGS] |= CF_STEEP;
+				if (tooSteep(h00, h10, h01, h11, MAP_XY_FACTOR * FACE_SPAN / MAX_SLOPE)) {
+					cell[BYTE_KIND] |= KIND_FACE;
+				}
+				cell[BYTE_SCATTER] = grass;
 				continue;
 			}
 			cell[BYTE_GRASS] = grass;
@@ -633,22 +744,36 @@ void W3DGrassBuffer::classify(WorldHeightMap *map, const W3DTreeBuffer *trees)
 	A foot is open ground beside a cliff or a steep cell, never a steep cell itself: a scree band
 	under a cliff pushes the foot out to where the ground levels, and nothing sits on the face.  And
 	only below it: the open ground at a cliff's top edge is no foot, since a rock there would be
-	sunk to the ground at the bottom of the drop. */
+	sunk to the ground at the bottom of the drop.  That top edge is the rim instead, and it and every
+	cliff or steep cell short of a face learn the grass round them for their scatter. */
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::flagNeighbours(WorldHeightMap *map)
 {
 	// a cell's middle height, the mean of its corners
 	#define CELL_MEAN(cx, cy) ((map->getHeight(cx, cy) + map->getHeight((cx) + 1, cy) + map->getHeight(cx, (cy) + 1) \
 		+ map->getHeight((cx) + 1, (cy) + 1)) * (MAP_HEIGHT_SCALE * 0.25f))
+	// the densest grass the open ground within SCATTER_REACH of a cell grows, or its own scatter's if more:
+	// what a cliff's shelves and its rim take their share of
+	auto grassRound = [this](Int x, Int y, UnsignedByte own) {
+		for (Int ny = max(0, y - SCATTER_REACH); ny <= min(m_height - 2, y + SCATTER_REACH); ny++) {
+			for (Int nx = max(0, x - SCATTER_REACH); nx <= min(m_width - 2, x + SCATTER_REACH); nx++) {
+				own = max(own, m_cells[((size_t)ny * m_width + nx) * CELL_BYTES + BYTE_GRASS]);
+			}
+		}
+		return own;
+	};
 	for (Int y = 0; y < m_height - 1; y++) {
 		for (Int x = 0; x < m_width - 1; x++) {
 			UnsignedByte *cell = &m_cells[((size_t)y * m_width + x) * CELL_BYTES];
 			if (cell[BYTE_FLAGS] & (CF_CLIFF | CF_STEEP)) {
+				if ((cell[BYTE_KIND] & KIND_FACE) == 0) {
+					cell[BYTE_SCATTER] = grassRound(x, y, cell[BYTE_SCATTER]);
+				}
 				continue;
 			}
 			const Real here = CELL_MEAN(x, y);
 			const Bool grassy = cell[BYTE_GRASS] != 0;
-			Bool foot = FALSE, edge = FALSE, hug = FALSE;
+			Bool foot = FALSE, edge = FALSE, hug = FALSE, rim = FALSE;
 			for (Int dy = -1; dy <= 1; dy++) {
 				for (Int dx = -1; dx <= 1; dx++) {
 					const Int nx = x + dx, ny = y + dy;
@@ -660,8 +785,11 @@ void W3DGrassBuffer::flagNeighbours(WorldHeightMap *map)
 						hug = TRUE;	// hard against ground no unit can take, its top or its foot
 					}
 					if (other[BYTE_FLAGS] & (CF_CLIFF | CF_STEEP)) {
-						if (CELL_MEAN(nx, ny) > here + FOOT_RISE) {
+						const Real there = CELL_MEAN(nx, ny);
+						if (there > here + FOOT_RISE) {
 							foot = TRUE;	// the face rises from here
+						} else if (there < here - FOOT_RISE) {
+							rim = TRUE;		// it drops away from here
 						}
 					} else if ((dx == 0 || dy == 0) && (other[BYTE_GRASS] != 0) != grassy) {
 						edge = TRUE;
@@ -678,6 +806,10 @@ void W3DGrassBuffer::flagNeighbours(WorldHeightMap *map)
 			}
 			if (hug) {
 				cell[BYTE_KIND] |= KIND_HUG;
+			}
+			if (rim && !foot) {
+				cell[BYTE_KIND] |= KIND_RIM;	// a grass cap edging the rock, flowers in it
+				cell[BYTE_SCATTER] = grassRound(x, y, cell[BYTE_GRASS]);
 			}
 			if (edge) {
 				cell[BYTE_FLAGS] |= CF_EDGE;
@@ -757,12 +889,12 @@ void W3DGrassBuffer::logCounts(void)
 		for (Int x = 0; x < m_width - 1; x++) {
 			const UnsignedByte *cell = &m_cells[((size_t)y * m_width + x) * CELL_BYTES];
 			if (cell[BYTE_GRASS] == 0 && cell[BYTE_STONES] == 0 && cell[BYTE_TWIGS] == 0 && cell[BYTE_FLAGS] == 0
-				&& cell[BYTE_KIND] == 0) {
+				&& (cell[BYTE_KIND] & ~KIND_ROCK_EDGE) == 0) {
 				continue;
 			}
 			++cells;
 			for (Int k = 0; k < MAX_TUFTS_PER_CELL; k++) {
-				counts[PIECE_TUFT] += tuftPresent(x, y, k, groveGrass(cell)) ? 1 : 0;
+				counts[PIECE_TUFT] += tuftPresent(x, y, k, tuftDensity(cell)) ? 1 : 0;
 			}
 			for (Int p = PIECE_SHRUB; p < PIECE_KINDS; p++) {
 				if (piecePresent(x, y, (Piece)p, cell)) {
@@ -788,8 +920,8 @@ void W3DGrassBuffer::logCounts(void)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The map's own roads, by the pairs of points W3DRoadBuffer::addMapObjects reads, and the
-	structures it places. */
+/** The map's own roads, by the pairs of points W3DRoadBuffer::addMapObjects reads, the structures
+	it places, and the ground under its bridges' ends and ramps (clearBridge). */
 //-------------------------------------------------------------------------------------------------
 void W3DGrassBuffer::clearRoadsAndMapStructures(void)
 {
@@ -816,6 +948,10 @@ void W3DGrassBuffer::clearRoadsAndMapStructures(void)
 		if (tmpl && tmpl->isKindOf(KINDOF_STRUCTURE)) {
 			clearGeometry(grid, *obj->getLocation(), tmpl->getTemplateGeometryInfo(), obj->getAngle(), NULL);
 		}
+	}
+	// a bridge's ends and ramps rest on the ground, and tufts and stones came up through their stone
+	for (Bridge *bridge = TheTerrainLogic ? TheTerrainLogic->getFirstBridge() : NULL; bridge; bridge = bridge->getNext()) {
+		clearBridge(grid, bridge);
 	}
 }
 
@@ -965,10 +1101,13 @@ Bool W3DGrassBuffer::makeDeviceObjects(void)
 
 //-------------------------------------------------------------------------------------------------
 /** Rooted cards: planes crossed about (x, y), each foot sunk under the drawn ground at its own corner
-	and still, the top swaying.  A tuft is two planes, a shrub three. */
+	and still, the top swaying.  A tuft is two planes, a shrub three.  upFromEachFoot stands each edge
+	height over its own foot instead of the middle's, for a cliff's scatter: on a shelf or moderate rock a
+	flat top left the uphill side a sliver, or put its foot over its top, and at the rim a foot past the
+	edge hung that side down the drop. */
 //-------------------------------------------------------------------------------------------------
 Bool W3DGrassBuffer::addCards(Real x, Real y, Real yaw, Int planes, Real height, Real halfWidth, Real sink,
-	Int atlasCell, Bool mirror, Real sway, UnsignedInt top, UnsignedInt root)
+	Int atlasCell, Bool mirror, Real sway, UnsignedInt top, UnsignedInt root, Bool upFromEachFoot)
 {
 	const size_t base = m_vertices.size();
 	if (base + planes * 4 > MAX_CHUNK_VERTICES || m_indices.size() + planes * 6 > MAX_CHUNK_INDICES) {
@@ -989,8 +1128,9 @@ Bool W3DGrassBuffer::addCards(Real x, Real y, Real yaw, Int planes, Real height,
 		VertexFormatXYZNDUV1 v[4];
 		putVertex(v[0], x - ax, y - ay, z0, sway, z0, root, u0, v1);
 		putVertex(v[1], x + ax, y + ay, z1, sway, z1, root, u1, v1);
-		putVertex(v[2], x + ax, y + ay, rootZ + height, sway, rootZ, top, u1, v0);
-		putVertex(v[3], x - ax, y - ay, rootZ + height, sway, rootZ, top, u0, v0);
+		const Real base1 = upFromEachFoot ? z1 : rootZ, base0 = upFromEachFoot ? z0 : rootZ;
+		putVertex(v[2], x + ax, y + ay, base1 + height, sway, base1, top, u1, v0);
+		putVertex(v[3], x - ax, y - ay, base0 + height, sway, base0, top, u0, v0);
 		const UnsignedShort first = (UnsignedShort)m_vertices.size();
 		m_vertices.insert(m_vertices.end(), v, v + 4);
 		const UnsignedShort quad[6] = { first, (UnsignedShort)(first + 1), (UnsignedShort)(first + 2),
@@ -1252,7 +1392,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			cp.x = (Short)x;
 			cp.y = (Short)y;
 			for (Int k = 0; k < MAX_TUFTS_PER_CELL; k++) {
-				if (tuftPresent(x, y, k, groveGrass(cell))) {
+				if (tuftPresent(x, y, k, tuftDensity(cell))) {
 					cp.rank = placeTuft(x, y, k).rank;
 					cp.piece = PIECE_TUFT;
 					cp.k = (UnsignedByte)k;
@@ -1292,7 +1432,7 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 		const ChunkPiece &cp = m_scratch[n];
 		const UnsignedByte *cell = &m_cells[((size_t)cp.y * m_width + cp.x) * CELL_BYTES];
 		const Piece piece = (Piece)cp.piece;
-		const Tuft t = placeTuft(cp.x, cp.y, piece == PIECE_TUFT ? cp.k : pieceSlot(piece));
+		const Tuft t = piece == PIECE_TUFT ? placeCellTuft(cp.x, cp.y, cp.k, cell) : placeTuft(cp.x, cp.y, pieceSlot(piece));
 		const Real wx = (cp.x - m_border + t.fx) * MAP_XY_FACTOR;
 		const Real wy = (cp.y - m_border + t.fy) * MAP_XY_FACTOR;
 		const Int rockAtlas = rockCell((Rock)(cell[BYTE_FLAGS] & CF_ROCK_MASK));
@@ -1309,7 +1449,12 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			const Real sway = (Real)swayType(wx, wy, m_swayDirX, m_swayDirY, GUST_WAVE);
 			if (piece == PIECE_TUFT) {
 				const Real h = TUFT_HEIGHT * t.scale;
-				added = addCards(wx, wy, t.yaw, 2, h, h * TUFT_HALF_WIDTH, TUFT_SINK, t.atlasCell, t.mirror, sway, top, root);
+				RGBColor ground;
+				map->getTerrainColorAt(wx, wy, &ground);
+				const Int atlasCell = groundTuftCell(t.atlasCell, cp.x, cp.y, cp.k, REAL_TO_INT(ground.red * 255.0f),
+					REAL_TO_INT(ground.green * 255.0f), REAL_TO_INT(ground.blue * 255.0f));
+				added = addCards(wx, wy, t.yaw, 2, h, h * TUFT_HALF_WIDTH, TUFT_SINK, atlasCell, t.mirror, sway, top, root,
+					scatterTier(cell) != SCATTER_NONE);
 			} else if (piece == PIECE_STUMP) {
 				const Real h = STUMP_HEIGHT * t.scale;
 				added = addCards(wx, wy, t.yaw, 2, h, h * 0.6f, TUFT_SINK, ATLAS_STUMP, t.mirror, 0.0f, top, root);
@@ -1326,15 +1471,19 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			break;
 		}
 		case PIECE_SHRUB: {
-			const Int bush = shrubCell(cp.x, cp.y, cell);
+			RGBColor ground;
+			map->getTerrainColorAt(wx, wy, &ground);
+			const Int bush = groundShrubCell(shrubCell(cp.x, cp.y, cell), cp.x, cp.y, cell, REAL_TO_INT(ground.red * 255.0f),
+				REAL_TO_INT(ground.green * 255.0f), REAL_TO_INT(ground.blue * 255.0f));
 			const Real sway = (Real)swayType(wx, wy, m_swayDirX, m_swayDirY, GUST_WAVE);
 			// each a little lighter or darker than the next, and 0.6 to 1.4 of its size
 			const Real shade = 0.9f + 0.2f * unit(hash(cp.x, cp.y, SALT_KIND + 0x41));
 			const Real size = 0.6f + 1.6f * (t.scale - 0.75f);
-			if (bush == ATLAS_SHRUB_SCRUB) {
-				// dry scrub stays upright cards: as a dark dome on sand it read as a burnt hole
+			if (shrubCards(bush)) {
+				// dry scrub stays upright cards: as a dark dome on sand it read as a burnt hole.  A leafy bush
+				// on green ground takes the grass's hue under its brightness: a dome there read as a lime ball
 				const Vector3 normal = cellNormal(map, cp.x, cp.y, NORMAL_TO_UP);
-				const Vector3 dim(shade, shade, shade);
+				const Vector3 dim = bush == ATLAS_SHRUB_SCRUB ? Vector3(shade, shade, shade) : cardTint(map, wx, wy, bush) * shade;
 				const Real h = SCRUB_HEIGHT * size;
 				added = addCards(wx, wy, t.yaw, 3, h, h * SCRUB_HALF_WIDTH, SCRUB_SINK, bush, t.mirror, sway,
 					tinted(lightOn(normal, 1.0f), dim), tinted(lightOn(normal, ROOT_SHADE), dim));
@@ -1345,12 +1494,13 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			}
 			break;
 		}
-		case PIECE_LITTER:
+		case PIECE_LITTER: {
 			// 0.6 to 1 of LITTER_HALF, any turn, so the patches do not tile into a pattern
-			added = addFlat(wx, wy, t.yaw * 4.0f, LITTER_HALF * (0.6f + 0.8f * (t.scale - 0.75f)),
-				(cell[BYTE_FLAGS] & CF_CONIFER) ? ATLAS_NEEDLE_LITTER : ATLAS_LEAF_LITTER,
-				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f), litterTint(map, wx, wy)));
+			const Int litter = (cell[BYTE_FLAGS] & CF_CONIFER) ? ATLAS_NEEDLE_LITTER : ATLAS_LEAF_LITTER;
+			added = addFlat(wx, wy, t.yaw * 4.0f, LITTER_HALF * (0.6f + 0.8f * (t.scale - 0.75f)), litter,
+				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f), cardTint(map, wx, wy, litter)));
 			break;
+		}
 		case PIECE_DEAD_TREE:
 			added = addTreeMesh(m_deadTrees[variant % DEAD_TREE_VARIANTS], wx, wy, t.yaw * 4.0f, DEAD_TREE_HEIGHT * t.scale,
 				Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), Vector3(DEAD_BLEACH, DEAD_BLEACH, DEAD_BLEACH), ROCK_DARK);
@@ -1367,19 +1517,27 @@ void W3DGrassBuffer::buildChunk(Slot &slot, Int key)
 			added = addFlat(wx, wy, t.yaw * 4.0f, TWIG_HALF * t.scale, ATLAS_TWIGS,
 				lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f));
 			break;
-		case PIECE_PEBBLES:
-			// the ground's own colour, or grey gravel on warm sand reads as a stain
-			added = addFlat(wx, wy, t.yaw * 4.0f, PEBBLE_HALF * t.scale, ATLAS_PEBBLES,
-				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f), groundTint(map, wx, wy)));
+		case PIECE_PEBBLES: {
+			// the ground's own colour, or grey gravel on warm sand reads as a stain; on a cliff's scatter
+			// smaller and grey-olive, under the rock's brightness (a rim is open ground and keeps its own)
+			const Bool scatter = scatterTier(cell) >= SCATTER_SHELF;
+			added = addFlat(wx, wy, t.yaw * 4.0f, PEBBLE_HALF * t.scale * (scatter ? SCATTER_PEBBLE_SIZE : 1.0f), ATLAS_PEBBLES,
+				tinted(lightOn(cellNormal(map, cp.x, cp.y, 0.0f), 1.0f),
+					scatter ? scatterGroundTint(map, wx, wy, stoneTexel(ATLAS_PEBBLES)) : groundTint(map, wx, wy)));
 			break;
-		case PIECE_STONE:
-			added = addRock(wx, wy, t.yaw * 4.0f, STONE_RADIUS * t.scale, 1.0f + 0.4f * t.fx, variant, rockAtlas,
-				FALSE, ROCK_SINK, groundTint(map, wx, wy));
+		}
+		case PIECE_STONE: {
+			const Bool scatter = scatterTier(cell) >= SCATTER_SHELF;
+			const Int stoneAtlas = cliffStoneCell(map, wx, wy, rockAtlas, cell);
+			added = addRock(wx, wy, t.yaw * 4.0f, STONE_RADIUS * t.scale * (scatter ? SCATTER_STONE_SIZE : 1.0f),
+				1.0f + 0.4f * t.fx, variant, stoneAtlas, FALSE, ROCK_SINK,
+				scatter ? scatterGroundTint(map, wx, wy, stoneTexel(stoneAtlas)) : groundTint(map, wx, wy));
 			break;
+		}
 		case PIECE_BOULDER:
 			// resting on the ground at the cliff's foot, a quarter of them half buried
-			added = addRock(wx, wy, t.yaw * 4.0f, BOULDER_RADIUS * t.scale, 1.0f + 0.35f * t.fy, variant, rockAtlas,
-				TRUE, ROCK_SINK + ((t.rank & 3) == 0 ? BOULDER_BURY : 0.0f), groundTint(map, wx, wy));
+			added = addRock(wx, wy, t.yaw * 4.0f, BOULDER_RADIUS * t.scale, 1.0f + 0.35f * t.fy, variant,
+				cliffStoneCell(map, wx, wy, rockAtlas, cell), TRUE, ROCK_SINK + ((t.rank & 3) == 0 ? BOULDER_BURY : 0.0f), groundTint(map, wx, wy));
 			break;
 		default:
 			continue;	// a piece this switch does not know draws nothing and fills nothing
@@ -1504,12 +1662,20 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 		return a.dist != b.dist ? a.dist < b.dist : a.key < b.key;
 	});
 
-	// a slot each, at most BUILDS_PER_FRAME baked this frame; a dirty one draws its old pieces meanwhile
+	// a slot each, nearest first.  A dirty one rebakes BUILDS_PER_FRAME a frame and draws its old pieces
+	// meanwhile (a light or height change dirties every slot, and that stays two a frame).  A missing
+	// one, which draws nothing, bakes past that while BUILD_BUDGET_MS lasts: two a frame alone took a
+	// minimap jump's far firs 1 to 2 s to fill in.  The clock only paces the bake; nothing reaches logic.
 	Slot *draw[MAX_NEAR];
 	Real share[MAX_NEAR];
 	Int numDraw = 0;
 	Int builds = 0;
 	Int wantedThin = 0;
+	const long long buildStart = Clock_Ticks();
+	const long long buildBudget = Clock_Ticks_Per_Second() * BUILD_BUDGET_MS / 1000;
+	auto mayBuild = [&]() {
+		return builds < BUILDS_PER_FRAME || Clock_Ticks() - buildStart < buildBudget;
+	};
 	for (Int n = 0; n < numNear; n++) {
 		const Int key = nearby[n].key;
 		Slot *slot = NULL;
@@ -1526,7 +1692,7 @@ void W3DGrassBuffer::drawGrass(CameraClass *camera, Int contentVersion, const Ma
 				continue;	// the upload failed
 			}
 		}
-		if (slot == NULL && builds < BUILDS_PER_FRAME) {
+		if (slot == NULL && mayBuild()) {
 			// a free slot, or the one drawn longest ago that this frame has not claimed
 			for (Int i = 0; i < MAX_SLOTS; i++) {
 				if (m_slots[i].key < 0) {

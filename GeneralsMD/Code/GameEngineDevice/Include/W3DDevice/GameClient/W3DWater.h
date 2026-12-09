@@ -48,8 +48,10 @@
 #include "GameLogic/WaterGridMotion.h"
 #include "Platform/RenderTypes.h"
 #include "Platform/ModernWaterBuild.h"
+#include "W3DDevice/GameClient/TerrainSkirt.h"
 #include "Platform/WaterScreenReflection.h"
 #include "Platform/WaterOpticalContext.h"
+#include "Platform/WaterCleanPrecompute.h"
 #include "Platform/WaterProjectedMesh.h"
 #include "Platform/WaterHullVisual.h"
 #include "Platform/WaterHullVisualLayout.h"
@@ -136,6 +138,8 @@ public:
 	void enableWaterGrid(Bool state);	///< used to active custom water for special maps. (i.e DAM).  The grid is TerrainLogic's WaterGrid; this builds its buffers
 	void updateMapOverrides(void);	///< used to update any map specific map overrides for water appearance.
 	void setTimeOfDay(TimeOfDay tod); ///<change sky/water for time of day
+	/// between `day`'s setting and the night's, `night` 0 to 1: the colours and the two skies blended
+	void setTimeOfDayBlend(TimeOfDay day, Real night);
 	void toggleCloudLayer(Bool state)	{	m_useCloudLayer=state;}	///<enables/disables the cloud layer
 	void updateRenderTargetTextures(CameraClass *cam);	///< renders into any required textures.	
 	void ReleaseResources(void);	///< Release all dx8 resources so the device can be reset.
@@ -143,6 +147,10 @@ public:
 	Real getWaterHeight(Real x, Real y);	///<return water height at given point - for use by WB.
 	/// The level of the sea drawn past the heightmap's edge (addSkirtSeas) at a point, INVALID_WATER_HEIGHT where none is.
 	Real getSkirtSeaLevel(Real x, Real y) const;
+	/// The highest map water area over a point, INVALID_WATER_HEIGHT where none is: the render's own copy of the polygons where it keeps one.
+	Real getDrawnWaterLevel(Real x, Real y);
+	/// The rivers carried on past the heightmap's edge (addSkirtRivers), for the ground dug out under them.
+	const std::vector<TerrainSkirt::Trail> &getSkirtRivers(void) const { return m_skirtRivers; }
 
 	void replaceSkyboxTexture(const AsciiString& oldTexName, const AsciiString& newTextName);
 	TextureClass *getSkyTexture(void) const { return m_settings[m_tod].skyTexture; }	///< the time of day's sky, as WaterSet names it
@@ -163,6 +171,7 @@ public:
 	Bool isModernWaterMirrorForOwner(UnsignedInt objectID) const; ///< owner's surface foam must not reflect back into the same water plane
 
 protected:
+	std::vector<TerrainSkirt::Trail> m_skirtRivers;	///< addSkirtRivers's, empty on a build that draws none past the edge
 	DX8IndexBufferClass			*m_indexBuffer;	///<indices defining quad
 	SceneClass							*m_parentScene;	///<scene to be reflected
 	ShaderClass m_shaderClass; ///<shader or rendering state for heightmap
@@ -210,6 +219,10 @@ protected:
 	Int m_reflectionTargetRequestSize = 0;
 	WaterScreenReflection::Mode m_waterReflectionMode = WaterScreenReflection::Mirror;
 	TextureClass * m_pReflectionTexture;	///<render target for reflection
+	TextureClass * m_skyBlendTexture = NULL;	///<the day's and the night's sky mixed, drawn while the handover runs
+	TimeOfDay m_skyBlendDay = TIME_OF_DAY_AFTERNOON;	///<the hour whose sky the mix starts from
+	Real m_skyBlendNight = 0.0f;	///<how much of the night's sky is in it
+	Bool m_skyBlendDirty = FALSE;	///<the mix is to be drawn again before the next frame uses it
 	Real m_reflectionLevel;	///<height of the water plane the reflection texture was rendered for
 	Vector2 m_reflectionAreaMin;	///<lower left of the screen area the reflection texture covers, -1 to 1
 	Vector2 m_reflectionAreaMax;	///<upper right of the same area
@@ -287,6 +300,9 @@ protected:
 		Int riverStart;
 		Bool river;
 		uintptr_t owner;
+		Real riverAlong=0.0f;	///< where a river's flow texture starts along it: a river carried past the edge goes on from its own
+		Real riverClassicAlong=0.0f;	///< the same for the Classic water's own measure of a river
+		Real riverRepeat=0.0f;	///< the Classic water's texture repeats over a carried river, 0 to work it out as for the map's
 		Bool isWaterArea() const { return TRUE; }
 		Bool isRiver() const { return river; }
 		Int getNumPoints() const { return Int(points.size()); }
@@ -304,7 +320,9 @@ protected:
 	void addSkirtSeaRuns(const ICoord3D &a, const ICoord3D &b, Int edge, Int winding, uintptr_t owner, uintptr_t *added);
 	void addSkirtSeaCorners(uintptr_t *added);
 	void addSkirtSeaQuad(const ICoord3D quad[4], Int winding, uintptr_t owner, uintptr_t *added);
+	void addSkirtRivers(uintptr_t *added);
 	size_t m_skirtSeasFirst=0;	///< where addSkirtSeas's strips start in m_waterPolygonsForDraw
+	size_t m_skirtRiversFirst=0;	///< and where addSkirtRivers's rivers start after them
 	double m_skirtSeasSum=0.0;	///< what they were last, so the skirt is built again under a sea that moved
 	void takeMotionReadsForRender(void);
 	void synchronizeWaterReflection(void);
@@ -363,6 +381,7 @@ protected:
 		Real level; TextureClass *texture;
 		TextureClass *heading = NULL;
 		Real prevailingRotation = 0.0f, swellStep = 0.0f;
+		WaterCleanPrecompute::Atlas cleanAtlas;
 		TextureClass *waveCage=NULL;
 		std::vector<UnsignedByte> waveCageSupport; // same quantized alpha sampled by the shader
 		std::vector<UnsignedByte> ocean;
@@ -371,6 +390,7 @@ protected:
 	};
 	std::vector<ModernOpticalTexture> m_modernOpticalTextures;
 	Bool m_modernHeadingEnabled = FALSE;
+	Bool m_modernCleanEnabled = FALSE;
 	Real m_modernWindGain = 1.0f;		///< a ModernWater rule's WindResistance as a wave height gain (SDL only)
 	std::vector<WaterOpticalContext::Polygon> m_modernOpticalPolygons;
 	Bool m_modernOpticalPolygonsValid = FALSE;
@@ -413,6 +433,7 @@ protected:
 	void drawTrapezoidWater(Vector3 points[4]);
 	void loadSetting ( Setting *skySetting, TimeOfDay timeOfDay );	///<init sky/water settings from GDF
 	void renderSky(void);	///<draw the sky layer (clouds, stars, etc.)
+	void renderSkyBlend(void);	///<draw the handover's sky mix into m_skyBlendTexture
 	void testCurvedWater(void);	///<draw the sky layer (clouds, stars, etc.)
 	void renderSkyBody(Matrix3D *mat);	///<draw the sky body (sun, moon, etc.)
 	void renderWaterMesh(void);			///<draw the water surface mesh (deformed 3d mesh).
@@ -441,6 +462,7 @@ protected:
 	void clearModernWaterRenderCaches(void);
 	Real modernHullDamping(Real x,Real y,Real level) const;
 	Bool modernHasHull(UnsignedInt objectID) const;
+	Bool cleanWaterApplies(Real level) const;
 	void clearModernWaterOpticalTextures(void);
 	void refreshModernWaterOpticalPolygons(void);
 	TextureClass *modernWaterOpticalTexture(Real level);

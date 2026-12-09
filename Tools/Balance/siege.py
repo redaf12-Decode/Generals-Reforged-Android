@@ -20,6 +20,8 @@ import sys
 import threading
 from pathlib import Path
 
+import unitmatrix
+
 # the game's data sits beside the exe; a worktree without the archives points this at a Run that has them
 RUN_DIR = Path(os.environ.get("ZHR_RUN_DIR", Path(__file__).resolve().parents[2] / "GeneralsMD" / "Run"))
 SCENARIO_DIR = RUN_DIR / "Scenarios"
@@ -44,8 +46,9 @@ DEFENCE_AT = (1200, 1200)
 POWER_AT = (1400, 800)
 # west and north: the ground from the south-west hides the infantry from a defence's line of sight.
 # The west spot keeps clear of the cliff cells about (770-840, 1130-1200), where a big army's spread
-# from (750,1200) put a Ranger and got the spawn refused.
-APPROACHES = ((700, 1300), (1200, 1650))
+# from (750,1200) put a Ranger and got the spawn refused. The north spot was (1200,1650) until a later
+# generator put a cliff there; (1000,1600) is open ground.
+APPROACHES = ((700, 1300), (1000, 1600))
 GARRISON_AT = (1280, 1200)
 BUDGETS = (1, 2)
 
@@ -59,8 +62,16 @@ DEFENCES = {
     "ChinaBunker": (400, None, "ChinaInfantryTankHunter", 5),
     "AmericaFireBase": (1000, "AmericaPowerPlant", "AmericaInfantryMissileDefender", 4),
 }
-GARRISON_PRICE = {"ChinaInfantryTankHunter": 300, "AmericaInfantryMissileDefender": 300}
-ATTACKERS = {
+
+
+def per_man(prices: dict) -> dict:
+    """EA's price of an order over the men it spawns, the order's size read from the factories'
+    QuantityModifier as the engine does: 300 buys two Red Guard, so one spawned is worth 150."""
+    return {name: unitmatrix.game_data().per_man(name, price) for name, price in prices.items()}
+
+
+GARRISON_PRICE = per_man({"ChinaInfantryTankHunter": 300, "AmericaInfantryMissileDefender": 300})
+ATTACKERS = per_man({
     "AmericaTankCrusader": 900, "AmericaTankPaladin": 1100, "AmericaVehicleHumvee": 700,
     "AmericaInfantryRanger": 225, "AmericaInfantryMissileDefender": 300, "AmericaVehicleTomahawk": 1200,
     "ChinaTankBattleMaster": 800, "ChinaTankOverlord": 2000, "ChinaTankGattling": 800, "ChinaTankDragon": 800,
@@ -69,7 +80,7 @@ ATTACKERS = {
     "GLATankScorpion": 600, "GLATankMarauder": 800, "GLAVehicleTechnical": 500, "GLAInfantryRebel": 150,
     "GLAInfantryTunnelDefender": 300, "GLAVehicleRocketBuggy": 900, "GLAVehicleQuadCannon": 700,
     "GLAVehicleScudLauncher": 1200,
-}
+})
 # a Technical spawns as one of its chassis templates
 CHASSIS_UNITS = {"GLAVehicleTechnical"}
 TALLY = re.compile(r"HEADLESS TALLY: frame (\d+) slot (\d+) '(\S+)': (\d+) alive, health (\d+) of (\d+), worth (\d+)")
@@ -86,7 +97,14 @@ class ScenarioRefused(RuntimeError):
     """A spawn or line the engine would not take: whatever the run tallies afterwards is not the fight asked for."""
 
 
-def launch(exe: str, name: str, lines: list[str], max_frames: int, seed: int = 1) -> str | None:
+def seat_faction(template: str, default: str) -> str:
+    """A Turkiye template spawned for a seat of another faction is gone before the first tally, so a
+    Turkiye unit or defence takes a Turkiye seat; every other template fights from the default one."""
+    return "FactionTurkiye" if template.startswith("Turkiye") else default
+
+
+def launch(exe: str, name: str, lines: list[str], max_frames: int, seed: int = 1,
+           sides: tuple[str, str] = ("FactionAmerica", "FactionChina")) -> str | None:
     """Play one scenario headless on generated map 1 and return its debug log, None when it ran out of time."""
     scenario = SCENARIO_DIR / (name + ".txt")
     scenario.write_text("\n".join(lines) + "\n", encoding="ascii")
@@ -94,7 +112,7 @@ def launch(exe: str, name: str, lines: list[str], max_frames: int, seed: int = 1
     log.unlink(missing_ok=True)
     arguments = [str(RUN_DIR / exe), "-headless", "-quickstart", "-noshellmap", "-observer", "-multiInstance",
                  "-noFPSLimit", "-randommap", "1", "2", "small", "-autoskirmish", "2", "-takeover",
-                 "-side", "0", "FactionAmerica", "-side", "1", "FactionChina", "-seed", str(seed),
+                 "-side", "0", sides[0], "-side", "1", sides[1], "-seed", str(seed),
                  "-maxframes", str(max_frames), "-scenario", name, "-logPrefix", name + "_"]
     with LIVE_LOCK:
         if STOPPED.is_set():
@@ -166,7 +184,8 @@ def run_one(exe: str, tag: str, index: int, defence: str, attacker: str, budget:
     count = max(1, round(budget * total / ATTACKERS[attacker]))
     # the log prefix is cut at about thirty characters, so the name has to be short and unique
     name = "sg%s%03d" % (tag, index)
-    text = launch(exe, name, scenario_text(defence, attacker, count, approach), MAX_FRAMES)
+    sides = (seat_faction(attacker, "FactionAmerica"), seat_faction(defence, "FactionChina"))
+    text = launch(exe, name, scenario_text(defence, attacker, count, approach), MAX_FRAMES, sides=sides)
     if text is None:
         return {"defence": defence, "attacker": attacker, "budget": budget, "approach": approach, "error": "timeout",
                 "tallies": ""}

@@ -44,11 +44,15 @@
 #include "GameClient/MapUtil.h"
 #include "GameClient/TankSkin.h"
 #include "GameLogic/AI.h"
+#include "GameLogic/AodDirector.h"
+#include "GameLogic/KothDirector.h"
+#include "GameLogic/DeathmatchDirector.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Xfer.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameInfo.h"
+#include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include "GameNetwork/LANAPI.h"						// for testing packet size
@@ -634,6 +638,88 @@ void GameInfo::init( void )
 	reset();
 }
 
+void GameInfo::setCoop( Int kind, AsciiString campaign, Int mission, Int difficulty, Int general )
+{
+	if (kind != COOP_KIND_CAMPAIGN && kind != COOP_KIND_CHALLENGE)
+	{
+		m_coopKind = COOP_KIND_NONE;
+		m_coopCampaign.clear();
+		m_coopMission = m_coopDifficulty = m_coopGeneral = 0;
+		return;
+	}
+	m_coopKind = kind;
+	// the name rides the options string as CC=<name>;, so it may hold none of the separators
+	m_coopCampaign.clear();
+	for (const char *c = campaign.str(); *c; ++c)
+		if (*c != ';' && *c != '=' && *c != ':' && *c != ',')
+			m_coopCampaign.concat( *c );
+	m_coopMission = max( 0, mission );
+	m_coopDifficulty = min( max( 0, difficulty ), 2 );
+	m_coopGeneral = max( 0, general );
+}
+
+/// a seat that plays a side: occupied, and not watching
+static Bool captainPlays( const GameSlot *slot )
+{
+	return slot != NULL && slot->isOccupied() && slot->getPlayerTemplate() != PLAYERTEMPLATE_OBSERVER;
+}
+
+Int GameInfo::captainOwnerSlot( Int slot ) const
+{
+	if (!m_captain || slot < 0 || slot >= MAX_SLOTS)
+		return slot;
+	const GameSlot *own = getConstSlot( slot );
+	if (!captainPlays( own ) || own->getTeamNumber() < 0)
+		return slot;
+	for (Int i = 0; i < slot; ++i)
+	{
+		const GameSlot *other = getConstSlot( i );
+		if (captainPlays( other ) && other->getTeamNumber() == own->getTeamNumber())
+			return i;
+	}
+	return slot;
+}
+
+const char *GameInfo::captainStartRefusal() const
+{
+	Int teamSize[ MAX_SLOTS ];
+	for (Int t = 0; t < MAX_SLOTS; ++t)
+		teamSize[ t ] = 0;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = getConstSlot( i );
+		if (!captainPlays( slot ))
+			continue;
+		if (slot->isAI())
+			return "GUI:CaptainNoComputers";
+		const Int team = slot->getTeamNumber();
+		if (team < 0 || team >= MAX_SLOTS)
+			return "GUI:CaptainNeedsTeams";
+		++teamSize[ team ];
+	}
+	Int teams = 0;
+	for (Int t = 0; t < MAX_SLOTS; ++t)
+	{
+		if (teamSize[ t ] == 1)
+			return "GUI:CaptainTeamOfOne";
+		if (teamSize[ t ] > 1)
+			++teams;
+	}
+	return teams < 2 ? "GUI:CaptainTwoTeams" : NULL;
+}
+
+const char *GameInfo::smallMapStartRefusal() const
+{
+	// the stock AI wants its Command Center at the start and a supply economy (SMALL-MAP-MODE.md)
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = getConstSlot( i );
+		if (slot != NULL && slot->isAI())
+			return "GUI:SmallMapNoComputers";
+	}
+	return NULL;
+}
+
 void GameInfo::reset( void )
 {
 	setCRCInterval(NET_CRC_INTERVAL);
@@ -655,13 +741,25 @@ void GameInfo::reset( void )
   m_superweaponRestriction = 0;
   m_startingCash = TheGlobalData->m_defaultStartingCash;
   m_peaceTime = 0;
-  m_unitLimit = FALSE;
+  m_unitLimit = 0;
   m_proRules = TRUE;
   m_incomeSharing = INCOME_SHARING_OFF;
   m_techRespawn = 0;
   m_supplyPileLimit = 0;
   m_startShrouded = FALSE;
+  m_dayNight = FALSE;
+  m_extremeAI = FALSE;
+  m_supplyRegrow = TRUE;
+  m_directStrikeMixed = FALSE;
+  m_aodLevel = AOD_LEVEL_EASY;	// a room sets its own pick (AOD_LEVEL_ROOM) as it opens
+  m_kothTarget = KOTH_TARGET_ROOM;
+  m_kothMinutes = KOTH_MINUTES_ROOM;
+  m_deathmatchTarget = 0;
+  m_deathmatchMinutes = DEATHMATCH_MINUTES_ROOM;
   m_gameSpeedPercent = getDefaultGameSpeedPercent();	// the base's from the constructor, the room kind's after
+  setCoop( COOP_KIND_NONE, AsciiString::TheEmptyString, 0, 0, 0 );
+  m_captain = FALSE;
+  m_smallMap = FALSE;
 
 	//
 
@@ -1078,9 +1176,9 @@ void GameInfo::setPeaceTime( Int minutes )
   m_peaceTime = minutes;
 }
 
-void GameInfo::setUnitLimit( Bool unitLimit )
+void GameInfo::setUnitLimit( Int unitLimit )
 {
-  m_unitLimit = unitLimit;
+  m_unitLimit = unitLimit > 0 ? unitLimit : 0;
 }
 
 void GameInfo::setProRules( Bool proRules )
@@ -1528,17 +1626,55 @@ static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiSt
 		game->getMapCRC(), game->getMapSize(), game->getSeed(), game->getCRCInterval(), game->getSuperweaponRestriction(),
 		game->getStartingCash().countMoney(), game->oldFactionsOnly() ? 'Y' : 'N' );
 	concatOptionUnlessZero(optionsString, "PT", game->getPeaceTime());
-	concatOptionUnlessZero(optionsString, "UL", game->getUnitLimit() ? 1 : 0);
+	concatOptionUnlessZero(optionsString, "UL", game->getUnitLimit());
 	concatOptionUnlessZero(optionsString, "PR", game->getProRules() ? 1 : 0);
+	concatOptionUnlessZero(optionsString, "CP", game->getCaptain() ? 1 : 0);	// CAPTAIN-MODE.md; an old build refuses it
+	concatOptionUnlessZero(optionsString, "SM", game->getSmallMap() ? 1 : 0);	// SMALL-MAP-MODE.md, the same
 	concatOptionUnlessZero(optionsString, "IS", game->getIncomeSharing());
 	concatOptionUnlessZero(optionsString, "TR", game->getTechRespawn());
 	concatOptionUnlessZero(optionsString, "PL", game->getSupplyPileLimit());
 	concatOptionUnlessZero(optionsString, "SH", game->getStartShrouded() ? 1 : 0);
+	concatOptionUnlessZero(optionsString, "DN", game->getDayNight() ? 1 : 0);
+	// on writes nothing, so a string without EX is the game before the box, whose computers had the bonus
+	if (!game->getExtremeAI())
+		optionsString.concat("EX=0;");
+	// on is the default and writes nothing, so a string without RG is the regrowing game it always was
+	if (!game->getSupplyRegrow())
+		optionsString.concat("RG=0;");
+	concatOptionUnlessZero(optionsString, "MX", game->getDirectStrikeMixed() ? 1 : 0);
+	// Easy writes nothing, so an Art of Defense room on Easy sends the string it sent before the setting; off an
+	// AOD map the level reads Easy, the same call the director takes it through
+	concatOptionUnlessZero(optionsString, "AL", Aod_levelOfGame(game));
+	// King of the Hill's room rules, off a King of the Hill map always their defaults, so nothing (KothDirector.h)
+	if (Koth_targetOfGame(game) != KOTH_TARGET_ROOM)
+	{
+		AsciiString target;
+		target.format("KS=%d;", Koth_targetOfGame(game));
+		optionsString.concat(target);
+	}
+	concatOptionUnlessZero(optionsString, "KM", Koth_minutesOfGame(game));
+	// Deathmatch's: the target is what makes the room one, so every other game sends neither (DeathmatchDirector.h)
+	concatOptionUnlessZero(optionsString, "DM", Deathmatch_targetOfGame(game));
+	concatOptionUnlessZero(optionsString, "DL", Deathmatch_minutesOfGame(game));
 	// the game speed only when the host moved it off his room kind's own (LAN 1.0x, a custom room 1.5x),
 	// so a room left alone sends the string it always sent.  Not "GS": a replay's header appends that
 	// key after the slot list and takes the last one off again.  Turbo's "TB" key is no longer written
 	const Int gameSpeedPercent = game->getGameSpeedPercent();
 	concatOptionUnlessZero(optionsString, "SP", gameSpeedPercent == game->getDefaultGameSpeedPercent() ? 0 : gameSpeedPercent);
+	// a co-op mission (COOP-MISSIONS.md): nothing at all in any other game; an old build refuses CO
+	if (game->getCoopKind() != GameInfo::COOP_KIND_NONE)
+	{
+		AsciiString coop;
+		coop.format("CO=%d;", game->getCoopKind());
+		optionsString.concat(coop);
+		if (game->getCoopCampaign().isNotEmpty())
+		{
+			coop.format("CC=%s;", game->getCoopCampaign().str());
+			optionsString.concat(coop);
+		}
+		coop.format("CM=%d;CD=%d;CG=%d;", game->getCoopMission(), game->getCoopDifficulty(), game->getCoopGeneral());
+		optionsString.concat(coop);
+	}
 
 	//add player info for each slot
 	optionsString.concat(slotListID);
@@ -1720,13 +1856,27 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
   Money startingCash = TheGlobalData->m_defaultStartingCash;
   UnsignedShort restriction = 0; // Always the default
   Int peaceTime = 0; // absent from the string = off, so an older host is still joinable
-  Bool unitLimit = FALSE; // the same
+  Int unitLimit = 0; // the same
   Bool proRules = FALSE; // the same
+  Bool captain = FALSE; // absent = every country one player's
+  Bool smallMap = FALSE; // absent = the classic start
   Int incomeSharing = INCOME_SHARING_OFF; // the same
   Int techRespawn = 0; // the same
   Int supplyPileLimit = 0; // the same
   Bool startShrouded = FALSE; // the same
+  Bool dayNight = FALSE; // the same, and an old replay plays with the cycle off
+  Bool extremeAI = TRUE; // on unless EX says otherwise: every string before the box played the income bonus
+  Bool supplyRegrow = TRUE; // on unless RG says otherwise, as every string before the rule played
+  Bool directStrikeMixed = FALSE; // the same
+  Int aodLevel = AOD_LEVEL_EASY; // the same: Easy, the game every string before the setting played
+  Int kothTarget = KOTH_TARGET_ROOM; // absent = the room's defaults
+  Int kothMinutes = KOTH_MINUTES_ROOM;
+  Int deathmatchTarget = 0; // absent = not a Deathmatch
+  Int deathmatchMinutes = DEATHMATCH_MINUTES_ROOM;
   Int gameSpeedPercent = 0; // absent = the room kind's own speed
+  Int coopKind = GameInfo::COOP_KIND_NONE; // absent = no co-op mission, every other game
+  AsciiString coopCampaign;
+  Int coopMission = 0, coopDifficulty = 0, coopGeneral = 0;
 
 	Bool sawMap, sawMapCRC, sawMapSize, sawSeed, sawSlotlist, sawUseStats, sawSuperweaponRestriction, sawStartingCash, sawOldFactions;
 	sawMap = sawMapCRC = sawMapSize = sawSeed = sawSlotlist = sawUseStats = sawSuperweaponRestriction = sawStartingCash = sawOldFactions = FALSE;
@@ -1820,11 +1970,21 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     }
     else if (key.compare("UL") == 0 )
     {
-      unitLimit = atoi(val.str()) != 0;
+      unitLimit = atoi(val.str());
+      if ( unitLimit < 0 )
+        unitLimit = 0;
     }
     else if (key.compare("PR") == 0 )
     {
       proRules = atoi(val.str()) != 0;
+    }
+    else if (key.compare("CP") == 0 )
+    {
+      captain = atoi(val.str()) != 0;
+    }
+    else if (key.compare("SM") == 0 )
+    {
+      smallMap = atoi(val.str()) != 0;
     }
     else if (key.compare("IS") == 0 )
     {
@@ -1842,6 +2002,42 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     {
       startShrouded = atoi(val.str()) != 0;
     }
+    else if (key.compare("DN") == 0 )
+    {
+      dayNight = atoi(val.str()) != 0;
+    }
+    else if (key.compare("EX") == 0 )
+    {
+      extremeAI = atoi(val.str()) != 0;
+    }
+    else if (key.compare("RG") == 0 )
+    {
+      supplyRegrow = atoi(val.str()) != 0;
+    }
+    else if (key.compare("MX") == 0 )
+    {
+      directStrikeMixed = atoi(val.str()) != 0;
+    }
+    else if (key.compare("AL") == 0 )
+    {
+      aodLevel = Aod_clampLevel(atoi(val.str()));
+    }
+    else if (key.compare("KS") == 0 )
+    {
+      kothTarget = Koth_clampTarget(atoi(val.str()));
+    }
+    else if (key.compare("KM") == 0 )
+    {
+      kothMinutes = Koth_clampMinutes(atoi(val.str()));
+    }
+    else if (key.compare("DM") == 0 )
+    {
+      deathmatchTarget = Deathmatch_clampTarget(atoi(val.str()));
+    }
+    else if (key.compare("DL") == 0 )
+    {
+      deathmatchMinutes = Deathmatch_clampMinutes(atoi(val.str()));
+    }
     else if (key.compare("SP") == 0 )
     {
       // a speed that is not one of ours refuses the string: setGameSpeedPercent would round it to a
@@ -1853,6 +2049,32 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
         DEBUG_LOG(("ParseAsciiStringToGameInfo - game speed %d is not one of ours, quitting\n", gameSpeedPercent));
         break;
       }
+    }
+    else if (key.compare("CO") == 0 )
+    {
+      coopKind = atoi(val.str());
+      if (coopKind != GameInfo::COOP_KIND_CAMPAIGN && coopKind != GameInfo::COOP_KIND_CHALLENGE)
+      {
+        optionsOk = FALSE;
+        DEBUG_LOG(("ParseAsciiStringToGameInfo - co-op kind %d is not one of ours, quitting\n", coopKind));
+        break;
+      }
+    }
+    else if (key.compare("CC") == 0 )
+    {
+      coopCampaign = val;
+    }
+    else if (key.compare("CM") == 0 )
+    {
+      coopMission = atoi(val.str());
+    }
+    else if (key.compare("CD") == 0 )
+    {
+      coopDifficulty = atoi(val.str());
+    }
+    else if (key.compare("CG") == 0 )
+    {
+      coopGeneral = atoi(val.str());
     }
     else if (key.compare("TB") == 0 )
     {
@@ -2226,7 +2448,19 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     game->setTechRespawn( techRespawn );
     game->setSupplyPileLimit( supplyPileLimit );
     game->setStartShrouded( startShrouded );
+    game->setDayNight( dayNight );
+    game->setExtremeAI( extremeAI );
+    game->setSupplyRegrow( supplyRegrow );
+    game->setDirectStrikeMixed( directStrikeMixed );
+    game->setAodLevel( aodLevel );
+    game->setKothTarget( kothTarget );
+    game->setKothMinutes( kothMinutes );
+    game->setDeathmatchTarget( deathmatchTarget );
+    game->setDeathmatchMinutes( deathmatchMinutes );
     game->setGameSpeedPercent( gameSpeedPercent != 0 ? gameSpeedPercent : game->getDefaultGameSpeedPercent() );
+    game->setCoop( coopKind, coopCampaign, coopMission, coopDifficulty, coopGeneral );
+    game->setCaptain( captain );
+    game->setSmallMap( smallMap );
 
 		return true;
 	}
@@ -2253,7 +2487,7 @@ void SkirmishGameInfo::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void SkirmishGameInfo::xfer( Xfer *xfer )
 {
-	const XferVersion currentVersion = 16;	// 5 adds m_peaceTime, 6 m_unitLimit, 7 m_proRules, 8 m_incomeSharing, 9 m_techRespawn, 10 m_supplyPileLimit, 11 each slot's AI personality, 12 each slot's handicap, 13 a 64-bit preorder mask, 14 each slot's AI rating, 15 that rating's "none" as AI_RATING_NONE instead of -1, 16 that rating on Elo
+	const XferVersion currentVersion = 24;	// 24 m_deathmatchTarget and m_deathmatchMinutes, 23 m_kothTarget and m_kothMinutes, 22 m_extremeAI, 21 m_unitLimit as Int (0 off, 1 auto, >1 fixed cap), 20 m_aodLevel, 19 m_supplyRegrow, 18 m_directStrikeMixed; 5 adds m_peaceTime, 6 m_unitLimit, 7 m_proRules, 8 m_incomeSharing, 9 m_techRespawn, 10 m_supplyPileLimit, 11 each slot's AI personality, 12 each slot's handicap, 13 a 64-bit preorder mask, 14 each slot's AI rating, 15 that rating's "none" as AI_RATING_NONE instead of -1, 16 that rating on Elo, 17 m_dayNight
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2410,13 +2644,20 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
     m_peaceTime = 0;
   }
 
-  if ( version >= 6 )
+  if ( version >= 21 )
   {
-    xfer->xferBool( &m_unitLimit );
+    xfer->xferInt( &m_unitLimit );
+  }
+  else if ( version >= 6 )
+  {
+    Bool legacyUnitLimit = ( m_unitLimit != 0 );
+    xfer->xferBool( &legacyUnitLimit );
+    if ( xfer->getXferMode() == XFER_LOAD )
+      m_unitLimit = legacyUnitLimit ? 1 : 0;
   }
   else if ( xfer->getXferMode() == XFER_LOAD )
   {
-    m_unitLimit = FALSE;
+    m_unitLimit = 0;
   }
 
   if ( version >= 7 )
@@ -2453,6 +2694,73 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
   else if ( xfer->getXferMode() == XFER_LOAD )
   {
     m_supplyPileLimit = 0;
+  }
+
+  if ( version >= 17 )
+  {
+    xfer->xferBool( &m_dayNight );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_dayNight = FALSE;
+  }
+
+  if ( version >= 18 )
+  {
+    xfer->xferBool( &m_directStrikeMixed );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_directStrikeMixed = FALSE;
+  }
+
+  if ( version >= 19 )
+  {
+    xfer->xferBool( &m_supplyRegrow );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_supplyRegrow = TRUE;
+  }
+
+  if ( version >= 20 )
+  {
+    xfer->xferInt( &m_aodLevel );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_aodLevel = AOD_LEVEL_EASY;
+  }
+
+  if ( version >= 22 )
+  {
+    xfer->xferBool( &m_extremeAI );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_extremeAI = TRUE;	// a save from before the box had its computers earning the bonus
+  }
+
+  if ( version >= 23 )
+  {
+    xfer->xferInt( &m_kothTarget );
+    xfer->xferInt( &m_kothMinutes );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_kothTarget = KOTH_TARGET_ROOM;
+    m_kothMinutes = KOTH_MINUTES_ROOM;
+  }
+
+  if ( version >= 24 )
+  {
+    xfer->xferInt( &m_deathmatchTarget );
+    xfer->xferInt( &m_deathmatchMinutes );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_deathmatchTarget = 0;
+    m_deathmatchMinutes = DEATHMATCH_MINUTES_ROOM;
   }
 
 }  // end xfer

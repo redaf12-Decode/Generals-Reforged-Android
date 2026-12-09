@@ -44,9 +44,11 @@
 #include "GameClient/Eva.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/PlaceEventTranslator.h"
+#include "GameClient/TouchControls.h"
 
-#include "GameClient/LaneHud.h"
-#include "GameClient/LaneWarEndScreen.h"
+#include "GameClient/DirectStrikeHud.h"
+#include "GameClient/DirectStrikeEndScreen.h"
+#include "GameClient/MatchClock.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 
@@ -76,6 +78,18 @@ static Bool getPlacementDrag( ICoord2D *start, ICoord2D *end )
 	ICoord2D mouse = TheMouse->getMouseStatus()->pos;
 
 	TheInGameUI->getPlacementPoints( start, NULL );
+
+	//
+	// Under the touch controls the press is the crosshair's own (TouchControls placeAtCrosshair) and the
+	// mouse is the finger on YERLEŞTİR, far off in the corner: read as a drag, it turned every structure
+	// to face that corner and threw away the heading the player had turned the ghost to.  The touch
+	// controls turn the ghost themselves (setPlacementAngle), so there is never a drag here.
+	//
+	if( TouchControls_enabled() )
+	{
+		*end = *start;
+		return FALSE;
+	}
 
 	Int x = mouse.x - start->x;
 	Int y = mouse.y - start->y;
@@ -139,8 +153,8 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 		}
 		if( type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP )
 		{
-			// a Lane War plot unit picked up by the press goes down where the button is let go
-			LaneHud_release( &msg->getArgument( 0 )->pixel );
+			// a Direct Strike plot unit picked up by the press goes down where the button is let go
+			DirectStrikeHud_release( &msg->getArgument( 0 )->pixel );
 			return DESTROY_MESSAGE;
 		}
 		if( type == GameMessage::MSG_RAW_MOUSE_LEFT_DRAG )
@@ -165,9 +179,9 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 		case GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK:
 		{
 			m_cellRightClickTaken = FALSE;
-			if( LaneWarEndScreen_press( &msg->getArgument(0)->pixel, TRUE )
-					|| LaneHud_press( &msg->getArgument(0)->pixel, TRUE )
-					|| TheInGameUI->handleSpectatorRackClick( &msg->getArgument(0)->pixel, FALSE )
+			if( DirectStrikeEndScreen_press( &msg->getArgument(0)->pixel, TRUE )
+					|| DirectStrikeHud_press( &msg->getArgument(0)->pixel, TRUE )
+					|| MatchClock_press( &msg->getArgument(0)->pixel )
 					|| TheInGameUI->handleHudCellClick( &msg->getArgument(0)->pixel, TRUE ) )
 			{
 				m_cellRightClickTaken = TRUE;
@@ -189,8 +203,8 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 			// the menus and the chat among them, took the wheel before it got here
 			if( TheInGameUI->handleAirliftWheel( &msg->getArgument( 0 )->pixel, msg->getArgument( 1 )->real ) )
 				return DESTROY_MESSAGE;
-			// over the spectator's rack the wheel turns the stat dial and never zooms
-			if( TheInGameUI->handleSpectatorRackWheel( &msg->getArgument( 0 )->pixel, msg->getArgument( 1 )->real ) )
+			// over the observer board it steps the picked stat and never zooms
+			if( TheInGameUI->handleConsoleWheel( &msg->getArgument( 0 )->pixel, msg->getArgument( 1 )->real ) )
 				return DESTROY_MESSAGE;
 			if( TheInGameUI->getPendingPlaceType() && TheInGameUI->isPlacementAnchored() &&
 					TheInGameUI->placesRow() )
@@ -222,9 +236,10 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 			// the production and superweapon cells lie over the world, not in a window: take a press on
 			// one before placement, and long before selection makes a move order of it.  Ctrl cancels
 			m_cellClickTaken = FALSE;
-			if( LaneWarEndScreen_press( &msg->getArgument(0)->pixel, FALSE )
-					|| LaneHud_press( &msg->getArgument(0)->pixel, FALSE )
-					|| TheInGameUI->handleSpectatorRackClick( &msg->getArgument(0)->pixel, TRUE )
+			if( TheInGameUI->handleOverlayClick( &msg->getArgument(0)->pixel )
+					|| DirectStrikeEndScreen_press( &msg->getArgument(0)->pixel, FALSE )
+					|| DirectStrikeHud_press( &msg->getArgument(0)->pixel, FALSE )
+					|| MatchClock_press( &msg->getArgument(0)->pixel )
 					|| TheInGameUI->handleHudCellClick( &msg->getArgument(0)->pixel, TheKeyboard->isCtrl() ) )
 			{
 				m_cellClickTaken = TRUE;

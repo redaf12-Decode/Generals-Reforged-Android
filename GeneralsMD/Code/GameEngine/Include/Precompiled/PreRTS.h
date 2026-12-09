@@ -114,9 +114,6 @@ class STLSpecialAlloc;
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#if !defined(__ANDROID__)
-#include <sys/timeb.h>          // glibc's: bionic has neither the header nor ftime, and nothing here uses it
-#endif
 #include <sys/types.h>
 #include <time.h>
 #include <wchar.h>

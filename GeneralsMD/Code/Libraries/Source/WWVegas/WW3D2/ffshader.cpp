@@ -259,6 +259,7 @@ bool CombinerShader_Generate(const CombinerDescription & description, CombinerSh
 		// Ordinary model looks now have native immutable draw state and a color-only cloak copy.
 		// SDL has no heights at t4; its ground keeps the vertex light.
 		supported.PixelPipeline.TerrainRelight = false;
+		supported.PixelPipeline.TerrainRelief = false;
 		return generate_combiners(supported, target, hlsl, true)
 			&& SDL3_Shader_Retarget(hlsl, false);
 	}
@@ -279,7 +280,10 @@ static bool generate_combiners(const CombinerDescription & description,
 	const unsigned fire = volumetric ? description.FireLook : FIRE_LOOK_NONE;
 	// The ground's sun per pixel, which needs WorldFromClip and the heights whether or not a shadow lands.
 	const bool relight = volumetric && description.PixelPipeline.TerrainRelight;
-	volumetric = volumetric && description.ShadowReceiving;
+	// The Ground Relief option over a draw whose stage 0 is the atlas (the 3-way tiles).
+	const bool relief = relight && description.PixelPipeline.TerrainRelief && description.StageCount > 0
+		&& description.Stages[0].TextureBound;
+	volumetric =volumetric && description.ShadowReceiving;
 	if (description.StageCount == 0 || description.StageCount > MAXIMUM_COMBINER_STAGES) {
 		return false;
 	}
@@ -318,6 +322,10 @@ static bool generate_combiners(const CombinerDescription & description,
 			snprintf(line, sizeof(line), "    texel = float4(1.0, 1.0, 1.0, 1.0);\n");
 		}
 		body += line;
+		// The Ground Relief option's ledges over the atlas's texel, as the two layer ground draws them.
+		if (stage == 0 && relief && source.TextureBound) {
+			body += "    texel = terrain_ledge(texel);\n";
+		}
 		// The paint, kept for the team glow's brightness: a later stage's texel is a detail or an
 		// environment map, not the house colour's pattern.
 		if (stage == 0 && description.TeamGlow) {
@@ -434,11 +442,17 @@ static bool generate_combiners(const CombinerDescription & description,
 			// Caster coverage has no scene resource; ordinary cosmetic looks share the
 			// Windows arithmetic and the native color-only copy at t8.
 			hlsl += sdl && effect == DRAW_EFFECT_CLOAK_SHADOW ? CLOAK_SHADOW_SAMPLING : DRAW_EFFECT_SAMPLING;
+			if (effect == DRAW_EFFECT_DISSOLVE || effect == DRAW_EFFECT_DISSOLVE_CLIP) {
+				hlsl += DISSOLVE_SAMPLING;
+			}
 		}
 		if (fire != FIRE_LOOK_NONE) {
 			hlsl += FIRE_LOOK_SAMPLING;
 		}
-		if (relight) {
+		if (relief) {
+			hlsl += TERRAIN_RELIEF_SAMPLING;
+		}
+		else if (relight) {
 			hlsl += TERRAIN_RELIGHT_SAMPLING;
 		}
 	}
@@ -486,7 +500,10 @@ static bool generate_combiners(const CombinerDescription & description,
 	hlsl +=
 		"{\n"
 		"    float4 texel;\n";
-	if (relight) {
+	if (relief) {
+		hlsl += TERRAIN_RELIEF_APPLY_ONE_LAYER;
+	}
+	else if (relight) {
 		hlsl += TERRAIN_RELIGHT_APPLY;
 	}
 	hlsl += "    float4 current = input.Diffuse;\n";
@@ -552,7 +569,9 @@ static bool generate_combiners(const CombinerDescription & description,
 		"    current = effect_emp(current, input.Position);\n",
 		"    current = effect_cloak(current, input.Position);\n",
 		"    current = effect_revealed(current, input.Position);\n",
-		"    current = effect_cloak_shadow(current, input.Position);\n"
+		"    current = effect_cloak_shadow(current, input.Position);\n",
+		"    current = effect_dissolve(current, input.Position, 1.0);\n",
+		"    current = effect_dissolve(current, input.Position, 0.0);\n"
 	};
 	hlsl += effect_calls[effect];
 
@@ -605,12 +624,13 @@ bool CombinerShader_Append_Pixel_Pipeline(const PixelPipelineDescription & pipel
 std::string CombinerShader_Pipeline_Key(const PixelPipelineDescription & pipeline)
 {
 	char field[32];
-	snprintf(field, sizeof(field), ":A%u,%lu,F%u%s%s",
+	snprintf(field, sizeof(field), ":A%u,%lu,F%u%s%s%s",
 		pipeline.AlphaTestEnabled ? 1u : 0u,
 		pipeline.AlphaTestEnabled ? pipeline.AlphaFunction : 0ul,
 		pipeline.FogEnabled ? 1u : 0u,
 		alpha_to_coverage(pipeline) ? ",C" : "",
-		pipeline.TerrainRelight ? ",T" : "");
+		pipeline.TerrainRelight ? ",T" : "",
+		pipeline.TerrainRelight && pipeline.TerrainRelief ? ",N" : "");
 	return field;
 }
 

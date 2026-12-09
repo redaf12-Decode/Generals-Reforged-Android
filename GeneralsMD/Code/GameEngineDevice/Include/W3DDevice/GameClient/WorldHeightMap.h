@@ -249,6 +249,10 @@ public:  // height map info.
 public:  // tile and texture info.	
 	void setTextureLOD(Int lod);	///< set maximum lod level sent to the hardware.
 	TextureClass *getTerrainTexture(void);  //< generates if needed and returns the terrain texture
+	/// the Ground Relief option's relief of the terrain texture (TerrainTextureClass::buildRelief)
+	Bool buildTerrainRelief(std::vector<UnsignedByte> &relief, Int &width, Int &height);
+	/// and the ledges it draws the cliffs as, one texel a height sample (TerrainLedges in TerrainRelief.h)
+	Bool buildTerrainLedges(std::vector<UnsignedInt> &ledges, Int &width, Int &height);
 	TextureClass *getAlphaTerrainTexture(void); //< generates if needed and returns alpha terrain texture
 	TextureClass *getEdgeTerrainTexture(void); //< generates if needed and returns blend edge texture
 	/// UV mapping data for a cell to map into the terrain texture.  Returns true if the textures had to be stretched for cliffs.
@@ -282,6 +286,8 @@ public:  // tile and texture info.
 	void getAlphaUVData(Int xIndex, Int yIndex, float U[4], float V[4], UnsignedByte alpha[4], Bool *flip, Bool fullTile);
 	void getTerrainColorAt(Real x, Real y, RGBColor *pColor);
 	AsciiString getTerrainNameAt(Real x, Real y);
+	/// one flag a sample (m_dataSize of them): getTerrainNameAt's TerrainType there restricts construction
+	void getConstructionRestrictions(std::vector<UnsignedByte> &cells);
 	Bool isCliffMappedTexture(Int xIndex, Int yIndex);
 
 

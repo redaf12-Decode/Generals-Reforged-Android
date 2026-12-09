@@ -61,6 +61,7 @@
 #include "Common/Debug.h"
 #include "Common/EarlyCommandLine.h"
 #include "Common/EarlyOptions.h"
+#include "Common/Errors.h"
 #include "Common/MessageBoxFlags.h"
 #include "Common/ExecutableDirectory.h"
 #include "Platform/BreakIntoDebugger.h"
@@ -783,6 +784,14 @@ void DebugCrash(const char *format, ...)
 */
 void DebugShutdown()
 {
+#if defined(_WIN32) && defined(_DEBUG)
+	/* The CRT's leak dump runs after the atexit table and the static destructors, and every line of it
+		 came here: into DebugLog through the critical section WinMain's statics had already destroyed,
+		 then a stack dump that set the symbol handler up again after its own teardown.  A Debug run
+		 died on the way out with 0xC0000005 and no log.  Past this point the CRT reports as it would
+		 with no hook, to the debugger's output. */
+	_CrtSetReportHook2(_CRT_RPTHOOK_REMOVE, unattendedCrtReport);
+#endif
 #ifdef DEBUG_LOGGING
 	if (theLogFile)
 	{
@@ -924,6 +933,19 @@ double SimpleProfiler::getAverageTime()
 
 	static FILE *theReleaseCrashLogFile = NULL;
 
+	const char * volatile TheReleaseCrashDrawingWindow = NULL;
+
+	/// "" when no window was drawing, else the line naming it; no heap, the crash may be the heap's
+	static const char *releaseCrashDrawingLine(void)
+	{
+		static char line[300];
+		line[0] = 0;
+		const char *drawing = TheReleaseCrashDrawingWindow;
+		if (drawing != NULL)
+			snprintf(line, sizeof(line), "Drawing window: %s\n", drawing[0] ? drawing : "(unnamed)");
+		return line;
+	}
+
 	/* Everything the crash file gets goes into DebugLogFile.txt as well.  The crash file lives under
 		 Documents and is opened through an ANSI path in a MAX_PATH buffer, so a redirected or non-ASCII
 		 Documents folder loses it, and two players on v2.0.0 sent reports with the "Technical
@@ -987,8 +1009,8 @@ double SimpleProfiler::getAverageTime()
 #ifdef DEBUG_LOGGING
 		if (theLogFile)
 		{
-			fprintf(theLogFile, "\nRelease Crash at %s; Reason %s\n\nLast error:\n%s\n\nCurrent stack:\n",
-				getCurrentTimeString(), reason, g_LastErrorDump.str());
+			fprintf(theLogFile, "\nRelease Crash at %s; Reason %s\n%s\nLast error:\n%s\n\nCurrent stack:\n",
+				getCurrentTimeString(), reason, releaseCrashDrawingLine(), g_LastErrorDump.str());
 			fflush(theLogFile);
 		}
 #endif
@@ -1061,7 +1083,7 @@ void ReleaseCrash(const char *reason)
 		// moved aside it is gone, and the file next to this one is not the crash before it.
 		if (hadPreviousCrashLog && rotated != 0)
 			fprintf(theReleaseCrashLogFile, "(the previous crash report could not be rotated aside; %s is older than it looks)\n", prevbuf);
-		fprintf(theReleaseCrashLogFile, "\nLast error:\n%s\n\nCurrent stack:\n", g_LastErrorDump.str());
+		fprintf(theReleaseCrashLogFile, "%s\nLast error:\n%s\n\nCurrent stack:\n", releaseCrashDrawingLine(), g_LastErrorDump.str());
 		// The stack walk below can fault, and the reason and the registers above it must survive that.
 		fflush(theReleaseCrashLogFile);
 	}
@@ -1101,14 +1123,39 @@ void ReleaseCrash(const char *reason)
 // The 2003 text sent the player to forums at generals.ea.com that no longer exist, and never said
 // that a report had just been written or where. Name the file instead, and the reason: a modded INI
 // file that stops the game at startup is named there, file and line, and is the player's to fix.
-	char buff[ 4096 ];
 	Int reasonLength = reason ? (Int)strlen(reason) : 0;
 	while( reasonLength > 0 && (reason[reasonLength - 1] == '\n' || reason[reasonLength - 1] == '\r') )
 		--reasonLength;	// an INI reason ends in a newline
-	_snprintf(buff, ARRAY_SIZE(buff), "You have encountered a serious error and the game has to close.\n\n%.*s%sA crash report was written to:\n%s\n\nPlease include that file when you report the problem.",
-		reasonLength, reasonLength ? reason : "", reasonLength ? "\n\n" : "", curbuf);
-	buff[ARRAY_SIZE(buff) - 1] = 0;
-	::MessageBox(NULL, buff, "Technical Difficulties...", MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
+	// Each piece in its own code page: a reason may carry a translated line as UTF-8 (the graphics
+	// device's removal does) and goes as ANSI when it is not valid UTF-8; the crash file's path is the
+	// user data folder in the ANSI code page, which a Turkish user name makes invalid UTF-8.
+	WCHAR wide[ 4096 ];
+	Int used = 0;
+	auto append = [&]( const char *text, Int length, UINT codePage )
+	{
+		const Int room = (Int)ARRAY_SIZE(wide) - 1 - used;
+		if( length <= 0 || room <= 0 )
+			return;
+		Int written = ::MultiByteToWideChar( codePage, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0, text, length, wide + used, room );
+		if( written <= 0 && codePage == CP_UTF8 )
+			written = ::MultiByteToWideChar( CP_ACP, 0, text, length, wide + used, room );
+		if( written > 0 )
+			used += written;
+	};
+	static const char head[] = "You have encountered a serious error and the game has to close.\n\n";
+	static const char reportLine[] = "A crash report was written to:\n";
+	static const char tail[] = "\n\nPlease include that file when you report the problem.";
+	append( head, (Int)strlen(head), CP_ACP );
+	if( reasonLength > 0 )
+	{
+		append( reason, reasonLength, CP_UTF8 );
+		append( "\n\n", 2, CP_ACP );
+	}
+	append( reportLine, (Int)strlen(reportLine), CP_ACP );
+	append( curbuf, (Int)strlen(curbuf), CP_ACP );
+	append( tail, (Int)strlen(tail), CP_ACP );
+	wide[ used ] = 0;
+	::MessageBoxW(NULL, wide, L"Technical Difficulties...", MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
 
 
 #endif
@@ -1287,6 +1334,141 @@ void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 		theReleaseCrashLogFile = NULL;
 	}
 	FileWriteQueue::flushAll();
+
+	_exit(1);
+}
+
+int FormatSystemMemoryStatus(char *buf, int cap)
+{
+	if (buf == NULL || cap <= 0)
+		return 0;
+	buf[0] = '\0';
+#if defined(_WIN32)
+	MEMORYSTATUSEX ms;
+	memset(&ms, 0, sizeof(ms));
+	ms.dwLength = sizeof(ms);
+	if (!::GlobalMemoryStatusEx(&ms))
+		return 0;
+	const unsigned long long mb = 1024ULL * 1024ULL;
+	const int n = snprintf(buf, (size_t)cap,
+		"memory load %lu%%, avail phys %llu/%llu MB, avail page file %llu/%llu MB",
+		(unsigned long)ms.dwMemoryLoad,
+		(unsigned long long)(ms.ullAvailPhys / mb),
+		(unsigned long long)(ms.ullTotalPhys / mb),
+		(unsigned long long)(ms.ullAvailPageFile / mb),
+		(unsigned long long)(ms.ullTotalPageFile / mb));
+	if (n <= 0)
+	{
+		buf[0] = '\0';
+		return 0;
+	}
+	return (n < cap) ? n : (cap - 1);
+#else
+	return 0;
+#endif
+}
+
+void ReleaseCrashOutOfMemory(const char *where)
+{
+	// Stack buffers only: the engine allocator just failed with ERROR_OUT_OF_MEMORY, so calling
+	// AsciiString, UnicodeString or TheGameText here can throw again and abort before logging.
+	const char *site = (where != NULL && where[0] != '\0') ? where : "unknown";
+	char memLine[ 256 ];
+	const int haveMem = FormatSystemMemoryStatus(memLine, (int)sizeof(memLine));
+	if (haveMem > 0)
+	{
+		DEBUG_LOG(("OUT OF MEMORY (%s): %s\n", site, memLine));
+	}
+	else
+	{
+		DEBUG_LOG(("OUT OF MEMORY (%s): system memory status unavailable\n", site));
+	}
+
+	char reason[ 512 ];
+	if (haveMem > 0)
+	{
+		snprintf(reason, sizeof(reason),
+			"Out of memory (ErrorCode 0x%08x) in %s (%s). "
+			"Close other programs or increase the Windows page file.",
+			(UnsignedInt)ERROR_OUT_OF_MEMORY, site, memLine);
+	}
+	else
+	{
+		snprintf(reason, sizeof(reason),
+			"Out of memory (ErrorCode 0x%08x) in %s. "
+			"Close other programs or increase the Windows page file.",
+			(UnsignedInt)ERROR_OUT_OF_MEMORY, site);
+	}
+
+	FileWriteQueue::flushAll();
+#ifdef DEBUG_LOGGING
+	if (theLogQueue != NULL)
+		theLogQueue->fileLock.lock();
+#endif
+	releaseCrashToLog(reason);
+	hideFullScreenWindowForMessage();
+
+	if (TheGlobalData != NULL)
+	{
+		char prevbuf[ _MAX_PATH ];
+		char curbuf[ _MAX_PATH ];
+		strlcpy(prevbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(prevbuf));
+		strlcat(prevbuf, RELEASECRASH_FILE_NAME_PREV, ARRAY_SIZE(prevbuf));
+		strlcpy(curbuf, TheGlobalData->getPath_UserData().str(), ARRAY_SIZE(curbuf));
+		strlcat(curbuf, RELEASECRASH_FILE_NAME, ARRAY_SIZE(curbuf));
+
+		zh_remove(prevbuf);
+		FILE *existingCrashLog = zh_fopen(curbuf, "r");
+		const bool hadPreviousCrashLog = (existingCrashLog != NULL);
+		if (existingCrashLog != NULL)
+			fclose(existingCrashLog);
+		const int rotated = zh_rename(curbuf, prevbuf);
+
+		theReleaseCrashLogFile = zh_fopen(curbuf, "w");
+		if (theReleaseCrashLogFile)
+		{
+			fprintf(theReleaseCrashLogFile, "Release Crash at %s; Reason %s\n", getCurrentTimeString(), reason);
+			if (hadPreviousCrashLog && rotated != 0)
+				fprintf(theReleaseCrashLogFile, "(the previous crash report could not be rotated aside; %s is older than it looks)\n", prevbuf);
+			fprintf(theReleaseCrashLogFile, "%s\nLast error:\n%s\n\nCurrent stack:\n", releaseCrashDrawingLine(), g_LastErrorDump.str());
+			fflush(theReleaseCrashLogFile);
+		}
+		else
+		{
+			DEBUG_LOG(("ReleaseCrashOutOfMemory - could not write %s\n", curbuf));
+		}
+		releaseCrashStackOutput();
+		if (theReleaseCrashLogFile)
+		{
+			fflush(theReleaseCrashLogFile);
+			fclose(theReleaseCrashLogFile);
+			theReleaseCrashLogFile = NULL;
+		}
+	}
+	FileWriteQueue::flushAll();
+
+	if (!isUnattendedRun())
+	{
+		char text[ 1024 ];
+		if (haveMem > 0)
+		{
+			snprintf(text, sizeof(text),
+				"The game ran out of memory and had to close.\n\n"
+				"Close other programs or increase the Windows page file, then start the game again.\n\n"
+				"(%s)", memLine);
+		}
+		else
+		{
+			snprintf(text, sizeof(text),
+				"The game ran out of memory and had to close.\n\n"
+				"Close other programs or increase the Windows page file, then start the game again.");
+		}
+#if defined(_WIN32)
+		::MessageBoxA(NULL, text, "Out of Memory", MB_OK | MB_SYSTEMMODAL | MB_ICONERROR);
+#else
+		MessageBoxWrapper(text, "Out of Memory", MSGBOX_OK | MSGBOX_ICONERROR | MSGBOX_TASKMODAL);
+#endif
+	}
 
 	_exit(1);
 }

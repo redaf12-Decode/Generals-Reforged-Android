@@ -36,21 +36,33 @@ JITTER = 20
 SPREADS = (32, 37)
 
 
-def layout(seed: int) -> tuple:
+# A formation is a square block centred on the spot, so 32 men (6 columns) reach 80 to 90 off it, and
+# the bottom row of the west block lands on the cliff cell (900,921) from seed 1's spot (948,841),
+# while cliffs also sit near (860,698) and (990,915). An army that wide takes the narrowest spread
+# and a fixed west spot between them; smaller armies keep the old spot, so
+# the numbers of every duel that ran before are unchanged.
+WIDE_ARMY = 32
+WIDE_WEST = (930, 810)
+
+
+def layout(seed: int, men: int = 0) -> tuple:
     """The seed's left spot, right spot and formation spread, the same in both orientations."""
     rng = random.Random(seed)
     shift = lambda at: (at[0] + rng.randint(-JITTER, JITTER), at[1] + rng.randint(-JITTER, JITTER))
-    return shift(LEFT_AT), shift(RIGHT_AT), rng.randint(*SPREADS)
+    west, east, spread = shift(LEFT_AT), shift(RIGHT_AT), rng.randint(*SPREADS)
+    if men >= WIDE_ARMY:
+        west, spread = WIDE_WEST, SPREADS[0]
+    return west, east, spread
 
-# the direct-fire ground core each side builds most of
-UNITS = {
+# the direct-fire ground core each side builds most of, at EA's price of one spawned man
+UNITS = siege.per_man({
     "AmericaTankCrusader": 900, "AmericaTankPaladin": 1100, "AmericaVehicleHumvee": 700,
     "AmericaInfantryRanger": 225, "AmericaInfantryMissileDefender": 300,
     "ChinaTankBattleMaster": 800, "ChinaTankOverlord": 2000, "ChinaTankGattling": 800, "ChinaTankDragon": 800,
     "ChinaInfantryRedguard": 300, "ChinaInfantryTankHunter": 300,
     "GLATankScorpion": 600, "GLATankMarauder": 800, "GLAVehicleTechnical": 500, "GLAInfantryRebel": 150,
     "GLAInfantryTunnelDefender": 300, "GLAVehicleQuadCannon": 800, "GLAVehicleRocketBuggy": 900,
-}
+})
 
 
 def count(unit: str, budget: int) -> int:
@@ -58,7 +70,7 @@ def count(unit: str, budget: int) -> int:
 
 
 def run_one(exe: str, tag: str, index: int, left: str, right: str, budget: int, swapped: bool, seed: int) -> dict:
-    west, east, spread = layout(seed)
+    west, east, spread = layout(seed, max(count(left, budget), count(right, budget)))
     left_at, right_at = (east, west) if swapped else (west, east)
     name = "dl%s%04d" % (tag, index)
     lines = [

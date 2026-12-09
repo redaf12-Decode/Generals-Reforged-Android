@@ -240,6 +240,62 @@ inline Int ScoreScreen_bandCount( const std::vector< ScoreTeam > &teams )
 	return ScoreScreen_banded( teams ) ? (Int)teams.size() : 0;
 }
 
+/** Each name's count so far in the order given, 1 at its first: a seat whose name a seat before it had
+	* reads "Hard AI (2)", the score screen in standings order and the watcher's Tab screen in its own. */
+template< class Name >
+inline std::vector< Int > ScoreScreen_nameRepeats( const std::vector< Name > &names )
+{
+	std::vector< Int > repeat( names.size(), 1 );
+	for( size_t each = 0; each < names.size(); each++ )
+		for( size_t before = 0; before < each; before++ )
+			if( names[ before ] == names[ each ] )
+				repeat[ each ]++;
+	return repeat;
+}
+
+/** The string key of an army's short name, the online card's ("GLA Stealth" for the GLA Stealth General),
+	* or NULL for an army that has none (a plain side is short already).  A phone fits an army's name to
+	* this before it abbreviates a word, so "GLA Stealth" stands where "GLA Stlth General" did. */
+inline const char *ScoreScreen_armyShortKey( const char *playerTemplate )
+{
+	static const char *const NAMES[][ 2 ] =
+	{
+		{ "FactionAmericaSuperWeaponGeneral", "GUI:OnlineCardArmyUsaSuper" },
+		{ "FactionAmericaLaserGeneral", "GUI:OnlineCardArmyUsaLaser" },
+		{ "FactionAmericaAirForceGeneral", "GUI:OnlineCardArmyUsaAir" },
+		{ "FactionChinaTankGeneral", "GUI:OnlineCardArmyChinaTank" },
+		{ "FactionChinaInfantryGeneral", "GUI:OnlineCardArmyChinaInf" },
+		{ "FactionChinaNukeGeneral", "GUI:OnlineCardArmyChinaNuke" },
+		{ "FactionGLAToxinGeneral", "GUI:OnlineCardArmyGlaToxin" },
+		{ "FactionGLADemolitionGeneral", "GUI:OnlineCardArmyGlaDemo" },
+		{ "FactionGLAStealthGeneral", "GUI:OnlineCardArmyGlaStealth" },
+	};
+	if( playerTemplate == NULL )
+		return NULL;
+	for( size_t each = 0; each < sizeof( NAMES ) / sizeof( NAMES[ 0 ] ); each++ )
+		if( std::string( NAMES[ each ][ 0 ] ) == playerTemplate )
+			return NAMES[ each ][ 1 ];
+	return NULL;
+}
+
+/** A phone's figure under its column head: the head stands right-aligned at headRight, and a figure
+	* narrower than it stands centred under it; one as wide or wider keeps the head's right edge.  Returns
+	* the figure's right edge. */
+inline Int ScoreScreen_centredRight( Int headRight, Int headWidth, Int valueWidth )
+{
+	return headRight - max( headWidth - valueWidth, 0 ) / 2;
+}
+
+/** The columns a teamless list of seats takes on a phone's sheet (the watcher's Tab screen in a 1v1 or a
+	* free for all): one while rowsFit rows hold them all, so a 1v1's two seats are two wide rows with room for
+	* their figures rather than two cards in a blank sheet's middle; more past that, never more than seats.
+	* The seats then run down each column in turn, ceil( seats / columns ) a column. */
+inline Int ScoreScreen_freeForAllColumns( Int seats, Int rowsFit )
+{
+	const Int fit = max( rowsFit, 1 );
+	return max( min( seats, 1 ), ( seats + fit - 1 ) / fit );
+}
+
 /** The number each team is called by, from 1, the score screen's and the load board's "Team N".
 	* sharedLobbyTeam[ t ] is the lobby team every member of team t shares, -1 where they share none
 	* or have none; firstSlot[ t ] the lowest lobby seat in team t.  The teams are taken in seat order,
@@ -364,5 +420,53 @@ inline std::vector< Int > ScoreScreen_incomePerMinute( const std::vector< Unsign
 	}
 	return income;
 }
+
+/** The income beside the money on the command bar (the IncomeReadout option), counted the way the
+	* chart above counts it: one player's money earned so far, read once a second, the last half minute
+	* kept, the rate over it per `unitFrames`.  A span shorter than the half minute is shared over the
+	* whole of it, so the first truck of a match reads as a trickle and not a fortune.  A reading older
+	* than the last one (a new match) starts the count again. */
+struct IncomeReadings
+{
+	enum { WINDOW_SECONDS = 30, MOST = WINDOW_SECONDS + 1 };
+
+	UnsignedInt frame[ MOST ];
+	Int earned[ MOST ];
+	Int count;
+
+	IncomeReadings() : count( 0 ) {}
+
+	void clear( void ) { count = 0; }
+
+	void sample( UnsignedInt now, Int total, UnsignedInt framesPerSecond )
+	{
+		if( count > 0 && now < frame[ count - 1 ] )
+			count = 0;
+		if( count > 0 && now - frame[ count - 1 ] < framesPerSecond )
+			return;
+		if( count == MOST )
+		{
+			for( Int each = 1; each < MOST; each++ )
+			{
+				frame[ each - 1 ] = frame[ each ];
+				earned[ each - 1 ] = earned[ each ];
+			}
+		}
+		else
+			count++;
+		frame[ count - 1 ] = now;
+		earned[ count - 1 ] = total;
+	}
+
+	Int rate( UnsignedInt unitFrames, UnsignedInt framesPerSecond ) const
+	{
+		if( count < 2 )
+			return 0;
+		const UnsignedInt held = frame[ count - 1 ] - frame[ 0 ];
+		const UnsignedInt span = max( held, (UnsignedInt)WINDOW_SECONDS * framesPerSecond );
+		const Int came = max( earned[ count - 1 ] - earned[ 0 ], 0 );
+		return (Int)( ( (Int64)came * unitFrames + span / 2 ) / span );
+	}
+};
 
 #endif // _SCORESCREENLAYOUT_H_

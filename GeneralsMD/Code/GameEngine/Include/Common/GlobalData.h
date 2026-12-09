@@ -97,8 +97,8 @@ enum TextLanguageType
 };
 
 /** The LightingStyle option.  Classic draws a map's lights as the map gives them; Reforged takes
-	* the same lights and moves weight from the flat ambient and the fill lights to the sun, warms the
-	* sun and cools the ambient (reforgeLighting), deepens the sun's shadow to match, and grades the
+	* the same lights and moves weight from the flat ambient and the fill lights to the sun, cools the
+	* ambient (reforgeLighting), deepens the sun's shadow to match, and grades the
 	* Direct3D 11 picture.  Client only: nothing in GameLogic reads a light. */
 enum LightingStyleType
 {
@@ -123,6 +123,33 @@ enum
 	AIKNOB_FOREIGN_TECH	= 512,	///< no other side's tech tree: a foreign dozer or Command Center is left as before, and nothing goes after one (ForeignTech 0)
 	AIKNOB_SECOND_BASE	= 1024,	///< a base away from home is a war factory on the rung's timer, as before it was a Command Center founded once home is full
 	AIKNOB_KILL_ZONES		= 2048,	///< no loss map, no hold on attacks that do not beat the known guns, no regrouping instead of a lone hunt, the enemy's defences not in the pressure, as before them
+	AIKNOB_PRESSURE			= 4096,	///< no spare guards sent from home, the gun hold a flat 180 game seconds and the smallest attack rising past Hard, as before 2026-11-23
+	AIKNOB_TEAM_PLAY		= 8192,	///< a Normal seat neither joins an ally's attack nor sends its home units into an ally's hit base, as before 2026-11-27
+	AIKNOB_DEAR_PULL		= 16384,	///< a hurt unit at rank 0 fights on however dear it was, as before 2026-11-27
+	AIKNOB_HOME_STRETCH	= 32768,	///< a plan entry moved off an unsafe spot looks inside the base only, never on the stretched edge behind it, as before 2026-11-27
+	AIKNOB_IDENTITY			= 65536,	///< no general's own moves (AIIdentity.h): every general plays the shared AI, as before 2026-11-27
+	AIKNOB_MENDERS			= 131072,	///< a hurt unit pulled out is sent to a repair or heal dock only, never into a heal aura or a tunnel, as before 2026-11-27
+	AIKNOB_BIB_GAP			= 262144,	///< the AI's three-cell building margin counted twice on the other building's short side, EA's sum, as before 2026-11-27
+	AIKNOB_DEAR_STAY		= 524288,	///< a hurt dear unit is pulled out of a fight its team is winning too, as before 2026-11-27
+	AIKNOB_ROUTE_HOME		= 1048576,	///< a hurt unit pulled out to a dock or tunnel walks there straight, through what the map shows, as before 2026-11-27
+	AIKNOB_ROCKVEE			= 2097152,	///< a transport kites at its own gun's reach, and riders board in the order they were found, as before 2026-11-27
+	AIKNOB_SCOUTING			= 4194304,	///< scouts walk the start positions only, reveal powers wait for the scripts, and an enemy's shape is read through the fog, as before 2026-11-27
+	AIKNOB_POWER_HOLD		= 8388608,	///< a ready strike fires at once on whatever it finds, as before 2026-11-27
+	AIKNOB_HARASS				= 16777216,	///< only the Raider raids, and its raiders never withdraw, as before 2026-11-27
+	AIKNOB_GARRISON			= 33554432,	///< no unit is sent to clear an enemy-held building, as before 2026-11-27
+	AIKNOB_ATTENTION		= 67108864,	///< no attention budget: the micro looks at every unit on every turn, as before 2026-11-27
+	AIKNOB_FLANK				= 134217728,	///< a wave walks its authored road however gunned, as before 2026-11-27
+	AIKNOB_SIEGE_LEAD		= 268435456,	///< a siege gun out with a wave walks SHELL_WALK for a defence at every rating, as before 2026-11-27
+	AIKNOB_PLANS				= 536870912,	///< a Random seat draws any of thirteen personalities alike, as before 2026-11-27
+	AIKNOB_AMBUSH				= 1073741824,	///< no ambush tunnel, and the raiders never wait in the network, as before 2026-11-27; the last bit an Int mask holds
+};
+
+/** ... and the knobs past the first mask's 31 bits, in m_aiKnobsOffMask2, by the same -aiknobsoff names. */
+enum AIKnobsOff2
+{
+	AIKNOB2_BROKE_CENTER	= 1,	///< a broke seat with a supply center asked for rebuilds its other buildings first, as before 2026-11-27
+	AIKNOB2_BUILDERS			= 2,	///< no builder escort or flight, no builder floor, no repairs, no Command Center rebuild or backup, as before 2026-11-29
+	AIKNOB2_PLACEMENT_WAIT	= 4,	///< a home search that found no room is asked again on the next pass, as before 2026-12-07
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -210,7 +237,8 @@ public:
 	Bool m_noDynamicLODOverride;	// "-noDynamicLOD": off for this run, whatever the static preset or Options.ini set
 	Bool m_enableStaticLOD;
 	Int m_terrainLODTargetTimeMS;
-	Bool m_useAlternateMouse;			///< EA's Alternate Mouse Setup, Options.ini UseAlternateMouse: Classic only, Reforged never reads it (client only)
+	Bool m_useAlternateMouse;			///< EA's Alternate Mouse Setup under the Classic mouse, Options.ini UseAlternateMouse, off by default (client only)
+	Bool m_useAlternateMouseReforged;	///< the same box under the Reforged mouse, Options.ini UseAlternateMouseReforged, on by default (client only)
 	Bool m_clientRetaliationModeEnabled;
 	Bool m_doubleClickAttackMove;
 	Bool m_rightMouseAlwaysScrolls;
@@ -236,7 +264,7 @@ public:
 	Int m_waterReflectionDetail; // 0 = Low, 1 = High planar resolution
 	Int m_cloudStyle;					// "CloudStyle": 0 = Classic (default), 1 = Volumetric (when supported)
 	Bool m_explosionDebrisTrails;	// "DebrisTrails": blasts throw smoke-trailing fragments and burning shrapnel
-	Int m_shadowQuality;				// "ShadowQuality": the sun's depth map at 1024, 2048 or 4096 texels a side (Direct3D 11)
+	Int m_shadowQuality;				// "ShadowQuality": the sun's depth map at 1024, 2048 or 4096 texels a side, or 4096 and ray traced (Direct3D 11)
 	Int m_graphicsQuality;			// "GraphicsQuality": where the options menu's Performance / Quality slider stands; Custom takes the particle ring from the preset at or below it
 	Bool m_classicGraphics;				// "ClassicGraphics": the game's own art, tile, shadows and picture; read at startup
 	Bool m_detailedModels;				// "DetailedModels": the rebuilt models' archives mount under the Reforged look; read at startup by Win32BIGFileSystem, not from here
@@ -247,6 +275,7 @@ public:
 	Bool m_vertexTerrainSun;			// "-vertexTerrainSun": the ground keeps EA's per-vertex sun on Direct3D 11 too, the before half of a picture
 	Bool m_noTerrainSubdivide;		// "-noTerrainSubdivide": the ground keeps EA's two triangles a cell on Direct3D 11 too, the before half of a picture
 	Bool m_shadowMapOldCasters;		// "-shadowmapoldcasters": every caster through the mesh renderer, none instanced
+	Bool m_rtShadows;							// "-rtShadows": the sun's shadows traced on Direct3D 11, one ray a pixel, in place of the map
 	Bool m_shadowMapOnly;					// "-shadowmaponly": the map's shadows with the stencil volumes' own darkening off
 	Real m_shadowMapPenumbra;			// "-shadowtune": penumbra per world unit of gap under the caster, 0 for the built-in
 	Real m_shadowMapSkyFill;			// how much of a wide shadow the sky fills back in
@@ -254,7 +283,7 @@ public:
 	Bool m_contactShadows;					// "ContactShadows": the soft patch under a structure's footprint
 	Real m_shadowMapWidest;				// how far the filter may open, in texels
 	Bool m_particleGroundBounce;	// "-particlebounce": terrain collision on for every particle system
-	Real m_smokeThickness;				// "-smoke": how much longer and thicker every smoke system runs, 0 for shipped behaviour
+	Real m_smokeThickness;				// "-smoke": how much longer and thicker every smoke system runs, 0 for shipped behaviour, below 0 the Smoke option's Off
 	Int  m_particleCapOverride;		// "-particlecap": stand in for the options slider's MaxParticleCount, 0 to use it
 	Int  m_gpuParticleCapacity;		// spawn-record slots in the Direct3D 11 particle ring, the detail preset's GpuParticleCapacity; 0 keeps every particle on the CPU
 	Int  m_gpuParticleCapacityOverride;	// "-gpuparticles": stand in for the preset's ring for one run, -1 to use it
@@ -389,14 +418,20 @@ public:
 	Bool m_showObjectHealth;			///< debug display object health
 	Int m_healthBarMode;					///< HealthBarModeType: which units wear a bar at all
 	Int m_healthBarColors;				///< 0 the green-to-red health ramp, 1 the owner's player colour (client only)
-	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _SIDEBAR, _RETAIL or _PLAIN (OptionsCatalog.h, client only)
+	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _SIDEBAR, _RETAIL or _GRID (OptionsCatalog.h, client only)
 	Int m_hudWidth;								///< "HudWidth": HUD_WIDTH_FULL, _21_9 or _16_9, the interface's centred area (client only)
-	Int m_hotkeyScheme;						///< HOTKEY_SCHEME_CLASSIC or _RED_ALERT, set from m_hudLayout (hotkeySchemeForHudLayout, client only)
+	Int m_hotkeyScheme;						///< HOTKEY_SCHEME_CLASSIC, _RED_ALERT or _GRID, set from m_hudLayout and m_gridKeys (hotkeySchemeFor, client only)
+	Bool m_gridKeys;							///< "GridKeys": command buttons pressed by where they stand (OptionsCatalog.cpp, client only)
 	Int m_mouseStyle;							///< MOUSE_STYLE_CLASSIC or MOUSE_STYLE_REFORGED, set by -mouse only (client only, never GameLogic)
 	Bool isClassicMouse() const { return m_mouseStyle == MOUSE_STYLE_CLASSIC; }
-	/// which button gives a click on the ground its order.  Reforged mouse: the right.  Classic: the left,
-	/// as 1.04 shipped, or the right under EA's Alternate Mouse Setup, where the left only selects
-	Bool leftButtonOrders() const { return isClassicMouse() && !m_useAlternateMouse; }
+	Bool m_touchControls;					///< the twin-thumb touch controls (TouchControls.h): -touch only (client only)
+	/// EA's Alternate Mouse Setup for the mouse of this run: each mouse keeps its own box, so Classic's
+	/// default (off, the left orders, as 1.04 shipped) and Reforged's (on, the right orders) never move
+	/// each other
+	Bool alternateMouse() const { return isClassicMouse() ? m_useAlternateMouse : m_useAlternateMouseReforged; }
+	/// which button gives a click on the ground its order: the right under the Alternate Mouse Setup,
+	/// where the left only selects, and the left without it
+	Bool leftButtonOrders() const { return !alternateMouse(); }
 	Bool rightButtonOrders() const { return !leftButtonOrders(); }
 	Int m_playerColorScheme;			///< PlayerColorSchemeType: whose colour the client draws (client only)
 	Int m_textLanguage;						///< TextLanguageType: the translation GameText lays over the CSF, read once at startup (client only)
@@ -486,6 +521,7 @@ public:
 	Bool m_buildPlacementShadows;		///< whether that structure casts a shadow while it rides the cursor
 	Bool m_zoomToCursor;				///< the mouse wheel zooms toward whatever the cursor is over
 	Int m_zoomSpeed;					///< "ZoomSpeed" in Options.ini: percent of the height one wheel notch moves the camera; 100 is the game's own
+	Int m_touchDragSpeed;			///< "TouchDragSpeed" in Options.ini: percent of the fingers' way two fingers on the map slide the camera; 100 keeps the ground under them (client only)
 	Bool m_isometricCamera;				///< the tactical view from far off down a narrow cone, near enough orthographic
 	Bool m_cameraShake;						///< "CameraShake": blasts and scripts may shake the view (client only)
 	Int m_dragTolerance;				///< pixels the pointer may travel with a button held before the press is a drag; replaces Mouse.ini's DragTolerance
@@ -496,14 +532,21 @@ public:
 	Int m_textureFilterMode;			///< 0 bilinear, 1 trilinear, 2 anisotropic
 	Int m_anisotropyLevel;				///< samples anisotropic filtering may take; 0 = whatever the card offers
 	Bool m_showNetBox;					///< the player's own switch for the top right info strip (InGameUI::drawHudOverlay)
+	Int m_incomeReadout;				///< "IncomeReadout": INCOME_READOUT_OFF, _PER_SECOND or _PER_MINUTE beside the bar's money (InGameUI::update); client only
 	Int m_minimapSize;					///< percent of its own size the radar is drawn at, growing up from the bar's corner (ControlBar::fitRadarToMap); 100 = as the bar has it
 	Bool m_showEmptyBuildingPips;		///< the row of empty slots over a building nobody is in
+	Bool m_showAllyViews;					///< network games: send this cursor and camera to allies and draw theirs on the minimap (AllyViews.cpp); client only
 	Bool m_hitFlash;					///< a struck unit or building lights up for a blink (Drawable::updateDrawable); client only, logic never reads it
+	Bool m_damageNumbers;			///< the damage a hit did rises over the unit as a red figure (Drawable::updateDrawable); client only, logic never reads it
+	Bool m_classicTargetMarkers;	///< "TargetMarkers" 1: EA's targeting circles under the Reforged look, and no marker sheet loaded (InGameUI::groundMarkersOn); client only
+	Bool m_idleWorkerCamera;		///< the idle worker key and buttons centre the camera on the worker on every layout (InGameUI::selectNextIdleWorker); client only
 	Bool m_workersReturnToSupply;		///< a worker that finishes a build job goes back to the dock it left
 	Bool m_archiveReplays;					///< keep a timestamped copy of every replay, instead of only the last one
 	Int m_bloomIntensity;				///< Glow strength in percent, 0 = off; the renderer derives the rest
 	Bool m_buildMapCache;
 	AsciiString m_initialFile;				///< If this is specified, load a specific map/replay from the command-line
+	AsciiString m_initialCampaign;		///< -campaign <campaign> <mission>: start that campaign mission as the menu would (GameEngine::init)
+	AsciiString m_initialMission;
 	AsciiString m_pendingFile;				///< If this is specified, use this map at the next game start
 	Int m_autoSkirmishPlayers;				///< -autoskirmish <n>: start an n player skirmish straight from the command line (0 = off)
 	Int m_autoSkirmishAIState;				///< SlotState the AI slots of an auto-started skirmish get (-aidiff)
@@ -516,13 +559,15 @@ public:
 	Int m_noTacticsSlotParity;			///< -notactics even|odd: those slots of a skirmish fight without Hard's unit tactics; -1 none
 	Int m_aiKnobsOffParity;				///< -aiknobsoff even|odd|all <names>: those slots of a skirmish play with these profile knobs off; -1 none, 2 all
 	Int m_aiKnobsOffMask;					///< ... which knobs: AIKNOB_* bits
+	Int m_aiKnobsOffMask2;				///< ... and AIKNOB2_* bits
 	Int m_autoSkirmishTeams;				///< -teams <n>: split the auto-skirmish slots into n allied teams (0 or 1 = free-for-all)
 	Int m_peaceTime;								///< -peacetime <n>: the lobby's peace time, in minutes, for an -autoskirmish run
 	Bool m_unitLimit;								///< -unitlimit: the lobby's unit limit for an -autoskirmish run
 	Int m_incomeSharing;						///< -incomesharing <n>: the lobby's income sharing, an IncomeSharing, for an -autoskirmish run
 	Int m_techRespawn;							///< -techrespawn <n>: the lobby's tech building respawn, in minutes, for an -autoskirmish run
 	Int m_supplyPileLimit;					///< -supplypilelimit <n>: the lobby's supply pile limit, in players a pile, for an -autoskirmish run
-	Bool m_startShrouded;						///< -startshrouded: the lobby's Hidden Map for an -autoskirmish run, ground never seen stays black
+	Bool m_startShrouded;						///< -startshrouded: Hidden Map's black start for an -autoskirmish run, ground never seen stays black
+	Bool m_dayNight;								///< -daynight: the lobby's day and night cycle for an -autoskirmish run; dead in a network game
 	Int m_autoSkirmishGameSpeedPercent;	///< -gamespeed <percent>: the skirmish lobby's game speed for an -autoskirmish run, PLAYER_GAME_SPEED_PERCENT_DEFAULT unless asked
 	Int m_superweapons;							///< -superweapons <n>: the lobby's superweapon rule, a SUPERWEAPONS_ mode, for an -autoskirmish run
 	Int m_startingCash;							///< -startingcash <n>: the lobby's starting cash for an -autoskirmish run (0 = DefaultStartingCash)
@@ -558,7 +603,7 @@ public:
 	AsciiString m_scenarioFile;			///< -scenario <name>: play Run/Scenarios/<name>.txt instead of leaving the match to a person or an AI (empty = off)
 	AsciiString m_cinemaScript;			///< -cinema <name>: interface off, camera flown by Run/Cinema/<name>.txt (empty = off)
 	Bool m_autoSkirmishTakeover;		///< -takeover: give every -autoskirmish slot a driverless human seat, so nothing thinks unless a scenario says so
-	Int m_autoSkirmishTakeoverSlot;	///< -takeover <slot>: only that seat is driverless and the AI plays the rest; -1 for every seat
+	UnsignedInt m_autoSkirmishTakeoverSlots;	///< -takeover <slot>[,<slot>...]: one bit a seat that is driverless while the AI plays the rest; 0 for every seat
 	AsciiString m_autoSkirmishSide[ MAX_PLAYER_COUNT ];	///< -side <slot> <faction>: name that slot's faction instead of drawing it from the seed
 	Int m_autoSkirmishTeam[ MAX_PLAYER_COUNT ];	///< -team <slot> <n>: that slot's team, -1 for none; AUTO_SKIRMISH_TEAM_UNSET leaves it to -teams
 	Int m_autoSkirmishHandicap[ MAX_PLAYER_COUNT ];	///< -handicap <slot> <percent>: that seat's lobby handicap, 100 for none; read only into the game slot
@@ -576,6 +621,11 @@ public:
 	Bool m_netGameStarted;						///< that -netgame passed its checks and StartAutomatedGame ran, so every seat has this command line
 	Int m_netGameLocalSlot;						///< -netslot <n>: which of those addresses this copy of the game is
 	Int m_netGameAISlots;							///< -netai <n>: that many AI seats after the addresses, at the -aidiff rung
+	Int m_coopKind;										///< -coop / -coopchallenge: GameInfo::COOP_KIND_* of the -netgame match, 0 = an ordinary one
+	AsciiString m_coopCampaign;				///< -coop's campaign name
+	Int m_coopMission;								///< its 0-based mission
+	Int m_coopDifficulty;							///< GameDifficulty 0..2
+	Int m_coopGeneral;								///< -coopchallenge's general index
 	AsciiString m_rejoinReplay;				///< -rejoin <file>: the -netgame match is already under way; play it from this replay a seat in it is writing, then join (empty = off)
 	Int m_rejoinFromSlot;							///< -rejoinfrom <slot>: the same, with the replay sent by that seat over the network (-1 = off)
 	Bool m_onlineAutoRejoin;						///< -onlinerejoin: press the online hub's Rejoin once its card offers a match
@@ -590,6 +640,8 @@ public:
 	AsciiString m_onlineHostGame;			///< -onlinehost <name>: host a custom game of this name once in the lobby
 	AsciiString m_onlineJoinGame;			///< -onlinejoin <name>: join the custom game of this name once it is listed
 	AsciiString m_onlineSay;					///< -onlinesay <text>: say this in the lobby and again in the staging room
+	AsciiString m_onlineParty;				///< -onlineparty <nick>: invite this friend to a Team vs AI party, then press Play vs AI once it is in
+	AsciiString m_onlinePartyJoin;		///< -onlinepartyjoin <nick>: take this friend's party invite
 	AsciiString m_onlineMap;					///< -onlinemap <map>: the map -onlinehost sets
 	AsciiString m_onlineOptions;			///< -onlineoptions <list>: the staging room controls the -onlinehost host works (prorules,turbo,unitlimit,randommap)
 	Int m_onlineStart;								///< -onlinestart [N]: the -onlinehost host starts the game at N players (0 = never, bare = 2)
@@ -597,20 +649,25 @@ public:
 	Bool m_onlineLoginOnStart;				///< -onlinelogin: open the online login screen at startup, nothing filled in
 	AsciiString m_testNotice;					///< -testNotice maintenance|info: the online notice banner with no server, for proof shots
 	Bool m_lanLobbyOnStart;						///< -lanlobby: open the LAN lobby instead of stopping at the main menu
+	Bool m_noMultiplayer;							///< -nomultiplayer: the launcher's Play past a waiting update; Multiplayer greyed, no -online/-netgame/-lanlobby
 	Bool m_skirmishLobbyOnStart;			///< -skirmishlobby: open the skirmish staging room instead of stopping at the main menu
 	Bool m_optionsMenuOnStart;				///< -optionsmenu: open the options screen over the main menu at startup
-	Bool m_mapLight;								///< "MapLight": warm low sun and a still ground haze (Direct3D 11, client only)
+	Bool m_mapLight;								///< "MapLight": low sun (gold only under Classic lighting) and a still ground haze (Direct3D 11, client only)
 	Bool m_teamGlow;								///< "TeamGlow": bright house colour glows (Direct3D 11, client only)
+	Bool m_cleanFftWater;						///< "CleanFftWater": the clean FFT wave provider (SDL Modern water on Linux, client only)
 	Bool m_mapAwareWaveHeading;			///< "MapAwareWaveHeading": swells follow shores and channels (SDL Modern water, client only)
 	Bool m_underwaterClarity;				///< "UnderwaterClarity": shallow shelves and ruins show through Modern water (SDL, client only)
 	Bool m_waterFoam;								///< "WaterFoam": foam, shore band and the sun's shadow on water (Direct3D 11, client only)
 	Bool m_groundFoliage;						///< "GroundFoliage": grass tufts on grass ground, swaying in the wind (client only; off under Classic graphics)
+	Bool m_terrainRelief;						///< "TerrainRelief": the ground's tiles lit as relief made from themselves, and blended by it (Direct3D 11, client only; off under Classic graphics)
+	Bool m_ragdoll;									///< "Ragdoll": a dying soldier goes limp instead of playing his death animation (W3DRagdoll; client only, never read by the logic; off under Classic graphics)
 	Bool m_groundMarks;							///< "GroundMarks": craters, stains and longer treads that fade over minutes (Direct3D 11, client only)
 	Bool m_firelight;								///< "Firelight": flames light the ground, walls and units around them (Direct3D 11, client only)
 	Bool m_heatHaze;								///< "HeatHaze", "-heathaze": the air over fire, beams and exhausts shimmers (Direct3D 11, client only)
 	Bool m_fullDetailAtDistance;		///< "FullDetailAtDistance": a model with levels of detail draws its full one at every distance (client only)
 	Bool m_hemiAmbient;							///< "HemiAmbient": models take the ambient from the sky above and the ground below (Direct3D 11, client only)
 	Bool m_ambientOcclusion;				///< "AmbientOcclusion": corners and the ground under what stands on it darken, half size in world units (Direct3D 11, client only)
+	Int m_sunShafts;								///< "SunShafts": 0 off, 1 Low, 2 High; light shafts in a low dust layer and a glare toward the sun (Direct3D 11, client only)
 	Bool m_weatherEffects;					///< "Weather": rain, blowing sand or snow by the map's ground, and a wind on trees and smoke (Direct3D 11, client only)
 	Bool m_waterSplashes;						///< "WaterSplashes": a splash and rings where a blast or a falling body meets water (Direct3D 11, client only)
 	Bool m_atmosphere;							///< "Atmosphere": the far ground fades toward the horizon and an empty frame takes a sky (Direct3D 11, client only)
@@ -629,6 +686,9 @@ public:
 	Bool m_playSizzle;								///< Flag to say whether we play the sizzle movie after the logo movie.
 	Bool m_afterIntro;								///< we need to tell the game our intro is done
 	Bool m_allowExitOutOfMovies;			///< flag to allow exit out of movies only after the Intro has played
+	Bool m_skipIntro;									///< "SkipIntro" in Options.ini: start at the main menu, no EA logo, no sizzle (GameEngine::init, client only)
+	Bool m_skipCutscenes;							///< "SkipCutscenes" in Options.ini: no mission briefing movie, campaign end movie or script full-screen movie; client only
+	Bool m_disableAIContent;						///< "DisableAIContent" in Options.ini: mute AI-generated mode announcers and fall back to classic faction portraits and drawn mode emblems; client only
 
 	Bool m_loadScreenRender;						///< flag to disallow rendering of almost everything during a loadscreen
 
@@ -639,10 +699,12 @@ public:
   Real m_SFXVolumeFactor;           ///< Factor applied to loudness of SFX volume
   Real m_voiceVolumeFactor;         ///< Factor applied to loudness of voice volume
 	Int m_ambientVolume;							///< "AmbientVolume" in Options.ini: percent for looping world ambience, in place of the effects slider
+	Int m_announcerVolume;						///< "AnnouncerVolume" in Options.ini: percent for the game modes' announcers (ModeAnnouncer), 0 silent
 	Int m_masterVolume;								///< "MasterVolume" in Options.ini: percent every other slider is multiplied by, music and speech included
 	Bool m_dynamicMusic;							///< "DynamicMusic" in Options.ini: a skirmish's music follows the fight (MusicManager::update)
 	Bool m_legacySound;								///< "LegacySound" in Options.ini: retail's mix, none of the v3.4 processing (MilesAudioManager::applyLegacySound)
 	Bool m_muteInBackground;					///< "MuteInBackground" in Options.ini: silent while another window has the focus (WinMain's WM_ACTIVATE)
+	Bool m_incomeSound;								///< "IncomeSound" in Options.ini: MiscAudio's MoneyDepositSound plays on a deposit (Money::deposit); sound only, never the money
   Bool m_3DSoundPref;               ///< Whether user wants to use 3DSound or not
 
 	Bool m_animateWindows;						///< Should we animate window transitions?
@@ -863,5 +925,15 @@ extern void applyWindowMode( void );
 	* stays a dusk map; WorldHeightMap calls it on the tables it has just read, which is why it can
 	* never be applied twice to the same numbers. */
 extern void reforgeLighting( GlobalData::TerrainLighting lights[MAX_GLOBAL_LIGHTS] );
+
+/** The Reforged style's moon, for a map's Night lights only, after reforgeLighting: a cool blue key
+	* from a moon at most REFORGED_MOON_SINE high and a blue sky ambient, each raised to a floor where
+	* the map's own is dimmer, so a night map reads under moonlight instead of near black. */
+extern void reforgeMoonlight( GlobalData::TerrainLighting lights[MAX_GLOBAL_LIGHTS] );
+
+/** The Warm Light option's sun (MapLight), on one time of day's first light: lowered to a late
+	* afternoon angle and brightened to match, the ambient a little bluer, and the sun gold only when
+	* goldSun is set (Classic lighting; the Reforged style keeps the sun's own colour). */
+extern void warmLightSun( GlobalData::TerrainLighting &sun, Bool goldSun );
 
 #endif

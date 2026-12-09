@@ -27,6 +27,20 @@
 // FILE: MainMenu.cpp /////////////////////////////////////////////////////////////////////////////
 // Author: Colin Day, October 2001
 // Description: Main menu window callbacks
+//
+// The menu is one rail on the right in the menu language (docs/plans/MENU-REDESIGN.md, package 4;
+// the design is experiments/proofs/2026-11-24/screens/main-menu/ in the wrapper): the game's name,
+// the open list's buttons, the leaving button set apart.  Solo Play and Load swap the rail's list;
+// a side, Generals' Challenge and Mods open a panel to the rail's left.  EA's drop-downs and their
+// window transitions are gone: every window comes from MainMenu.wnd (Tools/mainmenu_layout.py) and
+// is placed here at one scale from the screen's right edge (GameClient/MainMenuLayout.h) and drawn
+// here.  Multiplayer opens the LAN lobby; online play is entered from the launcher, which starts the
+// game with -online and -onlinelogin (Shell::showShell), and only such a game has an ONLINE key.
+//
+// On a touch phone (TouchUI_enabled) the same windows re-flow to the phone's sizes: the main rail at
+// the bottom right with its buttons two to a row and EXIT at the top left; Solo Play, Load and every
+// panel they open fill the safe area as a sheet (TouchBox.h), BACK in its bar; no hover card.  See
+// "The phone's menu" below.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
@@ -48,10 +62,14 @@
 #include "GameClient/ExtendedMessageBox.h"
 #include "GameClient/MessageBox.h"
 #include "GameClient/Display.h"
+#include "GameClient/DisplayString.h"
+#include "GameClient/DisplayStringManager.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/GameFont.h"
 #include "GameClient/GameText.h"
 #include "GameClient/HeaderTemplate.h"
+#include "GameClient/MainMenuLayout.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ShellHooks.h"
@@ -59,6 +77,11 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/UIStyle.h"
+#include "GameClient/TouchUI.h"
+#include "GameClient/TouchBox.h"
+#include "GameClient/Image.h"
+#include "GameNetwork/GUIUtil.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/WindowVideoManager.h"
 #include "GameClient/CampaignManager.h"
@@ -77,6 +100,7 @@
 
 #include "GameNetwork/DownloadManager.h"
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
+#include "GameNetwork/Online/OnlineQueues.h"
 
 #include "GameClient/CDCheck.h"
 //Added By Saad
@@ -92,24 +116,9 @@
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
 
-enum
-{
-	DROPDOWN_NONE = 0,
-	DROPDOWN_SINGLE,
-	DROPDOWN_MULTIPLAYER,
-	DROPDOWN_MAIN,
-	DROPDOWN_LOADREPLAY,
-	DROPDOWN_DIFFICULTY,
-	DROPDOWN_MISSION,
-	DROPDOWN_CAMPAIGN,
-
-	DROPDOWN_COUNT // keep last
-};
-
 static Bool raiseMessageBoxes = TRUE;
 static Bool campaignSelected = FALSE;
 #if defined _DEBUG || defined _INTERNAL || defined _PROFILE
-static NameKeyType campaignID = NAMEKEY_INVALID;
 static GameWindow *buttonCampaign = NULL;
 #ifdef TEST_COMPRESSION
 static GameWindow *buttonCompressTest = NULL;
@@ -117,134 +126,114 @@ void DoCompressTest( void );
 #endif // TEST_COMPRESSION
 #endif
 
-
-// window ids -------------------------------------------------------------------------------------
-static NameKeyType mainMenuID = NAMEKEY_INVALID;
-static NameKeyType skirmishID = NAMEKEY_INVALID;
-// Direct Strike, under Skirmish in the single player menu (Tools/mainmenu_layout.py): the skirmish
-// room in that mode (SkirmishGameOptionsMenu.cpp)
-static NameKeyType directStrikeID = NAMEKEY_INVALID;
 extern Bool skirmishDirectStrike;
-static NameKeyType onlineID = NAMEKEY_INVALID;
-static NameKeyType networkID = NAMEKEY_INVALID;
-static NameKeyType optionsID = NAMEKEY_INVALID;
-static NameKeyType exitID = NAMEKEY_INVALID;
-static NameKeyType motdID = NAMEKEY_INVALID;
-static NameKeyType worldBuilderID = NAMEKEY_INVALID;
-static NameKeyType getUpdateID = NAMEKEY_INVALID;
-static NameKeyType buttonTRAININGID = NAMEKEY_INVALID;
-static NameKeyType buttonChallengeID = NAMEKEY_INVALID;
-static NameKeyType buttonUSAID = NAMEKEY_INVALID;
-static NameKeyType buttonGLAID = NAMEKEY_INVALID;
-static NameKeyType buttonChinaID = NAMEKEY_INVALID;
-static NameKeyType buttonUSARecentSaveID = NAMEKEY_INVALID;
-static NameKeyType buttonUSALoadGameID = NAMEKEY_INVALID;
-static NameKeyType buttonGLARecentSaveID = NAMEKEY_INVALID;
-static NameKeyType buttonGLALoadGameID = NAMEKEY_INVALID;
-static NameKeyType buttonChinaRecentSaveID = NAMEKEY_INVALID;
-static NameKeyType buttonChinaLoadGameID = NAMEKEY_INVALID;
-static NameKeyType buttonSinglePlayerID = NAMEKEY_INVALID;
-static NameKeyType buttonMultiPlayerID = NAMEKEY_INVALID;
-static NameKeyType buttonMultiBackID = NAMEKEY_INVALID;
-static NameKeyType buttonSingleBackID = NAMEKEY_INVALID;
-static NameKeyType buttonLoadReplayBackID = NAMEKEY_INVALID;
-static NameKeyType buttonReplayID = NAMEKEY_INVALID;
-static NameKeyType buttonLoadReplayID = NAMEKEY_INVALID;
-static NameKeyType buttonLoadID = NAMEKEY_INVALID;
-static NameKeyType buttonCreditsID = NAMEKEY_INVALID;
-static NameKeyType buttonEasyID = NAMEKEY_INVALID;
-static NameKeyType buttonMediumID = NAMEKEY_INVALID;
-static NameKeyType buttonHardID = NAMEKEY_INVALID;
-static NameKeyType buttonDiffBackID = NAMEKEY_INVALID;
-
+extern Bool skirmishApocalypse;
+extern Bool skirmishAod;
+extern Bool skirmishKoth;
+extern Bool skirmishDeathmatch;
 
 // window pointers --------------------------------------------------------------------------------
+static NameKeyType mainMenuID = NAMEKEY_INVALID;
 static GameWindow *parentMainMenu = NULL;
+
+// the main rail (MapBorder2)
 static GameWindow *buttonSinglePlayer = NULL;
 static GameWindow *buttonMultiPlayer = NULL;
-static GameWindow *buttonSkirmish = NULL;
 static GameWindow *buttonOnline = NULL;
-static GameWindow *buttonNetwork = NULL;
+static GameWindow *buttonLoadReplay = NULL;
 static GameWindow *buttonOptions = NULL;
+static GameWindow *buttonCredits = NULL;
 static GameWindow *buttonExit = NULL;
-static GameWindow *buttonMOTD = NULL;
-static GameWindow *buttonWorldBuilder = NULL;
-static GameWindow *mainMenuMovie = NULL;
-static GameWindow *getUpdate = NULL;
-static GameWindow *buttonTRAINING = NULL;
-static GameWindow *buttonChallenge = NULL;
+// the Solo Play rail (MapBorder)
 static GameWindow *buttonUSA = NULL;
 static GameWindow *buttonGLA = NULL;
 static GameWindow *buttonChina = NULL;
-static GameWindow *buttonUSARecentSave = NULL;
-static GameWindow *buttonUSALoadGame = NULL;
-static GameWindow *buttonGLARecentSave = NULL;
-static GameWindow *buttonGLALoadGame = NULL;
-static GameWindow *buttonChinaRecentSave = NULL;
-static GameWindow *buttonChinaLoadGame = NULL;
-static GameWindow *buttonReplay = NULL;
-static GameWindow *buttonLoadReplay = NULL;
+static GameWindow *buttonChallenge = NULL;
+static GameWindow *buttonSkirmish = NULL;
+static GameWindow *buttonMods = NULL;
+static GameWindow *buttonSingleBack = NULL;
+// the Load rail (MapBorder3)
 static GameWindow *buttonLoad = NULL;
-static GameWindow *buttonCredits = NULL;
+static GameWindow *buttonReplay = NULL;
+static GameWindow *buttonLoadReplayBack = NULL;
+// the campaign panel: the tabs (MapBorder6), the mission tiles (MapBorder5), the difficulty keys (MapBorder4)
+static GameWindow *buttonCampaignGenerals = NULL;
+static GameWindow *buttonCampaignZH = NULL;
+enum { MISSION_BUTTONS = 7 };
+static GameWindow *buttonMission[MISSION_BUTTONS];
+static AsciiString missionNames[MISSION_BUTTONS];
 static GameWindow *buttonEasy = NULL;
 static GameWindow *buttonMedium = NULL;
 static GameWindow *buttonHard = NULL;
-static GameWindow *buttonDiffBack = NULL;
-static GameWindow *dropDownWindows[DROPDOWN_COUNT];
+// the Mods panel (MapBorder7)
+static GameWindow *buttonModeDirectStrike = NULL;
+static GameWindow *buttonModeApocalypse = NULL;
+static GameWindow *buttonModeAod = NULL;		///< NULL under a layout from before it
+static GameWindow *buttonModeKoth = NULL;		///< NULL under a layout from before it
+static GameWindow *buttonModeDeathmatch = NULL;		///< NULL under a layout from before it
+static GameWindow *labelVersion = NULL;
+static GameWindow *buttonWorldBuilder = NULL;
+static GameWindow *getUpdate = NULL;
 
-// The campaign mission panel (MapBorder5, Tools/mainmenu_layout.py): one button for each mission of
-// the campaign picked, every one open.  A campaign with more missions than buttons shows its first
-// MISSION_BUTTONS; Zero Hour's have five each, the original Generals campaigns seven.
-enum { MISSION_BUTTONS = 7 };
-static NameKeyType buttonMissionID[MISSION_BUTTONS];
-static NameKeyType buttonMissionBackID = NAMEKEY_INVALID;
-static GameWindow *buttonMission[MISSION_BUTTONS];
-static GameWindow *buttonMissionBack = NULL;
-static AsciiString missionNames[MISSION_BUTTONS];
-static GameWindow *missionFrame[2];		// MapBorder5, EarthMap5
+// the frames, each an outer and an inner window as EA nested them
+enum MenuFrame
+{
+	FRAME_MAIN,				// MapBorder2
+	FRAME_SOLO,				// MapBorder
+	FRAME_LOAD,				// MapBorder3
+	FRAME_MULTI,			// MapBorder1, EA's Multiplayer list: never shown
+	FRAME_TABS,				// MapBorder6
+	FRAME_TILES,			// MapBorder5
+	FRAME_KEYS,				// MapBorder4
+	FRAME_MODS,				// MapBorder7
+	FRAME_COUNT
+};
+static const char *const FRAME_NAMES[ FRAME_COUNT ][ 2 ] =
+{
+	{ "MainMenu.wnd:MapBorder2", "MainMenu.wnd:EarthMap2" },
+	{ "MainMenu.wnd:MapBorder", "MainMenu.wnd:EarthMap" },
+	{ "MainMenu.wnd:MapBorder3", "MainMenu.wnd:EarthMap3" },
+	{ "MainMenu.wnd:MapBorder1", "MainMenu.wnd:EarthMap1" },
+	{ "MainMenu.wnd:MapBorder6", "MainMenu.wnd:EarthMap6" },
+	{ "MainMenu.wnd:MapBorder5", "MainMenu.wnd:EarthMap5" },
+	{ "MainMenu.wnd:MapBorder4", "MainMenu.wnd:EarthMap4" },
+	{ "MainMenu.wnd:MapBorder7", "MainMenu.wnd:EarthMap7" },
+};
+static GameWindow *frames[ FRAME_COUNT ][ 2 ];
 
-// The campaign pick panel (MapBorder6): Zero Hour's campaign or the original Generals one, shown
-// between the side and the mission panel only when that side's Generals campaign is installed.
-static NameKeyType buttonCampaignZHID = NAMEKEY_INVALID;
-static NameKeyType buttonCampaignGeneralsID = NAMEKEY_INVALID;
-static NameKeyType buttonCampaignBackID = NAMEKEY_INVALID;
-static Bool campaignPickShown = FALSE;
+// EA's windows the rail does without: hidden whenever the menu shows
+static const char *const RETIRED_WINDOWS[] =
+{
+	"MainMenu.wnd:MainMenuRuler", "MainMenu.wnd:Logo", "MainMenu.wnd:GreenDot", "MainMenu.wnd:Clock",
+	"MainMenu.wnd:WinGrowMarker", "MainMenu.wnd:ButtonGetMapPack", "MainMenu.wnd:ButtonGetUpdate",
+	"MainMenu.wnd:ButtonUSARecentSave", "MainMenu.wnd:ButtonUSALoadGame", "MainMenu.wnd:ButtonGLARecentSave",
+	"MainMenu.wnd:ButtonGLALoadGame", "MainMenu.wnd:ButtonChinaRecentSave", "MainMenu.wnd:ButtonChinaLoadGame",
+	"MainMenu.wnd:WinFactionTraining", "MainMenu.wnd:WinFactionTrainingSmall", "MainMenu.wnd:WinFactionTrainingMedium",
+	"MainMenu.wnd:WinFactionSkirmish", "MainMenu.wnd:WinFactionSkirmishSmall", "MainMenu.wnd:WinFactionSkirmishMedium",
+	"MainMenu.wnd:WinFactionUS", "MainMenu.wnd:WinFactionUSSmall", "MainMenu.wnd:WinFactionUSMedium",
+	"MainMenu.wnd:WinFactionGLA", "MainMenu.wnd:WinFactionGLASmall", "MainMenu.wnd:WinFactionGLAMedium",
+	"MainMenu.wnd:WinFactionChina", "MainMenu.wnd:WinFactionChinaSmall", "MainMenu.wnd:WinFactionChinaMedium",
+	"MainMenu.wnd:ButtonCampaignBack", "MainMenu.wnd:ButtonMissionBack", "MainMenu.wnd:ButtonDiffBack",
+	"MainMenu.wnd:StaticTextSelectDifficulty",
+};
+
+// what the rail shows and what it has opened
+enum RailList { RAIL_MAIN, RAIL_SOLO, RAIL_LOAD };
+enum RailPanel { PANEL_NONE, PANEL_CAMPAIGN, PANEL_MODS };
+enum RailSide { SIDE_USA, SIDE_GLA, SIDE_CHINA, SIDE_CHALLENGE };
+static Int railList = RAIL_MAIN;
+static Int railPanel = PANEL_NONE;
+static Int railSide = SIDE_USA;
+static Bool campaignTabs = FALSE;		// the side's original Generals campaign is installed
+static Bool generalsOpen = FALSE;		// its tab is the open one
+static Int missionCount = 0;
+static Int missionPicked = 0;
 
 static Bool buttonPushed = FALSE;
 static Bool isShuttingDown = FALSE;
 static Bool startGame = FALSE;
-// Was 210 client frames (7s at the menu's 30Hz cadence) of staring at the shell map
-// before the menu UI fades in. Retail hid most of that behind the Bink intro movies,
-// which this port stubs out, so the wait read as "the menu never comes". One second
-// keeps the fade choreography without the dead air.
-static Int	initialGadgetDelay = 30;
-
-enum
-{
-	SHOW_NONE = 0,
-	SHOW_TRAINING,
-	SHOW_USA,
-	SHOW_GLA,
-	SHOW_CHINA,
-	SHOW_SKIRMISH,
-	SHOW_FRAMES_LIMIT = 20
-};
-
-static Bool showFade = FALSE;
-static Int dropDown = DROPDOWN_NONE;
-static Int pendingDropDown = DROPDOWN_NONE;
-static AnimateWindowManager *localAnimateWindowManager = NULL;
-static Bool notShown = TRUE;
-static Bool FirstTimeRunningTheGame = TRUE;
-
-static Bool showLogo = FALSE;
-static Int  showFrames = 0;
-static Int  showSide = SHOW_NONE;
-static Bool logoIsShown = FALSE;
-static Bool justEntered = FALSE;
 static Bool launchChallengeMenu = FALSE;
-
-static Bool dontAllowTransitions = FALSE;
+static Bool FirstTimeRunningTheGame = TRUE;
 
 //Added by Saad
 void AcceptResolution();
@@ -252,162 +241,20 @@ void DeclineResolution();
 GameWindow *resAcceptMenu = NULL;
 extern DisplaySettings oldDispSettings, newDispSettings;
 extern Bool dispChanged;
-//static time_t timeStarted = 0, currentTime = 0;
-//
 
-void diffReverseSide( void );
+static void layOutMenu( void );
+
 void HandleCanceledDownload( Bool resetDropDown )
 {
 	buttonPushed = FALSE;
-	if (resetDropDown)
+	if( resetDropDown )
 	{
-		dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-		TheTransitionHandler->setGroup("MainMenuDefaultMenuLogoFade");
+		railList = RAIL_MAIN;
+		railPanel = PANEL_NONE;
+		layOutMenu();
 	}
 }
 
-//-------------------------------------------------------------------------------------------------
-/** This is called when a shutdown is complete for this menu */
-//-------------------------------------------------------------------------------------------------
-
-static void showSelectiveButtons( Int show )
-{
-	buttonUSARecentSave->winHide(!(show == SHOW_USA ));
-	buttonUSALoadGame->winHide(!(show == SHOW_USA ));
-	buttonGLARecentSave->winHide(!(show == SHOW_GLA ));
-	buttonGLALoadGame->winHide(!(show == SHOW_GLA ));
-	buttonChinaRecentSave->winHide(!(show == SHOW_CHINA ));
-	buttonChinaLoadGame->winHide(!(show == SHOW_CHINA ));
-}
-
-// Label the mission panel's buttons for the campaign just picked and flash the panel in.  Back moves
-// up under the campaign's last mission and the frame shrinks with it.  A button past the last
-// mission is greyed, blank and moved off the screen sideways rather than hidden, since the
-// transition that flashes the panel in would show it again; the transitions read every position as
-// they start, so all of this happens before the group is set.  Everything is worked out from where
-// the windows are now, because MainMenuInit runs again on this same layout when a screen pushed
-// over the menu pops: no mission button ever moves up or down, and Back's x is theirs.
-static void showMissionMenu( const char *group )
-{
-	// a Campaign.ini can leave a side's campaign out; setCampaign found none, and that side's panel
-	// comes up with Back alone
-	Campaign *campaign = TheCampaignManager->getCurrentCampaign();
-	Mission *mission = campaign ? campaign->getNextMission( NULL ) : NULL;
-	Int backX, backY;
-	buttonMissionBack->winGetPosition( &backX, &backY );
-	Int x, y[MISSION_BUTTONS + 1];
-	Int count = 0;
-	for( Int i = 0; i < MISSION_BUTTONS; ++i )
-	{
-		buttonMission[i]->winGetPosition( &x, &y[i] );
-		UnicodeString label;
-		if( mission )
-		{
-			label.format( TheGameText->fetch( "GUI:CampaignMission" ), i + 1 );
-			missionNames[i] = mission->m_name;
-			mission = campaign->getNextMission( mission );
-			++count;
-		}
-		else
-			missionNames[i].clear();
-		buttonMission[i]->winSetPosition( missionNames[i].isEmpty() ? TheDisplay->getWidth() * 2 : backX, y[i] );
-		GadgetButtonSetText( buttonMission[i], label );
-		buttonMission[i]->winEnable( !missionNames[i].isEmpty() );
-	}
-	// Back's slot under the last button is one step below it, the step the layout spaced them by
-	y[MISSION_BUTTONS] = 2 * y[MISSION_BUTTONS - 1] - y[MISSION_BUTTONS - 2];
-	buttonMissionBack->winSetPosition( backX, y[count] );
-	for( Int f = 0; f < 2; ++f )
-	{
-		Int w, h;
-		missionFrame[f]->winGetSize( &w, &h );
-		missionFrame[f]->winSetSize( w, h + y[count] - backY );
-	}
-	TheTransitionHandler->setGroup( group );
-}
-
-// The side's original Generals campaign is offered when Campaign.ini names one and its first
-// mission's map is installed.  Leaves the campaign manager on it, or on none, so the side's own
-// campaign is set after this.
-static Bool generalsCampaignInstalled( const char *campaign )
-{
-	TheCampaignManager->setCampaign( campaign );
-	Mission *first = TheCampaignManager->getCurrentMission();
-	return first && TheFileSystem->doesFileExist( first->m_mapName.str() );
-}
-
-// A mod's own MainMenu.wnd is retail's layout: no mission panel, no pick panel.
-static Bool missionPanelPresent( void )
-{
-	if( !buttonMissionBack || !missionFrame[0] || !missionFrame[1] )
-		return FALSE;
-	for( Int i = 0; i < MISSION_BUTTONS; ++i )
-		if( !buttonMission[i] )
-			return FALSE;
-	return TRUE;
-}
-
-// A side button's next panel: the pick panel when the side has both campaigns, else the mission
-// panel for Zero Hour's as before; on a layout without them, retail's difficulty panel.
-static void showCampaignOrMissionMenu( const char *pickGroup, const char *missionGroup, const char *difficultyGroup )
-{
-	if( !missionPanelPresent() )
-	{
-		campaignPickShown = FALSE;
-		TheTransitionHandler->setGroup( difficultyGroup );
-	}
-	else if( campaignPickShown && dropDownWindows[DROPDOWN_CAMPAIGN] )
-		TheTransitionHandler->setGroup( pickGroup );
-	else
-		showMissionMenu( missionGroup );
-}
-
-// The pick panel's Back: the side's way back to the single player menu, as the mission panel's.
-static void campaignReverseSide( void )
-{
-	switch (showSide) {
-	case SHOW_USA:
-		TheTransitionHandler->reverse("MainMenuCampaignMenuUSBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerUSAMenuFromDiff");
-		break;
-	case SHOW_GLA:
-		TheTransitionHandler->reverse("MainMenuCampaignMenuGLABack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerGLAMenuFromDiff");
-		break;
-	case SHOW_CHINA:
-		TheTransitionHandler->reverse("MainMenuCampaignMenuChinaBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerChinaMenuFromDiff");
-		break;
-	}
-}
-
-static Int missionButtonIndex( Int controlID )
-{
-	for( Int m = 0; m < MISSION_BUTTONS; ++m )
-		if( controlID == buttonMissionID[m] )
-			return m;
-	return -1;
-}
-
-// The mission panel's Back: what EA's difficulty Back did, from the mission panel.
-static void missionReverseSide( void )
-{
-	switch (showSide) {
-	case SHOW_USA:
-		TheTransitionHandler->reverse("MainMenuMissionMenuUSBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerUSAMenuFromDiff");
-		break;
-	case SHOW_GLA:
-		TheTransitionHandler->reverse("MainMenuMissionMenuGLABack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerGLAMenuFromDiff");
-		break;
-	case SHOW_CHINA:
-		TheTransitionHandler->reverse("MainMenuMissionMenuChinaBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerChinaMenuFromDiff");
-		break;
-	}
-}
- 
 static void quitCallback( void )
 {
 	buttonPushed = TRUE;
@@ -415,20 +262,6 @@ static void quitCallback( void )
 	TheShell->pop();
 	TheGameEngine->setQuitting( TRUE );
 
-  
-
-	//if (!TheGameLODManager->didMemPass())
-	{	//GIANT CRAPTACULAR HACK ALERT!!!!  On sytems with little memory, we skip all normal exit code
-//		//and let Windows clean up the mess.  This reduces exit times from minutes to seconds.
-//		//8-19-03. MW
-//		delete TheGameClient;
-//		_exit(EXIT_SUCCESS);
-
-//  THE CRAP IS NOW EVEN MORE TACULAR
-//  NOW WE PERSUADE THE MEMORYPOOLMANAGER TO RETURN STUPID FROM ITS FREE()
-//    if (TheMemoryPoolFactory) TheMemoryPoolFactory->prepareForMinSpecShutDown();
-
-	}
 	if (TheGameLogic->isInGame())
 		TheMessageStream->appendMessage( GameMessage::MSG_CLEAR_GAME_DATA );
 }
@@ -437,15 +270,15 @@ static void quitCallback( void )
 void setupGameStart(AsciiString mapName, GameDifficulty diff)
 {
 	TheCampaignManager->setGameDifficulty(diff);
+	buttonPushed = TRUE;
 
 	if (launchChallengeMenu)
 	{
 		if (TheChallengeGenerals)
 			TheChallengeGenerals->setCurrentDifficulty(diff);
-		
+
 		campaignSelected = TRUE;
 		TheShell->push( AsciiString("Menus/ChallengeMenu.wnd") );
-		TheTransitionHandler->reverse("MainMenuDifficultyMenuTraining");
 	}
 	else
 	{
@@ -458,14 +291,12 @@ void setupGameStart(AsciiString mapName, GameDifficulty diff)
 
 void prepareCampaignGame(GameDifficulty diff)
 {
-	dontAllowTransitions = TRUE;
 	OptionPreferences pref;
 	pref.setCampaignDifficulty(diff);
 	pref.write();
 	TheScriptEngine->setGlobalDifficulty(diff);
 
 	buttonPushed = FALSE;
-	TheTransitionHandler->reverse("MainMenuDifficultyMenuBack");
 	setupGameStart(TheCampaignManager->getCurrentMap(), diff );
 }
 
@@ -519,10 +350,31 @@ static void checkCDBeforeCampaign(GameDifficulty diff)
 	}
 }
 
+/// Skirmish, or a Mods card: the skirmish room in that mode (SkirmishGameOptionsMenu.cpp)
+static void enterSkirmishRoom( Int mode )
+{
+	if( campaignSelected || buttonPushed )
+		return;
+	skirmishDirectStrike = mode == HOST_MODE_DIRECT_STRIKE;
+	skirmishApocalypse = mode == HOST_MODE_APOCALYPSE;
+	skirmishAod = mode == HOST_MODE_AOD;
+	skirmishKoth = mode == HOST_MODE_KOTH;
+	skirmishDeathmatch = mode == HOST_MODE_DEATHMATCH;
+	buttonPushed = TRUE;
+	campaignSelected = TRUE;
+#ifdef _CAMPEA_DEMO
+	TheCampaignManager->setCampaign( "MD_CAMPEA_DEMO" );
+	checkCDBeforeCampaign(DIFFICULTY_NORMAL);
+	return;
+#endif
+	TheShell->push( AsciiString("Menus/SkirmishGameOptionsMenu.wnd") );
+	TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_SKIRMISH_SELECTED]);
+}
+
 static void shutdownComplete( WindowLayout *layout )
 {
 	isShuttingDown = FALSE;
-	
+
 	// hide the layout
 	layout->hide( TRUE );
 
@@ -531,95 +383,1785 @@ static void shutdownComplete( WindowLayout *layout )
 
 }  // end if
 
+//=================================================================================================
+// The rail: where every window stands, and how each is drawn
+//=================================================================================================
 
+using MainMenuLayout::Rect;
 
-/*
-static void TimetToFileTime( time_t t, LPFILETIME pft )
+/// a 1080 length on this screen, by its height
+static Int len( Real at1080 )
 {
-	LONGLONG ll = Int32x32To64(t, 10000000) + 116444736000000000;
-	pft->dwLowDateTime = (DWORD) ll;
-	pft->dwHighDateTime = ll >>32;
-}
-*/
-
-void initialHide( void )
-{
-GameWindow *win = NULL;
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionGLA"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionChina"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionUS"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinGrowMarker"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTrainingSmall"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTrainingMedium"));
-	if(win)
-		win->winHide(TRUE);
-
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionSkirmish"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionSkirmishSmall"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionSkirmishMedium"));
-	if(win)
-		win->winHide(TRUE);
-
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionUS"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionUSSmall"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionUSMedium"));
-	if(win)
-		win->winHide(TRUE);
-
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionGLA"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionGLASmall"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionGLAMedium"));
-	if(win)
-		win->winHide(TRUE);
-
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionChina"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionChinaSmall"));
-	if(win)
-		win->winHide(TRUE);
-	win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionChinaMedium"));
-	if(win)
-		win->winHide(TRUE);
-
+	return MainMenuLayout::length( at1080, TheDisplay->getHeight() );
 }
 
-// EA held the buttons back on the first entry until the mouse moved 20 pixels or a key went down.
-// They now come up with the menu.
-static void revealMainMenu( void )
+static IRegion2D onScreen( const Rect &r1080 )
 {
-	initialGadgetDelay = 1;
-	dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-	TheTransitionHandler->setGroup("MainMenuFade", TRUE);
-	TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-	TheMouse->setVisibility(TRUE);
-	notShown = FALSE;
+	const Rect r = MainMenuLayout::onScreen( r1080, TheDisplay->getWidth(), TheDisplay->getHeight() );
+	IRegion2D region;
+	region.lo.x = r.left;
+	region.lo.y = r.top;
+	region.hi.x = r.right;
+	region.hi.y = r.bottom;
+	return region;
 }
+
+static IRegion2D windowRegion( GameWindow *window )
+{
+	IRegion2D r;
+	Int w, h;
+	window->winGetScreenPosition( &r.lo.x, &r.lo.y );
+	window->winGetSize( &w, &h );
+	r.hi.x = r.lo.x + w;
+	r.hi.y = r.lo.y + h;
+	return r;
+}
+
+/** Arial at a size given at 1080, on the menu's scale (the height's), never under the menu
+	* language's floor.  UIStyle::menuFont scales by the smaller axis, which at 4:3 would set the
+	* rail's words a quarter smaller than its boxes.  On a phone the desktop's sizes map onto the
+	* touch spec's: a label 13 dp, body 16, a key 18, a title 24, the wordmark 28. */
+static GameFont *railFont( Int px1080, Bool bold )
+{
+	if( TouchUI_enabled() )
+	{
+		const Real dp = px1080 >= 45 ? 28.0f : px1080 >= 25 ? TOUCH_TEXT_TITLE_DP : px1080 >= 20 ? 18.0f
+			: px1080 >= 16 ? TOUCH_TEXT_BODY_DP : TOUCH_TEXT_SMALL_DP;
+		return TouchUI_font( dp, bold );
+	}
+	const Int em = max( (Int)UIStyle::MENU_TEXT_FLOOR, len( (Real)px1080 ) );
+	return TheFontLibrary->getFont( AsciiString( "Arial" ), UIStyle::menuFontPoints( em ), bold );
+}
+
+/// put window on a 1080 rect, its parent already placed
+static void place( GameWindow *window, const Rect &r1080 )
+{
+	if( window == NULL )
+		return;
+	const IRegion2D r = onScreen( r1080 );
+	Int px = 0, py = 0;
+	if( window->winGetParent() )
+		window->winGetParent()->winGetScreenPosition( &px, &py );
+	window->winSetPosition( r.lo.x - px, r.lo.y - py );
+	window->winSetSize( r.hi.x - r.lo.x, r.hi.y - r.lo.y );
+}
+
+static void placeFrame( Int frame, const Rect &r1080 )
+{
+	place( frames[ frame ][ 0 ], r1080 );
+	place( frames[ frame ][ 1 ], r1080 );
+}
+
+static void showFrame( Int frame, Bool show )
+{
+	for( Int i = 0; i < 2; ++i )
+		if( frames[ frame ][ i ] )
+			frames[ frame ][ i ]->winHide( !show );
+}
+
+/// a window and its frames all shown
+static Bool isShown( GameWindow *window )
+{
+	for( ; window; window = window->winGetParent() )
+		if( window->winIsHidden() )
+			return FALSE;
+	return TRUE;
+}
+
+/// one line of text drawn by the menu itself; made on first use, freed with the menu
+static DisplayString *menuText( DisplayString *&words, const UnicodeString &text, GameFont *font )
+{
+	if( words == NULL )
+		words = TheDisplayStringManager->newDisplayString();
+	if( words->getFont() != font )
+		words->setFont( font );
+	if( words->getText().compare( text ) != 0 )
+		words->setText( text );
+	return words;
+}
+
+static void freeText( DisplayString *&words )
+{
+	if( words )
+		TheDisplayStringManager->freeDisplayString( words );
+	words = NULL;
+}
+
+static DisplayString *textFamily = NULL;
+static DisplayString *textWordmark[ 2 ] = { NULL, NULL };
+static DisplayString *textCaption = NULL;
+static DisplayString *textPanelTitle = NULL;
+static DisplayString *textMissionLabel = NULL;
+static DisplayString *textDifficultyLabel = NULL;
+static DisplayString *textTip = NULL;
+/// a Mods card's words: on the desktop the name's two lines, the version, the fact's three; the phone's
+/// row uses the first four as name, version and the fact's two lines
+static const Int CARD_NAME_LINES = 2;
+static const Int CARD_FACT_LINES = 3;
+static const Int CARD_TEXT_NAME = 0;
+static const Int CARD_TEXT_VERSION = CARD_TEXT_NAME + CARD_NAME_LINES;
+static const Int CARD_TEXT_FACT = CARD_TEXT_VERSION + 1;
+static const Int CARD_TEXTS = CARD_TEXT_FACT + CARD_FACT_LINES;
+static DisplayString *textCard[ MainMenuLayout::MODE_CARDS ][ CARD_TEXTS ] = { { NULL } };
+/// the Mods panel's painting: the shown card (the one Enter picks until a card is hovered) and its
+/// words, the players line, the version, the name and the fact's two lines
+static Int modsShown = 0;
+static const Int HERO_TEXT_SEATS = 0;
+static const Int HERO_TEXT_VERSION = 1;
+static const Int HERO_TEXT_NAME = 2;
+static const Int HERO_TEXT_FACT = 3;
+static const Int HERO_FACT_LINES = 2;
+static DisplayString *textHero[ HERO_TEXT_FACT + HERO_FACT_LINES ] = { NULL };
+/// on the phone a key's word shortened to the room before its chevron, by MENU_BUTTONS' index; NULL
+/// while the word fits whole
+static DisplayString *textRailFit[ 40 ] = { NULL };
+
+static void freeMenuTexts( void )
+{
+	for( Int b = 0; b < (Int)ARRAY_SIZE( textRailFit ); ++b )
+		freeText( textRailFit[ b ] );
+	freeText( textFamily );
+	freeText( textWordmark[ 0 ] );
+	freeText( textWordmark[ 1 ] );
+	freeText( textCaption );
+	freeText( textPanelTitle );
+	freeText( textMissionLabel );
+	freeText( textDifficultyLabel );
+	freeText( textTip );
+	for( Int c = 0; c < MainMenuLayout::MODE_CARDS; ++c )
+		for( Int i = 0; i < CARD_TEXTS; ++i )
+			freeText( textCard[ c ][ i ] );
+	for( Int i = 0; i < (Int)ARRAY_SIZE( textHero ); ++i )
+		freeText( textHero[ i ] );
+}
+
+static Color shadowColor( void )
+{
+	return GameMakeColor( 0, 0, 0, 160 );
+}
+
+/// every button the menu draws and the tooltip each carries (Tools/mainmenu_layout.py TOOLTIPS)
+struct MenuButton
+{
+	GameWindow **window;
+	const char *tip;
+	Bool more;				///< opens a list or a panel: a chevron at its right
+	Bool onRail;			///< a rail button, else a panel's
+};
+static const MenuButton MENU_BUTTONS[] =
+{
+	{ &buttonSinglePlayer, "TOOLTIP:MainMenuSolo", TRUE, TRUE },
+	{ &buttonMultiPlayer, "TOOLTIP:MainMenuMulti", FALSE, TRUE },
+	{ &buttonOnline, "TOOLTIP:MainMenuOnline", FALSE, TRUE },
+	{ &buttonLoadReplay, "TOOLTIP:MainMenuLoad", TRUE, TRUE },
+	{ &buttonOptions, "TOOLTIP:MainMenuOptions", FALSE, TRUE },
+	{ &buttonCredits, "TOOLTIP:MainMenuCredits", FALSE, TRUE },
+	{ &buttonExit, "TOOLTIP:MainMenuExit", FALSE, TRUE },
+	{ &buttonUSA, "TOOLTIP:MainMenuUSA", TRUE, TRUE },
+	{ &buttonGLA, "TOOLTIP:MainMenuGLA", TRUE, TRUE },
+	{ &buttonChina, "TOOLTIP:MainMenuChina", TRUE, TRUE },
+	{ &buttonChallenge, "TOOLTIP:MainMenuChallenge", TRUE, TRUE },
+	{ &buttonSkirmish, "TOOLTIP:MainMenuSkirmish", FALSE, TRUE },
+	{ &buttonMods, "TOOLTIP:MainMenuMods", TRUE, TRUE },
+	{ &buttonSingleBack, "TOOLTIP:MainMenuBack", FALSE, TRUE },
+	{ &buttonLoad, "TOOLTIP:MainMenuLoadGame", FALSE, TRUE },
+	{ &buttonReplay, "TOOLTIP:MainMenuReplay", FALSE, TRUE },
+	{ &buttonLoadReplayBack, "TOOLTIP:MainMenuBack", FALSE, TRUE },
+	{ &buttonCampaignGenerals, "TOOLTIP:MainMenuGenerals", FALSE, FALSE },
+	{ &buttonCampaignZH, "TOOLTIP:MainMenuZH", FALSE, FALSE },
+	{ &buttonMission[ 0 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 1 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 2 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 3 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 4 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 5 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonMission[ 6 ], "TOOLTIP:MainMenuMission", FALSE, FALSE },
+	{ &buttonEasy, "TOOLTIP:MainMenuEasy", FALSE, FALSE },
+	{ &buttonMedium, "TOOLTIP:MainMenuMedium", FALSE, FALSE },
+	{ &buttonHard, "TOOLTIP:MainMenuHard", FALSE, FALSE },
+	// a Mods card has no tooltip: the panel's painting names the hovered mode and says its fact
+	{ &buttonModeDirectStrike, NULL, FALSE, FALSE },
+	{ &buttonModeApocalypse, NULL, FALSE, FALSE },
+	{ &buttonModeAod, NULL, FALSE, FALSE },
+	{ &buttonModeKoth, NULL, FALSE, FALSE },
+	{ &buttonModeDeathmatch, NULL, FALSE, FALSE },
+};
+static_assert( ARRAY_SIZE( MENU_BUTTONS ) <= ARRAY_SIZE( textRailFit ), "a rail key without its shortened word" );
+
+static const MenuButton *menuButton( GameWindow *window )
+{
+	for( Int i = 0; i < (Int)ARRAY_SIZE( MENU_BUTTONS ); ++i )
+		if( window && *MENU_BUTTONS[ i ].window == window )
+			return &MENU_BUTTONS[ i ];
+	return NULL;
+}
+
+/// -nomultiplayer, the launcher's Play past a waiting update: Multiplayer stands greyed with its own
+/// tooltip and answers nothing.  It stays enabled as a window so the pointer still lights the tooltip.
+static Bool multiplayerLocked( GameWindow *window )
+{
+	return window != NULL && window == buttonMultiPlayer && TheGlobalData && TheGlobalData->m_noMultiplayer;
+}
+
+/// the rail's buttons in the open list, the leaving one last
+static Int railButtons( GameWindow *list[ 8 ] )
+{
+	Int n = 0;
+	if( railList == RAIL_SOLO )
+	{
+		GameWindow *solo[] = { buttonUSA, buttonGLA, buttonChina, buttonChallenge, buttonSkirmish, buttonMods, buttonSingleBack };
+		for( Int i = 0; i < (Int)ARRAY_SIZE( solo ); ++i )
+			list[ n++ ] = solo[ i ];
+	}
+	else if( railList == RAIL_LOAD )
+	{
+		list[ n++ ] = buttonLoad;
+		list[ n++ ] = buttonReplay;
+		list[ n++ ] = buttonLoadReplayBack;
+	}
+	else
+	{
+		list[ n++ ] = buttonSinglePlayer;
+		list[ n++ ] = buttonMultiPlayer;
+		// only a game the launcher started on its online part has a service to dial
+		if( buttonOnline && OnlineIsEnabled() )
+			list[ n++ ] = buttonOnline;
+		list[ n++ ] = buttonLoadReplay;
+		list[ n++ ] = buttonOptions;
+		list[ n++ ] = buttonCredits;
+		list[ n++ ] = buttonExit;
+	}
+	return n;
+}
+
+static Bool railCaption( void )
+{
+	return railList != RAIL_MAIN;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The phone's menu (docs/plans/ANDROID-TOUCH-MENUS.md in the wrapper).  Still the 1080 board on the
+// height's scale, so place, onScreen and the draw helpers serve both; only the numbers change, given
+// here in dp.  A dp is the height over 460.8 and a board unit the height over 1080, so a dp is
+// 2.34 units on every screen.  The main rail stands on the safe area's bottom right, its buttons
+// 56 dp rows two to a row (an odd last one across both), EXIT a 48 dp key at the top left inside the
+// safe area.  Solo Play and Load, and the side, Challenge and Mods panels Solo Play opens, are sheets
+// (the owner's 2026-12-04 decision, TouchBox::Sheet): the safe area whole, BACK and the title in the
+// bar, the list's buttons as tiles across the body, a panel's content in the body, the difficulty
+// keys in the key row.
+//-------------------------------------------------------------------------------------------------
+namespace TouchMenu
+{
+	const Real PAD = 16.0f;							///< inside the rail
+	const Real COLUMN = 180.0f;					///< a rail button's width, two to a row
+	const Real HEAD = 100.0f;						///< the rail's name over its buttons
+	const Real FAMILY_TOP = 16.0f;			///< the family line and the version
+	const Real FAMILY = 18.0f;
+	const Real WORDMARK_TOP = 38.0f;
+	const Real WORDMARK = 40.0f;
+	const Real HEADER_RULE = 82.0f;
+	const Real EDGE = 12.0f;						///< off the top and the foot where the OS asks for no inset
+	const Real LEAVE_WIDTH = 140.0f;		///< the leaving key
+	const Real LABEL = 22.0f;						///< MISSION and the air under it
+	const Real SECTION = 12.0f;
+	const Real TILE_LEAST = 56.0f;			///< a mission tile's least width; tiles wrap to more rows under it
+	const Real SHEET_TILE = 96.0f;			///< a list's button on its sheet at least, three to a row (two for two)
+}
+
+static Bool touchMenu( void )
+{
+	return TouchUI_enabled();
+}
+
+/// a length in dp in board units
+static Int dpUnits( Real dp )
+{
+	// a dp is at most the height over 460.8 (TouchUI caps it by the width), so ask TouchUI's own
+	const Int h = TheDisplay->getHeight();
+	if( h <= 0 )
+		return (Int)( dp * MainMenuLayout::BOARD_HEIGHT / TOUCH_DP_PER_HEIGHT + 0.5f );
+	return (Int)( dp * TouchUI_pixelsPerDp() * MainMenuLayout::BOARD_HEIGHT / h + 0.5f );
+}
+
+/// screen pixels in board units
+static Int pixelUnits( Int pixels )
+{
+	const Int h = TheDisplay->getHeight();
+	return h > 0 ? (Int)( pixels * (Real)MainMenuLayout::BOARD_HEIGHT / h + 0.5f ) : pixels;
+}
+
+/// the safe area's edges on the board: the board's x 1920 is the screen's right edge
+static Int touchLeft( void )
+{
+	return MainMenuLayout::BOARD_WIDTH - pixelUnits( TheDisplay->getWidth() ) + pixelUnits( TouchUI_insetLeft() );
+}
+
+/// the rail's right and foot on the safe area's: the phone's frame (UIStyle::frameTouch) stands wholly
+/// inside the rail, so nothing of it reaches the inset
+static Int touchRight( void )
+{
+	return MainMenuLayout::BOARD_WIDTH - max( pixelUnits( TouchUI_insetRight() ), dpUnits( TouchMenu::EDGE ) );
+}
+
+static Int touchTop( void )
+{
+	return max( pixelUnits( TouchUI_insetTop() ), dpUnits( TouchMenu::EDGE ) );
+}
+
+static Int touchBottom( void )
+{
+	return MainMenuLayout::BOARD_HEIGHT - max( pixelUnits( TouchUI_insetBottom() ), dpUnits( TouchMenu::EDGE ) );
+}
+
+/// the phone's Solo Play and Load, and every panel, stand on a sheet over the whole safe area
+static Bool menuSheet( void )
+{
+	return touchMenu() && ( railList != RAIL_MAIN || railPanel != PANEL_NONE );
+}
+
+/// the open sheet: a side's panel has its difficulty keys in the key row, the rest (Generals'
+/// Challenge's in the body) no keys
+static TouchBox::Sheet openSheet( void )
+{
+	return TouchBox::sheet( railPanel == PANEL_CAMPAIGN && railSide != SIDE_CHALLENGE );
+}
+
+/// a rect on the screen in board units, onScreen's inverse to a unit
+static Rect boardOf( const IRegion2D &r )
+{
+	const Int w = TheDisplay->getWidth();
+	return MainMenuLayout::rect( MainMenuLayout::BOARD_WIDTH - pixelUnits( w - r.lo.x ), pixelUnits( r.lo.y ),
+		MainMenuLayout::BOARD_WIDTH - pixelUnits( w - r.hi.x ), pixelUnits( r.hi.y ) );
+}
+
+/// a list's button index of items on its sheet: three to a row, two for two, the rows sharing the
+/// body's height so a short list leaves no empty glass under its tiles
+static IRegion2D sheetTile( Int index, Int items )
+{
+	const TouchBox::Sheet s = openSheet();
+	const Int perRow = items <= 2 ? max( 1, items ) : 3;
+	const Int rows = max( 1, ( items + perRow - 1 ) / perRow );
+	const Int w = ( s.body.hi.x - s.body.lo.x - ( perRow - 1 ) * s.gap ) / perRow;
+	const Int h = max( TouchUI_dp( TouchMenu::SHEET_TILE ), ( s.body.hi.y - s.body.lo.y - ( rows - 1 ) * s.gap ) / rows );
+	const Int x0 = s.body.lo.x + ( index % perRow ) * ( w + s.gap );
+	const Int y0 = s.body.lo.y + ( index / perRow ) * ( h + s.gap );
+	return MenuBox::region( x0, y0, x0 + w, y0 + h );
+}
+
+static Rect touchRailRect( Int items )
+{
+	using namespace TouchMenu;
+	const Int rows = max( 1, ( items + 1 ) / 2 );
+	const Int right = touchRight(), bottom = touchBottom();
+	const Int height = dpUnits( HEAD + rows * TOUCH_LIST_ROW_DP + ( rows - 1 ) * TOUCH_GAP_DP + PAD );
+	return MainMenuLayout::rect( right - dpUnits( 2 * PAD + 2 * COLUMN + TOUCH_GAP_DP ), bottom - height, right, bottom );
+}
+
+/// button index of items; index == items is the leaving key, at the top left
+static Rect touchRailButton( Int index, Int items )
+{
+	using namespace TouchMenu;
+	if( index >= items )
+	{
+		const Int left = touchLeft(), top = touchTop();
+		return MainMenuLayout::rect( left, top, left + dpUnits( LEAVE_WIDTH ), top + dpUnits( TOUCH_TARGET_DP ) );
+	}
+	const Rect rail = touchRailRect( items );
+	const Int row = index / 2, column = index % 2;
+	const Int top = rail.top + dpUnits( HEAD + row * ( TOUCH_LIST_ROW_DP + TOUCH_GAP_DP ) );
+	Int left = rail.left + dpUnits( PAD + column * ( COLUMN + TOUCH_GAP_DP ) );
+	Int right = left + dpUnits( COLUMN );
+	if( items % 2 == 1 && index == items - 1 )
+	{
+		left = rail.left + dpUnits( PAD );
+		right = rail.right - dpUnits( PAD );
+	}
+	return MainMenuLayout::rect( left, top, right, top + dpUnits( TOUCH_LIST_ROW_DP ) );
+}
+
+static Rect railRect( void )
+{
+	GameWindow *list[ 8 ];
+	const Int items = railButtons( list ) - 1;
+	if( touchMenu() )
+		return touchRailRect( items );
+	return MainMenuLayout::railRect( railCaption(), items );
+}
+
+static Rect railButtonRect( Int index, Int items )
+{
+	if( touchMenu() )
+		return touchRailButton( index, items );
+	return MainMenuLayout::railButton( railCaption(), index, items );
+}
+
+/// mission tiles to a row on the phone: as many as stay TILE_LEAST wide, every one when they fit
+static Int touchTilesPerRow( Int count, Int width )
+{
+	const Int gap = dpUnits( TOUCH_GAP_DP );
+	const Int fit = ( width + gap ) / ( dpUnits( TouchMenu::TILE_LEAST ) + gap );
+	return max( 1, min( max( 1, count ), fit ) );
+}
+
+/// the panel's content inset: none on the phone's sheet, whose body is inset already
+static Int panelPad( void )
+{
+	return touchMenu() ? 0 : MainMenuLayout::PANEL_PAD;
+}
+
+/** A side's panel on the phone's sheet: the panel is the body, the tabs at its top, MISSION and the
+	* tiles under them, the difficulty keys in the key row with no label (EASY, MEDIUM, HARD say it).
+	* Generals' Challenge has no missions: DIFFICULTY and its three keys as tiles across the body. */
+static MainMenuLayout::CampaignPanel touchCampaignPanel( Bool tabs, Bool tiles )
+{
+	using namespace TouchMenu;
+	const TouchBox::Sheet s = TouchBox::sheet( tiles );
+	MainMenuLayout::CampaignPanel p;
+	p.panel = boardOf( s.body );
+	p.tabsTop = p.missionLabel = p.tilesTop = p.difficultyLabel = -1;
+	Int y = p.panel.top;
+	if( tabs )
+	{
+		p.tabsTop = y;
+		y += dpUnits( TOUCH_TARGET_DP + SECTION );
+	}
+	if( tiles )
+	{
+		p.missionLabel = y;
+		p.tilesTop = y + dpUnits( LABEL );
+		p.keysTop = boardOf( s.keys ).top;
+	}
+	else
+	{
+		p.difficultyLabel = y;
+		p.keysTop = y + dpUnits( LABEL );
+	}
+	return p;
+}
+
+/// the lit key Enter presses on the rail; Medium and Direct Strike light themselves in their panels
+static GameWindow *railPrimary( void )
+{
+	if( railList == RAIL_MAIN )
+		return multiplayerLocked( buttonMultiPlayer ) ? buttonSinglePlayer : buttonMultiPlayer;
+	if( railList == RAIL_LOAD )
+		return buttonLoad;
+	return NULL;
+}
+
+/// what Enter presses: the rail's lit key, or the open panel's
+static GameWindow *enterButton( void )
+{
+	if( railPanel == PANEL_CAMPAIGN )
+		return buttonMedium;
+	if( railPanel == PANEL_MODS )
+		return buttonModeDirectStrike;
+	return railPrimary();
+}
+
+/// the rail button whose panel is open, green
+static GameWindow *railOpen( void )
+{
+	if( railPanel == PANEL_MODS )
+		return buttonMods;
+	if( railPanel != PANEL_CAMPAIGN )
+		return NULL;
+	GameWindow *sides[] = { buttonUSA, buttonGLA, buttonChina, buttonChallenge };
+	return sides[ railSide ];
+}
+
+static MainMenuLayout::CampaignPanel campaignPanel( void )
+{
+	const Bool challenge = railSide == SIDE_CHALLENGE;
+	if( touchMenu() )
+		return touchCampaignPanel( campaignTabs && !challenge, !challenge );
+	return MainMenuLayout::campaignPanel( campaignTabs && !challenge, !challenge );
+}
+
+/// the panel's content between its pads
+static void panelContent( const MainMenuLayout::CampaignPanel &p, Int &left, Int &right )
+{
+	left = p.panel.left + panelPad();
+	right = p.panel.right - panelPad();
+}
+
+/// the two tabs, Generals then Zero Hour
+static Rect campaignTabRect( const MainMenuLayout::CampaignPanel &p, Int index )
+{
+	if( !touchMenu() )
+		return MainMenuLayout::campaignTab( index, p.tabsTop );
+	Int left, right;
+	panelContent( p, left, right );
+	const Int half = ( right - left - dpUnits( TOUCH_GAP_DP ) ) / 2;
+	const Int bottom = p.tabsTop + dpUnits( TOUCH_TARGET_DP );
+	return index == 0 ? MainMenuLayout::rect( left, p.tabsTop, left + half, bottom )
+		: MainMenuLayout::rect( right - half, p.tabsTop, right, bottom );
+}
+
+/// mission tile index of count: one row on the desktop, rows of touchTilesPerRow on the phone
+static Rect missionTileRect( const MainMenuLayout::CampaignPanel &p, Int index, Int count )
+{
+	if( !touchMenu() )
+		return MainMenuLayout::missionTile( index, count, p.tilesTop );
+	Int left, right;
+	panelContent( p, left, right );
+	const Int gap = dpUnits( TOUCH_GAP_DP ), height = dpUnits( TOUCH_LIST_ROW_DP );
+	const Int perRow = touchTilesPerRow( count, right - left );
+	const Real width = ( right - left - gap * ( perRow - 1 ) ) / (Real)perRow;
+	const Int column = index % perRow, row = index / perRow;
+	const Int x0 = left + (Int)( column * ( width + gap ) + 0.5f );
+	const Int x1 = left + (Int)( column * ( width + gap ) + width + 0.5f );
+	const Int y0 = p.tilesTop + row * ( height + gap );
+	return MainMenuLayout::rect( x0, y0, x1, y0 + height );
+}
+
+/// Easy, Medium, Hard in one row; on the phone the sheet's key row, Hard rightmost and Medium lit, or
+/// for Generals' Challenge three tiles across the body
+static Rect difficultyKeyRect( const MainMenuLayout::CampaignPanel &p, Int index )
+{
+	if( !touchMenu() )
+		return MainMenuLayout::difficultyKey( index, p.keysTop );
+	if( p.tilesTop >= 0 )
+		return boardOf( TouchBox::sheetKey( TouchBox::sheet( TRUE ), 2 - index ) );
+	Int left, right;
+	panelContent( p, left, right );
+	const Int gap = dpUnits( TOUCH_GAP_DP ), w = ( right - left - 2 * gap ) / 3;
+	const Int x0 = left + index * ( w + gap );
+	return MainMenuLayout::rect( x0, p.keysTop, x0 + w, p.keysTop + dpUnits( TouchMenu::SHEET_TILE ) );
+}
+
+/// the Mods panel and its three cards; on the phone the sheet's body, the cards rows down it, a
+/// third of its width being too narrow for a name at the touch text floor
+static Int screenBoardLeft( void )
+{
+	return MainMenuLayout::boardLeft( TheDisplay->getWidth(), TheDisplay->getHeight() );
+}
+
+static Rect modsPanelRect( void )
+{
+	if( !touchMenu() )
+		return MainMenuLayout::modsPanel( railRect().bottom, screenBoardLeft() );
+	return boardOf( TouchBox::sheet( FALSE ).body );
+}
+
+/// the desktop panel's painting of the shown mode
+static Rect modsHeroRect( void )
+{
+	return MainMenuLayout::modsHero( railRect().bottom, screenBoardLeft() );
+}
+
+static Rect modeCardRect( Int index )
+{
+	if( !touchMenu() )
+		return MainMenuLayout::modeCard( index, railRect().bottom, screenBoardLeft() );
+	const Rect p = modsPanelRect();
+	// the cards share the body's height, as the sheet's tiles do
+	const Int gap = dpUnits( TOUCH_GAP_DP ), cards = MainMenuLayout::MODE_CARDS;
+	const Int row = ( p.bottom - p.top - ( cards - 1 ) * gap ) / cards;
+	const Int top = p.top + index * ( row + gap );
+	return MainMenuLayout::rect( p.left, top, p.right, top + row );
+}
+
+/// the open panel on the board, FALSE with none
+static Bool panelRect( Rect &r )
+{
+	if( railPanel == PANEL_CAMPAIGN )
+	{
+		r = campaignPanel().panel;
+		return TRUE;
+	}
+	if( railPanel == PANEL_MODS )
+	{
+		r = modsPanelRect();
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/// the phone's sheet stands over the rail: the rail hides, head and all
+static Bool panelOverRail( void )
+{
+	return menuSheet();
+}
+
+/// a check-like button's pushed state, the open side's and the picked mission's
+static void setPicked( GameWindow *window, Bool picked )
+{
+	if( window && BitTest( window->winGetStatus(), WIN_STATUS_CHECK_LIKE ) )
+		GadgetCheckLikeButtonSetVisualCheck( window, picked );
+}
+
+/** The side buttons and the mission tiles hold their choice as their pushed state, so what the
+	* panel shows is the gadgets' own state and not only a picture (ui_walk.py reads it). */
+static void showPicked( void )
+{
+	GameWindow *open = railOpen();
+	GameWindow *sides[] = { buttonUSA, buttonGLA, buttonChina, buttonChallenge, buttonMods };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( sides ); ++i )
+		setPicked( sides[ i ], sides[ i ] == open );
+	for( Int m = 0; m < MISSION_BUTTONS; ++m )
+		setPicked( buttonMission[ m ], railPanel == PANEL_CAMPAIGN && m == missionPicked && m < missionCount );
+}
+
+/// every window where the rail and its panel put it, the rest hidden
+static void layOutMenu( void )
+{
+	if( parentMainMenu == NULL )
+		return;
+	for( Int i = 0; i < (Int)ARRAY_SIZE( RETIRED_WINDOWS ); ++i )
+	{
+		GameWindow *win = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( RETIRED_WINDOWS[ i ] ) );
+		if( win )
+			win->winHide( TRUE );
+	}
+	for( Int f = 0; f < FRAME_COUNT; ++f )
+		showFrame( f, FALSE );
+	if( buttonOnline )
+		buttonOnline->winHide( TRUE );
+	// on the phone the leaving keys stand on the menu's parent, out of their frames (dressMenu)
+	if( touchMenu() )
+	{
+		GameWindow *leaving[] = { buttonExit, buttonSingleBack, buttonLoadReplayBack };
+		for( Int i = 0; i < (Int)ARRAY_SIZE( leaving ); ++i )
+			if( leaving[ i ] )
+				leaving[ i ]->winHide( TRUE );
+	}
+
+	// the rail
+	const Int railFrame = railList == RAIL_SOLO ? FRAME_SOLO : railList == RAIL_LOAD ? FRAME_LOAD : FRAME_MAIN;
+	GameWindow *list[ 8 ];
+	const Int count = railButtons( list );
+	const Bool overRail = panelOverRail();
+	if( menuSheet() )
+	{
+		// the phone's sheet: the list's frame is the body (a window is hit only inside its parent), its
+		// buttons tiles across it, hidden with it under a panel; the leaving key is BACK in the bar
+		const TouchBox::Sheet s = openSheet();
+		for( Int i = 0; i < 2; ++i )
+			TouchBox::place( frames[ railFrame ][ i ], s.body );
+		showFrame( railFrame, railPanel == PANEL_NONE );
+		for( Int b = 0; b < count - 1; ++b )
+		{
+			TouchBox::place( list[ b ], sheetTile( b, count - 1 ) );
+			if( list[ b ] )
+				list[ b ]->winHide( FALSE );
+		}
+		TouchBox::place( list[ count - 1 ], s.back );
+		if( list[ count - 1 ] )
+			list[ count - 1 ]->winHide( FALSE );
+		// the title fitted once to the bar's room after BACK: the list's, the open side's, or MODS
+		GameWindow *open = railOpen();
+		const UnicodeString title = railPanel == PANEL_MODS ? TheGameText->fetch( "GUI:Mods" )
+			: railPanel == PANEL_CAMPAIGN && open ? open->winGetText()
+			: TheGameText->fetch( railList == RAIL_SOLO ? "GUI:SinglePlayer" : "GUI:ReplayMenu" );
+		GameFont *font = TouchUI_font( TOUCH_TEXT_TITLE_DP, TRUE );
+		menuText( textCaption, UIStyle::fitText( UIStyle::capitals( title ), font, s.title.hi.x - s.title.lo.x ), font );
+	}
+	else
+	{
+		placeFrame( railFrame, railRect() );
+		showFrame( railFrame, !overRail );
+		for( Int b = 0; b < count; ++b )
+		{
+			place( list[ b ], railButtonRect( b, count - 1 ) );
+			if( list[ b ] )
+				list[ b ]->winHide( overRail && b < count - 1 );
+		}
+	}
+	if( labelVersion )
+	{
+		if( touchMenu() )
+		{
+			const Rect rail = railRect();
+			const Int right = rail.right - dpUnits( TouchMenu::PAD ), top = rail.top + dpUnits( TouchMenu::FAMILY_TOP );
+			place( labelVersion, MainMenuLayout::rect( right - dpUnits( 110.0f ), top, right, top + dpUnits( TouchMenu::FAMILY ) ) );
+		}
+		else
+			place( labelVersion, MainMenuLayout::rect( MainMenuLayout::CONTENT_RIGHT - 240, MainMenuLayout::FAMILY_TOP,
+				MainMenuLayout::CONTENT_RIGHT, MainMenuLayout::FAMILY_TOP + 18 ) );
+		labelVersion->winHide( overRail );
+	}
+
+	if( railPanel == PANEL_CAMPAIGN )
+	{
+		const MainMenuLayout::CampaignPanel p = campaignPanel();
+		Int left, right;
+		panelContent( p, left, right );
+		if( p.tabsTop >= 0 )
+		{
+			const Rect tab = campaignTabRect( p, 0 );
+			placeFrame( FRAME_TABS, MainMenuLayout::rect( left, tab.top, right, tab.bottom ) );
+			showFrame( FRAME_TABS, TRUE );
+			place( buttonCampaignGenerals, tab );
+			place( buttonCampaignZH, campaignTabRect( p, 1 ) );
+		}
+		if( p.tilesTop >= 0 )
+		{
+			const Rect last = missionTileRect( p, max( 0, missionCount - 1 ), missionCount );
+			placeFrame( FRAME_TILES, MainMenuLayout::rect( left, p.tilesTop, right, last.bottom ) );
+			showFrame( FRAME_TILES, TRUE );
+			for( Int m = 0; m < MISSION_BUTTONS; ++m )
+			{
+				if( buttonMission[ m ] == NULL )
+					continue;
+				buttonMission[ m ]->winHide( m >= missionCount );
+				if( m < missionCount )
+					place( buttonMission[ m ], missionTileRect( p, m, missionCount ) );
+			}
+		}
+		// the frame holds the keys: the phone's key row reaches past the body's sides
+		const Rect easy = difficultyKeyRect( p, 0 ), hard = difficultyKeyRect( p, 2 );
+		placeFrame( FRAME_KEYS, MainMenuLayout::rect( min( left, easy.left ), easy.top, max( right, hard.right ), easy.bottom ) );
+		showFrame( FRAME_KEYS, TRUE );
+		place( buttonEasy, easy );
+		place( buttonMedium, difficultyKeyRect( p, 1 ) );
+		place( buttonHard, hard );
+	}
+	else if( railPanel == PANEL_MODS )
+	{
+		const Rect a = modeCardRect( 0 ), b = modeCardRect( 1 ), c = modeCardRect( 2 ), d = modeCardRect( 3 ), e = modeCardRect( 4 );
+		placeFrame( FRAME_MODS, MainMenuLayout::rect( a.left, a.top, e.right, e.bottom ) );
+		showFrame( FRAME_MODS, TRUE );
+		place( buttonModeDirectStrike, a );
+		place( buttonModeApocalypse, b );
+		place( buttonModeAod, c );
+		place( buttonModeKoth, d );
+		place( buttonModeDeathmatch, e );
+	}
+	showPicked();
+}
+
+/// the campaign the manager is on, its missions into the tiles; the first one picked
+static void loadMissions( void )
+{
+	Campaign *campaign = TheCampaignManager->getCurrentCampaign();
+	Mission *mission = campaign ? campaign->getNextMission( NULL ) : NULL;
+	missionCount = 0;
+	for( Int i = 0; i < MISSION_BUTTONS; ++i )
+	{
+		missionNames[ i ].clear();
+		if( mission )
+		{
+			missionNames[ i ] = mission->m_name;
+			mission = campaign->getNextMission( mission );
+			missionCount = i + 1;
+		}
+	}
+	missionPicked = 0;
+}
+
+/// The side's original Generals campaign is offered when Campaign.ini names one and its first
+/// mission's map is installed.  Leaves the campaign manager on it, or on none.
+static Bool generalsCampaignInstalled( const char *campaign )
+{
+	TheCampaignManager->setCampaign( campaign );
+	Mission *first = TheCampaignManager->getCurrentMission();
+	return first && TheFileSystem->doesFileExist( first->m_mapName.str() );
+}
+
+static const char *const ZERO_HOUR_CAMPAIGNS[] = { "USA", "GLA", "China" };
+static const char *const GENERALS_CAMPAIGNS[] = { "GEN_USA", "GEN_GLA", "GEN_CHINA" };
+
+/// a side's panel: its Zero Hour campaign open, the original one on a tab when installed
+static void openCampaign( Int side )
+{
+	railSide = side;
+	railPanel = PANEL_CAMPAIGN;
+	generalsOpen = FALSE;
+	if( side == SIDE_CHALLENGE )
+	{
+		campaignTabs = FALSE;
+		TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
+		missionCount = 0;
+	}
+	else
+	{
+		campaignTabs = generalsCampaignInstalled( GENERALS_CAMPAIGNS[ side ] );
+		TheCampaignManager->setCampaign( ZERO_HOUR_CAMPAIGNS[ side ] );
+#ifdef _CAMPEA_DEMO
+		static const char *const DEMO[] = { "MD_USA_1_DEMO", "MD_USA_2_DEMO", "MD_GLA_3_DEMO" };
+		TheCampaignManager->setCampaign( DEMO[ side ] );
+#endif
+		loadMissions();
+	}
+	layOutMenu();
+}
+
+static void closePanel( void )
+{
+	if( railPanel == PANEL_CAMPAIGN )
+		TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
+	railPanel = PANEL_NONE;
+	layOutMenu();
+}
+
+static void showList( Int list )
+{
+	railList = list;
+	railPanel = PANEL_NONE;
+	layOutMenu();
+}
+
+/// a difficulty key: the picked mission, or Generals' Challenge's menu, at that difficulty
+static void startAtDifficulty( GameDifficulty diff )
+{
+	if( buttonPushed )
+		return;
+	launchChallengeMenu = railSide == SIDE_CHALLENGE;
+	if( !launchChallengeMenu )
+	{
+		Campaign *campaign = TheCampaignManager->getCurrentCampaign();
+		if( campaign == NULL || missionPicked >= missionCount )
+			return;
+		// the campaign starts here and carries on from it as it would have; every campaign mission
+		// starts at rank 0 whatever came before (CampaignManager::getRankPoints)
+		TheCampaignManager->setCampaignAndMission( campaign->m_name, missionNames[ missionPicked ] );
+	}
+	checkCDBeforeCampaign( diff );
+}
+
+//-------------------------------------------------------------------------------------------------
+// Drawing
+//-------------------------------------------------------------------------------------------------
+
+static void drawNothing( GameWindow *, WinInstanceData * )
+{
+}
+
+static void fillRegion( const IRegion2D &r, Color color )
+{
+	TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, color );
+}
+
+static void outlineRegion( const IRegion2D &r, Color color )
+{
+	TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, 1.0f, color );
+}
+
+/** The world round the rail darkened as frame A's dim does, but only near it: strongest against the
+	* rail, gone 200 px out, so the shell map stays the open area's picture.  Ten rings. */
+static void dimNear( const IRegion2D &r )
+{
+	const Int ring = max( 1, len( 20.0f ) );
+	const Int w = TheDisplay->getWidth(), h = TheDisplay->getHeight();
+	for( Int i = 0; i < 10; ++i )
+	{
+		const Real fade = 1.0f - ( i + 0.5f ) / 10.0f;
+		const Color dim = GameMakeColor( 0, 0, 0, (Int)( 120.0f * fade * sqrtf( fade ) ) );
+		const Int in = i * ring, out = ( i + 1 ) * ring;
+		const Int x0 = max( 0, r.lo.x - out ), x1 = min( w, r.hi.x + out );
+		const Int y0 = max( 0, r.lo.y - out ), y1 = min( h, r.hi.y + out );
+		const Int ix0 = r.lo.x - in, ix1 = r.hi.x + in, iy0 = max( 0, r.lo.y - in ), iy1 = min( h, r.hi.y + in );
+		if( iy0 > y0 )
+			TheDisplay->drawFillRect( x0, y0, x1 - x0, iy0 - y0, dim );
+		if( y1 > iy1 )
+			TheDisplay->drawFillRect( x0, iy1, x1 - x0, y1 - iy1, dim );
+		if( ix0 > x0 )
+			TheDisplay->drawFillRect( x0, iy0, ix0 - x0, iy1 - iy0, dim );
+		if( x1 > ix1 )
+			TheDisplay->drawFillRect( ix1, iy0, x1 - ix1, iy1 - iy0, dim );
+	}
+}
+
+/** Frame A's measured edge round the rail: UIStyle::frameA without its dim of the whole world
+	* (dimNear instead), on the rail's scale.  ponytail: a copy of frameA's ticks and corners; one
+	* call once UIStyle can draw frame A without the dim. */
+static void railFrame( const IRegion2D &panel )
+{
+	// the phone's frame keeps wholly inside the rail: no return or tick in the inset or past the edge
+	if( touchMenu() )
+	{
+		UIStyle::frameTouch( panel, 0 );
+		return;
+	}
+	const Int x0 = panel.lo.x, y0 = panel.lo.y, x1 = panel.hi.x, y1 = panel.hi.y;
+	UIStyle::litEdge( panel, UIStyle::EDGE );
+	for( Int pass = 0; pass < 2; ++pass )
+	{
+		for( Int i = 0; ; i++ )
+		{
+			const Int step = len( (Real)( UIStyle::FRAME_TICK_STEP * i ) );
+			const Int at = ( pass == 0 ? x0 : y0 ) + step;
+			if( i > 0 && at > ( pass == 0 ? x1 : y1 ) )
+				break;
+			const Int tick = UIStyle::frameTickLength( i );
+			const Int n = len( (Real)tick );
+			const Color color = tick == 14 ? UIStyle::withAlpha( UIStyle::EDGE, 230 )
+				: tick == 8 ? UIStyle::withAlpha( UIStyle::EDGE, 190 ) : UIStyle::withAlpha( UIStyle::FRAME, 200 );
+			if( pass == 0 )
+			{
+				TheDisplay->drawFillRect( at, y0 - n, 1, n, color );
+				TheDisplay->drawFillRect( at, y1, 1, n, color );
+			}
+			else
+			{
+				TheDisplay->drawFillRect( x0 - n, at, n, 1, color );
+				TheDisplay->drawFillRect( x1, at, n, 1, color );
+			}
+		}
+	}
+	const Int r = len( (Real)UIStyle::FRAME_RETURN );
+	const Int arm = 3 * r;
+	UIStyle::litLine( x0 - r, y0 - r, arm, 1, UIStyle::EDGE );
+	UIStyle::litLine( x0 - r, y0 - r, 1, arm, UIStyle::EDGE );
+	UIStyle::litLine( x1 + r - arm, y0 - r, arm, 1, UIStyle::EDGE );
+	UIStyle::litLine( x1 + r - 1, y0 - r, 1, arm, UIStyle::EDGE );
+	UIStyle::litLine( x0 - r, y1 + r - 1, arm, 1, UIStyle::EDGE );
+	UIStyle::litLine( x0 - r, y1 + r - arm, 1, arm, UIStyle::EDGE );
+	UIStyle::litLine( x1 + r - arm, y1 + r - 1, arm, 1, UIStyle::EDGE );
+	UIStyle::litLine( x1 + r - 1, y1 + r - arm, 1, arm, UIStyle::EDGE );
+	UIStyle::litLine( x0 + len( 32.0f ), y0 - len( 2.0f ), len( 200.0f ), len( 3.0f ), UIStyle::EDGE_LIT );
+}
+
+/// a lit rule two pixels at 1080, across a 1080 span
+static void rule( Int left, Int right, Int y, Color color )
+{
+	const IRegion2D r = onScreen( MainMenuLayout::rect( left, y, right, y + 2 ) );
+	UIStyle::litLine( r.lo.x, r.lo.y, r.hi.x - r.lo.x, max( 1, r.hi.y - r.lo.y ), color );
+}
+
+/// words at a 1080 point, left aligned, centred on the row of height
+static void drawWords( DisplayString *words, Int x1080, Int top1080, Int height1080, Color color )
+{
+	const IRegion2D r = onScreen( MainMenuLayout::rect( x1080, top1080, x1080, top1080 + height1080 ) );
+	Int w, h;
+	words->getSize( &w, &h );
+	words->draw( r.lo.x, ( r.lo.y + r.hi.y - h ) / 2, color, shadowColor() );
+}
+
+/// a panel beside the rail: its glass, its lit edge (no ticks; the rail carries the scale), its
+/// title and the rule under it; the desktop's (the phone's panel is a sheet)
+static void drawPanel( const Rect &panel1080, const UnicodeString &title )
+{
+	const IRegion2D panel = onScreen( panel1080 );
+	UIStyle::glass( panel, 168 );
+	UIStyle::litEdge( panel, UIStyle::withAlpha( UIStyle::EDGE, 200 ) );
+	const Int left = panel1080.left + panelPad(), right = panel1080.right - panelPad();
+	drawWords( menuText( textPanelTitle, UIStyle::capitals( title ), railFont( UIStyle::MENU_TEXT_TITLE, TRUE ) ),
+		left, panel1080.top + panelPad(), 50, UIStyle::INK );
+	rule( left, right, panel1080.top + panelPad() + MainMenuLayout::PANEL_TITLE_STEP, UIStyle::FRAME );
+}
+
+/// the hovered button's one line: left of the rail (or of the panel it opened) for a rail button,
+/// under the panel for a panel's
+static void drawTooltip( void )
+{
+	const MenuButton *hovered = NULL;
+	GameWindow *window = NULL;
+	for( Int i = 0; i < (Int)ARRAY_SIZE( MENU_BUTTONS ) && hovered == NULL; ++i )
+	{
+		GameWindow *each = *MENU_BUTTONS[ i ].window;
+		if( each && BitTest( each->winGetInstanceData()->getState(), WIN_STATE_HILITED ) && isShown( each ) )
+		{
+			hovered = &MENU_BUTTONS[ i ];
+			window = each;
+		}
+	}
+	if( hovered == NULL || !UIStyle::hasText( hovered->tip ) )
+		return;
+	const char *tip = multiplayerLocked( window ) ? "TOOLTIP:MainMenuMultiLocked" : hovered->tip;
+	DisplayString *words = menuText( textTip, TheGameText->fetch( tip ), railFont( UIStyle::MENU_TEXT_BODY, FALSE ) );
+	Int tw, th;
+	words->getSize( &tw, &th );
+	const IRegion2D button = windowRegion( window );
+	const Int w = tw + len( 36.0f ), h = len( (Real)MainMenuLayout::TOOLTIP_HEIGHT );
+	Rect panel1080;
+	const Bool panelOpen = panelRect( panel1080 );
+	IRegion2D card;
+	if( hovered->onRail )
+	{
+		const Int anchor = panelOpen ? onScreen( panel1080 ).lo.x : onScreen( railRect() ).lo.x;
+		card.hi.x = anchor - len( (Real)MainMenuLayout::TOOLTIP_OFF );
+		card.lo.x = card.hi.x - w;
+		card.lo.y = ( button.lo.y + button.hi.y - h ) / 2;
+	}
+	else
+	{
+		const IRegion2D panel = onScreen( panel1080 );
+		card.lo.x = max( 0, min( button.lo.x, panel.hi.x - w ) );
+		card.lo.y = panel.hi.y + len( (Real)MainMenuLayout::TOOLTIP_UNDER );
+	}
+	card.hi.x = card.lo.x + w;
+	card.hi.y = card.lo.y + h;
+	UIStyle::glass( card, 200 );
+	outlineRegion( card, UIStyle::EDGE );
+	words->draw( card.lo.x + len( 18.0f ), ( card.lo.y + card.hi.y - th ) / 2, UIStyle::INK, shadowColor() );
+}
+
+static void drawModsHero( void );
+
+/// MainMenuParent's draw: everything that is not a button, behind the buttons
+static void drawMenu( GameWindow *, WinInstanceData * )
+{
+	using namespace MainMenuLayout;
+	const Rect rail1080 = railRect();
+	const IRegion2D rail = onScreen( rail1080 );
+	const Bool touch = touchMenu();
+	// the phone's panel over the rail hides it, head and all
+	if( !panelOverRail() )
+	{
+		UIStyle::glass( rail, 168 );
+		dimNear( rail );
+		railFrame( rail );
+
+		// the rail's head, at the desktop's numbers or the phone's
+		const Int contentLeft = touch ? rail1080.left + dpUnits( TouchMenu::PAD ) : CONTENT_LEFT;
+		const Int contentRight = touch ? rail1080.right - dpUnits( TouchMenu::PAD ) : CONTENT_RIGHT;
+		const Int familyTop = touch ? rail1080.top + dpUnits( TouchMenu::FAMILY_TOP ) : FAMILY_TOP;
+		const Int familyHeight = touch ? dpUnits( TouchMenu::FAMILY ) : 18;
+		const Int wordmarkTop = touch ? rail1080.top + dpUnits( TouchMenu::WORDMARK_TOP ) : WORDMARK_TOP;
+		const Int wordmarkHeight = touch ? dpUnits( TouchMenu::WORDMARK ) : 60;
+		const Int headerRule = touch ? rail1080.top + dpUnits( TouchMenu::HEADER_RULE ) : HEADER_RULE;
+
+		// the game's name: the family line (the version is LabelVersion at its right), the wordmark
+		drawWords( menuText( textFamily, UnicodeString( u"COMMAND & CONQUER GENERALS" ), railFont( UIStyle::MENU_TEXT_LABEL, TRUE ) ),
+			contentLeft, familyTop, familyHeight, UIStyle::MUTED );
+		GameFont *wordmarkFont = railFont( 50, TRUE );
+		menuText( textWordmark[ 0 ], UnicodeString( u"Zero Hour" ), wordmarkFont );
+		menuText( textWordmark[ 1 ], UnicodeString( u" Reforged" ), wordmarkFont );
+		Int first, second, height;
+		textWordmark[ 0 ]->getSize( &first, &height );
+		textWordmark[ 1 ]->getSize( &second, &height );
+		const IRegion2D mark = onScreen( rect( contentLeft - 2, wordmarkTop, contentRight, wordmarkTop + wordmarkHeight ) );
+		UIStyle::wordmark( textWordmark, mark.lo.x + first + second, ( mark.lo.y + mark.hi.y - height ) / 2 );
+		rule( contentLeft, contentRight, headerRule, UIStyle::FRAME );
+	}
+
+	GameWindow *list[ 8 ];
+	const Int count = railButtons( list );
+	if( touch )
+	{
+		// the sheet over the shell map: BACK drawn as its leaving window is pressed (that window draws
+		// nothing of its own), the title layOutMenu fitted
+		if( menuSheet() )
+		{
+			GameWindow *leave = list[ count - 1 ];
+			const Bool pressed = leave && BitTest( leave->winGetInstanceData()->getState(), WIN_STATE_SELECTED );
+			TouchBox::drawSheet( openSheet(), textCaption, pressed ? UIStyle::KEY_PRESSED : UIStyle::KEY_NORMAL, FALSE );
+		}
+	}
+	else
+	{
+		if( railCaption() )
+		{
+			const char *key = railList == RAIL_SOLO ? "GUI:SinglePlayer" : "GUI:ReplayMenu";
+			drawWords( menuText( textCaption, UIStyle::capitals( TheGameText->fetch( key ) ), railFont( UIStyle::MENU_TEXT_LABEL, TRUE ) ),
+				CONTENT_LEFT, LIST_TOP, 20, UIStyle::ACTIVE );
+		}
+		// the faint rule over the leaving button
+		const Int split = railButton( railCaption(), count - 1, count - 1 ).top - SPLIT / 2;
+		const IRegion2D faint = onScreen( rect( CONTENT_LEFT, split, CONTENT_RIGHT, split ) );
+		TheDisplay->drawFillRect( faint.lo.x, faint.lo.y, faint.hi.x - faint.lo.x, 1, UIStyle::withAlpha( UIStyle::FRAME, 110 ) );
+	}
+
+	Rect panel1080;
+	if( panelRect( panel1080 ) )
+	{
+		if( railPanel == PANEL_CAMPAIGN )
+		{
+			// on the phone the sheet is the panel's frame and title
+			GameWindow *open = railOpen();
+			if( !touch )
+				drawPanel( panel1080, open ? open->winGetText() : UnicodeString::TheEmptyString );
+			const CampaignPanel p = campaignPanel();
+			const Int left = panel1080.left + panelPad();
+			const Int labelHeight = touch ? dpUnits( TouchMenu::LABEL ) : 20;
+			if( p.missionLabel >= 0 )
+				drawWords( menuText( textMissionLabel, UIStyle::capitals( TheGameText->fetch( "GUI:MainMenuMission" ) ),
+					railFont( UIStyle::MENU_TEXT_LABEL, TRUE ) ), left, p.missionLabel, labelHeight, UIStyle::MUTED );
+			if( p.difficultyLabel >= 0 )
+				drawWords( menuText( textDifficultyLabel, UIStyle::capitals( TheGameText->fetch( "GUI:MainMenuDifficulty" ) ),
+					railFont( UIStyle::MENU_TEXT_LABEL, TRUE ) ), left, p.difficultyLabel, labelHeight, UIStyle::MUTED );
+		}
+		else if( !touch )
+		{
+			drawPanel( panel1080, TheGameText->fetch( "GUI:Mods" ) );
+			drawModsHero();
+		}
+
+		// the open button's green line, run across to the panel it opened; on the phone the button's own
+		// green says it, a line from the right column would cross the left one
+		GameWindow *open = railOpen();
+		if( open && !touch )
+		{
+			const IRegion2D b = windowRegion( open );
+			const IRegion2D panel = onScreen( panel1080 );
+			const Int y = ( b.lo.y + b.hi.y ) / 2 - 1;
+			UIStyle::litLine( panel.hi.x, y, b.lo.x - panel.hi.x, max( 1, len( 2.0f ) ), UIStyle::ACTIVE );
+		}
+	}
+	// a finger has no hover: nothing waits on it on the phone
+	if( !touch )
+		drawTooltip();
+}
+
+/** A rail button, menu_button in the design: black over the glass and a FRAME edge; the lit one an
+	* EDGE wash in a cyan lit edge; the open one green with a green bar; under the pointer a white lift
+	* and a white bar.  Its word left aligned in 22 px bold capitals, a chevron when it opens more. */
+static void drawRailButton( GameWindow *window, WinInstanceData *instData )
+{
+	// the phone's sheet draws BACK in its bar (drawMenu); its leaving window only takes the press
+	if( menuSheet() && ( window == buttonSingleBack || window == buttonLoadReplayBack ) )
+		return;
+	const IRegion2D r = windowRegion( window );
+	const MenuButton *entry = menuButton( window );
+	const Bool enabled = BitTest( window->winGetStatus(), WIN_STATUS_ENABLED ) && !multiplayerLocked( window );
+	// a finger has no hover: the pointer a tap leaves behind lit the key under it white
+	const Bool hover = !touchMenu() && BitTest( instData->getState(), WIN_STATE_HILITED );
+	const Bool pressed = BitTest( instData->getState(), WIN_STATE_SELECTED );
+	// Enter's key is a keyboard cue; a finger has no Enter, so on the phone it is a plain key
+	const Bool primary = window == railPrimary() && !touchMenu();
+	const Bool open = window == railOpen();
+	const Int w = r.hi.x - r.lo.x, h = r.hi.y - r.lo.y;
+	const Int bar = max( 2, len( 3.0f ) );
+	fillRegion( r, GameMakeColor( 0, 0, 0, 150 ) );
+	Color ink = UIStyle::INK;
+	if( !enabled )
+	{
+		outlineRegion( r, UIStyle::FRAME );
+		ink = UIStyle::MUTED;
+	}
+	else if( primary )
+	{
+		fillRegion( r, UIStyle::withAlpha( UIStyle::EDGE, pressed ? 110 : 60 ) );
+		const Int line = max( 1, len( 2.0f ) );
+		UIStyle::litLine( r.lo.x, r.lo.y, w, line, UIStyle::EDGE_LIT );
+		UIStyle::litLine( r.lo.x, r.hi.y - line, w, line, UIStyle::EDGE_LIT );
+		UIStyle::litLine( r.lo.x, r.lo.y, line, h, UIStyle::EDGE_LIT );
+		UIStyle::litLine( r.hi.x - line, r.lo.y, line, h, UIStyle::EDGE_LIT );
+	}
+	else if( open )
+	{
+		fillRegion( r, UIStyle::withAlpha( UIStyle::ACTIVE, 14 ) );
+		outlineRegion( r, GameMakeColor( 90, 120, 40, 255 ) );
+		UIStyle::litLine( r.lo.x, r.lo.y, bar, h, UIStyle::ACTIVE );
+		ink = UIStyle::ACTIVE;
+	}
+	else if( hover || pressed )
+	{
+		fillRegion( r, GameMakeColor( 255, 255, 255, pressed ? 28 : 16 ) );
+		outlineRegion( r, UIStyle::EDGE );
+		UIStyle::litLine( r.lo.x, r.lo.y, bar, h, UIStyle::INK );
+	}
+	else
+		outlineRegion( r, UIStyle::FRAME );
+
+	// the phone's sheet tiles: every one leads on, so each carries the chevron, word and chevron at the
+	// title size (the tiles share the sheet's height and a rail word would sit lost in one)
+	const Bool tile = menuSheet() && entry && entry->onRail;
+	// the phone's main rail: every key but EXIT opens a screen or a sheet, so each carries the chevron,
+	// sized to the rail's word as the tiles' is to theirs
+	const Bool railLead = touchMenu() && !tile && entry && entry->onRail && window != buttonExit;
+	// the chevron's size and point: the tile's; the rail's tip as far in from the right as the word
+	// stands from the left; the desktop's
+	const Int c = tile ? TouchUI_dp( 14.0f ) : railLead ? TouchUI_dp( 10.0f ) : len( 7.0f );
+	const Int x = tile ? r.hi.x - TouchUI_dp( 28.0f ) : railLead ? r.hi.x - len( 28.0f ) - c * 2 / 5 : r.hi.x - len( 28.0f );
+	DisplayString *words = instData->getTextDisplayString();
+	if( words )
+	{
+		const Int left = r.lo.x + ( tile ? TouchUI_dp( 24.0f ) : len( 28.0f ) );
+		GameFont *font = railFont( 22, TRUE );
+		DisplayString *drawn = words;
+		// the phone's EXIT has no chevron, but its word ("OYUNDAN ÇIK") still has to stay inside the key
+		const Bool railExit = touchMenu() && !tile && entry && entry->onRail && window == buttonExit;
+		if( tile || railLead || railExit )
+		{
+			// the word fitted to the room before its chevron, a chevron's height clear of it: the tile at
+			// the title size, else the rail's; the rail's a step down to the body size; and the step
+			// shortened (a language's long word) rather than run under the chevron
+			const Int room = railExit ? r.hi.x - ( left - r.lo.x ) - left : x - c * 3 / 5 - c - left;
+			const UnicodeString text = words->getText();
+			GameFont *first = tile ? TouchUI_font( TOUCH_TEXT_TITLE_DP, TRUE ) : font;
+			GameFont *second = tile ? font : railFont( 16, TRUE );
+			font = UIStyle::fitText( text, first, room ).compare( text ) == 0 ? first : second;
+			const UnicodeString fitted = UIStyle::fitText( text, font, room );
+			if( fitted.compare( text ) != 0 )
+				drawn = menuText( textRailFit[ entry - MENU_BUTTONS ], fitted, font );
+		}
+		if( words->getFont() != font )
+			words->setFont( font );
+		Int tw, th;
+		drawn->getSize( &tw, &th );
+		drawn->draw( left, ( r.lo.y + r.hi.y - th ) / 2, ink, shadowColor() );
+	}
+	if( entry && ( entry->more || tile || railLead ) )
+	{
+		const Int cy = ( r.lo.y + r.hi.y ) / 2;
+		const Color color = open ? UIStyle::ACTIVE : UIStyle::MUTED;
+		const Real width = (Real)max( 1, ( tile || railLead ) ? TouchUI_dp( 2.0f ) : len( 2.0f ) );
+		TheDisplay->drawLine( x - c * 3 / 5, cy - c, x + c * 2 / 5, cy, width, color );
+		TheDisplay->drawLine( x + c * 2 / 5, cy, x - c * 3 / 5, cy + c, width, color );
+	}
+}
+
+/// the campaign panel's tabs: Generals, Zero Hour
+static void drawCampaignTab( GameWindow *window, WinInstanceData *instData )
+{
+	const Bool open = ( window == buttonCampaignGenerals ) == generalsOpen;
+	UIStyle::menuTab( windowRegion( window ), instData->getTextDisplayString(), open,
+		!touchMenu() && BitTest( instData->getState(), WIN_STATE_HILITED ) );
+}
+
+/// a mission tile: its number, the picked one green with a lit foot
+static void drawMissionTile( GameWindow *window, WinInstanceData *instData )
+{
+	const IRegion2D r = windowRegion( window );
+	Bool picked = FALSE;
+	for( Int m = 0; m < MISSION_BUTTONS; ++m )
+		if( buttonMission[ m ] == window )
+			picked = m == missionPicked;
+	fillRegion( r, GameMakeColor( 0, 0, 0, 150 ) );
+	if( picked )
+	{
+		fillRegion( r, UIStyle::withAlpha( UIStyle::ACTIVE, 14 ) );
+		outlineRegion( r, GameMakeColor( 90, 120, 40, 255 ) );
+		const Int bar = max( 2, len( 3.0f ) );
+		UIStyle::litLine( r.lo.x, r.hi.y - bar, r.hi.x - r.lo.x, bar, UIStyle::ACTIVE );
+	}
+	else if( !touchMenu() && BitTest( instData->getState(), WIN_STATE_HILITED ) )
+	{
+		fillRegion( r, GameMakeColor( 255, 255, 255, 16 ) );
+		outlineRegion( r, UIStyle::EDGE );
+	}
+	else
+		outlineRegion( r, UIStyle::FRAME );
+	DisplayString *words = instData->getTextDisplayString();
+	if( words )
+	{
+		GameFont *font = railFont( UIStyle::MENU_TEXT_TITLE, FALSE );
+		if( words->getFont() != font )
+			words->setFont( font );
+		Int tw, th;
+		words->getSize( &tw, &th );
+		words->draw( ( r.lo.x + r.hi.x - tw ) / 2, ( r.lo.y + r.hi.y - th ) / 2, picked ? UIStyle::ACTIVE : UIStyle::INK, shadowColor() );
+	}
+}
+
+/** The mode's picture from flat shapes, the mode picker's (GUIUtil.cpp drawModeEmblem): a lane
+	* between two forts on an island, a walled basin in red fog.  ponytail: a copy of the picker's two
+	* pictures; one function once package 3a's mode box lands its own in the menu language. */
+static void drawModePicture( Int mode, const IRegion2D &b )
+{
+	const Int bw = b.hi.x - b.lo.x, bh = b.hi.y - b.lo.y;
+	const Color blue = GameMakeColor( 70, 120, 220, 255 ), red = GameMakeColor( 210, 60, 50, 255 );
+	const Int u = max( 1, min( bw, bh ) / 12 );
+	const Int cx = b.lo.x + bw / 2, cy = b.lo.y + bh / 2;
+	if( mode == HOST_MODE_DIRECT_STRIKE )
+	{
+		TheDisplay->drawFillRect( b.lo.x, b.lo.y, bw, bh, GameMakeColor( 18, 38, 64, 255 ) );
+		TheDisplay->drawFillRect( b.lo.x + u, cy - 2 * u, bw - 2 * u, 4 * u, GameMakeColor( 92, 104, 70, 255 ) );
+		TheDisplay->drawFillRect( b.lo.x + 2 * u, cy - 2 * u, 3 * u, 4 * u, blue );
+		TheDisplay->drawFillRect( b.hi.x - 5 * u, cy - 2 * u, 3 * u, 4 * u, red );
+		for( Int i = 0; i < 3; ++i )
+		{
+			TheDisplay->drawFillRect( cx - ( 4 - i ) * u * 3 / 2, cy - u / 2, u, u, blue );
+			TheDisplay->drawFillRect( cx + ( 2 + i ) * u * 3 / 2 - u, cy - u / 2, u, u, red );
+		}
+	}
+	else if( mode == HOST_MODE_AOD )
+	{
+		// a switchback trench across the high ground, guns on its rims and a wave in it
+		TheDisplay->drawFillRect( b.lo.x, b.lo.y, bw, bh, GameMakeColor( 78, 84, 60, 255 ) );
+		const Color trench = GameMakeColor( 36, 32, 26, 255 );
+		const Int lane = max( 2, u * 3 / 2 ), step = ( bh - 5 * u ) / 3;
+		for( Int i = 0; i < 4; ++i )
+		{
+			const Int y = b.lo.y + 2 * u + i * step;
+			TheDisplay->drawFillRect( b.lo.x + ( i == 0 ? 0 : 2 * u ), y, bw - ( i == 0 || i == 3 ? 2 * u : 4 * u ), lane, trench );
+			if( i < 3 )
+				TheDisplay->drawFillRect( i % 2 == 0 ? b.hi.x - 2 * u - lane : b.lo.x + 2 * u, y, lane, step + lane, trench );
+		}
+		const Int s = max( 2, u );
+		for( Int i = 0; i < 3; ++i )
+		{
+			TheDisplay->drawFillRect( b.lo.x + 4 * u + i * ( bw - 8 * u ) / 2, b.lo.y + 2 * u + step / 2 + lane / 2 - s / 2, s, s, blue );
+			TheDisplay->drawFillRect( b.lo.x + 5 * u + i * 2 * s, b.lo.y + 2 * u + step + lane / 2 - s / 2, s, s, red );
+		}
+	}
+	else if( mode == HOST_MODE_KOTH )
+	{
+		// the hill in the middle, its top lighter, the building on it, a start each side
+		TheDisplay->drawFillRect( b.lo.x, b.lo.y, bw, bh, GameMakeColor( 60, 72, 48, 255 ) );
+		const Int r = min( bw, bh ) / 3, s = max( 2, u );
+		TheDisplay->drawFillRect( cx - r, cy - r, 2 * r, 2 * r, GameMakeColor( 104, 96, 70, 255 ) );
+		TheDisplay->drawFillRect( cx - r / 2, cy - r / 2, r, r, GameMakeColor( 150, 138, 100, 255 ) );
+		TheDisplay->drawFillRect( cx - s, cy - s, 2 * s, 2 * s, GameMakeColor( 230, 190, 60, 255 ) );
+		TheDisplay->drawFillRect( b.lo.x + u, cy - s / 2, s, s, blue );
+		TheDisplay->drawFillRect( b.hi.x - u - s, cy - s / 2, s, s, red );
+	}
+	else if( mode == HOST_MODE_DEATHMATCH )
+	{
+		// a crosshair on dark steel, the picker card's crimson
+		TheDisplay->drawFillRect( b.lo.x, b.lo.y, bw, bh, GameMakeColor( 34, 36, 40, 255 ) );
+		const Color crimson = GameMakeColor( 200, 40, 36, 255 );
+		const Int r = min( bw, bh ) / 3, line = max( 2, u / 2 ), s = max( 2, u );
+		TheDisplay->drawOpenRect( cx - r, cy - r, 2 * r, 2 * r, (Real)line, crimson );
+		TheDisplay->drawFillRect( cx - line / 2, cy - r - 2 * u, line, r + u, crimson );
+		TheDisplay->drawFillRect( cx - line / 2, cy + u, line, r + u, crimson );
+		TheDisplay->drawFillRect( cx - r - 2 * u, cy - line / 2, r + u, line, crimson );
+		TheDisplay->drawFillRect( cx + u, cy - line / 2, r + u, line, crimson );
+		TheDisplay->drawFillRect( cx - s / 2, cy - s / 2, s, s, GameMakeColor( 240, 220, 200, 255 ) );
+	}
+	else
+	{
+		TheDisplay->drawFillRect( b.lo.x, b.lo.y, bw, bh, GameMakeColor( 96, 20, 18, 255 ) );
+		const Int r = min( bw, bh ) / 3;
+		TheDisplay->drawFillRect( cx - r, cy - r, 2 * r, 2 * r, GameMakeColor( 58, 54, 48, 255 ) );
+		TheDisplay->drawOpenRect( cx - r, cy - r, 2 * r, 2 * r, (Real)max( 2, u / 2 ), GameMakeColor( 200, 200, 200, 255 ) );
+		const Int s = max( 2, u );
+		TheDisplay->drawFillRect( cx - u - s / 2, cy - u - s / 2, s, s, blue );
+		TheDisplay->drawFillRect( cx + u - s / 2, cy - u - s / 2, s, s, red );
+		TheDisplay->drawFillRect( cx - u - s / 2, cy + u - s / 2, s, s, GameMakeColor( 80, 170, 80, 255 ) );
+		TheDisplay->drawFillRect( cx + u - s / 2, cy + u - s / 2, s, s, GameMakeColor( 230, 140, 40, 255 ) );
+		for( Int i = 0; i < 6; ++i )
+		{
+			const Int ex = b.lo.x + u + ( i % 3 ) * ( bw - 3 * u ) / 2, ey = i < 3 ? b.lo.y + u : b.hi.y - 2 * u;
+			TheDisplay->drawFillRect( ex, ey, s, s, GameMakeColor( 230, 120, 100, 255 ) );
+		}
+	}
+}
+
+/// the mode's painting, the picker's (ReforgedModeArt.ini); the flat picture when it is missing
+static void drawModePainting( Int card, Int mode, const IRegion2D &picture )
+{
+	static const char *const paintings[ MainMenuLayout::MODE_CARDS ] = { "ReforgedModeDirectStrike", "ReforgedModeApocalypse", "ReforgedModeAod", "ReforgedModeKoth", "ReforgedModeDeathmatch" };
+	const Bool allowArt = TheGlobalData == NULL || !TheGlobalData->m_disableAIContent;
+	if( const Image *painting = allowArt && TheMappedImageCollection ? TheMappedImageCollection->findImageByName( paintings[ card ] ) : NULL )
+		UIStyle::coverImage( painting, picture.lo.x, picture.lo.y, picture.hi.x - picture.lo.x, picture.hi.y - picture.lo.y );
+	else
+		drawModePicture( mode, picture );
+}
+
+static Int measureCardWords( const UnicodeString &text, void *font )
+{
+	return UIStyle::trackedWidth( text, (GameFont *)font, 0.0f );
+}
+
+/// a Mods card on the phone, a row: the painting across two fifths of it (never narrower than the
+/// desktop card's 212 by 174 shape), beside it the name with its tag at the title size, then the fact
+/// in at most two lines, all fitted, so the row's width carries picture and words
+static void drawModeRow( Int card, Int mode, const IRegion2D &r, const char *const keys[ 3 ] )
+{
+	const Int inset = TouchUI_dp( 4.0f ), pad = TouchUI_dp( 24.0f ), step = TouchUI_dp( 6.0f );
+	IRegion2D picture;
+	picture.lo.x = r.lo.x + inset;
+	picture.lo.y = r.lo.y + inset;
+	picture.hi.y = r.hi.y - inset;
+	picture.hi.x = picture.lo.x + max( ( picture.hi.y - picture.lo.y ) * 212 / 174, ( r.hi.x - r.lo.x ) * 2 / 5 );
+	drawModePainting( card, mode, picture );
+	// the card opens its room, so it leads on with the sheet tiles' chevron (drawRailButton's), and
+	// the words end a chevron's height clear of it
+	const Int c = TouchUI_dp( 14.0f ), cx = r.hi.x - TouchUI_dp( 28.0f ), cy = ( r.lo.y + r.hi.y ) / 2;
+	const Real stroke = (Real)max( 1, TouchUI_dp( 2.0f ) );
+	TheDisplay->drawLine( cx - c * 3 / 5, cy - c, cx + c * 2 / 5, cy, stroke, UIStyle::MUTED );
+	TheDisplay->drawLine( cx + c * 2 / 5, cy, cx - c * 3 / 5, cy + c, stroke, UIStyle::MUTED );
+	const Int left = picture.hi.x + pad, widest = cx - c * 3 / 5 - c - left;
+
+	Bool tagged = FALSE;
+	const UnicodeString tag = TheGameText->fetch( keys[ 1 ], &tagged );
+	DisplayString *version = menuText( textCard[ card ][ 1 ], tagged ? tag : UnicodeString::TheEmptyString, TouchUI_font( TOUCH_TEXT_BODY_DP, FALSE ) );
+	Int vw = 0, vh = 0;
+	if( version->getTextLength() )
+		version->getSize( &vw, &vh );
+	const Int gap = vw ? TouchUI_dp( 8.0f ) : 0;
+	// the name a size down when it and the tag do not fit, then shortened
+	const UnicodeString full = UIStyle::capitals( TheGameText->fetch( keys[ 0 ] ) );
+	GameFont *nameFont = TouchUI_font( TOUCH_TEXT_TITLE_DP, TRUE );
+	if( UIStyle::trackedWidth( full, nameFont, 0.0f ) + gap + vw > widest )
+		nameFont = railFont( UIStyle::MENU_TEXT_KEY, TRUE );
+	DisplayString *name = menuText( textCard[ card ][ 0 ], UIStyle::fitText( full, nameFont, widest - gap - vw ), nameFont );
+	Int nw, nh;
+	name->getSize( &nw, &nh );
+
+	// the fact broken to the row, the rest of it shortened onto the second line
+	GameFont *factFont = TouchUI_font( 18.0f, FALSE );
+	std::vector< UnicodeString > lines;
+	UIStyle::wrapLines( TheGameText->fetch( keys[ 2 ] ), widest, measureCardWords, factFont, lines );
+	UnicodeString rest;
+	for( size_t each = 1; each < lines.size(); ++each )
+	{
+		if( each > 1 )
+			rest.concat( u' ' );
+		rest.concat( lines[ each ] );
+	}
+	DisplayString *fact = menuText( textCard[ card ][ 2 ],
+		lines.empty() ? UnicodeString::TheEmptyString : UIStyle::fitText( lines[ 0 ], factFont, widest ), factFont );
+	DisplayString *more = menuText( textCard[ card ][ 3 ], UIStyle::fitText( rest, factFont, widest ), factFont );
+	Int fw = 0, fh = 0;
+	const Int factLines = fact->getTextLength() ? ( more->getTextLength() ? 2 : 1 ) : 0;
+	if( factLines )
+		fact->getSize( &fw, &fh );
+
+	Int y = ( r.lo.y + r.hi.y - nh - ( factLines ? step + factLines * fh : 0 ) ) / 2;
+	name->draw( left, y, UIStyle::INK, shadowColor() );
+	if( vw )
+		version->draw( left + nw + gap, y + nh - vh, UIStyle::MUTED, shadowColor() );
+	y += nh + step;
+	if( factLines )
+		fact->draw( left, y, UIStyle::MUTED, shadowColor() );
+	if( factLines == 2 )
+		more->draw( left, y + fh, UIStyle::MUTED, shadowColor() );
+}
+
+/// a mode card's words: the name, its version tag, the fact line, the players line
+static const char *const MODE_KEYS[ MainMenuLayout::MODE_CARDS ][ 4 ] = {
+	{ "GUI:GameModeDirectStrike", "GUI:DirectStrikeVersion", "GUI:GameModeDirectStrikeFact", "GUI:GameModeDirectStrikeSeats" },
+	{ "GUI:GameModeApocalypse", "GUI:ApocalypseVersion", "GUI:GameModeApocalypseFact", "GUI:GameModeApocalypseSeats" },
+	{ "GUI:GameModeAod", "GUI:AodVersion", "GUI:GameModeAodFact", "GUI:GameModeAodSeats" },
+	{ "GUI:GameModeKoth", "GUI:KothVersion", "GUI:GameModeKothFact", "GUI:GameModeKothSeats" },
+	{ "GUI:GameModeDeathmatch", "GUI:DeathmatchVersion", "GUI:GameModeDeathmatchFact", "GUI:GameModeDeathmatchSeats" } };
+static const Int MODE_HOSTS[ MainMenuLayout::MODE_CARDS ] = { HOST_MODE_DIRECT_STRIKE, HOST_MODE_APOCALYPSE,
+	HOST_MODE_AOD, HOST_MODE_KOTH, HOST_MODE_DEATHMATCH };
+
+static GameWindow *modeCardWindow( Int card )
+{
+	GameWindow *const cards[ MainMenuLayout::MODE_CARDS ] = { buttonModeDirectStrike, buttonModeApocalypse,
+		buttonModeAod, buttonModeKoth, buttonModeDeathmatch };
+	return cards[ card ];
+}
+
+/// black rising over a box's lower share to peak at its foot, in bands, so words laid there read on
+/// any painting
+static void shadeFoot( const IRegion2D &r, Real share, Int peak )
+{
+	const Int bands = 16, top = r.hi.y - (Int)( ( r.hi.y - r.lo.y ) * share );
+	for( Int i = 0; i < bands; ++i )
+	{
+		const Int y0 = top + ( r.hi.y - top ) * i / bands, y1 = top + ( r.hi.y - top ) * ( i + 1 ) / bands;
+		const Real t = ( i + 1 ) / (Real)bands;
+		const Int alpha = (Int)( peak * powf( t, 1.3f ) );
+		if( y1 > y0 )
+			TheDisplay->drawFillRect( r.lo.x, y0, r.hi.x - r.lo.x, y1 - y0, GameMakeColor( 0, 0, 0, alpha ) );
+	}
+}
+
+/// a line of a Mods card or its painting out of its room: logged once a card, the shot script counts them
+static void noteCardOverflow( Int card, const char *what, Int width, Int room, Int y, Int top, Int bottom )
+{
+	static Bool told[ MainMenuLayout::MODE_CARDS ] = { FALSE };
+	if( width <= room && y >= top && y <= bottom )
+		return;
+	if( !told[ card ] )
+		DEBUG_LOG(( "MAINMENU CARD OVERFLOW: card %d %s is %d wide at y %d, the room %d wide from y %d to %d\n",
+			card, what, width, y, room, top, bottom ));
+	told[ card ] = TRUE;
+}
+
+/// the Mods panel's painting, B (Spotlight) of 2026-12-07: the hovered card's mode large, the one Enter
+/// picks before any is hovered, its players line, name and fact laid on its shaded foot
+static void drawModsHero( void )
+{
+	for( Int card = 0; card < MainMenuLayout::MODE_CARDS; ++card )
+	{
+		GameWindow *window = modeCardWindow( card );
+		if( window && BitTest( window->winGetInstanceData()->getState(), WIN_STATE_HILITED ) )
+			modsShown = card;
+	}
+	const IRegion2D r = onScreen( modsHeroRect() );
+	drawModePainting( modsShown, MODE_HOSTS[ modsShown ], r );
+	shadeFoot( r, 0.5f, 235 );
+	outlineRegion( r, UIStyle::FRAME );
+
+	const char *const *keys = MODE_KEYS[ modsShown ];
+	const Int pad = len( 28.0f ), room = r.hi.x - r.lo.x - 2 * pad, left = r.lo.x + pad;
+	GameFont *labelFont = railFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+	GameFont *versionFont = railFont( UIStyle::MENU_TEXT_LABEL, FALSE );
+	GameFont *nameFont = railFont( UIStyle::MENU_TEXT_TITLE, TRUE );
+	GameFont *factFont = railFont( 24, FALSE );
+	const UnicodeString seatsText = UIStyle::hasText( keys[ 3 ] ) ? UIStyle::capitals( TheGameText->fetch( keys[ 3 ] ) ) : UnicodeString::TheEmptyString;
+	DisplayString *seats = menuText( textHero[ HERO_TEXT_SEATS ], UIStyle::fitText( seatsText, labelFont, room ), labelFont );
+	Int sw = 0, sh = 0;
+	seats->getSize( &sw, &sh );
+	Bool tagged = FALSE;
+	const UnicodeString tag = TheGameText->fetch( keys[ 1 ], &tagged );
+	const Int tagGap = len( 12.0f );
+	DisplayString *version = menuText( textHero[ HERO_TEXT_VERSION ],
+		tagged && sw + tagGap < room ? UIStyle::fitText( tag, versionFont, room - sw - tagGap ) : UnicodeString::TheEmptyString, versionFont );
+	DisplayString *name = menuText( textHero[ HERO_TEXT_NAME ],
+		UIStyle::fitText( UIStyle::capitals( TheGameText->fetch( keys[ 0 ] ) ), nameFont, room ), nameFont );
+	std::vector< UnicodeString > factLines;
+	UIStyle::wrapFitted( TheGameText->fetch( keys[ 2 ] ), room, HERO_FACT_LINES, TheGlobalData->m_textLanguage,
+		measureCardWords, factFont, factLines );
+	DisplayString *facts[ HERO_FACT_LINES ] = { NULL };
+	Int factHeight = 0;
+	for( size_t each = 0; each < factLines.size() && each < (size_t)HERO_FACT_LINES; ++each )
+	{
+		facts[ each ] = menuText( textHero[ HERO_TEXT_FACT + each ], factLines[ each ], factFont );
+		Int fw, fh;
+		facts[ each ]->getSize( &fw, &fh );
+		factHeight += fh;
+	}
+	Int nw, nh;
+	name->getSize( &nw, &nh );
+
+	// laid up from the foot: the fact, the name over it, the players line and the version over that
+	const Int step = len( 6.0f );
+	Int y = r.hi.y - pad - factHeight - step - nh - sh - step;
+	if( seats->getTextLength() )
+	{
+		seats->draw( left, y, UIStyle::ACTIVE, shadowColor() );
+		if( version->getTextLength() )
+		{
+			Int vw, vh;
+			version->getSize( &vw, &vh );
+			version->draw( left + sw + tagGap, y + sh - vh, UIStyle::MUTED, shadowColor() );
+			noteCardOverflow( modsShown, "the painting's version", sw + tagGap + vw, room, y, r.lo.y, r.hi.y );
+		}
+		noteCardOverflow( modsShown, "the painting's players line", sw, room, y, r.lo.y, r.hi.y );
+	}
+	y += sh + step;
+	name->draw( left, y, UIStyle::INK, shadowColor() );
+	noteCardOverflow( modsShown, "the painting's name", nw, room, y, r.lo.y, r.hi.y - nh );
+	y += nh + step;
+	for( Int each = 0; each < HERO_FACT_LINES; ++each )
+	{
+		if( facts[ each ] == NULL )
+			continue;
+		Int fw, fh;
+		facts[ each ]->getSize( &fw, &fh );
+		facts[ each ]->draw( left, y, GameMakeColor( 220, 224, 236, 255 ), shadowColor() );
+		noteCardOverflow( modsShown, "the painting's fact", fw, room, y, r.lo.y, r.hi.y - fh );
+		y += fh;
+	}
+}
+
+/// a Mods card: on the desktop a strip card, its painting edge to edge with the name on its foot, the
+/// shown one lit cyan with a tick up to the painting, Enter's card in the primary's three lines; on the
+/// phone a row
+static void drawModeCard( GameWindow *window, WinInstanceData *instData )
+{
+	Int card = 0;
+	while( card < MainMenuLayout::MODE_CARDS - 1 && modeCardWindow( card ) != window )
+		++card;
+	const Bool strike = card == 0;
+	const Int mode = MODE_HOSTS[ card ];
+	const char *const *keys = MODE_KEYS[ card ];
+	const IRegion2D r = windowRegion( window );
+	const Bool hover = !touchMenu() && BitTest( instData->getState(), WIN_STATE_HILITED );
+	const Bool pressed = BitTest( instData->getState(), WIN_STATE_SELECTED );
+	const Int w = r.hi.x - r.lo.x, h = r.hi.y - r.lo.y;
+	if( !touchMenu() )
+	{
+		drawModePainting( card, mode, r );
+		if( card != modsShown )
+			fillRegion( r, GameMakeColor( 0, 0, 0, 60 ) );
+		shadeFoot( r, 0.7f, 230 );
+		if( hover || pressed )
+			fillRegion( r, GameMakeColor( 255, 255, 255, pressed ? 28 : 18 ) );
+		const Int line = max( 1, len( 2.0f ) );
+		if( card == modsShown )
+		{
+			UIStyle::litLine( r.lo.x, r.lo.y, w, line, UIStyle::EDGE_LIT );
+			UIStyle::litLine( r.lo.x, r.hi.y - line, w, line, UIStyle::EDGE_LIT );
+			UIStyle::litLine( r.lo.x, r.lo.y, line, h, UIStyle::EDGE_LIT );
+			UIStyle::litLine( r.hi.x - line, r.lo.y, line, h, UIStyle::EDGE_LIT );
+			// the tick up to the painting it shows
+			const Int heroFoot = onScreen( modsHeroRect() ).hi.y, middle = ( r.lo.x + r.hi.x ) / 2;
+			if( r.lo.y > heroFoot )
+				UIStyle::litLine( middle - line / 2, heroFoot, line, r.lo.y - heroFoot, UIStyle::EDGE_LIT );
+		}
+		else if( strike )
+		{
+			// Enter's card: the primary's three-line edge, blue, cyan, blue
+			outlineRegion( r, UIStyle::EDGE );
+			IRegion2D inner = r;
+			inner.lo.x += 1; inner.lo.y += 1; inner.hi.x -= 1; inner.hi.y -= 1;
+			outlineRegion( inner, UIStyle::withAlpha( UIStyle::EDGE_LIT, 200 ) );
+			inner.lo.x += 1; inner.lo.y += 1; inner.hi.x -= 1; inner.hi.y -= 1;
+			outlineRegion( inner, UIStyle::EDGE );
+		}
+		else
+			outlineRegion( r, UIStyle::FRAME );
+
+		// the name in 14 px capitals, at most two lines, on the card's foot
+		const Int pad = len( 10.0f ), room = w - 2 * pad;
+		GameFont *nameFont = railFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+		std::vector< UnicodeString > nameLines;
+		UIStyle::wrapFitted( UIStyle::capitals( TheGameText->fetch( keys[ 0 ] ) ), room, CARD_NAME_LINES,
+			TheGlobalData->m_textLanguage, measureCardWords, nameFont, nameLines );
+		DisplayString *lines[ CARD_NAME_LINES ] = { NULL };
+		Int total = 0;
+		for( size_t each = 0; each < nameLines.size() && each < (size_t)CARD_NAME_LINES; ++each )
+		{
+			lines[ each ] = menuText( textCard[ card ][ CARD_TEXT_NAME + each ], nameLines[ each ], nameFont );
+			Int lw, lh;
+			lines[ each ]->getSize( &lw, &lh );
+			total += lh;
+		}
+		Int y = r.hi.y - pad - total;
+		for( Int each = 0; each < CARD_NAME_LINES; ++each )
+		{
+			if( lines[ each ] == NULL )
+				continue;
+			Int lw, lh;
+			lines[ each ]->getSize( &lw, &lh );
+			lines[ each ]->draw( r.lo.x + pad, y, UIStyle::INK, shadowColor() );
+			noteCardOverflow( card, "a card's name", lw, room, y, r.lo.y, r.hi.y - lh );
+			y += lh;
+		}
+		return;
+	}
+
+	fillRegion( r, GameMakeColor( 0, 0, 0, 150 ) );
+	// on the phone a plain card like the others (drawRailButton's primary)
+	if( hover || pressed )
+	{
+		fillRegion( r, GameMakeColor( 255, 255, 255, pressed ? 28 : 16 ) );
+		outlineRegion( r, UIStyle::EDGE_LIT );
+	}
+	else
+		outlineRegion( r, UIStyle::EDGE );
+	drawModeRow( card, mode, r, keys );
+}
+
+/// the version at the rail's top right, a 14 px MUTED word
+static void drawVersion( GameWindow *window, WinInstanceData *instData )
+{
+	DisplayString *words = instData->getTextDisplayString();
+	if( words == NULL || words->getTextLength() == 0 )
+		return;
+	GameFont *font = railFont( UIStyle::MENU_TEXT_LABEL, FALSE );
+	if( words->getFont() != font )
+		words->setFont( font );
+	const IRegion2D r = windowRegion( window );
+	Int tw, th;
+	words->getSize( &tw, &th );
+	words->draw( r.hi.x - tw, ( r.lo.y + r.hi.y - th ) / 2, UIStyle::MUTED, shadowColor() );
+}
+
+/// each window's look, its words in capitals, and no gadget tooltip (drawTooltip draws them)
+static void dressMenu( void )
+{
+	parentMainMenu->winSetDrawFunc( drawMenu );
+	if( multiplayerLocked( buttonMultiPlayer ) )
+		DEBUG_LOG(( "NOMULTIPLAYER: main menu Multiplayer greyed, Enter lights Single Player\n" ));
+	for( Int f = 0; f < FRAME_COUNT; ++f )
+		for( Int i = 0; i < 2; ++i )
+			if( frames[ f ][ i ] )
+				frames[ f ][ i ]->winSetDrawFunc( drawNothing );
+	for( Int i = 0; i < (Int)ARRAY_SIZE( MENU_BUTTONS ); ++i )
+	{
+		GameWindow *button = *MENU_BUTTONS[ i ].window;
+		if( button == NULL )
+			continue;
+		button->winSetTooltip( UnicodeString::TheEmptyString );
+		if( MENU_BUTTONS[ i ].onRail )
+		{
+			button->winSetDrawFunc( drawRailButton );
+			GadgetButtonSetText( button, UIStyle::capitals( button->winGetText() ) );
+		}
+	}
+	// on the phone the leaving keys stand at the screen's top left, out of their frames: a window is
+	// hit only inside its parent, so each moves onto the menu's parent (layOutMenu shows the list's own)
+	if( touchMenu() )
+	{
+		GameWindow *leaving[] = { buttonExit, buttonSingleBack, buttonLoadReplayBack };
+		for( Int i = 0; i < (Int)ARRAY_SIZE( leaving ); ++i )
+			if( leaving[ i ] && leaving[ i ]->winGetParent() != parentMainMenu )
+				leaving[ i ]->winSetParent( parentMainMenu );
+	}
+	// a side and a mission tile stay pushed while picked (showPicked); they answer on the press
+	GameWindow *picks[] = { buttonUSA, buttonGLA, buttonChina, buttonChallenge, buttonMods };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( picks ); ++i )
+		GadgetButtonEnableCheckLike( picks[ i ], TRUE, FALSE );
+	buttonCampaignGenerals->winSetDrawFunc( drawCampaignTab );
+	buttonCampaignZH->winSetDrawFunc( drawCampaignTab );
+	// the tabs' words in the font menuTab draws them in, so the window measures what is drawn
+	buttonCampaignGenerals->winSetFont( UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL + 2, TRUE ) );
+	buttonCampaignZH->winSetFont( UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL + 2, TRUE ) );
+	GadgetButtonSetText( buttonCampaignGenerals, UIStyle::capitals( TheGameText->fetch( "GUI:CampaignGenerals" ) ) );
+	GadgetButtonSetText( buttonCampaignZH, UIStyle::capitals( TheGameText->fetch( "GUI:CampaignZeroHour" ) ) );
+	for( Int m = 0; m < MISSION_BUTTONS; ++m )
+	{
+		UnicodeString number;
+		number.format( u"%d", m + 1 );
+		GadgetButtonSetText( buttonMission[ m ], number );
+		buttonMission[ m ]->winSetDrawFunc( drawMissionTile );
+		buttonMission[ m ]->winEnable( TRUE );
+		GadgetButtonEnableCheckLike( buttonMission[ m ], TRUE, FALSE );
+	}
+	UIStyle::setMenuKey( buttonEasy, FALSE );
+	UIStyle::setMenuKey( buttonMedium, TRUE );
+	UIStyle::setMenuKey( buttonHard, FALSE );
+	buttonModeDirectStrike->winSetDrawFunc( drawModeCard );
+	buttonModeApocalypse->winSetDrawFunc( drawModeCard );
+	if( buttonModeAod )
+		buttonModeAod->winSetDrawFunc( drawModeCard );
+	if( buttonModeKoth )
+		buttonModeKoth->winSetDrawFunc( drawModeCard );
+	if( buttonModeDeathmatch )
+		buttonModeDeathmatch->winSetDrawFunc( drawModeCard );
+	if( labelVersion )
+	{
+		labelVersion->winSetDrawFunc( drawVersion );
+		UnicodeString version;
+		if( TheVersion )
+			version.translate( TheVersion->getReleaseVersion() );
+		GadgetStaticTextSetText( labelVersion, version );
+	}
+}
+
+static GameWindow *findWindow( const char *name )
+{
+	return TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString( name ) ) );
+}
+
+/** Every window the rail needs.  A mod's own MainMenu.wnd is retail's, without the panels, the Mods
+	* cards or the version label; the menu then keeps EA's look rather than face missing windows. */
+static Bool findMenuWindows( void )
+{
+	buttonSinglePlayer = findWindow( "MainMenu.wnd:ButtonSinglePlayer" );
+	buttonMultiPlayer = findWindow( "MainMenu.wnd:ButtonMultiplayer" );
+	buttonOnline = findWindow( "MainMenu.wnd:ButtonOnline" );
+	buttonLoadReplay = findWindow( "MainMenu.wnd:ButtonLoadReplay" );
+	buttonOptions = findWindow( "MainMenu.wnd:ButtonOptions" );
+	buttonCredits = findWindow( "MainMenu.wnd:ButtonCredits" );
+	buttonExit = findWindow( "MainMenu.wnd:ButtonExit" );
+	buttonUSA = findWindow( "MainMenu.wnd:ButtonUSA" );
+	buttonGLA = findWindow( "MainMenu.wnd:ButtonGLA" );
+	buttonChina = findWindow( "MainMenu.wnd:ButtonChina" );
+	buttonChallenge = findWindow( "MainMenu.wnd:ButtonChallenge" );
+	buttonSkirmish = findWindow( "MainMenu.wnd:ButtonSkirmish" );
+	buttonMods = findWindow( "MainMenu.wnd:ButtonMods" );
+	buttonSingleBack = findWindow( "MainMenu.wnd:ButtonSingleBack" );
+	buttonLoad = findWindow( "MainMenu.wnd:ButtonLoadGame" );
+	buttonReplay = findWindow( "MainMenu.wnd:ButtonReplay" );
+	buttonLoadReplayBack = findWindow( "MainMenu.wnd:ButtonLoadReplayBack" );
+	buttonCampaignGenerals = findWindow( "MainMenu.wnd:ButtonCampaignGenerals" );
+	buttonCampaignZH = findWindow( "MainMenu.wnd:ButtonCampaignZH" );
+	for( Int m = 0; m < MISSION_BUTTONS; ++m )
+	{
+		AsciiString name;
+		name.format( "MainMenu.wnd:ButtonMission%d", m + 1 );
+		buttonMission[ m ] = findWindow( name.str() );
+	}
+	buttonEasy = findWindow( "MainMenu.wnd:ButtonEasy" );
+	buttonMedium = findWindow( "MainMenu.wnd:ButtonMedium" );
+	buttonHard = findWindow( "MainMenu.wnd:ButtonHard" );
+	buttonModeDirectStrike = findWindow( "MainMenu.wnd:ButtonModeDirectStrike" );
+	buttonModeApocalypse = findWindow( "MainMenu.wnd:ButtonModeApocalypse" );
+	buttonModeAod = findWindow( "MainMenu.wnd:ButtonModeAod" );
+	buttonModeKoth = findWindow( "MainMenu.wnd:ButtonModeKoth" );
+	buttonModeDeathmatch = findWindow( "MainMenu.wnd:ButtonModeDeathmatch" );
+	labelVersion = findWindow( "MainMenu.wnd:LabelVersion" );
+	buttonWorldBuilder = findWindow( "MainMenu.wnd:ButtonWorldBuilder" );
+	getUpdate = findWindow( "MainMenu.wnd:ButtonGetUpdate" );
+	for( Int f = 0; f < FRAME_COUNT; ++f )
+		for( Int i = 0; i < 2; ++i )
+			frames[ f ][ i ] = findWindow( FRAME_NAMES[ f ][ i ] );
+
+	for( Int i = 0; i < (Int)ARRAY_SIZE( MENU_BUTTONS ); ++i )
+		if( *MENU_BUTTONS[ i ].window == NULL && MENU_BUTTONS[ i ].window != &buttonOnline && MENU_BUTTONS[ i ].window != &buttonModeAod
+			&& MENU_BUTTONS[ i ].window != &buttonModeKoth && MENU_BUTTONS[ i ].window != &buttonModeDeathmatch )
+			return FALSE;
+	for( Int f = 0; f < FRAME_COUNT; ++f )
+		if( frames[ f ][ 0 ] == NULL || frames[ f ][ 1 ] == NULL )
+			return FALSE;
+	return TRUE;
+}
+
+static Bool menuComplete = FALSE;
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the main menu */
 //-------------------------------------------------------------------------------------------------
@@ -629,133 +2171,26 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 
 	TheShell->showShellMap(TRUE);
 	TheMouse->setVisibility(TRUE);
-	//winVidManager = NEW WindowVideoManager;
 	buttonPushed = FALSE;
 	isShuttingDown = FALSE;
 	startGame = FALSE;
-	dropDown = DROPDOWN_NONE;
-	pendingDropDown = DROPDOWN_NONE;
-	for(Int i = 0; i < DROPDOWN_COUNT; ++i)
-		dropDownWindows[i] = NULL;
+	campaignSelected = FALSE;
+	launchChallengeMenu = FALSE;
 
-	// get ids for our windows
 	mainMenuID = TheNameKeyGenerator->nameToKey( AsciiString( "MainMenu.wnd:MainMenuParent" ) );
-//	campaignID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCampaign") );
-	skirmishID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonSkirmish") );
-	directStrikeID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonDirectStrike") );
-	onlineID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonOnline") );
-	networkID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonNetwork") );
-	optionsID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonOptions") );
-	exitID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonExit") );
-	motdID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonMOTD") );
-	worldBuilderID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonWorldBuilder") );
-//	NameKeyType versionID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:LabelVersion") );
-	getUpdateID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGetUpdate") );
-//	buttonTRAININGID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonTRAINING") );
-	buttonChallengeID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonChallenge") );
-	buttonUSAID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonUSA") );
-	buttonGLAID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGLA") );
-	buttonChinaID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonChina") );
-	buttonUSARecentSaveID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonUSARecentSave") );
-	buttonUSALoadGameID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonUSALoadGame") );
-	buttonGLARecentSaveID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGLARecentSave") );
-	buttonGLALoadGameID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonGLALoadGame") );
-	buttonChinaRecentSaveID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonChinaRecentSave") );
-	buttonChinaLoadGameID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonChinaLoadGame") );
-	buttonSinglePlayerID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonSinglePlayer") );
-	buttonMultiPlayerID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonMultiplayer") );
-	buttonMultiBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonMultiBack") );
-	buttonSingleBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonSingleBack") );
-	buttonLoadReplayBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonLoadReplayBack") );
-	buttonReplayID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonReplay") );
-	buttonLoadReplayID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonLoadReplay") );
-	buttonLoadID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonLoadGame") );
-	buttonCreditsID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCredits") );
-
-	buttonEasyID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonEasy") );
-	buttonMediumID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonMedium") );
-	buttonHardID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonHard") );
-	buttonDiffBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonDiffBack") );
-	for( Int m = 0; m < MISSION_BUTTONS; ++m )
-	{
-		AsciiString name;
-		name.format( "MainMenu.wnd:ButtonMission%d", m + 1 );
-		buttonMissionID[m] = TheNameKeyGenerator->nameToKey( name );
-	}
-	buttonMissionBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonMissionBack") );
-	buttonCampaignZHID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCampaignZH") );
-	buttonCampaignGeneralsID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCampaignGenerals") );
-	buttonCampaignBackID = TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:ButtonCampaignBack") );
-
-	// get pointers to the window buttons
 	parentMainMenu = TheWindowManager->winGetWindowFromId( NULL, mainMenuID );
-	//buttonCampaign = TheWindowManager->winGetWindowFromId( parentMainMenu, campaignID );
-	buttonSinglePlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonSinglePlayerID );
-	buttonMultiPlayer = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMultiPlayerID );
-	buttonSkirmish = TheWindowManager->winGetWindowFromId( parentMainMenu, skirmishID );
-	buttonOnline = TheWindowManager->winGetWindowFromId( parentMainMenu, onlineID );
-	// Started without the launcher's Online path there is no service to dial, and the button would only
-	// open a "could not connect" box: grey it and say why.
-	if( buttonOnline )
+	menuComplete = findMenuWindows();
+	DEBUG_ASSERTCRASH( menuComplete, ("MainMenu.wnd is not the fork's: the rail's windows are missing\n") );
+
+	// every entry, the first or back from a screen pushed over the menu, opens on the main list
+	railList = RAIL_MAIN;
+	railPanel = PANEL_NONE;
+	if( menuComplete )
 	{
-		const Bool canGoOnline = CanGoOnline();
-		buttonOnline->winEnable( canGoOnline );
-		buttonOnline->winSetTooltip( canGoOnline ? UnicodeString::TheEmptyString : TheGameText->fetch( "TOOLTIP:OnlineNeedsLauncher" ) );
+		dressMenu();
+		layOutMenu();
 	}
-	buttonNetwork = TheWindowManager->winGetWindowFromId( parentMainMenu, networkID );
-	buttonOptions = TheWindowManager->winGetWindowFromId( parentMainMenu, optionsID );
-	buttonExit = TheWindowManager->winGetWindowFromId( parentMainMenu, exitID );
-	buttonMOTD = TheWindowManager->winGetWindowFromId( parentMainMenu, motdID );
-	buttonWorldBuilder = TheWindowManager->winGetWindowFromId( parentMainMenu, worldBuilderID );
-	buttonReplay = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonReplayID );
-	buttonLoadReplay = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonLoadReplayID );
-	buttonLoad = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonLoadID );
-	buttonCredits = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonCreditsID );
 
-	buttonEasy = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonEasyID );
-	buttonMedium = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMediumID );
-	buttonHard = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonHardID );
-	buttonDiffBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonDiffBackID );
-	for( Int m = 0; m < MISSION_BUTTONS; ++m )
-		buttonMission[m] = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMissionID[m] );
-	buttonMissionBack = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonMissionBackID );
-	missionFrame[0] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder5") ) );
-	missionFrame[1] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:EarthMap5") ) );
-
-
-//	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( parentMainMenu, versionID );
-	
-	getUpdate = TheWindowManager->winGetWindowFromId( parentMainMenu, getUpdateID );
-//	buttonTRAINING = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonTRAININGID );
-	buttonChallenge = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChallengeID );
-	buttonUSA = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonUSAID );
-	buttonGLA = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonGLAID );
-	buttonChina = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaID );
-	buttonUSARecentSave = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonUSARecentSaveID );
-	buttonUSALoadGame = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonUSALoadGameID );
-	buttonGLARecentSave = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonGLARecentSaveID );
-	buttonGLALoadGame = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonGLALoadGameID );
-	buttonChinaRecentSave = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaRecentSaveID );
-	buttonChinaLoadGame = TheWindowManager->winGetWindowFromId( parentMainMenu, buttonChinaLoadGameID );
-
-	dropDownWindows[DROPDOWN_SINGLE] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder") ));
-	dropDownWindows[DROPDOWN_MULTIPLAYER] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder1") ) );
-	dropDownWindows[DROPDOWN_MAIN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder2") ) );
-	dropDownWindows[DROPDOWN_LOADREPLAY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder3") ) );
-	dropDownWindows[DROPDOWN_DIFFICULTY] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder4") ) );
-	dropDownWindows[DROPDOWN_MISSION] = missionFrame[0];
-	dropDownWindows[DROPDOWN_CAMPAIGN] = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MapBorder6") ) );
-	// i is used after the loop; VC6 for-scope let it escape.
-	Int i;
-	// a mod's MainMenu.wnd has retail's MapBorder..MapBorder4 and none of ours
-	for(i = 1; i < DROPDOWN_COUNT; ++i)
-		if( dropDownWindows[i] )
-			dropDownWindows[i]->winHide(TRUE);
-
-	initialHide();
-
-	showSelectiveButtons(SHOW_NONE);
-	// Set up the version number
 #if defined _DEBUG || defined _INTERNAL || defined _PROFILE
 	WinInstanceData instData;
 #ifdef TEST_COMPRESSION
@@ -763,69 +2198,26 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	BitSet( instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
 	instData.m_textLabelString = "Debug: Compress/Decompress Maps";
 	instData.setTooltipText(UnicodeString(u"Only Used in Debug and Internal!"));
-	buttonCompressTest = TheWindowManager->gogoGadgetPushButton( parentMainMenu, 
-																									 WIN_STATUS_ENABLED | WIN_STATUS_IMAGE, 
-																									 25, 175, 
-																									 400, 400, 
+	buttonCompressTest = TheWindowManager->gogoGadgetPushButton( parentMainMenu,
+																									 WIN_STATUS_ENABLED | WIN_STATUS_IMAGE,
+																									 25, 175,
+																									 400, 400,
 																									 &instData, NULL, TRUE );
 #endif // TEST_COMPRESSION
 
 	instData.init();
 	BitSet( instData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
 	instData.m_textLabelString = "Debug: Load Map";
-	
+
 	instData.setTooltipText(UnicodeString(u"Only Used in Debug and Internal!"));
-	buttonCampaign = TheWindowManager->gogoGadgetPushButton( parentMainMenu, 
-																									 WIN_STATUS_ENABLED, 
-																									 25, 54, 
-																									 180, 26, 
+	buttonCampaign = TheWindowManager->gogoGadgetPushButton( parentMainMenu,
+																									 WIN_STATUS_ENABLED,
+																									 25, 54,
+																									 180, 26,
 																									 &instData, NULL, TRUE );
-	
-//	if (TheVersion)
-//	{
-//		UnicodeString version;
-//		version.format(L"%s\n%s", TheVersion->getUnicodeVersion().str(), TheVersion->getUnicodeBuildTime().str());
-//		GadgetStaticTextSetText( labelVersion, version );
-//	}
-//	else
-//	{
-//		labelVersion->winHide( TRUE );
-//	}
-//#else
-	
-//	GadgetStaticTextSetText( labelVersion, TheVersion->getUnicodeVersion() );
 #endif
 
-	//TheShell->registerWithAnimateManager(buttonCampaign, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
-	//TheShell->registerWithAnimateManager(buttonSkirmish, WIN_ANIMATION_SLIDE_LEFT, TRUE, 600);
-//	TheShell->registerWithAnimateManager(buttonSinglePlayer, WIN_ANIMATION_SLIDE_LEFT, TRUE, 400);
-//	TheShell->registerWithAnimateManager(buttonMultiPlayer, WIN_ANIMATION_SLIDE_LEFT, TRUE, 200);
-//	TheShell->registerWithAnimateManager(buttonOptions, WIN_ANIMATION_SLIDE_LEFT, TRUE, 1);
-//	TheShell->registerWithAnimateManager(buttonExit, WIN_ANIMATION_SLIDE_RIGHT, TRUE, 1);
-//	
 	layout->hide( FALSE );
-
-	/*
-	if (!checkedForUpdate)
-	{
-		DWORD state = 0;
-		Bool isConnected = InternetGetConnectedState(&state, 0);
-		if (isConnected && !(state & INTERNET_CONNECTION_MODEM_BUSY))
-		{
-			// wohoo - we're connected!  fire off a check for updates
-			checkedForUpdate = TRUE;
-			DEBUG_LOG(("Looking for a patch for productID=%d, versionStr=%s, distribution=%d\n",
-				gameProductID, gameVersionUniqueIDStr, gameDistributionID));
-			ptCheckForPatch( gameProductID, gameVersionUniqueIDStr, gameDistributionID, patchAvailableCallback, PTFalse, NULL );
-			//ptCheckForPatch( productID, versionUniqueIDStr, distributionID, mapPackAvailableCallback, PTFalse, NULL );
-		}
-	}
-	if (getUpdate != NULL)
-	{
-		getUpdate->winHide( TRUE );
-		//getUpdate->winEnable( FALSE );
-	}
-	/**/
 
 	if (TheGameSpyPeerMessageQueue && !TheGameSpyPeerMessageQueue->isConnected())
 	{
@@ -835,49 +2227,19 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 	if (TheMapCache)
 		TheMapCache->updateCache();
 
-	/*
-	if (MOTDBuffer && buttonMOTD)
-	{
-		buttonMOTD->winHide(FALSE);
-	}
-	*/
-	
 	TheShell->loadScheme("MainMenu");
 	raiseMessageBoxes = TRUE;
 
-//	if(!localAnimateWindowManager)
-//		localAnimateWindowManager = NEW AnimateWindowManager;
-
-	//pendingDropDown =DROPDOWN_MAIN;
-	
-
-	GameWindow *rule = TheWindowManager->winGetWindowFromId( parentMainMenu, TheNameKeyGenerator->nameToKey( AsciiString("MainMenu.wnd:MainMenuRuler") ) );
-	if(rule)
-		rule->winHide(TRUE);
-	campaignSelected = FALSE;
-//	dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 	if(FirstTimeRunningTheGame)
 	{
-		TheMouse->setVisibility(FALSE);
-
 		TheTransitionHandler->reverse("FadeWholeScreen");
-		FirstTimeRunningTheGame  = FALSE;
-		revealMainMenu();
-	}
-	else
-	{
-		showFade = TRUE;
-		justEntered = TRUE;
-		initialGadgetDelay = 2;
-		if(rule)
-		rule->winHide(FALSE);
+		FirstTimeRunningTheGame = FALSE;
 	}
 
-	layout->bringForward();	
-	// set keyboard focus to main parent
+	layout->bringForward();
+	// set keyboard focus to main parent: Escape and Enter come here
 	TheWindowManager->winSetFocus( parentMainMenu );
-	
-	
+
 }  // end MainMenuInit
 
 //-------------------------------------------------------------------------------------------------
@@ -892,24 +2254,9 @@ void MainMenuShutdown( WindowLayout *layout, void *userData )
 
 	// if we are shutting down for an immediate pop, skip the animations
 	Bool popImmediate = *(Bool *)userData;
-	
-//	if(winVidManager)
-	//		delete winVidManager;
-	//	winVidManager = NULL;
-	
 
 	if( popImmediate )
 	{
-		// A match started with nothing clicked (-autoskirmish, -netgame) leaves while the buttons are
-		// still coming in, and the load screen runs the window manager, so they played on over it.
-		TheTransitionHandler->remove( "MainMenuDefaultMenu", TRUE );
-		TheTransitionHandler->remove( "MainMenuFade", TRUE );
-
-//		if(localAnimateWindowManager)
-//		{
-//			delete localAnimateWindowManager;
-//			localAnimateWindowManager = NULL;
-//		}
 		shutdownComplete( layout );
 		return;
 
@@ -917,9 +2264,6 @@ void MainMenuShutdown( WindowLayout *layout, void *userData )
 
 	if (!startGame)
 		TheShell->reverseAnimatewindow();
-	//TheShell->reverseAnimatewindow();
-//	if(localAnimateWindowManager && dropDown != DROPDOWN_NONE)
-//		localAnimateWindowManager->reverseAnimateWindow();
 }  // end MainMenuShutdown
 
 extern Bool DontShowMainMenu;
@@ -927,7 +2271,7 @@ extern Bool DontShowMainMenu;
 ////////////////////////////////////////////////////////////////////////////
 //Added By Sadullah Nader
 //Added as a fix to the resolution change
-//Allows the user to confirm the change, goes back to the previous mode 
+//Allows the user to confirm the change, goes back to the previous mode
 //if the time to change expires.
 ////////////////////////////////////////////////////////////////////////////
 
@@ -947,10 +2291,10 @@ void AcceptResolution()
 //-------------------------------------------------------------------------------------------------
 void DeclineResolution()
 {
-	//Revert back to old resolution and reset all necessary 
+	//Revert back to old resolution and reset all necessary
 	//parts of the shell
 
-	if (TheDisplay->setDisplayMode(oldDispSettings.xRes, oldDispSettings.yRes, 
+	if (TheDisplay->setDisplayMode(oldDispSettings.xRes, oldDispSettings.yRes,
 										oldDispSettings.bitDepth, oldDispSettings.windowed))
 	{
 		dispChanged = FALSE;
@@ -958,13 +2302,13 @@ void DeclineResolution()
 
 		TheWritableGlobalData->m_xResolution = newDispSettings.xRes;
 		TheWritableGlobalData->m_yResolution = newDispSettings.yRes;
-		
+
 		TheHeaderTemplateManager->headerNotifyResolutionChange();
 		TheMouse->mouseNotifyResolutionChange();
-				
+
 		AsciiString prefString;
 		prefString.format("%d %d", newDispSettings.xRes, newDispSettings.yRes);
-		
+
 		OptionPreferences optionPref;
 		optionPref["Resolution"] = prefString;
 		optionPref.write();
@@ -977,7 +2321,7 @@ void DeclineResolution()
 		TheShell = MSGNEW("GameClientSubsystem") Shell;
 		if( TheShell )
 			TheShell->init();
-		
+
 		TheInGameUI->notifyResolutionChange();
 
 		//
@@ -999,56 +2343,17 @@ void DeclineResolution()
 }
 
 //-------------------------------------------------------------------------------------------------
-// Accept/Decline Resolution dialog method
+// Accept/Decline Resolution dialog method: the message box in the menu language, as every other
 //-------------------------------------------------------------------------------------------------
 void DoResolutionDialog()
 {
-	//Bring up a dialog to accept the resolution chosen in the options menu
 	UnicodeString resolutionNew;
-	
 	UnicodeString resTimerString = TheGameText->fetch("GUI:Resolution");
-	
 	resolutionNew.format(u": %dx%d\n", newDispSettings.xRes , newDispSettings.yRes);
-	
 	resTimerString.concat(resolutionNew);
-		
-	
-	// -1 keeps the layout's own place, the middle of the screen, where every other message box opens
-	resAcceptMenu = TheWindowManager->gogoMessageBox( -1, -1, -1, -1,MSG_BOX_OK | MSG_BOX_CANCEL , 
-																									 TheGameText->fetch("GUI:Resolution"), 
-																									 resTimerString, NULL, NULL, AcceptResolution, 
-																									 DeclineResolution);
-}
 
-/* This function is not being currently used because we do not need a timer on the 
-// dialog box.
-//-------------------------------------------------------------------------------------------------
-//ResolutionDialogUpdate() - if resolution dialog box is shown, this must count 10 seconds for 
-//	accepting resolution changes otherwise we go back to previous display settings 
-//-------------------------------------------------------------------------------------------------
-void ResolutionDialogUpdate()
-{
-	if (timeStarted == 0 && currentTime == 0)
-	{
-		timeStarted = currentTime = time(NULL);
-	}
-	else 
-	{
-		currentTime = time(NULL);
-	}
-	
-	if ( ( currentTime - timeStarted ) >= TIME_OUT)
-	{
-		currentTime = timeStarted = 0;
-		DeclineResolution();
-	}
-	//------------------------------------------------------------------------------------------------------
-	// Used for debugging purposes
-	//------------------------------------------------------------------------------------------------------
-	DEBUG_LOG(("Resolution Timer :  started at %d,  current time at %d, frameTicker is %d\n", timeStarted, 
-							time(NULL) , currentTime));
+	resAcceptMenu = MessageBoxOkCancel( TheGameText->fetch("GUI:Resolution"), resTimerString, AcceptResolution, DeclineResolution );
 }
-*/
 
 //-------------------------------------------------------------------------------------------------
 /** Main menu update method */
@@ -1060,91 +2365,12 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 	{
 		return;
 	}
-	if(DontShowMainMenu && justEntered)
-		justEntered = FALSE;
-	
+
 	if (TheDownloadManager && !TheDownloadManager->isDone())
 	{
 		TheDownloadManager->update();
 		DownloadMenuUpdate(layout, userData);
 	}
-
-	// Added by Saad to the confirmation or decline of the resoluotion change
-	// dialog box.
-	/* This is also commented for the same reason as the top
-	if (dispChanged)
-	{
-		ResolutionDialogUpdate();
-		return;
-	}
-	*/
-
-	if(justEntered)
-	{
-		if(initialGadgetDelay == 1)
-		{
-			TheTransitionHandler->setGroup("MainMenuDefaultMenuLogoFade");
-			TheWindowManager->winSetFocus( parentMainMenu );
-			initialGadgetDelay = 2;
-			justEntered = FALSE;
-		}
-		else
-			initialGadgetDelay--;
-	}
-	
-	if(dontAllowTransitions && TheTransitionHandler->isFinished())
-		dontAllowTransitions = FALSE;
-
-	if(showLogo && dontAllowTransitions == FALSE)
-	{
-//		if(showFrames == SHOW_FRAMES_LIMIT)
-//		{
-//			TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-			switch (showSide) {
-			case SHOW_TRAINING:
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-				break;
-			case SHOW_CHINA:
-				TheTransitionHandler->setGroup("MainMenuFactionChina");
-				break;
-			case SHOW_GLA:
-				TheTransitionHandler->setGroup("MainMenuFactionGLA");
-				break;
-			case SHOW_USA:
-				TheTransitionHandler->setGroup("MainMenuFactionUS");
-				break;
-			case SHOW_SKIRMISH:
-				TheTransitionHandler->setGroup("MainMenuFactionSkirmish");
-				break;
-			}
-			showLogo = FALSE;
-//			showFrames = 0;	
-//			logoIsShown = TRUE;
-//		}
-//		else
-//			showFrames++;
-	}
-
-//	if(showFade)
-//	{
-//		showFade = FALSE;
-//		TheTransitionHandler->reverse("FadeWholeScreen");
-//	}
-////
-//	if (notShown)
-//	{
-//		if(initialGadgetDelay == 1)
-//		{
-//			dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-//			TheTransitionHandler->setGroup("MainMenuFade", TRUE);
-//			TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-//			TheMouse->setVisibility(TRUE);
-//			initialGadgetDelay = 2;
-//			notShown = FALSE;
-//		}
-//		else
-//			initialGadgetDelay--;
-//	}
 
 	if (raiseMessageBoxes)
 	{
@@ -1154,58 +2380,57 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 
 	HTTPThinkWrapper();
 	GameSpyUpdateOverlays();
-//	if(localAnimateWindowManager)
-//		localAnimateWindowManager->update();
-//	if(localAnimateWindowManager && pendingDropDown != DROPDOWN_NONE && localAnimateWindowManager->isFinished())
-//	{
-//		localAnimateWindowManager->reset();
-//		if(dropDown != DROPDOWN_NONE)
-//			dropDownWindows[dropDown]->winHide(TRUE);
-//		dropDown = pendingDropDown;
-//		dropDownWindows[dropDown]->winHide(FALSE);
-//		localAnimateWindowManager->registerGameWindow(dropDownWindows[dropDown],WIN_ANIMATION_SLIDE_TOP_FAST,TRUE,1,1);						
-//		//buttonPushed = FALSE;
-//		pendingDropDown = DROPDOWN_NONE;
-//	}
-//	else if(localAnimateWindowManager && dropDown == DROPDOWN_NONE && pendingDropDown == DROPDOWN_NONE && localAnimateWindowManager->isReversed() && localAnimateWindowManager->isFinished())
-//	{
-//		localAnimateWindowManager->reset();
-//		for(Int i = 1; i < DROPDOWN_COUNT; ++i)
-//			dropDownWindows[i]->winHide(TRUE);
-//	}
-	
-	
-	
-	
 
 	if (startGame && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 	{
 		doGameStart();
 	}
 
-	// We'll only be successful if we've requested to 
+	// We'll only be successful if we've requested to
 	if(isShuttingDown && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 	{
 		shutdownComplete(layout);
 	}
-	
-
-	// We'll only be successful if we've requested to 
-//	if(TheShell->isAnimReversed() && TheShell->isAnimFinished())
-//		shutdownComplete( layout );
-
-//	if(winVidManager)
-//		winVidManager->update();
 
 }  // end MainMenuUpdate
 
+/// Escape goes up one: a panel closes, a list goes back to the main one
+static Bool menuBack( void )
+{
+	if( !menuComplete || buttonPushed )
+		return FALSE;
+	if( railPanel != PANEL_NONE )
+		closePanel();
+	else if( railList != RAIL_MAIN )
+		showList( RAIL_MAIN );
+	else
+		return FALSE;
+	return TRUE;
+}
+
 //-------------------------------------------------------------------------------------------------
-/** Main menu input callback */
+/** Main menu input callback: Escape goes up one, Enter presses the lit key */
 //-------------------------------------------------------------------------------------------------
 WindowMsgHandledType MainMenuInput( GameWindow *window, UnsignedInt msg,
 																		WindowMsgData mData1, WindowMsgData mData2 )
 {
-
+	if( msg != GWM_CHAR || !menuComplete )
+		return MSG_IGNORED;
+	const UnsignedByte key = (UnsignedByte)mData1;
+	const UnsignedByte state = (UnsignedByte)mData2;
+	if( key == KEY_ESC )
+	{
+		if( BitTest( state, KEY_STATE_UP ) )
+			menuBack();
+		return MSG_HANDLED;
+	}
+	if( key == KEY_ENTER || key == KEY_KPENTER )
+	{
+		GameWindow *lit = enterButton();
+		if( BitTest( state, KEY_STATE_UP ) && lit && isShown( lit ) )
+			TheWindowManager->winSendSystemMsg( parentMainMenu, GBM_SELECTED, (WindowMsgData)lit, lit->winGetWindowId() );
+		return MSG_HANDLED;
+	}
 	return MSG_IGNORED;
 
 }  // end MainMenuInput
@@ -1241,16 +2466,33 @@ void MainMenuKeepOnlineThroughRebuild( void )
 		: NULL;
 }
 
+/// a main menu's destroy gives the menu state up only when it is the menu in use, or none is
+Bool MainMenu_destroyClearsMenu( const GameWindow *dying, const GameWindow *live )
+{
+	return live == NULL || dying == live;
+}
+
+/// the side a side button opens, -1 for any other
+static Int sideOf( GameWindow *control )
+{
+	if( control == buttonUSA )
+		return SIDE_USA;
+	if( control == buttonGLA )
+		return SIDE_GLA;
+	if( control == buttonChina )
+		return SIDE_CHINA;
+	if( control == buttonChallenge )
+		return SIDE_CHALLENGE;
+	return -1;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Main menu window system callback */
 //-------------------------------------------------------------------------------------------------
-WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg, 
+WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 										 WindowMsgData mData1, WindowMsgData mData2 )
 {
-	static Bool triedToInitWOLAPI = FALSE;
-	static Bool canInitWOLAPI = FALSE;
-	
-	switch( msg ) 
+	switch( msg )
 	{
 
 		//---------------------------------------------------------------------------------------------
@@ -1263,6 +2505,17 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 		//---------------------------------------------------------------------------------------------
 		case GWM_DESTROY:
 		{
+			freeMenuTexts();		// drawn again on demand
+			// A resolution change deletes the shell and pushes a new main menu at once, but the window
+			// manager frees the old one's windows, and sends this, on a later pass: after the new menu's
+			// init has looked its own windows up.  Clearing the menu here then left the live one with
+			// menuComplete FALSE, and every key on the rail did nothing until the game was restarted.
+			// Only the menu this file is driving gives its state up.
+			if( MainMenu_destroyClearsMenu( window, parentMainMenu ) )
+			{
+				parentMainMenu = NULL;
+				menuComplete = FALSE;
+			}
 			// Thrown away by a resolution change in a match, not left: the online session, its relay
 			// and the game info the running match reads every frame stay up.
 			if( window != NULL && window == mainMenuKeptOnline )
@@ -1292,427 +2545,126 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 		}  // end input
 		//---------------------------------------------------------------------------------------------
 		case GBM_MOUSE_ENTERING:
-		{
-			GameWindow *control = (GameWindow *)mData1;
-			Int controlID = control->winGetWindowId();
-			if(controlID == onlineID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_HIGHLIGHTED]);
-			}
-			else if(controlID == networkID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_HIGHLIGHTED]);
-			}
-			else if(controlID == optionsID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_OPTIONS_HIGHLIGHTED]);
-			}
-			else if(controlID == exitID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_HIGHLIGHTED]);
-			}
-			else if(controlID == buttonChallengeID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_TRAINING;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-			}
-/*			else if(controlID == buttonTRAININGID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_TRAINING;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-
-				//showSelectiveButtons(SHOW_NONE);
-			}
-*/			else if(controlID == skirmishID || controlID == directStrikeID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_SKIRMISH;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-
-				TheTransitionHandler->setGroup("MainMenuFactionSkirmish");
-				//showSelectiveButtons(SHOW_NONE);
-			}
-			
-			else if(controlID == buttonUSAID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_USA;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-
-				TheTransitionHandler->setGroup("MainMenuFactionUS");
-//				showLogo = TRUE;
-//				showFrames = 0;
-//				showSide = SHOW_USA;
-
-			}
-			else if(controlID == buttonGLAID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_GLA;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-				TheTransitionHandler->setGroup("MainMenuFactionGLA");
-//				showLogo = TRUE;
-//				showFrames = 0;
-//				showSide = SHOW_GLA;
-			}
-			else if(controlID == buttonChinaID)
-			{
-				if(dontAllowTransitions && !campaignSelected)
-				{
-					showLogo = TRUE;
-					showSide = SHOW_CHINA;
-				}
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				//TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-				TheTransitionHandler->setGroup("MainMenuFactionChina");
-//				showLogo = TRUE;
-//				showFrames = 0;
-//				showSide = SHOW_CHINA;
-			}
-			
-		break;
-		}
-		//---------------------------------------------------------------------------------------------
 		case GBM_MOUSE_LEAVING:
 		{
+			// the shell map's scripts listen for these; the faction logos EA flashed are gone
+			const Bool entering = msg == GBM_MOUSE_ENTERING;
 			GameWindow *control = (GameWindow *)mData1;
-			Int controlID = control->winGetWindowId();
-
-			if(controlID == onlineID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_UNHIGHLIGHTED]);
-			}
-			else if(controlID == networkID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_UNHIGHLIGHTED]);
-			}
-			else if(controlID == optionsID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_OPTIONS_UNHIGHLIGHTED]);
-			}
-			else if(controlID == exitID)
-			{
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_UNHIGHLIGHTED]);
-			}
-			else if(controlID == buttonChallengeID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-
-				// we'll just use the training logo anim for now
-				TheTransitionHandler->reverse("MainMenuFactionTraining");
-			}
-/*			else if(controlID == buttonTRAININGID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionTraining");
-				
-				//showSelectiveButtons(SHOW_NONE);
-			}
-*/			else if(controlID == skirmishID || controlID == directStrikeID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionSkirmish");
-				//showSelectiveButtons(SHOW_NONE);
-			}
-			else if(controlID == buttonUSAID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionUS");
-				
-				//showSelectiveButtons(SHOW_NONE);
-			}
-			else if(controlID == buttonGLAID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionGLA");
-				//showSelectiveButtons(SHOW_NONE);
-			}
-			else if(controlID == buttonChinaID)
-			{
-				if(dontAllowTransitions && !campaignSelected && showLogo)
-				{
-					showLogo = FALSE;
-					showSide = SHOW_NONE;
-				}
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheTransitionHandler->reverse("MainMenuFactionChina");
-				//showSelectiveButtons(SHOW_NONE);
-			}	
-		break;
+			if( control == buttonOnline )
+				TheScriptEngine->signalUIInteract(TheShellHookNames[entering ? SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_HIGHLIGHTED : SHELL_SCRIPT_HOOK_MAIN_MENU_ONLINE_UNHIGHLIGHTED]);
+			else if( control == buttonMultiPlayer )
+				TheScriptEngine->signalUIInteract(TheShellHookNames[entering ? SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_HIGHLIGHTED : SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_UNHIGHLIGHTED]);
+			else if( control == buttonOptions )
+				TheScriptEngine->signalUIInteract(TheShellHookNames[entering ? SHELL_SCRIPT_HOOK_MAIN_MENU_OPTIONS_HIGHLIGHTED : SHELL_SCRIPT_HOOK_MAIN_MENU_OPTIONS_UNHIGHLIGHTED]);
+			else if( control == buttonExit )
+				TheScriptEngine->signalUIInteract(TheShellHookNames[entering ? SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_HIGHLIGHTED : SHELL_SCRIPT_HOOK_MAIN_MENU_EXIT_UNHIGHLIGHTED]);
+			break;
 		}
 		//---------------------------------------------------------------------------------------------
 		case GBM_SELECTED:
 		{
-			
+
 			GameWindow *control = (GameWindow *)mData1;
-			Int controlID = control->winGetWindowId();
-			
-			if(buttonPushed)
+
+			if( buttonPushed )
 				break;
 
-			// the press that brought this click cut the transitions (Shell::cutAnimations), so the
-			// panel it was waiting on is in place: take the click now rather than on the next update
-			if(dontAllowTransitions && TheTransitionHandler->isFinished())
-				dontAllowTransitions = FALSE;
 #if defined _DEBUG || defined _INTERNAL || defined _PROFILE
 			if( control == buttonCampaign )
 			{
 				buttonPushed = TRUE;
 				TheShell->push(AsciiString( "Menus/MapSelectMenu.wnd" ));
-				// As soon as we have a campaign, add it in here!;
+				break;
 			}
 #ifdef TEST_COMPRESSION
-			else if( control == buttonCompressTest )
+			if( control == buttonCompressTest )
 			{
 				DoCompressTest();
+				break;
 			}
 #endif // TEST_COMPRESSION
-			else 
 #endif
+			if( !menuComplete )
+				break;
 
-			// don't allow mouse click slop that occurs during transitions to unset this flag
-			if (TheTransitionHandler->isFinished()
-				&& controlID != buttonEasyID && controlID != buttonMediumID && controlID != buttonHardID)
+			const Int side = sideOf( control );
+			if( control == buttonSinglePlayer )
+				showList( RAIL_SOLO );
+			else if( control == buttonLoadReplay )
+				showList( RAIL_LOAD );
+			else if( control == buttonSingleBack || control == buttonLoadReplayBack )
+				menuBack();
+			else if( control == buttonExit && panelOverRail() )
+				closePanel();		// the panel hides the rail: the leaving key goes up one first
+			else if( multiplayerLocked( control ) )
+				DEBUG_LOG(( "NOMULTIPLAYER: Multiplayer pressed, refused\n" ));
+			else if( control == buttonMultiPlayer )
 			{
-				// this toggle must only be reset if one of these buttons have not been pressed
-				// ...the difficulty selection behavior must have a chance to act upon this toggle
-				launchChallengeMenu = FALSE;
+				// straight to the LAN lobby (owner, 2026-11-25); Direct Connect is a key in there
+				buttonPushed = TRUE;
+				TheShell->push( AsciiString("Menus/LanLobbyMenu.wnd") );
+				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
 			}
-
-
-			if( controlID == buttonSinglePlayerID )
+			else if( control == buttonOnline )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				//buttonPushed = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_SINGLE]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuDefaultMenu");
-				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
-				TheTransitionHandler->setGroup("MainMenuSinglePlayerMenu");
-			}  // end if
-			else if( controlID == buttonSingleBackID )
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBack");
-				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-				dontAllowTransitions = TRUE;
-			}  // end if
-			else if( controlID == buttonMultiBackID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuMultiPlayerMenu");
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuReverse");
-				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-			}  // end if
-			else if( controlID == buttonLoadReplayBackID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuLoadReplayMenu");
-				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBack");
-				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
-			}  // end if
-			
+				// back to the online screens the launcher's start opened: login, then the hub
+				buttonPushed = TRUE;
+				StartPatchCheck();
+			}
 			else if( control == buttonCredits )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
 				buttonPushed = TRUE;
-				TheShell->push("Menus/CreditsMenu.wnd" );
-				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuDefaultMenu");
+				TheShell->push( "Menus/CreditsMenu.wnd" );
 			}
-			else if( controlID == buttonMultiPlayerID)
+			else if( control == buttonLoad )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				//buttonPushed = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuDefaultMenu");
-				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
-				TheTransitionHandler->setGroup("MainMenuMultiPlayerMenu");		
-			}
-			else if( controlID == buttonLoadReplayID)
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				//buttonPushed = TRUE;
-				buttonPushed = FALSE;
-				dropDownWindows[DROPDOWN_LOADREPLAY]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuDefaultMenu");
-				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
-				TheTransitionHandler->setGroup("MainMenuLoadReplayMenu");
-			}
-			else if( controlID == buttonLoadID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-//				SaveLoadLayoutType layoutType = SLLT_LOAD_ONLY;
-//        WindowLayout *saveLoadMenuLayout = TheShell->getSaveLoadMenuLayout();
-//				DEBUG_ASSERTCRASH( saveLoadMenuLayout, ("Unable to get save load menu layout.\n") );
-//				saveLoadMenuLayout->runInit( &layoutType );
-//				saveLoadMenuLayout->hide( FALSE );
-//				saveLoadMenuLayout->bringForward();
 				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_LOADREPLAY]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBackTransition");
 				TheShell->push(AsciiString("Menus/SaveLoad.wnd"));
-
 			}
-			else if( controlID == buttonReplayID )
+			else if( control == buttonReplay )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
 				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_LOADREPLAY]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBackTransition");
 				TheShell->push(AsciiString("Menus/ReplayMenu.wnd"));
 			}
-			else if( controlID == skirmishID || controlID == directStrikeID )
+			else if( control == buttonSkirmish )
+				enterSkirmishRoom( HOST_MODE_CLASSIC );
+			else if( control == buttonMods )
 			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				skirmishDirectStrike = controlID == directStrikeID;
-				buttonPushed = TRUE;
-				campaignSelected = TRUE;
-				dropDownWindows[DROPDOWN_SINGLE]->winHide(FALSE);
-				TheTransitionHandler->remove("MainMenuFactionSkirmish");
-
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackSkirmish");
-#ifdef _CAMPEA_DEMO
-				TheCampaignManager->setCampaign( "MD_CAMPEA_DEMO" );
-/*
-				TheTransitionHandler->setGroup("MainMenuDifficultyMenuUS");
-				logoIsShown = FALSE;
-				showLogo = FALSE;
-				showSide = SHOW_USA;
-*/
-				checkCDBeforeCampaign(DIFFICULTY_NORMAL);
-				break;
-#endif
-				TheShell->push( AsciiString("Menus/SkirmishGameOptionsMenu.wnd") );
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_SKIRMISH_SELECTED]);
+				TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
+				railPanel = PANEL_MODS;
+				modsShown = 0;
+				layOutMenu();
 			}
-			else if( controlID == onlineID )
+			else if( control == buttonModeDirectStrike )
+				enterSkirmishRoom( HOST_MODE_DIRECT_STRIKE );
+			else if( control == buttonModeApocalypse )
+				enterSkirmishRoom( HOST_MODE_APOCALYPSE );
+			else if( control != NULL && control == buttonModeAod )
+				enterSkirmishRoom( HOST_MODE_AOD );
+			else if( control != NULL && control == buttonModeKoth )
+				enterSkirmishRoom( HOST_MODE_KOTH );
+			else if( control != NULL && control == buttonModeDeathmatch )
+				enterSkirmishRoom( HOST_MODE_DEATHMATCH );
+			else if( side >= 0 )
+				openCampaign( side );
+			else if( control == buttonCampaignZH || control == buttonCampaignGenerals )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
-
-				StartPatchCheck();
-//				localAnimateWindowManager->reverseAnimateWindow();
-				dropDown = DROPDOWN_NONE;
-
-			}  // end else if
-			else if( controlID == networkID )
+				if( railSide != SIDE_CHALLENGE )
+				{
+					generalsOpen = control == buttonCampaignGenerals;
+					TheCampaignManager->setCampaign( generalsOpen ? GENERALS_CAMPAIGNS[ railSide ] : ZERO_HOUR_CAMPAIGNS[ railSide ] );
+					loadMissions();
+					layOutMenu();
+				}
+			}
+			else if( control == buttonEasy )
+				startAtDifficulty( DIFFICULTY_EASY );
+			else if( control == buttonMedium )
+				startAtDifficulty( DIFFICULTY_NORMAL );
+			else if( control == buttonHard )
+				startAtDifficulty( DIFFICULTY_HARD );
+			else if( control == buttonOptions )
 			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				buttonPushed = TRUE;
-				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
-				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuTransitionToNext");
-				TheShell->push( AsciiString("Menus/LanLobbyMenu.wnd") );
-
-				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_NETWORK_SELECTED]);
-			}  // end else if
-			else if( controlID == optionsID )
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				//buttonPushed = TRUE;
 				TheScriptEngine->signalUIInteract(TheShellHookNames[SHELL_SCRIPT_HOOK_MAIN_MENU_OPTIONS_SELECTED]);
 
 				// load the options menu
@@ -1722,7 +2674,7 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				optLayout->hide(FALSE);
 				optLayout->bringForward();
 			}  // end else if
-			else if( controlID == worldBuilderID )
+			else if( control == buttonWorldBuilder && buttonWorldBuilder )
 			{
 #if defined _DEBUG
 				if(!startWorldBuilder("WorldBuilderD.exe"))
@@ -1735,245 +2687,28 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					MessageBoxOk(TheGameText->fetch("GUI:WorldBuilder"), TheGameText->fetch("GUI:WorldBuilderLoadFailed"),NULL);
 #endif
 			}
-			else if( controlID == getUpdateID )
+			else if( control == getUpdate && getUpdate )
 			{
 				StartDownloadingPatches();
 			}
-			else if( controlID == exitID )
+			else if( control == buttonExit )
 			{
-				// If we ever want to add a dialog before we exit out of the game, uncomment this line and kill the quitCallback() line below.
-//#if defined(_DEBUG) || defined(_INTERNAL)
-				
-				//Added By Sadullah Nader
-				//Changed the preprocessing code to normal code
-				if (TheGlobalData->m_windowed)
-				{
-					quitCallback();
-//#else	
-				}
-				else
-				{
-					QuitMessageBoxYesNo(TheGameText->fetch("GUI:QuitPopupTitle"), TheGameText->fetch("GUI:QuitPopupMessage"),quitCallback,NULL);
-				}
-				//
-//#endif
-				
+				// every game asks first, windowed or not, with keys of its own (QuitMenu's "EXIT?" is
+				// about leaving a match)
+				QuitMessageBoxYesNo(TheGameText->fetch("GUI:MainMenuExitTitle"), TheGameText->fetch("GUI:MainMenuExitMessage"), quitCallback, NULL);
 			}  // end else if
-			else if(controlID == buttonChallengeID)
+			else
 			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-
-				// set up for the difficulty select into challenge menu
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
-				if(win)
-					win->winHide(TRUE);
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackTraining");
-				TheTransitionHandler->setGroup("MainMenuDifficultyMenuTraining");
-				campaignSelected = TRUE;
-				showLogo = FALSE;
-				showSide = SHOW_TRAINING;
-				launchChallengeMenu = TRUE;
+				for( Int m = 0; m < missionCount; ++m )
+					if( control == buttonMission[ m ] )
+						missionPicked = m;
+				showPicked();
 			}
-			
-
-// This button has been removed for the mission disk -June 2003
-/*			else if(controlID == buttonTRAININGID)
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				TheCampaignManager->setCampaign( "TRAINING" );
-				TheTransitionHandler->setGroup("MainMenuFactionTraining");
-				TheTransitionHandler->remove("MainMenuFactionTraining", TRUE);
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionTraining"));
-				if(win)
-					win->winHide(TRUE);
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackTraining");
-				TheTransitionHandler->setGroup("MainMenuDifficultyMenuTraining");
-				campaignSelected = TRUE;
-				showLogo = FALSE;
-				showSide = SHOW_TRAINING;
-
-//				setupGameStart(TheCampaignManager->getCurrentMap());
-			}
-*/			else if(controlID == buttonUSAID)
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_USA" );
-				TheCampaignManager->setCampaign( "USA" );
-#ifdef _CAMPEA_DEMO
-				TheCampaignManager->setCampaign( "MD_USA_1_DEMO" );
-#endif
-				TheTransitionHandler->setGroup("MainMenuFactionUS");
-				TheTransitionHandler->remove("MainMenuFactionUS", TRUE);
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionUS"));
-				if(win)
-					win->winHide(TRUE);
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackUS");
-				showCampaignOrMissionMenu("MainMenuCampaignMenuUS", "MainMenuMissionMenuUS", "MainMenuDifficultyMenuUS");
-				campaignSelected = TRUE;
-				logoIsShown = FALSE;
-				showLogo = FALSE;
-				showSide = SHOW_USA;
-//				launchChallengeMenu = FALSE;
-//				WindowLayout *layout = NULL;
-//				layout = TheWindowManager->winCreateLayout( AsciiString( "Menus/DifficultySelect.wnd" ) );
-//				layout->runInit();
-//				layout->hide( FALSE );
-//				layout->bringForward();
-
-//				setupGameStart(TheCampaignManager->getCurrentMap());
-			}
-			else if(controlID == buttonGLAID)
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_GLA" );
-				TheCampaignManager->setCampaign( "GLA" );
-#ifdef _CAMPEA_DEMO
-				TheCampaignManager->setCampaign( "MD_USA_2_DEMO" );
-#endif
-				TheTransitionHandler->setGroup("MainMenuFactionGLA");
-				TheTransitionHandler->remove("MainMenuFactionGLA", TRUE);
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionGLA"));
-				if(win)
-					win->winHide(TRUE);				
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackGLA");
-				showCampaignOrMissionMenu("MainMenuCampaignMenuGLA", "MainMenuMissionMenuGLA", "MainMenuDifficultyMenuGLA");
-				campaignSelected = TRUE;
-				logoIsShown = FALSE;
-				showLogo = FALSE;
-				showSide = SHOW_GLA;
-//				launchChallengeMenu = FALSE;
-//				WindowLayout *layout = NULL;
-//				layout = TheWindowManager->winCreateLayout( AsciiString( "Menus/DifficultySelect.wnd" ) );
-//				layout->runInit();
-//				layout->hide( FALSE );
-//				layout->bringForward();
-
-//				setupGameStart(TheCampaignManager->getCurrentMap());
-			}
-			else if(controlID == buttonChinaID)
-			{
-				if(campaignSelected || dontAllowTransitions)
-					break;
-				campaignPickShown = generalsCampaignInstalled( "GEN_CHINA" );
-				TheCampaignManager->setCampaign( "China" );
-#ifdef _CAMPEA_DEMO
-				TheCampaignManager->setCampaign( "MD_GLA_3_DEMO" );
-#endif
-				TheTransitionHandler->setGroup("MainMenuFactionChina");
-				TheTransitionHandler->remove("MainMenuFactionChina", TRUE);
-				GameWindow *win = TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey("MainMenu.wnd:WinFactionChina"));
-				if(win)
-					win->winHide(TRUE);				
-				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackChina");
-				showCampaignOrMissionMenu("MainMenuCampaignMenuChina", "MainMenuMissionMenuChina", "MainMenuDifficultyMenuChina");
-				campaignSelected = TRUE;
-				logoIsShown = FALSE;
-				showLogo = FALSE;
-				showSide = SHOW_CHINA;
-//				launchChallengeMenu = FALSE;
-//				WindowLayout *layout = NULL;
-//				layout = TheWindowManager->winCreateLayout( AsciiString( "Menus/DifficultySelect.wnd" ) );
-//				layout->runInit();
-//				layout->hide( FALSE );
-//				layout->bringForward();
-
-//				setupGameStart(TheCampaignManager->getCurrentMap());
-			}// end else if
-			else if(controlID == buttonEasyID)
-			{
-				if(dontAllowTransitions)
-					break;
-
-				checkCDBeforeCampaign(DIFFICULTY_EASY);
-			}
-			else if(controlID == buttonMediumID)
-			{
-				if(dontAllowTransitions)
-					break;
-
-				checkCDBeforeCampaign(DIFFICULTY_NORMAL);
-			}
-			else if(controlID == buttonHardID)
-			{
-				if(dontAllowTransitions)
-					break;
-
-				checkCDBeforeCampaign(DIFFICULTY_HARD);
-			}
-			else if(controlID == buttonDiffBackID && (showSide == SHOW_USA || showSide == SHOW_GLA || showSide == SHOW_CHINA) && missionPanelPresent())
-			{
-				// a campaign's difficulty panel came from its mission panel, so Back goes there
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				TheTransitionHandler->reverse("MainMenuDifficultyPanelOut");
-				TheTransitionHandler->setGroup("MainMenuMissionPanel");
-			}
-			else if(controlID == buttonDiffBackID)
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
-				diffReverseSide();
-				campaignSelected = FALSE;
-			}
-			else if(controlID == buttonMissionBackID && campaignPickShown)
-			{
-				// the mission panel came from the pick panel, so Back goes there
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				TheTransitionHandler->reverse("MainMenuMissionPanelOut");
-				TheTransitionHandler->setGroup("MainMenuCampaignPanel");
-			}
-			else if(controlID == buttonMissionBackID || controlID == buttonCampaignBackID)
-			{
-				if(dontAllowTransitions)
-					break;
-				dontAllowTransitions = TRUE;
-				TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
-				if(controlID == buttonCampaignBackID)
-					campaignReverseSide();
-				else
-					missionReverseSide();
-				campaignSelected = FALSE;
-			}
-			else if(controlID == buttonCampaignZHID || controlID == buttonCampaignGeneralsID)
-			{
-				if(dontAllowTransitions)
-					break;
-				static const char *const zeroHour[] = { "USA", "GLA", "China" };
-				static const char *const generals[] = { "GEN_USA", "GEN_GLA", "GEN_CHINA" };
-				const Int side = showSide - SHOW_USA;
-				TheCampaignManager->setCampaign( controlID == buttonCampaignZHID ? zeroHour[side] : generals[side] );
-				dontAllowTransitions = TRUE;
-				TheTransitionHandler->reverse("MainMenuCampaignPanelOut");
-				showMissionMenu("MainMenuMissionPanel");
-			}
-			else if(missionButtonIndex(controlID) >= 0)
-			{
-				if(dontAllowTransitions)
-					break;
-				Int m = missionButtonIndex(controlID);
-				// the campaign starts here and carries on from it as it would have; every campaign
-				// mission starts at rank 0 whatever came before (CampaignManager::getRankPoints)
-				TheCampaignManager->setCampaignAndMission( TheCampaignManager->getCurrentCampaign()->m_name, missionNames[m] );
-				dontAllowTransitions = TRUE;
-				TheTransitionHandler->reverse("MainMenuMissionPanelOut");
-				TheTransitionHandler->setGroup("MainMenuDifficultyPanel");
-			}
-
 
 			break;
 
 		}  // end selected
-		
+
 		//---------------------------------------------------------------------------------------------
 		default:
 			return MSG_IGNORED;
@@ -1983,26 +2718,3 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 	return MSG_HANDLED;
 
 }  // end MainMenuSystem
-
-void diffReverseSide( void )
-{
-	switch (showSide) {
-	case SHOW_TRAINING:
-		TheTransitionHandler->reverse("MainMenuDifficultyMenuTrainingBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerTrainingMenuFromDiff");
-		break;
-	case SHOW_USA:
-		TheTransitionHandler->reverse("MainMenuDifficultyMenuUSBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerUSAMenuFromDiff");
-		break;
-	case SHOW_GLA:
-		TheTransitionHandler->reverse("MainMenuDifficultyMenuGLABack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerGLAMenuFromDiff");
-		break;
-	case SHOW_CHINA:
-		TheTransitionHandler->reverse("MainMenuDifficultyMenuChinaBack");
-		TheTransitionHandler->setGroup("MainMenuSinglePlayerChinaMenuFromDiff");
-
-		break;
-	}
-}

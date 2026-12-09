@@ -65,6 +65,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/FPUControl.h"
 #include "GameNetwork/GameInfo.h"
+#include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/NetworkDefs.h"
 
 #ifdef _INTERNAL
@@ -111,7 +112,7 @@ static void addFileToCRC( CRC &theCRC, File *fp )
 static const char *const MAP_RULES_FILES[] = { "map.ini", "solo.ini" };
 static const Int MAP_RULES_FILE_COUNT = sizeof( MAP_RULES_FILES ) / sizeof( MAP_RULES_FILES[0] );
 
-static AsciiString mapRulesPath( const AsciiString &fname, Int rulesIndex )
+static AsciiString mapFolderFile( const AsciiString &fname, const char *leaf )
 {
 	// the map's folder, cut the way startNewGame cuts it
 	char folder[_MAX_PATH];
@@ -123,18 +124,83 @@ static AsciiString mapRulesPath( const AsciiString &fname, Int rulesIndex )
 	*separator = 0;
 
 	AsciiString path;
-	path.format( "%s\\%s", folder, MAP_RULES_FILES[rulesIndex] );
+	path.format( "%s\\%s", folder, leaf );
 	return path;
 }
 
-static Bool hasMapRules( const AsciiString &fname )
+static AsciiString mapRulesPath( const AsciiString &fname, Int rulesIndex )
 {
+	return mapFolderFile( fname, MAP_RULES_FILES[rulesIndex] );
+}
+
+/** A user map's MAP:<name> lives in the map.str beside it, not in the game's tables.  It is read only
+	* when the tag does not already resolve, so a shipped map, or the map a match has loaded, keeps its
+	* tables. */
+static UnicodeString fetchMapName( const AsciiString &fname, const AsciiString &tag )
+{
+	Bool exists = FALSE;
+	UnicodeString name = TheGameText->fetch( tag, &exists );
+	const AsciiString strFile = mapFolderFile( fname, "map.str" );
+	if (exists || !TheFileSystem->doesFileExist( strFile.str() ))
+		return name;
+	TheGameText->initMapStringFile( strFile );
+	name = TheGameText->fetch( tag );
+	TheGameText->reset();
+	return name;
+}
+
+struct MapRulesStamp
+{
+	UnsignedInt mapTimeHigh;
+	UnsignedInt mapTimeLow;
+	UnsignedInt rulesSize[MAP_RULES_FILE_COUNT];
+	UnsignedInt rulesTimeHigh[MAP_RULES_FILE_COUNT];
+	UnsignedInt rulesTimeLow[MAP_RULES_FILE_COUNT];
+	Bool rulesPresent[MAP_RULES_FILE_COUNT];
+	UnsignedInt crc;
+};
+
+static Bool gatherMapRulesStamp( const AsciiString &fname, const FileInfo *mapInfo, MapRulesStamp &out )
+{
+	out.mapTimeHigh = mapInfo ? mapInfo->timestampHigh : 0;
+	out.mapTimeLow = mapInfo ? mapInfo->timestampLow : 0;
+	out.crc = 0;
+	Bool anyRule = FALSE;
 	for( Int i = 0; i < MAP_RULES_FILE_COUNT; ++i )
 	{
-		if (TheFileSystem->doesFileExist( mapRulesPath( fname, i ).str() ))
-			return TRUE;
+		FileInfo ri;
+		if (TheFileSystem->getFileInfo( mapRulesPath( fname, i ), &ri ))
+		{
+			out.rulesPresent[i] = TRUE;
+			out.rulesSize[i] = ri.sizeLow;
+			out.rulesTimeHigh[i] = ri.timestampHigh;
+			out.rulesTimeLow[i] = ri.timestampLow;
+			anyRule = TRUE;
+		}
+		else
+		{
+			out.rulesPresent[i] = FALSE;
+			out.rulesSize[i] = 0;
+			out.rulesTimeHigh[i] = 0;
+			out.rulesTimeLow[i] = 0;
+		}
 	}
-	return FALSE;
+	return anyRule;
+}
+
+static Bool sameMapRulesStamp( const MapRulesStamp &a, const MapRulesStamp &b )
+{
+	if (a.mapTimeHigh != b.mapTimeHigh || a.mapTimeLow != b.mapTimeLow)
+		return FALSE;
+	for( Int i = 0; i < MAP_RULES_FILE_COUNT; ++i )
+	{
+		if (a.rulesPresent[i] != b.rulesPresent[i]
+				|| a.rulesSize[i] != b.rulesSize[i]
+				|| a.rulesTimeHigh[i] != b.rulesTimeHigh[i]
+				|| a.rulesTimeLow[i] != b.rulesTimeLow[i])
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static UnsignedInt calcCRC( AsciiString dirName, AsciiString fname )
@@ -785,6 +851,17 @@ static Bool generatedMapDisplayName( const MapCache& cache, const AsciiString& f
 		displayName = TheGameText->fetch( "GUI:DirectStrikeMap" );
 		return TRUE;
 	}
+	// nor an Art of Defense map, which the mode names
+	if (IsAodMap( fname ))
+	{
+		displayName = TheGameText->fetch( "GUI:RandomMapAod" );
+		return TRUE;
+	}
+	if (IsKothMap( fname ))
+	{
+		displayName = TheGameText->fetch( "GUI:RandomMapKoth" );
+		return TRUE;
+	}
 
 	UnicodeString random = TheGameText->fetch( "GUI:Random" );
 	AsciiString templatePath;
@@ -836,36 +913,68 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 		if ((md.m_filesize == filesize) &&
 				(md.m_CRC != 0))
 		{
-			// the cache is keyed on the map file's size, which says nothing about its rules files
-			if (hasMapRules( fname ))
-				(*this)[lowerFname].m_CRC = calcCRC( dirName, fname );
+			// Remember the last rules-file stamp and localized display name per MapCache instance
+			// so repeated updateCache() calls (opening Select Map or switching to Custom Maps) do
+			// not re-read multi-MB .map files or re-parse map.str when nothing changed on disk.
+			static const MapCache *s_cachedFor = NULL;
+			static std::map<AsciiString, MapRulesStamp> s_rulesStampCache;
+			static std::set<AsciiString> s_displayNameResolved;
+			if (s_cachedFor != this)
+			{
+				s_cachedFor = this;
+				s_rulesStampCache.clear();
+				s_displayNameResolved.clear();
+			}
 
-			// Force a lookup so that we don't display the English localization in all builds.
-			if (md.m_nameLookupTag.isEmpty())
+			// the cache is keyed on the map file's size, which says nothing about its rules files
+			MapRulesStamp stamp;
+			const Bool anyRule = gatherMapRulesStamp( fname, fileInfo, stamp );
+			std::map<AsciiString, MapRulesStamp>::iterator rit = s_rulesStampCache.find( lowerFname );
+			if (anyRule)
 			{
-				// unofficial maps or maps without names
-				AsciiString tempdisplayname;
-				tempdisplayname = mapFileNamePart(fname);
-				(*this)[lowerFname].m_displayName.translate(tempdisplayname);
-				if (md.m_numPlayers >= 2)
+				if (rit == s_rulesStampCache.end() || !sameMapRulesStamp( rit->second, stamp ) || md.m_CRC != rit->second.crc)
 				{
-					UnicodeString extension;
-					extension.format(u" (%d)", md.m_numPlayers);
-					(*this)[lowerFname].m_displayName.concat(extension);
+					stamp.crc = calcCRC( dirName, fname );
+					(*this)[lowerFname].m_CRC = stamp.crc;
+					s_rulesStampCache[lowerFname] = stamp;
 				}
 			}
-			else
+			else if (rit != s_rulesStampCache.end())
 			{
-				// official maps with name tags
-				(*this)[lowerFname].m_displayName = TheGameText->fetch(md.m_nameLookupTag);
-				if (md.m_numPlayers >= 2)
-				{
-					UnicodeString extension;
-					extension.format(u" (%d)", md.m_numPlayers);
-					(*this)[lowerFname].m_displayName.concat(extension);
-				}
+				(*this)[lowerFname].m_CRC = calcCRC( dirName, fname );
+				s_rulesStampCache.erase( rit );
 			}
-			generatedMapDisplayName( *this, lowerFname, md.m_numPlayers, (*this)[lowerFname].m_displayName );
+
+			// Force a lookup once per session so that we don't display the English localization in all builds.
+			if (md.m_displayName.isEmpty() || s_displayNameResolved.find( lowerFname ) == s_displayNameResolved.end())
+			{
+				if (md.m_nameLookupTag.isEmpty())
+				{
+					// unofficial maps or maps without names
+					AsciiString tempdisplayname;
+					tempdisplayname = mapFileNamePart(fname);
+					(*this)[lowerFname].m_displayName.translate(tempdisplayname);
+					if (md.m_numPlayers >= 2)
+					{
+						UnicodeString extension;
+						extension.format(u" (%d)", md.m_numPlayers);
+						(*this)[lowerFname].m_displayName.concat(extension);
+					}
+				}
+				else
+				{
+					// maps with name tags, official or with their own map.str
+					(*this)[lowerFname].m_displayName = fetchMapName(fname, md.m_nameLookupTag);
+					if (md.m_numPlayers >= 2)
+					{
+						UnicodeString extension;
+						extension.format(u" (%d)", md.m_numPlayers);
+						(*this)[lowerFname].m_displayName.concat(extension);
+					}
+				}
+				generatedMapDisplayName( *this, lowerFname, md.m_numPlayers, (*this)[lowerFname].m_displayName );
+				s_displayNameResolved.insert( lowerFname );
+			}
 //			DEBUG_LOG(("MapCache::addMap - found match for map %s\n", lowerFname.str()));
 			return FALSE;	// OK, it checks out.
 		}
@@ -937,13 +1046,8 @@ Bool MapCache::addMap( AsciiString dirName, AsciiString fname, FileInfo *fileInf
 	}
 	else
 	{
-		AsciiString stringFileName;
-		stringFileName.format("%s\\%s", dirName.str(), fname.str());
-		for (Int i=0; i<4; ++i)
-			stringFileName.removeLastChar();
-		stringFileName.concat("\\map.str");
-		TheGameText->initMapStringFile(stringFileName);
-		md.m_displayName = TheGameText->fetch(munkee);
+		// fname is already the whole path; dirName joined to it named a folder that is never there
+		md.m_displayName = fetchMapName(fname, munkee);
 		if (md.m_numPlayers >= 2)
 		{
 			UnicodeString extension;
@@ -995,6 +1099,56 @@ Bool WouldMapTransfer( const AsciiString& mapName )
 	return mapName.startsWithNoCase(TheMapCache->getUserMapDir());
 }
 
+/// the folder a map list lists, lower case: the shipped maps' or the user's
+static AsciiString mapListDir( Bool useSystemMaps )
+{
+	AsciiString mapDir;
+	if (useSystemMaps)
+	{
+		mapDir = TheMapCache->getMapDir();
+	}
+	else
+	{
+		mapDir = TheGlobalData->getPath_UserData();
+		mapDir.concat(TheMapCache->getMapDir());
+	}
+	mapDir.toLower();
+	return mapDir;
+}
+
+/// whether a map list of that folder and kind offers the map
+static Bool mapListOffers( const AsciiString &path, const MapMetaData &md, const AsciiString &mapDir,
+	Bool isMultiplayer, Int minPlayers )
+{
+	//Patch 1.03 -- Purposely filter out these broken maps that exist in Generals.
+	if( !path.compare( "maps\\armored fury\\armored fury.map" ) ||
+		!path.compare( "maps\\scorched earth\\scorched earth.map" ) )
+		return FALSE;
+
+	// a lane map is a Direct Strike room's own, made fresh for each match by that room
+	// (SetDirectStrikeMap); no map list offers one
+	UnsignedInt laneLine, laneEdge;
+	if( LaneGridColours( path, &laneLine, &laneEdge ) )
+		return FALSE;
+
+	return path.startsWithNoCase(mapDir.str()) && isMultiplayer == md.m_isMultiplayer && !md.m_displayName.isEmpty()
+		&& (Int)md.m_numPlayers >= minPlayers;
+}
+
+Int countMapListMaps( Bool useSystemMaps, Bool isMultiplayer, Int minPlayers )
+{
+	if (!TheMapCache)
+		return 0;
+	const AsciiString mapDir = mapListDir(useSystemMaps);
+	Int count = 0;
+	for (MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+	{
+		if (mapListOffers(it->first, it->second, mapDir, isMultiplayer, minPlayers))
+			++count;
+	}
+	return count;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Load the listbox with all the map files available to play */
 //-------------------------------------------------------------------------------------------------
@@ -1036,17 +1190,7 @@ Int populateMapListboxNoReset( GameWindow *listbox, Bool useSystemMaps, Bool isM
 	Int selectionIndex = 0; // always select *something*
 
 	MapCache::iterator it = TheMapCache->begin();
-	AsciiString mapDir;
-	if (useSystemMaps)
-	{
-		mapDir = TheMapCache->getMapDir();
-	}
-	else
-	{
-		mapDir = TheGlobalData->getPath_UserData();
-		mapDir.concat(TheMapCache->getMapDir());
-	}
-	mapDir.toLower();
+	const AsciiString mapDir = mapListDir(useSystemMaps);
 
 typedef std::set<UnicodeString, rts::less_than_nocase<UnicodeString> > MapNameList;
 typedef MapNameList::iterator MapNameListIter;
@@ -1093,26 +1237,9 @@ typedef MapDisplayToFileNameList::iterator MapDisplayToFileNameListIter;
 			}
 			*/
 			
-			//Patch 1.03 -- Purposely filter out these broken maps that exist in Generals.
-			if( !asciiMapName.compare( "maps\\armored fury\\armored fury.map" ) || 
-				!asciiMapName.compare( "maps\\scorched earth\\scorched earth.map" ) )
-			{
-				++tempit;
-				continue;
-			}
-
-			// a lane map is a Direct Strike room's own, made fresh for each match by that room
-			// (SetDirectStrikeMap); no map list offers one
-			UnsignedInt laneLine, laneEdge;
-			if( LaneGridColours( asciiMapName, &laneLine, &laneEdge ) )
-			{
-				++tempit;
-				continue;
-			}
-
 			DEBUG_ASSERTCRASH(it != TheMapCache->end(), ("Map %s not found in map cache.", *tempit));
-			if (it->first.startsWithNoCase(mapDir.str()) && isMultiplayer == it->second.m_isMultiplayer && !it->second.m_displayName.isEmpty()
-				&& (Int)it->second.m_numPlayers >= minPlayers)
+			// the broken maps, the lane maps and the other folder's and kind's stay out (mapListOffers)
+			if (it != TheMapCache->end() && mapListOffers(it->first, it->second, mapDir, isMultiplayer, minPlayers))
 			{
 				/// @todo: mapDisplayName = TheGameText->fetch(it->second.m_displayName.str());
 				mapDisplayName = it->second.m_displayName;
@@ -1246,10 +1373,14 @@ AsciiString getDefaultMap( Bool isMultiplayer )
 		return AsciiString::TheEmptyString;
 	TheMapCache->updateCache();
 
+	/* A staged generated map is in the cache under the user data folder's full path, which sorts ahead of
+		 every "maps\..." one; the first multiplayer entry was then the Apocalypse or Direct Strike map a mode
+		 room had just made, and a classic room with no remembered map opened on it.  The default is a map on
+		 disk, never a generated one. */
 	MapCache::iterator it = TheMapCache->begin();
 	while (it != TheMapCache->end())
 	{
-		if (isMultiplayer == it->second.m_isMultiplayer)
+		if (isMultiplayer == it->second.m_isMultiplayer && !isGeneratedMapPath(it->first))
 		{
 			return it->first;
 		}
@@ -1378,26 +1509,17 @@ static void copyFromBigToDir( const AsciiString& infile, const AsciiString& outf
 	delete [] buffer;
 } // end embedPristineMap
 
-Image *getMapPreviewImage( AsciiString mapName )
+static void mapPreviewNames( const AsciiString &mapName, AsciiString &tgaName, AsciiString &tempName, AsciiString &leafName )
 {
-	if(!TheGlobalData)
-		return NULL;
-	DEBUG_LOG(("%s Map Name \n", mapName.str()));
-	AsciiString tgaName = mapName;
-	AsciiString name;
-	AsciiString tempName;
-	AsciiString filename;
+	tgaName = mapName;
 	tgaName.removeLastChar(); // p
 	tgaName.removeLastChar(); // a
 	tgaName.removeLastChar(); // m
 	tgaName.removeLastChar(); // .
-	name = tgaName;//.reverseFind('\\') + 1;
-	filename = tgaName.reverseFind('\\') + 1;
-	//tgaName = name;
-	filename.concat(".tga");
+	AsciiString base = tgaName;
 	tgaName.concat(".tga");
 
-	AsciiString portableName = TheGameState->realMapPathToPortableMapPath(name);
+	AsciiString portableName = TheGameState->realMapPathToPortableMapPath(base);
 	tempName.set(AsciiString::TheEmptyString);
 	for(Int i = 0; i < portableName.getLength(); ++i)
 	{
@@ -1407,35 +1529,86 @@ Image *getMapPreviewImage( AsciiString mapName )
 		else
 			tempName.concat(c);
 	}
-	
-	name = tempName;
-	name.concat(".tga");
+	leafName = tempName;
+	leafName.concat(".tga");
+}
 
-	
-	// copy file over	
-	// copy source tgaName, to name
+Image *findCachedMapPreviewImage( AsciiString mapName )
+{
+	if(!TheGlobalData || !TheGameState || !TheMappedImageCollection || mapName.getLength() < 4)
+		return NULL;
+	AsciiString tgaName, tempName, leafName;
+	mapPreviewNames(mapName, tgaName, tempName, leafName);
+	return (Image *)TheMappedImageCollection->findImageByName(tempName);
+}
+
+Image *getMapPreviewImage( AsciiString mapName )
+{
+	if(!TheGlobalData)
+		return NULL;
+	DEBUG_LOG(("%s Map Name \n", mapName.str()));
+	AsciiString tgaName, tempName, name;
+	mapPreviewNames(mapName, tgaName, tempName, name);
 
 	Image *image = (Image *)TheMappedImageCollection->findImageByName(tempName);
 	if(!image)
 	{
 
-		if(!TheFileSystem->doesFileExist(tgaName.str()))
-			return NULL;	
+		FileInfo srcInfo;
+		if(!TheFileSystem->getFileInfo(tgaName, &srcInfo))
+			return NULL;
 		AsciiString mapPreviewDir;
 		mapPreviewDir.format(MAP_PREVIEW_DIR_PATH, TheGlobalData->getPath_UserData().str());
-		TheFileSystem->createDirectory(mapPreviewDir);
 
+		// A generated map's name carries its seed and seat count and changes with every seat change in
+		// a room, so its preview copies piled up here from run to run (618 of them, 29 MB, on
+		// 2026-11-23) and nothing ever removed one. Its preview is built in memory whenever it is asked
+		// for, so once a run, before the first copy, the old ones go; this run's are made again on demand.
+		static Bool s_generatedPreviewsPurged = FALSE;
+		if (!s_generatedPreviewsPurged)
+		{
+			s_generatedPreviewsPurged = TRUE;
+			TheFileSystem->createDirectory(mapPreviewDir);
+			std::vector<AsciiString> stale;
+			TheLocalFileSystem->getFilesInDirectory(mapPreviewDir, AsciiString("*rmg_v*.tga"), stale);
+			Int removed = 0;
+			for (size_t i = 0; i < stale.size(); ++i)
+			{
+				AsciiString path = mapPreviewDir;
+				path.concat(stale[i]);
+				if (TheLocalFileSystem->deleteFile(path.str()))
+					++removed;
+			}
+			DEBUG_LOG(("MAPPREVIEWS: removed %d of %d generated map previews\n", removed, (Int)stale.size()));
+		}
+
+		const AsciiString mapPreviewRoot = mapPreviewDir;
 		mapPreviewDir.concat(name);
 
-		Bool success = false;
-		try
+		Bool needCopy = TRUE;
+		FileInfo dstInfo;
+		if (!isGeneratedMapPath(mapName) && TheLocalFileSystem->getFileInfo(mapPreviewDir, &dstInfo))
 		{
-			copyFromBigToDir(tgaName, mapPreviewDir);	
-			success = true;
-		} 
-		catch (...)
+			const Bool sameSize = dstInfo.sizeLow == srcInfo.sizeLow && dstInfo.sizeHigh == srcInfo.sizeHigh;
+			const Bool dstNotOlder = dstInfo.timestampHigh > srcInfo.timestampHigh
+				|| (dstInfo.timestampHigh == srcInfo.timestampHigh && dstInfo.timestampLow >= srcInfo.timestampLow);
+			if (sameSize && dstNotOlder)
+				needCopy = FALSE;
+		}
+
+		Bool success = !needCopy;
+		if (needCopy)
 		{
-			success = false;	// no rethrow
+			TheFileSystem->createDirectory(mapPreviewRoot);
+			try
+			{
+				copyFromBigToDir(tgaName, mapPreviewDir);
+				success = true;
+			}
+			catch (...)
+			{
+				success = false;	// no rethrow
+			}
 		}
 		
 		if (success)

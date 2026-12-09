@@ -7,26 +7,30 @@ rooms are authored at 1920x1080 instead, and the window loader fits a shell scre
 than 4:3 at one scale (GameWindowManagerScript.cpp, parseScreenRect): exact on 16:9, twice that on
 4K, centred between bands of its own backdrop on 4:3 and 16:10.
 
-One grid drives all three rooms. The seat table takes the left of the panel, one row a seat: a
-colour bar, the player (or the computer's level) and the computer's personality, the army, a colour
-swatch and the colour, a team swatch and the team, the handicap; the swatches are the rules page's
-check boxes' size, framed like them. The personality column has no heading: only a computer's row
-fills it, and on every other row the menu code widens the player box over it (InitAIPersonaComboBoxes in
-GUIUtil.cpp). A player who is
-ready turns his row green, so the network rooms need no status column; their ready lights are kept
-at no size, since the menu code still sets them. The online room puts a ping light ahead of the row.
-The right column is the map preview, the map's name and Select Map, and the match rules page, always
-open: the Info / Chat / Lobby Settings tabs are gone. In the skirmish room the seats run down to the
-buttons, and the battle honours and career record open over them from the Record button beside Back,
-in a window of their own that starts hidden, over a veil that dims the room and takes its clicks;
-the network rooms keep their chat under the seats. Back
-sits bottom left, Play / Start bottom right; the online room's buddies button beside Back.
+The grid is frame A's (docs/plans/MENU-REDESIGN.md, package 3a; the design is
+experiments/proofs/2026-11-24/lobbies/classic/README-classic-room.md in the wrapper): the panel on
+32,28 to 1888,1052, the seat column 60 to 1294 and the right column 1318 to 1860, the foot rule at
+962 and the keys under it. Everything that is a line, a frame, a head, a portrait or a figure is
+drawn by GUIUtil.cpp (InitLobbySeatVisuals and the room look under it), never by this layout.
 
-Every control keeps its name and art; only its rectangle moves, and the record's three windows move
-into the popover. Windows this script adds (SeatCard, SeatBar, SeatSwatch, SeatTeam, one a seat)
-take no input and are filled by UpdateLobbySeatVisuals in GUIUtil.cpp. A layout still at 800x600 is first scaled to the
-1920x1080 grid the way the stretch drew it, so a window this script does not place stays where it
-appeared before.
+The seat rows here are only where each row's controls start. The code lays the rows out itself on
+every update, grouped by team under a head a team, with a scroll past what fits, so the rows of this
+file are the visible window of that list: 16 in the skirmish room (more than the 792 pixels of the
+seat column ever show), 8 in the network rooms. Every row is one line of 40 tall boxes, 56 apart,
+seated or open. A row's cells are the same at every count: player 152 to 444 (a computer's level to
+292, its personality beside it from 300), army 460 to 780, colour 796 to 976, team 992 to 1104,
+handicap 1120 to 1262. The windows an earlier grid drew a row with (SeatCard, SeatBar,
+SeatSwatch, SeatTeam) stay, hidden, so a lookup still finds them.
+
+The right column is the map, its name and Select Map, then the rules from y 506. The network rooms
+put the chat on a tab beside the rules (TabLobbySettings and TabChat, the names InitLobbyTabs looks
+up); the skirmish room has no chat, and its record and presets open as boxes over the room. Back
+and the room's second key sit bottom left, Play / Start is the one lit key bottom right; the
+skirmish room's presets key moves into the header.
+
+Every control keeps its name; only its rectangle moves. A layout still at 800x600 is first scaled
+to the 1920x1080 grid the way the stretch drew it, so a window this script does not place stays
+where it appeared before.
 
     python lobbyroom_layout.py <Menus dir in> <Menus dir out>
 
@@ -38,9 +42,22 @@ reads the tracked layouts back and checks that every window the menu code names 
 script reproduces the tracked file byte for byte, that every window is authored at 1920x1080 and
 that no two visible controls in one container overlap. Run by CTest as lobbyroom_selfcheck. Layouts
 are not in the multiplayer INI checksum.
+
+Each room also gets its touch form, <Menu>Touch.wnd (the wrapper's docs/plans/ANDROID-TOUCH-MENUS.md),
+which the loader takes in its place while the phone UI is on. It is authored at 2400x1080 and made from
+the desktop master: every rectangle goes through the room's lens, the knots GUIUtil.cpp draws the room
+through, read out of that file so the two cannot part. Then the touch room's own parts: BACK top left,
+PLAYERS, RULES and (in a network room) CHAT as 48 dp tabs in the foot, Start the 64 dp key under the
+map, the rules four to a row on their page over the seat column, the chat on its page with its entry
+48 dp tall, the record and presets boxes half as large again with 48 dp keys. The right column is 520
+wide from 1796, so the seat rows (drawn by the code: name, army, colour) have the rest; a row's tap
+opens SeatSheet, a hidden window last in the container that the code draws as a full-screen sheet with
+the seat's own boxes on it. The selfcheck holds the touch masters to the same rules and to 48 dp for
+every key on show.
 """
 
 import os
+import re
 import sys
 
 import wndlayout
@@ -53,76 +70,77 @@ WIDE = (1920, 1080)
 OLD = (800, 600)
 SEAT_COUNT = 8
 
-# The score screen's blue ruler frame (MappedImage MainMenuRuler, the art EA's rooms and score screen
-# stood in) drawn over the whole 1920x1080 grid: its bright line runs at 96,72 to 1824,1008 and the
-# art is clear inside it. The panel sits on that line, as the score screen's does.
-RULER_IMAGE = "MainMenuRuler"
+# The ruler frame an earlier grid drew the room in (MappedImage MainMenuRuler); frame A is drawn by
+# the code now, so the window stays only so a second run finds it, hidden and imageless.
 RULER_WINDOW = "RulerFrame"
-# the panel and its two tracks
-FRAME = (96, 72, 1728, 936)
-INNER_LEFT, INNER_RIGHT = 124, 1796
-SEAT_RIGHT = 1284
-COLUMN_LEFT = INNER_RIGHT - 488   # the map and rules column
-# a static text draws its first glyph a few pixels inside its rectangle
-TEXT_NUDGE = 10
-TITLE = (INNER_LEFT - TEXT_NUDGE, 86, 900, 52)
-RULE_TOP = 148
-HEADER_TOP, HEADER_HEIGHT = 158, 32
-ROW_TOP = 196
-CONTROL_HEIGHT = 40
-# a seat card three pixels taller than its combo boxes top and bottom, six between cards
-ROW_HEIGHT = CONTROL_HEIGHT + 6
-ROW_PITCH = ROW_HEIGHT + 6
-# the last column stops as far inside the card's right edge as the combos sit inside its top
-COLUMNS_RIGHT = SEAT_RIGHT - (ROW_HEIGHT - CONTROL_HEIGHT) // 2
+# frame A's panel and the room's columns (README-classic-room.md, "The room's rects")
+FRAME = (32, 28, 1856, 1024)
+INNER_LEFT, INNER_RIGHT = 60, 1860
+SEAT_RIGHT = 1294
+COLUMN_LEFT = 1318   # the map and rules column
+TITLE = (INNER_LEFT, 46, 520, 48)
+RULE_TOP = 112
+HEADER_TOP, HEADER_HEIGHT = 126, 32
+ROW_TOP = 160
+SEATS_BOTTOM = 952
 GAP = 8
+# a static text draws its first glyph a few pixels inside its rectangle; the boxes' inner rows
+TEXT_NUDGE = 10
+CONTROL_HEIGHT = 40
 
-# The skirmish room holds every seat the game has (MAX_SLOTS, NetworkDefs.h). It has no chat, so its
-# rows run down to the foot of the rules page, as many as fit (SKIRMISH_SEAT_ROWS, cloned from the
-# eighth); the first row is always the local player's, and the rows under it scroll over the rest
-# with a scroll bar at the cards' right, the buttons and track of the room's own list boxes (a seat's
-# dropdown lists, whose art the layout copies). Its cards stop short of the bar; the network rooms
-# keep eight rows and no bar.
-SCROLL_WIDTH, SCROLL_BUTTON_HEIGHT = 21, 22
+# The skirmish room holds every seat the game has (MAX_SLOTS, NetworkDefs.h); its 16 rows are more
+# than the seat column ever shows (15 open seats of 52 and a head), cloned from the eighth. The
+# network rooms keep their eight. The rows are placed by the code (GUIUtil.cpp, the room look);
+# here each row stands at its eight-seat place so the file reads as a room.
+SKIRMISH_SEAT_ROWS = 16
 SEAT_ROW_PREFIXES = ("ComboBoxPlayer", "ComboBoxColor", "ComboBoxPlayerTemplate", "ComboBoxTeam",
                      "ComboBoxAIPersona", "ComboBoxHandicap")
 SEAT_SCROLL_UP, SEAT_SCROLL_DOWN, SEAT_SCROLL_SLIDER = "ButtonSeatScrollUp", "ButtonSeatScrollDown", "SliderSeatScroll"
 SEAT_SCROLL = (SEAT_SCROLL_UP, SEAT_SCROLL_DOWN, SEAT_SCROLL_SLIDER)
 SEAT_SCROLL_ART = "ComboBoxTeam1"
 SLIDER_TEMPLATE = ("WOLCustomLobby", "SliderChatAdjust")
-SCROLL_SEAT_RIGHT = SEAT_RIGHT - SCROLL_WIDTH - 6
+# the track the code draws: 1280 to 1294, beside the cells
+TRACK = (1280, ROW_TOP, 14, SEATS_BOTTOM - ROW_TOP)
 
-# a seat row: colour bar, then the columns; the bar's fill is drawn a pixel inside each edge, so
-# eight here is UIStyle's six pixel stripe on screen
-BAR_WIDTH = 8
-SEAT_COLUMNS_LEFT = INNER_LEFT + BAR_WIDTH + 16
-# the rules page's check boxes draw a 26 pixel box at 1080; the swatches match it
-SWATCH = 26
-PING = 24
+# a seat row, seated, open or closed alike (GUIUtil.cpp's LOBBY_ROW_SEAT and placeRoomRow): 56 tall,
+# one line of 40 tall boxes from +8; a computer's level (152 to 292) beside its personality (300 to
+# 444); the online ping light 18 square in the portrait's top right corner (the portrait 96 to 140)
+ROW_PITCH = 56
+ROW_BOX_TOP, ROW_BOX_HEIGHT = 8, 40
+BOX_HEIGHT = 44
+LEVEL_RIGHT = 292
+CELLS = {"player": (152, 444), "army": (460, 780), "colour": (796, 976), "team": (992, 1104),
+         "handicap": (1120, 1262)}
+PING, PING_RIGHT, PING_TOP = 18, 139, 7
 
 MAP_TOP = ROW_TOP
-# "HARITA SEC" in the button's own face needs about 220 at 1080
-SELECT_MAP_WIDTH = 240
-PAGE_BOTTOM = 920
-PAGE_PADDING = 12
-SETTING_PITCH, SETTING_HEIGHT = 38, 34
-SETTING_LABEL_WIDTH = 170
-CHECK_WIDTH = 228
+MAP_WIDTH, MAP_HEIGHT = 542, 278
+SELECT_MAP_WIDTH, SELECT_MAP_HEIGHT = 200, 46
+MAP_CAPTION_TOP = MAP_TOP + MAP_HEIGHT + 10
+RULES_Y = 506                  # the RULES head or the tabs, whatever the map (the pickers hold it too)
+RULES_TOP = RULES_Y + 36
+# a rule's cell: its label band in 14 px capitals, its keys under it, the gap to the next row; the
+# owner's pick (v3) first, the tighter one where six rows have to fit (the online room)
+RULE_LOOKS = ((22, 48, 12), (20, 40, 8))
+RULE_CELL_GAP = 16
 SPOT = 28
+TAB_HEIGHT = 30
+TABS_LAYOUT = (("TabLobbySettings", "GUI:RoomRules", 96), ("TabChat", "GUI:RoomChat", 96))
+CHAT_ENTRY_HEIGHT, SEND_WIDTH = 40, 122
 
-UNDER_SEATS_BOTTOM = 916
-SKIRMISH_SEAT_ROWS = (PAGE_BOTTOM - ROW_TOP - ROW_HEIGHT) // ROW_PITCH + 1
-BUTTON_TOP, BUTTON_HEIGHT = 932, 56
-BACK_WIDTH, BUDDIES_WIDTH = 300, 260
-EMOTE_WIDTH = 64
-STATS_WIDTH = 372
+FOOT_RULE = 962
+BUTTON_TOP, BUTTON_HEIGHT = 976, 52
+BACK_WIDTH, BUDDIES_WIDTH = 240, 240
+KEY_PITCH = 256               # 16 between the two left keys, on the grid (252 left 12)
+PRESETS_RECT = (1500, 50, 360, 42)
 STAT_PITCH, STAT_VALUE_WIDTH = 40, 64
+STATS_WIDTH = 372
 
-# the skirmish room's record, over the seats
-# as tall as two rows of medals and the four career lines need; the veil dims whatever it covers
-POPOVER = (INNER_LEFT, HEADER_TOP, SEAT_RIGHT - INNER_LEFT, 416)
-POPOVER_PADDING = 24
-POPOVER_TITLE_HEIGHT = 44
+# the skirmish room's record and presets, boxes centred on the room (mode.py's RECORD 1200x578 and
+# PRESETS 1200x668); the veil dims whatever they cover
+POPOVER = (360, 251, 1200, 578)
+POPOVER_PADDING = 32
+POPOVER_TITLE_HEIGHT = 50
 CLOSE_WIDTH = 220
 RECORD_WINDOWS = ("RecordVeil", "RecordPopover", "StaticTextRecordTitle", "ButtonRecordClose")
 # the open record dims the whole room behind it
@@ -139,8 +157,8 @@ PRESET_SLOT_BUTTON_WIDTH = 150
 PRESET_WINDOWS = ("ButtonPresets", "PresetPopover", "StaticTextPresetTitle", "ListboxPresets",
                   "ButtonPresetsClose") + tuple(name for name, _text in PRESET_SLOT_BUTTONS)
 PRESET_TEXT, PRESET_BUTTON_TEXT, PRESET_TOOLTIP = "GUI:LobbyPresets", "GUI:LobbyPresetsButton", "TOOLTIP:LobbyPresets"
-# as tall as the seat table, its presets grouped under a heading a seat count
-PRESET_POPOVER_WIDTH, PRESET_POPOVER_HEIGHT = 760, UNDER_SEATS_BOTTOM - HEADER_TOP
+# every preset at once, its presets grouped under a heading a seat count
+PRESET_POPOVER = (360, 206, 1200, 668)
 PRESET_LIST_DATA = ("LENGTH: 64, AUTOSCROLL: 0, SCROLLIFATEND: 0, AUTOPURGE: 0, SCROLLBAR: 1, MULTISELECT: 0, "
                     "COLUMNS: 1, FORCESELECT: 0")
 
@@ -189,66 +207,104 @@ STAT_ROWS = [
     ("StaticTextLosses", "StaticTextLossesValue"),
 ]
 
-# (heading, control prefixes, width); None for a column without a heading, a width of None for the
-# column that takes what the others leave. The swatches and the ping light are fixed-size squares
-# centred in the row.
-# Widths measured, not guessed: the longest English, Turkish or German entry each box can show,
-# in Arial at the 19 pixels the rooms draw at 1080p, plus 10 of inset and the 40 pixel arrow.
-# Player "Medium AI" 92: the box is this narrow only on a computer's row, where the levels are not
-# translated (SlotStateName), and its open list has no arrow beside "Geschlossen" 114. Personality
-# "Hava Kuvvetleri" 136, army "ABD Hava Kuvvetleri Generali" 259, colour "Camgöbeği" 100, team
-# "Keins" 49, handicap "100%" 50. The army's rest is 342 here and 310 online. The handicap box is
-# wider than its text so that its heading, 115 at the 27 pixels column heads measure, ends about
-# over the seat card's edge.
-PLAYER_WIDTH = 142
+# (heading, control prefixes, cell); a heading of None for a control under another's. The heads
+# are drawn by the code; their windows are placed on them and hidden, so a lookup still finds them.
 SEAT_COLUMNS = [
-    ("StaticTextPlayers", ("ComboBoxPlayer",), PLAYER_WIDTH),
-    (None, (PERSONA_PREFIX,), 186),
-    ("StaticTextFaction", ("ComboBoxPlayerTemplate",), None),
-    ("StaticTextColor", ("SeatSwatch",), SWATCH),
-    (None, ("ComboBoxColor",), 150),
-    ("StaticTextTeam", ("SeatTeam",), SWATCH),
-    (None, ("ComboBoxTeam",), 99),
-    (HANDICAP_HEADING, (HANDICAP_PREFIX,), 110),
+    ("StaticTextPlayers", ("ComboBoxPlayer",), "player"),
+    (None, (PERSONA_PREFIX,), "player"),
+    ("StaticTextFaction", ("ComboBoxPlayerTemplate",), "army"),
+    ("StaticTextColor", ("ComboBoxColor",), "colour"),
+    ("StaticTextTeam", ("ComboBoxTeam",), "team"),
+    (HANDICAP_HEADING, (HANDICAP_PREFIX,), "handicap"),
 ]
-# A seat's player name in the online room is a static text over its combo, as EA drew it.
-GAMESPY_COLUMNS = [(None, ("GenericPing",), PING),
-                   ("StaticTextPlayers", ("ComboBoxPlayer", "StaticTextPlayer"), PLAYER_WIDTH)] + SEAT_COLUMNS[1:]
-SQUARES = {"SeatSwatch": SWATCH, "SeatTeam": SWATCH, "GenericPing": PING}
-# a swatch and the box after it share one heading
-SWATCHES = ("SeatSwatch", "SeatTeam")
+# A seat's player name in the online room is a static text over its combo, as EA drew it; the code
+# parks it. The ping light stands on the name's second line.
+GAMESPY_COLUMNS = [(None, ("GenericPing",), "player"),
+                   ("StaticTextPlayers", ("ComboBoxPlayer", "StaticTextPlayer"), "player")] + SEAT_COLUMNS[1:]
 
-# The rules page, one column: (label, combo) rows, then the check boxes two to a row.
-MATCH_RULES = [("StartingCashLabel", "ComboBoxStartingCash"), ("LabelSuperweapons", "ComboBoxSuperweapons"),
-               ("LabelIncomeSharing", "ComboBoxIncomeSharing"), ("LabelSupplyPileLimit", "ComboBoxSupplyPileLimit"),
-               ("LabelTechRespawn", "ComboBoxTechRespawn")]
-SKIRMISH_RULES = [GAME_SPEED_DROPDOWN] + MATCH_RULES
-NETWORK_RULES = [GAME_SPEED_DROPDOWN] + MATCH_RULES[:1] + [("LabelPeaceTime", "ComboBoxPeaceTime")] + MATCH_RULES[1:]
-# The Hidden Map box in all three rooms, cloned from the unit limit box so it wears that box's art;
-# the menu code ticks it from the game's start shroud (SH in the options string). It shares the unit
-# limit's row in the skirmish room and opens a row of its own in the network rooms.
-START_SHROUDED = ("CheckBoxStartShrouded", "GUI:StartShrouded", "TOOLTIP:StartShrouded")
-SKIRMISH_CHECKS = ["CheckBoxUnitLimit", START_SHROUDED[0]]
-LAN_CHECKS = ["CheckBoxProRules", "CheckBoxUnitLimit", START_SHROUDED[0]]
-GAMESPY_CHECKS = ["CheckBoxUseStats", "CheckBoxLimitArmies"] + LAN_CHECKS
+# The rules as keys, the owner's pick of 2026-11-28 (v3, "every choice on show"): a grid of cells, two
+# to a row or one across, each its label over its control. A cell is a (label, combo) pair or a check
+# box, whose label the code draws over it from the box's own words. The code draws a short list (game
+# speed, superweapons, income, every check box) as segmented keys and a long one (cash, peace time,
+# pile limit, tech respawn) as a stepper (GUIUtil.cpp, the room's rules); the windows stay EA's combos
+# and check boxes, so a pick reaches the options string by their own messages.
+CASH = ("StartingCashLabel", "ComboBoxStartingCash")
+PEACE = ("LabelPeaceTime", "ComboBoxPeaceTime")
+PILE = ("LabelSupplyPileLimit", "ComboBoxSupplyPileLimit")
+TECH = ("LabelTechRespawn", "ComboBoxTechRespawn")
+SUPERWEAPONS = ("LabelSuperweapons", "ComboBoxSuperweapons")
+INCOME = ("LabelIncomeSharing", "ComboBoxIncomeSharing")
+UNIT_LIMIT = ("LabelUnitLimit", "ComboBoxUnitLimit")
+UNIT_LIMIT_TEXT, UNIT_LIMIT_TOOLTIP = "GUI:UnitLimit", "TOOLTIP:UnitLimit"
+RETIRED_UNIT_LIMIT_BOX = "CheckBoxUnitLimit"
+# The day and night cycle's box (DN in the options string) in all three rooms, cloned from the unit
+# limit box so it wears that box's art, and put after it.
+DAY_NIGHT = ("CheckBoxDayNight", "GUI:DayNight", "TOOLTIP:DayNight")
+# Supply piles regrowing (RG=0 in the options string when off), cloned from the day and night box and
+# put after it; the network rooms carry three Off/On keys on that row.
+SUPPLY_REGROW = ("CheckBoxSupplyRegrow", "GUI:SupplyRegrow", "TOOLTIP:SupplyRegrow")
+# The Hidden Map box sat between the two until the owner took it out of every room on 2026-11-25;
+# ranked Quick Match dropped its black start on 2026-12-02 (SH in the options string, old replays).
+RETIRED_HIDDEN_MAP_BOX = "CheckBoxStartShrouded"
+# Extreme AI (the computer players' bonus income, off by default), cloned from the regrow box and put
+# after it; GameInfo's ExtremeAI.
+EXTREME_AI = ("CheckBoxExtremeAI", "GUI:ExtremeAI", "TOOLTIP:ExtremeAI")
+# The Captain box (CP in the options string, docs/plans/CAPTAIN-MODE.md in the wrapper) sat after Extreme AI
+# in the network rooms until the owner made One Flag a mode of the Create Game question on 2026-12-06.
+RETIRED_CAPTAIN_BOX = "CheckBoxCaptain"
+# The Small Map box (SM, docs/plans/SMALL-MAP-MODE.md in the wrapper) sat after Extreme AI in the network
+# rooms until the owner made it the Nomad mode of the Create Game question the same day.
+RETIRED_SMALL_MAP_BOX = "CheckBoxSmallMap"
+# the skirmish room is the mockup's; the network rooms add peace time and Pro Rules, the online room
+# the two rules its host pins at creation (Record Stats, Original Armies Only) as a sixth row, Extreme AI
+# beside them; the LAN room's four boxes go two and two
+# The Direct Strike room's own two rules, in every room and hidden: its team size (a label and a combo
+# cloned from the game speed row, filled by the code) and Mixed (a box cloned from the unit limit one).
+# The code shows them in a Direct Strike room in place of the rules the mode sets itself, and acts on
+# them itself (GUIUtil.cpp): the team size opens and closes seats through each seat's own box, Mixed
+# sets the game's MX option.
+DS_TEAMS = ("LabelDirectStrikeTeams", "ComboBoxDirectStrikeTeams")
+DS_TEAMS_TEXT, DS_TEAMS_TOOLTIP = "GUI:DirectStrikeTeamsLabel", "TOOLTIP:DirectStrikeTeams"
+DS_MIXED = ("CheckBoxDirectStrikeMixed", "GUI:DirectStrikeMixed", "TOOLTIP:DirectStrikeMixed")
+# The Art of Defense room's difficulty, in every room and hidden: a label and a combo cloned from the game speed row,
+# filled with the AI ladder's seven names and shown, placed and acted on by the code in an AOD room (GUIUtil.cpp).
+AOD_LEVEL = ("LabelAodLevel", "ComboBoxAodLevel")
+AOD_LEVEL_TEXT, AOD_LEVEL_TOOLTIP = "GUI:AodLevelLabel", "TOOLTIP:AodLevel"
+# The King of the Hill room's two rules the same way: the points to win and the time limit (KothDirector.h).
+KOTH_TARGET = ("LabelKothTarget", "ComboBoxKothTarget")
+KOTH_TARGET_TEXT, KOTH_TARGET_TOOLTIP = "GUI:KothTargetLabel", "TOOLTIP:KothTarget"
+KOTH_TIME = ("LabelKothTime", "ComboBoxKothTime")
+KOTH_TIME_TEXT, KOTH_TIME_TOOLTIP = "GUI:KothTimeLabel", "TOOLTIP:KothTime"
+SKIRMISH_GRID = [[GAME_SPEED_DROPDOWN], [CASH, PILE], [TECH, SUPERWEAPONS], [INCOME, UNIT_LIMIT],
+                 [DAY_NIGHT[0], SUPPLY_REGROW[0], EXTREME_AI[0]]]
+NETWORK_GRID = [[GAME_SPEED_DROPDOWN, CASH], [PEACE, PILE], [TECH, SUPERWEAPONS], [INCOME, UNIT_LIMIT]]
+LAN_GRID = NETWORK_GRID + [[DAY_NIGHT[0], "CheckBoxProRules"], [SUPPLY_REGROW[0], EXTREME_AI[0]]]
+GAMESPY_GRID = NETWORK_GRID + [[DAY_NIGHT[0], "CheckBoxProRules", SUPPLY_REGROW[0]],
+                               ["CheckBoxUseStats", "CheckBoxLimitArmies", EXTREME_AI[0]]]
+# the touch RULES page, four cells a row (GUIUtil.cpp's RULE_TOUCH_*); game speed's keys take two
+TOUCH_SKIRMISH_RULES = [[GAME_SPEED_DROPDOWN, CASH, PILE], [TECH, SUPERWEAPONS, INCOME, UNIT_LIMIT],
+                        [DAY_NIGHT[0], SUPPLY_REGROW[0], EXTREME_AI[0]]]
+TOUCH_NETWORK_RULES = [[GAME_SPEED_DROPDOWN, CASH, PEACE], [PILE, TECH, SUPERWEAPONS, INCOME],
+                       [UNIT_LIMIT, DAY_NIGHT[0], "CheckBoxProRules", SUPPLY_REGROW[0]]]
+TOUCH_LAN_RULES = TOUCH_NETWORK_RULES + [[EXTREME_AI[0]]]
+TOUCH_GAMESPY_RULES = TOUCH_NETWORK_RULES + [["CheckBoxUseStats", "CheckBoxLimitArmies", EXTREME_AI[0]]]
 
 ROOMS = {
     "SkirmishGameOptionsMenu": dict(container="SubParent", rule="Line", title="StaticTextTitle",
-                                    columns=SEAT_COLUMNS, rules=SKIRMISH_RULES, checks=SKIRMISH_CHECKS,
-                                    row_pitch=ROW_PITCH, row_height=ROW_HEIGHT, seat_right=SCROLL_SEAT_RIGHT,
-                                    seat_rows=SKIRMISH_SEAT_ROWS),
+                                    columns=SEAT_COLUMNS, rules=SKIRMISH_GRID, seat_rows=SKIRMISH_SEAT_ROWS,
+                                    touch_rules=TOUCH_SKIRMISH_RULES),
     "LanGameOptionsMenu": dict(container="GadgetParent", rule="LINE", title="StaticTextTitle",
-                               columns=SEAT_COLUMNS, rules=NETWORK_RULES, checks=LAN_CHECKS,
-                               row_pitch=ROW_PITCH, row_height=ROW_HEIGHT, chat="ListboxChatWindowLanGame"),
+                               columns=SEAT_COLUMNS, rules=LAN_GRID, chat="ListboxChatWindowLanGame",
+                               touch_rules=TOUCH_LAN_RULES),
     "GameSpyGameOptionsMenu": dict(container="FadeParent", rule="LINE", title="StaticTextGameName",
-                                   columns=GAMESPY_COLUMNS, rules=NETWORK_RULES, checks=GAMESPY_CHECKS,
-                                   row_pitch=ROW_PITCH, row_height=ROW_HEIGHT,
-                                   chat="ListboxChatWindowGameSpyGameSetup"),
+                                   columns=GAMESPY_COLUMNS, rules=GAMESPY_GRID,
+                                   chat="ListboxChatWindowGameSpyGameSetup", touch_rules=TOUCH_GAMESPY_RULES),
 }
 
 # every window the menu code looks up, besides the per-seat ones in the columns
 NAMED = ["MapWindow", "ButtonSelectMap", "TextEntryMapDisplay", "StaticTextMapPreview", "ButtonBack",
-         "ButtonStart", "PageLobbySettings"]
+         "ButtonStart", "PageLobbySettings"] + list(DS_TEAMS) + [DS_MIXED[0]] + list(AOD_LEVEL) \
+    + list(KOTH_TARGET) + list(KOTH_TIME)
 NAMED_PER_SEAT = ["ComboBoxColor", "ComboBoxPlayerTemplate", "ComboBoxTeam", PERSONA_PREFIX,
                   "ButtonMapStartPosition"] + list(SEAT_WINDOWS)
 NAMED_SKIRMISH = ["ButtonRecord", "ListboxInfo"] + list(RECORD_WINDOWS) + list(SEAT_SCROLL) + list(PRESET_WINDOWS)
@@ -296,17 +352,52 @@ def add_game_speed_row(layout, menu):
         control.put_prop("TOOLTIPTEXT", '"%s"' % tooltip)
 
 
-def add_start_shrouded_box(layout, menu):
-    """Clone the unit limit box into the Hidden Map box, once; a second run finds it there."""
-    name, text, tooltip = START_SHROUDED
+def add_check_box(layout, menu, spec, after="CheckBoxUnitLimit"):
+    """Clone the `after` box into another box of that kind, put after it, once; a second run finds
+    it there."""
+    name, text, tooltip = spec
     if layout.find(name) is not None:
         return
-    source = need(layout, "CheckBoxUnitLimit")
+    source = need(layout, after)
     box = clone(source, "%s.wnd:%s" % (menu, name))
     box.put_prop("TEXT", '"%s"' % text)
     box.put_prop("TOOLTIPTEXT", '"%s"' % tooltip)
     parent = layout.root.parent_of(source)
     parent.children.insert(parent.children.index(source) + 1, box)
+
+
+def add_direct_strike_rules(layout, menu):
+    """The Direct Strike rules, cloned once and hidden; the code places and shows them."""
+    add_hidden_combo_row(layout, menu, DS_TEAMS, DS_TEAMS_TEXT, DS_TEAMS_TOOLTIP)
+    if layout.find(DS_MIXED[0]) is None:
+        add_check_box(layout, menu, DS_MIXED, after=DAY_NIGHT[0])
+        hide(need(layout, DS_MIXED[0]))
+
+
+def add_combo_row(layout, menu, names, text, tooltip):
+    """A visible label and combo cloned from the game speed row, once."""
+    for name, template in zip(names, GAME_SPEED_DROPDOWN):
+        control = layout.find(name)
+        if control is None:
+            source = need(layout, template)
+            control = clone(source, "%s.wnd:%s" % (menu, name))
+            if name.startswith("Label"):
+                control.put_prop("TEXT", '"%s"' % text)
+            layout.root.parent_of(source).children.append(control)
+        control.put_prop("TOOLTIPTEXT", '"%s"' % tooltip)
+
+
+def add_hidden_combo_row(layout, menu, names, text, tooltip):
+    """A label and a combo cloned from the game speed row, once and hidden; the code places and shows them."""
+    for name, template in zip(names, GAME_SPEED_DROPDOWN):
+        if layout.find(name) is None:
+            source = need(layout, template)
+            control = clone(source, "%s.wnd:%s" % (menu, name))
+            if name.startswith("Label"):
+                control.put_prop("TEXT", '"%s"' % text)
+            control.put_prop("TOOLTIPTEXT", '"%s"' % tooltip)
+            hide(control)
+            layout.root.parent_of(source).children.append(control)
 
 
 def remove(layout, names):
@@ -377,14 +468,20 @@ def plain_window(template, name, image, color, border):
 
 
 def add_ruler(layout, menu, container):
-    """The score screen's ruler frame over the whole grid, first under the root so it draws beneath
-    the panel; fitted with the rest, so it hugs the panel on any screen. A second run finds it."""
+    """The ruler frame an earlier grid added, kept hidden and without its art: frame A is the code's."""
     if layout.find(RULER_WINDOW) is None:
-        ruler = plain_window(container, "%s.wnd:%s" % (menu, RULER_WINDOW), True, (0, 0, 0, 255), (0, 0, 0, 255))
+        ruler = plain_window(container, "%s.wnd:%s" % (menu, RULER_WINDOW), False, (0, 0, 0, 0), (0, 0, 0, 0))
         layout.root.children.insert(0, ruler)
     ruler = need(layout, RULER_WINDOW)
     ruler.place(0, 0, WIDE[0], WIDE[1])
-    ruler.set_prop("ENABLEDDRAWDATA", draw_data((0, 0, 0, 255), (0, 0, 0, 255), RULER_IMAGE))
+    ruler.set_prop("STATUS", "ENABLED+HIDDEN+NOINPUT+NOFOCUS")
+    ruler.set_prop("ENABLEDDRAWDATA", draw_data((0, 0, 0, 0), (0, 0, 0, 0)))
+
+
+def hide(window):
+    status = window.prop("STATUS")
+    if status is not None and "HIDDEN" not in status:
+        window.set_prop("STATUS", statement(window, "STATUS") + "+HIDDEN")
 
 
 def seat_rows(spec):
@@ -404,8 +501,8 @@ def add_seat_rows(layout, menu, spec):
 
 
 def add_seat_windows(layout, menu, container, spec):
-    """One card, bar and two swatches a seat, put at the front of the container so they draw under
-    the seat's controls. The game draws the swatches' check box frame itself."""
+    """One card, bar and two swatches a seat, at the front of the container, hidden: the code draws
+    a row's wash, colour and team itself now, and only a lookup still wants them."""
     remove(layout, ["%s%d" % (kind, seat) for kind in SEAT_WINDOWS + RETIRED_SEAT_WINDOWS
                     for seat in range(seat_rows(spec))])
     template = need(layout, spec["container"])
@@ -417,67 +514,50 @@ def add_seat_windows(layout, menu, container, spec):
             added[kind].append(plain_window(template, named(kind, seat), False,
                                             CARD_COLOR if card else EMPTY_COLOR,
                                             CARD_BORDER if card else (0, 0, 0, 0)))
+    for window in (window for kind in SEAT_WINDOWS for window in added[kind]):
+        window.place(INNER_LEFT, ROW_TOP, 0, 0)
+        hide(window)
     container.children[0:0] = [window for kind in SEAT_WINDOWS for window in added[kind]]
 
 
-def columns_right(spec):
-    """Where a room's last seat column stops, as far inside its cards' right edge as COLUMNS_RIGHT."""
-    return spec.get("seat_right", SEAT_RIGHT) - (SEAT_RIGHT - COLUMNS_RIGHT)
-
-
-def column_widths(columns, right=COLUMNS_RIGHT):
-    """The one column without a width takes what the fixed ones and their gaps leave."""
-    fixed = sum(width for _h, _p, width in columns if width is not None)
-    gaps = sum(6 if prefixes[0] in SWATCHES else GAP for _h, prefixes, _w in columns[:-1])
-    rest = right - SEAT_COLUMNS_LEFT - fixed - gaps
-    return [rest if width is None else width for _h, _p, width in columns]
+def row_top(seat):
+    """Where a row's controls start in the file: the eight-seat place, the rows past it over them."""
+    return ROW_TOP + (seat % SEAT_COUNT) * ROW_PITCH
 
 
 def place_seats(layout, spec, seat_zero_player):
-    pitch, height = spec["row_pitch"], spec["row_height"]
-    seat_right = spec.get("seat_right", SEAT_RIGHT)
-    right = columns_right(spec)
+    """Every row's controls in their cells, a human's row: the player box centred, the personality
+    under where a computer's level would stand. The code moves and sizes them per seat."""
     rows = seat_rows(spec)
     for seat in range(rows):
-        top = ROW_TOP + seat * pitch
-        need(layout, "SeatCard%d" % seat).place(INNER_LEFT, top, seat_right - INNER_LEFT, height)
-        need(layout, "SeatBar%d" % seat).place(INNER_LEFT, top, BAR_WIDTH, height)
         accept = layout.find("ButtonAccept%d" % seat)
         if accept is not None:
-            # the menu code still shows and colours it; the row's own colour says ready now
-            accept.place(INNER_LEFT, top, 0, 0)
-
-    left = SEAT_COLUMNS_LEFT
-    columns = spec["columns"]
-    widths = column_widths(columns, right)
-    for index, (heading_name, prefixes, _width) in enumerate(columns):
-        width = widths[index]
+            # the menu code still shows and colours it; the row says READY in words now
+            accept.place(INNER_LEFT, row_top(seat), 0, 0)
+    for heading_name, prefixes, cell in spec["columns"]:
+        left, right = CELLS[cell]
         if heading_name is not None:
             heading = need(layout, heading_name)
-            span = width + (6 + widths[index + 1] if prefixes[0] in SWATCHES else 0)
-            if index == len(columns) - 1:
-                # the word is wider than its box, and a static text wraps and clips to its rectangle;
-                # nothing stands between it and the map's heading
-                span = COLUMN_LEFT - left
-            heading.place(left - TEXT_NUDGE, HEADER_TOP, span, HEADER_HEIGHT)
+            heading.place(left, HEADER_TOP, right - left, HEADER_HEIGHT)
             left_align(heading)
+            hide(heading)
         for seat in range(rows):
-            top = ROW_TOP + seat * pitch
+            top = row_top(seat)
             for prefix in prefixes:
                 name = "%s%d" % (prefix, seat)
                 if seat == 0 and prefix == "ComboBoxPlayer" and seat_zero_player:
                     # in the skirmish room the local player's seat is a text entry, not a combo box
                     name = seat_zero_player
                 control = need(layout, name)
-                if prefix in SQUARES:
-                    size = SQUARES[prefix]
-                    control.place(left + (width - size) // 2, top + (height - size) // 2, size, size)
+                if prefix == "GenericPing":
+                    control.place(PING_RIGHT - PING, top + PING_TOP, PING, PING)
+                elif prefix == PERSONA_PREFIX:
+                    control.place(LEVEL_RIGHT + GAP, top + ROW_BOX_TOP, right - LEVEL_RIGHT - GAP, ROW_BOX_HEIGHT)
+                elif prefix in ("ComboBoxPlayer", "StaticTextPlayer"):
+                    control.place(left, top + ROW_BOX_TOP, LEVEL_RIGHT - left, ROW_BOX_HEIGHT)
                 else:
-                    control.place(left, top + (height - CONTROL_HEIGHT) // 2, width, CONTROL_HEIGHT)
-        left += width + (6 if prefixes[0] in SWATCHES else GAP)
-    if min(widths) <= 0 or left - GAP != right:
-        raise ValueError("seat columns %s do not fill the seat table to %d" % (widths, right))
-    return ROW_TOP + (rows - 1) * pitch + height
+                    control.place(left, top + ROW_BOX_TOP, right - left, ROW_BOX_HEIGHT)
+    return SEATS_BOTTOM
 
 
 def statement(window, key):
@@ -489,10 +569,9 @@ def statement(window, key):
 
 
 def place_seat_scroll(layout, menu, container, spec):
-    """The skirmish room's scroll bar beside the rows under the local player's: an up and a
-    down button and the track between them where a list box puts its own, wearing the art of a
-    seat's dropdown list. The buttons start from Back's and the track from the online lobby's chat
-    slider, once; every run sets their art and place. The menu code sets the range."""
+    """The skirmish room's scroll gadgets, an up and a down button and a slider wearing the art of
+    a seat's dropdown list. The buttons start from Back's and the track from the online lobby's chat
+    slider, once; every run sets their art and place."""
     named = lambda name: "%s.wnd:%s" % (menu, name)
     art = need(layout, SEAT_SCROLL_ART)
     for name in (SEAT_SCROLL_UP, SEAT_SCROLL_DOWN):
@@ -517,77 +596,106 @@ def place_seat_scroll(layout, menu, container, spec):
         slider.set_prop(state + "DRAWDATA", statement(art, "LISTBOX%sSLIDERDRAWDATA" % state))
         slider.set_prop("SLIDERTHUMB%sDRAWDATA" % state, statement(art, "SLIDERTHUMB%sDRAWDATA" % state))
 
-    pitch, height = spec["row_pitch"], spec["row_height"]
-    left = spec["seat_right"] + 6
-    top = ROW_TOP + pitch
-    bottom = ROW_TOP + (seat_rows(spec) - 1) * pitch + height
-    need(layout, SEAT_SCROLL_UP).place(left, top, SCROLL_WIDTH, SCROLL_BUTTON_HEIGHT)
-    need(layout, SEAT_SCROLL_DOWN).place(left, bottom - SCROLL_BUTTON_HEIGHT, SCROLL_WIDTH, SCROLL_BUTTON_HEIGHT)
-    slider.place(left, top + SCROLL_BUTTON_HEIGHT + 1, SCROLL_WIDTH, bottom - top - 2 * SCROLL_BUTTON_HEIGHT - 2)
+    # the code draws the track and moves the seats by the wheel and a click on it; the gadgets stay
+    # on it, hidden, for the lookups
+    left, top, width, height = TRACK
+    for name in SEAT_SCROLL:
+        need(layout, name).place(left, top, width, height)
+        hide(need(layout, name))
 
 
-def place_map(layout, caption_top):
-    """The map takes whatever the rules page leaves of the column, square, up to the column's width."""
+def place_map(layout):
+    """The map at the column's top at the pickers' wide shape (542 by 278); the code fits a squarer
+    map into it. Its name under it with Select Map at the right; the MAP head is the code's."""
     heading = need(layout, "StaticTextMapPreview")
-    heading.place(COLUMN_LEFT - TEXT_NUDGE, HEADER_TOP, INNER_RIGHT - COLUMN_LEFT + TEXT_NUDGE, HEADER_HEIGHT)
+    heading.place(COLUMN_LEFT, HEADER_TOP, INNER_RIGHT - COLUMN_LEFT, HEADER_HEIGHT)
     left_align(heading)
-    size = min(INNER_RIGHT - COLUMN_LEFT, caption_top - 12 - MAP_TOP)
-    map_left = COLUMN_LEFT + (INNER_RIGHT - COLUMN_LEFT - size) // 2
+    hide(heading)
     map_window = need(layout, "MapWindow")
-    map_window.place(map_left, MAP_TOP, size, size)
+    map_window.place(COLUMN_LEFT, MAP_TOP, MAP_WIDTH, MAP_HEIGHT)
     # the start spots are placed by the menu code from the map; only their size is the layout's
     for spot in map_window.children:
-        spot.place(map_left, MAP_TOP, SPOT, SPOT)
+        spot.place(COLUMN_LEFT, MAP_TOP, SPOT, SPOT)
     select = need(layout, "ButtonSelectMap")
-    select.place(INNER_RIGHT - SELECT_MAP_WIDTH, caption_top - 2, SELECT_MAP_WIDTH, 44)
+    select.place(INNER_RIGHT - SELECT_MAP_WIDTH, MAP_CAPTION_TOP, SELECT_MAP_WIDTH, SELECT_MAP_HEIGHT)
     name = need(layout, "TextEntryMapDisplay")
-    name.place(COLUMN_LEFT - TEXT_NUDGE, caption_top, INNER_RIGHT - SELECT_MAP_WIDTH - GAP - COLUMN_LEFT, CONTROL_HEIGHT)
+    name.place(COLUMN_LEFT, MAP_CAPTION_TOP, INNER_RIGHT - SELECT_MAP_WIDTH - GAP - COLUMN_LEFT, 30)
     left_align(name)
 
 
-def place_rules(layout, rules, checks):
-    """The rules page stands on the column's foot, as tall as its rows; returns its top."""
-    rows = len(rules) + (len(checks) + 1) // 2
-    page_top = PAGE_BOTTOM - 2 * PAGE_PADDING - rows * SETTING_PITCH + 4
+def rule_look(rows):
+    """The label band, box and row gap for that many rows: the mockup's where they fit the column."""
+    for label, box, gap in RULE_LOOKS:
+        if rows * (label + box) + (rows - 1) * gap <= SEATS_BOTTOM - RULES_TOP:
+            return label, box, gap
+    raise ValueError("%d rows of rules do not fit the column" % rows)
+
+
+def place_rules(layout, grid):
+    """The rules' grid from RULES_TOP down, rows evenly from the top, the last ending over the foot.
+    A combo's label stands in the band over its box; a check box is the box alone, its label drawn
+    over it by the code. The page covers the column under the RULES head."""
     page = need(layout, "PageLobbySettings")
-    page.place(COLUMN_LEFT, page_top, INNER_RIGHT - COLUMN_LEFT, PAGE_BOTTOM - page_top)
+    page.place(COLUMN_LEFT, RULES_TOP, INNER_RIGHT - COLUMN_LEFT, SEATS_BOTTOM - RULES_TOP)
     page.set_prop("STATUS", "ENABLED+NOFOCUS")
-    left = COLUMN_LEFT + PAGE_PADDING
-    top = page_top + PAGE_PADDING
-    for label_name, combo_name in rules:
-        label = need(layout, label_name)
-        label.place(left - TEXT_NUDGE, top, SETTING_LABEL_WIDTH, SETTING_HEIGHT)
-        left_align(label)
-        need(layout, combo_name).place(left + SETTING_LABEL_WIDTH, top,
-                                       INNER_RIGHT - PAGE_PADDING - left - SETTING_LABEL_WIDTH, SETTING_HEIGHT)
-        top += SETTING_PITCH
-    for index, name in enumerate(checks):
-        need(layout, name).place(left + (index % 2) * (CHECK_WIDTH + GAP), top + (index // 2) * SETTING_PITCH,
-                                 CHECK_WIDTH, SETTING_HEIGHT)
-    return page_top
+    label_height, box_height, gap = rule_look(len(grid))
+    top = RULES_TOP
+    for row in grid:
+        cell = (INNER_RIGHT - COLUMN_LEFT - RULE_CELL_GAP * (len(row) - 1)) // len(row)
+        for index, item in enumerate(row):
+            left = COLUMN_LEFT + index * (cell + RULE_CELL_GAP)
+            right = INNER_RIGHT if index == len(row) - 1 else left + cell
+            if isinstance(item, tuple):
+                label = need(layout, item[0])
+                label.place(left, top, right - left, label_height)
+                left_align(label)
+                item = item[1]
+            need(layout, item).place(left, top + label_height, right - left, box_height)
+        top += label_height + box_height + gap
 
 
 def place_frame(layout, spec):
-    """EA framed the skirmish panel and drew its rule in FRAME blue, but left the network rooms'
-    panels unframed under a paler rule; all three take the skirmish room's."""
+    """The panel on frame A's rect, its fill and edge the code's; the title and the header rule stay
+    for the code to read and are hidden. Back bottom left, Play / Start the lit key bottom right."""
     container = need(layout, spec["container"])
     container.place(*FRAME)
-    container.set_prop("ENABLEDDRAWDATA", draw_data(PANEL, FRAME_COLOR))
+    container.set_prop("ENABLEDDRAWDATA", draw_data((0, 0, 0, 0), (0, 0, 0, 0)))
     title = need(layout, spec["title"])
     title.place(*TITLE)
     left_align(title)
+    hide(title)
     rule = need(layout, spec["rule"])
     rule.place(FRAME[0], RULE_TOP, FRAME[2], 0)
-    rule.set_prop("ENABLEDDRAWDATA", draw_data((0, 0, 0, 0), FRAME_COLOR))
+    rule.set_prop("ENABLEDDRAWDATA", draw_data((0, 0, 0, 0), (0, 0, 0, 0)))
+    hide(rule)
     need(layout, "ButtonBack").place(INNER_LEFT, BUTTON_TOP, BACK_WIDTH, BUTTON_HEIGHT)
     need(layout, "ButtonStart").place(COLUMN_LEFT, BUTTON_TOP, INNER_RIGHT - COLUMN_LEFT, BUTTON_HEIGHT)
 
 
-def place_chat(layout, listbox, top):
-    entry_top = UNDER_SEATS_BOTTOM - 44
-    need(layout, listbox).place(INNER_LEFT, top, SEAT_RIGHT - INNER_LEFT, entry_top - GAP - top)
-    need(layout, "TextEntryChat").place(INNER_LEFT, entry_top, SEAT_RIGHT - INNER_LEFT - EMOTE_WIDTH - GAP, 44)
-    need(layout, "ButtonEmote").place(SEAT_RIGHT - EMOTE_WIDTH, entry_top, EMOTE_WIDTH, 44)
+def add_tabs(layout, menu, container):
+    """RULES and CHAT where the RULES head stands, cloned from Back once; the code draws them, sizes
+    them to their words and swaps the page (InitLobbyTabs)."""
+    left = COLUMN_LEFT
+    for name, text, width in TABS_LAYOUT:
+        tab = layout.find(name)
+        if tab is None:
+            tab = clone(need(layout, "ButtonBack"), "%s.wnd:%s" % (menu, name))
+            container.children.append(tab)
+        tab.set_prop("TEXT", '"%s"' % text)
+        drop_prop(tab, "TOOLTIPTEXT")
+        tab.place(left, RULES_Y, width, TAB_HEIGHT)
+        left += width + GAP
+
+
+def place_chat(layout, listbox):
+    """The chat under the tabs, over the rules page it swaps with; the line to write in and SEND at
+    the column's foot."""
+    entry_top = SEATS_BOTTOM - 6 - CHAT_ENTRY_HEIGHT
+    need(layout, listbox).place(COLUMN_LEFT, RULES_TOP, INNER_RIGHT - COLUMN_LEFT, entry_top - GAP - RULES_TOP)
+    need(layout, "TextEntryChat").place(COLUMN_LEFT + 8, entry_top, INNER_RIGHT - COLUMN_LEFT - SEND_WIDTH - 24,
+                                        CHAT_ENTRY_HEIGHT)
+    need(layout, "ButtonEmote").place(INNER_RIGHT - 8 - SEND_WIDTH, entry_top, SEND_WIDTH, CHAT_ENTRY_HEIGHT)
+    need(layout, "ButtonEmote").put_prop("TEXT", '"GUI:RoomSend"')
 
 
 def skirmish_panels(parent):
@@ -664,11 +772,13 @@ def place_record(layout, menu, container):
     for row, (label_name, value_name) in enumerate(STAT_ROWS):
         row_top = body_top + 16 + row * STAT_PITCH
         label = need(layout, label_name)
-        label.place(stats_left + 16 - TEXT_NUDGE, row_top, value_left - stats_left - 16, CONTROL_HEIGHT)
+        # the word ends 8 before its figure (it ended 10 before: the nudge came off its width too)
+        label_left = stats_left + 16 - TEXT_NUDGE
+        label.place(label_left, row_top, value_left - GAP - label_left, CONTROL_HEIGHT)
         left_align(label)
         need(layout, value_name).place(value_left, row_top, STAT_VALUE_WIDTH, CONTROL_HEIGHT)
     record = need(layout, "ButtonRecord")
-    record.place(INNER_LEFT + BACK_WIDTH + 16, BUTTON_TOP, BUDDIES_WIDTH, BUTTON_HEIGHT)
+    record.place(INNER_LEFT + KEY_PITCH, BUTTON_TOP, BUDDIES_WIDTH, BUTTON_HEIGHT)
     record.set_prop("TEXT", '"%s"' % RECORD_BUTTON_TEXT)
 
 
@@ -698,13 +808,13 @@ def place_presets(layout, menu, container):
                             clone(need(layout, "ButtonRecordClose"), named("ButtonPresetsClose"))]
         container.children.append(popover)
 
+    # in the header now, drawn by the code as the PRESET field
     button = need(layout, "ButtonPresets")
-    button.place(INNER_LEFT + BACK_WIDTH + 16 + BUDDIES_WIDTH + 16, BUTTON_TOP, BUDDIES_WIDTH, BUTTON_HEIGHT)
+    button.place(*PRESETS_RECT)
     button.set_prop("TEXT", '"%s"' % PRESET_BUTTON_TEXT)
     button.put_prop("TOOLTIPTEXT", '"%s"' % PRESET_TOOLTIP)
 
-    left, top = INNER_LEFT, UNDER_SEATS_BOTTOM - PRESET_POPOVER_HEIGHT
-    width, height = PRESET_POPOVER_WIDTH, PRESET_POPOVER_HEIGHT
+    left, top, width, height = PRESET_POPOVER
     popover.place(left, top, width, height)
     popover.set_prop("ENABLEDDRAWDATA", draw_data(POPOVER_COLOR, POPOVER_BORDER))
     right, bottom = left + width - POPOVER_PADDING, top + height - POPOVER_PADDING
@@ -746,44 +856,287 @@ def build(layout, menu):
     add_combo_column(layout, menu, PERSONA_PREFIX, "ComboBoxPlayerTemplate", PERSONA_TOOLTIP)
     add_handicap_column(layout, menu)
     add_seat_rows(layout, menu, spec)
-    remove(layout, TABS + (RETIRED_PERSONA_HEADING, RETIRED_TURBO_BOX))
+    # the network rooms take their RULES and CHAT tabs back (add_tabs); the info tab is gone for good
+    remove(layout, (TABS if "chat" not in spec else ("TabInfo",))
+           + (RETIRED_PERSONA_HEADING, RETIRED_TURBO_BOX, RETIRED_HIDDEN_MAP_BOX))
     add_game_speed_row(layout, menu)
-    add_start_shrouded_box(layout, menu)
+    add_combo_row(layout, menu, UNIT_LIMIT, UNIT_LIMIT_TEXT, UNIT_LIMIT_TOOLTIP)
+    add_check_box(layout, menu, DAY_NIGHT)
+    add_check_box(layout, menu, SUPPLY_REGROW, after=DAY_NIGHT[0])
+    add_check_box(layout, menu, EXTREME_AI, after=SUPPLY_REGROW[0])
+    remove(layout, (RETIRED_UNIT_LIMIT_BOX, RETIRED_CAPTAIN_BOX, RETIRED_SMALL_MAP_BOX))
+    add_direct_strike_rules(layout, menu)
+    add_hidden_combo_row(layout, menu, AOD_LEVEL, AOD_LEVEL_TEXT, AOD_LEVEL_TOOLTIP)
+    add_hidden_combo_row(layout, menu, KOTH_TARGET, KOTH_TARGET_TEXT, KOTH_TARGET_TOOLTIP)
+    add_hidden_combo_row(layout, menu, KOTH_TIME, KOTH_TIME_TEXT, KOTH_TIME_TOOLTIP)
     container = need(layout, spec["container"])
     add_ruler(layout, menu, container)
     add_seat_windows(layout, menu, container, spec)
     place_frame(layout, spec)
-    seats_bottom = place_seats(layout, spec, "TextEntryPlayerName" if menu == "SkirmishGameOptionsMenu" else None)
-    if "seat_right" in spec:
+    place_seats(layout, spec, "TextEntryPlayerName" if menu == "SkirmishGameOptionsMenu" else None)
+    if "chat" not in spec:
         place_seat_scroll(layout, menu, container, spec)
-    page_top = place_rules(layout, spec["rules"], spec["checks"])
-    place_map(layout, page_top - 14 - CONTROL_HEIGHT)
+    place_rules(layout, spec["rules"])
+    place_map(layout)
     if "chat" in spec:
-        place_chat(layout, spec["chat"], seats_bottom + 16)
+        add_tabs(layout, menu, container)
+        place_chat(layout, spec["chat"])
     else:
         place_record(layout, menu, container)
         place_presets(layout, menu, container)
     if menu == "GameSpyGameOptionsMenu":
-        need(layout, "ButtonCommunicator").place(INNER_LEFT + BACK_WIDTH + 16, BUTTON_TOP, BUDDIES_WIDTH,
+        need(layout, "ButtonCommunicator").place(INNER_LEFT + KEY_PITCH, BUTTON_TOP, BUDDIES_WIDTH,
                                                  BUTTON_HEIGHT)
     return layout
+
+
+# ---------------------------------------------------------------------------
+# the touch form
+# ---------------------------------------------------------------------------
+
+TOUCH_BOARD = (2400, 1080)
+GUIUTIL = os.path.join(HERE, "..", "GameEngine", "Source", "GameNetwork", "GUIUtil.cpp")
+LENS_TABLES = ("theRoomLensX", "theRoomLensSeatY", "theRoomLensColumnY", "theRoomLensPickerX", "theRoomLensPickerY")
+DP = 1080.0 / 460.8
+TOUCH_TARGET = int(round(48 * DP))         # 112, a key, a tab, a field
+TOUCH_PRIMARY = int(round(64 * DP))        # 150, Start
+TOUCH_INSET, TOUCH_RIGHT = 84, 2316        # the 36 dp side inset
+TOUCH_GAP = 24
+# the header row and the foot band, as GUIUtil.cpp's touch room draws them (its title from 344)
+TOUCH_HEADER_TOP, TOUCH_FOOT_TOP, TOUCH_FOOT_BOTTOM = 14, 911, 1061
+TOUCH_TAB_WIDTH = 300
+TOUCH_COLUMN_LEFT = 1796                   # the right column, map to Start (GUIUtil.cpp's ROOM_TOUCH_COLUMN)
+TOUCH_PAGE = (TOUCH_INSET, 166, 1772, 896)  # the rules and chat pages over the seat column (ROOM_TOUCH_PAGE_RIGHT)
+# the seat sheet a touch row's tap opens (GUIUtil.cpp, openSeatSheet): the code draws it and lays the
+# seat's own boxes out on it, so the file holds only the hidden window, last so it stands over the room
+SEAT_SHEET = "SeatSheet"
+TOUCH_SPOT = 2 * SPOT
+TOUCH_PLACE = {
+    "ButtonBack": (TOUCH_INSET, TOUCH_HEADER_TOP, 240, TOUCH_TARGET),
+    "ButtonStart": (TOUCH_COLUMN_LEFT, TOUCH_FOOT_TOP, TOUCH_RIGHT - TOUCH_COLUMN_LEFT, TOUCH_PRIMARY),
+    # FitLobbyRoomMap's touch places (GUIUtil.cpp's ROOM_TOUCH_MAP_* and ROOM_TOUCH_SELECT_MAP_TOP): the map at
+    # most 520 by 550 with its name on a band across its foot, Select Map at 728.  The file keeps the two apart
+    # (a square map's band at 643); the code lays the band over the picture
+    "MapWindow": (TOUCH_COLUMN_LEFT, 166, TOUCH_RIGHT - TOUCH_COLUMN_LEFT, 477),
+    "TextEntryMapDisplay": (TOUCH_COLUMN_LEFT, 643, TOUCH_RIGHT - TOUCH_COLUMN_LEFT, 43),
+    "ButtonSelectMap": (TOUCH_COLUMN_LEFT, 728, TOUCH_RIGHT - TOUCH_COLUMN_LEFT, TOUCH_TARGET),
+    "PageLobbySettings": (TOUCH_PAGE[0], TOUCH_PAGE[1], TOUCH_PAGE[2] - TOUCH_PAGE[0], TOUCH_PAGE[3] - TOUCH_PAGE[1]),
+    # the skirmish room's presets key where the desktop header has it, 48 dp tall
+    "ButtonPresets": (1851, TOUCH_HEADER_TOP, TOUCH_RIGHT - 1851, TOUCH_TARGET),
+    "RecordVeil": (0, 0) + TOUCH_BOARD,
+}
+# the foot's tabs and second keys, left to right from the inset; PLAYERS is the touch room's own tab
+TOUCH_SEATS_TAB = ("TabSeats", "GUI:RoomPlayersTab")
+TOUCH_SKIRMISH_FOOT = (TOUCH_SEATS_TAB, ("TabLobbySettings", "GUI:RoomRules"), ("ButtonRecord", None))
+TOUCH_NETWORK_FOOT = (TOUCH_SEATS_TAB, ("TabLobbySettings", None), ("TabChat", None), ("ButtonCommunicator", None))
+TOUCH_SEND_WIDTH = 300
+TOUCH_BACK_TEXT = "GUI:Back"
+# the record and presets boxes stay centred and grow half again; their keys rise to 48 dp
+TOUCH_POPOVERS = ("RecordPopover", "PresetPopover")
+TOUCH_POPOVER_SCALE = 1.5
+POPOVER_CENTRE = (960, 540)
+PRESSED = ("PUSHBUTTON", "CHECKBOX", "RADIOBUTTON", "ENTRYFIELD", "COMBOBOX")
+
+
+def room_lens(path=GUIUTIL):
+    """The room's lens out of GUIUtil.cpp: its knots across and down each column, the column's edge
+    and the touch rules page's cells."""
+    with open(path, "rb") as fp:
+        text = fp.read().decode("latin-1")
+    lens = {}
+    for name in LENS_TABLES:
+        body = re.search(r"%s\[\]\s*=\s*\{(.*?)\};" % name, text, re.S)
+        if body is None:
+            raise ValueError("GUIUtil.cpp has no %s table" % name)
+        lens[name] = [(int(a), int(b)) for a, b in re.findall(r"\{\s*(-?\d+),\s*(-?\d+)\s*\}", body.group(1))]
+    column = re.search(r"ROOM_LENS_COLUMN\s*=\s*(\d+)", text)
+    if column is None:
+        raise ValueError("GUIUtil.cpp has no ROOM_LENS_COLUMN")
+    lens["column"] = int(column.group(1))
+    for name, value in (("ROOM_TOUCH_COLUMN", TOUCH_COLUMN_LEFT), ("ROOM_TOUCH_PAGE_RIGHT", TOUCH_PAGE[2])):
+        found = re.search(r"%s\s*=\s*(\d+)" % name, text)
+        if found is None or int(found.group(1)) != value:
+            raise ValueError("GUIUtil.cpp's %s is not this script's %d" % (name, value))
+    for key in ("LEFT", "TOP", "CELL", "GAP", "BAND", "BOX"):
+        value = re.search(r"RULE_TOUCH_%s\s*=\s*(\d+)" % key, text)
+        if value is None:
+            raise ValueError("GUIUtil.cpp has no RULE_TOUCH_%s" % key)
+        lens["rule_" + key.lower()] = int(value.group(1))
+    return lens
+
+
+def lens_map(knots, value):
+    """roomLensMap: straight between the knots, the last stretch carried on past them."""
+    stretches = list(zip(knots, knots[1:]))
+    for index, ((start, start_to), (end, end_to)) in enumerate(stretches):
+        if value <= end or index == len(stretches) - 1:
+            return start_to + (value - start) * (end_to - start_to) / (end - start) if end > start else start_to
+    return value
+
+
+def lens_rect(lens, left, top, right, bottom, across="theRoomLensX", seats_down="theRoomLensSeatY"):
+    """LobbyLensRect on the touch board, the room's lens unless told the picker's: the right column's
+    knots down from its edge, the seat column's left of it."""
+    down = lens["theRoomLensColumnY"] if left >= lens["column"] else lens[seats_down]
+    across = lens[across]
+    return tuple(int(lens_map(knots, value) + 0.5)
+                 for knots, value in ((across, left), (down, top), (across, right), (down, bottom)))
+
+
+def touch_popover(popover):
+    """Half as large again about the room's centre, the touch board's; its keys 48 dp from their foot,
+    what stood on them ending a gap over them."""
+    scale = TOUCH_POPOVER_SCALE
+    centre = (TOUCH_BOARD[0] // 2, TOUCH_BOARD[1] // 2)
+    for node in popover.walk():
+        left, top, right, bottom = node.rect[:4]
+        node.rect = tuple(int(round(centre[axis] + (value - POPOVER_CENTRE[axis]) * scale))
+                          for axis, value in ((0, left), (1, top), (0, right), (1, bottom))) + TOUCH_BOARD
+    keys = [child for child in popover.children if short(child).startswith("Button")]
+    for key in keys:
+        left, _top, right, bottom = key.rect[:4]
+        key.rect = (left, bottom - TOUCH_TARGET, right, bottom) + TOUCH_BOARD
+    keys_top = min(key.rect[1] for key in keys)
+    for child in popover.children:
+        left, top, right, bottom = child.rect[:4]
+        if child not in keys and bottom > keys_top - TOUCH_GAP:
+            child.rect = (left, top, right, keys_top - TOUCH_GAP) + TOUCH_BOARD
+
+
+def touch_foot(layout, menu, container, foot):
+    """The foot's tabs and keys, a tab cloned from Back where the desktop room has none."""
+    for index, (name, text) in enumerate(foot):
+        window = layout.find(name)
+        if window is None and not name.startswith("Tab"):
+            continue
+        if window is None:
+            window = clone(need(layout, "ButtonBack"), "%s.wnd:%s" % (menu, name))
+            drop_prop(window, "TOOLTIPTEXT")
+            container.children.append(window)
+        if text is not None:
+            window.set_prop("TEXT", '"%s"' % text)
+        window.place(TOUCH_INSET + index * (TOUCH_TAB_WIDTH + TOUCH_GAP), TOUCH_FOOT_TOP + (TOUCH_PRIMARY - TOUCH_TARGET) // 2,
+                     TOUCH_TAB_WIDTH, TOUCH_TARGET)
+
+
+def touch_rules(layout, lens, grid):
+    """placeRuleTouch for every rule of the page: a combo's label in the band over its box, a check box
+    the box alone under the band."""
+    pitch = lens["rule_band"] + lens["rule_box"] + lens["rule_gap"]
+    for row, items in enumerate(grid):
+        top = lens["rule_top"] + row * pitch
+        col = 0
+        for item in items:
+            span = 2 if item == GAME_SPEED_DROPDOWN else 1
+            left = lens["rule_left"] + col * (lens["rule_cell"] + lens["rule_gap"])
+            width = span * lens["rule_cell"] + (span - 1) * lens["rule_gap"]
+            if isinstance(item, tuple):
+                need(layout, item[0]).place(left, top, width, lens["rule_band"])
+                item = item[1]
+            need(layout, item).place(left, top + lens["rule_band"], width, lens["rule_box"])
+            col += span
+
+
+def touch_chat(layout, listbox):
+    """The chat on its page over the seats, the line to write in and SEND 48 dp at the page's foot."""
+    left, top, right, bottom = TOUCH_PAGE
+    entry_top = bottom - TOUCH_TARGET
+    need(layout, listbox).place(left, top, right - left, entry_top - TOUCH_GAP - top)
+    send_left = right - TOUCH_SEND_WIDTH
+    need(layout, "TextEntryChat").place(left, entry_top, send_left - TOUCH_GAP - left, TOUCH_TARGET)
+    need(layout, "ButtonEmote").place(send_left, entry_top, TOUCH_SEND_WIDTH, TOUCH_TARGET)
+
+
+def touch_build(layout, menu, lens):
+    """The touch master from the desktop one, in place."""
+    spec = ROOMS[menu]
+    popovers = [window for window in (layout.find(name) for name in TOUCH_POPOVERS) if window is not None]
+    boxed = set(id(node) for popover in popovers for node in popover.walk())
+    for node in layout.root.walk():
+        if id(node) not in boxed:
+            node.rect = lens_rect(lens, *node.rect[:4]) + TOUCH_BOARD
+    layout.root.rect = (0, 0) + TOUCH_BOARD + TOUCH_BOARD
+    for popover in popovers:
+        touch_popover(popover)
+    for name, rect in TOUCH_PLACE.items():
+        window = layout.find(name)
+        if window is not None:
+            window.place(*rect)
+    for spot in need(layout, "MapWindow").children:
+        spot.place(TOUCH_COLUMN_LEFT, 166, TOUCH_SPOT, TOUCH_SPOT)
+    container = need(layout, spec["container"])
+    touch_foot(layout, menu, container, TOUCH_NETWORK_FOOT if "chat" in spec else TOUCH_SKIRMISH_FOOT)
+    # the spec's BACK, top left; MAIN MENU filled the key edge to edge
+    need(layout, "ButtonBack").set_prop("TEXT", '"%s"' % TOUCH_BACK_TEXT)
+    touch_rules(layout, lens, spec["touch_rules"])
+    if "chat" in spec:
+        touch_chat(layout, spec["chat"])
+    sheet = layout.find(SEAT_SHEET)
+    if sheet is None:
+        sheet = plain_window(container, "%s.wnd:%s" % (menu, SEAT_SHEET), False, (0, 0, 0, 0), (0, 0, 0, 0))
+        container.children.append(sheet)
+    sheet.set_prop("STATUS", "ENABLED+HIDDEN+NOFOCUS")
+    sheet.place(0, 0, TOUCH_BOARD[0], TOUCH_BOARD[1])
+    return layout
+
+
+def touch_text(desktop_text, menu, lens):
+    return touch_build(wndlayout.parse(desktop_text), menu, lens).text()
+
+
+def touch_problems(menu, desktop_text, lens):
+    """The touch master: tracked, what touch_build writes, at 2400x1080, every window of the desktop one
+    and the tabs, nothing on show overlapping, every key on show 48 dp both ways."""
+    path = os.path.join(MENUS, menu + "Touch.wnd")
+    if not os.path.exists(path):
+        return ["%sTouch.wnd is not tracked under Data/Window/Menus" % menu]
+    with open(path, "rb") as fp:
+        tracked = fp.read().decode("latin-1")
+    problems = []
+    if touch_text(desktop_text, menu, lens).replace("\r\n", "\n") != tracked.replace("\r\n", "\n"):
+        problems.append("%sTouch.wnd is not what lobbyroom_layout.py writes; regenerate it" % menu)
+    layout = wndlayout.parse(tracked)
+    desktop = wndlayout.parse(desktop_text)
+    names = set(short(node) for node in desktop.root.walk() if short(node)) | {"TabSeats", "TabLobbySettings", SEAT_SHEET}
+    problems.extend("%sTouch.wnd has no %s" % (menu, name) for name in sorted(names) if layout.find(name) is None)
+    if any(tuple(node.rect[4:]) != TOUCH_BOARD for node in layout.root.walk()):
+        problems.append("%sTouch.wnd has windows not authored at 2400x1080" % menu)
+    container = layout.find(ROOMS[menu]["container"])
+    if container is not None:
+        problems.extend("%sTouch.wnd: %s" % (menu, problem) for problem in overlaps(container))
+        for child in container.children:
+            left, top, right, bottom = child.rect[:4]
+            pressed = any(kind in (child.prop("WINDOWTYPE") or "") for kind in PRESSED)
+            shown = "HIDDEN" not in (child.prop("STATUS") or "")
+            if pressed and shown and not placed_by_code(child) and (right - left < TOUCH_TARGET or bottom - top < TOUCH_TARGET):
+                problems.append("%sTouch.wnd: %s is %dx%d, under 48 dp" % (menu, short(child), right - left, bottom - top))
+    return problems
 
 
 # ---------------------------------------------------------------------------
 # selfcheck
 # ---------------------------------------------------------------------------
 
+SEAT_CONTROLS = SEAT_ROW_PREFIXES + ("StaticTextPlayer", "GenericPing", "ButtonAccept", "TextEntryPlayerName")
+
+
+def placed_by_code(window):
+    """A seat row's window: the code places the rows on every update, so the file's place is a stand-in."""
+    return short(window).startswith(SEAT_WINDOWS + SEAT_CONTROLS)
+
+
 def overlaps(container):
-    """Visible controls in one container drawn over each other. The seat windows lie under or inside
-    a seat's row on purpose, and the online room's player name is a static text over its combo."""
+    """Visible controls in one container drawn over each other. The seat rows are placed by the code
+    on every update, so their file places are left out; the chat and the rules page swap places by
+    their tabs."""
     visible = [(short(child), child.rect[:4]) for child in container.children
-               if short(child) and "HIDDEN" not in (child.prop("STATUS") or "")
-               and not short(child).startswith(SEAT_WINDOWS)]
+               if short(child) and "HIDDEN" not in (child.prop("STATUS") or "") and not placed_by_code(child)]
+    swapping = {"PageLobbySettings", "ListboxChatWindowLanGame", "ListboxChatWindowGameSpyGameSetup",
+                "TextEntryChat", "ButtonEmote"}
     found = []
     for index, (name, (left, top, right, bottom)) in enumerate(visible):
         for other, (other_left, other_top, other_right, other_bottom) in visible[index + 1:]:
-            pair = sorted((name.rstrip("0123456789"), other.rstrip("0123456789")))
-            if pair == ["ComboBoxPlayer", "StaticTextPlayer"] and name[-1] == other[-1]:
+            if name in swapping and other in swapping:
                 continue
             if left < other_right and other_left < right and top < other_bottom and other_top < bottom:
                 found.append("%s and %s overlap" % (name, other))
@@ -792,6 +1145,7 @@ def overlaps(container):
 
 def selfcheck():
     problems = []
+    lens = room_lens()
     for menu, spec in sorted(ROOMS.items()):
         path = os.path.join(MENUS, menu + ".wnd")
         with open(path, "rb") as fp:
@@ -808,17 +1162,24 @@ def selfcheck():
                   for seat in range(SEAT_COUNT, seat_rows(spec))]
         if "chat" not in spec:
             names += NAMED_SKIRMISH
-        for rule in spec["rules"]:
-            names += list(rule)
-        names += spec["checks"]
+        for row in spec["rules"]:
+            for item in row:
+                names += list(item) if isinstance(item, tuple) else [item]
+        if "chat" in spec:
+            names += [name for name, _text, _width in TABS_LAYOUT] + ["TextEntryChat", "ButtonEmote", spec["chat"]]
         for name in names:
             if layout.find(name) is None:
                 problems.append("%s.wnd has no %s" % (menu, name))
-        for tab in TABS:
+        unwanted = ("TabInfo",) if "chat" in spec else TABS
+        for tab in unwanted:
             if layout.find(tab) is not None:
-                problems.append("%s.wnd still has %s; the rules page is always open" % (menu, tab))
+                problems.append("%s.wnd still has %s; the room has no such tab" % (menu, tab))
         if layout.find(RETIRED_TURBO_BOX) is not None:
             problems.append("%s.wnd still has %s; turbo is gone" % (menu, RETIRED_TURBO_BOX))
+        if layout.find(RETIRED_HIDDEN_MAP_BOX) is not None:
+            problems.append("%s.wnd still has %s; no room offers Hidden Map" % (menu, RETIRED_HIDDEN_MAP_BOX))
+        if layout.find(RETIRED_UNIT_LIMIT_BOX) is not None:
+            problems.append("%s.wnd still has %s; the unit limit combo replaced it" % (menu, RETIRED_UNIT_LIMIT_BOX))
         stale = [short(node) or "(unnamed)" for node in layout.root.walk() if tuple(node.rect[4:]) != WIDE]
         if stale:
             problems.append("%s.wnd: %d windows not authored at 1920x1080, %s first"
@@ -833,12 +1194,13 @@ def selfcheck():
         container = layout.find(spec["container"])
         if container is not None:
             problems.extend("%s.wnd: %s" % (menu, problem) for problem in overlaps(container))
+        problems.extend(touch_problems(menu, tracked, lens))
 
     for problem in problems:
         print("lobbyroom: %s" % problem)
     if problems:
         return 1
-    print("lobbyroom: %d rooms on the 1920x1080 grid" % len(ROOMS))
+    print("lobbyroom: %d rooms on the 1920x1080 grid, their touch forms on 2400x1080" % len(ROOMS))
     return 0
 
 
@@ -849,11 +1211,16 @@ def main(argv):
         print(__doc__)
         return 2
     source, target = argv[1], argv[2]
+    lens = room_lens()
     for menu in sorted(ROOMS):
         layout = wndlayout.load(os.path.join(source, menu + ".wnd"))
         out = os.path.join(target, menu + ".wnd")
         wndlayout.save(build(layout, menu), out)
         print("%s: %d windows" % (out, sum(1 for _ in layout.root.walk())))
+        touch_out = os.path.join(target, menu + "Touch.wnd")
+        with open(touch_out, "wb") as fp:
+            fp.write(touch_text(layout.text(), menu, lens).encode("latin-1"))
+        print("%s written" % touch_out)
     return 0
 
 

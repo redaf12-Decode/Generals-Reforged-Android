@@ -41,6 +41,7 @@
 #include "Common/FileSystem.h" // for LOAD_TEST_ASSETS
 #include "Common/GlobalData.h"
 #include "Common/MapReaderWriterInfo.h"
+#include "Common/RandomMapGenerator.h"
 #include "Common/TerrainTypes.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
@@ -53,6 +54,7 @@
 #include "W3DDevice/GameClient/TileData.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/TerrainTex.h"
+#include "W3DDevice/GameClient/TerrainRelief.h"
 #include "W3DDevice/GameClient/TerrainSkirt.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
 
@@ -382,60 +384,6 @@ Real WorldHeightMap::getBilinearSampleSeismicZVelocity( Int x, Int y)
 *	Input: DataChunkInput 
 *		
 */
-/* The Warm Light option's sun (MapLight): late afternoon light.  A sun higher than PROTO_SUN_SINE (the sine of its
-	height over the horizon, about 26 degrees, where a shadow runs twice as long as its caster is
-	tall) is brought down to it on the same bearing, a straight-down sun takes a bearing of its own,
-	and the sun is brightened by what the flatter angle took off level ground, at most
-	PROTO_SUN_MOST.  Then the sun goes gold and the ambient a little toward blue, by how much
-	daylight there is and with the brightness of each kept, so a moonlit map keeps its cast.  The
-	sun alone: the two fill lights stay.  Client only, the logic never reads these tables. */
-static const Real PROTO_SUN_SINE = 0.44f;
-static const Real PROTO_SUN_MOST = 1.3f;
-
-static void protoTint( RGBColor &c, Real r, Real g, Real b )
-{
-	const Real before = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue;
-	c.red *= r;
-	c.green *= g;
-	c.blue *= b;
-	const Real after = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue;
-	if (after > 0.0001f) {
-		c.red *= before / after;
-		c.green *= before / after;
-		c.blue *= before / after;
-	}
-}
-
-static void mapLightSun( GlobalData::TerrainLighting &sun )
-{
-	const Real daylight = (0.299f * sun.diffuse.red + 0.587f * sun.diffuse.green + 0.114f * sun.diffuse.blue - 0.25f) / 0.5f;
-	const Real warmth = (daylight < 0.0f) ? 0.0f : (daylight > 1.0f) ? 1.0f : daylight;
-
-	Coord3D &ray = sun.lightPos;
-	const Real length = (Real)sqrt(ray.x * ray.x + ray.y * ray.y + ray.z * ray.z);
-	const Real sine = -ray.z / length;
-	if (sine > PROTO_SUN_SINE) {
-		Real flat = (Real)sqrt(ray.x * ray.x + ray.y * ray.y);
-		if (flat < 0.0001f) {
-			ray.x = 0.7071f;
-			ray.y = -0.7071f;
-			flat = 1.0f;
-		}
-		const Real cosine = (Real)sqrt(1.0f - PROTO_SUN_SINE * PROTO_SUN_SINE);
-		ray.x = ray.x / flat * cosine * length;
-		ray.y = ray.y / flat * cosine * length;
-		ray.z = -PROTO_SUN_SINE * length;
-		Real gain = sine / PROTO_SUN_SINE;
-		if (gain > PROTO_SUN_MOST)
-			gain = PROTO_SUN_MOST;
-		sun.diffuse.red *= gain;
-		sun.diffuse.green *= gain;
-		sun.diffuse.blue *= gain;
-	}
-
-	protoTint(sun.diffuse, 1.0f + 0.16f * warmth, 1.0f + 0.02f * warmth, 1.0f - 0.26f * warmth);
-	protoTint(sun.ambient, 1.0f - 0.05f * warmth, 1.0f, 1.0f + 0.10f * warmth);
-}
 
 Bool WorldHeightMap::ParseLightingDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
@@ -510,6 +458,10 @@ Bool WorldHeightMap::ParseLightingDataChunk(DataChunkInput &file, DataChunkInfo 
 
 		// The tables were filled from the file just now, so this is always the map's own numbers it
 		// rebalances, however many maps came before.
+		// WorldBuilder reads its maps through this function and writes these same tables back into the
+		// .map, and the CMake port does not build it.  If it is ever built again it must skip this block
+		// (force LIGHTING_STYLE_CLASSIC in its GlobalData): otherwise it saves the rebalanced lights into
+		// the map, and the game rebalances them a second time on every load.
 		if (TheGlobalData->m_lightingStyle == LIGHTING_STYLE_REFORGED) {
 			const Int tod = TheGlobalData->m_timeOfDay;
 			const GlobalData::TerrainLighting before = TheGlobalData->m_terrainObjectsLighting[tod][0];
@@ -517,18 +469,27 @@ Bool WorldHeightMap::ParseLightingDataChunk(DataChunkInput &file, DataChunkInfo 
 				reforgeLighting(TheWritableGlobalData->m_terrainLighting[i]);
 				reforgeLighting(TheWritableGlobalData->m_terrainObjectsLighting[i]);
 			}
+			reforgeMoonlight(TheWritableGlobalData->m_terrainLighting[TIME_OF_DAY_NIGHT]);
+			reforgeMoonlight(TheWritableGlobalData->m_terrainObjectsLighting[TIME_OF_DAY_NIGHT]);
 			const GlobalData::TerrainLighting &after = TheGlobalData->m_terrainObjectsLighting[tod][0];
-			DEBUG_LOG(("LIGHTING reforged, time of day %d: object ambient %.2f %.2f %.2f -> %.2f %.2f %.2f, sun %.2f %.2f %.2f -> %.2f %.2f %.2f\n",
+			DEBUG_LOG(("LIGHTING reforged, time of day %d: object ambient %.2f %.2f %.2f -> %.2f %.2f %.2f, sun %.2f %.2f %.2f -> %.2f %.2f %.2f, ray %.2f %.2f %.2f -> %.2f %.2f %.2f\n",
 				tod, before.ambient.red, before.ambient.green, before.ambient.blue,
 				after.ambient.red, after.ambient.green, after.ambient.blue,
 				before.diffuse.red, before.diffuse.green, before.diffuse.blue,
-				after.diffuse.red, after.diffuse.green, after.diffuse.blue));
+				after.diffuse.red, after.diffuse.green, after.diffuse.blue,
+				before.lightPos.x, before.lightPos.y, before.lightPos.z,
+				after.lightPos.x, after.lightPos.y, after.lightPos.z));
 		}
 		// a Direct3D 11 look like the haze that goes with it, so -d3d9 keeps the map's own sun
 		if (TheGlobalData->m_mapLight && TheGlobalData->m_direct3D11) {
+			// the Reforged style keeps the sun's own colour: gold on top of it turned lit snow cream
+			const Bool goldSun = TheGlobalData->m_lightingStyle != LIGHTING_STYLE_REFORGED;
 			for (i=TIME_OF_DAY_FIRST; i<TIME_OF_DAY_COUNT; i++) {
-				mapLightSun(TheWritableGlobalData->m_terrainLighting[i][0]);
-				mapLightSun(TheWritableGlobalData->m_terrainObjectsLighting[i][0]);
+				// the Reforged moon is bright enough to read as late daylight here, and would turn gold
+				if (i == TIME_OF_DAY_NIGHT && TheGlobalData->m_lightingStyle == LIGHTING_STYLE_REFORGED)
+					continue;
+				warmLightSun(TheWritableGlobalData->m_terrainLighting[i][0], goldSun);
+				warmLightSun(TheWritableGlobalData->m_terrainObjectsLighting[i][0], goldSun);
 			}
 		}
 	DEBUG_ASSERTCRASH(file.atEndOfChunk(), ("Unexpected data left over."));
@@ -1808,6 +1769,41 @@ void WorldHeightMap::setTextureLOD(Int lod)
 		m_terrainTex->setLOD(lod);
 }
 
+Bool WorldHeightMap::buildTerrainRelief(std::vector<UnsignedByte> &relief, Int &width, Int &height)
+{
+	getTerrainTexture();
+	return m_terrainTex != NULL && m_terrainTex->buildRelief(this, relief, width, height);
+}
+
+Bool WorldHeightMap::buildTerrainLedges(std::vector<UnsignedInt> &ledges, Int &width, Int &height)
+{
+	getTerrainTexture();
+	if (m_terrainTex == NULL || m_data == NULL || m_tileNdxes == NULL || m_width < 2 || m_height < 2) {
+		return false;
+	}
+	std::vector<TerrainLedges::Class> classes(m_numTextureClasses);
+	for (Int k = 0; k < m_numTextureClasses; k++) {
+		classes[k].x = m_textureClasses[k].positionInTexture.x;
+		classes[k].y = m_textureClasses[k].positionInTexture.y;
+		classes[k].tiles = m_textureClasses[k].width;
+	}
+	std::vector<int> cellClass((size_t)m_width * m_height, -1);
+	for (Int i = 0; i < m_width * m_height; i++) {
+		const Int tile = m_tileNdxes[i] >> 2;
+		for (Int k = 0; k < m_numTextureClasses; k++) {
+			if (tile >= m_textureClasses[k].firstTile && tile < m_textureClasses[k].firstTile + m_textureClasses[k].numTiles) {
+				cellClass[i] = k;
+				break;
+			}
+		}
+	}
+	TerrainLedges::build(m_width, m_height, m_data, MAP_HEIGHT_SCALE, MAP_XY_FACTOR, cellClass.data(), classes,
+		TILE_PIXEL_EXTENT / 2, m_terrainTexHeight, isGeneratedMapPath(TheGlobalData->m_mapName), ledges);
+	width = m_width;
+	height = m_height;
+	return true;
+}
+
 TextureClass *WorldHeightMap::getTerrainTexture(void)
 {
 	if (m_terrainTex == NULL) {
@@ -2046,7 +2042,29 @@ AsciiString WorldHeightMap::getTerrainNameAt(Real x, Real y)
 		}
 	}
 	return AsciiString::TheEmptyString;
-}	
+}
+
+/** getTerrainNameAt for every sample at once, kept as the one thing the build check asked of the name:
+	* whether its TerrainType restricts construction.  Each texture class is looked up by name once. */
+void WorldHeightMap::getConstructionRestrictions(std::vector<UnsignedByte> &cells)
+{
+	cells.assign(m_dataSize > 0 ? m_dataSize : 0, 0);
+	Bool restricts[NUM_TEXTURE_CLASSES];
+	Int i;
+	for (i=0; i<m_numTextureClasses; i++) {
+		TerrainType *terrain = TheTerrainTypes ? TheTerrainTypes->findTerrain(m_textureClasses[i].name) : NULL;
+		restricts[i] = terrain != NULL && terrain->getRestrictConstruction();
+	}
+	for (Int ndx=0; ndx<m_dataSize; ndx++) {
+		Int tileNdx = m_tileNdxes[ndx]>>2;	 // We pack 4 grids into a tile.
+		for (i=0; i<m_numTextureClasses; i++) {
+			if (tileNdx >= m_textureClasses[i].firstTile && tileNdx < m_textureClasses[i].firstTile + m_textureClasses[i].numTiles) {
+				cells[ndx] = restricts[i] ? 1 : 0;
+				break;
+			}
+		}
+	}
+}
 
 
 static UnsignedByte s_buffer[DATA_LEN_BYTES];

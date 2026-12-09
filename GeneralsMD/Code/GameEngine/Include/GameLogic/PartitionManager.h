@@ -346,6 +346,7 @@ private:
 	Short													m_cellX;						///< x-coord of this cell within the Partition Mgr coords (NOT in world coords)
 	Short													m_cellY;						///< y-coord of this cell within the Partition Mgr coords (NOT in world coords)
 	UnsignedShort									m_sightBlockerCoiCount;	///< COIs here of structures and shrubbery, the things that can hide what is behind them
+	Bool													m_alwaysShrouded;		///< shrouded for every player whoever looks (the Apocalypse fog ring); set from the map on every load, never saved
 #ifdef PM_CACHE_TERRAIN_HEIGHT
 	Real													m_loTerrainZ;			///< lowest terrain-pt in this cell
 	Real													m_hiTerrainZ;			///< highest terrain-pt in this cell
@@ -387,6 +388,9 @@ public:
 	void addShrouder( Int playerIndex );
 	void removeShrouder( Int playerIndex );
 	CellShroudStatus getShroudStatusForPlayer( Int playerIndex ) const;
+	const ShroudLevel &getShroudLevel( Int playerIndex ) const { return m_shroudLevel[playerIndex]; }	///< as crc() folds it in
+	Bool isAlwaysShrouded() const { return m_alwaysShrouded; }
+	void setAlwaysShrouded( Bool on ) { m_alwaysShrouded = on; }
 	void addAirLooker( Int playerIndex );
 	void removeAirLooker( Int playerIndex );
 	Bool isAirSeenByPlayer( Int playerIndex ) const { return m_airLookers[playerIndex] > 0; }
@@ -570,6 +574,8 @@ public:
 
 	void attachToObject( Object* object );
 	void detachFromObject( void );
+	/// as many cell intersections as the object's geometry needs now (Object::xfer, a loaded geometry)
+	void resizeCoisForGeometry( void );
 	void attachToGhostObject(GhostObject* object);
 	void detachFromGhostObject(void);
 
@@ -585,6 +591,7 @@ public:
 
 	Bool isInNeedOfUpdatingCells() const { return m_dirtyStatus == NEED_CELL_UPDATE_AND_COLLISION_CHECK; }
 	Bool isInNeedOfCollisionCheck() const { return m_dirtyStatus != NOT_DIRTY; }
+	PartitionData *friend_getNextDirty() const { return m_nextDirty; }	///< the dirty list's order, for a save
 
 	void invalidateShroudedStatusForPlayer(Int playerIndex);
 	void invalidateShroudedStatusForAllPlayers();
@@ -1110,14 +1117,16 @@ protected:
  * Accept if they are at least partly clear, not wholly fogged or shrouded, or, given a radar
  * player, if that player's radar tracks them in the fog (RadarCoverageBehavior::isTracked)
  */
-/** The shroud questions a logic job asked, in order, with the answers peekShroudedStatus gave. The logic
-	thread asks them again for real (replayShroudPeeks): the same side effects in the same order, and the
-	job's answer stands only if every reply matches. */
+/** The shroud questions a logic job asked, in order, with whether peekShroudedStatus's answer let the
+	object through. The logic thread asks them again for real (replayShroudPeeks): the same side effects in
+	the same order, and the job's answer stands only if every reply lets the same objects through. The
+	verdict, not the status: fogged against shrouded hangs on "ever seen", which the drawing loop writes
+	on each machine for its own player, while at least partly clear is the cells' alone. */
 struct ShroudPeekRecord
 {
 	enum { CAPACITY = 48 };
 	const Object				*objects[ CAPACITY ];
-	ObjectShroudStatus	status[ CAPACITY ];
+	Bool								inSight[ CAPACITY ];	///< the answer was CLEAR or PARTIAL_CLEAR, what the fog filter lets through
 	Int									playerIndex;
 	Int									count;
 	Bool								overflowed;
@@ -1433,6 +1442,18 @@ private:
 	PartitionData*	m_dirtyModules;
 	Bool						m_updatedSinceLastReset;	///< Used to force a return of OBJECTSHROUD_INVALID before update has been called.
 	Bool						m_cellsFromSave;					///< see isKeepingCellsFromSave
+	/* The objects waiting in m_dirtyModules when the game was saved, head first, and whether each wanted
+		 its cells updated as well (xfer 4).  Two units standing in each other mark each other dirty on
+		 every collision, so the next frame tests them again; a load that dropped the list let them stand
+		 overlapped and never tested, and the loaded game played a different match.  stopKeepingCellsFromSave
+		 lays it back, once the update that ends the load has emptied the list. */
+	std::vector< std::pair<ObjectID, Bool> > m_loadedDirty;
+	/* Each cell's objects in the order its list held them when the game was saved (xfer 5): cell index,
+		 count, IDs head first, for cells listing two or more.  An object goes to the head of a cell's list
+		 every time it moves, and that order is the order collisions and range searches meet the objects
+		 in.  The update that ends a load lists them in load order instead; stopKeepingCellsFromSave puts
+		 the saved order back. */
+	std::vector< Int > m_loadedCellOrder;
 
 	std::deque<SightingInfo *> m_pendingUndoShroudReveals;	///< Undos waiting for their frame, sorted by it: an unlook waits a constant and goes on the back, a timed reveal is inserted in order
 
@@ -1601,7 +1622,7 @@ public:
 			once, so every looker counted twice for a few seconds and a look the save did not have was
 			added.  GameState clears it again after that update. */
 	Bool isKeepingCellsFromSave( void ) const { return m_cellsFromSave; }
-	void stopKeepingCellsFromSave( void ) { m_cellsFromSave = FALSE; }
+	void stopKeepingCellsFromSave( void );	///< and puts the saved dirty list back (xfer 4)
 
 	/// return the number of PartitionCells in the x-dimension.
 	Int getCellCountX() { DEBUG_ASSERTCRASH(m_cellCountX != 0, ("partition not inited")); return m_cellCountX; }
@@ -1612,6 +1633,11 @@ public:
 	/// return the PartitionCell located at cell coordinates (x,y).
 	PartitionCell *getCellAt(Int x, Int y);
 	const PartitionCell *getCellAt(Int x, Int y) const;
+
+	/** Read only, for the mismatch dump: each of the first playerCount players' shroud levels hashed in
+			cell order, one hash per band of rowsPerBand cell rows (the last band takes any rows left over),
+			into bandCRCs[player * bandCount + band].  One pass over the cells. */
+	void getShroudBandCRCs( Int playerCount, Int bandCount, Int rowsPerBand, UnsignedInt *bandCRCs ) const;
 
 	/// A convenience funtion to reveal shroud at some location 
 	// Queueing does not give you control of the timestamp to enforce the queue.  I own the delay, you don't.
@@ -1813,7 +1839,14 @@ public:
 		*/
 	void revealMapForPlayerPermanently( Int playerIndex );
 
-	/** 
+	/**
+		The same for the cells whose middle lies in the world rectangle lo to hi (hi excluded): a looker on each
+		for good, so the player sees them with no shroud and no fog.  Direct Strike's own half of the map.  Returns
+		how many cells it opened.
+		*/
+	Int revealAreaForPlayerPermanently( Int playerIndex, const Coord2D &lo, const Coord2D &hi );
+
+	/**
 		Adds a layer of permanent blindness.  Used solely to undo the permanent reveal for debugging
 		*/
 	void undoRevealMapForPlayerPermanently( Int playerIndex );
@@ -1828,6 +1861,15 @@ public:
 		player changes.
 		*/
 	void refreshShroudForLocalPlayer();
+
+	/** Every cell whose middle lies outside the clear area's polygon becomes shrouded for
+		every player whoever looks at it, and stays so for the rest of the map (the Apocalypse fog
+		ring).  Map data: set again on every load, never saved.  Returns the cells marked. */
+	Int setAlwaysShroudedOutside( const PolygonTrigger *clear );
+	/// push every cell to the display again and nothing else (the shroud's colour changed): client only
+	void redrawShroudForLocalPlayer();
+	/// the cell at x, y is one of those
+	Bool isCellAlwaysShrouded( Int x, Int y ) const;
 
 	/**
 		Shrouded has no absolute meaning.  It only makes sense to say "Shrouded for him".

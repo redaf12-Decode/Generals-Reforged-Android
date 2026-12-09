@@ -48,7 +48,15 @@
 //         Includes                                                      
 //-----------------------------------------------------------------------------
 #include <stdlib.h>
+#include <string.h>
+#include <vector>
 #include "Lib/Clock.h"
+#include "ffactory.h"
+#include "Common/Debug.h"
+#include "W3DDevice/GameClient/CloudShadowBake.h"
+#include "W3DDevice/GameClient/GroundMarks.h"
+#include "WW3D2/surfaceclass.h"
+#include "W3DDevice/GameClient/TerrainRelief.h"
 
 #include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
@@ -408,6 +416,50 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 void TerrainTextureClass::setLOD(Int LOD)
 {
 	if (Peek_D3D_Texture()) Peek_D3D_Texture()->SetLOD(LOD);
+}
+
+//=============================================================================
+// TerrainTextureClass::buildRelief
+//=============================================================================
+/** The Ground Relief option's relief, read off the atlas's top level as update left it: each texture
+class's square, wrapped, as TerrainRelief.h says.  Nothing is kept: the relief goes straight to the
+Direct3D 11 backend, and a new device or a new map asks again. */
+//=============================================================================
+Bool TerrainTextureClass::buildRelief(WorldHeightMap *htMap, std::vector<UnsignedByte> &relief, Int &width, Int &height)
+{
+	if (Peek_D3D_Texture() == NULL || htMap == NULL) {
+		return false;
+	}
+	IDirect3DSurface9 *surface_level;
+	D3DSURFACE_DESC surface_desc;
+	D3DLOCKED_RECT locked_rect;
+	if (Render_Failed(Peek_D3D_Texture()->GetSurfaceLevel(0, &surface_level))) {
+		return false;
+	}
+	surface_level->GetDesc(&surface_desc);
+	const Bool fullColour = surface_desc.Format == D3DFMT_A8R8G8B8;
+	if ((!fullColour && surface_desc.Format != D3DFMT_A1R5G5B5)
+			|| Render_Failed(surface_level->LockRect(&locked_rect, NULL, D3DLOCK_READONLY))) {
+		surface_level->Release();
+		return false;
+	}
+	std::vector<TerrainRelief::Region> regions;
+	for (Int texClass = 0; texClass < htMap->m_numTextureClasses; texClass++) {
+		const ICoord2D origin = htMap->m_textureClasses[texClass].positionInTexture;
+		if (origin.x <= 0) continue;
+		TerrainRelief::Region region;
+		region.x = origin.x;
+		region.y = origin.y;
+		region.size = htMap->m_textureClasses[texClass].width * TILE_PIXEL_EXTENT;
+		regions.push_back(region);
+	}
+	TerrainRelief::build((const unsigned char *)locked_rect.pBits, (int)surface_desc.Width,
+		(int)surface_desc.Height, locked_rect.Pitch, fullColour != FALSE, regions, relief);
+	surface_level->UnlockRect();
+	surface_level->Release();
+	width = (Int)surface_desc.Width;
+	height = (Int)surface_desc.Height;
+	return true;
 }
 //=============================================================================
 // TerrainTextureClass::update
@@ -1024,16 +1076,144 @@ void AlphaEdgeTextureClass::Apply(unsigned int stage)
 up the "sliding" parameters for the clouds to slide over the terrain. */
 //=============================================================================
 //@todo - Allow adjustment of the cloud slide rate, and lose the hard coded "cloudmap.tga"
+/* The texture is no longer EA's file.  TSCloudMed is 128 texels of small blobs over 315 world
+	 units; CloudShadowBake::bodies makes large cloud bodies of its own over TILES retail tiles, only
+	 tinted by EA's file, and the texture matrix spreads the texture that many times wider
+	 (TerrainShader2Stage::updateNoise1), so the clouds drift over the ground at EA's speed.  Classic
+	 keeps one retail tile, decoded as it was. */
+Int CloudMapTerrainTextureClass::s_tilesPerRepeat = 1;
+
+Int CloudMapTerrainTextureClass::textureSide(void)
+{
+	const Bool classic = TheGlobalData && TheGlobalData->m_classicGraphics;
+	return classic ? 128 : CloudShadowBake::SIDE;
+}
+
 CloudMapTerrainTextureClass::CloudMapTerrainTextureClass(MipCountType mipLevelCount) :
-	TextureClass("TSCloudMed.tga","TSCloudMed.tga", mipLevelCount )
-{ 
+	TextureClass( textureSide(), textureSide(), WW3D_FORMAT_A8R8G8B8, mipLevelCount,
+		POOL_MANAGED, false, false )
+{
 	Get_Filter().Set_Mip_Mapping( TextureFilterClass::FILTER_TYPE_FAST );
-	m_xSlidePerSecond = -0.02f;	 
+	m_xSlidePerSecond = -0.02f;
 	m_ySlidePerSecond =  1.50f * m_xSlidePerSecond;
 	m_curTick = 0;
 	m_xOffset = 0;
 	m_yOffset = 0;
+	m_strengthStep = 16;
 
+	bake();
+}
+
+//=============================================================================
+// CloudMapTerrainTextureClass::bake
+//=============================================================================
+/** Fills the texture from TSCloudMed's DXT1 file, decoded here rather than by D3DX so every machine
+gets the same texels.  Without a file to read the texture is white: no cloud shadow, nothing
+darker than it should be. */
+//=============================================================================
+void CloudMapTerrainTextureClass::bake(void)
+{
+	// -headless and -nodevice have no texture to fill, and nothing draws the clouds.
+	if (Peek_D3D_Texture() == NULL) {
+		return;
+	}
+	const Int start = (Int)Clock_Milliseconds_Coarse();
+
+	std::vector<unsigned char> source;
+	int sourceWidth = 0, sourceHeight = 0;
+	{
+		file_auto_ptr file(_TheFileFactory, "TSCloudMed.dds");
+		if (file->Is_Available() && file->Open()) {
+			std::vector<unsigned char> bytes(file->Size() > 0 ? file->Size() : 0);
+			const int read = bytes.empty() ? 0 : file->Read(&bytes[0], (int)bytes.size());
+			file->Close();
+			if (read > 0) {
+				CloudShadowBake::decodeDXT1(&bytes[0], (size_t)read, sourceWidth, sourceHeight, source);
+			}
+		}
+	}
+
+	IDirect3DSurface9 *surface_level;
+	D3DSURFACE_DESC surface_desc;
+	D3DLOCKED_RECT locked_rect;
+	DX8_ErrorCode(Peek_D3D_Texture()->GetSurfaceLevel(0, &surface_level));
+	DX8_ErrorCode(surface_level->GetDesc(&surface_desc));
+	DX8_ErrorCode(surface_level->LockRect(&locked_rect, NULL, 0));
+
+	const Int side = (Int)surface_desc.Width;
+	unsigned char *dest = (unsigned char *)locked_rect.pBits;
+	if (source.empty()) {
+		for (Int y = 0; y < side; ++y) {
+			memset(dest + (size_t)y * locked_rect.Pitch, 0xff, (size_t)side * 4);
+		}
+		s_tilesPerRepeat = 1;
+	} else if (side == CloudShadowBake::SIDE) {
+		CloudShadowBake::bodies(&source[0], sourceWidth, sourceHeight, dest, side, locked_rect.Pitch);
+		s_tilesPerRepeat = CloudShadowBake::TILES;
+	} else {
+		CloudShadowBake::tile(&source[0], sourceWidth, sourceHeight, dest, side, locked_rect.Pitch);
+		s_tilesPerRepeat = 1;
+	}
+
+	surface_level->UnlockRect();
+	surface_level->Release();
+	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), NULL, 0, D3DX_FILTER_BOX));
+
+	DEBUG_LOG(("CLOUDMAP: %dx%d texture over %d retail tiles, tinted by a %dx%d source, %d ms\n",
+		side, side, s_tilesPerRepeat, sourceWidth, sourceHeight, (Int)Clock_Milliseconds_Coarse() - start));
+}
+
+//=============================================================================
+// CloudMapTerrainTextureClass::setStrength
+//=============================================================================
+/** The day and night cycle's night has no cloud shadow, and switched off in one picture the ground
+brightened by four levels at the turn of the dusk.  So the shadow fades instead: every texel goes
+toward white by 1 - strength, from a copy of the bake taken the first time it moves, in sixteenths,
+and the mips are filtered again.  A 1024 square texture is a million texels and a filter, a few ms
+a sixteenth (`CLOUDMAP STRENGTH`); Classic's 128 square one costs nothing. */
+//=============================================================================
+void CloudMapTerrainTextureClass::setStrength(Real strength)
+{
+	const Real held = strength < 0.0f ? 0.0f : strength > 1.0f ? 1.0f : strength;
+	const Int step = (Int)(held * 16.0f + 0.5f);
+	if (step == m_strengthStep || Peek_D3D_Texture() == NULL) {
+		return;
+	}
+	const Int start = (Int)Clock_Milliseconds_Coarse();
+	IDirect3DSurface9 *surface_level;
+	D3DSURFACE_DESC surface_desc;
+	D3DLOCKED_RECT locked_rect;
+	DX8_ErrorCode(Peek_D3D_Texture()->GetSurfaceLevel(0, &surface_level));
+	DX8_ErrorCode(surface_level->GetDesc(&surface_desc));
+	DX8_ErrorCode(surface_level->LockRect(&locked_rect, NULL, 0));
+	const Int side = (Int)surface_desc.Width;
+	unsigned char *bits = (unsigned char *)locked_rect.pBits;
+	if (m_baked.size() != (size_t)side * side) {
+		// the texture has held the bake untouched until now
+		m_baked.resize((size_t)side * side);
+		for (Int y = 0; y < side; ++y) {
+			memcpy(&m_baked[(size_t)y * side], bits + (size_t)y * locked_rect.Pitch, (size_t)side * 4);
+		}
+	}
+	const UnsignedInt keep = (UnsignedInt)step;	// of 16
+	for (Int y = 0; y < side; ++y) {
+		UnsignedInt *row = (UnsignedInt *)(bits + (size_t)y * locked_rect.Pitch);
+		const UnsignedInt *baked = &m_baked[(size_t)y * side];
+		for (Int x = 0; x < side; ++x) {
+			const UnsignedInt c = baked[x];
+			UnsignedInt out = c & 0xff000000U;
+			for (Int shift = 0; shift < 24; shift += 8) {
+				const UnsignedInt v = (c >> shift) & 0xffU;
+				out |= (255U - ((255U - v) * keep + 8U) / 16U) << shift;
+			}
+			row[x] = out;
+		}
+	}
+	surface_level->UnlockRect();
+	surface_level->Release();
+	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), NULL, 0, D3DX_FILTER_BOX));
+	m_strengthStep = step;
+	DEBUG_LOG(("CLOUDMAP STRENGTH: %d of 16, %dx%d, %d ms\n", step, side, side, (Int)Clock_Milliseconds_Coarse() - start));
 }
 
 //=============================================================================
@@ -1255,6 +1435,76 @@ void ScorchTextureClass::Apply(unsigned int stage)
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
 
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 1, D3DTSS_COLOROP,   D3DTOP_DISABLE );
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 1, D3DTSS_ALPHAOP,   D3DTOP_DISABLE );
+}
+
+/******************************************************************************
+						CraterTextureClass
+******************************************************************************/
+CraterTextureClass::CraterTextureClass(void) :
+	TextureClass( GroundMarks::CRATER_TEXTURE_SIDE, GroundMarks::CRATER_TEXTURE_SIDE, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1,
+		POOL_MANAGED, false, false ),
+	m_sun(0.0f, 0.0f, 0.0f)
+{
+}
+
+void CraterTextureClass::bake(const Vector3 &sun)
+{
+	if (sun == m_sun)
+		return;
+	SurfaceClass *surface = Get_Surface_Level(0);
+	if (!surface)
+		return;
+	Int pitch;
+	void *bits = surface->Lock(&pitch);
+	if (bits) {
+		const Int side = GroundMarks::CRATER_TEXTURE_SIDE;
+		const Int slot = GroundMarks::CRATER_SLOT_SIDE;
+		// ZHR_CRATER_LOOK picks one of the looks shot side by side, for a comparison on one exe
+		const char *lookName = getenv("ZHR_CRATER_LOOK");
+		const Int look = lookName ? atoi(lookName) : GroundMarks::CRATER_LOOK;
+		for (Int y = 0; y < side; ++y) {
+			UnsignedInt *row = (UnsignedInt *)((char *)bits + y * pitch);
+			for (Int x = 0; x < side; ++x) {
+				// each slot's disc is its middle half; past 0.97 of it every texel is the ground's own 128
+				const Real u = (2.0f * ((x % slot) + 0.5f) / slot - 1.0f) * slot / GroundMarks::CRATER_DISC_SIDE;
+				const Real v = (2.0f * ((y % slot) + 0.5f) / slot - 1.0f) * slot / GroundMarks::CRATER_DISC_SIDE;
+				const UnsignedInt shape = (UnsignedInt)((y / slot) * (side / slot) + x / slot);
+				const Int grey = GroundMarks::craterTexel(u, v, sun.X, sun.Y, sun.Z, shape, look);
+				// darkening goes warm, as soot and turned earth do: blue loses most, red least; 128 stays grey
+				const Int dark = grey < 128 ? 128 - grey : 0;
+				const UnsignedInt red = (UnsignedInt)grey;
+				const UnsignedInt green = (UnsignedInt)max(grey - dark / 10, 0);
+				const UnsignedInt blue = (UnsignedInt)max(grey - dark / 4, 0);
+				// alpha 128 too: the blend doubles the target's alpha by it, so it stays as it was
+				row[x] = 0x80000000 | (red << 16) | (green << 8) | blue;
+			}
+		}
+		surface->Unlock();
+		m_sun = sun;
+	}
+	REF_PTR_RELEASE(surface);
+}
+
+void CraterTextureClass::Apply(unsigned int stage)
+{
+	TextureClass::Apply(stage);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_COLORARG1, D3DTA_TEXTURE );
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_COLOROP,   D3DTOP_SELECTARG1 );
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE );
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_ALPHAOP,   D3DTOP_SELECTARG1 );
+	DX8Wrapper::Set_DX8_Texture_Stage_State( 0, D3DTSS_TEXCOORDINDEX, 0 );
+	// twice texture times ground: 128 leaves it, darker digs, lighter lifts
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHABLENDENABLE,true);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_SRCBLEND,D3DBLEND_DESTCOLOR);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_DESTBLEND,D3DBLEND_SRCCOLOR);
 	DX8Wrapper::Set_DX8_Texture_Stage_State( 1, D3DTSS_COLOROP,   D3DTOP_DISABLE );
 	DX8Wrapper::Set_DX8_Texture_Stage_State( 1, D3DTSS_ALPHAOP,   D3DTOP_DISABLE );
 }

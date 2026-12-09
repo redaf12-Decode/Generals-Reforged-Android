@@ -65,6 +65,7 @@ public:
 	void setZoomToHeight(Real height) { setHeightAboveGround(height); }
 	void setZoomToDefault() { setHeightAboveGround(-1.0f); }
 	void setZoomToMax() { setHeightAboveGround(-2.0f); }
+	Real closestHeight() const { return m_minHeightAboveGround; }
 	void scrollBy(Coord2D *delta) { last = *delta; ++samples; }
 	Drawable *pickDrawable(const ICoord2D*, Bool, PickType) { return NULL; }
 	Int iterateDrawablesInRegion(IRegion2D*, Bool (*)(Drawable*, void*), void*) { return 0; }
@@ -179,6 +180,27 @@ TEST(camera_margin_allows_map_corners_but_bounds_large_pans)
 				CHECK(allowed == inward); // reaching a corner must not trap the camera
 			}
 	}
+}
+
+TEST(camera_reach_stops_each_side_where_the_open_view_meets_the_map_edge)
+{
+	const Region3D map = {{0, 0, 0}, {3000, 2000, 100}};
+	// a bar over the bottom: the view sees 60 towards -y from the look point, 170 towards +y
+	Region2D reach;
+	reach.lo.x = 101; reach.hi.x = 101; reach.lo.y = 60; reach.hi.y = 170;
+	Region2D b = cameraBoundaryFromReach(map, reach);
+	CHECK_NEAR(b.lo.x, 101.0f, 0.0001f);
+	CHECK_NEAR(b.hi.x, 2899.0f, 0.0001f);
+	CHECK_NEAR(b.lo.y, 60.0f, 0.0001f);	// the bottom row comes up to the bar's edge
+	CHECK_NEAR(b.hi.y, 1830.0f, 0.0001f);
+
+	// a map narrower than the view on an axis centres the look point on it
+	const Region3D narrow = {{-500, 700, 0}, {-450, 730, 0}};
+	b = cameraBoundaryFromReach(narrow, reach);
+	CHECK_NEAR(b.lo.x, -475.0f, 0.0001f);
+	CHECK_NEAR(b.hi.x, -475.0f, 0.0001f);
+	CHECK_NEAR(b.lo.y, 715.0f, 0.0001f);
+	CHECK_NEAR(b.hi.y, 715.0f, 0.0001f);
 }
 
 TEST(camera_margin_preferences_load_and_rebuild_constraints)
@@ -462,6 +484,19 @@ TEST(a_match_opens_300_over_the_ground_in_both_interfaces)
 	}
 }
 
+TEST(the_closest_zoom_stops_150_over_the_ground)
+{
+	CHECK(bootOnce());
+	CameraInputFixture f;
+	// retail GameData.ini's MinCameraHeight, which the INI checksum keeps at 120
+	f.global->m_minCameraHeight = 120.0f;
+	f.view.init();
+	CHECK_NEAR(f.view.closestHeight(), 150.0f, 0.001f);
+	// still under where a match opens and under the map's own ceiling
+	CHECK(f.view.closestHeight() < 300.0f);
+	CHECK(f.view.closestHeight() < f.global->m_maxCameraHeight);
+}
+
 TEST(scroll_speed_follows_the_zoom_in_both_interfaces)
 {
 	CHECK(bootOnce());
@@ -563,6 +598,30 @@ TEST(right_drag_pans_past_the_drag_tolerance_and_middle_drag_turns)
 	f.keyboard.modifiers(0);
 	f.global->m_snapCameraRotateTo45 = FALSE;
 
+	// Ctrl snaps the drag to the eighths with the box off (GitHub #292), and still does with the box
+	// on and Shift held, where Shift alone would have turned freely
+	f.view.setAngle( 0.1f );
+	f.keyboard.modifiers(KEY_STATE_LCONTROL);
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
+	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 370, 300);
+	CHECK_NEAR(f.view.getAngle(), PI / 4.0f, 0.0001f);
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 370, 300);
+	f.global->m_snapCameraRotateTo45 = TRUE;
+	f.keyboard.modifiers(KEY_STATE_LCONTROL | KEY_STATE_LSHIFT);
+	f.view.setAngle( 0.1f );
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
+	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 310, 300);
+	CHECK_NEAR(f.view.getAngle(), 0.0f, 0.0001f);
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 310, 300);
+	// let go of Ctrl and the next drag is free again
+	f.global->m_snapCameraRotateTo45 = FALSE;
+	f.keyboard.modifiers(0);
+	f.view.setAngle( 0.1f );
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
+	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 310, 300);
+	CHECK_NEAR(f.view.getAngle(), 0.2f, 0.0001f);
+	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 310, 300);
+
 	// Classic's right drag is the same retail scroll, started by the press itself as 1.04 started it
 	f.global->m_mouseStyle = MOUSE_STYLE_CLASSIC;
 	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN, 300, 300);
@@ -573,5 +632,109 @@ TEST(right_drag_pans_past_the_drag_tolerance_and_middle_drag_turns)
 	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP, 340, 300);
 	CHECK(!f.camera.isRightDragPanning());
 
+	// A Classic click that takes back a GUI command has its release eaten by SelectionXlat, which runs
+	// over the frame's messages before this translator: a press in that same frame starts no pan, and
+	// the next press does; a taken release from an earlier frame stops nothing
+	f.camera.takeRightRelease();
+	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN, 300, 300);
+	CHECK(!f.ui->scrolling);
+	CHECK(!f.camera.isRightDragPanning());
+	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN, 300, 300);
+	CHECK(f.camera.isRightDragPanning());
+	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP, 300, 300);
+	const UnsignedInt takenFrame = TheGameClient->getFrame();
+	f.camera.takeRightRelease();
+	TheGameClient->setFrame( takenFrame + 1 );
+	mouse(GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN, 300, 300);
+	CHECK(f.camera.isRightDragPanning());
+	TheGameClient->setFrame( takenFrame );
+	// and eaten while a pan runs, the release ends it
+	f.camera.takeRightRelease();
+	CHECK(!f.camera.isRightDragPanning());
+
 	TheGameClient = savedClient;
+}
+
+// GitHub #292: Ctrl held over the rotate keys snaps the turn, so Ctrl must neither stop the key from
+// starting the turn nor, held at the release or let go first, from ending it.  A Ctrl chord the player
+// put on the same key keeps the key.
+TEST(rotate_keys_start_and_end_the_turn_with_ctrl_held)
+{
+	CHECK(bootOnce());
+	CameraInputFixture f;
+	MetaRecProbe map;
+	const auto bind = [&map](GameMessage::Type type, MappableKeyTransition transition, MappableKeyModState mods)
+	{
+		MetaMapRec *rec = map.getMetaMapRec( type );
+		rec->m_key = MK_KP4;
+		rec->m_transition = transition;
+		rec->m_modState = mods;
+		rec->m_usableIn = (CommandUsableInType)( COMMANDUSABLE_GAME | COMMANDUSABLE_SHELL );
+	};
+	bind( GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT, DOWN, NONE );
+	bind( GameMessage::MSG_META_END_CAMERA_ROTATE_LEFT, UP, NONE );
+	MetaMap *savedMap = TheMetaMap;
+	MessageStream *savedStream = TheMessageStream;
+	TheMetaMap = &map;
+	MessageStream stream;
+	TheMessageStream = &stream;
+	MetaEventTranslator meta;
+	const auto key = [&meta](Int which, Bool down, Int state)
+	{
+		GameMessage *message = newInstance(GameMessage)(down ? GameMessage::MSG_RAW_KEY_DOWN : GameMessage::MSG_RAW_KEY_UP);
+		message->appendIntegerArgument(which);
+		message->appendIntegerArgument((down ? KEY_STATE_DOWN : KEY_STATE_UP) | state);
+		meta.translateGameMessage(message);
+		message->deleteInstance();
+	};
+	const auto count = [&stream](GameMessage::Type type)
+	{
+		Int n = 0;
+		for (GameMessage *m = stream.getFirstMessage(); m; m = m->next())
+			n += m->getType() == type;
+		return n;
+	};
+	const GameMessage::Type BEGIN = GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT;
+	const GameMessage::Type END = GameMessage::MSG_META_END_CAMERA_ROTATE_LEFT;
+
+	// Ctrl down, the key pressed and let go under it
+	key(KEY_LCTRL, TRUE, KEY_STATE_LCONTROL);
+	key(KEY_KP4, TRUE, KEY_STATE_LCONTROL);
+	CHECK_EQ(count(BEGIN), 1);
+	key(KEY_KP4, FALSE, KEY_STATE_LCONTROL);
+	CHECK_EQ(count(END), 1);
+	key(KEY_LCTRL, FALSE, 0);
+	CHECK_EQ(count(END), 1);
+
+	// Ctrl let go first: the turn goes on until the key comes up
+	key(KEY_LCTRL, TRUE, KEY_STATE_LCONTROL);
+	key(KEY_KP4, TRUE, KEY_STATE_LCONTROL);
+	CHECK_EQ(count(BEGIN), 2);
+	key(KEY_LCTRL, FALSE, 0);
+	CHECK_EQ(count(END), 1);
+	key(KEY_KP4, FALSE, 0);
+	CHECK_EQ(count(END), 2);
+
+	// Ctrl pressed after the key: its release still ends the turn
+	key(KEY_KP4, TRUE, 0);
+	CHECK_EQ(count(BEGIN), 3);
+	key(KEY_LCTRL, TRUE, KEY_STATE_LCONTROL);
+	key(KEY_KP4, FALSE, KEY_STATE_LCONTROL);
+	CHECK_EQ(count(END), 3);
+	key(KEY_LCTRL, FALSE, 0);
+
+	// a Ctrl chord of the player's own on the key keeps it, and the bare key still turns
+	bind( GameMessage::MSG_META_SCATTER, DOWN, CTRL );
+	key(KEY_LCTRL, TRUE, KEY_STATE_LCONTROL);
+	key(KEY_KP4, TRUE, KEY_STATE_LCONTROL);
+	CHECK_EQ(count(GameMessage::MSG_META_SCATTER), 1);
+	CHECK_EQ(count(BEGIN), 3);
+	key(KEY_KP4, FALSE, KEY_STATE_LCONTROL);
+	key(KEY_LCTRL, FALSE, 0);
+	key(KEY_KP4, TRUE, 0);
+	CHECK_EQ(count(BEGIN), 4);
+	key(KEY_KP4, FALSE, 0);
+
+	TheMessageStream = savedStream;
+	TheMetaMap = savedMap;
 }

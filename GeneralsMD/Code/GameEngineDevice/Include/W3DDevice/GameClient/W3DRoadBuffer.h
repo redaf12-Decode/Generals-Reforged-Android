@@ -63,6 +63,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
+#include "W3DDevice/GameClient/TerrainSkirt.h"
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -128,6 +129,7 @@ public:
 	Real			m_widthInTexture; ///< Width of the road in the texture.
 	Int				m_uniqueID;			///< Road type.
 	Bool			m_visible;
+	Bool			m_pastEdge;			///< carried on past the heightmap's edge (addEdgeRoads), loaded after the map's own
 protected:
 	Int										m_numVertex;
 	VertexFormatXYZDUV1*	m_vb;
@@ -200,6 +202,9 @@ public:
 	/// Columns a road section of this length is cut into: one a cell, at least two, and never more than a
 	/// map of these extents is long in cells, corner to corner.
 	static Int roadColumnCountFor(Real roadLen, Int xExtent, Int yExtent);
+	/// Whether two segments joined along these headings turn enough to be mitered (miter): within
+	/// MITER_LEAST_TURN of one line their edges meet absurdly far off, and the corners already meet.
+	static Bool miterWanted(Vector2 along1, Vector2 along2);
 
 	W3DRoadBuffer(void);
 	~W3DRoadBuffer(void);
@@ -239,8 +244,11 @@ protected:
 	Int			m_curNumRoadIndices;	///<Number of indices used in current road type;
 
 	Bool m_updateBuffers; ///< If true, update the vertex buffers.
+	Bool m_relit;	///< updateLighting wrote new colours: reload whether or not a segment's visibility moved
+	std::vector<TerrainSkirt::Trail> m_edgeTrails;	///< the roads addEdgeRoads carried past the heightmap's edge
 
 	void addMapObjects(void);
+	void addEdgeRoads(void);
 	void addMapObject(RoadSegment *pRoad, Bool updateTheCounts);
 	void adjustStacking(Int topUniqueID, Int bottomUniqueID);
 	Int findCrossTypeJoinVector(Vector2 loc, Vector2 *joinVector, Int uniqueID);

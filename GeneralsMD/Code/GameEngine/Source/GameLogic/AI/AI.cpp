@@ -42,12 +42,14 @@
 #include "Common/XferCRC.h"
 
 #include "GameLogic/AI.h"
+#include "GameLogic/AIIdentity.h"	// AIGENERAL_COUNT, for aiRandomPersona's lean
 #include "GameLogic/Armor.h"
 #include "GameLogic/ArmorSet.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AIPathfind.h"
@@ -382,6 +384,10 @@ struct AIArmourRow
 };
 static std::map<const ThingTemplate*, AIArmourRow> theArmourOfTemplate;
 
+/** Templates AI_prewarmTargetTables has filled the two tables for since AI::reset, one per slot. */
+enum { AI_PREWARMED_SLOTS = 512 };
+static const ThingTemplate *thePrewarmedTemplates[ AI_PREWARMED_SLOTS ];
+
 void AI::init( void )
 {
 	m_nextGroupID = 0;
@@ -423,6 +429,8 @@ void AI::reset( void )
 	m_loadedGroupMembers.clear();	// a load that threw after xferGroups left groups the loop above freed
 	theVariationParents.clear();
 	theArmourOfTemplate.clear();
+	for( Int i = 0; i < AI_PREWARMED_SLOTS; ++i )
+		thePrewarmedTemplates[ i ] = NULL;
 
 	// the mood searches run ahead belong to one match's frames (AIUpdate.cpp)
 	extern void AIUpdate_resetMoodSearches( void );
@@ -899,6 +907,24 @@ static Bool AI_jobMayNotFill( void )
 	return TRUE;
 }
 
+/** theVariationParents' entry for tmpl, worked out the first time; on the logic thread only. */
+static std::map<const ThingTemplate*, const ThingTemplate*>::iterator AI_variationParent( const ThingTemplate *tmpl )
+{
+	std::map<const ThingTemplate*, const ThingTemplate*>::iterator known = theVariationParents.find( tmpl );
+	if( known == theVariationParents.end() )
+	{
+		const ThingTemplate *parent = NULL;
+		for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t != NULL && parent == NULL; t = t->friend_getNextTemplate() )
+		{
+			const std::vector<AsciiString> &variations = t->getBuildVariations();
+			if( std::find( variations.begin(), variations.end(), tmpl->getName() ) != variations.end() )
+				parent = t;
+		}
+		known = theVariationParents.insert( std::make_pair( tmpl, parent ) ).first;
+	}
+	return known;
+}
+
 /** What a target is worth: ThreatValue where the data sets it, else what its player pays for it. */
 static Int AI_targetValue( const Object *victim )
 {
@@ -914,16 +940,7 @@ static Int AI_targetValue( const Object *victim )
 		if( known == theVariationParents.end() && AI_jobMayNotFill() )
 			return 1;
 		if( known == theVariationParents.end() )
-		{
-			const ThingTemplate *parent = NULL;
-			for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t != NULL && parent == NULL; t = t->friend_getNextTemplate() )
-			{
-				const std::vector<AsciiString> &variations = t->getBuildVariations();
-				if( std::find( variations.begin(), variations.end(), tmpl->getName() ) != variations.end() )
-					parent = t;
-			}
-			known = theVariationParents.insert( std::make_pair( tmpl, parent ) ).first;
-		}
+			known = AI_variationParent( tmpl );
 		if( known->second != NULL )
 		{
 			if( !known->second->hasNameKey() && AI_jobMayNotFill() )
@@ -971,8 +988,24 @@ static const AIArmourRow &AI_armourOf( const ThingTemplate *tmpl )
 	* process asked before, a client tooltip or an earlier match among it. */
 void AI_prewarmTargetTables( const Object *o )
 {
-	AI_armourOf( o->getTemplate() );
-	AI_targetValue( o );
+	/* Everything AI_targetValue may fill for any player's Object of this template is filled here, so
+		 the fill hangs on the template alone, and a template met once since AI::reset is skipped: the walk
+		 asks this of every Object every frame, and two map lookups and a cost apiece were most of it.
+		 Asking per Object filled the variation parent only where that Object's player prices it at
+		 nothing. Where a template lands in this table only decides what gets asked again. */
+	const ThingTemplate *tmpl = o->getTemplate();
+	const ThingTemplate *&seen = thePrewarmedTemplates[ ( (UnsignedInt)( (uintptr_t)tmpl >> 4 ) ) & ( AI_PREWARMED_SLOTS - 1 ) ];
+	if( seen == tmpl )
+		return;
+	AI_armourOf( tmpl );
+	if( tmpl->getThreatValue() <= 0 )
+	{
+		tmpl->getNameKey();
+		const ThingTemplate *parent = AI_variationParent( tmpl )->second;
+		if( parent != NULL )
+			parent->getNameKey();
+	}
+	seen = tmpl;
 }
 
 /** What the unit choosing brings to every candidate: its weapons as they fire now, once per search
@@ -1173,6 +1206,46 @@ static Bool AI_filtersAllow( PartitionFilter **filters, Object *candidate )
 			return false;
 	}
 	return true;
+}
+
+//-----------------------------------------------------------------------------
+/** Turkiye's long guns (AcquiresBeyondVision: the Firtina, the Sakarya, the Alpagu) take what a
+	* Bayraktar or a spotter paints with his laser (RadarCoverageBehavior PaintsTargetOnly) before
+	* anything they would pick for themselves, so a mark gathers the guns' fire: the nearest painted
+	* enemy within range of center (of me when NULL) that both filter lists pass, the lower ObjectID on
+	* a tie.  NULL with none, for any other shooter, and inside a logic job, which it gives up: the list
+	* it reads is built on the heap, which a job may not touch.  A priority set's 0 is never attacked. */
+Object *aiPickPaintedTarget( const Object *me, const Coord3D *center, Real range, PartitionFilter **filters,
+														 PartitionFilter **moreFilters, const AttackPriorityInfo *info )
+{
+	if( !me->getTemplate()->acquiresBeyondVision() )
+		return NULL;
+	if( t_scanJob )
+	{
+		t_scanJob->aborted = TRUE;
+		return NULL;
+	}
+
+	std::vector<Object *> painted;
+	RadarCoverageBehavior::paintedTargets( me->getControllingPlayer(), painted );
+
+	Object *best = NULL;
+	Real bestDistSqr = range * range;
+	for( std::vector<Object *>::const_iterator it = painted.begin(); it != painted.end(); ++it )
+	{
+		// ObjectID ascending, so a strict test keeps the lower id of two at the same distance
+		const Real distSqr = center ? ThePartitionManager->getDistanceSquared( *it, center, FROM_CENTER_2D )
+															  : ThePartitionManager->getDistanceSquared( me, *it, FROM_BOUNDINGSPHERE_2D );
+		if( best ? distSqr >= bestDistSqr : distSqr > bestDistSqr )
+			continue;
+		if( info && info->getPriority( (*it)->getTemplate() ) == 0 )
+			continue;
+		if( !AI_filtersAllow( filters, *it ) || ( moreFilters && !AI_filtersAllow( moreFilters, *it ) ) )
+			continue;
+		best = *it;
+		bestDistSqr = distSqr;
+	}
+	return best;
 }
 
 //-----------------------------------------------------------------------------
@@ -1480,16 +1553,22 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 		 seen (PartitionData::getShroudedStatus), so with UNFOGGED it is asked of exactly the objects it
 		 always was, those the can-attack filter and the line of sight both let through, and only those
 		 two may change places ahead of it. That is the computer players' own case on a random map. The
-		 can-attack filter asks weapons their status, and Weapon::getStatus writes its answer back; the
-		 search asks under a Weapon::StatusPeek, which writes nothing, so which weapons got asked leaves
-		 no trace. */
+		 caller's optional filter is the exception and goes first in both lists: a mood scan's is the
+		 elevated reach or the aircraft's forward arc, a distance or an angle, and 93% of the candidates
+		 of a crowded late game reached the late filters, about half of a sample out of reach, each paying the
+		 weapon questions and the two walks only to decide whether its shroud status got computed. So
+		 an enemy out of reach is no longer asked the shroud query on the scanner's behalf, which can
+		 leave its "ever seen" for that player unset until something else asks (2026-11-25, the owner's
+		 call; old replays may part). The can-attack filter asks weapons their status, and
+		 Weapon::getStatus writes its answer back; the search asks under a Weapon::StatusPeek, which
+		 writes nothing, so which weapons got asked leaves no trace. */
 	const Bool fogFiltered = (qualifiers & UNFOGGED) != 0;
+
+	if (optionalFilter)
+		filters[numFilters++] = optionalFilter;
 
 	if (!fogFiltered)
 	{
-		if (optionalFilter)
-			filters[numFilters++] = optionalFilter;
-
 		if (qualifiers & IGNORE_INSIGNIFICANT_BUILDINGS)
 			filters[numFilters++] = &filterInsignificant;
 
@@ -1510,9 +1589,6 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 			filters[numFilters++] = &filterInsignificant;
 
 		filters[numFilters++] = &filterStealth;
-
-		if (optionalFilter)
-			filters[numFilters++] = optionalFilter;
 	}
 
 	filters[numFilters] = NULL;
@@ -1555,6 +1631,15 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 		// list; the plain nearest search walks rings out from the unit (PartitionManager::getAnyObject)
 		const Bool gathers = scripted || (qualifiers & PREFER_BEST_TARGET) != 0;
 		return ThePartitionManager->getAnyObject(me, range, FROM_BOUNDINGSPHERE_2D, anyFilters, enemyPlayers, gathers);
+	}
+
+	// a long gun takes a laser's mark first (aiPickPaintedTarget); a logic job leaves it to the logic thread
+	{
+		Object *painted = aiPickPaintedTarget(me, NULL, range, filters, NULL, scripted ? info : NULL);
+		if (job && job->aborted)
+			return NULL;
+		if (painted)
+			return painted;
 	}
 
 	if (!scripted)
@@ -2026,9 +2111,9 @@ Real AI::getAdjustedVisionRangeForObject(const Object *object, Int factorsToCons
 	*                      scoutS maxSc decis  cntr  mass   ttk  indiv team infl focus save harv expand guard hoard econ micro  gate  answer massU  bankS  floor payoff upgr    nonc  share backlog push   minPow  siege  beam  strikeE strikeT swDef                     stall  lost retry  stage  spot arty    inflS fireLook word   odds   fireMem  watch watchOdds dodge  2ndS  2nd  reach    inc% bonus pace abil frgn */
 static const AIDifficultyProfile s_defaultSkillLadder[ AISKILL_COUNT ] =
 {
-	/* Easy      */ { 75.0f, 1,  7.0f,  0.00f, FALSE, 0.00f, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE,  FALSE, FALSE,     0, FALSE, FALSE, FALSE, FALSE, FALSE, 120.0f, 6000, 4.0f, 720.0f, 0.05f, 0.05f,  90.0f, 360.0f, 1500.0f,  80.0f, 0.00f, 0.0f, 2.0f, 3,                        300.0f, 3, 300.0f, FALSE, 1, 1.00f, 4.0f, 3.00f,   0.0f, 0.60f, 10.0f, 16.0f, 1.0f, 3.25f, 1200.0f, 1, 2000.0f, 100,  25, 1.5f, 0, 0 },
-	/* Medium    */ { 45.0f, 1,  3.0f,  0.50f, FALSE, 0.35f, TRUE,  FALSE, FALSE, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  6000, FALSE, FALSE, FALSE, FALSE, FALSE,  60.0f, 5000, 2.5f, 420.0f, 0.05f, 0.25f,  75.0f, 300.0f, 2000.0f, 120.0f, 1.00f, 2.0f, 1.0f, 6,                        240.0f, 2, 240.0f, TRUE,  1, 0.50f, 2.0f, 1.00f, 150.0f, 0.80f, 20.0f,  6.0f, 1.5f, 1.50f,  720.0f, 2, 2500.0f, 125,  63, 1.2f, 1, 1 },
-	/* Hard      */ { 25.0f, 2,  1.5f,  1.00f, TRUE,  0.50f, TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,   4000, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  30.0f, 4000, 1.5f, 180.0f, 0.05f, 1.00f,  45.0f, 240.0f, 4500.0f, 160.0f, 0.25f, 3.0f, 0.0f, DEFENSES_PER_SUPERWEAPON, 180.0f, 2, 180.0f, TRUE,  2, 0.25f, 1.0f, 0.33f, 300.0f, 1.00f, 40.0f,  2.0f, 2.0f, 0.33f,  420.0f, 3, 4000.0f, 150, 100, 1.0f, 2, 2 }
+	/* Easy      */ { 75.0f, 1,  7.0f,  0.00f, FALSE, 0.00f, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE,  FALSE, FALSE,     0, FALSE, FALSE, FALSE, FALSE, FALSE, 120.0f, 6000, 4.0f, 720.0f, 0.05f, 0.05f,  90.0f, 360.0f, 1500.0f,  80.0f, 0.00f, 0.0f, 2.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 300.0f, 3, 300.0f, FALSE, 1, 1.00f, 4.0f, 3.00f,   0.0f, 0.60f, 10.0f, 16.0f, 1.0f, 3.25f, 1200.0f, 1, 2000.0f, 100,  25, 1.5f, 0, 0 },
+	/* Medium    */ { 45.0f, 1,  3.0f,  0.50f, FALSE, 0.35f, TRUE,  FALSE, FALSE, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  6000, FALSE, FALSE, FALSE, FALSE, FALSE,  60.0f, 5000, 2.5f, 420.0f, 0.05f, 0.25f,  75.0f, 300.0f, 2000.0f, 120.0f, 1.00f, 2.0f, 1.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 240.0f, 2, 240.0f, TRUE,  1, 0.50f, 2.0f, 1.00f, 150.0f, 0.80f, 20.0f,  6.0f, 1.5f, 1.50f,  720.0f, 2, 2500.0f, 125,  63, 1.2f, 1, 1 },
+	/* Hard      */ { 25.0f, 2,  1.5f,  1.00f, TRUE,  0.50f, TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,   4000, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  30.0f, 4000, 1.5f, 180.0f, 0.05f, 1.00f,  45.0f, 240.0f, 4500.0f, 160.0f, 0.25f, 3.0f, 0.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 180.0f, 2, 180.0f, TRUE,  2, 0.25f, 1.0f, 0.33f, 300.0f, 1.00f, 40.0f,  2.0f, 2.0f, 0.33f,  420.0f, 3, 4000.0f, 150, 100, 1.0f, 2, 2 }
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -2497,8 +2582,28 @@ Real aiFireSampleWeight( Real baseToThreat, Real sampleToThreat, Real reach, Boo
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The band of the road cell i is in, -1 for a cell off the road or outside every band. */
+static Int chokeBandOf( const UnsignedShort *fromBase, const UnsignedShort *fromThreat, Int i, Int routeLength, Int minDistance,
+											 Int maxDistance, Int bands )
+{
+	const Int b = fromBase[ i ];
+	const Int t = fromThreat[ i ];
+	if( b == AI_GROUND_UNREACHED || t == AI_GROUND_UNREACHED || b < minDistance || b > maxDistance || b > t )
+		return -1;
+	if( ( b + t ) * 100 > routeLength * AI_CHOKE_SLACK_PERCENT )
+		return -1;
+	const Int band = ( b - minDistance ) / AI_CHOKE_BAND;
+	return band < bands ? band : -1;
+}
+
 Int aiFindChoke( const UnsignedShort *fromBase, const UnsignedShort *fromThreat, Int width, Int cells, Int routeLength,
 								 Int minDistance, Int maxDistance, Int *roadCells )
+{
+	return aiFindChokeAmong( fromBase, fromThreat, width, NULL, cells, routeLength, minDistance, maxDistance, roadCells );
+}
+
+Int aiFindChokeAmong( const UnsignedShort *fromBase, const UnsignedShort *fromThreat, Int width, const Int *among, Int amongCount,
+											Int routeLength, Int minDistance, Int maxDistance, Int *roadCells )
 {
 	*roadCells = 0;
 	// whole bands only: a sliver at the far end holds few cells because it is thin, not narrow
@@ -2508,19 +2613,12 @@ Int aiFindChoke( const UnsignedShort *fromBase, const UnsignedShort *fromThreat,
 	std::vector<Int> count( bands, 0 );
 	std::vector<Real> sumX( bands, 0.0f );
 	std::vector<Real> sumY( bands, 0.0f );
-	std::vector<Int> bandOf( cells, -1 );
-	for( Int i = 0; i < cells; ++i )
+	for( Int k = 0; k < amongCount; ++k )
 	{
-		const Int b = fromBase[ i ];
-		const Int t = fromThreat[ i ];
-		if( b == AI_GROUND_UNREACHED || t == AI_GROUND_UNREACHED || b < minDistance || b > maxDistance || b > t )
+		const Int i = among ? among[ k ] : k;
+		const Int band = chokeBandOf( fromBase, fromThreat, i, routeLength, minDistance, maxDistance, bands );
+		if( band < 0 )
 			continue;
-		if( ( b + t ) * 100 > routeLength * AI_CHOKE_SLACK_PERCENT )
-			continue;
-		const Int band = ( b - minDistance ) / AI_CHOKE_BAND;
-		if( band >= bands )
-			continue;
-		bandOf[ i ] = band;
 		++count[ band ];
 		sumX[ band ] += INT_TO_REAL( i % width );
 		sumY[ band ] += INT_TO_REAL( i / width );
@@ -2549,9 +2647,10 @@ Int aiFindChoke( const UnsignedShort *fromBase, const UnsignedShort *fromThreat,
 	const Real midY = sumY[ best ] / INT_TO_REAL( count[ best ] );
 	Int choke = -1;
 	Real chokeSqr = 0.0f;
-	for( Int i = 0; i < cells; ++i )
+	for( Int k = 0; k < amongCount; ++k )
 	{
-		if( bandOf[ i ] != best )
+		const Int i = among ? among[ k ] : k;
+		if( chokeBandOf( fromBase, fromThreat, i, routeLength, minDistance, maxDistance, bands ) != best )
 			continue;
 		const Real d = sqr( INT_TO_REAL( i % width ) - midX ) + sqr( INT_TO_REAL( i / width ) - midY );
 		if( choke < 0 || d < chokeSqr )
@@ -2750,6 +2849,55 @@ AIPersonality aiPersonalityFromName( const char *name )
 	return AIPERSONA_NORMAL;
 }
 
+AIPersonality aiPersonalityOffered( AIPersonality persona )
+{
+	switch( persona )
+	{
+		case AIPERSONA_RUSHER: case AIPERSONA_TURTLE: case AIPERSONA_ECONOMIST: case AIPERSONA_INFANTRY:
+		case AIPERSONA_SNEAKY: case AIPERSONA_RANDOM:
+			return persona;
+		case AIPERSONA_ATTACKER: return AIPERSONA_RUSHER;	// the Rusher plays the Attacker's row once its rush is out
+		case AIPERSONA_TECH: return AIPERSONA_TURTLE;			// behind its guns until the superweapon stands
+		case AIPERSONA_RAIDER: return AIPERSONA_SNEAKY;		// around the army, at the soft spots
+		default: return AIPERSONA_NORMAL;		// Air, Armor, Opportunist, Supporter, Counter: Normal's play with a lean
+	}
+}
+
+AIPersonality aiRandomPersona( Int general, Int roll )
+{
+	// percent Rusher, Economist, Turtle, Infantry, Sneaky; each row sums to 100.  The first three keep the
+	// old three-plan lean (Demolitions rushes most, Nuke, Superweapon and Turkiye dig in); Infantry and
+	// Sneaky go where the army has them: the Infantry General and the GLA's rebels, stealth for the Stealth
+	// General and the USA's Pathfinders and Burton, little of either for the Tank General.  Before this a
+	// Random seat drew only the first three; before that any of thirteen alike
+	static const Int LEAN[ AIGENERAL_COUNT ][ 5 ] =
+	{
+		{ 20, 20, 20, 20, 20 },		// none
+		{ 20, 25, 20, 15, 20 },		// USA
+		{ 15, 30, 25, 10, 20 },		// Laser
+		{ 10, 30, 35, 10, 15 },		// Superweapon
+		{ 20, 30, 25, 10, 15 },		// Air Force
+		{ 20, 25, 20, 25, 10 },		// China
+		{ 30, 30, 25,  5, 10 },		// Tank
+		{ 25, 20, 10, 40,  5 },		// Infantry
+		{ 10, 30, 40, 10, 10 },		// Nuke
+		{ 25, 20, 15, 25, 15 },		// GLA
+		{ 25, 20, 20, 25, 10 },		// Toxin
+		{ 40, 15, 10, 20, 15 },		// Demolition
+		{ 20, 20, 10, 20, 30 },		// Stealth
+		{ 15, 25, 40, 10, 10 },		// Turkiye
+	};
+	static const AIPersonality PICK[ 5 ] = { AIPERSONA_RUSHER, AIPERSONA_ECONOMIST, AIPERSONA_TURTLE, AIPERSONA_INFANTRY, AIPERSONA_SNEAKY };
+	const Int *lean = LEAN[ ( general >= 0 && general < AIGENERAL_COUNT ) ? general : AIGENERAL_NONE ];
+	for( Int i = 0; i < 4; ++i )
+	{
+		if( roll < lean[ i ] )
+			return PICK[ i ];
+		roll -= lean[ i ];
+	}
+	return PICK[ 4 ];
+}
+
 //-------------------------------------------------------------------------------------------------
 /** The personalities, one row each in AIPersonality's order.  The buy columns are aiPurchaseScore's
 	* kinds: power, dozer, economy, base, superweapon, defence, army, upgrade, emergency.  The Rusher's
@@ -2913,9 +3061,24 @@ Int aiPurchaseScore( AIPurchaseKind kind, Bool earlyGame )
 //-------------------------------------------------------------------------------------------------
 AIPurchaseQueue::Lapse AIPurchaseQueue::expire( UnsignedInt frame )
 {
+	return expire( frame, AI_PURCHASE_HOLD_FRAMES );
+}
+
+UnsignedInt aiPurchaseHoldFrames( Int cost, Real incomePerSecond )
+{
+	const UnsignedInt least = AI_PURCHASE_HOLD_FRAMES;
+	if( incomePerSecond <= 0.0f || cost <= 0 )
+		return least;
+	const Real seconds = 1.5f * INT_TO_REAL( cost ) / incomePerSecond;
+	const UnsignedInt frames = (UnsignedInt)REAL_TO_INT_CEIL( ( seconds < 120.0f ? seconds : 120.0f ) * LOGICFRAMES_PER_GAME_SECOND );
+	return frames > least ? frames : least;
+}
+
+AIPurchaseQueue::Lapse AIPurchaseQueue::expire( UnsignedInt frame, UnsignedInt holdFrames )
+{
 	if( m_key == NONE )
 		return KEPT;
-	if( frame - m_since >= AI_PURCHASE_HOLD_FRAMES )
+	if( frame - m_since >= holdFrames )
 	{
 		m_lapsedKey = m_key;
 		m_lapsedUntil = frame + AI_PURCHASE_HOLD_FRAMES;

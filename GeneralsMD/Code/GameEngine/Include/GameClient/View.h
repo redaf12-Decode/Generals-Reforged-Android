@@ -297,6 +297,9 @@ public:
 	/// a shot list sets the pose every frame: the keys and the mouse fly nothing and the pointer is left alone
 	virtual void setFreeCameraScripted( Bool scripted ) { }
 	virtual void getFreeCameraPose( Coord3D *eye, Real *heading, Real *tilt ) const { }
+	/// the freecam's own horizontal field of view in radians, clamped; landing gives the player's lens back
+	virtual void setFreeCameraFov( Real angle ) { }
+	virtual Real getFreeCameraFov( void ) const { return 0.0f; }
 	/// which of the FreeCameraKeys are held
 	virtual void setFreeCameraKeys( UnsignedInt keys ) { }
 
@@ -407,6 +410,8 @@ class ViewLocation
 // middle-drag rotate share exactly one copy of it.
 extern Real View_snapAngleToEighth( Real angle );					///< nearest multiple of 45 degrees
 extern Real View_stepAngleByEighths( Real angle, Int steps );	///< snap, then move that many eighths
+/// does a camera turn step by eighths right now: Ctrl held always does, else Shift flips the option
+extern Bool View_cameraTurnSnaps( Bool snapOption, Bool shift, Bool ctrl );
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world

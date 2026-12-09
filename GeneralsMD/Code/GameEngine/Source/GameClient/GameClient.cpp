@@ -52,6 +52,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "Common/GameLOD.h"
+#include "GameClient/AircraftEffects.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/ChallengeGenerals.h"
@@ -78,6 +79,7 @@
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/MetaEvent.h"
+#include "GameClient/ModeAnnouncer.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
@@ -89,10 +91,12 @@
 #include "GameClient/Snow.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/ApocalypseDirector.h"
 #include "GameClient/TankSkin.h"
 #include "GameClient/View.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/WindowXlat.h"
+#include "GameClient/TouchControls.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/GhostObject.h"
@@ -101,6 +105,7 @@
 #include "GameLogic/ScriptEngine.h"		// For TheScriptEngine - jkmcd
 #include "GameLogic/VictoryConditions.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
+#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/Online/OnlineQueues.h"
 #include "GameNetwork/Transport.h"
 #ifdef _INTERNAL
@@ -177,6 +182,14 @@ Bool GameClient_hiddenByShroud( ObjectShroudStatus status, Bool ownPlacementSilh
 		return FALSE;
 
 	return status >= OBJECTSHROUD_FOGGED;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// the object's shroud status for drawing it: an Apocalypse boss shows through the fog ring band
+static ObjectShroudStatus shroudForDrawing( const Object *object, Int playerIndex )
+{
+	return TheApocalypseDirector != NULL ? TheApocalypseDirector->shroudSeenBy( object, playerIndex )
+		: object->getShroudedStatus( playerIndex );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -385,6 +398,8 @@ void GameClient::init( void )
 		// since we only allocate one of each, don't bother pooling 'em
 		// ahead of the window system, so the console owns the key above Tab and every key it types
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") GameConsoleTranslator, 5 );
+		// ahead of the windows, so a thumb on a touch control is the control's and not the command bar's
+		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") TouchControlsTranslator, 8 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") WindowTranslator,     10 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") MetaEventTranslator,	20 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") HotKeyTranslator,	25 );
@@ -552,6 +567,9 @@ void GameClient::reset( void )
 	// last frame's health bars belong to the map we are leaving
 	m_healthBarPickList.clear();
 
+	// and so do the aircraft effects' drawable and particle system ids
+	AircraftEffects_reset();
+
 	// and so does the colour table: it is built out of a roster and a set of alliances that the
 	// next map will not have
 	invalidatePlayerColorScheme();
@@ -593,6 +611,7 @@ void GameClient::reset( void )
 	TheRayEffects->reset();
 	TheVideoPlayer->reset();
 	TheEva->reset();
+	ModeAnnouncer_reset();
 	if (TheSnowManager)
 		TheSnowManager->reset();
 
@@ -633,7 +652,8 @@ void GameClient::registerDrawable( Drawable *draw )
 }  // end registerDrawable
 
 /* A Play vs AI match as this pass sees it, for its ai.result: the armies after random was resolved, and
-	 the player's numbers as the score screen shows them. */
+	 the player's numbers as the score screen shows them.  The AI army is the first computer seat's, never a
+	 human's: a match with a second human seat (Team vs AI) has its partner before the bots. */
 static void readAIMatch( Player *me, OnlineAIResult &out )
 {
 	out.endFrame = (Int)TheGameLogic->getFrame();
@@ -644,7 +664,7 @@ static void readAIMatch( Player *me, OnlineAIResult &out )
 		AsciiString seat;
 		seat.format( "player%d", i );
 		const Player *p = ThePlayerList->findPlayerWithNameKey( NAMEKEY( seat ) );
-		if (p && p != me && p->getPlayerTemplate())
+		if (p && p != me && p->getPlayerType() == PLAYER_COMPUTER && p->getPlayerTemplate())
 		{
 			out.aiArmy = p->getPlayerTemplate()->getName();
 			break;
@@ -704,6 +724,39 @@ static void updateOnline( void )
 	}
 	if (!OnlineIsAIMatchLive())
 		s_aiPlaying = FALSE;
+
+	/* Team vs AI: the score screen sends no report for a match with computer seats (EA's "no stats for any AI"),
+		 so a member who left before the victory conditions decided it would never be heard and the server would
+		 wait on its line.  Once the match is gone without one, its report goes from here: no winner, the last
+		 frame it played, which the server counts as leaving, or a desync when the network saw one (void if most
+		 members say so).  OnlineSendReport drops it after an endframe one.  While it plays, Play vs AI's ai.tick
+		 every half minute: the server judges a team win on each member's ticks. */
+	static Int s_teamFrame = 0;
+	static Bool s_teamDesync = FALSE;
+	if (OnlineIsTeamAIMatch())
+	{
+		if (TheGameLogic->isInGame() && TheGameLogic->getGameMode() == GAME_INTERNET && !TheGameLogic->isLoadingMap())
+		{
+			s_teamFrame = (Int)TheGameLogic->getFrame();
+			s_teamDesync = TheNetwork && TheNetwork->sawCRCMismatch();
+			OnlineSendAITick( s_teamFrame );
+		}
+		else if (s_teamFrame > 0)
+		{
+			OnlineReport left;
+			left.seed = TheGameSpyGame ? TheGameSpyGame->getSeed() : 0;
+			left.endFrame = left.duration = s_teamFrame;
+			left.winningTeam = -1;
+			left.sawGameEnd = FALSE;
+			left.sawDesync = s_teamDesync;
+			left.speed = TheGameSpyGame ? TheGameSpyGame->getGameSpeedPercent() : RETAIL_GAME_SPEED_PERCENT;
+			left.map = TheGameSpyGame ? TheGameSpyGame->getMap() : AsciiString::TheEmptyString;
+			if (OnlineSendReport( left ))
+				DEBUG_LOG(("ONLINE REPORT sent from=teamleft endFrame=%d\n", s_teamFrame));
+			OnlineEndTeamAIMatch();
+			s_teamFrame = 0;
+		}
+	}
 
 	static Bool s_reported = FALSE;
 	if (!TheGameLogic->isInGame() || TheGameLogic->getGameMode() != GAME_INTERNET
@@ -815,23 +868,28 @@ void GameClient::update( void )
 	TheAnim2DCollection->UPDATE();
 
 	// update the keyboard
+	Int64 parkStart = Clock_Ticks();
 	if( TheKeyboard )
 	{
 		TheKeyboard->UPDATE();
 		TheKeyboard->createStreamMessages();
 
 	}  // end if
+	GameEngine_notePark( PARK_INPUT, parkStart );
 
 	// Update the Eva stuff
 	TheEva->UPDATE();
+	ModeAnnouncer_update();
 
 	// update the mouse
+	parkStart = Clock_Ticks();
 	if( TheMouse )
 	{
 		TheMouse->UPDATE();
 		TheMouse->createStreamMessages();
 
 	}  // end if
+	GameEngine_notePark( PARK_INPUT, parkStart );
 	
 
   if (TheInGameUI->isCameraTrackingDrawable())
@@ -879,7 +937,9 @@ void GameClient::update( void )
 
 	// update the window system itself
 	{
+		parkStart = Clock_Ticks();
 		TheWindowManager->UPDATE();
+		GameEngine_notePark( PARK_GUI, parkStart );
 	}
 
 	// update the video player
@@ -908,7 +968,7 @@ void GameClient::update( void )
 	Bool freezeTime = TheTacticalView->isTimeFrozen() && !TheTacticalView->isCameraMovementFinished();
 	freezeTime = freezeTime || TheScriptEngine->isTimeFrozenDebug();
 	freezeTime = freezeTime || TheScriptEngine->isTimeFrozenScript();
-	freezeTime = freezeTime || TheGameLogic->isGamePaused();
+	freezeTime = freezeTime || TheGameLogic->isGamePaused() || TheGameLogic->isMatchPaused();
 	// the player whose fog is drawn: this machine's, or the one a watcher looks through with fog on
 	Int localPlayerIndex = ThePlayerList ? TheObserverCamera.getShroudPlayerIndex() : 0;
 
@@ -917,6 +977,7 @@ void GameClient::update( void )
 	freezeTime = freezeTime || (lastFrame == m_frame);
 	lastFrame = m_frame;
 
+	parkStart = Clock_Ticks();
 	if (!freezeTime)
 	{
 		Int numNonLocalPlayers=0;
@@ -966,7 +1027,8 @@ void GameClient::update( void )
 				//to getShroudStatus() because they are only made for visible on-screen
 				//objects.
 				Object *object=draw->getObject();
-				if (object)
+				// one that does not name this drawable back is freed (the walk below says so)
+				if (object && object->getDrawable() == draw)
 				{
 					// keep the other players' view of this object current too, so their fog memory is
 					// right the moment you become one of them.  Fog memory is the ghost's snapshot, and
@@ -980,7 +1042,7 @@ void GameClient::update( void )
 						for (Int p=0; p<numNonLocalPlayers; p++, playerIndex++)
 							object->getShroudedStatus(*playerIndex);
 					}
-					ObjectShroudStatus ss=object->getShroudedStatus(localPlayerIndex);
+					ObjectShroudStatus ss=shroudForDrawing(object, localPlayerIndex);
 					// EA's grace for the dead below never ran here: nothing recorded when the player last saw
 					// a drawable clear, so a shot-down aircraft or a wreck that carried on into the fog was
 					// hidden or blew up unseen there. Recorded for the dead only, so the living leave sight
@@ -1015,18 +1077,41 @@ void GameClient::update( void )
 			draw = next;
 		}
 	}
+	GameEngine_notePark( PARK_DRAWABLES, parkStart );
+
+	// the aircraft's speed-, turn- and ground-keyed effects, once a logic frame (Reforged look only)
+	AircraftEffects_update();
 
 	// LOGIC-THREAD.md phase 3: what the draw below asks of the shroud, asked here, on every pass and
 	// frozen time included, as the draw asked it.  The walk above has filled the cache for this player,
 	// so this reads it; the draw no longer calls into the partition beside a tick.
+	parkStart = Clock_Ticks();
 	for( Drawable *draw = m_drawableList; draw; draw = draw->getNextDrawable() )
 	{
 		Object *object = draw->getObject();
+		// An object that does not name this drawable back has been bound to another one, and destroying
+		// it destroyed that one only: this drawable's pointer outlived it.  The walk above only read the
+		// freed object's fields; TankSkin_seenPlayerIndex follows its stealth module, and v4.2.0 died there
+		// (AV in TankSkin.cpp:214) on frame 2 of a second match.  destroyDrawable asserts the same pairing.
+		if( object && object->getDrawable() != draw )
+		{
+			static Bool s_unpairedLogged = FALSE;
+			if( !s_unpairedLogged )
+			{
+				s_unpairedLogged = TRUE;
+				DEBUG_LOG(( "GameClient::update - drawable %d (%s) names an object that does not name it back, frame %d\n",
+					(Int)draw->getID(), draw->getTemplate() ? draw->getTemplate()->getName().str() : "?", TheGameLogic->getFrame() ));
+			}
+			object = NULL;
+		}
 		Drawable::ObjectForDraw forDraw = draw->getObjectForDraw();
 		forDraw.hasObject = object != NULL;
 		if( object )
 		{
-			draw->setShroudForDraw( object->getShroudedStatus( localPlayerIndex ), object->isEffectivelyDead() );
+			draw->setShroudForDraw( shroudForDrawing( object, localPlayerIndex ), object->isEffectivelyDead() );
+			// the dead burn away where they stood instead of sinking, where the scene can draw it
+			if( object->isEffectivelyDead() )
+				draw->takeDissolve( object );
 			// and the rest of what the scene asks of it
 			forDraw.awaitingBuilder = Object_isAwaitingBuilder( object->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ),
 																													object->getConstructionPercent() );
@@ -1058,6 +1143,7 @@ void GameClient::update( void )
 		}
 		draw->setShroudForDraw( status, FALSE );
 	}
+	GameEngine_notePark( PARK_DRAWREADS, parkStart );
 
 	// what a Turkiye radar paints in the fog, laid for the draw below from the walk above: from
 	// InGameUI::update, after the draw, a ring stayed one picture under a unit that walked into sight
@@ -1073,6 +1159,7 @@ void GameClient::update( void )
 	}  // end if
 
 	// update the terrain visuals
+	parkStart = Clock_Ticks();
 	{
 		TheTerrainVisual->UPDATE();
 	}
@@ -1081,6 +1168,7 @@ void GameClient::update( void )
 	{
 		TheDisplay->UPDATE();
 	}
+	GameEngine_notePark( PARK_DISPLAY, parkStart );
 
 	{
 		USE_PERF_TIMER(GameClient_draw)
@@ -1102,7 +1190,9 @@ void GameClient::update( void )
 #endif
 			// LOGIC-THREAD.md phase 3, step 3b: the message stream and the pacer run here, so a
 			// due tick can go to the logic thread when the draw's sync point is done
+			parkStart = Clock_Ticks();
 			LogicThread::prepareOverlap();
+			GameEngine_notePark( PARK_MESSAGES, parkStart );
 			/* -directorrecord's corner window at the lower right, a second action off the picture, is
 				 drawn first, for the recording only and never presented, then the frame everybody sees.
 				 W3D's clock stands still for every draw after the first on one client frame, so nothing
@@ -1136,14 +1226,17 @@ void GameClient::update( void )
 			// the same bookkeeping a rendered run does, on a run that has no picture.  The same seed
 			// ends with 138 systems instead of 26,811, and the run takes 19.1s against 18.8 and 19.0.
 			//
+			parkStart = Clock_Ticks();
 			if( TheParticleSystemManager )
 				TheParticleSystemManager->update();
+			GameEngine_notePark( PARK_PARTICLES, parkStart );
 			// The light pulses are the same story: only the render faded and parked them, so a headless
 			// match kept every muzzle flash of the match switched on, and each new one walked them all.
 			TheDisplay->stepDynamicLights();
 		}
 	}
 
+	parkStart = Clock_Ticks();
 	{
 		// let display string factory handle its update
 		TheDisplayStringManager->update();
@@ -1155,9 +1248,10 @@ void GameClient::update( void )
 	}
 
 	{
-		// update the in game UI 
+		// update the in game UI
 		TheInGameUI->UPDATE();
 	}
+	GameEngine_notePark( PARK_UI, parkStart );
 }  // end update
 
 /** -----------------------------------------------------------------------------------------------

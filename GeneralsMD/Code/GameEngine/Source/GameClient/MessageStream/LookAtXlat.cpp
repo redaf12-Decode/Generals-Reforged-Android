@@ -54,6 +54,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/ObserverCamera.h"
+#include "GameClient/TouchControls.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/GameLogic.h"
 
@@ -198,8 +199,22 @@ void LookAtTranslator::stopScrolling( void )
 }
 
 //-----------------------------------------------------------------------------
+void LookAtTranslator::takeRightRelease( void )
+{
+	if (isRightDragPanning())
+	{
+		stopScrolling();
+		return;
+	}
+	m_rightReleaseTaken = true;
+	m_rightReleaseFrame = TheGameClient->getFrame();
+}
+
+//-----------------------------------------------------------------------------
 LookAtTranslator::LookAtTranslator() :
 	m_rightPanArmed(false),
+	m_rightReleaseTaken(false),
+	m_rightReleaseFrame(0),
 	m_isScrolling(false),
 	m_isRotating(false),
 	m_freeRotateAngle(0.0f),
@@ -314,7 +329,13 @@ void LookAtTranslator::scrollView( void )
 		TheInGameUI->setScrollAmount(offset);
 	}
 	else	//not scrolling so reset amount
+	{
+		// the touch stick (TouchControls.h): pushed to the rim it pans at the scroll keys' speed
+		const Coord2D stick = TouchControls_stick();
+		offset.x = TheGlobalData->m_horizontalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.x;
+		offset.y = TheGlobalData->m_verticalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.y;
 		TheInGameUI->setScrollAmount(offset);
+	}
 
 	// The view turns this into the same number of world units at any height, so a pan crossed
 	// the screen ten times faster right down on the ground than from the farthest zoom, and
@@ -487,14 +508,18 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 			// the Classic mouse is 1.04's scroll, which starts on the press itself, so a click that
 			// wobbles nudges the camera.  Its second press of a quick pair started nothing, as there.
+			// A press whose release SelectionXlat already took this frame starts nothing either
+			// (takeRightRelease).
 			if (TheGlobalData->isClassicMouse())
 			{
-				if (msg->getType() == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN)
+				if (msg->getType() == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN
+						&& !( m_rightReleaseTaken && m_rightReleaseFrame == TheGameClient->getFrame() ))
 				{
 					m_currentPos = m_anchor;
 					if (!TheInGameUI->isSelecting() && !m_isScrolling)
 						setScrolling(SCROLL_RMB);
 				}
+				m_rightReleaseTaken = false;
 				break;
 			}
 
@@ -604,7 +629,8 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			const Bool edgeScrollAllowed = FALSE;
 #else
 			const Bool edgeScrollAllowed = (!TheGlobalData->m_windowed || TheGlobalData->m_edgeScrollInWindowedMode)
-				&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving();
+																			&& TheMouse->isCursorInWindow() && !TheObserverCamera.isDriving()
+																			&& !TouchControls_enabled();	// a finger lifted at the edge leaves the pointer there
 #endif
 
 			if (m_isScrolling)
@@ -626,9 +652,9 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 				Real angle = FACTOR * (m_currentPos.x - m_anchor.x);
 
-				// Shift held turns the other way to the option for as long as it is held: free turning
-				// gets the eighths, snapped turning gets the free heading.
-				if (TheGlobalData->m_snapCameraRotateTo45 != TheKeyboard->isShift())
+				// Ctrl held snaps to the eighths; Shift held turns the other way to the option for as
+				// long as it is held (View_cameraTurnSnaps).
+				if (View_cameraTurnSnaps( TheGlobalData->m_snapCameraRotateTo45, TheKeyboard->isShift(), TheKeyboard->isCtrl() ))
 				{
 					// discrete heading: the drag turns an angle we keep to ourselves and the camera
 					// jumps to the eighth it is nearest, as the mouse crosses each halfway point.

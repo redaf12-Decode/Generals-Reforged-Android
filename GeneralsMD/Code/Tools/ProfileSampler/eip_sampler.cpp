@@ -186,6 +186,41 @@ void report(HANDLE proc, const std::map<DWORD64, unsigned long long> &hits,
 	}
 }
 
+// -lines answers "where inside this function": a symbol's self samples split by source line, so a
+// function with one hot loop and ten cold ones says which line the loop is.
+const size_t LINE_ROWS_SHOWN = 30;
+
+void report_lines(HANDLE proc, const std::map<DWORD64, unsigned long long> &hits,
+	unsigned long long total, const char *line_filter)
+{
+	std::map<unsigned, unsigned long long> by_line;
+	unsigned long long matched = 0;
+	for (const auto &hit : hits) {
+		char storage[sizeof(SYMBOL_INFO) + MAX_SYM_NAME] = {};
+		SYMBOL_INFO *sym = reinterpret_cast<SYMBOL_INFO *>(storage);
+		sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+		sym->MaxNameLen = MAX_SYM_NAME;
+		DWORD64 displacement = 0;
+		if (!SymFromAddr(proc, hit.first, &displacement, sym) || strstr(sym->Name, line_filter) == nullptr) {
+			continue;
+		}
+		IMAGEHLP_LINE64 li = {sizeof(li)};
+		DWORD line_displacement = 0;
+		const unsigned line = SymGetLineFromAddr64(proc, hit.first, &line_displacement, &li) ? li.LineNumber : 0;
+		by_line[line] += hit.second;
+		matched += hit.second;
+	}
+
+	std::vector<std::pair<unsigned, unsigned long long>> ranked(by_line.begin(), by_line.end());
+	std::sort(ranked.begin(), ranked.end(),
+		[](const auto &a, const auto &b) { return a.second > b.second; });
+	printf("\nlines of symbols matching '%s' - %llu of %llu samples\n", line_filter, matched, total);
+	const size_t shown = ranked.size() < LINE_ROWS_SHOWN ? ranked.size() : LINE_ROWS_SHOWN;
+	for (size_t i = 0; i < shown; ++i) {
+		printf("%7llu  %5.1f%%  line %u\n", ranked[i].second, 100.0 * ranked[i].second / total, ranked[i].first);
+	}
+}
+
 // -callers answers "who is calling this leaf": a leaf like the CRT's printf
 // formatter can own a tenth of the frame and say nothing about which of a
 // hundred callers is paying for it.  The stack is walked while the thread is
@@ -377,7 +412,10 @@ int main(int argc, char **argv)
 			"usage: %s <exe-name|pid> <seconds> [-all] [-callers <leaf substring>] [-under <function substring>]\n"
 			"       -all samples every thread, not just main\n"
 			"       -callers walks the main thread's stack and ranks who calls the matching leaves\n"
-			"       -under ranks the functions the main thread spent its time in below the matching one\n", argv[0]);
+			"       -under ranks the functions the main thread spent its time in below the matching one\n"
+			"       -lines splits the matching symbols' own samples by source line\n"
+			"       -tid <thread id> samples that thread in main's place: GameLogic::update runs on a thread of\n"
+			"            its own, the busiest one an -all run lists\n", argv[0]);
 		return 2;
 	}
 
@@ -390,13 +428,19 @@ int main(int argc, char **argv)
 	bool all_threads = false;
 	const char *caller_filter = nullptr;
 	const char *under_filter = nullptr;
+	const char *line_filter = nullptr;
+	DWORD only_tid = 0;
 	for (int arg = 3; arg < argc; ++arg) {
 		if (_stricmp(argv[arg], "-all") == 0) {
 			all_threads = true;
+		} else if (_stricmp(argv[arg], "-tid") == 0 && arg + 1 < argc) {
+			only_tid = strtoul(argv[++arg], nullptr, 10);
 		} else if (_stricmp(argv[arg], "-callers") == 0 && arg + 1 < argc) {
 			caller_filter = argv[++arg];
 		} else if (_stricmp(argv[arg], "-under") == 0 && arg + 1 < argc) {
 			under_filter = argv[++arg];
+		} else if (_stricmp(argv[arg], "-lines") == 0 && arg + 1 < argc) {
+			line_filter = argv[++arg];
 		}
 	}
 
@@ -421,7 +465,9 @@ int main(int argc, char **argv)
 		CloseHandle(proc);
 		return 1;
 	}
-	if (!all_threads) {
+	if (only_tid != 0) {
+		threads.assign(1, ThreadRef{only_tid, 0});
+	} else if (!all_threads) {
 		threads.resize(1);   // earliest creation time == the main thread
 	}
 
@@ -508,6 +554,9 @@ int main(int argc, char **argv)
 			char title[64];
 			sprintf_s(title, "thread %lu%s", ids[i], i == 0 ? " (main)" : "");
 			report(proc, hits[i], totals[i], title);
+			if (line_filter && i == 0) {
+				report_lines(proc, hits[i], totals[i], line_filter);
+			}
 		}
 		CloseHandle(handles[i]);
 	}

@@ -44,6 +44,7 @@
 #include "Common/NameKeyGenerator.h"
 #include "Common/ThingFactory.h"
 #include "Common/Player.h"
+#include "Common/Science.h"
 #include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/MessageStream.h"
@@ -58,10 +59,11 @@
 #include "Common/Radar.h"
 
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/ApocalypseDirector.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/LaneWarDirector.h"
-#include "GameLogic/LaneWarStats.h"
+#include "GameLogic/DirectStrikeDirector.h"
+#include "GameLogic/DirectStrikeStats.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectCreationList.h"
@@ -259,7 +261,7 @@ static void doMoveTo( Object *obj, const Coord3D *pos )
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
-static void doSetRallyPoint( Object *obj, const Coord3D& pos )
+static void doSetRallyPoint( Object *obj, const Coord3D& pos, Object *enterTarget = NULL )
 {
 	Bool isLocalPlayer = obj->isLocallyControlled();
 
@@ -279,7 +281,9 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos )
 	NameKeyType key = NAMEKEY( "BasicHumanLocomotor" );
 	LocomotorSet locomotorSet;
 	locomotorSet.addLocomotor( TheLocomotorStore->findLocomotorTemplate( key ) );
-	if( TheAI->pathfinder()->clientSafeQuickDoesPathExist( locomotorSet, obj->getPosition(), &pos ) == FALSE )
+	// A building's middle is inside its footprint, where no path ends; each unit's own door check
+	// answers for a rally point set on one, when it comes out.
+	if( enterTarget == NULL && TheAI->pathfinder()->clientSafeQuickDoesPathExist( locomotorSet, obj->getPosition(), &pos ) == FALSE )
 	{
 
 		// user feedback
@@ -327,8 +331,10 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos )
 	ExitInterface *exitInterface = obj->getObjectExitInterface();
 	if( exitInterface )
 	{
-		// set the rally point
+		// set the rally point, and what stands on it to get into (setRallyPoint forgets the last one)
 		exitInterface->setRallyPoint( &pos );
+		if( enterTarget )
+			exitInterface->setRallyPointTarget( enterTarget->getID() );
 
 	}
 
@@ -440,11 +446,11 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 
 	TheScriptActions->closeWindows(FALSE); // Close victory or defeat windows.
 
-	// a Lane War match showed its own end over the world (LaneWarEndScreen) and goes straight back to
+	// a Direct Strike match showed its own end over the world (DirectStrikeEndScreen) and goes straight back to
 	// the screen it was started from, without the stock score screen
-	const Bool laneWarEnd = showScoreScreen && !isInShellGame() && TheLaneWarDirector->isActive();
+	const Bool directStrikeEnd = showScoreScreen && !isInShellGame() && TheDirectStrikeDirector->isActive();
 	Bool shellGame = FALSE;
-	if ((!isInShellGame() || !isInGame()) && showScoreScreen && !laneWarEnd)
+	if ((!isInShellGame() || !isInGame()) && showScoreScreen && !directStrikeEnd)
 	{
 		shellGame = TRUE;
 		TheTransitionHandler->setGroup("FadeWholeScreen");
@@ -470,7 +476,7 @@ void GameLogic::clearGameData( Bool showScoreScreen )
 
 	TheGameEngine->reset();
 	setGameMode(GAME_NONE);
-	if (laneWarEnd)
+	if (directStrikeEnd)
 		TheShell->showShell();	// what the score screen's OK does as it pops: the screen under it runs its init
 //	m_background->bringForward();
 //	if(shellGame)
@@ -561,23 +567,10 @@ static const SignalLook SIGNAL_LOOKS[ SIGNAL_KIND_COUNT ] =
 	{ RADAR_EVENT_INFORMATION,	"GUI:SignalAttentionPlaced" },
 };
 
-static const char *SIGNAL_SMOKE_TEMPLATE = "BeaconSmokeFFFFFF";
-/// the smoke, the mark on the ground and the radar ping all go together, as long as the feed's line
+/// the mark on the ground and the radar ping go together, as long as the feed's line
 static const Real SIGNAL_SECONDS = 10.0f;
 
-/// the smoke is fed for the first half of the signal and its last puff fades out over the second
-static const UnsignedInt SIGNAL_HALF_FRAMES = (UnsignedInt)( SIGNAL_SECONDS * LOGICFRAMES_PER_SECOND / 2 );
-
 static const UnsignedInt SIGNAL_COOLDOWN_FRAMES = LOGICFRAMES_PER_SECOND;
-
-// The beacon template draws a column nine units wide that needs five seconds to climb, which at the
-// signal's first three seconds and the default camera height is a dark speck.  Measured on screen,
-// not derived: these make it a plume a tank's width across that a player finds at a glance.
-static const Real SIGNAL_SMOKE_SIZE_SCALE = 5.0f;
-static const Real SIGNAL_SMOKE_DENSITY_SCALE = 3.0f;
-static const Real SIGNAL_SMOKE_RISE_SCALE = 3.0f;
-static const Real SIGNAL_SMOKE_ALPHA_MIN = 0.6f;
-static const Real SIGNAL_SMOKE_ALPHA_MAX = 0.8f;
 
 //-------------------------------------------------------------------------------------------------
 /** Is a signal on this frame too soon after the player's last one?  A last frame ahead of now is
@@ -738,6 +731,40 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		return;
 	}
 
+	/* A seat on a shared Player (a co-op mission, a Captain team): the sender's selection and hotkey
+		 squads are the ones this message reads and writes, and the seat goes back to what it was however
+		 the message ends.  Every other game has seat 0 alone. */
+	struct SeatScope
+	{
+		Player *player;
+		Int was;
+		SeatScope( Player *p, Int seat ) : player( p ), was( p->getActiveSeat() ) { p->setActiveSeat( seat ); }
+		~SeatScope() { player->setActiveSeat( was ); }
+	};
+	const Bool fromSeat = msg->getSlot() >= 0 && ThePlayerList->getSlotPlayer( msg->getSlot() ) == thisPlayer;
+	SeatScope seatScope( thisPlayer, fromSeat ? ThePlayerList->getSeatForSlot( msg->getSlot() ) : 0 );
+
+	// a seat that left gives no more orders; its CRCs and its leaving still count
+	if (fromSeat && thisPlayer->isSeatGone( thisPlayer->getActiveSeat() )
+			&& msg->getType() > GameMessage::MSG_BEGIN_NETWORK_MESSAGES && msg->getType() < GameMessage::MSG_END_NETWORK_MESSAGES
+			&& msg->getType() != GameMessage::MSG_LOGIC_CRC && msg->getType() != GameMessage::MSG_SELF_DESTRUCT)
+		return;
+
+	// While paused via /pause, drop gameplay commands so nothing mutates world state until /resume.
+	if (m_matchPaused)
+	{
+		const GameMessage::Type t = msg->getType();
+		if (t != GameMessage::MSG_MATCH_PAUSE
+			&& t != GameMessage::MSG_LOGIC_CRC
+			&& t != GameMessage::MSG_VOTE_KICK
+			&& t != GameMessage::MSG_CLEAR_GAME_DATA
+			&& t != GameMessage::MSG_SELF_DESTRUCT
+			&& t != GameMessage::MSG_NEW_GAME)
+		{
+			return;
+		}
+	}
+
 	AIGroup *currentlySelectedGroup = orderedGroup;
 
 	if (isInGame() && orderedGroup == NULL)
@@ -748,7 +775,8 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				 on whatever frame the message arrived.  Logic posts it, and in a solo game it waits for the
 				 next client pass, so that frame is the machine's load and the ids after it moved with it. */
 			if (msg->getType() != GameMessage::MSG_LOGIC_CRC && msg->getType() != GameMessage::MSG_SET_REPLAY_CAMERA
-					&& msg->getType() != GameMessage::MSG_ENABLE_RETALIATION_MODE)
+					&& msg->getType() != GameMessage::MSG_ENABLE_RETALIATION_MODE
+					&& msg->getType() != GameMessage::MSG_MATCH_PAUSE)
 			{
 				currentlySelectedGroup = TheAI->createGroup(); // can't do this outside a game - it'll cause sync errors galore.
 				CRCGEN_LOG(( "Creating AIGroup %d in GameLogic::logicMessageDispatcher()\n", (currentlySelectedGroup)?currentlySelectedGroup->getID():0 ));
@@ -823,7 +851,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		//---------------------------------------------------------------------------------------------
 		case GameMessage::MSG_QUEUE_NEXT_ORDER:
 		{
-			thisPlayer->getOrderQueue()->setNextOrderMode( msg->getArgument( 0 )->integer );
+			thisPlayer->getOrderQueue()->setNextOrderMode( msg->getArgument( 0 )->integer, thisPlayer->getActiveSeat() );
 			break;
 		}
 
@@ -947,7 +975,20 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			// checks it - without it a doctored client could set rally points on enemy factories.
 			if (obj && obj->getControllingPlayer() == thisPlayer)
 			{
-				doSetRallyPoint( obj, dest );
+				// A third argument (issue #299, after v4.x) names a building or transport to send what
+				// comes out into; an older message, a replay's included, has two.  The rally point is then
+				// where the logic has it, not where the message says, and whether each unit may get in is
+				// asked when it comes out.
+				Object *enterTarget = NULL;
+				if (msg->getArgumentCount() >= 3 && msg->getArgumentDataType( 2 ) == ARGUMENTDATATYPE_OBJECTID)
+				{
+					enterTarget = TheGameLogic->findObjectByID( msg->getArgument( 2 )->objectID );
+					if (enterTarget == NULL || enterTarget == obj || enterTarget->getContain() == NULL || enterTarget->isEffectivelyDead())
+						enterTarget = NULL;
+					else
+						dest = *enterTarget->getPosition();
+				}
+				doSetRallyPoint( obj, dest, enterTarget );
 			}
 
 			break;
@@ -982,6 +1023,16 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		}
 
 		//---------------------------------------------------------------------------------------------
+		// /pause and /resume in chat (fork): (Bool pause).
+		case GameMessage::MSG_MATCH_PAUSE:
+		{
+			if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_BOOLEAN )
+				break;
+			processMatchPause( thisPlayer, msg->getArgument( 0 )->boolean );
+			break;
+		}
+
+		//---------------------------------------------------------------------------------------------
 		// A money transfer (fork): (Int player index, Int amount) from the Tab screen.  A player still in
 		// the match may give to an ally still in it, allied both ways, never to an enemy.  The arguments
 		// came over the network, so their shape and the two sides are checked here; withdraw clamps the
@@ -995,6 +1046,14 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			const Int amount = msg->getArgument( 1 )->integer;
 			if( amount <= 0 || targetIndex < 0 || targetIndex >= ThePlayerList->getPlayerCount() )
 				break;
+			// No gifts in Direct Strike or Apocalypse: each director decides from the map, the same on every
+			// machine.  The bots' own bank-to-bank sharing never sends this message and is left alone.
+			if( ( TheDirectStrikeDirector != NULL && TheDirectStrikeDirector->isActive() )
+					|| ( TheApocalypseDirector != NULL && TheApocalypseDirector->isActive() ) )
+			{
+				DEBUG_LOG(( "MONEY TRANSFER: frame %d player %d refused, mode match\n", getFrame(), thisPlayer->getPlayerIndex() ));
+				break;
+			}
 			Player *target = ThePlayerList->getNthPlayer( targetIndex );
 			if( target == thisPlayer || !thisPlayer->isPlayableSide() || !thisPlayer->isPlayerActive()
 					|| !target->isPlayableSide() || !target->isPlayerActive() )
@@ -1046,9 +1105,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		}
 
 		//---------------------------------------------------------------------------------------------
-		// A Lane War purchase (fork): (Int LaneWarOrderKind, then that kind's integers).  Only integers
+		// A Direct Strike purchase (fork): (Int DirectStrikeOrderKind, then that kind's integers).  Only integers
 		// count, at most six after the kind (a move takes five); the director checks what they mean
-		case GameMessage::MSG_LANEWAR_ORDER:
+		case GameMessage::MSG_DIRECTSTRIKE_ORDER:
 		{
 			if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER )
 				break;
@@ -1060,7 +1119,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 					break;
 				args[ argCount++ ] = msg->getArgument( i )->integer;
 			}
-			TheLaneWarDirector->onOrder( thisPlayer, msg->getArgument( 0 )->integer, args, argCount );
+			TheDirectStrikeDirector->onOrder( thisPlayer, msg->getArgument( 0 )->integer, args, argCount );
 			break;
 		}
 
@@ -1555,6 +1614,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				break;
 
 			std::vector<Object *> movers;
+			std::vector<Object *> tunnelRiders;
 			const VecObjectID& ids = currentlySelectedGroup->getAllIDs();
 			for (VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it)
 			{
@@ -1563,14 +1623,19 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 					continue;
 				if (obj->isKindOf( KINDOF_IMMOBILE ) || obj->getAIUpdateInterface() == NULL)
 					continue;
-				// a rider cannot walk to a station; groupMoveToPosition and groupAttackMoveToPosition
-				// leave held members out too, while a garrison may still fire at or guard its own
+				// a rider cannot walk to a station.  one already on a tunnel trip takes the far end
+				// of the line; putting it in the stations would place it by the mouth it is sitting
+				// in, and the order would end the trip.  a garrison may still fire at or guard its own.
 				if (obj->isDisabledByType( DISABLED_HELD ) && !fireAlong && !guardAlong)
+				{
+					if (obj->getAIUpdateInterface()->hasTunnelTrip())
+						tunnelRiders.push_back( obj );
 					continue;
+				}
 				movers.push_back( obj );
 			}
 
-			if (movers.empty())
+			if (movers.empty() && tunnelRiders.empty())
 				break;
 
 			// arc length up to each point, so a station is a distance along the whole curve and not a
@@ -1582,31 +1647,51 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			if (span < 1.0f)
 				break;
 
-			orderAlongPath( movers, path, arc );
-
-			currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
-
-			const Int count = movers.size();
-			for (Int i = 0; i < count; i++)
+			if (!movers.empty())
 			{
-				// one unit stands where the curve ends, everyone else divides it evenly
-				const Real t = (count == 1) ? 1.0f : ((Real)i / (Real)(count - 1));
+				orderAlongPath( movers, path, arc );
 
-				Coord3D station;
-				pointAlongPath( path, arc, span * t, &station );
-				station.z = TheTerrainLogic->getGroundHeight( station.x, station.y );
+				currentlySelectedGroup->releaseWeaponLockForGroup( LOCKED_TEMPORARILY );
 
-				if (guardAlong)
+				const Int count = movers.size();
+				for (Int i = 0; i < count; i++)
 				{
-					movers[ i ]->getAIUpdateInterface()->setGuardRadius( 0.0f );
-					movers[ i ]->getAIUpdateInterface()->aiGuardPosition( &station, GUARDMODE_GUARD_WITHOUT_PURSUIT, CMD_FROM_PLAYER );
+					// one unit stands where the curve ends, everyone else divides it evenly
+					const Real t = (count == 1) ? 1.0f : ((Real)i / (Real)(count - 1));
+
+					Coord3D station;
+					pointAlongPath( path, arc, span * t, &station );
+					station.z = TheTerrainLogic->getGroundHeight( station.x, station.y );
+
+					if (guardAlong)
+					{
+						movers[ i ]->getAIUpdateInterface()->setGuardRadius( 0.0f );
+						movers[ i ]->getAIUpdateInterface()->aiGuardPosition( &station, GUARDMODE_GUARD_WITHOUT_PURSUIT, CMD_FROM_PLAYER );
+					}
+					else if (fireAlong)
+						movers[ i ]->getAIUpdateInterface()->aiAttackPosition( &station, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER );
+					else if (attackAlong)
+						movers[ i ]->getAIUpdateInterface()->aiAttackMoveToPosition( &station, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER );
+					else
+						movers[ i ]->getAIUpdateInterface()->aiMoveToPosition( &station, CMD_FROM_PLAYER );
 				}
-				else if (fireAlong)
-					movers[ i ]->getAIUpdateInterface()->aiAttackPosition( &station, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER );
-				else if (attackAlong)
-					movers[ i ]->getAIUpdateInterface()->aiAttackMoveToPosition( &station, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER );
-				else
-					movers[ i ]->getAIUpdateInterface()->aiMoveToPosition( &station, CMD_FROM_PLAYER );
+			}
+
+			// one point off the message, the same on every machine.  the far end of the line, not a
+			// station measured from the mouth.
+			if (!tunnelRiders.empty())
+			{
+				Coord3D release = path.back();
+				release.z = TheTerrainLogic->getGroundHeight( release.x, release.y );
+				for (std::vector<Object *>::iterator rider = tunnelRiders.begin(); rider != tunnelRiders.end(); ++rider)
+				{
+					AIUpdateInterface *ai = (*rider)->getAIUpdateInterface();
+					if (ai == NULL || !ai->hasTunnelTrip())
+						continue;
+					const TunnelTripEnd end = (attackAlong && (*rider)->isAbleToAttack())
+						? TUNNEL_TRIP_ATTACK_MOVE : TUNNEL_TRIP_MOVE;
+					ai->redirectTunnelTrip( &release, end, CMD_FROM_PLAYER );
+				}
 			}
 
 			break;
@@ -2258,10 +2343,12 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				break;
 
 			const ThingTemplate *whatToCreate = TheThingFactory->findByTemplateID( msg->getArgument( 0 )->integer );
-			const Int squad = msg->getArgument( 1 )->integer;
+			const Int hotkey = msg->getArgument( 1 )->integer;
 			if( whatToCreate == NULL || whatToCreate->isKindOf( KINDOF_STRUCTURE )
-					|| ( squad != -1 && !isValidHotkeySquadIndex( squad ) ) )
+					|| ( hotkey != -1 && !isValidHotkeySquadIndex( hotkey ) ) )
 				break;
+			// the sender's seat's squad (Player::squadTag): the hotkey number itself outside a shared Player
+			const Int squad = hotkey == -1 ? -1 : thisPlayer->getActiveSquadTag( hotkey );
 
 			Object *factory = NULL;
 			if( argCount == 3 )
@@ -2423,7 +2510,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		{
 			// shift on the placement: the builder goes when its list gets there (read before any break,
 			// so a refused placement does not leave the mark for the next message)
-			const Bool queued = thisPlayer->getOrderQueue()->takeNextOrderMode() != ORDER_QUEUE_NONE;
+			const Bool queued = thisPlayer->getOrderQueue()->takeNextOrderMode( thisPlayer->getActiveSeat() ) != ORDER_QUEUE_NONE;
 
 			const ThingTemplate *place;
 			Coord3D loc;
@@ -2695,6 +2782,10 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				if (!obj) {
 					continue;
 				}
+				// a Direct Strike wave unit is the director's alone: no player's order reaches it, whatever a client sends
+				if (TheDirectStrikeDirector->isActive() && !obj->isSelectable()) {
+					continue;
+				}
 
 				TheGameLogic->selectObject(obj, createNewGroup && firstObject, player->getPlayerMask());
 				firstObject = FALSE;
@@ -2758,7 +2849,8 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			TheTerrainLogic->getExtent(&r);
 			if (!r.isInRegionNoZ(&pos))
 				pos = TheTerrainLogic->findClosestEdgePoint(&pos);
-			const ThingTemplate *thing = TheThingFactory->findTemplate( thisPlayer->getPlayerTemplate()->getBeaconTemplate() );
+			const PlayerTemplate *beaconOwnerTemplate = thisPlayer->getPlayerTemplate();
+			const ThingTemplate *thing = beaconOwnerTemplate ? TheThingFactory->findTemplate( beaconOwnerTemplate->getBeaconTemplate() ) : NULL;
 			if (thing && !TheVictoryConditions->hasSinglePlayerBeenDefeated(thisPlayer))
 			{
 				Int count;
@@ -2871,28 +2963,14 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			const SignalLook &look = SIGNAL_LOOKS[ kind ];
 			Coord3D pos = msg->getArgument( 0 )->location;
 
-			ParticleSystem *smoke = TheParticleSystemManager->createParticleSystem(
-				TheParticleSystemManager->findTemplate( SIGNAL_SMOKE_TEMPLATE ) );
-			if( smoke )
-			{
-				smoke->setPosition( &pos );
-				smoke->tintAllColors( clientPlayerColor( thisPlayer ) );
-				// the tint leaves the first key alone, and in this template that key is an orange flash
-				smoke->m_colorKey[ 0 ].color = smoke->m_colorKey[ 1 ].color;
-				smoke->setFiniteSystemLifetime( SIGNAL_HALF_FRAMES );
-				smoke->setLifetimeRange( SIGNAL_HALF_FRAMES, SIGNAL_HALF_FRAMES );
-				// the template's second alpha key is its fade to nothing, timed for a five second puff
-				smoke->m_alphaKey[ 1 ].frame.setRaw( ConvertFramesToRetail( SIGNAL_HALF_FRAMES ) );	// the template keeps retail frames
-				smoke->m_alphaKey[ 0 ].var.setRange( SIGNAL_SMOKE_ALPHA_MIN, SIGNAL_SMOKE_ALPHA_MAX );
-				smoke->setSizeMultiplier( SIGNAL_SMOKE_SIZE_SCALE );
-				smoke->setBurstCountMultiplier( SIGNAL_SMOKE_DENSITY_SCALE );
-				Coord3D rise = { 1.0f, 1.0f, SIGNAL_SMOKE_RISE_SCALE };
-				smoke->setVelocityMultiplier( &rise );
-				TheInGameUI->addSignalMark( (SignalKind)kind, pos, clientPlayerColor( thisPlayer ), smoke->getSystemID() );
-			}
+			// the mark on the ground, no smoke (the owner had the coloured column taken out, 2026-11-29),
+			// gone on the frame the radar's mark dies
+			TheInGameUI->addSignalMark( (SignalKind)kind, pos, clientPlayerColor( thisPlayer ),
+				getFrame() + (UnsignedInt)( LOGICFRAMES_PER_SECOND * SIGNAL_SECONDS ) );
 
-			// the signal's own mark on the radar: its types are borrowed, and a "defend" is no finished building
-			TheRadar->createEvent( &pos, look.radarEvent, SIGNAL_SECONDS, RADAR_MARK_SIGNAL );
+			// the signal's own mark on the radar, in the sender's colour: its types are borrowed (the
+			// radar tells the three apart by them), and a "defend" is no finished building
+			TheRadar->createPlayerEvent( thisPlayer, &pos, look.radarEvent, SIGNAL_SECONDS, RADAR_MARK_SIGNAL );
 
 			UnicodeString announcement;
 			announcement.format( TheGameText->fetch( look.announcementLabel ), thisPlayer->getPlayerDisplayName().str() );
@@ -2915,7 +2993,18 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			// mode, not isMultiplayer(): the recorder counts a skirmish as multiplayer.
 			const Int originalMode = (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK)
 															 ? TheRecorder->getGameMode() : getGameMode();
-			if( originalMode == GAME_LAN || originalMode == GAME_INTERNET )
+			const Bool networkGame = originalMode == GAME_LAN || originalMode == GAME_INTERNET;
+
+			/* The debug win key's and the -control socket's victory (that one sent online only on a test server):
+				 every seat of a co-op mission takes it on the same frame through the command list, as it takes the
+				 map's own victory script.  A network game takes it only in a co-op mission. */
+			if( (CheatKind)msg->getArgument( 0 )->integer == CHEAT_MISSION_VICTORY )
+			{
+				if( !networkGame || isCoopMission() )
+					TheScriptEngine->debugVictory();
+				break;
+			}
+			if( networkGame )
 				break;
 
 			CheatKind kind = (CheatKind)msg->getArgument( 0 )->integer;
@@ -2954,6 +3043,46 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				case CHEAT_BUILD_ANYWHERE:
 					thisPlayer->toggleCheat( kind );
 					break;
+
+				case CHEAT_SPAWN_UNITS:
+				{
+					if( msg->getArgumentCount() < 4 )
+						break;
+					Int count = amount;
+					if( count < 1 ) count = 1;
+					if( count > 200 ) count = 200;
+					const Coord3D center = msg->getArgument( 2 )->location;
+					const UnsignedShort tmplID = (UnsignedShort)msg->getArgument( 3 )->integer;
+					const ThingTemplate *tmpl = TheThingFactory ? TheThingFactory->findByTemplateID( tmplID ) : NULL;
+					if( tmpl == NULL )
+						break;
+					Team *team = thisPlayer->getDefaultTeam();
+					if( team == NULL )
+						break;
+					Real spacing = tmpl->getTemplateGeometryInfo().getBoundingCircleRadius() * 2.3f;
+					if( spacing < 24.0f )
+						spacing = 24.0f;
+					Int cols = 1;
+					while( cols * cols < count )
+						++cols;
+					const Int rows = (count + cols - 1) / cols;
+					for( Int i = 0; i < count; ++i )
+					{
+						const Int col = i % cols;
+						const Int row = i / cols;
+						Coord3D pos;
+						pos.x = center.x + ( (Real)col - (Real)(cols - 1) * 0.5f ) * spacing;
+						pos.y = center.y + ( (Real)row - (Real)(rows - 1) * 0.5f ) * spacing;
+						pos.z = TheTerrainLogic ? TheTerrainLogic->getGroundHeight( pos.x, pos.y ) : center.z;
+						Object *obj = TheThingFactory->newObject( tmpl, team );
+						if( obj )
+						{
+							obj->setPosition( &pos );
+							obj->setOrientation( 0.0f );
+						}
+					}
+					break;
+				}
 
 				// a point in hand on the way in, so the general's button lights; purchases then spend none
 				case CHEAT_UNLIMITED_POINTS:
@@ -2995,10 +3124,12 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				for (VecObjectID::const_iterator it = selectedObjects.begin(); it != selectedObjects.end(); ++it)
 				{
 					Object *beacon = findObjectByID(*it);
-					if (beacon)
+					// the selection can hold a civilian's or a neutral thing, whose player has no template and no beacon
+					const PlayerTemplate *beaconOwnerTemplate = beacon ? beacon->getControllingPlayer()->getPlayerTemplate() : NULL;
+					if (beaconOwnerTemplate)
 					{
-						const ThingTemplate *thing = TheThingFactory->findTemplate( beacon->getControllingPlayer()->getPlayerTemplate()->getBeaconTemplate() );
-						if (thing->isEquivalentTo(beacon->getTemplate()))
+						const ThingTemplate *thing = TheThingFactory->findTemplate( beaconOwnerTemplate->getBeaconTemplate() );
+						if (thing && thing->isEquivalentTo(beacon->getTemplate()))
 						{
 							if (beacon->getControllingPlayer() == thisPlayer)
 							{
@@ -3072,11 +3203,22 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		// --------------------------------------------------------------------------------------------
 		case GameMessage::MSG_SELF_DESTRUCT:
 		{
-			// Direct Strike: his units die with him, his team's buildings go to a teammate (LaneWarStats.h)
-			const Bool laneWar = TheLaneWarDirector->isActive();
-			if (laneWar)
-				TheLaneWarStats->onPlayerLeft(thisPlayer);
-			thisPlayer->surrender(msg->getArgument(0)->boolean && !laneWar);
+			/* Last seat standing (COOP-MISSIONS.md, CAPTAIN-MODE.md): a seat that quits or forfeits leaves the
+				 side to its mates, and the shared Player gives up only when every seat has gone. */
+			if (fromSeat && thisPlayer->getSeatCount() > 1)
+			{
+				const Int seat = ThePlayerList->getSeatForSlot( msg->getSlot() );
+				const Bool allGone = thisPlayer->markSeatGone( seat );
+				DEBUG_LOG(("Shared side: seat %d (slot %d) left on frame %d%s\n", seat, msg->getSlot(), m_frame,
+					allGone ? ", the last one: the side gives up" : ", its mates play on"));
+				if (!allGone)
+					break;
+			}
+			// Direct Strike: his units die with him, his team's buildings go to a teammate (DirectStrikeStats.h)
+			const Bool directStrike = TheDirectStrikeDirector->isActive();
+			if (directStrike)
+				TheDirectStrikeStats->onPlayerLeft(thisPlayer);
+			thisPlayer->surrender(msg->getArgument(0)->boolean && !directStrike);
 			// There is no reason to do any notification here, it now takes place in the victory conditions.
 			// bonehead.
 			break;
@@ -3193,6 +3335,10 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			if (TheNetwork)
 			{
 				Int slotIndex = -1;
+				// a co-op mission's or a Captain team's seats share one Player and its name: the slot says who sent it
+				if (isSharedSeatGame())
+					slotIndex = msg->getSlot();
+				else
 				for (Int i=0; i<MAX_SLOTS; ++i)
 				{
 					if (thisPlayer->getPlayerType() == PLAYER_HUMAN && TheNetwork->getPlayerName(i) == thisPlayer->getPlayerDisplayName())
@@ -3223,7 +3369,8 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 					//thisPlayer->getPlayerDisplayName().str(), m_frame));
 				// by the frame it was computed on (argument 2): one execution frame can carry several (GameLogic.cpp, MSG_LOGIC_CRC)
 				const UnsignedInt crcFrame = (UnsignedInt)msg->getArgument(2)->integer;
-				m_cachedCRCs[crcFrame][msg->getPlayerIndex()] = newCRC;
+				// by slot when seats are shared, where two slots share the player index (processCommandList)
+				m_cachedCRCs[crcFrame][isSharedSeatGame() ? slotIndex : msg->getPlayerIndex()] = newCRC;
 			}
 			else if (TheRecorder && TheRecorder->getMode() == RECORDERMODETYPE_PLAYBACK)
 			{
@@ -3231,7 +3378,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				//DEBUG_LOG(("Saw CRC of %X from player %d.  Our CRC is %X.  Arg count is %d\n",
 					//newCRC, thisPlayer->getPlayerIndex(), getCRC(), msg->getArgumentCount()));
 
-				TheRecorder->handleCRCMessage(newCRC, thisPlayer->getPlayerIndex(), (msg->getArgument(1)->boolean));
+				TheRecorder->handleCRCMessage(newCRC, thisPlayer->getPlayerIndex(), (msg->getArgument(1)->boolean), msg->getSlot());
 			}
 			break;
 
@@ -3240,7 +3387,8 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		//---------------------------------------------------------------------------------------------
 		case GameMessage::MSG_PURCHASE_SCIENCE:
 		{
-			ScienceType science = (ScienceType)msg->getArgument( 0 )->integer;
+			// the store's place, not the ScienceType: that is a NameKey, numbered per process
+			ScienceType science = TheScienceStore->getScienceFromMessageID( msg->getArgument( 0 )->integer );
 
 			// sanity
 			if( science == SCIENCE_INVALID )

@@ -94,8 +94,9 @@ Bool OnlineGetCounts( Int &players, Int &games, Int &queue );
 Bool OnlineGetServerInfo( AsciiString &name, AsciiString &city, Int &pingMs );
 /* The code of the last login the server refused (auth.fail: badlogin, throttled, expired...), and its
 	 retry in seconds, 0 when it gave none.  Empty when the last login never reached a refusal (the
-	 connection failed), and cleared by the next login.  `file` gets the install file a "files" refusal names. */
-AsciiString OnlineGetLoginFailure( Int *retrySeconds, AsciiString *file = NULL, AsciiString *until = NULL );
+	 connection failed), and cleared by the next login.  `file` gets the install file a "files" refusal names,
+	 `until` a maintenance or ban end as UTC text, `reason` a ban's reason. */
+AsciiString OnlineGetLoginFailure( Int *retrySeconds, AsciiString *file = NULL, AsciiString *until = NULL, AsciiString *reason = NULL );
 
 /* The server's notice (notice{kind,en,tr,until}, after the welcome and whenever it changes), shown as a
 	 banner across the top of every screen.  en and tr are UTF-8 and until is as the server wrote it, usually
@@ -191,10 +192,6 @@ struct OnlineReport
 	OnlineReport();
 };
 Bool OnlineSendReport( const OnlineReport &report );	///< TRUE when it went out, FALSE for no match or one already reported
-/* The Quick Match the last game.start named was called off before it loaded (WOLQuickMatchMenu's map
-	 check): qm.abort, which the server takes as leaving inside its grace, a no contest. Nothing for no
-	 match or one already reported; an older server answers an error that is only logged. */
-void OnlineCallOffQuickMatch( const char *reason );
 
 /* Only a Quick Match's replay goes up: the server keeps no other.  An internet game's recording calls
 	 OnlineClaimQuickMatch as it starts and gets the qm.matched id waiting for a recording, or empty for a
@@ -224,9 +221,12 @@ Bool OnlineIsSendingResults( void );
 struct OnlinePlayerInfo
 {
 	Int ping;
-	Bool hasRating;
-	Int rating;								///< exactRating rounded, for the screens that still print %d
-	Real exactRating;					///< the site's rating, two decimals (an older server sends it whole)
+	Bool hasRating;						///< a rating or an Elo arrived
+	Int rating;								///< shown() rounded, for the screens that print %d
+	Real exactRating;					///< the site's old-scale rating, two decimals (an older server sends it whole)
+	Bool hasElo;							///< the server sent the ladder's Elo beside the rating; an older one does not
+	Real elo;									///< the ladder's Elo, whole
+	Real shown( void ) const { return hasElo ? elo : exactRating; }	///< the figure the screens show
 	AsciiString tier;					///< the site's tier key ("major"); OnlineTierName says it in words
 	Int games;
 	Int wins;
@@ -238,24 +238,45 @@ struct OnlinePlayerInfo
 	Real aiRating;						///< the Bot ELO, the rating against the AI (aiElo, or an older server's aiRating mapped onto Elo)
 	Int aiGames;
 	Int aiWins;
+	AsciiString badges;				///< the zerohour.gg badges, "s3 h t" (OnlineParseBadges), empty for none
+	char platform;						///< the platform letter his client told the server (NetPlatform.h), 0 for none
 	UnsignedInt serial;				///< moves on whenever this player's numbers change: redraw on it, not on everyone's
 
 	OnlinePlayerInfo();
 };
+
+/* The badges a player shows on zerohour.gg, read from the server's "a s3 h t": admin, a supporter grade 1-6 (0 for
+	 none), Bug Hunter, Special Thanks.  Client drawing only: never in game logic, a replay or the CRC.  A token
+	 this build does not know is skipped. */
+struct OnlineBadges
+{
+	Bool admin;
+	Int supporter;
+	Bool hunter;
+	Bool thanks;
+	Int count( void ) const { return ( admin ? 1 : 0 ) + ( supporter > 0 ? 1 : 0 ) + ( hunter ? 1 : 0 ) + ( thanks ? 1 : 0 ); }
+	OnlineBadges() : admin( FALSE ), supporter( 0 ), hunter( FALSE ), thanks( FALSE ) {}
+};
+OnlineBadges OnlineParseBadges( const AsciiString &badges );
+OnlineBadges OnlineBadgesOf( const AsciiString &nick );		///< the nick's card's badges, none while offline or unheard
+char OnlinePlatformOf( const AsciiString &nick );		///< the nick's card's platform letter (NetPlatform.h), 0 while offline, unheard or from an older server
 Bool OnlineGetPlayerInfo( const AsciiString &nick, OnlinePlayerInfo &out );		///< FALSE: nothing heard about the nick (any case)
 void OnlineRequestStats( const AsciiString &nick );		///< stats{nick}; the answer lands in OnlineGetPlayerInfo
 UnsignedInt OnlinePlayerInfoSerial( void );						///< moves on whenever a player's numbers change
 UnicodeString OnlineTierName( const AsciiString &tier );		///< GUI:OnlineTier_<key>, or the key itself
-UnicodeString OnlineRatingText( const OnlinePlayerInfo &info );	///< "Major, rating 21", "Rating 21", "Major", or empty
+UnicodeString OnlineRatingText( const OnlinePlayerInfo &info );	///< "Major, ELO 1213", "ELO 1213" (or an older server's "rating 21"), "Major", or empty
 
 /* The ladder, 20 rows a page: OnlineRequestLadder(offset) asks, OnlineGetLadder reads the last answer. */
 struct OnlineLadderRow
 {
 	Int rank;									///< 0 when the server sent none
 	AsciiString nick;
-	Bool hasRating;
-	Int rating;								///< exactRating rounded, for the screens that still print %d
-	Real exactRating;					///< two decimals
+	Bool hasRating;						///< a rating or an Elo arrived
+	Int rating;								///< shown() rounded, for the screens that print %d
+	Real exactRating;					///< the old scale, two decimals
+	Bool hasElo;							///< the row carried elo
+	Real elo;
+	Real shown( void ) const { return hasElo ? elo : exactRating; }	///< the figure the screens show
 	AsciiString tier;
 	Int wins;
 	Int losses;
@@ -294,6 +315,7 @@ struct OnlineMatchReveal
 	Int revealMs;
 	Bool hasChance;						///< qm.matched carried chance (an older server does not)
 	Real chance;							///< the local player's win chance, 0 to 1
+	Int mapIdx;								///< qm.matched's index into the Quick Match pool, -1 for none
 	/* The match speed, percent of retail: qm.matched's speed (100 from an older server), then qm.speed's.
 		 When the picks differ the slower player is asked (speedAsk, the faster pick) while the faster one waits
 		 (speedWait); speedFinal says qm.speed came, after which the reveal's countdown starts again. */
@@ -351,8 +373,9 @@ struct OnlineHistoryRow
 	Int seconds;							///< the match's length
 	Real change;							///< the player's rating change
 	Int age;									///< seconds ago, when the server answered
+	Bool hasElo;							///< a Quick Match row with opponentElo: opponentRating and change are then Elo
 
-	OnlineHistoryRow() : ai( FALSE ), won( FALSE ), opponentRating( 0.0f ), seconds( 0 ), change( 0.0f ), age( 0 ) {}
+	OnlineHistoryRow() : ai( FALSE ), won( FALSE ), opponentRating( 0.0f ), seconds( 0 ), change( 0.0f ), age( 0 ), hasElo( FALSE ) {}
 };
 struct OnlineHistoryArmy
 {
@@ -468,8 +491,10 @@ OnlineRejoinState OnlineGetRejoin( RejoinInfo &out, AsciiString &refusal );
 void OnlineStartRejoin( const RejoinInfo &info );
 
 /* The server's verdict on the match the last game.start or qm.matched named: rated (delta, rating, or
-	 before and after, which give the same two) or unrated (reason).  FALSE until it arrives. */
-Bool OnlineGetMatchResult( Bool &rated, Real &delta, Real &rating, AsciiString &reason );
+	 before and after, which give the same two) or unrated (reason).  FALSE until it arrives.  With elo
+	 given, a verdict that carries eloAfter (a server with Elo) gives eloDelta and eloAfter instead and sets
+	 it TRUE; one without leaves the old scale's and sets it FALSE. */
+Bool OnlineGetMatchResult( Bool &rated, Real &delta, Real &rating, AsciiString &reason, Bool *elo = NULL );
 
 /* Play vs AI, a 1v1 skirmish the server rates on Elo (the card's aiRating, its aiElo).  Every AI figure
 	 here is an Elo: the bot's is ai.ready's botElo, the verdict's eloBefore and eloAfter; from a server
@@ -493,7 +518,7 @@ enum OnlineAIMatchState
 	ONLINE_AI_READY,
 	ONLINE_AI_REFUSED,
 };
-enum { ONLINE_AI_TICK_SECONDS = 30 };
+enum { ONLINE_AI_TICK_SECONDS = 30, ONLINE_TEAM_SEATS = 4 };	///< ONLINE_TEAM_SEATS: the humans of a 4v4
 struct OnlineAIMatch
 {
 	AsciiString match;
@@ -502,9 +527,46 @@ struct OnlineAIMatch
 	Int seed;
 	Int speed;						///< the speed ai.ready echoed, 100 from an older server
 	AsciiString reason;		///< REFUSED only
+	/// Team vs AI: humans > 1, every human seat's nick, relay address and army (a player template name or
+	/// Random) in the server's order, all on one team, and bots seats after them on the other at aiRating
+	Int humans, bots;
+	AsciiString nick[ ONLINE_TEAM_SEATS ];
+	UnsignedInt vip[ ONLINE_TEAM_SEATS ];
+	AsciiString army[ ONLINE_TEAM_SEATS ];
 };
 void OnlineRequestAIMatch( const AsciiString &army, Int speed = 100 );
+/* READY or REFUSED is handed out once.  A Team vs AI match's READY comes to every member of the party, the
+	 one who pressed Play and the others alike, so the hub reads it whether it asked or not. */
 OnlineAIMatchState OnlineGetAIMatch( OnlineAIMatch &out );
+Bool OnlineIsTeamAIMatchReady( void );		///< a team match's ai.ready waits: the hub of a member who did not press Play takes it too
+/* Team vs AI (TEAM-VS-AI.md).  A party is made by OnlineInviteFriend from outside a room (an invite of mode
+	 teamai and game 0, answered by OnlineAnswerInvite as any), and lasts while two members are signed in.
+	 OnlineGetParty gives its members, the leader first (empty out of one), and a serial as OnlineGetFriends'.
+	 While in one, Play vs AI (OnlineRequestAIMatch) starts the party against as many bots: the server asks
+	 every other member's hub first, which OnlineTakeTeamAsk reads once and OnlineAnswerTeamAsk answers with
+	 the army that seat plays.  OnlineStartTeamAIMatch builds and launches the network match of a READY with
+	 humans > 1; FALSE, with nothing started, when the map is not in this game. */
+struct OnlinePartyMember
+{
+	Int id;
+	AsciiString nick;
+};
+Bool OnlineTeamAIAvailable( void );
+/* The match is a team's from a team ai.ready, until OnlineEndTeamAIMatch: the score screen sends no report for
+	 a match with computer seats (EA's rule), so GameClient's updateOnline sends a leaver's itself. */
+Bool OnlineIsTeamAIMatch( void );
+void OnlineEndTeamAIMatch( void );
+UnsignedInt OnlineGetParty( std::vector<OnlinePartyMember> &out );
+void OnlineLeaveParty( void );
+Bool OnlineTakeTeamAsk( AsciiString &match, AsciiString &fromNick );
+void OnlineAnswerTeamAsk( const AsciiString &match, const AsciiString &army );
+Bool OnlineStartTeamAIMatch( const OnlineAIMatch &ai );
+/* The Team vs AI queue: ai.team.queue{size 2..4, army, exe, ini, speed} queues us, our whole party with us,
+	 for a team of size humans the server builds by team-AI Elo; its match's READY comes to the hub as a party's
+	 does.  OnlineGetTeamAIQueue is the size we wait for, 0 out of the queue (ai.team.queued{size}). */
+void OnlineQueueTeamAI( Int size, const AsciiString &army, Int speed );
+void OnlineLeaveTeamAIQueue( void );
+Int OnlineGetTeamAIQueue( void );
 Bool OnlineIsAIMatchLive( void );
 void OnlineDropAIMatch( void );
 void OnlineSendAITick( Int frame );
@@ -538,11 +600,95 @@ Bool OnlineGetAIVerdict( OnlineAIVerdict &out );		///< FALSE before the first th
 	 kept after the match ends; empty before one this sign-in.  The score screen shows a verdict only when
 	 its match equals this. */
 AsciiString OnlineGetLastAIMatchId( void );
+/* The server's id of the internet match this client plays or comes back to (game.start, qm.matched,
+	 match.rejoin.ok), empty for none.  A seat's rejoin checkpoints are filed under it, so the copy that
+	 comes back finds them before any replay names the match. */
+AsciiString OnlineCurrentMatchId( void );
 
-/* The mode the custom lobby's Host button was answered with (AskGameMode): TRUE for Direct Strike.  It
-	 goes out in game.host, the host popup leaves Limit Armies out under it, and the staging room the host
-	 opens stands on a lane map from the start.  A joiner reads the mode off the host's map instead
-	 (IsDirectStrikeMap), and every game.opts the host sends names the mode and seed that map carries. */
-extern Bool OnlineHostDirectStrike;
+/* Co-op missions (COOP-MISSIONS.md), on a server whose welcome said coop:1.  A track is a campaign's or a
+	 Challenge general's lower-case campaign name ("usa", "gen_china", "challenge_3"); its count is the missions
+	 won in order, so mission index n is open while n <= count.  OnlineRequestMissions sends missions.get;
+	 OnlineGetMissionsDone reads what the server last said (0 for a track it never named) and returns a serial
+	 that moves on with each answer.  OnlineReportMissionWon sends mission.done{track, index + 1}; the server
+	 keeps the larger.  A mission the hub starts alone is live (OnlineSetMissionLive) until the hub opens again:
+	 its win goes up from the score screen. */
+Bool OnlineCoopAvailable( void );
+/// the server's welcome said koth:1, so a King of the Hill or Deathmatch room may be hosted on it
+Bool OnlineKothAvailable( void );
+void OnlineRequestMissions( void );
+UnsignedInt OnlineGetMissionsDone( const AsciiString &track, Int &done );
+void OnlineReportMissionWon( const AsciiString &campaign, Int index );
+/// the server's own answer (missions{} or mission{}) says the campaign's track has done or more stored: what its
+/// co-op gate will read, where OnlineGetMissionsDone already counts our report in flight
+Bool OnlineMissionStored( const AsciiString &campaign, Int done );
+void OnlineSetMissionLive( Bool live );
+Bool OnlineIsMissionLive( void );
+
+/* The mode the custom lobby's Host button was answered with is TheHostGameMode (GUIUtil.h).  It goes out
+	 in game.host, the host popup leaves Limit Armies out under Direct Strike, and the staging room the host
+	 opens stands on that mode's map from the start.  A joiner reads the mode off the host's map instead
+	 (IsDirectStrikeMap, IsApocalypseMap), and every game.opts the host sends names the mode and seed that
+	 map carries ("classic", "directstrike" or "apocalypse"), for the server's records and room list only. */
+
+/* Friends and invites.  The hello says friends:1; a server that echoes it in the welcome has them.  Against
+	 any other server OnlineFriendsAvailable is FALSE, every call below sends nothing, the lists stay empty
+	 and the buddy queue answers nothing beyond the login and private messages, as before friends.
+	 EA's buddy queue is served too: ADDBUDDY (by profile id), DELBUDDY, OKADD and DENYADD become friend
+	 lines, an accepted friend's presence arrives as BUDDYRESPONSE_STATUS (offline GP_OFFLINE "Offline",
+	 online GP_ONLINE "Online", lobby GP_CHATTING "Chatting", room GP_STAGING "Staging" with the room's name
+	 as location, match GP_PLAYING "Playing") and a request to us as BUDDYRESPONSE_REQUEST.  A removal and an
+	 invite reach only the calls below.  SETSTATUS sends nothing: the server works presence out itself. */
+Bool OnlineFriendsAvailable( void );
+enum OnlineFriendStatus { ONLINE_FRIEND_ACCEPTED, ONLINE_FRIEND_PENDING_IN, ONLINE_FRIEND_PENDING_OUT, ONLINE_FRIEND_BLOCKED };
+enum OnlinePresence { ONLINE_PRESENCE_OFFLINE, ONLINE_PRESENCE_ONLINE, ONLINE_PRESENCE_LOBBY, ONLINE_PRESENCE_ROOM, ONLINE_PRESENCE_MATCH };
+struct OnlineFriend
+{
+	Int id;
+	AsciiString nick;
+	OnlineFriendStatus status;
+	OnlinePresence presence;	///< offline for anything but an accepted friend
+	Int game;									///< in a room: its game id, else 0
+	UnicodeString roomName;
+	Bool joinable;						///< the room has a free seat and has not started
+	Bool locked;							///< the room has a password (an invite waives it)
+	char platform;						///< a signed-in friend's platform letter (NetPlatform.h), 0 for none
+};
+/* Every row, accepted friends first, then requests to us, ours out, blocked; by nick inside each.  Returns
+	 a serial that moves on with every change (0 before any list this sign-in). */
+UnsignedInt OnlineGetFriends( std::vector<OnlineFriend> &out );
+Int OnlineCountFriendsOnline( void );						///< accepted friends not offline: the FRIENDS key's number
+void OnlineRequestFriends( void );							///< friends.get (the sign-in already brings the list)
+void OnlineAddFriend( const AsciiString &nick );	///< friend.add; a request back to one waiting from them accepts it
+void OnlineAnswerFriend( Int id, Bool ok );			///< friend.answer to a request to us
+void OnlineRemoveFriend( Int id );							///< friend.remove: a friend, a request either way, or our block
+void OnlineBlockPlayer( Int id );								///< friend.block, listed or not
+/* An invite to a custom room, live for ONLINE_INVITE_MS from its arrival unless the room fills, starts or
+	 goes first (invite.gone). */
+struct OnlineInvite
+{
+	Int from;
+	AsciiString nick;
+	Int game;
+	UnicodeString roomName;
+	AsciiString mode;					///< classic, directstrike or apocalypse
+	AsciiString map;
+	Int msLeft;
+};
+UnsignedInt OnlineGetInvites( std::vector<OnlineInvite> &out );	///< oldest first; a serial as OnlineGetFriends'
+void OnlineInviteToParty( const AsciiString &nick );	///< invite{nick} into our Team vs AI party, friend or not; outside a room only
+/// the welcome said partyNick:1: OnlineInviteToParty reaches anyone; an older server takes a friend's invite{to} only
+Bool OnlineInviteByNickAvailable( void );
+/// the serial of the last refused friend or invite request (moves on with each, whoever takes it) and its for
+UnsignedInt OnlinePeekFriendError( AsciiString &forWhat );
+void OnlineInviteFriend( Int to );					///< invite{to,game} from the staging room we sit in, invite{to} into our Team vs AI party outside one
+void OnlineInviteCoopMate( void );					///< invite{mate,game}: the partner of our last co-op mission into the room we sit in
+/* Answers an invite and forgets it.  ok joins that room as a game.join does, the password waived: the
+	 answers are game.join's (PEERRESPONSE_JOINSTAGINGROOM, a refusal as its failure), so the screen that
+	 accepts leaves its own room first, as before any join.  An invite already gone answers invite.gone. */
+void OnlineAnswerInvite( Int from, Int game, Bool ok );
+/* The last refused friend or invite request, once: forWhat friend.add, friend.answer, friend.remove,
+	 friend.block, invite, invite.answer or friends.get, code the server's (not_found, already, full, rate,
+	 throttled, blocked as not_found, offline, inmatch, nogame, unavailable). */
+Bool OnlineTakeFriendError( AsciiString &forWhat, AsciiString &code );
 
 #endif // _ONLINE_QUEUES_H_

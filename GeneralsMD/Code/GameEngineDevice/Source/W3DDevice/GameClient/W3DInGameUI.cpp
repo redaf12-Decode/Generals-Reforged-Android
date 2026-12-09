@@ -46,14 +46,15 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/GhostObject.h"
-#include "GameLogic/LaneWarDirector.h"
+#include "GameLogic/DirectStrikeDirector.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/DozerAIUpdate.h"
+#include "GameClient/AllyViews.h"
 #include "GameClient/CinemaDirector.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameNetwork/NetworkDefs.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GlobalLanguage.h"
@@ -65,9 +66,13 @@
 #include "GameClient/Image.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/ObserverCamera.h"
+#include "GameClient/DirectStrikeHud.h"
+#include "GameClient/TouchControls.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGUICallbacks.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
+#include "W3DDevice/GameClient/W3DGroundMarkers.h"
+#include "W3DDevice/GameClient/W3DRallyMarkers.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DView.h"
@@ -299,6 +304,11 @@ void DebugHintObject::Render(RenderInfoClass & rinfo)
 // DEFINITIONS
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
+/// one name plate an ally, built the first time it is drawn and kept: laying out the same string
+/// every frame for every ally is work nobody sees
+static DisplayString *s_allyNamePlates[ MAX_SLOTS ];
+static void drawAllyCursorNames( void );
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 W3DInGameUI::W3DInGameUI()
@@ -325,6 +335,13 @@ W3DInGameUI::~W3DInGameUI()
 {
 	REF_PTR_RELEASE( m_buildingPlacementAnchor );
 	REF_PTR_RELEASE( m_buildingPlacementArrow );
+
+	for( Int i = 0; i < MAX_SLOTS; i++ )
+		if( s_allyNamePlates[ i ] )
+		{
+			TheDisplayStringManager->freeDisplayString( s_allyNamePlates[ i ] );
+			s_allyNamePlates[ i ] = NULL;
+		}
 
 	for( Int i = 0; i < MAX_MOVE_HINTS; i++ )
 	{
@@ -433,6 +450,8 @@ void W3DInGameUI::reset( void )
 	m_hudOverlayDraw.clear();
 	m_guardMarkersFrame = ~0u;
 	m_guardMarkerTops.clear();
+	W3DGroundMarkers_reset();
+	W3DRallyMarkers_reset();
 
 }  // end reset
 
@@ -454,6 +473,7 @@ void W3DInGameUI::recordDraw( void )
 	m_orderRingColors.clear();
 	m_orderRingBornMs.clear();
 	m_orderMarkers.clear();
+	W3DGroundMarkers_clearDraw();		// nothing of the last picture's, under -cinema included
 	takeMoveHintTransforms();
 	if( CinemaDirector_hidesHud() )
 		return;
@@ -469,6 +489,7 @@ void W3DInGameUI::recordDraw( void )
 	preDraw();
 	takeBuildGrid();	// after preDraw, which puts the ghost where the patch is centred
 	takeOrderRings();	// after preDraw, which places them (updateOrderHints)
+	W3DGroundMarkers_take( this );	// after preDraw, which puts the aimed cursor's point (handleRadiusCursor)
 
 	// draw the formation line if one is being dragged out
 	if( m_isFormationDragging )
@@ -492,6 +513,7 @@ void W3DInGameUI::recordDraw( void )
 	TheDisplay->endRecording();
 	TheDisplay->beginRecording( &m_hudOverlayDraw );
 	drawHudOverlay();
+	TouchControls_draw();		// over the command bar's windows too: a thumb's key may not hide under a panel
 	TheDisplay->endRecording();
 }
 
@@ -563,6 +585,9 @@ void W3DInGameUI::draw( void )
 		}  // end for view
 
 	}  // end if
+
+	// each ally's name across the pool of their colour the terrain pass laid under their cursor
+	drawAllyCursorNames();
 
 	// repaint all our windows
 
@@ -1064,7 +1089,7 @@ static void buildGridSampleHeight( const Coord3D *at, void *userData )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The slot grid of every Lane War build plot (LaneWarDirector), painted on the ground in the
+/** The slot grid of every Direct Strike build plot (DirectStrikeDirector), painted on the ground in the
 	* terrain pass like the build grid, so a unit standing in a slot stands on top of it.  The plot wears
 	* the island's own ground, so the lines take the lane map theme's colour (LaneGridColours), pale on
 	* dark ground and a deep shade on light, and the plot's outline is stronger than the lines between
@@ -1073,10 +1098,10 @@ static void buildGridSampleHeight( const Coord3D *at, void *userData )
 //-------------------------------------------------------------------------------------------------
 void W3DInGameUI::drawLanePlotGrids( Bool shadeByShroud )
 {
-	if( TheLaneWarDirector == NULL || !TheLaneWarDirector->isActive() || TheTerrainLogic == NULL )
+	if( TheDirectStrikeDirector == NULL || !TheDirectStrikeDirector->isActive() || TheTerrainLogic == NULL )
 		return;
 
-	const Real SLOT = (Real)LANEWAR_SLOT_SIZE;
+	const Real SLOT = (Real)DIRECTSTRIKE_SLOT_SIZE;
 	const Real LINE_HALF_WIDTH = 0.6f, EDGE_HALF_WIDTH = 1.2f;
 	const Real LIFT = 0.35f;	// as the build grid's
 
@@ -1097,11 +1122,11 @@ void W3DInGameUI::drawLanePlotGrids( Bool shadeByShroud )
 	// depth tested and shaded by the shroud as the build grid is, so a hill or a deck covers it
 	setGroundOverlayState( GRID_PULL, shadeByShroud );
 	GroundOverlayQuads &quads = theGroundOverlayQuads;
-	for( Int r = 0; r < LANEWAR_TEAMS * LANEWAR_SEATS; ++r )
+	for( Int r = 0; r < DIRECTSTRIKE_TEAMS * DIRECTSTRIKE_SEATS; ++r )
 	{
 		{
 			Coord2D lo, hi;
-			if( !TheLaneWarDirector->getPlotBounds( r / LANEWAR_SEATS, r % LANEWAR_SEATS, &lo, &hi ) )
+			if( !TheDirectStrikeDirector->getPlotBounds( r / DIRECTSTRIKE_SEATS, r % DIRECTSTRIKE_SEATS, &lo, &hi ) )
 				continue;
 			// lines every slot from the low corner; the director counts from the front left, which gives
 			// the same lines while a plot is whole slots a side, as every generated one is
@@ -1139,6 +1164,28 @@ void W3DInGameUI::drawLanePlotGrids( Bool shadeByShroud )
 			}
 		}
 	}
+
+	// the block the armed card or the carried unit would take, washed green where it may go and red
+	// where it may not, in quads of half a slot so the wash follows the ground as the lines do
+	Coord2D at;
+	Real half;
+	Bool legal;
+	if( DirectStrikeHud_heldFootprint( &at, &half, &legal ) )
+	{
+		const Real WASH_ALPHA = 0x50;
+		const UnsignedInt c = overlayColor( legal ? 0x003CBA48 : 0x00F03C2D, WASH_ALPHA );	// DirectStrikeTheme's green, DirectStrikeHud's red
+		const Real step = 0.5f * SLOT;
+		const Int n = max( 1, REAL_TO_INT_FLOOR( 2.0f * half / step + 0.5f ) );
+		for( Int j = 0; j < n; ++j )
+			for( Int i = 0; i < n; ++i )
+			{
+				const Real x0 = at.x - half + i * step, x1 = x0 + step;
+				const Real y0 = at.y - half + j * step, y1 = y0 + step;
+				quads.add( Vector3( x0, y0, overlayGround( x0, y0 ) + LIFT ), Vector3( x1, y0, overlayGround( x1, y0 ) + LIFT ),
+									 Vector3( x1, y1, overlayGround( x1, y1 ) + LIFT ), Vector3( x0, y1, overlayGround( x0, y1 ) + LIFT ),
+									 c, c, c, c );
+			}
+	}
 	quads.flush();
 
 }  // end drawLanePlotGrids
@@ -1148,8 +1195,8 @@ void W3DInGameUI::drawLanePlotGrids( Bool shadeByShroud )
 	* point.  Red is something standing there.  The pathfinder marks every structure the moment it is
 	* placed, the enemy's in the shroud included, so its cells alone drew enemy foundations into the
 	* dark: a cell held by something the local player has no picture of stays clear here, and so does
-	* rubble under the shroud, while a building he still sees standing in the fog after it died is
-	* washed from its ghost.  Striped is the ground itself, the map's own and always shown: water,
+	* rubble under the shroud.  A ghost is never washed: an enemy building out of his sight shows
+	* nothing here, standing or dead.  Striped is the ground itself, the map's own and always shown: water,
 	* cliffs, plain impassable, the band along the map's edge, and the ghost's own footprint when it is
 	* too steep as a whole or sits on a bridge.  Nothing here is written anywhere; every query is one
 	* the ghost's own legality check already makes on this side. */
@@ -1212,33 +1259,6 @@ void W3DInGameUI::takeBuildGrid( void )
 				wash = BUILD_CELL_GROUND;		// water, cliff, plain impassable
 
 			m_buildGridBlocked[ iy ][ ix ] = ( wash == BUILD_CELL_GROUND && !groundRules ) ? BUILD_CELL_CLEAR : wash;
-		}
-	}
-
-	// A building that died in his fog still stands there for him, drawn from its ghost, but the
-	// pathfinder let go of its cells the moment it died: wash the footprint the ghost remembers, or
-	// bare ground under the ghost tells him it is gone.
-	enum { MAX_GHOSTS = 16 };
-	const GhostObject *ghosts[ MAX_GHOSTS ];
-	const Int ghostCount = BuildAssistant_findDeadGhostsInFog( center, BUILD_GRID_RADIUS * PATHFIND_CELL_SIZE_F,
-																														 ghosts, MAX_GHOSTS );
-	for( Int g = 0; g < ghostCount; ++g )
-	{
-		const Coord3D *at = ghosts[ g ]->getParentPosition();
-		const Real reach = ghosts[ g ]->getGeometryMajorRadius() + ghosts[ g ]->getGeometryMinorRadius() +
-											 PATHFIND_CELL_SIZE_F;	// a round one reaches four tenths of a cell past its radius
-		const Int loX = max( 0, REAL_TO_INT_FLOOR( (at->x - reach) / PATHFIND_CELL_SIZE_F ) - m_buildGridCellX );
-		const Int loY = max( 0, REAL_TO_INT_FLOOR( (at->y - reach) / PATHFIND_CELL_SIZE_F ) - m_buildGridCellY );
-		const Int hiX = min( BUILD_GRID_CELLS - 1, REAL_TO_INT_FLOOR( (at->x + reach) / PATHFIND_CELL_SIZE_F ) - m_buildGridCellX );
-		const Int hiY = min( BUILD_GRID_CELLS - 1, REAL_TO_INT_FLOOR( (at->y + reach) / PATHFIND_CELL_SIZE_F ) - m_buildGridCellY );
-
-		for( Int iy = loY; iy <= hiY; ++iy )
-		{
-			for( Int ix = loX; ix <= hiX; ++ix )
-			{
-				if( BuildAssistant_ghostCoversCell( ghosts[ g ], m_buildGridCellX + ix, m_buildGridCellY + iy ) )
-					m_buildGridBlocked[ iy ][ ix ] = BUILD_CELL_OBJECT;
-			}
 		}
 	}
 
@@ -1356,6 +1376,121 @@ void W3DInGameUI::drawAttackCircleFill( Bool shadeByShroud )
 
 }  // end drawAttackCircleFill
 
+//-------------------------------------------------------------------------------------------------
+/** A pool of an ally's own colour on the ground under their cursor (AllyViews.h), rings whose alpha
+	* falls to nothing at the rim, drawn in the terrain pass beside the attack circle's wash so units
+	* and buildings stand on top of it and it reads as light on the map.  Faint on purpose: seven of
+	* these at full strength would be seven holes in the map.  The September look of source 30d66ffb6,
+	* fed now from NETCOMMANDTYPE_ALLYVIEW.  Reads only AllyViews' copies and the drawn ground. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI_drawAllyCursorPools( Bool /*shadeByShroud*/ )
+{
+	if( !TheGlobalData->m_showAllyViews )
+		return;
+
+	enum { POOL_SEGMENTS = 20, POOL_RINGS = 5 };
+	const Real POOL_RADIUS = 55.0f;		// about three tanks across, so it reads at the zoom people play at
+	const Real POOL_LIFT = 0.35f;			// the attack circle wash's hair off the dirt
+	const Real POOL_CENTRE_ALPHA = 0x78;
+
+	Bool stateSet = FALSE;
+	for( Int slot = 0; slot < MAX_SLOTS; ++slot )
+	{
+		const AllyViewForDraw &view = AllyViews_forDraw( slot );
+		if( !view.drawn || !view.hasCursor || view.fade <= 0.0f )
+			continue;
+
+		const Coord3D &centre = view.pool;
+		const UnsignedInt rgb = (UnsignedInt)view.color & 0x00FFFFFF;
+
+		Vector3 ring[ POOL_RINGS + 1 ][ POOL_SEGMENTS + 1 ];
+		Int r, s;
+		for( r = 0; r <= POOL_RINGS; ++r )
+		{
+			const Real ringRadius = POOL_RADIUS * (Real)r / (Real)POOL_RINGS;
+			for( s = 0; s <= POOL_SEGMENTS; ++s )
+			{
+				const Real angle = 2.0f * PI * (Real)s / (Real)POOL_SEGMENTS;
+				const Real x = centre.x + ringRadius * (Real)cos( angle );
+				const Real y = centre.y + ringRadius * (Real)sin( angle );
+				ring[ r ][ s ].Set( x, y, overlayGround( x, y ) + POOL_LIFT );
+			}
+		}
+
+		// strongest under the pointer and gone at the rim; the falloff holds through the middle and then
+		// drops, which is what a pool of light looks like, where a straight ramp reads as a flat disc
+		UnsignedInt ringColor[ POOL_RINGS + 1 ];
+		for( r = 0; r <= POOL_RINGS; ++r )
+		{
+			const Real remaining = 1.0f - (Real)r / (Real)POOL_RINGS;
+			ringColor[ r ] = overlayColor( rgb, POOL_CENTRE_ALPHA * view.fade * remaining * remaining * ( 3.0f - 2.0f * remaining ) );
+		}
+
+		// never shaded by the shroud: it is the ally's word on where to look, like the name over it, and
+		// an ally points at ground this player has not scouted as often as at ground he has
+		if( !stateSet )
+		{
+			setGroundOverlayState( 0.0f, FALSE );
+			stateSet = TRUE;
+		}
+
+		GroundOverlayQuads &quads = theGroundOverlayQuads;
+		// the innermost band is a fan round the centre, two segments to a quad (drawAttackCircleFill)
+		for( s = 0; s < POOL_SEGMENTS; s += 2 )
+			quads.add( ring[ 0 ][ 0 ], ring[ 1 ][ s ], ring[ 1 ][ s + 1 ], ring[ 1 ][ s + 2 ],
+								 ringColor[ 0 ], ringColor[ 1 ], ringColor[ 1 ], ringColor[ 1 ] );
+		for( r = 1; r < POOL_RINGS; ++r )
+			for( s = 0; s < POOL_SEGMENTS; ++s )
+				quads.add( ring[ r ][ s ], ring[ r + 1 ][ s ], ring[ r + 1 ][ s + 1 ], ring[ r ][ s + 1 ],
+									 ringColor[ r ], ringColor[ r + 1 ], ringColor[ r + 1 ], ringColor[ r ] );
+	}
+
+	if( stateSet )
+		theGroundOverlayQuads.flush();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Each ally's name, bold in their colour, across the middle of their pool.  No second pointer: an
+	* arrow on the screen is read as your own for the half second it takes to notice it is not, and
+	* the name is the part that says whose it is. */
+//-------------------------------------------------------------------------------------------------
+static void drawAllyCursorNames( void )
+{
+	if( !TheGlobalData->m_showAllyViews )
+		return;
+
+	const Int NAME_POINT_SIZE = 10;
+	for( Int slot = 0; slot < MAX_SLOTS; ++slot )
+	{
+		const AllyViewForDraw &view = AllyViews_forDraw( slot );
+		if( !view.drawn || !view.hasCursor || view.fade <= 0.0f )
+			continue;
+
+		// a spot off the side of the screen still has a usable pixel; only one behind the camera has not
+		ICoord2D screen;
+		if( TheTacticalView->worldToScreenTriReturn( &view.pool, &screen ) == View::WTS_INVALID )
+			continue;
+
+		if( s_allyNamePlates[ slot ] == NULL )
+		{
+			s_allyNamePlates[ slot ] = TheDisplayStringManager->newDisplayString();
+			s_allyNamePlates[ slot ]->setFont( TheWindowManager->winFindFont( AsciiString( "Arial" ),
+				TheGlobalLanguageData->adjustFontSize( NAME_POINT_SIZE ), TRUE ) );
+		}
+		DisplayString *plate = s_allyNamePlates[ slot ];
+		// compared first: setText with the same text keeps its texture, and a renamed player gets a new one
+		if( plate->getText().compare( AllyViews_name( slot ) ) != 0 )
+			plate->setText( AllyViews_name( slot ) );
+
+		const UnsignedInt alpha = (UnsignedInt)REAL_TO_INT( 255.0f * view.fade );
+		const Color tint = (Color)( ( (UnsignedInt)view.color & 0x00FFFFFF ) | ( alpha << 24 ) );
+		const Color dropColor = GameMakeColor( 0, 0, 0, (UnsignedByte)alpha );
+		Int nameWidth = 0, nameHeight = 0;
+		plate->getSize( &nameWidth, &nameHeight );
+		plate->draw( screen.x - nameWidth / 2, screen.y - nameHeight / 2, tint, dropColor );
+	}
+}
+
 enum { ORDER_RING_SEGMENTS = 16 };		// a dot a few pixels across
 
 // Every order mark on the ground is its colour on a dark rim, so a green ring still reads on snow
@@ -1371,24 +1506,31 @@ static const Real ORDER_MARK_MAX_ZOOM = 4.5f;			// a mark keeps about its width 
 
 // Each unit's own destination: a dot on its rim, a point and not a circle. Rings the size of the
 // body drew a grid of ghost selection rings over a group's formation and drowned the click marker
-static const Real ORDER_DOT_RADIUS = 1.1f;
+static const Real ORDER_DOT_RADIUS = 1.1f;				// Classic's; the Reforged look's is finer (2026-11-26)
 static const Real ORDER_DOT_RIM = 0.4f;
+static const Real ORDER_DOT_RADIUS_FINE = 1.8f;		// W3DWaypointBuffer's WATER_DOT_RADIUS_FINE follows these two
+static const Real ORDER_DOT_RIM_FINE = 0.5f;			// twice the dot (0.9 and 0.35 before, owner 2026-11-27: too small to see), a rim less than twice
 static const Real ORDER_RING_ALPHA = 0xD0;
 
 // the marker where an order lands: a ring closing on the point with four arrowheads on it pointing
 // in, there and gone inside InGameUI::MOVE_MARKER_MS. The loudest mark on the ground: twice the
-// destination dot's width of band, solid colour
-static const Real MARKER_START_RADIUS = 14.0f;
-static const Real MARKER_END_RADIUS = 3.2f;
+// destination dot's width of band, solid colour. Drawn only under the Reforged look, for the orders
+// W3DGroundMarkers has no cursor mark for, and for a move or attack too while scripts hide the marks
+// (W3DGroundMarkers_drawsClickMarker's markersShown); sized to the cursor's mark since 2026-11-26 (14 and 3.2
+// world units at zoom 1 before), W3DWaypointBuffer's WATER_MARKER_* in step.  Twice that since 2026-11-27
+// (owner: too small to see; 9, 2.4, 0.5, 2 and 1 before), the band and rim less than twice (0.75, 0.35)
+static const Real MARKER_START_RADIUS = 18.0f;
+static const Real MARKER_END_RADIUS = 4.8f;
 static const Real MARKER_CLOSE_MS = 320.0f;				// to close on the point, easing in
 static const Real MARKER_IN_MS = 50.0f;
 static const Real MARKER_FADE_MS = 260.0f;				// the last of it
-static const Real MARKER_WIDTH = 0.95f;
-static const Real MARKER_RIM = 0.4f;
-static const Real MARKER_ARROW_GAP = 0.7f;				// between the ring and an arrowhead's tip
-static const Real MARKER_ARROW_ARM = 2.6f;
+static const Real MARKER_WIDTH = 1.2f;
+static const Real MARKER_RIM = 0.5f;
+static const Real MARKER_ARROW_GAP = 1.0f;				// between the ring and an arrowhead's tip
+static const Real MARKER_ARROW_ARM = 4.0f;
 static const Real MARKER_ARROW_SPREAD = 0.62f;		// radians off the spoke, each arm
-static const Real MARKER_DOT_RADIUS = 1.2f;				// on the point once the ring is there
+static const Real MARKER_DOT_RADIUS = 2.0f;				// on the point once the ring is there
+static const Real MARKER_HULL_MARGIN = 3.0f;			// world units an attack's ring rests outside its target (W3DGroundMarkers' TARGET_HULL_MARGIN)
 static const Real MARKER_ALPHA = 0xFF;
 enum { MARKER_SEGMENTS = 32, MARKER_ARROWS = 4, MARKER_DOT_SEGMENTS = 10 };
 
@@ -1404,9 +1546,14 @@ enum { MARKER_SEGMENTS = 32, MARKER_ARROWS = 4, MARKER_DOT_SEGMENTS = 10 };
 void W3DInGameUI::takeOrderRings( void )
 {
 	const UnsignedInt now = Clock_Milliseconds();
-	m_orderMarkScale = MAX( ORDER_MARK_MIN_ZOOM, MIN( ORDER_MARK_MAX_ZOOM, TheTacticalView->getZoom() ) );
-	const Real dot = ORDER_DOT_RADIUS * m_orderMarkScale;
-	const Real rim = ORDER_DOT_RIM * m_orderMarkScale;
+	// under the Reforged look every mark is a fixed size in the world, the one it drew at the closest zoom
+	// (GROUND_MARKS_ZOOM, owner 2026-11-26); Classic's follow the zoom between its bounds.  The depth pull
+	// follows the bounded zoom on both
+	const Bool classic = TheGlobalData->m_classicGraphics;
+	m_orderMarkZoom = MAX( ORDER_MARK_MIN_ZOOM, MIN( ORDER_MARK_MAX_ZOOM, TheTacticalView->getZoom() ) );
+	m_orderMarkScale = classic ? m_orderMarkZoom : GROUND_MARKS_ZOOM;
+	const Real dot = ( classic ? ORDER_DOT_RADIUS : ORDER_DOT_RADIUS_FINE ) * m_orderMarkScale;
+	const Real rim = ( classic ? ORDER_DOT_RIM : ORDER_DOT_RIM_FINE ) * m_orderMarkScale;
 
 	const std::vector<OrderRing>& rings = getOrderRings();
 	for( std::vector<OrderRing>::const_iterator ring = rings.begin(); ring != rings.end(); ++ring )
@@ -1449,11 +1596,16 @@ void W3DInGameUI::takeOrderRings( void )
 		const Real x = hint.pos.x, y = hint.pos.y;
 		if( isOrderMarkOnWater( x, y, NULL ) )
 			continue;		// after the water, on the sorted list (W3DWaypointBuffer::takeWaterMarks)
+		if( W3DGroundMarkers_drawsClickMarker( hint.kind ) )
+			continue;		// a move's or an attack's is the cursor's mark on the ground (W3DGroundMarkers)
 		m_orderMarkers.push_back( OrderMarker() );
 		OrderMarker &mark = m_orderMarkers.back();
 		mark.rgb = orderKindColor( hint.kind );
 		mark.bornMs = hint.bornMs;
 		mark.reach = 0.0f;
+		// an attack on a unit closes outside its bounding circle (InGameUI::markAttackTarget), as the
+		// cursor's triangles do when the scripts have not hidden them
+		mark.endRadius = MAX( MARKER_END_RADIUS * m_orderMarkScale, hint.hull > 0.0f ? hint.hull + MARKER_HULL_MARGIN : 0.0f );
 		const Real ground = overlayGround( x, y );
 		// a point well over the ground is a bridge's deck: flat there
 		const Bool deck = hint.pos.z > ground + 2.0f;
@@ -1463,8 +1615,8 @@ void W3DInGameUI::takeOrderRings( void )
 			// the ring as wide as it is now, its arrowheads and rim outside it (drawOrderRings)
 			const Real close = MIN( 1.0f, (Real)( now - hint.bornMs ) / MARKER_CLOSE_MS );
 			const Real left = 1.0f - close;
-			const Real radius = MARKER_END_RADIUS + ( MARKER_START_RADIUS - MARKER_END_RADIUS ) * left * left * left;
-			mark.reach = ( radius + MARKER_ARROW_GAP + MARKER_WIDTH + MARKER_ARROW_ARM + 2.0f * MARKER_RIM ) * m_orderMarkScale + 1.0f;
+			const Real radius = mark.endRadius + ( MARKER_START_RADIUS - MARKER_END_RADIUS ) * m_orderMarkScale * left * left * left;
+			mark.reach = radius + ( MARKER_ARROW_GAP + MARKER_WIDTH + MARKER_ARROW_ARM + 2.0f * MARKER_RIM ) * m_orderMarkScale + 1.0f;
 			const Real step = 2.0f * mark.reach / (Real)( ORDER_MARKER_GRID - 1 );
 			for( Int gy = 0; gy < ORDER_MARKER_GRID; ++gy )
 				for( Int gx = 0; gx < ORDER_MARKER_GRID; ++gx )
@@ -1504,6 +1656,11 @@ static Real markerGround( const Vector3 &at, Real reach, const Real *heights, In
 //-------------------------------------------------------------------------------------------------
 void W3DInGameUI::drawOrderRings( Bool shadeByShroud )
 {
+	// the Machined Reticle markers first, under the order dots: both terrains call this after their
+	// shroud, so the markers are drawn from here rather than from each of them
+	W3DGroundMarkers_draw( shadeByShroud );
+	W3DRallyMarkers_draw();		// the rally point is the player's own: dimmed by the shroud at the take, never blacked out
+
 	if( m_orderRingColors.empty() && m_orderMarkers.empty() )
 		return;
 	// not in the water's mirror pass: they would lie on the reflection, as the order lines would
@@ -1511,7 +1668,7 @@ void W3DInGameUI::drawOrderRings( Bool shadeByShroud )
 	if( ShaderClass::Is_Backface_Culling_Inverted() )
 		return;
 
-	setGroundOverlayState( ORDER_MARK_PULL * m_orderMarkScale, shadeByShroud );
+	setGroundOverlayState( ORDER_MARK_PULL * m_orderMarkZoom, shadeByShroud );
 
 	// the fade and the marker's closing are worked out here, from this picture's clock: a picture
 	// drawn again beside the tick (phase 4) takes nothing new at the sync point, and anything baked
@@ -1576,7 +1733,7 @@ void W3DInGameUI::drawOrderRings( Bool shadeByShroud )
 			// closing on the point, fast and then slower, and resting there for the rest of its life
 			const Real close = MIN( 1.0f, age / MARKER_CLOSE_MS );
 			const Real left = 1.0f - close;
-			const Real radius = ( MARKER_END_RADIUS + ( MARKER_START_RADIUS - MARKER_END_RADIUS ) * left * left * left ) * scale;
+			const Real radius = mark.endRadius + ( MARKER_START_RADIUS - MARKER_END_RADIUS ) * scale * left * left * left;
 			const Real half = 0.5f * MARKER_WIDTH * scale + grow;
 			for( Int s = 0; s < MARKER_SEGMENTS; ++s )
 			{
@@ -1605,8 +1762,8 @@ void W3DInGameUI::drawOrderRings( Bool shadeByShroud )
 				}
 			}
 
-			// and once it is there, a dot on the point itself
-			if( close >= 1.0f )
+			// and once it is there, a dot on the point itself, unless the point is a unit's middle
+			if( close >= 1.0f && mark.endRadius <= MARKER_END_RADIUS * scale )
 			{
 				const Real dot = ( MARKER_DOT_RADIUS * scale ) + grow;
 				const Vector3 centre = ground( mark.at.X, mark.at.Y );
@@ -1907,8 +2064,8 @@ void W3DInGameUI::takeMoveHintTransforms( void )
 		m_moveHintShrouded[ i ] = FALSE;
 		if( shroud != NULL && shroud->getShroudTexture() != NULL && shroud->getCellWidth() > 0.0f && shroud->getCellHeight() > 0.0f )
 		{
-			const Int cellX = REAL_TO_INT_FLOOR( ( m_moveHint[ i ].pos.x - shroud->getDrawOriginX() ) / shroud->getCellWidth() );
-			const Int cellY = REAL_TO_INT_FLOOR( ( m_moveHint[ i ].pos.y - shroud->getDrawOriginY() ) / shroud->getCellHeight() );
+			const Int cellX = REAL_TO_INT_FLOOR( m_moveHint[ i ].pos.x / shroud->getCellWidth() );
+			const Int cellY = REAL_TO_INT_FLOOR( m_moveHint[ i ].pos.y / shroud->getCellHeight() );
 			if( cellX >= 0 && cellY >= 0 && cellX < shroud->getNumShroudCellsX() && cellY < shroud->getNumShroudCellsY() )
 				m_moveHintShrouded[ i ] = shroud->getShroudLevel( cellX, cellY ) < 16;
 		}

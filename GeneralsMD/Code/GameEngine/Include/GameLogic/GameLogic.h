@@ -168,9 +168,10 @@ public:
 	Bool isInGameLogicUpdate( void ) const { return s_isInUpdate; }
 	Bool isNewGamePending( void ) const { return m_startNewGame; }	///< the next update starts a map (LogicThread keeps that tick on the main thread)
 	UnsignedInt getFrame( void );										///< Returns the current simulation frame number
+	UnsignedInt getNetworkFrame( void );						///< Lockstep frame counter: advances during /pause while m_frame stays frozen
 	/** LOGIC-THREAD.md phase 3: the frame as the render's sync point found it, which getFrame answers the
 		* main thread with inside the overlap window, where the tick may be advancing m_frame beside it. */
-	void takeFrameForDraw( void ) { m_frameForDraw = m_frame; m_pausedForDraw = m_gamePaused; }
+	void takeFrameForDraw( void ) { m_frameForDraw = m_frame; m_pausedFramesForDraw = m_pausedFrames; m_pausedForDraw = m_gamePaused; m_matchPausedForDraw = m_matchPaused; }
 	UnsignedInt getFrameForClient( void ) const { return m_frameForClient; }	///< the frame the last tick ran, for the client's clock (LogicThread::runTick)
 	UnsignedInt getCRC( Int mode = CRC_CACHED, AsciiString deepCRCFileName = AsciiString::TheEmptyString );		///< Returns the CRC
 
@@ -223,6 +224,26 @@ public:
 	Bool isInInternetGame( void );
 	Bool isInShellGame( void );
 	Bool isInMultiplayerGame( void );
+
+	/* Co-op missions (docs/plans/COOP-MISSIONS.md): a LAN or online game whose options carry CO=, every
+		 human seat commanding the mission's one human Player.  The mode stays GAME_LAN or GAME_INTERNET;
+		 startNewGame sets it from the options on every peer and in the match's replay, and it holds after
+		 the match through the score screen and back to the room, until the next match starts.
+		 isMissionGame() is the single-player rule set: a campaign or challenge mission, alone or co-op.
+		 getCoopKind() is GameInfo::COOP_KIND_*.  isCoopMissionWon() is the menus' answer once a co-op
+		 mission ends: TRUE once the mission's victory fired, and it holds through the score screen and
+		 back to the room until the next match starts. */
+	Bool isCoopMission( void ) const { return m_coopKind != 0; }
+	Int getCoopKind( void ) const { return m_coopKind; }
+	Bool isMissionGame( void ) { return isInSinglePlayerGame() || isCoopMission(); }
+	Bool isCoopMissionWon( void ) const;
+
+	/* Captain mode (docs/plans/CAPTAIN-MODE.md): a LAN or online game whose options carry CP=1.  Each
+		 team plays one side, made by its lowest slot, and every human of the team is a seat on it.  Set
+		 from the options by startNewGame like the co-op kind.  isSharedSeatGame() is either mode: some
+		 Player is driven by more than one slot. */
+	Bool isCaptainGame( void ) const { return m_captain; }
+	Bool isSharedSeatGame( void ) const { return m_coopKind != 0 || m_captain; }
 
 	//Kris: Cut isLoadingGame() and replaced with isLoadingMap() and isLoadingSave() -- reason: nomenclature
 	//Bool isLoadingGame() const { return m_loadingScene; }		// This is the old function that isn't very clear on it's definition.
@@ -299,6 +320,15 @@ public:
 	Int countKickVoters( void ) const;										///< the players whose yes the open vote needs
 	Int countKickVotes( void ) const;											///< how many of them have given it
 
+	/** Multiplayer /pause and /resume: each active human player has 3 pauses per match.
+			Simulation time (m_frame, scripts, objects, timers) freezes deterministically while
+			camera movement and chat remain active. */
+	enum { MATCH_PAUSE_MAX_PER_PLAYER = 3 };
+	void processMatchPause( Player *sender, Bool pause );
+	Bool isMatchPaused( void ) const { return LogicThread::isInsideWindow() ? m_matchPausedForDraw : m_matchPaused; }
+	Int getMatchPausedBy( void ) const { return m_matchPausedBy; }
+	Int getMatchPausesRemaining( Int playerIndex ) const;
+
 	/** The cheat witness, read by the online match report and never by logic.  A blind order is one a
 			player gave at an enemy object that player could not have seen when clicking it, which only a
 			map hack draws (witnessBlindOrder); the odd players are those whose CRC differed from a strict
@@ -331,6 +361,21 @@ public:
 			same time, allies counted one each.  0 when the option is off.  Fixed when the match starts
 			and carried by a save. */
 	Int getSupplyPileLimit( void ) const { return m_supplyPileLimit; }
+
+	/** The day and night cycle runs: the lobby's box (DN in the options string), stood down under the
+			Apocalypse and Direct Strike once their directors have read the map.  Fixed when the match starts and
+			saved ahead of the objects.  DayNight_isOn in DayNightCycle.h is the question to ask. */
+	Bool isDayNight( void ) const { return m_dayNight; }
+
+	/** Extreme AI: the lobby's box (EX=0 in the options string when off, absent meaning on as every
+			string before the box played).  Only then does a skirmish computer bank its rung's IncomePercent
+			and the falling-behind bonus (Player::incomePercent, AIPlayer::stepIncomeBonus); off it earns
+			what a human does.  Fixed when the match starts and carried by a save. */
+	Bool isExtremeAI( void ) const { return m_extremeAI; }
+
+	/** Supply piles regrow: the lobby's box (RG=0 in the options string turns it off), on in every game
+			without options, a campaign or the shell map included.  Fixed when the match starts and saved. */
+	Bool isSupplyRegrow( void ) const { return m_supplyRegrow; }
 
 	/** A save carries the logic random stream as it stood, but the load itself draws from the stream
 			and the engine reset before it reseeded from the clock.  GameState calls this after every
@@ -497,6 +542,8 @@ private:
 	virtual GhostObjectManager *createGhostObjectManager(void);
 
 	Int m_gameMode;
+	Int m_coopKind;					///< GameInfo::COOP_KIND_* of the last match started, 0 when it was no co-op mission
+	Bool m_captain;					///< the last match started was a Captain game (CP=1)
 	Int m_rankLevelLimit;
   UnsignedShort m_superweaponRestriction;
 	UnsignedInt m_peaceTimeEndFrame;	///< logic frame the lobby's peace time runs out on, 0 = no peace time
@@ -505,6 +552,12 @@ private:
 	PlayerMaskType m_kickVoteYesMask;	///< player indices that have voted yes in it
 	void expireKickVote( void );			///< closes the vote once its 30 seconds are up
 	void endKickVote( const char *label );
+	UnsignedInt m_pausedFrames;				///< lockstep ticks elapsed while paused by /pause
+	UnsignedInt m_pausedFramesForDraw;
+	Bool m_matchPaused;								///< TRUE while match simulation is paused via /pause
+	Bool m_matchPausedForDraw;
+	Int m_matchPausedBy;							///< player index who paused the match, -1 when not paused
+	UnsignedByte m_matchPausesUsed[MAX_PLAYER_COUNT];	///< pauses used by each player (max MATCH_PAUSE_MAX_PER_PLAYER)
 	Int m_blindOrders[MAX_PLAYER_COUNT];	///< blind orders by issuing player index, see getBlindOrderCount
 	std::vector<Int> m_crcOddPlayers;			///< the first mismatch's odd players, see getCrcOddPlayers
 	void witnessBlindOrder( const GameMessage *msg, const Player *issuer );
@@ -513,6 +566,9 @@ private:
 	Int m_incomeSharing;							///< which earnings allies split, an IncomeSharing
 	UnsignedInt m_techRespawnDelay;		///< frames a destroyed tech building stays down, 0 = for good
 	Int m_supplyPileLimit;						///< players who may gather from one supply pile at once, 0 = any number
+	Bool m_dayNight;									///< the lobby's day and night cycle box
+	Bool m_extremeAI;									///< the lobby's Extreme AI box: skirmish computers earn their income bonus
+	Bool m_supplyRegrow;							///< the lobby's supply regrow box, on unless the options say off
 
 	/// a destroyed tech building waiting to stand again
 	struct PendingTechBuilding
@@ -551,6 +607,7 @@ private:
 #endif
 
 	UnsignedInt m_frameObjectsChangedTriggerAreas;					///< Last frame objects moved into/outof trigger areas, or were created/destroyed. jba.
+	UnsignedInt m_frameObjectsChangedTriggerAreasFromSave;	///< the save's, put back by loadPostProcess after the load made and moved every object
 
 	// ----------------------------------------------------------------------------------------------
 	struct ObjectTOCEntry
@@ -575,6 +632,7 @@ inline Real GameLogic::getWidth( void ) { return m_width; }
 inline void GameLogic::setHeight( Real height ) { m_height = height; }
 inline Real GameLogic::getHeight( void ) { return m_height; }
 inline UnsignedInt GameLogic::getFrame( void ) { return LogicThread::isInsideWindow() ? m_frameForDraw : m_frame; }
+inline UnsignedInt GameLogic::getNetworkFrame( void ) { return LogicThread::isInsideWindow() ? (m_frameForDraw + m_pausedFramesForDraw) : (m_frame + m_pausedFrames); }
 
 inline Bool GameLogic::isInGame( void ) { return !(m_gameMode == GAME_NONE); }
 
@@ -618,9 +676,19 @@ inline Object* GameLogic::findObjectByID( ObjectID id )
 }
 
 
+/** After the random start spots are dealt, swap the spots of two seats on different teams while the swap
+	* draws both teams closer together (team[] -1 for none; movable[] FALSE for a seat that picked its spot or
+	* plays no spot).  The greedy deal alone mixed teams on twelve-player maps. */
+void TightenTeamStartSpots( const Int team[MAX_SLOTS], Int spot[MAX_SLOTS], const Bool movable[MAX_SLOTS],
+	const Real distance[MAX_SLOTS][MAX_SLOTS] );
 
 // the singleton
 extern GameLogic *TheGameLogic;
+
+/** Point TheCampaignManager, TheChallengeGenerals and the difficulty at one co-op mission (the GameInfo
+		CO= keys' values) and answer its map.  startNewGame runs it from the options on every peer; a room or
+		-coop calls it beforehand to learn which map to put on the room. */
+AsciiString GameLogic_setUpCoopMission( Int kind, AsciiString campaign, Int mission, Int difficulty, Int general );
 
 #endif // _GAME_LOGIC_H_
 

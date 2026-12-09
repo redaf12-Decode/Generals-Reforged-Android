@@ -34,6 +34,8 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Recorder.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "Common/UserPreferences.h"
 #include "Common/version.h"
 #include "GameLogic/GameLogic.h"
@@ -44,6 +46,7 @@
 #include "GameClient/Color.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/ControlBarScheme.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
@@ -157,15 +160,15 @@ static const ConsoleHelpLine CONSOLE_HELP[] =
 	{ TRUE,		"speed [n]     game speed in percent of retail, 100 125 150 200, 'reset' the native one" },
 	{ TRUE,		"freecam       photo mode: fly the camera anywhere, the whole map drawn, no interface." },
 	{ TRUE,		"              W/S forward and back, A/D left and right, R up, F down, mouse turns," },
-	{ TRUE,		"              Shift faster; Esc or 'freecam' again lands.  'freecam x y z heading tilt'" },
-	{ TRUE,		"              flies to a pose, angles in degrees" },
+	{ TRUE,		"              wheel narrows and widens the lens, Shift faster; Esc or 'freecam' again" },
+	{ TRUE,		"              lands.  'freecam x y z heading tilt [fov]' flies to a pose, angles in degrees" },
 	{ TRUE,		"director      observer: the director camera on, again gives the camera back" },
 	{ TRUE,		"pause, resume open and close the Esc menu, single player only" },
 	{ TRUE,		"hidehud       the interface off, again brings it back; showmap=true keeps the radar" },
 };
 
 static const char *const MATCH_ONLY_COMMANDS[] =
-	{ "speed", "freecam", "director", "pause", "resume", "hidehud", "cheats", "trainer" };
+	{ "speed", "freecam", "director", "pause", "resume", "hidehud", "cheats", "trainer", "spawn" };
 
 static Bool isMatchOnlyCommand( const AsciiString &command )
 {
@@ -198,6 +201,64 @@ static AsciiString runCheat( const ConsoleCheat &cheat, AsciiString arguments )
 		result.format( "%s %s", cheat.name, ThePlayerList->getLocalPlayer()->hasCheat( cheat.kind ) ? "off" : "on" );
 	else
 		result.format( "%s done", cheat.name );
+	return result;
+}
+
+static AsciiString runSpawn( AsciiString arguments )
+{
+	AsciiString result;
+	AsciiString countTok, nameTok;
+	arguments.nextToken( &countTok );
+	arguments.nextToken( &nameTok );
+
+	Int count = countTok.isEmpty() ? 10 : atoi( countTok.str() );
+	if( count < 1 ) count = 1;
+	if( count > 200 ) count = 200;
+
+	const ThingTemplate *tmpl = NULL;
+	if( !nameTok.isEmpty() )
+	{
+		tmpl = TheThingFactory ? TheThingFactory->findTemplate( nameTok ) : NULL;
+		if( tmpl == NULL )
+		{
+			result.format( "spawn: unknown unit '%s'", nameTok.str() );
+			return result;
+		}
+	}
+	else
+	{
+		if( TheInGameUI )
+		{
+			const DrawableList *sel = TheInGameUI->getAllSelectedDrawables();
+			if( sel && !sel->empty() && sel->front() )
+				tmpl = sel->front()->getTemplate();
+		}
+		if( tmpl == NULL && TheThingFactory )
+			tmpl = TheThingFactory->findTemplate( AsciiString( "AmericaTankCrusader" ) );
+		if( tmpl == NULL )
+		{
+			result = "spawn: no unit template found";
+			return result;
+		}
+	}
+
+	if( TheMouse == NULL || TheTacticalView == NULL )
+	{
+		result = "spawn: no mouse or view";
+		return result;
+	}
+
+	const ICoord2D mousePos = TheMouse->getMouseStatus()->pos;
+	Coord3D worldPos;
+	TheTacticalView->screenToTerrain( &mousePos, &worldPos );
+
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CHEAT );
+	msg->appendIntegerArgument( CHEAT_SPAWN_UNITS );
+	msg->appendIntegerArgument( count );
+	msg->appendLocationArgument( worldPos );
+	msg->appendIntegerArgument( (Int)tmpl->getTemplateID() );
+
+	result.format( "spawned %dx %s at (%.0f, %.0f)", count, tmpl->getName().str(), worldPos.x, worldPos.y );
 	return result;
 }
 
@@ -310,7 +371,7 @@ static AsciiString runSetOption( AsciiString arguments )
 	* logic, so it is offered in every match, network games and replays included. */
 //-------------------------------------------------------------------------------------------------
 static const char *const FREECAM_HELP =
-	"freecam on: W/S forward and back, A/D left and right, R up, F down, mouse turns, Shift faster; Esc or 'freecam' lands";
+	"freecam on: W/S forward and back, A/D left and right, R up, F down, mouse turns, wheel zooms the lens, Shift faster; Esc or 'freecam' lands";
 static const UnsignedInt FREECAM_STARTUP_FRAME = 2;	///< -freecam waits for the map's own opening view to land
 
 static AsciiString theStartupFreeCamera;		///< -freecam's console line, run once the match is up
@@ -326,7 +387,8 @@ static AsciiString describeFreeCameraPose( void )
 	Real heading, tilt;
 	TheTacticalView->getFreeCameraPose( &eye, &heading, &tilt );
 	AsciiString result;
-	result.format( "%.0f %.0f %.0f %.1f %.1f", eye.x, eye.y, eye.z, heading * 180.0f / PI, tilt * 180.0f / PI );
+	result.format( "%.0f %.0f %.0f %.1f %.1f %.1f", eye.x, eye.y, eye.z, heading * 180.0f / PI, tilt * 180.0f / PI,
+		TheTacticalView->getFreeCameraFov() * 180.0f / PI );
 	return result;
 }
 
@@ -421,21 +483,23 @@ static AsciiString runFreeCamera( AsciiString arguments )
 		return result;
 	}
 
-	Real pose[ 5 ];
+	Real pose[ 6 ];
 	const Int given = arguments.isEmpty() ? 0
-		: sscanf( arguments.str(), "%f %f %f %f %f", &pose[ 0 ], &pose[ 1 ], &pose[ 2 ], &pose[ 3 ], &pose[ 4 ] );
-	if( !arguments.isEmpty() && given != 5 )
+		: sscanf( arguments.str(), "%f %f %f %f %f %f", &pose[ 0 ], &pose[ 1 ], &pose[ 2 ], &pose[ 3 ], &pose[ 4 ], &pose[ 5 ] );
+	if( !arguments.isEmpty() && given != 5 && given != 6 )
 	{
-		result = "freecam: takes nothing, or x y z heading tilt with the angles in degrees";
+		result = "freecam: takes nothing, or x y z heading tilt [fov] with the angles in degrees";
 		return result;
 	}
 
-	if( given == 5 )
+	if( given >= 5 )
 	{
 		TheTacticalView->setFreeCamera( TRUE );
 		Coord3D eye;
 		eye.set( pose[ 0 ], pose[ 1 ], pose[ 2 ] );
 		TheTacticalView->setFreeCameraPose( &eye, pose[ 3 ] * PI / 180.0f, pose[ 4 ] * PI / 180.0f );
+		if( given == 6 )
+			TheTacticalView->setFreeCameraFov( pose[ 5 ] * PI / 180.0f );
 	}
 	else if( TheTacticalView->isFreeCamera() )
 	{
@@ -666,7 +730,22 @@ void GameConsole::runCommand( AsciiString commandLine )
 	{
 		for( Int i = 0; i < CONSOLE_CHEAT_COUNT; ++i )
 			printLine( AsciiString( CONSOLE_CHEATS[ i ].help ) );
+		printLine( AsciiString( "spawn <n> [unit] spawn n units at cursor (selected unit or Crusader by default)" ) );
 		printLine( AsciiString( "trainer         all of these on a panel; trainer again, X or Esc closes it" ) );
+		return;
+	}
+
+	if( command == "flowdebug" )
+	{
+		extern Bool g_showFlowFieldDebug;
+		g_showFlowFieldDebug = !g_showFlowFieldDebug;
+		printLine( g_showFlowFieldDebug ? "Flow field arrows: ON" : "Flow field arrows: OFF" );
+		return;
+	}
+
+	if( cheatsAvailable && command == "spawn" )
+	{
+		printLine( runSpawn( arguments ) );
 		return;
 	}
 
@@ -1400,10 +1479,20 @@ GameMessageDisposition GameConsoleTranslator::translateGameMessage( const GameMe
 			return KEEP_MESSAGE;
 		}
 
-		// the wheel carries no position, and the cursor's moves are everybody's
+		// the cursor's moves are everybody's
 		case GameMessage::MSG_RAW_MOUSE_POSITION:
-		case GameMessage::MSG_RAW_MOUSE_WHEEL:
 			return freeCamera ? DESTROY_MESSAGE : KEEP_MESSAGE;
+
+		// in the freecam the wheel is the lens: up narrows it, a notch an eighth tighter, down widens it
+		case GameMessage::MSG_RAW_MOUSE_WHEEL:
+			if( !freeCamera )
+				return KEEP_MESSAGE;
+			if( !TheGameConsole->isOpen() )
+			{
+				const Real notches = msg->getArgument( 1 )->real;
+				TheTacticalView->setFreeCameraFov( TheTacticalView->getFreeCameraFov() * powf( 0.88f, notches ) );
+			}
+			return DESTROY_MESSAGE;
 	}
 
 	// the freecam's mouse only turns the view (W3DView reads the pointer itself): no click selects,
