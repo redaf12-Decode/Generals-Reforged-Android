@@ -1781,11 +1781,35 @@ if(ZH_PLATFORM_POSIX)
   set_target_properties(gles_capabilities_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_capabilities_selfcheck COMMAND gles_capabilities_selfcheck)
 
-  add_executable(gles_state_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_state_test.cpp)
+  add_executable(gles_state_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_state_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesState.cpp)
   target_link_libraries(gles_state_selfcheck PRIVATE test_harness ffshader ffvertex)
   target_include_directories(gles_state_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR})
   set_target_properties(gles_state_selfcheck PROPERTIES CXX_STANDARD 17)
   add_test(NAME gles_state_selfcheck COMMAND gles_state_selfcheck)
+
+  # Every GL constant GlesApi.h defines, against a snapshot generated from the Khronos registry.
+  add_executable(gles_api_constants_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_api_constants_test.cpp)
+  target_include_directories(gles_api_constants_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/Tests)
+  set_target_properties(gles_api_constants_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_api_constants_selfcheck COMMAND gles_api_constants_selfcheck)
+
+  add_executable(gles_binding_policy_selfcheck
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_binding_policy_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTexture.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesState.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixImage.cpp
+    ${ZH_POSIX_RENDER_DIR}/PosixPixelCodec.cpp)
+  target_include_directories(gles_binding_policy_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR} ${ZH_POSIX_D3D9_INCLUDE})
+  set_target_properties(gles_binding_policy_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_binding_policy_selfcheck COMMAND gles_binding_policy_selfcheck)
+
+  add_executable(gles_combiner_selfcheck
+    ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_combiner_test.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesProgramText.cpp)
+  target_include_directories(gles_combiner_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR} ${ZH_POSIX_D3D9_INCLUDE} ${WW}/WW3D2)
+  set_target_properties(gles_combiner_selfcheck PROPERTIES CXX_STANDARD 17)
+  add_test(NAME gles_combiner_selfcheck COMMAND gles_combiner_selfcheck)
 
   add_executable(gles_stage_bindings_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_stage_bindings_test.cpp)
   target_link_libraries(gles_stage_bindings_selfcheck PRIVATE test_harness)

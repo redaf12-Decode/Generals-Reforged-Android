@@ -90,31 +90,25 @@ bool anisotropic_textures(const GlesApi &api)
 
 /// The depth/stencil formats the POSIX device advertises.  A format outside this list is refused,
 /// never converted to a different storage format: D3D9 callers must know the surface they asked for
-/// is unavailable.  D24X8 is depth-only; D24S8 is the packed depth/stencil storage.
+/// is unavailable.  The accepted formats and their bit counts come from Gles_Depth_Format_Bits, so
+/// the caps answer and this storage answer cannot drift apart.
 bool depth_storage_format(D3DFORMAT format, GLenum &internalFormat, bool &stencil, std::string &refusal)
 {
-        switch (format) {
-        case D3DFMT_D16:
-        case D3DFMT_D16_LOCKABLE:
-                internalFormat = GL_DEPTH_COMPONENT16;
-                stencil = false;
-                return true;
-        case D3DFMT_D24X8:
-                internalFormat = GL_DEPTH_COMPONENT24;
-                stencil = false;
-                return true;
-        case D3DFMT_D24S8:
-                internalFormat = GL_DEPTH24_STENCIL8;
-                stencil = true;
-                return true;
-        default:
-                {
-                        char why[96];
-                        snprintf(why, sizeof(why), "unsupported GLES depth format 0x%x", (unsigned)format);
-                        refusal = why;
-                }
+        unsigned depthBits = 0;
+        if (!Gles_Depth_Format_Bits((RenderUInt32)format, depthBits, stencil)) {
+                char why[96];
+                snprintf(why, sizeof(why), "unsupported GLES depth format 0x%x", (unsigned)format);
+                refusal = why;
                 return false;
         }
+        if (depthBits == 16) {
+                internalFormat = GL_DEPTH_COMPONENT16;
+        } else if (stencil) {
+                internalFormat = GL_DEPTH24_STENCIL8;
+        } else {
+                internalFormat = GL_DEPTH_COMPONENT24;
+        }
+        return true;
 }
 
 /// The identity of a D3D9 surface object, including the lifetime that makes a recycled address a

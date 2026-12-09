@@ -349,6 +349,14 @@ private:
 // Pure translation from D3D9 state values to GLES enums.  False means the value has no exact
 // GLES equivalent; callers report that rather than substituting a default silently.
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor);
+/// D3D9's blend state as the four GLES factors, resolved together.  D3DBLEND_BOTHSRCALPHA and
+/// D3DBLEND_BOTHINVSRCALPHA each name *both* the source and the destination factor (Microsoft's
+/// D3DBLENDFACTOR documentation: (As, 1-As) and (1-As, As)), which a one-factor-at-a-time mapping
+/// cannot express.  A BOTH* value in SRCBLEND sets both factors and DESTBLEND is not consulted;
+/// a BOTH* value in DESTBLEND likewise sets both.  Every other value names only its own slot.
+bool Gles_Translate_Blend_State(RenderUInt32 sourceState, RenderUInt32 destinationState,
+        RenderUInt32 sourceAlphaState, RenderUInt32 destinationAlphaState,
+        GLenum &source, GLenum &destination, GLenum &sourceAlpha, GLenum &destinationAlpha);
 bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode);
 bool Gles_Translate_DepthFunction(RenderUInt32 compare, GLenum &function);
 /// D3D9's cull mode plus whether the draw reversed its primitive order.  D3D9's front face is
@@ -376,5 +384,11 @@ bool Gles_Depth_Format_Bits(RenderUInt32 format, unsigned &depthBits, bool &sten
 GLint Gles_Translate_Anisotropy(RenderUInt32 requested, bool supported);
 /// D3DSAMP_MIPMAPLODBIAS is a float stored in the DWORD's bits.
 GLfloat Gles_Translate_LodBias(RenderUInt32 bits);
+/// D3DRS_DEPTHBIAS is a float in the depth buffer's normalised [0,1] range, while glPolygonOffset's
+/// `units` is a count of the smallest resolvable depth step (r, about 2^-bits).  GLES therefore
+/// needs the D3D9 value multiplied by 2^bits; passing it through unchanged makes every depth bias
+/// 16 million times too small on a D24 buffer and decals z-fight.  `depthBits` is the bound depth
+/// buffer's resolution (16 or 24; 0 falls back to 24).
+GLfloat Gles_Translate_Depth_Bias_Units(GLfloat bias, unsigned depthBits);
 
 #endif // GLESSTATE_H

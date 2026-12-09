@@ -37,6 +37,7 @@
 #include "PosixResources9.h"
 #ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesTexture.h"
+#include "GlesState.h"
 #endif
 
 #include <string.h>
@@ -75,7 +76,15 @@ bool isRenderTargetFormat( D3DFORMAT format )
 
 bool isDepthFormat( D3DFORMAT format )
 {
-	return format == D3DFMT_D16 || format == D3DFMT_D24S8 || format == D3DFMT_D24X8;
+#ifdef ZH_RENDERER_GLES_ONLY
+   // One source of truth: the device's own depth-format table.  A second list here is how the caps
+   // came to omit D3DFMT_D16_LOCKABLE while the device could still create it.
+   unsigned depthBits = 0;
+   bool stencil = false;
+   return Gles_Depth_Format_Bits( (RenderUInt32)format, depthBits, stencil );
+#else
+   return format == D3DFMT_D16 || format == D3DFMT_D24S8 || format == D3DFMT_D24X8;
+#endif
 }
 
 bool isCompressed( D3DFORMAT format )

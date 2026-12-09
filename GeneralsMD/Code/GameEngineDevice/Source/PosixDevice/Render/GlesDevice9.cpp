@@ -1747,33 +1747,25 @@ void GlesDevice9::Apply_State()
 {
         const RenderUInt32 *state = RenderStates;
 
-        // Blending.  D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA are source-blend states that set both
-        // factors; GL needs the same factor in destination to reproduce them.
+        // Blending.  D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA name both factors at once, so the four
+        // factors are resolved together; a one-factor-at-a-time mapping loses the destination half
+        // and blends the wrong way.
         const bool blend = state[D3DRS_ALPHABLENDENABLE] != 0;
         State.BlendEnabled(blend);
         if (blend) {
-                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
-                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
-                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationState = sourceState;
-                }
                 const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-                RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : sourceState;
-                RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : destinationState;
-                if (sourceAlphaState == D3DBLEND_BOTHSRCALPHA || sourceAlphaState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationAlphaState = sourceAlphaState;
-                }
+                const RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : state[D3DRS_SRCBLEND];
+                const RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : state[D3DRS_DESTBLEND];
                 GLenum source = GL_ONE, destination = GL_ZERO;
                 GLenum sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
                 GLenum equation = GL_FUNC_ADD, alphaEquation = GL_FUNC_ADD;
-                Gles_Translate_BlendFactor(sourceState, source);
-                Gles_Translate_BlendFactor(destinationState, destination);
-                Gles_Translate_BlendFactor(sourceAlphaState, sourceAlpha);
-                Gles_Translate_BlendFactor(destinationAlphaState, destinationAlpha);
-                Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], equation);
-                Gles_Translate_BlendEquation(separate ? state[D3DRS_BLENDOPALPHA] : state[D3DRS_BLENDOP], alphaEquation);
-                State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
-                State.BlendEquationSeparate(equation, alphaEquation);
+                if (Gles_Translate_Blend_State(state[D3DRS_SRCBLEND], state[D3DRS_DESTBLEND],
+                        sourceAlphaState, destinationAlphaState, source, destination, sourceAlpha, destinationAlpha)) {
+                        Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], equation);
+                        Gles_Translate_BlendEquation(separate ? state[D3DRS_BLENDOPALPHA] : state[D3DRS_BLENDOP], alphaEquation);
+                        State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
+                        State.BlendEquationSeparate(equation, alphaEquation);
+                }
                 const RenderUInt32 factor = state[D3DRS_BLENDFACTOR];
                 State.BlendColor((GLfloat)((factor >> 16) & 0xFF) / 255.0f,
                         (GLfloat)((factor >> 8) & 0xFF) / 255.0f, (GLfloat)(factor & 0xFF) / 255.0f,
@@ -1850,10 +1842,22 @@ void GlesDevice9::Apply_State()
         const RenderUInt32 mask = state[D3DRS_COLORWRITEENABLE];
         State.ColorMask((mask & 0x1) != 0, (mask & 0x2) != 0, (mask & 0x4) != 0, (mask & 0x8) != 0);
 
-        // Depth bias.  D3D's two states are GL's factor and units.
+        // Depth bias.  D3D9's SLOPESCALEDEPTHBIAS maps to GL's factor directly; its DEPTHBIAS is a
+        // normalised depth offset, which glPolygonOffset's units are not, so it is converted to the
+        // bound depth buffer's resolution first.
         const float slope = *reinterpret_cast<const float *>(&state[D3DRS_SLOPESCALEDEPTHBIAS]);
         const float bias = *reinterpret_cast<const float *>(&state[D3DRS_DEPTHBIAS]);
-        State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
+        unsigned depthBits = 0;
+        {
+                unsigned bits = 0;
+                bool stencil = false;
+                if (FrameDepthKey.Format != D3DFMT_UNKNOWN
+                        && Gles_Depth_Format_Bits((RenderUInt32)FrameDepthKey.Format, bits, stencil)) {
+                        depthBits = bits;
+                }
+        }
+        State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope,
+                Gles_Translate_Depth_Bias_Units(bias, depthBits));
 
         // Viewport and depth range.  D3D9's viewport origin is top-left; GL's is bottom-left.
         // Surface rotation is applied exactly once here (RAW 7.1).
@@ -1905,37 +1909,27 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 return false;
         }
         if (state[D3DRS_ALPHABLENDENABLE] != 0) {
-                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
-                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
-                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationState = sourceState;
+                const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+                const RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : state[D3DRS_SRCBLEND];
+                const RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : state[D3DRS_DESTBLEND];
+                GLenum source = GL_ONE, destination = GL_ZERO;
+                GLenum sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
+                if (!Gles_Translate_Blend_State(state[D3DRS_SRCBLEND], state[D3DRS_DESTBLEND],
+                        sourceAlphaState, destinationAlphaState, source, destination, sourceAlpha, destinationAlpha)) {
+                        refusal = "an invalid blend factor";
+                        return false;
                 }
-                if (destinationState == D3DBLEND_SRCALPHASAT) {
+                if (destination == GL_SRC_ALPHA_SATURATE || destinationAlpha == GL_SRC_ALPHA_SATURATE) {
                         refusal = "D3DBLEND_SRCALPHASAT as a destination factor (GLES forbids it)";
                         return false;
                 }
-                if (!Gles_Translate_BlendFactor(sourceState, ignored)
-                        || !Gles_Translate_BlendFactor(destinationState, ignored)
-                        || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], ignored)) {
-                        refusal = "an invalid blend factor or equation";
+                if (!Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], ignored)) {
+                        refusal = "an invalid blend equation";
                         return false;
                 }
-                if (state[D3DRS_SEPARATEALPHABLENDENABLE] != 0) {
-                        const RenderUInt32 sourceAlpha = state[D3DRS_SRCBLENDALPHA];
-                        RenderUInt32 destinationAlpha = state[D3DRS_DESTBLENDALPHA];
-                        if (sourceAlpha == D3DBLEND_BOTHSRCALPHA || sourceAlpha == D3DBLEND_BOTHINVSRCALPHA) {
-                                destinationAlpha = sourceAlpha;
-                        }
-                        if (destinationAlpha == D3DBLEND_SRCALPHASAT) {
-                                refusal = "D3DBLEND_SRCALPHASAT as an alpha destination factor (GLES forbids it)";
-                                return false;
-                        }
-                        if (!Gles_Translate_BlendFactor(sourceAlpha, ignored)
-                                || !Gles_Translate_BlendFactor(destinationAlpha, ignored)
-                                || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOPALPHA], ignored)) {
-                                refusal = "an invalid separate-alpha blend factor or equation";
-                                return false;
-                        }
+                if (separate && !Gles_Translate_BlendEquation(state[D3DRS_BLENDOPALPHA], ignored)) {
+                        refusal = "an invalid separate-alpha blend equation";
+                        return false;
                 }
         }
         if (state[D3DRS_STENCILENABLE] != 0) {

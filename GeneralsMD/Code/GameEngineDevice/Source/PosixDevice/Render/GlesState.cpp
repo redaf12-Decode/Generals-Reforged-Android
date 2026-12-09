@@ -904,6 +904,17 @@ GLfloat Gles_Translate_LodBias(RenderUInt32 bits)
         return value;
 }
 
+GLfloat Gles_Translate_Depth_Bias_Units(GLfloat bias, unsigned depthBits)
+{
+        if (bias == 0.0f) {
+                return 0.0f;
+        }
+        if (depthBits != 16 && depthBits != 24) {
+                depthBits = 24;
+        }
+        return bias * (GLfloat)(1u << depthBits);
+}
+
 bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor)
 {
         switch (blend) {
@@ -918,12 +929,48 @@ bool Gles_Translate_BlendFactor(RenderUInt32 blend, GLenum &factor)
         case D3DBLEND_DESTCOLOR: factor = GL_DST_COLOR; return true;
         case D3DBLEND_INVDESTCOLOR: factor = GL_ONE_MINUS_DST_COLOR; return true;
         case D3DBLEND_SRCALPHASAT: factor = GL_SRC_ALPHA_SATURATE; return true;
-        case D3DBLEND_BOTHSRCALPHA: factor = GL_SRC_ALPHA; return true;
-        case D3DBLEND_BOTHINVSRCALPHA: factor = GL_ONE_MINUS_SRC_ALPHA; return true;
+        // D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA name a *pair* of factors, so they have no single
+        // GLES factor; Gles_Translate_Blend_State resolves them.  Refusing them here keeps a caller
+        // from silently getting half of the pair.
+        case D3DBLEND_BOTHSRCALPHA:
+        case D3DBLEND_BOTHINVSRCALPHA:
+                return false;
         case D3DBLEND_BLENDFACTOR: factor = GL_CONSTANT_COLOR; return true;
         case D3DBLEND_INVBLENDFACTOR: factor = GL_ONE_MINUS_CONSTANT_COLOR; return true;
         default: return false;
         }
+}
+
+namespace {
+
+/// Resolves one (source, destination) D3D9 blend pair.  A BOTH* value names both factors and the
+/// other slot's state is not consulted; every other value names only the slot it is set in.
+bool gles_blend_pair(RenderUInt32 sourceState, RenderUInt32 destinationState, GLenum &source,
+        GLenum &destination)
+{
+        const bool sourceIsBoth = sourceState == D3DBLEND_BOTHSRCALPHA
+                || sourceState == D3DBLEND_BOTHINVSRCALPHA;
+        const bool destinationIsBoth = destinationState == D3DBLEND_BOTHSRCALPHA
+                || destinationState == D3DBLEND_BOTHINVSRCALPHA;
+        if (sourceIsBoth || destinationIsBoth) {
+                const RenderUInt32 both = sourceIsBoth ? sourceState : destinationState;
+                const bool sourceAlpha = both == D3DBLEND_BOTHSRCALPHA;
+                source = sourceAlpha ? GL_SRC_ALPHA : GL_ONE_MINUS_SRC_ALPHA;
+                destination = sourceAlpha ? GL_ONE_MINUS_SRC_ALPHA : GL_SRC_ALPHA;
+                return true;
+        }
+        return Gles_Translate_BlendFactor(sourceState, source)
+                && Gles_Translate_BlendFactor(destinationState, destination);
+}
+
+} // namespace
+
+bool Gles_Translate_Blend_State(RenderUInt32 sourceState, RenderUInt32 destinationState,
+        RenderUInt32 sourceAlphaState, RenderUInt32 destinationAlphaState,
+        GLenum &source, GLenum &destination, GLenum &sourceAlpha, GLenum &destinationAlpha)
+{
+        return gles_blend_pair(sourceState, destinationState, source, destination)
+                && gles_blend_pair(sourceAlphaState, destinationAlphaState, sourceAlpha, destinationAlpha);
 }
 
 bool Gles_Translate_BlendEquation(RenderUInt32 equation, GLenum &mode)
