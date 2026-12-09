@@ -216,6 +216,7 @@ public:
 	Bool m_rightMouseAlwaysScrolls;
 	Bool m_useCloudPlane;
 	Bool m_useShadowVolumes;
+	Bool m_classicStencilShadows;   // "ClassicStencilShadows": the classic volumetric stencil pass; off keeps the projected decals
 	Bool m_useShadowVolumesForSkins;	// "UseShadowVolumesForSkins": also cast volume shadows off skinned meshes
 	Bool m_useShadowDecals;
 	Bool m_shadowsForProjectiles;	// "ShadowsForProjectiles": missiles and bombs that have no shadow of their own get a decal one

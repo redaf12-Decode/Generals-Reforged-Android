@@ -286,8 +286,8 @@ STRONGLY INDICATED, NOT PROVEN or REJECTED.
 | File | Change |
 |---|---|
 | `GlesDevice9.h`, `GlesDevice9.cpp` | Session readback totals and one summary line `GLES session readbacks=… bytes=… cpu=… max=…`. |
-| `W3DVolumetricShadow.cpp` | One `[GX-SHADOW] classic stencil compositing draw` line per session: real colour (hex + RGBA), quad rect, stencil ref/mask, blend `DESTCOLOR*ZERO`, depth `ALWAYS`, colour-write mask. One `GetRenderState` per session. |
-| `W3DShadow.cpp` | One `[GX-SHADOW] classic shadow pass` line, plus the A/B switch `GENERALS_DISABLE_CLASSIC_SHADOWS` (unset by default; only skips the classic shadows, never changes their colour or blend). |
+| `W3DVolumetricShadow.cpp` | One `[GX-SHADOW] classic stencil compositing draw` line per session: stored and drawn colours (`map_colour=` / `draw_colour=` / `fallback=`), RGBA, quad rect, actual `D3DRS_STENCILENABLE`, `Has_Stencil()`, stencil ref/mask, blend `DESTCOLOR*ZERO`, depth `ALWAYS`, colour-write mask. Two `GetRenderState` per session. |
+| `W3DShadow.cpp` | One `[GX-SHADOW] classic shadow pass` line (including `ini_stencil=` / `stencil_off=`), plus the A/B switch `GENERALS_DISABLE_CLASSIC_SHADOWS` (unset by default; only skips the classic shadows, never changes their colour or blend) and the `ClassicStencilShadows` ini switch. |
 | `HeightMap.cpp` | One `[GX-TERRAIN-DRAW] tiles drawn=… culled=…` line per session. |
 | `Tests/run_gles_forensics_test.sh` | Source guards that keep the four diagnostics present (no compilation). |
 
@@ -315,15 +315,30 @@ unset by default, so Vulkan behaviour is unchanged.
 
 ### 14.6 Code fix
 
-No rendering fix is justified from the current evidence. The blend and vertex-layout paths are
-correct, the stencil attachment exists, and the remaining unknown is the map's shadow colour and
-the actual stencil coverage, which need the device log. The `0801d48` probe fix remains the only
-confirmed rendering change in this branch.
+The shadow path is the one place a pure-black result is reachable with no geometry or texture
+fault: the compositing draw multiplies the frame by the map's shadow colour. A map that stores
+`0x00000000` there multiplies the ground to `0xff000000`, which is exactly the hard-edged black
+wedge. The blend, vertex layout and stencil attachment are correct (14.2), so the colour is the
+only unguarded input.
+
+`W3DVolumetricShadow.cpp` now draws the quad with `classicStencilShadowColour()`: on GLES, a
+stored colour whose RGB is below `0x101010` is replaced by `W3DShadowManager::DEFAULT_SHADOW_COLOUR`
+(`0x7fa0a0a0`, the value the manager already uses for a map with no colour). Vulkan keeps the
+stored colour unchanged; the renderer name (`PosixRenderer_Name()` is `u"OpenGL ES"`) gates the
+substitution and is read once. The log prints the stored and drawn colours apart, so the device
+log confirms whether the map was the cause.
+
+`ClassicStencilShadows = No` in GameData.ini (default `Yes`) drops the volumetric stencil pass
+while keeping the projected decals; the `GENERALS_DISABLE_CLASSIC_SHADOWS` environment value still
+drops both, for the A/B. Neither changes Vulkan's default path.
 
 ### 14.7 Device tests still required
 
-* `[GX-SHADOW] classic stencil compositing draw` `colour=` on the affected map.
-* A/B run with `GENERALS_DISABLE_CLASSIC_SHADOWS`.
+* `[GX-SHADOW] classic stencil compositing draw` `map_colour=` / `draw_colour=` / `fallback=`
+  on the affected map. `map_colour=0x00000000` with `fallback=1` confirms this fix; a non-zero
+  `map_colour` that still leaves wedges points elsewhere.
+* A/B run with `GENERALS_DISABLE_CLASSIC_SHADOWS`, and a second run with
+  `ClassicStencilShadows = No` in GameData.ini.
 * `[GX-TERRAIN-DRAW] tiles drawn=… culled=…`.
 * `GLES session readbacks=… cpu=… max=…`.
 * Frame times after the probe fix.

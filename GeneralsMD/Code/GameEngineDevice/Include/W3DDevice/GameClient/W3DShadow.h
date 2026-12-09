@@ -60,6 +60,10 @@ class W3DShadowManager
 
 public:
 	
+	// The colour a map with no stored shadow colour gets (the constructor's value), and the
+	// fallback the GLES backend substitutes for a map that stores a black one.
+	static const UnsignedInt DEFAULT_SHADOW_COLOUR = 0x7fa0a0a0;
+
 	W3DShadowManager( void );
 	~W3DShadowManager( void );
 	Bool init( void );	///<initialize resources used by manager, must have valid D3D device.
