@@ -80,7 +80,12 @@ void PosixWaterShoreTrack(IDirect3DDevice9 *d,const WaterShoreOverlay::Quad *q) 
 
 bool PosixDevice9::Clean_Water_Bind(const WaterCleanPrecompute::Atlas *atlas)
 {
+#ifndef ZH_RENDERER_GLES_ONLY
     CleanWaterActive=atlas && !CleanWaterRefused && Gpu && Gpu->Prepare_Clean_Water(*atlas);
+#else
+    (void)atlas;
+    CleanWaterActive=false;
+#endif
     memset(CleanAtlasInfo,0,sizeof(CleanAtlasInfo));memset(CleanAtlasOrigin,0,sizeof(CleanAtlasOrigin));
     if(CleanWaterActive) {
         memcpy(CleanAtlasInfo,atlas->info,sizeof(CleanAtlasInfo));
@@ -92,7 +97,9 @@ void PosixDevice9::Clean_Water_Clear()
 {
     CleanWaterActive=false;CleanWaterRefused=false;
     memset(CleanAtlasInfo,0,sizeof(CleanAtlasInfo));memset(CleanAtlasOrigin,0,sizeof(CleanAtlasOrigin));
+#ifndef ZH_RENDERER_GLES_ONLY
     if(Gpu)Gpu->Clear_Clean_Water();
+#endif
 }
 bool PosixWaterCleanBind(IDirect3DDevice9 *device,const WaterCleanPrecompute::Atlas *atlas)
 {return device && static_cast<PosixDevice9*>(device)->Clean_Water_Bind(atlas);}
