@@ -89,9 +89,9 @@ internal fun ApplyWindowAppearance(colorScheme: ColorScheme) {
  * would re-lay out a drawn screen, and the content would jump by the height of the bars. Compose's
  * own `enableEdgeToEdge` runs here for the same reason.
  *
- * <p>Never for the game because SDL owns that surface's geometry and decides its own fullscreen
- * insets; a second party turning `decorFitsSystemWindows` off underneath it would change how the
- * game renders, which this phase is not allowed to do.
+ * <p>The game does not call this: SDL owns its surface, and the game activity applies the same
+ * flags itself in `NativeActivity.applyFullScreenSurface()` before `super.onCreate`, so the EGL
+ * surface is the full display (the Vulkan path's swapchain already was).
  *
  * <p>Two code paths because the flag that does this moved: API 30 replaced the systemUiVisibility
  * layout flags with `setDecorFitsSystemWindows`. Below 30 the flags are still the only way, and all

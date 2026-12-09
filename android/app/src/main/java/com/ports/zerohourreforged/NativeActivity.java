@@ -8,6 +8,7 @@ package com.ports.zerohourreforged;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.system.ErrnoException;
@@ -15,7 +16,10 @@ import android.system.Os;
 import android.util.Log;
 import android.view.Display;
 import android.view.SurfaceHolder;
+import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.WindowInsetsController;
 
 
@@ -154,11 +158,17 @@ public class NativeActivity extends GeneralsSdlActivity {
         // unavailable.  /proc/self/exe and HOME are not useful on Android; these paths come from
         // the application's own context, not from a guess.
         applyNativeStorageEnvironment();
+        // The Vulkan path builds its swapchain at the window's pixel size (2640x1200 here) while
+        // the GLES path renders into the EGL surface, which Android had inset to 2390x1077 for
+        // the system bars and cutout.  Turning decor fitting off before SDL creates its surface
+        // makes that surface the full display, so both backends present the same picture.
+        applyFullScreenSurface();
         final String backendDiagnostic = GraphicsSettings.backendDiagnostic(this);
         journal(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
         startupMark(GameRunJournal.GRAPHICS_BACKEND, backendDiagnostic);
 
         super.onCreate(savedInstanceState);
+        hideSystemUI();
         if (mBrokenLibraries) {
             // SDLActivity has already shown its own dialog and will not start the native thread.
             startupFailed = true;
@@ -709,6 +719,28 @@ public class NativeActivity extends GeneralsSdlActivity {
     }
 
     // --- Window and surface ---------------------------------------------------------------
+
+    /**
+     * Lets the window lay out into the whole display: below API 30 with the layout flags, from
+     * API 30 with {@code setDecorFitsSystemWindows(false)}, and the cutout on the short edges.
+     * Called before {@code super.onCreate} so SDL's surface is created at the full size; the
+     * launcher applies the same flags to its own windows.
+     */
+    private void applyFullScreenSurface() {
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        WindowManager.LayoutParams attributes = window.getAttributes();
+        attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        window.setAttributes(attributes);
+    }
 
     /** Immersive mode: the game owns the whole screen, and a swipe brings the bars back briefly. */
     private void hideSystemUI() {
