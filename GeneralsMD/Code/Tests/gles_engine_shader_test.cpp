@@ -121,8 +121,19 @@ int main(int argc, char **argv)
                                 "the pixel half declares the device's CombinerConstants block");
                         Check(Contains(pixel, "[[vk::location(0)]] float4 Diffuse   : COLOR0;"),
                                 "the pixel diffuse input is at location 0");
+                        Check(Contains(pixel, "[[vk::location(1)]] float4 Specular  : COLOR1;"),
+                                "the pixel specular input is at location 1");
                         Check(Contains(pixel, "[[vk::location(2)]] float2 TexCoord0 : TEXCOORD0;"),
                                 "the pixel coordinate set 0 is at location 2");
+                        // The terrain samples its atlas through sets 0 and 1 and its cloud/noise
+                        // through 2 and 3; the fixed-function vertex writes vTexCoord0..3 at these
+                        // same locations.  A shift here would sample the wrong set.
+                        Check(Contains(pixel, "[[vk::location(3)]] float2 TexCoord1 : TEXCOORD1;"),
+                                "the pixel coordinate set 1 is at location 3");
+                        Check(Contains(pixel, "[[vk::location(4)]] float2 TexCoord2 : TEXCOORD2;"),
+                                "the pixel coordinate set 2 is at location 4");
+                        Check(Contains(pixel, "[[vk::location(5)]] float2 TexCoord3 : TEXCOORD3;"),
+                                "the pixel coordinate set 3 is at location 5");
                         Check(Contains(pixel, "[[vk::location(10)]] float Fog        : FOG;"),
                                 "the pixel fog input is at location 10");
                         Check(!Contains(pixel, ", space"), "no SDL3 register space reaches the GLES text");
