@@ -115,44 +115,44 @@ void test_effective_surface_rotation()
 
 void test_target_geometry_and_mapping()
 {
-        // 16:10 logical frame on a landscape drawable: fit 2369x1077 with ten-pixel side bars.
+        // 16:10 logical frame on a landscape drawable: the frame fills the drawable, as Vulkan does.
         const GlesTargetGeometry landscape = Gles_Target_Geometry(2640, 1200, 2390, 1077, 0);
         expect(landscape.Width == 2390 && landscape.Height == 1077,
                 "landscape drawable canvas is the physical drawable");
-        expect_rect(landscape.Placement, 10, 0, 2369, 1077,
-                "a 2640x1200 frame fits a 2390x1077 drawable with side bars");
+        expect_rect(landscape.Placement, 0, 0, 2390, 1077,
+                "a 2640x1200 frame fills a 2390x1077 drawable");
         expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 2640, 1200), 2640, 1200,
-                landscape.Placement, landscape.Width, landscape.Height, 0), 10, 0, 2369, 1077,
-                "the full logical viewport maps to the fitted GL viewport once");
+                landscape.Placement, landscape.Width, landscape.Height, 0), 0, 0, 2390, 1077,
+                "the full logical viewport maps to the full GL viewport once");
 
         // A genuinely portrait drawable of the same panel: the canvas swaps to 2390x1077, then
         // the same fit is rotated into the 1077x2390 physical drawable.
         const GlesTargetGeometry portrait = Gles_Target_Geometry(2640, 1200, 1077, 2390, 270);
         expect(portrait.Width == 2390 && portrait.Height == 1077,
                 "a 270-degree drawable has a swapped canvas");
-        expect_rect(portrait.Placement, 10, 0, 2369, 1077,
-                "the logical frame fits the swapped canvas before rotation");
+        expect_rect(portrait.Placement, 0, 0, 2390, 1077,
+                "the logical frame fills the swapped canvas before rotation");
         expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 2640, 1200), 2640, 1200,
-                portrait.Placement, portrait.Width, portrait.Height, 270), 0, 10, 1077, 2369,
+                portrait.Placement, portrait.Width, portrait.Height, 270), 0, 0, 1077, 2390,
                 "the 270-degree full frame maps into the physical drawable");
 
         // A portrait logical frame on a landscape drawable.
         const GlesTargetGeometry portraitLogical = Gles_Target_Geometry(1200, 2640, 2390, 1077, 90);
         expect(portraitLogical.Width == 1077 && portraitLogical.Height == 2390,
                 "a 90-degree landscape drawable has a portrait canvas");
-        expect_rect(portraitLogical.Placement, 0, 10, 1077, 2369,
-                "the portrait frame is pillarboxed in the portrait canvas");
+        expect_rect(portraitLogical.Placement, 0, 0, 1077, 2390,
+                "the portrait frame fills the portrait canvas");
         expect_rect(Gles_Map_Rect_To_Target(GlesRect(0, 0, 1200, 2640), 1200, 2640,
                 portraitLogical.Placement, portraitLogical.Width, portraitLogical.Height, 90),
-                11, 0, 2369, 1077, "the 90-degree full frame maps into the landscape drawable");
+                0, 0, 2390, 1077, "the 90-degree full frame maps into the landscape drawable");
 
         // Different aspect ratios: 4:3 on 16:9 has side bars, 16:9 on 4:3 has top/bottom bars.
         const GlesTargetGeometry fourByThree = Gles_Target_Geometry(1024, 768, 1920, 1080, 0);
-        expect_rect(fourByThree.Placement, 240, 0, 1440, 1080,
-                "4:3 in 16:9 gets side bars");
+        expect_rect(fourByThree.Placement, 0, 0, 1920, 1080,
+                "4:3 fills 16:9, matching Vulkan's full present");
         const GlesTargetGeometry sixteenByNine = Gles_Target_Geometry(1920, 1080, 1024, 768, 0);
-        expect_rect(sixteenByNine.Placement, 0, 96, 1024, 576,
-                "16:9 in 4:3 gets top and bottom bars");
+        expect_rect(sixteenByNine.Placement, 0, 0, 1024, 768,
+                "16:9 fills 4:3, matching Vulkan's full present");
 
         // Surface recreation and pause/resume are represented by a new geometry record; no value
         // from the old record may be reused.
@@ -265,9 +265,9 @@ void test_present_rectangles()
         // A null destination fits the source aspect into the rotated canvas; an explicit one is in
         // physical drawable pixels and only gets the Y flip.
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0, NULL),
-                477, 0, 1436, 1077, "a full 4:3 frame is letterboxed into a 2390x1077 drawable");
+                0, 0, 2390, 1077, "a full frame fills the drawable, as Vulkan does");
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 400, 400), 800, 600, 2390, 1077, 0, NULL),
-                656, 0, 1077, 1077, "a square source is fitted by its own aspect, not the back buffer's");
+                0, 0, 2390, 1077, "the source fills the drawable, not its own aspect");
         const GlesRect explicitDestination(100, 50, 200, 150);
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0,
                 &explicitDestination), 100, 877, 200, 150,

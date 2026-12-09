@@ -2092,9 +2092,13 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                 }
                 IDirect3DBaseTexture9 *texture = Textures[stage];
                 // A run of draws that samples the same texture with the same sampler state reuses
-                // the answer: resolving a stage costs Resources->Texture, a filter/address
-                // translation and a mip plan, and terrain tiles repeat all three.
+                // only the GL name.  The sampler translation below is rebuilt every draw, so a
+                // cached stage can never carry a stale translated filter or address mode.
                 Stage_Resolution &cached = StageResolutions[stage];
+                bool cacheHit = false;
+                GLuint name = 0;
+                bool filtered = false;
+                unsigned sampledLevels = 0;
                 if (cached.Valid && cached.Texture == texture && cached.EnginePixel == enginePixel
                                 && memcmp(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler)) == 0) {
                         bool stale = false;
@@ -2110,14 +2114,13 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                                                 || cached.Format != posix->format();
                         }
                         if (!stale) {
-                                StageBindings.Set((GLint)stage, cached.Name, cached.SamplerParameters);
-                                continue;
+                                cacheHit = true;
+                                name = cached.Name;
+                                filtered = cached.Filtered;
+                                sampledLevels = cached.SampledLevels;
                         }
                 }
-                GLuint name = 0;
-                bool filtered = false;
-                unsigned sampledLevels = 0;
-                if (texture != NULL) {
+                if (!cacheHit && texture != NULL) {
                         if (texture->GetType() != D3DRTYPE_TEXTURE) {
                                 refusal = "a cube or volume texture on a 2D GLES stage";
                                 return false;
@@ -2205,30 +2208,33 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                                 "opaque white)");
                 }
                 name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
-                cached.Texture = texture;
-                cached.EnginePixel = enginePixel;
-                memcpy(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler));
-                cached.Name = name;
-                cached.SamplerParameters = parameters;
-                cached.Valid = true;
-                if (texture != NULL) {
-                        PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
-                        uint64_t version = 0;
-                        const unsigned levels = posix->levelCount();
-                        for (unsigned level = 0; level < levels; ++level) {
-                                version += posix->level(level).version();
+                if (!cacheHit) {
+                        cached.Texture = texture;
+                        cached.EnginePixel = enginePixel;
+                        memcpy(cached.Sampler, SamplerStates[stage], sizeof(cached.Sampler));
+                        cached.Name = name;
+                        cached.Filtered = filtered;
+                        cached.SampledLevels = sampledLevels;
+                        cached.Valid = true;
+                        if (texture != NULL) {
+                                PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(texture));
+                                uint64_t version = 0;
+                                const unsigned levels = posix->levelCount();
+                                for (unsigned level = 0; level < levels; ++level) {
+                                        version += posix->level(level).version();
+                                }
+                                cached.Lifetime = posix->lifetime();
+                                cached.Version = version;
+                                cached.LevelCount = levels;
+                                cached.Usage = posix->usage();
+                                cached.Format = posix->format();
+                        } else {
+                                cached.Lifetime = 0;
+                                cached.Version = 0;
+                                cached.LevelCount = 0;
+                                cached.Usage = 0;
+                                cached.Format = D3DFMT_UNKNOWN;
                         }
-                        cached.Lifetime = posix->lifetime();
-                        cached.Version = version;
-                        cached.LevelCount = levels;
-                        cached.Usage = posix->usage();
-                        cached.Format = posix->format();
-                } else {
-                        cached.Lifetime = 0;
-                        cached.Version = 0;
-                        cached.LevelCount = 0;
-                        cached.Usage = 0;
-                        cached.Format = D3DFMT_UNKNOWN;
                 }
                 StageBindings.Set((GLint)stage, name, parameters);
         }

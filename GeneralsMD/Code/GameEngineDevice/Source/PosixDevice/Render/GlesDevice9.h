@@ -229,7 +229,8 @@ private:
                 bool EnginePixel = false;
                 RenderUInt32 Sampler[SAMPLER_STATE_COUNT] = {};
                 GLuint Name = 0;
-                GlesStageSampler SamplerParameters = GlesStageSampler();
+                bool Filtered = false;
+                unsigned SampledLevels = 0;
                 bool Valid = false;
         };
         Stage_Resolution StageResolutions[SAMPLER_COUNT];
