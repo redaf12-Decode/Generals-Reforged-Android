@@ -51,20 +51,12 @@ internal object AppearanceStore {
     /**
      * Whether the battle footage plays behind the launcher.
      *
-     * <p>A layer of its own rather than a third style, so it combines with either finish and with
-     * either mode. It has no stored value until the player touches the switch, and until then it is
-     * derived from what the preferences already say: a fresh install starts with the footage on, an
-     * install that had chosen the retired `BATTLE_FOOTAGE` style keeps it, and an install that had
-     * chosen the plain or glass finish keeps that finish without a backdrop it never asked for.
+     * <p>Its own layer rather than part of the style, so it combines with all three finishes and with
+     * either mode. On until the player turns it off: the footage is the Reforged look, and a fresh
+     * install should open on it rather than on a solid colour.
      */
-    fun battleBackdrop(context: Context): Boolean {
-        val preferences = preferences(context)
-        if (preferences.contains(KEY_BATTLE_BACKDROP)) {
-            return preferences.getBoolean(KEY_BATTLE_BACKDROP, false)
-        }
-        val stored = preferences.getString(KEY_THEME_STYLE, null)
-        return stored == null || stored == ThemeStyle.RETIRED_BATTLE_FOOTAGE
-    }
+    fun battleBackdrop(context: Context): Boolean =
+        preferences(context).getBoolean(KEY_BATTLE_BACKDROP, true)
 
     /**
      * Saves the scheme pair while keeping the style the player already chose.

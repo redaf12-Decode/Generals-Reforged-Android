@@ -72,27 +72,26 @@ val LocalBattleBackdrop = staticCompositionLocalOf { false }
  *   Android 12 and later, where the platform exposes that palette; below that the brand scheme is
  *   used, which is the platform's own boundary rather than a degraded mode. Off by default - the
  *   brand palette is the identity, and dynamic colour is offered as a preference, not imposed.
- * @param themeStyle the finish the launcher's controls draw in.
+ * @param themeStyle the finish the launcher's controls draw in: the solid surface, the glass, or
+ *   the reference launcher's blue-line keys and panes. It changes the controls, not the ground.
  * @param battleBackdrop whether the battle footage plays behind the content. A layer of its own, not
- *   a style: with it on, [ThemeStyle.STANDARD] draws the reference launcher's blue-line keys and
- *   panes over the footage and [ThemeStyle.LIQUID_GLASS] draws glass over it, in either mode. The
- *   footage brings its own palette - near-black blue in the dark mode, pale blue-white in the light
- *   one - so [dynamicColor] is not applied while it plays, because the wallpaper's neutrals would
- *   fight the footage.
+ *   a style: it plays behind all three, in either mode, and it brings its own palette - near-black
+ *   blue in the dark mode, pale blue-white in the light one - so [dynamicColor] is not applied while
+ *   it plays, because the wallpaper's neutrals would fight the footage.
  */
 @Composable
 fun ZeroHourTheme(
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
     themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
-    battleBackdrop: Boolean = false,
+    battleBackdrop: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val dark = appearance.resolve(isSystemInDarkTheme())
     val context = LocalContext.current
     val dynamicAvailable = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val colorScheme = remember(dark, dynamicAvailable, context, themeStyle, battleBackdrop) {
+    val colorScheme = remember(dark, dynamicAvailable, context, battleBackdrop) {
         when {
             battleBackdrop && dark -> ZeroHourBattleColors
             battleBackdrop -> ZeroHourBattleLightColors

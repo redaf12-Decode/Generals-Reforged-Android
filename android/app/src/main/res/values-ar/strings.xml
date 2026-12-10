@@ -85,7 +85,8 @@
     <string name="appearance_dynamic_color_unavailable">تتطلب ألوان الخلفية أندرويد 12 أو أحدث.</string>
     <string name="appearance_style_title">نمط الأزرار</string>
     <string name="appearance_battle_footage">لقطات المعركة</string>
-    <string name="appearance_battle_footage_description">تعرض لقطات معركة اللعبة خلف المشغّل، في الوضع الفاتح أو الداكن ومع أي نمط أزرار.</string>
+    <string name="appearance_style_battle_footage">لقطات المعركة</string>
+    <string name="appearance_battle_footage_description">تعرض لقطات معركة اللعبة خلف المشغّل، في الوضع الفاتح أو الداكن ومع الأنماط الثلاثة جميعًا.</string>
     <string name="appearance_style_standard">قياسي</string>
     <string name="appearance_style_liquid_glass">زجاج سائل</string>
     <string name="compat_result_summary">ما جرى التحقق منه، وما أبلغ عنه هذا الجهاز.</string>
@@ -252,7 +253,7 @@
     <string name="help_close">إغلاق</string>
     <string name="help_game_folder_title">اختيار المجلد</string>
     <string name="help_appearance_title">المظهر</string>
-    <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. ويضع مفتاح لقطات المعركة خلف المشغّل اللقطات التي يعرضها مشغّل الحاسوب خلف قائمته، في أي وضع؛ ويختار نمط الأزرار الأزرار الذهبية الصلبة أو لمسة زجاج سائل شفافة، ومع اللقطات يرسم النمط القياسي مفاتيح مشغّل المرجع الزرقاء. ألوان الخلفية متوقفة افتراضياً، وعلى جهاز أقدم يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
+    <string name="help_appearance_body">يمكن لنظام أندرويد 12 والأحدث استخلاص ألوان المشغّل من خلفية الجهاز. ويضع مفتاح لقطات المعركة خلف المشغّل اللقطات التي يعرضها مشغّل الحاسوب خلف قائمته، في أي وضع، وتبقى خلف الأنماط الثلاثة. ويختار النمط طريقة رسم الأزرار: مفاتيح مشغّل المرجع الزرقاء، أو لمسة زجاج سائل شفافة، أو السطح الصلب وهو الافتراضي. ألوان الخلفية متوقفة افتراضياً، وعلى جهاز أقدم يبقى المشغّل على مظهر الذهبي والرمادي الداكن.</string>
     <string name="help_language_title">لغة المشغّل</string>
     <string name="help_language_body">يغيّر لغة المشغّل نفسه ويعيد رسم الشاشة، ويُقفل الخيار أثناء انشغال المشغّل ببدء اللعبة. لا تتغيّر نصوص اللعبة الداخلية لأنها تأتي من تثبيتك.</string>
 

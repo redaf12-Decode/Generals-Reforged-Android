@@ -26,7 +26,6 @@ import com.ports.zerohourreforged.ui.theme.AppearanceMode
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,27 +67,20 @@ class AppearanceAndToneTest {
         }
     }
 
-    /** The button style round-trips the same way, and defaults to the plain surface. */
+    /** The button style round-trips the same way, and the plain surface is the default. */
     @Test
     fun themeStyleRoundTrips() {
         assertEquals(ThemeStyle.STANDARD, ThemeStyle.DEFAULT)
-        assertEquals(2, ThemeStyle.entries.size)
+        assertEquals(3, ThemeStyle.entries.size)
         ThemeStyle.entries.forEach { style ->
             assertEquals(style, ThemeStyle.fromStorage(style.storageValue()))
         }
     }
 
-    /**
-     * The retired battle style is not a style any more, and it does not come back as one.
-     *
-     * <p>It became the footage backdrop over the plain surface, so a player who stored it must get
-     * that pair: the parse falls back to the default, and the backdrop migration reads the same
-     * string.
-     */
+    /** The footage style is a style again, so a value stored by that build still parses. */
     @Test
-    fun theRetiredBattleStyleParsesAsTheDefault() {
-        assertEquals(ThemeStyle.STANDARD, ThemeStyle.fromStorage(ThemeStyle.RETIRED_BATTLE_FOOTAGE))
-        assertNotEquals(ThemeStyle.RETIRED_BATTLE_FOOTAGE, ThemeStyle.STANDARD.storageValue())
+    fun theFootageStyleParses() {
+        assertEquals(ThemeStyle.BATTLE_FOOTAGE, ThemeStyle.fromStorage("BATTLE_FOOTAGE"))
     }
 
     /** A stale or absent style falls back instead of leaving the launcher unstyled. */

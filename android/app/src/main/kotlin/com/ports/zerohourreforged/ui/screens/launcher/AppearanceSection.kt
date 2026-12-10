@@ -55,9 +55,10 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * <p>The mode is a [SingleChoiceSegmentedButtonRow]: three mutually exclusive choices with the
  * current one visibly selected, which is exactly what a segmented button expresses. The dynamic
  * colour option is a [Switch] on a toggleable row, because it is a single on/off preference. The
- * battle footage is a second [Switch], not a third style: it is a backdrop that combines with either
- * finish and with either mode, so the player can have the footage with the plain surface or with the
- * glass. The button style is a segmented row - the solid surface or the translucent liquid glass.
+ * battle footage is a second [Switch], not a style: it is the ground all three styles sit on, so the
+ * player can have the footage with the blue-line keys, the glass or the plain surface. The style is
+ * a segmented row - the reference launcher's keys, the glass, or the solid surface - and the solid
+ * surface is the default.
  *
  * <p>The dynamic-colour row is disabled below Android 12 and says why, rather than disappearing:
  * a control that vanishes between devices is more confusing than one that explains it needs a newer
@@ -84,8 +85,9 @@ internal fun AppearanceSection(
         AppearanceMode.DARK to stringResource(R.string.appearance_dark),
     )
     val styles = listOf(
-        ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
+        ThemeStyle.BATTLE_FOOTAGE to stringResource(R.string.appearance_style_battle_footage),
         ThemeStyle.LIQUID_GLASS to stringResource(R.string.appearance_style_liquid_glass),
+        ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
     )
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 

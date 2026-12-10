@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
-import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
@@ -144,7 +143,7 @@ internal fun LauncherBottomBar(
         GlassSurface(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
             bar()
         }
-    } else if (LocalBattleBackdrop.current && LocalThemeStyle.current == ThemeStyle.STANDARD) {
+    } else if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
         BattlePanel(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
             bar()
         }

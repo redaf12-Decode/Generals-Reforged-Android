@@ -26,18 +26,20 @@ package com.ports.zerohourreforged.ui.theme
  * bright rim and a specular sheen, which reads as a sheet of glass over the background while
  * keeping the same layout, labels and touch targets.
  *
- * <p>The battle footage is not a third entry here. It is a layer of its own - `battleBackdrop` in
- * `AppearanceStore` - so the player can keep the footage behind either finish and in either mode:
- * with [STANDARD] the footage draws the reference launcher's blue-line keys and panes, and with
- * [LIQUID_GLASS] the glass panes sit over it. Light and dark apply to both, which a third,
- * always-dark style could not do.
+ * <p>[BATTLE_FOOTAGE] is the reference launcher's finish: the cards are translucent panes edged in
+ * its blue line and the actions are keys with a lit cyan edge, instead of the solid surface's fill.
+ *
+ * <p>The style decides the controls only. The footage itself is the backdrop - `battleBackdrop` in
+ * `AppearanceStore`, on by default - and it plays behind all three styles and in either mode, so the
+ * player can have the video with the plain surface, with the glass or with the blue-line keys.
  *
  * <p>Deliberately a plain Kotlin enum with no Android or Compose types: [storageValue] and
  * [fromStorage] are the whole rule, and `AppearanceAndToneTest` runs them on the host JVM.
  */
 enum class ThemeStyle {
     STANDARD,
-    LIQUID_GLASS;
+    LIQUID_GLASS,
+    BATTLE_FOOTAGE;
 
     /** The value to persist: the constant's name, so a renamed constant is a visible diff. */
     fun storageValue(): String = name
@@ -45,14 +47,6 @@ enum class ThemeStyle {
     companion object {
         /** The default before the player has chosen: the solid surface. */
         val DEFAULT = STANDARD
-
-        /**
-         * The retired third style, kept so a stored value from that build still parses.
-         *
-         * <p>It became the battle backdrop plus [STANDARD]; `AppearanceStore.battleBackdrop` reads
-         * this string to migrate a player who had chosen it.
-         */
-        const val RETIRED_BATTLE_FOOTAGE = "BATTLE_FOOTAGE"
 
         /**
          * Parses a stored value, falling back to [DEFAULT] for anything unrecognised.
