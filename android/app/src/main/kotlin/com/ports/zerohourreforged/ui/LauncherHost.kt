@@ -102,6 +102,7 @@ class LauncherHost(
     private var appearance by mutableStateOf(AppearanceStore.mode(activity))
     private var dynamicColor by mutableStateOf(AppearanceStore.dynamicColor(activity))
     private var themeStyle by mutableStateOf(AppearanceStore.themeStyle(activity))
+    private var battleBackdrop by mutableStateOf(AppearanceStore.battleBackdrop(activity))
     private var language by mutableStateOf(AppLanguage.current(activity))
 
     /** The two touchscreen switches, read by the Activity from the same stores the game reads. */
@@ -148,6 +149,7 @@ class LauncherHost(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
                 themeStyle = themeStyle,
+                battleBackdrop = battleBackdrop,
             ) {
                 LauncherScreen(
                     state = state,
@@ -160,6 +162,7 @@ class LauncherHost(
                     appearance = appearance,
                     dynamicColor = dynamicColor,
                     themeStyle = themeStyle,
+                    battleBackdrop = battleBackdrop,
                     onAppearanceChange = ::onAppearanceChange,
                     language = language,
                     onLanguageChange = ::onLanguageChange,
@@ -285,11 +288,13 @@ class LauncherHost(
         mode: AppearanceMode,
         useDynamicColor: Boolean,
         style: ThemeStyle,
+        useBattleBackdrop: Boolean,
     ) {
         appearance = mode
         dynamicColor = useDynamicColor
         themeStyle = style
-        AppearanceStore.save(activity, mode, useDynamicColor, style)
+        battleBackdrop = useBattleBackdrop
+        AppearanceStore.save(activity, mode, useDynamicColor, style, useBattleBackdrop)
     }
 
     private fun onLanguageChange(value: String) {

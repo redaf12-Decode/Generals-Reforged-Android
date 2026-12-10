@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
@@ -85,7 +86,9 @@ internal fun PrimaryActionButton(
         return
     }
 
-    if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+    // Over the footage the plain finish draws the reference launcher's keys; the glass finish keeps
+    // its own pane, which is translucent and therefore reads over the footage too.
+    if (LocalBattleBackdrop.current && LocalThemeStyle.current == ThemeStyle.STANDARD) {
         BattleActionButton(
             text = text,
             onClick = onClick,
@@ -174,7 +177,7 @@ internal fun SecondaryActionButton(
         return
     }
 
-    if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+    if (LocalBattleBackdrop.current && LocalThemeStyle.current == ThemeStyle.STANDARD) {
         BattleActionButton(
             text = text,
             onClick = onClick,

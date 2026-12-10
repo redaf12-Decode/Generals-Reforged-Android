@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
@@ -75,7 +76,7 @@ internal fun SectionContainer(
         GlassSurface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             body()
         }
-    } else if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+    } else if (LocalBattleBackdrop.current && LocalThemeStyle.current == ThemeStyle.STANDARD) {
         BattlePanel(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             body()
         }

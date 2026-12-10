@@ -39,7 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
 import com.ports.zerohourreforged.ui.theme.LayoutRules
-import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -85,7 +85,7 @@ internal fun PresentationScaffold(
         bottomBar = bottomBar,
         // The battle finish keeps its ground translucent so the footage stays visible under the
         // content; every other finish draws the ground as it always has.
-        containerColor = if (LocalThemeStyle.current.showsBackdrop) {
+        containerColor = if (LocalBattleBackdrop.current) {
             MaterialTheme.colorScheme.background.copy(alpha = CONTENT_ALPHA)
         } else {
             MaterialTheme.colorScheme.background

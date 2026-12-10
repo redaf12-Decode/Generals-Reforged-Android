@@ -57,14 +57,21 @@ import com.ports.zerohourreforged.R
  * <p>The wash is what makes the port safe rather than a copy: the footage is bright in places, and
  * `WcagContrastTest` pins the palette against the ground. With the wash at [SCRIM_TOP] to
  * [SCRIM_BOTTOM] and the content's own ground at [CONTENT_ALPHA], even a white frame composites to
- * a surface dark enough for every text pair the theme ships.
+ * a surface dark enough for every text pair the theme ships. In the light mode the wash is white
+ * instead, and the same composite argument holds against a pure black frame.
+ *
+ * @param dark which wash to draw: black under the dark scheme, white under the light one. The frame
+ *   and the grid are the reference's blue in both, which reads on either ground.
  */
 @Composable
-internal fun BattleBackdrop(modifier: Modifier = Modifier) {
+internal fun BattleBackdrop(dark: Boolean, modifier: Modifier = Modifier) {
+    val wash = if (dark) Color.Black else Color.White
+    val washTop = if (dark) SCRIM_TOP else LIGHT_SCRIM_TOP
+    val washBottom = if (dark) SCRIM_BOTTOM else LIGHT_SCRIM_BOTTOM
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(BrandPalette.BattleGround)),
+            .background(Color(if (dark) BrandPalette.BattleGround else BrandPalette.BattleLightGround)),
     ) {
         // A preview has no media stack and no surface; it draws the ground, the wash and the grid.
         if (!LocalInspectionMode.current) {
@@ -76,8 +83,8 @@ internal fun BattleBackdrop(modifier: Modifier = Modifier) {
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            Color.Black.copy(alpha = SCRIM_TOP),
-                            Color.Black.copy(alpha = SCRIM_BOTTOM),
+                            wash.copy(alpha = washTop),
+                            wash.copy(alpha = washBottom),
                         ),
                     ),
                 ),
@@ -91,6 +98,10 @@ internal const val SCRIM_TOP = 0.52f
 
 /** The wash at the bottom, where the bottom bar sits. */
 internal const val SCRIM_BOTTOM = 0.72f
+
+/** The same two stops in the light mode, where the wash is white and can be a little stronger. */
+internal const val LIGHT_SCRIM_TOP = 0.55f
+internal const val LIGHT_SCRIM_BOTTOM = 0.75f
 
 /**
  * The alpha of the content's own ground over the washed footage.

@@ -53,7 +53,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
-import com.ports.zerohourreforged.ui.theme.BrandPalette
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -66,8 +65,11 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * its inner blue line and press wash. A disabled key is a frame-coloured line and a muted word,
  * exactly as the reference draws one.
  *
- * <p>The label is white rather than the scheme's `onSurface` because the fill is the reference's own
- * near-black, not the theme's surface; the pair is pinned by `WcagContrastTest`.
+ * <p>Every colour comes from the scheme, so the key is the reference's lit cyan on the dark ground
+ * and its deep cyan on the light one without a second implementation: the fill is the scheme's
+ * surface, translucent so the footage still reads through, the edge is `primary` for the main action
+ * and `outline` for the other, and the label is `onSurface`. The pairs are pinned by
+ * `WcagContrastTest`.
  *
  * <p>No capitals and no tracking: the reference uppercases its Latin keys, and this launcher's
  * labels are localised - an uppercase transform is meaningless in Arabic and the tracking breaks
@@ -86,9 +88,10 @@ internal fun BattleActionButton(
     val shape = MaterialTheme.shapes.medium
     val active = enabled && !busy
     val progressDescription = stringResource(R.string.action_in_progress)
-    val edge = Color(if (primary) BrandPalette.BattleEdgeLit else BrandPalette.BattleEdge)
-    val border = if (active) edge else Color(BrandPalette.BattleFrame)
-    val label = if (active) Color(BrandPalette.BattleWhite) else Color(BrandPalette.BattleMuted)
+    val colors = MaterialTheme.colorScheme
+    val edge = if (primary) colors.primary else colors.outline
+    val border = if (active) edge else colors.outlineVariant
+    val label = if (active) colors.onSurface else colors.onSurfaceVariant
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -99,8 +102,8 @@ internal fun BattleActionButton(
 
     val wash = when {
         !active -> Color.Transparent
-        pressed -> Color(BrandPalette.BattleKeyWashPressed)
-        primary -> Color(BrandPalette.BattleKeyWash)
+        pressed -> colors.primary.copy(alpha = 0.22f)
+        primary -> colors.primary.copy(alpha = 0.10f)
         else -> Color.Transparent
     }
 
@@ -114,7 +117,7 @@ internal fun BattleActionButton(
                 alpha = if (active) 1f else 0.72f
             }
             .clip(shape)
-            .background(Color(BrandPalette.BattleKeyFill))
+            .background(colors.surface.copy(alpha = KEY_FILL_ALPHA))
             .background(wash)
             .border(width = 2.dp, color = border, shape = shape)
             .clickable(
@@ -137,7 +140,7 @@ internal fun BattleActionButton(
                     .padding(6.dp)
                     .border(
                         width = 1.dp,
-                        color = Color(BrandPalette.BattleEdge),
+                        color = colors.primary.copy(alpha = 0.55f),
                         shape = shape,
                     ),
             )
@@ -172,7 +175,7 @@ internal fun BattleActionButton(
 }
 
 /**
- * The battle finish's panel: a dark translucent pane inside the reference's double blue line.
+ * The battle finish's panel: a translucent pane inside the reference's double blue line.
  *
  * <p>Used where the other finishes draw a solid surface or a glass pane - a section card and the
  * bottom bar - so the footage reads through the launcher's own containers rather than only around
@@ -184,11 +187,12 @@ internal fun BattlePanel(
     shape: Shape = MaterialTheme.shapes.large,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     Box(
         modifier = modifier
             .clip(shape)
-            .background(Color(BrandPalette.BattleKeyFill))
-            .border(width = 1.5.dp, color = Color(BrandPalette.BattleFrame), shape = shape),
+            .background(colors.surface.copy(alpha = PANEL_FILL_ALPHA))
+            .border(width = 1.5.dp, color = colors.outline, shape = shape),
     ) {
         Box(
             modifier = Modifier
@@ -196,10 +200,16 @@ internal fun BattlePanel(
                 .padding(4.dp)
                 .border(
                     width = 1.dp,
-                    color = Color(BrandPalette.BattleEdge).copy(alpha = 0.5f),
+                    color = colors.outline.copy(alpha = 0.45f),
                     shape = shape,
                 ),
         )
         content()
     }
 }
+
+/** How much of the scheme's surface a key keeps over the footage: enough to carry its label. */
+internal const val KEY_FILL_ALPHA = 0.88f
+
+/** The same for a panel, a shade less so the footage reads through a card. */
+internal const val PANEL_FILL_ALPHA = 0.86f

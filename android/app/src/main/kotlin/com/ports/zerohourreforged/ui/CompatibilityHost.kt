@@ -59,6 +59,7 @@ fun installCompatibilityContent(
             appearance = AppearanceStore.mode(activity),
             dynamicColor = AppearanceStore.dynamicColor(activity),
             themeStyle = AppearanceStore.themeStyle(activity),
+            battleBackdrop = AppearanceStore.battleBackdrop(activity),
         ) {
             val back: (() -> Unit)? = onNavigateBack?.let { runnable -> { runnable.run() } }
             CompatibilityScreen(

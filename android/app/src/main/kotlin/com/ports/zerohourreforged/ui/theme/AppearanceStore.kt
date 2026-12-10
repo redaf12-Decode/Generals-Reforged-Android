@@ -37,6 +37,7 @@ internal object AppearanceStore {
     private const val KEY_MODE = "mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_THEME_STYLE = "theme_style"
+    private const val KEY_BATTLE_BACKDROP = "battle_backdrop"
 
     fun mode(context: Context): AppearanceMode =
         AppearanceMode.fromStorage(preferences(context).getString(KEY_MODE, null))
@@ -46,6 +47,24 @@ internal object AppearanceStore {
 
     fun themeStyle(context: Context): ThemeStyle =
         ThemeStyle.fromStorage(preferences(context).getString(KEY_THEME_STYLE, null))
+
+    /**
+     * Whether the battle footage plays behind the launcher.
+     *
+     * <p>A layer of its own rather than a third style, so it combines with either finish and with
+     * either mode. It has no stored value until the player touches the switch, and until then it is
+     * derived from what the preferences already say: a fresh install starts with the footage on, an
+     * install that had chosen the retired `BATTLE_FOOTAGE` style keeps it, and an install that had
+     * chosen the plain or glass finish keeps that finish without a backdrop it never asked for.
+     */
+    fun battleBackdrop(context: Context): Boolean {
+        val preferences = preferences(context)
+        if (preferences.contains(KEY_BATTLE_BACKDROP)) {
+            return preferences.getBoolean(KEY_BATTLE_BACKDROP, false)
+        }
+        val stored = preferences.getString(KEY_THEME_STYLE, null)
+        return stored == null || stored == ThemeStyle.RETIRED_BATTLE_FOOTAGE
+    }
 
     /**
      * Saves the scheme pair while keeping the style the player already chose.
@@ -58,10 +77,21 @@ internal object AppearanceStore {
     }
 
     fun save(context: Context, mode: AppearanceMode, dynamicColor: Boolean, themeStyle: ThemeStyle) {
+        save(context, mode, dynamicColor, themeStyle, battleBackdrop(context))
+    }
+
+    fun save(
+        context: Context,
+        mode: AppearanceMode,
+        dynamicColor: Boolean,
+        themeStyle: ThemeStyle,
+        battleBackdrop: Boolean,
+    ) {
         preferences(context).edit()
             .putString(KEY_MODE, mode.storageValue())
             .putBoolean(KEY_DYNAMIC_COLOR, dynamicColor)
             .putString(KEY_THEME_STYLE, themeStyle.storageValue())
+            .putBoolean(KEY_BATTLE_BACKDROP, battleBackdrop)
             .apply()
     }
 
