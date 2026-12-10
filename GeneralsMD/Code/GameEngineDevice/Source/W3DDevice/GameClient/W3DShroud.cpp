@@ -897,6 +897,32 @@ void W3DShroud::render(CameraClass *cam)
 		fillBorderShroudData(m_boderShroudLevel, pDestSurface);
 	}
 	fillBorderRamp();
+	// One-shot: a black shroud multiplies the terrain to black.  Report what the source
+	// data holds before the copy, so a device log separates "logic never revealed" from
+	// "the copy/upload lost it".  R5G6B5: R 11-15, G 5-10, B 0-4.
+	{
+		static bool s_loggedShroud = false;
+		if (!s_loggedShroud) {
+			s_loggedShroud = true;
+			unsigned long long sum = 0, lit = 0, count = 0;
+			unsigned maxWord = 0;
+			const unsigned char *base = (const unsigned char *)m_srcTextureData;
+			const int stride = 8;
+			for (Int sy = 0; sy < m_numCellsY; sy += stride) {
+				const unsigned short *row = (const unsigned short *)(base + (unsigned)sy * m_srcTexturePitch);
+				for (Int sx = 0; sx < m_numCellsX; sx += stride) {
+					const unsigned word = row[sx];
+					const int r = (word >> 11) & 0x1f, g = (word >> 5) & 0x3f, b = word & 0x1f;
+					sum += (unsigned)(r + g + b);
+					if (r + g + b > 12) ++lit;
+					if (word > maxWord) maxWord = word;
+					++count;
+				}
+			}
+			fprintf(stderr, "[GX-SHROUD] meanRGBsum=%llu max=0x%04x lit=%llu/%llu cells=%dx%d\n",
+				count ? sum / count : 0, maxWord, lit, count, m_numCellsX, m_numCellsY);
+		}
+	}
 
 	{
 		USE_PERF_TIMER(shroudCopy)

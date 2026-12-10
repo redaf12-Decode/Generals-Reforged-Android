@@ -230,6 +230,29 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 				posY = first->m_tileLocationInTexture.y;
 			}
 			const UnsignedByte *sample = (const UnsignedByte *)locked_rect.pBits;
+			// One texel says nothing about whether the whole atlas is dark, which is the question
+			// a black terrain asks.  Walk every 64th texel and report the mean of the non-black
+			// ones (the tiles) and how much of the atlas they cover.
+			const int step = 64;
+			unsigned long long sumR = 0, sumG = 0, sumB = 0, lit = 0, count = 0;
+			const int total = (int)surface_desc.Width * (int)surface_desc.Height;
+			for (int texel = 0; texel < total; texel += step) {
+				int r, g, b;
+				if (pixelBytes == 4) {
+					const UnsignedByte *p = (const UnsignedByte *)locked_rect.pBits + texel * 4;
+					b = p[0]; g = p[1]; r = p[2];
+				} else {
+					const UnsignedByte *p = (const UnsignedByte *)locked_rect.pBits + texel * 2;
+					const unsigned word = (unsigned)p[0] | ((unsigned)p[1] << 8);
+					r = ((word >> 10) & 0x1f) * 255 / 31;
+					g = ((word >> 5) & 0x1f) * 255 / 31;
+					b = (word & 0x1f) * 255 / 31;
+				}
+				if (r + g + b > 24) { sumR += r; sumG += g; sumB += b; ++lit; }
+				++count;
+			}
+			fprintf(stderr, "[GX-TERRAIN-ATLAS] litRGB=%llu,%llu,%llu lit=%llu/%llu\n",
+				lit ? sumR / lit : 0, lit ? sumG / lit : 0, lit ? sumB / lit : 0, lit, count);
 			if (first && posX > 0 && posY > 0)
 				sample += (posY * surface_desc.Width + posX) * pixelBytes;
 			fprintf(stderr, "[GX-TERRAIN-ATLAS] fmt=%u %dx%d pitch=%d tiles=%d classes=%d firstTile=%d,%d sample=%02x%02x%02x%02x\n",
