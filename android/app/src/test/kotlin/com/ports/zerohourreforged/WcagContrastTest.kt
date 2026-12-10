@@ -20,6 +20,8 @@ package com.ports.zerohourreforged
 
 import com.ports.zerohourreforged.ui.theme.BrandContrast
 import com.ports.zerohourreforged.ui.theme.BrandPalette
+import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
+import com.ports.zerohourreforged.ui.theme.SCRIM_TOP
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -366,5 +368,185 @@ class WcagContrastTest {
             BrandContrast.relativeLuminance(BrandPalette.LightSurface) >
                 BrandContrast.relativeLuminance(BrandPalette.DarkSurface),
         )
+    }
+
+    /**
+     * The battle finish's text, on the ground it draws on.
+     *
+     * <p>The same role pairs as the two brand schemes, against the reference launcher's own ground
+     * and surface. The footage sits behind the ground, so the pairs that carry text are pinned
+     * against the ground rather than against a photograph: [theBackdropWashKeepsTextReadableOverABrightFrame]
+     * is what proves the photograph cannot spoil them.
+     */
+    @Test
+    fun battleSchemeTextClearsWcagAa() {
+        assertTextPair("onBackground/background", BrandPalette.BattleOnGround, BrandPalette.BattleGround)
+        assertTextPair("onSurface/surface", BrandPalette.BattleOnSurface, BrandPalette.BattleSurface)
+        assertTextPair(
+            "onSurfaceVariant/surfaceVariant",
+            BrandPalette.BattleOnSurfaceVariant,
+            BrandPalette.BattleSurfaceVariant,
+        )
+        assertTextPair("primary/background", BrandPalette.BattlePrimary, BrandPalette.BattleGround)
+        assertTextPair("primary/surface", BrandPalette.BattlePrimary, BrandPalette.BattleSurface)
+        assertTextPair("onPrimary/primary", BrandPalette.BattleOnPrimary, BrandPalette.BattlePrimary)
+        assertTextPair(
+            "onPrimaryContainer/primaryContainer",
+            BrandPalette.BattleOnPrimaryContainer,
+            BrandPalette.BattlePrimaryContainer,
+        )
+        assertTextPair("onSecondary/secondary", BrandPalette.BattleOnSecondary, BrandPalette.BattleSecondary)
+        assertTextPair(
+            "onSecondaryContainer/secondaryContainer",
+            BrandPalette.BattleOnSecondaryContainer,
+            BrandPalette.BattleSecondaryContainer,
+        )
+        assertTextPair("error/surface", BrandPalette.BattleError, BrandPalette.BattleSurface)
+        assertTextPair("onError/error", BrandPalette.BattleOnError, BrandPalette.BattleError)
+
+        // The components' compositions, as for the brand schemes: a heading on a card, the app bar's
+        // title, the quiet body and subtitle, and the two dialogs.
+        assertTextPair("heading", BrandPalette.BattlePrimary, BrandPalette.BattleSurfaceContainerLow)
+        assertTextPair("appbar", BrandPalette.BattlePrimary, BrandPalette.BattleSurface)
+        assertTextPair("body", BrandPalette.BattleOnSurfaceVariant, BrandPalette.BattleGround)
+        assertTextPair("detail", BrandPalette.BattleOnSurfaceVariant, BrandPalette.BattleSurfaceContainerLowest)
+        assertTextPair("header", BrandPalette.BattleOnGround, BrandPalette.BattleGround)
+        assertTextPair("subtitle", BrandPalette.BattleOnSurfaceVariant, BrandPalette.BattleGround)
+        assertTextPair(
+            "dialogTitle",
+            BrandPalette.BattleError,
+            BrandPalette.BattleSurfaceContainerHigh,
+        )
+        assertTextPair(
+            "dialogBody",
+            BrandPalette.BattleOnSurfaceVariant,
+            BrandPalette.BattleSurfaceContainerHigh,
+        )
+        assertTextPair(
+            "confirmTitle",
+            BrandPalette.BattleOnSurface,
+            BrandPalette.BattleSurfaceContainerHigh,
+        )
+        assertTextPair(
+            "confirmAction",
+            BrandPalette.BattleError,
+            BrandPalette.BattleSurfaceContainerHigh,
+        )
+    }
+
+    /** The battle finish's navigation bar, in both of its states. */
+    @Test
+    fun battleNavigationLabelsClearWcagAa() {
+        assertTextPair(
+            "nav active",
+            BrandPalette.BattlePrimary,
+            BrandPalette.BattleSurfaceContainerLow,
+        )
+        assertTextPair(
+            "nav inactive",
+            BrandPalette.BattleOnSurfaceVariant,
+            BrandPalette.BattleSurfaceContainerLow,
+        )
+    }
+
+    /** The battle finish's status tones on their containers, and their glyphs on the ground. */
+    @Test
+    fun battleStatusTonesAreReadable() {
+        assertTextPair(
+            "success",
+            BrandPalette.BattleOnSuccessContainer,
+            BrandPalette.BattleSuccessContainer,
+        )
+        assertTextPair(
+            "warning",
+            BrandPalette.BattleOnWarningContainer,
+            BrandPalette.BattleWarningContainer,
+        )
+        assertTextPair(
+            "danger",
+            BrandPalette.BattleOnDangerContainer,
+            BrandPalette.BattleDangerContainer,
+        )
+        assertTextPair("info", BrandPalette.BattleOnInfoContainer, BrandPalette.BattleInfoContainer)
+        assertTextPair(
+            "neutral",
+            BrandPalette.BattleOnNeutralContainer,
+            BrandPalette.BattleNeutralContainer,
+        )
+
+        assertBoundaryPair("success glyph", BrandPalette.BattleSuccess, BrandPalette.BattleGround)
+        assertBoundaryPair("warning glyph", BrandPalette.BattleWarning, BrandPalette.BattleGround)
+        assertBoundaryPair("danger glyph", BrandPalette.BattleDanger, BrandPalette.BattleGround)
+        assertBoundaryPair("info glyph", BrandPalette.BattleInfo, BrandPalette.BattleGround)
+        assertBoundaryPair("neutral glyph", BrandPalette.BattleNeutral, BrandPalette.BattleGround)
+    }
+
+    /**
+     * The key's label and its edge.
+     *
+     * <p>The key's fill is the reference's translucent black over the content's ground, so the
+     * label is pinned against the darkest surface the key can sit on. The primary edge is the lit
+     * cyan and clears the non-text minimum; the secondary edge is the reference's blue at 2.8:1,
+     * which is kept because the reference draws it and because a disabled key's frame line is
+     * exempt - the enabled key still carries its label, which is the part that must be readable.
+     */
+    @Test
+    fun battleKeysAreReadable() {
+        assertTextPair("key label", BrandPalette.BattleWhite, BrandPalette.BattleSurface)
+        assertTextPair("key label/ground", BrandPalette.BattleWhite, BrandPalette.BattleGround)
+        assertTextPair("key disabled label", BrandPalette.BattleMuted, BrandPalette.BattleSurface)
+        assertBoundaryPair("key primary edge", BrandPalette.BattleEdgeLit, BrandPalette.BattleSurface)
+    }
+
+    /** The battle finish's outlines and dividers, on the surfaces they separate. */
+    @Test
+    fun battleOutlinesClearTheNonTextMinimum() {
+        assertBoundaryPair(
+            "outline/background",
+            BrandPalette.BattleOutline,
+            BrandPalette.BattleGround,
+        )
+        assertBoundaryPair("outline/surface", BrandPalette.BattleOutline, BrandPalette.BattleSurface)
+        assertBoundaryPair(
+            "outline/nav",
+            BrandPalette.BattleOutline,
+            BrandPalette.BattleSurfaceContainerLow,
+        )
+        assertBoundaryPair(
+            "divider",
+            BrandPalette.BattleOutline,
+            BrandPalette.BattleSurfaceContainerLow,
+        )
+    }
+
+    /**
+     * The footage cannot spoil a text pair, whatever frame is showing.
+     *
+     * <p>The backdrop is a photograph, so the palette alone cannot promise anything about it. What
+     * can be promised is the composition: a black wash at [SCRIM_TOP] over the footage, and the
+     * content's own ground at [CONTENT_ALPHA] over that. This takes the brightest frame possible - pure
+     * white - and asserts every text role on the result. A darker frame is darker than this one, so
+     * the pair only improves.
+     */
+    @Test
+    fun theBackdropWashKeepsTextReadableOverABrightFrame() {
+        val washed = compositeOver(0xFF000000L, SCRIM_TOP, 0xFFFFFFFFL)
+        val ground = compositeOver(BrandPalette.BattleGround, CONTENT_ALPHA, washed)
+        assertTextPair("onGround/footage", BrandPalette.BattleOnGround, ground)
+        assertTextPair("onSurface/footage", BrandPalette.BattleOnSurface, ground)
+        assertTextPair("onSurfaceVariant/footage", BrandPalette.BattleOnSurfaceVariant, ground)
+        assertTextPair("primary/footage", BrandPalette.BattlePrimary, ground)
+        assertTextPair("error/footage", BrandPalette.BattleError, ground)
+    }
+
+    /** [top] drawn at [alpha] over the opaque [bottom], as an opaque 0xFFRRGGBB. */
+    private fun compositeOver(top: Long, alpha: Float, bottom: Long): Long {
+        val a = alpha.coerceIn(0f, 1f)
+        fun channel(shift: Int): Long {
+            val above = ((top shr shift) and 0xFF).toFloat()
+            val below = ((bottom shr shift) and 0xFF).toFloat()
+            return Math.round(above * a + below * (1 - a)).toLong().coerceIn(0L, 255L)
+        }
+        return (0xFFL shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
     }
 }

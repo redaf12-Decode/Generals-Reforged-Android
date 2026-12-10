@@ -67,13 +67,21 @@ class AppearanceAndToneTest {
         }
     }
 
-    /** The button style round-trips the same way, and defaults to the solid surface. */
+    /** The button style round-trips the same way, and defaults to the reference launcher's finish. */
     @Test
     fun themeStyleRoundTrips() {
-        assertEquals(ThemeStyle.STANDARD, ThemeStyle.DEFAULT)
+        assertEquals(ThemeStyle.BATTLE_FOOTAGE, ThemeStyle.DEFAULT)
         ThemeStyle.entries.forEach { style ->
             assertEquals(style, ThemeStyle.fromStorage(style.storageValue()))
         }
+    }
+
+    /** Only the battle finish draws the footage behind the content. */
+    @Test
+    fun onlyTheBattleFinishShowsTheBackdrop() {
+        assertTrue(ThemeStyle.BATTLE_FOOTAGE.showsBackdrop)
+        assertFalse(ThemeStyle.STANDARD.showsBackdrop)
+        assertFalse(ThemeStyle.LIQUID_GLASS.showsBackdrop)
     }
 
     /** A stale or absent style falls back instead of leaving the launcher unstyled. */

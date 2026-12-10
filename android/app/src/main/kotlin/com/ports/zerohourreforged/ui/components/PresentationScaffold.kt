@@ -37,7 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
+import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
 import com.ports.zerohourreforged.ui.theme.LayoutRules
+import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
@@ -81,7 +83,13 @@ internal fun PresentationScaffold(
         modifier = modifier.fillMaxSize(),
         topBar = topBar,
         bottomBar = bottomBar,
-        containerColor = MaterialTheme.colorScheme.background,
+        // The battle finish keeps its ground translucent so the footage stays visible under the
+        // content; every other finish draws the ground as it always has.
+        containerColor = if (LocalThemeStyle.current.showsBackdrop) {
+            MaterialTheme.colorScheme.background.copy(alpha = CONTENT_ALPHA)
+        } else {
+            MaterialTheme.colorScheme.background
+        },
         // The window is edge to edge (enableEdgeToEdgeWindow), so this padding is the only thing
         // keeping content out of the bars. safeDrawing, not the default systemBars: it also reports
         // the display cutout, which in landscape sits on a short edge under the content.

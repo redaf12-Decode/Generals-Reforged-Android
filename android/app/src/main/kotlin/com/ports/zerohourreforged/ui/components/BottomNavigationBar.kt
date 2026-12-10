@@ -143,6 +143,10 @@ internal fun LauncherBottomBar(
         GlassSurface(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
             bar()
         }
+    } else if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+        BattlePanel(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
+            bar()
+        }
     } else {
         Surface(
             modifier = modifier.fillMaxWidth(),

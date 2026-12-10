@@ -75,6 +75,10 @@ internal fun SectionContainer(
         GlassSurface(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             body()
         }
+    } else if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+        BattlePanel(modifier = modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+            body()
+        }
     } else {
         Surface(
             modifier = modifier.fillMaxWidth(),
