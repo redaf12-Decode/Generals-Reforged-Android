@@ -21,6 +21,7 @@ package com.ports.zerohourreforged.ui.theme
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -43,8 +44,9 @@ import androidx.compose.ui.platform.LocalContext
  *
  * <p>A composition local rather than a parameter on every button: the style is a property of the
  * whole tree, and a control nested inside a card three levels down should not have to be threaded
- * through every call. The default is [ThemeStyle.STANDARD], so a host that never provides one - the
- * log viewer and the compatibility screen - draws exactly what it drew before.
+ * through every call. Every host - the launcher, the log viewer and the compatibility screen - reads
+ * the player's choice from `AppearanceStore` and provides it here; the default is
+ * [ThemeStyle.STANDARD] so a host that never provides one draws the plain surface.
  */
 val LocalThemeStyle = staticCompositionLocalOf { ThemeStyle.STANDARD }
 
@@ -60,6 +62,10 @@ val LocalThemeStyle = staticCompositionLocalOf { ThemeStyle.STANDARD }
  *   Android 12 and later, where the platform exposes that palette; below that the brand scheme is
  *   used, which is the platform's own boundary rather than a degraded mode. Off by default - the
  *   brand palette is the identity, and dynamic colour is offered as a preference, not imposed.
+ * @param themeStyle the finish the launcher draws in. [ThemeStyle.BATTLE_FOOTAGE] is the reference
+ *   launcher's: its own dark scheme, the battle footage behind the content, and keys instead of
+ *   filled buttons. It is dark by design, so [appearance] and [dynamicColor] do not change it; the
+ *   other two finishes keep following both.
  */
 @Composable
 fun ZeroHourTheme(
@@ -72,14 +78,17 @@ fun ZeroHourTheme(
     val context = LocalContext.current
     val dynamicAvailable = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val colorScheme = remember(dark, dynamicAvailable, context) {
+    val colorScheme = remember(dark, dynamicAvailable, context, themeStyle) {
         when {
+            themeStyle.showsBackdrop -> ZeroHourBattleColors
             dynamicAvailable -> dynamicScheme(context, dark)
             dark -> ZeroHourDarkColors
             else -> ZeroHourLightColors
         }
     }
-    val statusColors = remember(colorScheme) { statusColorsFor(colorScheme) }
+    val statusColors = remember(colorScheme, themeStyle) {
+        if (themeStyle.showsBackdrop) ZeroHourBattleStatusColors else statusColorsFor(colorScheme)
+    }
 
     ApplyWindowAppearance(colorScheme)
 
@@ -93,14 +102,23 @@ fun ZeroHourTheme(
             LocalSpacing provides ZeroHourSpacing,
             LocalThemeStyle provides themeStyle,
         ) {
-            // Both Activities use a plain fullscreen window theme with no windowBackground, so
-            // without this Surface the platform's default black would show through and the light
-            // scheme's dark text would be unreadable.
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-                content = content,
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (themeStyle.showsBackdrop) BattleBackdrop()
+                // Both Activities use a plain fullscreen window theme with no windowBackground, so
+                // without this Surface the platform's default black would show through and the
+                // light scheme's dark text would be unreadable. The battle finish paints its ground
+                // in the backdrop instead, and its content's own ground is translucent so the
+                // footage stays visible under it.
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = if (themeStyle.showsBackdrop) {
+                        Color.Transparent
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    },
+                    content = content,
+                )
+            }
         }
     }
 }

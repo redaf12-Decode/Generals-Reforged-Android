@@ -43,7 +43,11 @@ class LogViewerHost(
     fun install() {
         activity.enableEdgeToEdgeWindow()
         activity.setContent {
-            ZeroHourTheme(appearance = appearance, dynamicColor = dynamicColor) {
+            ZeroHourTheme(
+                appearance = appearance,
+                dynamicColor = dynamicColor,
+                themeStyle = AppearanceStore.themeStyle(activity),
+            ) {
                 LogViewerScreen(
                     state = state,
                     onShare = callbacks::onShare,

@@ -146,4 +146,79 @@ internal object BrandPalette {
     const val LightNeutral = 0xFF5A574CL
     const val LightNeutralContainer = 0xFFE2DDD0L
     const val LightOnNeutralContainer = 0xFF2E2C25L
+
+    // ---- Battle footage: the reference launcher's blue-line menu over the game's battle footage ----
+    // Ground, Frame, Edge, EdgeLit and Muted are the reference launcher's own values
+    // (GeneralsMD/Android .../Look.java), so the port keeps the look it copies. The roles the
+    // reference does not name are tuned here and pinned by WcagContrastTest: Outline is the
+    // reference Edge lifted to clear 3:1 on the surface, and the containers are the washes its
+    // keys draw at full opacity.
+    const val BattleGround = 0xFF06080EL
+    const val BattleOnGround = 0xFFE8ECF5L
+    const val BattleSurface = 0xFF0A0E1AL
+    const val BattleOnSurface = 0xFFE8ECF5L
+    const val BattleSurfaceDim = 0xFF06080EL
+    const val BattleSurfaceBright = 0xFF1B2337L
+    const val BattleSurfaceContainerLowest = 0xFF06080EL
+    const val BattleSurfaceContainerLow = 0xFF0D1220L
+    const val BattleSurfaceContainer = 0xFF111726L
+    const val BattleSurfaceContainerHigh = 0xFF161D2EL
+    const val BattleSurfaceContainerHighest = 0xFF1B2337L
+    const val BattleSurfaceVariant = 0xFF141B2CL
+    const val BattleOnSurfaceVariant = 0xFFA4AABEL
+    const val BattleOutline = 0xFF4C5BFFL
+    const val BattleOutlineVariant = 0xFF2F37A8L
+
+    const val BattlePrimary = 0xFF00E3FFL
+    const val BattleOnPrimary = 0xFF06080EL
+    const val BattlePrimaryContainer = 0xFF0E3A48L
+    const val BattleOnPrimaryContainer = 0xFFBFF4FFL
+    const val BattleInversePrimary = 0xFF00677AL
+    const val BattleSecondary = 0xFF8FD3FFL
+    const val BattleOnSecondary = 0xFF04121FL
+    const val BattleSecondaryContainer = 0xFF103A57L
+    const val BattleOnSecondaryContainer = 0xFFC6EBFFL
+    const val BattleTertiary = 0xFFD6DAE4L
+    const val BattleOnTertiary = 0xFF0E1220L
+    const val BattleTertiaryContainer = 0xFF232A3BL
+    const val BattleOnTertiaryContainer = 0xFFE4E8F2L
+
+    const val BattleError = 0xFFFF9E8EL
+    const val BattleOnError = 0xFF3C0F06L
+    const val BattleErrorContainer = 0xFF4C1D17L
+    const val BattleOnErrorContainer = 0xFFFFD9D2L
+    const val BattleInverseSurface = 0xFFE8ECF5L
+    const val BattleInverseOnSurface = 0xFF0A0E1AL
+
+    const val BattleSuccess = 0xFFBAFF0CL
+    const val BattleSuccessContainer = 0xFF23330AL
+    const val BattleOnSuccessContainer = 0xFFD8FFA6L
+    const val BattleWarning = 0xFFFFD166L
+    const val BattleWarningContainer = 0xFF3A2B08L
+    const val BattleOnWarningContainer = 0xFFFFEBBFL
+    const val BattleDanger = 0xFFFF9E8EL
+    const val BattleDangerContainer = 0xFF4C1D17L
+    const val BattleOnDangerContainer = 0xFFFFD9D2L
+    const val BattleInfo = 0xFF7FD9FFL
+    const val BattleInfoContainer = 0xFF0D2C3AL
+    const val BattleOnInfoContainer = 0xFFC6EBFFL
+    const val BattleNeutral = 0xFFA4AABEL
+    const val BattleNeutralContainer = 0xFF1B2337L
+    const val BattleOnNeutralContainer = 0xFFDCE1ECL
+
+    /** The ruler grid the reference draws on its ground: every fifth line stronger. */
+    const val BattleGridLine = 0x102F37A8L
+    const val BattleGridLineStrong = 0x222F37A8L
+
+    /** The reference's frame and key colours, for the blue-line panels and keys. */
+    const val BattleFrame = 0xFF2F37A8L
+    const val BattleEdge = 0xFF2534FFL
+    const val BattleEdgeLit = 0xFF00E3FFL
+    const val BattleMuted = 0xFFA4AABEL
+    const val BattleWhite = 0xFFFFFFFFL
+
+    /** The reference's dark key fill and its primary press wash. */
+    const val BattleKeyFill = 0xAA000000L
+    const val BattleKeyWash = 0x3C2534FFL
+    const val BattleKeyWashPressed = 0x6E2534FFL
 }
