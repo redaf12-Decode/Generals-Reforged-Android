@@ -38,7 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
-import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 
 /**
  * The application bar at the top of every screen: a title, an optional back arrow, and optional
@@ -96,7 +96,7 @@ internal fun ApplicationTopBar(
         colors = TopAppBarDefaults.topAppBarColors(
             // Over the battle footage the bar keeps the content's translucent ground, so the
             // footage is not cut off by a solid strip under the status bar.
-            containerColor = if (LocalThemeStyle.current.showsBackdrop) {
+            containerColor = if (LocalBattleBackdrop.current) {
                 MaterialTheme.colorScheme.background.copy(alpha = CONTENT_ALPHA)
             } else {
                 MaterialTheme.colorScheme.surface

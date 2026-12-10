@@ -157,6 +157,52 @@ internal val ZeroHourBattleColors: ColorScheme = darkColorScheme(
 )
 
 /**
+ * The battle-footage scheme in the light mode.
+ *
+ * <p>The footage is a photograph, so a light finish over it needs its own ground rather than the
+ * brand's: a pale blue-white surface under a white wash, with the reference's blue kept for the
+ * frame and the selection. Every role pair here is pinned by `WcagContrastTest`, including the
+ * composite of the wash and the ground over a pure black frame - the darkest frame is the one that
+ * can dim the ground most.
+ */
+internal val ZeroHourBattleLightColors: ColorScheme = lightColorScheme(
+    primary = BrandPalette.BattleLightPrimary.toColor(),
+    onPrimary = BrandPalette.BattleLightOnPrimary.toColor(),
+    primaryContainer = BrandPalette.BattleLightPrimaryContainer.toColor(),
+    onPrimaryContainer = BrandPalette.BattleLightOnPrimaryContainer.toColor(),
+    inversePrimary = BrandPalette.BattleLightInversePrimary.toColor(),
+    secondary = BrandPalette.BattleLightSecondary.toColor(),
+    onSecondary = BrandPalette.BattleLightOnSecondary.toColor(),
+    secondaryContainer = BrandPalette.BattleLightSecondaryContainer.toColor(),
+    onSecondaryContainer = BrandPalette.BattleLightOnSecondaryContainer.toColor(),
+    tertiary = BrandPalette.BattleLightTertiary.toColor(),
+    onTertiary = BrandPalette.BattleLightOnTertiary.toColor(),
+    tertiaryContainer = BrandPalette.BattleLightTertiaryContainer.toColor(),
+    onTertiaryContainer = BrandPalette.BattleLightOnTertiaryContainer.toColor(),
+    background = BrandPalette.BattleLightGround.toColor(),
+    onBackground = BrandPalette.BattleLightOnGround.toColor(),
+    surface = BrandPalette.BattleLightSurface.toColor(),
+    onSurface = BrandPalette.BattleLightOnSurface.toColor(),
+    surfaceVariant = BrandPalette.BattleLightSurfaceVariant.toColor(),
+    onSurfaceVariant = BrandPalette.BattleLightOnSurfaceVariant.toColor(),
+    surfaceDim = BrandPalette.BattleLightSurfaceDim.toColor(),
+    surfaceBright = BrandPalette.BattleLightSurfaceBright.toColor(),
+    surfaceContainerLowest = BrandPalette.BattleLightSurfaceContainerLowest.toColor(),
+    surfaceContainerLow = BrandPalette.BattleLightSurfaceContainerLow.toColor(),
+    surfaceContainer = BrandPalette.BattleLightSurfaceContainer.toColor(),
+    surfaceContainerHigh = BrandPalette.BattleLightSurfaceContainerHigh.toColor(),
+    surfaceContainerHighest = BrandPalette.BattleLightSurfaceContainerHighest.toColor(),
+    error = BrandPalette.BattleLightError.toColor(),
+    onError = BrandPalette.BattleLightOnError.toColor(),
+    errorContainer = BrandPalette.BattleLightErrorContainer.toColor(),
+    onErrorContainer = BrandPalette.BattleLightOnErrorContainer.toColor(),
+    outline = BrandPalette.BattleLightOutline.toColor(),
+    outlineVariant = BrandPalette.BattleLightOutlineVariant.toColor(),
+    inverseSurface = BrandPalette.BattleLightInverseSurface.toColor(),
+    inverseOnSurface = BrandPalette.BattleLightInverseOnSurface.toColor(),
+)
+
+/**
  * The status tones: a semantic layer Material 3 does not have.
  *
  * <p>Material's `error` role covers one state. A status card and a status chip need four, and they
@@ -242,6 +288,24 @@ internal val ZeroHourBattleStatusColors = StatusColors(
     neutral = BrandPalette.BattleNeutral.toColor(),
     neutralContainer = BrandPalette.BattleNeutralContainer.toColor(),
     onNeutralContainer = BrandPalette.BattleOnNeutralContainer.toColor(),
+)
+
+internal val ZeroHourBattleLightStatusColors = StatusColors(
+    success = BrandPalette.BattleLightSuccess.toColor(),
+    successContainer = BrandPalette.BattleLightSuccessContainer.toColor(),
+    onSuccessContainer = BrandPalette.BattleLightOnSuccessContainer.toColor(),
+    warning = BrandPalette.BattleLightWarning.toColor(),
+    warningContainer = BrandPalette.BattleLightWarningContainer.toColor(),
+    onWarningContainer = BrandPalette.BattleLightOnWarningContainer.toColor(),
+    danger = BrandPalette.BattleLightDanger.toColor(),
+    dangerContainer = BrandPalette.BattleLightDangerContainer.toColor(),
+    onDangerContainer = BrandPalette.BattleLightOnDangerContainer.toColor(),
+    info = BrandPalette.BattleLightInfo.toColor(),
+    infoContainer = BrandPalette.BattleLightInfoContainer.toColor(),
+    onInfoContainer = BrandPalette.BattleLightOnInfoContainer.toColor(),
+    neutral = BrandPalette.BattleLightNeutral.toColor(),
+    neutralContainer = BrandPalette.BattleLightNeutralContainer.toColor(),
+    onNeutralContainer = BrandPalette.BattleLightOnNeutralContainer.toColor(),
 )
 
 /** The status tones of the enclosing [ZeroHourTheme], so no component re-derives them. */

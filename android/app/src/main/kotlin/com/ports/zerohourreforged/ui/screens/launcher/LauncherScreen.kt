@@ -98,6 +98,8 @@ private const val TAG = "GeneralsAndroid"
  * @param onShowLogs opens the log viewer.
  * @param appearance the scheme to draw, and the current value of the appearance control.
  * @param dynamicColor whether wallpaper colours are in use, and the current value of that switch.
+ * @param battleBackdrop whether the battle footage plays behind the launcher, and the current value
+ *   of that switch.
  * @param onAppearanceChange called with the new pair when the player changes either control. When
  *   null the appearance section is not shown at all, which is what a host that does not persist a
  *   preference passes.
@@ -138,7 +140,8 @@ fun LauncherScreen(
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
     themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
-    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle) -> Unit)? = null,
+    battleBackdrop: Boolean = false,
+    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle, Boolean) -> Unit)? = null,
     language: String = AppLanguage.SYSTEM,
     onLanguageChange: (String) -> Unit = {},
     graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
@@ -309,6 +312,7 @@ fun LauncherScreen(
                             appearance = appearance,
                             dynamicColor = dynamicColor,
                             themeStyle = themeStyle,
+                            battleBackdrop = battleBackdrop,
                             onAppearanceChange = onAppearanceChange,
                             language = language,
                             onLanguageChange = onLanguageChange,

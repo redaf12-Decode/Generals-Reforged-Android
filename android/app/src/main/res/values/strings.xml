@@ -121,7 +121,9 @@
     <string name="appearance_dynamic_color">Use wallpaper colours</string>
     <string name="appearance_dynamic_color_unavailable">Wallpaper colours need Android 12 or newer.</string>
     <string name="appearance_style_title">Button style</string>
+    <string name="appearance_battle_footage">Battle footage</string>
     <string name="appearance_style_battle_footage">Battle footage</string>
+    <string name="appearance_battle_footage_description">Plays the game\'s battle footage behind the launcher, in the light or dark mode and with any of the three styles.</string>
     <string name="appearance_style_standard">Standard</string>
     <string name="appearance_style_liquid_glass">Liquid glass</string>
 
@@ -305,7 +307,7 @@
     <string name="help_close">Close</string>
     <string name="help_game_folder_title">Choosing the folder</string>
     <string name="help_appearance_title">Appearance</string>
-    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. The button style switches between the battle footage the desktop launcher plays behind its menu, the solid gold buttons and a translucent liquid-glass finish. Wallpaper colours are off by default, and on an older device the launcher keeps the gold and graphite theme.</string>
+    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. The battle footage switch puts the footage the desktop launcher plays behind its menu behind this launcher, in either mode, and it stays behind all three styles. The style picks how the controls are drawn: the reference launcher\'s blue-line keys, a translucent liquid-glass finish, or the solid surface, which is the default. Wallpaper colours are off by default, and on an older device the launcher keeps the gold and graphite theme.</string>
     <string name="help_language_title">Launcher language</string>
     <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while the launcher is busy starting the game. The texts inside the game are not changed: they come from your installation.</string>
 

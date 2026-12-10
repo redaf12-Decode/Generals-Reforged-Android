@@ -55,18 +55,19 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * <p>The mode is a [SingleChoiceSegmentedButtonRow]: three mutually exclusive choices with the
  * current one visibly selected, which is exactly what a segmented button expresses. The dynamic
  * colour option is a [Switch] on a toggleable row, because it is a single on/off preference. The
- * button style is a second segmented row - the battle footage finish, the solid surface or the
- * translucent liquid glass - so the player can see and pick the finish without leaving the screen.
- * The battle finish is a dark scheme of its own and does not follow the mode above it; the other two
- * do.
+ * battle footage is a second [Switch], not a style: it is the ground all three styles sit on, so the
+ * player can have the footage with the blue-line keys, the glass or the plain surface. The style is
+ * a segmented row - the reference launcher's keys, the glass, or the solid surface - and the solid
+ * surface is the default.
  *
  * <p>The dynamic-colour row is disabled below Android 12 and says why, rather than disappearing:
  * a control that vanishes between devices is more confusing than one that explains it needs a newer
  * version.
  *
  * @param themeStyle the finish the launcher's controls currently draw in.
- * @param onAppearanceChange called with the new mode, dynamic-colour flag and style together, so
- *   the store writes one consistent triple.
+ * @param battleBackdrop whether the battle footage plays behind the launcher.
+ * @param onAppearanceChange called with the new mode, dynamic-colour flag, style and backdrop flag
+ *   together, so the store writes one consistent set.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +75,8 @@ internal fun AppearanceSection(
     appearance: AppearanceMode,
     dynamicColor: Boolean,
     themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
-    onAppearanceChange: (AppearanceMode, Boolean, ThemeStyle) -> Unit,
+    battleBackdrop: Boolean = false,
+    onAppearanceChange: (AppearanceMode, Boolean, ThemeStyle, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val modes = listOf(
@@ -84,8 +86,8 @@ internal fun AppearanceSection(
     )
     val styles = listOf(
         ThemeStyle.BATTLE_FOOTAGE to stringResource(R.string.appearance_style_battle_footage),
-        ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
         ThemeStyle.LIQUID_GLASS to stringResource(R.string.appearance_style_liquid_glass),
+        ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
     )
     val dynamicAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
@@ -110,7 +112,7 @@ internal fun AppearanceSection(
                         AppearanceChoiceRow(
                             label = label,
                             selected = appearance == mode,
-                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle) },
+                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle, battleBackdrop) },
                         )
                     }
                 }
@@ -119,7 +121,7 @@ internal fun AppearanceSection(
                     modes.forEachIndexed { index, (mode, label) ->
                         SegmentedButton(
                             selected = appearance == mode,
-                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle) },
+                            onClick = { onAppearanceChange(mode, dynamicColor, themeStyle, battleBackdrop) },
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = modes.size,
@@ -145,7 +147,7 @@ internal fun AppearanceSection(
                     value = dynamicColor && dynamicAvailable,
                     enabled = dynamicAvailable,
                     role = Role.Switch,
-                    onValueChange = { onAppearanceChange(appearance, it, themeStyle) },
+                    onValueChange = { onAppearanceChange(appearance, it, themeStyle, battleBackdrop) },
                 ),
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
             verticalAlignment = Alignment.CenterVertically,
@@ -171,6 +173,36 @@ internal fun AppearanceSection(
             )
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MaterialTheme.spacing.touchTarget)
+                .toggleable(
+                    value = battleBackdrop,
+                    role = Role.Switch,
+                    onValueChange = { onAppearanceChange(appearance, dynamicColor, themeStyle, it) },
+                ),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.appearance_battle_footage),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.appearance_battle_footage_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = battleBackdrop,
+                onCheckedChange = null,
+            )
+        }
+
         Text(
             text = stringResource(R.string.appearance_style_title),
             style = MaterialTheme.typography.bodyLarge,
@@ -187,7 +219,7 @@ internal fun AppearanceSection(
                         AppearanceChoiceRow(
                             label = label,
                             selected = themeStyle == style,
-                            onClick = { onAppearanceChange(appearance, dynamicColor, style) },
+                            onClick = { onAppearanceChange(appearance, dynamicColor, style, battleBackdrop) },
                         )
                     }
                 }
@@ -196,7 +228,7 @@ internal fun AppearanceSection(
                     styles.forEachIndexed { index, (style, label) ->
                         SegmentedButton(
                             selected = themeStyle == style,
-                            onClick = { onAppearanceChange(appearance, dynamicColor, style) },
+                            onClick = { onAppearanceChange(appearance, dynamicColor, style, battleBackdrop) },
                             shape = SegmentedButtonDefaults.itemShape(
                                 index = index,
                                 count = styles.size,

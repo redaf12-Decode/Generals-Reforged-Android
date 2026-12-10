@@ -47,6 +47,7 @@ class LogViewerHost(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
                 themeStyle = AppearanceStore.themeStyle(activity),
+                battleBackdrop = AppearanceStore.battleBackdrop(activity),
             ) {
                 LogViewerScreen(
                     state = state,

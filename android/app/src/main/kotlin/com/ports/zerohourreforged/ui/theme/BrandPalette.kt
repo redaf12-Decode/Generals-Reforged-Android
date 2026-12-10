@@ -210,15 +210,69 @@ internal object BrandPalette {
     const val BattleGridLine = 0x102F37A8L
     const val BattleGridLineStrong = 0x222F37A8L
 
-    /** The reference's frame and key colours, for the blue-line panels and keys. */
+    /** The reference's frame and its lit corner stroke, drawn over the footage in both modes. */
     const val BattleFrame = 0xFF2F37A8L
-    const val BattleEdge = 0xFF2534FFL
     const val BattleEdgeLit = 0xFF00E3FFL
-    const val BattleMuted = 0xFFA4AABEL
-    const val BattleWhite = 0xFFFFFFFFL
 
-    /** The reference's dark key fill and its primary press wash. */
-    const val BattleKeyFill = 0xAA000000L
-    const val BattleKeyWash = 0x3C2534FFL
-    const val BattleKeyWashPressed = 0x6E2534FFL
+    /**
+     * The same footage, in the light mode.
+     *
+     * <p>The reference launcher only ever draws its menu dark, so there is nothing to copy here:
+     * these are the roles a light ground over the footage needs, tuned so the blue frame and the
+     * grid still read on a pale surface and every text pair clears 4.5:1. The accents stay in the
+     * reference's blue family - a dark cyan primary, a deep blue secondary - because a lit cyan is
+     * unreadable on a light ground.
+     */
+    const val BattleLightGround = 0xFFF1F4FAL
+    const val BattleLightOnGround = 0xFF0A0F1EL
+    const val BattleLightSurface = 0xFFF7F9FDL
+    const val BattleLightOnSurface = 0xFF0A0F1EL
+    const val BattleLightSurfaceDim = 0xFFE8EDF7L
+    const val BattleLightSurfaceBright = 0xFFFFFFFFL
+    const val BattleLightSurfaceContainerLowest = 0xFFFFFFFFL
+    const val BattleLightSurfaceContainerLow = 0xFFEFF3FAL
+    const val BattleLightSurfaceContainer = 0xFFE9EEF7L
+    const val BattleLightSurfaceContainerHigh = 0xFFE1E7F2L
+    const val BattleLightSurfaceContainerHighest = 0xFFD9E0EEL
+    const val BattleLightSurfaceVariant = 0xFFE2E8F4L
+    const val BattleLightOnSurfaceVariant = 0xFF3F4A60L
+    const val BattleLightOutline = 0xFF2F3F86L
+    const val BattleLightOutlineVariant = 0xFFB6C0D8L
+
+    const val BattleLightPrimary = 0xFF005F72L
+    const val BattleLightOnPrimary = 0xFFFFFFFFL
+    const val BattleLightPrimaryContainer = 0xFFBFF4FFL
+    const val BattleLightOnPrimaryContainer = 0xFF00323CL
+    const val BattleLightInversePrimary = 0xFF00E3FFL
+    const val BattleLightSecondary = 0xFF2C4FBFL
+    const val BattleLightOnSecondary = 0xFFFFFFFFL
+    const val BattleLightSecondaryContainer = 0xFFDCE4FFL
+    const val BattleLightOnSecondaryContainer = 0xFF0A2A6BL
+    const val BattleLightTertiary = 0xFF3A4356L
+    const val BattleLightOnTertiary = 0xFFFFFFFFL
+    const val BattleLightTertiaryContainer = 0xFFDDE3EFL
+    const val BattleLightOnTertiaryContainer = 0xFF202836L
+
+    const val BattleLightError = 0xFFA61A12L
+    const val BattleLightOnError = 0xFFFFFFFFL
+    const val BattleLightErrorContainer = 0xFFFFDAD6L
+    const val BattleLightOnErrorContainer = 0xFF410E0BL
+    const val BattleLightInverseSurface = 0xFF0A0E1AL
+    const val BattleLightInverseOnSurface = 0xFFE8ECF5L
+
+    const val BattleLightSuccess = 0xFF2F6B00L
+    const val BattleLightSuccessContainer = 0xFFE2F4C9L
+    const val BattleLightOnSuccessContainer = 0xFF16330AL
+    const val BattleLightWarning = 0xFF7A4B00L
+    const val BattleLightWarningContainer = 0xFFFFE9BFL
+    const val BattleLightOnWarningContainer = 0xFF3A2400L
+    const val BattleLightDanger = 0xFFA61A12L
+    const val BattleLightDangerContainer = 0xFFFFDAD6L
+    const val BattleLightOnDangerContainer = 0xFF410E0BL
+    const val BattleLightInfo = 0xFF005F86L
+    const val BattleLightInfoContainer = 0xFFC9E9FAL
+    const val BattleLightOnInfoContainer = 0xFF003049L
+    const val BattleLightNeutral = 0xFF3F4A60L
+    const val BattleLightNeutralContainer = 0xFFE1E7F2L
+    const val BattleLightOnNeutralContainer = 0xFF1A2233L
 }
