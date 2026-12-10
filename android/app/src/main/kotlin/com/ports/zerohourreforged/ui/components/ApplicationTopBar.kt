@@ -37,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
+import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 
 /**
  * The application bar at the top of every screen: a title, an optional back arrow, and optional
@@ -92,7 +94,13 @@ internal fun ApplicationTopBar(
         windowInsets = WindowInsets.safeDrawing
             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            // Over the battle footage the bar keeps the content's translucent ground, so the
+            // footage is not cut off by a solid strip under the status bar.
+            containerColor = if (LocalThemeStyle.current.showsBackdrop) {
+                MaterialTheme.colorScheme.background.copy(alpha = CONTENT_ALPHA)
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
             titleContentColor = MaterialTheme.colorScheme.primary,
             navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
             actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,

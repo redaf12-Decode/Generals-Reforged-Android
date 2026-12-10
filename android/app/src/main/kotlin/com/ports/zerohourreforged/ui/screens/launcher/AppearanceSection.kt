@@ -55,8 +55,10 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * <p>The mode is a [SingleChoiceSegmentedButtonRow]: three mutually exclusive choices with the
  * current one visibly selected, which is exactly what a segmented button expresses. The dynamic
  * colour option is a [Switch] on a toggleable row, because it is a single on/off preference. The
- * button style is a second segmented row of two choices - the solid surface or the translucent
- * liquid glass - so the player can see and pick the finish without leaving the screen.
+ * button style is a second segmented row - the battle footage finish, the solid surface or the
+ * translucent liquid glass - so the player can see and pick the finish without leaving the screen.
+ * The battle finish is a dark scheme of its own and does not follow the mode above it; the other two
+ * do.
  *
  * <p>The dynamic-colour row is disabled below Android 12 and says why, rather than disappearing:
  * a control that vanishes between devices is more confusing than one that explains it needs a newer
@@ -81,6 +83,7 @@ internal fun AppearanceSection(
         AppearanceMode.DARK to stringResource(R.string.appearance_dark),
     )
     val styles = listOf(
+        ThemeStyle.BATTLE_FOOTAGE to stringResource(R.string.appearance_style_battle_footage),
         ThemeStyle.STANDARD to stringResource(R.string.appearance_style_standard),
         ThemeStyle.LIQUID_GLASS to stringResource(R.string.appearance_style_liquid_glass),
     )

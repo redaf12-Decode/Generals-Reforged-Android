@@ -208,6 +208,9 @@ dependencies {
     // SDLActivity needs androidx.core for ContextCompat; the Compose hosts need ComponentActivity.
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
+    // LocalLifecycleOwner, so the battle footage pauses with the Activity instead of decoding in
+    // the background. Compose 1.7 moved it out of compose-ui into this artifact.
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.5")
 
     // Jetpack Compose, pinned by the BOM so every Compose artifact resolves to one tested set
     // (material3 1.3.0, ui/foundation/runtime 1.7.3 - the newest set that builds against
