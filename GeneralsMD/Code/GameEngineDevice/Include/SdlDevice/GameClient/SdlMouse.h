@@ -72,8 +72,9 @@ public:
 
 	/** The finger's live position, for the previews that read MouseIO between events (the
 		ability radius, the placement ghost).  Writes only the position: no event, no button, no
-		capture -- a touch is not a pointer press. */
-	void setTouchCursorPos( Int x, Int y ) { m_currMouse.pos.x = x; m_currMouse.pos.y = y; }
+		capture -- a touch is not a pointer press.  It also makes the finger the authority on
+		where the cursor is: SDL's own mouse never moves on a touch platform (see update). */
+	void setTouchCursorPos( Int x, Int y ) { m_currMouse.pos.x = x; m_currMouse.pos.y = y; m_touchCursor = TRUE; }
 
 	/// The mouse SDL's events go to: the one the game made, or none yet
 	static SdlMouse *active( void ) { return s_active; }
@@ -107,6 +108,7 @@ protected:
 	Bool m_lostFocus;
 	Bool m_cursorInWindow;
 	Bool m_positionReported;
+	Bool m_touchCursor;				///< a finger has written the position; SDL's mouse is a phantom
 	Bool m_cursorConfined;
 
 	static SdlMouse *s_active;

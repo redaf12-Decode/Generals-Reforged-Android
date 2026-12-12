@@ -5989,6 +5989,16 @@ Bool TouchControls_pointerDown( Int64 id, Int x, Int y )
 	return TRUE;
 }
 
+/* The heading a placement drag leaves on the ghost: the bearing from the crosshair, where the structure
+	stands and where PLACE puts it down, to the finger.  Aiming from the press point instead measured the
+	drag from the PLACE key in the corner rather than from the building, so the ghost could only face the
+	directions a thumb reaches from that key -- never the screen's right or its foot. */
+static void turnPlacementTo( const ICoord2D &finger )
+{
+	const ICoord2D pivot = crosshair();
+	TheInGameUI->setPlacementAngle( TheInGameUI->computePlacementAngle( &pivot, &finger ) );
+}
+
 void TouchControls_pointerMove( Int64 id, Int x, Int y )
 {
 	MapFinger *finger = mapFingerOf( id );
@@ -6023,7 +6033,7 @@ void TouchControls_pointerMove( Int64 id, Int x, Int y )
 		if (grab->moved)
 		{
 			const ICoord2D finger = { x, y };
-			TheInGameUI->setPlacementAngle( TheInGameUI->computePlacementAngle( &grab->from, &finger ) );
+			turnPlacementTo( finger );
 		}
 	}
 }
@@ -6076,7 +6086,7 @@ void TouchControls_pointerUp( Int64 id, Int x, Int y )
 				if (grab->moved && TheDisplay != NULL)
 				{
 					const ICoord2D finger = { x, y };
-					TheInGameUI->setPlacementAngle( TheInGameUI->computePlacementAngle( &grab->from, &finger ) );
+					turnPlacementTo( finger );
 				}
 				queueOrder( CONTROL_MAIN, 0.0f, TRUE );
 			}

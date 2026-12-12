@@ -5128,6 +5128,42 @@ TEST(placement_snap_takes_the_nearest_45_on_both_halves_of_the_circle)
 }
 
 /*
+ * The heading a drag aims a structure at is the bearing of the ground it dragged over, not the
+ * bearing on the glass: the two points are projected onto the terrain first, so the camera's turn
+ * and tilt drop out.  A drag with no length has no bearing at all, and toAngle would answer 0
+ * (east) and spin the ghost on nothing.
+ */
+TEST(placement_heading_is_the_bearing_of_the_ground_dragged_over)
+{
+        Coord3D from = { 0.0f, 0.0f, 0.0f }, to = { 0.0f, 0.0f, 0.0f };
+        Real angle = 1.25f;
+
+        /* toAngle's own convention: 0 down +x, +PI/2 down +y, and PI the other way */
+        to.x = 10.0f;
+        CHECK(InGameUI::placementHeading(from, to, FALSE, &angle));
+        CHECK_NEAR(angle, 0.0f, 0.0001f);
+
+        to.x = 0.0f; to.y = 10.0f;
+        CHECK(InGameUI::placementHeading(from, to, FALSE, &angle));
+        CHECK_NEAR(angle, PI / 2.0f, 0.0001f);
+
+        to.x = -10.0f; to.y = 0.0f;
+        CHECK(InGameUI::placementHeading(from, to, FALSE, &angle));
+        CHECK_NEAR(angle, PI, 0.0001f);
+
+        /* no drag, no heading: the ghost keeps the one it had rather than snapping to east */
+        to.x = 0.0f; to.y = 0.0f;
+        angle = 1.25f;
+        CHECK(!InGameUI::placementHeading(from, to, FALSE, &angle));
+        CHECK_NEAR(angle, 1.25f, 0.0001f);
+
+        /* the snap is the same one the wheel and the drag share: 17 degrees rounds to 0 */
+        to.x = 10.0f; to.y = 3.0f;
+        CHECK(InGameUI::placementHeading(from, to, TRUE, &angle));
+        CHECK_NEAR(angle, 0.0f, 0.0001f);
+}
+
+/*
  * The money readout counts toward the purse instead of jumping.  Stepped every 16 ms, as a 60 Hz
  * screen does: a 100,000 windfall has to land inside a second, a 100 supply drop has to take more
  * than a couple of frames or nobody sees it count, and no step may run past the purse either way.

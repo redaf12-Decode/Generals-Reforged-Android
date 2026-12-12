@@ -187,6 +187,13 @@ jobs:
           mkdir -p logs/host
           bash GeneralsMD/Code/Tests/run_android_storage_tests.sh 2>&1 | tee logs/host/android-storage-tests.log
 
+      - name: Run the touch placement host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          bash GeneralsMD/Code/Tests/run_touch_placement_test.sh 2>&1 | tee logs/host/touch-placement-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |
