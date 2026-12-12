@@ -1,5 +1,12 @@
 <picture><source media="(prefers-color-scheme: dark)" srcset=".github/media/banner-dark.png"><img alt="Zero Hour Reforged" src=".github/media/banner-light.png" width="800"></picture>
 
+
+## About / نبذة
+
+Zero Hour Reforged for Android (arm64-v8a): C&C Generals Zero Hour from EA's source with bug fixes, a base-building AI and a new interface.
+
+<p dir="rtl">Zero Hour Reforged على أندرويد: إصلاحات لعشرات الأخطاء، وذكاء اصطناعي يبني قاعدته، وواجهة جديدة.</p>
+
 EA published the source of Command & Conquer: Generals and Zero Hour in February 2025. Zero Hour
 Reforged is that source worked on as a game: around sixty bugs EA shipped in 2003 fixed, a computer
 opponent that builds a base (1.5x income, more when it falls behind, no other edge), a Direct3D 11 renderer and a new
