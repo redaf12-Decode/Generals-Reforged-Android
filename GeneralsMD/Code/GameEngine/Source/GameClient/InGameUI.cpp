@@ -8121,8 +8121,12 @@ Real InGameUI::computePlacementAngle( const ICoord2D *start, const ICoord2D *end
 {
 	Coord3D worldStart, worldEnd;
 
-	TheTacticalView->screenToTerrain( start, &worldStart );
-	TheTacticalView->screenToTerrain( end, &worldEnd );
+	// A point above the horizon reaches no ground; screenToTerrain answers with the map's corner, and
+	// aiming at that corner is the "building faces the corner of the screen" every drag used to end in.
+	// Hold the heading the ghost already had instead.
+	if( !TheTacticalView->screenToTerrain( start, &worldStart )
+		|| !TheTacticalView->screenToTerrain( end, &worldEnd ) )
+		return getPlacementAngle();
 
 	Coord2D v;
 	v.x = worldEnd.x - worldStart.x;

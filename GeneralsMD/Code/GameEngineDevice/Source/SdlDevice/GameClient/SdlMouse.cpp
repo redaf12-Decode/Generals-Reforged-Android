@@ -126,6 +126,7 @@ SdlMouse::SdlMouse( void )
 	m_lostFocus = FALSE;
 	m_cursorInWindow = TRUE;
 	m_positionReported = FALSE;
+	m_touchCursor = FALSE;
 	m_cursorConfined = FALSE;
 	s_active = this;
 	SdlInput_install();
@@ -189,9 +190,13 @@ void SdlMouse::update( void )
 				setCursor( getMouseCursor() );
 		}
 
-		// Win32Mouse::update: ask where the pointer is rather than trust the last event, until one comes
+		// Win32Mouse::update: ask where the pointer is rather than trust the last event, until one comes.
+		// A finger is not SDL's mouse: on a touch platform SDL's own pointer never leaves the window's
+		// origin, so asking for it here overwrote the position SdlTouchGesture writes every event with
+		// (0,0).  Placement reads this position to aim the structure (PlaceEventTranslator's
+		// getPlacementDrag), so every ghost faced the map's corner however the player dragged.
 		m_cursorInWindow = SDL_GetMouseFocus() == window;
-		if (!m_positionReported && m_cursorInWindow)
+		if (!m_positionReported && !m_touchCursor && m_cursorInWindow)
 		{
 			float wx = 0, wy = 0;
 			SDL_GetMouseState( &wx, &wy );
