@@ -688,6 +688,24 @@ public:  // ********************************************************************
 		return ((Real)REAL_TO_INT_FLOOR( angle / step + 0.5f )) * step;
 	}
 
+	/** The heading a world-space drag from 'from' to 'to' aims a structure at, snapped to the nearest
+		* eighth of a turn when 'snap45'.  False when the two points coincide: there is no direction to
+		* read, and toAngle would answer 0 (east) and spin the ghost on nothing.  Inline so a test can
+		* reach it without linking the whole in-game UI. */
+	static Bool placementHeading( const Coord3D &from, const Coord3D &to, Bool snap45, Real *angle )
+	{
+		Coord2D v;
+		v.x = to.x - from.x;
+		v.y = to.y - from.y;
+		if( v.x * v.x + v.y * v.y <= 0.0f )
+			return FALSE;
+
+		*angle = v.toAngle();
+		if( snap45 )
+			*angle = snapAngleTo45( *angle );
+		return TRUE;
+	}
+
 	/** The money readout's next figure on its way from shown to target, elapsedMs of wall clock on.
 		* It covers a tenth of what is left every 10 ms, never less than 300 a second, and never passes
 		* the target: a 100,000 jump lands in under a second, a 100 still ticks for a fifth of one.
