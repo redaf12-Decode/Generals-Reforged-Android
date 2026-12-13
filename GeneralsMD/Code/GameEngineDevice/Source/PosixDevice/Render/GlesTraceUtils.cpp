@@ -7,7 +7,7 @@
 #include <random>
 #include <sstream>
 #include <iomanip>
-#include <type_traits>
+#include <cstring>
 #include <pthread.h>
 
 std::string GlesTrace_GenerateUUID()
@@ -48,10 +48,10 @@ uint64_t GlesTrace_NowNs()
 uint64_t GlesTrace_ThreadIdHash()
 {
     pthread_t tid = pthread_self();
-    // bionic and glibc make pthread_t an integer; Darwin makes it a pointer.
-    if constexpr (std::is_pointer<pthread_t>::value) {
-        return reinterpret_cast<uintptr_t>(tid);
-    } else {
-        return static_cast<uintptr_t>(tid);
-    }
+    // bionic and glibc make pthread_t an integer; Darwin makes it a pointer, so neither
+    // static_cast nor reinterpret_cast is valid on every target.  Copy the representation.
+    uintptr_t id = 0;
+    static_assert(sizeof(id) >= sizeof(tid), "pthread_t does not fit in uintptr_t");
+    std::memcpy(&id, &tid, sizeof(tid));
+    return id;
 }
