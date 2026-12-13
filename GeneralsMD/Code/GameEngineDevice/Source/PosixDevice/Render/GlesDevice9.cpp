@@ -3089,9 +3089,15 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                     // Emit terrain shader select
                     GlesTrace::OnTerrainShaderSelect(this, program.Program, program.Key);
                     
-                    // Emit terrain texture bindings - read from current texture stages
+                    // Emit terrain texture bindings - read from current texture stages.
+                    // Gated on the trace being active: Resources->Texture() uploads and binds
+                    // GL textures, so going through the stages for diagnostics alone changed
+                    // GL state on every terrain pass even with tracing off (and when tracing
+                    // was on to investigate the black terrain, the investigation itself
+                    // disturbed the frame it was measuring).
                     // Terrain typically uses stages 0-3: base, detail, lightmap, shroud
                     GLuint baseTex = 0, detailTex = 0, lightmapTex = 0, shroudTex = 0;
+                    if (GlesTrace_IsActive())
                     for (unsigned stage = 0; stage < 4; ++stage) {
                         if (Textures[stage] != NULL) {
                             PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(Textures[stage]));
@@ -3176,9 +3182,14 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                     // TERRAIN_FBO_INCOMPLETE - framebuffer not complete
                     if (FrameBackTarget != 0) {
                         GlesApi &api = Gl.Api();
-                        api.BindFramebuffer(GL_FRAMEBUFFER, FrameBackTarget);
+                        // Through State, never api.BindFramebuffer directly: State caches the
+                        // bound framebuffer and Bind_Target trusts that cache. Binding 0 behind
+                        // its back left the cache believing FrameBackTarget was bound while GL
+                        // drew to the default framebuffer, so the following terrain draws never
+                        // reached the backbuffer Present blits -- black terrain, traced or not
+                        // once the trace had run. The target is already bound here; just query it.
+                        State.BindFramebuffer(FrameBackTarget);
                         GLenum status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
-                        api.BindFramebuffer(GL_FRAMEBUFFER, 0);
                         if (status != GL_FRAMEBUFFER_COMPLETE) {
                             GlesTrace::ReportAnomaly(this, GlesTraceErrorEvent::Severity::ERROR, "TERRAIN_FBO_INCOMPLETE",
                                 "framebuffer", 0, {TerrainDraws},
@@ -3202,10 +3213,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         std::vector<uint8_t> readbackData(readbackW * readbackH * 4);
                         GlesApi &api = Gl.Api();
                         
-                        // Bind the current framebuffer and read pixels
-                        api.BindFramebuffer(GL_FRAMEBUFFER, FrameBackTarget);
+                        // Read from the target the draw just used, through State so its
+                        // cached binding stays truthful (see the FBO check above); the
+                        // binding is left exactly as found.
+                        State.BindFramebuffer(FrameBackTarget);
                         api.ReadPixels(readbackX, readbackY, readbackW, readbackH, GL_RGBA, GL_UNSIGNED_BYTE, readbackData.data());
-                        api.BindFramebuffer(GL_FRAMEBUFFER, 0);
                         
                         GlesTrace::OnTerrainReadback(this, readbackData, readbackW, readbackH, GL_RGBA, "after_draw");
                     }
