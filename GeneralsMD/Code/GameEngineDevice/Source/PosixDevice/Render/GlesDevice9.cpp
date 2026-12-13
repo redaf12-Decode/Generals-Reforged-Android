@@ -2709,7 +2709,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         // Trace: Draw begin
         uint32_t passIndex = 0; // Will be refined when pass tracking is implemented
-        GlesTrace::OnDrawBegin(this, call, program, FVF, layout, 0, 0, call.StartVertex, call.BaseVertex, passIndex);
+        if (GlesTrace_IsActive()) GlesTrace::OnDrawBegin(this, call, program, FVF, layout, 0, 0, call.StartVertex, call.BaseVertex, passIndex);
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
@@ -3029,7 +3029,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 return D3DERR_NOTAVAILABLE;
         }
         // Trace: Draw end (success)
-        GlesTrace::OnDrawEnd(this, call, program, GlesTraceDrawEvent::Result::SUBMITTED, "", 0);
+        if (GlesTrace_IsActive()) GlesTrace::OnDrawEnd(this, call, program, GlesTraceDrawEvent::Result::SUBMITTED, "", 0);
 
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
@@ -3151,13 +3151,13 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 // Emit terrain tile geometry
                 float uvMin[2] = {0.0f, 0.0f};
                 float uvMax[2] = {1.0f, 1.0f};
-                GlesTrace::OnTerrainTileGeometry(this, tileX, tileY, call.PrimitiveCount * 3, call.Indexed ? call.PrimitiveCount * 3 : 0, uvMin, uvMax);
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainTileGeometry(this, tileX, tileY, call.PrimitiveCount * 3, call.Indexed ? call.PrimitiveCount * 3 : 0, uvMin, uvMax);
                 
                 // Emit terrain tile visibility
-                GlesTrace::OnTerrainTileVisibility(this, tileX, tileY, true, "visible");
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainTileVisibility(this, tileX, tileY, true, "visible");
                 
                 // Emit terrain draw result with tile coordinates
-                GlesTrace::OnTerrainDrawResult(this, tileX, tileY, GlesTraceTerrainEvent::DrawResult::SUBMITTED, "", FrameBackTarget, BackTargetDepth != 0, BackTargetHasStencil);
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainDrawResult(this, tileX, tileY, GlesTraceTerrainEvent::DrawResult::SUBMITTED, "", FrameBackTarget, BackTargetDepth != 0, BackTargetHasStencil);
                 
                 // Anomaly detection: Check for missing terrain resources
                 if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->GetConfig().TraceTerrain) {
