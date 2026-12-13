@@ -242,6 +242,12 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	// dx8caps derives Support_PointSprites from MaxPointSize > 1, and the GLES draw path refuses
 	// D3DRS_POINTSPRITEENABLE.  A value of 1 keeps the engine's point-sprite path off.
 	caps->MaxPointSize = 1.0f;
+	// Exactly the modes Gles_Translate_AddressMode accepts unconditionally
+	// (wrap/mirror/clamp). BORDER is added per-context in GlesDevice9::GetDeviceCaps
+	// only when GL_EXT_texture_border_clamp was actually queried; MIRRORONCE has no
+	// GLES translation and stays unadvertised.
+	caps->TextureAddressCaps = D3DPTADDRESS_WRAP | D3DPTADDRESS_MIRROR | D3DPTADDRESS_CLAMP;
+	caps->VolumeTextureAddressCaps = 0;	// no volume textures on this backend
 #else
 	caps->MaxTextureBlendStages = 8;
 	caps->MaxSimultaneousTextures = 8;

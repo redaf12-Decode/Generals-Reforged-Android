@@ -697,6 +697,10 @@ RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
                 caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
                         | D3DPTFILTERCAPS_MAGFANISOTROPIC);
         }
+        // BORDER is translatable only with the queried extension (Gles_Translate_AddressMode
+        // refuses it otherwise); advertise it from the same answer that gates the sampler.
+        caps->TextureAddressCaps = D3DPTADDRESS_WRAP | D3DPTADDRESS_MIRROR | D3DPTADDRESS_CLAMP
+                | (Gl.Capabilities().BorderClamp ? D3DPTADDRESS_BORDER : 0);
         caps->MaxTextureBlendStages = baseStages < policy.MaxTextureStages
                 ? baseStages : policy.MaxTextureStages;
         caps->MaxSimultaneousTextures = baseTextures < policy.MaxSimultaneousTextures
