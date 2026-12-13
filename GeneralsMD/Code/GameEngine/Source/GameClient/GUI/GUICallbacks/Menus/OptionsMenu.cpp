@@ -6000,6 +6000,13 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	
 	// set the gamma slider
  	GadgetSliderSetPosition( sliderGamma, REAL_TO_INT(pref->getGammaValue()) );
+#ifdef ZH_RENDERER_GLES_ONLY
+	// The GLES swap chain exposes no gamma ramp (Caps2 has no fullscreen gamma), so the
+	// slider would store a value that never reaches the screen. Grey it out instead of
+	// offering a no-op control (GLES-AUD-002).
+	if (sliderGamma)
+		sliderGamma->winEnable(FALSE);
+#endif
 
 	//-------------------------------------------------------------------------------------------------
 	// the pages, their buttons, and everything the catalog puts on them
