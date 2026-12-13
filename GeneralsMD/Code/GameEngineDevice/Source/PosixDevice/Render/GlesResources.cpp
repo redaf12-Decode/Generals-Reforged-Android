@@ -4,6 +4,7 @@
 // The GL objects behind the D3D9 resources.  See GlesResources.h.
 
 #include "GlesResources.h"
+#include "GlesTraceIntegration.h"
 
 #include "PosixImage.h"
 #include "PosixPixelCodec.h"
@@ -517,6 +518,9 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 // The end of the chain is what makes a mipmapped min filter complete, and a chain that
                 // stops at level 0 says so here rather than sampling black through an incomplete one.
                 Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
+
+                // Trace: Texture create
+                GlesTrace::OnTextureCreate(this, first, owner, entry.Texture, refusal);
         }
 
         if (target) {
@@ -577,6 +581,8 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
                         continue;
                 }
+                // Trace: Texture upload attempt
+                bool uploadSuccess = false;
                 if (!Upload_Level(image, level, storage, refusal)) {
                         if (storage.Compressed && !S3TC) {
                                 // The first refused compressed level leaves the texture with no valid
@@ -596,6 +602,8 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                         Drop_Image(&first);
                         return 0;
                 }
+                // Trace: Texture upload result
+                uploadSuccess = true;
                 if (image.size() > UINT64_MAX - bytes) {
                         refusal = "a texture chain whose uploaded byte count overflows";
                         ++UploadFailures;
@@ -878,6 +886,9 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 entry.Length = 0;
                 entry.Referenced = false;
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
+
+                // Trace: Buffer create
+                GlesTrace::OnBufferCreate(this, storage, target, entry.Buffer, entry.Usage);
         } else if (entry.Usage == 0) {
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
         }
@@ -952,6 +963,8 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                         fprintf(stderr, "GlesResources: %s (buffer=%u target=0x%x length=%u)\n",
                                 refusal.c_str(), failed, (unsigned)target, length);
                 }
+                // Trace: Buffer upload failed
+                GlesTrace::OnBufferUpload(this, storage, target, failed, uploadedBytes, false, refusal);
                 return 0;
         }
         entry.Version = storage.version();
@@ -973,6 +986,10 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         }
         storage.clear_dirty();
         UploadedBufferBytes += uploadedBytes;
+
+        // Trace: Buffer upload success
+        GlesTrace::OnBufferUpload(this, storage, target, entry.Buffer, uploadedBytes, true, "");
+
         return entry.Buffer;
 }
 
@@ -1419,6 +1436,10 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 }
                 return 0;
         }
+
+        // Trace: Framebuffer create
+        GlesTrace::OnFramebufferCreate(this, colour, depth, width, height, entry.Framebuffer, refusal);
+
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
         entry.DepthKey = acquiredOwned ? depthKey : Gles_Depth_Key();
@@ -1434,6 +1455,10 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
         ++FramebufferCheckCount;
+
+        // Trace: Framebuffer completeness check
+        GlesTrace::OnFramebufferCompletenessCheck(this, entry.Framebuffer, status, width, height);
+
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
                 ++FramebufferFailureCount;
@@ -1485,6 +1510,10 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 !needDepth ? "none" : (acquiredOwned ? (depthCreatedHere ? "created" : "reused")
                         : "borrowed"));
         fprintf(stderr, "%s\n", line);
+
+        // Trace: Framebuffer bind (on successful creation/reuse)
+        GlesTrace::OnFramebufferBind(this, entry.Framebuffer, width, height);
+
         return entry.Framebuffer;
 }
 
@@ -1748,6 +1777,8 @@ void GlesResources::Drop_Image(const PosixImage *image)
                 if (name != 0) {
                         Api.DeleteTextures(1, &name);
                         State.ForgetTexture(name);
+                        // Trace: Texture delete
+                        GlesTrace::OnTextureDelete(this, image, name);
                 }
         }
         // A blit target is keyed by the image and dies with its texture.
@@ -1862,10 +1893,13 @@ void GlesResources::Collect_Dead()
                         if (buffer->second.Owner == owner) {
                                 GLuint name = buffer->second.Buffer;
                                 buffer->second.Buffer = 0;
+                                const PosixBufferStorage *storage = buffer->first;
                                 buffer = Buffers.erase(buffer);
                                 if (name != 0) {
                                         Api.DeleteBuffers(1, &name);
                                         State.ForgetBuffer(name);
+                                        // Trace: Buffer delete
+                                        GlesTrace::OnBufferDelete(this, storage, name);
                                 }
                         } else {
                                 ++buffer;

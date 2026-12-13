@@ -1747,7 +1747,13 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesCreationLog.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesSurfaceSuspend.cpp
-    ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp)
+    ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceConfig.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceTypes.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceJson.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceUtils.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceSession.cpp
+    ${ZH_POSIX_RENDER_DIR}/GlesTraceIntegration.cpp)
     add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}

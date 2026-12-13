@@ -93,6 +93,8 @@ public:
         bool Has_Shader_Failure() const { return ShaderFailures.Has_Failure(); }
         unsigned Shader_Failure_Count() const { return ShaderFailures.Total(); }
         unsigned Shader_Failure_Kinds() const { return ShaderFailures.Distinct(); }
+        RenderResult BeginScene() override;
+        RenderResult EndScene() override;
         RenderResult Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
                 RenderUInt32 stencil) override;
         RenderResult Present(const RenderRect *source, const RenderRect *dest, RenderWindow override_window,
@@ -469,6 +471,25 @@ private:
         /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
         bool ReversedPrimitiveOrder;
         unsigned Draws;
+
+        // Terrain forensic tracking
+        bool InTerrainPass;
+        uint32_t TerrainPassDrawCount;
+        uint32_t TerrainAtlasTexture;
+        uint32_t TerrainBaseTexture;
+        uint32_t TerrainDetailTexture;
+        uint32_t TerrainLightmapTexture;
+        uint32_t TerrainShroudTexture;
+        std::string TerrainProgramKey;
+        int32_t LastTerrainTileX;
+        int32_t LastTerrainTileY;
+        uint32_t TerrainVisibleTiles;
+        uint32_t TerrainCulledTiles;
+        int32_t TerrainMinTileX;
+        int32_t TerrainMinTileY;
+        int32_t TerrainMaxTileX;
+        int32_t TerrainMaxTileY;
+
         /// What the session submitted, split by the only categories the device can tell apart
         /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
         /// pretransformed UI vertices, and everything else.  This is the draw-category evidence the

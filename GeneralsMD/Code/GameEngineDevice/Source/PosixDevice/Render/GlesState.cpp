@@ -4,6 +4,7 @@
 // The GLES state cache.  See GlesState.h.
 
 #include "GlesState.h"
+#include "GlesTraceIntegration.h"
 
 #include <string.h>
 
@@ -519,6 +520,10 @@ void GlesState::BindFramebuffer(GLuint framebuffer)
         Framebuffer = framebuffer;
         Mark_Known(KNOWN_FRAMEBUFFER);
         ++TargetSwitches;
+
+        // Trace: Framebuffer bind
+        GlesTrace::OnFramebufferBindState(this, framebuffer);
+
         Note(true);
 }
 
@@ -548,6 +553,10 @@ void GlesState::BindBuffer(GLenum target, GLuint buffer)
         Api.BindBuffer(target, buffer);
         *cached = buffer;
         Mark_Known(bit);
+
+        // Trace: Buffer bind
+        GlesTrace::OnBufferBindState(this, target, buffer);
+
         Note(true);
 }
 
@@ -595,6 +604,10 @@ void GlesState::BindTexture2D(GLint unit, GLuint name)
         BoundTexture[unit] = name;
         TextureUnitKnown[unit] = true;
         ++TextureBinds;
+
+        // Trace: Texture bind
+        GlesTrace::OnTextureBind(nullptr, name, (uint32_t)unit, Gles_Owner());
+
         Note(true);
 }
 
@@ -688,6 +701,12 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
         BoundSamplerKey[unit] = key;
         BoundSamplerKeyKnown[unit] = true;
         SamplerUnitKnown[unit] = true;
+
+        // Trace: Sampler bind
+        GlesTrace::OnSamplerBind(nullptr, sampler, (uint32_t)unit,
+                                 key.MinFilter, key.MagFilter, key.WrapS, key.WrapT,
+                                 key.MaxAnisotropy, key.LodBias, key.MinLod, key.Border, key.BorderColour);
+
         Note(true);
 }
 
