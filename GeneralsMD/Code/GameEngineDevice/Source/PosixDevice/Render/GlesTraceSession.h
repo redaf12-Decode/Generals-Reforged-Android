@@ -53,6 +53,12 @@ public:
     /// Get the session directory path
     const std::string& SessionDirectory() const { return SessionDir; }
 
+    /// The configuration the session was created with
+    const GlesTraceConfig& GetConfig() const { return Config; }
+
+    /// How many scenes have been registered
+    size_t SceneCount() const { return Scenes.size(); }
+
     // --- Event Writing ---
 
     /// Write a scene event (always written, not buffered)
@@ -90,6 +96,9 @@ public:
 
     /// Flush all buffered events to disk
     void Flush();
+
+    /// Write buffered events once their ring buffer is nearly full
+    void WriteBufferedEvents();
 
     /// Finalize session: write summary.json, close files, rotate if needed
     void Finalize(const GlesTraceSessionSummary &summary);
@@ -135,7 +144,7 @@ private:
         bool Full = false;
 
         RingBuffer() = default;
-        explicit RingBuffer(size_t cap) : Capacity(cap), Buffer(cap) {}
+        explicit RingBuffer(size_t cap) : Buffer(cap), Capacity(cap) {}
 
         void Push(const T &item)
         {
@@ -214,7 +223,6 @@ private:
     // Helpers
     bool OpenFile(std::ofstream &file, const std::string &filename);
     void WriteLine(std::ofstream &file, const std::string &line);
-    void WriteBufferedEvents();
     void RotateSessionsIfNeeded();
     std::string GetBaseDirectory() const;
 };

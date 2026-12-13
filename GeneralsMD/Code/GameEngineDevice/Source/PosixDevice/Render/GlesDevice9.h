@@ -46,6 +46,8 @@
 #include <string>
 #include <vector>
 
+namespace GlesTrace { struct DeviceAccess; }
+
 class GlesDevice9 : public PosixDevice9
 {
 public:
@@ -113,6 +115,8 @@ public:
         RenderResult TestCooperativeLevel() override;
 
 private:
+        friend struct GlesTrace::DeviceAccess;
+
         bool Bind_Target(std::string &refusal);
         /// Applies the context's capability record to the resource registry and the state cache.
         void Apply_Context_Capabilities();

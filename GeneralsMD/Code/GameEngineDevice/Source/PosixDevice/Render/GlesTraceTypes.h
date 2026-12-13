@@ -284,6 +284,8 @@ struct GlesTraceShaderEvent
     // Fallback
     std::string fallback_reason;
     std::string fallback_program_key;
+    // Unsupported feature detail
+    std::string details;
 };
 
 /// Framebuffer/Render Target event

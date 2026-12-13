@@ -16,12 +16,12 @@
 GlesTraceSession *G_GlesTraceSession = nullptr;
 
 GlesTraceSession::GlesTraceSession(const GlesTraceConfig &config)
-    : Config(config)
-    , DrawBuffer(config.MaxEvents)
+    : DrawBuffer(config.MaxEvents)
     , TextureBuffer(config.MaxEvents)
     , BufferBuffer(config.MaxEvents)
     , ShaderBuffer(config.MaxEvents)
     , TerrainBuffer(config.MaxEvents)
+    , Config(config)
 {
     SessionID = GlesTrace_GenerateUUID();
 }
@@ -190,6 +190,7 @@ void GlesTraceSession::WriteFramebufferEvent(const GlesTraceFramebufferEvent &ev
 
 void GlesTraceSession::WriteStateEvent(const GlesTraceStateEvent &event)
 {
+    (void)event;
     // State events are always written (snapshot-based, low volume)
     // We'll write to a state section in passes or separate - for now errors file
     // Actually, let's write to a separate state file or embed in pass events
@@ -357,14 +358,14 @@ void GlesTraceSession::WriteBufferedEvents()
                 buffer.Clear();
             }
         };
-        flushIfNeeded(DrawBuffer, DrawsFile, GlesTraceJson::ToJson<GlesTraceDrawEvent>);
+        flushIfNeeded(DrawBuffer, DrawsFile, [](const auto &e) { return GlesTraceJson::ToJson(e); });
         if (Config.TraceResources) {
-            flushIfNeeded(TextureBuffer, TexturesFile, GlesTraceJson::ToJson<GlesTraceTextureEvent>);
-            flushIfNeeded(BufferBuffer, BuffersFile, GlesTraceJson::ToJson<GlesTraceBufferEvent>);
+            flushIfNeeded(TextureBuffer, TexturesFile, [](const auto &e) { return GlesTraceJson::ToJson(e); });
+            flushIfNeeded(BufferBuffer, BuffersFile, [](const auto &e) { return GlesTraceJson::ToJson(e); });
         }
-        flushIfNeeded(ShaderBuffer, ShadersFile, GlesTraceJson::ToJson<GlesTraceShaderEvent>);
+        flushIfNeeded(ShaderBuffer, ShadersFile, [](const auto &e) { return GlesTraceJson::ToJson(e); });
         if (Config.TraceTerrain) {
-            flushIfNeeded(TerrainBuffer, TerrainFile, GlesTraceJson::ToJson<GlesTraceTerrainEvent>);
+            flushIfNeeded(TerrainBuffer, TerrainFile, [](const auto &e) { return GlesTraceJson::ToJson(e); });
         }
     }
 }

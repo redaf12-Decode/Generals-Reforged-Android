@@ -263,6 +263,7 @@ std::string ToJson(const GlesTraceTextureEvent &event)
             case GlesTraceTextureEvent::Type::INVALIDATE: return "invalidate";
             case GlesTraceTextureEvent::Type::UPLOAD_FAILED: return "upload_failed";
             case GlesTraceTextureEvent::Type::MIP_INCOMPLETE: return "mip_incomplete";
+            case GlesTraceTextureEvent::Type::SAMPLER_BIND: return "sampler_bind";
         }
         return "unknown";
     }(), false);
@@ -410,6 +411,7 @@ std::string ToJson(const GlesTraceShaderEvent &event)
     WriteOptionalString(os, "skip_reason", event.skip_reason, false);
     WriteOptionalString(os, "fallback_reason", event.fallback_reason, false);
     WriteOptionalString(os, "fallback_program_key", event.fallback_program_key, false);
+    WriteOptionalString(os, "details", event.details, false);
     WriteObjectEnd(os);
     return os.str();
 }

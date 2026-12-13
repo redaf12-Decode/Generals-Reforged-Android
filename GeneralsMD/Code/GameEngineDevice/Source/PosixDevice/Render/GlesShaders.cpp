@@ -8,6 +8,7 @@
 #include "GlesPixelBlockPolicy.h"
 #include "GlesProgramText.h"
 #include "GlesTexCoord.h"
+#include "GlesTraceIntegration.h"
 #include "SdlConstants.h"
 
 #include "Platform/D3D9Posix.h"

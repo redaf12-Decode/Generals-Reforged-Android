@@ -18,8 +18,32 @@
 #include <sstream>
 #include <iomanip>
 
+// Hooks take the context a caller has, which is not always context a hook needs.
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#endif
+
 namespace GlesTrace
 {
+
+// Friends of GlesDevice9 and GlesState: the trace reads device and cache state the public
+// interface does not expose, and keeping that access here stops the classes from growing
+// tracing-shaped getters.
+struct DeviceAccess
+{
+    static unsigned FrameWidth(const GlesDevice9 &d) { return d.FrameWidth; }
+    static unsigned FrameHeight(const GlesDevice9 &d) { return d.FrameHeight; }
+    static unsigned Draws(const GlesDevice9 &d) { return d.Draws; }
+    static GLuint FrameBackTarget(const GlesDevice9 &d) { return d.FrameBackTarget; }
+    static const D3DVIEWPORT9 &Viewport(const GlesDevice9 &d) { return d.Viewport; }
+    static RenderUInt32 RenderState(const GlesDevice9 &d, unsigned index) { return d.RenderStates[index]; }
+    static std::string MilestoneCounters(const GlesDevice9 &d) { return d.Milestones.Counters(); }
+};
+
+struct StateAccess
+{
+    static void FillSnapshot(const GlesState &state, GlesTraceStateEvent &event);
+};
 
 GlesTraceEventHeader MakeHeader(const char *eventType)
 {
@@ -46,7 +70,7 @@ bool Init(const GlesContext &context)
         return false;
     }
 
-    G_GlesTraceSession = new GlesTraceSession(GlesTrace_GetSession()->Config);
+    G_GlesTraceSession = new GlesTraceSession(GlesTrace_GetSession()->GetConfig());
     bool ok = G_GlesTraceSession->Initialize(baseDir, context);
     SDL_free((void*)baseDir);
     return ok;
@@ -90,8 +114,8 @@ void OnSceneEnd(GlesDevice9 *device)
     GlesTraceSceneEvent event;
     event.header = MakeHeader("scene_end");
     event.scene_event_type = GlesTraceSceneEventType::DESTROYED;
-    event.scene_id = G_GlesTraceSession->ActiveSceneId();
-    event.scene_generation = G_GlesTraceSession->CurrentSceneGeneration();
+    event.header.scene_id = G_GlesTraceSession->ActiveSceneId();
+    event.header.scene_generation = G_GlesTraceSession->CurrentSceneGeneration();
 
     G_GlesTraceSession->WriteSceneEvent(event);
 }
@@ -119,7 +143,7 @@ void OnFrameEnd(GlesDevice9 *device, double cpuMs, double swapMs)
 
     // Get counters from device
     if (device) {
-        event.draws_submitted = device->Milestones.Counters().substr(0, 10).empty() ? 0 : device->Draws;
+        event.draws_submitted = DeviceAccess::MilestoneCounters(*device).substr(0, 10).empty() ? 0 : DeviceAccess::Draws(*device);
         // Would need access to device's frame stats
     }
 
@@ -142,8 +166,8 @@ void OnPassBegin(GlesDevice9 *device, const char *passName, const GlesProgram &p
 
     // Get FBO dimensions from device
     if (device) {
-        event.fbo_width = device->FrameWidth;
-        event.fbo_height = device->FrameHeight;
+        event.fbo_width = DeviceAccess::FrameWidth(*device);
+        event.fbo_height = DeviceAccess::FrameHeight(*device);
     }
 
     G_GlesTraceSession->WritePassEvent(event);
@@ -165,7 +189,7 @@ void OnPassEnd(GlesDevice9 *device, const char *passName, uint64_t draws, uint64
     G_GlesTraceSession->WritePassEvent(event);
 }
 
-void OnDrawBegin(GlesDevice9 *device, const DrawCall &call, const GlesProgram &program,
+void OnDrawBegin(GlesDevice9 *device, const PosixDevice9::DrawCall &call, const GlesProgram &program,
                  uint32_t fvf, const GlesShaders::Layout &layout, GLuint vertexBuffer, GLuint indexBuffer,
                  uint32_t baseOffset, int baseVertex, uint32_t passIndex)
 {
@@ -187,27 +211,28 @@ void OnDrawBegin(GlesDevice9 *device, const DrawCall &call, const GlesProgram &p
     event.vertex_offset = baseOffset;
     event.index_offset = call.StartIndex;
     event.base_vertex = baseVertex;
-    event.fbo_id = device ? device->FrameBackTarget : 0;
+    event.fbo_id = device ? DeviceAccess::FrameBackTarget(*device) : 0;
 
     // Viewport from device
     if (device) {
-        event.viewport[0] = device->Viewport.X;
-        event.viewport[1] = device->Viewport.Y;
-        event.viewport[2] = device->Viewport.Width;
-        event.viewport[3] = device->Viewport.Height;
+        const D3DVIEWPORT9 &viewport = DeviceAccess::Viewport(*device);
+        event.viewport[0] = viewport.X;
+        event.viewport[1] = viewport.Y;
+        event.viewport[2] = viewport.Width;
+        event.viewport[3] = viewport.Height;
     }
 
     // State snapshot
-    event.depth_test = device && (device->RenderStates[D3DRS_ZENABLE] != 0);
-    event.depth_write = device && (device->RenderStates[D3DRS_ZWRITEENABLE] != 0);
-    event.stencil_test = device && (device->RenderStates[D3DRS_STENCILENABLE] != 0);
-    event.blend_enabled = device && (device->RenderStates[D3DRS_ALPHABLENDENABLE] != 0);
-    event.cull_enabled = device && (device->RenderStates[D3DRS_CULLMODE] != D3DCULL_NONE);
+    event.depth_test = device && (DeviceAccess::RenderState(*device, D3DRS_ZENABLE) != 0);
+    event.depth_write = device && (DeviceAccess::RenderState(*device, D3DRS_ZWRITEENABLE) != 0);
+    event.stencil_test = device && (DeviceAccess::RenderState(*device, D3DRS_STENCILENABLE) != 0);
+    event.blend_enabled = device && (DeviceAccess::RenderState(*device, D3DRS_ALPHABLENDENABLE) != 0);
+    event.cull_enabled = device && (DeviceAccess::RenderState(*device, D3DRS_CULLMODE) != D3DCULL_NONE);
 
     G_GlesTraceSession->WriteDrawEvent(event);
 }
 
-void OnDrawEnd(GlesDevice9 *device, const DrawCall &call, const GlesProgram &program,
+void OnDrawEnd(GlesDevice9 *device, const PosixDevice9::DrawCall &call, const GlesProgram &program,
                GlesTraceDrawEvent::Result result, const std::string &refusal, GLenum glError)
 {
     if (!GlesTrace_IsActive()) return;
@@ -668,91 +693,85 @@ void OnStateSnapshot(GlesState *state, const char *trigger)
     event.header = MakeHeader("state_snapshot");
     event.type = GlesTraceStateEvent::Type::SNAPSHOT;
 
-    // Capture current state from the cache
-    event.depth_test = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_DEPTH_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_DEPTH_TEST));
-    event.depth_func = state->DepthFunction;
-    event.depth_write = state->DepthWrite;
-    event.stencil_test = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_STENCIL_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_STENCIL_TEST));
-    event.stencil_func = state->StencilFunction;
-    event.stencil_ref = state->StencilReference;
-    event.stencil_val_mask = state->StencilValueMask;
-    event.stencil_wr_mask = state->StencilWrite;
-    event.stencil_fail = state->StencilFail;
-    event.stencil_zfail = state->StencilDepthFail;
-    event.stencil_pass = state->StencilPass;
+    StateAccess::FillSnapshot(*state, event);
 
-    // Two-sided stencil
-    event.stencil_two_sided = state->Known_Bit(GlesState::KNOWN_BACK_STENCIL_FUNCTION);
-    event.back_stencil_func = state->BackStencilFunction;
-    event.back_stencil_ref = state->BackStencilReference;
-    event.back_stencil_val_mask = state->BackStencilValueMask;
-    event.back_stencil_wr_mask = state->BackStencilWrite;
-    event.back_stencil_fail = state->BackStencilFail;
-    event.back_stencil_zfail = state->BackStencilDepthFail;
-    event.back_stencil_pass = state->BackStencilPass;
+    G_GlesTraceSession->WriteStateEvent(event);
+}
 
-    // Blend
-    event.blend_enabled = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_BLEND))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_BLEND));
-    event.blend_src = state->BlendSource;
-    event.blend_dst = state->BlendDestination;
-    event.blend_src_alpha = state->BlendSourceAlpha;
-    event.blend_dst_alpha = state->BlendDestinationAlpha;
-    event.blend_eq = state->BlendEquation;
-    event.blend_alpha_eq = state->BlendAlphaEquation;
-    event.blend_color[0] = state->BlendColourRed;
-    event.blend_color[1] = state->BlendColourGreen;
-    event.blend_color[2] = state->BlendColourBlue;
-    event.blend_color[3] = state->BlendColourAlpha;
+void StateAccess::FillSnapshot(const GlesState &state, GlesTraceStateEvent &event)
+{
+    event.depth_test = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_DEPTH_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_DEPTH_TEST));
+    event.depth_func = state.DepthFunction;
+    event.depth_write = state.DepthWrite;
+    event.stencil_test = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_STENCIL_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_STENCIL_TEST));
+    event.stencil_func = state.StencilFunction;
+    event.stencil_ref = state.StencilReference;
+    event.stencil_val_mask = state.StencilValueMask;
+    event.stencil_wr_mask = state.StencilWrite;
+    event.stencil_fail = state.StencilFail;
+    event.stencil_zfail = state.StencilDepthFail;
+    event.stencil_pass = state.StencilPass;
 
-    // Cull
-    event.cull_enabled = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_CULL_FACE))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_CULL_FACE));
-    event.cull_face = state->CullFaceMode;
-    event.front_face_winding = state->FrontFaceWinding;
+    event.stencil_two_sided = state.Known_Bit(GlesState::KNOWN_BACK_STENCIL_FUNCTION);
+    event.back_stencil_func = state.BackStencilFunction;
+    event.back_stencil_ref = state.BackStencilReference;
+    event.back_stencil_val_mask = state.BackStencilValueMask;
+    event.back_stencil_wr_mask = state.BackStencilWrite;
+    event.back_stencil_fail = state.BackStencilFail;
+    event.back_stencil_zfail = state.BackStencilDepthFail;
+    event.back_stencil_pass = state.BackStencilPass;
 
-    // Scissor
-    event.scissor_enabled = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_SCISSOR_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_SCISSOR_TEST));
-    event.scissor[0] = state->ScissorX;
-    event.scissor[1] = state->ScissorY;
-    event.scissor[2] = state->ScissorWidth;
-    event.scissor[3] = state->ScissorHeight;
+    event.blend_enabled = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_BLEND))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_BLEND));
+    event.blend_src = state.BlendSource;
+    event.blend_dst = state.BlendDestination;
+    event.blend_src_alpha = state.BlendSourceAlpha;
+    event.blend_dst_alpha = state.BlendDestinationAlpha;
+    event.blend_eq = state.BlendEquation;
+    event.blend_alpha_eq = state.BlendAlphaEquation;
+    event.blend_color[0] = state.BlendColourRed;
+    event.blend_color[1] = state.BlendColourGreen;
+    event.blend_color[2] = state.BlendColourBlue;
+    event.blend_color[3] = state.BlendColourAlpha;
 
-    // Viewport
-    event.viewport[0] = state->ViewportX;
-    event.viewport[1] = state->ViewportY;
-    event.viewport[2] = state->ViewportWidth;
-    event.viewport[3] = state->ViewportHeight;
+    event.cull_enabled = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_CULL_FACE))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_CULL_FACE));
+    event.cull_face = state.CullFaceMode;
+    event.front_face_winding = state.FrontFaceWinding;
 
-    // Color mask
-    event.color_mask[0] = (state->ColourMaskBits & 1) != 0;
-    event.color_mask[1] = (state->ColourMaskBits & 2) != 0;
-    event.color_mask[2] = (state->ColourMaskBits & 4) != 0;
-    event.color_mask[3] = (state->ColourMaskBits & 8) != 0;
+    event.scissor_enabled = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_SCISSOR_TEST))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_SCISSOR_TEST));
+    event.scissor[0] = state.ScissorX;
+    event.scissor[1] = state.ScissorY;
+    event.scissor[2] = state.ScissorWidth;
+    event.scissor[3] = state.ScissorHeight;
 
-    // Polygon offset
-    event.polygon_offset = (state->Capabilities & (3u << (2 * GlesState::CAPABILITY_POLYGON_OFFSET))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_POLYGON_OFFSET));
-    event.offset_factor = state->OffsetFactor;
-    event.offset_units = state->OffsetUnits;
+    event.viewport[0] = state.ViewportX;
+    event.viewport[1] = state.ViewportY;
+    event.viewport[2] = state.ViewportWidth;
+    event.viewport[3] = state.ViewportHeight;
 
-    // Active texture count
+    event.color_mask[0] = (state.ColourMaskBits & 1) != 0;
+    event.color_mask[1] = (state.ColourMaskBits & 2) != 0;
+    event.color_mask[2] = (state.ColourMaskBits & 4) != 0;
+    event.color_mask[3] = (state.ColourMaskBits & 8) != 0;
+
+    event.polygon_offset = (state.Capabilities & (3u << (2 * GlesState::CAPABILITY_POLYGON_OFFSET))) == (GlesState::CAPABILITY_ENABLED << (2 * GlesState::CAPABILITY_POLYGON_OFFSET));
+    event.offset_factor = state.OffsetFactor;
+    event.offset_units = state.OffsetUnits;
+
     event.active_texture_count = 0;
     for (unsigned unit = 0; unit < GlesState::TEXTURE_UNITS; ++unit) {
-        if (state->TextureUnitKnown[unit] && state->BoundTexture[unit] != 0) {
+        if (state.TextureUnitKnown[unit] && state.BoundTexture[unit] != 0) {
             event.active_texture_count++;
         }
     }
 
-    // Current program
-    event.program = state->Program;
+    event.program = state.Program;
 
-    // Enabled attributes
     event.enabled_attributes = 0;
     for (unsigned slot = 0; slot < GlesState::ATTRIBUTE_SLOTS; ++slot) {
-        if (state->Attributes[slot].EnabledKnown && state->Attributes[slot].Enabled) {
+        if (state.Attributes[slot].EnabledKnown && state.Attributes[slot].Enabled) {
             event.enabled_attributes++;
         }
     }
-
-    G_GlesTraceSession->WriteStateEvent(event);
 }
 
 void OnGpuError(GlesDevice9 *device, const char *site, GLenum error, const std::string &details)
@@ -797,7 +816,7 @@ void ReportAnomaly(GlesDevice9 *device, GlesTraceErrorEvent::Severity severity, 
 
 void OnTerrainMapInfo(GlesDevice9 *device, uint32_t width, uint32_t height, uint32_t tileSize)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_map_info");
@@ -811,7 +830,7 @@ void OnTerrainMapInfo(GlesDevice9 *device, uint32_t width, uint32_t height, uint
 
 void OnTerrainTileWindow(GlesDevice9 *device, int32_t minX, int32_t minY, int32_t maxX, int32_t maxY, uint32_t visible, uint32_t culled)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_tile_window");
@@ -828,7 +847,7 @@ void OnTerrainTileWindow(GlesDevice9 *device, int32_t minX, int32_t minY, int32_
 
 void OnTerrainTileVisibility(GlesDevice9 *device, int32_t tileX, int32_t tileY, bool visible, const char *reason)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_tile_visibility");
@@ -843,7 +862,7 @@ void OnTerrainTileVisibility(GlesDevice9 *device, int32_t tileX, int32_t tileY, 
 
 void OnTerrainTileGeometry(GlesDevice9 *device, int32_t tileX, int32_t tileY, uint32_t vertices, uint32_t indices, const float uvMin[2], const float uvMax[2])
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_tile_geometry");
@@ -860,7 +879,7 @@ void OnTerrainTileGeometry(GlesDevice9 *device, int32_t tileX, int32_t tileY, ui
 
 void OnTerrainAtlasInfo(GlesDevice9 *device, uint32_t width, uint32_t height, GLenum format, uint32_t tiles, const std::string &fingerprint)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_atlas_info");
@@ -876,7 +895,7 @@ void OnTerrainAtlasInfo(GlesDevice9 *device, uint32_t width, uint32_t height, GL
 
 void OnTerrainAtlasUpload(GlesDevice9 *device, GLuint glTexture, uint64_t bytes, bool success)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_atlas_upload");
@@ -889,7 +908,7 @@ void OnTerrainAtlasUpload(GlesDevice9 *device, GLuint glTexture, uint64_t bytes,
 
 void OnTerrainShaderSelect(GlesDevice9 *device, GLuint program, const std::string &key)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_shader_select");
@@ -902,7 +921,7 @@ void OnTerrainShaderSelect(GlesDevice9 *device, GLuint program, const std::strin
 
 void OnTerrainTextureBindings(GlesDevice9 *device, GLuint base, GLuint detail, GLuint lightmap, GLuint shroud)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_texture_bindings");
@@ -917,7 +936,7 @@ void OnTerrainTextureBindings(GlesDevice9 *device, GLuint base, GLuint detail, G
 
 void OnTerrainDrawResult(GlesDevice9 *device, int32_t tileX, int32_t tileY, GlesTraceTerrainEvent::DrawResult result, const std::string &reason, GLuint fbo, bool hasDepth, bool hasStencil)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_draw_result");
@@ -935,7 +954,7 @@ void OnTerrainDrawResult(GlesDevice9 *device, int32_t tileX, int32_t tileY, Gles
 
 void OnTerrainReadback(GlesDevice9 *device, const std::vector<uint8_t> &data, uint32_t w, uint32_t h, GLenum format, const std::string &stage)
 {
-    if (!GlesTrace_IsActive() || !G_GlesTraceSession->Config.TraceTerrain || !G_GlesTraceSession->Config.TraceReadback) return;
+    if (!GlesTrace_IsActive() || !G_GlesTraceSession->GetConfig().TraceTerrain || !G_GlesTraceSession->GetConfig().TraceReadback) return;
 
     GlesTraceTerrainEvent event;
     event.header = MakeHeader("terrain_readback");

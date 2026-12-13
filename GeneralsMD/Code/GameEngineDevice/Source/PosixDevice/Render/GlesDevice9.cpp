@@ -260,11 +260,6 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
-        TerrainDraws(0),
-        ModelDraws(0),
-        WaterDraws(0),
-        ShadowDraws(0),
-        UiDraws(0),
 
         InTerrainPass(false),
         TerrainPassDrawCount(0),
@@ -281,6 +276,12 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         TerrainMinTileY(0),
         TerrainMaxTileX(0),
         TerrainMaxTileY(0),
+        TerrainDraws(0),
+        ModelDraws(0),
+        WaterDraws(0),
+        ShadowDraws(0),
+        UiDraws(0),
+
 
         ReadbackCount(0),
         ReadbackBytesTotal(0),
@@ -530,7 +531,7 @@ GlesDevice9::~GlesDevice9()
             summary.header = GlesTrace::MakeHeader("session_summary");
             summary.total_frames = PresentCount;
             summary.total_draws = Draws;
-            summary.total_scenes = G_GlesTraceSession ? (uint64_t)G_GlesTraceSession->Scenes.size() : 0;
+            summary.total_scenes = G_GlesTraceSession ? (uint64_t)G_GlesTraceSession->SceneCount() : 0;
             summary.terrain_draws = TerrainDraws;
             summary.model_draws = ModelDraws;
             summary.water_draws = WaterDraws;
@@ -2708,7 +2709,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
         // Trace: Draw begin
         uint32_t passIndex = 0; // Will be refined when pass tracking is implemented
-        GlesTrace::OnDrawBegin(this, call, program, FVF, layout, vertexBuffer, indexBuffer, baseOffset, baseVertex, passIndex);
+        GlesTrace::OnDrawBegin(this, call, program, FVF, layout, 0, 0, call.StartVertex, call.BaseVertex, passIndex);
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
@@ -3053,33 +3054,6 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++Draws;
         ++DrawsRecorded;
         ++FrameWork.Draws;
-        {
-                // The session summary's 892 draws could not be split; this is the split.  The
-                // terrain FVFs are the ones HeightMap uses (with and without normals), the water
-                // keys name the water programs, and pretransformed vertices are the interface.
-                const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
-                        || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
-                const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
-                const bool waterKey = program.Key.find("water") != std::string::npos
-                        || program.Key.find("river") != std::string::npos
-                        || program.Key.find("ocean") != std::string::npos;
-                if (SunActive) {
-                        ++ShadowDraws;
-                } else if (terrainFvf) {
-                        ++TerrainDraws;
-                        // Trace: Terrain draw result
-                        GlesTrace::OnTerrainDrawResult(this, 0, 0, GlesTraceTerrainEvent::DrawResult::SUBMITTED, "", FrameBackTarget, BackTargetDepth != 0, BackTargetHasStencil);
-                        // Trace: Terrain shader select
-                        GlesTrace::OnTerrainShaderSelect(this, program.Program, program.Key);
-                } else if (waterKey) {
-                        ++WaterDraws;
-                } else if (uiFvf) {
-                        ++UiDraws;
-                } else {
-                        ++ModelDraws;
-                }
-        }
-        
         // Terrain forensic tracking - detect terrain pass boundaries and track tile draws
         {
             // The terrain FVFs are the ones HeightMap uses (with and without normals)
@@ -3180,7 +3154,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 GlesTrace::OnTerrainDrawResult(this, tileX, tileY, GlesTraceTerrainEvent::DrawResult::SUBMITTED, "", FrameBackTarget, BackTargetDepth != 0, BackTargetHasStencil);
                 
                 // Anomaly detection: Check for missing terrain resources
-                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->Config.TraceTerrain) {
+                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->GetConfig().TraceTerrain) {
                     // TERRAIN_NO_SHADER - no valid terrain program
                     if (program.Program == 0) {
                         GlesTrace::ReportAnomaly(this, GlesTraceErrorEvent::Severity::ERROR, "TERRAIN_NO_SHADER",
@@ -3216,8 +3190,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 }
                 
                 // Optional: Terrain readback sampling (controlled by config)
-                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->Config.TraceTerrain && G_GlesTraceSession->Config.TraceReadback) {
-                    if (TerrainPassDrawCount % std::max(1u, G_GlesTraceSession->Config.TerrainReadbackInterval) == 0) {
+                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->GetConfig().TraceTerrain && G_GlesTraceSession->GetConfig().TraceReadback) {
+                    if (TerrainPassDrawCount % std::max(1u, G_GlesTraceSession->GetConfig().TerrainReadbackInterval) == 0) {
                         // Perform a GPU readback of the terrain tile area
                         // We read back a small region (e.g., 64x64) around the tile
                         const uint32_t readbackW = 64;
@@ -3354,10 +3328,6 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         State.StencilWriteMask(0xFF);
         GlesApi &api = Gl.Api();
 
-        // Trace: Framebuffer clear
-        float clearColor[4] = {red, green, blue, alpha};
-        GlesTrace::OnFramebufferClear(this, FrameBackTarget, clearColor, z, stencil);
-
         // D3D9 clears the viewport, not the whole target, and clips each rectangle to the
         // viewport.  The scissor test also affects Clear, so the clear region is the intersection
         // of the requested rectangle, the viewport and the enabled scissor.  Clearing only the
@@ -3407,6 +3377,11 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
         const float blue = (float)(color & 0xFF) / 255.0f;
         const float alpha = (float)((color >> 24) & 0xFF) / 255.0f;
+
+        // Trace: Framebuffer clear
+        float clearColor[4] = {red, green, blue, alpha};
+        GlesTrace::OnFramebufferClear(this, FrameBackTarget, clearColor, z, stencil);
+
         api.ClearColor(red, green, blue, alpha);
         api.ClearDepthf(z);
         api.ClearStencil((GLint)stencil);
@@ -3792,8 +3767,6 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
         Gl.Swap();
-        // Trace: Frame end
-        GlesTrace::OnFrameEnd(this, cpuMilliseconds, swapMilliseconds);
         // The swap returned.  This is the furthest the device can see: it says the picture was
         // handed to the display, not that the display is showing it, and the sample says whether
         // what was handed over had anything but black in it.
@@ -3820,6 +3793,9 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         }
         const double swapEnd = now_seconds();
         const double swapMilliseconds = (swapEnd - swapStart) * 1000.0;
+
+        // Trace: Frame end
+        GlesTrace::OnFrameEnd(this, cpuMilliseconds, swapMilliseconds);
         // Session totals, always on and two additions per frame: the same two wall-clock spans the
         // profiler takes, kept so the shutdown line can name them without ZH_GLES_PROFILE.
         CpuMillisecondsTotal += cpuMilliseconds;

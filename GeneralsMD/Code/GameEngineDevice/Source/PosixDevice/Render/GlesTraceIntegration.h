@@ -19,6 +19,7 @@
 #include "GlesShaders.h"
 #include "GlesState.h"
 #include "GlesResources.h"
+#include "PosixDevice9.h"
 
 #include <string>
 
@@ -28,7 +29,6 @@ class GlesDevice9;
 class GlesResources;
 class GlesState;
 struct GlesProgram;
-struct DrawCall;
 struct VertexPipelineDescription;
 struct CombinerDescription;
 class PosixImage;
@@ -71,12 +71,12 @@ void OnPassEnd(GlesDevice9 *device, const char *passName, uint64_t draws, uint64
 // --- Draw Calls ---
 
 /// Called for every draw in Gpu_Draw (before submission)
-void OnDrawBegin(GlesDevice9 *device, const DrawCall &call, const GlesProgram &program,
+void OnDrawBegin(GlesDevice9 *device, const PosixDevice9::DrawCall &call, const GlesProgram &program,
                  uint32_t fvf, const GlesShaders::Layout &layout, GLuint vertexBuffer, GLuint indexBuffer,
                  uint32_t baseOffset, int baseVertex, uint32_t passIndex);
 
 /// Called after draw submission (with result)
-void OnDrawEnd(GlesDevice9 *device, const DrawCall &call, const GlesProgram &program,
+void OnDrawEnd(GlesDevice9 *device, const PosixDevice9::DrawCall &call, const GlesProgram &program,
                GlesTraceDrawEvent::Result result, const std::string &refusal = "", GLenum glError = 0);
 
 // --- Textures ---

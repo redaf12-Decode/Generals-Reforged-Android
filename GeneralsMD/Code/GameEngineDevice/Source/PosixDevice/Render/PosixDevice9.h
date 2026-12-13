@@ -502,6 +502,7 @@ protected:
 	/// a loud failure.  ProcessVertices.
 	RenderResult Draw_Unavailable(const char *what);
 
+public:
 	/// One Draw* call, as the recording reads it (PosixDevice9Draw.cpp).
 	struct DrawCall
 	{
@@ -516,6 +517,7 @@ protected:
 		const void *UserVertices;		///< DrawPrimitiveUP's
 		unsigned int UserStride;
 	};
+protected:
 	/// Records a fixed-function draw on the GPU: the state resolved, the GPU copies brought up to date, and
 	/// what can still change staged.  Headless, nothing.
 	virtual RenderResult Gpu_Draw(const DrawCall &call);

@@ -32,6 +32,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace GlesTrace { struct StateAccess; }
+
 class GlesState
 {
 public:
@@ -154,6 +156,8 @@ public:
         void Reset_Counters();
 
 private:
+        friend struct GlesTrace::StateAccess;
+
         enum { CAPABILITY_UNKNOWN = 0, CAPABILITY_DISABLED = 1, CAPABILITY_ENABLED = 2 };
 
         void Set_Capability(GLenum capability, bool enabled, unsigned bit);

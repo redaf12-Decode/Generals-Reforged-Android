@@ -581,8 +581,6 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 if (level < entry.LevelVersions.size() && entry.LevelVersions[level] == image.version()) {
                         continue;
                 }
-                // Trace: Texture upload attempt
-                bool uploadSuccess = false;
                 if (!Upload_Level(image, level, storage, refusal)) {
                         if (storage.Compressed && !S3TC) {
                                 // The first refused compressed level leaves the texture with no valid
@@ -598,12 +596,12 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                                         image.height(), (unsigned)image.format(), image.rowPitch(),
                                         image.size(), refusal.c_str());
                         }
+                        GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), false, refusal);
                         ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
                 }
-                // Trace: Texture upload result
-                uploadSuccess = true;
+                GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), true, "");
                 if (image.size() > UINT64_MAX - bytes) {
                         refusal = "a texture chain whose uploaded byte count overflows";
                         ++UploadFailures;
@@ -1894,13 +1892,12 @@ void GlesResources::Collect_Dead()
                                 GLuint name = buffer->second.Buffer;
                                 buffer->second.Buffer = 0;
                                 const PosixBufferStorage *storage = buffer->first;
-                                buffer = Buffers.erase(buffer);
                                 if (name != 0) {
                                         Api.DeleteBuffers(1, &name);
                                         State.ForgetBuffer(name);
-                                        // Trace: Buffer delete
                                         GlesTrace::OnBufferDelete(this, storage, name);
                                 }
+                                buffer = Buffers.erase(buffer);
                         } else {
                                 ++buffer;
                         }
