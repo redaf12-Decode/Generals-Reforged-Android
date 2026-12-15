@@ -777,8 +777,9 @@ void test_anisotropic_and_lod_sampler()
         state.Set_Anisotropic_Supported(true);
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 8, 0.0f, 0.0f);
         expect(calls(CALL_SamplerParameteri), 5, "anisotropy adds the extension parameter");
-        expect_true(g_lastSamplerPname == GL_TEXTURE_MAX_ANISOTROPY_EXT && g_lastSamplerValue == 8,
-                "and its value reaches the sampler");
+        expect(calls(CALL_SamplerParameterf), 2, "LOD bias and minimum LOD are set even when zero");
+        expect_true(g_lastSamplerPname == GL_TEXTURE_MIN_LOD && g_lastSamplerFloat == 0.0f,
+                "and its value reaches the sampler (anisotropy was set before the LOD parameters)");
 
         reset_counters();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 1, 0.5f, 2.0f);

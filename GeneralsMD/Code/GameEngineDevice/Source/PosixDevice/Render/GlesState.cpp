@@ -667,11 +667,11 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
                         Api.SamplerParameteri(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAnisotropy);
                         ++parameterCalls;
                 }
-                if (lodBias != 0.0f && Api.SamplerParameterf != NULL) {
+                if (Api.SamplerParameterf != NULL) {
                         Api.SamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, lodBias);
                         ++parameterCalls;
                 }
-                if (minLod > 0.0f && Api.SamplerParameterf != NULL) {
+                if (Api.SamplerParameterf != NULL) {
                         Api.SamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, minLod);
                         ++parameterCalls;
                 }

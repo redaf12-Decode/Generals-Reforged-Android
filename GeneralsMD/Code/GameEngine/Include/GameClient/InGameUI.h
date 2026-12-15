@@ -697,7 +697,7 @@ public:  // ********************************************************************
 		Coord2D v;
 		v.x = to.x - from.x;
 		v.y = to.y - from.y;
-		if( v.x * v.x + v.y * v.y <= 0.0f )
+		if( v.x * v.x + v.y * v.y <= 1.0e-6f )	// < 0.001 world units: no direction, only projection noise
 			return FALSE;
 
 		*angle = v.toAngle();

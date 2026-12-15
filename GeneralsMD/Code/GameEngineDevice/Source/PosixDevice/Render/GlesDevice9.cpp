@@ -2032,10 +2032,10 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "point scaling (GLES has no D3D point-scale formula)";
                 return false;
         }
-        if (state[D3DRS_SRGBWRITEENABLE] != 0) {
-                refusal = "sRGB write (the GLES swap chain is not configured for sRGB)";
-                return false;
-        }
+        // D3DRS_SRGBWRITEENABLE: the GLES swap chain has no sRGB framebuffer, so the linear
+        // result is presented as-is.  Refusing the draw made any pass enabling sRGB write
+        // vanish entirely on Android; a gamma-approximate image beats a missing one, and the
+        // state is not advertised in the caps so well-behaved content will not set it.
         return true;
 }
 
@@ -2049,7 +2049,14 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
                 const void *data = engine_vertex ? (const void *)&VertexShaderConstants[0][0] : (const void *)&vertex;
                 const size_t available = engine_vertex ? sizeof(VertexShaderConstants) : sizeof(SdlVertexConstants);
-                const size_t bytes = program.VertexBlockBytes < available ? program.VertexBlockBytes : available;
+                if (program.VertexBlockBytes > available) {
+                        // Uploading a truncated block would leave the shader reading past the
+                        // bound range (undefined behaviour, and a fault on some Mali drivers).
+                        // Refuse like the pixel path below instead of silently truncating.
+                        refusal = "the vertex constant block is larger than the CPU block";
+                        return false;
+                }
+                const size_t bytes = program.VertexBlockBytes;
                 if (!Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid,
                                 VertexReferenced, refusal)) {
                         return false;
@@ -2720,7 +2727,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         // One bit per location the layout uses, computed with the layout: the per-draw question is
         // "which of the eight locations does this layout not use", and walking the attributes to
         // answer it made it eight times the layout's size, every draw.
-        for (GLuint location = 0; location < 9; ++location) {
+        for (GLuint location = 0; location < (GLuint)GlesState::ATTRIBUTE_SLOTS; ++location) {
                 if ((layout.UsedLocations & (1u << location)) == 0) {
                         State.EnableVertexAttribute(location, false);
                 }

@@ -5996,6 +5996,16 @@ Bool TouchControls_pointerDown( Int64 id, Int x, Int y )
 static void turnPlacementTo( const ICoord2D &finger )
 {
 	const ICoord2D pivot = crosshair();
+	// A finger still within slop of the pivot has no reliable bearing: projected through the
+	// camera near the horizon, a few pixels of thumb jitter swings the world heading wildly.
+	// Hold the ghost's heading until the finger clearly leaves the pivot (dp-scaled, unlike the
+	// fixed 4px desktop dead zone in computePlacementAngle, which high-DPI touch defeats).
+	{
+		const Real dx = (Real)(finger.x - pivot.x), dy = (Real)(finger.y - pivot.y);
+		const Real slop = TURN_SLOP_DP * dpPixels();
+		if (dx * dx + dy * dy <= slop * slop)
+			return;
+	}
 	TheInGameUI->setPlacementAngle( TheInGameUI->computePlacementAngle( &pivot, &finger ) );
 }
 
@@ -6085,8 +6095,16 @@ void TouchControls_pointerUp( Int64 id, Int x, Int y )
 			{
 				if (grab->moved && TheDisplay != NULL)
 				{
-					const ICoord2D finger = { x, y };
-					turnPlacementTo( finger );
+					// Only re-aim on release if the finger is still away from where it pressed:
+					// dragged out, turned, and dragged back to the key must keep the heading the
+					// drag left, not snap to the bearing of the PLACE key itself.
+					const Real dx = (Real)(x - grab->from.x), dy = (Real)(y - grab->from.y);
+					const Real slop = TURN_SLOP_DP * dpPixels();
+					if (dx * dx + dy * dy > slop * slop)
+					{
+						const ICoord2D finger = { x, y };
+						turnPlacementTo( finger );
+					}
 				}
 				queueOrder( CONTROL_MAIN, 0.0f, TRUE );
 			}

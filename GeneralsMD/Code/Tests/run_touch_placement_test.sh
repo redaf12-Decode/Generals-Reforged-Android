@@ -39,6 +39,8 @@ def forbid(text, needle, what):
 touch = read("Source", "GameClient", "TouchControls.cpp")
 require(touch, "const ICoord2D pivot = crosshair();",
         "a placement turn is measured from the crosshair")
+require(touch, "finger.x - pivot.x",
+        "a finger within slop of the pivot holds the heading (no jitter bearing)")
 require(touch, "computePlacementAngle( &pivot, &finger )",
         "the crosshair is the pivot the heading is computed from")
 forbid(touch, "computePlacementAngle( &grab->from",
@@ -55,7 +57,7 @@ require(ui, "placementHeading( worldStart, worldEnd",
 header = read("Include", "GameClient", "InGameUI.h")
 require(header, "static Bool placementHeading(",
         "the heading arithmetic is a pure rule a test can reach")
-require(header, "if( v.x * v.x + v.y * v.y <= 0.0f )",
+require(header, "if( v.x * v.x + v.y * v.y <= 1.0e-6f )",
         "a drag with no length has no heading")
 
 print("OK touch placement source guards passed")
