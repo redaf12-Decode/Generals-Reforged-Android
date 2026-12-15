@@ -3324,14 +3324,19 @@ void InGameUI::handleBuildPlacements( void )
 		else
 		{
 #if defined(ZH_PLATFORM_ANDROID)
-			// Picking a structure at a dozer immediately drew its silhouette in the middle of the
-			// screen: "the mouse position" is not an answer to "where is the player pointing" on a
-			// touchscreen. Use the aim point the touch layer reports, and draw nothing until a finger
-			// has actually pointed somewhere -- so the ghost appears under the finger, where the
-			// building is going, and nowhere before that.
-			if (!m_touchAimKnown)
-				return;
-			loc = m_touchAimPoint;
+			// Under the touch controls the structure goes down at the crosshair (placeAtCrosshair), so
+			// that is where its ghost belongs: the last finger position is a stale map touch by now, a
+			// press on PLACE being a UI touch that reports no position, and a ghost there would stand
+			// somewhere the building will not.  Without them the finger is the pointer, and the ghost
+			// appears under it as it always did.
+			if (TouchControls_enabled())
+				loc = TouchControls_crosshair();
+			else
+			{
+				if (!m_touchAimKnown)
+					return;
+				loc = m_touchAimPoint;
+			}
 #else
 			const MouseIO *mouseIO = TheMouse->getMouseStatus();
 
@@ -8112,6 +8117,11 @@ Real InGameUI::getPlacementAngle( void )
 }  // end getPlacementAngle
 
 //-------------------------------------------------------------------------------------------------
+/** How far a placement drag has to leave the point it turns the structure about before its direction
+	* means anything, in pixels.  Under PLACEMENT_DRAG_THRESHOLD_DIST, so a desktop click is still a click. */
+static const Int PLACEMENT_TURN_DEAD_ZONE = 4;
+
+//-------------------------------------------------------------------------------------------------
 /** The heading a drag from 'start' to 'end' (both in screen pixels) aims a structure at.  The two
 	* points are projected onto the terrain first, so the answer is a world heading and not a screen
 	* one: dragging "up" the screen faces the building away from the camera whatever the camera is
@@ -8121,19 +8131,25 @@ Real InGameUI::computePlacementAngle( const ICoord2D *start, const ICoord2D *end
 {
 	Coord3D worldStart, worldEnd;
 
-	TheTacticalView->screenToTerrain( start, &worldStart );
-	TheTacticalView->screenToTerrain( end, &worldEnd );
+	// A point above the horizon reaches no ground; screenToTerrain answers with the map's corner, and
+	// aiming at that corner is the "building faces the corner of the screen" every drag used to end in.
+	// Hold the heading the ghost already had instead.
+	if( !TheTacticalView->screenToTerrain( start, &worldStart )
+		|| !TheTacticalView->screenToTerrain( end, &worldEnd ) )
+		return getPlacementAngle();
 
-	Coord2D v;
-	v.x = worldEnd.x - worldStart.x;
-	v.y = worldEnd.y - worldStart.y;
-
-	Real angle = v.toAngle();
+	// A finger resting on the pivot has no direction: toAngle answers 0 (east) and the ghost snaps
+	// round on the jitter of a held thumb.  Hold the heading until the drag leaves the pivot.
+	const Int dx = end->x - start->x;
+	const Int dy = end->y - start->y;
+	if( dx * dx + dy * dy < PLACEMENT_TURN_DEAD_ZONE * PLACEMENT_TURN_DEAD_ZONE )
+		return getPlacementAngle();
 
 	// optional 45 degree snap (BuildSnapTo45 in Options.ini) - lines walls and
 	// defenses up with the base instead of leaving them at whatever the drag produced.
-	if( TheGlobalData->m_snapBuildPlacementTo45 )
-		angle = snapAngleTo45( angle );
+	Real angle;
+	if( !placementHeading( worldStart, worldEnd, TheGlobalData->m_snapBuildPlacementTo45, &angle ) )
+		return getPlacementAngle();
 
 	return angle;
 

@@ -691,6 +691,20 @@ TEST(window_points_scale_to_the_games_pixels_and_hold_to_its_screen)
 	CHECK( x == 7 && y == 3 );
 }
 
+TEST(a_fingers_position_is_not_replaced_by_sdls_own_pointer)
+{
+	CHECK( start() );
+	// A fresh mouse has never had a position reported to it, which is exactly a phone's state: SDL's
+	// mouse never moves there (touch-to-mouse is off), so SDL_GetMouseState still answers the window's
+	// origin.  The touch layer writes the finger into the same field; the update must keep it, because
+	// building placement aims the structure from this position (PlaceEventTranslator::getPlacementDrag).
+	OpenMouse *mouse = new OpenMouse;
+	mouse->setTouchCursorPos( 512, 384 );
+	mouse->update();
+	CHECK( mouse->getMouseStatus()->pos.x == 512 );
+	CHECK( mouse->getMouseStatus()->pos.y == 384 );
+}
+
 TEST(motion_and_buttons_translate_as_win32mouses_messages_did)
 {
 	CHECK( start() );
