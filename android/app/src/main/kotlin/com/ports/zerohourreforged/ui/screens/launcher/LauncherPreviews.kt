@@ -26,6 +26,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.GraphicsBackendValue
+import com.ports.zerohourreforged.online.ChatRoom
+import com.ports.zerohourreforged.online.Match
+import com.ports.zerohourreforged.online.NetworkKind
+import com.ports.zerohourreforged.online.NetworkSnapshot
+import com.ports.zerohourreforged.online.OnlineAccount
+import com.ports.zerohourreforged.online.OnlineUiState
+import com.ports.zerohourreforged.online.ServerStatus
+import com.ports.zerohourreforged.online.ServiceFlags
+import com.ports.zerohourreforged.online.SessionSnapshot
+import com.ports.zerohourreforged.online.StagingRoom
 import com.ports.zerohourreforged.ui.components.LauncherBottomBar
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
@@ -40,7 +50,7 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * module - a preview that no longer matches a composable breaks the build - which is what keeps them
  * honest between redesigns.
  *
- * <p>The page previews draw Settings, Graphics, Advanced options and Help directly:
+ * <p>The page previews draw Online, Settings, Graphics, Advanced options and Help directly:
  * [LauncherScreen] always opens on Home, and a preview cannot tap the bar, so each page is composed
  * inside the same scaffold instead.
  */
@@ -293,6 +303,91 @@ private fun LauncherGraphicsPreview() {
                     ),
                     testing = null,
                     onTestGraphics = {},
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Online", showBackground = true, heightDp = 1500)
+@Composable
+private fun LauncherOnlinePreview() {
+    ZeroHourTheme(appearance = AppearanceMode.DARK) {
+        PresentationScaffold(
+            contentMaxWidth = 560.dp,
+            bottomBar = {
+                LauncherBottomBar(selected = LauncherDestination.ONLINE, onSelect = {})
+            },
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+            ) {
+                OnlinePage(
+                    state = OnlineUiState(
+                        apiBase = "https://lobby.example/contract/3",
+                        configured = true,
+                        account = OnlineAccount(42, "Commander", "refresh-token"),
+                        linkedAtMillis = 1_700_000_000_000,
+                        credentialsPath = "/storage/emulated/0/Documents/Generals/Reforged" +
+                            "/GeneralsOnlineData/credentials.json",
+                        server = ServerStatus(
+                            reachable = true,
+                            roundTripMillis = 38,
+                            motd = "Double experience this weekend.",
+                            flags = ServiceFlags(
+                                relayAllTraffic = false,
+                                hostMigration = true,
+                                mappedPort = true,
+                            ),
+                            checkedAtMillis = 1_700_000_100_000,
+                        ),
+                        sessions = SessionSnapshot(
+                            chatRooms = listOf(ChatRoom(1, "Lobby"), ChatRoom(2, "Clan")),
+                            chatRoomsMillis = 21,
+                            rooms = listOf(
+                                StagingRoom(
+                                    name = "Friday night",
+                                    map = "Tournament Desert",
+                                    players = 2,
+                                    maxPlayers = 4,
+                                    region = "EU",
+                                    syncMillis = 120,
+                                    passworded = false,
+                                ),
+                            ),
+                            roomsMillis = 84,
+                            matches = listOf(
+                                Match(
+                                    matchId = 77,
+                                    name = "Ranked #77",
+                                    map = "Alpine Assault",
+                                    players = 3,
+                                    maxPlayers = 4,
+                                    region = "US",
+                                    syncMillis = 45,
+                                ),
+                            ),
+                            matchesMillis = 84,
+                            fetchedAtMillis = 1_700_000_100_000,
+                        ),
+                        network = NetworkSnapshot(
+                            kind = NetworkKind.WIFI,
+                            validated = true,
+                            metered = false,
+                            downstreamKbps = 42_000,
+                            upstreamKbps = 8_000,
+                            wifiRssiDbm = -52,
+                            wifiLinkMbps = 433,
+                        ),
+                    ),
+                    onLink = {},
+                    onCancelLink = {},
+                    onUnlink = {},
+                    onRefresh = {},
+                    onSaveEndpoints = { _, _ -> },
+                    onOpenSignIn = {},
+                    onShown = {},
+                    onHidden = {},
                 )
             }
         }

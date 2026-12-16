@@ -144,6 +144,11 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // The launcher's Online controller owns a coroutine scope and, while its page is open, a
+        // network callback.  Both belong to this Activity.
+        if (host != null) {
+            host.close();
+        }
         super.onDestroy();
     }
 

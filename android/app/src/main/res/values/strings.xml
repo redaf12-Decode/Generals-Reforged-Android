@@ -280,9 +280,10 @@
     <string name="logs_title_launcher">Launcher log</string>
     <string name="logs_title_previous_launcher">Previous launcher log</string>
     <string name="native_missing_game_folder">Zero Hour Reforged needs its game folder. Choose the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
-    <!-- The launcher's five destinations, behind the persistent bottom bar. Short labels: each has
-         a fifth of the width, and the Arabic ones have to fit the same space. -->
+    <!-- The launcher's six destinations, behind the persistent bottom bar. Short labels: each has
+         a sixth of the width, and the Arabic ones have to fit the same space. -->
     <string name="nav_home">Home</string>
+    <string name="nav_online">Online</string>
     <string name="nav_graphics">Graphics</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_advanced">Advanced</string>
@@ -455,5 +456,95 @@
     <string name="graphics_test_unsupported">Not supported on this device</string>
     <string name="help_graphics_resolution_title">Render resolution</string>
     <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. 640 × 480 and 800 × 600 are the classic sizes and are the fastest; 1920 × 1080 and above cost as many pixels as a monitor. Automatic is the screen itself and is the default.</string>
+
+    <!-- The Online page: the linked account, the lobby service's state, the phone's own network, and
+         the sessions the service reports. -->
+    <string name="online_help_title">What Online does</string>
+    <string name="online_help_body">The launcher talks to the same lobby service the game does. Linking an account here writes the session into the engine\'s own credentials file, so the game starts signed in as that player. The service\'s address is not part of this application: it is set here, or built in from ZH_ONLINE_API, and the engine reads the same variable.</string>
+
+    <string name="online_account_title">Account</string>
+    <string name="online_account_body_unconfigured">Set the service address below first: without it there is nothing to sign in to.</string>
+    <string name="online_account_body_unlinked">Link the account the game will play with. No password is typed here: the service issues a code, you approve it on its site, and this page picks the sign-in up by itself.</string>
+    <string name="online_account_body_linked">The game starts with this account. The session is kept in the engine\'s own credentials file, so the Play button signs in without asking again.</string>
+    <string name="online_account_id">Account ID</string>
+    <string name="online_account_linked_at">Linked</string>
+    <string name="online_account_credentials">Game credentials</string>
+    <string name="online_account_link">Link account</string>
+    <string name="online_account_unlink">Unlink account</string>
+    <string name="online_account_cancel">Cancel</string>
+    <string name="online_account_code_title">Approve this code</string>
+    <string name="online_account_code_body">Open the service\'s sign-in page and approve the code shown above. This page notices by itself, usually within a few seconds.</string>
+    <string name="online_account_open_sign_in">Open the sign-in page</string>
+    <string name="online_account_waiting">Waiting for approval…</string>
+
+    <string name="online_address_title">Service address</string>
+    <string name="online_address_body">The lobby service this launcher and the game talk to. The engine reads it from ZH_ONLINE_API; this is the launcher\'s copy of the same address.</string>
+    <string name="online_address_api">API address</string>
+    <string name="online_address_sign_in">Sign-in page (optional)</string>
+    <string name="online_address_save">Save address</string>
+    <string name="online_address_invalid">That is not an http or https address. Include the host, for example https://host/contract/3.</string>
+
+    <string name="online_server_title">Server</string>
+    <string name="online_server_reachable">The service answered.</string>
+    <string name="online_server_unreachable">The service did not answer.</string>
+    <string name="online_server_host">Host</string>
+    <string name="online_server_round_trip">Round trip</string>
+    <string name="online_server_checked">Checked</string>
+    <string name="online_server_motd">Message of the day</string>
+    <string name="online_server_relay">Relay traffic</string>
+    <string name="online_server_migration">Host migration</string>
+    <string name="online_server_refresh">Refresh now</string>
+    <string name="online_server_never">Not checked yet</string>
+
+    <string name="online_network_title">Network</string>
+    <string name="online_network_body">Read from this phone while the page is open, so a change of radio is shown as it happens.</string>
+    <string name="online_network_transport">Connection</string>
+    <string name="online_network_internet">Internet</string>
+    <string name="online_network_metered">Metered</string>
+    <string name="online_network_down">Download</string>
+    <string name="online_network_up">Upload</string>
+    <string name="online_network_wifi_signal">Wi-Fi signal</string>
+    <string name="online_network_wifi_link">Wi-Fi link speed</string>
+    <string name="online_network_cell_generation">Mobile network</string>
+    <string name="online_network_cell_signal">Mobile signal</string>
+    <string name="online_network_kind_wifi">Wi-Fi</string>
+    <string name="online_network_kind_cellular">Mobile data</string>
+    <string name="online_network_kind_ethernet">Ethernet</string>
+    <string name="online_network_kind_vpn">VPN</string>
+    <string name="online_network_kind_other">Other</string>
+    <string name="online_network_kind_none">No connection</string>
+    <string name="online_network_validated">Validated</string>
+    <string name="online_network_not_validated">Not validated</string>
+    <string name="online_network_metered_yes">Metered</string>
+    <string name="online_network_metered_no">Unmetered</string>
+
+    <string name="online_sessions_title">Sessions</string>
+    <string name="online_sessions_body">The rooms and matches the service reports, each with the sync figure the service measured for it.</string>
+    <string name="online_sessions_chat_rooms">Chat rooms</string>
+    <string name="online_sessions_chat_rooms_value">%1$d rooms, listed in %2$d ms</string>
+    <string name="online_sessions_rooms">Staging rooms</string>
+    <string name="online_sessions_matches">Matches in progress</string>
+    <string name="online_sessions_empty">None open right now.</string>
+    <string name="online_sessions_players">%1$d/%2$d players</string>
+    <string name="online_sessions_passworded">Password</string>
+    <string name="online_sessions_sync">sync %1$d ms</string>
+    <string name="online_sessions_sync_unknown">sync not reported</string>
+    <string name="online_sessions_fetched">Fetched in %1$d ms</string>
+    <string name="online_sessions_refresh">Refresh sessions</string>
+
+    <string name="online_problem_not_configured">Set the service address to use Online.</string>
+    <string name="online_problem_unreachable">The service could not be reached. %1$s</string>
+    <string name="online_problem_http">The service answered %1$s.</string>
+    <string name="online_problem_bad_response">The service\'s answer could not be read.</string>
+    <string name="online_problem_login_code">The service would not issue a sign-in code. %1$s</string>
+    <string name="online_problem_login_failed">The sign-in was refused. %1$s</string>
+    <string name="online_problem_no_account">No account is linked.</string>
+    <string name="online_problem_storage">The session could not be stored securely on this device, so it was not kept.</string>
+
+    <string name="online_millis">%1$d ms</string>
+    <string name="online_sign_in_failed">No browser could open the sign-in page. Enter the code on the service\'s site instead.</string>
+    <string name="online_yes">Yes</string>
+    <string name="online_no">No</string>
+    <string name="online_none">—</string>
 
 </resources>

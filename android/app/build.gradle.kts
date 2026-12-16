@@ -15,6 +15,16 @@ plugins {
  */
 val testBuild = (System.getenv("ANDROID_TEST_BUILD") ?: "false").toBoolean()
 
+/**
+ * An environment value safe to embed in a generated `BuildConfig` string literal.
+ *
+ * <p>Quotes and backslashes would end or escape the literal and break the generated Java, and a
+ * newline would split it, so they are dropped rather than escaped: every value this reads is a URL
+ * or a page address, and none of them legitimately contains one.
+ */
+fun envValue(name: String): String =
+    (System.getenv(name) ?: "").replace("\\", "").replace("\"", "").filter { it.code >= 0x20 }
+
 android {
     namespace = "com.ports.zerohourreforged"
     compileSdk = 34
@@ -41,6 +51,14 @@ android {
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())
+        // The lobby service this APK talks to, baked in at build time so a distributor can name it
+        // once instead of asking every player to type it.  The repository names no service: an
+        // unset variable builds the launcher with an empty default, and the Online page then asks
+        // the player for the address and remembers it.  ZH_ONLINE_LOGIN is the page a player signs
+        // in on; blank means the service's own root.  Both are the names the engine's online client
+        // already reads from its environment.
+        buildConfigField("String", "ONLINE_API", "\"${envValue("ZH_ONLINE_API")}\"")
+        buildConfigField("String", "ONLINE_LOGIN", "\"${envValue("ZH_ONLINE_LOGIN")}\"")
 
         ndk {
             abiFilters.add("arm64-v8a")

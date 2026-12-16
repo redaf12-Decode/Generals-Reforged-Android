@@ -18,9 +18,12 @@
 
 package com.ports.zerohourreforged.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,6 +31,8 @@ import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
+import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.online.OnlineController
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherScreen
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherUiState
@@ -122,6 +127,16 @@ class LauncherHost(
     private var graphicsTesting by mutableStateOf<String?>(null)
 
     /**
+     * The Online page's controller: the account, the lobby service and the phone's network.
+     *
+     * <p>Owned here rather than by the page, because the account outlives the page - a player links
+     * it, leaves for the Graphics tab and comes back - and because the session it writes belongs to
+     * the installation, not to one composition.  The page starts and stops only the network
+     * reading, which is the one part that should not run behind another screen.
+     */
+    private val online = OnlineController(activity.applicationContext)
+
+    /**
      * The failure the player has to acknowledge, or null.
      *
      * <p>Held here rather than raised with the platform's `AlertDialog` so the error is drawn by the
@@ -145,6 +160,7 @@ class LauncherHost(
         activity.enableEdgeToEdgeWindow()
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
+            val onlineState by online.state.collectAsState()
             ZeroHourTheme(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
@@ -216,6 +232,32 @@ class LauncherHost(
     fun showPermissionExplanation(message: String, onContinue: Runnable) {
         rationaleMessage = message
         rationaleContinue = { onContinue.run() }
+    }
+
+    /**
+     * Opens the service's sign-in page for the waiting code.
+     *
+     * <p>A browser, not an in-app web view: the page is the service's, its session belongs to the
+     * player's own browser, and this launcher never sees the credentials typed there - only the code
+     * it issued, which the service then marks as approved.
+     */
+    private fun openSignInPage(code: String) {
+        val url = online.signInUrl(code)
+        if (url.isEmpty()) {
+            showError(activity.getString(R.string.online_sign_in_failed))
+            return
+        }
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Log.w(TAG, "sign-in page not opened: " + url, e)
+            showError(activity.getString(R.string.online_sign_in_failed))
+        }
+    }
+
+    /** The Activity is going away: stop the controller's scope and its network callback. */
+    fun close() {
+        online.close()
     }
 
     private fun onGraphicsBackendChange(value: String) {
