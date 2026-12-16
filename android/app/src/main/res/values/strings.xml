@@ -482,7 +482,7 @@
     <string name="online_address_api">API address</string>
     <string name="online_address_sign_in">Sign-in page (optional)</string>
     <string name="online_address_save">Save address</string>
-    <string name="online_address_invalid">That is not an http or https address. Include the host, for example https://host/contract/3.</string>
+    <string name="online_address_invalid">That is not an https address. Include the host, for example https://host/contract/3.</string>
 
     <string name="online_server_title">Server</string>
     <string name="online_server_reachable">The service answered.</string>

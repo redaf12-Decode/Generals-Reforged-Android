@@ -422,7 +422,7 @@
     <string name="online_address_api">عنوان الـ API</string>
     <string name="online_address_sign_in">صفحة تسجيل الدخول (اختياري)</string>
     <string name="online_address_save">حفظ العنوان</string>
-    <string name="online_address_invalid">هذا ليس عنوان http أو https. أدرج المضيف، مثال: https://host/contract/3.</string>
+    <string name="online_address_invalid">هذا ليس عنوان https. أدرج المضيف، مثال: https://host/contract/3.</string>
 
     <string name="online_server_title">السيرفر</string>
     <string name="online_server_reachable">استجاب السيرفر.</string>
@@ -450,7 +450,7 @@
     <string name="online_network_kind_wifi">واي فاي</string>
     <string name="online_network_kind_cellular">بيانات الهاتف</string>
     <string name="online_network_kind_ethernet">إيثرنت</string>
-    <string name="online_network_kind_vpn">VPN</string>
+    <string name="online_network_kind_vpn">شبكة افتراضية خاصة</string>
     <string name="online_network_kind_other">أخرى</string>
     <string name="online_network_kind_none">لا اتصال</string>
     <string name="online_network_validated">مُتحقَّق</string>
@@ -485,6 +485,6 @@
     <string name="online_sign_in_failed">تعذّر على أي متصفح فتح صفحة تسجيل الدخول. أدخل الرمز في موقع الخدمة بدلاً من ذلك.</string>
     <string name="online_yes">نعم</string>
     <string name="online_no">لا</string>
-    <string name="online_none">—</string>
+    <string name="online_none">غير متاح</string>
 
 </resources>

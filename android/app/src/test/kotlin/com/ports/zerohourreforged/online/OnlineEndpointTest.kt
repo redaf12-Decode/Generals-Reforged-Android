@@ -38,7 +38,7 @@ class OnlineEndpointTest {
             "https://host/contract/3",
             OnlineEndpoint.normalise("  https://host/contract/3/  "),
         )
-        assertEquals("http://host", OnlineEndpoint.normalise("http://host//"))
+        assertEquals("https://host", OnlineEndpoint.normalise("https://host//"))
     }
 
     @Test
@@ -48,6 +48,9 @@ class OnlineEndpointTest {
         assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("   "))
         assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("host/contract/3"))
         assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("ftp://host/contract/3"))
+        // Cleartext is refused by the app's own network security config, so it is refused here
+        // rather than saved and then failing on the first request.
+        assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("http://host/contract/3"))
         assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("https://"))
         assertEquals(OnlineEndpoint.NONE, OnlineEndpoint.normalise("https://host/a b"))
     }

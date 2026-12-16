@@ -57,7 +57,11 @@ internal object OnlineEndpoint {
             return NONE
         }
         val scheme = uri.scheme?.lowercase() ?: return NONE
-        if (scheme != "http" && scheme != "https") return NONE
+        // https only.  The manifest sets usesCleartextTraffic="false" behind a network security
+        // config that permits no cleartext, so an http address would be accepted here and then
+        // refused by the platform on the first request - a failure the player could not act on.
+        // The engine's own client does not use this rule and is unaffected.
+        if (scheme != "https") return NONE
         if (uri.host.isNullOrEmpty()) return NONE
         return trimmed.trimEnd('/')
     }
