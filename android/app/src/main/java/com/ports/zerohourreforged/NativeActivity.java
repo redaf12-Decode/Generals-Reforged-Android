@@ -359,25 +359,12 @@ public class NativeActivity extends GeneralsSdlActivity {
             } else {
                 Os.unsetenv("ZH_GLES_PROFILE");
             }
-            // The lobby service the player set on the launcher's Online page, or the one this APK
-            // was built with.  The engine's online client reads ZHR_ONLINE_API and does nothing at
-            // all without it, so without this the address on that page would only be the
-            // launcher's - and the game would start offline whatever the player had set.
-            final String onlineApi = OnlineSettings.apiBase(this);
-            if (onlineApi != null && !onlineApi.isEmpty()) {
-                Os.setenv("ZHR_ONLINE_API", onlineApi, true);
-                Log.i(TAG, "NATIVE_ENV: ZHR_ONLINE_API=" + onlineApi);
-            } else {
-                Os.unsetenv("ZHR_ONLINE_API");
-                Log.i(TAG, "NATIVE_ENV: no online service address; the game starts offline");
-            }
-            final String onlineLogin = OnlineSettings.signInPage(this);
-            if (onlineLogin != null && !onlineLogin.isEmpty()) {
-                Os.setenv("ZHR_ONLINE_LOGIN", onlineLogin, true);
-                Log.i(TAG, "NATIVE_ENV: ZHR_ONLINE_LOGIN=" + onlineLogin);
-            } else {
-                Os.unsetenv("ZHR_ONLINE_LOGIN");
-            }
+            // The engine's Generals Online client reads ZHR_ONLINE_API and ZHR_ONLINE_LOGIN, and it
+            // is a Windows-only build: it is not compiled into this APK, so there is no service
+            // here for it to read.  The launcher's Online page reads zerohour.gg itself instead
+            // (com.ports.zerohourreforged.online.OnlineService).
+            Os.unsetenv("ZHR_ONLINE_API");
+            Os.unsetenv("ZHR_ONLINE_LOGIN");
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);

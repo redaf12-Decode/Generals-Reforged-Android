@@ -22,331 +22,220 @@ import com.ports.zerohourreforged.NativeApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
+import java.io.IOException
 
 /**
  * The Online page's behaviour, driven end to end without a screen.
  *
- * <p>The transport is a stub - the socket is not what is under test here, [OnlineApiTest] covers
- * that - but everything above it is the real code: the real store, the real API parsing, the real
- * controller.  The coroutine scope and the clock are injected so a whole sign-in runs in
- * milliseconds instead of the three minutes a player has.
+ * <p>The transport and the pinger are stubs - the socket is not what is under test here,
+ * [OnlineApiTest] covers the reading - but everything above them is the real code: the real store,
+ * the real parsing, the real controller.  The scope, the dispatcher and the clock are injected so a
+ * refresh runs to completion inside the test.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = NativeApplication::class)
 class OnlineControllerTest {
 
-    @get:Rule
-    val temporaryFolder = TemporaryFolder()
-
     private val transport = StubTransport()
-    private val sealer = PassThroughSealer()
-    private lateinit var store: OnlineAccountStore
-    private lateinit var root: File
+    private val pinger = StubPinger()
+    private lateinit var store: OnlineServerStore
     private lateinit var controller: OnlineController
 
-    private fun start(maxPolls: Int = MAX_POLLS) {
+    private fun start() {
         val context = RuntimeEnvironment.getApplication()
-        store = OnlineAccountStore(context, sealer)
-        root = temporaryFolder.newFolder("Reforged")
+        store = OnlineServerStore(context)
         controller = OnlineController(
             context = context,
             store = store,
-            transport = transport,
-            userDataRoot = { root },
+            api = OnlineApi(transport, BASE),
+            pinger = pinger,
             clock = { FIXED_NOW },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
             ioDispatcher = Dispatchers.Unconfined,
-            // The stub stands in for the service; the app's own address is OnlineService's.
-            apiBase = { BASE },
-            pollIntervalMillis = 1L,
-            maxPolls = maxPolls,
         )
     }
 
     @Test
-    fun aRefreshReadsTheServerTheRoomsAndTheLobbiesInOnePass() {
+    fun aRefreshReadsTheListAndMeasuresEveryServerOnIt() {
         start()
-        transport.reply("ServiceConfig", """{"relay_all_traffic":false,"enable_host_migration":true}""")
-        transport.reply("MOTD", """{"MOTD":"Welcome"}""")
-        transport.reply("Rooms", """{"rooms":[{"id":1,"name":"Lobby"}]}""")
-        transport.reply(
-            "Lobbies",
-            """
-            {"lobbies":[
-              {"LobbyID":1,"MatchID":0,"Name":"Staging","MapName":"Tournament Desert",
-               "NumCurrentPlayers":1,"MaxPlayers":4,"Region":"EU"},
-              {"LobbyID":2,"MatchID":77,"Name":"Running","MapName":"Alpine Assault",
-               "NumCurrentPlayers":3,"MaxPlayers":4,"Region":"US"}],
-             "latencies":[120,45]}
-            """.trimIndent(),
-        )
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 38)
+        pinger.reply("us1.zerohour.gg", 142)
 
         controller.refresh()
 
         val state = controller.state.value
         assertFalse(state.refreshing)
         assertNull(state.problem)
-        assertTrue(state.server!!.reachable)
-        assertEquals("Welcome", state.server!!.motd)
-        assertEquals(ServiceFlags(relayAllTraffic = false, hostMigration = true, mappedPort = true), state.server!!.flags)
-
-        val sessions = state.sessions!!
-        assertEquals(listOf(ChatRoom(1, "Lobby")), sessions.chatRooms)
-        assertEquals(listOf("Staging"), sessions.rooms.map { it.name })
-        assertEquals(120, sessions.rooms.single().syncMillis)
-        assertEquals(listOf(77L), sessions.matches.map { it.matchId })
-        assertEquals(45, sessions.matches.single().syncMillis)
+        assertTrue(state.read)
+        assertEquals(listOf("eu1", "us1"), state.servers.map { it.name })
+        assertEquals(listOf(38, 142), state.servers.map { it.pingMillis })
+        // Nobody has chosen yet: the fastest usable one is offered.
+        assertEquals("eu1", state.chosenName)
+        assertEquals(9, state.servers.first().players)
+        assertEquals(2, state.servers.first().games)
     }
 
     @Test
-    fun theServiceAddressIsBuiltInRatherThanAskedFor() {
+    fun aServerTheSiteCallsDownIsShownButNeverMeasuredOrChosen() {
         start()
-
-        // The page shows the host it is talking to, and it is the reference client's, not a field.
-        assertEquals(BASE, controller.state.value.apiBase)
-        assertEquals(
-            OnlineService.CONTRACT,
-            OnlineAccountStore(RuntimeEnvironment.getApplication()).apiBase(),
+        transport.reply(
+            """[{"name":"down","host":"down.zerohour.gg","port":8095,"online":false},
+                {"name":"up","host":"up.zerohour.gg","port":8095,"online":true}]""".trimIndent(),
         )
+        pinger.reply("up.zerohour.gg", 60)
+
+        controller.refresh()
+
+        val state = controller.state.value
+        assertEquals(listOf("down", "up"), state.servers.map { it.name })
+        assertEquals(-1, state.servers.first().pingMillis)
+        assertEquals("up", state.chosenName)
+        assertEquals(listOf("up.zerohour.gg"), pinger.asked)
     }
 
     @Test
-    fun anUnreachableServiceIsReportedAndTheAccountSurvives() {
+    fun theServerThePlayerUsedLastIsChosenOverAFasterOne() {
         start()
-        store.saveAccount(OnlineAccount(7, "Kept", "stored-token"), FIXED_NOW)
+        store.rememberServer("us1")
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 20)
+        pinger.reply("us1.zerohour.gg", 200)
+
+        controller.refresh()
+
+        assertEquals("us1", controller.state.value.chosenName)
+        assertEquals("us1", controller.state.value.chosen?.name)
+    }
+
+    @Test
+    fun choosingAServerRemembersItForTheNextVisit() {
+        start()
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 20)
+        pinger.reply("us1.zerohour.gg", 200)
+        controller.refresh()
+
+        controller.choose(controller.state.value.servers.last())
+
+        assertEquals("us1", controller.state.value.chosenName)
+        assertEquals("us1", store.lastServer())
+    }
+
+    @Test
+    fun aSiteThatDoesNotAnswerIsReportedAsUnreachable() {
+        start()
+        transport.fail()
 
         controller.refresh()
 
         val state = controller.state.value
         assertEquals(OnlineFailure.UNREACHABLE, state.problem?.kind)
-        assertFalse(state.server!!.reachable)
-        // The service being down is not the player unlinkng: the account stays, and stays sealed.
-        assertEquals("Kept", state.account?.displayName)
-        assertNotNull(store.account())
+        assertTrue(state.servers.isEmpty())
+        assertNull(state.chosenName)
+        assertFalse(state.read)
     }
 
     @Test
-    fun aRefusedTokenUnlinksTheAccountAndItsGameCredentials() {
+    fun aStatusThatIsNotSuccessIsReportedWithTheStatus() {
         start()
-        store.saveAccount(OnlineAccount(7, "Gone", "stored-token"), FIXED_NOW)
-        store.writeGameCredentials(root, "stored-token")
-        transport.reply("ServiceConfig", "{}")
-        transport.reply("MOTD", """{"MOTD":""}""")
-        transport.reply("Rooms", """{"rooms":[]}""")
-        transport.reply("Lobbies", """{"lobbies":[],"latencies":[]}""")
-        transport.reply("RefreshToken", """{"result":2}""", status = 401)
+        transport.reply("maintenance", status = 503)
 
         controller.refresh()
 
-        assertEquals(OnlineFailure.LOGIN_FAILED, controller.state.value.problem?.kind)
-        assertNull(controller.state.value.account)
-        assertNull(store.account())
-        assertFalse(store.credentialsFile(root)!!.exists())
+        assertEquals(OnlineFailure.HTTP_STATUS, controller.state.value.problem?.kind)
+        assertEquals("HTTP 503", controller.state.value.problem?.detail)
     }
 
     @Test
-    fun linkingStoresTheAccountAndHandsTheSessionToTheEngine() {
+    fun anAnswerThatIsNotAListIsUnreadableRatherThanUnreachable() {
         start()
-        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":0}""")
-        transport.reply(
-            "CheckLogin",
-            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
-            times = 2,
-        )
-        transport.reply("ServiceConfig", "{}")
-        transport.reply("MOTD", """{"MOTD":""}""")
-        transport.reply("Rooms", """{"rooms":[]}""")
-        transport.reply("Lobbies", """{"lobbies":[],"latencies":[]}""")
-        transport.reply(
-            "RefreshToken",
-            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
-        )
+        transport.reply("<html>blocked</html>")
 
-        controller.link()
+        controller.refresh()
 
-        // The code is shown while the service still says "waiting".
-        assertEquals("ABC123", (controller.state.value.link as LinkState.Waiting).code)
-
-        val state = runBlocking {
-            withTimeout(LINK_TEST_TIMEOUT) {
-                controller.state.first { it.account != null }
-            }
-        }
-        assertEquals(OnlineAccount(42, "Player", "refresh-token"), state.account)
-        assertEquals(LinkState.Idle, state.link)
-        assertEquals(FIXED_NOW, state.linkedAtMillis)
-
-        val file = File(File(root, "GeneralsOnlineData"), "credentials.json")
-        assertTrue("the engine must find the session", file.isFile)
-        assertTrue(file.readText().contains("refresh-token"))
-    }
-
-    /**
-     * The reference client's whole lesson: `{"result":2}` with HTTP 403 is what the service says to
-     * every poll before the player finishes in the browser.  A client that treated it as a refusal
-     * abandoned the sign-in one second in; this one waits out its window and then says so.
-     */
-    @Test
-    fun aCodeNobodyHasApprovedYetIsWaitedOutRatherThanRefused() {
-        start(maxPolls = 3)
-        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":2}""", status = 403)
-
-        controller.link()
-
-        runBlocking {
-            withTimeout(LINK_TEST_TIMEOUT) {
-                controller.state.first { it.problem != null }
-            }
-        }
-        assertEquals(OnlineFailure.TIMED_OUT, controller.state.value.problem?.kind)
-        assertEquals(3, transport.seen.count { it == "CheckLogin" })
-        assertNull(controller.state.value.account)
-        assertNull(store.account())
-        assertFalse(File(File(root, "GeneralsOnlineData"), "credentials.json").exists())
+        assertEquals(OnlineFailure.BAD_RESPONSE, controller.state.value.problem?.kind)
     }
 
     @Test
-    fun aBanEndsTheSignInAtOnceWithTheServicesReason() {
+    fun anEmptyListIsSaidSoRatherThanShownAsAnEmptyPage() {
         start()
-        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":2,"ban_reason":"cheating"}""", status = 423)
+        transport.reply("[]")
 
-        controller.link()
+        controller.refresh()
 
-        runBlocking {
-            withTimeout(LINK_TEST_TIMEOUT) {
-                controller.state.first { it.problem != null }
-            }
-        }
-        assertEquals(OnlineFailure.BANNED, controller.state.value.problem?.kind)
-        assertEquals("cheating", controller.state.value.problem?.detail)
-        assertEquals(LinkState.Idle, controller.state.value.link)
-        // A ban is terminal: the poll stopped rather than spending the rest of the window.
-        assertEquals(1, transport.seen.count { it == "CheckLogin" })
+        assertEquals(OnlineFailure.NO_SERVERS, controller.state.value.problem?.kind)
+        assertTrue(controller.state.value.servers.isEmpty())
+        assertTrue("the list was read, it was just empty", controller.state.value.read)
     }
 
     @Test
-    fun comingBackFromTheBrowserCapturesTheSignInStraightAway() {
+    fun thePageReadsTheListOnceAndKeepsItWhileThePlayerIsAway() {
         start()
-        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":2}""", status = 403)
-        transport.reply(
-            "CheckLogin",
-            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
-        )
-        transport.reply("ServiceConfig", "{}")
-        transport.reply("MOTD", """{"MOTD":""}""")
-        transport.reply("Rooms", """{"rooms":[]}""")
-        transport.reply("Lobbies", """{"lobbies":[],"latencies":[]}""")
-        transport.reply(
-            "RefreshToken",
-            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
-        )
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 20)
+        pinger.reply("us1.zerohour.gg", 40)
 
-        controller.link()
-        assertEquals(LinkState.Waiting("ABC123"), controller.state.value.link)
+        controller.start()
+        controller.start()
 
-        controller.captureNow()
-
-        val state = runBlocking {
-            withTimeout(LINK_TEST_TIMEOUT) {
-                controller.state.first { it.account != null }
-            }
-        }
-        assertEquals(OnlineAccount(42, "Player", "refresh-token"), state.account)
-        assertEquals(LinkState.Idle, state.link)
+        // One read for the two starts: the list is the controller's, not the composition's.
+        assertEquals(1, transport.seen.size)
     }
 
-    @Test
-    fun cancellingASignInStopsThePollAndStoresNothing() {
-        start()
-        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":0}""")
-
-        controller.link()
-        assertEquals(LinkState.Waiting("ABC123"), controller.state.value.link)
-
-        controller.cancelLink()
-
-        assertEquals(LinkState.Idle, controller.state.value.link)
-        assertNull(controller.state.value.account)
-    }
-
-    @Test
-    fun unlinkingForgetsTheAccountAndTheEnginesCopy() {
-        start()
-        store.saveAccount(OnlineAccount(7, "Player", "stored-token"), FIXED_NOW)
-        store.writeGameCredentials(root, "stored-token")
-
-        controller.unlink()
-
-        assertNull(controller.state.value.account)
-        assertNull(store.account())
-        assertFalse(store.credentialsFile(root)!!.exists())
-        assertEquals(OnlineFailure.NO_ACCOUNT, controller.state.value.problem?.kind)
-    }
-
-    @Test
-    fun theSignInUrlIsTheServicesOwnPageWithTheCodeOnIt() {
-        start()
-
-        assertEquals(
-            "https://www.playgenerals.online/login/?gamecode=ABC123",
-            controller.signInUrl("ABC123"),
-        )
-    }
-
-    /** Replies once per entry, in order; the last one repeats once the list is down to one. */
     private class StubTransport : HttpTransport {
-        private val queues = HashMap<String, ArrayDeque<HttpResponse>>()
+        private var answer: HttpResponse? = null
+        private var broken = false
         val seen = ArrayList<String>()
 
-        fun reply(path: String, body: String, status: Int = 200, times: Int = 1) {
-            val queue = queues.getOrPut(path) { ArrayDeque() }
-            repeat(times) { queue.add(HttpResponse(status, body)) }
+        fun reply(body: String, status: Int = 200) {
+            answer = HttpResponse(status, body)
+        }
+
+        fun fail() {
+            broken = true
         }
 
         override fun get(url: String, headers: Map<String, String>): HttpResponse {
-            val path = url.substringAfterLast('/')
-            seen.add(path)
-            // No reply configured is a service that does not answer, not one that says "no".
-            val queue = queues[path] ?: throw java.io.IOException("no such endpoint: $path")
-            return if (queue.size > 1) queue.removeFirst() else queue.first()
+            seen.add(url)
+            if (broken) throw IOException("no route to host")
+            return answer ?: throw IOException("no answer configured")
         }
 
         override fun post(url: String, body: String, headers: Map<String, String>): HttpResponse =
             get(url, headers)
     }
 
-    private class PassThroughSealer : SecretSealer {
-        override fun seal(plain: String): String = "sealed:$plain"
+    private class StubPinger : ServerPinger {
+        private val answers = HashMap<String, Int>()
+        val asked = ArrayList<String>()
 
-        override fun open(sealed: String): String? =
-            sealed.removePrefix("sealed:").takeIf { sealed.startsWith("sealed:") }
+        fun reply(host: String, millis: Int) {
+            answers[host] = millis
+        }
+
+        override suspend fun ping(host: String, port: Int): Int {
+            asked.add(host)
+            return answers[host] ?: -1
+        }
     }
 
     private companion object {
-        const val BASE = "https://host/contract/3"
+        const val BASE = "https://zerohour.gg/api/online/servers"
         const val FIXED_NOW = 1_700_000_000_000L
-        const val LINK_TEST_TIMEOUT = 10_000L
-        const val MAX_POLLS = 5
+        const val TWO_SERVERS =
+            """[{"name":"eu1","region":"eu","host":"eu1.zerohour.gg","port":8095,
+                "players":9,"games":2,"queue":0,"online":true,"maintenance":false},
+                {"name":"us1","region":"us","host":"us1.zerohour.gg","port":8095,
+                "players":4,"games":1,"queue":0,"online":true,"maintenance":false}]"""
     }
 }

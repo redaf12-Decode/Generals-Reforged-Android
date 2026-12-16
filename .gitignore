@@ -44,6 +44,7 @@ build-android/
 # packages.sh runs `gradle wrapper` into it), and the payload it assembles - the native libraries and
 # the overlay assets.  Committing those put a 300MB libgenerals.so in the history.
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

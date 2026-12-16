@@ -399,34 +399,9 @@
     <string name="help_graphics_resolution_body">تبني اللعبة إطارها بهذا الحجم ثم يكبّره العارض إلى الشاشة، تمامًا كنافذة سطح مكتب بهذا الحجم تُعرض على شاشة كاملة. الحجمان 640 × 480 و800 × 600 هما الحجمان الكلاسيكيان وهما الأسرع؛ أما 1920 × 1080 وما فوق فبتكلفة بكسلات شاشة كاملة. «تلقائي» هو الشاشة نفسها وهو الافتراضي.</string>
 
     <!-- صفحة أونلاين: الحساب المربوط، وحالة خدمة اللوبي، وشبكة الهاتف، والجلسات التي يبلّغ عنها السيرفر. -->
-    <string name="online_help_title">ما الذي يفعله خيار أونلاين</string>
-    <string name="online_help_body">يتصل المشغّل بخدمة اللوبي نفسها التي تتصل بها اللعبة. ربط الحساب هنا يكتب الجلسة في ملف بيانات الاعتماد الخاص بالمحرّك، فتبدأ اللعبة مسجّلة الدخول بذلك اللاعب. الخدمة هي خدمة التطبيق المرجعي نفسها، مدمجة هنا: لا يطلب منك التطبيق أي عنوان.</string>
-
-    <string name="online_account_title">الحساب</string>
-    <string name="online_account_body_unlinked">اربط الحساب الذي ستلعب به اللعبة. لا تُكتب كلمة مرور هنا: تُصدر الخدمة رمزاً، توافق عليه في موقعها، وهذه الصفحة تلتقط تسجيل الدخول تلقائياً.</string>
-    <string name="online_account_body_linked">تبدأ اللعبة بهذا الحساب. تُحفظ الجلسة في ملف بيانات الاعتماد الخاص بالمحرّك، لذا يسجّل زر التشغيل الدخول دون أن يسأل مرة أخرى.</string>
-    <string name="online_account_id">معرّف الحساب</string>
-    <string name="online_account_linked_at">تاريخ الربط</string>
-    <string name="online_account_credentials">بيانات اعتماد اللعبة</string>
-    <string name="online_account_link">ربط الحساب</string>
-    <string name="online_account_unlink">فصل الحساب</string>
-    <string name="online_account_cancel">إلغاء</string>
-    <string name="online_account_open_sign_in">فتح صفحة تسجيل الدخول مرة أخرى</string>
-    <string name="online_account_waiting">في انتظار الموافقة…</string>
-    <string name="online_account_waiting_body">متصفحك مفتوح على صفحة تسجيل الدخول في الخدمة. أكمل التسجيل هناك ثم عُد: تلتقط هذه الصفحة التسجيل تلقائياً، عادةً في غضون ثانية من عودتك.</string>
 
 
-    <string name="online_server_title">السيرفر</string>
-    <string name="online_server_reachable">استجاب السيرفر.</string>
-    <string name="online_server_unreachable">لم يستجب السيرفر.</string>
-    <string name="online_server_host">المضيف</string>
-    <string name="online_server_round_trip">زمن الذهاب والعودة</string>
-    <string name="online_server_checked">آخر فحص</string>
-    <string name="online_server_motd">رسالة اليوم</string>
-    <string name="online_server_relay">تمرير الحركة عبر المرحّل</string>
-    <string name="online_server_migration">ترحيل الاستضافة</string>
-    <string name="online_server_refresh">تحديث الآن</string>
-    <string name="online_server_never">لم يُفحص بعد</string>
+
 
     <string name="online_network_title">الشبكة</string>
     <string name="online_network_body">تُقرأ من هذا الهاتف ما دامت الصفحة مفتوحة، فيظهر تغيير الشبكة فور حدوثه.</string>
@@ -450,35 +425,33 @@
     <string name="online_network_metered_yes">محدود</string>
     <string name="online_network_metered_no">غير محدود</string>
 
-    <string name="online_sessions_title">الجلسات</string>
-    <string name="online_sessions_body">الغرف والماتشات التي يبلّغ عنها السيرفر، ولكل منها مدة المزامنة التي قاسها.</string>
-    <string name="online_sessions_chat_rooms">غرف الدردشة</string>
-    <string name="online_sessions_chat_rooms_value">%1$d غرف، جُلبت في %2$d مللي ثانية</string>
-    <string name="online_sessions_rooms">غرف الانتظار</string>
-    <string name="online_sessions_matches">ماتشات جارية</string>
-    <string name="online_sessions_empty">لا شيء مفتوح الآن.</string>
-    <string name="online_sessions_players">%1$d/%2$d لاعبين</string>
-    <string name="online_sessions_passworded">كلمة مرور</string>
-    <string name="online_sessions_sync">المزامنة %1$d مللي ثانية</string>
-    <string name="online_sessions_sync_unknown">لم تُبلَّغ المزامنة</string>
-    <string name="online_sessions_fetched">جُلبت في %1$d مللي ثانية</string>
-    <string name="online_sessions_refresh">تحديث الجلسات</string>
 
-    <string name="online_problem_unreachable">تعذّر الوصول إلى السيرفر. %1$s</string>
-    <string name="online_problem_http">أجاب السيرفر بالرمز %1$s.</string>
-    <string name="online_problem_bad_response">تعذّرت قراءة رد السيرفر.</string>
-    <string name="online_problem_login_code">رفض السيرفر إصدار رمز تسجيل الدخول. %1$s</string>
-    <string name="online_problem_login_failed">رُفض تسجيل الدخول. %1$s</string>
-    <string name="online_problem_banned">حظرت الخدمة هذا الحساب.</string>
-    <string name="online_problem_banned_reason">حظرت الخدمة هذا الحساب: %1$s</string>
-    <string name="online_problem_timed_out">لم يكتمل تسجيل الدخول في الوقت المتاح. ابدأه مرة أخرى وأكمله في المتصفح.</string>
-    <string name="online_problem_no_account">لا يوجد حساب مربوط.</string>
-    <string name="online_problem_storage">تعذّر حفظ الجلسة بأمان على هذا الجهاز، لذا لم تُحفظ.</string>
 
-    <string name="online_millis">%1$d مللي ثانية</string>
-    <string name="online_sign_in_failed">تعذّر على أي متصفح فتح صفحة تسجيل الدخول. ثبّت متصفحاً ثم اربط الحساب مرة أخرى.</string>
-    <string name="online_yes">نعم</string>
-    <string name="online_no">لا</string>
     <string name="online_none">غير متاح</string>
 
+    <string name="online_help_title">ماذا تفعل صفحة اللعب</string>
+    <string name="online_help_body">تقرأ هذه الصفحة قائمة السيرفرات التي تنشرها zerohour.gg، وتقيس كل سيرفر من هذا الهاتف. الحساب هو حسابك على zerohour.gg: الأزرار أدناه تفتح صفحات الموقع نفسه، وهذا المشغل لا يطلب كلمة مرور ولا يحفظها.</string>
+    <string name="online_account_title">الحساب</string>
+    <string name="online_account_body">حسابك وسلّم ترتيبك وشاراتك على zerohour.gg. أنشئ حسابًا هناك، أو سجّل الدخول إلى حسابك.</string>
+    <string name="online_account_register">إنشاء حساب</string>
+    <string name="online_account_sign_in">تسجيل الدخول</string>
+    <string name="online_servers_title">السيرفرات</string>
+    <string name="online_servers_body">سيرفرات اللعب التي تسردها zerohour.gg، مع الحالة التي يعلنها الموقع لكل سيرفر وزمن الاستجابة الذي قاسه هذا الهاتف.</string>
+    <string name="online_servers_asking">جارٍ سؤال zerohour.gg…</string>
+    <string name="online_servers_none">لا يسرد zerohour.gg أي سيرفر الآن.</string>
+    <string name="online_servers_fetched">قُرئت القائمة في %1$d م.ث</string>
+    <string name="online_servers_refresh">تحديث الآن</string>
+    <string name="online_servers_players">%1$d لاعبًا</string>
+    <string name="online_servers_games">%1$d مباراة</string>
+    <string name="online_servers_queue">%1$d في الانتظار</string>
+    <string name="online_servers_ping">%1$d م.ث</string>
+    <string name="online_servers_no_answer">لا استجابة</string>
+    <string name="online_servers_down">متوقف</string>
+    <string name="online_servers_maintenance">صيانة</string>
+    <string name="online_servers_chosen">المختار</string>
+    <string name="online_servers_choose">استخدم هذا السيرفر</string>
+    <string name="online_problem_unreachable">تعذّر الوصول إلى zerohour.gg. %1$s</string>
+    <string name="online_problem_http">أجاب zerohour.gg بالحالة %1$s.</string>
+    <string name="online_problem_bad_response">تعذّرت قراءة جواب zerohour.gg.</string>
+    <string name="online_site_failed">لم يستطع أي متصفح فتح الصفحة. ثبّت متصفحًا وحاول مرة أخرى.</string>
 </resources>

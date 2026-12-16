@@ -129,12 +129,13 @@ class LauncherHost(
     private var graphicsTesting by mutableStateOf<String?>(null)
 
     /**
-     * The Online page's controller: the account, the lobby service and the phone's network.
+     * The Online page's controller: the site's servers and the phone's network.
      *
-     * <p>Owned here rather than by the page, because the account outlives the page - a player links
-     * it, leaves for the Graphics tab and comes back - and because the session it writes belongs to
-     * the installation, not to one composition.  The page starts and stops only the network
-     * reading, which is the one part that should not run behind another screen.
+     * <p>Owned here rather than by the page, because the list outlives the page - a player reads it,
+     * leaves for the Graphics tab and comes back to the same list and the same chosen server - and
+     * because the chosen server belongs to the installation, not to one composition.  The page
+     * starts and stops only the network reading, which is the one part that should not run behind
+     * another screen.
      */
     private val online = OnlineController(activity.applicationContext)
 
@@ -160,12 +161,12 @@ class LauncherHost(
         // calls this - SDL owns its surface geometry.
         Log.i(TAG, "LauncherHost.install: enabling edge-to-edge")
         activity.enableEdgeToEdgeWindow()
-        // The sign-in happens in a browser, so coming back to this app is the moment the service
-        // usually has an answer.  Polling on the way in means the account appears as the player
-        // returns to it, rather than up to a poll interval later.
+        // The account is created or signed in on the site, in a browser, so coming back to this app
+        // is the moment the server list is worth reading again: a player who just registered is a
+        // player about to play.
         activity.lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) online.captureNow()
+                if (event == Lifecycle.Event.ON_RESUME) online.refresh()
             },
         )
         Log.i(TAG, "LauncherHost.install: setContent")
@@ -206,11 +207,9 @@ class LauncherHost(
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
                     online = onlineState,
-                    onOnlineLink = online::link,
-                    onOnlineCancelLink = online::cancelLink,
-                    onOnlineUnlink = online::unlink,
                     onOnlineRefresh = online::refresh,
-                    onOnlineOpenSignIn = ::openSignInPage,
+                    onOnlineChoose = online::choose,
+                    onOnlineOpenSite = ::openSitePage,
                     onOnlineShown = online::start,
                     onOnlineHidden = online::stop,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
@@ -253,23 +252,18 @@ class LauncherHost(
     }
 
     /**
-     * Opens the service's sign-in page for the waiting code.
+     * Opens one of the site's own pages: register, or sign in.
      *
-     * <p>A browser, not an in-app web view: the page is the service's, its session belongs to the
-     * player's own browser, and this launcher never sees the credentials typed there - only the code
-     * it issued, which the service then marks as approved.
+     * <p>A browser, not an in-app web view: the account is the player's on zerohour.gg, its session
+     * belongs to their browser, and this launcher never sees a password typed there.  The address
+     * comes from `OnlineService`, so the page cannot be anything but the site's.
      */
-    private fun openSignInPage(code: String) {
-        val url = online.signInUrl(code)
-        if (url.isEmpty()) {
-            showError(activity.getString(R.string.online_sign_in_failed))
-            return
-        }
+    private fun openSitePage(url: String) {
         try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (e: Exception) {
-            Log.w(TAG, "sign-in page not opened: " + url, e)
-            showError(activity.getString(R.string.online_sign_in_failed))
+            Log.w(TAG, "site page not opened: " + url, e)
+            showError(activity.getString(R.string.online_site_failed))
         }
     }
 

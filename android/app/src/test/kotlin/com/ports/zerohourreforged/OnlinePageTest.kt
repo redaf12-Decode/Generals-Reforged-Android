@@ -34,9 +34,8 @@ import org.robolectric.annotation.Config
  * The Online page, reached the way a player reaches it: the bottom bar of the real launcher.
  *
  * <p>This is the check that the destination is wired - the bar item exists, it opens this page and
- * not another, and the page's four sections are the ones the feature promises.  It also covers what
- * a fresh installation shows, which is the one state every player sees first: nothing linked, and
- * nothing to fill in - the service's address is the application's, not a field.
+ * not another, and the page's three sections are the ones the feature promises.  It also covers what
+ * a fresh installation shows: the site's register and sign-in pages to open, and nothing to fill in.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = NativeApplication::class)
@@ -52,9 +51,8 @@ class OnlinePageTest {
         rule.onNodeWithText(string(R.string.nav_online)).performClick()
 
         rule.onNodeWithText(string(R.string.online_account_title)).assertExists()
-        rule.onNodeWithText(string(R.string.online_server_title)).performScrollTo().assertExists()
+        rule.onNodeWithText(string(R.string.online_servers_title)).performScrollTo().assertExists()
         rule.onNodeWithText(string(R.string.online_network_title)).performScrollTo().assertExists()
-        rule.onNodeWithText(string(R.string.online_sessions_title)).performScrollTo().assertExists()
     }
 
     @Test
@@ -69,23 +67,23 @@ class OnlinePageTest {
     }
 
     @Test
-    fun aFreshInstallationIsOfferedTheSignInWithNothingToFillIn() {
+    fun theAccountIsTheSitesAndIsReachedFromThePage() {
         rule.onNodeWithText(string(R.string.nav_online)).performClick()
 
-        // Nothing was linked and nothing is claimed to have been.
-        rule.onNodeWithText(string(R.string.online_account_link)).performScrollTo().assertExists()
-        rule.onNodeWithText(string(R.string.online_account_unlink)).assertDoesNotExist()
-        // The service is the application's: the page asks for no address at all.
+        // The site's own pages, not a sign-in form: nothing is typed into this launcher.
+        rule.onNodeWithText(string(R.string.online_account_register)).performScrollTo().assertExists()
+        rule.onNodeWithText(string(R.string.online_account_sign_in)).performScrollTo().assertExists()
         assertTrue(rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
-    fun theSignInFlowExplainsItselfBeforeItIsStarted() {
+    fun aFreshInstallationIsToldTheListIsBeingRead() {
         rule.onNodeWithText(string(R.string.nav_online)).performClick()
 
-        // Nothing is waiting until the service issues a code, and the page says how it works.
-        rule.onNodeWithText(string(R.string.online_account_waiting)).assertDoesNotExist()
-        rule.onNodeWithText(string(R.string.online_account_body_unlinked), useUnmergedTree = true)
+        // Nothing has been read yet: the page says it is asking rather than showing an empty list.
+        rule.onNodeWithText(string(R.string.online_servers_asking), useUnmergedTree = true)
+            .performScrollTo()
             .assertExists()
+        rule.onNodeWithText(string(R.string.online_servers_refresh)).performScrollTo().assertExists()
     }
 }

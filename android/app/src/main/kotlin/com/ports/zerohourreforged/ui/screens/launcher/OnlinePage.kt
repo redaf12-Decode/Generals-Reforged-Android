@@ -19,30 +19,26 @@
 package com.ports.zerohourreforged.ui.screens.launcher
 
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.ports.zerohourreforged.R
-import com.ports.zerohourreforged.online.ChatRoom
-import com.ports.zerohourreforged.online.LinkState
-import com.ports.zerohourreforged.online.Match
+import com.ports.zerohourreforged.online.GameServer
+import com.ports.zerohourreforged.online.NetworkFormat
 import com.ports.zerohourreforged.online.NetworkKind
 import com.ports.zerohourreforged.online.NetworkSnapshot
-import com.ports.zerohourreforged.online.NetworkFormat
-import com.ports.zerohourreforged.online.OnlineEndpoint
 import com.ports.zerohourreforged.online.OnlineFailure
 import com.ports.zerohourreforged.online.OnlineProblem
+import com.ports.zerohourreforged.online.OnlineService
 import com.ports.zerohourreforged.online.OnlineUiState
-import com.ports.zerohourreforged.online.StagingRoom
 import com.ports.zerohourreforged.ui.components.HelpTopic
 import com.ports.zerohourreforged.ui.components.InformationRow
 import com.ports.zerohourreforged.ui.components.PrimaryActionButton
@@ -51,34 +47,27 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.components.StatusCard
 import com.ports.zerohourreforged.ui.components.StatusTone
 import com.ports.zerohourreforged.ui.theme.spacing
-import java.text.DateFormat
-import java.util.Date
 
 /**
- * The launcher's Online page: the account, the service, the phone's network, and the sessions.
+ * The launcher's Online page: the account, the site's servers, and the phone's network.
  *
- * <p>Four sections in the order a player asks the questions.  *Who am I* is the account, and it is
- * the only one that changes the game: linking writes the session into the engine's own credentials
- * file, so the Play button starts signed in.  *Is the service there* is the server section, one
- * round of `ServiceConfig` and `MOTD` with the round trip that took.  *Is my phone able to reach it*
- * is the network section, read from the phone itself and refreshed as the radio changes.  *What is
- * on offer* is the sessions section - the chat rooms, the staging rooms and the matches in progress,
- * each with the sync figure the service measured for it.
+ * <p>Three sections in the order a player asks the questions.  *Who am I* is the account, and it is
+ * the site's: the page opens zerohour.gg's own register and sign-in pages, because the account, the
+ * ladder and the badges live there and this launcher has no password to keep.  *Where do I play* is
+ * the server section, which is the site's list with the state the site reports for each server and
+ * the ping this phone measured.  *Can my phone reach it* is the network section, read from the phone
+ * itself and refreshed as the radio changes.
  *
  * <p>Stateless like every other page: [state] is the controller's, and each callback is a request.
  * The page owns one thing only - the lifetime of the network reading, which starts when the page is
- * shown and stops when it is left.  There is no address to type: the service is the application's
- * (see `OnlineService`), and the sign-in happens on the service's own page in the browser, which
- * this page opens by itself the moment a code arrives.
+ * shown and stops when it is left.
  */
 @Composable
 internal fun ColumnScope.OnlinePage(
     state: OnlineUiState,
-    onLink: () -> Unit,
-    onCancelLink: () -> Unit,
-    onUnlink: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenSignIn: (String) -> Unit,
+    onChoose: (GameServer) -> Unit,
+    onOpenSite: (String) -> Unit,
     onShown: () -> Unit,
     onHidden: () -> Unit,
 ) {
@@ -89,154 +78,136 @@ internal fun ColumnScope.OnlinePage(
         onDispose { onHidden() }
     }
 
-    AccountSection(
-        state = state,
-        onLink = onLink,
-        onCancelLink = onCancelLink,
-        onUnlink = onUnlink,
-        onOpenSignIn = onOpenSignIn,
-    )
-    ServerSection(state = state, onRefresh = onRefresh)
+    AccountSection(onOpenSite = onOpenSite)
+    ServersSection(state = state, onRefresh = onRefresh, onChoose = onChoose)
     NetworkSection(network = state.network)
-    SessionsSection(state = state, onRefresh = onRefresh)
 }
 
 @Composable
-private fun AccountSection(
-    state: OnlineUiState,
-    onLink: () -> Unit,
-    onCancelLink: () -> Unit,
-    onUnlink: () -> Unit,
-    onOpenSignIn: (String) -> Unit,
-) {
-    val account = state.account
-    val link = state.link
+private fun AccountSection(onOpenSite: (String) -> Unit) {
     SectionContainer(
         title = stringResource(R.string.online_account_title),
         help = HelpTopic(R.string.online_help_title, R.string.online_help_body),
     ) {
-        val tone = if (account != null) StatusTone.SUCCESS else StatusTone.WARNING
-        val title = account?.displayName ?: stringResource(R.string.online_account_link)
-        val detail = if (account != null) {
-            stringResource(R.string.online_account_body_linked)
-        } else {
-            stringResource(R.string.online_account_body_unlinked)
-        }
-        StatusCard(tone = tone, title = title, detail = detail)
-
-        state.problem?.let { problem ->
-            StatusCard(
-                tone = StatusTone.DANGER,
-                title = problemText(problem),
-            )
-        }
-
-        if (link is LinkState.Waiting) {
-            // The browser is where the sign-in happens, so it is opened for the player rather than
-            // described to them; the code in the URL is theirs alone and is never drawn here.  One
-            // opening per code: coming back to this page must not send them to the browser again.
-            var opened by rememberSaveable { mutableStateOf<String?>(null) }
-            LaunchedEffect(link.code) {
-                if (opened != link.code) {
-                    opened = link.code
-                    onOpenSignIn(link.code)
-                }
-            }
-            StatusCard(
-                tone = StatusTone.INFO,
-                title = stringResource(R.string.online_account_waiting),
-                detail = stringResource(R.string.online_account_waiting_body),
-            )
-            PrimaryActionButton(
-                text = stringResource(R.string.online_account_open_sign_in),
-                onClick = { onOpenSignIn(link.code) },
-            )
-            SecondaryActionButton(
-                text = stringResource(R.string.online_account_cancel),
-                onClick = onCancelLink,
-            )
-        } else if (account == null) {
-            PrimaryActionButton(
-                text = stringResource(R.string.online_account_link),
-                onClick = onLink,
-                busy = state.refreshing,
-            )
-        } else {
-            InformationRow(
-                label = stringResource(R.string.online_account_id),
-                value = account.userId.toString(),
-            )
-            InformationRow(
-                label = stringResource(R.string.online_account_linked_at),
-                value = timeLabel(state.linkedAtMillis),
-            )
-            InformationRow(
-                label = stringResource(R.string.online_account_credentials),
-                value = state.credentialsPath,
-                stacked = true,
-            )
-            SecondaryActionButton(
-                text = stringResource(R.string.online_account_unlink),
-                onClick = onUnlink,
-            )
-        }
+        Text(
+            text = stringResource(R.string.online_account_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        PrimaryActionButton(
+            text = stringResource(R.string.online_account_register),
+            onClick = { onOpenSite(OnlineService.REGISTER) },
+        )
+        SecondaryActionButton(
+            text = stringResource(R.string.online_account_sign_in),
+            onClick = { onOpenSite(OnlineService.SIGN_IN) },
+        )
     }
 }
 
 @Composable
-private fun ServerSection(state: OnlineUiState, onRefresh: () -> Unit) {
-    val server = state.server
-    SectionContainer(title = stringResource(R.string.online_server_title)) {
+private fun ServersSection(
+    state: OnlineUiState,
+    onRefresh: () -> Unit,
+    onChoose: (GameServer) -> Unit,
+) {
+    SectionContainer(title = stringResource(R.string.online_servers_title)) {
+        Text(
+            text = stringResource(R.string.online_servers_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         when {
-            server == null -> StatusCard(
-                tone = StatusTone.INFO,
-                title = stringResource(R.string.online_server_never),
-            )
-
-            server.reachable -> StatusCard(
-                tone = StatusTone.SUCCESS,
-                title = stringResource(R.string.online_server_reachable),
-            )
-
-            else -> StatusCard(
+            state.problem != null && state.servers.isEmpty() -> StatusCard(
                 tone = StatusTone.DANGER,
-                title = stringResource(R.string.online_server_unreachable),
-                detail = state.problem?.let { problemText(it) },
+                title = problemText(state.problem),
             )
+
+            // Nothing has been read yet: the page says it is asking rather than showing an empty
+            // list that reads as "the site has no servers".
+            !state.read -> StatusCard(
+                tone = StatusTone.INFO,
+                title = stringResource(R.string.online_servers_asking),
+            )
+
+            state.servers.isEmpty() -> StatusCard(
+                tone = StatusTone.WARNING,
+                title = stringResource(R.string.online_servers_none),
+            )
+
+            else -> {
+                state.servers.forEach { server ->
+                    ServerRow(
+                        server = server,
+                        chosen = server.name == state.chosenName,
+                        onChoose = { onChoose(server) },
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.online_servers_fetched, state.fetchMillis),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        InformationRow(
-            label = stringResource(R.string.online_server_host),
-            value = OnlineEndpoint.host(state.apiBase).ifBlank { null },
-        )
-        InformationRow(
-            label = stringResource(R.string.online_server_round_trip),
-            value = server?.let { millisLabel(it.roundTripMillis) },
-        )
-        InformationRow(
-            label = stringResource(R.string.online_server_checked),
-            value = server?.let { timeLabel(it.checkedAtMillis) },
-        )
-        server?.motd?.let { motd ->
-            InformationRow(
-                label = stringResource(R.string.online_server_motd),
-                value = motd,
-                stacked = true,
-            )
-        }
-        server?.flags?.let { flags ->
-            InformationRow(
-                label = stringResource(R.string.online_server_relay),
-                value = yesNo(flags.relayAllTraffic),
-            )
-            InformationRow(
-                label = stringResource(R.string.online_server_migration),
-                value = yesNo(flags.hostMigration),
-            )
+        state.problem?.takeIf { state.servers.isNotEmpty() }?.let { problem ->
+            StatusCard(tone = StatusTone.WARNING, title = problemText(problem))
         }
         PrimaryActionButton(
-            text = stringResource(R.string.online_server_refresh),
+            text = stringResource(R.string.online_servers_refresh),
             onClick = onRefresh,
             busy = state.refreshing,
+        )
+    }
+}
+
+/**
+ * One server: its name and region, what the site reports, and this phone's ping.
+ *
+ * <p>A server this phone could not reach is still shown - the site says it is up, so a silent host
+ * is a fact worth seeing - but it is drawn muted and cannot be picked.
+ */
+@Composable
+private fun ServerRow(server: GameServer, chosen: Boolean, onChoose: () -> Unit) {
+    val detail = buildList {
+        add(stringResource(R.string.online_servers_players, server.players))
+        add(stringResource(R.string.online_servers_games, server.games))
+        if (server.queue > 0) add(stringResource(R.string.online_servers_queue, server.queue))
+        add(
+            when {
+                !server.online -> stringResource(R.string.online_servers_down)
+                server.maintenance -> stringResource(R.string.online_servers_maintenance)
+                server.pingMillis < 0 -> stringResource(R.string.online_servers_no_answer)
+                else -> stringResource(R.string.online_servers_ping, server.pingMillis)
+            },
+        )
+    }.joinToString(" · ")
+    val name = if (server.region.isEmpty()) server.name else "${server.name} · ${server.region}"
+    InformationRow(
+        label = name,
+        value = detail,
+        stacked = true,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = MaterialTheme.spacing.small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (chosen) {
+            Text(
+                text = stringResource(R.string.online_servers_chosen),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        SecondaryActionButton(
+            text = stringResource(R.string.online_servers_choose),
+            onClick = onChoose,
+            enabled = server.usable,
         )
     }
 }
@@ -301,131 +272,9 @@ private fun NetworkSection(network: NetworkSnapshot) {
 }
 
 @Composable
-private fun SessionsSection(state: OnlineUiState, onRefresh: () -> Unit) {
-    val sessions = state.sessions
-    SectionContainer(title = stringResource(R.string.online_sessions_title)) {
-        Text(
-            text = stringResource(R.string.online_sessions_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (sessions == null) {
-            Text(
-                text = stringResource(R.string.online_sessions_empty),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        } else {
-            InformationRow(
-                label = stringResource(R.string.online_sessions_chat_rooms),
-                value = stringResource(
-                    R.string.online_sessions_chat_rooms_value,
-                    sessions.chatRooms.size,
-                    sessions.chatRoomsMillis,
-                ),
-            )
-            chatRoomNames(sessions.chatRooms).takeIf { it.isNotEmpty() }?.let { names ->
-                Text(
-                    text = names,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text(
-                text = stringResource(R.string.online_sessions_rooms),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            if (sessions.rooms.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.online_sessions_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                sessions.rooms.forEach { room -> StagingRoomRow(room) }
-            }
-            Text(
-                text = stringResource(R.string.online_sessions_fetched, sessions.roomsMillis),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Text(
-                text = stringResource(R.string.online_sessions_matches),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            if (sessions.matches.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.online_sessions_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                sessions.matches.forEach { match -> MatchRow(match) }
-            }
-            Text(
-                text = stringResource(R.string.online_sessions_fetched, sessions.matchesMillis),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        PrimaryActionButton(
-            text = stringResource(R.string.online_sessions_refresh),
-            onClick = onRefresh,
-            busy = state.refreshing,
-        )
-    }
-}
-
-@Composable
-private fun StagingRoomRow(room: StagingRoom) {
-    val players = stringResource(R.string.online_sessions_players, room.players, room.maxPlayers)
-    val sync = syncLabel(room.syncMillis)
-    val password = if (room.passworded) {
-        stringResource(R.string.online_sessions_passworded)
-    } else {
-        null
-    }
-    val detail = listOfNotNull(room.map.ifBlank { null }, players, sync, password)
-        .joinToString(" · ")
-    InformationRow(label = room.name, value = detail, stacked = true)
-}
-
-@Composable
-private fun MatchRow(match: Match) {
-    val players = stringResource(R.string.online_sessions_players, match.players, match.maxPlayers)
-    val sync = syncLabel(match.syncMillis)
-    val detail = listOfNotNull(match.map.ifBlank { null }, players, sync).joinToString(" · ")
-    InformationRow(label = match.name, value = detail, stacked = true)
-}
-
-/** The service's own sync figure, or that it did not report one; never a zero that reads as instant. */
-@Composable
-private fun syncLabel(millis: Int): String = if (millis < 0) {
-    stringResource(R.string.online_sessions_sync_unknown)
-} else {
-    stringResource(R.string.online_sessions_sync, millis)
-}
-
-@Composable
-private fun millisLabel(value: Long): String = stringResource(R.string.online_millis, value.toInt())
-
-@Composable
 private fun bandwidthLabel(kbps: Int): String {
     val text = NetworkFormat.bandwidth(kbps)
     return text.ifEmpty { stringResource(R.string.online_none) }
-}
-
-@Composable
-private fun timeLabel(millis: Long): String = if (millis <= 0L) {
-    stringResource(R.string.online_none)
-} else {
-    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(millis))
-}
-
-@Composable
-private fun yesNo(value: Boolean): String = if (value) {
-    stringResource(R.string.online_yes)
-} else {
-    stringResource(R.string.online_no)
 }
 
 @Composable
@@ -445,17 +294,5 @@ private fun problemText(problem: OnlineProblem): String = when (problem.kind) {
     OnlineFailure.UNREACHABLE -> stringResource(R.string.online_problem_unreachable, problem.detail)
     OnlineFailure.HTTP_STATUS -> stringResource(R.string.online_problem_http, problem.detail)
     OnlineFailure.BAD_RESPONSE -> stringResource(R.string.online_problem_bad_response)
-    OnlineFailure.LOGIN_CODE -> stringResource(R.string.online_problem_login_code, problem.detail)
-    OnlineFailure.LOGIN_FAILED -> stringResource(R.string.online_problem_login_failed, problem.detail)
-    OnlineFailure.BANNED -> if (problem.detail.isBlank()) {
-        stringResource(R.string.online_problem_banned)
-    } else {
-        stringResource(R.string.online_problem_banned_reason, problem.detail)
-    }
-
-    OnlineFailure.TIMED_OUT -> stringResource(R.string.online_problem_timed_out)
-    OnlineFailure.NO_ACCOUNT -> stringResource(R.string.online_problem_no_account)
-    OnlineFailure.STORAGE -> stringResource(R.string.online_problem_storage)
+    OnlineFailure.NO_SERVERS -> stringResource(R.string.online_servers_none)
 }
-
-private fun chatRoomNames(rooms: List<ChatRoom>): String = rooms.joinToString(", ") { it.name }

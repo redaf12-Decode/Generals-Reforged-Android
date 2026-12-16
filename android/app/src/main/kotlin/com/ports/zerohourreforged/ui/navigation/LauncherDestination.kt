@@ -51,7 +51,7 @@ internal enum class LauncherDestination(
     /** The game launcher: play, the game folder, and the installation's state. */
     HOME(R.string.nav_home, Icons.Filled.Home),
 
-    /** The lobby service: the linked account, the sessions, and the phone's own network. */
+    /** The site's servers, the account's home on zerohour.gg, and the phone's own network. */
     ONLINE(R.string.nav_online, LauncherOnlineIcon),
 
     /** The renderer: the compiled backend, the render size, and that backend's test. */

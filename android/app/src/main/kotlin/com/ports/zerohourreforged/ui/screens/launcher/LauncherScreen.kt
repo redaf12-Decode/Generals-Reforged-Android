@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.OnlineUiState
 import com.ports.zerohourreforged.ui.components.ApplicationHeader
 import com.ports.zerohourreforged.ui.components.ConfirmDialog
@@ -67,8 +68,8 @@ private const val TAG = "GeneralsAndroid"
  *
  * <p>Six destinations behind a persistent bottom bar - Home, Online, Graphics, Settings, Advanced
  * options, Help - replacing the single scrolling page that held all of it. Home is the launch action
- * and the game folder, Online is the account, the lobby service, the phone's network and the open
- * sessions, Graphics is the renderer and the size it draws at, Settings is the launcher's own
+ * and the game folder, Online is the account on the site, its servers and the phone's network,
+ * Graphics is the renderer and the size it draws at, Settings is the launcher's own
  * preferences, Advanced options is the device's system requirements, and Help is the application's
  * own information plus the log screen.
  *
@@ -127,11 +128,9 @@ private const val TAG = "GeneralsAndroid"
  * @param touchDebugAvailable false when there is no game folder to put its marker file in.
  * @param onTouchDebugChange called with the new value; the host creates or deletes the marker.
  * @param online the Online page's state, owned by the host's controller.
- * @param onOnlineLink starts the account-linking flow.
- * @param onOnlineCancelLink stops polling for the sign-in.
- * @param onOnlineUnlink forgets the account here and in the engine's credentials file.
- * @param onOnlineRefresh reads the service again.
- * @param onOnlineOpenSignIn opens the service's sign-in page for the waiting code.
+ * @param onOnlineRefresh reads the site's server list again.
+ * @param onOnlineChoose remembers the server the player picked.
+ * @param onOnlineOpenSite opens one of the site's own pages: register, or sign in.
  * @param onOnlineShown the Online page came on screen: start watching the network.
  * @param onOnlineHidden the Online page left the screen: stop watching it.
  * @param error a failure to report over the screen, or null for none.
@@ -171,11 +170,9 @@ internal fun LauncherScreen(
     touchDebugAvailable: Boolean = false,
     onTouchDebugChange: (Boolean) -> Unit = {},
     online: OnlineUiState = OnlineUiState(),
-    onOnlineLink: () -> Unit = {},
-    onOnlineCancelLink: () -> Unit = {},
-    onOnlineUnlink: () -> Unit = {},
     onOnlineRefresh: () -> Unit = {},
-    onOnlineOpenSignIn: (String) -> Unit = {},
+    onOnlineChoose: (GameServer) -> Unit = {},
+    onOnlineOpenSite: (String) -> Unit = {},
     onOnlineShown: () -> Unit = {},
     onOnlineHidden: () -> Unit = {},
     error: String? = null,
@@ -318,11 +315,9 @@ internal fun LauncherScreen(
 
                         LauncherDestination.ONLINE -> OnlinePage(
                             state = online,
-                            onLink = onOnlineLink,
-                            onCancelLink = onOnlineCancelLink,
-                            onUnlink = onOnlineUnlink,
                             onRefresh = onOnlineRefresh,
-                            onOpenSignIn = onOnlineOpenSignIn,
+                            onChoose = onOnlineChoose,
+                            onOpenSite = onOnlineOpenSite,
                             onShown = onOnlineShown,
                             onHidden = onOnlineHidden,
                         )

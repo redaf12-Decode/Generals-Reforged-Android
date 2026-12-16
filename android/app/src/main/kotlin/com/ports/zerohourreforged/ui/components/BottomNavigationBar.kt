@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
@@ -150,7 +151,11 @@ internal fun LauncherBottomBar(
     } else {
         Surface(
             modifier = modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = if (LocalBattleBackdrop.current) {
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = SURFACE_ALPHA_OVER_FOOTAGE)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
         ) {
             bar()
         }

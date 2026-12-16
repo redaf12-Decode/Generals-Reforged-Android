@@ -26,16 +26,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.GraphicsBackendValue
-import com.ports.zerohourreforged.online.ChatRoom
-import com.ports.zerohourreforged.online.Match
+import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.NetworkKind
 import com.ports.zerohourreforged.online.NetworkSnapshot
-import com.ports.zerohourreforged.online.OnlineAccount
 import com.ports.zerohourreforged.online.OnlineUiState
-import com.ports.zerohourreforged.online.ServerStatus
-import com.ports.zerohourreforged.online.ServiceFlags
-import com.ports.zerohourreforged.online.SessionSnapshot
-import com.ports.zerohourreforged.online.StagingRoom
 import com.ports.zerohourreforged.ui.components.LauncherBottomBar
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
@@ -324,51 +318,40 @@ private fun LauncherOnlinePreview() {
             ) {
                 OnlinePage(
                     state = OnlineUiState(
-                        apiBase = "https://api.playgenerals.online/env/prod/contract/1",
-                        account = OnlineAccount(42, "Commander", "refresh-token"),
-                        linkedAtMillis = 1_700_000_000_000,
-                        credentialsPath = "/storage/emulated/0/Documents/Generals/Reforged" +
-                            "/GeneralsOnlineData/credentials.json",
-                        server = ServerStatus(
-                            reachable = true,
-                            roundTripMillis = 38,
-                            motd = "Double experience this weekend.",
-                            flags = ServiceFlags(
-                                relayAllTraffic = false,
-                                hostMigration = true,
-                                mappedPort = true,
+                        servers = listOf(
+                            GameServer(
+                                name = "eu1",
+                                region = "eu",
+                                host = "eu1.zerohour.gg",
+                                port = 8095,
+                                players = 9,
+                                games = 2,
+                                online = true,
+                                pingMillis = 38,
                             ),
-                            checkedAtMillis = 1_700_000_100_000,
+                            GameServer(
+                                name = "us1",
+                                region = "us",
+                                host = "us1.zerohour.gg",
+                                port = 8095,
+                                players = 4,
+                                games = 1,
+                                queue = 2,
+                                online = true,
+                                pingMillis = 142,
+                            ),
+                            GameServer(
+                                name = "ap1",
+                                region = "ap",
+                                host = "ap1.zerohour.gg",
+                                port = 8095,
+                                online = true,
+                                pingMillis = -1,
+                            ),
                         ),
-                        sessions = SessionSnapshot(
-                            chatRooms = listOf(ChatRoom(1, "Lobby"), ChatRoom(2, "Clan")),
-                            chatRoomsMillis = 21,
-                            rooms = listOf(
-                                StagingRoom(
-                                    name = "Friday night",
-                                    map = "Tournament Desert",
-                                    players = 2,
-                                    maxPlayers = 4,
-                                    region = "EU",
-                                    syncMillis = 120,
-                                    passworded = false,
-                                ),
-                            ),
-                            roomsMillis = 84,
-                            matches = listOf(
-                                Match(
-                                    matchId = 77,
-                                    name = "Ranked #77",
-                                    map = "Alpine Assault",
-                                    players = 3,
-                                    maxPlayers = 4,
-                                    region = "US",
-                                    syncMillis = 45,
-                                ),
-                            ),
-                            matchesMillis = 84,
-                            fetchedAtMillis = 1_700_000_100_000,
-                        ),
+                        chosenName = "eu1",
+                        fetchedAtMillis = 1_700_000_100_000,
+                        fetchMillis = 84,
                         network = NetworkSnapshot(
                             kind = NetworkKind.WIFI,
                             validated = true,
@@ -379,11 +362,9 @@ private fun LauncherOnlinePreview() {
                             wifiLinkMbps = 433,
                         ),
                     ),
-                    onLink = {},
-                    onCancelLink = {},
-                    onUnlink = {},
                     onRefresh = {},
-                    onOpenSignIn = {},
+                    onChoose = {},
+                    onOpenSite = {},
                     onShown = {},
                     onHidden = {},
                 )

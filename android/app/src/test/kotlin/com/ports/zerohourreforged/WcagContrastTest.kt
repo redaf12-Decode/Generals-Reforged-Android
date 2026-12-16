@@ -20,6 +20,7 @@ package com.ports.zerohourreforged
 
 import com.ports.zerohourreforged.ui.components.KEY_FILL_ALPHA
 import com.ports.zerohourreforged.ui.components.PANEL_FILL_ALPHA
+import com.ports.zerohourreforged.ui.components.SURFACE_ALPHA_OVER_FOOTAGE
 import com.ports.zerohourreforged.ui.theme.BrandContrast
 import com.ports.zerohourreforged.ui.theme.BrandPalette
 import com.ports.zerohourreforged.ui.theme.CONTENT_ALPHA
@@ -501,6 +502,28 @@ class WcagContrastTest {
         assertTextPair("panel label/footage", BrandPalette.BattleOnSurface, panel)
         assertTextPair("key edge/footage", BrandPalette.BattlePrimary, key)
         assertBoundaryPair("key outline/footage", BrandPalette.BattleOutline, key)
+    }
+
+    /**
+     * A plain card is a pane over the footage too, and its labels still clear the floor.
+     *
+     * <p>The plain finish used to be an opaque slab; over the battle backdrop it is now the same
+     * thin sheet as the reference's panel, so its text is composed against the card's fill over the
+     * washed frame - the brightest frame, as everywhere else here.
+     */
+    @Test
+    fun aPlainCardKeepsItsLabelOverTheFootage() {
+        val washed = compositeOver(0xFF000000L, SCRIM_TOP, 0xFFFFFFFFL)
+        val ground = compositeOver(BrandPalette.BattleGround, CONTENT_ALPHA, washed)
+        val card = compositeOver(
+            BrandPalette.BattleSurfaceContainerLow,
+            SURFACE_ALPHA_OVER_FOOTAGE,
+            ground,
+        )
+        assertTextPair("card label/footage", BrandPalette.BattleOnSurface, card)
+        assertTextPair("card variant/footage", BrandPalette.BattleOnSurfaceVariant, card)
+        assertTextPair("card primary/footage", BrandPalette.BattlePrimary, card)
+        assertTextPair("card error/footage", BrandPalette.BattleError, card)
     }
 
     /** The battle finish's outlines and dividers, on the surfaces they separate. */
