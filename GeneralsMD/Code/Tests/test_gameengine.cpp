@@ -20266,6 +20266,55 @@ TEST(two_copies_on_one_machine_each_get_their_own_lobby_address_and_name)
 	TheWritableGlobalData = saved;
 }
 
+TEST(the_launchers_online_line_dials_its_server_and_opens_the_login)
+{
+        /* What the Android launcher's Online page passes as the game's arguments, one argv entry per
+           word: -online host:port -onlinelogin.  The address is the server the page measured and the
+           login switch is what lands the player on the online login instead of the main menu, so a
+           session signed in there once is resumed straight into the lobby that lists the rooms. */
+        GlobalData *saved = TheWritableGlobalData;
+        TheWritableGlobalData = NEW GlobalData;
+
+        CHECK( TheGlobalData->m_onlineHost.isEmpty() );
+        CHECK_EQ( 0, (Int)TheGlobalData->m_onlinePort );
+        CHECK( !TheGlobalData->m_onlineLoginOnStart );
+        CHECK( TheGlobalData->m_shellMapOn );
+
+        char exe[] = "generals.exe";
+        char online[] = "-online";
+        char server[] = "eu1.zerohour.gg:7000";
+        char onlineLogin[] = "-onlinelogin";
+        char *argv[] = { exe, online, server, onlineLogin };
+        parseCommandLine( 4, argv );
+
+        CHECK_STR( TheGlobalData->m_onlineHost.str(), "eu1.zerohour.gg" );
+        CHECK_EQ( 7000, (Int)TheGlobalData->m_onlinePort );
+        CHECK( TheGlobalData->m_onlineLoginOnStart );
+        CHECK( !TheGlobalData->m_shellMapOn );  // the login stands over the main menu, not over the shell map
+
+        // the two halves in the other order are the same line: the parser reads the whole line
+        TheWritableGlobalData->m_onlineHost.clear();
+        TheWritableGlobalData->m_onlinePort = 0;
+        TheWritableGlobalData->m_onlineLoginOnStart = FALSE;
+        TheWritableGlobalData->m_shellMapOn = TRUE;
+        char *argvSwapped[] = { exe, onlineLogin, online, server };
+        parseCommandLine( 4, argvSwapped );
+        CHECK_STR( TheGlobalData->m_onlineHost.str(), "eu1.zerohour.gg" );
+        CHECK_EQ( 7000, (Int)TheGlobalData->m_onlinePort );
+        CHECK( TheGlobalData->m_onlineLoginOnStart );
+
+        // -online without an address is not a server: the game keeps its offline start
+        TheWritableGlobalData->m_onlineHost.clear();
+        TheWritableGlobalData->m_onlinePort = 0;
+        char *argvBare[] = { exe, online };
+        parseCommandLine( 2, argvBare );
+        CHECK( TheGlobalData->m_onlineHost.isEmpty() );
+        CHECK_EQ( 0, (Int)TheGlobalData->m_onlinePort );
+
+        delete TheWritableGlobalData;
+        TheWritableGlobalData = saved;
+}
+
 TEST(the_serial_check_is_waived_only_between_two_addresses_on_this_machine)
 {
 	/* Two copies of the game on one machine are one installation and therefore one CD key, so the

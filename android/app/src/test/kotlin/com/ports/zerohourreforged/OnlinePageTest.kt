@@ -18,17 +18,21 @@
 
 package com.ports.zerohourreforged
 
+import android.os.Environment
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.ports.zerohourreforged.online.OnlineSignInStore
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 /**
  * The Online page, reached the way a player reaches it: the bottom bar of the real launcher.
@@ -44,7 +48,15 @@ class OnlinePageTest {
     @get:Rule
     val rule = createAndroidComposeRule<SetupActivity>()
 
-    private fun string(id: Int): String = rule.activity.getString(id)
+    private fun string(id: Int, vararg format: Any): String = rule.activity.getString(id, *format)
+
+    /** Writes the token file the game leaves behind at a successful sign-in, where it keeps it. */
+    private fun writeRememberedSession(login: String) {
+        val root = AppStorage.userDataRoot(Environment.getExternalStorageDirectory())
+        val file = File(File(root, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.TOKEN_FILE)
+        file.parentFile?.mkdirs()
+        file.writeText("$login = 0123456789abcdef\n")
+    }
 
     @Test
     fun theBottomBarOffersOnlineAndItOpensItsOwnPage() {
@@ -74,6 +86,39 @@ class OnlinePageTest {
         rule.onNodeWithText(string(R.string.online_account_register)).performScrollTo().assertExists()
         rule.onNodeWithText(string(R.string.online_account_sign_in)).performScrollTo().assertExists()
         assertTrue(rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun aFreshInstallationHasNothingToStartUntilItPicksAServer() {
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+
+        // The way into the game is on this page, and it is off: with no server picked there is no
+        // address for the engine to dial, so the button says what it will do and cannot be pressed.
+        rule.onNodeWithText(string(R.string.online_play_title)).performScrollTo().assertExists()
+        rule.onNodeWithText(string(R.string.online_play_no_server), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_signed_out), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_sign_in_start)).performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun aSessionTheGameRememberedIsShownAndStartBecomesTheStartButton() {
+        // The game writes this at a successful sign-in; the launcher only reads it.  Writing it
+        // before the page is opened is the same order a returning player produces.
+        writeRememberedSession("player@example.com")
+
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+
+        rule.onNodeWithText(string(R.string.online_account_signed_in, "player@example.com"), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_start)).performScrollTo().assertExists()
+        rule.onNodeWithText(string(R.string.online_play_signed_in), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
     }
 
     @Test

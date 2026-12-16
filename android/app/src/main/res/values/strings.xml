@@ -495,6 +495,16 @@
     <string name="online_account_body">Your account, your ladder and your badges live on zerohour.gg. Create one there, or sign in to the one you have.</string>
     <string name="online_account_register">Create an account</string>
     <string name="online_account_sign_in">Sign in</string>
+    <string name="online_account_signed_in">Signed in as %1$s. The game resumes this session.</string>
+    <string name="online_play_title">Play online</string>
+    <string name="online_play_body">Starts the game on the server you chose, with its own online login. The game shows the rooms the server lists and the state of your connection to it.</string>
+    <string name="online_play_server">Server</string>
+    <string name="online_play_no_server">No server chosen yet</string>
+    <string name="online_play_signed_in">This phone remembers your session, so the game goes straight to the lobby.</string>
+    <string name="online_play_signed_out">Sign in once in the game and it is remembered: the next start goes straight to the lobby.</string>
+    <string name="online_play_unusable">That server is not answering. Pick another one, or refresh the list.</string>
+    <string name="online_play_start">Start game online</string>
+    <string name="online_play_sign_in_start">Sign in and start</string>
     <string name="online_servers_title">Servers</string>
     <string name="online_servers_body">The game servers zerohour.gg lists, with the state the site reports for each and the ping this phone measured.</string>
     <string name="online_servers_asking">Asking zerohour.gg…</string>

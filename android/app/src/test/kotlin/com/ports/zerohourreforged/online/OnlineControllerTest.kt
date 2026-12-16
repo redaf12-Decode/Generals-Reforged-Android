@@ -26,11 +26,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
 import java.io.IOException
 
 /**
@@ -45,12 +48,19 @@ import java.io.IOException
 @Config(sdk = [34], application = NativeApplication::class)
 class OnlineControllerTest {
 
+    @get:Rule
+    val folder = TemporaryFolder()
+
     private val transport = StubTransport()
     private val pinger = StubPinger()
     private lateinit var store: OnlineServerStore
     private lateinit var controller: OnlineController
 
     private fun start() {
+        start(OnlineSignInStore.of(null))
+    }
+
+    private fun start(signIn: OnlineSignInStore) {
         val context = RuntimeEnvironment.getApplication()
         store = OnlineServerStore(context)
         controller = OnlineController(
@@ -58,6 +68,7 @@ class OnlineControllerTest {
             store = store,
             api = OnlineApi(transport, BASE),
             pinger = pinger,
+            signIn = signIn,
             clock = { FIXED_NOW },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
             ioDispatcher = Dispatchers.Unconfined,
@@ -190,6 +201,51 @@ class OnlineControllerTest {
 
         // One read for the two starts: the list is the controller's, not the composition's.
         assertEquals(1, transport.seen.size)
+    }
+
+    @Test
+    fun aSessionSignedInEarlierIsReadWhenThePageIsOpened() {
+        val userData = folder.newFolder("user-data")
+        writeToken(userData, "player@example.com")
+        start(OnlineSignInStore.of(userData))
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 38)
+
+        controller.start()
+
+        assertEquals("player@example.com", controller.state.value.signedInAs)
+    }
+
+    @Test
+    fun aSessionSignedInWhileTheGameRanIsReadOnTheWayBack() {
+        val userData = folder.newFolder("user-data")
+        start(OnlineSignInStore.of(userData))
+        transport.reply(TWO_SERVERS)
+        controller.start()
+        assertNull(controller.state.value.signedInAs)
+
+        // The player signed in inside the game, which wrote the token: the launcher resumes on its
+        // return to the foreground, and that is a refresh.
+        writeToken(userData, "player@example.com")
+        controller.refresh()
+
+        assertEquals("player@example.com", controller.state.value.signedInAs)
+    }
+
+    @Test
+    fun anInstallationWithNoSessionSaysSo() {
+        start(OnlineSignInStore.of(null))
+        transport.reply(TWO_SERVERS)
+
+        controller.start()
+
+        assertNull(controller.state.value.signedInAs)
+    }
+
+    private fun writeToken(userData: File, login: String) {
+        val file = File(File(userData, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.TOKEN_FILE)
+        file.parentFile?.mkdirs()
+        file.writeText("$login = 0123456789abcdef\n")
     }
 
     private class StubTransport : HttpTransport {

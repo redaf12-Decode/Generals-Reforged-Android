@@ -336,9 +336,14 @@ void OnlineSession::dial()
 
 	if (!connection)
 		connection = new OnlineConnection;
+	// [ONLINE] is the tag a device capture is read against: the launcher hands this host and port to
+	// the game as -online, and this line is where the game says it went there.
+	DEBUG_LOG(("[ONLINE] connect %s:%d\n", TheGlobalData->m_onlineHost.str(), (int)TheGlobalData->m_onlinePort));
 	if (!connection->connect( TheGlobalData->m_onlineHost.str(), TheGlobalData->m_onlinePort, ca ))
 	{
 		DEBUG_LOG(("online: cannot connect: %s\n", connection->error().c_str()));
+		DEBUG_LOG(("[ONLINE] connect failed %s:%d: %s\n", TheGlobalData->m_onlineHost.str(),
+			(int)TheGlobalData->m_onlinePort, connection->error().c_str()));
 		status = ONLINE_FAILED;
 		connectionGone();
 		return;
@@ -865,6 +870,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			const double sample = (double)(OnlineNowMs() - pingSentMs);
 			pingSmoothedMs = pingSmoothedMs < 0 ? sample : pingSmoothedMs + (sample - pingSmoothedMs) / 8;
 			pingHeardN = pingN;
+			DEBUG_LOG(("[ONLINE] ping %.0f ms\n", pingSmoothedMs));
 		}
 		return;
 	}
@@ -895,6 +901,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		m.getObject( "counts", counts );		// none from an older server: cleared
 		hasServerInfo = m.getObject( "server", serverInfo );
 		status = ONLINE_WELCOMED;
+		DEBUG_LOG(("[ONLINE] welcome motd=\"%s\" register=%s\n", motd.c_str(), registerUrl.c_str()));
 		flushAuth();
 		pingSentMs = 0;		// the first round trip at once
 		pingServer();
@@ -913,6 +920,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			DEBUG_LOG(("online: auth.ok carries no usable relay ticket\n"));
 		noteCard( m );
 		noteSkins( m );		// fresh from the site on every sign-in; none is no key
+		DEBUG_LOG(("[ONLINE] auth ok nick=%s id=%lld token=%d\n", nick.c_str(), id, token.empty() ? 0 : 1));
 
 		if (buddy)
 		{
@@ -1132,6 +1140,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		const long long g = m.getInt( "id" );
 		if (action == "remove")
 		{
+			DEBUG_LOG(("[ONLINE] room remove id=%lld\n", g));
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_STAGINGROOM );
 			r.stagingRoom.action = PEER_REMOVE;
 			r.stagingRoom.isStaging = TRUE;
@@ -1148,6 +1157,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		{
 			if (g == gameId)
 				hostNick = m.getString( "host" );
+			DEBUG_LOG(("[ONLINE] room %s id=%lld name=\"%s\" host=%s players=%lld/%lld\n", action.c_str(), g,
+				m.getString( "name" ).c_str(), m.getString( "host" ).c_str(), m.getInt( "count" ), m.getInt( "maxp" )));
 			gameListEntry( m );
 		}
 	}
@@ -2960,6 +2971,7 @@ AsciiString OnlineGetSessionToken( void )
 }
 
 static const char *ONLINE_TOKEN_FILE = "GeneralsOnline\\OnlineTokens.ini";
+static const char *ONLINE_TOKEN_DIR = "GeneralsOnline";
 
 AsciiString OnlineGetSavedToken( const AsciiString &login )
 {
@@ -2980,7 +2992,15 @@ void OnlineSaveToken( const AsciiString &login, const AsciiString &token )
 		p.erase( key );
 	else
 		p[key] = token;
-	p.write();
+	// the engine creates no folder of its own, and a write into a missing one fails silently: without
+	// this the first sign-in remembered nothing, so every later start asked for the password again.
+	// The folder is made under the user-data directory, where load() and write() resolve a leaf name.
+	AsciiString dir = TheGlobalData->getPath_UserData();
+	dir.concat( ONLINE_TOKEN_DIR );
+	const Int made = zh_mkdir( dir.str() );
+	const Bool written = p.write();
+	DEBUG_LOG(("[ONLINE] token saved=%d user=%s remembered=%d dir=%s mkdir=%d\n", written ? 1 : 0,
+		key.str(), token.isEmpty() ? 0 : 1, dir.str(), made));
 }
 
 void OnlineResume( const AsciiString &token )

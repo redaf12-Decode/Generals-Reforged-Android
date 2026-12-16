@@ -35,6 +35,7 @@ import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.online.OnlineController
+import com.ports.zerohourreforged.online.OnlineService
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherScreen
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherUiState
@@ -78,6 +79,12 @@ class LauncherHost(
         fun onClearFolder()
         fun onShowRequirements()
         fun onShowLogs()
+
+        /**
+         * Starts the game online, with [switches] as its arguments (`-online host:port -onlinelogin`):
+         * the player is in the Online page and the server they picked is the one to dial.
+         */
+        fun onLaunchGameOnline(switches: String)
 
         /** The shortcut-button switch was flipped; the Activity persists it and tells the game. */
         fun onTouchButtonsChange(enabled: Boolean)
@@ -210,6 +217,7 @@ class LauncherHost(
                     onOnlineRefresh = online::refresh,
                     onOnlineChoose = online::choose,
                     onOnlineOpenSite = ::openSitePage,
+                    onOnlineStart = { server -> callbacks.onLaunchGameOnline(OnlineService.switches(server)) },
                     onOnlineShown = online::start,
                     onOnlineHidden = online::stop,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,

@@ -57,6 +57,8 @@ internal class OnlineController(
     private val store: OnlineServerStore = OnlineServerStore(context),
     private val api: OnlineApi = OnlineApi(),
     private val pinger: ServerPinger = TcpServerPinger(),
+    /** Where the game's own record of a signed-in session is read; nothing here writes it. */
+    private val signIn: OnlineSignInStore = OnlineSignInStore.ofPlatform(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     /** Where the calls run.  A test passes its own, so a whole refresh can be driven without waiting. */
@@ -74,6 +76,9 @@ internal class OnlineController(
     /** The page is on screen: start watching the radio and read the list once. */
     fun start() {
         networkMonitor.start()
+        // A session can be signed in on this screen's own way in, so the answer is taken again every
+        // time the page is opened rather than once per process.
+        readSession()
         if (!_state.value.read && !_state.value.refreshing) {
             refresh()
         }
@@ -100,6 +105,9 @@ internal class OnlineController(
                     problem = loaded.problem,
                 )
             }
+            // Coming back from the game is a refresh, and a sign-in that just happened in it is the
+            // one thing this page has to notice on the way back.
+            readSession()
         }
     }
 
@@ -112,6 +120,17 @@ internal class OnlineController(
     fun close() {
         networkMonitor.stop()
         scope.cancel()
+    }
+
+    /**
+     * Reads whether the game remembers a signed-in session, off the UI thread: it is two small files
+     * on shared storage, and a phone that has to wake its storage is not a phone to block a frame on.
+     */
+    private fun readSession() {
+        scope.launch {
+            val session = withContext(ioDispatcher) { signIn.session() }
+            _state.update { if (it.signedInAs == session) it else it.copy(signedInAs = session) }
+        }
     }
 
     /**

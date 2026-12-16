@@ -18,6 +18,8 @@
 
 package com.ports.zerohourreforged.online
 
+import com.ports.zerohourreforged.LaunchArguments
+
 /**
  * The site this build talks to, taken from the reference Android client.
  *
@@ -45,4 +47,11 @@ internal object OnlineService {
 
     /** The site's own list of servers, for a player who wants the page rather than this screen. */
     const val SERVERS_PAGE = "$SITE/servers"
+
+    /**
+     * The switches that start the game on [server]: the engine dials it and opens its online login,
+     * which resumes the session this phone remembers or asks for the password once.  Empty when the
+     * server has no address to dial.
+     */
+    fun switches(server: GameServer): String = LaunchArguments.onlineSwitches(server.host, server.port)
 }

@@ -109,6 +109,12 @@ internal data class OnlineUiState(
     val network: NetworkSnapshot = NetworkSnapshot(),
     val refreshing: Boolean = false,
     val problem: OnlineProblem? = null,
+    /**
+     * The login whose session the game will resume, or null when this phone remembers none.  Read
+     * from the game's own files: a sign-in happens on the service's login screen, in the game, and
+     * what is left behind is a token.
+     */
+    val signedInAs: String? = null,
 ) {
     /** The chosen server, when the site still lists it. */
     val chosen: GameServer? get() = servers.firstOrNull { it.name == chosenName }

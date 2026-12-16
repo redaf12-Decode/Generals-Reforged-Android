@@ -435,6 +435,16 @@
     <string name="online_account_body">حسابك وسلّم ترتيبك وشاراتك على zerohour.gg. أنشئ حسابًا هناك، أو سجّل الدخول إلى حسابك.</string>
     <string name="online_account_register">إنشاء حساب</string>
     <string name="online_account_sign_in">تسجيل الدخول</string>
+    <string name="online_account_signed_in">مسجّل الدخول باسم %1$s. تستأنف اللعبة هذه الجلسة.</string>
+    <string name="online_play_title">اللعب أونلاين</string>
+    <string name="online_play_body">يبدأ اللعبة على السيرفر الذي اخترته، مع شاشة الدخول الخاصة بها. تعرض اللعبة الغرف التي يسردها السيرفر وحالة اتصالك به.</string>
+    <string name="online_play_server">السيرفر</string>
+    <string name="online_play_no_server">لم تختر سيرفرًا بعد</string>
+    <string name="online_play_signed_in">يتذكّر هذا الهاتف جلستك، لذا تنتقل اللعبة مباشرة إلى اللوبي.</string>
+    <string name="online_play_signed_out">سجّل الدخول مرة واحدة داخل اللعبة وستُحفظ الجلسة: البدء التالي ينتقل مباشرة إلى اللوبي.</string>
+    <string name="online_play_unusable">هذا السيرفر لا يستجيب. اختر سيرفرًا آخر أو حدّث القائمة.</string>
+    <string name="online_play_start">بدء اللعبة أونلاين</string>
+    <string name="online_play_sign_in_start">تسجيل الدخول والبدء</string>
     <string name="online_servers_title">السيرفرات</string>
     <string name="online_servers_body">سيرفرات اللعب التي تسردها zerohour.gg، مع الحالة التي يعلنها الموقع لكل سيرفر وزمن الاستجابة الذي قاسه هذا الهاتف.</string>
     <string name="online_servers_asking">جارٍ سؤال zerohour.gg…</string>

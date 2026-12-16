@@ -384,7 +384,13 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
         }
     }
 
-    private void launchGame() {
+    /**
+     * Starts the game.  [onlineSwitches] is the line the engine parses as its arguments - the Online
+     * page's `-online host:port -onlinelogin` - or null for an offline start from the Home page.
+     * SDL hands it to the engine's argv one argument at a time (`LaunchArguments`), so it reaches
+     * CommandLine.cpp exactly as written here.
+     */
+    private void launchGame(String onlineSwitches) {
         if (launchInFlight) {
             Log.i(TAG, "a launch is already in flight: not starting the game again");
             return;
@@ -435,6 +441,12 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             Intent intent = new Intent(this, NativeActivity.class);
             intent.putExtra(GameRunJournal.EXTRA_RUN_ID, runId);
             intent.putExtra(GameRunJournal.EXTRA_LAUNCH_NANOS, launchNanos);
+            if (onlineSwitches != null && !onlineSwitches.trim().isEmpty()) {
+                // Read by NativeActivity.getArguments() and passed to the engine as argv.
+                intent.putExtra(LaunchArguments.EXTRA_ARGS, onlineSwitches);
+                journal(runId, GameRunJournal.LAUNCH_REQUESTED, "online: " + onlineSwitches);
+                Log.i(TAG, "ONLINE: starting the game with " + onlineSwitches);
+            }
             startActivity(intent);
             Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath() + " run=" + runId);
         } catch (RuntimeException e) {
@@ -708,7 +720,16 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     @Override
     public void onLaunchGame() {
-        launchGame();
+        launchGame(null);
+    }
+
+    /**
+     * The Online page's start: the game dials the server the player picked and opens its own login,
+     * which resumes the session this phone remembers or asks for the password once.
+     */
+    @Override
+    public void onLaunchGameOnline(String switches) {
+        launchGame(switches);
     }
 
     @Override

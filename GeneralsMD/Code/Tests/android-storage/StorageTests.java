@@ -346,6 +346,22 @@ public final class StorageTests {
         check("a developer's own -yres wins over Automatic too",
                 Arrays.toString(overriddenAuto).equals("[-yres, 600, -root, /games/Zero Hour]"),
                 Arrays.toString(overriddenAuto));
+
+        // The Online page's start: the engine dials this address and opens its own login screen, so
+        // the two switches are what make the online screens reach a service at all.
+        String online = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000);
+        check("a server is -online host:port and -onlinelogin",
+                online.equals("-online eu1.zerohour.gg:7000 -onlinelogin"), online);
+        String[] onlineArguments = LaunchArguments.forEngine(online, "/games/Zero Hour");
+        check("the online line is read as separate arguments, the address one of them",
+                Arrays.asList(onlineArguments).containsAll(Arrays.asList("-online", "eu1.zerohour.gg:7000", "-onlinelogin")),
+                Arrays.toString(onlineArguments));
+        check("the online switches are recognised", LaunchArguments.hasOnlineOption(onlineArguments), "");
+        check("an offline start carries no online switch",
+                !LaunchArguments.hasOnlineOption(LaunchArguments.forEngine(null, "/games/Zero Hour")), "");
+        check("no server is no online line", LaunchArguments.onlineSwitches(null, 7000).isEmpty()
+                && LaunchArguments.onlineSwitches("", 7000).isEmpty()
+                && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 0).isEmpty(), "");
     }
 
     private static void displayResolution() {

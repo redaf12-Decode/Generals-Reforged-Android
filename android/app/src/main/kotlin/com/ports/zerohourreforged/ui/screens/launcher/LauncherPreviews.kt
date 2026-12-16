@@ -352,6 +352,7 @@ private fun LauncherOnlinePreview() {
                         chosenName = "eu1",
                         fetchedAtMillis = 1_700_000_100_000,
                         fetchMillis = 84,
+                        signedInAs = "player@zerohour.gg",
                         network = NetworkSnapshot(
                             kind = NetworkKind.WIFI,
                             validated = true,
@@ -365,6 +366,7 @@ private fun LauncherOnlinePreview() {
                     onRefresh = {},
                     onChoose = {},
                     onOpenSite = {},
+                    onStart = {},
                     onShown = {},
                     onHidden = {},
                 )

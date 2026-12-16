@@ -32,6 +32,12 @@ import java.util.List;
  */
 public final class LaunchArguments {
 
+    /**
+     * The Intent extra these arguments travel in: the launcher writes it, and
+     * {@code NativeActivity.getArguments()} reads it into SDL's argv.
+     */
+    public static final String EXTRA_ARGS = "args";
+
     /** The option the native start-up reads its install root from ({@code PosixInstallRoot.cpp}). */
     public static final String ROOT_OPTION = "-root";
 
@@ -41,6 +47,12 @@ public final class LaunchArguments {
     /** The back buffer's width and height, as the engine's own -xres/-yres. */
     public static final String XRES_OPTION = "-xres";
     public static final String YRES_OPTION = "-yres";
+
+    /** The service the online client dials, as {@code -online host:port} (CommandLine.cpp). */
+    public static final String ONLINE_OPTION = "-online";
+
+    /** Lands the game on its online login screen instead of the main menu ({@code -onlinelogin}). */
+    public static final String ONLINE_LOGIN_OPTION = "-onlinelogin";
 
     private LaunchArguments() {
     }
@@ -118,5 +130,23 @@ public final class LaunchArguments {
     /** Whether any of these arguments is {@code -generals}. */
     public static boolean hasGeneralsOption(String[] arguments) {
         return arguments != null && containsOption(Arrays.asList(arguments), GENERALS_OPTION);
+    }
+
+    /**
+     * The switches that start the game on one online server: {@code -online host:port} is the address
+     * the engine's online client dials, and {@code -onlinelogin} opens its login screen, which signs
+     * in with the session this phone remembers or asks for the password once.  Empty when there is no
+     * server to dial, so a caller without one passes nothing rather than a half-built line.
+     */
+    public static String onlineSwitches(String host, int port) {
+        if (host == null || host.trim().isEmpty() || port <= 0) {
+            return "";
+        }
+        return ONLINE_OPTION + " " + host.trim() + ":" + port + " " + ONLINE_LOGIN_OPTION;
+    }
+
+    /** Whether any of these arguments is {@code -online}. */
+    public static boolean hasOnlineOption(String[] arguments) {
+        return arguments != null && containsOption(Arrays.asList(arguments), ONLINE_OPTION);
     }
 }

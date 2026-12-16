@@ -1,0 +1,102 @@
+/*
+**      Command & Conquer Generals Zero Hour(tm)
+**      Copyright 2025 Electronic Arts Inc.
+**
+**      This program is free software: you can redistribute it and/or modify
+**      it under the terms of the GNU General Public License as published by
+**      the Free Software Foundation, either version 3 of the License, or
+**      (at your option) any later version.
+**
+**      This program is distributed in the hope that it will be useful,
+**      but WITHOUT ANY WARRANTY; without even the implied warranty of
+**      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**      GNU General Public License for more details.
+**
+**      You should have received a copy of the GNU General Public License
+**      along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+package com.ports.zerohourreforged.online
+
+import android.os.Environment
+import com.ports.zerohourreforged.AppStorage
+import java.io.File
+
+/**
+ * Whether this phone already holds a signed-in session, read from the files the game writes.
+ *
+ * <p>The sign-in itself happens in the game, on the service's own login screen: the password never
+ * passes through the launcher and is never stored here.  What the game does keep, at a successful
+ * sign-in, is the session token the service handed it - `GeneralsOnline/OnlineTokens.ini`, keyed by
+ * the login, beside the login name it remembers in `GameSpyLogin.ini`.  Those two files are the
+ * launcher's only evidence, and reading them is what lets the page say "signed in as ..." and start
+ * the game straight into the lobby instead of promising a login screen the player has already seen.
+ *
+ * <p>The reading follows the engine's own `UserPreferences` format: one `key = value` per line,
+ * trimmed, empty keys and values skipped.  A token file with no non-empty value is a file with
+ * nothing remembered, which is what the engine writes when the player signs out.
+ */
+internal class OnlineSignInStore(
+    private val loginFile: File?,
+    private val tokenFile: File?,
+) {
+
+    /**
+     * The login whose session is remembered, or null when there is none.  The login the engine last
+     * used is preferred, so the page names the account that will be resumed; a token for some other
+     * login still counts, because the game will resume that one.
+     */
+    fun session(): String? {
+        val tokens = values(tokenFile)
+        if (tokens.isEmpty()) {
+            return null
+        }
+        val last = values(loginFile).firstOrNull { it.first.equals(LAST_LOGIN_KEY, ignoreCase = true) }?.second
+        if (last != null) {
+            tokens.firstOrNull { it.first.equals(last, ignoreCase = true) }?.let { return it.first }
+        }
+        return tokens.first().first
+    }
+
+    private fun values(file: File?): List<Pair<String, String>> {
+        if (file == null || !file.isFile) {
+            return emptyList()
+        }
+        val lines = try {
+            file.readLines()
+        } catch (e: java.io.IOException) {
+            return emptyList()
+        }
+        return lines.mapNotNull { line ->
+            val separator = line.indexOf('=')
+            if (separator < 0) {
+                return@mapNotNull null
+            }
+            val key = line.substring(0, separator).trim()
+            val value = line.substring(separator + 1).trim()
+            if (key.isEmpty() || value.isEmpty()) null else key to value
+        }
+    }
+
+    companion object {
+        /** The folder the engine keeps its online session files in. */
+        const val TOKEN_DIRECTORY = "GeneralsOnline"
+
+        /** The session tokens, one per login, written at sign-in and erased at sign-out. */
+        const val TOKEN_FILE = "OnlineTokens.ini"
+
+        /** The engine's remembered logins; its `lastEmail` names the account it will resume. */
+        const val LOGIN_FILE = "GameSpyLogin.ini"
+
+        private const val LAST_LOGIN_KEY = "lastEmail"
+
+        /** The store over the engine's user-data folder, as `AppStorage` lays it out. */
+        fun of(userDataRoot: File?): OnlineSignInStore = OnlineSignInStore(
+            userDataRoot?.let { File(it, LOGIN_FILE) },
+            userDataRoot?.let { File(File(it, TOKEN_DIRECTORY), TOKEN_FILE) },
+        )
+
+        /** The store over this phone's own user-data folder; it remembers nothing without storage. */
+        fun ofPlatform(): OnlineSignInStore = of(Environment.getExternalStorageDirectory()?.let(AppStorage::userDataRoot))
+    }
+}

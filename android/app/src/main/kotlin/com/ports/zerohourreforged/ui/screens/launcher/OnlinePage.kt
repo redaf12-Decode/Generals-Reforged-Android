@@ -68,6 +68,7 @@ internal fun ColumnScope.OnlinePage(
     onRefresh: () -> Unit,
     onChoose: (GameServer) -> Unit,
     onOpenSite: (String) -> Unit,
+    onStart: (GameServer) -> Unit,
     onShown: () -> Unit,
     onHidden: () -> Unit,
 ) {
@@ -78,13 +79,14 @@ internal fun ColumnScope.OnlinePage(
         onDispose { onHidden() }
     }
 
-    AccountSection(onOpenSite = onOpenSite)
+    AccountSection(state = state, onOpenSite = onOpenSite)
     ServersSection(state = state, onRefresh = onRefresh, onChoose = onChoose)
+    PlaySection(state = state, onStart = onStart)
     NetworkSection(network = state.network)
 }
 
 @Composable
-private fun AccountSection(onOpenSite: (String) -> Unit) {
+private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
     SectionContainer(
         title = stringResource(R.string.online_account_title),
         help = HelpTopic(R.string.online_help_title, R.string.online_help_body),
@@ -94,6 +96,14 @@ private fun AccountSection(onOpenSite: (String) -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // The sign-in is the game's, so the only thing this page can honestly say is what the game
+        // left behind: the session it will resume.
+        state.signedInAs?.let { login ->
+            StatusCard(
+                tone = StatusTone.SUCCESS,
+                title = stringResource(R.string.online_account_signed_in, login),
+            )
+        }
         PrimaryActionButton(
             text = stringResource(R.string.online_account_register),
             onClick = { onOpenSite(OnlineService.REGISTER) },
@@ -208,6 +218,49 @@ private fun ServerRow(server: GameServer, chosen: Boolean, onChoose: () -> Unit)
             text = stringResource(R.string.online_servers_choose),
             onClick = onChoose,
             enabled = server.usable,
+        )
+    }
+}
+
+/**
+ * The way into the game: the chosen server, whether a session is remembered, and one button.
+ *
+ * <p>The button starts the game with the server's own address (`-online host:port -onlinelogin`), so
+ * the lobby the player lands in is the one this page measured.  It is the only way in that carries a
+ * server: the Home page's Play button starts the game offline, where the online screens have no
+ * service to reach.
+ */
+@Composable
+private fun PlaySection(state: OnlineUiState, onStart: (GameServer) -> Unit) {
+    val chosen = state.chosen
+    SectionContainer(title = stringResource(R.string.online_play_title)) {
+        Text(
+            text = stringResource(R.string.online_play_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        InformationRow(
+            label = stringResource(R.string.online_play_server),
+            value = chosen?.let { "${it.name} · ${it.host}:${it.port}" }
+                ?: stringResource(R.string.online_play_no_server),
+        )
+        Text(
+            text = state.signedInAs?.let { stringResource(R.string.online_play_signed_in, it) }
+                ?: stringResource(R.string.online_play_signed_out),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (chosen != null && !chosen.usable) {
+            StatusCard(tone = StatusTone.WARNING, title = stringResource(R.string.online_play_unusable))
+        }
+        PrimaryActionButton(
+            text = if (state.signedInAs != null) {
+                stringResource(R.string.online_play_start)
+            } else {
+                stringResource(R.string.online_play_sign_in_start)
+            },
+            onClick = { chosen?.let(onStart) },
+            enabled = chosen?.usable == true,
         )
     }
 }
