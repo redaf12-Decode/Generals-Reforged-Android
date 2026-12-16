@@ -2437,7 +2437,9 @@ void GadgetListboxCreateScrollbar( GameWindow *listbox )
 
 	// The phone UI scrolls a list by drag and fling: its 21 px arrows were targets no finger hits, so
 	// they hide, and the bar is a thin mark of where the rows stand that takes no press, so the rows
-	// get its width.  GGM_RESIZED keeps the hidden arrows out of the bar's length.
+	// get its width.  GGM_RESIZED keeps the hidden arrows out of the bar's length.  The desktop's
+	// grabber is 21 px square whatever the bar's width, so in a 3 dp bar it hung out over the rows:
+	// it goes, and the bar draws its own thumb from the rows that show.
 	if( TouchUI_enabled() )
 	{
 		if( listData->upButton )
@@ -2449,9 +2451,13 @@ void GadgetListboxCreateScrollbar( GameWindow *listbox )
 			const Int thin = max( 2, TouchUI_dp( 3.0f ) );
 			listData->slider->winSetStatus( WIN_STATUS_NO_INPUT );
 			if( listData->slider->winGetChild() )
+			{
 				listData->slider->winGetChild()->winSetStatus( WIN_STATUS_NO_INPUT );
+				listData->slider->winGetChild()->winHide( TRUE );
+			}
 			listData->slider->winSetSize( thin, max( 1, bottom - 4 ) );
 			listData->slider->winSetPosition( width - thin - 2, top + 2 );
+			listData->slider->winSetDrawFunc( GadgetVerticalSliderPhoneBarDraw );
 		}
 	}
 
@@ -2953,7 +2959,8 @@ void GadgetListBoxTouchScrollMove( GameWindow *listbox, Int y )
 	if( list->slider != NULL )
 	{
 		SliderData *sData = (SliderData *)list->slider->winGetUserData();
-		TheWindowManager->winSendSystemMsg( list->slider, GSM_SET_SLIDER, ( sData->maxVal - list->displayPos ), 0 );
+		if( sData )
+			TheWindowManager->winSendSystemMsg( list->slider, GSM_SET_SLIDER, ( sData->maxVal - list->displayPos ), 0 );
 	}
 }
 
