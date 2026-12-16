@@ -460,10 +460,9 @@
     <!-- The Online page: the linked account, the lobby service's state, the phone's own network, and
          the sessions the service reports. -->
     <string name="online_help_title">What Online does</string>
-    <string name="online_help_body">The launcher talks to the same lobby service the game does. Linking an account here writes the session into the engine\'s own credentials file, so the game starts signed in as that player. The service\'s address is not part of this application: it is set here, or built in from ZH_ONLINE_API, and the engine reads the same variable.</string>
+    <string name="online_help_body">The launcher talks to the same lobby service the game does. Linking an account here writes the session into the engine\'s own credentials file, so the game starts signed in as that player. The service is the one the reference client uses, built into this application: nothing here asks you for an address.</string>
 
     <string name="online_account_title">Account</string>
-    <string name="online_account_body_unconfigured">Set the service address below first: without it there is nothing to sign in to.</string>
     <string name="online_account_body_unlinked">Link the account the game will play with. No password is typed here: the service issues a code, you approve it on its site, and this page picks the sign-in up by itself.</string>
     <string name="online_account_body_linked">The game starts with this account. The session is kept in the engine\'s own credentials file, so the Play button signs in without asking again.</string>
     <string name="online_account_id">Account ID</string>
@@ -472,17 +471,10 @@
     <string name="online_account_link">Link account</string>
     <string name="online_account_unlink">Unlink account</string>
     <string name="online_account_cancel">Cancel</string>
-    <string name="online_account_code_title">Approve this code</string>
-    <string name="online_account_code_body">Open the service\'s sign-in page and approve the code shown above. This page notices by itself, usually within a few seconds.</string>
-    <string name="online_account_open_sign_in">Open the sign-in page</string>
+    <string name="online_account_open_sign_in">Open the sign-in page again</string>
     <string name="online_account_waiting">Waiting for approval…</string>
+    <string name="online_account_waiting_body">Your browser is open on the service\'s sign-in page. Finish signing in there and come back: this page picks the sign-in up by itself, usually within a second of your return.</string>
 
-    <string name="online_address_title">Service address</string>
-    <string name="online_address_body">The lobby service this launcher and the game talk to. The engine reads it from ZH_ONLINE_API; this is the launcher\'s copy of the same address.</string>
-    <string name="online_address_api">API address</string>
-    <string name="online_address_sign_in">Sign-in page (optional)</string>
-    <string name="online_address_save">Save address</string>
-    <string name="online_address_invalid">That is not an https address. Include the host, for example https://host/contract/3.</string>
 
     <string name="online_server_title">Server</string>
     <string name="online_server_reachable">The service answered.</string>
@@ -532,17 +524,19 @@
     <string name="online_sessions_fetched">Fetched in %1$d ms</string>
     <string name="online_sessions_refresh">Refresh sessions</string>
 
-    <string name="online_problem_not_configured">Set the service address to use Online.</string>
     <string name="online_problem_unreachable">The service could not be reached. %1$s</string>
     <string name="online_problem_http">The service answered %1$s.</string>
     <string name="online_problem_bad_response">The service\'s answer could not be read.</string>
     <string name="online_problem_login_code">The service would not issue a sign-in code. %1$s</string>
     <string name="online_problem_login_failed">The sign-in was refused. %1$s</string>
+    <string name="online_problem_banned">The service has banned this account.</string>
+    <string name="online_problem_banned_reason">The service has banned this account: %1$s</string>
+    <string name="online_problem_timed_out">The sign-in was not finished in time. Start it again and complete it in the browser.</string>
     <string name="online_problem_no_account">No account is linked.</string>
     <string name="online_problem_storage">The session could not be stored securely on this device, so it was not kept.</string>
 
     <string name="online_millis">%1$d ms</string>
-    <string name="online_sign_in_failed">No browser could open the sign-in page. Enter the code on the service\'s site instead.</string>
+    <string name="online_sign_in_failed">No browser could open the sign-in page. Install a browser and link the account again.</string>
     <string name="online_yes">Yes</string>
     <string name="online_no">No</string>
     <string name="online_none">—</string>

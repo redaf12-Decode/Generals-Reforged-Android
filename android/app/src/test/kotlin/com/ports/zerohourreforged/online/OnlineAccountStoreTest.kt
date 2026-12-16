@@ -87,25 +87,14 @@ class OnlineAccountStoreTest {
     }
 
     @Test
-    fun theAddressesAreNormalisedWhenTheyAreSavedAndBlankClearsThem() {
-        store.saveEndpoints("  https://host/contract/3/  ", "https://host/signin/")
-
-        assertEquals("https://host/contract/3", store.apiBase())
-        assertEquals("https://host/signin", store.signInPage())
-
-        // A build with no baked-in address falls back to nothing rather than to a stale value.
-        store.saveEndpoints("", "")
-        assertEquals("", store.apiBase())
-        assertEquals("", store.signInPage())
-    }
-
-    @Test
-    fun theSettingsTheGameProcessReadsAreTheOnesThePageSaved() {
-        store.saveEndpoints("https://host/contract/3", "https://host/signin")
-
+    fun theAddressIsTheServicesOwnAndCannotBeSetFromThePage() {
+        // There is no player-typed address to normalise any more: the store answers with the
+        // reference client's contract base, whatever a previous build may have left behind.
         val context = RuntimeEnvironment.getApplication()
-        assertEquals("https://host/contract/3", OnlineSettings.apiBase(context))
-        assertEquals("https://host/signin", OnlineSettings.signInPage(context))
+        assertEquals(OnlineService.CONTRACT, store.apiBase())
+        assertEquals(OnlineService.SIGN_IN_PAGE, store.signInPage())
+        assertEquals(OnlineService.CONTRACT, OnlineSettings.apiBase(context))
+        assertEquals(OnlineService.SIGN_IN_PAGE, OnlineSettings.signInPage(context))
     }
 
     @Test

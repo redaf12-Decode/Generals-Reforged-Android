@@ -20,21 +20,17 @@ package com.ports.zerohourreforged.ui.screens.launcher
 
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextAlign
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.online.ChatRoom
 import com.ports.zerohourreforged.online.LinkState
@@ -70,8 +66,10 @@ import java.util.Date
  * each with the sync figure the service measured for it.
  *
  * <p>Stateless like every other page: [state] is the controller's, and each callback is a request.
- * The page owns two things only - the address fields the player is typing, and the lifetime of the
- * network reading, which starts when the page is shown and stops when it is left.
+ * The page owns one thing only - the lifetime of the network reading, which starts when the page is
+ * shown and stops when it is left.  There is no address to type: the service is the application's
+ * (see `OnlineService`), and the sign-in happens on the service's own page in the browser, which
+ * this page opens by itself the moment a code arrives.
  */
 @Composable
 internal fun ColumnScope.OnlinePage(
@@ -80,7 +78,6 @@ internal fun ColumnScope.OnlinePage(
     onCancelLink: () -> Unit,
     onUnlink: () -> Unit,
     onRefresh: () -> Unit,
-    onSaveEndpoints: (String, String) -> Unit,
     onOpenSignIn: (String) -> Unit,
     onShown: () -> Unit,
     onHidden: () -> Unit,
@@ -99,7 +96,6 @@ internal fun ColumnScope.OnlinePage(
         onUnlink = onUnlink,
         onOpenSignIn = onOpenSignIn,
     )
-    AddressSection(state = state, onSaveEndpoints = onSaveEndpoints)
     ServerSection(state = state, onRefresh = onRefresh)
     NetworkSection(network = state.network)
     SessionsSection(state = state, onRefresh = onRefresh)
@@ -119,25 +115,16 @@ private fun AccountSection(
         title = stringResource(R.string.online_account_title),
         help = HelpTopic(R.string.online_help_title, R.string.online_help_body),
     ) {
-        val tone = when {
-            account != null -> StatusTone.SUCCESS
-            !state.configured -> StatusTone.INFO
-            else -> StatusTone.WARNING
-        }
-        val title = when {
-            account != null -> account.displayName
-            !state.configured -> stringResource(R.string.online_problem_not_configured)
-            else -> stringResource(R.string.online_account_link)
-        }
-        val detail = when {
-            account != null -> stringResource(R.string.online_account_body_linked)
-            !state.configured -> stringResource(R.string.online_account_body_unconfigured)
-            else -> stringResource(R.string.online_account_body_unlinked)
+        val tone = if (account != null) StatusTone.SUCCESS else StatusTone.WARNING
+        val title = account?.displayName ?: stringResource(R.string.online_account_link)
+        val detail = if (account != null) {
+            stringResource(R.string.online_account_body_linked)
+        } else {
+            stringResource(R.string.online_account_body_unlinked)
         }
         StatusCard(tone = tone, title = title, detail = detail)
 
-        // The card above already says an address is missing; repeating it would be noise.
-        state.problem?.takeIf { it.kind != OnlineFailure.NOT_CONFIGURED }?.let { problem ->
+        state.problem?.let { problem ->
             StatusCard(
                 tone = StatusTone.DANGER,
                 title = problemText(problem),
@@ -145,28 +132,20 @@ private fun AccountSection(
         }
 
         if (link is LinkState.Waiting) {
-            Text(
-                text = stringResource(R.string.online_account_code_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            SelectionContainer {
-                Text(
-                    text = link.code,
-                    modifier = Modifier.fillMaxWidth(),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontFamily = FontFamily.Monospace,
-                    textAlign = TextAlign.Center,
-                )
+            // The browser is where the sign-in happens, so it is opened for the player rather than
+            // described to them; the code in the URL is theirs alone and is never drawn here.  One
+            // opening per code: coming back to this page must not send them to the browser again.
+            var opened by rememberSaveable { mutableStateOf<String?>(null) }
+            LaunchedEffect(link.code) {
+                if (opened != link.code) {
+                    opened = link.code
+                    onOpenSignIn(link.code)
+                }
             }
-            Text(
-                text = stringResource(R.string.online_account_code_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = stringResource(R.string.online_account_waiting),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+            StatusCard(
+                tone = StatusTone.INFO,
+                title = stringResource(R.string.online_account_waiting),
+                detail = stringResource(R.string.online_account_waiting_body),
             )
             PrimaryActionButton(
                 text = stringResource(R.string.online_account_open_sign_in),
@@ -180,7 +159,6 @@ private fun AccountSection(
             PrimaryActionButton(
                 text = stringResource(R.string.online_account_link),
                 onClick = onLink,
-                enabled = state.configured,
                 busy = state.refreshing,
             )
         } else {
@@ -202,68 +180,6 @@ private fun AccountSection(
                 onClick = onUnlink,
             )
         }
-    }
-}
-
-@Composable
-private fun AddressSection(
-    state: OnlineUiState,
-    onSaveEndpoints: (String, String) -> Unit,
-) {
-    // Re-seeded whenever the saved address changes, so a save shows the normalised value and a
-    // build-time default appears in the field without the player typing it.
-    var base by rememberSaveable(state.apiBase) { mutableStateOf(state.apiBase) }
-    var page by rememberSaveable(state.signInPage) { mutableStateOf(state.signInPage) }
-    var invalid by rememberSaveable { mutableStateOf(false) }
-
-    SectionContainer(title = stringResource(R.string.online_address_title)) {
-        Text(
-            text = stringResource(R.string.online_address_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = base,
-            onValueChange = {
-                base = it
-                invalid = false
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = MaterialTheme.spacing.touchTarget),
-            label = { Text(stringResource(R.string.online_address_api)) },
-            singleLine = true,
-            isError = invalid,
-            shape = MaterialTheme.shapes.medium,
-        )
-        OutlinedTextField(
-            value = page,
-            onValueChange = { page = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = MaterialTheme.spacing.touchTarget),
-            label = { Text(stringResource(R.string.online_address_sign_in)) },
-            singleLine = true,
-            shape = MaterialTheme.shapes.medium,
-        )
-        if (invalid) {
-            Text(
-                text = stringResource(R.string.online_address_invalid),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        PrimaryActionButton(
-            text = stringResource(R.string.online_address_save),
-            onClick = {
-                if (base.isNotBlank() && !OnlineEndpoint.isConfigured(base)) {
-                    invalid = true
-                } else {
-                    invalid = false
-                    onSaveEndpoints(base, page)
-                }
-            },
-        )
     }
 }
 
@@ -320,7 +236,6 @@ private fun ServerSection(state: OnlineUiState, onRefresh: () -> Unit) {
         PrimaryActionButton(
             text = stringResource(R.string.online_server_refresh),
             onClick = onRefresh,
-            enabled = state.configured,
             busy = state.refreshing,
         )
     }
@@ -455,7 +370,6 @@ private fun SessionsSection(state: OnlineUiState, onRefresh: () -> Unit) {
         PrimaryActionButton(
             text = stringResource(R.string.online_sessions_refresh),
             onClick = onRefresh,
-            enabled = state.configured,
             busy = state.refreshing,
         )
     }
@@ -528,12 +442,18 @@ private fun networkKindLabel(kind: NetworkKind): String = stringResource(
 
 @Composable
 private fun problemText(problem: OnlineProblem): String = when (problem.kind) {
-    OnlineFailure.NOT_CONFIGURED -> stringResource(R.string.online_problem_not_configured)
     OnlineFailure.UNREACHABLE -> stringResource(R.string.online_problem_unreachable, problem.detail)
     OnlineFailure.HTTP_STATUS -> stringResource(R.string.online_problem_http, problem.detail)
     OnlineFailure.BAD_RESPONSE -> stringResource(R.string.online_problem_bad_response)
     OnlineFailure.LOGIN_CODE -> stringResource(R.string.online_problem_login_code, problem.detail)
     OnlineFailure.LOGIN_FAILED -> stringResource(R.string.online_problem_login_failed, problem.detail)
+    OnlineFailure.BANNED -> if (problem.detail.isBlank()) {
+        stringResource(R.string.online_problem_banned)
+    } else {
+        stringResource(R.string.online_problem_banned_reason, problem.detail)
+    }
+
+    OnlineFailure.TIMED_OUT -> stringResource(R.string.online_problem_timed_out)
     OnlineFailure.NO_ACCOUNT -> stringResource(R.string.online_problem_no_account)
     OnlineFailure.STORAGE -> stringResource(R.string.online_problem_storage)
 }

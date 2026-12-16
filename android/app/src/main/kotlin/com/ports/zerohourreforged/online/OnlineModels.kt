@@ -35,9 +35,16 @@ internal data class OnlineAccount(
     val refreshToken: String,
 )
 
-/** The three fields of the service's login response this client acts on. */
+/**
+ * The `result` field of the service's login answer, as the engine numbers it.
+ *
+ * <p>Only [SUCCEEDED] ends a sign-in.  The service answers a code the site has not claimed yet with
+ * [FAILED] (and HTTP 403) and one it has never seen with [CODE_INVALID], so both of those mean
+ * "keep polling" until the window closes - a client that stopped on them would abandon every sign-in
+ * one second after it opened the browser.
+ */
 internal enum class LoginResult {
-    /** The code does not exist (yet); keep polling. */
+    /** The code is not known to the service; keep polling. */
     CODE_INVALID,
 
     /** The code is valid and nobody has approved it yet; keep polling. */
@@ -46,7 +53,7 @@ internal enum class LoginResult {
     /** Approved: [LoginPoll.account] is set. */
     SUCCEEDED,
 
-    /** The service refused the login; polling stops. */
+    /** Not approved (yet), which is also the answer to every poll before the player signs in. */
     FAILED,
     ;
 
@@ -60,7 +67,19 @@ internal enum class LoginResult {
     }
 }
 
-internal data class LoginPoll(val result: LoginResult, val account: OnlineAccount? = null)
+/**
+ * One `CheckLogin` answer.
+ *
+ * <p>[httpStatus] is kept because the status says things the body cannot: 423 is a ban with a
+ * reason, while a 403 with [LoginResult.FAILED] is simply "nobody has approved this code yet".
+ */
+internal data class LoginPoll(
+    val result: LoginResult,
+    val account: OnlineAccount? = null,
+    val httpStatus: Int = 0,
+    val banned: Boolean = false,
+    val banReason: String = "",
+)
 
 /** The parts of the service configuration worth showing a player. */
 internal data class ServiceFlags(
@@ -148,10 +167,7 @@ internal data class SessionSnapshot(
 
 /** Why something on the page could not be done, as a kind the page turns into its own wording. */
 internal enum class OnlineFailure {
-    /** No address is set, so there is nothing to call. */
-    NOT_CONFIGURED,
-
-    /** The address did not answer: no network, wrong host, TLS refused, timeout. */
+    /** Neither host answered: no network, both hosts filtered, TLS refused, timeout. */
     UNREACHABLE,
 
     /** The service answered, but not with a success status. */
@@ -165,6 +181,12 @@ internal enum class OnlineFailure {
 
     /** The login was refused, or the account is gone. */
     LOGIN_FAILED,
+
+    /** The service banned this account and said why; no retry will change that. */
+    BANNED,
+
+    /** Nobody approved the code before the window closed. */
+    TIMED_OUT,
 
     /** There is no account to act on. */
     NO_ACCOUNT,
@@ -208,9 +230,7 @@ internal data class NetworkSnapshot(
 
 /** Everything the Online page draws. */
 internal data class OnlineUiState(
-    val apiBase: String = "",
-    val signInPage: String = "",
-    val configured: Boolean = false,
+    val apiBase: String = OnlineService.CONTRACT,
     val account: OnlineAccount? = null,
     val linkedAtMillis: Long = 0L,
     val link: LinkState = LinkState.Idle,

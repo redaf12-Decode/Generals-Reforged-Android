@@ -51,12 +51,10 @@ android {
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())
-        // The lobby service this APK talks to, baked in at build time so a distributor can name it
-        // once instead of asking every player to type it.  The repository names no service: an
-        // unset variable builds the launcher with an empty default, and the Online page then asks
-        // the player for the address and remembers it.  ZH_ONLINE_LOGIN is the page a player signs
-        // in on; blank means the service's own root.  Both are the names the engine's online client
-        // already reads from its environment.
+        // A distributor's own lobby service, baked in at build time.  Unset is the normal case: the
+        // launcher then uses the service the reference client uses (OnlineService), so neither a
+        // build nor a player has to name an address.  ZH_ONLINE_LOGIN is the page a player signs in
+        // on.  Both are the names the engine's online client already reads from its environment.
         buildConfigField("String", "ONLINE_API", "\"${envValue("ZH_ONLINE_API")}\"")
         buildConfigField("String", "ONLINE_LOGIN", "\"${envValue("ZH_ONLINE_LOGIN")}\"")
 

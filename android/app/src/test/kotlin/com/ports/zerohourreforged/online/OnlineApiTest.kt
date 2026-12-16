@@ -20,6 +20,7 @@ package com.ports.zerohourreforged.online
 
 import com.ports.zerohourreforged.NativeApplication
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -52,7 +53,7 @@ class OnlineApiTest {
     @Before
     fun setUp() {
         transport = RecordingTransport()
-        api = OnlineApi(BASE, transport)
+        api = OnlineApi(BASE, transport = transport)
     }
 
     @Test
@@ -68,7 +69,7 @@ class OnlineApiTest {
         transport.reply("LoginCode", """{"success":false,"error":"try later"}""")
 
         val failure = failureOf { api.requestLoginCode() }
-        assertEquals(0, failure.status)
+        assertEquals(200, failure.status)
         assertTrue(failure.message!!.contains("try later"))
     }
 
@@ -136,7 +137,73 @@ class OnlineApiTest {
         transport.reply("RefreshToken", """{"result":2}""")
 
         val failure = failureOf { api.refresh("stored-token") }
-        assertEquals(0, failure.status)
+        assertTrue(failure.refused)
+    }
+
+    /**
+     * The reference client's hard-won fact, and the reason a sign-in here ever completes: while the
+     * player is still on the service's page, every poll is answered HTTP 403 with `{"result":2}`.
+     * That is an answer, not a transport failure - a client that threw on it gave up one second
+     * after it opened the browser.
+     */
+    @Test
+    fun aPollForACodeNobodyHasApprovedYetIsAnAnswerNotAFailure() {
+        transport.reply("CheckLogin", """{"result":2}""", status = 403)
+
+        val poll = api.checkLogin("ABC123")
+
+        assertEquals(LoginResult.FAILED, poll.result)
+        assertEquals(403, poll.httpStatus)
+        assertFalse(poll.banned)
+        assertNull(poll.account)
+    }
+
+    @Test
+    fun aBanIsReportedWithTheServicesReason() {
+        transport.reply(
+            "CheckLogin",
+            """{"result":2,"ban_reason":"cheating"}""",
+            status = 423,
+        )
+
+        val poll = api.checkLogin("ABC123")
+
+        assertTrue(poll.banned)
+        assertEquals("cheating", poll.banReason)
+        assertEquals(423, poll.httpStatus)
+    }
+
+    @Test
+    fun theAlternateHostIsTriedWhenThePrimaryGivesNoAnswer() {
+        transport.failingHosts += PRIMARY_HOST
+        transport.reply("LoginCode", """{"success":true,"login_code":"FROM-ALT"}""", host = ALTERNATE_HOST)
+        val api = OnlineApi(BASE, ALTERNATE, transport)
+
+        assertEquals("FROM-ALT", api.requestLoginCode())
+        assertEquals(
+            listOf("$BASE/LoginCode", "$ALTERNATE/LoginCode"),
+            transport.calls.map { it.url },
+        )
+    }
+
+    @Test
+    fun aReadableAnswerStopsTheFallbackEvenWhenItsStatusIsAnError() {
+        transport.reply("CheckLogin", """{"result":2}""", status = 403)
+        val api = OnlineApi(BASE, ALTERNATE, transport)
+
+        api.checkLogin("ABC123")
+
+        // One request: the 403 with a body is the service's word, so the second host is not asked.
+        assertEquals(listOf("$BASE/CheckLogin"), transport.calls.map { it.url })
+    }
+
+    @Test
+    fun aBanIsNotRetriedOnTheAlternateHost() {
+        transport.reply("CheckLogin", """{"result":2,"ban_reason":"x"}""", status = 423)
+        val api = OnlineApi(BASE, ALTERNATE, transport)
+
+        assertTrue(api.checkLogin("ABC123").banned)
+        assertEquals(1, transport.calls.size)
     }
 
     @Test
@@ -227,7 +294,8 @@ class OnlineApiTest {
         transport.reply("Rooms", "<html>not json</html>")
 
         val failure = failureOf { api.rooms() }
-        assertEquals(0, failure.status)
+        assertTrue(failure.unreadable)
+        assertTrue(failure.message!!.contains("no readable body"))
     }
 
     @Test
@@ -241,7 +309,7 @@ class OnlineApiTest {
 
     @Test
     fun anAddressTheClientCannotUseIsRefusedBeforeARequestIsMade() {
-        val failure = failureOf { OnlineApi("not an address", transport).rooms() }
+        val failure = failureOf { OnlineApi("not an address", transport = transport).rooms() }
         assertEquals(0, failure.status)
         assertTrue(transport.calls.isEmpty())
     }
@@ -269,10 +337,13 @@ class OnlineApiTest {
         val calls = ArrayList<Call>()
         var failWith: IOException? = null
 
+        /** Hosts that do not answer at all, which is what the alternate host exists for. */
+        val failingHosts = HashSet<String>()
+
         private val replies = HashMap<String, ArrayDeque<HttpResponse>>()
 
-        fun reply(endpoint: String, body: String, status: Int = 200) {
-            replies.getOrPut(endpoint) { ArrayDeque() }.add(HttpResponse(status, body))
+        fun reply(endpoint: String, body: String, status: Int = 200, host: String = PRIMARY_HOST) {
+            replies.getOrPut("$host/$endpoint") { ArrayDeque() }.add(HttpResponse(status, body))
         }
 
         override fun get(url: String, headers: Map<String, String>): HttpResponse =
@@ -289,13 +360,18 @@ class OnlineApiTest {
         ): HttpResponse {
             calls.add(Call(method, url, headers, body))
             failWith?.let { throw it }
-            val queue = replies[url.substringAfterLast('/')]
+            val host = java.net.URI(url).host
+            if (host in failingHosts) throw IOException("$host: unreachable")
+            val queue = replies["$host/${url.substringAfterLast('/')}"]
                 ?: throw IOException("no reply for $url")
             return queue.removeFirst()
         }
     }
 
     private companion object {
-        const val BASE = "https://host/contract/3"
+        const val PRIMARY_HOST = "host"
+        const val ALTERNATE_HOST = "alt"
+        const val BASE = "https://$PRIMARY_HOST/contract/3"
+        const val ALTERNATE = "https://$ALTERNATE_HOST/contract/3"
     }
 }

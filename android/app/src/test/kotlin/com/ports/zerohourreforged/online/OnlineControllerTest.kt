@@ -60,7 +60,7 @@ class OnlineControllerTest {
     private lateinit var root: File
     private lateinit var controller: OnlineController
 
-    private fun start() {
+    private fun start(maxPolls: Int = MAX_POLLS) {
         val context = RuntimeEnvironment.getApplication()
         store = OnlineAccountStore(context, sealer)
         root = temporaryFolder.newFolder("Reforged")
@@ -72,14 +72,16 @@ class OnlineControllerTest {
             clock = { FIXED_NOW },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
             ioDispatcher = Dispatchers.Unconfined,
+            // The stub stands in for the service; the app's own address is OnlineService's.
+            apiBase = { BASE },
             pollIntervalMillis = 1L,
+            maxPolls = maxPolls,
         )
     }
 
     @Test
     fun aRefreshReadsTheServerTheRoomsAndTheLobbiesInOnePass() {
         start()
-        store.saveEndpoints(BASE, "")
         transport.reply("ServiceConfig", """{"relay_all_traffic":false,"enable_host_migration":true}""")
         transport.reply("MOTD", """{"MOTD":"Welcome"}""")
         transport.reply("Rooms", """{"rooms":[{"id":1,"name":"Lobby"}]}""")
@@ -113,20 +115,20 @@ class OnlineControllerTest {
     }
 
     @Test
-    fun aRefreshWithoutAnAddressSaysSoInsteadOfCallingAnything() {
+    fun theServiceAddressIsBuiltInRatherThanAskedFor() {
         start()
 
-        controller.refresh()
-
-        assertEquals(OnlineFailure.NOT_CONFIGURED, controller.state.value.problem?.kind)
-        assertFalse(controller.state.value.configured)
-        assertTrue(transport.seen.isEmpty())
+        // The page shows the host it is talking to, and it is the reference client's, not a field.
+        assertEquals(BASE, controller.state.value.apiBase)
+        assertEquals(
+            OnlineService.CONTRACT,
+            OnlineAccountStore(RuntimeEnvironment.getApplication()).apiBase(),
+        )
     }
 
     @Test
     fun anUnreachableServiceIsReportedAndTheAccountSurvives() {
         start()
-        store.saveEndpoints(BASE, "")
         store.saveAccount(OnlineAccount(7, "Kept", "stored-token"), FIXED_NOW)
 
         controller.refresh()
@@ -142,7 +144,6 @@ class OnlineControllerTest {
     @Test
     fun aRefusedTokenUnlinksTheAccountAndItsGameCredentials() {
         start()
-        store.saveEndpoints(BASE, "")
         store.saveAccount(OnlineAccount(7, "Gone", "stored-token"), FIXED_NOW)
         store.writeGameCredentials(root, "stored-token")
         transport.reply("ServiceConfig", "{}")
@@ -162,7 +163,6 @@ class OnlineControllerTest {
     @Test
     fun linkingStoresTheAccountAndHandsTheSessionToTheEngine() {
         start()
-        store.saveEndpoints(BASE, "")
         transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
         transport.reply("CheckLogin", """{"result":0}""")
         transport.reply(
@@ -198,12 +198,16 @@ class OnlineControllerTest {
         assertTrue(file.readText().contains("refresh-token"))
     }
 
+    /**
+     * The reference client's whole lesson: `{"result":2}` with HTTP 403 is what the service says to
+     * every poll before the player finishes in the browser.  A client that treated it as a refusal
+     * abandoned the sign-in one second in; this one waits out its window and then says so.
+     */
     @Test
-    fun aRefusedLoginLeavesNoAccountBehind() {
-        start()
-        store.saveEndpoints(BASE, "")
+    fun aCodeNobodyHasApprovedYetIsWaitedOutRatherThanRefused() {
+        start(maxPolls = 3)
         transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
-        transport.reply("CheckLogin", """{"result":2}""")
+        transport.reply("CheckLogin", """{"result":2}""", status = 403)
 
         controller.link()
 
@@ -212,16 +216,68 @@ class OnlineControllerTest {
                 controller.state.first { it.problem != null }
             }
         }
-        assertEquals(OnlineFailure.LOGIN_FAILED, controller.state.value.problem?.kind)
+        assertEquals(OnlineFailure.TIMED_OUT, controller.state.value.problem?.kind)
+        assertEquals(3, transport.seen.count { it == "CheckLogin" })
         assertNull(controller.state.value.account)
         assertNull(store.account())
         assertFalse(File(File(root, "GeneralsOnlineData"), "credentials.json").exists())
     }
 
     @Test
+    fun aBanEndsTheSignInAtOnceWithTheServicesReason() {
+        start()
+        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
+        transport.reply("CheckLogin", """{"result":2,"ban_reason":"cheating"}""", status = 423)
+
+        controller.link()
+
+        runBlocking {
+            withTimeout(LINK_TEST_TIMEOUT) {
+                controller.state.first { it.problem != null }
+            }
+        }
+        assertEquals(OnlineFailure.BANNED, controller.state.value.problem?.kind)
+        assertEquals("cheating", controller.state.value.problem?.detail)
+        assertEquals(LinkState.Idle, controller.state.value.link)
+        // A ban is terminal: the poll stopped rather than spending the rest of the window.
+        assertEquals(1, transport.seen.count { it == "CheckLogin" })
+    }
+
+    @Test
+    fun comingBackFromTheBrowserCapturesTheSignInStraightAway() {
+        start()
+        transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
+        transport.reply("CheckLogin", """{"result":2}""", status = 403)
+        transport.reply(
+            "CheckLogin",
+            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
+        )
+        transport.reply("ServiceConfig", "{}")
+        transport.reply("MOTD", """{"MOTD":""}""")
+        transport.reply("Rooms", """{"rooms":[]}""")
+        transport.reply("Lobbies", """{"lobbies":[],"latencies":[]}""")
+        transport.reply(
+            "RefreshToken",
+            """{"result":1,"session_token":"session","refresh_token":"refresh-token","user_id":42,"display_name":"Player"}""",
+        )
+
+        controller.link()
+        assertEquals(LinkState.Waiting("ABC123"), controller.state.value.link)
+
+        controller.captureNow()
+
+        val state = runBlocking {
+            withTimeout(LINK_TEST_TIMEOUT) {
+                controller.state.first { it.account != null }
+            }
+        }
+        assertEquals(OnlineAccount(42, "Player", "refresh-token"), state.account)
+        assertEquals(LinkState.Idle, state.link)
+    }
+
+    @Test
     fun cancellingASignInStopsThePollAndStoresNothing() {
         start()
-        store.saveEndpoints(BASE, "")
         transport.reply("LoginCode", """{"success":true,"login_code":"ABC123"}""")
         transport.reply("CheckLogin", """{"result":0}""")
 
@@ -237,7 +293,6 @@ class OnlineControllerTest {
     @Test
     fun unlinkingForgetsTheAccountAndTheEnginesCopy() {
         start()
-        store.saveEndpoints(BASE, "")
         store.saveAccount(OnlineAccount(7, "Player", "stored-token"), FIXED_NOW)
         store.writeGameCredentials(root, "stored-token")
 
@@ -250,28 +305,11 @@ class OnlineControllerTest {
     }
 
     @Test
-    fun savingTheAddressReadsTheServiceAtTheNewOne() {
+    fun theSignInUrlIsTheServicesOwnPageWithTheCodeOnIt() {
         start()
-        transport.reply("ServiceConfig", "{}")
-        transport.reply("MOTD", """{"MOTD":""}""")
-        transport.reply("Rooms", """{"rooms":[]}""")
-        transport.reply("Lobbies", """{"lobbies":[],"latencies":[]}""")
-
-        controller.saveEndpoints("  $BASE/  ", "")
-
-        assertEquals(BASE, controller.state.value.apiBase)
-        assertTrue(controller.state.value.configured)
-        assertNotNull(controller.state.value.sessions)
-        assertTrue(transport.seen.contains("ServiceConfig"))
-    }
-
-    @Test
-    fun theSignInUrlIsTheConfiguredPageWithTheCodeOnIt() {
-        start()
-        store.saveEndpoints(BASE, "https://login.example/signin")
 
         assertEquals(
-            "https://login.example/signin?gamecode=ABC123",
+            "https://www.playgenerals.online/login/?gamecode=ABC123",
             controller.signInUrl("ABC123"),
         )
     }
@@ -309,5 +347,6 @@ class OnlineControllerTest {
         const val BASE = "https://host/contract/3"
         const val FIXED_NOW = 1_700_000_000_000L
         const val LINK_TEST_TIMEOUT = 10_000L
+        const val MAX_POLLS = 5
     }
 }

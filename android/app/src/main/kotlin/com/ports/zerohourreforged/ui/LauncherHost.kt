@@ -27,6 +27,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GraphicsBackendValue
@@ -158,6 +160,14 @@ class LauncherHost(
         // calls this - SDL owns its surface geometry.
         Log.i(TAG, "LauncherHost.install: enabling edge-to-edge")
         activity.enableEdgeToEdgeWindow()
+        // The sign-in happens in a browser, so coming back to this app is the moment the service
+        // usually has an answer.  Polling on the way in means the account appears as the player
+        // returns to it, rather than up to a poll interval later.
+        activity.lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) online.captureNow()
+            },
+        )
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
             val onlineState by online.state.collectAsState()
@@ -195,6 +205,14 @@ class LauncherHost(
                     graphicsResolution = graphicsResolution,
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
+                    online = onlineState,
+                    onOnlineLink = online::link,
+                    onOnlineCancelLink = online::cancelLink,
+                    onOnlineUnlink = online::unlink,
+                    onOnlineRefresh = online::refresh,
+                    onOnlineOpenSignIn = ::openSignInPage,
+                    onOnlineShown = online::start,
+                    onOnlineHidden = online::stop,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
                     onTestGraphics = ::onTestGraphics,

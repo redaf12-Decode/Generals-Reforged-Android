@@ -46,6 +46,12 @@ import java.io.File
  * connection and a Wi-Fi phone on a validated one have different answers even when the service is
  * equally healthy.
  *
+ * <p>The service is [OnlineService]'s: the player never types an address.  A sign-in is the
+ * reference client's flow - ask the service for a code, send the player to the service's own page
+ * with that code, and poll `CheckLogin` until the service says the code was approved - and the
+ * polling is the capture: nothing is read out of the browser, and no password passes through this
+ * app.
+ *
  * <p>Every network call runs on [Dispatchers.IO] and every write to [state] happens on the scope's
  * dispatcher, so the page never observes a half-applied refresh.  The class holds no Compose state:
  * [state] is a [StateFlow] the host collects, which is what lets the whole thing be driven from a
@@ -60,8 +66,11 @@ internal class OnlineController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     /** Where the calls run.  A test passes its own, so a whole flow can be driven without waiting. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Where the service is.  A test points it at its own stub; the app uses [OnlineAccountStore]. */
+    private val apiBase: () -> String = store::apiBase,
     private val pollIntervalMillis: Long = POLL_INTERVAL_MILLIS,
-    private val linkTimeoutMillis: Long = LINK_TIMEOUT_MILLIS,
+    /** How many polls a sign-in gets before it is called off: three minutes at one a second. */
+    private val maxPolls: Int = MAX_POLLS,
 ) {
 
     private val _state = MutableStateFlow(OnlineUiState())
@@ -77,9 +86,7 @@ internal class OnlineController(
     init {
         _state.update {
             it.copy(
-                apiBase = store.apiBase(),
-                signInPage = store.signInPage(),
-                configured = OnlineEndpoint.isConfigured(store.apiBase()),
+                apiBase = apiBase(),
                 account = store.account(),
                 linkedAtMillis = store.linkedAtMillis(),
                 credentialsPath = store.credentialsFile(userDataRoot())?.absolutePath,
@@ -90,7 +97,7 @@ internal class OnlineController(
     /** The page is on screen: start watching the radio and read the service once. */
     fun start() {
         networkMonitor.start()
-        if (_state.value.configured && _state.value.sessions == null && !_state.value.refreshing) {
+        if (_state.value.sessions == null && !_state.value.refreshing) {
             refresh()
         }
     }
@@ -102,26 +109,11 @@ internal class OnlineController(
 
     /** Reads the service: its state, the account behind the stored token, and the sessions. */
     fun refresh() {
-        val base = store.apiBase()
-        if (!OnlineEndpoint.isConfigured(base)) {
-            _state.update {
-                it.copy(
-                    apiBase = "",
-                    signInPage = store.signInPage(),
-                    configured = false,
-                    refreshing = false,
-                    problem = OnlineProblem(OnlineFailure.NOT_CONFIGURED),
-                )
-            }
-            return
-        }
         if (_state.value.refreshing) return
-        val api = OnlineApi(base, transport)
+        val api = api()
         _state.update {
             it.copy(
-                apiBase = base,
-                signInPage = store.signInPage(),
-                configured = true,
+                apiBase = apiBase(),
                 refreshing = true,
                 problem = null,
             )
@@ -143,25 +135,20 @@ internal class OnlineController(
     }
 
     /**
-     * Starts the sign-in flow: ask for a code, show it, and poll until it is approved.
+     * Starts the sign-in flow: ask the service for a code, then poll until it is approved.
      *
-     * <p>The code is the engine's own flow (`LoginCode` then `CheckLogin`), so a player approves it
-     * on the service's site in whatever browser they like - no password is ever typed into this
-     * launcher and none is stored by it.
+     * <p>The code goes to the browser, never to the player: the page opens
+     * [OnlineService.signInUrl] the moment the code arrives, and the player only picks their
+     * identity provider there.  Nothing is typed into this launcher and no credential is stored by
+     * it - what is stored afterwards is the refresh token the service issues once it sees the code
+     * approved.
      */
     fun link() {
         if (_state.value.link is LinkState.Waiting) return
-        val base = store.apiBase()
-        if (!OnlineEndpoint.isConfigured(base)) {
-            _state.update { it.copy(problem = OnlineProblem(OnlineFailure.NOT_CONFIGURED)) }
-            return
-        }
-        val api = OnlineApi(base, transport)
+        val api = api()
         _state.update {
             it.copy(
-                apiBase = base,
-                signInPage = store.signInPage(),
-                configured = true,
+                apiBase = apiBase(),
                 problem = null,
             )
         }
@@ -176,47 +163,21 @@ internal class OnlineController(
                 return@launch
             }
             _state.update { it.copy(link = LinkState.Waiting(code)) }
-
-            var waitedMillis = 0L
-            while (waitedMillis < linkTimeoutMillis) {
-                delay(pollIntervalMillis)
-                waitedMillis += pollIntervalMillis
-                val poll = try {
-                    withContext(ioDispatcher) { api.checkLogin(code) }
-                } catch (e: OnlineException) {
-                    if (e.status in 400..499) {
-                        _state.update {
-                            it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.LOGIN_FAILED, detail(e)))
-                        }
-                        return@launch
-                    }
-                    // A timeout or a 5xx is worth another poll: the player is still approving.
-                    continue
-                }
-                when (poll.result) {
-                    LoginResult.SUCCEEDED -> {
-                        val account = poll.account
-                        if (account != null) {
-                            finishLink(account)
-                            return@launch
-                        }
-                    }
-
-                    LoginResult.FAILED -> {
-                        _state.update {
-                            it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.LOGIN_FAILED))
-                        }
-                        return@launch
-                    }
-
-                    // CODE_INVALID is the service's "not yet"; WAITING is its "still waiting".
-                    LoginResult.CODE_INVALID, LoginResult.WAITING -> Unit
-                }
-            }
-            _state.update {
-                it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.LOGIN_CODE, "timed out"))
-            }
+            poll(api, code)
         }
+    }
+
+    /**
+     * Polls the waiting code once, now.
+     *
+     * <p>Called when the app comes back to the foreground: the player has just finished on the
+     * service's page, so the answer is usually ready and waiting for the next tick would show them
+     * a spinner for up to a second after they already know they signed in.
+     */
+    fun captureNow() {
+        val waiting = _state.value.link as? LinkState.Waiting ?: return
+        val api = api()
+        scope.launch { pollOnce(api, waiting.code) }
     }
 
     /** Stops polling; nothing is stored and nothing is sent. */
@@ -241,25 +202,8 @@ internal class OnlineController(
         }
     }
 
-    /** Saves the addresses the player typed, then reads the service at the new one. */
-    fun saveEndpoints(apiBase: String, signInPage: String) {
-        store.saveEndpoints(apiBase, signInPage)
-        _state.update {
-            it.copy(
-                apiBase = store.apiBase(),
-                signInPage = store.signInPage(),
-                configured = OnlineEndpoint.isConfigured(store.apiBase()),
-                problem = null,
-            )
-        }
-        if (_state.value.configured) {
-            refresh()
-        }
-    }
-
-    /** The page a player approves [code] on, or the service's root when no page is set. */
-    fun signInUrl(code: String): String =
-        OnlineEndpoint.signInWithCode(store.apiBase(), store.signInPage(), code)
+    /** The page a player approves [code] on: the service's own, with the code in the query. */
+    fun signInUrl(code: String): String = OnlineService.signInUrl(code)
 
     fun close() {
         cancelLink()
@@ -267,7 +211,54 @@ internal class OnlineController(
         scope.cancel()
     }
 
+    /**
+     * Polls [code] until the service approves it, the window closes, or the account is banned.
+     *
+     * <p>Only [LoginResult.SUCCEEDED] and a ban end the flow early.  Everything else - including the
+     * `FAILED` and the HTTP 403 the service answers every poll with while the player is still on its
+     * page, and a dropped connection - is "not yet", which is what keeps the sign-in alive for the
+     * minutes a real one takes.  The window is a poll count rather than a deadline so that it
+     * measures the same thing whatever the phone's clock does, exactly as the reference counts its
+     * own attempts.
+     */
+    private suspend fun poll(api: OnlineApi, code: String) {
+        repeat(maxPolls) {
+            delay(pollIntervalMillis)
+            if (pollOnce(api, code)) return
+        }
+        _state.update {
+            it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.TIMED_OUT))
+        }
+    }
+
+    /** One poll.  Returns true when the flow is over, whatever the outcome. */
+    private suspend fun pollOnce(api: OnlineApi, code: String): Boolean {
+        val answer = try {
+            withContext(ioDispatcher) { api.checkLogin(code) }
+        } catch (e: OnlineException) {
+            // A dropped connection in the middle of a sign-in is not a refusal: the player may still
+            // be typing a password.  The window decides when to give up.
+            return false
+        }
+        if (answer.banned) {
+            _state.update {
+                it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.BANNED, answer.banReason))
+            }
+            return true
+        }
+        val account = answer.account
+        if (answer.result == LoginResult.SUCCEEDED && account != null) {
+            finishLink(account)
+            return true
+        }
+        return false
+    }
+
+    private fun api(): OnlineApi = OnlineApi(apiBase(), OnlineService.CONTRACT_ALTERNATE, transport)
+
     private fun finishLink(account: OnlineAccount) {
+        // Two polls can answer at once - the loop's and a resume capture - and only one may store.
+        if (_state.value.link !is LinkState.Waiting) return
         if (!store.saveAccount(account, clock())) {
             _state.update {
                 it.copy(link = LinkState.Idle, problem = OnlineProblem(OnlineFailure.STORAGE))
@@ -313,7 +304,7 @@ internal class OnlineController(
                     store.writeGameCredentials(userDataRoot(), verified.refreshToken)
                 }
             } catch (e: OnlineException) {
-                if (e.status == HTTP_UNAUTHORIZED || e.status == HTTP_FORBIDDEN) {
+                if (e.refused || e.status == HTTP_UNAUTHORIZED || e.status == HTTP_FORBIDDEN) {
                     store.clearAccount()
                     store.removeGameCredentials(userDataRoot())
                     problem = problem ?: OnlineProblem(OnlineFailure.LOGIN_FAILED, detail(e))
@@ -377,12 +368,13 @@ internal class OnlineController(
         )
     }
 
-    private fun problemFor(e: OnlineException): OnlineProblem =
-        if (e.status == 0) {
-            OnlineProblem(OnlineFailure.UNREACHABLE, e.message.orEmpty())
-        } else {
-            OnlineProblem(OnlineFailure.HTTP_STATUS, detail(e))
-        }
+    private fun problemFor(e: OnlineException): OnlineProblem = when {
+        // A host that answered with something unreadable is not a host that was unreachable, and
+        // the player can act on the difference: one is a page between them and the service.
+        e.unreadable -> OnlineProblem(OnlineFailure.BAD_RESPONSE, e.message.orEmpty())
+        e.status == 0 -> OnlineProblem(OnlineFailure.UNREACHABLE, e.message.orEmpty())
+        else -> OnlineProblem(OnlineFailure.HTTP_STATUS, detail(e))
+    }
 
     private fun detail(e: OnlineException): String =
         if (e.status > 0) "HTTP ${e.status}" else e.message.orEmpty().take(MAX_DETAIL)
@@ -395,11 +387,11 @@ internal class OnlineController(
     )
 
     private companion object {
-        /** One poll a second, as the engine does; the page redraws only when something changes. */
+        /** One poll a second, as the engine and the reference client do. */
         const val POLL_INTERVAL_MILLIS = 1_000L
 
-        /** Long enough to find a phone, open a browser and sign in; short enough to give up. */
-        const val LINK_TIMEOUT_MILLIS = 180_000L
+        /** Three minutes at one poll a second: long enough to open a browser and sign in. */
+        const val MAX_POLLS = 180
 
         const val HTTP_UNAUTHORIZED = 401
         const val HTTP_FORBIDDEN = 403

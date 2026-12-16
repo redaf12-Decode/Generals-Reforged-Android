@@ -131,7 +131,6 @@ private const val TAG = "GeneralsAndroid"
  * @param onOnlineCancelLink stops polling for the sign-in.
  * @param onOnlineUnlink forgets the account here and in the engine's credentials file.
  * @param onOnlineRefresh reads the service again.
- * @param onOnlineSaveEndpoints saves the service address the player typed.
  * @param onOnlineOpenSignIn opens the service's sign-in page for the waiting code.
  * @param onOnlineShown the Online page came on screen: start watching the network.
  * @param onOnlineHidden the Online page left the screen: stop watching it.
@@ -176,7 +175,6 @@ internal fun LauncherScreen(
     onOnlineCancelLink: () -> Unit = {},
     onOnlineUnlink: () -> Unit = {},
     onOnlineRefresh: () -> Unit = {},
-    onOnlineSaveEndpoints: (String, String) -> Unit = { _, _ -> },
     onOnlineOpenSignIn: (String) -> Unit = {},
     onOnlineShown: () -> Unit = {},
     onOnlineHidden: () -> Unit = {},
@@ -324,7 +322,6 @@ internal fun LauncherScreen(
                             onCancelLink = onOnlineCancelLink,
                             onUnlink = onOnlineUnlink,
                             onRefresh = onOnlineRefresh,
-                            onSaveEndpoints = onOnlineSaveEndpoints,
                             onOpenSignIn = onOnlineOpenSignIn,
                             onShown = onOnlineShown,
                             onHidden = onOnlineHidden,

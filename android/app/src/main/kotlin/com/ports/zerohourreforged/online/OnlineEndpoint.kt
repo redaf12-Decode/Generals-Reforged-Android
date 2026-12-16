@@ -20,16 +20,15 @@ package com.ports.zerohourreforged.online
 
 import java.net.URI
 import java.net.URISyntaxException
-import java.net.URLEncoder
 
 /**
- * The lobby service's address, and the rule for turning it into a request URL.
+ * A service address, and the rule for turning it into a request URL.
  *
- * <p>The repository names no service.  The engine's online client takes its address from
- * `ZHR_ONLINE_API` and does nothing at all when that is unset; the launcher has the same contract
- * with one difference - it has a screen, so an unset address is a field the player fills in rather
- * than a silent no-op.  [normalise] is therefore the one place that decides what counts as an
- * address, and every request and every label goes through it.
+ * <p>The addresses themselves are [OnlineService]'s, taken from the reference Android client; this
+ * object only says what counts as one.  It still earns its place: the primary and the alternate host
+ * both go through [normalise] before any request is built, so a malformed constant - or a
+ * distributor's build-time override - is refused here instead of becoming a request to somewhere
+ * else.
  *
  * <p>Pure Kotlin (no `android.*`) on purpose: the rule is checked on the build host, not only on a
  * phone.  A base ends at the contract segment the service publishes, for example
@@ -43,9 +42,11 @@ internal object OnlineEndpoint {
     /**
      * [raw] as a usable base, or [NONE].
      *
-     * <p>Trimmed and with trailing slashes removed.  Anything that is not an absolute `http` or
-     * `https` URL with a host is rejected rather than guessed at: a typo has to be visible on the
-     * page, not become a request to somewhere else.
+     * <p>Trimmed and with trailing slashes removed.  Anything that is not an absolute `https` URL
+     * with a host is rejected rather than guessed at: the engine's own client would take an `http`
+     * address, but this launcher's manifest sets `usesCleartextTraffic="false"` behind a network
+     * security config that permits no cleartext, so such an address would be accepted here and then
+     * refused by the platform on the first request - a failure nobody could act on.
      */
     fun normalise(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
@@ -56,17 +57,10 @@ internal object OnlineEndpoint {
         } catch (_: URISyntaxException) {
             return NONE
         }
-        val scheme = uri.scheme?.lowercase() ?: return NONE
-        // https only.  The manifest sets usesCleartextTraffic="false" behind a network security
-        // config that permits no cleartext, so an http address would be accepted here and then
-        // refused by the platform on the first request - a failure the player could not act on.
-        // The engine's own client does not use this rule and is unaffected.
-        if (scheme != "https") return NONE
+        if (uri.scheme?.lowercase() != "https") return NONE
         if (uri.host.isNullOrEmpty()) return NONE
         return trimmed.trimEnd('/')
     }
-
-    fun isConfigured(base: String?): Boolean = normalise(base).isNotEmpty()
 
     /** [path] below [base], or [NONE] when there is no base to put it under. */
     fun url(base: String, path: String): String {
@@ -86,31 +80,5 @@ internal object OnlineEndpoint {
         }
         val host = uri.host ?: return root
         return if (uri.port > 0) "$host:${uri.port}" else host
-    }
-
-    /**
-     * The page a player signs in on: [page] when it is a usable address, otherwise the service's own
-     * root - the same pair the engine takes from `ZHR_ONLINE_LOGIN` and `ZHR_ONLINE_API`.
-     */
-    fun signIn(base: String, page: String): String {
-        val explicit = normalise(page)
-        if (explicit.isNotEmpty()) return explicit
-        val root = normalise(base)
-        if (root.isEmpty()) return NONE
-        val uri = try {
-            URI(root)
-        } catch (_: URISyntaxException) {
-            return NONE
-        }
-        val port = if (uri.port > 0) ":${uri.port}" else ""
-        return "${uri.scheme}://${uri.host}$port/"
-    }
-
-    /** [signIn] with the code appended, the form the engine opens in the player's browser. */
-    fun signInWithCode(base: String, page: String, code: String): String {
-        val pageUrl = signIn(base, page)
-        if (pageUrl.isEmpty() || code.isEmpty()) return pageUrl
-        val separator = if (pageUrl.contains('?')) '&' else '?'
-        return "$pageUrl${separator}gamecode=${URLEncoder.encode(code, "UTF-8")}"
     }
 }

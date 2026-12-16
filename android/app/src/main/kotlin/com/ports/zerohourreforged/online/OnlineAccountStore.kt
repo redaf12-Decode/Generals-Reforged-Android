@@ -34,8 +34,8 @@ import android.security.keystore.KeyProperties
 /**
  * Where a linked account is kept: this app's preferences, and the engine's own credentials file.
  *
- * <p>Two places on purpose.  The preferences are the launcher's - the address, the account's name
- * and id, and the refresh token - and the file is the engine's: `GeneralsOnlineData/credentials.json`
+ * <p>Two places on purpose.  The preferences are the launcher's - the account's name and id, and
+ * the refresh token - and the file is the engine's: `GeneralsOnlineData/credentials.json`
  * below the game's user-data directory, the exact path and shape
  * `NGMP_OnlineServices_AuthInterface::GetCredentialsFilePath` and `SaveCredentials` read and write.
  * Linking an account in the launcher therefore links it in the game, and a session started from the
@@ -54,33 +54,18 @@ internal class OnlineAccountStore(
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
 
     /**
-     * The address to call: what the player typed, or what this APK was built with.
+     * The address to call: [OnlineService.CONTRACT], unless the distributor built in their own.
      *
      * <p>The build value comes from `ZH_ONLINE_API` (see `app/build.gradle.kts`), which is the same
      * variable the engine's online client reads, so one distributor setting reaches both halves.
+     * Nothing here is player-editable: the service's address is the application's, not a setting.
      */
-    fun apiBase(): String {
-        val stored = OnlineEndpoint.normalise(preferences.getString(KEY_API_BASE, null))
-        if (stored.isNotEmpty()) return stored
-        return OnlineEndpoint.normalise(BuildConfig.ONLINE_API)
-    }
+    fun apiBase(): String =
+        OnlineEndpoint.normalise(BuildConfig.ONLINE_API).ifEmpty { OnlineService.CONTRACT }
 
-    /** The page a player signs in on; blank means the service's own root. */
-    fun signInPage(): String {
-        val stored = OnlineEndpoint.normalise(preferences.getString(KEY_SIGN_IN_PAGE, null))
-        if (stored.isNotEmpty()) return stored
-        return OnlineEndpoint.normalise(BuildConfig.ONLINE_LOGIN)
-    }
-
-    /** Persists the addresses; an empty value removes the override and falls back to the build's. */
-    fun saveEndpoints(apiBase: String, signInPage: String) {
-        val base = OnlineEndpoint.normalise(apiBase)
-        val page = OnlineEndpoint.normalise(signInPage)
-        preferences.edit()
-            .putString(KEY_API_BASE, base)
-            .putString(KEY_SIGN_IN_PAGE, page)
-            .apply()
-    }
+    /** The page a player signs in on: the service's own, unless the build names another. */
+    fun signInPage(): String =
+        OnlineEndpoint.normalise(BuildConfig.ONLINE_LOGIN).ifEmpty { OnlineService.SIGN_IN_PAGE }
 
     fun account(): OnlineAccount? {
         val sealed = preferences.getString(KEY_REFRESH_TOKEN, null) ?: return null
@@ -166,8 +151,6 @@ internal class OnlineAccountStore(
         /** Its own file, so it never collides with the graphics, appearance or folder stores. */
         const val PREFERENCES = "online"
 
-        const val KEY_API_BASE = "api_base"
-        const val KEY_SIGN_IN_PAGE = "sign_in_page"
         const val KEY_REFRESH_TOKEN = "refresh_token"
         const val KEY_USER_ID = "user_id"
         const val KEY_DISPLAY_NAME = "display_name"

@@ -400,10 +400,9 @@
 
     <!-- صفحة أونلاين: الحساب المربوط، وحالة خدمة اللوبي، وشبكة الهاتف، والجلسات التي يبلّغ عنها السيرفر. -->
     <string name="online_help_title">ما الذي يفعله خيار أونلاين</string>
-    <string name="online_help_body">يتصل المشغّل بخدمة اللوبي نفسها التي تتصل بها اللعبة. ربط الحساب هنا يكتب الجلسة في ملف بيانات الاعتماد الخاص بالمحرّك، فتبدأ اللعبة مسجّلة الدخول بذلك اللاعب. عنوان الخدمة ليس جزءاً من هذا التطبيق: يُضبط هنا أو يُبنى من ZH_ONLINE_API، والمحرّك يقرأ المتغيّر نفسه.</string>
+    <string name="online_help_body">يتصل المشغّل بخدمة اللوبي نفسها التي تتصل بها اللعبة. ربط الحساب هنا يكتب الجلسة في ملف بيانات الاعتماد الخاص بالمحرّك، فتبدأ اللعبة مسجّلة الدخول بذلك اللاعب. الخدمة هي خدمة التطبيق المرجعي نفسها، مدمجة هنا: لا يطلب منك التطبيق أي عنوان.</string>
 
     <string name="online_account_title">الحساب</string>
-    <string name="online_account_body_unconfigured">اضبط عنوان الخدمة أدناه أولاً: بدونه لا توجد خدمة لتسجيل الدخول إليها.</string>
     <string name="online_account_body_unlinked">اربط الحساب الذي ستلعب به اللعبة. لا تُكتب كلمة مرور هنا: تُصدر الخدمة رمزاً، توافق عليه في موقعها، وهذه الصفحة تلتقط تسجيل الدخول تلقائياً.</string>
     <string name="online_account_body_linked">تبدأ اللعبة بهذا الحساب. تُحفظ الجلسة في ملف بيانات الاعتماد الخاص بالمحرّك، لذا يسجّل زر التشغيل الدخول دون أن يسأل مرة أخرى.</string>
     <string name="online_account_id">معرّف الحساب</string>
@@ -412,17 +411,10 @@
     <string name="online_account_link">ربط الحساب</string>
     <string name="online_account_unlink">فصل الحساب</string>
     <string name="online_account_cancel">إلغاء</string>
-    <string name="online_account_code_title">وافق على هذا الرمز</string>
-    <string name="online_account_code_body">افتح صفحة تسجيل الدخول في الخدمة ووافق على الرمز المعروض أعلاه. تلتقط هذه الصفحة الموافقة تلقائياً، عادةً في غضون ثوانٍ.</string>
-    <string name="online_account_open_sign_in">فتح صفحة تسجيل الدخول</string>
+    <string name="online_account_open_sign_in">فتح صفحة تسجيل الدخول مرة أخرى</string>
     <string name="online_account_waiting">في انتظار الموافقة…</string>
+    <string name="online_account_waiting_body">متصفحك مفتوح على صفحة تسجيل الدخول في الخدمة. أكمل التسجيل هناك ثم عُد: تلتقط هذه الصفحة التسجيل تلقائياً، عادةً في غضون ثانية من عودتك.</string>
 
-    <string name="online_address_title">عنوان الخدمة</string>
-    <string name="online_address_body">خدمة اللوبي التي يتصل بها المشغّل واللعبة. يقرأها المحرّك من ZH_ONLINE_API، وهذه نسخة المشغّل من العنوان نفسه.</string>
-    <string name="online_address_api">عنوان الـ API</string>
-    <string name="online_address_sign_in">صفحة تسجيل الدخول (اختياري)</string>
-    <string name="online_address_save">حفظ العنوان</string>
-    <string name="online_address_invalid">هذا ليس عنوان https. أدرج المضيف، مثال: https://host/contract/3.</string>
 
     <string name="online_server_title">السيرفر</string>
     <string name="online_server_reachable">استجاب السيرفر.</string>
@@ -472,17 +464,19 @@
     <string name="online_sessions_fetched">جُلبت في %1$d مللي ثانية</string>
     <string name="online_sessions_refresh">تحديث الجلسات</string>
 
-    <string name="online_problem_not_configured">اضبط عنوان الخدمة لاستخدام أونلاين.</string>
     <string name="online_problem_unreachable">تعذّر الوصول إلى السيرفر. %1$s</string>
     <string name="online_problem_http">أجاب السيرفر بالرمز %1$s.</string>
     <string name="online_problem_bad_response">تعذّرت قراءة رد السيرفر.</string>
     <string name="online_problem_login_code">رفض السيرفر إصدار رمز تسجيل الدخول. %1$s</string>
     <string name="online_problem_login_failed">رُفض تسجيل الدخول. %1$s</string>
+    <string name="online_problem_banned">حظرت الخدمة هذا الحساب.</string>
+    <string name="online_problem_banned_reason">حظرت الخدمة هذا الحساب: %1$s</string>
+    <string name="online_problem_timed_out">لم يكتمل تسجيل الدخول في الوقت المتاح. ابدأه مرة أخرى وأكمله في المتصفح.</string>
     <string name="online_problem_no_account">لا يوجد حساب مربوط.</string>
     <string name="online_problem_storage">تعذّر حفظ الجلسة بأمان على هذا الجهاز، لذا لم تُحفظ.</string>
 
     <string name="online_millis">%1$d مللي ثانية</string>
-    <string name="online_sign_in_failed">تعذّر على أي متصفح فتح صفحة تسجيل الدخول. أدخل الرمز في موقع الخدمة بدلاً من ذلك.</string>
+    <string name="online_sign_in_failed">تعذّر على أي متصفح فتح صفحة تسجيل الدخول. ثبّت متصفحاً ثم اربط الحساب مرة أخرى.</string>
     <string name="online_yes">نعم</string>
     <string name="online_no">لا</string>
     <string name="online_none">غير متاح</string>

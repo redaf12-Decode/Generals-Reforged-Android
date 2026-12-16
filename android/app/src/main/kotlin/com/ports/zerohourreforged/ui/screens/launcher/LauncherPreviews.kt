@@ -324,8 +324,7 @@ private fun LauncherOnlinePreview() {
             ) {
                 OnlinePage(
                     state = OnlineUiState(
-                        apiBase = "https://lobby.example/contract/3",
-                        configured = true,
+                        apiBase = "https://api.playgenerals.online/env/prod/contract/1",
                         account = OnlineAccount(42, "Commander", "refresh-token"),
                         linkedAtMillis = 1_700_000_000_000,
                         credentialsPath = "/storage/emulated/0/Documents/Generals/Reforged" +
@@ -384,7 +383,6 @@ private fun LauncherOnlinePreview() {
                     onCancelLink = {},
                     onUnlink = {},
                     onRefresh = {},
-                    onSaveEndpoints = { _, _ -> },
                     onOpenSignIn = {},
                     onShown = {},
                     onHidden = {},

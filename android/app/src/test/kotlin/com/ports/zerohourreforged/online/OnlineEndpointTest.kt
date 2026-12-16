@@ -19,16 +19,14 @@
 package com.ports.zerohourreforged.online
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * The address rule: what counts as a service address, and what a request under it looks like.
  *
- * <p>Pure Kotlin, so it runs without a device.  The cases are the ones a player actually types - a
- * pasted address with a trailing slash, a bare host, a typo in the scheme - because a rule that
- * accepts those silently sends requests somewhere unintended.
+ * <p>Pure Kotlin, so it runs without a device.  The cases are the shapes a constant can take by
+ * accident - a trailing slash, a missing scheme, a stray space - because a rule that accepted those
+ * would send requests somewhere unintended without anything looking wrong.
  */
 class OnlineEndpointTest {
 
@@ -72,40 +70,27 @@ class OnlineEndpointTest {
     }
 
     @Test
-    fun theSignInPageIsTheOneGivenOrTheServicesOwnRoot() {
+    fun theServicesOwnAddressesAreUsableAsWritten() {
+        // The constants are copied from the reference client, so a typo in one is caught here
+        // rather than as an unreachable service on a phone.
+        assertEquals(OnlineService.CONTRACT, OnlineEndpoint.normalise(OnlineService.CONTRACT))
         assertEquals(
-            "https://host/",
-            OnlineEndpoint.signIn("https://host/contract/3", ""),
+            OnlineService.CONTRACT_ALTERNATE,
+            OnlineEndpoint.normalise(OnlineService.CONTRACT_ALTERNATE),
         )
         assertEquals(
-            "https://host:8443/",
-            OnlineEndpoint.signIn("https://host:8443/contract/3", ""),
-        )
-        assertEquals(
-            "https://login.example/signin",
-            OnlineEndpoint.signIn("https://host/contract/3", "https://login.example/signin"),
-        )
-    }
-
-    @Test
-    fun theCodeIsAppendedToThePageAsTheEngineDoes() {
-        assertEquals(
-            "https://login.example/signin?gamecode=ABCD",
-            OnlineEndpoint.signInWithCode("https://host/contract/3", "https://login.example/signin", "ABCD"),
-        )
-        assertEquals(
-            "https://login.example/signin?x=1&gamecode=ABCD",
-            OnlineEndpoint.signInWithCode("https://host/contract/3", "https://login.example/signin?x=1", "ABCD"),
-        )
-        assertEquals(
-            "https://login.example/signin",
-            OnlineEndpoint.signInWithCode("https://host/contract/3", "https://login.example/signin", ""),
+            "www.playgenerals.online",
+            OnlineEndpoint.host(OnlineService.SIGN_IN_PAGE),
         )
     }
 
     @Test
-    fun aBuildWithoutAnAddressIsNotConfigured() {
-        assertFalse(OnlineEndpoint.isConfigured(""))
-        assertTrue(OnlineEndpoint.isConfigured("https://host/contract/3"))
+    fun theSignInPageCarriesTheCodeAsTheReferenceClientDoes() {
+        assertEquals(
+            "https://www.playgenerals.online/login/?gamecode=ABC123",
+            OnlineService.signInUrl("ABC123"),
+        )
+        // Nothing to append means the page itself, never a dangling separator.
+        assertEquals(OnlineService.SIGN_IN_PAGE, OnlineService.signInUrl(""))
     }
 }
