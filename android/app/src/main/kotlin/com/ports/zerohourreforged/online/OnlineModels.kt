@@ -97,6 +97,48 @@ internal data class NetworkSnapshot(
     val cellularDbm: Int? = null,
 )
 
+/**
+ * What the game's own record says about the account: whether it signed in, and the card the server
+ * gave it at that moment.
+ *
+ * <p>The launcher never asks the service anything about an account - the sign-in is the game's - so
+ * this is a reading of the file the engine wrote on its way out of a sign-in, not a live session.
+ * [updatedMillis] is when it was written, which is what makes "signed in" an honest statement about
+ * a moment rather than about now.
+ */
+internal data class OnlineProfile(
+    val state: OnlineSignInState,
+    /** The account's nick as the server spells it, null before any sign-in on this phone. */
+    val nick: String? = null,
+    val accountId: Long? = null,
+    /** The ladder rating the server gave the account, its Elo when the server keeps one. */
+    val rating: Int? = null,
+    val rank: Int? = null,
+    val tier: String? = null,
+    val games: Int? = null,
+    val wins: Int? = null,
+    val losses: Int? = null,
+    /** The site's badges as the server words them ("s3 h t"). */
+    val badges: String? = null,
+    /** The address the game dialed, and the service's own name for it and the city it runs in. */
+    val server: String? = null,
+    val serverName: String? = null,
+    val serverCity: String? = null,
+    val updatedMillis: Long = 0L,
+    /** A failed sign-in's code, and the service's own words when it gave any. */
+    val code: String? = null,
+    val reason: String? = null,
+) {
+    /** True when there is a card to draw: a signed-in account with a nick. */
+    val hasCard: Boolean get() = state == OnlineSignInState.SIGNED_IN && !nick.isNullOrEmpty()
+
+    /** True when the last sign-in this phone saw was refused. */
+    val failed: Boolean get() = state == OnlineSignInState.FAILED
+}
+
+/** The three states the engine writes beside the account: it signed in, it failed, or it signed out. */
+internal enum class OnlineSignInState { SIGNED_IN, SIGNED_OUT, FAILED }
+
 /** Everything the Online page draws. */
 internal data class OnlineUiState(
     /** The servers the site listed, in the site's order, each with this phone's ping. */
@@ -115,6 +157,11 @@ internal data class OnlineUiState(
      * what is left behind is a token.
      */
     val signedInAs: String? = null,
+    /**
+     * The account the game last signed in with, and the card the server gave it, as the game wrote
+     * them down; null until the game has signed in on this phone.
+     */
+    val profile: OnlineProfile? = null,
 ) {
     /** The chosen server, when the site still lists it. */
     val chosen: GameServer? get() = servers.firstOrNull { it.name == chosenName }

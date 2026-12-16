@@ -43,6 +43,8 @@ class OnlineSignInStoreTest {
 
     private fun loginFile(): File = File(root(), OnlineSignInStore.LOGIN_FILE)
 
+    private fun statusFile(): File = File(File(root(), OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.STATUS_FILE)
+
     private fun write(file: File, text: String) {
         file.parentFile?.mkdirs()
         file.writeText(text)
@@ -104,6 +106,98 @@ class OnlineSignInStoreTest {
     @Test
     fun noUserDataFolderRemembersNothing() {
         assertNull(OnlineSignInStore.of(null).session())
+    }
+
+    @Test
+    fun theSignedInAccountIsReadWithItsCard() {
+        // What the engine writes on auth.ok: the state, the account, and the server's own card for it.
+        write(
+            statusFile(),
+            "state = signedin\n" +
+                "updated = 1700000090000\n" +
+                "nick = Raptor\n" +
+                "id = 4711\n" +
+                "vip = 0\n" +
+                "rating = 1387\n" +
+                "elo = 1387\n" +
+                "rank = 42\n" +
+                "tier = gold\n" +
+                "games = 128\n" +
+                "wins = 74\n" +
+                "losses = 54\n" +
+                "badges = s3 h\n" +
+                "platform = a\n" +
+                "server = eu1.zerohour.gg:8095\n" +
+                "serverName = Europe 1\n" +
+                "serverCity = Frankfurt\n" +
+                "ping = 38\n",
+        )
+
+        val profile = OnlineSignInStore.of(root()).profile()
+
+        assertEquals(OnlineSignInState.SIGNED_IN, profile?.state)
+        assertEquals("Raptor", profile?.nick)
+        assertEquals(4711L, profile?.accountId)
+        assertEquals(1387, profile?.rating)
+        assertEquals(42, profile?.rank)
+        assertEquals("gold", profile?.tier)
+        assertEquals(128, profile?.games)
+        assertEquals(74, profile?.wins)
+        assertEquals(54, profile?.losses)
+        assertEquals("s3 h", profile?.badges)
+        assertEquals("eu1.zerohour.gg:8095", profile?.server)
+        assertEquals("Europe 1", profile?.serverName)
+        assertEquals("Frankfurt", profile?.serverCity)
+        assertEquals(1700000090000L, profile?.updatedMillis)
+        assertEquals(true, profile?.hasCard)
+    }
+
+    @Test
+    fun aRefusedSignInIsReadWithItsCodeAndTheSitesWords() {
+        write(statusFile(), "state = failed\ncode = banned\nreason = Cheating\nupdated = 1700000090000\n")
+
+        val profile = OnlineSignInStore.of(root()).profile()
+
+        assertEquals(OnlineSignInState.FAILED, profile?.state)
+        assertEquals("banned", profile?.code)
+        assertEquals("Cheating", profile?.reason)
+        assertEquals(false, profile?.hasCard)
+    }
+
+    @Test
+    fun aSignedOutAccountHasNoCardEvenWithAnOldOneBesideIt() {
+        // The engine takes the card away when it signs out; a state without one must not be drawn as
+        // a signed-in account, whatever the file still holds.
+        write(statusFile(), "state = signedout\nupdated = 1700000090000\n")
+
+        val profile = OnlineSignInStore.of(root()).profile()
+
+        assertEquals(OnlineSignInState.SIGNED_OUT, profile?.state)
+        assertNull(profile?.nick)
+        assertEquals(false, profile?.hasCard)
+    }
+
+    @Test
+    fun aProfileTheEngineNeverWroteIsNothing() {
+        assertNull(OnlineSignInStore.of(root()).profile())
+        assertNull(OnlineSignInStore.of(null).profile())
+
+        // A file without a state is a file this build cannot read: nothing, not an empty account.
+        write(statusFile(), "nick = Raptor\n")
+        assertNull(OnlineSignInStore.of(root()).profile())
+    }
+
+    @Test
+    fun aCardWithoutNumbersIsStillTheAccount() {
+        // A server that keeps no ladder sends no rating and no games; the nick is what matters.
+        write(statusFile(), "state = signedin\nnick = Raptor\n")
+
+        val profile = OnlineSignInStore.of(root()).profile()
+
+        assertEquals(true, profile?.hasCard)
+        assertNull(profile?.rating)
+        assertNull(profile?.games)
+        assertEquals(0L, profile?.updatedMillis)
     }
 
     @Test

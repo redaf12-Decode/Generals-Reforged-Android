@@ -194,6 +194,16 @@ jobs:
           mkdir -p logs/host
           bash GeneralsMD/Code/Tests/run_touch_placement_test.sh 2>&1 | tee logs/host/touch-placement-tests.log
 
+      - name: Run the online account host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The account card crosses two languages: the engine writes the file, the launcher reads
+          # it.  A key renamed on one side alone is a card that silently empties, so the guard reads
+          # both sources.
+          bash GeneralsMD/Code/Tests/run_online_profile_test.sh 2>&1 | tee logs/host/online-profile-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |

@@ -37,6 +37,7 @@ import com.ports.zerohourreforged.online.NetworkKind
 import com.ports.zerohourreforged.online.NetworkSnapshot
 import com.ports.zerohourreforged.online.OnlineFailure
 import com.ports.zerohourreforged.online.OnlineProblem
+import com.ports.zerohourreforged.online.OnlineProfile
 import com.ports.zerohourreforged.online.OnlineService
 import com.ports.zerohourreforged.online.OnlineUiState
 import com.ports.zerohourreforged.ui.components.HelpTopic
@@ -97,8 +98,30 @@ private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         // The sign-in is the game's, so the only thing this page can honestly say is what the game
-        // left behind: the session it will resume.
-        state.signedInAs?.let { login ->
+        // left behind: the account's own card, or why the last try was refused, and the session the
+        // next start will resume.
+        val profile = state.profile
+        when {
+            profile?.failed == true -> {
+                StatusCard(
+                    tone = StatusTone.DANGER,
+                    title = stringResource(
+                        R.string.online_account_failed,
+                        profile.code ?: stringResource(R.string.online_account_failed_unknown),
+                    ),
+                )
+                profile.reason?.let { reason ->
+                    Text(
+                        text = stringResource(R.string.online_account_failed_reason, reason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            profile?.hasCard == true -> AccountCard(profile)
+        }
+        state.signedInAs?.takeIf { profile?.hasCard != true }?.let { login ->
             StatusCard(
                 tone = StatusTone.SUCCESS,
                 title = stringResource(R.string.online_account_signed_in, login),
@@ -112,6 +135,47 @@ private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
             text = stringResource(R.string.online_account_sign_in),
             onClick = { onOpenSite(OnlineService.SIGN_IN) },
         )
+    }
+}
+
+/**
+ * The account as the server described it at the sign-in: the nick, where the ladder puts it, its
+ * record, its badges, and the server it was signed in to.
+ *
+ * <p>Every line is optional because the server sends what it keeps: a fresh account has no rating
+ * yet, an older server sends no tier, and a player who hid their record sends no games.  Nothing is
+ * invented for the missing ones.
+ */
+@Composable
+private fun AccountCard(profile: OnlineProfile) {
+    val nick = profile.nick ?: return
+    InformationRow(label = stringResource(R.string.online_account_nick), value = nick)
+    val standing = listOfNotNull(
+        profile.tier?.let { stringResource(R.string.online_account_tier, it) },
+        profile.rank?.let { stringResource(R.string.online_account_rank, it) },
+    ).joinToString(" · ")
+    if (standing.isNotEmpty()) {
+        InformationRow(label = stringResource(R.string.online_account_standing), value = standing)
+    }
+    profile.rating?.let { rating ->
+        InformationRow(label = stringResource(R.string.online_account_rating), value = rating.toString())
+    }
+    if (profile.wins != null && profile.losses != null) {
+        InformationRow(
+            label = stringResource(R.string.online_account_record),
+            value = stringResource(R.string.online_account_record_value, profile.wins, profile.losses),
+        )
+    }
+    profile.games?.let { games ->
+        InformationRow(label = stringResource(R.string.online_account_games), value = games.toString())
+    }
+    profile.badges?.let { badges ->
+        InformationRow(label = stringResource(R.string.online_account_badges), value = badges)
+    }
+    val signedInOn = listOfNotNull(profile.serverName, profile.serverCity).joinToString(" · ")
+        .ifEmpty { profile.server.orEmpty() }
+    if (signedInOn.isNotEmpty()) {
+        InformationRow(label = stringResource(R.string.online_account_server), value = signedInOn)
     }
 }
 

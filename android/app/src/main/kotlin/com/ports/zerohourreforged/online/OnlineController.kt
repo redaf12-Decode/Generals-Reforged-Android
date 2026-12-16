@@ -44,8 +44,9 @@ import kotlinx.coroutines.withContext
  * is equally healthy.
  *
  * <p>Nothing here manages an account.  The account lives on zerohour.gg, and the page only offers
- * to open the site's own register and sign-in pages: no password passes through this app, and
- * nothing of the player's is stored beside the name of the server they used last.
+ * to open the site's own register and sign-in pages: no password passes through this app.  What the
+ * page shows of the account is read from the files the game itself writes after a sign-in, never
+ * written here - the launcher has no session of its own to keep.
  *
  * <p>Every network call runs on [Dispatchers.IO] and every write to [state] happens on the scope's
  * dispatcher, so the page never observes a half-applied refresh.  The class holds no Compose state:
@@ -123,13 +124,21 @@ internal class OnlineController(
     }
 
     /**
-     * Reads whether the game remembers a signed-in session, off the UI thread: it is two small files
-     * on shared storage, and a phone that has to wake its storage is not a phone to block a frame on.
+     * Reads what the game left behind about the account, off the UI thread: three small files on
+     * shared storage, and a phone that has to wake its storage is not a phone to block a frame on.
+     * Both readings come back together, so the page never draws a session and a profile that belong
+     * to two different sign-ins.
      */
     private fun readSession() {
         scope.launch {
-            val session = withContext(ioDispatcher) { signIn.session() }
-            _state.update { if (it.signedInAs == session) it else it.copy(signedInAs = session) }
+            val (session, profile) = withContext(ioDispatcher) { signIn.session() to signIn.profile() }
+            _state.update {
+                if (it.signedInAs == session && it.profile == profile) {
+                    it
+                } else {
+                    it.copy(signedInAs = session, profile = profile)
+                }
+            }
         }
     }
 

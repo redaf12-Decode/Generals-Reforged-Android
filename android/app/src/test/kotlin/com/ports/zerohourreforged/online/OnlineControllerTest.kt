@@ -242,6 +242,61 @@ class OnlineControllerTest {
         assertNull(controller.state.value.signedInAs)
     }
 
+    @Test
+    fun theAccountTheGameSignedInWithIsReadWithItsCard() {
+        val userData = folder.newFolder("user-data")
+        writeToken(userData, "player@example.com")
+        writeStatus(userData, "state = signedin\nnick = Raptor\nrating = 1387\nwins = 74\nlosses = 54\n")
+        start(OnlineSignInStore.of(userData))
+        transport.reply(TWO_SERVERS)
+        pinger.reply("eu1.zerohour.gg", 38)
+
+        controller.start()
+
+        val profile = controller.state.value.profile
+        assertEquals(OnlineSignInState.SIGNED_IN, profile?.state)
+        assertEquals("Raptor", profile?.nick)
+        assertEquals(1387, profile?.rating)
+        assertEquals("player@example.com", controller.state.value.signedInAs)
+    }
+
+    @Test
+    fun aSignInThatFailedInsideTheGameIsReadOnTheWayBack() {
+        val userData = folder.newFolder("user-data")
+        start(OnlineSignInStore.of(userData))
+        transport.reply(TWO_SERVERS)
+        controller.start()
+        assertNull(controller.state.value.profile)
+
+        // The game's own login screen refused the account; the launcher says so rather than
+        // promising a lobby the player never reached.
+        writeStatus(userData, "state = failed\ncode = badpassword\n")
+        controller.refresh()
+
+        assertEquals(OnlineSignInState.FAILED, controller.state.value.profile?.state)
+        assertEquals("badpassword", controller.state.value.profile?.code)
+    }
+
+    @Test
+    fun aSignedOutPhoneShowsNoAccount() {
+        val userData = folder.newFolder("user-data")
+        writeStatus(userData, "state = signedout\n")
+        start(OnlineSignInStore.of(userData))
+        transport.reply(TWO_SERVERS)
+
+        controller.start()
+
+        assertEquals(OnlineSignInState.SIGNED_OUT, controller.state.value.profile?.state)
+        assertNull(controller.state.value.profile?.nick)
+        assertNull(controller.state.value.signedInAs)
+    }
+
+    private fun writeStatus(userData: File, text: String) {
+        val file = File(File(userData, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.STATUS_FILE)
+        file.parentFile?.mkdirs()
+        file.writeText(text)
+    }
+
     private fun writeToken(userData: File, login: String) {
         val file = File(File(userData, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.TOKEN_FILE)
         file.parentFile?.mkdirs()

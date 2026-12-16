@@ -29,6 +29,8 @@ import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.NetworkKind
 import com.ports.zerohourreforged.online.NetworkSnapshot
+import com.ports.zerohourreforged.online.OnlineProfile
+import com.ports.zerohourreforged.online.OnlineSignInState
 import com.ports.zerohourreforged.online.OnlineUiState
 import com.ports.zerohourreforged.ui.components.LauncherBottomBar
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
@@ -353,6 +355,21 @@ private fun LauncherOnlinePreview() {
                         fetchedAtMillis = 1_700_000_100_000,
                         fetchMillis = 84,
                         signedInAs = "player@zerohour.gg",
+                        profile = OnlineProfile(
+                            state = OnlineSignInState.SIGNED_IN,
+                            nick = "Raptor",
+                            accountId = 4711,
+                            rating = 1387,
+                            rank = 42,
+                            tier = "gold",
+                            games = 128,
+                            wins = 74,
+                            losses = 54,
+                            badges = "s3 h",
+                            server = "eu1.zerohour.gg:8095",
+                            serverName = "Europe 1",
+                            updatedMillis = 1_700_000_090_000,
+                        ),
                         network = NetworkSnapshot(
                             kind = NetworkKind.WIFI,
                             validated = true,
