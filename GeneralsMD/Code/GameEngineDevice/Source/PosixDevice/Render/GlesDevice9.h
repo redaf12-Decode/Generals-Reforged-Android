@@ -107,8 +107,9 @@ public:
         /// class's CPU blit is only correct after a download.  Textures are already current.
         RenderResult StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter) override;
-        /// GPU blit of a render target into another surface, without leaving the GPU.  Used by the
-        /// engine's CopyRects replacement for projected shadows.
+        /// The same blit, for a destination the engine never draws into (a shadow texture): D3D9's
+        /// CopyRects could copy a render target into any surface, and doing it here keeps the
+        /// shadow pass off the CPU read-back path.
         RenderResult CopyRenderTargetRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect) override;
         RenderResult UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
