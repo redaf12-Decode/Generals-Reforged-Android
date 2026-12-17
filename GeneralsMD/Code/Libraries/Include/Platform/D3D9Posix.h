@@ -957,6 +957,17 @@ public:
 	virtual RenderResult GetFrontBufferData(unsigned int swap_chain, IDirect3DSurface9 *dest) = 0;
 	virtual RenderResult StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
 		const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter) = 0;
+	// The port's CopyRects replacement (DX8Wrapper::_Copy_DX8_Rects) asks for this before it reads a
+	// render target back: D3D9's CopyRects copied a target into a texture, and the emulation that
+	// works on every backend is a GPU read-back, a CPU copy and an upload.  A backend that can blit
+	// the rectangle on the GPU answers D3D_OK, and the wrapper then skips that round trip.  The
+	// default refuses, so a backend without the blit keeps the read-back it has today.
+	virtual RenderResult CopyRenderTargetRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
+		IDirect3DSurface9 *dest, const RenderRect *dest_rect)
+	{
+		(void)source; (void)source_rect; (void)dest; (void)dest_rect;
+		return D3DERR_NOTAVAILABLE;
+	}
 	virtual RenderResult CreateOffscreenPlainSurface(unsigned int width, unsigned int height, D3DFORMAT format, D3DPOOL pool,
 		IDirect3DSurface9 **surface, void **shared) = 0;
 	virtual RenderResult SetRenderTarget(RenderUInt32 index, IDirect3DSurface9 *surface) = 0;

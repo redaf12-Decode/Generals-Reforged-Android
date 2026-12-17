@@ -388,6 +388,7 @@ bool GlesDevice9::Update_Surface_Dimensions()
                 ++SurfaceGeneration;
                 ViewportApplied = false;
                 ReportedFrameTarget.clear();
+                ReportedFrameTargetKey.clear();
                 // Keep the target that holds the frame already drawn; the next Bind_Target
                 // releases it through BackTargetGeneration and makes one for the new surface.
         }
@@ -1190,6 +1191,7 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
         PresentProgramTried = false;
         PresentProgramRefusal.clear();
         ReportedFrameTarget.clear();
+        ReportedFrameTargetKey.clear();
         DrawableMissingReported = false;
         // The old context's drawable is gone with it; the new one must be read, not assumed.
         Invalidate_Surface_Dimensions("a re-created context");
@@ -1539,9 +1541,9 @@ void GlesDevice9::Clear_Fresh_Target_Depth()
 void GlesDevice9::Make_Default_Opaque()
 {
         GlesApi &api = Gl.Api();
-        GLint alphaBits = 0;
-        api.GetIntegerv(GL_ALPHA_BITS, &alphaBits);
-        if (alphaBits <= 0) {
+        // The config's alpha width is read once, when the context is made; asking GL for it here was a
+        // per-frame query for a value that cannot change while the context lives.
+        if (Gl.AlphaBits() <= 0) {
                 return;
         }
         // D3D9 presents colour only.  An RGBA default framebuffer otherwise hands the compositor the
@@ -1613,6 +1615,32 @@ void GlesDevice9::Report_Frame_Target()
         if (!Gl.Current() || Window == NULL) {
                 return;
         }
+        // The line reports what GL holds for the frame's target, but every value in it follows from
+        // state the device already keeps: the viewport and the scissor rectangle are applied from the
+        // fields below, and the channel widths belong to the config, fixed for the context's life.
+        // So the decision to look is made from cached state, and a frame that changed nothing pays one
+        // comparison instead of the seven glGetIntegerv round trips this used to issue every frame.
+        const char *keyTargetKind = !FrameBackTargetKnown ? "unbound"
+                : (FrameBackTarget != 0 ? "backbuffer_fbo" : "default");
+        char targetKey[512];
+        snprintf(targetKey, sizeof(targetKey),
+                "%u|%u|%ux%u|%ux%u|%ux%u|%u|%u|%u|%u|%s|%u|%s|%ux%u|%d,%d,%d,%d|%d,%d,%d,%d|"
+                "%d,%d,%d,%d|%u|%d,%d,%d,%d|%d,%d,%d,%d|%p",
+                Parameters.BackBufferWidth, Parameters.BackBufferHeight, WindowWidth, WindowHeight,
+                SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
+                SurfaceRotation, SurfaceRotationApplies ? 1u : 0u, SurfaceGeneration, keyTargetKind,
+                FrameBackTarget, Gl.FramebufferFormat(), TargetWidth, TargetHeight, TargetPlacement.X,
+                TargetPlacement.Y, TargetPlacement.Width, TargetPlacement.Height, (int)Viewport.X,
+                (int)Viewport.Y, (int)Viewport.Width, (int)Viewport.Height, (int)ScissorRect.x1,
+                (int)ScissorRect.y1, (int)ScissorRect.x2, (int)ScissorRect.y2,
+                (unsigned)RenderStates[D3DRS_SCISSORTESTENABLE], PresentSourceRect.X, PresentSourceRect.Y,
+                PresentSourceRect.Width, PresentSourceRect.Height, PresentDestinationRect.X,
+                PresentDestinationRect.Y, PresentDestinationRect.Width, PresentDestinationRect.Height,
+                (const void *)DepthStencil);
+        if (ReportedFrameTargetKey == targetKey) {
+                return;
+        }
+        ReportedFrameTargetKey = targetKey;
         GlesApi &api = Gl.Api();
         GLint glViewport[4] = { 0, 0, 0, 0 };
         GLint glScissor[4] = { 0, 0, 0, 0 };
@@ -1632,8 +1660,7 @@ void GlesDevice9::Report_Frame_Target()
                 depthHeight = depthDescription.Height;
                 depthFormat = (unsigned)depthDescription.Format;
         }
-        const char *targetKind = !FrameBackTargetKnown ? "unbound"
-                : (FrameBackTarget != 0 ? "backbuffer_fbo" : "default");
+        const char *targetKind = keyTargetKind;
         // The depth storage GL actually holds for the frame's target, from the registry that made it:
         // the target's size, which is not the D3D9 surface's size when the surface is larger (D3D9
         // allows that, GL does not).  "default" is the EGL framebuffer's own depth; "none" is a
@@ -3084,9 +3111,6 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
             const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
                     || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
             const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
-            const bool waterKey = program.Key.find("water") != std::string::npos
-                    || program.Key.find("river") != std::string::npos
-                    || program.Key.find("ocean") != std::string::npos;
             if (SunActive) {
                 ++ShadowDraws;
             } else if (terrainFvf) {
@@ -3247,12 +3271,19 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                     }
                 }
                 
-            } else if (waterKey) {
-                ++WaterDraws;
-            } else if (uiFvf) {
-                ++UiDraws;
             } else {
-                ++ModelDraws;
+                // The key is searched only for what is left: terrain and shadows are already
+                // classified, and three substring scans ran on the renderer's hottest path.
+                const bool waterKey = program.Key.find("water") != std::string::npos
+                        || program.Key.find("river") != std::string::npos
+                        || program.Key.find("ocean") != std::string::npos;
+                if (waterKey) {
+                    ++WaterDraws;
+                } else if (uiFvf) {
+                    ++UiDraws;
+                } else {
+                    ++ModelDraws;
+                }
             }
             
             // End terrain pass when we switch away from terrain FVF
@@ -3654,7 +3685,13 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         std::string sample;
         if (FrameSampleArmed) {
                 FrameSampleArmed = false;
-                Sample_Frame(presentTarget, sample);
+                // The sample is nine glReadPixels, each one a synchronisation with the GPU, taken to
+                // prove the first frame after a reset was not black.  It is a diagnostic, so it runs
+                // only when the diagnostics are asked for: a normal launch must not wait on the frame
+                // it has just drawn.
+                if (DiagnosticsEnabled) {
+                        Sample_Frame(presentTarget, sample);
+                }
         }
         if (presentTarget == 0) {
                 // The frame is the surface's size, but the last draw may still have been a render-to-
@@ -3906,6 +3943,7 @@ RenderResult GlesDevice9::Reset(D3DPRESENT_PARAMETERS *parameters)
         ++SurfaceGeneration;
         ViewportApplied = false;
         ReportedFrameTarget.clear();
+        ReportedFrameTargetKey.clear();
         ReportedSurfaceTuple.clear();
         BackBuffer = back;
         Posix_Bind(RenderTargets[0], BackBuffer);
@@ -4005,7 +4043,8 @@ bool GlesDevice9::Is_Gpu_Surface(IDirect3DSurface9 *surface) const
 }
 
 bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect,
-        IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter)
+        IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter,
+        bool destination_is_target)
 {
         GlesApi &api = Gl.Api();
         if (api.BlitFramebuffer == NULL || source == NULL || dest == NULL || Resources == NULL) {
@@ -4017,8 +4056,10 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
         // A destination nobody draws into is not a render target, and its CPU image is the copy the
         // engine reads: only a surface whose usage says render target has the same "the GPU owns it
         // until it is downloaded" contract the blit assumes.  The back buffer is the one GPU
-        // surface whose storage is not a texture in the resource registry.
-        if ((!Is_Gpu_Surface(dest) && dest != BackBuffer) || dest == DepthSurface) {
+        // surface whose storage is not a texture in the resource registry.  A CopyRects replacement
+        // has no such rule - D3D9 copied a target into any surface - so it passes false and the
+        // blit marks the texture uploaded instead.
+        if (dest == DepthSurface || (destination_is_target && !Is_Gpu_Surface(dest) && dest != BackBuffer)) {
                 return false;
         }
         PosixSurface9 *from = static_cast<PosixSurface9 *>(source);
@@ -4067,11 +4108,13 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
                         return false;
                 }
         } else {
-                const GLuint framebuffer = Resources->Framebuffer(source, DepthStencil, sourceWidth, sourceHeight, refusal);
-                if (framebuffer == 0) {
+                // A colour-only attachment of the source's texture, not the draw target's own
+                // framebuffer: the blit reads colour, and the target's framebuffer is keyed by the
+                // depth it was made with, which a copy made outside the pass need not still hold.
+                readFramebuffer = Resources->Blit_Target(source_image, Gles_Owner_Of(from), refusal);
+                if (readFramebuffer == 0) {
                         return false;
                 }
-                readFramebuffer = framebuffer;
         }
         GLuint drawFramebuffer = 0;
         if (dest == BackBuffer) {
@@ -4130,6 +4173,23 @@ RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRec
                 }
         }
         return PosixDevice9::StretchRect(source, source_rect, dest, dest_rect, filter);
+}
+
+RenderResult GlesDevice9::CopyRenderTargetRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
+        IDirect3DSurface9 *dest, const RenderRect *dest_rect)
+{
+        // The engine's CopyRects replacement asks for this before it downloads a render target: a
+        // projected shadow renders its silhouette into a 512x512 target and copies it into a texture
+        // every time the light moves.  Read back, that is a blocking glReadPixels of the whole
+        // target, a CPU copy and an upload per shadow per update - the frame's largest stall and the
+        // reason a lit map crawls.  The blit is the same picture without leaving the GPU.
+        if (!Is_Gpu_Surface(source)) {
+                return D3DERR_NOTAVAILABLE;
+        }
+        if (!Blit_To_Target(source, source_rect, dest, dest_rect, D3DTEXF_NONE, false)) {
+                return D3DERR_NOTAVAILABLE;
+        }
+        return D3D_OK;
 }
 
 RenderResult GlesDevice9::UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
