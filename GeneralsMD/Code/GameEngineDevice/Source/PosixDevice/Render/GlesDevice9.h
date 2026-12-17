@@ -107,9 +107,8 @@ public:
         /// class's CPU blit is only correct after a download.  Textures are already current.
         RenderResult StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter) override;
-        /// The same blit, for a destination the engine never draws into (a shadow texture): D3D9's
-        /// CopyRects could copy a render target into any surface, and doing it here keeps the
-        /// shadow pass off the CPU read-back path.
+        /// GPU blit of a render target into another surface, without leaving the GPU.  Used by the
+        /// engine's CopyRects replacement for projected shadows.
         RenderResult CopyRenderTargetRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect) override;
         RenderResult UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
@@ -360,6 +359,9 @@ private:
         GlesRect PresentDestinationRect;
         /// The last drawable/SDL/EGL tuple reported, so a mismatch is logged once per change.
         std::string ReportedSurfaceTuple;
+        /// The cached-state key the frame-target line was last read for: the GL queries behind it
+        /// run only when the key changes, never once per frame.
+        std::string ReportedFrameTargetKey;
         /// The presentation program for a rotated offscreen target.  Built lazily; zero means it
         /// has not been built or the driver refused it.
         GLuint PresentProgram;
@@ -519,9 +521,6 @@ private:
         unsigned Resets;
         /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
         std::string ReportedFrameTarget;
-        /// The cached-state key that combination was read for: the GL queries behind the line only run
-        /// when it changes, never once per frame.
-        std::string ReportedFrameTargetKey;
         /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
         bool DiagnosticsEnabled;
         unsigned DiagnosticInterval;

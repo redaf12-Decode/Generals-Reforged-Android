@@ -81,11 +81,11 @@ direct = back.find("Release_Back_Target();")
 if rotated < 0 or direct < 0 or rotated > direct:
     print("FAIL the rotation test must come before the direct-path return in Back_Target")
     sys.exit(1)
-if "else if (!force_offscreen && backIsRGBA8 && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable" not in back[rotated:direct]:
+if "else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth" not in back[rotated:direct]:
     print("FAIL the direct path must be the else-branch of the rotation test")
     sys.exit(1)
-if "Gles_Direct_Frame_Usable(backWidth, backHeight, drawableWidth, drawableHeight" not in back[rotated:direct]:
-    print("FAIL the direct path must check Gles_Direct_Frame_Usable")
+if "Gl.DefaultFramebufferRGBA8() && defaultDepthUsable" not in back[rotated:direct]:
+    print("FAIL the direct path must check default framebuffer RGBA8 and depth")
     sys.exit(1)
 
 # The game stays a landscape game, and a rotation must not recreate the activity.

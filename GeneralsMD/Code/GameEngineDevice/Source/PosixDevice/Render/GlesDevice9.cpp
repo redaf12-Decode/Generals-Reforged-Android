@@ -197,6 +197,7 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         PresentSourceRect(),
         PresentDestinationRect(),
         ReportedSurfaceTuple(),
+        ReportedFrameTargetKey(),
         PresentProgram(0),
         PresentSampler(-1),
         PresentUvX(-1),
@@ -1158,13 +1159,11 @@ bool GlesDevice9::Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsSten
         if (depth->GetDesc(&description) != D3D_OK) {
                 return false;
         }
-        // The default framebuffer's depth storage has the EGL drawable's geometry.  A rotated
-        // target cannot use it, and neither can a frame the drawable is too small for: the
-        // back-buffer FBO must then own both colour and depth at the logical size.  A drawable
-        // that is merely smaller than the frame is the direct path, and its depth is the same
-        // drawable-sized storage the colour uses (Gles_Direct_Frame_Usable).
-        if (!Gles_Direct_Frame_Usable(Parameters.BackBufferWidth, Parameters.BackBufferHeight,
-                DrawableWidth, DrawableHeight, SurfaceRotation)) {
+        // The default framebuffer's depth storage has the EGL drawable's geometry.  A D3D depth
+        // surface of another size, or a rotated target, cannot be that storage: the back-buffer
+        // FBO must own both colour and depth at the logical size.
+        if (SurfaceRotation != 0 || DrawableWidth != Parameters.BackBufferWidth
+                || DrawableHeight != Parameters.BackBufferHeight) {
                 return false;
         }
         unsigned requiredDepth = 0;
@@ -1238,12 +1237,21 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         }
         bool defaultNeedsStencil = false;
         const bool defaultDepthUsable = Default_Depth_Usable(depth, defaultNeedsStencil);
+        // A rotated surface always uses the offscreen target.  A viewport rectangle can move and
+        // resize NDC content, but it cannot rotate it; the earlier "rotated viewport" direct path
+        // therefore rendered an unrotated image into a swapped rectangle.  The FBO holds the
+        // logical frame and Present composes it with the UV rotation.
+        //
+        // The rotation test comes first because the comparison below is in canvas space, and a
+        // 90/270 turn makes the canvas the logical size even when the physical drawable is
+        // swapped: a portrait drawable of this landscape frame (a foldable whose system ignored
+        // the landscape lock, an Android 12L+ large screen) would otherwise take the direct path
+        // and present the frame unrotated, which is the wrong-orientation picture.
         if (SurfaceRotation != 0) {
                 fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
                         "will rotate the FBO\n");
-        } else if (!force_offscreen && backIsRGBA8 && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable
-                && Gles_Direct_Frame_Usable(backWidth, backHeight, drawableWidth, drawableHeight,
-                        SurfaceRotation)) {
+        } else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth
+                && drawableHeight == backHeight && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
                 Release_Back_Target();
                 return 0;
         }
@@ -1487,8 +1495,9 @@ void GlesDevice9::Clear_Fresh_Target_Depth()
 void GlesDevice9::Make_Default_Opaque()
 {
         GlesApi &api = Gl.Api();
-        Refresh_Buffer_Bits();
-        if (CacheAlphaBits <= 0) {
+        // The config's alpha width is read once, when the context is made; asking GL for it here was a
+        // per-frame query for a value that cannot change while the context lives.
+        if (Gl.AlphaBits() <= 0) {
                 return;
         }
         // D3D9 presents colour only.  An RGBA default framebuffer otherwise hands the compositor the
@@ -1603,15 +1612,15 @@ void GlesDevice9::Report_Frame_Target()
         GlesApi &api = Gl.Api();
         GLint glViewport[4] = { 0, 0, 0, 0 };
         GLint glScissor[4] = { 0, 0, 0, 0 };
+        GLint redBits = 0, greenBits = 0, blueBits = 0, alphaBits = 0;
         GLint scissorEnabled = 0;
-        // The channel widths are context properties cached per surface generation (see
-        // Refresh_Buffer_Bits); only the per-frame viewport/scissor are read from the driver.
-        Refresh_Buffer_Bits();
-        const GLint redBits = CacheRedBits, greenBits = CacheGreenBits;
-        const GLint blueBits = CacheBlueBits, alphaBits = CacheAlphaBits;
         api.GetIntegerv(GL_VIEWPORT, glViewport);
         api.GetIntegerv(GL_SCISSOR_BOX, glScissor);
         api.GetIntegerv(GL_SCISSOR_TEST, &scissorEnabled);
+        api.GetIntegerv(GL_RED_BITS, &redBits);
+        api.GetIntegerv(GL_GREEN_BITS, &greenBits);
+        api.GetIntegerv(GL_BLUE_BITS, &blueBits);
+        api.GetIntegerv(GL_ALPHA_BITS, &alphaBits);
         D3DSURFACE_DESC depthDescription = {};
         unsigned depthWidth = 0, depthHeight = 0, depthFormat = 0;
         if (DepthStencil != NULL && DepthStencil->GetDesc(&depthDescription) == D3D_OK) {
@@ -1636,25 +1645,6 @@ void GlesDevice9::Report_Frame_Target()
         }
         const unsigned rotationApplies = SurfaceRotationApplies ? 1u : 0u;
         const unsigned defaultRgba8 = Gl.DefaultFramebufferRGBA8() ? 1u : 0u;
-        char signature[1024];
-        snprintf(signature, sizeof(signature),
-                "%ux%u|%ux%u|%ux%u|%ux%u|%u|%u|%u|%u|%s|%u|%s|%ux%u|%d,%d,%d,%d|%d,%d,%d,%d|"
-                "%d,%d,%d,%d|%ux%u/0x%x|%s|%u|%d/%d/%d/%d|%d,%d,%d,%d|%d,%d,%d,%d",
-                Parameters.BackBufferWidth, Parameters.BackBufferHeight, WindowWidth, WindowHeight,
-                SdlDrawableWidth, SdlDrawableHeight, DrawableWidth, DrawableHeight, DisplayRotation,
-                SurfaceRotation, rotationApplies, SurfaceGeneration, targetKind, FrameBackTarget,
-                Gl.FramebufferFormat(), TargetWidth, TargetHeight, TargetPlacement.X, TargetPlacement.Y,
-                TargetPlacement.Width, TargetPlacement.Height, (int)Viewport.X, (int)Viewport.Y,
-                (int)Viewport.Width, (int)Viewport.Height, glViewport[0], glViewport[1], glViewport[2],
-                glViewport[3], depthWidth, depthHeight, depthFormat, depthStorage, defaultRgba8, redBits,
-                greenBits, blueBits, alphaBits, PresentSourceRect.X, PresentSourceRect.Y,
-                PresentSourceRect.Width, PresentSourceRect.Height, PresentDestinationRect.X,
-                PresentDestinationRect.Y, PresentDestinationRect.Width, PresentDestinationRect.Height);
-        const std::string current(signature);
-        if (current == ReportedFrameTarget) {
-                return;
-        }
-        ReportedFrameTarget = current;
         // These are deliberately different names for different spaces.  window_points is SDL's
         // window space; sdl_drawable is SDL's cached pixel value; egl_drawable is the actual draw
         // surface; logical is the D3D9 back buffer; target is the actual FBO/default framebuffer.
@@ -1712,8 +1702,8 @@ void GlesDevice9::Report_Frame_Target()
         }
         if (DrawableWidth != Parameters.BackBufferWidth
                 || DrawableHeight != Parameters.BackBufferHeight) {
-                fprintf(stderr, "GlesDevice9: logical back buffer and EGL drawable differ; the frame is drawn across "
-                        "the whole drawable, %ux%u -> %ux%u (target=%s)\n", Parameters.BackBufferWidth,
+                fprintf(stderr, "GlesDevice9: logical back buffer and EGL drawable differ; the target is scaled/letterboxed "
+                        "%ux%u -> %ux%u (target=%s)\n", Parameters.BackBufferWidth,
                         Parameters.BackBufferHeight, DrawableWidth, DrawableHeight, targetKind);
         }
 }
@@ -3063,19 +3053,23 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
                 || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
         const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
-        const bool waterKey = program.Key.find("water") != std::string::npos
-                || program.Key.find("river") != std::string::npos
-                || program.Key.find("ocean") != std::string::npos;
         if (SunActive) {
                 ++ShadowDraws;
         } else if (terrainFvf) {
                 ++TerrainDraws;
-        } else if (waterKey) {
-                ++WaterDraws;
-        } else if (uiFvf) {
-                ++UiDraws;
         } else {
-                ++ModelDraws;
+                // The key is searched only for what is left: terrain and shadows are already
+                // classified, and three substring scans ran on the renderer's hottest path.
+                const bool waterKey = program.Key.find("water") != std::string::npos
+                        || program.Key.find("river") != std::string::npos
+                        || program.Key.find("ocean") != std::string::npos;
+                if (waterKey) {
+                        ++WaterDraws;
+                } else if (uiFvf) {
+                        ++UiDraws;
+                } else {
+                        ++ModelDraws;
+                }
         }
         
         Milestones.Submitted();
@@ -3918,7 +3912,7 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
 RenderResult GlesDevice9::StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
         IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter)
 {
-        if (Blit_To_Target(source, source_rect, dest, dest_rect, filter)) {
+        if (Blit_To_Target(source, source_rect, dest, dest_rect, filter, true)) {
                 return D3D_OK;
         }
         if (dest == BackBuffer) {
