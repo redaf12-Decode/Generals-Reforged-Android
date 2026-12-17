@@ -3427,14 +3427,14 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 Sample_Frame(presentTarget, sample);
         }
         if (presentTarget == 0) {
-                // The frame is the surface's size, but the last draw may still have been a render-to-
-                // texture pass.  Present always hands over the default framebuffer.
+                // The last draw may still have been a render-to-texture pass, but Present always
+                // hands over the default framebuffer, which holds the drawable - not necessarily
+                // the frame's own size (the frame is drawn across it).
                 State.BindFramebuffer(0);
                 PresentSourceRect = GlesRect(0, 0, (int)FrameWidth, (int)FrameHeight);
                 PresentDestinationRect = Target_Rect_To_GL(TargetPlacement);
-                // D3D9 Clear is confined to the logical viewport.  On a rotated or otherwise fitted
-                // direct path, the area outside that viewport is outside the engine's target and
-                // would otherwise keep the previous frame.
+                // D3D9 Clear is confined to the logical viewport.  The placement fills an unrotated
+                // drawable, so this is a no-op there; a rotated or odd-sized one still needs it.
                 Clear_Default_Bars();
         }
         if (presentTarget != 0 && SurfaceRotation != 0) {
