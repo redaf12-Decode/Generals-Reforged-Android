@@ -249,6 +249,24 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         LastProgramCompileMs(0.0),
         LastProgramLinkMs(0.0),
         FrameCpuStart(0.0),
+        LastSwapEnd(0.0),
+        SessionDrawMs(0.0),
+        SessionTextureMs(0.0),
+        SessionProgramMs(0.0),
+        SessionConstantMs(0.0),
+        SessionLogicMs(0.0),
+        FrameDrawMs(0.0),
+        FrameProgramMs(0.0),
+        FrameConstantMs(0.0),
+        FrameTextureMs(0.0),
+        FrameWorstDrawMs(0.0),
+        FrameWorstDrawFvf(0),
+        FrameWorstDrawPrims(0),
+        FrameWorstDrawVerts(0),
+        FrameDraws(0),
+        LastTexturesUploaded(0),
+        SlowFrames(0),
+        SlowFrameReports(0),
         UpVertexBuffer(0),
         UpVertexCapacity(0),
         WhiteTexture(0),
@@ -608,6 +626,12 @@ GlesDevice9::~GlesDevice9()
                 fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
                         " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
                         CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
+                // Of that cpu span, how much was the GLES draw path itself and how much the engine
+                // between draws; plus the frames past 100 ms swap-to-swap and the time before render.
+                fprintf(stderr, "GlesDevice9: GLES session split gles_draw=%.1f ms (textures=%.1f program=%.1f "
+                        "state_constants=%.1f) engine_render=%.1f ms logic=%.1f ms slow_frames=%u\n",
+                        SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs,
+                        CpuMillisecondsTotal - SessionDrawMs, SessionLogicMs, SlowFrames);
                 // The blocking readback: GetRenderTargetData and the default-target read call
                 // glReadPixels, which stalls the GPU.  The count and the CPU span are what the
                 // frame-time spikes can be checked against; this is not GPU time.
@@ -791,6 +815,51 @@ void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms
         if (device != NULL) {
                 device->Profiler.Note_Program_Build(key, generate_ms, translate_ms, compile_ms, link_ms);
         }
+}
+
+// Always on, bounded: a frame whose swap-to-swap wall time passes the threshold is described in
+// one line that splits its time between the engine before rendering ("logic": previous swap to the
+// frame's first device work), the render span outside the GLES draw path ("engine_render": W3D's
+// own CPU work between draws, locks, CPU-side vertex/shadow builds), and the GLES draw path itself
+// with its program, state/constant and texture shares.  This is what tells a GLES cost from an
+// engine cost on the device, without ZH_GLES_PROFILE.
+void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end)
+{
+        const double wall = LastSwapEnd > 0.0 ? (swap_end - LastSwapEnd) * 1000.0 : 0.0;
+        const double logic = wall - cpu_ms - swap_ms;
+        const unsigned uploaded = Resources != NULL ? Resources->Textures_Uploaded() : 0;
+        const unsigned textureUploads = uploaded - LastTexturesUploaded;
+        LastTexturesUploaded = uploaded;
+        const double kThreshold = 100.0;
+        if (PresentCount > 2 && wall >= kThreshold) {
+                ++SlowFrames;
+                if (SlowFrameReports < 120) {
+                        ++SlowFrameReports;
+                        const GlesFrameStats &work = FrameWork;
+                        Gles_Log("[GLES-SLOW-FRAME] frame=%u wall=%.1f logic=%.1f render=%.1f swap=%.1f "
+                                "gles_draw=%.1f (program=%.1f state_constants=%.1f textures=%.1f other=%.1f) "
+                                "engine_render=%.1f draws=%u worst_draw=%.2fms type=0x%x prims=%u verts=%u "
+                                "tex_uploads=%u tex_bytes=%u buf_uploads=%u buf_bytes=%u uniform_uploads=%u "
+                                "shader_builds=%u shader_ms=%.1f target_switches=%u\n",
+                                PresentCount, wall, logic, cpu_ms, swap_ms, FrameDrawMs, FrameProgramMs,
+                                FrameConstantMs, FrameTextureMs,
+                                FrameDrawMs - FrameProgramMs - FrameConstantMs - FrameTextureMs,
+                                cpu_ms - FrameDrawMs, FrameDraws, FrameWorstDrawMs, FrameWorstDrawFvf,
+                                FrameWorstDrawPrims, FrameWorstDrawVerts, textureUploads, work.TextureBytes,
+                                work.BufferUploads, work.BufferBytes, work.UniformUploads, work.ShaderCompiles,
+                                work.ShaderCompilationMs + work.ShaderLinkingMs, work.TargetSwitches);
+                }
+        }
+        SessionDrawMs += FrameDrawMs;
+        SessionTextureMs += FrameTextureMs;
+        SessionProgramMs += FrameProgramMs;
+        SessionConstantMs += FrameConstantMs;
+        if (LastSwapEnd > 0.0 && logic > 0.0) {
+                SessionLogicMs += logic;
+        }
+        LastSwapEnd = swap_end;
+        FrameDrawMs = FrameProgramMs = FrameConstantMs = FrameTextureMs = FrameWorstDrawMs = 0.0;
+        FrameWorstDrawFvf = FrameWorstDrawPrims = FrameWorstDrawVerts = FrameDraws = 0;
 }
 
 void GlesDevice9::Collect_Counters()
@@ -2542,6 +2611,24 @@ bool GlesDevice9::Sample_Frame(GLuint target, std::string &text)
 
 RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 {
+        // Times the whole GLES draw path so a slow frame can say whether the cost is here or in
+        // the engine around it.  Two clock reads per draw.
+        const double start = now_seconds();
+        const RenderResult result = Gpu_Draw_Body(call);
+        const double ms = (now_seconds() - start) * 1000.0;
+        FrameDrawMs += ms;
+        ++FrameDraws;
+        if (ms > FrameWorstDrawMs) {
+                FrameWorstDrawMs = ms;
+                FrameWorstDrawFvf = (unsigned)call.Type | (call.Indexed ? 0x100u : 0u);
+                FrameWorstDrawVerts = call.VertexCount;
+                FrameWorstDrawPrims = (unsigned)call.PrimitiveCount;
+        }
+        return result;
+}
+
+RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
+{
         if (!FrameReady) {
                 return D3DERR_DEVICELOST;
         }
@@ -2678,8 +2765,10 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         const bool engineVertex = vertexEngine != ENGINE_SHADER_NONE;
         const bool enginePixel = pixelEngine != ENGINE_SHADER_NONE;
 
+        const double programStart = now_seconds();
         const GlesProgram &program = Shaders->Program(engineVertex ? vertexEngine : -1, vertex,
                 enginePixel ? pixelEngine : -1, combiner);
+        FrameProgramMs += (now_seconds() - programStart) * 1000.0;
         if (program.Program == 0) {
                 GlesShaderStatus status = Gles_Shader_Status(program.RefusalPhase, engineVertex, enginePixel);
                 if (!Gles_Shader_Status_Is_Failure(status)) {
@@ -2763,6 +2852,7 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 }
                 SamplerProgram = program.Program;
         }
+        const double constantStart = now_seconds();
         Apply_State();
         // One check per bind stage, so a refusal names the stage that raised the error rather than
         // the three that ran before it.  Each check stops paying for itself after the first frames
@@ -2780,7 +2870,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 Refuse("the GL constant bind: " + gpuRefusal);
                 return D3DERR_NOTAVAILABLE;
         }
-        if (!Bind_Textures(program, refusal)) {
+        const double textureStart = now_seconds();
+        FrameConstantMs += (textureStart - constantStart) * 1000.0;
+        const bool texturesBound = Bind_Textures(program, refusal);
+        FrameTextureMs += (now_seconds() - textureStart) * 1000.0;
+        if (!texturesBound) {
                 Refuse("the texture: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
@@ -3715,6 +3809,7 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         // the cumulative ones the summary reads, so a summary written first would say "0 frames, 0
         // draws" about the very frame it was called for.
         Profiler.End_Frame(cpuMilliseconds, swapMilliseconds, swapEnd);
+        Report_Slow_Frame(cpuMilliseconds, swapMilliseconds, swapEnd);
         if (firstSwap && Profiler.Enabled()) {
                 char summary[512];
                 Profiler.Write_Cold_Start(summary, sizeof(summary), (swapEnd - SessionStart) * 1000.0);

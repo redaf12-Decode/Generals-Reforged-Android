@@ -467,6 +467,24 @@ private:
         double LastProgramCompileMs;
         double LastProgramLinkMs;
         double FrameCpuStart;   ///< seconds, at the frame's first state work
+        // Slow-frame breakdown, always on: where a long frame's wall time went (inside the GLES
+        // draw path versus the engine around it).  Reported only for frames over the threshold.
+        RenderResult Gpu_Draw_Body(const DrawCall &call);
+        void Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end);
+        double LastSwapEnd;         ///< seconds, when the previous swap returned
+        double SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs, SessionLogicMs;
+        double FrameDrawMs;         ///< ms inside Gpu_Draw this frame
+        double FrameProgramMs;      ///< ms of that in program lookup/build
+        double FrameConstantMs;     ///< ms of that in state apply + constant upload
+        double FrameTextureMs;      ///< ms of that in texture bind/upload
+        double FrameWorstDrawMs;    ///< the slowest single draw this frame
+        unsigned FrameWorstDrawFvf;
+        unsigned FrameWorstDrawPrims;
+        unsigned FrameWorstDrawVerts;
+        unsigned FrameDraws;
+        unsigned LastTexturesUploaded;
+        unsigned SlowFrames;
+        unsigned SlowFrameReports;
         struct GlesFrameStats FrameWork;
 
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
