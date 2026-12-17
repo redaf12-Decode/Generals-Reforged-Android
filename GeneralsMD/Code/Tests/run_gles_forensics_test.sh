@@ -47,17 +47,11 @@ device = read("PosixDevice", "Render", "GlesDevice9.cpp")
 require(device, "GLES session readbacks=", "the session summary reports the blocking readback")
 require(device, "ReadbackMaxMilliseconds", "the readback keeps its maximum")
 
-# The trace terrain block must never bind a framebuffer behind GlesState's back: State caches
-# the binding and Bind_Target trusts it, so a direct api.BindFramebuffer(0) there left GL on
-# the default framebuffer while the cache believed the backbuffer was bound -- terrain drawn
-# offscreen and presented black.
-require(device, "State.BindFramebuffer(FrameBackTarget);\n                        GLenum status",
-        "the trace FBO check goes through State and leaves the binding as found")
-if "api.BindFramebuffer(GL_FRAMEBUFFER, 0)" in device:
-    print("FAIL trace terrain block binds framebuffer 0 directly, desyncing GlesState's cache")
-    sys.exit(2)
-require(device, "if (GlesTrace_IsActive())\n                    for (unsigned stage = 0; stage < 4; ++stage)",
-        "the trace texture walk (which uploads/binds) is gated on the trace being active")
+# The trace system was removed (RAW 12).  The former trace terrain block was guarded on
+# GlesTrace_IsActive() and went through State.BindFramebuffer to keep the cache honest.
+# With the trace system gone, there is no per-draw trace code to check.  The forensics
+# source guards now cover the remaining diagnostics: shadow, classic shadows, terrain tile
+# counter, and readback session totals.
 
 print("OK forensics source guards passed")
 PY
