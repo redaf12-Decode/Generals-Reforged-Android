@@ -26,6 +26,7 @@
 #include <glslang/Public/resource_limits_c.h>
 #include <spirv_cross_c.h>
 
+#include <stdio.h>
 #include <string.h>
 
 #include <mutex>
@@ -303,6 +304,33 @@ bool SDL3_Translate_SPIRV_To_GLSL_ES(const std::vector<unsigned char> & spirv, b
         // Separate images and samplers are combined into sampler2D uniforms, which is what GLES
         // binds.
         spvc_compiler_build_combined_image_samplers(compiler);
+        // The C API leaves each combined sampler it just made unnamed, so SPIRV-Cross writes it as
+        // "_<id>" (the terrain program's two samplers came out as _129 and _131).  The device binds
+        // a sampler to its stage by the number its name ends in, and "_129" names no stage: every
+        // engine pixel program then read unit 0 for all of its stages, which on the device is the
+        // black, unbound unit or whatever the previous draw left there - the black, smeared ground.
+        // Name them as the spirv-cross tool does (SPIRV_Cross_Combined<Image><Sampler>); the host
+        // shader tests run that tool, which is why they passed while the device drew black.
+        const spvc_combined_image_sampler * combined = nullptr;
+        size_t combined_count = 0;
+        if (spvc_compiler_get_combined_image_samplers(compiler, &combined, &combined_count) == SPVC_SUCCESS) {
+                for (size_t index = 0; index < combined_count; ++index) {
+                        const char * image = spvc_compiler_get_name(compiler, combined[index].image_id);
+                        const char * sampler = spvc_compiler_get_name(compiler, combined[index].sampler_id);
+                        std::string name = "SPIRV_Cross_Combined";
+                        if (image != nullptr && image[0] != '\0') {
+                                name += image;
+                                name += sampler != nullptr ? sampler : "";
+                        } else {
+                                // A stripped image name: the register it was declared at is the stage.
+                                char stage[32];
+                                snprintf(stage, sizeof(stage), "Texture%u", spvc_compiler_get_decoration(compiler,
+                                        combined[index].image_id, SpvDecorationBinding));
+                                name += stage;
+                        }
+                        spvc_compiler_set_name(compiler, combined[index].combined_id, name.c_str());
+                }
+        }
         const char * source = nullptr;
         if (spvc_compiler_compile(compiler, &source) != SPVC_SUCCESS || source == nullptr) {
                 log = spvc_last_error(context);

@@ -1763,6 +1763,16 @@ if(ZH_PLATFORM_POSIX)
     if(ZH_PLATFORM_ANDROID)
       # Direct GLES/EGL are the platform's own; no Vulkan loader, no DXVK, no libvulkan.so.
       target_link_libraries(gles_backend PUBLIC GLESv3 EGL android log)
+    else()
+      # The terrain draw through the real GLES device on the host's GLES driver (Mesa in CI),
+      # read back as pixels: the check that goes red on a black ground.  Skips (77) without GLES.
+      add_executable(gles_terrain_draw_selfcheck ${CMAKE_CURRENT_SOURCE_DIR}/Tests/gles_terrain_draw_test.cpp)
+      set_target_properties(gles_terrain_draw_selfcheck PROPERTIES CXX_STANDARD 17)
+      target_include_directories(gles_terrain_draw_selfcheck PRIVATE ${ZH_POSIX_RENDER_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/Libraries/Include ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include)
+      target_link_libraries(gles_terrain_draw_selfcheck PRIVATE gles_backend)
+      add_test(NAME gles_terrain_draw_selfcheck COMMAND gles_terrain_draw_selfcheck)
+      set_tests_properties(gles_terrain_draw_selfcheck PROPERTIES SKIP_RETURN_CODE 77)
     endif()
   endif()
 

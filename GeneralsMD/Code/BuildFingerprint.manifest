@@ -5205,6 +5205,7 @@ Tests/gles_stage_bindings_test.cpp
 Tests/gles_state_test.cpp
 Tests/gles_surface_cache_test.cpp
 Tests/gles_surface_test.cpp
+Tests/gles_terrain_draw_test.cpp
 Tests/gles_terrain_render_test.cpp
 Tests/gles_texcoord_test.cpp
 Tests/gles_texture_levels_test.cpp
