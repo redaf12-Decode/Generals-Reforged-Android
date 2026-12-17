@@ -97,7 +97,8 @@ Unchanged by RAW 04 except that the evidence is cheaper to collect:
 * the loading screen is the engine's own `LoadScreen`, drawn through the same 2D path as every other
   rectangle, so its appearance follows from the 2D cases the probe verifies;
 * `FIRST_FRAME_PRESENTED` is written by the GLES device after `SDL_GL_SwapWindow` returns, with a
-  once-per-context sample of nine 32×32 blocks saying how much of the frame was not black;
+  once-per-context sample of nine 32×32 blocks saying how much of the frame was not black (a
+  diagnostic, taken only with `ZH_GLES_DIAGNOSTICS`, because each block is a GPU synchronisation);
 * `RUNNING` names the frames the device accepted, and the launcher's journal no longer treats
   `RUNNING` as a presented frame.
 

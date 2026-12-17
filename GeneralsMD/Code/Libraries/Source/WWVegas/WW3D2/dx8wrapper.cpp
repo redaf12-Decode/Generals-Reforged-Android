@@ -256,15 +256,44 @@ void DX8Wrapper::_Copy_DX8_Rects(
 	// shadow is one of these copies (a rendered silhouette read into the texture the projector
 	// multiplies the ground by), so without the read-back the shadow was black and the ground under it
 	// with it.  W3DSmudge and StretchRect read back for the same reason; Windows keeps D3DX's own.
+	//
+	// The read-back is the frame's worst stall: a shadow re-renders whenever the light moves, and each
+	// one downloaded the whole target, copied it on the CPU and uploaded it again.  A backend that can
+	// blit the rectangle on the GPU answers CopyRenderTargetRect and none of that happens; a backend
+	// that cannot keeps the download below.
 #if !defined(_WIN32)
-	if (via_d3dx && (source_desc.Usage & D3DUSAGE_RENDERTARGET) != 0 && D3DDevice != NULL) {
-		static bool said = false;
-		if (!said) {
-			said = true;
-			fprintf(stderr, "[GX-COPY] a render target source is read back before D3DX copies it "
-				"(%ux%u)\n", source_desc.Width, source_desc.Height);
+	if ((source_desc.Usage & D3DUSAGE_RENDERTARGET) != 0 && D3DDevice != NULL) {
+		const UINT gpu_count = cRects == 0 ? 1 : cRects;
+		bool copied_on_gpu = true;
+		for (UINT gpu_index = 0; gpu_index < gpu_count && copied_on_gpu; ++gpu_index) {
+			RenderRect gpu_source;
+			gpu_source.left = pSourceRectsArray != NULL ? pSourceRectsArray[gpu_index].left : 0;
+			gpu_source.top = pSourceRectsArray != NULL ? pSourceRectsArray[gpu_index].top : 0;
+			gpu_source.right = pSourceRectsArray != NULL ? pSourceRectsArray[gpu_index].right : (int)source_desc.Width;
+			gpu_source.bottom = pSourceRectsArray != NULL ? pSourceRectsArray[gpu_index].bottom : (int)source_desc.Height;
+			const int gpu_x = pDestPointsArray != NULL ? pDestPointsArray[gpu_index].x : 0;
+			const int gpu_y = pDestPointsArray != NULL ? pDestPointsArray[gpu_index].y : 0;
+			RenderRect gpu_dest;
+			gpu_dest.left = gpu_x;
+			gpu_dest.top = gpu_y;
+			gpu_dest.right = gpu_x + (gpu_source.right - gpu_source.left);
+			gpu_dest.bottom = gpu_y + (gpu_source.bottom - gpu_source.top);
+			copied_on_gpu = Render_Succeeded(D3DDevice->CopyRenderTargetRect(pSourceSurface, &gpu_source,
+				pDestinationSurface, &gpu_dest));
 		}
-		D3DDevice->GetRenderTargetData(pSourceSurface, pSourceSurface);
+		if (copied_on_gpu) {
+			return;
+		}
+		// Only the D3DX route needs the CPU image; the branches below reach the GPU themselves.
+		if (via_d3dx) {
+			static bool said = false;
+			if (!said) {
+				said = true;
+				fprintf(stderr, "[GX-COPY] a render target source is read back before D3DX copies it "
+					"(%ux%u)\n", source_desc.Width, source_desc.Height);
+			}
+			D3DDevice->GetRenderTargetData(pSourceSurface, pSourceSurface);
+		}
 	}
 #endif
 

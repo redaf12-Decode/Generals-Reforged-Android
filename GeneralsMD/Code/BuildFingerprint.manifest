@@ -5235,6 +5235,7 @@ Tests/run_gles_draw_path_cost_test.sh
 Tests/run_gles_effect_fallbacks_test.sh
 Tests/run_gles_engine_shader_test.sh
 Tests/run_gles_forensics_test.sh
+Tests/run_gles_frame_cost_test.sh
 Tests/run_gles_integration_test.sh
 Tests/run_gles_milestones_test.sh
 Tests/run_gles_orientation_test.sh

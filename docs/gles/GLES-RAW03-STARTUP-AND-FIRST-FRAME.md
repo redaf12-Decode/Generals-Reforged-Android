@@ -93,7 +93,9 @@ run indefinitely with the launcher never learning that a frame had been presente
 `GlesDevice9::Sample_Frame()` reads nine 32x32 blocks (corners, edges, centre) of the frame that is
 about to be swapped and reports how many of those 9216 pixels are not black. It runs once per
 context — armed by `Reset`, disarmed by the present that follows — never per frame, and it uses no
-`glFinish`: the read-back synchronises by itself.
+`glFinish`: the read-back synchronises by itself. Those nine `glReadPixels` are nine synchronisations
+with the GPU, so the sample is a diagnostic and runs only when `ZH_GLES_DIAGNOSTICS` is set; a
+normal launch does not wait for the frame it has just drawn.
 
 Its result is part of the `FIRST_PRESENT_RETURNED` line, so one log line answers both questions:
 

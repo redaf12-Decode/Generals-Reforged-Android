@@ -109,6 +109,11 @@ public:
         /// class's CPU blit is only correct after a download.  Textures are already current.
         RenderResult StretchRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter) override;
+        /// The same blit, for a destination the engine never draws into (a shadow texture): D3D9's
+        /// CopyRects could copy a render target into any surface, and doing it here keeps the
+        /// shadow pass off the CPU read-back path.
+        RenderResult CopyRenderTargetRect(IDirect3DSurface9 *source, const RenderRect *source_rect,
+                IDirect3DSurface9 *dest, const RenderRect *dest_rect) override;
         RenderResult UpdateSurface(IDirect3DSurface9 *source, const RenderRect *source_rect,
                 IDirect3DSurface9 *dest, const RenderPoint *dest_point) override;
         RenderResult GetFrontBufferData(unsigned int swap_chain, IDirect3DSurface9 *dest) override;
@@ -156,8 +161,10 @@ private:
         bool Is_Gpu_Surface(IDirect3DSurface9 *surface) const;
         /// A render-target copy kept on the GPU with glBlitFramebuffer.  False when the source, the
         /// destination or the driver cannot do it, in which case the caller takes the CPU path.
+        /// `destination_is_target` is D3D9's StretchRect rule (the destination must be something the
+        /// device draws into); a CopyRects replacement has no such rule, so it passes false.
         bool Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *source_rect, IDirect3DSurface9 *dest,
-                const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter);
+                const RenderRect *dest_rect, D3DTEXTUREFILTERTYPE filter, bool destination_is_target = true);
         /// Queries SDL for the window's point size, the surface's drawable pixels and the display
         /// orientation associated with this window, and stores them.  Called at frame start and
         /// after any surface event.  Returns false when the surface has no size yet.
@@ -525,6 +532,9 @@ private:
         unsigned Resets;
         /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
         std::string ReportedFrameTarget;
+        /// The cached-state key that combination was read for: the GL queries behind the line only run
+        /// when it changes, never once per frame.
+        std::string ReportedFrameTargetKey;
         /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
         bool DiagnosticsEnabled;
         unsigned DiagnosticInterval;
