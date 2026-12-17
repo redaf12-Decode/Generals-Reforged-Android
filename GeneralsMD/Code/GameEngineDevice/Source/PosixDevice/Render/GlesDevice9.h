@@ -46,8 +46,6 @@
 #include <string>
 #include <vector>
 
-namespace GlesTrace { struct DeviceAccess; }
-
 class GlesDevice9 : public PosixDevice9
 {
 public:
@@ -120,8 +118,6 @@ public:
         RenderResult TestCooperativeLevel() override;
 
 private:
-        friend struct GlesTrace::DeviceAccess;
-
         bool Bind_Target(std::string &refusal);
         /// Applies the context's capability record to the resource registry and the state cache.
         void Apply_Context_Capabilities();
@@ -133,6 +129,8 @@ private:
         /// D3D9's Present does not composite the back-buffer alpha.  If the SDL/EGL config has an
         /// alpha channel, leave it opaque so the Android compositor cannot make the window translucent.
         void Make_Default_Opaque();
+        /// Caches GL_RED_BITS, GL_GREEN_BITS, GL_BLUE_BITS, GL_ALPHA_BITS once per surface generation.
+        void Refresh_Buffer_Bits();
         /// Clears the default framebuffer to black before a scaled present writes a letterboxed frame,
         /// so the bars cannot retain the previous frame.
         void Clear_Default_Colour();
@@ -331,6 +329,13 @@ private:
         /// Incremented whenever the actual drawable size or effective rotation changes.  The
         /// diagnostic and the target cache use it to distinguish a new surface from a stale one.
         unsigned SurfaceGeneration;
+        /// Cached GL buffer bit counts per surface generation, to avoid repeated GetIntegerv calls.
+        GLint CacheRedBits;
+        GLint CacheGreenBits;
+        GLint CacheBlueBits;
+        GLint CacheAlphaBits;
+        unsigned BitsGeneration;
+        bool BitsValid;
         /// Whether the dimensions above may be used, and how often they were read and dropped.
         /// A draw is not a frame: the device validates once per frame boundary, so a frame's
         /// thousands of draws share one read of SDL and EGL.
@@ -482,24 +487,6 @@ private:
         /// Whether the current draw's triangles were rewritten; Apply_State flips the front face for it.
         bool ReversedPrimitiveOrder;
         unsigned Draws;
-
-        // Terrain forensic tracking
-        bool InTerrainPass;
-        uint32_t TerrainPassDrawCount;
-        uint32_t TerrainAtlasTexture;
-        uint32_t TerrainBaseTexture;
-        uint32_t TerrainDetailTexture;
-        uint32_t TerrainLightmapTexture;
-        uint32_t TerrainShroudTexture;
-        std::string TerrainProgramKey;
-        int32_t LastTerrainTileX;
-        int32_t LastTerrainTileY;
-        uint32_t TerrainVisibleTiles;
-        uint32_t TerrainCulledTiles;
-        int32_t TerrainMinTileX;
-        int32_t TerrainMinTileY;
-        int32_t TerrainMaxTileX;
-        int32_t TerrainMaxTileY;
 
         /// What the session submitted, split by the only categories the device can tell apart
         /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
