@@ -250,6 +250,11 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         LastProgramLinkMs(0.0),
         FrameCpuStart(0.0),
         LastSwapEnd(0.0),
+        PacedSwapEnd(0.0),
+        PacedMilliseconds(0.0),
+        PacedPresents(0),
+        PacedNotes(0),
+        LastPaceMs(0.0),
         SessionDrawMs(0.0),
         SessionTextureMs(0.0),
         SessionProgramMs(0.0),
@@ -632,6 +637,8 @@ GlesDevice9::~GlesDevice9()
                         "state_constants=%.1f) engine_render=%.1f ms logic=%.1f ms slow_frames=%u\n",
                         SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs,
                         CpuMillisecondsTotal - SessionDrawMs, SessionLogicMs, SlowFrames);
+                fprintf(stderr, "GlesDevice9: GLES session pacing presents_waited=%u waited=%.1f ms\n",
+                        PacedPresents, PacedMilliseconds);
                 // The blocking readback: GetRenderTargetData and the default-target read call
                 // glReadPixels, which stalls the GPU.  The count and the CPU span are what the
                 // frame-time spikes can be checked against; this is not GPU time.
@@ -823,10 +830,48 @@ void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms
 // own CPU work between draws, locks, CPU-side vertex/shadow builds), and the GLES draw path itself
 // with its program, state/constant and texture shares.  This is what tells a GLES cost from an
 // engine cost on the device, without ZH_GLES_PROFILE.
+// The presentation cap: the logic ticks at 30 Hz (LOGICFRAMES_PER_SECOND) and smooth motion draws
+// the units between its last two ticks, so a picture every 1/60 s already shows every unit move at
+// 60 Hz.  Without a cap, vsync on a 90/120/144 Hz panel lets the renderer draw two pictures per
+// 60 Hz step: twice the GPU and CPU render work and heat for no more motion than 60 Hz carries.
+// The wait ends a little before the 60 Hz step so the swap still meets the vblank it is aimed at.
+// ZH_GLES_FPS_CAP sets the rate (0 turns the cap off).  Returns the milliseconds waited.
+double GlesDevice9::Pace_Present()
+{
+        static const int cap = []() {
+                const char *value = getenv("ZH_GLES_FPS_CAP");
+                if (value == NULL || *value == 0) {
+                        return 60;
+                }
+                const long parsed = strtol(value, NULL, 10);
+                return parsed <= 0 ? 0 : (int)std::min(parsed, 1000L);
+        }();
+        if (cap <= 0 || PacedSwapEnd <= 0.0) {
+                return 0.0;
+        }
+        if (PacedNotes == 0) {
+                ++PacedNotes;
+                Gles_Log("GlesDevice9: present paced to %d Hz (logic %d Hz, units blended between ticks); "
+                        "ZH_GLES_FPS_CAP=0 turns it off\n", cap, 30);
+        }
+        const double period = 1.0 / (double)cap;
+        // 1.5 ms early: the swap's own vsync wait lands the picture on the step's vblank.
+        const double deadline = PacedSwapEnd + period - 0.0015;
+        const double start = now_seconds();
+        if (start >= deadline) {
+                return 0.0;
+        }
+        SDL_DelayPrecise((Uint64)((deadline - start) * 1e9));
+        const double waited = (now_seconds() - start) * 1000.0;
+        PacedMilliseconds += waited;
+        ++PacedPresents;
+        return waited;
+}
+
 void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end)
 {
         const double wall = LastSwapEnd > 0.0 ? (swap_end - LastSwapEnd) * 1000.0 : 0.0;
-        const double logic = wall - cpu_ms - swap_ms;
+        const double logic = wall - cpu_ms - swap_ms - LastPaceMs;
         const unsigned uploaded = Resources != NULL ? Resources->Textures_Uploaded() : 0;
         const unsigned textureUploads = uploaded - LastTexturesUploaded;
         LastTexturesUploaded = uploaded;
@@ -3773,6 +3818,7 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         ++PresentCount;
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
+        const double paceMilliseconds = Pace_Present();
         Gl.Swap();
         // The swap returned.  This is the furthest the device can see: it says the picture was
         // handed to the display, not that the display is showing it, and the sample says whether
@@ -3799,7 +3845,10 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 }
         }
         const double swapEnd = now_seconds();
-        const double swapMilliseconds = (swapEnd - swapStart) * 1000.0;
+        // The pacer's wait is not swap cost: it is taken out so the swap span stays the driver's.
+        const double swapMilliseconds = std::max(0.0, (swapEnd - swapStart) * 1000.0 - paceMilliseconds);
+        PacedSwapEnd = swapEnd;
+        LastPaceMs = paceMilliseconds;
 
         // Session totals, always on and two additions per frame: the same two wall-clock spans the
         // profiler takes, kept so the shutdown line can name them without ZH_GLES_PROFILE.
