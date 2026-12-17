@@ -113,6 +113,9 @@ public:
         void Clear_Sampler(GLint unit);
 
         // --- vertex input ------------------------------------------------------------------
+        /// The attribute locations the cache tracks.  A draw disables every location its layout
+        /// does not use, so the device needs the same bound the cache's list ends at.
+        enum { ATTRIBUTE_SLOTS = 16 };
         void EnableVertexAttribute(GLuint location, bool enabled);
         /// Records the whole attribute pointer as one unit: the same call for the same location and
         /// the same bound array buffer is the one that can be skipped.
@@ -280,7 +283,7 @@ private:
                 KNOWN_UNPACK_ALIGNMENT,
                 KNOWN_BITS
         };
-        enum { ATTRIBUTE_SLOTS = 16, TEXTURE_UNITS = 32 };
+        enum { TEXTURE_UNITS = 32 };
 
         GlesApi &Api;
         bool AnisotropicSupported;
