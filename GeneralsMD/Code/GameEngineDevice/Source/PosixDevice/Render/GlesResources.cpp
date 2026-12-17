@@ -4,7 +4,6 @@
 // The GL objects behind the D3D9 resources.  See GlesResources.h.
 
 #include "GlesResources.h"
-#include "GlesTraceIntegration.h"
 
 #include "PosixImage.h"
 #include "PosixPixelCodec.h"
@@ -526,7 +525,6 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
 
                 // Trace: Texture create
-                GlesTrace::OnTextureCreate(this, first, owner, entry.Texture, refusal);
         }
 
         if (target) {
@@ -607,12 +605,10 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                                         image.height(), (unsigned)image.format(), image.rowPitch(),
                                         image.size(), refusal.c_str());
                         }
-                        GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), false, refusal);
                         ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
                 }
-                GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), true, "");
                 if (image.size() > UINT64_MAX - bytes) {
                         refusal = "a texture chain whose uploaded byte count overflows";
                         ++UploadFailures;
@@ -908,7 +904,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
 
                 // Trace: Buffer create
-                GlesTrace::OnBufferCreate(this, storage, target, entry.Buffer, entry.Usage);
         } else if (entry.Usage == 0) {
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
         }
@@ -984,7 +979,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                                 refusal.c_str(), failed, (unsigned)target, length);
                 }
                 // Trace: Buffer upload failed
-                GlesTrace::OnBufferUpload(this, storage, target, failed, uploadedBytes, false, refusal);
                 return 0;
         }
         entry.Version = storage.version();
@@ -1008,7 +1002,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         UploadedBufferBytes += uploadedBytes;
 
         // Trace: Buffer upload success
-        GlesTrace::OnBufferUpload(this, storage, target, entry.Buffer, uploadedBytes, true, "");
 
         return entry.Buffer;
 }
@@ -1458,7 +1451,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
 
         // Trace: Framebuffer create
-        GlesTrace::OnFramebufferCreate(this, colour, depth, width, height, entry.Framebuffer, refusal);
 
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
@@ -1477,7 +1469,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         ++FramebufferCheckCount;
 
         // Trace: Framebuffer completeness check
-        GlesTrace::OnFramebufferCompletenessCheck(this, entry.Framebuffer, status, width, height);
 
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -1532,7 +1523,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         fprintf(stderr, "%s\n", line);
 
         // Trace: Framebuffer bind (on successful creation/reuse)
-        GlesTrace::OnFramebufferBind(this, entry.Framebuffer, width, height);
 
         return entry.Framebuffer;
 }
@@ -1799,7 +1789,6 @@ void GlesResources::Drop_Image(const PosixImage *image)
                         Api.DeleteTextures(1, &name);
                         State.ForgetTexture(name);
                         // Trace: Texture delete
-                        GlesTrace::OnTextureDelete(this, image, name);
                 }
         }
         // A blit target is keyed by the image and dies with its texture.
@@ -1918,7 +1907,6 @@ void GlesResources::Collect_Dead()
                                 if (name != 0) {
                                         Api.DeleteBuffers(1, &name);
                                         State.ForgetBuffer(name);
-                                        GlesTrace::OnBufferDelete(this, storage, name);
                                 }
                                 buffer = Buffers.erase(buffer);
                         } else {

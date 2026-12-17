@@ -8,7 +8,6 @@
 #include "GlesPixelBlockPolicy.h"
 #include "GlesProgramText.h"
 #include "GlesTexCoord.h"
-#include "GlesTraceIntegration.h"
 #include "SdlConstants.h"
 
 #include "Platform/D3D9Posix.h"
@@ -104,7 +103,6 @@ void GlesShaders::Release_All()
         for (std::map<std::string, GlesProgram>::iterator it = Programs.begin(); it != Programs.end(); ++it) {
                 if (it->second.Program != 0 && Api.DeleteProgram != NULL) {
                         // Trace: Program unbind
-                        GlesTrace::OnProgramUnbind(this, it->second.Program);
                         Api.DeleteProgram(it->second.Program);
                 }
         }
@@ -272,15 +270,12 @@ bool GlesShaders::Compile_Stage(GLuint program, GLenum stage, const std::string 
         GLuint shader = Api.CreateShader(stage);
         if (shader == 0) {
                 log = "glCreateShader failed";
-                GlesTrace::OnShaderCompileStart(this, stage, text, "");
-                GlesTrace::OnShaderCompileResult(this, stage, 0, "", false, log);
                 return false;
         }
         const GLchar *source = text.c_str();
         Api.ShaderSource(shader, 1, &source, NULL);
 
         // Trace: Shader compile start
-        GlesTrace::OnShaderCompileStart(this, stage, text, "");
 
         Api.CompileShader(shader);
         GLint compiled = 0;
@@ -293,13 +288,11 @@ bool GlesShaders::Compile_Stage(GLuint program, GLenum stage, const std::string 
                 Api.GetShaderInfoLog(shader, length, &written, &info[0]);
                 info.resize(written > 0 ? (size_t)written : 0);
                 log = (stage == GL_VERTEX_SHADER ? "vertex: " : "pixel: ") + info;
-                GlesTrace::OnShaderCompileResult(this, stage, shader, "", false, log);
                 Api.DeleteShader(shader);
                 return false;
         }
         Api.AttachShader(program, shader);
         Api.DeleteShader(shader);       // the program keeps it alive until it is deleted
-        GlesTrace::OnShaderCompileResult(this, stage, shader, "", true, "");
         return true;
 }
 
@@ -340,7 +333,6 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         const Uint64 linkStart = SDL_GetTicksNS();
         if (ok) {
                 // Trace: Program link start
-                GlesTrace::OnProgramLinkStart(this, key, vertex_text, pixel_text);
                 Api.LinkProgram(linked);
                 GLint status = 0;
                 Api.GetProgramiv(linked, GL_LINK_STATUS, &status);
@@ -355,9 +347,7 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                         program.RefusalPhase = GLES_PROGRAM_REFUSAL_LINK;
                         program.RefusalStage = GLES_SHADER_STAGE_BOTH;
                         ok = false;
-                        GlesTrace::OnProgramLinkResult(this, linked, key, false, log);
                 } else {
-                        GlesTrace::OnProgramLinkResult(this, linked, key, true, "");
                 }
         }
         if (!ok) {

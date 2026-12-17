@@ -3782,17 +3782,6 @@ GameEngineDevice/Source/PosixDevice/Render/GlesSurfaceSuspend.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesTexCoord.h
 GameEngineDevice/Source/PosixDevice/Render/GlesTexture.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesTexture.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceConfig.cpp
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceConfig.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceIntegration.cpp
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceIntegration.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceJson.cpp
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceJson.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceSession.cpp
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceSession.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceTypes.cpp
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceTypes.h
-GameEngineDevice/Source/PosixDevice/Render/GlesTraceUtils.cpp
 GameEngineDevice/Source/PosixDevice/Render/GlesViewport.h
 GameEngineDevice/Source/PosixDevice/Render/GlesWaterFactories.cpp
 GameEngineDevice/Source/PosixDevice/Render/GraphicsBackend.cpp

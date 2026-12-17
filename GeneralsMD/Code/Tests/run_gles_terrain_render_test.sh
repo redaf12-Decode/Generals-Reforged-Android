@@ -14,7 +14,7 @@ CXX=${CXX:-c++}
     -I"$RENDER" -I"$ROOT/GeneralsMD/Code/Libraries/Include" \
     -I"$ROOT/GeneralsMD/Code/GameEngine/Include" \
     -I"$ROOT/GeneralsMD/Code/GameEngineDevice/Include" \
-    "$HERE/gles_terrain_render_test.cpp" "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" "$HERE/gles_trace_stub.cpp" \
+    "$HERE/gles_terrain_render_test.cpp" "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" \
     "$RENDER/GlesTexture.cpp" "$RENDER/PosixResources9.cpp" "$RENDER/PosixImage.cpp" \
     "$RENDER/PosixPixelCodec.cpp" \
     -o "$OUT/gles_terrain_render_test" || exit 2

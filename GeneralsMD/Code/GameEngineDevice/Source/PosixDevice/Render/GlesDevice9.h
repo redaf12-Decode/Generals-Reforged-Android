@@ -46,8 +46,6 @@
 #include <string>
 #include <vector>
 
-namespace GlesTrace { struct DeviceAccess; }
-
 class GlesDevice9 : public PosixDevice9
 {
 public:
@@ -115,8 +113,6 @@ public:
         RenderResult TestCooperativeLevel() override;
 
 private:
-        friend struct GlesTrace::DeviceAccess;
-
         bool Bind_Target(std::string &refusal);
         /// Applies the context's capability record to the resource registry and the state cache.
         void Apply_Context_Capabilities();
@@ -476,23 +472,10 @@ private:
         bool ReversedPrimitiveOrder;
         unsigned Draws;
 
-        // Terrain forensic tracking
+        // Terrain pass counters for the session summary (the per-draw forensic tile/window
+        // bookkeeping that used to live here was removed).
         bool InTerrainPass;
         uint32_t TerrainPassDrawCount;
-        uint32_t TerrainAtlasTexture;
-        uint32_t TerrainBaseTexture;
-        uint32_t TerrainDetailTexture;
-        uint32_t TerrainLightmapTexture;
-        uint32_t TerrainShroudTexture;
-        std::string TerrainProgramKey;
-        int32_t LastTerrainTileX;
-        int32_t LastTerrainTileY;
-        uint32_t TerrainVisibleTiles;
-        uint32_t TerrainCulledTiles;
-        int32_t TerrainMinTileX;
-        int32_t TerrainMinTileY;
-        int32_t TerrainMaxTileX;
-        int32_t TerrainMaxTileY;
 
         /// What the session submitted, split by the only categories the device can tell apart
         /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
@@ -525,6 +508,14 @@ private:
         unsigned Resets;
         /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
         std::string ReportedFrameTarget;
+        /// The default framebuffer's channel widths, cached per surface generation: they are a
+        /// property of the EGL config, and reading them with glGetIntegerv every present would pay
+        /// for a state query (and, on some drivers, a sync point) for a value that cannot change
+        /// without a surface or context change.
+        GLint CacheRedBits = 0, CacheGreenBits = 0, CacheBlueBits = 0, CacheAlphaBits = 0;
+        unsigned BitsGeneration = 0;
+        bool BitsValid = false;
+        void Refresh_Buffer_Bits();
         /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
         bool DiagnosticsEnabled;
         unsigned DiagnosticInterval;
