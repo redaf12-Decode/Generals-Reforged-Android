@@ -636,16 +636,28 @@ say "Native build: commit=$SOURCE_COMMIT elf_build_id=$ELF_BUILD_ID"
 # The launcher's host tests run first: they are pure Kotlin and need no device, and a failing one must
 # stop the APK rather than ship a screen whose rules are broken.
 say "Running the launcher's host tests..."
-# Robolectric fetches its android-all runtime from Maven on first use; a transient network
-# failure must not fail an otherwise valid APK. A real assertion fails both attempts.
+# Robolectric resolves its android-all runtime through Gradle, so a cold Gradle cache fetches it
+# from Maven Central, which rate-limits shared CI addresses (HTTP 429).  Only that resolution
+# failure is retried, with a backoff long enough to outlast the window; a failed test is reported
+# at once.
+HOST_TEST_LOG="$ANDROID_PROJECT/app/build/host-tests.log"
+mkdir -p "$(dirname "$HOST_TEST_LOG")"
 test_attempt=1
-until ./gradlew testReleaseUnitTest --no-daemon; do
-    if (( test_attempt >= 2 )); then
+test_attempts=4
+while true; do
+    if ./gradlew testReleaseUnitTest --no-daemon 2>&1 | tee "$HOST_TEST_LOG"; then
+        break
+    fi
+    if ! grep -qE 'status code 429|Could not (download|resolve|GET)' "$HOST_TEST_LOG"; then
         fail "The launcher's host tests failed"
     fi
-    say "  launcher host tests failed (attempt ${test_attempt}); retrying once"
+    if (( test_attempt >= test_attempts )); then
+        fail "The launcher's host tests could not resolve the Robolectric SDK: Maven Central kept refusing the download"
+    fi
+    backoff=$(( 30 * (1 << (test_attempt - 1)) ))
+    say "  the Robolectric SDK download failed (attempt ${test_attempt}); retrying in ${backoff}s"
     test_attempt=$((test_attempt + 1))
-    sleep 10
+    sleep "$backoff"
 done
 
 say "Building APK with Gradle..."
