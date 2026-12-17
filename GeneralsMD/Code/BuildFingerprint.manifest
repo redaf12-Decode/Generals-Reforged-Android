@@ -5242,6 +5242,7 @@ Tests/run_gles_profiler_test.sh
 Tests/run_gles_program_cache_test.sh
 Tests/run_gles_resource_lifetime_test.sh
 Tests/run_gles_shader_failure_test.sh
+Tests/run_gles_shadow_copy_test.sh
 Tests/run_gles_stage_bindings_test.sh
 Tests/run_gles_state_test.sh
 Tests/run_gles_suite.sh
@@ -5258,8 +5259,10 @@ Tests/run_ini_crlf_check.sh
 Tests/run_lane_roster_check.ps1
 Tests/run_locomotor_check.sh
 Tests/run_net_check.sh
+Tests/run_online_profile_test.sh
 Tests/run_replay_check.sh
 Tests/run_touch_placement_test.sh
+Tests/run_touch_scroll_test.sh
 Tests/sdl_gpu_probe.cpp
 Tests/sdl_stub/SDL3/SDL.h
 Tests/shader_cases.h
