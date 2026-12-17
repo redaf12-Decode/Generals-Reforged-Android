@@ -116,7 +116,10 @@
 // Optional on a 3.1 driver.  A NULL slot is a supported state, not an error.
 #define GLES_API_OPTIONAL_FUNCTIONS(X) \
         X(DrawElementsBaseVertex, "glDrawElementsBaseVertex") \
-        X(TexParameterfv, "glTexParameterfv")
+        X(TexParameterfv, "glTexParameterfv") \
+        X(MapBufferRange, "glMapBufferRange") \
+        X(UnmapBuffer, "glUnmapBuffer") \
+        X(BindBufferRange, "glBindBufferRange")
 
 struct GlesApiRequirement
 {

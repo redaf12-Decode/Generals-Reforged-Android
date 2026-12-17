@@ -116,6 +116,39 @@ static void Stub_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, 
         ++SubUploads;
 }
 
+// glMapBufferRange/glUnmapBuffer: the mapped bytes land in the store at unmap, like a driver.
+static unsigned MapWrites = 0;
+static GLbitfield LastMapFlags = 0;
+static GLintptr MappedOffset = 0;
+static GLenum MappedTarget = 0;
+static std::vector<unsigned char> Mapped;
+
+static void *Stub_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr size, GLbitfield flags)
+{
+        Store &store = Stores[Bound(target)];
+        if (offset < 0 || size <= 0 || (size_t)offset + (size_t)size > store.Bytes.size()) {
+                OutOfBounds = true;
+                return NULL;
+        }
+        LastMapFlags = flags;
+        MappedOffset = offset;
+        MappedTarget = target;
+        Mapped.assign((size_t)size, 0);
+        return &Mapped[0];
+}
+
+static GLboolean Stub_UnmapBuffer(GLenum target)
+{
+        Store &store = Stores[Bound(target)];
+        if (target != MappedTarget || Mapped.empty()) {
+                return GL_FALSE;
+        }
+        memcpy(&store.Bytes[(size_t)MappedOffset], &Mapped[0], Mapped.size());
+        Mapped.clear();
+        ++MapWrites;
+        return GL_TRUE;
+}
+
 static void Stub_DeleteBuffers(GLsizei count, const GLuint *names)
 {
         for (GLsizei i = 0; i < count; ++i) {
@@ -148,6 +181,11 @@ static GlesApi Make_Api()
         api.BufferData = &Stub_BufferData;
         api.BufferSubData = &Stub_BufferSubData;
         api.DeleteBuffers = &Stub_DeleteBuffers;
+        // Optional entry points start absent, as on a driver that does not export them; the
+        // NOOVERWRITE test installs the map stubs itself.
+        api.MapBufferRange = NULL;
+        api.UnmapBuffer = NULL;
+        api.BindBufferRange = NULL;
         return api;
 }
 
@@ -291,6 +329,50 @@ static void Test_Partial_Update_Preserves_Untouched_Bytes()
         check(Bytes_Are(Stores[name], 16, 20, 0x55) && Bytes_Are(Stores[name], 12, 16, 0x44)
                         && Bytes_Are(Stores[name], 20, 64, 0x44),
                 "and it changes only the promised range");
+
+        buffer->Release();
+        resources.Collect_Dead();
+}
+
+// D3DLOCK_NOOVERWRITE is the promise GL_MAP_UNSYNCHRONIZED_BIT asks for.  With the map entry points
+// present the append must go through an unsynchronized map, never glBufferSubData (which makes a
+// tiled driver flush or copy the whole store on every draw) and never a whole re-specification.
+static void Test_NoOverwrite_Uses_Unsynchronized_Map()
+{
+        GlesApi api = Make_Api();
+        api.MapBufferRange = &Stub_MapBufferRange;
+        api.UnmapBuffer = &Stub_UnmapBuffer;
+        GlesState state(api);
+        GlesResources resources(api, state);
+        PosixVertexBuffer9 *buffer = Make_Vertex_Buffer(64, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY);
+        Fill_Flags(*buffer, 0, 64, 0x11, D3DLOCK_DISCARD);
+        const GLuint name = Upload(resources, *buffer, GL_DYNAMIC_DRAW);
+        check(name != 0, "the dynamic buffer was stored");
+        for (unsigned append = 0; append < 4; ++append) {
+                resources.Mark_Referenced(buffer->storage());
+                WholeUploads = SubUploads = MapWrites = 0;
+                LastMapFlags = 0;
+                Fill_Flags(*buffer, 16 * append, 16, (unsigned char)(0x20 + append), D3DLOCK_NOOVERWRITE);
+                check(Upload(resources, *buffer, GL_DYNAMIC_DRAW) == name, "the append keeps the name");
+                check(MapWrites == 1 && SubUploads == 0 && WholeUploads == 0,
+                        "a no-overwrite append is one unsynchronized map write");
+                check((LastMapFlags & GL_MAP_UNSYNCHRONIZED_BIT) != 0 && (LastMapFlags & GL_MAP_WRITE_BIT) != 0
+                                && (LastMapFlags & GL_MAP_INVALIDATE_BUFFER_BIT) == 0,
+                        "the map is write + unsynchronized and never invalidates the whole store");
+                check(Bytes_Are(Stores[name], 16 * append, 16 * append + 16, (unsigned char)(0x20 + append)),
+                        "the appended range holds the new bytes");
+        }
+        check(Bytes_Are(Stores[name], 0, 16, 0x20) && Bytes_Are(Stores[name], 48, 64, 0x23),
+                "earlier appends are preserved");
+        check(resources.Unsynchronized_Buffer_Writes() == 4, "the registry counts the unsynchronized writes");
+
+        // A plain lock on a referenced buffer is still a whole re-specification, never a map.
+        resources.Mark_Referenced(buffer->storage());
+        WholeUploads = SubUploads = MapWrites = 0;
+        Fill_Flags(*buffer, 8, 4, 0x77, 0);
+        check(Upload(resources, *buffer, GL_DYNAMIC_DRAW) == name, "the plain update keeps the name");
+        check(WholeUploads == 1 && MapWrites == 0 && SubUploads == 0,
+                "a referenced plain update re-specifies the store instead of mapping it");
 
         buffer->Release();
         resources.Collect_Dead();
@@ -620,6 +702,7 @@ int main()
         Test_Ranges();
         Test_Partial_Update_Preserves_Untouched_Bytes();
         Test_Usage_Hint_And_Upload_Failure();
+        Test_NoOverwrite_Uses_Unsynchronized_Map();
         Test_Identical_Dynamic_Upload();
         Test_Upload_Sizes();
         Test_GenBuffers_Failure();

@@ -80,6 +80,9 @@ public:
         void BindBuffer(GLenum target, GLuint buffer);
         /// A uniform block's buffer, by block index (the device's two constant blocks).
         void BindUniformBlock(GLuint index, GLuint buffer);
+        /// glBindBufferRange(GL_UNIFORM_BUFFER, ...), cached by (buffer, offset, size).  A whole-buffer
+        /// BindUniformBlock binding is the (buffer, 0, 0) entry of the same cache.
+        void BindUniformRange(GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size);
         void ActiveTexture(GLint unit);
         /// Binds `name` to `unit` as a 2D texture, making the unit current.
         void BindTexture2D(GLint unit, GLuint name);
@@ -323,6 +326,8 @@ private:
         enum { UNIFORM_BLOCKS = 4 };
         bool UniformBlockKnown[UNIFORM_BLOCKS];
         GLuint UniformBlockBuffer[UNIFORM_BLOCKS];
+        GLintptr UniformBlockOffset[UNIFORM_BLOCKS];
+        GLsizeiptr UniformBlockSize[UNIFORM_BLOCKS];
         GLuint BoundTexture[TEXTURE_UNITS];
         bool TextureUnitKnown[TEXTURE_UNITS];
 

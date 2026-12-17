@@ -159,6 +159,13 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         Resources(NULL),
         VertexUniformBuffer(0),
         PixelUniformBuffer(0),
+        ConstantRing(false),
+        ConstantRingCapacity(0),
+        ConstantRingAlignment(256),
+        ConstantRingHead(),
+        ConstantRingOffset(),
+        ConstantRingSize(),
+        ConstantRingWraps(0),
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
@@ -532,8 +539,9 @@ GlesDevice9::~GlesDevice9()
         }
         // Taken before the registry dies: the summary below is written after it, and a line that
         // read these afterwards would always say zero.
-        unsigned depthLive = 0, depthCreated = 0, depthReused = 0;
+        unsigned depthLive = 0, depthCreated = 0, depthReused = 0, unsynchronizedWrites = 0;
         if (Resources != NULL) {
+                unsynchronizedWrites = Resources->Unsynchronized_Buffer_Writes();
                 depthLive = Resources->Depth_Resource_Count();
                 depthCreated = Resources->Depth_Created_Count();
                 depthReused = Resources->Depth_Reused_Count();
@@ -592,6 +600,11 @@ GlesDevice9::~GlesDevice9()
                 // means targets are being rebuilt, not that the sizes are wrong.
                 fprintf(stderr, "GlesDevice9: GLES session depth renderbuffers live=%u created=%u reused=%u\n",
                         depthLive, depthCreated, depthReused);
+                // Streaming: NOOVERWRITE appends written through an unsynchronized map, and how often
+                // the constant ring wrapped (each wrap is one orphaned store, not one per draw).
+                fprintf(stderr, "GlesDevice9: GLES session streaming unsynchronized_buffer_writes=%u "
+                        "constant_ring=%d constant_ring_wraps=%u\n", unsynchronizedWrites,
+                        ConstantRing ? 1 : 0, ConstantRingWraps);
                 fprintf(stderr, "GlesDevice9: GLES session cpu=%.1f ms before the swap, swap=%.1f ms over %u"
                         " presents (CPU-observed spans, not GPU time; no FPS derived)\n",
                         CpuMillisecondsTotal, SwapMillisecondsTotal, PresentCount);
@@ -865,8 +878,28 @@ bool GlesDevice9::Make_Constant_Buffers()
                 release();
                 return false;
         }
+        // The ring needs glMapBufferRange/glUnmapBuffer/glBindBufferRange (ES 3.0 core; loaded as
+        // optional) and a sane offset alignment.  Without them each slot keeps one block-sized store.
+        ConstantRing = api.MapBufferRange != NULL && api.UnmapBuffer != NULL && api.BindBufferRange != NULL;
+        ConstantRingAlignment = 256;
+        if (ConstantRing) {
+                GLint alignment = 0;
+                api.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+                if (alignment > 0 && alignment <= 4096) {
+                        ConstantRingAlignment = alignment;
+                }
+        }
+        // 1 MiB per slot holds ~250 engine-constant blocks (4 KiB) or ~1000 fixed-function blocks per
+        // wrap; a wrap orphans the store, which the driver keeps alive for queued draws.
+        ConstantRingCapacity = ConstantRing ? (GLsizeiptr)(1u << 20) : 0;
+        for (unsigned slot = 0; slot < 2; ++slot) {
+                ConstantRingHead[slot] = 0;
+                ConstantRingOffset[slot] = 0;
+                ConstantRingSize[slot] = 0;
+        }
         State.BindBuffer(GL_UNIFORM_BUFFER, VertexUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
+        api.BufferData(GL_UNIFORM_BUFFER, ConstantRing ? ConstantRingCapacity
+                : (GLsizeiptr)sizeof(SdlVertexConstants), NULL, GL_DYNAMIC_DRAW);
         std::string refusal;
         if (GlesResources::Upload_Error(api, "vertex constant buffer allocation", refusal)) {
                 if (GlesResources::Upload_Log_Enabled()) {
@@ -885,7 +918,8 @@ bool GlesDevice9::Make_Constant_Buffers()
                 return false;
         }
         State.BindBuffer(GL_UNIFORM_BUFFER, PixelUniformBuffer);
-        api.BufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
+        api.BufferData(GL_UNIFORM_BUFFER, ConstantRing ? ConstantRingCapacity
+                : (GLsizeiptr)sizeof(SdlPixelConstants), NULL, GL_DYNAMIC_DRAW);
         if (GlesResources::Upload_Error(api, "pixel constant buffer allocation", refusal)) {
                 if (GlesResources::Upload_Log_Enabled()) {
                         fprintf(stderr, "GlesDevice9: %s\n", refusal.c_str());
@@ -896,6 +930,53 @@ bool GlesDevice9::Make_Constant_Buffers()
 
         State.BindUniformBlock(0, VertexUniformBuffer);
         State.BindUniformBlock(1, PixelUniformBuffer);
+        return true;
+}
+
+bool GlesDevice9::Upload_Constants_Ring(GLuint buffer, GLuint slot, const void *data, GLsizeiptr glBytes,
+        std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal)
+{
+        const size_t bytes = (size_t)glBytes;
+        if (valid && uploaded.size() == bytes && ConstantRingSize[slot] == glBytes
+                && memcmp(&uploaded[0], data, bytes) == 0) {
+                // Unchanged since the last draw: the range it was written to is still intact (a ring
+                // region is only reused after an orphaning wrap), so only the binding is checked.
+                State.BindUniformRange(slot, buffer, ConstantRingOffset[slot], glBytes);
+                return true;
+        }
+        GlesApi &api = Gl.Api();
+        const GLintptr align = ConstantRingAlignment > 0 ? ConstantRingAlignment : 256;
+        GLintptr offset = ((ConstantRingHead[slot] + align - 1) / align) * align;
+        State.BindBuffer(GL_UNIFORM_BUFFER, buffer);
+        GlesResources::Drain_Gpu_Errors(api, "constant upload");
+        if (!valid || offset + glBytes > ConstantRingCapacity) {
+                // Wrap (or first use after a failure): a fresh store for the ring.  Queued draws keep
+                // the old one; nothing waits.
+                api.BufferData(GL_UNIFORM_BUFFER, ConstantRingCapacity, NULL, GL_DYNAMIC_DRAW);
+                offset = 0;
+                ++ConstantRingWraps;
+        }
+        if (!GlesResources::Map_Write(api, GL_UNIFORM_BUFFER, offset, glBytes, data)) {
+                // No queued draw reads this region yet, so a plain partial write is still correct.
+                api.BufferSubData(GL_UNIFORM_BUFFER, offset, glBytes, data);
+        }
+        if (GlesResources::Upload_Error(api, "constant upload", refusal)) {
+                if (GlesResources::Upload_Log_Enabled()) {
+                        fprintf(stderr, "GlesDevice9: constant ring upload failed: buffer=%u slot=%u bytes=%zu "
+                                "offset=%ld: %s\n", buffer, slot, bytes, (long)offset, refusal.c_str());
+                }
+                valid = false;
+                return false;
+        }
+        ConstantRingHead[slot] = offset + glBytes;
+        ConstantRingOffset[slot] = offset;
+        ConstantRingSize[slot] = glBytes;
+        State.BindUniformRange(slot, buffer, offset, glBytes);
+        uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
+        valid = true;
+        referenced = false;
+        ++FrameWork.UniformUploads;
+        FrameWork.UniformBytes += (unsigned)bytes;
         return true;
 }
 
@@ -916,6 +997,9 @@ bool GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data,
         GLsizeiptr glBytes = 0;
         if (!GlesResources::Size_To_GLsizeiptr(bytes, glBytes, refusal)) {
                 return false;
+        }
+        if (ConstantRing && slot < 2 && (GLsizeiptr)bytes <= ConstantRingCapacity) {
+                return Upload_Constants_Ring(buffer, slot, data, glBytes, uploaded, valid, referenced, refusal);
         }
         State.BindUniformBlock(slot, buffer);
         if (valid && uploaded.size() == bytes && memcmp(&uploaded[0], data, bytes) == 0) {

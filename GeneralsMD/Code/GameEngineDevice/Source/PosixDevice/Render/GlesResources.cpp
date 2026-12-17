@@ -283,6 +283,23 @@ bool GlesResources::Upload_Error(GlesApi &api, const char *operation, std::strin
         return true;
 }
 
+bool GlesResources::Map_Write(GlesApi &api, GLenum target, GLintptr offset, GLsizeiptr size,
+        const void *bytes, GLbitfield extraFlags)
+{
+        if (api.MapBufferRange == NULL || api.UnmapBuffer == NULL || bytes == NULL || size <= 0) {
+                return false;
+        }
+        void *mapped = api.MapBufferRange(target, offset, size,
+                GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | extraFlags);
+        if (mapped == NULL) {
+                return false;
+        }
+        memcpy(mapped, bytes, (size_t)size);
+        // GL_FALSE means the store was lost while mapped (ES 3.0 4.3.1.1); the data must be resent,
+        // which the caller's glBufferSubData/glBufferData fallback does.
+        return api.UnmapBuffer(target) != GL_FALSE;
+}
+
 bool GlesResources::Upload_Errors_Checked()
 {
         return Check_Upload_Errors();
@@ -302,6 +319,7 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         UploadedBytes(0),
         UploadedBufferBytes(0),
         BufferFailures(0),
+        UnsynchronizedWrites(0),
         UploadFailures(0),
         FramebufferCheckCount(0),
         FramebufferFailureCount(0),
@@ -956,6 +974,16 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 // the complete image, so re-specify it whole.  A NOOVERWRITE lock promises its
                 // dirty range is not the part the draw reads, so that case stays an in-place update.
                 Api.BufferData(target, glLength, storage.bytes(), entry.Usage);
+        } else if (storage.nooverwrite() && Write_Unsynchronized(target, glBegin, glCount,
+                        storage.bytes() + begin)) {
+                // D3DLOCK_NOOVERWRITE (WW3D's shared dynamic vertex/index buffers append with it
+                // before almost every model, particle and UI draw).  glBufferSubData into a store
+                // that queued draws of this frame still read makes a tiled driver either flush the
+                // frame so far or copy the whole store, once per draw: that per-draw sync is what
+                // turned in-game frames into ~900 ms on Adreno.  The D3D flag is exactly the
+                // promise GL_MAP_UNSYNCHRONIZED_BIT asks for, so the write goes straight in.
+                uploadedBytes = end - begin;
+                ++UnsynchronizedWrites;
         } else {
                 uploadedBytes = end - begin;
                 Api.BufferSubData(target, glBegin, glCount, storage.bytes() + begin);

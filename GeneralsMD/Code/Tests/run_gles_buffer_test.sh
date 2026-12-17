@@ -52,6 +52,16 @@ if upload.find("valid = true") < upload.find("Upload_Error(api, \"constant uploa
     sys.exit(2)
 require(upload, "valid = false", "a failed constant store invalidates the shadow")
 
+ring = section("bool GlesDevice9::Upload_Constants_Ring", "bool GlesDevice9::Upload_Constants(")
+require(ring, "GlesResources::Map_Write(api, GL_UNIFORM_BUFFER, offset", "the constant ring writes unsynchronized")
+require(ring, "State.BindUniformRange(slot, buffer, offset", "the constant ring binds the written range")
+require(ring, "offset + glBytes > ConstantRingCapacity", "the constant ring orphans only on wrap")
+require(constants, "api.BindBufferRange != NULL", "the ring is used only when glBindBufferRange exists")
+require(constants, "GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT", "the ring honours the driver offset alignment")
+resources_src = open(sys.argv[1].replace("GlesDevice9.cpp", "GlesResources.cpp"), encoding="utf-8").read()
+require(resources_src, "storage.nooverwrite() && Write_Unsynchronized(", "NOOVERWRITE appends map unsynchronized")
+require(resources_src, "GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | extraFlags", "the map is unsynchronized")
+
 scan = section("bool GlesDevice9::Scan_Indexed_Draw", "bool GlesDevice9::Upload_Index_List")
 require(scan, "GlesIndexedDraw::Scan_Indices", "the indexed draw scans the actual indices")
 require(scan, "IndexScanVersion == storage.version()", "the index scan cache is version keyed")

@@ -65,6 +65,8 @@ GlesState::GlesState(GlesApi &api) :
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
                 UniformBlockKnown[block] = false;
                 UniformBlockBuffer[block] = 0;
+                UniformBlockOffset[block] = 0;
+                UniformBlockSize[block] = 0;
         }
         for (unsigned unit = 0; unit < TEXTURE_UNITS; ++unit) {
                 BoundTexture[unit] = 0;
@@ -113,6 +115,8 @@ void GlesState::Reset()
         for (unsigned block = 0; block < UNIFORM_BLOCKS; ++block) {
                 UniformBlockKnown[block] = false;
                 UniformBlockBuffer[block] = 0;
+                UniformBlockOffset[block] = 0;
+                UniformBlockSize[block] = 0;
         }
 }
 
@@ -559,14 +563,38 @@ void GlesState::BindBuffer(GLenum target, GLuint buffer)
 void GlesState::BindUniformBlock(GLuint index, GLuint buffer)
 {
         if (index < UNIFORM_BLOCKS) {
-                if (UniformBlockKnown[index] && UniformBlockBuffer[index] == buffer) {
+                if (UniformBlockKnown[index] && UniformBlockBuffer[index] == buffer
+                        && UniformBlockOffset[index] == 0 && UniformBlockSize[index] == 0) {
                         Note(false);
                         return;
                 }
                 UniformBlockKnown[index] = true;
                 UniformBlockBuffer[index] = buffer;
+                UniformBlockOffset[index] = 0;
+                UniformBlockSize[index] = 0;
         }
         Api.BindBufferBase(GL_UNIFORM_BUFFER, index, buffer);
+        Note(true);
+}
+
+void GlesState::BindUniformRange(GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)
+{
+        if (Api.BindBufferRange == NULL || size <= 0) {
+                BindUniformBlock(index, buffer);
+                return;
+        }
+        if (index < UNIFORM_BLOCKS) {
+                if (UniformBlockKnown[index] && UniformBlockBuffer[index] == buffer
+                        && UniformBlockOffset[index] == offset && UniformBlockSize[index] == size) {
+                        Note(false);
+                        return;
+                }
+                UniformBlockKnown[index] = true;
+                UniformBlockBuffer[index] = buffer;
+                UniformBlockOffset[index] = offset;
+                UniformBlockSize[index] = size;
+        }
+        Api.BindBufferRange(GL_UNIFORM_BUFFER, index, buffer, offset, size);
         Note(true);
 }
 

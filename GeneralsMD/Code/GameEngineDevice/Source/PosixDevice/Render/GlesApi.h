@@ -199,6 +199,10 @@ typedef void GLvoid;
 #define GL_STATIC_DRAW 0x88E4
 #define GL_DYNAMIC_DRAW 0x88E8
 #define GL_STREAM_DRAW 0x88E0
+#define GL_MAP_WRITE_BIT 0x0002
+#define GL_MAP_INVALIDATE_RANGE_BIT 0x0004
+#define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008
+#define GL_MAP_UNSYNCHRONIZED_BIT 0x0020
 
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
@@ -335,6 +339,13 @@ struct GlesApi
         void (*BufferSubData)(GLenum, GLintptr, GLsizeiptr, const void *);
         void (*DeleteBuffers)(GLsizei, const GLuint *);
         void (*BindBufferBase)(GLenum, GLuint, GLuint);
+        // ES 3.0 core, loaded as optional: the streaming paths fall back to glBufferData/SubData when
+        // a driver does not export them.  glMapBufferRange with GL_MAP_UNSYNCHRONIZED_BIT is the GL
+        // spelling of D3DLOCK_NOOVERWRITE; glBindBufferRange lets one ring buffer feed every draw's
+        // constant block.
+        void *(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+        GLboolean (*UnmapBuffer)(GLenum);
+        void (*BindBufferRange)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr);
 
         // Vertex attributes
         void (*EnableVertexAttribArray)(GLuint);

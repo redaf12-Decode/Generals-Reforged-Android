@@ -208,6 +208,8 @@ private:
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
+        bool Upload_Constants_Ring(GLuint buffer, GLuint slot, const void *data, GLsizeiptr bytes,
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
         bool Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
                 std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
         bool Make_Constant_Buffers();
@@ -285,6 +287,17 @@ private:
         GlesResources *Resources;
         GLuint VertexUniformBuffer;
         GLuint PixelUniformBuffer;
+        /// The constant blocks stream through one ring per slot (0 vertex, 1 pixel): each changed
+        /// block is written once, unsynchronized, at a fresh aligned offset and bound with
+        /// glBindBufferRange.  The store is orphaned only when the ring wraps, instead of the old
+        /// glBufferData re-specification on every draw that changed a constant.
+        bool ConstantRing;
+        GLsizeiptr ConstantRingCapacity;
+        GLintptr ConstantRingAlignment;
+        GLintptr ConstantRingHead[2];
+        GLintptr ConstantRingOffset[2];
+        GLsizeiptr ConstantRingSize[2];
+        unsigned ConstantRingWraps;
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
