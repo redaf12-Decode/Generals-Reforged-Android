@@ -6,6 +6,7 @@
 #include "GlesState.h"
 #include "GlesTraceIntegration.h"
 
+#include <stdio.h>
 #include <string.h>
 
 GlesState::GlesState(GlesApi &api) :
@@ -633,6 +634,19 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
         if (!BorderClampSupported || Api.SamplerParameterfv == NULL) {
                 border = false;
         }
+        if (lodBias != 0.0f) {
+                // GLES has no LOD bias in the sampler state: glSamplerParameter{f} answers
+                // GL_TEXTURE_LOD_BIAS with GL_INVALID_ENUM and refuses the draw that set it.  The
+                // engine asks for one only through the commented-out call in DX8Wrapper, so the key
+                // records the zero the sampler really holds.
+                static bool said = false;
+                if (!said) {
+                        said = true;
+                        fprintf(stderr, "GlesState: a D3DSAMP_MIPMAPLODBIAS of %g has no GLES sampler "
+                                "equivalent; ignored\n", (double)lodBias);
+                }
+                lodBias = 0.0f;
+        }
         SamplerKey key;
         key.MinFilter = minFilter;
         key.MagFilter = magFilter;
@@ -665,10 +679,6 @@ void GlesState::TextureParameters(GLint unit, GLuint name, GLint minFilter, GLin
                 unsigned parameterCalls = 4;
                 if (AnisotropicSupported && maxAnisotropy > 1 && Api.SamplerParameteri != NULL) {
                         Api.SamplerParameteri(sampler, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxAnisotropy);
-                        ++parameterCalls;
-                }
-                if (Api.SamplerParameterf != NULL) {
-                        Api.SamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, lodBias);
                         ++parameterCalls;
                 }
                 if (Api.SamplerParameterf != NULL) {

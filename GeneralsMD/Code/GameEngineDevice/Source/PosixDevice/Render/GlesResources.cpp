@@ -12,6 +12,7 @@
 
 #include <exception>
 #include <limits>
+#include <set>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -283,6 +284,11 @@ bool GlesResources::Upload_Error(GlesApi &api, const char *operation, std::strin
         return true;
 }
 
+bool GlesResources::Upload_Errors_Checked()
+{
+        return Check_Upload_Errors();
+}
+
 GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         Api(api),
         State(state),
@@ -539,13 +545,18 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 Drain_Gpu_Errors(Api, "render-target texture allocation");
                 Api.TexImage2D(GL_TEXTURE_2D, 0, (GLint)storage.Internal, width, height, 0, storage.External,
                         storage.Type, NULL);
-                const GLenum error = Api.GetError != NULL ? Api.GetError() : GL_NO_ERROR;
+                // Read only inside the check window: outside it nothing has drained an earlier call's
+                // error, and a stale one read here would fail an allocation the driver accepted.
+                const GLenum error = Check_Upload_Errors() && Api.GetError != NULL
+                        ? Api.GetError() : GL_NO_ERROR;
                 if (error != GL_NO_ERROR) {
                         char why[160];
                         snprintf(why, sizeof(why), "the render-target allocation failed (GL error 0x%04x)",
                                 (unsigned)error);
                         refusal = why;
-                        if (Upload_Log_Enabled()) {
+                        static bool said = false;
+                        if (!said) {
+                                said = true;
                                 fprintf(stderr, "GlesResources: render-target allocation failed %ux%u "
                                         "format=0x%x internal=0x%x: %s\n", first.width(), first.height(),
                                         (unsigned)first.format(), (unsigned)storage.Internal, refusal.c_str());
@@ -623,8 +634,9 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                         Drop_Image(&first);
                         return 0;
                 }
+                Drain_Gpu_Errors(Api, "mipmap generation");
                 Api.GenerateMipmap(GL_TEXTURE_2D);
-                if (Api.GetError != NULL) {
+                if (Api.GetError != NULL && Check_Upload_Errors()) {
                         const GLenum error = Api.GetError();
                         if (error != GL_NO_ERROR) {
                                 char why[96];
@@ -684,18 +696,28 @@ bool GlesResources::Upload_Level(PosixImage &image, unsigned level, const Gles_T
                 return false;
         }
         const auto fail = [&](const char *what) {
-                if (Upload_Log_Enabled()) {
-                        fprintf(stderr, "GlesResources: %s failed level=%u %ux%u format=0x%x internal=0x%x "
-                                "external=0x%x type=0x%x pitch=%u tight=%u bytes=%zu compressed=%d: %s\n",
-                                what != NULL ? what : "texture upload", level, image.width(), image.height(),
-                                (unsigned)image.format(), (unsigned)storage.Internal, (unsigned)storage.External,
-                                (unsigned)storage.Type, plan.SourcePitch, plan.RowBytes, image.size(),
-                                storage.Compressed ? 1 : 0, refusal.c_str());
+                // A refused upload is rare and is always the reason a draw is refused, so the detail
+                // that names the format is logged once per distinct failure, not only under the
+                // upload-log switch the per-upload checks use.
+                static std::set<std::string> said;
+                char line[320];
+                snprintf(line, sizeof(line), "%s level=%u %ux%u format=0x%x internal=0x%x "
+                        "external=0x%x type=0x%x pitch=%u tight=%u bytes=%zu compressed=%d: %s",
+                        what != NULL ? what : "texture upload", level, image.width(), image.height(),
+                        (unsigned)image.format(), (unsigned)storage.Internal, (unsigned)storage.External,
+                        (unsigned)storage.Type, plan.SourcePitch, plan.RowBytes, image.size(),
+                        storage.Compressed ? 1 : 0, refusal.c_str());
+                if (said.insert(line).second) {
+                        fprintf(stderr, "GlesResources: %s\n", line);
                 }
                 return false;
         };
         const auto take_error = [&](const char *what) -> bool {
-                if (Api.GetError == NULL) {
+                // Only the uploads inside the check window are read.  Outside it nothing drains the
+                // errors an earlier call may have left, so a read here could refuse a texture the
+                // driver accepted: the same window the pre-upload drain uses, widened by
+                // ZH_GLES_UPLOAD_ERRORS.
+                if (Api.GetError == NULL || !Check_Upload_Errors()) {
                         return false;
                 }
                 const GLenum error = Api.GetError();
@@ -1641,8 +1663,9 @@ bool GlesResources::Read_Framebuffer_Into_Image(GLuint framebuffer, PosixImage &
         }
         State.BindFramebuffer(framebuffer);
         State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        Drain_Gpu_Errors(Api, "render-target readback");
         Api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, &rgba[0]);
-        if (Api.GetError != NULL) {
+        if (Api.GetError != NULL && Check_Upload_Errors()) {
                 const GLenum error = Api.GetError();
                 if (error != GL_NO_ERROR) {
                         char why[96];

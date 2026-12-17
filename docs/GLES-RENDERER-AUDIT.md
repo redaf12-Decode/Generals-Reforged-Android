@@ -542,3 +542,91 @@ Only the copy changes; the projector, its shader, its intensity ramp and the ter
 `Tests/run_gles_shadow_copy_test.sh` guards the ordering (read-back before D3DX, inside the Windows
 guard) from the sources. A device run is needed to confirm the wedges are gone: no host test can see
 them.
+
+## 18. The sampler LOD bias was an invalid GLES enum, and it refused the first textured draw
+
+### 18.1 Symptom and evidence
+
+The device log of build `a03c48b` (Adreno 810, GLES 3.2) ran the shell map, drew the terrain and
+refused three draws. Two GL errors name the same call:
+
+```
+GlesShaders: program ... |p:1:4,1,2,0,4,1,2,0,0,1 ... linked id=4
+GlesDevice9: GL_INVALID_ENUM (0x0500) at draw-bind
+PosixDevice9: a draw refused: the GL bind: GL_INVALID_ENUM (0x0500) at draw-bind
+...
+PosixDevice9: a draw refused: the texture: a texture upload failed at level 0 (GL error 0x0500)
+```
+
+The first draw (`p:1:2,1,0,1,...`, program id 1) was submitted without an error. The refusal comes
+directly after the first `p:1:4,1,2,0,...` program (id 4) is linked, and that draw is the first that
+binds a texture into a sampled stage - which is the first time `GlesState::TextureParameters` runs
+and the first sampler object in the process. `TextureParameters` returns before creating a sampler
+when the stage has no texture (`name == 0`), so a draw with an empty stage cannot raise this error.
+That is the whole difference between the draw that worked and the draw that was refused.
+
+### 18.2 The bug
+
+`GlesState::TextureParameters` created the sampler object with five parameters:
+
+```c
+Api.SamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, minFilter);
+Api.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, magFilter);
+Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, wrapS);
+Api.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, wrapT);
+Api.SamplerParameterf(sampler, GL_TEXTURE_LOD_BIAS, lodBias);   // invalid
+Api.SamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, minLod);
+```
+
+`GL_TEXTURE_LOD_BIAS` is **not** sampler state in OpenGL ES. The sampler state list is
+`TEXTURE_MIN_FILTER`, `TEXTURE_MAG_FILTER`, `TEXTURE_WRAP_S/T/R`, `TEXTURE_MIN_LOD`,
+`TEXTURE_MAX_LOD`, `TEXTURE_COMPARE_MODE`, `TEXTURE_COMPARE_FUNC` (plus the extension parameters the
+driver advertises). LOD bias is desktop GL 4.4+ sampler state and, in ES, only
+`GL_EXT_texture_lod_bias` texture-object state. `glSamplerParameterf` therefore answers
+`GL_INVALID_ENUM`, and the error surfaced at the draw's bind check, which refused the draw.
+
+The second line is the same error read late. `GlesDevice9::Check_Gpu_Error` stops reading errors once
+eight draws and eight presents have been recorded, so nothing drained the pending error from a later
+sampler object; the next texture upload read it and the upload was blamed.
+
+### 18.3 Fix
+
+The sampler no longer receives a LOD bias. The value is coerced to zero before it becomes part of the
+sampler key - the key records what the sampler really holds, the same rule anisotropy already
+followed - and a one-shot `GlesState:` line names a dropped nonzero bias, so a future change that
+really needs one is visible in the log instead of silent. The engine asks for a bias only through the
+commented-out `Set_DX8_Texture_Stage_State(i, D3DSAMP_MIPMAPLODBIAS, 0)` in `dx8wrapper.cpp`, so the
+coercion changes nothing on screen today.
+
+### 18.4 Why the previous tests did not catch it
+
+`gles_state_test.cpp` asserted the wrong thing in the mock's own terms: *"LOD bias and minimum LOD
+are set even when zero"*, and *"LOD bias and minimum LOD reach the sampler"*. The test encoded the
+call that the GLES specification forbids, so it passed while the device refused every first textured
+draw. The test now counts one `glSamplerParameterf` (the minimum LOD), records whether any sampler
+was ever given `GL_TEXTURE_LOD_BIAS`, and checks that two draws differing only in the bias share one
+sampler object. Lesson, again: check the expected call against the API contract, not against the
+implementation.
+
+### 18.5 Diagnostics that made the error findable, and one that lied
+
+`GlesDevice9::Draw` now checks the GPU error after each bind stage (`draw-state`, `draw-constants`,
+`draw-textures`) instead of once at the end (`draw-bind`), so a refusal names the stage that raised
+it. The checks still stop after the first frames, so a release frame pays nothing.
+
+`GlesResources::Upload_Level` used to read the GL error after every upload, even though the drain
+before the upload stopped after 512 checks: outside that window an error left by any earlier call was
+read here and blamed on the upload, which refused a texture the driver had accepted. Every
+upload-site read now sits inside the same window as its drain - the level uploads, the render-target
+allocation, the mipmap generation, the render-target read-back and the back-buffer colour allocation,
+which is `GlesResources::Upload_Errors_Checked()` for the two that live in `GlesDevice9.cpp`. The
+detail line that names the failed upload's format (`format= internal= external= type= pitch=`) is
+printed on every distinct failure instead of only under `ZH_GLES_GPU_ERRORS`, because a refused upload
+is rare and is always the reason a draw is refused.
+
+### 18.6 Tests
+
+`Tests/run_gles_state_test.sh` (192 checks), `run_gles_texture_levels_test.sh` (89),
+`run_gles_validation_test.sh` (310) and the rest of the `run_gles_*` host scripts pass; the four that
+need `glslangValidator` still report it missing in this container. A device run is needed to confirm
+that the two `0x0500` lines are gone and that `draws refused` stays at zero.

@@ -164,6 +164,9 @@ public:
         static bool Upload_Error(GlesApi &api, const char *operation, std::string &refusal);
         /// Upload failure details use the existing diagnostics switches; no successful upload is logged.
         static bool Upload_Log_Enabled();
+        /// True while upload error reads are still being made.  A read outside this window could
+        /// attribute an earlier call's error to the upload, so every upload-site read is gated by it.
+        static bool Upload_Errors_Checked();
 
         /// A byte range of a bound vertex/index buffer, validated before a draw names it.
         struct BufferRange

@@ -81,6 +81,7 @@ GLuint g_nextSamplerName = 500;
 GLuint g_lastSamplerName;
 GLuint g_lastBindSamplerUnit, g_lastBindSamplerName;
 GLenum g_lastSamplerPname;
+bool g_samplerSawLodBias;
 GLint g_lastSamplerValue;
 GLfloat g_lastSamplerFloat;
 GLfloat g_lastBorderColour[4];
@@ -225,6 +226,11 @@ void mock_SamplerParameterf(GLuint sampler, GLenum pname, GLfloat value)
         g_lastSamplerName = sampler;
         g_lastSamplerPname = pname;
         g_lastSamplerFloat = value;
+        if (pname == GL_TEXTURE_LOD_BIAS) {
+                // GLES sampler state has no LOD bias; glSamplerParameterf rejects the pname with
+                // GL_INVALID_ENUM, which refuses the draw.  Remember the mistake.
+                g_samplerSawLodBias = true;
+        }
 }
 void mock_SamplerParameterfv(GLuint sampler, GLenum pname, const GLfloat *value)
 {
@@ -258,6 +264,7 @@ unsigned total_calls()
 void reset_counters()
 {
         memset(g_calls, 0, sizeof(g_calls));
+        g_samplerSawLodBias = false;
 }
 
 GlesApi mock_api()
@@ -777,14 +784,26 @@ void test_anisotropic_and_lod_sampler()
         state.Set_Anisotropic_Supported(true);
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 8, 0.0f, 0.0f);
         expect(calls(CALL_SamplerParameteri), 5, "anisotropy adds the extension parameter");
-        expect(calls(CALL_SamplerParameterf), 2, "LOD bias and minimum LOD are set even when zero");
+        // GLES sampler state has no LOD bias: glSamplerParameterf(GL_TEXTURE_LOD_BIAS) answers
+        // GL_INVALID_ENUM and the draw that asked for it is refused, so only the minimum LOD is sent.
+        expect(calls(CALL_SamplerParameterf), 1, "only the minimum LOD reaches the sampler");
+        expect_true(!g_samplerSawLodBias, "no sampler is given a LOD bias");
         expect_true(g_lastSamplerPname == GL_TEXTURE_MIN_LOD && g_lastSamplerFloat == 0.0f,
-                "and its value reaches the sampler (anisotropy was set before the LOD parameters)");
+                "and its value reaches the sampler (anisotropy was set before the LOD parameter)");
 
         reset_counters();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 1, 0.5f, 2.0f);
-        expect(calls(CALL_SamplerParameterf), 2, "LOD bias and minimum LOD reach the sampler");
+        expect(calls(CALL_SamplerParameterf), 1, "a requested LOD bias is dropped, the minimum LOD is sent");
+        expect_true(!g_samplerSawLodBias, "and no sampler is given a LOD bias");
         expect_true(g_lastSamplerFloat == 2.0f, "the last value is the minimum LOD");
+
+        // The key records the zero the sampler really holds: two draws that differ only in the bias
+        // share one sampler object instead of making a second, invalid one.
+        reset_counters();
+        state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 1, 0.9f, 2.0f);
+        expect(calls(CALL_GenSamplers), 0, "a different LOD bias alone does not make a second sampler");
+        expect(calls(CALL_SamplerParameterf), 0, "and sends nothing to the one it shares");
+        expect_true(!g_samplerSawLodBias, "still no sampler is given a LOD bias");
 
         reset_counters();
         state.Set_Anisotropic_Supported(false);

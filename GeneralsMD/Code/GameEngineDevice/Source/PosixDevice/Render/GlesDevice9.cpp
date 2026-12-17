@@ -1336,7 +1336,7 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
                 api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, colourStorage.Swizzle_Channels[2]);
                 api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, colourStorage.Swizzle_Channels[3]);
         }
-        if (api.GetError != NULL) {
+        if (GlesResources::Upload_Errors_Checked() && api.GetError != NULL) {
                 const GLenum error = api.GetError();
                 if (error != GL_NO_ERROR) {
                         if (refusal != NULL) {
@@ -2703,18 +2703,31 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 GlesTrace::OnProgramBind(Shaders, program);
         }
         Apply_State();
+        // One check per bind stage, so a refusal names the stage that raised the error rather than
+        // the three that ran before it.  Each check stops paying for itself after the first frames
+        // (see Check_Gpu_Error), so a release frame costs nothing here.
+        std::string gpuRefusal;
+        if (!Check_Gpu_Error("draw-state", &gpuRefusal)) {
+                Refuse("the GL state bind: " + gpuRefusal);
+                GlesTrace::OnGpuError(this, "draw-state", GL_INVALID_OPERATION, gpuRefusal);
+                return D3DERR_NOTAVAILABLE;
+        }
         if (!Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants, refusal)) {
                 Refuse("the constants: " + refusal);
+                return D3DERR_NOTAVAILABLE;
+        }
+        if (!Check_Gpu_Error("draw-constants", &gpuRefusal)) {
+                Refuse("the GL constant bind: " + gpuRefusal);
+                GlesTrace::OnGpuError(this, "draw-constants", GL_INVALID_OPERATION, gpuRefusal);
                 return D3DERR_NOTAVAILABLE;
         }
         if (!Bind_Textures(program, refusal)) {
                 Refuse("the texture: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
-        std::string gpuRefusal;
-        if (!Check_Gpu_Error("draw-bind", &gpuRefusal)) {
-                Refuse("the GL bind: " + gpuRefusal);
-                GlesTrace::OnGpuError(this, "draw-bind", GL_INVALID_OPERATION, gpuRefusal);
+        if (!Check_Gpu_Error("draw-textures", &gpuRefusal)) {
+                Refuse("the GL texture bind: " + gpuRefusal);
+                GlesTrace::OnGpuError(this, "draw-textures", GL_INVALID_OPERATION, gpuRefusal);
                 return D3DERR_NOTAVAILABLE;
         }
 
