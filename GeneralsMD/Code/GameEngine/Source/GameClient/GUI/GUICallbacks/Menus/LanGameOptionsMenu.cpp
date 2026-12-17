@@ -62,7 +62,15 @@
 #include "GameNetwork/LANAPICallbacks.h"
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
+#include "GameLogic/AodDirector.h"
+#include "GameLogic/DeathmatchDirector.h"
+#include "GameLogic/GameLogic.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GameNetwork/NetworkInterface.h"
+
+#include <string>
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -78,10 +86,13 @@ extern void gameAcceptTooltip(GameWindow *window, WinInstanceData *instData, Uns
 Color white = GameMakeColor( 255, 255, 255, 255 );
 static bool s_isIniting = FALSE;
 
-// Create Game's answer (LanLobbyMenu.cpp), spent by the room it opens.  A joiner's room is a Direct
-// Strike one when the host's map is a lane map (IsDirectStrikeMap); s_directStrike is what this room is.
-Bool lanHostDirectStrike = FALSE;
+// Create Game's answer (LanLobbyMenu.cpp, TheHostGameMode), spent by the room it opens.  A joiner's room
+// is a Direct Strike one when the host's map is a lane map (IsDirectStrikeMap), an Apocalypse one when
+// it is a generated Apocalypse map (IsApocalypseMap); s_directStrike and s_apocalypse are what this room is.
 static Bool s_directStrike = FALSE;
+static Bool s_apocalypse = FALSE;
+static Bool s_aod = FALSE;		///< an Art of Defense room (IsAodMap): six seats, humans only, no map choice
+static Bool s_koth = FALSE;		///< a King of the Hill room (IsKothMap): any seats, no map choice
 // window ids ------------------------------------------------------------------------------
 static NameKeyType parentLanGameOptionsID = NAMEKEY_INVALID;
 
@@ -129,9 +140,11 @@ static NameKeyType buttonSelectMapID = NAMEKEY_INVALID;
 static NameKeyType comboBoxSuperweaponsID = NAMEKEY_INVALID;
 static NameKeyType comboBoxStartingCashID = NAMEKEY_INVALID;
 static NameKeyType comboBoxPeaceTimeID = NAMEKEY_INVALID;
-static NameKeyType checkBoxUnitLimitID = NAMEKEY_INVALID;
+static NameKeyType comboBoxUnitLimitID = NAMEKEY_INVALID;
 static NameKeyType checkBoxProRulesID = NAMEKEY_INVALID;
-static NameKeyType checkBoxStartShroudedID = NAMEKEY_INVALID;
+static NameKeyType checkBoxDayNightID = NAMEKEY_INVALID;
+static NameKeyType checkBoxSupplyRegrowID = NAMEKEY_INVALID;
+static NameKeyType checkBoxExtremeAIID = NAMEKEY_INVALID;
 static NameKeyType comboBoxIncomeSharingID = NAMEKEY_INVALID;
 static NameKeyType comboBoxTechRespawnID = NAMEKEY_INVALID;
 static NameKeyType comboBoxSupplyPileLimitID = NAMEKEY_INVALID;
@@ -148,9 +161,11 @@ static GameWindow *textEntryMapDisplay = NULL;
 static GameWindow *comboBoxSuperweapons = NULL;
 static GameWindow *comboBoxStartingCash = NULL;
 static GameWindow *comboBoxPeaceTime = NULL;
-static GameWindow *checkBoxUnitLimit = NULL;
+static GameWindow *comboBoxUnitLimit = NULL;
 static GameWindow *checkBoxProRules = NULL;
-static GameWindow *checkBoxStartShrouded = NULL;
+static GameWindow *checkBoxDayNight = NULL;
+static GameWindow *checkBoxSupplyRegrow = NULL;
+static GameWindow *checkBoxExtremeAI = NULL;
 static GameWindow *comboBoxIncomeSharing = NULL;
 static GameWindow *comboBoxTechRespawn = NULL;
 static GameWindow *comboBoxSupplyPileLimit = NULL;
@@ -288,7 +303,7 @@ void StartPressed(void)
 		return;
 	}
 	// a seat changed since the last frame: the new map goes out and everyone accepts it again
-	if (TheLAN->AmIHost() && FitRandomMapToRoom(myGame))
+	if (TheLAN->AmIHost() && ((s_apocalypse && FitApocalypseRoom(myGame)) || (s_aod && FitAodRoom(myGame)) || (s_koth && FitKothRoom(myGame)) || FitSmallMapRoom(myGame) || FitRandomMapToRoom(myGame)))
 	{
 		PostToLanGameOptions(SEND_GAME_OPTS);
 		return;
@@ -306,8 +321,27 @@ void StartPressed(void)
 		{
 			if (slot && slot->isHuman())
 				numHumans++;
-			numUsers++;
+			// a Captain team takes one start on the map, its first seat's
+			if (!myGame->getCaptain() || !myGame->isCaptainMate(i))
+				numUsers++;
 		}
+	}
+
+	// Captain mode: humans only, every one on a team of two or more, two teams at least
+	const char *captainRefusal = myGame->getCaptain() ? myGame->captainStartRefusal() : NULL;
+	if (captainRefusal != NULL)
+	{
+		if (TheLAN->AmIHost())
+			TheLAN->OnChat(UnicodeString(u"SYSTEM"), TheLAN->GetLocalIP(), TheGameText->fetch(captainRefusal), LANAPI::LANCHAT_SYSTEM);
+		return;
+	}
+	// Small Map: humans only, the stock computer cannot play it
+	const char *smallMapRefusal = myGame->getSmallMap() ? myGame->smallMapStartRefusal() : NULL;
+	if (smallMapRefusal != NULL)
+	{
+		if (TheLAN->AmIHost())
+			TheLAN->OnChat(UnicodeString(u"SYSTEM"), TheLAN->GetLocalIP(), TheGameText->fetch(smallMapRefusal), LANAPI::LANCHAT_SYSTEM);
+		return;
 	}
 
 	// Check for too many players
@@ -441,10 +475,9 @@ void StartPressed(void)
 			}
 		}
 		Int seconds = TheMultiplayerSettings->getStartCountdownTimerSeconds();
-		if (seconds)
-			TheLAN->RequestGameStartTimer(seconds);
-		else
-			TheLAN->RequestGameStart();
+		if (seconds <= 0)
+			seconds = 5;
+		TheLAN->RequestGameStartTimer(seconds);
 		LANEnableStartButton(false);
 	}
 	else
@@ -462,7 +495,7 @@ void StartPressed(void)
 void LANEnableStartButton(Bool enabled)
 {
 	buttonStart->winEnable(enabled);
-	buttonSelectMap->winEnable(enabled);
+	buttonSelectMap->winEnable(enabled && !s_apocalypse);	// an Apocalypse room's map is the mode's
 }
 
 // The countdown's last second: shutting the menu down clears every gadget pointer below, and a
@@ -474,9 +507,9 @@ void LANDisableButtons()
 	buttonSelectMap->winEnable(false);
 	comboBoxStartingCash->winEnable(false);
 
-	GameWindow *optionalGadgets[] = { comboBoxSuperweapons, comboBoxPeaceTime, checkBoxUnitLimit,
-		checkBoxProRules, checkBoxStartShrouded, comboBoxIncomeSharing, comboBoxTechRespawn, comboBoxSupplyPileLimit,
-		comboBoxGameSpeed };
+	GameWindow *optionalGadgets[] = { comboBoxSuperweapons, comboBoxPeaceTime, comboBoxUnitLimit,
+		checkBoxProRules, checkBoxDayNight, checkBoxSupplyRegrow, checkBoxExtremeAI, comboBoxIncomeSharing, comboBoxTechRespawn,
+		comboBoxSupplyPileLimit, comboBoxGameSpeed };
 	for (Int i = 0; i < (Int)ARRAY_SIZE(optionalGadgets); ++i)
 	{
 		if (optionalGadgets[i])
@@ -536,6 +569,7 @@ static void handleColorSelection(int index)
 
 		if (myGame->amIHost())
 		{
+			CaptainSyncTeam(myGame, index);
 			if (!s_isIniting)
 			{
 				// send around a new slotlist
@@ -598,6 +632,7 @@ static void handlePlayerTemplateSelection(int index)
 
 		if (myGame->amIHost())
 		{
+			CaptainSyncTeam(myGame, index);
 			if (!s_isIniting)
 			{
 				// send around a new slotlist
@@ -633,8 +668,23 @@ static void handleStartPositionSelection(Int player, int startPos)
 			skip = TRUE;
 		}
 
-		if(!skip)
-		{	
+		// a Direct Strike seat, open or a computer's: the host takes it (DirectStrikeTakeSeat), a joiner only asks
+		const Bool directStrike = !skip && IsDirectStrikeMap(myGame->getMap());
+		if (directStrike && myGame->amIHost() && !DirectStrikeTakeSeat(myGame, player, startPos))
+			return;
+		if (directStrike && !myGame->amIHost())
+		{
+			if (AreSlotListUpdatesEnabled())
+			{
+				AsciiString options;
+				options.format("StartPos=%d", startPos);
+				TheLAN->RequestGameOptions(options, true);
+			}
+			return;
+		}
+
+		if(!skip && !directStrike)
+		{
 			Bool isAvailable = TRUE;
 			for(Int i = 0; i < MAX_SLOTS; ++i)
 			{
@@ -651,6 +701,7 @@ static void handleStartPositionSelection(Int player, int startPos)
 
 		if (myGame->amIHost())
 		{
+			CaptainSyncTeam(myGame, player);
 			if (!s_isIniting)
 			{
 				// send around a new slotlist
@@ -693,6 +744,7 @@ static void handleTeamSelection(int index)
 
 		if (myGame->amIHost())
 		{
+			CaptainSyncAllTeams(myGame);
 			if (!s_isIniting)
 			{
 				// send around a new slotlist
@@ -869,15 +921,89 @@ static void handleProRulesSelection()
   }
 }
 
-static void handleStartShroudedSelection()
+static void handleDayNightSelection()
 {
   LANGameInfo *myGame = TheLAN->GetMyGame();
 
-  // the same guard as the unit limit box below
-  if (myGame == NULL || checkBoxStartShrouded == NULL || myGame->getStartShrouded() == GadgetCheckBoxIsChecked( checkBoxStartShrouded ))
+  if (myGame == NULL || checkBoxDayNight == NULL || myGame->getDayNight() == GadgetCheckBoxIsChecked( checkBoxDayNight ))
     return;
 
-  myGame->setStartShrouded( GadgetCheckBoxIsChecked( checkBoxStartShrouded ) );
+  myGame->setDayNight( GadgetCheckBoxIsChecked( checkBoxDayNight ) );
+  myGame->resetAccepted();
+
+  if (myGame->amIHost() && !s_isIniting)
+  {
+    TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+    lanUpdateSlotList(); // Update the accepted button UI
+  }
+}
+
+static void handleSupplyRegrowSelection()
+{
+  LANGameInfo *myGame = TheLAN->GetMyGame();
+
+  if (myGame == NULL || checkBoxSupplyRegrow == NULL || myGame->getSupplyRegrow() == GadgetCheckBoxIsChecked( checkBoxSupplyRegrow ))
+    return;
+
+  myGame->setSupplyRegrow( GadgetCheckBoxIsChecked( checkBoxSupplyRegrow ) );
+  myGame->resetAccepted();
+
+  if (myGame->amIHost() && !s_isIniting)
+  {
+    TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+    lanUpdateSlotList(); // Update the accepted button UI
+  }
+}
+
+static void handleExtremeAISelection()
+{
+  LANGameInfo *myGame = TheLAN->GetMyGame();
+
+  if (myGame == NULL || checkBoxExtremeAI == NULL || myGame->getExtremeAI() == GadgetCheckBoxIsChecked( checkBoxExtremeAI ))
+    return;
+
+  myGame->setExtremeAI( GadgetCheckBoxIsChecked( checkBoxExtremeAI ) );
+  myGame->resetAccepted();
+
+  if (myGame->amIHost() && !s_isIniting)
+  {
+    TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+    lanUpdateSlotList(); // Update the accepted button UI
+  }
+}
+
+/// One Flag on or off: the Create Game question's mode at the host's room init, or the control socket's
+/// `lan option captain`; there is no box in the room
+static void setOneFlag(Bool oneFlag)
+{
+  LANGameInfo *myGame = TheLAN->GetMyGame();
+
+  if (myGame == NULL || myGame->getCaptain() == oneFlag)
+    return;
+
+  // on, every team takes its first seat's army, colour and start
+  myGame->setCaptain( oneFlag );
+  CaptainSyncAllTeams( myGame );
+  myGame->resetAccepted();
+
+  if (myGame->amIHost() && !s_isIniting)
+  {
+    TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+    lanUpdateSlotList(); // Update the accepted button UI
+  }
+}
+
+/// Nomad on or off: the Create Game question's mode at the host's room init, or the control socket's
+/// `lan option smallmap`; there is no box in the room
+static void setNomad(Bool nomad)
+{
+  LANGameInfo *myGame = TheLAN->GetMyGame();
+
+  if (myGame == NULL || myGame->getSmallMap() == nomad)
+    return;
+
+  // on, the room's next update stages a Tiny map for the seats (FitSmallMapRoom) and sends it
+  myGame->setSmallMap( nomad );
   myGame->resetAccepted();
 
   if (myGame->amIHost() && !s_isIniting)
@@ -891,11 +1017,13 @@ static void handleUnitLimitSelection()
 {
   LANGameInfo *myGame = TheLAN->GetMyGame();
 
-  // setting the box from the host's options clicks it too; only a real change is worth a new options string
-  if (myGame == NULL || checkBoxUnitLimit == NULL || myGame->getUnitLimit() == GadgetCheckBoxIsChecked( checkBoxUnitLimit ))
+  if (myGame == NULL || comboBoxUnitLimit == NULL)
+    return;
+  const Int limit = UnitLimitFromComboBox( comboBoxUnitLimit );
+  if (myGame->getUnitLimit() == limit)
     return;
 
-  myGame->setUnitLimit( GadgetCheckBoxIsChecked( checkBoxUnitLimit ) );
+  myGame->setUnitLimit( limit );
   myGame->resetAccepted();
 
   if (myGame->amIHost() && !s_isIniting)
@@ -926,6 +1054,30 @@ static void handleSuperweaponSelection()
   }
 }
 
+/// the room's title names the mode in an Apocalypse room, the classic room's own words otherwise
+static void setLanRoomTitle( void )
+{
+	GameWindow *title = TheWindowManager->winGetWindowFromId( parentLanGameOptions, NAMEKEY( "LanGameOptionsMenu.wnd:StaticTextTitle" ) );
+	if ( title )
+		GadgetStaticTextSetText( title, s_apocalypse ? ModeNameWithVersion( "GUI:Apocalypse", "GUI:ApocalypseVersion" )
+			: s_aod ? ModeNameWithVersion( "GUI:RandomMapAod", "GUI:AodVersion" )
+			: s_koth ? ModeNameWithVersion( "GUI:RandomMapKoth", "GUI:KothVersion" )
+			: TheLAN->GetMyGame() != NULL && TheLAN->GetMyGame()->getDeathmatchTarget() > 0 ? ModeNameWithVersion( "GUI:GameModeDeathmatch", "GUI:DeathmatchVersion" )
+			: TheGameText->fetch( "GUI:RoomLanGame" ) );
+}
+
+static LobbyChangeLog s_lanChangeLog;
+
+static void lanEmitChangeLog( const GameInfo *game )
+{
+	if (!game || !listboxChatWindowLanGame)
+		return;
+	std::vector<UnicodeString> lines;
+	s_lanChangeLog.diffAndUpdate( game, lines );
+	for (size_t i = 0; i < lines.size(); ++i)
+		GadgetListBoxAddEntryText( listboxChatWindowLanGame, lines[i], chatSystemColor, -1, 0 );
+}
+
 void lanUpdateSlotList( void )
 {
 	if(!AreSlotListUpdatesEnabled() || s_isIniting)
@@ -940,8 +1092,27 @@ void lanUpdateSlotList( void )
 	// a joiner learns the mode with the host's options, which can come after his room opened
 	if (!TheLAN->AmIHost() && IsDirectStrikeMap(TheLAN->GetMyGame()->getMap()))
 		s_directStrike = TRUE;
-	if (s_directStrike)
-		LayoutDirectStrikeRoom(parentLanGameOptions, "LanGameOptionsMenu.wnd", TheLAN->GetMyGame());
+	if (!s_apocalypse && !TheLAN->AmIHost() && IsApocalypseMap(TheLAN->GetMyGame()->getMap()))
+	{
+		s_apocalypse = TRUE;
+		setLanRoomTitle();
+	}
+	// the four seats and no more
+	if (s_apocalypse)
+		HideLobbySeatRowsFrom(parentLanGameOptions, "LanGameOptionsMenu.wnd", APOCALYPSE_SEATS);
+	if (!s_aod && !TheLAN->AmIHost() && IsAodMap(TheLAN->GetMyGame()->getMap()))
+	{
+		s_aod = TRUE;
+		setLanRoomTitle();
+	}
+	if (s_aod)
+		HideLobbySeatRowsFrom(parentLanGameOptions, "LanGameOptionsMenu.wnd", AOD_SEATS);
+	if (!s_koth && !TheLAN->AmIHost() && IsKothMap(TheLAN->GetMyGame()->getMap()))
+	{
+		s_koth = TRUE;
+		setLanRoomTitle();
+	}
+	lanEmitChangeLog( TheLAN->GetMyGame() );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -961,9 +1132,11 @@ void InitLanGameGadgets( void )
   comboBoxSuperweaponsID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxSuperweapons" ) );
   comboBoxStartingCashID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxStartingCash" ) );
   comboBoxPeaceTimeID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxPeaceTime" ) );
-  checkBoxUnitLimitID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxUnitLimit" ) );
+  comboBoxUnitLimitID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxUnitLimit" ) );
   checkBoxProRulesID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxProRules" ) );
-  checkBoxStartShroudedID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxStartShrouded" ) );
+  checkBoxDayNightID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxDayNight" ) );
+  checkBoxSupplyRegrowID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxSupplyRegrow" ) );
+  checkBoxExtremeAIID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:CheckBoxExtremeAI" ) );
   comboBoxIncomeSharingID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxIncomeSharing" ) );
   comboBoxTechRespawnID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxTechRespawn" ) );
   comboBoxSupplyPileLimitID = TheNameKeyGenerator->nameToKey( AsciiString( "LanGameOptionsMenu.wnd:ComboBoxSupplyPileLimit" ) );
@@ -1002,18 +1175,26 @@ void InitLanGameGadgets( void )
 	if (comboBoxPeaceTime)
 		PopulatePeaceTimeComboBox(comboBoxPeaceTime, TheLAN->GetMyGame(), TheLAN->AmIHost());
 	// the fork's own control too, and missing is survivable the same way
-  checkBoxUnitLimit = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxUnitLimitID );
-  DEBUG_ASSERTCRASH(checkBoxUnitLimit, ("Could not find the checkBoxUnitLimit"));
-	if (checkBoxUnitLimit)
-		UpdateUnitLimitCheckBox(checkBoxUnitLimit, TheLAN->GetMyGame(), TheLAN->AmIHost());
+  comboBoxUnitLimit = TheWindowManager->winGetWindowFromId( parentLanGameOptions, comboBoxUnitLimitID );
+  DEBUG_ASSERTCRASH(comboBoxUnitLimit, ("Could not find the comboBoxUnitLimit"));
+	if (comboBoxUnitLimit)
+		PopulateUnitLimitComboBox(comboBoxUnitLimit, TheLAN->GetMyGame(), TheLAN->AmIHost());
   checkBoxProRules = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxProRulesID );
   DEBUG_ASSERTCRASH(checkBoxProRules, ("Could not find the checkBoxProRules"));
 	if (checkBoxProRules)
 		UpdateProRulesCheckBox(checkBoxProRules, TheLAN->GetMyGame(), TheLAN->AmIHost());
-  checkBoxStartShrouded = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxStartShroudedID );
-  DEBUG_ASSERTCRASH(checkBoxStartShrouded, ("Could not find the checkBoxStartShrouded"));
-	if (checkBoxStartShrouded)
-		UpdateStartShroudedCheckBox(checkBoxStartShrouded, TheLAN->GetMyGame(), TheLAN->AmIHost());
+  checkBoxDayNight = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxDayNightID );
+  DEBUG_ASSERTCRASH(checkBoxDayNight, ("Could not find the checkBoxDayNight"));
+	if (checkBoxDayNight)
+		UpdateDayNightCheckBox(checkBoxDayNight, TheLAN->GetMyGame(), TheLAN->AmIHost());
+  checkBoxSupplyRegrow = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxSupplyRegrowID );
+  DEBUG_ASSERTCRASH(checkBoxSupplyRegrow, ("Could not find the checkBoxSupplyRegrow"));
+	if (checkBoxSupplyRegrow)
+		UpdateSupplyRegrowCheckBox(checkBoxSupplyRegrow, TheLAN->GetMyGame(), TheLAN->AmIHost());
+  checkBoxExtremeAI = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkBoxExtremeAIID );
+  DEBUG_ASSERTCRASH(checkBoxExtremeAI, ("Could not find the checkBoxExtremeAI"));
+	if (checkBoxExtremeAI)
+		UpdateExtremeAICheckBox(checkBoxExtremeAI, TheLAN->GetMyGame(), TheLAN->AmIHost());
   comboBoxIncomeSharing =TheWindowManager->winGetWindowFromId( parentLanGameOptions, comboBoxIncomeSharingID );
   DEBUG_ASSERTCRASH(comboBoxIncomeSharing, ("Could not find the comboBoxIncomeSharing"));
 	if (comboBoxIncomeSharing)
@@ -1060,7 +1241,7 @@ void InitLanGameGadgets( void )
 		}
 		else
 		{
-			PopulatePlayerSlotComboBox(comboBoxPlayer[i], white, FALSE);
+			PopulatePlayerSlotComboBox(comboBoxPlayer[i], white, FALSE, !s_apocalypse && !s_aod);	// Apocalypse, Art of Defense: no computer seats
 		}
 		/*
 		if(i != 0)
@@ -1144,9 +1325,11 @@ void DeinitLanGameGadgets( void )
   comboBoxSuperweapons = NULL;
   comboBoxStartingCash = NULL;
   comboBoxPeaceTime = NULL;
-  checkBoxUnitLimit = NULL;
+  comboBoxUnitLimit = NULL;
   checkBoxProRules = NULL;
-  checkBoxStartShrouded = NULL;
+  checkBoxDayNight = NULL;
+  checkBoxSupplyRegrow = NULL;
+  checkBoxExtremeAI = NULL;
   comboBoxIncomeSharing = NULL;
   comboBoxTechRespawn = NULL;
   comboBoxSupplyPileLimit = NULL;
@@ -1170,19 +1353,43 @@ void DeinitLanGameGadgets( void )
 //-------------------------------------------------------------------------------------------------
 void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 {
-	if (TheLAN->GetMyGame() && TheLAN->GetMyGame()->isGameInProgress())
+	// A player who left the match from the quit menu has left the LAN game too, and the score
+	// screen's pop lands here with no game at all: the room was built on nothing and crashed
+	// (v4.2.0, one report).  Back to the lobby either way.
+	if (TheLAN->GetMyGame() == NULL || TheLAN->GetMyGame()->isGameInProgress())
 	{
 		// If we init while the game is in progress, we are really returning to the menu
 		// after the game.  So, we pop the menu and go back to the lobby.  Whee!
-		DEBUG_LOG(("Popping to lobby after a game!\n"));
+		DEBUG_LOG(("Popping to lobby after a game%s!\n", TheLAN->GetMyGame() == NULL ? " we had left" : ""));
 		TheShell->popImmediate();
 		return;
 	}
 	s_isIniting = TRUE;
+	s_lanChangeLog.reset();
+	LobbyStartModalHide();
 
-	s_directStrike = TheLAN->AmIHost() ? lanHostDirectStrike
+	s_directStrike = TheLAN->AmIHost() ? TheHostGameMode == HOST_MODE_DIRECT_STRIKE
 		: ( TheLAN->GetMyGame() != NULL && IsDirectStrikeMap( TheLAN->GetMyGame()->getMap() ) );
-	lanHostDirectStrike = FALSE;	// Direct Connect's room and the next Create Game ask again
+	s_apocalypse = TheLAN->AmIHost() ? TheHostGameMode == HOST_MODE_APOCALYPSE
+		: ( TheLAN->GetMyGame() != NULL && IsApocalypseMap( TheLAN->GetMyGame()->getMap() ) );
+	s_aod = TheLAN->AmIHost() ? TheHostGameMode == HOST_MODE_AOD
+		: ( TheLAN->GetMyGame() != NULL && IsAodMap( TheLAN->GetMyGame()->getMap() ) );
+	s_koth = TheLAN->AmIHost() ? TheHostGameMode == HOST_MODE_KOTH
+		: ( TheLAN->GetMyGame() != NULL && IsKothMap( TheLAN->GetMyGame()->getMap() ) );
+	// One Flag is picked at Create Game and stays the room's: no box in the room turns it off.  Set on the game
+	// alone: the gadgets setOneFlag's round touches are not up yet, and the new room seats its host alone
+	if (TheLAN->AmIHost() && TheHostGameMode == HOST_MODE_ONE_FLAG && TheLAN->GetMyGame() != NULL)
+		TheLAN->GetMyGame()->setCaptain( TRUE );
+	if (TheLAN->AmIHost() && TheHostGameMode == HOST_MODE_NOMAD && TheLAN->GetMyGame() != NULL)
+		TheLAN->GetMyGame()->setSmallMap( TRUE );
+	// Deathmatch is the room's kill target: set here, it stays the room's and travels in DM= to the joiners
+	if (TheLAN->AmIHost() && TheLAN->GetMyGame() != NULL)
+	{
+		TheLAN->GetMyGame()->setDeathmatchTarget( TheHostGameMode == HOST_MODE_DEATHMATCH ? (Int)DEATHMATCH_TARGET_ROOM : 0 );
+		TheLAN->GetMyGame()->setDeathmatchMinutes( DEATHMATCH_MINUTES_ROOM );
+		FitDeathmatchRoom( TheLAN->GetMyGame() );
+	}
+	TheHostGameMode = HOST_MODE_CLASSIC;	// Direct Connect's room and the next Create Game ask again
 
 	LANbuttonPushed = false;
 	LANisShuttingDown = false;
@@ -1191,6 +1398,7 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	EnableSlotListUpdates(FALSE);
 	InitLanGameGadgets();
 	EnableSlotListUpdates(TRUE);
+	setLanRoomTitle();
 	Int start = 0;
 
 	// Make sure the text fields are clear
@@ -1211,9 +1419,13 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		game->setMap( pref.getPreferredMap() );
     game->setStartingCash( pref.getStartingCash() );
     game->setSuperweaponRestriction( pref.getSuperweaponRestriction() );
-    game->setUnitLimit( pref.getInt( "UnitLimit", 0 ) != 0 );
+    game->setUnitLimit( pref.getInt( "UnitLimit", 0 ) );
     game->setProRules( pref.getInt( "ProRules", 1 ) != 0 );
-    game->setStartShrouded( pref.getInt( "StartShrouded", 0 ) != 0 );
+    game->setStartShrouded( FALSE );	// no room offers Hidden Map; an old StartShrouded line stays unread
+    game->setDayNight( pref.getInt( "DayNight", 0 ) != 0 );
+    game->setSupplyRegrow( pref.getInt( "SupplyRegrow", 1 ) != 0 );
+    game->setExtremeAI( pref.getInt( "ExtremeAI", 0 ) != 0 );
+    game->setAodLevel( Aod_clampLevel( pref.getInt( "AodLevel", AOD_LEVEL_ROOM ) ) );	// written onto an AOD map's string alone
     game->setIncomeSharing( pref.getInt( "IncomeSharing", INCOME_SHARING_OFF ) );
     game->setTechRespawn( pref.getInt( "TechRespawn", 0 ) );
     game->setSupplyPileLimit( pref.getInt( "SupplyPileLimit", 0 ) );
@@ -1233,6 +1445,30 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		// the host picks the island's seed now, and it goes out with the options in the map's name
 		if (s_directStrike && SetDirectStrikeMap(game))
 			FitDirectStrikeRoom(game);
+		// a Direct Strike room opens at 1.0x whatever the classic room last played; the lobby's chip changes it
+		if (s_directStrike)
+			game->setGameSpeedPercent(RETAIL_GAME_SPEED_PERCENT);
+		// an Apocalypse map with four starts, so the room opens four seats; Start makes it for the seats taken
+		if (s_apocalypse && SetApocalypseMap(game, TRUE))
+		{
+			game->adjustSlotsForMap();
+			FitApocalypseRoom(game);
+			buttonSelectMap->winEnable( FALSE );
+		}
+		// an Art of Defense map with six starts opens six seats; the room makes it again for the humans seated
+		if (s_aod && SetAodMap(game, TRUE))
+		{
+			game->adjustSlotsForMap();
+			FitAodRoom(game);
+			buttonSelectMap->winEnable( FALSE );
+		}
+		// a hill with eight starts opens eight seats; the room makes it again for the seats taken
+		if (s_koth && SetKothMap(game, TRUE))
+		{
+			game->adjustSlotsForMap();
+			FitKothRoom(game);
+			buttonSelectMap->winEnable( FALSE );
+		}
 
 		//GadgetTextEntrySetText(comboBoxPlayer[0], TheLAN->GetMyName());
 		lanUpdateSlotList();
@@ -1313,6 +1549,18 @@ void updateGameOptions( void )
 			// a joiner has no cache entry for an island he builds from its name at load
 			mapDisplayName = TheGameText->fetch("GUI:DirectStrikeMap");
 		}
+		else if (IsApocalypseMap(TheLAN->GetMyGame()->getMap()))
+		{
+			// nor for an Apocalypse map; the mode is its name
+			mapDisplayName = ModeNameWithVersion("GUI:ApocalypseLower", "GUI:ApocalypseVersion");
+		}
+		else if (IsAodMap(TheLAN->GetMyGame()->getMap()))
+		{
+			// nor for an Art of Defense one
+			mapDisplayName = ModeNameWithVersion("GUI:RandomMapAod", "GUI:AodVersion");
+		}
+		else if (IsKothMap(TheLAN->GetMyGame()->getMap()))
+			mapDisplayName = ModeNameWithVersion("GUI:RandomMapKoth", "GUI:KothVersion");
 		else if (mapData && localSlot && localSlot->hasMap())
 		{
 			mapDisplayName.format(u"%ls", mapData->m_displayName.str());
@@ -1352,12 +1600,16 @@ void updateGameOptions( void )
 
 		if (comboBoxPeaceTime)
 			UpdatePeaceTimeComboBox( comboBoxPeaceTime, theGame, TheLAN->AmIHost() );
-		if (checkBoxUnitLimit)
-			UpdateUnitLimitCheckBox( checkBoxUnitLimit, theGame, TheLAN->AmIHost() );
+		if (comboBoxUnitLimit)
+			UpdateUnitLimitComboBox( comboBoxUnitLimit, theGame, TheLAN->AmIHost() );
 		if (checkBoxProRules)
 			UpdateProRulesCheckBox( checkBoxProRules, theGame, TheLAN->AmIHost() );
-		if (checkBoxStartShrouded)
-			UpdateStartShroudedCheckBox( checkBoxStartShrouded, theGame, TheLAN->AmIHost() );
+		if (checkBoxDayNight)
+			UpdateDayNightCheckBox( checkBoxDayNight, theGame, TheLAN->AmIHost() );
+		if (checkBoxSupplyRegrow)
+			UpdateSupplyRegrowCheckBox( checkBoxSupplyRegrow, theGame, TheLAN->AmIHost() );
+		if (checkBoxExtremeAI)
+			UpdateExtremeAICheckBox( checkBoxExtremeAI, theGame, TheLAN->AmIHost() );
 		if (comboBoxIncomeSharing)
 			UpdateIncomeSharingComboBox( comboBoxIncomeSharing, theGame, TheLAN->AmIHost() );
 		if (comboBoxTechRespawn)
@@ -1404,6 +1656,8 @@ void LanGameOptionsMenuShutdown( WindowLayout *layout, void *userData )
 	TheMouse->setMouseText(UnicodeString::TheEmptyString,NULL,NULL);
 	EnableSlotListUpdates(FALSE);
 	LANisShuttingDown = true;
+	s_lanChangeLog.reset();
+	LobbyStartModalHide();
 
 	// if we are shutting down for an immediate pop, skip the animations
 	Bool popImmediate = *(Bool *)userData;
@@ -1441,11 +1695,27 @@ void LanGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 		shutdownComplete(layout);
 	// hideShell leaves this layout on the stack with its gadgets gone, and the shell goes on updating it
 	// under the match it launched until showShell runs its init again.  There is no room to fit a map to.
+	// an Apocalypse room: seats past four closed before the map is made for the seats, and on starts 1..n after
+	else if (parentLanGameOptions && !LANisShuttingDown && s_apocalypse && TheLAN->AmIHost() && FitApocalypseRoom(TheLAN->GetMyGame()))
+		PostToLanGameOptions(SEND_GAME_OPTS);
+	// an Art of Defense room: seats past six closed, a computer seat opened
+	else if (parentLanGameOptions && !LANisShuttingDown && s_aod && TheLAN->AmIHost() && FitAodRoom(TheLAN->GetMyGame()))
+		PostToLanGameOptions(SEND_GAME_OPTS);
+	else if (parentLanGameOptions && !LANisShuttingDown && s_koth && TheLAN->AmIHost() && FitKothRoom(TheLAN->GetMyGame()))
+		PostToLanGameOptions(SEND_GAME_OPTS);
+	else if (parentLanGameOptions && !LANisShuttingDown && TheLAN->AmIHost() && FitDeathmatchRoom(TheLAN->GetMyGame()))
+		PostToLanGameOptions(SEND_GAME_OPTS);
+	// a Small Map room: a generated Tiny map for the seats, whatever was picked
+	else if (parentLanGameOptions && !LANisShuttingDown && TheLAN->AmIHost() && FitSmallMapRoom(TheLAN->GetMyGame()))
+		PostToLanGameOptions(SEND_GAME_OPTS);
 	else if (parentLanGameOptions && !LANisShuttingDown && TheLAN->AmIHost() && FitRandomMapToRoom(TheLAN->GetMyGame()))
 		PostToLanGameOptions(SEND_GAME_OPTS);
 	// a seat that joined, left or changed team: the Direct Strike rules again, and out to everyone
 	else if (parentLanGameOptions && !LANisShuttingDown && s_directStrike && TheLAN->AmIHost() && FitDirectStrikeRoom(TheLAN->GetMyGame()))
 		PostToLanGameOptions(SEND_GAME_OPTS);
+	// a team change held while its list was open lands now
+	if (parentLanGameOptions && !LANisShuttingDown)
+		LobbyRoomUpdate();
 	//TheLAN->update(); // this is handled in the lobby
 }// void LanGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 
@@ -1471,13 +1741,16 @@ WindowMsgHandledType LanGameOptionsMenuInput( GameWindow *window, UnsignedInt ms
 				// ----------------------------------------------------------------------------------------
 				case KEY_ESC:
 				{
+					// a touch room's open seat sheet closes first (the phone's Back is Escape)
+					if( LobbySeatSheetEscape( BitTest( state, KEY_STATE_UP ) ) )
+						return MSG_HANDLED;
 					//
 					// send a simulated selected event to the parent window of the
 					// back/exit button
 					//
 					if( BitTest( state, KEY_STATE_UP ) )
 					{
-						TheWindowManager->winSendSystemMsg( window, GBM_SELECTED, 
+						TheWindowManager->winSendSystemMsg( window, GBM_SELECTED,
 																							(WindowMsgData)buttonBack, buttonBackID );
 					}  // end if
 					// don't let key fall through anywhere else
@@ -1485,6 +1758,17 @@ WindowMsgHandledType LanGameOptionsMenuInput( GameWindow *window, UnsignedInt ms
 				}  // end escape
 			}  // end switch( key )
 		}  // end char
+		break;
+
+		// the wheel over the seats, a click on their strips or track, the track's thumb dragged
+		case GWM_WHEEL_UP:
+		case GWM_WHEEL_DOWN:
+		case GWM_LEFT_DOWN:
+		case GWM_LEFT_DRAG:
+		case GWM_LEFT_UP:
+			if ( LobbyRoomInput( msg, mData1 ) )
+				return MSG_HANDLED;
+			break;
 	}  // end switch( msg )
 	return MSG_IGNORED;
 }//WindowMsgHandledType LanGameOptionsMenuInput( GameWindow *window, UnsignedInt msg,
@@ -1550,6 +1834,10 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
         else if ( controlID == comboBoxSupplyPileLimitID )
         {
           handleSupplyPileLimitSelection();
+        }
+        else if ( controlID == comboBoxUnitLimitID )
+        {
+          handleUnitLimitSelection();
         }
         else if ( controlID == comboBoxGameSpeedID )
         {
@@ -1632,21 +1920,27 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 				GameWindow *control = (GameWindow *)mData1;
 				Int controlID = control->winGetWindowId();
 
-				if ( controlID == checkBoxUnitLimitID )
-				{
-					handleUnitLimitSelection();
-					break;
-				}
-
 				if ( controlID == checkBoxProRulesID )
 				{
 					handleProRulesSelection();
 					break;
 				}
 
-				if ( controlID == checkBoxStartShroudedID )
+				if ( controlID == checkBoxDayNightID )
 				{
-					handleStartShroudedSelection();
+					handleDayNightSelection();
+					break;
+				}
+
+				if ( controlID == checkBoxSupplyRegrowID )
+				{
+					handleSupplyRegrowSelection();
+					break;
+				}
+
+				if ( controlID == checkBoxExtremeAIID )
+				{
+					handleExtremeAISelection();
 					break;
 				}
 
@@ -1674,8 +1968,9 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 					// Clean up the text (remove leading/trailing chars, etc)
 					txtInput.trim();
 					// Echo the user's input to the chat window
+					// the button is SEND beside the line now, so it sends what Enter would, as online's does
 					if (!txtInput.isEmpty())
-						TheLAN->RequestChat(txtInput, LANAPIInterface::LANCHAT_EMOTE);
+						TheLAN->RequestChat(txtInput, LANAPIInterface::LANCHAT_NORMAL);
 				} //if ( controlID == buttonEmote )
 				else if ( controlID == buttonSelectMapID )
 				{
@@ -1714,6 +2009,12 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 							LANGameInfo *game = TheLAN->GetMyGame();
 							if (!game)
 								break;	// the room is already gone: a click that landed as it closed
+							if (IsDirectStrikeMap(game->getMap()))
+							{
+								// a Direct Strike seat: this spot, an open seat's row or a team's head (GUIUtil.cpp's dsMoveTo)
+								handleStartPositionSelection(game->getLocalSlotNum(), i);
+								break;
+							}
 							Int playerIdxInPos = -1;
 							for (Int j=0; j<MAX_SLOTS; ++j)
 							{
@@ -1843,10 +2144,26 @@ void PostToLanGameOptions( PostToLanGameType post )
 			
 			//buttonBack->winEnable( true );
 			
-			for(Int i = 0; i < MAX_SLOTS; ++i)
+			// a Direct Strike seat is its start, so the starts stay: clearing them here put every player who
+			// had changed seats back on his own slot's seat the moment the room sent the move out
+			if (!s_directStrike)
 			{
-				game->getSlot(i)->setStartPos(-1);
+				for(Int i = 0; i < MAX_SLOTS; ++i)
+				{
+					game->getSlot(i)->setStartPos(-1);
+				}
 			}
+			// an Apocalypse room's seats stand on starts 1..n; without this the host's room put them back
+			// every frame and sent the options again each time; a Direct Strike room's seats go under the
+			// mode's rules (FitDirectStrikeRoom) before the string goes out too
+			if (s_apocalypse)
+				FitApocalypseRoom(game);
+			else if (s_directStrike)
+				FitDirectStrikeRoom(game);
+			else if (s_aod)
+				FitAodRoom(game);		// the same: lane n is start n's
+			else if (s_koth)
+				FitKothRoom(game);
 
 			TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
 			break;
@@ -1858,4 +2175,686 @@ void PostToLanGameOptions( PostToLanGameType post )
 		default:
 			return;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/* -control's lan verbs: the LAN lobby and this room worked from the socket (ControlServer.cpp hands the
+	 line over).  Every action is one of the screens' own controls pressed the way a click presses it (a
+	 combo box's selection, a check box, a button's GBM_SELECTED to its owner) or the very call a control's
+	 handler makes, so the room keeps every rule it has: a greyed control is refused, a joiner's pick is a
+	 request the host may turn down, the map goes out with its transfer, and Start makes its own checks. */
+//-------------------------------------------------------------------------------------------------
+extern Bool LanLobby_isUp( void );
+extern void LanLobby_host( void );
+extern void LanLobby_setName( const UnicodeString &name );
+extern void LanLobby_back( void );
+extern UnicodeString TheLanJoinRefusal;
+
+static AsciiString s_controlHostMap;	///< lan host's map, put on the room once it is up (LanControl_update)
+static const Int LAN_CONTROL_CHAT_LINES = 6;	///< the room's last chat lines in a status, where Start says why not
+
+static void lanJson( std::string &out, const char *text )
+{
+	out += '"';
+	for (const unsigned char *at = (const unsigned char *)text; *at; ++at)
+	{
+		if (*at == '"' || *at == '\\')
+		{
+			out += '\\';
+			out += (char)*at;
+		}
+		else if (*at < 0x20 || *at >= 0x7f)
+		{
+			char escaped[ 8 ];
+			sprintf( escaped, "\\u%04x", (UnsignedInt)*at );
+			out += escaped;
+		}
+		else
+			out += (char)*at;
+	}
+	out += '"';
+}
+
+static void lanJson( std::string &out, const UnicodeString &text )
+{
+	out += '"';
+	for (const WideChar *at = text.str(); at && *at; ++at)
+	{
+		const UnsignedInt c = (UnsignedInt)*at;
+		if (c == '"' || c == '\\')
+		{
+			out += '\\';
+			out += (char)c;
+		}
+		else if (c < 0x20 || c >= 0x7f)
+		{
+			char escaped[ 8 ];
+			sprintf( escaped, "\\u%04x", c & 0xffff );
+			out += escaped;
+		}
+		else
+			out += (char)c;
+	}
+	out += '"';
+}
+
+static void lanMember( std::string &out, const char *name, Int value )
+{
+	char piece[ 64 ];
+	sprintf( piece, ",\"%s\":%d", name, value );
+	out += piece;
+}
+
+/// the fourth argument only parts this from the number above, which a Bool would otherwise convert to
+static void lanMember( std::string &out, const char *name, Bool value, Bool )
+{
+	out += ",\"";
+	out += name;
+	out += value ? "\":true" : "\":false";
+}
+
+static Bool lanRefuse( std::string *out, const AsciiString &why )
+{
+	*out = "\"error\":";
+	lanJson( *out, why.str() );
+	return FALSE;
+}
+
+static Bool lanRoomIsUp( void )
+{
+	return parentLanGameOptions != NULL && !LANisShuttingDown && !LANbuttonPushed && TheLAN != NULL
+		&& TheLAN->GetMyGame() != NULL && !TheLAN->GetMyGame()->isGameInProgress();
+}
+
+static Bool lanMatchIsUp( void )
+{
+	return TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+}
+
+/// a button pressed: its owner hears GBM_SELECTED, as from the mouse
+static void lanClick( GameWindow *button )
+{
+	TheWindowManager->winSendSystemMsg( button->winGetOwner(), GBM_SELECTED, (WindowMsgData)button, button->winGetWindowId() );
+}
+
+static Bool lanControlLive( GameWindow *control, const char *what, AsciiString *why )
+{
+	if (control == NULL || control->winIsHidden())
+	{
+		why->format( "this room has no %s control", what );
+		return FALSE;
+	}
+	if (!control->winGetEnabled())
+	{
+		why->format( "the %s control is greyed for this seat", what );
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/// the entry of a combo box whose item is that value, picked as a click picks it (GCM_SELECTED to the room)
+static Bool lanPick( GameWindow *combo, Int value, const char *what, AsciiString *why )
+{
+	if (!lanControlLive( combo, what, why ))
+		return FALSE;
+	const Int count = GadgetComboBoxGetLength( combo );
+	for (Int i = 0; i < count; ++i)
+	{
+		if ((Int)(intptr_t)GadgetComboBoxGetItemData( combo, i ) == value)
+		{
+			GadgetComboBoxSetSelectedPos( combo, i );
+			return TRUE;
+		}
+	}
+	why->format( "the %s list does not offer %d here (taken by another seat, or not in this room)", what, value );
+	return FALSE;
+}
+
+/// random, observer, a template's name with or without its Faction, or its index
+static Bool lanSideIndex( const AsciiString &word, Int *index )
+{
+	if (word.compareNoCase( "random" ) == 0)
+	{
+		*index = PLAYERTEMPLATE_RANDOM;
+		return TRUE;
+	}
+	if (word.compareNoCase( "observer" ) == 0)
+	{
+		*index = PLAYERTEMPLATE_OBSERVER;
+		return TRUE;
+	}
+	if (!word.isEmpty() && strspn( word.str(), "0123456789" ) == (size_t)word.getLength())
+	{
+		*index = atoi( word.str() );
+		return TRUE;
+	}
+	for (Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i)
+	{
+		const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( i );
+		if (pt == NULL)
+			continue;
+		const AsciiString name = pt->getName();
+		if (name.compareNoCase( word ) == 0 || (name.startsWithNoCase( "Faction" ) && word.compareNoCase( name.str() + 7 ) == 0))
+		{
+			*index = i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static AsciiString lanSideName( Int index )
+{
+	if (index == PLAYERTEMPLATE_RANDOM)
+		return AsciiString( "random" );
+	if (index == PLAYERTEMPLATE_OBSERVER)
+		return AsciiString( "observer" );
+	const PlayerTemplate *pt = index >= 0 ? ThePlayerTemplateStore->getNthPlayerTemplate( index ) : NULL;
+	return pt ? pt->getName() : AsciiString( "unknown" );
+}
+
+/// a number, or the word that stands for -1 in that list
+static Bool lanNumber( const AsciiString &word, const char *minusOne, Int *value )
+{
+	if (word.compareNoCase( minusOne ) == 0)
+	{
+		*value = -1;
+		return TRUE;
+	}
+	const char *at = word.str();
+	if (*at == '-')
+		++at;
+	if (*at == 0 || strspn( at, "0123456789" ) != strlen( at ))
+		return FALSE;
+	*value = atoi( word.str() );
+	return TRUE;
+}
+
+/// a multiplayer map in the cache: its path ("Maps\Golden Oasis\Golden Oasis.map"), its folder's name or its display name
+static Bool lanFindMap( const AsciiString &asked, AsciiString *key, AsciiString *why )
+{
+	TheMapCache->updateCache();
+	AsciiString lower = asked;
+	lower.toLower();
+	AsciiString folder;
+	folder.format( "\\%s\\%s.map", lower.str(), lower.str() );
+	UnicodeString display;
+	display.translate( asked );
+	for (MapCache::iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+	{
+		if (it->first != lower && !it->first.endsWithNoCase( folder.str() ) && it->second.m_displayName.compareNoCase( display ) != 0)
+			continue;
+		if (!it->second.m_isMultiplayer)
+		{
+			why->format( "%s is not a multiplayer map", asked.str() );
+			return FALSE;
+		}
+		*key = it->first;
+		return TRUE;
+	}
+	why->format( "no map %s in the map list (a path, a folder name or the map's own name)", asked.str() );
+	return FALSE;
+}
+
+/// Select Map's OK for that map (LanMapSelectMenu.cpp), the host's alone
+static Bool lanSetMap( const AsciiString &asked, AsciiString *why )
+{
+	LANGameInfo *game = TheLAN->GetMyGame();
+	if (!game->amIHost())
+	{
+		why->set( "only the host picks the map" );
+		return FALSE;
+	}
+	if (!lanControlLive( buttonSelectMap, "Select Map", why ))
+		return FALSE;
+	if (mapSelectLayout != NULL)
+	{
+		why->set( "the map list is open on the screen" );
+		return FALSE;
+	}
+	AsciiString key;
+	if (!lanFindMap( asked, &key, why ))
+		return FALSE;
+	game->setMap( key );
+	std::map<AsciiString, MapMetaData>::iterator it = TheMapCache->find( key );
+	if (it != TheMapCache->end())
+	{
+		game->getSlot( 0 )->setMapAvailability( true );
+		game->setMapCRC( it->second.m_CRC );
+		game->setMapSize( it->second.m_filesize );
+		game->resetStartSpots();
+		game->adjustSlotsForMap();
+	}
+	PostToLanGameOptions( SEND_GAME_OPTS );
+	DEBUG_LOG(("CONTROL: lan map %s\n", key.str()));
+	return TRUE;
+}
+
+static void lanRoomStatus( std::string &out )
+{
+	LANGameInfo *game = TheLAN->GetMyGame();
+	out += ",\"room\":{\"name\":";
+	lanJson( out, game->getName() );
+	lanMember( out, "host", game->amIHost(), TRUE );
+	lanMember( out, "localSlot", game->getLocalSlotNum() );
+	out += ",\"map\":";
+	lanJson( out, game->getMap().str() );
+	const MapMetaData *md = TheMapCache->findMap( game->getMap() );
+	lanMember( out, "mapPlayers", md ? md->m_numPlayers : 0 );
+	lanMember( out, "speed", game->getGameSpeedPercent() );
+	lanMember( out, "cash", (Int)game->getStartingCash().countMoney() );
+	lanMember( out, "unitlimit", game->getUnitLimit() );
+	lanMember( out, "prorules", game->getProRules(), TRUE );
+	lanMember( out, "daynight", game->getDayNight(), TRUE );
+	lanMember( out, "regrow", game->getSupplyRegrow(), TRUE );
+	lanMember( out, "extremeai", game->getExtremeAI(), TRUE );
+	lanMember( out, "captain", game->getCaptain(), TRUE );
+	lanMember( out, "smallmap", game->getSmallMap(), TRUE );
+	lanMember( out, "startEnabled", buttonStart != NULL && buttonStart->winGetEnabled(), TRUE );
+	out += ",\"options\":";
+	lanJson( out, GameInfoToAsciiString( game ).str() );
+	out += ",\"slots\":[";
+	Bool first = TRUE;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const LANGameSlot *slot = game->getConstLANSlot( i );
+		if (slot == NULL || comboBoxPlayer[ i ] == NULL)
+			continue;
+		const char *state = "closed";
+		switch (slot->getState())
+		{
+			case SLOT_OPEN: state = "open"; break;
+			case SLOT_CLOSED: state = "closed"; break;
+			case SLOT_EASY_AI: state = "easyAI"; break;
+			case SLOT_MED_AI: state = "mediumAI"; break;
+			case SLOT_BRUTAL_AI: state = "hardAI"; break;
+			case SLOT_PLAYER: state = "player"; break;
+			case SLOT_TAKEOVER: state = "takeover"; break;
+		}
+		char piece[ 64 ];
+		sprintf( piece, "%s{\"slot\":%d,\"state\":\"%s\",\"name\":", first ? "" : ",", i, state );
+		out += piece;
+		lanJson( out, slot->getName() );
+		out += ",\"side\":";
+		lanJson( out, lanSideName( slot->getPlayerTemplate() ).str() );
+		lanMember( out, "color", slot->getColor() );
+		lanMember( out, "team", slot->getTeamNumber() );
+		lanMember( out, "spot", slot->getStartPos() );
+		lanMember( out, "ready", slot->isAccepted(), TRUE );
+		lanMember( out, "hasMap", slot->hasMap(), TRUE );
+		lanMember( out, "local", i == game->getLocalSlotNum(), TRUE );
+		out += "}";
+		first = FALSE;
+	}
+	out += "],\"chat\":[";
+	const Int lines = listboxChatWindowLanGame ? GadgetListBoxGetNumEntries( listboxChatWindowLanGame ) : 0;
+	const Int firstLine = lines > LAN_CONTROL_CHAT_LINES ? lines - LAN_CONTROL_CHAT_LINES : 0;
+	for (Int row = firstLine; row < lines; ++row)
+	{
+		if (row > firstLine)
+			out += ",";
+		lanJson( out, GadgetListBoxGetText( listboxChatWindowLanGame, row, 0 ) );
+	}
+	out += "]}";
+}
+
+static void lanStatus( std::string &out )
+{
+	const char *screen = "shell";
+	if (lanMatchIsUp())
+		screen = "game";
+	else if (lanRoomIsUp())
+		screen = "room";
+	else if (LanLobby_isUp())
+		screen = "lobby";
+	out += "\"screen\":\"";
+	out += screen;
+	out += "\"";
+	if (TheLAN != NULL)
+	{
+		out += ",\"name\":";
+		lanJson( out, TheLAN->GetMyName() );
+		const UnsignedInt ip = TheLAN->GetLocalIP();
+		char piece[ 64 ];
+		sprintf( piece, ",\"ip\":\"%u.%u.%u.%u\"", ip >> 24, (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff );
+		out += piece;
+	}
+	if (!TheLanJoinRefusal.isEmpty())
+	{
+		out += ",\"joinRefused\":";
+		lanJson( out, TheLanJoinRefusal );
+	}
+	if (lanMatchIsUp())
+	{
+		const Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : NULL;
+		lanMember( out, "frame", (Int)TheGameLogic->getFrame() );
+		lanMember( out, "lanMatch", TheGameLogic->isInLanGame(), TRUE );
+		lanMember( out, "localSlot", local ? ThePlayerList->getSlotIndex( local->getPlayerIndex() ) : -1 );
+	}
+	else if (lanRoomIsUp())
+		lanRoomStatus( out );
+}
+
+static void lanList( std::string &out )
+{
+	out += "\"games\":[";
+	Bool first = TRUE;
+	for (LANGameInfo *game = TheLAN->LookupGameByListOffset( 0 ); game; game = game->getNext())
+	{
+		if (!first)
+			out += ",";
+		out += "{\"name\":";
+		lanJson( out, game->getName() );
+		out += ",\"hostName\":";
+		lanJson( out, game->getPlayerName( 0 ) );
+		const UnsignedInt ip = game->getIP( 0 );
+		char piece[ 64 ];
+		sprintf( piece, ",\"host\":\"%u.%u.%u.%u\"", ip >> 24, (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff );
+		out += piece;
+		out += ",\"map\":";
+		lanJson( out, game->getMap().str() );
+		lanMember( out, "players", game->getNumPlayers() );
+		lanMember( out, "inProgress", game->isGameInProgress(), TRUE );
+		out += "}";
+		first = FALSE;
+	}
+	out += "]";
+}
+
+/** lan <verb> ...: TRUE with the reply's members in out, FALSE with "error" there. */
+Bool LanControl_command( const char *args, std::string *out )
+{
+	AsciiString rest( args );
+	rest.trim();
+	AsciiString verb;
+	rest.nextToken( &verb, " " );
+	rest.trim();
+	AsciiString why;
+	out->clear();
+
+	if (verb.isEmpty() || verb == "status")
+	{
+		lanStatus( *out );
+		return TRUE;
+	}
+	if (lanMatchIsUp())
+		return lanRefuse( out, AsciiString( "a match is running: the lobby is shut until it ends (leave quits it)" ) );
+
+	if (verb == "lobby")
+	{
+		WindowLayout *top = TheShell ? TheShell->top() : NULL;
+		AsciiString name = top ? top->getFilename() : AsciiString::TheEmptyString;
+		name.toLower();
+		if (LanLobby_isUp() || lanRoomIsUp())
+			return lanRefuse( out, AsciiString( "the LAN screens are already up" ) );
+		if (strstr( name.str(), "mainmenu.wnd" ) == NULL)
+			return lanRefuse( out, AsciiString( "the LAN lobby opens from the main menu" ) );
+		TheShell->push( AsciiString( "Menus/LanLobbyMenu.wnd" ) );
+		*out = "\"opening\":true";
+		return TRUE;
+	}
+
+	if (verb == "name" || verb == "host" || verb == "join" || verb == "list")
+	{
+		if (!LanLobby_isUp())
+			return lanRefuse( out, AsciiString( "not in the LAN lobby (lan lobby opens it from the main menu)" ) );
+		if (verb == "list")
+		{
+			lanList( *out );
+			return TRUE;
+		}
+		AsciiString word;
+		if (verb == "join")
+			word = rest;
+		else
+		{
+			rest.nextToken( &word, " " );
+			rest.trim();
+		}
+		if (verb == "join")
+		{
+			// a room's own name is an id; the list shows it by its host, so either finds it
+			UnicodeString wanted;
+			wanted.translate( word );
+			LANGameInfo *game = NULL;
+			for (LANGameInfo *listed = TheLAN->LookupGameByListOffset( 0 ); listed && !word.isEmpty() && game == NULL; listed = listed->getNext())
+			{
+				if (listed->getName().compareNoCase( wanted ) == 0 || listed->getPlayerName( 0 ).compareNoCase( wanted ) == 0)
+					game = listed;
+			}
+			if (game == NULL)
+			{
+				why.format( "no game named '%s' on the network (lan list names them)", word.str() );
+				return lanRefuse( out, why );
+			}
+			if (game->isGameInProgress())
+				return lanRefuse( out, AsciiString( "that game is already playing" ) );
+			TheLanJoinRefusal.clear();
+			TheLAN->RequestGameJoin( game );
+			DEBUG_LOG(("CONTROL: lan join %s\n", word.str()));
+			*out = "\"joining\":true";
+			return TRUE;
+		}
+		if (!word.isEmpty())
+		{
+			UnicodeString name;
+			name.translate( word );
+			LanLobby_setName( name );
+		}
+		if (verb == "name")
+		{
+			if (word.isEmpty())
+				return lanRefuse( out, AsciiString( "lan name <name>" ) );
+			*out = "\"name\":";
+			lanJson( *out, TheLAN->GetMyName() );
+			return TRUE;
+		}
+		AsciiString mapKey;
+		if (!rest.isEmpty() && !lanFindMap( rest, &mapKey, &why ))
+			return lanRefuse( out, why );
+		s_controlHostMap = mapKey;
+		LanLobby_host();
+		AsciiString hostName;
+		hostName.translate( TheLAN->GetMyName() );
+		DEBUG_LOG(("CONTROL: lan host as %s%s%s\n", hostName.str(), mapKey.isEmpty() ? "" : " on ", mapKey.str()));
+		*out = "\"hosting\":true,\"name\":";
+		lanJson( *out, TheLAN->GetMyName() );
+		return TRUE;
+	}
+
+	if (verb == "leave")
+	{
+		if (lanRoomIsUp())
+		{
+			if (!lanControlLive( buttonBack, "Back", &why ))
+				return lanRefuse( out, why );
+			s_controlHostMap.clear();
+			lanClick( buttonBack );
+			*out = "\"left\":\"room\"";
+			return TRUE;
+		}
+		if (LanLobby_isUp())
+		{
+			LanLobby_back();
+			*out = "\"left\":\"lobby\"";
+			return TRUE;
+		}
+		return lanRefuse( out, AsciiString( "neither in the LAN lobby nor in a room" ) );
+	}
+
+	if (!lanRoomIsUp())
+		return lanRefuse( out, AsciiString( "not in a LAN room (lan host or lan join first)" ) );
+	LANGameInfo *game = TheLAN->GetMyGame();
+	const Int local = game->getLocalSlotNum();
+	if (local < 0)
+		return lanRefuse( out, AsciiString( "this player has no seat in the room" ) );
+
+	if (verb == "side" || verb == "color" || verb == "team" || verb == "spot")
+	{
+		Int value = 0;
+		Bool parsed = FALSE;
+		if (verb == "side")
+			parsed = lanSideIndex( rest, &value );
+		else
+			parsed = lanNumber( rest, verb == "team" ? "none" : "random", &value );
+		if (!parsed)
+		{
+			why.format( "lan %s does not know '%s'", verb.str(), rest.str() );
+			return lanRefuse( out, why );
+		}
+		Bool done = FALSE;
+		if (verb == "side")
+			done = lanPick( comboBoxPlayerTemplate[ local ], value, "side", &why );
+		else if (verb == "color")
+			done = lanPick( comboBoxColor[ local ], value, "color", &why );
+		else if (verb == "team")
+			done = lanPick( comboBoxTeam[ local ], value, "team", &why );
+		else
+		{
+			const MapMetaData *md = TheMapCache->findMap( game->getMap() );
+			if (value < -1 || value >= (md ? md->m_numPlayers : 0) || value >= MAX_SLOTS)
+				why.format( "the map has no start spot %d", value );
+			else if (value >= 0 && !lanControlLive( buttonMapStartPosition[ value ], "start spot", &why ))
+				;
+			else if (!lanControlLive( comboBoxPlayerTemplate[ local ], "seat", &why ))
+				;
+			else
+			{
+				handleStartPositionSelection( local, value );
+				done = TRUE;
+			}
+		}
+		if (!done)
+			return lanRefuse( out, why );
+		DEBUG_LOG(("CONTROL: lan %s %d for slot %d\n", verb.str(), value, local));
+		// the host's own pick is in the room now; a joiner's is a request the host answers in the next options
+		*out = game->amIHost() ? "\"set\":true" : "\"requested\":true";
+		lanMember( *out, "value", value );
+		return TRUE;
+	}
+
+	if (verb == "ready")
+	{
+		if (game->amIHost())
+			return lanRefuse( out, AsciiString( "the host is ready by starting: lan start" ) );
+		if (!lanControlLive( buttonStart, "Accept", &why ))
+			return lanRefuse( out, why );
+		lanClick( buttonStart );
+		DEBUG_LOG(("CONTROL: lan ready, slot %d\n", local));
+		*out = "\"ready\":true";
+		return TRUE;
+	}
+
+	if (verb == "map")
+	{
+		if (!lanSetMap( rest, &why ))
+			return lanRefuse( out, why );
+		*out = "\"map\":";
+		lanJson( *out, game->getMap().str() );
+		return TRUE;
+	}
+
+	if (verb == "option")
+	{
+		if (!game->amIHost())
+			return lanRefuse( out, AsciiString( "only the host sets the room's options" ) );
+		AsciiString key;
+		rest.nextToken( &key, " " );
+		rest.trim();
+		Int value = 0;
+		if (rest.compareNoCase( "on" ) == 0 || rest.compareNoCase( "yes" ) == 0 || rest.compareNoCase( "auto" ) == 0)
+			value = UNIT_LIMIT_AUTO;
+		else if (rest.compareNoCase( "off" ) == 0 || rest.compareNoCase( "no" ) == 0)
+			value = UNIT_LIMIT_OFF;
+		else if (!lanNumber( rest, "none", &value ))
+		{
+			why.format( "lan option %s wants a number or on/off, not '%s'", key.str(), rest.str() );
+			return lanRefuse( out, why );
+		}
+		GameWindow *box = NULL;
+		if (key == "prorules")
+			box = checkBoxProRules;
+		else if (key == "daynight")
+			box = checkBoxDayNight;
+		else if (key == "regrow")
+			box = checkBoxSupplyRegrow;
+		else if (key == "extremeai")
+			box = checkBoxExtremeAI;
+		Bool done = FALSE;
+		if (box != NULL)
+		{
+			done = lanControlLive( box, key.str(), &why );
+			if (done && GadgetCheckBoxIsChecked( box ) != (value != 0))
+				GadgetCheckBoxSetChecked( box, value != 0 );
+		}
+		else if (key == "captain")
+		{
+			// One Flag is the room's mode, picked at Create Game; the host's socket stands in for that pick
+			done = game->amIHost();
+			if (done)
+				setOneFlag( value != 0 );
+			else
+				why = "only the host picks One Flag";
+		}
+		else if (key == "smallmap")
+		{
+			// Nomad is the room's mode too, picked at Create Game
+			done = game->amIHost();
+			if (done)
+				setNomad( value != 0 );
+			else
+				why = "only the host picks Nomad";
+		}
+		else if (key == "unitlimit")
+			done = lanPick( comboBoxUnitLimit, value, "unit limit", &why );
+		else if (key == "speed")
+			done = lanPick( comboBoxGameSpeed, value, "game speed", &why );
+		else if (key == "cash")
+			done = lanPick( comboBoxStartingCash, value, "starting cash", &why );
+		else
+			why.format( "lan option knows speed, cash, unitlimit, prorules, daynight, regrow, extremeai, captain and smallmap, not '%s'", key.str() );
+		if (!done)
+			return lanRefuse( out, why );
+		DEBUG_LOG(("CONTROL: lan option %s %d\n", key.str(), value));
+		*out = "\"set\":true,\"options\":";
+		lanJson( *out, GameInfoToAsciiString( game ).str() );
+		return TRUE;
+	}
+
+	if (verb == "start")
+	{
+		if (!game->amIHost())
+			return lanRefuse( out, AsciiString( "only the host starts the game (lan ready accepts)" ) );
+		if (!lanControlLive( buttonStart, "Start", &why ))
+			return lanRefuse( out, why );
+		lanClick( buttonStart );
+		// a start under way has greyed the button (LANEnableStartButton) or begun the match (OnGameStart)
+		const Bool started = TheNetwork != NULL || !lanRoomIsUp() || (buttonStart != NULL && !buttonStart->winGetEnabled());
+		DEBUG_LOG(("CONTROL: lan start %s\n", started ? "under way" : "refused by the room"));
+		if (!started)
+		{
+			// the room said why in its chat (too many players, not everyone accepted, a map missing)
+			*out = "\"error\":\"the room did not start; its chat says why\"";
+			if (lanRoomIsUp())
+				lanRoomStatus( *out );
+			return FALSE;
+		}
+		*out = "\"starting\":true";
+		return TRUE;
+	}
+
+	why.format( "lan knows status, list, lobby, name, host, join, side, color, team, spot, ready, map, option, start and leave, not '%s'", verb.str() );
+	return lanRefuse( out, why );
+}
+
+/** Once a pass from ControlServer_poll: lan host's map goes on the room it asked for once that is up. */
+void LanControl_update( void )
+{
+	if (s_controlHostMap.isEmpty() || !lanRoomIsUp() || !TheLAN->AmIHost())
+		return;
+	const AsciiString map = s_controlHostMap;
+	s_controlHostMap.clear();
+	AsciiString why;
+	if (!lanSetMap( map, &why ))
+		DEBUG_LOG(("CONTROL: lan host's map %s refused: %s\n", map.str(), why.str()));
 }

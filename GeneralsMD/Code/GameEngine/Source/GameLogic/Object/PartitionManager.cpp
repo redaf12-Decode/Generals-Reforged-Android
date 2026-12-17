@@ -74,10 +74,12 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/AI.h"					// aiIsIncomeNotATarget - a derrick is money, not a target
+#include "GameLogic/AodDirector.h"		// an Art of Defense map's ground hides nothing
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/Squad.h"
 #include "GameLogic/GhostObject.h"
@@ -527,43 +529,33 @@ static Bool xy_collideTest_Circle_Rect(const CollideInfo *a, const CollideInfo *
 */
 static Bool xy_collideTest_Rect_Circle(const CollideInfo *a, const CollideInfo *b, CollideLocAndNormal *cinfo)
 {
-#if 1
-	/// @todo srj -- this is better than the other one, since it actually handles rotated rects,
-	// but still not as accurate as is could be. (srj)
-	CollideInfo btmp = *b;
-	btmp.geom.setMinorRadius(btmp.geom.getMajorRadius());
-	return xy_collideTest_Rect_Rect(a, &btmp, cinfo);
-#else
-	// note, this actually tests the intersection of the the rect with the circle's
-	// bounding box. in practice, this is usually good enough, since most of
-	// our sphere/cyl shapes are small relative to boxes. (in fact, the WWMath
-	// library takes a similar shortcut when colliding spheres with boxes in 3d.
-	// so I figured it was probably good enough for us too.)
+	// The circle's centre in the rect's own frame, against the rect's nearest point.  EA tested a
+	// square of the circle's radius turned to the circle's facing, which reached 41% too far on its
+	// diagonal and touched or not as an infantryman turned on the spot.
+	const Real c = (Real)Cos(a->angle);
+	const Real s = (Real)Sin(a->angle);
+	const Real major = a->geom.getMajorRadius();
+	const Real minor = a->geom.getMinorRadius();
+	const Real dx = b->position.x - a->position.x;
+	const Real dy = b->position.y - a->position.y;
+	const Real alongMajor = dx*c + dy*s;
+	const Real alongMinor = dy*c - dx*s;
+	const Real nearMajor = minReal(maxReal(alongMajor, -major), major);
+	const Real nearMinor = minReal(maxReal(alongMinor, -minor), minor);
+	const Real radius = b->geom.getMajorRadius();
+	if (sqr(alongMajor - nearMajor) + sqr(alongMinor - nearMinor) > sqr(radius))
+		return false;
 
-	Real circ_l = b->position.x - b->geom.getMajorRadius();
-	Real circ_r = b->position.x + b->geom.getMajorRadius();
-	Real circ_t = b->position.y - b->geom.getMajorRadius();
-	Real circ_b = b->position.y + b->geom.getMajorRadius();
-	Real rect_l = a->position.x - a->geom.getMajorRadius();
-	Real rect_r = a->position.x + a->geom.getMajorRadius();
-	Real rect_t = a->position.y - a->geom.getMinorRadius();
-	Real rect_b = a->position.y + a->geom.getMinorRadius();
-
-	if (circ_r >= rect_l &&	circ_l <= rect_r &&
-		circ_b >= rect_t &&	circ_t <= rect_b)
+	if (cinfo)
 	{
-		if (cinfo)
-		{
-			vecDiff_2D(&b->position, &a->position, &cinfo->normal);
-			cinfo->normal.normalize();
-			cinfo->loc.x = (maxReal(circ_l, rect_l) + minReal(circ_r, rect_r)) * 0.5f;
-			cinfo->loc.y = (maxReal(circ_t, rect_t) + minReal(circ_b, rect_b)) * 0.5f;
-			cinfo->loc.z = (a->position.z + b->position.z) * 0.5f;
-		}
-		return true;
+		// the rect's point nearest the circle's centre, and srj's centre-to-centre normal
+		cinfo->loc.x = a->position.x + nearMajor*c - nearMinor*s;
+		cinfo->loc.y = a->position.y + nearMajor*s + nearMinor*c;
+		cinfo->loc.z = (a->position.z + b->position.z) * 0.5f;
+		vecDiff_2D(&b->position, &a->position, &cinfo->normal);
+		cinfo->normal.normalize();
 	}
-	return false;
-#endif
+	return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -598,44 +590,80 @@ static Bool xy_collideTest_Circle_Circle(const CollideInfo *a, const CollideInfo
 */
 static Bool xy_collideTest_Rect_Rect(const CollideInfo *a, const CollideInfo *b, CollideLocAndNormal *cinfo)
 {
-	Coord2D pts[4];
-	Coord2D avg; avg.x = avg.y = 0.0f;
-	Int avgTot = 0;
+	// Separating axes: two rects are apart exactly when their shadows are apart on one of their four
+	// edge directions.  EA only asked whether a corner of one lay inside the other, which misses a
+	// thin box crossing a wider one with no corner inside (a wall or a clothes line across a hull).
+	const Real ca = (Real)Cos(a->angle);
+	const Real sa = (Real)Sin(a->angle);
+	const Real cb = (Real)Cos(b->angle);
+	const Real sb = (Real)Sin(b->angle);
+	const Real aMajor = a->geom.getMajorRadius();
+	const Real aMinor = a->geom.getMinorRadius();
+	const Real bMajor = b->geom.getMajorRadius();
+	const Real bMinor = b->geom.getMinorRadius();
+	const Real dx = b->position.x - a->position.x;
+	const Real dy = b->position.y - a->position.y;
+	// |cos| and |sin| of the angle between the two
+	const Real cosAB = (Real)fabs(ca*cb + sa*sb);
+	const Real sinAB = (Real)fabs(ca*sb - sa*cb);
+	if ((Real)fabs(dx*ca + dy*sa) > aMajor + bMajor*cosAB + bMinor*sinAB)
+		return false;
+	if ((Real)fabs(dy*ca - dx*sa) > aMinor + bMajor*sinAB + bMinor*cosAB)
+		return false;
+	if ((Real)fabs(dx*cb + dy*sb) > bMajor + aMajor*cosAB + aMinor*sinAB)
+		return false;
+	if ((Real)fabs(dy*cb - dx*sb) > bMinor + aMajor*sinAB + aMinor*cosAB)
+		return false;
 
-	rectToFourPoints(a, pts);
-	testRotatedPointsAgainstRect(pts, b, &avg, &avgTot);
-
-	rectToFourPoints(b, pts);
-	testRotatedPointsAgainstRect(pts, a, &avg, &avgTot);
-	
-	if (avgTot > 0)
+	if (cinfo)
 	{
-		if (cinfo)
+		// the corners inside the other rect, as EA had it; a crossing with none takes the midpoint
+		Coord2D pts[4];
+		Coord2D avg; avg.x = avg.y = 0.0f;
+		Int avgTot = 0;
+		rectToFourPoints(a, pts);
+		testRotatedPointsAgainstRect(pts, b, &avg, &avgTot);
+		rectToFourPoints(b, pts);
+		testRotatedPointsAgainstRect(pts, a, &avg, &avgTot);
+		if (avgTot > 0)
 		{
-			// this is a little hokey, but generally adequate...
 			cinfo->loc.x = avg.x / avgTot;
 			cinfo->loc.y = avg.y / avgTot;
-			cinfo->loc.z = (a->position.z + b->position.z) * 0.5f;
-
-			// yow, what exactly does it mean to find the normal to two *intersecting*
-			// rects? with "true" physics we could project ahead and determine 
-			// what the collision point would be, which would of course always
-			// give a perfect, symmetrical normal. however, we almost always determine
-			// collisions "after the fact" and thus the rects already intersect, meaning
-			// that it's tricky to find the normal. we could do it the "right" way, which 
-			// would be to back up the objects to find the perfect point (see above), but
-			// we don't have velocity information at this point, so we can't really
-			// do that. so, naturally, we provide a (poor) guess by just doing the center-to-center
-			// normal. this is rarely the correct surface normal for a box-box collision,
-			// but until I either (a) rewrite everything to have predictive collisions, 
-			// or (b) come up with a better definition of a useful normal in this case,
-			// I'm not sure we can do a whole lot better... (srj)
-			vecDiff_2D(&b->position, &a->position, &cinfo->normal);
-			cinfo->normal.normalize();
 		}
-		return true;
+		else
+		{
+			cinfo->loc.x = (a->position.x + b->position.x) * 0.5f;
+			cinfo->loc.y = (a->position.y + b->position.y) * 0.5f;
+		}
+		cinfo->loc.z = (a->position.z + b->position.z) * 0.5f;
+
+		// yow, what exactly does it mean to find the normal to two *intersecting*
+		// rects? with "true" physics we could project ahead and determine
+		// what the collision point would be, which would of course always
+		// give a perfect, symmetrical normal. however, we almost always determine
+		// collisions "after the fact" and thus the rects already intersect, meaning
+		// that it's tricky to find the normal. we could do it the "right" way, which
+		// would be to back up the objects to find the perfect point (see above), but
+		// we don't have velocity information at this point, so we can't really
+		// do that. so, naturally, we provide a (poor) guess by just doing the center-to-center
+		// normal. this is rarely the correct surface normal for a box-box collision,
+		// but until I either (a) rewrite everything to have predictive collisions,
+		// or (b) come up with a better definition of a useful normal in this case,
+		// I'm not sure we can do a whole lot better... (srj)
+		vecDiff_2D(&b->position, &a->position, &cinfo->normal);
+		cinfo->normal.normalize();
 	}
-	return false;
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+/** The z test every shape test starts from.  A sphere's position is its centre, so its range
+	reaches below the position; leaving that out missed a sphere at or under the other's base, and
+	only when it was the first argument. */
+inline Bool zRangesOverlap(const Coord3D *posA, const GeometryInfo& geomA, const Coord3D *posB, const GeometryInfo& geomB)
+{
+	return posA->z + geomA.getMaxHeightAbovePosition() >= posB->z - geomB.getMaxHeightBelowPosition() &&
+		posA->z - geomA.getMaxHeightBelowPosition() <= posB->z + geomB.getMaxHeightAbovePosition();
 }
 
 //-----------------------------------------------------------------------------
@@ -716,6 +744,16 @@ inline Bool z_collideTest_Nonsphere_Nonsphere(CollideTestProc xyproc, const Coll
 	if (minRadius>r) minRadius = r;
 	
 	Bool closeEnough = sqr(minRadius) > dSqr;
+
+	// the preflight skips xyproc, which is what fills loc and normal: without this onCollide got
+	// whatever the caller's stack held
+	if (closeEnough && cinfo)
+	{
+		cinfo->loc.x = (a->position.x + b->position.x) * 0.5f;
+		cinfo->loc.y = (a->position.y + b->position.y) * 0.5f;
+		vecDiff_2D(&b->position, &a->position, &cinfo->normal);
+		cinfo->normal.normalize();
+	}
 
 	if (closeEnough || xyproc(a, b, cinfo))
 	{
@@ -1283,6 +1321,7 @@ PartitionCell::PartitionCell()
 	m_coiCount = 0;
 	m_playerCoiMask = PLAYERMASK_NONE;
 	m_sightBlockerCoiCount = 0;
+	m_alwaysShrouded = FALSE;
 #ifdef PM_CACHE_TERRAIN_HEIGHT
 	m_loTerrainZ = HUGE_DIST;		// huge positive
 	m_hiTerrainZ = -HUGE_DIST;	// huge negative
@@ -1485,7 +1524,7 @@ CellShroudStatus PartitionCell::getShroudStatusForPlayer( Int playerIndex ) cons
 {
 	// There are now three answers, but the question still requires "to whom"
 
-	if( m_shroudLevel[playerIndex].m_currentShroud == 1 )
+	if( m_alwaysShrouded || m_shroudLevel[playerIndex].m_currentShroud == 1 )
 		return CELLSHROUD_SHROUDED;
 	else if( m_shroudLevel[playerIndex].m_currentShroud == 0 )
 		return CELLSHROUD_FOGGED;// ie Nobody actively looking
@@ -1914,7 +1953,9 @@ ObjectShroudStatus PartitionData::peekShroudedStatus(Int playerIndex) const
 															ThePlayerList->getNthPlayer(playerIndex)->getRelationship(m_object->getTeam())))
 		return OBJECTSHROUD_SHROUDED;
 
-	if (m_shroudedness[playerIndex] != OBJECTSHROUD_INVALID)
+	// INVALID_BUT_PREVIOUS_VALID is no answer either: getShroudedStatus works it out again, and a load
+	// leaves it on whatever partition data the client's ghosts give their previous status to
+	if (m_shroudedness[playerIndex] != OBJECTSHROUD_INVALID && m_shroudedness[playerIndex] != OBJECTSHROUD_INVALID_BUT_PREVIOUS_VALID)
 		return m_shroudedness[playerIndex];
 
 	Int shroudedCells = 0;
@@ -2011,53 +2052,47 @@ void PartitionData::doRectFill(
 	Real angle
 )
 {
-	Real c = (Real)Cos(angle);
-	Real s = (Real)Sin(angle);
+	// Every cell the turned rect overlaps, edges and corners included: a cell of the rect's bounding
+	// box is kept unless one of the rect's own two axes separates them (the bounding box settles the
+	// world axes).  EA sampled every half cell from one corner and stopped short of the far major
+	// and minor edges, so a strip up to half a cell wide on two sides shared no cell with what stood
+	// there and the pair was never tested.  Each cell comes up once, so no search for a duplicate;
+	// calcMaxCoiForShape's box count covers the bounding box, since it is never wider than the diagonal.
+	DEBUG_ASSERTCRASH(m_coiInUseCount == 0, ("expected no coi in use here"));
 
-	Real actualCellSize = ThePartitionManager->getCellSize();
-	Real stepSize = actualCellSize * 0.5f; // in theory, should be getCellSize() exactly, but needs to be smaller to avoid aliasing problems
-	Real ydx = s * stepSize;
-	Real ydy = -c * stepSize;
-	Real xdx = c * stepSize;
-	Real xdy = s * stepSize;
+	const Real c = (Real)Cos(angle);
+	const Real s = (Real)Sin(angle);
+	const Real absC = (Real)fabs(c);
+	const Real absS = (Real)fabs(s);
+	const Real boundX = halfsizeX*absC + halfsizeY*absS;
+	const Real boundY = halfsizeX*absS + halfsizeY*absC;
+	// a cell's half size projected on either of the rect's axes
+	const Real cellReach = ThePartitionManager->getCellSize() * 0.5f * (absC + absS);
 
-	// GS 12-26-02  Oh my.  The step size has been fudged down to ensure that a cell is not jumped over,
-	// but then the original step size was used to determine the number of steps.  This error gets
-	// more pronounced on bigger buildings.  ie a 100 X 160 registers cells for a 80 x 100.  If you
-	// fudge one, you have to fudge the other.
-//	Real stepSizeInvTimes2 = 2.0f * ThePartitionManager->getCellSizeInv();
-	Real stepSizeInvTimes2 = 2.0f * (1.0f / stepSize);
+	Int minCellX, minCellY, maxCellX, maxCellY;
+	ThePartitionManager->worldToCell(centerX - boundX, centerY - boundY, &minCellX, &minCellY);
+	ThePartitionManager->worldToCell(centerX + boundX, centerY + boundY, &maxCellX, &maxCellY);
 
-	/*
-		srj fixes subtle bug: need +1 to get all of misaligned geometries accted for.
-	*/
-//	Int numStepsX = REAL_TO_INT_CEIL(halfsizeX * stepSizeInvTimes2) + 1;
-//	Int numStepsY = REAL_TO_INT_CEIL(halfsizeY * stepSizeInvTimes2) + 1;
-	Int numStepsX = REAL_TO_INT_CEIL(halfsizeX * stepSizeInvTimes2);
-	Int numStepsY = REAL_TO_INT_CEIL(halfsizeY * stepSizeInvTimes2);
-	// GS 12-26-02  Oh my part 2.  Now that we are no longer greatly underestimating our COI imprint,
-	// we don't need this fudge.  The fudge is not in the calcMaxCOIForShape, so it just results in 
-	// good COIs getting dropped since we didn't allocate enough to handle this fudge.
-
-	Real tl_x = centerX - halfsizeX*c - halfsizeY*s;
-	Real tl_y = centerY + halfsizeY*c - halfsizeX*s;
-
-	for (Int iy = 0; iy < numStepsY; ++iy, tl_x += ydx, tl_y += ydy)
+	for (Int y = minCellY; y <= maxCellY; ++y)
 	{
-		Real x = tl_x;
-		Real y = tl_y;
-		for (Int ix = 0; ix < numStepsX; ++ix, x += xdx, y += xdy)
+		for (Int x = minCellX; x <= maxCellX; ++x)
 		{
-			Int cellx, celly;
-			ThePartitionManager->worldToCell(x, y, &cellx, &celly);
-			PartitionCell *cell = ThePartitionManager->getCellAt(cellx, celly);	// might be null if off the edge
-			if (cell)
-			{
-				addSubPixToCoverage(cell);
-			}
+			PartitionCell *cell = ThePartitionManager->getCellAt(x, y);	// might be null if off the edge
+			if (cell == NULL)
+				continue;
+
+			Real cellCenterX, cellCenterY;
+			ThePartitionManager->getCellCenterPos(x, y, cellCenterX, cellCenterY);
+			const Real dx = cellCenterX - centerX;
+			const Real dy = cellCenterY - centerY;
+			if ((Real)fabs(dx*c + dy*s) > halfsizeX + cellReach || (Real)fabs(dy*c - dx*s) > halfsizeY + cellReach)
+				continue;
+
+			DEBUG_ASSERTCRASH(m_coiInUseCount < m_coiArrayCount, ("not enough cois allocated for this object"));
+			if (m_coiInUseCount < m_coiArrayCount)
+				m_coiArray[m_coiInUseCount++].addCoverage(cell, this);
 		}
 	}
-
 }
 
 // -----------------------------------------------------------------------------
@@ -2141,7 +2176,8 @@ void PartitionData::doCircleFillPrecise(Real centerX, Real centerY, Real radius)
 			if (dy < 0.0f)
 				dy = 0.0f;
 
-			if (sqr(dx) + sqr(dy) < sqr(radius))
+			// touching counts, so a circle of radius 0 still keeps its own cell, as EA's fill did
+			if (sqr(dx) + sqr(dy) <= sqr(radius))
 				addSubPixToCoverage(cell);
 		}
 	}
@@ -2247,15 +2283,12 @@ Bool PartitionData::collidesWith(const PartitionData *that, CollideLocAndNormal 
 
 	// invariant for all geometries: first do z collision check.  Most pairs a crowd makes end here,
 	// so the two CollideInfo copies wait until they are needed.
+	// No swept test: a pair is tested where both stand this tick, so a mover stepping further than a
+	// thin box is wide passes it (at speed 150 a tick is 1.5 retail steps).  Ground units are kept
+	// off walls by the pathfinder; this reaches thrown things.  A fix needs the last position here.
 	const GeometryInfo& thisGeomInfo = thisObj->getGeometryInfo();
 	const GeometryInfo& thatGeomInfo = thatObj->getGeometryInfo();
-	Real thisZ = thisObj->getPosition()->z;
-	Real thatZ = thatObj->getPosition()->z;
-	Real thisTop = thisZ + thisGeomInfo.getMaxHeightAbovePosition();
-	Real thisBot = thisZ - thisGeomInfo.getMaxHeightBelowPosition();
-	Real thatTop = thatZ + thatGeomInfo.getMaxHeightAbovePosition();
-	Real thatBot = thatZ - thatGeomInfo.getMaxHeightBelowPosition();
-	if (thisTop >= thatBot && thisBot <= thatTop)
+	if (zRangesOverlap(thisObj->getPosition(), thisGeomInfo, thatObj->getPosition(), thatGeomInfo))
 	{
 		CollideInfo thisInfo(thisObj->getPosition(), thisGeomInfo, thisObj->getOrientation());
 		CollideInfo thatInfo(thatObj->getPosition(), thatGeomInfo, thatObj->getOrientation());
@@ -2290,8 +2323,7 @@ Bool PartitionManager::geomCollidesWithGeom(const Coord3D* pos1,
 	CollideInfo thatInfo(pos2, geom2, angle2);
 
 	// invariant for all geometries: first do z collision check.
-	if (thisInfo.position.z + thisInfo.geom.getMaxHeightAbovePosition() >= thatInfo.position.z && 
-			thisInfo.position.z <= thatInfo.position.z + thatInfo.geom.getMaxHeightAbovePosition())
+	if (zRangesOverlap(pos1, geom1, pos2, geom2))
 	{
 		GeometryType thisGeom = geom1.getGeomType();
 		GeometryType thatGeom = geom2.getGeomType();
@@ -2471,14 +2503,19 @@ Int PartitionData::calcMaxCoiForShape(GeometryType geom, Real majorRadius, Real 
 			{
 				// note that majorRadius is a radius, not a diameter.
 				// this actually allocates a few too many, but that's ok.
+				// (a span of 2r touches at most ceil(2r / cell) + 1 cells a side, so this covers
+				// doCircleFillPrecise; EA fell through to the box count here and over-allocated)
 				Int cells = ThePartitionManager->worldToCellDist(majorRadius*2) + 1;
 				result = cells * cells;
+				break;
 			}
 			case GEOMETRY_BOX:
+			default:
 			{
 				Real diagonal = (Real)(sqrtf(majorRadius*majorRadius + minorRadius*minorRadius));
 				Int cells = ThePartitionManager->worldToCellDist(diagonal*2) + 1;
 				result = cells * cells;
+				break;
 			}
 		};
 	}
@@ -2542,6 +2579,20 @@ void PartitionData::freeCoiArray()
 	m_coiArrayCount = 0;
 	m_coiInUseCount = 0;
 	makeDirty(true);
+}
+
+//-----------------------------------------------------------------------------
+/** The intersections are counted from the geometry an object registers with.  A load registers every
+	* object with its template's and reads its own after: a GLA rebuild hole, which takes the size of the
+	* building it replaces, came back able to stand in only as many cells as the bare hole, kept no record
+	* of the rest, and a sighting saw over it there. */
+void PartitionData::resizeCoisForGeometry( void )
+{
+	if( m_object == NULL || calcMaxCoiForObject() == m_coiArrayCount )
+		return;
+	removeAllTouchedCells();
+	freeCoiArray();
+	allocCoiArray();	// may throw!
 }
 
 //-----------------------------------------------------------------------------
@@ -2770,6 +2821,35 @@ void PartitionContactList::resetContactList()
 }
 
 //-----------------------------------------------------------------------------
+/** Standing still with nothing that answers a touch but physics: a structure with no collide module,
+	* or a unit whose AI is not moving and whose body has no velocity.  Physics hands such a pair to
+	* the AI, which pushes nobody who is not moving (AIUpdateInterface::processCollision), so touching
+	* again next frame does nothing at all.  A wreck is not at rest: physics bounces it off what it meets. */
+static Bool isRestingAgainstContact( Object *obj )
+{
+	if( !obj->isTouchedOnlyByPhysics() )
+		return FALSE;
+	if( obj->isKindOf( KINDOF_IMMOBILE ) )
+		return TRUE;
+	const AIUpdateInterface *ai = obj->getAI();
+	const PhysicsBehavior *physics = obj->getPhysics();
+	if( ai == NULL || physics == NULL || ai->isMoving() || ai->isWaitingForPath() || obj->isEffectivelyDead() )
+		return FALSE;
+	const Coord3D *velocity = physics->getVelocity();
+	return velocity->x == 0.0f && velocity->y == 0.0f && velocity->z == 0.0f;
+}
+
+//-----------------------------------------------------------------------------
+/** Two units standing on top of each other: processCollision moves one aside, but not while it is
+	* busy or using an ability, so the pair has to keep coming back until it can. */
+static Bool isStackedOn( const Object *obj, const Object *other )
+{
+	const Real dx = obj->getPosition()->x - other->getPosition()->x;
+	const Real dy = obj->getPosition()->y - other->getPosition()->y;
+	return dx*dx + dy*dy < PATHFIND_CELL_SIZE_F*PATHFIND_CELL_SIZE_F*0.25f;
+}
+
+//-----------------------------------------------------------------------------
 void PartitionContactList::processContactList()
 {
 	// newest first, the order EA's linked list was walked in.  Nothing below adds a pair, so the
@@ -2778,6 +2858,10 @@ void PartitionContactList::processContactList()
 	{
 		Contact* cd = &m_contacts[i];
 		if (cd->m_obj == NULL || cd->m_other == NULL)
+			continue;
+
+		// an Art of Defense wave walks through its own: no touch between two of them, nothing pushed, nothing blocked
+		if (TheAodDirector != NULL && TheAodDirector->passesThrough(cd->m_obj->getObject(), cd->m_other->getObject()))
 			continue;
 
 		// we know that their partitions overlap; determine if they REALLY collide
@@ -2820,6 +2904,13 @@ void PartitionContactList::processContactList()
 		// NOTE also that we re-get partitiondata from the object, since it might have been
 		// removed from the partition system by the onCollide call...
 		//
+		/* Nor two things at rest against each other: re-dirtied, a parked pair came back every tick for
+			 the rest of the match to be told again that neither moves, 0.7 ms of gxcompare's idle tick.
+			 The pair is seen again the moment either is dirtied by anything else, and a unit that bumps
+			 into it is dirty because it moves, so a parked tank is still pushed when something hits it. */
+		if (!obj->isDestroyed() && !other->isDestroyed() && isRestingAgainstContact(obj) && isRestingAgainstContact(other)
+				&& !isStackedOn(obj, other))
+			continue;
 		if (!obj->isDestroyed() && obj->friend_getPartitionData() != NULL && !obj->isKindOf(KINDOF_IMMOBILE))
 		{
 //DEBUG_LOG(("%d: re-dirtying collision of %s %08lx with %s %08lx\n",TheGameLogic->getFrame(),obj->getTemplate()->getName().str(),obj,other->getTemplate()->getName().str(),other));
@@ -2990,6 +3081,8 @@ void PartitionManager::shutdown()
 {
 	m_updatedSinceLastReset = false;
 	m_cellsFromSave = FALSE;
+	m_loadedDirty.clear();
+	m_loadedCellOrder.clear();
 	ThePartitionManager->removeAllDirtyModules();
 
 	// modules still alive keep stale links, which unlinkCenter never follows while the grid is down
@@ -3439,7 +3532,28 @@ void PartitionManager::revealMapForPlayerPermanently( Int playerIndex )
 	}
 }
 
-/** 
+Int PartitionManager::revealAreaForPlayerPermanently( Int playerIndex, const Coord2D &lo, const Coord2D &hi )
+{
+	Int revealed = 0;
+	for (Int y = 0; y < m_cellCountY; ++y)
+	{
+		const Real middleY = m_worldExtents.lo.y + ((Real)y + 0.5f) * m_cellSize;
+		if (middleY < lo.y || middleY >= hi.y)
+			continue;
+		for (Int x = 0; x < m_cellCountX; ++x)
+		{
+			const Real middleX = m_worldExtents.lo.x + ((Real)x + 0.5f) * m_cellSize;
+			if (middleX >= lo.x && middleX < hi.x)
+			{
+				m_cells[y * m_cellCountX + x].addLooker( playerIndex );
+				++revealed;
+			}
+		}
+	}
+	return revealed;
+}
+
+/**
 		Adds a layer of permanent blindness.  Used solely to undo the permanent reveal for debugging
 	*/
 void PartitionManager::undoRevealMapForPlayerPermanently( Int playerIndex )
@@ -3489,6 +3603,50 @@ void PartitionManager::refreshShroudForLocalPlayer()
 		TheRadar->setShroudLevel(x, y, status);
 		m_cells[i].invalidateShroudedStatusForAllCois(playerIndex);
 	}
+}
+
+//-----------------------------------------------------------------------------
+void PartitionManager::redrawShroudForLocalPlayer()
+{
+	// the display's copy only: what the shroud looks like changed, not what it hides
+	if (TheDisplay == NULL)
+		return;
+	Int playerIndex = TheObserverCamera.getShroudPlayerIndex();
+	for (int i = 0; i < m_totalCellCount; ++i)
+		TheDisplay->setShroudLevel(m_cells[i].getCellX(), m_cells[i].getCellY(), m_cells[i].getShroudStatusForPlayer(playerIndex));
+}
+
+//-----------------------------------------------------------------------------
+Int PartitionManager::setAlwaysShroudedOutside( const PolygonTrigger *clear )
+{
+	Int marked = 0;
+	for (Int i = 0; i < m_totalCellCount; ++i)
+	{
+		PartitionCell &cell = m_cells[i];
+		// the cell's centre in whole world units, so the integer polygon test answers alike on every machine
+		ICoord3D centre;
+		centre.x = (Int)floorf( m_worldExtents.lo.x + ((Real)cell.getCellX() + 0.5f) * m_cellSize );
+		centre.y = (Int)floorf( m_worldExtents.lo.y + ((Real)cell.getCellY() + 0.5f) * m_cellSize );
+		centre.z = 0;
+		const Bool outside = !clear->pointInTrigger( centre );
+		if (outside == cell.isAlwaysShrouded())
+			continue;
+		cell.setAlwaysShrouded(outside);
+		if (outside)
+			++marked;
+		// what stands there is shrouded now, whatever it was a moment ago
+		for (Int p = 0; p < MAX_PLAYER_COUNT; ++p)
+			cell.invalidateShroudedStatusForAllCois(p);
+	}
+	redrawShroudForLocalPlayer();
+	return marked;
+}
+
+//-----------------------------------------------------------------------------
+Bool PartitionManager::isCellAlwaysShrouded( Int x, Int y ) const
+{
+	const PartitionCell *cell = getCellAt(x, y);
+	return cell != NULL && cell->isAlwaysShrouded();
 }
 
 //-----------------------------------------------------------------------------
@@ -5221,7 +5379,7 @@ Bool PartitionManager::findPositionAround( const Coord3D *center,
 // is in Object where Allies make sense.  AddLooker literally just adds a looker for the player you specify.
 // This way, Full map reveals and Observer mode active look will not carry over to all 
 // allies.  They'll use the RevealWholeDamnMap series, which call addLooker directly.
-void PartitionManager::doShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask) 
+void PartitionManager::doShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
 	Int cellCenterX, cellCenterY;
 	ThePartitionManager->worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
@@ -5291,7 +5449,7 @@ void PartitionManager::resetPendingUndoShroudRevealQueue()
 }
 
 //-----------------------------------------------------------------------------
-void PartitionManager::undoShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask) 
+void PartitionManager::undoShroudReveal(Real centerX, Real centerY, Real radius, PlayerMaskType playerMask)
 {
 	Int cellCenterX, cellCenterY;
 	ThePartitionManager->worldToCell(centerX, centerY, &cellCenterX, &cellCenterY);
@@ -5427,11 +5585,17 @@ struct RecordedLookers
 	Int m_cornerY;
 	Int m_side;
 	const UnsignedByte *m_revealedCells;
-	Int m_playerIndex;
+	Int m_playerIndices[ MAX_PLAYER_COUNT ];	///< highest index first, the order the players used to be drawn in
+	Int m_playerCount;
 	Bool m_reveal;		///< add the looker, or take it away again
 };
 
 //-----------------------------------------------------------------------------
+/** Every player the sighting is for is applied cell by cell here, where the circle used to be drawn
+	once a player: a 16-seat team walked the same cells sixteen times. A cell's counts, its shroud edges
+	and what they remember or forget are each one player's alone, and each player still meets the cells
+	in the circle's order, so every player's cells end where they did and their edges fire on the same
+	cells against the same neighbours. */
 static void hLineRecordedLooker( Int x1, Int x2, Int y, void *lookersVoid )
 {
 	const RecordedLookers *lookers = (const RecordedLookers *)lookersVoid;
@@ -5439,25 +5603,31 @@ static void hLineRecordedLooker( Int x1, Int x2, Int y, void *lookersVoid )
 		return;
 
 	const UnsignedByte *revealed = lookers->m_revealedCells + ( y - lookers->m_cornerY ) * lookers->m_side - lookers->m_cornerX;
-	for( Int x = max( x1, 0 ); x <= min( x2, ThePartitionManager->getCellCountX() - 1 ); ++x )
+	const Int lastX = min( x2, ThePartitionManager->getCellCountX() - 1 );
+	for( Int x = max( x1, 0 ); x <= lastX; ++x )
 	{
-		if( !revealed[ x ] )
+		const UnsignedByte flags = revealed[ x ];
+		if( !flags )
 			continue;
 
 		PartitionCell *cell = ThePartitionManager->getCellAt( x, y );
-		if( revealed[ x ] & SIGHT_CELL_GROUND )
+		for( Int player = 0; player < lookers->m_playerCount; ++player )
 		{
-			if( lookers->m_reveal )
-				cell->addLooker( lookers->m_playerIndex );
-			else
-				cell->removeLooker( lookers->m_playerIndex );
-		}
-		if( revealed[ x ] & SIGHT_CELL_AIR )
-		{
-			if( lookers->m_reveal )
-				cell->addAirLooker( lookers->m_playerIndex );
-			else
-				cell->removeAirLooker( lookers->m_playerIndex );
+			const Int playerIndex = lookers->m_playerIndices[ player ];
+			if( flags & SIGHT_CELL_GROUND )
+			{
+				if( lookers->m_reveal )
+					cell->addLooker( playerIndex );
+				else
+					cell->removeLooker( playerIndex );
+			}
+			if( flags & SIGHT_CELL_AIR )
+			{
+				if( lookers->m_reveal )
+					cell->addAirLooker( playerIndex );
+				else
+					cell->removeAirLooker( playerIndex );
+			}
 		}
 	}
 }
@@ -5516,16 +5686,17 @@ void PartitionManager::applyRecordedReveal( const SightingInfo *sighting, Bool r
 	lookers.m_side = 2 * cellRadius + 1;
 	lookers.m_revealedCells = &sighting->m_revealedCells[0];
 	lookers.m_reveal = reveal;
-
-	DiscreteCircle circle( cellCenterX, cellCenterY, cellRadius );
+	lookers.m_playerCount = 0;
 	for( Int currentIndex = ThePlayerList->getPlayerCount() - 1; currentIndex >= 0; currentIndex-- )
 	{
 		if( BitTest( sighting->m_forWhom, ThePlayerList->getNthPlayer( currentIndex )->getPlayerMask() ) )
-		{
-			lookers.m_playerIndex = currentIndex;
-			circle.drawCircle( hLineRecordedLooker, &lookers );
-		}
+			lookers.m_playerIndices[ lookers.m_playerCount++ ] = currentIndex;
 	}
+	if( lookers.m_playerCount == 0 )
+		return;
+
+	DiscreteCircle circle( cellCenterX, cellCenterY, cellRadius );
+	circle.drawCircle( hLineRecordedLooker, &lookers );
 }
 
 //-----------------------------------------------------------------------------
@@ -5667,6 +5838,8 @@ void PartitionManager::doBlockedShroudReveal( SightingInfo *sighting, const Obje
 	// and on flat ground this has to keep every cell of it
 	const Bool stretched = sighting->m_howFar > flatRange;
 	const Int flatCellRadius = sightCellRadius( flatRange );
+	// as for a shot (isClearLineOfSightTerrain): on an Art of Defense map no rim hides a lane's floor
+	const Bool groundHides = TheAodDirector == NULL || !TheAodDirector->isActive();
 	sighting->m_revealedCells.resize( side * side );
 	for( Int cell = 0; cell < side * side; ++cell )
 	{
@@ -5677,7 +5850,7 @@ void PartitionManager::doBlockedShroudReveal( SightingInfo *sighting, const Obje
 			sighting->m_revealedCells[ cell ] = 0;
 			continue;
 		}
-		Bool revealed = sightMargin[ cell ] >= 0.0f;
+		Bool revealed = sightMargin[ cell ] >= 0.0f || !groundHides;
 		if( revealed && stretched )
 		{
 			const Int reachCells = sightCellRadius( Weapon_elevatedRange( looker, flatRange, heights[ cell ] ) );
@@ -6043,7 +6216,9 @@ Int PartitionManager::iterateCellsBreadthFirst(const Coord3D *pos, CellBreadthFi
 
 	Int cellX, cellY;
 	ThePartitionManager->worldToCell(pos->x, pos->y, &cellX, &cellY);
-	
+	if (getCellAt(cellX, cellY) == NULL)
+		return -1;	// off the grid: EA indexed the cell array with it
+
 	// Note, bool. not Bool, cause bool will cause this to be a bitfield.
 	std::vector<bool> bitField;
 	Int cellCount = m_cellCountX * m_cellCountY;
@@ -6089,7 +6264,7 @@ Int PartitionManager::iterateCellsBreadthFirst(const Coord3D *pos, CellBreadthFi
 		}
 
 		// bottom
-		if (curY + 1 > 0) {
+		if (curY + 1 < m_cellCountY) {	// EA tested > 0 and read past the top row
 			if (!bitField[(curY + 1) * m_cellCountX + curX]) {
 				bitField[(curY + 1) * m_cellCountX + curX] = true;
 				cellQ.push(&m_cells[(curY + 1) * m_cellCountX + curX]);
@@ -6118,8 +6293,17 @@ static Real calcDist2D(Real x1, Real y1, Real x2, Real y2)
 //-----------------------------------------------------------------------------
 Bool PartitionManager::isClearLineOfSightTerrain(const Object* obj, const Coord3D& objPos, const Object* other, const Coord3D& otherPos)
 {
+	/* An Art of Defense map is a flat plateau with the lanes cut 24 units into it, and a trench wall hid its
+		 floor from every gun more than about 100 units from the lane's middle (a rim 68 out, a 9-unit-high
+		 Stinger Site to a Technical's middle; 18% of the lane in reach seen from 110 out, 7% from 130): only the
+		 rim duelled the waves. The shallowest trench whose wall stays a cliff (12.5 units) sees to about 140,
+		 where the guns reach 225, so on that map the ground blocks no shot (test_gameengine
+		 aod_lane_floor_hides_behind_its_rim_but_build_ground_is_in_reach). */
+	if (TheAodDirector != NULL && TheAodDirector->isActive())
+		return true;
+
 	Coord3D pos, posOther;
-	
+
 	if (obj)
 	{
 		pos = *obj->getPosition();
@@ -6204,18 +6388,47 @@ void PartitionManager::crc( Xfer *xfer )
 }  // end crc
 
 // ------------------------------------------------------------------------------------------------
+void PartitionManager::getShroudBandCRCs( Int playerCount, Int bandCount, Int rowsPerBand, UnsignedInt *bandCRCs ) const
+{
+	playerCount = min( playerCount, (Int)MAX_PLAYER_COUNT );
+	for (Int i = 0; i < playerCount * bandCount; ++i)
+		bandCRCs[i] = 2166136261u;
+	if (m_cells == NULL || rowsPerBand <= 0 || bandCount <= 0)
+		return;
+
+	// m_cells is row after row, the order crc() walks
+	for (Int y = 0; y < m_cellCountY; ++y)
+	{
+		const Int band = min( y / rowsPerBand, bandCount - 1 );
+		for (Int x = 0; x < m_cellCountX; ++x)
+		{
+			const PartitionCell &cell = m_cells[y * m_cellCountX + x];
+			for (Int p = 0; p < playerCount; ++p)
+			{
+				const ShroudLevel &level = cell.getShroudLevel( p );
+				const UnsignedInt value = ((UnsignedInt)(UnsignedShort)level.m_currentShroud << 16) | (UnsignedShort)level.m_activeShroudLevel;
+				UnsignedInt &hash = bandCRCs[p * bandCount + band];
+				hash = (hash ^ value) * 16777619u;
+			}
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Xfer Method
 	* Version Info:
 	* 1: Initial version
 	* 2: m_pendingUndoShroudReveals stores Unlooks waiting to happen.
 	* 3: the cells are kept as saved through the update that ends the load
+	* 4: the dirty list, which carries collisions from one frame's update into the next
+	* 5: the order of each cell's objects (m_loadedCellOrder)
 	*/
 // ------------------------------------------------------------------------------------------------
 void PartitionManager::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -6317,7 +6530,129 @@ void PartitionManager::xfer( Xfer *xfer )
 		// Version 1 save games will just not have any SightingInfos in the queue to be undone.
 	}
 
+	if( version >= 4 )
+	{
+		// the dirty list, head first: the objects the next frame's update tests for collisions
+		m_loadedDirty.clear();
+		if( xfer->getXferMode() == XFER_SAVE )
+		{
+			for( PartitionData *d = m_dirtyModules; d; d = d->friend_getNextDirty() )
+				if( d->getObject() )
+					m_loadedDirty.push_back( std::make_pair( d->getObject()->getID(), d->isInNeedOfUpdatingCells() ) );
+		}
+		UnsignedInt count = (UnsignedInt)m_loadedDirty.size();
+		xfer->xferUnsignedInt( &count );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			UnsignedInt objects = 0;
+			for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+				++objects;
+			if( count > objects )
+				throw SC_INVALID_DATA;
+			m_loadedDirty.resize( count );
+		}
+		for( UnsignedInt i = 0; i < count; ++i )
+		{
+			xfer->xferObjectID( &m_loadedDirty[ i ].first );
+			xfer->xferBool( &m_loadedDirty[ i ].second );
+		}
+		if( xfer->getXferMode() != XFER_LOAD )
+			m_loadedDirty.clear();
+	}
+
+	if( version >= 5 )
+	{
+		m_loadedCellOrder.clear();
+		if( xfer->getXferMode() != XFER_LOAD )
+		{
+			std::vector< ObjectID > ids;
+			for( Int i = 0; i < m_totalCellCount; ++i )
+			{
+				if( m_cells[ i ].getCoiCount() < 2 )
+					continue;
+				ids.clear();
+				for( CellAndObjectIntersection *coi = m_cells[ i ].getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+					if( coi->getModule() && coi->getModule()->getObject() )
+						ids.push_back( coi->getModule()->getObject()->getID() );
+				if( ids.size() < 2 )
+					continue;
+				m_loadedCellOrder.push_back( i );
+				m_loadedCellOrder.push_back( (Int)ids.size() );
+				for( size_t k = 0; k < ids.size(); ++k )
+					m_loadedCellOrder.push_back( (Int)ids[ k ] );
+			}
+		}
+		UnsignedInt count = (UnsignedInt)m_loadedCellOrder.size();
+		xfer->xferUnsignedInt( &count );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			// every entry is a cell index and count, or one of the IDs an object's cells can hold
+			if( count > (UnsignedInt)m_totalCellCount * 2 + 16 * 1024 * 1024 )
+				throw SC_INVALID_DATA;
+			m_loadedCellOrder.resize( count );
+		}
+		if( count > 0 )
+			xfer->xferUser( &m_loadedCellOrder[ 0 ], count * sizeof( Int ) );
+		if( xfer->getXferMode() != XFER_LOAD )
+			m_loadedCellOrder.clear();
+	}
+
 }  // end xfer
+
+// ------------------------------------------------------------------------------------------------
+void PartitionManager::stopKeepingCellsFromSave( void )
+{
+	m_cellsFromSave = FALSE;
+
+	// each cell's objects back in their saved order (xfer 5); anything the save did not name, a ghost
+	// say, goes after them in the order it is in now
+	std::vector< CellAndObjectIntersection * > listed;
+	const size_t size = m_loadedCellOrder.size();
+	for( size_t at = 0; at + 2 <= size; )
+	{
+		const Int cellIndex = m_loadedCellOrder[ at ];
+		const Int named = m_loadedCellOrder[ at + 1 ];
+		at += 2;
+		if( cellIndex < 0 || cellIndex >= m_totalCellCount || named < 0 || (size_t)named > size - at )
+			break;
+		PartitionCell &cell = m_cells[ cellIndex ];
+		listed.clear();
+		for( Int k = 0; k < named; ++k )
+		{
+			const ObjectID id = (ObjectID)m_loadedCellOrder[ at + k ];
+			for( CellAndObjectIntersection *coi = cell.getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+			{
+				const Object *obj = coi->getModule() ? coi->getModule()->getObject() : NULL;
+				if( obj && obj->getID() == id )
+				{
+					if( std::find( listed.begin(), listed.end(), coi ) == listed.end() )
+						listed.push_back( coi );
+					break;
+				}
+			}
+		}
+		at += named;
+		for( CellAndObjectIntersection *coi = cell.getFirstCoiInCell(); coi; coi = coi->getNextCoi() )
+			if( std::find( listed.begin(), listed.end(), coi ) == listed.end() )
+				listed.push_back( coi );
+		// out, then in at the head from the back, so the list reads in the order of 'listed'
+		for( size_t k = 0; k < listed.size(); ++k )
+			cell.friend_removeFromCellList( listed[ k ] );
+		for( size_t k = listed.size(); k > 0; --k )
+			cell.friend_addToCellList( listed[ k - 1 ] );
+	}
+	m_loadedCellOrder.clear();
+
+	// back to front, each in front, so the list comes out in the saved order
+	for( size_t i = m_loadedDirty.size(); i > 0; --i )
+	{
+		Object *obj = TheGameLogic->findObjectByID( m_loadedDirty[ i - 1 ].first );
+		PartitionData *d = obj ? obj->friend_getPartitionData() : NULL;
+		if( d )
+			d->makeDirty( m_loadedDirty[ i - 1 ].second );
+	}
+	m_loadedDirty.clear();
+}
 
 // ------------------------------------------------------------------------------------------------
 /** Load post process */
@@ -6664,8 +6999,13 @@ Bool PartitionFilterRejectBuildings::allow( Object *other )
 //-----------------------------------------------------------------------------
 /** Partly in sight counts. Since hills and buildings block sight, a building hides its own back
 	cells from anyone lower than its roof and is never wholly clear, so taking only CLEAR here left
-	every unit the AI controls standing in front of an enemy base without firing a shot.
-	A beyond-vision shooter passes its player as radar and also takes what that player's radar
+	every unit the AI controls standing in front of an enemy base without firing a shot. */
+static inline Bool shroudLetsThrough( ObjectShroudStatus status )
+{
+	return status == OBJECTSHROUD_CLEAR || status == OBJECTSHROUD_PARTIAL_CLEAR;
+}
+
+/** A beyond-vision shooter passes its player as radar and also takes what that player's radar
 	tracks moving in the fog. */
 Bool PartitionFilterFreeOfFog::allow( Object *other )
 {
@@ -6684,28 +7024,29 @@ Bool PartitionFilterFreeOfFog::allow( Object *other )
 		else
 		{
 			m_peeks->objects[m_peeks->count] = other;
-			m_peeks->status[m_peeks->count] = status;
+			m_peeks->inSight[m_peeks->count] = shroudLetsThrough(status);
 			++m_peeks->count;
 		}
 		m_peeks->playerIndex = m_comparisonIndex;
 	}
 	else
 		status = other->getShroudedStatus(m_comparisonIndex);
-	return status == OBJECTSHROUD_CLEAR || status == OBJECTSHROUD_PARTIAL_CLEAR
-		|| (m_radar && RadarCoverageBehavior::isTracked(m_radar, other));
+	return shroudLetsThrough(status) || (m_radar && RadarCoverageBehavior::isTracked(m_radar, other));
 }
 
 //-----------------------------------------------------------------------------
 /** The logic thread's half of a job's shroud questions: asked again for real, in the job's order, so the
 	* caches and ghost snapshots move as the serial search would have moved them. FALSE at the first answer
-	* that differs from the job's peek, or when the job ran out of room to record. */
+	* the fog filter would judge otherwise than the job's peek, or when the job ran out of room to record.
+	* Fogged and shrouded count as one, both turned away: which of the two an immobile object gets depends
+	* on whether its player ever saw it, and that each machine's client notes differently. */
 Bool replayShroudPeeks( const ShroudPeekRecord &record )
 {
 	if (record.overflowed)
 		return FALSE;
 	for (Int i = 0; i < record.count; ++i)
 	{
-		if (record.objects[i]->getShroudedStatus(record.playerIndex) != record.status[i])
+		if (shroudLetsThrough(record.objects[i]->getShroudedStatus(record.playerIndex)) != record.inSight[i])
 			return FALSE;
 	}
 	return TRUE;
@@ -6931,8 +7272,7 @@ Bool PartitionFilterWouldCollide::allow(Object *objOther)
   Bool doesCollide;
 
 	// invariant for all geometries: first do z collision check.
-	if (thisInfo.position.z + thisInfo.geom.getMaxHeightAbovePosition() >= thatInfo.position.z && 
-			thisInfo.position.z <= thatInfo.position.z + thatInfo.geom.getMaxHeightAbovePosition())
+	if (zRangesOverlap(&m_position, m_geom, objOther->getPosition(), objOther->getGeometryInfo()))
 	{
 		GeometryType thisGeom = m_geom.getGeomType();
 		GeometryType thatGeom = objOther->getGeometryInfo().getGeomType();
@@ -7088,6 +7428,11 @@ Bool PartitionFilterLineOfSight::allow(Object *objOther)
 
 	// a hill or a roof does not hide what flies over it (see Pathfinder::isAttackViewBlockedByObstacle)
 	if (objOther->isSignificantlyAboveTerrain())
+		return true;
+
+	// nor does it hide what a lobbed shell flies over (Pathfinder::isAttackViewBlockedByObstacle)
+	const Weapon* currentWeapon = m_obj->getCurrentWeapon();
+	if (currentWeapon && currentWeapon->getTemplate()->firesOverObstacles())
 		return true;
 
 	// the obstacle test below walks the terrain to objOther's centre from the same eyes when it walks it at

@@ -68,12 +68,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The launcher's persistent bottom bar: Home, Graphics, Settings, Advanced options, Help.
+ * The launcher's persistent bottom bar: Home, Online, Graphics, Settings, Advanced options, Help.
  *
  * <p>Every destination side by side, the selected one carrying the gold accent, in the same surface
  * tone as the cards above it so the bar belongs to the screen rather than floating over it, with a
@@ -84,7 +85,7 @@ import com.ports.zerohourreforged.ui.theme.spacing
  *
  * <p>The items share the width equally ([androidx.compose.foundation.layout.RowScope.weight]), so
  * adding a destination narrows every item instead of pushing the last one off the edge. The pill
- * behind the icon is narrower than a fifth of a small phone, and each label is allowed two lines, so
+ * behind the icon is narrower than a sixth of a small phone, and each label is allowed two lines, so
  * a long translated label wraps inside its own item instead of clipping or overlapping its
  * neighbour.
  *
@@ -143,10 +144,18 @@ internal fun LauncherBottomBar(
         GlassSurface(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
             bar()
         }
+    } else if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+        BattlePanel(modifier = modifier.fillMaxWidth(), shape = RectangleShape) {
+            bar()
+        }
     } else {
         Surface(
             modifier = modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = if (LocalBattleBackdrop.current) {
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = SURFACE_ALPHA_OVER_FOOTAGE)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
         ) {
             bar()
         }

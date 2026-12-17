@@ -26,12 +26,20 @@ package com.ports.zerohourreforged.ui.theme
  * bright rim and a specular sheen, which reads as a sheet of glass over the background while
  * keeping the same layout, labels and touch targets.
  *
+ * <p>[BATTLE_FOOTAGE] is the reference launcher's finish: the cards are translucent panes edged in
+ * its blue line and the actions are keys with a lit cyan edge, instead of the solid surface's fill.
+ *
+ * <p>The style decides the controls only. The footage itself is the backdrop - `battleBackdrop` in
+ * `AppearanceStore`, on by default - and it plays behind all three styles and in either mode, so the
+ * player can have the video with the plain surface, with the glass or with the blue-line keys.
+ *
  * <p>Deliberately a plain Kotlin enum with no Android or Compose types: [storageValue] and
  * [fromStorage] are the whole rule, and `AppearanceAndToneTest` runs them on the host JVM.
  */
 enum class ThemeStyle {
     STANDARD,
-    LIQUID_GLASS;
+    LIQUID_GLASS,
+    BATTLE_FOOTAGE;
 
     /** The value to persist: the constant's name, so a renamed constant is a visible diff. */
     fun storageValue(): String = name

@@ -33,13 +33,17 @@
 #include "GameClient/TankSkin.h"
 #include "Lib/WideCharFns.h"
 #include "Common/FileSystem.h"
+#include "GameNetwork/NetPlatform.h"
 #include "Common/GameEngine.h"
 #include "Common/MessageStream.h"
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
+#include "GameClient/GUICallbacks.h"
+#include "GameClient/MapUtil.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/GameInfo.h"
+#include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
@@ -151,7 +155,8 @@ OnlineSession &OnlineSession::get()
 OnlineSession::OnlineSession() :
 	connection( NULL ), capture( NULL ), status( ONLINE_OFF ), relayPort( 0 ), testMode( FALSE ), failRetry( 0 ),
 	noticeSerial( 0 ), maintenanceRefused( FALSE ), relayTicketFresh( FALSE ), rejoinSerial( 0 ), cardSerial( 0 ), ladderState( ONLINE_LADDER_FAILED ), armiesState( ONLINE_LADDER_FAILED ), historySerial( 0 ), revealing( FALSE ),
-	revealSerial( 0 ), aiSpeed( 100 ), aiVerdictSerial( 0 ), peer( NULL ), buddy( NULL ), ps( NULL )
+	revealSerial( 0 ), aiSpeed( 100 ), aiVerdictSerial( 0 ), friendsOn( FALSE ), friendsSerial( 0 ), invitesSerial( 0 ), friendErrorSerial( 0 ),
+	teamOn( FALSE ), partyNickOn( FALSE ), aodModeOn( FALSE ), kothModeOn( FALSE ), partyLeader( 0 ), partySerial( 0 ), teamReady( FALSE ), teamQueueSize( 0 ), partyScriptInvited( FALSE ), partyScriptStarted( FALSE ), coopOn( FALSE ), missionsSerial( 0 ), missionLive( FALSE ), peer( NULL ), buddy( NULL ), ps( NULL )
 {
 	connectionGone();
 	forgetAccount();
@@ -167,6 +172,12 @@ void OnlineSession::connectionGone()
 	pingSentMs = 0;
 	pingSmoothedMs = -1;
 	pingRefused = FALSE;
+	friendsOn = FALSE;		// the next welcome says it again
+	teamOn = FALSE;
+	partyNickOn = FALSE;
+	aodModeOn = FALSE;
+	kothModeOn = FALSE;
+	coopOn = FALSE;
 	if (!noticeKind.empty())
 		++noticeSerial;
 	noticeKind.clear();
@@ -238,6 +249,11 @@ void OnlineSession::forgetAccount()
 	rejoinState = ONLINE_REJOIN_IDLE;
 	rejoinOk.clear();
 	rejoinRefusal.clear();
+	forgetFriends();		// the next account's list comes with its sign-in
+	missionsDone.clear();		// the next account's progress is its own
+	missionsStored.clear();
+	++missionsSerial;
+	missionLive = FALSE;
 }
 
 void OnlineSession::pingServer()
@@ -282,6 +298,7 @@ void OnlineSession::beginTest( std::vector<OnlineMessage> *lines )
 	failCode.clear();
 	failFile.clear();
 	failUntil.clear();
+	failReason.clear();
 	failRetry = 0;
 	status = lines ? ONLINE_WELCOMED : ONLINE_OFF;
 }
@@ -319,9 +336,14 @@ void OnlineSession::dial()
 
 	if (!connection)
 		connection = new OnlineConnection;
+	// [ONLINE] is the tag a device capture is read against: the launcher hands this host and port to
+	// the game as -online, and this line is where the game says it went there.
+	DEBUG_LOG(("[ONLINE] connect %s:%d\n", TheGlobalData->m_onlineHost.str(), (int)TheGlobalData->m_onlinePort));
 	if (!connection->connect( TheGlobalData->m_onlineHost.str(), TheGlobalData->m_onlinePort, ca ))
 	{
 		DEBUG_LOG(("online: cannot connect: %s\n", connection->error().c_str()));
+		DEBUG_LOG(("[ONLINE] connect failed %s:%d: %s\n", TheGlobalData->m_onlineHost.str(),
+			(int)TheGlobalData->m_onlinePort, connection->error().c_str()));
 		status = ONLINE_FAILED;
 		connectionGone();
 		return;
@@ -341,6 +363,10 @@ OnlineMessage OnlineHelloLine( UnsignedInt exe, UnsignedInt ini, const char *ver
 	hello.setInt( "files", 1 );		// the install files' hashes come before the login (OnlineSession::sendFiles)
 	hello.setInt( "notice", 1 );	// the server's notices and maintenance, after the welcome and on every change
 	hello.setInt( "speedask", 1 );	// a Quick Match's faster pick may be put to us (qm.matched speedAsk)
+	hello.setInt( "friends", 1 );		// friends, presence and invites; a server that has them echoes it in the welcome
+	hello.setInt( "teamai", 1 );		// Team vs AI: a party by invite, ai.team.ask and a team's ai.ready; echoed the same way
+	// the platform the lobbies mark before our nick; the server relays it as "plat" on our cards, an older one drops it
+	hello.setString( "plat", std::string( 1, NetLocalPlatform() ) );
 	return hello;
 }
 
@@ -368,6 +394,7 @@ void OnlineSession::requestAuth( const OnlineMessage &line )
 	failCode.clear();
 	failFile.clear();
 	failUntil.clear();
+	failReason.clear();
 	failRetry = 0;
 	pendingAuth = m;
 	hasPendingAuth = TRUE;
@@ -555,10 +582,8 @@ static Bool hexTicket( const std::string &hex, UnsignedByte out[16] )
 	return TRUE;
 }
 
-Bool OnlineHostDirectStrike = FALSE;
-
 /* Is this map a Direct Strike lane map, and its seed: the generated name is
-	 "...\rmg_v<version>_<seed>_6p_..._lane", the seed the second number (stageRandomMap).  The game list's
+	 "...\rmg_v<version>_<seed>_<n>p_..._lane", the seed the second number (stageRandomMap).  The game list's
 	 copy is GameSpy's portable path with '/' for '\' (GameSpyInfo::setGameOptions), which the name reader
 	 does not split, so it reads the leaf alone. */
 static Bool directStrikeSeed( const std::string &map, Int *seed )
@@ -588,6 +613,7 @@ void OnlineSession::gameListEntry( const OnlineMessage &m )
 	r.stagingRoom.numPlayers = (Int)m.getInt( "count" );
 	r.stagingRoom.maxPlayers = (Int)m.getInt( "maxp", MAX_SLOTS );
 	r.stagingRoom.useStats = TRUE;
+	r.stagingRoom.requiresPassword = m.getBool( "locked" );		// a friends server's password room
 	r.stagingRoomPlayerNames[0] = m.getString( "host" );
 	// a host sits in its staging room, out of the chat room, so the list's ping column reads its card from here
 	if (m.has( "hostPing" ) && !m.getString( "host" ).empty())
@@ -640,6 +666,8 @@ static void playerResponse( OnlineSession &s, Int type, RoomType roomType, long 
 	r.nick = nick;
 	r.player.roomType = roomType;
 	r.player.profileID = (Int)who;
+	if (who > 0 && !nick.empty())
+		s.nicksById[who] = nick;		// EA's ADDBUDDY names the id, friend.add the nick
 	std::map<long long, UnsignedInt>::const_iterator it = s.vips.find( who );
 	if (it != s.vips.end())
 		r.player.IP = OnlineHostToNet( it->second );		// GameSpy's player IP is in network order
@@ -710,6 +738,12 @@ void OnlineSession::noteCard( const OnlineMessage &m )
 		c.hasRating = v->kind == OnlineValue::NUMBER;
 		c.rating = c.hasRating ? m.getNumber( "rating" ) : 0;
 	}
+	// the plain Elo beside it, from a server with Elo; the screens show it when it came
+	if ((v = m.find( "elo" )) != NULL)
+	{
+		c.hasElo = v->kind == OnlineValue::NUMBER;
+		c.elo = c.hasElo ? m.getNumber( "elo" ) : 0;
+	}
 	if ((v = m.find( "tier" )) != NULL)
 		c.tier = m.getString( "tier" );
 	if ((v = m.find( "games" )) != NULL)
@@ -734,14 +768,36 @@ void OnlineSession::noteCard( const OnlineMessage &m )
 	{
 		c.hasStats = TRUE;
 		c.notOnline = FALSE;
+		if (m.has( "plat" ))
+			c.platform = m.getString( "plat" );		// a player signed in on the server: the card's mark; absent says nothing
+		if (m.has( "badges" ))
+			c.badges = m.getString( "badges" );		// a newer server's, left out for none: absent says nothing
 	}
+	else
+	{
+		c.badges = m.getString( "badges" );		// a whole card (auth.ok, player, a room's players, opponents): absent is none
+		c.platform = m.getString( "plat" );		// the same, and an older server's card carries none
+	}
+
 	// the serial moves only on a real change: a screen redraws on it, and the same ping again is no news
 	if (c.ping != before.ping || c.rating != before.rating || c.games != before.games || c.wins != before.wins
 		|| c.losses != before.losses || c.rank != before.rank || c.hasRating != before.hasRating
+		|| c.hasElo != before.hasElo || c.elo != before.elo
 		|| c.notOnline != before.notOnline || c.hasStats != before.hasStats || c.tier != before.tier
 		|| c.hasAIRating != before.hasAIRating || c.aiRating != before.aiRating || c.aiGames != before.aiGames
-		|| c.aiWins != before.aiWins || !before.serial)
+		|| c.aiWins != before.aiWins || c.badges != before.badges || c.platform != before.platform || !before.serial)
 		c.serial = ++cardSerial;
+}
+
+void OnlineSession::noteBadges( const std::string &who, const std::string &badges )
+{
+	if (who.empty())
+		return;
+	OnlineCard &card = cards[OnlineNickKey( who )];
+	if (card.badges == badges)
+		return;
+	card.badges = badges;
+	card.serial = ++cardSerial;
 }
 
 void OnlineSession::matched( const OnlineMessage &m )
@@ -814,6 +870,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			const double sample = (double)(OnlineNowMs() - pingSentMs);
 			pingSmoothedMs = pingSmoothedMs < 0 ? sample : pingSmoothedMs + (sample - pingSmoothedMs) / 8;
 			pingHeardN = pingN;
+			DEBUG_LOG(("[ONLINE] ping %.0f ms\n", pingSmoothedMs));
 		}
 		return;
 	}
@@ -821,6 +878,10 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 	// A game removed under a guest is the host leaving, unless it was removed because it started.
 	if (hostLeftGame && t != "game.start")
 		resolveHostLeft();
+
+	// friends, invites and their refusals (OnlineBuddy.cpp)
+	if (friendLine( m ))
+		return;
 
 	if (t == "welcome")
 	{
@@ -831,9 +892,16 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		registerUrl = m.getString( "registerUrl" );
 		resetUrl = m.getString( "resetUrl" );
 		accountUrl = m.getString( "accountUrl" );
+		friendsOn = m.getInt( "friends" ) == 1;		// an older server: no friends, everything as before them
+		teamOn = friendsOn && m.getInt( "teamai" ) == 1;		// a party needs the invite
+		partyNickOn = teamOn && m.getInt( "partyNick" ) == 1;	// older: party invites to friends only, by id
+		aodModeOn = m.getInt( "aod" ) == 1;		// older: an Art of Defense room goes to it as "classic"
+		kothModeOn = m.getInt( "koth" ) == 1;		// older: no King of the Hill or Deathmatch card in the Host box
+		coopOn = m.getInt( "coop" ) == 1;		// older: no Missions on the hub
 		m.getObject( "counts", counts );		// none from an older server: cleared
 		hasServerInfo = m.getObject( "server", serverInfo );
 		status = ONLINE_WELCOMED;
+		DEBUG_LOG(("[ONLINE] welcome motd=\"%s\" register=%s\n", motd.c_str(), registerUrl.c_str()));
 		flushAuth();
 		pingSentMs = 0;		// the first round trip at once
 		pingServer();
@@ -852,6 +920,9 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			DEBUG_LOG(("online: auth.ok carries no usable relay ticket\n"));
 		noteCard( m );
 		noteSkins( m );		// fresh from the site on every sign-in; none is no key
+		DEBUG_LOG(("[ONLINE] auth ok nick=%s id=%lld token=%d\n", nick.c_str(), id, token.empty() ? 0 : 1));
+		// the launcher's Online page names the account and shows its card: this is where the server said both
+		OnlineWriteLauncherStatus( "signedin" );
 
 		if (buddy)
 		{
@@ -872,11 +943,25 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		failCode = code;
 		failFile = m.getString( "file" );		// code files: the install file that is not the release's
 		failUntil = m.getString( "until" );	// code maintenance: when the service should be back, else the notice's
-		if (failUntil.empty())
+		const OnlineValue *untilValue = m.find( "until" );
+		if (untilValue && untilValue->kind == OnlineValue::NUMBER)
+		{
+			// code banned: the ban's end in Unix ms, kept as UTC text so OnlineUntilText words it; none is indefinite
+			const time_t end = (time_t)(m.getInt( "until" ) / 1000);
+			const struct tm *utc = end > 0 ? gmtime( &end ) : NULL;
+			char iso[32] = "";
+			if (utc)
+				strftime( iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", utc );
+			failUntil = iso;
+		}
+		else if (failUntil.empty() && code == "maintenance")
 			failUntil = noticeUntil;
+		failReason = m.getString( "reason" );		// code banned: the site's words, empty when it gave none
 		failRetry = (Int)m.getInt( "retry" );
 		Bool wasIn = authed;
 		forgetAccount();
+		// the page says this try failed, with the code and the site's own words; the last card stays
+		OnlineWriteLauncherStatus( "failed" );
 		if (code == "elsewhere" || wasIn)
 		{
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_DISCONNECT );
@@ -890,6 +975,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 	{
 		vip = (UnsignedInt)m.getInt( "vip" );
 		vips[id] = vip;
+		if (authed)
+			OnlineWriteLauncherStatus( "signedin" );          // the card gains the account's vip
 		if (authed && !peerLoggedIn)
 			finishPeerLogin();
 	}
@@ -932,7 +1019,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_JOINSTAGINGROOM );
 			r.joinStagingRoom.id = (Int)joiningGame;
 			r.joinStagingRoom.ok = FALSE;
-			r.joinStagingRoom.result = code == "full" ? PEERFullRoom : PEERJoinFailed;
+			r.joinStagingRoom.result = code == "full" ? PEERFullRoom : code == "badpass" ? PEERBadPassword : PEERJoinFailed;
 			joiningGame = 0;
 			peerResponse( r );
 		}
@@ -977,6 +1064,24 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			aiState = ONLINE_AI_REFUSED;		// a server from before Play vs AI, a throttle or maintenance
 			aiRefusal = code == "throttled" || code == "maintenance" ? code : "unavailable";
 		}
+	}
+	else if (t == "missions" || t == "mission")
+	{
+		// the whole list, or one track's stored count after a mission.done; a count only grows
+		std::vector<OnlineMessage> rows = m.getObjects( "rows" );
+		if (t == "mission")
+			rows.push_back( m );
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			const std::string track = rows[i].getString( "track" );
+			const Int done = (Int)rows[i].getInt( "done" );
+			if (!track.empty() && done > missionsDone[track])
+				missionsDone[track] = done;
+			if (!track.empty() && done > missionsStored[track])
+				missionsStored[track] = done;
+		}
+		++missionsSerial;
+		DEBUG_LOG(("ONLINE MISSIONS %s rows=%d\n", t.c_str(), (Int)rows.size()));
 	}
 	else if (t == "room")
 	{
@@ -1026,6 +1131,9 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		r.text = MultiByteToWideCharSingleLine( m.getString( "text" ).c_str() );
 		r.message.isAction = m.getInt( "action" ) != 0 || m.getBool( "action" );
 		r.message.profileID = (Int)m.getInt( "from" );
+		// the sender's badges for the line, a whisper's from outside the room too; a server without them says nothing
+		if (m.has( "badges" ))
+			noteBadges( r.nick, m.getString( "badges" ) );
 		if (m.has( "to" ))
 			r.message.isPrivate = TRUE;
 		else if (!namesGame( m, gameId ) && !namesChatRoom( m, groupRoom ))
@@ -1038,6 +1146,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		const long long g = m.getInt( "id" );
 		if (action == "remove")
 		{
+			DEBUG_LOG(("[ONLINE] room remove id=%lld\n", g));
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_STAGINGROOM );
 			r.stagingRoom.action = PEER_REMOVE;
 			r.stagingRoom.isStaging = TRUE;
@@ -1054,6 +1163,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		{
 			if (g == gameId)
 				hostNick = m.getString( "host" );
+			DEBUG_LOG(("[ONLINE] room %s id=%lld name=\"%s\" host=%s players=%lld/%lld\n", action.c_str(), g,
+				m.getString( "name" ).c_str(), m.getString( "host" ).c_str(), m.getInt( "count" ), m.getInt( "maxp" )));
 			gameListEntry( m );
 		}
 	}
@@ -1297,9 +1408,13 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		}
 		result = m;
 		// what the end-to-end check greps; the numbers as the server spelled them
-		const OnlineValue *delta = m.find( "delta" ), *rating = m.find( "rating" );
+		const OnlineValue *delta = m.find( "delta" ), *rating = m.find( "rating" ), *elo = m.find( "elo" ), *eloAfter = m.find( "eloAfter" );
 		if (t == "rated")
+		{
 			resultLine = "ONLINE RATED delta=" + (delta ? delta->text : std::string()) + " rating=" + (rating ? rating->text : std::string());
+			if (elo || eloAfter)
+				resultLine += " elo=" + (elo ? elo->text : std::string()) + " eloAfter=" + (eloAfter ? eloAfter->text : std::string());
+		}
 		else
 			resultLine = "ONLINE UNRATED reason=" + m.getString( "reason" );
 		DEBUG_LOG(("%s match=%s\n", resultLine.c_str(), m.getString( "match" ).c_str()));
@@ -1310,19 +1425,43 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			send( stats );
 		}
 	}
-	else if (t == "ai.ready" && aiState == ONLINE_AI_WAITING)
+	else if (t == "ai.ready" && (aiState == ONLINE_AI_WAITING || (teamOn && m.getInt( "team" ) == 1)))
 	{
-		// what the hub needs to start the match; one that names no match or no map cannot be played
+		// what the hub needs to start the match; one that names no match or no map cannot be played.  A team
+		// match's comes to every member, the one who pressed Play and the others alike: a network match on the
+		// relay, whose report goes up as a custom match's (OnlineSendReport), so it is the match id that one sends
+		const Bool team = m.getInt( "team" ) == 1;
 		if (m.getString( "matchId" ).empty() || m.getString( "map" ).empty())
 		{
-			aiState = ONLINE_AI_REFUSED;
-			aiRefusal = "unknown";
+			if (aiState == ONLINE_AI_WAITING)
+			{
+				aiState = ONLINE_AI_REFUSED;
+				aiRefusal = "unknown";
+			}
 		}
 		else
 		{
 			aiReady = m;
 			aiState = ONLINE_AI_READY;
 			aiReadyMs = aiTickMs = OnlineNowMs();
+			if (team)
+			{
+				teamReady = TRUE;
+				teamAsk.clear();
+				teamQueueSize = 0;		// a queued team's match: out of the queue
+				matchId = m.getString( "matchId" );
+				teamMatch = matchId;
+				// a rated one's replay goes up as a Quick Match's does, for an admin to look at a judged win
+				if (m.getBool( "rated" ))
+					quickMatch = matchId;
+				else
+					quickMatch.clear();
+				hostLeftGame = 0;
+				hostLeftPumps = 0;
+				gameId = 0;
+				hosting = FALSE;
+				rememberVips( *this, m );
+			}
 		}
 		const OnlineValue *rating = m.find( "aiRating" ), *botElo = m.find( "botElo" );
 		DEBUG_LOG(("ONLINE AI READY match=%s botElo=%s aiRating=%s map=%s seed=%lld\n", m.getString( "matchId" ).c_str(),
@@ -1335,6 +1474,42 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		if (aiRefusal == "maintenance")
 			noteMaintenance( m );
 		DEBUG_LOG(("ONLINE AI REFUSED reason=%s\n", aiRefusal.c_str()));
+	}
+	else if (t == "party" && teamOn)
+	{
+		// party{leader, members: [{id, nick}]}: the whole party at each change, leader 0 and no members once out
+		partyLeader = m.getInt( "leader" );
+		party.clear();
+		const std::vector<OnlineMessage> members = m.getObjects( "members" );
+		std::string names;
+		for (size_t i = 0; i < members.size(); ++i)
+		{
+			party.push_back( std::make_pair( members[i].getInt( "id" ), members[i].getString( "nick" ) ) );
+			nicksById[members[i].getInt( "id" )] = members[i].getString( "nick" );
+			names += (i ? "," : "") + members[i].getString( "nick" );
+		}
+		if (party.empty())
+			partyLeader = 0;
+		++partySerial;
+		DEBUG_LOG(("ONLINE PARTY leader=%lld members=%s\n", partyLeader, names.c_str()));
+	}
+	else if (t == "ai.team.ask" && teamOn)
+	{
+		// a member pressed Play: the hub answers with the army it plays (OnlineTakeTeamAsk), or the start goes off
+		teamAsk = m.getString( "matchId" );
+		teamAskNick = m.getString( "nick" );
+		DEBUG_LOG(("ONLINE AI TEAM ASK match=%s from=%s\n", teamAsk.c_str(), teamAskNick.c_str()));
+	}
+	else if (t == "ai.team.queued" && teamOn)
+	{
+		teamQueueSize = (Int)m.getInt( "size" );
+		DEBUG_LOG(("ONLINE AI TEAM QUEUE size=%d members=%lld reason=%s\n", teamQueueSize, m.getInt( "members" ), m.getString( "reason" ).c_str()));
+	}
+	else if (t == "ai.team.off" && teamOn)
+	{
+		if (m.getString( "matchId" ) == teamAsk)
+			teamAsk.clear();
+		DEBUG_LOG(("ONLINE AI TEAM OFF match=%s reason=%s\n", m.getString( "matchId" ).c_str(), m.getString( "reason" ).c_str()));
 	}
 	else if (t == "match.hold" || t == "match.resume")
 	{
@@ -1600,8 +1775,28 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 		s.hostInfo.setString( "ping", req.hostPingStr );
 		// the map is chosen in the staging room, after this; game.opts carries it to the list
 		m.setString( "t", "game.host" ).setString( "name", WideCharStringToMultiByte( req.text.c_str() ) );
-		m.setString( "map", "-" ).setInt( "maxp", MAX_SLOTS );
-		m.setString( "mode", OnlineHostDirectStrike ? "directstrike" : "classic" );
+		// an Apocalypse room seats four, its map's starts at most; the list and a joiner see that size
+		// and an Art of Defense room six
+		m.setString( "map", "-" ).setInt( "maxp", TheHostGameMode == HOST_MODE_APOCALYPSE ? (Int)APOCALYPSE_SEATS
+			: TheHostGameMode == HOST_MODE_AOD ? (Int)AOD_SEATS : TheHostGameMode == HOST_MODE_COOP ? (Int)COOP_SEATS : (Int)MAX_SLOTS );
+		// for the server's records and room list only; every client reads the mode off the map's name.  A
+		// server that does not know "apocalypse" refuses the room (badgame), which the host sees as a failed create;
+		// "aod" goes only to a server whose welcome said it knows it, an older one hears "classic"
+		m.setString( "mode", TheHostGameMode == HOST_MODE_DIRECT_STRIKE ? "directstrike"
+			: TheHostGameMode == HOST_MODE_APOCALYPSE ? "apocalypse"
+			: TheHostGameMode == HOST_MODE_AOD && s.aodModeOn ? "aod"
+			: TheHostGameMode == HOST_MODE_KOTH && s.kothModeOn ? "koth"
+			: TheHostGameMode == HOST_MODE_DEATHMATCH && s.kothModeOn ? "deathmatch"
+			: TheHostGameMode == HOST_MODE_COOP && s.coopOn ? "coop" : "classic" );
+		// a co-op room's mission, which the server holds a host and every joiner to having reached
+		if (TheHostGameMode == HOST_MODE_COOP && s.coopOn)
+		{
+			AsciiString track = TheCoopPick.campaign;
+			track.toLower();
+			m.setString( "track", track.str() ).setInt( "mission", TheCoopPick.mission );
+		}
+		if (s.friendsOn && !req.password.empty())
+			m.setString( "pass", req.password );		// the host popup's password, which the list shows as locked
 		s.send( m );
 		return;
 
@@ -1636,14 +1831,25 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 				line.resize( line.size() - 1 );		// the newline
 				m.setString( "t", "game.opts" ).setString( "opts", line );
 				// the room's mode is its map: a lane map is Direct Strike, its seed in its name.  A Direct Strike
-				// host's options from before its room staged the island (the room object's default map) never
-				// reach the list, which would show the room as Classic on that map for a moment.
+				// or Apocalypse host's options from before its room staged its map (the room object's default
+				// map) never reach the list, which would show the room as Classic on that map for a moment.
 				Int seed = -1;
 				const Bool directStrike = directStrikeSeed( req.gameOptsMapName, &seed );
-				m.setString( "mode", directStrike ? "directstrike" : "classic" );
+				const Bool apocalypse = IsApocalypseMap( AsciiString( req.gameOptsMapName.c_str() ) );
+				const Bool aod = IsAodMap( AsciiString( req.gameOptsMapName.c_str() ) );
+				// a co-op room stands on the mission's own map, so the host's mode says it
+				const Bool coop = TheHostGameMode == HOST_MODE_COOP && s.coopOn;
+				// a hill map is King of the Hill; Deathmatch stands on any map, so its host's mode says it
+				const Bool koth = IsKothMap( AsciiString( req.gameOptsMapName.c_str() ) );
+				const Bool deathmatch = TheHostGameMode == HOST_MODE_DEATHMATCH && s.kothModeOn;
+				m.setString( "mode", coop ? "coop" : directStrike ? "directstrike" : apocalypse ? "apocalypse" : aod && s.aodModeOn ? "aod"
+					: koth && s.kothModeOn ? "koth" : deathmatch ? "deathmatch" : "classic" );
 				if (seed >= 0)
 					m.setInt( "seed", seed );
-				if (directStrike || !OnlineHostDirectStrike)
+				const Bool modeMapStaged = TheHostGameMode == HOST_MODE_DIRECT_STRIKE ? directStrike
+					: TheHostGameMode == HOST_MODE_APOCALYPSE ? apocalypse : TheHostGameMode == HOST_MODE_AOD ? aod
+					: TheHostGameMode == HOST_MODE_KOTH ? koth : TRUE;
+				if (modeMapStaged)
 					s.send( m );
 			}
 			// and the slot list to the room, as GameSpy's SL/ UTM
@@ -1659,6 +1865,8 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 		leaveChatRoom( s );
 		s.joiningGame = req.stagingRoom.id;
 		m.setString( "t", "game.join" ).setInt( "id", req.stagingRoom.id );
+		if (s.friendsOn && !req.password.empty())
+			m.setString( "pass", req.password );		// a server before friends has no room passwords
 		s.send( m );
 		return;
 
@@ -1758,11 +1966,56 @@ void OnlineUpdate( void )
 		OnlineSession::get().pump();
 }
 
+/* -onlineparty and -onlinepartyjoin (CommandLine.cpp): a Team vs AI party's clicks, each once.  The leader
+	 invites that friend once the friend reads online and presses Play vs AI once the party has two; the other
+	 takes the invite from that nick.  The hub (WOLPlayVsAIUpdate) does the rest as for a player. */
+static void onlinePartyScript( OnlineSession &s )
+{
+	// with a co-op -onlinemap ("mission:coop:...") -onlineparty is the friend the co-op room invites once it stands
+	const Bool coopRoom = TheGlobalData && TheGlobalData->m_onlineMap.startsWithNoCase( "mission:coop" );
+	if (!TheGlobalData || !s.authed || !s.friendsOn || ( !s.teamOn && !coopRoom ) || ( coopRoom && s.gameId == 0 ))
+		return;
+	const AsciiString &lead = TheGlobalData->m_onlineParty, &join = TheGlobalData->m_onlinePartyJoin;
+	if (!join.isEmpty())
+	{
+		const std::string key = OnlineNickKey( join.str() );
+		for (std::deque<OnlineInviteEntry>::const_iterator it = s.invites.begin(); it != s.invites.end(); ++it)
+			if (it->game == 0 && it->mode == "teamai" && OnlineNickKey( it->nick ) == key)
+			{
+				const Int from = (Int)it->from;
+				OnlineAnswerInvite( from, 0, TRUE );		// takes it off the list
+				break;
+			}
+	}
+	if (lead.isEmpty())
+		return;
+	if (!s.partyScriptInvited)
+	{
+		const std::string key = OnlineNickKey( lead.str() );
+		for (std::map<long long, OnlineFriendRow>::const_iterator it = s.friendRows.begin(); it != s.friendRows.end(); ++it)
+			if (it->second.status == "accepted" && it->second.presence != "offline" && OnlineNickKey( it->second.nick ) == key)
+			{
+				s.partyScriptInvited = TRUE;
+				OnlineInviteFriend( (Int)it->first );
+				break;
+			}
+	}
+	else if (!coopRoom && !s.partyScriptStarted && s.party.size() >= 2)
+	{
+		s.partyScriptStarted = TRUE;
+		DEBUG_LOG(("ONLINE PARTY script presses Play vs AI\n"));
+		WOLPlayVsAI();
+	}
+}
+
 void OnlinePumpIfConnected( void )
 {
 	OnlineSession &s = OnlineSession::get();
 	if (s.connection && !s.capture && s.status != ONLINE_OFF && OnlineIsEnabled())
+	{
 		s.pump();
+		onlinePartyScript( s );
+	}
 }
 
 OnlineStatus OnlineGetStatus( void )
@@ -2121,6 +2374,11 @@ AsciiString OnlineGetLastAIMatchId( void )
 	return OnlineSession::get().aiSentMatch.c_str();
 }
 
+AsciiString OnlineCurrentMatchId( void )
+{
+	return OnlineSession::get().matchId.c_str();
+}
+
 Bool OnlineGetQuickMatchChanceWindow( Real &chanceLo, Real &chanceHi, Int &nextMs )
 {
 	const OnlineSession &s = OnlineSession::get();
@@ -2136,9 +2394,11 @@ Bool OnlineGetQuickMatchChanceWindow( Real &chanceLo, Real &chanceHi, Int &nextM
 	return s.qmWindow.has( "lo" ) && s.qmWindow.has( "hi" );
 }
 
-AsciiString OnlineGetLoginFailure( Int *retrySeconds, AsciiString *file, AsciiString *until )
+AsciiString OnlineGetLoginFailure( Int *retrySeconds, AsciiString *file, AsciiString *until, AsciiString *reason )
 {
 	const OnlineSession &s = OnlineSession::get();
+	if (reason)
+		*reason = s.failReason.c_str();
 	if (retrySeconds)
 		*retrySeconds = s.failRetry > 0 ? s.failRetry : 0;
 	if (file)
@@ -2346,7 +2606,40 @@ OnlineAIMatchState OnlineGetAIMatch( OnlineAIMatch &out )
 	out.seed = 0;
 	out.speed = RETAIL_GAME_SPEED_PERCENT;
 	out.reason.clear();
-	if (state == ONLINE_AI_READY)
+	out.humans = 1;
+	out.bots = 1;
+	for (Int i = 0; i < ONLINE_TEAM_SEATS; ++i)
+	{
+		out.nick[i].clear();
+		out.vip[i] = 0;
+		out.army[i].clear();
+	}
+	if (state == ONLINE_AI_READY && s.teamReady)
+	{
+		// a team match: the relay match's report carries it (matchId, set as ai.ready came), not ai.result
+		s.teamReady = FALSE;
+		out.match = s.aiReady.getString( "matchId" ).c_str();
+		const std::vector<std::string> nicks = s.aiReady.getStrings( "nicks" ), armies = s.aiReady.getStrings( "armies" );
+		const std::vector<long long> vips = s.aiReady.getInts( "vips" );
+		out.humans = 0;
+		for (size_t i = 0; i < nicks.size() && i < (size_t)ONLINE_TEAM_SEATS; ++i)
+		{
+			out.nick[i] = nicks[i].c_str();
+			out.vip[i] = i < vips.size() ? (UnsignedInt)vips[i] : 0;
+			out.army[i] = i < armies.size() ? armies[i].c_str() : "Random";
+			++out.humans;
+		}
+		out.bots = (Int)s.aiReady.getInt( "bots", out.humans );
+		if (out.bots < 1 || out.bots > ONLINE_TEAM_SEATS)
+			out.bots = out.humans;
+		if (!onlineAIElo( s.aiReady, "botElo", "aiRating", out.aiRating ))
+			out.aiRating = AI_RATING_MEDIUM;
+		out.map = s.aiReady.getString( "map" ).c_str();
+		out.seed = (Int)(UnsignedInt)s.aiReady.getInt( "seed" );
+		out.speed = OnlineMatchSpeed( s.aiReady.getInt( "speed", RETAIL_GAME_SPEED_PERCENT ) );
+		s.aiReady.clear();
+	}
+	else if (state == ONLINE_AI_READY)
 	{
 		s.aiMatch = s.aiReady.getString( "matchId" );
 		s.aiWonMatch.clear();
@@ -2377,15 +2670,258 @@ void OnlineDropAIMatch( void )
 	OnlineSession::get().aiMatch.clear();
 }
 
+Bool OnlineIsTeamAIMatchReady( void )
+{
+	const OnlineSession &s = OnlineSession::get();
+	return s.teamReady && s.aiState == ONLINE_AI_READY;
+}
+
+Bool OnlineIsTeamAIMatch( void )
+{
+	const OnlineSession &s = OnlineSession::get();
+	return !s.teamMatch.empty() && s.teamMatch == s.matchId;
+}
+
+void OnlineEndTeamAIMatch( void )
+{
+	OnlineSession::get().teamMatch.clear();
+}
+
+Bool OnlineTeamAIAvailable( void )
+{
+	const OnlineSession &s = OnlineSession::get();
+	return s.teamOn && s.friendsOn && s.authed;
+}
+
+Bool OnlineInviteByNickAvailable( void )
+{
+	return OnlineTeamAIAvailable() && OnlineSession::get().partyNickOn;
+}
+
+Bool OnlineCoopAvailable( void )
+{
+	const OnlineSession &s = OnlineSession::get();
+	return s.coopOn && s.authed;
+}
+
+Bool OnlineKothAvailable( void )
+{
+	return OnlineSession::get().kothModeOn;
+}
+
+void OnlineRequestMissions( void )
+{
+	if (!OnlineCoopAvailable())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "missions.get" );
+	OnlineSession::get().send( m );
+}
+
+UnsignedInt OnlineGetMissionsDone( const AsciiString &track, Int &done )
+{
+	const OnlineSession &s = OnlineSession::get();
+	std::map<std::string, Int>::const_iterator it = s.missionsDone.find( track.str() );
+	done = it != s.missionsDone.end() ? it->second : 0;
+	return s.missionsSerial;
+}
+
+void OnlineReportMissionWon( const AsciiString &campaign, Int index )
+{
+	OnlineSession &s = OnlineSession::get();
+	AsciiString track = campaign;
+	track.toLower();
+	if (!OnlineCoopAvailable() || track.isEmpty() || index < 0)
+		return;
+	DEBUG_LOG(("ONLINE MISSION DONE track=%s done=%d\n", track.str(), index + 1));
+	OnlineMessage m;
+	m.setString( "t", "mission.done" ).setString( "track", track.str() ).setInt( "done", index + 1 );
+	s.send( m );
+	// the hub shows it at once; the server's mission{} answer says the same, or more
+	Int &done = s.missionsDone[ track.str() ];
+	if (index + 1 > done)
+		done = index + 1;
+	++s.missionsSerial;
+}
+
+Bool OnlineMissionStored( const AsciiString &campaign, Int done )
+{
+	const OnlineSession &s = OnlineSession::get();
+	AsciiString track = campaign;
+	track.toLower();
+	std::map<std::string, Int>::const_iterator it = s.missionsStored.find( track.str() );
+	return it != s.missionsStored.end() && it->second >= done;
+}
+
+void OnlineSetMissionLive( Bool live )
+{
+	OnlineSession::get().missionLive = live;
+}
+
+Bool OnlineIsMissionLive( void )
+{
+	const OnlineSession &s = OnlineSession::get();
+	return s.missionLive && OnlineCoopAvailable();
+}
+
+UnsignedInt OnlineGetParty( std::vector<OnlinePartyMember> &out )
+{
+	const OnlineSession &s = OnlineSession::get();
+	out.clear();
+	for (size_t i = 0; i < s.party.size(); ++i)
+	{
+		OnlinePartyMember p;
+		p.id = (Int)s.party[i].first;
+		p.nick = s.party[i].second.c_str();
+		out.push_back( p );
+	}
+	return s.partySerial;
+}
+
+void OnlineLeaveParty( void )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (!OnlineTeamAIAvailable() || s.party.empty())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "party.leave" );
+	s.send( m );
+}
+
+Bool OnlineTakeTeamAsk( AsciiString &match, AsciiString &fromNick )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (s.teamAsk.empty() || !OnlineTeamAIAvailable())
+		return FALSE;
+	match = s.teamAsk.c_str();
+	fromNick = s.teamAskNick.c_str();
+	s.teamAsk.clear();
+	return TRUE;
+}
+
+void OnlineAnswerTeamAsk( const AsciiString &match, const AsciiString &army )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (!OnlineTeamAIAvailable())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "ai.team.ok" ).setString( "matchId", match.str() ).setString( "army", army.str() );
+	s.send( m );
+	DEBUG_LOG(("ONLINE AI TEAM OK match=%s army=%s\n", match.str(), army.str()));
+}
+
+void OnlineQueueTeamAI( Int size, const AsciiString &army, Int speed )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (!OnlineTeamAIAvailable())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "ai.team.queue" ).setInt( "size", size ).setString( "army", army.str() );
+	m.setInt( "exe", TheGlobalData ? TheGlobalData->m_exeCRC : 0 ).setInt( "ini", TheGlobalData ? TheGlobalData->m_iniCRC : 0 );
+	m.setInt( "speed", OnlineMatchSpeed( speed ) );
+	s.send( m );
+	DEBUG_LOG(("ONLINE AI TEAM QUEUE asked size=%d army=%s\n", size, army.str()));
+}
+
+void OnlineLeaveTeamAIQueue( void )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (!OnlineTeamAIAvailable() || !s.teamQueueSize)
+		return;
+	OnlineMessage m;
+	m.setString( "t", "ai.team.unqueue" );
+	s.send( m );
+}
+
+Int OnlineGetTeamAIQueue( void )
+{
+	return OnlineSession::get().teamQueueSize;
+}
+
+/* The party's network match: the humans in the server's order on team 0 at the relay addresses it gave, each
+	 in the army that member picked, then the bots on team 1 at the rung nearest the bots' Elo as -airating seats
+	 them, colours and start spots drawn from the seed.  Every member builds the same slot list from the same
+	 ai.ready, which is all the agreement a network match needs; the map is a shipped one, so no map check.
+	 Skins: the local seat's own, the others stock, since they are drawing only and the logic never reads them. */
+Bool OnlineStartTeamAIMatch( const OnlineAIMatch &ai )
+{
+	const MapMetaData *md = TheMapCache ? TheMapCache->findMap( ai.map ) : NULL;
+	const Int seats = ai.humans + ai.bots;
+	if (md == NULL || !md->m_isMultiplayer || md->m_numPlayers < seats || seats > MAX_SLOTS || !TheGameSpyGame || !TheGameSpyInfo)
+		return FALSE;
+	const OnlineSession &s = OnlineSession::get();
+	Int local = -1;
+	for (Int i = 0; i < ai.humans; ++i)
+		if (ai.vip[i] != 0 && ai.vip[i] == s.vip)
+			local = i;
+	if (local < 0)
+	{
+		DEBUG_LOG(("ONLINE AI TEAM START no seat at vip %u\n", s.vip));
+		return FALSE;
+	}
+
+	TheGameSpyGame->enterGame();
+	TheGameSpyGame->setSeed( ai.seed );
+	TheGameSpyGame->setGameSpeedPercent( ai.speed );		// after enterGame, whose reset puts back the native speed
+	TheGameSpyGame->setLadderIP( "localhost" );
+	TheGameSpyGame->setLadderPort( 0 );
+	TheGameSpyGame->setMap( md->m_fileName );
+	TheGameSpyGame->setMapCRC( md->m_CRC );
+	TheGameSpyGame->setMapSize( md->m_filesize );
+
+	static const SlotState RUNG_STATES[ AISKILL_COUNT ] = { SLOT_EASY_AI, SLOT_MED_AI, SLOT_BRUTAL_AI };
+	const AISkillLevel rung = aiSkillOfRating( ai.aiRating );
+	Int rating = aiRatingToHundredths( ai.aiRating );
+	if (rating == aiRatingToHundredths( aiRatingOfSkill( rung ) ))
+		rating = AI_RATING_NONE;		// a rung's own anchor is written as the rung alone
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		GameSpyGameSlot *slot = TheGameSpyGame->getGameSpySlot( i );
+		if (i < ai.humans)
+		{
+			UnicodeString name;
+			name.translate( ai.nick[i] );
+			slot->setState( SLOT_PLAYER, name, ai.vip[i] );
+			const Int army = ThePlayerTemplateStore ? ThePlayerTemplateStore->getTemplateNumByName( ai.army[i] ) : -1;
+			slot->setPlayerTemplate( army >= 0 ? army : PLAYERTEMPLATE_RANDOM );
+			slot->setNATBehavior( (FirewallHelperClass::FirewallBehaviorType)ONLINE_NAT_SIMPLE );
+			slot->setSkins( i == local ? TankSkin_localLoadout() : 0 );
+			slot->setLocale( "" );
+			if (i == 0)
+				TheGameSpyGame->setGameName( name );
+		}
+		else if (i < seats)
+		{
+			slot->setState( RUNG_STATES[ rung ] );
+			slot->setAIRating( rating );		// after setState, which drops a rating on a change of state
+			slot->setPlayerTemplate( PLAYERTEMPLATE_RANDOM );
+		}
+		else
+		{
+			slot->setState( SLOT_CLOSED );
+			continue;
+		}
+		slot->setColor( -1 );
+		slot->setStartPos( -1 );
+		slot->setTeamNumber( i < ai.humans ? 0 : 1 );
+	}
+	DEBUG_LOG(("ONLINE AI TEAM START match=%s map=%s seed=%d humans=%d bots=%d aiRating=%.2f rung=%d seat=%d speed=%d\n",
+		ai.match.str(), md->m_fileName.str(), ai.seed, ai.humans, ai.bots, ai.aiRating, (Int)rung, local, ai.speed));
+	TheGameSpyGame->startGame( 0 );
+	return TRUE;
+}
+
 void OnlineSendAITick( Int frame )
 {
 	OnlineSession &s = OnlineSession::get();
 	const long long now = OnlineNowMs();
-	if (s.aiMatch.empty() || now - s.aiTickMs < ONLINE_AI_TICK_SECONDS * 1000LL)
+	// a Play vs AI match, else a Team vs AI one: the server judges either's win on these
+	const std::string &match = !s.aiMatch.empty() ? s.aiMatch : OnlineIsTeamAIMatch() ? s.teamMatch : s.aiMatch;
+	if (match.empty() || now - s.aiTickMs < ONLINE_AI_TICK_SECONDS * 1000LL)
 		return;
 	s.aiTickMs = now;
 	OnlineMessage m;
-	m.setString( "t", "ai.tick" ).setString( "matchId", s.aiMatch ).setInt( "frame", frame );
+	m.setString( "t", "ai.tick" ).setString( "matchId", match ).setInt( "frame", frame );
 	s.send( m );
 }
 
@@ -2441,6 +2977,109 @@ AsciiString OnlineGetSessionToken( void )
 }
 
 static const char *ONLINE_TOKEN_FILE = "GeneralsOnline\\OnlineTokens.ini";
+static const char *ONLINE_TOKEN_DIR = "GeneralsOnline";
+
+/* The launcher's copy of the account, beside the tokens: the Online page reads it to name the account
+   that signed in and to show its card.  Written on every sign-in result and on a sign-out. */
+static const char *ONLINE_LAUNCHER_FILE = "GeneralsOnline\\LauncherOnline.ini";
+
+/* Every key the card fills in, so a sign-out can take the whole card away. */
+static const char *ONLINE_CARD_KEYS[] = {
+        "nick", "id", "vip", "rating", "elo", "rank", "tier", "games", "wins", "losses",
+        "badges", "platform", "server", "serverName", "serverCity",
+};
+
+/* The session's folder under the user data directory, where load() and write() resolve a leaf name.
+   The engine creates no folder of its own, and a write into a missing one fails without a word. */
+static void onlineMakeSessionFolder( void )
+{
+        if (!TheGlobalData)
+                return;
+        AsciiString dir = TheGlobalData->getPath_UserData();
+        if (dir.isEmpty())
+                return;
+        dir.concat( ONLINE_TOKEN_DIR );
+        zh_mkdir( dir.str() );
+}
+
+static AsciiString onlineNumber( long long value )
+{
+        AsciiString text;
+        text.format( "%lld", value );
+        return text;
+}
+
+void OnlineWriteLauncherStatus( const char *state )
+{
+        if (!TheGlobalData || !state)
+                return;
+        onlineMakeSessionFolder();
+        UserPreferences p;
+        p.load( ONLINE_LAUNCHER_FILE );
+        p["state"] = state;
+        p["updated"] = onlineNumber( (long long)time( NULL ) * 1000 );      // Unix ms, the phone's own clock
+
+        const OnlineSession &s = OnlineSession::get();
+        if (!strcmp( state, "signedout" ))
+        {
+                for (Int i = 0; i < (Int)( sizeof( ONLINE_CARD_KEYS ) / sizeof( ONLINE_CARD_KEYS[0] ) ); ++i)
+                        p.erase( ONLINE_CARD_KEYS[i] );
+                p.erase( "code" );
+                p.erase( "reason" );
+        }
+        else if (!strcmp( state, "failed" ))
+        {
+                // the last account's card stays: the page still names who signed in, and says this try failed
+                p["code"] = s.failCode.c_str();
+                p["reason"] = s.failReason.c_str();
+        }
+        else if (!strcmp( state, "signedin" ))
+        {
+                p["nick"] = s.nick.c_str();
+                p["id"] = onlineNumber( s.id );
+                p["vip"] = onlineNumber( s.vip );
+                p.erase( "code" );
+                p.erase( "reason" );
+
+                if (TheGlobalData->m_onlineHost.isNotEmpty())
+                {
+                        AsciiString server;
+                        server.format( "%s:%d", TheGlobalData->m_onlineHost.str(), (Int)TheGlobalData->m_onlinePort );
+                        p["server"] = server;
+                }
+                if (s.hasServerInfo)
+                {
+                        p["serverName"] = s.serverInfo.getString( "name" ).c_str();
+                        p["serverCity"] = s.serverInfo.getString( "city" ).c_str();
+                }
+                const std::map<std::string, OnlineCard>::const_iterator card = s.cards.find( OnlineNickKey( s.nick ) );
+                if (card != s.cards.end())
+                {
+                        const OnlineCard &c = card->second;
+                        if (c.hasStats)
+                        {
+                                p["games"] = onlineNumber( c.games );
+                                p["wins"] = onlineNumber( c.wins );
+                                p["losses"] = onlineNumber( c.losses );
+                        }
+                        if (c.hasRating)
+                                p["rating"] = onlineNumber( c.hasElo ? (long long)( c.elo + 0.5 ) : (long long)c.rating );
+                        if (c.hasElo)
+                                p["elo"] = onlineNumber( (long long)( c.elo + 0.5 ) );
+                        if (c.rank > 0)
+                                p["rank"] = onlineNumber( c.rank );
+                        if (!c.tier.empty())
+                                p["tier"] = c.tier.c_str();
+                        if (!c.badges.empty())
+                                p["badges"] = c.badges.c_str();
+                        if (!c.platform.empty())
+                                p["platform"] = c.platform.c_str();
+                }
+        }
+
+        const Bool written = p.write();
+        DEBUG_LOG(("[ONLINE] launcher status %s written=%d nick=%s\n", state, written ? 1 : 0, s.nick.c_str()));
+}
 
 AsciiString OnlineGetSavedToken( const AsciiString &login )
 {
@@ -2461,7 +3100,13 @@ void OnlineSaveToken( const AsciiString &login, const AsciiString &token )
 		p.erase( key );
 	else
 		p[key] = token;
-	p.write();
+	onlineMakeSessionFolder();
+	const Bool written = p.write();
+	DEBUG_LOG(("[ONLINE] token saved=%d user=%s remembered=%d\n", written ? 1 : 0, key.str(),
+		token.isEmpty() ? 0 : 1));
+	// a forgotten token is a signed-out phone: the launcher takes the account's card away with it
+	if (token.isEmpty())
+		OnlineWriteLauncherStatus( "signedout" );
 }
 
 void OnlineResume( const AsciiString &token )

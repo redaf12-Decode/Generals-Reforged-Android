@@ -69,6 +69,9 @@ class LauncherNavigationTest {
 
     @Test
     fun everyDestinationOpensItsOwnPage() {
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+        rule.onNodeWithText(string(R.string.online_account_title)).assertExists()
+
         rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
         rule.onNodeWithText(string(R.string.graphics_title)).assertExists()
 

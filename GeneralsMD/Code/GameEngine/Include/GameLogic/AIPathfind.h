@@ -45,6 +45,7 @@ class Object;
 class Weapon;
 class PathfindZoneManager;
 class PathfindCell;		// PathfindCellInfo names it before its definition; a friend declaration alone does not declare it
+class FlowFieldEngine;
 
 // How close is close enough when moving.
 
@@ -265,6 +266,18 @@ public:
 	/// Given a location, return closest location on path, and along-path dist to end as function result
 	void markOptimized(void) {m_isOptimized = true;}
 
+	Bool isFlowFieldPath(void) const { return m_isFlowFieldPath; }
+	void setFlowFieldInfo(const ICoord2D &anchorGoal, PathfindLayerEnum goalLayer, UnsignedByte locoClass)
+	{
+		m_isFlowFieldPath = TRUE;
+		m_flowAnchorGoal = anchorGoal;
+		m_flowGoalLayer = goalLayer;
+		m_flowLocoClass = locoClass;
+	}
+	const ICoord2D &getFlowAnchorGoal(void) const { return m_flowAnchorGoal; }
+	PathfindLayerEnum getFlowGoalLayer(void) const { return m_flowGoalLayer; }
+	UnsignedByte getFlowLocoClass(void) const { return m_flowLocoClass; }
+
 protected:
 	// snapshot interface
 	virtual void crc( Xfer *xfer );
@@ -272,7 +285,10 @@ protected:
 	virtual void loadPostProcess();
 
 protected:
-	enum {MAX_CPOP=20 * LOGICFRAMES_PER_RETAIL_FRAME};			///< Max times we will return the cached cpop (about once a frame, so two thirds of a second).
+	/// Max times we will return the cached cpop (about once a frame, so two thirds of a second).  A budget,
+	/// not game time: it counts reuses of a cache, and a fresh answer is only ever more exact, so it
+	/// stays in ticks at every GAME_SPEED_PERCENT.
+	enum {MAX_CPOP=20 * LOGICFRAMES_PER_RETAIL_FRAME};
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE( Path, "PathPool" );							///< @todo Set real numbers for mem alloc
 
 	PathNode*		m_path;															///< The list of PathNode objects that define the path
@@ -285,6 +301,10 @@ protected:
 	Coord3D									m_cpopIn;
 	ClosestPointOnPathInfo	m_cpopOut;
 	const PathNode*					m_cpopRecentStart;
+	Bool										m_isFlowFieldPath;
+	ICoord2D								m_flowAnchorGoal;
+	PathfindLayerEnum				m_flowGoalLayer;
+	UnsignedByte						m_flowLocoClass;
 };
 
 //----------------------------------------------------------------------------------------------------------
@@ -450,6 +470,14 @@ public:
 		 hold, but a search that wanders can still get there - and a wrapped distance turns into an
 		 arrival time in the wrong half-minute, which prices a crossing that is not there. */
 	inline void setTravelSoFar(UnsignedInt travel) { if( m_info ) m_info->m_travelSoFar = (UnsignedShort)(travel > 0xFFFF ? 0xFFFF : travel);}
+	/// the bucket the open list filed this cell under (putOnSortedOpenList), which a save of a stopped search keeps
+	inline UnsignedShort getOpenBucket(void) const {return (UnsignedShort)m_info->m_openBucket;}
+	/// a loaded stopped search's numbers for this cell, before linkLoadedList puts it on its list
+	void setLoadedSearchCosts(UnsignedShort costSoFar, UnsignedShort totalCost, UnsignedShort travelSoFar, UnsignedShort openBucket);
+	/// lay a loaded stopped search's list back in the saved order, the open list's bucket index with it; returns the head
+	static PathfindCell *linkLoadedList(PathfindCell *const *cells, Int count, Bool open);
+	/// a load hands back an info the saved game did not have here, structure cell or not; nothing on a list or with a unit
+	void releaseInfoNotInSave(void);
 
 	void setParentCell(PathfindCell* parent);
 	void clearParentCell(void);
@@ -459,6 +487,11 @@ public:
 	Bool startPathfind( PathfindCell *goalCell ); 
 	Bool getPinched(void) const {return m_pinched;}
 	void setPinched(Bool pinch) {m_pinched = pinch;	}
+	Bool isRoad(void) const {return m_road;}
+	void setRoad(Bool road) {m_road = road;}
+	/// the type, pinched, fence and transparent bits, and whether an obstacle is named: what a save holds
+	UnsignedByte savedGround( void ) const;
+	void restoreSavedGround( UnsignedByte saved, ObjectID obstacle );
 
 	Bool allocateInfo(const ICoord2D &pos);
 	void releaseInfo(void);
@@ -503,6 +536,7 @@ private:
 	UnsignedInt m_obstacleIsTransparent:1;///< True if obstacle is transparent (undefined if obstacleid is invalid)
 	UnsignedInt m_aircraftGoal:1; //< This is an aircraft goal cell.
 	UnsignedInt m_pinched:1; //< This cell is surrounded by obstacle cells.
+	UnsignedInt m_road:1; //< This cell's center lies on a driven road.
 	/* All sixteen bits now, the two flags having moved up into the word above, so the cell is no
 		 bigger.  It was fourteen, which capped the raw zones calculateZones hands out at 16383; a
 		 thousand-cell map can need more.  Two of them since the zone pass was spread over frames, which
@@ -544,8 +578,15 @@ public:
 	Int getZone(void) {return m_zone;}
 	void setZone(Int zone) {m_zone = zone;}
 	void applyZone(void); // Propagates m_zone to all cells.
+	void xferZones( Xfer *xfer );	///< m_zone and the zone each cell reads (PathfindZoneManager::xfer)
+	/// every cell the layer holds, whatever its type, in xferZones' order (Pathfinder::collectLayerCells)
+	void collectCells( std::vector<PathfindCell *> &cells );
 	void getStartCellIndex(ICoord2D *start) {*start = m_startCell;}
 	void getEndCellIndex(ICoord2D *end) {*end = m_endCell;}
+	Int getOriginX(void) const { return m_xOrigin; }
+	Int getOriginY(void) const { return m_yOrigin; }
+	Int getWidth(void) const { return m_width; }
+	Int getHeight(void) const { return m_height; }
 
 	ObjectID getBridgeID(void);
 	Bool connectsZones(PathfindZoneManager *zm, const LocomotorSet& locomotorSet,Int zone1, Int zone2);
@@ -703,6 +744,8 @@ public:
 	Bool getInteractsWithBridge(void) const {return m_interactsWithBridge;}
 	void setInteractsWithBridge(Bool interacts) {m_interactsWithBridge = interacts;}
 
+	void xfer( Xfer *xfer );		///< the block as it stands, tables included (PathfindZoneManager::xfer)
+
 protected:
 	void allocateZones(void);
 	void freeZones(void);
@@ -759,6 +802,14 @@ public:
 	Bool stepRebuild( Int cellBudget );
 	Bool isRebuilding( void ) const { return m_build.phase != BUILD_IDLE; }
 
+	/* The zones as the game has them, a pass in progress included, and when the next pass is due.  A
+		 load used to classify the map, put every structure back on it and zone that, then wait ten
+		 seconds for a pass: the zones it answered with in between were not the game's.  map, layers and
+		 bounds are the pathfinder's own. */
+	void xfer( Xfer *xfer, PathfindCell **map, PathfindLayer layers[], const IRegion2D &bounds );
+	/// an object's own post-process that touches a structure marks the zones dirty: the save says when
+	void loadPostProcess( void );
+
 	zoneStorageType getEffectiveZone(LocomotorSurfaceTypeMask acceptableSurfaces, Bool crusher, zoneStorageType zone) const;
 	zoneStorageType getEffectiveTerrainZone(zoneStorageType zone) const;
 
@@ -794,8 +845,8 @@ private:
 	void freeBuildZones( void );
 
 	/* Everything the pass in progress writes, apart from the cells' other zone slot: its own tables
-		 and zone blocks, swapped with the ones in use when it is done.  Never saved; a loaded game
-		 classifies the map and does the whole pass at once. */
+		 and zone blocks, swapped with the ones in use when it is done.  Saved only while a pass runs
+		 (xfer); the diagnostics never. */
 	struct Rebuild
 	{
 		BuildPhase phase;
@@ -838,6 +889,9 @@ private:
 	// UnsignedShort 32768 doubled to 0 and the loop never ended.
 	UnsignedInt		m_maxZone;								///< Max zone used.
 	UnsignedInt		m_nextFrameToCalculateZones;		///< WHen should I recalculate, next?.
+	UnsignedInt		m_loadedNextFrameToCalculateZones;	///< the save's, put back by loadPostProcess
+	Bool					m_nextFrameFromSave;
+	Int						m_loadedNumChanged;		///< the save's m_build.numChanged, put back by loadPostProcess
 	UnsignedInt		m_zonesAllocated;
 	zoneStorageType *m_groundCliffZones;
 	zoneStorageType *m_groundWaterZones;
@@ -892,7 +946,12 @@ enum
 	PF_TRAFFIC_DEPOSIT				= 24 / LOGICFRAMES_PER_RETAIL_FRAME,	///< one blocked unit-frame, at the centre cell; 24 a retail frame, so the same per second
 	PF_TRAFFIC_DECAY_NUM			= 54,			///< x54/64 every decay tick ~ the sandbox's x0.85 per 0.1s
 	PF_TRAFFIC_DECAY_DEN			= 64,
-	PF_TRAFFIC_DECAY_FRAMES		= 3 * LOGICFRAMES_PER_RETAIL_FRAME,	///< a tenth of a second
+	/* A tenth of a second at retail speed, and kept in ticks at every GAME_SPEED_PERCENT.  The deposit
+		 above is per blocked tick too, so the level a standing jam settles at (deposit times decay ticks
+		 over 10/64) is the same at every speed; in game time the field only remembers a jam a third longer
+		 at 150.  Moving both to game time would need a run-time deposit in AIPathfind.cpp and buys nothing
+		 the cost reads. */
+	PF_TRAFFIC_DECAY_FRAMES		= 3 * LOGICFRAMES_PER_RETAIL_FRAME,
 	PF_TRAFFIC_FULL						= 192,		///< traffic at or above this is as expensive as it gets
 	PF_TRAFFIC_NUM						= 4,			///< peak traffic penalty is NUM/DEN of a step - the sandbox's traffic weight
 	PF_TRAFFIC_DEN						= 1,
@@ -1137,7 +1196,7 @@ public:
 	/** Returns an aircraft path to the goal.  */
 	Path *getAircraftPath( const Object *obj, const Coord3D *to); 
 	Path *findGroundPath( const Coord3D *from, const Coord3D *to, Int pathRadius,
-		Bool crusher);	///< Find a short, valid path of the desired width on the ground.
+		Bool crusher, Bool preferRoads = false);	///< Find a short, valid path of the desired width on the ground.
 
 	void addObjectToPathfindMap( class Object *obj );				///< Classify the given object's cells in the map
 	void removeObjectFromPathfindMap( class Object *obj );	///< De-classify the given object's cells in the map
@@ -1160,12 +1219,36 @@ public:
 
 	void changeBridgeState( PathfindLayerEnum layer, Bool repaired );
 
+	FlowFieldEngine *getFlowFieldEngine( void ) { return m_flowField; }
+	const FlowFieldEngine *getFlowFieldEngine( void ) const { return m_flowField; }
+	void noteFlowCongestion( const Coord3D &pos );
+	Path *createFlowFieldPath(
+		const Object *obj,
+		const LocomotorSet &locomotorSet,
+		const Coord3D *from,
+		const Coord3D *to,
+		Bool snapToClosest,
+		Coord3D *adjustedTo
+	);
+	Bool sampleFlowField(
+		const Object *obj,
+		const Coord3D &unitPos,
+		PathfindLayerEnum unitLayer,
+		const Coord3D &exactGoalPos,
+		const ICoord2D &anchorGoal,
+		PathfindLayerEnum goalLayer,
+		UnsignedByte locoClass,
+		ClosestPointOnPathInfo &out,
+		Bool *deferred = NULL		///< set when the unit's field waits for a later frame's build budget
+	);
+
 	Bool findBrokenBridge(const LocomotorSet &locomotorSet, const Coord3D *from, const Coord3D *to, ObjectID *bridgeID);
 
 	void newMap(void);
 
 	PathfindCell *getCell( PathfindLayerEnum layer, Int x, Int y );							///< Return the cell at grid coords (x,y)
 	PathfindCell *getCell( PathfindLayerEnum layer, const Coord3D *pos );				///< Given a position, return associated grid cell
+	Bool isOnRoad( const Coord3D *pos );																				///< ground cell under pos is a driven road
 	PathfindCell *getClippedCell( PathfindLayerEnum layer, const Coord3D *pos );				///< Given a position, return associated grid cell
 	void clip(Coord3D *from, Coord3D *to);
 	Bool worldToCell( const Coord3D *pos, ICoord2D *cell );	///< Given a world position, return grid cell coordinate
@@ -1284,9 +1367,9 @@ protected:
 	void closeSearch( void );						///< hand back the lists of the main search that just ended
 	struct QueueServer;									///< processPathfindQueue's side of Pathfinder_servePathQueues
 	Bool serveQueuedRequest( PathRequestRing &ring, UnsignedInt now );	///< answer ring.front(); FALSE when its search stopped
-	Path *findHierarchicalPath( Bool isHuman, const LocomotorSet& locomotorSet, const Coord3D *from, const Coord3D *to, Bool crusher);	
-	Path *findClosestHierarchicalPath( Bool isHuman, const LocomotorSet& locomotorSet, const Coord3D *from, const Coord3D *to, Bool crusher);	
-	Path *internal_findHierarchicalPath( Bool isHuman, const LocomotorSurfaceTypeMask locomotorSurface, const Coord3D *from, const Coord3D *to, Bool crusher, Bool closestOK, Int cellCap = 0);	///< cellCap 0 searches every block
+	Path *findHierarchicalPath( Bool isHuman, const LocomotorSet& locomotorSet, const Coord3D *from, const Coord3D *to, Bool crusher, Bool preferRoads = false);	
+	Path *findClosestHierarchicalPath( Bool isHuman, const LocomotorSet& locomotorSet, const Coord3D *from, const Coord3D *to, Bool crusher, Bool preferRoads = false);	
+	Path *internal_findHierarchicalPath( Bool isHuman, const LocomotorSurfaceTypeMask locomotorSurface, const Coord3D *from, const Coord3D *to, Bool crusher, Bool closestOK, Int cellCap = 0, Bool preferRoads = false);	///< cellCap 0 searches every block
 	void processHierarchicalCell( const ICoord2D &scanCell, const ICoord2D &deltaPathfindCell,
 																PathfindCell *parentCell, 
 																PathfindCell *goalCell, zoneStorageType parentZone, 
@@ -1392,6 +1475,9 @@ private:
 	/// This uses WAY too much memory.  Should at least be array of pointers to cells w/ many fewer cells
 	PathfindCell *m_blockOfMapCells;		///< Pathfinding map - contains iconic representation of the map
 	PathfindCell **m_map;		///< Pathfinding map indexes - contains matrix indexing into the map.
+	UnsignedShort *m_roadBlockCount;		///< road cells in each zone block, indexed [bx * rows + by]
+	Int m_roadBlockCols;
+	Int m_roadBlockRows;
 
 	//
 	// The three flow maps.  All of them are (hi.x+1)*(hi.y+1) and indexed [x*(hi.y+1)+y], the same
@@ -1427,6 +1513,10 @@ private:
 	void allocateFlowMaps( void );
 	void freeFlowMaps( void );
 	Int flowSpeedOf( const Object *obj );
+	void stampRoads( void );
+	void freeRoadBlocks( void );
+	Int roadCellsInBlock( Int cellX, Int cellY ) const;
+	Int roadAdjustedBlockCost( Int cost, Int cellX, Int cellY ) const;
 
 public:
 	/* Arm (or disarm) the flow charge for the search about to run.  Every top-level search calls
@@ -1493,8 +1583,8 @@ private:
 		 one is ever stopped: it belongs to the unit at the head of the queue, which keeps that place
 		 until the search ends, so requests are still answered in the order they came.  Its cells stay
 		 on m_openList and m_closedList, so any other search first finishes it (settleSuspendedSearch)
-		 and keeps the answer for the unit's next turn.  Never saved: a loaded game starts that unit's
-		 search over. */
+		 and keeps the answer for the unit's next turn.  The save holds it, lists and all (xferHeldSearch),
+		 so a loaded game carries on from the same cell. */
 	struct ResumableSearch
 	{
 		ObjectID owner;							///< the unit a stopped search belongs to, INVALID_ID when none
@@ -1518,6 +1608,52 @@ private:
 	ResumableSearch m_search;
 	ObjectID			m_queueOwnerID;		///< the unit whose turn in the queue is running, INVALID_ID outside it
 
+	/* A stopped search as the save holds it (xfer, version 4).  The load keeps it here until
+		 loadPostProcess, once every object and the unit map are back, and lays it on the lists there:
+		 nothing may carry it on before then. */
+	struct LoadedSearchCell
+	{
+		Int layer;
+		ICoord2D cell;
+		Int parentLayer;					///< LAYER_INVALID when the cell has no parent (the start)
+		ICoord2D parent;
+		UnsignedShort costSoFar, totalCost, travelSoFar, openBucket;
+		Bool blockedByAlly;
+	};
+	struct LoadedSearch
+	{
+		Bool pending;
+		ResumableSearch s;				///< the cell pointers in it are not used; the layers and indices below are
+		Int goalLayer, parentLayer, closestLayer;	///< closestLayer LAYER_INVALID when none
+		ICoord2D parentNdx, closestNdx;
+		Bool goalHadInfo;
+		Int probeBestDistSqr;
+		std::vector<LoadedSearchCell> open, closed;
+	};
+	LoadedSearch	m_loadedSearch;
+	void xferHeldSearch( Xfer *xfer );
+	void restoreLoadedSearch( void );
+	void clearLoadedSearch( void );
+	std::vector<ObjectID> m_loadedQueueLine;	///< xferFlowState's line as read, until xfer splits it into the two rings
+	/* Every cell that held a PathfindCellInfo when the game was saved (xfer, version 4), as sorted keys
+		 (layer, y, x).  A search charges its budget only for cells it has to give an info to, and a
+		 structure's cell keeps the one a search or a unit once gave it (releaseInfo), so which cells hold
+		 one decides where a later search stops.  Put back exactly by loadPostProcess. */
+	std::vector<Int64> m_loadedInfoCells;
+	Bool					m_infoCellsFromSave;
+	void restoreInfoCells( void );
+	/* Every cell's structure ground as the save holds it (xfer, version 5): PathfindCell::savedGround for
+		 each cell of each layer the load has the same grid for, the obstacle of each that names one, and
+		 which layers those are with their cell counts.  Put back by loadPostProcess over what the objects
+		 classified onto the map while they loaded. */
+	std::vector<UnsignedByte> m_loadedCellGround;
+	std::vector<ObjectID> m_loadedCellObstacles;
+	std::vector< std::pair<Int, UnsignedInt> > m_loadedCellLayers;
+	Bool					m_cellGroundFromSave;
+	void collectLayerCells( Int layer, std::vector<PathfindCell *> &cells );
+	void xferCellGround( Xfer *xfer );
+	void restoreCellGround( void );
+
 	/// one cell's units as the save holds them (xfer); a load keeps them until every object has loaded
 	struct UnitCell
 	{
@@ -1534,6 +1670,7 @@ private:
 		 loose on the whole map, so the slow-search log can say which of the two is costing the
 		 frame. */
 	Bool					m_lastSearchRestricted;
+	FlowFieldEngine *m_flowField;
 };
 
 

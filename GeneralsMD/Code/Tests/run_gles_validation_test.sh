@@ -20,7 +20,7 @@ trap 'rm -rf "$OUT"' EXIT
 CXX=${CXX:-c++}
 "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror "${INCLUDES[@]}" \
     "$HERE/gles_validation_test.cpp" \
-    "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" "$RENDER/GlesTexture.cpp" \
+    "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" "$HERE/gles_trace_stub.cpp" "$RENDER/GlesTexture.cpp" \
     "$RENDER/GlesProgramText.cpp" "$RENDER/GlesProbe2D.cpp" "$RENDER/GlesDiagnostics.cpp" "$RENDER/GlesMilestones.cpp" \
     "$RENDER/PosixResources9.cpp" "$RENDER/PosixImage.cpp" "$RENDER/PosixPixelCodec.cpp" \
     -o "$OUT/gles_validation_test" || exit 2

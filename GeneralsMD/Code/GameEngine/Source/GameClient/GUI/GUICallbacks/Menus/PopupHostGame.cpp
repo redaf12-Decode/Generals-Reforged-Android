@@ -71,6 +71,10 @@
 
 #include "GameNetwork/GameSpy/LadderDefs.h"
 #include "GameNetwork/Online/OnlineQueues.h"
+#include "GameNetwork/GUIUtil.h"
+#include "GameNetwork/GameSpy/LobbyUtils.h"
+#include "GameClient/UIStyle.h"
+#include "GameClient/TouchBox.h"
 #include "Common/CustomMatchPreferences.h"
 #include "Common/LadderPreferences.h"
 
@@ -312,6 +316,77 @@ void PopulateCustomLadderComboBox( void )
 
 // Window Functions -----------------------------------------------------------------------
 
+static Bool s_backDown = FALSE;		///< touch: the sheet's BACK went down and is held
+
+/* touch: Host Game on the full-screen sheet (online_layout.py's PopupHostGame touch form at 1920x1080): in the
+	 body from its top in dp, the name's field at 64, the password's at 152, the armies' box at 216, each 48 dp
+	 high and at most 560 wide; Create Game the main key; BACK is Cancel, so Cancel leaves the key row. */
+static void placeHostSheet( void )
+{
+	const TouchBox::Sheet s = TouchBox::sheet( TRUE );
+	TouchBox::place( parentPopup, s.whole );
+	TouchBox::place( textEntryGameName, LobbySheetRow( s, 64.0f, TOUCH_TARGET_DP, 560.0f ) );
+	TouchBox::place( textEntryGamePassword, LobbySheetRow( s, 152.0f, TOUCH_TARGET_DP, 560.0f ) );
+	TouchBox::place( checkBoxLimitArmies, LobbySheetRow( s, 216.0f, TOUCH_TARGET_DP, 560.0f ) );
+	TouchBox::place( checkBoxUseStats, LobbySheetRow( s, 216.0f, TOUCH_TARGET_DP, 560.0f ) );
+	TouchBox::place( buttonCreateGame, TouchBox::sheetKey( s, 0 ) );
+	if( buttonCancel )
+		buttonCancel->winHide( TRUE );
+	s_backDown = FALSE;
+}
+
+/* Host Game in the menu language (README-game-lists.md, "lists-host-popup"): the box's shell with the mode
+	 Host Game's question answered and the server after the title, the two field labels, the password's hint,
+	 the armies' line under its box, and "Esc cancels" at the foot.  Every offset is the design's at 1080 from
+	 the box's top left (580, 313). */
+static void drawHostBox( GameWindow *window, WinInstanceData * )
+{
+	IRegion2D box;
+	Int width, height;
+	window->winGetScreenPosition( &box.lo.x, &box.lo.y );
+	window->winGetSize( &width, &height );
+	box.hi.x = box.lo.x + width;
+	box.hi.y = box.lo.y + height;
+	UnicodeString question;
+	question.format( TheGameText->fetch( "GUI:HostQuestion" ), LobbyModeName( TheHostGameMode ).str(), LobbyServerLabel().str() );
+	if( TouchUI_enabled() )
+	{
+		// touch: the full-screen sheet (placeHostSheet); the question the body's first line, each label 16 dp
+		// over its field, the password's hint at the right of its label, the armies' line under its box; BACK
+		// cancels, and a phone has no Esc to hint at
+		LobbyDrawSheet( TouchBox::sheet( TRUE ), TheGameText->fetch( "GUI:OnlineLobbyHost" ), question, s_backDown );
+		const Int above = TouchBox::dp( 16.0f );
+		if( textEntryGameName )
+		{
+			const IRegion2D name = MenuBox::windowRect( textEntryGameName );
+			LobbyDrawBoxLabel( TheGameText->fetch( "GUI:LobbyFieldName" ), name.lo.x, name.lo.y - above );
+		}
+		if( textEntryGamePassword )
+		{
+			const IRegion2D pass = MenuBox::windowRect( textEntryGamePassword );
+			LobbyDrawBoxLabel( TheGameText->fetch( "GUI:LobbyPassword" ), pass.lo.x, pass.lo.y - above );
+			LobbyDrawWords( LOBBY_TEXT_BOX + 3, TheGameText->fetch( "GUI:PasswordHint" ), UIStyle::MENU_TEXT_HINT, FALSE,
+				pass.hi.x, pass.lo.y - above, UIStyle::MUTED, TRUE );
+		}
+		if( checkBoxLimitArmies && !checkBoxLimitArmies->winIsHidden() )
+		{
+			const IRegion2D check = MenuBox::windowRect( checkBoxLimitArmies );
+			LobbyDrawWords( LOBBY_TEXT_BOX + 4, TheGameText->fetch( "GUI:LimitArmiesLine" ), UIStyle::MENU_TEXT_HINT, FALSE,
+				check.lo.x, check.hi.y + TouchBox::dp( 16.0f ), UIStyle::MUTED );
+		}
+		return;
+	}
+	LobbyDrawBoxHead( box, TheGameText->fetch( "GUI:OnlineLobbyHost" ), question, TheGameText->fetch( "GUI:HintEscCancel" ) );
+	const Int x = box.lo.x + UIStyle::px( 32.0f );
+	LobbyDrawBoxLabel( TheGameText->fetch( "GUI:LobbyFieldName" ), x, box.lo.y + UIStyle::px( 116.0f ) );
+	LobbyDrawBoxLabel( TheGameText->fetch( "GUI:LobbyPassword" ), x, box.lo.y + UIStyle::px( 212.0f ) );
+	LobbyDrawWords( LOBBY_TEXT_BOX + 3, TheGameText->fetch( "GUI:PasswordHint" ), UIStyle::MENU_TEXT_HINT, FALSE,
+		box.hi.x - UIStyle::px( 32.0f ), box.lo.y + UIStyle::px( 212.0f ), UIStyle::MUTED, TRUE );
+	if (checkBoxLimitArmies && !checkBoxLimitArmies->winIsHidden())
+		LobbyDrawWords( LOBBY_TEXT_BOX + 4, TheGameText->fetch( "GUI:LimitArmiesLine" ), UIStyle::MENU_TEXT_HINT, FALSE,
+			x + UIStyle::px( 28.0f ), box.lo.y + UIStyle::px( 350.0f ), UIStyle::MUTED );
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the PopupHostGameInit menu */
 //-------------------------------------------------------------------------------------------------
@@ -374,13 +449,32 @@ void PopupHostGameInit( WindowLayout *layout, void *userData )
 	checkBoxLimitArmies->winEnable(! usingStats );
   GadgetCheckBoxSetChecked( checkBoxLimitArmies, usingStats? FALSE : customPref.getFactionsLimited() );
 	// a Direct Strike room offers its own three sides; the retail-only army limit means nothing there
-	if (OnlineIsEnabled() && OnlineHostDirectStrike)
+	if (OnlineIsEnabled() && TheHostGameMode == HOST_MODE_DIRECT_STRIKE)
 	{
 		GadgetCheckBoxSetChecked( checkBoxLimitArmies, FALSE );
 		checkBoxLimitArmies->winHide( TRUE );
 	}
 
-	TheWindowManager->winSetFocus( parentPopup );
+	// the menu language: the box drawn by code, the fields and keys on its windows, Create Game Enter's key
+	if (parentPopup)
+		parentPopup->winSetDrawFunc( drawHostBox );
+	LobbyMenuEntry( textEntryGameName, UIStyle::MENU_TEXT_ROW_FIGURE, UIStyle::INK );
+	LobbyMenuEntry( textEntryGamePassword, UIStyle::MENU_TEXT_BODY, UIStyle::INK );
+	if( TouchUI_enabled() )
+	{
+		// touch: the fields' words at body size in their 48 dp boxes, all on the sheet
+		if( textEntryGameName )
+			GadgetTextEntrySetFont( textEntryGameName, TouchBox::body() );
+		if( textEntryGamePassword )
+			GadgetTextEntrySetFont( textEntryGamePassword, TouchBox::body() );
+		placeHostSheet();
+	}
+	UIStyle::setMenuCheckBox( checkBoxLimitArmies );
+	UIStyle::setMenuCheckBox( checkBoxUseStats );
+	LobbyMenuKey( buttonCancel, FALSE );
+	LobbyMenuKey( buttonCreateGame, TRUE );
+
+	TheWindowManager->winSetFocus( textEntryGameName ? textEntryGameName : parentPopup );
 	TheWindowManager->winSetModal( parentPopup );
 
 }
@@ -408,7 +502,17 @@ void PopupHostGameUpdate( WindowLayout * layout, void *userData)
 //-------------------------------------------------------------------------------------------------
 WindowMsgHandledType PopupHostGameInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
 {
-	switch( msg ) 
+	// touch: the sheet's BACK presses the hidden Cancel, as Escape does
+	if( TouchUI_enabled() && ( msg == GWM_LEFT_DOWN || msg == GWM_LEFT_UP ) )
+	{
+		const Bool held = s_backDown;
+		if( LobbySheetBack( TouchBox::sheet( TRUE ), msg, mData1, s_backDown ) )
+			TheWindowManager->winSendSystemMsg( window, GBM_SELECTED, (WindowMsgData)buttonCancel, buttonCancelID );
+		if( held || s_backDown )
+			return MSG_HANDLED;
+	}
+
+	switch( msg )
 	{
 
 		// --------------------------------------------------------------------------------------------
@@ -541,12 +645,21 @@ WindowMsgHandledType PopupHostGameSystem( GameWindow *window, UnsignedInt msg, W
 				break;
 			} // case GCM_SELECTED
 
+		//---------------------------------------------------------------------------------------------
+		// Enter in either field is Create Game, the box's lit key
+		case GEM_EDIT_DONE:
+		{
+			if (buttonCreateGame && parentPopup)
+				TheWindowManager->winSendSystemMsg( window, GBM_SELECTED, (WindowMsgData)buttonCreateGame, buttonCreateGameID );
+			break;
+		}
+
     //---------------------------------------------------------------------------------------------
 		case GBM_SELECTED:
 		{
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
-     
+
       if( controlID == buttonCancelID )
 			{
 				parentPopup = NULL;

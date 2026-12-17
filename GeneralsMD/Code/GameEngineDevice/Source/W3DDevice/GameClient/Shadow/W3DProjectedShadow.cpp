@@ -64,6 +64,8 @@
 #include "W3DDevice/GameClient/TerrainSubdivide.h"
 #include "Platform/RenderTypes.h"
 
+#include <stdio.h>
+
 #ifdef _INTERNAL
 // for occasional debugging...
 //#pragma optimize("", off)
@@ -939,7 +941,8 @@ static Bool isShownOffScreen(RenderObjClass *robj)
 	if (!robj->Is_Not_Hidden_At_All() || robj->Get_User_Data() == NULL)
 		return FALSE;
 	Drawable *draw = ((DrawableInfo *)robj->Get_User_Data())->m_drawable;
-	return !draw->isDrawableEffectivelyHidden() && !draw->getFullyObscuredByShroud();
+	return !draw->isDrawableEffectivelyHidden() && !draw->getFullyObscuredByShroud()
+		&& draw->getStealthLook() != STEALTHLOOK_INVISIBLE;
 }
 
 #define BRIDGE_OFFSET_FACTOR 1.5f
@@ -2346,6 +2349,40 @@ void W3DProjectedShadow::updateTexture(Vector3 &lightPos)
 		
 		//Copy shadow from temporary video-memory surface into a permanent texture
 		oldSurface->Copy(0,0,0,0,DEFAULT_RENDER_TARGET_WIDTH,DEFAULT_RENDER_TARGET_HEIGHT,newSurface);
+
+		// One line per session: what the projector multiplies the ground by.  A copy that read a stale
+		// (black) render target leaves this black, and the ground under every shadow goes black with it,
+		// which on screen looks the same as a shadow that is simply too dark.
+		{
+			static bool said = false;
+			if (!said)
+			{	said = true;
+				SurfaceClass::SurfaceDescription shadow_desc;
+				m_shadowTexture[0]->getTexture()->Get_Level_Description(shadow_desc);
+				int pitch = 0;
+				const unsigned char *pixels = (const unsigned char *)oldSurface->Lock(&pitch);
+				unsigned long long sum = 0;
+				unsigned counted = 0, dark = 0, bright = 0;
+				if (pixels != NULL && shadow_desc.Format == WW3D_FORMAT_A8R8G8B8)
+				{	for (unsigned y = 0; y < shadow_desc.Height; y += 4)
+					{	const unsigned char *row = pixels + (size_t)y * (size_t)pitch;
+						for (unsigned x = 0; x < shadow_desc.Width; x += 4)
+						{	const unsigned char *texel = row + (size_t)x * 4;
+							const unsigned level = ((unsigned)texel[0] + texel[1] + texel[2]) / 3;
+							sum += level;
+							++counted;
+							if (level < 16) ++dark;
+							if (level > 240) ++bright;
+						}
+					}
+				}
+				if (pixels != NULL) oldSurface->Unlock();
+				fprintf(stderr, "[GX-SHADOW] projected shadow image %ux%u fmt=%d meanRGB=%u dark=%u"
+					" bright=%u of %u\n", shadow_desc.Width, shadow_desc.Height,
+					(int)shadow_desc.Format, counted != 0 ? (unsigned)(sum / counted) : 0u,
+					dark, bright, counted);
+			}
+		}
 		REF_PTR_RELEASE(newSurface);
 		REF_PTR_RELEASE(oldSurface);
 		m_shadowTexture[0]->updateBounds(TheW3DShadowManager->getLightPosWorld(0),m_robj);	//update local shadow bounds

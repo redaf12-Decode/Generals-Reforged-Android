@@ -53,7 +53,8 @@ internal fun ColumnScope.SettingsPage(
     appearance: AppearanceMode,
     dynamicColor: Boolean,
     themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
-    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle) -> Unit)? = null,
+    battleBackdrop: Boolean = false,
+    onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle, Boolean) -> Unit)? = null,
     language: String,
     onLanguageChange: (String) -> Unit,
     languageEnabled: Boolean,
@@ -93,6 +94,7 @@ internal fun ColumnScope.SettingsPage(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
                 themeStyle = themeStyle,
+                battleBackdrop = battleBackdrop,
                 onAppearanceChange = onAppearanceChange,
             )
         }

@@ -243,6 +243,220 @@ TEST(foliage_boulders_rest_at_cliff_feet_and_never_on_the_face)
 			CHECK_EQ(countPiece((Piece)p, bare), 0);
 }
 
+TEST(foliage_cliff_scatter_keeps_to_the_lids_and_never_a_riser)
+{
+	// grass, stones, twigs, flags, canopy, kind, light, scatter: olive rock under a grass apron
+	const unsigned char shelf[CELL_BYTES] = { 0, 0, 0, CF_CLIFF | CF_LEDGE, 0, BARE_ROCKY, 90, 255 };
+	const unsigned char steepLid[CELL_BYTES] = { 0, 0, 0, CF_STEEP | CF_LEDGE, 0, BARE_ROCKY, 90, 255 };
+	const unsigned char steep[CELL_BYTES] = { 0, 0, 0, CF_STEEP, 0, BARE_ROCKY, 90, 255 };
+	const unsigned char rock[CELL_BYTES] = { 0, 0, 0, CF_CLIFF, 0, BARE_ROCKY, 90, 255 };
+	const unsigned char face[CELL_BYTES] = { 0, 0, 0, CF_CLIFF, 0, BARE_ROCKY | KIND_FACE, 90, 255 };
+	const unsigned char rim[CELL_BYTES] = { 0, 255, 0, 0, 0, BARE_ROCKY | KIND_RIM, 90, 255 };
+	const unsigned char top[CELL_BYTES] = { 0, 255, 0, 0, 0, BARE_ROCKY, 90, 255 };
+	const unsigned char snowShelf[CELL_BYTES] = { 0, 0, 0, CF_CLIFF | CF_LEDGE, 0, BARE_SNOW, 225, 255 };
+	const unsigned char grassSlope[CELL_BYTES] = { 0, 0, 0, CF_CLIFF | CF_LEDGE, 0, BARE_NONE, 90, 255 };
+	const unsigned char foot[CELL_BYTES] = { 0, 0, 0, CF_CLIFF_FOOT };
+	const unsigned char bare[CELL_BYTES] = { 0, 0, 0, 0 };
+	CHECK_EQ((int)scatterTier(shelf), (int)SCATTER_SHELF);
+	CHECK_EQ((int)scatterTier(steepLid), (int)SCATTER_SHELF);
+	CHECK_EQ((int)scatterTier(steep), (int)SCATTER_ROCK);
+	CHECK_EQ((int)scatterTier(rock), (int)SCATTER_ROCK);
+	CHECK_EQ((int)scatterTier(face), (int)SCATTER_FACE);
+	CHECK_EQ((int)scatterTier(rim), (int)SCATTER_RIM);
+	CHECK_EQ((int)scatterTier(top), (int)SCATTER_NONE);
+	// grass caps the rim and every lid alike, and a riser or a face holds nothing: bare rock
+	CHECK((int)tuftDensity(rim) > 0);
+	CHECK_EQ((int)tuftDensity(shelf), (int)tuftDensity(rim));
+	CHECK_EQ((int)tuftDensity(steepLid), (int)tuftDensity(shelf));
+	CHECK_EQ((int)tuftDensity(rock), 0);
+	CHECK_EQ((int)tuftDensity(steep), 0);
+	CHECK_EQ((int)tuftDensity(top), 0);			// rock away from the edge keeps its own bare look
+	CHECK_EQ((int)tuftDensity(face), 0);
+	CHECK_EQ((int)tuftDensity(snowShelf), 0);	// no black specks on white snow
+	const unsigned char rimNoGrassRound[CELL_BYTES] = { 0, 255, 0, 0, 0, BARE_ROCKY | KIND_RIM, 90, 0 };
+	CHECK_EQ((int)tuftDensity(rimNoGrassRound), 0);	// a desert cliff grows none
+	// pebbles off the rock on the lids, none on a riser, a face or a grass-painted lid
+	CHECK(countPiece(PIECE_PEBBLES, shelf) > 250);
+	CHECK(countPiece(PIECE_PEBBLES, shelf) < 900);		// gravel, not a carpet of it
+	CHECK_EQ(countPiece(PIECE_PEBBLES, rock), 0);
+	CHECK_EQ(countPiece(PIECE_PEBBLES, steep), 0);
+	CHECK_EQ(countPiece(PIECE_PEBBLES, grassSlope), 0);
+	CHECK(countPiece(PIECE_STONE, steepLid) > 75);
+	CHECK(countPiece(PIECE_STONE, steepLid) < 250);		// the odd one, not loaves all over the lid
+	CHECK_EQ(countPiece(PIECE_STONE, steep), 0);
+	CHECK(SCATTER_PEBBLE_SIZE < 1.0f && SCATTER_STONE_SIZE < 1.0f);
+	for (int p = PIECE_SHRUB; p <= PIECE_FIR; ++p)
+		CHECK_EQ(countPiece((Piece)p, face), 0);
+	// debris gathers at the foot
+	CHECK(countPiece(PIECE_PEBBLES, foot) > 1500);
+	CHECK_EQ(countPiece(PIECE_PEBBLES, bare), 0);
+	// the scatter spreads even: every two tufts of it a fifth of a cell apart along an axis at least,
+	// in one cell or two; its rank is the open ground's, so it thins the same; more of it flowers
+	struct At { float x, y; };
+	std::vector<At> tufts;
+	int flowers = 0;
+	for (int y = 0; y < 30; ++y)
+		for (int x = 0; x < 30; ++x)
+			for (int k = 0; k < MAX_TUFTS_PER_CELL; ++k)
+			{
+				const Tuft t = placeCellTuft(x, y, k, shelf), open = placeTuft(x, y, k);
+				CHECK(t.rank == open.rank);
+				CHECK(t.fx > 0.0f && t.fx < 1.0f && t.fy > 0.0f && t.fy < 1.0f);
+				flowers += t.atlasCell >= 6 ? 1 : 0;
+				At at = { x + t.fx, y + t.fy };
+				tufts.push_back(at);
+			}
+	int close = 0;
+	for (size_t i = 0; i < tufts.size(); ++i)
+		for (size_t j = i + 1; j < tufts.size(); ++j)
+		{
+			const float dx = fabsf(tufts[i].x - tufts[j].x), dy = fabsf(tufts[i].y - tufts[j].y);
+			if (dx < 0.199f && dy < 0.199f)
+				++close;
+		}
+	CHECK_EQ(close, 0);
+	CHECK(flowers > (int)tufts.size() * 30 / 100);
+	// no dry straw on a cliff: it read as brown crossed twigs on the rock; open ground keeps it
+	const unsigned char *const tiers[] = { shelf, steep, rock, rim };
+	int dry = 0, dryOpen = 0;
+	for (int i = 0; i < 4; ++i)
+		for (int y = 0; y < 30; ++y)
+			for (int x = 0; x < 30; ++x)
+				for (int k = 0; k < MAX_TUFTS_PER_CELL; ++k)
+				{
+					const int a = placeCellTuft(x, y, k, tiers[i]).atlasCell;
+					dry += (a == 4 || a == 5) ? 1 : 0;
+					CHECK(a >= 0 && a < ATLAS_SHRUB_LEAFY);
+					if (i == 0)
+						dryOpen += (placeCellTuft(x, y, k, top).atlasCell & ~1) == 4 ? 1 : 0;
+				}
+	CHECK_EQ(dry, 0);
+	CHECK(dryOpen > 900 * MAX_TUFTS_PER_CELL / 10);
+	// nor in a green or olive meadow, whatever class EA filed it under: straw only on tan ground, by its
+	// painting (the tile colours of Alpine Assault, Bombardment Beach and Flash Effect), flowers kept
+	const int greenGrounds[][3] = { { 103, 110, 58 }, { 81, 96, 36 }, { 132, 134, 83 }, { 139, 137, 51 }, { 111, 110, 74 } };
+	const int tanGrounds[][3] = { { 185, 160, 107 }, { 234, 199, 126 }, { 117, 89, 66 } };
+	int dryGreen = 0, dryTan = 0, flowersGreen = 0, flowersOpen = 0;
+	for (int y = 0; y < 30; ++y)
+		for (int x = 0; x < 30; ++x)
+			for (int k = 0; k < MAX_TUFTS_PER_CELL; ++k)
+			{
+				const int a = placeTuft(x, y, k).atlasCell;
+				flowersOpen += a >= 6 ? 1 : 0;
+				for (int i = 0; i < 5; ++i)
+				{
+					const int c = groundTuftCell(a, x, y, k, greenGrounds[i][0], greenGrounds[i][1], greenGrounds[i][2]);
+					dryGreen += (c & ~1) == 4 ? 1 : 0;
+					flowersGreen += (i == 0 && c >= 6) ? 1 : 0;
+					CHECK(c == a || (c < 4 && (a & ~1) == 4));
+				}
+				for (int i = 0; i < 3; ++i)
+					dryTan += groundTuftCell(a, x, y, k, tanGrounds[i][0], tanGrounds[i][1], tanGrounds[i][2]) == a ? 0 : 1;
+			}
+	CHECK_EQ(dryGreen, 0);
+	CHECK_EQ(dryTan, 0);
+	CHECK_EQ(flowersGreen, flowersOpen);
+	// a scatter pebble or stone is grey-olive and under its rock's brightness once it multiplies its
+	// painting: on the warm ground groundTint made orange slabs of, and on olive rock
+	const float grounds[][3] = { { 0.75f, 0.45f, 0.20f }, { 0.36f, 0.35f, 0.24f }, { 0.55f, 0.50f, 0.42f }, { 0.9f, 0.9f, 0.9f } };
+	const float texels[] = { 0.445f, 0.531f, 0.267f };
+	for (int g = 0; g < 4; ++g)
+		for (int p = 0; p < 3; ++p)
+		{
+			float tint[3];
+			scatterTint(grounds[g], texels[p], tint);
+			float lo = tint[0], hi = tint[0], gLo = grounds[g][0], gHi = grounds[g][0];
+			for (int i = 1; i < 3; ++i)
+			{
+				lo = fminf(lo, tint[i]); hi = fmaxf(hi, tint[i]);
+				gLo = fminf(gLo, grounds[g][i]); gHi = fmaxf(gHi, grounds[g][i]);
+			}
+			CHECK(luminance(tint) * texels[p] <= luminance(grounds[g]) * 0.86f);	// never over the rock
+			CHECK(hi <= 1.0f && lo > 0.0f);
+			CHECK((hi - lo) / hi < 0.3f);											// near grey
+			CHECK((hi - lo) / hi <= (gHi - gLo) / gHi + 0.08f);						// never warmer than its ground
+		}
+	const float noTile[3] = { 0.0f, 0.0f, 0.0f };
+	float unknownTint[3];
+	scatterTint(noTile, 0.445f, unknownTint);
+	CHECK(luminance(unknownTint) > 0.3f);	// no tile under it: grey stones, not black ones
+	// EA files the olive CliffLargeType3 under Desert_1: a face is rock, its stone by its painting's colour
+	CHECK_EQ((int)cliffNamedBare(BARE_DESERT, "CliffLargeType3", 110, 110, 74), (int)BARE_ROCKY);
+	CHECK_EQ((int)cliffNamedBare(BARE_DESERT, "CliffLargeType9", 166, 142, 100), (int)BARE_DESERT);	// tan: the desert it is
+	CHECK_EQ((int)cliffNamedBare(BARE_DESERT, "CliffDarkLava", 110, 110, 110), (int)BARE_DESERT);	// basalt by name stays
+	CHECK_EQ((int)cliffNamedBare(BARE_DESERT, "SandLargeType1", 110, 110, 74), (int)BARE_DESERT);
+	CHECK_EQ((int)cliffNamedBare(BARE_SNOW, "CliffLargeType1snow", 160, 156, 153), (int)BARE_SNOW);
+	CHECK_EQ((int)rockOf(cliffNamedBare(BARE_DESERT, "CliffLargeType3", 110, 110, 74), "CliffLargeType3"), (int)ROCK_GRANITE);
+	CHECK_EQ((int)cliffRock(110, 110, 74), (int)ROCK_GRANITE);		// TLCliff03a, olive
+	CHECK_EQ((int)cliffRock(146, 143, 113), (int)ROCK_GRANITE);		// TLCliff13a
+	CHECK_EQ((int)cliffRock(166, 142, 100), (int)ROCK_SANDSTONE);	// TLCliff09a, the tan GLA face
+	CHECK_EQ((int)cliffRock(144, 130, 98), (int)ROCK_SANDSTONE);		// TMCliff05b
+	// the sparse grass round such a face keeps green bushes where it meets the rock; on sand it is scrub
+	const unsigned char rockEdge[CELL_BYTES] = { 36, 128, 0, CF_EDGE, 0, BARE_NONE | KIND_ROCK_EDGE };
+	const unsigned char sandEdge[CELL_BYTES] = { 36, 45, 0, CF_EDGE, 0, BARE_NONE };
+	int scrubRock = 0, scrubSand = 0;
+	for (int y = 0; y < 40; ++y)
+		for (int x = 0; x < 40; ++x)
+		{
+			scrubRock += shrubCell(x, y, rockEdge) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+			scrubSand += shrubCell(x, y, sandEdge) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+		}
+	CHECK(scrubRock < 1600 / 10);
+	CHECK(scrubSand > 1600 / 2);
+	CHECK_EQ((int)cellBare(rockEdge), (int)BARE_NONE);
+	// Alpine Assault's meadow is thin cobblestone grass, which shrubCell calls dry: scrub only on tan ground
+	// and bare earth with no grass keeps its scrub whatever its colour; on green the scrub is a leafy bush of
+	// cards, about one in five with berries, never the dome that read as a lime ball
+	const unsigned char bareEarth[CELL_BYTES] = { 0, 128, 0, CF_EDGE, 0, BARE_DIRT };
+	int scrubGreen = 0, scrubTan = 0, scrubBare = 0, leafy = 0, berry = 0;
+	for (int y = 0; y < 40; ++y)
+		for (int x = 0; x < 40; ++x)
+		{
+			const int bush = shrubCell(x, y, sandEdge);
+			scrubGreen += groundShrubCell(bush, x, y, sandEdge, 81, 96, 36) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+			scrubGreen += groundShrubCell(bush, x, y, sandEdge, 139, 137, 51) == ATLAS_SHRUB_SCRUB ? 1 : 0;	// olive, filed as desert
+			scrubTan += groundShrubCell(bush, x, y, sandEdge, 185, 160, 107) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+			scrubBare += groundShrubCell(bush, x, y, bareEarth, 110, 110, 110) == ATLAS_SHRUB_SCRUB ? 1 : 0;
+			const int green = groundShrubCell(bush, x, y, sandEdge, 81, 96, 36);
+			leafy += green == ATLAS_SHRUB_LEAFY ? 1 : 0;
+			berry += green == ATLAS_SHRUB_BERRY ? 1 : 0;
+			CHECK(bush == ATLAS_SHRUB_SCRUB ? shrubCards(green) && green != ATLAS_SHRUB_SCRUB : green == bush);
+		}
+	CHECK_EQ(scrubGreen, 0);
+	CHECK_EQ(scrubTan, scrubSand);
+	CHECK_EQ(scrubBare, scrubSand);
+	CHECK_EQ(leafy + berry, scrubSand);
+	CHECK(berry > scrubSand / 10 && berry < scrubSand * 3 / 10);
+	CHECK(!shrubCards(ATLAS_BUSH_GREEN));
+	// a leafy card on the meadow (Alpine Assault's and Bombardment Beach's grass) takes the grass's hue and
+	// stays under its brightness; litter under trees reads as the ground in shade, not a dark disc (the old
+	// tint left it at a third of the ground)
+	const float meadows[][3] = { { 103 / 255.0f, 110 / 255.0f, 58 / 255.0f }, { 81 / 255.0f, 96 / 255.0f, 36 / 255.0f },
+		{ 139 / 255.0f, 137 / 255.0f, 51 / 255.0f } };
+	const float leafPaint[3] = { 0.293f, 0.341f, 0.156f }, litterPaint[3] = { 0.275f, 0.216f, 0.133f };
+	for (int g = 0; g < 3; ++g)
+	{
+		float tint[3], card[3], floor[3];
+		paintingTint(meadows[g], leafPaint, 0.6f, 0.85f, tint);
+		for (int i = 0; i < 3; ++i)
+		{
+			card[i] = leafPaint[i] * tint[i];
+			CHECK(tint[i] > 0.0f && tint[i] <= PAINTING_TINT_MOST + 1e-5f);
+		}
+		CHECK(luminance(card) <= luminance(meadows[g]) * 0.851f);
+		CHECK(luminance(card) >= luminance(meadows[g]) * 0.6f);
+		CHECK(card[1] >= card[0] && card[1] > card[2]);			// green, not lime or olive-brown
+		paintingTint(meadows[g], litterPaint, 0.65f, 0.8f, tint);
+		for (int i = 0; i < 3; ++i)
+			floor[i] = litterPaint[i] * tint[i];
+		CHECK(luminance(floor) >= luminance(meadows[g]) * 0.45f);	// the old tint: 0.26 to 0.31
+		CHECK(luminance(floor) <= luminance(meadows[g]) * 0.801f);
+	}
+	// open ground keeps its tufts where they were
+	const Tuft plain = placeCellTuft(4, 7, 1, top), was = placeTuft(4, 7, 1);
+	CHECK(plain.fx == was.fx && plain.fy == was.fy && plain.atlasCell == was.atlasCell);
+}
+
 TEST(foliage_shrubs_gather_where_grass_meets_bare_ground)
 {
 	const unsigned char field[CELL_BYTES] = { 255, 0, 90, 0 };

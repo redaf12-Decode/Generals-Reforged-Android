@@ -67,6 +67,8 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/RadarContactMarks.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/TouchControls.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/Shell.h"
@@ -96,7 +98,7 @@
 #include "GameLogic/Module/ContainModule.h"
 
 #include "GameNetwork/NetworkInterface.h"
-#include "GameClient/LaneHud.h"
+#include "GameClient/DirectStrikeHud.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/GameSpy/BuddyThread.h"
@@ -985,8 +987,8 @@ static void viewCommandCenter( void )
 	if (!localPlayer)
 		return;
 
-	// Lane War has no base: home is the player's plot
-	if (LaneHud_viewHome())
+	// Direct Strike has no base: home is the player's plot
+	if (DirectStrikeHud_viewHome())
 		return;
 
 	CommandCenterLocator ccl;
@@ -1099,6 +1101,8 @@ GameMessage::Type CommandTranslator::issueMoveToLocationCommand( const Coord3D *
 				const Real radius = TheInGameUI->getArmedGuardRadius();
 				if( radius > 0.0f )
 					movemsg->appendRealArgument( radius );
+				// the guard circle on the cursor snaps down where it was posted (W3DGroundMarkers)
+				TheInGameUI->noteGroundMarkerClick( *pos, NULL );
 			}
 
 		}  // end if
@@ -1305,6 +1309,9 @@ GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButt
 			msg->appendIntegerArgument( command->getOptions() );
 			msg->appendObjectIDArgument( specificSource );
 
+			// the aimed zone snaps down on the clicked point and fades; nothing follows what the power sends (W3DGroundMarkers)
+			TheInGameUI->noteGroundMarkerClick( *pos, command->getSpecialPowerTemplate() );
+
 			// say   something like " I think I'll put a timed charge on the ground, here."
 			PickAndPlayInfo info;
 			info.m_drawTarget = target;
@@ -1436,6 +1443,7 @@ GameMessage::Type CommandTranslator::issueFireWeaponCommand( const CommandButton
 				//Object in way.... some location weapons care, others don't
 				ObjectID targetID = (target && target->getObject()) ? target->getObject()->getID() : INVALID_ID;
 				msg->appendObjectIDArgument( targetID );
+				TheInGameUI->noteGroundMarkerClick( *pos, NULL );
 			}
 		}
 		else
@@ -1472,6 +1480,8 @@ GameMessage::Type CommandTranslator::issueFireWeaponCommand( const CommandButton
 			//Object in way.... some location weapons care, others don't
 			ObjectID targetID = (target && target->getObject()) ? target->getObject()->getID() : INVALID_ID;
 			msg->appendObjectIDArgument( targetID );
+			// the weapon's aimed area snaps down on the clicked point (W3DGroundMarkers); client side only
+			TheInGameUI->noteGroundMarkerClick( *pos, NULL );
 		}
 	}
 	else
@@ -1812,6 +1822,26 @@ GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const C
 	}
 
 	return retVal;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** A thing a factory's rally point can be put in (issue #299): a building men garrison, a tunnel, a
+	* bunker or a transport, not an enemy's as the local player last saw it.  Only what the click
+	* sends hangs on this; the logic asks every unit that comes out whether it may get in. */
+// ------------------------------------------------------------------------------------------------
+static Bool isRallyEnterTarget( const Object *obj )
+{
+	const ContainModuleInterface *contain = obj->getContain();
+	if( contain == NULL || obj->isEffectivelyDead() || contain->isHealContain() )
+		return FALSE;
+	if( !contain->isGarrisonable() && !contain->isTunnelContain()
+			&& !obj->isKindOf( KINDOF_STRUCTURE ) && !obj->isKindOf( KINDOF_TRANSPORT ) )
+		return FALSE;
+
+	const Player *localPlayer = ThePlayerList->getLocalPlayer();
+	const ObjectSeenState *seen = obj->getSeenStateFor( localPlayer->getPlayerIndex() );
+	const Team *seenTeam = seen ? TheTeamFactory->findTeamByID( seen->teamID ) : NULL;
+	return localPlayer->getRelationship( seenTeam ? seenTeam : obj->getTeam() ) != ENEMIES;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -2641,8 +2671,10 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 		// A right click on a selected building takes the rally point away from everything selected.
 		// Only the click is answered: the hover and SelectionXlat's EVALUATE_ONLY fall through as
 		// they always did, so the building keeps its selection cursor.  The game as shipped had no
-		// such order, and the Classic mouse sends none.
+		// such order, and the Classic mouse sends none.  Nor does the Reforged mouse with its Alternate
+		// Mouse Setup off, where the left click is the order and a left click on the building selects.
 		else if( type == DO_COMMAND && draw && draw->isSelected() && !TheGlobalData->isClassicMouse()
+						 && TheGlobalData->rightButtonOrders()
 						 && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SET_RALLY_POINT, NULL, InGameUI::SELECTION_ALL, FALSE ) )
 		{
 			msgType = GameMessage::MSG_CLEAR_RALLY_POINT;
@@ -2653,6 +2685,35 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 			{
 				GameMessage *newMsg = TheMessageStream->appendMessage( msgType );
 				newMsg->appendObjectIDArgument( (*it)->getObject()->getID() );
+			}
+		}
+		// ********************************************************************************************
+		// A factory's rally point put in a building or transport: the flag goes on it, and what comes
+		// out walks there and gets in, or stands by it when it cannot (issue #299).  The message carries
+		// the thing's id after the point; the logic takes the point from the thing.
+		else if( draw && obj && !draw->isSelected() && isRallyEnterTarget( obj )
+						 && TheInGameUI->canSelectedObjectsDoAction( InGameUI::ACTIONTYPE_SET_RALLY_POINT, NULL, InGameUI::SELECTION_ALL, FALSE ) )
+		{
+			msgType = GameMessage::MSG_SET_RALLY_POINT;
+
+			if( type == DO_COMMAND )
+			{
+				const DrawableList *allSelectedDrawables = TheInGameUI->getAllSelectedDrawables();
+				for( DrawableList::const_iterator it = allSelectedDrawables->begin(); it != allSelectedDrawables->end(); ++it )
+				{
+					if( (*it)->getObject() == NULL )
+						continue;
+					GameMessage *newMsg = TheMessageStream->appendMessage( msgType );
+					newMsg->appendObjectIDArgument( (*it)->getObject()->getID() );
+					newMsg->appendLocationArgument( *obj->getPosition() );
+					newMsg->appendObjectIDArgument( obj->getID() );
+				}
+			}
+			else if( type == DO_HINT )
+			{
+				msgType = GameMessage::MSG_SET_RALLY_POINT_HINT;
+				hintMessage = TheMessageStream->appendMessage( msgType );
+				hintMessage->appendLocationArgument( *obj->getPosition() );
 			}
 		}
 		// ********************************************************************************************
@@ -3157,6 +3218,14 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			const Int slot = t - GameMessage::MSG_META_COMMAND_SLOT01;
 			if( !TheInGameUI->pickSpectatorStat( slot ) )
 				TheControlBar->pressCommandButton( slot );
+			disp = DESTROY_MESSAGE;
+			break;
+		}
+
+		case GameMessage::MSG_META_TOGGLE_KEY_GRID_TRAY:
+		{
+			// Key Grid's deck: the chosen squad's build tray or the commands (the switch on the spine)
+			TheControlBar->toggleKeyGridTray();
 			disp = DESTROY_MESSAGE;
 			break;
 		}		// end command bar grid slots
@@ -3749,6 +3818,28 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
+		// The observer HUD's keys (MetaEventTranslator hands them on only while the local player watches)
+		case GameMessage::MSG_META_OBSERVER_CAMERA_FREE:
+		case GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW:
+		case GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR:
+		case GameMessage::MSG_META_OBSERVER_VISION_ALL:
+		case GameMessage::MSG_META_OBSERVER_VISION_TEAM:
+		case GameMessage::MSG_META_OBSERVER_VISION_PLAYER:
+		case GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR:
+		case GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD:
+		case GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER:
+		case GameMessage::MSG_META_OBSERVER_TOGGLE_HUD:
+		case GameMessage::MSG_META_OBSERVER_NEXT_SEAT:
+		case GameMessage::MSG_META_OBSERVER_PREV_SEAT:
+		case GameMessage::MSG_META_OBSERVER_NEXT_STAT:
+		case GameMessage::MSG_META_OBSERVER_PREV_STAT:
+		case GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS:
+		case GameMessage::MSG_META_OBSERVER_VISION_CYCLE:
+			if( TheInGameUI && TheInGameUI->runObserverCommand( (Int)t ) )
+				disp = DESTROY_MESSAGE;
+			break;
+
+		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_OPTIONS:
 		{
 
@@ -3758,6 +3849,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			// menu only comes up on a press with nothing pending.
 			//
 			Bool cancelledSomething = FALSE;
+
+			// a phone's Back on the Tab screen or the Communicator closes that sheet, not the match
+			if( TouchUI_enabled() && Diplomacy_isShown() )
+			{
+				HideDiplomacy();
+				cancelledSomething = TRUE;
+			}
 
 			// the general's promotion screen closes on escape like every other overlay in the game
 			if( TheControlBar && TheControlBar->isPurchaseScienceVisible() )
@@ -3792,13 +3890,26 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			if( Sidebar_cancelCursorMode() )
 				cancelledSomething = TRUE;
 
-			// a Lane War unit armed, picked up or for sale, or the abilities panel
-			if( LaneHud_escape() )
+			// cancel an active "gg" surrender countdown first
+			if( TheInGameUI->handleOverlayEscape() )
+				cancelledSomething = TRUE;
+
+			// a Direct Strike unit armed, picked up or for sale, or the abilities panel
+			if( DirectStrikeHud_escape() )
 				cancelledSomething = TRUE;
 
 			// a watcher looking through one player's eyes gets the whole map back, menu shut first
 			if( cancelledSomething == FALSE && !TheInGameUI->isQuitMenuVisible() && TheObserverCamera.stopLooking() )
 			{
+				TheControlBar->watchPlayer( NULL );
+				cancelledSomething = TRUE;
+			}
+
+			// and a watcher who has only picked a player, on the standings or the queue, lets go of him
+			if( cancelledSomething == FALSE && !TheInGameUI->isQuitMenuVisible() && !ThePlayerList->getLocalPlayer()->isPlayerActive()
+					&& ( TheControlBar->getObserverLookAtPlayer() != NULL || TheObserverCamera.getFollowedPlayerIndex() != ObserverCamera::NO_PLAYER ) )
+			{
+				TheObserverCamera.followPlayer( ObserverCamera::NO_PLAYER );
 				TheControlBar->watchPlayer( NULL );
 				cancelledSomething = TRUE;
 			}
@@ -4564,8 +4675,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		{
 			// The Classic right button orders only under EA's Alternate Mouse Setup, and then exactly
 			// as 1.04 did: the click below and nothing else.  Without it it scrolls and deselects,
-			// which LookAtXlat and SelectionXlat do, as the game shipped.
-			if( !TheGlobalData->rightButtonOrders() )
+			// which LookAtXlat and SelectionXlat do, as the game shipped.  The Reforged mouse with its
+			// Alternate Mouse Setup off orders with the left too, but its right click still puts an armed
+			// key down, below.
+			if( !TheGlobalData->rightButtonOrders() && TheGlobalData->isClassicMouse() )
 				break;
 
 			// A right click is an order.  A right drag pans the camera (LookAtXlat), so a release that
@@ -4585,6 +4698,9 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				disp = DESTROY_MESSAGE;
 				break;
 			}
+
+			if( !TheGlobalData->rightButtonOrders() )
+				break;
 
 			if (isRightClick)
 			{
@@ -5942,7 +6058,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_META_DEBUG_WIN:
 		{
-			TheScriptEngine->debugVictory();
+			// through the command list, so every co-op seat wins on one frame (GameLogicDispatch, MSG_CHEAT)
+			GameMessage *victory = TheMessageStream->appendMessage( GameMessage::MSG_CHEAT );
+			victory->appendIntegerArgument( CHEAT_MISSION_VICTORY );
+			victory->appendIntegerArgument( 0 );
 			TheInGameUI->message( UnicodeString( u"Instant Win" ));
 			disp = DESTROY_MESSAGE;
 			break;

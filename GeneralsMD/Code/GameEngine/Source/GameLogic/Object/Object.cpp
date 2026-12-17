@@ -63,10 +63,14 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPlayer.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/ApocalypseDirector.h"
+#include "GameLogic/AodDirector.h"
+#include "GameLogic/DeathmatchDirector.h"
+#include "GameLogic/DayNightCycle.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/FiringTracker.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/LaneWarStats.h"
+#include "GameLogic/DirectStrikeStats.h"
 #include "GameLogic/Locomotor.h"
 
 #include "GameLogic/Module/AIUpdate.h"
@@ -260,6 +264,9 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 #endif
 	//Modules have not been created yet!
 	m_modulesReady = false;
+
+	m_notedPos = *getPosition();
+	m_notedAngle = getOrientation();
 
 	// Force the thing template to use the most overridden version of itself - jkmcd
 	// Note that after this, the object will be using m_template, which forces the usage of the 
@@ -1837,7 +1844,7 @@ void Object::setBuilder( const Object *obj )
 //=============================================================================
 void Object::setReinforcement( Int squad, const Coord3D *destination, Bool retargeted )
 {
-	if( !isValidHotkeySquadIndex( squad ) || destination == NULL )
+	if( !isValidSquadTag( squad ) || destination == NULL )
 	{
 		m_reinforcementSquad = -1;
 		m_reinforcementDestination.zero();
@@ -2009,8 +2016,15 @@ void Object::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPo
   	m_drawable->setTransformMatrix( this->getTransformMatrix() );
 	}
 
-	Bool posDiff = isPosDifferent(oldPos, getPosition());
-	Bool angDiff = isAngleDifferent(oldAngle, getOrientation());
+	// Against the transform last reacted to, not the one just before this move: a unit creeping or
+	// turning under the threshold every tick otherwise never re-registers its cells, and the drift
+	// grows without bound.
+	Bool posDiff = isPosDifferent(&m_notedPos, getPosition());
+	Bool angDiff = isAngleDifferent(m_notedAngle, getOrientation());
+	if (posDiff)
+		m_notedPos = *getPosition();
+	if (angDiff)
+		m_notedAngle = getOrientation();
 
 	if (posDiff || angDiff)
 	{
@@ -2617,6 +2631,8 @@ Bool Object::clearDisabled( DisabledType type )
 		return FALSE;
 	}
 
+	const Bool aiWasHalted = isAIHaltedByDisable();
+
 	if (m_physics)
 		m_physics->wakeIfDormant();	// a dormant body reads the disabled bits (PhysicsBehavior::mayGoDormant)
 
@@ -2697,6 +2713,10 @@ Bool Object::clearDisabled( DisabledType type )
 	}
 
 	checkDisabledStatus();// in case we just edged
+
+	// the AI runs again from here; a load keeps the clock its save holds
+	if( aiWasHalted && !isAIHaltedByDisable() && !TheGameState->isInLoadGame() )
+		m_ai->spreadMoodCheckAfterDisable();
 
 	// if we're no longer disabled by anything, then call the edge function.
 	if (!isDisabled()) {
@@ -2987,16 +3007,28 @@ void Object::setTriggerAreaFlagsForChangeInPosition()
 	if (m_enteredOrExitedFrame != 0 && m_enteredOrExitedFrame != now)
 		updateTriggerAreaFlags();
 
+	// A load makes every object on the neutral player's default team and then puts it where it was:
+	// that is no step into an area, and it marked the neutral team as having entered one for the
+	// scripts of the frame after the load.  The object's own flags are read back from the save after
+	// this, and the team's flag is in the save as well.
+	const Bool marksTeam = !TheGameState->isInLoadGame();
+
 	// Check for exited.
 	Int i;
-	for (i=0; i<m_numTriggerAreasActive; i++) 
+	for (i=0; i<m_numTriggerAreasActive; i++)
 	{
-		if (!m_triggerInfo[i].pTrigger->pointInTrigger(m_iPos)) 
+		// A load whose area name the map no longer has stores NULL (getTriggerAreaByName in xfer).  Left
+		// alone, as compares against a real area never match it.  Crash report 4742 died here on no load:
+		// a fresh shell-map object at its first setPosition, a count of 1 or more over the constructor's NULL entry,
+		// which no trigger code writes; something else wrote the count.
+		if (m_triggerInfo[i].pTrigger == NULL)
+			continue;
+		if (!m_triggerInfo[i].pTrigger->pointInTrigger(m_iPos))
 		{
 			m_triggerInfo[i].isInside = false;
 			m_triggerInfo[i].exited = true;
 			m_enteredOrExitedFrame = now;
-			if (m_team) 
+			if (m_team && marksTeam)
 				m_team->setEnteredExited();
 			TheGameLogic->updateObjectsChangedTriggerAreas();
 #ifdef _DEBUG
@@ -3033,7 +3065,7 @@ void Object::setTriggerAreaFlagsForChangeInPosition()
 				m_triggerInfo[m_numTriggerAreasActive].exited = false;
 				m_triggerInfo[m_numTriggerAreasActive].pTrigger = pTrig;  
 				m_enteredOrExitedFrame = now;
-				if (m_team) 
+				if (m_team && marksTeam)
 					m_team->setEnteredExited();
 				TheGameLogic->updateObjectsChangedTriggerAreas();
 				++m_numTriggerAreasActive;
@@ -3110,6 +3142,7 @@ void Object::setLayer(PathfindLayerEnum layer)
 		if (m_physics)
 			m_physics->wakeIfDormant();
 		m_layer = layer;
+		invalidateAltitudeCache();	// the height above ground is measured from the layer
 		TheAI->pathfinder()->updatePos(this, getPosition());
 	}
 }
@@ -3200,7 +3233,8 @@ void Object::friend_notifyOfNewMapBoundary(void)
 {
 	// A rider of an enclosing container stays out of the world the way OpenContain took it out:
 	// registering it put a garrison's occupants back in reach of every splash weapon.
-	const Bool enclosed = m_containedBy && m_containedBy->getContain()->isEnclosingContainerFor( this );
+	const Bool enclosed = m_containedBy && m_containedBy->getContain()
+		&& m_containedBy->getContain()->isEnclosingContainerFor( this );
 	if( !enclosed )
 		ThePartitionManager->registerObject(this);
 	TheRadar->addObject(this);
@@ -3377,19 +3411,29 @@ void Object::scoreTheKill( const Object *victim )
 	Player* victimController = victim->getControllingPlayer();
 	// if the other player is not a playable side (i.e. they are civilian, observer, whatever)
 	// we shouldn't count the kill.
-	if (victimController->isPlayableSide() == FALSE)
+	// An Apocalypse zombie is the one civilian that counts: the killer's player gets the kill on the
+	// score screen and the general's points for it, but no cash bounty (thousands walk in a match, an
+	// income nobody designed), nothing goes on the civilians' own books, and the unit takes no
+	// veterancy, as before.
+	const Bool zombie = TheApocalypseDirector->isZombie( victim );
+	/* An Art of Defense wave unit is the other: the waves belong to the civilian player too, and a kill used to stop
+		 here, so nothing on the rim ever ranked (a player's request, 2026-11-29).  Its killers take the experience as
+		 in any game; the score screen, the general's points and the bounty stay out, since the director pays the kill
+		 itself and the mode's verdict is the waves held. */
+	const Bool wave = TheAodDirector->isWaveUnit( victim );
+	if (victimController->isPlayableSide() == FALSE && !zombie && !wave)
 	{
 		return;
 	}
 
-	
+
 	if ( victim->isKindOf( KINDOF_IGNORED_IN_GUI ) )
 		return;
 
 
 	Player* controller = getControllingPlayer();
 
-	if (victimController)
+	if (victimController && !zombie && !wave)
 	{
 		victimController->getScoreKeeper()->addObjectLost(victim);
 		victimController->onUnitLost(victim);
@@ -3405,15 +3449,21 @@ void Object::scoreTheKill( const Object *victim )
 		return;
 	}
 
-	// a Lane War wave unit's kill, for the match's record
-	TheLaneWarStats->onKill( this, victim );
+	// a Direct Strike wave unit's kill, for the match's record
+	TheDirectStrikeStats->onKill( this, victim );
+	// a Deathmatch point (DeathmatchDirector.h); nothing off the mode
+	TheDeathmatchDirector->onKill( this, victim );
 
-	if (controller)
+	if (controller && !wave)
 	{
 		controller->getScoreKeeper()->addObjectDestroyed(victim);
 		controller->addSkillPointsForKill(this, victim);
-		controller->doBountyForKill(this, victim);
+		if (!zombie)
+			controller->doBountyForKill(this, victim);
 	}
+
+	if (zombie)
+		return;
 
 	/* Now handle experience, if we can gain any.
 
@@ -3501,7 +3551,13 @@ void Object::friend_bindToDrawable( Drawable *draw )
 		{
 			if (TheGlobalData->m_forceModelsToFollowTimeOfDay)
 			{
-				set.set(MODELCONDITION_NIGHT, (TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT) ? 1 : 0);
+				// the map's hour, or under the day and night cycle this object's lights at this frame
+				// (DayNight_update turns them later); a function of the match's settings, the ObjectID and
+				// the frame, since the logic reads bones from this state
+				const Bool night = DayNight_isOn() ? DayNight_objectLightsOn(this, TheGameLogic->getFrame())
+					: (TheApocalypseDirector != NULL && TheApocalypseDirector->isActive()) ? TheApocalypseDirector->lightsOnFor(this, TheGameLogic->getFrame())
+					: DayNight_mapNightCondition();
+				set.set(MODELCONDITION_NIGHT, night ? 1 : 0);
 			}
 
 			if (TheGlobalData->m_forceModelsToFollowWeather)
@@ -3677,15 +3733,19 @@ void Object::onVeterancyLevelChanged( VeterancyLevel oldLevel, VeterancyLevel ne
 		getControllingPlayer()->getPlayerIndex(), getTemplate()->getName().str(),
 		TheVeterancyNames[oldLevel], TheVeterancyNames[newLevel], getExperienceTracker()->getCurrentExperience()));
 
+	// The body scales its max health to the new level first: a MaxHealthUpgrade that
+	// updateUpgradeModules applies here already multiplies its health by the new level's bonus, so
+	// scaling after it counted the bonus twice (a unit veteran at creation, built after a talent
+	// health card, had 1.44 times the card's health).
+	BodyModuleInterface* body = getBodyModule();
+	if (body)
+		body->onVeterancyLevelChanged( oldLevel, newLevel, provideFeedback );
+
 	updateUpgradeModules();
 
 	const UpgradeTemplate* up = TheUpgradeCenter->findVeterancyUpgrade(newLevel);
 	if (up)
 		giveUpgrade(up);
-
-	BodyModuleInterface* body = getBodyModule();
-	if (body)
-		body->onVeterancyLevelChanged( oldLevel, newLevel, provideFeedback );
 
 	// Whether the promotion shows is simply whether this watcher can see the unit.  The rule used
 	// to be spelled out here as "mine, or not stealthed, or detected, or disguised", which reads
@@ -4201,7 +4261,9 @@ void Object::updateObjValuesFromMapProperties(Dict* properties)
         drawable->clearModelConditionState(MODELCONDITION_NIGHT);
         break;
       case 2:
-        drawable->setModelConditionState(MODELCONDITION_NIGHT);
+        // under the day and night cycle a map maker's lit-at-night object follows the cycle, which opens at noon
+        if (!DayNight_isOn())
+          drawable->setModelConditionState(MODELCONDITION_NIGHT);
         break;
       default:
         break;
@@ -4659,13 +4721,14 @@ static void xferModule( Xfer *xfer, BehaviorModule *module, const Object *obj )
 	* 16: the auras gathered since its last turn of the once-a-second pass
 	* 17: the rank auras gone; versions 14 to 16 are read and thrown away
 	* 18: the hotkey squad a group panel reinforcement is walking to
+	* 19: the position and angle the partition last reacted to
 	*/
 //-------------------------------------------------------------------------------------------------
 void Object::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 18;
+	const XferVersion currentVersion = 19;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -4782,6 +4845,9 @@ void Object::xfer( Xfer *xfer )
 
 	// geometry info
 	xfer->xferSnapshot( &m_geometryInfo );
+	// newObject registered this one with its template's geometry; a hole wears its building's
+	if( xfer->getXferMode() == XFER_LOAD && m_partitionData )
+		m_partitionData->resizeCoisForGeometry();
 
 	// sighting info, last look - must be saved cause we save PartitionCell::m_shroudLevel
 	xfer->xferSnapshot( m_partitionLastLook );
@@ -4946,6 +5012,10 @@ void Object::xfer( Xfer *xfer )
 	}
 	// Layer object is pathing on.
 	xfer->xferUser(&m_layer, sizeof(m_layer));
+	// the height above ground is measured from the layer (setLayer drops it too): a read earlier in
+	// this load cached it over the ground layer, and a tank on a bridge came back flying
+	if (xfer->getXferMode() == XFER_LOAD)
+		invalidateAltitudeCache();
 
 	// Layer of current path goal.
 	xfer->xferUser(&m_destinationLayer, sizeof(m_destinationLayer));
@@ -5097,6 +5167,8 @@ void Object::xfer( Xfer *xfer )
 
 		// do the weaponSet itself after all the weapon-related stuff, just in case
 		xfer->xferSnapshot(&m_weaponSet);
+		if( xfer->getXferMode() == XFER_LOAD )
+			m_weaponSet.friend_takeOwnTemplateSet( getTemplate() );
 
 		m_specialPowerBits.xfer( xfer );
 
@@ -5153,6 +5225,19 @@ void Object::xfer( Xfer *xfer )
 		xfer->xferInt( &m_reinforcementSquad );
 		xfer->xferCoord3D( &m_reinforcementDestination );
 		xfer->xferBool( &m_reinforcementRetargeted );
+	}
+
+	// what the partition last reacted to decides when it next re-registers, so a load carries on
+	// from the saved one; an older save takes the loaded transform, the one its partition is built at
+	if( version >= 19 )
+	{
+		xfer->xferCoord3D( &m_notedPos );
+		xfer->xferReal( &m_notedAngle );
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+	{
+		m_notedPos = *getPosition();
+		m_notedAngle = getOrientation();
 	}
 
 }  // end xfer
@@ -5778,6 +5863,9 @@ void Object::look()
 			Real shroudClearingRange = getShroudClearingRange();
 			if( !isKindOf( KINDOF_STRUCTURE ) && !isKindOf( KINDOF_DOZER ) && !isSpotter() )
 				shroudClearingRange = Object_armedShroudClearingRange( shroudClearingRange, getLargestWeaponRange() );
+			// night clears the fog less far (DayNightCycle.h); a reveal ability (INERT) opens its whole circle
+			if( !isKindOf( KINDOF_INERT ) )
+				shroudClearingRange *= DayNight_sightScaleFor( getID(), TheGameLogic->getFrame() );
 			if( isSightJammed() )
 				shroudClearingRange = min( shroudClearingRange, JAMMED_SHROUD_CLEARING_RANGE );
 

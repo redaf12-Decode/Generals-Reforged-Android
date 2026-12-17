@@ -41,6 +41,7 @@
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameClient/TouchBox.h"
 #include "GameClient/UIStyle.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
@@ -50,6 +51,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetListBox.h"
+#include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GameText.h"
 #include "GameClient/MapUtil.h"
@@ -68,6 +70,8 @@
 #include "GameNetwork/GameSpy/GSConfig.h"
 #include "GameNetwork/Online/OnlineQueues.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GameNetwork/LANAPI.h"
+#include "GameNetwork/LANAPICallbacks.h"	// TheLAN, for a LAN seat's platform
 
 #include "Common/STLTypedefs.h"
 
@@ -94,11 +98,7 @@ enum {
 };
 // at 1080, of the list's width less its scroll bar: the mockup's 390, 270, 120, 120 and 156
 static const Int GAME_COLUMN_PERCENT[ GAME_COLUMNS ] = { 36, 25, 11, 3, 3, 8, 14, 0 };
-// a list narrower than this at the height's scale drops the seats column, as the design's 4:3 rule says
-static const Real GAME_LIST_FULL_WIDTH = 900.0f;
-static const Int GAME_COLUMN_PERCENT_NARROW[ GAME_COLUMNS ] = { 43, 29, 0, 3, 3, 8, 14, 0 };
-static const Real GAME_ROW_HEIGHT = 40.0f;		///< the mockup's, at 1080
-static const Real GAME_HEAD_HEIGHT = 36.0f;		///< the column heads' band over the list
+static const Real GAME_ROW_HEIGHT = 40.0f;		///< the design's, at 1080
 static const Real CELL_PAD = 10.0f;
 
 static NameKeyType buttonSortAlphaID = NAMEKEY_INVALID;
@@ -224,7 +224,13 @@ static UnicodeString roomMapName( const AsciiString &map )
 	// the list's path is GameSpy's portable one, '/' for '\' (GameSpyInfo::setGameOptions): its leaf names the map
 	const char *leaf = strrchr(map.str(), '/');
 	if (IsDirectStrikeMap(leaf ? AsciiString(leaf + 1) : map))
-		mapName = TheGameText->fetch("GUI:DirectStrikeLower");
+		mapName = ModeNameWithVersion("GUI:DirectStrikeLower", "GUI:DirectStrikeVersion");
+	else if (IsApocalypseMap(map))
+		mapName = ModeNameWithVersion("GUI:ApocalypseLower", "GUI:ApocalypseVersion");
+	else if (IsAodMap(map))
+		mapName = ModeNameWithVersion("GUI:RandomMapAod", "GUI:AodVersion");
+	else if (IsKothMap(map))
+		mapName = ModeNameWithVersion("GUI:RandomMapKoth", "GUI:KothVersion");
 	else if (md)
 		mapName = md->m_displayName;
 	else
@@ -259,7 +265,11 @@ static void gameTooltip(GameWindow *window,
 		return;
 	}
 
-	if (col == COLUMN_PING || col == COLUMN_LIGHT)
+	// the row is drawn at the board's columns, not the listbox's: the column under the pointer by those
+	const UIStyle::BoardFit fit = UIStyle::boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() );
+	const Int boardX = fit.scale > 0.0f ? REAL_TO_INT( ( x - fit.x ) / fit.scale ) : x;
+	const Int column = LobbyGameColumnAt( boardX, FALSE );
+	if (column == LOBBY_COL_PING)
 	{
 #if 0 //def DEBUG_LOGGING
 		UnicodeString s;
@@ -273,12 +283,12 @@ static void gameTooltip(GameWindow *window,
 #endif
 		return;
 	}
-	if (col == COLUMN_NUMPLAYERS)
+	if (column == LOBBY_COL_PLAYERS)
 	{
 		TheMouse->setCursorTooltip( TheGameText->fetch("TOOLTIP:NumberOfPlayers"), 10, NULL, 2.0f ); // the text and width are the only params used.  the others are the default values.
 		return;
 	}
-	if (col == COLUMN_PASSWORD)
+	if (column == LOBBY_COL_LOCK)
 	{
 		if (room->getHasPassword())
 		{
@@ -348,13 +358,77 @@ static void gameTooltip(GameWindow *window,
 static const Real LIGHT_SIZE = 16.0f;		///< a ping light or a lock in a row, at 1080
 
 static Int s_joiningGame = 0;
-enum { HEAD_GAME, HEAD_MAP, HEAD_PLAYERS, HEAD_PING, HEAD_COUNT };
-static const Int HEAD_COLUMN[ HEAD_COUNT ] = { COLUMN_NAME, COLUMN_MAP, COLUMN_NUMPLAYERS, COLUMN_LIGHT };
-static const char *const HEAD_KEY[ HEAD_COUNT ] = { "GUI:OnlineLobbyColGame", "GUI:OnlineMapLabel", "GUI:OnlineLobbyColPlayers",
-	"GUI:DiplomacyPing" };
-static DisplayString *s_gameHeads[ HEAD_COUNT ];
-static DisplayString *s_noGames = NULL;			///< "No open games on EU1. Host one."
-static DisplayString *s_joiningChip = NULL;
+
+/* The lists' words: one DisplayString a slot, kept between frames, so a word that does not change is not
+	 rendered again.  0 to 15 are the screens', 16 to 63 the picked game's, 64 to 255 the rows', 8 a row, and
+	 LOBBY_TEXT_BOX on a box's over the screen, which draws in the same frame. */
+enum { LOBBY_TEXTS = LOBBY_TEXT_BOX + 32, LOBBY_TEXT_PICKED = 16, LOBBY_TEXT_ROWS = 64, LOBBY_ROW_TEXTS = 8 };
+static DisplayString *s_lobbyText[ LOBBY_TEXTS ];
+static UnicodeString s_lobbySource[ LOBBY_TEXTS ];	///< drawFitted's words before the cut
+static Int s_lobbyWidest[ LOBBY_TEXTS ];
+
+static DisplayString *lobbyWords( Int slot, const UnicodeString &text, GameFont *font )
+{
+	slot = ( slot % LOBBY_TEXTS + LOBBY_TEXTS ) % LOBBY_TEXTS;
+	DisplayString *&s = s_lobbyText[ slot ];
+	if (s == NULL)
+		s = TheDisplayStringManager->newDisplayString();
+	if (s->getFont() != font)
+		s->setFont( font );
+	if (s->getText().compare( text ) != 0)
+	{
+		s->setText( text );
+		s_lobbySource[ slot ].clear();
+	}
+	return s;
+}
+
+void LobbyDrawWords( Int slot, const UnicodeString &text, Int px1080, Bool bold, Int x, Int middle, Color color, Bool right )
+{
+	if (text.isEmpty())
+		return;
+	DisplayString *s = lobbyWords( slot, text, UIStyle::menuFont( px1080, bold ) );
+	Int w, h;
+	s->getSize( &w, &h );
+	s->draw( right ? x - w : x, middle - h / 2, color, UIStyle::withAlpha( GameMakeColor( 0, 0, 0, 255 ), 160 ) );
+}
+
+/// words cut to a width with an ellipsis (a name never shortens otherwise), at a board point
+static void drawFitted( Int slot, const UnicodeString &text, GameFont *font, Int x, Int middle, Int widest, Color color )
+{
+	if (text.isEmpty())
+		return;
+	slot =( slot % LOBBY_TEXTS + LOBBY_TEXTS ) % LOBBY_TEXTS;
+	DisplayString *s = s_lobbyText[ slot ];
+	// measuring the cut is the dear part: done again only when the words, the width or the face change
+	if (s == NULL || s->getFont() != font || s_lobbyWidest[ slot ] != widest || s_lobbySource[ slot ].compare( text ) != 0)
+	{
+		s = lobbyWords( slot, UIStyle::fitName( text, font, max( widest, 1 ) ), font );
+		s_lobbySource[ slot ] = text;
+		s_lobbyWidest[ slot ] = widest;
+	}
+	Int w, h;
+	s->getSize( &w, &h );
+	s->draw( x, middle - h / 2, color, UIStyle::withAlpha( GameMakeColor( 0, 0, 0, 255 ), 160 ) );
+}
+
+static void drawFitted( Int slot, const UnicodeString &text, Int px1080, Bool bold, Int x, Int middle, Int widest, Color color )
+{
+	if (text.isEmpty())
+		return;
+	drawFitted( slot, text, UIStyle::menuFont( px1080, bold ), x, middle, widest, color );
+}
+
+void LobbyFreeText( void )
+{
+	for (Int i = 0; i < LOBBY_TEXTS; ++i)
+	{
+		if (s_lobbyText[ i ])
+			TheDisplayStringManager->freeDisplayString( s_lobbyText[ i ] );
+		s_lobbyText[ i ] = NULL;
+		s_lobbySource[ i ].clear();
+	}
+}
 
 void LobbySetJoiningGame( Int gameID )
 {
@@ -398,44 +472,30 @@ UnicodeString LobbyServerLabel( void )
 	return wide;
 }
 
-/// a selected row in the list's own art: EA's hilite bar, its ends at their width and its middle stretched
+/// the picked row: an EDGE wash and a lit 1 px EDGE_LIT edge round it
 static void drawSelection( GameWindow *list, Int left, Int top, Int right, Int bottom )
 {
-	const Image *leftEnd, *rightEnd, *middle;
-	if (!BitTest( list->winGetStatus(), WIN_STATUS_ENABLED ))
-	{
-		leftEnd = GadgetListBoxGetDisabledSelectedItemImageLeft( list );
-		rightEnd = GadgetListBoxGetDisabledSelectedItemImageRight( list );
-		middle = GadgetListBoxGetDisabledSelectedItemImageCenter( list );
-	}
-	else if (BitTest( list->winGetInstanceData()->getState(), WIN_STATE_HILITED ))
-	{
-		leftEnd = GadgetListBoxGetHiliteSelectedItemImageLeft( list );
-		rightEnd = GadgetListBoxGetHiliteSelectedItemImageRight( list );
-		middle = GadgetListBoxGetHiliteSelectedItemImageCenter( list );
-	}
-	else
-	{
-		leftEnd = GadgetListBoxGetEnabledSelectedItemImageLeft( list );
-		rightEnd = GadgetListBoxGetEnabledSelectedItemImageRight( list );
-		middle = GadgetListBoxGetEnabledSelectedItemImageCenter( list );
-	}
-	if (!leftEnd || !rightEnd || !middle)
-	{
-		TheDisplay->drawOpenRect( left, top, right - left, bottom - top, 1.0f, UIStyle::EDGE );
-		return;
-	}
-	const Int leftWidth = leftEnd->getImageWidth();
-	const Int rightWidth = rightEnd->getImageWidth();
-	TheWindowManager->winDrawImage( leftEnd, left, top, left + leftWidth, bottom );
-	if (right - rightWidth > left + leftWidth)
-		TheWindowManager->winDrawImage( middle, left + leftWidth, top, right - rightWidth, bottom );
-	TheWindowManager->winDrawImage( rightEnd, right - rightWidth, top, right, bottom );
+	(void)list;
+	TheDisplay->drawFillRect( left, top, right - left, bottom - top, UIStyle::withAlpha( UIStyle::EDGE, 70 ) );
+	IRegion2D edge;
+	edge.lo.x = left;
+	edge.lo.y = top;
+	edge.hi.x = right - 1;
+	edge.hi.y = bottom - 1;
+	UIStyle::litEdge( edge, UIStyle::EDGE_LIT );
 }
 
 void LobbyDrawRows( GameWindow *list, LobbyRowDraw draw, Int litRow )
 {
 	ListboxData *data = list ? (ListboxData *)list->winGetUserData() : NULL;
+	/* touch: the thin bar is a mark of where the rows stand, so a list with nothing to scroll (no games, one
+		 player) draws none; drawn before the slider, its child, so it goes the same frame */
+	if (TouchUI_enabled() && data && data->slider)
+	{
+		const Bool idle = data->totalHeight <= data->displayHeight - TOTAL_OUTLINE_HEIGHT;
+		if ((data->slider->winIsHidden() != FALSE) != idle)
+			data->slider->winHide( idle );
+	}
 	if (!data || !data->listData || !draw)
 		return;
 	Int x, y, width, height;
@@ -453,7 +513,10 @@ void LobbyDrawRows( GameWindow *list, LobbyRowDraw draw, Int litRow )
 	clip.hi.x = x + width - 1;
 	clip.hi.y = y + height - 1;
 
-	// rows where W3DListBox puts them: four pixels in, scrolled by displayPos, a pixel between two
+	/* rows where W3DListBox puts them: four pixels in, scrolled by displayPos, a pixel between two.  Only
+		 whole rows are drawn: the words, bars and fills a row draws ignore the display's clip, so a row half
+		 out of the box stood its words over the column heads above it (the slider scrolls by the pixel).  The
+		 slider's furthest stop leaves the last row a pixel over the box's foot, which still counts as whole. */
 	Int top = y + 4 - data->displayPos;
 	for (Int row = 0; row < data->endPos && top < clip.hi.y; ++row)
 	{
@@ -463,10 +526,12 @@ void LobbyDrawRows( GameWindow *list, LobbyRowDraw draw, Int litRow )
 		rect.hi.x = x + width;
 		rect.hi.y = top + data->listData[row].height + 1;
 		top = rect.hi.y;
-		if (rect.hi.y <= clip.lo.y)
+		if (rect.lo.y < clip.lo.y)
 			continue;
+		if (rect.hi.y > y + height + 1)
+			break;
 
-		Bool selected = row == litRow;
+		Bool selected = FALSE;
 		if (data->multiSelect)
 		{
 			for (Int i = 0; data->selections && i < data->listLength && data->selections[i] >= 0 && !selected; ++i)
@@ -476,8 +541,16 @@ void LobbyDrawRows( GameWindow *list, LobbyRowDraw draw, Int litRow )
 			selected = data->selectPos == row;
 
 		TheDisplay->setClipRegion( &clip );
-		if (selected)
+		// the list's states: the local player's own row gold, the picked one lit, the one under the pointer lifted
+		const MouseIO *mouse = TheMouse ? TheMouse->getMouseStatus() : NULL;
+		const Bool hovered = mouse && mouse->pos.x >= clip.lo.x && mouse->pos.x < clip.hi.x
+			&& mouse->pos.y >= max( rect.lo.y, clip.lo.y ) && mouse->pos.y < min( rect.hi.y, clip.hi.y );
+		if (row == litRow)
+			UIStyle::menuRow( rect, UIStyle::ROW_LOCAL );
+		else if (selected)
 			drawSelection( list, rect.lo.x + 1, rect.lo.y, rect.hi.x, rect.hi.y );
+		if (hovered && row != litRow)
+			UIStyle::menuRow( rect, UIStyle::ROW_HOVER );
 		draw( list, row, rect, clip );
 	}
 	TheDisplay->enableClipping( FALSE );
@@ -592,150 +665,892 @@ void LobbySetColumns( GameWindow *list, Int columns, const Int *percent )
 	list->winSetSize( width, height );
 }
 
-/// a game's row: name and map from the left, seats and the light at the right of theirs, the chip last
-static void drawGameRow( GameWindow *list, Int row, const IRegion2D &rect, const IRegion2D &clip )
+//-------------------------------------------------------------------------------------------------
+// The game lists in the menu language (MENU-REDESIGN.md package 10): every number at 1080 on the board
+//-------------------------------------------------------------------------------------------------
+namespace
 {
-	LobbyDrawCell( list, row, COLUMN_NAME, rect, clip, LOBBY_ALIGN_LEFT );
-	LobbyDrawCell( list, row, COLUMN_MAP, rect, clip, LOBBY_ALIGN_LEFT );
-	LobbyDrawCell( list, row, COLUMN_NUMPLAYERS, rect, clip, LOBBY_ALIGN_RIGHT );
-	LobbyDrawCell( list, row, COLUMN_PASSWORD, rect, clip, LOBBY_ALIGN_CENTER );
-	LobbyDrawCell( list, row, COLUMN_LIGHT, rect, clip, LOBBY_ALIGN_RIGHT );
-	LobbyDrawCell( list, row, COLUMN_PING, rect, clip, LOBBY_ALIGN_LEFT );
-
-	// Open, Full, or Joining while the join for this game is out
-	Color color = UIStyle::ACTIVE;
-	DisplayString *chip = cellText( list, row, COLUMN_STATE, &color );
-	if (s_joiningGame && s_joiningChip && (Int)(intptr_t)GadgetListBoxGetItemData( list, row ) == s_joiningGame)
+	/// README-game-lists.md "Columns": lock, GAME, MODE, MAP, PLAYERS, PING, STATE, from the list's 60
+	const Int GAME_COLUMN_EDGES[ LOBBY_COL_COUNT ][ 2 ] =
 	{
-		chip = s_joiningChip;
-		color = UIStyle::ACTIVE;
-	}
-	if (chip)
+		{ 60, 86 }, { 94, 440 }, { 452, 620 }, { 632, 850 }, { 862, 1012 }, { 1024, 1136 }, { 1160, 1286 }
+	};
+	Int bx( Int x1080 ) { return LobbyBoardX( (Real)x1080 ); }
+	Int by( Int y1080 ) { return LobbyBoardY( (Real)y1080 ); }
+	/// the board x of a screen x, for a click
+	Int boardOfX( Int x )
 	{
-		GameFont *face = UIStyle::chipFont();
-		if (chip->getFont() != face)
-			chip->setFont( face );
-		Int left, width, w, h;
-		LobbyColumnSpan( list, rect.lo.x, COLUMN_STATE, left, width );
-		chip->getSize( &w, &h );
-		// UIStyle::chip's box round the label
-		const Int chipWidth = w + 2 * UIStyle::tallPx( 8.0f );
-		const Int chipHeight = h + UIStyle::tallPx( 5.0f ) + UIStyle::tallPx( 4.0f );
-		IRegion2D inside = clip;
-		chip->setClipRegion( &inside );
-		UIStyle::chip( chip, left + width - UIStyle::tallPx( CELL_PAD ) - chipWidth,
-			rect.lo.y + ( rect.hi.y - rect.lo.y - chipHeight ) / 2, color, UIStyle::FRAME );
+		const Real scale = UIStyle::boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() ).scale;
+		return REAL_TO_INT( ( x - UIStyle::boardX( 0.0f ) ) / ( scale > 0.0f ? scale : 1.0f ) );
 	}
-
-	if (rect.hi.y <= clip.hi.y)
-		TheDisplay->drawFillRect( rect.lo.x, rect.hi.y - 1, rect.hi.x - rect.lo.x, 1, UIStyle::GRID );
+	/// words centred on a screen point
+	void drawCentredWords( Int slot, const UnicodeString &text, Int px1080, Bool bold, Int x, Int middle, Color color )
+	{
+		if (text.isEmpty())
+			return;
+		DisplayString *s = lobbyWords( slot, text, UIStyle::menuFont( px1080, bold ) );
+		Int w, h;
+		s->getSize( &w, &h );
+		s->draw( x - w / 2, middle - h / 2, color, GameMakeColor( 0, 0, 0, 160 ) );
+	}
+	/* A listed game's round trip.  -online: every route runs through the relay, so the pinger's figure means
+		 nothing (it reads 1000 for everyone); the host's own round trip to the server, as the server last
+		 reported it, is the part of the lag a game list can tell, and a host whose card the lobby has not heard
+		 is unknown. */
+	Int rowPing( GameSpyStagingRoom *game )
+	{
+		if (!OnlineIsEnabled())
+			return game->getPingAsInt();
+		GameSlot *host = game->getSlot( 0 );
+		OnlinePlayerInfo card;
+		AsciiString hostNick;
+		if (host && host->isHuman())
+			hostNick.translate( host->getName() );
+		return hostNick.isNotEmpty() && OnlineGetPlayerInfo( hostNick, card ) ? card.ping : -1;
+	}
+	const char *const HEAD_KEYS[ LOBBY_COL_COUNT ] = { NULL, "GUI:OnlineLobbyColGame", "GUI:OnlineHeadMode", "GUI:OnlineMapLabel",
+		"GUI:OnlineLobbyColPlayers", "GUI:DiplomacyPing", "GUI:DisconnectState" };
 }
 
-/// the game list: the column heads on their rule over it, its rows, or the line saying it is empty
-static void drawGameList( GameWindow *window, WinInstanceData *instData )
+Bool LobbyGameColumnSpan( Int column, Bool lan, Int &left, Int &right )
+{
+	left = right = -1;
+	if (column < 0 || column >= LOBBY_COL_COUNT || ( lan && ( column == LOBBY_COL_LOCK || column == LOBBY_COL_PING ) ))
+		return FALSE;
+	left = GAME_COLUMN_EDGES[ column ][ 0 ];
+	right = GAME_COLUMN_EDGES[ column ][ 1 ];
+	return TRUE;
+}
+
+Int LobbyGameColumnAt( Int x1080, Bool lan )
+{
+	for (Int column = 0; column < LOBBY_COL_COUNT; ++column)
+	{
+		Int left, right;
+		if (LobbyGameColumnSpan( column, lan, left, right ) && x1080 >= left && x1080 < right)
+			return column;
+	}
+	return -1;
+}
+
+LobbyGameState LobbyGameStateOf( Bool joining, Bool playing, Bool otherBuild, Bool full )
+{
+	if (joining)
+		return LOBBY_STATE_JOINING;
+	if (playing)
+		return LOBBY_STATE_PLAYING;
+	if (otherBuild)
+		return LOBBY_STATE_OTHER_BUILD;
+	return full ? LOBBY_STATE_FULL : LOBBY_STATE_OPEN;
+}
+
+Int LobbyMapMode( const AsciiString &map )
+{
+	// the online list's path is GameSpy's portable one, '/' for '\': its leaf names a Direct Strike island
+	const char *leaf = strrchr( map.str(), '/' );
+	if (IsDirectStrikeMap( leaf ? AsciiString( leaf + 1 ) : map ))
+		return HOST_MODE_DIRECT_STRIKE;
+	if (IsApocalypseMap( map ))
+		return HOST_MODE_APOCALYPSE;
+	if (IsAodMap( map ))
+		return HOST_MODE_AOD;
+	if (IsKothMap( map ))
+		return HOST_MODE_KOTH;
+	return HOST_MODE_CLASSIC;
+}
+
+UnicodeString LobbyModeName( Int mode )
+{
+	if (mode == HOST_MODE_DIRECT_STRIKE)
+		return ModeNameWithVersion( "GUI:DirectStrikeLower", "GUI:DirectStrikeVersion" );
+	if (mode == HOST_MODE_APOCALYPSE)
+		return ModeNameWithVersion( "GUI:ApocalypseLower", "GUI:ApocalypseVersion" );
+	if (mode == HOST_MODE_AOD)
+		return ModeNameWithVersion( "GUI:RandomMapAod", "GUI:AodVersion" );
+	if (mode == HOST_MODE_KOTH)
+		return ModeNameWithVersion( "GUI:RandomMapKoth", "GUI:KothVersion" );
+	if (mode == HOST_MODE_COOP)
+		return TheGameText->fetch( "GUI:LobbyModeCoop" );
+	if (mode == HOST_MODE_ONE_FLAG)
+		return TheGameText->fetch( "GUI:Captain" );
+	if (mode == HOST_MODE_NOMAD)
+		return TheGameText->fetch( "GUI:SmallMap" );
+	return TheGameText->fetch( "GUI:LobbyModeClassic" );
+}
+
+UnicodeString LobbyMapName( const AsciiString &map )
+{
+	const Int mode = LobbyMapMode( map );
+	if (mode == HOST_MODE_DIRECT_STRIKE)
+		return TheGameText->fetch( "GUI:LobbyGeneratedIsland" );
+	if (mode == HOST_MODE_APOCALYPSE)
+		return TheGameText->fetch( "GUI:LobbyGeneratedBasin" );
+	if (mode == HOST_MODE_AOD)
+		return TheGameText->fetch( "GUI:LobbyGeneratedLanes" );
+	return roomMapName( map );
+}
+
+void LobbyDrawGameRow( Int row, const LobbyGameRow &game, const IRegion2D &rect, Bool lan )
+{
+	const Int slot = LOBBY_TEXT_ROWS + ( row % ( ( LOBBY_TEXT_BOX - LOBBY_TEXT_ROWS ) / LOBBY_ROW_TEXTS ) ) * LOBBY_ROW_TEXTS;
+	const Int mid = ( rect.lo.y + rect.hi.y ) / 2;
+	const Bool dim = game.state == LOBBY_STATE_PLAYING || game.state == LOBBY_STATE_OTHER_BUILD;
+	const Color ink = dim ? UIStyle::MUTED : UIStyle::INK;
+	Int left, right;
+
+	if (!lan && game.password)
+	{
+		const Image *lock = TheMappedImageCollection->findImageByName( "Password" );
+		LobbyGameColumnSpan( LOBBY_COL_LOCK, lan, left, right );
+		const Int side = UIStyle::px( 16.0f );
+		const Int x = ( bx( left ) + bx( right ) - side ) / 2;
+		if (lock)
+			TheWindowManager->winDrawImage( lock, x, mid - side / 2, x + side, mid - side / 2 + side );
+	}
+	LobbyGameColumnSpan( LOBBY_COL_GAME, lan, left, right );
+	drawFitted( slot, game.name, UIStyle::MENU_TEXT_BODY, FALSE, bx( left ), mid, bx( right ) - bx( left ), ink );
+	LobbyGameColumnSpan( LOBBY_COL_MODE, lan, left, right );
+	drawFitted( slot + 1, LobbyModeName( game.mode ), UIStyle::MENU_TEXT_HINT, FALSE, bx( left ), mid, bx( right ) - bx( left ),
+		game.mode != HOST_MODE_CLASSIC && !dim ? UIStyle::INK : UIStyle::MUTED );
+	LobbyGameColumnSpan( LOBBY_COL_MAP, lan, left, right );
+	drawFitted( slot + 2, game.map, UIStyle::MENU_TEXT_HINT, FALSE, bx( left ), mid, bx( right ) - bx( left ), UIStyle::MUTED );
+
+	// the seats: the taken figure, the row's key figure, then "/ m" and a quiet bar
+	UnicodeString figure;
+	figure.format( u"%d", game.seated );
+	LobbyDrawWords( slot + 3, figure, UIStyle::MENU_TEXT_ROW_FIGURE, FALSE, bx( 896 ), mid, ink, TRUE );
+	figure.format( u"/ %d", game.seats );
+	LobbyDrawWords( slot + 4, figure, UIStyle::MENU_TEXT_HINT, FALSE, bx( 900 ), mid + UIStyle::px( 2.0f ), UIStyle::MUTED );
+	UIStyle::track( bx( 942 ), mid, bx( 1008 ) - bx( 942 ), max( 1, UIStyle::px( 2.0f ) ),
+		game.seats > 0 ? (Real)game.seated / game.seats : 0.0f, game.state == LOBBY_STATE_OPEN ? UIStyle::ACTIVE : UIStyle::MUTED );
+
+	if (!lan)
+	{
+		if (game.ping >= 0)
+			figure.format( u"%d", game.ping );
+		else
+			figure = UnicodeString( u"\x2013" );
+		LobbyDrawWords( slot + 5, figure, UIStyle::MENU_TEXT_BODY, FALSE, bx( 1114 ), mid, ink, TRUE );
+		if (const Image *light = UIStyle::pingImage( game.ping ))
+		{
+			const Int side = UIStyle::px( 16.0f );
+			TheWindowManager->winDrawImage( light, bx( 1129 ) - side / 2, mid - side / 2, bx( 1129 ) - side / 2 + side, mid - side / 2 + side );
+		}
+	}
+
+	const char *stateKey = "GUI:Open";
+	Color stateColor = UIStyle::ACTIVE;
+	Bool bold = TRUE;
+	switch (game.state)
+	{
+		case LOBBY_STATE_FULL:				stateKey = "GUI:OnlineLobbyFull"; stateColor = UIStyle::MUTED; bold = FALSE; break;
+		case LOBBY_STATE_PLAYING:			stateKey = "GUI:OnlineLobbyPlaying"; stateColor = UIStyle::MUTED; bold = FALSE; break;
+		case LOBBY_STATE_JOINING:			stateKey = "GUI:OnlineLobbyJoining"; stateColor = UIStyle::EDGE_LIT; break;
+		case LOBBY_STATE_OTHER_BUILD:	stateKey = "GUI:LobbyOtherBuild"; stateColor = UIStyle::MUTED; bold = FALSE; break;
+		default: break;
+	}
+	LobbyGameColumnSpan( LOBBY_COL_STATE, lan, left, right );
+	drawFitted( slot + 6, TheGameText->fetch( stateKey ), UIStyle::MENU_TEXT_HINT, bold, bx( left ), mid, bx( right ) - bx( left ), stateColor );
+}
+
+void LobbyDrawSection( const UnicodeString &words, const UnicodeString &count, Int left, Int top, Int right, Int slot )
+{
+	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL + 2, TRUE );
+	const Int middle = by( top + 13 );
+	UIStyle::drawTracked( UIStyle::capitals( words ), font, bx( left ), middle - font->height / 2, UIStyle::ACTIVE,
+		UIStyle::MENU_LABEL_TRACKING );
+	LobbyDrawWords( slot, count, UIStyle::MENU_TEXT_BODY, FALSE, bx( right ), middle, UIStyle::MUTED, TRUE );
+}
+
+void LobbyDrawGameHead( Int top1080, Bool lan, const UnicodeString &count, Int sortedColumn )
+{
+	LobbyDrawSection( TheGameText->fetch( "GUI:Games" ), count, UIStyle::ONLINE_LEFT, top1080, 1310, 0 );
+	const Int middle = by( top1080 + 46 );
+	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+	for (Int column = LOBBY_COL_GAME; column < LOBBY_COL_COUNT; ++column)
+	{
+		Int left, right;
+		if (!LobbyGameColumnSpan( column, lan, left, right ))
+			continue;
+		DisplayString *words = lobbyWords( column, UIStyle::capitals( TheGameText->fetch( HEAD_KEYS[ column ] ) ), font );
+		Int x = bx( left );
+		// the ping's figure ends at the light: its word stands right over it
+		if (column == LOBBY_COL_PING)
+			x = bx( right ) - UIStyle::trackedWidth( words->getText(), font, UIStyle::MENU_LABEL_TRACKING );
+		UIStyle::columnHeadAt( words, x, middle, UIStyle::MUTED, column == sortedColumn );
+	}
+	UIStyle::litLine( bx( UIStyle::ONLINE_LEFT ), by( top1080 + 61 ), bx( 1286 ) - bx( UIStyle::ONLINE_LEFT ), 1, UIStyle::FRAME );
+}
+
+void LobbyDrawGameFoot( GameWindow *list, Bool lockShown, const UnicodeString &empty )
+{
+	if (list == NULL)
+		return;
+	Int x, y, width, height;
+	list->winGetScreenPosition( &x, &y );
+	list->winGetSize( &width, &height );
+	if (GadgetListBoxGetNumEntries( list ) == 0 && !empty.isEmpty())
+		drawCentredWords( 8, empty, UIStyle::MENU_TEXT_BODY, FALSE, x + width / 2, y + UIStyle::px( 40.0f ), UIStyle::MUTED );
+	if (lockShown)
+	{
+		const Int middle = y + height + UIStyle::px( 14.0f );
+		const Int side = UIStyle::px( 16.0f );
+		if (const Image *lock = TheMappedImageCollection->findImageByName( "Password" ))
+			TheWindowManager->winDrawImage( lock, bx( 65 ), middle - side / 2, bx( 65 ) + side, middle - side / 2 + side );
+		LobbyDrawWords( 9, TheGameText->fetch( "GUI:LobbyPassword" ), UIStyle::MENU_TEXT_HINT, FALSE, bx( 90 ), middle, UIStyle::MUTED );
+	}
+}
+
+Int LobbySortedColumn( void )
+{
+	return theGameSortType == GAMESORT_PING_ASCENDING || theGameSortType == GAMESORT_PING_DESCENDING ? LOBBY_COL_PING : LOBBY_COL_GAME;
+}
+
+Bool LobbySortByColumn( Int column )
+{
+	if (column == LOBBY_COL_GAME)
+		setSortMode( theGameSortType == GAMESORT_ALPHA_ASCENDING ? GAMESORT_ALPHA_DESCENDING : GAMESORT_ALPHA_ASCENDING );
+	else if (column == LOBBY_COL_PING)
+		setSortMode( theGameSortType == GAMESORT_PING_ASCENDING ? GAMESORT_PING_DESCENDING : GAMESORT_PING_ASCENDING );
+	else
+		return FALSE;
+	return TRUE;
+}
+
+/// the map's preview fitted in its box keeping its shape, edged; a mode game's mode in words on dark glass
+static void drawPicture( const LobbyPicked &game, const IRegion2D &box )
+{
+	TheDisplay->drawFillRect( box.lo.x, box.lo.y, box.hi.x - box.lo.x, box.hi.y - box.lo.y, GameMakeColor( 0, 0, 0, 150 ) );
+	const Int w = box.hi.x - box.lo.x, h = box.hi.y - box.lo.y;
+	if (game.preview && game.preview->getImageWidth() > 0 && game.preview->getImageHeight() > 0)
+	{
+		const Real iw = (Real)game.preview->getImageWidth(), ih = (Real)game.preview->getImageHeight();
+		const Real fit = min( w / iw, h / ih );
+		const Int dw = REAL_TO_INT( iw * fit ), dh = REAL_TO_INT( ih * fit );
+		const Int x = box.lo.x + ( w - dw ) / 2, y = box.lo.y + ( h - dh ) / 2;
+		TheWindowManager->winDrawImage( game.preview, x, y, x + dw, y + dh );
+	}
+	else
+		drawCentredWords( LOBBY_TEXT_PICKED, LobbyModeName( game.mode ), UIStyle::MENU_TEXT_BODY, TRUE, box.lo.x + w / 2,
+			box.lo.y + h / 2, UIStyle::MUTED );
+	TheDisplay->drawOpenRect( box.lo.x, box.lo.y, w, h, 1.0f, UIStyle::FRAME );
+}
+
+void LobbyDrawPicked( const LobbyPicked &game, Int left, Int top, Int right, Int bottom, Bool lan )
+{
+	UnicodeString count;
+	count.format( u"%d / %d", game.seated, game.seats );
+	LobbyDrawSection( TheGameText->fetch( "GUI:LobbyPickedGame" ), count, left, top, right, 10 );
+	Int slot = LOBBY_TEXT_PICKED + 1;
+
+	Int wordsLeft, nameY, seatsTop;
+	if (lan)
+	{
+		drawPicture( game, LobbyBoardRect( left + 6, top + 38, right - 6, top + 302 ) );
+		wordsLeft = left;
+		nameY = top + 327;
+		seatsTop = top + 404;
+	}
+	else
+	{
+		drawPicture( game, LobbyBoardRect( left, top + 38, left + 220, top + 151 ) );
+		wordsLeft = left + 236;
+		nameY = top + 54;
+		seatsTop = top + 162;
+	}
+	const Int wordsWidth = bx( right ) - bx( wordsLeft );
+	drawFitted( slot++, game.name, UIStyle::MENU_TEXT_ROW_FIGURE, FALSE, bx( wordsLeft ), by( nameY ), wordsWidth, UIStyle::INK );
+	drawFitted( slot++, game.map, UIStyle::MENU_TEXT_BODY, FALSE, bx( wordsLeft ), by( nameY + 28 ), wordsWidth, UIStyle::INK );
+	drawFitted( slot++, game.line, UIStyle::MENU_TEXT_HINT, FALSE, bx( wordsLeft ), by( nameY + 52 ), wordsWidth, UIStyle::MUTED );
+	if (game.password && !lan)
+	{
+		const Int side = UIStyle::px( 16.0f );
+		const Int middle = by( nameY + 80 );
+		if (const Image *lock = TheMappedImageCollection->findImageByName( "Password" ))
+			TheWindowManager->winDrawImage( lock, bx( wordsLeft ), middle - side / 2, bx( wordsLeft ) + side, middle - side / 2 + side );
+		LobbyDrawWords( slot, TheGameText->fetch( "GUI:LobbyPassword" ), UIStyle::MENU_TEXT_HINT, FALSE, bx( wordsLeft + 24 ),
+			middle, UIStyle::MUTED );
+	}
+	++slot;
+
+	// the seats down to bottom, 28 a row or tighter to fit, and the line under them
+	const Int lineHeight = 26;
+	const Int room = max( 0, bottom - seatsTop - lineHeight );
+	Int shown = min( game.seatCount, room / 18 );
+	const Int pitch = shown > 0 ? min( 28, room / shown ) : 28;
+	for (Int i = 0; i < shown; ++i)
+	{
+		const LobbySeat &seat = game.seat[ i ];
+		const Int top1080 = seatsTop + i * pitch;
+		const IRegion2D r = LobbyBoardRect( left, top1080, right, top1080 + pitch );
+		const Int middle = ( r.lo.y + r.hi.y ) / 2;
+		if (i % 2)
+			TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, GameMakeColor( 255, 255, 255, 7 ) );
+		const Int bar = UIStyle::px( pitch - 8.0f );
+		TheDisplay->drawFillRect( bx( left + 4 ), middle - bar / 2, max( 2, UIStyle::px( 3.0f ) ), bar,
+			seat.known ? seat.color : UIStyle::MUTED );
+		if (seat.portrait)
+		{
+			const Int side = UIStyle::px( 22.0f );
+			UIStyle::coverImage( seat.portrait, bx( left + 14 ), middle - side / 2, side, side );
+		}
+		// the platform's mark before the name, as tall as its letters; the name gives way to it
+		const Int mark = UIStyle::drawPlatform( seat.platform, bx( left + 52 ), middle, UIStyle::px( 18.0f ), UIStyle::INK );
+		drawFitted( slot++, seat.name, UIStyle::MENU_TEXT_BODY, FALSE, bx( left + 52 ) + mark, middle, bx( left + 250 ) - bx( left + 52 ) - mark,
+			seat.known ? UIStyle::readable( seat.color ) : UIStyle::INK );
+		drawFitted( slot++, seat.army, UIStyle::MENU_TEXT_HINT, FALSE, bx( left + 258 ), middle, bx( right - 70 ) - bx( left + 258 ),
+			UIStyle::MUTED );
+		LobbyDrawWords( slot++, seat.record, UIStyle::MENU_TEXT_HINT, FALSE, bx( right - 8 ), middle, UIStyle::INK, TRUE );
+	}
+	const Int lineMiddle = by( seatsTop + shown * pitch + lineHeight / 2 );
+	const Int open = game.seats - game.seated;
+	if (open > 0)
+	{
+		UnicodeString words;
+		words.format( TheGameText->fetch( "GUI:LobbyOpenSeats" ), open );
+		LobbyDrawWords( LOBBY_TEXT_PICKED + 46, words, UIStyle::MENU_TEXT_HINT, FALSE, bx( left + 52 ), lineMiddle, UIStyle::ACTIVE );
+	}
+	if (!lan)
+	{
+		// the records' legend, for a figure nobody reads unaided
+		GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+		const UnicodeString legend = UIStyle::capitals( TheGameText->fetch( "GUI:LobbyWinsLosses" ) );
+		UIStyle::drawTracked( legend, font, bx( right - 8 ) - UIStyle::trackedWidth( legend, font, UIStyle::MENU_LABEL_TRACKING ),
+			lineMiddle - font->height / 2, UIStyle::MUTED, UIStyle::MENU_LABEL_TRACKING );
+	}
+}
+
+void LobbyPlaceOnBoard( GameWindow *window, Int left, Int top, Int right, Int bottom )
+{
+	LobbyPlaceOnScreen( window, LobbyBoardRect( left, top, right, bottom ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+// touch: a lobby page's board spread over the safe area
+//-------------------------------------------------------------------------------------------------
+static Bool s_boardSpread = FALSE;
+
+void LobbySpreadBoard( Bool on )
+{
+	s_boardSpread = on;
+}
+
+Bool LobbyBoardSpread( void )
+{
+	return s_boardSpread && TouchUI_enabled();
+}
+
+Int LobbyBoardX( Real x1080 )
+{
+	if (!LobbyBoardSpread())
+		return UIStyle::boardX( x1080 );
+	const IRegion2D s = TouchBox::safe();
+	return LobbySpreadOn( x1080, UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_RIGHT, s.lo.x, s.hi.x );
+}
+
+Int LobbyBoardY( Real y1080 )
+{
+	if (!LobbyBoardSpread())
+		return UIStyle::boardY( y1080 );
+	const IRegion2D s = TouchBox::safe();
+	return LobbySpreadOn( y1080, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_BOTTOM, s.lo.y, s.hi.y );
+}
+
+IRegion2D LobbyBoardRect( Int left, Int top, Int right, Int bottom )
+{
+	if (!LobbyBoardSpread())
+		return UIStyle::boardRect( left, top, right, bottom );
+	return MenuBox::region( LobbyBoardX( (Real)left ), LobbyBoardY( (Real)top ), LobbyBoardX( (Real)right ), LobbyBoardY( (Real)bottom ) );
+}
+
+/// a window from where the loader fitted it on the board to the spread, then, under a plain window, its children
+/// (a gadget's own parts follow its size); oldX, oldY its parent's screen corner before the move
+static void spreadWindow( GameWindow *window, Int oldX, Int oldY, const UIStyle::BoardFit &fit )
 {
 	Int x, y, width, height;
-	window->winGetScreenPosition( &x, &y );
+	window->winGetPosition( &x, &y );
 	window->winGetSize( &width, &height );
-	const Int band = UIStyle::tallPx( GAME_HEAD_HEIGHT );
-	const Int pad = UIStyle::tallPx( CELL_PAD );
-	for (Int head = 0; head < HEAD_COUNT; ++head)
-	{
-		Int left, columnWidth, w, h;
-		LobbyColumnSpan( window, x, HEAD_COLUMN[ head ], left, columnWidth );
-		if (columnWidth <= 0 || s_gameHeads[ head ] == NULL)
-			continue;
-		s_gameHeads[ head ]->getSize( &w, &h );
-		Int at = left + pad;
-		if (head == HEAD_PLAYERS)
-			at = left + columnWidth - pad - w;
-		else if (head == HEAD_PING)		// from where the light starts
-			at = left + columnWidth - min( UIStyle::tallPx( LIGHT_SIZE ), UIStyle::tallPx( GAME_ROW_HEIGHT ) );
-		s_gameHeads[ head ]->draw( at, y - band + ( band - h ) / 2, UIStyle::INK, UIStyle::SHADOW );
-	}
-	Int last, lastWidth;
-	LobbyColumnSpan( window, x, GAME_COLUMNS - 1, last, lastWidth );
-	TheDisplay->drawFillRect( x, y - 1, last + lastWidth - x, 1, UIStyle::FRAME );
-
-	if (GadgetListBoxGetNumEntries( window ) > 0)
-	{
-		LobbyDrawRows( window, drawGameRow );
+	x += oldX;
+	y += oldY;
+	const Real scale = fit.scale > 0.0f ? fit.scale : 1.0f;
+	LobbyPlaceOnScreen( window, MenuBox::region( LobbyBoardX( ( x - fit.x ) / scale ), LobbyBoardY( ( y - fit.y ) / scale ),
+		LobbyBoardX( ( x + width - fit.x ) / scale ), LobbyBoardY( ( y + height - fit.y ) / scale ) ) );
+	if (!BitTest( window->winGetStyle(), GWS_USER_WINDOW ))
 		return;
-	}
-	if (s_noGames && OnlineIsEnabled())
+	for (GameWindow *child = window->winGetChild(); child; child = child->winGetNext())
+		spreadWindow( child, x, y, fit );
+}
+
+void LobbySpreadWindows( GameWindow *panel )
+{
+	if (panel == NULL || !LobbyBoardSpread())
+		return;
+	const IRegion2D now = MenuBox::windowRect( panel );
+	const IRegion2D spread = LobbyBoardRect( UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_RIGHT,
+		UIStyle::MENU_PANEL_BOTTOM );
+	if (now.lo.x == spread.lo.x && now.lo.y == spread.lo.y && now.hi.x == spread.hi.x && now.hi.y == spread.hi.y)
+		return;
+	Int x = 0, y = 0;
+	if (GameWindow *above = panel->winGetParent())
+		above->winGetScreenPosition( &x, &y );
+	spreadWindow( panel, x, y, UIStyle::boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() ) );
+}
+
+void LobbyPlaceOnScreen( GameWindow *window, const IRegion2D &r )
+{
+	if (window == NULL)
+		return;
+	Int x = 0, y = 0;
+	if (GameWindow *above = window->winGetParent())
+		above->winGetScreenPosition( &x, &y );
+	window->winSetPosition( r.lo.x - x, r.lo.y - y );
+	const Int width = r.hi.x - r.lo.x, height = r.hi.y - r.lo.y;
+	window->winSetSize( width, height );
+	// a combo's parts keep their own sizes: the field takes the width less the caret block, a square
+	if (BitTest( window->winGetStyle(), GWS_COMBO_BOX ))
 	{
-		Int w, h;
-		s_noGames->getSize( &w, &h );
-		s_noGames->draw( x + ( width - w ) / 2, y + ( height - h ) / 2, UIStyle::MUTED, UIStyle::SHADOW );
+		if (GameWindow *button = GadgetComboBoxGetDropDownButton( window ))
+		{
+			button->winSetSize( height, height );
+			button->winSetPosition( width - height, 0 );
+		}
+		if (GameWindow *edit = GadgetComboBoxGetEditBox( window ))
+		{
+			edit->winSetSize( width - height, height );
+			edit->winSetPosition( 0, 0 );
+		}
+		if (GameWindow *list = GadgetComboBoxGetListBox( window ))
+		{
+			Int listWidth, listHeight;
+			list->winGetSize( &listWidth, &listHeight );
+			list->winSetSize( width, listHeight );
+		}
 	}
 }
 
-/* The list under its column heads.  The layout puts it right under its box's heading, so it moves down by
-	 the heads' band, counted from the box's top: a second call, or a layout that already leaves the band,
-	 lands where it is. */
+void LobbyDrawBoxHead( const IRegion2D &box, const UnicodeString &title, const UnicodeString &question, const UnicodeString &hint )
+{
+	if (TouchUI_enabled())
+	{
+		// touch: TouchBox's shell (24 dp title in its 64 dp head, the lit rule under it, the foot rule over
+		// its 96 dp key band); the question at 16 dp after the title, cut to the box; the hint in the foot
+		DisplayString *words = lobbyWords( LOBBY_TEXT_BOX, UIStyle::capitals( title ), TouchUI_font( TOUCH_TEXT_TITLE_DP, TRUE ) );
+		TouchBox::shell( box, words, FALSE, TRUE );
+		Int w, h;
+		words->getSize( &w, &h );
+		const Int x = box.lo.x + TouchBox::pad() + w + TouchBox::dp( 16.0f );
+		drawFitted( LOBBY_TEXT_BOX + 1, question, TouchBox::body(), x, box.lo.y + TouchBox::head() / 2,
+			box.hi.x - TouchBox::pad() - x, UIStyle::INK );
+		drawFitted( LOBBY_TEXT_BOX + 2, hint, TouchBox::body(), box.lo.x + TouchBox::pad(), box.hi.y - TouchBox::foot() / 2,
+			box.hi.x - box.lo.x - 2 * TouchBox::pad(), UIStyle::MUTED );
+		return;
+	}
+	DisplayString *words = lobbyWords( LOBBY_TEXT_BOX, UIStyle::capitals( title ), UIStyle::menuFont( UIStyle::MENU_TEXT_BOX_TITLE, TRUE ) );
+	UIStyle::boxShell( box, words, FALSE );
+	Int w, h;
+	words->getSize( &w, &h );
+	LobbyDrawWords( LOBBY_TEXT_BOX + 1, question, UIStyle::MENU_TEXT_BODY, FALSE, box.lo.x + UIStyle::px( UIStyle::BOX_PAD ) + w
+		+ UIStyle::px( 18.0f ), box.lo.y + UIStyle::px( 46.0f ), UIStyle::INK );
+	UIStyle::boxFootRule( box );
+	LobbyDrawWords( LOBBY_TEXT_BOX + 2, hint, UIStyle::MENU_TEXT_HINT, FALSE, box.lo.x + UIStyle::px( UIStyle::BOX_PAD ),
+		box.hi.y - UIStyle::px( 44.0f ), UIStyle::MUTED );
+}
+
+void LobbyDrawSheet( const TouchBox::Sheet &s, const UnicodeString &title, const UnicodeString &question, Bool backDown )
+{
+	// the title is fitted again only when its words or the bar's room change
+	GameFont *font = TouchUI_font( TOUCH_TEXT_TITLE_DP, TRUE );
+	const UnicodeString caps = UIStyle::capitals( title );
+	const Int widest = s.title.hi.x - s.title.lo.x;
+	if (s_lobbyText[ LOBBY_TEXT_BOX ] == NULL || s_lobbyWidest[ LOBBY_TEXT_BOX ] != widest
+		|| s_lobbySource[ LOBBY_TEXT_BOX ].compare( caps ) != 0)
+	{
+		lobbyWords( LOBBY_TEXT_BOX, UIStyle::fitText( caps, font, widest ), font );
+		s_lobbySource[ LOBBY_TEXT_BOX ] = caps;
+		s_lobbyWidest[ LOBBY_TEXT_BOX ] = widest;
+	}
+	TouchBox::drawSheet( s, s_lobbyText[ LOBBY_TEXT_BOX ], backDown ? UIStyle::KEY_PRESSED : UIStyle::KEY_NORMAL, FALSE );
+	drawFitted( LOBBY_TEXT_BOX + 1, question, TouchBox::body(), s.body.lo.x, s.body.lo.y + TouchBox::line() / 2,
+		s.body.hi.x - s.body.lo.x, UIStyle::MUTED );
+}
+
+Bool LobbySheetBack( const TouchBox::Sheet &s, UnsignedInt msg, UnsignedIntPtr mData1, Bool &down )
+{
+	const Bool on = TouchBox::holds( s.back, (Int)LOLONGTOSHORT( mData1 ), (Int)HILONGTOSHORT( mData1 ) );
+	if (msg == GWM_LEFT_DOWN)
+		down = on;
+	else if (msg == GWM_LEFT_UP)
+	{
+		const Bool pressed = down && on;
+		down = FALSE;
+		return pressed;
+	}
+	return FALSE;
+}
+
+IRegion2D LobbySheetRow( const TouchBox::Sheet &s, Real topDp, Real heightDp, Real widestDp )
+{
+	const Int top = s.body.lo.y + TouchBox::dp( topDp );
+	const Int right = min( s.body.hi.x, s.body.lo.x + TouchBox::dp( widestDp ) );
+	return MenuBox::region( s.body.lo.x, top, right, top + TouchBox::dp( heightDp ) );
+}
+
+void LobbyDrawBoxLabel( const UnicodeString &words, Int x, Int middle )
+{
+	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+	UIStyle::drawTracked( UIStyle::capitals( words ), font, x, middle - font->height / 2, UIStyle::INK, UIStyle::MENU_LABEL_TRACKING );
+}
+
+void LobbyMenuKey( GameWindow *key, Bool primary )
+{
+	if (key == NULL)
+		return;
+	UIStyle::setMenuKey( key, primary );
+	const UnicodeString words = UIStyle::capitals( key->winGetText() );
+	if (words.compare( key->winGetText() ) != 0)
+		GadgetButtonSetText( key, words );
+}
+
+void LobbyMenuEntry( GameWindow *entry, Int px1080, Color text )
+{
+	if (entry == NULL)
+		return;
+	entry->winClearStatus( WIN_STATUS_IMAGE );
+	entry->winSetDrawFunc( TheWindowManager->getTextEntryDrawFunc() );
+	const Color well = GameMakeColor( 0, 0, 0, 140 );
+	GadgetTextEntrySetEnabledColor( entry, well );
+	GadgetTextEntrySetEnabledBorderColor( entry, UIStyle::FRAME );
+	GadgetTextEntrySetHiliteColor( entry, well );
+	GadgetTextEntrySetHiliteBorderColor( entry, UIStyle::EDGE_LIT );
+	GadgetTextEntrySetDisabledColor( entry, GameMakeColor( 0, 0, 0, 100 ) );
+	GadgetTextEntrySetDisabledBorderColor( entry, UIStyle::withAlpha( UIStyle::FRAME, 140 ) );
+	GadgetTextEntrySetFont( entry, UIStyle::menuFont( px1080 ) );
+	GadgetTextEntrySetTextColor( entry, text );
+}
+
+void LobbyMenuChat( GameWindow *list, Int px1080 )
+{
+	if (list == NULL)
+		return;
+	const Color lift = GameMakeColor( 255, 255, 255, 6 );
+	const Color none = GameMakeColor( 0, 0, 0, 0 );
+	GadgetListBoxSetColors( list,
+		lift, none, lift, none,
+		lift, none, lift, none,
+		lift, none, lift, none );
+	list->winClearStatus( WIN_STATUS_IMAGE );
+	list->winSetDrawFunc( TheWindowManager->getListBoxDrawFunc() );
+	GadgetListBoxSetFont( list, UIStyle::menuFont( px1080 ) );
+}
+
+/* The chat logs that draw badges, each with the draw it had before (LobbyMenuChat's W3D listbox draw).
+	 A window freed and another made at its address takes the slot over when it is set up. */
+enum { CHAT_BADGE_LISTS = 8 };
+static GameWindow *s_badgeList[ CHAT_BADGE_LISTS ];
+static GameWinDrawFunc s_badgeListDraw[ CHAT_BADGE_LISTS ];
+static Int s_badgeListNext = 0;
+
+/// the badges' square in a chat line: a row's words high at most, 18 at 1080.  GameSpyInfo::addChat sizes
+/// the line's room by the same rule
+static Int chatBadgeSize( GameFont *font )
+{
+	return font ? min( UIStyle::tallPx( 18.0f ), font->height ) : 0;
+}
+
+/// TRUE when text holds words from at
+static Bool chatTextAt( const UnicodeString &text, Int at, const UnicodeString &words )
+{
+	const Int length = words.getLength();
+	if (length == 0 || at + length > text.getLength())
+		return FALSE;
+	for (Int i = 0; i < length; ++i)
+	{
+		if (text.getCharAt( at + i ) != words.getCharAt( i ))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/** Who said a chat line, start being its first character past the badges' room.  addChat writes "[Nick] words",
+	 or "Nick words" for an emote, and keeps the sender's profile ID as the row's data: the player of that ID
+	 when the line starts with his nick, else the nick read off the line itself (a player who has left the
+	 room since, or a staging room's), up to the first "] " (a clan tag's brackets stay in the nick) or, for
+	 an emote, the first space. */
+static AsciiString chatLineNick( GameWindow *list, Int row, const UnicodeString &text, Int start )
+{
+	const Int length = text.getLength();
+	const Bool bracket = start < length && text.getCharAt( start ) == (WideChar)'[';
+	const Int id = (Int)(intptr_t)GadgetListBoxGetItemData( list, row );
+	PlayerInfoMap *players = TheGameSpyInfo && id > 0 ? TheGameSpyInfo->getPlayerInfoMap() : NULL;
+	if (players)
+	{
+		for (PlayerInfoMap::iterator it = players->begin(); it != players->end(); ++it)
+		{
+			if (it->second.m_profileID != id)
+				continue;
+			UnicodeString name;
+			name.translate( it->second.m_name );
+			UnicodeString said;
+			if (bracket)
+				said.format( u"[%ls]", name.str() );
+			else
+				said = name;
+			if (chatTextAt( text, start, said ))
+				return it->second.m_name;
+			break;
+		}
+	}
+
+	UnicodeString nick;
+	if (bracket)
+	{
+		Int end = start + 1;
+		while (end + 1 < length && !( text.getCharAt( end ) == (WideChar)']' && text.getCharAt( end + 1 ) == (WideChar)' ' ))
+			++end;
+		if (end + 1 < length)
+		{
+			for (Int i = start + 1; i < end; ++i)
+				nick.concat( text.getCharAt( i ) );
+		}
+	}
+	if (nick.isEmpty())
+	{
+		for (Int i = start; i < length && text.getCharAt( i ) != (WideChar)' '; ++i)
+			nick.concat( text.getCharAt( i ) );
+	}
+	AsciiString ascii;
+	ascii.translate( nick );
+	return ascii;
+}
+
+/* The list's own draw, then the badges.  Rows where W3DListBox's drawListBoxText puts them: four pixels under
+	 the box's top (under the title's line when the list has a title), scrolled by displayPos, a pixel between
+	 two rows, the words TEXT_X_OFFSET in from the left edge, the box's inside as the clip.  A line has badges
+	 only when it starts with a space, the room addChat left; they are drawn only when they fit that room (a
+	 sender whose card gained a badge after his line keeps it plain).
+	 That room is whole spaces, so it ends up to a space wider than the icons and their gap.  A badge line's
+	 words are therefore kept from the list's draw (its cell passes for an empty image) and drawn here, moved
+	 left by what the spaces overshot, so every line's words start the same gap after its last icon.  A line
+	 that wraps moves at most to the box's edge and its icons take the rest of the overshoot. */
+static void drawChatBadges( GameWindow *list, WinInstanceData *instData )
+{
+	GameWinDrawFunc own = NULL;
+	for (Int each = 0; each < CHAT_BADGE_LISTS; ++each)
+	{
+		if (s_badgeList[ each ] == list)
+			own = s_badgeListDraw[ each ];
+	}
+	if (own == NULL)
+		own = TheWindowManager->getListBoxDrawFunc();
+
+	ListboxData *data = list ? (ListboxData *)list->winGetUserData() : NULL;
+	GameFont *font = list ? list->winGetFont() : NULL;
+	const Int size = chatBadgeSize( font );
+	if (!data || !data->listData || size <= 0)
+	{
+		if (own)
+			own( list, instData );
+		return;
+	}
+
+	Int x, y, width, height;
+	list->winGetScreenPosition( &x, &y );
+	list->winGetSize( &width, &height );
+	DisplayString *title = instData ? instData->getTextDisplayString() : NULL;
+	if (title && title->getTextLength())
+	{
+		const Int titleHeight = TheWindowManager->winFontHeight( instData->getFont() ) + 1;
+		y += titleHeight;
+		height -= titleHeight;
+	}
+	if (data->slider && !data->slider->winIsHidden())
+	{
+		Int sliderWidth, sliderHeight;
+		data->slider->winGetSize( &sliderWidth, &sliderHeight );
+		width -= sliderWidth + 3;
+	}
+	y += 4;
+	height -= 4;
+	IRegion2D clip;
+	clip.lo.x = x + 1;
+	clip.lo.y = y - 3;
+	clip.hi.x = x + width - 1;
+	clip.hi.y = y + height - 1;
+
+	enum { MOST_ROWS = 64 };
+	struct BadgeRow
+	{
+		ListEntryCell *cell;
+		DisplayString *words;
+		AsciiString nick;
+		Int top, bottom, icons, shift;
+	};
+	BadgeRow rows[ MOST_ROWS ];
+	Int count = 0;
+	// addChat's gap after the icons
+	const Int gap = max( 2, size / 3 );
+	Int drawY = y - data->displayPos;
+	for (Int row = 0; row < data->endPos && count < MOST_ROWS; ++row)
+	{
+		if (row > 0 && data->listData[ row - 1 ].listHeight > data->displayPos + data->displayHeight)
+			break;
+		const Int lineHeight = data->listData[ row ].height + 1;
+		const Int top = drawY;
+		drawY += lineHeight;
+		if (data->listData[ row ].listHeight < data->displayPos || !data->listData[ row ].cell)
+			continue;
+		ListEntryCell &cell = data->listData[ row ].cell[ 0 ];
+		if (cell.cellType != LISTBOX_TEXT || cell.data == NULL)
+			continue;
+		DisplayString *words = (DisplayString *)cell.data;
+		const UnicodeString text = words->getText();
+		Int spaces = 0;
+		while (spaces < text.getLength() && text.getCharAt( spaces ) == (WideChar)' ')
+			++spaces;
+		if (spaces == 0 || spaces == text.getLength())
+			continue;
+		if (words->getFont() != font)
+			words->setFont( font );
+		const AsciiString nick = chatLineNick( list, row, text, spaces );
+		const Int badges = UIStyle::badgesWidth( nick, size );
+		const Int over = words->getWidth( spaces ) - badges - gap;
+		if (badges <= 0 || over < 0)
+			continue;
+		Int wide, high;
+		words->getSize( &wide, &high );
+		const Int shift = high > font->height * 3 / 2 ? min( over, TEXT_X_OFFSET - 1 ) : over;
+		BadgeRow &each = rows[ count++ ];
+		each.cell = &cell;
+		each.words = words;
+		each.nick = nick;
+		each.top = top;
+		each.bottom = top + data->listData[ row ].height;
+		each.icons = x + TEXT_X_OFFSET + over - shift;
+		each.shift = shift;
+		cell.cellType = LISTBOX_IMAGE;
+		cell.data = NULL;
+	}
+
+	if (own)
+		own( list, instData );
+
+	for (Int each = 0; each < count; ++each)
+	{
+		BadgeRow &line = rows[ each ];
+		line.cell->cellType = LISTBOX_TEXT;
+		line.cell->data = line.words;
+		IRegion2D lineClip = clip;
+		lineClip.lo.y = max( clip.lo.y, line.top );
+		lineClip.hi.y = min( clip.hi.y, line.bottom );
+		line.words->setClipRegion( &lineClip );
+		line.words->draw( x + TEXT_X_OFFSET - line.shift, line.top, line.cell->color, GameMakeColor( 0, 0, 0, 255 ) );
+		TheDisplay->setClipRegion( &clip );
+		UIStyle::drawBadges( line.nick, line.icons, line.top + font->height / 2, size );
+	}
+	TheDisplay->enableClipping( FALSE );
+}
+
+char LobbySlotPlatform( const GameSlot *slot )
+{
+	if (slot == NULL || !slot->isHuman())
+		return 0;
+	if (TheLAN != NULL)
+		return TheLAN->getPlatform( slot->getIP() );
+	AsciiString nick;
+	nick.translate( slot->getName() );
+	return OnlinePlatformOf( nick );
+}
+
+void LobbyChatBadges( GameWindow *list )
+{
+	if (list == NULL)
+		return;
+	GameWinDrawFunc own = list->winGetDrawFunc();
+	if (own == drawChatBadges)
+		return;
+	Int slot = -1;
+	for (Int each = 0; each < CHAT_BADGE_LISTS && slot < 0; ++each)
+	{
+		if (s_badgeList[ each ] == list)
+			slot = each;
+	}
+	if (slot < 0)
+	{
+		slot = s_badgeListNext;
+		s_badgeListNext = ( s_badgeListNext + 1 ) % CHAT_BADGE_LISTS;
+	}
+	s_badgeList[ slot ] = list;
+	s_badgeListDraw[ slot ] = own;
+	list->winSetDrawFunc( drawChatBadges );
+}
+
+/// an online row: the staging room behind it as LobbyDrawGameRow wants it
+static void drawGameRow( GameWindow *list, Int row, const IRegion2D &rect, const IRegion2D &clip )
+{
+	(void)clip;
+	const Int id = (Int)(intptr_t)GadgetListBoxGetItemData( list, row );
+	GameSpyStagingRoom *room = TheGameSpyInfo->findStagingRoomByID( id );
+	if (room == NULL)
+		return;
+	LobbyGameRow game;
+	game.name = room->getGameName();
+	game.map = LobbyMapName( room->getMap() );
+	game.mode = LobbyMapMode( room->getMap() );
+	game.seated = room->getReportedNumPlayers();
+	game.seats = room->getReportedMaxPlayers();
+	game.ping = rowPing( room );
+	game.password = room->getHasPassword();
+	game.state = LobbyGameStateOf( s_joiningGame && id == s_joiningGame, room->isGameInProgress(),
+		room->getExeCRC() != TheGlobalData->m_exeCRC || room->getIniCRC() != TheGlobalData->m_iniCRC, LobbyGameFull( room ) );
+	LobbyDrawGameRow( row, game, rect, FALSE );
+}
+
+/// the online list: its head over it, its rows, the legend and the empty line under them
+static void drawGameList( GameWindow *window, WinInstanceData *instData )
+{
+	(void)instData;
+	Int open = 0, playing = 0;
+	Bool locks = FALSE;
+	StagingRoomMap *games = TheGameSpyInfo->getStagingRoomList();
+	for (StagingRoomMap::iterator it = games->begin(); it != games->end(); ++it)
+	{
+		GameSpyStagingRoom *game = it->second;
+		if (!game)
+			continue;
+		locks = locks || game->getHasPassword();
+		if (game->isGameInProgress())
+			++playing;
+		else if (!LobbyGameFull( game ) && game->getExeCRC() == TheGlobalData->m_exeCRC && game->getIniCRC() == TheGlobalData->m_iniCRC)
+			++open;
+	}
+	UnicodeString count;
+	if (playing > 0)
+		count.format( TheGameText->fetch( "GUI:OnlineLobbyCount" ), open, playing );
+	else
+		count.format( TheGameText->fetch( "GUI:OnlineLobbyCountOpen" ), open );
+	LobbyDrawGameHead( 184, FALSE, count, LobbySortedColumn() );
+	LobbyDrawRows( window, drawGameRow );
+
+	UnicodeString empty;
+	if (OnlineIsEnabled())
+		empty.format( TheGameText->fetch( "GUI:LobbyEmptyOnline" ), LobbyServerLabel().str() );
+	LobbyDrawGameFoot( window, locks, empty );
+}
+
+/// the list's rows 40 high at the board's scale, drawn by drawGameList
 static void freeGameListText( void );
 static void placeGameList( void )
 {
-	GameWindow *list = listboxLobbyGamesLarge;
 	freeGameListText();
-	if (!list || !parentGameListLarge)
+	if (!listboxLobbyGamesLarge)
 		return;
-	Int boxX, boxY, x, y, width, height;
-	parentGameListLarge->winGetScreenPosition( &boxX, &boxY );
-	list->winGetScreenPosition( &x, &y );
-	list->winGetSize( &width, &height );
-	const Int top = boxY + UIStyle::px( 56.0f ) + UIStyle::tallPx( GAME_HEAD_HEIGHT );
-	const Int bottom = y + height;
-	if (top != y && bottom - top > UIStyle::tallPx( GAME_ROW_HEIGHT ))
-	{
-		Int left, above;
-		list->winGetPosition( &left, &above );
-		list->winSetPosition( left, above + top - y );
-		height = bottom - top;
-		list->winSetSize( width, height );
-	}
-	LobbySetColumns( list, GAME_COLUMNS,
-		width >= UIStyle::tallPx( GAME_LIST_FULL_WIDTH ) ? GAME_COLUMN_PERCENT : GAME_COLUMN_PERCENT_NARROW );
-	list->winSetDrawFunc( drawGameList );
-
-	// the heads fitted to their columns, the empty line, the joining chip
-	GameFont *body = UIStyle::readableFont( UIStyle::TEXT_BODY );
-	for (Int head = 0; head < HEAD_COUNT; ++head)
-	{
-		Int left, columnWidth;
-		LobbyColumnSpan( list, x, HEAD_COLUMN[ head ], left, columnWidth );
-		if (head == HEAD_PING)		// the light's column and the milliseconds' together
-		{
-			Int pingLeft, pingWidth;
-			LobbyColumnSpan( list, x, COLUMN_PING, pingLeft, pingWidth );
-			columnWidth += pingWidth;
-		}
-		s_gameHeads[ head ] = TheDisplayStringManager->newDisplayString();
-		s_gameHeads[ head ]->setFont( body );
-		s_gameHeads[ head ]->setText( UIStyle::fitKey( HEAD_KEY[ head ], body, max( columnWidth - 2 * UIStyle::tallPx( CELL_PAD ), 1 ) ) );
-	}
-	const UnicodeString empty = TheGameText->fetch( "GUI:OnlineLobbyEmpty" );
-	s_noGames = TheDisplayStringManager->newDisplayString();
-	s_noGames->setFont( body );
-	s_noGames->setText( UIStyle::fitText( empty, body, max( width - 2 * UIStyle::tallPx( CELL_PAD ), 1 ) ) );
-	s_joiningChip = TheDisplayStringManager->newDisplayString();
-	s_joiningChip->setFont( UIStyle::chipFont() );
-	s_joiningChip->setText( TheGameText->fetch( "GUI:OnlineLobbyJoining" ) );
+	LobbySetColumns( listboxLobbyGamesLarge, GAME_COLUMNS, GAME_COLUMN_PERCENT );
+	listboxLobbyGamesLarge->winSetDrawFunc( drawGameList );
 }
 
 static void freeGameListText( void )
 {
-	for (Int head = 0; head < HEAD_COUNT; ++head)
-	{
-		if (s_gameHeads[ head ])
-			TheDisplayStringManager->freeDisplayString( s_gameHeads[ head ] );
-		s_gameHeads[ head ] = NULL;
-	}
-	if (s_noGames)
-		TheDisplayStringManager->freeDisplayString( s_noGames );
-	if (s_joiningChip)
-		TheDisplayStringManager->freeDisplayString( s_joiningChip );
-	s_noGames = s_joiningChip = NULL;
+	LobbyFreeText();
 	s_joiningGame = 0;
 }
 
@@ -919,9 +1734,7 @@ struct GameSortStruct
 	}
 };
 
-/* A game's row (drawGameRow draws it): an open game in INK with an Open chip, a full one MUTED with a
-	 Full chip, a started one MUTED with a Playing chip, one of another build or data MUTED with no chip (its
-	 tooltip says why it cannot be joined). */
+/* A game's row (drawGameRow draws it, LobbyDrawGameRow's states: Open, Full, Playing, Joining, Other build). */
 static Int insertGame( GameWindow *win, GameSpyStagingRoom *game )
 {
 	game->cleanUpSlotPointers();
@@ -960,57 +1773,11 @@ static Int insertGame( GameWindow *win, GameSpyStagingRoom *game )
 
 
 
-	// a typed name and a map's are cut with an ellipsis, never abbreviated
-	GameFont *font = win->winGetFont();
-	const Int pad = 2 * UIStyle::tallPx( CELL_PAD );
-	Int index = GadgetListBoxAddEntryText(win, UIStyle::fitName(gameName, font, GadgetListBoxGetColumnWidth(win, COLUMN_NAME) - pad),
-		gameColor, -1, COLUMN_NAME);
+	// the row is drawn from the room (drawGameRow); the cells keep its name for the listbox and, with a
+	// blank image a row high, its height of 40 at the board's scale
+	Int index = GadgetListBoxAddEntryText(win, gameName, gameColor, -1, COLUMN_NAME);
 	GadgetListBoxSetItemData(win, (void *)(intptr_t)game->getID(), index);
-
-	UnicodeString s;
-	const UnicodeString mapName = roomMapName(game->getMap());
-	GadgetListBoxAddEntryText(win, UIStyle::fitName(mapName, font, GadgetListBoxGetColumnWidth(win, COLUMN_MAP) - pad),
-		UIStyle::MUTED, index, COLUMN_MAP);
-
-	s.format(u"%d / %d", game->getReportedNumPlayers(), game->getReportedMaxPlayers());
-	GadgetListBoxAddEntryText(win, s, gameColor, index, COLUMN_NUMPLAYERS);
-
-	if (game->getHasPassword())
-	{
-		const Image *img = TheMappedImageCollection->findImageByName("Password");
-		if (img)
-			GadgetListBoxAddEntryImage(win, img, index, COLUMN_PASSWORD, img->getImageHeight(), img->getImageWidth());
-	}
-
-	if (playing)
-		GadgetListBoxAddEntryText(win, TheGameText->fetch("GUI:OnlineLobbyPlaying"), UIStyle::MUTED, index, COLUMN_STATE);
-	else if (!otherBuild)
-		GadgetListBoxAddEntryText(win, TheGameText->fetch(full ? "GUI:OnlineLobbyFull" : "GUI:Open"),
-			full ? UIStyle::MUTED : UIStyle::ACTIVE, index, COLUMN_STATE);
-
-	Int ping = game->getPingAsInt();
-	// -online: every route runs through the relay, so the pinger's figure means nothing (it reads 1000 for
-	// everyone); the host's own round trip to the server, as the server last reported it, is the part of the
-	// lag a game list can tell, and a host whose card the lobby has not heard is a dash with no light
-	if (OnlineIsEnabled())
-	{
-		GameSlot *host = game->getSlot(0);
-		OnlinePlayerInfo card;
-		AsciiString hostNick;
-		if (host && host->isHuman())
-			hostNick.translate(host->getName());
-		ping = hostNick.isNotEmpty() && OnlineGetPlayerInfo(hostNick, card) ? card.ping : -1;
-	}
-	if (ping >= 0)
-		s.format(u"%d", ping);
-	else
-		s = UnicodeString(u"\x2013");
-	GadgetListBoxAddEntryText(win, s, gameColor, index, COLUMN_PING);
-	// the light's cell is a row high, which is what sets the row's height
-	const Image *light = UIStyle::pingImage(ping);
-	GadgetListBoxAddEntryImage(win, light, index, COLUMN_LIGHT, UIStyle::tallPx(GAME_ROW_HEIGHT) - 1,
-		light ? light->getImageWidth() : UIStyle::tallPx(LIGHT_SIZE));
-
+	GadgetListBoxAddEntryImage(win, NULL, index, COLUMN_LIGHT, UIStyle::px(GAME_ROW_HEIGHT) - 1, UIStyle::px(LIGHT_SIZE));
 	return index;
 }
 

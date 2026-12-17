@@ -49,10 +49,12 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIGuardRetaliate.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/AodDirector.h"
 #include "GameLogic/Armor.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/LaneWarStats.h"
+#include "GameLogic/DirectStrikeDirector.h"
+#include "GameLogic/DirectStrikeStats.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/PartitionManager.h"
@@ -178,7 +180,8 @@ ActiveBody::ActiveBody( Thing *thing, const ModuleData* moduleData ) :
 	m_lastDamageCleared(false),
 	m_particleSystems(NULL),
 	m_currentSubdualDamage(0),
-	m_indestructible(false)
+	m_indestructible(false),
+	m_armorValidated(FALSE)
 {
 	m_currentHealth = getActiveBodyModuleData()->m_initialHealth;
 	m_prevHealth = getActiveBodyModuleData()->m_initialHealth;
@@ -271,6 +274,15 @@ void ActiveBody::setDamageState( BodyDamageType newState )
 //-------------------------------------------------------------------------------------------------
 void ActiveBody::validateArmorAndDamageFX() const
 {
+	/* The set is a pure function of the template and the flags, so flags that have not changed since the
+		 last time need no lookup: the mood searches ask this of every Object every frame, and the lookup's
+		 lock and map were most of that walk. Its answer for these flags stays in the template's cache, which
+		 is what a logic job reads, so the job still adds nothing to it. */
+	if (m_armorValidated && m_validatedArmorSetFlags == m_curArmorSetFlags)
+		return;
+	m_validatedArmorSetFlags = m_curArmorSetFlags;
+	m_armorValidated = TRUE;
+
 	const ArmorTemplateSet* set = getObject()->getTemplate()->findArmorTemplateSet(m_curArmorSetFlags);
 	DEBUG_ASSERTCRASH(set, ("findArmorSet should never return null"));
 	if (set && set != m_curArmorSet)
@@ -292,7 +304,21 @@ void ActiveBody::validateArmorAndDamageFX() const
 //-------------------------------------------------------------------------------------------------
 Real ActiveBody::estimateDamage( DamageInfoInput& damageInfo ) const
 {
-	validateArmorAndDamageFX();
+	/* the cursor's can-attack hint asks this from the client, and the draw beside the tick could store an
+		 armour from flags the tick has since changed, over the tick's own; asked there, the armour is
+		 worked out and not stored */
+	Armor armor = m_curArmor;
+	if( Thing::isCachePeek() )
+	{
+		const ArmorTemplateSet* set = getObject()->getTemplate()->findArmorTemplateSet(m_curArmorSetFlags);
+		if( set && set != m_curArmorSet )
+			armor = set->getArmorTemplate() ? TheArmorStore->makeArmor(set->getArmorTemplate()) : Armor();
+	}
+	else
+	{
+		validateArmorAndDamageFX();
+		armor = m_curArmor;
+	}
 
 	//Subdual damage can't affect you if you can't be subdued
 	if( IsSubdualDamage(damageInfo.m_damageType)  &&  !canBeSubdued() )
@@ -316,7 +342,7 @@ Real ActiveBody::estimateDamage( DamageInfoInput& damageInfo ) const
 		}
 	}
 
-	Real amount = m_curArmor.adjustDamage(damageInfo.m_damageType, damageInfo.m_amount);
+	Real amount = armor.adjustDamage(damageInfo.m_damageType, damageInfo.m_amount);
 
 	return amount;
 }
@@ -395,6 +421,9 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 	Bool alreadyHandled = FALSE;
 	Bool allowModifier = TRUE;
 	Real amount = m_curArmor.adjustDamage(damageInfo->in.m_damageType, damageInfo->in.m_amount);
+	// Art of Defense: a wave unit's resistances, over its own armour (AodDirector::resistDamage; the hit whole off its map)
+	if( TheAodDirector != NULL && TheAodDirector->isActive() )
+		amount = TheAodDirector->resistDamage( obj, damageInfo->in.m_damageType, damageInfo->in.m_missile, amount );
 
 	switch( damageInfo->in.m_damageType )
 	{
@@ -566,6 +595,22 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 			amount *= m_damageScalar;
 		}
 
+		// Direct Strike's scales on a few of EA's guns, in a lane match only (DirectStrike_damagePercent); a hit
+		// at 100 percent keeps its float path untouched
+		if( damager != NULL && TheDirectStrikeDirector != NULL && TheDirectStrikeDirector->isActive() )
+		{
+			const Int percent = DirectStrike_damagePercent( damager->getTemplate()->getName().str(),
+				obj->isKindOf( KINDOF_STRUCTURE ), obj->isKindOf( KINDOF_INFANTRY ) );
+			if( percent != 100 )
+				amount = amount * (Real)percent / 100.0f;
+			// a fortress or tower hit by its own side, the fire wall of the owner's report of 2026-11-24 (a
+			// building burning names itself, whoever lit it, so that is left out)
+			if( amount > 0.0f && damager != obj && obj->isKindOf( KINDOF_STRUCTURE ) && damager->getControllingPlayer() != NULL && victimPlayer != NULL
+					&& ( damager->getControllingPlayer() == victimPlayer || damager->getControllingPlayer()->getRelationship( obj->getTeam() ) == ALLIES ) )
+				DEBUG_LOG(( "DIRECTSTRIKE FRIENDLY FIRE: frame %u '%s' %d hits its own side's '%s' %d for %.1f\n", TheGameLogic->getFrame(),
+										damager->getTemplate()->getName().str(), (Int)damager->getID(), obj->getTemplate()->getName().str(), (Int)obj->getID(), amount ));
+		}
+
 		// one hit kill: anything that got through the armour at all takes the whole bar
 		Player *damagerPlayer = damager ? damager->getControllingPlayer() : NULL;
 		if( amount > 0.0f && damagerPlayer && damagerPlayer != victimPlayer
@@ -626,9 +671,9 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 		if( !alreadyHandled && damageInfo->out.m_actualDamageClipped > 0.0f && damager && damager != obj
 				&& damager->getRelationship( obj ) == ENEMIES )
 			obj->getExperienceTracker()->recordDamage( damager->getID(), REAL_TO_INT_CEIL( damageInfo->out.m_actualDamageClipped ) );
-		// and a Lane War wave unit's damage to an enemy tower or fortress, for the match's record
+		// and a Direct Strike wave unit's damage to an enemy tower or fortress, for the match's record
 		if( !alreadyHandled && damager )
-			TheLaneWarStats->onDamage( damager, obj, damageInfo->out.m_actualDamageClipped );
+			TheDirectStrikeStats->onDamage( damager, obj, damageInfo->out.m_actualDamageClipped );
 
 		// then copy the whole DamageInfo struct for easy lookup 
 		// (object pointer loses scope as soon as atteptdamage's caller ends)
@@ -689,12 +734,17 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 				d->onDamage( damageInfo );
 			}
 
-			// the client draws where it landed (a structure in fragments); logic tells, never asks back
+			// the client draws where it landed (a structure in fragments); logic tells, never asks back.  A
+			// kill with no point of impact (a nuke's blast, poison) tells too, at the object with no hole
+			// (a radius below zero), or a structure DestroyDie takes at once vanished instead of falling
 			Drawable *draw = obj->getDrawable();
-			if( draw && damageInfo->in.m_hasImpact )
+			const Bool killed = m_currentHealth <= 0 && m_prevHealth > 0;
+			if( draw && ( damageInfo->in.m_hasImpact || killed ) )
 			{
 				const Object *source = TheGameLogic->findObjectByID( damageInfo->in.m_sourceID );
-				draw->reactToImpact( damageInfo->in.m_impactPos, damageInfo->in.m_impactRadius, source ? source->getPosition() : NULL );
+				const Bool impact = damageInfo->in.m_hasImpact;
+				draw->reactToImpact( impact ? damageInfo->in.m_impactPos : *obj->getPosition(), impact ? damageInfo->in.m_impactRadius : -1.0f,
+					source ? source->getPosition() : NULL, damageInfo->in.m_damageType );
 			}
 		}
 
@@ -1770,5 +1820,8 @@ void ActiveBody::loadPostProcess( void )
 
 	// extend base class
 	BodyModule::loadPostProcess();
+
+	// the loaded flags, as setArmorSetFlag would have worked them out
+	validateArmorAndDamageFX();
 
 }  // end loadPostProcess

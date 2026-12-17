@@ -28,16 +28,21 @@
 // of its own and drawn like the standing structure.  Every draw goes through DX8Wrapper, which
 // reaches both the Direct3D 11 frame and -d3d9.
 
+#include "Common/ArchiveFileSystem.h"
 #include "Common/FileSystem.h"
 #include "Common/file.h"
 #include "Common/GameCommon.h"
 #include "Common/GameEngine.h"
 #include "Common/GlobalData.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
 #include "Common/Thing.h"
+#include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/ClientRandomValue.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -49,11 +54,17 @@
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "W3DDevice/GameClient/W3DShadow.h"
+#include "W3DDevice/GameClient/W3DVolumetricShadow.h"
+#include "Platform/RenderEffects.h"
 #include "Platform/SunShadow.h"
 #include "WW3D2/coltest.h"
 #include "WW3D2/dx8indexbuffer.h"
 #include "WW3D2/dx8vertexbuffer.h"
 #include "WW3D2/dx8wrapper.h"
+#include "WW3D2/ffshader.h"
+#include "WW3D2/hlod.h"
+#include "WW3D2/matinfo.h"
 #include "WW3D2/matpass.h"
 #include "WW3D2/rendobj.h"
 #include "WW3D2/rinfo.h"
@@ -62,9 +73,12 @@
 #include "WW3D2/vertmaterial.h"
 #include "WW3D2/w3d_file.h"
 #include "WW3D2/w3d_util.h"
+#include "WW3D2/ww3d.h"
 #include "WWMath/colmath.h"
 #include "WWMath/lineseg.h"
 #include "WWMath/quat.h"
+
+#include <chrono>
 
 namespace {
 
@@ -79,6 +93,21 @@ const Real DEBRIS_LIES = 6.0f;			// game seconds a knocked out fragment lies bef
 const Real DEBRIS_SINKS = 1.5f;
 const Real FALL_SECONDS = 8.0f;			// a plain collapse is over by then, settled or not; a baked one that long past its track
 const Real COLLAPSE_DELAY = 0.5f;		// game seconds the structure stands after the death, so the death flash's glare has passed
+const Real PLAIN_FALL_DELAY = 0.1f;	// a plain fall's: at 0.5 the GLA Command Center read late, the object already gone
+const Real PLAIN_FALL_SCATTER = 1.5f;	// units a game second at most a plain fall's piece goes sideways at random
+const Real LEVEL_REACH = 12.0f;				// units from under where it stood a plain fall's piece may land at least
+const Real LEVEL_REACH_PER_HEIGHT = 1.0f;	// and further by this of its height: a tower's top lands across the yard
+const Real LEVEL_REACH_MAX = 60.0f;
+const Real LEVEL_DISTANCE_COST = 0.04f;	// units of rubble height a unit further is worth when a piece picks where it lands
+// of a landed piece's volume the rubble under the next one rises by: the cut fills the building solid
+// where it had rooms. At a half the Command Center's pieces lie 95% under 19.5 (its main walls stand 29)
+const Real PILE_SHARE = 0.5f;
+const Real FOOTPRINT_INSET = 4.0f;		// a plain fall's pieces land this far inside the model's box
+const Real PLAIN_FALL_DROP = 4.0f;		// and at most downward, so it is moving at the first frame
+const Real SINKER_LIES = 0.3f;				// game seconds a FRAGMENT_SINKS piece lies once down before it goes into the ground
+const Real REPAIR_MARGIN = 0.05f;			// of health over its level when a fragment went before it comes back
+const Real REPAIR_WHOLE = 0.001f;			// of health lost at most: full health, every fragment back
+const Int REPAIR_PUFFS = 6;						// dust puffs at most for the fragments one repair step brings back
 const Real DROP_GAP = 1.5f;					// a piece of the ruin with more air than this under its box falls the rest of the way
 const Real SUPPORT_INSET = 0.5f;			// how far two boxes have to overlap across before one holds the other up
 const Real NO_REST_Z = -1e30f;
@@ -86,13 +115,40 @@ const Real TRACK_HANDOFF_SPEED = 3.0f;	// units a game second: a piece faster th
 const Real SLIDE_STOP = 1.5f;					// a piece on the ground slower than this sideways stops
 const Real SLIDE_FRICTION = 4.0f;			// of its sideways speed lost a game second on the ground
 const Real LONG_AGO = 1000.0f;				// game seconds: a death this far back has long finished falling
+const Real ORPHAN_RUIN_LIES = 12.0f;	// game seconds the ruin of a structure whose object went at its death lies
+const Real ORPHAN_RUIN_SINKS = 4.0f;	// and then sinks out of sight
+const Real ORPHAN_RUIN_BURNS = 3.5f;	// or, where the frame can draw it, burns away where it lies (DRAW_EFFECT_DISSOLVE)
+const Real DEBRIS_BURNS = 2.5f;				// game seconds a lain-out piece takes to burn away, where it does not sink
 const Real GROUND_FOLLOW_HEIGHT = 20.0f;	// a baked fragment this far down to the model's foot lies on the ground under it
 const Real BOUNDS_MARGIN = 150.0f;		// how far past the model debris and the fall may reach, for the culling box (the tower's diagonal falls throw 146)
+// A blast this wide or wider (a nuke's, a superweapon's) throws what it breaks away from its own
+// middle, by how near the middle it stood, and what it kills comes apart in the air, not in place.
+// Over the widest unit weapons, the jet crash's 70 and the drones' 50, and under the superweapons:
+// the Tayfun's 90 (112.5 with its talent), the Neutron Missile's 210
+const Real BLAST_THROW_RADIUS = 85.0f;
+const Real BLAST_SAME_CENTER = 10.0f;	// units: a hit this near the fresh blast's middle is that blast again
+const Int BLOWN_WAY = -2;							// the way a save keeps for a structure a blast threw apart
+const Real BLAST_SPEED_CORE = 110.0f;	// units a game second a piece goes off at, at the blast's middle
+const Real BLAST_SPEED_EDGE = 25.0f;	// and at its edge, by the root of the share of the radius in from it: linear,
+																			// a Barracks 186 out of 210 threw its pieces 60 units, under the smoke
+const Real BLAST_HOLE = 40.0f;				// a big blast breaks this wide on a survivor's facing side; the 12 of a shell took one piece of a War Factory at 17% health
+const Real BLAST_LIFT_MIN = 0.25f;		// of that speed upward
+const Real BLAST_LIFT_MAX = 0.7f;
+const Real BLAST_SPIN_CORE = 12.0f;		// radians a game second more at the middle than at the edge
+const Real BLAST_FRESH = 1.0f;				// game seconds a blast still throws what a death brings down
+const Real BLAST_DEBRIS_LIES = 12.0f;	// game seconds a thrown piece lies before it goes into the ground
+const Real BLAST_BOUNDS_MARGIN = 500.0f;	// the culling box once blasted: the fastest pieces roll to a stop 450 out
+const Real BLAST_BOUNDS_RISE = 80.0f;		// and over the top: the steepest go 60 up
 const Real DUST_VOLUME = 6.0f;			// a fragment at least this big raises dust where it comes down
 const Int MAX_DUST = 24;						// puffs a structure, over its life
 const char *const DUST_SYSTEM = "TreeBounceDust";
 const Int PILE_CELLS = 64;					// the rubble heights a plain collapse lands on, round the structure
 const Real PILE_CELL = 4.0f;
+const Real VOLUME_UNDER_GROUND = 2.0f;	// a stencil volume ends this far under the map's lowest ground, so no end is in view
+const Real VOLUME_REACH = 3000.0f;		// and never reaches further than this, however low the sun
+const Real VOLUME_LOWEST_SUN = 0.05f;	// a sun lower than this (the light's way, straight down 1) takes VOLUME_REACH
+const Int VOLUME_EDGES_A_DRAW = 16384;	// the shadow pass's streaming buffers: 65536 corners, 98304 indices
+const Real VOLUME_MOVING_STEP = 1.0f / 20.0f;	// game seconds between two builds of what moves: a logic frame at 1.5x
 
 // matrix3d.h keeps its operators behind ALLOW_TEMPORARIES
 Vector3 operator*( const Matrix3D &matrix, const Vector3 &point )
@@ -125,6 +181,14 @@ struct Range
 	unsigned start, count;
 };
 
+/** One edge of a fragment for its stencil volume: its ends as the left triangle winds them (fragment
+	vertices, welded by position) and the triangle on each side, right -1 on an open edge. */
+struct VolumeEdge
+{
+	unsigned short a, b;
+	Int left, right;
+};
+
 /// One fracture file, shared by every structure drawn from it.
 struct Shared
 {
@@ -140,11 +204,126 @@ struct Shared
 	std::vector<Matrix3D> boneInverse;							///< per slot: the bone's built pose, inverted
 	std::vector<TextureClass *> textures, damaged;	///< per material; damaged is the D sheet the damaged models wear
 	std::vector<ShaderClass> shaders;
+	std::vector<Fracture::MeshLook> cutLook;				///< the cut model's meshes and their textures, sub-object order
+	std::vector<Int> lookMesh, lookSlot;						///< per material: where its texture sits in cutLook, -1 nowhere (an inner face)
 	VertexMaterialClass *material;
-	Int users;																			///< structures drawn from it now
+	Int users;																			///< structures drawn from it now, and one more while pinned
+	Bool pinned;																		///< held for the match by the load's preload (W3DFractureDraw::preloadAssets)
+	std::vector<VolumeEdge> edges;									///< the stencil volumes', made at the first need
+	std::vector<unsigned> firstEdge;								///< per fragment and one past the last
+	std::vector<Vector3> faceNormal;								///< per triangle, model space, as W3DShadowGeometry crosses them
 };
 
+/** The edges the stencil volumes' silhouettes are found on, every fragment's once.  A fragment's
+	vertices are split where its normals or its UVs are, so they are welded by position first; an edge
+	two triangles share the opposite way round joins them, any other edge is open. */
+void makeVolumeEdges( Shared &s )
+{
+	if( !s.firstEdge.empty() )
+		return;
+	const Fracture::Asset &a = s.asset;
+	s.faceNormal.resize( a.triangles.size() );
+	struct Side { unsigned lo, hi; Int triangle; unsigned short a, b; };
+	std::vector<unsigned short> weld;
+	std::vector<unsigned> order;
+	std::vector<Side> sides;
+	for( size_t i = 0; i < a.fragments.size(); ++i )
+	{
+		s.firstEdge.push_back( (unsigned)s.edges.size() );
+		const Fracture::Fragment &f = a.fragments[i];
+		const Fracture::Vertex *v = &a.vertices[f.firstVertex];
+		order.resize( f.vertices );
+		for( unsigned k = 0; k < f.vertices; ++k )
+			order[k] = k;
+		struct ByPosition
+		{
+			const Fracture::Vertex *v;
+			bool operator()( unsigned l, unsigned r ) const
+			{
+				for( Int c = 0; c < 3; ++c )
+					if( v[l].pos[c] != v[r].pos[c] )
+						return v[l].pos[c] < v[r].pos[c];
+				return l < r;
+			}
+		};
+		const ByPosition byPosition = { v };
+		std::sort( order.begin(), order.end(), byPosition );
+		weld.resize( f.vertices );
+		for( unsigned k = 0; k < f.vertices; ++k )
+			weld[order[k]] = ( k > 0 && memcmp( v[order[k]].pos, v[order[k - 1]].pos, sizeof( v[0].pos ) ) == 0 )
+				? weld[order[k - 1]] : (unsigned short)order[k];
+		sides.clear();
+		for( unsigned t = 0; t < f.triangles; ++t )
+		{
+			const Fracture::Triangle &tri = a.triangles[f.firstTriangle + t];
+			s.faceNormal[f.firstTriangle + t].Set( 0.0f, 0.0f, 0.0f );
+			// alpha tested (railings, nets): no slab of shadow, as initFromHLOD leaves a translucent mesh
+			// out; the triangles beside it see an open edge.  MATERIAL_DECAL is opaque, only two-sided
+			// (shaderFor), and casts as the opaque two-sided meshes initFromHLOD keeps
+			if( tri.material < a.materials.size() && ( a.materials[tri.material].flags & Fracture::MATERIAL_ALPHA_TEST ) )
+				continue;
+			const Vector3 p0( v[tri.index[0]].pos[0], v[tri.index[0]].pos[1], v[tri.index[0]].pos[2] );
+			const Vector3 p1( v[tri.index[1]].pos[0], v[tri.index[1]].pos[1], v[tri.index[1]].pos[2] );
+			const Vector3 p2( v[tri.index[2]].pos[0], v[tri.index[2]].pos[1], v[tri.index[2]].pos[2] );
+			Vector3 n;
+			Vector3::Cross_Product( p1 - p0, p2 - p0, &n );
+			if( n.Length2() > 0.0f )
+				n.Normalize();
+			s.faceNormal[f.firstTriangle + t] = n;
+			for( Int k = 0; k < 3; ++k )
+			{
+				const unsigned short from = weld[tri.index[k]], to = weld[tri.index[( k + 1 ) % 3]];
+				if( from == to )
+					continue;
+				const Side side = { std::min( from, to ), std::max( from, to ), (Int)( f.firstTriangle + t ), from, to };
+				sides.push_back( side );
+			}
+		}
+		struct ByEdge
+		{
+			bool operator()( const Side &l, const Side &r ) const { return l.lo != r.lo ? l.lo < r.lo : l.hi != r.hi ? l.hi < r.hi : l.triangle < r.triangle; }
+		};
+		std::sort( sides.begin(), sides.end(), ByEdge() );
+		for( size_t k = 0; k < sides.size(); )
+		{
+			size_t end = k + 1;
+			while( end < sides.size() && sides[end].lo == sides[k].lo && sides[end].hi == sides[k].hi )
+				++end;
+			if( end - k == 2 && sides[k].a == sides[k + 1].b )
+			{
+				const VolumeEdge e = { sides[k].a, sides[k].b, sides[k].triangle, sides[k + 1].triangle };
+				s.edges.push_back( e );
+			}
+			else
+			{
+				for( size_t o = k; o < end; ++o )
+				{
+					const VolumeEdge e = { sides[o].a, sides[o].b, sides[o].triangle, -1 };
+					s.edges.push_back( e );
+				}
+			}
+			k = end;
+		}
+	}
+	s.firstEdge.push_back( (unsigned)s.edges.size() );
+	DEBUG_LOG( ( "FRACTURE VOLUME EDGES %s: %d edges over %d fragments\n", s.name.str(), (Int)s.edges.size(), (Int)a.fragments.size() ) );
+}
+
 std::vector<Shared *> s_shared;
+Bool s_preloadWalked = FALSE;		///< this load's preload walked the templates; the next drawn frame clears it
+
+/// The FRACTURE COST line's counter: CPU time in the steps, the draws and the shadow casts.
+const UnsignedInt COST_REPORT_MS = 1000;
+double s_costUs = 0.0;
+UnsignedInt s_costReportStart = 0;
+Int s_volumeEdges = 0;								///< silhouette edges the stencil volumes built pictures held, since the last line
+
+struct CostTimer
+{
+	std::chrono::steady_clock::time_point started;
+	CostTimer() : started( std::chrono::steady_clock::now() ) { }
+	~CostTimer() { s_costUs += std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - started ).count(); }
+};
 
 /// Every buffer and texture of the files no structure draws from any more.
 void freeUnusedShared( void )
@@ -235,7 +414,7 @@ void meshNames( const std::vector<unsigned char> &w3d, std::vector<AsciiString> 
 	}
 }
 
-ShaderClass shaderFor( const Fracture::Material &m )
+ShaderClass shaderFor( const Fracture::Material &m, Bool textured )
 {
 	W3dShaderStruct w3d;
 	memset( &w3d, 0, sizeof( w3d ) );
@@ -244,7 +423,7 @@ ShaderClass shaderFor( const Fracture::Material &m )
 	w3d.DestBlend = W3DSHADER_DESTBLENDFUNC_ZERO;
 	w3d.PriGradient = W3DSHADER_PRIGRADIENT_MODULATE;
 	w3d.SrcBlend = W3DSHADER_SRCBLENDFUNC_ONE;
-	w3d.Texturing = W3DSHADER_TEXTURING_ENABLE;
+	w3d.Texturing = textured ? W3DSHADER_TEXTURING_ENABLE : W3DSHADER_TEXTURING_DISABLE;
 	w3d.AlphaTest = ( m.flags & Fracture::MATERIAL_ALPHA_TEST ) ? W3DSHADER_ALPHATEST_ENABLE : W3DSHADER_ALPHATEST_DISABLE;
 	ShaderClass shader;
 	W3dUtilityClass::Convert_Shader( w3d, &shader );
@@ -253,32 +432,83 @@ ShaderClass shaderFor( const Fracture::Material &m )
 	return shader;
 }
 
-/// The damaged models' sheet for a texture, LWFort_Stone.tga to LWFort_StoneD.tga, when there is one.
+/** The damaged models' sheet for a texture when there is one: retail's ABBtCmdHQ.tga to ABBtCmdHQ_D.tga,
+	or the lane art's LWFort_Stone.tga to LWFort_StoneD.tga.  Only for a material the live model's own
+	look does not reach (takeLook). */
 TextureClass *damagedTexture( const char *name )
 {
-	AsciiString damaged = name;
-	const char *dot = strrchr( name, '.' );
-	if( dot == NULL )
+	std::string names[2];
+	if( !Fracture::damagedNames( name, names ) )
 		return NULL;
-	damaged.format( "%.*sD%s", (int)( dot - name ), name, dot );
-	AsciiString path;
-	path.format( "Art/Textures/%s", damaged.str() );
-	if( !TheFileSystem->doesFileExist( path.str() ) )
-		return NULL;
-	return WW3DAssetManager::Get_Instance()->Get_Texture( damaged.str() );
+	for( Int k = 0; k < 2; ++k )
+	{
+		// the asset manager serves a .tga name from a .dds beside it
+		const size_t dot = names[k].rfind( '.' );
+		const std::string dds = names[k].substr( 0, dot ) + ".dds";
+		AsciiString path, ddsPath;
+		path.format( "Art/Textures/%s", names[k].c_str() );
+		ddsPath.format( "Art/Textures/%s", dds.c_str() );
+		if( TheFileSystem->doesFileExist( path.str() ) || TheFileSystem->doesFileExist( ddsPath.str() ) )
+			return WW3DAssetManager::Get_Instance()->Get_Texture( names[k].c_str() );
+	}
+	return NULL;
+}
+
+/** A model's meshes as the fragments' look follows them, in sub-object order (every level of an HLOD),
+	and in textures, when asked, each texture they wear, peeked: good while the model lives. */
+void modelLook( RenderObjClass *model, std::vector<Fracture::MeshLook> &out, std::vector< std::vector<TextureClass *> > *textures )
+{
+	out.clear();
+	if( textures )
+		textures->clear();
+	for( Int i = 0; model && i < model->Get_Num_Sub_Objects(); ++i )
+	{
+		RenderObjClass *sub = model->Get_Sub_Object( i );
+		out.push_back( Fracture::MeshLook() );
+		if( textures )
+			textures->push_back( std::vector<TextureClass *>() );
+		if( sub == NULL )
+			continue;
+		out.back().mesh = Fracture::meshKey( sub->Get_Name() );
+		MaterialInfoClass *info = sub->Get_Material_Info();
+		for( Int k = 0; info && k < info->Texture_Count(); ++k )
+		{
+			TextureClass *texture = info->Peek_Texture( k );
+			out.back().textures.push_back( Fracture::textureKey( texture ? texture->Get_Texture_Name().Peek_Buffer() : "" ) );
+			if( textures )
+				textures->back().push_back( texture );
+		}
+		REF_PTR_RELEASE( info );
+		REF_PTR_RELEASE( sub );
+	}
+}
+
+/** The fragments cut from the model the file system serves.  A Reforged batch's rebuilt model (Detailed
+	Models on) has its own set, <name>_Detailed.lwfrag, so its first hit does not swap it for retail's
+	pieces; without one, or with the retail model, <name>.lwfrag. */
+AsciiString fractureFile( const AsciiString &name )
+{
+	AsciiString model, detailed, path;
+	model.format( "Art\\W3D\\%s.w3d", name.str() );
+	detailed.format( "%s_Detailed", name.str() );
+	path.format( "Art/W3D/%s.lwfrag", detailed.str() );
+	const Bool rebuilt = TheArchiveFileSystem != NULL
+		&& TheArchiveFileSystem->getArchiveFilenameForFile( model ) != TheArchiveFileSystem->getRetailArchiveFilenameForFile( model );
+	return rebuilt && TheFileSystem->doesFileExist( path.str() ) ? detailed : name;
 }
 
 Bool load( Shared &s )
 {
 	std::vector<unsigned char> bytes;
-	if( !readFile( s.name, ".lwfrag", bytes ) || !Fracture::parse( &bytes[0], bytes.size(), s.asset ) )
+	const AsciiString file = fractureFile( s.name );
+	if( !readFile( file, ".lwfrag", bytes ) || !Fracture::parse( &bytes[0], bytes.size(), s.asset ) )
 	{
-		DEBUG_LOG( ( "FRACTURE: Art/W3D/%s.lwfrag missing or unreadable\n", s.name.str() ) );
+		DEBUG_LOG( ( "FRACTURE: Art/W3D/%s.lwfrag missing or unreadable\n", file.str() ) );
 		return FALSE;
 	}
 	const Fracture::Asset &a = s.asset;
-	if( readFile( s.name, ".lwcollapse", bytes ) && !Fracture::parseCollapses( &bytes[0], bytes.size(), a.fragments.size(), s.collapses ) )
-		DEBUG_LOG( ( "FRACTURE: Art/W3D/%s.lwcollapse does not fit its .lwfrag, a plain fall instead\n", s.name.str() ) );
+	if( readFile( file, ".lwcollapse", bytes ) && !Fracture::parseCollapses( &bytes[0], bytes.size(), a.fragments.size(), s.collapses ) )
+		DEBUG_LOG( ( "FRACTURE: Art/W3D/%s.lwcollapse does not fit its .lwfrag, a plain fall instead\n", file.str() ) );
 
 	// the bone each fragment's mesh hangs on, by the cut model's mesh order, and that bone's built pose
 	std::vector<AsciiString> parts;
@@ -313,6 +543,7 @@ Bool load( Shared &s )
 		}
 		slotOfPart[p] = (Int)slot;
 	}
+	modelLook( model, s.cutLook, NULL );
 	REF_PTR_RELEASE( model );
 
 	// chunks of whole fragments, the triangles of each by material
@@ -390,12 +621,21 @@ Bool load( Shared &s )
 	{
 		s.textures.push_back( WW3DAssetManager::Get_Instance()->Get_Texture( a.materials[m].texture ) );
 		s.damaged.push_back( ( a.materials[m].flags & Fracture::MATERIAL_INNER ) ? NULL : damagedTexture( a.materials[m].texture ) );
-		s.shaders.push_back( shaderFor( a.materials[m] ) );
+		unsigned mesh = 0, slot = 0;
+		const Bool worn = !( a.materials[m].flags & Fracture::MATERIAL_INNER )
+			&& Fracture::findTexture( s.cutLook, Fracture::textureKey( a.materials[m].texture ), mesh, slot );
+		// a house material no mesh of the model wears a sheet for is an untextured HOUSECOLOR mesh (the
+		// Bunker's plate): the side's colour alone, as the model draws it. The cut's stand-in sheet is
+		// grey at its corner and turned the trim dark brown after the first hit
+		const Bool textured = worn || !( a.materials[m].flags & Fracture::MATERIAL_HOUSE );
+		s.shaders.push_back( shaderFor( a.materials[m], textured ) );
+		s.lookMesh.push_back( worn ? (Int)mesh : -1 );
+		s.lookSlot.push_back( worn ? (Int)slot : -1 );
 	}
 	s.material = NEW_REF( VertexMaterialClass, () );		// the art's "default": white ambient and diffuse, lit
 	s.material->Set_Lighting( true );
-	DEBUG_LOG( ( "FRACTURE: %s, %d fragments in %d chunks, %d bones, collapse baked %d ways (none: a plain fall)\n", s.name.str(),
-		(Int)count, (Int)s.chunks.size(), (Int)s.boneNames.size(), (Int)s.collapses.size() ) );
+	DEBUG_LOG( ( "FRACTURE: %s from %s.lwfrag, %d fragments in %d chunks, %d bones, collapse baked %d ways (none: a plain fall)\n", s.name.str(),
+		file.str(), (Int)count, (Int)s.chunks.size(), (Int)s.boneNames.size(), (Int)s.collapses.size() ) );
 	return TRUE;
 }
 
@@ -408,6 +648,7 @@ Shared *sharedFor( const AsciiString &name )
 	s->name = name;
 	s->material = NULL;
 	s->users = 0;
+	s->pinned = FALSE;
 	s->ok = load( *s );
 	s_shared.push_back( s );
 	return s->ok ? s : NULL;
@@ -428,15 +669,64 @@ Vector3 randomAxis( void )
 	return axis;
 }
 
-W3DModelDraw *modelDrawOf( Drawable *draw )
+/** Whether the stencil volumes give this structure a shadow whole: a volume its template asks for, or
+	one Shadows For Props hands an immobile thing with none (fillShadowInfoFromTemplate in W3DModelDraw).
+	Classic has that option off, and its tower and fortress cast nothing standing or fallen. */
+Bool castsVolumeWhole( const Drawable *draw )
 {
+	const ThingTemplate *tmplate = draw ? draw->getTemplate() : NULL;
+	if( tmplate == NULL || !TheGlobalData->m_useShadowVolumes )
+		return FALSE;
+	if( tmplate->getShadowType() == SHADOW_VOLUME )
+		return TRUE;
+	return tmplate->getShadowType() == SHADOW_NONE && TheGlobalData->m_shadowsForProps && tmplate->isKindOf( KINDOF_IMMOBILE )
+		&& !tmplate->isKindOf( KINDOF_PROJECTILE );
+}
+
+/** Placed and not started, going up, left half built or being sold.  The model then is NONE (the draw
+	after it shows the scaffold) or clipped by the construction share, and the fragments are the whole
+	building: no fragments are made then, and no fall is staged.  A plan waiting for its builder carries
+	no construction condition at all (DozerAIUpdate draws it as a translucent silhouette of the finished
+	model), so the walk's awaitingBuilder answers for it. */
+Bool underConstruction( const Drawable *draw )
+{
+	const ModelConditionFlags &flags = draw->getModelConditionFlags();
+	return flags.test( MODELCONDITION_AWAITING_CONSTRUCTION ) || flags.test( MODELCONDITION_PARTIALLY_CONSTRUCTED )
+		|| flags.test( MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED ) || flags.test( MODELCONDITION_SOLD )
+		|| draw->getObjectForDraw().awaitingBuilder;
+}
+
+/** The W3DModelDraw the fragments stand in for, picked once when they are made and kept for good (a
+	door or attack state's other model then stays this draw's): of the draws with a model now, the one
+	drawing the cut model itself, else the one sharing the most meshes with it, the first in module
+	order of equals; with none sharing a mesh (a general's copy renamed throughout), the first with a
+	model.  Module order alone is no rule: ReplaceModule removes and appends, so the Scud Storm's main
+	draw comes after the one that draws its missile, and the scaffold's draw comes after the main one. */
+W3DModelDraw *pickModelDraw( Drawable *draw, const Shared &s )
+{
+	std::vector<W3DModelDraw *> draws;
+	std::vector<int> shared;
+	std::vector<Fracture::MeshLook> look;
 	for( DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm )
 	{
 		ObjectDrawInterface *di = (*dm)->getObjectDrawInterface();
-		if( di && ( (W3DModelDraw *)di )->getRenderObject() )
-			return (W3DModelDraw *)di;
+		if( di == NULL )
+			continue;
+		W3DModelDraw *modelDraw = (W3DModelDraw *)di;
+		RenderObjClass *model = modelDraw->getRenderObject();
+		Int score = -1;
+		if( model )
+		{
+			modelLook( model, look, NULL );
+			score = (Int)Fracture::sharedMeshes( s.cutLook, look );
+			if( model->Get_Name() && Fracture::modelKey( model->Get_Name() ) == Fracture::modelKey( s.name.str() ) )
+				score += (Int)s.cutLook.size() + 1;
+		}
+		draws.push_back( modelDraw );
+		shared.push_back( score );
 	}
-	return NULL;
+	const int pick = Fracture::pickDraw( shared );
+	return pick < 0 ? NULL : draws[pick];
 }
 
 }	// namespace
@@ -449,7 +739,7 @@ class FractureRenderObjClass : public RenderObjClass
 {
 public:
 
-	FractureRenderObjClass( Shared *shared, Drawable *drawable, const std::vector<AsciiString> &gunBones );
+	FractureRenderObjClass( Shared *shared, Drawable *drawable, W3DModelDraw *modelDraw, const std::vector<AsciiString> &gunBones );
 	~FractureRenderObjClass();
 
 	virtual RenderObjClass *Clone( void ) const { return NULL; }		///< never copied: a ghost copies the model
@@ -458,18 +748,44 @@ public:
 	virtual void Get_Obj_Space_Bounding_Sphere( SphereClass &sphere ) const;
 	virtual void Get_Obj_Space_Bounding_Box( AABoxClass &box ) const;
 
-	void follow( RenderObjClass *model );		///< the W3DModelDraw's model as it stands this frame
-	void hit( const Coord3D &pos, Real radius );
+	void follow( void );										///< the picked W3DModelDraw's model as it stands this frame
+	void standDown( void );									///< sold after a hit: the model back, shown and casting, before this goes
+	void hit( const Coord3D &pos, Real radius, Bool blast );	///< blast: a big blast's impact (blasted came first)
 	void heardFrom( const Coord3D &source ) { m_hasSource = TRUE; m_source.Set( source.x, source.y, source.z ); }	///< who fired the last hit
+	void blasted( const Coord3D &center, Real radius );	///< a blast of BLAST_THROW_RADIUS or more reached it, before its hit
 	void collapse( Bool over );									///< over: it fell before a load, straight to the ruin
 	void tick( void );													///< every frame, seen or not: what moves, the ruin, dust
 	void beforeRender( void );									///< outside the draw: the look and the index buffers
 	Bool isCollapsing( void ) const { return m_collapsing; }
+	/// nothing knocked out, nothing in the air, no dust to raise: it draws exactly what the model does.  The
+	/// standing set too: a version 2 save's holes come back with no knocked list
+	Bool isWhole( void ) const
+	{
+		if( m_collapsing || !m_knocked.empty() || !m_moving.empty() || !m_dust.empty() )
+			return FALSE;
+		for( size_t i = 0; i < m_standing.size(); ++i )
+			if( !m_standing[i] )
+				return FALSE;
+		return TRUE;
+	}
 	void renderCaster( RenderInfoClass &sunInfo );
+	void renderVolumes( Bool build );						///< the stencil volumes; build: what changed since the last picture
+	void holdModelVolume( void );								///< the whole model's stencil volume off while the fragments cast theirs
 	/// What a save keeps: the fragments standing, or at the death those that stood, and the way it fell.
 	const std::vector<unsigned char> &standingSet( void ) const { return m_collapsing ? m_present : m_standing; }
-	Int collapseWay( void ) const { return m_collapse ? m_way : -1; }
-	void restore( const std::vector<unsigned char> &standing, Int way );		///< a load's, before anything moves
+	Int collapseWay( void ) const { return m_collapse || m_way == BLOWN_WAY ? m_way : -1; }
+	/// And the knocked out fragments in the order they went, each with the share of health lost then.
+	const std::vector<unsigned> &knockedFragments( void ) const { return m_knocked; }
+	const std::vector<Real> &knockedAt( void ) const { return m_knockedAt; }
+	/// A load's, before anything moves; knocked and knockedAt as saved (empty from a version 2 save).
+	void restore( const std::vector<unsigned char> &standing, Int way, const std::vector<unsigned> &knocked,
+		const std::vector<Real> &knockedAt );
+	/// Health back (a Worker's repair, a heal): the fragments come back, the last knocked out first.
+	void repair( void );
+	/** Its drawable is going while it falls (DestroyDie, the GLA Command Center): it lets go of it and
+		finishes the fall on its own, nothing to pick, then its ruin lies a while and sinks away. */
+	void orphan( void );
+	Bool orphanTick( void );										///< FALSE once it is gone, or a new game began
 
 private:
 
@@ -483,10 +799,12 @@ private:
 		Real restedAt;					///< -1 while it moves
 		Bool track;							///< follows the baked collapse
 		Bool fromHit;						///< knocked out: lies a while and goes
+		Bool sinks;							///< FRAGMENT_SINKS in a plain fall: lies SINKER_LIES, as fromHit otherwise
+		Bool blown;							///< thrown by a big blast: lies BLAST_DEBRIS_LIES, as fromHit otherwise
 		Bool landed;
 		Vector3 offset;					///< a gun's turn at the death, folded into the bake
 		Matrix3x3 turn;
-		Real restZ;							///< a ruin piece dropped onto what is under it: its centroid's height there; NO_REST_Z otherwise
+		Real restZ;							///< an aimed plain fall's piece or a ruin piece dropped onto what is under it: its centroid's height there; NO_REST_Z otherwise
 	};
 
 	struct Group
@@ -496,21 +814,28 @@ private:
 	};
 
 	void computeSlots( void );
+	void takeLook( void );
 	Matrix3D fragmentWorld( unsigned fragment ) const { return m_slotWorld[m_shared->slotOf[fragment]]; }
 	Matrix3D movingWorld( const Moving &m ) const;
 	Bool castRayAt( RayCollisionTestClass &raytest, unsigned fragment, const Matrix3D &world ) const;
 	Moving still( unsigned fragment, const Matrix3D &world ) const;		///< a fragment as it is, not moving yet
-	void launch( unsigned fragment, const Vector3 &from );
-	Bool dropUnsupported( Real now );
+	void launch( unsigned fragment, const Vector3 &from, Bool blast );
+	Bool blastFresh( void ) const;
+	void throwFromBlast( Moving &m ) const;
+	Int dropUnsupported( Real now, Bool drop );
 	void step( Real now );
 	void stepTrack( Moving &m, Real now );
 	void stepFall( Moving &m, Real dt, Real now );
 	Real floorAt( const Vector3 &p ) const;
-	void pileOn( unsigned fragment, const Vector3 &p );
+	void pileOn( std::vector<Real> &pile, unsigned fragment, const Vector3 &p, const Matrix3x3 &rot, Bool stands ) const;
+	void aimPlainFall( size_t first );
 	void rebuild( void );
 	void bakeRuin( void );
-	void drawGeometry( Bool materials );
+	void drawGeometry( Bool materials, Bool caster = FALSE );
+	Real burnShare( const Moving &m ) const;	///< how far a lain-out piece has burned away, -1 for one still lying or not burning
 	void applyMaterial( unsigned short m );
+	Bool castsShadow( void );
+	void addVolume( std::vector<Vector3> &out, unsigned fragment, const Matrix3D &world, const Vector3 &toward, Real floorZ );
 
 	Shared *m_shared;
 	const Fracture::Collapse *m_collapse;		///< the way down it takes, chosen at the death; NULL: a plain fall
@@ -518,11 +843,16 @@ private:
 	Vector3 m_source;
 	Bool m_hasSource;
 	Drawable *m_drawable;
+	W3DModelDraw *m_modelDraw;						///< the drawable's draw it stands in for (pickModelDraw), NULL once orphaned
 	RenderObjClass *m_model;
+	std::vector<TextureClass *> m_look;		///< per material: the texture the live model wears there, NULL for the file's own (takeLook)
 	std::vector<Int> m_modelBones;				///< per slot, in m_model
 	std::vector<Matrix3D> m_slotWorld;
+	std::vector<unsigned char> m_slotHidden;	///< per slot: the live model hides every mesh on its bone (a muzzle flash between shots)
 	Matrix3D m_root;
 	std::vector<unsigned char> m_standing, m_kept, m_present;
+	std::vector<unsigned> m_knocked;			///< knocked out by hits, in order; a repair takes them back from the end
+	std::vector<Real> m_knockedAt;				///< per knocked: the share of health lost when it went
 	std::vector<DX8IndexBufferClass *> m_standingIndices;		///< per chunk
 	std::vector<DX8VertexBufferClass *> m_ruinVertices;			///< per chunk, once baked
 	std::vector<Matrix3D> m_ruinPose;												///< per fragment, once baked: where it lies, model space
@@ -534,13 +864,30 @@ private:
 	Real m_now, m_deathTime, m_removedVolume;
 	Int m_dustLeft;
 	Bool m_dirty, m_collapsing, m_dropped, m_settled, m_ruin, m_damagedLook;
+	VertexMaterialClass *m_houseMaterial;		///< the colour the model's house meshes wear, for MATERIAL_HOUSE
+	Matrix3D m_ruinRoot;										///< an orphan's root when its ruin settled
+	Real m_ruinAt;													///< an orphan's: game seconds its ruin settled, -1 before
+	Real m_ruinBurn;												///< an orphan's ruin burning away where it lies, 0 to 1; -1 before
+	UnsignedInt m_shownVersion;							///< moves at each rebuild of what is shown
+	/// The stencil volumes, world space, four corners a silhouette edge: one a bone (the ruin: one), then what moves
+	std::vector< std::vector<Vector3> > m_volumes;
+	std::vector< std::vector<Real> > m_volumeKeys;	///< what each was built from: the sun, the shown set, the root, its bone
+	Real m_movingVolumeAt;									///< game seconds the moving volume was built
+	Bool m_castsVolume;											///< the model it stands in for had a stencil volume (W3DModelDraw's rule)
+	Vector3 m_blastCenter;									///< the last big blast that reached it (blasted)
+	Real m_blastRadius;											///< its reach, 0 for none yet
+	Real m_blastAt;													///< game seconds it reached it
+	Real m_reach;														///< how far past the model the culling box goes
 };
 
 //-------------------------------------------------------------------------------------------------
-FractureRenderObjClass::FractureRenderObjClass( Shared *shared, Drawable *drawable, const std::vector<AsciiString> &gunBones ) :
-	m_shared( shared ), m_collapse( NULL ), m_way( -1 ), m_source( 0, 0, 0 ), m_hasSource( FALSE ), m_drawable( drawable ), m_model( NULL ), m_root( true ), m_pileOrigin( 0, 0, 0 ),
+FractureRenderObjClass::FractureRenderObjClass( Shared *shared, Drawable *drawable, W3DModelDraw *modelDraw, const std::vector<AsciiString> &gunBones ) :
+	m_shared( shared ), m_collapse( NULL ), m_way( -1 ), m_source( 0, 0, 0 ), m_hasSource( FALSE ), m_drawable( drawable ), m_modelDraw( modelDraw ),
+	m_model( NULL ), m_look( shared->asset.materials.size(), (TextureClass *)NULL ), m_root( true ), m_pileOrigin( 0, 0, 0 ),
 	m_now( -1.0f ), m_deathTime( 0.0f ), m_removedVolume( 0.0f ), m_dustLeft( MAX_DUST ), m_dirty( TRUE ),
-	m_collapsing( FALSE ), m_dropped( FALSE ), m_settled( FALSE ), m_ruin( FALSE ), m_damagedLook( FALSE )
+	m_collapsing( FALSE ), m_dropped( FALSE ), m_settled( FALSE ), m_ruin( FALSE ), m_damagedLook( FALSE ),
+	m_houseMaterial( NULL ), m_ruinRoot( true ), m_ruinAt( -1.0f ), m_ruinBurn( -1.0f ), m_shownVersion( 0 ), m_movingVolumeAt( 0.0f ), m_castsVolume( castsVolumeWhole( drawable ) ),
+	m_blastCenter( 0, 0, 0 ), m_blastRadius( 0.0f ), m_blastAt( 0.0f ), m_reach( BOUNDS_MARGIN )
 {
 	++shared->users;
 	const size_t count = shared->asset.fragments.size();
@@ -552,6 +899,7 @@ FractureRenderObjClass::FractureRenderObjClass( Shared *shared, Drawable *drawab
 				m_kept[i] = 1;
 	m_slotWorld.assign( shared->boneNames.size(), Matrix3D( true ) );
 	m_modelBones.assign( shared->boneNames.size(), 0 );
+	m_slotHidden.assign( shared->boneNames.size(), 0 );
 	for( size_t c = 0; c < shared->chunks.size(); ++c )
 		m_standingIndices.push_back( NEW_REF( DX8IndexBufferClass, ( (unsigned short)shared->chunks[c].indices.size() ) ) );
 	Set_User_Data( drawable->getDrawableInfo() );
@@ -561,6 +909,9 @@ FractureRenderObjClass::FractureRenderObjClass( Shared *shared, Drawable *drawab
 FractureRenderObjClass::~FractureRenderObjClass()
 {
 	REF_PTR_RELEASE( m_model );
+	REF_PTR_RELEASE( m_houseMaterial );
+	for( size_t m = 0; m < m_look.size(); ++m )
+		REF_PTR_RELEASE( m_look[m] );
 	for( size_t c = 0; c < m_standingIndices.size(); ++c )
 		REF_PTR_RELEASE( m_standingIndices[c] );
 	for( size_t c = 0; c < m_ruinVertices.size(); ++c )
@@ -570,7 +921,8 @@ FractureRenderObjClass::~FractureRenderObjClass()
 }
 
 //-------------------------------------------------------------------------------------------------
-void FractureRenderObjClass::restore( const std::vector<unsigned char> &standing, Int way )
+void FractureRenderObjClass::restore( const std::vector<unsigned char> &standing, Int way, const std::vector<unsigned> &knocked,
+	const std::vector<Real> &knockedAt )
 {
 	const Fracture::Asset &a = m_shared->asset;
 	if( m_collapsing || standing.size() != a.fragments.size() )
@@ -579,11 +931,67 @@ void FractureRenderObjClass::restore( const std::vector<unsigned char> &standing
 	m_removedVolume = 0.0f;
 	for( size_t i = 0; i < standing.size(); ++i )
 	{
-		m_standing[i] = standing[i] || m_kept[i] ? 1 : 0;
+		m_standing[i] = standing[i] || ( m_kept[i] && way != BLOWN_WAY ) ? 1 : 0;		// a blast threw the guns too
 		if( !m_standing[i] )
 			m_removedVolume += a.fragments[i].volume;
 	}
+	m_knocked.clear();
+	m_knockedAt.clear();
+	for( size_t k = 0; k < knocked.size() && k < knockedAt.size(); ++k )
+	{
+		if( knocked[k] < m_standing.size() && !m_standing[knocked[k]] )
+		{
+			m_knocked.push_back( knocked[k] );
+			m_knockedAt.push_back( knockedAt[k] );
+		}
+	}
 	m_dirty = TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The share standing follows the share of health on the way up as it did on the way down: a fragment
+	comes back once the health is REPAIR_MARGIN over what it was when the fragment went, the last one
+	out first, and every one at full health, so a repaired structure stands whole.  The margin keeps
+	the slow heal of a GLA building under fire from shutting each hole the frame after it opened.
+	Each comes back in place, its debris gone, with a puff. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::repair( void )
+{
+	if( m_collapsing || m_drawable == NULL || m_knocked.empty() )
+		return;
+	const Object *obj = m_drawable->getObject();
+	const BodyModuleInterface *body = obj ? obj->getBodyModule() : NULL;
+	if( body == NULL || obj->isEffectivelyDead() || body->getMaxHealth() <= 0.0f )
+		return;
+	const Real lost = WWMath::Clamp( 1.0f - body->getHealth() / body->getMaxHealth(), 0.0f, 1.0f );
+	const Fracture::Asset &a = m_shared->asset;
+	const Bool whole = lost <= REPAIR_WHOLE;
+	Int back = 0;
+	computeSlots();
+	while( !m_knocked.empty() && ( whole || m_knockedAt.back() > lost + REPAIR_MARGIN ) )
+	{
+		const unsigned fragment = m_knocked.back();
+		m_knocked.pop_back();
+		m_knockedAt.pop_back();
+		m_standing[fragment] = 1;
+		m_removedVolume = std::max( 0.0f, m_removedVolume - a.fragments[fragment].volume );
+		size_t kept = 0;
+		for( size_t k = 0; k < m_moving.size(); ++k )
+			if( !( m_moving[k].fromHit && m_moving[k].fragment == fragment ) )
+				m_moving[kept++] = m_moving[k];
+		m_moving.resize( kept );
+		if( back < REPAIR_PUFFS )
+		{
+			const Fracture::Fragment &f = a.fragments[fragment];
+			m_dust.push_back( fragmentWorld( fragment ) * Vector3( f.centroid[0], f.centroid[1], f.centroid[2] ) );
+		}
+		++back;
+	}
+	if( back == 0 )
+		return;
+	m_dirty = TRUE;
+	DEBUG_LOG( ( "FRACTURE REPAIR %s frame %d: %d back, %d still out, %.0f%% of the volume gone, health %.0f%%\n", m_shared->name.str(),
+		(Int)TheGameLogic->getFrame(), back, (Int)m_knocked.size(), 100.0f * m_removedVolume / a.volume, 100.0f * ( 1.0f - lost ) ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -607,6 +1015,8 @@ FractureRenderObjClass::Moving FractureRenderObjClass::still( unsigned fragment,
 	m.restedAt = -1.0f;
 	m.track = FALSE;
 	m.fromHit = FALSE;
+	m.sinks = FALSE;
+	m.blown = FALSE;
 	m.landed = FALSE;
 	m.offset.Set( 0, 0, 0 );
 	m.turn.Make_Identity();
@@ -650,8 +1060,8 @@ bool FractureRenderObjClass::Cast_Ray( RayCollisionTestClass &raytest )
 void FractureRenderObjClass::Get_Obj_Space_Bounding_Box( AABoxClass &box ) const
 {
 	const Fracture::Asset &a = m_shared->asset;
-	const Vector3 low( a.boxMin[0] - BOUNDS_MARGIN, a.boxMin[1] - BOUNDS_MARGIN, a.boxMin[2] - 10.0f );
-	const Vector3 high( a.boxMax[0] + BOUNDS_MARGIN, a.boxMax[1] + BOUNDS_MARGIN, a.boxMax[2] + 10.0f );
+	const Vector3 low( a.boxMin[0] - m_reach, a.boxMin[1] - m_reach, a.boxMin[2] - 10.0f );
+	const Vector3 high( a.boxMax[0] + m_reach, a.boxMax[1] + m_reach, a.boxMax[2] + ( m_reach > BOUNDS_MARGIN ? BLAST_BOUNDS_RISE : 10.0f ) );
 	box.Init( ( low + high ) * 0.5f, ( high - low ) * 0.5f );
 }
 
@@ -665,15 +1075,43 @@ void FractureRenderObjClass::Get_Obj_Space_Bounding_Sphere( SphereClass &sphere 
 
 //-------------------------------------------------------------------------------------------------
 /** Hide the model it stands in for and take its place: its root and its bones this frame.  Animation
-	hidden, which nothing else sets on a whole model, so the drawable's own hiding stays its own. */
+	hidden, which nothing else sets on a whole model, so the drawable's own hiding stays its own.  Only
+	the picked draw's model: one that went to NONE leaves the fragments where it last stood, and the
+	draw after it (a scaffold) is never taken for it. */
 //-------------------------------------------------------------------------------------------------
-void FractureRenderObjClass::follow( RenderObjClass *model )
+void FractureRenderObjClass::follow( void )
 {
+	RenderObjClass *model = m_modelDraw ? m_modelDraw->getRenderObject() : NULL;
 	if( model != m_model )
 	{
 		REF_PTR_SET( m_model, model );
+		takeLook();
 		for( size_t s = 1; s < m_modelBones.size(); ++s )
 			m_modelBones[s] = model ? model->Get_Bone_Index( m_shared->boneNames[s].str() ) : 0;
+		// the side's colour as the model wears it (the asset manager tints a HOUSECOLOR mesh's vertex
+		// material, W3DAssetManager::Recolor_Vertex_Material): a new model is a new colour or skin
+		for( Int i = 0; model && i < model->Get_Num_Sub_Objects(); ++i )
+		{
+			RenderObjClass *sub = model->Get_Sub_Object( i );
+			const char *name = sub ? strchr( sub->Get_Name(), '.' ) : NULL;
+			MaterialInfoClass *info = name && strncasecmp( name + 1, "HOUSECOLOR", 10 ) == 0 ? sub->Get_Material_Info() : NULL;
+			if( info && info->Vertex_Material_Count() > 0 )
+			{
+				if( m_houseMaterial == NULL )
+				{
+					m_houseMaterial = NEW_REF( VertexMaterialClass, () );
+					m_houseMaterial->Set_Lighting( true );
+				}
+				Vector3 colour;
+				info->Peek_Vertex_Material( 0 )->Get_Diffuse( &colour );
+				m_houseMaterial->Set_Diffuse( colour );
+				info->Peek_Vertex_Material( 0 )->Get_Ambient( &colour );
+				m_houseMaterial->Set_Ambient( colour );
+				i = model->Get_Num_Sub_Objects();
+			}
+			REF_PTR_RELEASE( info );
+			REF_PTR_RELEASE( sub );
+		}
 	}
 	if( m_model == NULL )
 		return;
@@ -681,6 +1119,18 @@ void FractureRenderObjClass::follow( RenderObjClass *model )
 	m_root = m_model->Get_Transform();
 	Set_Transform( m_root );
 	Set_Collision_Type( m_model->Get_Collision_Type() );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A structure sold after a hit goes down by its construction share, which the fragments cannot show:
+	its model comes back whole for the sale, its own shadow with it (holdModelVolume turned it off). */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::standDown( void )
+{
+	if( m_model )
+		m_model->Set_Animation_Hidden( false );
+	if( m_modelDraw && m_drawable )
+		m_modelDraw->setShadowsEnabled( m_drawable->getShadowsEnabled() );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -693,17 +1143,82 @@ void FractureRenderObjClass::computeSlots( void )
 			Matrix3D::Multiply( m_model->Get_Bone_Transform( m_modelBones[s] ), m_shared->boneInverse[s], &m_slotWorld[s] );
 		else
 			m_slotWorld[s] = m_root;		// a model without the bone (the rubble): where it was built
+		// a bone whose every mesh the live model hides draws none of its fragments either: the Fire Base's
+		// muzzle flash stood as a black square beside its gun between shots
+		Int shown = 0, onBone = 0;
+		if( m_model && m_modelBones[s] > 0 )
+		{
+			onBone = m_model->Get_Num_Sub_Objects_On_Bone( m_modelBones[s] );
+			for( Int k = 0; k < onBone && shown == 0; ++k )
+			{
+				RenderObjClass *sub = m_model->Get_Sub_Object_On_Bone( k, m_modelBones[s] );
+				if( sub && sub->Is_Not_Hidden_At_All() )
+					++shown;
+				REF_PTR_RELEASE( sub );
+			}
+		}
+		m_slotHidden[s] = onBone > 0 && shown == 0;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The look of the model the fragments stand in for, taken at each model swap: a fragment's part is a
+	mesh of the cut model, and its damaged, night, snow and garrisoned copies and a general's own keep
+	those meshes, so each material takes the texture the live model's counterpart mesh wears in the
+	same place (Fracture::counterpart).  Team colour and a skin come along, since the live model's
+	textures carry them.  Only a material the live model does not reach keeps the file's texture and the
+	damaged sheet rule.  A model gone to NONE keeps the last. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::takeLook( void )
+{
+	if( m_model == NULL )
+		return;
+	for( size_t m = 0; m < m_look.size(); ++m )
+		REF_PTR_RELEASE( m_look[m] );
+	std::vector<Fracture::MeshLook> look;
+	std::vector< std::vector<TextureClass *> > worn;
+	modelLook( m_model, look, &worn );
+	const Fracture::Asset &a = m_shared->asset;
+	Int taken = 0, reached = 0;
+	for( size_t m = 0; m < m_look.size(); ++m )
+	{
+		if( m_shared->lookMesh[m] < 0 )
+			continue;
+		// the slot is found by its sheet: a counterpart may list the cut mesh's sheets in another order or add one
+		const Fracture::MeshLook &cutMesh = m_shared->cutLook[m_shared->lookMesh[m]];
+		const int mesh = Fracture::counterpart( m_shared->cutLook, (unsigned)m_shared->lookMesh[m], look );
+		if( mesh < 0 )
+			continue;
+		const int slot = Fracture::counterpartSlot( cutMesh, (unsigned)m_shared->lookSlot[m], look[mesh] );
+		if( slot < 0 || worn[mesh][slot] == NULL )
+			continue;
+		TextureClass *texture = worn[mesh][slot];
+		if( texture->Get_Asset_Type() != TextureBaseClass::TEX_REGULAR )
+			continue;		// an environment or cube map in that slot: another mesh under the name
+		// kept even when it is the file's own sheet, so a damaged state the live model shows clean stays clean
+		REF_PTR_SET( m_look[m], texture );
+		++reached;
+		if( look[mesh].textures[slot] != Fracture::textureKey( a.materials[m].texture ) )
+			++taken;
+	}
+	DEBUG_LOG( ( "FRACTURE LOOK %s from %s: %d of %d materials reached, %d of them on another sheet than the file's\n", m_shared->name.str(),
+		m_model->Get_Name(), reached, (Int)m_look.size(), taken ) );
 }
 
 //-------------------------------------------------------------------------------------------------
 /** A knocked out fragment goes off as debris: out from the structure's middle and away from the blast,
 	turning as it goes. */
 //-------------------------------------------------------------------------------------------------
-void FractureRenderObjClass::launch( unsigned fragment, const Vector3 &from )
+void FractureRenderObjClass::launch( unsigned fragment, const Vector3 &from, Bool blast )
 {
 	Moving m = still( fragment, fragmentWorld( fragment ) );
 	m.fromHit = TRUE;
+	if( blast && blastFresh() )
+	{
+		throwFromBlast( m );
+		m_moving.push_back( m );
+		return;
+	}
 	Vector3 out = m.pos - m_root.Get_Translation();
 	out.Z = 0.0f;
 	if( out.Length2() < 1e-4f )
@@ -719,10 +1234,57 @@ void FractureRenderObjClass::launch( unsigned fragment, const Vector3 &from )
 }
 
 //-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::blasted( const Coord3D &center, Real radius )
+{
+	// only a blast's first impact arms the throw: the Neutron Missile's next rings, or anything else
+	// off the same middle inside the window, neither re-arm it nor move it
+	const Vector3 at( center.x, center.y, center.z );
+	if( blastFresh() && ( at - m_blastCenter ).Length2() <= BLAST_SAME_CENTER * BLAST_SAME_CENTER )
+		return;
+	m_blastCenter = at;
+	m_blastRadius = radius;
+	m_blastAt = gameSeconds();
+	if( m_reach < BLAST_BOUNDS_MARGIN )
+	{
+		m_reach = BLAST_BOUNDS_MARGIN;
+		Invalidate_Cached_Bounding_Volumes();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool FractureRenderObjClass::blastFresh( void ) const
+{
+	return m_blastRadius > 0.0f && gameSeconds() - m_blastAt <= BLAST_FRESH;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A piece the blast broke off goes away from the blast's middle, faster and turning harder the nearer
+	the middle it stood, and up as well as out.  The client's own random stream: nothing goes back. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::throwFromBlast( Moving &m ) const
+{
+	Vector3 away = m.pos - m_blastCenter;
+	away.Z = 0.0f;
+	const Real distance = away.Length();
+	if( distance < 1e-3f )
+		away.Set( GameClientRandomValueReal( -1.0f, 1.0f ), GameClientRandomValueReal( -1.0f, 1.0f ), 0.0f );
+	if( away.Length2() < 1e-6f )
+		away.Set( 1.0f, 0.0f, 0.0f );
+	away.Normalize();
+	const Real closeness = WWMath::Clamp( 1.0f - distance / m_blastRadius, 0.0f, 1.0f );		// "near" is a Windows macro
+	const Real speed = ( BLAST_SPEED_EDGE + ( BLAST_SPEED_CORE - BLAST_SPEED_EDGE ) * sqrtf( closeness ) ) * GameClientRandomValueReal( 0.75f, 1.25f );
+	m.velocity = away * speed;
+	m.velocity.Z = speed * GameClientRandomValueReal( BLAST_LIFT_MIN, BLAST_LIFT_MAX );
+	m.spin = randomAxis() * ( 2.0f + BLAST_SPIN_CORE * closeness ) * GameClientRandomValueReal( 0.6f, 1.4f );
+	m.fromHit = TRUE;
+	m.blown = TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** The logic's hit, after the tick: the fragments where it landed go, sized by the blast, as long as
 	what is left still stands and the share of the structure gone keeps to the share of health lost. */
 //-------------------------------------------------------------------------------------------------
-void FractureRenderObjClass::hit( const Coord3D &pos, Real radius )
+void FractureRenderObjClass::hit( const Coord3D &pos, Real radius, Bool blast )
 {
 	if( m_collapsing || m_drawable == NULL )
 		return;
@@ -752,7 +1314,14 @@ void FractureRenderObjClass::hit( const Coord3D &pos, Real radius )
 			local += side * GameClientRandomValueReal( -0.3f, 0.3f ) * ( a.boxMax[0] - a.boxMin[0] ) * 0.5f;
 		}
 	}
-	const Real hole = WWMath::Clamp( radius * HOLE_SCALE, MIN_HOLE, MAX_HOLE );
+	else if( blast )
+	{
+		// a big blast's middle may be a street away: it breaks the side facing it, anywhere up the wall
+		local.X = WWMath::Clamp( local.X, a.boxMin[0], a.boxMax[0] );
+		local.Y = WWMath::Clamp( local.Y, a.boxMin[1], a.boxMax[1] );
+		local.Z = a.boxMin[2] + GameClientRandomValueReal( 0.2f, 0.9f ) * ( a.boxMax[2] - a.boxMin[2] );
+	}
+	const Real hole = blast ? BLAST_HOLE : WWMath::Clamp( radius * HOLE_SCALE, MIN_HOLE, MAX_HOLE );
 	const Real lost = 1.0f - body->getHealth() / body->getMaxHealth();
 	const Real budget = a.volume * DAMAGE_SHARE * WWMath::Clamp( lost, 0.0f, 1.0f ) - m_removedVolume;
 	if( budget <= 0.0f )
@@ -772,13 +1341,21 @@ void FractureRenderObjClass::hit( const Coord3D &pos, Real radius )
 	for( size_t i = 0; i < out.size(); ++i )
 	{
 		m_removedVolume += a.fragments[out[i]].volume;
-		launch( out[i], from );
+		m_knocked.push_back( out[i] );
+		m_knockedAt.push_back( lost );
+		launch( out[i], from, blast );
 	}
 	if( !out.empty() )
 		m_dirty = TRUE;
-	DEBUG_LOG( ( "FRACTURE HIT %s frame %d at %.0f %.0f %.0f radius %.0f hole %.1f: %d out, %.0f%% of the volume gone, health %.0f%%\n",
+	Int drawn = 0;
+	for( size_t i = 0; i < m_standing.size(); ++i )
+		if( m_standing[i] )
+			drawn += (Int)a.fragments[i].triangles;
+	for( size_t k = 0; k < m_moving.size(); ++k )
+		drawn += (Int)a.fragments[m_moving[k].fragment].triangles;
+	DEBUG_LOG( ( "FRACTURE HIT %s frame %d at %.0f %.0f %.0f radius %.0f hole %.1f: %d out, %.0f%% of the volume gone, health %.0f%%, %d triangles drawn\n",
 		m_shared->name.str(), (Int)TheGameLogic->getFrame(), local.X, local.Y, local.Z, radius, hole, (Int)out.size(),
-		100.0f * m_removedVolume / a.volume, 100.0f * ( 1.0f - lost ) ) );
+		100.0f * m_removedVolume / a.volume, 100.0f * ( 1.0f - lost ), drawn ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -791,7 +1368,7 @@ void FractureRenderObjClass::collapse( Bool over )
 		return;
 	m_collapsing = TRUE;
 	m_now = gameSeconds();
-	m_deathTime = m_now + COLLAPSE_DELAY;
+	m_deathTime = m_now + ( m_shared->collapses.empty() ? PLAIN_FALL_DELAY : COLLAPSE_DELAY );
 	if( over )
 	{
 		// a load of a ruin: the fall is past its end at the first step, and raises no dust
@@ -799,7 +1376,11 @@ void FractureRenderObjClass::collapse( Bool over )
 		m_dustLeft = 0;
 	}
 	computeSlots();
-	if( !m_shared->collapses.empty() )
+	// killed by a big blast: no fall, everything over the stumps is thrown away from its middle
+	const Bool blown = m_way == BLOWN_WAY || ( !over && blastFresh() );
+	if( blown )
+		m_way = BLOWN_WAY;
+	if( !m_shared->collapses.empty() && !blown )
 	{
 		// it falls away from whoever fired last; not known, the first way baked; loaded, the way it fell
 		size_t way = 0;
@@ -826,6 +1407,7 @@ void FractureRenderObjClass::collapse( Bool over )
 	Matrix3D rootInverse;
 	m_root.Get_Orthogonal_Inverse( rootInverse );
 	const Real top = a.boxMax[2] > 1.0f ? a.boxMax[2] : 1.0f;
+	const size_t first = m_moving.size();
 	for( size_t i = 0; i < a.fragments.size(); ++i )
 	{
 		if( !m_standing[i] )
@@ -849,23 +1431,47 @@ void FractureRenderObjClass::collapse( Bool over )
 			if( f.grounded )
 			{
 				// a stump: what falls lands on it
-				pileOn( (unsigned)i, m.pos );
+				pileOn( m_pile, (unsigned)i, m.pos, m.rot, TRUE );
 				continue;
 			}
+			if( blown )
+			{
+				// at once, not after the death flash: the blast is what took it; thrown debris, not ruin
+				// (a load's: thrown and gone before the save)
+				m_present[i] = 0;
+				m_standing[i] = 0;
+				if( !over )
+				{
+					throwFromBlast( m );
+					m_moving.push_back( m );
+				}
+				continue;
+			}
+			// down onto the stumps; aimPlainFall says where, once every piece is known
 			m.track = FALSE;
-			Vector3 out = m.pos - m_root.Get_Translation();
-			out.Z = 0.0f;
-			m.velocity = out * 0.6f + Vector3( GameClientRandomValueReal( -4.0f, 4.0f ), GameClientRandomValueReal( -4.0f, 4.0f ),
-				GameClientRandomValueReal( 0.0f, 6.0f ) );
-			m.spin = randomAxis() * GameClientRandomValueReal( 0.5f, 3.0f );
-			m.start = m_deathTime + GameClientRandomValueReal( 0.0f, 0.3f ) + 0.25f * ( f.centroid[2] / top );
+			m.velocity.Set( 0.0f, 0.0f, -GameClientRandomValueReal( 0.0f, PLAIN_FALL_DROP ) );
+			m.spin = randomAxis() * GameClientRandomValueReal( 0.2f, 1.0f );
+			m.start = m_deathTime + GameClientRandomValueReal( 0.0f, 0.1f ) + 0.1f * ( f.centroid[2] / top );
+			if( f.flags & Fracture::FRAGMENT_SINKS )
+			{
+				// straight down with the rest, and into the ground once there, never lying on the ruin
+				m.fromHit = TRUE;
+				m.sinks = TRUE;
+				m.spin.Set( 0, 0, 0 );
+				m_present[i] = 0;
+			}
 		}
 		m_standing[i] = 0;
 		m_moving.push_back( m );
 	}
+	if( m_collapse == NULL && !blown )
+		aimPlainFall( first );
 	m_dirty = TRUE;
+	Vector3 fromBlast = m_root.Get_Translation() - m_blastCenter;		// logged: how far out a blown one stood
+	fromBlast.Z = 0.0f;
 	DEBUG_LOG( ( "FRACTURE COLLAPSE %s frame %d: %d fall (%s %.0f, killer %s), %d stay\n", m_shared->name.str(), (Int)TheGameLogic->getFrame(),
-		(Int)m_moving.size(), m_collapse ? "baked" : "plain fall", m_collapse ? m_collapse->angle : 0.0f, m_hasSource ? "known" : "unknown",
+		(Int)m_moving.size(), m_collapse ? "baked" : blown ? "blown by a blast at" : "plain fall",
+		m_collapse ? m_collapse->angle : blown ? fromBlast.Length() : 0.0f, m_hasSource ? "known" : "unknown",
 		(Int)std::count( m_standing.begin(), m_standing.end(), 1 ) ) );
 }
 
@@ -883,20 +1489,123 @@ Real FractureRenderObjClass::floorAt( const Vector3 &p ) const
 }
 
 //-------------------------------------------------------------------------------------------------
-/// What came to rest raises the rubble under its footprint by its own volume spread over it.
-void FractureRenderObjClass::pileOn( unsigned fragment, const Vector3 &p )
+/// How far a fragment turned by rot reaches below its centroid.
+static Real lowestBelow( const Fracture::Fragment &f, const Matrix3x3 &rot )
 {
-	if( m_pile.empty() )
+	Real lowest = 1e30f;
+	for( Int corner = 0; corner < 8; ++corner )
+	{
+		const Vector3 c( ( corner & 1 ? f.boxMax[0] : f.boxMin[0] ) - f.centroid[0], ( corner & 2 ? f.boxMax[1] : f.boxMin[1] ) - f.centroid[1],
+			( corner & 4 ? f.boxMax[2] : f.boxMin[2] ) - f.centroid[2] );
+		lowest = std::min( lowest, ( rot * c ).Z );
+	}
+	return -lowest;
+}
+
+/** What came to rest raises the rubble under its footprint, turned by rot: a stump that stands to its
+	top, a piece that landed by PILE_SHARE of its volume spread over the cells it covers. */
+void FractureRenderObjClass::pileOn( std::vector<Real> &pile, unsigned fragment, const Vector3 &p, const Matrix3x3 &rot, Bool stands ) const
+{
+	if( pile.empty() )
 		return;
 	const Fracture::Fragment &f = m_shared->asset.fragments[fragment];
-	const Real halfX = 0.5f * ( f.boxMax[0] - f.boxMin[0] ), halfY = 0.5f * ( f.boxMax[1] - f.boxMin[1] );
-	const Real area = std::max( 4.0f * halfX * halfY, PILE_CELL * PILE_CELL );
-	const Real rise = std::min( f.volume / area, f.boxMax[2] - f.boxMin[2] );
-	const Int x0 = (Int)floorf( ( p.X - halfX - m_pileOrigin.X ) / PILE_CELL ), x1 = (Int)floorf( ( p.X + halfX - m_pileOrigin.X ) / PILE_CELL );
-	const Int y0 = (Int)floorf( ( p.Y - halfY - m_pileOrigin.Y ) / PILE_CELL ), y1 = (Int)floorf( ( p.Y + halfY - m_pileOrigin.Y ) / PILE_CELL );
+	const Real half[3] = { 0.5f * ( f.boxMax[0] - f.boxMin[0] ), 0.5f * ( f.boxMax[1] - f.boxMin[1] ), 0.5f * ( f.boxMax[2] - f.boxMin[2] ) };
+	Real reach[3];
+	for( Int axis = 0; axis < 3; ++axis )
+		reach[axis] = fabsf( rot[axis][0] ) * half[0] + fabsf( rot[axis][1] ) * half[1] + fabsf( rot[axis][2] ) * half[2];
+	const Int x0 = (Int)floorf( ( p.X - reach[0] - m_pileOrigin.X ) / PILE_CELL ), x1 = (Int)floorf( ( p.X + reach[0] - m_pileOrigin.X ) / PILE_CELL );
+	const Int y0 = (Int)floorf( ( p.Y - reach[1] - m_pileOrigin.Y ) / PILE_CELL ), y1 = (Int)floorf( ( p.Y + reach[1] - m_pileOrigin.Y ) / PILE_CELL );
+	const Real cells = (Real)( ( x1 - x0 + 1 ) * ( y1 - y0 + 1 ) );
+	const Real rise = std::min( PILE_SHARE * f.volume / ( cells * PILE_CELL * PILE_CELL ), 2.0f * reach[2] );
 	for( Int y = std::max( y0, 0 ); y <= y1 && y < PILE_CELLS; ++y )
 		for( Int x = std::max( x0, 0 ); x <= x1 && x < PILE_CELLS; ++x )
-			m_pile[y * PILE_CELLS + x] += rise;
+		{
+			Real &cell = pile[y * PILE_CELLS + x];
+			cell = stands ? std::max( cell, f.boxMax[2] ) : cell + rise;		// a stump has not moved: its top over the model's foot
+		}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Where the pieces of a plain fall from first on land: lowest first, each on the lowest rubble
+	within its reach inside the model's box, so the heap comes out level and low, and turning on the
+	way down to lie on its broad side.  Let fall straight down, a tower's pieces landed on the pile of
+	the ones under them and stood it up again as a gutted shell. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::aimPlainFall( size_t first )
+{
+	const Fracture::Asset &a = m_shared->asset;
+	std::vector<Real> planned( m_pile );		// the stumps are on it already
+	Matrix3D rootInverse;
+	m_root.Get_Orthogonal_Inverse( rootInverse );
+	const Real foot = m_root.Get_Translation().Z;
+	// the cells inside the model's box, once: per cell per piece it cost four falls 70 ms in one frame
+	std::vector<unsigned char> inside( PILE_CELLS * PILE_CELLS, 0 );
+	for( Int y = 0; y < PILE_CELLS; ++y )
+		for( Int x = 0; x < PILE_CELLS; ++x )
+		{
+			const Vector3 model = rootInverse * Vector3( m_pileOrigin.X + ( x + 0.5f ) * PILE_CELL, m_pileOrigin.Y + ( y + 0.5f ) * PILE_CELL, foot );
+			inside[y * PILE_CELLS + x] = model.X >= a.boxMin[0] + FOOTPRINT_INSET && model.X <= a.boxMax[0] - FOOTPRINT_INSET
+				&& model.Y >= a.boxMin[1] + FOOTPRINT_INSET && model.Y <= a.boxMax[1] - FOOTPRINT_INSET;
+		}
+	std::vector<std::pair<Real, size_t> > order;
+	for( size_t k = first; k < m_moving.size(); ++k )
+		if( !m_moving[k].sinks )
+			order.push_back( std::make_pair( m_moving[k].pos.Z, k ) );
+	std::sort( order.begin(), order.end() );
+	for( size_t o = 0; o < order.size(); ++o )
+	{
+		Moving &m = m_moving[order[o].second];
+		const Fracture::Fragment &f = a.fragments[m.fragment];
+		// its thinnest side up: a wall's shard stood on edge heaped as high as it was wide
+		Int thin = 0;
+		for( Int axis = 1; axis < 3; ++axis )
+			if( f.boxMax[axis] - f.boxMin[axis] < f.boxMax[thin] - f.boxMin[thin] )
+				thin = axis;
+		Vector3 up( m.rot[0][thin], m.rot[1][thin], m.rot[2][thin] );
+		if( up.Z < 0.0f )
+			up = -up;
+		Vector3 axis;
+		Vector3::Cross_Product( up, Vector3( 0.0f, 0.0f, 1.0f ), &axis );
+		const Real sine = axis.Length();
+		const Real angle = sine > 1e-4f ? atan2f( sine, up.Z ) : 0.0f;
+		const Matrix3x3 lying = sine > 1e-4f ? Matrix3x3( axis / sine, angle ) * m.rot : m.rot;
+		const Real below = lowestBelow( f, lying );
+		const Real reach = std::min( LEVEL_REACH + LEVEL_REACH_PER_HEIGHT * ( m.pos.Z - foot ), LEVEL_REACH_MAX );
+		const Int span = (Int)ceilf( reach / PILE_CELL );
+		const Int cx = (Int)floorf( ( m.pos.X - m_pileOrigin.X ) / PILE_CELL ), cy = (Int)floorf( ( m.pos.Y - m_pileOrigin.Y ) / PILE_CELL );
+		Int best = -1;
+		Real bestCost = 1e30f;
+		Vector3 target( m.pos );
+		for( Int y = std::max( cy - span, 0 ); y <= cy + span && y < PILE_CELLS; ++y )
+			for( Int x = std::max( cx - span, 0 ); x <= cx + span && x < PILE_CELLS; ++x )
+			{
+				if( !inside[y * PILE_CELLS + x] || foot + planned[y * PILE_CELLS + x] + below > m.pos.Z )
+					continue;		// outside, or it would have to go up: the wall just over a stump goes off it, not onto it
+				const Vector3 centre( m_pileOrigin.X + ( x + 0.5f ) * PILE_CELL, m_pileOrigin.Y + ( y + 0.5f ) * PILE_CELL, m.pos.Z );
+				const Real distance = sqrtf( ( centre.X - m.pos.X ) * ( centre.X - m.pos.X ) + ( centre.Y - m.pos.Y ) * ( centre.Y - m.pos.Y ) );
+				if( distance > reach )
+					continue;
+				const Real cost = planned[y * PILE_CELLS + x] + LEVEL_DISTANCE_COST * distance;
+				if( cost < bestCost )
+				{
+					bestCost = cost;
+					best = y * PILE_CELLS + x;
+					target = centre;
+				}
+			}
+		if( best < 0 )
+			continue;		// nowhere inside the box within reach and under it: down onto what is there
+		const Real ground = TheTerrainRenderObject ? TheTerrainRenderObject->getDrawHeight( target.X, target.Y ) : foot;
+		const Real land = std::min( ground + planned[best] + below, m.pos.Z );
+		const Real drop = m.pos.Z - land, down = -m.velocity.Z;
+		const Real seconds = std::max( ( sqrtf( down * down + 2.0f * GRAVITY * drop ) - down ) / GRAVITY, 0.2f );
+		m.velocity.X = ( target.X - m.pos.X ) / seconds + GameClientRandomValueReal( -PLAIN_FALL_SCATTER, PLAIN_FALL_SCATTER );
+		m.velocity.Y = ( target.Y - m.pos.Y ) / seconds + GameClientRandomValueReal( -PLAIN_FALL_SCATTER, PLAIN_FALL_SCATTER );
+		m.spin = sine > 1e-4f ? axis * ( angle / ( sine * seconds ) ) : Vector3( 0.0f, 0.0f, 0.0f );
+		m.restZ = land;		// it comes to rest on the planned heap: the rubble under it at the time may differ
+		pileOn( planned, m.fragment, target, lying, FALSE );
+	}
+	m_pile = planned;		// what falls unaimed lands on the heap as it will be
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -963,7 +1672,7 @@ void FractureRenderObjClass::stepFall( Moving &m, Real dt, Real now )
 	}
 	if( m.restZ != NO_REST_Z )
 	{
-		// a ruin piece dropping onto what lies under it: straight down, no bounce
+		// a piece whose rest height is known (aimed, or a ruin piece dropping): it stops there, no bounce
 		if( m.pos.Z > m.restZ )
 			return;
 		m.pos.Z = m.restZ;
@@ -977,20 +1686,20 @@ void FractureRenderObjClass::stepFall( Moving &m, Real dt, Real now )
 		return;
 	}
 	// its lowest box corner against the ground and the rubble under it
-	Real lowest = 1e30f;
-	for( Int corner = 0; corner < 8; ++corner )
-	{
-		const Vector3 c( ( corner & 1 ? f.boxMax[0] : f.boxMin[0] ) - f.centroid[0], ( corner & 2 ? f.boxMax[1] : f.boxMin[1] ) - f.centroid[1],
-			( corner & 4 ? f.boxMax[2] : f.boxMin[2] ) - f.centroid[2] );
-		lowest = std::min( lowest, ( m.rot * c ).Z );
-	}
+	const Real below = lowestBelow( f, m.rot );
 	const Real floor = floorAt( m.pos );
-	if( m.pos.Z + lowest > floor )
+	if( m.pos.Z - below > floor )
 		return;
-	m.pos.Z = floor - lowest;
+	m.pos.Z = floor + below;
 	if( !m.landed )
 	{
 		m.landed = TRUE;
+		if( !m.fromHit && m_collapsing && m_collapse == NULL )
+		{
+			// a plain fall's piece was aimed at where it lands and turned to lie on its broad side: it stays
+			m.velocity.X = m.velocity.Y = 0.0f;
+			m.spin.Set( 0, 0, 0 );
+		}
 		if( f.volume >= DUST_VOLUME && m_dustLeft > 0 )
 		{
 			--m_dustLeft;
@@ -1018,19 +1727,20 @@ void FractureRenderObjClass::stepFall( Moving &m, Real dt, Real now )
 	m.spin.Set( 0, 0, 0 );
 	m.restedAt = now;
 	if( !m.fromHit )
-		pileOn( m.fragment, m.pos );
+		pileOn( m_pile, m.fragment, m.pos, m.rot, FALSE );
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The baked fall is over.  It was baked from the whole structure, so a piece of it that came to rest
-	on a fragment a hit had knocked out before the death, or a stump that stood on one, hangs in the
-	air: such a piece falls the rest of the way, onto the ground or onto what came down under it
-	(Fracture::dropGaps).  TRUE when something drops. */
+/** The fall is over.  A baked one was baked from the whole structure, so a piece of it that came to
+	rest on a fragment a hit had knocked out before the death, or a stump that stood on one, hangs in
+	the air; a plain fall's piece can come to rest on rubble heights that a box under it does not reach.
+	Such a piece falls the rest of the way, onto the ground or onto what came down under it
+	(Fracture::dropGaps).  Returns how many have nothing under them; drop: and lets them fall. */
 //-------------------------------------------------------------------------------------------------
-Bool FractureRenderObjClass::dropUnsupported( Real now )
+Int FractureRenderObjClass::dropUnsupported( Real now, Bool drop )
 {
 	if( TheTerrainRenderObject == NULL )
-		return FALSE;
+		return 0;
 	const Fracture::Asset &a = m_shared->asset;
 	std::vector<Int> movingOf;					// per piece: in m_moving, or -1 for a stump
 	std::vector<unsigned> fragmentOf;
@@ -1077,6 +1787,8 @@ Bool FractureRenderObjClass::dropUnsupported( Real now )
 		if( gaps[p] <= 0.0f )
 			continue;
 		++count;
+		if( !drop )
+			continue;
 		if( movingOf[p] < 0 )
 		{
 			m_standing[fragmentOf[p]] = 0;
@@ -1091,9 +1803,10 @@ Bool FractureRenderObjClass::dropUnsupported( Real now )
 		m.restedAt = -1.0f;
 		m.restZ = m.pos.Z - gaps[p];
 	}
-	DEBUG_LOG( ( "FRACTURE DROP %s frame %d: %d of %d pieces had nothing under them\n", m_shared->name.str(),
-		(Int)TheGameLogic->getFrame(), count, (Int)boxes.size() ) );
-	return count > 0;
+	if( drop )
+		DEBUG_LOG( ( "FRACTURE DROP %s frame %d: %d of %d pieces had nothing under them\n", m_shared->name.str(),
+			(Int)TheGameLogic->getFrame(), count, (Int)boxes.size() ) );
+	return count;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1126,13 +1839,17 @@ void FractureRenderObjClass::step( Real now )
 	for( size_t i = 0; i < m_moving.size(); ++i )
 	{
 		Moving &m = m_moving[i];
-		if( m.fromHit && m.restedAt >= 0.0f && now - m.restedAt > DEBRIS_LIES )
+		const Real lies = m.sinks ? SINKER_LIES : m.blown ? BLAST_DEBRIS_LIES : DEBRIS_LIES;
+		if( m.fromHit && m.restedAt >= 0.0f && now - m.restedAt > lies )
 		{
 			const Fracture::Fragment &f = m_shared->asset.fragments[m.fragment];
-			const Real sunk = ( now - m.restedAt - DEBRIS_LIES ) / DEBRIS_SINKS;
+			// where the frame burns it away it stays where it lies (drawGeometry, burnShare)
+			const Bool burns = RenderEffects::DissolveAvailable();
+			const Real sunk = ( now - m.restedAt - lies ) / ( burns ? DEBRIS_BURNS : DEBRIS_SINKS );
 			if( sunk >= 1.0f )
 				continue;
-			m.pos.Z -= ( f.boxMax[2] - f.boxMin[2] + 1.0f ) * elapsed / DEBRIS_SINKS;
+			if( !burns )
+				m.pos.Z -= ( f.boxMax[2] - f.boxMin[2] + 1.0f ) * elapsed / DEBRIS_SINKS;
 		}
 		m_moving[kept++] = m;
 	}
@@ -1143,16 +1860,16 @@ void FractureRenderObjClass::step( Real now )
 		for( size_t i = 0; i < m_moving.size() && settled; ++i )
 			settled = m_moving[i].fromHit || m_moving[i].restedAt >= 0.0f;
 		const Real track = m_collapse ? (Real)m_collapse->frames / (Real)m_collapse->fps : 0.0f;
-		if( m_collapse && !m_dropped )
+		const Bool late = now - m_deathTime > track + FALL_SECONDS;
+		if( !m_dropped && ( settled || late ) )
 		{
-			// every track rests at its last key or hands off to a fall that lands: all at rest is the end
-			if( settled )
-			{
-				m_dropped = TRUE;
-				settled = !dropUnsupported( now );
-			}
+			// every piece at rest (a track at its last key or handed off to a fall that landed), or the
+			// time is up: what has nothing under it drops, and the ruin waits for it unless time is up
+			m_dropped = TRUE;
+			if( dropUnsupported( now, TRUE ) > 0 )
+				settled = FALSE;
 		}
-		m_settled = settled || now - m_deathTime > track + FALL_SECONDS;
+		m_settled = settled || late;
 	}
 }
 
@@ -1163,6 +1880,7 @@ void FractureRenderObjClass::step( Real now )
 void FractureRenderObjClass::rebuild( void )
 {
 	m_dirty = FALSE;
+	++m_shownVersion;
 	m_groups.clear();
 	const std::vector<unsigned char> &shown = m_ruin ? m_present : m_standing;
 	const size_t slots = m_ruin ? 1 : m_shared->boneNames.size();
@@ -1216,6 +1934,10 @@ void FractureRenderObjClass::bakeRuin( void )
 	for( size_t i = 0; i < a.fragments.size(); ++i )
 		if( m_standing[i] )
 			local[i] = rootInverse * fragmentWorld( (unsigned)i );
+	for( size_t k = 0; k < m_moving.size(); ++k )
+		if( !m_moving[k].fromHit && m_moving[k].restZ != NO_REST_Z )
+			m_moving[k].pos.Z = m_moving[k].restZ;		// the time ran out on its way down: where it was going
+	const Int unsupported = dropUnsupported( m_now, FALSE );
 	size_t kept = 0;
 	for( size_t k = 0; k < m_moving.size(); ++k )
 	{
@@ -1225,12 +1947,35 @@ void FractureRenderObjClass::bakeRuin( void )
 			m_moving[kept++] = m;
 			continue;
 		}
-		if( m.restZ != NO_REST_Z )
-			m.pos.Z = m.restZ;		// the time ran out on a drop: where it was going
 		local[m.fragment] = rootInverse * movingWorld( m );
 	}
 	m_moving.resize( kept );
 	m_ruinPose = local;
+	// how far the ruin spread, centroids out from the middle, against the standing structure's
+	// and how high it lies: the top of each piece's box over the model's foot
+	std::vector<Real> lies, tops;
+	Real stood = 0.0f;
+	for( size_t i = 0; i < a.fragments.size(); ++i )
+	{
+		if( !m_present[i] )
+			continue;
+		const Fracture::Fragment &f = a.fragments[i];
+		const Vector3 c = local[i] * Vector3( f.centroid[0], f.centroid[1], f.centroid[2] );
+		lies.push_back( sqrtf( c.X * c.X + c.Y * c.Y ) );
+		stood = std::max( stood, sqrtf( f.centroid[0] * f.centroid[0] + f.centroid[1] * f.centroid[1] ) );
+		Real top = -1e30f;
+		for( Int corner = 0; corner < 8; ++corner )
+			top = std::max( top, ( local[i] * Vector3( corner & 1 ? f.boxMax[0] : f.boxMin[0], corner & 2 ? f.boxMax[1] : f.boxMin[1],
+				corner & 4 ? f.boxMax[2] : f.boxMin[2] ) ).Z );
+		tops.push_back( top );
+	}
+	std::sort( lies.begin(), lies.end() );
+	std::sort( tops.begin(), tops.end() );
+	if( !lies.empty() )
+		DEBUG_LOG( ( "FRACTURE RUIN %s frame %d: %d pieces lie within %.1f of the middle, 95%% within %.1f; standing, within %.1f; "
+			"heap top %.1f, half under %.1f, 95%% under %.1f, the structure %.1f tall; %d with nothing under them\n",
+			m_shared->name.str(), (Int)TheGameLogic->getFrame(), (Int)lies.size(), lies.back(), lies[( lies.size() * 95 ) / 100], stood,
+			tops.back(), tops[tops.size() / 2], tops[( tops.size() * 95 ) / 100], a.boxMax[2], unsupported ) );
 	for( size_t c = 0; c < m_shared->chunks.size(); ++c )
 	{
 		DX8VertexBufferClass *vb = NEW_REF( DX8VertexBufferClass, ( DX8_FVF_XYZNUV1, (unsigned short)m_shared->chunks[c].vertexCount ) );
@@ -1280,8 +2025,8 @@ void FractureRenderObjClass::beforeRender( void )
 //-------------------------------------------------------------------------------------------------
 void FractureRenderObjClass::tick( void )
 {
-	if( m_moving.empty() && ( !m_collapsing || m_ruin ) )
-		return;		// nothing moves
+	if( m_moving.empty() && m_dust.empty() && ( !m_collapsing || m_ruin ) )
+		return;		// nothing moves, and no repair's dust to raise
 	step( gameSeconds() );
 	if( m_settled && !m_ruin )
 		bakeRuin();
@@ -1302,21 +2047,127 @@ void FractureRenderObjClass::tick( void )
 }
 
 //-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::orphan( void )
+{
+	m_drawable = NULL;
+	m_modelDraw = NULL;				// the drawable's module, going with it
+	Set_User_Data( NULL );		// the drawable's info goes with it: the scene draws this as plain scenery
+	Set_Collision_Type( 0 );	// and nothing picks it
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool FractureRenderObjClass::orphanTick( void )
+{
+	const Real now = gameSeconds();
+	if( !Is_In_Scene() || now < m_deathTime - COLLAPSE_DELAY - 1.0f )
+		return FALSE;		// the map was reset under it, or its clock is a new game's
+	tick();
+	if( !m_ruin )
+		return TRUE;
+	if( m_ruinAt < 0.0f || !m_moving.empty() )
+	{
+		// and the clock waits for what a blast threw to lie and sink, or it goes with the ruin mid-lie
+		m_ruinAt = now;
+		m_ruinRoot = m_root;
+	}
+	const Bool burns = RenderEffects::DissolveAvailable();
+	const Real sunk = ( now - m_ruinAt - ORPHAN_RUIN_LIES ) / ( burns ? ORPHAN_RUIN_BURNS : ORPHAN_RUIN_SINKS );
+	if( sunk >= 1.0f )
+	{
+		DEBUG_LOG( ( "FRACTURE RUIN GONE %s frame %d: settled at %.1f game seconds, %s\n", m_shared->name.str(),
+			(Int)TheGameLogic->getFrame(), m_ruinAt, burns ? "burned away" : "sunk away" ) );
+		return FALSE;
+	}
+	if( sunk > 0.0f && burns )
+	{
+		// burns away where it lies, with a wisp of smoke off it as it starts
+		if( m_ruinBurn < 0.0f && TheParticleSystemManager )
+		{
+			const ParticleSystemTemplate *smoke = TheParticleSystemManager->findTemplate( "ReforgedDissolveSmoke" );
+			ParticleSystem *system = smoke ? TheParticleSystemManager->createParticleSystem( smoke ) : NULL;
+			if( system )
+			{
+				const Fracture::Asset &a = m_shared->asset;
+				const Vector3 middle = m_ruinRoot * Vector3( ( a.boxMin[0] + a.boxMax[0] ) * 0.5f, ( a.boxMin[1] + a.boxMax[1] ) * 0.5f, a.boxMax[2] * 0.15f );
+				Coord3D at, half;
+				at.x = middle.X;
+				at.y = middle.Y;
+				at.z = middle.Z;
+				half.x = max( 2.0f, ( a.boxMax[0] - a.boxMin[0] ) * 0.4f );
+				half.y = max( 2.0f, ( a.boxMax[1] - a.boxMin[1] ) * 0.4f );
+				half.z = 3.0f;
+				system->setPosition( &at );
+				system->setEmissionVolumeBox( half );
+				system->setSizeMultiplier( 1.6f );
+				system->setFiniteSystemLifetime( (UnsignedInt)( ORPHAN_RUIN_BURNS * LOGICFRAMES_PER_SECOND ) );
+			}
+		}
+		m_ruinBurn = sunk;
+		m_root = m_ruinRoot;
+		Set_Transform( m_root );
+	}
+	else if( sunk > 0.0f )
+	{
+		m_ruinBurn = -1.0f;
+		// into the ground as retail debris goes, deep enough for the highest heap
+		m_root = m_ruinRoot;
+		m_root.Adjust_Z_Translation( -sunk * ( m_shared->asset.boxMax[2] * 0.5f + 5.0f ) );
+		Set_Transform( m_root );
+	}
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 void FractureRenderObjClass::applyMaterial( unsigned short m )
 {
-	TextureClass *damaged = m_damagedLook ? m_shared->damaged[m] : NULL;
-	DX8Wrapper::Set_Texture( 0, damaged ? damaged : m_shared->textures[m] );
+	TextureClass *texture = m_look[m];
+	if( texture == NULL )
+		texture = m_damagedLook && m_shared->damaged[m] ? m_shared->damaged[m] : m_shared->textures[m];
+	const Bool house = m_houseMaterial && ( m_shared->asset.materials[m].flags & Fracture::MATERIAL_HOUSE );
+	DX8Wrapper::Set_Material( house ? m_houseMaterial : m_shared->material );
+	DX8Wrapper::Set_Texture( 0, texture );
 	DX8Wrapper::Set_Shader( m_shared->shaders[m] );
 }
 
 //-------------------------------------------------------------------------------------------------
-void FractureRenderObjClass::drawGeometry( Bool materials )
+Real FractureRenderObjClass::burnShare( const Moving &m ) const
 {
+	const Real lies = m.sinks ? SINKER_LIES : m.blown ? BLAST_DEBRIS_LIES : DEBRIS_LIES;
+	if( !m.fromHit || m.restedAt < 0.0f || m_now - m.restedAt <= lies || !RenderEffects::DissolveAvailable() )
+		return -1.0f;
+	return min( 1.0f, ( m_now - m.restedAt - lies ) / DEBRIS_BURNS );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The pieces burning away (a knocked out piece after it has lain, an orphan's ruin at its end) take
+	the dissolve over whatever look the drawable wears, and in the sun's map cast until half has gone. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::drawGeometry( Bool materials, Bool caster )
+{
+	float wornParameters[4];
+	const unsigned worn = RenderEffects::RequestedDrawEffect( wornParameters );
+	const Bool burnDrawn = !caster && RenderEffects::TakesDrawEffect( DRAW_EFFECT_DISSOLVE );
+	const float clock = (float)( WW3D::Get_Sync_Time() % 3600000u ) * 0.001f;
+	if( m_ruin && m_ruinBurn >= 0.0f )
+	{
+		// in the sun's map, or where the frame cannot burn it (the mirror, a filter's target), it goes at
+		// half; what moves goes with it: a ruin's knocked out pieces have gone before it burns
+		if( m_ruinBurn >= 0.5f && ( caster || !burnDrawn ) )
+			return;
+		if( burnDrawn )
+		{
+			const float burn[4] = { clock, (float)m_ruinBurn, m_ruinRoot.Get_Z_Translation(),
+				(float)max( 1.0f, m_shared->asset.boxMax[2] * 1.1f ) };
+			RenderEffects::SetDrawEffect( DRAW_EFFECT_DISSOLVE, burn );
+		}
+	}
 	unsigned lastChunk = 0xFFFFFFFF;
 	for( size_t g = 0; g < m_groups.size(); ++g )
 	{
 		const Group &group = m_groups[g];
 		const Chunk &chunk = m_shared->chunks[group.chunk];
+		if( !m_ruin && m_slotHidden[group.slot] )
+			continue;
 		if( group.chunk != lastChunk )
 		{
 			lastChunk = group.chunk;
@@ -1328,12 +2179,17 @@ void FractureRenderObjClass::drawGeometry( Bool materials )
 			applyMaterial( group.material );
 		DX8Wrapper::Draw_Triangles( (unsigned short)group.start, (unsigned short)( group.count / 3 ), 0, (unsigned short)chunk.vertexCount );
 	}
+	if( m_ruin && m_ruinBurn >= 0.0f && burnDrawn )
+		RenderEffects::SetDrawEffect( worn, wornParameters );
 	// what moves, a fragment at a time
 	const Fracture::Asset &a = m_shared->asset;
 	lastChunk = 0xFFFFFFFF;
 	for( size_t k = 0; k < m_moving.size(); ++k )
 	{
 		const Moving &m = m_moving[k];
+		const Real burned = burnShare( m );
+		if( burned >= 0.5f && ( caster || !burnDrawn ) )
+			continue;
 		const unsigned c = m_shared->chunkOf[m.fragment];
 		const Chunk &chunk = m_shared->chunks[c];
 		if( c != lastChunk )
@@ -1344,6 +2200,13 @@ void FractureRenderObjClass::drawGeometry( Bool materials )
 		}
 		const Fracture::Fragment &f = a.fragments[m.fragment];
 		const Vector3 centroid( f.centroid[0], f.centroid[1], f.centroid[2] );
+		const Bool burning = burned >= 0.0f && burnDrawn;
+		if( burning )
+		{
+			const float tall = f.boxMax[2] - f.boxMin[2];
+			const float burn[4] = { clock, (float)burned, m.pos.Z - tall * 0.5f, max( 1.0f, tall ) };
+			RenderEffects::SetDrawEffect( DRAW_EFFECT_DISSOLVE, burn );
+		}
 		DX8Wrapper::Set_Transform( D3DTS_WORLD, Matrix3D( m.rot, m.pos - m.rot * centroid ) );
 		const std::vector<Range> &ranges = m_shared->ranges[m.fragment];
 		for( size_t r = 0; r < ranges.size(); ++r )
@@ -1353,6 +2216,8 @@ void FractureRenderObjClass::drawGeometry( Bool materials )
 			DX8Wrapper::Draw_Triangles( (unsigned short)ranges[r].start, (unsigned short)( ranges[r].count / 3 ),
 				(unsigned short)m_shared->baseVertex[m.fragment], (unsigned short)f.vertices );
 		}
+		if( burning )
+			RenderEffects::SetDrawEffect( worn, wornParameters );
 	}
 }
 
@@ -1361,6 +2226,7 @@ void FractureRenderObjClass::Render( RenderInfoClass &rinfo )
 {
 	// the scene leaves out a drawable the shroud fully hides (its ghost draws the model as last seen)
 	// and shades a fogged one with its shroud pass, so the fragments are shown exactly as the model was
+	const CostTimer timer;
 	step( gameSeconds() );		// between ticks, so the fall is as smooth as the frame
 	if( m_dirty )
 		rebuild();		// a hit after the last draw module pass: the model is hidden already
@@ -1404,21 +2270,195 @@ void FractureRenderObjClass::Render( RenderInfoClass &rinfo )
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool FractureRenderObjClass::castsShadow( void )
+{
+	if( !Is_In_Scene() || ( m_drawable && m_drawable->isDrawableEffectivelyHidden() ) )
+		return FALSE;		// an orphan (no drawable) casts while it lies
+	// a building in the fog keeps its shadow under its ghost, by the model's own rule
+	return m_modelDraw == NULL || !m_modelDraw->isShadowHiddenByShroud();
+}
+
+//-------------------------------------------------------------------------------------------------
 void FractureRenderObjClass::renderCaster( RenderInfoClass &sunInfo )
 {
-	if( m_drawable == NULL || m_drawable->isDrawableEffectivelyHidden() || !Is_In_Scene() )
+	if( !castsShadow() )
 		return;
-	// a building in the fog keeps its shadow under its ghost, by the model's own rule
-	const W3DModelDraw *modelDraw = modelDrawOf( m_drawable );
-	if( modelDraw && modelDraw->isShadowHiddenByShroud() )
-		return;
+	const CostTimer timer;
 	step( gameSeconds() );		// off the screen the debris still falls, and so does its shadow
 	if( m_dirty )
 		rebuild();
 	computeSlots();
 	DX8Wrapper::Set_Material( m_shared->material );
 	DX8Wrapper::Set_Texture( 1, NULL );
-	drawGeometry( TRUE );
+	drawGeometry( TRUE, TRUE );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** One fragment's silhouette from the sun, by W3DShadowGeometry's rules: a triangle faces the sun when
+	its normal points against the light's way, an edge between a lit and an unlit triangle, or an open
+	edge of a lit one, is wound as the lit triangle winds it and pushed away from the sun until it is
+	under the lowest ground of the map.  Four corners an edge, drawn as constructVolume's two triangles. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::addVolume( std::vector<Vector3> &out, unsigned fragment, const Matrix3D &world, const Vector3 &toward, Real floorZ )
+{
+	const Fracture::Asset &a = m_shared->asset;
+	const Fracture::Fragment &f = a.fragments[fragment];
+	const Fracture::Vertex *v = &a.vertices[f.firstVertex];
+	Vector3 local;
+	Matrix3D::Inverse_Rotate_Vector( world, toward, &local );
+	static std::vector<unsigned char> lit;
+	lit.resize( f.triangles );
+	for( unsigned t = 0; t < f.triangles; ++t )
+		lit[t] = Vector3::Dot_Product( m_shared->faceNormal[f.firstTriangle + t], local ) < 0.0f ? 1 : 0;
+	const Real reach = toward.Z < -VOLUME_LOWEST_SUN ? 1.0f / -toward.Z : VOLUME_REACH;
+	for( unsigned e = m_shared->firstEdge[fragment]; e < m_shared->firstEdge[fragment + 1]; ++e )
+	{
+		const VolumeEdge &edge = m_shared->edges[e];
+		const Bool left = lit[edge.left - f.firstTriangle] != 0;
+		const Bool right = edge.right >= 0 && lit[edge.right - f.firstTriangle] != 0;
+		unsigned short from, to;
+		if( left && !right )
+		{
+			from = edge.a;
+			to = edge.b;
+		}
+		else if( right && !left )
+		{
+			from = edge.b;
+			to = edge.a;
+		}
+		else
+			continue;
+		const Vector3 p0 = world * Vector3( v[from].pos[0], v[from].pos[1], v[from].pos[2] );
+		const Vector3 p1 = world * Vector3( v[to].pos[0], v[to].pos[1], v[to].pos[2] );
+		out.push_back( p0 );
+		out.push_back( p1 );
+		out.push_back( p0 + toward * WWMath::Clamp( ( p0.Z - floorZ ) * reach, 0.0f, VOLUME_REACH ) );
+		out.push_back( p1 + toward * WWMath::Clamp( ( p1.Z - floorZ ) * reach, 0.0f, VOLUME_REACH ) );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Where the fragments cast stencil volumes, the whole model's own volume, standing on under its hidden
+	model, goes the moment they stand in: at the first hit, seen or not, and again at the top of every
+	stencil pass before any caster queues its volume (holdModelVolumes).
+	Only the volume: the patch under the footprint stays until the fall.  The options can change, so the
+	answer is asked again each time; an orphan keeps its last. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::holdModelVolume( void )
+{
+	if( m_drawable == NULL )
+		return;
+	m_castsVolume = castsVolumeWhole( m_drawable );
+	if( !m_castsVolume || ( TheGlobalData->m_shadowMapOnly && SunShadow::OwnsSceneShadows( DX8Wrapper::_Get_D3D_Device() ) ) )
+		return;		// the sun's map alone: the hidden model is in no shadow pass
+	if( m_modelDraw )
+		m_modelDraw->holdShadowOff();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The stencil volumes (-d3d9, Classic), the casters the sun's map has in renderCaster: whatever is
+	drawn, standing, falling or lying, at the pose it is drawn in.  Built again only when that pose, the
+	sun or the set shown moved, and every picture while anything falls. */
+//-------------------------------------------------------------------------------------------------
+void FractureRenderObjClass::renderVolumes( Bool build )
+{
+	if( build )
+	{
+		const CostTimer timer;
+		if( !m_castsVolume || !castsShadow() || TheW3DShadowManager == NULL || TheTerrainRenderObject == NULL )
+		{
+			m_volumes.clear();
+			m_volumeKeys.clear();
+			return;
+		}
+		const Real now = gameSeconds();
+		step( now );
+		if( m_dirty )
+			rebuild();
+		computeSlots();
+		makeVolumeEdges( *m_shared );
+		const Vector3 light = TheW3DShadowManager->getLightPosWorld( 0 );
+		Vector3 toward = m_root.Get_Translation() - light;
+		if( toward.Length2() < 1e-6f )
+			toward.Set( 0.0f, 0.0f, -1.0f );
+		toward.Normalize();
+		const Real floorZ = TheTerrainRenderObject->getMinHeight() - VOLUME_UNDER_GROUND;
+		// what stands, one volume a bone (the ruin: one), each built again only when its key moved, so a
+		// turning gun rebuilds its own fragments and no others
+		const size_t slots = m_ruin ? 1 : m_slotWorld.size();
+		m_volumes.resize( slots + 1 );
+		m_volumeKeys.resize( slots + 1 );
+		const std::vector<unsigned char> &shown = m_ruin ? m_present : m_standing;
+		static std::vector<Real> key;
+		for( size_t s = 0; s <= slots; ++s )
+		{
+			key.clear();
+			key.push_back( light.X );
+			key.push_back( light.Y );
+			key.push_back( light.Z );
+			key.push_back( (Real)m_shownVersion );
+			key.push_back( m_ruin ? 1.0f : 0.0f );
+			key.insert( key.end(), (const Real *)&m_root, (const Real *)&m_root + 12 );
+			if( s == slots )
+			{
+				// what moves, at most once a logic frame's worth of game time: a shadow a frame behind its
+				// piece is not seen, a rebuild of every falling piece every picture is
+				if( m_moving.empty() )
+				{
+					m_volumes[s].clear();
+					m_volumeKeys[s].clear();
+					continue;
+				}
+				if( m_volumeKeys[s] == key && fabs( now - m_movingVolumeAt ) < VOLUME_MOVING_STEP )
+					continue;
+				m_movingVolumeAt = now;
+				m_volumeKeys[s] = key;
+				m_volumes[s].clear();
+				for( size_t k = 0; k < m_moving.size(); ++k )
+					addVolume( m_volumes[s], m_moving[k].fragment, movingWorld( m_moving[k] ), toward, floorZ );
+				continue;
+			}
+			if( !m_ruin )
+			{
+				key.insert( key.end(), (const Real *)&m_slotWorld[s], (const Real *)&m_slotWorld[s] + 12 );
+				key.push_back( m_slotHidden[s] ? 1.0f : 0.0f );
+			}
+			if( key == m_volumeKeys[s] )
+				continue;
+			m_volumeKeys[s] = key;
+			m_volumes[s].clear();
+			if( !m_ruin && m_slotHidden[s] )
+				continue;		// as drawGeometry: the live model hides that bone's meshes
+			for( size_t i = 0; i < shown.size(); ++i )
+				if( shown[i] && ( m_ruin || m_shared->slotOf[i] == s ) )
+					addVolume( m_volumes[s], (unsigned)i, m_ruin ? m_root * m_ruinPose[i] : fragmentWorld( (unsigned)i ), toward, floorZ );
+		}
+		for( size_t s = 0; s < m_volumes.size(); ++s )
+			s_volumeEdges += (Int)( m_volumes[s].size() / 4 );
+	}
+	if( TheW3DVolumetricShadowManager == NULL )
+		return;
+	static std::vector<short> indices;
+	if( indices.empty() )
+	{
+		for( Int q = 0; q < VOLUME_EDGES_A_DRAW; ++q )
+		{
+			const short k = (short)( q * 4 );
+			const short quad[6] = { k, (short)( k + 2 ), (short)( k + 1 ), (short)( k + 1 ), (short)( k + 2 ), (short)( k + 3 ) };
+			indices.insert( indices.end(), quad, quad + 6 );
+		}
+	}
+	for( size_t s = 0; s < m_volumes.size(); ++s )
+	{
+		const std::vector<Vector3> &volume = m_volumes[s];
+		const size_t edges = volume.size() / 4;
+		for( size_t at = 0; at < edges; at += VOLUME_EDGES_A_DRAW )
+		{
+			const Int count = (Int)std::min( edges - at, (size_t)VOLUME_EDGES_A_DRAW );
+			TheW3DVolumetricShadowManager->renderWorldVolume( &volume[at * 4], count * 4, &indices[0], count * 6 );
+		}
+	}
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1427,6 +2467,7 @@ void FractureRenderObjClass::renderCaster( RenderInfoClass &sunInfo )
 
 namespace {
 std::vector<W3DFractureDraw *> s_modules;
+std::vector<FractureRenderObjClass *> s_orphans;		///< falls whose drawable went at the death, one reference each
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1460,17 +2501,18 @@ W3DFractureDraw::~W3DFractureDraw( void )
 	if( m_fracture )
 	{
 		s_modules.erase( std::remove( s_modules.begin(), s_modules.end(), this ), s_modules.end() );
+		if( m_fracture->isCollapsing() && TheGameLogic && !TheGameLogic->isClearingGameData() )
+		{
+			// a structure whose object goes at its death (DestroyDie) takes its drawable with it in
+			// the same flush: the fall it started keeps the reference and finishes alone
+			m_fracture->orphan();
+			s_orphans.push_back( m_fracture );
+			m_fracture = NULL;
+			return;
+		}
 		m_fracture->Remove();
 		REF_PTR_RELEASE( m_fracture );
 	}
-}
-
-//-------------------------------------------------------------------------------------------------
-/// The model the drawable's W3DModelDraw shows this frame, which the fragments stand in for.
-static RenderObjClass *modelOf( Drawable *draw )
-{
-	W3DModelDraw *modelDraw = modelDrawOf( draw );
-	return modelDraw ? modelDraw->getRenderObject() : NULL;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1482,45 +2524,135 @@ void W3DFractureDraw::doDrawModule( const Matrix3D *transformMtx )
 	{
 		// a load's holes, or dead without a hit that reached the client (a map that starts with it in
 		// ruins, a kill with no blast): a fall the client saw before a load is over, any other plays
-		m_fracture->restore( m_loadedStanding, m_loadedWay );
+		m_fracture->restore( m_loadedStanding, m_loadedWay, m_loadedKnocked, m_loadedKnockedAt );
 		if( rubble )
 			m_fracture->collapse( m_loaded );
 	}
 	m_loadedStanding.clear();
 	m_loadedWay = -1;
+	m_loadedKnocked.clear();
+	m_loadedKnockedAt.clear();
 	if( m_fracture == NULL )
 		return;
-	m_fracture->follow( modelOf( draw ) );
+	// Sold after a hit: the model takes the sale down as it would have, holes and debris gone.  Or whole
+	// again, a hit that knocked nothing out or a repair that put the last fragment back: the model draws
+	// the same picture for a sixth of the triangles and no tick, where a structure kept in fragments
+	// for the rest of the match was what slowed a long one down (v4.5.0 reports).  The next hit makes
+	// the fragments again from the set the load read.
+	const Bool sold = !m_fracture->isCollapsing() && underConstruction( draw );
+	if( sold || ( !rubble && m_fracture->isWhole() ) )
+	{
+		if( !sold )
+			DEBUG_LOG( ( "FRACTURE HANDS BACK frame %d: whole again, the model draws it\n", (Int)TheGameLogic->getFrame() ) );
+		m_fracture->standDown();
+		s_modules.erase( std::remove( s_modules.begin(), s_modules.end(), this ), s_modules.end() );
+		m_fracture->Remove();
+		REF_PTR_RELEASE( m_fracture );
+		return;
+	}
+	m_fracture->follow();
 	if( rubble )
 		m_fracture->collapse( FALSE );
 	if( m_fracture->isCollapsing() && !SunShadow::OwnsSceneShadows( DX8Wrapper::_Get_D3D_Device() ) )
 	{
-		// the stencil volumes (-d3d9, Classic) have no caster for the fragments: a holed structure keeps
-		// the intact model's shadow, a fallen one has none rather than the standing tower's
+		// fallen, under the stencil volumes (-d3d9, Classic): no standing model's shadow and no patch
+		// under a footprint nothing stands on
 		for( DrawModule **dm = draw->getDrawModulesNonDirty(); *dm; ++dm )
 			if( (*dm)->getObjectDrawInterface() )
 				(*dm)->setShadowsEnabled( FALSE );
 	}
+	m_fracture->holdModelVolume();
 	m_fracture->beforeRender();
 }
 
 //-------------------------------------------------------------------------------------------------
-/// The fragments in the model's place, from its pose now.  FALSE with nothing drawn or no art.
+/** The fragments in the model's place, from its pose now.  FALSE with nothing drawn, no art, or the
+	building not finished (underConstruction).  The draw they stand in for is picked here, once. */
 Bool W3DFractureDraw::makeFracture( void )
 {
 	if( m_fracture )
 		return TRUE;
-	if( TheGlobalData->m_headless || W3DDisplay::m_3DScene == NULL || W3DDisplay::m_assetManager == NULL )
+	if( TheGlobalData->m_headless || W3DDisplay::m_3DScene == NULL || W3DDisplay::m_assetManager == NULL || underConstruction( getDrawable() ) )
 		return FALSE;
 	Shared *shared = sharedFor( getW3DFractureDrawModuleData()->m_fractureFile );
-	RenderObjClass *model = modelOf( getDrawable() );
-	if( shared == NULL || model == NULL )
+	W3DModelDraw *modelDraw = shared ? pickModelDraw( getDrawable(), *shared ) : NULL;
+	RenderObjClass *model = modelDraw ? modelDraw->getRenderObject() : NULL;
+	if( model == NULL )
 		return FALSE;
-	m_fracture = NEW_REF( FractureRenderObjClass, ( shared, getDrawable(), getW3DFractureDrawModuleData()->m_gunBones ) );
-	m_fracture->follow( model );
+	m_fracture = NEW_REF( FractureRenderObjClass, ( shared, getDrawable(), modelDraw, getW3DFractureDrawModuleData()->m_gunBones ) );
+	m_fracture->follow();
+	// what the swap trades: the fragments have one level, the model may have been drawing a coarser one
+	const Bool levels = model->Class_ID() == RenderObjClass::CLASSID_HLOD;
+	DEBUG_LOG( ( "FRACTURE TAKES OVER %s frame %d: the model drew level %d of %d, %d triangles; the fragments draw %d\n",
+		shared->name.str(), (Int)TheGameLogic->getFrame(), levels ? ( (HLodClass *)model )->Get_LOD_Level() + 1 : 1,
+		levels ? ( (HLodClass *)model )->Get_LOD_Count() : 1, model->Get_Num_Polys(), (Int)shared->asset.triangles.size() ) );
 	W3DDisplay::m_3DScene->Add_Render_Object( m_fracture );
 	s_modules.push_back( this );
+	m_fracture->holdModelVolume();		// an off-screen first hit included
 	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The load reads every fracture set the match can need and pins it until a load that cannot: the
+	sets of the structures on the map and of every structure the seated sides build.  Read on the first
+	hit instead, a set was a file, a model, vertex buffers and textures in the middle of a fight, and a
+	structure handed back whole (doDrawModule) would have read its set again at the next hit.  One walk
+	of the templates a load, whichever fractured drawable asks first. */
+//-------------------------------------------------------------------------------------------------
+void W3DFractureDraw::preloadAssets( TimeOfDay timeOfDay )
+{
+	if( TheGlobalData->m_headless || W3DDisplay::m_assetManager == NULL || s_preloadWalked )
+		return;
+	s_preloadWalked = TRUE;
+	const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+	std::vector<AsciiString> wanted;
+	for( const ThingTemplate *t = TheThingFactory->firstTemplate(); t; t = t->friend_getNextTemplate() )
+	{
+		Bool seated = FALSE;
+		for( Int p = 0; p < ThePlayerList->getPlayerCount() && !seated; ++p )
+			seated = ThePlayerList->getNthPlayer( p )->getSide().compareNoCase( t->getDefaultOwningSide() ) == 0;
+		const ModuleInfo &info = t->getDrawModuleInfo();
+		for( Int i = 0; i < info.getCount(); ++i )
+			if( info.getNthName( i ).compareNoCase( "W3DFractureDraw" ) == 0 && seated )
+				wanted.push_back( ( (const W3DFractureDrawModuleData *)info.getNthData( i ) )->m_fractureFile );
+	}
+	for( Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable() )
+	{
+		const ModuleInfo &info = draw->getTemplate()->getDrawModuleInfo();
+		for( Int i = 0; i < info.getCount(); ++i )
+			if( info.getNthName( i ).compareNoCase( "W3DFractureDraw" ) == 0 )
+				wanted.push_back( ( (const W3DFractureDrawModuleData *)info.getNthData( i ) )->m_fractureFile );
+	}
+	Int pinned = 0;
+	for( size_t i = 0; i < wanted.size(); ++i )
+	{
+		Shared *s = sharedFor( wanted[i] );
+		if( s != NULL && !s->pinned )
+		{
+			s->pinned = TRUE;
+			++s->users;
+		}
+	}
+	// a set the last match pinned and this one cannot need goes
+	for( size_t i = 0; i < s_shared.size(); ++i )
+	{
+		Shared *s = s_shared[i];
+		if( !s->pinned )
+			continue;
+		Bool keep = FALSE;
+		for( size_t w = 0; w < wanted.size() && !keep; ++w )
+			keep = s->name.compareNoCase( wanted[w] ) == 0;
+		if( keep )
+			++pinned;
+		else
+		{
+			s->pinned = FALSE;
+			--s->users;
+		}
+	}
+	freeUnusedShared();
+	DEBUG_LOG( ( "FRACTURE PRELOAD: %d sets held for this match in %.0f ms\n", pinned,
+		std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count() ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1533,33 +2665,108 @@ void W3DFractureDraw::setFullyObscuredByShroud( Bool fullyObscured )
 /** The first hit makes the fragments and takes the model's place in the scene; a radius below zero
 	makes them without a hole (the death). */
 //-------------------------------------------------------------------------------------------------
-void W3DFractureDraw::reactToImpact( const Coord3D &pos, Real radius, const Coord3D *source )
+void W3DFractureDraw::reactToImpact( const Coord3D &pos, Real radius, const Coord3D *source, DamageType damageType )
 {
+	// a hit while it stands whole that could not knock even the smallest fragment out (hit's budget, the
+	// share of health lost): no fragments made only to hand the model back the same frame
+	const Object *hitObj = getDrawable()->getObject();
+	if( m_fracture == NULL && m_loadedStanding.empty() && radius >= 0.0f && hitObj != NULL && !hitObj->isEffectivelyDead() )
+	{
+		Shared *shared = sharedFor( getW3DFractureDrawModuleData()->m_fractureFile );
+		// a set the load did not pin (a structure off a captured builder of another side) is held from here,
+		// or the next hand-back anywhere would free it and every early hit read it again
+		if( shared != NULL && !shared->pinned )
+		{
+			shared->pinned = TRUE;
+			++shared->users;
+		}
+		const BodyModuleInterface *body = hitObj->getBodyModule();
+		if( shared != NULL && body != NULL && body->getMaxHealth() > 0.0f )
+		{
+			const Real lost = WWMath::Clamp( 1.0f - body->getHealth() / body->getMaxHealth(), 0.0f, 1.0f );
+			const Real budget = shared->asset.volume * DAMAGE_SHARE * lost;
+			Bool any = FALSE;
+			for( size_t i = 0; i < shared->asset.fragments.size() && !any; ++i )
+				any = shared->asset.fragments[i].volume <= budget;
+			if( !any )
+				return;
+		}
+	}
 	if( !makeFracture() )
 		return;
 	if( !m_loadedStanding.empty() )
 	{
-		m_fracture->restore( m_loadedStanding, m_loadedWay );		// a hit before the first picture after a load
+		m_fracture->restore( m_loadedStanding, m_loadedWay, m_loadedKnocked, m_loadedKnockedAt );		// a hit before the first picture after a load
 		m_loadedStanding.clear();
 		m_loadedWay = -1;
+		m_loadedKnocked.clear();
+		m_loadedKnockedAt.clear();
 	}
 	if( source )
 		m_fracture->heardFrom( *source );
+	// a field's tick (poison, radiation, fire, microwave) comes off a wide middle again and again: it
+	// breaks where it lands as any hit does and never throws
+	const Bool ticks = damageType == DAMAGE_POISON || damageType == DAMAGE_RADIATION || damageType == DAMAGE_FLAME
+		|| damageType == DAMAGE_MICROWAVE || damageType == DAMAGE_HAZARD_CLEANUP || damageType == DAMAGE_STATUS;
+	const Bool blast = radius >= BLAST_THROW_RADIUS && !ticks;
+	if( blast )
+		m_fracture->blasted( pos, radius );
 	if( radius >= 0.0f )
-		m_fracture->hit( pos, radius );
+		m_fracture->hit( pos, radius, blast );
 	// the killing hit starts the fall here, in view or not, so an off-screen death is not kept for the
-	// moment the camera comes back
+	// moment the camera comes back.  No object: it was destroyed in the tick that hit it (DestroyDie),
+	// the drawable goes right after this work and the fall carries on without it (orphan)
 	const Object *obj = getDrawable()->getObject();
-	if( obj && obj->isEffectivelyDead() )
+	if( obj == NULL || obj->isEffectivelyDead() )
 		m_fracture->collapse( FALSE );
 }
 
 //-------------------------------------------------------------------------------------------------
 void W3DFractureDraw::updateAll( void )
 {
+	s_preloadWalked = FALSE;
+	{
+		const CostTimer timer;
+		for( size_t i = 0; i < s_modules.size(); ++i )
+			if( s_modules[i]->m_fracture )
+				s_modules[i]->m_fracture->tick();
+		size_t kept = 0;
+		for( size_t i = 0; i < s_orphans.size(); ++i )
+		{
+			FractureRenderObjClass *orphan = s_orphans[i];
+			if( orphan->orphanTick() )
+			{
+				s_orphans[kept++] = orphan;
+				continue;
+			}
+			orphan->Remove();
+			REF_PTR_RELEASE( orphan );
+		}
+		s_orphans.resize( kept );
+	}
+	// once a second while any structure shows its fragments: what they cost the CPU
+	const UnsignedInt now = WW3D::Get_Sync_Time();
+	if( now - s_costReportStart < COST_REPORT_MS )
+		return;
+	Int falling = (Int)s_orphans.size();
+	for( size_t i = 0; i < s_modules.size(); ++i )
+		if( s_modules[i]->m_fracture && s_modules[i]->m_fracture->isCollapsing() )
+			++falling;
+	if( !s_modules.empty() || !s_orphans.empty() )
+		DEBUG_LOG( ( "FRACTURE COST frame %d: %d structures in fragments, %d of them fallen, %.2f ms of CPU in %u ms, %d stencil volume edges\n",
+			(Int)TheGameLogic->getFrame(), (Int)( s_modules.size() + s_orphans.size() ), falling, s_costUs / 1000.0, now - s_costReportStart,
+			s_volumeEdges ) );
+	s_costUs = 0.0;
+	s_volumeEdges = 0;
+	s_costReportStart = now;
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DFractureDraw::takeReadsForRender( void )
+{
 	for( size_t i = 0; i < s_modules.size(); ++i )
 		if( s_modules[i]->m_fracture )
-			s_modules[i]->m_fracture->tick();
+			s_modules[i]->m_fracture->repair();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1568,6 +2775,26 @@ void W3DFractureDraw::renderShadowCasters( RenderInfoClass &sunInfo )
 	for( size_t i = 0; i < s_modules.size(); ++i )
 		if( s_modules[i]->m_fracture )
 			s_modules[i]->m_fracture->renderCaster( sunInfo );
+	for( size_t i = 0; i < s_orphans.size(); ++i )
+		s_orphans[i]->renderCaster( sunInfo );
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DFractureDraw::holdModelVolumes( void )
+{
+	for( size_t i = 0; i < s_modules.size(); ++i )
+		if( s_modules[i]->m_fracture )
+			s_modules[i]->m_fracture->holdModelVolume();
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DFractureDraw::renderStencilVolumes( Bool build )
+{
+	for( size_t i = 0; i < s_modules.size(); ++i )
+		if( s_modules[i]->m_fracture )
+			s_modules[i]->m_fracture->renderVolumes( build );
+	for( size_t i = 0; i < s_orphans.size(); ++i )
+		s_orphans[i]->renderVolumes( build );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1575,8 +2802,15 @@ Bool W3DFractureDraw::stagesCollapse( const Drawable *draw )
 {
 	static const NameKeyType key = NAMEKEY( "W3DFractureDraw" );
 	for( const DrawModule **dm = draw->getDrawModules(); *dm; ++dm )
-		if( (*dm)->getModuleNameKey() == key )
-			return sharedFor( ( (const W3DFractureDraw *)*dm )->getW3DFractureDrawModuleData()->m_fractureFile ) != NULL;
+	{
+		if( (*dm)->getModuleNameKey() != key )
+			continue;
+		const W3DFractureDraw *fracture = (const W3DFractureDraw *)*dm;
+		if( fracture->m_fracture )
+			return TRUE;
+		// unfinished, no fragments will be made for it: the Collapse option takes it down as before
+		return !underConstruction( draw ) && sharedFor( fracture->getW3DFractureDrawModuleData()->m_fractureFile ) != NULL;
+	}
 	return FALSE;
 }
 
@@ -1592,12 +2826,14 @@ void W3DFractureDraw::crc( Xfer *xfer )
 	* 1: Initial version.  The holes were not saved: a loaded game showed the structure whole.
 	* 2: The holes, one byte a fragment, 1 standing (none before the first hit), then the baked way it
 	*    fell (-1 standing).  The client's look only, written by the client's draw module: no logic
-	*    reads it and the CRC never sees it. */
+	*    reads it and the CRC never sees it.
+	* 3: The fragments the hits knocked out, in order, each with the share of health lost as it went, so
+	*    a repair after the load brings them back the way it would have before it. */
 // ------------------------------------------------------------------------------------------------
 void W3DFractureDraw::xfer( Xfer *xfer )
 {
 	const Int MOST_FRAGMENTS = 65536;
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 	DrawModule::xfer( xfer );
@@ -1621,10 +2857,36 @@ void W3DFractureDraw::xfer( Xfer *xfer )
 	if( count > 0 )
 		xfer->xferUser( &standing[0], count );
 	xfer->xferInt( &way );
+	std::vector<unsigned> knocked = m_loadedKnocked;
+	std::vector<Real> knockedAt = m_loadedKnockedAt;
+	if( xfer->getXferMode() != XFER_LOAD && m_fracture )
+	{
+		knocked = m_fracture->knockedFragments();
+		knockedAt = m_fracture->knockedAt();
+	}
+	if( version >= 3 )
+	{
+		Int knockedCount = (Int)knocked.size();
+		xfer->xferInt( &knockedCount );
+		if( knockedCount < 0 || knockedCount > count )
+		{
+			DEBUG_CRASH( ( "W3DFractureDraw::xfer - %d knocked out, expected 0 to %d", knockedCount, count ) );
+			throw XFER_INVALID_PARAMETERS;
+		}
+		knocked.resize( knockedCount );
+		knockedAt.resize( knockedCount );
+		for( Int k = 0; k < knockedCount; ++k )
+		{
+			xfer->xferUnsignedInt( &knocked[k] );
+			xfer->xferReal( &knockedAt[k] );
+		}
+	}
 	if( xfer->getXferMode() == XFER_LOAD )
 	{
 		m_loadedStanding.swap( standing );
 		m_loadedWay = way;
+		m_loadedKnocked.swap( knocked );
+		m_loadedKnockedAt.swap( knockedAt );
 	}
 }
 

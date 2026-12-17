@@ -73,8 +73,8 @@ static const char * const PIXEL_SHADER_PROLOGUE =
 	// white, not a half, or the whole picture goes darker; at a third a forest and a snowed-in town
 	// still lost an eighth of their brightness): black, white and that grey stay where they
 	// are, what is below it sinks and what is above it rises.  Then the colour goes toward its own
-	// grey, and a pixel brighter than the pivot leans to red, a darker one to blue, by how far it is
-	// from it.
+	// grey, and a pixel darker than the pivot leans to blue by how far it is under it.  A brighter one
+	// keeps its hue: leaning those to red pushed the brightest pixels, lit snow first, toward cream.
 	"static const float GRADE_PIVOT = 0.28;\n"
 	"float3 grade(float3 colour)\n"
 	"{\n"
@@ -86,7 +86,7 @@ static const char * const PIXEL_SHADER_PROLOGUE =
 	"    float3 graded = (c < GRADE_PIVOT) ? low : high;\n"
 	"    float grey = dot(graded, float3(0.299, 0.587, 0.114));\n"
 	"    graded = lerp(grey.xxx, graded, Grade.z);\n"
-	"    graded += float3(1.0, 0.25, -1.0) * (grey - GRADE_PIVOT) * Grade.w;\n"
+	"    graded += float3(1.0, 0.25, -1.0) * min(grey - GRADE_PIVOT, 0.0) * Grade.w;\n"
 	"    return lerp(c, saturate(graded), Grade.x);\n"
 	"}\n"
 	"\n";
@@ -396,7 +396,9 @@ static const char * const WORLD_AO_SHADER_BODY =
 	"    }\n"
 	"    float kept = saturate(1.0 - AO_STRENGTH * closed / max(counted, 1.0));\n"
 	// The fog the terrain draws, as the haze reads it: under the shroud nothing, in the fog little.
-	"    float lit = lerp(1.0, WorldAoShroud.SampleLevel(Sampler, (here.xy - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).g, HazeSun.z);\n"
+	// the brightest channel is the shroud's light whatever colour the map gives it
+	"    float3 shroudTexel = WorldAoShroud.SampleLevel(Sampler, (here.xy - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).rgb;\n"
+	"    float lit = lerp(1.0, max(shroudTexel.r, max(shroudTexel.g, shroudTexel.b)), HazeSun.z);\n"
 	"    return float4(lerp(1.0, kept, lit * lit * lit), distance_along, 0.0, 0.0);\n"
 	"}\n";
 
@@ -534,7 +536,8 @@ static const char * const HAZE_SHADER_BODY =
 	"    eye.xyz /= eye.w;\n"
 	"    float below = saturate((Haze.x - world.z) / max(Haze.y, 0.0001));\n"
 	"    if (below <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);\n"
-	"    float shroudLight = HazeShroud.SampleLevel(Sampler, (world.xy - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).g;\n"
+	"    float3 shroudTexel = HazeShroud.SampleLevel(Sampler, (world.xy - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).rgb;\n"
+	"    float shroudLight = max(shroudTexel.r, max(shroudTexel.g, shroudTexel.b));\n"
 	"    float reach = saturate(distance(world.xyz, eye.xyz) / max(Haze.w, 0.0001));\n"
 	"    float layer = min(below * below * (3.0 - 2.0 * below), HAZE_LOW_CAP);\n"
 	"    float amount = Haze.z * layer * (0.65 + 0.35 * reach);\n"
@@ -669,7 +672,8 @@ static const char * const ATMOSPHERE_SHADER_BODY =
 	"    float past = max(reach - max(focus * FOCUS_MARGIN, Fade.x), 0.0);\n"
 	"    float amount = Fade.z * (1.0 - exp(-past / Fade.y));\n"
 	"    float2 here = (eye + ray).xy;\n"
-	"    float lit = lerp(1.0, Shroud.SampleLevel(Sampler, (here - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).g, HazeSun.z);\n"
+	"    float3 shroudTexel = Shroud.SampleLevel(Sampler, (here - HazeShroudRect.xy) * HazeShroudRect.zw, 0.0).rgb;\n"
+	"    float lit = lerp(1.0, max(shroudTexel.r, max(shroudTexel.g, shroudTexel.b)), HazeSun.z);\n"
 	"    float2 outside = max(-here, here - MapSize.xy);\n"
 	"    float off = (MapSize.w > 0.0)\n"
 	"        ? smoothstep(MapSize.z, MapSize.z + MapSize.w, length(max(outside, 0.0)))\n"

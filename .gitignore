@@ -6,6 +6,8 @@ build-fx/
 # build-mac/ and build-linux/ are build-macos.sh's and build-linux.sh's trees (see PORTING.md).
 build-mac/
 build-linux/
+# build-android.sh's tree (libmain.so, the staged overlay, the Gradle project and the APK)
+build-android/
 
 # Build/test logs from the CMake port loop
 *.log
@@ -42,6 +44,7 @@ build-android/
 # packages.sh runs `gradle wrapper` into it), and the payload it assembles - the native libraries and
 # the overlay assets.  Committing those put a 300MB libgenerals.so in the history.
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

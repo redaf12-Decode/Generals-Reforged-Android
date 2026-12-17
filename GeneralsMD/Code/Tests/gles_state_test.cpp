@@ -777,8 +777,9 @@ void test_anisotropic_and_lod_sampler()
         state.Set_Anisotropic_Supported(true);
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 8, 0.0f, 0.0f);
         expect(calls(CALL_SamplerParameteri), 5, "anisotropy adds the extension parameter");
-        expect_true(g_lastSamplerPname == GL_TEXTURE_MAX_ANISOTROPY_EXT && g_lastSamplerValue == 8,
-                "and its value reaches the sampler");
+        expect(calls(CALL_SamplerParameterf), 2, "LOD bias and minimum LOD are set even when zero");
+        expect_true(g_lastSamplerPname == GL_TEXTURE_MIN_LOD && g_lastSamplerFloat == 0.0f,
+                "and its value reaches the sampler (anisotropy was set before the LOD parameters)");
 
         reset_counters();
         state.TextureParameters(0, 7, GL_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, 1, 0.5f, 2.0f);
@@ -914,6 +915,73 @@ void test_material_draw_state_transitions()
                 "the alpha factor is still the last one sent, not a default");
 }
 
+void test_blend_state_pairs()
+{
+        GLenum source = 0, destination = 0, sourceAlpha = 0, destinationAlpha = 0;
+
+        // An ordinary pair: each state names its own slot.
+        expect_true(Gles_Translate_Blend_State(D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA,
+                D3DBLEND_SRCALPHA, D3DBLEND_INVSRCALPHA, source, destination, sourceAlpha, destinationAlpha),
+                "an ordinary blend pair translates");
+        expect((unsigned)source, GL_SRC_ALPHA, "the source factor is SRC_ALPHA");
+        expect((unsigned)destination, GL_ONE_MINUS_SRC_ALPHA, "the destination factor is ONE_MINUS_SRC_ALPHA");
+        expect((unsigned)sourceAlpha, GL_SRC_ALPHA, "the alpha source factor is SRC_ALPHA");
+        expect((unsigned)destinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "the alpha destination factor is ONE_MINUS_SRC_ALPHA");
+
+        // D3DBLEND_BOTHSRCALPHA names both factors: (As, 1-As).  The destination state is not
+        // consulted, and the destination factor must be the complement, not a copy of the source.
+        expect_true(Gles_Translate_Blend_State(D3DBLEND_BOTHSRCALPHA, D3DBLEND_ONE,
+                D3DBLEND_BOTHSRCALPHA, D3DBLEND_ONE, source, destination, sourceAlpha, destinationAlpha),
+                "BOTHSRCALPHA translates");
+        expect((unsigned)source, GL_SRC_ALPHA, "BOTHSRCALPHA source is SRC_ALPHA");
+        expect((unsigned)destination, GL_ONE_MINUS_SRC_ALPHA,
+                "BOTHSRCALPHA destination is ONE_MINUS_SRC_ALPHA");
+        expect((unsigned)sourceAlpha, GL_SRC_ALPHA, "BOTHSRCALPHA alpha source is SRC_ALPHA");
+        expect((unsigned)destinationAlpha, GL_ONE_MINUS_SRC_ALPHA,
+                "BOTHSRCALPHA alpha destination is ONE_MINUS_SRC_ALPHA");
+
+        // D3DBLEND_BOTHINVSRCALPHA: (1-As, As).
+        expect_true(Gles_Translate_Blend_State(D3DBLEND_BOTHINVSRCALPHA, D3DBLEND_ONE,
+                D3DBLEND_BOTHINVSRCALPHA, D3DBLEND_ONE, source, destination, sourceAlpha, destinationAlpha),
+                "BOTHINVSRCALPHA translates");
+        expect((unsigned)source, GL_ONE_MINUS_SRC_ALPHA, "BOTHINVSRCALPHA source is ONE_MINUS_SRC_ALPHA");
+        expect((unsigned)destination, GL_SRC_ALPHA, "BOTHINVSRCALPHA destination is SRC_ALPHA");
+
+        // A BOTH* value in the destination slot names both factors too.
+        expect_true(Gles_Translate_Blend_State(D3DBLEND_ONE, D3DBLEND_BOTHSRCALPHA,
+                D3DBLEND_ONE, D3DBLEND_BOTHSRCALPHA, source, destination, sourceAlpha, destinationAlpha),
+                "a BOTH* destination translates");
+        expect((unsigned)source, GL_SRC_ALPHA, "a BOTH* destination sets the source too");
+        expect((unsigned)destination, GL_ONE_MINUS_SRC_ALPHA, "a BOTH* destination sets the destination");
+
+        // An unknown value is refused rather than mapped to a default.
+        expect_true(!Gles_Translate_Blend_State(0x7fffffffu, D3DBLEND_ONE, D3DBLEND_ONE, D3DBLEND_ONE,
+                source, destination, sourceAlpha, destinationAlpha),
+                "an unknown blend factor is refused");
+
+        // A BOTH* state is a pair, not a factor: the single-factor translation must refuse it so a
+        // caller cannot silently take half of the pair.
+        expect_true(!Gles_Translate_BlendFactor(D3DBLEND_BOTHSRCALPHA, source)
+                        && !Gles_Translate_BlendFactor(D3DBLEND_BOTHINVSRCALPHA, source),
+                "a BOTH* blend state is not a single factor");
+}
+
+void test_depth_bias_units()
+{
+        // D3D9's bias is normalised; GLES's units are 2^-bits steps of the depth buffer.
+        expect_true(Gles_Translate_Depth_Bias_Units(1.0f / 16777216.0f, 24) == 1.0f,
+                "one D24 depth step is one polygon-offset unit");
+        expect_true(Gles_Translate_Depth_Bias_Units(1.0f / 65536.0f, 16) == 1.0f,
+                "one D16 depth step is one polygon-offset unit");
+        expect_true(Gles_Translate_Depth_Bias_Units(0.5f, 24) == 0.5f * 16777216.0f,
+                "a D24 bias is scaled by 2^24");
+        expect_true(Gles_Translate_Depth_Bias_Units(0.0f, 24) == 0.0f, "a zero bias stays zero");
+        // An unknown depth resolution falls back to D24, the format the game's depth buffer uses.
+        expect_true(Gles_Translate_Depth_Bias_Units(1.0f / 16777216.0f, 0) == 1.0f,
+                "an unknown depth resolution uses the D24 scale");
+}
+
 int main()
 {
         test_state_is_applied_once();
@@ -932,6 +1000,8 @@ int main()
         test_cull_translation();
         test_material_draw_state_transitions();
         test_two_sided_stencil();
+        test_blend_state_pairs();
+        test_depth_bias_units();
 
         if (g_failures != 0) {
                 printf("FAIL %u of %u checks failed\n", g_failures, g_checks);

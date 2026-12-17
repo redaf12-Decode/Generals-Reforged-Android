@@ -63,6 +63,13 @@ std::map<SdlGpuFrame *, FrameOwnerHooks> NativeOwnerHooks;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#endif
 
 // The back buffer's format.  D3D9's X8R8G8B8 and A8R8G8B8 are these bytes in this order.
 static const SDL_GPUTextureFormat BACK_BUFFER_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
@@ -166,6 +173,7 @@ SdlGpuFrame::SdlGpuFrame() :
 	NextTickNs(0),
 	GpuDevice(NULL),
 	Window(NULL),
+	WindowClaimed(false),
 	VSync(true),
 	PresentationKnown(true),
 	BackBuffer(NULL),
@@ -207,6 +215,100 @@ SdlGpuFrame::SdlGpuFrame() :
 	TargetSet = false;
 }
 
+// Set_Window_Suspended's state: the one frame with a window, which a suspension lets go of at once, and
+// whether the app is in the background.
+static SdlGpuFrame * s_windowFrame = NULL;
+static bool s_windowSuspended = false;
+
+#ifdef __ANDROID__
+// Android takes the surface away on its UI thread (SDLSurface.surfaceDestroyed), and for a Vulkan window SDL
+// releases the ANativeWindow there without waiting for this thread: a frame drawn in between met
+// VK_ERROR_SURFACE_LOST, and the next acquire destroyed the VkSurface over a dead window (SIGSEGV at 0, or
+// FORTIFY's destroyed mutex in Surface::hook_perform, each time the app went behind another one, 2026-12-05).
+// So ZeroHourActivity's surface asks first, nativeSurfaceGoing, and waits until Hold_Window has let the
+// window go; nativeSurfaceBack, after SDL has the new surface, lets it be claimed again.
+static std::atomic<bool> s_surfaceGoing(false);
+static std::mutex s_surfaceMutex;
+static std::condition_variable s_surfaceLetGo;
+static bool s_surfaceReleased = false;	// under s_surfaceMutex
+// ponytail: a UI thread waits this long at most, as a map load draws no frame to answer it; a load past it
+// keeps the old race.  A Hold_Window between the load's steps is the upgrade.
+static const int SURFACE_WAIT_MS = 2000;
+
+static void surfaceReleased()
+{
+	std::lock_guard<std::mutex> lock(s_surfaceMutex);
+	s_surfaceReleased = true;
+	s_surfaceLetGo.notify_all();
+}
+
+static void surfaceGoing()
+{
+	std::unique_lock<std::mutex> lock(s_surfaceMutex);
+	s_surfaceReleased = false;
+	s_surfaceGoing = true;
+	if (!s_surfaceLetGo.wait_for(lock, std::chrono::milliseconds(SURFACE_WAIT_MS), [] { return s_surfaceReleased; }))
+		fprintf(stderr, "SdlGpuFrame: the surface went before the game let go of it\n");
+}
+
+static void surfaceBack()
+{
+	s_surfaceGoing = false;
+}
+
+// The JNI names carry the declaring Java class: upstream's activity, and this fork's.
+extern "C" JNIEXPORT void JNICALL Java_io_github_olcayseygan_zerohourreforged_ZeroHourActivity_nativeSurfaceGoing(JNIEnv *, jclass)
+{
+	surfaceGoing();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_olcayseygan_zerohourreforged_ZeroHourActivity_nativeSurfaceBack(JNIEnv *, jclass)
+{
+	surfaceBack();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_ports_zerohourreforged_GeneralsSdlActivity_nativeSurfaceGoing(JNIEnv *, jclass)
+{
+	surfaceGoing();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_ports_zerohourreforged_GeneralsSdlActivity_nativeSurfaceBack(JNIEnv *, jclass)
+{
+	surfaceBack();
+}
+#endif
+
+static bool s_anisotropySupported = true;
+
+bool SdlGpuFrame::Anisotropy_Supported()
+{
+	return s_anisotropySupported;
+}
+
+// SDL's Vulkan backend wants four optional features by default and passes over a GPU missing any of
+// them.  The game uses none but anisotropy (no clip distances, depth clip always on, no indirect
+// draws), so those three are never asked for, and anisotropy is dropped on a second try.
+static SDL_GPUDevice * Create_Gpu_Device(bool debug, bool anisotropy)
+{
+	const SDL_PropertiesID properties = SDL_CreateProperties();
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+	SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, anisotropy);
+	// Name the Vulkan backend instead of letting SDL choose: an automatic choice on a machine with
+	// more than one SDL_GPU driver must not quietly become something else.  Apple has no Vulkan
+	// driver, so there the choice stays SDL's (Metal).
+#if !defined(__APPLE__)
+	SDL_SetStringProperty(properties, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+#endif
+	SDL_GPUDevice * device = SDL_CreateGPUDeviceWithProperties(properties);
+	SDL_DestroyProperties(properties);
+	return device;
+}
+
 SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsigned int height, std::string & error)
 {
 	SdlGpuFrame * frame = new SdlGpuFrame();
@@ -220,15 +322,12 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 		snprintf(detail, sizeof(detail), "drivers=%d shader_formats=SPIRV|MSL", drivers);
 		ZHF_STAGE("GRAPHICS_DEVICE", "pending", detail);
 	}
-	// The Vulkan backend names its driver instead of letting SDL choose: an automatic choice on a
-	// machine with more than one SDL_GPU driver must not quietly become something else.  Apple has
-	// no Vulkan driver, so there the choice stays SDL's (Metal).
-#if defined(__APPLE__)
-	const char *const driver = NULL;
-#else
-	const char *const driver = "vulkan";
-#endif
-	frame->GpuDevice = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, driver);
+	frame->GpuDevice = Create_Gpu_Device(debug, true);
+	s_anisotropySupported = frame->GpuDevice != NULL;
+	if (frame->GpuDevice == NULL) {
+		SDL_Log("SdlGpuFrame: no GPU device with anisotropy (%s), trying without", SDL_GetError());
+		frame->GpuDevice = Create_Gpu_Device(debug, false);
+	}
 	if (frame->GpuDevice == NULL) {
 		error = std::string("SDL_CreateGPUDevice: ") + SDL_GetError();
 		ZHF_STAGE("GRAPHICS_DEVICE", "failed", SDL_GetError());
@@ -258,6 +357,10 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 		ZHF_LOG("STARTUP stage=GPU_WINDOW_CLAIM result=ok swapchain_format=%d\n",
 			(int)SDL_GetGPUSwapchainTextureFormat(frame->GpuDevice, frame->Window));
 	}
+	frame->WindowClaimed = frame->Window != NULL;
+	if (frame->WindowClaimed) {
+		s_windowFrame = frame;
+	}
 	const SdlGpuDepthFormat depth = Sdl_Select_Depth_Format(
 		[frame](SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
 			return SDL_GPUTextureSupportsFormat(frame->GpuDevice, format, type, usage);
@@ -280,10 +383,68 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 	return frame;
 }
 
+void SdlGpuFrame::Set_Window_Suspended(bool suspended)
+{
+	s_windowSuspended = suspended;
+	if (suspended && s_windowFrame != NULL) {
+		s_windowFrame->Hold_Window();	// now: the surface may already be on its way out
+	}
+}
+
+// The name SdlGameEngine.cpp calls by: the SDL device's library does not see this directory's headers.
+void SdlGpuFrame_SetWindowSuspended(bool suspended)
+{
+	SdlGpuFrame::Set_Window_Suspended(suspended);
+}
+
+bool SdlGpuFrame::Hold_Window()
+{
+	if (Window == NULL) {
+		return false;
+	}
+#ifdef __ANDROID__
+	const bool suspended = s_windowSuspended || s_surfaceGoing;
+#else
+	const bool suspended = s_windowSuspended;
+#endif
+	if (suspended) {
+		if (WindowClaimed) {
+			SDL_WaitForGPUIdle(GpuDevice);
+			SDL_ReleaseWindowFromGPUDevice(GpuDevice, Window);
+			WindowClaimed = false;
+			fprintf(stderr, "SdlGpuFrame: the window is let go of while the app is in the background\n");
+		}
+#ifdef __ANDROID__
+		surfaceReleased();
+#endif
+		return false;
+	}
+	if (!WindowClaimed) {
+		// Retried every Present until it holds: the new surface can come a little after the app's foreground.
+		if (!SDL_ClaimWindowForGPUDevice(GpuDevice, Window)) {
+			return false;
+		}
+		WindowClaimed = true;
+		ShownWidth = ShownHeight = 0;
+		PresentationKnown = false;
+		if (!Configure_Presentation(VSync)) {
+			fprintf(stderr, "SdlGpuFrame: the present mode was not restored after the foreground: %s\n", SDL_GetError());
+		}
+		fprintf(stderr, "SdlGpuFrame: the window is claimed again\n");
+	}
+	return true;
+}
+
 bool SdlGpuFrame::Configure_Presentation(bool vsync)
 {
 	if (Window == NULL)
 		return true;
+	if (!WindowClaimed) {
+		// In the background: kept as wanted, and applied by Hold_Window when the window is claimed again.
+		VSync = vsync;
+		PresentationKnown = true;
+		return true;
+	}
 	const bool immediate_supported = !vsync
 		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
 	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported);
@@ -315,6 +476,9 @@ bool SdlGpuFrame::Configure_Presentation(bool vsync)
 SdlGpuFrame::~SdlGpuFrame()
 {
 	Release_Owner_Hooks_For_Teardown();
+	if (s_windowFrame == this) {
+		s_windowFrame = NULL;
+	}
 	if (GpuDevice == NULL) {
 		return;
 	}
@@ -329,6 +493,7 @@ SdlGpuFrame::~SdlGpuFrame()
 		SDL_ReleaseGPUFence(GpuDevice, FlushFences[i]);
 	}
 	FlushFences.clear();
+	Clear_Clean_Water();
 	Release_Ocean();
 	Release_Targets();
 	Commands.clear();
@@ -344,12 +509,13 @@ SdlGpuFrame::~SdlGpuFrame()
 	if (GammaVertex != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaVertex);
 	if (GammaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaPixel);
 	if (RampTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, RampTexture);
+	if (CleanWaterSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, CleanWaterSampler);
 	if (PointSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PointSampler);
 	if (SceneDepthPipeline != NULL) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, SceneDepthPipeline);
 	if (SceneDepthVertex != NULL) SDL_ReleaseGPUShader(GpuDevice, SceneDepthVertex);
 	if (SceneDepthPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, SceneDepthPixel);
 	if (SceneDepthSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, SceneDepthSampler);
-	if (Window != NULL) SDL_ReleaseWindowFromGPUDevice(GpuDevice, Window);
+	if (Window != NULL && WindowClaimed) SDL_ReleaseWindowFromGPUDevice(GpuDevice, Window);
 	SDL_DestroyGPUDevice(GpuDevice);
 }
 
@@ -410,6 +576,7 @@ void SdlGpuFrame::Release_Targets()
 // window dimensions: resizing scene targets keeps both its seed and paused frame unchanged.
 struct SdlGpuFrame::OceanResources
 {
+	bool Clean = false;
 	WaterFftSpectrum::Configuration Configuration = WaterFftSpectrum::ForResolution(WaterFftSpectrum::Resolution);
 	SDL_GPUTexture *Initial[3]={}, *Ping[2][6]={}, *Maps[6]={}, *Butterfly=NULL;
 	SDL_GPUShader *Vertex=NULL, *Pixels[4]={};
@@ -480,7 +647,7 @@ bool SdlGpuFrame::Fail_Ocean(const char *reason)
 	OceanFailed=true;Release_Ocean();return false;
 }
 
-bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
+bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration, bool clean)
 {
 	using namespace WaterFftSpectrum;
 	if (FailNextOceanRebuild) { FailNextOceanRebuild = false; return Fail_Ocean("injected rebuild failure"); }
@@ -489,7 +656,7 @@ bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
 	if(!SDL_GPUTextureSupportsFormat(GpuDevice,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,SDL_GPU_TEXTURETYPE_2D,usage))
 		return Fail_Ocean("RGBA32F colour-target/sampler usage unsupported");
 	Ocean=new OceanResources;
-	Ocean->Configuration = configuration;
+	Ocean->Configuration = configuration;Ocean->Clean=clean;
 	SDL_GPUTextureCreateInfo texture={};texture.type=SDL_GPU_TEXTURETYPE_2D;
 	texture.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;texture.usage=usage;
 	texture.width=texture.height=Resolution;texture.layer_count_or_depth=texture.num_levels=1;
@@ -526,7 +693,7 @@ bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
 		Ocean->Pipelines[i]=SDL_CreateGPUGraphicsPipeline(GpuDevice,&pipeline);
 		if(!Ocean->Pipelines[i]) return Fail_Ocean(SDL_GetError());
 	}
-	const std::vector<float> initial=InitialSpectrum(configuration),butterfly=Butterfly(configuration);
+	const std::vector<float> initial=InitialSpectrum(configuration,clean),butterfly=Butterfly(configuration);
 	const Uint32 fieldBytes=Resolution*Resolution*4*sizeof(float),butterflyBytes=Phases*Resolution*4*sizeof(float);
 	SDL_GPUTransferBufferCreateInfo transferInfo={};transferInfo.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
 	transferInfo.size=fieldBytes*3+butterflyBytes;
@@ -554,17 +721,17 @@ bool SdlGpuFrame::Create_Ocean(WaterFftSpectrum::Configuration configuration)
 	return true;
 }
 
-bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution)
+bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution, bool clean)
 {
 	if (!std::isfinite(time)) return false;
 	const auto requested = WaterFftSpectrum::ForResolution(resolution);
-	if (OceanRequestedResolution != requested.resolution) {
+	if (OceanRequestedResolution != requested.resolution || OceanRequestedClean != clean) {
 		OceanFailedResolution = 0;
-		OceanRequestedResolution = requested.resolution;
+		OceanRequestedResolution = requested.resolution;OceanRequestedClean=clean;
 	}
 	const bool boundary = OceanPrepareFrame != WaterFrame;
 	OceanPrepareFrame = WaterFrame;
-	const bool rebuild = !Ocean || (boundary && Ocean->Configuration.resolution != requested.resolution
+	const bool rebuild = !Ocean || ((Ocean->Clean!=clean || (boundary && Ocean->Configuration.resolution != requested.resolution))
 		&& OceanFailedResolution != requested.resolution);
 	if (OceanFailed && !Ocean && OceanFailedResolution == requested.resolution) return false;
 	if (!rebuild && OceanReady && time == OceanTime) return true;
@@ -583,7 +750,7 @@ bool SdlGpuFrame::Prepare_Ocean(float time, unsigned resolution)
 		}
 		return false;
 	};
-	if (rebuild && !Create_Ocean(requested)) {
+	if (rebuild && !Create_Ocean(requested,clean)) {
 		OceanFailedResolution = requested.resolution;
 		if (previous) {
 			Ocean = previous; OceanReady = previousReady; OceanTime = previousTime; OceanFailed = false;
@@ -917,6 +1084,9 @@ bool SdlGpuFrame::Submit_Flush(SDL_GPUCommandBuffer * commands)
 	size_t kept = 0;
 	for (size_t i = 0; i < FlushFences.size(); ++i) {
 		if (SDL_QueryGPUFence(GpuDevice, FlushFences[i])) {
+			// Signalled, so this returns at once; SDL's Vulkan backend hands a finished command buffer's
+			// upload buffers back only inside a wait, and without one they piled up until some later wait or shutdown.
+			SDL_WaitForGPUFences(GpuDevice, true, &FlushFences[i], 1);
 			SDL_ReleaseGPUFence(GpuDevice, FlushFences[i]);
 		} else {
 			FlushFences[kept++] = FlushFences[i];
@@ -1229,7 +1399,12 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		return false;
 	}
 	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
-	if (Window != NULL) {
+	if (Window != NULL && !Hold_Window()) {
+		// Android's background: no surface, so nothing to acquire.  The frame still runs, a network match's
+		// logic with it.
+		++NotShown;
+		++NotShownTotal;
+	} else if (Window != NULL) {
 		SDL_GPUTexture * swapchain = NULL;
 		Uint32 width = 0;
 		Uint32 height = 0;
@@ -1482,4 +1657,49 @@ void SdlGpuFrame::Release_Owner_Hooks_For_Teardown()
 		}
 	}
 	NativeOwnerHooks.erase(this);
+}
+
+bool SdlGpuFrame::Ocean_Is_Clean() const {return Ocean && Ocean->Clean;}
+
+void SdlGpuFrame::Clear_Clean_Water()
+{
+    // A map/option change may occur while earlier draws are still queued.
+    for(const auto &entry:CleanWaterEntries)Release_After_Batch(entry.texture,nullptr);
+    CleanWaterEntries.clear();CleanWaterFailed.clear();CleanWaterTexture=nullptr;
+}
+
+bool SdlGpuFrame::Prepare_Clean_Water(const WaterCleanPrecompute::Atlas &atlas)
+{
+    CleanWaterTexture=nullptr;
+    const auto &image=atlas.image;
+    if(!image.revision || atlas.info[3]<.5f)return false;
+    for(const auto &entry:CleanWaterEntries)if(entry.revision==image.revision) {
+        CleanWaterTexture=entry.texture;return true;
+    }
+    if(std::find(CleanWaterFailed.begin(),CleanWaterFailed.end(),image.revision)!=CleanWaterFailed.end())return false;
+    SDL_GPUTexture *next=nullptr;
+    const auto fail=[&]() {
+        if(next)SDL_ReleaseGPUTexture(GpuDevice,next);
+        CleanWaterFailed.push_back(image.revision);return false;
+    };
+    if(image.width<2 || image.height<2 || image.width>4096 || image.height>4096
+        || image.pixels.size()!=size_t(image.width)*image.height)return fail();
+    const SDL_GPUTextureUsageFlags usage=SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    if(!SDL_GPUTextureSupportsFormat(GpuDevice,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,SDL_GPU_TEXTURETYPE_2D,usage))return fail();
+    if(!CleanWaterSampler) {
+        SDL_GPUSamplerCreateInfo info={};info.min_filter=info.mag_filter=SDL_GPU_FILTER_LINEAR;
+        info.mipmap_mode=SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        info.address_mode_u=info.address_mode_v=info.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        CleanWaterSampler=SDL_CreateGPUSampler(GpuDevice,&info);
+        if(!CleanWaterSampler)return fail();
+    }
+    SDL_GPUTextureCreateInfo info={};info.type=SDL_GPU_TEXTURETYPE_2D;
+    info.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;info.usage=usage;
+    info.width=image.width;info.height=image.height;info.layer_count_or_depth=info.num_levels=1;
+    next=SDL_CreateGPUTexture(GpuDevice,&info);if(!next)return fail();
+    uint32_t offset=0;const size_t size=image.pixels.size()*sizeof(WaterCleanPrecompute::Pixel);
+    uint8_t *bytes=Upload_Space(uint32_t(size),offset);if(!bytes)return fail();
+    memcpy(bytes,image.pixels.data(),size);
+    Queue_Texture_Upload(next,0,image.width,image.height,offset);
+    CleanWaterEntries.push_back({image.revision,next});CleanWaterTexture=next;return true;
 }

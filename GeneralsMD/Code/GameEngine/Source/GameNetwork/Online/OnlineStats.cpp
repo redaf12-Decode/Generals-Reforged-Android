@@ -30,6 +30,7 @@
 #include "GameLogic/AI.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameNetwork/Online/OnlineSession.h"
+#include "GameNetwork/NetPlatform.h"
 #include "zhio.h"
 
 #include <ctype.h>
@@ -185,17 +186,6 @@ Bool OnlineSendReport( const OnlineReport &report )
 	return TRUE;
 }
 
-void OnlineCallOffQuickMatch( const char *reason )
-{
-	OnlineSession &s = OnlineSession::get();
-	if (s.matchId.empty() || s.matchId == s.reportedMatch)
-		return;
-	s.quickMatch.clear();		// nothing was recorded, so no replay goes up under it
-	OnlineMessage m;
-	m.setString( "t", "qm.abort" ).setString( "match", s.matchId ).setString( "reason", reason );
-	s.send( m );
-}
-
 //-------------------------------------------------------------------------------------------------
 // the replay
 //-------------------------------------------------------------------------------------------------
@@ -284,12 +274,13 @@ void OnlineSendReplay( const char *match, const AsciiString &path )
 //-------------------------------------------------------------------------------------------------
 
 OnlinePlayerInfo::OnlinePlayerInfo() :
-	ping( -1 ), hasRating( FALSE ), rating( 0 ), exactRating( 0.0f ), games( -1 ), wins( -1 ), losses( -1 ), rank( 0 ),
-	notOnline( FALSE ), hasStats( FALSE ), hasAIRating( FALSE ), aiRating( 0.0f ), aiGames( 0 ), aiWins( 0 ), serial( 0 )
+	ping( -1 ), hasRating( FALSE ), rating( 0 ), exactRating( 0.0f ), hasElo( FALSE ), elo( 0.0f ), games( -1 ), wins( -1 ), losses( -1 ), rank( 0 ),
+	notOnline( FALSE ), hasStats( FALSE ), hasAIRating( FALSE ), aiRating( 0.0f ), aiGames( 0 ), aiWins( 0 ), platform( 0 ), serial( 0 )
 {
 }
 
-OnlineLadderRow::OnlineLadderRow() : rank( 0 ), hasRating( FALSE ), rating( 0 ), exactRating( 0.0f ), wins( 0 ), losses( 0 ),
+OnlineLadderRow::OnlineLadderRow() : rank( 0 ), hasRating( FALSE ), rating( 0 ), exactRating( 0.0f ), hasElo( FALSE ), elo( 0.0f ),
+	wins( 0 ), losses( 0 ),
 	side( -1 ), color( -1 )
 {
 }
@@ -310,9 +301,11 @@ Bool OnlineGetPlayerInfo( const AsciiString &nick, OnlinePlayerInfo &out )
 	const OnlineCard &c = it->second;
 	out.serial = c.serial;
 	out.ping = (Int)c.ping;
-	out.hasRating = c.hasRating;
-	out.rating = roundRating( c.rating );
+	out.hasRating = c.hasRating || c.hasElo;
 	out.exactRating = (Real)c.rating;
+	out.hasElo = c.hasElo;
+	out.elo = (Real)c.elo;
+	out.rating = roundRating( c.hasElo ? c.elo : c.rating );
 	out.tier = c.tier.c_str();
 	out.games = (Int)c.games;
 	out.wins = (Int)c.wins;
@@ -324,7 +317,50 @@ Bool OnlineGetPlayerInfo( const AsciiString &nick, OnlinePlayerInfo &out )
 	out.aiRating = (Real)c.aiRating;
 	out.aiGames = (Int)c.aiGames;
 	out.aiWins = (Int)c.aiWins;
+	out.badges = c.badges.c_str();
+	out.platform = c.platform.size() == 1 ? NetPlatformValid( c.platform[0] ) : 0;
 	return TRUE;
+}
+
+char OnlinePlatformOf( const AsciiString &nick )
+{
+	if (!OnlineIsEnabled() || nick.isEmpty())
+		return 0;
+	OnlinePlayerInfo info;
+	if (OnlineGetPlayerInfo( nick, info ) && info.platform)
+		return info.platform;
+	// no card yet (a friend never met in a room): his friend row carries it while he is signed in
+	const std::string key = OnlineNickKey( nick.str() );
+	const OnlineSession &s = OnlineSession::get();
+	for (std::map<long long, OnlineFriendRow>::const_iterator it = s.friendRows.begin(); it != s.friendRows.end(); ++it)
+		if (OnlineNickKey( it->second.nick ) == key && it->second.plat.size() == 1)
+			return NetPlatformValid( it->second.plat[0] );
+	return 0;
+}
+
+OnlineBadges OnlineParseBadges( const AsciiString &badges )
+{
+	OnlineBadges out;
+	AsciiString rest = badges, token;
+	while (rest.nextToken( &token, " " ))
+	{
+		const char *t = token.str();
+		if (token == "a")
+			out.admin = TRUE;
+		else if (t[ 0 ] == 's' && t[ 1 ] >= '1' && t[ 1 ] <= '6' && t[ 2 ] == 0)
+			out.supporter = t[ 1 ] - '0';
+		else if (token == "h")
+			out.hunter = TRUE;
+		else if (token == "t")
+			out.thanks = TRUE;
+	}
+	return out;
+}
+
+OnlineBadges OnlineBadgesOf( const AsciiString &nick )
+{
+	OnlinePlayerInfo info;
+	return OnlineIsEnabled() && nick.isNotEmpty() && OnlineGetPlayerInfo( nick, info ) ? OnlineParseBadges( info.badges ) : OnlineBadges();
 }
 
 void OnlineRequestStats( const AsciiString &nick )
@@ -370,9 +406,9 @@ UnicodeString OnlineRatingText( const OnlinePlayerInfo &info )
 	if (!TheGameText)
 		return text;
 	if (info.hasRating && info.tier.isNotEmpty())
-		text.format( TheGameText->fetch( "GUI:OnlineRatingTier" ), OnlineTierName( info.tier ).str(), info.rating );
+		text.format( TheGameText->fetch( info.hasElo ? "GUI:OnlineEloTier" : "GUI:OnlineRatingTier" ), OnlineTierName( info.tier ).str(), info.rating );
 	else if (info.hasRating)
-		text.format( TheGameText->fetch( "GUI:OnlineRating" ), info.rating );
+		text.format( TheGameText->fetch( info.hasElo ? "GUI:OnlineElo" : "GUI:OnlineRating" ), info.rating );
 	else if (info.tier.isNotEmpty())
 		text = OnlineTierName( info.tier );
 	return text;
@@ -489,10 +525,13 @@ static OnlineLadderRow ladderRow( const OnlineMessage &m )
 	OnlineLadderRow r;
 	r.rank = (Int)m.getInt( "rank", 0 );
 	r.nick = m.getString( "nick" ).c_str();
-	const OnlineValue *rating = m.find( "rating" );
-	r.hasRating = rating && rating->kind == OnlineValue::NUMBER;
-	r.exactRating = r.hasRating ? (Real)m.getNumber( "rating" ) : 0.0f;
-	r.rating = r.hasRating ? roundRating( m.getNumber( "rating" ) ) : 0;
+	const OnlineValue *rating = m.find( "rating" ), *elo = m.find( "elo" );
+	const Bool hasOld = rating && rating->kind == OnlineValue::NUMBER;
+	r.exactRating = hasOld ? (Real)m.getNumber( "rating" ) : 0.0f;
+	r.hasElo = elo && elo->kind == OnlineValue::NUMBER;
+	r.elo = r.hasElo ? (Real)m.getNumber( "elo" ) : 0.0f;
+	r.hasRating = hasOld || r.hasElo;
+	r.rating = r.hasRating ? roundRating( r.hasElo ? m.getNumber( "elo" ) : m.getNumber( "rating" ) ) : 0;
 	r.tier = m.getString( "tier" ).c_str();
 	r.wins = (Int)m.getInt( "wins", 0 );
 	r.losses = (Int)m.getInt( "losses", 0 );
@@ -563,6 +602,7 @@ Bool OnlineGetMatchReveal( OnlineMatchReveal &out )
 	out.revealMs = 0;
 	out.hasChance = FALSE;
 	out.chance = 0.0f;
+	out.mapIdx = -1;
 	out.speed = RETAIL_GAME_SPEED_PERCENT;
 	out.speedAsk = out.speedWait = 0;
 	out.speedFinal = FALSE;
@@ -578,6 +618,7 @@ Bool OnlineGetMatchReveal( OnlineMatchReveal &out )
 		out.opponents.push_back( ladderRow( got[i] ) );
 	out.server = s.reveal.getString( "server" ).c_str();
 	out.revealMs = (Int)s.reveal.getInt( "revealMs", 0 );
+	out.mapIdx = (Int)s.reveal.getInt( "mapIdx", -1 );
 	const OnlineValue *chance = s.reveal.find( "chance" );
 	out.hasChance = chance && chance->kind == OnlineValue::NUMBER;
 	out.chance = (Real)s.reveal.getNumber( "chance" );
@@ -727,6 +768,14 @@ OnlineLadderState OnlineGetHistory( Int id, OnlineHistoryMode mode, OnlineHistor
 		r.opponentArmy = rows[i].getString( "opponentArmy" ).c_str();
 		r.seconds = (Int)rows[i].getInt( "seconds" );
 		r.change = (Real)rows[i].getNumber( "change" );
+		// a Quick Match row from a server with Elo: the plain opponentElo and eloChange beside the old scale's
+		const OnlineValue *opponentElo = rows[i].find( "opponentElo" );
+		if (!r.ai && opponentElo && opponentElo->kind == OnlineValue::NUMBER)
+		{
+			r.hasElo = TRUE;
+			r.opponentRating = (Real)rows[i].getNumber( "opponentElo" );
+			r.change = (Real)rows[i].getNumber( "eloChange" );
+		}
 		r.age = (Int)rows[i].getInt( "age" );
 		out.rows.push_back( r );
 	}
@@ -735,7 +784,7 @@ OnlineLadderState OnlineGetHistory( Int id, OnlineHistoryMode mode, OnlineHistor
 	return (OnlineLadderState)it->second.state;
 }
 
-Bool OnlineGetMatchResult( Bool &rated, Real &delta, Real &rating, AsciiString &reason )
+Bool OnlineGetMatchResult( Bool &rated, Real &delta, Real &rating, AsciiString &reason, Bool *elo )
 {
 	const OnlineSession &s = OnlineSession::get();
 	if (!s.result.size() || s.matchId.empty() || s.result.getString( "match" ) != s.matchId)
@@ -746,5 +795,16 @@ Bool OnlineGetMatchResult( Bool &rated, Real &delta, Real &rating, AsciiString &
 	delta = (Real)s.result.getNumber( "delta", after - s.result.getNumber( "before", after ) );
 	rating = (Real)s.result.getNumber( "rating", after );
 	reason = s.result.getString( "reason" ).c_str();
+	if (elo)
+	{
+		const OnlineValue *eloAfter = s.result.find( "eloAfter" );
+		*elo = eloAfter && eloAfter->kind == OnlineValue::NUMBER;
+		if (*elo)
+		{
+			const double now = s.result.getNumber( "eloAfter" );
+			delta = (Real)s.result.getNumber( "eloDelta", now - s.result.getNumber( "eloBefore", now ) );
+			rating = (Real)now;
+		}
+	}
 	return TRUE;
 }

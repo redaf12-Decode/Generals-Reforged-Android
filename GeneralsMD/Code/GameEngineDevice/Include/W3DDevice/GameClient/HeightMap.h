@@ -89,6 +89,7 @@ public:
 
 
 	virtual void staticLightingChanged(void);
+	virtual void spreadLightingChanged(void);
 	virtual	void adjustTerrainLOD(Int adj);
 	virtual void reset(void);
 	virtual void doPartialUpdate(const IRegion2D &partialRange, WorldHeightMap *htMap, RefRenderObjListIterator *pLightsIterator);
@@ -169,11 +170,17 @@ protected:
 		disagree for more than the frame that notices; off under -d3d9, -headless and Classic, which keep
 		EA's per-vertex light. */
 	Bool m_sunPerPixel;
+	Int m_spreadRelightRow;	///< the next row of tiles a spread relight redoes (spreadLightingChanged); -1 none
+	Int m_spreadRowsLeft;		///< rows the spread still owes since the last step, wrapping past the last
 	WorldHeightMap *m_sunHeightsMap;	///< map, and its content version, the heights texture last took
 	Int m_sunHeightsVersion;
 	static Bool sunPerPixelWanted(void);
 	void setSunPerPixel(Bool on);	///< the tiles' light from the next rebuild on; the 3-way tiles and roads follow
 	Bool prepareSunPerPixel(void);	///< heights and light up for this frame; whether the draws add the sun
+	TextureClass *m_reliefAtlas;		///< the atlas the Ground Relief option's relief was last made from
+	Bool m_reliefBuilt;							///< and whether the backend took it
+	Int m_ledgesVersion;						///< the terrain content the cliffs' ledges were last made from, -1 for none
+	Bool prepareRelief(void);				///< the relief up for this frame's atlas; whether the ground takes it
 public:
 	virtual Bool sunPerPixelBaked(void) const { return m_sunPerPixel; }
 protected:

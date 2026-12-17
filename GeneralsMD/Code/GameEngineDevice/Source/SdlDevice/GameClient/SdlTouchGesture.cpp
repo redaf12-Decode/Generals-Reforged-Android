@@ -89,7 +89,9 @@ struct TouchState
 	float downX, downY;                 // finger1 down position, fixed until release
 	float lastX, lastY;                 // finger1 latest position
 	Uint64 downTicks;
-	GameWindow *listBox;                // list box under finger1 at touch-down
+	GameWindow *scrollSurface;          // the window a vertical drag scrolls, taken at touch-down
+	Bool scrollRows;                    // it is a list box: the finger moves its rows; else the window scrolls itself
+	float scrollLastY;                  // the last finger y a window's own scroll was told about
 	Bool deferredPress;                 // UI_PRESS on a fire-on-down button: press sent at release
 
 	float panLastPxX, panLastPxY;       // last processed finger1 position while PANNING
@@ -282,9 +284,11 @@ Bool touchPointBelongsToUi( Real px, Real py )
 		TheWindowManager->getWindowUnderCursor((Int)px, (Int)py) != NULL;
 }
 
-/** The list box (map list, replays, a combo box's drop-down, lobby lists) a finger at this point
-		would scroll, or NULL. */
-GameWindow *listBoxAt( Real px, Real py )
+/** The window a finger's vertical drag at this point would scroll, or NULL: a list box (map lists,
+		replays, a combo box's drop-down, the lobby's lists) whose rows the finger moves, or a screen
+		taller than its body that asked for the drag with WIN_STATUS_TOUCH_SCROLL (the options pages)
+		and scrolls itself through GWM_TOUCH_SCROLL. */
+GameWindow *scrollSurfaceAt( Real px, Real py )
 {
 	if (TheWindowManager == NULL)
 		return NULL;
@@ -293,8 +297,29 @@ GameWindow *listBoxAt( Real px, Real py )
 	{
 		if (BitTest(w->winGetStyle(), GWS_SCROLL_LISTBOX))
 			return w;
+		if (BitTest(w->winGetStatus(), WIN_STATUS_TOUCH_SCROLL))
+			return w;
 	}
 	return NULL;
+}
+
+/** A list box's own rows scroll; every other surface is told how far the finger moved. */
+Bool surfaceScrollsRows( GameWindow *surface )
+{
+	return surface != NULL && BitTest(surface->winGetStyle(), GWS_SCROLL_LISTBOX);
+}
+
+/** Tell a screen that scrolls itself how far the finger moved since the last report, in screen
+		pixels, positive down the screen, and take back how many it used. */
+void sendTouchScroll( GameWindow *surface, Int pixels )
+{
+	if (surface == NULL || pixels == 0 || TheWindowManager == NULL)
+		return;
+
+	Int moved = 0;
+	TheWindowManager->winSendInputMsg(surface, GWM_TOUCH_SCROLL, (WindowMsgData)pixels, (WindowMsgData)&moved);
+	if (touchDebugEnabled())
+		fprintf(stderr, "[gxtouch] scroll %d px, took %d\n", pixels, moved);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -631,7 +656,8 @@ void handleTouchEvent( const SDL_Event &event )
 				s_touch.downX = s_touch.lastX = px;
 				s_touch.downY = s_touch.lastY = py;
 				s_touch.downTicks = now;
-				s_touch.listBox = listBoxAt(px, py);
+				s_touch.scrollSurface = scrollSurfaceAt(px, py);
+				s_touch.scrollRows = surfaceScrollsRows(s_touch.scrollSurface);
 
 				// Menus only: hover-driven widgets (the Challenge general buttons ignore a click unless
 				// a prior mouse-enter hilited them) need a position before the click. In a game the
@@ -739,13 +765,22 @@ void handleTouchEvent( const SDL_Event &event )
 				const float moved = SDL_fabsf(px - s_touch.downX) + SDL_fabsf(py - s_touch.downY);
 				if (moved >= TAP_DEAD_ZONE_PX)
 				{
-					// A drag that started on a list scrolls the list, not the camera. Re-hit-tested at
-					// the press point rather than trusting the pointer taken at touch-down: a screen
-					// change in between destroys windows, and a stale list must not be touched.
-					if (s_touch.listBox != NULL && listBoxAt(s_touch.downX, s_touch.downY) == s_touch.listBox)
+					// A drag that started on a list scrolls the list, not the camera; on a screen that
+					// scrolls itself (the options pages) it scrolls that. Re-hit-tested at the press
+					// point rather than trusting the pointer taken at touch-down: a screen change in
+					// between destroys windows, and a stale surface must not be touched.
+					if (s_touch.scrollSurface != NULL && scrollSurfaceAt(s_touch.downX, s_touch.downY) == s_touch.scrollSurface)
 					{
-						GadgetListBoxTouchScrollBegin(s_touch.listBox, (Int)s_touch.downY);
-						GadgetListBoxTouchScrollMove(s_touch.listBox, (Int)py);
+						if (s_touch.scrollRows)
+						{
+							GadgetListBoxTouchScrollBegin(s_touch.scrollSurface, (Int)s_touch.downY);
+							GadgetListBoxTouchScrollMove(s_touch.scrollSurface, (Int)py);
+						}
+						else
+						{
+							s_touch.scrollLastY = s_touch.downY;
+							sendTouchScroll(s_touch.scrollSurface, (Int)(s_touch.downY - py));
+						}
 						s_touch.phase = TouchState::LIST_SCROLL;
 					}
 					else if (TheInGameUI != NULL && TheInGameUI->getPendingPlaceType())
@@ -785,8 +820,16 @@ void handleTouchEvent( const SDL_Event &event )
 			}
 			else if (s_touch.phase == TouchState::LIST_SCROLL && event.tfinger.fingerID == s_touch.finger1)
 			{
-				if (listBoxAt(s_touch.downX, s_touch.downY) == s_touch.listBox)
-					GadgetListBoxTouchScrollMove(s_touch.listBox, (Int)py);
+				if (scrollSurfaceAt(s_touch.downX, s_touch.downY) == s_touch.scrollSurface)
+				{
+					if (s_touch.scrollRows)
+						GadgetListBoxTouchScrollMove(s_touch.scrollSurface, (Int)py);
+					else
+					{
+						sendTouchScroll(s_touch.scrollSurface, (Int)(s_touch.scrollLastY - py));
+						s_touch.scrollLastY = py;
+					}
+				}
 			}
 			else if (s_touch.phase == TouchState::SELECTING && event.tfinger.fingerID == s_touch.finger1)
 			{
@@ -1058,8 +1101,9 @@ void handleTouchEvent( const SDL_Event &event )
 
 				case TouchState::LIST_SCROLL:
 					// The drag was a scroll: nothing to select, nothing to click.
-					GadgetListBoxTouchScrollEnd();
-					s_touch.listBox = NULL;
+					if (s_touch.scrollRows)
+						GadgetListBoxTouchScrollEnd();
+					s_touch.scrollSurface = NULL;
 					break;
 
 				case TouchState::UI_PRESS:

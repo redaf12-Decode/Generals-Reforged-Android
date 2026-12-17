@@ -388,6 +388,8 @@ typedef struct _ListboxData
 	// pixels - a few thousand chat lines or replays - used to wrap these to a negative number and
 	// the scrollbar jumped to the wrong end of the list.
 	Int					displayPos;				// Position of current display entry in pixels
+	Int					minRowHeight;			// the least height of a row in pixels, 0 for none: the phone UI's
+																// list row (TouchUI.h); set by gogoGadgetListBox, not the template
 
 } ListboxData;
 
@@ -522,6 +524,8 @@ extern WindowMsgHandledType GadgetHorizontalSliderSystem( GameWindow *window, Un
 																													WindowMsgData mData1, WindowMsgData mData2 );
 extern WindowMsgHandledType GadgetVerticalSliderInput( GameWindow *window, UnsignedInt msg,
 																											 WindowMsgData mData1, WindowMsgData mData2 );
+/// the phone's scroll bar for a list box: a faint track and a thumb as long as the rows that show
+extern void GadgetVerticalSliderPhoneBarDraw( GameWindow *window, WinInstanceData *instData );
 extern WindowMsgHandledType GadgetVerticalSliderSystem( GameWindow *window, UnsignedInt msg,
 																												WindowMsgData mData1, WindowMsgData mData2 );
 extern WindowMsgHandledType GadgetProgressBarSystem( GameWindow *window, UnsignedInt msg,

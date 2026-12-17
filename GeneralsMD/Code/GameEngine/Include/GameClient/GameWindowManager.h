@@ -278,6 +278,8 @@ public:
 	virtual void winSetGrabWindow( GameWindow *window );  ///< set the grab window
 	virtual GameWindow *winGetGrabWindow( void );  ///< who is currently 'held' by mouse
 	virtual void winSetLoneWindow( GameWindow *window );  ///< set the open window
+	GameWindow *winGetLoneWindow( void ) { return m_loneWindow; }  ///< the open combo box's, if any
+	GameWindow *winGetModalWindow( void ) { return m_modalHead ? m_modalHead->window : NULL; }  ///< top of the modal stack
 
 	///< who owns the pointer and the keyboard, since a dead one of these eats every click
 	void logInputOwners( const char *tag );
@@ -367,6 +369,22 @@ protected:
 	Int drawWindow( GameWindow *window );  ///< draw this window
 
 	void dumpWindow( GameWindow *window );  ///< for debugging
+
+	/** The phone UI's gestures (TouchUI.h), off unless TouchUI_enabled.  touchGesture sees every
+		* mouse event first and returns TRUE when it took the event (*returnCode says how); a list
+		* press waits for its finger to tap, drag or hold, a press on anything else holds for the long
+		* press or turns into a drag scroll.  touchUpdate runs each frame: the long press's timer, the
+		* fling and the keyboard pan. */
+	Bool touchGesture( GameWindowMessage msg, ICoord2D *mousePos, void *data, WinInputReturnCode *returnCode );
+	void touchUpdate( void );
+	void touchCancelPress( const ICoord2D &pos );	///< the pressed window lets go, as a release off it
+	void touchScroll( const ICoord2D &at, Int pixels );	///< a drag of that many pixels at that point
+	void touchKeyboardPan( void );
+	void touchForget( GameWindow *window );				///< a window going away
+public:
+	/// a finger resting on a list, not yet a tap or a scroll (the list sees its press only at the lift): where
+	Bool touchListPress( GameWindow *list, ICoord2D *at ) const;
+protected:
 
 	GameWindow *m_windowList;			// list of all top level windows
 	GameWindow *m_windowTail;			// last in windowList

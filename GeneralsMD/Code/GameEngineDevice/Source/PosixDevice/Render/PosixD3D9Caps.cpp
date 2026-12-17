@@ -37,6 +37,7 @@
 #include "PosixResources9.h"
 #ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesTexture.h"
+#include "GlesState.h"
 #endif
 
 #include <string.h>
@@ -75,7 +76,15 @@ bool isRenderTargetFormat( D3DFORMAT format )
 
 bool isDepthFormat( D3DFORMAT format )
 {
-	return format == D3DFMT_D16 || format == D3DFMT_D24S8 || format == D3DFMT_D24X8;
+#ifdef ZH_RENDERER_GLES_ONLY
+   // One source of truth: the device's own depth-format table.  A second list here is how the caps
+   // came to omit D3DFMT_D16_LOCKABLE while the device could still create it.
+   unsigned depthBits = 0;
+   bool stencil = false;
+   return Gles_Depth_Format_Bits( (RenderUInt32)format, depthBits, stencil );
+#else
+   return format == D3DFMT_D16 || format == D3DFMT_D24S8 || format == D3DFMT_D24X8;
+#endif
 }
 
 bool isCompressed( D3DFORMAT format )
@@ -242,6 +251,12 @@ RenderResult PosixDirect3D9::GetDeviceCaps( unsigned int adapter, D3DDEVTYPE typ
 	// dx8caps derives Support_PointSprites from MaxPointSize > 1, and the GLES draw path refuses
 	// D3DRS_POINTSPRITEENABLE.  A value of 1 keeps the engine's point-sprite path off.
 	caps->MaxPointSize = 1.0f;
+	// Exactly the modes Gles_Translate_AddressMode accepts unconditionally
+	// (wrap/mirror/clamp). BORDER is added per-context in GlesDevice9::GetDeviceCaps
+	// only when GL_EXT_texture_border_clamp was actually queried; MIRRORONCE has no
+	// GLES translation and stays unadvertised.
+	caps->TextureAddressCaps = D3DPTADDRESS_WRAP | D3DPTADDRESS_MIRROR | D3DPTADDRESS_CLAMP;
+	caps->VolumeTextureAddressCaps = 0;	// no volume textures on this backend
 #else
 	caps->MaxTextureBlendStages = 8;
 	caps->MaxSimultaneousTextures = 8;

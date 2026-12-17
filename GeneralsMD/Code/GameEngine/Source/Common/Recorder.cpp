@@ -50,6 +50,7 @@
 
 #include <string>
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/AodDirector.h"
 #include "Common/RandomValue.h"
 #include "Common/CRCDebug.h"
 #include "Common/version.h"
@@ -89,16 +90,26 @@ static std::string theOnlineMatch;
 
 static void finishReplayCRCs(CRCInfo *crcInfo);
 
+/* The bytes appended to the recording so far, which is where the next command starts in the file: every
+	 append goes through replayAppend, and only the header's fixed fields are written over afterwards. */
+static UnsignedInt theReplayBytes = 0;
+
+static void replayAppend(const void *data, size_t length)
+{
+	theReplayQueue.write(data, length);
+	theReplayBytes += (UnsignedInt)length;
+}
+
 template <typename T> static void replayWrite(const T &value)
 {
-	theReplayQueue.write(&value, sizeof(value));
+	replayAppend(&value, sizeof(value));
 }
 
 /// What WideCharFilePut did on the replay's binary stream: the unit's two bytes, low first.
 static void replayWriteWideChar(WideChar c)
 {
 	const unsigned char unit[2] = { (unsigned char)(c & 0xFF), (unsigned char)((c >> 8) & 0xFF) };
-	theReplayQueue.write(unit, sizeof(unit));
+	replayAppend(unit, sizeof(unit));
 }
 
 /// WideCharFileWrite and the WideCharFilePut(0) after it.
@@ -284,7 +295,7 @@ void RecorderClass::logGameEnd( void )
 
 	time_t t;
 	time(&t);
-	UnsignedInt duration = TheGameLogic->getFrame();
+	UnsignedInt duration = TheGameLogic->getNetworkFrame();
 	theReplayQueue.writeAt(endTimeOffset, &t, sizeof(time_t));					// end time
 	theReplayQueue.writeAt(framesOffset, &duration, sizeof(UnsignedInt));	// duration
 
@@ -411,6 +422,7 @@ RecorderClass::RecorderClass()
 	m_originalGameMode = GAME_NONE;
 	m_playbackFrameDuration = 0;
 	m_playbackFramesPerSecond = 0;
+	m_playbackKeyboardIsObserver = FALSE;
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_file = NULL;
 	m_fileName.clear();
@@ -430,6 +442,7 @@ RecorderClass::RecorderClass()
 	m_rejoinNextFrame = (UnsignedInt)-1;
 	m_rejoinReadPos = 0;
 	m_rejoinGameSpeed = 0;
+	m_headerBytes = 0;
 
 	init(); // just for the heck of it.
 }
@@ -454,6 +467,7 @@ void RecorderClass::init() {
 	m_originalGameMode = GAME_NONE;
 	m_playbackFrameDuration = 0;
 	m_playbackFramesPerSecond = 0;
+	m_playbackKeyboardIsObserver = FALSE;
 	m_mode = RECORDERMODETYPE_NONE;
 	m_file = NULL;
 	m_fileName.clear();
@@ -519,7 +533,7 @@ void RecorderClass::updatePlayback() {
 		m_nextFrame = -1;
 		return;
 	}
-	UnsignedInt curFrame = TheGameLogic->getFrame();
+	UnsignedInt curFrame = TheGameLogic->getNetworkFrame();
 	if (m_doingAnalysis)
 		curFrame = m_nextFrame;
 
@@ -604,7 +618,7 @@ void RecorderClass::updateRecord()
 		 that waits on it stands on exactly this frame.  logGameEnd writes the match's length over it. */
 	if (m_file != NULL && TheNetwork != NULL && m_mode == RECORDERMODETYPE_RECORD)
 	{
-		const UnsignedInt held = TheGameLogic->getFrame() + 1;
+		const UnsignedInt held = TheGameLogic->getNetworkFrame() + 1;
 		theReplayQueue.writeAt(framesOffset, &held, sizeof(held));
 	}
 }
@@ -634,7 +648,9 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 		return;
 	}
 	theReplayQueue.start(m_file);
-	theReplayQueue.write("GENREP", 6);
+	theReplayBytes = 0;
+	m_frameStarts.clear();
+	replayAppend("GENREP", 6);
 	if (originalGameMode == GAME_INTERNET)
 		theOnlineMatch = OnlineClaimQuickMatch().str();
 	else if (originalGameMode == GAME_SKIRMISH)
@@ -681,8 +697,8 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	replayWriteWideString(versionString.str());
 	replayWriteWideString(versionTimeString.str());
 	replayWrite(versionNumber);
-	theReplayQueue.write(&(TheGlobalData->m_exeCRC), sizeof(UnsignedInt));
-	theReplayQueue.write(&(TheGlobalData->m_iniCRC), sizeof(UnsignedInt));
+	replayAppend(&(TheGlobalData->m_exeCRC), sizeof(UnsignedInt));
+	replayAppend(&(TheGlobalData->m_iniCRC), sizeof(UnsignedInt));
 
 	// Number of players
 	/*
@@ -738,15 +754,31 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	}
 	// the logic rate and game speed the game is recorded at, last in the slot list; readReplayHeader
 	// refuses another rate and plays the speed back
+	m_recordedOptions = theSlotList;
 	theSlotList.concat(replayLogicRateField(gameSpeedPercent));
+	/* A skirmish played with the Art of Defense reference defence (-aodreference, a dev aid) is a different
+		 game: "AR=<percent>;" after the speed carries it, so the replay plays it back with or without the
+		 switch.  Never written for a network game, which never runs the reference; readReplayHeader cuts it. */
+	if (!TheNetwork && TheSkirmishGameInfo && Aod_referencePercentAsked() > 0)
+	{
+		AsciiString reference;
+		reference.format("AR=%d;", Aod_referencePercentAsked());
+		theSlotList.concat(reference);
+	}
+	/* "KP=1;": a skirmish with no seat of a person's keeps the ReplayObserver as keyboard player
+		 (PlayerList::newGame), which changes whose sight a driverless seat lends.  A replay without it was
+		 recorded before, with the first human seat there, and plays back that way.  Skirmish only, the one
+		 mode the choice touches; readReplayHeader cuts it. */
+	if (!TheNetwork && TheSkirmishGameInfo)
+		theSlotList.concat("KP=1;");
 	logGameStart(theSlotList);
 	DEBUG_LOG(("RecorderClass::startRecording - theSlotList = %s\n", theSlotList.str()));
 
 	// write slot list (starting spots, color, alliances, etc
-	theReplayQueue.write(theSlotList.str(), theSlotList.getLength() + 1);
+	replayAppend(theSlotList.str(), theSlotList.getLength() + 1);
 	char localIndexText[ 16 ];
 	snprintf(localIndexText, sizeof(localIndexText), "%d", localIndex);
-	theReplayQueue.write(localIndexText, strlen(localIndexText) + 1);	// with its terminator
+	replayAppend(localIndexText, strlen(localIndexText) + 1);	// with its terminator
 
 	/*
 	/// @todo fix this to use starting spots and player alliances when those are put in the game.
@@ -771,7 +803,7 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	*/
 
 	// Write the game difficulty.
-	theReplayQueue.write(&diff, sizeof(Int));
+	replayAppend(&diff, sizeof(Int));
 
 	// Write original game mode
 	replayWrite(originalGameMode);
@@ -782,6 +814,7 @@ void RecorderClass::startRecording(GameDifficulty diff, Int originalGameMode, In
 	// Write maxFPS chosen
 	replayWrite(maxFPS);
 
+	m_headerBytes = theReplayBytes;
 	DEBUG_LOG(("RecorderClass::startRecording() - diff=%d, mode=%d, FPS=%d\n", diff, originalGameMode, maxFPS));
 
 	/*
@@ -856,7 +889,14 @@ void RecorderClass::archiveReplay(const AsciiString& fileName)
  */
 void RecorderClass::writeToFile(GameMessage * msg) {
 	// Write the frame number for this command.
-	UnsignedInt frame = TheGameLogic->getFrame();
+	UnsignedInt frame = TheGameLogic->getNetworkFrame();
+	if (m_frameStarts.empty() || m_frameStarts.back().frame != frame)
+	{
+		FrameStart start;
+		start.frame = frame;
+		start.offset = theReplayBytes;
+		m_frameStarts.push_back(start);
+	}
 	replayWrite(frame);
 
 	// Write the command type
@@ -865,6 +905,10 @@ void RecorderClass::writeToFile(GameMessage * msg) {
 
 	// Write the player index
 	Int playerIndex = msg->getPlayerIndex();
+	// a co-op mission's or a Captain team's seats share a player index, so the slot rides above it
+	// (CAPTAIN-MODE.md); every other game writes the index it always wrote
+	if (TheGameLogic->isSharedSeatGame() && playerIndex >= 0 && msg->getSlot() >= 0)
+		playerIndex |= (msg->getSlot() + 1) << 16;
 	replayWrite(playerIndex);
 
 #ifdef DEBUG_LOGGING
@@ -881,7 +925,7 @@ void RecorderClass::writeToFile(GameMessage * msg) {
 	}
 
 	//DEBUG_LOG(("RecorderClass::writeToFile - Adding %s command from player %d to TheCommandList on frame %d\n",
-		//commandName.str(), msg->getPlayerIndex(), TheGameLogic->getFrame()));
+		//commandName.str(), msg->getPlayerIndex(), TheGameLogic->getNetworkFrame()));
 #endif // DEBUG_LOGGING
 
 	GameMessageParser *parser = newInstance(GameMessageParser)(msg);
@@ -988,6 +1032,10 @@ Bool RecorderClass::readReplayHeader(ReplayHeader& header)
 
 	// Read in the GameInfo
 	header.gameOptions = readAsciiString();
+	// the Art of Defense reference defence's share, absent (0) for every replay but such a dev skirmish's
+	Aod_setReplayReferencePercent(takeReplayHeaderField(header.gameOptions, "AR=", 0));
+	// absent: recorded before an observer's skirmish had the ReplayObserver as keyboard player (PlayerList::newGame)
+	header.keyboardIsObserver = takeReplayHeaderField(header.gameOptions, "KP=", 0) != 0;
 	const Int recordedSpeed = takeReplayGameSpeed(header.gameOptions);
 	const Int recordedRate = takeReplayLogicRate(header.gameOptions);
 	header.gameSpeedPercent = recordedSpeed;
@@ -1134,7 +1182,7 @@ static void compareReplayCRC(CRCInfo *crcInfo, UnsignedInt newCRC)
 			: "neither alignment fits the first recorded CRC"));
 	}
 	//DEBUG_LOG(("RecorderClass::handleCRCMessage() - Comparing CRCs of %8.8X/%8.8X\n", newCRC, playbackCRC));
-	if (TheGameLogic->getFrame() > 0 && newCRC != playbackCRC && !crcInfo->sawCRCMismatch())
+	if (TheGameLogic->getNetworkFrame() > 0 && newCRC != playbackCRC && !crcInfo->sawCRCMismatch())
 	{
 		crcInfo->setSawCRCMismatch();
 
@@ -1142,7 +1190,7 @@ static void compareReplayCRC(CRCInfo *crcInfo, UnsignedInt newCRC)
 			 different game than the one that was recorded used to do it in complete silence.  Say so in
 			 the log, which release builds do write. */
 		DEBUG_LOG(("Replay has gone out of sync on frame %d: recorded %8.8X, played back %8.8X\n",
-			TheGameLogic->getFrame(), newCRC, playbackCRC));
+			TheGameLogic->getNetworkFrame(), newCRC, playbackCRC));
 
 		//Kris: Patch 1.01 November 10, 2003 (integrated changes from Matt Campbell)
 		// Since we don't seem to have any *visible* desyncs when replaying games, but get this warning
@@ -1151,7 +1199,7 @@ static void compareReplayCRC(CRCInfo *crcInfo, UnsignedInt newCRC)
 		// problem is fixed. -MDC 3/20/2003
 		//TheInGameUI->message("GUI:CRCMismatch");
 		DEBUG_CRASH(("Replay has gone out of sync!  All bets are off!\nRecorded:%8.8X Played back:%8.8X\nFrame:%d",
-			newCRC, playbackCRC, TheGameLogic->getFrame()));
+			newCRC, playbackCRC, TheGameLogic->getNetworkFrame()));
 	}
 }
 
@@ -1169,7 +1217,7 @@ static void finishReplayCRCs(CRCInfo *crcInfo)
 			crcInfo->parkedRecordedCount()));
 }
 
-void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback)
+void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool fromPlayback, Int slot)
 {
 	if (fromPlayback)
 	{
@@ -1189,7 +1237,17 @@ void RecorderClass::handleCRCMessage(UnsignedInt newCRC, Int playerIndex, Bool f
 	const Player *p = ThePlayerList->getNthPlayer(playerIndex);
 	if (!p || (p->getPlayerNameKey() == NAMEKEY(playerName)))
 		samePlayer = TRUE;
-	if (samePlayer || (localPlayerIndex < 0))
+	// shared seats are one Player: the recording machine's CRCs are the ones its slot sent
+	if (slot >= 0 && TheGameLogic->isSharedSeatGame())
+		samePlayer = (slot == localPlayerIndex);
+	/* A game played on one machine recorded one CRC stream, that machine's, and it is the stream to
+		 check whatever seat it came from.  A skirmish watched with -observer writes it from the
+		 ReplayObserver, which sits after the slots and is no "player<slot>", so the name test above
+		 skipped every one of them: such a playback, a replay rewind included, never compared a single
+		 CRC and parted from its recording without a line in the log.  Only a network game records
+		 every seat's CRCs and needs the local one picked out. */
+	const Bool oneMachine = m_originalGameMode != GAME_LAN && m_originalGameMode != GAME_INTERNET;
+	if (samePlayer || (localPlayerIndex < 0) || oneMachine)
 	{
 		/* Its computed CRC may still be on the message stream: a pass that ran two frames had no client
 			 pass between them.  Compared against the empty queue it read 0, set the one-shot flag on a
@@ -1338,6 +1396,7 @@ Bool RecorderClass::openPlayback(AsciiString filename, Int &difficulty, Int &ran
 		return FALSE;
 	}
 	m_playbackFrameDuration = header.frameDuration;
+	m_playbackKeyboardIsObserver = header.keyboardIsObserver;
 	gameSpeedPercent = header.gameSpeedPercent;
 #ifdef DEBUG_LOGGING
 
@@ -1627,6 +1686,145 @@ void RecorderClass::closeRejoinFeed( void )
 	m_rejoinNextFrame = (UnsignedInt)-1;
 }
 
+/// A seat that loaded its checkpoint at frame stands on it; a feed that holds the frames before it reads past them
+Bool RecorderClass::skipRejoinFramesBefore( UnsignedInt frame )
+{
+	if (m_rejoinFile == NULL)
+		return FALSE;
+	FILE *recording = m_file;
+	const Bool analysing = m_doingAnalysis;
+	m_file = m_rejoinFile;
+	m_doingAnalysis = TRUE;		// appendNextCommand reads the command and drops it
+	Int skipped = 0;
+	while (m_rejoinNextFrame != (UnsignedInt)-1 && m_rejoinNextFrame < frame)
+	{
+		appendNextCommand();
+		readRejoinNextFrame();
+		++skipped;
+	}
+	m_doingAnalysis = analysing;
+	m_file = recording;
+	DEBUG_LOG(("REJOIN: %d recorded commands before frame %u passed over\n", skipped, frame));
+	return TRUE;
+}
+
+UnsignedInt RecorderClass::replayFramesOffset( void )
+{
+	return framesOffset;
+}
+
+Bool RecorderClass::getRecordingIndex( UnsignedInt &headerBytes, UnsignedInt &recordedBytes, std::vector< FrameStart > &starts ) const
+{
+	if (m_file == NULL || m_mode != RECORDERMODETYPE_RECORD || m_headerBytes == 0)
+		return FALSE;
+	headerBytes = m_headerBytes;
+	recordedBytes = theReplayBytes;
+	starts = m_frameStarts;
+	return TRUE;
+}
+
+AsciiString RecorderClass::getClaimedOnlineMatch( void ) const
+{
+	return AsciiString( theOnlineMatch.c_str() );
+}
+
+/**
+ * The checkpoint's load reset the engine, and the recording with it.  The checkpoint kept the recording as it
+ * stood on its frame, and this seat's recording goes on from that copy: the frames it never played again are
+ * in it as the crashed copy played them, and the ones the feed plays now are appended to it as they run.
+ */
+Bool RecorderClass::resumeRecording( const std::vector< char > &prefix, UnsignedInt headerBytes, const std::vector< FrameStart > &starts,
+	UnsignedInt frame, Int gameMode, const AsciiString &options, const AsciiString &onlineMatch )
+{
+	if (m_file != NULL || prefix.size() < headerBytes || headerBytes <= framesOffset + sizeof(UnsignedInt))
+		return FALSE;
+	AsciiString path = getReplayDir();
+	TheFileSystem->createDirectory(path);
+	AsciiString leaf = getLastReplayFileName();
+	leaf.concat(getReplayExtention());
+	path.concat(leaf);
+
+	FILE *file = zh_fopen(path.str(), "wb");
+	if (file == NULL)
+		return FALSE;
+	const Bool written = prefix.empty() || fwrite(&prefix[0], prefix.size(), 1, file) == 1;
+	fclose(file);
+	file = written ? zh_fopen(path.str(), "r+b") : NULL;
+	if (file == NULL)
+	{
+		DEBUG_LOG(("REJOIN: the recording '%s' could not be written again\n", path.str()));
+		return FALSE;
+	}
+	fseek(file, 0, SEEK_END);
+
+	m_mode = RECORDERMODETYPE_RECORD;
+	m_file = file;
+	m_fileName = leaf;
+	m_originalGameMode = gameMode;
+	m_headerBytes = headerBytes;
+	m_frameStarts = starts;
+	m_recordedOptions = options;
+	theOnlineMatch = onlineMatch.str();
+	theReplayQueue.start(m_file);
+	theReplayBytes = (UnsignedInt)prefix.size();
+	theReplayQueue.writeAt(framesOffset, &frame, sizeof(frame));
+	DEBUG_LOG(("REJOIN: recording '%s' again from frame %u, %u bytes and %d frames with commands kept\n",
+		path.str(), frame, (UnsignedInt)prefix.size(), (Int)starts.size()));
+	return TRUE;
+}
+
+/**
+ * What a seat coming back from its checkpoint at fromFrame needs of our recording: the header, which names the
+ * match, then every command from fromFrame on.  The frame count in the header stays the one we wrote last, the
+ * frame we stand on, and the commands in front of the cut are simply not there; the feed starts on fromFrame.
+ */
+Bool RecorderClass::buildRejoinTail( UnsignedInt fromFrame, std::vector< char > &bytes, UnsignedInt &headerBytes,
+	std::vector< FrameStart > &starts, UnsignedInt &held )
+{
+	UnsignedInt recordedBytes = 0;
+	std::vector< FrameStart > all;
+	if (!getRecordingIndex( headerBytes, recordedBytes, all ))
+		return FALSE;
+	flushRecording();
+	const AsciiString path = getRecordingPath();
+	FILE *in = path.isEmpty() ? NULL : zh_fopen(path.str(), "rb");
+	if (in == NULL)
+		return FALSE;
+	std::vector< char > file(recordedBytes);
+	const Bool read = file.empty() || fread(&file[0], 1, file.size(), in) == file.size();
+	fclose(in);
+	if (!read || recordedBytes < headerBytes)
+	{
+		DEBUG_LOG(("REJOIN: our recording '%s' does not hold the %u bytes written to it\n", path.str(), recordedBytes));
+		return FALSE;
+	}
+	memcpy(&held, &file[framesOffset], sizeof(held));
+
+	// the first frame from fromFrame on that has commands, or none: the frames from there on had no commands
+	UnsignedInt cut = recordedBytes;
+	size_t first = all.size();
+	for (size_t i = 0; i < all.size(); ++i)
+	{
+		if (all[i].frame >= fromFrame)
+		{
+			cut = all[i].offset;
+			first = i;
+			break;
+		}
+	}
+	bytes.assign(file.begin(), file.begin() + headerBytes);
+	bytes.insert(bytes.end(), file.begin() + cut, file.end());
+	starts.clear();
+	for (size_t i = first; i < all.size(); ++i)
+	{
+		FrameStart start;
+		start.frame = all[i].frame;
+		start.offset = all[i].offset - cut + headerBytes;
+		starts.push_back(start);
+	}
+	return TRUE;
+}
+
 /**
  * Read a unicode string from the current file position. The string is assumed to be 0-terminated.
  */
@@ -1692,7 +1890,7 @@ void RecorderClass::readNextFrame() {
 			DEBUG_LOG(("RecorderClass::readNextFrame - next command on frame %u after one on frame %u, replay ends on frame %u: file is damaged\n",
 				m_nextFrame, lastFrame, m_playbackFrameDuration));
 		else
-			DEBUG_LOG(("RecorderClass::readNextFrame - fread failed on frame %d\n", TheGameLogic->getFrame()));
+			DEBUG_LOG(("RecorderClass::readNextFrame - fread failed on frame %d\n", TheGameLogic->getNetworkFrame()));
 		m_nextFrame = -1;
 		stopPlayback();
 	}
@@ -1705,7 +1903,7 @@ void RecorderClass::appendNextCommand() {
 	GameMessage::Type type;
 	Int retcode = fread(&type, sizeof(type), 1, m_file);
 	if (retcode != 1) {
-		DEBUG_LOG(("RecorderClass::appendNextCommand - fread failed on frame %d\n", m_nextFrame/*TheGameLogic->getFrame()*/));
+		DEBUG_LOG(("RecorderClass::appendNextCommand - fread failed on frame %d\n", m_nextFrame/*TheGameLogic->getNetworkFrame()*/));
 		return;
 	}
 
@@ -1735,6 +1933,12 @@ void RecorderClass::appendNextCommand() {
 
 	Int playerIndex = -1;
 	fread(&playerIndex, sizeof(playerIndex), 1, m_file);
+	// a co-op mission's slot above the index (writeToFile); no other replay has a bit there
+	if (playerIndex > 0xFFFF)
+	{
+		msg->friend_setSlot((playerIndex >> 16) - 1);
+		playerIndex &= 0xFFFF;
+	}
 	msg->friend_setPlayerIndex(playerIndex);
 
 	// don't debug log this if we're debugging sync errors, as it will cause diff problems between a game and it's replay...
@@ -1747,7 +1951,7 @@ void RecorderClass::appendNextCommand() {
 	if (logCommand)
 	{
 		DEBUG_LOG(("RecorderClass::appendNextCommand - Adding %s command from player %d to TheCommandList on frame %d\n",
-			commandName.str(), (type == GameMessage::MSG_BEGIN_NETWORK_MESSAGES)?0:msg->getPlayerIndex(), m_nextFrame/*TheGameLogic->getFrame()*/));
+			commandName.str(), (type == GameMessage::MSG_BEGIN_NETWORK_MESSAGES)?0:msg->getPlayerIndex(), m_nextFrame/*TheGameLogic->getNetworkFrame()*/));
 	}
 #endif
 

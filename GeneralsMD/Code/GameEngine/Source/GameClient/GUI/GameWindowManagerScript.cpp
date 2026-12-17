@@ -75,6 +75,7 @@
 #include "GameClient/GameText.h"
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/GlobalLanguage.h"
+#include "GameClient/TouchUI.h"
 #include "GameLogic/GameLogic.h"
 
 #ifdef _INTERNAL
@@ -155,6 +156,7 @@ const char *WindowStatusNames[] = { "ACTIVE", "TOGGLE", "DRAGABLE", "ENABLED", "
 															"USE_OVERLAY_STATES", "NOT_READY", "FLASHING", "ALWAYS_COLOR",
 															"ON_MOUSE_DOWN",
 															"SHORTCUT_BUTTON", "CANCEL_WHEN_DISABLED", "DRAW_DISABLED",
+															"TOUCH_SCROLL",
 															NULL };
 
 const char *WindowStyleNames[] = { "PUSHBUTTON",	"RADIOBUTTON",	"CHECKBOX",
@@ -789,7 +791,7 @@ static Bool parseFont( char *token, WinInstanceData *instData,
 	// FONT never were.
 	//
 	if( theWideFontScale > 0.0f )
-		fontSize = REAL_TO_INT_FLOOR( fontSize * theWideFontScale );
+		fontSize = TouchUI_floorPoints( REAL_TO_INT_FLOOR( fontSize * theWideFontScale ) );
 	else if( TheGlobalLanguageData )
 		fontSize = TheGlobalLanguageData->adjustFontSize( fontSize );
 
@@ -2632,7 +2634,7 @@ static GameWindow *parseWindow( File *inFile, char *buffer )
 					{
 						const HeaderTemplate *ht = TheHeaderTemplateManager->findHeaderTemplate( instData.m_headerTemplateName );
 						instData.m_font = TheFontLibrary->getFont( ht->m_fontName,
-							REAL_TO_INT_FLOOR( ht->m_point * theWideFontScale ), ht->m_bold );
+							TouchUI_floorPoints( REAL_TO_INT_FLOOR( ht->m_point * theWideFontScale ) ), ht->m_bold );
 					}
 				}
 
@@ -2921,8 +2923,16 @@ GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
 	else
 		strcpy( filepath, filename );
 
-  // Open the input file
-	inFile = TheFileSystem->openFile(filepath, File::READ);
+  // Open the input file: on the phone UI its <Name>Touch.wnd master first, when there is one
+	inFile = NULL;
+	if( TouchUI_enabled() )
+	{
+		const AsciiString touchPath = TouchUI_layoutName( filepath );
+		if( touchPath.compare( filepath ) != 0 )
+			inFile = TheFileSystem->openFile( touchPath.str(), File::READ );
+	}
+	if( inFile == NULL )
+		inFile = TheFileSystem->openFile(filepath, File::READ);
 	if (inFile == NULL)
 	{
 		DEBUG_LOG(( "WinCreateFromScript: Cannot access file '%s'.\n", filename ));

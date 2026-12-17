@@ -98,8 +98,10 @@ inline bool Build(const uint8_t *wet,const uint8_t *exposure,int width,int heigh
     auto linked=[&](int i,int j) {return !links || (i+1==j?(links[i]&1):j+1==i?(links[j]&1):i+width==j?(links[i]&2):(links[j]&2));};
     auto neighbours=[&](int i,auto visit) {
         const int x=i%width,y=i/width;
-        if(x>0 && linked(i,i-1))visit(i-1);if(x+1<width && linked(i,i+1))visit(i+1);
-        if(y>0 && linked(i,i-width))visit(i-width);if(y+1<height && linked(i,i+width))visit(i+width);
+        if(x>0 && linked(i,i-1))visit(i-1);
+        if(x+1<width && linked(i,i+1))visit(i+1);
+        if(y>0 && linked(i,i-width))visit(i-width);
+        if(y+1<height && linked(i,i+width))visit(i+width);
     };
     std::vector<uint8_t> seen(count,0);std::vector<int> component;size_t largest=0;
     for(size_t first=0;first<count;++first) if(wet[first] && !seen[first]) {
@@ -145,8 +147,10 @@ inline bool Build(const uint8_t *wet,const uint8_t *exposure,int width,int heigh
             if(!wet[i] || accepted[i])return;
             const int x=i%width,y=i/width;
             double a=infinity,b=infinity;
-            if(x>0 && linked(i,i-1) && accepted[i-1])a=u[i-1];if(x+1<width && linked(i,i+1) && accepted[i+1])a=(std::min)(a,u[i+1]);
-            if(y>0 && linked(i,i-width) && accepted[i-width])b=u[i-width];if(y+1<height && linked(i,i+width) && accepted[i+width])b=(std::min)(b,u[i+width]);
+            if(x>0 && linked(i,i-1) && accepted[i-1])a=u[i-1];
+            if(x+1<width && linked(i,i+1) && accepted[i+1])a=(std::min)(a,u[i+1]);
+            if(y>0 && linked(i,i-width) && accepted[i-width])b=u[i-width];
+            if(y+1<height && linked(i,i+width) && accepted[i+width])b=(std::min)(b,u[i+width]);
             if(a>b)std::swap(a,b);
             const double cost=deep?1:slow[i];double v=a+cost;
             if(b-a<cost)v=(a+b+std::sqrt((std::max)(0.0,2*cost*cost-(a-b)*(a-b))))*.5;

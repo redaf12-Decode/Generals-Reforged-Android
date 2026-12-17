@@ -491,11 +491,17 @@ block rather than an edit to `Object`.
 | `GeneralsMD/Code/Tools/` | the vendor scripts, packaging and the build fingerprint |
 | `GeneralsMD/Run/` | where the exe lands, where your `*.big` go, and the only place the game starts |
 | `Generals/` | the base game's tree as EA released it; nothing here builds it |
-| `Tools/` | side tools in Python, PathLab for movement ideas and the balance harness among them |
+| `Tools/` | side tools in Python: PathLab for movement ideas, the balance harness and `graphify.py` for the code graph |
 
 A network join no longer compares the exe's bytes. It hashes a CRC-32 over the sources listed in
 `GeneralsMD/Code/BuildFingerprint.manifest`, so two builds of the same source agree whatever compiled
 them, and any source change separates them.
+
+`Tools/graphify.py` reads the tree into a graph: it parses the C++ and the Java and Kotlin sources,
+records what includes, imports, inherits from and calls what, and writes `graphify-out/` with
+`graph.json` and a viewer that is one file. `python3 Tools/graphify.py build` takes about a minute for
+the whole tree; `python3 Tools/graphify.py serve --port 12000` opens the viewer, where a search leads
+to a symbol, a symbol to its neighbours, and a double-click drills from directory to file to symbol.
 
 ## Not there yet
 

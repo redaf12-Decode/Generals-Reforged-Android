@@ -85,6 +85,19 @@ internal fun PrimaryActionButton(
         return
     }
 
+    if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+        BattleActionButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            busy = busy,
+            icon = icon,
+            primary = true,
+        )
+        return
+    }
+
     val progressDescription = stringResource(R.string.action_in_progress)
     Button(
         onClick = onClick,
@@ -152,6 +165,17 @@ internal fun SecondaryActionButton(
 ) {
     if (LocalThemeStyle.current == ThemeStyle.LIQUID_GLASS) {
         GlassActionButton(
+            text = text,
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            primary = false,
+        )
+        return
+    }
+
+    if (LocalThemeStyle.current == ThemeStyle.BATTLE_FOOTAGE) {
+        BattleActionButton(
             text = text,
             onClick = onClick,
             modifier = modifier,

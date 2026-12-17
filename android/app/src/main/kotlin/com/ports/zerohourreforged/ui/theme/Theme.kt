@@ -21,6 +21,7 @@ package com.ports.zerohourreforged.ui.theme
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -43,10 +44,21 @@ import androidx.compose.ui.platform.LocalContext
  *
  * <p>A composition local rather than a parameter on every button: the style is a property of the
  * whole tree, and a control nested inside a card three levels down should not have to be threaded
- * through every call. The default is [ThemeStyle.STANDARD], so a host that never provides one - the
- * log viewer and the compatibility screen - draws exactly what it drew before.
+ * through every call. Every host - the launcher, the log viewer and the compatibility screen - reads
+ * the player's choice from `AppearanceStore` and provides it here; the default is
+ * [ThemeStyle.STANDARD] so a host that never provides one draws the plain surface.
  */
 val LocalThemeStyle = staticCompositionLocalOf { ThemeStyle.STANDARD }
+
+/**
+ * Whether the battle footage is playing behind the content, provided by [ZeroHourTheme].
+ *
+ * <p>Separate from [LocalThemeStyle] because the two are independent: the footage is a backdrop the
+ * player can keep or drop, and the finish on top of it is either the plain surface (which over the
+ * footage draws the reference launcher's blue-line keys) or the liquid glass. Controls read this to
+ * decide whether their ground has to stay translucent.
+ */
+val LocalBattleBackdrop = staticCompositionLocalOf { false }
 
 /**
  * The application theme: one [MaterialTheme] carrying the project's colour, type, shape and spacing
@@ -60,26 +72,41 @@ val LocalThemeStyle = staticCompositionLocalOf { ThemeStyle.STANDARD }
  *   Android 12 and later, where the platform exposes that palette; below that the brand scheme is
  *   used, which is the platform's own boundary rather than a degraded mode. Off by default - the
  *   brand palette is the identity, and dynamic colour is offered as a preference, not imposed.
+ * @param themeStyle the finish the launcher's controls draw in: the solid surface, the glass, or
+ *   the reference launcher's blue-line keys and panes. It changes the controls, not the ground.
+ * @param battleBackdrop whether the battle footage plays behind the content. A layer of its own, not
+ *   a style: it plays behind all three, in either mode, and it brings its own palette - near-black
+ *   blue in the dark mode, pale blue-white in the light one - so [dynamicColor] is not applied while
+ *   it plays, because the wallpaper's neutrals would fight the footage.
  */
 @Composable
 fun ZeroHourTheme(
     appearance: AppearanceMode = AppearanceMode.DEFAULT,
     dynamicColor: Boolean = false,
     themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
+    battleBackdrop: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val dark = appearance.resolve(isSystemInDarkTheme())
     val context = LocalContext.current
     val dynamicAvailable = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val colorScheme = remember(dark, dynamicAvailable, context) {
+    val colorScheme = remember(dark, dynamicAvailable, context, battleBackdrop) {
         when {
+            battleBackdrop && dark -> ZeroHourBattleColors
+            battleBackdrop -> ZeroHourBattleLightColors
             dynamicAvailable -> dynamicScheme(context, dark)
             dark -> ZeroHourDarkColors
             else -> ZeroHourLightColors
         }
     }
-    val statusColors = remember(colorScheme) { statusColorsFor(colorScheme) }
+    val statusColors = remember(colorScheme, dark, battleBackdrop) {
+        when {
+            battleBackdrop && dark -> ZeroHourBattleStatusColors
+            battleBackdrop -> ZeroHourBattleLightStatusColors
+            else -> statusColorsFor(colorScheme)
+        }
+    }
 
     ApplyWindowAppearance(colorScheme)
 
@@ -92,15 +119,25 @@ fun ZeroHourTheme(
             LocalStatusColors provides statusColors,
             LocalSpacing provides ZeroHourSpacing,
             LocalThemeStyle provides themeStyle,
+            LocalBattleBackdrop provides battleBackdrop,
         ) {
-            // Both Activities use a plain fullscreen window theme with no windowBackground, so
-            // without this Surface the platform's default black would show through and the light
-            // scheme's dark text would be unreadable.
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-                content = content,
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (battleBackdrop) BattleBackdrop(dark = dark)
+                // Both Activities use a plain fullscreen window theme with no windowBackground, so
+                // without this Surface the platform's default black would show through and the
+                // light scheme's dark text would be unreadable. Over the footage the backdrop paints
+                // the ground instead, and the content's own ground is translucent so the footage
+                // stays visible under it.
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = if (battleBackdrop) {
+                        Color.Transparent
+                    } else {
+                        MaterialTheme.colorScheme.background
+                    },
+                    content = content,
+                )
+            }
         }
     }
 }

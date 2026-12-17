@@ -50,8 +50,11 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/Language.h"
+#include "GameClient/Display.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Gadget.h"
+#include "GameClient/TouchUI.h"
+#include "GameClient/UIStyle.h"
 
 // DEFINES ////////////////////////////////////////////////////////////////////
 
@@ -142,6 +145,27 @@ WindowMsgHandledType GadgetVerticalSliderInput( GameWindow *window, UnsignedInt 
 
 			window->winGetScreenPosition( &x, &y );
 			window->winGetSize( &size.x, &size.y );
+
+			// the phone UI: a tap at either end of the track steps the value one step that way (the
+			// top is the maximum)
+			if( TouchUI_enabled() )
+			{
+				const Int end = TouchUI_target();
+				const Int step = max( 1, ( s->maxVal - s->minVal ) / 20 );
+				Int stepped = s->position;
+				if( mousey - y < end )
+					stepped += step;
+				else if( mousey - y > size.y - end )
+					stepped -= step;
+				if( stepped != s->position )
+				{
+					TheWindowManager->winSendSystemMsg( window, GSM_SET_SLIDER, stepped, 0 );
+					TheWindowManager->winSendSystemMsg( window->winGetOwner(), GSM_SLIDER_TRACK,
+																							(WindowMsgData)window, s->position );
+					break;
+				}
+			}
+
 			child->winGetSize( &childSize.x, &childSize.y );
 			child->winGetPosition( &childCenter.x, &childCenter.y );
 			childCenter.x += childSize.x / 2;
@@ -476,3 +500,34 @@ WindowMsgHandledType GadgetVerticalSliderSystem( GameWindow *window, UnsignedInt
 
 }  // end GadgetVerticalSliderSystem
 
+// GadgetVerticalSliderPhoneBarDraw ==========================================
+/** The phone's scroll bar for a list box, where the desktop's 21 px arrows and grabber stood: a faint
+		track down the list's edge and a thumb as long as the rows that show.  A finger scrolls a list by
+		its rows (GadgetListBoxTouchScrollBegin and Move), so the bar takes no press and only says where
+		the list stands; it is the same figure the phone's own lists draw (SinglePlayerParts::scrollBar),
+		so a lobby and a settings page agree.  Nothing at all when every row fits. */
+//=============================================================================
+void GadgetVerticalSliderPhoneBarDraw( GameWindow *window, WinInstanceData *instData )
+{
+	GameWindow *list = window ? window->winGetOwner() : NULL;
+	ListboxData *data = list ? (ListboxData *)list->winGetUserData() : NULL;
+	if( data == NULL || TheDisplay == NULL || data->totalHeight <= 0 ||
+			data->totalHeight <= data->displayHeight )
+		return;
+
+	ICoord2D origin, size;
+	window->winGetScreenPosition( &origin.x, &origin.y );
+	window->winGetSize( &size.x, &size.y );
+	if( size.y <= 0 )
+		return;
+
+	const Int width = max( 2, size.x );
+	const Int travel = data->totalHeight - data->displayHeight;
+	// the thumb is the rows' share of the list, and never shorter than a finger's grip
+	Int thumb = size.y * data->displayHeight / data->totalHeight;
+	thumb = max( min( size.y, TouchUI_dp( 18 ) ), min( size.y, thumb ) );
+	const Int at = origin.y + ( size.y - thumb ) * data->displayPos / max( 1, travel );
+
+	TheDisplay->drawFillRect( origin.x, origin.y, width, size.y, UIStyle::withAlpha( UIStyle::FRAME, 90 ) );
+	TheDisplay->drawFillRect( origin.x, at, width, thumb, UIStyle::EDGE );
+}

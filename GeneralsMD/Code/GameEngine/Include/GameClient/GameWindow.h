@@ -136,7 +136,10 @@ enum GameWindowMessage
 	// sendMousePosMessages is set to true in the window manager file.  See the
 	// comment on the static declaration for addtional info
 	GWM_INPUT_FOCUS,						GWM_MOUSE_POS,
-	GWM_IME_CHAR,								GWM_IME_STRING
+	GWM_IME_CHAR,								GWM_IME_STRING,
+	/// the phone UI's drag or fling on a list that draws itself (GadgetListBoxScrollPixels): mData1 the
+	/// pixels, positive towards the foot; mData2 an Int * the window sets to the pixels it took, 0 at an end
+	GWM_TOUCH_SCROLL
 
 };
 
@@ -189,6 +192,7 @@ enum
 	WIN_STATUS_SHORTCUT_BUTTON		= 0x04000000,   // Oh god... this is a total hack for shortcut buttons to handle rendering text top left corner...
 	WIN_STATUS_CANCEL_WHEN_DISABLED = 0x08000000,  // Queued production may still receive right clicks while buying is disabled.
 	WIN_STATUS_DRAW_DISABLED			= 0x10000000,		// An enabled button drawn as a disabled one: a unit on repeat that cannot be built still takes Ctrl+Alt.
+	WIN_STATUS_TOUCH_SCROLL			= 0x20000000,		// A finger's vertical drag scrolls this window (GWM_TOUCH_SCROLL, the pixels it took back)
 	// when you edit this, remember to edit WindowStatusNames[]
 
 };

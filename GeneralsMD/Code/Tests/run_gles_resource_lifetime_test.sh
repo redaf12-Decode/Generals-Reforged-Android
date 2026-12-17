@@ -18,7 +18,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 CXX=${CXX:-c++}
 "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -I"$RENDER" -I"$ROOT/GeneralsMD/Code/Libraries/Include" \
-    "$HERE/gles_resource_lifetime_test.cpp" "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" \
+    "$HERE/gles_resource_lifetime_test.cpp" "$RENDER/GlesResources.cpp" "$RENDER/GlesState.cpp" "$HERE/gles_trace_stub.cpp" \
     "$RENDER/GlesTexture.cpp" "$RENDER/PosixResources9.cpp" "$RENDER/PosixImage.cpp" "$RENDER/PosixPixelCodec.cpp" \
     -o "$OUT/gles_resource_lifetime_test" || exit 2
 "$OUT/gles_resource_lifetime_test" || exit 2

@@ -15,8 +15,14 @@ and the client-side input that goes through the game's own message stream:
 
     key KEY_Q [ALT] [CTRL] [SHIFT] [HOLD|RELEASE]   one key; a modifier is pressed around it
     select all                                       every unit of yours (screen, then map)
-    click <x> <y>                                    left click at a screen pixel: selects, places
-    rclick <x> <y>                                   right click there: orders, rally point, minimap
+    hover <x> <y>                                    put the pointer there: buttons light up under it
+    click <x> <y> [HOLD]                             left click at a screen pixel: selects, places;
+                                                     HOLD keeps the button down until the next click
+    rclick <x> <y> [HOLD]                            right click there: orders, rally point, minimap
+    wheel <notches>                                  the mouse wheel, up positive: zoom, freecam lens
+    aim <CommandButton> [<Object>]                   press that button on your first object owning its
+                                                     power (of that template): its cursor is up, hover
+                                                     moves its ground marker, click fires it
 
 No dependencies on purpose: this speaks enough of RFC 6455 to talk to one server on loopback, and
 anybody who wants to poke the game should not first have to install anything.
@@ -38,6 +44,7 @@ import sys
 DEFAULT_PORT = 8787
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 OPCODE_TEXT = 0x1
+OPCODE_BINARY = 0x2
 OPCODE_CLOSE = 0x8
 OPCODE_PING = 0x9
 OPCODE_PONG = 0xA
@@ -53,7 +60,7 @@ class Control(object):
     def __init__(self, port=DEFAULT_PORT, host="127.0.0.1", timeout=10.0):
         self.socket = socket.create_connection((host, port), timeout)
         self.socket.settimeout(timeout)
-        self._buffer = b""
+        self._buffer = bytearray()
         self._handshake(host, port)
 
     # -- lifetime ---------------------------------------------------------
@@ -91,8 +98,8 @@ class Control(object):
         while b"\r\n\r\n" not in self._buffer:
             self._fill()
 
-        head, _, rest = self._buffer.partition(b"\r\n\r\n")
-        self._buffer = rest
+        head, _, rest = bytes(self._buffer).partition(b"\r\n\r\n")
+        self._buffer = bytearray(rest)
         head = head.decode("ascii", "replace")
 
         if "101" not in head.split("\r\n")[0]:
@@ -112,7 +119,7 @@ class Control(object):
     # -- framing ----------------------------------------------------------
 
     def _fill(self):
-        chunk = self.socket.recv(4096)
+        chunk = self.socket.recv(1 << 20)
         if not chunk:
             raise ControlError("the game closed the connection")
         self._buffer += chunk
@@ -157,8 +164,8 @@ class Control(object):
             while len(self._buffer) < at + length:
                 self._fill()
 
-            payload = self._buffer[at:at + length]
-            self._buffer = self._buffer[at + length:]
+            payload = bytes(self._buffer[at:at + length])
+            del self._buffer[:at + length]
 
             if opcode == OPCODE_CLOSE:
                 raise ControlError("the game closed the connection")
@@ -167,14 +174,19 @@ class Control(object):
                 continue
             if opcode == OPCODE_PONG:
                 continue
+            if opcode == OPCODE_BINARY:
+                return payload
             return payload.decode("utf-8", "replace")
 
     # -- commands ---------------------------------------------------------
 
     def send(self, command):
-        """Send one command and return the reply, decoded from JSON."""
+        """Send one command and return the reply, decoded from JSON; a binary reply (after
+        "format binary", observe and mapinfo) comes back as its bytes."""
         self._send_frame(OPCODE_TEXT, command.encode("utf-8"))
         reply = self._read_frame()
+        if isinstance(reply, bytes):
+            return reply
         try:
             return json.loads(reply)
         except ValueError:

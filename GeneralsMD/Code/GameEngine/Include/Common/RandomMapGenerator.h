@@ -34,7 +34,7 @@
 	rather than desyncing partway through it. The fingerprint test in
 	test_gameengine.cpp fails until the version and the recorded CRCs agree, so
 	the bump cannot be forgotten. */
-#define RANDOM_MAP_GENERATOR_VERSION 20
+#define RANDOM_MAP_GENERATOR_VERSION 29
 
 /** How much ground the map gives everybody, before the per-player share. Players see them as
 	Tiny, Small, Medium, Large and Extra Large. */
@@ -102,6 +102,10 @@ public:
 		itself does not carry the carved ones. */
 	static void roadCells( const RandomMapSettings& settings, std::vector< std::vector<Int> >& roads, Int *mapWidth );
 
+	/** A King of the Hill map's ramp cells that are impassable or span RMG_STEEP_BYTES or more of height, out of
+		*rampCells, every cell wholly on a ramp's running surface. 0 of many is a climb with no step and no cliff. */
+	static Int kothRampFaults( const RandomMapSettings& settings, Int *rampCells );
+
 	/** How big a map of this size is for this many players. Every player brings
 		ground with them, so an eight-way game is not eight bases crammed onto a
 		duel map. */
@@ -115,6 +119,10 @@ public:
 	/** That rule on a template's playable cells and seats, for the tests. */
 	static Int cellsForTemplate( RandomMapSize size, Int numPlayers, Int cellsX, Int cellsY, Int seats );
 
+	/** A symmetric team map's size (style "sym<teams>"): the plain table for teams times perTeam players,
+		never under the ground the slices need. */
+	static Int cellsForTeams( RandomMapSize size, Int teams, Int perTeam );
+
 	/** Settings clamped the way generate() clamps them, so callers can report the truth. A template
 		drops the style, and one that is not an installed shipped map is dropped itself. */
 	static void clampSettings( RandomMapSettings& settings );
@@ -123,11 +131,17 @@ public:
 		exe rather than read from a file, because every machine rebuilds the map from its name. */
 	static Int styleNamed( const char *name );
 
-	/** A ranked Quick Match's map, from the match seed the server handed every player and the number
-		of seats: no template, so nothing hangs on which shipped maps a machine has installed, the seed
-		picking the kind of map, Medium for that many players. Every peer derives the same settings and
-		so stages the same name and bytes. */
-	static RandomMapSettings quickMatchSettings( Int matchSeed, Int numPlayers );
+	/** The Art of Defense style's lane families (RMGLayout::buildAod): how many, each one's name, the one an
+		aod map's settings came out with (-1 for any other map), and its theme in words, ground and hour. */
+	static Int aodFamilyCount( void );
+	static const char *aodFamilyName( Int family );
+	static Int aodFamilyOf( const RandomMapSettings& settings );
+	/// how many families that map gave way past from the seed's own; aodFamilyCount() when none fit and it fell back
+	static Int aodFamiliesSkipped( const RandomMapSettings& settings );
+	static AsciiString aodThemeName( Int seed );
+	/** For the tests and the variants sheet alone: build every aod map with this family first, -1 the seed's.
+		Nothing else may call it: the family is not in the map's name. */
+	static void setAodFamilyForTests( Int family );
 };
 
 /** Generate the map and its preview and keep both in memory under a path in the
@@ -139,10 +153,29 @@ extern Bool stageRandomMap( const RandomMapSettings& settings, AsciiString& mapP
 
 /** The generated map at this path made again for another number of players and staged: the same
 	seed, template or style and size, the size read back from the cells the name carries. A room
-	calls it when its seat count changes. FALSE when the path is not a generated map. */
-extern Bool restageRandomMap( const AsciiString& path, Int numPlayers, AsciiString& mapPathOut );
+	calls it when its seat count changes. FALSE when the path is not a generated map. teams, from 2 up,
+	makes a symmetric team map for that many teams instead of the name's; any other map ignores it. */
+extern Bool restageRandomMap( const AsciiString& path, Int numPlayers, AsciiString& mapPathOut, Int teams = 0 );
 
-/** The colours, ARGB, a Lane War plot's slot grid is drawn in on the lane map at this path: its
+/** A Direct Strike lane map from this seed for the starts set in seats (bit n for start n + 1: team A's
+	seats on the even bits, team B's on the odd), staged as stageRandomMap stages one. The map lays a build
+	plot for each of those starts and none for the others; a team with none gets its seat 1. */
+extern Bool stageLaneMap( Int seed, UnsignedInt seats, AsciiString& mapPathOut );
+
+/** The lane map at this path made again for other seats, the same seed. FALSE when it is not a lane map. */
+extern Bool restageLaneMap( const AsciiString& path, UnsignedInt seats, AsciiString& mapPathOut );
+
+/** The starts the lane map at this path has plots for, in stageLaneMap's bits; 0 for any other path. */
+extern UnsignedInt generatedLaneSeats( const AsciiString& path );
+
+/** Is this a plain generated map (no template, no style) of the Tiny size for the players its name carries?
+	Small Map plays on nothing else. */
+extern Bool isTinyGeneratedMapPath( const AsciiString& path );
+
+/** How many team slices the symmetric team map at this path has; 0 for any other path. */
+extern Int generatedMapTeams( const AsciiString& path );
+
+/** The colours, ARGB, a Direct Strike plot's slot grid is drawn in on the lane map at this path: its
 	lines between slots and its outline, picked per theme to read on the theme's own ground. FALSE
 	when the path is not a generated lane map. Client side only; nothing in the simulation reads it. */
 extern Bool LaneGridColours( const AsciiString& mapPath, UnsignedInt *lineARGB, UnsignedInt *edgeARGB );

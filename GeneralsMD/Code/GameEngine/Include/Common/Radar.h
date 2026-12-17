@@ -248,7 +248,8 @@ public:
 	// radar events
 	void createEvent( const Coord3D *world, RadarEventType type, Real secondsToLive = 4.0f,
 										RadarEventMark mark = RADAR_MARK_BY_TYPE );	///< create radar event at location in world
-	void createPlayerEvent( Player *player, const Coord3D *world, RadarEventType type, Real secondsToLive = 4.0f );  ///< create radar event using player colors
+	void createPlayerEvent( Player *player, const Coord3D *world, RadarEventType type, Real secondsToLive = 4.0f,
+													RadarEventMark mark = RADAR_MARK_BY_TYPE );  ///< create radar event using player colors
 
 	Bool getLastEventLoc( Coord3D *eventPos );							///< get last event loc (if any)
 	Bool cycleEventLoc( Coord3D *eventPos );								///< the spacebar: the last event, and an older one on each press soon after
@@ -296,6 +297,10 @@ public:
 	virtual void newMap( TerrainLogic *terrain );	///< reset radar for new map
 
 	virtual void draw( Int pixelX, Int pixelY, Int width, Int height ) = 0;	///< draw the radar
+
+	/** The terrain picture alone, the whole map stretched over x0,y0 to x1,y1 and turned half round when
+		* `turned`: the Direct Strike HUD's lane map, which draws its own marks on it.  FALSE without one. */
+	virtual Bool drawTerrain( Int x0, Int y0, Int x1, Int y1, Bool turned ) { return FALSE; }
 
 	/// the camera moved, turned or zoomed - whatever the radar draws from it is stale now
 	virtual void notifyViewChanged( void ) {}

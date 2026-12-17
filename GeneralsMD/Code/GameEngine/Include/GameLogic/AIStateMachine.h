@@ -271,6 +271,7 @@ public:
 	virtual StateReturnType onEnter();
 	virtual void onExit( StateExitType status );
 	virtual StateReturnType update();
+	virtual void xferIdle( Xfer *xfer, XferVersion version );	///< m_adjustDestinations, which onEnter reads before it sets it, and m_pathGoalPosition
 
 protected:
 
@@ -298,7 +299,10 @@ protected:
 	virtual void loadPostProcess();
 
 private:
-	enum { MIN_REPATH_TIME = 10 * LOGICFRAMES_PER_RETAIL_FRAME };									///< minimum # of frames must elapse before re-pathing
+	/// minimum # of frames must elapse before re-pathing.  A budget, kept in ticks at every
+	/// GAME_SPEED_PERCENT: each repath is a request on the pathfinder's queue, whose work per tick is fixed
+	/// in ticks, and in game time at 150 it would mean half again as many requests a wall second.
+	enum { MIN_REPATH_TIME = 10 * LOGICFRAMES_PER_RETAIL_FRAME };
 protected:
 	Coord3D							m_goalPosition;											///< the goal position to move to
 	PathfindLayerEnum		m_goalLayer;										///< The layer we are moving towards.
@@ -464,14 +468,15 @@ public:
 		m_isAttackingObject(attackingObject),
 		m_isInitialApproach(true),
 		m_isForceAttacking(forceAttacking)
-	{ 
-		// we're setting m_isInitialApproach to true in the constructor because we want the first pass 
+	{
+		// we're setting m_isInitialApproach to true in the constructor because we want the first pass
 		// through this state to allow a unit to attack incidental targets (if it is turreted)
 	}
 	virtual Bool isAttack() const { return TRUE; }
 	virtual StateReturnType onEnter();
 	virtual void onExit( StateExitType status );
 	virtual StateReturnType update();
+	virtual void xferIdle( Xfer *xfer, XferVersion version );	///< and m_isInitialApproach, which onExit clears and onEnter never sets
 protected:
 	virtual Bool computePath();												///< compute the path
 
@@ -483,6 +488,8 @@ protected:
 
 private:
 
+	// A budget, kept in ticks at every GAME_SPEED_PERCENT, like AIInternalMoveToState's MIN_REPATH_TIME:
+	// each recompute is a path request, and at 150 the victim moves half again as far between two of them.
 	enum { MIN_RECOMPUTE_TIME = 10 * LOGICFRAMES_PER_RETAIL_FRAME };
 
 	StateReturnType updateInternal( void );
@@ -513,14 +520,15 @@ public:
 		m_isForceAttacking(forceAttacking),
 		m_approachTimestamp(0),
 		m_stopIfInRange(false)
-	{ 
-		// we're setting m_isInitialApproach to true in the constructor because we want the first pass 
+	{
+		// we're setting m_isInitialApproach to true in the constructor because we want the first pass
 		// through this state to allow a unit to attack incidental targets (if it is turreted)
 	}
 	virtual Bool isAttack() const { return TRUE; }
 	virtual StateReturnType onEnter();
 	virtual void onExit( StateExitType status );
 	virtual StateReturnType update();
+	virtual void xferIdle( Xfer *xfer, XferVersion version );	///< and m_isInitialApproach, which onExit clears and onEnter never sets
 protected:
 	virtual Bool computePath();												///< compute the path
 
@@ -532,6 +540,7 @@ protected:
 
 private:
 
+	// A budget in ticks, as in AIAttackApproachTargetState.
 	enum { MIN_RECOMPUTE_TIME = 10 * LOGICFRAMES_PER_RETAIL_FRAME };
 
 	StateReturnType updateInternal( void );
@@ -588,7 +597,9 @@ public:
 	//virtual ~AIAttackMoveToState();
 
 	virtual Bool isAttack() const { return m_attackMoveMachine ? m_attackMoveMachine->isInAttackState() : FALSE; }
-	Bool scansThisFrame( UnsignedInt now ) const { return m_attackMoveMachine->isInIdleState() && now >= m_frameToScanOn; }
+	// the clock first: it sits in this state, the sub-machine's state is two reads further on
+	Bool scansThisFrame( UnsignedInt now ) const { return now >= m_frameToScanOn && m_attackMoveMachine->isInIdleState() && !firesOnTheMove(); }
+	Bool firesOnTheMove() const;	///< FIRES_ON_THE_MOVE and a turret holds the current weapon: drive on, the turret shoots
 	virtual StateReturnType onEnter();
 	virtual void onExit( StateExitType status );
 	virtual StateReturnType update();
@@ -1161,6 +1172,15 @@ public:
 	virtual void onExit( StateExitType status );
 };
 EMPTY_DTOR(AIEnterState)
+
+/** The attack state (and the enter state, for the states that have one) a guard state builds in its
+	* onEnter and runs inside its own update, saved whole: AIGuard, AIGuardRetaliate and AITNGuard, xfer
+	* version 2 of their inner, outer and attack-aggressor states.  A load used to build them again by
+	* calling onEnter, which entered the attack afresh: the approach asked the path queue for a path the
+	* saved game was not waiting for, and the chase leash started over.  The attack state is made with
+	* the arguments its onEnter gives it (attackingObject TRUE, forceAttacking FALSE). */
+void AIGuard_xferSubStates( Xfer *xfer, StateMachine *machine, AttackExitConditionsInterface *exitConditions,
+	Bool follow, AIAttackState *&attackState, AIEnterState **enterState );
 
 //-----------------------------------------------------------------------------------------------------------
 class AIExitState : public State

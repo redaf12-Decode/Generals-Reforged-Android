@@ -107,7 +107,8 @@
 #include "GameLogic/Module/RebuildHoleBehavior.h"
 #include "GameLogic/Module/TransportContain.h"
 #include "GameLogic/VictoryConditions.h"
-#include "GameLogic/LaneWarDirector.h"
+#include "GameLogic/DirectStrikeDirector.h"
+#include "GameLogic/ApocalypseDirector.h"
 
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/GUIUtil.h"		// the SUPERWEAPONS_ modes the lobby sends
@@ -241,6 +242,7 @@ PlayerRelationMap::~PlayerRelationMap( void )
 // ------------------------------------------------------------------------------------------------
 void PlayerRelationMap::assign( PlayerIndex index, Relationship r )
 {
+	Team::noteRelationsChanged();
 	m_map[ index ] = r;
 	if (index >= 0 && index < MAX_PLAYER_COUNT)
 	{
@@ -252,6 +254,7 @@ void PlayerRelationMap::assign( PlayerIndex index, Relationship r )
 // ------------------------------------------------------------------------------------------------
 Bool PlayerRelationMap::remove( PlayerIndex index )
 {
+	Team::noteRelationsChanged();
 	PlayerRelationMapType::iterator it = m_map.find( index );
 	if (it == m_map.end())
 		return FALSE;
@@ -264,6 +267,7 @@ Bool PlayerRelationMap::remove( PlayerIndex index )
 // ------------------------------------------------------------------------------------------------
 void PlayerRelationMap::removeAll( void )
 {
+	Team::noteRelationsChanged();
 	m_map.clear();
 	for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
 		m_present[ i ] = FALSE;
@@ -285,6 +289,8 @@ void PlayerRelationMap::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void PlayerRelationMap::xfer( Xfer *xfer )
 {
+
+	Team::noteRelationsChanged();
 
 	// version
 	XferVersion currentVersion = 1;
@@ -381,6 +387,8 @@ Player::Player( Int playerIndex )
 	m_cashBountyPercent = 0.0f;
 	m_color = 0;
 	m_currentSelection = NULL;
+	m_activeSeat = 0;
+	m_seatsGone = 0;
 	m_rankLevel = 0;
 	m_sciencePurchasePoints = 0;
 	m_side = 0;
@@ -454,12 +462,13 @@ void Player::init(const PlayerTemplate* pt)
 		m_resourceGatheringManager = NULL;
 	}
 
+	freeExtraSeats();
 	for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i) {
 		if (m_squads[i] != NULL) {
 			m_squads[i]->deleteInstance();
 			m_squads[i] = NULL;
 		}
-		m_squads[i] = newInstance(Squad);	
+		m_squads[i] = newInstance(Squad);
 	}
 
 	if (m_currentSelection != NULL) {
@@ -600,6 +609,7 @@ Player::~Player()
 	m_teamRelations->deleteInstance();
 	m_playerRelations->deleteInstance();
 
+	freeExtraSeats();
 	for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i) {
 		if (m_squads[i] != NULL) {
 			m_squads[i]->deleteInstance();
@@ -693,6 +703,7 @@ Bool Player::removePlayerRelationship(const Player *that)
 //=============================================================================
 void Player::setTeamRelationship(const Team *that, Relationship r)
 {
+	Team::noteRelationsChanged();
 	if (that != NULL)
 	{
 		// note that this creates the entry if it doesn't exist.
@@ -703,6 +714,7 @@ void Player::setTeamRelationship(const Team *that, Relationship r)
 // ------------------------------------------------------------------------
 Bool Player::removeTeamRelationship(const Team *that)
 {
+	Team::noteRelationsChanged();
 	if (!m_teamRelations->m_map.empty())
 	{
 		if (that == NULL)
@@ -818,7 +830,7 @@ void Player::update()
 		// in an opening cinematic set the player's idle props shooting at what the script needs alive.  On
 		// China's first mission they killed the bomb truck short of the area its detonation waits for, so the
 		// cinematic never ended.
-		const Bool inputHeldByMission = TheGameLogic->isInSinglePlayerGame() && TheScriptEngine->isInputHeldByScript();
+		const Bool inputHeldByMission = TheGameLogic->isMissionGame() && TheScriptEngine->isInputHeldByScript();
 		if( now % LOGICFRAMES_PER_SECOND == 0 && !inputHeldByMission )
 		{
 			if( TheGlobalData->m_clientRetaliationModeEnabled != isLogicalRetaliationModeEnabled() )
@@ -1113,6 +1125,7 @@ void Player::initFromDict(const Dict* d)
 	/// @todo Ack!  the todo in PlayerList::reset() mentioning the need for a Player::reset() really needs to get done.
 	m_playerRelations->removeAll(); // For now, it has been decided to just fix this one.  Dear god me must reset.
 	m_teamRelations->m_map.clear(); // For now, it has been decided to just fix this one.  Dear god me must reset.
+	Team::noteRelationsChanged();
 	
 	Int i;
 	for ( i = 0; i < MAX_PLAYER_COUNT; ++i ) // For now, it has been decided to just fix this one.  Dear god me must reset.
@@ -1137,6 +1150,7 @@ void Player::initFromDict(const Dict* d)
 	if (exists)
 		m_money.deposit(m);
 
+	freeExtraSeats();
 	for ( i = 0; i < NUM_HOTKEY_SQUADS; ++i ) {
 		if (m_squads[i] != NULL)
 		{
@@ -1908,7 +1922,17 @@ void Player::onStructureConstructionComplete( Object *builder, Object *structure
     }
   }
   
-	if (structure->hasSpecialPower(SPECIAL_SCUD_STORM))
+	// Turkiye's Kargu base, once announced as a Scud Storm, whose enum its swarm rode
+	if( structure->hasSpecialPower( SPECIAL_TURKIYE_KARGU_SWARM ) )
+	{
+		if ( localPlayer == structure->getControllingPlayer() )
+			TheEva->setShouldPlay(EVA_SuperweaponDetected_Own_KarguSwarm);
+		else if ( localPlayer->getRelationship(structure->getTeam()) != ENEMIES )
+			TheEva->setShouldPlay(EVA_SuperweaponDetected_Ally_KarguSwarm);
+		else
+			TheEva->setShouldPlay(EVA_SuperweaponDetected_Enemy_KarguSwarm);
+	}
+	else if (structure->hasSpecialPower(SPECIAL_SCUD_STORM))
   {
     if ( localPlayer == structure->getControllingPlayer() )
     {
@@ -2402,7 +2426,7 @@ void Player::killPlayer(void)
 			team->killTeam();
 		}
 	}
-	if (TheGameLogic->isInSinglePlayerGame()) {
+	if (TheGameLogic->isMissionGame()) {
 		if (getPlayerType()==PLAYER_COMPUTER) {
 			// This is an AI player in a solo mission - leave him alive so he can be used later. jba.
 			m_isPlayerDead = FALSE; // this is so we can later spawn useful units for us.
@@ -2485,7 +2509,8 @@ void Player::transferAssetsFromThat(Player *that)
 	std::list<Object *> objsToTransfer;
 
 	// let's not transfer beacons
-	const ThingTemplate *beaconTemplate = TheThingFactory->findTemplate( that->getPlayerTemplate()->getBeaconTemplate() );
+	const PlayerTemplate *thatTemplate = that->getPlayerTemplate();
+	const ThingTemplate *beaconTemplate = thatTemplate ? TheThingFactory->findTemplate( thatTemplate->getBeaconTemplate() ) : NULL;
 
 	// transfer all his units.
 	for (PlayerTeamList::iterator it = that->m_playerTeamPrototypes.begin(); 
@@ -2872,8 +2897,10 @@ Bool Player::addSkillPointsForKill(const Object* killer, const Object* victim)
 		return false;
 	
 	Int victimLevel = victim->getVeterancyLevel();
-	Int skillValue = victim->getTemplate()->getSkillPointValue(victimLevel);
-	
+	// an Apocalypse zombie is worth its threat points, one constant for the whole roster
+	Int skillValue = TheApocalypseDirector->isZombie(victim) ? TheApocalypseDirector->skillPointsOf(victim)
+		: victim->getTemplate()->getSkillPointValue(victimLevel);
+
 	return addSkillPoints(skillValue);
 }
 
@@ -2981,8 +3008,8 @@ void Player::addSciencePurchasePoints(Int delta)
 //=============================================================================
 Bool Player::attemptToPurchaseScience(ScienceType science)
 {
-	// Lane War has no general's powers: every science purchase is refused, quietly, the AI's included
-	if (TheLaneWarDirector->isActive())
+	// Direct Strike has no general's powers: every science purchase is refused, quietly, the AI's included
+	if (TheDirectStrikeDirector->isActive())
 		return false;
 
 	if (!isCapableOfPurchasingScience(science))
@@ -3049,7 +3076,7 @@ void Player::logAIPersonaSummary(void)
 
 Bool Player::isCapableOfPurchasingScience(ScienceType science) const
 {
-	if (science == SCIENCE_INVALID || TheLaneWarDirector->isActive())
+	if (science == SCIENCE_INVALID || TheDirectStrikeDirector->isActive())
 	{
 		return false;
 	}
@@ -3368,6 +3395,15 @@ Int UnitLimitPerPlayer( Int nonObserverPlayers )
   return nonObserverPlayers > 1 ? UNIT_LIMIT_TOTAL / nonObserverPlayers : UNIT_LIMIT_TOTAL;
 }
 
+Int UnitLimitCapForSetting( Int setting, Int nonObserverPlayers )
+{
+  if ( setting <= UNIT_LIMIT_OFF )
+    return 0;
+  if ( setting == UNIT_LIMIT_AUTO )
+    return UnitLimitPerPlayer( nonObserverPlayers );
+  return setting;
+}
+
 //=============================================================================
 /* Pro Rules.  A general's copy of a unit is the faction's name with a prefix (SupW_, AirF_,
    Lazr_, Demo_), so a rule names the ending every copy shares.  The Air Force General's Alpha
@@ -3577,9 +3613,13 @@ Bool UnitCapRefuses( Int unitsTowardCap, Int unitsItAdds, UnsignedInt unitCap )
 }
 
 //=============================================================================
-Bool SuperweaponDefenseCapRefuses( Int finishedDefenses, Int superweapons, Int defensesPerSuperweapon )
+Bool SuperweaponDefenseCapRefuses( Int finishedDefenses, Int superweapons, Real defensesPerSuperweapon )
 {
-  return defensesPerSuperweapon > 0 && superweapons >= finishedDefenses / defensesPerSuperweapon;
+  // the first comes free and every one after it asks the ration again (the AI roadmap's 1 + defences / ration):
+  // asked for four finished guns first, the superweapon waited on the defence clock however rich the seat was.
+  // A ration past Hard is a fraction of a gun (SUPERWEAPON_MOST_DEFENSES); whole rations divide as before
+  return defensesPerSuperweapon > 0.0f &&
+    superweapons >= 1 + (Int)floor( INT_TO_REAL( finishedDefenses ) / defensesPerSuperweapon );
 }
 
 Bool DefenseCountsForSuperweapons( Int buildCost )
@@ -3621,23 +3661,31 @@ static void countSuperweaponDefenses( Object *obj, void *userData )
     return;
 
   SuperweaponDefenseCount *count = (SuperweaponDefenseCount *)userData;
-  if ( IsSuperweaponInMatch( obj->getTemplate() ) )
+  if ( ObjectHoldsSuperweapon( obj ) )
     count->superweapons++;
   else if ( obj->isKindOf( KINDOF_FS_BASE_DEFENSE ) && !obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION )
     && DefenseCountsForSuperweapons( obj->getTemplate()->friend_getBuildCost() ) )
     count->defenses++;
-  else if ( obj->isKindOf( KINDOF_REBUILD_HOLE ) )
+}
+
+Bool SuperweaponCountsStanding( Bool superweaponInMatch, Bool rebuildHole, Bool rebuildsSuperweapon, Bool rebuildStanding )
+{
+  return superweaponInMatch || ( rebuildHole && RebuildHoleHoldsSuperweapon( rebuildsSuperweapon, rebuildStanding ) );
+}
+
+Bool ObjectHoldsSuperweapon( Object *obj )
+{
+  if ( obj->isKindOf( KINDOF_REBUILD_HOLE ) )
   {
     RebuildHoleBehaviorInterface *hole = RebuildHoleBehavior::getRebuildHoleBehaviorInterfaceFromObject( obj );
     if ( hole == NULL )
-      return;
-
+      return FALSE;
     const ThingTemplate *rebuild = hole->getRebuildTemplate();
     const Object *standing = TheGameLogic->findObjectByID( hole->getReconstructedBuildingID() );
-    if ( RebuildHoleHoldsSuperweapon( rebuild && rebuild->isKindOf( KINDOF_FS_SUPERWEAPON ),
-                                      standing && !standing->isEffectivelyDead() ) )
-      count->superweapons++;
+    return SuperweaponCountsStanding( FALSE, TRUE, rebuild && rebuild->isKindOf( KINDOF_FS_SUPERWEAPON ),
+                                      standing && !standing->isEffectivelyDead() );
   }
+  return SuperweaponCountsStanding( IsSuperweaponInMatch( obj->getTemplate() ), FALSE, FALSE, FALSE );
 }
 
 /* What the superweapon ration stands on, each time a computer player finishes a gun or a
@@ -3680,11 +3728,11 @@ Int IncomeBonusTarget( Int ownStrength, Int strongestEnemyStrength, Int maxBonus
   return bonus < maxBonus ? bonus : maxBonus;
 }
 
-void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count, Int self, Int *ownAverage, Int *strongestEnemyAverage )
+void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count, Int self, Int *ownWorth, Int *strongestEnemyWorth )
 {
   PlayerMaskType grouped = 0;
-  *ownAverage = 0;
-  *strongestEnemyAverage = 0;
+  *ownWorth = 0;
+  *strongestEnemyWorth = 0;
   for( Int lead = 0; lead < count; ++lead )
   {
     if( grouped & playerIndexToMask( lead ) )
@@ -3692,7 +3740,6 @@ void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count
     // the leader's own side when it is this player or one of its allies, else the next enemy side
     const Bool ours = lead == self || ( allies[ self ] & playerIndexToMask( lead ) ) != 0;
     Int64 sum = 0;
-    Int size = 0;
     for( Int i = lead; i < count; ++i )
     {
       if( grouped & playerIndexToMask( i ) )
@@ -3703,13 +3750,14 @@ void IncomeSideWorths( const Int *worth, const PlayerMaskType *allies, Int count
         continue;
       grouped |= playerIndexToMask( i );
       sum += worth[ i ];
-      ++size;
     }
-    const Int average = (Int)( sum / size );
+    // the side's whole worth: two against one is two players' worth against one, so a computer
+    // beside a weak partner is not behind a lone enemy it outnumbers, and the lone one is
+    const Int total = sum < 0x7FFFFFFF ? (Int)sum : 0x7FFFFFFF;
     if( ours )
-      *ownAverage = average;
-    else if( average > *strongestEnemyAverage )
-      *strongestEnemyAverage = average;
+      *ownWorth = total;
+    else if( total > *strongestEnemyWorth )
+      *strongestEnemyWorth = total;
   }
 }
 
@@ -3723,9 +3771,16 @@ Int IncomeBonusStep( Int bonus, Int target, Int maxBonus )
   return target;
 }
 
+Int SkirmishAIIncomePercent( Bool extremeAI, Int ratedPercent, Int bonus )
+{
+  return extremeAI ? ratedPercent + bonus : 100;
+}
+
 Int Player::incomePercent( void )
 {
-  return isSkirmishAIPlayer() ? m_ai->ratedProfile()->m_incomePercent + m_ai->getIncomeBonus() : 100;
+  if ( !isSkirmishAIPlayer() )
+    return 100;
+  return SkirmishAIIncomePercent( TheGameLogic->isExtremeAI(), m_ai->ratedProfile()->m_incomePercent, m_ai->getIncomeBonus() );
 }
 
 UnsignedInt Player::earnMoney( UnsignedInt amount )
@@ -3794,9 +3849,26 @@ Int Player::countUnitsTowardCap( void ) const
   return count;
 }
 
-/** The most base defences a Tech computer's first superweapon waits for, Easy, Medium and Hard, read at the
-	* seat's rating; extern for aiRatingTables. */
-extern const AIRungInt TECH_FIRST_DEFENSES = { { 8, 6, 4 }, AIKNOB_OPEN };
+/** The most base defences a computer's superweapon waits for, the first and every one after it, Easy, Medium
+	* and Hard, read at the seat's rating; extern for aiRatingTables.  It only ever loosens the rung's ration
+	* (m_superweaponDefenses, 4): up to Hard it reads 4 or more and changes nothing, past Hard it falls, 3.16 at
+	* Brutal, 2.61 at Vicious, 1.94 at Savage and 1.54 at Insane, so a higher rating puts its superweapons up on
+	* fewer guns.  It was whole guns, { 8, 6, 4 }: 3 at Brutal and Vicious, 2 at Savage and Insane.  On Twilight
+	* Flame the spares then waited on the guns at every rating, so Brutal stood as many as Hard and Vicious as
+	* Brutal (2026-12-06, four seats of one rating, seeds 100-103). */
+extern const AIRungReal SUPERWEAPON_MOST_DEFENSES = { { 12.0f, 8.0f, 4.0f }, AIKNOB_OPEN };
+
+/** The guns each superweapon asks of this computer: the rung's ration, held to SUPERWEAPON_MOST_DEFENSES at
+	* its rating and never under one, since the curve falls towards 0 far past any ladder.  0 still asks none. */
+Real SuperweaponDefensesAtRating( Int ration, Real rating )
+{
+  if ( ration <= 0 )
+    return INT_TO_REAL( ration );
+  Real most = aiRatingLerp( rating, SUPERWEAPON_MOST_DEFENSES );
+  if ( most < 1.0f )
+    most = 1.0f;
+  return INT_TO_REAL( ration ) < most ? INT_TO_REAL( ration ) : most;
+}
 
 //=============================================================================
 Bool Player::canBuildMoreOfType( const ThingTemplate *whatToBuild, Int unitsPerOrder ) const
@@ -3839,18 +3911,15 @@ Bool Player::canBuildMoreOfType( const ThingTemplate *whatToBuild, Int unitsPerO
 
   // the defence allowance binds computer players on the fork's AI in skirmish and network matches and
   // their replays; humans, a campaign or Generals Challenge mission and a player's own map keep EA's rules
-  if ( whatToBuild->isKindOf( KINDOF_FS_SUPERWEAPON ) && TheGameLogic && !TheGameLogic->isInSinglePlayerGame()
+  if ( whatToBuild->isKindOf( KINDOF_FS_SUPERWEAPON ) && TheGameLogic && !TheGameLogic->isMissionGame()
     && SuperweaponNeedsDefenses( whatToBuild->getName(), proRules, (Int)TheGameLogic->getSuperweaponRestriction(),
                                  aiRunsOwnAI() ) )
   {
     SuperweaponDefenseCount count = { 0, 0 };
     iterateObjects( countSuperweaponDefenses, &count );
-    // a Tech computer's first superweapon is its plan, and a GLA Air one's SCUD Storm, and waits for
-    // at most this many guns, whatever the rung's own ration asks (TECH_FIRST_DEFENSES)
-    const Bool techFirst = count.superweapons == 0 && m_ai->superweaponIsPlan() &&
-      count.defenses >= aiRatingLerp( m_ai->getAIRating(), TECH_FIRST_DEFENSES );
-    if ( !techFirst && SuperweaponDefenseCapRefuses( count.defenses, count.superweapons,
-                                                     m_ai->getSkillProfile()->m_superweaponDefenses ) )
+    // the rung's ration, which a rating past Hard lowers (SUPERWEAPON_MOST_DEFENSES)
+    const Real ration = SuperweaponDefensesAtRating( m_ai->getSkillProfile()->m_superweaponDefenses, m_ai->getAIRating() );
+    if ( SuperweaponDefenseCapRefuses( count.defenses, count.superweapons, ration ) )
       return false;
   }
 
@@ -4368,10 +4437,24 @@ UnsignedInt Player::getOrStartSpecialPowerReadyFrame( const SpecialPowerTemplate
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool Player::peekSpecialPowerReadyFrame( const SpecialPowerTemplate *temp, UnsignedInt *frame ) const
+{
+	for( SpecialPowerReadyTimerList::const_iterator it = m_specialPowerReadyTimerList.begin(); it != m_specialPowerReadyTimerList.end(); ++it )
+	{
+		if( it->m_templateID == temp->getID() )
+		{
+			*frame = it->m_readyFrame;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 void Player::friend_applyDifficultyBonusesForObject(Object* obj, Bool apply) const
 {
-	if (TheGameLogic->isInSinglePlayerGame())
+	if (TheGameLogic->isMissionGame())
 	{
 		Real healthFactor = TheGlobalData->m_soloPlayerHealthBonusForDifficulty[getPlayerType()][getPlayerDifficulty()];
 		if (healthFactor != 1.0f)
@@ -4685,7 +4768,8 @@ void Player::processCreateTeamGameMessage(Int hotkeyNum, GameMessage *msg) {
 		return;
 	}
 
-	m_squads[hotkeyNum]->clearSquad();
+	Squad *squad = seatSquad(m_activeSeat, hotkeyNum);
+	squad->clearSquad();
 
 	Int numArgs = msg->getArgumentCount();
 	for (Int i = 0; i < numArgs; ++i) {
@@ -4694,8 +4778,48 @@ void Player::processCreateTeamGameMessage(Int hotkeyNum, GameMessage *msg) {
 		if (obj != NULL) {
 			// first, remove it from any other hotkey squads it is in.
 			removeObjectFromHotkeySquad(obj);
-			m_squads[hotkeyNum]->addObject(obj);
+			squad->addObject(obj);
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void Player::freeExtraSeats()
+{
+	for (size_t s = 0; s < m_extraSeats.size(); ++s)
+	{
+		for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i)
+			if (m_extraSeats[s].squads[i] != NULL)
+				m_extraSeats[s].squads[i]->deleteInstance();
+		if (m_extraSeats[s].selection != NULL)
+			m_extraSeats[s].selection->deleteInstance();
+	}
+	m_extraSeats.clear();
+	m_activeSeat = 0;
+	m_seatsGone = 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Player::markSeatGone( Int seat )
+{
+	if (seat >= 0 && seat < getSeatCount() && seat < 32)
+		m_seatsGone |= 1u << seat;
+	const Int seats = min( getSeatCount(), 32 );
+	const UnsignedInt all = seats >= 32 ? 0xFFFFFFFFu : ((1u << seats) - 1);
+	return (m_seatsGone & all) == all;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Player::setSeatCount( Int count )
+{
+	freeExtraSeats();
+	for (Int s = 1; s < count; ++s)
+	{
+		SeatSquads seat;
+		for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i)
+			seat.squads[i] = newInstance(Squad);
+		seat.selection = newInstance(Squad);
+		m_extraSeats.push_back(seat);
 	}
 }
 
@@ -4708,18 +4832,19 @@ void Player::processSelectTeamGameMessage(Int hotkeyNum, GameMessage *msg) {
 		return;
 	}
 
-	if (m_squads[hotkeyNum] == NULL) {
+	if (seatSquad(m_activeSeat, hotkeyNum) == NULL) {
 		return;
 	}
 
-	m_currentSelection->clearSquad();
+	Squad *selection = seatSelection(m_activeSeat);
+	selection->clearSquad();
 
-	VecObjectPtr objectList = m_squads[hotkeyNum]->getLiveObjects();
+	VecObjectPtr objectList = seatSquad(m_activeSeat, hotkeyNum)->getLiveObjects();
 	Int numObjs = objectList.size();
-	
-	for (Int i = 0; i < numObjs; ++i) 
+
+	for (Int i = 0; i < numObjs; ++i)
 	{
-		m_currentSelection->addObject(objectList[i]);
+		selection->addObject(objectList[i]);
 	}
 
 	if( numObjs > 0 )
@@ -4738,19 +4863,20 @@ void Player::processAddTeamGameMessage(Int hotkeyNum, GameMessage *msg) {
 		return;
 	}
 
-	if (m_squads[hotkeyNum] == NULL) {
+	if (seatSquad(m_activeSeat, hotkeyNum) == NULL) {
 		return;
 	}
 
-	if (m_currentSelection == NULL) {
-		m_currentSelection = newInstance( Squad );
+	Squad *&selection = seatSelection(m_activeSeat);
+	if (selection == NULL) {
+		selection = newInstance( Squad );
 	}
 
-	VecObjectPtr objectList = m_squads[hotkeyNum]->getLiveObjects();
+	VecObjectPtr objectList = seatSquad(m_activeSeat, hotkeyNum)->getLiveObjects();
 	Int numObjs = objectList.size();
 
 	for (Int i = 0; i < numObjs; ++i) {
-		m_currentSelection->addObject(objectList[i]);
+		selection->addObject(objectList[i]);
 	}
 }
 
@@ -4758,8 +4884,9 @@ void Player::processAddTeamGameMessage(Int hotkeyNum, GameMessage *msg) {
 /** Select a hotkey team based on this GameMessage */
 //-------------------------------------------------------------------------------------------------
 void Player::getCurrentSelectionAsAIGroup(AIGroup *group) {
-	if (m_currentSelection != NULL) {
-		m_currentSelection->aiGroupFromSquad(group);
+	Squad *selection = seatSelection(m_activeSeat);
+	if (selection != NULL) {
+		selection->aiGroupFromSquad(group);
 	}
 }
 
@@ -4767,24 +4894,25 @@ void Player::getCurrentSelectionAsAIGroup(AIGroup *group) {
 /** Select a hotkey team based on this GameMessage */
 //-------------------------------------------------------------------------------------------------
 void Player::setCurrentlySelectedAIGroup(AIGroup *group) {
-	if (m_currentSelection == NULL) {
-		m_currentSelection = newInstance( Squad );
+	Squad *&selection = seatSelection(m_activeSeat);
+	if (selection == NULL) {
+		selection = newInstance( Squad );
 	}
 
-	m_currentSelection->clearSquad();
+	selection->clearSquad();
 
 	if (group != NULL) {
-		m_currentSelection->squadFromAIGroup(group, true);
+		selection->squadFromAIGroup(group, true);
 	}
 }
 
 //-------------------------------------------------------------------------------------------------
 /** Select a hotkey team based on this GameMessage */
 //-------------------------------------------------------------------------------------------------
-Squad *Player::getHotkeySquad(Int squadNumber) 
+Squad *Player::getHotkeySquad(Int squadNumber, Int seat)
 {
 	if ((squadNumber >= 0) && (squadNumber < NUM_HOTKEY_SQUADS)) {
-		return m_squads[squadNumber];
+		return seatSquad(seat, squadNumber);
 	}
 	return NULL;
 }
@@ -4792,10 +4920,10 @@ Squad *Player::getHotkeySquad(Int squadNumber)
 //-------------------------------------------------------------------------------------------------
 /** return the hotkey squad that a unit is in, or NO_HOTKEY_SQUAD if it isn't in one */
 //-------------------------------------------------------------------------------------------------
-Int Player::getSquadNumberForObject(const Object *objToFind) const
+Int Player::getSquadNumberForObject(const Object *objToFind, Int seat) const
 {
 	for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i) {
-		if (m_squads[i]->isOnSquad(objToFind)) {
+		if (seatSquad(seat, i)->isOnSquad(objToFind)) {
 			return i;
 		}
 	}
@@ -4810,11 +4938,12 @@ Int Player::getSquadNumberForObject(const Object *objToFind) const
 void Player::removeObjectFromHotkeySquad(Object *objToRemove)
 {
 	for (Int i = 0; i < NUM_HOTKEY_SQUADS; ++i) {
-		if (!m_squads[i]) {
+		Squad *squad = seatSquad(m_activeSeat, i);
+		if (!squad) {
 			continue;
 		}
 
-		m_squads[i]->removeObject(objToRemove);
+		squad->removeObject(objToRemove);
 	}
 }
 
@@ -4828,13 +4957,26 @@ void Player::removeObjectFromHotkeySquad(Object *objToRemove)
 static const Real REINFORCEMENT_RETARGET_DISTANCE = 5.0f * PATHFIND_CELL_SIZE_F;
 
 //-------------------------------------------------------------------------------------------------
-Bool Player::getHotkeySquadCentroid( Int squad, Coord3D *centroid )
+/** Where a squad member counts from.  One on a tunnel trip is sitting at a mouth, and the next
+	* reinforcement would be sent to the entrance by the base instead of to the squad. */
+static const Coord3D *hotkeyMemberPlace( const Object *obj )
 {
-	if( !isValidHotkeySquadIndex( squad ) || m_squads[ squad ] == NULL || centroid == NULL )
+	const AIUpdateInterface *ai = obj->getAI();
+	if( ai != NULL && ai->hasTunnelTrip() )
+		return ai->getTunnelTripGoal();
+	return obj->getPosition();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Player::getHotkeySquadCentroid( Int squadTag, Coord3D *centroid )
+{
+	Squad *group = taggedSquad( squadTag );
+	if( group == NULL || centroid == NULL )
 		return FALSE;
 
-	// reinforcements still on the road are left out, or the centre drifts back toward the factory
-	const VecObjectPtr &members = m_squads[ squad ]->getLiveObjects();
+	// reinforcements still on the road are left out, or the centre drifts back toward the factory.
+	// a member underground counts from where its trip ends, not the mouth it is waiting in.
+	const VecObjectPtr &members = group->getLiveObjects();
 	Coord3D sum;
 	sum.zero();
 	Int count = 0;
@@ -4842,11 +4984,32 @@ Bool Player::getHotkeySquadCentroid( Int squad, Coord3D *centroid )
 	{
 		if( (*it)->getReinforcementSquad() >= 0 )
 			continue;
-		const Coord3D *pos = (*it)->getPosition();
+		const Coord3D *pos = hotkeyMemberPlace( *it );
 		sum.x += pos->x;
 		sum.y += pos->y;
 		sum.z += pos->z;
 		++count;
+	}
+
+	// every standing member is still a reinforcement.  there is nobody else to walk to, so the
+	// centre is where those reinforcements are already going.  without it the next unit out is
+	// never added to the squad.
+	if( count == 0 )
+	{
+		for( VecObjectPtr::const_iterator it = members.begin(); it != members.end(); ++it )
+		{
+			if( (*it)->getReinforcementSquad() < 0 )
+				continue;
+			const AIUpdateInterface *ai = (*it)->getAI();
+			const Coord3D *pos = ( ai != NULL && ai->hasTunnelTrip() ) ? ai->getTunnelTripGoal()
+				: (*it)->getReinforcementDestination();
+			if( pos == NULL )
+				continue;
+			sum.x += pos->x;
+			sum.y += pos->y;
+			sum.z += pos->z;
+			++count;
+		}
 	}
 	if( count == 0 )
 		return FALSE;
@@ -4968,7 +5131,7 @@ void Player::sendReinforcementToSquad( Object *unit, Int squad )
 		return;
 
 	removeObjectFromHotkeySquad( unit );
-	m_squads[ squad ]->addObject( unit );
+	taggedSquad( squad )->addObject( unit );
 	orderReinforcement( unit, squad, centre, FALSE );
 }
 
@@ -4976,13 +5139,14 @@ void Player::sendReinforcementToSquad( Object *unit, Int squad )
 void Player::onReinforcementIdle( Object *unit )
 {
 	const Int squad = unit->getReinforcementSquad();
-	if( !isValidHotkeySquadIndex( squad ) )
+	Squad *group = taggedSquad( squad );
+	if( squad < 0 )
 		return;
 
 	// once only: the second idle is the end of the walk, however far the squad has gone since
 	Coord3D centre;
 	const Coord3D sentTo = *unit->getReinforcementDestination();
-	if( unit->isReinforcementRetargeted() || m_squads[ squad ] == NULL || !m_squads[ squad ]->isOnSquad( unit )
+	if( unit->isReinforcementRetargeted() || group == NULL || !group->isOnSquad( unit )
 			|| !getHotkeySquadCentroid( squad, &centre ) )
 	{
 		unit->setReinforcement( -1, NULL, FALSE );
@@ -4995,6 +5159,40 @@ void Player::onReinforcementIdle( Object *unit )
 		orderReinforcement( unit, squad, centre, TRUE );
 	else
 		unit->setReinforcement( -1, NULL, FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A reinforcement on a tunnel trip, before it picks a mouth and again before the last walk.
+	* The squad's centre is the same one sendReinforcementToSquad used.  One retarget, so the idle
+	* pass later only clears the tag.  A computer order, which leaves the tag set. */
+void Player::refreshReinforcementTunnel( Object *unit )
+{
+	if( unit == NULL )
+		return;
+
+	const Int squad = unit->getReinforcementSquad();
+	Squad *group = taggedSquad( squad );
+	if( group == NULL || unit->isReinforcementRetargeted() )
+		return;
+
+	AIUpdateInterface *ai = unit->getAI();
+	if( ai == NULL || !ai->hasTunnelTrip() )
+		return;
+	if( !group->isOnSquad( unit ) )
+		return;
+
+	const Coord3D *sentTo = unit->getReinforcementDestination();
+	Coord3D centre;
+	if( sentTo == NULL || !getHotkeySquadCentroid( squad, &centre ) )
+		return;
+
+	const Real dx = centre.x - sentTo->x;
+	const Real dy = centre.y - sentTo->y;
+	if( dx * dx + dy * dy <= REINFORCEMENT_RETARGET_DISTANCE * REINFORCEMENT_RETARGET_DISTANCE )
+		return;
+
+	ai->redirectTunnelTrip( &centre, ai->getTunnelTripEnd(), CMD_FROM_AI );
+	unit->setReinforcement( squad, &centre, TRUE );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5017,14 +5215,15 @@ static void countQueuedForSquad( Object *obj, void *userData )
 
 Int Player::countGroupReinforcements( Int squad ) const
 {
-	if( !isValidHotkeySquadIndex( squad ) || m_squads[ squad ] == NULL )
+	Squad *group = taggedSquad( squad );
+	if( group == NULL )
 		return 0;
 
 	// walking: they joined the squad on the way out, so its own list holds them
 	GroupReinforcementCount c;
 	c.squad = squad;
 	c.count = 0;
-	const VecObjectID &ids = m_squads[ squad ]->getObjectIDs();
+	const VecObjectID &ids = group->getObjectIDs();
 	for( VecObjectID::const_iterator it = ids.begin(); it != ids.end(); ++it )
 	{
 		const Object *obj = TheGameLogic->findObjectByID( *it );
@@ -5045,14 +5244,15 @@ void Player::addAIGroupToCurrentSelection(AIGroup *group) {
 		return;
 	}
 
-	if (m_currentSelection == NULL) {
-		m_currentSelection = newInstance( Squad );
+	Squad *&selection = seatSelection(m_activeSeat);
+	if (selection == NULL) {
+		selection = newInstance( Squad );
 	}
-	
+
 	VecObjectID objectIDVec = group->getAllIDs();
 	Int numObjs = objectIDVec.size();
 	for (Int i = 0; i < numObjs; ++i) {
-		m_currentSelection->addObjectID(objectIDVec[i]);
+		selection->addObjectID(objectIDVec[i]);
 	}
 }
 
@@ -5298,7 +5498,7 @@ void Player::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 13;
+	const XferVersion currentVersion = 14;	// 14 a co-op mission's extra seats
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -5885,6 +6085,29 @@ void Player::xfer( Xfer *xfer )
 	// none and keeps the init value until that message.
 	if( version >= 13 )
 		xfer->xferBool( &m_logicalRetaliationModeEnabled );
+
+	// a co-op mission's other seats, each with its ten squads and its selection (COOP-MISSIONS.md); a
+	// replay rewinds through these checkpoints.  Every other Player writes a count of 0.
+	if( version >= 14 )
+	{
+		Int extraSeats = (Int)m_extraSeats.size();
+		xfer->xferInt( &extraSeats );
+		if( xfer->getXferMode() == XFER_LOAD )
+		{
+			if( extraSeats < 0 || extraSeats >= MAX_PLAYER_COUNT )
+				throw XFER_INVALID_VERSION;
+			setSeatCount( extraSeats + 1 );
+		}
+		xfer->xferUnsignedInt( &m_seatsGone );
+		for( Int s = 0; s < extraSeats; ++s )
+		{
+			for( Int i = 0; i < NUM_HOTKEY_SQUADS; ++i )
+				xfer->xferSnapshot( m_extraSeats[ s ].squads[ i ] );
+			xfer->xferSnapshot( m_extraSeats[ s ].selection );
+		}
+	}
+	else if( xfer->getXferMode() == XFER_LOAD )
+		setSeatCount( 1 );
 
 }  // end xfer
 

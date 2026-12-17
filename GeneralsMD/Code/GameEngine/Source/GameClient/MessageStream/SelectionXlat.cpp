@@ -56,6 +56,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/Keyboard.h"
+#include "GameClient/DirectStrikeHud.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/SelectionInfo.h"
 #include "GameClient/SelectionPriority.h"
@@ -467,8 +468,9 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 				delta.x = abs(pixel.x - m_selectFeedbackAnchor.x);
 				delta.y = abs(pixel.y - m_selectFeedbackAnchor.y);
 
-				// if mouse has moved while left button is down, begin drag selection
-				if (delta.x > TheMouse->m_dragTolerance || delta.y > TheMouse->m_dragTolerance)
+				// if mouse has moved while left button is down, begin drag selection.  Never in Direct Strike:
+				// the board is played by clicks and the HUD's own drags, so the release stays a plain click
+				if ((delta.x > TheMouse->m_dragTolerance || delta.y > TheMouse->m_dragTolerance) && !DirectStrikeHud_isShowing())
 				{
 					if (m_dragSelecting == false)
 					{
@@ -1279,6 +1281,8 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 					TheInGameUI->setGUICommand( NULL );
 					disp = DESTROY_MESSAGE;
 					TheInGameUI->setScrolling( FALSE );
+					if( TheLookAtTranslator )
+						TheLookAtTranslator->takeRightRelease();		// LookAtXlat never sees the eaten release
 				}
 				else if( TheGlobalData->leftButtonOrders() || TheInGameUI->getPendingPlaceSourceObjectID() != INVALID_ID )
 				{
@@ -1318,6 +1322,14 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 			}
 			// The right button used to deselect here in the classic mouse mode.  It does not any
 			// more: it is the order button, and an order that hits nothing is simply no order.
+			// With the Alternate Mouse Setup off the left button orders, so the right one is the
+			// cancel again and deselects, as Classic's does; an armed key or Ctrl's force fire only
+			// goes down (CommandXlat), keeping the group.
+			else if( TheGlobalData->leftButtonOrders() && !TheInGameUI->isOrderKeyArmed()
+							 && !TheInGameUI->isInForceAttackMode() )
+			{
+				deselectAll();
+			}
 
 			break;
 		}
@@ -1407,7 +1419,7 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 					Player *player = ThePlayerList->getLocalPlayer();
 					if (player)
 					{
-						Squad *selectedSquad = player->getHotkeySquad(group);
+						Squad *selectedSquad = player->getHotkeySquad(group, ThePlayerList->getLocalSeat());
 						if (selectedSquad != NULL)
 						{
 							VecObjectPtr objlist = selectedSquad->getLiveObjects();
@@ -1466,7 +1478,7 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 				else
 				{
 					// every member, not just the selectable ones: a unit riding in a transport stays in the squad
-					const VecObjectPtr &objlist = ThePlayerList->getLocalPlayer()->getHotkeySquad( group )->getAllObjects();
+					const VecObjectPtr &objlist = ThePlayerList->getLocalPlayer()->getHotkeySquad( group, ThePlayerList->getLocalSeat() )->getAllObjects();
 					for ( size_t i = 0; i < objlist.size(); ++i )
 						members.push_back( objlist[ i ]->getID() );
 				}
@@ -1523,7 +1535,7 @@ GameMessageDisposition SelectionTranslator::translateGameMessage(const GameMessa
 				Player *player = ThePlayerList->getLocalPlayer();
 				if (player) 
 				{
-					Squad *selectedSquad = player->getHotkeySquad(group);
+					Squad *selectedSquad = player->getHotkeySquad(group, ThePlayerList->getLocalSeat());
 					if (selectedSquad != NULL) 
 					{
 						VecObjectPtr objlist = selectedSquad->getLiveObjects();
@@ -1682,7 +1694,7 @@ void SelectionTranslator::selectHotkeySquad( Player *player, Int group, Bool own
 	}
 	else
 	{
-		Squad *selectedSquad = player->getHotkeySquad( group );
+		Squad *selectedSquad = player->getHotkeySquad( group, ThePlayerList->getLocalSeat() );
 		if( selectedSquad == NULL )
 			return;
 		objlist = selectedSquad->getLiveObjects();

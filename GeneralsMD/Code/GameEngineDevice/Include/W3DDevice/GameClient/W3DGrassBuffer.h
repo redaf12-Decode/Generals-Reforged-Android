@@ -87,6 +87,9 @@ public:
 	/// Draw what is near the view's focus.  contentVersion is the terrain's: a change rebakes the chunks.
 	/// world is the terrain's transform, set only when something is drawn.
 	void drawGrass(CameraClass *camera, Int contentVersion, const Matrix3D &world);
+	/// The light moved without the terrain's content version (the day and night cycle's steps on a
+	/// ground lit per pixel): every chunk bakes the light into its vertices, so all rebake.
+	void lightingChanged(void) { dirtyAll(); }
 	/// Into the sun's map, from renderTreeShadowCasters with the sun's camera applied: every upright
 	/// piece of the chunks the screen drew last, as it drew them (same sway, same thinning, the atlas's
 	/// alpha cut), the flat cards left out.  Builds nothing.  Returns the pieces cast.
@@ -97,11 +100,12 @@ public:
 private:
 	enum {
 		CHUNK_CELLS = 16,
-		MAX_SLOTS = 96,							///< the far ring's tree chunks need room beside the near ones; buffers are made as used
+		MAX_SLOTS = 128,						///< the far ring's tree chunks need room beside the near ones (96 left the farthest out); buffers are made as used
 		MAX_CHUNK_VERTICES = 16384,	///< a chunk stops taking pieces here; a full grass chunk is 6144
 		MAX_CHUNK_INDICES = 32768,
 		BUFFER_STEP = 2048,					///< a slot's buffers grow in these
-		BUILDS_PER_FRAME = 2,
+		BUILDS_PER_FRAME = 2,				///< bakes a frame, dirty slots included; missing chunks take more while BUILD_BUDGET_MS lasts
+		BUILD_BUDGET_MS = 3,				///< missing chunks only: after a minimap jump the far firs fill in a few frames, not 1 to 2 s
 		MAX_DRAWN_THIN = 25000			///< cards (tufts, twigs, pebbles) drawn in a frame at most
 	};
 
@@ -186,7 +190,7 @@ private:
 	void logCounts(void);
 	// one piece into m_vertices / m_indices; FALSE when the chunk is full
 	Bool addCards(Real x, Real y, Real yaw, Int planes, Real height, Real halfWidth, Real sink,
-		Int atlasCell, Bool mirror, Real sway, UnsignedInt top, UnsignedInt root);
+		Int atlasCell, Bool mirror, Real sway, UnsignedInt top, UnsignedInt root, Bool upFromEachFoot = FALSE);
 	Bool addFlat(Real x, Real y, Real yaw, Real half, Int atlasCell, UnsignedInt colour);
 	Bool addBush(Real x, Real y, Real yaw, Real radius, Real height, Int variant, Int atlasCell, Real sway,
 		const Vector3 &tint);

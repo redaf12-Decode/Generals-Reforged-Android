@@ -26,6 +26,12 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.GraphicsBackendValue
+import com.ports.zerohourreforged.online.GameServer
+import com.ports.zerohourreforged.online.NetworkKind
+import com.ports.zerohourreforged.online.NetworkSnapshot
+import com.ports.zerohourreforged.online.OnlineProfile
+import com.ports.zerohourreforged.online.OnlineSignInState
+import com.ports.zerohourreforged.online.OnlineUiState
 import com.ports.zerohourreforged.ui.components.LauncherBottomBar
 import com.ports.zerohourreforged.ui.components.PresentationScaffold
 import com.ports.zerohourreforged.ui.navigation.LauncherDestination
@@ -40,7 +46,7 @@ import com.ports.zerohourreforged.ui.theme.spacing
  * module - a preview that no longer matches a composable breaks the build - which is what keeps them
  * honest between redesigns.
  *
- * <p>The page previews draw Settings, Graphics, Advanced options and Help directly:
+ * <p>The page previews draw Online, Settings, Graphics, Advanced options and Help directly:
  * [LauncherScreen] always opens on Home, and a preview cannot tap the bar, so each page is composed
  * inside the same scaffold instead.
  */
@@ -59,7 +65,7 @@ private fun LauncherNoFolderPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -83,7 +89,7 @@ private fun LauncherReadyPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -105,7 +111,7 @@ private fun LauncherIncompletePreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -126,7 +132,7 @@ private fun LauncherPermissionLostPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -147,7 +153,7 @@ private fun LauncherInvalidPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -173,7 +179,7 @@ private fun LauncherLandscapePreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -199,7 +205,7 @@ private fun LauncherTabletPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -227,7 +233,7 @@ private fun LauncherLargeFontPreview() {
             onLaunchGame = {},
             onClearFolder = {},
             onShowRequirements = {},
-            onAppearanceChange = { _, _, _ -> },
+            onAppearanceChange = { _, _, _, _ -> },
         )
     }
 }
@@ -248,7 +254,7 @@ private fun LauncherSettingsPreview() {
                 SettingsPage(
                     appearance = AppearanceMode.DARK,
                     dynamicColor = true,
-                    onAppearanceChange = { _, _, _ -> },
+                    onAppearanceChange = { _, _, _, _ -> },
                     language = AppLanguage.ARABIC,
                     onLanguageChange = {},
                     languageEnabled = true,
@@ -293,6 +299,93 @@ private fun LauncherGraphicsPreview() {
                     ),
                     testing = null,
                     onTestGraphics = {},
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Online", showBackground = true, heightDp = 1500)
+@Composable
+private fun LauncherOnlinePreview() {
+    ZeroHourTheme(appearance = AppearanceMode.DARK) {
+        PresentationScaffold(
+            contentMaxWidth = 560.dp,
+            bottomBar = {
+                LauncherBottomBar(selected = LauncherDestination.ONLINE, onSelect = {})
+            },
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+            ) {
+                OnlinePage(
+                    state = OnlineUiState(
+                        servers = listOf(
+                            GameServer(
+                                name = "eu1",
+                                region = "eu",
+                                host = "eu1.zerohour.gg",
+                                port = 8095,
+                                players = 9,
+                                games = 2,
+                                online = true,
+                                pingMillis = 38,
+                            ),
+                            GameServer(
+                                name = "us1",
+                                region = "us",
+                                host = "us1.zerohour.gg",
+                                port = 8095,
+                                players = 4,
+                                games = 1,
+                                queue = 2,
+                                online = true,
+                                pingMillis = 142,
+                            ),
+                            GameServer(
+                                name = "ap1",
+                                region = "ap",
+                                host = "ap1.zerohour.gg",
+                                port = 8095,
+                                online = true,
+                                pingMillis = -1,
+                            ),
+                        ),
+                        chosenName = "eu1",
+                        fetchedAtMillis = 1_700_000_100_000,
+                        fetchMillis = 84,
+                        signedInAs = "player@zerohour.gg",
+                        profile = OnlineProfile(
+                            state = OnlineSignInState.SIGNED_IN,
+                            nick = "Raptor",
+                            accountId = 4711,
+                            rating = 1387,
+                            rank = 42,
+                            tier = "gold",
+                            games = 128,
+                            wins = 74,
+                            losses = 54,
+                            badges = "s3 h",
+                            server = "eu1.zerohour.gg:8095",
+                            serverName = "Europe 1",
+                            updatedMillis = 1_700_000_090_000,
+                        ),
+                        network = NetworkSnapshot(
+                            kind = NetworkKind.WIFI,
+                            validated = true,
+                            metered = false,
+                            downstreamKbps = 42_000,
+                            upstreamKbps = 8_000,
+                            wifiRssiDbm = -52,
+                            wifiLinkMbps = 433,
+                        ),
+                    ),
+                    onRefresh = {},
+                    onChoose = {},
+                    onOpenSite = {},
+                    onStart = {},
+                    onShown = {},
+                    onHidden = {},
                 )
             }
         }

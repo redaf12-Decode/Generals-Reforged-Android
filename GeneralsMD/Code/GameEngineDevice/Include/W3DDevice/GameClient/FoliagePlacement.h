@@ -23,8 +23,11 @@
 // A cell is CELL_BYTES bytes: grass density (255 being MAX_TUFTS_PER_CELL tufts), stone density,
 // twig density and flags (the rock its stones are made of, cliff, cliff foot, grass edge).  The
 // densities come from the Terrain.ini class of the cell's tile, averaged with the classes of the
-// blend tiles laid over it; cliffs, steep cells and water grow nothing, and only an impassable cliff
-// gathers boulders at its foot.  Everything is a hash of its cell and its slot, never a random draw: the same
+// blend tiles laid over it; water grows nothing, and only an impassable cliff gathers boulders at its
+// foot.  A cliff is drawn as ledges (the Ground Relief option's grass lids over bare risers), so its
+// scatter keeps to the lids (scatterTier): grass, flowers and pebbles at the rim of each drop and on
+// a cliff cell flat enough to be a lid, nothing on a riser, and the stones that fell at its foot.
+// Everything is a hash of its cell and its slot, never a random draw: the same
 // map grows the same ground every time, and a chunk rebuilt after a building went up puts every
 // survivor back where it was.  The rank is a second hash; a chunk sorts its cards by it, so the first
 // n of them are a spatially even subset and thinning is drawing fewer.
@@ -81,6 +84,7 @@ namespace FoliagePlacement
 		BYTE_CANOPY,		///< batched trees within GROVE_RADIUS of the cell's middle, 255 at most
 		BYTE_KIND,			///< the base tile's Bare in the low bits, and KIND_BORDER, KIND_HUG
 		BYTE_LIGHT,			///< how bright the ground's painting is, its tiles' average luminance, 0..255
+		BYTE_SCATTER,		///< on a cliff, steep or rim cell: the densest grass of it and the open ground within SCATTER_REACH
 		CELL_BYTES
 	};
 
@@ -98,7 +102,10 @@ namespace FoliagePlacement
 	{
 		KIND_BARE_MASK = 0x07,
 		KIND_BORDER = 0x08,		///< outside the playable map, in the border strip no unit reaches
-		KIND_HUG = 0x10				///< beside an impassable cell, above it or below
+		KIND_HUG = 0x10,			///< beside an impassable cell, above it or below
+		KIND_RIM = 0x20,			///< open ground at the top edge of a cliff or steep cell, FOOT_RISE over it
+		KIND_FACE = 0x40,			///< a cliff or steep cell spanning more than FACE_SPAN: a face, nothing on it
+		KIND_ROCK_EDGE = 0x80	///< a layer of it is rock and none dirt or sand: its stones are rock, its bushes green
 	};
 
 	/// How far a tree's floor reaches, in world units.
@@ -114,16 +121,23 @@ namespace FoliagePlacement
 	enum CellFlag
 	{
 		CF_ROCK_MASK = 0x03,		///< Rock
-		CF_CLIFF = 0x04,				///< impassable: nothing grows, a rare small stone on a ledge
+		CF_CLIFF = 0x04,				///< impassable: only its scatter grows (scatterTier)
 		CF_CLIFF_FOOT = 0x08,		///< open ground beside a cliff or steep cell: stones, boulders and bushes gather
 		CF_EDGE = 0x10,					///< grass meets bare ground: shrubs gather
-		CF_LEDGE = 0x20,				///< a cliff cell no steeper than LEDGE_SPAN: a small stone can lie on it
-		CF_STEEP = 0x40,				///< passable but too steep to hold anything: a face's foot is past it, like a cliff's
+		CF_LEDGE = 0x20,				///< a cliff or steep cell no steeper than LEDGE_SPAN: a lid, its scatter grows and a small stone can lie on it
+		CF_STEEP = 0x40,				///< passable but too steep for the class's own cover: a shelf's scatter, and a face's foot is past it
 		CF_CONIFER = 0x80				///< most of the trees over the cell are conifers: needles, not leaves
 	};
 
-	/// A cliff cell whose corners span no more than this many cell sides can hold a small stone.
-	const float LEDGE_SPAN = 1.5f;
+	/// A cliff or steep cell whose corners span no more than this many cell sides is a lid (flat ground
+	/// painted as cliff): the Ground Relief option draws it grass, so its scatter grows there.  Steeper
+	/// is a riser, bare rock.  MAX_SLOPE, so only a cliff texture on flat ground is one.
+	const float LEDGE_SPAN = 0.6f;
+	/// Past this many cell sides from its lowest corner to its highest a cliff cell is a face: 2.2 is 66
+	/// degrees, where a tuft's two feet would stand most of its height apart.
+	const float FACE_SPAN = 2.2f;
+	/// How far, in cells, a cliff's scatter looks for the grass the open ground round it grows.
+	const int SCATTER_REACH = 2;
 
 	/// What bare ground a class is, for its stones and twigs.  W3DGrassBuffer maps TerrainClass onto these.
 	enum Bare
@@ -200,6 +214,17 @@ namespace FoliagePlacement
 		return otherwise;
 	}
 
+	/// Red over green, of the brightest channel, from which a face's painting reads as sandstone: the tan
+	/// GLA faces (CliffLargeType9 to 12, CliffMediumType19 and 20) stand 0.14 to 0.16, the olive and grey
+	/// ones (CliffLargeType3 and 13, CliffMediumType6b, 9b, 10b, 13b) 0 to 0.06.
+	const float CLIFF_SANDSTONE_RED = 0.08f;
+
+	inline Rock cliffRock(int r, int g, int b)
+	{
+		const int top = r > g ? (r > b ? r : b) : (g > b ? g : b);
+		return (top > 0 && (float)(r - g) >= CLIFF_SANDSTONE_RED * top) ? ROCK_SANDSTONE : ROCK_GRANITE;
+	}
+
 	inline unsigned char stoneDensity(Bare bare)
 	{
 		switch (bare)
@@ -230,6 +255,18 @@ namespace FoliagePlacement
 		if (bare == BARE_DESERT || nameHas(name, "sand") || nameHas(name, "desert"))
 			return ROCK_SANDSTONE;
 		return ROCK_GRANITE;
+	}
+
+	/// EA's Terrain.ini files fifteen cliff faces under Desert_1 or Desert_2, the olive CliffLargeType3 of
+	/// Bombardment Beach, Flash Effect and the temperate random maps among them, which made their rock read
+	/// as sand: sandstone stones, desert scrub, dead trees.  A tile its name calls a cliff and its painting
+	/// (r, g, b, its mean) shows grey or olive is rock; a tan face stays the desert it is filed as, and a
+	/// name rockOf reads as basalt keeps it.
+	inline Bare cliffNamedBare(Bare bare, const char *name, int r, int g, int b)
+	{
+		if (bare != BARE_DESERT || !nameHas(name, "cliff") || rockOf(bare, name) == ROCK_BASALT)
+			return bare;
+		return cliffRock(r, g, b) == ROCK_GRANITE ? BARE_ROCKY : bare;
 	}
 
 	inline unsigned char kindDensity(Kind kind, bool nameSaysGrass)
@@ -392,6 +429,149 @@ namespace FoliagePlacement
 		return cell[BYTE_GRASS];
 	}
 
+	/// What a cliff's scatter is on a cell, by how steep it is.
+	enum ScatterTier
+	{
+		SCATTER_NONE,		///< open ground away from a cliff's top edge: its class's own cover
+		SCATTER_RIM,		///< open ground at a cliff's top edge: a grass cap edging the rock
+		SCATTER_SHELF,	///< a cliff or steep cell no steeper than LEDGE_SPAN: a lid
+		SCATTER_ROCK,		///< a riser up to FACE_SPAN: bare rock, nothing
+		SCATTER_FACE		///< nothing
+	};
+
+	inline ScatterTier scatterTier(const unsigned char *cell)
+	{
+		const unsigned char flags = cell[BYTE_FLAGS];
+		if (flags & (CF_CLIFF | CF_STEEP))
+		{
+			if (cell[BYTE_KIND] & KIND_FACE)
+				return SCATTER_FACE;
+			return (flags & CF_LEDGE) ? SCATTER_SHELF : SCATTER_ROCK;
+		}
+		return (cell[BYTE_KIND] & KIND_RIM) ? SCATTER_RIM : SCATTER_NONE;
+	}
+
+	/// The share of the grass round it a tier grows, and of its rock's stones as pebbles: the lids'.
+	inline float scatterGrass(ScatterTier tier)
+	{
+		return (tier == SCATTER_RIM || tier == SCATTER_SHELF) ? 0.85f : 0.0f;
+	}
+
+	inline float scatterPebbles(ScatterTier tier)
+	{
+		return tier == SCATTER_SHELF ? 0.06f : 0.0f;
+	}
+
+	/// On a shelf or moderate rock the pebbles and stones are smaller than on open ground (the rim's
+	/// included): full size they read as loaves on the slope.  The shelf's stones are rarer too.
+	const float SCATTER_PEBBLE_SIZE = 0.6f;
+	const float SCATTER_STONE_SIZE = 0.55f;
+	const float SCATTER_STONE_CHANCE = 0.015f;
+
+	/// How much of the ground's own hue a scatter pebble or stone keeps; the rest is SCATTER_GREY.
+	const float SCATTER_HUE = 0.25f;
+	/// Of the ground's brightness a scatter pebble or stone shows at most, so it never outshines its rock.
+	const float SCATTER_DARK = 0.85f;
+	/// A weathered grey-olive, luminance one (0.3, 0.59, 0.11).
+	const float SCATTER_GREY[3] = { 0.98f, 1.02f, 0.94f };
+
+	inline float luminance(const float c[3])
+	{
+		return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+	}
+
+	/// The tint of a pebble or stone on a shelf or moderate rock from the ground's colour under it (0..1 each) and
+	/// its painting's mean luminance (texel): SCATTER_HUE of the ground's hue, the rest grey-olive,
+	/// brought to SCATTER_DARK of the ground's luminance once it multiplies the painting, never over one.
+	/// groundTint's near-white tint, at full warmth, made orange slabs of the gravel on the olive rock.
+	inline void scatterTint(const float given[3], float texel, float out[3])
+	{
+		// no tile under it reads as black: a mid grey then, not black stones
+		static const float unknown[3] = { 0.4f, 0.4f, 0.4f };
+		const float *ground = luminance(given) < 0.02f ? unknown : given;
+		const float luma = luminance(ground);
+		const float gain = SCATTER_DARK / (texel > 0.05f ? texel : 0.05f);
+		for (int i = 0; i < 3; ++i)
+		{
+			const float v = gain * (SCATTER_HUE * ground[i] + (1.0f - SCATTER_HUE) * luma * SCATTER_GREY[i]);
+			out[i] = v > 1.0f ? 1.0f : v;
+		}
+	}
+
+	/// The most a channel of paintingTint goes over one: the vertex colour it multiplies clamps at one, and the
+	/// lit colour's green clamps first, so past about this the tint bends the hue and adds no light.
+	const float PAINTING_TINT_MOST = 1.2f;
+
+	/// The tint that sets a painting into the ground under it (both 0..1, paint its opaque texels' mean):
+	/// toward of the way from the painting's hue to the ground's, then the painting's mean at level of the
+	/// ground's luminance, no channel past PAINTING_TINT_MOST.  A leafy bush card at a level under one
+	/// stands in a meadow as a clump darker than its grass, never a lime spot; litter as the ground in shade.
+	inline void paintingTint(const float ground[3], const float paint[3], float toward, float level, float out[3])
+	{
+		float lit[3];
+		for (int i = 0; i < 3; ++i)
+		{
+			out[i] = 1.0f - toward + toward * ground[i] / (paint[i] > 0.02f ? paint[i] : 0.02f);
+			lit[i] = paint[i] * out[i];
+		}
+		const float now = luminance(lit);
+		float scale = now > 0.001f ? level * luminance(ground) / now : 0.0f;
+		const float most = (out[0] > out[1] ? (out[0] > out[2] ? out[0] : out[2]) : (out[1] > out[2] ? out[1] : out[2])) * scale;
+		if (most > PAINTING_TINT_MOST)
+			scale *= PAINTING_TINT_MOST / most;
+		for (int i = 0; i < 3; ++i)
+			out[i] *= scale;
+	}
+
+	/// The tuft density: the grove's grass, or on a cliff, its shelves and its rim the tier's share of
+	/// the grass round it, whichever is more.  Open white snow takes no cap, or the tufts sit on it as
+	/// black specks; a rim of pavement none either.
+	inline unsigned char tuftDensity(const unsigned char *cell)
+	{
+		const unsigned char own = groveGrass(cell);
+		const ScatterTier tier = scatterTier(cell);
+		if (tier == SCATTER_NONE || whiteGround(cell) || (tier == SCATTER_RIM && !hasGround(cell)))
+			return own;
+		const int cap = (int)(cell[BYTE_SCATTER] * scatterGrass(tier) + 0.5f);
+		return (unsigned char)(own > cap ? own : cap);
+	}
+
+	const float SCATTER_FLOWERS = 0.3f;		///< of a cliff's tufts that flower, against 12% on open ground
+
+	/// Tuft k of cell (x, y) as its cell grows it.  On a cliff's scatter each slot keeps a quadrant of
+	/// its own, 0.1 to 0.4 of a cell into it, so two tufts of the scatter always stand a fifth of a cell
+	/// apart along one axis at least, in one cell or two: an even spread, never a clump.  More of them
+	/// flower and none is dry straw.  Its rank is placeTuft's, so the
+	/// thinning is the same.
+	inline Tuft placeCellTuft(int x, int y, int k, const unsigned char *cell)
+	{
+		Tuft t = placeTuft(x, y, k);
+		const ScatterTier tier = scatterTier(cell);
+		if (tier == SCATTER_NONE)
+			return t;
+		const int q = (k + (int)(hash(x, y, SALT_X + 0x44) & 3)) & 3;
+		t.fx = 0.5f * (q & 1) + 0.1f + 0.3f * unit(hash(x, y, k + SALT_X));
+		t.fy = 0.5f * (q >> 1) + 0.1f + 0.3f * unit(hash(x, y, k + SALT_Y));
+		const unsigned int fh = hash(x, y, k + SALT_KIND + 0x44);
+		if (unit(fh) < SCATTER_FLOWERS)
+			t.atlasCell = 6 + (int)(fh & 1);
+		else if (t.atlasCell == 4 || t.atlasCell == 5)
+			t.atlasCell = (int)((fh >> 1) & 3);	// green: the dry straw read as brown crossed twigs on the rock
+		return t;
+	}
+
+	/// A tuft's painting on the ground under it, (r, g, b) that ground's painting: dry straw only where it
+	/// reads tan, as cliffRock reads a face (sand, tan dirt, dry grass), and green on green or olive grass
+	/// whatever class EA filed it under: the straw read as brown crossed twigs in a meadow, and Bombardment
+	/// Beach's olive GrassMediumType27olive and Flash Effect's GrassLargeType2 are filed as desert.  The
+	/// flowers stay, and a straw slot turns green as the scatter's does.
+	inline int groundTuftCell(int atlasCell, int x, int y, int k, int r, int g, int b)
+	{
+		if ((atlasCell != 4 && atlasCell != 5) || cliffRock(r, g, b) == ROCK_SANDSTONE)
+			return atlasCell;
+		return (int)((hash(x, y, k + SALT_KIND + 0x44) >> 1) & 3);
+	}
+
 	/// Bare ground a dry scrub grows on: dirt or desert (their stones), no grass, not rock or snow.
 	inline bool scrubGround(const unsigned char *cell)
 	{
@@ -549,12 +729,16 @@ namespace FoliagePlacement
 			return (unreachable(cell) && cellBare(cell) == BARE_SNOW && blockActive(x, y, 4, SALT_PIECE + 0x52, 0.35f))
 				? 0.25f : 0.0f;
 		case PIECE_TWIGS: return cell[BYTE_TWIGS] / 255.0f * ((flags & CF_EDGE) ? 0.05f : 0.02f);
-		case PIECE_PEBBLES: return cell[BYTE_STONES] / 255.0f * 0.15f;
+		// gravel where the class is stony, gathered at a cliff's foot as what fell off it, and on its
+		// lids as much as its rock sheds (none on a riser or a grass-painted lid)
+		case PIECE_PEBBLES:
+			return cell[BYTE_STONES] / 255.0f * 0.15f + (foot ? 0.20f : 0.0f)
+				+ stoneDensity(cellBare(cell)) / 255.0f * scatterPebbles(scatterTier(cell));
 		// on open ground a unit drives through a stone, so few of them there; the foot of a cliff is
-		// where they gather, and a ledge gentle enough holds the odd one
+		// where they gather, and a shelf gentle enough holds the odd one
 		case PIECE_STONE:
-			if (flags & CF_CLIFF)
-				return (flags & CF_LEDGE) ? 0.03f : 0.0f;
+			if (flags & (CF_CLIFF | CF_STEEP))
+				return scatterTier(cell) == SCATTER_SHELF ? SCATTER_STONE_CHANCE : 0.0f;
 			return cell[BYTE_STONES] / 255.0f * 0.035f + (foot ? 0.30f : 0.0f);
 		// resting at a cliff's foot, never on its face: a few hundred a map
 		// in loose clusters: two blocks of 3 by 3 cells in five hold some, 22% of their foot cells
@@ -579,14 +763,34 @@ namespace FoliagePlacement
 
 	/// A bush's look: dry scrub (the upright cards of ATLAS_SHRUB_SCRUB, which read as scrub on sand
 	/// where a dark dome read as a burnt hole) where the class is dry (grass blended with dirt or sand,
-	/// thin grass, or none), a green dome on a field and its edges or under trees.
+	/// thin grass, or none), a green dome on a field and its edges or under trees, and where the grass
+	/// meets rock and no dirt or sand (KIND_ROCK_EDGE): the scrub read as brown crossed twigs round a cliff.
 	inline int shrubCell(int x, int y, const unsigned char *cell)
 	{
 		const float u = unit(hash(x, y, SALT_KIND + 0x40));
-		const bool dry = (cell[BYTE_GRASS] < 100 || cell[BYTE_STONES] >= 60) && cell[BYTE_CANOPY] < 2;
+		const bool dry = (cell[BYTE_GRASS] < 100 || cell[BYTE_STONES] >= 60) && cell[BYTE_CANOPY] < 2
+			&& (cell[BYTE_KIND] & KIND_ROCK_EDGE) == 0;
 		if (dry)
 			return u < 0.75f ? ATLAS_SHRUB_SCRUB : ATLAS_BUSH_GREEN;
 		return u < 0.95f ? ATLAS_BUSH_GREEN : ATLAS_SHRUB_SCRUB;
+	}
+
+	/// A bush on the ground under it, (r, g, b) that ground's painting: dry scrub only where it reads tan, as
+	/// groundTuftCell keeps straw.  Alpine Assault's meadow is filed as cobblestone grass, thin enough for
+	/// shrubCell to call it dry, and its scrub stood in the green as brown crossed twigs.  There it is a leafy
+	/// bush of upright cards, one in five with berries: as a green dome it read as a smooth lime ball.  Bare
+	/// ground with no grass keeps its scrub: a living bush on bare earth.
+	inline int groundShrubCell(int bush, int x, int y, const unsigned char *cell, int r, int g, int b)
+	{
+		if (bush != ATLAS_SHRUB_SCRUB || cell[BYTE_GRASS] == 0 || cliffRock(r, g, b) == ROCK_SANDSTONE)
+			return bush;
+		return unit(hash(x, y, SALT_KIND + 0x48)) < 0.2f ? ATLAS_SHRUB_BERRY : ATLAS_SHRUB_LEAFY;
+	}
+
+	/// The bushes drawn as upright cards rather than a dome.
+	inline bool shrubCards(int bush)
+	{
+		return bush == ATLAS_SHRUB_SCRUB || bush == ATLAS_SHRUB_LEAFY || bush == ATLAS_SHRUB_BERRY;
 	}
 
 	/// The bush meshes: a squashed dome of three rings of BUSH_RING corners (on the ground, half way up

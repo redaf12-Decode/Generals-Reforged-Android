@@ -247,6 +247,27 @@ void DX8Wrapper::_Copy_DX8_Rects(
 		return;
 	}
 
+	const bool via_d3dx = source_desc.Pool==D3DPOOL_MANAGED || source_desc.Pool==D3DPOOL_SCRATCH
+		|| destination_desc.Pool!=D3DPOOL_DEFAULT;
+
+	// D3DXLoadSurfaceFromSurface below copies the surfaces' CPU images.  Direct3D's own D3DX reads a
+	// render target back from the GPU itself; the port's cannot, and a target's CPU image is whatever it
+	// held before the pass that drew into it - black for one just cleared and drawn.  Every projected
+	// shadow is one of these copies (a rendered silhouette read into the texture the projector
+	// multiplies the ground by), so without the read-back the shadow was black and the ground under it
+	// with it.  W3DSmudge and StretchRect read back for the same reason; Windows keeps D3DX's own.
+#if !defined(_WIN32)
+	if (via_d3dx && (source_desc.Usage & D3DUSAGE_RENDERTARGET) != 0 && D3DDevice != NULL) {
+		static bool said = false;
+		if (!said) {
+			said = true;
+			fprintf(stderr, "[GX-COPY] a render target source is read back before D3DX copies it "
+				"(%ux%u)\n", source_desc.Width, source_desc.Height);
+		}
+		D3DDevice->GetRenderTargetData(pSourceSurface, pSourceSurface);
+	}
+#endif
+
 	const UINT rect_count=cRects==0 ? 1 : cRects;
 	for (UINT rect_index=0; rect_index<rect_count; ++rect_index) {
 		RenderRect source_rect;
@@ -272,8 +293,7 @@ void DX8Wrapper::_Copy_DX8_Rects(
 		}
 
 		RenderResult hr;
-		if (source_desc.Pool==D3DPOOL_MANAGED || source_desc.Pool==D3DPOOL_SCRATCH
-			|| destination_desc.Pool!=D3DPOOL_DEFAULT) {
+		if (via_d3dx) {
 			hr=D3DXLoadSurfaceFromSurface(pDestinationSurface,NULL,&destination_rect,
 				pSourceSurface,NULL,&source_rect,D3DX_FILTER_NONE,0);
 			if (Render_Succeeded(hr)) {
@@ -510,6 +530,44 @@ static void Note_Device_Failure(const char * format, ...)
 const char * DX8Wrapper::Get_Device_Failures(void)
 {
 	return DeviceFailures;
+}
+
+void DX8Wrapper::Clear_Device_Failures(void)
+{
+	DeviceFailures[0] = '\0';
+}
+
+/* ZHR_FAIL_D3D9_DEVICES=<n> in the environment makes the first n Create_Device calls answer every
+	 CreateDevice inside them with DEVICELOST, D3D never asked, so the call runs the same adapter 0 fall
+	 back, the same DEVICELOST retries and the same notes as a real refusal, and W3DDisplay's fallback order
+	 can be watched on a machine whose device works.  A developer's switch: the launcher never sets it,
+	 and with it unset or 0 nothing here changes. */
+static bool Take_Forced_Device_Refusal(void)
+{
+	static int left = -1;
+	if (left < 0) {
+		const char * value = getenv("ZHR_FAIL_D3D9_DEVICES");
+		left = value ? atoi(value) : 0;
+		if (left < 0) left = 0;
+	}
+	if (left == 0)
+		return false;
+	--left;
+	return true;
+}
+
+// How often a refused device is asked again, 250 ms apart; W3DDisplay shortens it after its first try.
+static int DeviceRetries = 12;
+
+void DX8Wrapper::Set_Device_Retries(int retries)
+{
+	DeviceRetries = retries < 0 ? 0 : retries;
+}
+
+void DX8Wrapper::Select_Render_Device(int dev)
+{
+	if (dev >= 0 && dev < _RenderDeviceNameTable.Count())
+		CurRenderDevice = dev;
 }
 
 static const char * Render_Device_Name(int device)
@@ -855,12 +913,27 @@ bool DX8Wrapper::Create_Device(void)
 {
 	WWASSERT(D3DDevice==NULL);	// for now, once you've created a device, you're stuck with it!
 
+	// the developer's switch above: every CreateDevice of this call answers DEVICELOST
+	const bool forced_refusal = Take_Forced_Device_Refusal();
+	if (forced_refusal)
+		Note_Device_Failure("adapter %d '%s': ZHR_FAIL_D3D9_DEVICES refuses this device", CurRenderDevice,
+			Render_Device_Name(CurRenderDevice));
+
 	D3DCAPS9 caps;
 	RenderResult caps_hr = D3DInterface->GetDeviceCaps(CurRenderDevice, WW3D_DEVTYPE, &caps);
+	// NOTAVAILABLE here came with a keyboard DirectInput could not take in every report that had it
+	// (v4.2.0 and v4.3.0): the game's window was not on the desktop the player sees yet, a club's shell
+	// or a locked screen still in front of it.  Ask again for a few seconds, as for DEVICELOST below.
+	int caps_retries = 0;
+	for (; caps_hr == D3DERR_NOTAVAILABLE && caps_retries < DeviceRetries; ++caps_retries)
+	{
+		ThreadClass::Sleep_Ms(250);
+		caps_hr = D3DInterface->GetDeviceCaps(CurRenderDevice, WW3D_DEVTYPE, &caps);
+	}
 	if (Render_Failed(caps_hr))
 	{
-		Note_Device_Failure("adapter %d '%s': GetDeviceCaps %s (0x%08X)", CurRenderDevice,
-			Render_Device_Name(CurRenderDevice), Get_D3D_Error_String(caps_hr), (unsigned)caps_hr);
+		Note_Device_Failure("adapter %d '%s': GetDeviceCaps %s (0x%08X), %d retries", CurRenderDevice,
+			Render_Device_Name(CurRenderDevice), Get_D3D_Error_String(caps_hr), (unsigned)caps_hr, caps_retries);
 		return false;
 	}
 
@@ -904,7 +977,7 @@ bool DX8Wrapper::Create_Device(void)
 	Vertex_Processing_Behavior|=D3DCREATE_FPU_PRESERVE;
 #endif
 
-	RenderResult hr=D3DInterface->CreateDevice
+	RenderResult hr=forced_refusal ? D3DERR_DEVICELOST : D3DInterface->CreateDevice
 	(
 		CurRenderDevice,
 		WW3D_DEVTYPE,
@@ -917,7 +990,26 @@ bool DX8Wrapper::Create_Device(void)
 	if (Render_Failed(hr) && CurRenderDevice != 0)
 	{
 		CurRenderDevice = 0;
-		hr=D3DInterface->CreateDevice
+		hr=forced_refusal ? D3DERR_DEVICELOST : D3DInterface->CreateDevice
+		(
+			CurRenderDevice,
+			WW3D_DEVTYPE,
+			_Hwnd,
+			Vertex_Processing_Behavior,
+			&_PresentParameters,
+			&D3DDevice
+		);
+	}
+
+	// DEVICELOST from CreateDevice is the display being held, not the device being refused: another
+	// program's exclusive fullscreen, a mode or HDR switch, the driver settling after a restart.  It
+	// passes, so ask again for a few seconds before giving up on the start (an RX 9070 XT at
+	// 3840x2160 failed five starts in a row on the first answer).
+	int lost_retries = 0;
+	for (; hr == D3DERR_DEVICELOST && lost_retries < DeviceRetries; ++lost_retries)
+	{
+		ThreadClass::Sleep_Ms(250);
+		hr=forced_refusal ? D3DERR_DEVICELOST : D3DInterface->CreateDevice
 		(
 			CurRenderDevice,
 			WW3D_DEVTYPE,
@@ -930,11 +1022,13 @@ bool DX8Wrapper::Create_Device(void)
 
 	if (Render_Failed(hr))
 	{
-		Note_Device_Failure("adapter %d '%s': CreateDevice %s (0x%08X), %ux%u back buffer format %d depth %d behaviour 0x%X",
+		// the retries and whether the Direct3D 11 swap chain already holds the window tell a display
+		// held by another program from one this start keeps for itself
+		Note_Device_Failure("adapter %d '%s': CreateDevice %s (0x%08X), %ux%u back buffer format %d depth %d behaviour 0x%X, %d retries, dx11 %s",
 			CurRenderDevice, CurrentAdapterIdentifier.Description, Get_D3D_Error_String(hr), (unsigned)hr,
 			_PresentParameters.BackBufferWidth, _PresentParameters.BackBufferHeight,
 			(int)_PresentParameters.BackBufferFormat, (int)_PresentParameters.AutoDepthStencilFormat,
-			(unsigned)Vertex_Processing_Behavior);
+			(unsigned)Vertex_Processing_Behavior, lost_retries, Direct3D11_Is_Active() ? "active" : "off");
 
 		// The device selection may fail because the device lied that it supports 32 bit zbuffer with 16 bit
 		// display. This happens at least on Voodoo2.
@@ -947,14 +1041,14 @@ bool DX8Wrapper::Create_Device(void)
 			_PresentParameters.AutoDepthStencilFormat==D3DFMT_D24X8)) 
 		{
 			_PresentParameters.AutoDepthStencilFormat=D3DFMT_D16;
-			hr = D3DInterface->CreateDevice
+			hr = forced_refusal ? D3DERR_DEVICELOST : D3DInterface->CreateDevice
 			(
 				CurRenderDevice,
 				WW3D_DEVTYPE,
 				_Hwnd,
 				Vertex_Processing_Behavior,
 				&_PresentParameters,
-				&D3DDevice 
+				&D3DDevice
 			);
 
 			if (Render_Failed(hr))
@@ -6053,7 +6147,7 @@ void FinishScene() {
 }
 void FinishFrame() {
 #if defined(_WIN32)
-	Direct3D11_Finish_Scene();
+	Direct3D11_Finish_Scene(false);
 #else
 	FinishScene(DX8Wrapper::_Get_D3D_Device(), true);
 #endif
@@ -6088,6 +6182,7 @@ void Sky() {
 }
 void OpaqueScene(bool allowWorldAO) {
 #if defined(_WIN32)
+	Direct3D11_Ray_Traced_Shadows();	// nothing unless -rtShadows streamed this frame's casters
 	if (allowWorldAO) Direct3D11_Ambient_Occlusion();
 #else
 	OpaqueScene(DX8Wrapper::_Get_D3D_Device(),allowWorldAO);
@@ -6193,6 +6288,13 @@ bool WorldEffectsAvailable() {
 	return Direct3D11_Present_Is_Enabled();
 #else
 	return WorldEffectsAvailable(DX8Wrapper::_Get_D3D_Device());
+#endif
+}
+bool DissolveAvailable() {
+#if defined(_WIN32)
+	return Direct3D11_Draw_Effects();
+#else
+	return false;
 #endif
 }
 }

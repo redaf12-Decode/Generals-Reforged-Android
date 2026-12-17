@@ -121,6 +121,9 @@
     <string name="appearance_dynamic_color">Use wallpaper colours</string>
     <string name="appearance_dynamic_color_unavailable">Wallpaper colours need Android 12 or newer.</string>
     <string name="appearance_style_title">Button style</string>
+    <string name="appearance_battle_footage">Battle footage</string>
+    <string name="appearance_style_battle_footage">Battle footage</string>
+    <string name="appearance_battle_footage_description">Plays the game\'s battle footage behind the launcher, in the light or dark mode and with any of the three styles.</string>
     <string name="appearance_style_standard">Standard</string>
     <string name="appearance_style_liquid_glass">Liquid glass</string>
 
@@ -277,9 +280,10 @@
     <string name="logs_title_launcher">Launcher log</string>
     <string name="logs_title_previous_launcher">Previous launcher log</string>
     <string name="native_missing_game_folder">Zero Hour Reforged needs its game folder. Choose the folder Command &amp; Conquer Generals Zero Hour is installed in.</string>
-    <!-- The launcher's five destinations, behind the persistent bottom bar. Short labels: each has
-         a fifth of the width, and the Arabic ones have to fit the same space. -->
+    <!-- The launcher's six destinations, behind the persistent bottom bar. Short labels: each has
+         a sixth of the width, and the Arabic ones have to fit the same space. -->
     <string name="nav_home">Home</string>
+    <string name="nav_online">Online</string>
     <string name="nav_graphics">Graphics</string>
     <string name="nav_settings">Settings</string>
     <string name="nav_advanced">Advanced</string>
@@ -304,7 +308,7 @@
     <string name="help_close">Close</string>
     <string name="help_game_folder_title">Choosing the folder</string>
     <string name="help_appearance_title">Appearance</string>
-    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. The button style switches between the solid gold buttons and a translucent liquid-glass finish. Turned off, or on an older device, the launcher keeps the gold and graphite theme.</string>
+    <string name="help_appearance_body">Android 12 and newer can build the launcher colours from the wallpaper. The battle footage switch puts the footage the desktop launcher plays behind its menu behind this launcher, in either mode, and it stays behind all three styles. The style picks how the controls are drawn: the reference launcher\'s blue-line keys, a translucent liquid-glass finish, or the solid surface, which is the default. Wallpaper colours are off by default, and on an older device the launcher keeps the gold and graphite theme.</string>
     <string name="help_language_title">Launcher language</string>
     <string name="help_language_body">Changes the language of the launcher itself and redraws the screen. The choice is locked while the launcher is busy starting the game. The texts inside the game are not changed: they come from your installation.</string>
 
@@ -453,4 +457,84 @@
     <string name="help_graphics_resolution_title">Render resolution</string>
     <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. 640 × 480 and 800 × 600 are the classic sizes and are the fastest; 1920 × 1080 and above cost as many pixels as a monitor. Automatic is the screen itself and is the default.</string>
 
+    <!-- The Online page: the account on zerohour.gg, the server list the site publishes, and the
+         phone's own network. -->
+
+
+
+
+    <string name="online_network_title">Network</string>
+    <string name="online_network_body">Read from this phone while the page is open, so a change of radio is shown as it happens.</string>
+    <string name="online_network_transport">Connection</string>
+    <string name="online_network_internet">Internet</string>
+    <string name="online_network_metered">Metered</string>
+    <string name="online_network_down">Download</string>
+    <string name="online_network_up">Upload</string>
+    <string name="online_network_wifi_signal">Wi-Fi signal</string>
+    <string name="online_network_wifi_link">Wi-Fi link speed</string>
+    <string name="online_network_cell_generation">Mobile network</string>
+    <string name="online_network_cell_signal">Mobile signal</string>
+    <string name="online_network_kind_wifi">Wi-Fi</string>
+    <string name="online_network_kind_cellular">Mobile data</string>
+    <string name="online_network_kind_ethernet">Ethernet</string>
+    <string name="online_network_kind_vpn">VPN</string>
+    <string name="online_network_kind_other">Other</string>
+    <string name="online_network_kind_none">No connection</string>
+    <string name="online_network_validated">Validated</string>
+    <string name="online_network_not_validated">Not validated</string>
+    <string name="online_network_metered_yes">Metered</string>
+    <string name="online_network_metered_no">Unmetered</string>
+
+
+
+    <string name="online_none">—</string>
+
+    <string name="online_help_title">What Online does</string>
+    <string name="online_help_body">This page reads the server list zerohour.gg publishes, and measures each server from this phone. The account is your zerohour.gg account: the buttons below open the site\'s own pages, and this launcher never asks for or keeps a password.</string>
+    <string name="online_account_title">Account</string>
+    <string name="online_account_body">Your account, your ladder and your badges live on zerohour.gg. Create one there, or sign in to the one you have.</string>
+    <string name="online_account_register">Create an account</string>
+    <string name="online_account_sign_in">Sign in</string>
+    <string name="online_account_signed_in">Signed in as %1$s. The game resumes this session.</string>
+    <string name="online_account_nick">Signed in as</string>
+    <string name="online_account_standing">Standing</string>
+    <string name="online_account_tier">%1$s league</string>
+    <string name="online_account_rank">rank #%1$d</string>
+    <string name="online_account_rating">Rating</string>
+    <string name="online_account_record">Record</string>
+    <string name="online_account_record_value">%1$d wins · %2$d losses</string>
+    <string name="online_account_games">Games played</string>
+    <string name="online_account_badges">Badges</string>
+    <string name="online_account_server">Signed in on</string>
+    <string name="online_account_failed">The last sign-in did not go through: %1$s</string>
+    <string name="online_account_failed_unknown">the service gave no reason</string>
+    <string name="online_account_failed_reason">The service said: %1$s</string>
+    <string name="online_play_title">Play online</string>
+    <string name="online_play_body">Starts the game on the server you chose, with its own online login. The game shows the rooms the server lists and the state of your connection to it.</string>
+    <string name="online_play_server">Server</string>
+    <string name="online_play_no_server">No server chosen yet</string>
+    <string name="online_play_signed_in">This phone remembers your session, so the game goes straight to the lobby.</string>
+    <string name="online_play_signed_out">Sign in once in the game and it is remembered: the next start goes straight to the lobby.</string>
+    <string name="online_play_unusable">That server is not answering. Pick another one, or refresh the list.</string>
+    <string name="online_play_start">Start game online</string>
+    <string name="online_play_sign_in_start">Sign in and start</string>
+    <string name="online_servers_title">Servers</string>
+    <string name="online_servers_body">The game servers zerohour.gg lists, with the state the site reports for each and the ping this phone measured.</string>
+    <string name="online_servers_asking">Asking zerohour.gg…</string>
+    <string name="online_servers_none">zerohour.gg lists no server right now.</string>
+    <string name="online_servers_fetched">Listed in %1$d ms</string>
+    <string name="online_servers_refresh">Refresh now</string>
+    <string name="online_servers_players">%1$d players</string>
+    <string name="online_servers_games">%1$d games</string>
+    <string name="online_servers_queue">%1$d waiting</string>
+    <string name="online_servers_ping">%1$d ms</string>
+    <string name="online_servers_no_answer">no answer</string>
+    <string name="online_servers_down">down</string>
+    <string name="online_servers_maintenance">maintenance</string>
+    <string name="online_servers_chosen">Chosen</string>
+    <string name="online_servers_choose">Use this server</string>
+    <string name="online_problem_unreachable">zerohour.gg could not be reached. %1$s</string>
+    <string name="online_problem_http">zerohour.gg answered %1$s.</string>
+    <string name="online_problem_bad_response">zerohour.gg\'s answer could not be read.</string>
+    <string name="online_site_failed">No browser could open the page. Install a browser and try again.</string>
 </resources>

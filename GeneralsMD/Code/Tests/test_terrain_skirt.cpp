@@ -15,8 +15,27 @@ TEST(the_skirt_meets_the_edge_at_the_edge_height)
 	for (int i = 0; i < 50; ++i)
 	{
 		const float edge = 10.0f + 3.0f * i;
-		CHECK_NEAR(height(edge, 80.0f, 40.0f, 0.0f, 37.0f * i, -11.0f * i), edge, 1e-4f);
+		CHECK_NEAR(height(edge, edge, edge, 80.0f, 40.0f, 0.0f, 37.0f * i, -11.0f * i), edge, 1e-4f);
+		// an edge under water (a river with no sea strip past it) meets its own bed, not its surface
+		CHECK_NEAR(height(edge, edge, edge + 12.0f, 80.0f, 40.0f, 0.0f, 37.0f * i, -11.0f * i), edge, 1e-4f);
 	}
+}
+
+TEST(a_river_bed_at_the_edge_digs_no_trench_past_it)
+{
+	// bed 10 on a flat floor, surface 20 over it: the ground past the edge climbs from the bed to just
+	// over the water and never dips under the bed, where mixing bed and surface in one mirror dug a trench
+	const float bed = 10.0f, dry = 20.0f + SHORE_RISE;
+	float last = bed;
+	for (int i = 1; i <= 30; ++i)
+	{
+		const float z = carried(bed, bed, dry, CELL * i, 120.0f, -340.0f);
+		CHECK(z >= bed - 1e-4f);
+		CHECK(z >= last - 1e-4f);
+		CHECK(z <= dry + 1e-4f);
+		last = z;
+	}
+	CHECK_NEAR(last, dry, 1e-4f);
 }
 
 TEST(far_out_it_settles_on_the_edge_mean_plus_low_hills)
@@ -24,11 +43,85 @@ TEST(far_out_it_settles_on_the_edge_mean_plus_low_hills)
 	for (int i = 0; i < 200; ++i)
 	{
 		const float x = -500.0f - 13.7f * i, y = 2000.0f + 7.3f * i;
-		const float z = height(150.0f, 120.0f, 50.0f, REACH, x, y);
+		const float z = height(150.0f, 200.0f, 200.0f, 120.0f, 50.0f, REACH, x, y);
 		CHECK(z >= 50.0f - 1e-3f);
 		CHECK(z <= 50.0f + HILL_HEIGHT + 1e-3f);
-		CHECK_EQ(z, height(150.0f, 120.0f, 50.0f, REACH, x, y));
+		CHECK_EQ(z, height(150.0f, 200.0f, 200.0f, 120.0f, 50.0f, REACH, x, y));
+		// the mirrored map no longer counts past the carried relief's reach
+		CHECK_EQ(height(150.0f, 0.0f, 0.0f, 120.0f, 50.0f, CARRY_HOLD + CARRY_RAMP, x, y),
+			height(150.0f, 255.0f, 255.0f, 120.0f, 50.0f, CARRY_HOLD + CARRY_RAMP, x, y));
 	}
+}
+
+TEST(the_mirror_folds_every_sample_onto_the_map)
+{
+	const int last = 10;
+	CHECK_EQ(mirrorSample(0, last), 0);
+	CHECK_EQ(mirrorSample(last, last), last);
+	CHECK_EQ(mirrorSample(-3, last), 3);
+	CHECK_EQ(mirrorSample(last + 3, last), last - 3);
+	CHECK_EQ(mirrorSample(-last - 4, last), last - 4);	// past the far side too, on a small map
+	for (int x = -200; x <= 200; ++x)
+	{
+		const int m = mirrorSample(x, last);
+		CHECK(m >= 0 && m <= last);
+		const int step = mirrorSample(x + 1, last) - m;
+		CHECK(step == 1 || step == -1);	// neighbours stay neighbours: no step
+	}
+}
+
+// A map 61 samples square, the south edge at y 0: a ridge 40 samples wide in x runs north-south
+// across the edge, 120 high on a floor of 20, sloping up toward the edge by 0.5 a sample.  Its height
+// past the south edge as skirtHeight works it out (no water).
+static float ridgeMap(int x, int y)
+{
+	const float across = (float)(x - 30) / 6.0f;
+	return 20.0f + 120.0f * expf(-across * across) + 0.5f * (60 - y) * 0.25f;
+}
+
+static float pastSouthEdge(int x, int y)
+{
+	const int last = 60;
+	const int cx = clampCell(x, last), cy = clampCell(y, last);
+	const float edge = ridgeMap(cx, cy);
+	const float mirrored = ridgeMap(mirrorSample(x, last), mirrorSample(y, last));
+	const float dx = (float)(x - cx), dy = (float)(y - cy);
+	const float outside = sqrtf(dx * dx + dy * dy) * CELL;
+	float blurred = 0.0f;	// blurRing along the south row, near enough
+	for (int k = -PROFILE_RADIUS; k <= PROFILE_RADIUS; ++k)
+		blurred += ridgeMap(clampCell(cx + k, last), cy) / (2 * PROFILE_RADIUS + 1);
+	return height(edge, mirrored, mirrored, blurred, 40.0f, outside, x * CELL, y * CELL);
+}
+
+TEST(a_ridge_at_the_edge_runs_on_past_it)
+{
+	// it meets the map with no step: one cell out moves no more than a cell in does, either side of the
+	// ridge, and the slope into the edge carries on rather than folding back
+	for (int x = 0; x <= 60; ++x)
+	{
+		const float in = ridgeMap(x, 1) - ridgeMap(x, 0);
+		const float out = pastSouthEdge(x, -1) - ridgeMap(x, 0);
+		CHECK(fabsf(out) <= fabsf(in) + 0.5f);
+		if (fabsf(in) > 0.05f)
+			CHECK(out * in <= 0.0f);	// down where the map climbs away from the edge: the same slope on
+	}
+	// the ridge still stands 250 units out, most of its height over the floor beside it, where the old
+	// pull to the blurred edge had flattened it within 150
+	for (int y = -5; y >= -25; --y)
+	{
+		const float crest = pastSouthEdge(30, y), flank = pastSouthEdge(5, y);
+		CHECK(crest - flank > 0.8f * 120.0f);
+	}
+	// and no step anywhere past the edge, round the corners too
+	for (int y = -40; y <= 0; ++y)
+		for (int x = -40; x <= 100; ++x)
+		{
+			if (x >= 0 && x <= 60 && y >= 0)
+				continue;
+			const float z = pastSouthEdge(x, y);
+			CHECK(fabsf(pastSouthEdge(x + 1, y) - z) < 45.0f);
+			CHECK(fabsf(pastSouthEdge(x, y - 1) - z) < 45.0f);
+		}
 }
 
 TEST(past_a_sea_edge_it_stays_under_the_water)
@@ -45,6 +138,22 @@ TEST(past_a_sea_edge_it_stays_under_the_water)
 	}
 	CHECK_NEAR(seaHeight(12.0f, 35.0f, waterZ, 0.0f), 12.0f, 1e-4f);
 	CHECK_NEAR(seaHeight(12.0f, 35.0f, waterZ, REACH), waterZ - SEA_MARGIN, 1e-4f);
+	// a flat shallow sea (Tournament Island: floor 0, water 4) keeps the map's own depth out to the rim
+	for (int i = 0; i <= 160; ++i)
+		CHECK_NEAR(seaHeight(0.0f, 0.0f, 4.0f, 10.0f * i), 0.0f, 1e-4f);
+	// the floor follows the blur's depth with no step, from a beach (the whole margin) to deep water
+	float last = seaHeight(5.0f, 25.0f, waterZ, REACH);
+	CHECK_NEAR(last, waterZ - SEA_MARGIN, 1e-4f);
+	for (int i = 1; i <= 300; ++i)
+	{
+		const float blurred = 25.0f - 0.1f * i;
+		const float z = seaHeight(5.0f, blurred, waterZ, REACH);
+		CHECK(fabsf(z - last) < 0.25f);
+		CHECK(z <= waterZ - SEA_MARGIN_LEAST + 1e-4f);
+		last = z;
+	}
+	// a rock on a shallow edge does not carry its own depth out: the blur round it sets the floor
+	CHECK_NEAR(seaHeight(3.5f, 0.0f, 4.0f, REACH), seaHeight(0.0f, 0.0f, 4.0f, REACH), 1e-4f);
 }
 
 TEST(a_coast_mixes_land_and_sea_by_the_sea_share)
@@ -137,7 +246,7 @@ TEST(a_tile_past_the_edge_takes_its_texture_from_its_patch)
 	// cell it reads changes from patch to patch, and a patch reads one cell, along the edge and never
 	// deeper in than PATCH_SHIFT
 	unsigned lastPatch = 0;
-	int lastX = -1, lastY = -1, patches = 0, moved = 0;
+	int lastX = -1, lastY = -1, patches = 0, moved = 0, regrained = 0;
 	for (int s = -4; s >= -80; --s)
 	{
 		const PatchLayer base = mainLayer(30, s, w, h);
@@ -154,6 +263,8 @@ TEST(a_tile_past_the_edge_takes_its_texture_from_its_patch)
 			patches++;
 			if (base.cellX != lastX)
 				moved++;
+			else if (base.cellY == lastY)
+				regrained++;	// the same class, another grain: the block turned again inside the patch
 		}
 		lastPatch = base.patch;
 		lastX = base.cellX;
@@ -161,6 +272,7 @@ TEST(a_tile_past_the_edge_takes_its_texture_from_its_patch)
 	}
 	CHECK(patches >= 4);
 	CHECK(moved >= 3);
+	CHECK(regrained >= 4);
 }
 
 // The weight of `patch` at corner k of a tile, 0 if it wears none of it.
@@ -322,6 +434,78 @@ TEST(the_blur_keeps_a_flat_edge_flat_and_wraps)
 	CHECK_NEAR(out[39], 31.0f, 1e-4f);
 	CHECK_NEAR(out[PROFILE_RADIUS], 31.0f, 1e-4f);
 	CHECK_NEAR(out[PROFILE_RADIUS + 1], 30.0f, 1e-4f);
+}
+
+TEST(a_river_ends_where_it_is_drawn_from_and_to)
+{
+	// eight points, start at 0: rows (1,0) (2,7) (3,6) (4,5), as drawRiverWater walks them
+	int outer, inner, nextOuter, nextInner;
+	CHECK(riverEndRows(8, 0, 0, &outer, &inner, &nextOuter, &nextInner));
+	CHECK_EQ(outer, 1); CHECK_EQ(inner, 0); CHECK_EQ(nextOuter, 2); CHECK_EQ(nextInner, 7);
+	CHECK(riverEndRows(8, 0, 1, &outer, &inner, &nextOuter, &nextInner));
+	CHECK_EQ(outer, 4); CHECK_EQ(inner, 5); CHECK_EQ(nextOuter, 3); CHECK_EQ(nextInner, 6);
+	// a start further round wraps
+	CHECK(riverEndRows(8, 6, 1, &outer, &inner, &nextOuter, &nextInner));
+	CHECK_EQ(outer, 2); CHECK_EQ(inner, 3);
+	CHECK(!riverEndRows(3, 0, 0, &outer, &inner, &nextOuter, &nextInner));
+}
+
+TEST(a_trail_heads_out_of_the_map_never_along_or_back_in)
+{
+	float dx = -3.0f, dy = 0.0f;	// straight out of the low x side
+	CHECK(trailHeading(&dx, &dy, -1.0f, 0.0f));
+	CHECK_NEAR(dx, -1.0f, 1e-5f); CHECK_NEAR(dy, 0.0f, 1e-5f);
+	dx = -0.2f; dy = 1.0f;	// at a slant: turned out to TRAIL_LEAST_OUT, still toward +y
+	CHECK(trailHeading(&dx, &dy, -1.0f, 0.0f));
+	CHECK_NEAR(-dx, TRAIL_LEAST_OUT, 1e-4f);
+	CHECK(dy > 0.0f);
+	CHECK_NEAR(dx * dx + dy * dy, 1.0f, 1e-4f);
+	dx = 0.0f; dy = 1.0f;	// along the side
+	CHECK(!trailHeading(&dx, &dy, -1.0f, 0.0f));
+	dx = 1.0f; dy = 0.0f;	// back in
+	CHECK(!trailHeading(&dx, &dy, -1.0f, 0.0f));
+	float nx, ny, inside;
+	CHECK_EQ(nearestSide(5.0f, 50.0f, 0.0f, 100.0f, 0.0f, 100.0f, &nx, &ny, &inside), 0);
+	CHECK_EQ(nx, -1.0f); CHECK_NEAR(inside, 5.0f, 1e-5f);
+	CHECK_EQ(nearestSide(50.0f, 104.0f, 0.0f, 100.0f, 0.0f, 100.0f, &nx, &ny, &inside), 3);
+	CHECK_EQ(ny, 1.0f); CHECK_NEAR(inside, -4.0f, 1e-5f);
+}
+
+TEST(a_river_past_the_edge_digs_its_bed_and_banks_and_raises_nothing)
+{
+	Trail river = { 0.0f, 0.0f, -1.0f, 0.0f, 20.0f, 30.0f, true };
+	// straight down its line, however far out: the bed under the water
+	for (int i = 0; i < 20; ++i)
+		CHECK_NEAR(riverCarve(river, 200.0f, -100.0f * i, 0.0f), 30.0f - SEA_MARGIN, 1e-4f);
+	// across it the ground climbs: under the water inside, over it at the bank, then up the bank's slope
+	float last = -1.0e9f;
+	for (int i = 0; i <= 60; ++i)
+	{
+		const float z = riverCarve(river, 1000.0f, -300.0f, 2.0f * i);
+		CHECK(z >= last - 1e-4f);
+		last = z;
+	}
+	CHECK(riverCarve(river, 1000.0f, -300.0f, 5.0f) < 30.0f);
+	CHECK_NEAR(riverCarve(river, 1000.0f, -300.0f, 20.0f), 30.0f + SHORE_RISE, 1e-4f);
+	CHECK_NEAR(riverCarve(river, 1000.0f, -300.0f, 60.0f), 30.0f + SHORE_RISE + 40.0f * BANK_SLOPE, 1e-4f);
+	// low ground stays low, and far off it the land is the land
+	CHECK_EQ(riverCarve(river, 10.0f, -300.0f, 0.0f), 10.0f);
+	CHECK_EQ(riverCarve(river, 40.0f, -300.0f, 500.0f), 40.0f);
+}
+
+TEST(a_trail_lays_its_ends_texture_beside_it_and_none_behind)
+{
+	Trail road = { 100.0f, 50.0f, 0.0f, 1.0f, 15.0f, 0.0f, false };	// leaving by the high y side
+	CHECK_NEAR(trailShare(road, 100.0f, 400.0f), 1.0f, 1e-5f);
+	CHECK_NEAR(trailShare(road, 100.0f + road.halfWidth + TRAIL_TEXTURE_MARGIN, 400.0f), 1.0f, 1e-5f);
+	CHECK_NEAR(trailShare(road, 100.0f + road.halfWidth + TRAIL_TEXTURE_MARGIN + TRAIL_TEXTURE_BLEND, 400.0f), 0.0f, 1e-5f);
+	CHECK_NEAR(trailShare(road, 100.0f, 50.0f - 100.0f), 0.0f, 1e-5f);
+	float sx, sy;
+	trailSource(road, 90.0f, 900.0f, &sx, &sy);	// ten to the right of a road heading +y
+	CHECK_NEAR(sx, 90.0f, 1e-4f); CHECK_NEAR(sy, 50.0f, 1e-4f);
+	trailSource(road, -500.0f, 900.0f, &sx, &sy);	// far off: held at the share's reach
+	CHECK_NEAR(sx, 100.0f - (road.halfWidth + TRAIL_TEXTURE_MARGIN + TRAIL_TEXTURE_BLEND), 1e-4f);
+	CHECK_NEAR(trailDistance(road, 100.0f, 0.0f), 50.0f, 1e-4f);
 }
 
 TEST(scenery_stands_off_the_edge_and_stops_before_the_rim)

@@ -3522,12 +3522,21 @@ struct Composer
 		}
 		if( anchored ) s0 = std::max( s0, JUNCTION_CLEAR );
 
-		// evenly along it, each moved to the nearest place clear of every site and of the water already there
+		/* Evenly along it outside the crossing's calm stretch, which takes no bridge, each moved to the
+			nearest place clear of every site and of the water already there. Spread over the whole line, a
+			spot that fell in the calm stretch had to be nudged out of it, and the nudge was not always enough
+			(Heartland 3,4,250 and 6,6,360 lost a bridge). */
+		const Real calmHalf = calm ? line.calmReach - CALM_EASE + COPY_FADE + BRIDGE_DECK : 0.0f;
+		const Real calmLo = std::min( std::max( line.calmAt - calmHalf, s0 ), s1 );
+		const Real calmHi = std::min( std::max( line.calmAt + calmHalf, s0 ), s1 );
+		const Real openLength = ( s1 - s0 ) - ( calmHi - calmLo );
 		std::vector<Real> sites;
 		std::vector<const InvBridge *> ours;
 		for( size_t i = 0; i < bridges.size(); i++ )
 		{
-			Real even = s0 + ( i + 1 ) * ( s1 - s0 ) / ( bridges.size() + 1 );
+			Real even = s0 + ( i + 1 ) * openLength / ( bridges.size() + 1 );
+			if( even >= calmLo )
+				even += calmHi - calmLo;
 			Bool placed = FALSE;
 			for( Int n = 0; n <= 24 && !placed; n++ )
 			{
@@ -6991,6 +7000,8 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 
 	// the roads, a pair of objects a segment, the exemplar's own pair with the end flags most of its pairs carry
 	Int segments = 0;
+	struct PlannedPiece { size_t at; size_t road; YX ends[2]; };
+	std::vector<PlannedPiece> plannedPieces;
 	for( size_t k = 0; k < plan.roads.size(); k++ )
 	{
 		const InvRoad *road = NULL;
@@ -7014,6 +7025,8 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 		const std::vector<YX>& points = plan.roads[k].points;
 		for( size_t s = 0; s + 1 < points.size(); s++ )
 		{
+			PlannedPiece piece = { kept.size(), k, { points[s], points[s + 1] } };
+			plannedPieces.push_back( piece );
 			movedObject( src.m, pair, skm.raw, points[s].y, points[s].x, b, ++serial, kept );
 			movedObject( src.m, pair + 1, skm.raw, points[s + 1].y, points[s + 1].x, b, ++serial, kept );
 			for( Int e = 0; e < 2; e++ )
@@ -7034,7 +7047,7 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 	// behind. After each copy its road pairs are peeled from every such loose end back to a junction, and
 	// what is closed inside the copy stays. Shared ends are the exemplar's own points, compared exactly.
 	struct CopiedRoad { size_t at; Int thing; YX ends[2]; };
-	std::vector<CopiedRoad> copiedRoads;
+	std::vector<CopiedRoad> copiedRoads, keptCopies;
 	std::vector<Int> cutRoads;
 	std::vector< std::pair<YX, YX> > emittedRoads;
 	for( size_t k = 0; k < plan.roads.size(); k++ )
@@ -7106,6 +7119,7 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 			if( alive[k] )
 			{
 				emittedRoads.push_back( std::make_pair( copiedRoads[k].ends[0], copiedRoads[k].ends[1] ) );
+				keptCopies.push_back( copiedRoads[k] );
 				continue;
 			}
 			kept.erase( kept.begin() + copiedRoads[k].at, kept.begin() + copiedRoads[k].at + 2 );
@@ -7251,12 +7265,95 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 		peelCutRoads();
 	}
 
+	/* A planned segment over half of whose length lies within a cell of a copied road of its kind is the
+		same road twice, which the renderer draws as two (Tournament City's DirtRoad5, Silent River's
+		TwoLane): it goes, and a neighbour of its chain left with a new end there joins the copied road at
+		its nearest point within ROAD_JOIN_SNAP, or is flagged to fade into it. */
+	{
+		std::vector<Bool> along( plannedPieces.size(), FALSE );
+		for( size_t i = 0; i < plannedPieces.size(); i++ )
+		{
+			const PlannedPiece& piece = plannedPieces[i];
+			const Int steps = std::max( (Int)( 2.0f * hypotr( piece.ends[1].y - piece.ends[0].y, piece.ends[1].x - piece.ends[0].x ) ), 1 );
+			Int near = 0;
+			for( Int s = 0; s <= steps; s++ )
+			{
+				const YX p = yx( piece.ends[0].y + ( piece.ends[1].y - piece.ends[0].y ) * s / steps,
+					piece.ends[0].x + ( piece.ends[1].x - piece.ends[0].x ) * s / steps );
+				for( size_t c = 0; c < keptCopies.size(); c++ )
+					if( src.m.things[keptCopies[c].thing].name == plan.roads[piece.road].name
+						&& offRoad( p, keptCopies[c].ends[0], keptCopies[c].ends[1] ) <= 1.0f ) { near++; break; }
+			}
+			along[i] = 2 * near > steps + 1;
+		}
+		auto sharedByKept = [&]( const YX& p, size_t self ) -> Bool
+		{
+			for( size_t j = 0; j < plannedPieces.size(); j++ )
+				for( Int e = 0; e < 2; e++ )
+					if( j != self && !along[j] && plannedPieces[j].ends[e].y == p.y && plannedPieces[j].ends[e].x == p.x ) return TRUE;
+			return FALSE;
+		};
+		for( size_t i = 0; i < plannedPieces.size(); i++ )
+		{
+			if( along[i] ) continue;
+			const PlannedPiece& piece = plannedPieces[i];
+			for( Int e = 0; e < 2; e++ )
+			{
+				// the chain's neighbour on this end, gone
+				const size_t j = e == 0 ? i - 1 : i + 1;
+				if( ( e == 0 && i == 0 ) || j >= plannedPieces.size() || plannedPieces[j].road != piece.road || !along[j] ) continue;
+				if( sharedByKept( piece.ends[e], i ) ) continue;
+				const AsciiString& name = plan.roads[piece.road].name;
+				Real best = ROAD_JOIN_SNAP;
+				YX to = piece.ends[e];
+				for( size_t c = 0; c < keptCopies.size(); c++ )
+					for( Int g = 0; g < 2; g++ )
+					{
+						const YX& q = keptCopies[c].ends[g];
+						const Real d = hypotr( q.y - piece.ends[e].y, q.x - piece.ends[e].x );
+						if( src.m.things[keptCopies[c].thing].name == name && d < best ) { best = d; to = q; }
+					}
+				Chunk& end = kept[piece.at + e];
+				const Real wx = ( to.x - b ) * MAP_XY, wy = ( to.y - b ) * MAP_XY;
+				memcpy( &end.body[0], &wx, 4 );
+				memcpy( &end.body[4], &wy, 4 );
+				Int flags;
+				memcpy( &flags, &end.body[16], 4 );
+				flags |= FLAG_ROAD_JOIN;
+				memcpy( &end.body[16], &flags, 4 );
+			}
+		}
+		for( size_t i = plannedPieces.size(); i-- > 0; )
+			if( along[i] )
+			{
+				kept.erase( kept.begin() + plannedPieces[i].at, kept.begin() + plannedPieces[i].at + 2 );
+				segments--;
+			}
+	}
+
 	// the chunks: heights, textures, objects, water, the exemplar's light and weather
 	RawMap& out = skm.raw;
 	Chunk *heightChunk = out.chunk( "HeightMapData" );
 	for( Int i = 0; i < W * H; i++ )
 		heightChunk->body[heightChunk->body.size() - W * H + i] = (char)(UnsignedByte)heights[i];
 	cliffOf( heights, W, H, cliff );
+	/* and no tree on a wall the roads and the last levelling made after the scenery went down: an
+		Object's body is x, y, z, angle, flags, then its template name (neutralObject) */
+	{
+		const UnsignedInt objectId = out.idOf( "Object" );
+		for( size_t k = kept.size(); k-- > 0; )
+		{
+			const std::vector<char>& body = kept[k].body;
+			if( kept[k].id != objectId || body.size() < 26 || memcmp( &body[22], "Tree", 4 ) != 0 )
+				continue;
+			Real wx, wy;
+			memcpy( &wx, &body[0], 4 );
+			memcpy( &wy, &body[4], 4 );
+			const Int cx = clampi( (Int)( wx / MAP_XY ) + b, 0, W - 1 ), cy = clampi( (Int)( wy / MAP_XY ) + b, 0, H - 1 );
+			if( cliff[cy * W + cx] )
+				kept.erase( kept.begin() + k );
+		}
+	}
 	Chunk *blend = out.chunk( "BlendTileData" );
 	std::vector<char> blendBody;
 	if( !blendChunk( src, W, H, syMap, sxMap, plan.fixedTurn, cliff, heights, blendBody ) )
@@ -7281,6 +7378,15 @@ Bool rmgSynthesise( const RandomMapSettings& clamped, const std::vector<char>& e
 		Chunk *light = out.chunk( "GlobalLighting" );
 		light->version = src.m.raw.chunks[c].version;
 		light->body = src.m.raw.chunks[c].body;
+		// a night exemplar (Tournament City) hides the copied relief: its own afternoon light instead
+		Int hour = 0;
+		if( light->body.size() >= sizeof(hour) )
+			memcpy( &hour, &light->body[0], sizeof(hour) );
+		if( hour == TIME_OF_DAY_NIGHT )
+		{
+			hour = TIME_OF_DAY_AFTERNOON;
+			memcpy( &light->body[0], &hour, sizeof(hour) );
+		}
 	}
 	Chunk *world = out.chunk( "WorldInfo" );
 	{

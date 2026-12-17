@@ -55,6 +55,7 @@
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/TerrainLogic.h"
 
 #include <algorithm>
@@ -69,6 +70,7 @@ static const Real CINEMA_DRONE_TILT = -10.0f;					///< degrees: a drone camera l
 static const Real CINEMA_DRONE_CLEARANCE = 25.0f;			///< world units over the ground; a tank's turret is about 20 up
 static const Real CINEMA_PITCH_LIMIT_DEGREES = 36.0f;	///< View::setPitch clamps to PI/5 either way
 static const Real CINEMA_FOLLOW_RATE = 4.0f;						///< how fast a follow catches up, per second
+static const Real CINEMA_MOUNT_ELEVATION_LIMIT = 89.0f;	///< degrees; at 90 the eye's heading has no meaning
 static const Real CINEMA_CENTRE_GAIN = 0.5f;						///< share of the framing error taken out each frame
 static const Real CINEMA_CENTRE_LIMIT = 900.0f;					///< a correction larger than this is a bad projection
 static const Real CINEMA_FRAME_MS = 1000.0f / (Real)LOGICFRAMES_PER_SECOND;
@@ -288,6 +290,30 @@ Bool CinemaDirector_parseLine( const char *line, CinemaShot *shot, Bool *isShot,
 		if (args != 1 || (tokens[ 2 ] != "bw" && tokens[ 2 ] != "blur" && tokens[ 2 ] != "off"))
 			return refuseCinemaLine( reason, "filter takes bw, blur or off" );
 		shot->name = tokens[ 2 ];
+	}
+	else if (verb == "mount")
+	{
+		shot->verb = CINEMA_VERB_MOUNT;
+		static const char *usage = "mount <template> <yaw> <elevation> <distance> [roll <degrees>] [over <seconds>]";
+		if (args < 4 || !parseCinemaNumbers( tokens, 3, 3, shot->value ))
+			return refuseCinemaLine( reason, usage );
+		if (fabs( shot->value[ 1 ] ) > CINEMA_MOUNT_ELEVATION_LIMIT || shot->value[ 2 ] <= 0.0f)
+			return refuseCinemaLine( reason, "mount's elevation is -89 to 89 degrees and its distance above 0" );
+		shot->name = tokens[ 2 ];
+		shot->value[ 3 ] = 0.0f;
+		shot->values = 4;
+		for (Int at = 6; at < count; at += 2)
+		{
+			Real amount = 0.0f;
+			if (at + 1 >= count || !parseCinemaNumber( tokens[ at + 1 ], &amount ))
+				return refuseCinemaLine( reason, usage );
+			if (tokens[ at ] == "roll")
+				shot->value[ 3 ] = amount;
+			else if (tokens[ at ] == "over" && amount >= 0.0f)
+				shot->seconds = amount;
+			else
+				return refuseCinemaLine( reason, usage );
+		}
 	}
 	else if (verb == "drone")
 	{
@@ -714,7 +740,8 @@ enum CinemaPlaceMode
 	CINEMA_PLACE_STILL,
 	CINEMA_PLACE_ROUTE,
 	CINEMA_PLACE_FOLLOW,
-	CINEMA_PLACE_DRONE
+	CINEMA_PLACE_DRONE,
+	CINEMA_PLACE_MOUNT
 };
 
 static Bool theCinemaLoaded = FALSE;
@@ -737,6 +764,14 @@ static Real theCinemaCentreX = 0.0f;				///< what the framing loop is adding to 
 static Real theCinemaCentreY = 0.0f;
 static ObjectID theCinemaFollowID = INVALID_ID;
 static Real theCinemaFollowUntil = 0.0f;		///< 0 is for as long as the next shot allows
+static ObjectID theCinemaMountID = INVALID_ID;
+static Coord3D theCinemaMountAnchor;					///< the chased point the eye is fixed to
+static Real theCinemaMountFacing = 0.0f;			///< the unit's facing, chased, in degrees
+static CinemaTween theCinemaMountYaw;					///< degrees round the unit, 0 its right flank, 90 its nose
+static CinemaTween theCinemaMountElevation;		///< degrees over the unit's level, 89 straight down on it
+static CinemaTween theCinemaMountDistance;		///< world units from the unit
+static CinemaTween theCinemaMountRoll;
+static void cinemaMountTarget( const Object *obj, Coord3D *target );
 static Real theCinemaLastNow = 0.0f;
 static CinemaTween theCinemaZoom;
 static CinemaTween theCinemaAngle;
@@ -966,10 +1001,10 @@ static Real cinemaSolidTop( void *context, Real x, Real y )
 	return top;
 }
 
-/// the drone has the camera no longer; the player's camera comes back looking where the drone was
+/// the drone or the mount has the camera no longer; the player's camera comes back looking where the eye was
 static void cinemaLeaveDrone( void )
 {
-	if (theCinemaPlaceMode != CINEMA_PLACE_DRONE)
+	if (theCinemaPlaceMode != CINEMA_PLACE_DRONE && theCinemaPlaceMode != CINEMA_PLACE_MOUNT)
 		return;
 	theCinemaPlaceMode = CINEMA_PLACE_STILL;
 	TheTacticalView->setFreeCameraScripted( FALSE );
@@ -1268,6 +1303,42 @@ static void runShot( const CinemaShot &shot )
 			theCinemaPlaceMode = CINEMA_PLACE_STILL;
 			break;
 
+		case CINEMA_VERB_MOUNT:
+		{
+			cinemaTakeTheCamera();
+			// a second mount on the same unit moves the eye over its length; anything else is a cut
+			const Object *mounted = TheGameLogic->findObjectByID( theCinemaMountID );
+			const Bool stays = theCinemaPlaceMode == CINEMA_PLACE_MOUNT && mounted != NULL
+				&& !mounted->isEffectivelyDead() && mounted->getTemplate()->getName() == shot.name;
+			if (stays && shot.seconds > 0.0f)
+			{
+				theCinemaMountYaw.go( now, shot.value[ 0 ], shot.seconds );
+				theCinemaMountElevation.go( now, shot.value[ 1 ], shot.seconds );
+				theCinemaMountDistance.go( now, shot.value[ 2 ], shot.seconds );
+				theCinemaMountRoll.go( now, shot.value[ 3 ], shot.seconds );
+				break;
+			}
+			const Object *obj = stays ? mounted : findNearestOfTemplate( shot.name, theCinemaStillX, theCinemaStillY );
+			if (obj == NULL)
+			{
+				DEBUG_LOG(("CINEMA: mount: no '%s' on the map\n", shot.name.str()));
+				break;
+			}
+			cinemaLeaveDrone();
+			theCinemaFollowID = INVALID_ID;
+			theCinemaMountID = obj->getID();
+			cinemaMountTarget( obj, &theCinemaMountAnchor );
+			theCinemaMountFacing = obj->getOrientation() * 180.0f / PI;
+			theCinemaMountYaw.cut( shot.value[ 0 ] );
+			theCinemaMountElevation.cut( shot.value[ 1 ] );
+			theCinemaMountDistance.cut( shot.value[ 2 ] );
+			theCinemaMountRoll.cut( shot.value[ 3 ] );
+			TheTacticalView->setFreeCamera( TRUE );
+			TheTacticalView->setFreeCameraScripted( TRUE );
+			theCinemaPlaceMode = CINEMA_PLACE_MOUNT;
+			break;
+		}
+
 		case CINEMA_VERB_HUD:
 			CinemaDirector_setHudHidden( !shot.on, shot.name == "map" );
 			break;
@@ -1345,6 +1416,12 @@ static void cinemaCentreOn( Real chasedX, Real chasedY, Real height )
 	theCinemaCentreY += missY * CINEMA_CENTRE_GAIN;
 }
 
+/** degrees folded into -180 to 180, so a mounted camera turns the short way round */
+static Real cinemaShortestTurn( Real degrees )
+{
+	return degrees - 360.0f * (Real)floor( (degrees + 180.0f) / 360.0f );
+}
+
 /** A followed unit is chased, not pinned: the camera closes a fixed share of the gap every second,
 		so a unit that jinks does not shake the picture and one that dies leaves the camera where it was. */
 static void cinemaChase( Real now )
@@ -1367,6 +1444,57 @@ static void cinemaChase( Real now )
 	theCinemaStillX += (obj->getPosition()->x - theCinemaStillX) * share;
 	theCinemaStillY += (obj->getPosition()->y - theCinemaStillY) * share;
 	cinemaCentreOn( theCinemaStillX, theCinemaStillY, obj->getPosition()->z );
+}
+
+/** Where a mounted eye is fixed to: the unit, a little over its feet, and ahead of it by its velocity
+		over the chase rate. A chase trails a steady mover by exactly that, so a jet at full speed holds
+		one spot of the frame, and the chase still smooths the 30Hz steps out of the picture. */
+static void cinemaMountTarget( const Object *obj, Coord3D *target )
+{
+	*target = *obj->getPosition();
+	target->z += CINEMA_DRONE_AIM_RISE;
+	const PhysicsBehavior *physics = obj->getPhysics();
+	if (physics == NULL)
+		return;
+	const Real lead = (Real)LOGICFRAMES_PER_SECOND / CINEMA_FOLLOW_RATE;
+	target->x += physics->getVelocity()->x * lead;
+	target->y += physics->getVelocity()->y * lead;
+	target->z += physics->getVelocity()->z * lead;
+}
+
+/** The eye in the unit's own frame: round it by the yaw from its right flank, up by the elevation,
+		out by the distance, looking back at it. A dead unit leaves the eye where it last was. */
+static void cinemaRideMount( Real now )
+{
+	const Object *obj = TheGameLogic->findObjectByID( theCinemaMountID );
+	const Real elapsed = now - theCinemaLastNow;
+	if (obj != NULL && !obj->isEffectivelyDead() && elapsed > 0.0f)
+	{
+		const Real share = 1.0f - (Real)exp( -CINEMA_FOLLOW_RATE * elapsed );
+		Coord3D target;
+		cinemaMountTarget( obj, &target );
+		theCinemaMountAnchor.x += (target.x - theCinemaMountAnchor.x) * share;
+		theCinemaMountAnchor.y += (target.y - theCinemaMountAnchor.y) * share;
+		theCinemaMountAnchor.z += (target.z - theCinemaMountAnchor.z) * share;
+		const Real facing = obj->getOrientation() * 180.0f / PI;
+		theCinemaMountFacing += cinemaShortestTurn( facing - theCinemaMountFacing ) * share;
+	}
+
+	const Real outward = (theCinemaMountFacing - 90.0f + theCinemaMountYaw.at( now )) * PI / 180.0f;
+	const Real elevation = theCinemaMountElevation.at( now ) * PI / 180.0f;
+	const Real distance = theCinemaMountDistance.at( now );
+	Coord3D eye;
+	eye.x = theCinemaMountAnchor.x + distance * (Real)(cos( elevation ) * cos( outward ));
+	eye.y = theCinemaMountAnchor.y + distance * (Real)(cos( elevation ) * sin( outward ));
+	eye.z = theCinemaMountAnchor.z + distance * (Real)sin( elevation );
+
+	// the look point rides under the eye, as the drone's does: the sound is heard from there
+	theCinemaStillX = eye.x;
+	theCinemaStillY = eye.y;
+	Coord3D under;
+	under.set( eye.x, eye.y, TheTerrainLogic->getGroundHeight( eye.x, eye.y ) );
+	TheTacticalView->lookAt( &under );
+	TheTacticalView->setFreeCameraPose( &eye, outward + PI, -elevation, theCinemaMountRoll.at( now ) * PI / 180.0f );
 }
 
 void CinemaDirector_setHudHidden( Bool hidden, Bool showMap )
@@ -1432,6 +1560,10 @@ void CinemaDirector_update( void )
 	if (theCinemaFlying && theCinemaPlaceMode == CINEMA_PLACE_DRONE)
 	{
 		cinemaFlyDrone( now );
+	}
+	else if (theCinemaFlying && theCinemaPlaceMode == CINEMA_PLACE_MOUNT)
+	{
+		cinemaRideMount( now );
 	}
 	else if (theCinemaFlying)
 	{

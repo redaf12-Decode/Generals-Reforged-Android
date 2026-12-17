@@ -233,7 +233,8 @@ void test_the_generated_modes()
         position.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEPOSITION | 0;
         position.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
         expect(vertex_text(position, text), "a camera-space position is carried");
-        expect_text(text, "vec4 generated0 = vec4(viewPosition.xyz, 1.0);", "the position comes from the camera-space vertex");
+        expect_text(text, "vec3 cameraCoord0 = viewPosition.xyz;", "the position comes from the camera-space vertex");
+        expect_text(text, "vec4 generated0 = vec4(cameraCoord0.xy, 1.0, 0.0);", "a COUNT2 camera coordinate is padded (x, y, 1, 0) for the matrix");
         expect_text(text, "generated0 = mul_rows(TextureMatrix[0], generated0);", "and still goes through the stage matrix");
         expect_no_text(text, "texCoordNormal", "and needs no normal");
 
@@ -243,7 +244,7 @@ void test_the_generated_modes()
         expect(vertex_text(normal, text), "a camera-space normal is carried");
         expect_text(text, "vec3 texCoordNormal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
                 "the normal is transformed with the row-vector product");
-        expect_text(text, "vec4 generated0 = vec4(texCoordNormal, 1.0);", "the coordinate is that normal");
+        expect_text(text, "vec4 generated0 = vec4(cameraCoord0.xy, 1.0, 0.0);", "the coordinate is that normal, COUNT2-padded");
 
         VertexPipelineDescription reflection = normal;
         reflection.Stages[0].TextureCoordinateIndex = D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR | 0;

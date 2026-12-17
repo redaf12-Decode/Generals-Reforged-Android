@@ -63,4 +63,15 @@ grep -q 'caps->MaxAnisotropy = policy.MaxAnisotropy' "$RENDER/GlesDevice9.cpp" \
 grep -q 'caps->MaxTextureWidth = policy.MaxTextureExtent' "$RENDER/GlesDevice9.cpp" \
         || fail "GetDeviceCaps does not advertise the policy's texture limit"
 
+echo "== TextureAddressCaps matches the modes GlesState actually translates"
+grep -q 'caps->TextureAddressCaps = D3DPTADDRESS_WRAP | D3DPTADDRESS_MIRROR | D3DPTADDRESS_CLAMP;' \
+        "$RENDER/PosixD3D9Caps.cpp" \
+        || fail "base GLES caps do not advertise wrap/mirror/clamp"
+grep -q 'Gl.Capabilities().BorderClamp ? D3DPTADDRESS_BORDER : 0' \
+        "$RENDER/GlesDevice9.cpp" \
+        || fail "BORDER address cap is not gated on the queried border-clamp extension"
+grep -q 'case D3DTADDRESS_MIRROR: mode = GL_MIRRORED_REPEAT' \
+        "$RENDER/GlesState.cpp" \
+        || fail "GlesState mirror translation changed; re-check TextureAddressCaps"
+
 echo "OK capability rules and device contract"

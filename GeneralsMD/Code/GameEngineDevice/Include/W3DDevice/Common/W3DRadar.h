@@ -68,6 +68,7 @@ public:
 	virtual void newMap( TerrainLogic *terrain );				///< reset radar for new map
 
 	void draw( Int pixelX, Int pixelY, Int width, Int height );		///< draw the radar
+	virtual Bool drawTerrain( Int x0, Int y0, Int x1, Int y1, Bool turned );
 
 	virtual void clearShroud();
 	virtual void setShroudLevel(Int x, Int y, CellShroudStatus setting);
@@ -93,6 +94,7 @@ protected:
 	void collectLandmarks( void );								///< copy the scouted supply sources and tech buildings into m_cachedLandmarks
 	void uploadShroud( void );										///< the cache's changed cells into the shroud texture, smoothed
 	void drawViewBox( Int pixelX, Int pixelY, Int width, Int height );  ///< draw view box
+	void drawAllyViews( Int pixelX, Int pixelY, Int width, Int height );	///< each ally's camera box and cursor, in their colour (AllyViews.h)
 	void drawBoxLines( const ICoord2D *corners, const IRegion2D *picture );	///< a view box's lines through its four corners in pixels
 	void buildTerrainTexture( TerrainLogic *terrain );	 ///< create the terrain texture of the radar
 	void drawIcons( Int pixelX, Int pixelY, Int width, Int height );	///< draw all of the radar icons

@@ -504,20 +504,22 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                                 GlesTexCoord::Tail(GlesTexCoord::Used(count, available)));
                         break;
                 case GlesTexCoord::CAMERA_POSITION:
-                        append(text, "    vec4 generated%u = vec4(viewPosition.xyz, 1.0);\n", stage);
-                        break;
                 case GlesTexCoord::CAMERA_NORMAL:
-                        append(text, "    vec4 generated%u = vec4(texCoordNormal, 1.0);\n", stage);
+                case GlesTexCoord::CAMERA_REFLECTION: {
+                        // D3D9 pads a generated coordinate to its COUNT the same way it pads a
+                        // passthrough set: COUNT1 -> (x,1,0,0), COUNT2 -> (x,y,1,0), COUNT3 ->
+                        // (x,y,z,1).  Feeding (x,y,z,1) unconditionally multiplied a COUNT2
+                        // stage's texture-matrix translation by z instead of applying it.
+                        const unsigned used = GlesTexCoord::Used(count, 3);
+                        const char *expr = mode == GlesTexCoord::CAMERA_POSITION ? "viewPosition.xyz"
+                                : mode == GlesTexCoord::CAMERA_NORMAL ? "texCoordNormal"
+                                : description.LocalViewer ? "reflect(normalize(viewPosition.xyz), texCoordNormal)"
+                                : "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)";
+                        append(text, "    vec3 cameraCoord%u = %s;\n", stage, expr);
+                        append(text, "    vec4 generated%u = vec4(cameraCoord%u%s%s);\n", stage, stage,
+                                GlesTexCoord::Swizzle(used, 3), GlesTexCoord::Tail(used));
                         break;
-                case GlesTexCoord::CAMERA_REFLECTION:
-                        // R = 2(N.E)N - E with E the unit direction to the eye.  reflect(I, N) is
-                        // I - 2(N.I)N, so I is -E: the camera-space position, or the fixed (0, 0, 1) that
-                        // D3D9 uses without D3DRS_LOCALVIEWER.
-                        append(text, description.LocalViewer
-                                ? "    vec4 generated%u = vec4(reflect(normalize(viewPosition.xyz), texCoordNormal), 1.0);\n"
-                                : "    vec4 generated%u = vec4(reflect(vec3(0.0, 0.0, 1.0), texCoordNormal), 1.0);\n",
-                                stage);
-                        break;
+                }
                 case GlesTexCoord::UNSUPPORTED:
                 default: {
                         char reason[128];

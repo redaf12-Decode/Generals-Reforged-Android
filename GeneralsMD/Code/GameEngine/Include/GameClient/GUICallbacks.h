@@ -277,6 +277,10 @@ extern WindowMsgHandledType WOLBuddyOverlayInput( GameWindow *window, UnsignedIn
 // WOL Buddy Overlay Right Click menu callbacks --------------------------------------------------------------
 extern void WOLBuddyOverlayRCMenuInit( WindowLayout *layout, void *userData );
 extern WindowMsgHandledType WOLBuddyOverlayRCMenuSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 );
+/// an opened right-click menu laid out as a sheet of 56 dp rows in the screen's middle (touch only)
+extern void WOLTouchRightClickSheet( GameWindow *menu );
+/// the picked row's right-click choices, as a long press on it opens them (a phone's "..." key)
+extern void WOLOpenRowMenu( GameWindow *list );
 
 //  GameSpy Player Info Overlay ---------------------------------------------------------------------------------
 extern void GameSpyPlayerInfoOverlayInit( WindowLayout *layout, void *userData );
@@ -350,12 +354,25 @@ enum InGameChatType
 	INGAME_CHAT_PLAYERS
 };
 extern void ToggleInGameChat( Bool immediate = TRUE );
+extern Bool InGameChat_isGGMessage( const UnicodeString &msg );
 extern void HideInGameChat( Bool immediate = TRUE );
 extern void ShowInGameChat( Bool immediate = TRUE );
 void ResetInGameChat( void );
 void SetInGameChatType( InGameChatType chatType );
 Bool IsInGameChatActive();
+Bool IsInGameChatAvailable();		///< FALSE in a replay and in a game with nobody to talk to (skirmish, campaign)
 Bool GetInGameChatEntry( UnicodeString &typed, UnicodeString &audience, Int x, Int y, Int width, Int height );
+/// a line said to type's audience, or to the seat toSlot alone (>= 0); what Enter on the chat line sends
+void InGameChat_sendLine( UnicodeString msg, InGameChatType type, Int toSlot );
+/// a request to the computer allies, an AIREQ_ kind, at where the camera looks (MSG_TEAM_REQUEST)
+void InGameChat_teamRequest( Int kind );
+/// the match's chat as this machine saw it ("[name] text" in his colour), numbered from the match's first line
+void InGameChat_remember( const UnicodeString &line, Color color );
+void InGameChat_forgetLog( void );
+Int InGameChat_logTotal( void );
+Bool InGameChat_logLine( Int number, UnicodeString &text, Color &color );
+/// the touch Communicator has someone to reach: chat, or a skirmish's computer allies
+Bool InGameChat_communicatorAvailable( void );
 
 
 // Diplomacy Controls --------------------------------------------------------------------------------

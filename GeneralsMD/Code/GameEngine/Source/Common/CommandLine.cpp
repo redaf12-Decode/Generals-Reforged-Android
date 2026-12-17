@@ -788,6 +788,18 @@ Int parseFile(char *args[], int num)
 	return 2;
 }
 
+/// -campaign <campaign> <mission>: -file with the campaign behind it, so the mission's own load screen,
+/// briefing and movies run (GameEngine::init turns it into -file once TheCampaignManager exists)
+Int parseCampaign(char *args[], int num)
+{
+	if (TheWritableGlobalData && num > 2)
+	{
+		TheWritableGlobalData->m_initialCampaign = args[1];
+		TheWritableGlobalData->m_initialMission = args[2];
+	}
+	return 3;
+}
+
 
 #if defined(_DEBUG) || defined(_INTERNAL)
 Int parseDisplayDebug(char *args[], int)
@@ -1083,6 +1095,16 @@ Int parseShadowMapOldCasters(char *args[], int num)
 {
 	if (TheWritableGlobalData)
 		TheWritableGlobalData->m_shadowMapOldCasters = TRUE;
+	return 1;
+}
+
+/* -rtShadows: the sun's shadows ray traced on Direct3D 11, a prototype.  The caster pass streams its
+	 triangles out instead of drawing the map, and a compute pass traces one ray a pixel against them
+	 and the ground's heights (DX11BackendClass::Trace_Ray_Shadows).  -d3d9 and the SDL3 builds ignore it. */
+Int parseRtShadows(char *args[], int num)
+{
+	if (TheWritableGlobalData)
+		TheWritableGlobalData->m_rtShadows = TRUE;
 	return 1;
 }
 
@@ -1407,7 +1429,7 @@ Int parseNoTactics(char *args[], int num)
 	return 2;
 }
 
-/** -aiknobsoff even|odd|all engagegate,answerarmy,massunit,basewatch,strikedodge,defensequeue,costmap,abilities,maplayers,foreigntech,secondbase,killzones: those slots keep their rung with these knobs
+/** -aiknobsoff even|odd|all engagegate,answerarmy,massunit,basewatch,strikedodge,defensequeue,costmap,abilities,maplayers,foreigntech,secondbase,killzones,pressure,teamplay,dearpull,homestretch,identity,menders,bibgap,dearstay,routehome,rockvee,scouting,powerhold,harass,garrison,attention,flank,siegelead,plans,ambush,brokecenter,builders: those slots keep their rung with these knobs
 	* of its profile off, so a batch can play Hard against Hard without them, or a scenario against the AI
 	* as it was.  A measuring aid like -notactics: read only in a single-player skirmish, never in a
 	* network game, and a replay made with it is played back with it given again. */
@@ -1432,7 +1454,31 @@ Int parseAIKnobsOff(char *args[], int num)
 		if (strstr(names.str(), "foreigntech")) mask |= AIKNOB_FOREIGN_TECH;
 		if (strstr(names.str(), "secondbase")) mask |= AIKNOB_SECOND_BASE;
 		if (strstr(names.str(), "killzones")) mask |= AIKNOB_KILL_ZONES;
+		if (strstr(names.str(), "pressure")) mask |= AIKNOB_PRESSURE;
+		if (strstr(names.str(), "teamplay")) mask |= AIKNOB_TEAM_PLAY;
+		if (strstr(names.str(), "dearpull")) mask |= AIKNOB_DEAR_PULL;
+		if (strstr(names.str(), "homestretch")) mask |= AIKNOB_HOME_STRETCH;
+		if (strstr(names.str(), "identity")) mask |= AIKNOB_IDENTITY;
+		if (strstr(names.str(), "menders")) mask |= AIKNOB_MENDERS;
+		if (strstr(names.str(), "bibgap")) mask |= AIKNOB_BIB_GAP;
+		if (strstr(names.str(), "dearstay")) mask |= AIKNOB_DEAR_STAY;
+		if (strstr(names.str(), "routehome")) mask |= AIKNOB_ROUTE_HOME;
+		if (strstr(names.str(), "rockvee")) mask |= AIKNOB_ROCKVEE;
+		if (strstr(names.str(), "scouting")) mask |= AIKNOB_SCOUTING;
+		if (strstr(names.str(), "powerhold")) mask |= AIKNOB_POWER_HOLD;
+		if (strstr(names.str(), "harass")) mask |= AIKNOB_HARASS;
+		if (strstr(names.str(), "garrison")) mask |= AIKNOB_GARRISON;
+		if (strstr(names.str(), "attention")) mask |= AIKNOB_ATTENTION;
+		if (strstr(names.str(), "flank")) mask |= AIKNOB_FLANK;
+		if (strstr(names.str(), "siegelead")) mask |= AIKNOB_SIEGE_LEAD;
+		if (strstr(names.str(), "plans")) mask |= AIKNOB_PLANS;
+		if (strstr(names.str(), "ambush")) mask |= AIKNOB_AMBUSH;
 		TheWritableGlobalData->m_aiKnobsOffMask = mask;
+		Int mask2 = 0;
+		if (strstr(names.str(), "brokecenter")) mask2 |= AIKNOB2_BROKE_CENTER;
+		if (strstr(names.str(), "builders")) mask2 |= AIKNOB2_BUILDERS;
+		if (strstr(names.str(), "placewait")) mask2 |= AIKNOB2_PLACEMENT_WAIT;
+		TheWritableGlobalData->m_aiKnobsOffMask2 = mask2;
 	}
 	return 3;
 }
@@ -1991,6 +2037,20 @@ Int parseMouseStyle(char *args[], int num)
 	return 1;
 }
 
+/* -touch: the twin-thumb touch controls Android has by default (TouchControls.h), to try them on a
+	 desktop.  The mouse's left button is the first finger there on every build, as SDL's first finger is
+	 on a phone; -control's touch verbs put more fingers down.  -touch off takes them away on a phone. */
+Int parseTouchControls(char *args[], int num)
+{
+	if (TheWritableGlobalData)
+	{
+		const Bool off = num > 1 && strcasecmp(args[1], "off") == 0;
+		TheWritableGlobalData->m_touchControls = !off;
+		return off ? 2 : 1;
+	}
+	return 1;
+}
+
 /* -dx11dump <directory>: write every program the Direct3D 11 backend generates into that
 	 * directory as it is built, named by the order it was built in with the state it came from on
 	 * its first line.  A generated program that draws the wrong thing cannot be read any other way:
@@ -2408,7 +2468,7 @@ Int parseAIPersonaAll(char *args[], int num)
 
 	 -takeover <slot> empties that one seat and leaves the AI in the others: a scenario then plays one
 	 side by hand against a computer that plays the whole game, which is how an AI is asked what it
-	 does about a given army. */
+	 does about a given army.  A list, -takeover 1,3, empties those seats and leaves the AI in the rest. */
 Int parseTakeover(char *args[], int num)
 {
 	if (TheWritableGlobalData)
@@ -2416,7 +2476,20 @@ Int parseTakeover(char *args[], int num)
 		TheWritableGlobalData->m_autoSkirmishTakeover = TRUE;
 		if (num > 1 && args[1][0] >= '0' && args[1][0] <= '9')
 		{
-			TheWritableGlobalData->m_autoSkirmishTakeoverSlot = atoi(args[1]);
+			UnsignedInt slots = 0;
+			for (const char *at = args[1]; *at; )
+			{
+				const Int slot = atoi(at);
+				if (slot >= 0 && slot < MAX_SLOTS)
+					slots |= 1u << slot;
+				while (*at >= '0' && *at <= '9')
+					++at;
+				while (*at == ',')
+					++at;
+				if (*at != 0 && (*at < '0' || *at > '9'))
+					break;
+			}
+			TheWritableGlobalData->m_autoSkirmishTakeoverSlots = slots;
 			return 2;
 		}
 	}
@@ -2540,7 +2613,7 @@ Int parseSupplyPileLimit(char *args[], int num)
 	return 1;
 }
 
-/* -startshrouded: the skirmish lobby's Hidden Map for an -autoskirmish run, carried the same way as
+/* -startshrouded: Hidden Map's black start for an -autoskirmish run (no room or queue offers it), carried the same way as
 	 -incomesharing (SH= in the slot list, so the replay starts black too). */
 Int parseStartShrouded(char *args[], int num)
 {
@@ -2551,10 +2624,24 @@ Int parseStartShrouded(char *args[], int num)
 	return 1;
 }
 
+/* -daynight: the skirmish lobby's day and night cycle for an -autoskirmish run, written onto
+	 TheSkirmishGameInfo so the replay's header carries DN=1.  A network game takes only the host's
+	 options string; -netgame builds that string on every copy alike, so there it is the room's box
+	 (LANAPI::StartAutomatedGame), and a lobby game never reads it. */
+Int parseDayNight(char *args[], int num)
+{
+	if (TheWritableGlobalData)
+	{
+		TheWritableGlobalData->m_dayNight = TRUE;
+	}
+	return 1;
+}
+
 /* -gamespeed <percent>: the skirmish lobby's game speed for an -autoskirmish run, in percent of retail's
 	 pace and taken to the nearest of PLAYER_GAME_SPEED_PERCENTS (100, 125, 150, 200).  The game time
 	 each tick advances: the match still ticks LOGICFRAMES_PER_SECOND times a second, its CRC differs per
-	 speed, and the replay carries the speed (GS=).  A -netgame run always plays the native speed.  Not
+	 speed, and the replay carries the speed (GS=).  A -netgame run plays it as its room's speed (SP=),
+	 and without it a LAN room's retail pace (LANAPI::StartAutomatedGame).  Not
 	 -turbo, which fast-forwards a drawing run as fast as it goes. */
 Int parseGameSpeed(char *args[], int num)
 {
@@ -2718,6 +2805,11 @@ Int parseOnlineUser(char *args[], int num)
 Int parseOnlinePass(char *args[], int num)			{ return parseOnlineText( args, num, &GlobalData::m_onlinePass ); }
 Int parseOnlineHostGame(char *args[], int num)	{ return parseOnlineText( args, num, &GlobalData::m_onlineHostGame ); }
 Int parseOnlineJoin(char *args[], int num)			{ return parseOnlineText( args, num, &GlobalData::m_onlineJoinGame ); }
+/* -onlineparty <nick> and -onlinepartyjoin <nick>: a Team vs AI party scripted between two copies (OnlinePeer.cpp,
+	 onlinePartyScript): the first invites that friend once it is online and presses Play vs AI once it is in, the
+	 second takes that friend's invite.  Test switches like -onlinehost: what a player clicks, nothing more. */
+Int parseOnlineParty(char *args[], int num)			{ return parseOnlineText( args, num, &GlobalData::m_onlineParty ); }
+Int parseOnlinePartyJoin(char *args[], int num)	{ return parseOnlineText( args, num, &GlobalData::m_onlinePartyJoin ); }
 /* -onlinesay is chat, kept as UTF-8 like every line the service carries.  Windows hands the switch over in
 	 the ANSI code page, which on a Turkish machine made "ı" a lone 0xFD byte. */
 Int parseOnlineSay(char *args[], int num)
@@ -2752,8 +2844,11 @@ Int parseOnlineStart(char *args[], int num)
 	return hasNumber ? 2 : 1;
 }
 
-/* -onlinelogin: the online login screen at startup with empty fields, for a person trying the service by
-	 hand; the shell map goes off as it does for -onlineuser */
+/* -onlinelogin: the online login screen at startup, over the main menu; a remembered token signs in by
+	 itself and lands on the hub.  With -online this is the launcher's ONLINE key (a game started without
+	 both has no online key anywhere in the shell).  The shell map goes off here as it does for
+	 -onlineuser, and Shell::showShell turns it back on once the main menu is under the login, so Back
+	 from the online screens lands on the menu over its live map; -noshellmap and -headless keep it off. */
 Int parseOnlineLogin(char *args[], int num)
 {
 	if (TheWritableGlobalData)
@@ -2780,6 +2875,33 @@ Int parseQuickMatch(char *args[], int num)
 	return 1;
 }
 
+/* -nomultiplayer: the launcher's Play past a waiting update.  The main menu greys Multiplayer, and
+	 parseCommandLine drops every way into a network game once the whole line is read (refuseMultiplayer),
+	 so a switch before or after it on the line makes no difference. */
+Int parseNoMultiplayer(char *args[], int num)
+{
+	if (TheWritableGlobalData)
+		TheWritableGlobalData->m_noMultiplayer = TRUE;
+	return 1;
+}
+
+static void refuseMultiplayer( void )
+{
+	if (!TheWritableGlobalData || !TheWritableGlobalData->m_noMultiplayer)
+		return;
+	const Bool asked = !TheWritableGlobalData->m_onlineHost.isEmpty() || !TheWritableGlobalData->m_netGameHosts.isEmpty()
+		|| TheWritableGlobalData->m_lanLobbyOnStart || TheWritableGlobalData->m_onlineLoginOnStart || TheWritableGlobalData->m_quickMatchOnStart;
+	TheWritableGlobalData->m_onlineHost.clear();
+	TheWritableGlobalData->m_onlinePort = 0;
+	TheWritableGlobalData->m_onlineUser.clear();
+	TheWritableGlobalData->m_netGameHosts.clear();
+	TheWritableGlobalData->m_relayHost.clear();
+	TheWritableGlobalData->m_lanLobbyOnStart = FALSE;
+	TheWritableGlobalData->m_onlineLoginOnStart = FALSE;
+	TheWritableGlobalData->m_quickMatchOnStart = FALSE;
+	DEBUG_LOG(("NOMULTIPLAYER: multiplayer off for this run%s\n", asked ? ", the network switches on the line dropped" : ""));
+}
+
 /* -lanlobby starts on the LAN screen rather than the main menu.  Two copies on one machine are
    started by a script and the first thing both of them do is the same four clicks; this is those
    clicks.  It turns the shell map off with it: Shell::showShell only puts the main menu on the
@@ -2799,7 +2921,10 @@ Int parseLanLobby(char *args[], int num)
    No switch could reach it before: the room is behind two main menu clicks, so a change to its
    layout could be argued about but not photographed.  With -screenshot it can now be looked at from
    a script.  Same shell map handling as -lanlobby, and for the same reason - the room goes on top
-   of the main menu, and the main menu is only pushed when there is no shell map. */
+   of the main menu, and the main menu is only pushed when there is no shell map.  "koth" after it
+   opens the room as the Mods panel's King of the Hill card does, "deathmatch" as its Deathmatch card. */
+extern Bool skirmishKoth;
+extern Bool skirmishDeathmatch;
 Int parseSkirmishLobby(char *args[], int num)
 {
 	if (TheWritableGlobalData)
@@ -2807,7 +2932,11 @@ Int parseSkirmishLobby(char *args[], int num)
 		TheWritableGlobalData->m_skirmishLobbyOnStart = TRUE;
 		TheWritableGlobalData->m_shellMapOn = FALSE;
 	}
-	return 1;
+	const Bool koth = num > 1 && args[1] && strcasecmp(args[1], "koth") == 0;
+	const Bool deathmatch = num > 1 && args[1] && strcasecmp(args[1], "deathmatch") == 0;
+	skirmishKoth = skirmishKoth || koth;
+	skirmishDeathmatch = skirmishDeathmatch || deathmatch;
+	return koth || deathmatch ? 2 : 1;
 }
 
 /* -factionpicker [custom [<side>]] opens the skirmish staging room with the army screen up on the
@@ -2899,6 +3028,45 @@ Int parseNetAI(char *args[], int num)
 	return 2;
 }
 
+// the next argument is a number (an optional one of -coop's and -coopchallenge's)
+static Bool coopNumberAt( char *args[], int num, int i )
+{
+	return i < num && args[i] != NULL && args[i][0] >= '0' && args[i][0] <= '9';
+}
+
+/* -coop <campaign> <missionIndex> [difficulty] and -coopchallenge <general> [missionIndex] [difficulty]
+	 make a -netgame match a co-op mission (COOP-MISSIONS.md): every copy's human seat commands the
+	 mission's one country.  The campaign is a Campaign.ini name (usa, china, gla, gen_usa ...), the
+	 mission its 0-based place in that campaign, the general a Generals Challenge index (0 to 11), the
+	 difficulty 0 easy, 1 normal (the default), 2 hard.  The map is the mission's, so no -map; every copy
+	 is given the same line, as with the rest of -netgame's. */
+Int parseCoop(char *args[], int num)
+{
+	if (TheWritableGlobalData && num > 2)
+	{
+		TheWritableGlobalData->m_coopKind = 1;
+		TheWritableGlobalData->m_coopCampaign = args[1];
+		TheWritableGlobalData->m_coopMission = max( 0, atoi(args[2]) );
+		TheWritableGlobalData->m_coopDifficulty = coopNumberAt( args, num, 3 ) ? atoi(args[3]) : 1;
+		return coopNumberAt( args, num, 3 ) ? 4 : 3;
+	}
+	return 1;
+}
+
+Int parseCoopChallenge(char *args[], int num)
+{
+	if (TheWritableGlobalData && num > 1)
+	{
+		TheWritableGlobalData->m_coopKind = 2;
+		TheWritableGlobalData->m_coopGeneral = max( 0, atoi(args[1]) );
+		Int used = 2;
+		TheWritableGlobalData->m_coopMission = coopNumberAt( args, num, used ) ? atoi(args[used++]) : 0;
+		TheWritableGlobalData->m_coopDifficulty = coopNumberAt( args, num, used ) ? atoi(args[used++]) : 1;
+		return used;
+	}
+	return 1;
+}
+
 /* -replay <file> plays a replay back without the menus, the way -autoskirmish starts a match
 	 without them.  The only route into playback was ReplayMenu's list box and the _DEBUG/_INTERNAL
 	 -file switch, so a Release build could record a game and then had no way to play it back
@@ -2987,6 +3155,7 @@ static CommandLineParam params[] =
 	{ "-vertexTerrainSun", parseVertexTerrainSun },
 	{ "-noTerrainSubdivide", parseNoTerrainSubdivide },
 	{ "-shadowmapoldcasters", parseShadowMapOldCasters },
+	{ "-rtShadows", parseRtShadows },
 	{ "-shadowmapboth", parseShadowMapBoth },
 	{ "-noparticleshadows", parseNoParticleShadows },
 	{ "-novolumetricsmoke", parseNoVolumetricSmoke },
@@ -3116,6 +3285,7 @@ static CommandLineParam params[] =
 	{ "-d3d9", parseDirect3D9 },
 	{ "-language", parseTextLanguage },
 	{ "-mouse", parseMouseStyle },
+	{ "-touch", parseTouchControls },
 	{ "-dx11dump", parseDirect3D11Dump },
 	{ "-dx11post", parseDirect3D11Post },
 	{ "-autocamera", parseAutoCamera },
@@ -3131,6 +3301,7 @@ static CommandLineParam params[] =
 	{ "-superweapons", parseSuperweapons },
 	{ "-supplypilelimit", parseSupplyPileLimit },
 	{ "-startshrouded", parseStartShrouded },
+	{ "-daynight", parseDayNight },
 	{ "-gamespeed", parseGameSpeed },
 	{ "-startingcash", parseStartingCash },
 	{ "-showlanes", parseShowLanes },
@@ -3152,8 +3323,11 @@ static CommandLineParam params[] =
 	// EA kept -file to Debug and Internal, so a Release run had no way into a campaign mission
 	// without clicking through the shell
 	{ "-file", parseFile },
+	{ "-campaign", parseCampaign },
 	{ "-netgame", parseNetGame },
 	{ "-netslot", parseNetSlot },
+	{ "-coop", parseCoop },
+	{ "-coopchallenge", parseCoopChallenge },
 	{ "-netai", parseNetAI },
 	{ "-rejoin", parseRejoin },
 	{ "-rejoinfrom", parseRejoinFrom },
@@ -3168,6 +3342,8 @@ static CommandLineParam params[] =
 	{ "-onlinehost", parseOnlineHostGame },
 	{ "-onlinejoin", parseOnlineJoin },
 	{ "-onlinesay", parseOnlineSay },
+	{ "-onlineparty", parseOnlineParty },
+	{ "-onlinepartyjoin", parseOnlinePartyJoin },
 	{ "-onlinemap", parseOnlineMap },
 	{ "-onlineoptions", parseOnlineOptions },
 	{ "-onlinestart", parseOnlineStart },
@@ -3175,6 +3351,7 @@ static CommandLineParam params[] =
 	{ "-testNotice", parseTestNotice },
 	{ "-quickmatch", parseQuickMatch },
 	{ "-lanlobby", parseLanLobby },
+	{ "-nomultiplayer", parseNoMultiplayer },
 	{ "-skirmishlobby", parseSkirmishLobby },
 	{ "-factionpicker", parseFactionPicker },
 	{ "-optionsmenu", parseOptionsMenu },
@@ -3287,6 +3464,7 @@ void parseCommandLine(int argc, char *argv[])
 		}
 	}
 
+	refuseMultiplayer();
 	applyResolutionRequest();
 }
 

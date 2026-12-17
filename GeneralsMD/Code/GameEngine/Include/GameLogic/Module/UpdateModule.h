@@ -347,6 +347,9 @@ public:
 	virtual Bool isAllowPassthroughType() = 0;	///< Not all docks allow you to path through them in your AIDock machine
 	
 	virtual Bool isRallyPointAfterDockType() = 0; ///< A minority of docks want to give you a final command to their rally point
+
+	/// How many dockers other than this one are inside or hold a place in the line, those on the way included
+	virtual Int countDockersOtherThan( Object const* docker ) const = 0;
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -379,6 +382,7 @@ public:
 	virtual void setRallyPoint( const Coord3D *pos ) = 0;				///< define a "rally point" for units to move towards
 	virtual void clearRallyPoint( void ) {}											///< forget the rally point; an exit that never keeps one has nothing to forget
 	virtual const Coord3D *getRallyPoint( void ) const = 0;			///< define a "rally point" for units to move towards
+	virtual void setRallyPointTarget( ObjectID id ) {}					///< (fork) a building or transport at the rally point that what comes out gets into; setRallyPoint forgets it
 	virtual Bool useSpawnRallyPoint( void ) const { return FALSE; }
 	virtual Bool getNaturalRallyPoint( Coord3D& rallyPoint, Bool offset = TRUE ) const {rallyPoint.x=rallyPoint.y=rallyPoint.z=0; return false;}	///< get the natural "rally point" for units to move towards
 	virtual Bool getExitPosition( Coord3D& exitPosition ) const {exitPosition.x=exitPosition.y=exitPosition.z=0; return false;};					///< access to the "Door" position of the production object

@@ -67,13 +67,20 @@ class AppearanceAndToneTest {
         }
     }
 
-    /** The button style round-trips the same way, and defaults to the solid surface. */
+    /** The button style round-trips the same way, and the plain surface is the default. */
     @Test
     fun themeStyleRoundTrips() {
         assertEquals(ThemeStyle.STANDARD, ThemeStyle.DEFAULT)
+        assertEquals(3, ThemeStyle.entries.size)
         ThemeStyle.entries.forEach { style ->
             assertEquals(style, ThemeStyle.fromStorage(style.storageValue()))
         }
+    }
+
+    /** The footage style is a style again, so a value stored by that build still parses. */
+    @Test
+    fun theFootageStyleParses() {
+        assertEquals(ThemeStyle.BATTLE_FOOTAGE, ThemeStyle.fromStorage("BATTLE_FOOTAGE"))
     }
 
     /** A stale or absent style falls back instead of leaving the launcher unstyled. */

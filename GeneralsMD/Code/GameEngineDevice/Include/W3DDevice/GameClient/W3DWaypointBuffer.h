@@ -115,7 +115,8 @@ private:
 	Bool insideOtherCircle( Int self, Real x, Real y ) const;
 	///< m_ringPoints as a closed loop, without a crack where its ends meet, and an attack order's rising copies
 	void recordRingLoop( const Vector3& color, Real pulse = -1.0f, Bool withGlow = TRUE, Bool withLine = TRUE );
-	Real ringGroundZ( const SelectionCircle& c, Real x, Real y ) const;
+	Real ringGroundZ( const SelectionCircle& c, Real x, Real y, Real liftScale = 1.0f ) const;
+	Real orderGroundZ( Real x, Real y ) const;
 	///< the additive glow under it, then the line, bevelled and cut to length
 	void recordRingLine( Int count, const Vector3 *points, const Vector3& color, Real alpha = 1.0f, Bool withGlow = TRUE, Bool withLine = TRUE );
 	void addSelectionCircle( const Coord3D& pos, Real radius, PathfindLayerEnum layer, const Vector3& color, Real pulse );
@@ -138,6 +139,9 @@ private:
 	std::vector<Int> m_circleNear;						///< for each circle, the circles it overlaps, at m_circleNearFirst
 	std::vector<Int> m_circleNearFirst;
 	std::vector<Vector3> m_ringPoints;
+	std::vector<Int> m_circleGroup;						///< per circle, the first circle of the touching group it belongs to
+	std::vector<Bool> m_groupInView;					///< per group, indexed by that first circle: some circle of it is in the camera's view
+	std::vector<Int> m_groupStack;						///< the walk that fills m_circleGroup
 	std::vector<Bool> m_ringInside;						///< per sample of the circle being traced: under another circle
 	std::vector<Vector3> m_runPoints;					///< every circle's uncovered arcs, end to end
 	std::vector<Int> m_runFirst;							///< where each arc starts in m_runPoints
@@ -145,7 +149,8 @@ private:
 	std::vector<Bool> m_runUsed;							///< already joined into a loop
 	std::vector<Vector3> m_loopPoints;
 	Real m_ringWidthScale;
-	Real m_orderWidthScale;		///< the order lines' and marks': the same zoom, out to the farthest the camera goes
+	Real m_orderWidthScale;		///< the order marks': under Classic the zoom out to the farthest the camera goes, under Reforged GROUND_MARKS_ZOOM
+	Real m_orderLineZoomScale;	///< the order and rally lines': always follows camera zoom so lines stay visible when zoomed out
 
 	std::vector<WaypointDraw> m_draws;		///< this picture's pucks and lines, in the order they render
 	std::vector<Vector3> m_drawPoints;

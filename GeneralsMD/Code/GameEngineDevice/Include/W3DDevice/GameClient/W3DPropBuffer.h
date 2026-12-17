@@ -127,6 +127,9 @@ public:
 	Int drawPropCasters(RenderInfoClass &sunInfo, const SunShadowCasterCull &cull);
 	/// The radius of a model's bounding sphere at scale one, loading its type; 0 when it will not load.
 	Real getPropRadius(const AsciiString &modelName);
+	/// The lamps and searchlights whose light can reach the camera's view, in the clear, that are lit at
+	/// this much night (NightLights::propLit), with their NightLights::Kind, into robjs and kinds; returns how many.
+	Int getNightLamps(const CameraClass &camera, Real nightAmount, RenderObjClass **robjs, Int *kinds, Int max) const;
 
 	/// Add a type of prop.  Name is the w3d model name.
 	Int addPropType(const AsciiString &modelName);
@@ -149,6 +152,7 @@ protected:
 
 	TProp	m_props[MAX_PROPS];			///< The prop buffer.  All props are stored here.
 	Int			m_numProps;						///< Number of props in m_props.
+	Bool		m_allShroudInvalid = FALSE;	///< notifyShroudChanged has wiped every prop's status and nothing has asked since: the next notify has nothing to do
 	Bool		m_anythingChanged;	///< Set to true if visibility or sorting changed.
 	Bool		m_initialized;		///< True if the subsystem initialized.
 	Bool		m_doCull;

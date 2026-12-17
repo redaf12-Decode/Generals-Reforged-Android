@@ -15,6 +15,16 @@ plugins {
  */
 val testBuild = (System.getenv("ANDROID_TEST_BUILD") ?: "false").toBoolean()
 
+/**
+ * An environment value safe to embed in a generated `BuildConfig` string literal.
+ *
+ * <p>Quotes and backslashes would end or escape the literal and break the generated Java, and a
+ * newline would split it, so they are dropped rather than escaped: every value this reads is a URL
+ * or a page address, and none of them legitimately contains one.
+ */
+fun envValue(name: String): String =
+    (System.getenv(name) ?: "").replace("\\", "").replace("\"", "").filter { it.code >= 0x20 }
+
 android {
     namespace = "com.ports.zerohourreforged"
     compileSdk = 34
@@ -41,6 +51,12 @@ android {
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())
+        // A distributor's own lobby service, baked in at build time.  Unset is the normal case: the
+        // launcher then uses the service the reference client uses (OnlineService), so neither a
+        // build nor a player has to name an address.  ZH_ONLINE_LOGIN is the page a player signs in
+        // on.  Both are the names the engine's online client already reads from its environment.
+        buildConfigField("String", "ONLINE_API", "\"${envValue("ZH_ONLINE_API")}\"")
+        buildConfigField("String", "ONLINE_LOGIN", "\"${envValue("ZH_ONLINE_LOGIN")}\"")
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -208,6 +224,9 @@ dependencies {
     // SDLActivity needs androidx.core for ContextCompat; the Compose hosts need ComponentActivity.
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.2")
+    // LocalLifecycleOwner, so the battle footage pauses with the Activity instead of decoding in
+    // the background. Compose 1.7 moved it out of compose-ui into this artifact.
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.5")
 
     // Jetpack Compose, pinned by the BOM so every Compose artifact resolves to one tested set
     // (material3 1.3.0, ui/foundation/runtime 1.7.3 - the newest set that builds against

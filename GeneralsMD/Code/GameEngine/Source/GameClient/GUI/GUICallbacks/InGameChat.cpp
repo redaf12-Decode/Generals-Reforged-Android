@@ -36,6 +36,7 @@
 
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Recorder.h"
 #include "GameClient/DisconnectMenu.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/Gadget.h"
@@ -46,11 +47,15 @@
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/LanguageFilter.h"
+#include "GameClient/TouchControls.h"
 #include "GameClient/View.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/VictoryConditions.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
+
+#include <vector>
 
 static GameWindow *chatWindow = NULL;
 static GameWindow *chatTextEntry = NULL;
@@ -172,6 +177,49 @@ Bool GetInGameChatEntry( UnicodeString &typed, UnicodeString &audience, Int x, I
 }
 
 // ------------------------------------------------------------------------------------------------
+/** Under touch, once a frame while the chat is open: its windows on `bar` (TouchControls' chat line,
+	* above the soft keyboard while that shows), the audience on the left, the clear key on the right,
+	* the field between them, all at the bar's height and in body text of CHAT_TEXT_DP. */
+// ------------------------------------------------------------------------------------------------
+void InGameChat_touchLayout( const IRegion2D &bar, Real pixelsPerDp )
+{
+	if( !IsInGameChatActive() )
+		return;
+
+	const Real CHAT_TEXT_DP = 16.0f;
+	const Real POINTS_PER_PIXEL = 0.75f;
+	const Int height = bar.height(), width = bar.width();
+	const Int gap = height / 6;
+	const Int audienceWidth = height * 3, clearWidth = height * 2;
+	chatWindow->winSetPosition( bar.lo.x, bar.lo.y );
+	chatWindow->winSetSize( width, height );
+
+	static const NameKeyType clearID = NAMEKEY( "InGameChat.wnd:ButtonClear" );
+	GameFont *font = TheWindowManager->winFindFont( AsciiString( "Arial" ),
+		REAL_TO_INT( CHAT_TEXT_DP * pixelsPerDp * POINTS_PER_PIXEL ), FALSE );
+	for( GameWindow *child = chatWindow->winGetChild(); child; child = child->winGetNext() )
+	{
+		if( child == chatTypeStaticText )
+		{
+			child->winSetPosition( 0, 0 );
+			child->winSetSize( audienceWidth, height );
+		}
+		else if( child == chatTextEntry )
+		{
+			child->winSetPosition( audienceWidth + gap, 0 );
+			child->winSetSize( width - audienceWidth - clearWidth - 2 * gap, height );
+		}
+		else if( child->winGetWindowId() == clearID )
+		{
+			child->winSetPosition( width - clearWidth, 0 );
+			child->winSetSize( clearWidth, height );
+		}
+		if( font != NULL && child->winGetFont() != font )
+			child->winSetFont( font );
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 Bool IsInGameChatActive() {
 	if (chatWindow != NULL) {
@@ -180,6 +228,13 @@ Bool IsInGameChatActive() {
 		}
 	}
 	return FALSE;
+}
+
+Bool IsInGameChatAvailable() {
+	if (TheGameLogic->isInReplayGame())
+		return FALSE;
+	// EA's sandbox rule: a game that is not multiplayer has no chat unless -netMinPlayers 0
+	return TheGameInfo != NULL && (TheGameInfo->isMultiPlayer() || !TheGlobalData->m_netMinPlayers);
 }
 
 // Slash commands -------------------------------------------------------------------------
@@ -246,7 +301,48 @@ Bool handleInGameSlashCommands(UnicodeString uText)
 		return TRUE;
 	}
 
+	if (token == "pause" || token == "resume" || token == "unpause")
+	{
+		if (TheGameLogic && ThePlayerList && TheMessageStream)
+		{
+			const Bool wantPause = (token == "pause");
+			Player *local = ThePlayerList->getLocalPlayer();
+			if (!local || local->getPlayerType() != PLAYER_HUMAN || !local->isPlayableSide() || !local->isPlayerActive())
+				return TRUE;
+			if (wantPause && TheGameLogic->isMatchPaused())
+			{
+				if (TheInGameUI)
+					TheInGameUI->message("GUI:MatchAlreadyPaused");
+				return TRUE;
+			}
+			if (wantPause && TheGameLogic->getMatchPausesRemaining(local->getPlayerIndex()) <= 0)
+			{
+				if (TheInGameUI)
+					TheInGameUI->message("GUI:MatchPauseNoRemaining", (Int)GameLogic::MATCH_PAUSE_MAX_PER_PLAYER);
+				return TRUE;
+			}
+			if (!wantPause && !TheGameLogic->isMatchPaused())
+				return TRUE;
+
+			GameMessage *pauseMsg = TheMessageStream->appendMessage(GameMessage::MSG_MATCH_PAUSE);
+			pauseMsg->appendBooleanArgument(wantPause);
+		}
+		return TRUE;
+	}
+
 	return FALSE; // not a slash command
+}
+
+// ------------------------------------------------------------------------------------------------
+/// a request to the computer allies (MSG_TEAM_REQUEST, an AIREQ_ kind) at where the camera looks
+// ------------------------------------------------------------------------------------------------
+void InGameChat_teamRequest( Int kind )
+{
+	Coord3D pos;
+	TheTacticalView->getPosition( &pos );
+	GameMessage *request = TheMessageStream->appendMessage( GameMessage::MSG_TEAM_REQUEST );
+	request->appendIntegerArgument( kind );
+	request->appendLocationArgument( pos );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -263,13 +359,173 @@ static void sendTeamRequest( const UnicodeString &line )
 	{
 		if( line.compareNoCase( COMMANDS[ c ].word ) != 0 )
 			continue;
-		Coord3D pos;
-		TheTacticalView->getPosition( &pos );
-		GameMessage *request = TheMessageStream->appendMessage( GameMessage::MSG_TEAM_REQUEST );
-		request->appendIntegerArgument( COMMANDS[ c ].kind );
-		request->appendLocationArgument( pos );
+		InGameChat_teamRequest( COMMANDS[ c ].kind );
 		return;
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+// Returns TRUE if an in-game chat message is a standard "gg" surrender call ("gg", "gg wp", "ggwp")
+// after trimming whitespace and trailing punctuation (!, ., ?).
+// ------------------------------------------------------------------------------------------------
+Bool InGameChat_isGGMessage( const UnicodeString &msg )
+{
+	UnicodeString trimmed = msg;
+	trimmed.trim();
+	const WideChar *s = trimmed.str();
+	Int len = trimmed.getLength();
+	while (len > 0 && (s[len - 1] == u'!' || s[len - 1] == u'.' || s[len - 1] == u'?' || s[len - 1] == u' '))
+		--len;
+	if (len < 2 || len > 5)
+		return FALSE;
+
+	char buf[8];
+	Int out = 0;
+	for (Int i = 0; i < len && out < 7; ++i)
+	{
+		const WideChar ch = s[i];
+		if (ch >= u'A' && ch <= u'Z')
+			buf[out++] = (char)(ch - u'A' + 'a');
+		else if (ch >= u'a' && ch <= u'z')
+			buf[out++] = (char)ch;
+		else if (ch == u' ')
+			buf[out++] = ' ';
+		else
+			return FALSE;
+	}
+	buf[out] = '\0';
+	return (strcmp( buf, "gg" ) == 0 || strcmp( buf, "ggwp" ) == 0 || strcmp( buf, "gg wp" ) == 0);
+}
+
+// ------------------------------------------------------------------------------------------------
+/** One line said: a request to the computer allies when it is one, a slash command, else chat to
+	* type's audience through the network (toSlot >= 0: that seat alone, and the sender sees it too).
+	* With no network (a skirmish, where only the computer allies listen) the line is shown here only. */
+// ------------------------------------------------------------------------------------------------
+void InGameChat_sendLine( UnicodeString msg, InGameChatType type, Int toSlot )
+{
+	msg.trim();
+	if (msg.isEmpty())
+		return;
+	sendTeamRequest(msg);
+	if (handleInGameSlashCommands(msg))
+		return;
+	const Player *localPlayer = ThePlayerList->getLocalPlayer();
+	if (TheNetwork == NULL)
+	{
+		if (localPlayer && TheInGameUI)
+			TheInGameUI->chatMessage(const_cast<Player *>(localPlayer), msg);
+		return;
+	}
+	AsciiString playerName;
+	SlotMask playerMask = 0;
+
+	for (Int i=0; i<MAX_SLOTS; ++i)
+	{
+		playerName.format("player%d", i);
+		const Player *player = ThePlayerList->findPlayerWithNameKey( TheNameKeyGenerator->nameToKey( playerName ) );
+		if (player && localPlayer)
+		{
+			if (toSlot >= 0)
+			{
+				// by slot: a Captain mate drives this same Player and is not in the whisper
+				if (i == toSlot || i == TheGameInfo->getLocalSlotNum())
+					playerMask |= slotBit(i);
+				continue;
+			}
+			switch (type)
+			{
+			case INGAME_CHAT_EVERYONE:
+				if (!TheGameInfo->getConstSlot(i)->isMuted())
+					playerMask |= slotBit(i);
+				break;
+			case INGAME_CHAT_ALLIES:
+				if ( (player->getRelationship(localPlayer->getDefaultTeam()) == ALLIES &&
+					localPlayer->getRelationship(player->getDefaultTeam()) == ALLIES) || player==localPlayer )
+					playerMask |= slotBit(i);
+				break;
+			case INGAME_CHAT_PLAYERS:
+				if ( player == localPlayer )
+					playerMask |= slotBit(i);
+				break;
+			}
+		}
+	}
+	TheLanguageFilter->filterLine(msg);
+	TheNetwork->sendChat(msg, playerMask);
+	if (localPlayer && !localPlayer->isPlayerObserver() && localPlayer->isPlayerActive()
+		&& (!TheVictoryConditions || TheVictoryConditions->getEndFrame() == 0)
+		&& (!TheRecorder || TheRecorder->getMode() != RECORDERMODETYPE_PLAYBACK)
+		&& TheGameLogic && (TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame())
+		&& InGameChat_isGGMessage(msg)
+		&& TheInGameUI && !TheInGameUI->isGGCountdownActive())
+	{
+		TheInGameUI->startGGCountdown();
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The chat this match said to this machine, for the touch Communicator's history; at most
+	* CHAT_LOG_MOST lines, the oldest dropped.  Lines are numbered from the match's first. */
+// ------------------------------------------------------------------------------------------------
+enum { CHAT_LOG_MOST = 200 };
+struct ChatLogLine { UnicodeString text; Color color; };
+static std::vector< ChatLogLine > theChatLog;
+static Int theChatLogTotal = 0;
+
+void InGameChat_remember( const UnicodeString &line, Color color )
+{
+	ChatLogLine said;
+	said.text = line;
+	said.color = color;
+	theChatLog.push_back( said );
+	if ((Int)theChatLog.size() > CHAT_LOG_MOST)
+		theChatLog.erase( theChatLog.begin() );
+	++theChatLogTotal;
+}
+
+void InGameChat_forgetLog( void )
+{
+	theChatLog.clear();
+	theChatLogTotal = 0;
+}
+
+Int InGameChat_logTotal( void )
+{
+	return theChatLogTotal;
+}
+
+Bool InGameChat_logLine( Int number, UnicodeString &text, Color &color )
+{
+	const Int index = number - (theChatLogTotal - (Int)theChatLog.size());
+	if (index < 0 || index >= (Int)theChatLog.size())
+		return FALSE;
+	text = theChatLog[ index ].text;
+	color = theChatLog[ index ].color;
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/// the touch Communicator has someone to reach: chat, or a skirmish's computer allies for the quick calls
+// ------------------------------------------------------------------------------------------------
+Bool InGameChat_communicatorAvailable( void )
+{
+	if (IsInGameChatAvailable())
+		return TRUE;
+	if (TheGameLogic == NULL || TheGameLogic->isInReplayGame() || ThePlayerList == NULL)
+		return FALSE;
+	const Player *local = ThePlayerList->getLocalPlayer();
+	if (local == NULL || !local->isPlayerActive())
+		return FALSE;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const Player *player = ThePlayerList->getNthPlayer( i );
+		if (player != local && player->getPlayerType() == PLAYER_COMPUTER && player->isPlayableSide()
+				&& player->getRelationship( local->getDefaultTeam() ) == ALLIES
+				&& local->getRelationship( player->getDefaultTeam() ) == ALLIES)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -285,10 +541,7 @@ void ToggleInGameChat( Bool immediate )
 	if (Clock_Milliseconds() - hiddenAtMs < SAME_PRESS_MS)
 		return;
 
-	if (TheGameLogic->isInReplayGame())
-		return;
-
-	if (!TheGameInfo->isMultiPlayer() && TheGlobalData->m_netMinPlayers)
+	if (!IsInGameChatAvailable())
 		return;
 
 	if (chatWindow)
@@ -301,43 +554,7 @@ void ToggleInGameChat( Bool immediate )
 			if (chatTextEntry)
 			{
 				// Send what is there, clear it out, and hide the window
-				UnicodeString msg = GadgetTextEntryGetText( chatTextEntry );
-				msg.trim();
-				if (!msg.isEmpty())
-					sendTeamRequest(msg);
-				if (!msg.isEmpty() && !handleInGameSlashCommands(msg))
-				{
-					const Player *localPlayer = ThePlayerList->getLocalPlayer();
-					AsciiString playerName;
-					SlotMask playerMask = 0;
-
-					for (Int i=0; i<MAX_SLOTS; ++i)
-					{
-						playerName.format("player%d", i);
-						const Player *player = ThePlayerList->findPlayerWithNameKey( TheNameKeyGenerator->nameToKey( playerName ) );
-						if (player && localPlayer)
-						{
-							switch (inGameChatType)
-							{
-							case INGAME_CHAT_EVERYONE:
-								if (!TheGameInfo->getConstSlot(i)->isMuted())
-									playerMask |= slotBit(i);
-								break;
-							case INGAME_CHAT_ALLIES:
-								if ( (player->getRelationship(localPlayer->getDefaultTeam()) == ALLIES &&
-									localPlayer->getRelationship(player->getDefaultTeam()) == ALLIES) || player==localPlayer )
-									playerMask |= slotBit(i);
-								break;
-							case INGAME_CHAT_PLAYERS:
-								if ( player == localPlayer )
-									playerMask |= slotBit(i);
-								break;
-							}
-						}
-					}
-					TheLanguageFilter->filterLine(msg);
-					TheNetwork->sendChat(msg, playerMask);
-				}
+				InGameChat_sendLine( GadgetTextEntryGetText( chatTextEntry ), inGameChatType, -1 );
 				GadgetTextEntrySetText( chatTextEntry, UnicodeString::TheEmptyString );
 				HideInGameChat( immediate );
 				hiddenAtMs = Clock_Milliseconds();

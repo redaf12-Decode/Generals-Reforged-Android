@@ -98,6 +98,7 @@ struct GpuTimingSlot
 static GpuTimingSlot GpuSlots[GPU_TIMING_SLOTS];
 static bool GpuTiming = false;
 static bool FrameOpen = false;				// a Begin_Scene since the last flip
+static bool WorldFinished = false;			// this frame's world is drawn (Direct3D11_Finish_Scene), for the menu backdrop
 static unsigned FrameNumber = 0;			// flips so far; frame n writes slot n % GPU_TIMING_SLOTS
 
 // What the frames read back since the last report add up to.
@@ -296,6 +297,7 @@ static void begin_frame()
 		GpuWindow.ScreenMs += present_to_screen_ms;
 	}
 	FrameOpen = true;
+	WorldFinished = false;
 	if (!GpuTiming) {
 		return;
 	}
@@ -709,6 +711,28 @@ bool Direct3D11_Holds_Terrain_Heights()
 	return Active && Backend.Holds_Terrain_Heights();
 }
 
+void Direct3D11_Set_Terrain_Relief(bool on)
+{
+	if (Active) {
+		Backend.Set_Terrain_Relief(on);
+	}
+}
+
+bool Direct3D11_Set_Terrain_Relief_Map(const unsigned char * rgba, unsigned width, unsigned height)
+{
+	return Active && Backend.Set_Terrain_Relief_Map(rgba, width, height);
+}
+
+bool Direct3D11_Holds_Terrain_Relief()
+{
+	return Active && Backend.Holds_Terrain_Relief();
+}
+
+bool Direct3D11_Set_Terrain_Ledges_Map(const unsigned int * texels, unsigned width, unsigned height)
+{
+	return Active && Backend.Set_Terrain_Ledges_Map(texels, width, height);
+}
+
 void Direct3D11_Set_Soft_Particles(bool soft)
 {
 	if (Active) {
@@ -897,6 +921,54 @@ unsigned Direct3D11_Requested_Draw_Effect(float parameters[4])
 	return 0;
 }
 
+// The Ambient Occlusion option's three programs out of the backend's cache, or compiled into it, the
+// first time the option or the sun shafts (which finish on its blur and upsample) ask.
+static void load_world_ao_programs()
+{
+	if (!Post.Wants_World_Ao_Programs()) {
+		return;
+	}
+	for (unsigned index = 0; index < DX11PostProcessClass::WORLD_AO_PROGRAMS; ++index) {
+		std::vector<unsigned char> code;
+		if (Backend.Compile_Pixel_Program(Post.World_Ao_Program_Source(index), "dx11worldao", code) && !code.empty()) {
+			Post.Load_World_Ao_Program(index, &code[0], code.size());
+		} else {
+			Post.Load_World_Ao_Program(index, NULL, 0);
+		}
+	}
+}
+
+// The SunShafts option over the scene, between the haze and the atmosphere, only on a frame whose sun
+// map the shadow pass filled (SunShadow::ReceivesView: renderShadowMap clears it first and sets it last),
+// so a frame the pass bailed on never marches last frame's map.  Strength zero wants no program and
+// draws nothing, which is the frame as it was.
+static bool sun_shafts_scene(const float world_from_clip[16])
+{
+	if (!DrawEffectsAllowed || !SunShadow::ReceivesView(NULL) || Backend.Shadow_Map() == NULL) {
+		return false;
+	}
+	if (Post.Wants_Sun_Shaft_Programs()) {
+		for (unsigned index = 0; index < DX11PostProcessClass::SUN_SHAFT_PROGRAMS; ++index) {
+			std::vector<unsigned char> code;
+			if (Backend.Compile_Pixel_Program(Post.Sun_Shaft_Program_Source(index), "dx11sunshafts", code) && !code.empty()) {
+				Post.Load_Sun_Shaft_Program(index, &code[0], code.size());
+			} else {
+				Post.Load_Sun_Shaft_Program(index, NULL, 0);
+			}
+		}
+	}
+	float projection_x = 0.0f;
+	float projection_y = 0.0f;
+	Backend.Scene_Projection_Scale(projection_x, projection_y);
+	// The terrain's heights, held while the ground's sun is per pixel, tell casters from rising ground
+	// and keep the lift on the ground; without them the shafts go by the surface's tilt alone.
+	float heights_mapping[3] = { 0.0f, 0.0f, 0.0f };
+	Backend.Terrain_Heights_Mapping(heights_mapping);
+	return Post.Sun_Shafts_Scene(Device.Get_Depth_Texture(), world_from_clip, Backend.Shadow_Map(),
+		Backend.Sun_View_Projection(), Backend.Shadow_Bias(), Backend.Shadow_Strength(), projection_x, projection_y,
+		Backend.Holds_Terrain_Heights() ? Backend.Terrain_Heights_View() : NULL, heights_mapping);
+}
+
 void Direct3D11_Occlude_Scene()
 {
 	if (!Active || !Backend.Draws_Into_Scene()) {
@@ -918,6 +990,7 @@ void Direct3D11_Occlude_Scene()
 		// The fog's memory look first, so the haze lies over ground already drained of its colour.
 		drew = Post.Shroud_Memory_Scene(Device.Get_Depth_Texture(), world_from_clip) || drew;
 		drew = Post.Haze_Scene(Device.Get_Depth_Texture(), world_from_clip) || drew;
+		drew = sun_shafts_scene(world_from_clip) || drew;
 		drew = Post.Atmosphere_Scene(Device.Get_Depth_Texture(), world_from_clip) || drew;
 	}
 	if (drew) {
@@ -951,16 +1024,7 @@ void Direct3D11_Ambient_Occlusion()
 	if (!Active || !DrawEffectsAllowed || !Backend.Draws_Into_Scene()) {
 		return;
 	}
-	if (Post.Wants_World_Ao_Programs()) {
-		for (unsigned index = 0; index < DX11PostProcessClass::WORLD_AO_PROGRAMS; ++index) {
-			std::vector<unsigned char> code;
-			if (Backend.Compile_Pixel_Program(Post.World_Ao_Program_Source(index), "dx11worldao", code) && !code.empty()) {
-				Post.Load_World_Ao_Program(index, &code[0], code.size());
-			} else {
-				Post.Load_World_Ao_Program(index, NULL, 0);
-			}
-		}
-	}
+	load_world_ao_programs();
 	float world_from_clip[16];
 	if (!Backend.Scene_World_From_Clip(world_from_clip)) {
 		return;
@@ -969,9 +1033,59 @@ void Direct3D11_Ambient_Occlusion()
 	float projection_x = 0.0f;
 	float projection_y = 0.0f;
 	Backend.Scene_Projection_Scale(projection_x, projection_y);
-	if (Post.World_Occlude_Scene(Device.Get_Depth_Texture(), world_from_clip, projection_x, projection_y)) {
+	// At the Ray Traced level the half size term comes from rays when the grid was built this frame;
+	// at every other level this is NULL and timing does nothing.
+	float shroud_rect[4];
+	ID3D11ShaderResourceView * shroud = Post.World_Ao_Shroud(shroud_rect);
+	Backend.Time_Ray_Occlusion(true, false);
+	ID3D11ShaderResourceView * traced = Post.World_Occlusion_Ready()
+		? Backend.Trace_Ray_Occlusion(world_from_clip, shroud, shroud_rect) : NULL;
+	bool took_traced = false;
+	const bool occluded = Post.World_Occlude_Scene(Device.Get_Depth_Texture(), world_from_clip, projection_x,
+		projection_y, traced, &took_traced);
+	Backend.Time_Ray_Occlusion(false, took_traced);
+	if (occluded) {
 		Backend.Resume_Scene();
 	}
+}
+
+void Direct3D11_Set_Ray_Traced_Shadows(bool wanted)
+{
+	Backend.Set_Ray_Traced_Shadows(wanted);
+}
+
+void Direct3D11_Ray_Traced_Lights()
+{
+	if (Active && Backend.Trace_Ray_Lights()) {
+		Backend.Resume_Scene();
+	}
+}
+
+void Direct3D11_Ray_Traced_Shadows()
+{
+	if (Active && Backend.Trace_Ray_Shadows()) {
+		Backend.Resume_Scene();
+	}
+}
+
+bool Direct3D11_Ray_Shade_Waiting()
+{
+	return Active && Backend.Ray_Shade_Waiting();
+}
+
+std::string Direct3D11_Ray_Shadow_Report()
+{
+	return Active ? Backend.Ray_Shadow_Report() : std::string("no Direct3D 11 backend");
+}
+
+bool Direct3D11_Ray_Lights_Probing()
+{
+	return Active && Backend.Ray_Lights_Probing();
+}
+
+std::string Direct3D11_Ray_Light_Probe_Report()
+{
+	return Active ? Backend.Ray_Light_Probe_Report() : std::string();
 }
 
 void Direct3D11_Shroud_Memory()
@@ -1134,9 +1248,10 @@ static void take_the_frame_to_the_screen()
 }
 
 // The chain binds its own shaders, states and views on the context the backend's draws use.
-void Direct3D11_Finish_Scene()
+void Direct3D11_Finish_Scene(bool world)
 {
 	if (Active) {
+		WorldFinished = WorldFinished || world;
 		stamp_gpu_frame(GPU_SCENE_END);
 		// The chain's occlusion and whatever tests against the depth over the interface read it
 		// single-sampled.
@@ -1157,6 +1272,53 @@ void Direct3D11_Finish_Frame()
 		take_the_frame_to_the_screen();
 	}
 	Backend.Forget_Bindings();
+}
+
+bool Direct3D11_Draw_Backdrop(int x0, int y0, int x1, int y1, float radius)
+{
+	// A world, finished and on the screen: with the chain off the interface goes to the swap chain
+	// all frame, and a load screen's or a bare menu's own art is no world to blur.
+	if (!Active || !PresentRequested || !WorldFinished || !Backend.Draws_Into_Scene()
+			|| Device.Get_Scene_View() != Device.Get_Back_Buffer_View()) {
+		return false;
+	}
+	x0 = (x0 > 0) ? x0 : 0;
+	y0 = (y0 > 0) ? y0 : 0;
+	if (x1 <= x0 || y1 <= y0) {
+		// only asked: the chain's answer, its program and the targets it would blur into
+		return Post.Backdrop_Ready();
+	}
+
+	// The passes bind their own target and viewport; the interface goes on where it was.
+	ID3D11DeviceContext * context = Device.Get_Context();
+	ID3D11RenderTargetView * target = NULL;
+	ID3D11DepthStencilView * depth = NULL;
+	context->OMGetRenderTargets(1, &target, &depth);
+	D3D11_VIEWPORT viewport;
+	UINT viewports = 1;
+	context->RSGetViewports(&viewports, &viewport);
+
+	const bool drew = Post.Draw_Backdrop((unsigned)x0, (unsigned)y0, (unsigned)x1, (unsigned)y1, radius);
+
+	context->OMSetRenderTargets(1, &target, depth);
+	if (viewports > 0) {
+		context->RSSetViewports(1, &viewport);
+	}
+	if (target != NULL) {
+		target->Release();
+	}
+	if (depth != NULL) {
+		depth->Release();
+	}
+	Backend.Forget_Bindings();
+	return drew;
+}
+
+void Direct3D11_Stale_Backdrop()
+{
+	if (Active) {
+		Post.Stale_Backdrop();
+	}
 }
 
 void Direct3D11_Begin_Scene()

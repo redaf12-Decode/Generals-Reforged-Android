@@ -5,9 +5,12 @@
  */
 package com.ports.zerohourreforged;
 
+import android.content.Context;
 import android.util.Log;
+import android.view.SurfaceHolder;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 /**
  * The part of the native start-up contract every SDL Activity in this app must provide.
@@ -62,5 +65,57 @@ public abstract class GeneralsSdlActivity extends SDLActivity {
     /** A native start-up failure. The game overrides this and returns to the launcher. */
     public void reportStartupFailure(String problem) {
         Log.e(TAG, "native start-up failed: " + (problem == null ? "no reason given" : problem));
+    }
+
+    /**
+     * SDL's surface, with the GPU device's handshake around it. Android takes the surface away on
+     * its UI thread, and SDL releases the Vulkan window there; the frame must let the window go
+     * first, or a draw in between meets a lost surface. The native side waits until it has
+     * (SdlGpuFrame.cpp). A GLES build has no such functions, and the calls are ignored there.
+     */
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                callNativeSurfaceGoing();
+                super.surfaceDestroyed(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                super.surfaceChanged(holder, format, width, height);
+                callNativeSurfaceBack();
+            }
+        };
+    }
+
+    private static native void nativeSurfaceGoing();
+
+    private static native void nativeSurfaceBack();
+
+    private static boolean surfaceHooksMissing;
+
+    private static void callNativeSurfaceGoing() {
+        try {
+            nativeSurfaceGoing();
+        } catch (UnsatisfiedLinkError e) {
+            reportMissingSurfaceHooks("nativeSurfaceGoing");
+        }
+    }
+
+    private static void callNativeSurfaceBack() {
+        try {
+            nativeSurfaceBack();
+        } catch (UnsatisfiedLinkError e) {
+            reportMissingSurfaceHooks("nativeSurfaceBack");
+        }
+    }
+
+    private static void reportMissingSurfaceHooks(String name) {
+        if (!surfaceHooksMissing) {
+            surfaceHooksMissing = true;
+            Log.i(TAG, "no " + name + " in this build: the surface is SDL's alone");
+        }
     }
 }

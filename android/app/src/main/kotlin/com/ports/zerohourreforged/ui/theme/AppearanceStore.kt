@@ -37,6 +37,7 @@ internal object AppearanceStore {
     private const val KEY_MODE = "mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color"
     private const val KEY_THEME_STYLE = "theme_style"
+    private const val KEY_BATTLE_BACKDROP = "battle_backdrop"
 
     fun mode(context: Context): AppearanceMode =
         AppearanceMode.fromStorage(preferences(context).getString(KEY_MODE, null))
@@ -46,6 +47,16 @@ internal object AppearanceStore {
 
     fun themeStyle(context: Context): ThemeStyle =
         ThemeStyle.fromStorage(preferences(context).getString(KEY_THEME_STYLE, null))
+
+    /**
+     * Whether the battle footage plays behind the launcher.
+     *
+     * <p>Its own layer rather than part of the style, so it combines with all three finishes and with
+     * either mode. On until the player turns it off: the footage is the Reforged look, and a fresh
+     * install should open on it rather than on a solid colour.
+     */
+    fun battleBackdrop(context: Context): Boolean =
+        preferences(context).getBoolean(KEY_BATTLE_BACKDROP, true)
 
     /**
      * Saves the scheme pair while keeping the style the player already chose.
@@ -58,10 +69,21 @@ internal object AppearanceStore {
     }
 
     fun save(context: Context, mode: AppearanceMode, dynamicColor: Boolean, themeStyle: ThemeStyle) {
+        save(context, mode, dynamicColor, themeStyle, battleBackdrop(context))
+    }
+
+    fun save(
+        context: Context,
+        mode: AppearanceMode,
+        dynamicColor: Boolean,
+        themeStyle: ThemeStyle,
+        battleBackdrop: Boolean,
+    ) {
         preferences(context).edit()
             .putString(KEY_MODE, mode.storageValue())
             .putBoolean(KEY_DYNAMIC_COLOR, dynamicColor)
             .putString(KEY_THEME_STYLE, themeStyle.storageValue())
+            .putBoolean(KEY_BATTLE_BACKDROP, battleBackdrop)
             .apply()
     }
 

@@ -18,16 +18,24 @@
 
 package com.ports.zerohourreforged.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
+import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.online.OnlineController
+import com.ports.zerohourreforged.online.OnlineService
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherScreen
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherStatus
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherUiState
@@ -72,6 +80,12 @@ class LauncherHost(
         fun onShowRequirements()
         fun onShowLogs()
 
+        /**
+         * Starts the game online, with [switches] as its arguments (`-online host:port -onlinelogin`):
+         * the player is in the Online page and the server they picked is the one to dial.
+         */
+        fun onLaunchGameOnline(switches: String)
+
         /** The shortcut-button switch was flipped; the Activity persists it and tells the game. */
         fun onTouchButtonsChange(enabled: Boolean)
 
@@ -102,6 +116,7 @@ class LauncherHost(
     private var appearance by mutableStateOf(AppearanceStore.mode(activity))
     private var dynamicColor by mutableStateOf(AppearanceStore.dynamicColor(activity))
     private var themeStyle by mutableStateOf(AppearanceStore.themeStyle(activity))
+    private var battleBackdrop by mutableStateOf(AppearanceStore.battleBackdrop(activity))
     private var language by mutableStateOf(AppLanguage.current(activity))
 
     /** The two touchscreen switches, read by the Activity from the same stores the game reads. */
@@ -119,6 +134,17 @@ class LauncherHost(
 
     /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
     private var graphicsTesting by mutableStateOf<String?>(null)
+
+    /**
+     * The Online page's controller: the site's servers and the phone's network.
+     *
+     * <p>Owned here rather than by the page, because the list outlives the page - a player reads it,
+     * leaves for the Graphics tab and comes back to the same list and the same chosen server - and
+     * because the chosen server belongs to the installation, not to one composition.  The page
+     * starts and stops only the network reading, which is the one part that should not run behind
+     * another screen.
+     */
+    private val online = OnlineController(activity.applicationContext)
 
     /**
      * The failure the player has to acknowledge, or null.
@@ -142,12 +168,22 @@ class LauncherHost(
         // calls this - SDL owns its surface geometry.
         Log.i(TAG, "LauncherHost.install: enabling edge-to-edge")
         activity.enableEdgeToEdgeWindow()
+        // The account is created or signed in on the site, in a browser, so coming back to this app
+        // is the moment the server list is worth reading again: a player who just registered is a
+        // player about to play.
+        activity.lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) online.refresh()
+            },
+        )
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
+            val onlineState by online.state.collectAsState()
             ZeroHourTheme(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
                 themeStyle = themeStyle,
+                battleBackdrop = battleBackdrop,
             ) {
                 LauncherScreen(
                     state = state,
@@ -160,6 +196,7 @@ class LauncherHost(
                     appearance = appearance,
                     dynamicColor = dynamicColor,
                     themeStyle = themeStyle,
+                    battleBackdrop = battleBackdrop,
                     onAppearanceChange = ::onAppearanceChange,
                     language = language,
                     onLanguageChange = ::onLanguageChange,
@@ -176,6 +213,13 @@ class LauncherHost(
                     graphicsResolution = graphicsResolution,
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
+                    online = onlineState,
+                    onOnlineRefresh = online::refresh,
+                    onOnlineChoose = online::choose,
+                    onOnlineOpenSite = ::openSitePage,
+                    onOnlineStart = { server -> callbacks.onLaunchGameOnline(OnlineService.switches(server)) },
+                    onOnlineShown = online::start,
+                    onOnlineHidden = online::stop,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
                     onTestGraphics = ::onTestGraphics,
@@ -213,6 +257,27 @@ class LauncherHost(
     fun showPermissionExplanation(message: String, onContinue: Runnable) {
         rationaleMessage = message
         rationaleContinue = { onContinue.run() }
+    }
+
+    /**
+     * Opens one of the site's own pages: register, or sign in.
+     *
+     * <p>A browser, not an in-app web view: the account is the player's on zerohour.gg, its session
+     * belongs to their browser, and this launcher never sees a password typed there.  The address
+     * comes from `OnlineService`, so the page cannot be anything but the site's.
+     */
+    private fun openSitePage(url: String) {
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            Log.w(TAG, "site page not opened: " + url, e)
+            showError(activity.getString(R.string.online_site_failed))
+        }
+    }
+
+    /** The Activity is going away: stop the controller's scope and its network callback. */
+    fun close() {
+        online.close()
     }
 
     private fun onGraphicsBackendChange(value: String) {
@@ -285,11 +350,13 @@ class LauncherHost(
         mode: AppearanceMode,
         useDynamicColor: Boolean,
         style: ThemeStyle,
+        useBattleBackdrop: Boolean,
     ) {
         appearance = mode
         dynamicColor = useDynamicColor
         themeStyle = style
-        AppearanceStore.save(activity, mode, useDynamicColor, style)
+        battleBackdrop = useBattleBackdrop
+        AppearanceStore.save(activity, mode, useDynamicColor, style, useBattleBackdrop)
     }
 
     private fun onLanguageChange(value: String) {

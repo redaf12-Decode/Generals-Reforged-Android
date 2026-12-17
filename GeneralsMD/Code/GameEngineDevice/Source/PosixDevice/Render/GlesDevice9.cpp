@@ -18,6 +18,10 @@
 #include "SdlDevice/Common/SdlSurfaceEvents.h"
 #include "engineshader.h"
 
+#include "GlesTraceConfig.h"
+#include "GlesTraceSession.h"
+#include "GlesTraceIntegration.h"
+
 #include <SDL3/SDL.h>
 
 #ifndef GL_SCISSOR_BOX
@@ -29,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <climits>
 #if defined(ZH_PLATFORM_ANDROID)
 #include <android/log.h>
 /// The milestone lines go where the rest of the renderer's logs go: logcat under the launcher's
@@ -255,11 +260,29 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
+
+        InTerrainPass(false),
+        TerrainPassDrawCount(0),
+        TerrainAtlasTexture(0),
+        TerrainBaseTexture(0),
+        TerrainDetailTexture(0),
+        TerrainLightmapTexture(0),
+        TerrainShroudTexture(0),
+        LastTerrainTileX(0),
+        LastTerrainTileY(0),
+        TerrainVisibleTiles(0),
+        TerrainCulledTiles(0),
+        TerrainMinTileX(0),
+        TerrainMinTileY(0),
+        TerrainMaxTileX(0),
+        TerrainMaxTileY(0),
         TerrainDraws(0),
         ModelDraws(0),
         WaterDraws(0),
         ShadowDraws(0),
         UiDraws(0),
+
+
         ReadbackCount(0),
         ReadbackBytesTotal(0),
         ReadbackMillisecondsTotal(0.0),
@@ -502,6 +525,34 @@ GlesRect GlesDevice9::Map_Target_Rect(const GlesRect &rectangle) const
 
 GlesDevice9::~GlesDevice9()
 {
+        // Finalize GLES Trace System before destroying resources
+        if (G_GlesTraceSession) {
+            GlesTraceSessionSummary summary;
+            summary.header = GlesTrace::MakeHeader("session_summary");
+            summary.total_frames = PresentCount;
+            summary.total_draws = Draws;
+            summary.total_scenes = G_GlesTraceSession ? (uint64_t)G_GlesTraceSession->SceneCount() : 0;
+            summary.terrain_draws = TerrainDraws;
+            summary.model_draws = ModelDraws;
+            summary.water_draws = WaterDraws;
+            summary.shadow_draws = ShadowDraws;
+            summary.ui_draws = UiDraws;
+            summary.total_cpu_ms = CpuMillisecondsTotal;
+            summary.total_swap_ms = SwapMillisecondsTotal;
+            summary.avg_frame_ms = PresentCount > 0 ? (CpuMillisecondsTotal / PresentCount) : 0.0;
+            summary.gles_vendor = Gl.Vendor();
+            summary.gles_renderer = Gl.Renderer();
+            summary.gles_version = Gl.Version();
+            summary.gles_sl_version = Gl.ShadingLanguage();
+            summary.gles_major = Gl.MajorVersion();
+            summary.gles_minor = Gl.MinorVersion();
+            summary.depth_bits = Gl.DepthBits();
+            summary.stencil_bits = Gl.StencilBits();
+            summary.egl_config = Gl.FramebufferFormat();
+
+            GlesTrace::Shutdown(summary);
+        }
+
         if (DiagnosticsEnabled) {
                 Report_Diagnostics("shutdown");
         }
@@ -650,6 +701,21 @@ RenderResult GlesDevice9::Gles_Create_Frame()
                 fprintf(stderr, "GlesDevice9: capability query failed: %s\n", Gl.CapabilityRefusal());
         }
         Report_Frame_Target();
+
+        // Initialize GLES Trace System
+        GlesTraceConfig traceConfig;
+        GlesTrace_ReadConfig(traceConfig);
+        if (traceConfig.Enabled) {
+            G_GlesTraceSession = new GlesTraceSession(traceConfig);
+            if (GlesTrace::Init(Gl)) {
+                fprintf(stderr, "GlesDevice9: %s\n", GlesTrace_ConfigSummary(traceConfig).c_str());
+            } else {
+                fprintf(stderr, "GlesDevice9: GLES trace init failed\n");
+                delete G_GlesTraceSession;
+                G_GlesTraceSession = nullptr;
+            }
+        }
+
         return D3D_OK;
 }
 
@@ -697,6 +763,10 @@ RenderResult GlesDevice9::GetDeviceCaps(D3DCAPS9 *caps)
                 caps->TextureFilterCaps &= ~(D3DPTFILTERCAPS_MINFANISOTROPIC
                         | D3DPTFILTERCAPS_MAGFANISOTROPIC);
         }
+        // BORDER is translatable only with the queried extension (Gles_Translate_AddressMode
+        // refuses it otherwise); advertise it from the same answer that gates the sampler.
+        caps->TextureAddressCaps = D3DPTADDRESS_WRAP | D3DPTADDRESS_MIRROR | D3DPTADDRESS_CLAMP
+                | (Gl.Capabilities().BorderClamp ? D3DPTADDRESS_BORDER : 0);
         caps->MaxTextureBlendStages = baseStages < policy.MaxTextureStages
                 ? baseStages : policy.MaxTextureStages;
         caps->MaxSimultaneousTextures = baseTextures < policy.MaxSimultaneousTextures
@@ -1747,33 +1817,25 @@ void GlesDevice9::Apply_State()
 {
         const RenderUInt32 *state = RenderStates;
 
-        // Blending.  D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA are source-blend states that set both
-        // factors; GL needs the same factor in destination to reproduce them.
+        // Blending.  D3DBLEND_BOTHSRCALPHA/BOTHINVSRCALPHA name both factors at once, so the four
+        // factors are resolved together; a one-factor-at-a-time mapping loses the destination half
+        // and blends the wrong way.
         const bool blend = state[D3DRS_ALPHABLENDENABLE] != 0;
         State.BlendEnabled(blend);
         if (blend) {
-                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
-                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
-                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationState = sourceState;
-                }
                 const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
-                RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : sourceState;
-                RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : destinationState;
-                if (sourceAlphaState == D3DBLEND_BOTHSRCALPHA || sourceAlphaState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationAlphaState = sourceAlphaState;
-                }
+                const RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : state[D3DRS_SRCBLEND];
+                const RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : state[D3DRS_DESTBLEND];
                 GLenum source = GL_ONE, destination = GL_ZERO;
                 GLenum sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
                 GLenum equation = GL_FUNC_ADD, alphaEquation = GL_FUNC_ADD;
-                Gles_Translate_BlendFactor(sourceState, source);
-                Gles_Translate_BlendFactor(destinationState, destination);
-                Gles_Translate_BlendFactor(sourceAlphaState, sourceAlpha);
-                Gles_Translate_BlendFactor(destinationAlphaState, destinationAlpha);
-                Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], equation);
-                Gles_Translate_BlendEquation(separate ? state[D3DRS_BLENDOPALPHA] : state[D3DRS_BLENDOP], alphaEquation);
-                State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
-                State.BlendEquationSeparate(equation, alphaEquation);
+                if (Gles_Translate_Blend_State(state[D3DRS_SRCBLEND], state[D3DRS_DESTBLEND],
+                        sourceAlphaState, destinationAlphaState, source, destination, sourceAlpha, destinationAlpha)) {
+                        Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], equation);
+                        Gles_Translate_BlendEquation(separate ? state[D3DRS_BLENDOPALPHA] : state[D3DRS_BLENDOP], alphaEquation);
+                        State.BlendFuncSeparate(source, destination, sourceAlpha, destinationAlpha);
+                        State.BlendEquationSeparate(equation, alphaEquation);
+                }
                 const RenderUInt32 factor = state[D3DRS_BLENDFACTOR];
                 State.BlendColor((GLfloat)((factor >> 16) & 0xFF) / 255.0f,
                         (GLfloat)((factor >> 8) & 0xFF) / 255.0f, (GLfloat)(factor & 0xFF) / 255.0f,
@@ -1850,10 +1912,22 @@ void GlesDevice9::Apply_State()
         const RenderUInt32 mask = state[D3DRS_COLORWRITEENABLE];
         State.ColorMask((mask & 0x1) != 0, (mask & 0x2) != 0, (mask & 0x4) != 0, (mask & 0x8) != 0);
 
-        // Depth bias.  D3D's two states are GL's factor and units.
+        // Depth bias.  D3D9's SLOPESCALEDEPTHBIAS maps to GL's factor directly; its DEPTHBIAS is a
+        // normalised depth offset, which glPolygonOffset's units are not, so it is converted to the
+        // bound depth buffer's resolution first.
         const float slope = *reinterpret_cast<const float *>(&state[D3DRS_SLOPESCALEDEPTHBIAS]);
         const float bias = *reinterpret_cast<const float *>(&state[D3DRS_DEPTHBIAS]);
-        State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope, bias);
+        unsigned depthBits = 0;
+        {
+                unsigned bits = 0;
+                bool stencil = false;
+                if (FrameDepthKey.Format != D3DFMT_UNKNOWN
+                        && Gles_Depth_Format_Bits((RenderUInt32)FrameDepthKey.Format, bits, stencil)) {
+                        depthBits = bits;
+                }
+        }
+        State.PolygonOffset(slope != 0.0f || bias != 0.0f, slope,
+                Gles_Translate_Depth_Bias_Units(bias, depthBits));
 
         // Viewport and depth range.  D3D9's viewport origin is top-left; GL's is bottom-left.
         // Surface rotation is applied exactly once here (RAW 7.1).
@@ -1905,37 +1979,27 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 return false;
         }
         if (state[D3DRS_ALPHABLENDENABLE] != 0) {
-                RenderUInt32 sourceState = state[D3DRS_SRCBLEND];
-                RenderUInt32 destinationState = state[D3DRS_DESTBLEND];
-                if (sourceState == D3DBLEND_BOTHSRCALPHA || sourceState == D3DBLEND_BOTHINVSRCALPHA) {
-                        destinationState = sourceState;
+                const bool separate = state[D3DRS_SEPARATEALPHABLENDENABLE] != 0;
+                const RenderUInt32 sourceAlphaState = separate ? state[D3DRS_SRCBLENDALPHA] : state[D3DRS_SRCBLEND];
+                const RenderUInt32 destinationAlphaState = separate ? state[D3DRS_DESTBLENDALPHA] : state[D3DRS_DESTBLEND];
+                GLenum source = GL_ONE, destination = GL_ZERO;
+                GLenum sourceAlpha = GL_ONE, destinationAlpha = GL_ZERO;
+                if (!Gles_Translate_Blend_State(state[D3DRS_SRCBLEND], state[D3DRS_DESTBLEND],
+                        sourceAlphaState, destinationAlphaState, source, destination, sourceAlpha, destinationAlpha)) {
+                        refusal = "an invalid blend factor";
+                        return false;
                 }
-                if (destinationState == D3DBLEND_SRCALPHASAT) {
+                if (destination == GL_SRC_ALPHA_SATURATE || destinationAlpha == GL_SRC_ALPHA_SATURATE) {
                         refusal = "D3DBLEND_SRCALPHASAT as a destination factor (GLES forbids it)";
                         return false;
                 }
-                if (!Gles_Translate_BlendFactor(sourceState, ignored)
-                        || !Gles_Translate_BlendFactor(destinationState, ignored)
-                        || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], ignored)) {
-                        refusal = "an invalid blend factor or equation";
+                if (!Gles_Translate_BlendEquation(state[D3DRS_BLENDOP], ignored)) {
+                        refusal = "an invalid blend equation";
                         return false;
                 }
-                if (state[D3DRS_SEPARATEALPHABLENDENABLE] != 0) {
-                        const RenderUInt32 sourceAlpha = state[D3DRS_SRCBLENDALPHA];
-                        RenderUInt32 destinationAlpha = state[D3DRS_DESTBLENDALPHA];
-                        if (sourceAlpha == D3DBLEND_BOTHSRCALPHA || sourceAlpha == D3DBLEND_BOTHINVSRCALPHA) {
-                                destinationAlpha = sourceAlpha;
-                        }
-                        if (destinationAlpha == D3DBLEND_SRCALPHASAT) {
-                                refusal = "D3DBLEND_SRCALPHASAT as an alpha destination factor (GLES forbids it)";
-                                return false;
-                        }
-                        if (!Gles_Translate_BlendFactor(sourceAlpha, ignored)
-                                || !Gles_Translate_BlendFactor(destinationAlpha, ignored)
-                                || !Gles_Translate_BlendEquation(state[D3DRS_BLENDOPALPHA], ignored)) {
-                                refusal = "an invalid separate-alpha blend factor or equation";
-                                return false;
-                        }
+                if (separate && !Gles_Translate_BlendEquation(state[D3DRS_BLENDOPALPHA], ignored)) {
+                        refusal = "an invalid separate-alpha blend equation";
+                        return false;
                 }
         }
         if (state[D3DRS_STENCILENABLE] != 0) {
@@ -1968,10 +2032,10 @@ bool GlesDevice9::Validate_State(std::string &refusal) const
                 refusal = "point scaling (GLES has no D3D point-scale formula)";
                 return false;
         }
-        if (state[D3DRS_SRGBWRITEENABLE] != 0) {
-                refusal = "sRGB write (the GLES swap chain is not configured for sRGB)";
-                return false;
-        }
+        // D3DRS_SRGBWRITEENABLE: the GLES swap chain has no sRGB framebuffer, so the linear
+        // result is presented as-is.  Refusing the draw made any pass enabling sRGB write
+        // vanish entirely on Android; a gamma-approximate image beats a missing one, and the
+        // state is not advertised in the caps so well-behaved content will not set it.
         return true;
 }
 
@@ -1985,7 +2049,14 @@ bool GlesDevice9::Bind_Constants(const GlesProgram &program, bool engine_vertex,
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
                 const void *data = engine_vertex ? (const void *)&VertexShaderConstants[0][0] : (const void *)&vertex;
                 const size_t available = engine_vertex ? sizeof(VertexShaderConstants) : sizeof(SdlVertexConstants);
-                const size_t bytes = program.VertexBlockBytes < available ? program.VertexBlockBytes : available;
+                if (program.VertexBlockBytes > available) {
+                        // Uploading a truncated block would leave the shader reading past the
+                        // bound range (undefined behaviour, and a fault on some Mali drivers).
+                        // Refuse like the pixel path below instead of silently truncating.
+                        refusal = "the vertex constant block is larger than the CPU block";
+                        return false;
+                }
+                const size_t bytes = program.VertexBlockBytes;
                 if (!Upload_Constants(VertexUniformBuffer, 0, data, bytes, VertexUploaded, VertexUploadedValid,
                                 VertexReferenced, refusal)) {
                         return false;
@@ -2440,6 +2511,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (!FrameInProgress) {
                 Ensure_Surface_Dimensions();
                 FrameInProgress = true;
+                // Trace: Frame begin
+                GlesTrace::OnFrameBegin(this);
         }
         // The request is counted before anything can refuse it: a draw the engine asked for and a
         // draw the driver was given are different facts, and a refused draw is neither submitted nor
@@ -2626,6 +2699,8 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                         }
                 }
                 SamplerProgram = program.Program;
+                // Trace: Program bind
+                GlesTrace::OnProgramBind(Shaders, program);
         }
         Apply_State();
         if (!Bind_Constants(program, engineVertex, enginePixel, vertexConstants, pixelConstants, refusal)) {
@@ -2639,15 +2714,20 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         std::string gpuRefusal;
         if (!Check_Gpu_Error("draw-bind", &gpuRefusal)) {
                 Refuse("the GL bind: " + gpuRefusal);
+                GlesTrace::OnGpuError(this, "draw-bind", GL_INVALID_OPERATION, gpuRefusal);
                 return D3DERR_NOTAVAILABLE;
         }
+
+        // Trace: Draw begin
+        uint32_t passIndex = 0; // Will be refined when pass tracking is implemented
+        if (GlesTrace_IsActive()) GlesTrace::OnDrawBegin(this, call, program, FVF, layout, 0, 0, call.StartVertex, call.BaseVertex, passIndex);
 
         // Vertex attributes: the geometry is described once and re-described only when the buffer,
         // the layout, the stride or the base offset changes.
         // One bit per location the layout uses, computed with the layout: the per-draw question is
         // "which of the eight locations does this layout not use", and walking the attributes to
         // answer it made it eight times the layout's size, every draw.
-        for (GLuint location = 0; location < 9; ++location) {
+        for (GLuint location = 0; location < (GLuint)GlesState::ATTRIBUTE_SLOTS; ++location) {
                 if ((layout.UsedLocations & (1u << location)) == 0) {
                         State.EnableVertexAttribute(location, false);
                 }
@@ -2956,8 +3036,12 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         if (!Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"),
                         &gpuRefusal)) {
                 Refuse("the GL submission: " + gpuRefusal);
+                GlesTrace::OnGpuError(this, flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"), GL_INVALID_OPERATION, gpuRefusal);
                 return D3DERR_NOTAVAILABLE;
         }
+        // Trace: Draw end (success)
+        if (GlesTrace_IsActive()) GlesTrace::OnDrawEnd(this, call, program, GlesTraceDrawEvent::Result::SUBMITTED, "", 0);
+
         // These stores are being read by a submitted draw now; a change to any of them must not be
         // written into the store they were recorded against.
         if (program.VertexBlock >= 0 && program.VertexBlockBytes > 0) {
@@ -2981,28 +3065,197 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
         ++Draws;
         ++DrawsRecorded;
         ++FrameWork.Draws;
+        // Terrain forensic tracking - detect terrain pass boundaries and track tile draws
         {
-                // The session summary's 892 draws could not be split; this is the split.  The
-                // terrain FVFs are the ones HeightMap uses (with and without normals), the water
-                // keys name the water programs, and pretransformed vertices are the interface.
-                const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
-                        || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
-                const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
-                const bool waterKey = program.Key.find("water") != std::string::npos
-                        || program.Key.find("river") != std::string::npos
-                        || program.Key.find("ocean") != std::string::npos;
-                if (SunActive) {
-                        ++ShadowDraws;
-                } else if (terrainFvf) {
-                        ++TerrainDraws;
-                } else if (waterKey) {
-                        ++WaterDraws;
-                } else if (uiFvf) {
-                        ++UiDraws;
-                } else {
-                        ++ModelDraws;
+            // The terrain FVFs are the ones HeightMap uses (with and without normals)
+            const bool terrainFvf = FVF == (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX2)
+                    || FVF == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_DIFFUSE | D3DFVF_TEX2);
+            const bool uiFvf = (FVF & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
+            const bool waterKey = program.Key.find("water") != std::string::npos
+                    || program.Key.find("river") != std::string::npos
+                    || program.Key.find("ocean") != std::string::npos;
+            if (SunActive) {
+                ++ShadowDraws;
+            } else if (terrainFvf) {
+                ++TerrainDraws;
+                
+                // Track terrain pass boundaries
+                if (!InTerrainPass) {
+                    InTerrainPass = true;
+                    TerrainPassDrawCount = 0;
+                    TerrainProgramKey = program.Key;
+                    TerrainVisibleTiles = 0;
+                    TerrainCulledTiles = 0;
+                    TerrainMinTileX = INT32_MAX;
+                    TerrainMinTileY = INT32_MAX;
+                    TerrainMaxTileX = INT32_MIN;
+                    TerrainMaxTileY = INT32_MIN;
+                    
+                    // Emit terrain pass begin
+                    GlesTrace::OnPassBegin(this, "terrain", program, FrameBackTarget);
+                    
+                    // Emit terrain map info (once per pass)
+                    GlesTrace::OnTerrainMapInfo(this, FrameWidth, FrameHeight, 32);
+                    
+                    // Emit terrain shader select
+                    GlesTrace::OnTerrainShaderSelect(this, program.Program, program.Key);
+                    
+                    // Emit terrain texture bindings - read from current texture stages.
+                    // Gated on the trace being active: Resources->Texture() uploads and binds
+                    // GL textures, so going through the stages for diagnostics alone changed
+                    // GL state on every terrain pass even with tracing off (and when tracing
+                    // was on to investigate the black terrain, the investigation itself
+                    // disturbed the frame it was measuring).
+                    // Terrain typically uses stages 0-3: base, detail, lightmap, shroud
+                    GLuint baseTex = 0, detailTex = 0, lightmapTex = 0, shroudTex = 0;
+                    if (GlesTrace_IsActive())
+                    for (unsigned stage = 0; stage < 4; ++stage) {
+                        if (Textures[stage] != NULL) {
+                            PosixTexture9 *posix = static_cast<PosixTexture9 *>(static_cast<IDirect3DTexture9 *>(Textures[stage]));
+                            if (posix != NULL) {
+                                // Get GL texture name from resources
+                                GLuint glTex = Resources->Texture(*posix, refusal);
+                                switch (stage) {
+                                    case 0: baseTex = glTex; break;
+                                    case 1: detailTex = glTex; break;
+                                    case 2: lightmapTex = glTex; break;
+                                    case 3: shroudTex = glTex; break;
+                                }
+                            }
+                        }
+                    }
+                    TerrainBaseTexture = baseTex;
+                    TerrainDetailTexture = detailTex;
+                    TerrainLightmapTexture = lightmapTex;
+                    TerrainShroudTexture = shroudTex;
+                    GlesTrace::OnTerrainTextureBindings(this, baseTex, detailTex, lightmapTex, shroudTex);
+                    
+                    // Emit terrain atlas info (base texture is typically the atlas)
+                    if (baseTex != 0) {
+                        TerrainAtlasTexture = baseTex;
+                        // We'd need to get actual atlas dimensions from the texture
+                        // For now, emit with placeholder values that can be enhanced
+                        GlesTrace::OnTerrainAtlasInfo(this, 0, 0, 0, 0, "");
+                    }
                 }
+                
+                TerrainPassDrawCount++;
+                
+                // Extract tile coordinates from BaseVertex (each tile uses a unique BaseVertex)
+                // In the terrain renderer, BaseVertex is typically tileIndex * 4 (4 vertices per tile)
+                // We approximate tile coordinates from the base vertex
+                int32_t tileX = call.BaseVertex / 256;  // Approximate tile X from base vertex
+                int32_t tileY = call.BaseVertex % 256;  // Approximate tile Y from base vertex
+                
+                // Update tile window bounds
+                if (tileX < TerrainMinTileX) TerrainMinTileX = tileX;
+                if (tileX > TerrainMaxTileX) TerrainMaxTileX = tileX;
+                if (tileY < TerrainMinTileY) TerrainMinTileY = tileY;
+                if (tileY > TerrainMaxTileY) TerrainMaxTileY = tileY;
+                TerrainVisibleTiles++;
+                
+                // Emit terrain tile window (once per pass, after first tile)
+                if (TerrainPassDrawCount == 1) {
+                    // Will emit updated window at end of pass
+                }
+                
+                // Emit terrain tile geometry
+                float uvMin[2] = {0.0f, 0.0f};
+                float uvMax[2] = {1.0f, 1.0f};
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainTileGeometry(this, tileX, tileY, call.PrimitiveCount * 3, call.Indexed ? call.PrimitiveCount * 3 : 0, uvMin, uvMax);
+                
+                // Emit terrain tile visibility
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainTileVisibility(this, tileX, tileY, true, "visible");
+                
+                // Emit terrain draw result with tile coordinates
+                if (GlesTrace_IsActive()) GlesTrace::OnTerrainDrawResult(this, tileX, tileY, GlesTraceTerrainEvent::DrawResult::SUBMITTED, "", FrameBackTarget, BackTargetDepth != 0, BackTargetHasStencil);
+                
+                // Anomaly detection: Check for missing terrain resources
+                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->GetConfig().TraceTerrain) {
+                    // TERRAIN_NO_SHADER - no valid terrain program
+                    if (program.Program == 0) {
+                        GlesTrace::ReportAnomaly(this, GlesTraceErrorEvent::Severity::ERROR, "TERRAIN_NO_SHADER",
+                            "terrain", 0, {TerrainDraws},
+                            "{\"program_id\":0,\"program_key\":\"" + program.Key + "\"}",
+                            "Valid terrain shader program", "high",
+                            "Terrain draw has no valid GLES program");
+                    }
+                    
+                    // TERRAIN_NO_TEXTURE - missing base texture
+                    if (TerrainBaseTexture == 0) {
+                        GlesTrace::ReportAnomaly(this, GlesTraceErrorEvent::Severity::WARNING, "TERRAIN_NO_TEXTURE",
+                            "terrain", 0, {TerrainDraws},
+                            "{\"base_texture\":0,\"detail_texture\":" + std::to_string(TerrainDetailTexture) + ",\"lightmap_texture\":" + std::to_string(TerrainLightmapTexture) + ",\"shroud_texture\":" + std::to_string(TerrainShroudTexture) + "}",
+                            "Valid base texture bound", "medium",
+                            "Terrain draw has no base texture bound");
+                    }
+                    
+                    // TERRAIN_FBO_INCOMPLETE - framebuffer not complete
+                    if (FrameBackTarget != 0) {
+                        GlesApi &api = Gl.Api();
+                        // Through State, never api.BindFramebuffer directly: State caches the
+                        // bound framebuffer and Bind_Target trusts that cache. Binding 0 behind
+                        // its back left the cache believing FrameBackTarget was bound while GL
+                        // drew to the default framebuffer, so the following terrain draws never
+                        // reached the backbuffer Present blits -- black terrain, traced or not
+                        // once the trace had run. The target is already bound here; just query it.
+                        State.BindFramebuffer(FrameBackTarget);
+                        GLenum status = api.CheckFramebufferStatus(GL_FRAMEBUFFER);
+                        if (status != GL_FRAMEBUFFER_COMPLETE) {
+                            GlesTrace::ReportAnomaly(this, GlesTraceErrorEvent::Severity::ERROR, "TERRAIN_FBO_INCOMPLETE",
+                                "framebuffer", 0, {TerrainDraws},
+                                "{\"fbo_id\":" + std::to_string(FrameBackTarget) + ",\"status\":" + std::to_string(status) + "}",
+                                "Framebuffer complete", "high",
+                                "Terrain FBO incomplete: " + std::to_string(status));
+                        }
+                    }
+                }
+                
+                // Optional: Terrain readback sampling (controlled by config)
+                if (GlesTrace_IsActive() && G_GlesTraceSession && G_GlesTraceSession->GetConfig().TraceTerrain && G_GlesTraceSession->GetConfig().TraceReadback) {
+                    if (TerrainPassDrawCount % std::max(1u, G_GlesTraceSession->GetConfig().TerrainReadbackInterval) == 0) {
+                        // Perform a GPU readback of the terrain tile area
+                        // We read back a small region (e.g., 64x64) around the tile
+                        const uint32_t readbackW = 64;
+                        const uint32_t readbackH = 64;
+                        const uint32_t readbackX = (tileX % 16) * 32; // Approximate tile position
+                        const uint32_t readbackY = (tileY % 16) * 32;
+                        
+                        std::vector<uint8_t> readbackData(readbackW * readbackH * 4);
+                        GlesApi &api = Gl.Api();
+                        
+                        // Read from the target the draw just used, through State so its
+                        // cached binding stays truthful (see the FBO check above); the
+                        // binding is left exactly as found.
+                        State.BindFramebuffer(FrameBackTarget);
+                        api.ReadPixels(readbackX, readbackY, readbackW, readbackH, GL_RGBA, GL_UNSIGNED_BYTE, readbackData.data());
+                        
+                        GlesTrace::OnTerrainReadback(this, readbackData, readbackW, readbackH, GL_RGBA, "after_draw");
+                    }
+                }
+                
+            } else if (waterKey) {
+                ++WaterDraws;
+            } else if (uiFvf) {
+                ++UiDraws;
+            } else {
+                ++ModelDraws;
+            }
+            
+            // End terrain pass when we switch away from terrain FVF
+            if (InTerrainPass && !terrainFvf) {
+                // Emit final terrain tile window
+                if (TerrainVisibleTiles > 0) {
+                    GlesTrace::OnTerrainTileWindow(this, TerrainMinTileX, TerrainMinTileY, TerrainMaxTileX, TerrainMaxTileY, TerrainVisibleTiles, TerrainCulledTiles);
+                }
+                
+                // Emit terrain pass end
+                GlesTrace::OnPassEnd(this, "terrain", TerrainPassDrawCount, TerrainPassDrawCount * 3, 0.0, 0.0);
+                InTerrainPass = false;
+                TerrainPassDrawCount = 0;
+            }
         }
+        
         Milestones.Submitted();
         if (!Milestones.Has_Fired(GlesStage::DrawSubmitted)) {
                 GlesMilestone submitted;
@@ -3027,6 +3280,28 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 ++FrameWork.IndexedDraws;
         }
         return D3D_OK;
+}
+
+RenderResult GlesDevice9::BeginScene()
+{
+        // Trace: Scene begin
+        GlesTrace::OnSceneBegin(this, "main", "engine");
+
+        return PosixDevice9::BeginScene();
+}
+
+RenderResult GlesDevice9::EndScene()
+{
+        // Trace: Scene end
+        // Close any open terrain pass
+        if (InTerrainPass) {
+            GlesTrace::OnPassEnd(this, "terrain", TerrainPassDrawCount, TerrainPassDrawCount * 3, 0.0, 0.0);
+            InTerrainPass = false;
+            TerrainPassDrawCount = 0;
+        }
+        GlesTrace::OnSceneEnd(this);
+
+        return PosixDevice9::EndScene();
 }
 
 RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, RenderUInt32 flags, D3DCOLOR color, float z,
@@ -3125,6 +3400,11 @@ RenderResult GlesDevice9::Clear(RenderUInt32 count, const D3DRECT *rects, Render
         const float green = (float)((color >> 8) & 0xFF) / 255.0f;
         const float blue = (float)(color & 0xFF) / 255.0f;
         const float alpha = (float)((color >> 24) & 0xFF) / 255.0f;
+
+        // Trace: Framebuffer clear
+        float clearColor[4] = {red, green, blue, alpha};
+        GlesTrace::OnFramebufferClear(this, FrameBackTarget, clearColor, z, stencil);
+
         api.ClearColor(red, green, blue, alpha);
         api.ClearDepthf(z);
         api.ClearStencil((GLint)stencil);
@@ -3536,6 +3816,9 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         }
         const double swapEnd = now_seconds();
         const double swapMilliseconds = (swapEnd - swapStart) * 1000.0;
+
+        // Trace: Frame end
+        GlesTrace::OnFrameEnd(this, cpuMilliseconds, swapMilliseconds);
         // Session totals, always on and two additions per frame: the same two wall-clock spans the
         // profiler takes, kept so the shutdown line can name them without ZH_GLES_PROFILE.
         CpuMillisecondsTotal += cpuMilliseconds;

@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- A network match behind another app plays on under MatchKeepAliveService. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
       The engine reads its .big archives with ordinary POSIX calls (chdir/open/stat/opendir) and
@@ -199,6 +202,19 @@
             android:process=":probe"
             android:exported="false"
             android:resizeableActivity="false" />
+
+        <!-- Keeps the game's process runnable while a network match plays on behind another app.
+             It runs in the game's own process, because that is the process the match answers its
+             peers from; SdlGameEngine.cpp asks NativeActivity to start and stop it. -->
+        <service
+            android:name="com.ports.zerohourreforged.MatchKeepAliveService"
+            android:exported="false"
+            android:process=":game"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="network game session" />
+        </service>
 
     </application>
 

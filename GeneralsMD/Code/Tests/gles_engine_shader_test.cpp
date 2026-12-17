@@ -234,7 +234,7 @@ int main(int argc, char **argv)
         {
                 std::string flat;
                 const bool written = EngineShader_Pixel_Program(ENGINE_SHADER_TERRAIN, pipeline, flat,
-                        COMBINER_SHADER_TARGET_GLES, false, true);
+                        COMBINER_SHADER_TARGET_GLES, false, false, true);
                 Check(written, "an engine pixel program can be generated for a flat vertex half");
                 Check(Contains(flat, "nointerpolation float4 Diffuse"),
                         "flat shading marks the diffuse input");

@@ -89,6 +89,11 @@ struct PixelPipelineDescription
 	// Set_Terrain_Relight), and the program adds the map's sun from the heights' own smooth normal
 	// before anything reads the colour (TERRAIN_RELIGHT_SAMPLING).  Key suffix ",T".
 	bool TerrainRelight = false;
+
+	// D3D11 only, and only with TerrainRelight: the Ground Relief option.  The ground's own relief at
+	// t10 bends the sun's normal and decides the blend between its two tiles (TERRAIN_RELIEF_SAMPLING).
+	// Key suffix ",N".
+	bool TerrainRelief = false;
 };
 
 struct CombinerDescription
@@ -186,7 +191,9 @@ enum
 	DRAW_EFFECT_CLOAK = 3,		///< own stealthed unit: what is behind it, gently bent, through its muted paint
 	DRAW_EFFECT_REVEALED = 4,	///< enemy stealthed unit a detector found: seen as heat
 	DRAW_EFFECT_CLOAK_SHADOW = 5,	///< own stealthed unit in the sun's map: casts a share of its shadow
-	DRAW_EFFECT_COUNT = 6
+	DRAW_EFFECT_DISSOLVE = 6,	///< a wreck or a corpse at the end of its death: chars and burns away instead of sinking
+	DRAW_EFFECT_DISSOLVE_CLIP = 7,	///< the same object's adding or multiplying draws: eaten by the same front, no ember
+	DRAW_EFFECT_COUNT = 8
 };
 
 // The constant block still carries this many normal mapped light slots, unread, so the shadow and
@@ -249,6 +256,31 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float gap = max(sun.z - blocker_depth, 0.0) * ShadowSoftness.z;\n" \
 	"    float radius = clamp(narrowest + gap * ShadowSoftness.y, narrowest, widest);\n" \
 	"\n" \
+	"    float blocked = 0.0;\n" \
+	"    // The turned grid below reads like a square 1.25 radii to a side of the pixel (five taps\n" \
+	"    // half a radius apart, each standing for half a radius), so the narrow filter is that same\n" \
+	"    // square and the two meet without a seam where the radius crosses 1.6.\n" \
+	"    float half_side = radius * 1.25;\n" \
+	"    if (half_side <= 2.0) {\n" \
+	"        // A narrow filter weighs each texel the square touches by how much of it lies inside.\n" \
+	"        // Point taps inside one texel all read the same answer, so a big caster's edge stepped\n" \
+	"        // in whole texels as soon as the fitted box made a texel wider than the filter; weighed\n" \
+	"        // by area the edge slides smoothly across them.  At two texels a side the five by five\n" \
+	"        // window holds the whole square.\n" \
+	"        float2 centre = map / texel;\n" \
+	"        float2 first = floor(centre) - 2.0;\n" \
+	"        for (int y = 0; y < 5; ++y) {\n" \
+	"            float row = first.y + y;\n" \
+	"            float weight_y = saturate(min(row + 1.0, centre.y + half_side) - max(row, centre.y - half_side));\n" \
+	"            for (int x = 0; x < 5; ++x) {\n" \
+	"                float column = first.x + x;\n" \
+	"                float weight_x = saturate(min(column + 1.0, centre.x + half_side) - max(column, centre.x - half_side));\n" \
+	"                float depth = ShadowMap.SampleLevel(ShadowSampler, (float2(column, row) + 0.5) * texel, 0).r;\n" \
+	"                blocked += (depth + bias < sun.z) ? weight_x * weight_y : 0.0;\n" \
+	"            }\n" \
+	"        }\n" \
+	"        blocked *= 25.0 / (4.0 * half_side * half_side);\n" \
+	"    } else {\n" \
 	"    // Five by five rather than three by three: opened up to nine texels, nine taps stand so\n" \
 	"    // far apart that a body as narrow as a helicopter's falls between them and casts nothing.\n" \
 	"    // The grid is turned by an angle, which trades the steps a fixed grid leaves across a wide\n" \
@@ -257,7 +289,6 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    // as the camera moves, and a shadow that stands still shimmers.\n" \
 	"    float turn = frac(sin(dot(map * 4096.0, float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
 	"    float2 turn_cos_sin = float2(cos(turn), sin(turn));\n" \
-	"    float blocked = 0.0;\n" \
 	"    for (int y = -2; y <= 2; ++y) {\n" \
 	"        for (int x = -2; x <= 2; ++x) {\n" \
 	"            float2 step = float2(x, y) * 0.5;\n" \
@@ -267,6 +298,7 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"            float depth = ShadowMap.SampleLevel(ShadowSampler, at, 0).r;\n" \
 	"            blocked += (depth + bias < sun.z) ? 1.0 : 0.0;\n" \
 	"        }\n" \
+	"    }\n" \
 	"    }\n" \
 	"\n" \
 	"    // The sky is the other light in the scene and it fills a shadow back in the further its\n" \
@@ -342,11 +374,13 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"        // A particle inside its own plume, measured from the plume's front: the particle\n" \
 	"        // nearest the sun in this texel (the map's alpha) has none of it ahead, and the share\n" \
 	"        // reaches all of it as far behind the centre as the front is ahead of it.  Raised to a\n" \
-	"        // power the sun side stays at nothing and the back darkens.  The bell curve's tails, and\n" \
-	"        // a ramp from a width in front of the centre, both darkened the sun side as well.  A\n" \
-	"        // front that bilinear filtering pulled back past the centre, at the plume's edge in the\n" \
-	"        // map, falls back to a width in front of it.\n" \
-	"        float front = (sums.w < centre) ? sums.w : centre - width;\n" \
+	"        // power the sun side stays at nothing and the back darkens.  The bell curve's tails\n" \
+	"        // darkened the sun side as well.  The front sits at least a width in front of the\n" \
+	"        // centre: a ray through one heavy puff has its front almost on the centre, and the\n" \
+	"        // ramp then shrank to nothing and cut the plume into a lit and a dark half along a\n" \
+	"        // hard line (a power plant's chimney, 2026-11-22).  The same width is where a front\n" \
+	"        // that bilinear filtering pulled back past the centre falls back to.\n" \
+	"        float front = min(sums.w, centre - width);\n" \
 	"        float span = max(2.0 * (centre - front), 1e-6);\n" \
 	"        ahead = pow(saturate((sun.z - front) / span), VolumeParameters.w);\n" \
 	"    }\n" \
@@ -489,7 +523,9 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 // order.  The pixel comes back to the world through WorldFromClip as the headlights' does.  The
 // unread normal mapped fields carry the numbers (DX11BackendClass::Set_Terrain_Light):
 // NormalLightDirection[i] the ray of global light i and NormalLightDiffuse[i] its terrain diffuse,
-// NormalLightDirection[3].x one when the light fades under water, NormalMapParameters the light
+// NormalLightDirection[3].x one when the light fades under water, NormalLightDiffuse[3].rgb the day
+// and night cycle's ambient against the one the tiles baked (nought with the cycle's light not
+// kept, so the sum is exact and the picture the old one), NormalMapParameters the light
 // count, one over the cell size, the map's border in samples and the height of one byte step,
 // TerrainSunDirection the fade per channel and the water's height.
 #define TERRAIN_LIGHT_FLOATS 40
@@ -543,7 +579,10 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"}\n" \
 	"\n"
 
-#define TERRAIN_RELIGHT_SAMPLING \
+// The relight in three pieces, so the Ground Relief option (TERRAIN_RELIEF_SAMPLING below) can put
+// one line between the normal and the light while TERRAIN_RELIGHT_SAMPLING stays the text it always
+// was, character for character: the shipped cache's ",T" programs hash it.
+#define TERRAIN_RELIGHT_HEAD \
 	"Texture2D<float> TerrainHeights : register(t4);\n" \
 	"\n" \
 	"float4 terrain_heights_row(int2 at, int2 last)\n" \
@@ -555,8 +594,9 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"                  TerrainHeights.Load(int3(clamp(at.x + 3, 0, last.x), y, 0))) * 255.0;\n" \
 	"}\n" \
 	"\n" \
-	TERRAIN_VARIATION_SAMPLING \
-	"float3 terrain_relight(float4 position, float3 base)\n" \
+	TERRAIN_VARIATION_SAMPLING
+
+#define TERRAIN_RELIGHT_NORMAL \
 	"{\n" \
 	"    float2 ndc = float2(position.x * ShadowViewport.x * 2.0 - 1.0,\n" \
 	"                        1.0 - position.y * ShadowViewport.y * 2.0);\n" \
@@ -587,8 +627,10 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"        slope_y += slope_weight_y[row] * dot(weight_x, heights);\n" \
 	"    }\n" \
 	"    float rise = NormalMapParameters.w * NormalMapParameters.y;\n" \
-	"    float3 normal = normalize(float3(-slope_x * rise, -slope_y * rise, 1.0));\n" \
-	"    float3 light = base;\n" \
+	"    float3 normal = normalize(float3(-slope_x * rise, -slope_y * rise, 1.0));\n"
+
+#define TERRAIN_RELIGHT_LIGHT \
+	"    float3 light = base + NormalLightDiffuse[3].rgb;\n" \
 	"    int count = (int)NormalMapParameters.x;\n" \
 	"    [unroll] for (int i = 0; i < 3; ++i) {\n" \
 	"        if (i < count) {\n" \
@@ -604,9 +646,337 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    return saturate(light) * terrain_variation(world.xy, length(world.xyz - nearest.xyz / nearest.w));\n" \
 	"}\n" \
 	"\n"
+
+#define TERRAIN_RELIGHT_SAMPLING \
+	TERRAIN_RELIGHT_HEAD \
+	"float3 terrain_relight(float4 position, float3 base)\n" \
+	TERRAIN_RELIGHT_NORMAL \
+	TERRAIN_RELIGHT_LIGHT
 // The colour every later line reads, put back with the sun in it, first thing in main.
 #define TERRAIN_RELIGHT_APPLY \
 	"    input.Diffuse.rgb = terrain_relight(input.Position, input.Diffuse.rgb);\n"
+
+// The Ground Relief option, Direct3D 11 only and only beside the sun per pixel (key suffix ",N").
+// The ground has no authored relief, so the terrain atlas carries a second one made from itself as a
+// map loads (TerrainRelief.h): the tiles' luminance with everything wider than about 16 texels taken
+// out, so a stain or a painted patch is no dent, squashed to a height in blue, and its slope per atlas
+// texel in red and green, each byte 128 plus 127 times a value from -1 to 1.  It sits at t10 and is read through stage 0's sampler, the atlas's own,
+// with the atlas's coordinates, so the two line up texel for texel.
+// The slope bends the heights' smooth normal by the surface gradient (Mikkelsen, "Bump Mapping
+// Unparametrized Surfaces on the GPU", 2010): the height's change along each screen axis, carried
+// onto the surface through the world position's derivatives, so no tangent is stored and a tile the
+// atlas holds turned or a cliff cell's stretched coordinates still bend the right way.  The height
+// also decides where one texture class gives way to the next: across a blend the higher texel wins
+// the middle of the ramp (terrain_relief_blend), so sand settles between stones rather than fading
+// over them.  The ends of the ramp stay exactly the two tiles.
+// TERRAIN_RELIEF_DEPTH is the world units the 0 to 1 height stands for; TERRAIN_RELIEF_SLOPE the
+// slope, in height per texel, that a full red or green stands for (TerrainRelief::SLOPE_RANGE).
+// A texel drawn wider than a pixel shows the top level's one and two texel grass blades, and the rims
+// round every grass tuft on snow, several pixels wide as worms and pits: the wheel's closest zoom
+// draws a texel over two or three pixels.  At the match's own height a pixel covers more than one
+// texel everywhere on screen, and that is the relief the owner kept on 2026-11-28.  So below
+// TERRAIN_RELIEF_FOOTPRINT texels a pixel the sample's footprint is widened, by
+// TERRAIN_RELIEF_SPREAD texels for each texel it falls short, and the closer the zoom the more of
+// the fine relief is left out.  At or above it the sample is the plain one.
+#define TERRAIN_RELIEF_DEPTH "0.35"
+#define TERRAIN_RELIEF_SLOPE "0.25"
+#define TERRAIN_RELIEF_FOOTPRINT "1.0"
+#define TERRAIN_RELIEF_SPREAD "3.0"
+#define TERRAIN_RELIEF_FUNCTIONS \
+	"Texture2D TerrainRelief : register(t10);\n" \
+	"\n" \
+	"float3 terrain_relief_texel(float2 uv)\n" \
+	"{\n" \
+	"    uint width, height;\n" \
+	"    TerrainRelief.GetDimensions(width, height);\n" \
+	"    float2 across = ddx(uv);\n" \
+	"    float2 down = ddy(uv);\n" \
+	"    float texels = max(length(across * float2(width, height)), length(down * float2(width, height)));\n" \
+	"    float wanted = " TERRAIN_RELIEF_FOOTPRINT " + " TERRAIN_RELIEF_SPREAD " * (" TERRAIN_RELIEF_FOOTPRINT " - texels);\n" \
+	"    float widen = max(1.0, wanted / max(texels, 1e-6));\n" \
+	"    float3 relief = (TerrainRelief.SampleGrad(Sampler0, uv, across * widen, down * widen).rgb * 255.0 - 128.0) / 127.0;\n" \
+	"    return float3(relief.rg * " TERRAIN_RELIEF_SLOPE ", 0.5 + 0.5 * relief.b);\n" \
+	"}\n" \
+	"\n" \
+	"float terrain_relief_blend(float height0, float height1, float weight)\n" \
+	"{\n" \
+	"    float lean = (height1 - height0) * weight * (1.0 - weight);\n" \
+	"    return saturate(weight + lean);\n" \
+	"}\n" \
+	"\n" \
+	"float3 terrain_relief_bend(float3 normal, float3 world, float2 uv, float2 slope)\n" \
+	"{\n" \
+	"    uint width, height;\n" \
+	"    TerrainRelief.GetDimensions(width, height);\n" \
+	"    float2 rise = slope * float2(width, height) * " TERRAIN_RELIEF_DEPTH ";\n" \
+	"    float3 dp1 = ddx(world);\n" \
+	"    float3 dp2 = ddy(world);\n" \
+	"    float3 r1 = cross(dp2, normal);\n" \
+	"    float3 r2 = cross(normal, dp1);\n" \
+	"    float det = dot(dp1, r1);\n" \
+	"    if (abs(det) < 1e-12) return normal;\n" \
+	"    float3 gradient = (r1 * dot(rise, ddx(uv)) + r2 * dot(rise, ddy(uv))) / det;\n" \
+	"    return normalize(normal - gradient);\n" \
+	"}\n" \
+	"\n"
+// The cliffs as terraces, with the relief: every slope near a cliff is cut into shelves that follow
+// its contour lines from the foot of the slope to its top, each a flat lid of the grass, sand or snow
+// round it whose ragged lip laps over a bare rock riser under it.  The heights are not touched: the
+// shelves are the pixel's height cut into bands TERRAIN_TERRACE_HEIGHT world units tall, the band's
+// lower share the riser and the rest the lid.  How much is riser goes with the slope, as on a stair
+// laid over it with risers TERRAIN_TERRACE_RISER_SLOPE steep (never more than TERRAIN_TERRACE_RISER_MOST
+// of a band), so a gentle slope is broad lids and short risers and a sheer face tall rock with thin
+// ledges; under a slope of TERRAIN_TERRACE_FROM there are no risers, and from TERRAIN_TERRACE_FULL
+// they are whole, so a grass apron at a cliff's foot stays plain grass.  Where the painting is rock
+// the risers start sooner, from TERRAIN_TERRACE_FROM_ROCK to TERRAIN_TERRACE_FULL_ROCK: a random
+// map's ridge falls only a few height bytes a cell and under the ground's thresholds stayed plain.
+// Near a rock the map paints over its gentle ground as well (the ledge word's low rock bit, a random
+// map's ridge some forty units tall) a band is TERRAIN_TERRACE_HEIGHT_LOW, or the whole ridge sat in
+// one band and never stepped.  Its risers start from TERRAIN_TERRACE_FROM_LOW to
+// TERRAIN_TERRACE_FULL_LOW and fade only under TERRAIN_TERRACE_RISER_LEAST_LOW of a band: a third of
+// seed 5's ridge cells span between a quarter and 0.45 of a cell side, where the rock's own
+// thresholds left no riser at all.  Only a generated map's ledges carry the bit.
+// A riser under TERRAIN_TERRACE_RISER_LEAST of a band fades out, and so does every riser where the
+// zone is under full, so a knoll in a meadow grows no lone grey islet.  The height is moved by a
+// world-space value noise up to TERRAIN_TERRACE_WANDER world units across the slope, so a shelf's
+// edge wanders, and the lip again by TERRAIN_TERRACE_FRINGE of a band; both are kept under the
+// slope's own rise, so a band is one band round the hill and never an island.  The light takes the
+// shelves too, gently, so the massif keeps its own sun and shade: a lid lit at TERRAIN_TERRACE_LID_TILT
+// of the slope, a riser at the band's rise over its share but no steeper than
+// TERRAIN_TERRACE_RISER_LIGHT (steeper, the risers turned from the sun and read as black cracks),
+// and never with less than TERRAIN_TERRACE_RISER_DARK of the sun the plain slope takes: a ridge's
+// shaded flank one cell wide fell inside a single riser and drew as a black slit down the hill.
+// The riser darkens up to TERRAIN_TERRACE_SHADE toward the lip over it and the back of a lid by
+// TERRAIN_TERRACE_CREASE where the next riser rises.  Where a band is drawn over fewer than about
+// three pixels the shelves fade to their mean mix of lid and rock under a plain light, so a far
+// slope does not shimmer.  A band's width on screen is the smooth slope over the ground's footprint,
+// never the derivatives of the height itself: those are one triangle's plane at a time and would
+// step at every cell diagonal.  The slope is the heights' own (the patch normal, before the relief
+// bends it).
+// Which atlas classes the lid and the rock are and how near the pixel is to a cliff come from the
+// map's ledges at t11, one uint4 a height sample (TerrainLedges in TerrainRelief.h).  The four
+// samples round the pixel are read at a point a slow noise moves by up to a quarter of a cell, and
+// every class among them is blended by its share of the bilinear weight, so a class ends in a soft
+// ragged line and never on a cell's square edge (only the two heaviest were blended until
+// 2026-12-04, and a third class cut a riser in two, light and dark).  Lid and rock are both laid
+// three ways by the normal, so neither is stretched down a face; the height's gradient for the
+// mip is the smooth slope's, never ddx of the height, which steps at every cell diagonal.  Where
+// the painting is rock a lid turns to rock too as the slope goes from TERRAIN_TERRACE_ROCK_LID_FROM
+// to TERRAIN_TERRACE_ROCK_LID_FULL, so a sheer rock face stays rock with lit ledges and only the
+// gentler shelves wear the ground round them.  Over sand the rock takes the ground's hue at its own
+// brightness by TERRAIN_TERRACE_WARM, so a desert cliff is warm stone and not cold grey; grass and
+// snow, whose red does not lead, leave it as it is.
+// Away from the cliffs the zone falls to nought and the painting stands.  terrain_relight sets the
+// statics and bends the normal; the opening reads them through terrain_ledge.  A map without ledges
+// binds none and reads nought: the painting.
+#define TERRAIN_TERRACE_HEIGHT "22.0"
+#define TERRAIN_TERRACE_HEIGHT_LOW "8.0"
+#define TERRAIN_TERRACE_FROM_LOW "0.1"
+#define TERRAIN_TERRACE_FULL_LOW "0.3"
+#define TERRAIN_TERRACE_RISER_LEAST_LOW "0.05"
+#define TERRAIN_TERRACE_RISER_DARK "0.5"
+#define TERRAIN_TERRACE_RISER_SLOPE "2.0"
+#define TERRAIN_TERRACE_RISER_MOST "0.85"
+#define TERRAIN_TERRACE_FROM "0.38"
+#define TERRAIN_TERRACE_FULL "0.8"
+#define TERRAIN_TERRACE_WANDER "3.0"
+#define TERRAIN_TERRACE_FRINGE "0.08"
+#define TERRAIN_TERRACE_LID_TILT "0.5"
+#define TERRAIN_TERRACE_RISER_LIGHT "2.0"
+#define TERRAIN_TERRACE_SHADE "0.15"
+#define TERRAIN_TERRACE_CREASE "0.2"
+#define TERRAIN_TERRACE_FROM_ROCK "0.2"
+#define TERRAIN_TERRACE_FULL_ROCK "0.5"
+#define TERRAIN_TERRACE_RISER_LEAST "0.12"
+#define TERRAIN_TERRACE_ROCK_LID_FROM "0.8"
+#define TERRAIN_TERRACE_ROCK_LID_FULL "1.4"
+#define TERRAIN_TERRACE_WARM "0.35"
+#define TERRAIN_LEDGE_FUNCTIONS \
+	"Texture2D<uint4> TerrainLedges : register(t11);\n" \
+	"static float3 ledge_world;\n" \
+	"static float2 ledge_grid;\n" \
+	"static float3 ledge_normal;\n" \
+	"static float2 ledge_rise;\n" \
+	"static float ledge_zone;\n" \
+	"static float ledge_lid;\n" \
+	"static float ledge_shade;\n" \
+	"static float ledge_lid_rock;\n" \
+	"static uint4 ledge_lids;\n" \
+	"static uint4 ledge_rocks;\n" \
+	"static uint4 ledge_tiles;\n" \
+	"static float4 ledge_weight;\n" \
+	"static float2 ledge_atlas;\n" \
+	"static float ledge_ppc;\n" \
+	"static float2 ledge_gdx;\n" \
+	"static float2 ledge_gdy;\n" \
+	"static float ledge_up;\n" \
+	"static float ledge_udx;\n" \
+	"static float ledge_udy;\n" \
+	"\n" \
+	"float terrain_ledge_prepare(float3 world, float2 grid, inout float3 normal)\n" \
+	"{\n" \
+	"    ledge_world = world;\n" \
+	"    ledge_grid = grid;\n" \
+	"    ledge_normal = normal;\n" \
+	"    ledge_zone = 0.0;\n" \
+	"    ledge_lid = 1.0;\n" \
+	"    ledge_shade = 1.0;\n" \
+	"    ledge_lid_rock = 0.0;\n" \
+	"    ledge_ppc = 0.0;\n" \
+	"    float slope = length(normal.xy) / max(normal.z, 0.05);\n" \
+	"    float wander = 0.75 * terrain_value_noise(world.xy / 11.0)\n" \
+	"                 + 0.25 * terrain_value_noise(world.xy / 3.5 + 41.3) - 0.5;\n" \
+	"    float2 rise = normal.xy / max(normal.z, 0.05);\n" \
+	"    ledge_rise = rise;\n" \
+	"    float run = abs(dot(ddx(world.xy), rise)) + abs(dot(ddy(world.xy), rise));\n" \
+	"    uint width, height;\n" \
+	"    TerrainLedges.GetDimensions(width, height);\n" \
+	"    if (width == 0) return 0.0;\n" \
+	"    int2 last = int2(width, height) - 1;\n" \
+	"    float2 at = grid - 0.5 + 0.5 * (float2(terrain_value_noise(world.xy / 6.0 + 3.1),\n" \
+	"                                           terrain_value_noise(world.xy / 6.0 + 17.9)) - 0.5);\n" \
+	"    int2 c = int2(floor(at));\n" \
+	"    float2 t = at - floor(at);\n" \
+	"    uint4 c00 = TerrainLedges.Load(int3(clamp(c, 0, last), 0));\n" \
+	"    uint4 c10 = TerrainLedges.Load(int3(clamp(c + int2(1, 0), 0, last), 0));\n" \
+	"    uint4 c01 = TerrainLedges.Load(int3(clamp(c + int2(0, 1), 0, last), 0));\n" \
+	"    uint4 c11 = TerrainLedges.Load(int3(clamp(c + int2(1, 1), 0, last), 0));\n" \
+	"    ledge_weight = float4((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);\n" \
+	"    ledge_lids = uint4(c00.x, c10.x, c01.x, c11.x);\n" \
+	"    ledge_rocks = uint4(c00.y, c10.y, c01.y, c11.y);\n" \
+	"    ledge_tiles = uint4(c00.z, c10.z, c01.z, c11.z);\n" \
+	"    ledge_ppc = (float)((c00.z >> 16) & 255u);\n" \
+	"    ledge_atlas = float2(64.0 * ledge_ppc, (float)(c00.w >> 16));\n" \
+	"    uint4 w = uint4(c00.w, c10.w, c01.w, c11.w);\n" \
+	"    ledge_zone = dot(float4(w & 255u) / 255.0, ledge_weight);\n" \
+	"    if (ledge_zone <= 0.0) return 0.0;\n" \
+	"    float low = dot(float4((ledge_tiles >> 24) & 1u), ledge_weight);\n" \
+	"    float step_height = lerp(" TERRAIN_TERRACE_HEIGHT ", " TERRAIN_TERRACE_HEIGHT_LOW ", low);\n" \
+	"    float band = (world.z + 2.0 * " TERRAIN_TERRACE_WANDER " * slope * wander) / step_height;\n" \
+	"    float across = run / step_height;\n" \
+	"    float soft = clamp(across, 0.02, 0.3);\n" \
+	"    float groundless = dot(float4(ledge_lids != 0u), ledge_weight);\n" \
+	"    ledge_lid_rock = groundless * smoothstep(" TERRAIN_TERRACE_ROCK_LID_FROM ", " TERRAIN_TERRACE_ROCK_LID_FULL ", slope);\n" \
+	"    float from = lerp(lerp(" TERRAIN_TERRACE_FROM ", " TERRAIN_TERRACE_FROM_ROCK ", groundless), " TERRAIN_TERRACE_FROM_LOW ", low);\n" \
+	"    float full = lerp(lerp(" TERRAIN_TERRACE_FULL ", " TERRAIN_TERRACE_FULL_ROCK ", groundless), " TERRAIN_TERRACE_FULL_LOW ", low);\n" \
+	"    float least = lerp(" TERRAIN_TERRACE_RISER_LEAST ", " TERRAIN_TERRACE_RISER_LEAST_LOW ", low);\n" \
+	"    float riser = min(slope / " TERRAIN_TERRACE_RISER_SLOPE ", " TERRAIN_TERRACE_RISER_MOST ")\n" \
+	"                * smoothstep(from, full, slope) * smoothstep(0.4, 1.0, ledge_zone);\n" \
+	"    float cut = smoothstep(least, 2.0 * least, riser);\n" \
+	"    riser *= cut;\n" \
+	"    float sharp = 1.0 - smoothstep(0.2, 0.45, across);\n" \
+	"    float f = frac(band);\n" \
+	"    float lip = riser + " TERRAIN_TERRACE_FRINGE " * cut * (terrain_value_noise(world.xy / 2.0 + 7.7) - 0.5);\n" \
+	"    float lid = smoothstep(max(lip - soft, 0.0), lip + soft, f) * saturate((1.0 - f) / soft);\n" \
+	"    lid = lerp(1.0 - riser, lerp(1.0, lid, cut), sharp);\n" \
+	"    float under = (1.0 - lid) * smoothstep(0.3 * riser, riser, f);\n" \
+	"    float crease = lid * smoothstep(0.75, 1.0, f);\n" \
+	"    ledge_lid = lid;\n" \
+	"    ledge_shade = 1.0 - cut * sharp * (" TERRAIN_TERRACE_SHADE " * under + " TERRAIN_TERRACE_CREASE " * crease);\n" \
+	"    float2 down = normal.xy / max(length(normal.xy), 1e-4);\n" \
+	"    float stepped = lerp(max(slope, min(slope / max(riser, 0.05), " TERRAIN_TERRACE_RISER_LIGHT ")),\n" \
+	"                         " TERRAIN_TERRACE_LID_TILT " * slope, lid);\n" \
+	"    float bent = lerp(slope, stepped, ledge_zone * cut * sharp);\n" \
+	"    float3 turned = normalize(float3(down * bent, 1.0));\n" \
+	"    if (NormalMapParameters.x > 0.5) {\n" \
+	"        float before = dot(NormalLightDirection[0].xyz, normal);\n" \
+	"        float after = dot(NormalLightDirection[0].xyz, turned);\n" \
+	"        float least = " TERRAIN_TERRACE_RISER_DARK " * before;\n" \
+	"        if (before > 0.0 && after < least) {\n" \
+	"            turned = normalize(lerp(normal, turned, (before - least) / max(before - after, 1e-4)));\n" \
+	"        }\n" \
+	"    }\n" \
+	"    normal = turned;\n" \
+	"    return ledge_zone;\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_ledge_tile(uint origin, uint tiles, float ppc, float2 atlas, float2 cells,\n" \
+	"                          float2 dx, float2 dy)\n" \
+	"{\n" \
+	"    float period = 2.0 * (float)max(tiles, 1u);\n" \
+	"    float2 local = cells - period * floor(cells / period);\n" \
+	"    float2 texel = float2(origin & 0xffffu, origin >> 16) + float2(local.x, period - local.y) * ppc;\n" \
+	"    float2 scale = float2(ppc, -ppc) / atlas;\n" \
+	"    return Texture0.SampleGrad(Sampler0, texel / atlas, dx * scale, dy * scale);\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_ledge_class(uint origin, uint tiles, float4 painted, float3 w)\n" \
+	"{\n" \
+	"    if (origin == 0u) return painted;\n" \
+	"    float4 texel = float4(0.0, 0.0, 0.0, 0.0);\n" \
+	"    if (w.z > 0.0) {\n" \
+	"        texel += w.z * terrain_ledge_tile(origin, tiles, ledge_ppc, ledge_atlas, ledge_grid, ledge_gdx, ledge_gdy);\n" \
+	"    }\n" \
+	"    if (w.y > 0.0) {\n" \
+	"        texel += w.y * terrain_ledge_tile(origin, tiles, ledge_ppc, ledge_atlas, float2(ledge_grid.x, ledge_up),\n" \
+	"                                          float2(ledge_gdx.x, ledge_udx), float2(ledge_gdy.x, ledge_udy));\n" \
+	"    }\n" \
+	"    if (w.x > 0.0) {\n" \
+	"        texel += w.x * terrain_ledge_tile(origin, tiles, ledge_ppc, ledge_atlas, float2(ledge_grid.y, ledge_up),\n" \
+	"                                          float2(ledge_gdx.y, ledge_udx), float2(ledge_gdy.y, ledge_udy));\n" \
+	"    }\n" \
+	"    return texel;\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_ledge_blend(uint4 origins, uint4 tiles, float4 painted, float3 w)\n" \
+	"{\n" \
+	"    float4 texel = float4(0.0, 0.0, 0.0, 0.0);\n" \
+	"    [unroll] for (int i = 0; i < 4; ++i) {\n" \
+	"        bool first = true;\n" \
+	"        [unroll] for (int j = 0; j < i; ++j) first = first && origins[j] != origins[i];\n" \
+	"        float share = dot(ledge_weight, float4(origins == origins[i]));\n" \
+	"        if (first && share > 0.001) texel += share * terrain_ledge_class(origins[i], tiles[i], painted, w);\n" \
+	"    }\n" \
+	"    return texel;\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_ledge(float4 painted)\n" \
+	"{\n" \
+	"    ledge_gdx = ddx(ledge_grid);\n" \
+	"    ledge_gdy = ddy(ledge_grid);\n" \
+	"    ledge_up = ledge_world.z * NormalMapParameters.y;\n" \
+	"    ledge_udx = -dot(ddx(ledge_world.xy), ledge_rise) * NormalMapParameters.y;\n" \
+	"    ledge_udy = -dot(ddy(ledge_world.xy), ledge_rise) * NormalMapParameters.y;\n" \
+	"    if (ledge_zone <= 0.0) return painted;\n" \
+	"    if (ledge_ppc <= 0.0 || ledge_atlas.y <= 0.0) return painted;\n" \
+	"    float3 w = pow(abs(ledge_normal), 4.0);\n" \
+	"    w /= w.x + w.y + w.z;\n" \
+	"    w *= smoothstep(0.02, 0.08, w);\n" \
+	"    w /= w.x + w.y + w.z;\n" \
+	"    float4 lid_texel = terrain_ledge_blend(ledge_lids, ledge_tiles & 255u, painted, w);\n" \
+	"    float4 rock_texel = terrain_ledge_blend(ledge_rocks, (ledge_tiles >> 8) & 255u, painted, w);\n" \
+	"    float3 luma = float3(0.299, 0.587, 0.114);\n" \
+	"    float3 ground = lid_texel.rgb;\n" \
+	"    float sand = saturate((ground.r - ground.b) * 4.0 - 0.4) * saturate((ground.r - ground.g) * 10.0);\n" \
+	"    float3 warmed = saturate(dot(rock_texel.rgb, luma) * ground / max(dot(ground, luma), 0.05));\n" \
+	"    rock_texel.rgb = lerp(rock_texel.rgb, warmed, " TERRAIN_TERRACE_WARM " * sand);\n" \
+	"    lid_texel = lerp(lid_texel, rock_texel, ledge_lid_rock);\n" \
+	"    float3 target = lerp(rock_texel.rgb, lid_texel.rgb, ledge_lid) * ledge_shade;\n" \
+	"    return float4(lerp(painted.rgb, target, ledge_zone), painted.a);\n" \
+	"}\n" \
+	"\n"
+#define TERRAIN_RELIEF_SAMPLING \
+	TERRAIN_RELIGHT_HEAD \
+	TERRAIN_RELIEF_FUNCTIONS \
+	TERRAIN_LEDGE_FUNCTIONS \
+	"float3 terrain_relight(float4 position, float3 base, float2 relief_uv, float2 relief_slope)\n" \
+	TERRAIN_RELIGHT_NORMAL \
+	"    relief_slope *= 1.0 - terrain_ledge_prepare(world.xyz, grid, normal);\n" \
+	"    normal = terrain_relief_bend(normal, world.xyz, relief_uv, relief_slope);\n" \
+	TERRAIN_RELIGHT_LIGHT
+// The two layer ground: both texels' relief, the height blend, the light from the blended slope.
+// The opening then blends the two tiles by relief_weight in place of the vertex alpha.
+#define TERRAIN_RELIEF_APPLY \
+	"    float3 relief0 = terrain_relief_texel(input.TexCoord0);\n" \
+	"    float3 relief1 = terrain_relief_texel(input.TexCoord1);\n" \
+	"    float relief_weight = terrain_relief_blend(relief0.z, relief1.z, input.Diffuse.a);\n" \
+	"    input.Diffuse.rgb = terrain_relight(input.Position, input.Diffuse.rgb, input.TexCoord0,\n" \
+	"        lerp(relief0.xy, relief1.xy, relief_weight));\n"
+#define TERRAIN_RELIEF_OPENING "terrain_ledge(lerp(texel0, texel1, relief_weight))"
+// One layer (the 3-way tiles' generated programs): stage 0's texel's relief, no blend.
+#define TERRAIN_RELIEF_APPLY_ONE_LAYER \
+	"    float3 relief0 = terrain_relief_texel(input.TexCoord0);\n" \
+	"    input.Diffuse.rgb = terrain_relight(input.Position, input.Diffuse.rgb, input.TexCoord0, relief0.xy);\n"
 
 // A particle sprite fading out where it meets what is drawn behind it.  The scene's depth is a copy
 // taken after the opaque world was drawn (DX11BackendClass::Soft_Particle_Depth), read texel for
@@ -726,7 +1096,8 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float4 DrawEffectParameters;\n"
 
 // The stealth looks' w, as stealth_unpack reads it: height in whole world units (at least 1), the
-// front (STEALTH_FRONT_*), whether the heat's far end is paint, and the fade 0 to 1.  Every part
+// front (STEALTH_FRONT_*), whether the heat's far end is paint (for the cloak: a unit, which keeps
+// a ghost of its paint), and the fade 0 to 1.  Every part
 // below 16 but the height, so a float keeps the fade to a 4000 unit height.
 enum
 {
@@ -870,7 +1241,9 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"   two sizes of noise stretched along a fixed wind and blown down it, so the paint comes back in\n" \
 	"   streaks that drift.  Sweep, the heat: the height up the unit, foot to top, with a little noise\n" \
 	"   so the line is not ruled.  Ripple, a unit going into its cloak: broad slow blobs leaning\n" \
-	"   bottom up.  All in world units and slow, so nothing fizzes. */\n" \
+	"   bottom up, stretched about its middle: the noise sits close to a half, and unstretched every\n" \
+	"   pixel turned in the middle fifth of the fade, which stood still and then snapped.  All in world\n" \
+	"   units and slow, so nothing fizzes. */\n" \
 	"float stealth_front(float3 world, float t, float look, float height)\n" \
 	"{\n" \
 	"    float rise = saturate((world.z - DrawEffectParameters.z) / max(height, 1.0));\n" \
@@ -884,6 +1257,7 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"        front = rise * 0.88 + 0.12 * effect_noise(world * 0.21 + float3(0.0, 0.0, -t * 0.8));\n" \
 	"    } else {\n" \
 	"        front = 0.7 * effect_noise(world * 0.07 + float3(t * 0.15, 0.0, t * 0.1)) + 0.3 * rise;\n" \
+	"        front = (front - 0.5) * 1.8 + 0.5;\n" \
 	"    }\n" \
 	"    return saturate(front);\n" \
 	"}\n" \
@@ -912,21 +1286,35 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"   the body, own paint behind it and glass ahead.  Going in it is the ripple: a wide soft front\n" \
 	"   through a grey veil half the scene, bending the scene in rings, no bright edge.  Coming out\n" \
 	"   it is the wind: a quick front with a thin, dim, faintly warm edge the bloom only just\n" \
-	"   catches.  At fade 0 the output is the paint, so going\n" \
+	"   catches.  A unit (w's paint bit, which the cloak never needs for its far end) also keeps a\n" \
+	"   cool ghost of its own paint, a third of it breathing slowly up the body, and a pale rim: the\n" \
+	"   bend alone was a few pixels on a soldier at play zoom and he was found by his health bar.\n" \
+	"   Retail drew an own stealthed unit as a see-through copy of itself; this is that copy over the\n" \
+	"   glass.  A building, big enough for the bend to read, stays glass.  At fade 0 the output is the\n" \
+	"   paint, so going\n" \
 	"   invisible matches the frame before.  A mesh that blends by its own alpha (a ghillie card, a\n" \
 	"   yard emblem) is asked with two more in y and keeps that alpha, so it is glass in its own\n" \
 	"   shape.  Any other is the bent scene with alpha 1: dropping alpha\n" \
 	"   showed the unbent ground through a ghost, and meshes this program does not dress (additive\n" \
-	"   glows, a refused scene copy) keep the stealth opacity.  Detected (the strength is never below\n" \
-	"   0.6 then), the whole body beats amber as well as its edge: a big flat building has almost no\n" \
-	"   edge facing away from the eye, and with the beat on the rim alone it only turned tan. */\n" \
+	"   glows, a refused scene copy) keep the stealth opacity.  Detected (the strength, 0 to 1 as the\n" \
+	"   amber eases in and out), the whole body beats amber as well as its edge: a big flat building\n" \
+	"   has almost no edge facing away from the eye, and with the beat on the rim alone it only turned tan.\n" \
+	"   An enemy's cloak (four more in y) has no glass: the paint leaves along the front, a shimmer runs\n" \
+	"   on its band, and behind it the pixel is clipped, so fade 1 is nothing at all; coming out of\n" \
+	"   hiding it grows back in from nothing the same way.  An own or allied building (eight more in\n" \
+	"   y, taken off first) keeps a stronger ghost: at a unit's third a base under Camo Netting read\n" \
+	"   as empty sand to its own player, and read as four more it was an enemy's, clipped to nothing. */\n" \
 	"float4 effect_cloak(float4 current, float4 position)\n" \
 	"{\n" \
 	"    float3 world; float3 surface; float facing;\n" \
 	"    effect_surface(position, world, surface, facing);\n" \
 	"    float t = DrawEffectParameters.x;\n" \
-	"    float own_alpha = step(1.5, DrawEffectParameters.y);\n" \
-	"    float detected = DrawEffectParameters.y - 2.0 * own_alpha;\n" \
+	"    float building = step(7.5, DrawEffectParameters.y);\n" \
+	"    float strength = DrawEffectParameters.y - 8.0 * building;\n" \
+	"    float enemy = step(3.5, strength);\n" \
+	"    strength -= 4.0 * enemy;\n" \
+	"    float own_alpha = step(1.5, strength);\n" \
+	"    float detected = strength - 2.0 * own_alpha;\n" \
 	"    float fade; float paint; float look; float height;\n" \
 	"    stealth_unpack(fade, paint, look, height);\n" \
 	"    float going = step(1.5, look);\n" \
@@ -950,6 +1338,12 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    bend *= min(1.0, 0.025 * screen.y / max(length(bend), 1e-4));\n" \
 	"    int2 at = int2(clamp(position.xy + bend, float2(0.0, 0.0), screen - 1.0));\n" \
 	"    float3 straight = SceneColour.Load(int3(int2(position.xy), 0)).rgb;\n" \
+	"    if (enemy > 0.5) {\n" \
+	"        float shimmer_edge = edge * (0.55 + 0.45 * sin(ahead * 45.0 - t * 7.0));\n" \
+	"        current.rgb = lerp(current.rgb, straight, saturate(glass_on)) + shimmer_edge * float3(0.66, 0.74, 0.70);\n" \
+	"        clip(max(0.5 - glass_on, edge - 0.2));\n" \
+	"        return current;\n" \
+	"    }\n" \
 	"    float3 behind = SceneColour.Load(int3(at, 0)).rgb;\n" \
 	"    behind = lerp(behind, straight, 0.2 + 0.6 * saturate(length(behind - straight) * 1.5));\n" \
 	"    float3 glass = lerp(behind, float3(0.62, 0.66, 0.72), 0.03 + 0.3 * rim);\n" \
@@ -957,7 +1351,12 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    float3 veil = lerp(lerp(grey.xxx, current.rgb, 0.4), behind, 0.5);\n" \
 	"    glass = lerp(lerp(current.rgb, veil, going * saturate(2.0 * glass_on)), glass, saturate(glass_on * (1.0 + going) - going));\n" \
 	"    glass += edge * (1.0 - going) * float3(0.66, 0.74, 0.70);\n" \
-	"    float found = step(0.01, detected);\n" \
+	"    float ghost = paint * saturate(glass_on);\n" \
+	"    float shimmer = 0.5 + 0.5 * sin(world.z * 0.35 - t * 2.4);\n" \
+	"    float3 ghost_rgb = lerp(grey.xxx, current.rgb, 0.45) * float3(0.86, 0.95, 1.08);\n" \
+	"    glass = lerp(glass, ghost_rgb, ghost * (lerp(0.34, 0.6, building) + 0.08 * shimmer));\n" \
+	"    glass += ghost * (rim * 0.55 + 0.05 * shimmer) * float3(0.70, 0.84, 0.95);\n" \
+	"    float found = saturate(detected);\n" \
 	"    float beat = 0.55 + 0.45 * sin(t * 6.0);\n" \
 	"    float3 amber = float3(1.0, 0.55, 0.15);\n" \
 	"    float lum = dot(glass, float3(0.299, 0.587, 0.114));\n" \
@@ -975,13 +1374,18 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"   it.  No fine lines: drawn a few pixels high, a zoomed out unit turned them into stripes.\n" \
 	"   The heat comes and goes by the sweep, rising from the foot behind a warm band just past\n" \
 	"   white.  Its far end is the unit's own paint when it is leaving or entering plain sight, and\n" \
-	"   otherwise nothing: those pixels are clipped, so the heat builds out of thin air. */\n" \
+	"   otherwise nothing: those pixels are clipped, so the heat builds out of thin air.  A structure\n" \
+	"   (two more in y) keeps two thirds of its own paint under the ramp and a softer outline: a\n" \
+	"   whole base in the ramp was a solid orange block that outshouted every unit on the screen.  Its\n" \
+	"   sweep is more than half broad noise over the footprint: a low roof seen from above has no height\n" \
+	"   for the foot-to-top line to climb, and the whole of it turned in a picture or two. */\n" \
 	"float4 effect_revealed(float4 current, float4 position)\n" \
 	"{\n" \
 	"    float3 world; float3 surface; float facing;\n" \
 	"    effect_surface(position, world, surface, facing);\n" \
 	"    float t = DrawEffectParameters.x;\n" \
-	"    float pulse = DrawEffectParameters.y;\n" \
+	"    float structure = step(1.5, DrawEffectParameters.y);\n" \
+	"    float pulse = DrawEffectParameters.y - 2.0 * structure;\n" \
 	"    float fade; float paint; float look; float height;\n" \
 	"    stealth_unpack(fade, paint, look, height);\n" \
 	"    float heat = saturate(dot(current.rgb, float3(0.299, 0.587, 0.114)) * 1.05 + 0.06);\n" \
@@ -990,9 +1394,12 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"    float rim = pow(1.0 - facing, 2.0);\n" \
 	"    float sweep = smoothstep(0.9, 1.0, sin(world.z * 0.06 - t * 1.8));\n" \
 	"    float gain = 0.6 + 0.35 * pulse;\n" \
-	"    float3 heatRgb = ramp * gain + float3(1.0, 0.40, 0.12) * (rim * 0.9 + sweep * 0.35) * gain;\n" \
+	"    float3 glow = float3(1.0, 0.40, 0.12) * (rim * 0.9 + sweep * 0.35) * gain;\n" \
+	"    float3 heatRgb = lerp(ramp * gain + glow, lerp(current.rgb, ramp * gain, 0.35) + glow * 0.6, structure);\n" \
 	"    float shown; float edge; float ahead;\n" \
-	"    stealth_edge(stealth_front(world, t, look, height), fade, 0.09, 0.0225, shown, edge, ahead);\n" \
+	"    float front = stealth_front(world, t, look, height);\n" \
+	"    front = lerp(front, saturate((effect_noise(world * 0.045) - 0.5) * 1.8 + 0.5), 0.6 * structure);\n" \
+	"    stealth_edge(front, fade, 0.09, 0.0225, shown, edge, ahead);\n" \
 	"    current.rgb = lerp(current.rgb * paint, heatRgb, shown) + edge * float3(1.1, 0.52, 0.2);\n" \
 	"    if (paint < 0.5)\n" \
 	"        clip(max(shown - 0.5, edge - 0.3));\n" \
@@ -1000,6 +1407,37 @@ inline float CombinerShader_Pack_Stealth(int height, int front, bool paint, floa
 	"}\n" \
 	"\n" \
 	CLOAK_SHADOW_SAMPLING
+
+// The burn-away of a wreck, a corpse or a fallen piece of a building at the end of its death
+// (chooseDrawEffect in W3DScene.cpp, the fracture debris).  Appended only to the two dissolve
+// programs, after DRAW_EFFECT_SAMPLING, so no other look's text or cache key moves.  y is how far
+// the burn has gone, 0 to 1; z the foot in world z and w the height, whole world units.  Two sizes
+// of world-space noise, stretched about its middle (unstretched, the sum sits near a half and the
+// whole body went in the middle fifth of the burn), with a fifth of the height in them, so the fire climbs: the surface chars
+// first, then a thin ember line past the bloom's threshold eats it, and at 1 nothing is left.
+// glow is 0 for an adding or multiplying draw (a glow card, the shroud's pass), clipped by the same
+// front with no ember on its quad.
+#define DISSOLVE_SAMPLING \
+	"float4 effect_dissolve(float4 current, float4 position, float glow)\n" \
+	"{\n" \
+	"    float3 world; float3 surface; float facing;\n" \
+	"    effect_surface(position, world, surface, facing);\n" \
+	"    float t = DrawEffectParameters.x;\n" \
+	"    float burned = DrawEffectParameters.y;\n" \
+	"    float rise = saturate((world.z - DrawEffectParameters.z) / max(DrawEffectParameters.w, 1.0));\n" \
+	"    float n = effect_noise(world * 0.11) * 0.7 + effect_noise(world * 0.37 + 11.0) * 0.3;\n" \
+	"    float order = saturate((n - 0.5) * 2.2 + 0.5);\n" \
+	"    float edge = order * 0.8 + rise * 0.2 - (burned * 1.3 - 0.15);\n" \
+	"    clip(edge);\n" \
+	"    float ember = 1.0 - saturate(edge / 0.06);\n" \
+	"    float scorch = 1.0 - saturate(edge / 0.22);\n" \
+	"    float3 soot = current.rgb * lerp(1.0, 0.32, saturate(burned * 2.5)) * (1.0 - 0.75 * scorch);\n" \
+	"    float flicker = 0.75 + 0.25 * sin(t * 13.0 + n * 40.0);\n" \
+	"    float3 hot = lerp(float3(0.9, 0.22, 0.03), float3(1.7, 0.95, 0.4), ember * ember);\n" \
+	"    current.rgb = lerp(current.rgb, soot + hot * (ember * ember * 2.2 * flicker), glow);\n" \
+	"    return current;\n" \
+	"}\n" \
+	"\n"
 
 // SHADOW_APPLY with the smoke in it.  A particle takes the shade whatever its own brightness: the
 // threshold is there for ground under the shroud, and on smoke it tied the shade to the colour, so
