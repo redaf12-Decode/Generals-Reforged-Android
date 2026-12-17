@@ -194,6 +194,25 @@ jobs:
           mkdir -p logs/host
           bash GeneralsMD/Code/Tests/run_touch_placement_test.sh 2>&1 | tee logs/host/touch-placement-tests.log
 
+      - name: Run the touch scroll host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # A list's bar, a settings page's drag and the status bit that ties them are three sources
+          # that must agree; the check needs no device and no compiler.
+          bash GeneralsMD/Code/Tests/run_touch_scroll_test.sh 2>&1 | tee logs/host/touch-scroll-tests.log
+
+      - name: Run the online account host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The account card crosses two languages: the engine writes the file, the launcher reads
+          # it.  A key renamed on one side alone is a card that silently empties, so the guard reads
+          # both sources.
+          bash GeneralsMD/Code/Tests/run_online_profile_test.sh 2>&1 | tee logs/host/online-profile-tests.log
+
       - name: Run the Vulkan probe host tests
         shell: bash
         run: |

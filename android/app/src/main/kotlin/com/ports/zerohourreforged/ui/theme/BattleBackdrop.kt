@@ -93,24 +93,37 @@ internal fun BattleBackdrop(dark: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** The wash over the footage at the top of the screen; the content sits on this in the header. */
-internal const val SCRIM_TOP = 0.52f
+/**
+ * The wash over the footage at the top of the screen; the content sits on this in the header.
+ *
+ * <p>This is the reference's arrangement with the numbers this palette needs: the reference dims
+ * the frame and lets the menu be a thin sheet over it, which is why its footage reads as footage
+ * rather than as a wallpaper behind a solid page.
+ */
+internal const val SCRIM_TOP = 0.70f
 
 /** The wash at the bottom, where the bottom bar sits. */
-internal const val SCRIM_BOTTOM = 0.72f
+internal const val SCRIM_BOTTOM = 0.80f
 
-/** The same two stops in the light mode, where the wash is white and can be a little stronger. */
-internal const val LIGHT_SCRIM_TOP = 0.55f
-internal const val LIGHT_SCRIM_BOTTOM = 0.75f
+/**
+ * The same two stops in the light mode, where the wash is white.
+ *
+ * <p>Stronger than the dark pair because a light ground over a photograph is the harder case: the
+ * pale surface has to stay pale enough for its dark text, so the wash does more of the work.
+ */
+internal const val LIGHT_SCRIM_TOP = 0.78f
+internal const val LIGHT_SCRIM_BOTTOM = 0.85f
 
 /**
  * The alpha of the content's own ground over the washed footage.
  *
- * <p>Not opaque: the footage has to be visible for the finish to be the finish. Not lower: at this
- * value a pure white frame composites to a surface still well past 4.5:1 for every text pair the
- * palette pins.
+ * <p>Nearly nothing, on purpose: the footage is what the finish is for, and the wash above already
+ * carries the contrast.  Not zero: a trace of the ground keeps a bright frame from changing the
+ * page's colour from one frame to the next, and keeps the composite the contrast proof describes
+ * exactly what is drawn.  A pure white frame under [SCRIM_TOP] still clears 4.5:1 for every text
+ * pair the palette pins.
  */
-internal const val CONTENT_ALPHA = 0.66f
+internal const val CONTENT_ALPHA = 0.22f
 
 /** The reference's ruler grid, in its units: one u is the screen height / 460.8. */
 private const val UNITS = 460.8f

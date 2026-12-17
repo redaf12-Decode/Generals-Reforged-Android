@@ -4379,9 +4379,11 @@ static void lookPageDraw( GameWindow *window, WinInstanceData *instData )
 		const IRegion2D track = lookRect( LOOK_ROWS_RIGHT - 4, LOOK_BODY_TOP, LOOK_ROWS_RIGHT, LOOK_BODY_BOTTOM );
 		lookFill( track, UIStyle::FRAME );
 		const Int height = track.hi.y - track.lo.y;
-		const Int visible = height * height / max( 1, height + lookPx( (Real)p.flow.maxScroll ) );
+		// the thumb is the rows' share of the page, and never shorter than a finger's grip
+		const Int share = height * height / max( 1, height + lookPx( (Real)p.flow.maxScroll ) );
+		const Int visible = min( height, max( TouchUI_enabled() ? TouchUI_dp( 28 ) : 4, share ) );
 		const Int at = track.lo.y + ( height - visible ) * p.scroll / max( 1, p.flow.maxScroll );
-		UIStyle::litLine( track.lo.x, at, track.hi.x - track.lo.x, max( 4, visible ), UIStyle::EDGE_LIT );
+		UIStyle::litLine( track.lo.x, at, track.hi.x - track.lo.x, visible, UIStyle::EDGE_LIT );
 	}
 
 	// the phone's cue in the band under the rows: two chevrons and how many settings lie past the body,
@@ -4434,6 +4436,22 @@ static WindowMsgHandledType lookPageInput( GameWindow *window, UnsignedInt msg, 
 	if( page < 0 || s_lookPage[ page ].flow.maxScroll <= 0 )
 		return MSG_IGNORED;
 	LookPage &p = s_lookPage[ page ];
+	if( msg == GWM_TOUCH_SCROLL )
+	{
+		// a finger's drag (WIN_STATUS_TOUCH_SCROLL): screen pixels in, the page's own scroll out.  Only
+		// what the page takes is answered, so the end of a page stops the drag instead of sliding on
+		const UIStyle::BoardFit fit = UIStyle::boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() );
+		const Real scale = fit.scale > 0.0f ? fit.scale : 1.0f;
+		const Int pixels = (Int)mData1;
+		const Int board = REAL_TO_INT_FLOOR( (Real)pixels / scale + ( pixels < 0 ? -0.5f : 0.5f ) );
+		const Int before = p.scroll;
+		p.scroll = max( 0, min( p.flow.maxScroll, p.scroll + board ) );
+		if( mData2 )
+			*(Int *)mData2 = REAL_TO_INT_FLOOR( (Real)( p.scroll - before ) * scale + ( p.scroll < before ? -0.5f : 0.5f ) );
+		if( p.scroll != before )
+			lookLayoutPage( page );
+		return MSG_HANDLED;
+	}
 	if( msg == GWM_WHEEL_UP || msg == GWM_WHEEL_DOWN )
 	{
 		p.scroll += msg == GWM_WHEEL_UP ? -LOOK_WHEEL_STEP : LOOK_WHEEL_STEP;
@@ -4445,8 +4463,10 @@ static WindowMsgHandledType lookPageInput( GameWindow *window, UnsignedInt msg, 
 		const Int screenX = (Int)( mData1 & 0xFFFF );
 		const Int x = lookBoardOf( screenX, FALSE );
 		const Int y = lookBoardOf( (Int)( ( mData1 >> 16 ) & 0xFFFF ), TRUE );
-		// the phone's x is stretched (lookX), so its track is found on the screen
-		const Bool onTrack = TouchUI_enabled() ? screenX >= lookX( LOOK_ROWS_RIGHT - 14 ) && screenX <= lookX( LOOK_ROWS_RIGHT + 4 )
+		// the phone's x is stretched (lookX), so its track is found on the screen, and its zone is a
+		// finger wide: the bar itself is 3 dp
+		const Bool onTrack = TouchUI_enabled()
+			? screenX >= lookX( LOOK_ROWS_RIGHT ) - TouchUI_dp( 28 ) && screenX <= lookX( LOOK_ROWS_RIGHT + 4 )
 			: !( x < LOOK_ROWS_RIGHT - 14 || x > LOOK_ROWS_RIGHT + 4 );
 		if( !onTrack )
 			return MSG_IGNORED;
@@ -5404,6 +5424,10 @@ static void lookStyle( void )
 			optionsPage[ page ]->winClearStatus( WIN_STATUS_SEE_THRU );
 			optionsPage[ page ]->winSetDrawFunc( lookPageDraw );
 			optionsPage[ page ]->winSetInputFunc( lookPageInput );
+			// a page taller than the body follows the finger, as a list's rows do: SdlTouchGesture hands
+			// it the drag through GWM_TOUCH_SCROLL (the rows are windows, so the drag starts on one)
+			if( TouchUI_enabled() )
+				optionsPage[ page ]->winSetStatus( WIN_STATUS_TOUCH_SCROLL );
 		}
 	}
 	if( s_lookQuality )

@@ -164,6 +164,14 @@ AsciiString OnlineGetSavedToken( const AsciiString &login );
 void OnlineSaveToken( const AsciiString &login, const AsciiString &token );
 void OnlineResume( const AsciiString &token );
 
+/* What the launcher's Online page shows about the account, written where it can read it: state, then the
+         account's own card from the server (nick, id, rating, elo, rank, tier, games, wins, losses, badges,
+         platform), the server it was signed in to and when.  state is "signedin" (the card is in the file),
+         "failed" (code and reason say why, the last account's card stays) or "signedout" (no card).  The engine
+         calls it itself on every sign-in result and on a sign-out; a test may call it to write a state of its
+         own.  A build without a user data folder writes nothing. */
+void OnlineWriteLauncherStatus( const char *state );
+
 /* The match result, EA's ladder packet (StagingRoomGameInfo.cpp's generateLadderGameResultsPacket) plus
 	 endFrame and surrendered.  Sent for the match the last game.start or qm.matched named, at most once per
 	 match however often it is called, so the end-of-match frame and the score screen can both call it. */

@@ -247,6 +247,27 @@ void DX8Wrapper::_Copy_DX8_Rects(
 		return;
 	}
 
+	const bool via_d3dx = source_desc.Pool==D3DPOOL_MANAGED || source_desc.Pool==D3DPOOL_SCRATCH
+		|| destination_desc.Pool!=D3DPOOL_DEFAULT;
+
+	// D3DXLoadSurfaceFromSurface below copies the surfaces' CPU images.  Direct3D's own D3DX reads a
+	// render target back from the GPU itself; the port's cannot, and a target's CPU image is whatever it
+	// held before the pass that drew into it - black for one just cleared and drawn.  Every projected
+	// shadow is one of these copies (a rendered silhouette read into the texture the projector
+	// multiplies the ground by), so without the read-back the shadow was black and the ground under it
+	// with it.  W3DSmudge and StretchRect read back for the same reason; Windows keeps D3DX's own.
+#if !defined(_WIN32)
+	if (via_d3dx && (source_desc.Usage & D3DUSAGE_RENDERTARGET) != 0 && D3DDevice != NULL) {
+		static bool said = false;
+		if (!said) {
+			said = true;
+			fprintf(stderr, "[GX-COPY] a render target source is read back before D3DX copies it "
+				"(%ux%u)\n", source_desc.Width, source_desc.Height);
+		}
+		D3DDevice->GetRenderTargetData(pSourceSurface, pSourceSurface);
+	}
+#endif
+
 	const UINT rect_count=cRects==0 ? 1 : cRects;
 	for (UINT rect_index=0; rect_index<rect_count; ++rect_index) {
 		RenderRect source_rect;
@@ -272,8 +293,7 @@ void DX8Wrapper::_Copy_DX8_Rects(
 		}
 
 		RenderResult hr;
-		if (source_desc.Pool==D3DPOOL_MANAGED || source_desc.Pool==D3DPOOL_SCRATCH
-			|| destination_desc.Pool!=D3DPOOL_DEFAULT) {
+		if (via_d3dx) {
 			hr=D3DXLoadSurfaceFromSurface(pDestinationSurface,NULL,&destination_rect,
 				pSourceSurface,NULL,&source_rect,D3DX_FILTER_NONE,0);
 			if (Render_Succeeded(hr)) {

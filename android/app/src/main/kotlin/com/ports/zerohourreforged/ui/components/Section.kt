@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import com.ports.zerohourreforged.ui.theme.LocalBattleBackdrop
 import com.ports.zerohourreforged.ui.theme.LocalThemeStyle
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
@@ -83,12 +84,28 @@ internal fun SectionContainer(
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            // Over the footage even the plain finish is a pane rather than a slab: the reference
+            // shows the battle through every screen, and an opaque card would be the one thing that
+            // did not.
+            color = if (LocalBattleBackdrop.current) {
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = SURFACE_ALPHA_OVER_FOOTAGE)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
         ) {
             body()
         }
     }
 }
+
+/**
+ * How much of a plain card's fill survives over the battle footage.
+ *
+ * <p>The same idea as [PANEL_FILL_ALPHA] and the same proof: `WcagContrastTest` composes the label
+ * against this fill over the washed frame, so the number is the thinnest the palette's text allows
+ * rather than a taste.
+ */
+internal const val SURFACE_ALPHA_OVER_FOOTAGE = 0.62f
 
 /**
  * A section heading: the title of the group below it, and its "?" when the section has one.

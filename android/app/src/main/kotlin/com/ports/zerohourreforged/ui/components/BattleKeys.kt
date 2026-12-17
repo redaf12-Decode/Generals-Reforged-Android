@@ -209,7 +209,13 @@ internal fun BattlePanel(
 }
 
 /** How much of the scheme's surface a key keeps over the footage: enough to carry its label. */
-internal const val KEY_FILL_ALPHA = 0.88f
+internal const val KEY_FILL_ALPHA = 0.55f
 
-/** The same for a panel, a shade less so the footage reads through a card. */
-internal const val PANEL_FILL_ALPHA = 0.86f
+/**
+ * The same for a panel, a shade thinner so the footage reads through a card.
+ *
+ * <p>The reference's panel is `0x80000000` - a half-black sheet over its footage - and that is the
+ * finish this number is: thin enough that the battle behind is unmistakably there, thick enough
+ * that the label on it clears 4.5:1 over the brightest frame the wash can leave.
+ */
+internal const val PANEL_FILL_ALPHA = 0.50f

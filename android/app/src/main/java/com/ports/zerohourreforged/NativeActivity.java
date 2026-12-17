@@ -359,6 +359,12 @@ public class NativeActivity extends GeneralsSdlActivity {
             } else {
                 Os.unsetenv("ZH_GLES_PROFILE");
             }
+            // The engine's Generals Online client reads ZHR_ONLINE_API and ZHR_ONLINE_LOGIN, and it
+            // is a Windows-only build: it is not compiled into this APK, so there is no service
+            // here for it to read.  The launcher's Online page reads zerohour.gg itself instead
+            // (com.ports.zerohourreforged.online.OnlineService).
+            Os.unsetenv("ZHR_ONLINE_API");
+            Os.unsetenv("ZHR_ONLINE_LOGIN");
             if (appStorage != null && !appStorage.isEmpty()) {
                 Os.setenv("ZH_APP_STORAGE", appStorage, true);
                 Os.setenv("HOME", appStorage, true);
@@ -445,7 +451,7 @@ public class NativeActivity extends GeneralsSdlActivity {
     @Override
     protected String[] getArguments() {
         Intent intent = getIntent();
-        String extra = intent != null ? intent.getStringExtra("args") : null;
+        String extra = intent != null ? intent.getStringExtra(LaunchArguments.EXTRA_ARGS) : null;
         File root = GameFolderStore.gamePath(this);
         File generals = GameFolderStore.generalsPath(this);
         String rootPath = root != null ? root.getAbsolutePath() : null;
@@ -457,6 +463,7 @@ public class NativeActivity extends GeneralsSdlActivity {
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
                 + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
                 + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments)
+                + ", -online=" + LaunchArguments.hasOnlineOption(arguments)
                 + ", resolution=" + resolution);
         // Building SDL's arguments proves only that Java is handing strings over.  It is recorded as
         // its own stage, never as RUNNING: the engine has not been entered yet.
@@ -464,6 +471,7 @@ public class NativeActivity extends GeneralsSdlActivity {
         journal(GameRunJournal.SDL_ARGUMENTS_READY, "SDL arguments built: -root="
                 + (rootPath == null ? "(missing)" : rootPath)
                 + " -generals=" + (generalsPath == null ? "(none)" : generalsPath)
+                + " online=" + LaunchArguments.hasOnlineOption(arguments)
                 + " resolution=" + resolution);
         return arguments;
     }

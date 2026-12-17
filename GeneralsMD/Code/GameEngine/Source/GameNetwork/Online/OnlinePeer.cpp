@@ -336,9 +336,14 @@ void OnlineSession::dial()
 
 	if (!connection)
 		connection = new OnlineConnection;
+	// [ONLINE] is the tag a device capture is read against: the launcher hands this host and port to
+	// the game as -online, and this line is where the game says it went there.
+	DEBUG_LOG(("[ONLINE] connect %s:%d\n", TheGlobalData->m_onlineHost.str(), (int)TheGlobalData->m_onlinePort));
 	if (!connection->connect( TheGlobalData->m_onlineHost.str(), TheGlobalData->m_onlinePort, ca ))
 	{
 		DEBUG_LOG(("online: cannot connect: %s\n", connection->error().c_str()));
+		DEBUG_LOG(("[ONLINE] connect failed %s:%d: %s\n", TheGlobalData->m_onlineHost.str(),
+			(int)TheGlobalData->m_onlinePort, connection->error().c_str()));
 		status = ONLINE_FAILED;
 		connectionGone();
 		return;
@@ -865,6 +870,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			const double sample = (double)(OnlineNowMs() - pingSentMs);
 			pingSmoothedMs = pingSmoothedMs < 0 ? sample : pingSmoothedMs + (sample - pingSmoothedMs) / 8;
 			pingHeardN = pingN;
+			DEBUG_LOG(("[ONLINE] ping %.0f ms\n", pingSmoothedMs));
 		}
 		return;
 	}
@@ -895,6 +901,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		m.getObject( "counts", counts );		// none from an older server: cleared
 		hasServerInfo = m.getObject( "server", serverInfo );
 		status = ONLINE_WELCOMED;
+		DEBUG_LOG(("[ONLINE] welcome motd=\"%s\" register=%s\n", motd.c_str(), registerUrl.c_str()));
 		flushAuth();
 		pingSentMs = 0;		// the first round trip at once
 		pingServer();
@@ -913,6 +920,9 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			DEBUG_LOG(("online: auth.ok carries no usable relay ticket\n"));
 		noteCard( m );
 		noteSkins( m );		// fresh from the site on every sign-in; none is no key
+		DEBUG_LOG(("[ONLINE] auth ok nick=%s id=%lld token=%d\n", nick.c_str(), id, token.empty() ? 0 : 1));
+		// the launcher's Online page names the account and shows its card: this is where the server said both
+		OnlineWriteLauncherStatus( "signedin" );
 
 		if (buddy)
 		{
@@ -950,6 +960,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		failRetry = (Int)m.getInt( "retry" );
 		Bool wasIn = authed;
 		forgetAccount();
+		// the page says this try failed, with the code and the site's own words; the last card stays
+		OnlineWriteLauncherStatus( "failed" );
 		if (code == "elsewhere" || wasIn)
 		{
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_DISCONNECT );
@@ -963,6 +975,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 	{
 		vip = (UnsignedInt)m.getInt( "vip" );
 		vips[id] = vip;
+		if (authed)
+			OnlineWriteLauncherStatus( "signedin" );          // the card gains the account's vip
 		if (authed && !peerLoggedIn)
 			finishPeerLogin();
 	}
@@ -1132,6 +1146,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		const long long g = m.getInt( "id" );
 		if (action == "remove")
 		{
+			DEBUG_LOG(("[ONLINE] room remove id=%lld\n", g));
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_STAGINGROOM );
 			r.stagingRoom.action = PEER_REMOVE;
 			r.stagingRoom.isStaging = TRUE;
@@ -1148,6 +1163,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		{
 			if (g == gameId)
 				hostNick = m.getString( "host" );
+			DEBUG_LOG(("[ONLINE] room %s id=%lld name=\"%s\" host=%s players=%lld/%lld\n", action.c_str(), g,
+				m.getString( "name" ).c_str(), m.getString( "host" ).c_str(), m.getInt( "count" ), m.getInt( "maxp" )));
 			gameListEntry( m );
 		}
 	}
@@ -2960,6 +2977,109 @@ AsciiString OnlineGetSessionToken( void )
 }
 
 static const char *ONLINE_TOKEN_FILE = "GeneralsOnline\\OnlineTokens.ini";
+static const char *ONLINE_TOKEN_DIR = "GeneralsOnline";
+
+/* The launcher's copy of the account, beside the tokens: the Online page reads it to name the account
+   that signed in and to show its card.  Written on every sign-in result and on a sign-out. */
+static const char *ONLINE_LAUNCHER_FILE = "GeneralsOnline\\LauncherOnline.ini";
+
+/* Every key the card fills in, so a sign-out can take the whole card away. */
+static const char *ONLINE_CARD_KEYS[] = {
+        "nick", "id", "vip", "rating", "elo", "rank", "tier", "games", "wins", "losses",
+        "badges", "platform", "server", "serverName", "serverCity",
+};
+
+/* The session's folder under the user data directory, where load() and write() resolve a leaf name.
+   The engine creates no folder of its own, and a write into a missing one fails without a word. */
+static void onlineMakeSessionFolder( void )
+{
+        if (!TheGlobalData)
+                return;
+        AsciiString dir = TheGlobalData->getPath_UserData();
+        if (dir.isEmpty())
+                return;
+        dir.concat( ONLINE_TOKEN_DIR );
+        zh_mkdir( dir.str() );
+}
+
+static AsciiString onlineNumber( long long value )
+{
+        AsciiString text;
+        text.format( "%lld", value );
+        return text;
+}
+
+void OnlineWriteLauncherStatus( const char *state )
+{
+        if (!TheGlobalData || !state)
+                return;
+        onlineMakeSessionFolder();
+        UserPreferences p;
+        p.load( ONLINE_LAUNCHER_FILE );
+        p["state"] = state;
+        p["updated"] = onlineNumber( (long long)time( NULL ) * 1000 );      // Unix ms, the phone's own clock
+
+        const OnlineSession &s = OnlineSession::get();
+        if (!strcmp( state, "signedout" ))
+        {
+                for (Int i = 0; i < (Int)( sizeof( ONLINE_CARD_KEYS ) / sizeof( ONLINE_CARD_KEYS[0] ) ); ++i)
+                        p.erase( ONLINE_CARD_KEYS[i] );
+                p.erase( "code" );
+                p.erase( "reason" );
+        }
+        else if (!strcmp( state, "failed" ))
+        {
+                // the last account's card stays: the page still names who signed in, and says this try failed
+                p["code"] = s.failCode.c_str();
+                p["reason"] = s.failReason.c_str();
+        }
+        else if (!strcmp( state, "signedin" ))
+        {
+                p["nick"] = s.nick.c_str();
+                p["id"] = onlineNumber( s.id );
+                p["vip"] = onlineNumber( s.vip );
+                p.erase( "code" );
+                p.erase( "reason" );
+
+                if (TheGlobalData->m_onlineHost.isNotEmpty())
+                {
+                        AsciiString server;
+                        server.format( "%s:%d", TheGlobalData->m_onlineHost.str(), (Int)TheGlobalData->m_onlinePort );
+                        p["server"] = server;
+                }
+                if (s.hasServerInfo)
+                {
+                        p["serverName"] = s.serverInfo.getString( "name" ).c_str();
+                        p["serverCity"] = s.serverInfo.getString( "city" ).c_str();
+                }
+                const std::map<std::string, OnlineCard>::const_iterator card = s.cards.find( OnlineNickKey( s.nick ) );
+                if (card != s.cards.end())
+                {
+                        const OnlineCard &c = card->second;
+                        if (c.hasStats)
+                        {
+                                p["games"] = onlineNumber( c.games );
+                                p["wins"] = onlineNumber( c.wins );
+                                p["losses"] = onlineNumber( c.losses );
+                        }
+                        if (c.hasRating)
+                                p["rating"] = onlineNumber( c.hasElo ? (long long)( c.elo + 0.5 ) : (long long)c.rating );
+                        if (c.hasElo)
+                                p["elo"] = onlineNumber( (long long)( c.elo + 0.5 ) );
+                        if (c.rank > 0)
+                                p["rank"] = onlineNumber( c.rank );
+                        if (!c.tier.empty())
+                                p["tier"] = c.tier.c_str();
+                        if (!c.badges.empty())
+                                p["badges"] = c.badges.c_str();
+                        if (!c.platform.empty())
+                                p["platform"] = c.platform.c_str();
+                }
+        }
+
+        const Bool written = p.write();
+        DEBUG_LOG(("[ONLINE] launcher status %s written=%d nick=%s\n", state, written ? 1 : 0, s.nick.c_str()));
+}
 
 AsciiString OnlineGetSavedToken( const AsciiString &login )
 {
@@ -2980,7 +3100,13 @@ void OnlineSaveToken( const AsciiString &login, const AsciiString &token )
 		p.erase( key );
 	else
 		p[key] = token;
-	p.write();
+	onlineMakeSessionFolder();
+	const Bool written = p.write();
+	DEBUG_LOG(("[ONLINE] token saved=%d user=%s remembered=%d\n", written ? 1 : 0, key.str(),
+		token.isEmpty() ? 0 : 1));
+	// a forgotten token is a signed-out phone: the launcher takes the account's card away with it
+	if (token.isEmpty())
+		OnlineWriteLauncherStatus( "signedout" );
 }
 
 void OnlineResume( const AsciiString &token )

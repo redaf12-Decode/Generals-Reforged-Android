@@ -484,3 +484,61 @@ Only the 16-bit `A1R5G5B5`/`X1R5G5B5` upload path changes. The HD `A8R8G8B8` atl
 
 * A device run is needed to confirm the ground's colours; the fix is a bit-order correction that no
   host test can see on a screen.
+
+## 17. The projected shadow was copied out of a stale render target
+
+### 17.1 Symptom
+
+The ground is textured and lit, the props are correct, and yet large, hard-edged, **pure black**
+regions lie on the ground. Their edges are straight and often stepped along terrain cells, they can
+run past the map's edge, and they are identical in shape from frame to frame while the light stands
+still. Blob decals under units look right beside them.
+
+### 17.2 What the logs already ruled out
+
+* `[GX-TERRAIN-ATLAS] fmt=25 2048x1024 ... sample=668c0180` — the 16-bit atlas arrives intact and in
+  the right bit order, so the terrain texture is not the black.
+* `[GX-SHROUD] meanRGBsum=125 max=0xffff lit=36/36` — the shroud's light map is white where it is
+  revealed, so it is not multiplying the ground to black.
+* `[GX-SHADOW] classic shadow pass: projected=1 volumetric=1` — the classic **projected** shadows are
+  active. The volumetric compositing draw's own line never appears, so that path is not drawing.
+* `draws=requested/submitted/refused` shows no refused draw, so the geometry reaches the GPU.
+
+### 17.3 The copy
+
+A `SHADOW_PROJECTION` shadow is a silhouette the engine renders itself: `TexProjectClass::Compute_Texture`
+clears a 512x512 render target to white and draws the object black into it, then
+`W3DProjectedShadow::updateTexture` copies that target into the texture the projector multiplies the
+ground by (`oldSurface->Copy(..., newSurface)`). The projector's shader is `dest * saturate(texel +
+1-intensity)`, so a white texel leaves the ground alone and a black one darkens it by the intensity.
+
+`SurfaceClass::Copy` with equal formats and sizes goes to `DX8Wrapper::_Copy_DX8_Rects`, which routes a
+copy whose destination is not default-pool through `D3DXLoadSurfaceFromSurface`. That helper is
+`d3dx9posix_texture.cpp`'s, and it copies the surfaces' **CPU images**. Direct3D's own D3DX reads a
+render target back from the GPU; this one cannot. A render target's CPU image is whatever it held
+before the pass that drew into it, and this one is never written on the CPU at all — `Clear` and the
+silhouette draw both go to the GPU (`GlesDevice9::Clear` → `Bind_Target` → `glClear`). So the copy
+produced **black**, every time, and the whole terrain rectangle the projector covers went black with
+it: the wedge, its stepped edge and its reach past the map all follow the projector's terrain cells.
+
+The port already knew the rule. `PosixDevice9.h`'s render-target seam lists the calls that must read a
+GPU-owned surface back first — `GetRenderTargetData`, `LockRect`, a `StretchRect` source, a partial
+CPU write — and `W3DSmudge` downloads with `GetRenderTargetData` before its own D3DX copy for exactly
+this reason. `_Copy_DX8_Rects` was the one that did not.
+
+### 17.4 Fix
+
+`_Copy_DX8_Rects` reads a render-target source back once, before the D3DX copy, on every platform but
+Windows (where D3DX does it itself and `GetRenderTargetData(surface, surface)` is invalid). The
+destination's dirty rect is still marked, so the managed shadow texture uploads the copied pixels on
+its next bind. `[GX-COPY]` says once per session that the read-back ran, and
+`[GX-SHADOW] projected shadow image WxH fmt meanRGB dark bright of counted` reports what the projector
+now multiplies the ground by: white field, black silhouette, `dark` a small fraction of `counted`. A
+mean near zero means the copy is still reading a stale target and the shadow is not the shadow.
+
+### 17.5 Scope and what is still open
+
+Only the copy changes; the projector, its shader, its intensity ramp and the terrain are untouched, and
+`Tests/run_gles_shadow_copy_test.sh` guards the ordering (read-back before D3DX, inside the Windows
+guard) from the sources. A device run is needed to confirm the wedges are gone: no host test can see
+them.

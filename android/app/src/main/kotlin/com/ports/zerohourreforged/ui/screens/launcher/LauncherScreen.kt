@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.online.GameServer
+import com.ports.zerohourreforged.online.OnlineUiState
 import com.ports.zerohourreforged.ui.components.ApplicationHeader
 import com.ports.zerohourreforged.ui.components.ConfirmDialog
 import com.ports.zerohourreforged.ui.components.ErrorDialog
@@ -64,9 +66,10 @@ private const val TAG = "GeneralsAndroid"
 /**
  * The launcher: start the game, manage the folder it starts from, and read about it.
  *
- * <p>Five destinations behind a persistent bottom bar - Home, Graphics, Settings, Advanced options,
- * Help - replacing the single scrolling page that held all of it. Home is the launch action and the
- * game folder, Graphics is the renderer and the size it draws at, Settings is the launcher's own
+ * <p>Six destinations behind a persistent bottom bar - Home, Online, Graphics, Settings, Advanced
+ * options, Help - replacing the single scrolling page that held all of it. Home is the launch action
+ * and the game folder, Online is the account on the site, its servers and the phone's network,
+ * Graphics is the renderer and the size it draws at, Settings is the launcher's own
  * preferences, Advanced options is the device's system requirements, and Help is the application's
  * own information plus the log screen.
  *
@@ -124,11 +127,18 @@ private const val TAG = "GeneralsAndroid"
  * @param touchDebugEnabled whether the gesture layer's diagnostic overlay is on.
  * @param touchDebugAvailable false when there is no game folder to put its marker file in.
  * @param onTouchDebugChange called with the new value; the host creates or deletes the marker.
+ * @param online the Online page's state, owned by the host's controller.
+ * @param onOnlineRefresh reads the site's server list again.
+ * @param onOnlineChoose remembers the server the player picked.
+ * @param onOnlineOpenSite opens one of the site's own pages: register, or sign in.
+ * @param onOnlineStart starts the game on the server the player picked, online.
+ * @param onOnlineShown the Online page came on screen: start watching the network.
+ * @param onOnlineHidden the Online page left the screen: stop watching it.
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
 @Composable
-fun LauncherScreen(
+internal fun LauncherScreen(
     state: LauncherUiState,
     onSelectFolder: () -> Unit,
     onSelectGeneralsFolder: () -> Unit = {},
@@ -160,6 +170,13 @@ fun LauncherScreen(
     touchDebugEnabled: Boolean = false,
     touchDebugAvailable: Boolean = false,
     onTouchDebugChange: (Boolean) -> Unit = {},
+    online: OnlineUiState = OnlineUiState(),
+    onOnlineRefresh: () -> Unit = {},
+    onOnlineChoose: (GameServer) -> Unit = {},
+    onOnlineOpenSite: (String) -> Unit = {},
+    onOnlineStart: (GameServer) -> Unit = {},
+    onOnlineShown: () -> Unit = {},
+    onOnlineHidden: () -> Unit = {},
     error: String? = null,
     onDismissError: () -> Unit = {},
     rationale: String? = null,
@@ -296,6 +313,16 @@ fun LauncherScreen(
                             onSelectGeneralsFolder = onSelectGeneralsFolder,
                             onLaunchGame = onLaunchGame,
                             onClearFolder = { confirmingClear = true },
+                        )
+
+                        LauncherDestination.ONLINE -> OnlinePage(
+                            state = online,
+                            onRefresh = onOnlineRefresh,
+                            onChoose = onOnlineChoose,
+                            onOpenSite = onOnlineOpenSite,
+                            onStart = onOnlineStart,
+                            onShown = onOnlineShown,
+                            onHidden = onOnlineHidden,
                         )
 
                         LauncherDestination.GRAPHICS -> GraphicsPage(

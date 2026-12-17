@@ -231,6 +231,7 @@
     <string name="native_missing_game_folder">تحتاج Zero Hour Reforged إلى مجلد لعبتها. اختر المجلد الذي ثُبّتت فيه Command &amp; Conquer Generals Zero Hour.</string>
     <!-- الوجهات الخمس لشريط التنقل السفلي. -->
     <string name="nav_home">الرئيسية</string>
+    <string name="nav_online">أونلاين</string>
     <string name="nav_graphics">الرسومات</string>
     <string name="nav_settings">الإعدادات</string>
     <string name="nav_advanced">الخيارات المتقدمة</string>
@@ -397,4 +398,83 @@
     <string name="help_graphics_resolution_title">دقة العرض</string>
     <string name="help_graphics_resolution_body">تبني اللعبة إطارها بهذا الحجم ثم يكبّره العارض إلى الشاشة، تمامًا كنافذة سطح مكتب بهذا الحجم تُعرض على شاشة كاملة. الحجمان 640 × 480 و800 × 600 هما الحجمان الكلاسيكيان وهما الأسرع؛ أما 1920 × 1080 وما فوق فبتكلفة بكسلات شاشة كاملة. «تلقائي» هو الشاشة نفسها وهو الافتراضي.</string>
 
+    <!-- صفحة أونلاين: الحساب المربوط، وحالة خدمة اللوبي، وشبكة الهاتف، والجلسات التي يبلّغ عنها السيرفر. -->
+
+
+
+
+    <string name="online_network_title">الشبكة</string>
+    <string name="online_network_body">تُقرأ من هذا الهاتف ما دامت الصفحة مفتوحة، فيظهر تغيير الشبكة فور حدوثه.</string>
+    <string name="online_network_transport">الاتصال</string>
+    <string name="online_network_internet">الإنترنت</string>
+    <string name="online_network_metered">محدود البيانات</string>
+    <string name="online_network_down">التنزيل</string>
+    <string name="online_network_up">الرفع</string>
+    <string name="online_network_wifi_signal">إشارة الواي فاي</string>
+    <string name="online_network_wifi_link">سرعة رابط الواي فاي</string>
+    <string name="online_network_cell_generation">شبكة الهاتف</string>
+    <string name="online_network_cell_signal">إشارة الهاتف</string>
+    <string name="online_network_kind_wifi">واي فاي</string>
+    <string name="online_network_kind_cellular">بيانات الهاتف</string>
+    <string name="online_network_kind_ethernet">إيثرنت</string>
+    <string name="online_network_kind_vpn">شبكة افتراضية خاصة</string>
+    <string name="online_network_kind_other">أخرى</string>
+    <string name="online_network_kind_none">لا اتصال</string>
+    <string name="online_network_validated">مُتحقَّق</string>
+    <string name="online_network_not_validated">غير مُتحقَّق</string>
+    <string name="online_network_metered_yes">محدود</string>
+    <string name="online_network_metered_no">غير محدود</string>
+
+
+
+    <string name="online_none">غير متاح</string>
+
+    <string name="online_help_title">ماذا تفعل صفحة اللعب</string>
+    <string name="online_help_body">تقرأ هذه الصفحة قائمة السيرفرات التي تنشرها zerohour.gg، وتقيس كل سيرفر من هذا الهاتف. الحساب هو حسابك على zerohour.gg: الأزرار أدناه تفتح صفحات الموقع نفسه، وهذا المشغل لا يطلب كلمة مرور ولا يحفظها.</string>
+    <string name="online_account_title">الحساب</string>
+    <string name="online_account_body">حسابك وسلّم ترتيبك وشاراتك على zerohour.gg. أنشئ حسابًا هناك، أو سجّل الدخول إلى حسابك.</string>
+    <string name="online_account_register">إنشاء حساب</string>
+    <string name="online_account_sign_in">تسجيل الدخول</string>
+    <string name="online_account_signed_in">مسجّل الدخول باسم %1$s. تستأنف اللعبة هذه الجلسة.</string>
+    <string name="online_account_nick">مسجّل الدخول باسم</string>
+    <string name="online_account_standing">الترتيب</string>
+    <string name="online_account_tier">دوري %1$s</string>
+    <string name="online_account_rank">المركز %1$d</string>
+    <string name="online_account_rating">التقييم</string>
+    <string name="online_account_record">السجل</string>
+    <string name="online_account_record_value">%1$d فوز · %2$d خسارة</string>
+    <string name="online_account_games">المباريات الملعوبة</string>
+    <string name="online_account_badges">الشارات</string>
+    <string name="online_account_server">مسجّل الدخول على</string>
+    <string name="online_account_failed">لم ينجح آخر تسجيل دخول: %1$s</string>
+    <string name="online_account_failed_unknown">لم تُعطِ الخدمة سببًا</string>
+    <string name="online_account_failed_reason">قالت الخدمة: %1$s</string>
+    <string name="online_play_title">اللعب أونلاين</string>
+    <string name="online_play_body">يبدأ اللعبة على السيرفر الذي اخترته، مع شاشة الدخول الخاصة بها. تعرض اللعبة الغرف التي يسردها السيرفر وحالة اتصالك به.</string>
+    <string name="online_play_server">السيرفر</string>
+    <string name="online_play_no_server">لم تختر سيرفرًا بعد</string>
+    <string name="online_play_signed_in">يتذكّر هذا الهاتف جلستك، لذا تنتقل اللعبة مباشرة إلى اللوبي.</string>
+    <string name="online_play_signed_out">سجّل الدخول مرة واحدة داخل اللعبة وستُحفظ الجلسة: البدء التالي ينتقل مباشرة إلى اللوبي.</string>
+    <string name="online_play_unusable">هذا السيرفر لا يستجيب. اختر سيرفرًا آخر أو حدّث القائمة.</string>
+    <string name="online_play_start">بدء اللعبة أونلاين</string>
+    <string name="online_play_sign_in_start">تسجيل الدخول والبدء</string>
+    <string name="online_servers_title">السيرفرات</string>
+    <string name="online_servers_body">سيرفرات اللعب التي تسردها zerohour.gg، مع الحالة التي يعلنها الموقع لكل سيرفر وزمن الاستجابة الذي قاسه هذا الهاتف.</string>
+    <string name="online_servers_asking">جارٍ سؤال zerohour.gg…</string>
+    <string name="online_servers_none">لا يسرد zerohour.gg أي سيرفر الآن.</string>
+    <string name="online_servers_fetched">قُرئت القائمة في %1$d م.ث</string>
+    <string name="online_servers_refresh">تحديث الآن</string>
+    <string name="online_servers_players">%1$d لاعبًا</string>
+    <string name="online_servers_games">%1$d مباراة</string>
+    <string name="online_servers_queue">%1$d في الانتظار</string>
+    <string name="online_servers_ping">%1$d م.ث</string>
+    <string name="online_servers_no_answer">لا استجابة</string>
+    <string name="online_servers_down">متوقف</string>
+    <string name="online_servers_maintenance">صيانة</string>
+    <string name="online_servers_chosen">المختار</string>
+    <string name="online_servers_choose">استخدم هذا السيرفر</string>
+    <string name="online_problem_unreachable">تعذّر الوصول إلى zerohour.gg. %1$s</string>
+    <string name="online_problem_http">أجاب zerohour.gg بالحالة %1$s.</string>
+    <string name="online_problem_bad_response">تعذّرت قراءة جواب zerohour.gg.</string>
+    <string name="online_site_failed">لم يستطع أي متصفح فتح الصفحة. ثبّت متصفحًا وحاول مرة أخرى.</string>
 </resources>
