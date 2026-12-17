@@ -102,7 +102,6 @@ void GlesShaders::Release_All()
 {
         for (std::map<std::string, GlesProgram>::iterator it = Programs.begin(); it != Programs.end(); ++it) {
                 if (it->second.Program != 0 && Api.DeleteProgram != NULL) {
-                        // Trace: Program unbind
                         Api.DeleteProgram(it->second.Program);
                 }
         }
@@ -275,8 +274,6 @@ bool GlesShaders::Compile_Stage(GLuint program, GLenum stage, const std::string 
         const GLchar *source = text.c_str();
         Api.ShaderSource(shader, 1, &source, NULL);
 
-        // Trace: Shader compile start
-
         Api.CompileShader(shader);
         GLint compiled = 0;
         Api.GetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
@@ -332,7 +329,6 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         CompileMs += BuildCompileMs;
         const Uint64 linkStart = SDL_GetTicksNS();
         if (ok) {
-                // Trace: Program link start
                 Api.LinkProgram(linked);
                 GLint status = 0;
                 Api.GetProgramiv(linked, GL_LINK_STATUS, &status);
@@ -347,7 +343,6 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                         program.RefusalPhase = GLES_PROGRAM_REFUSAL_LINK;
                         program.RefusalStage = GLES_SHADER_STAGE_BOTH;
                         ok = false;
-                } else {
                 }
         }
         if (!ok) {

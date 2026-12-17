@@ -1748,6 +1748,7 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesEffectStubs.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesSurfaceSuspend.cpp
     ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp
+    )
     add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}

@@ -1,5 +1,9 @@
 # GLES Instrumentation Architecture Map
 
+> The `GlesTrace` flight recorder described here was removed in `e296fd0`: the hooks, the
+> `GlesTrace*` sources, the test stub and the per-draw terrain forensic block are gone. This
+> document is kept as the design record of that work.
+
 ## Repository Structure (Release-2.0 branch)
 
 ### Core GLES Backend Files

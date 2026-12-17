@@ -257,9 +257,6 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         IndexScanInvalidFinalVertex(0),
         ReversedPrimitiveOrder(false),
         Draws(0),
-
-        InTerrainPass(false),
-        TerrainPassDrawCount(0),
         TerrainDraws(0),
         ModelDraws(0),
         WaterDraws(0),
@@ -3032,22 +3029,12 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
                 ++ShadowDraws;
         } else if (terrainFvf) {
                 ++TerrainDraws;
-                if (!InTerrainPass) {
-                        InTerrainPass = true;
-                        TerrainPassDrawCount = 0;
-                }
-                ++TerrainPassDrawCount;
         } else if (waterKey) {
                 ++WaterDraws;
         } else if (uiFvf) {
                 ++UiDraws;
         } else {
                 ++ModelDraws;
-        }
-
-        if (InTerrainPass && !terrainFvf) {
-                InTerrainPass = false;
-                TerrainPassDrawCount = 0;
         }
 
         Milestones.Submitted();
@@ -3078,18 +3065,11 @@ RenderResult GlesDevice9::Gpu_Draw(const DrawCall &call)
 
 RenderResult GlesDevice9::BeginScene()
 {
-
         return PosixDevice9::BeginScene();
 }
 
 RenderResult GlesDevice9::EndScene()
 {
-        // Close any open terrain pass
-        if (InTerrainPass) {
-            InTerrainPass = false;
-            TerrainPassDrawCount = 0;
-        }
-
         return PosixDevice9::EndScene();
 }
 

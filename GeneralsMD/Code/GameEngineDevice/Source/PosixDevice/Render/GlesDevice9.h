@@ -472,11 +472,6 @@ private:
         bool ReversedPrimitiveOrder;
         unsigned Draws;
 
-        // Terrain pass counters for the session summary (the per-draw forensic tile/window
-        // bookkeeping that used to live here was removed).
-        bool InTerrainPass;
-        uint32_t TerrainPassDrawCount;
-
         /// What the session submitted, split by the only categories the device can tell apart
         /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
         /// pretransformed UI vertices, and everything else.  This is the draw-category evidence the
