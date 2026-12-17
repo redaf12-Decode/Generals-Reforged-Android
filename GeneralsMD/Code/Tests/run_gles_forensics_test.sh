@@ -47,11 +47,16 @@ device = read("PosixDevice", "Render", "GlesDevice9.cpp")
 require(device, "GLES session readbacks=", "the session summary reports the blocking readback")
 require(device, "ReadbackMaxMilliseconds", "the readback keeps its maximum")
 
-# The trace system was removed (RAW 12).  The former trace terrain block was guarded on
-# GlesTrace_IsActive() and went through State.BindFramebuffer to keep the cache honest.
-# With the trace system gone, there is no per-draw trace code to check.  The forensics
-# source guards now cover the remaining diagnostics: shadow, classic shadows, terrain tile
-# counter, and readback session totals.
+# The per-draw terrain forensic block (tile windows, pass bounds, stages 0-3 texture resolution,
+# per-tile readbacks and anomaly reports) is gone: it ran a branch on every terrain draw and,
+# while enabled, resolved stages through Resources->Texture inside the draw, which could upload
+# and rebind textures there.  The session summary's readback counters are the only bookkeeping.
+if "GlesTrace" in device:
+    print("FAIL GlesDevice9.cpp still references the trace system")
+    sys.exit(2)
+if "Resources->Texture(*posix, refusal)" in device:
+    print("FAIL the per-draw terrain block still resolves textures")
+    sys.exit(2)
 
 print("OK forensics source guards passed")
 PY
