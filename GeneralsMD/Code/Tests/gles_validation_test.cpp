@@ -995,15 +995,16 @@ static void Test_Flat_Primitive_Order()
 
 static void Test_Target_Geometry()
 {
-        const GlesRect letterbox = Gles_Fit_Rect(1920, 1080, 2390, 1077);
-        check(letterbox.Width == 1914 && letterbox.Height == 1077,
-                "a 1920x1080 frame fits inside a 2390x1077 drawable without stretching");
-        check(letterbox.X == 238 && letterbox.Y == 0,
-                "the fitted frame is centred, so the side bars are equal");
-        const GlesRect full = Gles_Scale_Rect(GlesRect(0, 0, 1920, 1080), 1920, 1080, letterbox);
-        check(full.X == letterbox.X && full.Y == letterbox.Y
-                        && full.Width == letterbox.Width && full.Height == letterbox.Height,
-                "the full logical viewport maps to the entire letterboxed placement");
+        const GlesTargetGeometry geometry = Gles_Target_Geometry(2640, 1200, 2390, 1077, 0);
+        check(geometry.Width == 2390 && geometry.Height == 1077,
+                "the target is the drawable's pixel size");
+        check(geometry.Placement.X == 0 && geometry.Placement.Y == 0
+                        && geometry.Placement.Width == 2390 && geometry.Placement.Height == 1077,
+                "the frame fills the drawable rather than being letterboxed into it");
+        const GlesRect full = Gles_Scale_Rect(GlesRect(0, 0, 2640, 1200), 2640, 1200,
+                geometry.Placement);
+        check(full.X == 0 && full.Y == 0 && full.Width == 2390 && full.Height == 1077,
+                "the full logical viewport maps to the entire drawable");
         const GlesRect fbo = Gles_Scale_Rect(GlesRect(0, 0, 512, 512), 512, 512,
                 GlesRect(0, 0, 512, 512));
         check(fbo.X == 0 && fbo.Y == 0 && fbo.Width == 512 && fbo.Height == 512,
@@ -1011,8 +1012,27 @@ static void Test_Target_Geometry()
         const GlesRect flipped = Gles_Flip_Rect_Y(GlesRect(10, 20, 30, 40), 100);
         check(flipped.X == 10 && flipped.Y == 40 && flipped.Width == 30 && flipped.Height == 40,
                 "the top-left rectangle flips to the GL bottom-left origin");
-        const GlesRect empty = Gles_Fit_Rect(0, 1080, 2390, 1077);
-        check(empty.empty(), "a zero-sized frame has no placement rather than a divide by zero");
+        const GlesTargetGeometry empty = Gles_Target_Geometry(0, 1200, 2390, 1077, 0);
+        check(!empty.Known && empty.Placement.empty(),
+                "a zero-sized frame has no placement rather than a divide by zero");
+
+        check(Gles_Direct_Frame_Usable(2640, 1200, 2390, 1077, 0),
+                "a drawable smaller than the frame is the direct path");
+        check(Gles_Direct_Frame_Usable(1920, 1080, 1920, 1080, 0),
+                "a drawable the frame matches exactly is the direct path");
+        check(!Gles_Direct_Frame_Usable(1280, 720, 2390, 1077, 0),
+                "a drawable larger than the frame keeps the offscreen target");
+        check(!Gles_Direct_Frame_Usable(2640, 1200, 2390, 1077, 90),
+                "a rotated surface keeps the offscreen target");
+        check(!Gles_Direct_Frame_Usable(0, 1200, 2390, 1077, 0),
+                "a frame with no pixels has no direct path");
+
+        const GlesRect scaled = Gles_Blit_Rect(GlesRect(0, 0, 2640, 1200), 2640, 1200, 2390, 1077);
+        check(scaled.X == 0 && scaled.Y == 0 && scaled.Width == 2390 && scaled.Height == 1077,
+                "a surface-sized blit is scaled into the drawable that holds it");
+        const GlesRect same = Gles_Blit_Rect(GlesRect(10, 20, 30, 40), 100, 100, 100, 100);
+        check(same.X == 10 && same.Y == 20 && same.Width == 30 && same.Height == 40,
+                "an equal-sized framebuffer leaves the rectangle alone");
 }
 
 static void Test_Resize_And_Scissor()

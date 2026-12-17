@@ -263,6 +263,13 @@ public:
         /// D3D9 format and top-down row order.  Used by GetFrontBufferData.  False with the reason.
         bool Read_Default_Into_Image(PosixImage &image, unsigned width, unsigned height, std::string &refusal);
 
+        /// Reads the default framebuffer, which holds `sourceWidth` x `sourceHeight` pixels, into
+        /// `image` at its own size, sampling nearest.  The direct present draws the logical frame
+        /// across the whole drawable, so a readback of a logical-size surface is the drawable
+        /// stretched back up; reading at the surface's size instead would read past the framebuffer.
+        bool Read_Default_Scaled_Into_Image(PosixImage &image, unsigned sourceWidth,
+                unsigned sourceHeight, std::string &refusal);
+
         /// A framebuffer whose only attachment is `image`'s GL texture, for blitting into it.  Kept
         /// apart from Framebuffer() so a colour-only target never disturbs a draw target's depth
         /// attachment.  0 with the reason for a format or an incomplete framebuffer.

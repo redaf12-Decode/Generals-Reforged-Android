@@ -98,6 +98,9 @@ Not changed, with reasons (see §5):
   Height` vs drawable semantics and the back-buffer readback path. That needs a device run and a
   scaled readback; it is not changed blind here. The existing direct path (used when the sizes
   match) is untouched.
+  *Taken up in RAW 13 (`RAW-13-GLES-PRESENT-MISMATCH.md`): the direct path now covers a drawable
+  the frame can hold, the FBO present fills the drawable instead of letterboxing it, and the
+  readbacks and blits scale into the drawable.*
 - **`Build_Constants`.** Already memoised; the serial is bumped by the engine's constant setters,
   so how often it rebuilds is an engine behaviour, not a GLES one.
 

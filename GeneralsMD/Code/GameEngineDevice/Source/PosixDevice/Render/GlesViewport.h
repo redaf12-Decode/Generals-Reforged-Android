@@ -28,35 +28,6 @@ struct GlesRect
         bool empty() const { return Width <= 0 || Height <= 0; }
 };
 
-/// The largest rectangle with the source aspect that fits in the destination, centred.  A
-/// zero-sized source or destination gives an empty rectangle rather than a division by zero.
-inline GlesRect Gles_Fit_Rect(unsigned sourceWidth, unsigned sourceHeight, unsigned destinationWidth,
-        unsigned destinationHeight)
-{
-        if (sourceWidth == 0 || sourceHeight == 0 || destinationWidth == 0 || destinationHeight == 0) {
-                return GlesRect();
-        }
-        const uint64_t sourceW = sourceWidth;
-        const uint64_t sourceH = sourceHeight;
-        const uint64_t destinationW = destinationWidth;
-        const uint64_t destinationH = destinationHeight;
-        uint64_t width = 0;
-        uint64_t height = 0;
-        if (sourceW * destinationH <= sourceH * destinationW) {
-                height = destinationH;
-                width = sourceW * destinationH / sourceH;
-        } else {
-                width = destinationW;
-                height = sourceH * destinationW / sourceW;
-        }
-        width = std::max<uint64_t>(width, 1);
-        height = std::max<uint64_t>(height, 1);
-        width = std::min<uint64_t>(width, destinationW);
-        height = std::min<uint64_t>(height, destinationH);
-        return GlesRect((int)((destinationW - width) / 2), (int)((destinationH - height) / 2),
-                (int)width, (int)height);
-}
-
 /// Scales a rectangle from a logical target into its placement in the actual GL target.  The
 /// placement is top-left in both spaces; the caller flips Y once, after this mapping.
 inline GlesRect Gles_Scale_Rect(const GlesRect &source, unsigned sourceWidth, unsigned sourceHeight,
@@ -76,6 +47,25 @@ inline GlesRect Gles_Scale_Rect(const GlesRect &source, unsigned sourceWidth, un
         const uint64_t width = destinationX2 > destinationX1 ? destinationX2 - destinationX1 : 1;
         const uint64_t height = destinationY2 > destinationY1 ? destinationY2 - destinationY1 : 1;
         return GlesRect((int)destinationX1, (int)destinationY1, (int)width, (int)height);
+}
+
+/// Scales a rectangle from a surface's own pixels into the pixels of the framebuffer that holds it.
+/// The two spaces are the same on an offscreen target and on a drawable the frame matches exactly;
+/// they differ when the default framebuffer holds a drawable of another size, where the frame is
+/// drawn across the whole drawable.  An equal or unknown framebuffer size is the identity, and an
+/// empty rectangle stays empty.
+inline GlesRect Gles_Blit_Rect(const GlesRect &rectangle, int surfaceWidth, int surfaceHeight,
+        int framebufferWidth, int framebufferHeight)
+{
+        if (rectangle.empty() || surfaceWidth <= 0 || surfaceHeight <= 0) {
+                return GlesRect();
+        }
+        if (framebufferWidth <= 0 || framebufferHeight <= 0
+                || (framebufferWidth == surfaceWidth && framebufferHeight == surfaceHeight)) {
+                return rectangle;
+        }
+        return Gles_Scale_Rect(rectangle, (unsigned)surfaceWidth, (unsigned)surfaceHeight,
+                GlesRect(0, 0, framebufferWidth, framebufferHeight));
 }
 
 /// The overlap of two top-left rectangles.  An empty result means the intersection has no pixels.
@@ -310,6 +300,23 @@ inline GlesTargetGeometry Gles_Target_Geometry(unsigned logicalWidth, unsigned l
         geometry.Placement = GlesRect(0, 0, (int)geometry.Width, (int)geometry.Height);
         geometry.Known = !geometry.Placement.empty();
         return geometry;
+}
+
+/// Whether the logical frame may be drawn straight into the default framebuffer.
+///
+/// A direct draw rasterizes every drawable pixel, so it is only cheaper than an offscreen frame
+/// plus an upscale while the drawable is no larger than the frame - the 2640x1200 frame on the
+/// 2390x1077 surface is exactly that case, and it was paying for both a 30 % larger target and a
+/// full-screen blit.  A rotated surface always needs the offscreen target: a viewport rectangle
+/// cannot turn the picture.  A zero size is no frame at all.
+inline bool Gles_Direct_Frame_Usable(unsigned logicalWidth, unsigned logicalHeight,
+        unsigned drawableWidth, unsigned drawableHeight, unsigned rotation)
+{
+        if (rotation != 0 || logicalWidth == 0 || logicalHeight == 0
+                || drawableWidth == 0 || drawableHeight == 0) {
+                return false;
+        }
+        return drawableWidth <= logicalWidth && drawableHeight <= logicalHeight;
 }
 
 /// A 2x2 UV transform plus an offset for a full-screen presentation triangle.  A diagonal scale

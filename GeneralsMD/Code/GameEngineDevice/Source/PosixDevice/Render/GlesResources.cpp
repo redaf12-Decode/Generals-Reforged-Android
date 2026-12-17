@@ -1709,6 +1709,61 @@ bool GlesResources::Read_Default_Into_Image(PosixImage &image, unsigned width, u
         return Read_Framebuffer_Into_Image(0, image, width, height, refusal);
 }
 
+bool GlesResources::Read_Default_Scaled_Into_Image(PosixImage &image, unsigned sourceWidth,
+        unsigned sourceHeight, std::string &refusal)
+{
+        if (sourceWidth == 0 || sourceHeight == 0 || image.width() == 0 || image.height() == 0
+                || image.bytes() == NULL) {
+                refusal = "a scaled readback has no pixels";
+                return false;
+        }
+        size_t sourceBytes = 0;
+        size_t scaledBytes = 0;
+        if (!rgba_byte_count(sourceWidth, sourceHeight, sourceBytes)
+                || !rgba_byte_count(image.width(), image.height(), scaledBytes)) {
+                refusal = "a scaled readback size overflows";
+                return false;
+        }
+        std::vector<unsigned char> source;
+        std::vector<unsigned char> scaled;
+        try {
+                source.resize(sourceBytes);
+                scaled.resize(scaledBytes);
+        } catch (const std::exception &) {
+                refusal = "no memory for the scaled readback";
+                return false;
+        }
+        State.BindFramebuffer(0);
+        State.PixelStore(GL_PACK_ALIGNMENT, 1);
+        Drain_Gpu_Errors(Api, "scaled readback");
+        Api.ReadPixels(0, 0, (GLsizei)sourceWidth, (GLsizei)sourceHeight, GL_RGBA, GL_UNSIGNED_BYTE,
+                &source[0]);
+        if (Api.GetError != NULL && Check_Upload_Errors()) {
+                const GLenum error = Api.GetError();
+                if (error != GL_NO_ERROR) {
+                        char why[96];
+                        snprintf(why, sizeof(why), "a scaled readback failed (GL error 0x%04x)", (unsigned)error);
+                        refusal = why;
+                        State.BindFramebuffer(0);
+                        return false;
+                }
+        }
+        State.BindFramebuffer(0);
+        // Nearest sample, in GL's bottom-up order: write_readback does the one Y flip.
+        const size_t sourcePitch = (size_t)sourceWidth * 4;
+        const size_t scaledPitch = (size_t)image.width() * 4;
+        for (unsigned y = 0; y < image.height(); ++y) {
+                const unsigned sourceY = (unsigned)((unsigned long long)y * sourceHeight / image.height());
+                const unsigned char *row = &source[(size_t)sourceY * sourcePitch];
+                unsigned char *destination = &scaled[(size_t)y * scaledPitch];
+                for (unsigned x = 0; x < image.width(); ++x) {
+                        const unsigned sourceX = (unsigned)((unsigned long long)x * sourceWidth / image.width());
+                        memcpy(destination + (size_t)x * 4, row + (size_t)sourceX * 4, 4);
+                }
+        }
+        return write_readback(image, scaled, refusal);
+}
+
 void GlesResources::Mark_Uploaded(PosixImage &image)
 {
         // The entry is keyed by the chain's first level, which is the image a GPU-side write leaves

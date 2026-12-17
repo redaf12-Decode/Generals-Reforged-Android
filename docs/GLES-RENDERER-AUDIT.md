@@ -630,3 +630,62 @@ is rare and is always the reason a draw is refused.
 `run_gles_validation_test.sh` (310) and the rest of the `run_gles_*` host scripts pass; the four that
 need `glslangValidator` still report it missing in this container. A device run is needed to confirm
 that the two `0x0500` lines are gone and that `draws refused` stays at zero.
+
+## 19. The present at a size mismatch: a larger target and a smaller surface
+
+### 19.1 Symptom and evidence
+
+```
+GlesDevice9: backend=OpenGL ES frame_target logical=2640x1200 window_points=2640x1200
+  sdl_drawable=2390x1077 egl_drawable=2390x1077 ... target=backbuffer_fbo target_id=3
+  target_pixels=2640x1200 target_content=0,0,2640x1200
+GlesDevice9: logical back buffer and EGL drawable differ; the target is scaled/letterboxed
+  2640x1200 -> 2390x1077 (target=backbuffer_fbo)
+```
+
+The engine's back buffer is 2640x1200 and the window's surface is 2390x1077: the panel is
+2640x1200 and the system bars and cutout take the rest. §6 read that as "the code does not assume
+the sizes match", which was true of the *geometry* and false of the *cost* and the *picture*.
+
+### 19.2 The bug
+
+`Back_Target` took the direct path only when the drawable matched the back buffer exactly, so a
+surface 250x123 pixels smaller forced a 2640x1200 FBO for every frame: 30 % more pixels than the
+surface has, plus a full-screen `glBlitFramebuffer` to the drawable. And the two paths disagreed
+about the mismatch itself — the direct placement fills the drawable
+(`Gles_Target_Geometry`), while `Present`'s FBO path letterboxed the frame with
+`Gles_Fit_Rect` into `10,0,2369,1077`. The same frame was a filled picture or a barred one
+depending on which path the surface took.
+
+### 19.3 Fix
+
+One rule, `Gles_Direct_Frame_Usable` (`GlesViewport.h`): unrotated, non-zero, and the drawable no
+larger than the frame. `Back_Target` and `Default_Depth_Usable` both ask it, so the colour target
+and the depth decision cannot disagree. A drawable *larger* than the frame keeps the offscreen
+target, because a direct draw rasterizes every drawable pixel with the engine's shaders.
+
+`Present`'s FBO path fills the drawable when no destination rectangle is given, which is what the
+direct placement does and what the Vulkan backend does. `Gles_Fit_Rect` had no caller left and is
+gone.
+
+Every place that names back-buffer pixels learned that the default framebuffer is the drawable:
+`GetRenderTargetData` and `GetFrontBufferData` read the drawable and nearest-sample it back to the
+surface (`GlesResources::Read_Default_Scaled_Into_Image`), `Blit_To_Target` scales each
+default-framebuffer side (`Gles_Blit_Rect`) and flips Y by that side's own height, and
+`Sample_Frame` samples `TargetWidth` x `TargetHeight` instead of the logical frame.
+
+### 19.4 Scope
+
+Only the present, the readbacks and the blits change. The engine still asks for 2640x1200, the
+logical frame is still 2640x1200, and no engine-side resolution decision moved. The readback is
+the only new CPU work and it is a screenshot path, not a per-frame one.
+
+### 19.5 Tests and what is still open
+
+`run_gles_validation_test.sh` pins the fill placement, the five cases of the direct-frame rule and
+`Gles_Blit_Rect`; `run_gles_orientation_test.sh` pins that the direct path stays the else-branch
+of the rotation test and asks the shared rule. The rest of the GLES host suite passes unchanged.
+
+Still open: the picture. The frame is now stretched across the drawable rather than barred, a
+0.9 % aspect change on the captured geometry, and no device has run this. `RAW-13` §6 lists the
+four checks a device session has to make.

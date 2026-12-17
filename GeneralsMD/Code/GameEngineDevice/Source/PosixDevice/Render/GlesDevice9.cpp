@@ -1148,11 +1148,13 @@ bool GlesDevice9::Default_Depth_Usable(IDirect3DSurface9 *depth, bool &needsSten
         if (depth->GetDesc(&description) != D3D_OK) {
                 return false;
         }
-        // The default framebuffer's depth storage has the EGL drawable's geometry.  A D3D depth
-        // surface of another size, or a rotated target, cannot be that storage: the back-buffer
-        // FBO must own both colour and depth at the logical size.
-        if (SurfaceRotation != 0 || DrawableWidth != Parameters.BackBufferWidth
-                || DrawableHeight != Parameters.BackBufferHeight) {
+        // The default framebuffer's depth storage has the EGL drawable's geometry.  A rotated
+        // target cannot use it, and neither can a frame the drawable is too small for: the
+        // back-buffer FBO must then own both colour and depth at the logical size.  A drawable
+        // that is merely smaller than the frame is the direct path, and its depth is the same
+        // drawable-sized storage the colour uses (Gles_Direct_Frame_Usable).
+        if (!Gles_Direct_Frame_Usable(Parameters.BackBufferWidth, Parameters.BackBufferHeight,
+                DrawableWidth, DrawableHeight, SurfaceRotation)) {
                 return false;
         }
         unsigned requiredDepth = 0;
@@ -1200,10 +1202,18 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         Drawable_Rotated(drawableWidth, drawableHeight);
         const unsigned physicalWidth = DrawableWidth;
         const unsigned physicalHeight = DrawableHeight;
-        // A frame at the surface's own size is the direct path: no target, no copy.  It is direct
-        // only when the EGL default framebuffer really is RGBA8888; a 565/444 default would
-        // otherwise become the engine's back buffer, which is exactly the format change this
-        // backend must not make.  A custom depth surface cannot use the default framebuffer at all.
+        // A frame at the surface's own size, or one the surface can hold, is the direct path: no
+        // target, no copy.  It is direct only when the EGL default framebuffer really is RGBA8888; a
+        // 565/444 default would otherwise become the engine's back buffer, which is exactly the
+        // format change this backend must not make.  A custom depth surface cannot use the default
+        // framebuffer at all.
+        //
+        // A drawable smaller than the frame is direct too: the viewport, scissor and clear already
+        // scale the logical frame into the target placement (Gles_Target_Geometry fills it), so
+        // drawing straight into the drawable costs the drawable's pixels instead of a 30 % larger
+        // FBO plus a full-screen blit.  A drawable *larger* than the frame keeps the offscreen
+        // target: it would otherwise rasterize every drawable pixel for a frame the engine asked
+        // to draw smaller, which is the one case the copy is cheaper.
         if (drawableWidth <= 0 || drawableHeight <= 0) {
                 if (!DrawableMissingReported) {
                         DrawableMissingReported = true;
@@ -1231,8 +1241,9 @@ GLuint GlesDevice9::Back_Target(std::string *refusal, IDirect3DSurface9 *depth, 
         if (SurfaceRotation != 0) {
                 fprintf(stderr, "GlesDevice9: rotated surface uses the offscreen target; presentation "
                         "will rotate the FBO\n");
-        } else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth
-                && drawableHeight == backHeight && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable) {
+        } else if (!force_offscreen && backIsRGBA8 && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable
+                && Gles_Direct_Frame_Usable(backWidth, backHeight, drawableWidth, drawableHeight,
+                        SurfaceRotation)) {
                 Release_Back_Target();
                 return 0;
         }
@@ -1676,9 +1687,9 @@ void GlesDevice9::Report_Frame_Target()
         }
         if (DrawableWidth != Parameters.BackBufferWidth
                 || DrawableHeight != Parameters.BackBufferHeight) {
-                fprintf(stderr, "GlesDevice9: logical back buffer and EGL drawable differ; the target is scaled/letterboxed "
-                        "%ux%u -> %ux%u (target=%s)\n", Parameters.BackBufferWidth, Parameters.BackBufferHeight,
-                        DrawableWidth, DrawableHeight, targetKind);
+                fprintf(stderr, "GlesDevice9: logical back buffer and EGL drawable differ; the frame is drawn across "
+                        "the whole drawable, %ux%u -> %ux%u (target=%s)\n", Parameters.BackBufferWidth,
+                        Parameters.BackBufferHeight, DrawableWidth, DrawableHeight, targetKind);
         }
 }
 
@@ -2395,8 +2406,13 @@ bool GlesDevice9::Sample_Frame(GLuint target, std::string &text)
         if (api.ReadPixels == NULL) {
                 return false;
         }
-        const int width = target != 0 ? (int)BackTargetWidth : (int)FrameWidth;
-        const int height = target != 0 ? (int)BackTargetHeight : (int)FrameHeight;
+        // The offscreen target is the logical frame; the default framebuffer is the drawable, which
+        // need not be the same size (the direct path draws the frame across the whole drawable).
+        // The blocks are placed in the pixels the target actually has.
+        const int width = target != 0 ? (int)BackTargetWidth
+                : (TargetWidth != 0 ? (int)TargetWidth : (int)FrameWidth);
+        const int height = target != 0 ? (int)BackTargetHeight
+                : (TargetHeight != 0 ? (int)TargetHeight : (int)FrameHeight);
         const int block = 32;
         if (width < block || height < block) {
                 return false;
@@ -3461,8 +3477,8 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 State.BindFramebuffer(0);
         } else if (presentTarget != 0) {
                 // The frame is not the surface's size: one scaled blit puts it on the default
-                // framebuffer, which is what Swap presents.  The blit writes only the fitted source,
-                // so the surrounding bars are cleared first.
+                // framebuffer, which is what Swap presents.  It fills the drawable, so the clear
+                // below is only a floor for a destination rectangle that does not cover it.
                 if (DrawableWidth > 0 && DrawableHeight > 0) {
                         GlesApi &api = Gl.Api();
                         // The present source is the recorded frame target, not the logical back
@@ -3480,35 +3496,23 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                         srcTop = std::max(0, std::min(srcTop, (int)presentHeight));
                         srcRight = std::max(0, std::min(srcRight, (int)presentWidth));
                         srcBottom = std::max(0, std::min(srcBottom, (int)presentHeight));
-                        // RAW 7.2: when no explicit dest rect is given, letterbox/pillarbox the
-                        // logical back buffer into the drawable, preserving the aspect ratio
-                        // instead of stretching.  When a dest rect is given, the engine asked for
-                        // exactly that placement.
+                        // Without a destination rectangle the frame fills the drawable: that is what
+                        // the direct path does (Gles_Target_Geometry fills its placement) and what
+                        // the Vulkan backend's swapchain blit does.  Letterboxing here instead made
+                        // the same frame look different depending on which path presented it.
                         int dstLeft, dstTop, dstRight, dstBottom;
                         if (dest != NULL) {
+                                // An explicit destination is the engine asking for exactly that
+                                // placement, in drawable pixels.
                                 dstLeft = dest->left;
                                 dstTop = dest->top;
                                 dstRight = dest->right;
                                 dstBottom = dest->bottom;
                         } else {
-                                const int srcW = srcRight - srcLeft;
-                                const int srcH = srcBottom - srcTop;
-                                if (srcW > 0 && srcH > 0) {
-                                        // Scale to fit inside the drawable, centred.  Use the same
-                                        // integer rule as the direct-path target placement so a
-                                        // fallback and an FBO present cannot differ by a pixel.
-                                        const GlesRect fitted = Gles_Fit_Rect((unsigned)srcW, (unsigned)srcH,
-                                                DrawableWidth, DrawableHeight);
-                                        dstLeft = fitted.X;
-                                        dstTop = fitted.Y;
-                                        dstRight = fitted.X + fitted.Width;
-                                        dstBottom = fitted.Y + fitted.Height;
-                                } else {
-                                        dstLeft = 0;
-                                        dstTop = 0;
-                                        dstRight = (int)DrawableWidth;
-                                        dstBottom = (int)DrawableHeight;
-                                }
+                                dstLeft = 0;
+                                dstTop = 0;
+                                dstRight = (int)DrawableWidth;
+                                dstBottom = (int)DrawableHeight;
                         }
                         // The same rule for the drawable: a destination outside it must not make the
                         // default framebuffer read/write out of bounds.
@@ -3728,7 +3732,17 @@ RenderResult GlesDevice9::GetRenderTargetData(IDirect3DSurface9 *render_target, 
         }
         std::string refusal;
         const double started = now_seconds();
-        if (!Resources->Read_Framebuffer_Into_Image(framebuffer, target, source.width(), source.height(), refusal)) {
+        // The back buffer is the default framebuffer on the direct path, and the drawable need not
+        // be the surface's size: the frame is drawn across the whole drawable, so the readback is
+        // the drawable scaled back to the surface.  Reading at the surface's size would read past
+        // the framebuffer and return a mostly empty image.
+        const bool scaledDefault = framebuffer == 0
+                && (DrawableWidth != source.width() || DrawableHeight != source.height());
+        const bool read = scaledDefault
+                ? Resources->Read_Default_Scaled_Into_Image(target, DrawableWidth, DrawableHeight, refusal)
+                : Resources->Read_Framebuffer_Into_Image(framebuffer, target, source.width(),
+                        source.height(), refusal);
+        if (!read) {
                 ++Refusals[refusal];
                 return D3DERR_INVALIDCALL;
         }
@@ -3850,12 +3864,31 @@ bool GlesDevice9::Blit_To_Target(IDirect3DSurface9 *source, const RenderRect *so
                 }
         }
 
+        // A default-framebuffer side holds the drawable, which need not be the surface's size: the
+        // direct path draws the logical frame across the whole drawable, so a rectangle named in
+        // surface pixels must be scaled into the pixels that exist.
+        const int readWidth = readFramebuffer == 0 && DrawableWidth != 0 ? (int)DrawableWidth : sourceWidth;
+        const int readHeight = readFramebuffer == 0 && DrawableHeight != 0 ? (int)DrawableHeight : sourceHeight;
+        const int drawWidth = drawFramebuffer == 0 && DrawableWidth != 0 ? (int)DrawableWidth : destWidth;
+        const int drawHeight = drawFramebuffer == 0 && DrawableHeight != 0 ? (int)DrawableHeight : destHeight;
+        const GlesRect sourceRect = Gles_Blit_Rect(
+                GlesRect(srcLeft, srcTop, srcRight - srcLeft, srcBottom - srcTop), sourceWidth,
+                sourceHeight, readWidth, readHeight);
+        const GlesRect destinationRect = Gles_Blit_Rect(
+                GlesRect(dstLeft, dstTop, dstRight - dstLeft, dstBottom - dstTop), destWidth,
+                destHeight, drawWidth, drawHeight);
+        if (sourceRect.empty() || destinationRect.empty()) {
+                return false;
+        }
         api.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
         api.BindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
         const GLenum scaling = filter == D3DTEXF_POINT || filter == D3DTEXF_NONE ? GL_NEAREST : GL_LINEAR;
-        api.BlitFramebuffer((GLint)srcLeft, (GLint)(sourceHeight - srcBottom), (GLint)srcRight,
-                (GLint)(sourceHeight - srcTop), (GLint)dstLeft, (GLint)(destHeight - dstBottom), (GLint)dstRight,
-                (GLint)(destHeight - dstTop), GL_COLOR_BUFFER_BIT, scaling);
+        // D3D rects name rows from the top, GL from the bottom, in each framebuffer's own pixels.
+        api.BlitFramebuffer((GLint)sourceRect.X, (GLint)(readHeight - (sourceRect.Y + sourceRect.Height)),
+                (GLint)(sourceRect.X + sourceRect.Width), (GLint)(readHeight - sourceRect.Y),
+                (GLint)destinationRect.X, (GLint)(drawHeight - (destinationRect.Y + destinationRect.Height)),
+                (GLint)(destinationRect.X + destinationRect.Width), (GLint)(drawHeight - destinationRect.Y),
+                GL_COLOR_BUFFER_BIT, scaling);
         // The blit named the read and draw bindings itself; both are unknown to the cache now.
         State.Invalidate_Framebuffer();
         // The GL texture holds what was just written, so a later bind must not upload a stale CPU copy.
@@ -3950,7 +3983,15 @@ RenderResult GlesDevice9::GetFrontBufferData(unsigned int swap_chain, IDirect3DS
         }
         std::string refusal;
         const double started = now_seconds();
-        if (!Resources->Read_Default_Into_Image(target, back->image().width(), back->image().height(), refusal)) {
+        // The front buffer is the default framebuffer.  On the direct path the frame fills the
+        // drawable, which need not be the back buffer's size: read the drawable and scale it back
+        // to the surface, rather than reading past the framebuffer.
+        const bool read = (DrawableWidth != back->image().width()
+                        || DrawableHeight != back->image().height())
+                ? Resources->Read_Default_Scaled_Into_Image(target, DrawableWidth, DrawableHeight, refusal)
+                : Resources->Read_Default_Into_Image(target, back->image().width(),
+                        back->image().height(), refusal);
+        if (!read) {
                 ++Refusals[refusal];
                 return D3DERR_INVALIDCALL;
         }

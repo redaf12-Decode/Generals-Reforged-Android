@@ -73,7 +73,8 @@ require(device, "Gles_Rotation_Uv_Rect(SurfaceRotation", "the present takes its 
 require(device, "Gles_Map_Rect_To_Target", "viewport, scissor and clear share one rectangle rule")
 
 # A rotated surface must not take the direct path, even when the rotated canvas equals the logical
-# size: that is the portrait-drawable-of-a-landscape-frame case.
+# size: that is the portrait-drawable-of-a-landscape-frame case.  The direct path is the else-branch
+# of that test, and it is also what a drawable smaller than the frame takes (Gles_Direct_Frame_Usable).
 back = device[device.index("GLuint GlesDevice9::Back_Target"):]
 back = back[:back.index("void GlesDevice9::Release_Back_Target")]
 rotated = back.find("if (SurfaceRotation != 0)")
@@ -81,8 +82,11 @@ direct = back.find("Release_Back_Target();")
 if rotated < 0 or direct < 0 or rotated > direct:
     print("FAIL the rotation test must come before the direct-path return in Back_Target")
     sys.exit(1)
-if "else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth" not in back[rotated:direct]:
+if "else if (!force_offscreen && backIsRGBA8 && Gl.DefaultFramebufferRGBA8() && defaultDepthUsable" not in back[rotated:direct]:
     print("FAIL the direct path must be the else-branch of the rotation test")
+    sys.exit(1)
+if "Gles_Direct_Frame_Usable(backWidth, backHeight, drawableWidth, drawableHeight" not in back[rotated:direct]:
+    print("FAIL the direct path must be the shared drawable rule, not a private comparison")
     sys.exit(1)
 
 # The game stays a landscape game, and a rotation must not recreate the activity.
