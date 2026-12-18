@@ -126,17 +126,19 @@ internal class OnlineController(
     /**
      * Reads what the game left behind about the account, off the UI thread: three small files on
      * shared storage, and a phone that has to wake its storage is not a phone to block a frame on.
-     * Both readings come back together, so the page never draws a session and a profile that belong
-     * to two different sign-ins.
+     * The readings come back together, so the page never draws a session, an account and a profile
+     * that belong to different sign-ins.
      */
     private fun readSession() {
         scope.launch {
-            val (session, profile) = withContext(ioDispatcher) { signIn.session() to signIn.profile() }
+            val (session, account, profile) = withContext(ioDispatcher) {
+                Triple(signIn.session(), signIn.account(), signIn.profile())
+            }
             _state.update {
-                if (it.signedInAs == session && it.profile == profile) {
+                if (it.signedInAs == session && it.account == account && it.profile == profile) {
                     it
                 } else {
-                    it.copy(signedInAs = session, profile = profile)
+                    it.copy(signedInAs = session, account = account, profile = profile)
                 }
             }
         }

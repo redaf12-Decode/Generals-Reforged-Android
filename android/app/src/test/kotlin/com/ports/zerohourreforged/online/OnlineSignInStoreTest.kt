@@ -201,6 +201,41 @@ class OnlineSignInStoreTest {
     }
 
     @Test
+    fun theAccountTheLauncherWroteIsReadWithItsProfile() {
+        // What the in-app site sign-in writes: the account, the profile the site showed, and the
+        // empty password entry that lists the account without inventing a password.
+        write(
+            loginFile(),
+            "lastEmail = player@example.com\n" +
+                "lastName = Raptor\n" +
+                "useProfiles = yes\n" +
+                "pass_player@example.com = \n" +
+                "nick_player@example.com = Raptor,Hawk\n",
+        )
+
+        val account = OnlineSignInStore.of(root()).account()
+
+        assertEquals("player@example.com", account?.login)
+        assertEquals("Raptor", account?.nick)
+    }
+
+    @Test
+    fun theFirstRememberedProfileNamesAnAccountWithoutALastName() {
+        write(loginFile(), "lastEmail = player@example.com\nnick_player@example.com = Raptor,Hawk\n")
+
+        assertEquals("Raptor", OnlineSignInStore.of(root()).account()?.nick)
+    }
+
+    @Test
+    fun aLoginFileWithoutAnAccountIsNoAccount() {
+        assertNull(OnlineSignInStore.of(root()).account())
+
+        write(loginFile(), "lastName = Raptor\nnick_player@example.com = Raptor\n")
+        assertNull(OnlineSignInStore.of(root()).account())
+        assertNull(OnlineSignInStore.of(null).account())
+    }
+
+    @Test
     fun theSwitchesNameTheChosenServer() {
         val server = GameServer(name = "eu1", host = "eu1.zerohour.gg", port = 7000, online = true, pingMillis = 38)
 

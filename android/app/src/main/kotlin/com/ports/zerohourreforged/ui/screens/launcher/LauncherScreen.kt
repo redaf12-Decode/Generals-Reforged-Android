@@ -130,10 +130,12 @@ private const val TAG = "GeneralsAndroid"
  * @param online the Online page's state, owned by the host's controller.
  * @param onOnlineRefresh reads the site's server list again.
  * @param onOnlineChoose remembers the server the player picked.
- * @param onOnlineOpenSite opens one of the site's own pages: register, or sign in.
+ * @param onOnlineOpenSite opens the site's register page in the platform browser.
+ * @param onOnlineSignIn opens the site's sign-in inside the launcher, so the account it reads can
+ *   be written into the game's login file; the host does not start a game from it.
  * @param onOnlineStart starts the game on the server the player picked, online.
- * @param onOnlineSignInAndStart opens the site's sign-in page, then starts the game when the player
- *   comes back; the host starts it directly when a session is already remembered.
+ * @param onOnlineSignInAndStart opens the site's sign-in inside the launcher, then starts the game
+ *   on the picked server; the host starts it directly when an account is already remembered.
  * @param onOnlineShown the Online page came on screen: start watching the network.
  * @param onOnlineHidden the Online page left the screen: stop watching it.
  * @param error a failure to report over the screen, or null for none.
@@ -176,6 +178,7 @@ internal fun LauncherScreen(
     onOnlineRefresh: () -> Unit = {},
     onOnlineChoose: (GameServer) -> Unit = {},
     onOnlineOpenSite: (String) -> Unit = {},
+    onOnlineSignIn: () -> Unit = {},
     onOnlineStart: (GameServer) -> Unit = {},
     onOnlineSignInAndStart: (GameServer) -> Unit = {},
     onOnlineShown: () -> Unit = {},
@@ -323,6 +326,7 @@ internal fun LauncherScreen(
                             onRefresh = onOnlineRefresh,
                             onChoose = onOnlineChoose,
                             onOpenSite = onOnlineOpenSite,
+                            onSignIn = onOnlineSignIn,
                             onStart = onOnlineStart,
                             onSignInAndStart = onOnlineSignInAndStart,
                             onShown = onOnlineShown,
