@@ -510,9 +510,9 @@
     <string name="online_account_failed_unknown">the service gave no reason</string>
     <string name="online_account_failed_reason">The service said: %1$s</string>
     <string name="online_account_remembered">Account saved: %1$s</string>
-    <string name="online_account_password_once">The game asks for the password once, then remembers the session.</string>
+    <string name="online_account_password_once">The game signs in with this account once, then remembers the session.</string>
     <string name="online_play_title">Play online</string>
-    <string name="online_play_body">The way into the game. With an account, it starts on the server you chose. Without one, it opens zerohour.gg\'s sign-in here, keeps the account, and starts the game.</string>
+    <string name="online_play_body">The way into the game. With a session, it starts on the server you chose. Otherwise it opens zerohour.gg\'s sign-in here, keeps the account, and starts the game.</string>
     <string name="online_play_server">Server</string>
     <string name="online_play_no_server">No server chosen yet</string>
     <string name="online_play_connection">Server connection</string>
@@ -525,7 +525,7 @@
     <string name="online_play_continue">Continue and sign in</string>
     <string name="online_play_sign_in_start">Sign in and start</string>
     <string name="online_sign_in_title">Sign in to zerohour.gg</string>
-    <string name="online_sign_in_note">The password stays on this page; the launcher reads only the account name.</string>
+    <string name="online_sign_in_note">The password is handed to the game once and is not stored by the launcher.</string>
     <string name="online_sign_in_continue">Continue</string>
     <string name="online_sign_in_cancel">Cancel</string>
     <string name="online_sign_in_save_failed">The account could not be saved. Check storage access and try again.</string>

@@ -382,6 +382,24 @@ public final class StorageTests {
                         .equals("-online eu1.zerohour.gg:7000 -onlinelogin")
                         && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, " ")
                         .equals("-online eu1.zerohour.gg:7000 -onlinelogin"), "");
+
+        // The site sign-in's password rides on the same line once, so the engine can sign in and
+        // save its own token; the log and the journal must see only the redacted form.
+        String fresh = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com", "s3cret!");
+        check("a fresh sign-in carries the password once",
+                fresh.equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com -onlinepass s3cret!"),
+                fresh);
+        String[] freshArguments = LaunchArguments.forEngine(fresh, "/games/Zero Hour");
+        check("the password is one argument of its own",
+                Arrays.asList(freshArguments).containsAll(Arrays.asList("-onlinepass", "s3cret!")),
+                Arrays.toString(freshArguments));
+        check("a password that would split into two arguments is left out",
+                LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com", "two words")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com"), "");
+        check("the password is redacted from logs and the journal",
+                LaunchArguments.redactOnlinePassword(fresh)
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com -onlinepass ***"),
+                LaunchArguments.redactOnlinePassword(fresh));
     }
 
     private static void onlineAccountFile() {

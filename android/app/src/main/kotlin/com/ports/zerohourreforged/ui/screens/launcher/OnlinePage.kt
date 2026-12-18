@@ -315,11 +315,11 @@ private fun ServerRow(server: GameServer, chosen: Boolean, onChoose: () -> Unit)
  * The way into the game, first on the page: the chosen server, whether a session is remembered, and
  * one button.
  *
- * <p>Signed in, the button starts the game with the server's own address
+ * <p>With a session, the button starts the game with the server's own address
  * (`-online host:port -onlinelogin -onlineuser <login>`), so the engine resumes the session this
- * phone remembers instead of asking for it again.  Signed out, the same button opens the site's
- * sign-in page in the browser and the host starts the game when the player comes back - the engine
- * then captures the account on its own login screen, the only place the game sees a password.
+ * phone remembers instead of asking for it again.  Without one, the same button opens the site's
+ * sign-in page in the launcher's own view; the host writes the account and hands the game the
+ * password once, so the engine signs in and saves its token instead of asking again.
  * It is the only way in that carries a server: the Home page's Play button starts the game offline,
  * where the online screens have no service to reach.
  */
@@ -344,7 +344,7 @@ private fun PlaySection(
                 else -> stringResource(R.string.online_play_sign_in_start)
             },
             onClick = {
-                chosen?.let { if (signedIn || account != null) onStart(it) else onSignInAndStart(it) }
+                chosen?.let { if (signedIn) onStart(it) else onSignInAndStart(it) }
             },
             enabled = chosen?.usable == true,
         )

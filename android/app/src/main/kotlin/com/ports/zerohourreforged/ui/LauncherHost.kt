@@ -164,19 +164,31 @@ class LauncherHost(
     private var pendingOnlineStart: GameServer? = null
 
     /**
+     * The account and password a sign-in kept for the next Play, without a server to start on.
+     *
+     * <p>The Account section's sign-in does not start a game.  Keeping them here - in memory only,
+     * never on disk - lets the next Play hand them to the engine once, so that start saves the
+     * engine's own token instead of asking for the password again.
+     */
+    private var pendingOnlineLogin: String? = null
+    private var pendingOnlinePassword: String? = null
+
+    /**
      * The site's sign-in, in the launcher's own WebView, so the account can reach the game.
      *
      * <p>A browser the launcher starts cannot be read; this one can, and it returns the email or
-     * nick the player typed and the profile the site showed.  Those are written into
-     * `GameSpyLogin.ini` - the file the engine's login screen reads - before the game starts, so the
-     * game opens on the same account and profile.  The password never leaves the page and is never
-     * read or stored.
+     * nick the player typed, the profile the site showed, and the password from the sign-in form.
+     * The account and profile are written into `GameSpyLogin.ini` - the file the engine's login
+     * screen reads - before the game starts.  The password is handed to the engine once as
+     * `-onlinepass`, so it can sign in and save its own session token; the launcher never writes it
+     * to disk.
      */
     private val signInLauncher = activity.registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val data = result.data
         val login = data?.getStringExtra(OnlineSignInActivity.EXTRA_LOGIN)
+        val password = data?.getStringExtra(OnlineSignInActivity.EXTRA_PASSWORD)
         val server = pendingOnlineStart
         pendingOnlineStart = null
         if (result.resultCode == Activity.RESULT_OK && data != null && !login.isNullOrBlank()) {
@@ -185,7 +197,12 @@ class LauncherHost(
             val written = OnlineAccountFile.writeAccount(OnlineAccountFile.of(root), login, nick)
             if (written) {
                 online.refresh()
-                server?.let { launchOnline(it, login) }
+                if (server != null) {
+                    launchOnline(server, login, password)
+                } else {
+                    pendingOnlineLogin = login
+                    pendingOnlinePassword = password
+                }
             } else {
                 showError(activity.getString(R.string.online_sign_in_save_failed))
             }
@@ -315,29 +332,42 @@ class LauncherHost(
      * Starts the game on [server], with the account the launcher or the game remembered.
      *
      * <p>`-onlineuser` names the account the engine's login screen selects.  When a token is saved
-     * for it the screen presses Login by itself and the player is in; without one the field is
-     * filled and the player types the password once, which is the only place the game ever sees it.
+     * for it the screen presses Login by itself.  Otherwise [password] - or the one a sign-in kept
+     * for this Play - is passed once as `-onlinepass`, so the engine signs in and saves its token;
+     * after that the token is what every later start uses.
      */
-    private fun launchOnline(server: GameServer, login: String? = null) {
+    private fun launchOnline(server: GameServer, login: String? = null, password: String? = null) {
         val state = online.state.value
-        val account = login ?: state.signedInAs ?: state.account?.login
-        callbacks.onLaunchGameOnline(OnlineService.switches(server, account))
+        val account = login ?: state.signedInAs ?: state.account?.login ?: pendingOnlineLogin
+        val secret = password ?: pendingOnlinePassword
+        pendingOnlineLogin = null
+        pendingOnlinePassword = null
+        callbacks.onLaunchGameOnline(OnlineService.switches(server, account, secret))
     }
 
     /**
      * The Play section's one button: a remembered account starts, a new one signs in first.
      *
-     * <p>An account written by an earlier site sign-in is already in the game's login file, so the
-     * game can start on it.  Only when there is no account at all does the launcher open the site's
-     * sign-in; the activity returns the account, the host writes it, and the pending server starts.
+     * <p>Only a saved session token starts the game without a form.  An account in the login file
+     * without a token still needs the game's first sign-in, so the launcher opens the site's form
+     * once to capture the password; a password kept by the Account section's sign-in is used
+     * instead.  The activity returns the account, the host writes it, and the pending server starts.
      */
     private fun signInAndStartOnline(server: GameServer) {
         val state = online.state.value
-        if (state.signedInAs != null || state.account != null) {
+        if (state.signedInAs != null) {
             launchOnline(server)
             return
         }
+        // An account without a token still needs the game's first sign-in.  A password kept by the
+        // Account section's sign-in supplies it; otherwise open the site's form to capture it.
+        if (!pendingOnlinePassword.isNullOrEmpty()) {
+            launchOnline(server, pendingOnlineLogin, pendingOnlinePassword)
+            return
+        }
         pendingOnlineStart = server
+        pendingOnlineLogin = null
+        pendingOnlinePassword = null
         Log.i(TAG, "site sign-in: " + OnlineService.SIGN_IN)
         signInLauncher.launch(
             Intent(activity, OnlineSignInActivity::class.java)
@@ -348,6 +378,8 @@ class LauncherHost(
     /** The Account section's sign-in: read the account and keep it, without starting a game. */
     private fun signInOnly() {
         pendingOnlineStart = null
+        pendingOnlineLogin = null
+        pendingOnlinePassword = null
         signInLauncher.launch(
             Intent(activity, OnlineSignInActivity::class.java)
                 .putExtra(OnlineSignInActivity.EXTRA_START_URL, OnlineService.SIGN_IN),

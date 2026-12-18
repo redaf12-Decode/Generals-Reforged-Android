@@ -191,7 +191,7 @@ class OnlinePageTest {
     @Test
     fun theAccountTheSiteSignInWroteIsNamedWithItsProfile() {
         // What the in-app sign-in leaves: the login, the profile the site showed, and no token yet.
-        // The page names both and offers to continue; the password is asked in the game once.
+        // The page names both and offers to continue; the site's form supplies the password once.
         writeAccount("player@example.com", "Raptor")
 
         rule.onNodeWithText(string(R.string.nav_online)).performClick()

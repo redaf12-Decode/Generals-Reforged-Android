@@ -256,4 +256,18 @@ class OnlineSignInStoreTest {
             OnlineService.switches(server, "two words"),
         )
     }
+
+    @Test
+    fun theSwitchesCarryTheSiteSignInsPasswordOnce() {
+        val server = GameServer(name = "eu1", host = "eu1.zerohour.gg", port = 7000, online = true, pingMillis = 38)
+
+        assertEquals(
+            "-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com -onlinepass s3cret!",
+            OnlineService.switches(server, "player@example.com", "s3cret!"),
+        )
+        assertEquals(
+            "-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com",
+            OnlineService.switches(server, "player@example.com", "two words"),
+        )
+    }
 }

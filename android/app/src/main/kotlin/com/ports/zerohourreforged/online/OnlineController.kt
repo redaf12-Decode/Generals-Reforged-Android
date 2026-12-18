@@ -44,9 +44,9 @@ import kotlinx.coroutines.withContext
  * is equally healthy.
  *
  * <p>Nothing here manages an account.  The account lives on zerohour.gg, and the page only offers
- * to open the site's own register and sign-in pages: no password passes through this app.  What the
- * page shows of the account is read from the files the game itself writes after a sign-in, never
- * written here - the launcher has no session of its own to keep.
+ * to open the site's own register and sign-in pages.  The host hands the signed-in account - and,
+ * once, the password - to the game; this controller stores neither.  What the page shows of the
+ * account is read from the files the game itself writes after a sign-in.
  *
  * <p>Every network call runs on [Dispatchers.IO] and every write to [state] happens on the scope's
  * dispatcher, so the page never observes a half-applied refresh.  The class holds no Compose state:

@@ -25,9 +25,10 @@ import java.io.File
 /**
  * Whether this phone already holds a signed-in session, read from the files the game writes.
  *
- * <p>The sign-in itself happens in the game, on the service's own login screen: the password never
- * passes through the launcher and is never stored here.  What the game does keep, at a successful
- * sign-in, is the session token the service handed it - `GeneralsOnline/OnlineTokens.ini`, keyed by
+ * <p>The sign-in happens on the game's own login screen, or on the site's page whose account and
+ * password the launcher hands to the game once; the password is never stored here.  What the game
+ * does keep, at a successful sign-in, is the session token the service handed it -
+ * `GeneralsOnline/OnlineTokens.ini`, keyed by
  * the login, beside the login name it remembers in `GameSpyLogin.ini`.  Those two files are the
  * launcher's only evidence, and reading them is what lets the page say "signed in as ..." and start
  * the game straight into the lobby instead of promising a login screen the player has already seen.
