@@ -46,8 +46,6 @@
 #include <string>
 #include <vector>
 
-namespace GlesTrace { struct DeviceAccess; }
-
 class GlesDevice9 : public PosixDevice9
 {
 public:
@@ -120,8 +118,6 @@ public:
         RenderResult TestCooperativeLevel() override;
 
 private:
-        friend struct GlesTrace::DeviceAccess;
-
         bool Bind_Target(std::string &refusal);
         /// Applies the context's capability record to the resource registry and the state cache.
         void Apply_Context_Capabilities();
@@ -133,6 +129,8 @@ private:
         /// D3D9's Present does not composite the back-buffer alpha.  If the SDL/EGL config has an
         /// alpha channel, leave it opaque so the Android compositor cannot make the window translucent.
         void Make_Default_Opaque();
+        /// Caches GL_RED_BITS, GL_GREEN_BITS, GL_BLUE_BITS, GL_ALPHA_BITS once per surface generation.
+        void Refresh_Buffer_Bits();
         /// Clears the default framebuffer to black before a scaled present writes a letterboxed frame,
         /// so the bars cannot retain the previous frame.
         void Clear_Default_Colour();
@@ -210,6 +208,8 @@ private:
         void Report_Context_Loss(const char *where);
         /// Uploads a constant block only when its bytes differ from the last upload of that block,
         /// and with glBufferSubData rather than a fresh store: the block is never resized in practice.
+        bool Upload_Constants_Ring(GLuint buffer, GLuint slot, const void *data, GLsizeiptr bytes,
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
         bool Upload_Constants(GLuint buffer, GLuint slot, const void *data, size_t bytes,
                 std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal);
         bool Make_Constant_Buffers();
@@ -287,6 +287,17 @@ private:
         GlesResources *Resources;
         GLuint VertexUniformBuffer;
         GLuint PixelUniformBuffer;
+        /// The constant blocks stream through one ring per slot (0 vertex, 1 pixel): each changed
+        /// block is written once, unsynchronized, at a fresh aligned offset and bound with
+        /// glBindBufferRange.  The store is orphaned only when the ring wraps, instead of the old
+        /// glBufferData re-specification on every draw that changed a constant.
+        bool ConstantRing;
+        GLsizeiptr ConstantRingCapacity;
+        GLintptr ConstantRingAlignment;
+        GLintptr ConstantRingHead[2];
+        GLintptr ConstantRingOffset[2];
+        GLsizeiptr ConstantRingSize[2];
+        unsigned ConstantRingWraps;
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;
@@ -331,6 +342,13 @@ private:
         /// Incremented whenever the actual drawable size or effective rotation changes.  The
         /// diagnostic and the target cache use it to distinguish a new surface from a stale one.
         unsigned SurfaceGeneration;
+        /// Cached GL buffer bit counts per surface generation, to avoid repeated GetIntegerv calls.
+        GLint CacheRedBits;
+        GLint CacheGreenBits;
+        GLint CacheBlueBits;
+        GLint CacheAlphaBits;
+        unsigned BitsGeneration;
+        bool BitsValid;
         /// Whether the dimensions above may be used, and how often they were read and dropped.
         /// A draw is not a frame: the device validates once per frame boundary, so a frame's
         /// thousands of draws share one read of SDL and EGL.
@@ -355,6 +373,9 @@ private:
         GlesRect PresentDestinationRect;
         /// The last drawable/SDL/EGL tuple reported, so a mismatch is logged once per change.
         std::string ReportedSurfaceTuple;
+        /// The cached-state key the frame-target line was last read for: the GL queries behind it
+        /// run only when the key changes, never once per frame.
+        std::string ReportedFrameTargetKey;
         /// The presentation program for a rotated offscreen target.  Built lazily; zero means it
         /// has not been built or the driver refused it.
         GLuint PresentProgram;
@@ -446,6 +467,31 @@ private:
         double LastProgramCompileMs;
         double LastProgramLinkMs;
         double FrameCpuStart;   ///< seconds, at the frame's first state work
+        // Slow-frame breakdown, always on: where a long frame's wall time went (inside the GLES
+        // draw path versus the engine around it).  Reported only for frames over the threshold.
+        RenderResult Gpu_Draw_Body(const DrawCall &call);
+        void Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end);
+        double LastSwapEnd;         ///< seconds, when the previous swap returned
+        // 60 Hz presentation pacing (Pace_Present): logic 30 Hz, units blended to the picture rate.
+        double Pace_Present();
+        double PacedSwapEnd;
+        double PacedMilliseconds;
+        unsigned PacedPresents;
+        unsigned PacedNotes;
+        double LastPaceMs;
+        double SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs, SessionLogicMs;
+        double FrameDrawMs;         ///< ms inside Gpu_Draw this frame
+        double FrameProgramMs;      ///< ms of that in program lookup/build
+        double FrameConstantMs;     ///< ms of that in state apply + constant upload
+        double FrameTextureMs;      ///< ms of that in texture bind/upload
+        double FrameWorstDrawMs;    ///< the slowest single draw this frame
+        unsigned FrameWorstDrawFvf;
+        unsigned FrameWorstDrawPrims;
+        unsigned FrameWorstDrawVerts;
+        unsigned FrameDraws;
+        unsigned LastTexturesUploaded;
+        unsigned SlowFrames;
+        unsigned SlowFrameReports;
         struct GlesFrameStats FrameWork;
 
         // A transient buffer for DrawPrimitiveUP's user vertices, re-used rather than re-made.
@@ -483,24 +529,6 @@ private:
         bool ReversedPrimitiveOrder;
         unsigned Draws;
 
-        // Terrain forensic tracking
-        bool InTerrainPass;
-        uint32_t TerrainPassDrawCount;
-        uint32_t TerrainAtlasTexture;
-        uint32_t TerrainBaseTexture;
-        uint32_t TerrainDetailTexture;
-        uint32_t TerrainLightmapTexture;
-        uint32_t TerrainShroudTexture;
-        std::string TerrainProgramKey;
-        int32_t LastTerrainTileX;
-        int32_t LastTerrainTileY;
-        uint32_t TerrainVisibleTiles;
-        uint32_t TerrainCulledTiles;
-        int32_t TerrainMinTileX;
-        int32_t TerrainMinTileY;
-        int32_t TerrainMaxTileX;
-        int32_t TerrainMaxTileY;
-
         /// What the session submitted, split by the only categories the device can tell apart
         /// without an engine-side tag: the terrain FVFs, the water program keys, the sun capture,
         /// pretransformed UI vertices, and everything else.  This is the draw-category evidence the
@@ -532,9 +560,6 @@ private:
         unsigned Resets;
         /// The last frame-target combination printed, so the diagnostic is not a per-frame line.
         std::string ReportedFrameTarget;
-        /// The cached-state key that combination was read for: the GL queries behind the line only run
-        /// when it changes, never once per frame.
-        std::string ReportedFrameTargetKey;
         /// Opt-in `ZH_GLES_DIAGNOSTICS` record: counters, state and viewport, never a per-draw query.
         bool DiagnosticsEnabled;
         unsigned DiagnosticInterval;

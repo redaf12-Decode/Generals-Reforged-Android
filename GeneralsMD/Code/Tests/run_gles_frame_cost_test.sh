@@ -59,14 +59,14 @@ if key_check > first_query:
     fail("Report_Frame_Target queries GL before it checks the key")
 
 # The alpha rule asks the context, which read the config once, not GL once a frame.
-opaque = device[device.index("void GlesDevice9::Make_Default_Opaque()"):
-                device.index("void GlesDevice9::Clear_Default_Colour()")]
+opaque_start = device.index("void GlesDevice9::Make_Default_Opaque()")
+opaque = device[opaque_start:device.index("\n}\n", opaque_start)]
 if "GetIntegerv(" in opaque:
     fail("Make_Default_Opaque queries the alpha width every frame")
 require(opaque, "Gl.AlphaBits()", "the alpha rule uses the width the context read")
 
 # Three substring scans per draw became one classification of what is left.
-draw = body_of(device, "RenderResult GlesDevice9::Gpu_Draw(")
+draw = body_of(device, "RenderResult GlesDevice9::Gpu_Draw_Body(")
 terrain = draw.find("} else if (terrainFvf) {")
 water = draw.find('program.Key.find("water")')
 if terrain < 0 or water < 0 or water < terrain:

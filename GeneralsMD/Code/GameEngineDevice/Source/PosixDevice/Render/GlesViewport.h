@@ -312,6 +312,19 @@ inline GlesTargetGeometry Gles_Target_Geometry(unsigned logicalWidth, unsigned l
         return geometry;
 }
 
+/// True when the default framebuffer can hold the frame directly: the drawable is at least as large
+/// as the logical frame in both dimensions, and there is no rotation.  A smaller drawable is the
+/// direct path (the viewport scales the frame into it); a larger one uses an offscreen target.
+inline bool Gles_Direct_Frame_Usable(unsigned logicalWidth, unsigned logicalHeight,
+        unsigned drawableWidth, unsigned drawableHeight, unsigned rotation)
+{
+        if (rotation != 0 || logicalWidth == 0 || logicalHeight == 0
+                || drawableWidth == 0 || drawableHeight == 0) {
+                return false;
+        }
+        return drawableWidth <= logicalWidth && drawableHeight <= logicalHeight;
+}
+
 /// A 2x2 UV transform plus an offset for a full-screen presentation triangle.  A diagonal scale
 /// cannot express a 90/270-degree turn; the off-diagonal terms are required.
 struct GlesUvTransform

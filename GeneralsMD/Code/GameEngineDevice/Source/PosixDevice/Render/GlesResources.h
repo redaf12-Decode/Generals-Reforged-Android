@@ -191,6 +191,14 @@ public:
         /// to it has to re-specify the store instead of writing into it.
         void Mark_Referenced(PosixBufferStorage &storage);
 
+private:
+        bool Write_Unsynchronized(GLenum target, GLintptr offset, GLsizeiptr size, const void *bytes)
+        {
+                return Map_Write(Api, target, offset, size, bytes);
+        }
+
+public:
+
         /// The framebuffer drawing into `colour` (and `depth` when given), made on first use and
         /// re-made when the surface size, attachment owner or depth surface changed.  0 with the reason
         /// for an incomplete framebuffer.  `depthCreated` (optional) says this call created the shared
@@ -287,6 +295,16 @@ public:
         unsigned Buffer_Bytes_Uploaded() const { return UploadedBufferBytes; }
         /// Buffer uploads the driver refused, and whose GL names were dropped rather than sampled.
         unsigned Buffer_Failures() const { return BufferFailures; }
+        /// NOOVERWRITE updates written through an unsynchronized map instead of glBufferSubData.
+        unsigned Unsynchronized_Buffer_Writes() const { return UnsynchronizedWrites; }
+
+        /// Copies `bytes` into [offset, offset+size) of the buffer bound to `target` through
+        /// glMapBufferRange(GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | `extraFlags`).  The caller
+        /// guarantees no queued draw reads that range (D3DLOCK_NOOVERWRITE, or a ring region not yet
+        /// handed to a draw).  False, with nothing written, when the driver has no map entry points or
+        /// refuses the map; the caller then falls back to glBufferSubData/glBufferData.
+        static bool Map_Write(GlesApi &api, GLenum target, GLintptr offset, GLsizeiptr size,
+                const void *bytes, GLbitfield extraFlags = GL_MAP_INVALIDATE_RANGE_BIT);
         /// Texture uploads that failed and the chains they dropped.  Exposed to the diagnostic
         /// recorder; the per-level reason is logged when it happens.
         unsigned Texture_Upload_Failures() const { return UploadFailures; }
@@ -440,6 +458,7 @@ private:
         unsigned UploadedBytes;
         unsigned UploadedBufferBytes;
         unsigned BufferFailures;
+        unsigned UnsynchronizedWrites;
         unsigned UploadFailures;
         unsigned FramebufferCheckCount;
         unsigned FramebufferFailureCount;

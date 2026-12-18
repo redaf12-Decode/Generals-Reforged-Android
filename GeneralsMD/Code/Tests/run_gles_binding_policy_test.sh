@@ -17,7 +17,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 CXX=${CXX:-c++}
 "$CXX" -std=c++17 -O1 -Wall -Wextra -Werror -I"$RENDER" -I"$INCLUDE" \
-    "$HERE/gles_binding_policy_test.cpp" "$RENDER/GlesTexture.cpp" "$RENDER/GlesState.cpp" "$HERE/gles_trace_stub.cpp" \
+    "$HERE/gles_binding_policy_test.cpp" "$RENDER/GlesTexture.cpp" "$RENDER/GlesState.cpp" \
     "$RENDER/PosixImage.cpp" "$RENDER/PosixPixelCodec.cpp" -o "$OUT/gles_binding_policy_test" || exit 2
 "$OUT/gles_binding_policy_test" || exit 2
 

@@ -84,6 +84,9 @@ if rotated < 0 or direct < 0 or rotated > direct:
 if "else if (!force_offscreen && backIsRGBA8 && drawableWidth == backWidth" not in back[rotated:direct]:
     print("FAIL the direct path must be the else-branch of the rotation test")
     sys.exit(1)
+if "Gl.DefaultFramebufferRGBA8() && defaultDepthUsable" not in back[rotated:direct]:
+    print("FAIL the direct path must check default framebuffer RGBA8 and depth")
+    sys.exit(1)
 
 # The game stays a landscape game, and a rotation must not recreate the activity.
 require(manifest, 'android:screenOrientation="landscape"', "the game activity stays landscape-locked")

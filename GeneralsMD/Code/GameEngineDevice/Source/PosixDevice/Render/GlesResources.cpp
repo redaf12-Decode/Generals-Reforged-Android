@@ -4,7 +4,6 @@
 // The GL objects behind the D3D9 resources.  See GlesResources.h.
 
 #include "GlesResources.h"
-#include "GlesTraceIntegration.h"
 
 #include "PosixImage.h"
 #include "PosixPixelCodec.h"
@@ -284,6 +283,23 @@ bool GlesResources::Upload_Error(GlesApi &api, const char *operation, std::strin
         return true;
 }
 
+bool GlesResources::Map_Write(GlesApi &api, GLenum target, GLintptr offset, GLsizeiptr size,
+        const void *bytes, GLbitfield extraFlags)
+{
+        if (api.MapBufferRange == NULL || api.UnmapBuffer == NULL || bytes == NULL || size <= 0) {
+                return false;
+        }
+        void *mapped = api.MapBufferRange(target, offset, size,
+                GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | extraFlags);
+        if (mapped == NULL) {
+                return false;
+        }
+        memcpy(mapped, bytes, (size_t)size);
+        // GL_FALSE means the store was lost while mapped (ES 3.0 4.3.1.1); the data must be resent,
+        // which the caller's glBufferSubData/glBufferData fallback does.
+        return api.UnmapBuffer(target) != GL_FALSE;
+}
+
 bool GlesResources::Upload_Errors_Checked()
 {
         return Check_Upload_Errors();
@@ -303,6 +319,7 @@ GlesResources::GlesResources(GlesApi &api, GlesState &state) :
         UploadedBytes(0),
         UploadedBufferBytes(0),
         BufferFailures(0),
+        UnsynchronizedWrites(0),
         UploadFailures(0),
         FramebufferCheckCount(0),
         FramebufferFailureCount(0),
@@ -524,9 +541,6 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                 // The end of the chain is what makes a mipmapped min filter complete, and a chain that
                 // stops at level 0 says so here rather than sampling black through an incomplete one.
                 Api.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)plan.MaxLevel);
-
-                // Trace: Texture create
-                GlesTrace::OnTextureCreate(this, first, owner, entry.Texture, refusal);
         }
 
         if (target) {
@@ -607,12 +621,10 @@ GLuint GlesResources::Chain(PosixTexture9 *texture, const Gles_Owner &owner, Pos
                                         image.height(), (unsigned)image.format(), image.rowPitch(),
                                         image.size(), refusal.c_str());
                         }
-                        GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), false, refusal);
                         ++UploadFailures;
                         Drop_Image(&first);
                         return 0;
                 }
-                GlesTrace::OnTextureUpload(this, image, entry.Texture, image.size(), true, "");
                 if (image.size() > UINT64_MAX - bytes) {
                         refusal = "a texture chain whose uploaded byte count overflows";
                         ++UploadFailures;
@@ -906,9 +918,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 entry.Length = 0;
                 entry.Referenced = false;
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
-
-                // Trace: Buffer create
-                GlesTrace::OnBufferCreate(this, storage, target, entry.Buffer, entry.Usage);
         } else if (entry.Usage == 0) {
                 entry.Usage = usage != 0 ? usage : GL_DYNAMIC_DRAW;
         }
@@ -965,6 +974,16 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                 // the complete image, so re-specify it whole.  A NOOVERWRITE lock promises its
                 // dirty range is not the part the draw reads, so that case stays an in-place update.
                 Api.BufferData(target, glLength, storage.bytes(), entry.Usage);
+        } else if (storage.nooverwrite() && Write_Unsynchronized(target, glBegin, glCount,
+                        storage.bytes() + begin)) {
+                // D3DLOCK_NOOVERWRITE (WW3D's shared dynamic vertex/index buffers append with it
+                // before almost every model, particle and UI draw).  glBufferSubData into a store
+                // that queued draws of this frame still read makes a tiled driver either flush the
+                // frame so far or copy the whole store, once per draw: that per-draw sync is what
+                // turned in-game frames into ~900 ms on Adreno.  The D3D flag is exactly the
+                // promise GL_MAP_UNSYNCHRONIZED_BIT asks for, so the write goes straight in.
+                uploadedBytes = end - begin;
+                ++UnsynchronizedWrites;
         } else {
                 uploadedBytes = end - begin;
                 Api.BufferSubData(target, glBegin, glCount, storage.bytes() + begin);
@@ -983,8 +1002,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
                         fprintf(stderr, "GlesResources: %s (buffer=%u target=0x%x length=%u)\n",
                                 refusal.c_str(), failed, (unsigned)target, length);
                 }
-                // Trace: Buffer upload failed
-                GlesTrace::OnBufferUpload(this, storage, target, failed, uploadedBytes, false, refusal);
                 return 0;
         }
         entry.Version = storage.version();
@@ -1006,9 +1023,6 @@ GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const G
         }
         storage.clear_dirty();
         UploadedBufferBytes += uploadedBytes;
-
-        // Trace: Buffer upload success
-        GlesTrace::OnBufferUpload(this, storage, target, entry.Buffer, uploadedBytes, true, "");
 
         return entry.Buffer;
 }
@@ -1457,9 +1471,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 return 0;
         }
 
-        // Trace: Framebuffer create
-        GlesTrace::OnFramebufferCreate(this, colour, depth, width, height, entry.Framebuffer, refusal);
-
         State.BindFramebuffer(entry.Framebuffer);
         Api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colourTexture, 0);
         entry.DepthKey = acquiredOwned ? depthKey : Gles_Depth_Key();
@@ -1475,9 +1486,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
         }
         const GLenum status = Api.CheckFramebufferStatus(GL_FRAMEBUFFER);
         ++FramebufferCheckCount;
-
-        // Trace: Framebuffer completeness check
-        GlesTrace::OnFramebufferCompletenessCheck(this, entry.Framebuffer, status, width, height);
 
         State.BindFramebuffer(0);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
@@ -1530,9 +1538,6 @@ GLuint GlesResources::Framebuffer(IDirect3DSurface9 *colour, IDirect3DSurface9 *
                 !needDepth ? "none" : (acquiredOwned ? (depthCreatedHere ? "created" : "reused")
                         : "borrowed"));
         fprintf(stderr, "%s\n", line);
-
-        // Trace: Framebuffer bind (on successful creation/reuse)
-        GlesTrace::OnFramebufferBind(this, entry.Framebuffer, width, height);
 
         return entry.Framebuffer;
 }
@@ -1798,8 +1803,6 @@ void GlesResources::Drop_Image(const PosixImage *image)
                 if (name != 0) {
                         Api.DeleteTextures(1, &name);
                         State.ForgetTexture(name);
-                        // Trace: Texture delete
-                        GlesTrace::OnTextureDelete(this, image, name);
                 }
         }
         // A blit target is keyed by the image and dies with its texture.
@@ -1914,11 +1917,9 @@ void GlesResources::Collect_Dead()
                         if (buffer->second.Owner == owner) {
                                 GLuint name = buffer->second.Buffer;
                                 buffer->second.Buffer = 0;
-                                const PosixBufferStorage *storage = buffer->first;
                                 if (name != 0) {
                                         Api.DeleteBuffers(1, &name);
                                         State.ForgetBuffer(name);
-                                        GlesTrace::OnBufferDelete(this, storage, name);
                                 }
                                 buffer = Buffers.erase(buffer);
                         } else {

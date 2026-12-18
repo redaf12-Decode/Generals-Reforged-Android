@@ -45,6 +45,7 @@ enum Call
         CALL_BindFramebuffer,
         CALL_BindBuffer,
         CALL_BindBufferBase,
+        CALL_BindBufferRange,
         CALL_ActiveTexture,
         CALL_BindTexture,
         CALL_TexParameteri,
@@ -184,6 +185,11 @@ void mock_BindBufferBase(GLenum, GLuint, GLuint buffer)
         note(CALL_BindBufferBase);
         g_lastUniformBlockBuffer = buffer;
 }
+void mock_BindBufferRange(GLenum, GLuint, GLuint buffer, GLintptr, GLsizeiptr)
+{
+        note(CALL_BindBufferRange);
+        g_lastUniformBlockBuffer = buffer;
+}
 void mock_ActiveTexture(GLenum unit)
 {
         note(CALL_ActiveTexture);
@@ -293,6 +299,7 @@ GlesApi mock_api()
         api.BindFramebuffer = mock_BindFramebuffer;
         api.BindBuffer = mock_BindBuffer;
         api.BindBufferBase = mock_BindBufferBase;
+        api.BindBufferRange = mock_BindBufferRange;
         api.ActiveTexture = mock_ActiveTexture;
         api.BindTexture = mock_BindTexture;
         api.TexParameteri = mock_TexParameteri;
@@ -635,6 +642,27 @@ void test_reset_forgets_uniform_blocks()
         reset_counters();
         state.BindUniformBlock(0, 8);
         expect(calls(CALL_BindBufferBase), 1, "a reset context rebinds the uniform block");
+}
+
+// The constant ring binds one store at a new offset per changed block.  The cache must suppress an
+// unchanged (buffer, offset, size), issue a moved range, and keep the whole-buffer binding distinct.
+void test_uniform_range_cache()
+{
+        reset_counters();
+        GlesApi api = mock_api();
+        GlesState state(api);
+        state.BindUniformRange(0, 8, 256, 1040);
+        state.BindUniformRange(0, 8, 256, 1040);
+        expect(calls(CALL_BindBufferRange), 1, "an unchanged uniform range is cached");
+        state.BindUniformRange(0, 8, 1536, 1040);
+        expect(calls(CALL_BindBufferRange), 2, "a moved uniform range binds again");
+        state.BindUniformBlock(0, 8);
+        expect(calls(CALL_BindBufferBase), 1, "a whole-buffer binding after a range is issued");
+        state.BindUniformRange(0, 8, 1536, 1040);
+        expect(calls(CALL_BindBufferRange), 3, "a range after a whole-buffer binding is issued");
+        state.Reset();
+        state.BindUniformRange(0, 8, 1536, 1040);
+        expect(calls(CALL_BindBufferRange), 4, "a reset context rebinds the uniform range");
 }
 
 } // namespace
@@ -1012,6 +1040,7 @@ int main()
         test_binding_cache();
         test_reset_forgets_everything();
         test_reset_forgets_uniform_blocks();
+        test_uniform_range_cache();
         test_blend_factor_state();
         test_state_translation();
         test_anisotropic_and_lod_sampler();
