@@ -47,6 +47,18 @@ device = read("PosixDevice", "Render", "GlesDevice9.cpp")
 require(device, "GLES session readbacks=", "the session summary reports the blocking readback")
 require(device, "ReadbackMaxMilliseconds", "the readback keeps its maximum")
 
+shader_manager = read("W3DDevice", "GameClient", "W3DShaderManager.cpp")
+require(shader_manager, "shroudDepthCompare", "the shroud pass has a GLES depth-compare rule")
+require(shader_manager, "D3DCMP_LESSEQUAL", "the GLES shroud does not require bit-identical depth")
+require(shader_manager, "PosixRenderer_Name", "the rule is limited to the GLES renderer")
+
+program_text = read("PosixDevice", "Render", "GlesProgramText.cpp")
+require(program_text, "viewPosition.z", "vertex fog uses D3D9's positive camera-space z")
+if "-viewPosition.z" in program_text:
+    print("FAIL GlesProgramText.cpp still negates the vertex-fog depth")
+    sys.exit(2)
+require(program_text, "normal = normalize(mul_rows(NormalTransform", "the lighting normal is normalized like Vulkan")
+
 # The per-draw terrain forensic block (tile windows, pass bounds, stages 0-3 texture resolution,
 # per-tile readbacks and anomaly reports) is gone: it ran a branch on every terrain draw and,
 # while enabled, resolved stages through Resources->Texture inside the draw, which could upload

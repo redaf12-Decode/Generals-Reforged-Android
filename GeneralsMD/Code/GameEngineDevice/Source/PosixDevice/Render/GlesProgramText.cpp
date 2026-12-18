@@ -383,14 +383,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         if (lighting) {
                 append(text, "    vec3 normal = vec3(0.0, 0.0, 1.0);\n");
                 if (has_normal) {
-                        if (description.NormalizeNormals) {
-                                append(text, "    normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
-                        } else {
-                                // D3D9 leaves the inverse-transpose normal at its transformed length
-                                // unless D3DRS_NORMALIZENORMALS is on; normalizing here would brighten
-                                // or dim a scaled mesh away from what the original renderer computed.
-                                append(text, "    normal = mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz;\n");
-                        }
+                        // The shared Vulkan/D3D11 reference (ffvertex.cpp) always normalizes the
+                        // camera-space normal before lighting.  Leaving the transformed length here
+                        // made a scaled mesh brighter or darker than the same mesh on Vulkan.
+                        append(text, "    normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
                 }
                 append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, -1.0)");
                 append(text, "    vec3 ambientAccum = vec3(0.0);\n");
@@ -551,7 +547,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         // A pretransformed vertex has no camera-space position, so the reference program leaves it
         // unfogged.
         if (description.FogEnabled && !pretransformed) {
-                const char *fogDepth = description.RangeFog ? "length(viewPosition.xyz)" : "-viewPosition.z";
+                // D3D9's camera-space z is positive in front of the eye, which is the sign the
+                // shared Vulkan/D3D11 reference (ffvertex.cpp) uses.  Negating it here made a
+                // linear or exponential fog factor greater than one, so the fog never appeared.
+                const char *fogDepth = description.RangeFog ? "length(viewPosition.xyz)" : "viewPosition.z";
                 append(text, "    float fogDepth = %s;\n", fogDepth);
                 append(text, "    vFog = %s;\n", fog_expression(description.FogVertexMode));
         } else {

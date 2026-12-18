@@ -630,3 +630,35 @@ is rare and is always the reason a draw is refused.
 `run_gles_validation_test.sh` (310) and the rest of the `run_gles_*` host scripts pass; the four that
 need `glslangValidator` still report it missing in this container. A device run is needed to confirm
 that the two `0x0500` lines are gone and that `draws refused` stays at zero.
+
+## 19. Fog, fog of war and lighting follow the Vulkan reference
+
+Three GLES-only divergences from the shared Vulkan/D3D11 path were corrected. None touches the
+terrain atlas, the terrain draw window, the streaming ring or the readback paths from sections
+14-18.
+
+* **Vertex fog never appeared.** The GLES generator used `-viewPosition.z` as the fog depth; D3D9's
+  camera-space z is positive in front of the eye, the sign `ffvertex.cpp` uses. The negative value
+  made a linear or exponential factor greater than one, which saturated to "no fog". The generator
+  now uses `viewPosition.z`; range fog still uses `length(viewPosition.xyz)`.
+* **Fog of war could be dropped by a one-ULP depth difference.** The shroud pass compares depth
+  with `D3DCMP_EQUAL`. GLES draws the terrain through an engine vertex program and the shroud
+  through the fixed-function one, so the two depths need not be bit-identical; the shroud then
+  failed the equal test and the unexplored ground stayed visible. `W3DShaderManager` now asks
+  `shroudDepthCompare()`: `LESSEQUAL` on the GLES renderer only, `EQUAL` on D3D9 and Vulkan.
+  `LEQUAL` still rejects anything in front of the ground.
+* **Lighting normals had the transformed length.** The GLES lighting loop used the inverse-
+  transpose normal as-is unless `D3DRS_NORMALIZENORMALS` was on; the shared Vulkan reference
+  always normalizes it. A scaled mesh was therefore brighter or darker on GLES than on Vulkan.
+  The normal is normalized before the light loop.
+
+**Shadows.** The GLES path is the classic projected and volumetric stencil shadow: the projected
+shadow's render-target read-back is section 17, and the black map shadow-colour fallback is section
+14.6. Vulkan's sun-shadow map is the SDL_GPU capture in `PosixDevice9SunShadow.cpp`; the native
+GLES backend has no SDL_GPU frame, so `SunShadow` remains an explicit "not available" answer and
+the classic shadows stay. No shadow code changed here.
+
+**Verification.** `run_gles_suite.sh`: 31/31 scripts, `gles_texcoord_test` 669 checks (the fog and
+normal rules are asserted against the generated text), `run_gles_forensics_test.sh` guards the
+shroud compare and the fog sign. A device run is still needed to confirm the shroud and fog on the
+GPU.

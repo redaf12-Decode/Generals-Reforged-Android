@@ -395,19 +395,20 @@ void test_normalization_and_range_fog()
         description.RangeFog = false;
         std::string text;
         expect(vertex_text(description, text), "a lit fogged draw is carried");
-        expect_no_text(text, "normal = normalize(mul_rows(NormalTransform", "NORMALIZENORMALS off leaves the transformed length alone");
-        expect_text(text, "float fogDepth = -viewPosition.z;", "ordinary vertex fog uses camera-space z");
+        expect_text(text, "normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
+                "the lighting normal is normalized like the Vulkan reference");
+        expect_text(text, "float fogDepth = viewPosition.z;", "ordinary vertex fog uses D3D9's positive camera-space z");
         expect_no_text(text, "float fogDepth = length(viewPosition.xyz);", "and not the range form");
 
         description.NormalizeNormals = true;
         expect(vertex_text(description, text), "a normalized lit draw is carried");
         expect_text(text, "normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
-                "NORMALIZENORMALS on normalizes the transformed normal");
+                "the lighting normal stays normalized with NORMALIZENORMALS on");
 
         description.RangeFog = true;
         expect(vertex_text(description, text), "a range-fogged draw is carried");
         expect_text(text, "float fogDepth = length(viewPosition.xyz);", "RANGEFOGENABLE uses the distance from the eye");
-        expect_no_text(text, "float fogDepth = -viewPosition.z;", "and not camera-space z");
+        expect_no_text(text, "float fogDepth = viewPosition.z;", "and not camera-space z");
 
         description.LocalViewer = false;
         expect(vertex_text(description, text), "a fixed-eye lit draw is carried");
@@ -656,8 +657,8 @@ void test_the_lit_and_unlit_colour_rules()
         description.ColourVertexEnabled = true;
         std::string text;
         expect(vertex_text(description, text), "a lit directional/point/spot draw is carried");
-        expect_text(text, "normal = mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz;",
-                "the normal uses the row-vector inverse transpose");
+        expect_text(text, "normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);",
+                "the normal uses the row-vector inverse transpose and is normalized");
         expect_text(text, "lightVector = toLight / max(distance, 0.0001);",
                 "point and spot lights normalize the offset with D3D9's guard");
         expect_text(text, "spotFactor = clamp((cosAngle - lightSpot.y) / max(lightSpot.x - lightSpot.y, 0.0001), 0.0, 1.0);",
