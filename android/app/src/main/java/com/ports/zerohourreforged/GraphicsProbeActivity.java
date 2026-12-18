@@ -92,6 +92,29 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
         waitForReport();
     }
 
+    /**
+     * Ends the :probe process with the test.  SDLActivity runs SDL_main once per process: a second
+     * test in the same process finds mSDLMainFinished (or the native run counter) set and calls
+     * System.exit(0) from onCreate, which is the "closes a second after it opens" the player saw.
+     * The report is already on disk and the result already delivered, so nothing is lost, and the
+     * next test starts in a fresh process.
+     */
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (GameRunJournal.isProbeProcess(currentProcessName())) {
+            Log.i(TAG, "GraphicsProbeActivity: test finished; ending the :probe process");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+    }
+
+    private static String currentProcessName() {
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            return android.app.Application.getProcessName();
+        }
+        return "";
+    }
+
     private void writeUnsupportedReport(String compiled, String requested) {
         final File report = reportFile();
         if (report == null) {

@@ -50,14 +50,17 @@ import com.ports.zerohourreforged.ui.components.StatusTone
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /**
- * The launcher's Online page: the account, the site's servers, and the phone's network.
+ * The launcher's Online page: the way into the game, the account, the site's servers, and the
+ * phone's network.
  *
- * <p>Three sections in the order a player asks the questions.  *Who am I* is the account, and it is
- * the site's: the page opens zerohour.gg's own register and sign-in pages, because the account, the
- * ladder and the badges live there and this launcher has no password to keep.  *Where do I play* is
- * the server section, which is the site's list with the state the site reports for each server and
- * the ping this phone measured.  *Can my phone reach it* is the network section, read from the phone
- * itself and refreshed as the radio changes.
+ * <p>The way into the game comes first, because it is the question the player opened the page to
+ * answer: *Play online* carries the one button that starts the game on the chosen server, and when
+ * no account is remembered that button opens the site's sign-in in the launcher first.  *Who am I*
+ * follows, and it is the site's: the register page is the site's own, and the sign-in is the site's
+ * page in a WebView so the account it shows can be written into the game's login file.  *Where do
+ * I play* is the server section, which is the site's list with the state the site reports for each
+ * server and the ping this phone measured.  *Can my phone reach it* is the network section, read
+ * from the phone itself and refreshed as the radio changes.
  *
  * <p>Stateless like every other page: [state] is the controller's, and each callback is a request.
  * The page owns one thing only - the lifetime of the network reading, which starts when the page is
@@ -69,7 +72,9 @@ internal fun ColumnScope.OnlinePage(
     onRefresh: () -> Unit,
     onChoose: (GameServer) -> Unit,
     onOpenSite: (String) -> Unit,
+    onSignIn: () -> Unit,
     onStart: (GameServer) -> Unit,
+    onSignInAndStart: (GameServer) -> Unit,
     onShown: () -> Unit,
     onHidden: () -> Unit,
 ) {
@@ -80,14 +85,18 @@ internal fun ColumnScope.OnlinePage(
         onDispose { onHidden() }
     }
 
-    AccountSection(state = state, onOpenSite = onOpenSite)
+    PlaySection(state = state, onStart = onStart, onSignInAndStart = onSignInAndStart)
+    AccountSection(state = state, onOpenSite = onOpenSite, onSignIn = onSignIn)
     ServersSection(state = state, onRefresh = onRefresh, onChoose = onChoose)
-    PlaySection(state = state, onStart = onStart)
     NetworkSection(network = state.network)
 }
 
 @Composable
-private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
+private fun AccountSection(
+    state: OnlineUiState,
+    onOpenSite: (String) -> Unit,
+    onSignIn: () -> Unit,
+) {
     SectionContainer(
         title = stringResource(R.string.online_account_title),
         help = HelpTopic(R.string.online_help_title, R.string.online_help_body),
@@ -97,10 +106,12 @@ private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        // The sign-in is the game's, so the only thing this page can honestly say is what the game
-        // left behind: the account's own card, or why the last try was refused, and the session the
-        // next start will resume.
+        // The sign-in is the site's, so the only thing this page can honestly say is what the site
+        // or the game left behind: the account the launcher wrote into the game's login file, the
+        // account's own card, or why the last try was refused.
         val profile = state.profile
+        val account = state.account
+        val signedInAs = state.signedInAs
         when {
             profile?.failed == true -> {
                 StatusCard(
@@ -120,12 +131,26 @@ private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
             }
 
             profile?.hasCard == true -> AccountCard(profile)
-        }
-        state.signedInAs?.takeIf { profile?.hasCard != true }?.let { login ->
-            StatusCard(
+
+            signedInAs != null -> StatusCard(
                 tone = StatusTone.SUCCESS,
-                title = stringResource(R.string.online_account_signed_in, login),
+                title = stringResource(R.string.online_account_signed_in, signedInAs),
             )
+
+            account != null -> {
+                StatusCard(
+                    tone = StatusTone.INFO,
+                    title = stringResource(
+                        R.string.online_account_remembered,
+                        account.nick ?: account.login,
+                    ),
+                )
+                Text(
+                    text = stringResource(R.string.online_account_password_once),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         PrimaryActionButton(
             text = stringResource(R.string.online_account_register),
@@ -133,7 +158,7 @@ private fun AccountSection(state: OnlineUiState, onOpenSite: (String) -> Unit) {
         )
         SecondaryActionButton(
             text = stringResource(R.string.online_account_sign_in),
-            onClick = { onOpenSite(OnlineService.SIGN_IN) },
+            onClick = onSignIn,
         )
     }
 }
@@ -287,17 +312,42 @@ private fun ServerRow(server: GameServer, chosen: Boolean, onChoose: () -> Unit)
 }
 
 /**
- * The way into the game: the chosen server, whether a session is remembered, and one button.
+ * The way into the game, first on the page: the chosen server, whether a session is remembered, and
+ * one button.
  *
- * <p>The button starts the game with the server's own address (`-online host:port -onlinelogin`), so
- * the lobby the player lands in is the one this page measured.  It is the only way in that carries a
- * server: the Home page's Play button starts the game offline, where the online screens have no
- * service to reach.
+ * <p>With a session, the button starts the game with the server's own address
+ * (`-online host:port -onlinelogin -onlineuser <login>`), so the engine resumes the session this
+ * phone remembers instead of asking for it again.  Without one, the same button opens the site's
+ * sign-in page in the launcher's own view; the host writes the account and hands the game the
+ * password once, so the engine signs in and saves its token instead of asking again.
+ * It is the only way in that carries a server: the Home page's Play button starts the game offline,
+ * where the online screens have no service to reach.
  */
 @Composable
-private fun PlaySection(state: OnlineUiState, onStart: (GameServer) -> Unit) {
+private fun PlaySection(
+    state: OnlineUiState,
+    onStart: (GameServer) -> Unit,
+    onSignInAndStart: (GameServer) -> Unit,
+) {
     val chosen = state.chosen
+    val signedIn = state.signedInAs != null
+    val account = state.account
+    val profileName = account?.nick ?: state.profile?.nick
+    val login = account?.login ?: state.signedInAs
     SectionContainer(title = stringResource(R.string.online_play_title)) {
+        // The action first: this is the question the player opened the page to answer, and on a
+        // short screen the explanation below must not push it out of sight.
+        PrimaryActionButton(
+            text = when {
+                signedIn -> stringResource(R.string.online_play_start)
+                account != null -> stringResource(R.string.online_play_continue)
+                else -> stringResource(R.string.online_play_sign_in_start)
+            },
+            onClick = {
+                chosen?.let { if (signedIn) onStart(it) else onSignInAndStart(it) }
+            },
+            enabled = chosen?.usable == true,
+        )
         Text(
             text = stringResource(R.string.online_play_body),
             style = MaterialTheme.typography.bodyMedium,
@@ -308,24 +358,23 @@ private fun PlaySection(state: OnlineUiState, onStart: (GameServer) -> Unit) {
             value = chosen?.let { "${it.name} · ${it.host}:${it.port}" }
                 ?: stringResource(R.string.online_play_no_server),
         )
-        Text(
-            text = state.signedInAs?.let { stringResource(R.string.online_play_signed_in, it) }
-                ?: stringResource(R.string.online_play_signed_out),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        InformationRow(
+            label = stringResource(R.string.online_play_connection),
+            value = chosen?.takeIf { it.usable }
+                ?.let { stringResource(R.string.online_play_connected, it.pingMillis) }
+                ?: stringResource(R.string.online_play_not_connected),
+        )
+        InformationRow(
+            label = stringResource(R.string.online_play_profile),
+            value = profileName ?: stringResource(R.string.online_none),
+        )
+        InformationRow(
+            label = stringResource(R.string.online_play_login),
+            value = login ?: stringResource(R.string.online_none),
         )
         if (chosen != null && !chosen.usable) {
             StatusCard(tone = StatusTone.WARNING, title = stringResource(R.string.online_play_unusable))
         }
-        PrimaryActionButton(
-            text = if (state.signedInAs != null) {
-                stringResource(R.string.online_play_start)
-            } else {
-                stringResource(R.string.online_play_sign_in_start)
-            },
-            onClick = { chosen?.let(onStart) },
-            enabled = chosen?.usable == true,
-        )
     }
 }
 

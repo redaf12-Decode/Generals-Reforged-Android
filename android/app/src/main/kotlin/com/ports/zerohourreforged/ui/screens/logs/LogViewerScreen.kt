@@ -31,6 +31,7 @@ import com.ports.zerohourreforged.ui.components.PrimaryActionButton
 import com.ports.zerohourreforged.ui.components.SecondaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.components.StatusCard
+import com.ports.zerohourreforged.ui.theme.LocalStatusColors
 import com.ports.zerohourreforged.ui.theme.spacing
 
 /** The launcher's diagnostic viewer: crash, engine and launcher logs, with share and clear. */
@@ -114,7 +115,7 @@ internal fun LogViewerScreen(
                 Text(
                     text = section.detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = LocalStatusColors.current.success,
                 )
                 if (!section.present) {
                     Text(

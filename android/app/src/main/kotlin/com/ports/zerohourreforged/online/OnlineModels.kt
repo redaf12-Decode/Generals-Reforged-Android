@@ -139,6 +139,18 @@ internal data class OnlineProfile(
 /** The three states the engine writes beside the account: it signed in, it failed, or it signed out. */
 internal enum class OnlineSignInState { SIGNED_IN, SIGNED_OUT, FAILED }
 
+/**
+ * The account the launcher wrote into the game's own login file after the site's sign-in.
+ *
+ * <p>It is not a session: no token is implied.  The login is what the game's login screen selects
+ * and what `-onlineuser` names; the nick is the profile the site showed, which the login screen
+ * offers as the player's name.  A session exists only once the game has signed in and left a token.
+ */
+internal data class OnlineAccount(
+    val login: String,
+    val nick: String? = null,
+)
+
 /** Everything the Online page draws. */
 internal data class OnlineUiState(
     /** The servers the site listed, in the site's order, each with this phone's ping. */
@@ -157,6 +169,12 @@ internal data class OnlineUiState(
      * what is left behind is a token.
      */
     val signedInAs: String? = null,
+    /**
+     * The account the launcher wrote into the game's login file after the site's sign-in.  It is
+     * known before any game sign-in, which is what lets the page name the profile the game will
+     * offer; a token is not implied and [signedInAs] stays null until the game has one.
+     */
+    val account: OnlineAccount? = null,
     /**
      * The account the game last signed in with, and the card the server gave it, as the game wrote
      * them down; null until the game has signed in on this phone.

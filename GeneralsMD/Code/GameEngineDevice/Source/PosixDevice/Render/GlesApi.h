@@ -36,6 +36,8 @@ typedef unsigned char GLubyte;
 typedef ptrdiff_t GLintptr;
 typedef ptrdiff_t GLsizeiptr;
 typedef void GLvoid;
+typedef struct __GLsync *GLsync;
+typedef unsigned long long GLuint64;
 
 // --- enums used by the renderer ---------------------------------------------------------------
 #define GL_FALSE 0
@@ -203,6 +205,19 @@ typedef void GLvoid;
 #define GL_MAP_INVALIDATE_RANGE_BIT 0x0004
 #define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008
 #define GL_MAP_UNSYNCHRONIZED_BIT 0x0020
+#define GL_MAP_PERSISTENT_BIT_EXT 0x0040
+#define GL_MAP_COHERENT_BIT_EXT 0x0080
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#define GL_ALREADY_SIGNALED 0x911A
+#define GL_TIMEOUT_EXPIRED 0x911B
+#define GL_CONDITION_SATISFIED 0x911C
+#define GL_WAIT_FAILED 0x911D
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
+#define GL_DEPTH 0x1801
+#define GL_STENCIL 0x1802
 
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
@@ -346,6 +361,23 @@ struct GlesApi
         void *(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
         GLboolean (*UnmapBuffer)(GLenum);
         void (*BindBufferRange)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr);
+        // Optional: the persistent streaming ring.  glBufferStorageEXT (GL_EXT_buffer_storage) makes
+        // an immutable store that stays mapped for its whole life, and the ES 3.0 fences say when the
+        // GPU has finished with a part of it.  Without all four the ring is off and the per-buffer
+        // upload paths are used.
+        void (*BufferStorageEXT)(GLenum, GLsizeiptr, const void *, GLbitfield);
+        GLsync (*FenceSync)(GLenum, GLbitfield);
+        GLenum (*ClientWaitSync)(GLsync, GLbitfield, GLuint64);
+        void (*DeleteSync)(GLsync);
+        // ES 3.0 core, loaded as optional.  glInvalidateFramebuffer tells a tiled GPU (Adreno, Mali)
+        // that an attachment's contents are not needed after the pass, so the tile memory is not
+        // written back to RAM: the depth of the 2376x1080 scene and the default framebuffer's
+        // depth/stencil are dead once the frame is presented.  The program-binary entry points let
+        // the shader cache skip the driver's compile and link on every launch after the first.
+        void (*InvalidateFramebuffer)(GLenum, GLsizei, const GLenum *);
+        void (*GetProgramBinary)(GLuint, GLsizei, GLsizei *, GLenum *, void *);
+        void (*ProgramBinary)(GLuint, GLenum, const void *, GLsizei);
+        void (*ProgramParameteri)(GLuint, GLenum, GLint);
 
         // Vertex attributes
         void (*EnableVertexAttribArray)(GLuint);

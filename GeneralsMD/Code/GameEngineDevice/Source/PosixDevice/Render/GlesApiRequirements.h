@@ -119,7 +119,15 @@
         X(TexParameterfv, "glTexParameterfv") \
         X(MapBufferRange, "glMapBufferRange") \
         X(UnmapBuffer, "glUnmapBuffer") \
-        X(BindBufferRange, "glBindBufferRange")
+        X(BindBufferRange, "glBindBufferRange") \
+        X(BufferStorageEXT, "glBufferStorageEXT") \
+        X(FenceSync, "glFenceSync") \
+        X(ClientWaitSync, "glClientWaitSync") \
+        X(DeleteSync, "glDeleteSync") \
+        X(InvalidateFramebuffer, "glInvalidateFramebuffer") \
+        X(GetProgramBinary, "glGetProgramBinary") \
+        X(ProgramBinary, "glProgramBinary") \
+        X(ProgramParameteri, "glProgramParameteri")
 
 struct GlesApiRequirement
 {

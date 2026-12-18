@@ -26,16 +26,15 @@ import com.ports.zerohourreforged.ui.components.HelpTopic
 import com.ports.zerohourreforged.ui.components.SectionContainer
 
 /**
- * The launcher's Graphics page: the renderer and the size it draws at.
+ * The launcher's Graphics page: the renderer, the size it draws at, and the renderer's test.
  *
  * <p>Its own destination rather than a section of Settings, because none of it is a launcher
  * preference: the backend and the render size are passed to the engine before it creates its
  * window, and both apply to the next time the game starts. Settings holds what the launcher itself
  * draws - language, appearance, the touch layers - and this page holds what the game draws with.
  *
- * <p>Two sections: the compiled backend, with its own test under it, and the render size. The
- * tests live with the backend they test because a failing GLES test is the explanation for a GLES
- * session that does not start.
+ * <p>Three sections: the compiled backend, the render size, then the backend's test. The test sits
+ * last so the setting a player came to change is not pushed down by diagnostics.
  *
  * @param backend the compiled backend, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
  * @param resolution the saved render size, [com.ports.zerohourreforged.DisplayResolution.AUTO] or a
@@ -62,9 +61,6 @@ internal fun ColumnScope.GraphicsPage(
         GraphicsSection(
             backend = backend,
             onBackendChange = onBackendChange,
-            results = results,
-            testing = testing,
-            onTest = onTestGraphics,
         )
     }
 
@@ -78,6 +74,15 @@ internal fun ColumnScope.GraphicsPage(
         ResolutionSection(
             current = resolution,
             onResolutionChange = onResolutionChange,
+        )
+    }
+
+    SectionContainer(title = stringResource(R.string.graphics_tests_title)) {
+        GraphicsTestsSection(
+            backend = backend,
+            results = results,
+            testing = testing,
+            onTest = onTestGraphics,
         )
     }
 }

@@ -85,7 +85,7 @@ require(draw, "Resources->Buffer_Vertex_Range(indexedVertexBufferLength", "the a
 require(draw, "} else if (!baseVertexFallback) {", "the original index buffer is skipped when fallback rewrites")
 require(draw, "Upload_Index_List(RewrittenIndexBuffer, baseVertexOrder",
         "the non-flat fallback uploads a rewritten index list")
-require(draw, "api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, NULL)",
+require(draw, "api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, (const void *)(uintptr_t)listOffset)",
         "the fallback draw does not pass BaseVertex again")
 require(draw, "api.DrawElementsBaseVertex(mode, drawCount, type, offset, call.BaseVertex)",
         "the native BaseVertex draw keeps the base on the API call")

@@ -58,6 +58,9 @@ CMake defines `ZH_RENDERER_GLES_ONLY=1` on `gles_backend` and
 "This APK contains only the %1$s renderer. It is fixed at build time and cannot be switched at
 runtime." It no longer offers the other backend.
 
+`GraphicsTestsSection` holds that renderer's test - verdict, probe report and action - in its own
+section after the render resolution, so the resolution setting is not pushed down by diagnostics.
+
 `SetupActivity` rejects a probe for an absent renderer before starting an `SDLActivity`.
 `GraphicsProbeActivity` checks the capability before `super.onCreate`; an unsupported direct
 launch writes the capability report and stops before native code or a window.

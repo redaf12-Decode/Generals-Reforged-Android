@@ -116,6 +116,20 @@ class LauncherNavigationTest {
     }
 
     @Test
+    fun theGraphicsTestsSitBelowTheRenderResolution() {
+        rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+
+        val resolution = rule.onNodeWithText(string(R.string.graphics_resolution_title))
+        val tests = rule.onNodeWithText(string(R.string.graphics_tests_title))
+        resolution.assertExists()
+        tests.assertExists()
+        assertTrue(
+            "the graphics tests must be drawn below the render resolution",
+            resolution.getUnclippedBoundsInRoot().top < tests.getUnclippedBoundsInRoot().top,
+        )
+    }
+
+    @Test
     fun theGameFolderSectionExplainsItselfOnlyWhenAsked() {
         val title = string(R.string.help_game_folder_title)
         rule.onNodeWithText(title).assertDoesNotExist()

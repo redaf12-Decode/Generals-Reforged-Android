@@ -97,6 +97,20 @@
         </activity>
 
         <!--
+          The site's sign-in, in the launcher's own WebView.  It is separate from the platform
+          browser because the account the site shows has to be read back and written into the
+          game's login file; a browser this app starts cannot be read.  Not exported: only
+          SetupActivity starts it.
+        -->
+        <activity
+            android:name="com.ports.zerohourreforged.OnlineSignInActivity"
+            android:label="@string/online_sign_in_title"
+            android:theme="@style/Theme.ZeroHourReforged.Setup"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|fontScale|uiMode|navigation|smallestScreenSize"
+            android:parentActivityName="com.ports.zerohourreforged.SetupActivity"
+            android:exported="false" />
+
+        <!--
           The real-path folder browser.  It is not the SAF picker: it returns the absolute path of
           the folder the player chose, which is what the engine is rooted at.  Not exported: only
           SetupActivity starts it.

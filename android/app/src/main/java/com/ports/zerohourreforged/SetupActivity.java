@@ -386,9 +386,11 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     /**
      * Starts the game.  [onlineSwitches] is the line the engine parses as its arguments - the Online
-     * page's `-online host:port -onlinelogin` - or null for an offline start from the Home page.
-     * SDL hands it to the engine's argv one argument at a time (`LaunchArguments`), so it reaches
-     * CommandLine.cpp exactly as written here.
+     * page's `-online host:port -onlinelogin`, plus `-onlineuser <login>` when a session is
+     * remembered, and `-onlinepass <password>` on the first start after the site sign-in - or null
+     * for an offline start from the Home page.  SDL hands it to the engine's argv one argument at a
+     * time (`LaunchArguments`), so it reaches CommandLine.cpp exactly as written here.  The
+     * password is redacted from the log and the run journal.
      */
     private void launchGame(String onlineSwitches) {
         if (launchInFlight) {
@@ -444,8 +446,9 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             if (onlineSwitches != null && !onlineSwitches.trim().isEmpty()) {
                 // Read by NativeActivity.getArguments() and passed to the engine as argv.
                 intent.putExtra(LaunchArguments.EXTRA_ARGS, onlineSwitches);
-                journal(runId, GameRunJournal.LAUNCH_REQUESTED, "online: " + onlineSwitches);
-                Log.i(TAG, "ONLINE: starting the game with " + onlineSwitches);
+                final String loggedSwitches = LaunchArguments.redactOnlinePassword(onlineSwitches);
+                journal(runId, GameRunJournal.LAUNCH_REQUESTED, "online: " + loggedSwitches);
+                Log.i(TAG, "ONLINE: starting the game with " + loggedSwitches);
             }
             startActivity(intent);
             Log.i(TAG, "started the game at " + prepared.gameRoot.getAbsolutePath() + " run=" + runId);
@@ -725,7 +728,8 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     /**
      * The Online page's start: the game dials the server the player picked and opens its own login,
-     * which resumes the session this phone remembers or asks for the password once.
+     * which resumes the session this phone remembers, or signs in once with the password the site
+     * sign-in handed over.
      */
     @Override
     public void onLaunchGameOnline(String switches) {
@@ -774,6 +778,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return;
         }
         Log.i(TAG, "GRAPHICS: testing " + probeBackend);
+        endStaleProbeProcess();
         try {
             Intent intent = new Intent(this, GraphicsProbeActivity.class);
             intent.putExtra(GraphicsProbeActivity.EXTRA_BACKEND, probeBackend);
@@ -783,6 +788,30 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             host.finishGraphicsTest(probeBackend,
                     "FAIL\nbackend: " + probeBackend + "\nstage: launch\nerror: "
                             + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * A :probe process left from an earlier test cannot run SDL_main again (SDLActivity exits from
+     * onCreate), so it is ended before the next test is started.  Only this app's own :probe.
+     */
+    private void endStaleProbeProcess() {
+        try {
+            android.app.ActivityManager manager =
+                    (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (manager == null || manager.getRunningAppProcesses() == null) {
+                return;
+            }
+            for (android.app.ActivityManager.RunningAppProcessInfo info : manager.getRunningAppProcesses()) {
+                if (GameRunJournal.isProbeProcess(info.processName)
+                        && info.processName.startsWith(getPackageName())
+                        && info.pid != android.os.Process.myPid()) {
+                    Log.i(TAG, "GRAPHICS: ending the previous test process pid=" + info.pid);
+                    android.os.Process.killProcess(info.pid);
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "GRAPHICS: could not check for an old test process", e);
         }
     }
 

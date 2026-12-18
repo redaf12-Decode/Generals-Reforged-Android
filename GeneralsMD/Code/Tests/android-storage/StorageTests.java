@@ -39,6 +39,7 @@ public final class StorageTests {
         gameFolderPaths();
         sharedInstallLayouts();
         launchArguments();
+        onlineAccountFile();
         displayResolution();
         storagePreflight();
         bigArchive();
@@ -362,6 +363,123 @@ public final class StorageTests {
         check("no server is no online line", LaunchArguments.onlineSwitches(null, 7000).isEmpty()
                 && LaunchArguments.onlineSwitches("", 7000).isEmpty()
                 && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 0).isEmpty(), "");
+
+        // The launcher reads the login whose token the game kept and hands it over, so the engine's
+        // login screen presses Login by itself instead of waiting for the player to type it again.
+        String remembered = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com");
+        check("a remembered login rides on the line as -onlineuser",
+                remembered.equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com"),
+                remembered);
+        String[] rememberedArguments = LaunchArguments.forEngine(remembered, "/games/Zero Hour");
+        check("the login is one argument of its own",
+                Arrays.asList(rememberedArguments).containsAll(
+                        Arrays.asList("-onlineuser", "player@example.com")),
+                Arrays.toString(rememberedArguments));
+        check("a login that would split into two arguments is left out",
+                LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "two words")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin")
+                        && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "-onlinelogin")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin")
+                        && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, " ")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin"), "");
+
+        // The site sign-in's password rides on the same line once, so the engine can sign in and
+        // save its own token; the log and the journal must see only the redacted form.
+        String fresh = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com", "s3cret!");
+        check("a fresh sign-in carries the password once",
+                fresh.equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com -onlinepass s3cret!"),
+                fresh);
+        String[] freshArguments = LaunchArguments.forEngine(fresh, "/games/Zero Hour");
+        check("the password is one argument of its own",
+                Arrays.asList(freshArguments).containsAll(Arrays.asList("-onlinepass", "s3cret!")),
+                Arrays.toString(freshArguments));
+        check("a password that would split into two arguments is left out",
+                LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com", "two words")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com"), "");
+        check("the password is redacted from logs and the journal",
+                LaunchArguments.redactOnlinePassword(fresh)
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com -onlinepass ***"),
+                LaunchArguments.redactOnlinePassword(fresh));
+    }
+
+    private static void onlineAccountFile() {
+        section("OnlineAccountFile: the account the launcher hands the engine");
+
+        File root = tempDirectory("zh-account");
+        File file = OnlineAccountFile.of(root);
+        check("the file is GameSpyLogin.ini in the user-data root",
+                file != null && file.getName().equals("GameSpyLogin.ini")
+                        && file.getParentFile().equals(root), file);
+
+        check("a fresh file writes the account and the profile",
+                OnlineAccountFile.writeAccount(file, "player@example.com", "Raptor"), "");
+        String text = read(file);
+        check("lastEmail is the account", text.contains("lastEmail = player@example.com\n"), text);
+        check("lastName is the profile", text.contains("lastName = Raptor\n"), text);
+        check("the account is listed with an empty password",
+                text.contains("pass_player@example.com = \n"), text);
+        check("the profile is listed for the account",
+                text.contains("nick_player@example.com = Raptor\n"), text);
+        check("the engine offers the remembered profiles", text.contains("useProfiles = yes\n"), text);
+
+        OnlineAccountFile.Account account = OnlineAccountFile.read(file);
+        check("the account reads back", account != null
+                && account.login.equals("player@example.com") && "Raptor".equals(account.nick), account);
+
+        // A password the game already saved is the game's: the launcher must not replace it.
+        write(file, "lastEmail = old@example.com\n"
+                + "pass_player@example.com = saved-secret\n"
+                + "date_player@example.com = 2020-01-01\n");
+        check("a saved password survives the write",
+                OnlineAccountFile.writeAccount(file, "player@example.com", "Raptor"), "");
+        text = read(file);
+        check("the saved password is unchanged", text.contains("pass_player@example.com = saved-secret\n"), text);
+        check("the saved password is not duplicated",
+                Collections.frequency(Arrays.asList(text.split("\n")), "pass_player@example.com = saved-secret") == 1,
+                text);
+        check("the account's date survives too", text.contains("date_player@example.com = 2020-01-01\n"), text);
+
+        // The login screen keeps every profile name the player has used for one account.
+        write(file, "nick_player@example.com = Raptor,Hawk\n");
+        check("another profile name is merged",
+                OnlineAccountFile.writeAccount(file, "player@example.com", "Falcon"), "");
+        text = read(file);
+        check("the old profile names are kept and the new one follows",
+                text.contains("nick_player@example.com = Raptor,Hawk,Falcon\n"), text);
+
+        // A nick with spaces is a real account: the file can carry it, but -onlineuser cannot, so
+        // the launcher leaves the switch off and the login screen presses Login itself.
+        File spaced = OnlineAccountFile.of(tempDirectory("zh-account-spaced"));
+        check("a login with a space is written", OnlineAccountFile.writeAccount(spaced, "two words", "Raptor"), "");
+        check("the spaced login reads back", OnlineAccountFile.read(spaced) != null
+                && "two words".equals(OnlineAccountFile.read(spaced).login), OnlineAccountFile.read(spaced));
+        check("the spaced login is not a command-line switch", !OnlineAccountFile.isPlainLogin("two words"), "");
+
+        File option = OnlineAccountFile.of(tempDirectory("zh-account-option"));
+        check("an option-like login is written", OnlineAccountFile.writeAccount(option, "-onlinelogin", "Raptor"), "");
+        check("an option-like login is not a command-line switch",
+                !OnlineAccountFile.isPlainLogin("-onlinelogin"), "");
+
+        // A login the engine's key = value lines cannot carry is refused, not written broken.
+        File bad = OnlineAccountFile.of(tempDirectory("zh-account-bad"));
+        check("a login with an equals sign is refused", !OnlineAccountFile.writeAccount(bad, "a=b", "Raptor"), "");
+        check("an empty login is refused", !OnlineAccountFile.writeAccount(bad, " ", "Raptor"), "");
+        check("a refused login writes no file", bad == null || !bad.isFile(), bad);
+
+        // A profile the site did not give is still an account: the game asks for the name as before.
+        File nameless = OnlineAccountFile.of(tempDirectory("zh-account-nameless"));
+        check("an account without a profile is written",
+                OnlineAccountFile.writeAccount(nameless, "player@example.com", null), "");
+        OnlineAccountFile.Account namelessAccount = OnlineAccountFile.read(nameless);
+        check("the account reads back without a profile", namelessAccount != null
+                && namelessAccount.login.equals("player@example.com") && namelessAccount.nick == null,
+                namelessAccount);
+
+        // The nick_ line is the fallback when lastName is absent.
+        write(file, "lastEmail = player@example.com\nnick_player@example.com = Raptor,Hawk\n");
+        OnlineAccountFile.Account fromNicks = OnlineAccountFile.read(file);
+        check("the first remembered profile names the account",
+                fromNicks != null && "Raptor".equals(fromNicks.nick), fromNicks);
     }
 
     private static void displayResolution() {
@@ -950,6 +1068,22 @@ public final class StorageTests {
                 reuseAgain != null && !reuseAgain.reachedRunning
                         && reuseAgain.outcome(false) == GameRunJournal.Outcome.ENDED_BEFORE_ENGINE,
                 reuseAgain);
+
+        // A graphics test after a game that ran: the :probe process's PROCESS_START (no run id)
+        // must not join the last attempt and turn it into "ended before the engine".
+        File probe = tempDirectory("zh-session-probe");
+        GameRunJournal.record(probe, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-p", "root=/games");
+        GameRunJournal.record(probe, GameRunJournal.RUNNING, gamePid, "run-p", "loop");
+        GameRunJournal.record(probe, GameRunJournal.EXITED, gamePid, "run-p", "quit");
+        GameRunJournal.record(probe, GameRunJournal.PROCESS_START, gamePid + 7,
+                "process=com.ports.zerohourreforged:probe commit=x abi=arm64-v8a");
+        GameRunJournal.Session probeSession = GameRunJournal.session(probe);
+        check("a graphics test process is not a failed game start",
+                probeSession != null && !probeSession.outcome(false).isStartupFailure()
+                        && probeSession.gamePid == gamePid, probeSession);
+        check("the :probe process is recognised",
+                GameRunJournal.isProbeProcess("com.ports.zerohourreforged:probe")
+                        && !GameRunJournal.isProbeProcess("com.ports.zerohourreforged:game"), "");
 
         // A duplicate launch: the launcher asked, the running activity ignored it.
         File duplicate = tempDirectory("zh-session-duplicate");

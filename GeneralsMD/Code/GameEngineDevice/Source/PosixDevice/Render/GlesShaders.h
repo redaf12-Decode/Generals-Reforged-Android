@@ -136,6 +136,7 @@ public:
         double Milliseconds_Translating() const { return TranslateMs; }
         double Milliseconds_Compiling() const { return CompileMs; }
         double Milliseconds_Linking() const { return LinkMs; }
+        unsigned Binary_Cache_Hits() const { return BinaryHits; }
 
         /// The vertex attribute layout the generated programs declare for an FVF, as GLES reads it.
         struct Attribute
@@ -166,6 +167,15 @@ private:
         bool Compile_Stage(GLuint program, GLenum stage, const std::string &text, std::string &log);
         void Introspect(GlesProgram &program, bool engine_vertex, bool engine_pixel);
         void Dump(const std::string &key, const std::string &vertex_text, const std::string &pixel_text);
+        /// The on-disk program-binary cache (ZH_USER_DATA_DIR/gles-program-cache).  Adreno spends
+        /// 10-25 ms compiling and linking each program, and a match builds dozens the first time
+        /// they are drawn: each one is a hitch the player sees.  The cache is keyed by the driver
+        /// (GL_RENDERER + GL_VERSION) and both GLSL texts, so a driver update or a generator change
+        /// misses rather than loads a stale binary.  ZH_GLES_PROGRAM_CACHE=0 turns it off.
+        bool Binary_Cache_Ready();
+        std::string Binary_Path(const std::string &vertex_text, const std::string &pixel_text);
+        bool Load_Binary(GLuint program, const std::string &path);
+        void Save_Binary(GLuint program, const std::string &path);
 
         /// The description-keyed cache in front of the string-keyed program map.  A draw's program
         /// key used to be built from strings - twelve snprintf calls and two std::string appends -
@@ -190,6 +200,11 @@ private:
         double TranslateMs;
         double CompileMs;
         double LinkMs;
+        int BinaryCache;                // -1 not probed, 0 off, 1 on
+        std::string BinaryDirectory;
+        std::string BinaryDriver;
+        unsigned BinaryHits;
+        unsigned BinaryWrites;
 };
 
 #endif // GLESSHADERS_H

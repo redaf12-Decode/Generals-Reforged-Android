@@ -54,6 +54,18 @@ public final class LaunchArguments {
     /** Lands the game on its online login screen instead of the main menu ({@code -onlinelogin}). */
     public static final String ONLINE_LOGIN_OPTION = "-onlinelogin";
 
+    /**
+     * The account the engine's login screen signs in by itself ({@code -onlineuser}), when this phone
+     * remembers the token that account's session was saved under.
+     */
+    public static final String ONLINE_USER_OPTION = "-onlineuser";
+
+    /**
+     * The password the engine's login screen signs in with once ({@code -onlinepass}), so the first
+     * start after the site sign-in can save the engine's own session token.
+     */
+    public static final String ONLINE_PASS_OPTION = "-onlinepass";
+
     private LaunchArguments() {
     }
 
@@ -139,10 +151,86 @@ public final class LaunchArguments {
      * server to dial, so a caller without one passes nothing rather than a half-built line.
      */
     public static String onlineSwitches(String host, int port) {
+        return onlineSwitches(host, port, null);
+    }
+
+    /**
+     * {@link #onlineSwitches(String, int)} with the account whose session the engine resumes.
+     *
+     * <p>{@code -onlineuser <login>} makes the engine's login screen press Login with the token it
+     * saved for that account, so a remembered session needs no password and no tap.  A login that is
+     * blank, starts with {@code -} (the parser would read it as another option) or contains
+     * whitespace (the line is split into argv on spaces) is left out; the game then asks once.
+     */
+    public static String onlineSwitches(String host, int port, String login) {
+        return onlineSwitches(host, port, login, null);
+    }
+
+    /**
+     * {@link #onlineSwitches(String, int, String)} with the password the site sign-in captured.
+     *
+     * <p>{@code -onlinepass <password>} lets the engine's login screen sign in on the first start
+     * after the site sign-in and save its own session token; later starts pass only the login.  The
+     * password is left out when it is empty, starts with {@code -} or contains whitespace (the line
+     * is split into argv on spaces).  Logs and the run journal must use
+     * {@link #redactOnlinePassword(String)}.
+     */
+    public static String onlineSwitches(String host, int port, String login, String password) {
         if (host == null || host.trim().isEmpty() || port <= 0) {
             return "";
         }
-        return ONLINE_OPTION + " " + host.trim() + ":" + port + " " + ONLINE_LOGIN_OPTION;
+        String switches = ONLINE_OPTION + " " + host.trim() + ":" + port + " " + ONLINE_LOGIN_OPTION;
+        if (isPlainLogin(login)) {
+            switches += " " + ONLINE_USER_OPTION + " " + login.trim();
+            if (isPlainPassword(password)) {
+                switches += " " + ONLINE_PASS_OPTION + " " + password;
+            }
+        }
+        return switches;
+    }
+
+    private static boolean isPlainLogin(String login) {
+        if (login == null) {
+            return false;
+        }
+        String trimmed = login.trim();
+        return !trimmed.isEmpty() && !trimmed.startsWith("-") && !trimmed.contains(" ");
+    }
+
+    private static boolean isPlainPassword(String password) {
+        if (password == null || password.isEmpty() || password.startsWith("-")) {
+            return false;
+        }
+        for (int i = 0; i < password.length(); ++i) {
+            if (Character.isWhitespace(password.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The online line with the {@code -onlinepass} value replaced by {@code ***}, for the log and the
+     * run journal.  The password itself must never be written to either.
+     */
+    public static String redactOnlinePassword(String switches) {
+        if (switches == null || switches.isEmpty()) {
+            return switches;
+        }
+        String[] parts = switches.trim().split("\\s+");
+        StringBuilder redacted = new StringBuilder();
+        for (int i = 0; i < parts.length; ++i) {
+            if (i > 0) {
+                redacted.append(' ');
+            }
+            if (ONLINE_PASS_OPTION.equalsIgnoreCase(parts[i]) && i + 1 < parts.length) {
+                redacted.append(parts[i]).append(" ***");
+                ++i;
+            } else {
+                redacted.append(parts[i]);
+            }
+        }
+        return redacted.toString();
     }
 
     /** Whether any of these arguments is {@code -online}. */

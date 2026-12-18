@@ -20,13 +20,16 @@ package com.ports.zerohourreforged
 
 import android.os.Environment
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.ports.zerohourreforged.online.OnlineSignInStore
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,8 +41,9 @@ import java.io.File
  * The Online page, reached the way a player reaches it: the bottom bar of the real launcher.
  *
  * <p>This is the check that the destination is wired - the bar item exists, it opens this page and
- * not another, and the page's three sections are the ones the feature promises.  It also covers what
- * a fresh installation shows: the site's register and sign-in pages to open, and nothing to fill in.
+ * not another, and the page's sections are the ones the feature promises.  It also covers what
+ * a fresh installation shows: the way into the game first, the site's register and sign-in pages to
+ * open, and nothing to fill in.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = NativeApplication::class)
@@ -50,12 +54,35 @@ class OnlinePageTest {
 
     private fun string(id: Int, vararg format: Any): String = rule.activity.getString(id, *format)
 
+    /** Each test starts with no account and no session, whatever an earlier test left behind. */
+    @Before
+    fun clearAccount() {
+        val root = AppStorage.userDataRoot(Environment.getExternalStorageDirectory())
+        File(root, OnlineSignInStore.LOGIN_FILE).delete()
+        File(File(root, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.TOKEN_FILE).delete()
+        File(File(root, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.STATUS_FILE).delete()
+    }
+
     /** Writes the token file the game leaves behind at a successful sign-in, where it keeps it. */
     private fun writeRememberedSession(login: String) {
         val root = AppStorage.userDataRoot(Environment.getExternalStorageDirectory())
         val file = File(File(root, OnlineSignInStore.TOKEN_DIRECTORY), OnlineSignInStore.TOKEN_FILE)
         file.parentFile?.mkdirs()
         file.writeText("$login = 0123456789abcdef\n")
+    }
+
+    /** Writes the account the in-app site sign-in leaves for the game's login screen. */
+    private fun writeAccount(login: String, nick: String) {
+        val root = AppStorage.userDataRoot(Environment.getExternalStorageDirectory())
+        val file = File(root, OnlineSignInStore.LOGIN_FILE)
+        file.parentFile?.mkdirs()
+        file.writeText(
+            "lastEmail = $login\n" +
+                "lastName = $nick\n" +
+                "useProfiles = yes\n" +
+                "pass_$login = \n" +
+                "nick_$login = $nick\n",
+        )
     }
 
     @Test
@@ -89,6 +116,33 @@ class OnlinePageTest {
     }
 
     @Test
+    fun theWayIntoTheGameIsTheFirstSection() {
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+
+        // "Sign in and start" is the question the player opened the page to answer, so its section
+        // is above the account and the server list rather than below them.
+        val play = rule.onNodeWithText(string(R.string.online_play_title))
+        val action = rule.onNodeWithText(string(R.string.online_play_sign_in_start))
+        val account = rule.onNodeWithText(string(R.string.online_account_title))
+        val servers = rule.onNodeWithText(string(R.string.online_servers_title))
+        play.assertExists()
+        action.assertExists()
+        account.assertExists()
+        assertTrue(
+            "the way into the game must be drawn above the account section",
+            play.getUnclippedBoundsInRoot().top < account.getUnclippedBoundsInRoot().top,
+        )
+        assertTrue(
+            "the sign-in and start action must be drawn above the account section",
+            action.getUnclippedBoundsInRoot().top < account.getUnclippedBoundsInRoot().top,
+        )
+        assertTrue(
+            "the way into the game must be drawn above the server list",
+            play.getUnclippedBoundsInRoot().top < servers.getUnclippedBoundsInRoot().top,
+        )
+    }
+
+    @Test
     fun aFreshInstallationHasNothingToStartUntilItPicksAServer() {
         rule.onNodeWithText(string(R.string.nav_online)).performClick()
 
@@ -98,9 +152,17 @@ class OnlinePageTest {
         rule.onNodeWithText(string(R.string.online_play_no_server), useUnmergedTree = true)
             .performScrollTo()
             .assertExists()
-        rule.onNodeWithText(string(R.string.online_play_signed_out), useUnmergedTree = true)
+        rule.onNodeWithText(string(R.string.online_play_profile), useUnmergedTree = true)
             .performScrollTo()
             .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_login), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        assertTrue(
+            "a fresh page names no account",
+            rule.onAllNodesWithText(string(R.string.online_none), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
         rule.onNodeWithText(string(R.string.online_play_sign_in_start)).performScrollTo().assertIsNotEnabled()
     }
 
@@ -116,9 +178,38 @@ class OnlinePageTest {
             .performScrollTo()
             .assertExists()
         rule.onNodeWithText(string(R.string.online_play_start)).performScrollTo().assertExists()
-        rule.onNodeWithText(string(R.string.online_play_signed_in), useUnmergedTree = true)
+        rule.onNodeWithText(string(R.string.online_play_login), useUnmergedTree = true)
             .performScrollTo()
             .assertExists()
+        assertTrue(
+            "the Play section names the remembered login",
+            rule.onAllNodesWithText("player@example.com", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
+    }
+
+    @Test
+    fun theAccountTheSiteSignInWroteIsNamedWithItsProfile() {
+        // What the in-app sign-in leaves: the login, the profile the site showed, and no token yet.
+        // The page names both and offers to continue; the site's form supplies the password once.
+        writeAccount("player@example.com", "Raptor")
+
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Raptor", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(string(R.string.online_play_profile), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_login), useUnmergedTree = true)
+            .performScrollTo()
+            .assertExists()
+        rule.onNodeWithText(string(R.string.online_play_continue)).performScrollTo().assertExists()
+        rule.onNodeWithText(
+            string(R.string.online_account_remembered, "Raptor"),
+            useUnmergedTree = true,
+        ).performScrollTo().assertExists()
     }
 
     @Test
