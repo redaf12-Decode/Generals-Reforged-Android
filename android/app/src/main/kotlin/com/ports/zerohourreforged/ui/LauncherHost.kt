@@ -179,18 +179,17 @@ class LauncherHost(
         val login = data?.getStringExtra(OnlineSignInActivity.EXTRA_LOGIN)
         val server = pendingOnlineStart
         pendingOnlineStart = null
-        if (result.resultCode != Activity.RESULT_OK || data == null || login.isNullOrBlank()) {
-            return@registerForActivityResult
+        if (result.resultCode == Activity.RESULT_OK && data != null && !login.isNullOrBlank()) {
+            val nick = data.getStringExtra(OnlineSignInActivity.EXTRA_NICK)
+            val root = Environment.getExternalStorageDirectory()?.let { AppStorage.userDataRoot(it) }
+            val written = OnlineAccountFile.writeAccount(OnlineAccountFile.of(root), login, nick)
+            if (written) {
+                online.refresh()
+                server?.let { launchOnline(it, login) }
+            } else {
+                showError(activity.getString(R.string.online_sign_in_save_failed))
+            }
         }
-        val nick = data.getStringExtra(OnlineSignInActivity.EXTRA_NICK)
-        val root = Environment.getExternalStorageDirectory()?.let { AppStorage.userDataRoot(it) }
-        val written = OnlineAccountFile.writeAccount(OnlineAccountFile.of(root), login, nick)
-        if (!written) {
-            showError(activity.getString(R.string.online_sign_in_save_failed))
-            return@registerForActivityResult
-        }
-        online.refresh()
-        server?.let { launchOnline(it, login) }
     }
 
     /**

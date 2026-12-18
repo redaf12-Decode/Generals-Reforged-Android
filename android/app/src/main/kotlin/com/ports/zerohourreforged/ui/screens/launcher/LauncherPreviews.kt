@@ -385,6 +385,7 @@ private fun LauncherOnlinePreview() {
                     onOpenSite = {},
                     onSignIn = {},
                     onStart = {},
+                    onSignInAndStart = {},
                     onShown = {},
                     onHidden = {},
                 )

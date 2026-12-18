@@ -111,6 +111,7 @@ private fun AccountSection(
         // account's own card, or why the last try was refused.
         val profile = state.profile
         val account = state.account
+        val signedInAs = state.signedInAs
         when {
             profile?.failed == true -> {
                 StatusCard(
@@ -131,9 +132,9 @@ private fun AccountSection(
 
             profile?.hasCard == true -> AccountCard(profile)
 
-            state.signedInAs != null -> StatusCard(
+            signedInAs != null -> StatusCard(
                 tone = StatusTone.SUCCESS,
-                title = stringResource(R.string.online_account_signed_in, state.signedInAs),
+                title = stringResource(R.string.online_account_signed_in, signedInAs),
             )
 
             account != null -> {
