@@ -36,6 +36,8 @@ typedef unsigned char GLubyte;
 typedef ptrdiff_t GLintptr;
 typedef ptrdiff_t GLsizeiptr;
 typedef void GLvoid;
+typedef struct __GLsync *GLsync;
+typedef unsigned long long GLuint64;
 
 // --- enums used by the renderer ---------------------------------------------------------------
 #define GL_FALSE 0
@@ -203,6 +205,14 @@ typedef void GLvoid;
 #define GL_MAP_INVALIDATE_RANGE_BIT 0x0004
 #define GL_MAP_INVALIDATE_BUFFER_BIT 0x0008
 #define GL_MAP_UNSYNCHRONIZED_BIT 0x0020
+#define GL_MAP_PERSISTENT_BIT_EXT 0x0040
+#define GL_MAP_COHERENT_BIT_EXT 0x0080
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#define GL_ALREADY_SIGNALED 0x911A
+#define GL_TIMEOUT_EXPIRED 0x911B
+#define GL_CONDITION_SATISFIED 0x911C
+#define GL_WAIT_FAILED 0x911D
 
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
@@ -346,6 +356,14 @@ struct GlesApi
         void *(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
         GLboolean (*UnmapBuffer)(GLenum);
         void (*BindBufferRange)(GLenum, GLuint, GLuint, GLintptr, GLsizeiptr);
+        // Optional: the persistent streaming ring.  glBufferStorageEXT (GL_EXT_buffer_storage) makes
+        // an immutable store that stays mapped for its whole life, and the ES 3.0 fences say when the
+        // GPU has finished with a part of it.  Without all four the ring is off and the per-buffer
+        // upload paths are used.
+        void (*BufferStorageEXT)(GLenum, GLsizeiptr, const void *, GLbitfield);
+        GLsync (*FenceSync)(GLenum, GLbitfield);
+        GLenum (*ClientWaitSync)(GLsync, GLbitfield, GLuint64);
+        void (*DeleteSync)(GLsync);
 
         // Vertex attributes
         void (*EnableVertexAttribArray)(GLuint);

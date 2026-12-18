@@ -46,6 +46,33 @@
 #include <string>
 #include <vector>
 
+/// A persistently mapped streaming store (GL_EXT_buffer_storage).  Draws from D3D dynamic buffers,
+/// DrawPrimitiveUP and the constant blocks copy the bytes they read straight into mapped memory:
+/// no glMapBufferRange/glUnmapBuffer, glBufferSubData or glBufferData per draw.  On Adreno each of
+/// those calls costs ~0.7-1.3 ms on a store queued draws still read (the in-game frames measured at
+/// ~850-1200 ms in gles_draw "other" with ~690 draws), and NOOVERWRITE's unsynchronized map did not
+/// remove it.  The store is cut in SEGMENTS parts; each part is fenced when it is left and waited on
+/// before it is written again, so the GPU never reads bytes the CPU is overwriting.
+struct GlesStreamRing
+{
+        enum { SEGMENTS = 3 };
+        GLenum Target;
+        GLuint Buffer;
+        unsigned char *Mapped;
+        size_t SegmentBytes;
+        unsigned Segment;
+        size_t Head;              ///< write position inside the current segment
+        GLsync Fences[SEGMENTS];
+        unsigned long long Bytes, Writes, Waits, Advances, TooLarge;
+        double WaitMs;
+        GlesStreamRing() : Target(0), Buffer(0), Mapped(NULL), SegmentBytes(0), Segment(0), Head(0),
+                Bytes(0), Writes(0), Waits(0), Advances(0), TooLarge(0), WaitMs(0.0)
+        {
+                for (unsigned i = 0; i < SEGMENTS; ++i) Fences[i] = NULL;
+        }
+        bool Valid() const { return Mapped != NULL && Buffer != 0; }
+};
+
 class GlesDevice9 : public PosixDevice9
 {
 public:
@@ -298,6 +325,26 @@ private:
         GLintptr ConstantRingOffset[2];
         GLsizeiptr ConstantRingSize[2];
         unsigned ConstantRingWraps;
+        /// The persistent streaming rings (vertex, index, constant).  Off when the driver lacks
+        /// GL_EXT_buffer_storage or ZH_GLES_STREAM_RING=0; the older per-buffer paths then run.
+        GlesStreamRing VertexRing, IndexRing, UniformRing;
+        bool ConstantRingFromStream[2];
+        unsigned long long ConstantRingStreamAdvance[2];
+        bool StreamRingTried;
+        bool StreamRingEnabled;
+        bool Make_Stream_Rings();
+        GLuint Resolve_Vertex_Buffer(PosixVertexBuffer9 *buffer);
+        /// The constant block written into the persistent ring; false when the ring is off or full.
+        bool Stream_Constants(GLuint slot, const void *data, GLsizeiptr glBytes,
+                std::vector<unsigned char> &uploaded, bool &valid, bool &referenced);
+        bool Make_Stream_Ring(GlesStreamRing &ring, GLenum target, size_t segmentBytes);
+        void Release_Stream_Ring(GlesStreamRing &ring, bool contextAlive);
+        void Advance_Stream_Ring(GlesStreamRing &ring);
+        /// Copies `bytes` into the ring at an `align`-aligned offset; false if it cannot fit.
+        bool Stream_Write(GlesStreamRing &ring, const void *source, size_t bytes, size_t align, size_t &offset);
+        double FrameVertexMs, FrameIndexMs, FrameCallMs;
+        double SessionVertexMs, SessionIndexMs, SessionCallMs;
+        unsigned FrameRingDraws;
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;

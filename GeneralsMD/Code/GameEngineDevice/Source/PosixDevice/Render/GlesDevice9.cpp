@@ -10,6 +10,7 @@
 #include "GlesDiagnostics.h"
 #include "GlesDevicePolicy.h"
 #include "GlesPixelBlockPolicy.h"
+#include "GlesTexture.h"
 #include "PosixD3D9Caps.h"
 
 #include "PosixImageOps.h"
@@ -166,6 +167,20 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         ConstantRingOffset(),
         ConstantRingSize(),
         ConstantRingWraps(0),
+        VertexRing(),
+        IndexRing(),
+        UniformRing(),
+        ConstantRingFromStream(),
+        ConstantRingStreamAdvance(),
+        StreamRingTried(false),
+        StreamRingEnabled(false),
+        FrameVertexMs(0.0),
+        FrameIndexMs(0.0),
+        FrameCallMs(0.0),
+        SessionVertexMs(0.0),
+        SessionIndexMs(0.0),
+        SessionCallMs(0.0),
+        FrameRingDraws(0),
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
@@ -582,6 +597,9 @@ GlesDevice9::~GlesDevice9()
                 GlesApi &api = Gl.Api();
                 // The sampler objects are the state cache's, and they die with the context.
                 State.Release_Samplers();
+                Release_Stream_Ring(VertexRing, true);
+                Release_Stream_Ring(IndexRing, true);
+                Release_Stream_Ring(UniformRing, true);
                 if (UpVertexBuffer != 0) api.DeleteBuffers(1, &UpVertexBuffer);
                 if (WhiteTexture != 0) api.DeleteTextures(1, &WhiteTexture);
                 if (FlatIndexBuffer != 0) api.DeleteBuffers(1, &FlatIndexBuffer);
@@ -639,6 +657,16 @@ GlesDevice9::~GlesDevice9()
                         CpuMillisecondsTotal - SessionDrawMs, SessionLogicMs, SlowFrames);
                 fprintf(stderr, "GlesDevice9: GLES session pacing presents_waited=%u waited=%.1f ms\n",
                         PacedPresents, PacedMilliseconds);
+                fprintf(stderr, "GlesDevice9: GLES session draw_path vertex=%.1f ms index=%.1f ms call=%.1f ms\n",
+                        SessionVertexMs, SessionIndexMs, SessionCallMs);
+                fprintf(stderr, "GlesDevice9: GLES session stream_ring enabled=%d vertex_bytes=%llu writes=%llu "
+                        "index_bytes=%llu writes=%llu constant_bytes=%llu writes=%llu fence_waits=%llu "
+                        "wait=%.1f ms too_large=%llu\n", StreamRingEnabled ? 1 : 0,
+                        VertexRing.Bytes, VertexRing.Writes, IndexRing.Bytes, IndexRing.Writes,
+                        UniformRing.Bytes, UniformRing.Writes,
+                        VertexRing.Waits + IndexRing.Waits + UniformRing.Waits,
+                        VertexRing.WaitMs + IndexRing.WaitMs + UniformRing.WaitMs,
+                        VertexRing.TooLarge + IndexRing.TooLarge + UniformRing.TooLarge);
                 // The blocking readback: GetRenderTargetData and the default-target read call
                 // glReadPixels, which stalls the GPU.  The count and the CPU span are what the
                 // frame-time spikes can be checked against; this is not GPU time.
@@ -882,13 +910,15 @@ void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_e
                         ++SlowFrameReports;
                         const GlesFrameStats &work = FrameWork;
                         Gles_Log("[GLES-SLOW-FRAME] frame=%u wall=%.1f logic=%.1f render=%.1f swap=%.1f "
-                                "gles_draw=%.1f (program=%.1f state_constants=%.1f textures=%.1f other=%.1f) "
+                                "gles_draw=%.1f (program=%.1f state_constants=%.1f textures=%.1f vertex=%.1f "
+                                "index=%.1f call=%.1f other=%.1f) ring_draws=%u "
                                 "engine_render=%.1f draws=%u worst_draw=%.2fms type=0x%x prims=%u verts=%u "
                                 "tex_uploads=%u tex_bytes=%u buf_uploads=%u buf_bytes=%u uniform_uploads=%u "
                                 "shader_builds=%u shader_ms=%.1f target_switches=%u\n",
                                 PresentCount, wall, logic, cpu_ms, swap_ms, FrameDrawMs, FrameProgramMs,
-                                FrameConstantMs, FrameTextureMs,
-                                FrameDrawMs - FrameProgramMs - FrameConstantMs - FrameTextureMs,
+                                FrameConstantMs, FrameTextureMs, FrameVertexMs, FrameIndexMs, FrameCallMs,
+                                FrameDrawMs - FrameProgramMs - FrameConstantMs - FrameTextureMs
+                                        - FrameVertexMs - FrameIndexMs - FrameCallMs, FrameRingDraws,
                                 cpu_ms - FrameDrawMs, FrameDraws, FrameWorstDrawMs, FrameWorstDrawFvf,
                                 FrameWorstDrawPrims, FrameWorstDrawVerts, textureUploads, work.TextureBytes,
                                 work.BufferUploads, work.BufferBytes, work.UniformUploads, work.ShaderCompiles,
@@ -899,12 +929,17 @@ void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_e
         SessionTextureMs += FrameTextureMs;
         SessionProgramMs += FrameProgramMs;
         SessionConstantMs += FrameConstantMs;
+        SessionVertexMs += FrameVertexMs;
+        SessionIndexMs += FrameIndexMs;
+        SessionCallMs += FrameCallMs;
         if (LastSwapEnd > 0.0 && logic > 0.0) {
                 SessionLogicMs += logic;
         }
         LastSwapEnd = swap_end;
         FrameDrawMs = FrameProgramMs = FrameConstantMs = FrameTextureMs = FrameWorstDrawMs = 0.0;
         FrameWorstDrawFvf = FrameWorstDrawPrims = FrameWorstDrawVerts = FrameDraws = 0;
+        FrameVertexMs = FrameIndexMs = FrameCallMs = 0.0;
+        FrameRingDraws = 0;
 }
 
 void GlesDevice9::Collect_Counters()
@@ -1047,10 +1082,203 @@ bool GlesDevice9::Make_Constant_Buffers()
         return true;
 }
 
+bool GlesDevice9::Make_Stream_Ring(GlesStreamRing &ring, GLenum target, size_t segmentBytes)
+{
+        GlesApi &api = Gl.Api();
+        const size_t total = segmentBytes * GlesStreamRing::SEGMENTS;
+        GlesResources::Drain_Gpu_Errors(api, "stream ring creation");
+        GLuint buffer = 0;
+        api.GenBuffers(1, &buffer);
+        if (buffer == 0) {
+                return false;
+        }
+        State.BindBuffer(target, buffer);
+        const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT;
+        api.BufferStorageEXT(target, (GLsizeiptr)total, NULL, flags);
+        void *mapped = NULL;
+        if (api.GetError() == GL_NO_ERROR) {
+                mapped = api.MapBufferRange(target, 0, (GLsizeiptr)total, flags);
+        }
+        if (mapped == NULL || api.GetError() != GL_NO_ERROR) {
+                if (mapped != NULL) api.UnmapBuffer(target);
+                api.DeleteBuffers(1, &buffer);
+                State.ForgetBuffer(buffer);
+                GlesResources::Drain_Gpu_Errors(api, "stream ring creation failure");
+                return false;
+        }
+        ring = GlesStreamRing();
+        ring.Target = target;
+        ring.Buffer = buffer;
+        ring.Mapped = (unsigned char *)mapped;
+        ring.SegmentBytes = segmentBytes;
+        return true;
+}
+
+void GlesDevice9::Release_Stream_Ring(GlesStreamRing &ring, bool contextAlive)
+{
+        if (contextAlive && Gl.Valid() && ring.Buffer != 0) {
+                GlesApi &api = Gl.Api();
+                for (unsigned i = 0; i < GlesStreamRing::SEGMENTS; ++i) {
+                        if (ring.Fences[i] != NULL && api.DeleteSync != NULL) api.DeleteSync(ring.Fences[i]);
+                }
+                if (ring.Mapped != NULL) {
+                        State.BindBuffer(ring.Target, ring.Buffer);
+                        api.UnmapBuffer(ring.Target);
+                }
+                const GLuint buffer = ring.Buffer;
+                api.DeleteBuffers(1, &buffer);
+                State.ForgetBuffer(buffer);
+        }
+        // Keep the session counters for the summary; only the GL objects go.
+        ring.Buffer = 0;
+        ring.Mapped = NULL;
+        ring.Head = 0;
+        ring.Segment = 0;
+        for (unsigned i = 0; i < GlesStreamRing::SEGMENTS; ++i) ring.Fences[i] = NULL;
+}
+
+bool GlesDevice9::Make_Stream_Rings()
+{
+        if (StreamRingTried) {
+                return StreamRingEnabled;
+        }
+        StreamRingTried = true;
+        StreamRingEnabled = false;
+        if (!Gl.Valid()) {
+                StreamRingTried = false;
+                return false;
+        }
+        const char *env = getenv("ZH_GLES_STREAM_RING");
+        if (env != NULL && env[0] == '0') {
+                fprintf(stderr, "GlesDevice9: stream ring off (ZH_GLES_STREAM_RING=0)\n");
+                return false;
+        }
+        GlesApi &api = Gl.Api();
+        const char *extensions = api.GetString != NULL ? (const char *)api.GetString(GL_EXTENSIONS) : NULL;
+        const bool storage = extensions != NULL
+                && Gles_Extensions_Contain(extensions, "GL_EXT_buffer_storage");
+        if (!storage || api.BufferStorageEXT == NULL || api.MapBufferRange == NULL || api.UnmapBuffer == NULL
+                        || api.FenceSync == NULL || api.ClientWaitSync == NULL || api.DeleteSync == NULL) {
+                fprintf(stderr, "GlesDevice9: stream ring off (GL_EXT_buffer_storage=%d fences=%d)\n",
+                        storage ? 1 : 0, api.FenceSync != NULL ? 1 : 0);
+                return false;
+        }
+        const bool made = Make_Stream_Ring(VertexRing, GL_ARRAY_BUFFER, (size_t)8 << 20)
+                && Make_Stream_Ring(IndexRing, GL_ELEMENT_ARRAY_BUFFER, (size_t)2 << 20)
+                && Make_Stream_Ring(UniformRing, GL_UNIFORM_BUFFER, (size_t)1 << 20);
+        if (!made) {
+                Release_Stream_Ring(VertexRing, true);
+                Release_Stream_Ring(IndexRing, true);
+                Release_Stream_Ring(UniformRing, true);
+                fprintf(stderr, "GlesDevice9: stream ring off (the persistent store could not be made)\n");
+                return false;
+        }
+        StreamRingEnabled = true;
+        fprintf(stderr, "GlesDevice9: stream ring on: persistent coherent stores vertex=3x8 MB index=3x2 MB "
+                "constants=3x1 MB (dynamic VB/IB, DrawPrimitiveUP and constant blocks write without map calls)\n");
+        return true;
+}
+
+void GlesDevice9::Advance_Stream_Ring(GlesStreamRing &ring)
+{
+        if (!ring.Valid()) {
+                return;
+        }
+        GlesApi &api = Gl.Api();
+        if (ring.Fences[ring.Segment] != NULL) {
+                api.DeleteSync(ring.Fences[ring.Segment]);
+        }
+        ring.Fences[ring.Segment] = api.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        ring.Segment = (ring.Segment + 1) % GlesStreamRing::SEGMENTS;
+        ring.Head = 0;
+        ++ring.Advances;
+        GLsync fence = ring.Fences[ring.Segment];
+        if (fence == NULL) {
+                return;
+        }
+        GLenum result = api.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (result == GL_TIMEOUT_EXPIRED) {
+                ++ring.Waits;
+                const double start = now_seconds();
+                // The GPU is still reading this part (a frame SEGMENTS-1 behind): wait for it, in
+                // bounded steps so a lost context cannot hang the game.
+                for (int i = 0; i < 20 && result == GL_TIMEOUT_EXPIRED; ++i) {
+                        result = api.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull);
+                }
+                ring.WaitMs += (now_seconds() - start) * 1000.0;
+        }
+        api.DeleteSync(fence);
+        ring.Fences[ring.Segment] = NULL;
+}
+
+bool GlesDevice9::Stream_Write(GlesStreamRing &ring, const void *source, size_t bytes, size_t align,
+        size_t &offset)
+{
+        if (!ring.Valid() || source == NULL || bytes == 0) {
+                return false;
+        }
+        if (bytes > ring.SegmentBytes) {
+                ++ring.TooLarge;
+                return false;
+        }
+        if (align == 0) align = 1;
+        size_t head = ((ring.Head + align - 1) / align) * align;
+        if (head + bytes > ring.SegmentBytes) {
+                Advance_Stream_Ring(ring);
+                head = 0;
+        }
+        offset = (size_t)ring.Segment * ring.SegmentBytes + head;
+        memcpy(ring.Mapped + offset, source, bytes);
+        ring.Head = head + bytes;
+        ring.Bytes += bytes;
+        ++ring.Writes;
+        return true;
+}
+
+bool GlesDevice9::Stream_Constants(GLuint slot, const void *data, GLsizeiptr glBytes,
+        std::vector<unsigned char> &uploaded, bool &valid, bool &referenced)
+{
+        const size_t bytes = (size_t)glBytes;
+        if (Make_Stream_Rings() && UniformRing.Valid()) {
+                const GLintptr streamAlign = ConstantRingAlignment > 0 ? ConstantRingAlignment : 256;
+                if (valid && ConstantRingFromStream[slot] && uploaded.size() == bytes
+                        && ConstantRingSize[slot] == glBytes
+                        && ConstantRingStreamAdvance[slot] == UniformRing.Advances
+                        && memcmp(&uploaded[0], data, bytes) == 0) {
+                        // Unchanged, and its bytes are still in the current segment.
+                        State.BindUniformRange(slot, UniformRing.Buffer, ConstantRingOffset[slot], glBytes);
+                        return true;
+                }
+                size_t streamOffset = 0;
+                if (Stream_Write(UniformRing, data, bytes, (size_t)streamAlign, streamOffset)) {
+                        ConstantRingFromStream[slot] = true;
+                        ConstantRingStreamAdvance[slot] = UniformRing.Advances;
+                        ConstantRingOffset[slot] = (GLintptr)streamOffset;
+                        ConstantRingSize[slot] = glBytes;
+                        State.BindUniformRange(slot, UniformRing.Buffer, (GLintptr)streamOffset, glBytes);
+                        uploaded.assign((const unsigned char *)data, (const unsigned char *)data + bytes);
+                        valid = true;
+                        referenced = false;
+                        ++FrameWork.UniformUploads;
+                        FrameWork.UniformBytes += (unsigned)bytes;
+                        return true;
+                }
+        }
+        return false;
+}
+
 bool GlesDevice9::Upload_Constants_Ring(GLuint buffer, GLuint slot, const void *data, GLsizeiptr glBytes,
         std::vector<unsigned char> &uploaded, bool &valid, bool &referenced, std::string &refusal)
 {
         const size_t bytes = (size_t)glBytes;
+        if (Stream_Constants(slot, data, glBytes, uploaded, valid, referenced)) {
+                return true;
+        }
+        if (ConstantRingFromStream[slot]) {
+                // The last block went to the stream ring; this store's ring state is not it.
+                ConstantRingFromStream[slot] = false;
+                valid = false;
+        }
         if (valid && uploaded.size() == bytes && ConstantRingSize[slot] == glBytes
                 && memcmp(&uploaded[0], data, bytes) == 0) {
                 // Unchanged since the last draw: the range it was written to is still intact (a ring
@@ -1153,6 +1381,13 @@ bool GlesDevice9::Upload_Constants(GLuint buffer, GLuint slot, const void *data,
         ++FrameWork.UniformUploads;
         FrameWork.UniformBytes += (unsigned)bytes;
         return true;
+}
+
+GLuint GlesDevice9::Resolve_Vertex_Buffer(PosixVertexBuffer9 *buffer)
+{
+        const GLenum usage = (buffer->usage() & D3DUSAGE_DYNAMIC) != 0 ? GL_STREAM_DRAW : GL_STATIC_DRAW;
+        return Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER,
+                Gles_Owner(dynamic_cast<const void *>(buffer), buffer->lifetime()), usage);
 }
 
 bool GlesDevice9::Scan_Indexed_Draw(PosixIndexBuffer9 *indices, unsigned indexSize, unsigned indexCount,
@@ -1295,6 +1530,13 @@ bool GlesDevice9::Ensure_Context(std::string &refusal)
                 Apply_Context_Capabilities();
         }
         SamplerProgram = 0;
+        // The old context's stores and fences are gone with it; the rings are made again on the
+        // next draw.
+        Release_Stream_Ring(VertexRing, false);
+        Release_Stream_Ring(IndexRing, false);
+        Release_Stream_Ring(UniformRing, false);
+        StreamRingTried = StreamRingEnabled = false;
+        ConstantRingFromStream[0] = ConstantRingFromStream[1] = false;
         VertexReferenced = PixelReferenced = false;
         UpReferenced = false;
         UpVertexBuffer = 0;
@@ -2939,6 +3181,16 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                 }
         }
 
+        const double vertexStart = now_seconds();
+        // The persistent stream ring (see GlesStreamRing).  Flat-shaded draws rewrite their
+        // index order and keep the older paths.
+        const bool ringOn = !flatShading && Make_Stream_Rings();
+        bool vertexFromRing = false;
+        bool vertexDeferred = false;
+        unsigned ringMinVertex = 0;
+        unsigned drawStartVertex = call.StartVertex;
+        bool indexFromRing = false;
+        size_t ringIndexOffset = 0;
         GLuint vertexBuffer = 0;
         PosixVertexBuffer9 *vertexStream = NULL;
         unsigned baseOffset = 0;
@@ -2973,6 +3225,14 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                         Refuse("the streaming vertex upload: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
+                size_t ringOffset = 0;
+                if (ringOn && Stream_Write(VertexRing, call.UserVertices, bytes, 16, ringOffset)) {
+                        vertexFromRing = true;
+                        vertexBuffer = VertexRing.Buffer;
+                        baseOffset = (unsigned)ringOffset;
+                        FrameWork.BufferUploads += 1;
+                        FrameWork.BufferBytes += (unsigned)bytes;
+                } else {
                 if (UpVertexBuffer == 0) {
                         GlesResources::Drain_Gpu_Errors(api, "streaming vertex buffer creation");
                         api.GenBuffers(1, &UpVertexBuffer);
@@ -3013,6 +3273,7 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                 FrameWork.BufferUploads += 1;
                 FrameWork.BufferBytes += (unsigned)bytes;
                 vertexBuffer = UpVertexBuffer;
+                }
         } else {
                 PosixVertexBuffer9 *buffer = static_cast<PosixVertexBuffer9 *>(Streams[0]);
                 if (buffer == NULL) {
@@ -3029,21 +3290,30 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                                 return D3DERR_NOTAVAILABLE;
                         }
                 }
-                const GLenum usage = (buffer->usage() & D3DUSAGE_DYNAMIC) != 0
-                        ? GL_STREAM_DRAW : GL_STATIC_DRAW;
-                vertexBuffer = Resources->Buffer(buffer->storage(), GL_ARRAY_BUFFER,
-                                                Gles_Owner(dynamic_cast<const void *>(buffer), buffer->lifetime()), usage);
-                if (vertexBuffer == 0) {
-                        Refuse("the vertex buffer upload was refused");
-                        return D3DERR_NOTAVAILABLE;
+                const bool dynamicVertices = (buffer->usage() & D3DUSAGE_DYNAMIC) != 0;
+                size_t ringOffset = 0;
+                if (ringOn && dynamicVertices && !call.Indexed && range.End > range.Begin
+                        && Stream_Write(VertexRing, buffer->storage().bytes() + range.Begin,
+                                range.End - range.Begin, 16, ringOffset)) {
+                        // Only the vertices this draw reads, copied as they are now: ring vertex 0 is
+                        // the draw's first vertex.
+                        vertexFromRing = true;
+                        vertexBuffer = VertexRing.Buffer;
+                        baseOffset = (unsigned)ringOffset;
+                        drawStartVertex = 0;
+                } else if (ringOn && dynamicVertices && call.Indexed && api.DrawElementsBaseVertex != NULL) {
+                        // The vertices an indexed draw reads are known after the index scan.
+                        vertexDeferred = true;
+                } else {
+                        vertexBuffer = Resolve_Vertex_Buffer(buffer);
+                        if (vertexBuffer == 0) {
+                                Refuse("the vertex buffer upload was refused");
+                                return D3DERR_NOTAVAILABLE;
+                        }
                 }
         }
-        for (unsigned i = 0; i < layout.Count; ++i) {
-                const GlesShaders::Attribute &attribute = layout.Attributes[i];
-                State.EnableVertexAttribute(attribute.Location, true);
-                State.VertexAttribPointer(attribute.Location, attribute.Components, attribute.Type,
-                        attribute.Normalised != 0, (GLsizei)stride, baseOffset + attribute.Offset, vertexBuffer);
-        }
+        FrameVertexMs += (now_seconds() - vertexStart) * 1000.0;
+        const double indexStart = now_seconds();
 
         std::vector<unsigned> flatSource;
         std::vector<unsigned> flatOrder;
@@ -3114,6 +3384,30 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                         refuse_indexed(refusal.c_str());
                         return D3DERR_NOTAVAILABLE;
                 }
+                if (vertexDeferred) {
+                        const double deferredStart = now_seconds();
+                        size_t ringOffset = 0;
+                        if (!baseVertexFallback && vertexRange.End > vertexRange.Begin
+                                && Stream_Write(VertexRing, vertexStream->storage().bytes() + vertexRange.Begin,
+                                        vertexRange.End - vertexRange.Begin, 16, ringOffset)) {
+                                // Ring vertex 0 is stream vertex indexedMinVertex; the draw's base
+                                // vertex is shifted by that much.
+                                vertexFromRing = true;
+                                vertexBuffer = VertexRing.Buffer;
+                                baseOffset = (unsigned)ringOffset;
+                                ringMinVertex = indexedMinVertex;
+                        } else {
+                                vertexBuffer = Resolve_Vertex_Buffer(vertexStream);
+                                if (vertexBuffer == 0) {
+                                        refuse_indexed("the vertex buffer upload was refused");
+                                        return D3DERR_NOTAVAILABLE;
+                                }
+                        }
+                        vertexDeferred = false;
+                        const double deferredMs = (now_seconds() - deferredStart) * 1000.0;
+                        FrameVertexMs += deferredMs;
+                        FrameIndexMs -= deferredMs;
+                }
 
                 if (flatShading) {
                         // Read the indices the draw asks for, then rewrite their primitive order.  The
@@ -3134,6 +3428,13 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                                 flatSource[k] = GlesIndexedDraw::Read_Index(bytes,
                                         indexRange.Begin + (size_t)k * indexSize, indexSize);
                         }
+                } else if (!baseVertexFallback && ringOn && (indices->usage() & D3DUSAGE_DYNAMIC) != 0
+                        && indexRange.End > indexRange.Begin
+                        && Stream_Write(IndexRing, indices->storage().bytes() + indexRange.Begin,
+                                indexRange.End - indexRange.Begin, 4, ringIndexOffset)) {
+                        // Only the indices this draw reads; the draw's offset becomes the ring's.
+                        indexFromRing = true;
+                        State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, IndexRing.Buffer);
                 } else if (!baseVertexFallback) {
                         const GLenum indexUsage = (indices->usage() & D3DUSAGE_DYNAMIC) != 0
                                 ? GL_STREAM_DRAW : GL_STATIC_DRAW;
@@ -3152,6 +3453,25 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                 }
         }
 
+        if (vertexDeferred) {
+                // Not resolved by the indexed block (it cannot happen for a non-indexed draw).
+                vertexBuffer = Resolve_Vertex_Buffer(vertexStream);
+                if (vertexBuffer == 0) {
+                        Refuse("the vertex buffer upload was refused");
+                        return D3DERR_NOTAVAILABLE;
+                }
+        }
+        FrameIndexMs += (now_seconds() - indexStart) * 1000.0;
+        if (vertexFromRing || indexFromRing) {
+                ++FrameRingDraws;
+        }
+        for (unsigned i = 0; i < layout.Count; ++i) {
+                const GlesShaders::Attribute &attribute = layout.Attributes[i];
+                State.EnableVertexAttribute(attribute.Location, true);
+                State.VertexAttribPointer(attribute.Location, attribute.Components, attribute.Type,
+                        attribute.Normalised != 0, (GLsizei)stride, baseOffset + attribute.Offset, vertexBuffer);
+        }
+        const double callStart = now_seconds();
         if (flatShading) {
                 if (!GlesPrimitiveOrder::Rewrite(call.Type, call.PrimitiveCount, call.StartVertex,
                                 call.Indexed ? (flatSource.empty() ? NULL : &flatSource[0]) : NULL, flatOrder, refusal)) {
@@ -3216,12 +3536,21 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                         const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
                         const GLenum type = indexSize == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
                         size_t offsetBytes = 0;
-                        if (!GlesResources::Size_Multiply(call.StartIndex, indexSize, offsetBytes, refusal)) {
+                        if (indexFromRing) {
+                                offsetBytes = ringIndexOffset;
+                        } else if (!GlesResources::Size_Multiply(call.StartIndex, indexSize, offsetBytes, refusal)) {
                                 refuse_indexed(("the index offset: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
                         const void *offset = (const void *)(uintptr_t)offsetBytes;
-                        if (call.BaseVertex != 0) {
+                        // Vertices copied to the ring start at the draw's lowest vertex, so the
+                        // base moves by that much (only with glDrawElementsBaseVertex present).
+                        const GLint ringBase = (GLint)((int64_t)call.BaseVertex - (int64_t)ringMinVertex);
+                        if (vertexFromRing && ringBase != 0 && api.DrawElementsBaseVertex != NULL) {
+                                api.DrawElementsBaseVertex(mode, drawCount, type, offset, ringBase);
+                        } else if (vertexFromRing && ringBase == 0) {
+                                api.DrawElements(mode, drawCount, type, offset);
+                        } else if (call.BaseVertex != 0) {
                                 if (api.DrawElementsBaseVertex == NULL) {
                                         Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
                                         return D3DERR_NOTAVAILABLE;
@@ -3233,12 +3562,13 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                 }
         } else {
                 GLsizei startVertex = 0;
-                if (!GlesResources::Size_To_GLsizei(call.StartVertex, startVertex, refusal)) {
+                if (!GlesResources::Size_To_GLsizei(drawStartVertex, startVertex, refusal)) {
                         Refuse("the start vertex: " + refusal);
                         return D3DERR_NOTAVAILABLE;
                 }
                 api.DrawArrays(primitiveMode, (GLint)startVertex, drawCount);
         }
+        FrameCallMs += (now_seconds() - callStart) * 1000.0;
         if (!Check_Gpu_Error(flatShading ? "draw-flat" : (call.Indexed ? "draw-indexed" : "draw-arrays"),
                         &gpuRefusal)) {
                 Refuse("the GL submission: " + gpuRefusal);
@@ -3815,6 +4145,12 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         // After the present blit: the frame's counters include it.
         Check_Gpu_Error("present");
         Collect_Counters();
+        if (StreamRingEnabled) {
+                // One fence per frame: the part this frame wrote is reused SEGMENTS-1 frames later.
+                if (VertexRing.Head != 0) Advance_Stream_Ring(VertexRing);
+                if (IndexRing.Head != 0) Advance_Stream_Ring(IndexRing);
+                if (UniformRing.Head != 0) Advance_Stream_Ring(UniformRing);
+        }
         ++PresentCount;
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
