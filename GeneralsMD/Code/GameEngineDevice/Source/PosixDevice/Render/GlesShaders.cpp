@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <vector>
 
 //-------------------------------------------------------------------------------------------------
 // The program cache.
@@ -89,8 +91,137 @@ GlesShaders::GlesShaders(GlesApi &api) :
         GenerateMs(0.0),
         TranslateMs(0.0),
         CompileMs(0.0),
-        LinkMs(0.0)
+        LinkMs(0.0),
+        BinaryCache(-1),
+        BinaryHits(0),
+        BinaryWrites(0)
 {
+}
+
+bool GlesShaders::Binary_Cache_Ready()
+{
+        if (BinaryCache >= 0) {
+                return BinaryCache == 1;
+        }
+        BinaryCache = 0;
+        const char *off = getenv("ZH_GLES_PROGRAM_CACHE");
+        if (off != NULL && off[0] == '0') {
+                return false;
+        }
+        if (Api.GetProgramBinary == NULL || Api.ProgramBinary == NULL || Api.ProgramParameteri == NULL
+                        || Api.GetString == NULL || Api.GetIntegerv == NULL) {
+                return false;
+        }
+        GLint formats = 0;
+        Api.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+        if (formats <= 0) {
+                fprintf(stderr, "GlesShaders: program-binary cache off (the driver offers no binary format)\n");
+                return false;
+        }
+        const char *root = getenv("ZH_USER_DATA_DIR");
+        if (root == NULL || root[0] == '\0') {
+                return false;
+        }
+        BinaryDirectory = std::string(root) + "/gles-program-cache";
+        mkdir(BinaryDirectory.c_str(), 0700);
+        struct stat info;
+        if (stat(BinaryDirectory.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+                return false;
+        }
+        const GLubyte *renderer = Api.GetString(GL_RENDERER);
+        const GLubyte *version = Api.GetString(GL_VERSION);
+        BinaryDriver = std::string(renderer != NULL ? (const char *)renderer : "?") + "|"
+                + (version != NULL ? (const char *)version : "?");
+        BinaryCache = 1;
+        fprintf(stderr, "GlesShaders: program-binary cache on dir=%s formats=%d\n",
+                BinaryDirectory.c_str(), (int)formats);
+        return true;
+}
+
+std::string GlesShaders::Binary_Path(const std::string &vertex_text, const std::string &pixel_text)
+{
+        // Two independent FNV-1a 64 hashes: a 128-bit name makes a collision between two programs
+        // of one install a non-event, and a wrong binary is still caught by the stored texts below.
+        Uint64 a = 1469598103934665603ULL, b = 1099511628211ULL ^ 0x9E3779B97F4A7C15ULL;
+        const std::string *parts[3] = { &BinaryDriver, &vertex_text, &pixel_text };
+        for (int p = 0; p < 3; ++p) {
+                const std::string &text = *parts[p];
+                for (size_t i = 0; i < text.size(); ++i) {
+                        a = (a ^ (unsigned char)text[i]) * 1099511628211ULL;
+                        b = (b ^ (unsigned char)text[i]) * 0x100000001B3ULL + 0x2545F4914F6CDD1DULL;
+                }
+                a = (a ^ 0xFFu) * 1099511628211ULL;
+                b = (b ^ 0xFFu) * 0x100000001B3ULL;
+        }
+        char name[64];
+        snprintf(name, sizeof(name), "/%016llx%016llx.bin", (unsigned long long)a, (unsigned long long)b);
+        return BinaryDirectory + name;
+}
+
+namespace {
+const unsigned kBinaryMagic = 0x31424C47u;      // "GLB1"
+}
+
+bool GlesShaders::Load_Binary(GLuint program, const std::string &path)
+{
+        FILE *file = fopen(path.c_str(), "rb");
+        if (file == NULL) {
+                return false;
+        }
+        unsigned header[3] = { 0, 0, 0 };       // magic, format, length
+        bool ok = fread(header, sizeof(header), 1, file) == 1 && header[0] == kBinaryMagic
+                && header[2] > 0 && header[2] < (64u << 20);
+        std::vector<unsigned char> data;
+        if (ok) {
+                data.resize(header[2]);
+                ok = fread(&data[0], 1, data.size(), file) == data.size();
+        }
+        fclose(file);
+        if (!ok) {
+                remove(path.c_str());
+                return false;
+        }
+        Api.ProgramBinary(program, (GLenum)header[1], &data[0], (GLsizei)data.size());
+        GLint status = 0;
+        Api.GetProgramiv(program, GL_LINK_STATUS, &status);
+        if (!status) {
+                // A driver update that kept its version string, or a truncated write: rebuild and
+                // overwrite.
+                remove(path.c_str());
+                return false;
+        }
+        return true;
+}
+
+void GlesShaders::Save_Binary(GLuint program, const std::string &path)
+{
+        GLint length = 0;
+        Api.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &length);
+        if (length <= 0 || length >= (64 << 20)) {
+                return;
+        }
+        std::vector<unsigned char> data((size_t)length);
+        GLsizei written = 0;
+        GLenum format = 0;
+        Api.GetProgramBinary(program, length, &written, &format, &data[0]);
+        if (written <= 0) {
+                return;
+        }
+        // Written beside and renamed, so a process killed mid-write never leaves a half file under
+        // the real name.
+        const std::string temporary = path + ".tmp";
+        FILE *file = fopen(temporary.c_str(), "wb");
+        if (file == NULL) {
+                return;
+        }
+        const unsigned header[3] = { kBinaryMagic, (unsigned)format, (unsigned)written };
+        const bool ok = fwrite(header, sizeof(header), 1, file) == 1
+                && fwrite(&data[0], 1, (size_t)written, file) == (size_t)written;
+        if (fclose(file) != 0 || !ok || rename(temporary.c_str(), path.c_str()) != 0) {
+                remove(temporary.c_str());
+                return;
+        }
+        ++BinaryWrites;
 }
 
 GlesShaders::~GlesShaders()
@@ -310,15 +441,29 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                 program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
                 program.RefusalStage = GLES_SHADER_STAGE_BOTH;
         }
+        const bool binaryCache = ok && Binary_Cache_Ready();
+        const std::string binaryPath = binaryCache ? Binary_Path(vertex_text, pixel_text) : std::string();
+        bool fromBinary = false;
         const Uint64 compileStart = SDL_GetTicksNS();
-        if (ok) {
+        if (binaryCache) {
+                fromBinary = Load_Binary(linked, binaryPath);
+                if (fromBinary) {
+                        ++BinaryHits;
+                } else {
+                        // A refused binary leaves the object in an unspecified link state; start clean.
+                        Api.DeleteProgram(linked);
+                        linked = Api.CreateProgram();
+                        ok = linked != 0;
+                }
+        }
+        if (ok && !fromBinary) {
                 program.RefusalStage = GLES_SHADER_STAGE_VERTEX;
                 if (!Compile_Stage(linked, GL_VERTEX_SHADER, vertex_text, log)) {
                         program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
                         ok = false;
                 }
         }
-        if (ok) {
+        if (ok && !fromBinary) {
                 program.RefusalStage = GLES_SHADER_STAGE_PIXEL;
                 if (!Compile_Stage(linked, GL_FRAGMENT_SHADER, pixel_text, log)) {
                         program.RefusalPhase = GLES_PROGRAM_REFUSAL_COMPILE;
@@ -328,7 +473,10 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         BuildCompileMs = (double)(SDL_GetTicksNS() - compileStart) / 1.0e6;
         CompileMs += BuildCompileMs;
         const Uint64 linkStart = SDL_GetTicksNS();
-        if (ok) {
+        if (ok && !fromBinary) {
+                if (binaryCache) {
+                        Api.ProgramParameteri(linked, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+                }
                 Api.LinkProgram(linked);
                 GLint status = 0;
                 Api.GetProgramiv(linked, GL_LINK_STATUS, &status);
@@ -362,6 +510,9 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
                 return program;
         }
         program.Program = linked;
+        if (binaryCache && !fromBinary) {
+                Save_Binary(linked, binaryPath);
+        }
         Introspect(program, engine_vertex, engine_pixel);
         const double linkMs = (double)(SDL_GetTicksNS() - linkStart) / 1.0e6;
         LinkMs += linkMs;
@@ -395,11 +546,12 @@ GlesProgram &GlesShaders::Make(const std::string &key, const std::string &vertex
         // uniform block.  Compile and link failures already carry the driver's info log above.
         fprintf(stderr, "GlesShaders: program %s linked id=%u engine=%s|%s "
                 "generate=%.3f translate=%.3f compile=%.3f link=%.3f "
-                "vertex_block=%d(%u) pixel_block=%d(%u) attributes=%u\n",
+                "vertex_block=%d(%u) pixel_block=%d(%u) attributes=%u binary=%s\n",
                 key.c_str(), (unsigned)program.Program, program.EngineVertexName.c_str(),
                 program.EnginePixelName.c_str(), program.GenerateMs, program.TranslateMs,
                 program.CompileMs, program.LinkMs, program.VertexBlock, program.VertexBlockBytes,
-                program.PixelBlock, program.PixelBlockBytes, program.ActiveAttributes);
+                program.PixelBlock, program.PixelBlockBytes, program.ActiveAttributes,
+                fromBinary ? "cache" : (binaryCache ? "stored" : "off"));
         if (Reporter != NULL) {
                 // Named once per build, which is rare: one variant that costs 40 ms is the thing a
                 // frame average hides.

@@ -123,7 +123,11 @@
         X(BufferStorageEXT, "glBufferStorageEXT") \
         X(FenceSync, "glFenceSync") \
         X(ClientWaitSync, "glClientWaitSync") \
-        X(DeleteSync, "glDeleteSync")
+        X(DeleteSync, "glDeleteSync") \
+        X(InvalidateFramebuffer, "glInvalidateFramebuffer") \
+        X(GetProgramBinary, "glGetProgramBinary") \
+        X(ProgramBinary, "glProgramBinary") \
+        X(ProgramParameteri, "glProgramParameteri")
 
 struct GlesApiRequirement
 {

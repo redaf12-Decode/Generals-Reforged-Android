@@ -181,6 +181,8 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         SessionIndexMs(0.0),
         SessionCallMs(0.0),
         FrameRingDraws(0),
+        FlatElidedDraws(0),
+        InvalidateDefaultDepth(getenv("ZH_GLES_INVALIDATE") == NULL || getenv("ZH_GLES_INVALIDATE")[0] != '0'),
         FrameReady(false),
         FrameWidth(parameters.BackBufferWidth),
         FrameHeight(parameters.BackBufferHeight),
@@ -911,14 +913,14 @@ void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_e
                         const GlesFrameStats &work = FrameWork;
                         Gles_Log("[GLES-SLOW-FRAME] frame=%u wall=%.1f logic=%.1f render=%.1f swap=%.1f "
                                 "gles_draw=%.1f (program=%.1f state_constants=%.1f textures=%.1f vertex=%.1f "
-                                "index=%.1f call=%.1f other=%.1f) ring_draws=%u "
+                                "index=%.1f call=%.1f other=%.1f) ring_draws=%u flat_elided=%u "
                                 "engine_render=%.1f draws=%u worst_draw=%.2fms type=0x%x prims=%u verts=%u "
                                 "tex_uploads=%u tex_bytes=%u buf_uploads=%u buf_bytes=%u uniform_uploads=%u "
                                 "shader_builds=%u shader_ms=%.1f target_switches=%u\n",
                                 PresentCount, wall, logic, cpu_ms, swap_ms, FrameDrawMs, FrameProgramMs,
                                 FrameConstantMs, FrameTextureMs, FrameVertexMs, FrameIndexMs, FrameCallMs,
                                 FrameDrawMs - FrameProgramMs - FrameConstantMs - FrameTextureMs
-                                        - FrameVertexMs - FrameIndexMs - FrameCallMs, FrameRingDraws,
+                                        - FrameVertexMs - FrameIndexMs - FrameCallMs, FrameRingDraws, FlatElidedDraws,
                                 cpu_ms - FrameDrawMs, FrameDraws, FrameWorstDrawMs, FrameWorstDrawFvf,
                                 FrameWorstDrawPrims, FrameWorstDrawVerts, textureUploads, work.TextureBytes,
                                 work.BufferUploads, work.BufferBytes, work.UniformUploads, work.ShaderCompiles,
@@ -940,6 +942,7 @@ void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_e
         FrameWorstDrawFvf = FrameWorstDrawPrims = FrameWorstDrawVerts = FrameDraws = 0;
         FrameVertexMs = FrameIndexMs = FrameCallMs = 0.0;
         FrameRingDraws = 0;
+        FlatElidedDraws = 0;
 }
 
 void GlesDevice9::Collect_Counters()
@@ -1457,10 +1460,29 @@ bool GlesDevice9::Scan_Indexed_Draw(PosixIndexBuffer9 *indices, unsigned indexSi
         return true;
 }
 
+bool GlesDevice9::Flat_Shading_Unobservable() const
+{
+        // Nothing the colour varyings feed reaches the target: every channel is masked and no alpha
+        // test can discard on the interpolated alpha.  Depth and stencil do not depend on shading.
+        const RenderUInt32 colourWrite = RenderStates[D3DRS_COLORWRITEENABLE] & 0xFu;
+        if (colourWrite == 0 && RenderStates[D3DRS_ALPHATESTENABLE] == 0) {
+                return true;
+        }
+        // Or the varyings are the same at every vertex: no per-vertex diffuse or specular, and no
+        // lighting to make one, so D3D9's constant default colours are what both modes interpolate.
+        if ((FVF & (D3DFVF_DIFFUSE | D3DFVF_SPECULAR)) == 0 && RenderStates[D3DRS_LIGHTING] == 0) {
+                return true;
+        }
+        return false;
+}
+
 bool GlesDevice9::Upload_Index_List(GLuint &buffer, const std::vector<unsigned> &indices, const char *operation,
-        GLsizei &count, std::string &refusal)
+        GLsizei &count, std::string &refusal, size_t *ringOffset)
 {
         count = 0;
+        if (ringOffset != NULL) {
+                *ringOffset = 0;
+        }
         if (indices.empty()) {
                 refusal = "an empty transient index list";
                 return false;
@@ -1472,6 +1494,18 @@ bool GlesDevice9::Upload_Index_List(GLuint &buffer, const std::vector<unsigned> 
                 || !GlesResources::Size_To_GLsizeiptr(bytes, uploadBytes, refusal)
                 || !GlesResources::Size_To_GLsizei(indices.size(), uploadCount, refusal)) {
                 return false;
+        }
+        // A rewritten list is read by exactly one draw: the stream ring takes it with a memcpy, where
+        // a glBufferData per draw is a fresh driver store (and, on Adreno, a copy) every time.
+        size_t streamed = 0;
+        if (ringOffset != NULL && Make_Stream_Rings()
+                && Stream_Write(IndexRing, &indices[0], bytes, 4, streamed)) {
+                State.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, IndexRing.Buffer);
+                *ringOffset = streamed;
+                count = uploadCount;
+                ++FrameWork.BufferUploads;
+                FrameWork.BufferBytes += (unsigned)bytes;
+                return true;
         }
         GlesApi &api = Gl.Api();
         if (buffer == 0) {
@@ -3039,6 +3073,20 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                 Refuse("the vertex pipeline: " + refusal);
                 return D3DERR_NOTAVAILABLE;
         }
+        // D3DSHADE_FLAT only changes the colour varyings (GlesProgramText marks vDiffuse/vSpecular
+        // flat), and honouring it costs a CPU index rewrite plus a fresh index store per draw and
+        // keeps the draw off the stream ring.  The volumetric shadow passes set FLAT for every
+        // shadow-volume draw (W3DVolumetricShadow: D3DFVF_XYZ, lighting off, colour writes 0), which
+        // in a late match is hundreds of draws a frame.  When the shading mode provably cannot change
+        // a written pixel, the draw is Gouraud: same depth, same stencil, same colour.
+        bool flatElided = false;
+        if (vertexEngine == ENGINE_SHADER_NONE && RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT
+                && Flat_Shading_Unobservable()) {
+                vertex.FlatShading = false;
+                combiner.FlatShading = false;
+                flatElided = true;
+                ++FlatElidedDraws;
+        }
         if (vertexEngine == ENGINE_SHADER_NONE) {
                 combiner.ShadowReceiving = false;
         } else {
@@ -3117,7 +3165,7 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
         // D3D9 flat shading provokes the first vertex; GLES provokes the last.  Rewrite the
         // primitive order below for a flat draw, and tell Apply_State that triangles are reversed so
         // the cull faces stay the ones D3D9 would have kept.  Lines and points need no cull flip.
-        const bool flatShading = vertexEngine == ENGINE_SHADER_NONE
+        const bool flatShading = vertexEngine == ENGINE_SHADER_NONE && !flatElided
                 && RenderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
         ReversedPrimitiveOrder = flatShading && GlesPrimitiveOrder::Draw_Mode(call.Type) == 2;
 
@@ -3491,25 +3539,30 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                                 refuse_indexed(("the flat-shaded BaseVertex fallback: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
+                        size_t listOffset = 0;
                         if (!Upload_Index_List(RewrittenIndexBuffer, fallback, "base-vertex flat index upload",
-                                        flatCount, refusal)) {
+                                        flatCount, refusal, &listOffset)) {
                                 refuse_indexed(("the flat-shaded BaseVertex index upload: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
-                        api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, NULL);
+                        api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, (const void *)(uintptr_t)listOffset);
                 } else {
-                        if (!Upload_Index_List(FlatIndexBuffer, flatOrder, "flat index upload", flatCount, refusal)) {
+                        size_t listOffset = 0;
+                        if (!Upload_Index_List(FlatIndexBuffer, flatOrder, "flat index upload", flatCount, refusal,
+                                        &listOffset)) {
                                 refuse_indexed(("the flat-shaded index upload: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
+                        const void *listPointer = (const void *)(uintptr_t)listOffset;
                         if (call.BaseVertex != 0) {
                                 if (api.DrawElementsBaseVertex == NULL) {
                                         Refuse("an indexed draw with a base vertex on a driver without ES 3.2");
                                         return D3DERR_NOTAVAILABLE;
                                 }
-                                api.DrawElementsBaseVertex(drawMode, flatCount, GL_UNSIGNED_INT, NULL, call.BaseVertex);
+                                api.DrawElementsBaseVertex(drawMode, flatCount, GL_UNSIGNED_INT, listPointer,
+                                        call.BaseVertex);
                         } else {
-                                api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, NULL);
+                                api.DrawElements(drawMode, flatCount, GL_UNSIGNED_INT, listPointer);
                         }
                 }
         } else if (call.Indexed) {
@@ -3520,8 +3573,9 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                                 refuse_indexed("the BaseVertex fallback list has the wrong index count");
                                 return D3DERR_NOTAVAILABLE;
                         }
+                        size_t listOffset = 0;
                         if (!Upload_Index_List(RewrittenIndexBuffer, baseVertexOrder, "base-vertex index upload",
-                                        fallbackCount, refusal)) {
+                                        fallbackCount, refusal, &listOffset)) {
                                 refuse_indexed(("the BaseVertex index upload: " + refusal).c_str());
                                 return D3DERR_NOTAVAILABLE;
                         }
@@ -3530,7 +3584,7 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
                                 return D3DERR_NOTAVAILABLE;
                         }
                         // The base is already in the fallback indices; glDrawElements must not see it again.
-                        api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, NULL);
+                        api.DrawElements(mode, fallbackCount, GL_UNSIGNED_INT, (const void *)(uintptr_t)listOffset);
                 } else {
                         PosixIndexBuffer9 *indices = static_cast<PosixIndexBuffer9 *>(Indices);
                         const unsigned indexSize = indices->format() == D3DFMT_INDEX32 ? 4 : 2;
@@ -4150,6 +4204,16 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 if (VertexRing.Head != 0) Advance_Stream_Ring(VertexRing);
                 if (IndexRing.Head != 0) Advance_Stream_Ring(IndexRing);
                 if (UniformRing.Head != 0) Advance_Stream_Ring(UniformRing);
+        }
+        if (presentTarget != 0 && Gl.Api().InvalidateFramebuffer != NULL && InvalidateDefaultDepth) {
+                // The offscreen path composes the frame into the default framebuffer with one blit
+                // or one textured quad: nothing ever tests against, or writes, the window's depth
+                // and stencil.  Saying so lets a tiled GPU skip their tile resolve to memory - at
+                // 2640x1200 that is ~12 MB of bandwidth a frame Adreno otherwise spends for nothing.
+                // ZH_GLES_INVALIDATE=0 turns it off.
+                State.BindFramebuffer(0);
+                const GLenum dead[2] = { GL_DEPTH, GL_STENCIL };
+                Gl.Api().InvalidateFramebuffer(GL_FRAMEBUFFER, 2, dead);
         }
         ++PresentCount;
         FrameBackTarget = 0;

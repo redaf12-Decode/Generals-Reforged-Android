@@ -247,7 +247,9 @@ private:
                 unsigned &minVertex, unsigned &maxVertex, std::string &refusal);
         /// Uploads a transient index list (flat ordering or BaseVertex fallback) transactionally.
         bool Upload_Index_List(GLuint &buffer, const std::vector<unsigned> &indices, const char *operation,
-                GLsizei &count, std::string &refusal);
+                GLsizei &count, std::string &refusal,
+                size_t *ringOffset = NULL);
+        bool Flat_Shading_Unobservable() const;
         /// Ends the frame's counters at the swap, where a frame really ends.
         void Collect_Counters();
         /// The draw's texture units: phase A records each resolved stage, phase B binds them.
@@ -345,6 +347,8 @@ private:
         double FrameVertexMs, FrameIndexMs, FrameCallMs;
         double SessionVertexMs, SessionIndexMs, SessionCallMs;
         unsigned FrameRingDraws;
+        unsigned FlatElidedDraws;
+        bool InvalidateDefaultDepth;
         bool FrameReady;
         unsigned FrameWidth;
         unsigned FrameHeight;

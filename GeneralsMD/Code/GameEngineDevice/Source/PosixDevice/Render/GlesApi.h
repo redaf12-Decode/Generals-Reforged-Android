@@ -213,6 +213,11 @@ typedef unsigned long long GLuint64;
 #define GL_TIMEOUT_EXPIRED 0x911B
 #define GL_CONDITION_SATISFIED 0x911C
 #define GL_WAIT_FAILED 0x911D
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
+#define GL_DEPTH 0x1801
+#define GL_STENCIL 0x1802
 
 #define GL_FRAGMENT_SHADER 0x8B30
 #define GL_VERTEX_SHADER 0x8B31
@@ -364,6 +369,15 @@ struct GlesApi
         GLsync (*FenceSync)(GLenum, GLbitfield);
         GLenum (*ClientWaitSync)(GLsync, GLbitfield, GLuint64);
         void (*DeleteSync)(GLsync);
+        // ES 3.0 core, loaded as optional.  glInvalidateFramebuffer tells a tiled GPU (Adreno, Mali)
+        // that an attachment's contents are not needed after the pass, so the tile memory is not
+        // written back to RAM: the depth of the 2376x1080 scene and the default framebuffer's
+        // depth/stencil are dead once the frame is presented.  The program-binary entry points let
+        // the shader cache skip the driver's compile and link on every launch after the first.
+        void (*InvalidateFramebuffer)(GLenum, GLsizei, const GLenum *);
+        void (*GetProgramBinary)(GLuint, GLsizei, GLsizei *, GLenum *, void *);
+        void (*ProgramBinary)(GLuint, GLenum, const void *, GLsizei);
+        void (*ProgramParameteri)(GLuint, GLenum, GLint);
 
         // Vertex attributes
         void (*EnableVertexAttribArray)(GLuint);
