@@ -459,7 +459,7 @@
     <string name="online_play_connected">متصل · %1$d مللي ثانية</string>
     <string name="online_play_not_connected">غير متصل</string>
     <string name="online_play_profile">الملف الشخصي</string>
-    <string name="online_play_login">الحساب</string>
+    <string name="online_play_login">اسم الدخول</string>
     <string name="online_play_unusable">هذا السيرفر لا يستجيب. اختر سيرفرًا آخر أو حدّث القائمة.</string>
     <string name="online_play_start">بدء اللعبة أونلاين</string>
     <string name="online_play_continue">متابعة وتسجيل الدخول</string>

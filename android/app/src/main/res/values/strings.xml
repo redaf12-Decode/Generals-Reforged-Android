@@ -519,7 +519,7 @@
     <string name="online_play_connected">Connected · %1$d ms</string>
     <string name="online_play_not_connected">Not connected</string>
     <string name="online_play_profile">Profile</string>
-    <string name="online_play_login">Account</string>
+    <string name="online_play_login">Login</string>
     <string name="online_play_unusable">That server is not answering. Pick another one, or refresh the list.</string>
     <string name="online_play_start">Start game online</string>
     <string name="online_play_continue">Continue and sign in</string>
