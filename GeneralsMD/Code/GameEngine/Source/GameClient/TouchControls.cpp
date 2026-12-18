@@ -435,7 +435,9 @@ Bool controlsLive( void )
 	// the Tab screen over the match takes every finger until its CLOSE
 	if (Diplomacy_isShown())
 		return FALSE;
-	return TheTacticalView != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
+	if (TheTacticalView == NULL || TheTacticalView->isCameraInputLocked())
+		return FALSE;
+	return ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
 }
 
 //-------------------------------------------------------------------------------------------------

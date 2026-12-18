@@ -4122,6 +4122,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
 
 		case GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_LEFT:
+			if (TheTacticalView != NULL && TheTacticalView->isCameraInputLocked()) { disp = DESTROY_MESSAGE; break; }
 			DEBUG_ASSERTCRASH(!TheInGameUI->isCameraRotatingLeft(), ("Setting rotate camera left, but it's already set!"));
 			TheInGameUI->setCameraRotateLeft( true );
 			break;
@@ -4130,6 +4131,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			TheInGameUI->setCameraRotateLeft( false );
 			break;
 		case GameMessage::MSG_META_BEGIN_CAMERA_ROTATE_RIGHT:
+			if (TheTacticalView != NULL && TheTacticalView->isCameraInputLocked()) { disp = DESTROY_MESSAGE; break; }
 			DEBUG_ASSERTCRASH(!TheInGameUI->isCameraRotatingRight(), ("Setting rotate camera right, but it's already set!"));
 			TheInGameUI->setCameraRotateRight( true );
 			break;
@@ -4138,6 +4140,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			TheInGameUI->setCameraRotateRight( false );
 			break;
 		case GameMessage::MSG_META_BEGIN_CAMERA_ZOOM_IN:
+			if (TheTacticalView != NULL && TheTacticalView->isCameraInputLocked()) { disp = DESTROY_MESSAGE; break; }
 			DEBUG_ASSERTCRASH(!TheInGameUI->isCameraZoomingIn(), ("Setting zoom camera in, but it's already set!"));
 			TheInGameUI->setCameraZoomIn( true );
 			break;
@@ -4146,6 +4149,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			TheInGameUI->setCameraZoomIn( false );
 			break;
 		case GameMessage::MSG_META_BEGIN_CAMERA_ZOOM_OUT:
+			if (TheTacticalView != NULL && TheTacticalView->isCameraInputLocked()) { disp = DESTROY_MESSAGE; break; }
 			DEBUG_ASSERTCRASH(!TheInGameUI->isCameraZoomingOut(), ("Setting zoom camera out, but it's already set!"));
 			TheInGameUI->setCameraZoomOut( true );
 			break;
@@ -4154,6 +4158,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			TheInGameUI->setCameraZoomOut( false );
 			break;
 		case GameMessage::MSG_META_CAMERA_RESET:
+			if (TheTacticalView != NULL && TheTacticalView->isCameraInputLocked()) { disp = DESTROY_MESSAGE; break; }
 			// the same home view as a middle click: InGameUI::resetCamera eased the scripted pitch
 			// factor back but left the player's own tilt where Alt+drag or Alt+wheel put it.
 			TheTacticalView->setAngleAndPitchToDefault();

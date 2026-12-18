@@ -337,6 +337,8 @@ Bool cameraMotionBlocked()
 		return TRUE;
 	if (TheShell != NULL && TheShell->isShellActive())
 		return TRUE;    // the front end has its own camera behind the menus
+	if (TheTacticalView->isCameraInputLocked())
+		return TRUE;	// a script or a cinematic owns the camera
 	return cameraIsScriptOwned();
 }
 

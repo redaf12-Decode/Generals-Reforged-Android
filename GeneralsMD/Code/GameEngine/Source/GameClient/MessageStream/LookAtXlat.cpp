@@ -166,9 +166,16 @@ static Bool isAtScreenEdge( const ICoord2D& pos )
 static Mouse::MouseCursor prevCursor = Mouse::ARROW;
 
 //-----------------------------------------------------------------------------
+/// the player may not move the camera while a script or a cinematic owns it
+static Bool cameraInputLocked( void )
+{
+	return TheTacticalView != NULL && TheTacticalView->isCameraInputLocked();
+}
+
+//-----------------------------------------------------------------------------
 void LookAtTranslator::setScrolling(Int x)
 {
-	if (!TheInGameUI->getInputEnabled())
+	if (cameraInputLocked())
 		return;
 
 	prevCursor = TheMouse->getMouseCursor();
@@ -245,6 +252,11 @@ LookAtTranslator::LookAtTranslator() :
 void LookAtTranslator::scrollView( void )
 {
 	Coord2D offset = {0, 0};
+	if (cameraInputLocked())
+	{
+		TheInGameUI->setScrollAmount(offset);
+		return;
+	}
 
 	// If we've been forced to stop scrolling (script action?) then stop
 	if (m_isScrolling && !TheInGameUI->isScrolling())
@@ -434,6 +446,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 	GameMessageDisposition disp = KEEP_MESSAGE;
 
 	GameMessage::Type t = msg->getType();
+	const Bool cameraLocked = cameraInputLocked();
 	switch (t)
 	{
 		//-----------------------------------------------------------------------------
@@ -451,16 +464,16 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			switch (key)
 			{
 			case KEY_UP:
-				scrollDir[DIR_UP] = isPressed;
+				scrollDir[DIR_UP] = isPressed && !cameraLocked;
 				break;
 			case KEY_DOWN:
-				scrollDir[DIR_DOWN] = isPressed;
+				scrollDir[DIR_DOWN] = isPressed && !cameraLocked;
 				break;
 			case KEY_LEFT:
-				scrollDir[DIR_LEFT] = isPressed;
+				scrollDir[DIR_LEFT] = isPressed && !cameraLocked;
 				break;
 			case KEY_RIGHT:
-				scrollDir[DIR_RIGHT] = isPressed;
+				scrollDir[DIR_RIGHT] = isPressed && !cameraLocked;
 				break;
 			}
 
@@ -494,6 +507,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN:
 		case GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK:
 		{
+			if (cameraLocked)
+			{
+				m_rightPanArmed = false;
+				break;
+			}
 			m_lastMouseMoveFrame = TheGameLogic->getFrame();
 			m_anchor = msg->getArgument( 0 )->pixel;
 
@@ -539,6 +557,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN:
 		{
+			if (cameraLocked)
+			{
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			m_lastMouseMoveFrame = TheGameLogic->getFrame();
 
 			m_anchor = msg->getArgument( 0 )->pixel;
@@ -564,6 +587,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP:
 		{
+			if (cameraLocked)
+			{
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			m_lastMouseMoveFrame = TheGameLogic->getFrame();
 
 			const UnsignedInt CLICK_DURATION = ConvertRetailFramesWall( 5U );
@@ -595,11 +623,13 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 			m_currentPos = msg->getArgument( 0 )->pixel;
 
-			if (TheInGameUI->getInputEnabled() == FALSE) {
+			if (cameraLocked) {
 				// We don't care how we're scrolling, just stop.
 				if (m_isScrolling)
 					stopScrolling();
 				m_rightPanArmed = false;
+				m_isRotating = false;
+				m_isPitching = false;
 				break;
 			}
 
@@ -699,6 +729,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_RAW_MOUSE_WHEEL:
 		{
+			if (cameraLocked)
+			{
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			m_lastMouseMoveFrame = TheGameLogic->getFrame();
 
 			// Notches, and a touchpad sends fractions of one.
@@ -755,7 +790,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		case GameMessage::MSG_RAW_MOUSE_SIDE_BUTTON:
 		{
 			// nor in the menus or a cinematic, where WindowXlat eats the wheel before it gets here
-			if (TheGlobalData->isClassicMouse() || TheShell->isShellActive() || !TheInGameUI->getInputEnabled())
+			if (cameraLocked || TheGlobalData->isClassicMouse() || TheShell->isShellActive() || !TheInGameUI->getInputEnabled())
 				break;
 			const Real steps = (Real)msg->getArgument( 1 )->integer;
 			TheTacticalView->setPitch( LookAt_clampPlayerPitch( TheTacticalView->getPitch() + steps * TILT_PER_SIDE_BUTTON ) );
@@ -776,6 +811,13 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_FRAME_TICK:
 		{
+			if (cameraLocked)
+			{
+				for (Int dir = 0; dir < 4; ++dir)
+					scrollDir[dir] = FALSE;
+				if (m_isScrolling)
+					stopScrolling();
+			}
 			scrollView();
 
 			// A playing player's camera goes to the other machines too, so an observer can watch his
@@ -907,6 +949,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		case GameMessage::MSG_META_VIEW_VIEW7:
 		case GameMessage::MSG_META_VIEW_VIEW8:
 		{
+			if (cameraLocked)
+			{
+				disp = DESTROY_MESSAGE;
+				break;
+			}
 			Int slot = t - GameMessage::MSG_META_VIEW_VIEW1 + 1;
 			if ( slot > 0 && slot <= MAX_VIEW_LOCS )
 			{

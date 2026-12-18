@@ -992,7 +992,16 @@ static Int touchScrollBy( GameWindowManager *manager, Int scroll, GameWindow *li
 	if( pixels == 0 )
 		return 0;
 	if( scroll == TOUCH_SCROLL_LIST )
+	{
+		// a list that scrolls itself (the map picker's grid) wants the finger's pixels, not its hidden rows
+		if( list != NULL && BitTest( list->winGetStatus(), WIN_STATUS_TOUCH_SCROLL ) )
+		{
+			Int moved = 0;
+			manager->winSendInputMsg( list, GWM_TOUCH_SCROLL, (WindowMsgData)pixels, (WindowMsgData)&moved );
+			return moved;
+		}
 		return GadgetListBoxScrollPixels( list, pixels );
+	}
 	if( scroll != TOUCH_SCROLL_WHEEL )
 		return 0;
 	const Real notch = (Real)max( 1, TouchUI_listRow() );

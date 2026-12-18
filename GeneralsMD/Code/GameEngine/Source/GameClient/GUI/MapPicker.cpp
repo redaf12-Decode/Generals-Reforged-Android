@@ -1065,9 +1065,13 @@ static void drawAddOwn( const PickerCell &c )
 }
 
 /// the list's track at the grid's right: the window's share of the rows lit
+/// the track's left edge: the phone has the 18 board pixels between the grid and its edge for a finger
+static Int grooveLeft( void ) { return LobbyRoomTouch() ? PICK_GRID_RIGHT : PICK_GROOVE_LEFT; }
+static Int grooveHitLeft( void ) { return LobbyRoomTouch() ? PICK_GRID_RIGHT : PICK_GROOVE_LEFT - 6; }
+
 static void drawGroove( const PickerGrid &g, Int top, Int rows, Int allRows )
 {
-	const IRegion2D groove = board( PICK_GROOVE_LEFT, top, PICK_RIGHT, pickBottom() );
+	const IRegion2D groove = board( grooveLeft(), top, PICK_RIGHT, pickBottom() );
 	fillBox( groove, GameMakeColor( 0, 0, 0, 140 ) );
 	frameBox( groove, UIStyle::withAlpha( UIStyle::FRAME, 180 ) );
 	if( allRows <= rows )
@@ -1075,7 +1079,7 @@ static void drawGroove( const PickerGrid &g, Int top, Int rows, Int allRows )
 	const Int span = pickBottom() - top;
 	const Int t0 = top + span * g.first / allRows;
 	const Int t1 = top + span * min( allRows, g.first + rows ) / allRows;
-	const IRegion2D thumb = board( PICK_GROOVE_LEFT + 1, t0, PICK_RIGHT - 1, t1 );
+	const IRegion2D thumb = board( grooveLeft() + 1, t0, PICK_RIGHT - 1, t1 );
 	UIStyle::litLine( thumb.lo.x, thumb.lo.y, boxW( thumb ), boxH( thumb ), UIStyle::EDGE );
 }
 
@@ -1588,13 +1592,13 @@ static WindowMsgHandledType gridInput( GameWindow *window, UnsignedInt msg, Wind
 		{
 			g->pressed = TRUE;
 			// the groove: a press on the thumb takes it, one beside it moves a window's worth
-			const IRegion2D groove = board( PICK_GROOVE_LEFT - 6, top, PICK_RIGHT, pickBottom() );
+			const IRegion2D groove = board( grooveHitLeft(), top, PICK_RIGHT, pickBottom() );
 			if( allRows > shape.rows && inside( groove, x, y ) )
 			{
 				const Int span = pickBottom() - top;
 				const Int t0 = top + span * g->first / allRows;
 				const Int t1 = top + span * min( allRows, g->first + shape.rows ) / allRows;
-				const IRegion2D thumb = board( PICK_GROOVE_LEFT - 6, t0, PICK_RIGHT, t1 );
+				const IRegion2D thumb = board( grooveHitLeft(), t0, PICK_RIGHT, t1 );
 				if( inside( thumb, x, y ) )
 					g->grab = y - thumb.lo.y;
 				else
@@ -1606,7 +1610,7 @@ static WindowMsgHandledType gridInput( GameWindow *window, UnsignedInt msg, Wind
 		case GWM_LEFT_DRAG:
 			if( g->grab >= 0 && allRows > shape.rows )
 			{
-				const IRegion2D track = board( PICK_GROOVE_LEFT, top, PICK_RIGHT, pickBottom() );
+				const IRegion2D track = board( grooveLeft(), top, PICK_RIGHT, pickBottom() );
 				const Int span = max( 1, boxH( track ) );
 				scrollTo( *g, ( ( y - g->grab - track.lo.y ) * allRows + span / 2 ) / span );
 			}
@@ -1678,6 +1682,8 @@ static void attachGrid( Int which, GameWindow *listbox )
 	listbox->winSetDrawFunc( drawGrid );
 	listbox->winSetInputFunc( gridInput );
 	listbox->winSetTooltipFunc( NULL );
+	// the grid scrolls itself: GameWindowManager's touch gesture sends it GWM_TOUCH_SCROLL
+	listbox->winSetStatus( listbox->winGetStatus() | WIN_STATUS_TOUCH_SCROLL );
 	// the list's own slider and arrows: the grid has its own track
 	for( GameWindow *child = listbox->winGetChild(); child; child = child->winGetNext() )
 		child->winHide( TRUE );

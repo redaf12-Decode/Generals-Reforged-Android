@@ -35,6 +35,8 @@
 #include "GameClient/View.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/CinemaDirector.h"
+#include "GameClient/InGameUI.h"
 
 UnsignedInt View::m_idNext = 1;
 
@@ -192,6 +194,13 @@ void View::setZoomToStart( Bool shellMap )
 	else
 		setZoomToHeight( START_CAMERA_HEIGHT );
 	DEBUG_LOG(( "CAMERA START height %.1f\n", getHeightAboveGround() ));
+}
+
+Bool View::isCameraInputLocked( void ) const
+{
+        if( TheInGameUI != NULL && !TheInGameUI->getInputEnabled() )
+                return TRUE;
+        return CinemaDirector_hidesHud();
 }
 
 void View::zoomIn( Real steps )

@@ -3989,9 +3989,18 @@ void InGameUI::update( void )
 	// interval, which is what the rotate keys do in Stronghold.
 	//
 	const UnsignedInt CAMERA_SNAP_REPEAT_MS = 250;
+	// A cinematic or a script owns the camera: the keys may still arrive, but they must not move it.
+	const Bool cameraInputLocked = TheTacticalView != NULL && TheTacticalView->isCameraInputLocked();
+	if( cameraInputLocked )
+	{
+		setCameraRotateLeft( FALSE );
+		setCameraRotateRight( FALSE );
+		setCameraZoomIn( FALSE );
+		setCameraZoomOut( FALSE );
+	}
 	// Ctrl held snaps and Shift flips the option while held, the same as on the middle-button drag
 	// (LookAtXlat, View_cameraTurnSnaps).
-	if( View_cameraTurnSnaps( TheGlobalData->m_snapCameraRotateTo45, TheKeyboard->isShift(), TheKeyboard->isCtrl() ) )
+	if( !cameraInputLocked && View_cameraTurnSnaps( TheGlobalData->m_snapCameraRotateTo45, TheKeyboard->isShift(), TheKeyboard->isCtrl() ) )
 	{
 		if( (m_cameraRotatingLeft || m_cameraRotatingRight) && m_cameraRotatingLeft != m_cameraRotatingRight
 				&& cameraNowMs - m_cameraSnapRepeatMs >= CAMERA_SNAP_REPEAT_MS )
@@ -4003,23 +4012,23 @@ void InGameUI::update( void )
 	}
 	else
 	{
-		if( m_cameraRotatingLeft && !m_cameraRotatingRight )
+		if( !cameraInputLocked && m_cameraRotatingLeft && !m_cameraRotatingRight )
 		{
 			//Keyboard rotate left
 			TheTacticalView->setAngle( TheTacticalView->getAngle() - TheGlobalData->m_keyboardCameraRotateSpeed * cameraSteps );
 		}
-		if( m_cameraRotatingRight && !m_cameraRotatingLeft )
+		if( !cameraInputLocked && m_cameraRotatingRight && !m_cameraRotatingLeft )
 		{
 			//Keyboard rotate right
 			TheTacticalView->setAngle( TheTacticalView->getAngle() + TheGlobalData->m_keyboardCameraRotateSpeed * cameraSteps );
 		}
 	}
-	if( m_cameraZoomingIn && !m_cameraZoomingOut )
+	if( !cameraInputLocked && m_cameraZoomingIn && !m_cameraZoomingOut )
 	{
 		//Keyboard zoom in
 		TheTacticalView->zoomIn( cameraSteps );
 	}
-	if( m_cameraZoomingOut && !m_cameraZoomingIn )
+	if( !cameraInputLocked && m_cameraZoomingOut && !m_cameraZoomingIn )
 	{
 		//Keyboard zoom out
 		TheTacticalView->zoomOut( cameraSteps );
