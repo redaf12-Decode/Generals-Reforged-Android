@@ -951,6 +951,22 @@ public final class StorageTests {
                         && reuseAgain.outcome(false) == GameRunJournal.Outcome.ENDED_BEFORE_ENGINE,
                 reuseAgain);
 
+        // A graphics test after a game that ran: the :probe process's PROCESS_START (no run id)
+        // must not join the last attempt and turn it into "ended before the engine".
+        File probe = tempDirectory("zh-session-probe");
+        GameRunJournal.record(probe, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-p", "root=/games");
+        GameRunJournal.record(probe, GameRunJournal.RUNNING, gamePid, "run-p", "loop");
+        GameRunJournal.record(probe, GameRunJournal.EXITED, gamePid, "run-p", "quit");
+        GameRunJournal.record(probe, GameRunJournal.PROCESS_START, gamePid + 7,
+                "process=com.ports.zerohourreforged:probe commit=x abi=arm64-v8a");
+        GameRunJournal.Session probeSession = GameRunJournal.session(probe);
+        check("a graphics test process is not a failed game start",
+                probeSession != null && !probeSession.outcome(false).isStartupFailure()
+                        && probeSession.gamePid == gamePid, probeSession);
+        check("the :probe process is recognised",
+                GameRunJournal.isProbeProcess("com.ports.zerohourreforged:probe")
+                        && !GameRunJournal.isProbeProcess("com.ports.zerohourreforged:game"), "");
+
         // A duplicate launch: the launcher asked, the running activity ignored it.
         File duplicate = tempDirectory("zh-session-duplicate");
         GameRunJournal.record(duplicate, GameRunJournal.LAUNCH_REQUESTED, launcherPid, "run-dup", "root=/games");

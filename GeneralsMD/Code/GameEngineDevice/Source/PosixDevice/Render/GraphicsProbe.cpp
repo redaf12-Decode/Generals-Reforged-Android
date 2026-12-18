@@ -13,8 +13,12 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <vector>
 
 namespace {
 
@@ -439,6 +443,131 @@ bool Probe_Render_Target(IDirect3DDevice9 *device, std::string &stage, std::stri
         return matched;
 }
 
+/// The visible part of the test, and its performance figure.  For PROBE_BENCH_SECONDS the device
+/// draws a moving scene the player can see - a grid of coloured boxes and one large box sweeping
+/// across them - at the window's own pixel size, presenting every frame with no vsync and no cap,
+/// and times each present.  The first frames (program builds, first uploads) are left out of the
+/// figures so they describe the steady state.  Same calls on Vulkan and GLES: the numbers compare.
+const double PROBE_BENCH_SECONDS = 3.0;
+const unsigned PROBE_BENCH_WARMUP = 10;
+const unsigned PROBE_GRID_X = 16;
+const unsigned PROBE_GRID_Y = 10;
+
+bool Probe_Benchmark(IDirect3DDevice9 *device, RenderWindow window, unsigned width, unsigned height,
+        std::string &stage, std::string &error, std::string &figures)
+{
+        const double frequency = (double)SDL_GetPerformanceFrequency();
+        const Uint64 begin = SDL_GetPerformanceCounter();
+        Uint64 last = begin;
+        std::vector<double> frameMs;
+        frameMs.reserve(2048);
+        unsigned frames = 0;
+        const unsigned drawsPerFrame = PROBE_GRID_X * PROBE_GRID_Y + 1;
+        device->SetRenderState(D3DRS_LIGHTING, 0);
+        device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
+        device->SetTexture(0, NULL);
+        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+        device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+        device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+        device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+        device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+        for (;;) {
+                const double t = (double)(SDL_GetPerformanceCounter() - begin) / frequency;
+                if (t >= PROBE_BENCH_SECONDS) {
+                        break;
+                }
+                // Android delivers lifecycle events to this thread's queue; drain them so the
+                // surface stays ours while the scene runs.
+                SDL_Event event;
+                while (SDL_PollEvent(&event)) {
+                }
+                stage = "benchmark frame";
+                device->Clear(0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0xFF0A1420, 1.0f, 0);
+                if (Render_Failed(device->BeginScene())) {
+                        error = "the device refused the scene";
+                        return false;
+                }
+                const float cellW = 2.0f / (float)PROBE_GRID_X;
+                const float cellH = 2.0f / (float)PROBE_GRID_Y;
+                for (unsigned gy = 0; gy < PROBE_GRID_Y; ++gy) {
+                        for (unsigned gx = 0; gx < PROBE_GRID_X; ++gx) {
+                                const float phase = (float)t * 3.0f + (float)(gx + gy) * 0.45f;
+                                const float pulse = 0.30f + 0.15f * sinf(phase);
+                                const float cx = -1.0f + cellW * ((float)gx + 0.5f);
+                                const float cy = -1.0f + cellH * ((float)gy + 0.5f);
+                                const float hx = cellW * pulse, hy = cellH * pulse;
+                                const unsigned r = 80u + (gx * 175u) / PROBE_GRID_X;
+                                const unsigned g = 80u + (gy * 175u) / PROBE_GRID_Y;
+                                const unsigned b = 128u + (unsigned)(100.0f * (0.5f + 0.5f * sinf(phase)));
+                                const unsigned colour = 0xFF000000u | (r << 16) | (g << 8) | (b > 255u ? 255u : b);
+                                const ProbeVertex quad[6] = {
+                                        { cx - hx, cy + hy, 0.5f, colour }, { cx + hx, cy + hy, 0.5f, colour },
+                                        { cx + hx, cy - hy, 0.5f, colour }, { cx - hx, cy + hy, 0.5f, colour },
+                                        { cx + hx, cy - hy, 0.5f, colour }, { cx - hx, cy - hy, 0.5f, colour },
+                                };
+                                if (Render_Failed(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, quad, sizeof(ProbeVertex)))) {
+                                        device->EndScene();
+                                        error = "a benchmark draw was refused";
+                                        return false;
+                                }
+                        }
+                }
+                // The test box: a large white-edged box sweeping left and right over the grid.
+                {
+                        const float cx = 0.6f * sinf((float)t * 2.0f);
+                        const float h = 0.35f;
+                        const ProbeVertex box[6] = {
+                                { cx - h, h, 0.5f, 0xFFFFD040u }, { cx + h, h, 0.5f, 0xFFFFD040u },
+                                { cx + h, -h, 0.5f, 0xFFFF6020u }, { cx - h, h, 0.5f, 0xFFFFD040u },
+                                { cx + h, -h, 0.5f, 0xFFFF6020u }, { cx - h, -h, 0.5f, 0xFFFF6020u },
+                        };
+                        if (Render_Failed(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, box, sizeof(ProbeVertex)))) {
+                                device->EndScene();
+                                error = "the test box draw was refused";
+                                return false;
+                        }
+                }
+                if (Render_Failed(device->EndScene())) {
+                        error = "the device refused to end the scene";
+                        return false;
+                }
+                stage = "benchmark present";
+                if (Render_Failed(device->Present(NULL, NULL, window, NULL))) {
+                        error = "a benchmark frame was not presented";
+                        return false;
+                }
+                const Uint64 now = SDL_GetPerformanceCounter();
+                const double ms = (double)(now - last) * 1000.0 / frequency;
+                last = now;
+                if (++frames > PROBE_BENCH_WARMUP) {
+                        frameMs.push_back(ms);
+                }
+        }
+        char text[256];
+        if (frameMs.empty()) {
+                snprintf(text, sizeof(text), "\nperformance: %u frames in %.1f s (too few to measure)", frames,
+                        PROBE_BENCH_SECONDS);
+                figures = text;
+                return true;
+        }
+        double total = 0.0;
+        for (size_t i = 0; i < frameMs.size(); ++i) total += frameMs[i];
+        std::vector<double> sorted(frameMs);
+        std::sort(sorted.begin(), sorted.end());
+        const double average = total / (double)sorted.size();
+        const double p95 = sorted[std::min(sorted.size() - 1, (size_t)((double)sorted.size() * 0.95))];
+        const double worst = sorted.back();
+        snprintf(text, sizeof(text),
+                "\nperformance: %.1f fps (avg %.2f ms, p95 %.2f ms, worst %.2f ms)"
+                "\nbenchmark: %u frames, %u draws/frame, %ux%u, %.1f s, no vsync",
+                average > 0.0 ? 1000.0 / average : 0.0, average, p95, worst, (unsigned)sorted.size(),
+                drawsPerFrame, width, height, PROBE_BENCH_SECONDS);
+        figures = text;
+        return true;
+}
+
 } // namespace
 
 std::string Graphics_Probe_Path(const std::string &app_storage, const char *backend)
@@ -460,6 +589,10 @@ std::string Graphics_Probe_Run(const char *backend)
 
         Report report(Graphics_Backend_Name(kind));
         std::string report_2d;
+        std::string report_performance;
+        unsigned probeWidth = 320, probeHeight = 240;
+        // The benchmark measures the device, not the game's 60 Hz presentation cap.
+        setenv("ZH_GLES_FPS_CAP", "0", 1);
         const bool started_video = !SDL_WasInit(SDL_INIT_VIDEO);
         SDL_Window *window = NULL;
         RenderWindow render_window = NULL;
@@ -489,6 +622,15 @@ std::string Graphics_Probe_Run(const char *backend)
                 }
         }
         render_window = (RenderWindow)window;
+        {
+                // The benchmark draws at the surface's own size, as the game does; 320x240 when the
+                // platform names none (a desktop window).
+                int w = 0, h = 0;
+                if (SDL_GetWindowSizeInPixels(window, &w, &h) && w >= 64 && h >= 64 && w <= 8192 && h <= 8192) {
+                        probeWidth = (unsigned)w;
+                        probeHeight = (unsigned)h;
+                }
+        }
         d3d = Direct3DCreate9(D3D_SDK_VERSION);
         if (d3d == NULL) {
                 report.fail("Direct3DCreate9", "no adapter");
@@ -498,8 +640,8 @@ std::string Graphics_Probe_Run(const char *backend)
         {
                 D3DPRESENT_PARAMETERS parameters;
                 memset(&parameters, 0, sizeof(parameters));
-                parameters.BackBufferWidth = 320;
-                parameters.BackBufferHeight = 240;
+                parameters.BackBufferWidth = probeWidth;
+                parameters.BackBufferHeight = probeHeight;
                 parameters.BackBufferFormat = D3DFMT_X8R8G8B8;
                 parameters.BackBufferCount = 1;
                 parameters.MultiSampleType = D3DMULTISAMPLE_NONE;
@@ -582,12 +724,19 @@ std::string Graphics_Probe_Run(const char *backend)
                         report.fail("Present", "the textured frame was not presented");
                         goto done;
                 }
+                if (!Probe_Benchmark(device, render_window, probeWidth, probeHeight, stage, error,
+                                report_performance)) {
+                        report.fail(stage.c_str(), error);
+                        goto done;
+                }
         }
 
         {
                 PosixDevice9 *posix = static_cast<PosixDevice9 *>(device);
                 std::string details;
                 details += Graphics_Backend_Name(kind);
+                // First after the backend's name: the launcher shows the report top-down.
+                details += report_performance;
                 details += "\ndevice: ";
                 details += posix->Backend_Name();
                 details += "\n";

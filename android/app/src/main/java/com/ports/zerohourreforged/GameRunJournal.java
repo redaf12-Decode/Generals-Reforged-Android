@@ -300,6 +300,16 @@ public final class GameRunJournal {
         return runs;
     }
 
+    /** The graphics test's process (GraphicsProbeActivity, android:process=":probe"). */
+    public static boolean isProbeProcess(String processName) {
+        return processName != null && processName.endsWith(":probe");
+    }
+
+    /** A record the :probe process wrote (journals from builds before it stopped writing them). */
+    static boolean isProbeRecord(Run run) {
+        return run != null && run.detail.contains(":probe");
+    }
+
     /**
      * The most recent launch attempt, or null when the journal has no record.
      *
@@ -309,7 +319,14 @@ public final class GameRunJournal {
      * outside the launcher) the trailing records of the last process that wrote are used.
      */
     public static Session session(File externalFiles) {
-        List<Run> runs = all(externalFiles);
+        List<Run> runs = new ArrayList<>();
+        for (Run run : all(externalFiles)) {
+            // A graphics test is not a launch attempt: judged as one, its deliberate exit is a
+            // failed start.
+            if (!isProbeRecord(run)) {
+                runs.add(run);
+            }
+        }
         if (runs.isEmpty()) {
             return null;
         }

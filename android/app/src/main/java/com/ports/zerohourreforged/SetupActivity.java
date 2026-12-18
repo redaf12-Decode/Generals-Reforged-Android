@@ -774,6 +774,7 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             return;
         }
         Log.i(TAG, "GRAPHICS: testing " + probeBackend);
+        endStaleProbeProcess();
         try {
             Intent intent = new Intent(this, GraphicsProbeActivity.class);
             intent.putExtra(GraphicsProbeActivity.EXTRA_BACKEND, probeBackend);
@@ -783,6 +784,30 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             host.finishGraphicsTest(probeBackend,
                     "FAIL\nbackend: " + probeBackend + "\nstage: launch\nerror: "
                             + e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * A :probe process left from an earlier test cannot run SDL_main again (SDLActivity exits from
+     * onCreate), so it is ended before the next test is started.  Only this app's own :probe.
+     */
+    private void endStaleProbeProcess() {
+        try {
+            android.app.ActivityManager manager =
+                    (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (manager == null || manager.getRunningAppProcesses() == null) {
+                return;
+            }
+            for (android.app.ActivityManager.RunningAppProcessInfo info : manager.getRunningAppProcesses()) {
+                if (GameRunJournal.isProbeProcess(info.processName)
+                        && info.processName.startsWith(getPackageName())
+                        && info.pid != android.os.Process.myPid()) {
+                    Log.i(TAG, "GRAPHICS: ending the previous test process pid=" + info.pid);
+                    android.os.Process.killProcess(info.pid);
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "GRAPHICS: could not check for an old test process", e);
         }
     }
 

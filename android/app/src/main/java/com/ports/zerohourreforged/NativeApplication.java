@@ -36,6 +36,13 @@ public class NativeApplication extends Application {
             String abi = android.os.Build.SUPPORTED_ABIS != null
                     && android.os.Build.SUPPORTED_ABIS.length > 0
                     ? android.os.Build.SUPPORTED_ABIS[0] : "unknown";
+            // The graphics test's :probe process is not a game launch.  Its PROCESS_START joined
+            // the last launch attempt (it carries no run id), and because the probe never enters
+            // the engine and exits on purpose, the launcher read it as "the game process ended
+            // before the engine started" and showed the bad-folder dialog after every test.
+            if (GameRunJournal.isProbeProcess(process)) {
+                return;
+            }
             GameRunJournal.record(getExternalFilesDir(null), GameRunJournal.PROCESS_START, pid,
                     "process=" + process + " commit=" + BuildConfig.SOURCE_COMMIT
                             + " abi=" + abi);
