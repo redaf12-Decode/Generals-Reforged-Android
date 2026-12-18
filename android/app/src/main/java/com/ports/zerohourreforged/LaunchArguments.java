@@ -54,6 +54,12 @@ public final class LaunchArguments {
     /** Lands the game on its online login screen instead of the main menu ({@code -onlinelogin}). */
     public static final String ONLINE_LOGIN_OPTION = "-onlinelogin";
 
+    /**
+     * The account the engine's login screen signs in by itself ({@code -onlineuser}), when this phone
+     * remembers the token that account's session was saved under.
+     */
+    public static final String ONLINE_USER_OPTION = "-onlineuser";
+
     private LaunchArguments() {
     }
 
@@ -139,10 +145,34 @@ public final class LaunchArguments {
      * server to dial, so a caller without one passes nothing rather than a half-built line.
      */
     public static String onlineSwitches(String host, int port) {
+        return onlineSwitches(host, port, null);
+    }
+
+    /**
+     * {@link #onlineSwitches(String, int)} with the account whose session the engine resumes.
+     *
+     * <p>{@code -onlineuser <login>} makes the engine's login screen press Login with the token it
+     * saved for that account, so a remembered session needs no password and no tap.  A login that is
+     * blank, starts with {@code -} (the parser would read it as another option) or contains
+     * whitespace (the line is split into argv on spaces) is left out; the game then asks once.
+     */
+    public static String onlineSwitches(String host, int port, String login) {
         if (host == null || host.trim().isEmpty() || port <= 0) {
             return "";
         }
-        return ONLINE_OPTION + " " + host.trim() + ":" + port + " " + ONLINE_LOGIN_OPTION;
+        String switches = ONLINE_OPTION + " " + host.trim() + ":" + port + " " + ONLINE_LOGIN_OPTION;
+        if (isPlainLogin(login)) {
+            switches += " " + ONLINE_USER_OPTION + " " + login.trim();
+        }
+        return switches;
+    }
+
+    private static boolean isPlainLogin(String login) {
+        if (login == null) {
+            return false;
+        }
+        String trimmed = login.trim();
+        return !trimmed.isEmpty() && !trimmed.startsWith("-") && !trimmed.contains(" ");
     }
 
     /** Whether any of these arguments is {@code -online}. */

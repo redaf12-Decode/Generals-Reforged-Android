@@ -450,11 +450,11 @@
     <string name="online_account_failed_unknown">لم تُعطِ الخدمة سببًا</string>
     <string name="online_account_failed_reason">قالت الخدمة: %1$s</string>
     <string name="online_play_title">اللعب أونلاين</string>
-    <string name="online_play_body">يبدأ اللعبة على السيرفر الذي اخترته، مع شاشة الدخول الخاصة بها. تعرض اللعبة الغرف التي يسردها السيرفر وحالة اتصالك به.</string>
+    <string name="online_play_body">طريقك إلى اللعبة. إذا كنت مسجّل الدخول تبدأ اللعبة على السيرفر الذي اخترته. وإذا لم تكن مسجّل الدخول، تُفتح صفحة تسجيل الدخول على zerohour.gg وتبدأ اللعبة عند عودتك.</string>
     <string name="online_play_server">السيرفر</string>
     <string name="online_play_no_server">لم تختر سيرفرًا بعد</string>
     <string name="online_play_signed_in">يتذكّر هذا الهاتف جلستك، لذا تنتقل اللعبة مباشرة إلى اللوبي.</string>
-    <string name="online_play_signed_out">سجّل الدخول مرة واحدة داخل اللعبة وستُحفظ الجلسة: البدء التالي ينتقل مباشرة إلى اللوبي.</string>
+    <string name="online_play_signed_out">يُفتح تسجيل الدخول في متصفحك. عند عودتك تبدأ اللعبة وتستأنف الحساب الذي يتذكره هذا الهاتف؛ وفي المرة الأولى تطلب كلمة المرور مرة واحدة.</string>
     <string name="online_play_unusable">هذا السيرفر لا يستجيب. اختر سيرفرًا آخر أو حدّث القائمة.</string>
     <string name="online_play_start">بدء اللعبة أونلاين</string>
     <string name="online_play_sign_in_start">تسجيل الدخول والبدء</string>

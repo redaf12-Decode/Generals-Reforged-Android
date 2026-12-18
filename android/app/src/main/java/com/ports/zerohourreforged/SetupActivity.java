@@ -386,9 +386,10 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
 
     /**
      * Starts the game.  [onlineSwitches] is the line the engine parses as its arguments - the Online
-     * page's `-online host:port -onlinelogin` - or null for an offline start from the Home page.
-     * SDL hands it to the engine's argv one argument at a time (`LaunchArguments`), so it reaches
-     * CommandLine.cpp exactly as written here.
+     * page's `-online host:port -onlinelogin`, plus `-onlineuser <login>` when a session is
+     * remembered - or null for an offline start from the Home page.  SDL hands it to the engine's
+     * argv one argument at a time (`LaunchArguments`), so it reaches CommandLine.cpp exactly as
+     * written here.
      */
     private void launchGame(String onlineSwitches) {
         if (launchInFlight) {

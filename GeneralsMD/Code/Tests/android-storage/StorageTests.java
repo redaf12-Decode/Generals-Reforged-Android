@@ -362,6 +362,25 @@ public final class StorageTests {
         check("no server is no online line", LaunchArguments.onlineSwitches(null, 7000).isEmpty()
                 && LaunchArguments.onlineSwitches("", 7000).isEmpty()
                 && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 0).isEmpty(), "");
+
+        // The launcher reads the login whose token the game kept and hands it over, so the engine's
+        // login screen presses Login by itself instead of waiting for the player to type it again.
+        String remembered = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "player@example.com");
+        check("a remembered login rides on the line as -onlineuser",
+                remembered.equals("-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com"),
+                remembered);
+        String[] rememberedArguments = LaunchArguments.forEngine(remembered, "/games/Zero Hour");
+        check("the login is one argument of its own",
+                Arrays.asList(rememberedArguments).containsAll(
+                        Arrays.asList("-onlineuser", "player@example.com")),
+                Arrays.toString(rememberedArguments));
+        check("a login that would split into two arguments is left out",
+                LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "two words")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin")
+                        && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, "-onlinelogin")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin")
+                        && LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000, " ")
+                        .equals("-online eu1.zerohour.gg:7000 -onlinelogin"), "");
     }
 
     private static void displayResolution() {

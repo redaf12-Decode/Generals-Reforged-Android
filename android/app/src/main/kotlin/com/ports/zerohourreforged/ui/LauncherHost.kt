@@ -34,6 +34,7 @@ import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
 import com.ports.zerohourreforged.R
+import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.OnlineController
 import com.ports.zerohourreforged.online.OnlineService
 import com.ports.zerohourreforged.ui.screens.launcher.LauncherScreen
@@ -81,8 +82,9 @@ class LauncherHost(
         fun onShowLogs()
 
         /**
-         * Starts the game online, with [switches] as its arguments (`-online host:port -onlinelogin`):
-         * the player is in the Online page and the server they picked is the one to dial.
+         * Starts the game online, with [switches] as its arguments (`-online host:port -onlinelogin`,
+         * plus `-onlineuser <login>` when this phone remembers a session): the player is in the Online
+         * page and the server they picked is the one to dial.
          */
         fun onLaunchGameOnline(switches: String)
 
@@ -147,6 +149,15 @@ class LauncherHost(
     private val online = OnlineController(activity.applicationContext)
 
     /**
+     * The server whose start waits for the player to come back from the site's sign-in page.
+     *
+     * <p>Signed out, "Sign in and start" opens the browser; the launcher then leaves the foreground.
+     * The first resume after that is the player coming back, and it is the moment the game starts -
+     * before any later resume, so a game that is already running cannot be started twice.
+     */
+    private var pendingOnlineStart: GameServer? = null
+
+    /**
      * The failure the player has to acknowledge, or null.
      *
      * <p>Held here rather than raised with the platform's `AlertDialog` so the error is drawn by the
@@ -170,10 +181,26 @@ class LauncherHost(
         activity.enableEdgeToEdgeWindow()
         // The account is created or signed in on the site, in a browser, so coming back to this app
         // is the moment the server list is worth reading again: a player who just registered is a
-        // player about to play.
+        // player about to play.  When the sign-in was asked for by "Sign in and start", the same
+        // return is the moment to start the game, which resumes the account this phone remembers.
         activity.lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) online.refresh()
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    online.refresh()
+                    if (pendingOnlineStart != null) {
+                        // After this resume finishes: the Activity releases its own start gate at the
+                        // end of onResume, and a launch from inside the dispatch would arrive first.
+                        activity.window?.decorView?.post {
+                            if (activity.isFinishing || activity.isDestroyed) {
+                                return@post
+                            }
+                            pendingOnlineStart?.let { server ->
+                                pendingOnlineStart = null
+                                launchOnline(server)
+                            }
+                        }
+                    }
+                }
             },
         )
         Log.i(TAG, "LauncherHost.install: setContent")
@@ -216,8 +243,9 @@ class LauncherHost(
                     online = onlineState,
                     onOnlineRefresh = online::refresh,
                     onOnlineChoose = online::choose,
-                    onOnlineOpenSite = ::openSitePage,
-                    onOnlineStart = { server -> callbacks.onLaunchGameOnline(OnlineService.switches(server)) },
+                    onOnlineOpenSite = { url -> openSitePage(url) },
+                    onOnlineStart = ::launchOnline,
+                    onOnlineSignInAndStart = ::signInAndStartOnline,
                     onOnlineShown = online::start,
                     onOnlineHidden = online::stop,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
@@ -260,18 +288,50 @@ class LauncherHost(
     }
 
     /**
+     * Starts the game on [server], with the login whose token the engine kept.
+     *
+     * <p>`-onlineuser` is what makes the engine's login screen press Login by itself: it resumes the
+     * token this phone remembers instead of asking for the password again.  Without a remembered
+     * login the line is the plain `-online host:port -onlinelogin`, and the game asks once.
+     */
+    private fun launchOnline(server: GameServer) {
+        val login = online.state.value.signedInAs
+        callbacks.onLaunchGameOnline(OnlineService.switches(server, login))
+    }
+
+    /**
+     * The Play section's one button: signed in it starts, signed out it signs in first.
+     *
+     * <p>The page decides which label to show from the same state, so the check here only covers the
+     * moment between the two reads.  The browser is the sign-in: the host arms [pendingOnlineStart]
+     * only once the page actually opened, and the first resume after it starts the game.
+     */
+    private fun signInAndStartOnline(server: GameServer) {
+        if (online.state.value.signedInAs != null) {
+            launchOnline(server)
+            return
+        }
+        if (openSitePage(OnlineService.SIGN_IN)) {
+            pendingOnlineStart = server
+        }
+    }
+
+    /**
      * Opens one of the site's own pages: register, or sign in.
      *
      * <p>A browser, not an in-app web view: the account is the player's on zerohour.gg, its session
      * belongs to their browser, and this launcher never sees a password typed there.  The address
-     * comes from `OnlineService`, so the page cannot be anything but the site's.
+     * comes from `OnlineService`, so the page cannot be anything but the site's.  Returns whether a
+     * browser took the page, so a failed open does not arm a start that would never come back.
      */
-    private fun openSitePage(url: String) {
-        try {
+    private fun openSitePage(url: String): Boolean {
+        return try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            true
         } catch (e: Exception) {
             Log.w(TAG, "site page not opened: " + url, e)
             showError(activity.getString(R.string.online_site_failed))
+            false
         }
     }
 

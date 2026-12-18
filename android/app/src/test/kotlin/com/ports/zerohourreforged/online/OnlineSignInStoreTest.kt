@@ -207,4 +207,18 @@ class OnlineSignInStoreTest {
         assertEquals("-online eu1.zerohour.gg:7000 -onlinelogin", OnlineService.switches(server))
         assertEquals("", OnlineService.switches(server.copy(host = "", port = 0)))
     }
+
+    @Test
+    fun theSwitchesNameTheLoginWhoseSessionIsRemembered() {
+        val server = GameServer(name = "eu1", host = "eu1.zerohour.gg", port = 7000, online = true, pingMillis = 38)
+
+        assertEquals(
+            "-online eu1.zerohour.gg:7000 -onlinelogin -onlineuser player@example.com",
+            OnlineService.switches(server, "player@example.com"),
+        )
+        assertEquals(
+            "-online eu1.zerohour.gg:7000 -onlinelogin",
+            OnlineService.switches(server, "two words"),
+        )
+    }
 }

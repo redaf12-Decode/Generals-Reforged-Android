@@ -20,6 +20,7 @@ package com.ports.zerohourreforged
 
 import android.os.Environment
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -38,8 +39,9 @@ import java.io.File
  * The Online page, reached the way a player reaches it: the bottom bar of the real launcher.
  *
  * <p>This is the check that the destination is wired - the bar item exists, it opens this page and
- * not another, and the page's three sections are the ones the feature promises.  It also covers what
- * a fresh installation shows: the site's register and sign-in pages to open, and nothing to fill in.
+ * not another, and the page's sections are the ones the feature promises.  It also covers what
+ * a fresh installation shows: the way into the game first, the site's register and sign-in pages to
+ * open, and nothing to fill in.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = NativeApplication::class)
@@ -86,6 +88,33 @@ class OnlinePageTest {
         rule.onNodeWithText(string(R.string.online_account_register)).performScrollTo().assertExists()
         rule.onNodeWithText(string(R.string.online_account_sign_in)).performScrollTo().assertExists()
         assertTrue(rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun theWayIntoTheGameIsTheFirstSection() {
+        rule.onNodeWithText(string(R.string.nav_online)).performClick()
+
+        // "Sign in and start" is the question the player opened the page to answer, so its section
+        // is above the account and the server list rather than below them.
+        val play = rule.onNodeWithText(string(R.string.online_play_title))
+        val action = rule.onNodeWithText(string(R.string.online_play_sign_in_start))
+        val account = rule.onNodeWithText(string(R.string.online_account_title))
+        val servers = rule.onNodeWithText(string(R.string.online_servers_title))
+        play.assertExists()
+        action.assertExists()
+        account.assertExists()
+        assertTrue(
+            "the way into the game must be drawn above the account section",
+            play.getUnclippedBoundsInRoot().top < account.getUnclippedBoundsInRoot().top,
+        )
+        assertTrue(
+            "the sign-in and start action must be drawn above the account section",
+            action.getUnclippedBoundsInRoot().top < account.getUnclippedBoundsInRoot().top,
+        )
+        assertTrue(
+            "the way into the game must be drawn above the server list",
+            play.getUnclippedBoundsInRoot().top < servers.getUnclippedBoundsInRoot().top,
+        )
     }
 
     @Test

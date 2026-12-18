@@ -132,6 +132,8 @@ private const val TAG = "GeneralsAndroid"
  * @param onOnlineChoose remembers the server the player picked.
  * @param onOnlineOpenSite opens one of the site's own pages: register, or sign in.
  * @param onOnlineStart starts the game on the server the player picked, online.
+ * @param onOnlineSignInAndStart opens the site's sign-in page, then starts the game when the player
+ *   comes back; the host starts it directly when a session is already remembered.
  * @param onOnlineShown the Online page came on screen: start watching the network.
  * @param onOnlineHidden the Online page left the screen: stop watching it.
  * @param error a failure to report over the screen, or null for none.
@@ -175,6 +177,7 @@ internal fun LauncherScreen(
     onOnlineChoose: (GameServer) -> Unit = {},
     onOnlineOpenSite: (String) -> Unit = {},
     onOnlineStart: (GameServer) -> Unit = {},
+    onOnlineSignInAndStart: (GameServer) -> Unit = {},
     onOnlineShown: () -> Unit = {},
     onOnlineHidden: () -> Unit = {},
     error: String? = null,
@@ -321,6 +324,7 @@ internal fun LauncherScreen(
                             onChoose = onOnlineChoose,
                             onOpenSite = onOnlineOpenSite,
                             onStart = onOnlineStart,
+                            onSignInAndStart = onOnlineSignInAndStart,
                             onShown = onOnlineShown,
                             onHidden = onOnlineHidden,
                         )
