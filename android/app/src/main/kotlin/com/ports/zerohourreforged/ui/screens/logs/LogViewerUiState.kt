@@ -5,8 +5,6 @@
  */
 package com.ports.zerohourreforged.ui.screens.logs
 
-import com.ports.zerohourreforged.LogFiles
-
 /** One diagnostic file as the screen draws it. */
 data class LogSection(
     val title: String,
@@ -15,10 +13,6 @@ data class LogSection(
     val text: String,
     val present: Boolean,
 )
-
-/** True for the current and previous crash logs, whose info line is drawn in the status green. */
-internal fun isCrashLog(fileName: String): Boolean =
-    fileName == LogFiles.CRASH || fileName == LogFiles.CRASH_PREV
 
 /** Everything the log viewer draws. */
 internal data class LogViewerUiState(

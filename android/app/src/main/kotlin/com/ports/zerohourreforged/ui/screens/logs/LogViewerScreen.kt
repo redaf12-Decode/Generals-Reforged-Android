@@ -115,11 +115,7 @@ internal fun LogViewerScreen(
                 Text(
                     text = section.detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isCrashLog(section.fileName)) {
-                        LocalStatusColors.current.success
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = LocalStatusColors.current.success,
                 )
                 if (!section.present) {
                     Text(
