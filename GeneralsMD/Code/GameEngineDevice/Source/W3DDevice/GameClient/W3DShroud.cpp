@@ -45,6 +45,8 @@
 #include "Common/GlobalData.h"
 #include "GameLogic/PartitionManager.h"
 #include "WW3D2/dx11runtime.h"
+#include "Platform/RendererName.h"
+#include "Platform/RenderFowDiagnostics.h"
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -371,6 +373,7 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			level = TheGlobalData->m_shroudAlpha;
 
 		m_cellsWritten = TRUE;
+		++m_fowSourceUpdates;
 		// logic writes the cells its partition covers, and the ring starts past them (fillBorderRamp)
 		if (x >= m_logicCellsX)
 			m_logicCellsX = x + 1;
@@ -925,6 +928,36 @@ void W3DShroud::render(CameraClass *cam)
 	}
 
 	{
+		++m_fowCopies;
+		RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+		D3DSURFACE_DESC srcDesc, dstDesc;
+		fow.SrcWidth = (unsigned)m_numCellsX;
+		fow.SrcHeight = (unsigned)m_numCellsY;
+		fow.DstWidth = (unsigned)m_dstTextureWidth;
+		fow.DstHeight = (unsigned)m_dstTextureHeight;
+		fow.Format = "R5G6B5";
+		if (m_pSrcTexture != NULL && m_pSrcTexture->GetDesc(&srcDesc) == D3D_OK) {
+			fow.SrcWidth = srcDesc.Width;
+			fow.SrcHeight = srcDesc.Height;
+		}
+		if (m_pDstTexture != NULL && m_pDstTexture->Peek_D3D_Texture() != NULL
+			&& m_pDstTexture->Peek_D3D_Texture()->GetLevelDesc(0, &dstDesc) == D3D_OK) {
+			fow.DstWidth = dstDesc.Width;
+			fow.DstHeight = dstDesc.Height;
+			fow.Format = dstDesc.Format == D3DFMT_R5G6B5 ? "R5G6B5"
+				: dstDesc.Format == D3DFMT_A4R4G4B4 ? "A4R4G4B4" : "other";
+		}
+		fow.CellsX = (unsigned)m_numCellsX;
+		fow.CellsY = (unsigned)m_numCellsY;
+		fow.SourceUpdates = m_fowSourceUpdates;
+		fow.Copies = m_fowCopies;
+		if (!fow.SourceLogged) {
+			fow.SourceLogged = true;
+			fprintf(stderr, "[GX-FOW] shroud src=%ux%u dst=%ux%u cells=%dx%d format=%s "
+				"source_updates=%u copies=%u\n",
+				fow.SrcWidth, fow.SrcHeight, fow.DstWidth, fow.DstHeight,
+				fow.CellsX, fow.CellsY, fow.Format, fow.SourceUpdates, fow.Copies);
+		}
 		USE_PERF_TIMER(shroudCopy)
 		DX8Wrapper::_Copy_DX8_Rects(
 				m_pSrcTexture,

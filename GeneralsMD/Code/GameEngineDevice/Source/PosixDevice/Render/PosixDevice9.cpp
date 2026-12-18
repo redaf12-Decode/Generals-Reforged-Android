@@ -24,6 +24,7 @@
 #include "PosixD3D9Caps.h"
 #include "SdlCreationLog.h"
 #include "Platform/EngineShaderName.h"
+#include "Platform/RendererBackend.h"
 #include "Platform/RendererName.h"
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
@@ -367,6 +368,11 @@ static char16_t RendererName[32] = u"Headless";
 const char16_t *PosixRenderer_Name(void)
 {
 	return RendererName;
+}
+
+RendererBackend PosixRenderer_Backend(void)
+{
+	return RENDERER_BACKEND_SDL_GPU;
 }
 
 // "Metal arm64", "Vulkan x64": the SDL3 GPU driver's name, capitalised as its API spells it, and the

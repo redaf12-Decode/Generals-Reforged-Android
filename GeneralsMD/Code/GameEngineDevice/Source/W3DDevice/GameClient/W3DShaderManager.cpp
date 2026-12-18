@@ -56,6 +56,8 @@
 //-----------------------------------------------------------------------------
 
 #include "Platform/RenderPost.h"
+#include "Platform/RendererBackend.h"
+#include "Platform/RenderFowDiagnostics.h"
 #include "Platform/RendererName.h"
 #include "dx8wrapper.h"
 #include "Lib/Clock.h"
@@ -2060,30 +2062,14 @@ Int ScreenMotionBlurFilter::shutdown(void)
 /*===========================================================================================*/
 
 
-#if !defined(_WIN32)
-// The shroud is drawn over the terrain it was just written to.  D3D9 and Vulkan keep the two
-// passes' depths bit-identical; GLES runs the terrain through an engine vertex program and the
-// shroud through the fixed-function one, so a strict EQUAL test can miss by one ULP and drop the
-// fog of war.  LEQUAL still rejects anything in front of the ground.
-static Bool shroudPassRunsOnGles( void )
-{
-        static Int onGles = -1;
-        if (onGles < 0) {
-                const char16_t *name = PosixRenderer_Name();
-                static const char16_t kOpenGlEs[] = u"OpenGL ES";
-                Int i = 0;
-                while (name[i] != 0 && name[i] == kOpenGlEs[i])
-                        ++i;
-                onGles = (name[i] == kOpenGlEs[i]) ? 1 : 0;
-        }
-        return onGles != 0;
-}
-#endif
-
 static D3DCMPFUNC shroudDepthCompare( void )
 {
 #if !defined(_WIN32)
-        if (shroudPassRunsOnGles())
+        // The backend's own identity, not its HUD label: a GLES build may still call itself
+        // "Headless" until its first frame.  LEQUAL covers the one-ULP difference between the
+        // terrain's engine vertex program and the shroud's fixed-function path; D3D9 and Vulkan
+        // draw both through the same path and keep the original EQUAL.
+        if (Renderer_Shroud_Depth_For(PosixRenderer_Backend()) == RENDERER_SHROUD_DEPTH_LESSEQUAL)
                 return D3DCMP_LESSEQUAL;
 #endif
         return D3DCMP_EQUAL;
@@ -2139,7 +2125,37 @@ Int ShroudTextureShader::set(Int stage)
 
 	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);	
-	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,shroudDepthCompare());
+	const D3DCMPFUNC depth = shroudDepthCompare();
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,depth);
+	{
+		RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+		fow.Active = true;
+	#if !defined(_WIN32)
+		fow.Renderer = Renderer_Backend_Name(PosixRenderer_Backend());
+	#else
+		fow.Renderer = "D3D9";
+	#endif
+		fow.DepthCompare = (depth == D3DCMP_LESSEQUAL) ? "LEQUAL" : "EQUAL";
+		TextureClass *tex = W3DShaderManager::getShaderTexture(0);
+		fow.TextureBound = tex != NULL;
+		fow.DstWidth = tex != NULL ? tex->Get_Width() : 0;
+		fow.DstHeight = tex != NULL ? tex->Get_Height() : 0;
+		if (tex != NULL && tex->Peek_D3D_Texture() != NULL) {
+			D3DSURFACE_DESC desc;
+			if (tex->Peek_D3D_Texture()->GetLevelDesc(0, &desc) == D3D_OK) {
+				fow.DstWidth = desc.Width;
+				fow.DstHeight = desc.Height;
+				fow.Format = desc.Format == D3DFMT_R5G6B5 ? "R5G6B5" : "other";
+			}
+		}
+		if (!fow.ShaderLogged) {
+			fow.ShaderLogged = true;
+			fprintf(stderr, "[GX-FOW] shader renderer=%s depth=%s stage=%d tex=%ux%u format=%s "
+				"bound=%d\n", fow.Renderer, fow.DepthCompare, stage,
+				fow.DstWidth, fow.DstHeight, fow.Format != NULL ? fow.Format : "?",
+				fow.TextureBound ? 1 : 0);
+		}
+	}
 
 	//We need to scale so shroud texel stretches over one full terrain cell.  Each texel
 	//is 1/128 the size of full texture. (assuming 128x128 vid-mem texture).
@@ -2184,6 +2200,7 @@ Int ShroudTextureShader::set(Int stage)
 
 void ShroudTextureShader::reset(void)
 {
+	Render_Fow_Diagnostics().Active = false;
 	DX8Wrapper::Set_Texture(m_stageOfSet,NULL);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXCOORDINDEX, m_stageOfSet);

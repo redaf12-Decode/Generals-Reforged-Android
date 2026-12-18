@@ -9,6 +9,7 @@
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
 #include "GlesDevicePolicy.h"
+#include "Platform/RenderFowDiagnostics.h"
 #include "GlesPixelBlockPolicy.h"
 #include "GlesTexture.h"
 #include "PosixD3D9Caps.h"
@@ -2792,6 +2793,14 @@ void GlesDevice9::Report_Context_Ready(const char *how)
 
 void GlesDevice9::Refuse(const std::string &reason)
 {
+        RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+        if (fow.Active) {
+                ++fow.Refused;
+                if (!fow.DrawLogged) {
+                        fow.DrawLogged = true;
+                        fprintf(stderr, "[GX-FOW] GLES shroud draw refused: %s\n", reason.c_str());
+                }
+        }
         Refuse_Draw(reason);
         ++Refusals[reason];
         Milestones.Refused();
@@ -3701,6 +3710,27 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
         }
         if (call.Indexed) {
                 ++FrameWork.IndexedDraws;
+        }
+        {
+                RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+                if (fow.Active) {
+                        ++fow.Submitted;
+                        if (!fow.DrawLogged) {
+                                fow.DrawLogged = true;
+                                fow.UploadsAtDraw = Resources != NULL ? Resources->Textures_Uploaded() : 0;
+                                fow.Program = (unsigned)program.Program;
+                                fow.TextureBound = Textures[0] != NULL;
+                                fow.ZFunc = RenderStates[D3DRS_ZFUNC];
+                                fow.AlphaBlend = RenderStates[D3DRS_ALPHABLENDENABLE];
+                                fow.SrcBlend = RenderStates[D3DRS_SRCBLEND];
+                                fow.DestBlend = RenderStates[D3DRS_DESTBLEND];
+                                fprintf(stderr, "[GX-FOW] GLES shroud draw submitted program=%u texture_bound=%d "
+                                        "zfunc=%u blend=%u src=%u dst=%u uploads=%u requested=%u submitted=%u refused=%u\n",
+                                        fow.Program, fow.TextureBound ? 1 : 0, fow.ZFunc, fow.AlphaBlend,
+                                        fow.SrcBlend, fow.DestBlend, fow.UploadsAtDraw, fow.Requested,
+                                        fow.Submitted, fow.Refused);
+                        }
+                }
         }
         return D3D_OK;
 }

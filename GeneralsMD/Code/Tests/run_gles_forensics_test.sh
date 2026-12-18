@@ -50,7 +50,7 @@ require(device, "ReadbackMaxMilliseconds", "the readback keeps its maximum")
 shader_manager = read("W3DDevice", "GameClient", "W3DShaderManager.cpp")
 require(shader_manager, "shroudDepthCompare", "the shroud pass has a GLES depth-compare rule")
 require(shader_manager, "D3DCMP_LESSEQUAL", "the GLES shroud does not require bit-identical depth")
-require(shader_manager, "PosixRenderer_Name", "the rule is limited to the GLES renderer")
+require(shader_manager, "PosixRenderer_Backend", "the rule is limited to the GLES renderer")
 
 program_text = read("PosixDevice", "Render", "GlesProgramText.cpp")
 require(program_text, "viewPosition.z", "vertex fog uses D3D9's positive camera-space z")

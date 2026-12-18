@@ -502,18 +502,17 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                 case GlesTexCoord::CAMERA_POSITION:
                 case GlesTexCoord::CAMERA_NORMAL:
                 case GlesTexCoord::CAMERA_REFLECTION: {
-                        // D3D9 pads a generated coordinate to its COUNT the same way it pads a
-                        // passthrough set: COUNT1 -> (x,1,0,0), COUNT2 -> (x,y,1,0), COUNT3 ->
-                        // (x,y,z,1).  Feeding (x,y,z,1) unconditionally multiplied a COUNT2
-                        // stage's texture-matrix translation by z instead of applying it.
-                        const unsigned used = GlesTexCoord::Used(count, 3);
+                        // A generated coordinate is (x, y, z, 1) whatever the COUNT, exactly as the
+                        // shared Vulkan reference (ffvertex.cpp) writes it.  D3D9's texture matrix
+                        // puts its translation in row 4, so the shroud's COUNT2 stage needs w = 1;
+                        // padding it to (x, y, 1, 0) dropped the translation and sampled the wrong
+                        // shroud texels, which left unexplored ground visible.
                         const char *expr = mode == GlesTexCoord::CAMERA_POSITION ? "viewPosition.xyz"
                                 : mode == GlesTexCoord::CAMERA_NORMAL ? "texCoordNormal"
                                 : description.LocalViewer ? "reflect(normalize(viewPosition.xyz), texCoordNormal)"
                                 : "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)";
                         append(text, "    vec3 cameraCoord%u = %s;\n", stage, expr);
-                        append(text, "    vec4 generated%u = vec4(cameraCoord%u%s%s);\n", stage, stage,
-                                GlesTexCoord::Swizzle(used, 3), GlesTexCoord::Tail(used));
+                        append(text, "    vec4 generated%u = vec4(cameraCoord%u, 1.0);\n", stage, stage);
                         break;
                 }
                 case GlesTexCoord::UNSUPPORTED:

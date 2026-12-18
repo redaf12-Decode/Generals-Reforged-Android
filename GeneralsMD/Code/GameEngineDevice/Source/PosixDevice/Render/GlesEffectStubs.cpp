@@ -29,6 +29,7 @@
 #include "Platform/RenderParticles.h"
 #include "Platform/RenderPost.h"
 #include "Platform/RenderTeamGlow.h"
+#include "Platform/RendererBackend.h"
 #include "Platform/RendererName.h"
 #include "Platform/RenderWaterFoam.h"
 #include "Platform/SunShadow.h"
@@ -305,4 +306,9 @@ Bool SdlReachOverlay_Release()
 const char16_t *PosixRenderer_Name(void)
 {
     return u"OpenGL ES";
+}
+
+RendererBackend PosixRenderer_Backend(void)
+{
+    return RENDERER_BACKEND_GLES;
 }

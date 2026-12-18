@@ -51,6 +51,7 @@
 
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "Platform/RenderLighting.h"
+#include "Platform/RenderFowDiagnostics.h"
 #include "Lib/Clock.h"
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
@@ -2665,6 +2666,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		if (shroudPass)
 		{
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
+			RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+			++fow.Requested;
+			if (fow.Requested == 1) {
+				fprintf(stderr, "[GX-FOW] draw requested passes=%d\n", rinfo.Additional_Pass_Count());
+			}
 			// The shroud installs its own culling state. Keep it on the same faces as the base.
 			if (modernFullMirror)
 			{
