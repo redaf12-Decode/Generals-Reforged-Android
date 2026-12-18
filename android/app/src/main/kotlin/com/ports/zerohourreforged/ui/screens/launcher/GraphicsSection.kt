@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -34,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.theme.spacing
 
@@ -43,64 +41,47 @@ internal const val GRAPHICS_BACKEND_VULKAN = "vulkan"
 internal const val GRAPHICS_BACKEND_GLES = "gles"
 
 /**
- * The renderer this APK was built with, and that renderer's test.
+ * The renderer this APK was built with.
  *
  * <p>The renderer is a build capability, not a launcher preference. A Vulkan APK carries no GLES
  * device and a GLES APK carries no Vulkan device, so the page shows only the compiled backend. It
- * never offers a renderer the native library cannot start. The test under it runs the same backend
- * for real: verdict, probe report and action.
+ * never offers a renderer the native library cannot start. The test that exercises it lives in its
+ * own section below the render resolution.
  *
  * @param backend the compiled renderer, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
- * @param results the compiled backend's stored probe report, keyed by backend.
- * @param testing the backend whose test is running, or null.
- * @param onTest called with the backend whose test button was pressed.
  */
 @Composable
 internal fun GraphicsSection(
     backend: String,
     onBackendChange: (String) -> Unit,
-    results: Map<String, String>,
-    testing: String?,
-    onTest: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
     ) {
-        val gles = backend == GRAPHICS_BACKEND_GLES
         val label = stringResource(
-            if (gles) R.string.graphics_backend_gles else R.string.graphics_backend_vulkan)
+            if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_backend_gles
+            else R.string.graphics_backend_vulkan)
         Text(
             text = stringResource(R.string.graphics_backend_capability, label),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        BackendChoice(
-            backend = backend,
-            selected = true,
-            onSelect = onBackendChange,
-            label = label,
-            testLabel = stringResource(
-                if (gles) R.string.graphics_test_action_gles
-                else R.string.graphics_test_action_vulkan),
-            report = results[backend],
-            testing = testing,
-            onTest = onTest,
-        )
-        // The one compiled backend is the control; the notes below it are reference. The divider
-        // and the smaller heading say which is which without adding another card.
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Text(
-            text = stringResource(R.string.graphics_tests_title),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = stringResource(R.string.graphics_tests_body),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectable(selected = true, role = Role.RadioButton, onClick = { onBackendChange(backend) })
+                .padding(vertical = MaterialTheme.spacing.small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = true, onClick = null)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
+            )
+        }
         Text(
             text = stringResource(R.string.graphics_restart_note),
             style = MaterialTheme.typography.bodySmall,
@@ -109,38 +90,38 @@ internal fun GraphicsSection(
     }
 }
 
-/** One backend: the radio row that selects it, then its test's verdict, report and action. */
+/**
+ * The compiled renderer's test: what it does, its last verdict and report, and the action.
+ *
+ * <p>Below the render resolution so the size a player came to change is not pushed down by
+ * diagnostics.
+ *
+ * @param backend the compiled renderer whose test this is.
+ * @param results the compiled backend's stored probe report, keyed by backend.
+ * @param testing the backend whose test is running, or null.
+ * @param onTest called with the backend whose test button was pressed.
+ */
 @Composable
-private fun BackendChoice(
+internal fun GraphicsTestsSection(
     backend: String,
-    selected: Boolean,
-    onSelect: (String) -> Unit,
-    label: String,
-    testLabel: String,
-    report: String?,
+    results: Map<String, String>,
     testing: String?,
     onTest: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val report = results[backend]
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
+    ) {
+        Text(
+            text = stringResource(R.string.graphics_tests_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(backend) })
-                .padding(vertical = MaterialTheme.spacing.small),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = selected, onClick = null)
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = RADIO_COLUMN_WIDTH),
-            verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -158,7 +139,11 @@ private fun BackendChoice(
                 }
             }
             TextButton(onClick = { onTest(backend) }, enabled = testing == null) {
-                Text(text = testLabel)
+                Text(
+                    text = stringResource(
+                        if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_test_action_gles
+                        else R.string.graphics_test_action_vulkan),
+                )
             }
         }
     }
@@ -191,6 +176,3 @@ private fun verdictColour(backend: String, report: String?, testing: String?): a
         GraphicsTestVerdict.NOT_TESTED, GraphicsTestVerdict.TESTING -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 }
-
-/** The radio button's own width plus the gap after it, so the status sits under the label. */
-private val RADIO_COLUMN_WIDTH = 60.dp
