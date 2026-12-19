@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.AppStorage
 import com.ports.zerohourreforged.DisplayResolution
+import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
 import com.ports.zerohourreforged.OnlineAccountFile
@@ -428,11 +429,15 @@ class LauncherHost(
 
     private fun onGraphicsResolutionChange(value: String) {
         val resolution = DisplayResolution.normalise(value)
+        // The engine's own settings file is the record a later start reads.  Write it even when
+        // the stored value is unchanged: an installation upgraded from a build that only kept the
+        // preference still has Resolution = 800 600 in Options.ini.
+        GraphicsSettings.setResolution(activity, resolution)
+        GameOptionsFile.writeResolution(activity, resolution)
         if (graphicsResolution == resolution) {
             return
         }
         graphicsResolution = resolution
-        GraphicsSettings.setResolution(activity, resolution)
     }
 
     private fun onTestGraphics(value: String) {
