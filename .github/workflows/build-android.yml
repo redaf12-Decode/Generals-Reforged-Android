@@ -637,6 +637,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The verifier lives in the repository.  The artifact downloads only populate release/, so
+      # without this checkout the release step has no script to run.  It must come before the
+      # downloads: checkout cleans untracked files, which would delete the downloaded artifacts.
+      - name: Check out the release verifier
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       # Both downloads use the current run's artifacts.  The APK and its validation report are
       # paired below by backend, so a release cannot publish an APK that this run did not validate.
       - name: Download the built APKs

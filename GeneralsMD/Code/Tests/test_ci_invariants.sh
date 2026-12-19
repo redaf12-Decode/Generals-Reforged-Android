@@ -123,6 +123,18 @@ release_run = " ".join(step.get("run", "") for step in release.get("steps", []) 
 check("verify-release-artifacts.py" in release_run, "release does not verify the validation report")
 check("--target \"${SOURCE_COMMIT}\"" in release_run, "release does not target the validated commit")
 
+# The verifier is a repository file, not an artifact.  The release job must check it out, and the
+# checkout must precede the step that runs it (and the artifact downloads, which checkout would
+# otherwise clean away).
+release_steps = release.get("steps", [])
+checkout_steps = [i for i, step in enumerate(release_steps)
+                  if str(step.get("uses", "")).startswith("actions/checkout@")]
+verify_steps = [i for i, step in enumerate(release_steps)
+                if "verify-release-artifacts.py" in str(step.get("run", ""))]
+check(bool(checkout_steps), "release does not check out the verifier script")
+check(bool(checkout_steps) and bool(verify_steps) and min(checkout_steps) < min(verify_steps),
+      "release runs the verifier before checking it out")
+
 step_names = [step.get("name", "") for step in build.get("steps", [])]
 for required in ("Validate ${{ matrix.backend }} APK", "Verify offline dependency resolution and Kotlin compilation"):
     check(any(required in name for name in step_names), f"build job is missing the step: {required}")
