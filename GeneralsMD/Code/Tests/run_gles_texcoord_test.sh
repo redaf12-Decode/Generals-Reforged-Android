@@ -93,4 +93,12 @@ grep -q 'GlesTexCoord::Position_Refusal(fvf)' "$RENDER/GlesProgramText.cpp" \
     || fail "the vertex generator does not use the shared position refusal"
 grep -q 'D3DFVF_XYZW' "$RENDER/GlesTexCoord.h" \
     || fail "the explicit-w position is not named by the shared refusal"
+grep -qF 'uniform vec4 GlesStageVFlip;' "$RENDER/GlesProgramText.cpp" \
+    || fail "the vertex generator does not declare the render-target V flip"
+grep -qF 'Resources->Target_Content(posix->level(0))' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not detect framebuffer-written texture content"
+grep -qF 'StageVFlipLocation' "$RENDER/GlesShaders.cpp" \
+    || fail "the program does not introspect the V-flip uniform"
+grep -qF 'program.StageVFlipValue != mask' "$RENDER/GlesDevice9.cpp" \
+    || fail "the device does not upload the V-flip only when the mask changes"
 echo "OK caps and layout agree with the generator"

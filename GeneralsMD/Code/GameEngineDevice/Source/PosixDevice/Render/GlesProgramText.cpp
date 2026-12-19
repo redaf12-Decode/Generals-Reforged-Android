@@ -289,6 +289,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         append(text, "    vec4 PointSize;\n");
         append(text, "};\n\n");
 
+        // A D3D9 render-target texture has v=0 at its top row.  GL stores a framebuffer's row 0 at
+        // the bottom, so a texture the framebuffer wrote samples upside down unless V is flipped.
+        // One lane per stage: the device sets it to 1 for a stage whose texture was written by a
+        // framebuffer.  It is a uniform rather than program text because the same stage description
+        // serves both an ordinary texture and a render target.  The vertex half carries it because
+        // every render-target consumer in the engine (the bloom, the view filters and the smudge)
+        // draws its quad with the fixed-function vertex pipeline.
+        append(text, "uniform vec4 GlesStageVFlip;\n\n");
+
         // Inputs.
         append(text, "layout(location = 0) in %s aPosition;\n", pretransformed ? "vec4" : "vec3");
         if (has_normal && !pretransformed) append(text, "layout(location = 1) in vec3 aNormal;\n");
@@ -538,7 +547,8 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                                 append(text, "    generated%u.xy /= max(generated%u.z, 0.0001);\n", stage, stage);
                         }
                 }
-                append(text, "    vTexCoord%u = generated%u.xy;\n", stage, stage);
+                append(text, "    vTexCoord%u = vec2(generated%u.x, mix(generated%u.y, 1.0 - generated%u.y, "
+                        "GlesStageVFlip[%u]));\n", stage, stage, stage, stage, stage);
         }
 
         // Fog.  D3DRS_RANGEFOGENABLE switches the vertex-fog distance from camera-space z to the

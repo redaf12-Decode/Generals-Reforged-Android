@@ -118,6 +118,12 @@ public:
         /// chain is made complete the way D3D9 makes it (AUTOGENMIPMAP, or the levels the loader gave).
         GLuint Texture(PosixTexture9 &texture, std::string &refusal);
 
+        /// Whether the GL texture for `image` was written by a framebuffer rather than uploaded from a
+        /// CPU image.  A framebuffer's rows are GL-ordered (v=0 at the bottom); a D3D9 texture's are
+        /// top-ordered (v=0 at the top), so only a framebuffer-written texture needs its V flipped when
+        /// the engine samples it.
+        bool Target_Content(const PosixImage &image) const;
+
         /// Whether the driver takes compressed textures at all.  A format it does not take is decoded on
         /// the CPU to RGBA8, which is the same image, never a different one.
         bool Compressed_Textures() const { return S3TC; }

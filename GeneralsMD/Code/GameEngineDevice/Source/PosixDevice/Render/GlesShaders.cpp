@@ -593,6 +593,7 @@ void GlesShaders::Introspect(GlesProgram &program, bool engine_vertex, bool engi
                         program.SamplerLocation[stage] = location;
                 }
         }
+        program.StageVFlipLocation = Api.GetUniformLocation(program.Program, "GlesStageVFlip");
         // An engine program's samplers are combined and renamed by SPIRV-Cross; find them by the
         // stage their name ends at.
         GLint active = 0;

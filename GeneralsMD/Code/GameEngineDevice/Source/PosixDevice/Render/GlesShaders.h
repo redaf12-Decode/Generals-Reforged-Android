@@ -79,6 +79,10 @@ struct GlesProgram
         enum { MAXIMUM_SAMPLERS = 16 };
         int SamplerLocation[MAXIMUM_SAMPLERS] = { -1, -1, -1, -1, -1, -1, -1, -1,
                 -1, -1, -1, -1, -1, -1, -1, -1 };
+        /// The fixed-function vertex program's render-target V-flip uniform: where it is, and the
+        /// mask last uploaded.  A run of ordinary draws leaves it at zero and costs no GL call.
+        int StageVFlipLocation = -1;
+        mutable unsigned StageVFlipValue = 0;
         bool Uses = false;
 };
 

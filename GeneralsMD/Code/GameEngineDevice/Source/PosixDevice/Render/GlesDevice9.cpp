@@ -2607,6 +2607,10 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
         // needed an upload took unit 0 away from stage 0, so a draw with two new textures sampled the
         // later one twice.
         StageBindings.Clear();
+        // One lane per fixed-function stage: 1 when the stage's texture was written by a framebuffer.
+        // Such a texture's rows are GL-ordered (v=0 at the bottom), while the engine samples every
+        // texture with D3D9's v=0 at the top, so the vertex program flips V for that stage.
+        float stageVFlip[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         for (unsigned stage = 0; stage < GlesProgram::MAXIMUM_SAMPLERS; ++stage) {
                 const GLint location = program.SamplerLocation[stage];
                 if (location < 0) {
@@ -2730,6 +2734,17 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                                 "opaque white)");
                 }
                 name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
+                // The resource registry knows whether this texture's storage is framebuffer-written
+                // (Target_Content); a D3DUSAGE_RENDERTARGET texture that was never bound as a target
+                // was uploaded from a CPU image and is already top-ordered, so it must not be flipped.
+                if (stage < 4 && texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
+                        PosixTexture9 *posix = static_cast<PosixTexture9 *>(
+                                static_cast<IDirect3DTexture9 *>(texture));
+                        if (posix->levelCount() != 0 && (posix->usage() & D3DUSAGE_RENDERTARGET) != 0
+                                && Resources->Target_Content(posix->level(0))) {
+                                stageVFlip[stage] = 1.0f;
+                        }
+                }
                 if (!cacheHit) {
                         cached.Texture = texture;
                         cached.EnginePixel = enginePixel;
@@ -2759,6 +2774,20 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         }
                 }
                 StageBindings.Set((GLint)stage, name, parameters);
+        }
+        // The flip is program state, so it is uploaded only when the mask changes: ordinary draws
+        // leave it at zero and pay nothing, and a render-target draw pays one glUniform4fv.
+        if (program.StageVFlipLocation >= 0) {
+                unsigned mask = 0;
+                for (unsigned stage = 0; stage < 4; ++stage) {
+                        if (stageVFlip[stage] != 0.0f) {
+                                mask |= 1u << stage;
+                        }
+                }
+                if (program.StageVFlipValue != mask) {
+                        Gl.Api().Uniform4fv(program.StageVFlipLocation, 4, stageVFlip);
+                        program.StageVFlipValue = mask;
+                }
         }
         // Phase B: the units, now that nothing can upload over them.
         Device_Texture_Units units(State);

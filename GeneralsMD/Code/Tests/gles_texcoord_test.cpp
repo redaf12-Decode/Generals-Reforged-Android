@@ -220,7 +220,8 @@ void test_the_padding_is_the_one_the_texture_matrices_are_written_for()
         description = vertex_of(fvf_of(1, two, false, true), 1);
         expect(vertex_text(description, text), "an untransformed set is carried");
         expect_text(text, "vec4 generated0 = vec4(aTexCoord0, 1.0, 0.0);", "an untransformed two-float set pads alike");
-        expect_text(text, "vTexCoord0 = generated0.xy;", "the stage output is the first two components");
+        expect_text(text, "vTexCoord0 = vec2(generated0.x, mix(generated0.y, 1.0 - generated0.y, GlesStageVFlip[0]));",
+                "the stage output is the first two components, with V flipped for a framebuffer-written texture");
 }
 
 void test_the_generated_modes()
@@ -289,7 +290,8 @@ void test_the_projection()
         std::string text;
         expect(vertex_text(description, text), "a projected camera-space position is carried");
         expect_text(text, "generated0.xy /= max(generated0.z, 0.0001);", "the projection divides by the third component");
-        expect_text(text, "vTexCoord0 = generated0.xy;", "and the stage output follows the divide");
+        expect_text(text, "vTexCoord0 = vec2(generated0.x, mix(generated0.y, 1.0 - generated0.y, GlesStageVFlip[0]));",
+                "and the stage output follows the divide");
 
         // The divide is emitted after the matrix, or it would divide the coordinate the matrix has not
         // produced yet.
@@ -297,6 +299,28 @@ void test_the_projection()
         const size_t divide = text.find("generated0.xy /=");
         expect(matrix != std::string::npos && divide != std::string::npos && matrix < divide,
                 "the matrix is applied before the divide");
+}
+
+/// A framebuffer-written texture is GL-ordered (v=0 at the bottom); the engine's D3D9 coordinates
+/// put v=0 at the top.  The vertex program carries the device's per-stage flip so the fixed-function
+/// copy, bloom and cross-fade do not present the scene upside down.
+void test_render_target_v_flip()
+{
+        const unsigned two[2] = { 2, 2 };
+        VertexPipelineDescription description = vertex_of(fvf_of(2, two, false, true), 2);
+        description.Stages[0].TextureTransformFlags = D3DTTFF_COUNT2;
+        std::string text;
+        expect(vertex_text(description, text), "a two-stage draw is carried");
+        expect_text(text, "uniform vec4 GlesStageVFlip;",
+                "the vertex program declares the device's per-stage V flip");
+        expect_text(text, "vTexCoord0 = vec2(generated0.x, mix(generated0.y, 1.0 - generated0.y, GlesStageVFlip[0]));",
+                "stage 0's V is flipped when the device says its texture is framebuffer-written");
+        expect_text(text, "vTexCoord1 = vec2(generated1.x, mix(generated1.y, 1.0 - generated1.y, GlesStageVFlip[1]));",
+                "stage 1 has its own lane");
+        const size_t transform = text.find("generated0 = mul_rows(TextureMatrix[0]");
+        const size_t flip = text.find("vTexCoord0 = vec2(");
+        expect(transform != std::string::npos && flip != std::string::npos && transform < flip,
+                "the flip is applied after the texture transform, so it describes storage, not the transform");
 }
 
 /// D3D9's row-vector product, written independently of the generated GLSL.  The generated
@@ -381,7 +405,8 @@ void test_terrain_two_pass_texture_state()
         expect(vertex_text(vertex, text), "a terrain pass reading UV set 1 is carried");
         expect_text(text, "vec4 generated0 = vec4(aTexCoord1, 1.0, 0.0);",
                 "the second terrain UV set is read as a two-component coordinate");
-        expect_text(text, "vTexCoord0 = generated0.xy;", "and reaches the alpha pass");
+        expect_text(text, "vTexCoord0 = vec2(generated0.x, mix(generated0.y, 1.0 - generated0.y, GlesStageVFlip[0]));",
+                "and reaches the alpha pass");
 }
 
 void test_normalization_and_range_fog()
@@ -910,6 +935,7 @@ int main(int argc, char **argv)
         test_the_padding_is_the_one_the_texture_matrices_are_written_for();
         test_the_generated_modes();
         test_the_projection();
+        test_render_target_v_flip();
         test_the_clip_space_depth_is_converted();
         test_the_complete_fvf_matrix();
         test_the_vertex_limits_are_refused();

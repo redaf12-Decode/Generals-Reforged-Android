@@ -269,6 +269,8 @@ int main()
                 Reset_Log();
                 const GLuint first = resources.Texture(*texture, refusal);
                 check(first != 0, "the texture resolves to a GL name");
+                check(!resources.Target_Content(texture->level(0)),
+                        "a CPU-uploaded texture is top-ordered, not framebuffer content");
                 check(Levels_Uploaded() == "0,1,2,3,4", "the whole chain is uploaded");
                 Reset_Log();
                 const GLuint second = resources.Texture(*texture, refusal);
@@ -445,6 +447,8 @@ int main()
                         Reset_Log();
                         const GLuint framebuffer = resources.Framebuffer(surface, NULL, 8, 8, refusal);
                         check(framebuffer != 0, "its target framebuffer is complete");
+                        check(resources.Target_Content(texture->level(0)),
+                                "a framebuffer-written texture is marked as GL-ordered target content");
                         Reset_Log();
                         const GLuint sampled = resources.Texture(*texture, refusal);
                         check(sampled != 0, "the render-target texture can be sampled");

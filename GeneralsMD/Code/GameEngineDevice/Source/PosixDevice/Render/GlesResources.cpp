@@ -875,6 +875,12 @@ GLuint GlesResources::Texture(PosixTexture9 &texture, std::string &refusal)
                 refusal, false);
 }
 
+bool GlesResources::Target_Content(const PosixImage &image) const
+{
+        std::map<const PosixImage *, TextureEntry>::const_iterator found = Textures.find(&image);
+        return found != Textures.end() && found->second.Target;
+}
+
 GLuint GlesResources::Buffer(PosixBufferStorage &storage, GLenum target, const Gles_Owner &owner,
         GLenum usage)
 {
