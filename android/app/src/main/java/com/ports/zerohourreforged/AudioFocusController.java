@@ -25,13 +25,14 @@ import java.lang.ref.WeakReference;
  * this the game keeps its stream open and mixes with the interruption.
  *
  * <p>The controller owns the focus request, the listener and the becoming-noisy receiver (headphones
- * unplugged), and reports three things to its {@link Listener}:
+ * unplugged), and reports these cases to its {@link Listener}:
  *
  * <ul>
- *   <li>a transient loss (a call, a duck request, the headphones going away): pause the game, and
- *       resume it when focus comes back;
+ *   <li>a transient loss (a call): pause the game, and resume it when focus comes back;
  *   <li>a permanent loss (another app took over for good): pause the game, and ask again the next
  *       time the player brings the game to the front;
+ *   <li>a duck request (a notification, a navigation prompt): keep playing; the platform lowers the
+ *       game's volume for the length of the sound;
  *   <li>gain: resume.
  * </ul>
  *
@@ -84,7 +85,10 @@ final class AudioFocusController implements AudioManager.OnAudioFocusChangeListe
                 .build();
         this.request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes)
-                .setWillPauseWhenDucked(true)
+                // A duck request is a notification or a navigation prompt, not a call: the platform
+                // lowers our volume and the game keeps running.  Asking to pause on duck turned every
+                // notification into a native-thread pause, and some apps never gave focus back.
+                .setWillPauseWhenDucked(false)
                 .setOnAudioFocusChangeListener(this)
                 .build();
     }
@@ -155,23 +159,33 @@ final class AudioFocusController implements AudioManager.OnAudioFocusChangeListe
         switch (focusChange) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 focused = true;
+                // Only a loss that actually paused the game needs a resume.  A gain after a duck
+                // request we ignored must not call back into the activity.
+                boolean wasInterrupted = interrupted;
                 interrupted = false;
                 registerNoisy();
-                notifyResumed();
+                if (wasInterrupted) {
+                    notifyResumed();
+                }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
                 // Permanent: the request is gone, so it has to be made again before resuming.
                 focused = false;
                 interrupted = true;
                 unregisterNoisy();
-                notifyInterrupted(false);
+                notifyInterrupted(true);
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                // The game has no ducking path (its volume is the engine's), so it pauses for the
-                // interruption and resumes when focus comes back.
+                // A call or another full interruption.  The request stays alive, so the platform's
+                // later gain is what resumes the game.
                 interrupted = true;
-                notifyInterrupted(true);
+                notifyInterrupted(false);
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                // A notification or a navigation prompt asked for less volume, not for a stop.
+                // Pausing here froze the match until that app gave focus back, which some never do;
+                // the platform ducks our stream instead and the game keeps playing.
+                Log.i(TAG, "audio focus duck request: the game keeps playing");
                 break;
             default:
                 break;

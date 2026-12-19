@@ -848,13 +848,17 @@ public class NativeActivity extends GeneralsSdlActivity {
     /**
      * The surface changed. SDL's callback (registered first) has just asked the native thread to
      * resume, which is right - a surface must be drawn into - unless an audio interruption is in
-     * progress, in which case the pause is re-applied so a resize cannot restart the sound.
+     * progress, in which case the pause is re-applied so a resize cannot restart the sound.  A
+     * surface that comes back after the interruption ended still has to resume the thread: SDL's
+     * own resume is gated on the pause having been lifted, and the pause was an audio one.
      */
     private void onSurfaceChanged() {
         surfaceReady = true;
         hideSystemUI();
         if (audioInterrupted) {
             pauseForInterruption();
+        } else if (resumed) {
+            resumeFromInterruption();
         }
     }
 
