@@ -237,8 +237,10 @@ Existing steps in the same workflow remain the surrounding gate: Gradle unit tes
 `arm64-v8a` build, `assembleDebug`, the APK/manifest assertions, every other `run_gles_*_test.sh`, and
 the final artifact upload.
 
-The Android emulator workflow (`.github/workflows/android-ci.yml`) builds and installs the APK but does
-not run the GLES host tests; it is useful for lifecycle checks, not for Adreno-specific rendering.
+The retired emulator workflow (`.github/workflows/android-ci.yml`) used to build and install the
+APK but never ran the GLES host tests; it was removed because it pinned an older NDK and never
+completed a run.  `build-android.yml` runs the GLES host suite in its host-tests job, before either
+native build.
 
 CI is the shader-language gate: `glslang-tools` is installed, so all 24 generated scene programs must
 compile as GLSL ES 3.10. A local machine without `glslangValidator` prints `SKIP` and is not a green

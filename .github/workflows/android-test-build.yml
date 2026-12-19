@@ -142,6 +142,14 @@ jobs:
           cache-read-only: false
           gradle-home-cache-cleanup: true
 
+      # The Gradle home is a tool cache; the launcher's build directory is not.  A reused runner
+      # must not package classes or resources left by an older checkout.
+      - name: Start from a clean launcher build tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf android/app/build
+
       # android/gradlew and its wrapper jar are build outputs (gitignored): android-packages.sh
       # generates them, so this workflow does the same rather than depending on the full pipeline
       # having run on the machine.

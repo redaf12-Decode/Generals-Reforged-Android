@@ -147,11 +147,10 @@ Ordered by what stands between the current APK and a playable game.
    original.  That is the price of needing no "All files access" permission; a
    player with the game on an SD card has to free that space first.
 
-9. **Two CI workflows, and the second one is dead.**  `android-ci.yml` still
-   pins NDK r26d, still tries to start an arm64 emulator and run a headless
-   test, and has not passed since it was written (its last three runs on `main`
-   failed).  Either it becomes the runtime test that item 1 needs, or it should
-   go; leaving it failing trains people to ignore CI.
+9. **The dead emulator workflow was removed.**  `android-ci.yml` pinned NDK
+   r26d, used the retired `build-android.sh` path and never completed a run.
+   `build-android.yml` is now the only production Android build pipeline; the emulator
+   smoke test that item 1 needs is still open.
 
 10. **No test runs on Android at all.**  `build-android.sh Release test` is a
     stub that prints "requires test runner APK" and skips.  The desktop suites

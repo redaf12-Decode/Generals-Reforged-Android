@@ -339,6 +339,16 @@ jobs:
           echo "ZH_BUILD_JOBS=${JOBS}" >> "${GITHUB_ENV}"
           echo "Native build parallelism: ${JOBS}"
 
+      # Only the tool caches above are restored.  The engine's build tree, the Gradle build
+      # directory and the packaged outputs are never cached, and removing them here also protects
+      # a reused or self-hosted workspace from compiling against objects left by an older commit.
+      - name: Start from a clean native build tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${BUILD_DIR}" android/app/build artifacts logs
+          mkdir -p logs
+
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash
         run: |

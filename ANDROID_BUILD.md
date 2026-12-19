@@ -284,9 +284,10 @@ iterates paths with the platform `android.graphics.PathIterator`, `minSdk` is
 accepts the library as an allowed optional one (and still requires it to be
 AArch64), so re-enabling it needs no change to the workflow.
 
-`.github/workflows/android-ci.yml` is the older workflow, with an emulator step
-that has never run to completion.  See `docs/porting/android-status.md` for the
-open work, including that one.
+`.github/workflows/build-android.yml` is the only production Android build workflow; the
+launcher-only test APK lives in `android-test-build.yml`.  The older emulator workflow
+(`android-ci.yml`) was removed: it pinned NDK r26d, used the retired `build-android.sh` path and
+never completed a run.
 
 ## What is still missing
 

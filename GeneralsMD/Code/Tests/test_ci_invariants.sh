@@ -10,6 +10,8 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 WORKFLOW="$ROOT/.github/workflows/build-android.yml"
+WARM="$ROOT/.github/workflows/warm-build-cache.yml"
+TEST_BUILD="$ROOT/.github/workflows/android-test-build.yml"
 ACTION="$ROOT/.github/actions/prepare-android-build/action.yml"
 PACKAGES="$ROOT/GeneralsMD/Code/Tools/android-packages.sh"
 VALIDATOR="$ROOT/GeneralsMD/Code/Tools/validate-android-apk.sh"
@@ -39,9 +41,17 @@ forbid() {
     fi
 }
 
-for file in "$WORKFLOW" "$ACTION" "$PACKAGES" "$VALIDATOR" "$RELEASE_VERIFIER" "$CMAKE" "$MAIN"; do
+for file in "$WORKFLOW" "$WARM" "$TEST_BUILD" "$ACTION" "$PACKAGES" "$VALIDATOR" "$RELEASE_VERIFIER" "$CMAKE" "$MAIN"; do
     [ -f "$file" ] || { echo "missing source: $file" >&2; exit 2; }
 done
+
+# The old emulator workflow pinned NDK r26d, used the retired build-android.sh path and never
+# completed a run.  It must not come back: build-android.yml is the one production pipeline.
+if [ -e "$ROOT/.github/workflows/android-ci.yml" ]; then
+    fail "the dead android-ci.yml is still present"
+else
+    echo "  ok   the dead android-ci.yml is gone"
+fi
 
 echo "== Workflow structure"
 python3 - "$WORKFLOW" <<'PY'
@@ -155,7 +165,7 @@ import sys
 import yaml
 
 problems = []
-for name in ("build-android.yml", "warm-build-cache.yml", "android-test-build.yml", "android-ci.yml"):
+for name in ("build-android.yml", "warm-build-cache.yml", "android-test-build.yml"):
     path = os.path.join(sys.argv[1], name)
     with open(path, encoding="utf-8") as handle:
         workflow = yaml.safe_load(handle)
@@ -191,11 +201,108 @@ if [ "$?" -ne 0 ]; then
 fi
 
 echo "== Cache correctness"
-# The vendor cache is keyed on the download inputs, not the commit, so a hit can restore tracked
-# engine sources from an older commit.  Every tracked file under the tree must go back to the
-# commit being built; restoring only WWVegas leaves the other tracked directories stale.
-need "$ACTION" 'git checkout -- GeneralsMD/Code/Libraries/Source' "the vendor cache restores every tracked engine source"
+# The vendor cache must hold only the sources vendor.sh downloads.  The whole Libraries/Source
+# tree includes WWVegas and the rest of the engine, and restoring it would put older engine
+# sources over the commit being built.  The version prefixes are bumped whenever the cached set
+# changes, so an older whole-tree cache cannot be restored under the new key.
+forbid "$ACTION" 'path: GeneralsMD/Code/Libraries/Source' "the vendor cache no longer stores the whole engine tree"
+forbid "$ACTION" 'GeneralsMD/Code/Libraries/Source/WWVegas' "the vendor cache no longer stores the engine source tree"
+need "$ACTION" 'GeneralsMD/Code/Libraries/Source/SDL3' "the vendor cache still stores the downloaded SDL3 source"
+need "$ACTION" 'android-vendor-v2-' "the vendor cache key is bumped for the narrowed set"
+need "$ACTION" 'rel-cxx17-v3-' "the compiler cache key is bumped for the narrowed set"
+need "$ACTION" 'git checkout -- GeneralsMD/Code/Libraries/Source' "the vendor cache restores tracked files"
 forbid "$ACTION" 'git checkout -- GeneralsMD/Code/Libraries/Source/WWVegas' "the vendor cache no longer restores only WWVegas"
+
+echo "== Cache separation"
+python3 - "$ROOT/.github" <<'PY'
+import glob
+import os
+import sys
+
+import yaml
+
+ROOT = sys.argv[1]
+VENDOR = "GeneralsMD/Code/Libraries/Source/"
+ALLOWED_VENDOR = (
+    VENDOR + "SDL3",
+    VENDOR + "miniaudio",
+    VENDOR + "glslang",
+    VENDOR + "SPIRV-Cross",
+    VENDOR + "SDL_shadercross",
+    VENDOR + "freetype",
+    VENDOR + "mbedtls",
+    VENDOR + "GameSpy",
+    VENDOR + "Compression/ZLib",
+    VENDOR + "Compression/LZHCompress/CompLibHeader",
+    VENDOR + "Compression/LZHCompress/CompLibSource",
+)
+FORBIDDEN = (
+    "build-android",
+    "build-macos",
+    "artifacts",
+    "libgenerals",
+    "android/app/build",
+    "jniLibs",
+    "Run/",
+    "WWVegas",
+)
+
+problems = []
+
+def steps(document):
+    for job in (document.get("jobs") or {}).values():
+        yield from (job.get("steps") or [])
+    yield from ((document.get("runs") or {}).get("steps") or [])
+
+def cached_paths(document):
+    for step in steps(document):
+        if not str(step.get("uses", "")).startswith("actions/cache@"):
+            continue
+        path = (step.get("with") or {}).get("path")
+        if isinstance(path, str):
+            for line in path.splitlines():
+                line = line.strip()
+                if line:
+                    yield line
+
+for path in sorted(glob.glob(os.path.join(ROOT, "workflows", "*.yml"))
+                   + glob.glob(os.path.join(ROOT, "actions", "*", "action.yml"))):
+    with open(path, encoding="utf-8") as handle:
+        document = yaml.safe_load(handle) or {}
+    name = os.path.relpath(path, ROOT)
+    for cached in cached_paths(document):
+        for forbidden in FORBIDDEN:
+            if forbidden in cached:
+                problems.append(f"{name}: caches build output or engine source ({cached})")
+        if cached == VENDOR.rstrip("/"):
+            problems.append(f"{name}: caches the whole engine source tree ({cached})")
+        if cached.startswith(VENDOR):
+            allowed = any(cached == allowed_path or cached.startswith(allowed_path + "/")
+                          for allowed_path in ALLOWED_VENDOR)
+            ffmpeg_archive = cached.startswith(VENDOR + "FFmpeg/") and (
+                "*.tar.xz" in cached or cached.endswith(".tar.xz"))
+            if not allowed and not ffmpeg_archive:
+                problems.append(f"{name}: caches a non-dependency engine path ({cached})")
+
+if problems:
+    for problem in problems:
+        print("FAIL:", problem, file=sys.stderr)
+    raise SystemExit(1)
+print("  ok   caches hold tools and downloaded dependencies, not engine build outputs")
+PY
+if [ "$?" -ne 0 ]; then
+    failures=$((failures + 1))
+fi
+
+echo "== Clean build trees"
+# Every workflow that compiles something must start from a clean output directory.  A restored
+# cache must never stand in for the commit being built, and a reused runner must not ship an
+# object, class or APK left by an earlier run.
+need "$WORKFLOW" 'Start from a clean native build tree' "the production build clears its native tree"
+need "$WORKFLOW" 'rm -rf "${BUILD_DIR}" android/app/build artifacts logs' "the production build clears its outputs"
+need "$WARM" 'Start from a clean native build tree' "the warm build clears its native tree"
+need "$WARM" 'rm -rf app/build' "the warm build clears the Gradle build directory"
+need "$TEST_BUILD" 'Start from a clean launcher build tree' "the test build clears its launcher tree"
 
 echo "== Native build identity and renderer isolation"
 need "$PACKAGES" 'verify_native_identity' "packaging verifies the native identity section"
