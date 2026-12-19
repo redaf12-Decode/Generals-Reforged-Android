@@ -191,7 +191,8 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 
 #if defined(ZH_PLATFORM_ANDROID)
 	// Touch first: the gestures here are the RTS's (a long press is a right click, two fingers
-	// zoom), and SDL's own touch-to-mouse emulation runs beside them for the plain taps.
+	// zoom).  A press on the twin-thumb HUD is handed from SdlTouch::handleEvent to TouchControls
+	// before the gesture reads it.  SDL's touch-to-mouse emulation is off (createWindowAndroid).
 	if (SdlInput_dispatchAndroid( event ))
 		return TRUE;
 #endif
@@ -338,6 +339,9 @@ void SdlInput_initAndroid( void )
 	// only, so the engine has one initialisation strategy and one owner for each subsystem.
 	if (!SDL_WasInit( SDL_INIT_GAMEPAD ))
 		LOGW( "SDL_INIT_GAMEPAD is not up: gamepads will not be reported (video still runs)" );
+
+	// no finger of the last session survives a pause or a resume
+	SdlTouch::reset();
 
 	LOGI( "SdlInput_initAndroid: done" );
 }
