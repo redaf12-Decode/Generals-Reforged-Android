@@ -75,7 +75,6 @@
 #include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/AI.h"					// aiIsIncomeNotATarget - a derrick is money, not a target
@@ -5853,7 +5852,8 @@ void PartitionManager::doBlockedShroudReveal( SightingInfo *sighting, const Obje
 		Bool revealed = sightMargin[ cell ] >= 0.0f || !groundHides;
 		if( revealed && stretched )
 		{
-			const Int reachCells = sightCellRadius( Weapon_elevatedRange( looker, flatRange, heights[ cell ] ) );
+			// a hill lengthens a look but looking up one shortens nothing: the hill hides what it hides
+			const Int reachCells = sightCellRadius( max( flatRange, Weapon_elevatedRange( looker, flatRange, heights[ cell ] ) ) );
 			revealed = offsetX * offsetX + offsetY * offsetY <= reachCells * ( reachCells + 1 );
 		}
 		sighting->m_revealedCells[ cell ] = PartitionManager_sightCellFlags( revealed, offsetX, offsetY, flatCellRadius );
@@ -7031,7 +7031,7 @@ Bool PartitionFilterFreeOfFog::allow( Object *other )
 	}
 	else
 		status = other->getShroudedStatus(m_comparisonIndex);
-	return shroudLetsThrough(status) || (m_radar && RadarCoverageBehavior::isTracked(m_radar, other));
+	return shroudLetsThrough(status);
 }
 
 //-----------------------------------------------------------------------------

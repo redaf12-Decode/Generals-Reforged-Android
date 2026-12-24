@@ -975,7 +975,8 @@ WideChar Keyboard::translateKey( WideChar keyCode )
 				return( m_keyNames[ ubKeyCode ].shifted2 );
 			}
 			
-			if( isShift() || getCapsState() && GameIsAlpha( m_keyNames[ ubKeyCode ].stdKey ) )
+			// the keys' own shift: the phone's latched one never capitalises what is typed
+			if( ( m_modifiers & ( KEY_STATE_LSHIFT | KEY_STATE_RSHIFT ) ) || getCapsState() && GameIsAlpha( m_keyNames[ ubKeyCode ].stdKey ) )
 			{
 				return( m_keyNames[ ubKeyCode ].shifted );
 			}

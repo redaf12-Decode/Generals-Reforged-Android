@@ -141,6 +141,7 @@ static int GetSystemMetrics( int which )
 #endif
 #include "Common/OptionsCatalog.h"
 #include "GameClient/TouchUI.h"
+#include "Common/DeviceInsets.h"
 #include "GameClient/TouchBox.h"
 #include "GameClient/TouchControls.h"
 #include "Platform/WaterScreenReflection.h"
@@ -178,7 +179,6 @@ static int GetSystemMetrics( int which )
 #include "GameClient/ParticleSys.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/Display.h"
 #include "GameLogic/AI.h"
@@ -207,6 +207,7 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/Module/SupplyCenterProductionExitUpdate.h"
 #include "WWMath/matrix3d.h"
 #include "Common/JobSystem.h"
+#include "Common/CpuClusters.h"
 #include "Common/CriticalSection.h"
 #include "GameClient/Drawable.h"
 #include "Common/BuildAssistant.h"
@@ -1873,30 +1874,30 @@ TEST(multiplayer_reforged_ini_appends_its_colours_after_eas_eight)
 		{ "Color:SkyBlue",   50, 215, 230,   50, 215, 230 },
 		{ "Color:Purple",   150,   0, 200,  223,   0, 156 },
 		{ "Color:Pink",     255, 150, 255,  255, 130, 248 },
-		{ "Color:Teal",       0, 140, 130,    0, 180, 165 },
-		{ "Color:Lime",     166, 217,   0,  166, 217,   0 },
-		{ "Color:Navy",      37,  59, 155,   70, 100, 225 },
-		{ "Color:Magenta",  201,   0, 120,  240,  30, 160 },
-		{ "Color:Brown",    164,  90,  42,  200, 120,  65 },
-		{ "Color:Lavender", 165, 139, 255,  165, 139, 255 },
-		{ "Color:Coral",    240,  90,  69,  240,  90,  69 },
-		{ "Color:Olive",    120, 140,   0,  160, 180,  20 },
-		{ "Color:Maroon",   128,   0,  32,  180,  30,  60 },
-		{ "Color:Mint",     120, 240, 170,  120, 240, 170 },
-		{ "Color:White",    235, 235, 235,  235, 235, 235 },
-		{ "Color:Charcoal",  64,  64,  64,  110, 110, 110 },
-		{ "Color:Silver",   160, 160, 170,  160, 160, 170 },
-		{ "Color:Steel",     90, 120, 160,  120, 150, 195 },
-		{ "Color:Indigo",    75,   0, 130,  125,  60, 210 },
-		{ "Color:Peach",    255, 195, 145,  255, 195, 145 },
-		{ "Color:Forest",    30, 100,  40,   55, 150,  65 },
-		{ "Color:Rose",     255,  90, 140,  255,  90, 140 },
-		{ "Color:Plum",     130,  50, 100,  175,  80, 140 },
-		{ "Color:Rust",     175,  65,  15,  210,  90,  40 },
-		{ "Color:SeaGreen",  40, 150,  95,   60, 180, 120 },
-		{ "Color:Lemon",    250, 245, 130,  250, 245, 130 },
-		{ "Color:Orchid",   215, 110, 215,  215, 110, 215 },
-		{ "Color:Chocolate", 90,  50,  20,  140,  85,  45 },
+		{ "Color:Teal",       0, 104, 112,    0, 124, 120 },
+		{ "Color:Lime",     104, 255,   0,  104, 255,   0 },
+		{ "Color:Navy",       0,  40, 200,   32,  88, 172 },
+		{ "Color:Magenta",  248,  32, 248,  248,  32, 248 },
+		{ "Color:Brown",    144, 112,  56,  144, 112,  56 },
+		{ "Color:Lavender", 144, 160, 255,  144, 160, 255 },
+		{ "Color:Coral",    224, 120,  88,  224, 120,  88 },
+		{ "Color:Olive",    120, 152,   0,  120, 152,   0 },
+		{ "Color:Maroon",   144,   0,  48,  170,   0,  70 },
+		{ "Color:Mint",     112, 255, 192,  112, 255, 192 },
+		{ "Color:White",    250, 250, 250,  250, 250, 250 },
+		{ "Color:Charcoal",  45,  45,  45,   80,  80,  80 },
+		{ "Color:Silver",   170, 172, 178,  170, 172, 178 },
+		{ "Color:Steel",     84, 132, 176,   84, 132, 176 },
+		{ "Color:Indigo",    72,   0, 120,  120,   0, 180 },
+		{ "Color:Peach",    255, 200, 168,  255, 200, 168 },
+		{ "Color:Forest",     0,  80,   0,    0, 116,   0 },
+		{ "Color:Rose",     255,  96, 160,  255,  96, 160 },
+		{ "Color:Plum",     120,  72, 128,  152,  92, 128 },
+		{ "Color:Rust",     184,  56,   8,  184,  56,   8 },
+		{ "Color:SeaGreen",   0, 184, 144,    0, 184, 144 },
+		{ "Color:Lemon",    255, 255, 152,  255, 255, 152 },
+		{ "Color:Orchid",   168, 104, 200,  168, 104, 200 },
+		{ "Color:Chocolate",104,  56,   0,  118,  62,   6 },
 	};
 	const Int total = (Int)( sizeof( colours ) / sizeof( colours[ 0 ] ) );
 	CHECK_EQ( total, MAX_SLOTS );
@@ -2665,12 +2666,12 @@ TEST(hotkeys_file_reads_the_launchers_rows_and_leaves_its_defaults_out)
 	CHECK( hold != NULL && hold->barOnly && hold->binding == HotkeyBinding( "", "CTRL" ) && hold->pair == "END_FORCEATTACK" );
 	CHECK( idle != NULL && idle->launcherDefault && idle->binding.key == "KEY_I" );
 	// the signals to the allies start on Alt and Z, X and C (issue 129) and the bar's command tabs on
-	// Ctrl with Q, W, E and R, the game's own keys (MetaMap::keepArrowsForCamera), so the options
+	// Ctrl with Q, W and E, the game's own keys (MetaMap::keepArrowsForCamera), so the options
 	// menu shows them with no launcher part in the file (item 546)
 	static const char *const ASKS[][ 4 ] = { { "SIGNAL_ATTACK", "KEY_Z", "ALT", "INFORMATION" },
 		{ "SIGNAL_DEFEND", "KEY_X", "ALT", "INFORMATION" }, { "SIGNAL_ATTENTION", "KEY_C", "ALT", "INFORMATION" },
 		{ "TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "CTRL", "INTERFACE" }, { "TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "CTRL", "INTERFACE" },
-		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL", "INTERFACE" }, { "TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL", "INTERFACE" },
+		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL", "INTERFACE" },
 		{ "TOGGLE_KEY_GRID_TRAY", "KEY_TAB", "CTRL", "INTERFACE" } };
 	for( size_t ask = 0; ask < sizeof( ASKS ) / sizeof( ASKS[ 0 ] ); ask++ )
 	{
@@ -7063,6 +7064,55 @@ TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 	TheWritableGlobalData = saved;
 }
 
+TEST(slow_room_speeds_are_retail_game_speed_on_fewer_ticks)
+{
+	/* 0.5x and 0.75x, a LAN or custom online room's slow picks, are wall pacing alone: MSG_NEW_GAME gets
+	   retail's game speed, so the simulation and its CRC are 1.0x's, and the room ticks that share of the
+	   match's frames a second (15 and 23 at 30).  Every other pick ticks the match's frames. */
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+
+	for( Int i = 0; i < ROOM_SLOW_GAME_SPEED_COUNT; ++i )
+	{
+		const Int pick = ROOM_SLOW_GAME_SPEED_PERCENTS[ i ];
+		CHECK( GameSpeed_isRoomSlow( pick ) );
+		CHECK( GameSpeed_isRoomAllowed( pick ) );
+		CHECK( !GameSpeed_isAllowed( pick ) );		// never a game speed: no save or replay field of its own
+		CHECK_EQ( ClampPlayerGameSpeedPercent( GameSpeed_ofRoomPick( pick ) ), (Int)RETAIL_GAME_SPEED_PERCENT );
+	}
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), ( (Int)LOGICFRAMES_PER_SECOND + 1 ) / 2 );
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 75 ), ( (Int)LOGICFRAMES_PER_SECOND * 75 + 50 ) / 100 );
+	if( LOGICFRAMES_PER_SECOND == 30 )
+	{
+		CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), 15 );
+		CHECK_EQ( GameEngine_roomFramesPerSecond( 75 ), 23 );
+	}
+	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
+	{
+		const Int pick = PLAYER_GAME_SPEED_PERCENTS[ i ];
+		CHECK( !GameSpeed_isRoomSlow( pick ) );
+		CHECK_EQ( GameSpeed_ofRoomPick( pick ), pick );
+		CHECK_EQ( GameEngine_roomFramesPerSecond( pick ), (Int)LOGICFRAMES_PER_SECOND );
+	}
+	// -fps for a test scales the slow room too
+	TheWritableGlobalData->m_framesPerSecondLimit = 2 * LOGICFRAMES_PER_SECOND;
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), (Int)LOGICFRAMES_PER_SECOND );
+
+	// a room's setter keeps the slow picks and still snaps anything else to a player's speed
+	SkirmishGameInfo room;
+	room.init();
+	room.setGameSpeedPercent( 50 );
+	CHECK_EQ( room.getGameSpeedPercent(), 50 );
+	room.setGameSpeedPercent( 75 );
+	CHECK_EQ( room.getGameSpeedPercent(), 75 );
+	room.setGameSpeedPercent( 60 );
+	CHECK_EQ( room.getGameSpeedPercent(), (Int)RETAIL_GAME_SPEED_PERCENT );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(ranked_matches_play_retail_pace_and_custom_rooms_stay_native)
 {
 	/* A LAN game, a Quick Match and a Play vs AI match play RETAIL_GAME_SPEED_PERCENT, retail's own
@@ -9498,9 +9548,8 @@ static Bool drawIs( Int pick, Bool oldFactionsOnly, const std::vector<Int> &want
 
 // A seat's Random narrowed to a pool rides in its faction number, which every lobby message, slot
 // string, save and replay already carries, so the pool has to come back out of the number whole and
-// the draw has to be that pool on every machine.  Turkiye's RandomExcluded, read from the shipped
-// master, keeps it out of a plain Random and out of the default pool; a pool can still tick it in.
-TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
+// the draw has to be that pool on every machine.
+TEST(random_pool_round_trips_and_draws_its_armies)
 {
 	CHECK( bootOnce() );
 	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
@@ -9510,62 +9559,34 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	ThePlayerTemplateStore = NEW PlayerTemplateStore;
 	ThePlayerTemplateStore->init();
 
-	// Turkiye's block as the master ships it, the fields the draw reads
-	std::string turkiye;
-	{
-		std::ifstream master( std::string( ZH_CODE_DIR ) + "/Data/INI/PlayerTemplateReforged.ini" );
-		CHECK( master.good() );
-		std::string line;
-		Bool inBlock = FALSE;
-		while( std::getline( master, line ) )
-		{
-			std::istringstream words( line );
-			std::string first, second;
-			words >> first >> second;
-			if( first == "PlayerTemplate" )
-				inBlock = second == "FactionTurkiye";
-			if( !inBlock )
-				continue;
-			if( first == "PlayerTemplate" || first == "Side" || first == "StartingBuilding" || first == "OldFaction" || first == "RandomExcluded" || first == "End" )
-				turkiye += line + "\n";
-			if( first == "End" )
-				inBlock = FALSE;
-		}
-	}
-	CHECK( turkiye.find( "RandomExcluded" ) != std::string::npos );
-
-	std::string text =
+	const char *const text =
 		"PlayerTemplate FactionObserver\n  Side = Observer\nEnd\n"
 		"PlayerTemplate FactionAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\n  OldFaction = Yes\nEnd\n"
 		"PlayerTemplate FactionAmericaAirForceGeneral\n  Side = AmericaAirForceGeneral\n  StartingBuilding = AirF_AmericaCommandCenter\nEnd\n"
-		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\n  OldFaction = Yes\nEnd\n";
-	text += turkiye;
-	writeFile( TEST_INI, text.c_str() );
+		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\n  OldFaction = Yes\nEnd\n"
+		"PlayerTemplate FactionGLAToxinGeneral\n  Side = GLAToxinGeneral\n  StartingBuilding = Chem_GLACommandCenter\nEnd\n";
+	writeFile( TEST_INI, text );
 	CHECK( loadIni( TEST_INI ) );
 	CHECK_EQ( ThePlayerTemplateStore->getPlayerTemplateCount(), 5 );
-	CHECK( ThePlayerTemplateStore->getNthPlayerTemplate( 4 )->isRandomExcluded() );
 
-	// the observer has no command center, so the pool's bits are America, Air Force, China, Turkiye
+	// the observer has no command center, so the pool's bits are America, Air Force, China, Toxin
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
 	const Int four[] = { 1, 2, 3, 4 };
 	CHECK( candidates == std::vector<Int>( four, four + 4 ) );
-	CHECK_EQ( GetDefaultRandomPool(), 0x7u );
+	CHECK_EQ( GetDefaultRandomPool(), 0xFu );
 
-	// plain Random never lands on Turkiye, and the old-factions rule narrows it further; the plain
-	// draw is also Quick Match's army list, so Turkiye is not offered there
-	// (populateQMSideComboBox in WOLQuickMatchMenu.cpp)
-	const Int three[] = { 1, 2, 3 };
+	// plain Random draws every army, and the old-factions rule narrows it
 	const Int old[] = { 1, 3 };
-	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, FALSE, std::vector<Int>( three, three + 3 ) ) );
+	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, FALSE, std::vector<Int>( four, four + 4 ) ) );
 	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, TRUE, std::vector<Int>( old, old + 2 ) ) );
 
 	// the default pool and an empty one are plain Random, so a lobby that ticked nothing new sends -1
 	CHECK_EQ( EncodeRandomPool( GetDefaultRandomPool() ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( EncodeRandomPool( 0 ), (Int)PLAYERTEMPLATE_RANDOM );
-	CHECK_EQ( DecodeRandomPool( PLAYERTEMPLATE_RANDOM ), 0x7u );
+	CHECK_EQ( DecodeRandomPool( PLAYERTEMPLATE_RANDOM ), 0xFu );
 
-	// America and Turkiye: the pick is a Random, a valid faction number, and gives the pool back
+	// America and Toxin: the pick is a Random, a valid faction number, and gives the pool back
 	const Int pick = EncodeRandomPool( 0x9 );
 	CHECK( pick < PLAYERTEMPLATE_RANDOM_POOL );
 	CHECK( IsRandomPlayerTemplate( pick ) );
@@ -9573,7 +9594,7 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK_EQ( DecodeRandomPool( pick ), 0x9u );
 	const Int ticked[] = { 1, 4 };
 	CHECK( drawIs( pick, FALSE, std::vector<Int>( ticked, ticked + 2 ) ) );
-	// Turkiye alone in a limited-armies game leaves nothing, so it draws as plain Random
+	// Toxin alone in a limited-armies game leaves nothing, so it draws as plain Random
 	CHECK( drawIs( EncodeRandomPool( 0x8 ), TRUE, std::vector<Int>( old, old + 2 ) ) );
 
 	// the widest pool still round-trips; one past it, and the unused negatives, are refused
@@ -9603,10 +9624,10 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "PFFFFFFFF" ) ) ) );
 
 	// the preferences keep a pool by names, so a template added in front of them leaves the pool its armies
-	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionTurkiye" );
+	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionGLAToxinGeneral" );
 	CHECK_STR( PlayerTemplatePreference( 2 ).str(), "2" );
 	CHECK_EQ( PlayerTemplateFromPreference( PlayerTemplatePreference( pick ) ), pick );
-	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionTurkiye,FactionGone" ) ), EncodeRandomPool( 0x8 ) );
+	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionGLAToxinGeneral,FactionGone" ) ), EncodeRandomPool( 0x8 ) );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionGone" ) ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "3" ) ), 3 );
 	// a pool a build before the names wrote by number is dropped, its bits being anyone's now
@@ -11731,20 +11752,6 @@ TEST(camera_heading_snaps_to_the_nearest_eighth_on_both_sides_of_zero)
 	CHECK_NEAR( View_snapAngleToEighth( -3.0f * step + 0.05f ), -3.0f * step, 0.0001f );
 }
 
-/** GitHub #292: the camera turns smoothly by default and Ctrl held snaps it; the 45 degree box keeps
-	 its meaning and Shift still flips the box for one turn.  Ctrl beats both. */
-TEST(camera_turn_snaps_with_ctrl_and_shift_flips_the_box)
-{
-	CHECK( !View_cameraTurnSnaps( FALSE, FALSE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, FALSE, TRUE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, TRUE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, TRUE, TRUE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, FALSE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, FALSE, TRUE ) );
-	CHECK( !View_cameraTurnSnaps( TRUE, TRUE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, TRUE, TRUE ) );
-}
-
 /** One press of a rotate key is one eighth, from whatever the heading happens to be - including a
 	 heading a script left off the grid, which is snapped first so the key never lands between two
 	 eighths. */
@@ -11922,7 +11929,7 @@ TEST(artillery_barrage_guns_hang_no_altitude_line)
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE, KINDOF_IGNORED_IN_GUI ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_SELECTABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_TRANSPORT, KINDOF_IGNORED_IN_GUI ) ) == TRUE );
-	// the Kargu drone is UNATTACKABLE and a real, drawn aircraft
+	// UNATTACKABLE alone is still a real, drawn aircraft
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_VEHICLE, KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PROJECTILE ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PARACHUTE ) ) == FALSE );
@@ -12266,6 +12273,72 @@ TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
 	TheWritableGlobalData = saved;
 }
 
+/** The phone's two layouts (kanban #1147): Android is the twin thumbs over the phone UI, PC keeps the
+	 phone UI's menus and takes the thumbs away for the desktop's Classic bar, which forcePhoneOptions
+	 holds; a desktop without -touch is neither and keeps its own bar. */
+/** The phone's PC layout draws the desktop bar larger as far as the screen's width lets it: 1.25 on a
+	 20:9 phone, none on 16:9, and a desktop keeps its own size. */
+TEST(touch_pc_bar_grows_as_far_as_the_width_lets_it)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	Real sx, sy, originX;
+	ControlBarHudPieceTransform( ControlBar::CB_PANEL_RIGHT, 2400.0f, 1080.0f, &sx, &sy, &originX );
+	CHECK_NEAR( sy, 1.8f, 0.001f );
+
+	TheWritableGlobalData->m_touchControls = TRUE;
+	TheWritableGlobalData->m_touchLayout = TOUCH_LAYOUT_PC;
+	ControlBarHudPieceTransform( ControlBar::CB_PANEL_RIGHT, 2400.0f, 1080.0f, &sx, &sy, &originX );
+	CHECK_NEAR( sy, 1.8f * 1.25f, 0.001f );
+	ControlBarHudPieceTransform( ControlBar::CB_PANEL_RIGHT, 1920.0f, 1080.0f, &sx, &sy, &originX );
+	CHECK_NEAR( sy, 1.8f, 0.001f );
+
+	TheWritableGlobalData->m_touchLayout = TOUCH_LAYOUT_ANDROID;
+	ControlBarHudPieceTransform( ControlBar::CB_PANEL_RIGHT, 2400.0f, 1080.0f, &sx, &sy, &originX );
+	CHECK_NEAR( sy, 1.8f, 0.001f );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+TEST(touch_layout_splits_the_phone_ui_from_the_match_controls)
+{
+	const OptionDef *layout = findOptionDef( "TouchLayout" );
+	CHECK( layout != NULL );
+	CHECK( !optionHiddenOnPhone( *layout ) );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	GlobalData *data = TheWritableGlobalData;
+	CHECK_EQ( data->m_touchLayout, (Int)TOUCH_LAYOUT_ANDROID );
+
+	data->m_touchControls = FALSE;
+	data->m_hudLayout = HUD_LAYOUT_GRID;
+	layout->set( TOUCH_LAYOUT_PC );
+	forcePhoneOptions();
+	CHECK_EQ( data->m_hudLayout, (Int)HUD_LAYOUT_GRID );
+	CHECK( !TouchControls_enabled() );
+
+	data->m_touchControls = TRUE;
+	layout->set( TOUCH_LAYOUT_ANDROID );
+	forcePhoneOptions();
+	CHECK_EQ( data->m_hudLayout, 0 );
+	CHECK( TouchControls_enabled() );
+
+	layout->set( TOUCH_LAYOUT_PC );
+	forcePhoneOptions();
+	CHECK_EQ( data->m_hudLayout, (Int)HUD_LAYOUT_CLASSIC );
+	CHECK( !TouchControls_enabled() );
+	CHECK_EQ( data->m_hotkeyScheme, (Int)hotkeySchemeFor( HUD_LAYOUT_CLASSIC, data->m_gridKeys ) );
+
+	// a Classic line in a phone's file still gives way to the Reforged bar
+	data->m_hudLayout = HUD_LAYOUT_RETAIL;
+	forcePhoneOptions();
+	CHECK_EQ( data->m_hudLayout, (Int)HUD_LAYOUT_CLASSIC );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 /** The touch layer's arithmetic: a dp is the screen height over 460.8, never rounds a real size to
 	 nothing, a font's points are three quarters of its em, and a layout's touch master is the same
 	 name with Touch before .wnd. */
@@ -12295,6 +12368,58 @@ TEST(touch_ui_dp_points_and_layout_names)
 	CHECK_STR( TouchUI_layoutName( ".wnd" ).str(), ".wnd" );
 }
 
+/** The device's dp cap (DeviceInsets::pixelsPerDpCap): a phone up to 412 Android dp tall keeps
+	 height / 460.8, and a tablet's dp stops at the size it has on that phone, so its clusters keep a
+	 phone's millimetres and the screen gets more dp of map.  No cap (0) is the old dp. */
+TEST(touch_ui_dp_cap_keeps_phones_and_shrinks_tablets)
+{
+	// a 2340x1080 phone at density 2.625 drawn at its own size: the cap is over its dp, nothing moves
+	const Real phoneCap = TouchUI_pixelsPerDpCapFor( 2.625f, 1080, 1080 );
+	CHECK_NEAR( phoneCap, 2.347f, 0.01f );
+	CHECK_NEAR( TouchUI_pixelsPerDpOn( 2340, 1080, phoneCap ), 1080.0f / 460.8f, 0.0001f );
+	CHECK_EQ( TouchUI_pixelsPerDpOn( 2340, 1080, phoneCap ), TouchUI_pixelsPerDpOn( 2340, 1080, 0.0f ) );
+
+	// a 2560x1600 tablet at density 2: 1.788 pixels a dp, a 1432 x 895 dp screen, where it was 3.125
+	const Real tabletCap = TouchUI_pixelsPerDpCapFor( 2.0f, 1600, 1600 );
+	CHECK_NEAR( tabletCap, 1.788f, 0.01f );
+	CHECK_NEAR( TouchUI_pixelsPerDpOn( 2560, 1600, 0.0f ), 3.125f, 0.0001f );
+	const Real tablet = TouchUI_pixelsPerDpOn( 2560, 1600, tabletCap );
+	CHECK_NEAR( tablet, 1.788f, 0.01f );
+	CHECK_NEAR( 2560.0f / tablet, 1432.0f, 1.0f );
+	CHECK_NEAR( 1600.0f / tablet, 895.0f, 1.0f );
+	// drawn below its own resolution the cap shrinks with the game's pixels
+	CHECK_NEAR( TouchUI_pixelsPerDpCapFor( 2.0f, 800, 1600 ), tabletCap / 2.0f, 0.0001f );
+	CHECK_EQ( TouchUI_pixelsPerDpCapFor( 0.0f, 1600, 1600 ), 0.0f );
+
+	// the two-argument form and TouchUI_dpOn read the device's cap; 0 is the old dp
+	DeviceInsets &insets = TheDeviceInsets();
+	const Real saved = insets.pixelsPerDpCap;
+	insets.pixelsPerDpCap = 0.0f;
+	CHECK_EQ( TouchUI_dpOn( 48.0f, 2560, 1600 ), 150 );
+	insets.pixelsPerDpCap = tabletCap;
+	CHECK_NEAR( TouchUI_pixelsPerDpOn( 2560, 1600 ), tablet, 0.0001f );
+	CHECK_EQ( TouchUI_dpOn( 48.0f, 2560, 1600 ), 86 );
+	insets.pixelsPerDpCap = saved;
+}
+
+/** The Android stick pans nothing inside its dead zone, full speed at the rim, and a third of it at
+	 half the throw past the dead zone, so a wobbling thumb aims instead of jumping the camera. */
+TEST(touch_stick_response_curves_fine_aim)
+{
+	CHECK_EQ( TouchControls_stickResponse( 0.0f ), 0.0f );
+	CHECK_EQ( TouchControls_stickResponse( 0.12f ), 0.0f );
+	CHECK_NEAR( TouchControls_stickResponse( 1.0f ), 1.0f, 1e-6f );
+	CHECK_NEAR( TouchControls_stickResponse( 1.4f ), 1.0f, 1e-6f );
+	CHECK_NEAR( TouchControls_stickResponse( 0.56f ), 0.33f, 0.01f );
+	Real last = 0.0f;
+	for (Int step = 0; step <= 88; ++step)
+	{
+		const Real response = TouchControls_stickResponse( 0.12f + step * 0.01f );
+		CHECK( response >= last );
+		last = response;
+	}
+}
+
 /** The in-match touch HUD's side sheets are picked by the template's side, generals included and
 	 Türkiye by its own name (its base side is USA); an observer or a civilian draws the shared set.  A
 	 unit held in ÜRET's fan is one under 250 ms, one more each 250 ms after, cut to the purse but never
@@ -12306,7 +12431,6 @@ TEST(touch_hud_side_suffix_and_held_unit_count)
 	CHECK_STR( TouchControls_sideSuffix( "ChinaNukeGeneral" ), "China" );
 	CHECK_STR( TouchControls_sideSuffix( "GLAToxinGeneral" ), "Gla" );
 	CHECK_STR( TouchControls_sideSuffix( "GLA" ), "Gla" );
-	CHECK_STR( TouchControls_sideSuffix( "Turkiye" ), "Turkiye" );
 	CHECK_STR( TouchControls_sideSuffix( "USA" ), "" );
 	CHECK_STR( TouchControls_sideSuffix( "Observer" ), "" );
 	CHECK_STR( TouchControls_sideSuffix( "Civilian" ), "" );
@@ -12325,20 +12449,55 @@ TEST(touch_hud_side_suffix_and_held_unit_count)
 
 /** The owner's focus area (2026-12-05): no key, stick, plate, chip, strip or title plate of the touch
 	 match HUD enters the middle of the screen at 16:9, 21:9, 20:9, 4:3 and a 1600x720 phone, and the
-	 area is the generous middle (over 45% of the width and over 55% of the height). */
+	 area is the generous middle (over 45% of the width and over 55% of the height).  The last screen is a
+	 2560x1600 tablet with its dp capped (1.788 pixels): the keys keep a phone's size in their corners. */
 TEST(touch_hud_keeps_out_of_the_focus_area)
 {
-	const Int sizes[][ 2 ] = { { 1920, 1080 }, { 2520, 1080 }, { 1600, 720 }, { 2048, 1536 }, { 2400, 1080 }, { 2000, 923 } };
+	// 16:9, 21:9, 20:9 (1600x720 and 2400x1080), 4:3, 18:9 (2160x1080), 19.5:9 (2000x923) and the capped tablet
+	const Int sizes[][ 3 ] = { { 1920, 1080, 0 }, { 2520, 1080, 0 }, { 1600, 720, 0 }, { 2048, 1536, 0 }, { 2400, 1080, 0 },
+		{ 2160, 1080, 0 }, { 2000, 923, 0 }, { 2560, 1600, 1 } };
+	DeviceInsets &insets = TheDeviceInsets();
+	const Real savedCap = insets.pixelsPerDpCap;
 	for (Int s = 0; s < (Int)(sizeof( sizes ) / sizeof( sizes[ 0 ] )); ++s)
 	{
 		const Int w = sizes[ s ][ 0 ], h = sizes[ s ][ 1 ];
+		insets.pixelsPerDpCap = sizes[ s ][ 2 ] ? TouchUI_pixelsPerDpCapFor( 2.0f, h, h ) : 0.0f;
 		const IRegion2D focus = TouchControls_focusArea( w, h );
 		CHECK( focus.hi.x - focus.lo.x > w * 45 / 100 );
 		CHECK( focus.hi.y - focus.lo.y > h * 55 / 100 );
 		CHECK( focus.lo.x + focus.hi.x >= w - 1 && focus.lo.x + focus.hi.x <= w + 1 );
 		IRegion2D rects[ 32 ];
 		const Int count = TouchControls_permanentRects( w, h, rects, 32 );
-		CHECK( count >= 26 );		// the camera's ZOOM and TURN sliders are the last two
+		CHECK( count >= 30 );		// the camera's ZOOM and TURN sliders are the last two
+		// the left thumb's column docked on the stick's top left, ALERT (11) on its ring and IDLE (12) over it: a finger
+		// wide, inside the safe side, under the minimap's plate (13), apart; ALERT's rim off the stick's (9) and left
+		// of TAKIM (10), which docks on the ring's top right, a finger wide, clear of ZOOM's track
+		const Real dp = TouchUI_pixelsPerDpOn( w, h );
+		const Int column[] = { 11, 12 };
+		for (Int c = 0; c < 2; ++c)
+		{
+			const IRegion2D &k = rects[ column[ c ] ];
+			CHECK( k.width() >= 48.0f * dp - 2.0f && k.height() >= 48.0f * dp - 2.0f );
+			CHECK( k.lo.x >= 36.0f * dp - 1.0f );
+			CHECK( k.lo.y >= rects[ 13 ].hi.y );
+		}
+		const IRegion2D &stick = rects[ 9 ], &team = rects[ 10 ], &alert = rects[ 11 ], &idle = rects[ 12 ], &zoom = rects[ count - 2 ];
+		CHECK( idle.hi.y + REAL_TO_INT( 6.0f * dp ) <= alert.lo.y );
+		const Real apartX = (alert.lo.x + alert.hi.x - stick.lo.x - stick.hi.x) / 2.0f;
+		const Real apartY = (alert.lo.y + alert.hi.y - stick.lo.y - stick.hi.y) / 2.0f;
+		CHECK( sqrtf( apartX * apartX + apartY * apartY ) >= (stick.width() + alert.width()) / 2.0f + 2.0f * dp );
+		CHECK( alert.hi.x <= team.lo.x && idle.hi.x <= team.lo.x );
+		CHECK( team.width() >= 48.0f * dp - 2.0f && team.height() >= 48.0f * dp - 2.0f );
+		CHECK( team.hi.x <= zoom.lo.x + 1 || team.hi.y <= zoom.lo.y );
+		// the player's row under the money: SOHBET (boxes + 2), the players' key beside it (boxes + 5) and, where it
+		// stands below the money (4:3), the points key (boxes + 7) share both edges, 48 dp tall, 8 dp apart
+		const Int boxes = count - 17;
+		const IRegion2D &chat = rects[ boxes + 2 ], &players = rects[ boxes + 5 ], &points = rects[ boxes + 7 ];
+		CHECK( chat.lo.y == players.lo.y && chat.hi.y == players.hi.y );
+		CHECK_NEAR( chat.height(), 48.0f * dp, 1.5f );
+		CHECK_NEAR( (Real)( players.lo.x - chat.hi.x ), 8.0f * dp, 1.5f );
+		if (points.lo.y > rects[ boxes + 1 ].hi.y)
+			CHECK( points.lo.y == chat.lo.y && points.hi.y == chat.hi.y && points.lo.x == players.lo.x );
 		for (Int i = 0; i < count; ++i)
 		{
 			const IRegion2D &r = rects[ i ];
@@ -12349,6 +12508,33 @@ TEST(touch_hud_keeps_out_of_the_focus_area)
 					r.lo.x, r.lo.y, r.hi.x, r.hi.y, focus.lo.x, focus.lo.y, focus.hi.x, focus.hi.y );
 			CHECK( clear );
 		}
+	}
+
+	// the capped tablet's main key (0), BUILD (6) and stick (9) stand as far from their corners and are as
+	// big, in dp, as on a 2400x1080 phone, so a thumb finds them at a phone's reach
+	IRegion2D phone[ 32 ], tablet[ 32 ];
+	insets.pixelsPerDpCap = 0.0f;
+	TouchControls_permanentRects( 2400, 1080, phone, 32 );
+	const Real phoneDp = TouchUI_pixelsPerDpOn( 2400, 1080 );
+	insets.pixelsPerDpCap = TouchUI_pixelsPerDpCapFor( 2.0f, 1600, 1600 );
+	TouchControls_permanentRects( 2560, 1600, tablet, 32 );
+	const Real tabletDp = TouchUI_pixelsPerDpOn( 2560, 1600 );
+	insets.pixelsPerDpCap = savedCap;
+	CHECK_NEAR( tabletDp, 1.788f, 0.01f );
+	CHECK( tablet[ 0 ].height() < phone[ 0 ].height() );		// 0.76 of the phone's pixels; uncapped it was 1.33
+	const Int corner[] = { 0, 6, 9 };
+	for (Int c = 0; c < 3; ++c)
+	{
+		const IRegion2D &p = phone[ corner[ c ] ], &t = tablet[ corner[ c ] ];
+		const Bool right = corner[ c ] != 9;
+		const Real phoneSide = right ? ( 2400 - p.hi.x ) / phoneDp : p.lo.x / phoneDp;
+		const Real tabletSide = right ? ( 2560 - t.hi.x ) / tabletDp : t.lo.x / tabletDp;
+		printf( "  control %d: %.1f dp from the side and %.1f dp up on the phone, %.1f and %.1f on the tablet\n", corner[ c ],
+			phoneSide, ( 1080 - p.hi.y ) / phoneDp, tabletSide, ( 1600 - t.hi.y ) / tabletDp );
+		CHECK_NEAR( tabletSide, phoneSide, 1.5f );
+		CHECK_NEAR( ( 1600 - t.hi.y ) / tabletDp, ( 1080 - p.hi.y ) / phoneDp, 1.5f );
+		CHECK_NEAR( t.width() / tabletDp, p.width() / phoneDp, 1.5f );
+		CHECK_NEAR( t.height() / tabletDp, p.height() / phoneDp, 1.5f );
 	}
 }
 
@@ -12376,11 +12562,14 @@ TEST(touch_messages_stay_over_the_focus_area)
 			CHECK( abs( r.lo.x + r.hi.x - w ) <= 1 );
 			CHECK( i < 3 || r.hi.y <= focus.lo.y );
 			CHECK( i == 0 || r.lo.y >= rows[ i - 1 ].hi.y );
-			// a player's rows: a watcher's OYUNCULAR (14, 15), the mode's chip (20), Direct Strike's strip (24) and
-			// a fan's title (25) stand in other matches or only while a fan is open
+			// a player's rows: a watcher's OYUNCULAR, the mode's chip, Direct Strike's strip and a fan's title stand
+			// in other matches or only while a fan is open.  Counted from the end of TouchControls_permanentRects'
+			// seventeen boxes, so a new arc or d-pad key ahead of them moves nothing here.
+			CHECK( keys < 32 );
+			const Int boxes = keys - 17;
 			for (Int k = 0; k < keys; ++k)
 			{
-				if (k == 14 || k == 15 || k == 20 || k == 24 || k == 25)
+				if (k == boxes + 3 || k == boxes + 4 || k == boxes + 9 || k == boxes + 13 || k == boxes + 14)
 					continue;
 				const IRegion2D &key = rects[ k ];
 				const Bool clear = r.hi.x <= key.lo.x || r.lo.x >= key.hi.x || r.hi.y <= key.lo.y || r.lo.y >= key.hi.y;
@@ -12417,6 +12606,37 @@ TEST(touch_fan_label_drops_hotkey_marker)
 	CHECK( TouchControls_withoutHotkey( UnicodeString( u"&Build" ) ) == UnicodeString( u"Build" ) );
 	CHECK( TouchControls_withoutHotkey( UnicodeString( u"Rally Point" ) ) == UnicodeString( u"Rally Point" ) );
 	CHECK( TouchControls_withoutHotkey( UnicodeString::TheEmptyString ).isEmpty() );
+}
+
+static Int fanTitleWidth( const UnicodeString &text, void * )
+{
+	return text.getLength() * 10;
+}
+
+/** The fan's title plate fits its slot (PHONE-HUD-PLAN.md, Android 9): the name shortened, the price kept
+	 whole, and with no room for any name the price alone.  Ten pixels a character, so a width is a length. */
+TEST(touch_fan_title_keeps_the_price_whole)
+{
+	const UnicodeString name( u"COLD FUSION REACTOR" ), price( u"$1,000" );
+	const UnicodeString whole( u"COLD FUSION REACTOR \xB7 $1,000" ), tail( u" \xB7 $1,000" );
+	CHECK( TouchControls_fitFanTitle( name, price, 400, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ) == whole );
+	// a 200 px slot: the name cut to 11 letters or fewer, " · $1,000" after it untouched
+	const UnicodeString cut = TouchControls_fitFanTitle( name, price, 200, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL );
+	const Int cutLength = cut.getLength();
+	CHECK( cutLength * 10 <= 200 );
+	CHECK( cutLength > tail.getLength() && cut.getCharAt( 0 ) == u'C' );
+	CHECK( cut != whole );
+	Bool tailWhole = cutLength >= tail.getLength();
+	for (Int i = 0; tailWhole && i < tail.getLength(); ++i)
+		tailWhole = cut.getCharAt( cutLength - tail.getLength() + i ) == tail.getCharAt( i );
+	CHECK( tailWhole );
+	// room for the price and no letter of the name, or two letters and the ellipsis ("CO…"): the price alone
+	CHECK( TouchControls_fitFanTitle( name, price, 95, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ) == price );
+	CHECK( TouchControls_fitFanTitle( name, price, 120, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ) == price );
+	CHECK( TouchControls_fitFanTitle( name, price, 60, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ) == price );
+	// no price (a power): the name alone, shortened like any
+	CHECK( TouchControls_fitFanTitle( name, UnicodeString::TheEmptyString, 400, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ) == name );
+	CHECK( TouchControls_fitFanTitle( name, UnicodeString::TheEmptyString, 100, TEXT_LANGUAGE_ENGLISH, fanTitleWidth, NULL ).getLength() * 10 <= 100 );
 }
 
 /** The touch sheet every opened box fills the screen with (TouchBox::Sheet): the whole safe area, BACK
@@ -12457,6 +12677,24 @@ TEST(touch_sheet_fills_the_safe_area)
 	CHECK_EQ( n.whole.hi.x, 1836 );
 	CHECK_EQ( n.body.hi.x, 1780 );
 	CHECK_EQ( TouchBox::sheetKey( n, 0 ).hi.x, 1780 );
+
+	// a 2560x1600 tablet with the device's dp cap (1.788 pixels): the sheet still fills the safe area, its
+	// bar, BACK, key row and main key keep a phone's dp, and the body takes the rest (about 700 dp of it)
+	DeviceInsets &insets = TheDeviceInsets();
+	const Real savedCap = insets.pixelsPerDpCap;
+	insets.pixelsPerDpCap = TouchUI_pixelsPerDpCapFor( 2.0f, 1600, 1600 );
+	const TouchBox::Sheet t = TouchBox::sheetOn( 2560, 1600, 64, 0, 64, 0, TRUE );
+	const Real tabletDp = TouchUI_pixelsPerDpOn( 2560, 1600 );
+	insets.pixelsPerDpCap = savedCap;
+	CHECK_EQ( t.whole.lo.x, 64 );
+	CHECK_EQ( t.whole.hi.x, 2496 );
+	CHECK_EQ( t.whole.hi.y, 1600 );
+	CHECK_EQ( t.back.hi.y - t.back.lo.y, 86 );
+	CHECK_NEAR( ( t.keys.hi.y - t.keys.lo.y ) / tabletDp, TOUCH_PRIMARY_KEY_DP, 1.0f );
+	CHECK_NEAR( ( TouchBox::sheetKey( t, 0 ).hi.x - TouchBox::sheetKey( t, 0 ).lo.x ) / tabletDp, TOUCH_PRIMARY_KEY_WIDTH_DP, 1.0f );
+	CHECK_NEAR( t.barBottom / tabletDp, s.barBottom / TouchUI_pixelsPerDpOn( 2400, 1080 ), 1.0f );
+	CHECK_EQ( TouchBox::sheetKey( t, 0 ).hi.x, t.body.hi.x );
+	CHECK( ( t.body.hi.y - t.body.lo.y ) / tabletDp > 650.0f );
 
 	// no keys: the body runs to the foot and the row has no height
 	const TouchBox::Sheet bare = TouchBox::sheetOn( 2400, 1080, 84, 0, 84, 0, FALSE );
@@ -12526,6 +12764,26 @@ TEST(touch_seat_sheet_holds_the_rows_boxes)
 	CHECK_EQ( label.lo.x, right.lo.x );
 	CHECK_EQ( label.lo.y, s.body.lo.y + 2 * ( band + box + s.gap ) );
 	CHECK( field.hi.y <= s.body.hi.y );
+
+	/* A 2560x1600 tablet with the device's dp cap: the sheet's boxes are dp like the words and insets the
+		 room draws in them (roomFieldPx is dp too), so a computer's six fields stand 48 to 72 dp tall, 86 to
+		 129 pixels, where the room's own board grows with the screen. */
+	DeviceInsets &insets = TheDeviceInsets();
+	const Real savedCap = insets.pixelsPerDpCap;
+	insets.pixelsPerDpCap = TouchUI_pixelsPerDpCapFor( 2.0f, 1600, 1600 );
+	const TouchBox::Sheet t = TouchBox::sheetOn( 2560, 1600, 64, 0, 64, 0, FALSE );
+	const Int tabletBand = TouchUI_dpOn( 28.0f, 2560, 1600 ), tabletBox = TouchUI_dpOn( TOUCH_TARGET_DP, 2560, 1600 );
+	const Real tabletDp = TouchUI_pixelsPerDpOn( 2560, 1600 );
+	insets.pixelsPerDpCap = savedCap;
+	CHECK_EQ( tabletBox, 86 );
+	for( Int i = 0; i < 6; ++i )
+	{
+		LobbySeatSheetPlace( t.body, i, 6, t.gap, tabletBand, tabletBox, &label, &field );
+		const Real tall = ( field.hi.y - field.lo.y ) / tabletDp;
+		CHECK( tall >= TOUCH_TARGET_DP - 0.5f );
+		CHECK( tall <= TOUCH_TARGET_DP * 1.5f + 0.5f );
+		CHECK( field.hi.y <= t.body.hi.y );
+	}
 }
 
 /** The seat sheet as drawn (LobbySeatSheetPlace): an odd count's first field runs the body's whole
@@ -12620,8 +12878,8 @@ TEST(ui_wrapLines_appends_to_caller_vector)
 
 /** The interface's layout and width: Classic and the whole screen with no line, so a key-less file
 	 is the Classic game, and both rebuild the shell on Accept since the bar reads them as it is laid out.
-	 The layout brings its keys: the sidebar Red Alert's, Classic the Classic ones, and a HotkeyScheme
-	 line of its own is a key nothing reads any more. */
+	 The layout brings its keys: Key Grid its own with Grid Keys ticked, every other the Classic ones,
+	 and a HotkeyScheme line of its own is a key nothing reads any more. */
 TEST(hud_layout_and_width_round_trip_through_options_ini)
 {
 	CHECK( findOptionDef( "HotkeyScheme" ) == NULL );
@@ -12647,13 +12905,27 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
 
 	UserPreferences pref;
-	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "1" );
+	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "3" );
 	pref[ AsciiString( "HudWidth" ) ] = AsciiString( "2" );
-	pref[ AsciiString( "HotkeyScheme" ) ] = AsciiString( "0" );
+	pref[ AsciiString( "HotkeyScheme" ) ] = AsciiString( "1" );
 	loadOptionsFromPreferences( pref );
-	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_SIDEBAR );
+	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_GRID );
 	CHECK_EQ( TheGlobalData->m_hudWidth, (Int)HUD_WIDTH_16_9 );
-	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_RED_ALERT );
+	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
+
+	// 1 was the Red Alert style sidebar, gone on 2026-12-12: a file that still says so opens on Reforged
+	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "1" );
+	loadOptionsFromPreferences( pref );
+	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_CLASSIC );
+	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
+	CHECK_EQ( clampOptionValue( *layout, HUD_LAYOUT_REMOVED_SIDEBAR ), (Int)HUD_LAYOUT_CLASSIC );
+	// and the combo lists Reforged, Classic and Key Grid, never the gap
+	CHECK_EQ( optionValueForEntry( *layout, 0 ), (Int)HUD_LAYOUT_CLASSIC );
+	CHECK_EQ( optionValueForEntry( *layout, 1 ), (Int)HUD_LAYOUT_RETAIL );
+	CHECK_EQ( optionValueForEntry( *layout, 2 ), (Int)HUD_LAYOUT_GRID );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_RETAIL ), 1 );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_GRID ), 2 );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_REMOVED_SIDEBAR ), 0 );
 
 	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "7" );
 	pref[ AsciiString( "HudWidth" ) ] = AsciiString( "9" );
@@ -12679,18 +12951,15 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	// the menu's Accept goes through the same setter
 	layout->set( HUD_LAYOUT_CLASSIC );
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
-	layout->set( HUD_LAYOUT_SIDEBAR );
-	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_RED_ALERT );
 	layout->set( HUD_LAYOUT_RETAIL );
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
 
-	// Classic stands on the Reforged bar's rectangles, and only Reforged has the command tabs
-	HudLayoutRects reforged, retail;
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_CLASSIC, HUD_WIDTH_FULL, &reforged );
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_RETAIL, HUD_WIDTH_FULL, &retail );
-	CHECK_EQ( retail.layout, (Int)HUD_LAYOUT_CLASSIC );
-	CHECK_EQ( retail.play.hi.x, reforged.play.hi.x );
-	CHECK_EQ( retail.play.hi.y, reforged.play.hi.y );
+	// every layout stands on one set of rectangles, the whole screen open; only Reforged has the
+	// command tabs
+	HudLayoutRects rects;
+	HudLayoutForScreen( 1920, 1080, HUD_WIDTH_FULL, &rects );
+	CHECK_EQ( rects.play.hi.x, 1920 );
+	CHECK_EQ( rects.play.hi.y, 1080 );
 	CHECK( hudLayoutHasCommandTabs( HUD_LAYOUT_CLASSIC ) );
 	CHECK( !hudLayoutHasCommandTabs( HUD_LAYOUT_RETAIL ) );
 	CHECK( !hudLayoutHasCommandTabs( HUD_LAYOUT_GRID ) );
@@ -12920,15 +13189,22 @@ TEST(an_armed_unit_sees_little_further_than_it_can_shoot)
 	CHECK_NEAR( Object_armedShroudClearingRange( 0.0f, 100.0f ), 0.0f, 0.0001f );
 }
 
-/** Three units of range for every unit of height over the target, never more than doubling the
-	 range, and nothing taken away for standing lower. */
-TEST(high_ground_reaches_further_and_low_ground_no_shorter)
+/** A shell lobbed at 45 degrees: from h above, a range R lands R/2 * (1 + sqrt(1 + 4h/R)) away.  The
+	 first units of height give about one unit of range each and later ones less, up to half the range;
+	 uphill the same curve takes range away, down to a quarter of it. */
+TEST(high_ground_reaches_further_and_low_ground_shorter)
 {
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 20.0f ), 60.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 400.0f ), 200.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, FLT_MAX ), 200.0f, 0.0001f );
 	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 0.0f ), 0.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -40.0f ), 0.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 1.0f ), 0.995f, 0.001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 50.0f ), 41.42f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 150.0f ), 100.0f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 400.0f ), 100.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, FLT_MAX ), 100.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -1.0f ), -1.005f, 0.001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -20.0f ), -22.54f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -37.5f ), -50.0f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -FLT_MAX ), -50.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 0.0f, 50.0f ), 0.0f, 0.0001f );
 }
 
 /** A hill hides the ground behind it. Standing in the middle of flat ground with a wall of high cells
@@ -13213,6 +13489,8 @@ struct RMGParse
 	std::vector<RMGBlendEntry> m_blends;		///< the table itself, entry 0 excepted
 	std::vector<Coord3D> m_waterPoints;			///< first point of each water area
 	std::vector< std::vector<Coord3D> > m_waterPolygons;	///< and every point of it
+	std::vector<Bool> m_waterRivers;			///< whether each is a WorldBuilder river
+	std::vector<Int> m_waterRiverStarts;		///< and its river start
 	std::vector<Coord3D> m_objectPositions;
 	std::vector<Real> m_objectAngles;
 	std::vector<Int> m_objectFlags;				///< the road flags, for the objects that carry them
@@ -13391,8 +13669,8 @@ static Bool RMGParseWaterAreas( DataChunkInput &file, DataChunkInfo *info, void 
 		const Bool water = file.readByte() == 1;
 		CHECK( water || name.startsWith( "InnerPerimeter" ) || name.startsWith( "OuterPerimeter" ) || name.startsWith( "LaneWar_" )
 			|| name.startsWith( "AOD_" ) );
-		file.readByte();								// not a river
-		file.readInt();									// river start
+		const Bool river = file.readByte() != 0;
+		const Int riverStart = file.readInt();
 
 		Int numPoints = file.readInt();
 		CHECK( numPoints >= 3 );
@@ -13414,6 +13692,8 @@ static Bool RMGParseWaterAreas( DataChunkInput &file, DataChunkInfo *info, void 
 		{
 			theRMGParse.m_numWaterAreas++;
 			theRMGParse.m_waterPolygons.push_back( polygon );
+			theRMGParse.m_waterRivers.push_back( river );
+			theRMGParse.m_waterRiverStarts.push_back( riverStart );
 		}
 		else if( name.startsWith( "LaneWar_" ) || name.startsWith( "AOD_" ) )
 		{
@@ -14841,26 +15121,29 @@ TEST(a_generated_map_reads_back_through_the_engines_own_chunk_reader)
 	// ParseBlendTileData throws ERROR_CORRUPT_FILE_FORMAT unless these two agree.
 	CHECK_EQ( theRMGParse.m_blendDataSize, theRMGParse.m_dataSize );
 
-	// Each class as big as its image, as the shipped maps declare it: SandLargeType1 and the cliff face
-	// CliffLargeType3 six tiles by six, GrassMediumType10 four by four, the grass two by two, one after another.
-	CHECK_EQ( theRMGParse.m_numTextureClasses, 4 );
+	// Each class as big as its image, as the shipped maps declare it, square, one after another: the seed is
+	// alpine, its snow-dusted grass and grey crag six tiles by six, the rest four by four.
+	static const char *const alpineGrounds[] = { "GrassMediumType14", "GrassMediumType2", "GrassLargeType1Snow",
+		"SandMediumType9Snow", "DirtMediumType11", "GrassMediumType10", "CliffLargeType8" };
+	CHECK_EQ( theRMGParse.m_numTextureClasses, (Int)ARRAY_SIZE( alpineGrounds ) );
 	CHECK_EQ( theRMGParse.m_firstTile, 0 );
-	CHECK_EQ( theRMGParse.m_classTiles[1], 36 );
-	CHECK_EQ( theRMGParse.m_classWidths[1], 6 );
-	CHECK_EQ( theRMGParse.m_classTiles[2], 16 );
-	CHECK_EQ( theRMGParse.m_classWidths[2], 4 );
+	CHECK_STR( theRMGParse.m_textureName.str(), alpineGrounds[0] );
+	Int bitmapTiles = 0;
+	for( Int k = 0; k < theRMGParse.m_numTextureClasses && k < (Int)ARRAY_SIZE( alpineGrounds ); k++ )
+	{
+		CHECK_STR( theRMGParse.m_textureNames[k].str(), alpineGrounds[k] );
+		CHECK_EQ( theRMGParse.m_classWidths[k], k == 2 || k == 6 ? 6 : 4 );
+		CHECK_EQ( theRMGParse.m_firstTiles[k], bitmapTiles );
+		CHECK_EQ( theRMGParse.m_classTiles[k], theRMGParse.m_classWidths[k] * theRMGParse.m_classWidths[k] );
+		bitmapTiles += theRMGParse.m_classTiles[k];
+	}
 	CHECK_EQ( theRMGParse.m_numTiles, 36 );			// the last class read, the cliff
 	CHECK_EQ( theRMGParse.m_tileWidth, 6 );
-	CHECK_EQ( theRMGParse.m_numBitmapTiles, 4 + 36 + 16 + 36 );
+	CHECK_EQ( theRMGParse.m_numBitmapTiles, bitmapTiles );
 	CHECK( theRMGParse.m_numBlendedTiles > 1 );			// entry 0 is the default; the rest are real
 	CHECK( theRMGParse.m_numCliffInfo >= 1 );			// entry 0 is the default
 	CHECK( theRMGParse.m_numCliffInfo <= 32384 );		// NUM_CLIFF_INFO, or the reader throws
 	CHECK_EQ( theRMGParse.m_blendBytesLeftOver, 0 );	// the cliff table ends where the chunk does
-	CHECK_STR( theRMGParse.m_textureName.str(), "GrassType1" );
-	CHECK_STR( theRMGParse.m_textureNames[1].str(), "SandLargeType1" );
-	CHECK_STR( theRMGParse.m_textureNames[2].str(), "GrassMediumType10" );
-	CHECK_STR( theRMGParse.m_textureNames[3].str(), "CliffLargeType3" );
-	CHECK_EQ( theRMGParse.m_firstTiles[3], 56 );
 
 	// Every cliff index names an entry, of its cell's class, inside that class's block.
 	const RMGCliffCensus census = RMGCliffCount();
@@ -14897,10 +15180,10 @@ TEST(a_generated_map_reads_back_through_the_engines_own_chunk_reader)
 	CHECK_EQ( numDerricks, 4 * 2 );
 	CHECK( numProps > 20 );
 
-	// Lakes flood the hollows the noise left, so how many fit is the map's business, but a map
-	// this size has to have found somewhere for at least one.
-	CHECK( theRMGParse.m_numWaterAreas >= 1 );
-	CHECK( theRMGParse.m_numWaterAreas <= 4 );
+	// Every plain map has a river cut into stretches at its fords and a wetland's pools beside it,
+	// and lakes flood what hollows the noise left, so how many is the map's business within a bound.
+	CHECK( theRMGParse.m_numWaterAreas >= 2 );
+	CHECK( theRMGParse.m_numWaterAreas <= 12 );
 	CHECK_EQ( (Int)theRMGParse.m_waterPoints.size(), theRMGParse.m_numWaterAreas );
 	CHECK( theRMGParse.m_waterPoints[0].z > 0.0f );
 
@@ -14932,9 +15215,10 @@ TEST(a_style_maps_cliff_faces_carry_a_cliff_mapping_of_their_own_rock)
 	RandomMapGenerator::generate( settings, bytes );
 	parseGeneratedMap( bytes );
 
-	CHECK_STR( theRMGParse.m_textureNames[3].str(), "CliffLargeType10" );
-	CHECK_EQ( theRMGParse.m_classTiles[3], 16 );
-	CHECK_EQ( theRMGParse.m_classWidths[3], 4 );
+	const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+	CHECK_STR( theRMGParse.m_textureNames[rockClass].str(), "CliffLargeType10" );
+	CHECK_EQ( theRMGParse.m_classTiles[rockClass], 16 );
+	CHECK_EQ( theRMGParse.m_classWidths[rockClass], 4 );
 	CHECK_EQ( theRMGParse.m_blendBytesLeftOver, 0 );
 
 	// No mapped edge is drawn more stretched than the plane drew it, past 1.6 times: an edge a cell's
@@ -14947,7 +15231,7 @@ TEST(a_style_maps_cliff_faces_carry_a_cliff_mapping_of_their_own_rock)
 		{
 			const Int i = y * W + x;
 			const Int h[4] = { theRMGParse.m_heights[i], theRMGParse.m_heights[i + 1], theRMGParse.m_heights[i + W + 1], theRMGParse.m_heights[i + W] };
-			if( RMGClassOfTile( theRMGParse.m_tiles[i] ) != 3 )
+			if( RMGClassOfTile( theRMGParse.m_tiles[i] ) != rockClass )
 				continue;
 			const Int index = theRMGParse.m_cliffIndexes[i];
 			const Bool mapped = index > 0 && index < (Int)theRMGParse.m_cliffInfos.size();
@@ -15841,7 +16125,8 @@ TEST(eight_players_sit_on_a_ring_not_in_the_corners)
 }
 
 /// Whether a point falls inside one of the map's water polygons, by the usual crossing count.
-static Bool insideAWaterArea( Real x, Real y )
+/// the water area a point lies in, or -1
+static Int waterAreaAt( Real x, Real y )
 {
 	for( Int area = 0; area < (Int)theRMGParse.m_waterPolygons.size(); area++ )
 	{
@@ -15861,10 +16146,30 @@ static Bool insideAWaterArea( Real x, Real y )
 		}
 
 		if( inside )
-			return TRUE;
+			return area;
 	}
 
-	return FALSE;
+	return -1;
+}
+
+static Bool insideAWaterArea( Real x, Real y )
+{
+	return waterAreaAt( x, y ) >= 0;
+}
+
+/// Under water as the engine floods it: inside an area and on ground below its surface. A sea's area
+/// is the whole map, and the ground alone says where it stands.
+static Bool floodedAt( Real x, Real y )
+{
+	const Int area = waterAreaAt( x, y );
+	if( area < 0 )
+		return FALSE;
+	const Int cellX = (Int)floorf( x / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+	const Int cellY = (Int)floorf( y / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+	if( cellX < 0 || cellY < 0 || cellX >= theRMGParse.m_width || cellY >= theRMGParse.m_height )
+		return TRUE;
+	const Real ground = (Real)theRMGParse.m_heights[cellY * theRMGParse.m_width + cellX] * MAP_HEIGHT_SCALE;
+	return ground < theRMGParse.m_waterPolygons[area][0].z;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -15904,8 +16209,7 @@ TEST(no_street_or_civilian_building_stands_in_a_lake)
 			if( !isStreet && !isBuilding )
 				continue;
 
-			CHECK( !insideAWaterArea( theRMGParse.m_objectPositions[i].x,
-																theRMGParse.m_objectPositions[i].y ) );
+			CHECK( !floodedAt( theRMGParse.m_objectPositions[i].x, theRMGParse.m_objectPositions[i].y ) );
 		}
 	}
 
@@ -16205,13 +16509,17 @@ TEST(a_wood_is_planted_thick_and_thin_not_as_a_solid_grid)
 //-------------------------------------------------------------------------------------------------
 /** A river stretch cut off between a ford and the river's end, or between two fords, was left as a
 	square pond capping the line: seed 77 had one at each end of its river and seed 120 one between
-	two fords. The stretch goes dry with its ford now, so every water area on those maps is river. */
+	two fords. The stretch goes dry with its ford now, so every water area on those maps is river, but
+	for the wetland's pools, each under 200 cells. Since version 32 seed 77 rolls a layout with lakes
+	and no river, so a river map with no lake of 200 to 800 cells stands in for it, seed 8's until version
+	33 rolled that seed a peninsula and seed 17's since;
+	the river maps of seeds 12, 13, 20 and 29 have lakes of that size, which would read here as ponds. */
 //-------------------------------------------------------------------------------------------------
 TEST(a_ford_takes_the_short_stretch_beside_it_rather_than_leave_a_pond)
 {
 	CHECK( bootOnce() );
 
-	static const Int theSeeds[] = { 77, 120 };
+	static const Int theSeeds[] = { 17, 120 };
 	for( Int s = 0; s < 2; s++ )
 	{
 		RandomMapSettings settings;
@@ -16241,8 +16549,89 @@ TEST(a_ford_takes_the_short_stretch_beside_it_rather_than_leave_a_pond)
 			Real cells = fabsf( twice ) * 0.5f / ( MAP_XY_FACTOR * MAP_XY_FACTOR );
 			if( cells < 800.0f )
 				printf( "  seed %d: a water area of %.0f cells\n", settings.m_seed, cells );
-			CHECK( cells >= 800.0f );
+			// a wetland's pool is round and under RMG_WET_POOL_FILL's reach, far smaller than the old stubs
+			CHECK( cells >= 800.0f || cells < 200.0f );
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The river went out as a water area traced round its cells, and the engine carries only a
+	WorldBuilder river on past the heightmap's edge (WaterRenderObjClass::addSkirtRivers), so the water
+	stopped dead at the edge of every generated map. Every stretch is a river now, laid as the River
+	tool lays one: start 0, rows of two points, no edge crossing another, and the two stretches at the
+	line's ends finish out in the border band, where the skirt picks them up. */
+//-------------------------------------------------------------------------------------------------
+TEST(a_generated_river_is_a_worldbuilder_river_that_runs_off_the_map)
+{
+	CHECK( bootOnce() );
+
+	/* seed 7 was the 2-player map whose river stopped at the edge and 77 had fords across its river;
+		since version 32 both roll layouts without a river, so seeds 13 and 17, river maps, stand in
+		(17 for 8, a peninsula since version 33) */
+	static const Int theMaps[][2] = { { 13, 2 }, { 17, 4 }, { 120, 4 } };
+	for( Int m = 0; m < 3; m++ )
+	{
+		RandomMapSettings settings;
+		settings.m_seed = theMaps[m][0];
+		settings.m_numPlayers = theMaps[m][1];
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+
+		std::vector<char> bytes;
+		RandomMapGenerator::generate( settings, bytes );
+		parseGeneratedMap( bytes );
+
+		const Real edge = (Real)settings.m_playableCells * MAP_XY_FACTOR;
+		Int rivers = 0, endsInTheBorder = 0;
+		for( Int area = 0; area < (Int)theRMGParse.m_waterPolygons.size(); area++ )
+		{
+			if( !theRMGParse.m_waterRivers[area] )
+				continue;
+			rivers++;
+			const std::vector<Coord3D>& polygon = theRMGParse.m_waterPolygons[area];
+			const Int n = (Int)polygon.size();
+			CHECK_EQ( theRMGParse.m_waterRiverStarts[area], 0 );
+			CHECK( n >= 4 && n % 2 == 0 );
+
+			// a polygon that crosses itself floods the wrong cells and draws its rows twisted
+			auto turn = []( const Coord3D& a, const Coord3D& b, const Coord3D& c ) -> Real
+			{
+				return ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x );
+			};
+			Int crossings = 0;
+			for( Int i = 0; i < n; i++ )
+			{
+				for( Int j = i + 2; j < n; j++ )
+				{
+					if( i == 0 && j == n - 1 )
+						continue;
+					const Coord3D& a = polygon[i];
+					const Coord3D& b = polygon[( i + 1 ) % n];
+					const Coord3D& c = polygon[j];
+					const Coord3D& d = polygon[( j + 1 ) % n];
+					if( turn( a, b, c ) * turn( a, b, d ) < 0.0f && turn( c, d, a ) * turn( c, d, b ) < 0.0f )
+						crossings++;
+				}
+			}
+			if( crossings != 0 )
+				printf( "  seed %d: river area %d crosses itself %d times\n", settings.m_seed, area, crossings );
+			CHECK_EQ( crossings, 0 );
+
+			// the first row is points 0 and 1, the last points n/2 and n/2 + 1
+			const Int lastOuter = n / 2, lastInner = n / 2 + 1;
+			const Real ends[2][2] = {
+				{ 0.5f * ( polygon[0].x + polygon[1].x ), 0.5f * ( polygon[0].y + polygon[1].y ) },
+				{ 0.5f * ( polygon[lastOuter].x + polygon[lastInner % n].x ), 0.5f * ( polygon[lastOuter].y + polygon[lastInner % n].y ) } };
+			for( Int e = 0; e < 2; e++ )
+			{
+				if( ends[e][0] < 0.0f || ends[e][1] < 0.0f || ends[e][0] > edge || ends[e][1] > edge )
+					endsInTheBorder++;
+			}
+		}
+		if( endsInTheBorder != 2 )
+			printf( "  seed %d: %d rivers, %d ends in the border\n", settings.m_seed, rivers, endsInTheBorder );
+		CHECK( rivers >= 1 );
+		CHECK_EQ( endsInTheBorder, 2 );
 	}
 }
 
@@ -16741,7 +17130,10 @@ TEST(a_map_cache_entry_reads_twelve_start_spots)
 //-------------------------------------------------------------------------------------------------
 /** A generated map is not playable if a start cannot walk to the money, or has only one way out
 	of its own base. The flood here is the pathfinder's own: four neighbours, a cliff when the
-	cell's corners span more than PATHFIND_CLIFF_SLOPE_LIMIT_F, and water polygons are closed.
+	cell's corners span more than PATHFIND_CLIFF_SLOPE_LIMIT_F, and water when any corner lies in a
+	water area and under its surface (Pathfinder::classifyMapCell, TerrainLogic::isUnderwater).
+	Closing every corner inside a polygon, as this once did, shut a ford whose bank stood dry under
+	the river's edge, which the game walks: seed 314189's two seats.
 	RMGFloodFillFromFirstStart ignores water, so a dock on an island still counted as reached. */
 //-------------------------------------------------------------------------------------------------
 static void RMGWorldToCell( const Coord3D& world, Int *cellX, Int *cellY )
@@ -16757,10 +17149,16 @@ static Bool RMGCellIsWalkable( Int x, Int y )
 	if( RMGCellSpan( x, y ) > 9.8f )
 		return FALSE;
 
-	Real worldX = (Real)(x - theRMGParse.m_border) * MAP_XY_FACTOR;
-	Real worldY = (Real)(y - theRMGParse.m_border) * MAP_XY_FACTOR;
-	if( insideAWaterArea( worldX, worldY ) )
-		return FALSE;
+	for( Int corner = 0; corner < 4; corner++ )
+	{
+		const Int cornerX = x + ( corner & 1 );
+		const Int cornerY = y + ( corner >> 1 );
+		const Int area = waterAreaAt( (Real)( cornerX - theRMGParse.m_border ) * MAP_XY_FACTOR,
+			(Real)( cornerY - theRMGParse.m_border ) * MAP_XY_FACTOR );
+		const Real ground = (Real)theRMGParse.m_heights[cornerY * theRMGParse.m_width + cornerX] * MAP_HEIGHT_SCALE;
+		if( area >= 0 && ground < theRMGParse.m_waterPolygons[area][0].z )
+			return FALSE;
+	}
 
 	return TRUE;
 }
@@ -17230,16 +17628,21 @@ TEST(the_generator_still_turns_a_seed_into_the_bytes_it_used_to)
 {
 	CHECK( bootOnce() );
 
-	CHECK_EQ( RANDOM_MAP_GENERATOR_VERSION, 29 );
+	CHECK_EQ( RANDOM_MAP_GENERATOR_VERSION, 34 );
 
+	/* Version 32 (the layouts) moved every pin by the version byte alone, one power of two added,
+		but seed 7's eight-seat map, whose seed rolls a range. Version 33 (the seas) did the same but
+		for seed 12345, which rolls a sea layout and on 96 cells, too small for a sea, grows its lakes
+		with no river. Version 34 (every ridge walled) moved them all by the version byte alone; sym3's
+		carried out of the top bit and back in at the bottom. */
 	struct RMGFingerprint { Int m_seed, m_players, m_cells, m_style; UnsignedInt m_crc; };
 	static const RMGFingerprint theFingerprints[] =
 	{
-		{ 0, 2, 64, 0, 0xBDA90393 },
-		{ 12345, 4, 96, 0, 0xE79BDC94 },
-		{ 7, 8, 128, 0, 0x8BDEBA96 },
-		{ 7, 4, 200, 1, 0xDED0D765 },
-		{ 7, 6, 0, 6, 0x7D009ECF },		// sym3, the symmetric team map for three teams of two
+		{ 0, 2, 64, 0, 0xF2BC9350 },
+		{ 12345, 4, 96, 0, 0xE91C890F },
+		{ 7, 8, 128, 0, 0x51D5F5B8 },
+		{ 7, 4, 200, 1, 0xAC131315 },
+		{ 7, 6, 0, 6, 0x374F06B0 },		// sym3, the symmetric team map for three teams of two
 	};
 	const Int numFingerprints = sizeof(theFingerprints) / sizeof(theFingerprints[0]);
 
@@ -17263,9 +17666,9 @@ TEST(the_generator_still_turns_a_seed_into_the_bytes_it_used_to)
 	struct LaneFingerprint { Int m_seed, m_players; const char *m_style; UnsignedInt m_crc; };
 	static const LaneFingerprint theLaneFingerprints[] =
 	{
-		{ 3, 2, "lane", 0xD09B4C7E },
-		{ 3, 6, "lane", 0x764E27CB },
-		{ 3, 2, "lanea1b12", 0xB45AEFE1 },
+		{ 3, 2, "lane", 0xB9E57A36 },
+		{ 3, 6, "lane", 0x5E5E7C36 },
+		{ 3, 2, "lanea1b12", 0x9C8289DD },
 	};
 	for( Int i = 0; i < (Int)( sizeof( theLaneFingerprints ) / sizeof( theLaneFingerprints[0] ) ); i++ )
 	{
@@ -17333,8 +17736,9 @@ TEST(steep_ground_is_drawn_as_cliff_and_cliffs_wear_a_skirt)
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
 		const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
-		const Int first = theRMGParse.m_firstTiles[3], last = first + theRMGParse.m_classTiles[3];
-		CHECK( theRMGParse.m_textureNames[3].startsWith( "Cliff" ) );
+		const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+		const Int first = theRMGParse.m_firstTiles[rockClass], last = first + theRMGParse.m_classTiles[rockClass];
+		CHECK( theRMGParse.m_textureNames[rockClass].startsWith( "Cliff" ) );
 		Int soft = 0, steep = 0;
 		for( Int y = 0; y + 1 < H; y++ )
 			for( Int x = 0; x + 1 < W; x++ )
@@ -17390,11 +17794,14 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 		RandomMapSettings settings;
 		settings.m_seed = theSeeds[s];
 		settings.m_numPlayers = 4;
+		settings.m_theme = RandomMapGenerator::themeNamed( "temperate" );
 		std::vector<char> bytes;
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
+		const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+		const Int apronClass = rockClass - 1;
 		CHECK_STR( theRMGParse.m_textureNames[0].str(), "GrassType1" );
-		CHECK_STR( theRMGParse.m_textureNames[2].str(), "GrassMediumType10" );
+		CHECK_STR( theRMGParse.m_textureNames[apronClass].str(), "GrassMediumType10" );
 		const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
 		std::vector<Int> cls( W * H, -1 );
 		for( Int i = 0; i < W * H; i++ )
@@ -17406,11 +17813,11 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 			}
 
 		// every ground a rock cell touches, and how much rock lies on the flat
-		Int touches[4] = { 0, 0, 0, 0 }, flatRock = 0, rock = 0;
+		Int touchesGrass = 0, touchesApron = 0, touchesOther = 0, flatRock = 0, rock = 0;
 		for( Int y = 1; y + 2 < H; y++ )
 			for( Int x = 1; x + 2 < W; x++ )
 			{
-				if( cls[y * W + x] != 3 )
+				if( cls[y * W + x] != rockClass )
 					continue;
 				rock++;
 				flatRock += RMGCellSpan( x, y ) < 10 * MAP_HEIGHT_SCALE ? 1 : 0;
@@ -17418,15 +17825,22 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 					for( Int dx = -1; dx <= 1; dx++ )
 					{
 						const Int k = cls[( y + dy ) * W + x + dx];
-						if( k >= 0 && k < 3 )
-							touches[k]++;
+						if( k >= 0 && k < rockClass )
+						{
+							if( k == apronClass )
+								touchesApron++;
+							else if( k <= 2 )
+								touchesGrass++;
+							else
+								touchesOther++;
+						}
 					}
 			}
-		const Int ground = touches[0] + touches[1] + touches[2];
-		printf( "  seed %d: rock touches grass %d, sand %d, apron %d; %d of %d rock cells on the flat\n", settings.m_seed,
-			touches[0], touches[1], touches[2], flatRock, rock );
+		const Int ground = touchesGrass + touchesApron + touchesOther;
+		printf( "  seed %d: rock touches grass %d, other %d, apron %d; %d of %d rock cells on the flat\n", settings.m_seed,
+			touchesGrass, touchesOther, touchesApron, flatRock, rock );
 		CHECK( ground > 0 );
-		CHECK( touches[0] * 20 < ground );		// the grass meets the apron, not the face
+		CHECK( touchesGrass * 20 < ground );		// the grass meets the apron, not the face
 
 		/* And what stands there is green and olive: no TreeFir01B (white sprigs on a white trunk, a
 			snowed-in tree on green), no white-blossomed dogwood or grey maple, no pale grey Rocks1 or
@@ -17444,6 +17858,44 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 		printf( "  seed %d: %d trees, %d rock clusters, %d off-colour props\n", settings.m_seed, trees, clusters, offColour );
 		CHECK_EQ( offColour, 0 );
 		CHECK( trees > 20 && clusters > 5 );
+	}
+}
+
+TEST(all_six_themes_build_playable_maps_and_round_trip_names)
+{
+	CHECK( bootOnce() );
+	CHECK_EQ( RandomMapGenerator::themeCount(), 6 );
+	UnsignedInt seen[6] = { 0 };
+	for( Int theme = 1; theme <= RandomMapGenerator::themeCount(); theme++ )
+	{
+		const char *name = RandomMapGenerator::themeName( theme );
+		CHECK( name != NULL && *name != 0 );
+		CHECK_EQ( RandomMapGenerator::themeNamed( name ), theme );
+
+		RandomMapSettings settings;
+		settings.m_seed = 42;
+		settings.m_numPlayers = 2;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_TINY, 2 );
+		settings.m_theme = theme;
+		CHECK( RandomMapGenerator::isPlayable( settings ) );
+
+		const UnsignedInt fp = RandomMapGenerator::fingerprint( settings );
+		for( Int prev = 0; prev < theme - 1; prev++ )
+			CHECK( fp != seen[prev] );
+		seen[theme - 1] = fp;
+
+		std::vector<char> preview;
+		RandomMapGenerator::generatePreview( settings, preview );
+		CHECK( preview.size() == 18 + RandomMapGenerator::PREVIEW_PIXELS * RandomMapGenerator::PREVIEW_PIXELS * 3 );
+
+		AsciiString folder, path, wire, back;
+		folder.format( "rmg_v%d_%d_%dp_%dc_%s", RANDOM_MAP_GENERATOR_VERSION, settings.m_seed,
+			settings.m_numPlayers, settings.m_playableCells, name );
+		path.format( "Maps\\%s\\%s.map", folder.str(), folder.str() );
+		CHECK( isGeneratedMapPath( path ) );
+		CHECK( generatedMapWireName( folder, wire ) );
+		CHECK( generatedMapFromWireName( wire, back ) );
+		CHECK_STR( back.str(), folder.str() );
 	}
 }
 
@@ -17954,8 +18406,9 @@ TEST(a_template_map_comes_out_the_same_twice_and_every_start_walks_to_every_othe
 
 	// the bytes themselves, pinned like the generator's: a change here is a change to every template map's name
 	// Re-pinned for eadc837a1 (AOD bridges), whose version bump 28 -> 29 moved one bit of each, as it did
-	// the generator's own pins; the template map's bytes did not change.
-	static const UnsignedInt theTemplateFingerprints[2] = { 0xAE61EE10u, 0xFD005388u };
+	// the generator's own pins; the template map's bytes did not change. Version 32 (the layouts) moved them
+	// by its version byte alone the same way.
+	static const UnsignedInt theTemplateFingerprints[2] = { 0x65946231u, 0xA22EC887u };
 	for( Int players = 2; players <= 8; players += 6 )
 	{
 		RandomMapSettings settings;
@@ -18181,8 +18634,9 @@ TEST(a_river_town_crossing_keeps_its_bridge_ends_dry_and_says_what_it_left)
 	CHECK( bootOnce() );
 
 	RandomMapSettings exemplarSettings;
-	// seed 2 until generator version 20; its new river has the town's crossing on no calm reach
-	exemplarSettings.m_seed = 9;
+	// seed 2 until generator version 20, whose new river has the town's crossing on no calm reach, then 9
+	// until version 32, which rolls it a layout with no river, then 8 until version 33 made 8 a peninsula
+	exemplarSettings.m_seed = 17;
 	exemplarSettings.m_numPlayers = 4;
 	exemplarSettings.m_playableCells = 304;
 	RandomMapGenerator::clampSettings( exemplarSettings );
@@ -19789,27 +20243,33 @@ TEST(the_ground_is_textured_by_what_the_ground_is_doing)
 	RandomMapGenerator::generate( settings, bytes );
 	parseGeneratedMap( bytes );
 
-	Int cellsPerClass[4] = { 0, 0, 0, 0 };
+	// the generator's classes in RMGTerrainClass order
+	enum { GRASS, GRASS_ALT, FOREST, SAND, ROAD_DIRT, DIRT, ROCK, CLASS_COUNT };
+	CHECK_EQ( theRMGParse.m_numTextureClasses, (Int)CLASS_COUNT );
+	Int cellsPerClass[CLASS_COUNT] = { 0 };
 	for( Int i = 0; i < (Int)theRMGParse.m_tiles.size(); i++ )
 	{
 		Int source = theRMGParse.m_tiles[i] >> 2;
 		Int terrainClass = RMGClassOfTile( theRMGParse.m_tiles[i] );
 		CHECK( source >= 0 && source < theRMGParse.m_numBitmapTiles );
-		CHECK( terrainClass >= 0 && terrainClass < 4 );
-		cellsPerClass[terrainClass]++;
+		CHECK( terrainClass >= 0 && terrainClass < CLASS_COUNT );
+		if( terrainClass >= 0 && terrainClass < CLASS_COUNT )
+			cellsPerClass[terrainClass]++;
 	}
 
 	Int total = (Int)theRMGParse.m_tiles.size();
-	for( Int i = 0; i < 4; i++ )
-		CHECK( cellsPerClass[i] > 0 );
+	static const Int theAlwaysLaid[] = { GRASS, SAND, DIRT, ROCK };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( theAlwaysLaid ); i++ )
+		CHECK( cellsPerClass[theAlwaysLaid[i]] > 0 );
 
 	/* Which class covers the most ground is the seed's business - a map whose terraces mostly sit
 		high is a dirt map and one that sits low is a sand map - but no single texture may cover
-		the whole thing, and the two the fighting happens on have to carry most of it. */
-	for( Int i = 0; i < 4; i++ )
+		the whole thing, and the grounds the fighting happens on have to carry most of it. */
+	for( Int i = 0; i < CLASS_COUNT; i++ )
 		CHECK( cellsPerClass[i] < (total * 3) / 4 );
 
-	CHECK( cellsPerClass[0] + cellsPerClass[2] > total / 2 );
+	CHECK( cellsPerClass[GRASS] + cellsPerClass[GRASS_ALT] + cellsPerClass[FOREST] + cellsPerClass[ROAD_DIRT]
+		+ cellsPerClass[DIRT] > total / 2 );
 
 	/* Rock starts at under half the cliff slope, so since the rolling maps of generator version 10
 		most of it is hillside a tank drives up. 72 maps over twelve seeds, two sizes and 2/4/6
@@ -19817,7 +20277,7 @@ TEST(the_ground_is_textured_by_what_the_ground_is_doing)
 		part of it single cells. Version 13 reads the slope over 3x3 cells and votes the strays out:
 		12.1% on average, 34.0% at most, in patches; this seed paints 11%. What must stay small is
 		the ground nobody can cross, and that was under 2.3% on all 72. */
-	CHECK( cellsPerClass[3] < total / 4 );
+	CHECK( cellsPerClass[ROCK] < total / 4 );
 
 	const Real cliffLimit = 9.8f;						// PATHFIND_CLIFF_SLOPE_LIMIT_F
 	Int numCells = 0;
@@ -19867,9 +20327,9 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
 
-		CHECK_EQ( theRMGParse.m_numTextureClasses, 4 );
+		CHECK_EQ( theRMGParse.m_numTextureClasses, 7 );
 		std::string ground;
-		for( Int i = 0; i < 4 && i < (Int)theRMGParse.m_textureNames.size(); i++ )
+		for( Int i = 0; i < (Int)theRMGParse.m_textureNames.size(); i++ )
 		{
 			ground += theRMGParse.m_textureNames[i].str();
 			ground += ";";
@@ -19940,7 +20400,8 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 					covered++;
 			}
 		}
-		if( open > 0 && covered * 10 >= open * 8 )
+		// only the forest kind keeps its rides clear; any kind's wetland may plant a tree where the line runs
+		if( RandomMapGenerator::seedMakesForest( seed ) && open > 0 && covered * 10 >= open * 8 )
 		{
 			woodedMaps++;
 			CHECK_EQ( rideTrees, 0 );
@@ -19988,20 +20449,257 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 		}
 		ring /= 32.0f;
 
-		if( middle > ring + 40.0f )
+		// only the massif kind promises a top a unit drives onto; a highland's ridge peak may stand above the ring too
+		if( RandomMapGenerator::seedMakesMassif( seed ) && middle > ring + 40.0f )
 		{
 			massifMaps++;
 			CHECK_NE( theRMGParse.m_timeOfDay, (Int)TIME_OF_DAY_NIGHT );		// night hid the relief
 			std::vector<char> seen;
 			RMGFloodFillFromFirstStart( seen );
+			/* A range layout's range runs over the massif and its crest is the highest ground there, out
+				of reach on purpose; the massif's table either side of it is what a unit drives onto. */
+			const Int layout = RandomMapGenerator::layoutForSeed( seed );
+			if( layout == 3 || layout == 5 )
+			{
+				Bool tableReached = FALSE;
+				for( Int cy = (Int)( centre - playable * 0.25f ); cy <= (Int)( centre + playable * 0.25f ) && !tableReached; cy++ )
+				{
+					for( Int cx = (Int)( centre - playable * 0.25f ); cx <= (Int)( centre + playable * 0.25f ); cx++ )
+					{
+						const Int c = ( cy + border ) * width + cx + border;
+						tableReached = tableReached || ( seen[c] && (Real)theRMGParse.m_heights[c] > ring + 40.0f );
+					}
+				}
+				if( !tableReached )
+					printf( "  seed %d: no ground of the massif's height is in reach beside the range\n", seed );
+				CHECK( tableReached );
+				continue;
+			}
+			if( !seen[( topY + border ) * width + topX + border] )
+				printf( "  seed %d: the massif's top (%d, %d) is out of reach, ground %s\n", seed, topX, topY, ground.c_str() );
 			CHECK( seen[( topY + border ) * width + topX + border] );
 		}
 	}
 
-	CHECK_EQ( (Int)groundSets.size(), 4 );
+	CHECK_EQ( (Int)groundSets.size(), 6 );
 	CHECK( waterCounts.size() >= 3 );
 	CHECK( woodedMaps >= 1 );
 	CHECK( massifMaps >= 1 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Every plain map of the river layout, whatever kind the seed rolled, has a river with fords, a
+	wetland of pools and marsh on one bank and a mountain ridge with a cliff on both faces that one or two
+	passes cross, and every seat still walks to every other one and to its money. Since version 32 a seed
+	rolls its layout as well, so the test walks the river layout's seeds from 1 until every kind has come
+	up and fifteen maps are built: 23 maps, seeds 8 to 79, at two and four players on the Medium size.
+	The other layouts have their own test. A sweep of seeds 31 to 90 at two to
+	eight players over every size on 2026-12-11 met every check here on 58 maps: six players on a Tiny
+	massif map (seed 60, 196 cells) left no room for a ridge, and seven on an Extra Large canyon (seed 54)
+	kept cliff on 76% of a 344-cell ridge, the routes between seven bases having cut the rest.
+
+	Filmed, the first cut showed what these numbers missed. The river was a film 0.1 to 1.4 world units
+	deep on a sand flat, all but a twentieth of it shallower than half a cliff step; the pools were
+	thrown back as puddles; a supply dock stood in the marsh; and the ridge rose 34 to 44 units, under
+	the highest hill elsewhere on half the seeds. So the river must be 4 units deep on the mean with no
+	more than a third of it shallow, a pool must survive as water, nothing is built in the marsh, and
+	the crest stands 55 units over its feet and 10 over the highest ground off it. Its ends came down
+	over an eighth of its length, ten to twenty cells, a ramp gentle enough to drive up onto the crest;
+	no full-height crest point may be reached from the first start. */
+//-------------------------------------------------------------------------------------------------
+TEST(every_natural_map_has_a_river_a_wetland_and_a_ridge_with_passes)
+{
+	CHECK( bootOnce() );
+	std::set<Int> kinds;
+	// the river layouts among the first seeds, until every kind has come up on at least fifteen maps
+	Int maps = 0;
+	for( Int seed = 1; seed < 200 && ( maps < 15 || kinds.size() < 7 ); seed++ )
+	{
+		if( RandomMapGenerator::layoutForSeed( seed ) != 0 )
+			continue;
+		maps++;
+		RandomMapSettings settings;
+		settings.m_seed = seed;
+		settings.m_numPlayers = seed % 2 == 0 ? 4 : 2;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+		RandomMapFeatures features;
+		RandomMapGenerator::naturalFeatures( settings, features );
+		kinds.insert( features.m_mapType );
+		printf( "  seed %d kind %d, %dp %d cells: river half %.1f, %d cells; wetland %d cells, %d pools; ridge %d cells, %d passes, %.0f%% cliff; %s\n",
+			seed, features.m_mapType, settings.m_numPlayers, settings.m_playableCells, features.m_riverHalf, features.m_riverCells,
+			features.m_wetlandCells, features.m_wetlandPools, features.m_ridgeLength, features.m_ridgePasses,
+			100.0f * features.m_ridgeCliffShare, features.m_playable ? "playable" : "NOT PLAYABLE" );
+		printf( "    river depth %.1f, shallow %.0f%%; ridge crest %.1f, rise %.1f, highest else %.1f, %d crest points reached; %d buildings in the marsh\n",
+			features.m_riverDepth, 100.0f * features.m_riverShallowShare, features.m_ridgeCrest, features.m_ridgeRise,
+			features.m_highestElse, features.m_crestReached, features.m_marshBuildings );
+		CHECK_EQ( features.m_crestReached, 0 );
+		CHECK( features.m_riverDepth >= 4.0f );
+		CHECK( features.m_riverShallowShare <= 0.35f );
+		CHECK( features.m_ridgeRise >= 55.0f );
+		CHECK( features.m_ridgeCrest >= features.m_highestElse + 10.0f );
+		CHECK_EQ( features.m_marshBuildings, 0 );
+		CHECK( features.m_riverCells > settings.m_playableCells );
+		CHECK( features.m_wetlandCells >= 60 );
+		CHECK( features.m_wetlandPools >= 1 );
+		CHECK( features.m_ridgeLength >= 52 );
+		CHECK( features.m_ridgePasses >= 1 && features.m_ridgePasses <= 2 );
+		CHECK( features.m_ridgeCliffShare >= 0.9f );
+		CHECK( features.m_playable );
+	}
+	CHECK_EQ( (Int)kinds.size(), 7 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The seed rolls where a plain map's water and mountains go, apart from its kind, and each layout
+	has what makes it one: a dry map no water at all, a lake map no river and lakes to spare, a range
+	map a range from edge to edge whose one pass is the only way across with seats on both sides of
+	it, and an outer rim a wall along the whole edge. Every map stays playable. */
+//-------------------------------------------------------------------------------------------------
+TEST(a_seed_rolls_its_layout_and_each_layout_has_what_makes_it_one)
+{
+	CHECK( bootOnce() );
+	enum { RIVER, DRY, LAKES, RANGE, RIM, LAKES_RANGE, CORNER_SEAS, ISLAND, PENINSULA, LAYOUTS };
+	Int count[LAYOUTS] = { 0 };
+	for( Int seed = 0; seed < 1000; seed++ )
+	{
+		const Int layout = RandomMapGenerator::layoutForSeed( seed );
+		CHECK( layout >= 0 && layout < LAYOUTS );
+		if( layout >= 0 && layout < LAYOUTS )
+			count[layout]++;
+	}
+	printf( "  layouts over seeds 0 to 999: river %d, dry %d, lakes %d, range %d, rim %d, lakes and range %d,"
+		" corner seas %d, island %d, peninsula %d\n", count[RIVER], count[DRY], count[LAKES], count[RANGE], count[RIM],
+		count[LAKES_RANGE], count[CORNER_SEAS], count[ISLAND], count[PENINSULA] );
+	for( Int l = 0; l < LAYOUTS; l++ )
+		CHECK( count[RIVER] >= count[l] );
+	for( Int l = 0; l < LAYOUTS; l++ )
+		CHECK( count[l] >= 50 );
+
+	for( Int layout = DRY; layout < LAYOUTS; layout++ )
+	{
+		Int maps = 0;
+		for( Int seed = 1; seed < 400 && maps < 3; seed++ )
+		{
+			if( RandomMapGenerator::layoutForSeed( seed ) != layout )
+				continue;
+			RandomMapSettings settings;
+			settings.m_seed = seed;
+			settings.m_numPlayers = maps == 1 ? 4 : 2;
+			settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+			RandomMapFeatures features;
+			RandomMapGenerator::naturalFeatures( settings, features );
+			maps++;
+			printf( "  layout %d seed %d kind %d, %dp %d cells: %d lakes, river %d cells, %d pools; ridge %d cells, %d passes, %.0f%% cliff;"
+				" range sides %d and %d, %s; rim %.0f%%; sea corners %X, %d edges with land, sea %s the middle; %s\n",
+				layout, seed, features.m_mapType, settings.m_numPlayers, settings.m_playableCells, features.m_lakes,
+				features.m_riverCells, features.m_wetlandPools, features.m_ridgeLength, features.m_ridgePasses,
+				100.0f * features.m_ridgeCliffShare, features.m_rangeSides[0], features.m_rangeSides[1],
+				features.m_rangeSealed ? "sealed" : "NOT SEALED", 100.0f * features.m_rimShare, features.m_seaCorners,
+				features.m_landEdges, features.m_seaAtCentre ? "IN" : "out of", features.m_playable ? "playable" : "NOT PLAYABLE" );
+			CHECK_EQ( features.m_layout, layout );
+			CHECK( features.m_playable );
+			CHECK_EQ( features.m_crestReached, 0 );
+			CHECK_EQ( features.m_riverCells, 0 );
+			CHECK_EQ( features.m_wetlandPools, 0 );
+			if( layout == DRY )
+				CHECK_EQ( features.m_lakes, 0 );
+			if( layout == LAKES )
+				CHECK( features.m_lakes >= 3 );
+			if( layout == LAKES_RANGE )
+				CHECK( features.m_lakes >= 2 );
+			if( layout == RANGE || layout == LAKES_RANGE )
+			{
+				CHECK( features.m_ridgeLength >= settings.m_playableCells );
+				CHECK_EQ( features.m_ridgePasses, 1 );
+				CHECK( features.m_ridgeCliffShare >= 0.9f );
+				CHECK( features.m_rangeSides[0] >= 1 && features.m_rangeSides[1] >= 1 );
+				CHECK( features.m_rangeSealed );
+			}
+			if( layout == RIM )
+				CHECK( features.m_rimShare >= 0.9f );
+			// no sea but on a sea layout, and on one never in the middle
+			CHECK( !features.m_seaAtCentre );
+			if( layout < CORNER_SEAS )
+				CHECK_EQ( features.m_seaCorners, 0 );
+			if( layout == CORNER_SEAS )
+			{
+				CHECK( features.m_seaCorners != 0 );
+				CHECK_EQ( features.m_landEdges, 4 );
+			}
+			if( layout == ISLAND )
+			{
+				CHECK_EQ( features.m_seaCorners, 15 );
+				CHECK_EQ( features.m_landEdges, 0 );
+				/* the skirt carries a sea on past the heightmap's edge only where the edge lies under the
+					water, so all of an island's edge does, out to the last sample of the border band */
+				std::vector<char> bytes;
+				RandomMapGenerator::generate( settings, bytes );
+				parseGeneratedMap( bytes );
+				CHECK( !theRMGParse.m_waterPolygons.empty() );
+				const Real waterZ = theRMGParse.m_waterPolygons.empty() ? 0.0f : theRMGParse.m_waterPolygons.back()[0].z;
+				const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
+				Int dryEdge = 0;
+				for( Int i = 0; i < W; i++ )
+					dryEdge += ( theRMGParse.m_heights[i] * MAP_HEIGHT_SCALE >= waterZ ) + ( theRMGParse.m_heights[( H - 1 ) * W + i] * MAP_HEIGHT_SCALE >= waterZ );
+				for( Int i = 0; i < H; i++ )
+					dryEdge += ( theRMGParse.m_heights[i * W] * MAP_HEIGHT_SCALE >= waterZ ) + ( theRMGParse.m_heights[i * W + W - 1] * MAP_HEIGHT_SCALE >= waterZ );
+				CHECK_EQ( dryEdge, 0 );
+			}
+			if( layout == PENINSULA )
+			{
+				CHECK_EQ( features.m_seaCorners, 15 );
+				CHECK_EQ( features.m_landEdges, 1 );
+			}
+		}
+		CHECK_EQ( maps, 3 );
+	}
+
+	/* What a sweep of seeds 100 on, two to eight seats on the Tiny, Medium and Huge sizes, found first:
+		a Tiny duel seated both players on one side of the range with a base levelled across its foot
+		(104), a Huge range's pass came out 40 cells wide (108), a Tiny rim's corner was levelled under a
+		seat (115), and on a Huge rim map the route between two seats ran over the ridge's crest (107; a
+		peninsula since version 33, kept as a Huge sea map). The rest are where the route between two seats
+		climbed the type's ridge with no rim round the map, until version 34 walled every ridge's upper
+		half: a river map (612, 369, 139), a dry one (171), lake country (110, 161), an island (807) and a
+		peninsula (905), 1 to 11 crest points each. */
+	struct RMGLayoutCase { Int m_seed, m_players; RandomMapSize m_size; };
+	static const RMGLayoutCase theCases[] =
+	{
+		{ 104, 2, RANDOM_MAP_SIZE_TINY },
+		{ 108, 5, RANDOM_MAP_SIZE_HUGE },
+		{ 115, 2, RANDOM_MAP_SIZE_TINY },
+		{ 107, 5, RANDOM_MAP_SIZE_HUGE },
+		{ 612, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 369, 5, RANDOM_MAP_SIZE_NORMAL },
+		{ 139, 3, RANDOM_MAP_SIZE_HUGE },
+		{ 171, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 110, 8, RANDOM_MAP_SIZE_TINY },
+		{ 161, 5, RANDOM_MAP_SIZE_NORMAL },
+		{ 807, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 905, 5, RANDOM_MAP_SIZE_HUGE },
+	};
+	for( Int i = 0; i < (Int)( sizeof( theCases ) / sizeof( theCases[0] ) ); i++ )
+	{
+		RandomMapSettings settings;
+		settings.m_seed = theCases[i].m_seed;
+		settings.m_numPlayers = theCases[i].m_players;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( theCases[i].m_size, settings.m_numPlayers );
+		RandomMapFeatures features;
+		RandomMapGenerator::naturalFeatures( settings, features );
+		printf( "  seed %d %dp %d cells, layout %d: range sides %d and %d, %s; rim %.0f%%; %d crest points reached; %s\n",
+			settings.m_seed, settings.m_numPlayers, settings.m_playableCells, features.m_layout, features.m_rangeSides[0],
+			features.m_rangeSides[1], features.m_rangeSealed ? "sealed" : "NOT SEALED", 100.0f * features.m_rimShare,
+			features.m_crestReached, features.m_playable ? "playable" : "NOT PLAYABLE" );
+		CHECK( features.m_playable );
+		CHECK_EQ( features.m_crestReached, 0 );
+		if( features.m_layout == RANGE || features.m_layout == LAKES_RANGE )
+		{
+			CHECK( features.m_rangeSealed );
+			CHECK( 2 * features.m_rangeSides[0] - settings.m_numPlayers <= 1 && settings.m_numPlayers - 2 * features.m_rangeSides[0] <= 1 );
+		}
+		if( features.m_layout == RIM )
+			CHECK( features.m_rimShare >= 0.9f );
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -21039,19 +21737,28 @@ TEST(influence_map_covers_what_a_gun_reaches_and_the_high_ground_reaches_further
 	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );			// 175 away, out of a 100 gun's reach
 	CHECK_EQ( 0.0f, map.friendAt( 500.0f, 500.0f ) );
 
-	// the same gun thirty units up reaches 90 further (three a unit), which covers the 175 cell
+	// the same gun 75 units up reaches half again (the cap), which covers the cell 128 away and not 177
 	map.clear();
-	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 1000.0f );
-	CHECK_EQ( 1000.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
-	CHECK_EQ( 0.0f, map.enemyAt( 775.0f, 525.0f, AITHREAT_COST_MIX ) );
+	stampCost( map, 500.0f, 500.0f, 75.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 1000.0f, map.enemyAt( 625.0f, 525.0f, AITHREAT_COST_MIX ) );
+	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
 
-	// ... and a cell on a hill as high as the gun gets no bonus against it
+	// ... a cell on a hill as high as the gun gets no bonus against it
+	map.clear();
+	for( Int row = 0; row < map.getRows(); ++row )
+		for( Int col = 0; col < map.getCols(); ++col )
+			map.setCellHeight( col, row, 75.0f );
+	stampCost( map, 500.0f, 500.0f, 75.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 0.0f, map.enemyAt( 625.0f, 525.0f, AITHREAT_COST_MIX ) );
+
+	// ... and a gun 30 below the cells reaches a quarter less, so the cell 79 away is out of it
 	map.clear();
 	for( Int row = 0; row < map.getRows(); ++row )
 		for( Int col = 0; col < map.getCols(); ++col )
 			map.setCellHeight( col, row, 30.0f );
-	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 1000.0f );
-	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
+	stampCost( map, 500.0f, 500.0f, 0.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 1000.0f, map.enemyAt( 525.0f, 525.0f, AITHREAT_COST_MIX ) );
+	CHECK_EQ( 0.0f, map.enemyAt( 575.0f, 525.0f, AITHREAT_COST_MIX ) );
 
 	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 500.0f );
 	CHECK_EQ( 1500.0f, map.enemyAt( 500.0f, 500.0f, AITHREAT_COST_MIX ) );
@@ -24448,147 +25155,21 @@ static Bool hudRegionInside( const IRegion2D &inner, const IRegion2D &outer )
 	return inner.lo.x >= outer.lo.x && inner.lo.y >= outer.lo.y && inner.hi.x <= outer.hi.x && inner.hi.y <= outer.hi.y;
 }
 
-static Bool hudRegionsOverlap( const IRegion2D &a, const IRegion2D &b )
-{
-	return a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y;
-}
-
-/// Every cell in `cells` is non-empty, inside `parent`, and clear of every other.
-static void checkHudCells( const IRegion2D *const *cells, Int count, const IRegion2D &parent )
-{
-	for( Int i = 0; i < count; ++i )
-	{
-		CHECK( cells[ i ]->width() > 0 && cells[ i ]->height() > 0 );
-		CHECK( hudRegionInside( *cells[ i ], parent ) );
-		for( Int j = i + 1; j < count; ++j )
-			CHECK( !hudRegionsOverlap( *cells[ i ], *cells[ j ] ) );
-	}
-}
-
 TEST(hud_layout_rects_tile_the_screen)
 {
-	/* The sidebar layout's rectangles (docs/plans/HUD-SIDEBAR-LAYOUT.md): the 1920x1080 design as drawn,
-		 and at every other screen and HudWidth the open world, the sidebar and the strip tile the HUD
-		 area with no cell of one group on another. */
+	/* The interface's area and scale at every screen and HudWidth: the area centred and the full
+		 height, the open world all of it, and the cells left for the bar's own layout. */
 	HudLayoutRects r;
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, &r );
-	CHECK_EQ( r.layout, (Int)HUD_LAYOUT_SIDEBAR );
-	CHECK_EQ( r.sidebar.lo.x, 1600 );
-	CHECK_EQ( r.sidebar.width(), 320 );
-	CHECK_EQ( r.sidebar.height(), 1080 );
-	CHECK_EQ( r.strip.lo.y, 1016 );
-	CHECK_EQ( r.strip.height(), 64 );
-	CHECK_EQ( r.strip.width(), 1600 );
-	CHECK_EQ( r.play.hi.x, 1600 );
-	CHECK_EQ( r.play.hi.y, 1016 );
-	CHECK_EQ( r.radar.lo.x, 1608 );
-	CHECK_EQ( r.radar.lo.y, 56 );
-	CHECK_EQ( r.radar.width(), 304 );
-	// down to the tabs one grid of four 70 wide columns 8 apart over the radar's width: the menu, the
-	// Sell key and the first tab share column 0, the money and the General button two columns each
-	for( Int i = 0; i < HUD_SIDEBAR_TABS; ++i )
-	{
-		CHECK_EQ( r.tabs[ i ].lo.x, 1608 + 78 * i );
-		CHECK_EQ( r.tabs[ i ].width(), 70 );
-		CHECK_EQ( r.tabs[ i ].lo.y, 420 );
-	}
-	CHECK_EQ( r.tabs[ 3 ].hi.x, r.radar.hi.x );
-	CHECK_EQ( r.menuButton.lo.x, r.tabs[ 0 ].lo.x );
-	CHECK_EQ( r.menuButton.hi.x, r.tabs[ 0 ].hi.x );
-	CHECK_EQ( r.sellButton.lo.x, r.tabs[ 0 ].lo.x );
-	CHECK_EQ( r.sellButton.hi.x, r.tabs[ 0 ].hi.x );
-	CHECK_EQ( r.repairButton.lo.x, r.tabs[ 1 ].lo.x );
-	CHECK_EQ( r.repairButton.hi.x, r.tabs[ 1 ].hi.x );
-	CHECK_EQ( r.money.lo.x, r.tabs[ 1 ].lo.x );
-	CHECK_EQ( r.money.hi.x, r.tabs[ 2 ].hi.x );
-	CHECK_EQ( r.generalButton.lo.x, r.tabs[ 2 ].lo.x );
-	CHECK_EQ( r.generalButton.hi.x, r.tabs[ 3 ].hi.x );
-	CHECK_EQ( r.diplomacyButton.lo.x, r.tabs[ 3 ].lo.x );
-	CHECK_EQ( r.diplomacyButton.hi.x, r.tabs[ 3 ].hi.x );
-	CHECK_EQ( r.powerRail.lo.y, r.pickerAll.lo.y );
-	CHECK( r.powerRail.hi.x < r.pickerAll.lo.x );
-	// three wells of 92x75 across the tabs' 1624..1912, seven rows down to 1040, 4 over the arrows
-	CHECK_EQ( HUD_SIDEBAR_CAMEO_COLUMNS, 3 );
-	CHECK_EQ( HUD_SIDEBAR_CAMEO_ROWS, 7 );
-	CHECK_EQ( r.cameos[ 0 ].lo.x, 1624 );
-	CHECK_EQ( r.cameos[ 0 ].width(), 92 );
-	CHECK_EQ( r.cameos[ 0 ].height(), 75 );
-	CHECK_EQ( r.cameos[ 1 ].lo.x, 1722 );
-	CHECK_EQ( r.cameos[ 1 ].lo.y, 491 );
-	CHECK_EQ( r.cameos[ 2 ].hi.x, 1912 );
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEO_COLUMNS ].lo.y, 570 );
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].lo.y, 965 );		// 491 + 6 * 79
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].hi.y, 1040 );
-	CHECK_EQ( r.arrowDown.lo.y, 1044 );
-	CHECK_EQ( r.pickerAll.lo.x, 1624 );
-	CHECK_EQ( r.pickerAll.width(), 50 );
-	CHECK_EQ( r.pickerAll.height(), 28 );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.x, 1680 );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.x - r.pickerAll.hi.x, r.cameos[ 1 ].lo.x - r.cameos[ 0 ].hi.x );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].lo.x, 1848 );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].width(), 50 );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].hi.x, 1898 );
-	for( Int i = 0; i < HUD_SIDEBAR_PICKER_CHIPS; ++i )
-		CHECK_EQ( r.pickerChips[ i ].width(), r.pickerAll.width() );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.y, 459 );
-	CHECK_EQ( r.pickerAll.lo.y - r.tabs[ 0 ].hi.y, 3 );
-	CHECK_EQ( r.cameos[ 0 ].lo.y - r.pickerAll.hi.y, 4 );
-	CHECK_EQ( r.pickerChips[ 0 ].height(), 28 );
-	CHECK_EQ( r.powerRail.hi.y, 1072 );
-	// the commands at the art's own 60x48, 8 in from the strip's top and foot like the clock
-	CHECK_EQ( r.stripButtons[ 13 ].lo.x, 840 );
-	CHECK_EQ( r.stripButtons[ 13 ].hi.x, 900 );
-	CHECK_EQ( r.stripButtons[ 0 ].lo.y, 1024 );
-	CHECK_EQ( r.stripButtons[ 0 ].width(), HUD_CAMEO_ART_W );
-	CHECK_EQ( r.stripButtons[ 0 ].height(), HUD_CAMEO_ART_H );
-	CHECK_EQ( r.stripClock.lo.x, 1500 );
-	CHECK_EQ( r.card.lo.x, 0 );
-	CHECK_EQ( r.card.lo.y, 896 );
-	CHECK_EQ( r.card.hi.x, 470 );
-	CHECK_EQ( r.card.hi.y, 1016 );
-	CHECK_EQ( r.medallion.hi.x, 136 );
-	CHECK_EQ( r.portrait.lo.x, 8 );
-	CHECK_EQ( r.portrait.lo.y, 904 );
-	CHECK_EQ( r.portrait.hi.x, 124 );
-	CHECK_EQ( r.portrait.hi.y, 994 );
-	CHECK_EQ( r.rankRect.lo.y, 998 );
-	CHECK_EQ( r.rankRect.hi.y, 1012 );
-	CHECK_EQ( r.labelPlate.lo.x, 136 );
-	CHECK_EQ( r.labelPlate.lo.y, 932 );
-	CHECK_EQ( r.nameText.lo.x, 146 );
-	CHECK_EQ( r.nameText.lo.y, 935 );
-	CHECK_EQ( r.nameText.hi.y, 953 );
-	CHECK_EQ( r.healthBar.lo.y, 956 );
-	CHECK_EQ( r.healthBar.hi.x, 462 );
-	CHECK_EQ( r.healthBar.hi.y, 962 );
-	CHECK_EQ( r.tray.lo.x, 140 );
-	CHECK_EQ( r.tray.lo.y, 966 );
-	CHECK_EQ( r.trayCells[ 0 ].lo.x, 146 );
-	CHECK_EQ( r.trayCells[ 0 ].lo.y, 970 );
-	CHECK_EQ( r.trayCells[ 0 ].width(), 50 );
-	CHECK_EQ( r.trayCells[ 0 ].height(), 42 );
-	CHECK_EQ( r.trayCells[ HUD_TRAY_CELLS - 1 ].lo.x, 411 );
-	CHECK_EQ( r.trayCells[ HUD_TRAY_CELLS - 1 ].hi.y, 1012 );
-	CHECK_EQ( r.powersWindow.lo.x, 1400 );
-	CHECK_EQ( r.superweaponRow.hi.x, 1600 );
-	CHECK_EQ( r.superweaponRow.hi.x, r.sidebar.lo.x );
-	CHECK_EQ( r.superweaponRow.width(), 288 );
-	CHECK_EQ( r.superweaponRow.height(), 40 );
-	CHECK_EQ( r.superweaponRow.hi.y, 1008 );
-	CHECK_EQ( r.superweaponRowPitch, 44 );
 
-	// the pictures keep the art's 5:4 in wells of another shape: the portrait in its 116x90, a tray
-	// tile in what 2 in from its 50x42 leaves
-	IRegion2D fit = HudFitAspect( r.portrait, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
+	// the pictures keep the art's 5:4 in wells of another shape: a 116x90 portrait well, a tray tile in
+	// what 2 in from its 50x42 leaves
+	const IRegion2D portrait = { { 8, 904 }, { 124, 994 } };
+	IRegion2D fit = HudFitAspect( portrait, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
 	CHECK_EQ( fit.width(), 113 );
 	CHECK_EQ( fit.height(), 90 );
 	CHECK_EQ( fit.lo.x, 9 );
-	CHECK_EQ( fit.lo.y, r.portrait.lo.y );
-	IRegion2D well = r.trayCells[ 0 ];
-	well.lo.x += 2;
-	well.lo.y += 2;
-	well.hi.x -= 2;
-	well.hi.y -= 2;
+	CHECK_EQ( fit.lo.y, portrait.lo.y );
+	const IRegion2D well = { { 148, 972 }, { 194, 1010 } };
 	fit = HudFitAspect( well, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
 	CHECK_EQ( fit.width(), 46 );
 	CHECK_EQ( fit.height(), 37 );
@@ -24596,11 +25177,9 @@ TEST(hud_layout_rects_tile_the_screen)
 	IRegion2D none = { { 5, 5 }, { 5, 9 } };
 	CHECK_EQ( HudFitAspect( none, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H ).hi.y, 9 );		// no width: as it went in
 
-	// Classic fills the area only
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_CLASSIC, HUD_WIDTH_FULL, &r );
-	CHECK_EQ( r.layout, (Int)HUD_LAYOUT_CLASSIC );
+	// the area only, the bar places its own panels
+	HudLayoutForScreen( 1920, 1080, HUD_WIDTH_FULL, &r );
 	CHECK_EQ( r.area.width(), 1920 );
-	CHECK_EQ( r.sidebar.width(), 0 );
 
 	// HudWidth: 1920x1080 is the whole screen at every choice; ultrawide narrows to a centred 16:9 or 43:18
 	for( Int c = 0; c < HUD_WIDTH_COUNT; ++c )
@@ -24617,9 +25196,9 @@ TEST(hud_layout_rects_tile_the_screen)
 	CHECK_EQ( HudAreaForScreen( 5120, 1440, HUD_WIDTH_21_9 ).width(), 3440 );
 	CHECK_EQ( HudAreaForScreen( 5120, 1440, HUD_WIDTH_FULL ).width(), 5120 );
 	CHECK_EQ( HudAreaForScreen( 1024, 768, HUD_WIDTH_16_9 ).width(), 1024 );
-	HudLayoutForScreen( 5120, 1440, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_16_9, &r );
-	CHECK_EQ( r.sidebar.hi.x, 3840 );
-	CHECK_EQ( r.strip.lo.x, 1280 );
+	HudLayoutForScreen( 5120, 1440, HUD_WIDTH_16_9, &r );
+	CHECK_EQ( r.area.lo.x, 1280 );
+	CHECK_EQ( r.area.hi.x, 3840 );
 	CHECK_EQ( r.world.width(), 5120 );
 
 	static const Int screens[][ 2 ] =
@@ -24632,121 +25211,23 @@ TEST(hud_layout_rects_tile_the_screen)
 		for( Int c = 0; c < HUD_WIDTH_COUNT; ++c )
 		{
 			const Int w = screens[ s ][ 0 ], h = screens[ s ][ 1 ];
-			HudLayoutForScreen( w, h, HUD_LAYOUT_SIDEBAR, c, &r );
+			HudLayoutForScreen( w, h, c, &r );
 
 			CHECK( hudRegionInside( r.area, r.screen ) );
 			CHECK_EQ( r.area.height(), h );
 			CHECK( ( w - r.area.hi.x ) - r.area.lo.x >= 0 && ( w - r.area.hi.x ) - r.area.lo.x <= 1 );		// centred, an odd pixel on the right
 			CHECK_EQ( r.world.width(), w );
-			CHECK_EQ( r.sidebar.hi.x, r.area.hi.x );
-			CHECK_EQ( r.strip.lo.x, r.area.lo.x );
-
-			// play, sidebar and strip tile the area
-			CHECK( hudRegionInside( r.play, r.area ) );
-			CHECK( hudRegionInside( r.sidebar, r.area ) );
-			CHECK( hudRegionInside( r.strip, r.area ) );
-			CHECK( !hudRegionsOverlap( r.play, r.sidebar ) );
-			CHECK( !hudRegionsOverlap( r.play, r.strip ) );
-			CHECK( !hudRegionsOverlap( r.sidebar, r.strip ) );
-			CHECK_EQ( hudRegionArea( r.play ) + hudRegionArea( r.sidebar ) + hudRegionArea( r.strip ), hudRegionArea( r.area ) );
+			CHECK_EQ( hudRegionArea( r.play ), hudRegionArea( r.area ) );
+			CHECK( r.scale > 0.0f );
 			if( c == HUD_WIDTH_FULL )
 				CHECK_EQ( hudRegionArea( r.area ), w * h );
-
-			const IRegion2D *side[ 11 + HUD_SIDEBAR_TABS + HUD_SIDEBAR_PICKER_CHIPS + HUD_SIDEBAR_CAMEOS ];
-			Int n = 0;
-			side[ n++ ] = &r.menuButton;
-			side[ n++ ] = &r.money;
-			side[ n++ ] = &r.diplomacyButton;
-			side[ n++ ] = &r.radar;
-			side[ n++ ] = &r.sellButton;
-			side[ n++ ] = &r.repairButton;
-			side[ n++ ] = &r.generalButton;
-			side[ n++ ] = &r.powerRail;
-			side[ n++ ] = &r.pickerAll;
-			side[ n++ ] = &r.arrowUp;
-			side[ n++ ] = &r.arrowDown;
-			for( Int i = 0; i < HUD_SIDEBAR_TABS; ++i )
-				side[ n++ ] = &r.tabs[ i ];
-			for( Int i = 0; i < HUD_SIDEBAR_PICKER_CHIPS; ++i )
-				side[ n++ ] = &r.pickerChips[ i ];
-			for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; ++i )
-				side[ n++ ] = &r.cameos[ i ];
-			checkHudCells( side, n, r.sidebar );
-
-			// one k across and down: every command button and cameo well keeps its design shape to a
-			// pixel each way, so nothing drawn over one is stretched, and the grid stays over the arrows
-			for( Int i = 0; i < HUD_STRIP_BUTTONS; ++i )
-				CHECK( abs( r.stripButtons[ i ].width() * HUD_CAMEO_ART_H - r.stripButtons[ i ].height() * HUD_CAMEO_ART_W )
-					<= HUD_CAMEO_ART_W + HUD_CAMEO_ART_H );
-			for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; ++i )
-				CHECK( abs( r.cameos[ i ].width() * 75 - r.cameos[ i ].height() * 92 ) <= 92 + 75 );
-			CHECK( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].hi.y <= r.arrowUp.lo.y );
-
-			const IRegion2D *strip[ HUD_STRIP_BUTTONS + 2 ];
-			n = 0;
-			for( Int i = 0; i < HUD_STRIP_BUTTONS; ++i )
-				strip[ n++ ] = &r.stripButtons[ i ];
-			strip[ n++ ] = &r.stripClock;
-			checkHudCells( strip, n, r.strip );
-
-			// the card welded to the strip: the medallion and the label plate side by side in it, the
-			// portrait and the rank in the medallion, the name, the groove and the tray on the plate, the
-			// tray's cells in the tray
-			const IRegion2D *card[] = { &r.medallion, &r.labelPlate };
-			checkHudCells( card, 2, r.card );
-			CHECK_EQ( r.card.hi.y, r.strip.lo.y );
-			CHECK_EQ( r.card.lo.x, r.area.lo.x );
-			CHECK_EQ( r.medallion.lo.x, r.card.lo.x );
-			CHECK_EQ( r.medallion.hi.x, r.labelPlate.lo.x );
-			CHECK_EQ( r.medallion.hi.y, r.strip.lo.y );
-			CHECK_EQ( r.labelPlate.hi.y, r.strip.lo.y );
-			CHECK( r.labelPlate.lo.y > r.medallion.lo.y );		// the plate stands lower
-			const IRegion2D *medallion[] = { &r.portrait, &r.rankRect };
-			checkHudCells( medallion, 2, r.medallion );
-			const IRegion2D *plate[] = { &r.nameText, &r.healthBar, &r.tray };
-			checkHudCells( plate, 3, r.labelPlate );
-			const IRegion2D *tray[ HUD_TRAY_CELLS ];
-			for( Int i = 0; i < HUD_TRAY_CELLS; ++i )
-			{
-				tray[ i ] = &r.trayCells[ i ];
-				CHECK( i == 0 || r.trayCells[ i ].lo.x >= r.trayCells[ i - 1 ].hi.x );
-			}
-			checkHudCells( tray, HUD_TRAY_CELLS, r.tray );
-
-			// the world-side pieces stand in the open world and clear of each other
-			CHECK( hudRegionInside( r.card, r.play ) );
-			CHECK( hudRegionInside( r.powersWindow, r.play ) );
-			CHECK( hudRegionInside( r.superweaponRow, r.play ) );
-			CHECK( !hudRegionsOverlap( r.card, r.superweaponRow ) );
-			CHECK( r.superweaponRowPitch >= r.superweaponRow.height() );
 		}
 	}
 }
 
-TEST(sidebar_scroll_keeps_the_window_full)
-{
-	/* The sidebar's cameos scroll three to a row in a window of seven rows: the first row shown never
-		 goes above the top, and never so far down that the window shows empty rows a shorter scroll
-		 would have filled. */
-	const Int cols = HUD_SIDEBAR_CAMEO_COLUMNS, rows = HUD_SIDEBAR_CAMEO_ROWS;
-	CHECK_EQ( cols * rows, 21 );
-	CHECK_EQ( Sidebar_scroll( 0, cols, rows, 3 ), 0 );
-	CHECK_EQ( Sidebar_scroll( 5, cols, rows, 2 ), 0 );			// fits: no scrolling
-	CHECK_EQ( Sidebar_scroll( 21, cols, rows, 1 ), 0 );			// exactly the window
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, 5 ), 1 );			// eight rows, the odd cell alone on the last
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, 1 ), 1 );
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, -2 ), 0 );
-	CHECK_EQ( Sidebar_scroll( 35, cols, rows, 6 ), 5 );			// twelve rows
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 6 ), 5 );
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 0x7fff ), 5 );
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 3 ), 3 );
-	CHECK_EQ( Sidebar_scroll( 36, 0, rows, 3 ), 0 );				// no grid
-	CHECK_EQ( Sidebar_scroll( 36, cols, 0, 3 ), 0 );
-}
-
 TEST(power_rail_scale_and_state)
 {
-	/* The sidebar's power rail (W3DPowerDrawV): one linear scale whose top is a quarter over the larger
+	/* Key Grid's power rail (W3DPowerDrawV): one linear scale whose top is a quarter over the larger
 		 of production and consumption, so the larger stands at four fifths of the rail; Red Alert's three
 		 colours on the Classic bar's yellow range. */
 	CHECK_EQ( PowerRail_blocks( 10, 10, 4, 100 ), 80 );
@@ -24766,108 +25247,6 @@ TEST(power_rail_scale_and_state)
 	CHECK_EQ( PowerRail_state( 10, 10, 5 ), (Int)POWER_RAIL_YELLOW );
 	CHECK_EQ( PowerRail_state( 10, 11, 5 ), (Int)POWER_RAIL_RED );
 	CHECK_EQ( PowerRail_state( 0, 0, 5 ), (Int)POWER_RAIL_GREEN );
-}
-
-TEST(sidebar_show_order_groups_by_country_then_first_seen)
-{
-	/* The owner's order for a tab: the player's own country first, each foreign one in the order he
-		 gained it, and inside a country the order each item first showed, so a newly unlocked item ends
-		 its own country's group rather than the list. */
-	std::vector< Int > order;
-	const Int countries[] = { 0, 1, 0, 0, 1, 2 };
-	const Int seen[] = { 0, 1, 2, 5, 3, 4 };
-	Sidebar_showOrder( std::vector< Int >( countries, countries + 6 ), std::vector< Int >( seen, seen + 6 ), order );
-	const Int wanted[] = { 0, 2, 3, 1, 4, 5 };
-	CHECK_EQ( (Int)order.size(), 6 );
-	for( Int i = 0; i < 6 && i < (Int)order.size(); i++ )
-		CHECK_EQ( order[ i ], wanted[ i ] );
-
-	// a start-of-match list, all one country and seen in gather order, keeps that order
-	const Int own[] = { 0, 0, 0 };
-	const Int gathered[] = { 2, 0, 1 };
-	Sidebar_showOrder( std::vector< Int >( own, own + 3 ), std::vector< Int >( gathered, gathered + 3 ), order );
-	CHECK_EQ( (Int)order.size(), 3 );
-	CHECK( order.size() == 3 && order[ 0 ] == 1 && order[ 1 ] == 2 && order[ 2 ] == 0 );
-	Sidebar_showOrder( std::vector< Int >(), std::vector< Int >(), order );
-	CHECK_EQ( (Int)order.size(), 0 );
-}
-
-TEST(sidebar_sell_press_sells_the_selection_or_toggles_the_cursor)
-{
-	/* The owner's Sat: with own sellable structures selected the press sells them at once; with none it
-		 puts the sell cursor on; with the cursor on it takes it off, whatever is selected by then. */
-	CHECK_EQ( Sidebar_sellPress( FALSE, TRUE ), (Int)SIDEBAR_SELL_PRESS_SELECTED );
-	CHECK_EQ( Sidebar_sellPress( FALSE, FALSE ), (Int)SIDEBAR_SELL_PRESS_MODE_ON );
-	CHECK_EQ( Sidebar_sellPress( TRUE, FALSE ), (Int)SIDEBAR_SELL_PRESS_MODE_OFF );
-	CHECK_EQ( Sidebar_sellPress( TRUE, TRUE ), (Int)SIDEBAR_SELL_PRESS_MODE_OFF );
-}
-
-TEST(sidebar_chip_press_lights_a_set)
-{
-	/* Several factories selected light several chips; on the picker a plain press lights one chip
-		 alone, Shift puts a chip into the lit set or takes it out, and Tümü empties it.  The set stays
-		 sorted by ObjectID, which is the order the batch is spread in. */
-	std::vector< ObjectID > picks;
-	Sidebar_pressChip( picks, (ObjectID)7, FALSE );
-	CHECK_EQ( (Int)picks.size(), 1 );
-	CHECK_EQ( (Int)picks[ 0 ], 7 );
-
-	Sidebar_pressChip( picks, (ObjectID)3, TRUE );
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );
-	CHECK_EQ( (Int)picks.size(), 3 );
-	CHECK_EQ( (Int)picks[ 0 ], 3 );
-	CHECK_EQ( (Int)picks[ 1 ], 7 );
-	CHECK_EQ( (Int)picks[ 2 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)7, TRUE );		// lit: out again
-	CHECK_EQ( (Int)picks.size(), 2 );
-	CHECK_EQ( (Int)picks[ 0 ], 3 );
-	CHECK_EQ( (Int)picks[ 1 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)9, FALSE );		// a plain press: that one alone
-	CHECK_EQ( (Int)picks.size(), 1 );
-	CHECK_EQ( (Int)picks[ 0 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );		// the last one out is Tümü
-	CHECK( picks.empty() );
-
-	Sidebar_pressChip( picks, (ObjectID)3, TRUE );
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );
-	Sidebar_pressChip( picks, INVALID_ID, FALSE );		// Tümü
-	CHECK( picks.empty() );
-	Sidebar_pressChip( picks, (ObjectID)5, FALSE );
-	Sidebar_pressChip( picks, INVALID_ID, TRUE );			// Tümü with Shift is still Tümü
-	CHECK( picks.empty() );
-}
-
-TEST(sidebar_batch_spreads_over_lit_factories)
-{
-	/* A cameo click with several factories lit hands each unit of the batch to the lit factory with
-		 the fewest in its queue, this batch's units counted, the first (lowest ObjectID) on a tie, and
-		 never to a full queue; -1 once every queue is full. */
-	std::vector< UnsignedInt > queued, caps;
-	queued.push_back( 2 ); caps.push_back( 9 );
-	queued.push_back( 0 ); caps.push_back( 9 );
-	queued.push_back( 0 ); caps.push_back( 1 );
-
-	const Int expected[] = { 1, 2, 1, 0, 1, 0, 1 };
-	for( Int each = 0; each < (Int)ARRAY_SIZE( expected ); each++ )
-	{
-		const Int at = Sidebar_nextFactory( queued, caps );
-		CHECK_EQ( at, expected[ each ] );
-	}
-	CHECK_EQ( (Int)queued[ 0 ], 4 );
-	CHECK_EQ( (Int)queued[ 1 ], 4 );
-	CHECK_EQ( (Int)queued[ 2 ], 1 );
-
-	std::vector< UnsignedInt > full( 2, 5 ), fullCaps( 2, 5 );
-	const Int none = Sidebar_nextFactory( full, fullCaps );
-	CHECK_EQ( none, -1 );
-	CHECK_EQ( (Int)full[ 0 ], 5 );
-
-	std::vector< UnsignedInt > one( 1, 0 ), noCaps;
-	const Int unmatched = Sidebar_nextFactory( one, noCaps );	// no cap for it: not taken
-	CHECK_EQ( unmatched, -1 );
 }
 
 TEST(a_plate_covers_the_windows_its_panel_is_responsible_for)
@@ -25585,8 +25964,7 @@ TEST(gameplay_conveniences_are_forced_on_and_left_the_catalog)
 		 keys of their own: the old ones are a "yes" in every Options.ini saved while they defaulted on. */
 	static const char *const menu[] =
 	{
-		"CameraSnapTo45", "BuildGrid", "BuildSnapTo45", "BuildSnapToNeighbour", "OpenAtMaxZoom",
-		"WheelZoomToCursor", "BuildNudge", NULL
+		"BuildGrid", "BuildSnapToNeighbour", "OpenAtMaxZoom", "WheelZoomToCursor", "BuildNudge", NULL
 	};
 	for( Int i = 0; menu[ i ] != NULL; ++i )
 	{
@@ -25601,7 +25979,7 @@ TEST(gameplay_conveniences_are_forced_on_and_left_the_catalog)
 	static const char *const retired[] =
 	{
 		"SnapCameraRotateTo45", "GridBuildPlacement", "SnapBuildPlacementTo45", "StartAtMaxZoom",
-		"ZoomToCursor", NULL
+		"ZoomToCursor", "CameraSnapTo45", "BuildSnapTo45", NULL
 	};
 	for( Int i = 0; retired[ i ] != NULL; ++i )
 		CHECK( findOptionDef( retired[ i ] ) == NULL );
@@ -26629,7 +27007,7 @@ TEST(ultra_static_lod_is_high_with_the_ceiling_raised)
 	CHECK( ultra.m_gpuParticleCapacity > high.m_gpuParticleCapacity );
 	// the page's fields are the quality slider's at Ultra's step, as GameLODManager::init sets them
 	applyGraphicsQualityStep( ultra, TheGraphicsQualityAnchors[ STATIC_GAME_LOD_ULTRA ] );
-	CHECK_EQ( ultra.m_maxParticleCount, 5000 );
+	CHECK_EQ( ultra.m_maxParticleCount, 1000000 );	// the Particle Limit's Ultra tier since 7d862b8ce
 	CHECK_EQ( (Int)ultra.m_enableDynamicLOD, 0 );
 	CHECK_EQ( (Int)ultra.m_useHeatEffects, 1 );
 	CHECK_EQ( ultra.m_textureReduction, 0 );
@@ -26732,7 +27110,7 @@ TEST(no_options_file_is_the_classic_game_with_every_added_row_off)
 	static const char *const off[] =
 	{
 		"CleanFftWater",
-		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "CameraSnapTo45", "BuildGrid", "BuildSnapTo45",
+		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "BuildGrid",
 		"BuildSnapToNeighbour", "BuildNudge", "WheelZoomToCursor", "IsometricCamera", "OpenAtMaxZoom",
 		"DynamicMusic", "FormationDrag", "BuildWithoutWorker", "ChromaLighting", "TextureFilter", "Bloom", "MSAA",
 		"VSync", "WaterStyle", "CloudStyle", "LightingStyle", "OrderLines", "ShowNetBox", "UseShadowVolumesForSkins",
@@ -28416,8 +28794,7 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 		{ "FactionGLA", "GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLAToxinGeneral", "Chem_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLADemolitionGeneral", "Demo_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionTurkiye", "TurkiyeKarguBase", SUPERWEAPON_CAP_BANNED }
+		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED }
 	};
 	for ( Int r = 0; r < ARRAY_SIZE( noRows ); ++r )
 	{
@@ -28596,7 +28973,7 @@ TEST(lan_options_fit_eight_humans_on_a_generated_template_map)
 	CHECK_EQ( shortestHumanName( replay ), 12 );
 	CHECK( strstr( replay.str(), "M=00userdata/maps/rmg_v17_2147483647_8p_672c_tffffffff_bombardment beach;" ) != NULL );
 
-	// eight seats on a pool as wide as retail's armies and Turkiye (13 bits, "P1FFF") cost three bytes
+	// eight seats on a pool 13 bits wide ("P1FFF") cost three bytes
 	// a seat; a wider one that does not fit is turned back to Random by the host (LANAPI::OnGameOptions)
 	for( Int i = 0; i < MAX_SLOTS; ++i )
 		game.getSlot( i )->setPlayerTemplate( PLAYERTEMPLATE_RANDOM_POOL - 0x1FFF );
@@ -29274,6 +29651,88 @@ TEST(script_parameter_counts_are_rejected_before_allocating_or_reading_parameter
 			CHECK(rejected);
 		}
 	}
+}
+
+/* Crash reports 5116 to 5118: a user map made for a mod named a kind of object this game lacks in one
+ * of its scripts, the reader threw, and the throw took the whole game down at the start of the match.
+ * The action or condition naming it now loads (and is switched off, NO_OP or CONDITION_FALSE), the
+ * parameter reads as KINDOF_INVALID, and a known kind keeps its index, so the rest of the map plays. */
+static std::string scriptChunkWithKindOf(Int type, const char *kind)
+{
+	std::string bytes("CkMp\0\0\0\0", 8);
+	const unsigned short kindLength = (unsigned short)strlen(kind);
+	const Int id = 0, parameters = 1, parameterType = Parameter::KIND_OF_PARAM, kindIndex = 0;
+	const Int dataSize = 4 + 4 + 4 + 4 + 4 + 2 + kindLength;
+	const Real noReal = 0.0f;
+	const unsigned short version = 1;
+	bytes.append((const char *)&id, sizeof(id));
+	bytes.append((const char *)&version, sizeof(version));
+	bytes.append((const char *)&dataSize, sizeof(dataSize));
+	bytes.append((const char *)&type, sizeof(type));
+	bytes.append((const char *)&parameters, sizeof(parameters));
+	bytes.append((const char *)&parameterType, sizeof(parameterType));
+	bytes.append((const char *)&kindIndex, sizeof(kindIndex));
+	bytes.append((const char *)&noReal, sizeof(noReal));
+	bytes.append((const char *)&kindLength, sizeof(kindLength));
+	bytes.append(kind);
+	return bytes;
+}
+
+TEST(script_with_an_unknown_kindof_loads_switched_off)
+{
+	CHECK(bootOnce());
+	// the readers look the template up by type; a version 1 chunk compares no names, so a bare engine serves
+	ScriptEngine engine;
+	ScriptEngine *savedEngine = TheScriptEngine;
+	TheScriptEngine = &engine;
+	const char *kinds[] = {"INFANTRY", "MOD_ONLY_KIND"};
+	for (Int k = 0; k < 2; ++k) {
+		const Bool known = k == 0;
+		for (Int action = 0; action < 2; ++action) {
+			const Int type = action ? (Int)ScriptAction::DEBUG_MESSAGE_BOX : (Int)Condition::CONDITION_TRUE;
+			const std::string bytes = scriptChunkWithKindOf(type, kinds[k]);
+			MemoryChunkInputStream stream(bytes.data(), (Int)bytes.size());
+			DataChunkInput input(&stream);
+			DataChunkVersionType readVersion;
+			input.openDataChunk(&readVersion);
+			DataChunkInfo info;
+			info.version = 1;
+			Bool threw = FALSE;
+			Script *script = newInstance(Script);
+			OrCondition *orCondition = newInstance(OrCondition);
+			try {
+				if (action) ScriptAction::ParseActionDataChunk(input, &info, script);
+				else Condition::ParseConditionDataChunk(input, &info, orCondition);
+			} catch (...) { threw = TRUE; }
+			CHECK(!threw);
+			// a bare engine's templates take no parameters, so anything with one ends NO_OP or
+			// CONDITION_FALSE on its count; the proof here is that it loads at all, where the old reader threw
+			if (action)
+				CHECK(script->getAction() != NULL);
+			else
+				CHECK(orCondition->getFirstAndCondition() != NULL);
+			script->deleteInstance();
+			orCondition->deleteInstance();
+		}
+
+		// the parameter itself: a known kind keeps its index, an unknown one reads as no kind at all
+		const std::string bytes = scriptChunkWithKindOf(0, kinds[k]);
+		MemoryChunkInputStream stream(bytes.data(), (Int)bytes.size());
+		DataChunkInput input(&stream);
+		DataChunkVersionType readVersion;
+		input.openDataChunk(&readVersion);
+		input.readInt();
+		input.readInt();
+		Parameter *parameter = NULL;
+		try { parameter = Parameter::ReadParameter(input); } catch (...) {}
+		CHECK(parameter != NULL);
+		if (parameter) {
+			const Int expectedKind = known ? (Int)KINDOF_INFANTRY : (Int)KINDOF_INVALID;
+			CHECK_EQ(parameter->getInt(), expectedKind);
+			parameter->deleteInstance();
+		}
+	}
+	TheScriptEngine = savedEngine;
 }
 
 /* Telling a click from a drag.
@@ -30709,6 +31168,29 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
 	CHECK( !guest.getDirectStrikeMixed() );
 
+	/* A LAN or custom online room's slow picks travel as SP=50 and SP=75 and come back as themselves (the
+		 engine plays them as retail's game speed on fewer ticks a wall second); a speed no build offers
+		 still refuses the string, and the room's default writes no SP at all. */
+	CHECK( strstr( picked.str(), "SP=" ) == NULL );
+	const Int slowPicks[] = { 50, 75 };
+	for( Int i = 0; i < 2; ++i )
+	{
+		host.setGameSpeedPercent( slowPicks[ i ] );
+		CHECK_EQ( host.getGameSpeedPercent(), slowPicks[ i ] );
+		const AsciiString slow = GameInfoOptionsString( &host, mapPath, 0 );
+		AsciiString key;
+		key.format( "SP=%d;", slowPicks[ i ] );
+		CHECK( strstr( slow.str(), key.str() ) != NULL );
+		CHECK( ParseAsciiStringToGameInfo( &guest, slow ) );
+		CHECK_EQ( guest.getGameSpeedPercent(), slowPicks[ i ] );
+	}
+	host.setGameSpeedPercent( host.getDefaultGameSpeedPercent() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK_EQ( guest.getGameSpeedPercent(), guest.getDefaultGameSpeedPercent() );
+	AsciiString unknownSpeed = picked;
+	unknownSpeed.concat( "SP=60;" );
+	CHECK( !ParseAsciiStringToGameInfo( &guest, unknownSpeed ) );
+
 	/* The longest string a room can send with the cycle on: eight people at the longest name the LAN
 		 lobby takes, every other seat a computer with a personality and a handicap, every rule set.  It
 		 has to fit the LAN lobby's parts (m_lanMaxOptionsLength) and the online server's 4096 (MAX_OPTS
@@ -31696,6 +32178,51 @@ namespace {
 	}
 }
 
+/* GitHub #328: the INI CRC hashes a model's logic view, so two editions of a model that differ only in
+	 what is drawn join each other's games, and anything the logic reads still parts them. */
+TEST(model_crc_view_drops_mesh_bytes_and_keeps_bones_animations_and_names)
+{
+	const UnsignedInt bone[] = { 1 }, root[] = { 0 };
+	const char *const part[] = { "TRTEST.BODY" };
+	const std::string bones = hierarchy( pivot( "ROOTTRANSFORM", -1, 0 ) + pivot( "TURRET", 0, 2.0f ), 2 );
+	const std::string anim = w3dChunk( 0x280, "turret" );
+	const std::string hlod = w3dChunk( 0x700, hlodHeader( "TRTEST", "TRTEST", 1 ) + hlodLevel( part, bone, 1, 0.0f ) );
+	const std::string base = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + anim + hlod;
+	const std::string redrawn = bones + meshPrototype( "TRTEST", "BODY", "other vertices, a new texture" ) + anim + hlod;
+	const std::string moved = hierarchy( pivot( "ROOTTRANSFORM", -1, 0 ) + pivot( "TURRET", 0, 3.0f ), 2 )
+		+ meshPrototype( "TRTEST", "BODY", "vertices" ) + anim + hlod;
+	const std::string reanimated = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + w3dChunk( 0x280, "turreT" ) + hlod;
+	const std::string renamed = bones + meshPrototype( "TRTEST", "HULL", "vertices" ) + anim + hlod;
+	const std::string rebound = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + anim
+		+ w3dChunk( 0x700, hlodHeader( "TRTEST", "TRTEST", 1 ) + hlodLevel( part, root, 1, 0.0f ) );
+
+	const std::string view = FileSystem::modelLogicView( base.data(), (UnsignedInt)base.size() );
+	CHECK( view == FileSystem::modelLogicView( redrawn.data(), (UnsignedInt)redrawn.size() ) );
+	CHECK( view != FileSystem::modelLogicView( moved.data(), (UnsignedInt)moved.size() ) );
+	CHECK( view != FileSystem::modelLogicView( reanimated.data(), (UnsignedInt)reanimated.size() ) );
+	CHECK( view != FileSystem::modelLogicView( renamed.data(), (UnsignedInt)renamed.size() ) );
+	CHECK( view != FileSystem::modelLogicView( rebound.data(), (UnsignedInt)rebound.size() ) );
+
+	// a bridge piece's vertices give the bridge its width in logic, so they stay in
+	const std::string bridge = bones + meshPrototype( "TRTEST", "BRIDGE_LEFT", "vertices" ) + anim + hlod;
+	const std::string widened = bones + meshPrototype( "TRTEST", "BRIDGE_LEFT", "wider vertices" ) + anim + hlod;
+	CHECK( FileSystem::modelLogicView( bridge.data(), (UnsignedInt)bridge.size() )
+		!= FileSystem::modelLogicView( widened.data(), (UnsignedInt)widened.size() ) );
+
+	// anything else a sub-object may be (a box here) goes in whole
+	std::string box( 68, '\0' );
+	memcpy( &box[8], "TRTEST.BOX", 10 );
+	std::string boxed = base + w3dChunk( 0x740, box );
+	box[60] = 1;
+	const std::string resized = base + w3dChunk( 0x740, box );
+	CHECK( FileSystem::modelLogicView( boxed.data(), (UnsignedInt)boxed.size() )
+		!= FileSystem::modelLogicView( resized.data(), (UnsignedInt)resized.size() ) );
+
+	// a file that does not add up hashes whole, so a broken copy never passes for a clean one
+	const std::string cut = base.substr( 0, base.size() - 3 );
+	CHECK( FileSystem::modelLogicView( cut.data(), (UnsignedInt)cut.size() ) == cut );
+}
+
 #include "WW3D2/assetmgr.h"
 #include "WW3D2/hlod.h"
 #include "WWLib/ramfile.h"
@@ -31793,7 +32320,7 @@ TEST(reactor_glow_lod_offset_syncs_from_subobject_visibility)
 		model->Release_Ref();
 }
 
-/* A Türkiye model is loose (the master, every player has it) and again in ReforgedTurkiye.big with
+/* A fork model is loose (the master, every player has it) and again in a side's Reforged batch with
 	 its LODs, the full level a high-resolution rebuild.  The batch's copy is drawn only when it changes
 	 nothing the logic reads: the animations byte for byte, the hierarchy too but for WHEEL_[LR]<nn>
 	 pivots hung off the master's, the HLOD's names, every record naming a mesh the file defines, and
@@ -31891,7 +32418,7 @@ TEST(reforged_lod_copy_is_drawn_only_when_it_keeps_what_the_logic_reads)
 		familyFallback[0], familyWheeled[1], familyFallback[1] };
 	MountOrderFileSystem fs;
 	fs.mountRetail( new ServingArchive( retail, retailBytes ), "W3DZH.big", FALSE );
-	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedTurkiye.big" );
+	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedUSA.big" );
 
 	ArchiveFileSystem *const before = TheArchiveFileSystem;
 	TheArchiveFileSystem = &fs;
@@ -31946,8 +32473,8 @@ TEST(the_touch_hud_side_sheets_stay_out_of_the_ini_crc)
 	const std::set<std::string> &forks = FileSystem::forkTextures();
 	CHECK( forks.count( "reforgedhudtouchkeys.dds" ) == 1 );
 	CHECK( forks.count( "reforgedhudtouchplates.dds" ) == 1 );
-	static const char *const sides[] = { "america", "china", "gla", "turkiye" };
-	for( Int i = 0; i < 4; ++i )
+	static const char *const sides[] = { "america", "china", "gla" };
+	for( Int i = 0; i < 3; ++i )
 	{
 		CHECK( forks.count( std::string( "reforgedhudtouchkeys" ) + sides[i] + ".dds" ) == 0 );
 		CHECK( forks.count( std::string( "reforgedhudtouchplates" ) + sides[i] + ".dds" ) == 0 );
@@ -32006,7 +32533,7 @@ TEST(a_retail_texture_comes_only_from_the_games_own_sources)
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedSkins.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedFracture.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "C:\\Run\\reforgedusa.BIG" ) ) );
-	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTurkiye.big" ) ) );
+	CHECK( !ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTurkiye.big" ) ) );		// the side is gone
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedNeutralG.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTextures.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTerrain.big" ) ) );
@@ -32325,51 +32852,13 @@ TEST(rank_reforged_ini_appends_ranks_six_to_ten)
 	remove( TEST_INI );
 }
 
-/** The Maroon Beret's designator ends on the face of the target he sees, where its dot shows, not
-	 in the middle of the hull: a Crusader's box (15 by 10) turned any way, and a round building. */
-TEST(a_designator_ends_on_the_face_of_the_target_it_sees)
-{
-	const GeometryInfo box( GEOMETRY_BOX, FALSE, 10.0f, 15.0f, 10.0f );
-	Coord3D center, east, north, edge;
-	center.set( 100.0f, 100.0f, 5.0f );
-	east.set( 1.0f, 0.0f, 0.0f );
-	north.set( 0.0f, 1.0f, 0.0f );
-
-	Coord3D beret;
-	beret.set( 400.0f, 100.0f, 0.0f );		// dead ahead of a tank facing east: the front, 15 out
-	box.getFootprintEdgeToward( center, east, beret, 1.0f, edge );
-	CHECK_NEAR( edge.x, 116.0f, 0.001f );
-	CHECK_NEAR( edge.y, 100.0f, 0.001f );
-	CHECK_NEAR( edge.z, 5.0f, 0.001f );
-	box.getFootprintEdgeToward( center, north, beret, 0.0f, edge );		// the same tank facing north: its side, 10 out
-	CHECK_NEAR( edge.x, 110.0f, 0.001f );
-
-	beret.set( 400.0f, 400.0f, 0.0f );		// off the corner at 45 degrees: the side is met first
-	box.getFootprintEdgeToward( center, east, beret, 0.0f, edge );
-	CHECK_NEAR( edge.x, 110.0f, 0.001f );
-	CHECK_NEAR( edge.y, 110.0f, 0.001f );
-
-	const GeometryInfo round( GEOMETRY_CYLINDER, FALSE, 30.0f, 40.0f, 40.0f );
-	round.getFootprintEdgeToward( center, east, beret, 0.0f, edge );
-	CHECK_NEAR( edge.x - 100.0f, 40.0f * 0.70710678f, 0.001f );
-
-	beret.set( 105.0f, 100.0f, 0.0f );		// standing inside the footprint: never past him
-	box.getFootprintEdgeToward( center, east, beret, 1.0f, edge );
-	CHECK_NEAR( edge.x, 105.0f, 0.001f );
-	box.getFootprintEdgeToward( center, east, center, 1.0f, edge );		// on the middle: the middle
-	CHECK_NEAR( edge.x, 100.0f, 0.001f );
-}
-
-/** Turkiye's two weapon bonuses resolve by the names the INI writes (WeaponBonus = MARK_AND_RAIN ...,
-	 BonusCondition = FORWARD_POST), the name table ends where the enum does, and the enum still fits the
-	 32-bit WeaponBonusConditionFlags. */
-TEST(weapon_bonus_names_resolve_mark_and_rain_and_forward_post)
+/** The weapon bonus name table ends where the enum does, and the enum still fits the 32-bit
+	 WeaponBonusConditionFlags. */
+TEST(weapon_bonus_names_end_with_the_enum)
 {
 	static_assert( WEAPONBONUSCONDITION_COUNT <= 32, "WeaponBonusConditionFlags is an UnsignedInt" );
 	CHECK( WEAPONBONUSCONDITION_COUNT <= 32 );
 	CHECK( TheWeaponBonusNames[ WEAPONBONUSCONDITION_COUNT ] == NULL );
-	CHECK_EQ( INI::scanIndexList( "MARK_AND_RAIN", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_MARK_AND_RAIN );
-	CHECK_EQ( INI::scanIndexList( "FORWARD_POST", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_FORWARD_POST );
 	CHECK_EQ( INI::scanIndexList( "ENTHUSIASTIC", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_ENTHUSIASTIC );
 }
 
@@ -32404,33 +32893,9 @@ static Bool readWavFormat( const std::string &path, Int &channels, Int &rate, In
 	return FALSE;
 }
 
-/* The Turkiye events a data file names in fields starting with `key`, as written in the file. */
-static std::set<std::string> turkiyeEventsNamed( const char *file, const char *key )
-{
-	std::ifstream data( std::string( ZH_CODE_DIR ) + file );
-	CHECK( data.good() );
-	std::set<std::string> named;
-	std::string line;
-	const size_t keyLength = strlen( key );
-	while( std::getline( data, line ) )
-	{
-		size_t start = line.find_first_not_of( " \t" );
-		size_t equals = line.find( '=' );
-		if( start == std::string::npos || equals == std::string::npos || line.compare( start, keyLength, key ) != 0 )
-			continue;
-		size_t value = line.find_first_not_of( " \t", equals + 1 );
-		if( value == std::string::npos )
-			continue;
-		std::string event = line.substr( value, line.find_first_of( " \t\r;", value ) - value );
-		if( event.compare( 0, 7, "Turkiye" ) == 0 )
-			named.insert( event );
-	}
-	return named;
-}
-
 /* Every event in `named` parsed and every wav it names is in `sounds` at `rate`, mono 16-bit PCM;
 	 the wavs go into `heard`, and the count of new ones is returned. */
-static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std::string &sounds, Int wantRate,
+static Int checkEventWavs( const std::set<std::string> &named, const std::string &sounds, Int wantRate,
 	std::set<std::string> &heard )
 {
 	Int added = 0;
@@ -32438,7 +32903,7 @@ static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std:
 	{
 		const AudioEventInfo *info = TheAudio->findAudioEventInfo( AsciiString( it->c_str() ) );
 		if( info == NULL )
-			printf( "  no AudioEvent %s in VoiceReforged.ini\n", it->c_str() );
+			printf( "  no AudioEvent %s\n", it->c_str() );
 		CHECK( info != NULL );
 		if( info == NULL )
 			continue;
@@ -32460,60 +32925,6 @@ static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std:
 		}
 	}
 	return added;
-}
-
-/** Every Turkiye unit speaks in its own voice, and the Mehmetcik fires his own rifle. Each Voice
-	 field in TurkiyeReforged.ini and each FireSound in TurkiyeWeaponReforged.ini that names a Turkiye
-	 event finds it in VoiceReforged.ini through the game's own parser, every wav those events name is
-	 in Data/Audio/Sounds (voices in EA's speech format, 22050 Hz mono 16-bit PCM; weapons at EA's
-	 weapon rate, 44100 Hz mono 16-bit), and no wav there is left unnamed. 94 voice events over 19
-	 units, 280 lines; 2 weapon events, 8 shots; then the Kargu base's select sound (2 takes) and the
-	 Firtina's shot (3), named here until the object INIs name them. A unit that lost its voice or its gun, an event
-	 renamed on one side only or a file left out of the folder all fail here. */
-TEST(turkiye_unit_voices_resolve_to_events_and_wavs)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-
-	// The Kargu base's select sound and the Firtina's shot are counted whether or not the object INIs
-	// name them yet: 2 + 3 wavs.
-	std::set<std::string> voices = turkiyeEventsNamed( "/Data/INI/TurkiyeReforged.ini", "Voice" );
-	voices.insert( "TurkiyeKarguBaseSelect" );
-	CHECK_EQ( (Int)voices.size(), 95 );
-	std::set<std::string> weapons = turkiyeEventsNamed( "/Data/INI/TurkiyeWeaponReforged.ini", "FireSound" );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeapon" ) == 1 );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeaponMpt" ) == 1 );
-	weapons.insert( "TurkiyeFirtinaSalvo" );
-	CHECK_EQ( (Int)weapons.size(), 3 );
-
-	const std::string sounds = std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/";
-	std::set<std::string> heard;
-	CHECK_EQ( checkTurkiyeEventWavs( voices, sounds, 22050, heard ), 282 );
-	CHECK_EQ( checkTurkiyeEventWavs( weapons, sounds, 44100, heard ), 11 );
-	CHECK_EQ( (Int)heard.size(), 293 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( sounds ) )
-	{
-		// the mode announcers' z* lines are AnnouncerReforged.ini's (mode_announcer_lines_resolve_to_wavs)
-		if( entry.path().extension() != ".wav" || entry.path().stem().string()[ 0 ] == 'z' )
-			continue;
-		++onDisk;
-		if( heard.count( entry.path().stem().string() ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", entry.path().filename().string().c_str() );
-	}
-	CHECK_EQ( onDisk, 293 );
-
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
 }
 
 /** The mode announcers speak. Every event the directors name through ModeAnnouncer is an AudioEvent in
@@ -32544,146 +32955,8 @@ TEST(mode_announcer_lines_resolve_to_wavs)
 	};
 	std::set<std::string> named( MOMENTS, MOMENTS + sizeof( MOMENTS ) / sizeof( MOMENTS[ 0 ] ) );
 	std::set<std::string> heard;
-	CHECK_EQ( checkTurkiyeEventWavs( named, std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/", 22050, heard ), 60 + 55 + 55 );
+	CHECK_EQ( checkEventWavs( named,std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/", 22050, heard ), 60 + 55 + 55 );
 
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
-}
-
-#include "GameClient/Eva.h"
-
-/** Turkiye has an announcer of her own. EvaReforged.ini, parsed after an EA block the way Eva::init
-	 reads it after Eva.ini, adds a Turkiye side to the event and keeps EA's side and priority; every
-	 event with a Turkiye side names one DialogEvent from VoiceReforged.ini, a speech stream whose wav
-	 is in Data/Audio/Speech in EA's speech format, and no wav there is left unnamed. 36 events, the
-	 ones America has a real line for: an event dropped from the file, a line renamed on one side only
-	 or a wav missing from the folder fail here, and so does a parser that drops a block for a name
-	 already defined, which is what EA's did. */
-TEST(turkiye_announcer_speaks_every_event_america_does)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-	Eva *savedEva = TheEva;
-	TheEva = NEW Eva;
-
-	writeFile( TEST_INI,
-		"EvaEvent LowPower\r\n"
-		"  Priority = 2\r\n"
-		"  SideSounds\r\n"
-		"    Side = America\r\n"
-		"    Sounds = EvaUSA_LowPower\r\n"
-		"  End\r\n"
-		"End\r\n" );
-	CHECK( loadIni( TEST_INI ) );
-	remove( TEST_INI );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/EvaReforged.ini" ) );
-
-	const EvaCheckInfo *lowPower = TheEva->getEvaCheckInfo( AsciiString( "LowPower" ) );
-	CHECK( lowPower != NULL );
-	if( lowPower != NULL )
-	{
-		CHECK_EQ( (Int)lowPower->m_priority, 2 );
-		CHECK_EQ( (Int)lowPower->m_evaSideSounds.size(), 2 );
-		if( lowPower->m_evaSideSounds.size() == 2 )
-		{
-			CHECK( lowPower->m_evaSideSounds[ 0 ].m_side == "America" );
-			CHECK( lowPower->m_evaSideSounds[ 1 ].m_side == "Turkiye" );
-		}
-	}
-
-	const std::string speech = std::string( ZH_CODE_DIR ) + "/Data/Audio/Speech/";
-	std::set<std::string> heard;
-	Int events = 0;
-	for( Int m = EVA_FIRST; m < EVA_COUNT; ++m )
-	{
-		const EvaCheckInfo *check = TheEva->getEvaCheckInfo( Eva::messageToName( (EvaMessage)m ) );
-		if( check == NULL )
-			continue;
-		for( size_t s = 0; s < check->m_evaSideSounds.size(); ++s )
-		{
-			const EvaSideSounds &side = check->m_evaSideSounds[ s ];
-			if( side.m_side != "Turkiye" )
-				continue;
-			++events;
-			CHECK_EQ( (Int)side.m_soundNames.size(), 1 );
-			for( size_t n = 0; n < side.m_soundNames.size(); ++n )
-			{
-				const AudioEventInfo *info = TheAudio->findAudioEventInfo( side.m_soundNames[ n ] );
-				if( info == NULL )
-					printf( "  %s names %s, which VoiceReforged.ini lacks\n", Eva::messageToName( (EvaMessage)m ).str(), side.m_soundNames[ n ].str() );
-				CHECK( info != NULL );
-				if( info == NULL )
-					continue;
-				CHECK( info->m_soundType == AT_Streaming );
-				const std::string file = info->m_filename.str();
-				CHECK( heard.insert( file ).second );
-				Int channels = 0, rate = 0, bits = 0;
-				const Bool read = readWavFormat( speech + file, channels, rate, bits );
-				if( !read || channels != 1 || rate != 22050 || bits != 16 )
-					printf( "  %s: %s, %d ch, %d Hz, %d bit\n", file.c_str(), read ? "read" : "missing", channels, rate, bits );
-				CHECK( read );
-				CHECK_EQ( channels, 1 );
-				CHECK_EQ( rate, 22050 );
-				CHECK_EQ( bits, 16 );
-			}
-		}
-	}
-	CHECK_EQ( events, 36 );
-	CHECK_EQ( (Int)heard.size(), 36 );
-
-	// The announcer's own lines, for events Eva.ini does not have (the Kargu swarm as itself, the
-	// artillery line's feedback, the kill confirm's four takes): each a speech stream in the same format,
-	// whichever EvaEvent hands it out.
-	static const char *const OWN_LINES[] =
-	{
-		"TurkiyeEvaKarguReady", "TurkiyeEvaKarguLaunched", "TurkiyeEvaKarguLaunchedEnemy", "TurkiyeEvaKarguDetected",
-		"TurkiyeEvaSpotterLost", "TurkiyeEvaBlindFire", "TurkiyeEvaTargetDestroyed", "TurkiyeEvaTargetDestroyedB",
-		"TurkiyeEvaTargetDestroyedC", "TurkiyeEvaTargetDestroyedD",
-	};
-	std::set<std::string> own;
-	for( size_t i = 0; i < sizeof( OWN_LINES ) / sizeof( OWN_LINES[ 0 ] ); ++i )
-	{
-		const AudioEventInfo *info = TheAudio->findAudioEventInfo( AsciiString( OWN_LINES[ i ] ) );
-		if( info == NULL )
-			printf( "  no DialogEvent %s in VoiceReforged.ini\n", OWN_LINES[ i ] );
-		CHECK( info != NULL );
-		if( info == NULL )
-			continue;
-		CHECK( info->m_soundType == AT_Streaming );
-		const std::string file = info->m_filename.str();
-		CHECK( own.insert( file ).second );
-		Int channels = 0, rate = 0, bits = 0;
-		const Bool read = readWavFormat( speech + file, channels, rate, bits );
-		if( !read || channels != 1 || rate != 22050 || bits != 16 )
-			printf( "  %s: %s, %d ch, %d Hz, %d bit\n", file.c_str(), read ? "read" : "missing", channels, rate, bits );
-		CHECK( read );
-		CHECK_EQ( channels, 1 );
-		CHECK_EQ( rate, 22050 );
-		CHECK_EQ( bits, 16 );
-	}
-	CHECK_EQ( (Int)own.size(), 10 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( speech ) )
-	{
-		if( entry.path().extension() != ".wav" )
-			continue;
-		++onDisk;
-		const std::string file = entry.path().filename().string();
-		if( heard.count( file ) == 0 && own.count( file ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", file.c_str() );
-	}
-	CHECK_EQ( onDisk, 36 + 10 );
-
-	delete TheEva;
-	TheEva = savedEva;
 	if( savedAudio == NULL )
 	{
 		delete TheAudio;
@@ -35964,6 +36237,62 @@ TEST(flowfield_crosses_bridge_over_water)
 	CHECK_EQ(s.layer, bridge.layer);
 }
 
+/* A unit on a bridge's rail cell (deck, not a node) is routed along the deck, never from the water under
+	 it, and a goal snapped near the deck lands on the deck (todo 1144). */
+TEST(flowfield_unit_on_deck_rail_stays_on_deck)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(48, 32);
+	for (int32_t y = 0; y < 32; ++y)
+	{
+		for (int32_t x = 20; x <= 31; ++x)
+			engine.setTestCellCost(FLOW_LOCO_INFANTRY, x, y, FlowFieldEngine::kBlockedCost, 0);
+	}
+
+	FlowBridgeDesc bridge;
+	bridge.layer = static_cast<PathfindLayerEnum>(LAYER_GROUND + 1);
+	bridge.x0 = 20;
+	bridge.y0 = 15;
+	bridge.width = 12;
+	bridge.height = 2;
+	bridge.destroyed = FALSE;
+	bridge.startCell = { 19, 15 };
+	bridge.endCell = { 32, 15 };
+	bridge.passable.assign(bridge.width * bridge.height, 1);
+	for (int32_t x = 0; x < bridge.width; ++x)
+		bridge.passable[bridge.width + x] = 0;	// row 16 is the rail
+	engine.addTestBridge(bridge);
+	engine.finalizeTestMap();
+
+	ICoord2D deck = { 0, 0 };
+	CHECK(engine.findNearestPassableCell(23, 16, bridge.layer, FLOW_LOCO_INFANTRY, 2, deck));
+	CHECK_EQ(deck.x, 23);
+	CHECK_EQ(deck.y, 15);
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(10, 15, LAYER_GROUND, 42, 15, LAYER_GROUND, FLOW_LOCO_INFANTRY, 1, &anchor));
+	const Coord3D onRail = { 215.0f, 165.0f, 0.0f };
+	const Coord3D goalPos = { 425.0f, 155.0f, 0.0f };
+	FlowSampleResult s = engine.sampleDirection(onRail, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, bridge.layer);
+	CHECK(s.steerPos.x > onRail.x);
+	CHECK(s.steerPos.y < 170.0f);
+
+	// three cells short of the far bank the field already steers for the ground: still on the deck
+	const Coord3D nearEnd = { 295.0f, 155.0f, 0.0f };
+	s = engine.sampleDirection(nearEnd, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, bridge.layer);
+	CHECK(s.steerPos.x > nearEnd.x);
+
+	// off the deck onto the bank: the ground
+	const Coord3D pastEnd = { 335.0f, 155.0f, 0.0f };
+	s = engine.sampleDirection(pastEnd, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, LAYER_GROUND);
+}
+
 TEST(flowfield_deterministic_across_runs)
 {
 	FlowFieldEngine a, b;
@@ -36508,4 +36837,49 @@ TEST(koth_map_every_start_walks_to_the_others_and_up_to_the_crown)
 			CHECK( RandomMapGenerator::isPlayable( settings ) );
 		}
 	}
+}
+
+/// a sysfs cpu directory with one cpu_capacity a core, under the working directory
+static void writeCpuCapacities( const char *root, const Int *capacities, Int cores )
+{
+	std::error_code ec;
+	std::filesystem::remove_all( root, ec );
+	for( Int core = 0; core < cores; ++core )
+	{
+		char path[ 128 ];
+		snprintf( path, sizeof( path ), "%s/cpu%d", root, core );
+		std::filesystem::create_directories( path, ec );
+		char file[ 160 ], value[ 16 ];
+		snprintf( file, sizeof( file ), "%s/cpu_capacity", path );
+		snprintf( value, sizeof( value ), "%d\n", capacities[ core ] );
+		writeFile( file, value );
+	}
+}
+
+/* GitHub #321: a Redmi 14C's Helio G81 is two Cortex-A75 and six A55, and the job pool and the
+   weak-phone tier read the fast ones off cpu_capacity. */
+TEST(cpu_clusters_count_the_fast_cores_of_a_phone)
+{
+	const char *root = "zhtestcpu";
+	Int cores = 0;
+
+	// Helio G81 as an EAS kernel reports it: A55 first, the A75 last
+	const Int helio[] = { 382, 382, 382, 382, 382, 382, 1024, 1024 };
+	writeCpuCapacities( root, helio, 8 );
+	CHECK_EQ( (Int)CpuClusters_readFastCores( root, &cores ), 0xC0 );
+	CHECK_EQ( cores, 8 );
+
+	// a flagship's prime core, four middle ones a little under it and three small ones: five fast
+	const Int flagship[] = { 230, 230, 230, 870, 870, 870, 870, 1024 };
+	writeCpuCapacities( root, flagship, 8 );
+	CHECK_EQ( (Int)CpuClusters_readFastCores( root, &cores ), 0xF8 );
+
+	// a kernel without the file says nothing, and the pool keeps its old count
+	std::error_code ec;
+	std::filesystem::remove_all( root, ec );
+	CHECK_EQ( (Int)CpuClusters_readFastCores( root, &cores ), 0 );
+	CHECK_EQ( cores, 0 );
+
+	// a desktop build is never a weak phone, whatever its cores
+	CHECK( !CpuClusters_isWeakPhone() );
 }

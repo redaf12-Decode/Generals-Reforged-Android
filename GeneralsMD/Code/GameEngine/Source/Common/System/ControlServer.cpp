@@ -40,7 +40,6 @@
 #include "Common/PlayerList.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/ThingTemplate.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
@@ -881,13 +880,15 @@ static const char *seatRefusal( Int slot, Bool orders )
 	return NULL;
 }
 
+static void appendJsonString( std::string &out, const UnicodeString &text );
+
 static void replyStatus( void )
 {
 	const Bool inGame = TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
 	const Bool ownSeatOnly = isGuardedMatch();
 
 	std::vector<char> reply;
-	char piece[ 512 ];
+	char piece[ 1024 ];
 
 	// which front-end screen is up, so a script driving the menus can tell where its clicks landed
 	WindowLayout *screen = TheShell ? TheShell->top() : NULL;
@@ -898,16 +899,114 @@ static void replyStatus( void )
 		TheTacticalView->getPosition( &camera );
 	// and which way it faces, in degrees, so a script can tell a free turn from a 45 degree step
 	const Real heading = TheTacticalView ? TheTacticalView->getAngle() * (180.0f / PI) : 0.0f;
+	// and how high over the ground it stands, so a script can tell a zoom
+	const Real height = TheTacticalView ? TheTacticalView->getHeightAboveGround() : 0.0f;
+	// what the first selected drawable is, so a script can tell which unit a key picked
+	const DrawableList *selection = TheInGameUI ? TheInGameUI->getAllSelectedDrawables() : NULL;
+	const Drawable *first = selection && !selection->empty() ? selection->front() : NULL;
+	const Object *firstObject = first ? first->getObject() : NULL;
+	// a phone fan's first level where it stands, so a drill presses an item where it is drawn
+	ICoord2D fanItems[ 16 ];
+	const Int fanCount = TouchControls_fanItems( fanItems, 16 );
+	std::string fan = "[";
+	for (Int i = 0; i < fanCount; ++i)
+	{
+		char spot[ 32 ];
+		snprintf( spot, sizeof( spot ), "%s[%d,%d]", i ? "," : "", fanItems[ i ].x, fanItems[ i ].y );
+		fan += spot;
+	}
+	// and its open second level, so a drill lets go on a category's item where it is drawn
+	const Int fanTwoCount = TouchControls_fanItems( fanItems, 16, 1 );
+	fan += "],\"fanTwo\":[";
+	for (Int i = 0; i < fanTwoCount; ++i)
+	{
+		char spot[ 32 ];
+		snprintf( spot, sizeof( spot ), "%s[%d,%d]", i ? "," : "", fanItems[ i ].x, fanItems[ i ].y );
+		fan += spot;
+	}
+	fan += "]";
+	// and the phone's round keys where this screen stands them, [x,y,radius] each in TouchControls' order, so a
+	// drill presses a key where it is drawn whatever the layout
+	ICoord2D keyCentres[ 16 ];
+	Int keyRadii[ 16 ];
+	const Int keyCount = TouchControls_keySpots( keyCentres, keyRadii, 16 );
+	fan += ",\"keys\":[";
+	for (Int i = 0; i < keyCount; ++i)
+	{
+		char spot[ 48 ];
+		snprintf( spot, sizeof( spot ), "%s[%d,%d,%d]", i ? "," : "", keyCentres[ i ].x, keyCentres[ i ].y, keyRadii[ i ] );
+		fan += spot;
+	}
+	fan += "]";
+	// what the phone's CONTEXT key aims at, the aim assist's snap included, and whether it is lit for it
+	// and what the exact pick alone finds there, so a drill can tell a snap from a hit
+	Bool contextLit = FALSE;
+	UnsignedInt exactPick = 0;
+	const UnsignedInt aim = TouchControls_aimTarget( &contextLit, &exactPick );
+	// and the most any key's nameplate has run past its key's width this match, so a drill can tell none did
+	char aimPiece[ 128 ];
+	snprintf( aimPiece, sizeof( aimPiece ), ",\"aim\":%u,\"pick\":%u,\"context\":%s,\"plateOver\":%d", aim, exactPick,
+		contextLit ? "true" : "false", TouchControls_nameplateOver() );
+	fan += aimPiece;
+	// and the word CONTEXT's plate shows, so a drill can tell its short states were drawn
+	fan += ",\"contextPlate\":";
+	appendJsonString( fan, TouchControls_contextPlate() );
+	// the states the Android art drew: the act key's face, the crosshair's, the selection chip's +N, POWERS' charge
+	// and how many powers wait, and whether the wheel's callout named the category
+	{
+		AsciiString actFace, cross;
+		Int chipMore = 0, powersReady = 0;
+		Real powersCharge = -1.0f;
+		Bool litCategory = FALSE;
+		TouchControls_drawnStates( &actFace, &cross, &chipMore, &powersCharge, &powersReady, &litCategory );
+		char statePiece[ 192 ];
+		snprintf( statePiece, sizeof( statePiece ), ",\"actFace\":\"%s\",\"cross\":\"%s\",\"chipMore\":%d,\"powersCharge\":%.3f,"
+			"\"powersReady\":%d,\"litCategory\":%s", actFace.str(), cross.str(), chipMore, powersCharge, powersReady,
+			litCategory ? "true" : "false" );
+		fan += statePiece;
+	}
+	// where the fan's lit item shows its price (its tag, or the title plate at the top) and the money's plate,
+	// so a drill can tell the price stands by the item and nothing covers the money
+	IRegion2D litTag, title, money;
+	Bool litShort = FALSE;
+	Int litCost = 0;
+	if (TouchControls_fanPrice( &litTag, &title, &money, &litShort, &litCost ))
+	{
+		char pricePiece[ 224 ];
+		snprintf( pricePiece, sizeof( pricePiece ), ",\"litTag\":[%d,%d,%d,%d],\"title\":[%d,%d,%d,%d],\"money\":[%d,%d,%d,%d],"
+			"\"litShort\":%s,\"litCost\":%d",
+			litTag.lo.x, litTag.lo.y, litTag.hi.x, litTag.hi.y, title.lo.x, title.lo.y, title.hi.x, title.hi.y,
+			money.lo.x, money.lo.y, money.hi.x, money.hi.y, litShort ? "true" : "false", litCost );
+		fan += pricePiece;
+	}
+	// the phone's points key and the unspent count's badge on it, so a drill can tell the count is drawn and where
+	IRegion2D pointsKeyBox, pointsBadgeBox;
+	const Int pointsShown = TouchControls_pointsBadge( &pointsKeyBox, &pointsBadgeBox );
+	char pointsPiece[ 160 ];
+	snprintf( pointsPiece, sizeof( pointsPiece ), ",\"pointsKey\":[%d,%d,%d,%d],\"pointsBadge\":[%d,%d,%d,%d],\"pointsShown\":%d",
+		pointsKeyBox.lo.x, pointsKeyBox.lo.y, pointsKeyBox.hi.x, pointsKeyBox.hi.y,
+		pointsBadgeBox.lo.x, pointsBadgeBox.lo.y, pointsBadgeBox.hi.x, pointsBadgeBox.hi.y, pointsShown );
+	fan += pointsPiece;
+	// the modes CONTEXT's FORCE and ROUTE put on, so a drill reads them: force fire armed, waypoint mode
+	char modePiece[ 64 ];
+	snprintf( modePiece, sizeof( modePiece ), ",\"forceArmed\":%d,\"waypointMode\":%d",
+		TheInGameUI != NULL && TheInGameUI->isForceAttackArmed() ? 1 : 0, TheInGameUI != NULL && TheInGameUI->isInWaypointMode() ? 1 : 0 );
+	fan += modePiece;
 	// how many drawables are selected, so a script can tell whether a click on the world reached it
-	sprintf( piece, "{\"ok\":true,\"frame\":%d,\"inGame\":%s,\"screen\":\"%s\",\"options\":%s,\"camera\":[%.1f,%.1f],\"heading\":%.2f,\"selected\":%d,\"players\":[",
+	sprintf( piece, "{\"ok\":true,\"frame\":%d,\"inGame\":%s,\"screen\":\"%s\",\"options\":%s,\"camera\":[%.1f,%.1f],\"heading\":%.2f,\"height\":%.1f,\"selected\":%d,"
+					 "\"selectedTemplate\":\"%s\",\"fan\":",
 					 TheGameLogic ? (Int)TheGameLogic->getFrame() : 0,
 					 inGame ? "true" : "false",
 					 screen ? screen->getFilename().str() : "",
 					 options && !options->isHidden() ? "true" : "false",
-					 camera.x, camera.y, heading,
-					 TheInGameUI ? TheInGameUI->getSelectCount() : 0 );
+					 camera.x, camera.y, heading, height,
+					 TheInGameUI ? TheInGameUI->getSelectCount() : 0,
+					 firstObject ? firstObject->getTemplate()->getName().str() : "" );
+	// the fan's pieces outgrew the fixed buffer: they go in straight from the string
+	fan += ",\"players\":[";
 	for( const char *at = piece; *at; ++at )
 		reply.push_back( *at );
+	reply.insert( reply.end(), fan.begin(), fan.end() );
 
 	if (inGame && ThePlayerList)
 	{
@@ -1724,15 +1823,18 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
-	/* insets <left> <top> <right> <bottom>: a phone's safe area margins in game pixels on a desktop run,
-		 where TheDeviceInsets stays zero, so a -touch screen can be looked at as a phone lays it out.
-		 Screens laid out once take it when they are next opened. */
+	/* insets <left> <top> <right> <bottom> [<pixels per dp cap>]: a phone's safe area margins in game
+		 pixels on a desktop run, where TheDeviceInsets stays zero, so a -touch screen can be looked at as a
+		 phone lays it out; the cap (0 or left out for none) makes the screen a tablet's, 1.788 for a
+		 2560x1600 one at density 2.  Screens laid out once take it when they are next opened. */
 	if (strncmp( command.str(), "insets ", 7 ) == 0)
 	{
 		Int l = 0, t = 0, r = 0, b = 0;
-		if (sscanf( command.str() + 7, "%d %d %d %d", &l, &t, &r, &b ) != 4 || l < 0 || t < 0 || r < 0 || b < 0)
+		float cap = 0.0f;
+		const Int read = sscanf( command.str() + 7, "%d %d %d %d %f", &l, &t, &r, &b, &cap );
+		if (read < 4 || l < 0 || t < 0 || r < 0 || b < 0 || cap < 0.0f)
 		{
-			replyError( "insets <left> <top> <right> <bottom>, game pixels, none below 0" );
+			replyError( "insets <left> <top> <right> <bottom> [<pixels per dp cap>], none below 0" );
 			return;
 		}
 		DeviceInsets &insets = TheDeviceInsets();
@@ -1740,7 +1842,26 @@ static void handleCommand( const AsciiString &command )
 		insets.top = t;
 		insets.right = r;
 		insets.bottom = b;
+		insets.pixelsPerDpCap = cap;
 		replyOk( "\"insets\":true" );
+		return;
+	}
+
+	/* ground <x> <y>: the terrain under that screen pixel in world units, so a drill can stand a unit a
+		 given distance off the phone's crosshair as the screen measures it */
+	if (strncmp( command.str(), "ground ", 7 ) == 0)
+	{
+		ICoord2D pixel = { 0, 0 };
+		Coord3D world = { 0.0f, 0.0f, 0.0f };
+		if (sscanf( command.str() + 7, "%d %d", &pixel.x, &pixel.y ) != 2 || TheTacticalView == NULL
+			|| !TheTacticalView->screenToTerrain( &pixel, &world ))
+		{
+			replyError( "ground <x> <y>: a screen pixel over the terrain, in a match" );
+			return;
+		}
+		char piece[ 96 ];
+		snprintf( piece, sizeof( piece ), "\"ground\":[%.1f,%.1f,%.1f]", world.x, world.y, world.z );
+		replyOk( piece );
 		return;
 	}
 
@@ -1751,6 +1872,10 @@ static void handleCommand( const AsciiString &command )
 			replyError( "no display" );
 			return;
 		}
+		// a shot of the HUD with the message rows empty: the last shot's "Screen Captured" note and a command's own line
+		// ("Selected across map") stood over the top middle of every review still (review 23-2)
+		if (TheInGameUI != NULL)
+			TheInGameUI->freeMessageResources();
 		TheDisplay->takeScreenShot();
 		replyOk( "\"screenshot\":\"requested\"" );
 		return;
@@ -1771,32 +1896,10 @@ static void handleCommand( const AsciiString &command )
 		 retail's; Ctrl+A is the beacon there).  Posted twice because one press takes the screen and the
 		 second, with nothing new left on it, takes the whole map.  Not a shell list's row: no window is
 		 named "all". */
-	/* airliftopen <x> <y> opens the airlift panel of the local player's first airlift power (Ally Aid)
-		 aimed at that world point, as the power's click on the ground does; airliftpanel says what the
-		 panel shows and where the centre of each of its buttons is on screen, for click.  Both are the
-		 client's own, so a picture can be taken of the panel; only OK reaches the logic, as a message. */
-	if (strncmp( command.str(), "airliftopen ", 12 ) == 0)
-	{
-		Coord3D at;
-		at.zero();
-		if (sscanf( command.str() + 12, "%f %f", &at.x, &at.y ) != 2 || TheTerrainLogic == NULL)
-		{
-			replyError( "airliftopen <x> <y>" );
-			return;
-		}
-		at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
-		if (AirliftPanel_openForLocalPlayer( &at ))
-			replyOk( "\"airlift\":\"open\"" );
-		else
-			replyError( "the local player has no airlift power" );
-		return;
-	}
-
 	/* aim <CommandButton> [<Object>]: what pressing that button does, on the local player's first object
 		 that owns its power (or, for a button with none, such as Command_Guard, the first unit that can
 		 move), of that template when one is named, selected first.  The cursor is then up and follows the
-		 pointer, so hover draws the ground marker and click fires it.  Read the way airliftopen reads; for
-		 recording the aims' programs (Tools/record-dx11-shaders.ps1 has no way to aim a power). */
+		 pointer, so hover draws the ground marker and click fires it.  For recording the aims' programs (Tools/record-dx11-shaders.ps1 has no way to aim a power). */
 	if (strncmp( command.str(), "aim ", 4 ) == 0)
 	{
 		char buttonName[ 128 ] = "", templateName[ 128 ] = "";
@@ -1831,15 +1934,6 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
-	if (command == "airliftpanel")
-	{
-		char members[ 3072 ];
-		AirliftPanel_describe( members, sizeof( members ) );
-		char reply[ 3200 ];
-		snprintf( reply, sizeof( reply ), "{\"ok\":true,%s}", members );
-		sendText( reply );
-		return;
-	}
 
 	/* lanehud <grid> <col> <row>: where the Direct Strike HUD has the local player's slot on screen and the
 		 chips it last raised over a plot unit, for a script that drags with the mouse (DirectStrikeHud_describe) */

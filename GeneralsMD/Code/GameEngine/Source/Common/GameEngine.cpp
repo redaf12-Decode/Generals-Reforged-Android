@@ -92,6 +92,7 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "Common/OptionsCatalog.h"		// frameRateLimitForLevel, the picture cap's rate
 #include "Common/PerfTimer.h"
 #include "Common/JobSystem.h"
+#include "Common/CpuClusters.h"
 #include "Common/LogicThread.h"
 #include "GameLogic/TerrainLogic.h"		// -autocamera needs the map extent and the ground height
 #include "Common/RandomValue.h"
@@ -835,7 +836,7 @@ static void startAutoSkirmish( Int numPlayersWanted )
 	TheSkirmishGameInfo->setDeathmatchTarget( findEarlyCommandLineValue( L"-dmtarget", kothValue, sizeof( kothValue ) ) ? Deathmatch_clampTarget( atoi( kothValue ) ) : 0 );
 	TheSkirmishGameInfo->setDeathmatchMinutes( findEarlyCommandLineValue( L"-dmminutes", kothValue, sizeof( kothValue ) ) ? Deathmatch_clampMinutes( atoi( kothValue ) ) : (Int)DEATHMATCH_MINUTES_ROOM );
 	TheSkirmishGameInfo->setSuperweaponRestriction( (UnsignedShort)TheGlobalData->m_superweapons );
-	TheSkirmishGameInfo->setGameSpeedPercent( TheGlobalData->m_autoSkirmishGameSpeedPercent );
+	TheSkirmishGameInfo->setGameSpeedPercent( ClampPlayerGameSpeedPercent( TheGlobalData->m_autoSkirmishGameSpeedPercent ) );	// a room's slow pick is no skirmish speed
 	if (TheGlobalData->m_startingCash > 0)
 	{
 		Money cash;
@@ -1059,6 +1060,8 @@ void GameEngine::init( int argc, char *argv[] )
 		/* THREADING-ROADMAP.md 3.1.  Started before anything can fork and joined in ~GameEngine.
 			 Costs one thread per spare core sitting on a semaphore until something uses it. */
 		JobSystem::init();
+		// the render runs here beside the tick; on a phone both belong on the fast cores (GitHub #321)
+		CpuClusters_pinThisThreadToFastCores();
 
 		// LOGIC-THREAD.md phase 1: the thread the ticks run on, always.
 		LogicThread::init();
@@ -1364,9 +1367,6 @@ void GameEngine::init( int argc, char *argv[] )
 			 one of EA's that nothing fires broke whenever a Weapon.ini left it out (the Paladin found no
 			 infantry laser and crashed); a new name here exists whatever Weapon.ini loaded. */
 		ini.load( AsciiString( "Data\\INI\\WeaponReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
-		/* Turkiye's own weapons.  OVERWRITE rather than MULTIFILE: a patch file may only edit a weapon
-			 that exists, and every one of these is new. */
-		ini.load( AsciiString( "Data\\INI\\TurkiyeWeaponReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
 		initSubsystem(TheObjectCreationListStore,"TheObjectCreationListStore", MSGNEW("GameEngineSubsystem") ObjectCreationListStore(), &xferCRC, "Data\\INI\\Default\\ObjectCreationList.ini", "Data\\INI\\ObjectCreationList.ini");
 		/* Lists EA left out or got wrong, before any object names one: a list parsed again is cleared
 			 and replaced whole, and a new name is simply added. */
@@ -1399,8 +1399,6 @@ void GameEngine::init( int argc, char *argv[] )
 		/* Mistakes in EA's data for the nine generals, patched the same way: a copy that missed the
 			 original's change, a wrong faction's sound, an icon naming an upgrade that does not exist. */
 		ini.load( AsciiString( "Data\\INI\\FixesReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		// Turkiye's objects, reskins of the American ones, so they come after the balance and fixes they copy
-		ini.load( AsciiString( "Data\\INI\\TurkiyeReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		// Small Map's buildable derrick, an ObjectReskin of EA's (SMALL-MAP-MODE.md)
 		ini.load( AsciiString( "Data\\INI\\SmallMapReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		// The general's talents, ranks 6 to 10: each card a science and whatever it grants
@@ -1913,11 +1911,20 @@ Int GameEngine_matchFramesPerSecond( void )
 	return fps > 1000 ? 1000 : fps;
 }
 
+Int GameEngine_roomFramesPerSecond( Int roomSpeedPercent )
+{
+	const Int fps = GameEngine_matchFramesPerSecond();
+	if (!GameSpeed_isRoomSlow( roomSpeedPercent ))
+		return fps;
+	const Int slowed = ( fps * roomSpeedPercent + RETAIL_GAME_SPEED_PERCENT / 2 ) / RETAIL_GAME_SPEED_PERCENT;
+	return slowed > 0 ? slowed : 1;
+}
+
 void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent )
 {
 	DEBUG_ASSERTCRASH( msg->getArgumentCount() == 3, ("MSG_NEW_GAME's rates go after its mode, difficulty and rank points") );
-	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond() );
-	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	msg->appendIntegerArgument( GameEngine_roomFramesPerSecond( gameSpeedPercent ) );
+	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( GameSpeed_ofRoomPick( gameSpeedPercent ) ) );
 }
 
 Int GameEngine_missionFramesPerSecond( Int askedRetailFps, Int matchFps )
@@ -1962,11 +1969,11 @@ static Bool lastPassWasFast( void );	// below, beside s_passWasFast
 	 recorded (or the speed keys' share of that), so their animations follow the pacer as a mission's do,
 	 both ways.  A pass that ran a tick a pass (replay fast-forward, a seek, -turbo, -headless) has no
 	 pacer and keeps the wall clock, 1, so a -turbo proof shot keeps its animation phase.  A network game
-	 keeps the native tick. */
+	 follows its room's rate the same way: the native tick, or fewer at a room's slow pick (0.5x is 15). */
 Real GameEngine_missionTimeRate( void )
 {
-	if (TheGameLogic == NULL || TheNetwork != NULL || lastPassWasFast()
-			|| !( TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
+	if (TheGameLogic == NULL || lastPassWasFast()
+			|| !( TheNetwork != NULL || TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
 		return 1.0f;
 	const Int fps = pacedFramesPerSecond( TheGameEngine->getFramesPerSecondLimit() );
 	return fps > 0 ? (Real)fps / (Real)LOGICFRAMES_PER_SECOND : 1.0f;
@@ -3369,6 +3376,10 @@ void GameEngine::planLogicPass( LogicPassPlan &plan )
 	Bool fastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
 	fastMode = fastMode || TheTacticalView->getTimeMultiplier() > 1 || TheScriptEngine->isTimeFast();
+
+	/* Space in a mission's scripted scene: the scene a logic frame a pass until it hands the controls back.
+		 A single-player mission alone, so no network owns the clock (CutsceneSkip_available). */
+	fastMode = fastMode || CutsceneSkip_active();
 
 	/* -headless has no picture to pace the tick against and nobody watching it go by, so it runs
 		 a logic frame every pass and the match plays out as fast as the machine manages.  Same

@@ -55,8 +55,7 @@ void ShowUnderlyingGUIElements( Bool show, const char *layoutFilename, const cha
 // (an Apocalypse room: Open, Closed and players only)
 void PopulatePlayerSlotComboBox(GameWindow *comboBox, Int color, Bool allowTakeover, Bool allowComputers = TRUE);
 void PopulateColorComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool isObserver = FALSE);
-// directStrike leaves out the sides that mode does not offer (Turkiye)
-void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool allowObservers, Bool directStrike = FALSE );
+void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool allowObservers);
 void PopulateTeamComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool isObserver = FALSE,
 													Int numTeams = MAX_SLOTS/2, Int selectedPos = 0);
 void PopulateStartingCashComboBox(GameWindow *comboBox, GameInfo *myGame);
@@ -185,6 +184,9 @@ void InitLobbySeatVisuals(GameWindow *parent, const char *layoutFilename);
 void SnapLobbyRulesLists(GameWindow *parent, const char *layoutFilename);
 void UpdateLobbySeatVisuals(GameInfo *myGame);
 void ShutdownLobbySeatVisuals(void);
+// A game being deleted: the room stops drawing it. A LAN host leaving deletes the guest's game while
+// the room is still on screen, sliding out, and the room's next frame read freed memory.
+void ForgetLobbyRoomGame(const GameInfo *game);
 // Which of the layout's seat rows shows each seat, -1 for a seat on no row. Every room's rows are its
 // seats in order (the init calls above set that); the skirmish room scrolls more seats than it has
 // rows over them and says here which row now shows which seat, for the card, bar and swatch windows
@@ -254,7 +256,7 @@ Bool SetDirectStrikeMap(GameInfo *game);
 // how the director pairs starts with teams.  A player sits where his start says (he moves by asking
 // for another start, the rooms' own start spot path), every other seated slot takes the seat it was
 // shown at (DirectStrikeSeats) as its start, and the team follows the seat.  Seats past six are
-// closed, Turkiye and the observer become Random (a Random pool loses Turkiye), and the rules that
+// closed, the observer becomes Random, and the rules that
 // mean nothing here (unit limit, peace time, income sharing, the tech and supply rules, Pro Rules) go
 // off.  TRUE when it changed anything, so a network host sends the options again.
 Bool FitDirectStrikeRoom(GameInfo *game);
@@ -466,6 +468,8 @@ struct CoopPick
 	Int general;					///< a Challenge's general (ChallengeGenerals' index), else -1
 };
 extern CoopPick TheCoopPick;
+/// the online hub's Missions picker over the LAN lobby: every mission open, no SOLO; CO-OP fills TheCoopPick and calls host
+void OpenLanMissionPicker( void (*host)( void ) );
 /* A co-op win's NEXT MISSION on the score screen: both players back on the hub, the host hosting TheCoopPick
 	 (already the next mission) and asking its partner again (invite{mate}), the partner taking that host's
 	 invite; each room then accepts or starts by itself.  until 0: none; it lapses, so a partner who pressed

@@ -81,6 +81,18 @@ public:
 	virtual void processProgress(Int playerId, Int percentage) = 0;
 	virtual void setProgressRange( Int min, Int max ) = 0;
 	virtual void showRejoin( Int percent, Bool waitingForLog ) { }	///< a seat coming back catches up behind the board
+	/** From inside a long loading loop: the picture drawn again, at most every LOAD_PUMP_MS of the wall
+		* clock, with the percent the last step reported, so the screen's motion does not freeze between
+		* steps.  Draws only; nothing is sent and no logic is read.  Does nothing without a load screen. */
+	static void pump( void );
+	/** A long step's own progress: from and to are the percents the step starts and ends at, share how
+		* much of it is done.  A new percent goes through update() as a step's would, on the network too;
+		* the same percent only pumps.  Does nothing without a load screen. */
+	static void setStepRange( Int from, Int to );
+	static void stepShare( Real share );
+	/// the load is done when this says so: the bar caught up with the last percent and, on a versus
+	/// showcase, every team shown its least time; wall clock only, nothing of the logic
+	virtual Bool isSettled( void ) const { return TRUE; }
 protected:
 	void setLoadScreen( GameWindow *g ) { m_loadScreen = g; }
 	GameWindow *m_loadScreen;		///< The GameWindow that is our loadscreen
@@ -97,6 +109,7 @@ class SinglePlayerLoadScreen : public LoadScreen
 public:
 	SinglePlayerLoadScreen( void );
 	virtual ~SinglePlayerLoadScreen( void );
+	virtual Bool isSettled( void ) const;
 
 	virtual void init( GameInfo *game );		///< Init the loadscreen
 	virtual void reset( void );		///< Reset the system
@@ -210,6 +223,8 @@ private:
 
 	void activatePieces( Int frame, const GeneralPersona *generalPlayer, const GeneralPersona *generalOpponent );
 	void activatePiecesMinSpec(const GeneralPersona *generalPlayer, const GeneralPersona *generalOpponent);
+	/// with no movie: the announcer's three lines one after another, the screen drawn while they play
+	void announceChallengeGenerals( const GeneralPersona *generalPlayer, const GeneralPersona *generalOpponent );
 };
 
 
@@ -222,6 +237,7 @@ class ShellGameLoadScreen : public LoadScreen
 public:
 	ShellGameLoadScreen( void );
 	virtual ~ShellGameLoadScreen( void );
+	virtual Bool isSettled( void ) const;
 
 	virtual void init( GameInfo *game );		///< Init the loadscreen
 	virtual void reset( void );		///< Reset the system
@@ -251,6 +267,7 @@ class MultiPlayerLoadScreen : public LoadScreen
 public:
 	MultiPlayerLoadScreen( void );
 	virtual ~MultiPlayerLoadScreen( void );
+	virtual Bool isSettled( void ) const;
 
 	virtual void init( GameInfo *game );		///< Init the loadscreen
 	virtual void reset( void );		///< Reset the system
@@ -275,6 +292,7 @@ class GameSpyLoadScreen : public LoadScreen
 public:
 	GameSpyLoadScreen( void );
 	virtual ~GameSpyLoadScreen( void );
+	virtual Bool isSettled( void ) const;
 
 	virtual void init( GameInfo *game );		///< Init the loadscreen
 	virtual void reset( void );		///< Reset the system

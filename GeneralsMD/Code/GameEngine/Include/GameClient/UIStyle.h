@@ -241,13 +241,13 @@ namespace UIStyle
 		* the selected portrait of the army's StartingBuilding, the Command Center (SAComCentr_L), else its
 		* button, else the army's logo; NULL for none. */
 	const Image *armyPortrait( const PlayerTemplate *army );
-	/** The picture a seat goes by (rooms, army picker, load, score, replays, observer): a plain side (America, China, GLA,
-		* Turkiye) shows its general's face (FactionPortrait<Side>) instead of its Command Center; a
+	/** The picture a seat goes by (rooms, army picker, load, score, replays, observer): a plain side (America, China, GLA)
+		* shows its general's face (FactionPortrait<Side>) instead of its Command Center; a
 		* general, Random and anything else keeps armyPortrait. */
 	const Image *factionPortrait( const PlayerTemplate *army );
 	/// image scaled to cover the box, keeping its shape, the overflow cut off: sideways evenly, from the
-	/// top a quarter of it, so a portrait keeps its head.  within, when given, is a clip the caller holds:
-	/// the picture stays inside it too, and it is the clip again afterwards (else clipping goes off)
+	/// top a quarter of it, so a portrait keeps its head.  within, when given, bounds the picture too.
+	/// Clipping is off afterwards either way
 	void coverImage( const Image *image, Int x, Int y, Int width, Int height, const IRegion2D *within = NULL );
 	/// a rating to two decimals, the language's way: 22.70, and 22,70 in Turkish, German, French,
 	/// Russian and Ukrainian; sign puts a + before a rise, for a change.  Never "-0.00".

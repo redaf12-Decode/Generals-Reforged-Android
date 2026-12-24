@@ -123,6 +123,10 @@ public:
 	virtual void drawImageWedge( const Image *image, Int startX, Int startY, Int endX, Int endY,
 															 Real fromDegrees, Real sweepDegrees, Color color = 0xFFFFFFFF );
 
+	/// the part of an image inside a ring's piece round any centre, as a strip of quads with matching UVs
+	virtual void drawImageSector( const Image *image, Int startX, Int startY, Int endX, Int endY, Int apexX, Int apexY,
+																Real innerRadius, Real outerRadius, Real fromRadians, Real sweepRadians, Color color = 0xFFFFFFFF );
+
 	virtual Bool drawBackdropBlur( Int startX, Int startY, Int endX, Int endY );
 	virtual void staleBackdrop( void );
 
@@ -147,6 +151,9 @@ public:
 
 	virtual void drawModelPreview( const AsciiString &templateName, Int skin, Color house, Int x, Int y, Int w, Int h, Real turns, Bool dim, Bool still = FALSE, const char *state = NULL );	///< W3DModelPreview.cpp
 	virtual void freeModelPreviews( void );
+	virtual Bool openShowcase( void );	///< W3DModelPreview.cpp
+	virtual void drawShowcase( Int stage, std::vector< ShowcaseUnit > &units, const IRegion2D &board, Real seconds );
+	virtual void closeShowcase( void );
 
 	virtual void toggleLetterBox(void);	///<enabled letter-boxed display
 	virtual void enableLetterBox(Bool enable);	///<forces letter-boxed display on/off

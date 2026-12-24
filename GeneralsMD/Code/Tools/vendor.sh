@@ -79,30 +79,39 @@ get_file() { # "url [url ...]" destination -> prints destination
   local IFS=$' \t\n'
   for url in $sources; do
     step "downloading $(basename "$destination") from $url"
+    # A flaky fetch gave tar "not in gzip format" and stopped the whole build (GitHub Actions,
+    # zlib).  Retry, and check the archive before keeping it: a truncated transfer or an error page
+    # saved with a 200 must never be taken as downloaded.
     local attempt
     for attempt in 1 2 3 4; do
-      if curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors "$url" -o "$destination.part.$$"; then
-        # zlib.net answers with a 200 and a maintenance page when it is busy, which tar then rejects
-        # as "not in gzip format" a step later, far from the cause.  Check the magic here instead.
+      if curl -fsSL --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 \
+          "$url" -o "$destination.part.$$"; then
         case "$destination" in
           *.tar.gz|*.tgz)
-            if [ "$(od -An -tx1 -N2 "$destination.part.$$" | tr -d ' \n')" = "1f8b" ]; then
-              break
+            if ! gzip -t "$destination.part.$$" 2>/dev/null; then
+              step "$(basename "$destination") is not a gzip archive (attempt $attempt); retrying"
+              rm -f "$destination.part.$$"
+              sleep 3
+              continue
             fi
-            step "$(basename "$destination") is not a gzip archive; retrying"
             ;;
-          *) break;;
+          *.zip)
+            if ! unzip -tqq "$destination.part.$$" >/dev/null 2>&1; then
+              step "$(basename "$destination") is not a zip archive (attempt $attempt); retrying"
+              rm -f "$destination.part.$$"
+              sleep 3
+              continue
+            fi
+            ;;
         esac
+        mv -f "$destination.part.$$" "$destination"
+        printf '%s\n' "$destination"
+        return 0
       fi
       rm -f "$destination.part.$$"
-      # That maintenance page lasts seconds, so a retry one round trip later asks again too early.
+      # zlib.net's maintenance page lasts seconds, so a retry one round trip later asks again too early.
       if [ "$attempt" -lt 4 ]; then sleep $((attempt * 10)); fi
     done
-    if [ -e "$destination.part.$$" ]; then
-      mv -f "$destination.part.$$" "$destination"
-      printf '%s\n' "$destination"
-      return 0
-    fi
     step "could not download $(basename "$destination") from $url"
   done
   echo "[vendor] ERROR: could not download $sources" >&2

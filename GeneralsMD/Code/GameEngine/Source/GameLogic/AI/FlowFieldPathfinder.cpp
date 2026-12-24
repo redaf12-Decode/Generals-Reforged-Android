@@ -3,6 +3,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameClient/LoadScreen.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -514,9 +515,13 @@ void FlowFieldEngine::initFromMap(
 	congestionDirty_ = FALSE;
 	congestionDirtyBounds_ = { 0, 0, -1, -1 };
 
+	// half a second on a 4-player map: the load screen draws between the steps (LoadScreen::pump draws
+	// only the client and reads nothing here)
 	FlowGridRect fullRect{ 0, 0, width_ - 1, height_ - 1 };
 	syncCellsFromMap(map, fullRect, clearance);
+	LoadScreen::pump();
 	rebuildMedial(fullRect);
+	LoadScreen::pump();
 
 	if (layers)
 	{
@@ -1004,8 +1009,13 @@ void FlowFieldEngine::releaseHpaNode(HpaLayer &layer, int32_t nodeId)
 
 void FlowFieldEngine::buildFullHpaGraph()
 {
-	FlowGridRect full{ 0, 0, width_ - 1, height_ - 1 };
-	updateHpaInDirtyRect(full);
+	// updateHpaInDirtyRect over the whole grid, a locomotor class at a time with a load screen picture
+	// between them
+	for (uint8_t loco = 0; loco < FLOW_LOCO_CLASS_COUNT; ++loco)
+	{
+		updateHpaLayerInRegion(loco, 0, 0, clustersX_ - 1, clustersY_ - 1);
+		LoadScreen::pump();
+	}
 }
 
 void FlowFieldEngine::updateHpaInDirtyRect(const FlowGridRect &dirty)
@@ -1056,6 +1066,7 @@ void FlowFieldEngine::updateHpaLayerInRegion(uint8_t loco, int32_t minCx, int32_
 			layer.clusterDirty[clusterIndex(cx, cy)] = 1;
 			layer.clusterDirty[clusterIndex(cx, cy + 1)] = 1;
 		}
+		LoadScreen::pump();
 	}
 
 	const int32_t vMinCx = std::max<int32_t>(0, minCx - 1);
@@ -1072,6 +1083,7 @@ void FlowFieldEngine::updateHpaLayerInRegion(uint8_t loco, int32_t minCx, int32_
 			layer.clusterDirty[clusterIndex(cx, cy)] = 1;
 			layer.clusterDirty[clusterIndex(cx + 1, cy)] = 1;
 		}
+		LoadScreen::pump();
 	}
 
 	const int32_t extMinCx = std::max<int32_t>(0, minCx - 1);
@@ -1088,6 +1100,8 @@ void FlowFieldEngine::updateHpaLayerInRegion(uint8_t loco, int32_t minCx, int32_
 			layer.clusterDirty[cIdx] = 0;
 			rebuildIntraClusterEdges(layer, loco, cx, cy);
 		}
+		// the whole grid at a map's load is a tenth of a second a class: a load screen picture a row
+		LoadScreen::pump();
 	}
 }
 
@@ -2476,7 +2490,8 @@ Bool FlowFieldEngine::findNearestPassableCell(
 				const int32_t ny = cy + dy;
 				if (!inBounds(nx, ny))
 					continue;
-				if (isGroundPassable(locoClass, nx, ny))
+				// a bridge's own deck cells, never the ground under it
+				if (targetLayer == LAYER_GROUND ? isGroundPassable(locoClass, nx, ny) : toNodeIndex(nx, ny, targetLayer) >= 0)
 				{
 					const int32_t dSq = dx * dx + dy * dy;
 					const int32_t tSq = toward ? (nx - toward->x) * (nx - toward->x) + (ny - toward->y) * (ny - toward->y) : 0;
@@ -2560,8 +2575,19 @@ FlowSampleResult FlowFieldEngine::sampleDirection(
 	int32_t startNode = toNodeIndex(ux, uy, effLayer);
 	if (startNode < 0 && effLayer != LAYER_GROUND)
 	{
-		effLayer = LAYER_GROUND;
-		startNode = toNodeIndex(ux, uy, LAYER_GROUND);
+		/* On a cell of the deck's rail the way on is the deck beside it.  Read from the ground under the
+			 deck, shut or water, it steered for whatever bank lay nearest and pressed the unit into the rail. */
+		ICoord2D deckCell;
+		if (findNearestPassableCell(ux, uy, effLayer, locoClass, 2, deckCell))
+		{
+			ux = deckCell.x;
+			uy = deckCell.y;
+		}
+		else
+		{
+			effLayer = LAYER_GROUND;
+		}
+		startNode = toNodeIndex(ux, uy, effLayer);
 	}
 	if (startNode < 0)
 		return res;
@@ -2676,7 +2702,10 @@ FlowSampleResult FlowFieldEngine::sampleDirection(
 		chainLayer[chainLen] = curLayer;
 		++chainLen;
 
-		if (swappedLayer)
+		/* Onto a deck the chain stops at its first cell.  Off one it goes on over the ground: the unit stays
+			 on the deck until it has left it (Pathfinder::sampleFlowField), so a point at the deck's end
+			 would hold it there for good. */
+		if (swappedLayer && nLayer != LAYER_GROUND)
 		{
 			endedOnLayerSwap = TRUE;
 			break;
@@ -2713,7 +2742,13 @@ FlowSampleResult FlowFieldEngine::sampleDirection(
 	}
 
 	res.valid = TRUE;
-	res.layer = bestLayer;
+	/* Onto a deck the layer is the steered-for cell's, so the unit climbs at the mouth.  Off one it is
+		 the deck until the unit stands on the deck's last cell, where deck and ground meet: the
+		 steered-for cell lies up to six on, and a unit put on the ground that early dropped under the
+		 bridge over the river, or onto the shut ground under the deck short of the bank and rocked there
+		 for good (todo 1144).  Kept past the last cell it cannot leave the deck at all. */
+	const Bool offDeckFirstStep = chainLen == 0 || chainLayer[0] == LAYER_GROUND;
+	res.layer = (effLayer != LAYER_GROUND && bestLayer == LAYER_GROUND && !offDeckFirstStep) ? effLayer : bestLayer;
 	res.bendDist = 0.0f;
 	res.bendCos = 1.0f;
 

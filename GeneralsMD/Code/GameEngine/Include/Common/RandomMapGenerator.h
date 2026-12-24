@@ -34,7 +34,7 @@
 	rather than desyncing partway through it. The fingerprint test in
 	test_gameengine.cpp fails until the version and the recorded CRCs agree, so
 	the bump cannot be forgotten. */
-#define RANDOM_MAP_GENERATOR_VERSION 29
+#define RANDOM_MAP_GENERATOR_VERSION 34
 
 /** How much ground the map gives everybody, before the per-player share. Players see them as
 	Tiny, Small, Medium, Large and Extra Large. */
@@ -58,10 +58,47 @@ struct RandomMapSettings
 	Int m_playableCells;			///< cells per side of the playable area
 	Int m_numPlayers;				///< start positions to place
 	Int m_style;					///< 0: the seed picks the kind of map; else a shipped map's style (RandomMapGenerator::styleNamed)
+	Int m_theme;					///< 0: the seed picks the biome/theme; else 1..themeCount() (RandomMapGenerator::themeNamed)
 	AsciiString m_template;			///< the shipped map the layout is synthesised from, as MapCache names it ("maps\twilight flame\twilight flame.map", lowercase); empty: the generator above, untouched
 	UnsignedInt m_templateCRC;		///< CRC of that map's stored bytes and the map.ini beside it; 0 until clampSettings reads it off the installed files. It is in the name, so a machine holding other bytes or rules under the same path does not build a different map under it
 
-	RandomMapSettings() : m_seed(0), m_playableCells(0), m_numPlayers(2), m_style(0), m_templateCRC(0) { }
+	RandomMapSettings() : m_seed(0), m_playableCells(0), m_numPlayers(2), m_style(0), m_theme(0), m_templateCRC(0) { }
+};
+
+/** What a plain generated map's river, wetland and ridge came out as (RandomMapGenerator::naturalFeatures),
+	for the tests and the measuring tools. All nought on a map that has none, as a style, mode or template map. */
+struct RandomMapFeatures
+{
+	Int m_mapType;					///< the kind of map the seed rolled, 0 plains to 6 massif
+	Bool m_playable;				///< RandomMapGenerator::isPlayable
+	Int m_riverCells;				///< cells of water within the river's widest of its line
+	Real m_riverHalf;				///< the river's mean half-width, cells
+	Int m_wetlandCells;				///< cells at least halfway into the wetland's marsh
+	Int m_wetlandPools;				///< pools in it
+	Int m_ridgeLength;				///< cells along the ridge's line, 0 for no ridge
+	Int m_ridgePasses;				///< passes cut through it
+	Real m_ridgeCliffShare;			///< of its full-height stretch, the share with a cliff on both faces
+	Real m_riverDepth;				///< world units, the mean depth of the river's water over its bed
+	Real m_riverShallowShare;		///< of the river's water cells, the share less than a cliff step deep
+	Real m_ridgeRise;				///< world units, the full-height crest's mean height over the ground either side
+	Real m_ridgeCrest;				///< world units, that crest's mean height
+	Real m_highestElse;				///< world units, the highest ground off the ridge
+	Int m_marshBuildings;			///< supply docks, derricks and town buildings standing in the marsh
+	Int m_crestReached;				///< full-height crest points, and outer rim cells along the edge, a unit from the first start can drive onto
+	Int m_layout;					///< where the seed put the water and the mountains, 0 river to 5 lakes under a range
+	Int m_lakes;					///< standing water bodies, the river's stretches and the wetland's pools apart
+	Int m_rangeSides[2];			///< seats either side of a range that crosses the map, 0 and 0 for none
+	Bool m_rangeSealed;				///< with its pass closed, no seat walks to a seat on the range's far side
+	Real m_rimShare;				///< of the playable edge, the share an outer rim stands 40 world units over the ground inside its foot
+	Int m_seaCorners;				///< playable corners under water, one bit each
+	Int m_landEdges;				///< playable edges with dry ground anywhere along them
+	Bool m_seaAtCentre;				///< the sea reaches the middle of the map
+
+	RandomMapFeatures() : m_mapType(0), m_playable(FALSE), m_riverCells(0), m_riverHalf(0.0f), m_wetlandCells(0),
+		m_wetlandPools(0), m_ridgeLength(0), m_ridgePasses(0), m_ridgeCliffShare(0.0f), m_riverDepth(0.0f),
+		m_riverShallowShare(0.0f), m_ridgeRise(0.0f), m_ridgeCrest(0.0f), m_highestElse(0.0f), m_marshBuildings(0),
+		m_crestReached(0), m_layout(0), m_lakes(0), m_rangeSealed(FALSE), m_rimShare(0.0f), m_seaCorners(0),
+		m_landEdges(0), m_seaAtCentre(FALSE) { m_rangeSides[0] = m_rangeSides[1] = 0; }
 };
 
 class RandomMapGenerator
@@ -95,6 +132,9 @@ public:
 		reachable, on the finished ground. A map that is not is still built, and logged; this is how a
 		test or a tool tells. A template map's own report (RMGTemplateReport) says the same for it. */
 	static Bool isPlayable( const RandomMapSettings& settings );
+
+	/** The river, wetland and mountain ridge of a plain generated map for these settings, as built. */
+	static void naturalFeatures( const RandomMapSettings& settings, RandomMapFeatures& out );
 
 	/** Every way the plain or styled generator carved or paved for these settings, as the map cells
 		(y * width + x, border included) along each one in order: the passes and repairs cut between
@@ -130,6 +170,19 @@ public:
 	/** The style a name such as "twilight" stands for, 0 when none does. A style is baked into the
 		exe rather than read from a file, because every machine rebuilds the map from its name. */
 	static Int styleNamed( const char *name );
+
+	/** Selectable biomes/themes for fully generated maps: 1..themeCount() ("temperate", "desert",
+		"winter", "steppe", "alpine", "badlands"); 0 means the seed picks one. */
+	static Int themeCount( void );
+	static const char *themeName( Int theme );
+	static Int themeNamed( const char *name );
+
+	/// whether a plain generated map from this seed is the massif kind, its middle a table a unit drives onto
+	static Bool seedMakesMassif( Int seed );
+	/// and whether it is the black forest kind, wood from edge to edge but for its rides
+	static Bool seedMakesForest( Int seed );
+	/// where a plain generated map from this seed puts its water and mountains (RandomMapFeatures::m_layout)
+	static Int layoutForSeed( Int seed );
 
 	/** The Art of Defense style's lane families (RMGLayout::buildAod): how many, each one's name, the one an
 		aod map's settings came out with (-1 for any other map), and its theme in words, ground and hour. */

@@ -80,6 +80,7 @@
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/DisconnectMenu.h"
 #include "GameClient/Display.h"
+#include "GameClient/GameFont.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetTextEntry.h"
@@ -131,6 +132,9 @@ static Bool useAnimation = FALSE;
 static UnicodeString metaKeySuffix( GameMessage::Type meta )
 {
 	UnicodeString suffix;
+	// a touch screen has no keyboard, so a card names no key
+	if( TheGlobalData != NULL && TheGlobalData->m_touchControls )
+		return suffix;
 	for( const MetaMapRec *rec = TheMetaMap->getFirstMetaMapRec(); rec; rec = rec->m_next )
 	{
 		if( rec->m_meta != meta || rec->m_transition != DOWN || !( rec->m_usableIn & COMMANDUSABLE_GAME ) )
@@ -170,7 +174,7 @@ static UnicodeString metaKeySuffix( GameMessage::Type meta )
 static UnicodeString paintedKeySuffix( GameWindow *win, const CommandButton *command )
 {
 	UnicodeString suffix;
-	if( win == NULL || TheHotKeyManager == NULL || !BitTest( win->winGetStyle(), GWS_PUSH_BUTTON )
+	if( ( TheGlobalData != NULL && TheGlobalData->m_touchControls ) || win == NULL || TheHotKeyManager == NULL || !BitTest( win->winGetStyle(), GWS_PUSH_BUTTON )
 			|| (const CommandButton *)GadgetButtonGetData( win ) != command )
 		return suffix;
 	const UnicodeString painted = win->winGetText();
@@ -621,7 +625,7 @@ static UnicodeString armorClass( const ThingTemplate *thing )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** `thing`'s top speed a second on its normal locomotors, the fastest of them, at its SpeedScale; 0 for
+/** `thing`'s top speed a second on its normal locomotors, the fastest of them; 0 for
 	* one that does not move. */
 //-------------------------------------------------------------------------------------------------
 static Int topSpeed( const ThingTemplate *thing )
@@ -637,7 +641,7 @@ static Int topSpeed( const ThingTemplate *thing )
 		for( size_t each = 0; set && each < set->size(); ++each )
 			fastest = max( fastest, ( *set )[ each ]->getMaxSpeed() );
 	}
-	return REAL_TO_INT( fastest * thing->getSpeedScale() * LOGICFRAMES_PER_SECOND );
+	return REAL_TO_INT( fastest * LOGICFRAMES_PER_SECOND );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1394,32 +1398,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 		getHudLayoutRects( &hud );
 		cardAt.x = hud.area.lo.x;
 
-		//
-		// The sidebar's radar is at the top right, so the card leans on the world side instead: left of
-		// the sidebar at the hovered cell's height for a sidebar cell, above the strip at the button's x for
-		// the strip's and the card's.  Kept on the screen either way.
-		//
 		GameWindow *anchor = tooltipWin ? tooltipWin : prevWindow;
-		if( isSidebarLayout() && anchor != NULL )
-		{
-			ICoord2D at;
-			anchor->winGetScreenPosition( &at.x, &at.y );
-			const Int gap = REAL_TO_INT( 6 * k );
-			if( at.x >= hud.sidebar.lo.x )
-			{
-				cardAt.x = hud.sidebar.lo.x - gap - size.x;
-				cardAt.y = at.y;
-			}
-			else
-			{
-				cardAt.x = min( max( at.x, hud.area.lo.x ), hud.sidebar.lo.x - gap - size.x );
-				// over the selection card when the pointer is on it or on the strip under it
-				cardAt.y = ( at.x < hud.card.hi.x ? hud.card.lo.y : hud.strip.lo.y ) - gap - cardHeight;
-			}
-			cardAt.x = max( cardAt.x, hud.area.lo.x );
-		}
-		else if( isSidebarLayout() )
-			cardAt.y = hud.strip.lo.y - REAL_TO_INT( 6 * k ) - cardHeight;	// no cell to lean on: over the strip
 		// a build tray button's card stands beside the tray, here and on every refill of a dirty bar
 		const ICoord2D cardSize = { size.x, cardHeight };
 		GroupPanel_buildTooltipPosition( anchor, &cardSize, &cardAt );

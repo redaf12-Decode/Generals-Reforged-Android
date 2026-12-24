@@ -57,7 +57,6 @@
 #include "Common/GameLOD.h"
 
 #include "GameClient/InGameUI.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/DebugDisplay.h"
 #include "GameClient/Drawable.h"
@@ -65,7 +64,6 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
-#include "GameClient/RadarContactMarks.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/TouchControls.h"
 #include "GameClient/TouchUI.h"
@@ -73,7 +71,6 @@
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/HotkeyScheme.h"
 #include "GameClient/SelectionInfo.h"
 #include "GameClient/SelectionXlat.h"
@@ -89,7 +86,6 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/Weapon.h"
-#include "GameLogic/Module/OCLSpecialPower.h"
 #include "GameLogic/Module/SpawnBehavior.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 
@@ -1230,8 +1226,8 @@ GameMessage::Type CommandTranslator::issueAttackCommand( Drawable *target,
 	// only make sounds if the command was for real
 	if( commandType == DO_COMMAND )
 	{
-		// a target in the fog, a radar contact, gets the ground line from whoever answers first: the air
-		// line, or the pick of a unit that can reach it, would say what the radar has not shown.  The
+		// a target in the fog gets the ground line from whoever answers first: the air line, or the pick
+		// of a unit that can reach it, would say what the player has not seen.  The
 		// drawable's own flag, set by the client's shroud pass, not a shroud read beside a tick
 		const Bool hidden = target->getFullyObscuredByShroud();
 		PickAndPlayInfo info;
@@ -1286,15 +1282,6 @@ GameMessage::Type CommandTranslator::issueSpecialPowerCommand( const CommandButt
 	{
 		//LOCATION BASED SPECIAL
 		msgType = GameMessage::MSG_DO_SPECIAL_POWER_AT_LOCATION;
-
-		// an airlift power fires with a load: the click opens its panel at the spot, and the panel's OK
-		// sends the order (AirliftPanel.cpp)
-		Object *sourceObj = sourceDraw ? sourceDraw->getObject() : NULL;
-		if( commandType == DO_COMMAND && sourceObj && OCLSpecialPower::findAirlift( sourceObj, command->getSpecialPowerTemplate() ) )
-		{
-			AirliftPanel_open( sourceObj, command->getSpecialPowerTemplate(), pos );
-			return msgType;
-		}
 
 		if( commandType == DO_COMMAND )
 		{
@@ -1698,35 +1685,6 @@ void CommandTranslator::finishFormationDrag( const ICoord2D& lift )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The radar contact whose ring a click at pos lands on, or NULL.  The contact is hidden in the fog,
-	* so whether it can be attacked is decided from the selection alone: anything selected that can
-	* shoot at all gets the same attack on every ring.  Asking about the contact itself - in range, air
-	* or ground, hijackable - would tell the player what they cannot see.  A unit that cannot hit it
-	* takes the order and holds its fire, as in retail. */
-//-------------------------------------------------------------------------------------------------
-static Object *pickRadarContact( const Coord3D *pos )
-{
-	if( TheInGameUI->getGUICommand() || TheInGameUI->isInForceMoveToMode() || TheInGameUI->isLineOrderArmed()
-			|| !TheInGameUI->areSelectedObjectsControllable() )
-		return NULL;
-
-	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
-	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
-	{
-		const Object *obj = (*it)->getObject();
-		// a dozer's only weapon clears mines, and a contact is never one
-		if( obj->isKindOf( KINDOF_DOZER ) || !obj->isAbleToAttack() )
-			continue;
-		for( Int i = 0; i < WEAPONSLOT_COUNT; i++ )
-		{
-			if( obj->getWeaponInWeaponSlotCommandSourceMask( (WeaponSlotType)i ) )
-				return TheGameLogic->findObjectByID( RadarContactMarks_pick( *pos ) );
-		}
-	}
-	return NULL;
-}
-
-//-------------------------------------------------------------------------------------------------
 GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const Coord3D *pos, CommandEvaluateType type )
 {
 	// evaluateForceAttack is used to determine whether or not we can force attack the 
@@ -1740,18 +1698,6 @@ GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const C
 
 	const DrawableList *allSelected = TheInGameUI->getAllSelectedDrawables();
 
-	// the attack key over a radar contact's ring fires on the contact, decided as a plain click on it is
-	Bool ringPick = FALSE;
-	if( !draw )
-	{
-		Object *contact = pickRadarContact( pos );
-		if( contact )
-		{
-			draw = contact->getDrawable();
-			ringPick = TRUE;
-		}
-	}
-
 	if( draw )
 	{
 		Object *obj = draw ? draw->getObject() : NULL;
@@ -1760,7 +1706,7 @@ GameMessage::Type CommandTranslator::evaluateForceAttack(Drawable *draw, const C
 			return retVal;
 		}
 
-		CanAttackResult result = ringPick ? ATTACKRESULT_POSSIBLE : canAnyForceAttack( allSelected, obj, pos );
+		CanAttackResult result = canAnyForceAttack( allSelected, obj, pos );
 
 		if( result == ATTACKRESULT_POSSIBLE || result == ATTACKRESULT_POSSIBLE_AFTER_MOVING )
 		{
@@ -1890,25 +1836,6 @@ GameMessage::Type CommandTranslator::evaluateContextCommand( Drawable *draw,
 		// setting the drawableInWay to draw will allow us to force attack in the issue move command
 		// if there is a location to which we should attack.
 		drawableInWay = draw;
-	}
-
-	// A plain click on a radar contact's ring is an attack on the unit the radar painted, hidden in the
-	// fog as it is.  It skips every branch below, since each of them reads the target; the hint carries
-	// no id and the cursor reads the drawable under the mouse, never this one.
-	if( obj == NULL )
-	{
-		Object *contact = pickRadarContact( pos );
-		if( contact )
-		{
-			if( type == DO_HINT )
-			{
-				TheMessageStream->appendMessage( GameMessage::MSG_DO_ATTACK_OBJECT_HINT );
-				return GameMessage::MSG_DO_ATTACK_OBJECT_HINT;
-			}
-			if( TheInGameUI->isInWaypointMode() && type == DO_COMMAND )
-				TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
-			return issueAttackCommand( contact->getDrawable(), type );
-		}
 	}
 
 	GameMessage::Type msgType = GameMessage::MSG_INVALID;
@@ -2920,8 +2847,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			// on: the wide selection is a decision, not something that happens to you because the
 			// screen happened to hold nothing new.
 			//
-			enum { SELECT_MATCHING_AGAIN_MS = 500 };		///< real time: the client frame rate is uncapped
-			static UnsignedInt s_lastMatchingMs = 0;
+			static UnsignedInt s_lastMatchingMs = 0;	// SELECT_MATCHING_AGAIN_MS is real time: the client frame rate is uncapped
 
 			const UnsignedInt now = Clock_Milliseconds();
 			const Bool again = ( s_lastMatchingMs != 0
@@ -3677,14 +3603,10 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
-		// the sidebar's sell and repair cursors from a key, in every layout (Red Alert's L and K)
+		// the Red Alert style sidebar's sell and repair cursors, gone with it on 2026-12-12; the names stay
+		// so a Hotkeys file that binds them still parses, and the key does nothing
 		case GameMessage::MSG_META_SELL_MODE:
-			Sidebar_pressSell();
-			disp = DESTROY_MESSAGE;
-			break;
-
 		case GameMessage::MSG_META_REPAIR_MODE:
-			Sidebar_pressRepair();
 			disp = DESTROY_MESSAGE;
 			break;
 
@@ -3886,10 +3808,6 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 				cancelledSomething = TRUE;
 			}
 
-			// the sidebar's sell or repair cursor
-			if( Sidebar_cancelCursorMode() )
-				cancelledSomething = TRUE;
-
 			// cancel an active "gg" surrender countdown first
 			if( TheInGameUI->handleOverlayEscape() )
 				cancelledSomething = TRUE;
@@ -4042,18 +3960,13 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		// the bar's command tabs, as a click on the tab: open it, or close it when it is the one open.
-		// A tab the bar cannot show closes again on its next update (updateCommandTabButtons).  In the
-		// Red Alert style layout the four keys pick the sidebar's tabs by place, left to right as the
-		// keys Q W E R lie: Buildings, Ground, Aircraft, Defence open Bina, Yükseltmeler ve güçler, Piyade, Araç
+		// A tab the bar cannot show closes again on its next update (updateCommandTabButtons).  Defence
+		// was the Red Alert style sidebar's fourth tab and opens nothing now
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT:
 		case GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE:
-			if( TheControlBar && TheControlBar->isSidebarLayout() )
-				Sidebar_selectTab( t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS ? SIDEBAR_TAB_BUILDINGS
-					: t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND ? SIDEBAR_TAB_POWERS
-					: t == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT ? SIDEBAR_TAB_INFANTRY : SIDEBAR_TAB_VEHICLES );
-			else if( TheControlBar && t != GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE )
+			if( TheControlBar && t != GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE )
 				TheControlBar->toggleCommandTab( ControlBar::COMMAND_TAB_BUILDINGS + ( t - GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS ) );
 			disp = DESTROY_MESSAGE;
 			break;
@@ -4396,7 +4309,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_BEGIN_WAYPOINTS:
-		case GameMessage::MSG_META_BEGIN_WAYPOINTS_KEY:	// Z held under Red Alert; Alt and Z share the one flag
+		case GameMessage::MSG_META_BEGIN_WAYPOINTS_KEY:	// a second waypoint hold; both share the one flag
 //			DEBUG_ASSERTCRASH( !TheInGameUI->isInWaypointMode(), ("Setting m_waypointMode but it's already set!") );
 			TheInGameUI->setWaypointMode( true );
 			DEBUG_LOG(( "HOTKEYS: waypoint mode on\n" ));	// a rebound hold reads back from the log

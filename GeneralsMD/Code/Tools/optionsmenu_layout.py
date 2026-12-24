@@ -53,22 +53,25 @@ TITLE = (60, 46, 660, 94)
 VERSION = (1260, 46, 1860, 94)
 RULE = (34, 110, 1886, 112)
 BODY_TOP, BODY_BOTTOM = 132, 954
+ROWS_TOP = 186
+SEARCH_BOX = (388, 132, 1136, 172)
+ADVANCED_BUTTON = (1152, 132, 1340, 172)
 RAIL_LEFT, RAIL_RIGHT = 60, 340
-TAB_HEIGHT, TAB_PITCH = 72, 80
+TAB_HEIGHT, TAB_PITCH = 76, 88
 # 40 under the last tab and 40 again to the quality track, Look's and Quality's captions in that air,
 # so every gap in the rail is on the 8 px grid
 LOOK_TOP, LOOK_BOTTOM = 804, 840
 LOOK_BOXES = ((60, 196), (204, 340))
 QUALITY_SLIDER = (60, 880, 340, 904)
-ROWS_LEFT, ROWS_RIGHT = 372, 1124
-LABEL_LEFT, LABEL_RIGHT = 388, 816
-CONTROL_LEFT, CONTROL_RIGHT = 824, 1114
-SLIDER_LEFT, SLIDER_RIGHT = 828, 1028
-READOUT_LEFT = 1044
-ROW_HEIGHT, HEAD_HEIGHT, GROUP_GAP = 34, 34, 4
+ROWS_LEFT, ROWS_RIGHT = 388, 1340
+LABEL_LEFT, LABEL_RIGHT = 404, 928
+CONTROL_LEFT, CONTROL_RIGHT = 940, 1324
+SLIDER_LEFT, SLIDER_RIGHT = 944, 1220
+READOUT_LEFT = 1236
+ROW_HEIGHT, HEAD_HEIGHT, GROUP_GAP = 40, 36, 16
 BUTTON_ROW_HEIGHT = 48
-FADER_MIN = 330
-PANE = (1156, 132, 1860, 954)
+FADER_MIN = 300
+PANE = (1364, 132, 1860, 954)
 KEYS_TOP, KEYS_BOTTOM = 980, 1032
 DEFAULTS_KEY = (60, 340)
 BACK_KEY = (1296, 1536)
@@ -84,14 +87,15 @@ class Geometry(object):
 
 DESKTOP = Geometry(
     PANEL=PANEL, TITLE=TITLE, VERSION=VERSION, RULE=RULE, BODY_TOP=BODY_TOP, BODY_BOTTOM=BODY_BOTTOM,
+    ROWS_TOP=ROWS_TOP, SEARCH_BOX=SEARCH_BOX, ADVANCED_BUTTON=ADVANCED_BUTTON,
     RAIL_BOTTOM=BODY_BOTTOM, RAIL_LEFT=RAIL_LEFT, RAIL_RIGHT=RAIL_RIGHT, TAB_HEIGHT=TAB_HEIGHT, TAB_PITCH=TAB_PITCH,
     LOOK_TOP=LOOK_TOP, LOOK_BOTTOM=LOOK_BOTTOM, LOOK_BOXES=LOOK_BOXES, QUALITY_SLIDER=QUALITY_SLIDER,
-    ROWS_LEFT=ROWS_LEFT, ROWS_RIGHT=ROWS_RIGHT, LABEL_LEFT=LABEL_LEFT, LABEL_RIGHT=LABEL_RIGHT,
+    ROWS_LEFT=ROWS_LEFT, ROWS_RIGHT=ROWS_RIGHT, PAGE_RIGHT=ROWS_RIGHT, LABEL_LEFT=LABEL_LEFT, LABEL_RIGHT=LABEL_RIGHT,
     CONTROL_LEFT=CONTROL_LEFT, CONTROL_RIGHT=CONTROL_RIGHT, SLIDER_LEFT=SLIDER_LEFT, SLIDER_RIGHT=SLIDER_RIGHT,
     READOUT_LEFT=READOUT_LEFT, READOUT_UNDER_LABEL=False, ROW_HEIGHT=ROW_HEIGHT, HEAD_HEIGHT=HEAD_HEIGHT, GROUP_GAP=GROUP_GAP,
     BUTTON_ROW_HEIGHT=BUTTON_ROW_HEIGHT, FADER_MIN=FADER_MIN, PANE=PANE,
     # a combo or an entry, a slider and the test's key inside their row; the test key's width
-    CONTROL_INSET=2, SLIDER_INSET=5, BUTTON_INSET=4, BUTTON_WIDTH=160,
+    CONTROL_INSET=4, SLIDER_INSET=8, BUTTON_INSET=4, BUTTON_WIDTH=160,
     # the air the last fader leaves before the column's right edge, where a long page's track runs
     FADER_END_AIR=0,
     DEFAULTS=(DEFAULTS_KEY[0], KEYS_TOP, DEFAULTS_KEY[1], KEYS_BOTTOM),
@@ -125,13 +129,18 @@ TOUCH_FADER_MIN = 400               # a 48 dp cap with room to travel; OptionsMe
 # track are 116 tall, 940 to 1056, so Look's caption and its RESTART badge stand clear between the foot's
 # rule (886, OptionsMenu.cpp) and them.  On a screen wider than the board OptionsMenu.cpp stretches
 # everything between the rail and the pane's right (optionsTouchX).
+#
+# A long page's scroll bar is a thumb's width (24 dp, 56) at 1112 to 1168, between the rows, which end at
+# 1096, and the pane; the page window reaches 1176 so the bar is its own and takes the finger (lookPageInput).
 TOUCH = Geometry(
     PANEL=(84, 8, 1836, 1072), TITLE=(400, 16, 1000, 128), VERSION=(1000, 16, 1504, 128), RULE=(86, 140, 1834, 142),
-    BODY_TOP=152, BODY_BOTTOM=882, RAIL_BOTTOM=TOUCH_KEYS_BOTTOM,
+    BODY_TOP=152, BODY_BOTTOM=882, ROWS_TOP=280,
+    SEARCH_BOX=(424, 152, 940, 264), ADVANCED_BUTTON=(956, 152, 1160, 264),
+    RAIL_BOTTOM=TOUCH_KEYS_BOTTOM,
     RAIL_LEFT=TOUCH_LEFT, RAIL_RIGHT=400, TAB_HEIGHT=TOUCH_TAB, TAB_PITCH=TOUCH_TAB_PITCH,
     LOOK_TOP=940, LOOK_BOTTOM=1056, LOOK_BOXES=((424, 624), (640, 840)), QUALITY_SLIDER=(872, 940, 1307, 1056),
-    ROWS_LEFT=424, ROWS_RIGHT=1160, LABEL_LEFT=440, LABEL_RIGHT=760,
-    CONTROL_LEFT=768, CONTROL_RIGHT=1150, SLIDER_LEFT=772, SLIDER_RIGHT=1150,
+    ROWS_LEFT=424, ROWS_RIGHT=1096, PAGE_RIGHT=1176, LABEL_LEFT=440, LABEL_RIGHT=760,
+    CONTROL_LEFT=768, CONTROL_RIGHT=1086, SLIDER_LEFT=772, SLIDER_RIGHT=1086,
     READOUT_LEFT=1040, READOUT_UNDER_LABEL=True, ROW_HEIGHT=TOUCH_ROW, HEAD_HEIGHT=64, GROUP_GAP=TOUCH_GAP,
     BUTTON_ROW_HEIGHT=TOUCH_ROW, FADER_MIN=TOUCH_FADER_MIN, PANE=(1184, 152, TOUCH_RIGHT, 882),
     CONTROL_INSET=9, SLIDER_INSET=9, BUTTON_INSET=9, BUTTON_WIDTH=240, FADER_END_AIR=24,
@@ -142,10 +151,8 @@ TOUCH = Geometry(
 
 #   (page, tab, tab caption)
 TABS = [
-    ("PageSystem",    "TabSystem",    "GUI:OptionsTabSystem"),
+    ("PageSystem",    "TabSystem",    "GUI:OptionsTabGeneral"),
     ("PageGraphics",  "TabGraphics",  "GUI:OptionsTabGraphics"),
-    ("PageWorld",     "TabWorld",     "GUI:OptionsTabWorld"),
-    ("PageEffects",   "TabEffects",   "GUI:OptionsTabEffects"),
     ("PageAudio",     "TabAudio",     "GUI:OptionsTabAudio"),
     ("PageControls",  "TabControls",  "GUI:OptionsTabControls"),
     ("PageInterface", "TabInterface", "GUI:OptionsTabInterface"),
@@ -186,68 +193,61 @@ MORE = "more"
 #   eight tabs and groups of settings.py's TABS
 GROUP_LAYOUT = [
     ("PageSystem", [
+        ("GUI:OptionsHeadGame", [
+            combo("Language", "LabelLanguage", "ComboBoxLanguage"),
+            combo("GameSpeedMissions", "LabelGameSpeedMissions", "ComboGameSpeedMissions"),
+            check("SkipIntro", "CheckSkipIntro"),
+            check("SkipCutscenes", "CheckSkipCutscenes"),
+            check("DisableAIContent", "CheckDisableAIContent", MORE),
+            check("SaveCamera", "CheckBoxSaveCamera", MORE),
+            check("UseCamera", "CheckBoxUseCamera", MORE)]),
         ("GUI:OptionsHeadScreen", [
             combo("Resolution", "ResolutionLabel", "ComboBoxResolution"),
             combo("WindowMode", "LabelWindowMode", "ComboBoxWindowMode"),
             combo("Monitor", "LabelMonitor", "ComboBoxMonitor"),
-            slider("Gamma", "GammaLabel", "SliderGamma", "ValueGamma"),
-            combo("FullscreenScaling", "LabelFullscreenScaling", "ComboBoxFullscreenScaling", MORE)]),
-        ("GUI:OptionsHeadFrameRate", [
             combo("FrameRateLimit", "LabelFrameRateLimit", "ComboBoxFrameRateLimit"),
             check("VSync", "CheckVSync"),
+            slider("Gamma", "GammaLabel", "SliderGamma", "ValueGamma"),
+            combo("FullscreenScaling", "LabelFullscreenScaling", "ComboBoxFullscreenScaling", MORE),
             check("SmoothMotion", "CheckSmoothMotion", MORE)]),
         ("GUI:OptionsHeadNetwork", [
-            combo("LANIP", "StaticTextLANIpAddresses", "ComboBoxIP"),
-            entry("FirewallPortOverride", "StaticTextFirewallPortOverride", "TextEntryFirewallPortOverride"),
+            combo("LANIP", "StaticTextLANIpAddresses", "ComboBoxIP", MORE),
+            entry("FirewallPortOverride", "StaticTextFirewallPortOverride", "TextEntryFirewallPortOverride", MORE),
             combo("OnlineIP", "StaticTextOnlineIpAddresses", "ComboBoxOnlineIP", MORE),
             check("SendDelay", "CheckSendDelay", MORE),
             entry("HTTPProxy", "StaticTextHTTPProxy", "TextEntryHTTPProxy", MORE),
-            ("ConnectionTest", "button", "ButtonFirewallRefresh")])]),
+            ("ConnectionTest", "button", "ButtonFirewallRefresh", MORE)])]),
 
     ("PageGraphics", [
-        ("GUI:OptionsHeadShadows", [
-            check("CastShadows", "Check3DShadows"),
-            combo("ShadowQuality", "LabelShadowQuality", "ComboBoxShadowQuality"),
-            check("FlatShadows", "Check2DShadows", MORE),
-            check("InfantryShadows", "CheckInfantryShadows", MORE),
-            check("ProjectileShadows", "CheckProjectileShadows", MORE),
-            check("PropShadows", "CheckPropShadows", MORE),
-            check("ParticleShadows", "CheckParticleShadows", MORE),
-            check("VolumetricSmoke", "CheckVolumetricSmoke", MORE),
-            check("CloudShadows", "CheckCloudShadows", MORE)]),
         ("GUI:OptionsHeadDetail", [
             slider("TextureResolution", "LabelTextureResolution", "LowResSlider", "ValueTextureResolution"),
             combo("MSAA", "LabelMSAA", "ComboBoxMSAA"),
             check("HDTextures", "CheckHDTextures"),
             check("DetailedModels", "CheckDetailedModels"),
+            combo("ShadowQuality", "LabelShadowQuality", "ComboBoxShadowQuality"),
+            check("CastShadows", "Check3DShadows"),
             combo("TextureFiltering", "LabelTextureFiltering", "ComboBoxTextureFiltering", MORE),
-            check("KeepDetail", "CheckNoDynamicLOD", MORE),
-            check("FullDetailAtDistance", "CheckFullDetailAtDistance", MORE)])]),
-
-    ("PageWorld", [
-        ("GUI:OptionsHeadLight", [
+            check("CloudShadows", "CheckCloudShadows", MORE)]),
+        ("GUI:OptionsHeadWorldEffects", [
             combo("LightingStyle", "LabelLightingStyle", "ComboBoxLightingStyle"),
             combo("Bloom", "LabelBloom", "ComboBoxBloom"),
-            check("MapLight", "CheckMapLight"),
-            combo("SunShafts", "LabelSunShafts", "ComboBoxSunShafts"),
-            check("AmbientOcclusion", "CheckAmbientOcclusion", MORE),
-            check("HemiAmbient", "CheckHemiAmbient", MORE),
-            check("InternalHdr", "CheckInternalHdr", MORE),
-            check("TeamGlow", "CheckTeamGlow", MORE)]),
-        ("GUI:OptionsHeadSky", [
-            check("Atmosphere", "CheckAtmosphere"),
-            check("Weather", "CheckWeather")]),
-        ("GUI:OptionsHeadGround", [
-            check("ShowProps", "CheckShowProps"),
-            check("GroundFoliage", "CheckGroundFoliage"),
-            check("TerrainRelief", "CheckTerrainRelief"),
-            check("GroundLighting", "CheckGroundLighting", MORE),
-            check("TreeSway", "CheckTreeSway", MORE)]),
-        ("GUI:OptionsHeadWater", [
             combo("WaterStyle", "LabelWaterStyle", "ComboBoxWaterStyle"),
+            combo("Smoke", "LabelSmoke", "ComboBoxSmoke"),
+            combo("ParticleCap", "LabelParticleCap", "ComboBoxParticleCap"),
+            check("Weather", "CheckWeather"),
+            check("Ragdoll", "CheckRagdoll"),
+            combo("SunShafts", "LabelSunShafts", "ComboBoxSunShafts", MORE),
+            check("AmbientOcclusion", "CheckAmbientOcclusion", MORE),
+            check("MapLight", "CheckMapLight", MORE),
+            check("Atmosphere", "CheckAtmosphere", MORE),
+            check("ShowProps", "CheckShowProps", MORE),
+            check("GroundFoliage", "CheckGroundFoliage", MORE),
+            check("TerrainRelief", "CheckTerrainRelief", MORE),
             check("SmoothWater", "CheckSmoothWater", MORE),
-            check("WaterFoam", "CheckWaterFoam", MORE),
-            check("WaterSplashes", "CheckWaterSplashes", MORE),
+            check("Firelight", "CheckFirelight", MORE),
+            check("HeatHaze", "CheckHeatHaze", MORE),
+            check("GroundMarks", "CheckGroundMarks", MORE),
+            check("StructureCollapse", "CheckStructureCollapse", MORE),
             # Modern water's tiers, which only the Linux renderer draws: shown there, gone elsewhere
             combo("WaterFftResolution", "LabelWaterFftResolution", "ComboBoxWaterFftResolution", MORE),
             combo("WaterRefractionQuality", "LabelWaterRefractionQuality", "ComboBoxWaterRefractionQuality", MORE),
@@ -255,23 +255,6 @@ GROUP_LAYOUT = [
             check("UnderwaterClarity", "CheckUnderwaterClarity", MORE),
             combo("Reflections", "LabelReflections", "ComboBoxReflections", MORE),
             combo("WaterReflectionDetail", "LabelWaterReflectionDetail", "ComboBoxWaterReflectionDetail", MORE)])]),
-
-    ("PageEffects", [
-        ("GUI:OptionsHeadParticles", [
-            slider("ParticleCap", "LabelParticleCap", "ParticleCapSlider", "ValueParticleCap"),
-            combo("Smoke", "LabelSmoke", "ComboBoxSmoke"),
-            check("DebrisTrails", "CheckDebrisTrails"),
-            check("ParticleBounce", "CheckParticleBounce", MORE)]),
-        ("GUI:OptionsHeadFire", [
-            check("Firelight", "CheckFirelight"),
-            check("HeatHaze", "CheckHeatHaze"),
-            check("SmokeFireLighting", "CheckSmokeFireLighting", MORE),
-            combo("CloudStyle", "LabelCloudStyle", "ComboBoxCloudStyle", MORE)]),
-        ("GUI:OptionsHeadDestruction", [
-            check("GroundMarks", "CheckGroundMarks"),
-            check("StructureCollapse", "CheckStructureCollapse", MORE),
-            check("Ragdoll", "CheckRagdoll", MORE),
-            check("ExtraAnimations", "CheckExtraAnimations", MORE)])]),
 
     ("PageAudio", [
         ("GUI:OptionsHeadVolume", [
@@ -283,10 +266,10 @@ GROUP_LAYOUT = [
             ("AnnouncerVolume", "fader", "LabelAnnouncerVolume", "SliderAnnouncerVolume", "ValueAnnouncerVolume")]),
         ("GUI:OptionsHeadOutput", [
             combo("AudioDevice", "LabelAudioDevice", "ComboBoxAudioDevice"),
-            combo("SpeakerType", "LabelSpeakerType", "ComboBoxSpeakerType"),
-            check("MuteInBackground", "CheckMuteInBackground")]),
+            check("MuteInBackground", "CheckMuteInBackground"),
+            combo("SpeakerType", "LabelSpeakerType", "ComboBoxSpeakerType", MORE)]),
         ("GUI:OptionsHeadMix", [
-            check("IncomeSound", "CheckIncomeSound"),
+            check("IncomeSound", "CheckIncomeSound", MORE),
             check("LegacySound", "CheckLegacySound", MORE),
             check("DynamicMusic", "CheckDynamicMusic", MORE)])]),
 
@@ -296,72 +279,66 @@ GROUP_LAYOUT = [
             slider("ZoomSpeed", "LabelZoomSpeed", "SliderZoomSpeed", "ValueZoomSpeed"),
             slider("TouchDragSpeed", "LabelTouchDragSpeed", "SliderTouchDragSpeed", "ValueTouchDragSpeed"),
             check("ZoomToCursor", "CheckZoomToCursor"),
-            check("StartAtMaxZoom", "CheckStartAtMaxZoom"),
             check("CameraShake", "CheckCameraShake"),
-            check("IdleWorkerCamera", "CheckIdleWorkerCamera"),
+            check("ScreenFlashes", "CheckScreenFlashes"),
+            check("StartAtMaxZoom", "CheckStartAtMaxZoom", MORE),
+            check("IdleWorkerCamera", "CheckIdleWorkerCamera", MORE),
             check("EdgeScrollWindowed", "CheckEdgeScrollWindowed", MORE),
             check("IsometricCamera", "CheckIsometricCamera", MORE),
-            check("SnapCamera45", "CheckSnapCamera45", MORE),
             check("DrawAnchor", "CheckBoxDrawAnchor", MORE),
             check("MoveAnchor", "CheckBoxMoveAnchor", MORE)]),
         ("GUI:OptionsHeadOrders", [
-            check("Retaliation", "Retaliation"),
-            check("FormationDrag", "CheckFormationDrag"),
             # EA's Alternate Mouse Setup, each mouse's own box (2026-11-28), not a catalog row
             check("AlternateMouse", "CheckAlternateMouse"),
+            check("Retaliation", "Retaliation"),
+            check("FormationDrag", "CheckFormationDrag"),
             check("DoubleClickAttackMove", "CheckDoubleClickAttackMove", MORE),
             slider("DragTolerance", "LabelDragTolerance", "SliderDragTolerance", "ValueDragTolerance", MORE)]),
         ("GUI:OptionsHeadBuilding", [
             check("BuildWithoutWorker", "CheckBuildWithoutWorker"),
-            check("GridBuild", "CheckGridBuild"),
-            check("SnapBuildNeighbour", "CheckSnapBuildNeighbour"),
-            check("NudgeBuild", "CheckNudgeBuild", MORE),
-            check("SnapBuild45", "CheckSnapBuild45", MORE)]),
+            check("GridBuild", "CheckGridBuild", MORE),
+            check("SnapBuildNeighbour", "CheckSnapBuildNeighbour", MORE),
+            check("NudgeBuild", "CheckNudgeBuild", MORE)]),
         ("GUI:OptionsHeadDevices", [
             check("ChromaLighting", "CheckChromaLighting", MORE)])]),
 
     ("PageInterface", [
         ("GUI:OptionsHeadBar", [
+            combo("TouchLayout", "LabelTouchLayout", "ComboBoxTouchLayout"),
             combo("HudLayout", "LabelHudLayout", "ComboBoxHudLayout"),
             check("GridKeys", "CheckGridKeys"),
+            check("GroupProduction", "CheckGroupProduction"),
             slider("MinimapSize", "LabelMinimapSize", "SliderMinimapSize", "ValueMinimapSize"),
             check("AllyViews", "CheckAllyViews"),
             check("NetBox", "CheckNetBox"),
-            combo("IncomeReadout", "LabelIncomeReadout", "ComboBoxIncomeReadout"),
+            combo("IncomeReadout", "LabelIncomeReadout", "ComboBoxIncomeReadout", MORE),
             combo("HudWidth", "LabelHudWidth", "ComboBoxHudWidth", MORE),
             slider("MenuTransitionSpeed", "LabelMenuTransitionSpeed", "SliderMenuTransitionSpeed",
                    "ValueMenuTransitionSpeed", MORE)]),
         ("GUI:OptionsHeadMarkers", [
             combo("HealthBars", "LabelHealthBars", "ComboBoxHealthBars"),
             combo("PlayerColors", "LabelPlayerColors", "ComboBoxPlayerColors"),
-            combo("TargetMarkers", "LabelTargetMarkers", "ComboBoxTargetMarkers"),
             check("SelectionOutlines", "CheckSelectionOutlines"),
             check("OrderLines", "CheckOrderLines"),
-            check("HitFlash", "CheckHitFlash"),
             check("DamageNumbers", "CheckDamageNumbers"),
-            check("BehindBuilding", "CheckBehindBuilding"),
+            combo("TargetMarkers", "LabelTargetMarkers", "ComboBoxTargetMarkers", MORE),
+            check("HitFlash", "CheckHitFlash", MORE),
+            check("BehindBuilding", "CheckBehindBuilding", MORE),
             combo("HealthBarColors", "LabelHealthBarColors", "ComboBoxHealthBarColors", MORE),
             check("AircraftAltitudeLine", "CheckAircraftAltitudeLine", MORE),
-            check("EmptyBuildingPips", "CheckEmptyBuildingPips", MORE)]),
-        ("GUI:OptionsHeadGame", [
-            combo("Language", "LabelLanguage", "ComboBoxLanguage"),
-            combo("GameSpeedMissions", "LabelGameSpeedMissions", "ComboGameSpeedMissions"),
-            check("SkipIntro", "CheckSkipIntro"),
-            check("SkipCutscenes", "CheckSkipCutscenes"),
-            check("DisableAIContent", "CheckDisableAIContent"),
-            check("SaveCamera", "CheckBoxSaveCamera", MORE),
-            check("UseCamera", "CheckBoxUseCamera", MORE)])]),
+            check("EmptyBuildingPips", "CheckEmptyBuildingPips", MORE)])]),
 ]
 
 # the rail's two choices, not rows: their pane sentences are OPTIONTIP:Look and OPTIONTIP:Quality
 RAIL_STEMS = ["Look", "Quality"]
 
-# Controls a merge or the rail took off the screen.  They stay, hidden, as the model the code reads
-# and writes: a catalog row keeps its widget and its Options.ini key, so nobody's choice changes
-# (README-settings.md and the plan's "Merge, rename, drop").  The detail preset and its slider are
-# Quality in the rail; Classic Graphics is Look's two boxes; Texture Filtering and Anisotropic Samples
-# are one list; EA's Heat Effects is the second half of Heat Haze; Scene reflections and Reflection
-# mode are one list; EA's hidden leftovers stay hidden.
+# Controls whose catalog row was removed: a master that still holds one loses it on the next run.
+# The two 45 degree snap boxes went when Ctrl became the step (GitHub #292, #300, 2026-12-12).
+RETIRED_CONTROLS = ("CheckSnapCamera45", "CheckSnapBuild45")
+
+# Controls a merge, the rail, or the Quality preset took off the screen.  They stay, hidden, as the model
+# the code reads and writes: a catalog row keeps its widget and its Options.ini key, so nobody's choice
+# changes and the Quality slider still drives them.
 #   (page, name)
 HIDDEN_MODELS = [
     ("PageSystem", "ResolutionNote"),
@@ -379,14 +356,48 @@ HIDDEN_MODELS = [
     ("PageGraphics", "LabelAnisotropy"),
     ("PageGraphics", "SliderAnisotropy"),
     ("PageGraphics", "ValueAnisotropy"),
-    ("PageWorld", "CheckWaterReflectionEnabled"),
-    ("PageWorld", "LabelWaterReflection"),
-    ("PageWorld", "ComboBoxWaterReflection"),
-    ("PageEffects", "CheckHeatEffects"),
+    ("PageGraphics", "CheckWaterReflectionEnabled"),
+    ("PageGraphics", "LabelWaterReflection"),
+    ("PageGraphics", "ComboBoxWaterReflection"),
+    ("PageGraphics", "CheckHeatEffects"),
+    # micro-graphics controls driven by the Quality slider
+    ("PageGraphics", "Check2DShadows"),
+    ("PageGraphics", "CheckInfantryShadows"),
+    ("PageGraphics", "CheckProjectileShadows"),
+    ("PageGraphics", "CheckPropShadows"),
+    ("PageGraphics", "CheckParticleShadows"),
+    ("PageGraphics", "CheckVolumetricSmoke"),
+    ("PageGraphics", "CheckHemiAmbient"),
+    ("PageGraphics", "CheckInternalHdr"),
+    ("PageGraphics", "CheckTeamGlow"),
+    ("PageGraphics", "CheckGroundLighting"),
+    ("PageGraphics", "CheckTreeSway"),
+    ("PageGraphics", "CheckNoDynamicLOD"),
+    ("PageGraphics", "CheckFullDetailAtDistance"),
+    ("PageGraphics", "CheckDebrisTrails"),
+    ("PageGraphics", "CheckParticleBounce"),
+    ("PageGraphics", "CheckSmokeFireLighting"),
+    ("PageGraphics", "LabelCloudStyle"),
+    ("PageGraphics", "ComboBoxCloudStyle"),
+    ("PageGraphics", "CheckExtraAnimations"),
+    ("PageGraphics", "CheckWaterFoam"),
+    ("PageGraphics", "CheckWaterSplashes"),
+    ("PageGraphics", "ParticleCapSlider"),
+    ("PageGraphics", "ValueParticleCap"),
 ]
-# merged models the quality slider still sets though hidden (OptionsMenu.cpp, isMergedModel)
-MERGED_MODELS = ["ComboBoxTextureFilter", "SliderAnisotropy", "CheckHeatEffects",
-                 "CheckWaterReflectionEnabled", "ComboBoxWaterReflection"]
+# merged and preset-driven models the quality slider still sets though hidden (OptionsMenu.cpp, lookMergedModel)
+MERGED_MODELS = [
+    "ComboBoxTextureFilter", "SliderAnisotropy", "CheckHeatEffects",
+    "CheckWaterReflectionEnabled", "ComboBoxWaterReflection",
+    "ParticleCapSlider",
+    "Check2DShadows", "CheckInfantryShadows", "CheckProjectileShadows",
+    "CheckPropShadows", "CheckParticleShadows", "CheckVolumetricSmoke",
+    "CheckHemiAmbient", "CheckInternalHdr", "CheckTeamGlow",
+    "CheckGroundLighting", "CheckTreeSway", "CheckNoDynamicLOD",
+    "CheckFullDetailAtDistance", "CheckDebrisTrails", "CheckParticleBounce",
+    "CheckSmokeFireLighting", "ComboBoxCloudStyle", "CheckExtraAnimations",
+    "CheckWaterFoam", "CheckWaterSplashes",
+]
 
 # The views new to this layout: the two merged lists, cloned beside the models they speak for.
 #   (template, name, text key)
@@ -395,8 +406,11 @@ NEW_VIEWS = [
     ("COMBO", "ComboBoxTextureFiltering", None),
     ("LABEL", "LabelReflections", "GUI:OptionsReflections"),
     ("COMBO", "ComboBoxReflections", None),
+    ("COMBO", "ComboBoxParticleCap", None),
     # Key Grid's Grid Keys box (2026-11-27), the catalog's GridKeys row
     ("CHECK", "CheckGridKeys", "GUI:GridKeys"),
+    # the catalog's GroupProduction row, building into a squad, off by default (2026-12-12)
+    ("CHECK", "CheckGroupProduction", "GUI:GroupProduction"),
     # the catalog's TerrainRelief row, Ground Relief (2026-11-27)
     ("CHECK", "CheckTerrainRelief", "GUI:TerrainRelief"),
     # the catalog's IncomeSound row, the cash ding on a deposit (2026-11-28)
@@ -410,10 +424,15 @@ NEW_VIEWS = [
     ("CHECK", "CheckSkipIntro", "GUI:SkipIntro"),
     ("CHECK", "CheckSkipCutscenes", "GUI:SkipCutscenes"),
     ("CHECK", "CheckDisableAIContent", "GUI:DisableAIContent"),
+    # the catalog's ScreenFlashes row, a map script's white flash drawn or not (issue 313, 2026-12-12)
+    ("CHECK", "CheckScreenFlashes", "GUI:ScreenFlashes"),
     # the catalog's TouchDragSpeed row, how fast two fingers drag the map (2026-12-05); shown under touch only
     ("LABEL", "LabelTouchDragSpeed", "GUI:TouchDragSpeed"),
     ("SLIDER", "SliderTouchDragSpeed", None),
     ("VALUE", "ValueTouchDragSpeed", None),
+    # the catalog's TouchLayout row, the phone's PC or Android match controls (2026-12-11); shown under touch only
+    ("LABEL", "LabelTouchLayout", "GUI:TouchLayout"),
+    ("COMBO", "ComboBoxTouchLayout", None),
     # the catalog's TargetMarkers row, Reforged or Classic power markers (2026-12-07)
     ("LABEL", "LabelTargetMarkers", "GUI:TargetMarkers"),
     ("COMBO", "ComboBoxTargetMarkers", None),
@@ -473,12 +492,14 @@ SLIDER_RANGES = [("SliderAnisotropy", 0, 16), ("SliderDragTolerance", 2, 50),
                  ("SliderAmbientVolume", 0, 100), ("SliderAnnouncerVolume", 0, 100), ("SliderZoomSpeed", 25, 300),
                  ("SliderMenuTransitionSpeed", 25, 400), ("SliderMasterVolume", 0, 100),
                  ("SliderGraphicsQuality", 0, 10), ("SliderMinimapSize", 100, 200),
-                 ("SliderTouchDragSpeed", 50, 200)]
+                 ("SliderTouchDragSpeed", 50, 200), ("ParticleCapSlider", 100, 1000000)]
 
 # Strings the code draws besides the rows' own: the rail, the fold, the badges, the pane's blocks,
 # the reasons a row is greyed, the merged lists' entries, the connection test.
 CODE_STRINGS = (
-    ["GUI:OptionsTabSystem", "GUI:OptionsTabWorld",
+    ["GUI:OptionsTabGeneral", "GUI:OptionsHeadWorldEffects",
+     "GUI:OptionsSearchPlaceholder", "GUI:OptionsSearchEmpty", "GUI:OptionsAdvanced",
+     "GUI:OptionsDiscardTitle", "GUI:OptionsDiscardMsg", "GUI:OptionsRestartTitle", "GUI:OptionsRestartMsg",
      "GUI:OptionsLook", "GUI:OptionsLookName", "GUI:OptionsLookClassic", "GUI:OptionsLookReforged",
      "GUI:OptionsQuality", "GUI:OptionsQualityName", "GUI:OptionsLocked", "GUI:OptionsHeadFrameRate_Short",
      "GUI:OptionsBadgeRestart", "GUI:OptionsBadgeNextMap", "GUI:OptionsLegendRestart",
@@ -491,11 +512,13 @@ CODE_STRINGS = (
     + ["GUI:OptionsQualityStep%d" % step for step in range(4)]
     + ["GUI:OptionsFiltering%d" % entry for entry in range(5)]
     + ["GUI:OptionsReflections%d" % entry for entry in range(4)]
+    + ["GUI:OptionsParticleCap%d" % entry for entry in range(4)]
     + [key for _control, key in TEXT_OVERRIDES] + list(BUTTON_ROW_KEYS.values())
     + [key for _t, _n, key in NEW_VIEWS if key])
 
 TEMPLATES = {"CHECK": "Retaliation", "LABEL": "DetailLabel", "COMBO": "ComboBoxDetail",
-             "BUTTON": "ButtonDefaults", "SLIDER": "SliderZoomSpeed", "VALUE": "ValueZoomSpeed"}
+             "BUTTON": "ButtonDefaults", "SLIDER": "SliderZoomSpeed", "VALUE": "ValueZoomSpeed",
+             "ENTRY": "TextEntryHTTPProxy"}
 
 
 def _named(name):
@@ -599,7 +622,8 @@ def build(layout, g=DESKTOP):
     # into waiting by name, what this script makes (pages, tabs, rows, heads, the pane, the rail's
     # boxes, the merged views) is made again.
     waiting = {}
-    generated = ("Row", "Fader", "Head", "GroupHeading", "ButtonMore", "ButtonLook", "OptionsPane", "HotkeyPicked")
+    generated = ("Row", "Fader", "Head", "GroupHeading", "ButtonMore", "ButtonLook", "OptionsPane", "HotkeyPicked",
+                 "TextEntryOptionsSearch", "ButtonOptionsAdvanced")
     kept = []
     for child in old.children:
         name = short(child)
@@ -623,6 +647,8 @@ def build(layout, g=DESKTOP):
         else:
             kept.append(child)
     old.children = kept
+    for name in RETIRED_CONTROLS:
+        waiting.pop(name, None)
 
     templates = {}
     for key, name in TEMPLATES.items():
@@ -653,8 +679,9 @@ def build(layout, g=DESKTOP):
     def make_page(name):
         page = clone(page_template, _named(name))
         page.children = []
-        # the Hotkeys page stands over the pane's column too; the phone never shows it
-        place(page, g.ROWS_LEFT, g.BODY_TOP, g.ROWS_RIGHT if name != "PageHotkeys" else PANE[2], g.BODY_BOTTOM)
+        # the Hotkeys page stands over the pane's column and toolbar too; the phone never shows it
+        top = g.BODY_TOP if name == "PageHotkeys" else g.ROWS_TOP
+        place(page, g.ROWS_LEFT, top, g.PAGE_RIGHT if name != "PageHotkeys" else PANE[2], g.BODY_BOTTOM)
         page.set_prop("STATUS", "ENABLED+NOFOCUS+SEE_THRU")
         return page
 
@@ -677,8 +704,8 @@ def build(layout, g=DESKTOP):
         groups = dict(GROUP_LAYOUT)[page_name]
         fixed = (len(groups) * g.HEAD_HEIGHT + (len(groups) - 1) * g.GROUP_GAP
                  + sum(g.ROW_HEIGHT for _h, rows in groups for row in rows if row[1] != "fader"))
-        fader_height = max(g.FADER_MIN, g.BODY_BOTTOM - g.BODY_TOP - fixed)
-        y = g.BODY_TOP
+        fader_height = max(g.FADER_MIN, g.BODY_BOTTOM - g.ROWS_TOP - fixed)
+        y = g.ROWS_TOP
         for index, (head_key, rows) in enumerate(groups):
             if index:
                 y += g.GROUP_GAP
@@ -747,9 +774,22 @@ def build(layout, g=DESKTOP):
     for page_name, name in HIDDEN_MODELS:
         control = waiting.pop(name)
         page = pages[[p for p, _t, _x in TABS].index(page_name)]
-        place(control, g.ROWS_LEFT, g.BODY_TOP, g.ROWS_LEFT + 20, g.BODY_TOP + 20)
+        place(control, g.ROWS_LEFT, g.ROWS_TOP, g.ROWS_LEFT + 20, g.ROWS_TOP + 20)
         set_status(control, True)
         page.children.append(control)
+
+    # the toolbar above the rows column: live search across all tabs + Advanced toggle
+    search_box = clone(templates["ENTRY"], _named("TextEntryOptionsSearch"))
+    search_box.children = []
+    drop_prop(search_box, "TEXT")
+    drop_prop(search_box, "TOOLTIPTEXT")
+    search_box.put_prop("ENTRYDATA", "MAXLEN: 64, SECRETTEXT: 0, NUMERICALONLY: 0, ALPHANUMERICALONLY: 0, ASCIIONLY: 0")
+    place(search_box, *g.SEARCH_BOX)
+    advanced_btn = clone(templates["BUTTON"], _named("ButtonOptionsAdvanced"))
+    advanced_btn.children = []
+    advanced_btn.put_prop("TEXT", '"GUI:OptionsAdvanced"')
+    drop_prop(advanced_btn, "TOOLTIPTEXT")
+    place(advanced_btn, *g.ADVANCED_BUTTON)
 
     # the rail: the quality slider, Look's two boxes, the tabs (the phone's Look and Quality in the foot)
     quality = take("SliderGraphicsQuality")
@@ -781,8 +821,10 @@ def build(layout, g=DESKTOP):
     for name in ("ButtonDefaults", "ButtonBack", "ButtonAccept"):
         drop_prop(layout.find(name), "TOOLTIPTEXT")
 
-    # last in the file is drawn first: the pane, the rail and the tabs, then the pages over them
+    # last in the file is drawn first: the pane, toolbar, rail and the tabs, then the pages over them
     old.children.append(pane)
+    old.children.append(search_box)
+    old.children.append(advanced_btn)
     old.children.append(quality)
     old.children.extend(look)
     for index, (_page, tab_name, text) in enumerate(TABS):
@@ -915,6 +957,20 @@ def enum_count(name):
     return None
 
 
+def retired_values(count_name):
+    """The values of an enum that a removed choice keeps reserved (HUD_LAYOUT_REMOVED_SIDEBAR = 1):
+    no combo entry shows them, so they need no caption."""
+    prefix = count_name.rsplit("_COUNT", 1)[0]
+    pattern = re.compile(r"\b%s_REMOVED_\w+\s*=\s*(\d+)" % re.escape(prefix))
+    found = set()
+    for root, _dirs, files in os.walk(INCLUDE):
+        for filename in files:
+            if filename.endswith(".h"):
+                with open(os.path.join(root, filename), "rb") as fp:
+                    found.update(int(value) for value in pattern.findall(fp.read().decode("latin-1")))
+    return found
+
+
 def overlaps(container_window):
     """Two visible windows in one container drawn over each other, through the whole tree."""
     found = []
@@ -961,8 +1017,9 @@ def selfcheck():
             if count is None:
                 problems.append("%s: no header declares %s" % (row["ini"], constant))
                 continue
+            retired = retired_values(constant)
             for entry_index in range(int(row["lo"]), count):
-                if "%s%d" % (label, entry_index) not in keys:
+                if entry_index not in retired and "%s%d" % (label, entry_index) not in keys:
                     problems.append("%s entry %s%d is not in Patch.str" % (row["ini"], label, entry_index))
 
     # every row, fader and rail choice has its pane sentences in both languages, and its name
@@ -970,9 +1027,11 @@ def selfcheck():
     # the plan's 118, Key Grid's Grid Keys and Ground Relief (2026-11-27), Income Sound, Income
     # Readout and Alternate Mouse (2026-11-28), Ally Cameras, Skip Intro and Skip Cutscenes (2026-11-29),
     # No AI Content (2026-12-01), the touch controls' Map Drag Speed (2026-12-05) and Target Markers
-    # (2026-12-07), Announcer (2026-12-08)
-    if len(stems) != 130:
-        problems.append("%d settings on the screen, expected 130" % len(stems))
+    # (2026-12-07), Announcer (2026-12-08), the phone's Touch Layout (2026-12-11), Screen Flashes
+    # (2026-12-12), Squad Builds (2026-12-12), less the two 45 degree snap boxes that Ctrl
+    # replaced (GitHub #292, #300)
+    if len(stems) != 111:
+        problems.append("%d settings on the screen, expected 111" % len(stems))
     for stem in stems:
         for table, language in ((keys, "Patch.str"), (turkish, "Turkish/Generals.str")):
             if "OPTIONTIP:%s" % stem not in table:
@@ -1040,7 +1099,8 @@ def check_layout(path, g, rows, quality):
     # every window the code looks up
     wanted = ([page for page, _t, _x in TABS] + [tab for _p, tab, _x in TABS]
               + [name for _p, name in HIDDEN_MODELS] + ["OptionsPane", "ButtonLookClassic", "ButtonLookReforged",
-                                                       "SliderGraphicsQuality", HOTKEY_PICKED[0], HOTKEY_NOTE[0]]
+                                                       "SliderGraphicsQuality", "TextEntryOptionsSearch",
+                                                       "ButtonOptionsAdvanced", HOTKEY_PICKED[0], HOTKEY_NOTE[0]]
               + [spec[0] for spec in (HOTKEY_COMMANDS, HOTKEY_FACTION, HOTKEY_OBJECT, HOTKEY_BUTTONS)]
               + [name for name, _k, _l, _r in HOTKEY_BUTTON_ROW])
     for page, groups in GROUP_LAYOUT:
@@ -1053,15 +1113,15 @@ def check_layout(path, g, rows, quality):
         if name not in controls:
             problems.append("%s has no %s" % (name_of, name))
 
-    # every row of the quality slider names a control on Graphics, World, Effects or System
+    # every row of the quality slider names a control on Graphics or System
     on_pages = set()
-    for page in ("PageSystem", "PageGraphics", "PageWorld", "PageEffects"):
+    for page in ("PageSystem", "PageGraphics"):
         window = layout.find(page)
         if window is not None:
             on_pages.update(short(node) for node in window.walk())
     for control, _values in quality:
         if control not in on_pages:
-            problems.append("quality row %s is not a control on System, Graphics, World or Effects of %s"
+            problems.append("quality row %s is not a control on System or Graphics of %s"
                             % (control, name_of))
 
     # authored at 1920x1080, nothing drawn over anything, no fold left (a page too long scrolls)

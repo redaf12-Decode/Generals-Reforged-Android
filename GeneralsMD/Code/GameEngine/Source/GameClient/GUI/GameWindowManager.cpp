@@ -1722,8 +1722,7 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 			}  // end if
 
 			// if tooltips are on set them into the window; a phone has no hover to show one on
-			Bool tooltipsOn = !TouchUI_enabled();
-			if( tooltipsOn )
+			if( !TouchUI_enabled() )
 			{
 //				if( toolTipWindow && toolTipWindow->winGetParent() && BitTest( toolTipWindow->winGetParent()->winGetInstanceData()->getStyle(), GWS_COMBO_BOX ))
 //					toolTipWindow = toolTipWindow->winGetParent();

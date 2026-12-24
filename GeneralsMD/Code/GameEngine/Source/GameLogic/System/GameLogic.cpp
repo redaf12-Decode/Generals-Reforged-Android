@@ -53,6 +53,7 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Science.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
@@ -111,7 +112,6 @@
 #include "GameLogic/Module/DestroyModule.h"
 #include "GameLogic/Module/OpenContain.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/PartitionManager.h"
 #include "Common/ControlServer.h"
 #include "GameLogic/PolygonTrigger.h"
@@ -188,15 +188,20 @@ GameLogic *TheGameLogic = NULL;
 
 
 // ------------------------------------------------------------------------------------------------
-/** This enum is for loading screen bar progress */
+/** This enum is for loading screen bar progress.  The shares follow where the time goes, measured on
+	* 2026-12-14 (a 2v2 on Twilight Flame, 9.6 s): the map and the sides about 15%, the map's objects 13%,
+	* the client's preload of every model the match can build 69%.  The per-seat loops spread their
+	* seats over a few percent; at a percent a seat MAX_SLOTS (32) took two thirds of the bar in a
+	* fifth of a second, and the bar sat at 96 for the preload's six seconds. */
 // ------------------------------------------------------------------------------------------------
 enum
 {
 	LOAD_PROGRESS_START =0,
 	LOAD_PROGRESS_POST_PARTICLE_INI_LOAD = LOAD_PROGRESS_START + 1,
-	LOAD_PROGRESS_POST_LOAD_MAP = LOAD_PROGRESS_POST_PARTICLE_INI_LOAD + 1,
-	LOAD_PROGRESS_SIDE_POPULATION = LOAD_PROGRESS_POST_LOAD_MAP + 1,  // Increment the next one by at least MAX_SLOTS
-	LOAD_PROGRESS_POST_SIDE_LIST_INIT = LOAD_PROGRESS_SIDE_POPULATION + 1 + MAX_SLOTS,
+	LOAD_PROGRESS_POST_LOAD_MAP = LOAD_PROGRESS_POST_PARTICLE_INI_LOAD + 5,
+	LOAD_PROGRESS_SIDE_POPULATION = LOAD_PROGRESS_POST_LOAD_MAP + 1,
+	LOAD_PROGRESS_SIDE_SPAN = 3,		// every seat's side within these
+	LOAD_PROGRESS_POST_SIDE_LIST_INIT = LOAD_PROGRESS_SIDE_POPULATION + LOAD_PROGRESS_SIDE_SPAN,
 	LOAD_PROGRESS_POST_PLAYER_LIST_RESET = LOAD_PROGRESS_POST_SIDE_LIST_INIT + 1,
 	LOAD_PROGRESS_POST_SCRIPT_ENGINE_NEW_MAP = LOAD_PROGRESS_POST_PLAYER_LIST_RESET + 1,
 	LOAD_PROGRESS_POST_VICTORY_CONDITION_SETUP = LOAD_PROGRESS_POST_SCRIPT_ENGINE_NEW_MAP + 2,
@@ -207,20 +212,28 @@ enum
 	LOAD_PROGRESS_POST_PATHFINDER_NEW_MAP = LOAD_PROGRESS_POST_BRIDGE_LOAD + 1,
 
 	LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS = LOAD_PROGRESS_POST_BRIDGE_LOAD + 1,
-	// THE END OF THE BIG ASS PROGRESS PAUSE: 80, or lower when MAX_SLOTS steps for the network
-	// buildings and the four after them would otherwise run the bar past 100
-	LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS = ( 100 - MAX_SLOTS - 6 < 80 ) ? 100 - MAX_SLOTS - 6 : 80,
+	// the map's objects fill this much of the bar by how many of them are made
+	LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS = 32,
 
-	LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS + 1,  // Increment the next one by at least MAX_SLOTS
-	LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS + MAX_SLOTS + 1,
+	LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS + 1,
+	LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN = 3,		// every seat's buildings within these
+	LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS + LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN,
 
-	LOAD_PROGRESS_POST_PRELOAD_ASSETS = LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS + 1,
+	// the client's preload reports its own share between these (LoadScreen::stepShare)
+	LOAD_PROGRESS_POST_PRELOAD_ASSETS = 95,
 	LOAD_PROGRESS_POST_STARTING_CAMERA = LOAD_PROGRESS_POST_PRELOAD_ASSETS + 1,
 	LOAD_PROGRESS_POST_STARTING_CAMERA_2 = LOAD_PROGRESS_POST_STARTING_CAMERA + 1,
 	LOAD_PROGRESS_END = 100,
 };
 static_assert( LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS < LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS &&
+							 LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS < LOAD_PROGRESS_POST_PRELOAD_ASSETS &&
 							 LOAD_PROGRESS_POST_STARTING_CAMERA_2 <= LOAD_PROGRESS_END, "load progress steps fit 0..100" );
+
+/** Seat at of MAX_SLOTS as a percent within span of the load bar from first (the load screen's only). */
+static Int loadProgressForSeat( Int first, Int span, Int at )
+{
+	return first + at * span / MAX_SLOTS;
+}
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -713,7 +726,7 @@ static Object * placeObjectAtPosition(Int slotNum, AsciiString objectTemplateNam
 }
 
 /** Small Map (SMALL-MAP-MODE.md) starts a side with its builder alone, standing on the start: the first starting
-	unit that is a dozer (StartingUnit0 for EA's sides, Turkiye's engineer team).  StartingBuilding stays in the INI,
+	unit that is a dozer (StartingUnit0 for EA's sides).  StartingBuilding stays in the INI,
 	since the lobby reads it to tell a playable faction. */
 static void placeSmallMapBuilder(Int slotNum, Coord3D pos, Player *pPlayer, const PlayerTemplate *pTemplate)
 {
@@ -2072,7 +2085,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 			TheSidesList->addTeam(&d);
 
 			DEBUG_LOG(("Added side %d\n", i));
-			updateLoadProgress(progressCount + i);
+			updateLoadProgress(loadProgressForSeat(progressCount, LOAD_PROGRESS_SIDE_SPAN, i));
 		}		
 	}
 	//if(m_gameMode != GAME_REPLAY)
@@ -2461,7 +2474,12 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	}
 
 	progressCount = LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS;
-	Int timer = Clock_Milliseconds();
+	// the bar walks the objects' share by how many of them are made; counting draws nothing and reads
+	// nothing the match keeps
+	Int objectCount = 0;
+	Int objectAt = 0;
+	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
+		++objectCount;
 	if( loadingSaveGame ) {
 		// Loading a loadingSaveGame, need to add the trees to the client. jba. [8/11/2003]
 		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) 
@@ -2492,9 +2510,9 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	else 
 	{
 
-		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) 
+		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext(), ++objectAt)
 		{
-		
+
 			if (pMapObj->getFlag(FLAG_BRIDGE_FLAGS) || pMapObj->getFlag(FLAG_ROAD_FLAGS)) {
 				continue;	// roads & bridges are special cased in the terrain side.
 			}
@@ -2599,12 +2617,17 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 			}  // end if
 		
-			if(Clock_Milliseconds() > timer + 500)
+			const Int objectsPercent = LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS + ( objectAt + 1 ) *
+				( LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS - LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS ) / max( objectCount, 1 );
+			if( objectsPercent > progressCount )
 			{
-				if(progressCount < LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS)
-					progressCount ++;
+				progressCount = objectsPercent;
 				updateLoadProgress(progressCount);
-				timer = Clock_Milliseconds();
+			}
+			else
+			{
+				// a picture between the steps, the same percent: drawing only, no logic read
+				LoadScreen::pump();
 			}
 
 		}	// for, loading map objects
@@ -2644,7 +2667,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame)
 		m_dayNight = m_dayNight && !TheDirectStrikeDirector->isActive() && !TheApocalypseDirector->isActive();
 
-	progressCount = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS;
+	progressCount = 0;		// seats placed, for the bar
 	/* Small Map (SMALL-MAP-MODE.md), read like Captain from the options every seat and the replay share; a mode map
 		 plays its own rules.  Everything it does happens here, once: a save keeps the objects and the overrides. */
 	const Bool smallMapRules = game && !isCoopMission() && game->getSmallMap()
@@ -2721,7 +2744,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 					placeNetworkBuildingsForPlayer(i, slot, player, pt, smallMap);
 			}
 
-			updateLoadProgress(progressCount++);
+			updateLoadProgress(loadProgressForSeat(LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS, LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN, progressCount++));
 
 		}
 	}
@@ -2743,6 +2766,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	//
 	if( !isInShellGame() && !m_loadingWithoutScreen )
 	{
+		LoadScreen::setStepRange( LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS, LOAD_PROGRESS_POST_PRELOAD_ASSETS );
 		if (TheGlobalData->m_preloadEverything)
 		{
 			for (Int td = TIME_OF_DAY_FIRST; td < TIME_OF_DAY_COUNT; ++td)
@@ -2923,6 +2947,20 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame && TheTerrainVisual) TheTerrainVisual->prewarmMapRenderData();
 
 	updateLoadProgress(LOAD_PROGRESS_END);
+
+	/* The board finishes before this seat says it is done: its bar filled to the end and every team on
+		 the versus showcase lit LOAD_SHOWCASE_LEAST_MS (the owner, 2026-12-14).  101 keeps the network
+		 quiet as the wait below does.  A wall-clock wait, no logic frame; headless draws no board, and a
+		 rejoining seat keeps its board up behind the catch-up. */
+	static const Int LOAD_SETTLE_POLL_MS = 15;
+	if( m_loadScreen && !TheGlobalData->m_headless && !( TheNetwork && TheNetwork->isRejoining() ) )
+	{
+		while( !m_loadScreen->isSettled() && !TheGameEngine->getQuitting() )
+		{
+			updateLoadProgress(LOAD_PROGRESS_END + 1);
+			sleepMilliseconds( LOAD_SETTLE_POLL_MS );
+		}
+	}
 
 	if(isInMultiplayerGame() && TheNetwork)
 	{
@@ -3724,6 +3762,52 @@ void GameLogic::writeMismatchDump( Int numPlayers, UnsignedInt crcFrame )
 		}
 		fprintf( fp, "\n" );
 	}
+
+	/* The CRC carries a player's points and not what they bought, so a purchase one machine allowed and the
+		 other refused (v5.0.0 reports 6038 and 6039, Golden Oasis, frame 7114) shows only as points
+		 apart.  What each player owns, and what scripts barred or hid, as this machine holds it now: the first
+		 line that differs between two dumps is the state the purchase was judged on. */
+	const std::vector<AsciiString> scienceNames = TheScienceStore->friend_getScienceNames();
+	fprintf( fp, "Sciences by player, as held when this file was written (rank, owned; disabled and hidden by scripts):\n" );
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		const Player *player = ThePlayerList->getNthPlayer( i );
+		AsciiString owned, disabled, hidden;
+		const ScienceVec &sciences = player->getSciences();
+		for( ScienceVec::const_iterator it = sciences.begin(); it != sciences.end(); ++it )
+		{
+			owned.concat( ' ' );
+			owned.concat( TheScienceStore->getInternalNameForScience( *it ) );
+		}
+		for( size_t s = 0; s < scienceNames.size(); ++s )
+		{
+			const ScienceType science = TheScienceStore->getScienceFromInternalName( scienceNames[s] );
+			if( player->isScienceDisabled( science ) )
+			{
+				disabled.concat( ' ' );
+				disabled.concat( scienceNames[s] );
+			}
+			if( player->isScienceHidden( science ) )
+			{
+				hidden.concat( ' ' );
+				hidden.concat( scienceNames[s] );
+			}
+		}
+		fprintf( fp, "%7d rank %d, owned:%s\n", i, player->getRankLevel(), owned.isEmpty() ? " none" : owned.str() );
+		if( !disabled.isEmpty() || !hidden.isEmpty() )
+			fprintf( fp, "%7s disabled:%s; hidden:%s\n", "", disabled.isEmpty() ? " none" : disabled.str(),
+				hidden.isEmpty() ? " none" : hidden.str() );
+	}
+	fprintf( fp, "\n" );
+
+	/* A map's script that names "<Local Player>" means a different player on every machine of a network game
+		 (ScriptEngine::getPlayerFromAsciiString).  v5.0.0 report 5939/5940 split on frame 0 with each machine's
+		 own player holding a shroud the others did not, on a user map: the line names any action that did it. */
+	const std::vector<AsciiString> &localPlayerActions = ScriptActions_localPlayerActions();
+	fprintf( fp, "Script actions run for <Local Player>, each machine's own player in a network game:" );
+	for( size_t i = 0; i < localPlayerActions.size(); ++i )
+		fprintf( fp, " %s", localPlayerActions[i].str() );
+	fprintf( fp, "%s\n\n", localPlayerActions.empty() ? " none" : "" );
 
 	/* What the machine was told to do between the frame before and this one (CRCSnapshot::m_commands).
 		 Same lines in both dumps and a different world: the same orders ran differently.  A line that
@@ -6319,9 +6403,6 @@ void GameLogic::update( void )
 	{
 		ThePartitionManager->UPDATE();
 	}
-
-	// the radar's fogged contacts, against the shroud the partition update just settled
-	RadarCoverageBehavior::sweep();
 
 	tPartition = Clock_Ticks();
 

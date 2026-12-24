@@ -92,6 +92,7 @@ static void drawFramerateBar(void);
 #include "GameClient/GameText.h"
 #include "GameClient/GameConsole.h"
 #include "GameClient/GraphDraw.h"
+#include "GameClient/LoadScreen.h"
 #include "GameClient/Line2D.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
@@ -497,6 +498,7 @@ static unsigned long long s_pacingPictures = 0;
 W3DDisplay::~W3DDisplay()
 {
 	freeModelPreviews();
+	closeShowcase();
 	W3DParticleSystemManager::releaseCloudResources();
 	W3DParticleSystemManager::releaseGpuResources();
 	// R1: how each captured model was treated per tick, for the snap rules' tuning.
@@ -1474,6 +1476,7 @@ void W3DDisplay::reset( void )
 
 	// a preview's models hold their prototypes; the next draw makes them again
 	freeModelPreviews();
+	closeShowcase();
 
 	// release any unused assets from W3D
 	/// @todo really need that "scene abstraction", having this stuff in the display is icky
@@ -3108,6 +3111,12 @@ AGAIN:
 					// the load screen's frames end here, and the console has to draw over them too
 					if( TheGameConsole )
 						TheGameConsole->render();
+					// F12 photographs the load screen as it does the match
+					if( s_screenShotPending )
+					{
+						s_screenShotPending = FALSE;
+						saveScreenShot();
+					}
 					WW3D::End_Render();
 					overlapWindow.close();
 					drawAgain = FALSE;
@@ -4354,6 +4363,68 @@ void W3DDisplay::drawImageWedge( const Image *image, Int startX, Int startY, Int
 
 }  // end drawImageWedge
 
+// W3DDisplay::drawImageSector ================================================
+/** The part of an image fit in the box that lies inside a ring's piece round (apexX, apexY): a strip of
+	* quads between the two radii, one every four degrees or less, each corner's UV the image's at that
+	* point of the box.  The piece is the caller's to keep inside the box.  Plain alpha, no clip region,
+	* and a rotated image is drawn whole. */
+//=============================================================================
+void W3DDisplay::drawImageSector( const Image *image, Int startX, Int startY, Int endX, Int endY, Int apexX, Int apexY,
+																	Real innerRadius, Real outerRadius, Real fromRadians, Real sweepRadians, Color color )
+{
+	if( image == NULL || sweepRadians == 0.0f || endX <= startX || endY <= startY || outerRadius <= innerRadius )
+		return;
+	if( BitTest( image->getStatus(), IMAGE_STATUS_ROTATED_90_CLOCKWISE ) )
+	{
+		drawImage( image, startX, startY, endX, endY, color );
+		return;
+	}
+	if( isRecording() ) { record( [=]() { drawImageSector( image, startX, startY, endX, endY, apexX, apexY, innerRadius, outerRadius, fromRadians, sweepRadians, color ); } ); return; }
+
+	if( sweepRadians < 0.0f )
+	{
+		fromRadians += sweepRadians;
+		sweepRadians = -sweepRadians;
+	}
+	const Real STEP = 4.0f * PI / 180.0f;
+	const Int steps = max( 1, (Int)ceilf( sweepRadians / STEP ) );
+
+	if( setup2D( image, TRUE ) )
+	{
+		m_2DRender->Enable_Texturing( TRUE );
+		if( BitTest( image->getStatus(), IMAGE_STATUS_RAW_TEXTURE ) )
+			m_2DRender->Set_Texture( (TextureClass *)(image->getRawTextureData()) );
+		else
+			m_2DRender->Set_Texture( image->getFilename().str() );
+	}
+
+	const Region2D *uv = image->getUV();
+	const Real width = (Real)( endX - startX ), height = (Real)( endY - startY );
+	Vector2 lastIn, lastOut, lastInUV, lastOutUV;
+	for( Int i = 0; i <= steps; ++i )
+	{
+		const Real a = fromRadians + sweepRadians * i / steps;
+		const Real dx = cosf( a ), dy = sinf( a );
+		const Vector2 in( apexX + dx * innerRadius, apexY + dy * innerRadius );
+		const Vector2 out( apexX + dx * outerRadius, apexY + dy * outerRadius );
+		const Vector2 inUV( uv->lo.x + ( uv->hi.x - uv->lo.x ) * ( in.X - startX ) / width, uv->lo.y + ( uv->hi.y - uv->lo.y ) * ( in.Y - startY ) / height );
+		const Vector2 outUV( uv->lo.x + ( uv->hi.x - uv->lo.x ) * ( out.X - startX ) / width, uv->lo.y + ( uv->hi.y - uv->lo.y ) * ( out.Y - startY ) / height );
+		if( i > 0 )
+		{
+			// wound as drawImageWedge's triangles are
+			m_2DRender->Add_Tri( lastIn, out, lastOut, lastInUV, outUV, lastOutUV, color );
+			m_2DRender->Add_Tri( lastIn, in, out, lastInUV, inUV, outUV, color );
+		}
+		lastIn = in;
+		lastOut = out;
+		lastInUV = inUV;
+		lastOutUV = outUV;
+	}
+
+	finish2D();
+
+}  // end drawImageSector
+
 //============================================================================
 // W3DDisplay::createVideoBuffer
 //============================================================================
@@ -4805,6 +4876,9 @@ static void saveScreenShot(void)
 	// a -cinema list takes its shots back to back, and the note stays up for seconds, so with the
 	// HUD on every shot after the first carried the one before it in its picture
 	if (!TheGlobalData->m_cinemaScript.isEmpty())
+		return;
+	// nor under -control, whose scripts shoot the HUD over and over and want its message rows clear
+	if (TheGlobalData->m_controlPort != 0)
 		return;
 
 	UnicodeString ufileName;
@@ -5565,6 +5639,8 @@ void W3DDisplay::preloadModelAssets( AsciiString model )
 
 		nameWithExtension.format( "%s.w3d", model.str() );
 		m_assetManager->Load_3D_Assets( nameWithExtension.str() );
+		// a unit's states are several models: a picture between them, not only between units
+		LoadScreen::pump();
 
 	}  // end if
 

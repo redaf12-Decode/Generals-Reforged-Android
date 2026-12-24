@@ -68,6 +68,7 @@ class AudioEventRTS;
 class ControlBarSchemeManager;
 class UpgradeTemplate;
 class ProductionUpdateInterface;
+class ProductionEntry;
 class GameWindowTransitionsHandler;
 class DisplayString;
 struct HudLayoutRects;
@@ -932,6 +933,8 @@ public:
 		screen (x, y) on one of those type tiles keeps only that type selected, and
 		with shift drops that type from the selection; FALSE when (x, y) is on no tile */
 	Bool clickMultiSelectTile( Int x, Int y );
+	/// the type tile shown at screen (x, y), its group index, or -1
+	Int multiSelectTileAt( Int x, Int y ) const;
 
 	/** how long a half-finished two key press waits for its second key, the powers tray's row and
 		the promotion screen's marked column */
@@ -1071,8 +1074,6 @@ public:
 	void drawSpecialPowerShortcutMultiplierText();
 	/// `win`'s gold number: how many of `command`'s superweapons are ready, from two up, as retail showed it
 	void setShortcutReadyCount( GameWindow *win, const CommandButton *command ) const;
-	/// the sidebar's General key, shown only while there are points or a talent to spend (ControlBarSidebarLayout.cpp)
-	void updateSidebarGeneralKey( void );
 
 	Bool hasAnyShortcutSelection() const;
 
@@ -1105,13 +1106,8 @@ public:
 		* set - because it remembers both the authored rectangle and the one it last handed out. */
 	void layoutPanels( void );
 
-	/** TRUE while the bar stands as the Red Alert style sidebar (HudLayout 1, docs/plans/HUD-SIDEBAR-LAYOUT.md):
-		* what layoutPanels last laid out, so everything asking agrees with what is on screen.  An observer,
-		* a replay and a defeated player get the Classic bar whatever the option says. */
-	Bool isSidebarLayout( void ) const { return m_sidebarLayout; }
-
-	/** Every rectangle of the interface on this screen for the layout the bar stands in now and the
-		* HudWidth option: HudLayoutForScreen (GameClient/Display.h).  Under Classic only the area is set. */
+	/** The interface's area on this screen for the HudWidth option: HudLayoutForScreen
+		* (GameClient/Display.h). */
 	void getHudLayoutRects( HudLayoutRects *out ) const;
 
 	static void startStructurePlacement( const CommandButton *button, Object *builder, Drawable *source = NULL );	///< a structure on the cursor for builder (source: its drawable when NULL), refused with the bar's message on no money, full queue or cap
@@ -1244,14 +1240,11 @@ public:
 
 	/// The general's power shortcut window `i` while the powers tray shows it, else NULL: what the
 	/// player owns and may fire, his bought powers and his superweapons, captured ones too
-	/// (populateSpecialPowerShortcut).  The sidebar's powers tab lists the same buttons.
+	/// (populateSpecialPowerShortcut).  The phone's powers radial lists the same buttons.
 	GameWindow *getShownPowerShortcut( Int i ) const;
 
-	/// The sidebar's power cell `cell`, carrying one of those buttons: its availability, with the
-	/// recharge clock drawn on it as the tray's own button gets it
-	CommandAvailability getPowerCellAvailability( const CommandButton *command, Object *holder, GameWindow *cell ) const { return getCommandAvailability( command, holder, cell ); }
-
-	/// A press on that cell: the tray button's own processing, which finds the holder itself
+	/// A press on one of those buttons from elsewhere: the tray button's own processing, which finds the
+	/// holder itself
 	void firePowerCell( GameWindow *cell );
 
 protected:
@@ -1410,17 +1403,12 @@ protected:
 	ICoord2D m_panelOrigin;													///< where the frame was put, so the plates can follow it
 	Bool m_UIDirty;																///< the context UI must be re-evaluated
 
-	// the sidebar layout (ControlBarSidebarLayout.cpp)
-	Bool wantsSidebarLayout( void ) const;				///< the option asks for it and this seat may have it
-	void layoutSidebar( void );										///< layoutPanels' second half under the sidebar, after the Classic pass
-	void hideForSidebar( GameWindow *window );		///< hide a window the sidebar has no place for, remembered for Classic
-	void restoreClassicWindows( void );						///< what hideForSidebar and layoutSidebar changed, put back
-	void updateSelectionCardReadout( void );			///< the card's name, rank and health, copied for its draw (ControlBar::update)
-	void arrangeStripByRole( void );							///< the strip's buttons by role: own left, Attack Stop Guard right, the container's before them
-	Bool m_sidebarLayout;													///< see isSidebarLayout
-	std::vector< GameWindow * > m_sidebarHidden;	///< windows layoutSidebar (and layoutKeyGrid) hid that were showing
-	Bool m_sidebarBlockSaved;											///< the strip blocker's enabled state below was saved
-	Bool m_sidebarBlockEnabled;										///< ...and what it was under Classic
+	// what Key Grid lays out with (ControlBarLayout.cpp)
+	void hideForLayout( GameWindow *window );			///< hide a window the layout has no place for, remembered for Classic
+	void restoreClassicWindows( void );						///< what hideForLayout and the layouts changed, put back
+	std::vector< GameWindow * > m_layoutHidden;		///< windows layoutKeyGrid hid that were showing
+	Bool m_blockerSaved;													///< the production blocker's enabled state below was saved
+	Bool m_blockerEnabled;												///< ...and what it was under Classic
 
 	// the Key Grid layout (ControlBarKeyGrid.cpp, HUD_LAYOUT_GRID)
 	Bool wantsKeyGridLayout( void ) const;				///< the option asks for it and this seat may have it
@@ -1742,6 +1730,9 @@ extern Bool ControlBarPanelDesignToScreen( Int panel, const IRegion2D *design,
 	* anchor: 800x600 design units to the screen for 'panel' (CB_PANEL_LEFT, _CENTER, _RIGHT). */
 extern void ControlBarHudPieceTransform( Int panel, Real dispW, Real dispH, Real *sx, Real *sy, Real *originX );
 
+/// how much larger than a desktop's the pieces stand on this screen: over 1 only on a wide phone's PC layout
+extern Real ControlBarTouchGrowth( void );
+
 /// which of those pieces a window whose middle is at this design x belongs to
 extern Int ControlBarHudPieceForDesignX( Real designCenterX );
 
@@ -1785,6 +1776,7 @@ extern void ControlBarLayoutUniform( GameWindow *root, Real anchorFracX, Real an
 //-------------------------------------------------------------------------------------------------
 extern Int ControlBar_secondsFromFrames( Real frames );
 extern Int ControlBar_secondsFromFramesAt( Real frames, Int logicFps );	///< ...at a rate you name
+extern Int ControlBar_productionSecondsLeft( const ProductionEntry *entry, Player *owner );	///< a queue entry's seconds left, as the production list counts them
 
 //-------------------------------------------------------------------------------------------------
 /** What the build card's draw (W3DCommandBarHelpPopupDraw) puts beside the .wnd's texts: the price and
@@ -1805,6 +1797,45 @@ struct BuildTooltipFigures
 	UnicodeString cellValue[ MAX_CELLS ];
 };
 extern const BuildTooltipFigures& ControlBarBuildTooltipFigures( void );
+
+//-------------------------------------------------------------------------------------------------
+// What Key Grid lays out with (ControlBarLayout.cpp, ControlBarKeyGrid.cpp)
+//-------------------------------------------------------------------------------------------------
+/** A Classic pane (the construction timer, the beacon, the portrait) onto `to`, what it holds scaled
+	* with it at one scale, through placeWindowAt. */
+void ControlBar_fitWindowTree( ControlBar *bar, GameWindow *window, const IRegion2D &to );
+
+/** The power bar stood on end (W3DPowerDrawV); restoreClassicWindows lays it down again. */
+void ControlBar_standPowerOnEnd( GameWindow *power );
+
+/** Key Grid's shelf keys back in the scheme's own art (ControlBarKeyGrid.cpp); restoreClassicWindows. */
+void ControlBar_restoreKeyGridKeys( void );
+
+/** One of the touch pieces (Tools/hud_touch_pc.py's TouchP<piece><Side>, the local player's side) drawn
+	* at the screen's dp with its body's top left on (x, y): Android's mode chip draws Apocalypse's Clock
+	* marks with it.  FALSE when the piece is missing. */
+Bool ControlBar_drawTouchPiece( const char *piece, Int x, Int y );
+
+/** The piece's size on this screen, pixels, and its body's origin inside it; FALSE when missing. */
+Bool ControlBar_touchPieceSize( const char *piece, ICoord2D *size, ICoord2D *origin );
+
+/** The vertical power rail's state (W3DPowerDrawV). */
+enum PowerRailState
+{
+	POWER_RAIL_GREEN,		///< room to spare
+	POWER_RAIL_YELLOW,	///< consumption within `yellowRange` of production, as the Classic bar's yellow
+	POWER_RAIL_RED,			///< consumption over production: brownout
+
+	POWER_RAIL_STATES
+};
+
+/** Pure: the rail's state for `production` and `consumption`; nothing used is green. */
+Int PowerRail_state( Int production, Int consumption, Int yellowRange );
+
+/** Pure: how many of the rail's `blocks` `amount` lights, on the one linear scale the rail draws
+	* production and consumption on: its top a quarter over the larger of the two, so that one stands at
+	* four fifths of the rail.  Anything above nothing lights at least one block; none when both are 0. */
+Int PowerRail_blocks( Int amount, Int production, Int consumption, Int blocks );
 
 #endif  // end __CONTROLBAR_H_
 

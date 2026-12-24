@@ -121,10 +121,7 @@ UnsignedInt GetDefaultRandomPool( void )
 	GetRandomPoolCandidates( candidates );
 	UnsignedInt mask = 0;
 	for( size_t n = 0; n < candidates.size() && n < RANDOM_POOL_BITS; ++n )
-	{
-		if( !ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] )->isRandomExcluded() )
-			mask |= 1u << n;
-	}
+		mask |= 1u << n;
 	return mask;
 }
 
@@ -141,8 +138,8 @@ void GetRandomDraw( Int pick, Bool oldFactionsOnly, std::vector<Int> &draw )
 			const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] );
 			if( oldFactionsOnly && !pt->isOldFaction() )
 				continue;
-			// pass 0 is the player's pool, pass 1 plain Random: every candidate the data does not exclude
-			const Bool inPool = pass == 0 ? ( n < RANDOM_POOL_BITS && ( mask & ( 1u << n ) ) != 0 ) : !pt->isRandomExcluded();
+			// pass 0 is the player's pool, pass 1 plain Random: every candidate
+			const Bool inPool = pass == 1 || ( n < RANDOM_POOL_BITS && ( mask & ( 1u << n ) ) != 0 );
 			if( inPool )
 				draw.push_back( candidates[ n ] );
 		}
@@ -631,6 +628,11 @@ GameInfo::GameInfo()
 		m_slot[i] = NULL;
 	}
 	reset();
+}
+
+GameInfo::~GameInfo()
+{
+	ForgetLobbyRoomGame(this);
 }
 
 void GameInfo::init( void )
@@ -2041,9 +2043,10 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     else if (key.compare("SP") == 0 )
     {
       // a speed that is not one of ours refuses the string: setGameSpeedPercent would round it to a
-      // neighbour, and this machine would play another speed than the host's
+      // neighbour, and this machine would play another speed than the host's (a slow room pick, 50 or
+      // 75, is one of ours: retail's game speed on fewer ticks a wall second)
       gameSpeedPercent = atoi(val.str());
-      if (!GameSpeed_isAllowed(gameSpeedPercent))
+      if (!GameSpeed_isRoomAllowed(gameSpeedPercent))
       {
         optionsOk = FALSE;
         DEBUG_LOG(("ParseAsciiStringToGameInfo - game speed %d is not one of ours, quitting\n", gameSpeedPercent));

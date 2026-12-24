@@ -43,6 +43,7 @@
 #include "GameClient/ClientRandomValue.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/LoadScreen.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -123,8 +124,8 @@ const Real GROUND_FOLLOW_HEIGHT = 20.0f;	// a baked fragment this far down to th
 const Real BOUNDS_MARGIN = 150.0f;		// how far past the model debris and the fall may reach, for the culling box (the tower's diagonal falls throw 146)
 // A blast this wide or wider (a nuke's, a superweapon's) throws what it breaks away from its own
 // middle, by how near the middle it stood, and what it kills comes apart in the air, not in place.
-// Over the widest unit weapons, the jet crash's 70 and the drones' 50, and under the superweapons:
-// the Tayfun's 90 (112.5 with its talent), the Neutron Missile's 210
+// Over the widest unit weapons, the jet crash's 70, and under the superweapons: the Neutron
+// Missile's 210
 const Real BLAST_THROW_RADIUS = 85.0f;
 const Real BLAST_SAME_CENTER = 10.0f;	// units: a hit this near the fresh blast's middle is that blast again
 const Int BLOWN_WAY = -2;							// the way a save keeps for a structure a blast threw apart
@@ -2632,6 +2633,7 @@ void W3DFractureDraw::preloadAssets( TimeOfDay timeOfDay )
 			s->pinned = TRUE;
 			++s->users;
 		}
+		LoadScreen::pump();
 	}
 	// a set the last match pinned and this one cannot need goes
 	for( size_t i = 0; i < s_shared.size(); ++i )
@@ -2724,7 +2726,9 @@ void W3DFractureDraw::reactToImpact( const Coord3D &pos, Real radius, const Coor
 //-------------------------------------------------------------------------------------------------
 void W3DFractureDraw::updateAll( void )
 {
-	s_preloadWalked = FALSE;
+	// a picture of the load screen (LoadScreen::pump draws them between preloads) is still this load
+	if( !TheGameLogic->isLoadingMap() )
+		s_preloadWalked = FALSE;
 	{
 		const CostTimer timer;
 		for( size_t i = 0; i < s_modules.size(); ++i )
