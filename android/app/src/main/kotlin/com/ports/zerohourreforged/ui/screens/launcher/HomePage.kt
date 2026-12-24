@@ -34,6 +34,7 @@ import com.ports.zerohourreforged.ui.components.PrimaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.components.StatusCard
 import com.ports.zerohourreforged.ui.components.StatusTone
+import com.ports.zerohourreforged.update.UpdateManifest
 
 /**
  * The launcher's Home page: start the game, then the folder it starts from.
@@ -59,6 +60,9 @@ import com.ports.zerohourreforged.ui.components.StatusTone
  *   Zero Hour; only offered while [LauncherUiState.canPickGenerals].
  * @param onClearFolder asks to forget the remembered folder; only offered while
  *   [LauncherUiState.canClear].
+ * @param update the published release, or null when this APK is the newest one.  It is drawn under
+ *   the play action: a newer build is news, not a gate, and the page keeps its order.
+ * @param onUpdateDownload opens the published release's download address.
  */
 @Composable
 internal fun ColumnScope.HomePage(
@@ -67,6 +71,8 @@ internal fun ColumnScope.HomePage(
     onSelectGeneralsFolder: () -> Unit,
     onLaunchGame: () -> Unit,
     onClearFolder: () -> Unit,
+    update: UpdateManifest? = null,
+    onUpdateDownload: (String) -> Unit = {},
 ) {
     SectionContainer(title = stringResource(R.string.home_play_title)) {
         PrimaryActionButton(
@@ -91,6 +97,10 @@ internal fun ColumnScope.HomePage(
                 IndeterminateProgress()
             }
         }
+    }
+
+    if (update != null) {
+        UpdateBanner(manifest = update, onDownload = onUpdateDownload)
     }
 
     // Before the folder card: a test build's limitation is not something the player can fix by

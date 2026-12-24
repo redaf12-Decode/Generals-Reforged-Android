@@ -488,4 +488,8 @@
     <string name="online_problem_http">أجاب zerohour.gg بالحالة %1$s.</string>
     <string name="online_problem_bad_response">تعذّرت قراءة جواب zerohour.gg.</string>
     <string name="online_site_failed">لم يستطع أي متصفح فتح الصفحة. ثبّت متصفحًا وحاول مرة أخرى.</string>
+    <string name="update_available_title">تحديث متاح</string>
+    <string name="update_available_version">الإصدار %1$s متاح الآن</string>
+    <string name="update_download">تنزيل التحديث</string>
+    <string name="update_later">لاحقًا</string>
 </resources>

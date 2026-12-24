@@ -58,6 +58,7 @@ import com.ports.zerohourreforged.ui.navigation.LauncherDestination
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.spacing
+import com.ports.zerohourreforged.update.UpdateUiState
 import kotlinx.coroutines.launch
 
 /** The same tag every startup stage logs under, so one `logcat -s` shows the whole path. */
@@ -138,6 +139,9 @@ private const val TAG = "GeneralsAndroid"
  *   on the picked server; the host starts it directly when an account is already remembered.
  * @param onOnlineShown the Online page came on screen: start watching the network.
  * @param onOnlineHidden the Online page left the screen: stop watching it.
+ * @param update the release the update check found, and whether to announce it.
+ * @param onUpdateDownload opens the published release's download address.
+ * @param onUpdateDismiss answers the announcement with "Later", which is remembered per release.
  * @param error a failure to report over the screen, or null for none.
  * @param onDismissError acknowledges [error] and clears it.
  */
@@ -183,6 +187,9 @@ internal fun LauncherScreen(
     onOnlineSignInAndStart: (GameServer) -> Unit = {},
     onOnlineShown: () -> Unit = {},
     onOnlineHidden: () -> Unit = {},
+    update: UpdateUiState = UpdateUiState(),
+    onUpdateDownload: (String) -> Unit = {},
+    onUpdateDismiss: () -> Unit = {},
     error: String? = null,
     onDismissError: () -> Unit = {},
     rationale: String? = null,
@@ -267,6 +274,15 @@ internal fun LauncherScreen(
         )
     }
 
+    val publishedRelease = update.manifest
+    if (publishedRelease != null && update.showDialog) {
+        UpdateDialog(
+            manifest = publishedRelease,
+            onDownload = onUpdateDownload,
+            onLater = onUpdateDismiss,
+        )
+    }
+
     if (confirmingTouchReset) {
         ConfirmDialog(
             title = stringResource(R.string.touch_reset_confirm_title),
@@ -319,6 +335,8 @@ internal fun LauncherScreen(
                             onSelectGeneralsFolder = onSelectGeneralsFolder,
                             onLaunchGame = onLaunchGame,
                             onClearFolder = { confirmingClear = true },
+                            update = publishedRelease,
+                            onUpdateDownload = onUpdateDownload,
                         )
 
                         LauncherDestination.ONLINE -> OnlinePage(

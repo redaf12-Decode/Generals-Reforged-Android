@@ -548,4 +548,9 @@
     <string name="online_problem_http">zerohour.gg answered %1$s.</string>
     <string name="online_problem_bad_response">zerohour.gg\'s answer could not be read.</string>
     <string name="online_site_failed">No browser could open the page. Install a browser and try again.</string>
+    <!-- The update check: one release file, read when the launcher opens. -->
+    <string name="update_available_title">Update available</string>
+    <string name="update_available_version">Version %1$s is available</string>
+    <string name="update_download">Download update</string>
+    <string name="update_later">Later</string>
 </resources>

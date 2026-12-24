@@ -80,6 +80,63 @@ and cannot be read by the new one, so the launcher asks for the game folder once
 change.  Everything the player owns in shared storage is migrated by `UserDataMigration` (see
 [Storage](#storage) above) and survives.
 
+### Update notifications
+
+The launcher tells the player when a newer APK is published. It reads one small JSON file - the
+release file - when it opens, compares the release's `versionCode` with the installed one, and, only
+when the release is newer, shows what changed and a button that opens the download. Nothing is
+installed by the launcher: the browser hands the APK to Android's own package installer, which
+refuses an APK signed by a different key.
+
+The file is a single object. `versionCode` and `apkUrl` are required; the rest is optional and an
+unknown field is ignored, so the file can grow without breaking the launchers already installed:
+
+```json
+{
+  "versionCode": 10566,
+  "versionName": "V1.3",
+  "apkUrl": "https://github.com/<owner>/<releases>/releases/download/V37/GeneralsZH.apk",
+  "sha256": "ee65fd7afb5027786fb9dcecbdde3323148e58acd572122e2695a48a68488f91",
+  "notes": "What changed, in English.",
+  "notesAr": "ما الذي تغيّر، بالعربية."
+}
+```
+
+- `versionCode` is the only field the decision uses, and it must be a whole number greater than the
+  installed APK's. It is the same number the build passes as `ZH_VERSION_CODE`, so publishing a
+  release and bumping the file are the same edit.
+- `apkUrl` must be `http` or `https`; any other scheme is treated as "no release to offer".
+- `notesAr` is drawn on an Arabic screen; a file without it falls back to `notes`.
+
+Where it is read from is a build value: `ZH_UPDATE_URL` (see
+[Environment variables](#environment-variables)) points the build at a distributor's own file, and
+an unset value reads the releases repository the launcher is published from
+(`UpdateSource.DEFAULT_URL` in `android/app/src/main/kotlin/com/ports/zerohourreforged/update/`).
+The default file is
+`https://raw.githubusercontent.com/eliaskhasib130-lang/elias-generals-releases/main/update.json`.
+
+Behaviour, so nobody has to read the code to publish:
+
+- a debug build does not check at all - it is a build somebody is working on, not a release to
+  install over it, and it is what the launcher's UI tests run;
+- the file is read at most once every six hours, and only when the launcher opens;
+- a check that fails - no network, a repository that is down, a file somebody broke - changes
+  nothing on screen and is retried on the next start;
+- a newer release is announced in a dialog once; "Later" silences that release and it is not asked
+  again, but the Home page keeps offering the download until the phone has the new APK;
+- the release last read is kept on the phone, so a start without a network still shows it.
+
+Publishing a release is therefore three steps, and the numbers in the first and third must match:
+
+1. run the Android workflow with `version_name` and `version_code` (both are `workflow_dispatch`
+   inputs; the code has to be greater than the last one published);
+2. upload the APK to the releases repository;
+3. edit `update.json` there: `versionCode` = the same `version_code`, `apkUrl` = the new APK's
+   address, and `versionName`/`notes`/`notesAr` = what the player should read.
+
+A build made without `ZH_VERSION_CODE` has version code 1, so it is told about every published
+release - which is what makes a release build's `version_code` the one number to get right.
+
 ## Building
 
 ### One-command build
@@ -115,6 +172,7 @@ fork's whole overlay, Art included, and the native libraries are stripped first)
 | `ZH_BUILD_JOBS` | auto | Parallel build jobs. `auto` uses the CPU count and effective memory (cgroup limit first); an explicit positive integer is validated and capped. |
 | `ZH_BUILD_JOBS_MAX` | `16` | Upper bound applied to the calculated or overridden job count |
 | `ZH_BUILD_VERBOSE` | `0` | `1` prints every native compiler and linker command line; normal builds print warnings and errors only |
+| `ZH_UPDATE_URL` | the launcher's releases repository | Address of the release file the update check reads (see [Update notifications](#update-notifications)). A distributor points it at their own `update.json`. |
 
 ## Running on Device/Emulator
 

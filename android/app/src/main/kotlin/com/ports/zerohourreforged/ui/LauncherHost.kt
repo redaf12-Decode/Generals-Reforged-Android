@@ -34,6 +34,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.AppStorage
+import com.ports.zerohourreforged.BuildConfig
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
@@ -52,6 +53,7 @@ import com.ports.zerohourreforged.ui.theme.AppearanceStore
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.enableEdgeToEdgeWindow
+import com.ports.zerohourreforged.update.UpdateController
 
 /**
  * The bridge between the Java [android.app.Activity] that owns the launcher's logic and the
@@ -156,6 +158,14 @@ class LauncherHost(
     private val online = OnlineController(activity.applicationContext)
 
     /**
+     * The update check, owned here for the same reason as the Online controller: it outlives one
+     * composition, and the release it finds is drawn by whichever page is on screen.  It reads the
+     * published release file once per [UpdateController] start and keeps the answer, so the Home
+     * page shows an update without waiting for a request.
+     */
+    private val updates = UpdateController(activity.applicationContext)
+
+    /**
      * The server whose start waits for the in-app site sign-in.
      *
      * <p>Signed out, "Sign in and start" opens the site in [OnlineSignInActivity].  That activity
@@ -244,9 +254,19 @@ class LauncherHost(
                 }
             },
         )
+        // Nothing is drawn by this: the release it finds reaches the screen through [updates]' own
+        // state, and a failure is silent.  Started before the first frame so the check and the
+        // composition overlap.
+        if (!BuildConfig.DEBUG) {
+            // A debug APK is a build somebody is working on, not a release to install over it - and
+            // it is what the launcher's UI tests run, where a dialog over the screen under test
+            // would be an answer to a question nobody asked.
+            updates.start()
+        }
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
             val onlineState by online.state.collectAsState()
+            val updateState by updates.state.collectAsState()
             ZeroHourTheme(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
@@ -290,6 +310,9 @@ class LauncherHost(
                     onOnlineSignInAndStart = ::signInAndStartOnline,
                     onOnlineShown = online::start,
                     onOnlineHidden = online::stop,
+                    update = updateState,
+                    onUpdateDownload = { url -> openSitePage(url) },
+                    onUpdateDismiss = updates::dismiss,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
                     onTestGraphics = ::onTestGraphics,
@@ -405,9 +428,10 @@ class LauncherHost(
         }
     }
 
-    /** The Activity is going away: stop the controller's scope and its network callback. */
+    /** The Activity is going away: stop the controllers' scopes and the network callback. */
     fun close() {
         online.close()
+        updates.close()
     }
 
     private fun onGraphicsBackendChange(value: String) {
