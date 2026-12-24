@@ -198,8 +198,8 @@ if count("Demo_", "commandbutton") < 5:
     fail("Demo command buttons were removed")
 if sum(1 for t, n in order if n.startswith("Chem_")) < 5:
     fail("Chem command buttons were removed")
-if sum(1 for t, n in order if "Turkiye" in n) < 24:
-    fail("Turkiye command content was removed")
+# Turkiye's command sets went with the army itself when upstream 5.x retired it
+# (CHANGELOG: "Turkiye is no longer a playable army"), so there is nothing to count.
 
 if failures:
     for message in failures:
