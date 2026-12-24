@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.net.URI
 
 /**
  * The check itself, against a real socket.
@@ -102,6 +103,21 @@ class UpdateCheckerTest {
         service.reply("update.json", """{"versionCode":10566,"versionName":"V1.3"}""")
 
         assertTrue(checker().check() is UpdateCheck.Failed)
+    }
+
+    @Test
+    fun theDefaultReleaseFileIsTheProjectsOwnReleasesRepository() {
+        // Every installed phone reads this one address, so it must be the repository the APKs are
+        // published to and not a fork's copy of the file.
+        val url = URI(UpdateSource.DEFAULT_URL)
+
+        assertEquals("https", url.scheme)
+        assertEquals("raw.githubusercontent.com", url.host)
+        assertTrue(
+            "the release file must come from the project's releases repository, was $url",
+            url.path.startsWith("/RedaF12/Generals--Reforged--Releases/"),
+        )
+        assertTrue("expected a JSON file, was $url", url.path.endsWith(".json"))
     }
 
     @Test

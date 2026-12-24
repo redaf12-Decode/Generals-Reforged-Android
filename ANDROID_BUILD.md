@@ -112,8 +112,10 @@ Where it is read from is a build value: `ZH_UPDATE_URL` (see
 [Environment variables](#environment-variables)) points the build at a distributor's own file, and
 an unset value reads the releases repository the launcher is published from
 (`UpdateSource.DEFAULT_URL` in `android/app/src/main/kotlin/com/ports/zerohourreforged/update/`).
-The default file is
-`https://raw.githubusercontent.com/eliaskhasib130-lang/elias-generals-releases/main/update.json`.
+The default file is `Update.json` at the root of `main` in
+[`RedaF12/Generals--Reforged--Releases`](https://github.com/RedaF12/Generals--Reforged--Releases),
+the repository the APKs are published to:
+`https://raw.githubusercontent.com/RedaF12/Generals--Reforged--Releases/main/Update.json`.
 
 Behaviour, so nobody has to read the code to publish:
 
@@ -130,9 +132,13 @@ Publishing a release is therefore three steps, and the numbers in the first and 
 
 1. run the Android workflow with `version_name` and `version_code` (both are `workflow_dispatch`
    inputs; the code has to be greater than the last one published);
-2. upload the APK to the releases repository;
-3. edit `update.json` there: `versionCode` = the same `version_code`, `apkUrl` = the new APK's
-   address, and `versionName`/`notes`/`notesAr` = what the player should read.
+2. upload the APK to the `Release` release of
+   [`RedaF12/Generals--Reforged--Releases`](https://github.com/RedaF12/Generals--Reforged--Releases),
+   which puts it at
+   `https://github.com/RedaF12/Generals--Reforged--Releases/releases/download/Release/<apk file name>`;
+3. edit `Update.json` on that repository's `main`: `versionCode` = the same `version_code`,
+   `apkUrl` = the address from step 2, and `versionName`/`notes`/`notesAr` = what the player should
+   read.
 
 A build made without `ZH_VERSION_CODE` has version code 1, so it is told about every published
 release - which is what makes a release build's `version_code` the one number to get right.
@@ -172,7 +178,7 @@ fork's whole overlay, Art included, and the native libraries are stripped first)
 | `ZH_BUILD_JOBS` | auto | Parallel build jobs. `auto` uses the CPU count and effective memory (cgroup limit first); an explicit positive integer is validated and capped. |
 | `ZH_BUILD_JOBS_MAX` | `16` | Upper bound applied to the calculated or overridden job count |
 | `ZH_BUILD_VERBOSE` | `0` | `1` prints every native compiler and linker command line; normal builds print warnings and errors only |
-| `ZH_UPDATE_URL` | the launcher's releases repository | Address of the release file the update check reads (see [Update notifications](#update-notifications)). A distributor points it at their own `update.json`. |
+| `ZH_UPDATE_URL` | the project's releases repository | Address of the release file the update check reads (see [Update notifications](#update-notifications)). A distributor points it at their own release file. |
 
 ## Running on Device/Emulator
 
