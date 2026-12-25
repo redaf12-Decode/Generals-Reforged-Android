@@ -136,7 +136,7 @@ void SetSoftParticles(IDirect3DDevice9 *, bool)
 {
 }
 
-void SetFireLook(IDirect3DDevice9 *, bool)
+void SetCardLook(IDirect3DDevice9 *, CardLook)
 {
 }
 
