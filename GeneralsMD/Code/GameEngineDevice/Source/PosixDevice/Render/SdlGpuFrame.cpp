@@ -33,6 +33,7 @@
 // Stage 3's evidence goes to the same Android tag as the rest of the start, and to stderr on a
 // desktop harness (where ctest reads it).
 #if defined(ZH_PLATFORM_ANDROID)
+#include <jni.h>
 #include <android/log.h>
 #define ZHF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define ZHF_ERR(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
