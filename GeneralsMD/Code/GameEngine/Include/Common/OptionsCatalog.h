@@ -239,6 +239,11 @@ inline Bool hudLayoutHasCommandTabs( Int layout ) { return layout != HUD_LAYOUT_
 // Strings: GUI:HudWidth, GUI:HudWidth0..2, TOOLTIP:HudWidth.
 enum { HUD_WIDTH_FULL, HUD_WIDTH_21_9, HUD_WIDTH_16_9, HUD_WIDTH_COUNT };
 
+// The phone's match controls ("TouchLayout", GlobalData m_touchLayout): 0 Android, the twin-thumb touch HUD
+// (TouchControls.h), the default; 1 PC, the desktop's Reforged bar with a finger as the mouse: a tap is a left
+// click, a long press a right click, two fingers on the map pan and pinch.
+enum { TOUCH_LAYOUT_ANDROID, TOUCH_LAYOUT_PC, TOUCH_LAYOUT_COUNT };
+
 // The income beside the money on the command bar ("IncomeReadout", GlobalData m_incomeReadout): 0 none,
 // the default, 1 "+40/s", 2 "+2400/min", over the last half minute (IncomeReadings, ScoreScreenLayout.h).
 // Client only: it reads the score keeper's money earned and nothing reads it back.
