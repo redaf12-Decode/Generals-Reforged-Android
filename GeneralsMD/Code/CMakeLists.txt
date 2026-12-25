@@ -1410,9 +1410,9 @@ add_custom_command(
   OUTPUT ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
   BYPRODUCTS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${ZH_FINGERPRINT_DIR}
-  COMMAND build_fingerprint ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
+  COMMAND ${ZH_FINGERPRINT_TOOL} ${CMAKE_CURRENT_SOURCE_DIR} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_DIR}/BuildFingerprint.h
   COMMAND ${CMAKE_COMMAND} -E touch ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp
-  DEPENDS build_fingerprint ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
+  DEPENDS ${ZH_FINGERPRINT_TOOL} ${ZH_FINGERPRINT_MANIFEST} ${ZH_FINGERPRINT_FILES}
   COMMENT "Build fingerprint over the tracked sources (N1)" VERBATIM)
 add_custom_target(build_fingerprint_header DEPENDS ${ZH_FINGERPRINT_DIR}/BuildFingerprint.stamp)
 add_dependencies(gameengine build_fingerprint_header)
@@ -2308,8 +2308,7 @@ if(ZH_PLATFORM_POSIX)
     target_sources(w3ddevice PRIVATE
       ${ZH_POSIX_RENDER_DIR}/SdlHazardCloud.cpp
       ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudEmbers.cpp
-      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp
-      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudSharedShader.cpp)
+      ${ZH_POSIX_RENDER_DIR}/SdlHazardCloudShared.cpp)
     target_sources(w3ddevice PRIVATE
       ${ZH_POSIX_RENDER_DIR}/SdlReachOverlay.cpp
       ${ZH_POSIX_RENDER_DIR}/SdlReachOverlayShader.cpp
