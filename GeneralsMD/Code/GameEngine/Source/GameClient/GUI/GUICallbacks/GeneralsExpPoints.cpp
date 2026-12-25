@@ -58,7 +58,6 @@
 #include "GameClient/KeyDefs.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/InGameUI.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/TouchControls.h"
 #include "GameClient/TouchBox.h"
@@ -614,7 +613,7 @@ Int drawTalents( Player *player, Int y, const IRegion2D &view )
 	if( !v.taken || !v.hasTree )
 		return y;
 	const ScienceVec &talents = player->getPlayerTemplate()->getTalentSciences();
-	y = section( v.caption, v.waitingLine, y, view );
+	y = section( v.caption, UnicodeString::TheEmptyString, y, view );   // 6.0.0's TalentView dropped the aside
 	const Int gap = px( 8.0f ), cardH = px( CARD_DP ), badge = px( 60.0f );
 	const Int width = view.hi.x - view.lo.x - px( 12.0f );
 	const Int cardW = ( width - badge - 2 * gap ) / 2;

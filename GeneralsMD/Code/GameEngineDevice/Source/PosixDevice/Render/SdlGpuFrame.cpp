@@ -349,9 +349,9 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 			return NULL;
 		}
 		ZHF_LOG("STARTUP stage=GPU_WINDOW_CLAIM result=ok swapchain_format=%d\n",
+			(int)SDL_GetGPUSwapchainTextureFormat(frame->GpuDevice, frame->Window));
 		frame->WindowClaimed = true;
 		s_windowFrame = frame;
-			(int)SDL_GetGPUSwapchainTextureFormat(frame->GpuDevice, frame->Window));
 	}
 	const SdlGpuDepthFormat depth = Sdl_Select_Depth_Format(
 		[frame](SDL_GPUTextureFormat format, SDL_GPUTextureType type, SDL_GPUTextureUsageFlags usage) {
@@ -378,13 +378,13 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 bool SdlGpuFrame::Configure_Presentation(bool vsync)
 {
 	if (Window == NULL)
+		return true;
 	if (!WindowClaimed) {
 		// In the background: kept as wanted, and applied by Hold_Window when the window is claimed again.
 		VSync = vsync;
 		PresentationKnown = true;
 		return true;
 	}
-		return true;
 	const bool immediate_supported = !vsync
 		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
 	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported);
