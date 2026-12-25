@@ -30,6 +30,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
+#include "GameClient/TouchControls.h"
 #include "Common/LogicThread.h"
 #if !defined(_WIN32)
 #include <unistd.h>		// getpid, for the replay checkpoint folder

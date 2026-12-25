@@ -53,6 +53,8 @@
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GlobalLanguage.h"
+#include "GameClient/TouchUI.h"
+#include "Lib/Clock.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/Shell.h"
 #include "Common/NameKeyGenerator.h"
@@ -1269,7 +1271,7 @@ void GameWindowManager::touchUpdate( void )
 	// A lift the windows never saw (a translator ahead of them kept it) ends the press all the same.
 	// The mouse is read before its messages go round, so the button reads up one pass before the
 	// lift arrives: only a second pass up is a lift that went elsewhere.
-	const Bool lifted = TheMouse && TheMouse->getMouseStatus()->leftState == MBS_Up && !ControlServer_drillMouseDown();
+	const Bool lifted = TheMouse && TheMouse->getMouseStatus()->leftState == MBS_Up;
 	static Int theLiftedPasses = 0;
 	theLiftedPasses = thePress.down && lifted ? theLiftedPasses + 1 : 0;
 	if( theLiftedPasses >= 2 )

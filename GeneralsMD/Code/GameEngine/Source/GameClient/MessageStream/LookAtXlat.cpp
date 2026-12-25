@@ -29,6 +29,7 @@
 // Author: Michael S. Booth, April 2001
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
+#include "GameClient/TouchControls.h"
 
 #if defined(_WIN32)
 #include "windows.h"

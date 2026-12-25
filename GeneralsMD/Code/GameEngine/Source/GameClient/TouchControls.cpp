@@ -6,6 +6,7 @@
 // working.
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
+#include "GameClient/TouchUI.h"
 
 #include "Common/ActionManager.h"
 #include "Common/DeviceInsets.h"
