@@ -77,10 +77,6 @@ Int TouchControls_topTrayRight( void );
 /// The stick's push, -1..1 on each axis (y down the screen), zero when nobody holds it
 Coord2D TouchControls_stick( void );
 
-/// The camera speed, 0..1, of a stick pushed `push` of its radius out: nothing inside the dead zone, then
-/// a curve that keeps the slow speeds wide for aiming and reaches full speed at the rim
-Real TouchControls_stickResponse( Real push );
-
 /// The suffix of a side's own touch sheets for a player template's side ("AmericaLaserGeneral" is
 /// "America", "GLAToxinGeneral" "Gla"); "" for an observer or a civilian, who draw the shared sheets
 const char *TouchControls_sideSuffix( const char *side );
@@ -103,50 +99,6 @@ IRegion2D TouchControls_focusArea( Int width, Int height );
 /// insets, into `rects` (at most `most`): the arc with its nameplates, TAKIM, the stick, the plates and
 /// their keys, the mode's chip, Direct Strike's strip and a fan's title plate.  Returns how many
 Int TouchControls_permanentRects( Int width, Int height, IRegion2D *rects, Int most );
-
-/// The round keys where this screen stands them, in screen pixels: centre and radius of the act key, the arc's
-/// keys, the stick, TAKIM, ALERT and IDLE in that order (13), into `centres` and `radii` (at most `most`).  For a
-/// drill on the -control port, which presses a key where it is drawn.  Returns how many
-Int TouchControls_keySpots( ICoord2D *centres, Int *radii, Int most );
-
-/// The open fan's first level (`level` 0) or its open second level (1), item centres in screen pixels into
-/// `centres` (at most `most`), in the fan's own order; 0 with no fan or no such level up.  For a drill on the
-/// -control port, which presses an item where it stands
-Int TouchControls_fanItems( ICoord2D *centres, Int most, Int level = 0 );
-
-/// What the last drawing pass showed of the open fan's lit item, in screen pixels: its tag with the price
-/// beside it into `litTag`, the title plate at the top (drawn when that tag found no clear side, or for an
-/// aimed power) into `title`, each all zero when not drawn, and the money's plate into `money`; whether the
-/// tag's price was drawn red and that price into `shortOfIt` and `cost`.  FALSE with no fan up and no aim
-Bool TouchControls_fanPrice( IRegion2D *litTag, IRegion2D *title, IRegion2D *money, Bool *shortOfIt, Int *cost );
-
-/// The fan's title for an item named `name` costing `price` ("$1,000", empty for none), fitted to `widest`
-/// pixels as `measure` measures: whole, else the name shortened (UIStyle::abbreviate, three letters at the
-/// least) before " · price", else the price alone, since the name stands on the item's own tag
-UnicodeString TouchControls_fitFanTitle( const UnicodeString &name, const UnicodeString &price, Int widest, Int language,
-	Int (*measure)( const UnicodeString &text, void *context ), void *context );
-
-/// BAĞLAM's target as the aim assist found it on the last drawing pass (0 for none), whether the key is lit for
-/// it, and what the exact pick under the crosshair alone finds into `exact`; for a drill on the -control port
-UnsignedInt TouchControls_aimTarget( Bool *contextLit, UnsignedInt *exact );
-
-/// The most, in pixels, any ring key's nameplate drawn this match ran past its key's width: 0 or less when
-/// every plate stood within its key, INT_MIN before the first was drawn.  For a drill on the -control port
-Int TouchControls_nameplateOver( void );
-
-/// The points key where it stands into `key`, and the unspent count's badge on it as the last drawing pass
-/// put it into `badge` (all zero when hidden); the count that badge showed, 0 for none.  For a drill
-Int TouchControls_pointsBadge( IRegion2D *key, IRegion2D *badge );
-
-/// The states the Android art drew on the last pass, for a drill: the act key's face and the crosshair's state
-/// (empty where the shared art drew), the selection chip's +N (0 for none), the POWERS key's charge with none
-/// ready (-1 with one ready or none charging) and how many are ready, and whether the wheel's callout led with
-/// the lit item's category
-void TouchControls_drawnStates( AsciiString *actFace, AsciiString *cross, Int *chipMore, Real *powersCharge, Int *powersReady,
-	Bool *litCategory );
-
-/// the word CONTEXT's plate showed in the last arc drawn, as fitted to its key; empty when it showed none
-UnicodeString TouchControls_contextPlate( void );
 
 /// Draws the controls over the interface, its windows included; recorded with the HUD overlay (W3DInGameUI)
 void TouchControls_draw( void );

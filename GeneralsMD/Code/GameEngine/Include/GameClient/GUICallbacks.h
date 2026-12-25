@@ -410,6 +410,8 @@ void InGameChat_remember( const UnicodeString &line, Color color );
 void InGameChat_forgetLog( void );
 Int InGameChat_logTotal( void );
 Bool InGameChat_logLine( Int number, UnicodeString &text, Color &color );
+/// the touch Communicator has someone to reach: chat, or a skirmish's computer allies
+Bool InGameChat_communicatorAvailable( void );
 
 
 // Diplomacy Controls --------------------------------------------------------------------------------

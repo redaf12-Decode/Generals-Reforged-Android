@@ -554,6 +554,29 @@ Bool InGameChat_logLine( Int number, UnicodeString &text, Color &color )
 }
 
 // ------------------------------------------------------------------------------------------------
+/// the touch Communicator has someone to reach: chat, or a skirmish's computer allies for the quick calls
+// ------------------------------------------------------------------------------------------------
+Bool InGameChat_communicatorAvailable( void )
+{
+	if (IsInGameChatAvailable())
+		return TRUE;
+	if (TheGameLogic == NULL || TheGameLogic->isInReplayGame() || ThePlayerList == NULL)
+		return FALSE;
+	const Player *local = ThePlayerList->getLocalPlayer();
+	if (local == NULL || !local->isPlayerActive())
+		return FALSE;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		const Player *player = ThePlayerList->getNthPlayer( i );
+		if (player != local && player->getPlayerType() == PLAYER_COMPUTER && player->isPlayableSide()
+				&& player->getRelationship( local->getDefaultTeam() ) == ALLIES
+				&& local->getRelationship( player->getDefaultTeam() ) == ALLIES)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+// ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 void ToggleInGameChat( Bool immediate )
 {

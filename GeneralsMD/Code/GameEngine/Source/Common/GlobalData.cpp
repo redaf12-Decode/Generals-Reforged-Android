@@ -1085,6 +1085,9 @@ GlobalData::GlobalData()
 	// the twin thumbs until the first-run question or the Options row says PC (MainMenu.cpp)
 	m_touchLayout = TOUCH_LAYOUT_ANDROID;
 	m_touchLayoutFromCommandLine = FALSE;
+	// "TouchDragSpeed": percent of the fingers' way two fingers on the map slide the camera, 100 keeps
+	// the ground under them (the twin thumbs' drag, TouchControls.cpp)
+	m_touchDragSpeed = 100;
 	// the lobby's own colours until somebody asks for something else
 	m_playerColorScheme = PLAYER_COLORS_ORIGINAL;
 	// the words the game shipped with until somebody picks a translation

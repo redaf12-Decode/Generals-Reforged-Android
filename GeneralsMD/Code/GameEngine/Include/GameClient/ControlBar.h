@@ -942,6 +942,10 @@ public:
 	};
 	PressOutcome peekCommandButtonPress( Int index, GameWindow **button );
 	PressOutcome peekSpecialPowerShortcutPress( Int index, GameWindow **button );
+	/// the shortcut button in slot i when it is up and carries a power, else NULL (the touch HUD reads it)
+	GameWindow *getShownPowerShortcut( Int i ) const;
+	/// presses a shortcut cell as its own click (the touch HUD's fan)
+	void firePowerCell( GameWindow *cell );
 
 	/** Where a tray key lands: a slot index, or one of these two.  resolveTrayPress is the whole
 		decision and touches no window, so the tests can hold every row of it; the press and the peek

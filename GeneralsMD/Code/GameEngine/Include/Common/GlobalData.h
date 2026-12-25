@@ -460,6 +460,7 @@ public:
 	Bool m_touchControls;					///< the twin-thumb touch controls (TouchControls.h): -touch only (client only)
 	Int m_touchLayout;						///< "TouchLayout": TOUCH_LAYOUT_ANDROID the twin thumbs, _PC the desktop bar and a finger as the mouse (OptionsCatalog.h, client only)
 	Bool m_touchLayoutFromCommandLine;		///< -touch pc|android named the layout, so the first-run question stays away (MainMenu.cpp)
+	Int m_touchDragSpeed;							///< "TouchDragSpeed" in percent: how far two fingers dragging the map slide the camera, 100 keeps the ground under them (client only)
 	/// EA's Alternate Mouse Setup for the mouse of this run: each mouse keeps its own box, so Classic's
 	/// default (off, the left orders, as 1.04 shipped) and Reforged's (on, the right orders) never move
 	/// each other

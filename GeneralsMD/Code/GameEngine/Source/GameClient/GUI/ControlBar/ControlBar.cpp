@@ -5416,6 +5416,21 @@ Int ControlBar::resolveSpecialPowerShortcutSlot( Int index )
 }  // end resolveSpecialPowerShortcutSlot
 
 //-------------------------------------------------------------------------------------------------
+GameWindow *ControlBar::getShownPowerShortcut( Int i ) const
+{
+	if( m_specialPowerShortcutButtons == NULL || i < 0 || i >= m_currentlyUsedSpecialPowersButtons || i >= MAX_SPECIAL_POWER_SHORTCUTS )
+		return NULL;
+	GameWindow *win = m_specialPowerShortcutButtons[ i ];
+	return win != NULL && !win->winIsHidden() && GadgetButtonGetData( win ) != NULL ? win : NULL;
+}
+
+//-------------------------------------------------------------------------------------------------
+void ControlBar::firePowerCell( GameWindow *cell )
+{
+	processCommandUI( cell, GBM_SELECTED );
+}
+
+//-------------------------------------------------------------------------------------------------
 ControlBar::PressOutcome ControlBar::peekSpecialPowerShortcutPress( Int index, GameWindow **button )
 {
 	*button = NULL;
