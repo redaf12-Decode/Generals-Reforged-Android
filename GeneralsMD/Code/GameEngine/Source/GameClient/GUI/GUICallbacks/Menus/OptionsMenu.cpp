@@ -56,6 +56,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/WindowLayout.h"
+#include "GameClient/TouchUI.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetStaticText.h"
@@ -2738,6 +2739,7 @@ namespace
 	// the design's rects at 1080
 	const Int LOOK_BODY_TOP = 132;
 	const Int LOOK_BODY_BOTTOM = 954;
+	const Int TOUCH_CUE = 44;									///< the band under a long page's rows: how many more, and which way
 	const Int LOOK_ROWS_TOP = 186;
 	const Int LOOK_GROUP_GAP = 16;
 	// the rail: the search, then the tree of pages down to Look
