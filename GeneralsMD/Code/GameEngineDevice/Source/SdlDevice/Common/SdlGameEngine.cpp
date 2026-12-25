@@ -235,6 +235,7 @@ static void sizeWindow( Int mode, Int width, Int height, const MonitorRect &scre
 	}
 	SDL_SetWindowPosition( window, x, y );
 
+
 	int pixelWidth = 0, pixelHeight = 0;
 	SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	DEBUG_LOG(( "SdlGameEngine: mode %d at %dx%d, %dx%d points at a density of %.2f; the window is %dx%d pixels\n",
@@ -853,14 +854,8 @@ static void updateDeviceInsets( SDL_Window *window )
 		insets.bottom = toGameUp( windowHeight - safe.y - safe.h, gameHeight, windowHeight );
 	}
 
-	/* The touch dp's cap (TouchUI_pixelsPerDpCapFor): a tablet's clusters keep a phone's size in
-		 millimetres and the room they leave is map; a phone is unchanged.  The content scale is Android's
-		 density, pixels per Android dp. */
-	int pixelWidth = 0, pixelHeight = 0;
-	SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
-	insets.pixelsPerDpCap = TouchUI_pixelsPerDpCapFor( SDL_GetDisplayContentScale( SDL_GetDisplayForWindow( window ) ),
-		gameHeight, pixelHeight );
-
+        int pixelWidth = 0, pixelHeight = 0;
+        SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	insets.keyboardTop = -1;
 	if (!s_keyboardShown)
 		return;

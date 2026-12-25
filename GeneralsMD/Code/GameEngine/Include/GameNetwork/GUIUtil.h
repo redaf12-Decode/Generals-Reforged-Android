@@ -545,6 +545,9 @@ IRegion2D LobbyLensRect( Int lens, Int left, Int top, Int right, Int bottom );
 void LobbyLensUnmap( Int lens, Int screenX, Int screenY, Int *x, Int *y );
 /// LobbyLensRect for the room
 IRegion2D LobbyRoomRect( Int left, Int top, Int right, Int bottom );
+/// whether a room's touch master is up and the lens is on: the map picker widens its scroll track for a
+/// finger under it.  FALSE here, since the room draws through the plain board (LobbyLensRect)
+Bool LobbyRoomTouch( void );
 /// a design length (a padding, a line) on screen
 Int LobbyRoomPx( Real at1080 );
 /// a menu font at a 1080 size

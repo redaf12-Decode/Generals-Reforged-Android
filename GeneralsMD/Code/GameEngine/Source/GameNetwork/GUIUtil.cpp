@@ -96,6 +96,11 @@ IRegion2D LobbyRoomRect(Int left, Int top, Int right, Int bottom)
 	return LobbyLensRect(LOBBY_LENS_ROOM, left, top, right, bottom);
 }
 
+Bool LobbyRoomTouch(void)
+{
+	return FALSE;
+}
+
 void LobbyLensUnmap(Int, Int screenX, Int screenY, Int *x, Int *y)
 {
 	const UIStyle::BoardFit fit = UIStyle::boardFit(TheDisplay->getWidth(), TheDisplay->getHeight());
