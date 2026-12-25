@@ -23,7 +23,6 @@
 #include "Common/Upgrade.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/DirectStrikeHud.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"

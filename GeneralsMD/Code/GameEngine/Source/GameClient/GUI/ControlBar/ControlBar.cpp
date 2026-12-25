@@ -5431,6 +5431,52 @@ void ControlBar::firePowerCell( GameWindow *cell )
 }
 
 //-------------------------------------------------------------------------------------------------
+/// whether obj is a live builder whose bar puts thing up now
+//-------------------------------------------------------------------------------------------------
+static Bool offersStructure( Object *obj, const ThingTemplate *thing )
+{
+	if( obj == NULL || obj->isEffectivelyDead() || !obj->isKindOf( KINDOF_DOZER ) )
+		return FALSE;
+	const CommandSet *set = TheControlBar->findCommandSet( obj->getCommandSetString() );
+	if( set == NULL )
+		return FALSE;
+	for( Int i = 0; i < MAX_COMMANDS_PER_SET; i++ )
+	{
+		const CommandButton *button = set->getCommandButton( i );
+		if( button != NULL && button->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT && button->getThingTemplate() == thing )
+			return TheControlBar->getButtonAvailability( button, obj ) == COMMAND_AVAILABLE;
+	}
+	return FALSE;
+}
+
+struct BuilderSearch
+{
+	const ThingTemplate *thing;
+	Object *found;
+};
+
+static void findBuilder( Object *obj, void *userData )
+{
+	BuilderSearch *s = (BuilderSearch *)userData;
+	if( s->found == NULL && offersStructure( obj, s->thing ) )
+		s->found = obj;
+}
+
+//-------------------------------------------------------------------------------------------------
+Object *Sidebar_builderFor( const ThingTemplate *thing )
+{
+	for( Int freeOnly = 1; freeOnly >= 0; freeOnly-- )
+	{
+		Drawable *standIn = TheControlBar->findStandInBuilder( freeOnly != 0 );
+		if( standIn != NULL && offersStructure( standIn->getObject(), thing ) )
+			return standIn->getObject();
+	}
+	BuilderSearch s = { thing, NULL };
+	ThePlayerList->getLocalPlayer()->iterateObjects( findBuilder, &s );
+	return s.found;
+}
+
+//-------------------------------------------------------------------------------------------------
 ControlBar::PressOutcome ControlBar::peekSpecialPowerShortcutPress( Int index, GameWindow **button )
 {
 	*button = NULL;
