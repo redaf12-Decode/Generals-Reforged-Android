@@ -35,6 +35,7 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/PlayerTemplate.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingSort.h"
 #include "Common/ThingTemplate.h"
@@ -49,7 +50,6 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/SidesList.h"
 #include "GameLogic/AIPathfind.h"
@@ -95,29 +95,33 @@ void TAiData::addFactionBuildList(AISideBuildList *buildList)
 	m_sideBuildLists = buildList;
 }
 
-const AISideInfo *TAiData::findSideInfo( const AsciiString &side ) const
+const AISideInfo *TAiData::findSideInfo( const AsciiString &side, Int modIndex ) const
 {
+	const AsciiString own = AI::modSideKey( side, modIndex );
 	for (const AISideInfo *info = m_sideInfo; info != NULL; info = info->m_next)
 	{
-		if (info->m_side == side)
+		if (info->m_side == own)
 			return info;
 	}
-	return NULL;
+	return modIndex >= 0 ? findSideInfo( side, -1 ) : NULL;
 }
 
-const AISideBuildList *TAiData::findBuildList( const AsciiString &side ) const
+const AISideBuildList *TAiData::findBuildList( const AsciiString &side, Int modIndex ) const
 {
+	const AsciiString own = AI::modSideKey( side, modIndex );
 	for (const AISideBuildList *build = m_sideBuildLists; build != NULL; build = build->m_next)
 	{
-		if (build->m_side == side)
+		if (build->m_side == own)
 			return build;
 	}
-	return NULL;
+	return modIndex >= 0 ? findBuildList( side, -1 ) : NULL;
 }
 
 const AISideInfo *TAiData::findSideInfo( const Player *player ) const
 {
-	return findSideInfo( player->getSide() );
+	// a map player whose faction is gone (an obsolete map) has no template, and plays retail's side
+	const PlayerTemplate *pt = player->getPlayerTemplate();
+	return findSideInfo( player->getSide(), pt != NULL ? pt->getModIndex() : -1 );
 }
 
 TAiData::~TAiData()
@@ -260,7 +264,6 @@ void AI::parseSideInfo(INI *ini, void *instance, void* /*store*/, const void* /*
 			{ "ResourceGatherersNormal",			INI::parseInt,						NULL, offsetof( AISideInfo, m_normal ) },
       { "ResourceGatherersHard",				INI::parseInt,						NULL, offsetof( AISideInfo, m_hard ) },
       { "BaseDefenseStructure1",				INI::parseAsciiString,		NULL, offsetof( AISideInfo, m_baseDefenseStructure1 ) },
-			{ "Spotter",											INI::parseAsciiString,		NULL, offsetof( AISideInfo, m_spotter ) },
 			{ "Artillery",										INI::parseAsciiStringVector,	NULL, offsetof( AISideInfo, m_artillery ) },
 			{ "SkillSet1",										AI::parseSkillSet,				NULL, offsetof( AISideInfo, m_skillSet1 ) },
 			{ "SkillSet2",										AI::parseSkillSet,				NULL, offsetof( AISideInfo, m_skillSet2 ) },
@@ -429,6 +432,7 @@ void AI::reset( void )
 	m_loadedGroupMembers.clear();	// a load that threw after xferGroups left groups the loop above freed
 	theVariationParents.clear();
 	theArmourOfTemplate.clear();
+	AIPlayer::forgetMapGuns();
 	for( Int i = 0; i < AI_PREWARMED_SLOTS; ++i )
 		thePrewarmedTemplates[ i ] = NULL;
 
@@ -566,9 +570,65 @@ void AI::parseAiDataDefinition( INI* ini )
 
 	}  // end if
 
+	/* -modfactions: a mod's pass (INI::loadModPasses) takes only its sides' entries, filed under
+		 "M<n>~<side>" with its names already prefixed, so its factions build and train its own things.
+		 The tuning in the rest of the block stays the fork's, mods fit the fork. */
+	const Int mod = TheModNamespace.getActive();
+	if (mod >= 0)
+	{
+		TAiData *modData = NEW TAiData;
+		// the mod's AIData.ini goes over its Default\AIData.ini: what the first filed seeds this parse, so a
+		// SideInfo field the second leaves out keeps the first's value, as retail's two files merge
+		const AsciiString prefix = modSideKey( AsciiString::TheEmptyString, mod );
+		for (AISideInfo **link = &TheAI->m_aiData->m_sideInfo; *link != NULL; )
+		{
+			AISideInfo *info = *link;
+			if (!info->m_side.startsWith( prefix ))
+			{
+				link = &info->m_next;
+				continue;
+			}
+			*link = info->m_next;
+			const AsciiString side( info->m_side.str() + prefix.getLength() );
+			info->m_side = side;
+			modData->addSideInfo( info );
+		}
+		ini->initFromINI( modData, TheAIFieldParseTable );
+		Int sides = 0;
+		while (modData->m_sideInfo != NULL)
+		{
+			AISideInfo *info = modData->m_sideInfo;
+			modData->m_sideInfo = info->m_next;
+			info->m_side = modSideKey( info->m_side, mod );
+			TheAI->m_aiData->addSideInfo( info );
+			++sides;
+		}
+		Int buildLists = 0;
+		while (modData->m_sideBuildLists != NULL)
+		{
+			AISideBuildList *build = modData->m_sideBuildLists;
+			modData->m_sideBuildLists = build->m_next;
+			build->m_side = modSideKey( build->m_side, mod );
+			TheAI->m_aiData->addFactionBuildList( build );
+			++buildLists;
+		}
+		delete modData;
+		DEBUG_LOG(( "MODNS M%d~ AIData from %s: %d sides, %d skirmish build lists\n", mod + 1, ini->getFilename().str(), sides, buildLists ));
+		return;
+	}
+
 	// parse the ini weapon definition
 	ini->initFromINI( TheAI->m_aiData, TheAIFieldParseTable );
 
+}
+
+AsciiString AI::modSideKey( const AsciiString &side, Int modIndex )
+{
+	if (modIndex < 0)
+		return side;
+	AsciiString key;
+	key.format( "M%d~%s", modIndex + 1, side.str() );
+	return key;
 }
 
 
@@ -827,7 +887,7 @@ static void priorityFunc(Object *obj, void *userData)
  * (aiFramesToKill, the AI's matchup arithmetic), plus the frames to drive into reach. So a
  * wounded enemy goes before a fresh one of its kind.
  *
- * Worth is 'ThreatValue' where the data sets it and build cost where it does not; the shipped INI
+ * Worth is 'ThreatValue' where a mod sets it and build cost where it does not; the shipped INI
  * sets it nowhere.
  *
  * The tiers keep two old rules above the armour. Anything that can shoot back outranks anything
@@ -925,7 +985,7 @@ static std::map<const ThingTemplate*, const ThingTemplate*>::iterator AI_variati
 	return known;
 }
 
-/** What a target is worth: ThreatValue where the data sets it, else what its player pays for it. */
+/** What a target is worth: ThreatValue where a mod sets it, else what its player pays for it. */
 static Int AI_targetValue( const Object *victim )
 {
 	const ThingTemplate *tmpl = victim->getTemplate();
@@ -983,14 +1043,14 @@ static const AIArmourRow &AI_armourOf( const ThingTemplate *tmpl )
 	return known->second;
 }
 
-/** On the logic thread before the idle checks searched ahead fork (AIUpdate.cpp): fill the two tables
-	* and the name keys a job may only read, for o, so whether a job gives up never depends on what this
-	* process asked before, a client tooltip or an earlier match among it. */
+/** As o joins the logic: fill the two tables and the name keys a mood search run ahead in a job
+	* (AIUpdate.cpp) may only read, so whether a job gives up never depends on what this process asked
+	* before, a client tooltip or an earlier match among it. */
 void AI_prewarmTargetTables( const Object *o )
 {
 	/* Everything AI_targetValue may fill for any player's Object of this template is filled here, so
-		 the fill hangs on the template alone, and a template met once since AI::reset is skipped: the walk
-		 asks this of every Object every frame, and two map lookups and a cost apiece were most of it.
+		 the fill hangs on the template alone, and a template met once since AI::reset is skipped: every
+		 shot of a battle is an Object too.
 		 Asking per Object filled the variation parent only where that Object's player prices it at
 		 nothing. Where a template lands in this table only decides what gets asked again. */
 	const ThingTemplate *tmpl = o->getTemplate();
@@ -1206,46 +1266,6 @@ static Bool AI_filtersAllow( PartitionFilter **filters, Object *candidate )
 			return false;
 	}
 	return true;
-}
-
-//-----------------------------------------------------------------------------
-/** Turkiye's long guns (AcquiresBeyondVision: the Firtina, the Sakarya, the Alpagu) take what a
-	* Bayraktar or a spotter paints with his laser (RadarCoverageBehavior PaintsTargetOnly) before
-	* anything they would pick for themselves, so a mark gathers the guns' fire: the nearest painted
-	* enemy within range of center (of me when NULL) that both filter lists pass, the lower ObjectID on
-	* a tie.  NULL with none, for any other shooter, and inside a logic job, which it gives up: the list
-	* it reads is built on the heap, which a job may not touch.  A priority set's 0 is never attacked. */
-Object *aiPickPaintedTarget( const Object *me, const Coord3D *center, Real range, PartitionFilter **filters,
-														 PartitionFilter **moreFilters, const AttackPriorityInfo *info )
-{
-	if( !me->getTemplate()->acquiresBeyondVision() )
-		return NULL;
-	if( t_scanJob )
-	{
-		t_scanJob->aborted = TRUE;
-		return NULL;
-	}
-
-	std::vector<Object *> painted;
-	RadarCoverageBehavior::paintedTargets( me->getControllingPlayer(), painted );
-
-	Object *best = NULL;
-	Real bestDistSqr = range * range;
-	for( std::vector<Object *>::const_iterator it = painted.begin(); it != painted.end(); ++it )
-	{
-		// ObjectID ascending, so a strict test keeps the lower id of two at the same distance
-		const Real distSqr = center ? ThePartitionManager->getDistanceSquared( *it, center, FROM_CENTER_2D )
-															  : ThePartitionManager->getDistanceSquared( me, *it, FROM_BOUNDINGSPHERE_2D );
-		if( best ? distSqr >= bestDistSqr : distSqr > bestDistSqr )
-			continue;
-		if( info && info->getPriority( (*it)->getTemplate() ) == 0 )
-			continue;
-		if( !AI_filtersAllow( filters, *it ) || ( moreFilters && !AI_filtersAllow( moreFilters, *it ) ) )
-			continue;
-		best = *it;
-		bestDistSqr = distSqr;
-	}
-	return best;
 }
 
 //-----------------------------------------------------------------------------
@@ -1504,9 +1524,8 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 	// (optional) only stuff that is significant
 	PartitionFilterInsignificantBuildings filterInsignificant(true, false);
 	
-	// (optional) only stuff clear of fog, or for a beyond-vision shooter, tracked by its player's radar
-	PartitionFilterFreeOfFog filterFogged(me->getControllingPlayer()->getPlayerIndex(),
-		me->getTemplate()->acquiresBeyondVision() ? me->getControllingPlayer() : NULL);
+	// (optional) only stuff clear of fog
+	PartitionFilterFreeOfFog filterFogged(me->getControllingPlayer()->getPlayerIndex());
 	if (job)
 		filterFogged.peekInto(job->peeks);		// the logic thread asks again later, in this order
 
@@ -1547,7 +1566,7 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 
 	/* The late filters answer one yes or no together, so they can run cheapest first, with the line of
 		 sight, two line walks across terrain and pathfind cells, last. A ground unit's search runs out to
-		 twice its reach for the high ground (getNextMoodTarget), and the elevated reach filter throws most
+		 half again its reach for the high ground (getNextMoodTarget), and the elevated reach filter throws most
 		 of that ring away for the price of a distance; it used to do so after the walks.
 		 Two of them can leave state behind. The fog filter's shroud query records what each player has
 		 seen (PartitionData::getShroudedStatus), so with UNFOGGED it is asked of exactly the objects it
@@ -1631,15 +1650,6 @@ Object *AI::findClosestEnemy( const Object *me, Real range, UnsignedInt qualifie
 		// list; the plain nearest search walks rings out from the unit (PartitionManager::getAnyObject)
 		const Bool gathers = scripted || (qualifiers & PREFER_BEST_TARGET) != 0;
 		return ThePartitionManager->getAnyObject(me, range, FROM_BOUNDINGSPHERE_2D, anyFilters, enemyPlayers, gathers);
-	}
-
-	// a long gun takes a laser's mark first (aiPickPaintedTarget); a logic job leaves it to the logic thread
-	{
-		Object *painted = aiPickPaintedTarget(me, NULL, range, filters, NULL, scripted ? info : NULL);
-		if (job && job->aborted)
-			return NULL;
-		if (painted)
-			return painted;
 	}
 
 	if (!scripted)
@@ -2042,16 +2052,11 @@ Real AI::getAdjustedVisionRangeForObject(const Object *object, Int factorsToCons
 	* and its spot (and the dock it was for) left alone for retry seconds.  stage sends an idle dozer
 	* ahead to the site the base builder is waiting on money for.  Easy gives up latest and does not stage.
 	*
-	* spot, 2026-10-22: Turkiye's Firtina and Sakarya see 100 and shoot 500 to 600, so they hit what
-	* somebody else shows them.  America's scripts, which Turkiye runs, put a Tomahawk or a Paladin in a
-	* team with no Pathfinder, and the guns walked out blind.  An attack team with no spotter now trains
-	* this many of the side's (AISideInfo Spotter) the moment such a gun comes out for it, and waits for
-	* them (AIPlayer::sendForSpotters): one for Easy and Medium, two for Hard, so that losing one does
-	* not blind the gun.  Those scripts name a Tomahawk in no Easy team at all, in Medium's from the
+	* arty, 2026-10-22: the skirmish scripts name a Tomahawk in no Easy team at all, in Medium's from the
 	* third wave, about seventeen minutes in, and in Hard's from about seven, so arty, the share of the
 	* attack teams with no gun that are given one of the side's own (AISideInfo Artillery), is all of
-	* Easy's few, half of Medium's and a quarter of Hard's.  A side that names no Artillery or Spotter
-	* draws nothing and plays as before.
+	* Easy's few, half of Medium's and a quarter of Hard's.  A side that names no Artillery draws nothing
+	* and plays as before.
 	*
 	* inflS to fireMem, 2026-10-30.  The owner: "bu ai lar artik su influence map i falan biraz ciddiye
 	* alsinlar, hedef aliniyorlar hala devam ediyorlar ayni yerde."  Units shelled from past their sight
@@ -2096,7 +2101,7 @@ Real AI::getAdjustedVisionRangeForObject(const Object *object, Int factorsToCons
 	* (AIPlayer::doAbilities).  1 is the Missile Defender's and the Sungur's laser lock, a manual shot such as
 	* Jarmen Kell's, an area weapon such as the Comanche's rocket pods fired only where the unit's own target
 	* stands, and the weapon toggles; 2 adds the area weapons anywhere in reach, the walk-up specials (charges,
-	* TNT, hacks, the Maroon Beret's Designate) and the suicides.  A seat at 0 also leaves out of its matchups
+	* TNT, hacks) and the suicides.  A seat at 0 also leaves out of its matchups
 	* every weapon only a button fires, so the build choice moves with it.
 	*
 	* frgn, 2026-11-17.  The owner: Hard takes over an enemy side's tech tree when it can (AIPlayer::
@@ -2108,12 +2113,12 @@ Real AI::getAdjustedVisionRangeForObject(const Object *object, Int factorsToCons
 	* Lotus and the capturing infantry weigh an enemy Command Center double, and the capturer takes an enemy
 	* building no gun guards when it scores over the next derrick, worth against the walk.  Easy none.
 	*
-	*                      scoutS maxSc decis  cntr  mass   ttk  indiv team infl focus save harv expand guard hoard econ micro  gate  answer massU  bankS  floor payoff upgr    nonc  share backlog push   minPow  siege  beam  strikeE strikeT swDef                     stall  lost retry  stage  spot arty    inflS fireLook word   odds   fireMem  watch watchOdds dodge  2ndS  2nd  reach    inc% bonus pace abil frgn */
+	*                      scoutS maxSc decis  cntr  mass   ttk  indiv team infl focus save harv expand guard hoard econ micro  gate  answer massU  bankS  floor payoff upgr    nonc  share backlog push   minPow  siege  beam  strikeE strikeT swDef                     stall  lost retry  stage  arty    inflS fireLook word   odds   fireMem  watch watchOdds dodge  2ndS  2nd  reach    inc% bonus pace abil frgn */
 static const AIDifficultyProfile s_defaultSkillLadder[ AISKILL_COUNT ] =
 {
-	/* Easy      */ { 75.0f, 1,  7.0f,  0.00f, FALSE, 0.00f, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE,  FALSE, FALSE,     0, FALSE, FALSE, FALSE, FALSE, FALSE, 120.0f, 6000, 4.0f, 720.0f, 0.05f, 0.05f,  90.0f, 360.0f, 1500.0f,  80.0f, 0.00f, 0.0f, 2.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 300.0f, 3, 300.0f, FALSE, 1, 1.00f, 4.0f, 3.00f,   0.0f, 0.60f, 10.0f, 16.0f, 1.0f, 3.25f, 1200.0f, 1, 2000.0f, 100,  25, 1.5f, 0, 0 },
-	/* Medium    */ { 45.0f, 1,  3.0f,  0.50f, FALSE, 0.35f, TRUE,  FALSE, FALSE, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  6000, FALSE, FALSE, FALSE, FALSE, FALSE,  60.0f, 5000, 2.5f, 420.0f, 0.05f, 0.25f,  75.0f, 300.0f, 2000.0f, 120.0f, 1.00f, 2.0f, 1.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 240.0f, 2, 240.0f, TRUE,  1, 0.50f, 2.0f, 1.00f, 150.0f, 0.80f, 20.0f,  6.0f, 1.5f, 1.50f,  720.0f, 2, 2500.0f, 125,  63, 1.2f, 1, 1 },
-	/* Hard      */ { 25.0f, 2,  1.5f,  1.00f, TRUE,  0.50f, TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,  TRUE,   4000, TRUE,  TRUE,  TRUE,  TRUE,  FALSE,  30.0f, 4000, 1.5f, 180.0f, 0.05f, 1.00f,  45.0f, 240.0f, 4500.0f, 160.0f, 0.25f, 3.0f, 0.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 180.0f, 2, 180.0f, TRUE,  2, 0.25f, 1.0f, 0.33f, 300.0f, 1.00f, 40.0f,  2.0f, 2.0f, 0.33f,  420.0f, 3, 4000.0f, 150, 100, 1.0f, 2, 2 }
+	/* Easy      */ { 75.0f, 1, 12.0f,  0.00f, FALSE, 0.00f, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE,  FALSE, FALSE,     0, FALSE, FALSE, FALSE, FALSE, FALSE, 160.0f, 8000, 4.0f, 720.0f, 0.05f, 0.05f, 180.0f, 420.0f, 1500.0f,  80.0f, 0.00f, 0.0f, 2.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 300.0f, 3, 300.0f, FALSE, 1.00f, 4.0f, 3.00f,   0.0f, 0.60f, 10.0f, 16.0f, 1.0f, 3.25f, 1200.0f, 0, 2000.0f, 100,  25, 2.4f, 0, 0 },
+	/* Medium    */ { 45.0f, 1,  6.0f,  0.25f, FALSE, 0.35f, FALSE, FALSE, FALSE, FALSE, FALSE, TRUE,  FALSE, FALSE, 12000, FALSE, FALSE, FALSE, FALSE, FALSE, 100.0f, 6000, 2.5f, 420.0f, 0.05f, 0.15f, 120.0f, 330.0f, 2000.0f, 120.0f, 1.00f, 2.0f, 1.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 240.0f, 2, 240.0f, FALSE, 0.50f, 2.0f, 1.00f, 150.0f, 0.80f, 20.0f,  6.0f, 1.5f, 1.50f,  900.0f, 1, 2500.0f, 125,  63, 1.4f, 0, 0 },
+	/* Hard      */ { 25.0f, 2,  2.5f,  0.65f, TRUE,  0.50f, FALSE, TRUE,  TRUE,  FALSE, TRUE,  TRUE,  TRUE,  TRUE,  5000, TRUE,  FALSE, TRUE,  FALSE, FALSE,  25.0f, 3500, 1.5f, 180.0f, 0.05f, 1.00f,  45.0f, 210.0f, 4500.0f, 160.0f, 0.25f, 3.0f, 0.0f, AI_HARD_DEFENSES_PER_SUPERWEAPON, 180.0f, 2, 180.0f, TRUE,  0.25f, 1.0f, 0.33f, 300.0f, 1.00f, 40.0f,  2.0f, 2.0f, 0.33f,  360.0f, 3, 4000.0f, 150, 100, 1.0f, 1, 2 }
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -2679,6 +2684,25 @@ AIGroundFlood::AIGroundFlood( Int width, Int height, WalkableFunc walkable, void
 }
 
 //-------------------------------------------------------------------------------------------------
+void AIGroundFlood::reset( WalkableFunc walkable, void *userData )
+{
+	for( size_t i = 0; i < m_touched.size(); ++i )
+	{
+		m_dist[ m_touched[ i ] ] = AI_GROUND_UNREACHED;
+		m_walk[ m_touched[ i ] ] = 0;
+	}
+	m_touched.clear();
+	for( Int b = 0; b < 4; ++b )
+		m_bucket[ b ].clear();
+	m_walkable = walkable;
+	m_userData = userData;
+	m_at = 0;
+	m_cursor = 0;
+	m_pending = 0;
+	m_max = AI_GROUND_UNREACHED - 1;
+}
+
+//-------------------------------------------------------------------------------------------------
 void AIGroundFlood::addSource( Int x, Int y )
 {
 	if( x < 0 || y < 0 || x >= m_width || y >= m_height )
@@ -2686,6 +2710,8 @@ void AIGroundFlood::addSource( Int x, Int y )
 	const Int index = y * m_width + x;
 	if( m_dist[ index ] == 0 )
 		return;
+	if( m_dist[ index ] == AI_GROUND_UNREACHED )
+		m_touched.push_back( index );
 	m_dist[ index ] = 0;
 	m_bucket[ 0 ].push_back( index );
 	++m_pending;
@@ -2695,7 +2721,10 @@ void AIGroundFlood::addSource( Int x, Int y )
 Bool AIGroundFlood::walkable( Int x, Int y, Int index )
 {
 	if( m_walk[ index ] == 0 )
+	{
 		m_walk[ index ] = m_walkable( x, y, m_userData ) ? 1 : 2;
+		m_touched.push_back( index );
+	}
 	return m_walk[ index ] == 1;
 }
 
@@ -2743,6 +2772,49 @@ Bool AIGroundFlood::next( Int *x, Int *y, Int *distance )
 		return TRUE;
 	}
 	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The first coordinate from low on that lies a whole number of strides from origin. */
+static Int firstOnStride( Int low, Int origin, Int stride )
+{
+	return low + ( ( origin - low ) % stride + stride ) % stride;
+}
+
+void aiCellsByGround( const std::vector<UnsignedShort> &field, Int width, const ICoord2D &origin, Int stride,
+											const IRegion2D &window, Int minDistance, Int maxDistance, std::vector<Int> *cells )
+{
+	cells->clear();
+	const Int firstX = firstOnStride( window.lo.x, origin.x, stride );
+	const Int firstY = firstOnStride( window.lo.y, origin.y, stride );
+	std::vector<Int> found;
+	Int nearest = AI_GROUND_UNREACHED;
+	Int furthest = 0;
+	for( Int y = firstY; y <= window.hi.y; y += stride )
+	{
+		for( Int x = firstX; x <= window.hi.x; x += stride )
+		{
+			const Int index = y * width + x;
+			const Int distance = field[ index ];
+			if( distance == AI_GROUND_UNREACHED || distance < minDistance || distance > maxDistance )
+				continue;
+			found.push_back( index );
+			nearest = min( nearest, distance );
+			furthest = max( furthest, distance );
+		}
+	}
+	if( found.empty() )
+		return;
+
+	// a counting sort: start[ d ] is where the cells d past the nearest begin
+	std::vector<Int> start( furthest - nearest + 2, 0 );
+	for( size_t i = 0; i < found.size(); ++i )
+		++start[ field[ found[ i ] ] - nearest + 1 ];
+	for( size_t d = 1; d < start.size(); ++d )
+		start[ d ] += start[ d - 1 ];
+	cells->resize( found.size() );
+	for( size_t i = 0; i < found.size(); ++i )
+		(*cells)[ start[ field[ found[ i ] ] - nearest ]++ ] = found[ i ];
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2866,7 +2938,7 @@ AIPersonality aiPersonalityOffered( AIPersonality persona )
 AIPersonality aiRandomPersona( Int general, Int roll )
 {
 	// percent Rusher, Economist, Turtle, Infantry, Sneaky; each row sums to 100.  The first three keep the
-	// old three-plan lean (Demolitions rushes most, Nuke, Superweapon and Turkiye dig in); Infantry and
+	// old three-plan lean (Demolitions rushes most, Nuke and Superweapon dig in); Infantry and
 	// Sneaky go where the army has them: the Infantry General and the GLA's rebels, stealth for the Stealth
 	// General and the USA's Pathfinders and Burton, little of either for the Tank General.  Before this a
 	// Random seat drew only the first three; before that any of thirteen alike
@@ -2885,7 +2957,6 @@ AIPersonality aiRandomPersona( Int general, Int roll )
 		{ 25, 20, 20, 25, 10 },		// Toxin
 		{ 40, 15, 10, 20, 15 },		// Demolition
 		{ 20, 20, 10, 20, 30 },		// Stealth
-		{ 15, 25, 40, 10, 10 },		// Turkiye
 	};
 	static const AIPersonality PICK[ 5 ] = { AIPERSONA_RUSHER, AIPERSONA_ECONOMIST, AIPERSONA_TURTLE, AIPERSONA_INFANTRY, AIPERSONA_SNEAKY };
 	const Int *lean = LEAN[ ( general >= 0 && general < AIGENERAL_COUNT ) ? general : AIGENERAL_NONE ];
@@ -3280,6 +3351,47 @@ Bool aiReleaseWaveAt( AIPressure level, Real heldPower, Real wavePower, Unsigned
 }
 
 //-------------------------------------------------------------------------------------------------
+Real aiRouteLeft( const std::vector<Coord3D> &route, const Coord3D *from )
+{
+	if( route.empty() )
+		return 0.0f;
+	if( route.size() == 1 )
+		return sqrtf( sqr( from->x - route[ 0 ].x ) + sqr( from->y - route[ 0 ].y ) );
+	Real road = 0.0f;
+	for( size_t i = 0; i + 1 < route.size(); ++i )
+		road += sqrtf( sqr( route[ i + 1 ].x - route[ i ].x ) + sqr( route[ i + 1 ].y - route[ i ].y ) );
+	// the stretch nearest the point, the first on a tie: from the point onto it, down the rest of it and on
+	Real behind = 0.0f;
+	Real nearest = 0.0f;
+	Real left = 0.0f;
+	for( size_t i = 0; i + 1 < route.size(); ++i )
+	{
+		const Real dx = route[ i + 1 ].x - route[ i ].x;
+		const Real dy = route[ i + 1 ].y - route[ i ].y;
+		const Real stretch2 = sqr( dx ) + sqr( dy );
+		const Real stretch = sqrtf( stretch2 );
+		Real along = stretch2 > 0.0f ? ( ( from->x - route[ i ].x ) * dx + ( from->y - route[ i ].y ) * dy ) / stretch2 : 0.0f;
+		along = along < 0.0f ? 0.0f : ( along > 1.0f ? 1.0f : along );
+		const Real off = sqrtf( sqr( from->x - route[ i ].x - along * dx ) + sqr( from->y - route[ i ].y - along * dy ) );
+		if( i == 0 || off < nearest )
+		{
+			nearest = off;
+			left = off + ( 1.0f - along ) * stretch + ( road - behind - stretch );
+		}
+		behind += stretch;
+	}
+	return left;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool aiAirWaitOver( Real walkersLeft, Real walkSpeed, Real airLeft, Real airSpeed )
+{
+	if( walkSpeed <= 0.0f || airSpeed <= 0.0f )
+		return TRUE;
+	return walkersLeft * airSpeed <= airLeft * walkSpeed;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** How well a team answers what the enemy is fielding.
 	*
 	* m_answer carries the matchups: how the team's own units fare, weapon against armour, against
@@ -3303,11 +3415,22 @@ Real aiCounterScore( const AIEnemyComposition &enemy, const AITeamCapability &te
 	* shot pays the wait before it - the reload when the shot before it emptied the clip.  Paying a
 	* delay for the first shot is what keeps two one-shot kills from both reading as instant. */
 //-------------------------------------------------------------------------------------------------
+Bool aiUnattackable( const Object *obj )
+{
+	return obj->isKindOf( KINDOF_UNATTACKABLE ) || obj->testStatus( OBJECT_STATUS_UNATTACKABLE );
+}
+
 Real aiFramesToKill( Real targetHealth, const AIShotPattern &shots )
 {
 	const Real OVERKILL_TOLERANCE = 0.0001f;		// 480 health at 60 a shot is eight shots, not nine
 
 	if( shots.m_damagePerShot <= 0.0f || targetHealth <= 0.0f )
+		return AI_CANNOT_KILL;
+	// Past a billion shots the count below wraps negative and reads as one shot: the Troop Crawler's 0.00001
+	// placeholder "killed" a 200,000 health scripted Humvee in 20 frames, and that one figure put the scale of
+	// every threat on a China against America map at a quarter of its worth (class rate K 35.6, 153.4 without)
+	const Real MOST_SHOTS = 1.0e9f;
+	if( targetHealth > MOST_SHOTS * shots.m_damagePerShot )
 		return AI_CANNOT_KILL;
 
 	Int shotsNeeded = (Int)ceilf( targetHealth / shots.m_damagePerShot - OVERKILL_TOLERANCE );
@@ -3367,6 +3490,93 @@ Real aiMatchupScore( Real myFramesToKill, Real theirFramesToKill, Real myCost, R
 	if( score < 0.0f ) score = 0.0f;
 	if( score > 1.0f ) score = 1.0f;
 	return score;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A unit that outranges a walking one by this much, and is at least as fast, steps back from it
+	* instead of waiting for it (AIPlayer::tacticsFor's KITE_MOBILE_RANGE_RATIO), and a human does the same. */
+static const Real AI_KITE_RANGE_RATIO = 1.5f;
+/** ... and the kited unit then fires this share of the shots it would have.  Read off twelve Tank
+	* General matches at Elo 3400 on Tournament Desert (2026-12-20): Dragons, 75 against the Scorpion's
+	* 150 and slower, killed 1,650 of Scorpions a match and lost 9,858 to them, a trade score of 0.18
+	* where damage alone said 0.57.  A quarter brings the paper Dragon to 0.32. */
+static const Real AI_KITED_FIRE_SHARE = 0.25f;
+
+/** The most of a kill the walk in can stand for.  A fight is a crowd, not a duel, and the first of B to
+	* arrive draws the fire the rest walk in behind; a Rocket Buggy's rockets would otherwise read as killing
+	* every Rebel before he fires, a score of 1 against a whole kind. */
+static const Real AI_WALK_SAVES_MOST = 0.75f;
+
+/** A outranges B: B walks the gap under A's fire, so A's kill is that many frames on before B's gun starts,
+	* once per fight and not once per kill (a Dragon that has closed on Stinger soldiers burns one after another).
+	* B kited by A fires a share of its shots. */
+static void outrangedFrames( const AICloseIn &a, const AICloseIn &b, Real *framesA, Real *framesB )
+{
+	if( *framesA < 0.0f || *framesB < 0.0f || b.m_reach <= 0.0f || a.m_reach <= b.m_reach || b.m_speed <= 0.0f )
+		return;
+	const Real walk = (a.m_reach - b.m_reach) / b.m_speed;
+	*framesA -= min( walk, AI_WALK_SAVES_MOST * *framesA );
+	// a tank does not back away from a rifleman it can drive over
+	if( a.m_aimsStanding && !a.m_crushes && a.m_speed >= b.m_speed && a.m_reach >= AI_KITE_RANGE_RATIO * b.m_reach )
+		*framesB /= AI_KITED_FIRE_SHARE;
+}
+
+/** A crusher with a gun on the target drives at it from its own reach and kills it no later than that. */
+static void crushFrames( const AICloseIn &a, Real *framesA )
+{
+	if( !a.m_crushes || *framesA < 0.0f || a.m_speed <= 0.0f )
+		return;
+	const Real crush = a.m_reach / a.m_speed;
+	if( *framesA > crush )
+		*framesA = crush;
+}
+
+void aiCloseInFrames( const AICloseIn &mine, const AICloseIn &theirs, Real *myFrames, Real *theirFrames )
+{
+	outrangedFrames( mine, theirs, myFrames, theirFrames );
+	outrangedFrames( theirs, mine, theirFrames, myFrames );
+	crushFrames( mine, myFrames );
+	crushFrames( theirs, theirFrames );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A value ratio is a matchup's advantage with the frames read as money: what died to the type in
+	* place of my frames to kill, what it killed in place of theirs. */
+//-------------------------------------------------------------------------------------------------
+Real aiTradeScore( Real killed, Real lost )
+{
+	if( lost <= 0.0f )
+		return killed > 0.0f ? 1.0f : 0.5f;
+	return aiMatchupScore( lost, killed, 0.0f, 0.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The sample, value killed plus value lost, at which a ledger row first counts and at which it counts
+	* fully.  Read off the 252 matches of the 2026-12-20 China batches, replayed kill by kill: a type's
+	* score at 2000 sat on the same side of even as its score at the match's end 77% of the time, 0.156
+	* from it on average, and a type reached 2000 at a median 5.2 game minutes; at 6000, 82% and 0.091,
+	* at 6.6 minutes.  A type against one kind reached 2000 at 7.4 minutes, 91% on the same side. */
+//-------------------------------------------------------------------------------------------------
+static const Real AI_TRADE_SAMPLE_MIN = 2000.0f;
+static const Real AI_TRADE_SAMPLE_FULL = 6000.0f;
+
+Bool aiTradeSampled( Real killed, Real lost )
+{
+	return killed + lost >= AI_TRADE_SAMPLE_MIN;
+}
+
+Real aiTradedScore( Real paper, Real weight, Real typeKilled, Real typeLost, Real pairKilled, Real pairLost )
+{
+	if( paper <= 0.0f || weight <= 0.0f || !aiTradeSampled( typeKilled, typeLost ) )
+		return paper;
+	Real seen = aiTradeScore( typeKilled, typeLost );
+	if( aiTradeSampled( pairKilled, pairLost ) )
+		seen = 0.5f * ( seen + aiTradeScore( pairKilled, pairLost ) );
+	Real ramp = ( typeKilled + typeLost - AI_TRADE_SAMPLE_MIN ) / ( AI_TRADE_SAMPLE_FULL - AI_TRADE_SAMPLE_MIN );
+	if( ramp > 1.0f )
+		ramp = 1.0f;
+	const Real share = weight * 0.5f * ( 1.0f + ramp );
+	return paper + share * ( seen - paper );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3587,7 +3797,6 @@ static const FieldParse s_skillLevelFields[] =
 		{ "SiteBuildersLost",					INI::parseInt,  &KNOB_OPEN, offsetof( AIDifficultyProfile, m_siteBuildersLost ) },
 		{ "SiteRetrySeconds",					INI::parseReal, &KNOB_OPEN, offsetof( AIDifficultyProfile, m_siteRetrySeconds ) },
 		{ "StageDozers",							INI::parseBool, NULL, offsetof( AIDifficultyProfile, m_stageDozers ) },
-		{ "ArtillerySpotters",				INI::parseInt,  &KNOB_OPEN, offsetof( AIDifficultyProfile, m_artillerySpotters ) },
 		{ "ArtilleryShare",						INI::parseReal, &KNOB_SHARE, offsetof( AIDifficultyProfile, m_artilleryShare ) },
 		{ "InfluenceSeconds",					INI::parseReal, &KNOB_OPEN, offsetof( AIDifficultyProfile, m_influenceSeconds ) },
 		{ "FireLookSeconds",					INI::parseReal, &KNOB_OPEN, offsetof( AIDifficultyProfile, m_fireLookSeconds ) },

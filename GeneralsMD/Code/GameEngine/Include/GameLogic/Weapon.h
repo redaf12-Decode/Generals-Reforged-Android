@@ -207,9 +207,6 @@ enum WeaponBonusConditionType : Int
 	WEAPONBONUSCONDITION_FRENZY_ONE,
 	WEAPONBONUSCONDITION_FRENZY_TWO,
 	WEAPONBONUSCONDITION_FRENZY_THREE,
-	WEAPONBONUSCONDITION_MARK_AND_RAIN,		///< Turkiye's guns, a few seconds after a kill an eye saw (MarkAndRainBehavior)
-	WEAPONBONUSCONDITION_FORWARD_POST,		///< Turkiye's guns, standing by a Siper (PropagandaTowerBehavior BonusCondition)
-	WEAPONBONUSCONDITION_DUG_IN,					///< Turkiye's infantry, standing still long enough to dig in (EntrenchUpdate)
 
 	WEAPONBONUSCONDITION_COUNT	// at most 32: WeaponBonusConditionFlags is an UnsignedInt
 };
@@ -248,9 +245,6 @@ static const char *TheWeaponBonusNames[] =
 	"FRENZY_ONE",
 	"FRENZY_TWO",
 	"FRENZY_THREE",
-	"MARK_AND_RAIN",
-	"FORWARD_POST",
-	"DUG_IN",
 
 	NULL
 };
@@ -417,20 +411,19 @@ public:
 	inline Real getShockWaveTaperOff() const { return m_shockWaveTaperOff; }
 
 	inline Real getRequestAssistRange() const {return m_requestAssistRange;}
-	inline Bool seeksMostValuable() const { return m_seeksMostValuable; }
 	inline AsciiString getName() const { return m_name; }
 	inline AsciiString getProjectileStreamName() const { return m_projectileStreamName; }
 	inline AsciiString getLaserName() const { return m_laserName; }
 	inline const AsciiString& getLaserBoneName() const { return m_laserBoneName; }
 	inline NameKeyType getNameKey() const { return m_nameKey; }
 	inline Real getWeaponSpeed() const { return m_weaponSpeed; }
-	inline Real getMinWeaponSpeed() const { return m_minWeaponSpeed; }
-	inline Bool isScaleWeaponSpeed() const { return m_isScaleWeaponSpeed; }
-	inline UnsignedInt getBallisticFlightFrames() const { return m_ballisticFlightFrames; }
+	inline Bool isBallistic() const { return m_ballisticRange > 0.0f && m_weaponSpeed > 0.0f; }	///< no gravity without a muzzle speed
 	/// a lobbed shell flies over a building or a hill in its way, so its gun needs no clear line to the target
-	inline Bool firesOverObstacles() const { return m_ballisticFlightFrames > 0; }
-	inline Real getBallisticPeakHeight() const { return m_ballisticPeakHeight; }
-	Real getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to) const;
+	inline Bool firesOverObstacles() const { return isBallistic(); }
+	/// pull per frame squared that lands a shot leaving at WeaponSpeed 45 degrees up BallisticRange away
+	inline Real getBallisticGravity() const { Real speed = m_weaponSpeed; return speed * speed / m_ballisticRange; }
+	Real getBallisticPeakHeight(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const;	///< over the line, at mid flight
+	Real getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const;
 	Real getBallisticGroundPeakHeight(const Coord3D& from, const Coord3D& to) const;	///< the least peak that clears the ground between, zero when the line does
 	inline Real getWeaponRecoilAmount() const { return m_weaponRecoil; }
 	inline Real getMinTargetPitch() const { return m_minTargetPitch; }
@@ -525,19 +518,14 @@ private:
 	Real m_requestAssistRange;							///< My object will look this far around to get people to join in the attack.
 	Real m_aimDelta;												///< when aiming, consider yourself "aimed" if you are within +/- this much of an angle
 	Real m_scatterRadius;										///< Radius of area actual fire point will be in, default is zero for no deviation
-	Real m_radarBlindHitChance;							///< chance a shot keeps its target with no friendly radar over it (RadarCoverageBehavior); 1 for any other weapon
-	AsciiString m_radarBlindHitUpgrade;			///< the player upgrade that raises that chance
-	Real m_radarBlindHitUpgradeChance;			///< the chance with that upgrade
-	Bool m_seeksMostValuable;								///< fired at a unit, it goes for the most expensive enemy within its range instead
 	Real m_scatterTargetScalar;							///< Radius of area covered by the coordinates in the scatterTarget table
 	std::vector<Coord2D> m_scatterTargets;	///< instead of pure randomness, this is the list of places I will randomly choose from to attack
 	DamageType m_damageType;								///< damage type enum
 	DeathType m_deathType;									///< death type enum
 	VelocityPerFrame m_weaponSpeed;											///< speed of damage travel, in dist/frame
-	VelocityPerFrame m_minWeaponSpeed;									///< speed of damage travel, in dist/frame
-	Bool m_isScaleWeaponSpeed;							///< Scale from min to normal based on range (for lobbers)
-	DurationFrames m_ballisticFlightFrames;		///< nonzero: the shell flies a parabola and lands this many frames after launch, at any range
-	Real m_ballisticPeakHeight;							///< how far that parabola rises over the line from muzzle to target, at mid flight
+	VelocityPerFrame m_minWeaponSpeed;									///< parsed and ignored: a shot leaves at WeaponSpeed at any range
+	Bool m_isScaleWeaponSpeed;							///< parsed and ignored, as MinWeaponSpeed
+	Real m_ballisticRange;									///< nonzero: the shell flies a parabola under gravity, and a 45 degree shot lands this far away
 	Real m_weaponRecoil;										///< amt of recoil caused to firer, in rads
 	Real m_minTargetPitch;									///< min pitch from source->victim allowable in order to target
 	Real m_maxTargetPitch;									///< max pitch from source->victim allowable in order to target
@@ -899,8 +887,8 @@ public:
 	// frees a Weapon at the end of this logic frame, for one that may still be firing on the stack
 	void deleteWeaponLater( Weapon *weapon ) { m_weaponsToDelete.push_back( weapon ); }
 
-	void createAndFireTempWeapon(const WeaponTemplate* w, const Object *source, const Coord3D* pos, ObjectID* projectileID = NULL);
-	void createAndFireTempWeapon(const WeaponTemplate* w, const Object *source, Object *target, ObjectID* projectileID = NULL);
+	void createAndFireTempWeapon(const WeaponTemplate* w, const Object *source, const Coord3D* pos);
+	void createAndFireTempWeapon(const WeaponTemplate* w, const Object *source, Object *target);
 	
 	void handleProjectileDetonation( const WeaponTemplate* w, const Object *source, const Coord3D* pos, WeaponBonusConditionFlags extraBonusFlags, Bool inflictDamage = TRUE );
 	
@@ -957,19 +945,19 @@ private:
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern WeaponStore *TheWeaponStore;
 
-///< how much further a range reaches from heightAboveTarget above what it is aimed at; never less
+///< how much further a range reaches from heightAboveTarget above what it is aimed at, between
+///< -range/4 (below it) and +range/2
 extern Real Weapon_highGroundRangeBonus( Real range, Real heightAboveTarget );
 
 ///< Weapon_highGroundRangeBonus in a match; nothing in the battle behind the main menu
 extern Real Weapon_elevationRangeBonus( Real range, Real heightAboveTarget );
 
-///< range as source reaches something standing at targetZ; an aircraft gets no high ground
-extern Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ );
+///< range as source, standing where it is or at from, reaches something at targetZ; an aircraft
+///< gets no high ground
+extern Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ, const Coord3D *from = NULL );
 
-///< source's enemies on the ground within radius of center, the most expensive first and the lower
-///< ObjectID first among equals, at most maxCount of them; the order is the same on every machine
-extern void Weapon_findMostValuableEnemies( const Object *source, const Coord3D *center, Real radius,
-																					 Int maxCount, std::vector<Object*>& found );
+///< the same against target, whom no height helps or hinders while it flies
+extern Real Weapon_elevatedRange( const Object *source, Real range, const Object *target, const Coord3D *from = NULL );
 
 #endif // __WEAPON_H_
 

@@ -24,7 +24,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "GameClient/UIStyle.h"
-#include "GameClient/TouchUI.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/PlayerTemplate.h"
@@ -42,8 +41,6 @@
 #include <map>
 #include <string>
 #include "GameClient/GadgetPushButton.h"
-#include "GameClient/GadgetStaticText.h"
-#include "Common/QuickmatchPreferences.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindow.h"
@@ -54,6 +51,7 @@
 #include "GameNetwork/GameSpy/GSConfig.h"
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/Online/OnlineQueues.h"
+#include "Lib/ArabicText.h"
 #include "Lib/WideCharFns.h"
 
 namespace UIStyle
@@ -97,7 +95,7 @@ void shell( void )
 {
 	const Int width = TheDisplay->getWidth();
 	const Int height = TheDisplay->getHeight();
-	// both are retail art an incomplete install may lack
+	// both are retail art a mod's archives may leave out
 	const Image *still = TheMappedImageCollection->findImageByName( "MainMenuBackdrop" );
 	if( still )
 		TheDisplay->drawImage( still, 0, 0, width, height );
@@ -617,18 +615,32 @@ Bool hasText( const char *key )
 	return FALSE;
 }
 
-UnicodeString fitKey( const char *key, GameFont *font, Int widest )
+static UnicodeString shortFormOf( const char *key )
 {
 	// most keys have no short form, and a fetch of one would log it as missing text
 	AsciiString shortKey = key;
 	shortKey.concat( "_Short" );
-	const UnicodeString shortForm = hasText( shortKey.str() ) ? TheGameText->fetch( shortKey ) : UnicodeString::TheEmptyString;
-	return fitText( TheGameText->fetch( key ), font, widest, shortForm );
+	return hasText( shortKey.str() ) ? TheGameText->fetch( shortKey ) : UnicodeString::TheEmptyString;
+}
+
+UnicodeString fitKey( const char *key, GameFont *font, Int widest )
+{
+	return fitText( TheGameText->fetch( key ), font, widest, shortFormOf( key ) );
+}
+
+UnicodeString fitCapitals( const char *key, GameFont *font, Int widest )
+{
+	return fitText( capitals( TheGameText->fetch( key ) ), font, widest, capitals( shortFormOf( key ) ) );
 }
 
 UnicodeString fitName( const UnicodeString &name, GameFont *font, Int widest )
 {
-	return abbreviate( name, UnicodeString::TheEmptyString, widest, TheGlobalData->m_textLanguage, measureInFont, font, FALSE );
+	UnicodeString shown = name;
+	const Int tag = OnlineSplitNick( OnlineNickBytes( name ) ).tag.getLength();
+	if( tag > 0 && measureInFont( name, font ) > widest )		// a player's tag goes before any letter of his name
+		for( Int each = 0; each < tag; each++ )
+			shown.removeLastChar();
+	return abbreviate( shown, UnicodeString::TheEmptyString, widest, TheGlobalData->m_textLanguage, measureInFont, font, FALSE );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -814,7 +826,7 @@ const Image *factionPortrait( const PlayerTemplate *army )
 		return NULL;
 	const AsciiString side = army->getSide();
 	if( ( TheGlobalData == NULL || !TheGlobalData->m_disableAIContent )
-		&& ( side == "America" || side == "China" || side == "GLA" || side == "Turkiye" ) )
+		&& ( side == "America" || side == "China" || side == "GLA" ) )
 	{
 		AsciiString name;
 		name.format( "FactionPortrait%s", side.str() );
@@ -850,16 +862,16 @@ void coverImage( const Image *image, Int x, Int y, Int width, Int height, const 
 		TheDisplay->setClipRegion( &box );
 		TheDisplay->drawImage( image, left, top, left + drawnWidth, top + drawnHeight );
 	}
-	if( within )
-		TheDisplay->setClipRegion( const_cast<IRegion2D *>( within ) );
-	else
-		TheDisplay->enableClipping( FALSE );
+	// off again whatever was asked: a clip left on outlives the window that drew it, and cuts whatever is
+	// drawn outside every window after it
+	TheDisplay->enableClipping( FALSE );
 }
 
-/// the languages that write a decimal comma; every one the game has but English
+/// the languages that write a decimal comma; every one the game has but English and Arabic, whose
+/// strings keep the Latin digits and their point
 static Bool decimalComma( Int language )
 {
-	return language != TEXT_LANGUAGE_ENGLISH;
+	return language != TEXT_LANGUAGE_ENGLISH && language != TEXT_LANGUAGE_ARABIC;
 }
 
 UnicodeString ratingTextIn( Real rating, Bool sign, Int language )
@@ -910,7 +922,7 @@ UnicodeString percentTextIn( Int value, Int language )
 	UnicodeString text;
 	if( language == TEXT_LANGUAGE_TURKISH )
 		text.format( u"%%%d", value );
-	else if( language == TEXT_LANGUAGE_ENGLISH )
+	else if( language == TEXT_LANGUAGE_ENGLISH || language == TEXT_LANGUAGE_ARABIC )
 		text.format( u"%d%%", value );
 	else
 		text.format( u"%d %%", value );
@@ -947,15 +959,21 @@ void onlineColumns( IRegion2D &main, IRegion2D &side )
 	main.hi.y = side.hi.y = boardY( ONLINE_CONTENT_BOTTOM );
 }
 
+PingGrade pingGrade( Int ms )
+{
+	// 300 and 600 are GSConfig's defaults, for a client that has no config yet
+	const Int good = TheGameSpyConfig ? TheGameSpyConfig->getPingCutoffGood() : 300;
+	const Int bad = TheGameSpyConfig ? TheGameSpyConfig->getPingCutoffBad() : 600;
+	return ms < good ? PING_GOOD : ( ms < bad ? PING_MIDDLING : PING_BAD );
+}
+
 const Image *pingImage( Int ms )
 {
 	if( ms < 0 )
 		return NULL;
-	// LobbyPingImage's rule; its images are found only by the lobby's own init.  300 and 600 are
-	// GSConfig's defaults, for a client that has no config yet
-	const Int good = TheGameSpyConfig ? TheGameSpyConfig->getPingCutoffGood() : 300;
-	const Int bad = TheGameSpyConfig ? TheGameSpyConfig->getPingCutoffBad() : 600;
-	return TheMappedImageCollection->findImageByName( ms < good ? "Ping03" : ( ms < bad ? "Ping02" : "Ping01" ) );
+	// LobbyPingImage's rule; its images are found only by the lobby's own init
+	static const char *const LIGHTS[] = { "Ping03", "Ping02", "Ping01" };		// in PingGrade's order
+	return TheMappedImageCollection->findImageByName( LIGHTS[ pingGrade( ms ) ] );
 }
 
 static DisplayString *cachedText( GameFont *font, const UnicodeString &text );
@@ -1061,7 +1079,6 @@ static const Image *platformImage( char platform )
 		case 'w': return TheMappedImageCollection->findImageByName( "ReforgedPlatformWindows" );
 		case 'l': return TheMappedImageCollection->findImageByName( "ReforgedPlatformLinux" );
 		case 'm': return TheMappedImageCollection->findImageByName( "ReforgedPlatformMac" );
-		case 'a': return TheMappedImageCollection->findImageByName( "ReforgedPlatformAndroid" );
 	}
 	return NULL;
 }
@@ -1173,52 +1190,16 @@ UnicodeString onlineServerLine( void )
 	return place;
 }
 
-static const char *const TAB_WINDOW[ ONLINE_TAB_COUNT ] = { "TabHome", "TabQuickMatch", "TabCustom", "TabLadder", "TabSkins" };
-// Home is the hub at the stack's foot, reached by popping
-static const char *const TAB_SCREEN[ ONLINE_TAB_COUNT ] = { NULL, "Menus/WOLQuickMatchMenu.wnd", "Menus/WOLCustomLobby.wnd",
-	"Menus/WOLLadderScreen.wnd", "Menus/WOLLadderScreen.wnd" };
-
-/// the header's words, made by onlinePageInit and freed by onlinePageShutdown
-enum HeaderText
-{
-	HEADER_TITLE,
-	HEADER_SUBTITLE,
-	HEADER_MARK,				///< "Zero Hour"
-	HEADER_MARK_BLUE,		///< " Reforged"
-	HEADER_NICK,
-	HEADER_TIER,
-	HEADER_LADDER,
-	HEADER_LADDER_VALUE,
-	HEADER_AI,
-	HEADER_AI_VALUE,
-	HEADER_PING,				///< the server line's "38 ms", after its light
-	HEADER_WELL,				///< the "?" in an unranked player's portrait well
-	HEADER_PLACE,				///< the server line's "EU1 · Nuremberg"
-	HEADER_NOTICE_CHIP,
-	HEADER_NOTICE,
-	HEADER_TEXT_COUNT
-};
+static const char *const TAB_WINDOW[ ONLINE_TAB_COUNT ] = { "TabHome", "TabCustom", NULL, "TabLadder", NULL, "TabSkins", NULL, NULL, NULL, NULL, NULL, NULL };
+// either Home is at the stack's foot, reached by popping
+static const char *const TAB_SCREEN[ ONLINE_TAB_COUNT ] = { NULL, "Menus/WOLCustomLobby.wnd", "Menus/WOLMissionsScreen.wnd", "Menus/WOLLadderScreen.wnd",
+	"Menus/WOLProfileScreen.wnd", "Menus/WOLLadderScreen.wnd", "Menus/WOLProfileScreen.wnd",
+	NULL, "Menus/SkirmishGameOptionsMenu.wnd", "Menus/SoloMissions.wnd", "Menus/LanLobbyMenu.wnd", "Menus/SaveLoad.wnd" };
 
 static GameWindow *s_pageParent = NULL;
 static GameWindow *s_tabs[ ONLINE_TAB_COUNT ];
-static GameWindow *s_masterTitle = NULL;	///< the master's StaticTextTitle, hidden: its words are the title
 static OnlineTab s_openTab = ONLINE_TAB_NONE;
 static OnlineTab s_askedTab = ONLINE_TAB_NONE;
-static DisplayString *s_header[ HEADER_TEXT_COUNT ];
-static UnicodeString s_titleShown;			///< the title as last asked for
-static UnicodeString s_subtitleShown;		///< the subtitle as last asked for
-static UnicodeString s_pingShown;
-static UnsignedInt s_lineSerial = 0;		///< the player's card serial the line was last laid out for
-static Bool s_lineLaidOut = FALSE;
-static Int s_lineRoom = -1;							///< the room the nick was fitted to
-static const Image *s_linePortrait = NULL;
-static Int s_placeRoom = -1;						///< the room the server's name was fitted to
-static UnicodeString s_placeShown;
-static Int s_friendsKeyWidth = 0;				///< the friends key's width at 1080, 0 for none
-static IRegion2D s_friendsKeyRect;			///< where the last header stood it, empty when it did not
-static Bool s_noticeShown = FALSE;			///< the notice's words are laid out for s_noticeSerial and s_noticeRoom
-static UnsignedInt s_noticeSerial = 0;
-static Int s_noticeRoom = -1;
 
 // the menu language's own, further down
 static IRegion2D windowRegion( GameWindow *window );
@@ -1227,24 +1208,6 @@ static void outline( const IRegion2D &r, Color color );
 static Color black( Int alpha );
 static Int menuPx( Real at1080 );
 static GameFont *keyFont( Int px1080 );
-static void drawCentred( DisplayString *words, GameFont *font, const IRegion2D &box, Color color );
-
-/// a word the strings may not have yet: the key's, else the English
-static UnicodeString wordOr( const char *key, const WideChar *english )
-{
-	return hasText( key ) ? TheGameText->fetch( key ) : UnicodeString( english );
-}
-
-static void freeHeader( void )
-{
-	for( Int each = 0; each < HEADER_TEXT_COUNT; each++ )
-	{
-		if( s_header[ each ] )
-			TheDisplayStringManager->freeDisplayString( s_header[ each ] );
-		s_header[ each ] = NULL;
-	}
-	s_friendsKeyRect.lo.x = s_friendsKeyRect.hi.x = 0;		// no head, no key
-}
 
 /// a tab in the menu language: the open one green and lit, the hovered one cyan
 static void drawOnlineTab( GameWindow *window, WinInstanceData *instData )
@@ -1254,41 +1217,15 @@ static void drawOnlineTab( GameWindow *window, WinInstanceData *instData )
 		!open && BitTest( instData->getState(), WIN_STATE_HILITED ) );
 }
 
-static Int textWidth( DisplayString *words )
-{
-	Int w, h;
-	words->getSize( &w, &h );
-	return w;
-}
-
 Bool onlinePageShowing( void )
 {
-	return s_header[ HEADER_TITLE ] != NULL;
-}
-
-IRegion2D onlinePanel( void )
-{
-	// the phone's login fills frame A's full panel like every other page
-	if( s_openTab == ONLINE_TAB_NONE && !TouchUI_enabled() )
-		return boardRect( ONLINE_LOGIN_LEFT, ONLINE_LOGIN_TOP, ONLINE_LOGIN_RIGHT, ONLINE_LOGIN_BOTTOM );
-	return boardRect( MENU_PANEL_LEFT, MENU_PANEL_TOP, MENU_PANEL_RIGHT, MENU_PANEL_BOTTOM );
+	return s_pageParent != NULL;
 }
 
 void onlineBox( const IRegion2D &box )
 {
 	fill( box, black( 70 ) );
 	outline( box, FRAME );
-}
-
-Int onlineSection( DisplayString *words, Int left, Int right, Int top )
-{
-	GameFont *font = menuFont( MENU_TEXT_LABEL, TRUE );
-	if( words && words->getFont() != font )
-		words->setFont( font );
-	if( words && words->getTextLength() )
-		words->draw( left, top, ACTIVE, black( 160 ) );
-	litLine( left, top + menuPx( 24.0f ), right - left, 1, FRAME );
-	return top + menuPx( 26.0f );
 }
 
 Int onlineChip( DisplayString *label, Int x, Int middle, Bool lit )
@@ -1309,206 +1246,13 @@ Int onlineChip( DisplayString *label, Int x, Int middle, Bool lit )
 	return r.hi.x - r.lo.x;
 }
 
-/// the side whose rank portrait the header shows: the army last picked on the Quick Match page, Random (the
-/// Elite portrait) for none
-static AsciiString quickMatchSide( void )
-{
-	QuickMatchPreferences pref;
-	const Int pick = pref.getSide();
-	const PlayerTemplate *army = pick >= 0 && ThePlayerTemplateStore && pick < ThePlayerTemplateStore->getPlayerTemplateCount()
-		? ThePlayerTemplateStore->getNthPlayerTemplate( pick ) : NULL;
-	return army && army->getBaseSide().isNotEmpty() ? army->getBaseSide() : AsciiString( "Random" );
-}
-
-/** The player's line on the title row, right to left from right: the Bot ELO and the ELO, each a label
-	* before its figure, 32 apart; the tier; the nick in gold, cut with an ellipsis where it reaches
-	* leftLimit; the tier's rank portrait, 40 square, or a "?" well while unranked.  Returns its left edge. */
-static Int drawPlayerRow( Int right, Int middle, Int leftLimit )
-{
-	if( !OnlineIsEnabled() || TheGameSpyInfo == NULL )
-		return right;
-	const AsciiString nick = TheGameSpyInfo->getLocalName();
-	if( nick.isEmpty() )
-		return right;
-	OnlinePlayerInfo info;
-	OnlineGetPlayerInfo( nick, info );
-	DisplayString **t = s_header;
-	const Int figureGap = menuPx( 10.0f ), group = menuPx( 32.0f ), tierGap = menuPx( 14.0f ), nickGap = menuPx( 12.0f );
-	const Int portrait = menuPx( 40.0f );
-	const Int room = right - leftLimit;
-	if( !s_lineLaidOut || info.serial != s_lineSerial || room != s_lineRoom )
-	{
-		s_lineLaidOut = TRUE;
-		s_lineSerial = info.serial;
-		s_lineRoom = room;
-		const UnicodeString none( u"\x2013" );		// an en dash for a number nobody sent
-		const RatingTier tier = playerTier( info );
-		s_linePortrait = tierImage( tier, quickMatchSide() );
-		t[ HEADER_TIER ]->setText( OnlineTierName( tierKey( tier ) ) );
-		t[ HEADER_LADDER_VALUE ]->setText( info.hasRating ? ladderText( info.shown(), info.hasElo ) : none );
-		t[ HEADER_AI_VALUE ]->setText( info.hasAIRating ? eloText( info.aiRating ) : none );
-		Int rest = 2 * figureGap + 2 * group + tierGap + nickGap + portrait;
-		for( Int each = HEADER_TIER; each <= HEADER_AI_VALUE; each++ )
-			rest += textWidth( t[ each ] );
-		UnicodeString shown;
-		shown.translate( nick );
-		t[ HEADER_NICK ]->setText( fitName( shown, t[ HEADER_NICK ]->getFont(), max( 0, room - rest ) ) );
-	}
-	const Int order[] = { HEADER_AI_VALUE, HEADER_AI, HEADER_LADDER_VALUE, HEADER_LADDER, HEADER_TIER, HEADER_NICK };
-	const Color colors[] = { INK, MUTED, INK, MUTED, MUTED, GOLD };
-	const Int gaps[] = { figureGap, group, figureGap, group, tierGap, nickGap };
-	Int x = right;
-	for( Int each = 0; each < 6; each++ )
-	{
-		DisplayString *s = t[ order[ each ] ];
-		Int w, h;
-		s->getSize( &w, &h );
-		x -= w;
-		s->draw( x, middle - h / 2, colors[ each ], black( 160 ) );
-		x -= gaps[ each ];
-	}
-	IRegion2D well;
-	well.lo.x = x - portrait;
-	well.lo.y = middle - portrait / 2;
-	well.hi.x = x;
-	well.hi.y = well.lo.y + portrait;
-	if( s_linePortrait )
-		TheDisplay->drawImage( s_linePortrait, well.lo.x, well.lo.y, well.hi.x, well.hi.y );
-	else
-	{
-		fill( well, GameMakeColor( 10, 12, 20, 230 ) );
-		outline( well, withAlpha( FRAME, 200 ) );
-		drawCentred( t[ HEADER_WELL ], menuFont( MENU_TEXT_ROW_FIGURE ), well, MUTED );
-	}
-	return well.lo.x;
-}
-
-/** The server's notice on the title row from left: a lit chip (MAINTENANCE or NOTICE) and its words with
-	* when it ends, cut to end before right; nothing without a notice or the room for one.  It replaces the
-	* plate InGameUI hangs from the screen's top in a match. */
-static void drawNoticeRow( Int left, Int right, Int middle )
-{
-	OnlineNotice notice;
-	if( right - left < menuPx( 240.0f ) || !OnlineGetNotice( notice ) )
-		return;
-	DisplayString **t = s_header;
-	const Int gap = menuPx( 12.0f );
-	if( !s_noticeShown || notice.serial != s_noticeSerial || right - left != s_noticeRoom )
-	{
-		s_noticeShown = TRUE;
-		s_noticeSerial = notice.serial;
-		s_noticeRoom = right - left;
-		t[ HEADER_NOTICE_CHIP ]->setText( TheGameText->fetch( notice.maintenance ? "GUI:OnlineNoticeMaintenance" : "GUI:OnlineNoticeInfo" ) );
-		const AsciiString utf8 = OnlineNoticeWords( notice, TheGlobalData->m_textLanguage );
-		UnicodeString words = utf8.isNotEmpty() ? fromUtf8( utf8 ) : TheGameText->fetch( "GUI:OnlineNoticeMaintenanceWords" );
-		const UnicodeString when = OnlineUntilText( notice.until );
-		if( !when.isEmpty() )
-		{
-			UnicodeString until;
-			until.format( TheGameText->fetch( notice.maintenance ? "GUI:OnlineNoticeBack" : "GUI:OnlineNoticeUntil" ), when.str() );
-			words.concat( HEADER_JOINER );
-			words.concat( until );
-		}
-		GameFont *chipFace = menuFont( MENU_TEXT_LABEL, TRUE );
-		const Int chipWidth = measureInFont( t[ HEADER_NOTICE_CHIP ]->getText(), chipFace ) + menuPx( 18.0f );
-		t[ HEADER_NOTICE ]->setText( fitText( words, t[ HEADER_NOTICE ]->getFont(), max( 0, right - left - chipWidth - gap ) ) );
-	}
-	const Int chipWidth = onlineChip( t[ HEADER_NOTICE_CHIP ], left, middle, TRUE );
-	Int w, h;
-	t[ HEADER_NOTICE ]->getSize( &w, &h );
-	t[ HEADER_NOTICE ]->draw( left + chipWidth + gap, middle - h / 2, INK, black( 160 ) );
-}
-
-/** The server on the tab row, ending at right: its name and city in body type, the ping light 18 square,
-	* the round trip MUTED; the name cut where it reaches left. */
-static void drawServerRow( Int left, Int right, Int middle )
-{
-	UnicodeString place, ping;
-	Int ms;
-	serverLine( place, ping, ms );
-	DisplayString **t = s_header;
-	if( ping.compare( s_pingShown ) != 0 )
-	{
-		s_pingShown = ping;
-		t[ HEADER_PING ]->setText( ping );
-	}
-	Int x = right;
-	if( !ping.isEmpty() )
-	{
-		Int w, h;
-		t[ HEADER_PING ]->getSize( &w, &h );
-		x -= w;
-		t[ HEADER_PING ]->draw( x, middle - h / 2, MUTED, black( 160 ) );
-		x -= menuPx( 8.0f );
-	}
-	const Image *light = ms >= 0 ? pingImage( ms ) : NULL;
-	if( light )
-	{
-		const Int size = menuPx( 18.0f );
-		x -= size;
-		TheDisplay->drawImage( light, x, middle - size / 2, x + size, middle - size / 2 + size );
-		x -= menuPx( 10.0f );
-	}
-	// the friends key keeps its width and 24 of air at the left of the server's words
-	const Int keyWidth = s_friendsKeyWidth > 0 ? menuPx( (Real)s_friendsKeyWidth ) : 0;
-	const Int keyGap = s_friendsKeyWidth > 0 ? menuPx( 24.0f ) : 0;
-	const Int room = x - left - keyWidth - keyGap;
-	if( room != s_placeRoom || place.compare( s_placeShown ) != 0 )
-	{
-		s_placeRoom = room;
-		s_placeShown = place;
-		t[ HEADER_PLACE ]->setText( s_placeRoom > 0 ? fitName( place, t[ HEADER_PLACE ]->getFont(), s_placeRoom ) : UnicodeString::TheEmptyString );
-	}
-	Int wordsLeft = x;
-	if( t[ HEADER_PLACE ]->getTextLength() > 0 )
-	{
-		Int w, h;
-		t[ HEADER_PLACE ]->getSize( &w, &h );
-		t[ HEADER_PLACE ]->draw( x - w, middle - h / 2, INK, black( 160 ) );
-		wordsLeft = x - w;
-	}
-	if( keyWidth > 0 )
-	{
-		const Int half = menuPx( 18.0f );
-		s_friendsKeyRect.lo.x = max( left, wordsLeft - keyGap - keyWidth );
-		s_friendsKeyRect.hi.x = s_friendsKeyRect.lo.x + keyWidth;
-		s_friendsKeyRect.lo.y = middle - half;
-		s_friendsKeyRect.hi.y = middle + half;
-	}
-}
-
-void onlineReserveFriendsKey( Int width1080 )
-{
-	s_friendsKeyWidth = max( 0, width1080 );
-}
-
-IRegion2D onlineFriendsKeyRect( void )
-{
-	return s_friendsKeyRect;
-}
-
 void onlinePageInit( GameWindow *parent, const char *layout, OnlineTab open )
 {
-	freeHeader();
 	s_pageParent = parent;
 	s_openTab = open;
 	s_askedTab = ONLINE_TAB_NONE;
-	s_titleShown.clear();
-	s_subtitleShown.clear();
-	s_pingShown.clear();
-	s_lineLaidOut = FALSE;
-	s_masterTitle = NULL;
 	if( parent )
-	{
-		AsciiString name;
-		name.format( "%s:StaticTextTitle", layout );
-		s_masterTitle = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey( name ) );
-	}
-
-	s_lineRoom = -1;
-	s_placeRoom = -1;
-	s_placeShown.clear();
-	s_noticeShown = FALSE;
+		parent->winClearStatus( WIN_STATUS_NO_FOCUS );		// EA's flag: with it no winSetFocus lands, and Esc is lost
 
 	// the tabs from the content's left edge on the tab row, each its words in capitals plus 28 a side,
 	// 8 apart (header.py); the master only stands them roughly there
@@ -1518,7 +1262,7 @@ void onlinePageInit( GameWindow *parent, const char *layout, OnlineTab open )
 	for( Int each = 0; each < ONLINE_TAB_COUNT; each++ )
 	{
 		s_tabs[ each ] = NULL;
-		if( open == ONLINE_TAB_NONE || parent == NULL )
+		if( open == ONLINE_TAB_NONE || parent == NULL || TAB_WINDOW[ each ] == NULL )
 			continue;
 		AsciiString name;
 		name.format( "%s:%s", layout, TAB_WINDOW[ each ] );
@@ -1538,24 +1282,6 @@ void onlinePageInit( GameWindow *parent, const char *layout, OnlineTab open )
 		window->winSetDrawFunc( drawOnlineTab );
 		x += width + menuPx( 8.0f );
 	}
-
-	// in HeaderText's order: the title, the subtitle, the wordmark's two halves, the nick, the tier, the
-	// ELO's label and figure, the Bot ELO's, the ping, the well's "?", the server, the notice's chip and words
-	const Int sizes[ HEADER_TEXT_COUNT ] = { MENU_TEXT_TITLE, MENU_TEXT_BODY, MENU_TEXT_ROW_FIGURE, MENU_TEXT_ROW_FIGURE,
-		MENU_TEXT_ROW_FIGURE, MENU_TEXT_BODY, MENU_TEXT_LABEL, MENU_TEXT_ROW_FIGURE, MENU_TEXT_LABEL, MENU_TEXT_ROW_FIGURE,
-		MENU_TEXT_BODY, MENU_TEXT_ROW_FIGURE, MENU_TEXT_BODY, MENU_TEXT_LABEL, MENU_TEXT_BODY };
-	const Bool bold[ HEADER_TEXT_COUNT ] = { TRUE, FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE,
-		TRUE, FALSE };
-	for( Int each = 0; each < HEADER_TEXT_COUNT; each++ )
-	{
-		s_header[ each ] = TheDisplayStringManager->newDisplayString();
-		s_header[ each ]->setFont( menuFont( sizes[ each ], bold[ each ] ) );
-	}
-	s_header[ HEADER_MARK ]->setText( UnicodeString( u"Zero Hour" ) );
-	s_header[ HEADER_MARK_BLUE ]->setText( UnicodeString( u" Reforged" ) );
-	s_header[ HEADER_LADDER ]->setText( capitals( wordOr( "GUI:OnlineLadderShort", u"ELO" ) ) );
-	s_header[ HEADER_AI ]->setText( capitals( wordOr( "GUI:OnlineAIShort", u"Bot ELO" ) ) );
-	s_header[ HEADER_WELL ]->setText( UnicodeString( u"?" ) );
 }
 
 void onlinePageShutdown( GameWindow *parent )
@@ -1563,95 +1289,10 @@ void onlinePageShutdown( GameWindow *parent )
 	// the hub's shutdown can finish after the page it pushed has made its own
 	if( parent != s_pageParent )
 		return;
-	freeHeader();
 	for( Int each = 0; each < ONLINE_TAB_COUNT; each++ )
 		s_tabs[ each ] = NULL;
-	s_masterTitle = NULL;
 	s_pageParent = NULL;
 	s_openTab = ONLINE_TAB_NONE;
-}
-
-void onlineHeader( const UnicodeString &title, const UnicodeString &subtitle )
-{
-	DisplayString **t = s_header;
-	if( t[ HEADER_TITLE ] == NULL )
-		return;		// no page, or between a page's shutdown and the next one's init
-
-	s_friendsKeyRect.lo.x = s_friendsKeyRect.hi.x = 0;		// stood again by drawServerRow
-	s_friendsKeyRect.lo.y = s_friendsKeyRect.hi.y = 0;
-	const Bool signedOut = s_openTab == ONLINE_TAB_NONE;
-	const Bool touch = TouchUI_enabled();
-	const Bool loginBox = signedOut && !touch;		// the desktop's login dialog; the phone's is the full panel
-	const IRegion2D panel = onlinePanel();
-	glass( panel );
-	if( touch )
-		frameTouch( panel, 120 );
-	else
-		frameA( panel );
-
-	// every row keeps its offset from the panel's top left, so the login's dialog carries the same head
-	const Int dy = loginBox ? ONLINE_LOGIN_TOP - MENU_PANEL_TOP : 0;
-	const Int panelLeft = loginBox ? ONLINE_LOGIN_LEFT : MENU_PANEL_LEFT;
-	const Int panelRight = loginBox ? ONLINE_LOGIN_RIGHT : MENU_PANEL_RIGHT;
-	const IRegion2D row = boardRect( panelLeft + 28, MENU_TITLE_TOP + dy, panelRight - 28, MENU_TITLE_BOTTOM + dy );
-	const Int middle = ( row.lo.y + row.hi.y ) / 2;
-
-	// the title, the page's or the words of the master's hidden StaticTextTitle, then the subtitle
-	UnicodeString words = title;
-	if( words.isEmpty() && s_masterTitle && BitTest( s_masterTitle->winGetStyle(), GWS_STATIC_TEXT ) )
-		words = GadgetStaticTextGetText( s_masterTitle );
-	if( words.compare( s_titleShown ) != 0 )
-	{
-		s_titleShown = words;
-		t[ HEADER_TITLE ]->setText( capitals( words ) );
-	}
-	Int w, h;
-	t[ HEADER_TITLE ]->getSize( &w, &h );
-	t[ HEADER_TITLE ]->draw( row.lo.x, middle - h / 2, INK, black( 160 ) );
-	Int after = row.lo.x + w + menuPx( 40.0f );
-	if( subtitle.compare( s_subtitleShown ) != 0 )
-	{
-		s_subtitleShown = subtitle;
-		t[ HEADER_SUBTITLE ]->setText( subtitle );
-	}
-	if( !subtitle.isEmpty() )
-	{
-		t[ HEADER_SUBTITLE ]->getSize( &w, &h );
-		t[ HEADER_SUBTITLE ]->draw( after - menuPx( 20.0f ), middle - h / 2, MUTED, black( 160 ) );
-		after += w + menuPx( 20.0f );
-	}
-
-	const IRegion2D rule = boardRect( panelLeft + 2, MENU_HEADER_RULE + dy, panelRight - 2, MENU_HEADER_RULE + dy + 2 );
-	litLine( rule.lo.x, rule.lo.y, rule.hi.x - rule.lo.x, max( 1, rule.hi.y - rule.lo.y ), FRAME );
-	// the foot's faint rule, 90 over the panel's foot, the keys 14 under it; the phone's taller keys
-	// (916-1028) would be crossed by it, so it has none
-	if( !touch )
-	{
-		const Int footY = ( loginBox ? ONLINE_LOGIN_BOTTOM : MENU_PANEL_BOTTOM ) - ( MENU_PANEL_BOTTOM - MENU_FOOT_RULE );
-		const IRegion2D foot = boardRect( panelLeft + 28, footY, panelRight - 28, footY + 1 );
-		TheDisplay->drawFillRect( foot.lo.x, foot.lo.y, foot.hi.x - foot.lo.x, 1, withAlpha( FRAME, 110 ) );
-	}
-
-	if( signedOut )
-	{
-		// the wordmark in the player's line's place
-		Int markWidth, markHeight;
-		t[ HEADER_MARK ]->getSize( &markWidth, &markHeight );
-		wordmark( &t[ HEADER_MARK ], row.hi.x, middle - markHeight / 2 );
-		return;
-	}
-	const Int lineLeft = drawPlayerRow( row.hi.x, middle, after );
-	drawNoticeRow( after, lineLeft - menuPx( 32.0f ), middle );
-
-	// the tab row's right end: the server, from 40 past the last tab
-	const IRegion2D tabs = boardRect( ONLINE_LEFT, MENU_TABS_TOP, ONLINE_RIGHT, MENU_TABS_BOTTOM );
-	Int tabsRight = tabs.lo.x;
-	for( Int each = 0; each < ONLINE_TAB_COUNT; each++ )
-	{
-		if( s_tabs[ each ] && !s_tabs[ each ]->winIsHidden() )
-			tabsRight = max( tabsRight, windowRegion( s_tabs[ each ] ).hi.x );
-	}
-	drawServerRow( tabsRight + menuPx( 40.0f ), tabs.hi.x, ( tabs.lo.y + tabs.hi.y ) / 2 );
 }
 
 Bool onlineTabClicked( GameWindow *control, OnlineLeave leave )
@@ -1664,17 +1305,31 @@ Bool onlineTabClicked( GameWindow *control, OnlineLeave leave )
 	}
 	if( clicked == ONLINE_TAB_NONE )
 		return FALSE;
-	if( clicked != s_openTab && leave )
-	{
-		s_askedTab = clicked;
-		leave( clicked );
-	}
+	onlineTabPress( clicked, leave );
 	return TRUE;
+}
+
+void onlineTabPress( OnlineTab tab, OnlineLeave leave )
+{
+	if( tab == s_openTab || leave == NULL )
+		return;
+	s_askedTab = tab;
+	leave( tab );
 }
 
 const char *onlineTabScreen( OnlineTab tab )
 {
 	return tab >= 0 && tab < ONLINE_TAB_COUNT ? TAB_SCREEN[ tab ] : NULL;
+}
+
+GameWindow *onlineTabWindow( OnlineTab tab )
+{
+	return tab >= 0 && tab < ONLINE_TAB_COUNT ? s_tabs[ tab ] : NULL;
+}
+
+OnlineTab onlineTabOpen( void )
+{
+	return s_openTab;
 }
 
 OnlineTab onlineTabAsked( void )
@@ -1729,9 +1384,6 @@ static Int menuPx( Real at1080 )
 Int menuTextPixels( Int px1080, Int screenWidth, Int screenHeight )
 {
 	const Int pixels = REAL_TO_INT( px1080 * boardFit( screenWidth, screenHeight ).scale + 0.5f );
-	// the phone's menus: the 13 dp floor of that screen in place of the desktop's
-	if( TouchUI_enabled() )
-		return max( pixels, TouchUI_dpOn( TOUCH_TEXT_SMALL_DP, screenWidth, screenHeight ) );
 	return max( pixels, MENU_TEXT_FLOOR );
 }
 
@@ -1747,14 +1399,10 @@ GameFont *menuFont( Int px1080, Bool bold )
 	return TheFontLibrary->getFont( AsciiString( "Arial" ), menuFontPoints( em ), bold );
 }
 
-/// a key's or a tab's words, bold: on the phone at least the 16 dp body size, not the 13 dp floor
+/// a key's or a tab's words, bold
 static GameFont *keyFont( Int px1080 )
 {
-	if( !TouchUI_enabled() )
-		return menuFont( px1080, TRUE );
-	const Int screenWidth = TheDisplay->getWidth(), screenHeight = TheDisplay->getHeight();
-	const Int em = max( menuTextPixels( px1080, screenWidth, screenHeight ), TouchUI_dpOn( TOUCH_TEXT_BODY_DP, screenWidth, screenHeight ) );
-	return TheFontLibrary->getFont( AsciiString( "Arial" ), menuFontPoints( em ), TRUE );
+	return menuFont( px1080, TRUE );
 }
 
 static Color black( Int alpha )
@@ -1811,12 +1459,7 @@ Bool backdropBlurs( void )
 
 void glass( const IRegion2D &panel, Int alpha )
 {
-	const Bool blurred = TheDisplay->drawBackdropBlur( panel.lo.x, panel.lo.y, panel.hi.x, panel.hi.y );
-	// No blur (the SDL3 builds, so every phone, and -d3d9): a touch sheet's glass left the shell map
-	// sharp behind it, so it closes two thirds of what it leaves open instead (168 to 225, 216 to
-	// 241).  The desktop's dim stays as it was; a recorded overlay cannot know yet, and keeps its own.
-	if( !blurred && TouchUI_enabled() && !TheDisplay->isRecording() )
-		alpha = 255 - ( 255 - alpha ) / 3;
+	TheDisplay->drawBackdropBlur( panel.lo.x, panel.lo.y, panel.hi.x, panel.hi.y );
 	fill( panel, black( alpha ) );
 	// a panel stacked on this one frosts this one, not the world under both
 	TheDisplay->staleBackdrop();
@@ -1912,58 +1555,6 @@ void frameA( const IRegion2D &panel )
 
 	// the one accent, over the title
 	litLine( x0 + menuPx( 32.0f ), y0 - menuPx( 2.0f ), menuPx( 200.0f ), menuPx( 3.0f ), EDGE_LIT );
-}
-
-void frameTouch( const IRegion2D &panel, Int outsideAlpha )
-{
-	if( outsideAlpha > 0 )
-		dimOutside( panel, outsideAlpha );
-	// litLine's glow reaches two of its passes past the line: the edge stands that far in
-	const Int in = 2 * menuPx( 2.0f );
-	IRegion2D edge;
-	edge.lo.x = panel.lo.x + in;
-	edge.lo.y = panel.lo.y + in;
-	edge.hi.x = panel.hi.x - in;
-	edge.hi.y = panel.hi.y - in;
-	const Int x0 = edge.lo.x, y0 = edge.lo.y, x1 = edge.hi.x, y1 = edge.hi.y;
-	if( x1 - x0 < 4 || y1 - y0 < 4 )
-		return;
-	litEdge( edge, EDGE );
-
-	// the scale, read from the top left corner, pointing into the panel
-	for( Int i = 0; ; i++ )
-	{
-		const Int x = x0 + menuPx( (Real)( FRAME_TICK_STEP * i ) );
-		if( x >= x1 )
-			break;
-		const Int n = menuPx( (Real)frameTickLength( i ) );
-		TheDisplay->drawFillRect( x, y0 + 1, 1, n, tickColor( i ) );
-		TheDisplay->drawFillRect( x, y1 - 1 - n, 1, n, tickColor( i ) );
-	}
-	for( Int i = 0; ; i++ )
-	{
-		const Int y = y0 + menuPx( (Real)( FRAME_TICK_STEP * i ) );
-		if( y >= y1 )
-			break;
-		const Int n = menuPx( (Real)frameTickLength( i ) );
-		TheDisplay->drawFillRect( x0 + 1, y, n, 1, tickColor( i ) );
-		TheDisplay->drawFillRect( x1 - 1 - n, y, n, 1, tickColor( i ) );
-	}
-
-	// the corners' returns: a heavier L on each corner, its arms three returns long
-	const Int arm = min( 3 * menuPx( (Real)FRAME_RETURN ), min( x1 - x0, y1 - y0 ) / 2 );
-	const Int t = max( 2, menuPx( 3.0f ) );
-	litLine( x0, y0, arm, t, EDGE );
-	litLine( x0, y0, t, arm, EDGE );
-	litLine( x1 - arm, y0, arm, t, EDGE );
-	litLine( x1 - t, y0, t, arm, EDGE );
-	litLine( x0, y1 - t, arm, t, EDGE );
-	litLine( x0, y1 - arm, t, arm, EDGE );
-	litLine( x1 - arm, y1 - t, arm, t, EDGE );
-	litLine( x1 - t, y1 - arm, t, arm, EDGE );
-
-	// the one accent, under the top edge over the title
-	litLine( x0 + menuPx( 32.0f ), y0, min( menuPx( 200.0f ), max( 0, x1 - x0 - 2 * menuPx( 32.0f ) ) ), menuPx( 3.0f ), EDGE_LIT );
 }
 
 void menuHeader( DisplayString *title, DisplayString *subtitle )
@@ -2078,15 +1669,13 @@ void menuKey( const IRegion2D &box, DisplayString *label, KeyState state, Bool p
 	drawCentred( fittedLabel( label, font, box.hi.x - box.lo.x - 2 * menuPx( 12.0f ) ), font, box, words );
 }
 
-static KeyState keyStateOf( GameWindow *window, WinInstanceData *instData )
+KeyState keyStateOf( GameWindow *window, WinInstanceData *instData )
 {
 	if( BitTest( window->winGetStatus(), WIN_STATUS_ENABLED ) == FALSE )
 		return KEY_DISABLED;
 	if( BitTest( instData->getState(), WIN_STATE_SELECTED ) )
 		return KEY_PRESSED;
-	// a finger leaves the pointer where it lifted, so on touch a key is pressed, never hovered: a room's BACK
-	// under the seat sheet's BACK stayed lit after the sheet closed
-	if( BitTest( instData->getState(), WIN_STATE_HILITED ) && !TouchUI_enabled() )
+	if( BitTest( instData->getState(), WIN_STATE_HILITED ) )
 		return KEY_HOVER;
 	return KEY_NORMAL;
 }
@@ -2128,9 +1717,7 @@ static void menuCheckBoxDraw( GameWindow *window, WinInstanceData *instData )
 {
 	const IRegion2D r = windowRegion( window );
 	const KeyState state = keyStateOf( window, instData );
-	// on the phone a finger-readable box, still inside its row
-	const Bool touch = TouchUI_enabled();
-	const Int side = min( r.hi.y - r.lo.y, touch ? max( menuPx( 22.0f ), TouchUI_dp( TOUCH_CHECK_BOX_DP ) ) : menuPx( 22.0f ) );
+	const Int side = min( r.hi.y - r.lo.y, menuPx( 22.0f ) );
 	IRegion2D box;
 	box.lo.x = r.lo.x;
 	box.lo.y = ( r.lo.y + r.hi.y - side ) / 2;
@@ -2139,22 +1726,11 @@ static void menuCheckBoxDraw( GameWindow *window, WinInstanceData *instData )
 	fill( box, black( 170 ) );
 	const Color edge = state == KEY_DISABLED ? FRAME : state == KEY_HOVER ? EDGE_LIT : EDGE;
 	outline( box, edge );
-	if( touch )
-	{
-		// a second pixel of edge so the bigger box reads at arm's length
-		IRegion2D inner = box;
-		inner.lo.x++;
-		inner.lo.y++;
-		inner.hi.x--;
-		inner.hi.y--;
-		outline( inner, edge );
-	}
 	if( BitTest( instData->getState(), WIN_STATE_SELECTED ) )
 	{
-		// the tick, two strokes, lit green (MUTED when the box cannot be changed); on the phone as
-		// thick for its box as the desktop's 3 px for 22
+		// the tick, two strokes, lit green (MUTED when the box cannot be changed)
 		const Color tick = state == KEY_DISABLED ? MUTED : ACTIVE;
-		const Real width = (Real)( touch ? max( 2, ( side * 3 + 11 ) / 22 ) : max( 2, menuPx( 3.0f ) ) );
+		const Real width = (Real)max( 2, menuPx( 3.0f ) );
 		const Int ax = box.lo.x + side / 5, ay = box.lo.y + side / 2;
 		const Int bx = box.lo.x + side * 2 / 5, by = box.hi.y - side / 4;
 		const Int cx = box.hi.x - side / 5, cy = box.lo.y + side / 4;
@@ -2404,6 +1980,9 @@ static Int letterAdvance( const UnicodeString &letter, void *context )
 
 Int trackedWidthOf( const UnicodeString &text, Int trackingPx, TextMeasure measure, void *context )
 {
+	// Arabic letters join: spaced apart they would come out unjoined and from the wrong end
+	if( ArabicText::needsPreparing( text.str() ) )
+		return measure( text, context );
 	Int width = 0;
 	const Int length = text.getLength();
 	for( Int each = 0; each < length; each++ )
@@ -2423,8 +2002,32 @@ Int trackedWidth( const UnicodeString &text, GameFont *font, Real tracking1080 )
 		letterAdvance, font );
 }
 
+struct TrackedCapitals
+{
+	GameFont *font;
+	Real tracking1080;
+};
+
+static Int measureTrackedCapitals( const UnicodeString &text, void *context )
+{
+	const TrackedCapitals *style = static_cast< const TrackedCapitals * >( context );
+	return trackedWidth( capitals( text ), style->font, style->tracking1080 );
+}
+
+UnicodeString fitCapitals( const UnicodeString &text, GameFont *font, Int widest, Real tracking1080, const UnicodeString &shortForm )
+{
+	TrackedCapitals style = { font, tracking1080 };
+	return capitals( abbreviate( text, shortForm, widest, TheGlobalData->m_textLanguage, measureTrackedCapitals, &style ) );
+}
+
 Int drawTracked( const UnicodeString &text, GameFont *font, Int x, Int y, Color color, Real tracking1080 )
 {
+	if( ArabicText::needsPreparing( text.str() ) )
+	{
+		DisplayString *joined = cachedText( font, text );
+		joined->draw( x, y, color, black( 160 ) );
+		return joined->getWidth( -1 );
+	}
 	const Int tracking = REAL_TO_INT( tracking1080 * boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() ).scale + 0.5f );
 	Int at = x;
 	const Int length = text.getLength();
@@ -2536,7 +2139,10 @@ void setMenuListBox( GameWindow *listBox )
 {
 	if( listBox == NULL )
 		return;
-	const Color ground = black( 235 );
+	// a combo's open list hangs over the rows below it, and their words showed through a 235 ground
+	GameWindow *owner = listBox->winGetParent();
+	const Bool dropped = owner && BitTest( owner->winGetStyle(), GWS_COMBO_BOX );
+	const Color ground = black( dropped ? 255 : 235 );
 	const Color picked = withAlpha( EDGE, 90 );
 	GadgetListBoxSetColors( listBox,
 		ground, EDGE, picked, EDGE_LIT,

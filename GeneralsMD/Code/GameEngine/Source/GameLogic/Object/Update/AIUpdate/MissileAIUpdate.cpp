@@ -267,6 +267,16 @@ void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, co
 			curLoco->setMaxAcceleration(m_maxAccel);
 		}
 	}
+	else if (obj->isKindOf(KINDOF_SMALL_MISSILE) && d->m_ignitionDelay == 0 && getCurLocomotor())
+	{
+		// A rocket whose motor lights in the tube leaves at its top speed. Left at InitialVelocity it
+		// came up to that speed only slowly, so a Rocket Buggy's rocket at 60 hit at 78% of the speed
+		// of one at 280: near targets were hit by slow rockets. The big missiles (a Scud, a Tomahawk,
+		// the Scud Storm's) keep their slow lift off the launcher.
+		Real topSpeed = getCurLocomotor()->getMaxSpeedForCondition(BODY_PRISTINE);
+		if (initialVelToUse < topSpeed)
+			initialVelToUse = topSpeed;
+	}
 
 	Real deltaZ = victimPos->z - obj->getPosition()->z;
 	Real dx = victimPos->x - obj->getPosition()->x;
@@ -745,7 +755,7 @@ void MissileAIUpdate::doKillState(void)
 	{
 		Coord3D aim;
 		Weapon::pointFromBodyOffset(getGoalObject(), m_aimOffset, aim);
-		// a missile with no locomotor (an immobile hazard fired as one) gets the 1.0 the idle check below uses
+		// a missile with no locomotor (an immobile hazard a mod fires as one) gets the 1.0 the idle check below uses
 		Real closeEnough = curLoco ? curLoco->getMaxSpeedForCondition(BODY_PRISTINE) : 1.0f;
 		const Coord3D* pos = obj->getPosition();
 		// over the point and on the body: the height the locomotor holds over a goal is its own
@@ -810,7 +820,7 @@ void MissileAIUpdate::updateChaseOffset()
 	const Real SWAY_FADE_FAR = 150.0f;			// distances to the goal, not frames
 	const Real SWAY_FADE_NEAR = 60.0f;
 
-	// a missile can come without a locomotor and fly on its launch force alone; nothing to steer
+	// a mod missile can come without a locomotor and fly on its launch force alone; nothing to steer
 	Locomotor* curLoco = getCurLocomotor();
 	if (curLoco == NULL)
 		return;

@@ -24,27 +24,32 @@ Nothing here is traced from another painting.  Each side is built its own way (B
 silhouette, how its plates stand on each other, the profile of their edges, the corners of every
 window and button, the surface of the metal and what is fixed to it.  America is machined steel cut
 at 45 degrees with the emblem's chevrons; China is cast armour in square terraces held by rivets; the
-GLA is scrap sheet welded and bolted over a ragged frame; Turkiye is composite armour of triangular
-facets with 30 degree cuts.  The emblem in every side's selection window is the launcher's
+GLA is scrap sheet welded and bolted over a ragged frame.  The emblem in every side's selection window is the launcher's
 (launcher/ui/emblem.svg beside this checkout, or --emblem).  The observer's HUD is one more side bar
 (round 24, paint_obs_*): America's radar box with five keys (ReforgedHudObsCommandBar), China's centre panel
-for the followed player (ReforgedHudObsPlayerWindow), Turkiye's right box cut in crop slices with its mount
-(ReforgedHudObsSpec) and a sheet of keys, dropdown faces and tray pieces (ReforgedHudObsPieces).  Each
+for the followed player (ReforgedHudObsPlayerWindow), the ledger's two drawers and their pieces hung top right
+(ReforgedHudObsSpec) and a sheet of keys and tray pieces (ReforgedHudObsPieces).  Each
 side and the observer also have a painting for the Tab screen (ReforgedHud<Side>TabPanel).
 
-    python Tools/hud_command_bar.py --out DIR [--side all|Observer|Guard|America|China|Gla|Turkiye] [--dds TEXTURES]
+    python Tools/hud_command_bar.py --out DIR [--side all|Observer|Guard|America|China|Gla] [--dds TEXTURES]
         writes DIR/ReforgedHud<Side>CommandBar.png, ...Powers.png, ...TabPanel.png and ...Talents.png (the general's
-        powers window widened for the talents and its pieces; --talents-only writes that alone) for each side,
+        powers window with the talents' strip and its pieces; --talents-only writes that alone) for each side,
         the observer's ReforgedHudObsCommandBar, ...ObsPlayerWindow, ...ObsPieces, ...ObsSpec, ...ObsTabPanel and ReforgedHudHelpbox,
         and with --dds the same as DXT5 .dds into TEXTURES (Data/Art/Textures)
+    python Tools/hud_command_bar.py --out DIR --ping-wheel [--side America|China|Gla] [--dds TEXTURES]
+        writes only ReforgedHud<Side>PingWheel, the ping wheel's sheet (ping_ring), which the default run leaves out
+    python Tools/hud_command_bar.py --check-talents
+        writes nothing: every talent card's picture against the retail cameos in Run/INIZH.big (check_talent_cards)
 """
 import argparse
 import os
 import re
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 from scipy import ndimage
+
+import bigfile
 
 SS = int(os.environ.get("HUD_SS", "3"))     # supersampling; drawn at SS times and box filtered down
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,8 +63,7 @@ RUST = (112, 62, 34)
 #   build    how the side's plates are made (BUILDS)
 #   scheme   the ControlBarProReforged.ini scheme whose Block keys check() holds the plates to
 # No side carries a flag, a national emblem or a national colour pair: the two accents are the shield's
-# split for America and each side's team colours otherwise (Turkiye: its team red and dark steel, never
-# red with white).
+# split for America and each side's team colours otherwise.
 SIDES = {
     "America": dict(build="machined", steel=(132, 142, 156), glass=(8, 12, 19), glass_lo=(14, 22, 33),
                     accent=BLUE, accent2=RED, scheme="America8x6"),
@@ -67,8 +71,6 @@ SIDES = {
                   accent=(0xb8, 0x26, 0x1f), accent2=(0xd0, 0x8a, 0x22), scheme="China8x6"),
     "Gla": dict(build="scavenged", steel=(140, 130, 108), glass=(14, 12, 8), glass_lo=(30, 25, 16),
                 accent=(0xb0, 0x5a, 0x1e), accent2=(0x86, 0x84, 0x3c), scheme="GLA8x6"),
-    "Turkiye": dict(build="faceted", steel=(118, 126, 124), glass=(10, 12, 14), glass_lo=(22, 25, 28),
-                    accent=(0xc0, 0x2a, 0x2a), accent2=(0x50, 0x58, 0x62), scheme="Turkiye8x6"),
 }
 
 
@@ -86,7 +88,6 @@ BUILDS = {
     "machined": dict(metric="edt", bevel=3.0, corner="cut"),
     "terraced": dict(metric="chessboard", profile=terraces((0, 0.4), (6, 0.3), (14, 0.3)), corner="notch"),
     "scavenged": dict(metric="edt", bevel=1.2, corner="rough"),
-    "faceted": dict(metric="edt", bevel=7.0, corner="slant"),
 }
 
 
@@ -135,8 +136,6 @@ def corner_points(kind, c):
         return [(0, c), (c, 0)]
     if kind == "notch":
         return [(0, c), (c, c), (c, 0)]
-    if kind == "slant":                         # a 30 degree cut, long along the top
-        return [(0, c), (c * 1.73, 0)]
     if kind == "round":                         # a radius, the observer's console (prototype)
         return [(c - c * np.cos(a), c - c * np.sin(a)) for a in np.linspace(0, np.pi / 2, 8)]
     return [(0, 0)]
@@ -155,15 +154,13 @@ def octagon(x0, y0, x1, y1, c):
 
 
 def shape(build, x0, y0, x1, y1, c):
-    """A rectangle with the side's corners: 45 degree cuts, square notches, a 30 degree parallelogram, or
-    for the GLA whatever each corner happened to be cut with (fixed by the rectangle's place)."""
+    """A rectangle with the side's corners: 45 degree cuts, square notches, or for the GLA whatever each
+    corner happened to be cut with (fixed by the rectangle's place)."""
     kind = BUILDS[build]["corner"]
     if kind == "rough":
         rng = np.random.default_rng(int(x0 * 7 + y0 * 13 + x1))
         picks = [("cut", c * rng.uniform(0.5, 1.4)), ("notch", c * rng.uniform(0.3, 0.8)), ("none", 0)]
         return plate(x0, y0, x1, y1, *[picks[i] for i in rng.choice(3, 4, p=(0.5, 0.25, 0.25))])
-    if kind == "slant":
-        return plate(x0, y0, x1, y1, ("slant", c), ("cut", c * 0.5), ("slant", c), ("cut", c * 0.5))
     return plate(x0, y0, x1, y1, (kind, c), (kind, c), (kind, c), (kind, c))
 
 
@@ -377,27 +374,6 @@ class Painter:
                          r * rng.uniform(0.8, 1.2), 7) for t in np.linspace(0, 1, n)]
         self.bump(beads, 1.1, r * 0.9, DARK)
 
-    def facets(self, size, amp, groove, seed):
-        """Composite armour: every steel texel tilted with the triangle of a lattice it falls in, and a
-        groove cut along the lattice's lines."""
-        sel = (self.mat == STEEL) & self.alpha
-        ys, xs = np.nonzero(sel)
-        x, y = xs / SS, ys / SS
-        H = size * 0.866
-        j = y / H
-        i = x / size - j * 0.5
-        ci, cj = np.floor(i), np.floor(j)
-        fi, fj = i - ci, j - cj
-        upper = (fi + fj > 1).astype(np.int64)
-        table = np.random.default_rng(seed).uniform(-1, 1, (4096, 2)).astype(np.float32)
-        key = (ci.astype(np.int64) * 73856093 ^ cj.astype(np.int64) * 19349663 ^ upper * 83492791) % 4096
-        tilt = table[key]
-        self.h[ys, xs] += (tilt[:, 0] * (fi - 0.5) + tilt[:, 1] * (fj - 0.5)) * amp * size
-        line = np.minimum(np.minimum(np.minimum(fi, 1 - fi), np.minimum(fj, 1 - fj)), np.abs(fi + fj - 1)) * H
-        g = line < groove
-        self.h[ys[g], xs[g]] -= 0.8
-        self.mat[ys[g], xs[g]] = INKM
-
 
 def scratches(rng, shape_, wrap=(0, 0)):
     """The GLA's scratches through the paint and the scale, 0..1, one per 2500 texels of the canvas; a wrap
@@ -590,8 +566,7 @@ def window(p, r, depth, lip, grow_by=0, c=0, material=GLASS, build="machined"):
 # and promotion.  Every box is three tiers, a near-black shell, a bevelled lip and a recessed floor or a
 # scanline well, and each side has its own silhouette and ornament: America's aerospace cuts and swept
 # chevrons, China's eaves, stepped corners, lacquer bands and studs, the GLA's ragged welded scrap (no pipes
-# or hoses), Turkiye's modern defence-industry armour with LED lines, optics and a faint girih etching.
-# Nothing is a flag, crescent, arch, dome or other national or religious sign.
+# or hoses).  Nothing is a flag, crescent, arch, dome or other national or religious sign.
 #
 # The art is drawn in screen pixels (T moves it onto the texture) round the windows in layout().  The radar
 # stands square in LeftHUD (no RadarFrameImage) and letterboxes a map of any shape itself; the powers tray,
@@ -612,8 +587,6 @@ BAR_LOOKS = {   # the bar's own steel, apart from SIDES, which the sheets, cards
                   accent=(156, 30, 22), accent2=(150, 28, 20), crest=(1.0, 0.36, 0.22), crest_k=0.5),
     "Gla": dict(build="scavenged", steel=(152, 130, 90), glass=(8, 12, 6), glass_lo=(30, 40, 14),
                 accent=(52, 46, 32), accent2=(150, 154, 156), crest=(1.0, 0.84, 0.52), crest_k=0.4),
-    "Turkiye": dict(build="faceted", steel=(100, 106, 94), glass=(8, 16, 18), glass_lo=(5, 10, 12),
-                    accent=(40, 200, 190), accent2=(66, 72, 70), crest=(0.5, 1.0, 0.95), crest_k=0.3),
 }
 # The watcher's HUD and the console tooltips (round 19, 2026-11-05): no side's, so the neutral steel family,
 # round 18's three tiers in the desk build.  Plain graphite steel with no hue, square on the screen's edges and
@@ -623,8 +596,8 @@ BAR_LOOKS = {   # the bar's own steel, apart from SIDES, which the sheets, cards
 # Round 20 (2026-11-06, the owner's pick A of experiments/hud-sides-modern/observer/round20): the watcher belongs
 # to no side, so each of his boxes is built the way one side builds, in the same neutral graphite.  The radar and
 # the players' column are America's box under an arrow-point ledge, the followed player's panel China's stepped
-# rail with its rivets and dark lacquer band, the selection box Turkiye's wide chamfer, armour panel, range
-# ticks and recessed fasteners under a mount that holds the tally, and the drawers on the right the GLA's scrap,
+# rail with its rivets and dark lacquer band, the selection box America's 45 degree cut, seams, hairline
+# and octagon studs under a mount that holds the tally, and the drawers on the right the GLA's scrap,
 # welded patches and odd bolts.  The Tab screen and the tooltips stand beside the radar box and take its build
 # (skin); the shading stays the desk's even anodising, so no side's rust or brushing comes with a build.
 BUILDS["desk"] = dict(metric="edt", bevel=2.0, corner="cut")
@@ -684,117 +657,266 @@ def tab_plate_box(solid, production_top):
     return int(xs.min()) + x0, int(ys.min()) + TOP, int(xs.max()) + 1 + x0, max(foot + 1, production_top)
 
 
-# The smoke signals' plate (the owner's pick "top" of experiments/proofs/2026-11-11/signal-buttons, 2026-11-11):
-# three keys (attack, defend, attention: InGameUI's SignalKind) seated in a plate that stands on the radar's top
-# edge, square on the screen's left edge, in the side's build.  Minimap Size grows the radar up and right out of
-# the painting's box under a frame the code draws (fitSquareRadar, drawGrownRadarFrame), and the painting stays
-# where it is, so the plate is not painted on the bar: it is a piece of its own, <S>ProSignalPlate on the side's
-# TabPanel sheet, its foot open, which the code draws into the scheme's SignalPlateUL/LR and lifts, keys with it,
-# onto the grown frame's top edge when that stands higher than the ledge.  Keys 40x30, the tabs' family.
-SIGNAL_KEY = (40, 30)
-SIGNAL_KINDS = ("Attack", "Defend", "Attention")
-SIGNAL_SEATS = [(8 + 44 * i, 761, 48 + 44 * i, 791) for i in range(3)]       # screen, at 100%
-SIGNAL_FOOT = {"America": 795, "China": 795, "Gla": 800, "Turkiye": 795}       # where the plate stands on the ledge
-SIGNAL_AT = (8, 732)                            # TabPanel sheet: the plate, the keys right of it (signal_boxes)
+# The ping wheel (2026-12-19; eight slices since 2026-12-22, the owner's pick; only --ping-wheel draws it).  Alt and the
+# left button held on the ground open the slices round the press (InGameUI::drawPingWheel, PING_WHEEL_SLICES), slice 0
+# centred on twelve o'clock, each 42.8 degrees with 2.2 between, from the hub (0.35 of the outer radius, where letting
+# go sends nothing) out to the outer radius, 132 px at 1080.  ReforgedHud<Side>PingWheel holds the ring's bed (the
+# slices, and the hub with its small grey cross, in the bar's three tiers and the side's build) and the same ring with
+# every slice lit (the bezel in bright steel, the well filled with the side's open colour as a pressed key's face, a
+# glow past the outer edge; clear in the hub and the gaps), from which the code cuts the aimed slice's sector and lays
+# it over the bed.  The icons are every side's alike: ReforgedPingWheel<Kind>, Tools/ping_light.py.
+# Drawn at PING_K texels a pixel at 1080, so the ring stays sharp at 4K; lengths below are 1080 pixels times K.
+PING_SLICES = 8
+PING_STEP = 360 / PING_SLICES
+PING_K = 2.0                                    # texels a pixel at 1080
+PING_R = 132 * PING_K                           # the outer radius in texels
+PING_HUB = 0.35 * PING_R
+PING_HALF = (PING_STEP - 2.2) / 2               # a slice's half span, degrees
+PING_SQUARE = 608                               # the bed's and the lit ring's square: 2 x 1.15 x PING_R, up to whole blocks
+PING_C = PING_SQUARE / 2.0
+PING_SHEET = (2048, 1024)
 
 
-def signal_plate(side_name, _made={}):
-    """The plate in screen pixels at 100% radar: (image cropped to its steel, its box).  Drawn on its own canvas,
-    open along the screen's left edge and its foot, so it reads as standing out of whatever it stands on."""
-    if side_name not in _made:
-        _made[side_name] = _signal_plate(side_name)
-    return _made[side_name]
+def ping_boxes():
+    """The wheel's pieces' MappedImage names (after the prefix) and boxes on ReforgedHud<Side>PingWheel."""
+    S = PING_SQUARE
+    return {"PingWheelBed": (4, 4, 4 + S, 4 + S), "PingWheelLit": (620, 4, 620 + S, 4 + S)}
 
 
-def signal_outline(build, foot):
-    """The plate's outline in screen pixels at 100% radar, its foot (open and straight) at foot."""
-    if build == "machined":                     # 45 degree cuts
-        outline = [(0, 752), (146, 752), (158, 764), (158, foot), (0, foot)]
-    elif build == "terraced":                   # its end flicking up as an eave
-        outline = ([(0, 752)] + curve((130, 752), (150, 752), (166, 740), 4)
-                   + curve((166, 740), (156, 748), (154, 758), 4)[1:] + [(154, foot), (0, foot)])
-    elif build == "scavenged":                  # a scrap sheet out of square, its top crooked
-        outline = [(x, y + TOP) for x, y in jitter([(0, 754 - TOP), (70, 751 - TOP), (148, 756 - TOP), (157, 768 - TOP),
-                                                     (155, foot - TOP), (0, foot - TOP)], 7, 1.5, 12)]
-        outline = [(x, foot if y > foot - 2 else y) for x, y in outline]     # the foot stays open and straight
-    else:                                       # wide chamfers
-        outline = [(0, 752), (140, 752), (158, 770), (158, foot), (0, foot)]
-    return outline
+def ping_angle(r, s, edge):
+    """The angle, clockwise from twelve o'clock, of a point r from the centre and s in from the left (edge 0) or
+    right (edge 1) side of the slice at twelve o'clock."""
+    a = np.radians(PING_HALF) - np.arcsin(min(s / r, 1.0))
+    return -a if edge == 0 else a
 
 
-def _signal_plate(side_name):
+def ping_pt(r, s, edge):
+    a = ping_angle(r, s, edge)
+    return (PING_C + r * np.sin(a), PING_C - r * np.cos(a))
+
+
+def ping_arc(r, a0, a1, step):
+    """The points strictly between angles a0 and a1 on radius r, about step apart."""
+    n = max(1, int(abs(a1 - a0) * r / step))
+    return [(PING_C + r * np.sin(a), PING_C - r * np.cos(a)) for a in np.linspace(a0, a1, n + 1)[1:-1]]
+
+
+def ping_corner(kind, c, r, d, outer):
+    """A slice's corner as (r, s) points: an outer one from the side to the arc, an inner one from the arc to the
+    side.  eave (outer only) runs the side on past the arc by c and sweeps back down to it, a pagoda's eave."""
+    if kind == "cut":
+        return [(r - c, d), (r, d + c)] if outer else [(r, d + c), (r + c, d)]
+    if kind == "notch":
+        return [(r - c, d), (r - c, d + c), (r, d + c)] if outer else [(r, d + c), (r + c, d + c), (r + c, d)]
+    if kind == "eave":
+        return [(r + c, d), (r + 0.55 * c, d + 0.5 * c), (r + 0.25 * c, d + 1.1 * c), (r + 0.08 * c, d + 1.8 * c),
+                (r, d + 2.6 * c)]
+    return [(r, d)]
+
+
+def ping_outline(r0, r1, d, inner, outer, step=4.0):
+    """A slice's outline at twelve o'clock: radii r0..r1, its two sides moved in parallel by d, inner and outer
+    each the (left, right) corners as (kind, size).  Its sides stay on the slice's own sector, so the code's cut of
+    the lit ring never reaches past them."""
+    in0, in1 = (ping_corner(k, c, r0, d, False) for k, c in inner)
+    out0, out1 = (ping_corner(k, c, r1, d, True) for k, c in outer)
+    pts = [ping_pt(r, s, 0) for r, s in in0 + out0]
+    pts += ping_arc(r1, ping_angle(r1, out0[-1][1], 0), ping_angle(r1, out1[-1][1], 1), step)
+    pts += [ping_pt(r, s, 1) for r, s in reversed(out1)] + [ping_pt(r, s, 1) for r, s in reversed(in1)]
+    pts += ping_arc(r0, ping_angle(r0, in1[0][1], 1), ping_angle(r0, in0[0][1], 0), step)
+    return pts
+
+
+def ping_slice(build, i):
+    """Slice i's plate and glass well at twelve o'clock (turned i steps to stand), the well's radii and the
+    plate's outer radius."""
+    K, R, H = PING_K, PING_R, PING_HUB
+    rw, side = (H + 7 * K, R - 11.5 * K), 7 * K
+    if build == "machined":                     # 45 degree cuts, deep on the outer corners
+        plate_ = ping_outline(H, R, 0, [("cut", 3 * K)] * 2, [("cut", 8 * K)] * 2)
+        well_ = ping_outline(rw[0], rw[1], side, [("cut", 2 * K)] * 2, [("cut", 5 * K)] * 2)
+        return plate_, well_, rw, R
+    if build == "terraced":                     # eaves flicking up past the rim, stepped corners
+        plate_ = ping_outline(H, R, 0, [("notch", 2.5 * K)] * 2, [("eave", 5 * K)] * 2)
+        well_ = ping_outline(rw[0], rw[1], side, [("notch", 2 * K)] * 2, [("notch", 3.5 * K)] * 2)
+        return plate_, well_, rw, R
+    rng = np.random.default_rng(90 + i)         # scrap: each corner cut its own way, the rim short and bitten
+
+    def pick(lo, hi):
+        k = rng.choice(3, p=(0.5, 0.25, 0.25))
+        return [("cut", rng.uniform(lo, hi) * K), ("notch", rng.uniform(lo, hi) * 0.45 * K), ("none", 0)][k]
+    r1 = R - rng.uniform(0, 4) * K
+    plate_ = jitter(ping_outline(H, r1, 0, [pick(1.5, 4), pick(1.5, 4)], [pick(4, 10), pick(4, 10)], step=14),
+                    70 + i, 1.2 * K, 7)
+    rw = (rw[0], r1 - 11.5 * K)
+    well_ = ping_outline(rw[0], rw[1], side, [pick(1, 3), pick(1, 3)], [pick(2, 5), pick(2, 5)])
+    return plate_, well_, rw, r1
+
+
+def ping_hub(p, build):
+    """The hub, where letting go sends nothing: a plate of the side's shape round a glass well for the cross."""
+    K, C, h = PING_K, PING_C, PING_HUB - 3 * PING_K
+    tiers = dict(shell_top=4 * K, lip_top=7 * K, inset=3 * K, lip_bevel=2 * K, shell_bevel=3 * K)
+    closed = (False,) * 4
+    if build == "machined":                     # an octagon, four octagon studs on its lip
+        p.tiers([regular(C, C, h, 8, np.pi / 8)], closed, **tiers)
+        p.sink([regular(C, C, h * 0.68, 8, np.pi / 8)], 6 * K, 2.5 * K)
+        for k in range(4):
+            a = np.pi / 8 + k * np.pi / 2
+            p.stud(C + h * 0.80 * np.cos(a), C + h * 0.80 * np.sin(a), 1.6 * K)
+    elif build == "terraced":                   # a square with stepped corners, a rivet on each side
+        q = h * 0.80
+        p.tiers([plate(C - q, C - q, C + q, C + q, *[("notch", 8 * K)] * 4)], closed, **tiers)
+        q *= 0.66
+        p.sink([plate(C - q, C - q, C + q, C + q, *[("notch", 4 * K)] * 4)], 6 * K, 2.5 * K)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            p.rivet(C + h * 0.655 * dx, C + h * 0.655 * dy, 1.1 * K)
+    else:                                       # a lopsided scrap of plate, a patch welded across one side, odd bolts
+        rng = np.random.default_rng(131)
+
+        def pt(r, a):
+            return C + r * np.sin(a), C - r * np.cos(a)
+        edge = [pt(r, a) for r, a in zip(rng.uniform(0.86, 1.02, 7) * h, np.linspace(0, 2 * np.pi, 8)[:-1] + rng.uniform(-0.2, 0.2, 7))]
+        p.tiers([jitter(edge, 133, 1.2 * K, 7)], closed, **tiers)
+        p.sink([[pt(r, a) for r, a in zip(rng.uniform(0.52, 0.62, 6) * h, np.linspace(0, 2 * np.pi, 7)[:-1] + 0.3 + rng.uniform(-0.15, 0.15, 6))]],
+               6 * K, 2.5 * K)
+        px, py = pt(h * 0.79, np.radians(208))
+        sh = sheet(px - 9 * K, py - 2 * K, px + 9 * K, py + 2 * K, 22)
+        p.bump([sh], 1.4 * K, 0.8 * K, STEEL)
+        for e0, e1 in zip(sh, sh[1:] + sh[:1]):
+            p.weld(e0, e1, seed=140 + int(e0[0]), r=1.1 * K)
+        for k, (a, r) in enumerate(((20, 1.5), (118, 1.1), (300, 1.3))):
+            p.bolt(*pt(h * 0.78, np.radians(a)), r * K, seed=150 + k)
+
+
+def ping_cross():
+    """The hub's small cross, grey with a dark keyline: 18 pixels an arm to arm at 1080, a 54 texel square."""
+    n, big = int(27 * PING_K), 8
+    c, a, b = n / 2, 9 * PING_K, 2.3 * PING_K
+    q = rotated([(c - b, c - a), (c + b, c - a), (c + b, c - b), (c + a, c - b), (c + a, c + b), (c + b, c + b), (c + b, c + a),
+                 (c - b, c + a), (c - b, c + b), (c - a, c + b), (c - a, c - b), (c - b, c - b)], c, c, 45)
+    m = Image.new("L", (n * big, n * big), 0)
+    ImageDraw.Draw(m).polygon([(x * big, y * big) for x, y in q], fill=255)
+    m = np.asarray(m) > 127
+    key = ndimage.distance_transform_edt(~m) <= 1.6 * PING_K * big
+    grey, al = (v.astype(np.float32).reshape(n, big, n, big).mean(axis=(1, 3)) for v in (np.where(m, 0.58, 0.03) * key, key))
+    return np.where(al > 0, grey / np.maximum(al, 1e-6), 0), al
+
+
+def ping_ring(side_name, lit):
+    """The ring's bed (lit False: the slices and the hub with its cross, a short shadow under them) or every slice lit
+    (no hub, clear outside the slices but for the glow past their outer edge), PING_SQUARE square round the press."""
     look = BAR_LOOKS[side_name]
-    build = look["build"]
-    foot, top0 = SIGNAL_FOOT[side_name], 700
-    W = 220
-    p = Painter(W, foot - top0)
-    outline = signal_outline(build, foot)
-    L = lambda poly: [(x, y - top0) for x, y in poly]      # noqa: E731
-    p.tiers([L(outline)], (False, True, True, False), 9, 12, 4, 2.0)
-    corner = {"machined": "cut", "terraced": "notch", "scavenged": "rough"}.get(build, "cut")
-    for r in SIGNAL_SEATS:
-        p.sink([L(plate(*grow(r, 2), tl=(corner, 3), tr=(corner, 3), br=(corner, 3), bl=(corner, 3)))], 4, 1.6)
-    if build == "machined":
-        for y in (770, 786):
-            p.stud(148, y - top0, 2.0)
-        p.inlay([L(plate(6, 755, 138, 756))], ACCENT, 0.5)
-    elif build == "terraced":
-        p.inlay([L(plate(6, 755, 140, 758))], ACCENT, 0.3)
-        for y in (772, 784):
-            p.rivet(146, y - top0, 1.8)
-        p.bump([L(regular(146, 762, 2.0, 12))], 2.2, 1.4, GOLDM)
-    elif build == "scavenged":
-        for i, (x, y, r) in enumerate(((147, 768, 2.3), (149, 787, 1.7))):
-            p.bolt(x, y - top0, r, seed=60 + i)
+    build, K, R, H, C = look["build"], PING_K, PING_R, PING_HUB, PING_C
+    p = Painter(PING_SQUARE, PING_SQUARE)
+    closed = (False,) * 4
+    tiers = dict(shell_top=4 * K, lip_top=7 * K, inset=3 * K, lip_bevel=2 * K, shell_bevel=3 * K,
+                 lip_mat=BRIGHT if lit else None)
+    wells = []
+    for i in range(PING_SLICES):
+        def rot(poly, i=i):
+            return rotated(poly, C, C, PING_STEP * i)
+
+        def at(r, s=None, edge=0, x=0.0):       # r out on the middle line, x to its right; or s in from a side
+            q = ping_pt(r, s, edge) if s is not None else (C + x, C - r)
+            return rot([q])[0]
+        plate_, well_, rw, r1 = ping_slice(build, i)
+        p.tiers([rot(plate_)], closed, **tiers)
+        p.sink([rot(well_)], 6 * K, 2.5 * K)
+        wells.append(rw)
+        if build == "machined":                 # a blue chevron pointing out in the rim, octagon studs by the cuts
+            y, w, rise, t = C - (R - 5.6 * K), 14 * K, 3.4 * K, 2.2 * K
+            chev = [(C - w / 2, y + rise), (C, y), (C + w / 2, y + rise), (C + w / 2, y + rise + t), (C, y + t),
+                    (C - w / 2, y + rise + t)]
+            p.inlay([rot(chev)], ACCENT, 0.7 * K)
+            for e in (0, 1):
+                p.stud(*at(R - 8.2 * K, 12 * K, e), 1.5 * K)
+        elif build == "terraced":               # a red lacquer band under the eaves, a row of rivets, a gold stud
+            p.inlay([rot(ping_outline(R - 7.4 * K, R - 5.9 * K, 9 * K, [("none", 0)] * 2, [("none", 0)] * 2))], ACCENT, 0.3 * K)
+            r = R - 9.2 * K
+            span = PING_HALF - np.degrees(np.arcsin(14 * K / r))
+            for a in np.radians(np.linspace(-span, span, 5)):
+                p.rivet(*rot([(C + r * np.sin(a), C - r * np.cos(a))])[0], 0.95 * K)
+            p.bump([regular(*at(H + 4.6 * K), 1.2 * K, 12)], 1.1 * K, 0.7 * K, GOLDM)
+        else:                                   # a patch welded on crooked, odd bolts, each slice its own
+            rng = np.random.default_rng(120 + i)
+            if rng.random() < 0.7:
+                x, deg = rng.uniform(-28, 28), rng.uniform(-8, 8)
+                yc = C - (r1 - 7.6 * K)
+                sh = rot(sheet(C + x - 7 * K, yc - 1.8 * K, C + x + 7 * K, yc + 1.8 * K, deg))
+                p.bump([sh], 1.4 * K, 0.8 * K, STEEL)
+                for e0, e1 in zip(sh, sh[1:] + sh[:1]):
+                    p.weld(e0, e1, seed=160 + i * 7 + int(e0[0]), r=1.1 * K)
+            p.bolt(*at(r1 - 7.6 * K, rng.uniform(11, 14) * K, int(rng.integers(2))), rng.uniform(1.1, 1.6) * K, seed=170 + i)
+    if not lit:
+        ping_hub(p, build)
+    img = bar_finish(shade(p, look, shadow=not lit, falloff=False), p, look, scan=False, gloss=False)
+
+    # retail's scanlines in the glass, a pixel dark and a pixel light at 1080 (two texels each); lit, the glass is the
+    # pressed key's face instead: the side's open colour rising toward the rim, a brighter bar along the well's outer
+    # edge, the scanlines fainter
+    S = PING_SQUARE
+    gm = (p.mat == GLASS).astype(np.float32).reshape(S, SS, S, SS).mean(axis=(1, 3))[..., None]
+    a = np.asarray(img, np.float32) / 255
+    rgb, al = a[..., :3], a[..., 3:]
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) + 0.5
+    rr = np.hypot(xx - C, yy - C)
+    ang = np.degrees(np.arctan2(xx - C, C - yy)) % 360
+    scan = np.where((np.arange(S) // 2) % 2 == 0, 0.74, 1.0)[:, None, None]
+    if not lit:
+        rgb = rgb * (1 - gm) + rgb * scan * gm
+        grey, k = ping_cross()
+        n, o = len(k), int(C) - len(k) // 2
+        hub = rgb[o:o + n, o:o + n]
+        hub[:] = hub * (1 - k[..., None]) + (grey * k)[..., None]
     else:
-        for x, y in ((148, 776), (148, 788)):
-            p.inlay([L(regular(x, y, 2.6, 12))], DARK, 1.0)          # a recessed fastener
-            p.bump([L(regular(x, y, 1.4, 6))], 0.6, 0.6, STEEL)
-    img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, gloss=False)
-    if build == "faceted":
-        img = led(img, [((4, 755 - top0), (138, 755 - top0))], [])
-    a = np.asarray(img)[..., 3]
-    ys, xs = np.nonzero(a)
-    box = (0, int(ys.min()) + top0, int(xs.max()) + 1, foot)
-    return img.crop((0, box[1] - top0, box[2], foot - top0)), box
+        colour = np.array(COMMAND_TAB_OPEN[side_name], np.float32) / 255
+        idx = np.rint(ang / PING_STEP).astype(int) % PING_SLICES
+        r0 = np.array([w[0] for w in wells])[idx]
+        r1w = np.array([w[1] for w in wells])[idx]
+        t = np.clip((rr - r0) / (r1w - r0), 0, 1)[..., None]
+        face = colour * (0.34 + 0.62 * t) * np.where(scan > 0.8, 1.0, 0.9)     # dark at the hub: the icons are coloured
+        face = np.where((rr > r1w - 3 * K)[..., None], np.minimum(colour * 1.25 + 60 / 255, 1), face)
+        rgb = rgb * (1 - gm) + np.clip(face, 0, 1) * gm
+        off = np.abs(((ang + PING_STEP / 2) % PING_STEP) - PING_STEP / 2)      # degrees off the nearest slice's middle
+        glow = ndimage.gaussian_filter(al[..., 0], 5 * K) * 1.7
+        glow = np.clip(glow, 0, 1) * 0.6 * (rr > R - 2 * K) * (off <= PING_HALF)
+        gc = np.minimum(colour * 1.2 + 40 / 255, 1)
+        rgb = rgb * al + gc * glow[..., None] * (1 - al)
+        al = al + glow[..., None] * (1 - al)
+        rgb = np.where(al > 0, rgb / np.maximum(al, 1e-6), 0)
+    return Image.fromarray((np.clip(np.dstack([rgb, al]), 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
 
 
-def signal_boxes(side_name):
-    """Every signal piece's MappedImage name (after the prefix) and box on the side's TabPanel sheet."""
-    x0, y0 = SIGNAL_AT
-    _, box = signal_plate(side_name)
-    out = {"SignalPlate": (x0, y0, x0 + box[2] - box[0], y0 + box[3] - box[1])}
-    w, h = SIGNAL_KEY
-    for i, kind in enumerate(SIGNAL_KINDS):
-        for j, state in enumerate(COMMAND_TAB_STATES):
-            x, y = x0 + 200 + (w + 3) * j, y0 + (h + 3) * i
-            out["Signal" + kind + state] = (x, y, x + w, y + h)
-    return out
+def paint_ping_wheel(side_name):
+    sheet_img = Image.new("RGBA", PING_SHEET, (0, 0, 0, 0))
+    boxes = ping_boxes()
+    put(sheet_img, ping_ring(side_name, False), boxes["PingWheelBed"])
+    put(sheet_img, ping_ring(side_name, True), boxes["PingWheelLit"])
+    return sheet_img
 
 
-def signal_pieces(side_name):
-    img, _ = signal_plate(side_name)
-    out = {"SignalPlate": img}
-    out.update({"Signal" + kind + state: signal_key(side_name, kind, state)
-                for kind in SIGNAL_KINDS for state in COMMAND_TAB_STATES})
-    return out
-
-
-def signal_glyph(kind):
-    """The signal's glyph in a 22 box round (11, 11): (raised, ink)."""
-    def box(a, b, c, d):
-        return [(a, b), (c, b), (c, d), (a, d)]
-    if kind == "Attack":                        # a reticle: ring, four ticks, the centre dot
-        return ring(11, 11, 6.2, 1.9, 24) + [box(10.1, 2.4, 11.9, 6.6), box(10.1, 15.4, 11.9, 19.6), box(2.4, 10.1, 6.6, 11.9),
-                                            box(15.4, 10.1, 19.6, 11.9), octagon(9.5, 9.5, 12.5, 12.5, 0.9)], []
-    if kind == "Defend":                        # a plain shield, its top dipped, split down the middle
-        return [[(4.2, 3.2), (11, 4.8), (17.8, 3.2), (17.8, 10.4), (15.8, 15.4), (11, 19.4), (6.2, 15.4), (4.2, 10.4)]], \
-            [box(10.2, 6.6, 11.8, 16.6)]
-    return [[(11, 2.6), (19.8, 18.6), (2.2, 18.6)]], [box(10, 8.2, 12, 13.8), box(10, 15, 12, 17)]   # attention
-
-
-def signal_key(side_name, kind, state):
-    return key_piece(side_name, SIGNAL_KEY[0], SIGNAL_KEY[1], state, signal_glyph(kind), glyph_scale=0.8)
+def check_ping_wheel(sheet_img, side_name):
+    """The INI maps both pieces where ping_boxes puts them; the bed is solid in every slice's middle, where its icon
+    stands (0.665 of the outer radius out), and under the hub's cross; the lit ring is solid in the slices too and
+    clear in the hub and the gaps, so the code's sector of one slice shows that slice alone."""
+    want = {side_name + "Pro" + name: box for name, box in ping_boxes().items()}
+    got = read_mapped(side_name, "PingWheel")
+    assert got == want, "ReforgedHud%sPingWheel.ini maps %s, the sheet has %s" % (side_name, got, want)
+    S, C = PING_SQUARE, PING_C
+    bed, lit = (np.asarray(sheet_img.crop(box)).astype(np.int32) for box in ping_boxes().values())
+    grey = bed[int(C), int(C)]
+    assert grey[3] == 255 and grey[0] == grey[1] == grey[2] > 120, "%s: no cross in the hub" % side_name
+    bed, lit = bed[..., 3], lit[..., 3]
+    for i in range(PING_SLICES):
+        t = np.radians(PING_STEP * i)
+        x, y = int(C + 0.665 * PING_R * np.sin(t)), int(C - 0.665 * PING_R * np.cos(t))
+        assert bed[y, x] == 255 and lit[y, x] == 255, "%s: slice %d is not solid at its icon" % (side_name, i)
+    yy, xx = np.mgrid[0:S, 0:S] + 0.5
+    rr = np.hypot(xx - C, yy - C)
+    off = np.abs(((np.degrees(np.arctan2(xx - C, C - yy)) % 360 + PING_STEP / 2) % PING_STEP) - PING_STEP / 2)
+    stray = (lit > 8) & ((off > PING_HALF + np.degrees(1.5 / np.maximum(rr, 1))) | (rr < PING_HUB - 1.5))
+    assert not stray.any(), "%s: the lit ring shows %d texels outside its slices" % (side_name, stray.sum())
 
 
 # The grown radar's frame (prototype, 2026-11-11, not approved: nothing in the default run calls these, so every
@@ -803,11 +925,11 @@ def signal_key(side_name, kind, state):
 # fixed top-left piece with the ledge, a fixed top-right and bottom-right corner, and edges that tile (never
 # stretch), so a ragged edge, a rivet row or the range ticks repeat whole.  Laid out round the glass well, the
 # picture's rect joined with the painted glass (5,832..327,1064), so the frame always covers the painted box.
-GROWN_RIGHT = {"America": 18, "China": 18, "Gla": 22, "Turkiye": 18}       # the right lip, the glass's edge to the box's
+GROWN_RIGHT = {"America": 18, "China": 18, "Gla": 22}       # the right lip, the glass's edge to the box's
 GROWN_TOP, GROWN_LEDGE, GROWN_HEAD = 20, 17, 24     # box top lip over the glass, ledge over the box, room above that
 GROWN_TLW, GROWN_TILE = 282, 120                    # the top-left piece's width (ledge and its point), edge tile
-GROWN_PERIOD = {"America": 100, "China": 104, "Gla": 120, "Turkiye": 80}  # the right edge's tile, its fittings' period
-GROWN_RUNS = {"America": 5, "China": 5, "Gla": 4, "Turkiye": 6}           # the right lip's tiles in the reference
+GROWN_PERIOD = {"America": 100, "China": 104, "Gla": 120}  # the right edge's tile, its fittings' period
+GROWN_RUNS = {"America": 5, "China": 5, "Gla": 4}           # the right lip's tiles in the reference
 # The pieces join because the reference is drawn for it.  Every run in it is whole tiles from corner to corner where
 # the outline or a fitting changes along it (the top across, three tiles; the right lip down), the outline is
 # straight along every run (a ragged edge or a jog stays in the corners and the ledge), so a run cut anywhere still
@@ -897,17 +1019,6 @@ class GrownTiling:
                             scratches(rng, (self.pr, W), (self.pr, 0)), unit=False)
 
 
-def clip_below(poly, c):
-    """The part of a polygon at or below row c."""
-    out = []
-    for a, b in zip(poly, poly[1:] + poly[:1]):
-        if a[1] >= c:
-            out.append(a)
-        if (a[1] >= c) != (b[1] >= c):
-            out.append((a[0] + (b[0] - a[0]) * (c - a[1]) / (b[1] - a[1]), c))
-    return out
-
-
 def grown_frame_ref(side_name, glass=None):
     """The radar box drawn round a glass well in screen pixels: (image from x 0 and y0 down to 1080, y0)."""
     look = BAR_LOOKS[side_name]
@@ -940,17 +1051,8 @@ def grown_frame_ref(side_name, glass=None):
                   (Rx, 1080), (0, 1080)], 5)
         box = [(x, y) for x, y in box if not (180 < x < Rx - 30 and abs(y - otop) < 3.5 or y > otop + 40 and x < Rx and x > Rx - 4)]
         ledge = jl([(0, ltop + 4), (130, ltop), (200, ltop - 8), (238, ltop - 4), (244, ltop + 14), (0, ltop + 22)], 7, 1.5)
-    else:
-        box = [(0, otop), (Rx - 24, otop), (Rx, otop + 24), (Rx, 1080), (0, 1080)]
-        ledge = [(0, ltop), (224, ltop), (248, ltop + 24), (0, ltop + 26)]
-    # The signal keys' plate (signal_plate) stands on the ledge, lifted with the well (updateSignalKeys): its foot's
-    # last rows are the ledge's own, so the ledge's rim turns up round the plate instead of running under it
-    lift = yT - RADAR_GLASS_AT[1]
-    foot = SIGNAL_FOOT[side_name] + lift
-    seat = clip_below([(x, y + lift) for x, y in signal_outline(build, SIGNAL_FOOT[side_name])], foot - 8)
-    seat = [(x, foot + 3 if y >= foot - 0.01 else y) for x, y in seat]
     p.tiers([L(box)], None, 4.0, 7.0, 5.0, 2.6)
-    p.tiers([L(ledge), L(seat)], None, 9, 12, 4, 2.0)
+    p.tiers([L(ledge)], None, 9, 12, 4, 2.0)
     corner = {"machined": ("cut", 6), "terraced": ("notch", 4), "scavenged": ("rough", 4)}.get(build, ("cut", 5))
     p.recess([L(plate(0, yT - 5, xR + 5, 1080, tr=corner))], None, 3.0, 2.0)
     p.sink([L(plate(*grow(glass, 2)))], 5, 2)
@@ -977,20 +1079,8 @@ def grown_frame_ref(side_name, glass=None):
             p.bolt(x, y - y0, 2.6 + (i % 3) * 0.4, seed=i)
         for x in range(10 + GROWN_TILE, xR - 40, GROWN_TILE):   # the foot's bolt, one a tile as B repeats it
             p.bolt(x, 1068 - y0, 3.0, seed=1)
-    else:
-        ticks = [plate(Rx - 8, y + k, Rx - (2 if (k // 8) % 5 == 0 else 5), y + k + 1) for y in lip for k in range(0, P, 8)]
-        p.inlay([L(q) for q in ticks + [plate(x, ltop + 1, x + 1, ltop + 25) for x in (120,)]], INKM, 0.6)
-        sl, m, _ = p.silhouette([L(plate(186, ltop - 10, 218, ltop + 10, tl=("cut", 4), tr=("cut", 6)))], 9.0, "machined")
-        p.tint[sl][m] = SHELL_TINT
-        p.bump([L(plate(189, ltop - 8, 215, ltop + 8, tl=("cut", 3), tr=("cut", 5)))], 4.0, 1.4, STEEL)
-        p.sink([L(regular(205, ltop, 4.2, 16))], 3, 1.2)
-        for x, y in ((Rx - 6, 1068), (14, ltop + 21), (236, ltop + 22)):
-            p.inlay([L(regular(x, y, 2.8, 12))], DARK, 1.0)
-            p.bump([L(regular(x, y, 1.5, 6))], 0.6, 0.6, STEEL)
     tiling = GrownTiling(side_name, y0, p.h.shape) if glass == grown_ref(side_name) else None
     img = bar_finish(shade(p, look, shadow=False, falloff=False, tiling=tiling), p, look, gloss=False)
-    if build == "faceted":
-        img = led(img, [((6, ltop + 23 - y0), (110, ltop + 23 - y0))], [(205, ltop - y0, TURQ)])
     return img, y0
 
 
@@ -1001,7 +1091,7 @@ def grown_pieces(side_name, _made={}):
     return _made[side_name]
 
 
-# Where the pieces stand on the side's TabPanel sheet (below the Tab screen's painting, right of the signal pieces);
+# Where the pieces stand on the side's TabPanel sheet (below the Tab screen's painting);
 # their sizes are the side's (grown_pieces), the places the same on every sheet.
 GROWN_AT = {"TL": (400, 724), "T": (686, 724), "TR": (810, 724), "BR": (848, 724), "BL": (886, 724), "L": (895, 724),
             "R": (904, 724), "B": (930, 724), "C": (1054, 724)}
@@ -1015,8 +1105,8 @@ def grown_boxes(side_name):
 
 def grown_glass(picture, radar=RADAR_GLASS_AT):
     """The glass well the frame is laid round: the grown picture's rect joined with the painted glass (the scheme's
-    RadarUL/LR, 5,832..327,1064 at 1080), so the frame always covers the painted box, and the shift the signal plate
-    and its keys take (the well's top above the painted glass's top; 0 or less)."""
+    RadarUL/LR, 5,832..327,1064 at 1080), so the frame always covers the painted box, and how far the well's top
+    stands above the painted glass's top (0 or less)."""
     well = (min(picture[0], radar[0]), min(picture[1], radar[1]), max(picture[2], radar[2]), max(picture[3], radar[3]))
     return well, well[1] - radar[1]
 
@@ -1277,12 +1367,6 @@ def bar_gla(p, socket=True):
         p.bolt(x, y - TOP, 2.6 + (i % 3) * 0.4, seed=i)
 
 
-def star8(cx, cy, r):
-    """The eight-point girih star, two squares turned 45 degrees on each other."""
-    return [(cx + (r if i % 2 == 0 else r * 0.765) * np.cos(np.pi / 8 * i - np.pi / 2),
-             cy + (r if i % 2 == 0 else r * 0.765) * np.sin(np.pi / 8 * i - np.pi / 2)) for i in range(16)]
-
-
 def ring(cx, cy, r, w=1.0, n=28):
     a = np.linspace(0, 2 * np.pi, n + 1)
     return [[(cx + (r - w / 2) * np.cos(u), cy + (r - w / 2) * np.sin(u)), (cx + (r + w / 2) * np.cos(u), cy + (r + w / 2) * np.sin(u)),
@@ -1290,110 +1374,7 @@ def ring(cx, cy, r, w=1.0, n=28):
             for u, v in zip(a, a[1:])]
 
 
-def bar_turkiye(p, socket=True):
-    """The modern Turkish defence industry: clean angular armour with wide chamfers, a flat-topped money tab,
-    armour panels laid over the rail with gaps and recessed fasteners, an optic housing on the ledge, range
-    ticks and sensor windows, a faint pixel camouflage, and one low-contrast girih etching on the ledge and
-    along the rail.  Its LED lines and lamps are bar_lights."""
-    stack(p, [(0, 812), (321, 812), (345, 836), (345, 1080), (0, 1080)])
-    stack(p, [(0, 795), (224, 795), (248, 819), (0, 821)], 9, 12, 4, 2.0)
-    x1 = right_end(socket)
-    stack(p, plate(X0, 898, x1, 1080, tl=("cut", 18), tr=("cut", 18)))
-    left = [(X0, 920), (X0 + 44, 880), (TAB0 - 42, 880), (TAB0 - 12, 850), (TAB0 + 8, 832)]
-    t, d = TAB_PLATE_TOP, TAB_PLATE_DX
-    tabs = [(636, 880), (650, 866), (650, 856), (668, t),                      # wide chamfers, as the money tab's
-            (758 + d, t), (776 + d, 856), (776 + d, 866), (790 + d, 880)] if socket else []
-    stack(p, left[:2] + tabs + left[2:] + narrow(mirror(left), socket), 9, 13, 4, 2.2)
-    stack(p, plate(*RIGHT_BOX, tl=("cut", 30)))
-    stack(p, plate(*MOUNT, tl=("cut", 16)), 9, 12, 4, 2.2)
-    end_panel = [(X1 - 12, 914), (X1 - 44, 884), (X1 - 76, 884), (X1 - 76, 914)] if socket else \
-        [(x1 - 7, 914), (x1 - 24, 884), (1310, 884), (1310, 914)]
-    panels = [[(X0 + 12, 914), (X0 + 44, 884), (X0 + 76, 884), (X0 + 76, 914)],
-              end_panel,
-              [(TAB0 - 30, 878), (TAB0 - 8, 856), (TAB0 + 2, 856), (TAB0 + 2, 878)],
-              [(TAB2 + 30, 878), (TAB2 + 8, 856), (TAB2 - 2, 856), (TAB2 - 2, 878)],
-              [(1640, 877), (1660, 871), (1740, 871), (1740, 877)]]
-    p.bump([T(q) for q in panels], 2.2, 1.0, STEEL)
-    shell(p, plate(186, 785, 218, 805, tl=("cut", 4), tr=("cut", 6)), 9.0)
-    p.bump([T(plate(189, 787, 215, 803, tl=("cut", 3), tr=("cut", 5)))], 4.0, 1.4, STEEL)
-    well(p, regular(205, 795, 4.2, 16), 3, 1.2)
-    openings(p, "cut", 5, x1)
-    if socket:
-        tab_seats(p, "cut", 3)
-    for x, y in ((657, 862), (657, 873), (769 + d, 862), (769 + d, 873)) if socket else ():
-        p.inlay([T(regular(x, y, 2.6, 12))], DARK, 1.0)              # a recessed fastener
-        p.bump([T(regular(x, y, 1.4, 6))], 0.6, 0.6, STEEL)
-    for x, w in ((X0 + 22, 18), (X1 - 40, 18)) if socket else ((X0 + 22, 18), (x1 - 28, 12)):     # sensor windows
-        well(p, plate(x, 902, x + w, 907), 3, 1.0)
-    gaps = [plate(x, 882, x + 1, 914) for x in (X0 + 78, X1 - 79 if socket else 1307, TAB0 - 70, TAB2 + 69)]
-    gaps += [plate(333, y, 345, y + 1) for y in (900, 980)] + [plate(x, 866, x + 1, 875) for x in (1760, 1840)]
-    gaps += [plate(120, 796, 121, 820)]
-    p.inlay([T(q) for q in gaps], INKM, 0.9)
-    ticks = [plate(x, 866, x + 1, 869 if i % 5 else 872) for i, x in enumerate(range(1750, 1910, 8))]
-    ticks += [plate(337, y, 340 if i % 5 else 343, y + 1) for i, y in enumerate(range(990, 1066, 8))]
-    p.inlay([T(q) for q in ticks], INKM, 0.6)
-    L = layout()
-    etch = [T(star8(x, 808, 5.5)) for x in range(20, 116, 16)]
-    etch += [T(q) for x in range(20, 116, 16) for q in ring(x, 808, 7.2, 0.6, 20)]
-    etch += [T(star8(x, 907.5, 3.6)) for x in np.arange(L["power"][0] + 8, L["power"][2] - 4, 14)]
-    p.inlay(etch, DARK, 0.25)
-    for x, y in ((X0 + 5, 1000), (x1 - 5, 1000), (339, 1068), (1632, 1068), (X0 + 60, 910), (X1 - 60, 910) if socket else (1315, 893),
-                 (1906, 874), (14, 816), (236, 817), (1822, 866)):
-        p.inlay([T(regular(x, y, 2.8, 12))], DARK, 1.0)              # a recessed fastener
-        p.bump([T(regular(x, y, 1.5, 6))], 0.6, 0.6, STEEL)
-    rng = np.random.default_rng(5)                                   # the plates' pixel camouflage
-    n = ndimage.gaussian_filter(rng.standard_normal((512 // 4, 2048 // 4)), 1.4)
-    n /= n.std()
-    tone = np.kron(np.where(n < -0.5, 0.92, np.where(n > 0.6, 1.07, 1.0)).astype(np.float32), np.ones((4 * SS, 4 * SS), np.float32))
-    sel = (p.mat == STEEL) & p.alpha
-    p.tint[sel] *= tone[sel]
-
-
-TURQ, AMBER = (64, 226, 214), (255, 176, 48)
-
-
-def bar_lights(img, p, socket=True):
-    """Turkiye's turquoise LED edge lines and status lamps and its amber indicators, with a little glow kept
-    on the plate."""
-    lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    plate_line = (((668, TAB_PLATE_TOP + 3), (756 + TAB_PLATE_DX, TAB_PLATE_TOP + 3)),) if socket else ()
-    x1 = right_end(socket)          # the narrow end's panel top is 1310..x1 - 24, its sensor x1 - 28..x1 - 16
-    end_line = ((X1 - 46, 883), (X1 - 74, 883)) if socket else ((x1 - 23, 883), (1311, 883))
-    for (a, b) in (((X0 + 46, 883), (X0 + 74, 883)), end_line, ((TAB0 - 38, 877), (TAB0 - 10, 850)),
-                   ((TAB2 + 38, 877), (TAB2 + 10, 850)), ((1660, 869), (1740, 869)), ((6, 818), (110, 818)),
-                   ((1834, 875), (1908, 875))) + plate_line:
-        d.line([(a[0], a[1] - TOP), (b[0], b[1] - TOP)], fill=TURQ + (245,), width=1)
-    for x, y, c in ((X0 + 31, 904.5, TURQ), (X1 - 31 if socket else x1 - 22, 904.5, TURQ), (1640, 1066, AMBER), (1650, 1066, TURQ),
-                    (1822, 806, TURQ), (1822, 840, AMBER), (205, 795, TURQ)):
-        d.ellipse((x - 1.8, y - TOP - 1.8, x + 1.8, y - TOP + 1.8), fill=c + (255,))
-    glow = np.asarray(lay.filter(ImageFilter.GaussianBlur(3)), np.float32)
-    a = np.asarray(img, np.float32)
-    for layer, k in ((glow, 1.6), (np.asarray(lay, np.float32), 1.0)):
-        w = np.clip(layer[..., 3:4] / 255 * k, 0, 1) * (a[..., 3:4] / 255)
-        a[..., :3] = a[..., :3] * (1 - w) + layer[..., :3] * w
-    return Image.fromarray(a.astype(np.uint8), "RGBA")
-
-
-def led(img, lines, lamps):
-    """Lit lines one texel wide and round lamps with a little glow kept on the plate (bar_lights' way), for
-    the pieces drawn off the bar: Turkiye's card and Tab screen."""
-    lay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    for a, b in lines:
-        d.line([a, b], fill=TURQ + (235,), width=1)
-    for x, y, c in lamps:
-        d.ellipse((x - 1.6, y - 1.6, x + 1.6, y + 1.6), fill=c + (255,))
-    glow = np.asarray(lay.filter(ImageFilter.GaussianBlur(2)), np.float32)
-    a = np.asarray(img, np.float32)
-    for layer, k in ((glow, 1.4), (np.asarray(lay, np.float32), 1.0)):
-        w = np.clip(layer[..., 3:4] / 255 * k, 0, 1) * (a[..., 3:4] / 255)
-        a[..., :3] = a[..., :3] * (1 - w) + layer[..., :3] * w
-    return Image.fromarray(a.astype(np.uint8), "RGBA")
-
-
-BARS = {"America": bar_america, "China": bar_china, "Gla": bar_gla, "Turkiye": bar_turkiye}
-BAR_POST = {"Turkiye": bar_lights}
+BARS = {"America": bar_america, "China": bar_china, "Gla": bar_gla}
 
 
 def bar_finish(img, p, look, scan=True, gloss=True):
@@ -1440,7 +1421,7 @@ def paint_bar(side_name="America", socket=True):
     p = Painter(2048, 512)
     BARS[side_name](p, socket)
     img = money_sign(bar_finish(shade(p, look, SEAMS), p, look))
-    return BAR_POST[side_name](img, p, socket) if side_name in BAR_POST else img
+    return img
 
 
 # The Classic and Plain layouts have no command tabs, so the tabs' plate must not stand empty on the rail there:
@@ -1625,12 +1606,7 @@ def button(p, r, kind, state, build):
         # each DXT5 block it touches holds only the dark face and the blue: one texel of it, sharing a
         # block with the lip's crest or the bezel, lost its blue in most blocks
         inset, foot = (8, 4) if kind == "Close" else (6, 5)
-        sl, m = p.inlay([plate(x0 + inset, y1 - 6, x1 - inset, y1 - foot)], HILITE, 0.2)
-        if kind == "Close" and BUILDS[build].get("bevel", 1.0) * BEZEL_SCALE > BEZEL_FACE_INSET:
-            # laid flat where the bezel's chamfer runs on under the face (the faceted build's 4.7
-            # texels): on the slope the rule lit as a grey-to-pale gradient that DXT5 smeared into the
-            # white lip below, and in game it read as part of the lip
-            p.h[sl][m] = p.h[sl][m].max()
+        p.inlay([plate(x0 + inset, y1 - 6, x1 - inset, y1 - foot)], HILITE, 0.2)
     if kind is None:                            # a plate the code writes its text on
         return
     off = 1 if state == "P" else 0
@@ -1670,10 +1646,7 @@ def promo_window(p, x0, y0, build):
     notch = 8 if build != "terraced" else 6
     body = [(0, 0), (W, 0), (W, 50), (430, 50), (430, 136), (W, 136), (W, 462), (430, 462), (430, 548), (W, 548), (W, H), (0, H)]
     k = BUILDS[build]["corner"]
-    if k == "slant":
-        body = [(0, 10), (17, 0), (W - 10, 0), (W, 6), (W, 46), (434, 50), (430, 56), (430, 130), (434, 136), (W, 140), (W, 458),
-                (434, 462), (430, 468), (430, 542), (434, 548), (W, 552), (W, H - 6), (W - 10, H), (17, H), (0, H - 10)]
-    elif k == "notch":
+    if k == "notch":
         body = [(0, notch), (notch, notch), (notch, 0), (W - notch, 0), (W - notch, notch), (W, notch), (W, 50), (430, 50), (430, 136),
                 (W, 136), (W, 462), (430, 462), (430, 548), (W, 548), (W, H - notch), (W - notch, H - notch), (W - notch, H),
                 (notch, H), (notch, H - notch), (0, H - notch)]
@@ -1712,15 +1685,12 @@ def promo_window(p, x0, y0, build):
             sl, m, _ = p.raise_plate([poly], 5.0 + (k % 2) * 0.9, 1.2, STEEL)
             p.tint[sl][m] = tint
         p.raise_plate(inner(12, 6), 4.2, 1.2, STEEL)
-    else:                                       # composite with one wide flat facet for an edge
-        p.silhouette([body] + bosses, 4.0, "machined")
-        p.frame(inner(5, 8), 9.0, build)
     # nothing opaque past the outline: the sheets run on past the ragged edge, and the steps stay open
     win = (slice(max(y0 - 6, 0) * SS, (y0 + H + 6) * SS), slice(max(x0 - 6, 0) * SS, (x0 + W + 6) * SS))
     p.alpha[win] &= p.limit[win]
 
     # the openings
-    lip, depth, c = {"machined": (3, 6, 0), "terraced": (1.2, 8, 4), "scavenged": (2, 5, 4), "faceted": (4, 6, 5)}[build]
+    lip, depth, c = {"machined": (3, 6, 0), "terraced": (1.2, 8, 4), "scavenged": (2, 5, 4)}[build]
     if build == "terraced":                     # a heavy square rim round every band and socket
         for band in PROMO_BANDS:
             p.bump([shape(build, *R(band, 4), 3)], 2.0, 1.0)
@@ -1740,11 +1710,9 @@ def promo_window(p, x0, y0, build):
             p.raise_plate([plate(*r(tray[0] - 2, y - 1.3, tray[2] + 2, y + 1.3))], 1.5, 0.6, STEEL)
     window(p, R(PROMO_POINTS, 2), depth - 1, lip, 0, 6, build=build)
     window(p, R(PROMO_CLOSE, 2), 3, 2, 0, 6, STEEL, build)
-    if build == "faceted":
-        p.facets(40, 0.06, 0.45, 29)            # after the openings, so the glass stays flat
 
     # the rank's stars down the left margin: one, three, five
-    star_mat = GOLDM if build == "machined" else PAPERM if build in ("terraced", "faceted") else ACCENT2
+    star_mat = GOLDM if build == "machined" else PAPERM if build == "terraced" else ACCENT2
     for cy, n in PROMO_STARS:
         for k in range(n):
             yy = cy + (k - (n - 1) / 2) * 13
@@ -1782,13 +1750,6 @@ def promo_window(p, x0, y0, build):
         p.weld((x0 + 12, y0 + 584), (x0 + 530, y0 + 584), 152, 1.1)
         for i, (x, y) in enumerate(((6, 6), (W - 7, 8), (5, H - 6), (W - 6, H - 7), (270, 7), (150, H - 6))):
             p.bolt(x0 + x, y0 + y, 2.8, 30 + i)
-    else:
-        for y in np.arange(196, 410, 26):                       # triangle markers pointing in from the right
-            p.inlay([triangle(x0 + 534, y0 + y, 9, 10, "left")], ACCENT, 0.6)
-        for x, y in ((12, 10), (W - 12, 10), (12, H - 10), (W - 12, H - 10)):
-            p.bump([regular(x0 + x, y0 + y, 3.0, 6, np.pi / 6)], 0.8, 1.2, BRIGHT)
-        p.inlay([plate(*r(40, 9, 200, 11)), [(x0 + 200, y0 + 9), (x0 + 210, y0 + 14), (x0 + 210, y0 + 16), (x0 + 200, y0 + 11)],
-                 plate(*r(210, 14, 260, 16))], ACCENT, 0.4)
 
 
 def exp_bar(p, x0, y0, build):
@@ -1951,20 +1912,7 @@ def radar_scavenged(p, o, w):
         p.bolt(x, y, 2.8, 80 + i)
 
 
-def radar_faceted(p, o, w):
-    x0, y0, x1, y1 = o
-    p.silhouette([[(x0, y0), (x1 - 26, y0), (x1, y0 + 15), (x1, y1), (x0, y1)]], 4.0, "machined", screen=True)
-    p.frame([plate(x0, y0 + 6, x1 - 6, y1, tr=("slant", 12))], 9.0, "faceted", screen=True)
-    p.sink([plate(*grow(w, 4))], 6, 4)
-    p.facets(46, 0.06, 0.45, 23)
-    p.inlay([plate(x0, y0 + 10, x1 - 46, y0 + 12), [(x1 - 46, y0 + 10), (x1 - 36, y0 + 16), (x1 - 36, y0 + 18), (x1 - 46, y0 + 12)]],
-            ACCENT, 0.4)
-    p.inlay([triangle(x1 - 22, y0 + 18, 9, 10, "left")], ACCENT, 0.6)
-    p.inlay([plate(x1 - 15, y0 + 26, x1 - 13, y1)], ACCENT2, 0.4)
-    p.bump([regular(x1 - 13.5, y0 + 18, 3.0, 6, np.pi / 6)], 0.8, 1.2, BRIGHT)
-
-
-RADARS = {"machined": radar_machined, "terraced": radar_terraced, "scavenged": radar_scavenged, "faceted": radar_faceted}
+RADARS = {"machined": radar_machined, "terraced": radar_terraced, "scavenged": radar_scavenged}
 
 
 def radar_frame(side_name):
@@ -2013,7 +1961,7 @@ TRAY_MIRROR_CUTS = {"EdgeRight": (240, 88, 248, 158), "CornerTopRight": (240, 80
                     "CornerBottomRight": (240, 158, 248, 164), "StepRight": (160, 80, 168, 88)}
 TRAY_DOWN_CUTS = {"StepDown": (92, 86, 100, 92)}
 TRAY_CORNERS = {"machined": [("cut", 5), ("cut", 5), ("cut", 4)], "terraced": [("notch", 3), ("notch", 3), ("notch", 2.5)],
-                "scavenged": [("cut", 6), ("notch", 2.5), ("cut", 2.5)], "faceted": [("slant", 4), ("slant", 4), ("slant", 3)]}
+                "scavenged": [("cut", 6), ("notch", 2.5), ("cut", 2.5)]}
 
 
 def _tl(x, y, kind):
@@ -2068,19 +2016,10 @@ def tray_reference(side_name, layout="powers"):
         p.mat[sl][m & (d < 3.5)] = DARK
     elif build == "scavenged":
         p.silhouette([jitter(outline(), 17, 1.4, 9)], 5.0, build, STEEL, screen=True)
-    else:                                           # one wide flat facet for an edge
-        p.silhouette([outline()], 7.0, build, STEEL, screen=True)
     for x0, y0, x1, y1 in cells:
-        if build == "faceted":                      # each cell a tile of two triangles tilted their own ways
-            ys, xs = np.mgrid[y0 * SS:y1 * SS, x0 * SS:x1 * SS] / SS
-            u, v = (xs - x0) / 80.0, (ys - y0) / 70.0
-            upper = u + v < 1
-            p.h[y0 * SS:y1 * SS, x0 * SS:x1 * SS] += np.where(upper, 0.9 * u - 0.6 * v, -0.5 * u + 0.8 * v)
         if build == "terraced":
             p.bump([shape(build, x0 + 1, y0 + 2, x1 - 1, y1 - 2, 3)], 1.5, 0.8)
         p.sink([shape(build, x0 + 2, y0 + 4, x1 - 2, y1 - 4, 3)], 4.0, 1.5)
-        if build == "faceted":                      # a groove along each tile's top and inside edge
-            p.inlay([plate(x0, y0, x0 + 1, y1), plate(x0, y0, x1, y0 + 1)], INKM, 0.6)
     # what the edges carry, once per edge piece so each copy brings its own (the superweapon tray only
     # gives its step, which carries nothing)
     if layout == "superweapon":
@@ -2092,8 +2031,6 @@ def tray_reference(side_name, layout="powers"):
         p.weld((mx(100), 15), (mx(180), 15), 61, 1.0)
         for i, (x, y) in enumerate(((122, 13.5), (16, 104), (16, 84))):
             p.bolt(mx(x), y, 1.7, 90 + i)
-    elif build == "faceted":
-        p.bump([regular(mx(16), 123, 2.2, 6, np.pi / 6)], 0.6, 1.0, BRIGHT)
     return shade(p, side, shadow=False, falloff=False)
 
 
@@ -2155,12 +2092,6 @@ def tray_tab(side_name, up=False):
         p.silhouette([T(strap)], 5.0, build, STEEL)
         p.weld(pt(14.5, 8.6), pt(26.5, 7.8), 77, 1.0)
         p.bolt(*pt(20.5, 3.6), 2.4, 5)
-    else:                                           # a parallelogram of composite on a triangular bracket
-        p.silhouette([T(shape(build, 4, 6, 36, 27, 5))], 5.0, "faceted", STEEL)
-        p.sink([T(shape(build, 7.5, 10, 32.5, 24, 3))], 2.4, 1.0)
-        p.inlay([T(triangle(33, 24.5, 3, 3.4, "left"))], ACCENT, 0.4)
-        p.silhouette([T([(11, 0), (29, 0), (20, 9)])], 6.0, "faceted", STEEL)
-        p.bump([T(regular(20, 3.2, 2.2, 6, np.pi / 6))], 0.8, 1.0, BRIGHT)
     return shade(p, side).crop((4, 4, w + 4, h + 4))
 
 
@@ -2170,7 +2101,7 @@ def tray_tab(side_name, up=False):
 # black about 85% of the way up, faint rays rising through it (a few texels wide, unevenly spaced, each
 # 20 to 30% brighter or darker) and a faint scanline every third row.  Each build seeds its own rays.
 READY_GLOW = (72, 48)
-READY_RAYS = {"machined": (11, 1.0, 1.8), "terraced": (23, 1.8, 2.6), "scavenged": (37, 1.2, 3.2), "faceted": (41, 1.4, 2.2)}
+READY_RAYS = {"machined": (11, 1.0, 1.8), "terraced": (23, 1.8, 2.6), "scavenged": (37, 1.2, 3.2)}
 
 
 def ready_glow(build):
@@ -2254,7 +2185,7 @@ def put(sheet_img, img, box):
 # in the side's second accent of BAR_LOOKS and a flat glyph on it, as the prototypes drew them.  The
 # glyph is laid on after the light, antialiased: engraved and lit at this size it came out mottled.
 MOUNT_KINDS = ("General", "Minimize", "Maximize")
-MOUNT_GLYPH = {"America": INK, "China": INK, "Gla": INK, "Turkiye": (64, 226, 214)}
+MOUNT_GLYPH = {"America": INK, "China": INK, "Gla": INK}
 MOUNT_GLYPH_BUILD = {"terraced": "machined"}                    # China's minimise is the chevron and its bezel plain
 MOUNT_STATE = {"": 1.0, "H": 1.3, "P": 0.85, "I": 0.45}         # the face's brightness in each state
 
@@ -2343,7 +2274,7 @@ COMMAND_TAB_KINDS = ("Buildings", "Ground", "Aircraft")
 COMMAND_TAB_STATES = ("", "H", "P", "I")
 COMMAND_TAB_AT = (608, 216)                     # the Buildings up piece; states 3 apart across, kinds 3 down
 COMMAND_TAB_RIM = 1.5                           # the dark rim round the bezel
-COMMAND_TAB_OPEN = {"America": (70, 122, 232), "China": (204, 46, 30), "Gla": (214, 122, 40), "Turkiye": (44, 212, 198)}
+COMMAND_TAB_OPEN = {"America": (70, 122, 232), "China": (204, 46, 30), "Gla": (214, 122, 40)}
 
 
 def command_tab_boxes():
@@ -2381,7 +2312,7 @@ def command_tab(side_name, kind, state):
 # (previous).  Square, a command cell's height (70x70 at 1080; the owner's order of 2026-11-12), the code
 # narrowing the cell's window to match, in the tabs' family (key_piece) so they read as the bar's
 # controls among the cameos; the arrow is each build's own: America's chevron pair, China's stepped pyramid,
-# the GLA's lopsided wedge, Turkiye's triangle with its inner cut.  The glyph is flat paint, so the left one is
+# the GLA's lopsided wedge.  The glyph is flat paint, so the left one is
 # the right one's mirror.  The sheets are full, so each piece stands where there was room (PAGE_ARROW_AT).
 PAGE_ARROW = (70, 70)
 CHINA_PAGE_ARROW = "steps"      # --china-arrow; "steps" ships, "hull" and "slope" are todo 560's unapproved smooth ones
@@ -2407,8 +2338,6 @@ def page_arrow_glyph(build, right):
         raised, ink = [box(4.5, 3.5, 9, 18.5), box(9, 6.5, 13.5, 15.5), box(13.5, 9.2, 17.8, 12.8)], []
     elif build == "scavenged":
         raised, ink = [[(4.6, 4.2), (18.2, 11.8), (5.4, 18.4), (6.6, 12.4)]], [[(7.2, 9.6), (9.6, 10.6), (7.6, 11.4)]]
-    else:
-        raised, ink = [[(4.6, 3.8), (18.4, 11), (4.6, 18.2)]], [[(7.6, 8.4), (12.8, 11), (7.6, 13.6)]]
     if right:
         return raised, ink
     flip = lambda polys: [[(22 - x, y) for x, y in reversed(q)] for q in polys]  # noqa: E731
@@ -2467,7 +2396,7 @@ def key_piece(side_name, w, h, state, glyph_polys, corner=1, glyph_scale=1.0, bu
     cx, cy = w / 2 + off, h / 2 + off - (1.2 if down else 0)    # open: clear of the foot's bar
     place = lambda polys: [[(cx + (x - 11) * k, cy + (y - 11) * k) for x, y in q] for q in polys]  # noqa: E731
     mask = mask_of([(place(raised), 255), (place(ink), 0)])
-    colour = {"": MOUNT_GLYPH[side_name] if side_name == "Turkiye" else PAPER, "H": GOLD, "P": (14, 16, 22),
+    colour = {"": PAPER, "H": GOLD, "P": (14, 16, 22),
               "I": (92, 96, 100)}[state]
     glyph = Image.new("RGBA", (w, h), colour + (255,))
     glyph.putalpha(mask)
@@ -2488,16 +2417,13 @@ def ledge_outline(build, W):
         return [(25, 0), (W, 0), (W, H), (25, H), (25, 34), (14, 34), (14, 27), (3, 27), (3, 13), (14, 13), (14, 6), (25, 6)]
     if build == "scavenged":
         return [(22, 3), (40, 1.5), (70, 0), (W, 0), (W, H), (70, H), (52, H - 1.5), (27, H - 1), (3, 22)]
-    if build == "faceted":
-        return [(41, 0), (W, 0), (W, H), (13, H), (3, 30), (3, 22)]
     return [(25, 0), (W, 0), (W, H), (25, H), (3, 20)]
 
 
 # the fold button's face in its 28x28, each build's point inset
 FOLD_FACES = {"machined": [(16, 0), (28, 0), (28, 28), (16, 28), (0, 14)],
               "terraced": [(16, 0), (28, 0), (28, 28), (16, 28), (16, 23), (8, 23), (8, 19), (1, 19), (1, 9), (8, 9), (8, 5), (16, 5)],
-              "scavenged": [(15, 1), (28, 0), (27, 28), (14, 27), (1, 15)],
-              "faceted": [(20, 0), (28, 0), (28, 28), (8, 28), (2, 18), (2, 10.4)]}
+              "scavenged": [(15, 1), (28, 0), (27, 28), (14, 27), (1, 15)]}
 
 
 def build_ledge(side_name, folded=False):
@@ -2535,16 +2461,7 @@ def build_ledge(side_name, folded=False):
         p.bolt(53, 13, 2.2, 3)
         p.bolt(79, 26, 1.8, 5)
         p.bolt(rx + 61, 31, 1.6, 6)
-    else:                                           # an armour panel with a gap, fasteners, range ticks
-        p.bump([[(48, 7), (88, 7), (88, 25), (52, 25)]], 2.0, 0.9, STEEL)
-        p.inlay([plate(47, 7, 48, 25)], INKM, 0.9)
-        for x in (56, 82):
-            p.inlay([regular(x, 16, 2.4, 12)], DARK, 1.0)
-            p.bump([regular(x, 16, 1.3, 6)], 0.6, 0.6, STEEL)
-        p.inlay([plate(x, 30, x + 0.8, 33 if i % 2 else 35) for i, x in enumerate(range(50, 89, 5))], INKM, 0.6)
     img = bar_finish(shade(p, look, shadow=True, falloff=False), p, look, gloss=False)
-    if build == "faceted":                          # the LED line along the top lip, a lamp by the well
-        img = led(img, [((44, 3), (W, 3))], [(rx + 61, 20, TURQ)])
     if folded:
         return {"BuildLedgeLFolded": img.crop((0, 0, lw, LEDGE_H))}
     return {"BuildLedgeL": img.crop((0, 0, lw, LEDGE_H)), "BuildLedgeT": even(img.crop((lw, 0, lw + tw, LEDGE_H)), 1),
@@ -2638,359 +2555,372 @@ def paint_powers(side_name="America", svg_path=EMBLEM_SVG, frame=None, glow="B")
 
 # ---------------------------------------------------------------------------------------------- the talents
 
-# The general's powers window widened for the talents (the owner's pick of experiments/talents/mock.py,
-# 2026-11-10): two panels of 542x598 side by side, the powers on the left exactly as promo_window draws them,
-# the talents on the right in the same build, a mullion between and the dark flange in the bay behind the
-# left panel's two bosses.  The right panel holds five row wells lined up with the left's five button rows,
-# the spine's channel down their middle, the caption and hint wells and the close socket in its top right
-# corner; the old close socket on the left becomes the rank readout, a label slot over a numeral's glass.
-# Whatever changes in a match is a piece the code lays on: a plate in four states, the rank node in four
-# (Rejected is the Picked node: a rank is never rejected), the lit spine it stretches from node to node and
-# the arm to a picked plate on either side.  The code writes every word and number.  Everything is in the
-# window's texels, one a screen pixel at 1080; TALENT_X is the right panel's left edge.
-TALENT_W, TALENT_H, TALENT_X = 2 * 542, 598, 542
-TALENT_ROWS = [(54, 132), (178, 256), (260, 338), (342, 420), (466, 544)]     # the left's five button rows
-TALENT_NODE_X = 271
-TALENT_PLATES = ((22, 228), (314, 520))                 # A and B, each 4 in from its row's top and bottom
-TALENT_CLOSE = (482, 8, 530, 48)                        # the close button, sunk 2 round
-TALENT_CAPTION, TALENT_HINT = (13, 13, 470, 43), (13, 553, 529, 581)
-RANK_BAND, RANK_GLASS = (451, 481, 509, 496), (451, 499, 509, 529)     # in the left panel's old close socket
-TALENT_STATES = ("Locked", "Waiting", "Picked", "Rejected")
-TALENT_PAD = 4                                          # a plate's piece is the plate and 4 round it
-TALENT_NODE_PIECE, TALENT_SPINE_PIECE, TALENT_ARM_PIECE = (84, 72), (24, 64), (38, 20)
-TALENT_ARMS = {"Left": (219, 257), "Right": (285, 323)}         # each piece's x in the right panel
-TALENT_FACE = {"machined": 7, "terraced": 9, "scavenged": 6, "faceted": 8}     # plate edge to its face
-TALENT_TILT = {"Locked": -0.5, "Waiting": 0.4, "Picked": -0.3, "Rejected": 0.6}   # the GLA's sheets, degrees
+# The general's powers window with the talents on a strip at its right edge (the spine, the owner's pick of
+# experiments/talents/v3.py, 2026-12-24): the powers panel exactly as promo_window draws it and, behind its
+# right edge, a narrow plate in the same build: a blade, a tower of three storeys, three scraps.  The strip
+# holds the caption's well, two picture cells for each rank and the spine between them, a rank to each of the
+# powers' five button rows, rank 6 on the lowest.  Whatever changes in a match is a piece the code lays on, in
+# this order: the lit spine from the reached rank's middle down, the gold frame round the pair that waits, the
+# pictures, what closes the lost card, the tick on the taken one, each rank's node.  The code draws the close
+# button and writes every word and number.  Everything is in the window's texels, one a screen pixel at 1080.
+TALENT_W, TALENT_H = 744, 598
+TALENT_X = 637                                          # the spine's middle
+TALENT_RANKS = {6: 505, 7: 381, 8: 299, 9: 217, 10: 93}         # the middle of each rank's row
+TALENT_CELLS = {"A": (549, 624), "B": (650, 725)}       # each 30 up and down from its row's middle
+TALENT_CAPTION = (554, 17, 720, 45)
+TALENT_LIT = (TALENT_X - 12, 93, TALENT_X + 12, 543)
+TALENT_STATES = {"Locked": STEEL, "Waiting": GOLDM, "Picked": BRIGHT}   # a node's metal
+TALENT_TICK = 8                                         # half the tick's plate
 
 
-def talent_node_poly(build, cx, cy, s=1.0):
-    if build == "machined":                     # an octagon, 45 degree cuts
-        return octagon(cx - 25 * s, cy - 25 * s, cx + 25 * s, cy + 25 * s, 9 * s)
-    if build == "terraced":                     # a square with stepped corners
-        return shape("terraced", cx - 26 * s, cy - 24 * s, cx + 26 * s, cy + 24 * s, 7 * s)
-    if build == "scavenged":                    # a nut cut out of scrap, out of true
-        return jitter(regular(cx, cy, 28 * s, 6, 0.21), 93, 1.6 * s, 7)
-    return [(cx - 31 * s, cy), (cx - 15 * s, cy - 25 * s), (cx + 15 * s, cy - 25 * s),     # a long hexagon with
-            (cx + 31 * s, cy), (cx + 15 * s, cy + 25 * s), (cx - 15 * s, cy + 25 * s)]     # 30 degree flanks
+def talent_cell(rank, card):
+    (x0, x1), y = TALENT_CELLS[card], TALENT_RANKS[rank]
+    return (x0, y - 30, x1, y + 30)
 
 
-def talent_face(build, r):
-    k = TALENT_FACE[build]
-    return (r[0] + k, r[1] + k - 1, r[2] - k, r[3] - k + 1)
+def talent_layout():
+    """Where the code lays each piece in the window: name -> (x0, y0, x1, y1).  The tick is given on card 6A;
+    every other cell takes it the same way, its middle 9 in from the right edge and the foot."""
+    def centred(y, w, h):
+        return (TALENT_X - w // 2, y - h // 2, TALENT_X + w // 2, y + h // 2)
+    out = {"GeneralsPowerWindowWide": (0, 0, TALENT_W, TALENT_H), "TalentSpineLit": TALENT_LIT}
+    for rank, y in TALENT_RANKS.items():
+        out["TalentFrame%d" % rank] = centred(y, 218, 102)
+        for state in TALENT_STATES:
+            out["TalentNode%d%s" % (rank, state)] = centred(y, 48, 46)
+        for card in TALENT_CELLS:
+            out["TalentLost%d%s" % (rank, card)] = grow(talent_cell(rank, card), 4)
+    _, _, x1, y1 = talent_cell(6, "A")
+    out["TalentTick"] = (x1 - 20, y1 - 20, x1 + 2, y1 + 2)
+    return out
 
 
-def talent_plate(p, build, r, state):
-    """A bezel in the state's material round a sunk face: Locked dark, Waiting gold with a hazard strip
-    along the face's top, Picked the accent, Rejected a dark face behind a shutter's two rails and a faint
-    hatch, dim enough under the code's text that the sentence still reads."""
-    cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
-    tilt = TALENT_TILT[state] if build == "scavenged" else 0.0
-    corner = {"machined": 9, "terraced": 6, "scavenged": 8, "faceted": 8}[build]
-    p.frame([rotated(shape(build, *r, corner), cx, cy, tilt)], 4.0, build,
-            {"Picked": BRIGHT, "Waiting": GOLDM, "Rejected": DARK, "Locked": DARK}[state], 0.55)
-    f = talent_face(build, r)
-    fpoly = rotated(shape(build, *f, {"machined": 5, "terraced": 4, "scavenged": 4, "faceted": 5}[build]), cx, cy, tilt)
-    sl, m = p.sink([fpoly], 1.6 if state == "Picked" else 3.0, 1.4, ACCENT if state == "Picked" else GLASS)
-    if state == "Picked":                       # the accent face is painted: all of it, its lip too
-        p.mat[sl][m] = ACCENT
-    if build == "terraced":                     # rivets at the plate's two ends
-        for x in (r[0] + 4.5, r[2] - 4.5):
-            for y in (r[1] + 14, r[3] - 14):
-                p.rivet(x, y, 1.7)
-    elif build == "scavenged":                  # one bolt, a different corner in each state
-        k = TALENT_STATES.index(state)
-        p.bolt(*[(r[0] + 5, r[1] + 5), (r[2] - 5, r[1] + 5), (r[2] - 5, r[3] - 5), (r[0] + 5, r[3] - 5)][k], 2.2, k)
-    elif build == "faceted":                    # flush hex bolts on the long facet
-        for x in (r[0] + 5, r[2] - 5):
-            p.bump([regular(x, cy, 2.2, 6, np.pi / 6)], 0.6, 1.0, BRIGHT)
-    if state == "Waiting":
-        top, h = f[1] + 2, 7
-        p.inlay([plate(f[0] + 6, top, f[2] - 6, top + h)], INKM, 0.4)
-        for x in np.arange(f[0] + 6, f[2] - 6 - 12, 12):
-            p.inlay([[(x, top + h), (x + h, top), (x + h + 6, top), (x + 6, top + h)]], GOLDM, 0.4)
-    if state == "Rejected":
-        for y in (f[1] + 1.5, f[3] - 3.5):                         # the shutter's rails, outside the text
-            p.bump([plate(f[0] + 4, y, f[2] - 4, y + 2)], 0.6, 0.6, DARK)
-        lines = []
-        for x in np.arange(f[0] - (f[3] - f[1]), f[2], 10):
-            a, b = max(x, f[0] + 4), min(x + (f[3] - f[1]) - 8, f[2] - 4)
-            if b - a >= 2:
-                lines.append([(a, f[3] - 4 - (a - x)), (b, f[3] - 4 - (b - x)), (b, f[3] - 2.9 - (b - x)), (a, f[3] - 2.9 - (a - x))])
-        p.inlay(lines, DIM, 0.05)
-    return f
+def talent_plate(p, build, poly, top, inset, seed=0, tint=1.0):
+    """One of the strip's plates in its build's edge: America's dark flange under a satin frame, China's cast
+    terraces, the GLA's torn sheet on a darker one."""
+    if build == "terraced":
+        sl, m, d = p.silhouette([poly], top * 1.55, build, STEEL)
+        p.mat[sl][m & (d < inset)] = DARK
+        return
+    if build == "scavenged":
+        poly = jitter(poly, seed, inset * 0.4, 10)
+    sl, m, d = p.silhouette([poly], top * 0.57, build)
+    lip = d > inset
+    slope = np.clip((d - inset) / (3.0 if build == "machined" else 1.2), 0, 1)
+    p.h[sl] = np.where(lip, np.maximum(p.h[sl], slope * top), p.h[sl])
+    p.mat[sl][lip] = STEEL
+    p.tint[sl][m] = tint
 
 
-def talent_glow(img, mask, colour, grow_by, sigma, strength, axis=None):
-    """A light round mask laid under img: the mask grown and blurred, in colour.  axis 1 blurs only
-    across, for a piece the code stretches along its length."""
-    m = ndimage.binary_dilation(mask, iterations=grow_by) if grow_by else mask
-    g = ndimage.gaussian_filter(m.astype(np.float32), (0, sigma) if axis == 1 else sigma) * strength
-    under = np.zeros(img.size[::-1] + (4,), np.uint8)
+def talent_strip(p, build):
+    """The strip with its wells and its spine unlit, and what the build fixes to it."""
+    if build == "machined":                     # a blade, vertebrae cut into its outer edge, its foot swept back
+        talent_plate(p, build, [(526, 8), (720, 8), (738, 26), (738, 134), (727, 145), (727, 163), (738, 174), (738, 422),
+                                (727, 433), (727, 451), (738, 462), (738, 534), (712, 560), (526, 560)], 5.4, 5.0)
+    elif build == "terraced":                   # a tower of three storeys, an eave flicked up over each
+        talent_plate(p, build, plate(526, 10, 732, 560), 5.4, 4.0)
+        for y in (6, 144, 432):
+            p.silhouette([plate(526, y, 736, y + 9), plate(730, y - 3, 740, y + 6), plate(735, max(1, y - 8), 742, y + 2)], 9.6, build, STEEL)
+            p.inlay([plate(550, y + 3, 728, y + 6)], ACCENT, 0.3)
+        p.silhouette([plate(526, 552, 720, 566)], 8.0, build, DARK)
+    elif build == "scavenged":                  # three scraps, none the width of the next, welded where they lap
+        for k, (r, deg, cuts, tint) in enumerate((((526, 6, 733, 160), 0.5, (12, 4), 0.92), ((526, 146, 740, 446), -0.35, (5, 7), 1.06),
+                                                  ((526, 436, 732, 562), 0.8, (4, 18), 0.9))):
+            scrap = rotated(plate(*r, tr=("cut", cuts[0]), br=("cut", cuts[1])), 634, (r[1] + r[3]) / 2, deg)
+            talent_plate(p, build, scrap, 4.6 + 0.8 * (k % 2), 3.5, 40 + k, tint)
+        for y, seed in ((154, 171), (441, 172)):
+            p.weld((548, y), (730, y - 2), seed, 1.5)
+
+    lip, depth, c = {"machined": (3, 6, 0), "terraced": (1.2, 8, 4), "scavenged": (2, 5, 4)}[build]
+    if build == "terraced":
+        p.bump([shape(build, *grow(TALENT_CAPTION, 4), 3)], 2.0, 1.0)
+    window(p, TALENT_CAPTION, 3, 2, 0, c * 0.8, build=build)
+    for y in TALENT_RANKS.values():
+        window(p, (TALENT_X - 91, y - 33, TALENT_X + 91, y + 33), depth * 0.8, lip * 0.7, 0, c, build=build)
+    talent_spine(p, build)
+
+    for x in (592, 682):                        # the two bays the powers' title bands leave beside the spine
+        for y in (155, 443):
+            if build == "machined":
+                p.inlay(chevrons(x, y - 8, 14), ACCENT, 0.6)
+            elif build == "terraced":
+                for dx in (-22, -11, 0, 11, 22):
+                    p.rivet(x + dx, y + 11, 1.7)
+            elif build == "scavenged":
+                p.bolt(x, y + (12 if x < TALENT_X else 14), 2.8, x + y)
+
+
+def talent_spine(p, build):
+    """The spine and the dark channel the lit core lies in."""
+    x, top, foot = TALENT_X, 56, 552
+    if build == "machined":
+        p.raise_plate([[(x, top - 6), (x + 9, top + 4), (x + 9, foot - 8), (x + 16, foot), (x - 16, foot), (x - 9, foot - 8), (x - 9, top + 4)]],
+                      7.0, 2.4, STEEL)
+    elif build == "terraced":
+        joints = [plate(x - 14, y - 5, x + 14, y + 5) for y in (155, 258, 340, 443, foot - 4)]
+        p.raise_plate([plate(x - 9, top, x + 9, foot)] + joints, 7.5, 1.0, STEEL, "chessboard")
+    elif build == "scavenged":                  # four lengths of bar, none straight, welded end to end
+        for k, (y0, y1, deg) in enumerate(((448, foot, 1.0), (300, 455, -0.8), (150, 308, 0.6), (top, 160, -1.1))):
+            p.raise_plate([rotated(jitter(plate(x - 9, y0, x + 9, y1), 720 + k, 2.0, 9), x, (y0 + y1) / 2, deg)], 6.4 + k % 2, 1.4, STEEL)
+            if k:
+                p.weld((x - 8, y1 - 4), (x + 8, y1 - 5), 730 + k, 1.4)
+    p.sink([plate(x - 3.4, top + 8, x + 3.4, foot - 8)], 4.0, 1.0, GLASS)
+
+
+def talent_window(side_name):
+    side = SIDES[side_name]
+    p = Painter(TALENT_W, TALENT_H)
+    p.silhouette([plate(424, 46, 560, 552)], 2.6, "machined")       # the bays behind the powers' two bosses
+    talent_strip(p, side["build"])              # first: the powers panel covers its left edge
+    promo_window(p, 0, 0, side["build"])
+    return shade(p, side, shadow=False)
+
+
+def talent_piece(side_name, rect, draw, pad=16):
+    """What draw() lays in the window's coordinates, cut to rect; the canvas is pad wider each way for shade."""
+    x0, y0, x1, y1 = rect
+    p = Painter(x1 - x0 + 2 * pad, y1 - y0 + 2 * pad)
+    draw(Offset(p, pad - x0, pad - y0))
+    return shade(p, SIDES[side_name], shadow=False, falloff=False).crop((pad, pad, pad + x1 - x0, pad + y1 - y0))
+
+
+def talent_light(rect, poly, sigma):
+    """poly's light in rect, 1 deep inside it and falling off past its edge, and which texels poly covers."""
+    im = Image.new("L", (rect[2] - rect[0], rect[3] - rect[1]), 0)
+    ImageDraw.Draw(im).polygon([(x - rect[0], y - rect[1]) for x, y in poly], fill=255)
+    covered = np.asarray(im) > 0
+    return ndimage.gaussian_filter(covered.astype(np.float32), sigma), covered
+
+
+def talent_glow(img, strength, colour):
+    """img over a glow in colour (one, or one per texel), strength 0..1 per texel."""
+    under = np.zeros(strength.shape + (4,), np.uint8)
     under[..., :3] = colour
-    under[..., 3] = np.clip(g * 255, 0, 255).astype(np.uint8)
+    under[..., 3] = np.clip(strength * 255, 0, 255).astype(np.uint8)
     out = Image.fromarray(under, "RGBA")
     out.alpha_composite(img)
     return out
 
 
-def talent_mask(w, h, polys):
-    im = Image.new("L", (w, h), 0)
-    for poly in polys:
-        ImageDraw.Draw(im).polygon(poly, fill=255)
-    return np.asarray(im) > 0
+def talent_lit(img, light, colour):
+    """img with light added to its metal."""
+    a = np.asarray(img, np.float32).copy()
+    a[..., :3] = np.clip(a[..., :3] + light[..., None] * np.array(colour, np.float32), 0, 255)
+    return Image.fromarray(a.astype(np.uint8), "RGBA")
 
 
-def talent_piece(side_name, w, h, draw, pad=16, shadow=True):
-    p = Painter(w + 2 * pad, h + 2 * pad)
-    draw(p, pad)
-    return shade(p, SIDES[side_name], shadow=shadow, falloff=False).crop((pad, pad, pad + w, pad + h))
+def talent_spine_lit(side_name):
+    """The core the code cuts off at the rank reached: the same all along its length."""
+    x0, y0, x1, y1 = TALENT_LIT
+    colour = tuple(min(255, int(c * 1.6)) for c in SIDES[side_name]["accent"])
+    core = plate(TALENT_X - 2.2, y0 - 40, TALENT_X + 2.2, y1 + 40)
+    img = even(talent_piece(side_name, TALENT_LIT, lambda p: p.raise_plate([core], 1.0, 0.8, ACCENT)), 0)
+    light, covered = talent_light((x0, y0 - 40, x1, y1 + 40), core, 5)
+    light, covered = light[40:-40], covered[40:-40]
+    return talent_glow(talent_lit(img, light * covered * 0.45, colour), light * ~covered * 1.35, colour)
+
+
+def talent_frame(side_name, rank, window_img):
+    """The gold frame round a rank's waiting pair with both cells open, and its glow on the plate round it,
+    none past the strip's outline.  The glow takes the plate's own colour with it, so that laid over the window
+    it lights the steel instead of painting it brown."""
+    build = SIDES[side_name]["build"]
+    rect = talent_layout()["TalentFrame%d" % rank]
+    a, b = talent_cell(rank, "A"), talent_cell(rank, "B")
+    outer = (a[0] - 5, a[1] - 5, b[2] + 5, b[3] + 5)
+
+    def draw(p):
+        if build == "machined":
+            p.raise_plate([octagon(*outer, 8)], 4.0, 1.6, GOLDM)
+        elif build == "terraced":
+            p.raise_plate([shape(build, *outer, 4.8)], 4.0, 1.0, GOLDM, "chessboard")
+        elif build == "scavenged":
+            p.raise_plate([jitter(plate(*outer, ("cut", 8), ("cut", 2), ("cut", 5.6), ("cut", 3)), 394 + rank, 1.3, 9)], 4.0, 1.2, GOLDM)
+        p.cut([plate(*grow(cell, 1)) for cell in (a, b)])
+    light, covered = talent_light(rect, plate(*outer), 7)
+    under, gold = np.asarray(window_img.crop(rect), np.float32), np.array(GOLD, np.float32)
+    added = light * ~covered * 1.35             # the glow is steel + added x gold, more opaque where that would clip
+    alpha = np.clip(added * np.maximum(1, (gold / np.maximum(255 - under[..., :3], 1)).max(-1)), 0, 1)
+    colour = np.clip(under[..., :3] + gold * (added / np.maximum(alpha, 1e-6))[..., None], 0, 255)
+    return talent_glow(talent_piece(side_name, rect, draw), alpha * under[..., 3] / 255, colour)
+
+
+def talent_node(p, build, rank, metal):
+    """The joint between a rank's two cells, a dark face in it for the code's numeral."""
+    x, y = TALENT_X, TALENT_RANKS[rank]
+    out, face = (x - 15, y - 14, x + 15, y + 14), (x - 11.8, y - 10.8, x + 11.8, y + 10.8)
+    if build == "machined":
+        p.raise_plate([octagon(*out, 8.2)], 6.0, 2.0, metal)
+        p.sink([octagon(*face, 6.3)], 3.0, 1.0)
+    elif build == "terraced":
+        p.raise_plate([shape(build, *out, 3.9)], 6.5, 1.0, metal, "chessboard")
+        p.sink([shape(build, *face, 3)], 3.0, 0.8)
+    elif build == "scavenged":                  # a nut, no two turned alike
+        def nut(r, n, phase):
+            return [(px, y + (py - y) * 14 / 15) for px, py in regular(x, y, r, n, phase)]
+        p.raise_plate([jitter(nut(16.8, 6, 0.2 + 0.5 * (rank - 6)), 87 + rank, 1.4, 6)], 6.0, 1.6, metal)
+        p.sink([nut(12.4, 11, 0.4 * (rank - 6))], 3.0, 1.0)
+
+
+def talent_strap(p, build, r, seed):
+    """What closes the lost card's picture, each side with its own hardware."""
+    x0, y0, x1, y1 = r
+    cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+    if build == "machined":                     # one milled bar pinned corner to corner
+        deg, length, t = -np.degrees(np.arctan2(h, w)), np.hypot(w, h) + 2, 11
+        p.raise_plate([rotated(octagon(cx - length / 2, cy - t / 2, cx + length / 2, cy + t / 2, t * 0.35), cx, cy, deg)], 4.0, 1.6, STEEL)
+        p.inlay([rotated(plate(cx - length * 0.36, cy - 1, cx + length * 0.36, cy + 1), cx, cy, deg)], INKM, 0.8)
+        for k in (-1, 1):
+            p.stud(*rotated([(cx + k * (length / 2 - t * 0.8), cy)], cx, cy, deg)[0], t * 0.24)
+    elif build == "terraced":                   # shutter slats let down over it
+        t = h * 0.14
+        for k in range(3):
+            y = y0 + h * (0.12 + 0.31 * k)
+            p.raise_plate([shape(build, x0 - 2, y, x1 + 2, y + t, 2)], 3.4, 1.0, STEEL)
+            p.raise_plate([plate(x0 + 2, y + t * 0.28, x1 - 2, y + t * 0.72)], 5.0, 0.8, STEEL)
+            for x in (x0 + 3, x1 - 3):
+                p.rivet(x, y + t / 2, 1.8)
+    elif build == "scavenged":                  # two crooked scraps bolted across
+        rng = np.random.default_rng(seed)
+        for k, base in enumerate((34, -29)):
+            deg, t = base + rng.uniform(-5, 5), h * rng.uniform(0.13, 0.17)
+            length = min(np.hypot(w, h), w / np.cos(np.radians(deg))) + 2
+            scrap = jitter(plate(cx - length / 2, cy - t / 2, cx + length / 2, cy + t / 2), seed + k, 1.2, 9)
+            sl, m, _ = p.raise_plate([rotated(scrap, cx, cy, deg)], 3.0 + 1.6 * k, 1.0, STEEL)
+            p.painter.tint[sl][m] = (0.86, 1.1)[k]
+            for end in (-1, 1):
+                p.bolt(*rotated([(cx + end * (length / 2 - 7), cy)], cx, cy, deg)[0], 2.4, seed + end)
+
+
+def talent_tick(side_name, rect):
+    """The plate on the taken card's corner, a white tick on it in a dark keyline."""
+    build, r = SIDES[side_name]["build"], TALENT_TICK
+    cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+
+    def draw(p):
+        if build == "machined":
+            p.raise_plate([octagon(cx - r, cy - r, cx + r, cy + r, 4.8)], 4.6, 1.6, ACCENT)
+        elif build == "terraced":
+            p.raise_plate([shape(build, cx - r, cy - r, cx + r, cy + r, 3)], 5.0, 1.0, ACCENT, "chessboard")
+        elif build == "scavenged":
+            p.raise_plate([jitter(regular(cx, cy, r * 1.15, 6, 0.3), 77, 1.0, 5)], 4.6, 1.2, ACCENT)
+    img = talent_piece(side_name, rect, draw)
+    size, scale = 12, 8                         # drawn large and box filtered
+    big = Image.new("L", (size * scale, size * scale), 0)
+    ImageDraw.Draw(big).line([(16, 52), (38, 76), (82, 23)], 255, 17, "curve")
+    white, dark = (np.asarray(Image.fromarray(m).resize((size, size), Image.BOX), np.float32) / 255
+                   for m in (np.asarray(big), ndimage.maximum_filter(np.asarray(big), 15)))
+    rgb = np.array((8, 10, 14), np.float32) * (1 - white[..., None]) + np.array((244, 246, 250), np.float32) * white[..., None]
+    mark = Image.fromarray(np.dstack([rgb, np.maximum(white, dark * 0.85) * 255]).astype(np.uint8), "RGBA")
+    img.alpha_composite(mark, ((img.width - size) // 2, (img.height - size) // 2))
+    return img
 
 
 def talent_pieces(side_name):
-    side = SIDES[side_name]
-    build = side["build"]
-    lit = tuple(min(255, int(c * 1.6)) for c in side["accent"])
-    out = {}
-    pw = TALENT_PLATES[0][1] - TALENT_PLATES[0][0] + 2 * TALENT_PAD
-    ph = TALENT_ROWS[0][1] - TALENT_ROWS[0][0]
-    for state in TALENT_STATES:
-        out["TalentPlate" + state] = talent_piece(side_name, pw, ph, lambda p, o, s=state: talent_plate(
-            p, build, (o + TALENT_PAD, o + TALENT_PAD, o + pw - TALENT_PAD, o + ph - TALENT_PAD), s))
-    nw, nh = TALENT_NODE_PIECE
-    for state in TALENT_STATES:
-        node = "Picked" if state == "Rejected" else state
-
-        def draw(p, o, node=node):
-            cx, cy = o + nw / 2, o + nh / 2
-            poly = talent_node_poly(build, cx, cy)
-            p.frame([poly], 6.0, build, DARK if node == "Locked" else BRIGHT, 0.6)
-            if build == "machined":             # two tiers: a dark flange under a satin octagon
-                p.raise_plate([talent_node_poly(build, cx, cy, 0.8)], 7.5, 2.0, STEEL)
-            p.sink([talent_node_poly(build, cx, cy, 0.58)], 3.0, 1.2, GLASS)
-            if node == "Waiting":               # a gold ring round the numeral's glass
-                p.inlay([talent_node_poly(build, cx, cy, 0.7)], GOLDM, 0.2)
-                p.sink([talent_node_poly(build, cx, cy, 0.58)], 0.1, 1.2, GLASS)
-            if build == "scavenged":
-                for k, ang in enumerate((0.4, 2.5, 4.4)):
-                    p.bolt(cx + 21 * np.cos(ang), cy + 21 * np.sin(ang), 1.8, 50 + k)
-            elif build == "terraced":
-                for dx in (-21, 21):
-                    p.rivet(cx + dx, cy - 18, 1.5)
-                    p.rivet(cx + dx, cy + 18, 1.5)
-            elif build == "machined":
-                p.stud(cx, cy - 21.5, 1.8)
-                p.stud(cx, cy + 21.5, 1.8)
-        img = talent_piece(side_name, nw, nh, draw)
-        if node == "Waiting":                   # the light follows the node's own outline
-            img = talent_glow(img, talent_mask(nw, nh, [talent_node_poly(build, nw / 2, nh / 2)]), GOLD, 2, 3.0, 0.9)
-        out["TalentNode" + state] = img
-    sw, sh = TALENT_SPINE_PIECE
-    spine = talent_piece(side_name, sw, sh, lambda p, o: p.raise_plate(
-        [plate(o + sw / 2 - 2.2, 0, o + sw / 2 + 2.2, sh + 2 * o)], 0.6, 0.5, ACCENT), shadow=False)
-    out["TalentSpineLit"] = talent_glow(spine, talent_mask(sw, sh, [plate(sw / 2 - 2.5, -2, sw / 2 + 2.5, sh + 2)]), lit, 0, 3.0, 1.1, axis=1)
-    aw, ah = TALENT_ARM_PIECE
-    for name, right in (("Left", False), ("Right", True)):
-        def draw(p, o, right=right):
-            xa, xb, y = o + 6, o + aw - 6, o + ah / 2
-            if build == "scavenged":
-                p.raise_plate([sheet(xa, y - 3.5, xb, y + 3.5, 0.6 if right else -0.6)], 2.2, 1.0, ACCENT)
-                p.weld((xa + 2, y + 4.5), (xb - 2, y + 4.5), 400 + right, 0.9)
-            elif build == "terraced":
-                p.raise_plate([plate(xa, y - 4, xb, y + 4)], 2.0, 1.0, ACCENT)
-                p.rivet((xa + xb) / 2, y, 1.6)
-            elif build == "faceted":            # pointing at the plate it joins
-                p.raise_plate([[(xa, y - 3), (xb - 6, y - 3), (xb, y), (xb - 6, y + 3), (xa, y + 3)] if right else
-                               [(xa, y), (xa + 6, y - 3), (xb, y - 3), (xb, y + 3), (xa + 6, y + 3)]], 2.0, 1.0, ACCENT)
-            else:
-                p.raise_plate([octagon(xa, y - 3.5, xb, y + 3.5, 2.5)], 2.2, 1.0, ACCENT)
-        img = talent_piece(side_name, aw, ah, draw, shadow=False)
-        out["TalentArm" + name] = talent_glow(img, np.asarray(img)[..., 3] > 128, lit, 1, 2.5, 0.8)
-    return out
-
-
-def talent_panel(p, x0, build):
-    """The right panel's frame, its wells, the spine's channel and what the build fixes to it."""
-    W, H = TALENT_W - TALENT_X, TALENT_H
-
-    def r(a, b, c, d):
-        return (x0 + a, b, x0 + c, d)
-    k = BUILDS[build]["corner"]
-    if k == "slant":                            # square where it meets the left panel
-        body = [(0, 0), (W - 10, 0), (W, 6), (W, H - 6), (W - 10, H), (0, H)]
-    elif k == "notch":
-        body = [(0, 0), (W - 6, 0), (W - 6, 6), (W, 6), (W, H - 6), (W - 6, H - 6), (W - 6, H), (0, H)]
-    else:
-        body = [(0, 0), (W - 14, 0), (W, 14), (W, H - 14), (W - 14, H), (0, H)]
-    body = [(x0 + x, y) for x, y in body]
-    if build == "scavenged":
-        body = jitter(body, 9, 2.0)
-
-    def inner(i, c):
-        kk = k if k != "rough" else "cut"
-        return [plate(*r(-2, i, W - i, H - i), tr=(kk, c), br=(kk, c))]
-    if build == "machined":
-        p.silhouette([body], 4.0, build)
-        p.raise_plate(inner(6, 12), 7.0, 3.0, STEEL)
-    elif build == "terraced":
-        sl, m, d = p.silhouette([body], 11.0, build, STEEL)
-        p.mat[sl][m & (d < 5)] = DARK
-    elif build == "scavenged":
-        p.silhouette([body], 3.0, build)
-        for kk, ((a, b, c, e), deg, tint) in enumerate((((-4, -4, W + 4, 15), -0.1, 0.98), ((-4, 583, W + 4, H + 4), 0.12, 1.05),
-                                                         ((530, 12, W + 4, 586), 0.14, 0.92))):
-            sl, m, _ = p.raise_plate([sheet(*r(a, b, c, e), deg)], 5.0 + (kk % 2) * 0.9, 1.2, STEEL)
-            p.tint[sl][m] = tint
-        p.raise_plate(inner(12, 6), 4.2, 1.2, STEEL)
-    else:
-        p.silhouette([body], 4.0, "machined")
-        p.frame(inner(5, 8), 9.0, build)
-
-    lip, depth, c = {"machined": (3, 6, 0), "terraced": (1.2, 8, 4), "scavenged": (2, 5, 4), "faceted": (4, 6, 5)}[build]
-    if build == "terraced":
-        for band in (TALENT_CAPTION, TALENT_HINT):
-            p.bump([shape(build, *grow(r(*band), 4), 3)], 2.0, 1.0)
-        p.bump([shape(build, *grow(r(*TALENT_CLOSE), 5), 4)], 2.0, 1.0)
-    for band in (TALENT_CAPTION, TALENT_HINT):
-        window(p, r(*band), 3, 2, 0, c * 0.8, build=build)
-    window(p, grow(r(*TALENT_CLOSE), 2), 3, 2, 0, 6, STEEL, build)
-    for a, b in TALENT_ROWS:
-        window(p, r(16, a - 3, 526, b + 3), depth, lip, 0, c, build=build)
-    cy = [(a + b) / 2 for a, b in TALENT_ROWS]
-    sx = x0 + TALENT_NODE_X
-    p.sink([plate(sx - 4.5, cy[0], sx + 4.5, cy[-1])], 3.0, 1.2, GLASS)
-    if build == "terraced":                     # rivets either side of the spine where it crosses the frame
-        for y in np.arange(cy[0] + 50, cy[-1] - 40, 13):
-            if not any(a - 6 < y < b + 6 for a, b in TALENT_ROWS):
-                p.rivet(sx - 9, y, 1.5)
-                p.rivet(sx + 9, y, 1.5)
-    elif build == "scavenged":                  # the channel welded where it was patched
-        for a, b in ((TALENT_ROWS[0][1], TALENT_ROWS[1][0]), (TALENT_ROWS[3][1], TALENT_ROWS[4][0])):
-            p.weld((sx - 7, a + 8), (sx - 7, b - 8), 300 + a, 1.0)
-    elif build == "faceted":                    # range ticks down the spine
-        for y in np.arange(cy[0] + 6, cy[-1], 9):
-            p.inlay([plate(sx + 6, y, sx + 10 + (3 if int((y - cy[0]) / 9) % 5 == 0 else 0), y + 1.1)], INKM, 0.3)
-
-    if build == "machined":
-        wing_chevrons(p, x0 + 534, 186, 412, 10, ACCENT, gap=7)
-        for x, y in ((W - 14, 9.5), (W - 14, H - 9.5), (W / 2, H - 3.5), (8, H - 3.5)):
-            p.stud(x0 + x, y, 2.6)
-        p.inlay([plate(*r(292, 588, 502, 589.8))], ACCENT2, 0.4)
-        vents(p, x0 + 40, x0 + 230, 584, 592)
-    elif build == "terraced":
-        for t in np.linspace(30, 500, 13):
-            p.rivet(x0 + t, 4.5, 1.9)
-            p.rivet(x0 + t, H - 4.5, 1.9)
-        for y in np.arange(190, 410, 18):
-            p.bump([plate(*r(530, y, 538, y + 9))], 1.6, 0.8, ACCENT2)
-        p.inlay([plate(*r(40, 548, 500, 550.6))], ACCENT, 0.3)
-    elif build == "scavenged":
-        p.weld((x0 + 4, 14), (x0 + 528, 14), 161, 1.1)
-        p.weld((x0 + 4, 584), (x0 + 528, 584), 162, 1.1)
-        for kk, (x, y) in enumerate(((W - 7, 7), (W - 6, H - 6), (180, 6), (410, H - 7), (535, 300))):
-            p.bolt(x0 + x, y, 2.8, 60 + kk)
-        p.inlay([jitter(plate(*r(531, 160, 539, 420)), 57, 2.0, 5)], ACCENT2, 0.25)
-    else:
-        for y in np.arange(196, 410, 26):
-            p.inlay([triangle(x0 + 534, y, 9, 10, "left")], ACCENT, 0.6)
-        for x, y in ((W - 12, 10), (W - 12, H - 10), (W / 2, 4), (W / 2, H - 4)):
-            p.bump([regular(x0 + x, y, 3.0, 6, np.pi / 6)], 0.8, 1.2, BRIGHT)
-        p.inlay([plate(*r(300, 589, 470, 591)), [(x0 + 290, 584), (x0 + 300, 589), (x0 + 300, 591), (x0 + 290, 586)],
-                 plate(*r(240, 584, 290, 586))], ACCENT, 0.4)
-
-
-def rank_readout(p, build):
-    """The old close socket as the rank's readout: a label slot sunk across its top (the code writes RANK
-    in it) over the numeral's glass, nothing raised, so it never reads as a button."""
-    x0, y0, x1, y1 = PROMO_CLOSE
-    sl = (slice(y0 * SS, y1 * SS), slice(x0 * SS, x1 * SS))
-    p.h[sl] = np.median(p.h[sl])                # a plain floor: no facet groove runs under the readout
-    p.mat[sl] = STEEL
-    band, glass = RANK_BAND, RANK_GLASS
-    if build == "machined":                     # band ends cut at 45 degrees, an accent hairline under it
-        p.sink([octagon(*band, 3)], 1.4, 0.7, INKM)
-        p.inlay([plate(band[0] + 5, band[3] + 0.6, band[2] - 5, band[3] + 2)], ACCENT, 0.2)
-    elif build == "terraced":                   # a notched slot, a lacquer bar under it, a rivet each end
-        p.sink([shape(build, *band, 3)], 1.4, 0.7, INKM)
-        p.inlay([plate(band[0] + 6, band[3] + 0.6, band[2] - 6, band[3] + 2.4)], ACCENT, 0.2)
-        for x in (band[0] + 3.5, band[2] - 3.5):
-            p.rivet(x, (band[1] + band[3]) / 2, 1.2)
-    elif build == "scavenged":                  # cut crooked, welded under, a dab of paint
-        p.sink([sheet(*band, -1.2)], 1.4, 0.7, INKM)
-        p.weld((band[0] + 2, band[3] + 1.8), (band[2] - 8, band[3] + 1.2), 77, 0.7)
-        p.inlay([jitter(plate(band[2] - 7, band[3] + 0.4, band[2] - 1, band[3] + 2.6), 78, 0.6, 3)], ACCENT, 0.2)
-    else:                                       # a parallelogram slot, an accent rule ending in a triangle
-        p.sink([[(band[0], band[3]), (band[0] + 6, band[1]), (band[2], band[1]), (band[2] - 6, band[3])]], 1.4, 0.7, INKM)
-        p.inlay([plate(band[0] + 4, band[3] + 0.6, band[2] - 10, band[3] + 2)], ACCENT, 0.2)
-        p.inlay([triangle(band[2] - 6, band[3] + 1.3, 4, 4, "right")], ACCENT, 0.2)
-    p.sink([shape(build, *glass, {"terraced": 4}.get(build, 5))], 3.5 if build == "terraced" else 3.0, 1.2, GLASS)
-
-
-def talent_window(side_name):
-    side = SIDES[side_name]
-    build = side["build"]
-    p = Painter(TALENT_W, TALENT_H)
-    p.silhouette([plate(420, 0, 560, TALENT_H)], 4.0, "machined")   # the bay behind the left's two bosses
-    talent_panel(p, TALENT_X, build)            # first: the left panel's facets cover it too
-    promo_window(p, 0, 0, build)
-    p.raise_plate([plate(TALENT_X - 3, 4, TALENT_X + 5, TALENT_H - 4)], 9.0, 1.6, STEEL)    # the mullion
-    for y in (30, TALENT_H // 2, TALENT_H - 30):
-        if build == "machined":
-            p.stud(TALENT_X + 1, y, 2.2)
-        elif build == "terraced":
-            p.rivet(TALENT_X + 1, y, 1.8)
-        elif build == "scavenged":
-            p.bolt(TALENT_X + 1, y + 7, 2.2, y)
-        else:
-            p.bump([regular(TALENT_X + 1, y, 2.4, 6, np.pi / 6)], 0.6, 1.0, BRIGHT)
-    rank_readout(p, build)
-    return shade(p, side, shadow=False)
-
-
-def talent_layout():
-    """Where the code lays each piece in the window, per row: name -> (x0, y0, x1, y1)."""
-    out = {}
-    nw, nh = TALENT_NODE_PIECE
-    for i, (a, b) in enumerate(TALENT_ROWS):
-        cy = (a + b) // 2
-        for side, (x0, x1) in zip("AB", TALENT_PLATES):
-            out["Plate%s%d" % (side, i)] = (TALENT_X + x0 - TALENT_PAD, a, TALENT_X + x1 + TALENT_PAD, b)
-        nx = TALENT_X + TALENT_NODE_X
-        out["Node%d" % i] = (nx - nw // 2, cy - nh // 2, nx + nw // 2, cy + nh // 2)
-        for name, (x0, x1) in TALENT_ARMS.items():
-            out["Arm%s%d" % (name, i)] = (TALENT_X + x0, cy - TALENT_ARM_PIECE[1] // 2, TALENT_X + x1, cy + TALENT_ARM_PIECE[1] // 2)
+    build, at = SIDES[side_name]["build"], talent_layout()
+    window_img = talent_window(side_name)
+    out = {"GeneralsPowerWindowWide": window_img, "TalentSpineLit": talent_spine_lit(side_name),
+           "TalentTick": talent_tick(side_name, at["TalentTick"])}
+    for rank in TALENT_RANKS:
+        out["TalentFrame%d" % rank] = talent_frame(side_name, rank, window_img)
+        for state, metal in TALENT_STATES.items():
+            name = "TalentNode%d%s" % (rank, state)
+            out[name] = talent_piece(side_name, at[name], lambda p: talent_node(p, build, rank, metal))
+        for j, card in enumerate(TALENT_CELLS):
+            name = "TalentLost%d%s" % (rank, card)
+            out[name] = talent_piece(side_name, at[name], lambda p: talent_strap(p, build, talent_cell(rank, card), 840 + 10 * rank + j))
     return out
 
 
 def paint_talents(side_name):
-    M = read_mapped(side_name, "Talents")
-    prefix = side_name + "Pro"
-    sheet_img = Image.new("RGBA", (2048, 1024), (0, 0, 0, 0))
-    pieces = {"GeneralsPowerWindowWide": talent_window(side_name)}
-    pieces.update(talent_pieces(side_name))
-    names = {k[len(prefix):] for k in M}
-    assert names == set(pieces), "ReforgedHud%sTalents.ini maps %s, the pieces are %s" % (side_name, sorted(names), sorted(pieces))
+    prefix = side_name + "Pro"                  # the INI's other names are the cards' pictures (check_talent_cards)
+    M = {name[len(prefix):]: box for name, box in read_mapped(side_name, "Talents").items() if name.startswith(prefix)}
+    pieces = talent_pieces(side_name)
+    assert set(M) == set(pieces), "ReforgedHud%sTalents.ini maps %s, the pieces are %s" % (side_name, sorted(M), sorted(pieces))
+    sheet_img = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
     for name, img in pieces.items():
-        put(sheet_img, img, M[prefix + name])
+        put(sheet_img, img, M[name])
     check_talents(sheet_img, side_name, M)
     return sheet_img
 
 
 def check_talents(sheet_img, side_name, M):
-    """Nothing mapped overlaps (gutter and 3 texels between), every well the code writes or lays into stands
-    on opaque window, and each plate and node is solid where the code centres it."""
-    a = np.asarray(sheet_img)[..., 3]
-    boxes = list(M.items())
-    for i, (n1, b1) in enumerate(boxes):
-        for n2, b2 in boxes[i + 1:]:
+    """Nothing mapped overlaps (gutter and 3 texels between); every well stands on opaque window and the strip
+    stops short of the canvas's edge; a frame leaves both cells open and it, the straps and the nodes stand on
+    the window's plate; a node is solid under its numeral; the lit spine is the same all along its length."""
+    a = np.asarray(sheet_img)
+    for i, (n1, b1) in enumerate(M.items()):
+        assert b1[2] < a.shape[1] and b1[3] < a.shape[0], "%s runs off the sheet" % n1
+        for n2, b2 in list(M.items())[i + 1:]:
             assert b1[2] + 3 <= b2[0] or b2[2] + 3 <= b1[0] or b1[3] + 3 <= b2[1] or b2[3] + 3 <= b1[1], "%s meets %s" % (n1, n2)
-    wells = [grow((TALENT_X + c[0], c[1], TALENT_X + c[2], c[3]), -2) for c in (TALENT_CAPTION, TALENT_HINT, TALENT_CLOSE)]
-    wells += [RANK_BAND, RANK_GLASS, PROMO_POINTS] + [(TALENT_X + 16, a_, TALENT_X + 526, b_) for a_, b_ in TALENT_ROWS]
-    for w in wells:
-        assert a[w[1]:w[3], w[0]:w[2]].min() == 255, "%s: window not opaque under %s" % (side_name, w)
-    prefix = side_name + "Pro"
-    for name in ["TalentPlate" + s for s in TALENT_STATES] + ["TalentNode" + s for s in TALENT_STATES]:
-        x0, y0, x1, y1 = M[prefix + name]
-        assert a[(y0 + y1) // 2, (x0 + x1) // 2] == 255, "%s %s is not solid at its middle" % (side_name, name)
+
+    def piece(name):
+        x0, y0, x1, y1 = M[name]
+        return a[y0:y1, x0:x1]
+    plate_under = np.pad(piece("GeneralsPowerWindowWide")[..., 3], 8)       # a frame's piece runs past the window
+    strip = plate_under[8:-8, 8 + 542:-8]                                   # right of the powers panel
+    assert not strip[0].any() and not strip[-1].any() and not strip[:, -1].any(), "%s: the strip runs off the window" % side_name
+    cells = {(rank, card): talent_cell(rank, card) for rank in TALENT_RANKS for card in TALENT_CELLS}
+    for x0, y0, x1, y1 in [TALENT_CAPTION, PROMO_POINTS, PROMO_CLOSE] + list(cells.values()):
+        assert plate_under[y0 + 8:y1 + 8, x0 + 8:x1 + 8].min() == 255, "%s: window not opaque under %s" % (side_name, (x0, y0, x1, y1))
+    for name, (x0, y0, x1, y1) in talent_layout().items():
+        solid = piece(name)[..., 3] > 250
+        assert plate_under[y0 + 8:y1 + 8, x0 + 8:x1 + 8][solid].min() == 255, "%s %s stands past the window's plate" % (side_name, name)
+        if name.startswith("TalentNode"):
+            assert solid[(y1 - y0) // 2 - 8:(y1 - y0) // 2 + 8, (x1 - x0) // 2 - 8:(x1 - x0) // 2 + 8].all(), "%s %s is open" % (side_name, name)
+    for (rank, card), cell in cells.items():
+        frame = talent_layout()["TalentFrame%d" % rank]
+        x0, y0, x1, y1 = cell[0] - frame[0], cell[1] - frame[1], cell[2] - frame[0], cell[3] - frame[1]
+        assert not piece("TalentFrame%d" % rank)[y0:y1, x0:x1, 3].any(), "%s: rank %d's frame covers card %s" % (side_name, rank, card)
+    assert not np.ptp(piece("TalentSpineLit"), axis=0).any(), "%s: the lit spine changes along its length" % side_name
+
+
+def mapped_pictures(text):
+    """Every MappedImage of an INI's text: (name, texture, (width, height), (x0, y0, x1, y1))."""
+    for name, body in re.findall(r"^MappedImage\s+(\S+)(.*?)^\s*End\b", text, re.S | re.M | re.I):
+        texture = re.search(r"Texture\s*=\s*(\S+)", body)
+        size = re.findall(r"Texture(?:Width|Height)\s*=\s*(\d+)", body)
+        box = re.findall(r"(?:Left|Top|Right|Bottom):(\d+)", body)
+        if texture and len(size) == 2 and len(box) == 4:
+            yield name, texture.group(1).lower(), tuple(map(int, size)), tuple(map(int, box))
+
+
+def check_talent_cards():
+    """Every science in a general's TalentSciences has its picture, a MappedImage of its name in its side's
+    ReforgedHud<Side>Talents.ini standing on a retail cameo trimmed one texel all round (INIZH.big says where
+    those are); a rank's two cards never show the same one, and no picture is left whose card is gone."""
+    inis = os.path.join(HERE, "..", "Data", "INI")
+    retail = {}
+    with open(os.path.join(HERE, "..", "..", "Run", "INIZH.big"), "rb") as archive:
+        for path, offset, size in list(bigfile._read_index(archive)):
+            if bigfile._matches(path, "*mappedimages/texturesize_512/*.ini"):
+                archive.seek(offset)
+                for name, texture, page, box in mapped_pictures(archive.read(size).decode("latin-1")):
+                    retail[texture, page, grow(box, -1)] = name
+    pictures, faults = {}, []
+    for side_name in SIDES:
+        with open(os.path.join(inis, "MappedImages", "HandCreated", "ReforgedHud%sTalents.ini" % side_name), encoding="latin-1") as f:
+            for name, *where in mapped_pictures(f.read()):
+                if name.startswith("SCIENCE_"):
+                    if (side_name, name) in pictures:
+                        faults.append("%s is mapped twice" % name)
+                    pictures[side_name, name] = retail.get(tuple(where))
+                    if pictures[side_name, name] is None:
+                        faults.append("%s: %s %s is no retail cameo" % (name, where[0], where[2]))
+    with open(os.path.join(inis, "PlayerTemplateReforged.ini"), encoding="latin-1") as f:
+        generals = re.findall(r"^PlayerTemplate\s+Faction(\S+)\s+TalentSciences\s*=([^\r\n]*)", f.read(), re.M)
+    asked = set()
+    for general, line in generals:
+        side_name = next(side for side in SIDES if general.lower().startswith(side.lower()))
+        cards = [(side_name, science) for science in line.split()]
+        asked.update(cards)
+        faults += ["%s has no picture" % science for side, science in cards if (side, science) not in pictures]
+        faults += ["%s and %s show the same picture" % (a[1], b[1]) for a, b in zip(cards[::2], cards[1::2])
+                   if pictures.get(a) and pictures.get(a) == pictures.get(b)]
+    faults += ["%s is on no general's tree" % science for side, science in pictures if (side, science) not in asked]
+    assert generals and not faults, "talent cards: " + "; ".join(sorted(set(faults)) or ["no general has any"])
+    print("talent cards: %d generals, %d cards, every one on a retail cameo and no rank's pair alike" % (len(generals), len(asked)))
+    return pictures
 
 
 # ---------------------------------------------------------------------------------------------- the tooltips
@@ -2999,13 +2929,10 @@ def check_talents(sheet_img, side_name, M):
 # looking them up by the scheme's TooltipImage prefix: <prefix>Tip<TL..BR>, <prefix>CursorTip<TL..BR> and
 # <prefix>TipIcon<Kind>.  The frames are cut like the radar's and stretched by the code the same way, so
 # whatever runs along an edge is even along its length and every fitting sits in a corner, mostly top right.
-#   Tip        the build card (ControlBarPopupDescription.wnd), hung on the screen's left edge, its left
-#              side open like the radar's.  Its top row holds the name slot, the stat row's well, the low
-#              rib between them and the description well's top lip, so the card grows by stretching the
-#              middle row alone.  TIP_TEXT is where the card's texts stand, from its top left (a right or
-#              bottom edge below zero is from the card's right or bottom): the name left in the slot, the
-#              price right of it (money icon and figure, clock and build time), the unit's figures as icon
-#              and value cells in the second row, the description under them.
+#   Tip        the box of the trainer's console and the observer console's keys, its left side open like the
+#              radar's.  Its top row holds a name slot, a well under it, the low rib between them and the
+#              text well's top lip, so it grows by stretching the middle row alone.  The card over a build
+#              button wore it until hud_build_card.py drew that one its own.
 #   CursorTip  the pointer's tooltip (Mouse::drawTooltip): a small framed well, closed all round, the
 #              text inside it with TIP_CURSOR_PAD of glass round it.
 #   TipIcon    the stat icons, TIP_ICON square, one set of glyphs lit in each side's steel.
@@ -3014,11 +2941,9 @@ def check_talents(sheet_img, side_name, M):
 # each piece goes is its sheet's MappedImages INI.
 TIP_EDGE = (16, 68, 48, 14)                     # left, top, right, bottom: the card's corners
 TIP_REF = (192, 146)                            # the card drawn once, its middle 128 wide and 64 high
-TIP_TEXT = dict(name=(12, 5, -190, 27), cost=(-186, 5, -46, 27), stats=(8, 31, -18, 57), description=(8, 66, -18, -14))
-# a card with no stat row (a general's power, an upgrade) takes TipHeadTL/T/TR, TIP_HEAD high, for its top row:
-# the name slot and the description well's top lip, the description from TIP_TEXT_HEAD's top
+# a box without the second well takes TipHeadTL/T/TR, TIP_HEAD high, for its top row: the name slot and the text
+# well's top lip
 TIP_HEAD = 38
-TIP_TEXT_HEAD = dict(TIP_TEXT, stats=None, description=(8, 36, -18, -14))
 TIP_ICON = 16                                   # every stat icon, at 1080
 TIP_ICONS = ("Money", "Time", "Health", "Armor", "Damage", "Rate", "Range", "Speed", "Power")
 TIP_CURSOR_EDGE, TIP_CURSOR_REF, TIP_CURSOR_PAD = 8, (48, 32), 6
@@ -3098,22 +3023,13 @@ def tip_card(side, head=False):
         if full:
             p.bolt(W - 7, 44, 2.6, 92)
         p.bolt(W - 9, H - 6, 2.0, 93)
-    elif build == "faceted":                        # Turkiye: an armour panel with a gap, range ticks, recessed fasteners
-        p.bump([[(W - 52, 4), (W - 30, 4), (W - 14, 13), (W - 52, 13)]], 2.0, 0.9, STEEL)
-        p.inlay([plate(W - 53, 4, W - 52, 13)], INKM, 0.9)
-        p.inlay([plate(x, 23, x + 1, 26 if i % 2 else 28) for i, x in enumerate(range(W - 38, W - 13, 5))], INKM, 0.6)
-        for x, y in ((W - 8, 44), (W - 8, H - 8)) if full else ((W - 8, H - 8),):
-            p.inlay([regular(x, y, 2.6, 12)], DARK, 1.0)
-            p.bump([regular(x, y, 1.4, 6)], 0.6, 0.6, STEEL)
-    else:                                           # the observer's desk: a grille, the tally, cross-head screws
+    else:                                          # the observer's desk: a grille, the tally, cross-head screws
         grille(p, W - 37, 7, W - 17, 22, 3.2)
         tally(p, W - 9, 14, 2.2)
         if full:
             screw(p, W - 8, 44, 2.0)
         screw(p, W - 8, H - 8, 1.8)
     img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, scan=False, gloss=False)
-    if build == "faceted":                          # the LED line along the top lip and a lamp, Turkiye's turquoise
-        img = led(img, [((16, 3), (W - 60, 3))], [(W - 22, 33 if full else 18, TURQ)])
     return img.crop((0, 0, W, H))
 
 
@@ -3124,7 +3040,6 @@ CARD_OUTLINES = {
                               (W - 6, H - 6), (W - 6, H), (0, H)],
     "scavenged": lambda W, H: [(0, 0), (W - 30, 0), (W - 22, 3), (W - 9, 1.5), (W, 13), (W, H - 9), (W - 4, H - 9),
                                (W - 4, H), (0, H)],
-    "faceted": lambda W, H: [(0, 0), (W - 34, 0), (W, 20), (W, H - 5), (W - 5, H), (0, H)],
     "desk": lambda W, H: [(0, 0), (W - 10, 0), (W, 10), (W, H - 5), (W - 5, H), (0, H)],
 }
 
@@ -3137,7 +3052,7 @@ def tip_cursor(side):
     W, H = TIP_CURSOR_REF
     p = Painter(W + 4, H + 4)
     o = 2                                           # off the canvas's border, so no side reads as the screen's
-    c = {"machined": 4, "terraced": 3, "scavenged": 4, "faceted": 4, "desk": 3}[build]
+    c = {"machined": 4, "terraced": 3, "scavenged": 4, "desk": 3}[build]
     p.tiers([shape(build, o, o, o + W, o + H, c)], (False,) * 4, 3.0, 5.0, 1.6, 1.2, 1.6)
     p.sink([shape(build, o + 3, o + 3, o + W - 3, o + H - 3, max(c - 2, 1.5))], 2.6, 1.4)
     if build == "machined":
@@ -3149,8 +3064,6 @@ def tip_cursor(side):
     elif build == "desk":
         tally(p, o + W - 4, o + 4, 1.2)
     img = bar_finish(shade(p, look, shadow=False, falloff=False), p, look, scan=False, gloss=False)
-    if build == "faceted":
-        img = led(img, [((o + 6, o + 2), (o + W - 6, o + 2))], [])
     return img.crop((o, o, o + W, o + H))
 
 
@@ -3347,16 +3260,14 @@ def tab_panel(side, solo=False, comm=False):
         return tab_sheet(side, obs_tab_painting(), solo)
     p = Painter(W + 9, H + 6)
     kind = BUILDS[build]["corner"]
-    corner = {"machined": ("cut", 40), "terraced": ("notch", 22), "scavenged": ("cut", 34), "faceted": ("slant", 20),
-              "desk": ("cut", 26)}[build]
+    corner = {"machined": ("cut", 40), "terraced": ("notch", 22), "scavenged": ("cut", 34), "desk": ("cut", 26)}[build]
     outline = plate(0, 0, W, H, br=corner)
     if build == "scavenged":                        # ragged toward the field, the top kept on the screen's edge
         outline = [(x, 0.0 if y < 3.2 else y) for x, y in jitter(outline, 23, 3.0, 16)]
     if build == "terraced":                         # a second step inside the first
         outline = [(0, 0), (W, 0), (W, H - 34), (W - 12, H - 34), (W - 12, H - 12), (W - 34, H - 12), (W - 34, H), (0, H)]
     p.tiers([outline], (True, False, True, False))
-    floor_r = {"machined": ("cut", 30), "terraced": ("notch", 10), "scavenged": ("cut", 26), "faceted": ("slant", 20),
-               "desk": ("cut", 20)}[build]
+    floor_r = {"machined": ("cut", 30), "terraced": ("notch", 10), "scavenged": ("cut", 26), "desk": ("cut", 20)}[build]
     p.recess([plate(10, 10, W - 11, H - 13, br=floor_r) if build != "terraced" else
               [(10, 10), (W - 11, 10), (W - 11, H - 44), (W - 22, H - 44), (W - 22, H - 22), (W - 44, H - 22), (W - 44, H - 13),
                (10, H - 13)]], (True, False, True, False))
@@ -3382,9 +3293,6 @@ def tab_panel(side, solo=False, comm=False):
             band = a[y0 - 3:y1 + 4, TAB_TABLE[0] + 6:TAB_TABLE[2] - 6, :3]
             band[:] = np.clip(band * 1.18 + 3, 0, 255)
         img = Image.fromarray(a.astype(np.uint8), "RGBA")
-    if build == "faceted":
-        img = led(img, [((30, 22), (330, 22)), ((W - 420, foot[0] + 9), (W - 200, foot[0] + 9))],
-                  [(344, 22, TURQ), (W - 186, foot[0] + 9, AMBER)])
     return tab_sheet(side, img, solo)
 
 
@@ -3423,11 +3331,8 @@ def tab_sheet(side, img, solo):
     for state in TAB_STATES:
         for name, piece in tab_radio(side, state).items():
             put(sheet_img, piece, boxes["Tab" + name + state])
-    if side in SIDES:                           # the smoke signals' plate and keys share the side's sheet
-        boxes = signal_boxes(side)
-        for name, piece in signal_pieces(side).items():
-            put(sheet_img, piece, boxes[name])
-        boxes = grown_boxes(side)                 # and the grown radar's frame, a piece a corner or edge
+    if side in SIDES:                           # the grown radar's frame, a piece a corner or edge
+        boxes = grown_boxes(side)
         for name, (piece, _) in grown_pieces(side).items():
             put(sheet_img, piece, boxes["Grown" + name])
     return sheet_img
@@ -3467,29 +3372,7 @@ def tab_fittings(p, build, W, H, top, foot):
         for i, (x, y) in enumerate(((22, 24), (300, t1 - 8), (W - 20, 30), (W - 140, t0 + 12), (60, f1 - 8), (fx1 - 6, f0 + 10),
                                     (W - 22, TAB_TABLE[1] + 40))):
             p.bolt(x, y, 2.6 + (i % 3) * 0.4, seed=i)
-    elif build == "faceted":
-        panels = [[(20, t0 + 4), (380, t0 + 4), (396, t1 - 4), (20, t1 - 4)],
-                  [(W - 420, t0 + 4), (W - 40, t0 + 4), (W - 24, t1 - 4), (W - 436, t1 - 4)],
-                  [(20, f0 + 4), (300, f0 + 4), (316, f1 - 4), (20, f1 - 4)]]
-        p.bump(panels, 2.2, 1.0, STEEL)
-        gaps = [plate(x, t0 + 4, x + 1, t1 - 4) for x in (400, W - 440)] + [plate(320, f0 + 4, 321, f1 - 4)]
-        p.inlay(gaps, INKM, 0.9)
-        ticks = [plate(x, f0 + 5, x + 1, f0 + (9 if i % 5 else 13)) for i, x in enumerate(range(340, fx1 - 200, 8))]
-        p.inlay(ticks, INKM, 0.6)
-        etch = [star8(x, (t0 + t1) / 2, 5.5) for x in range(W - 380, W - 80, 16)]
-        etch += [q for x in range(W - 380, W - 80, 16) for q in ring(x, (t0 + t1) / 2, 7.2, 0.6, 20)]
-        p.inlay(etch, DARK, 0.25)
-        for x, y in ((W - 14, 24), (14, f1 - 8), (fx1, mid), (W - 14, TAB_TABLE[1] + 24)):
-            p.inlay([regular(x, y, 2.8, 12)], DARK, 1.0)
-            p.bump([regular(x, y, 1.5, 6)], 0.6, 0.6, STEEL)
-        rng = np.random.default_rng(5)
-        n = ndimage.gaussian_filter(rng.standard_normal((p.h_ // 4 + 1, p.w // 4 + 1)), 1.4)
-        n /= n.std()
-        tone = np.kron(np.where(n < -0.5, 0.92, np.where(n > 0.6, 1.07, 1.0)).astype(np.float32),
-                       np.ones((4 * SS, 4 * SS), np.float32))[:p.h.shape[0], :p.h.shape[1]]
-        sel = (p.mat == STEEL) & p.alpha
-        p.tint[sel] *= tone[sel]
-    else:                                           # the observer's desk
+    else:                                          # the observer's desk
         grille(p, 30, t0 + 6, 330, t1 - 6, 3.4)
         grille(p, W - 360, t0 + 6, W - 60, t1 - 6, 3.4)
         feathers(p, W / 2 - 10, t0 + 8, 3, 120, DARK, left=True, gap=3.4, t=1.6)
@@ -3633,7 +3516,6 @@ def check_tab(sheet_img, side_name, prefix, solo_img=None, comm_img=None):
             assert abs(glass - there) < 10, "the Communicator's %s well is %.0f, the glass there %.0f" % (name, glass, there)
     want.update({prefix + name: box for name, box in tab_button_boxes().items()})
     if side_name in SIDES:
-        want.update({prefix + name: box for name, box in signal_boxes(side_name).items()})
         want.update({prefix + name: box for name, box in grown_boxes(side_name).items()})
     assert M == want, "ReforgedHud%sTabPanel.ini maps %s, the generator draws %s" % (side_name, sorted(set(M) ^ set(want)) or M, want)
     W, H = TAB_PANEL
@@ -3689,12 +3571,6 @@ def tally(p, cx, cy, r):
     p.bump([regular(cx - r * 0.35, cy - r * 0.35, r * 0.3, 8)], 0.4, 0.3, PAPERM)
 
 
-def fastener(p, cx, cy):
-    """Turkiye's recessed fastener: a dark cup with a hex head low in it."""
-    p.inlay([regular(cx, cy, 2.8, 12)], DARK, 1.0)
-    p.bump([regular(cx, cy, 1.5, 6)], 0.6, 0.6, STEEL)
-
-
 def stroke(path, w):
     """A polyline w wide: a bar along each segment and a square at each joint."""
     out = []
@@ -3720,8 +3596,8 @@ def check_mapped(M, size):
 # the watcher's HUD as one more side bar, every box round 18's three tiers in OBS_LOOK's steel with its glass lifted
 # so retail's scanline reads, round 20's mix of builds kept.  The radar box is America's, its glass the map's square
 # and five keys in a recess right of it (the bar's painting, ReforgedHudObsCommandBar); the followed player's panel
-# is China's centre panel (ReforgedHudObsPlayerWindow); the roster or the standings stand in Turkiye's box where the
-# selection box stands, grown to the list (ReforgedHudObsSpec: the box in four crop slices and its mount).  Every
+# is China's centre panel (ReforgedHudObsPlayerWindow).  The roster and the standings stood in America's box where the
+# selection box stands until 2026-12-21; the ledger hung top right holds them since (ReforgedHudObsSpec).  Every
 # rect is GameClient/ObserverHudLayout.h's at 1920x1080; InGameUI.cpp draws the rows, words and pictures.
 OBS_RADAR_GLASS = (5, 828, 249, 1072)           # Observer8x6's RadarUL/LR, a 244 square
 OBS_RADAR_OUTLINE = [(0, 812), (317, 812), (345, 840), (345, 1080), (0, 1080)]
@@ -3730,7 +3606,6 @@ OBS_RADAR_BLOCK = (0, 795, 345, 1080)           # Observer8x6's BlockRadar
 OBS_KEYS = ("Standings", "Vision", "Chat", "Options", "Back")
 OBS_KEY_W, OBS_KEY_H = 58, 36
 OBS_STATES = ("", "H", "P", "I")
-OBS_DROP_W, OBS_DROP_H = 160, 32
 OBS_PANEL_AT = (540, 800)                       # the followed player's painting's top left on the screen
 OBS_PANEL_SIZE = (870, 280)
 OBS_PANEL_POWER = (646, 888, 1304, 898)
@@ -3738,9 +3613,6 @@ OBS_PANEL_PORTRAIT = (584, 924, 708, 1048)
 OBS_PANEL_ID_X = (718, 928)
 OBS_PANEL_ID_ROWS = [(922, 952), (958, 986), (992, 1020), (1026, 1054)]
 OBS_PANEL_CELLS = (940, 918, 1374, 1074)
-OBS_BOX_REF = (860, 880)                        # the right box drawn once this size, the widest and tallest it gets
-OBS_BOX_CUT = 24                                # the right and bottom strips it is cut into
-OBS_MOUNT = (230, 74)
 OBS_PIECES_SIZE, OBS_SPEC_SIZE = (512, 512), (1024, 1024)
 
 
@@ -3787,9 +3659,6 @@ class ObsBox:
 
     def stud(self, x, y, r=2.6):
         self.p.stud(x - self.ox, y - self.oy, r)
-
-    def fastener(self, x, y):
-        fastener(self.p, x - self.ox, y - self.oy)
 
     def finish(self, falloff=True, scan=True):
         look = obs_look()
@@ -3866,45 +3735,214 @@ def paint_obs_player_panel():
     return sheet_img
 
 
-def obs_box_reference():
-    """Turkiye's box where the player's selection box stands, drawn once at OBS_BOX_REF with its top left at the
-    origin: a wide chamfer at the corner facing the field, an armour panel with a gap on its top lip, range ticks,
-    recessed fasteners, the crown's channel for the teams' shares and the list's one scanline well.  Open on the
-    right and the foot (the screen's edges), lit without falloff so the slices cut from it meet."""
-    W, H = OBS_BOX_REF
-    b = ObsBox(-16, -16, W + 16, H + 16)
-    b.tiers(plate(0, 0, W, H, tl=("cut", 30)))
-    b.floor(plate(12, 12, W - 4, H, tl=("cut", 22)))
-    b.well(plate(*grow((30, 20, W - 22, 30), 2)), 5, 1.6)
-    b.well(plate(20, 78, W - 14, H - 12, tl=("cut", 8)), 6, 2.5)
-    b.bump([[(64, 9), (78, 4), (200, 4), (200, 9)]], 2.2, 1.0, STEEL)
-    b.inlay([plate(202, 3, 203, 12)], INKM, 0.9)
-    b.inlay([plate(x, 4, x + 1, 7 if i % 5 else 10) for i, x in enumerate(range(210, 330, 6))], INKM, 0.6)
-    for x, y in ((6, H - 12), (W - 8, H - 12), (40, 8)):
-        b.fastener(x, y)
-    return b.finish(falloff=False).crop((16, 16, W + 16, H + 16))
+# ---------------------------------------------------------------------------------------------- the ledger, round 24
+#
+# The owner's pick of 2026-12-21 (the wrapper's experiments/hud-sides-modern/observer/round24-ledger, direction A of
+# round 23): the watcher's standings as a rack hung from the screen's top right, two of round 22's drawers in the
+# common frame's Forged Alloy, open on the right (the screen's edge).  The camera's drawer holds three keys, the
+# clock's well and a line for who is followed; the standings' drawer a two-line row a seat, a team's head, the
+# followed seat's details and the legend, each its own piece laid on the drawer's floor.  Every rect is
+# GameClient/ObserverHudLayout.h's (ObsHud_rack*); InGameUI.cpp's drawObsLedger writes every word and figure.
+LEDGER_W = 404
+LEDGER_CAMERA_H = 104
+LEDGER_STAND_H = 1080 - 106                     # the standings' drawer as tall as the screen lets it be, cut by the code
+LEDGER_FOOT_H = 16                              # its closed foot, OBSHUD_RACK_STAND_FOOT
+LEDGER_MODES = (("Free", 60), ("Follow", 72), ("Director", 92))
+LEDGER_STATES = ("", "H", "P")
+LEDGER_TAB = (52, 26)
+LEDGER_TAB_OUT = {"": 14, "H": 8, "P": 0}       # where the eye tab's body starts in its piece; the code reads the same
+LEDGER_EYE = (16, 10)
+LEDGER_WELLS = {"LedgerRow": (382, 42), "LedgerTeam": (382, 24), "LedgerDetails": (376, 60), "LedgerLegend": (376, 44)}
+LEDGER_OPEN = (False,) * 4
 
 
-def obs_box_slices():
-    """The box's four crop slices: Big, its top left W-24 x H-24 (drawn at the box's top left and cut to its
-    size), Right the strip down its right edge, Bottom the strip along its foot, Corner the two's corner."""
-    W, H = OBS_BOX_REF
-    c = OBS_BOX_CUT
-    ref = obs_box_reference()
-    return {"BoxBig": ref.crop((0, 0, W - c, H - c)), "BoxRight": ref.crop((W - c, 0, W, H - c)),
-            "BoxBottom": ref.crop((0, H - c, W - c, H)), "BoxCorner": ref.crop((W - c, H - c, W, H))}
+def ledger_lit(w, h, draw, shadow=False, pad=24):
+    """A ledger piece lit as the watcher's other boxes are (obs_look: the glass lifted, retail's scanlines, no gloss),
+    with no falloff, so a cut drawer and the pieces laid on it meet at one shade."""
+    p = Painter(w + 2 * pad, h + 2 * pad)
+    draw(Offset(p, pad, pad))
+    p.limit[:] = True
+    look = obs_look()
+    img = bar_finish(shade(p, look, shadow=shadow, falloff=False), p, look, gloss=False)
+    return img.crop((pad, pad, pad + w, pad + h))
 
 
-def obs_mount():
-    """The mount over the box's top right, as on every side's bar: the clock's well, a grille, the tally."""
-    w, h = OBS_MOUNT
-    b = ObsBox(-16, -16, w + 16, h + 32)
-    b.tiers(plate(0, 0, w, h, tl=("cut", 16)), 9, 12, 4, 2.2)
-    b.well(obs_cut4(grow((22, 12, 166, 48), 1), 4), 6, 2)
-    grille(b.p, 178 + 16, 14 + 16, 216 + 16, 32 + 16, 3.2)
-    tally(b.p, 197 + 16, 42 + 16, 3.0)
-    b.fastener(10, 52)
-    return b.finish(falloff=False).crop((16, 16, w + 16, h + 16))
+def ledger_cap(p, x0, y0, x1, label_w):
+    """Round 22's drawer cap: a ledge ending in the bar's arrow point toward the field, the label's glass well, a
+    seam along its foot, 45 degree vents and two octagon studs at its right."""
+    p.tiers([[(x0 + 1, y0 + 15.5), (x0 + 13, y0 + 3.5), (x1 + 20, y0 + 3.5), (x1 + 20, y0 + 27), (x0 + 13, y0 + 27)]], LEDGER_OPEN,
+            8.0, 11.0, 3.6, 1.8, 2.0)
+    p.sink([shape("machined", x0 + 20, y0 + 7, x0 + 20 + label_w, y0 + 25, 3)], 4, 1.6)
+    p.inlay([plate(x0 + 26 + label_w, y0 + 25, x1 + 20, y0 + 25.6)], INKM, 0.3)
+    vents(p, x1 - 106, x1 - 44, y0 + 9, y0 + 20, 6)
+    p.stud(x1 - 32, y0 + 15, 2.6)
+    p.stud(x1 - 12, y0 + 15, 2.6)
+
+
+def ledger_drawer(p, x0, y0, x1, y1, top_open=False):
+    """Round 22's drawer: shell and lip open on the right (the screen's edge), the bottom left cut, a recessed floor."""
+    top = -20 if top_open else y0 + 20
+    p.tiers([[(x0 + 8, top), (x1 + 20, top), (x1 + 20, y1), (x0 + 18, y1), (x0 + 8, y1 - 10)]], LEDGER_OPEN)
+    p.recess([plate(x0 + 14, max(top, 0) + (0 if top_open else 5), x1 + 20, y1 - 5, bl=("cut", 5))], LEDGER_OPEN, 3.0, 2.0)
+
+
+def ledger_well(p, r, depth=4.0, lip=1.6, c=3, mat=GLASS):
+    p.sink([shape("machined", *r, c)], depth, lip, mat)
+
+
+def ledger_camera():
+    """The camera's drawer, hung from the screen's top: its cap with the label's well and the tally, the three keys'
+    socket, the clock's well and the line for who is followed."""
+    w, h = LEDGER_W, LEDGER_CAMERA_H
+
+    def draw(p):
+        ledger_drawer(p, 0, 0, w, h, top_open=True)
+        ledger_cap(p, 0, 0, w, 132)
+        lens(p, 135, 16, 3.2, ACCENT2)
+        p.sink([shape("machined", 13, 33, 247, 69, 4)], 1.6, 0.8, DARK)
+        ledger_well(p, (252, 34, 392, 68), 5, 2.0, 4)
+        ledger_well(p, (16, 74, 392, 96), 5, 2.0, 4)
+    return ledger_lit(w, h, draw, shadow=True)
+
+
+def ledger_stand():
+    """The standings' drawer as tall as it ever gets: its cap with the label's well and the bronze hairline, the rule
+    under the column heads, a bare floor for the rows' pieces down to its closed foot."""
+    w, h = LEDGER_W, LEDGER_STAND_H
+
+    def draw(p):
+        ledger_drawer(p, 0, 0, w, h)
+        ledger_cap(p, 0, 0, w, 132)
+        p.inlay([plate(150, 5.5, 196, 6.6)], ACCENT, 0.5)
+        p.inlay([plate(20, 52, 392, 52.7)], INKM, 0.4)
+    return ledger_lit(w, h, draw, shadow=True)
+
+
+def ledger_floor(p, w, h):
+    """The drawer's floor round a piece laid on it, run past the crop so it shows no edge of its own."""
+    p.tiers([plate(-20, -20, w + 20, h + 20)], LEDGER_OPEN)
+    p.recess([plate(-14, -14, w + 14, h + 14)], LEDGER_OPEN, 3.0, 2.0)
+
+
+def ledger_well_piece(name):
+    """A row's well (and the superweapon's dark socket in it), a team's head, the followed seat's details (the power
+    channel, three queue cells) or the legend's well, each sunk in a patch of the drawer's floor."""
+    w, h = LEDGER_WELLS[name]
+
+    def draw(p):
+        ledger_floor(p, w, h)
+        if name == "LedgerRow":
+            ledger_well(p, (0, 0, w, h), 4, 1.6, 3)
+        elif name == "LedgerTeam":
+            ledger_well(p, (0, 0, w, h), 2.2, 1.0, 3, DARK)
+        elif name == "LedgerDetails":
+            ledger_well(p, (0, 0, w, h), 2.0, 1.0, 4, DARK)
+            ledger_well(p, (72, 7, 280, 19), 2.6, 1.0, 2)
+            for i in range(3):
+                ledger_well(p, (10 + 42 * i, 26, 48 + 42 * i, 54), 2.0, 0.8, 2)
+        else:
+            ledger_well(p, (0, 0, w, h), 3, 1.2, 3)
+    return ledger_lit(w, h, draw)
+
+
+def ledger_mode(w, state):
+    """A camera key: round 22's bezel round a dark face for the code's word; P, the mode on, wears the lit rim and an
+    underline in Forged Alloy's lit bronze."""
+    h = 30
+
+    def draw(p):
+        p.tiers([shape("machined", 1, 1, w - 1, h - 1, 5)], LEDGER_OPEN, 3.0, 4.0 if state == "P" else 5.0, 1.6, 1.2, 1.6,
+                BRIGHT if state == "H" else None)
+        p.sink([shape("machined", 5, 5, w - 5, h - 5, 3)], 2.6 if state == "P" else 1.6, 1.0)
+    img = ledger_lit(w, h, draw)
+    if state == "P":
+        d = ImageDraw.Draw(img)
+        d.rectangle((5, 5, w - 6, h - 6), outline=OBS_LOOK["hilite"] + (255,))
+        d.rectangle((10, h - 8, w - 11, h - 7), fill=OBS_LOOK["hilite"] + (255,))
+    return img
+
+
+def ledger_tab(state):
+    """The eye tab out of a row's left: a bezel cut at its two outer corners with the eye's socket; under the pointer
+    it stands further out, the followed seat's furthest, with a lit rim and a bronze lamp."""
+    w, h = LEDGER_TAB
+    x0 = LEDGER_TAB_OUT[state]
+
+    def draw(p):
+        p.tiers([plate(x0, 1, w + 12, h - 1, tl=("cut", 6), bl=("cut", 6))], LEDGER_OPEN, 3.0, 5.0, 1.8, 1.2, 1.8,
+                BRIGHT if state == "H" else None)
+        p.sink([shape("machined", x0 + 5, 6, x0 + 25, 20, 2)], 2.0, 0.8)
+        if state == "P":
+            lens(p, x0 + 31, 13, 2.2, ACCENT2)
+    img = ledger_lit(w, h, draw)
+    if state == "P":
+        ImageDraw.Draw(img).rectangle((x0 + 5, 6, x0 + 24, 19), outline=OBS_LOOK["hilite"] + (255,))
+    return img
+
+
+def ledger_eye(on):
+    """The player's eye, white for the code to tint in his colour (gold for the followed one): an almond and a pupil,
+    drawn at 4x and box filtered; P full white with a glint, the rest 70% grey."""
+    w, h = LEDGER_EYE
+    s = 4
+    cx, cy, rx, ry, t, pupil = w / 2, h / 2, 7.4, 4.4, 1.3, 2.1
+
+    def almond(r_x, r_y):
+        top = [(cx + r_x * np.cos(a), cy - r_y * np.sin(a) ** 0.9) for a in np.linspace(np.pi, 0, 24)]
+        return top + [(cx + r_x * np.cos(a), cy + r_y * np.sin(a) ** 0.9) for a in np.linspace(0, np.pi, 24)]
+    m = Image.new("L", (w * s, h * s), 0)
+    d = ImageDraw.Draw(m)
+    d.polygon([(x * s, y * s) for x, y in almond(rx, ry)], fill=255)
+    d.polygon([(x * s, y * s) for x, y in almond(rx - t * 1.6, ry - t)], fill=0)
+    d.ellipse(((cx - pupil) * s, (cy - pupil) * s, (cx + pupil) * s, (cy + pupil) * s), fill=255)
+    if on:
+        d.ellipse(((cx - 1.6) * s, (cy - 1.6) * s, (cx - 0.4) * s, (cy - 0.4) * s), fill=0)
+    v = 255 if on else 178
+    img = Image.new("RGBA", (w, h), (v, v, v, 0))
+    img.putalpha(m.resize((w, h), Image.BOX))
+    return img
+
+
+LEDGER_THINK = (420, 288)                       # ObserverHudLayout.h's ObsHud_think, hung off the screen's left edge
+LEDGER_THINK_NAME = (12, 7, 330, 25)
+LEDGER_THINK_FIELDS = [(12, 38 + 30 * i, 408, 64 + 30 * i) for i in range(3)]
+LEDGER_THINK_LIST = (12, 132, 408, 274)
+
+
+def ledger_think():
+    """The followed computer's drawer, the ledger's drawer drawn again open on the left (the screen's edge) and cut
+    at its bottom right, lit from the top left like everything else: a cap ending in the arrow point toward the
+    field with the seat's name in its well, three field wells and the decisions' list well, in one piece."""
+    w, h = LEDGER_THINK
+
+    def draw(p):
+        p.tiers([[(-20, 20), (w - 8, 20), (w - 8, h - 10), (w - 18, h), (-20, h)]], LEDGER_OPEN)
+        p.recess([plate(-20, 25, w - 14, h - 5, br=("cut", 5))], LEDGER_OPEN, 3.0, 2.0)
+        p.tiers([[(-20, 3.5), (w - 13, 3.5), (w - 1, 15.5), (w - 13, 27), (-20, 27)]], LEDGER_OPEN, 8.0, 11.0, 3.6, 1.8, 2.0)
+        p.sink([shape("machined", *LEDGER_THINK_NAME, 3)], 4, 1.6)
+        p.inlay([plate(0, 25, LEDGER_THINK_NAME[0] - 4, 25.6)], INKM, 0.3)
+        p.stud(352, 15, 2.6)
+        p.stud(374, 15, 2.6)
+        for r in LEDGER_THINK_FIELDS:
+            ledger_well(p, r, 2.2, 1.0, 3, DARK)
+        ledger_well(p, LEDGER_THINK_LIST, 3, 1.2, 3)
+    return ledger_lit(w, h, draw, shadow=True)
+
+
+def ledger_pieces():
+    """Every piece of ReforgedHudObsSpec by its name after ObserverPro."""
+    stand = ledger_stand()
+    out = {"LedgerCamera": ledger_camera(), "LedgerStand": stand,
+           "LedgerStandFoot": stand.crop((0, LEDGER_STAND_H - LEDGER_FOOT_H, LEDGER_W, LEDGER_STAND_H))}
+    out.update({name: ledger_well_piece(name) for name in LEDGER_WELLS})
+    for kind, w in LEDGER_MODES:
+        for st in LEDGER_STATES:
+            out["Ledger%s%s" % (kind, st)] = ledger_mode(w, st)
+    for st in LEDGER_STATES:
+        out["LedgerTab" + st] = ledger_tab(st)
+    out["LedgerEye"], out["LedgerEyeP"] = ledger_eye(False), ledger_eye(True)
+    out["LedgerThink"] = ledger_think()
+    return out
 
 
 def obs_key_glyph(kind, cx, cy):
@@ -3926,9 +3964,8 @@ def obs_unhover(p, r):
 
 def paint_obs_pieces(svg_path=EMBLEM_SVG):
     """ReforgedHudObsPieces, 512x512: the radar box's five keys in four states (the toolbar's machined bezel,
-    paper under the pointer), the crown's two dropdown faces (Turkiye's faceted bezel) in three, and what the
-    watcher's scheme names besides: the emblem (ObserverProLogo), the rank bar and the superweapon tray's pieces,
-    all in the common frame's Forged Alloy."""
+    paper under the pointer) and what the watcher's scheme names besides: the emblem (ObserverProLogo), the rank
+    bar and the superweapon tray's pieces, all in the common frame's Forged Alloy."""
     M = read_mapped("Obs", "Pieces")
     p = Painter(*OBS_PIECES_SIZE)
     for kind in OBS_KEYS:
@@ -3943,11 +3980,6 @@ def paint_obs_pieces(svg_path=EMBLEM_SVG):
                        {"": PAPERM, "H": PAPERM, "P": HILITE, "I": DIM}[st])
             if st == "H":
                 obs_unhover(p, r)
-    for st in ("", "H", "P"):
-        r = M["ObserverProDrop" + st]
-        button(p, r, None, st, "faceted")
-        if st == "H":
-            obs_unhover(p, r)
     exp_bar(p, *M["ObserverProExpBar"][:2], "machined")
     p.limit[:] = True
     look = obs_look()
@@ -3961,7 +3993,7 @@ def paint_obs_pieces(svg_path=EMBLEM_SVG):
     pieces.update(ready_glow_pieces("machined", "B"))
     for name, img in pieces.items():
         put(sheet_img, img, M["ObserverPro" + name])
-    want = {"ObserverPro%s%s" % (k, s) for k in OBS_KEYS for s in OBS_STATES} | {"ObserverProDrop" + s for s in ("", "H", "P")}
+    want = {"ObserverPro%s%s" % (k, s) for k in OBS_KEYS for s in OBS_STATES}
     want |= {"ObserverProLogo", "ObserverProExpBar"} | {"ObserverPro" + n for n in pieces}
     assert set(M) == want, "ReforgedHudObsPieces.ini and its pieces differ: %s" % sorted(set(M) ^ want)
     for k in OBS_KEYS:
@@ -3972,11 +4004,11 @@ def paint_obs_pieces(svg_path=EMBLEM_SVG):
 
 
 def paint_obs_spec():
-    """ReforgedHudObsSpec, 2048x1024: the right box's four crop slices and its mount, where the INI maps them."""
+    """ReforgedHudObsSpec, 1024x1024: the ledger's pieces, where the INI maps them."""
     M = read_mapped("Obs", "Spec")
-    pieces = obs_box_slices()
-    pieces["Mount"] = obs_mount()
-    assert set(M) == {"ObserverPro" + n for n in pieces}, "ReforgedHudObsSpec.ini and its pieces differ: %s" % sorted(set(M))
+    pieces = ledger_pieces()
+    assert set(M) == {"ObserverPro" + n for n in pieces}, "ReforgedHudObsSpec.ini and its pieces differ: %s" % \
+        sorted(set(M) ^ {"ObserverPro" + n for n in pieces})
     sheet_img = Image.new("RGBA", OBS_SPEC_SIZE, (0, 0, 0, 0))
     for name, img in pieces.items():
         put(sheet_img, img, M["ObserverPro" + name])
@@ -3986,7 +4018,7 @@ def paint_obs_spec():
 
 def check_obs(bar, panel_sheet, spec_sheet):
     """The cuts stay clear, the glass and every key socket stand on plate, nothing is opaque past BlockRadar,
-    the right box's slices are opaque where the code stands them, and Observer8x6 names the radar's glass and
+    the ledger's pieces are opaque where the code writes on them, and Observer8x6 names the radar's glass and
     blocker and the followed player's panel's blocker."""
     a = np.asarray(bar)[..., 3]
     for x in SEAMS:
@@ -4004,9 +4036,21 @@ def check_obs(bar, panel_sheet, spec_sheet):
         assert (pa[r[1] - ay:r[3] - ay, r[0] - ax:r[2] - ax] == 255).all(), "panel window %s is not on the plate" % (r,)
     M = read_mapped("Obs", "Spec")
     sa = np.asarray(spec_sheet)[..., 3]
-    for name in ("BoxRight", "BoxBottom", "BoxCorner"):
+    # the wells laid on the drawer are solid to their edges, and every window the code writes in stands on plate:
+    # the camera's keys, clock and status line, the standings' heads and rows down to the closed foot
+    for name in LEDGER_WELLS:
         x0, y0, x1, y1 = M["ObserverPro" + name]
         assert (sa[y0:y1, x0:x1] == 255).all(), "ObserverPro%s has a hole" % name
+    cx, cy = M["ObserverProLedgerCamera"][:2]
+    for r in [(13, 33, 247, 69), (252, 34, 392, 68), (16, 74, 392, 96)]:
+        assert (sa[cy + r[1]:cy + r[3], cx + r[0]:cx + r[2]] == 255).all(), "LedgerCamera window %s is not on the plate" % (r,)
+    sx, sy = M["ObserverProLedgerStand"][:2]
+    assert (sa[sy + 30:sy + LEDGER_STAND_H - LEDGER_FOOT_H, sx + 14:sx + LEDGER_W] == 255).all(), "LedgerStand has a hole in its rows"
+    tx, ty = M["ObserverProLedgerThink"][:2]
+    for r in [LEDGER_THINK_NAME, LEDGER_THINK_LIST] + LEDGER_THINK_FIELDS:
+        assert (sa[ty + r[1]:ty + r[3], tx + r[0]:tx + r[2]] == 255).all(), "LedgerThink window %s is not on the plate" % (r,)
+    fx, fy = M["ObserverProLedgerStandFoot"][:2]
+    assert (sa[fy:fy + LEDGER_FOOT_H - 1, fx + 20:fx + LEDGER_W] == 255).all(), "LedgerStandFoot has a hole"
     text = open(SCHEME_INI, encoding="latin-1").read()
     body = re.search(r"ControlBarScheme Observer8x6\b(.*?)(?=\nControlBarScheme |\Z)", text, re.S).group(1)
     named = {k + c: (int(x), int(y)) for k, c, x, y in re.findall(r"\n\s*(\w+?)(UL|LR) X:(\d+) Y:(\d+)", body)}
@@ -4615,22 +4659,18 @@ def check(img, side_name="America"):
     for r in TAB_SEATS:
         assert (a[r[1] - TOP:r[3] - TOP, r[0]:r[2]] == 255).all(), "command tab %s is not on the plate" % (r,)
     want = bar_blocks(a >= 250)
-    _, plate_box = signal_plate(side_name)      # the signal plate stands on the radar: its box goes into BlockRadar
-    r = want["Radar"]
-    want["Radar"] = (min(r[0], plate_box[0]), min(r[1], plate_box[1]), max(r[2], plate_box[2]), max(r[3], plate_box[3]))
-    signals = dict(("Signal" + k, s) for k, s in zip(SIGNAL_KINDS, SIGNAL_SEATS))
-    signals["SignalPlate"] = plate_box
     pieces = grown_pieces(side_name)
     grown = {"GrownRadarImage": side_name + "ProGrown", "GrownRadarRight": str(pieces["R"][0].width),
-             "GrownRadarPeriod": str(pieces["R"][0].height), "GrownRadarLedge": str(GROWN_TOP + GROWN_LEDGE)}
+             "GrownRadarPeriod": str(pieces["R"][0].height), "GrownRadarLedge": str(GROWN_TOP + GROWN_LEDGE),
+             "PingWheelImage": side_name + "ProPingWheel"}
     assert pieces["R"][0].size == (GROWN_RIGHT[side_name], GROWN_PERIOD[side_name])
     text = open(SCHEME_INI, encoding="latin-1").read()
     for scheme in side_schemes(side_name):
-        keys = scheme_rects(scheme, list(signals))
-        assert keys == signals, "%s's smoke signals %s, the art asks for %s" % (scheme, keys, signals)
         body = re.search(r"ControlBarScheme %s\b(.*?)(?=\nControlBarScheme |\Z)" % scheme, text, re.S).group(1)
         have = {k: (re.search(r"\b%s (\S+)" % k, body) or [None, None])[1] for k in grown}
-        assert have == grown, "%s's grown radar keys %s, the art asks for %s" % (scheme, have, grown)
+        assert have == grown, "%s's grown radar and ping wheel keys %s, the art asks for %s" % (scheme, have, grown)
+        # the smoke signals' keys and plate are gone (2026-12-19), and the parser no longer knows their keys
+        assert not re.search(r"^\s*Signal", body, re.M), "%s still names the smoke signals' keys" % scheme
     tabs = dict(zip(COMMAND_TAB_KINDS, TAB_SEATS))
     for scheme in side_schemes(side_name):
         have = scheme_blocks(scheme)
@@ -4812,7 +4852,7 @@ def paint_guard_shields():
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--side", default="all", choices=["all", "Observer", "Guard"] + sorted(SIDES))
-    ap.add_argument("--out", required=True, help="where the PNGs go")
+    ap.add_argument("--out", help="where the PNGs go")
     ap.add_argument("--dds", help="Data/Art/Textures, to write the DXT5 textures too")
     ap.add_argument("--emblem", default=EMBLEM_SVG)
     ap.add_argument("--ready-glow", choices=("A", "B"), default="B",
@@ -4820,13 +4860,25 @@ def main():
     ap.add_argument("--talents-only", action="store_true", help="write only each side's ReforgedHud<Side>Talents")
     ap.add_argument("--china-arrow", choices=("steps", "hull", "slope"), default="steps",
                     help="China's page arrow: steps (the stepped pyramid, ships) or an unapproved smooth trial")
+    ap.add_argument("--ping-wheel", action="store_true",
+                    help="write only each side's ReforgedHud<Side>PingWheel, which the default run leaves out")
+    ap.add_argument("--check-talents", action="store_true", help="only check every talent card's picture")
     args = ap.parse_args()
+    if args.check_talents:
+        check_talent_cards()
+        return
+    if not args.out:
+        ap.error("--out is where the PNGs go")
     global CHINA_PAGE_ARROW
     CHINA_PAGE_ARROW = args.china_arrow
     os.makedirs(args.out, exist_ok=True)
     for side in (list(SIDES) + ["Observer", "Guard"] if args.side == "all" else [args.side]):
         made = {}
-        if side == "Guard":                         # uncompressed: DXT5 would smear its covered edges
+        if args.ping_wheel:
+            if side in SIDES:
+                made["ReforgedHud%sPingWheel" % side] = wheel = paint_ping_wheel(side)
+                check_ping_wheel(wheel, side)
+        elif side == "Guard":                       # uncompressed: DXT5 would smear its covered edges
             shields = paint_guard_shields()
             shields.save(os.path.join(args.out, "ReforgedGuardShield.png"))
             if args.dds:
@@ -4860,14 +4912,17 @@ def main():
         for name, img in made.items():
             img.save(os.path.join(args.out, name + ".png"))
             if args.dds:
-                img.save(os.path.join(args.dds, name + ".dds"), pixel_format="DXT5")
-                # Pillow before 11.2 ignores pixel_format and writes A8R8G8B8, which DDSFileClass (FourCC
-                # only) refuses: the piece then never draws
-                with open(os.path.join(args.dds, name + ".dds"), "rb") as f:
-                    assert f.read(88)[84:88] == b"DXT5", "%s.dds is not DXT5: Pillow %s cannot write it, use 11.2 or later" % (
-                        name, Image.__version__)
-                dxt5_touch_up(os.path.join(args.dds, name + ".dds"), img)
+                save_dxt5(img, os.path.join(args.dds, name + ".dds"))
             print("wrote", name)
+
+
+def save_dxt5(img, path):
+    img.save(path, pixel_format="DXT5")
+    # Pillow before 11.2 ignores pixel_format and writes A8R8G8B8, which DDSFileClass (FourCC only) refuses: the
+    # piece then never draws
+    with open(path, "rb") as f:
+        assert f.read(88)[84:88] == b"DXT5", "%s is not DXT5: Pillow %s cannot write it, use 11.2 or later" % (path, Image.__version__)
+    dxt5_touch_up(path, img)
 
 
 def _565(c):
@@ -4880,7 +4935,7 @@ def _565(c):
 
 def dxt5_touch_up(path, img, worst=20):
     """Pillow's DXT5 encoder picks a block's two colours badly when a block holds a third one: a turquoise
-    glyph on grey steel over a dark keyline came out a pale teal smear (Turkiye's mount and fold buttons,
+    glyph on grey steel over a dark keyline came out a pale teal smear (a mount and fold button's glyph,
     2026-11-20).  Every block whose decoded colour misses the source by more than worst on an opaque texel
     gets its colour half encoded again by trying every pair of its own texels (and its principal axis's
     ends) as the endpoints, kept where it is closer.  The alpha half stays Pillow's."""

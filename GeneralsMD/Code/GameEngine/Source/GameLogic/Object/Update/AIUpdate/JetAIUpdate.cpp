@@ -62,7 +62,8 @@ const Real BIGNUM = 99999.0f;
 	circuit first, at its corner speed: out along the side of the runway two turn radii off the centre
 	line, round onto a JET_FINAL_DIST final, and in, slowing to MinSpeed over the threshold. Its
 	height follows the same glide measured along the circuit, so it comes down through the turns, and
-	a jet above the glide comes down to it no steeper than JET_STEEPEST_DESCENT; one that would reach
+	a jet above the glide comes down to it no steeper than JET_STEEPEST_DESCENT, or on the final at
+	MinSpeed and up to JET_FINAL_DESCENT; one that would reach
 	the turn in more than JET_HIGH_AT_TURN_IN above it flies the circuit further out, up to
 	JET_MAX_EXTRA_CIRCUIT. Once it starts the turn in it stays on the final, turning towards the
 	runway, and only gives it up past the threshold too high to land. An airfield's runway is
@@ -86,17 +87,26 @@ static const Real JET_GLIDE_SLOPE = 0.176f;		// tan 10 degrees
 static const Real JET_FLARE_DIST = 50.0f;
 static const Real JET_ROLLOUT_END_SHARE = 0.2f;
 static const Real JET_MIN_LOOKAHEAD = 60.0f;		// the steering point runs at least this far ahead on the centre line
-static const Real JET_GO_AROUND_HEIGHT = 10.0f;	// past the threshold higher than this, it goes round
+static const Real JET_GO_AROUND_HEIGHT = 10.0f;	// the margin over the runway the takeoff, the approach check and the return plan keep
+// Past the threshold on the final higher than this it goes round; lower, it lands, long if it must.
+// At JET_GO_AROUND_HEIGHT a jet crossing 14 to 19 high went round, where it had the runway to come down on.
+static const Real JET_LAND_LONG_HEIGHT = 20.0f;
 static const Real JET_LINE_UP_SLACK = 8.0f;			// this far off the centre line it lands anyway
 static const Real JET_LINE_UP_ROOM = 3.0f;			// otherwise it needs this many times its distance off it to line up in
 static const Real JET_HIGH_ON_FINAL = 20.0f;		// more than this above the glide, it flies the circuit instead of diving
 static const Real JET_STEEPEST_DESCENT = 0.27f;	// tan 15 degrees: a jet above its glide comes down to it no steeper
 // the lift cap is the template's, so setMaxLift does not steepen this. Both jets sank about 19 a second
 static const Real JET_LANDING_SINK = 18.0f;
+// On the final the jet may come down to the glide this steeply, tan 25 degrees. The plans above are
+// made at JET_STEEPEST_DESCENT, and the servo's lag ate all of that: Raptors and Auroras handed a
+// final 500 out and 125 up, just on the 15 degrees, crossed the threshold 25 to 30 high and went round.
+static const Real JET_FINAL_DESCENT = 0.47f;
 static const Real JET_FINAL_DIST = 150.0f;			// the straight final after the circuit's turn in
 static const Real JET_HIGH_AT_TURN_IN = 10.0f;		// more than this above the glide at the turn in, the circuit runs further out
 static const Real JET_MAX_EXTRA_CIRCUIT = 300.0f;	// a high jet flies the circuit at most this much further out
 static const Real JET_RETURN_HANDOFF = 15.0f;		// still this far outside the turn in when the return hands the landing the final
+static const Real JET_RETURN_LOOP_RADII = 3.0f;		// within this many home turn radii of the hold, the return's turning counts toward a loop
+static const Real JET_RETURN_LOOP_TURNS = 2.0f;		// this many full circles one way near the hold without lining up, and the landing takes over
 static const Real JET_REVERSE_BAND = 0.35f;			// this close to straight back, a heading either side of it is the same nose
 static const Real JET_REVERSE_ACROSS = 24.0f;		// a reversed jet this close to the centre line is aimed abeam, not further out
 static const Real JET_APPROACH_CHECK_DIST = 600.0f;	// the approach is checked for rising ground this far out, past where the glide meets cruise height
@@ -514,13 +524,6 @@ Bool JetAIUpdate::isReturningForLanding() const
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool JetAIUpdate::isFlyingHome() const
-{
-	StateID id = getStateMachine()->getCurrentStateID();
-	return id == RETURNING_FOR_LANDING || id == RETURN_TO_DEAD_AIRFIELD;
-}
-
-//-------------------------------------------------------------------------------------------------
 Bool JetAIUpdate::isGoingHomeOnItsOwn() const
 {
 	const StateID id = getStateMachine()->getCurrentStateID();
@@ -533,10 +536,8 @@ static ParkingPlaceBehaviorInterface* getPP(ObjectID id, Object** airfieldPP = N
 	if (airfieldPP)
 		*airfieldPP = NULL;
 
-	// the Kargu base's drones roll off a superweapon's runways, which is no airfield to anyone else
 	Object* airfield = TheGameLogic->findObjectByID( id );
-	if (airfield == NULL || airfield->isEffectivelyDead() || airfield->testStatus(OBJECT_STATUS_SOLD) ||
-			!(airfield->isKindOf(KINDOF_FS_AIRFIELD) || airfield->isKindOf(KINDOF_FS_SUPERWEAPON)))
+	if (airfield == NULL || airfield->isEffectivelyDead() || !airfield->isKindOf(KINDOF_FS_AIRFIELD) || airfield->testStatus(OBJECT_STATUS_SOLD))
 		return NULL;
 
 	if (airfieldPP)
@@ -977,7 +978,7 @@ public:
 
 				//We just landed... see if we can get a better space forward so we don't stop and pause 
 				//at our initially assigned spot.
-				Coord3D pos;
+				Coord3D pos = ppinfo.parkingSpace;
 				pp->calcBestParkingAssignment( jet->getID(), &pos );
 
 				movePath->appendNode( &pos, LAYER_GROUND );
@@ -1394,7 +1395,7 @@ private:
 		Real circuitSpeed = loco->getJetCornerSpeed(bdt);
 		if (circuitSpeed < minSpeed)
 			circuitSpeed = minSpeed;
-		Real rate = loco->getJetMaxYawRate(bdt, circuitSpeed);
+		Real rate = loco->getJetMaxYawRate(bdt);
 		Real radius = (rate > 0.0f) ? circuitSpeed / rate : 0.0f;
 		Real deckOffset = pp->getLandingDeckHeightOffset();
 		// the turn onto the final starts a radius further out than the final itself
@@ -1416,7 +1417,9 @@ private:
 		Real glide = JetRunway_slopeHeight(toThreshold - lead, BIGNUM, JET_GLIDE_SLOPE, JET_FLARE_DIST);
 		Bool linedUp = along < 0.0f && fabs(offLine) < PI / 2.0f && height <= glide + JET_HIGH_ON_FINAL &&
 			(fabs(across) <= JET_LINE_UP_SLACK || -along >= JET_LINE_UP_ROOM * fabs(across));
-		Bool rollingOut = along >= 0.0f && height <= JET_GO_AROUND_HEIGHT;
+		// a jet off the final crossing the runway low is no landing, so the longer one is the final's alone
+		Real landHeight = jetAI->friend_isOnFinal() ? JET_LAND_LONG_HEIGHT : JET_GO_AROUND_HEIGHT;
+		Bool rollingOut = along >= 0.0f && height <= landHeight;
 
 		// The circuit runs out along the side of the runway the jet is heading for, two radii off the
 		// centre line, to where the turn in starts.
@@ -1444,9 +1447,9 @@ private:
 		{
 			if (onFinal)
 			{
-				DEBUG_LOG(("JET LANDING frame %d '%s' %d goes around at (%.0f,%.0f) along %.0f\n",
+				DEBUG_LOG(("JET LANDING frame %d '%s' %d goes around at (%.0f,%.0f) along %.0f across %.0f height %.0f\n",
 					TheGameLogic->getFrame(), jet->getTemplate()->getName().str(), jet->getID(),
-					pos->x, pos->y, along));
+					pos->x, pos->y, along, across, height));
 			}
 			if (onFinal && !deck)
 				pp->releaseRunway(jet->getID());
@@ -1459,9 +1462,9 @@ private:
 		jetAI->friend_setOnFinal(onFinal);
 		if (onFinal && !wasOnFinal)
 		{
-			DEBUG_LOG(("JET LANDING frame %d '%s' %d on final at (%.0f,%.0f) along %.0f across %.0f heading %.0f%s\n",
+			DEBUG_LOG(("JET LANDING frame %d '%s' %d on final at (%.0f,%.0f) along %.0f across %.0f heading %.0f height %.0f glide %.0f%s\n",
 				TheGameLogic->getFrame(), jet->getTemplate()->getName().str(), jet->getID(),
-				pos->x, pos->y, along, across, offLine * (180.0f / PI), reversed ? " from the far end" : ""));
+				pos->x, pos->y, along, across, offLine * (180.0f / PI), height, glide, reversed ? " from the far end" : ""));
 		}
 		else if (!onFinal && TheGameLogic->getFrame() % LOGICFRAMES_PER_SECOND == 0)
 		{
@@ -1501,10 +1504,24 @@ private:
 			if (along >= 0.0f)
 			{
 				if (along >= runway - JET_LINE_UP_SLACK)
+				{
+					if (height > 1.0f)
+					{
+						DEBUG_LOG(("JET LANDING frame %d '%s' %d reaches the end of the runway %.0f up\n",
+							TheGameLogic->getFrame(), jet->getTemplate()->getName().str(), jet->getID(), height));
+					}
 					return STATE_SUCCESS;
+				}
 				// slow down the length of the runway, to a crawl at its end
 				Real endSpeed = JET_ROLLOUT_END_SHARE * minSpeed;
 				wantSpeed = endSpeed + (minSpeed - endSpeed) * (runway - along) / runway;
+			}
+			else if (height > glide)
+			{
+				// Above the glide it comes down at MinSpeed, the speed the return planned the final
+				// at: its wings sink no faster than JET_LANDING_SINK, so every frame flown faster
+				// is height still left over the threshold, and it went round.
+				wantSpeed = minSpeed;
 			}
 			else if (-along < turnIn)
 			{
@@ -1524,9 +1541,11 @@ private:
 			glide = JetRunway_slopeHeight(toTurn + PI * radius + turnIn - lead, BIGNUM, JET_GLIDE_SLOPE, JET_FLARE_DIST);
 		}
 
-		// never climb back up to the glide, and come down to it no steeper than JET_STEEPEST_DESCENT
+		// never climb back up to the glide, and come down to it no steeper than JET_STEEPEST_DESCENT,
+		// or JET_FINAL_DESCENT on the final
 		Real wantHeight = (glide < height) ? glide : height;
-		Real steepest = height - JET_HEIGHT_LAG_FRAMES * JET_STEEPEST_DESCENT * speed;
+		Real descent = onFinal ? JET_FINAL_DESCENT : JET_STEEPEST_DESCENT;
+		Real steepest = height - JET_HEIGHT_LAG_FRAMES * descent * speed;
 		if (wantHeight < steepest && !rollingOut)
 			wantHeight = steepest;
 		goal.z = (wantHeight > 0.0f) ? runwayZ + deckOffset + wantHeight : runwayZ;
@@ -1542,7 +1561,7 @@ private:
 		Real speed = jet->getPhysics()->getForwardSpeed2D();
 		if (speed < loco->getMinSpeed())
 			speed = loco->getMinSpeed();
-		Real rate = loco->getJetMaxYawRate(jet->getBodyModule()->getDamageState(), speed);
+		Real rate = loco->getJetMaxYawRate(jet->getBodyModule()->getDamageState());
 		Real look = (rate > 0.0f) ? 2.0f * speed / rate : JET_MIN_LOOKAHEAD;
 		return (look > JET_MIN_LOOKAHEAD) ? look : JET_MIN_LOOKAHEAD;
 	}
@@ -2222,7 +2241,7 @@ EMPTY_DTOR(JetOrHeliReloadAmmoState)
 */
 class JetOrHeliReturnForLandingState : public AIInternalMoveToState
 {
-	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(JetOrHeliReturnForLandingState, "JetOrHeliReturnForLandingState")		
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(JetOrHeliReturnForLandingState, "JetOrHeliReturnForLandingState")
 public:
 	JetOrHeliReturnForLandingState( StateMachine *machine ) : AIInternalMoveToState( machine, "JetOrHeliReturnForLandingState") { }
 
@@ -2230,6 +2249,9 @@ public:
 	{
 		Object* jet = getMachineOwner();
 		JetAIUpdate* jetAI = (JetAIUpdate*)jet->getAIUpdateInterface();
+		jetAI->friend_setReturnFarthestHold(0.0f);
+		jetAI->friend_setReturnTurnNearHold(0.0f);
+		jetAI->friend_setReturnLastHeading(jet->getOrientation());
 
 		ParkingPlaceBehaviorInterface* pp = getPP(jet->getProducerID());
 		if (pp == NULL)
@@ -2276,6 +2298,12 @@ public:
 		if (jetAI == NULL)
 			return STATE_FAILURE;
 
+		// This frame's turn, taken before any return below, so a frame that skips the loop guard
+		// does not hand the next one its turn as a jump.
+		Real heading = jet->getOrientation();
+		Real turned = stdAngleDiff(heading, jetAI->friend_getReturnLastHeading());
+		jetAI->friend_setReturnLastHeading(heading);
+
 		// A heli, a pad jet and one that needs no runway follow the path home. So does a carrier
 		// jet: its deck offset is not zero, and the deck keeps its own approach.
 		if (jet->isKindOf(KINDOF_PRODUCED_AT_HELIPAD) || !jetAI->friend_needsRunway())
@@ -2307,7 +2335,7 @@ public:
 		Real circuitSpeed = loco->getJetCornerSpeed(bdt);
 		if (circuitSpeed < minSpeed)
 			circuitSpeed = minSpeed;
-		Real rate = loco->getJetMaxYawRate(bdt, circuitSpeed);
+		Real rate = loco->getJetMaxYawRate(bdt);
 		Real radius = (rate > 0.0f) ? circuitSpeed / rate : 0.0f;
 		Real turnIn = JET_FINAL_DIST + radius;
 
@@ -2345,6 +2373,15 @@ public:
 			recover = bySlope;
 		if (-hold < recover)
 			hold = -recover;
+		// The hold only moves out during one return. Both sums above grow with the jet's live height,
+		// and a jet turning over a hill rises and sinks under its own plan: a MiG beside the hill at
+		// Golden Oasis's north east had its hold slide 120 in and out every half turn, joined the near
+		// one, arrived nose in already inside the far one, looped out and did it again until the match
+		// ended. Stop did not help, since idle sends an empty jet straight back into the same loop.
+		if (hold > jetAI->friend_getReturnFarthestHold())
+			hold = jetAI->friend_getReturnFarthestHold();
+		else
+			jetAI->friend_setReturnFarthestHold(hold);
 		Real clearance = (radius > 1.0f) ? radius : JET_MIN_LOOKAHEAD;
 
 		// On the centre line and pointing down the runway. Outside the hold that is the straight
@@ -2367,11 +2404,34 @@ public:
 		Real goalAlong = hold;
 		Real goalAcross = 0.0f;
 		// The circle the jet flies while it turns for home: full yaw, this locomotor's top speed.
-		// The circuit radius above falls off above corner speed, and a join planned on it cuts the chord.
-		Real homeRate = loco->getJetMaxYawRate(bdt, 0.0f);
+		// The circuit radius above is flown at half that speed, and a join planned on it cuts the chord.
+		Real homeRate = loco->getJetMaxYawRate(bdt);
 		Real planR = (homeRate > 0.0f) ? loco->getMaxSpeedForCondition(bdt) / homeRate : 2.0f * radius;
 		const Coord3D* vel = jet->getPhysics()->getVelocity();
 		Real speed2D = sqrt(sqr(vel->x) + sqr(vel->y));
+
+		// A jet that has turned two full circles one way near the hold without lining up is looping,
+		// whatever the cause, and the landing's own circuit brings it round from there. With the hold
+		// held still, a MiG on Golden Oasis's hill field still circled it for good: the hold sat on the
+		// very circle it turns at full yaw, and steering at a point on that circle never closes. The
+		// turn is counted, not the time: a wide join near the hold took as long as a loop at full yaw.
+		if (planR > 2.0f)
+		{
+			Real nearHold = jetAI->friend_getReturnTurnNearHold();
+			if (sqrt(sqr(along - hold) + sqr(across)) < JET_RETURN_LOOP_RADII * planR)
+			{
+				nearHold += turned;
+				jetAI->friend_setReturnTurnNearHold(nearHold);
+			}
+			if (fabs(nearHold) >= JET_RETURN_LOOP_TURNS * 2.0f * PI)
+			{
+				DEBUG_LOG(("JET RETURN frame %d '%s' %d gives the line-up to the landing at (%.0f,%.0f) along %.0f across %.0f heading %.0f hold %.0f\n",
+					TheGameLogic->getFrame(), jet->getTemplate()->getName().str(), jet->getID(),
+					pos->x, pos->y, along, across, offLine * (180.0f / PI), hold));
+				return STATE_SUCCESS;
+			}
+		}
+
 		if (planR > 2.0f)
 		{
 			Bool tangent = jetReturnJoinPoint(along, across, offLine, hold, planR, sideSign, goalAlong, goalAcross, true);
@@ -2631,7 +2691,6 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 	m_lockonFreq.setRaw( 0.5f );
 	m_lockonAngleSpin = 720;
 	m_returnToBaseIdleTime.setRaw( 0 );
-	m_kamikazeRange = 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2661,7 +2720,6 @@ JetAIUpdateModuleData::JetAIUpdateModuleData()
 		{ "LockonAngleSpin",							INI::parseAngleReal, NULL, offsetof( JetAIUpdateModuleData, m_lockonAngleSpin ) },
 		{ "LockonBlinky",									INI::parseBool, NULL, offsetof( JetAIUpdateModuleData, m_lockonBlinky ) },
 		{ "ReturnToBaseIdleTime",					SPEED_FIELD( JetAIUpdateModuleData, m_returnToBaseIdleTime ) },
-		{ "KamikazeRange",								INI::parseReal, NULL, offsetof( JetAIUpdateModuleData, m_kamikazeRange ) },
 		{ 0, 0, 0, 0 }
 	};
   p.add(dataFieldParse);
@@ -2692,13 +2750,15 @@ JetAIUpdate::JetAIUpdate( Thing *thing, const ModuleData* moduleData ) : AIUpdat
 	m_returnToBaseFrame = 0;
 	m_lockonDrawable = NULL;
 	m_landingPosForHelipadStuff.zero();
-	m_kamikazeArea.zero();
 
 	//Added By Sadullah Nader
 	//Initializations missing and needed 
 	m_producerLocation.zero();
 	//
 	m_enginesOn = TRUE;
+	m_returnFarthestHold = 0.0f;
+	m_returnTurnNearHold = 0.0f;
+	m_returnLastHeading = 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2805,27 +2865,6 @@ void JetAIUpdate::getProducerLocation()
 }
 
 //-------------------------------------------------------------------------------------------------
-/// a kamikaze looking for a new target weighs this many of the dearest in its area
-static const Int KAMIKAZE_RETARGET_CANDIDATES = 32;
-
-/// what the other live drones of one kind and owner are heading for
-struct KamikazeHeadings
-{
-	const Object* self;
-	std::vector<ObjectID> targets;
-};
-
-static void collectKamikazeHeading(Object* obj, void* userData)
-{
-	KamikazeHeadings* headings = (KamikazeHeadings*)userData;
-	// the template itself: isEquivalentTo would take the jet a drone is a reskin of as well
-	if (obj == headings->self || obj->isEffectivelyDead() ||
-			obj->getTemplate()->getFinalOverride() != headings->self->getTemplate()->getFinalOverride())
-		return;
-	headings->targets.push_back(obj->getAIUpdateInterface()->getJetAIUpdate()->friend_getKamikazeTargetID());
-}
-
-//-------------------------------------------------------------------------------------------------
 UpdateSleepTime JetAIUpdate::update()
 {
 	const JetAIUpdateModuleData* d = getJetAIUpdateModuleData();
@@ -2837,36 +2876,6 @@ UpdateSleepTime JetAIUpdate::update()
 	ParkingPlaceBehaviorInterface* pp = getPP(getObject()->getProducerID());
 	if (pp != NULL)
 		setFlag(HAD_AIRFIELD, true);
-
-	// a kamikaze whose target is gone takes the dearest enemy left in the area it was sent to that no
-	// other drone of its swarm is heading for, the dearest of all when every one has a drone already, or
-	// dives into the area, rather than flying home with its one shot (notifyVictimIsDead) to land and wait
-	if (d->m_kamikazeRange > 0.0f && getFlag(ALLOW_AIR_LOCO) && !getFlag(TAKEOFF_IN_PROGRESS) &&
-			!getFlag(LANDING_IN_PROGRESS) && !getFlag(HAS_PENDING_COMMAND) && AIUpdateInterface::isIdle())
-	{
-		std::vector<Object*> found;
-		Weapon_findMostValuableEnemies(jet, &m_kamikazeArea, d->m_kamikazeRange, KAMIKAZE_RETARGET_CANDIDATES, found);
-		KamikazeHeadings headings;
-		headings.self = jet;
-		jet->getControllingPlayer()->iterateObjects(collectKamikazeHeading, &headings);
-		Object* pick = found.empty() ? NULL : found.front();
-		for (std::vector<Object*>::const_iterator it = found.begin(); it != found.end(); ++it)
-		{
-			if (std::find(headings.targets.begin(), headings.targets.end(), (*it)->getID()) == headings.targets.end())
-			{
-				pick = *it;
-				break;
-			}
-		}
-		DEBUG_LOG(("KAMIKAZE frame %d '%s' %d lost its target at (%.0f,%.0f), %s %d\n", TheGameLogic->getFrame(), jet->getTemplate()->getName().str(),
-			jet->getID(), jet->getPosition()->x, jet->getPosition()->y, pick ? pick->getTemplate()->getName().str() : "dives into the area",
-			pick ? (Int)pick->getID() : 0));
-		// a script's order, as the scramble gave (ParkingPlaceBehavior::launchScramble), so it chases
-		if (pick)
-			aiAttackObject(pick, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
-		else
-			aiAttackPosition(&m_kamikazeArea, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
-	}
 
 	// If idle & out of ammo, return
 	// have to call our parent's isIdle, because we override it to never return true
@@ -3073,14 +3082,6 @@ UpdateSleepTime JetAIUpdate::update()
 
 
 	/*UpdateSleepTime ret =*/ AIUpdateInterface::update();
-
-	// a kamikaze's shot is the jet itself: the projectile it just let go flies on from where it was
-	if (d->m_kamikazeRange > 0.0f && getFlag(ALLOW_AIR_LOCO) && isOutOfSpecialReloadAmmo())
-	{
-		DEBUG_LOG(("KAMIKAZE frame %d '%s' %d dives from (%.0f,%.0f) at %.0f above the ground\n", TheGameLogic->getFrame(),
-			jet->getTemplate()->getName().str(), jet->getID(), jet->getPosition()->x, jet->getPosition()->y, jet->getHeightAboveTerrain()));
-		TheGameLogic->destroyObject(jet);
-	}
 
 	//return (mine < ret) ? mine : ret;
 	/// @todo srj -- someday, make sleepy. for now, must not sleep.
@@ -3313,16 +3314,6 @@ Bool JetAIUpdate::getTreatAsAircraftForLocoDistToGoal() const
 	{
 		return AIUpdateInterface::getTreatAsAircraftForLocoDistToGoal();
 	}
-}
-
-//----------------------------------------------------------------------------------------
-/** A scrambled jet skips the taxi, the wait for the runway and the pause on it: the order it was
-	* given stays pending, as on any jet on the ground, and is flown once it is airborne. */
-void JetAIUpdate::friend_takeOffNow()
-{
-	getStateMachine()->clear();
-	getStateMachine()->setState( TAKING_OFF );
-	friend_enableAfterburners( true );
 }
 
 //----------------------------------------------------------------------------------------
@@ -3679,16 +3670,18 @@ void JetAIUpdate::crc( Xfer *xfer )
 	* 2: Save engine on/off state.
 	* 3: TheSuperHackers @bugfix Save the helipad landing position.
 	* 4: the most recent command keeps its source
-	* 5: a kamikaze's area */
+	* 5: a kamikaze's area
+	* 6: no kamikaze's area; version 5 reads it and throws it away
+	* 7: the return's farthest hold and its turning near it, so a rejoin checkpoint flies the same loop guard */
 // ------------------------------------------------------------------------------------------------
 void JetAIUpdate::xfer( Xfer *xfer )
 {
 
   // version
-  XferVersion currentVersion = 5;
+  XferVersion currentVersion = 7;
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
- 
+
  // extend base class
 	AIUpdateInterface::xfer(xfer);
 
@@ -3744,9 +3737,17 @@ void JetAIUpdate::xfer( Xfer *xfer )
 		xfer->xferCoord3D( &m_landingPosForHelipadStuff );
 	}
 
-	if( version >= 5 )
+	if( version == 5 )
 	{
-		xfer->xferCoord3D( &m_kamikazeArea );
+		Coord3D discardKamikazeArea;
+		xfer->xferCoord3D( &discardKamikazeArea );
+	}
+
+	if( version >= 7 )
+	{
+		xfer->xferReal( &m_returnFarthestHold );
+		xfer->xferReal( &m_returnTurnNearHold );
+		xfer->xferReal( &m_returnLastHeading );
 	}
 
 }  // end xfer

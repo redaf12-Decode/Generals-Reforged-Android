@@ -92,8 +92,9 @@ enum TextLanguageType
 	TEXT_LANGUAGE_UKRAINIAN	= 3,
 	TEXT_LANGUAGE_RUSSIAN	= 4,
 	TEXT_LANGUAGE_FRENCH	= 5,
+	TEXT_LANGUAGE_ARABIC	= 6,
 
-	TEXT_LANGUAGE_COUNT		= 6,
+	TEXT_LANGUAGE_COUNT		= 7,
 };
 
 /** The LightingStyle option.  Classic draws a map's lights as the map gives them; Reforged takes
@@ -106,6 +107,36 @@ enum LightingStyleType
 	LIGHTING_STYLE_REFORGED	= 1,
 
 	LIGHTING_STYLE_COUNT		= 2,
+};
+
+/** How a render scale below 100 comes up to the screen on Direct3D 11. */
+enum UpscalerType
+{
+	UPSCALER_BILINEAR	= 0,
+	UPSCALER_EASU			= 1,	///< FidelityFX Super Resolution 1's edge adaptive upsampling
+	UPSCALER_DLSS			= 2,	///< NVIDIA's DLSS Super Resolution, at 100 too; EASU where it cannot run
+
+	UPSCALER_COUNT		= 3,
+};
+
+/** Depth of field on Direct3D 11: none, a lens in cutscenes, the freecam and the menu's map, or that
+	and a light tilt-shift over the top and bottom of the screen in play. */
+enum DepthOfFieldType
+{
+	DEPTH_OF_FIELD_OFF				= 0,
+	DEPTH_OF_FIELD_CINEMATIC	= 1,
+	DEPTH_OF_FIELD_TILT_SHIFT	= 2,
+
+	DEPTH_OF_FIELD_COUNT			= 3,
+};
+
+/** The device the game draws with, from the next start; -d3d9 still wins for one run. */
+enum GraphicsApiType
+{
+	GRAPHICS_API_D3D11	= 0,
+	GRAPHICS_API_D3D9		= 1,
+
+	GRAPHICS_API_COUNT	= 2,
 };
 
 /** The AI profile knobs -aiknobsoff can switch off for a measurement. */
@@ -150,6 +181,7 @@ enum AIKnobsOff2
 	AIKNOB2_BROKE_CENTER	= 1,	///< a broke seat with a supply center asked for rebuilds its other buildings first, as before 2026-11-27
 	AIKNOB2_BUILDERS			= 2,	///< no builder escort or flight, no builder floor, no repairs, no Command Center rebuild or backup, as before 2026-11-29
 	AIKNOB2_PLACEMENT_WAIT	= 4,	///< a home search that found no room is asked again on the next pass, as before 2026-12-07
+	AIKNOB2_NARROW_ROOM		= 8,	///< the map-wide walk and the dozer's search never retry at one cell round the buildings, as before 2026-12-19
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -418,13 +450,16 @@ public:
 	Bool m_showObjectHealth;			///< debug display object health
 	Int m_healthBarMode;					///< HealthBarModeType: which units wear a bar at all
 	Int m_healthBarColors;				///< 0 the green-to-red health ramp, 1 the owner's player colour (client only)
-	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _SIDEBAR, _RETAIL or _GRID (OptionsCatalog.h, client only)
+	Int m_hudLayout;							///< "HudLayout": HUD_LAYOUT_CLASSIC, _RETAIL or _GRID (OptionsCatalog.h, client only)
 	Int m_hudWidth;								///< "HudWidth": HUD_WIDTH_FULL, _21_9 or _16_9, the interface's centred area (client only)
-	Int m_hotkeyScheme;						///< HOTKEY_SCHEME_CLASSIC, _RED_ALERT or _GRID, set from m_hudLayout and m_gridKeys (hotkeySchemeFor, client only)
+	Int m_hotkeyScheme;						///< HOTKEY_SCHEME_CLASSIC or _GRID, set from m_hudLayout and m_gridKeys (hotkeySchemeFor, client only)
 	Bool m_gridKeys;							///< "GridKeys": command buttons pressed by where they stand (OptionsCatalog.cpp, client only)
+	Bool m_groupProduction;				///< "GroupProduction": units built into a hotkey squad, the group panel's tray and TEAM's (GroupPanel.cpp, client only)
 	Int m_mouseStyle;							///< MOUSE_STYLE_CLASSIC or MOUSE_STYLE_REFORGED, set by -mouse only (client only, never GameLogic)
 	Bool isClassicMouse() const { return m_mouseStyle == MOUSE_STYLE_CLASSIC; }
 	Bool m_touchControls;					///< the twin-thumb touch controls (TouchControls.h): -touch only (client only)
+	Int m_touchLayout;						///< "TouchLayout": TOUCH_LAYOUT_ANDROID the twin thumbs, _PC the desktop bar and a finger as the mouse (OptionsCatalog.h, client only)
+	Bool m_touchLayoutFromCommandLine;		///< -touch pc|android named the layout, so the first-run question stays away (MainMenu.cpp)
 	/// EA's Alternate Mouse Setup for the mouse of this run: each mouse keeps its own box, so Classic's
 	/// default (off, the left orders, as 1.04 shipped) and Reforged's (on, the right orders) never move
 	/// each other
@@ -438,6 +473,7 @@ public:
 	Bool m_showOrderLines;				///< draw a line from each selected unit to where it is going, and its queue (client only)
 	Bool m_aircraftAltitudeLine;	///< "AircraftAltitudeLine": a line from each aircraft in the air down to the ground under it (client only)
 	Bool m_selectionOutlines;			///< "SelectionOutlines": the ring under each selected unit and the line round a selected building (client only)
+	Bool m_unitContrast;					///< "UnitContrast": units' paint drawn with more colour and contrast than the ground's (Direct3D 11, client only)
 	Bool m_scriptDebug;						///< Should we attempt to load the script debugger window (.DLL)
 	Bool m_particleEdit;					///< Should we attempt to load the particle editor (.DLL)
 	Bool m_displayDebug;					///< Used to display display debug info
@@ -511,8 +547,6 @@ public:
 	Bool m_useCameraConstraints;		///< constrain camera movement to the map and its configured margin
 	Int m_cameraBoundaryMargin;		///< world units permitted beyond the map; 0 uses the original framing limit
 	Bool m_edgeScrollInWindowedMode;	///< allow screen-edge scrolling while running in a window
-	Bool m_snapBuildPlacementTo45;		///< quantize the drag-to-rotate build placement angle to 45 degrees
-	Bool m_snapCameraRotateTo45;		///< quantize the camera heading to 45 degrees when a middle-drag rotate ends
 	Bool m_gridBuildPlacement;			///< quantize structure placement to the pathfinder's build grid
 	Bool m_snapBuildToNeighbour;		///< pull a structure flush against the edge of one already standing beside it
 	Bool m_nudgeBuildPlacement;			///< slide a blocked structure to the nearest spot it does fit
@@ -521,24 +555,39 @@ public:
 	Bool m_buildPlacementShadows;		///< whether that structure casts a shadow while it rides the cursor
 	Bool m_zoomToCursor;				///< the mouse wheel zooms toward whatever the cursor is over
 	Int m_zoomSpeed;					///< "ZoomSpeed" in Options.ini: percent of the height one wheel notch moves the camera; 100 is the game's own
-	Int m_touchDragSpeed;			///< "TouchDragSpeed" in Options.ini: percent of the fingers' way two fingers on the map slide the camera; 100 keeps the ground under them (client only)
 	Bool m_isometricCamera;				///< the tactical view from far off down a narrow cone, near enough orthographic
 	Bool m_cameraShake;						///< "CameraShake": blasts and scripts may shake the view (client only)
+	Bool m_screenFlashes;					///< "ScreenFlashes": a map script may flash the screen white, its lightning (client only)
 	Int m_dragTolerance;				///< pixels the pointer may travel with a button held before the press is a drag; replaces Mouse.ini's DragTolerance
 	Bool m_formationDrag;				///< with the move, attack move or guard key armed, a left drag spreads the selection along the line drawn
+	Int m_evacuateOrder;				///< "EvacuateOrder": EVACUATE_* (OptionsCatalog.h), whether a transport's Evacuate asks for a spot; client only
 	Bool m_buildWithoutWorker;			///< with nothing selected the command bar shows a builder's buildings; off, an empty bar as 1.04 had it
 	Bool m_chromaLighting;				///< put the state of the match on Razer hardware
 	Int m_menuTransitionSpeed;			///< percent of the authored speed the menus slide and fade at; 100 = as drawn
 	Int m_textureFilterMode;			///< 0 bilinear, 1 trilinear, 2 anisotropic
 	Int m_anisotropyLevel;				///< samples anisotropic filtering may take; 0 = whatever the card offers
+	Int m_renderScale;						///< percent of the screen's width and height the world is drawn at, 50 to 100
+	Int m_upscaler;								///< how a render scale below 100 comes up to the screen: UPSCALER_BILINEAR, UPSCALER_EASU or UPSCALER_DLSS
+	Int m_sharpening;							///< the post chain's sharpen in hundredths, 0 to 100; 35 is what it always was
+	Int m_lightBounces;				///< 0 off, 1 to 8: surfaces a Ray Traced level's bounce light path may strike
+	Int m_depthOfField;				///< DEPTH_OF_FIELD_OFF, _CINEMATIC or _TILT_SHIFT, on Direct3D 11
+	Bool m_rayDenoiser;				///< the bounce light filtered by edges and upsampled by depth, at the Ray Traced level
+	Int m_tracedLightResolution;	///< 25 to 100, hundredths of the screen the Ray Traced level's light and occlusion rays are cast at
+	Int m_sunSize;								///< the sun's disc in tenths of a degree, 5 to 50: how fast a Ray Traced shadow's edge spreads
+	Int m_lowLatency;							///< 0 off, 1 on, 2 on with Reflex's boost: NVIDIA Reflex or AMD Anti-Lag 2 on Direct3D 11
+	Bool m_frameGeneration;				///< a picture shown between every two the world draws, from the motion vectors, on Direct3D 11
+	Int m_graphicsApi;						///< GRAPHICS_API_D3D11 or GRAPHICS_API_D3D9, read once as the device is made
 	Bool m_showNetBox;					///< the player's own switch for the top right info strip (InGameUI::drawHudOverlay)
 	Int m_incomeReadout;				///< "IncomeReadout": INCOME_READOUT_OFF, _PER_SECOND or _PER_MINUTE beside the bar's money (InGameUI::update); client only
 	Int m_minimapSize;					///< percent of its own size the radar is drawn at, growing up from the bar's corner (ControlBar::fitRadarToMap); 100 = as the bar has it
 	Bool m_showEmptyBuildingPips;		///< the row of empty slots over a building nobody is in
 	Bool m_showAllyViews;					///< network games: send this cursor and camera to allies and draw theirs on the minimap (AllyViews.cpp); client only
+	UnsignedInt m_mutedNotes;			///< a bit per MatchNote the match feed leaves out (MatchMessages.cpp); client only
+	UnsignedInt m_mutedPings;			///< a bit per SignalKind that arrives without its sound (InGameUI::announceSignal); client only
 	Bool m_hitFlash;					///< a struck unit or building lights up for a blink (Drawable::updateDrawable); client only, logic never reads it
 	Bool m_damageNumbers;			///< the damage a hit did rises over the unit as a red figure (Drawable::updateDrawable); client only, logic never reads it
 	Bool m_classicTargetMarkers;	///< "TargetMarkers" 1: EA's targeting circles under the Reforged look, and no marker sheet loaded (InGameUI::groundMarkersOn); client only
+	Int m_productionBadge;			///< "ProductionBadge": PRODUCTION_BADGE_* (OptionsCatalog.h), the badge over a building that is building (Drawable::drawProductionBadge); client only
 	Bool m_idleWorkerCamera;		///< the idle worker key and buttons centre the camera on the worker on every layout (InGameUI::selectNextIdleWorker); client only
 	Bool m_workersReturnToSupply;		///< a worker that finishes a build job goes back to the dock it left
 	Bool m_archiveReplays;					///< keep a timestamped copy of every replay, instead of only the last one
@@ -578,6 +627,7 @@ public:
 	AsciiString m_videoName;				///< -video: the recording is Videos\<name>.mp4 next to the save games
 	Int m_videoPictures;						///< -recordfps <n>: pictures recorded of each logic frame, n over LOGICFRAMES_PER_SECOND (1 = a picture a logic frame)
 	Bool m_directorRecord;					///< -directorrecord [name]: the director films the whole match, split for two fights, and the run quits at its end
+	Bool m_directorRadarOnly;				///< -radaronly: -directorrecord's film carries the radar in its corner and nothing else: no broadcast, no corner window
 	AsciiString m_directorScoutFile;	///< -directorscout <file>: -directorrecord's first pass, headless, writes the match's fights and special powers here
 	AsciiString m_directorTimelineFile;	///< -directortimeline <file>: what the first pass wrote, which the filming pass reads to arrive before each fight
 	AsciiString m_directorReplaysFile;	///< -directorreplays <file>: -directorrecord's third pass, the film's missed moments (its .replays) recorded again as instant replays
@@ -608,6 +658,7 @@ public:
 	Int m_autoSkirmishTeam[ MAX_PLAYER_COUNT ];	///< -team <slot> <n>: that slot's team, -1 for none; AUTO_SKIRMISH_TEAM_UNSET leaves it to -teams
 	Int m_autoSkirmishHandicap[ MAX_PLAYER_COUNT ];	///< -handicap <slot> <percent>: that seat's lobby handicap, 100 for none; read only into the game slot
 	AsciiString m_autoSkirmishSeatName[ MAX_PLAYER_COUNT ];	///< -seatname <slot> <name>: what that seat is called instead of its difficulty
+	Int m_autoSkirmishSeatRating[ MAX_PLAYER_COUNT ];	///< -seatrating <slot> <r>: that AI seat's rating in hundredths, over -airating and -airating2 (AI_RATING_NONE = theirs)
 	Int m_autoSkirmishPersona[ MAX_PLAYER_COUNT ];	///< -aipersona <slot> <name>: that AI seat's AIPersonality, -1 leaves it to the two below
 	Int m_autoSkirmishPersonaOdd;		///< -aipersona2 <name>: the odd seats' personality, -1 for the same as every seat's
 	Int m_autoSkirmishPersonaAll;		///< -aipersonaall <name>: every AI seat's personality (0, Normal, by default)
@@ -658,9 +709,17 @@ public:
 	Bool m_mapAwareWaveHeading;			///< "MapAwareWaveHeading": swells follow shores and channels (SDL Modern water, client only)
 	Bool m_underwaterClarity;				///< "UnderwaterClarity": shallow shelves and ruins show through Modern water (SDL, client only)
 	Bool m_waterFoam;								///< "WaterFoam": foam, shore band and the sun's shadow on water (Direct3D 11, client only)
-	Bool m_groundFoliage;						///< "GroundFoliage": grass tufts on grass ground, swaying in the wind (client only; off under Classic graphics)
+	// The "FoliageQuality" option's five steps (OptionsCatalog.h, FOLIAGE_QUALITY_*) set these four and
+	// the fifth: each step adds one to those under it.  Client only, off under Classic graphics.
+	Bool m_groundFoliage;						///< Low: grass tufts, shrubs, stones and litter on the ground, swaying in the wind
+	Bool m_enhancedGrass;						///< Medium: terrain-matched 3D grass blades in place of the tufts
+	Bool m_enhancedTrees;						///< High: canopy lighting and smoother leaf edges on the map's trees
+	Bool m_leafLightingMotion;				///< High: light transmission, colour variation and flutter on leaves
+	Bool m_lushFoliage;							///< Ultra: denser grass and bushes, flowering patches, green firs where no unit goes
 	Bool m_terrainRelief;						///< "TerrainRelief": the ground's tiles lit as relief made from themselves, and blended by it (Direct3D 11, client only; off under Classic graphics)
+	Bool m_snowCover;								///< "SnowCover": snow lies in drifts on snowy ground, vehicles and soldiers press tracks through it and falling snow fills them (TerrainSnow; Direct3D 11, client only; off under Classic graphics)
 	Bool m_ragdoll;									///< "Ragdoll": a dying soldier goes limp instead of playing his death animation (W3DRagdoll; client only, never read by the logic; off under Classic graphics)
+	Bool m_keepWrecks;							///< "KeepWrecks": a vehicle's hulk and a building's ruin lie until driven through or built on (KeptWreck; Direct3D 11, client only; off under Classic graphics)
 	Bool m_groundMarks;							///< "GroundMarks": craters, stains and longer treads that fade over minutes (Direct3D 11, client only)
 	Bool m_firelight;								///< "Firelight": flames light the ground, walls and units around them (Direct3D 11, client only)
 	Bool m_heatHaze;								///< "HeatHaze", "-heathaze": the air over fire, beams and exhausts shimmers (Direct3D 11, client only)
@@ -671,7 +730,7 @@ public:
 	Bool m_weatherEffects;					///< "Weather": rain, blowing sand or snow by the map's ground, and a wind on trees and smoke (Direct3D 11, client only)
 	Bool m_waterSplashes;						///< "WaterSplashes": a splash and rings where a blast or a falling body meets water (Direct3D 11, client only)
 	Bool m_atmosphere;							///< "Atmosphere": the far ground fades toward the horizon and an empty frame takes a sky (Direct3D 11, client only)
-	Bool m_structureCollapse;				///< "StructureCollapse": a building's last model goes into the ground (Direct3D 11, client only)
+	Bool m_structureCollapse;				///< "BuildingsBreakApart": a building breaks where it is hit and comes down in pieces (W3DFractureDraw); off, it swaps to its damaged and rubble models as in EA's game (client only)
 	Bool m_internalHdr;							///< "InternalHdr": what passes white in the half float scene keeps its colour on the way to eight bits; no HDR monitor output (Direct3D 11, client only)
 
 	Int m_maxParticleCount;						///< maximum number of particles that can exist
@@ -714,6 +773,7 @@ public:
 	UnsignedInt m_iniCRC;							///< CRC of important INI files
 	UnsignedInt m_exeCRC;							///< CRC of the executable
 	void computeExeCRC( void );				///< m_exeCRC from the build fingerprint, the version and the two scb as they resolve now
+	UnsignedInt m_baseExeCRC;					///< m_exeCRC before any -mod mounted: the build without its mods, for the LAN mod check
 
 	BodyDamageType m_movementPenaltyDamageState;	///< at this body damage state, we have movement penalties
 
@@ -881,6 +941,13 @@ public:
 
 	Bool				m_isBreakableMovie;							///< if we enter a breakable movie, set this flag
 	Bool				m_breakTheMovie;								///< The user has hit escape!
+	std::vector<AsciiString> m_mods;	///< every -mod in command-line order, later wins: a folder ends in '\', anything else is a .big
+	AsciiString m_modName;	///< UTF-8, each mod's "<name> <version>" from its mod.json (else the folder or archive name), joined by ", " in m_mods order; empty without -mod
+	std::vector<AsciiString> m_modNames;	///< UTF-8, each mod's mod.json "name" (else the folder or archive name), in m_mods order
+	std::vector<Bool> m_modIsPatch;	///< -modpatch: TRUE for each m_mods entry given as a patch; with no full -mod the patches stack as plain mods
+	std::vector< std::vector<AsciiString> > m_modPatches;	///< -modfactions: the -modpatch folders over each m_mods[n], later wins
+	std::vector<AsciiString> m_retailPatches;	///< -modfactions: the -modpatch folders given before any -mod, over retail's files
+	Bool m_modFactions;	///< any full -mod given: every mod's factions load beside retail's under "M<n>~" names (ModNamespace).  "-modfactions" in a comment is this; the switch is gone
 
 	//-allAdvice feature
 	//Bool m_allAdvice;

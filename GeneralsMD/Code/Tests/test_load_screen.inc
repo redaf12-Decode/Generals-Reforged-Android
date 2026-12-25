@@ -341,3 +341,299 @@ TEST(load_screen_board_sits_on_frame_a)
 		CHECK( UIStyle::menuTextPixels( 14, w, h ) >= UIStyle::MENU_TEXT_FLOOR );
 	}
 }
+
+// The versus showcase's rows and camera, against placement.py's own asserts and fit_camera's band.
+
+TEST(load_showcase_rows_fill_in_order_to_thirty_one)
+{
+	Int capacity = 0;
+	for( Int r = 0; r < LOAD_SHOWCASE_ROWS; r++ )
+		capacity += LOAD_SHOWCASE_CAPS[ r ];
+	CHECK_EQ( capacity, LOAD_SHOWCASE_MOST );
+	Int rows[ LOAD_SHOWCASE_ROWS ];
+	LoadShowcase_rowsFor( 1, rows );
+	CHECK( rows[ 0 ] == 1 && rows[ 1 ] == 0 && rows[ 4 ] == 0 );
+	LoadShowcase_rowsFor( 8, rows );
+	CHECK( rows[ 0 ] == 1 && rows[ 1 ] == 4 && rows[ 2 ] == 3 && rows[ 3 ] == 0 );
+	LoadShowcase_rowsFor( 31, rows );
+	CHECK( rows[ 0 ] == 1 && rows[ 1 ] == 4 && rows[ 2 ] == 6 && rows[ 3 ] == 7 && rows[ 4 ] == 13 );
+
+	// row 1 parts round the hero's hole; any other row starts in the middle, then right, left, outward
+	const Real ten[ 3 ] = { 10.0f, 10.0f, 10.0f };
+	Real out[ 3 ];
+	LoadShowcase_rowLayout( 1, ten, 2, out );
+	CHECK_NEAR( out[ 0 ], -20.0f, 1e-4f );
+	CHECK_NEAR( out[ 1 ], 20.0f, 1e-4f );
+	LoadShowcase_rowLayout( 2, ten, 3, out );
+	CHECK_NEAR( out[ 0 ], 0.0f, 1e-4f );
+	CHECK_NEAR( out[ 1 ], 12.0f, 1e-4f );
+	CHECK_NEAR( out[ 2 ], -12.0f, 1e-4f );
+}
+
+TEST(load_showcase_places_every_team_on_the_stage_apart)
+{
+	// an Emperor's width and a Scorpion's, as the proof checked them
+	const Real halves[ 2 ] = { 13.0f, 6.5f };
+	const Int sizes[ 6 ] = { 1, 3, 5, 8, 16, 31 };
+	for( Int w = 0; w < 2; w++ )
+	{
+		for( Int s = 0; s < 6; s++ )
+		{
+			const Int n = sizes[ s ];
+			LoadShowcaseFootprint f = { -23.0f, 32.0f, -halves[ w ], halves[ w ] };
+			const std::vector< LoadShowcaseSpot > p = LoadShowcase_place( std::vector< LoadShowcaseFootprint >( n, f ) );
+			CHECK_EQ( (Int)p.size(), n );
+			// neighbours in a row stand their width plus the gap apart, no closer
+			for( Int a = 0; a < n; a++ )
+			{
+				for( Int b = a + 1; b < n; b++ )
+				{
+					if( p[ a ].row == p[ b ].row )
+						CHECK( hypotf( p[ a ].x - p[ b ].x, p[ a ].y - p[ b ].y ) >= 2.0f * halves[ w ] + LOAD_SHOWCASE_GAP - 0.5f );
+				}
+			}
+			// the hero faces the camera, every unit stands inside the stage
+			CHECK( fabsf( cosf( p[ 0 ].yaw ) ) < 1e-5f );
+			CHECK_NEAR( p[ 0 ].yaw, -1.5707963f, 1e-5f );
+			for( Int u = 0; u < n; u++ )
+				CHECK( fabsf( atan2f( p[ u ].x, p[ u ].y - LOAD_SHOWCASE_ARC_Y ) ) < LOAD_SHOWCASE_HALF_ANGLE );
+		}
+	}
+}
+
+TEST(load_showcase_camera_fits_the_band_at_every_depth)
+{
+	// a team of n Emperor-sized boxes with heads, fitted at its deepest row's pitch: every point inside the
+	// band, the horizon where the rule puts it, and a deeper team never closer than a shallow one
+	Real lastDistance = 0.0f;
+	const Int sizes[ 5 ] = { 1, 3, 8, 16, 31 };
+	for( Int s = 0; s < 5; s++ )
+	{
+		const Int n = sizes[ s ];
+		LoadShowcaseFootprint f = { -23.0f, 32.0f, -13.0f, 13.0f };
+		const std::vector< LoadShowcaseSpot > spots = LoadShowcase_place( std::vector< LoadShowcaseFootprint >( n, f ) );
+		std::vector< Real > points;
+		for( Int u = 0; u < n; u++ )
+		{
+			for( Int c = 0; c < 8; c++ )
+			{
+				const Real along = ( c & 1 ) ? f.alongHi : f.alongLo;
+				const Real across = ( c & 2 ) ? f.acrossHi : f.acrossLo;
+				const Real co = cosf( spots[ u ].yaw ), si = sinf( spots[ u ].yaw );
+				points.push_back( spots[ u ].x + co * along - si * across );
+				points.push_back( spots[ u ].y + si * along + co * across );
+				points.push_back( spots[ u ].z + ( ( c & 4 ) ? 20.0f : 0.0f ) );
+			}
+			points.push_back( spots[ u ].x );
+			points.push_back( spots[ u ].y );
+			points.push_back( spots[ u ].z + LOAD_SHOWCASE_HEAD );
+		}
+		const LoadShowcaseCamera camera = LoadShowcase_fit( points, LOAD_SHOWCASE_PITCH[ spots.back().row ] );
+		Real lowY = 1.0f, highY = 0.0f;
+		for( size_t i = 0; i < points.size(); i += 3 )
+		{
+			Real x = 0.0f, y = 0.0f;
+			CHECK( LoadShowcase_project( camera, &points[ i ], &x, &y ) );
+			CHECK( x >= LOAD_SHOWCASE_BAND_LEFT - 1e-3f && x <= LOAD_SHOWCASE_BAND_RIGHT + 1e-3f );
+			lowY = min( lowY, y );
+			highY = max( highY, y );
+		}
+		CHECK( lowY >= LOAD_SHOWCASE_BAND_FOOT - 0.02f && highY <= LOAD_SHOWCASE_BAND_TOP + 0.02f );
+		CHECK( highY - lowY <= LOAD_SHOWCASE_BAND_TOP - LOAD_SHOWCASE_BAND_FOOT + 1e-3f );
+		// a point far off on the level ground ahead lands on the horizon
+		const Real distant[ 3 ] = { camera.eye[ 0 ], camera.eye[ 1 ] + 1e6f, camera.eye[ 2 ] };
+		Real fx = 0.0f, fy = 0.0f;
+		CHECK( LoadShowcase_project( camera, distant, &fx, &fy ) );
+		CHECK_NEAR( fy, LOAD_SHOWCASE_HORIZON, 1e-3f );
+		const Real distance = hypotf( camera.eye[ 1 ] - spots[ 0 ].y, camera.eye[ 2 ] - spots[ 0 ].z );
+		CHECK( distance >= lastDistance );
+		lastDistance = distance;
+	}
+}
+
+TEST(load_showcase_turrets_scan_a_little_and_out_of_step)
+{
+	const Real frame = 1.0f / 30.0f;
+	for( Int seed = 0; seed < 8; seed++ )
+	{
+		Real most = 0.0f, fastest = 0.0f, lowest = 0.0f, highest = 0.0f;
+		Int still = 0, frames = 0;
+		Real last = LoadShowcase_turretScan( 0.0f, seed );
+		for( Real s = frame; s < 120.0f; s += frame )
+		{
+			const Real angle = LoadShowcase_turretScan( s, seed );
+			most = max( most, fabsf( angle ) );
+			lowest = min( lowest, angle );
+			highest = max( highest, angle );
+			fastest = max( fastest, fabsf( angle - last ) );
+			still += angle == last ? 1 : 0;
+			++frames;
+			last = angle;
+		}
+		CHECK( most <= LOAD_SHOWCASE_SCAN_TURN + 1e-5f );
+		CHECK( lowest < -0.1f && highest > 0.1f );		// it looks both ways
+		CHECK( fastest < 0.05f );		// no snap: under three degrees between two frames
+		CHECK( still > frames / 2 );		// and it holds a bearing most of the time
+	}
+	// two turrets never sweep as one
+	Int apart = 0;
+	for( Real s = 0.0f; s < 60.0f; s += 0.5f )
+		apart += fabsf( LoadShowcase_turretScan( s, 0 ) - LoadShowcase_turretScan( s, 1 ) ) > 0.05f ? 1 : 0;
+	CHECK( apart > 60 );
+}
+
+TEST(load_showcase_drift_stays_small_and_the_cycle_fades_between_teams)
+{
+	Real most = 0.0f, mostTurn = 0.0f, moved = 0.0f;
+	LoadShowcaseDrift last = LoadShowcase_drift( 0.0f );
+	for( Int ms = 0; ms <= 120000; ms += 33 )
+	{
+		const LoadShowcaseDrift d = LoadShowcase_drift( ms / 1000.0f );
+		most = max( most, max( fabsf( d.x ), max( fabsf( d.y ), fabsf( d.z ) ) ) );
+		mostTurn = max( mostTurn, max( fabsf( d.yaw ), fabsf( d.pitch ) ) );
+		moved = max( moved, fabsf( d.x - last.x ) );
+		last = d;
+	}
+	CHECK( most <= LOAD_SHOWCASE_DRIFT_UNITS + 1e-4f && most > 1.0f );
+	CHECK( mostTurn <= LOAD_SHOWCASE_DRIFT_TURN + 1e-6f );
+	CHECK( moved < 0.1f );		// slow: under a tenth of a unit between two frames at 30 a second
+
+	const LoadShowcaseHalves onGround = { TRUE, FALSE };
+	const std::vector< LoadShowcaseHalves > teams( 3, onGround ), alone( 1, onGround );
+	Real black = 0.0f;
+	UnsignedInt into = 0;
+	CHECK_EQ( LoadShowcase_stage( 0, teams, &black, &into ), 0 );
+	CHECK_NEAR( black, 0.0f, 1e-6f );		// the first comes in with no fade
+	CHECK_EQ( LoadShowcase_stage( 2000, teams, &black, &into ), 0 );
+	CHECK_NEAR( black, 0.0f, 1e-6f );
+	CHECK_EQ( LoadShowcase_stage( 5399, teams, &black, &into ), 0 );
+	CHECK( black > 0.95f );
+	CHECK_EQ( LoadShowcase_stage( 5400, teams, &black, &into ), 1 );
+	CHECK( black > 0.95f );
+	CHECK_EQ( LoadShowcase_stage( 5800, teams, &black, &into ), 1 );
+	CHECK_NEAR( black, 0.0f, 1e-6f );
+	// a late draw lands on the right team, and the cycle wraps
+	CHECK_EQ( LoadShowcase_stage( 3 * 5400 + 1000, teams, &black, &into ), 0 );
+	CHECK_EQ( LoadShowcase_stage( 99999, alone, &black, &into ), 0 );
+	CHECK_NEAR( black, 0.0f, 1e-6f );
+}
+
+TEST(load_showcase_goes_up_to_a_mixed_teams_aircraft)
+{
+	const LoadShowcaseHalves ground = { TRUE, FALSE }, air = { FALSE, TRUE }, mixed = { TRUE, TRUE };
+	// a team all on one side stays there, no longer than before
+	CHECK_EQ( ground.hold(), LOAD_SHOWCASE_HOLD_MS );
+	CHECK_EQ( air.least(), LOAD_SHOWCASE_LEAST_MS );
+	CHECK_NEAR( ground.up( 4000 ), 0.0f, 1e-6f );
+	CHECK_NEAR( air.up( 0 ), 1.0f, 1e-6f );
+	// a mixed one: the ground, then up without a step back, then the air, both seen before the match starts
+	const UnsignedInt airFrom = LOAD_SHOWCASE_GROUND_MS + LOAD_SHOWCASE_RISE_MS;
+	CHECK_NEAR( mixed.up( LOAD_SHOWCASE_GROUND_MS ), 0.0f, 1e-6f );
+	CHECK_NEAR( mixed.up( airFrom ), 1.0f, 1e-6f );
+	CHECK_NEAR( mixed.plates( 0 ), 1.0f, 1e-6f );
+	CHECK_NEAR( mixed.plates( mixed.hold() ), 1.0f, 1e-6f );
+	Real last = 0.0f;
+	for( UnsignedInt into = 0; into <= mixed.hold(); into += 16 )
+	{
+		const Real up = mixed.up( into );
+		CHECK( up >= last && up - last < 0.02f );
+		if( up > 0.2f && up < 1.0f )
+			CHECK_NEAR( mixed.plates( into ), 0.0f, 1e-6f );
+		last = up;
+	}
+	CHECK( mixed.least() > airFrom && mixed.least() < mixed.hold() );
+
+	// on the cycle: a mixed team between two others gets the time it needs, and into starts as it comes in
+	std::vector< LoadShowcaseHalves > teams;
+	teams.push_back( ground );
+	teams.push_back( mixed );
+	teams.push_back( air );
+	const UnsignedInt second = ground.hold() + LOAD_SHOWCASE_FADE_MS, third = second + mixed.hold() + LOAD_SHOWCASE_FADE_MS;
+	Real black = 0.0f;
+	UnsignedInt into = 0;
+	CHECK_EQ( LoadShowcase_stage( second + LOAD_SHOWCASE_FADE_MS / 2 + airFrom, teams, &black, &into ), 1 );
+	CHECK_EQ( into, airFrom );
+	CHECK_NEAR( black, 0.0f, 1e-6f );
+	CHECK_EQ( LoadShowcase_stage( third + 1000, teams, &black, &into ), 2 );
+	CHECK_EQ( LoadShowcase_cycle( teams ), third + air.hold() + LOAD_SHOWCASE_FADE_MS );
+	CHECK_EQ( LoadShowcase_stage( LoadShowcase_cycle( teams ), teams, &black, &into ), 0 );
+	CHECK( black > 0.95f );
+
+	// alone, as a free for all is, it goes back down to the ground through black
+	const std::vector< LoadShowcaseHalves > alone( 1, mixed );
+	LoadShowcase_stage( mixed.hold() + LOAD_SHOWCASE_FADE_MS - 1, alone, &black, &into );
+	CHECK( black > 0.95f );
+	LoadShowcase_stage( mixed.hold() + LOAD_SHOWCASE_FADE_MS, alone, &black, &into );
+	CHECK( black > 0.95f );
+	CHECK_EQ( into, 0 );
+}
+
+TEST(load_showcase_aircraft_fly_clear_of_each_other_behind_the_first)
+{
+	for( Int count = 1; count <= LOAD_SHOWCASE_MOST; count++ )
+	{
+		std::vector< Real > widths;
+		for( Int each = 0; each < count; each++ )
+			widths.push_back( each % 3 == 0 ? 110.0f : 45.0f );
+		const std::vector< LoadShowcaseSpot > spots = LoadShowcase_fly( widths );
+		CHECK_EQ( (Int)spots.size(), count );
+		CHECK_EQ( spots[ 0 ].row, 0 );
+		CHECK_NEAR( spots[ 0 ].y, 0.0f, 1e-6f );
+		for( Int each = 1; each < count; each++ )
+		{
+			CHECK( spots[ each ].row >= spots[ each - 1 ].row );
+			CHECK( spots[ each ].y > spots[ 0 ].y && spots[ each ].z > spots[ 0 ].z );
+			for( Int other = 1; other < each; other++ )
+				if( spots[ other ].row == spots[ each ].row )
+					CHECK( fabsf( spots[ other ].x - spots[ each ].x ) >= 0.5f * ( widths[ other ] + widths[ each ] ) );
+		}
+	}
+}
+
+TEST(load_bar_fills_toward_the_reported_percent_at_its_pace)
+{
+	// a jump from 0 to 96 is shown over 2.4 s, never at once
+	CHECK_NEAR( LoadBar_fill( 0.0f, 96, 33 ), 1.32f, 1e-4f );
+	CHECK_NEAR( LoadBar_fill( 0.0f, 96, 1000 ), 40.0f, 1e-4f );
+	CHECK_NEAR( LoadBar_fill( 90.0f, 96, 1000 ), 96.0f, 1e-4f );
+	// the network's "done, waiting" 101 fills to 100, and the bar never goes back
+	CHECK_NEAR( LoadBar_fill( 99.0f, 101, 1000 ), 100.0f, 1e-4f );
+	CHECK_NEAR( LoadBar_fill( 50.0f, 20, 1000 ), 50.0f, 1e-4f );
+}
+
+TEST(load_board_nobody_draws_holds_no_match_up)
+{
+	// a minimised window stops the drawing; the ordinary gap between two pictures does not count
+	CHECK( !LoadBoard_unseen( 5000, 5033 ) );
+	CHECK( !LoadBoard_unseen( 5000, 5000 + LOAD_UNSEEN_MS ) );
+	CHECK( LoadBoard_unseen( 5000, 5001 + LOAD_UNSEEN_MS ) );
+	// the clock wraps after 49 days up
+	CHECK( !LoadBoard_unseen( 0xFFFFFFF0u, 16 ) );
+}
+
+TEST(load_showcase_plates_clear_the_units_and_each_other)
+{
+	// two units side by side; the second plate slides off the first, and none lands on a hull
+	std::vector< LoadShowcaseBox > units;
+	const LoadShowcaseBox a = { 800.0f, 500.0f, 900.0f, 600.0f };
+	const LoadShowcaseBox b = { 1000.0f, 520.0f, 1100.0f, 620.0f };
+	units.push_back( a );
+	units.push_back( b );
+	std::vector< LoadShowcaseBox > taken;
+	LoadShowcaseBox first, second;
+	CHECK( LoadShowcase_plate( 850.0f, 600.0f, 0, units, FALSE, 220.0f, 60.0f, taken, &first ) );
+	CHECK( !LoadShowcase_overlaps( first, b ) );
+	CHECK( first.top >= 600.0f );
+	taken.push_back( first );
+	CHECK( LoadShowcase_plate( 1050.0f, 620.0f, 1, units, FALSE, 220.0f, 60.0f, taken, &second ) );
+	CHECK( !LoadShowcase_overlaps( second, first ) && !LoadShowcase_overlaps( second, a ) );
+	// no room under the foot glass and not on the back row: no plate
+	LoadShowcaseBox none;
+	CHECK( !LoadShowcase_plate( 960.0f, 860.0f, 0, units, FALSE, 220.0f, 60.0f, taken, &none ) );
+
+	// every general has his own vehicle; a plain side its main tank; anything else the fallback
+	CHECK_STR( LoadShowcase_signatureUnit( "FactionChinaNukeGeneral" ), "Nuke_ChinaTankOverlord" );
+	CHECK_STR( LoadShowcase_signatureUnit( "FactionGLA" ), "GLATankScorpion" );
+	CHECK_STR( LoadShowcase_signatureUnit( "FactionNobody" ), "AmericaTankCrusader" );
+	CHECK_STR( LoadShowcase_signatureUnit( NULL ), "AmericaTankCrusader" );
+}

@@ -58,7 +58,8 @@ param(
 	[string] $UserData = (Join-Path $env:TEMP "zh-record-dx11-shaders-userdata"),
 	[int[]] $Seeds = @(0, 1, 2),
 	# named skirmish maps played the same way, for the lighting the random maps do not have (night, snow)
-	[string[]] $Maps = @(),
+	# and for the Snow Cover option's ground and roads, which only a snow map draws
+	[string[]] $Maps = @("Bitter Winter"),
 	# seconds of game time each run plays, turned into logic frames at LOGICFRAMES_PER_SECOND from GameCommon.h
 	[int] $Seconds = 80,
 	# the same in logic frames outright; 0 takes it from -Seconds
@@ -123,6 +124,9 @@ foreach ($map in $Maps) {
 foreach ($look in @(
 		@{ Name = "drawlooks"; Sides = @("-side", 0, "FactionChina", "-side", 1, "FactionAmerica") },
 		@{ Name = "looks4"; Sides = @("-side", 0, "FactionAmericaSuperWeaponGeneral", "-side", 1, "FactionGLA") },
+		# a building being taken wears its captor's plates (Scenarios\capturelook.txt)
+		@{ Name = "capturelook"; Map = "Golden Oasis"; Seed = 28
+			Sides = @("-side", 0, "FactionAmerica", "-side", 1, "FactionChina") },
 		# The stealth units' own transitions as the other side sees them, on Tournament Desert: units and
 		# buildings cloaking and decloaking, the ripple and wind fronts, a Camo Netting barracks, a
 		# detector revealing a cloaked unit and a cloaked building, a Rebel's fire decloak. Own view and
@@ -187,7 +191,7 @@ $runs += , @{ Name = "seed0-classic"; Args = @("-quickstart", "-noshellmap", "-m
 # rung is whole.
 $ultraRows = [ordered]@{ StaticGameLOD = "Ultra"; GraphicsQuality = 10; MSAA = 3; ShadowQuality = 2; Smoke = 1; MapLight = "yes";
 	Firelight = "yes"; HemiAmbient = "yes"; AmbientOcclusion = "yes"; InternalHdr = "yes"; Weather = "yes"; WaterSplashes = "yes";
-	Atmosphere = "yes"; StructureCollapse = "yes"; GroundMarks = "yes"; GroundFoliage = "yes"; HeatHaze = "yes"; SunShafts = 2;
+	Atmosphere = "yes"; GroundMarks = "yes"; FoliageQuality = 4; HeatHaze = "yes"; SunShafts = 2;
 	TerrainRelief = "yes" }
 foreach ($row in $UltraOverride.Keys) { $ultraRows[$row] = $UltraOverride[$row] }
 function New-UltraIni([hashtable] $over) {

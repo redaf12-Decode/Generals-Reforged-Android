@@ -45,6 +45,7 @@
 #include "BuildFingerprint.h"		// ZH_BUILD_FINGERPRINT, generated at build time (N1)
 #include "Common/EarlyOptions.h"	// findUserDataDirectory
 #include "Common/file.h"
+#include "Common/ArchiveFileSystem.h"
 #include "Common/FileSystem.h"
 #include "Common/GameAudio.h"
 #include "Common/GameLOD.h"	// STATIC_GAME_LOD_HIGH, whose step on the quality slider is the slider's default
@@ -218,8 +219,6 @@ static const INI::RealRange PARTITION_CELL_SIZE_RANGE = { 20.0f, 400.0f };
 	{ "UseCameraConstraints",				INI::parseBool,				NULL,			offsetof( GlobalData, m_useCameraConstraints ) },
 	{ "CameraBoundaryMargin",				INI::parseInt,				NULL,			offsetof( GlobalData, m_cameraBoundaryMargin ) },
 	{ "EdgeScrollInWindowedMode",	INI::parseBool,				NULL,			offsetof( GlobalData, m_edgeScrollInWindowedMode ) },
-	{ "SnapBuildPlacementTo45",		INI::parseBool,				NULL,			offsetof( GlobalData, m_snapBuildPlacementTo45 ) },
-	{ "SnapCameraRotateTo45",			INI::parseBool,				NULL,			offsetof( GlobalData, m_snapCameraRotateTo45 ) },
 	{ "GridBuildPlacement",				INI::parseBool,				NULL,			offsetof( GlobalData, m_gridBuildPlacement ) },
 	{ "NudgeBuildPlacement",			INI::parseBool,				NULL,			offsetof( GlobalData, m_nudgeBuildPlacement ) },
 	{ "MoneyPerMinute",						INI::parseInt,				NULL,			offsetof( GlobalData, m_moneyPerMinute ) },
@@ -781,6 +780,7 @@ GlobalData::GlobalData()
 	m_videoName.clear();
 	m_videoPictures = 1; // a picture a logic frame, LOGICFRAMES_PER_SECOND a second, unless -recordfps asks for more
 	m_directorRecord = FALSE;
+	m_directorRadarOnly = FALSE; // a director film carries its broadcast and corner window unless -radaronly takes them off
 	m_directorScoutFile.clear();
 	m_directorTimelineFile.clear();
 	m_directorReplaysFile.clear();
@@ -813,6 +813,7 @@ GlobalData::GlobalData()
 		m_autoSkirmishTeam[ slot ] = AUTO_SKIRMISH_TEAM_UNSET; // and every team out of -teams unless -team names one
 		m_autoSkirmishHandicap[ slot ] = 100; // and every seat at full health unless -handicap names it
 		m_autoSkirmishSeatName[ slot ].clear(); // and every computer seat is called by its difficulty unless -seatname names it
+		m_autoSkirmishSeatRating[ slot ] = AI_RATING_NONE; // and plays the rating -airating or -airating2 gives it unless -seatrating names one
 		m_autoSkirmishPersona[ slot ] = -1; // and plays the personality -aipersonaall or -aipersona2 gives it
 	}
 	m_autoSkirmishPersonaOdd = -1;
@@ -858,8 +859,14 @@ GlobalData::GlobalData()
 	m_underwaterClarity = FALSE;
 	m_waterFoam = FALSE;
 	m_groundFoliage = FALSE;
+	m_enhancedGrass = FALSE;
+	m_enhancedTrees = FALSE;
+	m_leafLightingMotion = FALSE;
+	m_lushFoliage = FALSE;
 	m_terrainRelief = FALSE;
+	m_snowCover = TRUE;			// and so does this
 	m_ragdoll = FALSE;
+	m_keepWrecks = TRUE;		// draws nothing under Classic, which is what a first run is
 	m_groundMarks = FALSE;
 	m_firelight = FALSE;
 	m_heatHaze = FALSE;
@@ -870,7 +877,7 @@ GlobalData::GlobalData()
 	m_weatherEffects = FALSE;
 	m_waterSplashes = FALSE;
 	m_atmosphere = FALSE;
-	m_structureCollapse = FALSE;
+	m_structureCollapse = TRUE;		// under Classic too
 	m_internalHdr = FALSE;
 	m_horizontalScrollSpeedFactor = 1.0;
 	m_verticalScrollSpeedFactor = 1.0;
@@ -1069,11 +1076,15 @@ GlobalData::GlobalData()
 	m_hudWidth = HUD_WIDTH_FULL;
 	m_hotkeyScheme = HOTKEY_SCHEME_CLASSIC;
 	m_gridKeys = FALSE;
+	m_groupProduction = FALSE;
 	// the game's own mouse unless the launcher passes -mouse reforged
 	m_mouseStyle = MOUSE_STYLE_CLASSIC;
 	// This fork's Android app draws its own touch layer (SdlTouch and the Java overlays), so upstream's
 	// twin-thumb controls and phone menus stay off unless -touch asks for them.
 	m_touchControls = FALSE;
+	// the twin thumbs until the first-run question or the Options row says PC (MainMenu.cpp)
+	m_touchLayout = TOUCH_LAYOUT_ANDROID;
+	m_touchLayoutFromCommandLine = FALSE;
 	// the lobby's own colours until somebody asks for something else
 	m_playerColorScheme = PLAYER_COLORS_ORIGINAL;
 	// the words the game shipped with until somebody picks a translation
@@ -1081,6 +1092,7 @@ GlobalData::GlobalData()
 	m_showOrderLines = FALSE;
 	m_aircraftAltitudeLine = TRUE;		// the owner's word: on until a player turns it off
 	m_selectionOutlines = TRUE;				// the same: the rings and building lines stay as they are until a player turns them off
+	m_unitContrast = FALSE;
 
 	m_particleEdit = FALSE;
 
@@ -1218,6 +1230,7 @@ GlobalData::GlobalData()
 
 	m_isBreakableMovie = FALSE;
 	m_breakTheMovie = FALSE;
+	m_modFactions = FALSE;
 
 	setTimeOfDay( m_timeOfDay );
 
@@ -1279,22 +1292,32 @@ GlobalData::GlobalData()
 	m_useCameraConstraints = TRUE;
 	m_cameraBoundaryMargin = 0;		// retail's limit; above 0 a manual pan may pull back inside limits a scripted path widened
 	m_edgeScrollInWindowedMode = FALSE;
-	m_snapCameraRotateTo45 = FALSE;
 	m_zoomToCursor = FALSE;		// the wheel zooms on the middle of the screen, as 1.04 did, until ticked
 	m_zoomSpeed = 100;				// a notch moves the camera the 60 units it always did
-	m_touchDragSpeed = 100;		// the ground stays under the fingers, as the drag always did
 	m_isometricCamera = FALSE;
 	m_cameraShake = TRUE;
+	m_screenFlashes = TRUE;
 	m_dragTolerance = 25;		// what Mouse.ini in INIZH.big says, so nothing moves until the slider does
 	// a left drag with the move, attack move or guard key armed draws a formation line
 	m_formationDrag = FALSE;
+	m_evacuateOrder = EVACUATE_ASKS_WHERE;
 	m_buildWithoutWorker = FALSE;
 	m_chromaLighting = FALSE;
 	m_menuTransitionSpeed = 100;
 	m_textureFilterMode = 0;	// bilinear, as retail shipped it; anisotropic is the option's 2
 	m_anisotropyLevel = 0;		// whatever the card offers, capped at 16 in _Init_Filters
+	m_renderScale = 100;			// the world at the screen's own size
+	m_upscaler = UPSCALER_EASU;
+	m_sharpening = 35;
+	m_tracedLightResolution = 100;
+	m_lightBounces = 0;
+	m_rayDenoiser = FALSE;
+	m_depthOfField = DEPTH_OF_FIELD_OFF;
+	m_sunSize = 23;					// 0.04 radians, the trace's sun since it was written
+	m_graphicsApi = GRAPHICS_API_D3D11;
+	m_lowLatency = 0;
+	m_frameGeneration = FALSE;
 
-	m_snapBuildPlacementTo45 = FALSE;
 	m_gridBuildPlacement = FALSE;
 	m_snapBuildToNeighbour = FALSE;
 	m_nudgeBuildPlacement = FALSE;
@@ -1306,9 +1329,12 @@ GlobalData::GlobalData()
 	m_minimapSize = 100;
 	m_showEmptyBuildingPips = TRUE;
 	m_showAllyViews = TRUE;		// the owner's call (todo 848): on unless a player turns it off
+	m_mutedNotes = 0;
+	m_mutedPings = 0;
 	m_hitFlash = FALSE;
 	m_damageNumbers = FALSE;
 	m_classicTargetMarkers = FALSE;
+	m_productionBadge = PRODUCTION_BADGE_REFORGED_BAR;	// on at the owner's word (2026-12-21), off with ClassicGraphics or Classic's bar
 	m_idleWorkerCamera = TRUE;		// retail's: the camera goes to the worker; off is what the fork added
 	m_workersReturnToSupply = TRUE;
 	m_archiveReplays = TRUE;
@@ -1380,6 +1406,7 @@ GlobalData::GlobalData()
 	m_useAlternateMouseReforged = TRUE;	// the Reforged mouse orders with the right button out of the box
 
 	computeExeCRC();
+	m_baseExeCRC = m_exeCRC;
 
 }  // end GlobalData
 
@@ -1629,7 +1656,10 @@ GlobalData *GlobalData::newOverride( void )
 }  // end newOveride
 
 //-------------------------------------------------------------------------------------------------
-/** The build fingerprint, the version and the multiplayer scripts, once at construction. */
+/** The build fingerprint, the version and the two multiplayer scripts as they resolve now: once at
+	* construction, and again after -mod mounts its archives (parseCommandLine), since a mod's
+	* SkirmishScripts.scb or MultiplayerScripts.scb is the one the match runs.  Without -mod it runs once
+	* and the value is what it always was. */
 //-------------------------------------------------------------------------------------------------
 void GlobalData::computeExeCRC( void )
 {
@@ -1642,13 +1672,29 @@ void GlobalData::computeExeCRC( void )
 		UnsignedInt version = TheVersion->getVersionNumber();
 		exeCRC.computeCRC( &version, sizeof(UnsignedInt) );
 	}
-	// Add in MP scripts to the EXE CRC, since the game will go out of sync if they change,
+	// Add in MP scripts to the EXE CRC, since the game will go out of sync if they change
+	// -modfactions: then each mod's own SkirmishScripts.scb, which its factions' computer players run
+	// (SidesList::loadModSkirmishScripts)
 	// and EA's own SkirmishScripts.scb, which a player's own map runs (SidesList::prepareForMP_or_Skirmish)
-	const char *scripts[] = { "Data\\Scripts\\SkirmishScripts.scb", "Data\\Scripts\\MultiplayerScripts.scb",
-		"Data\\Scripts\\SkirmishScriptsRetail.scb" };
-	for (size_t s = 0; s < ARRAY_SIZE( scripts ); ++s)
+	std::vector<Int> focus( 3, FILE_FOCUS_ALL );
+	for (Int mod = 0; m_modFactions && mod < (Int)m_mods.size(); ++mod)
+		focus.push_back( mod );
+	for (size_t s = 0; s < focus.size(); ++s)
 	{
-		File *fp = TheFileSystem->openFile( scripts[s], File::READ | File::BINARY );
+		const char *script = s == 1 ? "Data\\Scripts\\MultiplayerScripts.scb"
+											 : s == 2 ? "Data\\Scripts\\SkirmishScriptsRetail.scb" : "Data\\Scripts\\SkirmishScripts.scb";
+		File *fp = NULL;
+		if (focus[s] == FILE_FOCUS_ALL)
+		{
+			fp = TheFileSystem->openFile( script, File::READ | File::BINARY );
+		}
+		else
+		{
+			TheFileSystem->setFocus( focus[s] );
+			if (TheFileSystem->doesFileExist( script ))
+				fp = TheFileSystem->openFile( script, File::READ | File::BINARY );
+			TheFileSystem->setFocus( FILE_FOCUS_ALL );
+		}
 		if (fp == NULL)
 			continue;
 		unsigned char crcBlock[blockSize];
@@ -1660,18 +1706,38 @@ void GlobalData::computeExeCRC( void )
 		fp->close();
 	}
 
-	// A fact SidesList::prepareForMP_or_Skirmish reads that the files above do not show, hashed only
+	// Two facts SidesList::prepareForMP_or_Skirmish reads that the files above may not show, hashed only
 	// when set so an ordinary machine's value is the one it always was.  With no user data folder a
-	// player's own map reads as one of the game's and gets the fork's AI.
+	// player's own map reads as one of the game's and gets the fork's AI; and a mod can ship a copy of
+	// the fork's SkirmishScripts.scb byte for byte, which keeps EA's off a player's own map.
 	const Bool noUserDataDir = m_userDataDir.isEmpty();
 	if (noUserDataDir)
 	{
 		const UnsignedInt noUserData = 0x4E4F5544;	// "NOUD"
 		exeCRC.computeCRC( &noUserData, sizeof( noUserData ) );
 	}
+	Bool modScripts = FALSE;
+	if (TheFileSystem && TheArchiveFileSystem)
+	{
+		Bool inModArchive = FALSE;
+		modScripts = TheFileSystem->modLooseFile( AsciiString( "data\\Scripts\\SkirmishScripts.scb" ), &inModArchive ).isNotEmpty() || inModArchive;
+		if (modScripts)
+		{
+			const UnsignedInt modScriptsMark = 0x4D4F4453;	// "MODS"
+			exeCRC.computeCRC( &modScriptsMark, sizeof( modScriptsMark ) );
+		}
+
+		// A mod's CommandSet.ini keeps its sets from the fork's corrections (CommandStore), and a copy
+		// byte for byte of EA's would hash the same as no copy at all.
+		if( TheFileSystem->modLooseFile( AsciiString( "Data\\INI\\CommandSet.ini" ), &inModArchive ).isNotEmpty() || inModArchive )
+		{
+			const UnsignedInt modSetsMark = 0x4D4F4443;	// "MODC"
+			exeCRC.computeCRC( &modSetsMark, sizeof( modSetsMark ) );
+		}
+	}
 
 	m_exeCRC = exeCRC.get();
-	DEBUG_LOG(("EXE CRC: 0x%8.8X (no user data folder %d)\n", m_exeCRC, noUserDataDir));
+	DEBUG_LOG(("EXE CRC: 0x%8.8X (no user data folder %d, a mod's skirmish scripts %d)\n", m_exeCRC, noUserDataDir, modScripts));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1748,7 +1814,7 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 	TheWritableGlobalData->m_windowMode = TheWritableGlobalData->m_windowed
 			? WINDOW_MODE_WINDOWED : WINDOW_MODE_FULLSCREEN;
 
-	// These are loop bounds into fixed arrays, allocation sizes and divisors, and a GameData.ini
+	// These are loop bounds into fixed arrays, allocation sizes and divisors, and a mod's GameData
 	// can hold anything.  The road buffers index with 16 bits and allocate four past the maximum.
 	const Int maxRoadBufferSize = 65535 - 4;
 	GlobalData *data = TheWritableGlobalData;
@@ -1826,14 +1892,14 @@ void GlobalData::parseGameDataDefinition( INI* ini )
 		TheWritableGlobalData->m_shadowMap = FALSE;
 		TheWritableGlobalData->m_volumetricSmokeShadows = FALSE;
 		TheWritableGlobalData->m_groundFoliage = FALSE;
+		TheWritableGlobalData->m_enhancedGrass = FALSE;
+		TheWritableGlobalData->m_enhancedTrees = FALSE;
+		TheWritableGlobalData->m_leafLightingMotion = FALSE;
+		TheWritableGlobalData->m_lushFoliage = FALSE;
 		TheWritableGlobalData->m_terrainRelief = FALSE;
 		TheWritableGlobalData->m_lightingStyle = LIGHTING_STYLE_CLASSIC;
 		TheWritableGlobalData->m_direct3D11PostChain = "off";
 	}
-
-	// a phone holds the heavy looks off whatever Options.ini says (OptionsCatalog.h); -touch is not read
-	// yet, so a desktop preview gets this from GameLODManager::init, after the command line
-	forcePhoneOptions();
 
 	applyWindowMode();
 }

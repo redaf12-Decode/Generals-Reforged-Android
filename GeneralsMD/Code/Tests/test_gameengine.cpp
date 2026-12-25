@@ -15,6 +15,7 @@
    <filesystem> goes first again: GCC 15's pulls <locale>, which BaseType.h's min/max macros break. */
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <string>
 
 #include "Common/crc.h"
@@ -53,8 +54,8 @@
 #include "Common/Science.h"
 #include "GameLogic/RankInfo.h"
 #include "GameClient/ChallengeGenerals.h"
-#include "GameClient/FactionPicker.h"
 #include "GameClient/UIStyle.h"
+#include "GameNetwork/Online/OnlineControl.h"
 #include "GameNetwork/Online/OnlineQueues.h"
 #include <fstream>
 #include <sstream>
@@ -67,18 +68,22 @@
 #include "Common/Energy.h"
 #include "Common/RandomValue.h"
 #include "Common/GameCommon.h"
+#include "Common/LogicThread.h"
 #include "GameLogic/Damage.h"
 #include "GameLogic/Locomotor.h"
 #include "GameNetwork/RankPointValue.h"
 #include "GameClient/ChromaKeyboard.h"
 #include "GameClient/MetaEvent.h"
 #include "GameClient/HotKey.h"
+#include "GameClient/KeyDefs.h"
+#include "GameClient/KeyboardMap.h"
 #include "GameClient/ClickTolerance.h"
 #include "Common/version.h"
 #include "GameClient/KeyDownInfo.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameLogic/ScenarioDrill.h"
 #include "GameLogic/OrderQueue.h"
+#include "GameLogic/FogOrder.h"
 #include "Common/ControlServer.h"
 #include "GameLogic/LogicRandomValue.h"
 #include "GameClient/ClientRandomValue.h"
@@ -140,9 +145,6 @@ static int GetSystemMetrics( int which )
 }
 #endif
 #include "Common/OptionsCatalog.h"
-#include "GameClient/TouchUI.h"
-#include "GameClient/TouchBox.h"
-#include "GameClient/TouchControls.h"
 #include "Platform/WaterScreenReflection.h"
 #include "Common/SubsystemInterface.h"
 #include "GameClient/GameText.h"
@@ -166,6 +168,10 @@ static int GetSystemMetrics( int which )
 #include "GameClient/AllyViews.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/GUIUtil.h"
+#include "GameNetwork/LanRoom.h"
+#include "GameNetwork/RoomPicks.h"
+#include "GameLogic/DeathmatchDirector.h"
+#include "GameClient/RoomPanel.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include <float.h>
 #include "GameClient/Water.h"
@@ -178,7 +184,7 @@ static int GetSystemMetrics( int which )
 #include "GameClient/ParticleSys.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
+#include "GameClient/GUICallbacks.h"
 #include "GameClient/GroupPanel.h"
 #include "GameClient/Display.h"
 #include "GameLogic/AI.h"
@@ -187,6 +193,7 @@ static int GetSystemMetrics( int which )
 #include "GameLogic/Module/SupplyTruckAIUpdate.h"
 #include "GameLogic/Module/SpecialAbilityUpdate.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/KeptWreck.h"
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/View.h"
 #include "GameLogic/AIPlayer.h"
@@ -724,7 +731,7 @@ TEST(zero_hour_language_is_the_one_its_language_archive_names)
    unknown blocks, so an INI written for a newer build breaks an older one
    outright.  The throw is an INIException naming the file and the block: a
    bare INI_UNKNOWN_TOKEN reached GameEngine::init as "Uncaught Exception
-   during initialization." (v3.3.0 crash reports, a third-party Rank.ini). */
+   during initialization." (v3.3.0 crash reports, a mod's Rank.ini). */
 TEST(ini_unknown_block_aborts_the_file)
 {
 	CHECK( bootOnce() );
@@ -839,7 +846,7 @@ TEST(balance_patch_edits_a_weapon_in_place)
 	CHECK_NEAR( gun->getPrimaryDamage( noBonus ), 45.0f, 0.01f );
 	CHECK_NEAR( gun->getUnmodifiedAttackRange(), 150.0f, 0.01f );
 
-	/* a patch that names a weapon the loaded data lacks (a Weapon.ini without it) is read and
+	/* a patch that names a weapon the loaded data lacks (a mod's Weapon.ini without it) is read and
 		 dropped: no weapon is made for the name, and the block after it still applies */
 	writeFile( TEST_INI,
 		"Weapon BalancePatchProbeGunTypo\r\n"
@@ -868,11 +875,11 @@ TEST(balance_patch_edits_a_weapon_in_place)
 #include "../Stubs/NullAudioManager.h"
 
 /* The Paladin's infantry laser, the second point defense module BalanceReforged.ini gives it, once
-	 borrowed EA's WatchTowerMachineGun.  A Weapon.ini that leaves that weapon out had the MULTIFILE
-	 block for it dropped as the test above wants, the module got a null template and
+	 borrowed EA's WatchTowerMachineGun.  Contra's Weapon.ini leaves that weapon out, the MULTIFILE
+	 block for it was dropped as the test above wants, the module got a null template and
 	 PointDefenseLaserUpdate::scanClosestTarget crashed on it.  The weapon is the fork's own now, in
 	 WeaponReforged.ini, loaded the way GameEngine::init loads it: it has to come out whole from a
-	 store that holds none of EA's weapons. */
+	 store that holds none of EA's weapons, which is what a mod's Weapon.ini can leave. */
 ParticleSystemManager *newTestParticleSystemManager();	// below, beside TestParticleSystemManager
 
 TEST(weapon_reforged_ini_makes_the_paladin_infantry_laser_without_eas_weapons)
@@ -884,7 +891,7 @@ TEST(weapon_reforged_ini_makes_the_paladin_infantry_laser_without_eas_weapons)
 	if( TheFXListStore == NULL )
 		TheFXListStore = NEW FXListStore;
 
-	/* the fire FX the weapon names; a missing one reads as none */
+	/* the fire FX the weapon names; retail has it, Contra does not, and a missing one reads as none */
 	writeFile( TEST_INI,
 		"FXList WeaponFX_PaladinPointDefenseLaser\r\n"
 		"End\r\n" );
@@ -954,7 +961,7 @@ TEST(weapon_reforged_ini_makes_the_paladin_infantry_laser_without_eas_weapons)
 }
 
 /* WeaponReforged.ini also keeps copies of EA weapons FixesReforged.ini hands out, under EA's names,
-	 for data whose Weapon.ini dropped them.  Where the weapon is already defined the copy is read and
+	 for a mod whose Weapon.ini dropped them.  Where the weapon is already defined the copy is read and
 	 dropped and the first definition stands; this used to return mid-block, and the next field line
 	 threw as an unknown block. */
 TEST(weapon_defined_twice_keeps_the_first_and_reads_on)
@@ -996,8 +1003,8 @@ TEST(weapon_defined_twice_keeps_the_first_and_reads_on)
 #include "GameLogic/ArmorSet.h"
 
 /* FixesReforged.ini's Toxin Tunnel Defender and Stinger sets name EA's Chem_ rockets and its Ranger
-	 armor set names ChemSuitHumanArmor.  On data that keeps those objects and drops the weapons and
-	 the armor, the set applied anyway left a null in each slot: the two went unarmed and the Rangers took
+	 armor set names ChemSuitHumanArmor; Contra keeps those objects and drops the weapons and the armor.
+	 Applied anyway, the set left a null in each slot: Contra's two went unarmed and its Rangers took
 	 every hit at full damage after Chemical Suits.  A patch set naming a missing weapon or armor is
 	 skipped now and the object keeps its own; a set that names what exists still applies. */
 TEST(patch_set_naming_a_missing_weapon_or_armor_is_skipped)
@@ -1083,6 +1090,127 @@ TEST(patch_set_naming_a_missing_weapon_or_armor_is_skipped)
 		if( armor != NULL )
 			CHECK( armor->getArmorTemplate() == TheArmorStore->findArmorTemplate( "MissingSetProbeArmor" ) );
 	}
+
+	remove( TEST_INI );
+	if( savedGlobals == NULL )
+	{
+		delete TheWritableGlobalData;
+		TheWritableGlobalData = NULL;
+	}
+}
+
+/* The AI trains fighters by what the button's unit shoots.  A button with BuildVariations has no weapon of its
+	 own, so Reborn's Ranger read as unarmed and its barracks trained 61 officers; a jammer's and a biohazard
+	 technician's "weapons" take no health, and a factory with nothing better trained dozens of those; The End of
+	 Days' Tank Hunter fires at 0.1 damage and its missile's death does the rest; Contra's Radar Van points with a
+	 one-point weapon that spares enemies, and a Battle Drone's one-point gun is a real one. */
+TEST(ai_reads_a_buttons_gun_off_the_unit_it_fields)
+{
+	CHECK( bootOnce() );
+
+	GlobalData *savedGlobals = TheWritableGlobalData;
+	if( savedGlobals == NULL )
+		TheWritableGlobalData = NEW GlobalData;
+	if( TheModuleFactory == NULL )
+	{
+		TheModuleFactory = NEW ModuleFactory;
+		TheModuleFactory->init();
+	}
+	if( TheThingFactory == NULL )
+		TheThingFactory = NEW ThingFactory;
+	if( TheWeaponStore == NULL )
+		TheWeaponStore = NEW WeaponStore;
+	if( TheArmorStore == NULL )
+		TheArmorStore = NEW ArmorStore;
+
+	writeFile( TEST_INI,
+		"Weapon FighterProbeRifle\r\n"
+		"  PrimaryDamage = 10.0\r\n"
+		"  DamageType = SMALL_ARMS\r\n"
+		"End\r\n"
+		"Weapon FighterProbeJammer\r\n"
+		"  PrimaryDamage = 2000.0\r\n"
+		"  DamageType = STATUS\r\n"
+		"End\r\n"
+		"Weapon FighterProbeCleaner\r\n"
+		"  PrimaryDamage = 100.0\r\n"
+		"  DamageType = HAZARD_CLEANUP\r\n"
+		"End\r\n"
+		"Weapon FighterProbePointer\r\n"
+		"  PrimaryDamage = 1.0\r\n"
+		"  DamageType = SMALL_ARMS\r\n"
+		"  RadiusDamageAffects = NEUTRALS\r\n"
+		"End\r\n"
+		"Weapon FighterProbeDroneGun\r\n"
+		"  PrimaryDamage = 1.0\r\n"
+		"  DamageType = SMALL_ARMS\r\n"
+		"  RadiusDamageAffects = ENEMIES\r\n"
+		"End\r\n"
+		"Weapon FighterProbeWarhead\r\n"
+		"  PrimaryDamage = 40.0\r\n"
+		"  DamageType = EXPLOSION\r\n"
+		"End\r\n"
+		"Weapon FighterProbeLauncher\r\n"
+		"  PrimaryDamage = 0.1\r\n"
+		"  DamageType = JET_MISSILES\r\n"
+		"  ProjectileObject = FighterProbeMissile\r\n"
+		"End\r\n"
+		"Object FighterProbeMissile\r\n"
+		"  Behavior = FireWeaponWhenDeadBehavior ModuleTag_01\r\n"
+		"    DeathWeapon = FighterProbeWarhead\r\n"
+		"    StartsActive = Yes\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeRanger\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbeRifle\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeRangerButton\r\n"
+		"  BuildVariations = FighterProbeRanger\r\n"
+		"End\r\n"
+		"Object FighterProbeJammerTrooper\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbeJammer\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeTechnician\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbeCleaner\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeRadarVan\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbePointer\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeBattleDrone\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbeDroneGun\r\n"
+		"  End\r\n"
+		"End\r\n"
+		"Object FighterProbeTankHunter\r\n"
+		"  WeaponSet\r\n"
+		"    Conditions = None\r\n"
+		"    Weapon = PRIMARY FighterProbeLauncher\r\n"
+		"  End\r\n"
+		"End\r\n" );
+	CHECK( loadIni( TEST_INI ) );
+	const_cast<WeaponTemplate *>( TheWeaponStore->findWeaponTemplate( "FighterProbeLauncher" ) )->postProcessLoad();
+
+	CHECK( AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeRanger" ) ) );
+	CHECK( AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeRangerButton" ) ) );
+	CHECK( AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeTankHunter" ) ) );
+	CHECK( !AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeJammerTrooper" ) ) );
+	CHECK( AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeBattleDrone" ) ) );
+	CHECK( !AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeRadarVan" ) ) );
+	CHECK( !AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeTechnician" ) ) );
+	CHECK( !AIMatchup_canFight( TheThingFactory->findTemplate( "FighterProbeMissile" ) ) );
 
 	remove( TEST_INI );
 	if( savedGlobals == NULL )
@@ -1250,8 +1378,8 @@ TEST(reskin_later_parent_addition_is_still_reported)
 	remove(TEST_INI);
 }
 
-/* BalanceReforged.ini replaces Tank_ChinaBunker's ModuleTag_05 with a StructureBody.  Where data
-	 gives that tag another module, the type check in ThingTemplate::parseModuleName
+/* BalanceReforged.ini replaces Tank_ChinaBunker's ModuleTag_05 with a StructureBody.  Under the
+	 Shockwave mod that tag holds another module, and the type check in ThingTemplate::parseModuleName
 	 threw and stopped the game at start.  The block is skipped now: the template keeps the module it
 	 had, and the lines after the block still parse. */
 TEST(replace_module_of_another_type_is_skipped)
@@ -1336,7 +1464,7 @@ TEST(replace_module_of_another_type_is_skipped)
 	}
 }
 
-/* BalanceReforged.ini prices Nuke_ChinaGattlingCannon, and an install whose archives had no such
+/* BalanceReforged.ini prices Nuke_ChinaGattlingCannon, and an install whose mod archives had no such
 	 object threw in ThingFactory::parseObjectDefinition and stopped the game at start.  The block is
 	 read and dropped now: no template is made for the name, and the object after it is still edited. */
 TEST(patch_of_a_missing_object_is_skipped)
@@ -1539,12 +1667,12 @@ TEST(patch_module_with_a_missing_special_power_is_skipped)
 	}
 }
 
-/* FixesReforged.ini gives the Laser Turret's anti-air weapon Zero Hour's Lazr_PatriotLaserBeam;
-	 on data without it the beam vanished.  It gives the Emperor an upgrade naming
-	 Tank_OCL_OverlordGattlingCannon, which such data lacks too.  A patch naming something the loaded
-	 data lacks keeps what was there: the weapon its own beam, and a replaced module the module it
-	 replaced. */
-TEST(patch_naming_a_missing_laser_or_list_keeps_what_was_there)
+/* Under Contra FixesReforged.ini gave the Laser Turret's anti-air weapon Zero Hour's
+	 Lazr_PatriotLaserBeam, which Contra does not have, so the beam vanished, and gave the Emperor an
+	 upgrade naming Tank_OCL_OverlordGattlingCannon, which it does not have either.  A patch naming
+	 something the loaded data lacks keeps what was there: the weapon its own beam, and a replaced
+	 module the module it replaced. */
+TEST(patch_naming_a_missing_laser_or_list_keeps_the_mods_own)
 {
 	CHECK( bootOnce() );
 
@@ -1776,6 +1904,30 @@ TEST(flipbook_frame_plays_inside_the_particles_variant)
 	CHECK_EQ( Particle::flipbookFrameAt( 64, 4, 0, 40, 0, 100, 0.0f, SPF ), 15u );
 }
 
+/* What the renderer fades a flipbook's frame into: the next one of the same run, by how far the
+	 particle is on the way there.  Once over the life the last frame holds, a loop goes round. */
+TEST(flipbook_frame_turns_into_the_next_of_its_run)
+{
+	const Real SPF = 0.05f;
+	Particle::FlipbookMoment moment = Particle::flipbookMomentAt( 64, 4, 2, 0, 25, 200, 0.0f, SPF );
+	CHECK_EQ( moment.frame, 34u );
+	CHECK_EQ( moment.next, 35u );
+	CHECK_NEAR( moment.turned, 0.0f, 0.001f );
+	moment = Particle::flipbookMomentAt( 64, 4, 2, 0, 29, 200, 0.0f, SPF );
+	CHECK_EQ( moment.frame, 34u );
+	CHECK_NEAR( moment.turned, 0.32f, 0.001f );
+
+	moment = Particle::flipbookMomentAt( 64, 4, 2, 0, 195, 200, 0.0f, SPF );
+	CHECK_EQ( moment.frame, 47u );
+	CHECK_EQ( moment.next, 47u );
+	CHECK_NEAR( moment.turned, 0.0f, 0.001f );
+
+	moment = Particle::flipbookMomentAt( 64, 4, 1, 0, 31, 200, 10.0f, SPF );
+	CHECK_EQ( moment.frame, 31u );
+	CHECK_EQ( moment.next, 16u );
+	CHECK_NEAR( moment.turned, 0.5f, 0.001f );
+}
+
 /* Data\INI\FXListReforged.ini is the fork's own explosion light: 89 of EA's FXLists, each repeated
 	 whole with one LightPulse added.  Whole, because FXListStore::parseFXListDefinition clears an
 	 entry before re-reading it - a half-copied block does not add a light, it deletes an explosion.
@@ -1873,30 +2025,30 @@ TEST(multiplayer_reforged_ini_appends_its_colours_after_eas_eight)
 		{ "Color:SkyBlue",   50, 215, 230,   50, 215, 230 },
 		{ "Color:Purple",   150,   0, 200,  223,   0, 156 },
 		{ "Color:Pink",     255, 150, 255,  255, 130, 248 },
-		{ "Color:Teal",       0, 140, 130,    0, 180, 165 },
-		{ "Color:Lime",     166, 217,   0,  166, 217,   0 },
-		{ "Color:Navy",      37,  59, 155,   70, 100, 225 },
-		{ "Color:Magenta",  201,   0, 120,  240,  30, 160 },
-		{ "Color:Brown",    164,  90,  42,  200, 120,  65 },
-		{ "Color:Lavender", 165, 139, 255,  165, 139, 255 },
-		{ "Color:Coral",    240,  90,  69,  240,  90,  69 },
-		{ "Color:Olive",    120, 140,   0,  160, 180,  20 },
-		{ "Color:Maroon",   128,   0,  32,  180,  30,  60 },
-		{ "Color:Mint",     120, 240, 170,  120, 240, 170 },
-		{ "Color:White",    235, 235, 235,  235, 235, 235 },
-		{ "Color:Charcoal",  64,  64,  64,  110, 110, 110 },
-		{ "Color:Silver",   160, 160, 170,  160, 160, 170 },
-		{ "Color:Steel",     90, 120, 160,  120, 150, 195 },
-		{ "Color:Indigo",    75,   0, 130,  125,  60, 210 },
-		{ "Color:Peach",    255, 195, 145,  255, 195, 145 },
-		{ "Color:Forest",    30, 100,  40,   55, 150,  65 },
-		{ "Color:Rose",     255,  90, 140,  255,  90, 140 },
-		{ "Color:Plum",     130,  50, 100,  175,  80, 140 },
-		{ "Color:Rust",     175,  65,  15,  210,  90,  40 },
-		{ "Color:SeaGreen",  40, 150,  95,   60, 180, 120 },
-		{ "Color:Lemon",    250, 245, 130,  250, 245, 130 },
-		{ "Color:Orchid",   215, 110, 215,  215, 110, 215 },
-		{ "Color:Chocolate", 90,  50,  20,  140,  85,  45 },
+		{ "Color:Teal",       0, 104, 112,    0, 124, 120 },
+		{ "Color:Lime",     104, 255,   0,  104, 255,   0 },
+		{ "Color:Navy",       0,  40, 200,   32,  88, 172 },
+		{ "Color:Magenta",  248,  32, 248,  248,  32, 248 },
+		{ "Color:Brown",    144, 112,  56,  144, 112,  56 },
+		{ "Color:Lavender", 144, 160, 255,  144, 160, 255 },
+		{ "Color:Coral",    224, 120,  88,  224, 120,  88 },
+		{ "Color:Olive",    120, 152,   0,  120, 152,   0 },
+		{ "Color:Maroon",   144,   0,  48,  170,   0,  70 },
+		{ "Color:Mint",     112, 255, 192,  112, 255, 192 },
+		{ "Color:White",    250, 250, 250,  250, 250, 250 },
+		{ "Color:Charcoal",  45,  45,  45,   80,  80,  80 },
+		{ "Color:Silver",   170, 172, 178,  170, 172, 178 },
+		{ "Color:Steel",     84, 132, 176,   84, 132, 176 },
+		{ "Color:Indigo",    72,   0, 120,  120,   0, 180 },
+		{ "Color:Peach",    255, 200, 168,  255, 200, 168 },
+		{ "Color:Forest",     0,  80,   0,    0, 116,   0 },
+		{ "Color:Rose",     255,  96, 160,  255,  96, 160 },
+		{ "Color:Plum",     120,  72, 128,  152,  92, 128 },
+		{ "Color:Rust",     184,  56,   8,  184,  56,   8 },
+		{ "Color:SeaGreen",   0, 184, 144,    0, 184, 144 },
+		{ "Color:Lemon",    255, 255, 152,  255, 255, 152 },
+		{ "Color:Orchid",   168, 104, 200,  168, 104, 200 },
+		{ "Color:Chocolate",104,  56,   0,  118,  62,   6 },
 	};
 	const Int total = (Int)( sizeof( colours ) / sizeof( colours[ 0 ] ) );
 	CHECK_EQ( total, MAX_SLOTS );
@@ -2176,6 +2328,13 @@ TEST(logic_tick_is_wall_clock_paced_not_render_paced)
 	CHECK( GameEngine_catchupTickFitsPicture( 8.0f, 4.0f ) );
 	CHECK( !GameEngine_catchupTickFitsPicture( 10.0f, 7.0f ) );
 	CHECK( GameEngine_catchupTickFitsPicture( 25.0f, 7.0f ) );
+
+	/* A long tick leaves room for a dear picture, its last stretch does not, and a present that waits
+	   for the refresh needs one more to spare. */
+	CHECK( LogicThread::pictureFitsTick( 18.0f, 30.0f, FALSE ) );
+	CHECK( !LogicThread::pictureFitsTick( 18.0f, 12.0f, FALSE ) );
+	CHECK( !LogicThread::pictureFitsTick( 18.0f, 30.0f, TRUE ) );
+	CHECK( LogicThread::pictureFitsTick( 18.0f, 40.0f, TRUE ) );
 
 	/* A 300fps renderer (3.33ms/frame) at 30fps logic: 900 render frames span
 	   3 seconds, which must yield 90 logic frames, not 900. */
@@ -2467,6 +2626,37 @@ TEST(physics_retail_forward_speed_keeps_eas_per_axis_norm)
 	CHECK_NEAR( PhysicsBehavior::calcRetailForwardSpeed( velBack, diag ), -speed * d, 0.01f );
 }
 
+/* Locomotor::turnVehicle carries a soldier's speed round with his nose. One knocked to 6 a frame and
+   turning 25 degrees every frame gained 7 percent a frame out of the turn, and once he was fifty
+   billion feet off the map the route to him never ended and the match hung. */
+TEST(physics_a_turn_carries_the_speed_along_and_never_adds_any)
+{
+	Coord3D east; east.x = 1.0f; east.y = 0.0f; east.z = 0.0f;
+	Coord3D north; north.x = 0.0f; north.y = 1.0f; north.z = 0.0f;
+	Coord3D walk; walk.x = 2.0f; walk.y = 0.0f; walk.z = -1.0f;
+	Coord3D turned = PhysicsBehavior::calcTurnedVelocity( walk, east, north );
+	CHECK_NEAR( turned.x, 0.0f, 0.0001f );
+	CHECK_NEAR( turned.y, 2.0f, 0.0001f );
+	CHECK_NEAR( turned.z, -1.0f, 0.0001f );
+
+	const Real yaw = 0.4364f;
+	const Real knocked = 6.1f;
+	for (Int shove = 0; shove < 16; ++shove)
+	{
+		Real facing = 0.0f;
+		Real shoved = shove * PI / 8;
+		Coord3D vel; vel.x = knocked * Cos( shoved ); vel.y = knocked * Sin( shoved ); vel.z = 0.0f;
+		for (Int frame = 0; frame < 100; ++frame)
+		{
+			Coord3D before; before.x = Cos( facing ); before.y = Sin( facing ); before.z = 0.0f;
+			facing += yaw;
+			Coord3D after; after.x = Cos( facing ); after.y = Sin( facing ); after.z = 0.0f;
+			vel = PhysicsBehavior::calcTurnedVelocity( vel, before, after );
+			CHECK( vel.length() <= knocked + 0.001f );
+		}
+	}
+}
+
 /* CommandXlat.cpp: only the attack key arms force fire. Holding ctrl used to do it too, so a
    ctrl click on the ground shelled the dirt instead of moving. */
 extern Bool CommandXlat_isForceAttackTargeting( Bool forceAttackArmed, Bool attackMoveArmed );
@@ -2495,6 +2685,53 @@ TEST(hotkey_names_fold_turkish_letters_and_case)
 	CHECK( HotKeyManager::nameOf( 0x00C7 ) == HotKeyManager::nameOf( 0x00E7 ) );	// Ç ç
 	CHECK( HotKeyManager::nameOf( 0x011E ) == HotKeyManager::nameOf( 0x011F ) );	// Ğ ğ
 	CHECK( HotKeyManager::nameOf( 0x015E ) != HotKeyManager::nameOf( u'^' ) );	// not its low byte
+	CHECK( HotKeyManager::nameOf( 0x0141 ) == HotKeyManager::nameOf( 0x0142 ) );	// Ł ł, odd capitals
+	CHECK( HotKeyManager::nameOf( 0x0179 ) == HotKeyManager::nameOf( 0x017A ) );	// Ź ź
+	CHECK( HotKeyManager::nameOf( 0x0142 ) != HotKeyManager::nameOf( 0x0143 ) );	// ł against Ń
+}
+
+/* A bar button takes any Latin letter the player's keyboard types, as one UTF-8 letter in its Key line. */
+TEST(hotkeys_letter_key_takes_latin_letters_and_nothing_else)
+{
+	CHECK_STR( Hotkeys_letterKey( u'b' ).c_str(), "B" );
+	CHECK_STR( Hotkeys_letterKey( u'7' ).c_str(), "7" );
+	CHECK_STR( Hotkeys_letterKey( 0x015F ).c_str(), "\xC5\x9E" );	// ş is kept as Ş
+	CHECK_STR( Hotkeys_letterKey( 0x0131 ).c_str(), "I" );
+	CHECK_STR( Hotkeys_letterKey( 0x00F6 ).c_str(), "\xC3\x96" );	// ö is Ö
+	CHECK_STR( Hotkeys_letterKey( 0 ).c_str(), "" );
+	CHECK_STR( Hotkeys_letterKey( u';' ).c_str(), "" );
+	CHECK_STR( Hotkeys_letterKey( 0x00F7 ).c_str(), "" );					// the division sign stands among the letters
+	CHECK_STR( Hotkeys_letterKey( 0x0444 ).c_str(), "" );					// Cyrillic types its US letter instead
+	CHECK_EQ( (Int)Hotkeys_letterOf( "\xC5\x9E" ), 0x015E );
+	CHECK_EQ( (Int)Hotkeys_letterOf( "NONE" ), 0 );
+	CHECK_EQ( (Int)Hotkeys_letterOf( "" ), 0 );
+}
+
+/* KeyboardMap.cpp: the drawn board.  Keys stand inside it and never on one another, and every key a
+	 command can be bound to is there to be dropped on. */
+TEST(keyboard_map_holds_every_key_once_on_both_boards)
+{
+	for( Int iso = 0; iso < 2; iso++ )
+	{
+		Int count = 0;
+		const KeyboardMapKey *keys = KeyboardMap_keys( iso != 0, &count );
+		std::set< Int > drawn;
+		for( Int one = 0; one < count; one++ )
+		{
+			const KeyboardMapKey &a = keys[ one ];
+			CHECK( a.left >= 0 && a.top >= 0 && a.left + a.width <= KEYBOARD_MAP_WIDTH && a.top + a.height <= KEYBOARD_MAP_HEIGHT );
+			CHECK( a.scanCode == KEY_NONE || drawn.insert( a.scanCode ).second );
+			for( Int other = one + 1; other < count; other++ )
+			{
+				const KeyboardMapKey &b = keys[ other ];
+				CHECK( a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top );
+			}
+		}
+		for( const LookupListRec *key = KeyNames; key->name != NULL; key++ )
+			if( Hotkeys_isKeyName( key->name ) && ( iso || key->value != KEY_102 ) )
+				CHECK( drawn.count( key->value ) == 1 );
+		CHECK_EQ( (Int)drawn.count( KEY_102 ), iso );
+	}
 }
 
 /* HotKey.cpp, Hotkeys_*: the options menu's Hotkeys page writes Hotkeys.ini the way the launcher does.
@@ -2589,6 +2826,10 @@ static const char HOTKEYS_FROM_LAUNCHER[] =
 	"  Key = Q\r\n"
 	"End\r\n"
 	"\r\n"
+	"CommandButtonHotKey mymod:Command_Sell\r\n"
+	"  Key = K\r\n"
+	"End\r\n"
+	"\r\n"
 	"; the launcher's own keys from here on\r\n"
 	"\r\n"
 	"CommandMap SELECT_NEXT_IDLE_WORKER\r\n"
@@ -2661,17 +2902,17 @@ TEST(hotkeys_file_reads_the_launchers_rows_and_leaves_its_defaults_out)
 	CHECK( !demo );
 	CHECK( !endHalf );
 	CHECK( team != NULL && team->binding == HotkeyBinding( "KEY_1", "NONE" ) && team->category == "TEAM" && team->label == "GUI:SelectTeam1" );
-	// KEY_NONE is not a key the launcher shows, so the shipped hold comes back as its own bar-only row
-	CHECK( hold != NULL && hold->barOnly && hold->binding == HotkeyBinding( "", "CTRL" ) && hold->pair == "END_FORCEATTACK" );
+	// KEY_NONE is not a key a row can have, so the shipped hold comes back as a row of its own
+	CHECK( hold != NULL && hold->hold && hold->binding == HotkeyBinding( "", "CTRL" ) && hold->pair == "END_FORCEATTACK" );
 	CHECK( idle != NULL && idle->launcherDefault && idle->binding.key == "KEY_I" );
 	// the signals to the allies start on Alt and Z, X and C (issue 129) and the bar's command tabs on
-	// Ctrl with Q, W, E and R, the game's own keys (MetaMap::keepArrowsForCamera), so the options
+	// Ctrl with Q, W and E, the game's own keys (MetaMap::keepArrowsForCamera), so the options
 	// menu shows them with no launcher part in the file (item 546)
 	static const char *const ASKS[][ 4 ] = { { "SIGNAL_ATTACK", "KEY_Z", "ALT", "INFORMATION" },
 		{ "SIGNAL_DEFEND", "KEY_X", "ALT", "INFORMATION" }, { "SIGNAL_ATTENTION", "KEY_C", "ALT", "INFORMATION" },
 		{ "TOGGLE_COMMAND_TAB_BUILDINGS", "KEY_Q", "CTRL", "INTERFACE" }, { "TOGGLE_COMMAND_TAB_GROUND", "KEY_W", "CTRL", "INTERFACE" },
-		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL", "INTERFACE" }, { "TOGGLE_COMMAND_TAB_DEFENSE", "KEY_R", "CTRL", "INTERFACE" },
-		{ "TOGGLE_KEY_GRID_TRAY", "KEY_TAB", "CTRL", "INTERFACE" } };
+		{ "TOGGLE_COMMAND_TAB_AIRCRAFT", "KEY_E", "CTRL", "INTERFACE" },
+		{ "TOGGLE_KEY_GRID_TRAY", "KEY_TAB", "CTRL", "INTERFACE" }, { "AUTO_GARRISON", "KEY_V", "CTRL", "CONTROL" } };
 	for( size_t ask = 0; ask < sizeof( ASKS ) / sizeof( ASKS[ 0 ] ); ask++ )
 	{
 		Bool found = FALSE;
@@ -2687,14 +2928,46 @@ TEST(hotkeys_file_reads_the_launchers_rows_and_leaves_its_defaults_out)
 			&& rows[ each ].binding == HotkeyBinding() && rows[ each ].category == "INFORMATION" );
 	CHECK( money );
 
-	// the launcher's own defaults in the player's part are no change of his
+	// the shipped hold in the player's part is no change of his; the idle worker's I is, the game itself
+	// leaving that command unbound
 	const HotkeysFile mine = Hotkeys_parse(
 		"CommandMap SELECT_NEXT_IDLE_WORKER\r\n  Key = KEY_I\r\n  Modifiers = NONE\r\n  UseableIn = GAME\r\nEnd\r\n"
 		"CommandMap BEGIN_FORCEATTACK\r\n  Key = KEY_NONE\r\n  Modifiers = CTRL\r\n  UseableIn = GAME\r\nEnd\r\n"
 		"CommandMap SCATTER\r\n  Key = KEY_NOTAKEY\r\n  Modifiers = CTRL\r\n  UseableIn = GAME\r\nEnd\r\n", rows );
-	CHECK_EQ( (Int)mine.commands.size(), 1 );
+	CHECK_EQ( (Int)mine.commands.size(), 2 );
 	CHECK( mine.commands.find( "SCATTER" )->second == HotkeyBinding( "", "NONE" ) );
+	CHECK( mine.commands.find( "SELECT_NEXT_IDLE_WORKER" )->second == HotkeyBinding( "KEY_I", "NONE" ) );
 	CHECK( mine.launcherPart.empty() );
+}
+
+/* A keys file handed to another player: what the page exports comes back whole and names its scheme,
+	 and a stranger's file brings in nothing that would stop Hotkeys.ini at the next start. */
+TEST(hotkeys_export_round_trips_and_import_takes_only_what_the_game_reads)
+{
+	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
+	HotkeysFile mine;
+	mine.commands[ "SELECT_TEAM1" ] = HotkeyBinding( "KEY_F4", "SHIFT_CTRL" );
+	mine.commands[ "SELECT_NEXT_IDLE_WORKER" ] = HotkeyBinding();
+	mine.buttons[ "Command_Sell@3" ] = Hotkeys_letterKey( 0x015F );
+	const std::string text = Hotkeys_exportText( mine, rows, HOTKEY_SCHEME_GRID );
+	CHECK_EQ( Hotkeys_exportScheme( text ), HOTKEY_SCHEME_GRID );
+	const HotkeysFile back = Hotkeys_import( text, rows );
+	CHECK( back.commands == mine.commands );
+	CHECK( back.buttons == mine.buttons );
+
+	CHECK_EQ( Hotkeys_exportScheme( HOTKEYS_FROM_LAUNCHER ), -1 );
+	const HotkeysFile launchers = Hotkeys_import( HOTKEYS_FROM_LAUNCHER, rows );
+	CHECK( launchers.launcherPart.empty() );
+	CHECK( launchers.commands.count( "VIEW_COMMAND_CENTER" ) == 1 );
+	CHECK( launchers.buttons.count( "AirF_Command_A10ThunderboltMissileStrike" ) == 1 );
+
+	const HotkeysFile strange = Hotkeys_import(
+		"CommandMap NO_SUCH_COMMAND\r\n  Key = KEY_A\r\n  Modifiers = NONE\r\nEnd\r\n"
+		"CommandMap SELECT_TEAM1\r\n  Key = KEY_A\r\n  Modifiers = HYPER\r\nEnd\r\n"
+		"CommandButtonHotKey " + std::string( 4000, 'x' ) + "\r\n  Key = A\r\nEnd\r\n", rows );
+	CHECK( strange.commands.empty() );
+	CHECK( strange.buttons.empty() );
+	CHECK_EQ( Hotkeys_exportScheme( "" ), -1 );
 }
 
 // the name lookup CommandMap.ini and Hotkeys.ini go through on their way to a message
@@ -2711,7 +2984,7 @@ TEST(hotkeys_every_row_the_page_lists_is_a_command_the_game_knows)
 	const std::vector< HotkeyCommandRow > rows = Hotkeys_commandRows( HOTKEYS_COMMAND_MAP );
 	MetaNameProbe names;
 	Int idle = 0;
-	Int autoOrders = 0;
+	Int autoRepair = 0;
 	Int orders = 0;
 	for( size_t each = 0; each < rows.size(); each++ )
 	{
@@ -2719,15 +2992,15 @@ TEST(hotkeys_every_row_the_page_lists_is_a_command_the_game_knows)
 		for( size_t name = 0; name < sizeof( IDLE ) / sizeof( IDLE[ 0 ] ); name++ )
 			if( rows[ each ].id == IDLE[ name ] && rows[ each ].category == "SELECTION" && rows[ each ].binding.key.empty() )
 				idle++;
-		if( ( rows[ each ].id == "AUTO_GARRISON" || rows[ each ].id == "AUTO_REPAIR" ) && rows[ each ].category == "CONTROL" && rows[ each ].binding.key.empty() )
-			autoOrders++;
-		// the bar's fixed orders, guard among them, are keys a player sets whatever the bar says
+		if( rows[ each ].id == "AUTO_REPAIR" && rows[ each ].category == "CONTROL" && rows[ each ].binding.key.empty() )
+			autoRepair++;
+		// the bar's fixed orders, guard among them, are keys a player sets whatever the mod's bar says
 		for( size_t name = 0; name < sizeof( ORDERS ) / sizeof( ORDERS[ 0 ] ); name++ )
-			if( rows[ each ].id == ORDERS[ name ] && rows[ each ].category == "CONTROL" && rows[ each ].binding.key.empty() && !rows[ each ].barOnly )
+			if( rows[ each ].id == ORDERS[ name ] && rows[ each ].category == "CONTROL" && rows[ each ].binding.key.empty() )
 				orders++;
 	}
 	CHECK_EQ( idle, 6 );
-	CHECK_EQ( autoOrders, 2 );
+	CHECK_EQ( autoRepair, 1 );
 	CHECK_EQ( orders, 5 );
 }
 
@@ -2808,7 +3081,8 @@ TEST(hotkeys_file_the_launcher_wrote_comes_back_byte_for_byte)
 	CHECK( file.commands.find( "VIEW_LAST_RADAR_EVENT" )->second == HotkeyBinding( "", "NONE" ) );
 	CHECK( file.commands.find( "SELECT_TEAM1" )->second == HotkeyBinding( "KEY_KP1", "SHIFT_ALT_CTRL" ) );
 	CHECK( file.commands.find( "VIEW_COMMAND_CENTER" ) == file.commands.end() );	// the launcher's, not his
-	CHECK_EQ( (Int)file.buttons.size(), 4 );
+	CHECK_EQ( (Int)file.buttons.size(), 5 );
+	CHECK_STR( file.buttons.find( "mymod:Command_Sell" )->second.c_str(), "K" );
 	CHECK_STR( file.buttons.find( "command_lowercase" )->second.c_str(), "" );
 	CHECK( Hotkeys_format( file, rows ) == std::string( HOTKEYS_FROM_LAUNCHER ) );
 
@@ -2855,6 +3129,7 @@ TEST(hotkeys_names_sort_and_chords_read_as_the_launcher_has_them)
 	// String.localeCompare: case aside, '_' before the letters, then lower case first
 	CHECK( Hotkeys_nameLess( "command_lowercase", "Command_Sell" ) );
 	CHECK( Hotkeys_nameLess( "Command_Sell", "Command_UpgradeChinaMines" ) );
+	CHECK( Hotkeys_nameLess( "Command_UpgradeChinaMines", "mymod:Command_Sell" ) );
 	CHECK( Hotkeys_nameLess( "SELECT_ALL", "SELECT_ALL_MILITARY" ) );
 	CHECK( Hotkeys_nameLess( "SELECT_ALL_MILITARY", "SELECT_TEAM1" ) );
 	CHECK( Hotkeys_nameLess( "command_sell", "Command_Sell" ) );
@@ -2881,11 +3156,11 @@ TEST(hotkeys_waypoint_and_selection_holds_are_rows_and_keep_their_end)
 		prefer = rows[ each ].id == "BEGIN_PREFER_SELECTION" ? &rows[ each ] : prefer;
 		force = rows[ each ].id == "BEGIN_FORCEATTACK" ? &rows[ each ] : force;
 	}
-	CHECK( waypoints != NULL && waypoints->hold && !waypoints->barOnly && waypoints->binding == HotkeyBinding( "", "ALT" )
+	CHECK( waypoints != NULL && waypoints->hold && waypoints->binding == HotkeyBinding( "", "ALT" )
 		&& waypoints->pair == "END_WAYPOINTS" && waypoints->category == "CONTROL" );
-	CHECK( prefer != NULL && prefer->hold && !prefer->barOnly && prefer->binding == HotkeyBinding( "", "SHIFT" )
+	CHECK( prefer != NULL && prefer->hold && prefer->binding == HotkeyBinding( "", "SHIFT" )
 		&& prefer->pair == "END_PREFER_SELECTION" );
-	CHECK( force != NULL && force->hold && force->barOnly );
+	CHECK( force != NULL && force->hold );
 
 	// Alt's hold moved to Q, and Shift's to Ctrl alone: both halves of each in the file
 	HotkeysFile file = Hotkeys_parse( "", rows );
@@ -3244,6 +3519,70 @@ TEST(attack_and_defend_signals_ask_the_computer_allies)
 	CHECK( Command_teamRequestForSignal( SIGNAL_ATTACK ) == AIREQ_ATTACK );
 	CHECK( Command_teamRequestForSignal( SIGNAL_DEFEND ) == AIREQ_HELP );
 	CHECK( Command_teamRequestForSignal( SIGNAL_ATTENTION ) == -1 );
+	// the ping wheel's help is the same call for help; the rest of the wheel is only words
+	CHECK( Command_teamRequestForSignal( SIGNAL_HELP ) == AIREQ_HELP );
+	CHECK( Command_teamRequestForSignal( SIGNAL_DANGER ) == -1 );
+	CHECK( Command_teamRequestForSignal( SIGNAL_ON_MY_WAY ) == -1 );
+	CHECK( Command_teamRequestForSignal( SIGNAL_SCOUT ) == -1 );
+	CHECK( Command_teamRequestForSignal( SIGNAL_ENEMY ) == -1 );
+}
+
+/* InGameUI.cpp: a signal is light for three seconds and an icon until its mark goes. */
+TEST(a_signal_is_light_first_and_an_icon_to_the_end)
+{
+	const SignalMoment fresh = Signal_moment( SIGNAL_ATTACK, 0.5f, 9.5f );
+	CHECK( fresh.climb == 1.0f && fresh.shaft > 0.5f && fresh.flare > 0.5f && fresh.icon == 1.0f );
+	const SignalMoment later = Signal_moment( SIGNAL_ATTACK, 5.0f, 5.0f );
+	CHECK( later.shaft == 0.0f && later.flare == 0.0f && later.pool == 0.0f && later.ring == 0.0f );
+	CHECK( later.icon == 1.0f && later.poolBody > 0.0f && later.iconHeight < fresh.iconHeight );
+	CHECK( Signal_moment( SIGNAL_ATTACK, 10.0f, 0.0f ).icon == 0.0f );
+	// the two sightings are plates, with no light at any age
+	CHECK( Signal_moment( SIGNAL_SCOUT, 0.5f, 9.5f ).shaft == 0.0f );
+	CHECK( Signal_moment( SIGNAL_ENEMY, 0.5f, 9.5f ).icon == 1.0f );
+}
+
+/* InGameUI.cpp: additive light in black is no light at all, so the darkest player colours are raised. */
+TEST(a_dark_player_colour_still_shines)
+{
+	const Real LUMA_FLOOR = 0.34f;
+	const Color DARK[] = { GameMakeColor( 0, 0, 0, 255 ), GameMakeColor( 20, 20, 90, 255 ), GameMakeColor( 60, 60, 60, 255 ) };
+	for( Color sender : DARK )
+	{
+		const RGBColor light = Signal_light( sender, LUMA_FLOOR );
+		CHECK( 0.30f * light.red + 0.59f * light.green + 0.11f * light.blue > LUMA_FLOOR - 0.01f );
+		CHECK( light.red <= 1.0f && light.green <= 1.0f && light.blue <= 1.0f );
+	}
+	const RGBColor red = Signal_light( GameMakeColor( 255, 0, 0, 255 ), 0.0f );
+	CHECK( red.red == 1.0f && red.green == 0.0f && red.blue == 0.0f );
+}
+
+/* InGameUI.cpp: the ping wheel picks its slice by the cursor's angle round the press, the plain call
+   at twelve o'clock and on clockwise, and the hub picks nothing so letting go there sends no signal. */
+TEST(the_ping_wheel_aims_by_angle_and_the_hub_sends_nothing)
+{
+	const ICoord2D centre = { 500, 400 };
+	const Int hub = 40;
+	const ICoord2D still = { 510, 395 };
+	CHECK( InGameUI::pingWheelSlice( centre, still, hub ) == SIGNAL_KIND_COUNT );
+	const struct { ICoord2D cursor; SignalKind kind; } CLOCKWISE[ SIGNAL_KIND_COUNT ] =
+	{
+		{ { 500, 300 }, SIGNAL_ATTENTION },
+		{ { 570, 330 }, SIGNAL_ATTACK },
+		{ { 600, 400 }, SIGNAL_HELP },
+		{ { 570, 470 }, SIGNAL_DEFEND },
+		{ { 500, 500 }, SIGNAL_SCOUT },
+		{ { 430, 470 }, SIGNAL_ENEMY },
+		{ { 400, 400 }, SIGNAL_DANGER },
+		{ { 430, 330 }, SIGNAL_ON_MY_WAY },
+	};
+	for( const auto &aim : CLOCKWISE )
+		CHECK( InGameUI::pingWheelSlice( centre, aim.cursor, hub ) == aim.kind );
+	// just left of twelve o'clock is still the plain call, the slice is centred on it
+	const ICoord2D leftOfTop = { 480, 300 };
+	CHECK( InGameUI::pingWheelSlice( centre, leftOfTop, hub ) == SIGNAL_ATTENTION );
+	// far past the ring still aims, so a quick flick works
+	const ICoord2D farDown = { 500, 1000 };
+	CHECK( InGameUI::pingWheelSlice( centre, farDown, hub ) == SIGNAL_SCOUT );
 }
 
 /* GameLogicDispatch.cpp: one signal a second per player. */
@@ -3257,6 +3596,41 @@ TEST(a_signal_waits_a_second_after_the_last_one)
 
 	/* a frame left over from a longer earlier match does not silence the new one */
 	CHECK( !Signal_isThrottled( 40, 50000 ) );
+}
+
+/* HudCall.cpp: what an Alt click on the HUD tells the allies comes back as it was sent, and a line that
+   is not one, or that a peer made up, is no call. */
+#include "GameClient/HudCall.h"
+
+TEST(a_hud_call_comes_back_as_it_was_sent)
+{
+	const HudCall sent[] =
+	{
+		{ HudCall::CALL_CASH, "-", HudCall::CALL_READY, 9999999, 0 },
+		{ HudCall::CALL_ENERGY, "-", HudCall::CALL_READY, 12, 15 },
+		{ HudCall::CALL_SUPERWEAPON, "SuperweaponScudStorm", HudCall::CALL_WAITING, 85, 3 },
+		{ HudCall::CALL_BUTTON, "Command_ConstructAmericaTankCrusader", HudCall::CALL_SHORT_OF_CASH, 350, 0 },
+	};
+	for( size_t each = 0; each < ARRAY_SIZE( sent ); ++each )
+	{
+		HudCall read;
+		CHECK( HudCall_read( HudCall_write( sent[ each ] ), &read ) );
+		CHECK( read.kind == sent[ each ].kind && read.state == sent[ each ].state );
+		CHECK( read.name.compare( sent[ each ].name ) == 0 );
+		CHECK( read.number == sent[ each ].number && read.other == sent[ each ].other );
+	}
+}
+
+TEST(a_line_that_is_no_hud_call_is_left_alone)
+{
+	HudCall call;
+	CHECK( !HudCall_read( UnicodeString::TheEmptyString, &call ) );
+	CHECK( !HudCall_read( UnicodeString( u"3|Command_Stop|0|0|0" ), &call ) );				// typed, without the mark
+	CHECK( !HudCall_read( UnicodeString( u"\uE000" ), &call ) );
+	CHECK( !HudCall_read( UnicodeString( u"\uE0009|Command_Stop|0|0|0" ), &call ) );	// no such kind
+	CHECK( !HudCall_read( UnicodeString( u"\uE0003|Command_Stop|9|0|0" ), &call ) );	// no such state
+	CHECK( !HudCall_read( UnicodeString( u"\uE0002|Scud|1|5|-1" ), &call ) );					// nobody's
+	CHECK( !HudCall_read( UnicodeString( u"\uE0003|%s%s%n|0|0|0" ), &call ) );				// a name no button has
 }
 
 /* ParticleSys.cpp: tinting a white key by a colour gives that colour.  RGBColor::setFromInt already
@@ -3597,7 +3971,7 @@ TEST(troop_crawler_scans_at_least_as_far_as_its_troops_shoot)
 	/* a rifle outranges the INI knob: look as far as the man can shoot. */
 	CHECK_NEAR( AssaultTransport_clearScanRange( 50.0f, 150.0f ), 150.0f, 0.001f );
 
-	/* the knob is the wider of the two (a tuned value): honour it. */
+	/* the knob is the wider of the two (a modded value): honour it. */
 	CHECK_NEAR( AssaultTransport_clearScanRange( 200.0f, 150.0f ), 200.0f, 0.001f );
 
 	/* no weapon at all - getLargestWeaponRange returns -1; never scan a negative radius. */
@@ -5059,6 +5433,16 @@ TEST(smoke_off_takes_the_decorative_smoke_and_keeps_what_a_player_reads)
 	CHECK_EQ(particleSmokeParticleCap(2500, -1.0f), 2500);
 }
 
+TEST(smoke_card_brightness_knows_the_soft_cards_and_nothing_else)
+{
+	CHECK_NEAR(particleSmokeCardBrightness("EXCloud01.tga"), 0.76f, 1e-4f);
+	CHECK_NEAR(particleSmokeCardBrightness("excloud01.TGA"), 0.76f, 1e-4f);		// the INI spells it both ways
+	CHECK(particleSmokeCardBrightness("EXSmokNew1.tga") < particleSmokeCardBrightness("EXSmokNew2.tga"));
+	CHECK_EQ(particleSmokeCardBrightness("ReforgedSmokeBillow.tga"), 0.0f);		// already folded
+	CHECK_EQ(particleSmokeCardBrightness("EXexplo03.tga"), 0.0f);
+	CHECK_EQ(particleSmokeCardBrightness(""), 0.0f);
+}
+
 TEST(smoke_cap_leaves_the_shipped_ceiling_alone_when_the_switch_is_off)
 {
 	CHECK_EQ(particleSmokeParticleCap(2500, 0.0f), 2500);
@@ -6424,6 +6808,71 @@ TEST(controlbar_promotion_columns_map_to_the_screens_three_rows)
 	CHECK_EQ( seen8, (1 << MAX_PURCHASE_SCIENCE_RANK_8) - 1 );
 }
 
+TEST(controlbar_wide_grid_only_for_a_set_past_fourteen)
+{
+	enum { SLOTS = MAX_COMMANDS_PER_SET };
+	const Int N = GUI_COMMAND_NONE, B = GUI_COMMAND_DOZER_CONSTRUCT, P = GUI_COMMAND_PURCHASE_SCIENCE;
+
+	/* Stealth's Arms Dealer: twelve buttons, one of them in 15 */
+	const Int armsDealer[ SLOTS ] = { N, B, B, B, B, B, N, B, N, B, B, B, B, B, B, N, N, N };
+	CHECK( !ControlBar_needsWideCommandGrid( armsDealer, SLOTS ) );
+
+	/* a promotion screen's set has its own screen, however many slots it fills */
+	Int science[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		science[ slot ] = P;
+	CHECK( !ControlBar_needsWideCommandGrid( science, SLOTS ) );
+
+	/* fourteen fit, fifteen do not */
+	Int full[ SLOTS ];
+	for( Int slot = 0; slot < SLOTS; slot++ )
+		full[ slot ] = slot < 14 ? B : N;
+	CHECK( !ControlBar_needsWideCommandGrid( full, SLOTS ) );
+	full[ 16 ] = B;
+	CHECK( ControlBar_needsWideCommandGrid( full, SLOTS ) );
+}
+
+TEST(controlbar_wide_plate_moves_windows_with_its_cuts)
+{
+	/* America8x6's Classic windows, authored at 1920 */
+	ICoord2D ul, lr;
+
+	/* the left column (options, alert, worker, chat) moves a column left */
+	ul.x = 579; lr.x = 633;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 487, ul.x );
+	CHECK_EQ( 541, lr.x );
+
+	/* the right column (select army, idle buttons) a column right */
+	ul.x = 1312; lr.x = 1366;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 1404, ul.x );
+	CHECK_EQ( 1458, lr.x );
+
+	/* the power rail across both cuts grows at both ends; the money box between them stays */
+	ul.x = 646; lr.x = 1304;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 554, ul.x );
+	CHECK_EQ( 1396, lr.x );
+	ul.x = 924; lr.x = 1051;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 924, ul.x );
+	CHECK_EQ( 1051, lr.x );
+
+	/* the radar and the selection pieces are not the middle plate's */
+	ul.x = 5; lr.x = 327;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 5, ul.x );
+	ul.x = 1626; lr.x = 1920;
+	ControlBar_widenSchemeRect( 1920, &ul, &lr );
+	CHECK_EQ( 1626, ul.x );
+
+	/* a scheme authored at 800 cuts at the same share of its width */
+	ul.x = 241; lr.x = 263;
+	ControlBar_widenSchemeRect( 800, &ul, &lr );
+	CHECK_EQ( 203, ul.x );
+}
+
 TEST(controlbar_command_places_go_in_rows_by_what_they_are_for)
 {
 	enum { SLOTS = 14 };
@@ -6657,11 +7106,11 @@ TEST(hotkeys_command_bar_grid_keys_by_window_slot)
 	static const char FILE_TEXT[] =
 		"CommandBarGrid\r\n  Enabled = Yes\r\nEnd\r\n\r\n"
 		"CommandButtonHotKey Command_TransportExit@4\r\n  Key = M\r\nEnd\r\n\r\n"
-		"CommandButtonHotKey Command_TransportExit@8\r\n  Key = NONE\r\nEnd\r\n\r\n";
+		"CommandButtonHotKey shockwave:Command_TransportExit@12\r\n  Key = NONE\r\nEnd\r\n\r\n";
 	HotkeysFile file = Hotkeys_parse( FILE_TEXT, rows );
 	CHECK( file.commandBarGrid );
 	CHECK_STR( file.buttons[ "Command_TransportExit@4" ].c_str(), "M" );
-	CHECK( file.buttons.count( "Command_TransportExit@8" ) == 1 );
+	CHECK( file.buttons.count( "shockwave:Command_TransportExit@12" ) == 1 );
 	const std::string text = Hotkeys_format( file, rows );
 	CHECK( text.find( FILE_TEXT ) != std::string::npos );
 	CHECK( Hotkeys_format( Hotkeys_parse( text, rows ), rows ) == text );
@@ -6823,6 +7272,22 @@ TEST(metamap_bare_arrows_stay_with_the_camera)
 	ctrlW.keepArrowsForCamera();
 	CHECK_EQ( (Int)ctrlW.getMetaMapRec( GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND )->m_key, (Int)MK_NONE );
 	CHECK_EQ( (Int)ctrlW.getMetaMapRec( GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS )->m_key, (Int)MK_Q );
+
+	// auto garrison starts on Ctrl+V, and gives it up to a command the player's own file put there
+	const MetaMapRec *garrison = map.getMetaMapRec( GameMessage::MSG_META_AUTO_GARRISON );
+	CHECK_EQ( (Int)garrison->m_key, (Int)MK_V );
+	CHECK_EQ( (Int)garrison->m_modState, (Int)CTRL );
+	map.yieldDefaultsToPlayer();
+	CHECK_EQ( (Int)garrison->m_key, (Int)MK_V );
+	MetaMapRec *playersOwn = map.getMetaMapRec( GameMessage::MSG_META_SCATTER );
+	playersOwn->m_key = MK_V;
+	playersOwn->m_modState = CTRL;
+	playersOwn->m_usableIn = COMMANDUSABLE_GAME;
+	map.yieldDefaultsToPlayer();
+	CHECK_EQ( (Int)garrison->m_key, (Int)MK_NONE );
+	CHECK_EQ( (Int)garrison->m_usableIn, (Int)COMMANDUSABLE_NONE );
+	CHECK_EQ( (Int)playersOwn->m_key, (Int)MK_V );
+	CHECK_EQ( (Int)ground->m_key, (Int)MK_W );
 }
 
 // a command tab's tooltip names the key the map gives its command now: the default, a rebind, none
@@ -7063,6 +7528,55 @@ TEST(match_pace_is_frames_per_second_limit_at_every_game_speed)
 	TheWritableGlobalData = saved;
 }
 
+TEST(slow_room_speeds_are_retail_game_speed_on_fewer_ticks)
+{
+	/* 0.5x and 0.75x, a LAN or custom online room's slow picks, are wall pacing alone: MSG_NEW_GAME gets
+	   retail's game speed, so the simulation and its CRC are 1.0x's, and the room ticks that share of the
+	   match's frames a second (15 and 23 at 30).  Every other pick ticks the match's frames. */
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_framesPerSecondLimit = LOGICFRAMES_PER_SECOND;
+
+	for( Int i = 0; i < ROOM_SLOW_GAME_SPEED_COUNT; ++i )
+	{
+		const Int pick = ROOM_SLOW_GAME_SPEED_PERCENTS[ i ];
+		CHECK( GameSpeed_isRoomSlow( pick ) );
+		CHECK( GameSpeed_isRoomAllowed( pick ) );
+		CHECK( !GameSpeed_isAllowed( pick ) );		// never a game speed: no save or replay field of its own
+		CHECK_EQ( ClampPlayerGameSpeedPercent( GameSpeed_ofRoomPick( pick ) ), (Int)RETAIL_GAME_SPEED_PERCENT );
+	}
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), ( (Int)LOGICFRAMES_PER_SECOND + 1 ) / 2 );
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 75 ), ( (Int)LOGICFRAMES_PER_SECOND * 75 + 50 ) / 100 );
+	if( LOGICFRAMES_PER_SECOND == 30 )
+	{
+		CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), 15 );
+		CHECK_EQ( GameEngine_roomFramesPerSecond( 75 ), 23 );
+	}
+	for( Int i = 0; i < PLAYER_GAME_SPEED_COUNT; ++i )
+	{
+		const Int pick = PLAYER_GAME_SPEED_PERCENTS[ i ];
+		CHECK( !GameSpeed_isRoomSlow( pick ) );
+		CHECK_EQ( GameSpeed_ofRoomPick( pick ), pick );
+		CHECK_EQ( GameEngine_roomFramesPerSecond( pick ), (Int)LOGICFRAMES_PER_SECOND );
+	}
+	// -fps for a test scales the slow room too
+	TheWritableGlobalData->m_framesPerSecondLimit = 2 * LOGICFRAMES_PER_SECOND;
+	CHECK_EQ( GameEngine_roomFramesPerSecond( 50 ), (Int)LOGICFRAMES_PER_SECOND );
+
+	// a room's setter keeps the slow picks and still snaps anything else to a player's speed
+	SkirmishGameInfo room;
+	room.init();
+	room.setGameSpeedPercent( 50 );
+	CHECK_EQ( room.getGameSpeedPercent(), 50 );
+	room.setGameSpeedPercent( 75 );
+	CHECK_EQ( room.getGameSpeedPercent(), 75 );
+	room.setGameSpeedPercent( 60 );
+	CHECK_EQ( room.getGameSpeedPercent(), (Int)RETAIL_GAME_SPEED_PERCENT );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(ranked_matches_play_retail_pace_and_custom_rooms_stay_native)
 {
 	/* A LAN game, a Quick Match and a Play vs AI match play RETAIL_GAME_SPEED_PERCENT, retail's own
@@ -7171,6 +7685,36 @@ TEST(rate_reading_holds_through_jitter_and_follows_a_real_drop)
 	CHECK_EQ( rate.shown, 20 );
 	rate.add( 60.0f );
 	CHECK_EQ( rate.shown, 60 );
+}
+
+TEST(one_percent_low_reads_the_slowest_hundredth_of_five_seconds)
+{
+	const auto play = []( Int pictures, Real ms )
+	{
+		for( Int picture = 0; picture < pictures; picture++ )
+			GameEngine_noteLowPicture( ms, TRUE );
+	};
+
+	/* nothing is shown before a whole window is in */
+	GameEngine_noteLowPicture( 10.0f, FALSE );
+	play( 499, 10.0f );
+	CHECK_EQ( GameEngine_lowFramesPerSecond(), 0 );
+
+	/* an even 100 fps has a low of its own rate, the histogram's quarter of a millisecond under it */
+	play( 1, 10.0f );
+	CHECK_EQ( GameEngine_lowFramesPerSecond(), 98 );
+
+	/* one picture in fifty at 50 ms: the average stays over 90 and the low says 20 */
+	for( Int stutter = 0; stutter < 10; stutter++ )
+	{
+		play( 49, 10.0f );
+		play( 1, 50.0f );
+	}
+	CHECK_EQ( GameEngine_lowFramesPerSecond(), 20 );
+
+	/* the next match does not open on the last one's low */
+	GameEngine_noteLowPicture( 10.0f, FALSE );
+	CHECK_EQ( GameEngine_lowFramesPerSecond(), 0 );
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -8434,6 +8978,82 @@ TEST(options_build_without_worker_row_defaults_off_and_round_trips)
 	TheWritableGlobalData = savedData;
 }
 
+/* Notifications' two columns of boxes: the second's stand right of the first's and add no height. */
+TEST(options_flow_two_columns_share_their_lines)
+{
+	const Int count = 4, height = 32;
+	const Bool besides[ count ] = { FALSE, TRUE, FALSE, FALSE };		// two side by side, then two under them
+	OptionsFlowItem items[ count ];
+	for( Int i = 0; i < count; ++i )
+	{
+		items[ i ].kind = OPTIONS_FLOW_ROW;
+		items[ i ].height = height;
+		items[ i ].shown = TRUE;
+		items[ i ].beside = besides[ i ];
+	}
+	OptionsFlowMetrics body;
+	body.top = 100;
+	body.bottom = body.top + 3 * height;
+	const OptionsFlowResult result = optionsFlow( items, count, body, 0 );
+	CHECK_EQ( result.contentHeight, 3 * height );
+	CHECK_EQ( result.maxScroll, 0 );
+	CHECK_EQ( items[ 1 ].top, items[ 0 ].top );
+	CHECK_EQ( items[ 2 ].top, body.top + height );
+	CHECK_EQ( items[ 3 ].top, body.top + 2 * height );
+}
+
+/* A click on the options rail scrolls the column by a section's offset, so the head it names leads the body
+	 and the offset stays what it was. */
+TEST(options_flow_scrolled_by_a_heads_offset_puts_it_first)
+{
+	const Int kinds[] = { OPTIONS_FLOW_HEAD, OPTIONS_FLOW_ROW, OPTIONS_FLOW_ROW, OPTIONS_FLOW_HEAD, OPTIONS_FLOW_ROW, OPTIONS_FLOW_ROW };
+	const Int count = ARRAY_SIZE( kinds ), secondHead = 3;
+	OptionsFlowItem items[ count ];
+	for( Int i = 0; i < count; ++i )
+	{
+		items[ i ].kind = kinds[ i ];
+		items[ i ].height = kinds[ i ] == OPTIONS_FLOW_HEAD ? 36 : 40;
+		items[ i ].shown = TRUE;
+		items[ i ].beside = FALSE;
+	}
+	OptionsFlowMetrics body;
+	body.top = 186;
+	body.bottom = body.top + 100;
+	body.groupGap = 16;
+	optionsFlow( items, count, body, 0 );
+	const Int offset = items[ secondHead ].offset;
+	CHECK_EQ( offset, 36 + 40 + 40 + 16 );
+	CHECK_EQ( items[ secondHead ].top, -1 );
+
+	optionsFlow( items, count, body, offset );
+	CHECK_EQ( items[ secondHead ].top, body.top );
+	CHECK_EQ( items[ secondHead ].offset, offset );
+	CHECK_EQ( items[ 0 ].top, -1 );
+}
+
+/* A search's tree in the options rail leaves its settings out before its lines are too thin to read, then
+	 its sections, and always names the pages. */
+TEST(options_search_tree_drops_whole_depths_to_fit_the_rail)
+{
+	const Int room = 574, least = 22, most = 28;
+	const Int few[ OPTIONS_TREE_DEPTHS ] = { 3, 3, 5 };
+	OptionsTreeFit fit = optionsTreeFit( few, room, least, most );
+	CHECK_EQ( fit.depth, (Int)OPTIONS_TREE_SETTINGS );
+	CHECK_EQ( fit.pitch, most );
+
+	const Int crowded[ OPTIONS_TREE_DEPTHS ] = { 5, 14, 60 };
+	fit = optionsTreeFit( crowded, room, least, most );
+	CHECK_EQ( fit.depth, (Int)OPTIONS_TREE_SECTIONS );
+	CHECK_EQ( fit.pitch, most );
+
+	const Int everything[ OPTIONS_TREE_DEPTHS ] = { 6, 40, 120 };
+	fit = optionsTreeFit( everything, room, least, most );
+	CHECK_EQ( fit.depth, (Int)OPTIONS_TREE_PAGES );
+
+	const Int nothing[ OPTIONS_TREE_DEPTHS ] = { 0, 0, 0 };
+	CHECK_EQ( optionsTreeFit( nothing, room, least, most ).pitch, most );
+}
+
 /* Skip Intro and Skip Cutscenes, two Interface boxes, start off and read a "yes" from Options.ini. */
 TEST(options_skip_intro_and_cutscenes_rows_default_off)
 {
@@ -9262,6 +9882,39 @@ TEST(terrainlogic_finds_a_waypoint_by_name_and_by_id)
 	CHECK( tl.getWaypointByID( 1 ) == NULL );
 }
 
+extern Bool AIUpdate_isDrawnPath( AIStateType state, const Waypoint *way );
+
+/* A team on an approach takes lanes and flow routes, the crowd's way; on any other path, and on its way to the
+   one waypoint a script names, it drives as the map's maker meant.  EA's skirmish scripts send their waves up
+   Center, Flank and Backdoor alone, and to an approach's start with a plain move that carries no waypoint. */
+TEST(only_a_skirmish_approach_is_not_a_path_a_map_maker_drew)
+{
+	CHECK( isSkirmishApproachLabel( "Center1" ) );
+	CHECK( isSkirmishApproachLabel( "Flank8" ) );
+	CHECK( isSkirmishApproachLabel( "BackDoor2" ) );		// Tournament Desert's spelling
+	CHECK( isSkirmishApproachLabel( "Special3" ) );
+	CHECK( isSkirmishApproachLabel( "center12" ) );
+	CHECK( !isSkirmishApproachLabel( "" ) );
+	CHECK( !isSkirmishApproachLabel( "Center" ) );
+	CHECK( !isSkirmishApproachLabel( "Center1North" ) );
+	CHECK( !isSkirmishApproachLabel( "CenterConvoy" ) );
+	CHECK( !isSkirmishApproachLabel( "ConvoyPath" ) );
+
+	const Coord3D origin = { 0.0f, 0.0f, 0.0f };
+	Waypoint *shared = newInstance(Waypoint)( (WaypointID)1, "Crossing", &origin, "ConvoyPath", "Flank1", "", FALSE );
+	Waypoint *drawn = newInstance(Waypoint)( (WaypointID)2, "Convoy", &origin, "ConvoyPath", "", "", FALSE );
+	CHECK( shared->isOnSkirmishApproach() );
+	CHECK( !drawn->isOnSkirmishApproach() );
+	CHECK( !AIUpdate_isDrawnPath( AI_FOLLOW_WAYPOINT_PATH_AS_TEAM, shared ) );
+	CHECK( AIUpdate_isDrawnPath( AI_FOLLOW_WAYPOINT_PATH_AS_TEAM, drawn ) );
+	CHECK( AIUpdate_isDrawnPath( AI_MOVE_TO, shared ) );
+	CHECK( AIUpdate_isDrawnPath( AI_FOLLOW_PATH, drawn ) );
+	CHECK( !AIUpdate_isDrawnPath( AI_MOVE_TO, NULL ) );
+	CHECK( !AIUpdate_isDrawnPath( AI_IDLE, drawn ) );
+	shared->deleteInstance();
+	drawn->deleteInstance();
+}
+
 TEST(terrainlogic_finds_a_trigger_area_by_name_and_notices_edits)
 {
 	PolygonTrigger::deleteTriggers();
@@ -9299,6 +9952,69 @@ TEST(terrainlogic_finds_a_trigger_area_by_name_and_notices_edits)
 
 	PolygonTrigger::deleteTriggers();
 	CHECK( tl.getTriggerAreaByName( "Zone1" ) == NULL );
+}
+
+/* A ballistic shell leaves the muzzle at WeaponSpeed at every range and the range picks the angle:
+	 45 degrees at BallisticRange, nearly flat up close, and the steep lob only when the ground rises
+	 into the low arc. Fixed flight times flew a close shot six times slower than a far one. */
+TEST(ballistic_shell_leaves_at_its_speed_at_every_range)
+{
+	CHECK( bootOnce() );
+
+	if( TheWeaponStore == NULL )
+		TheWeaponStore = NEW WeaponStore;
+
+	writeFile( TEST_INI,
+		"Weapon BallisticProbeGun\r\n"
+		"  AttackRange = 275.0\r\n"
+		"  WeaponSpeed = 300\r\n"
+		"  BallisticRange = 275\r\n"
+		"End\r\n" );
+	CHECK( loadIni( TEST_INI ) );
+	remove( TEST_INI );
+
+	const WeaponTemplate *gun = TheWeaponStore->findWeaponTemplate( "BallisticProbeGun" );
+	CHECK( gun != NULL );
+	if( gun == NULL )
+		return;
+	CHECK( gun->isBallistic() );
+
+	TestTerrainLogic flatGround;
+	TerrainLogic *savedTerrain = TheTerrainLogic;
+	TheTerrainLogic = &flatGround;
+
+	// muzzle and target ten over flat ground: nothing rises into the low arc
+	const Real aboveGround = 10.0f;
+	const Real ranges[] = { 50.0f, 150.0f, 275.0f };
+	const Real speed = gun->getWeaponSpeed();
+	const Real gravity = gun->getBallisticGravity();
+	Coord3D muzzle;
+	muzzle.set( 0.0f, 0.0f, aboveGround );
+	for( Int i = 0; i < 3; ++i )
+	{
+		Coord3D target;
+		target.set( ranges[ i ], 0.0f, aboveGround );
+		Real peakHeight = gun->getBallisticPeakHeight( muzzle, target, INVALID_ID );
+		Real flightFrames = sqrtf( 8.0f * peakHeight / gravity );
+		Real launchSpeed = sqrtf( sqr( ranges[ i ] ) + sqr( 4.0f * peakHeight ) ) / flightFrames;
+		CHECK_NEAR( launchSpeed, speed, speed * 0.001f );
+	}
+
+	Coord3D farTarget, closeTarget;
+	farTarget.set( 275.0f, 0.0f, aboveGround );
+	closeTarget.set( 50.0f, 0.0f, aboveGround );
+	CHECK_NEAR( gun->getBallisticLaunchPitch( muzzle, farTarget, INVALID_ID ), PI / 4.0f, 0.01f );
+	CHECK( gun->getBallisticLaunchPitch( muzzle, closeTarget, INVALID_ID ) < 10.0f * PI / 180.0f );
+
+	// from the ground itself the low arc grazes it, so the gun lobs, still at its own speed
+	Coord3D groundMuzzle, groundTarget;
+	groundMuzzle.zero();
+	groundTarget.set( 50.0f, 0.0f, 0.0f );
+	Real lobPeakHeight = gun->getBallisticPeakHeight( groundMuzzle, groundTarget, INVALID_ID );
+	CHECK( gun->getBallisticLaunchPitch( groundMuzzle, groundTarget, INVALID_ID ) > 80.0f * PI / 180.0f );
+	CHECK_NEAR( sqrtf( sqr( 50.0f ) + sqr( 4.0f * lobPeakHeight ) ) / sqrtf( 8.0f * lobPeakHeight / gravity ), speed, speed * 0.001f );
+
+	TheTerrainLogic = savedTerrain;
 }
 
 // A restarted skirmish must draw the same random colors, start positions and factions as the first
@@ -9358,21 +10074,6 @@ TEST(gameslot_restores_the_pre_randomization_setup_on_a_restart)
 	CHECK_EQ( fixed.getOriginalColor(), -1 );
 }
 
-/* The army list's bar: the thumb's ends are the list's ends, and a thumb pulled past them stops. */
-TEST(faction_picker_bar_reaches_both_ends_of_the_list)
-{
-	const Int scrollMax = 2500, track = 684, thumb = 145;
-	CHECK_EQ( FactionPickerThumbTop( 0, scrollMax, track, thumb ), 0 );
-	CHECK_EQ( FactionPickerThumbTop( scrollMax, scrollMax, track, thumb ), track - thumb );
-	CHECK_EQ( FactionPickerThumbTop( 0, 0, track, track ), 0 );
-	CHECK_EQ( FactionPickerScrollAtThumb( 0, scrollMax, track, thumb ), 0 );
-	CHECK_EQ( FactionPickerScrollAtThumb( track - thumb, scrollMax, track, thumb ), scrollMax );
-	CHECK_EQ( FactionPickerScrollAtThumb( -30, scrollMax, track, thumb ), 0 );
-	CHECK_EQ( FactionPickerScrollAtThumb( track, scrollMax, track, thumb ), scrollMax );
-	const Int there = FactionPickerScrollAtThumb( FactionPickerThumbTop( 1000, scrollMax, track, thumb ), scrollMax, track, thumb );
-	CHECK( there > 990 && there <= 1000 );
-}
-
 /* A front-end title is set in capitals, and towupper in the C locale stops at ASCII: the army
 	 screen's Turkish title came out "ORDU SEç".  Turkish's i takes its dot along only in Turkish. */
 TEST(capitals_reach_turkish_and_cyrillic_letters)
@@ -9403,6 +10104,7 @@ TEST(online_ratings_tiers_and_rank_portraits)
 	CHECK( UIStyle::ratingTextIn( -0.004f, TRUE, TEXT_LANGUAGE_ENGLISH ) == UnicodeString( u"0.00" ) );
 	CHECK( UIStyle::ratingTextIn( 0.0f, FALSE, TEXT_LANGUAGE_GERMAN ) == UnicodeString( u"0,00" ) );
 	CHECK( UIStyle::ratingTextIn( 14.1f, FALSE, TEXT_LANGUAGE_ENGLISH ) == UnicodeString( u"14.10" ) );
+	CHECK( UIStyle::ratingTextIn( 22.7f, FALSE, TEXT_LANGUAGE_ARABIC ) == UnicodeString( u"22.70" ) );
 
 	CHECK_EQ( UIStyle::percent( 2, 3 ), 67 );
 	CHECK_EQ( UIStyle::percent( 1, 2 ), 50 );
@@ -9410,6 +10112,7 @@ TEST(online_ratings_tiers_and_rank_portraits)
 	CHECK( UIStyle::percentTextIn( 55, TEXT_LANGUAGE_ENGLISH ) == UnicodeString( u"55%" ) );
 	CHECK( UIStyle::percentTextIn( 55, TEXT_LANGUAGE_TURKISH ) == UnicodeString( u"%55" ) );
 	CHECK( UIStyle::percentTextIn( 55, TEXT_LANGUAGE_FRENCH ) == UnicodeString( u"55 %" ) );
+	CHECK( UIStyle::percentTextIn( 55, TEXT_LANGUAGE_ARABIC ) == UnicodeString( u"55%" ) );
 
 	CHECK_EQ( UIStyle::ratingTier( 22.7f, 41 ), UIStyle::TIER_MAJOR );
 	CHECK_EQ( UIStyle::ratingTier( 22.7f, 4 ), UIStyle::TIER_UNRANKED );
@@ -9473,22 +10176,6 @@ TEST(online_ratings_tiers_and_rank_portraits)
 	CHECK_EQ( UIStyle::changeColor( 0.0f ), UIStyle::INK );
 }
 
-/* The army screen's side box is ticked while the whole side is in the pool, and a click puts the
-	 side in or takes it out; untick one army and the box clears, tick it back and the box is ticked. */
-TEST(army_screen_side_box_follows_the_side_armies)
-{
-	const UnsignedInt usa = 0xFu;			// USA and its three generals
-	const UnsignedInt china = 0xF0u;
-	CHECK( FactionPickerSideTicked( 0xFFu, usa ) );
-	CHECK( !FactionPickerSideTicked( 0xFEu, usa ) );
-	CHECK( !FactionPickerSideTicked( 0xFFu, 0 ) );	// Observer has no armies to tick
-	CHECK_EQ( FactionPickerToggleSide( 0xFFu, usa ), china );
-	CHECK_EQ( FactionPickerToggleSide( china, usa ), 0xFFu );
-	// a side partly in comes in whole on the first click
-	CHECK_EQ( FactionPickerToggleSide( 0x12u, usa ), 0x1Fu );
-	CHECK( FactionPickerSideTicked( FactionPickerToggleSide( 0x12u, usa ), usa ) );
-}
-
 static Bool drawIs( Int pick, Bool oldFactionsOnly, const std::vector<Int> &want )
 {
 	std::vector<Int> draw;
@@ -9498,9 +10185,8 @@ static Bool drawIs( Int pick, Bool oldFactionsOnly, const std::vector<Int> &want
 
 // A seat's Random narrowed to a pool rides in its faction number, which every lobby message, slot
 // string, save and replay already carries, so the pool has to come back out of the number whole and
-// the draw has to be that pool on every machine.  Turkiye's RandomExcluded, read from the shipped
-// master, keeps it out of a plain Random and out of the default pool; a pool can still tick it in.
-TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
+// the draw has to be that pool on every machine.
+TEST(random_pool_round_trips_and_draws_its_armies)
 {
 	CHECK( bootOnce() );
 	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
@@ -9510,62 +10196,34 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	ThePlayerTemplateStore = NEW PlayerTemplateStore;
 	ThePlayerTemplateStore->init();
 
-	// Turkiye's block as the master ships it, the fields the draw reads
-	std::string turkiye;
-	{
-		std::ifstream master( std::string( ZH_CODE_DIR ) + "/Data/INI/PlayerTemplateReforged.ini" );
-		CHECK( master.good() );
-		std::string line;
-		Bool inBlock = FALSE;
-		while( std::getline( master, line ) )
-		{
-			std::istringstream words( line );
-			std::string first, second;
-			words >> first >> second;
-			if( first == "PlayerTemplate" )
-				inBlock = second == "FactionTurkiye";
-			if( !inBlock )
-				continue;
-			if( first == "PlayerTemplate" || first == "Side" || first == "StartingBuilding" || first == "OldFaction" || first == "RandomExcluded" || first == "End" )
-				turkiye += line + "\n";
-			if( first == "End" )
-				inBlock = FALSE;
-		}
-	}
-	CHECK( turkiye.find( "RandomExcluded" ) != std::string::npos );
-
-	std::string text =
+	const char *const text =
 		"PlayerTemplate FactionObserver\n  Side = Observer\nEnd\n"
 		"PlayerTemplate FactionAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\n  OldFaction = Yes\nEnd\n"
 		"PlayerTemplate FactionAmericaAirForceGeneral\n  Side = AmericaAirForceGeneral\n  StartingBuilding = AirF_AmericaCommandCenter\nEnd\n"
-		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\n  OldFaction = Yes\nEnd\n";
-	text += turkiye;
-	writeFile( TEST_INI, text.c_str() );
+		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\n  OldFaction = Yes\nEnd\n"
+		"PlayerTemplate FactionGLAToxinGeneral\n  Side = GLAToxinGeneral\n  StartingBuilding = Chem_GLACommandCenter\nEnd\n";
+	writeFile( TEST_INI, text );
 	CHECK( loadIni( TEST_INI ) );
 	CHECK_EQ( ThePlayerTemplateStore->getPlayerTemplateCount(), 5 );
-	CHECK( ThePlayerTemplateStore->getNthPlayerTemplate( 4 )->isRandomExcluded() );
 
-	// the observer has no command center, so the pool's bits are America, Air Force, China, Turkiye
+	// the observer has no command center, so the pool's bits are America, Air Force, China, Toxin
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
 	const Int four[] = { 1, 2, 3, 4 };
 	CHECK( candidates == std::vector<Int>( four, four + 4 ) );
-	CHECK_EQ( GetDefaultRandomPool(), 0x7u );
+	CHECK_EQ( GetDefaultRandomPool(), 0xFu );
 
-	// plain Random never lands on Turkiye, and the old-factions rule narrows it further; the plain
-	// draw is also Quick Match's army list, so Turkiye is not offered there
-	// (populateQMSideComboBox in WOLQuickMatchMenu.cpp)
-	const Int three[] = { 1, 2, 3 };
+	// plain Random draws every army, and the old-factions rule narrows it
 	const Int old[] = { 1, 3 };
-	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, FALSE, std::vector<Int>( three, three + 3 ) ) );
+	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, FALSE, std::vector<Int>( four, four + 4 ) ) );
 	CHECK( drawIs( PLAYERTEMPLATE_RANDOM, TRUE, std::vector<Int>( old, old + 2 ) ) );
 
 	// the default pool and an empty one are plain Random, so a lobby that ticked nothing new sends -1
 	CHECK_EQ( EncodeRandomPool( GetDefaultRandomPool() ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( EncodeRandomPool( 0 ), (Int)PLAYERTEMPLATE_RANDOM );
-	CHECK_EQ( DecodeRandomPool( PLAYERTEMPLATE_RANDOM ), 0x7u );
+	CHECK_EQ( DecodeRandomPool( PLAYERTEMPLATE_RANDOM ), 0xFu );
 
-	// America and Turkiye: the pick is a Random, a valid faction number, and gives the pool back
+	// America and Toxin: the pick is a Random, a valid faction number, and gives the pool back
 	const Int pick = EncodeRandomPool( 0x9 );
 	CHECK( pick < PLAYERTEMPLATE_RANDOM_POOL );
 	CHECK( IsRandomPlayerTemplate( pick ) );
@@ -9573,11 +10231,11 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK_EQ( DecodeRandomPool( pick ), 0x9u );
 	const Int ticked[] = { 1, 4 };
 	CHECK( drawIs( pick, FALSE, std::vector<Int>( ticked, ticked + 2 ) ) );
-	// Turkiye alone in a limited-armies game leaves nothing, so it draws as plain Random
+	// Toxin alone in a limited-armies game leaves nothing, so it draws as plain Random
 	CHECK( drawIs( EncodeRandomPool( 0x8 ), TRUE, std::vector<Int>( old, old + 2 ) ) );
 
-	// the widest pool still round-trips; one past it, and the unused negatives, are refused
-	const UnsignedInt widest = ( 1u << RANDOM_POOL_BITS ) - 1;
+	// the widest pool a number holds round-trips; one past it, and the unused negatives, are refused
+	const UnsignedInt widest = ( 1u << RANDOM_POOL_NUMBER_BITS ) - 1;
 	CHECK_EQ( DecodeRandomPool( EncodeRandomPool( widest ) ), widest );
 	CHECK( IsValidPlayerTemplatePick( EncodeRandomPool( widest ) ) );
 	CHECK( !IsValidPlayerTemplatePick( EncodeRandomPool( widest ) - 1 ) );
@@ -9600,13 +10258,13 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	CHECK_EQ( PlayerTemplateFromSlotField( PlayerTemplateSlotField( EncodeRandomPool( widest ) ) ), EncodeRandomPool( widest ) );
 	CHECK_EQ( PlayerTemplateFromSlotField( AsciiString( "-2" ) ), (Int)PLAYERTEMPLATE_OBSERVER );
 	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "P0" ) ) ) );
-	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "PFFFFFFFF" ) ) ) );
+	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "PFFFFFFFG" ) ) ) );
 
 	// the preferences keep a pool by names, so a template added in front of them leaves the pool its armies
-	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionTurkiye" );
+	CHECK_STR( PlayerTemplatePreference( pick ).str(), "Random:FactionAmerica,FactionGLAToxinGeneral" );
 	CHECK_STR( PlayerTemplatePreference( 2 ).str(), "2" );
 	CHECK_EQ( PlayerTemplateFromPreference( PlayerTemplatePreference( pick ) ), pick );
-	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionTurkiye,FactionGone" ) ), EncodeRandomPool( 0x8 ) );
+	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionGLAToxinGeneral,FactionGone" ) ), EncodeRandomPool( 0x8 ) );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "Random:FactionGone" ) ), (Int)PLAYERTEMPLATE_RANDOM );
 	CHECK_EQ( PlayerTemplateFromPreference( AsciiString( "3" ) ), 3 );
 	// a pool a build before the names wrote by number is dropped, its bits being anyone's now
@@ -9620,6 +10278,171 @@ TEST(random_pool_round_trips_and_plain_random_leaves_out_turkiye)
 	slot.setPlayerTemplate( PLAYERTEMPLATE_OBSERVER );
 	CHECK_EQ( slot.getStartPos(), -1 );
 
+	remove( TEST_INI );
+	delete ThePlayerTemplateStore;
+	ThePlayerTemplateStore = savedStore;
+	TheChallengeGenerals = savedGenerals;
+}
+
+#include "Common/GameState.h"
+#include "Common/XferLoad.h"
+#include "Common/XferSave.h"
+
+// With mods loaded the armies run past the thirty a pool's number holds.  Every one of them can be
+// ticked, and the pool reaches the draw, another machine, the preferences and a save whole, though the
+// number it is in this process means nothing in the next.
+TEST(random_pool_reaches_the_last_army_of_many_mods)
+{
+	CHECK( bootOnce() );
+	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
+	ChallengeGenerals *savedGenerals = TheChallengeGenerals;
+	GlobalData *savedData = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	ChallengeGenerals generals;
+	TheChallengeGenerals = &generals;
+	ThePlayerTemplateStore = NEW PlayerTemplateStore;
+	ThePlayerTemplateStore->init();
+	const Int ARMIES = 90, LAST = ARMIES - 1;
+	std::string text;
+	for( Int i = 0; i < ARMIES; ++i )
+		text += "PlayerTemplate FactionOfAModWithALongName" + std::to_string( i ) + "\n  Side = America\n  StartingBuilding = AmericaCommandCenter\nEnd\n";
+	writeFile( TEST_INI, text.c_str() );
+	CHECK( loadIni( TEST_INI ) );
+	CHECK_EQ( RandomPoolBit( LAST ), LAST );
+	CHECK_EQ( RandomPoolBit( ARMIES ), -1 );
+	CHECK_EQ( (Int)GetDefaultRandomPool().count(), ARMIES );
+
+	// the first army and the last: a Random like any other, and only these two come out of it
+	RandomPool ends;
+	ends.set( 0 ).set( LAST );
+	const Int pick = EncodeRandomPool( ends );
+	CHECK( IsRandomPlayerTemplate( pick ) );
+	CHECK( IsValidPlayerTemplatePick( pick ) );
+	CHECK( DecodeRandomPool( pick ) == ends );
+	CHECK_EQ( EncodeRandomPool( ends ), pick );
+	const Int drawn[] = { 0, LAST };
+	CHECK( drawIs( pick, FALSE, std::vector<Int>( drawn, drawn + 2 ) ) );
+	// all but one, the default pool with one army unticked
+	const Int most = EncodeRandomPool( GetDefaultRandomPool().flip( LAST ) );
+	CHECK_EQ( (Int)DecodeRandomPool( most ).count(), LAST );
+
+	// thirty and fewer stay the numbers they always were
+	CHECK_EQ( EncodeRandomPool( 0x9 ), PLAYERTEMPLATE_RANDOM_POOL - 0x9 );
+	CHECK_EQ( EncodeRandomPool( ( 1u << RANDOM_POOL_NUMBER_BITS ) - 1 ), PLAYERTEMPLATE_KEYED_POOL + 1 );
+
+	// to another machine it goes as its bits
+	CHECK_STR( PlayerTemplateSlotField( pick ).str(), "P20000000000000000000001" );
+	CHECK_EQ( PlayerTemplateFromSlotField( PlayerTemplateSlotField( pick ) ), pick );
+	CHECK_STR( RoomWish( "PlayerTemplate", pick ).str(), "PlayerTemplate=P20000000000000000000001" );
+	CHECK_STR( RoomWish( "PlayerTemplate", LAST ).str(), "PlayerTemplate=89" );
+	CHECK_STR( RoomWish( "Team", -1 ).str(), "Team=-1" );
+	const std::string pastTheLastBit = "P1" + std::string( RANDOM_POOL_BITS / 4, '0' );
+	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( pastTheLastBit.c_str() ) ) ) );
+	CHECK( !IsValidPlayerTemplatePick( PlayerTemplateFromSlotField( AsciiString( "P20000000000 000000001" ) ) ) );
+
+	// a number no pool here made: no key, a key of another name, a key of a pool that needs none
+	const Int strays[] = { PLAYERTEMPLATE_KEYED_POOL, INT_MIN, PLAYERTEMPLATE_KEYED_POOL - (Int)NAMEKEY( "AmericaCommandCenter" ),
+		PLAYERTEMPLATE_KEYED_POOL - (Int)NAMEKEY( "P9" ) };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( strays ); ++i )
+	{
+		CHECK( !IsValidPlayerTemplatePick( strays[ i ] ) );
+		CHECK( DecodeRandomPool( strays[ i ] ) == GetDefaultRandomPool() );
+	}
+
+	// eighty-nine names are a longer line than the preferences were read by
+	const char *const FILENAME = "zhtest_pool.ini";
+	const std::string path = std::string( TheGlobalData->getPath_UserData().str() ) + FILENAME;
+	const std::string line = std::string( "PlayerTemplate = " ) + PlayerTemplatePreference( most ).str() + "\nColor = 3\n";
+	CHECK( line.size() > 2048 );
+	writeFile( path.c_str(), line.c_str() );
+	UserPreferences pref;
+	CHECK( pref.load( AsciiString( FILENAME ) ) );
+	CHECK_EQ( PlayerTemplateFromPreference( pref[ AsciiString( "PlayerTemplate" ) ] ), most );
+	CHECK_STR( pref[ AsciiString( "Color" ) ].str(), "3" );
+	remove( path.c_str() );
+
+	// a save keeps the pool, and the armies and the plain Random beside it
+	const char *const SAVE = "test_random_pool_save_tmp.bin";
+	const Int seats[] = { pick, 7, PLAYERTEMPLATE_RANDOM, EncodeRandomPool( 0x9 ) };
+	const Int SEATS = ARRAY_SIZE( seats );
+	GameState *savedState = TheGameState;
+	TheGameState = NEW GameState;
+	SkirmishGameInfo saved, loaded;
+	saved.init();
+	loaded.init();
+	AsciiString map = TheGameState->getSaveDirectory();
+	map.concat( "test.map" );
+	saved.setMap( map );
+	for( Int i = 0; i < MAX_SLOTS; ++i )		// every seat a computer: an open one asks TheGameText for its name
+	{
+		saved.getSlot( i )->setState( SLOT_MED_AI );
+		saved.getSlot( i )->setPlayerTemplate( seats[ i % SEATS ] );
+		saved.getSlot( i )->saveOriginalSetup();
+	}
+	XferSave save;
+	save.open( AsciiString( SAVE ) );
+	save.xferSnapshot( &saved );
+	save.close();
+	XferLoad load;
+	load.setOptions( XO_NO_POST_PROCESSING );
+	load.open( AsciiString( SAVE ) );
+	load.xferSnapshot( &loaded );
+	load.close();
+	remove( SAVE );
+	for( Int i = 0; i < MAX_SLOTS; ++i )
+	{
+		CHECK_EQ( loaded.getSlot( i )->getPlayerTemplate(), seats[ i % SEATS ] );
+		CHECK_EQ( loaded.getSlot( i )->getOriginalPlayerTemplate(), seats[ i % SEATS ] );
+	}
+	delete TheGameState;
+	TheGameState = savedState;
+
+	remove( TEST_INI );
+	delete ThePlayerTemplateStore;
+	ThePlayerTemplateStore = savedStore;
+	TheChallengeGenerals = savedGenerals;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+}
+
+// A seat's card shows one mod's armies at a time: every army stands under its own mod, once, and the
+// game's own come first though its data is loaded around the mods'
+TEST(room_armies_stand_under_their_mods)
+{
+	CHECK( bootOnce() );
+	PlayerTemplateStore *savedStore = ThePlayerTemplateStore;
+	ChallengeGenerals *savedGenerals = TheChallengeGenerals;
+	ChallengeGenerals generals;
+	TheChallengeGenerals = &generals;
+	ThePlayerTemplateStore = NEW PlayerTemplateStore;
+	ThePlayerTemplateStore->init();
+	writeFile( TEST_INI,
+		"PlayerTemplate FactionAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\nEnd\n"
+		"PlayerTemplate SecondModAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\nEnd\n"
+		"PlayerTemplate FirstModAmerica\n  Side = America\n  StartingBuilding = AmericaCommandCenter\nEnd\n"
+		"PlayerTemplate FirstModChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\nEnd\n"
+		"PlayerTemplate FactionChina\n  Side = China\n  StartingBuilding = ChinaCommandCenter\nEnd\n" );
+	CHECK( loadIni( TEST_INI ) );
+	const Int modOf[] = { -1, 1, 0, 0, -1 };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( modOf ); ++i )
+		const_cast<PlayerTemplate *>( ThePlayerTemplateStore->getNthPlayerTemplate( i ) )->setModIndex( modOf[ i ] );
+	GlobalData *savedData = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;		// GameInfo::reset reads the default starting cash
+
+	SkirmishGameInfo game;
+	const std::vector<RoomModArmies> mods = RoomArmiesByMod( &game );
+	CHECK_EQ( (Int)mods.size(), 3 );
+	const Int stock[] = { 0, 4 }, first[] = { 2, 3 };
+	CHECK_EQ( mods[ 0 ].mod, -1 );
+	CHECK( mods[ 0 ].armies == std::vector<Int>( stock, stock + 2 ) );
+	CHECK_EQ( mods[ 1 ].mod, 0 );
+	CHECK( mods[ 1 ].armies == std::vector<Int>( first, first + 2 ) );
+	CHECK_EQ( mods[ 2 ].mod, 1 );
+	CHECK( mods[ 2 ].armies == std::vector<Int>( 1, 1 ) );
+	CHECK( RoomModName( mods[ 0 ].mod ) == UnicodeString( u"Zero Hour" ) );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
 	remove( TEST_INI );
 	delete ThePlayerTemplateStore;
 	ThePlayerTemplateStore = savedStore;
@@ -11002,6 +11825,41 @@ TEST(radar_shroud_cache_drops_points_off_the_texture)
 	CHECK_EQ( (Int)cache.getAlpha( 127, 127 ), 255 );
 }
 
+TEST(radar_shroud_cache_floor_lays_the_whole_map_in_the_fog_and_lifts_again)
+{
+	RadarShroudCache cache;
+	cache.setSize( 4, 4 );
+	UnsignedInt surface[ 4 * 4 ];
+	cache.setAlpha( 1, 0, 127 );
+	cache.setAlpha( 2, 0, 255 );
+	cache.flushTo( surface, 4 * 4, 4 );
+
+	// the radar goes: ground in sight looks like ground in the fog, the unexplored stays black
+	cache.setFloor( 127 );
+	CHECK( cache.isDirty() );
+	CHECK_EQ( cache.getDirtyMaxX(), 3 );
+	CHECK_EQ( cache.getDirtyMaxY(), 3 );
+	CHECK_EQ( (Int)cache.getAlpha( 0, 0 ), 127 );
+	CHECK_EQ( (Int)cache.getAlpha( 1, 0 ), 127 );
+	CHECK_EQ( (Int)cache.getAlpha( 2, 0 ), 255 );
+	cache.flushTo( surface, 4 * 4, 4 );
+	CHECK_EQ( surface[ 0 ], 127u << 24 );
+	CHECK_EQ( surface[ 2 ], 255u << 24 );
+
+	// asked again every frame, it costs nothing
+	cache.setFloor( 127 );
+	CHECK( !cache.isDirty() );
+
+	// the radar comes back with what the player sees by then
+	cache.setAlpha( 3, 3, 255 );
+	cache.setAlpha( 3, 3, 0 );
+	cache.setFloor( 0 );
+	CHECK( cache.isDirty() );
+	CHECK_EQ( (Int)cache.getAlpha( 0, 0 ), 0 );
+	CHECK_EQ( (Int)cache.getAlpha( 1, 0 ), 127 );
+	CHECK_EQ( (Int)cache.getAlpha( 3, 3 ), 0 );
+}
+
 TEST(radar_shroud_cache_writes_only_the_dirty_rectangle_into_the_surface)
 {
 	enum { W = 16, H = 8, PITCH = 128 };			// a pitch wider than the rows, like a real lock
@@ -11731,20 +12589,6 @@ TEST(camera_heading_snaps_to_the_nearest_eighth_on_both_sides_of_zero)
 	CHECK_NEAR( View_snapAngleToEighth( -3.0f * step + 0.05f ), -3.0f * step, 0.0001f );
 }
 
-/** GitHub #292: the camera turns smoothly by default and Ctrl held snaps it; the 45 degree box keeps
-	 its meaning and Shift still flips the box for one turn.  Ctrl beats both. */
-TEST(camera_turn_snaps_with_ctrl_and_shift_flips_the_box)
-{
-	CHECK( !View_cameraTurnSnaps( FALSE, FALSE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, FALSE, TRUE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, TRUE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( FALSE, TRUE, TRUE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, FALSE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, FALSE, TRUE ) );
-	CHECK( !View_cameraTurnSnaps( TRUE, TRUE, FALSE ) );
-	CHECK( View_cameraTurnSnaps( TRUE, TRUE, TRUE ) );
-}
-
 /** One press of a rotate key is one eighth, from whatever the heading happens to be - including a
 	 heading a script left off the grid, which is snapped first so the key never lands between two
 	 eighths. */
@@ -11922,7 +12766,7 @@ TEST(artillery_barrage_guns_hang_no_altitude_line)
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE, KINDOF_IGNORED_IN_GUI ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_SELECTABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_TRANSPORT, KINDOF_IGNORED_IN_GUI ) ) == TRUE );
-	// the Kargu drone is UNATTACKABLE and a real, drawn aircraft
+	// UNATTACKABLE alone is still a real, drawn aircraft
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_VEHICLE, KINDOF_AIRCRAFT, KINDOF_UNATTACKABLE ) ) == TRUE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PROJECTILE ) ) == FALSE );
 	CHECK( Drawable_kindWearsAltitudeLine( healthBarKinds( KINDOF_AIRCRAFT, KINDOF_PARACHUTE ) ) == FALSE );
@@ -12140,6 +12984,49 @@ TEST(health_bar_colors_round_trip_through_options_ini)
 	TheWritableGlobalData = saved;
 }
 
+/** Dark team colours (Charcoal, Forest, Navy, Indigo, Maroon, Chocolate) are lifted so their
+	 health bar fill stays legible against the dark empty slot; bright colours pass through untouched. */
+TEST(health_bar_fill_color_lifts_dark_team_colors)
+{
+	const Color darkColors[] = {
+		GameMakeColor( 45, 45, 45, 255 ),		// Charcoal
+		GameMakeColor( 0, 80, 0, 255 ),			// Forest
+		GameMakeColor( 0, 40, 200, 255 ),		// Navy
+		GameMakeColor( 72, 0, 120, 255 ),		// Indigo
+		GameMakeColor( 144, 0, 48, 255 ),		// Maroon
+		GameMakeColor( 104, 56, 0, 255 ),		// Chocolate
+		GameMakeColor( 0, 104, 112, 255 ),	// Teal
+	};
+	for( size_t i = 0; i < sizeof( darkColors ) / sizeof( darkColors[0] ); ++i )
+	{
+		Color lifted = Drawable_healthBarFillColor( darkColors[i] );
+		UnsignedByte r, g, b, a;
+		GameGetColorComponents( lifted, &r, &g, &b, &a );
+		CHECK_EQ( (Int)a, 255 );
+		Real lum = 0.299f * r + 0.587f * g + 0.114f * b;
+		CHECK( lum >= 90.0f );
+	}
+
+	// bright colours keep their exact RGB
+	const Color lime = GameMakeColor( 104, 255, 0, 255 );
+	CHECK_EQ( Drawable_healthBarFillColor( lime ), lime );
+	const Color gold = GameMakeColor( 255, 220, 0, 255 );
+	CHECK_EQ( Drawable_healthBarFillColor( gold ), gold );
+}
+
+/** Living units always keep at least 1 px of fill; damaged units on wide enough bars always leave
+	 at least 1 px of empty slot so a scratch does not read as full health. */
+TEST(health_bar_fill_width_clamps_living_and_damaged)
+{
+	CHECK_EQ( Drawable_healthBarFillWidth( 40, 0.0f, 100.0f ), 0 );
+	CHECK_EQ( Drawable_healthBarFillWidth( 40, 100.0f, 100.0f ), 40 );
+	CHECK_EQ( Drawable_healthBarFillWidth( 40, 50.0f, 100.0f ), 20 );
+	// 0.1% health still shows 1 px
+	CHECK_EQ( Drawable_healthBarFillWidth( 40, 0.1f, 100.0f ), 1 );
+	// 99.9% health shows 39 px (1 px empty) so damage is visible
+	CHECK_EQ( Drawable_healthBarFillWidth( 40, 99.9f, 100.0f ), 39 );
+}
+
 /** The picture cap (GitHub #149): off with no line, so Classic draws as fast as it always did, and
 	 each level the rate the combo box names. */
 TEST(frame_rate_limit_round_trips_through_options_ini)
@@ -12186,411 +13073,27 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( frameRateLimitForLevel( TheGlobalData->m_frameRateLimit ), 60 );
 
-	// past the last level is the last, the phone's 30, which the desktop's box has no row for: there
-	// it reads as 60, the box's last row; the phone keeps it
-	TheWritableGlobalData->m_touchControls = FALSE;
+	// 7 was once 30 a second: a file that still holds it, or anything past the last level, reads as 60,
+	// the box's last row
 	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "9" );
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
 	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "7" );
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
-	CHECK_EQ( optionEntryForValue( *def, clampOptionValue( *def, FRAME_RATE_LIMIT_30 ) ), (Int)FRAME_RATE_LIMIT_30 - 1 );
-	TheWritableGlobalData->m_touchControls = TRUE;
-	loadOptionsFromPreferences( pref );
-	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_30 );
-	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "9" );
-	loadOptionsFromPreferences( pref );
-	CHECK_EQ( TheGlobalData->m_frameRateLimit, FRAME_RATE_LIMIT_COUNT - 1 );
+	CHECK_EQ( optionEntryForValue( *def, FRAME_RATE_LIMIT_60 ), FRAME_RATE_LIMIT_COUNT - 1 );
 
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
 }
 
-/** The phone's options (docs/plans/ANDROID-TOUCH-MENUS.md): the heavy looks and the desktop's window
-	 rows hidden, the frame-rate box down to 60 and 30, and the ceilings held in memory.  With the flag off
-	 nothing moves, so the desktop's Options.ini reads as it always did. */
-TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
+/** A label drops the keyboard hotkey's '&': "UAV Swa&rm" used to read UAV SWA&RM. */
+TEST(control_bar_label_drops_hotkey_marker)
 {
-	CHECK( optionHiddenOnPhone( *findOptionDef( "AmbientOcclusion" ) ) );
-	CHECK( optionHiddenOnPhone( *findOptionDef( "WindowMode" ) ) );
-	CHECK( optionHiddenOnPhone( *findOptionDef( "HudLayout" ) ) );
-	CHECK( !optionHiddenOnPhone( *findOptionDef( "ShadowQuality" ) ) );
-	CHECK( !optionHiddenOnPhone( *findOptionDef( "FrameRateLimit" ) ) );
-
-	CHECK_EQ( frameRateLimitForLevel( FRAME_RATE_LIMIT_30 ), 30 );
-	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 5000 ), 1500 );
-	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 500 ), 500 );
-	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ComboBoxShadowQuality" ), 2 ), 1 );
-	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "SliderAnisotropy" ), 16 ), 4 );
-	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "SliderAnisotropy" ), 2 ), 2 );
-
-	const OptionDef *rate = findOptionDef( "FrameRateLimit" );
-	const OptionDef *ao = findOptionDef( "AmbientOcclusion" );
-	GlobalData *saved = TheWritableGlobalData;
-	TheWritableGlobalData = NEW GlobalData;
-	GlobalData *data = TheWritableGlobalData;
-
-	// flag off: the desktop's eight entries, and forcePhoneOptions touches nothing
-	data->m_touchControls = FALSE;
-	ao->set( 1 );
-	data->m_shadowQuality = 2;
-	data->m_maxParticleCount = 5000;
-	data->m_frameRateLimit = 1;
-	CHECK_EQ( optionValueForEntry( *rate, 7 ), (Int)FRAME_RATE_LIMIT_30 );
-	forcePhoneOptions();
-	CHECK_EQ( ao->get(), 1 );
-	CHECK_EQ( data->m_shadowQuality, 2 );
-	CHECK_EQ( data->m_maxParticleCount, 5000 );
-	CHECK_EQ( data->m_frameRateLimit, 1 );
-
-	// flag on: the box is 60 then 30, and the ceilings hold
-	data->m_touchControls = TRUE;
-	CHECK_EQ( optionValueForEntry( *rate, 0 ), (Int)FRAME_RATE_LIMIT_60 );
-	CHECK_EQ( optionValueForEntry( *rate, 1 ), (Int)FRAME_RATE_LIMIT_30 );
-	CHECK_EQ( optionValueForEntry( *rate, 2 ), 0 );
-	CHECK_EQ( optionEntryForValue( *rate, FRAME_RATE_LIMIT_30 ), 1 );
-	data->m_gpuParticleCapacity = 1 << 20;
-	forcePhoneOptions();
-	CHECK_EQ( ao->get(), 0 );
-	CHECK_EQ( data->m_shadowQuality, 1 );
-	CHECK_EQ( data->m_maxParticleCount, 1500 );
-	CHECK_EQ( data->m_gpuParticleCapacity, 131072 );
-	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
-	CHECK_EQ( data->m_anisotropyLevel, 4 );
-	data->m_frameRateLimit = FRAME_RATE_LIMIT_30;
-	forcePhoneOptions();
-	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_30 );
-
-	delete TheWritableGlobalData;
-	TheWritableGlobalData = saved;
-}
-
-/** The touch layer's arithmetic: a dp is the screen height over 460.8, never rounds a real size to
-	 nothing, a font's points are three quarters of its em, and a layout's touch master is the same
-	 name with Touch before .wnd. */
-TEST(touch_ui_dp_points_and_layout_names)
-{
-	CHECK_EQ( TouchUI_dpOn( 48.0f, 2400, 1080 ), 113 );
-	CHECK_EQ( TouchUI_dpOn( 56.0f, 3200, 1440 ), 175 );
-	CHECK_EQ( TouchUI_dpOn( 0.0f, 2400, 1080 ), 0 );
-	CHECK_EQ( TouchUI_dpOn( 0.1f, 2400, 1080 ), 1 );
-	// a screen squarer than 16:9 takes its dp from the width: 2048x1536 is 819.2 dp wide, not 614
-	CHECK_EQ( TouchUI_dpOn( 48.0f, 2048, 1536 ), 120 );
-	CHECK_EQ( TouchUI_dpOn( 819.2f, 2048, 1536 ), 2048 );
-	CHECK_EQ( TouchUI_dpOn( 48.0f, 1920, 1080 ), TouchUI_dpOn( 48.0f, 2520, 1080 ) );
-	CHECK_EQ( TouchUI_pointsForPixels( 30 ), 23 );
-	CHECK_EQ( TouchUI_pointsForPixels( 0 ), 1 );
-
-	GlobalData *saved = TheWritableGlobalData;
-	TheWritableGlobalData = NULL;
-	CHECK( !TouchUI_enabled() );
-	CHECK_EQ( TouchUI_floorPoints( 5 ), 5 );
-	TheWritableGlobalData = saved;
-
-	CHECK_STR( TouchUI_layoutName( "Window\\Menus/MainMenu.wnd" ).str(), "Window\\Menus/MainMenuTouch.wnd" );
-	CHECK_STR( TouchUI_layoutName( "X.WND" ).str(), "XTouch.WND" );
-	CHECK_STR( TouchUI_layoutName( "Menus/MainMenuTouch.wnd" ).str(), "Menus/MainMenuTouch.wnd" );
-	CHECK_STR( TouchUI_layoutName( "foo.ini" ).str(), "foo.ini" );
-	CHECK_STR( TouchUI_layoutName( ".wnd" ).str(), ".wnd" );
-}
-
-/** The in-match touch HUD's side sheets are picked by the template's side, generals included and
-	 Türkiye by its own name (its base side is USA); an observer or a civilian draws the shared set.  A
-	 unit held in ÜRET's fan is one under 250 ms, one more each 250 ms after, cut to the purse but never
-	 to none; the count only goes out on the lift, so the cancel queues nothing. */
-TEST(touch_hud_side_suffix_and_held_unit_count)
-{
-	CHECK_STR( TouchControls_sideSuffix( "America" ), "America" );
-	CHECK_STR( TouchControls_sideSuffix( "AmericaLaserGeneral" ), "America" );
-	CHECK_STR( TouchControls_sideSuffix( "ChinaNukeGeneral" ), "China" );
-	CHECK_STR( TouchControls_sideSuffix( "GLAToxinGeneral" ), "Gla" );
-	CHECK_STR( TouchControls_sideSuffix( "GLA" ), "Gla" );
-	CHECK_STR( TouchControls_sideSuffix( "Turkiye" ), "Turkiye" );
-	CHECK_STR( TouchControls_sideSuffix( "USA" ), "" );
-	CHECK_STR( TouchControls_sideSuffix( "Observer" ), "" );
-	CHECK_STR( TouchControls_sideSuffix( "Civilian" ), "" );
-	CHECK_STR( TouchControls_sideSuffix( NULL ), "" );
-
-	CHECK_EQ( TouchControls_unitsForHold( 0, 200, 10000 ), 1 );
-	CHECK_EQ( TouchControls_unitsForHold( 249, 200, 10000 ), 1 );
-	CHECK_EQ( TouchControls_unitsForHold( 500, 200, 10000 ), 2 );
-	CHECK_EQ( TouchControls_unitsForHold( 1400, 200, 10000 ), 5 );
-	CHECK_EQ( TouchControls_unitsForHold( 2000, 200, 10000 ), 8 );
-	CHECK_EQ( TouchControls_unitsForHold( 2000, 200, 700 ), 3 );
-	CHECK_EQ( TouchControls_unitsForHold( 2000, 200, 100 ), 1 );
-	CHECK_EQ( TouchControls_unitsForHold( 2000, 200, -50 ), 1 );
-	CHECK_EQ( TouchControls_unitsForHold( 1000, 0, 0 ), 4 );
-}
-
-/** The owner's focus area (2026-12-05): no key, stick, plate, chip, strip or title plate of the touch
-	 match HUD enters the middle of the screen at 16:9, 21:9, 20:9, 4:3 and a 1600x720 phone, and the
-	 area is the generous middle (over 45% of the width and over 55% of the height). */
-TEST(touch_hud_keeps_out_of_the_focus_area)
-{
-	const Int sizes[][ 2 ] = { { 1920, 1080 }, { 2520, 1080 }, { 1600, 720 }, { 2048, 1536 }, { 2400, 1080 }, { 2000, 923 } };
-	for (Int s = 0; s < (Int)(sizeof( sizes ) / sizeof( sizes[ 0 ] )); ++s)
-	{
-		const Int w = sizes[ s ][ 0 ], h = sizes[ s ][ 1 ];
-		const IRegion2D focus = TouchControls_focusArea( w, h );
-		CHECK( focus.hi.x - focus.lo.x > w * 45 / 100 );
-		CHECK( focus.hi.y - focus.lo.y > h * 55 / 100 );
-		CHECK( focus.lo.x + focus.hi.x >= w - 1 && focus.lo.x + focus.hi.x <= w + 1 );
-		IRegion2D rects[ 32 ];
-		const Int count = TouchControls_permanentRects( w, h, rects, 32 );
-		CHECK( count >= 26 );		// the camera's ZOOM and TURN sliders are the last two
-		for (Int i = 0; i < count; ++i)
-		{
-			const IRegion2D &r = rects[ i ];
-			CHECK( r.lo.x >= 0 && r.lo.y >= 0 && r.hi.x <= w && r.hi.y <= h );
-			const Bool clear = r.hi.x <= focus.lo.x || r.lo.x >= focus.hi.x || r.hi.y <= focus.lo.y || r.lo.y >= focus.hi.y;
-			if (!clear)
-				printf( "  %dx%d: control %d (%d,%d)-(%d,%d) enters the focus area (%d,%d)-(%d,%d)\n", w, h, i,
-					r.lo.x, r.lo.y, r.hi.x, r.hi.y, focus.lo.x, focus.lo.y, focus.hi.x, focus.hi.y );
-			CHECK( clear );
-		}
-	}
-}
-
-/** The message rows at the top middle (owner, 2026-12-05): above the focus area, on the screen, clear of
-	 every plate and key, at least three on a 2000x923 phone and one on every other shape. */
-TEST(touch_messages_stay_over_the_focus_area)
-{
-	const Int sizes[][ 2 ] = { { 1920, 1080 }, { 2520, 1080 }, { 1600, 720 }, { 2048, 1536 }, { 2400, 1080 }, { 2000, 923 }, { 2560, 1600 } };
-	for (Int s = 0; s < (Int)(sizeof( sizes ) / sizeof( sizes[ 0 ] )); ++s)
-	{
-		const Int w = sizes[ s ][ 0 ], h = sizes[ s ][ 1 ];
-		const IRegion2D focus = TouchControls_focusArea( w, h );
-		IRegion2D rects[ 32 ];
-		const Int keys = TouchControls_permanentRects( w, h, rects, 32 );
-		IRegion2D rows[ 6 ];
-		const Int count = TouchControls_messageRows( w, h, rows, 6 );
-		printf( "  %dx%d: %d message rows\n", w, h, count );
-		CHECK( count >= 3 );
-		for (Int i = 0; i < count; ++i)
-		{
-			const IRegion2D &r = rows[ i ];
-			printf( "    row %d (%d,%d)-(%d,%d)\n", i, r.lo.x, r.lo.y, r.hi.x, r.hi.y );
-			// centred on the screen; three rows may reach into the focus area's top, they fade, any more stay over it
-			CHECK( r.lo.x >= 0 && r.lo.y >= 0 && r.hi.x <= w );
-			CHECK( abs( r.lo.x + r.hi.x - w ) <= 1 );
-			CHECK( i < 3 || r.hi.y <= focus.lo.y );
-			CHECK( i == 0 || r.lo.y >= rows[ i - 1 ].hi.y );
-			// a player's rows: a watcher's OYUNCULAR (14, 15), the mode's chip (20), Direct Strike's strip (24) and
-			// a fan's title (25) stand in other matches or only while a fan is open
-			for (Int k = 0; k < keys; ++k)
-			{
-				if (k == 14 || k == 15 || k == 20 || k == 24 || k == 25)
-					continue;
-				const IRegion2D &key = rects[ k ];
-				const Bool clear = r.hi.x <= key.lo.x || r.lo.x >= key.hi.x || r.hi.y <= key.lo.y || r.lo.y >= key.hi.y;
-				if (!clear)
-					printf( "  %dx%d: message row %d (%d,%d)-(%d,%d) meets control %d (%d,%d)-(%d,%d)\n", w, h, i,
-						r.lo.x, r.lo.y, r.hi.x, r.hi.y, k, key.lo.x, key.lo.y, key.hi.x, key.hi.y );
-				CHECK( clear );
-			}
-		}
-	}
-}
-
-/** A touch chat line's speaker apart from his words, the admin tag joined to his name; a system line names nobody. */
-TEST(touch_chat_line_splits_speaker_from_words)
-{
-	UnicodeString name, words;
-	CHECK( TouchControls_splitChatLine( UnicodeString( u"[DESKTOP-A6QKV3R] gg wp" ), name, words ) );
-	CHECK( name == UnicodeString( u"DESKTOP-A6QKV3R" ) );
-	CHECK( words == UnicodeString( u"gg wp" ) );
-	CHECK( TouchControls_splitChatLine( UnicodeString( u"[ADMIN] [Olcay] hi" ), name, words ) );
-	CHECK( name == UnicodeString( u"ADMIN Olcay" ) );
-	CHECK( words == UnicodeString( u"hi" ) );
-	CHECK( !TouchControls_splitChatLine( UnicodeString( u"Need more money" ), name, words ) );
-	CHECK( name.isEmpty() );
-	CHECK( words == UnicodeString( u"Need more money" ) );
-	CHECK( !TouchControls_splitChatLine( UnicodeString( u"[broken line" ), name, words ) );
-	CHECK( words == UnicodeString( u"[broken line" ) );
-}
-
-/** A radial fan's names drop the keyboard hotkey's '&': "UAV Swa&rm" used to read UAV SWA&RM. */
-TEST(touch_fan_label_drops_hotkey_marker)
-{
-	CHECK( TouchControls_withoutHotkey( UnicodeString( u"UAV Swa&rm" ) ) == UnicodeString( u"UAV Swarm" ) );
-	CHECK( TouchControls_withoutHotkey( UnicodeString( u"&Build" ) ) == UnicodeString( u"Build" ) );
-	CHECK( TouchControls_withoutHotkey( UnicodeString( u"Rally Point" ) ) == UnicodeString( u"Rally Point" ) );
-	CHECK( TouchControls_withoutHotkey( UnicodeString::TheEmptyString ).isEmpty() );
-}
-
-/** The touch sheet every opened box fills the screen with (TouchBox::Sheet): the whole safe area, BACK
-	 48 dp tall at the bar's left, the body between the bar and the 64 dp key row, the main key at the
-	 row's right end and the next one a gap to its left; without keys the body runs to the foot.  A
-	 drawn body scrolls its rows without passing either end. */
-TEST(touch_sheet_fills_the_safe_area)
-{
-	const TouchBox::Sheet s = TouchBox::sheetOn( 2400, 1080, 84, 0, 84, 0, TRUE );
-	CHECK_EQ( s.whole.lo.x, 84 );
-	CHECK_EQ( s.whole.hi.x, 2316 );
-	CHECK_EQ( s.whole.lo.y, 0 );
-	CHECK_EQ( s.whole.hi.y, 1080 );
-	CHECK_EQ( s.back.lo.x, 140 );
-	CHECK_EQ( s.back.hi.x, 478 );
-	CHECK_EQ( s.back.hi.y - s.back.lo.y, TouchUI_dpOn( TOUCH_TARGET_DP, 2400, 1080 ) );
-	CHECK_EQ( s.barBottom, 150 );
-	CHECK_EQ( s.title.lo.x, 516 );
-	CHECK_EQ( s.title.hi.x, 2260 );
-	CHECK_EQ( s.body.lo.x, 140 );
-	CHECK_EQ( s.body.hi.x, 2260 );
-	CHECK_EQ( s.body.lo.y, 169 );
-	CHECK_EQ( s.body.hi.y, 854 );
-	CHECK_EQ( s.keys.lo.y, 892 );
-	CHECK_EQ( s.keys.hi.y, 1042 );
-	CHECK_EQ( s.keys.lo.x, 140 );
-	CHECK_EQ( s.keys.hi.x, 2260 );
-	const IRegion2D primary = TouchBox::sheetKey( s, 0 );
-	const IRegion2D next = TouchBox::sheetKey( s, 1 );
-	CHECK_EQ( primary.hi.x, 2260 );
-	CHECK_EQ( primary.hi.x - primary.lo.x, TouchUI_dpOn( TOUCH_PRIMARY_KEY_WIDTH_DP, 2400, 1080 ) );
-	CHECK_EQ( next.hi.x, primary.lo.x - s.gap );
-	CHECK( TouchBox::holds( s.back, 140, 19 ) );
-	CHECK( !TouchBox::holds( s.back, 478, 19 ) );
-
-	// 16:9 has the same bar and rows, the safe area's own width
-	const TouchBox::Sheet n = TouchBox::sheetOn( 1920, 1080, 84, 0, 84, 0, TRUE );
-	CHECK_EQ( n.whole.hi.x, 1836 );
-	CHECK_EQ( n.body.hi.x, 1780 );
-	CHECK_EQ( TouchBox::sheetKey( n, 0 ).hi.x, 1780 );
-
-	// no keys: the body runs to the foot and the row has no height
-	const TouchBox::Sheet bare = TouchBox::sheetOn( 2400, 1080, 84, 0, 84, 0, FALSE );
-	CHECK_EQ( bare.body.hi.y, 1061 );
-	CHECK_EQ( bare.keys.hi.y - bare.keys.lo.y, 0 );
-
-	CHECK_EQ( TouchBox::scrolled( 0, 1, 10, 4 ), 1 );
-	CHECK_EQ( TouchBox::scrolled( 6, 1, 10, 4 ), 6 );
-	CHECK_EQ( TouchBox::scrolled( 0, -1, 10, 4 ), 0 );
-	CHECK_EQ( TouchBox::scrolled( 0, 1, 3, 4 ), 0 );
-}
-
-/** BACK, the key row and the main key stand on the body's own left and right edges, so a sheet's rows,
-	 its rule and its keys line up on one edge at 20:9 and 16:9 alike. */
-TEST(touch_sheet_key_row_shares_body_edges)
-{
-	const Int widths[] = { 2400, 1920 };
-	for( Int i = 0; i < 2; ++i )
-	{
-		const TouchBox::Sheet s = TouchBox::sheetOn( widths[ i ], 1080, 84, 0, 84, 0, TRUE );
-		CHECK_EQ( s.keys.lo.x, s.body.lo.x );
-		CHECK_EQ( s.keys.hi.x, s.body.hi.x );
-		CHECK_EQ( s.back.lo.x, s.body.lo.x );
-		CHECK_EQ( TouchBox::sheetKey( s, 0 ).hi.x, s.body.hi.x );
-	}
-}
-
-/** The touch room's seat sheet (GUIUtil.cpp, openSeatSheet): the boxes a seat's sheet holds in each
-	 mode, as its row on the desktop holds them, and their places two a line in a 2400x1080 sheet's body. */
-TEST(touch_seat_sheet_holds_the_rows_boxes)
-{
-	Int f[ LOBBY_SHEET_FIELDS ];
-	// an open or closed seat: who sits there, nothing else
-	CHECK_EQ( LobbySeatSheetFields( FALSE, TRUE, LOBBY_SEATS_CLASSIC, f ), 1 );
-	CHECK_EQ( f[ 0 ], (Int)LOBBY_SHEET_PLAYER );
-	// a classic computer: all six, its personality after its level
-	CHECK_EQ( LobbySeatSheetFields( TRUE, TRUE, LOBBY_SEATS_CLASSIC, f ), 6 );
-	CHECK_EQ( f[ 1 ], (Int)LOBBY_SHEET_PERSONA );
-	CHECK_EQ( f[ 5 ], (Int)LOBBY_SHEET_HANDICAP );
-	// a player: no personality
-	CHECK_EQ( LobbySeatSheetFields( TRUE, FALSE, LOBBY_SEATS_CLASSIC, f ), 5 );
-	CHECK_EQ( f[ 1 ], (Int)LOBBY_SHEET_ARMY );
-	// Apocalypse has no team, Direct Strike no handicap, Art of Defense neither
-	CHECK_EQ( LobbySeatSheetFields( TRUE, FALSE, LOBBY_SEATS_APOCALYPSE, f ), 4 );
-	CHECK_EQ( f[ 3 ], (Int)LOBBY_SHEET_HANDICAP );
-	CHECK_EQ( LobbySeatSheetFields( TRUE, FALSE, LOBBY_SEATS_DIRECT_STRIKE, f ), 4 );
-	CHECK_EQ( f[ 3 ], (Int)LOBBY_SHEET_TEAM );
-	CHECK_EQ( LobbySeatSheetFields( TRUE, FALSE, LOBBY_SEATS_AOD, f ), 3 );
-	CHECK_EQ( f[ 2 ], (Int)LOBBY_SHEET_COLOUR );
-
-	// two a line in the body of a key-less sheet, a 28 dp band over a 48 dp box, 8 dp apart
-	const TouchBox::Sheet s = TouchBox::sheetOn( 2400, 1080, 84, 0, 84, 0, FALSE );
-	const Int band = TouchUI_dpOn( 28.0f, 2400, 1080 ), box = TouchUI_dpOn( TOUCH_TARGET_DP, 2400, 1080 );
-	IRegion2D label, field;
-	LobbySeatSheetSpot( s.body, 0, s.gap, band, box, &label, &field );
-	CHECK_EQ( label.lo.x, s.body.lo.x );
-	CHECK_EQ( label.lo.y, s.body.lo.y );
-	CHECK_EQ( field.lo.y, label.hi.y );
-	CHECK_EQ( field.hi.y - field.lo.y, box );
-	IRegion2D right, rightField;
-	LobbySeatSheetSpot( s.body, 1, s.gap, band, box, &right, &rightField );
-	CHECK_EQ( right.lo.x, label.hi.x + s.gap );
-	CHECK( right.hi.x <= s.body.hi.x );
-	CHECK_EQ( right.lo.y, label.lo.y );
-	// the sixth box's foot stays inside the body: six fit without a scroll
-	LobbySeatSheetSpot( s.body, 5, s.gap, band, box, &label, &field );
-	CHECK_EQ( label.lo.x, right.lo.x );
-	CHECK_EQ( label.lo.y, s.body.lo.y + 2 * ( band + box + s.gap ) );
-	CHECK( field.hi.y <= s.body.hi.y );
-}
-
-/** The seat sheet as drawn (LobbySeatSheetPlace): an odd count's first field runs the body's whole
-	 width, the rest two a line, and the lines spread down the body with the same space over the first,
-	 between two and under the last; a body too short for that falls back to gap from its top. */
-TEST(touch_seat_sheet_place_spans_odd_first_and_spreads)
-{
-	IRegion2D body;
-	body.lo.x = 0; body.lo.y = 200; body.hi.x = 2000; body.hi.y = 1000;
-	const Int gap = 24, band = 65, box = 112;
-	IRegion2D label, field;
-
-	// one field: full width, centred in the body
-	LobbySeatSheetPlace( body, 0, 1, gap, band, box, &label, &field );
-	CHECK_EQ( field.lo.x, 0 );
-	CHECK_EQ( field.hi.x, 2000 );
-	CHECK_EQ( label.lo.x, 0 );
-	CHECK_EQ( label.hi.x, 2000 );
-	CHECK_NEAR( label.lo.y - body.lo.y, body.hi.y - field.hi.y, 1 );
-
-	// five: the first alone, then two a line, evenly spread
-	IRegion2D l[ 5 ], f[ 5 ];
-	for( Int i = 0; i < 5; ++i )
-		LobbySeatSheetPlace( body, i, 5, gap, band, box, &l[ i ], &f[ i ] );
-	CHECK_EQ( f[ 0 ].lo.x, 0 );
-	CHECK_EQ( f[ 0 ].hi.x, 2000 );
-	CHECK_EQ( f[ 1 ].lo.x, 0 );
-	CHECK( f[ 1 ].hi.x <= 1000 );
-	CHECK( f[ 2 ].lo.x >= 1000 );
-	CHECK( f[ 2 ].hi.x <= 2000 );
-	CHECK_EQ( l[ 1 ].lo.y, l[ 2 ].lo.y );
-	CHECK( l[ 1 ].lo.y > f[ 0 ].hi.y );
-	CHECK_EQ( l[ 3 ].lo.y, l[ 4 ].lo.y );
-	CHECK( l[ 3 ].lo.y > f[ 1 ].hi.y );
-	CHECK_EQ( f[ 3 ].lo.x, f[ 1 ].lo.x );
-	CHECK_EQ( f[ 4 ].lo.x, f[ 2 ].lo.x );
-	const Int above = l[ 0 ].lo.y - body.lo.y;
-	const Int between1 = l[ 1 ].lo.y - f[ 0 ].hi.y;
-	const Int between2 = l[ 3 ].lo.y - f[ 1 ].hi.y;
-	const Int under = body.hi.y - f[ 4 ].hi.y;
-	CHECK_NEAR( above, between1, 1 );
-	CHECK_NEAR( between1, between2, 1 );
-	CHECK_NEAR( between2, under, 1 );
-	CHECK( f[ 4 ].hi.y <= body.hi.y );
-
-	// six: no field runs the whole width
-	IRegion2D left, leftField, right, rightField;
-	LobbySeatSheetPlace( body, 0, 6, gap, band, box, &left, &leftField );
-	LobbySeatSheetPlace( body, 1, 6, gap, band, box, &right, &rightField );
-	CHECK_EQ( leftField.lo.x, 0 );
-	CHECK( leftField.hi.x < 2000 );
-	CHECK( rightField.lo.x > leftField.hi.x );
-	CHECK_EQ( right.lo.y, left.lo.y );
-	// a tall body grows the boxes, never past half again, before it spreads the lines
-	CHECK( leftField.hi.y - leftField.lo.y > box );
-	CHECK( leftField.hi.y - leftField.lo.y <= box + box / 2 );
-
-	// a body too short to spread: lines step band + box + gap from its top, no centring
-	IRegion2D shallow = body;
-	shallow.hi.y = body.lo.y + 300;
-	for( Int i = 0; i < 6; ++i )
-	{
-		LobbySeatSheetPlace( shallow, i, 6, gap, band, box, &label, &field );
-		CHECK_EQ( label.lo.y, shallow.lo.y + ( i / 2 ) * ( band + box + gap ) );
-	}
+	CHECK( ControlBar_withoutHotkey( UnicodeString( u"UAV Swa&rm" ) ) == UnicodeString( u"UAV Swarm" ) );
+	CHECK( ControlBar_withoutHotkey( UnicodeString( u"&Build" ) ) == UnicodeString( u"Build" ) );
+	CHECK( ControlBar_withoutHotkey( UnicodeString( u"Rally Point" ) ) == UnicodeString( u"Rally Point" ) );
+	CHECK( ControlBar_withoutHotkey( UnicodeString::TheEmptyString ).isEmpty() );
 }
 
 /// a test font for the army tile's wrap: every letter 10 px, a space 5
@@ -12603,7 +13106,7 @@ static Int armyTileMeasure( const UnicodeString &text, void * )
 }
 
 /** UIStyle::wrapLines appends to the caller's vector and never clears it: wrapping a name twice into
-	 one vector stacks both, which is what garbled the touch army tile ("D. G. GLA D. G."). A caller
+	 one vector stacks both, which is what once garbled an army tile ("D. G. GLA D. G."). A caller
 	 clears first. */
 TEST(ui_wrapLines_appends_to_caller_vector)
 {
@@ -12620,8 +13123,8 @@ TEST(ui_wrapLines_appends_to_caller_vector)
 
 /** The interface's layout and width: Classic and the whole screen with no line, so a key-less file
 	 is the Classic game, and both rebuild the shell on Accept since the bar reads them as it is laid out.
-	 The layout brings its keys: the sidebar Red Alert's, Classic the Classic ones, and a HotkeyScheme
-	 line of its own is a key nothing reads any more. */
+	 The layout brings its keys: Key Grid its own with Grid Keys ticked, every other the Classic ones,
+	 and a HotkeyScheme line of its own is a key nothing reads any more. */
 TEST(hud_layout_and_width_round_trip_through_options_ini)
 {
 	CHECK( findOptionDef( "HotkeyScheme" ) == NULL );
@@ -12647,13 +13150,27 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
 
 	UserPreferences pref;
-	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "1" );
+	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "3" );
 	pref[ AsciiString( "HudWidth" ) ] = AsciiString( "2" );
-	pref[ AsciiString( "HotkeyScheme" ) ] = AsciiString( "0" );
+	pref[ AsciiString( "HotkeyScheme" ) ] = AsciiString( "1" );
 	loadOptionsFromPreferences( pref );
-	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_SIDEBAR );
+	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_GRID );
 	CHECK_EQ( TheGlobalData->m_hudWidth, (Int)HUD_WIDTH_16_9 );
-	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_RED_ALERT );
+	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
+
+	// 1 was the Red Alert style sidebar, gone on 2026-12-12: a file that still says so opens on Reforged
+	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "1" );
+	loadOptionsFromPreferences( pref );
+	CHECK_EQ( TheGlobalData->m_hudLayout, (Int)HUD_LAYOUT_CLASSIC );
+	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
+	CHECK_EQ( clampOptionValue( *layout, HUD_LAYOUT_REMOVED_SIDEBAR ), (Int)HUD_LAYOUT_CLASSIC );
+	// and the combo lists Reforged, Classic and Key Grid, never the gap
+	CHECK_EQ( optionValueForEntry( *layout, 0 ), (Int)HUD_LAYOUT_CLASSIC );
+	CHECK_EQ( optionValueForEntry( *layout, 1 ), (Int)HUD_LAYOUT_RETAIL );
+	CHECK_EQ( optionValueForEntry( *layout, 2 ), (Int)HUD_LAYOUT_GRID );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_RETAIL ), 1 );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_GRID ), 2 );
+	CHECK_EQ( optionEntryForValue( *layout, HUD_LAYOUT_REMOVED_SIDEBAR ), 0 );
 
 	pref[ AsciiString( "HudLayout" ) ] = AsciiString( "7" );
 	pref[ AsciiString( "HudWidth" ) ] = AsciiString( "9" );
@@ -12679,18 +13196,15 @@ TEST(hud_layout_and_width_round_trip_through_options_ini)
 	// the menu's Accept goes through the same setter
 	layout->set( HUD_LAYOUT_CLASSIC );
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
-	layout->set( HUD_LAYOUT_SIDEBAR );
-	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_RED_ALERT );
 	layout->set( HUD_LAYOUT_RETAIL );
 	CHECK_EQ( TheGlobalData->m_hotkeyScheme, (Int)HOTKEY_SCHEME_CLASSIC );
 
-	// Classic stands on the Reforged bar's rectangles, and only Reforged has the command tabs
-	HudLayoutRects reforged, retail;
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_CLASSIC, HUD_WIDTH_FULL, &reforged );
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_RETAIL, HUD_WIDTH_FULL, &retail );
-	CHECK_EQ( retail.layout, (Int)HUD_LAYOUT_CLASSIC );
-	CHECK_EQ( retail.play.hi.x, reforged.play.hi.x );
-	CHECK_EQ( retail.play.hi.y, reforged.play.hi.y );
+	// every layout stands on one set of rectangles, the whole screen open; only Reforged has the
+	// command tabs
+	HudLayoutRects rects;
+	HudLayoutForScreen( 1920, 1080, HUD_WIDTH_FULL, &rects );
+	CHECK_EQ( rects.play.hi.x, 1920 );
+	CHECK_EQ( rects.play.hi.y, 1080 );
 	CHECK( hudLayoutHasCommandTabs( HUD_LAYOUT_CLASSIC ) );
 	CHECK( !hudLayoutHasCommandTabs( HUD_LAYOUT_RETAIL ) );
 	CHECK( !hudLayoutHasCommandTabs( HUD_LAYOUT_GRID ) );
@@ -12920,15 +13434,22 @@ TEST(an_armed_unit_sees_little_further_than_it_can_shoot)
 	CHECK_NEAR( Object_armedShroudClearingRange( 0.0f, 100.0f ), 0.0f, 0.0001f );
 }
 
-/** Three units of range for every unit of height over the target, never more than doubling the
-	 range, and nothing taken away for standing lower. */
-TEST(high_ground_reaches_further_and_low_ground_no_shorter)
+/** A shell lobbed at 45 degrees: from h above, a range R lands R/2 * (1 + sqrt(1 + 4h/R)) away.  The
+	 first units of height give about one unit of range each and later ones less, up to half the range;
+	 uphill the same curve takes range away, down to a quarter of it. */
+TEST(high_ground_reaches_further_and_low_ground_shorter)
 {
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 20.0f ), 60.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 400.0f ), 200.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, FLT_MAX ), 200.0f, 0.0001f );
 	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 0.0f ), 0.0f, 0.0001f );
-	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -40.0f ), 0.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 1.0f ), 0.995f, 0.001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 50.0f ), 41.42f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 150.0f ), 100.0f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, 400.0f ), 100.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, FLT_MAX ), 100.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -1.0f ), -1.005f, 0.001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -20.0f ), -22.54f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -37.5f ), -50.0f, 0.01f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 200.0f, -FLT_MAX ), -50.0f, 0.0001f );
+	CHECK_NEAR( Weapon_highGroundRangeBonus( 0.0f, 50.0f ), 0.0f, 0.0001f );
 }
 
 /** A hill hides the ground behind it. Standing in the middle of flat ground with a wall of high cells
@@ -13213,6 +13734,8 @@ struct RMGParse
 	std::vector<RMGBlendEntry> m_blends;		///< the table itself, entry 0 excepted
 	std::vector<Coord3D> m_waterPoints;			///< first point of each water area
 	std::vector< std::vector<Coord3D> > m_waterPolygons;	///< and every point of it
+	std::vector<Bool> m_waterRivers;			///< whether each is a WorldBuilder river
+	std::vector<Int> m_waterRiverStarts;		///< and its river start
 	std::vector<Coord3D> m_objectPositions;
 	std::vector<Real> m_objectAngles;
 	std::vector<Int> m_objectFlags;				///< the road flags, for the objects that carry them
@@ -13391,8 +13914,8 @@ static Bool RMGParseWaterAreas( DataChunkInput &file, DataChunkInfo *info, void 
 		const Bool water = file.readByte() == 1;
 		CHECK( water || name.startsWith( "InnerPerimeter" ) || name.startsWith( "OuterPerimeter" ) || name.startsWith( "LaneWar_" )
 			|| name.startsWith( "AOD_" ) );
-		file.readByte();								// not a river
-		file.readInt();									// river start
+		const Bool river = file.readByte() != 0;
+		const Int riverStart = file.readInt();
 
 		Int numPoints = file.readInt();
 		CHECK( numPoints >= 3 );
@@ -13414,6 +13937,8 @@ static Bool RMGParseWaterAreas( DataChunkInput &file, DataChunkInfo *info, void 
 		{
 			theRMGParse.m_numWaterAreas++;
 			theRMGParse.m_waterPolygons.push_back( polygon );
+			theRMGParse.m_waterRivers.push_back( river );
+			theRMGParse.m_waterRiverStarts.push_back( riverStart );
 		}
 		else if( name.startsWith( "LaneWar_" ) || name.startsWith( "AOD_" ) )
 		{
@@ -14841,26 +15366,29 @@ TEST(a_generated_map_reads_back_through_the_engines_own_chunk_reader)
 	// ParseBlendTileData throws ERROR_CORRUPT_FILE_FORMAT unless these two agree.
 	CHECK_EQ( theRMGParse.m_blendDataSize, theRMGParse.m_dataSize );
 
-	// Each class as big as its image, as the shipped maps declare it: SandLargeType1 and the cliff face
-	// CliffLargeType3 six tiles by six, GrassMediumType10 four by four, the grass two by two, one after another.
-	CHECK_EQ( theRMGParse.m_numTextureClasses, 4 );
+	// Each class as big as its image, as the shipped maps declare it, square, one after another: the seed is
+	// alpine, its snow-dusted grass and grey crag six tiles by six, the rest four by four.
+	static const char *const alpineGrounds[] = { "GrassMediumType14", "GrassMediumType2", "GrassLargeType1Snow",
+		"SandMediumType9Snow", "DirtMediumType11", "GrassMediumType10", "CliffLargeType8" };
+	CHECK_EQ( theRMGParse.m_numTextureClasses, (Int)ARRAY_SIZE( alpineGrounds ) );
 	CHECK_EQ( theRMGParse.m_firstTile, 0 );
-	CHECK_EQ( theRMGParse.m_classTiles[1], 36 );
-	CHECK_EQ( theRMGParse.m_classWidths[1], 6 );
-	CHECK_EQ( theRMGParse.m_classTiles[2], 16 );
-	CHECK_EQ( theRMGParse.m_classWidths[2], 4 );
+	CHECK_STR( theRMGParse.m_textureName.str(), alpineGrounds[0] );
+	Int bitmapTiles = 0;
+	for( Int k = 0; k < theRMGParse.m_numTextureClasses && k < (Int)ARRAY_SIZE( alpineGrounds ); k++ )
+	{
+		CHECK_STR( theRMGParse.m_textureNames[k].str(), alpineGrounds[k] );
+		CHECK_EQ( theRMGParse.m_classWidths[k], k == 2 || k == 6 ? 6 : 4 );
+		CHECK_EQ( theRMGParse.m_firstTiles[k], bitmapTiles );
+		CHECK_EQ( theRMGParse.m_classTiles[k], theRMGParse.m_classWidths[k] * theRMGParse.m_classWidths[k] );
+		bitmapTiles += theRMGParse.m_classTiles[k];
+	}
 	CHECK_EQ( theRMGParse.m_numTiles, 36 );			// the last class read, the cliff
 	CHECK_EQ( theRMGParse.m_tileWidth, 6 );
-	CHECK_EQ( theRMGParse.m_numBitmapTiles, 4 + 36 + 16 + 36 );
+	CHECK_EQ( theRMGParse.m_numBitmapTiles, bitmapTiles );
 	CHECK( theRMGParse.m_numBlendedTiles > 1 );			// entry 0 is the default; the rest are real
 	CHECK( theRMGParse.m_numCliffInfo >= 1 );			// entry 0 is the default
 	CHECK( theRMGParse.m_numCliffInfo <= 32384 );		// NUM_CLIFF_INFO, or the reader throws
 	CHECK_EQ( theRMGParse.m_blendBytesLeftOver, 0 );	// the cliff table ends where the chunk does
-	CHECK_STR( theRMGParse.m_textureName.str(), "GrassType1" );
-	CHECK_STR( theRMGParse.m_textureNames[1].str(), "SandLargeType1" );
-	CHECK_STR( theRMGParse.m_textureNames[2].str(), "GrassMediumType10" );
-	CHECK_STR( theRMGParse.m_textureNames[3].str(), "CliffLargeType3" );
-	CHECK_EQ( theRMGParse.m_firstTiles[3], 56 );
 
 	// Every cliff index names an entry, of its cell's class, inside that class's block.
 	const RMGCliffCensus census = RMGCliffCount();
@@ -14897,10 +15425,10 @@ TEST(a_generated_map_reads_back_through_the_engines_own_chunk_reader)
 	CHECK_EQ( numDerricks, 4 * 2 );
 	CHECK( numProps > 20 );
 
-	// Lakes flood the hollows the noise left, so how many fit is the map's business, but a map
-	// this size has to have found somewhere for at least one.
-	CHECK( theRMGParse.m_numWaterAreas >= 1 );
-	CHECK( theRMGParse.m_numWaterAreas <= 4 );
+	// Every plain map has a river cut into stretches at its fords and a wetland's pools beside it,
+	// and lakes flood what hollows the noise left, so how many is the map's business within a bound.
+	CHECK( theRMGParse.m_numWaterAreas >= 2 );
+	CHECK( theRMGParse.m_numWaterAreas <= 12 );
 	CHECK_EQ( (Int)theRMGParse.m_waterPoints.size(), theRMGParse.m_numWaterAreas );
 	CHECK( theRMGParse.m_waterPoints[0].z > 0.0f );
 
@@ -14932,9 +15460,10 @@ TEST(a_style_maps_cliff_faces_carry_a_cliff_mapping_of_their_own_rock)
 	RandomMapGenerator::generate( settings, bytes );
 	parseGeneratedMap( bytes );
 
-	CHECK_STR( theRMGParse.m_textureNames[3].str(), "CliffLargeType10" );
-	CHECK_EQ( theRMGParse.m_classTiles[3], 16 );
-	CHECK_EQ( theRMGParse.m_classWidths[3], 4 );
+	const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+	CHECK_STR( theRMGParse.m_textureNames[rockClass].str(), "CliffLargeType10" );
+	CHECK_EQ( theRMGParse.m_classTiles[rockClass], 16 );
+	CHECK_EQ( theRMGParse.m_classWidths[rockClass], 4 );
 	CHECK_EQ( theRMGParse.m_blendBytesLeftOver, 0 );
 
 	// No mapped edge is drawn more stretched than the plane drew it, past 1.6 times: an edge a cell's
@@ -14947,7 +15476,7 @@ TEST(a_style_maps_cliff_faces_carry_a_cliff_mapping_of_their_own_rock)
 		{
 			const Int i = y * W + x;
 			const Int h[4] = { theRMGParse.m_heights[i], theRMGParse.m_heights[i + 1], theRMGParse.m_heights[i + W + 1], theRMGParse.m_heights[i + W] };
-			if( RMGClassOfTile( theRMGParse.m_tiles[i] ) != 3 )
+			if( RMGClassOfTile( theRMGParse.m_tiles[i] ) != rockClass )
 				continue;
 			const Int index = theRMGParse.m_cliffIndexes[i];
 			const Bool mapped = index > 0 && index < (Int)theRMGParse.m_cliffInfos.size();
@@ -15841,7 +16370,8 @@ TEST(eight_players_sit_on_a_ring_not_in_the_corners)
 }
 
 /// Whether a point falls inside one of the map's water polygons, by the usual crossing count.
-static Bool insideAWaterArea( Real x, Real y )
+/// the water area a point lies in, or -1
+static Int waterAreaAt( Real x, Real y )
 {
 	for( Int area = 0; area < (Int)theRMGParse.m_waterPolygons.size(); area++ )
 	{
@@ -15861,10 +16391,151 @@ static Bool insideAWaterArea( Real x, Real y )
 		}
 
 		if( inside )
-			return TRUE;
+			return area;
 	}
 
-	return FALSE;
+	return -1;
+}
+
+static Bool insideAWaterArea( Real x, Real y )
+{
+	return waterAreaAt( x, y ) >= 0;
+}
+
+/// Under water as the engine floods it: inside an area and on ground below its surface. A sea's area
+/// is the whole map, and the ground alone says where it stands.
+static Bool floodedAt( Real x, Real y )
+{
+	const Int area = waterAreaAt( x, y );
+	if( area < 0 )
+		return FALSE;
+	const Int cellX = (Int)floorf( x / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+	const Int cellY = (Int)floorf( y / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+	if( cellX < 0 || cellY < 0 || cellX >= theRMGParse.m_width || cellY >= theRMGParse.m_height )
+		return TRUE;
+	const Real ground = (Real)theRMGParse.m_heights[cellY * theRMGParse.m_width + cellX] * MAP_HEIGHT_SCALE;
+	return ground < theRMGParse.m_waterPolygons[area][0].z;
+}
+
+/** The parsed map's roads as one graph, its points joined where road ends share them exactly, which is
+	where the renderer joins them, and across the bridges they lead to. */
+struct RMGRoadGraph
+{
+	typedef std::pair<Real, Real> Point;
+	std::map<Point, Int> m_ends;							///< road ends at each point
+	std::map< Point, std::vector<Point> > m_beside;			///< and the points a road or a bridge leads to from it
+	std::map<Point, Bool> m_square;							///< those on a start's square or a street
+	Int m_pairs, m_tees, m_openEnds, m_wet, m_reached, m_starts, m_roadlessStarts;
+};
+
+static RMGRoadGraph roadGraph( void )
+{
+	const Real SQUARE_REACH = 16.0f * MAP_XY_FACTOR;
+	const Real playable = (Real)( theRMGParse.m_width - 2 * theRMGParse.m_border ) * MAP_XY_FACTOR;
+	typedef RMGRoadGraph::Point Point;
+	RMGRoadGraph graph;
+	graph.m_pairs = graph.m_tees = graph.m_openEnds = graph.m_wet = graph.m_reached = graph.m_starts = graph.m_roadlessStarts = 0;
+	for( Int i = 0; i + 1 < theRMGParse.m_numObjects; i++ )
+	{
+		const Bool road = ( theRMGParse.m_objectFlags[i] & FLAG_ROAD_POINT1 ) != 0;
+		if( !road && !( theRMGParse.m_objectFlags[i] & FLAG_BRIDGE_POINT1 ) )
+			continue;
+		const Coord3D& from = theRMGParse.m_objectPositions[i];
+		const Coord3D& to = theRMGParse.m_objectPositions[i + 1];
+		const Point a( from.x, from.y ), z( to.x, to.y );
+		graph.m_beside[a].push_back( z );
+		graph.m_beside[z].push_back( a );
+		if( !road )
+			continue;
+		graph.m_pairs++;
+		graph.m_ends[a]++;
+		graph.m_ends[z]++;
+		if( theRMGParse.m_objectFlags[i] & FLAG_ROAD_CORNER_TIGHT )
+			graph.m_square[a] = graph.m_square[z] = TRUE;
+		const Int steps = (Int)( hypotf( to.x - from.x, to.y - from.y ) / MAP_XY_FACTOR ) + 1;
+		for( Int s = 0; s <= steps; s++ )
+			graph.m_wet += floodedAt( from.x + ( to.x - from.x ) * s / steps, from.y + ( to.y - from.y ) * s / steps );
+	}
+	if( graph.m_ends.empty() )
+		return graph;
+	for( std::map<Point, Int>::const_iterator it = graph.m_ends.begin(); it != graph.m_ends.end(); ++it )
+	{
+		const Point& at = it->first;
+		graph.m_tees += it->second >= 3;
+		graph.m_openEnds += graph.m_beside[at].size() == 1 && at.first > 0.0f && at.second > 0.0f && at.first < playable && at.second < playable;
+	}
+	std::map<Point, Bool> seen;
+	std::vector<Point> open( 1, graph.m_ends.begin()->first );
+	while( !open.empty() )
+	{
+		const Point at = open.back();
+		open.pop_back();
+		if( seen[at] )
+			continue;
+		seen[at] = TRUE;
+		graph.m_reached += graph.m_ends.count( at ) != 0;
+		open.insert( open.end(), graph.m_beside[at].begin(), graph.m_beside[at].end() );
+	}
+	for( size_t w = 0; w < theRMGParse.m_waypointNames.size(); w++ )
+	{
+		if( !theRMGParse.m_waypointNames[w].startsWith( "Player_" ) || !theRMGParse.m_waypointNames[w].endsWith( "_Start" ) )
+			continue;
+		const Coord3D& start = theRMGParse.m_waypointPositions[w];
+		Bool onRoad = FALSE;
+		for( std::map<Point, Int>::const_iterator it = graph.m_ends.begin(); it != graph.m_ends.end(); ++it )
+			onRoad = onRoad || hypotf( it->first.first - start.x, it->first.second - start.y ) < SQUARE_REACH;
+		graph.m_starts++;
+		graph.m_roadlessStarts += !onRoad;
+	}
+	return graph;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A generated map's roads began and ended in open country: 308 loose ends and 171 separate pieces of
+	road over 36 maps, some of them running into a lake. They are one network now, a square of it at
+	every start, joined across the river's bridges, and it ends nowhere but off the map. The woods run
+	on past the playable edge with it, where they stopped along a ruled line. */
+//-------------------------------------------------------------------------------------------------
+TEST(a_generated_maps_roads_are_one_dry_network_that_ends_only_off_the_map)
+{
+	CHECK( bootOnce() );
+
+	const Int TREE_BUFFER = 4000;	// W3DTreeBuffer's MAX_TREES
+	static const Int thePlayers[] = { 2, 4, 6 };
+	Int treesInBorder = 0;
+	for( Int seed = 1; seed <= 9; seed++ )
+	{
+		RandomMapSettings settings;
+		settings.m_seed = seed;
+		settings.m_numPlayers = thePlayers[seed % 3];
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+		std::vector<char> bytes;
+		RandomMapGenerator::generate( settings, bytes );
+		parseGeneratedMap( bytes );
+
+		const RMGRoadGraph roads = roadGraph();
+		Int trees = 0;
+		for( Int o = 0; o < theRMGParse.m_numObjects; o++ )
+		{
+			if( !theRMGParse.m_objectNames[o].startsWith( "Tree" ) )
+				continue;
+			const Coord3D& at = theRMGParse.m_objectPositions[o];
+			const Real edge = settings.m_playableCells * MAP_XY_FACTOR;
+			trees++;
+			treesInBorder += at.x < 0.0f || at.y < 0.0f || at.x > edge || at.y > edge;
+		}
+		printf( "  seed %d, %dp: %d road pairs, %d ends on the map, %d wet, %d of %d points in one network, %d of %d starts without a road, %d trees\n",
+			seed, settings.m_numPlayers, roads.m_pairs, roads.m_openEnds, roads.m_wet, roads.m_reached, (Int)roads.m_ends.size(),
+			roads.m_roadlessStarts, roads.m_starts, trees );
+		CHECK( roads.m_pairs > 0 );
+		CHECK_EQ( roads.m_openEnds, 0 );
+		CHECK_EQ( roads.m_wet, 0 );
+		CHECK_EQ( roads.m_reached, (Int)roads.m_ends.size() );
+		CHECK_EQ( roads.m_starts, settings.m_numPlayers );
+		CHECK_EQ( roads.m_roadlessStarts, 0 );
+		CHECK( trees < TREE_BUFFER );
+	}
+	CHECK( treesInBorder > 0 );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -15904,8 +16575,7 @@ TEST(no_street_or_civilian_building_stands_in_a_lake)
 			if( !isStreet && !isBuilding )
 				continue;
 
-			CHECK( !insideAWaterArea( theRMGParse.m_objectPositions[i].x,
-																theRMGParse.m_objectPositions[i].y ) );
+			CHECK( !floodedAt( theRMGParse.m_objectPositions[i].x, theRMGParse.m_objectPositions[i].y ) );
 		}
 	}
 
@@ -16205,13 +16875,17 @@ TEST(a_wood_is_planted_thick_and_thin_not_as_a_solid_grid)
 //-------------------------------------------------------------------------------------------------
 /** A river stretch cut off between a ford and the river's end, or between two fords, was left as a
 	square pond capping the line: seed 77 had one at each end of its river and seed 120 one between
-	two fords. The stretch goes dry with its ford now, so every water area on those maps is river. */
+	two fords. The stretch goes dry with its ford now, so every water area on those maps is river, but
+	for the wetland's pools, each under 200 cells. Since version 32 seed 77 rolls a layout with lakes
+	and no river, so a river map with no lake of 200 to 800 cells stands in for it, seed 8's until version
+	33 rolled that seed a peninsula and seed 17's since;
+	the river maps of seeds 12, 13, 20 and 29 have lakes of that size, which would read here as ponds. */
 //-------------------------------------------------------------------------------------------------
 TEST(a_ford_takes_the_short_stretch_beside_it_rather_than_leave_a_pond)
 {
 	CHECK( bootOnce() );
 
-	static const Int theSeeds[] = { 77, 120 };
+	static const Int theSeeds[] = { 17, 120 };
 	for( Int s = 0; s < 2; s++ )
 	{
 		RandomMapSettings settings;
@@ -16241,8 +16915,89 @@ TEST(a_ford_takes_the_short_stretch_beside_it_rather_than_leave_a_pond)
 			Real cells = fabsf( twice ) * 0.5f / ( MAP_XY_FACTOR * MAP_XY_FACTOR );
 			if( cells < 800.0f )
 				printf( "  seed %d: a water area of %.0f cells\n", settings.m_seed, cells );
-			CHECK( cells >= 800.0f );
+			// a wetland's pool is round and under RMG_WET_POOL_FILL's reach, far smaller than the old stubs
+			CHECK( cells >= 800.0f || cells < 200.0f );
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The river went out as a water area traced round its cells, and the engine carries only a
+	WorldBuilder river on past the heightmap's edge (WaterRenderObjClass::addSkirtRivers), so the water
+	stopped dead at the edge of every generated map. Every stretch is a river now, laid as the River
+	tool lays one: start 0, rows of two points, no edge crossing another, and the two stretches at the
+	line's ends finish out in the border band, where the skirt picks them up. */
+//-------------------------------------------------------------------------------------------------
+TEST(a_generated_river_is_a_worldbuilder_river_that_runs_off_the_map)
+{
+	CHECK( bootOnce() );
+
+	/* seed 7 was the 2-player map whose river stopped at the edge and 77 had fords across its river;
+		since version 32 both roll layouts without a river, so seeds 13 and 17, river maps, stand in
+		(17 for 8, a peninsula since version 33) */
+	static const Int theMaps[][2] = { { 13, 2 }, { 17, 4 }, { 120, 4 } };
+	for( Int m = 0; m < 3; m++ )
+	{
+		RandomMapSettings settings;
+		settings.m_seed = theMaps[m][0];
+		settings.m_numPlayers = theMaps[m][1];
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+
+		std::vector<char> bytes;
+		RandomMapGenerator::generate( settings, bytes );
+		parseGeneratedMap( bytes );
+
+		const Real edge = (Real)settings.m_playableCells * MAP_XY_FACTOR;
+		Int rivers = 0, endsInTheBorder = 0;
+		for( Int area = 0; area < (Int)theRMGParse.m_waterPolygons.size(); area++ )
+		{
+			if( !theRMGParse.m_waterRivers[area] )
+				continue;
+			rivers++;
+			const std::vector<Coord3D>& polygon = theRMGParse.m_waterPolygons[area];
+			const Int n = (Int)polygon.size();
+			CHECK_EQ( theRMGParse.m_waterRiverStarts[area], 0 );
+			CHECK( n >= 4 && n % 2 == 0 );
+
+			// a polygon that crosses itself floods the wrong cells and draws its rows twisted
+			auto turn = []( const Coord3D& a, const Coord3D& b, const Coord3D& c ) -> Real
+			{
+				return ( b.x - a.x ) * ( c.y - a.y ) - ( b.y - a.y ) * ( c.x - a.x );
+			};
+			Int crossings = 0;
+			for( Int i = 0; i < n; i++ )
+			{
+				for( Int j = i + 2; j < n; j++ )
+				{
+					if( i == 0 && j == n - 1 )
+						continue;
+					const Coord3D& a = polygon[i];
+					const Coord3D& b = polygon[( i + 1 ) % n];
+					const Coord3D& c = polygon[j];
+					const Coord3D& d = polygon[( j + 1 ) % n];
+					if( turn( a, b, c ) * turn( a, b, d ) < 0.0f && turn( c, d, a ) * turn( c, d, b ) < 0.0f )
+						crossings++;
+				}
+			}
+			if( crossings != 0 )
+				printf( "  seed %d: river area %d crosses itself %d times\n", settings.m_seed, area, crossings );
+			CHECK_EQ( crossings, 0 );
+
+			// the first row is points 0 and 1, the last points n/2 and n/2 + 1
+			const Int lastOuter = n / 2, lastInner = n / 2 + 1;
+			const Real ends[2][2] = {
+				{ 0.5f * ( polygon[0].x + polygon[1].x ), 0.5f * ( polygon[0].y + polygon[1].y ) },
+				{ 0.5f * ( polygon[lastOuter].x + polygon[lastInner % n].x ), 0.5f * ( polygon[lastOuter].y + polygon[lastInner % n].y ) } };
+			for( Int e = 0; e < 2; e++ )
+			{
+				if( ends[e][0] < 0.0f || ends[e][1] < 0.0f || ends[e][0] > edge || ends[e][1] > edge )
+					endsInTheBorder++;
+			}
+		}
+		if( endsInTheBorder != 2 )
+			printf( "  seed %d: %d rivers, %d ends in the border\n", settings.m_seed, rivers, endsInTheBorder );
+		CHECK( rivers >= 1 );
+		CHECK_EQ( endsInTheBorder, 2 );
 	}
 }
 
@@ -16358,14 +17113,16 @@ TEST(a_town_is_rolled_rather_than_stamped)
 	one point are a tee, four a crossroads, two at an angle a curve. Two streets that cross half way
 	along are drawn as two strips of tarmac laid over each other. So a town's streets are split at
 	every crossing, nothing touches another street anywhere but at a shared end, and the water no
-	longer leaves a few cells of street lying on their own: a street that reaches the bank keeps the
-	run from its crossing, and only if that run is long enough to read as a street. */
+	longer leaves a few cells of street lying on their own. A road is laid in short links, each a small
+	bend, so a link may be short; a dead end may not, nor any link shorter than the road is wide. */
 //-------------------------------------------------------------------------------------------------
 TEST(town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions)
 {
 	CHECK( bootOnce() );
 
-	const Real shortestStreet = 12.0f * MAP_XY_FACTOR;	// RMG_ROAD_MIN_RUN
+	const Real SHORTEST_DEAD_END = 12.0f * MAP_XY_FACTOR;
+	const Real ROAD_WIDTH = 3.5f * MAP_XY_FACTOR;
+	Real shortestLink = 1.0e9f;
 	Int tees = 0, crossroads = 0, bends = 0, crossings = 0, stubs = 0, loose = 0, segmentsSeen = 0;
 
 	static const Int thePlayers[] = { 2, 4, 8 };
@@ -16392,6 +17149,12 @@ TEST(town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions)
 				to.push_back( theRMGParse.m_objectPositions[i + 1] );
 			}
 			segmentsSeen += (Int)from.size();
+			// a road that leaves the map ends past its edge
+			auto edgeOf = [&]( const Coord3D& at ) -> Bool
+			{
+				const Real playable = settings.m_playableCells * MAP_XY_FACTOR;
+				return at.x < 0.0f || at.y < 0.0f || at.x > playable || at.y > playable;
+			};
 
 			std::map< std::pair<Real, Real>, std::vector<Int> > ends;	// end point to the segments there
 			for( Int s = 0; s < (Int)from.size(); s++ )
@@ -16399,17 +17162,17 @@ TEST(town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions)
 				ends[std::make_pair( from[s].x, from[s].y )].push_back( s );
 				ends[std::make_pair( to[s].x, to[s].y )].push_back( s );
 
-				Real dx = to[s].x - from[s].x, dy = to[s].y - from[s].y;
-				if( sqrtf( dx * dx + dy * dy ) < shortestStreet - 1.0f )
-					stubs++;
+				shortestLink = std::min( shortestLink, (Real)hypotf( to[s].x - from[s].x, to[s].y - from[s].y ) );
 			}
 
 			// a piece of street that shares neither end with another lies on its own
 			for( Int s = 0; s < (Int)from.size(); s++ )
 			{
-				if( ends[std::make_pair( from[s].x, from[s].y )].size() == 1 &&
-						ends[std::make_pair( to[s].x, to[s].y )].size() == 1 )
-					loose++;
+				const Bool fromOpen = ends[std::make_pair( from[s].x, from[s].y )].size() == 1;
+				const Bool toOpen = ends[std::make_pair( to[s].x, to[s].y )].size() == 1;
+				const Real length = hypotf( to[s].x - from[s].x, to[s].y - from[s].y );
+				stubs += ( fromOpen || toOpen ) && !edgeOf( fromOpen ? from[s] : to[s] ) && length < SHORTEST_DEAD_END;
+				loose += fromOpen && toOpen;
 			}
 
 			for( std::map< std::pair<Real, Real>, std::vector<Int> >::const_iterator it = ends.begin(); it != ends.end(); ++it )
@@ -16463,8 +17226,9 @@ TEST(town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions)
 		}
 	}
 
-	printf( "  town streets: %d segments, %d tees, %d crossroads, %d bends, %d crossings, %d stubs, %d loose\n",
-		segmentsSeen, tees, crossroads, bends, crossings, stubs, loose );
+	printf( "  town streets: %d segments, %d tees, %d crossroads, %d bends, %d crossings, %d stubs, %d loose, shortest link %.0f\n",
+		segmentsSeen, tees, crossroads, bends, crossings, stubs, loose, shortestLink );
+	CHECK( shortestLink >= ROAD_WIDTH );
 	CHECK( segmentsSeen > 0 );
 	CHECK_EQ( crossings, 0 );
 	CHECK_EQ( stubs, 0 );
@@ -16475,7 +17239,7 @@ TEST(town_streets_meet_only_at_shared_ends_so_the_renderer_builds_junctions)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** A map has to hold the players it is generated for.  The five sizes are five different maps
+/** A map has to hold the players it is generated for.  The nine sizes are nine different maps
 	for the same game, and every one of them grows with the number of players rather than packing
 	eight bases into a duel map. */
 //-------------------------------------------------------------------------------------------------
@@ -16483,38 +17247,47 @@ TEST(map_size_is_chosen_and_then_grows_with_the_players)
 {
 	CHECK( bootOnce() );
 
-	Int size, players;
+	Int players;
 
-	// strictly bigger, unless the bigger one has hit the largest map there is
-	#define RMG_GROWS( a, b ) ( (a) < (b) || ( (a) == (b) && (b) == RandomMapGenerator::MAX_CELLS ) )
-	for( size = 0; size < RANDOM_MAP_SIZE_COUNT; size++ )
+	for( Int which = 0; which < RANDOM_MAP_SIZE_COUNT; which++ )
 	{
-		for( players = RandomMapGenerator::MIN_PLAYERS;
-				 players < RandomMapGenerator::MAX_PLAYERS; players++ )
+		const RandomMapSize size = (RandomMapSize)which;
+		for( players = RandomMapGenerator::MIN_PLAYERS; players <= RandomMapGenerator::MAX_PLAYERS; players++ )
 		{
-			CHECK( RMG_GROWS( RandomMapGenerator::cellsFor( (RandomMapSize)size, players ),
-						 RandomMapGenerator::cellsFor( (RandomMapSize)size, players + 1 ) ) );
+			const Int cells = RandomMapGenerator::cellsFor( size, players );
+			const Int cap = RandomMapGenerator::maxCellsFor( size, players );
+			CHECK( cells >= RandomMapGenerator::MIN_CELLS );
+			CHECK( cells <= cap );
+
+			// strictly bigger than for one player fewer, unless it stands on its cap; the four largest share
+			// what is left of the biggest map past eight, so there they only never shrink
+			if( players > RandomMapGenerator::MIN_PLAYERS )
+			{
+				const Int fewer = RandomMapGenerator::cellsFor( size, players - 1 );
+				const Bool sharesTheRest = size > RANDOM_MAP_SIZE_HUGE && players > RandomMapGenerator::DEFAULT_PLAYERS;
+				CHECK( fewer < cells || ( fewer == cells && ( cells == cap || sharesTheRest ) ) );
+			}
+
+			// and strictly bigger than the size below it, unless both stand on the one cap
+			if( which > 0 )
+			{
+				const Int below = RandomMapGenerator::cellsFor( (RandomMapSize)( which - 1 ), players );
+				CHECK( below < cells || ( below == cells && size <= RANDOM_MAP_SIZE_HUGE && cells == cap ) );
+			}
 		}
 	}
 
-	for( players = RandomMapGenerator::MIN_PLAYERS;
-			 players <= RandomMapGenerator::MAX_PLAYERS; players++ )
-	{
-		// "small" and "large" are both taken: rpcndr.h defines them as char and int.
-		Int smallCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_SMALL, players );
-		Int normalCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, players );
-		Int largeCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_LARGE, players );
-		Int tinyCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_TINY, players );
-		Int hugeCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_HUGE, players );
+	// the owner's four above Extra Large, for eight
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_HUGE, 8 ), 672 );
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_VAST, 8 ), 840 );
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_GIANT, 8 ), 1024 );
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_COLOSSAL, 8 ), 1280 );
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_TITANIC, 8 ), 1600 );
+	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_TITANIC, 32 ), 1600 );
 
-		CHECK( RMG_GROWS( tinyCells, smallCells ) );
-		CHECK( RMG_GROWS( smallCells, normalCells ) );
-		CHECK( RMG_GROWS( normalCells, largeCells ) );
-		CHECK( RMG_GROWS( largeCells, hugeCells ) );
-		CHECK( tinyCells >= RandomMapGenerator::MIN_CELLS );
-		CHECK( hugeCells <= RandomMapGenerator::MAX_CELLS );
-	}
-	#undef RMG_GROWS
+	CHECK_EQ( RandomMapGenerator::sizeNamed( "titanic" ), RANDOM_MAP_SIZE_TITANIC );
+	CHECK_EQ( RandomMapGenerator::sizeNamed( "XL" ), RANDOM_MAP_SIZE_HUGE );
+	CHECK_EQ( RandomMapGenerator::sizeNamed( "twilight" ), RANDOM_MAP_SIZE_COUNT );
 
 	// past eight every player keeps an eight-player map's ground: the area grows as players / 8
 	CHECK_EQ( RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, 8 ), 416 );
@@ -16645,7 +17418,7 @@ TEST(a_template_map_gives_each_player_the_ground_a_seat_has_on_the_template)
 		{
 			Int smaller = RandomMapGenerator::cellsForTemplate( (RandomMapSize)size, players, TEMPLATE_X, TEMPLATE_Y, TEMPLATE_SEATS );
 			Int bigger = RandomMapGenerator::cellsForTemplate( (RandomMapSize)( size + 1 ), players, TEMPLATE_X, TEMPLATE_Y, TEMPLATE_SEATS );
-			CHECK( smaller < bigger || ( smaller == bigger && bigger == RandomMapGenerator::MAX_CELLS ) );
+			CHECK( smaller < bigger || ( smaller == bigger && bigger == RandomMapGenerator::maxCellsFor( (RandomMapSize)( size + 1 ), players ) ) );
 		}
 
 	// no template, or one this machine does not have, is the plain table
@@ -16653,14 +17426,15 @@ TEST(a_template_map_gives_each_player_the_ground_a_seat_has_on_the_template)
 		RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_LARGE, 6 ) );
 }
 
-/* The cell cap stays the 768 it always was for eight players or fewer, so no map an eight-seat room
-	 already played changes; only a room past eight may grow to 984. */
-TEST(the_cell_cap_grows_only_past_eight_players)
+/* The five old sizes keep the caps they always had, 768 cells for eight players or fewer and 984 past
+	 it, so no map a room already played changes; the four above them reach 1600. */
+TEST(the_old_sizes_keep_their_cell_caps_and_the_four_above_reach_1600)
 {
 	CHECK( bootOnce() );
 
-	CHECK_EQ( RandomMapGenerator::maxCellsFor( 8 ), 768 );
-	CHECK_EQ( RandomMapGenerator::maxCellsFor( 9 ), 984 );
+	CHECK_EQ( RandomMapGenerator::maxCellsFor( RANDOM_MAP_SIZE_HUGE, 8 ), 768 );
+	CHECK_EQ( RandomMapGenerator::maxCellsFor( RANDOM_MAP_SIZE_HUGE, 9 ), 984 );
+	CHECK_EQ( RandomMapGenerator::maxCellsFor( RANDOM_MAP_SIZE_VAST, 8 ), 1600 );
 
 	CHECK_EQ( RandomMapGenerator::cellsForTemplate( RANDOM_MAP_SIZE_HUGE, 8, 550, 550, 8 ), 768 );
 	const Int nine = RandomMapGenerator::cellsForTemplate( RANDOM_MAP_SIZE_HUGE, 9, 550, 550, 8 );
@@ -16671,19 +17445,13 @@ TEST(the_cell_cap_grows_only_past_eight_players)
 	settings.m_numPlayers = 8;
 	settings.m_playableCells = 900;
 	RandomMapGenerator::clampSettings( settings );
-	CHECK_EQ( settings.m_playableCells, 768 );
-
-	settings = RandomMapSettings();
-	settings.m_numPlayers = 9;
-	settings.m_playableCells = 900;
-	RandomMapGenerator::clampSettings( settings );
 	CHECK_EQ( settings.m_playableCells, 900 );
 
 	settings = RandomMapSettings();
 	settings.m_numPlayers = 32;
 	settings.m_playableCells = 2000;
 	RandomMapGenerator::clampSettings( settings );
-	CHECK_EQ( settings.m_playableCells, 984 );
+	CHECK_EQ( settings.m_playableCells, 1600 );
 }
 
 /* A map cache entry names one Player_N_Start line per start spot.  The reader knew eight, so a
@@ -16741,7 +17509,10 @@ TEST(a_map_cache_entry_reads_twelve_start_spots)
 //-------------------------------------------------------------------------------------------------
 /** A generated map is not playable if a start cannot walk to the money, or has only one way out
 	of its own base. The flood here is the pathfinder's own: four neighbours, a cliff when the
-	cell's corners span more than PATHFIND_CLIFF_SLOPE_LIMIT_F, and water polygons are closed.
+	cell's corners span more than PATHFIND_CLIFF_SLOPE_LIMIT_F, and water when any corner lies in a
+	water area and under its surface (Pathfinder::classifyMapCell, TerrainLogic::isUnderwater).
+	Closing every corner inside a polygon, as this once did, shut a ford whose bank stood dry under
+	the river's edge, which the game walks: seed 314189's two seats.
 	RMGFloodFillFromFirstStart ignores water, so a dock on an island still counted as reached. */
 //-------------------------------------------------------------------------------------------------
 static void RMGWorldToCell( const Coord3D& world, Int *cellX, Int *cellY )
@@ -16757,10 +17528,16 @@ static Bool RMGCellIsWalkable( Int x, Int y )
 	if( RMGCellSpan( x, y ) > 9.8f )
 		return FALSE;
 
-	Real worldX = (Real)(x - theRMGParse.m_border) * MAP_XY_FACTOR;
-	Real worldY = (Real)(y - theRMGParse.m_border) * MAP_XY_FACTOR;
-	if( insideAWaterArea( worldX, worldY ) )
-		return FALSE;
+	for( Int corner = 0; corner < 4; corner++ )
+	{
+		const Int cornerX = x + ( corner & 1 );
+		const Int cornerY = y + ( corner >> 1 );
+		const Int area = waterAreaAt( (Real)( cornerX - theRMGParse.m_border ) * MAP_XY_FACTOR,
+			(Real)( cornerY - theRMGParse.m_border ) * MAP_XY_FACTOR );
+		const Real ground = (Real)theRMGParse.m_heights[cornerY * theRMGParse.m_width + cornerX] * MAP_HEIGHT_SCALE;
+		if( area >= 0 && ground < theRMGParse.m_waterPolygons[area][0].z )
+			return FALSE;
+	}
 
 	return TRUE;
 }
@@ -17230,16 +18007,25 @@ TEST(the_generator_still_turns_a_seed_into_the_bytes_it_used_to)
 {
 	CHECK( bootOnce() );
 
-	CHECK_EQ( RANDOM_MAP_GENERATOR_VERSION, 29 );
+	CHECK_EQ( RANDOM_MAP_GENERATOR_VERSION, 35 );
 
+	/* Version 32 (the layouts) moved every pin by the version byte alone, one power of two added,
+		but seed 7's eight-seat map, whose seed rolls a range. Version 33 (the seas) did the same but
+		for seed 12345, which rolls a sea layout and on 96 cells, too small for a sea, grows its lakes
+		with no river. Version 34 (every ridge walled) moved them all by the version byte alone; sym3's
+		carried out of the top bit and back in at the bottom. Version 35 (bridges, one road network, river
+		banks cut to their polygon, the border planted) moved the bytes of all but sym3's, whose version
+		byte alone changed. Seed 0 is a river map, but 64 cells has no room for a bridge, so seed 0 on
+		248 cells pins one with two. */
 	struct RMGFingerprint { Int m_seed, m_players, m_cells, m_style; UnsignedInt m_crc; };
 	static const RMGFingerprint theFingerprints[] =
 	{
-		{ 0, 2, 64, 0, 0xBDA90393 },
-		{ 12345, 4, 96, 0, 0xE79BDC94 },
-		{ 7, 8, 128, 0, 0x8BDEBA96 },
-		{ 7, 4, 200, 1, 0xDED0D765 },
-		{ 7, 6, 0, 6, 0x7D009ECF },		// sym3, the symmetric team map for three teams of two
+		{ 0, 2, 64, 0, 0x778133D4 },
+		{ 12345, 4, 96, 0, 0x4A077415 },
+		{ 7, 8, 128, 0, 0xFF40B561 },
+		{ 7, 4, 200, 1, 0x2B493B2A },
+		{ 7, 6, 0, 6, 0x774F06B0 },		// sym3, the symmetric team map for three teams of two
+		{ 0, 2, 248, 0, 0x13867D23 },	// a river map with its bridges
 	};
 	const Int numFingerprints = sizeof(theFingerprints) / sizeof(theFingerprints[0]);
 
@@ -17263,9 +18049,12 @@ TEST(the_generator_still_turns_a_seed_into_the_bytes_it_used_to)
 	struct LaneFingerprint { Int m_seed, m_players; const char *m_style; UnsignedInt m_crc; };
 	static const LaneFingerprint theLaneFingerprints[] =
 	{
-		{ 3, 2, "lane", 0xD09B4C7E },
-		{ 3, 6, "lane", 0x764E27CB },
-		{ 3, 2, "lanea1b12", 0xB45AEFE1 },
+		{ 3, 2, "lane", 0x3EF27293 },
+		{ 3, 6, "lane", 0xA3851C70 },
+		{ 3, 2, "lanea1b12", 0x89895BB5 },
+		{ 6, 4, "aod", 0x1B9C1B2F },	// an Art of Defense map, its bridges over the lanes
+		{ 1, 2, "koth", 0xEE0B77FD },	// King of the Hill: the hill, its ways up and their flags
+		{ 3, 8, "koth", 0x7638D853 },
 	};
 	for( Int i = 0; i < (Int)( sizeof( theLaneFingerprints ) / sizeof( theLaneFingerprints[0] ) ); i++ )
 	{
@@ -17333,8 +18122,9 @@ TEST(steep_ground_is_drawn_as_cliff_and_cliffs_wear_a_skirt)
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
 		const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
-		const Int first = theRMGParse.m_firstTiles[3], last = first + theRMGParse.m_classTiles[3];
-		CHECK( theRMGParse.m_textureNames[3].startsWith( "Cliff" ) );
+		const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+		const Int first = theRMGParse.m_firstTiles[rockClass], last = first + theRMGParse.m_classTiles[rockClass];
+		CHECK( theRMGParse.m_textureNames[rockClass].startsWith( "Cliff" ) );
 		Int soft = 0, steep = 0;
 		for( Int y = 0; y + 1 < H; y++ )
 			for( Int x = 0; x + 1 < W; x++ )
@@ -17390,11 +18180,14 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 		RandomMapSettings settings;
 		settings.m_seed = theSeeds[s];
 		settings.m_numPlayers = 4;
+		settings.m_theme = RandomMapGenerator::themeNamed( "temperate" );
 		std::vector<char> bytes;
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
+		const Int rockClass = theRMGParse.m_numTextureClasses - 1;
+		const Int apronClass = rockClass - 1;
 		CHECK_STR( theRMGParse.m_textureNames[0].str(), "GrassType1" );
-		CHECK_STR( theRMGParse.m_textureNames[2].str(), "GrassMediumType10" );
+		CHECK_STR( theRMGParse.m_textureNames[apronClass].str(), "GrassMediumType10" );
 		const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
 		std::vector<Int> cls( W * H, -1 );
 		for( Int i = 0; i < W * H; i++ )
@@ -17406,11 +18199,11 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 			}
 
 		// every ground a rock cell touches, and how much rock lies on the flat
-		Int touches[4] = { 0, 0, 0, 0 }, flatRock = 0, rock = 0;
+		Int touchesGrass = 0, touchesApron = 0, touchesOther = 0, flatRock = 0, rock = 0;
 		for( Int y = 1; y + 2 < H; y++ )
 			for( Int x = 1; x + 2 < W; x++ )
 			{
-				if( cls[y * W + x] != 3 )
+				if( cls[y * W + x] != rockClass )
 					continue;
 				rock++;
 				flatRock += RMGCellSpan( x, y ) < 10 * MAP_HEIGHT_SCALE ? 1 : 0;
@@ -17418,15 +18211,22 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 					for( Int dx = -1; dx <= 1; dx++ )
 					{
 						const Int k = cls[( y + dy ) * W + x + dx];
-						if( k >= 0 && k < 3 )
-							touches[k]++;
+						if( k >= 0 && k < rockClass )
+						{
+							if( k == apronClass )
+								touchesApron++;
+							else if( k <= 2 )
+								touchesGrass++;
+							else
+								touchesOther++;
+						}
 					}
 			}
-		const Int ground = touches[0] + touches[1] + touches[2];
-		printf( "  seed %d: rock touches grass %d, sand %d, apron %d; %d of %d rock cells on the flat\n", settings.m_seed,
-			touches[0], touches[1], touches[2], flatRock, rock );
+		const Int ground = touchesGrass + touchesApron + touchesOther;
+		printf( "  seed %d: rock touches grass %d, other %d, apron %d; %d of %d rock cells on the flat\n", settings.m_seed,
+			touchesGrass, touchesOther, touchesApron, flatRock, rock );
 		CHECK( ground > 0 );
-		CHECK( touches[0] * 20 < ground );		// the grass meets the apron, not the face
+		CHECK( touchesGrass * 20 < ground );		// the grass meets the apron, not the face
 
 		/* And what stands there is green and olive: no TreeFir01B (white sprigs on a white trunk, a
 			snowed-in tree on green), no white-blossomed dogwood or grey maple, no pale grey Rocks1 or
@@ -17444,6 +18244,44 @@ TEST(a_green_maps_cliffs_wear_an_apron_of_rugged_grass_and_green_trees)
 		printf( "  seed %d: %d trees, %d rock clusters, %d off-colour props\n", settings.m_seed, trees, clusters, offColour );
 		CHECK_EQ( offColour, 0 );
 		CHECK( trees > 20 && clusters > 5 );
+	}
+}
+
+TEST(all_six_themes_build_playable_maps_and_round_trip_names)
+{
+	CHECK( bootOnce() );
+	CHECK_EQ( RandomMapGenerator::themeCount(), 6 );
+	UnsignedInt seen[6] = { 0 };
+	for( Int theme = 1; theme <= RandomMapGenerator::themeCount(); theme++ )
+	{
+		const char *name = RandomMapGenerator::themeName( theme );
+		CHECK( name != NULL && *name != 0 );
+		CHECK_EQ( RandomMapGenerator::themeNamed( name ), theme );
+
+		RandomMapSettings settings;
+		settings.m_seed = 42;
+		settings.m_numPlayers = 2;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_TINY, 2 );
+		settings.m_theme = theme;
+		CHECK( RandomMapGenerator::isPlayable( settings ) );
+
+		const UnsignedInt fp = RandomMapGenerator::fingerprint( settings );
+		for( Int prev = 0; prev < theme - 1; prev++ )
+			CHECK( fp != seen[prev] );
+		seen[theme - 1] = fp;
+
+		std::vector<char> preview;
+		RandomMapGenerator::generatePreview( settings, preview );
+		CHECK( preview.size() == 18 + RandomMapGenerator::PREVIEW_PIXELS * RandomMapGenerator::PREVIEW_PIXELS * 3 );
+
+		AsciiString folder, path, wire, back;
+		folder.format( "rmg_v%d_%d_%dp_%dc_%s", RANDOM_MAP_GENERATOR_VERSION, settings.m_seed,
+			settings.m_numPlayers, settings.m_playableCells, name );
+		path.format( "Maps\\%s\\%s.map", folder.str(), folder.str() );
+		CHECK( isGeneratedMapPath( path ) );
+		CHECK( generatedMapWireName( folder, wire ) );
+		CHECK( generatedMapFromWireName( wire, back ) );
+		CHECK_STR( back.str(), folder.str() );
 	}
 }
 
@@ -17482,7 +18320,7 @@ TEST(a_symmetric_map_gives_every_team_the_same_slice)
 		RandomMapGenerator::clampSettings( clamped );
 		CHECK_EQ( clamped.m_numPlayers, T * k );
 		CHECK_EQ( clamped.m_playableCells, settings.m_playableCells );
-		CHECK( clamped.m_playableCells <= RandomMapGenerator::maxCellsFor( T * k ) );
+		CHECK( clamped.m_playableCells <= RandomMapGenerator::maxCellsFor( theCases[c].m_size, T * k ) );
 		CHECK( RandomMapGenerator::isPlayable( settings ) );
 
 		std::vector<char> bytes, again;
@@ -17954,8 +18792,9 @@ TEST(a_template_map_comes_out_the_same_twice_and_every_start_walks_to_every_othe
 
 	// the bytes themselves, pinned like the generator's: a change here is a change to every template map's name
 	// Re-pinned for eadc837a1 (AOD bridges), whose version bump 28 -> 29 moved one bit of each, as it did
-	// the generator's own pins; the template map's bytes did not change.
-	static const UnsignedInt theTemplateFingerprints[2] = { 0xAE61EE10u, 0xFD005388u };
+	// the generator's own pins; the template map's bytes did not change. Version 32 (the layouts) moved them
+	// by its version byte alone the same way. Version 35 (rivers, bridges and one road network) moved the bytes too.
+	static const UnsignedInt theTemplateFingerprints[2] = { 0x313BA5B0u, 0xAFCFEEB5u };
 	for( Int players = 2; players <= 8; players += 6 )
 	{
 		RandomMapSettings settings;
@@ -18181,8 +19020,9 @@ TEST(a_river_town_crossing_keeps_its_bridge_ends_dry_and_says_what_it_left)
 	CHECK( bootOnce() );
 
 	RandomMapSettings exemplarSettings;
-	// seed 2 until generator version 20; its new river has the town's crossing on no calm reach
-	exemplarSettings.m_seed = 9;
+	// seed 2 until generator version 20, whose new river has the town's crossing on no calm reach, then 9
+	// until version 32, which rolls it a layout with no river, then 8 until version 33 made 8 a peninsula
+	exemplarSettings.m_seed = 17;
 	exemplarSettings.m_numPlayers = 4;
 	exemplarSettings.m_playableCells = 304;
 	RandomMapGenerator::clampSettings( exemplarSettings );
@@ -18199,6 +19039,17 @@ TEST(a_river_town_crossing_keeps_its_bridge_ends_dry_and_says_what_it_left)
 	// bridge's place; the rest of the test works in that row or column's frame, u across, v along
 	Int siteV = -1, siteU0 = 0, siteU1 = 0, siteAxis = 0;
 	Real nearest = 1.0e9f;
+	// clear of the river's own bridges: a town copied with two decks through each other is no town of a shipped map
+	const Real BRIDGE_APART = 40.0f * MAP_XY_FACTOR;
+	auto byABridge = [&]( Int x, Int y ) -> Bool
+	{
+		for( Int i = 0; i < theRMGParse.m_numObjects; i++ )
+			if( ( theRMGParse.m_objectFlags[i] & FLAG_BRIDGE_FLAGS )
+				&& hypotf( theRMGParse.m_objectPositions[i].x - (Real)( x - B ) * MAP_XY_FACTOR,
+					theRMGParse.m_objectPositions[i].y - (Real)( y - B ) * MAP_XY_FACTOR ) < BRIDGE_APART )
+				return TRUE;
+		return FALSE;
+	};
 	for( Int axis = 0; axis < 2; axis++ )
 	{
 		auto wet = [&]( Int u, Int v ) -> Bool { return axis ? wetAt( v, u ) : wetAt( u, v ); };
@@ -18215,7 +19066,8 @@ TEST(a_river_town_crossing_keeps_its_bridge_ends_dry_and_says_what_it_left)
 				for( Int d = 1; d <= 20 && banks; d++ )
 					banks = !wet( run - d, v ) && !wet( u - 1 + d, v );
 				Real centre = hypotf( (Real)( v - H / 2 ), (Real)( run + length / 2 - W / 2 ) );
-				if( banks && centre < nearest )
+				const Int middle = run + length / 2;
+				if( banks && centre < nearest && !byABridge( axis ? v : middle, axis ? middle : v ) )
 				{
 					nearest = centre;
 					siteV = v; siteU0 = run; siteU1 = u; siteAxis = axis;
@@ -18303,12 +19155,13 @@ TEST(a_river_town_crossing_keeps_its_bridge_ends_dry_and_says_what_it_left)
 		if( carried > 0 && bridgeEnds < 2 )
 			printf( "  seed %d: crossing laid with %d bridge ends, notes:\n%s", settings.m_seed, bridgeEnds, report.m_notes.str() );
 		CHECK( carried == 0 || bridgeEnds >= 2 );
-		// a town the crossing cut short is in the notes with what it carried
+		// a town the crossing cut short is in the notes with what it carried, and so are houses the river took
 		if( carried > 0 && carried < houses )
 		{
-			if( strstr( report.m_notes.str(), "on the crossing)" ) == NULL )
+			const Bool said = strstr( report.m_notes.str(), "on the crossing)" ) || strstr( report.m_notes.str(), "stand in the water)" );
+			if( !said )
 				printf( "  seed %d: %d of %d houses on the crossing, notes:\n%s", settings.m_seed, carried, houses, report.m_notes.str() );
-			CHECK( strstr( report.m_notes.str(), "on the crossing)" ) != NULL );
+			CHECK( said );
 		}
 	}
 	// the test is about a crossing: one was laid
@@ -19132,9 +19985,9 @@ TEST(a_template_map_never_comes_smaller_than_its_tiny_size)
 	into, every end cut square, in the 0- and 45-degree doglegs of a grid path and in pieces shorter
 	than the exemplar's, and a pad brought along a stub flagged to join a road the pad left behind.
 	Heartland Shield at 4 seats had no tee, 44 ends in the open, none of them flagged to join, and 60%
-	of its segments on the grid's bearings. The exemplar is the generated one with a ring road laid
-	through its starts and that stub off the first start, the one way a test has roads without the
-	game's archives. */
+	of its segments on the grid's bearings. Now the roads are one network, a square of it at every start
+	and no end but off the map. The exemplar is the generated one with a ring road laid through its starts
+	and that stub off the first start, the one way a test has roads without the game's archives. */
 //-------------------------------------------------------------------------------------------------
 TEST(a_template_maps_roads_meet_the_roads_they_run_into_and_leave_no_stub)
 {
@@ -19196,40 +20049,34 @@ TEST(a_template_maps_roads_meet_the_roads_they_run_into_and_leave_no_stub)
 		return;
 	parseGeneratedMap( map );
 
-	// every road pair's ends, counted by exact point: the renderer joins two roads only where they share one
-	std::map< std::pair<Real, Real>, Int > ends, joins;
-	Int pairs = 0, stubs = 0, gridBearing = 0;
-	for( Int i = 0; i + 1 < theRMGParse.m_numObjects; i++ )
-	{
-		if( !( theRMGParse.m_objectFlags[i] & FLAG_ROAD_POINT1 ) || !( theRMGParse.m_objectFlags[i + 1] & FLAG_ROAD_POINT2 ) )
-			continue;
-		pairs++;
+	RMGRoadGraph roads = roadGraph();
+	Int ways = 0, stubs = 0, gridBearing = 0;
+	for( Int i = 0; i < theRMGParse.m_numObjects; i++ )
 		stubs += theRMGParse.m_objectNames[i] == "TestStub";
-		for( Int e = 0; e < 2; e++ )
+	// a start's square stands square to the map, and the ways leave it straight out
+	for( std::map< RMGRoadGraph::Point, std::vector<RMGRoadGraph::Point> >::iterator it = roads.m_beside.begin(); it != roads.m_beside.end(); ++it )
+		for( size_t n = 0; n < it->second.size(); n++ )
 		{
-			std::pair<Real, Real> at( theRMGParse.m_objectPositions[i + e].x, theRMGParse.m_objectPositions[i + e].y );
-			ends[at]++;
-			joins[at] |= ( theRMGParse.m_objectFlags[i + e] & FLAG_ROAD_JOIN ) != 0;
+			const RMGRoadGraph::Point& from = it->first;
+			const RMGRoadGraph::Point& to = it->second[n];
+			if( to < from || roads.m_square[from] || roads.m_square[to] )
+				continue;
+			ways++;
+			const Real degrees = fmodf( atan2f( to.second - from.second, to.first - from.first ) * 180.0f / PI + 360.0f, 45.0f );
+			gridBearing += std::min( degrees, 45.0f - degrees ) < 3.0f;
 		}
-		Real degrees = atan2f( theRMGParse.m_objectPositions[i + 1].y - theRMGParse.m_objectPositions[i].y,
-			theRMGParse.m_objectPositions[i + 1].x - theRMGParse.m_objectPositions[i].x ) * 180.0f / PI;
-		degrees = fmodf( degrees + 360.0f, 45.0f );
-		gridBearing += std::min( degrees, 45.0f - degrees ) < 3.0f;
-	}
-	Int tees = 0, bare = 0;
-	for( std::map< std::pair<Real, Real>, Int >::iterator it = ends.begin(); it != ends.end(); ++it )
-	{
-		tees += it->second >= 3;
-		bare += it->second == 1 && !joins[it->first];
-	}
-	printf( "  %d road pairs, %d tees, %d ends cut square, %d on the grid's bearings, %d stubs\n", pairs, tees, bare, gridBearing, stubs );
-	CHECK( pairs > 0 );
+	printf( "  %d road pairs, %d tees, %d ends on the map, %d of %d ways on the grid's bearings, %d stubs, %d of %d points in one network, %d of %d starts without a road\n",
+		roads.m_pairs, roads.m_tees, roads.m_openEnds, gridBearing, ways, stubs, roads.m_reached, (Int)roads.m_ends.size(), roads.m_roadlessStarts, roads.m_starts );
+	CHECK( ways > 0 );
 	// a road that runs into another ends on it
-	CHECK( tees > 0 );
-	// an end in the open fades out
-	CHECK_EQ( bare, 0 );
-	// a grid path pulled straight: at most a third of the segments on 0 or 45 degrees
-	CHECK( gridBearing * 3 <= pairs );
+	CHECK( roads.m_tees > 0 );
+	CHECK_EQ( roads.m_openEnds, 0 );
+	CHECK_EQ( roads.m_wet, 0 );
+	CHECK_EQ( roads.m_reached, (Int)roads.m_ends.size() );
+	CHECK_EQ( roads.m_starts, settings.m_numPlayers );
+	CHECK_EQ( roads.m_roadlessStarts, 0 );
+	// a grid path pulled straight: at most a third of the ways on 0 or 45 degrees
+	CHECK( gridBearing * 3 <= ways );
 	// a stub whose road stayed behind stays behind too
 	CHECK_EQ( stubs, 0 );
 }
@@ -19789,27 +20636,33 @@ TEST(the_ground_is_textured_by_what_the_ground_is_doing)
 	RandomMapGenerator::generate( settings, bytes );
 	parseGeneratedMap( bytes );
 
-	Int cellsPerClass[4] = { 0, 0, 0, 0 };
+	// the generator's classes in RMGTerrainClass order
+	enum { GRASS, GRASS_ALT, FOREST, SAND, ROAD_DIRT, DIRT, ROCK, CLASS_COUNT };
+	CHECK_EQ( theRMGParse.m_numTextureClasses, (Int)CLASS_COUNT );
+	Int cellsPerClass[CLASS_COUNT] = { 0 };
 	for( Int i = 0; i < (Int)theRMGParse.m_tiles.size(); i++ )
 	{
 		Int source = theRMGParse.m_tiles[i] >> 2;
 		Int terrainClass = RMGClassOfTile( theRMGParse.m_tiles[i] );
 		CHECK( source >= 0 && source < theRMGParse.m_numBitmapTiles );
-		CHECK( terrainClass >= 0 && terrainClass < 4 );
-		cellsPerClass[terrainClass]++;
+		CHECK( terrainClass >= 0 && terrainClass < CLASS_COUNT );
+		if( terrainClass >= 0 && terrainClass < CLASS_COUNT )
+			cellsPerClass[terrainClass]++;
 	}
 
 	Int total = (Int)theRMGParse.m_tiles.size();
-	for( Int i = 0; i < 4; i++ )
-		CHECK( cellsPerClass[i] > 0 );
+	static const Int theAlwaysLaid[] = { GRASS, SAND, DIRT, ROCK };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( theAlwaysLaid ); i++ )
+		CHECK( cellsPerClass[theAlwaysLaid[i]] > 0 );
 
 	/* Which class covers the most ground is the seed's business - a map whose terraces mostly sit
 		high is a dirt map and one that sits low is a sand map - but no single texture may cover
-		the whole thing, and the two the fighting happens on have to carry most of it. */
-	for( Int i = 0; i < 4; i++ )
+		the whole thing, and the grounds the fighting happens on have to carry most of it. */
+	for( Int i = 0; i < CLASS_COUNT; i++ )
 		CHECK( cellsPerClass[i] < (total * 3) / 4 );
 
-	CHECK( cellsPerClass[0] + cellsPerClass[2] > total / 2 );
+	CHECK( cellsPerClass[GRASS] + cellsPerClass[GRASS_ALT] + cellsPerClass[FOREST] + cellsPerClass[ROAD_DIRT]
+		+ cellsPerClass[DIRT] > total / 2 );
 
 	/* Rock starts at under half the cliff slope, so since the rolling maps of generator version 10
 		most of it is hillside a tank drives up. 72 maps over twelve seeds, two sizes and 2/4/6
@@ -19817,7 +20670,7 @@ TEST(the_ground_is_textured_by_what_the_ground_is_doing)
 		part of it single cells. Version 13 reads the slope over 3x3 cells and votes the strays out:
 		12.1% on average, 34.0% at most, in patches; this seed paints 11%. What must stay small is
 		the ground nobody can cross, and that was under 2.3% on all 72. */
-	CHECK( cellsPerClass[3] < total / 4 );
+	CHECK( cellsPerClass[ROCK] < total / 4 );
 
 	const Real cliffLimit = 9.8f;						// PATHFIND_CLIFF_SLOPE_LIMIT_F
 	Int numCells = 0;
@@ -19867,9 +20720,9 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 		RandomMapGenerator::generate( settings, bytes );
 		parseGeneratedMap( bytes );
 
-		CHECK_EQ( theRMGParse.m_numTextureClasses, 4 );
+		CHECK_EQ( theRMGParse.m_numTextureClasses, 7 );
 		std::string ground;
-		for( Int i = 0; i < 4 && i < (Int)theRMGParse.m_textureNames.size(); i++ )
+		for( Int i = 0; i < (Int)theRMGParse.m_textureNames.size(); i++ )
 		{
 			ground += theRMGParse.m_textureNames[i].str();
 			ground += ";";
@@ -19940,7 +20793,8 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 					covered++;
 			}
 		}
-		if( open > 0 && covered * 10 >= open * 8 )
+		// only the forest kind keeps its rides clear; any kind's wetland may plant a tree where the line runs
+		if( RandomMapGenerator::seedMakesForest( seed ) && open > 0 && covered * 10 >= open * 8 )
 		{
 			woodedMaps++;
 			CHECK_EQ( rideTrees, 0 );
@@ -19988,20 +20842,312 @@ TEST(a_seed_picks_its_map_type_and_its_ground)
 		}
 		ring /= 32.0f;
 
-		if( middle > ring + 40.0f )
+		// only the massif kind promises a top a unit drives onto; a highland's ridge peak may stand above the ring too
+		if( RandomMapGenerator::seedMakesMassif( seed ) && middle > ring + 40.0f )
 		{
 			massifMaps++;
 			CHECK_NE( theRMGParse.m_timeOfDay, (Int)TIME_OF_DAY_NIGHT );		// night hid the relief
 			std::vector<char> seen;
 			RMGFloodFillFromFirstStart( seen );
+			/* A range layout's range runs over the massif and its crest is the highest ground there, out
+				of reach on purpose; the massif's table either side of it is what a unit drives onto. */
+			const Int layout = RandomMapGenerator::layoutForSeed( seed );
+			if( layout == 3 || layout == 5 )
+			{
+				Bool tableReached = FALSE;
+				for( Int cy = (Int)( centre - playable * 0.25f ); cy <= (Int)( centre + playable * 0.25f ) && !tableReached; cy++ )
+				{
+					for( Int cx = (Int)( centre - playable * 0.25f ); cx <= (Int)( centre + playable * 0.25f ); cx++ )
+					{
+						const Int c = ( cy + border ) * width + cx + border;
+						tableReached = tableReached || ( seen[c] && (Real)theRMGParse.m_heights[c] > ring + 40.0f );
+					}
+				}
+				if( !tableReached )
+					printf( "  seed %d: no ground of the massif's height is in reach beside the range\n", seed );
+				CHECK( tableReached );
+				continue;
+			}
+			if( !seen[( topY + border ) * width + topX + border] )
+				printf( "  seed %d: the massif's top (%d, %d) is out of reach, ground %s\n", seed, topX, topY, ground.c_str() );
 			CHECK( seen[( topY + border ) * width + topX + border] );
 		}
 	}
 
-	CHECK_EQ( (Int)groundSets.size(), 4 );
+	CHECK_EQ( (Int)groundSets.size(), 6 );
 	CHECK( waterCounts.size() >= 3 );
 	CHECK( woodedMaps >= 1 );
 	CHECK( massifMaps >= 1 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Every plain map of the river layout, whatever kind the seed rolled, has a river with fords, a
+	wetland of pools and marsh on one bank and a mountain ridge with a cliff on both faces that one or two
+	passes cross, and every seat still walks to every other one and to its money. Since version 32 a seed
+	rolls its layout as well, so the test walks the river layout's seeds from 1 until every kind has come
+	up and fifteen maps are built: 23 maps, seeds 8 to 79, at two and four players on the Medium size.
+	The other layouts have their own test. A sweep of seeds 31 to 90 at two to
+	eight players over every size on 2026-12-11 met every check here on 58 maps: six players on a Tiny
+	massif map (seed 60, 196 cells) left no room for a ridge, and seven on an Extra Large canyon (seed 54)
+	kept cliff on 76% of a 344-cell ridge, the routes between seven bases having cut the rest.
+
+	Filmed, the first cut showed what these numbers missed. The river was a film 0.1 to 1.4 world units
+	deep on a sand flat, all but a twentieth of it shallower than half a cliff step; the pools were
+	thrown back as puddles; a supply dock stood in the marsh; and the ridge rose 34 to 44 units, under
+	the highest hill elsewhere on half the seeds. So the river must be 4 units deep on the mean with no
+	more than a third of it shallow, a pool must survive as water, nothing is built in the marsh, and
+	the crest stands 55 units over its feet and 10 over the highest ground off it. Its ends came down
+	over an eighth of its length, ten to twenty cells, a ramp gentle enough to drive up onto the crest;
+	no full-height crest point may be reached from the first start. */
+//-------------------------------------------------------------------------------------------------
+TEST(every_natural_map_has_a_river_a_wetland_and_a_ridge_with_passes)
+{
+	CHECK( bootOnce() );
+	std::set<Int> kinds;
+	// the river layouts among the first seeds, until every kind has come up on at least fifteen maps
+	Int maps = 0;
+	for( Int seed = 1; seed < 200 && ( maps < 15 || kinds.size() < 7 ); seed++ )
+	{
+		if( RandomMapGenerator::layoutForSeed( seed ) != 0 )
+			continue;
+		maps++;
+		RandomMapSettings settings;
+		settings.m_seed = seed;
+		settings.m_numPlayers = seed % 2 == 0 ? 4 : 2;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+		RandomMapFeatures features;
+		RandomMapGenerator::naturalFeatures( settings, features );
+		kinds.insert( features.m_mapType );
+		printf( "  seed %d kind %d, %dp %d cells: river half %.1f, %d cells; wetland %d cells, %d pools; ridge %d cells, %d passes, %.0f%% cliff; %s\n",
+			seed, features.m_mapType, settings.m_numPlayers, settings.m_playableCells, features.m_riverHalf, features.m_riverCells,
+			features.m_wetlandCells, features.m_wetlandPools, features.m_ridgeLength, features.m_ridgePasses,
+			100.0f * features.m_ridgeCliffShare, features.m_playable ? "playable" : "NOT PLAYABLE" );
+		printf( "    river depth %.1f, shallow %.0f%%; ridge crest %.1f, rise %.1f, highest else %.1f, %d crest points reached; %d buildings in the marsh\n",
+			features.m_riverDepth, 100.0f * features.m_riverShallowShare, features.m_ridgeCrest, features.m_ridgeRise,
+			features.m_highestElse, features.m_crestReached, features.m_marshBuildings );
+		CHECK_EQ( features.m_crestReached, 0 );
+		CHECK( features.m_riverDepth >= 4.0f );
+		CHECK( features.m_riverShallowShare <= 0.35f );
+		CHECK( features.m_ridgeRise >= 55.0f );
+		CHECK( features.m_ridgeCrest >= features.m_highestElse + 10.0f );
+		CHECK_EQ( features.m_marshBuildings, 0 );
+		CHECK( features.m_riverCells > settings.m_playableCells );
+		CHECK( features.m_wetlandCells >= 60 );
+		CHECK( features.m_wetlandPools >= 1 );
+		CHECK( features.m_ridgeLength >= 52 );
+		CHECK( features.m_ridgePasses >= 1 && features.m_ridgePasses <= 2 );
+		CHECK( features.m_ridgeCliffShare >= 0.9f );
+		CHECK( features.m_playable );
+	}
+	CHECK_EQ( (Int)kinds.size(), 7 );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The seed rolls where a plain map's water and mountains go, apart from its kind, and each layout
+	has what makes it one: a dry map no water at all, a lake map no river and lakes to spare, a range
+	map a range from edge to edge whose one pass is the only way across with seats on both sides of
+	it, and an outer rim a wall along the whole edge. Every map stays playable. */
+//-------------------------------------------------------------------------------------------------
+TEST(a_seed_rolls_its_layout_and_each_layout_has_what_makes_it_one)
+{
+	CHECK( bootOnce() );
+	enum { RIVER, DRY, LAKES, RANGE, RIM, LAKES_RANGE, CORNER_SEAS, ISLAND, PENINSULA, LAYOUTS };
+	Int count[LAYOUTS] = { 0 };
+	for( Int seed = 0; seed < 1000; seed++ )
+	{
+		const Int layout = RandomMapGenerator::layoutForSeed( seed );
+		CHECK( layout >= 0 && layout < LAYOUTS );
+		if( layout >= 0 && layout < LAYOUTS )
+			count[layout]++;
+	}
+	printf( "  layouts over seeds 0 to 999: river %d, dry %d, lakes %d, range %d, rim %d, lakes and range %d,"
+		" corner seas %d, island %d, peninsula %d\n", count[RIVER], count[DRY], count[LAKES], count[RANGE], count[RIM],
+		count[LAKES_RANGE], count[CORNER_SEAS], count[ISLAND], count[PENINSULA] );
+	for( Int l = 0; l < LAYOUTS; l++ )
+		CHECK( count[RIVER] >= count[l] );
+	for( Int l = 0; l < LAYOUTS; l++ )
+		CHECK( count[l] >= 50 );
+
+	for( Int layout = DRY; layout < LAYOUTS; layout++ )
+	{
+		Int maps = 0;
+		for( Int seed = 1; seed < 400 && maps < 3; seed++ )
+		{
+			if( RandomMapGenerator::layoutForSeed( seed ) != layout )
+				continue;
+			RandomMapSettings settings;
+			settings.m_seed = seed;
+			settings.m_numPlayers = maps == 1 ? 4 : 2;
+			settings.m_playableCells = RandomMapGenerator::cellsFor( RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+			RandomMapFeatures features;
+			RandomMapGenerator::naturalFeatures( settings, features );
+			maps++;
+			printf( "  layout %d seed %d kind %d, %dp %d cells: %d lakes, river %d cells, %d pools; ridge %d cells, %d passes, %.0f%% cliff;"
+				" range sides %d and %d, %s; rim %.0f%%; sea corners %X, %d edges with land, sea %s the middle; %s\n",
+				layout, seed, features.m_mapType, settings.m_numPlayers, settings.m_playableCells, features.m_lakes,
+				features.m_riverCells, features.m_wetlandPools, features.m_ridgeLength, features.m_ridgePasses,
+				100.0f * features.m_ridgeCliffShare, features.m_rangeSides[0], features.m_rangeSides[1],
+				features.m_rangeSealed ? "sealed" : "NOT SEALED", 100.0f * features.m_rimShare, features.m_seaCorners,
+				features.m_landEdges, features.m_seaAtCentre ? "IN" : "out of", features.m_playable ? "playable" : "NOT PLAYABLE" );
+			CHECK_EQ( features.m_layout, layout );
+			CHECK( features.m_playable );
+			CHECK_EQ( features.m_crestReached, 0 );
+			CHECK_EQ( features.m_riverCells, 0 );
+			CHECK_EQ( features.m_wetlandPools, 0 );
+			CHECK_EQ( features.m_riverBridges, 0 );
+			if( layout == DRY )
+				CHECK_EQ( features.m_lakes, 0 );
+			if( layout == LAKES )
+				CHECK( features.m_lakes >= 3 );
+			if( layout == LAKES_RANGE )
+				CHECK( features.m_lakes >= 2 );
+			if( layout == RANGE || layout == LAKES_RANGE )
+			{
+				CHECK( features.m_ridgeLength >= settings.m_playableCells );
+				CHECK_EQ( features.m_ridgePasses, 1 );
+				CHECK( features.m_ridgeCliffShare >= 0.9f );
+				CHECK( features.m_rangeSides[0] >= 1 && features.m_rangeSides[1] >= 1 );
+				CHECK( features.m_rangeSealed );
+			}
+			if( layout == RIM )
+				CHECK( features.m_rimShare >= 0.9f );
+			// no sea but on a sea layout, and on one never in the middle
+			CHECK( !features.m_seaAtCentre );
+			if( layout < CORNER_SEAS )
+				CHECK_EQ( features.m_seaCorners, 0 );
+			if( layout == CORNER_SEAS )
+			{
+				CHECK( features.m_seaCorners != 0 );
+				CHECK_EQ( features.m_landEdges, 4 );
+			}
+			if( layout == ISLAND )
+			{
+				CHECK_EQ( features.m_seaCorners, 15 );
+				CHECK_EQ( features.m_landEdges, 0 );
+				/* the skirt carries a sea on past the heightmap's edge only where the edge lies under the
+					water, so all of an island's edge does, out to the last sample of the border band */
+				std::vector<char> bytes;
+				RandomMapGenerator::generate( settings, bytes );
+				parseGeneratedMap( bytes );
+				CHECK( !theRMGParse.m_waterPolygons.empty() );
+				const Real waterZ = theRMGParse.m_waterPolygons.empty() ? 0.0f : theRMGParse.m_waterPolygons.back()[0].z;
+				const Int W = theRMGParse.m_width, H = theRMGParse.m_height;
+				Int dryEdge = 0;
+				for( Int i = 0; i < W; i++ )
+					dryEdge += ( theRMGParse.m_heights[i] * MAP_HEIGHT_SCALE >= waterZ ) + ( theRMGParse.m_heights[( H - 1 ) * W + i] * MAP_HEIGHT_SCALE >= waterZ );
+				for( Int i = 0; i < H; i++ )
+					dryEdge += ( theRMGParse.m_heights[i * W] * MAP_HEIGHT_SCALE >= waterZ ) + ( theRMGParse.m_heights[i * W + W - 1] * MAP_HEIGHT_SCALE >= waterZ );
+				CHECK_EQ( dryEdge, 0 );
+			}
+			if( layout == PENINSULA )
+			{
+				CHECK_EQ( features.m_seaCorners, 15 );
+				CHECK_EQ( features.m_landEdges, 1 );
+			}
+		}
+		CHECK_EQ( maps, 3 );
+	}
+
+	/* A river map's river has bridges as well as its fords: up to two on a Tiny map, whose bank may have no
+		room for one, and one to three from Medium up, where a bridge no road can come to is left out, each a pair of AodBridge ends the engine makes a logic bridge of, over water with both ends
+		on ground the first start drives to, raised over the water by the deck's height, and well clear of
+		every ford, which stays a way of its own. */
+	{
+		Int maps = 0, bridges = 0;
+		for( Int seed = 0; seed < 200 && maps < 6; seed++ )
+		{
+			if( RandomMapGenerator::layoutForSeed( seed ) != RIVER )
+				continue;
+			RandomMapSettings settings;
+			settings.m_seed = seed;
+			settings.m_numPlayers = maps % 2 == 0 ? 2 : 4;
+			const Bool tiny = maps >= 4;
+			settings.m_playableCells = RandomMapGenerator::cellsFor( tiny ? RANDOM_MAP_SIZE_TINY : RANDOM_MAP_SIZE_NORMAL, settings.m_numPlayers );
+			maps++;
+			RandomMapFeatures features;
+			RandomMapGenerator::naturalFeatures( settings, features );
+			std::vector<char> bytes;
+			RandomMapGenerator::generate( settings, bytes );
+			parseGeneratedMap( bytes );
+			Real waterZ = 0.0f;
+			for( UnsignedInt w = 0; w < theRMGParse.m_waterPolygons.size(); w++ )
+				if( theRMGParse.m_waterRivers[w] )
+					waterZ = theRMGParse.m_waterPolygons[w][0].z;
+			Int pairs = 0, lowEnds = 0;
+			for( Int o = 0; o + 1 < theRMGParse.m_numObjects; o++ )
+			{
+				if( !( theRMGParse.m_objectFlags[o] & FLAG_BRIDGE_POINT1 ) )
+					continue;
+				pairs += ( theRMGParse.m_objectFlags[o + 1] & FLAG_BRIDGE_POINT2 ) && theRMGParse.m_objectNames[o].startsWith( "AodBridge" ) ? 1 : 0;
+				for( Int e = 0; e < 2; e++ )
+				{
+					const Coord3D& at = theRMGParse.m_objectPositions[o + e];
+					const Int x = (Int)floorf( at.x / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+					const Int y = (Int)floorf( at.y / MAP_XY_FACTOR + 0.5f ) + theRMGParse.m_border;
+					lowEnds += theRMGParse.m_heights[y * theRMGParse.m_width + x] * MAP_HEIGHT_SCALE < waterZ + 11.0f ? 1 : 0;
+				}
+			}
+			printf( "  river seed %d, %dp %d cells: %d bridges, %d pairs in the map, %d ends low, %d faults, nearest ford %.0f cells off; %s\n",
+				seed, settings.m_numPlayers, settings.m_playableCells, features.m_riverBridges, pairs, lowEnds, features.m_bridgeFaults,
+				features.m_bridgeFordApart, features.m_playable ? "playable" : "NOT PLAYABLE" );
+			CHECK( features.m_playable );
+			CHECK( features.m_riverBridges >= ( tiny ? 0 : 1 ) && features.m_riverBridges <= ( tiny ? 2 : 3 ) );
+			bridges += features.m_riverBridges;
+			CHECK_EQ( pairs, features.m_riverBridges );
+			CHECK_EQ( lowEnds, 0 );
+			CHECK_EQ( features.m_bridgeFaults, 0 );
+			CHECK( features.m_bridgeFordApart >= 18.0f );
+		}
+		CHECK_EQ( maps, 6 );
+		CHECK( bridges > maps );
+	}
+
+	/* What a sweep of seeds 100 on, two to eight seats on the Tiny, Medium and Huge sizes, found first:
+		a Tiny duel seated both players on one side of the range with a base levelled across its foot
+		(104), a Huge range's pass came out 40 cells wide (108), a Tiny rim's corner was levelled under a
+		seat (115), and on a Huge rim map the route between two seats ran over the ridge's crest (107; a
+		peninsula since version 33, kept as a Huge sea map). The rest are where the route between two seats
+		climbed the type's ridge with no rim round the map, until version 34 walled every ridge's upper
+		half: a river map (612, 369, 139), a dry one (171), lake country (110, 161), an island (807) and a
+		peninsula (905), 1 to 11 crest points each. */
+	struct RMGLayoutCase { Int m_seed, m_players; RandomMapSize m_size; };
+	static const RMGLayoutCase theCases[] =
+	{
+		{ 104, 2, RANDOM_MAP_SIZE_TINY },
+		{ 108, 5, RANDOM_MAP_SIZE_HUGE },
+		{ 115, 2, RANDOM_MAP_SIZE_TINY },
+		{ 107, 5, RANDOM_MAP_SIZE_HUGE },
+		{ 612, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 369, 5, RANDOM_MAP_SIZE_NORMAL },
+		{ 139, 3, RANDOM_MAP_SIZE_HUGE },
+		{ 171, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 110, 8, RANDOM_MAP_SIZE_TINY },
+		{ 161, 5, RANDOM_MAP_SIZE_NORMAL },
+		{ 807, 3, RANDOM_MAP_SIZE_NORMAL },
+		{ 905, 5, RANDOM_MAP_SIZE_HUGE },
+	};
+	for( Int i = 0; i < (Int)( sizeof( theCases ) / sizeof( theCases[0] ) ); i++ )
+	{
+		RandomMapSettings settings;
+		settings.m_seed = theCases[i].m_seed;
+		settings.m_numPlayers = theCases[i].m_players;
+		settings.m_playableCells = RandomMapGenerator::cellsFor( theCases[i].m_size, settings.m_numPlayers );
+		RandomMapFeatures features;
+		RandomMapGenerator::naturalFeatures( settings, features );
+		printf( "  seed %d %dp %d cells, layout %d: range sides %d and %d, %s; rim %.0f%%; %d crest points reached; %s\n",
+			settings.m_seed, settings.m_numPlayers, settings.m_playableCells, features.m_layout, features.m_rangeSides[0],
+			features.m_rangeSides[1], features.m_rangeSealed ? "sealed" : "NOT SEALED", 100.0f * features.m_rimShare,
+			features.m_crestReached, features.m_playable ? "playable" : "NOT PLAYABLE" );
+		CHECK( features.m_playable );
+		CHECK_EQ( features.m_crestReached, 0 );
+		if( features.m_layout == RANGE || features.m_layout == LAKES_RANGE )
+		{
+			CHECK( features.m_rangeSealed );
+			CHECK( 2 * features.m_rangeSides[0] - settings.m_numPlayers <= 1 && settings.m_numPlayers - 2 * features.m_rangeSides[0] <= 1 );
+		}
+		if( features.m_layout == RIM )
+			CHECK( features.m_rimShare >= 0.9f );
+	}
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -20414,13 +21560,46 @@ TEST(replay_crc_parked_ahead_of_its_partner_is_counted_until_taken)
 }
 
 
-/** The build queue strip has nine buttons, and that is the production cap: a shift-click that
-	 would overshoot stops at nine, and so does the factory itself (INI MaxQueueEntries, default 9). */
-TEST(a_factorys_queue_is_as_deep_as_the_button_strip)
+/** A factory queues a hundred, the control and shift batch, though the strip has nine buttons: the
+	 strip shows the queue in runs of one unit (INI MaxQueueEntries, default 100). */
+TEST(a_factorys_queue_holds_a_whole_batch)
 {
 	ProductionUpdateModuleData data;
 
-	CHECK_EQ( MAX_BUILD_QUEUE_BUTTONS, data.m_maxQueueEntries );
+	CHECK_EQ( CTRL_SHIFT_BUILD_QUEUE_COUNT, data.m_maxQueueEntries );
+	CHECK( data.m_maxQueueEntries > MAX_BUILD_QUEUE_BUTTONS );
+}
+
+/** The strip shows the queue in runs: eight A, four B, two A is three buttons, x8 x4 x2, and four
+	 more A queued after them join the last button, x6, not a fourth one. */
+TEST(the_build_queue_groups_runs_of_one_unit)
+{
+	const char units[ 2 ] = { 0, 0 };
+	const void *unitA = &units[ 0 ];
+	const void *unitB = &units[ 1 ];
+	std::vector< const void * > kinds;
+	kinds.insert( kinds.end(), 8, unitA );
+	kinds.insert( kinds.end(), 4, unitB );
+	kinds.insert( kinds.end(), 2, unitA );
+
+	std::vector< Int > runs = ControlBar_queueRuns( kinds );
+	CHECK_EQ( 3, (Int)runs.size() );
+	CHECK_EQ( 8, runs[ 0 ] );
+	CHECK_EQ( 4, runs[ 1 ] );
+	CHECK_EQ( 2, runs[ 2 ] );
+
+	kinds.insert( kinds.end(), 4, unitA );
+	runs = ControlBar_queueRuns( kinds );
+	CHECK_EQ( 3, (Int)runs.size() );
+	CHECK_EQ( 6, runs[ 2 ] );
+
+	// a cell holds ten at most: twelve A alone is two cells, x10 and x2
+	runs = ControlBar_queueRuns( std::vector< const void * >( 12, unitA ) );
+	CHECK_EQ( 2, (Int)runs.size() );
+	CHECK_EQ( MOST_PER_QUEUE_CELL, runs[ 0 ] );
+	CHECK_EQ( 2, runs[ 1 ] );
+
+	CHECK( ControlBar_queueRuns( std::vector< const void * >() ).empty() );
 }
 
 /** A docking ends on the frame the last box changes hands, not one action delay later.  Both ends
@@ -20588,10 +21767,9 @@ TEST(the_difficulty_ladder_climbs_in_every_direction_it_should)
 		CHECK( upper.m_expansionReach >= lower.m_expansionReach );
 	}
 
-	// the ends of the ladder are what they say they are: Easy ignores what it is facing and Brutal
-	// is the baseline, which means it counters fully
+	// Easy ignores what it is facing, Hard counters substantially, and higher rungs approach 1.0
 	CHECK_EQ( 0.0f, data.m_skill[ AISKILL_EASY ].m_counterCompositionWeight );
-	CHECK_EQ( 1.0f, data.m_skill[ AISKILL_BRUTAL ].m_counterCompositionWeight );
+	CHECK_NEAR( 0.65f, data.m_skill[ AISKILL_BRUTAL ].m_counterCompositionWeight, 0.01f );
 
 	// every rung scouts. An AI that never looks reads as broken, not as easy.
 	for( Int i = 0; i < AISKILL_COUNT; ++i )
@@ -20741,11 +21919,11 @@ TEST(an_ai_rating_is_easy_and_hard_at_their_anchors_and_one_curve_through_and_pa
 	CHECK( atMinus10.m_incomeBonusMaxPercent < easy.m_incomeBonusMaxPercent && atMinus10.m_incomeBonusMaxPercent >= 0 );
 	CHECK_EQ( 3, hard.m_secondBases );		// a count, no longer MAX_PLAYER_COUNT for "every empty start"
 	CHECK_EQ( 2, at15.m_secondBases );
-	// pace on EA's build delays: Hard is EA's, Easy half as slow again, a falling curve past both
+	// pace on EA's build delays: Hard is EA's, Easy 2.4x slower, a falling curve past both
 	CHECK_EQ( 1.0f, hard.m_buildDelayScale );
-	CHECK_EQ( 1.5f, easy.m_buildDelayScale );
-	CHECK_NEAR( 1.2f, at15.m_buildDelayScale, 1.0e-5f );
-	CHECK( at100.m_buildDelayScale > 0.5f && at100.m_buildDelayScale < 0.6f );
+	CHECK_EQ( 2.4f, easy.m_buildDelayScale );
+	CHECK_NEAR( 2.4f / 1.7f, at15.m_buildDelayScale, 1.0e-5f );
+	CHECK( at100.m_buildDelayScale > 0.35f && at100.m_buildDelayScale < 0.5f );
 	CHECK( atMinus10.m_buildDelayScale > easy.m_buildDelayScale );
 
 	// the curves themselves: a falling one hits Hard exactly and never 0, a rising share nears 1, Hard's 0
@@ -20774,18 +21952,13 @@ TEST(an_ai_rating_is_easy_and_hard_at_their_anchors_and_one_curve_through_and_pa
 	CHECK_EQ( 13, aiRatingLerp( 4133.33f, CENTERS ) );		// 3 + 3 * 3333.33 / 1000
 	CHECK_EQ( 2, aiRatingLerp( 466.67f, CENTERS ) );		// 3 / (1 + 333.33 / 1000)
 
-	// a Bool reads its nearest rung, so it flips at 1050 or 1550 and holds past the ends
-	CHECK( !easy.m_retreatIndividualUnits && medium.m_retreatIndividualUnits );
-	aiRatingProfile( 1049.9f, data.m_skill, &out );
-	CHECK( !out.m_retreatIndividualUnits );
-	aiRatingProfile( 1050.0f, data.m_skill, &out );
-	CHECK( out.m_retreatIndividualUnits );
+	// a Bool reads its nearest rung, so it flips at 1550 and holds past the ends
 	CHECK( !medium.m_massBeforeAttacking && hard.m_massBeforeAttacking );
 	aiRatingProfile( 1549.9f, data.m_skill, &out );
 	CHECK( !out.m_massBeforeAttacking );
 	aiRatingProfile( 1550.0f, data.m_skill, &out );
 	CHECK( out.m_massBeforeAttacking );
-	CHECK( at100.m_massBeforeAttacking && !atMinus10.m_retreatIndividualUnits );
+	CHECK( at100.m_massBeforeAttacking && !atMinus10.m_massBeforeAttacking );
 	CHECK_EQ( (Int)AISKILL_EASY, (Int)aiSkillOfRating( 1049.9f ) );
 	CHECK_EQ( (Int)AISKILL_MEDIUM, (Int)aiSkillOfRating( 1050.0f ) );
 	CHECK_EQ( (Int)AISKILL_MEDIUM, (Int)aiSkillOfRating( 1549.9f ) );
@@ -21039,19 +22212,28 @@ TEST(influence_map_covers_what_a_gun_reaches_and_the_high_ground_reaches_further
 	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );			// 175 away, out of a 100 gun's reach
 	CHECK_EQ( 0.0f, map.friendAt( 500.0f, 500.0f ) );
 
-	// the same gun thirty units up reaches 90 further (three a unit), which covers the 175 cell
+	// the same gun 75 units up reaches half again (the cap), which covers the cell 128 away and not 177
 	map.clear();
-	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 1000.0f );
-	CHECK_EQ( 1000.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
-	CHECK_EQ( 0.0f, map.enemyAt( 775.0f, 525.0f, AITHREAT_COST_MIX ) );
+	stampCost( map, 500.0f, 500.0f, 75.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 1000.0f, map.enemyAt( 625.0f, 525.0f, AITHREAT_COST_MIX ) );
+	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
 
-	// ... and a cell on a hill as high as the gun gets no bonus against it
+	// ... a cell on a hill as high as the gun gets no bonus against it
+	map.clear();
+	for( Int row = 0; row < map.getRows(); ++row )
+		for( Int col = 0; col < map.getCols(); ++col )
+			map.setCellHeight( col, row, 75.0f );
+	stampCost( map, 500.0f, 500.0f, 75.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 0.0f, map.enemyAt( 625.0f, 525.0f, AITHREAT_COST_MIX ) );
+
+	// ... and a gun 30 below the cells reaches a quarter less, so the cell 79 away is out of it
 	map.clear();
 	for( Int row = 0; row < map.getRows(); ++row )
 		for( Int col = 0; col < map.getCols(); ++col )
 			map.setCellHeight( col, row, 30.0f );
-	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 1000.0f );
-	CHECK_EQ( 0.0f, map.enemyAt( 675.0f, 525.0f, AITHREAT_COST_MIX ) );
+	stampCost( map, 500.0f, 500.0f, 0.0f, 100.0f, 1000.0f );
+	CHECK_EQ( 1000.0f, map.enemyAt( 525.0f, 525.0f, AITHREAT_COST_MIX ) );
+	CHECK_EQ( 0.0f, map.enemyAt( 575.0f, 525.0f, AITHREAT_COST_MIX ) );
 
 	stampCost( map, 500.0f, 500.0f, 30.0f, 100.0f, 500.0f );
 	CHECK_EQ( 1500.0f, map.enemyAt( 500.0f, 500.0f, AITHREAT_COST_MIX ) );
@@ -21345,6 +22527,69 @@ TEST(influence_map_layers_survive_a_save)
 	CHECK_EQ( 0.0f, loaded.hazardAt( 25.0f, 25.0f ) );
 }
 
+/** Helicopters held back from their wave (AIPlayer version 55) come back from a save held: who waits, the walkers
+	 they time themselves by, the road, its waypoint and both clocks.  A wait whose road was lost is let go, and a
+	 version 54 save reads nothing and leaves no wait behind. */
+TEST(ai_air_waits_survive_a_save)
+{
+	std::vector<AIPlayer::AirWait> held( 3 );
+	held[ 0 ].air.push_back( (ObjectID)101 );
+	held[ 0 ].air.push_back( (ObjectID)102 );
+	held[ 0 ].ground.push_back( (ObjectID)201 );
+	held[ 0 ].ground.push_back( (ObjectID)202 );
+	held[ 0 ].ground.push_back( (ObjectID)203 );
+	Coord3D a = { 100.0f, 200.0f, 5.0f }, b = { 900.5f, 1200.25f, 12.0f };
+	held[ 0 ].route.push_back( a );
+	held[ 0 ].route.push_back( b );
+	held[ 0 ].way = 17;
+	held[ 0 ].since = 4000;
+	held[ 0 ].due = 5800;
+	held[ 1 ].air.push_back( (ObjectID)301 );
+	held[ 1 ].ground.push_back( (ObjectID)401 );
+	held[ 1 ].route.push_back( b );
+	held[ 1 ].way = 0;		// round the guns on the flank legs
+	held[ 1 ].since = 4500;
+	held[ 1 ].due = 6100;
+	held[ 2 ].air.push_back( (ObjectID)501 );		// no road
+	held[ 2 ].way = 0;
+	held[ 2 ].since = 4600;
+	held[ 2 ].due = 6200;
+
+	MemoryXfer save;
+	AIPlayer::xferAirWaits( &save, held, 55 );
+	save.rewind();
+	std::vector<AIPlayer::AirWait> back( 1 );		// a load replaces what was there
+	back[ 0 ].air.push_back( (ObjectID)999 );
+	AIPlayer::xferAirWaits( &save, back, 55 );
+	CHECK_EQ( 2, (Int)back.size() );
+	if( back.size() == 2 )
+	{
+		for( Int w = 0; w < 2; ++w )
+		{
+			CHECK( back[ w ].air == held[ w ].air );
+			CHECK( back[ w ].ground == held[ w ].ground );
+			CHECK_EQ( held[ w ].route.size(), back[ w ].route.size() );
+			for( size_t p = 0; p < back[ w ].route.size() && p < held[ w ].route.size(); ++p )
+			{
+				CHECK_EQ( held[ w ].route[ p ].x, back[ w ].route[ p ].x );
+				CHECK_EQ( held[ w ].route[ p ].y, back[ w ].route[ p ].y );
+				CHECK_EQ( held[ w ].route[ p ].z, back[ w ].route[ p ].z );
+			}
+			CHECK_EQ( held[ w ].way, back[ w ].way );
+			CHECK_EQ( held[ w ].since, back[ w ].since );
+			CHECK_EQ( held[ w ].due, back[ w ].due );
+		}
+	}
+
+	MemoryXfer old;
+	std::vector<AIPlayer::AirWait> loaded( 1 );
+	loaded[ 0 ].air.push_back( (ObjectID)7 );
+	loaded[ 0 ].route.push_back( a );
+	old.rewind();
+	AIPlayer::xferAirWaits( &old, loaded, 54 );
+	CHECK( loaded.empty() );
+}
+
 /** Kiting: a unit steps back into the band between the enemy's reach and its own, and only when the
 	 band is wide enough to stand in. */
 TEST(kite_standoff_sits_between_the_two_ranges)
@@ -21435,8 +22680,87 @@ TEST(frames_to_kill_counts_shots_delays_and_reloads)
 	AIShotPattern harmless;
 	harmless.m_delayFrames = 30.0f;
 	CHECK_EQ( AI_CANNOT_KILL, aiFramesToKill( 480.0f, harmless ) );
+
+	// a placeholder gun never kills either: TroopCrawlerAssault does 0.00001 a shot, and against a
+	// 200,000 health scripted Humvee the shot count wrapped past an Int and read as a single shot, 20 frames
+	AIShotPattern placeholder;
+	placeholder.m_damagePerShot = 0.00001f;
+	placeholder.m_delayFrames = 20.0f;
+	CHECK_EQ( AI_CANNOT_KILL, aiFramesToKill( 200000.0f, placeholder ) );
+	CHECK_EQ( AI_CANNOT_KILL, aiFramesToKill( 100000.0f, placeholder ) );
 }
 
+
+/** The trade ledger blended into a paper score: nothing below the sample, then half the weight rising to all
+	* of it, the pair's trade averaged in once it has the sample too, and a unit that cannot hurt the kind
+	* left at 0.  The numbers are the Tank General's at Elo 3400 against GLA, a match's worth. */
+TEST(traded_score_blends_the_ledger_into_paper)
+{
+	CHECK_NEAR( 0.5f, aiTradeScore( 1000.0f, 1000.0f ), 0.0001f );
+	CHECK_NEAR( 1.0f, aiTradeScore( 1000.0f, 0.0f ), 0.0001f );
+	CHECK_NEAR( 0.5f, aiTradeScore( 0.0f, 0.0f ), 0.0001f );
+	CHECK_NEAR( 0.0f, aiTradeScore( 0.0f, 1000.0f ), 0.0001f );
+	CHECK_NEAR( 0.75f, aiTradeScore( 4000.0f, 1000.0f ), 0.001f );
+
+	// under the sample, paper alone; a weight of 0 (Easy) or a paper 0 never moves
+	CHECK_EQ( 0.574f, aiTradedScore( 0.574f, 0.5f, 900.0f, 1000.0f, 0.0f, 0.0f ) );
+	CHECK_EQ( 0.574f, aiTradedScore( 0.574f, 0.0f, 7925.0f, 15458.0f, 1650.0f, 9858.0f ) );
+	CHECK_EQ( 0.0f, aiTradedScore( 0.0f, 0.5f, 7925.0f, 15458.0f, 1650.0f, 9858.0f ) );
+	CHECK( aiTradeSampled( 1000.0f, 1000.0f ) );
+	CHECK( !aiTradeSampled( 1000.0f, 999.0f ) );
+
+	// at the sample's first step half the weight, at a full sample all of it
+	const Real seen = aiTradeScore( 1000.0f, 1000.0f );
+	CHECK_NEAR( 0.8f + 0.25f * ( seen - 0.8f ), aiTradedScore( 0.8f, 0.5f, 1000.0f, 1000.0f, 0.0f, 0.0f ), 0.0001f );
+	CHECK_NEAR( 0.8f + 0.5f * ( seen - 0.8f ), aiTradedScore( 0.8f, 0.5f, 3000.0f, 3000.0f, 0.0f, 0.0f ), 0.0001f );
+	CHECK_NEAR( 0.8f + 0.5f * ( seen - 0.8f ), aiTradedScore( 0.8f, 0.5f, 30000.0f, 30000.0f, 0.0f, 0.0f ), 0.0001f );
+
+	// the Dragon over the Battlemaster against Scorpions on paper, the other way round in the ledger at Hard
+	const Real dragon = aiTradedScore( 0.574f, 0.5f, 7925.0f, 15458.0f, 1650.0f, 9858.0f );
+	const Real battlemaster = aiTradedScore( 0.512f, 0.5f, 20108.0f, 13592.0f, 12900.0f, 8575.0f );
+	CHECK( battlemaster > dragon );
+	// a pair under the sample leaves the type's trade alone
+	CHECK_NEAR( aiTradedScore( 0.574f, 0.5f, 7925.0f, 15458.0f, 0.0f, 0.0f ), aiTradedScore( 0.574f, 0.5f, 7925.0f, 15458.0f, 900.0f, 1000.0f ), 0.0001f );
+}
+
+/** The walk between two ground units, as a Dragon (reach 75, slow) and a Scorpion (150, turret, faster) have it. */
+TEST(outranged_unit_walks_in_under_fire_and_a_crusher_drives_over)
+{
+	const AICloseIn dragon = { 75.0f, 1.0f, FALSE, FALSE };
+	const AICloseIn scorpion = { 150.0f, 1.5f, FALSE, TRUE };
+	const AICloseIn tank = { 150.0f, 1.5f, TRUE, TRUE };
+	const AICloseIn rifleman = { 100.0f, 1.0f, FALSE, TRUE };
+
+	// same reach, neither crushes: the damage race stands
+	Real mine = 400.0f, theirs = 600.0f;
+	aiCloseInFrames( scorpion, scorpion, &mine, &theirs );
+	CHECK_EQ( 400.0f, mine );
+	CHECK_EQ( 600.0f, theirs );
+
+	// 75 frames of walk come off the Scorpion's kill, and kited, the Dragon fires a quarter of its shots
+	mine = 400.0f;
+	theirs = 600.0f;
+	aiCloseInFrames( dragon, scorpion, &mine, &theirs );
+	CHECK_NEAR( 1600.0f, mine, 0.01f );
+	CHECK_NEAR( 525.0f, theirs, 0.01f );
+	// the same pair asked from the other side
+	aiCloseInFrames( scorpion, dragon, &( mine = 600.0f ), &( theirs = 400.0f ) );
+	CHECK_NEAR( 525.0f, mine, 0.01f );
+	CHECK_NEAR( 1600.0f, theirs, 0.01f );
+	// the walk never stands for more than three quarters of a kill
+	aiCloseInFrames( scorpion, dragon, &( mine = 40.0f ), &( theirs = 400.0f ) );
+	CHECK_NEAR( 10.0f, mine, 0.01f );
+
+	// a tank is on the man it can crush within its own reach's drive, and does not back away from him
+	aiCloseInFrames( tank, rifleman, &( mine = 900.0f ), &( theirs = 800.0f ) );
+	CHECK_NEAR( 100.0f, mine, 0.01f );
+	CHECK_NEAR( 800.0f, theirs, 0.01f );
+
+	// one that cannot hurt the other still cannot
+	aiCloseInFrames( tank, rifleman, &( mine = AI_CANNOT_KILL ), &( theirs = 800.0f ) );
+	CHECK_EQ( AI_CANNOT_KILL, mine );
+	CHECK_EQ( 800.0f, theirs );
+}
 
 /** One pairing as a score: money for money, log scale, and the two directions of it sum to one. */
 TEST(matchup_score_is_money_for_money)
@@ -21742,8 +23066,8 @@ TEST(the_ladder_presses_more_buttons_as_it_climbs)
 {
 	TAiData data;
 	CHECK_EQ( 0, data.m_skill[ AISKILL_EASY ].m_unitAbilities );
-	CHECK_EQ( 1, data.m_skill[ AISKILL_MEDIUM ].m_unitAbilities );
-	CHECK_EQ( 2, data.m_skill[ AISKILL_BRUTAL ].m_unitAbilities );
+	CHECK_EQ( 0, data.m_skill[ AISKILL_MEDIUM ].m_unitAbilities );
+	CHECK_EQ( 1, data.m_skill[ AISKILL_BRUTAL ].m_unitAbilities );
 }
 
 
@@ -22439,6 +23763,15 @@ TEST(ground_flood_goes_round_the_wall_nearest_first)
 	while( capped.next( &x, &y, &d ) )
 		++count;
 	CHECK_EQ( count, 3 );		// the source and its two side neighbours
+
+	// a reset flood, stopped half way last time, walks as a new one does
+	capped.reset( groundFloodTestWalkable, NULL );
+	capped.addSource( 0, 0 );
+	count = 0;
+	while( capped.next( &x, &y, &d ) )
+		++count;
+	CHECK_EQ( count, 7 * 5 - 4 );
+	CHECK( capped.field() == field );
 }
 
 /** Seven cells in ten open, scattered by a fixed LCG. */
@@ -22449,9 +23782,7 @@ static Bool fieldTestWalkable( Int x, Int y, void * )
 	return theFieldTestWalk[ y * FIELD_TEST_WIDTH + x ] != 0;
 }
 
-/** The whole-grid field worked in pieces ends with the ground flood's field on the same ground, whatever the
-	 pieces: a source on a wall, one off the grid and one given twice included. */
-TEST(ground_field_matches_the_ground_flood_in_any_pieces)
+static void scatterFieldTestWalls( void )
 {
 	UnsignedInt seed = 12345u;
 	for( Int i = 0; i < FIELD_TEST_WIDTH * FIELD_TEST_HEIGHT; ++i )
@@ -22459,6 +23790,50 @@ TEST(ground_field_matches_the_ground_flood_in_any_pieces)
 		seed = seed * 1103515245u + 12345u;
 		theFieldTestWalk[ i ] = ( ( seed >> 16 ) % 100 ) < 70 ? 1 : 0;
 	}
+}
+
+/** The cells read off a finished field are the ones the flood that made it hands out, on the strides and between
+	 the distances asked for, nearest first and in row order among cells as far. */
+TEST(cells_by_ground_are_the_floods_cells_nearest_first)
+{
+	scatterFieldTestWalls();
+	const ICoord2D origin = { 20, 17 };
+	const Int STRIDE = 3;
+	const Int NEAREST = 4;
+	const Int FURTHEST = 60;
+	AIGroundFlood flood( FIELD_TEST_WIDTH, FIELD_TEST_HEIGHT, fieldTestWalkable, NULL );
+	flood.addSource( origin.x, origin.y );
+	std::vector< std::pair<Int, Int> > handedOut;		// distance, cell
+	Int x, y, d;
+	while( flood.next( &x, &y, &d ) )
+		if( d >= NEAREST && d <= FURTHEST && ( x - origin.x ) % STRIDE == 0 && ( y - origin.y ) % STRIDE == 0 )
+			handedOut.push_back( std::make_pair( d, y * FIELD_TEST_WIDTH + x ) );
+	std::sort( handedOut.begin(), handedOut.end() );
+	CHECK( handedOut.size() > 20 );
+
+	IRegion2D wholeGrid;
+	wholeGrid.lo.x = 0;
+	wholeGrid.lo.y = 0;
+	wholeGrid.hi.x = FIELD_TEST_WIDTH - 1;
+	wholeGrid.hi.y = FIELD_TEST_HEIGHT - 1;
+	std::vector<Int> cells;
+	aiCellsByGround( flood.field(), FIELD_TEST_WIDTH, origin, STRIDE, wholeGrid, NEAREST, FURTHEST, &cells );
+	CHECK_EQ( cells.size(), handedOut.size() );
+	for( size_t i = 0; i < cells.size() && i < handedOut.size(); ++i )
+		CHECK_EQ( cells[ i ], handedOut[ i ].second );
+
+	// a window without a reachable cell on the strides gives none
+	IRegion2D corner = wholeGrid;
+	corner.hi = corner.lo;
+	aiCellsByGround( flood.field(), FIELD_TEST_WIDTH, origin, STRIDE, corner, NEAREST, FURTHEST, &cells );
+	CHECK( cells.empty() );
+}
+
+/** The whole-grid field worked in pieces ends with the ground flood's field on the same ground, whatever the
+	 pieces: a source on a wall, one off the grid and one given twice included. */
+TEST(ground_field_matches_the_ground_flood_in_any_pieces)
+{
+	scatterFieldTestWalls();
 	theFieldTestWalk[ 0 ] = 0;
 	const Int SOURCES = 5;
 	const Int sources[ SOURCES ][ 2 ] = { { 0, 0 }, { 40, 30 }, { 60, 46 }, { 40, 30 }, { 61, 3 } };
@@ -22512,8 +23887,8 @@ TEST(extra_factory_follows_the_queue)
 	const Int PASS = 10 * LOGICFRAMES_PER_GAME_SECOND;		// the spend pass that samples it (ECONOMY_CHECK_RATE)
 	const Int EASY = aiBacklogSamples( data.m_skill[ AISKILL_EASY ].m_factoryBacklogSeconds, PASS );
 	const Int HARD = aiBacklogSamples( data.m_skill[ AISKILL_BRUTAL ].m_factoryBacklogSeconds, PASS );
-	CHECK_EQ( 9, EASY );		// 90 s
-	CHECK_EQ( 8, aiBacklogSamples( data.m_skill[ AISKILL_MEDIUM ].m_factoryBacklogSeconds, PASS ) );		// 75 s, rounded up
+	CHECK_EQ( 18, EASY );		// 180 s
+	CHECK_EQ( 12, aiBacklogSamples( data.m_skill[ AISKILL_MEDIUM ].m_factoryBacklogSeconds, PASS ) );		// 120 s
 	CHECK_EQ( 5, HARD );		// 45 s, rounded up
 	CHECK_EQ( 1, aiBacklogSamples( 0.0f, PASS ) );
 	CHECK_EQ( AI_FACTORY_HISTORY_PASSES, aiBacklogSamples( 3600.0f, PASS ) );
@@ -22550,10 +23925,10 @@ TEST(extra_factory_follows_the_queue)
 	aiSampleFactories( &history, &count, TRUE, 0 );
 	aiSampleFactories( &history, &count, TRUE, 0 );
 	CHECK( aiWantsAnotherFactory( 1, 0, history, count, HARD ) );
-	CHECK( aiWantsAnotherFactory( 2, 0, 0x1FE, 9, EASY ) );		// 8 of 9, the newest idle
-	// under 80% holds: 3 of 5, 7 of 9
+	CHECK( aiWantsAnotherFactory( 2, 0, 0x3FFFE, 18, EASY ) );		// 17 of 18, the newest idle
+	// under 80% holds: 3 of 5, 14 of 18
 	CHECK( !aiWantsAnotherFactory( 1, 0, 0x15, 5, HARD ) );
-	CHECK( !aiWantsAnotherFactory( 2, 0, 0x1F6, 9, EASY ) );
+	CHECK( !aiWantsAnotherFactory( 2, 0, 0x3FFF0, 18, EASY ) );
 
 	// the window rolls: old full passes drop out of it
 	for( Int i = 0; i < 2; ++i )
@@ -22986,7 +24361,7 @@ TEST(a_cash_hoard_shortens_the_wait_but_only_so_far)
 	// the rated pace comes last, on the finished delay: Hard's 1 leaves every frame count as it was
 	for( Int frames = 0; frames <= 3000; frames += 7 )
 		CHECK_EQ( frames, aiScaledBuildDelay( frames, data.m_skill[ AISKILL_BRUTAL ].m_buildDelayScale ) );
-	CHECK_EQ( 450, aiScaledBuildDelay( 300, data.m_skill[ AISKILL_EASY ].m_buildDelayScale ) );
+	CHECK_EQ( 720, aiScaledBuildDelay( 300, data.m_skill[ AISKILL_EASY ].m_buildDelayScale ) );
 	AIDifficultyProfile at100;
 	aiRatingProfile( 4133.33f, data.m_skill, &at100 );
 	CHECK( aiScaledBuildDelay( 300, at100.m_buildDelayScale ) < 180 );
@@ -23364,6 +24739,47 @@ TEST(pressure_rises_with_the_chance_of_winning_and_falls_back_with_it)
 	CHECK( aiReleaseWaveAt( AIPRESSURE_DEFEND, 12000.0f, WAVE, 0, MAX_HOLD ) );
 	CHECK( aiReleaseWaveAt( AIPRESSURE_DEFEND, 6000.0f, WAVE, 2 * MAX_HOLD, MAX_HOLD ) );
 	CHECK( !aiReleaseWaveAt( AIPRESSURE_DEFEND, 900.0f, WAVE, 20 * MAX_HOLD, MAX_HOLD ) );
+}
+
+// #1216: a helicopter held back from a walking wave flies its road when its own pace brings it to the end
+// no sooner than the walkers
+TEST(ai_wave_helicopters_fly_when_the_walkers_are_due)
+{
+	std::vector<Coord3D> road;
+	Coord3D p;
+	p.z = 0.0f;
+	p.x = 0.0f;    p.y = 0.0f;    road.push_back( p );
+	p.x = 3000.0f; p.y = 0.0f;    road.push_back( p );
+	p.x = 3000.0f; p.y = 1000.0f; road.push_back( p );
+
+	// at home, short of the first point: to it and the whole road on
+	Coord3D home;
+	home.x = -400.0f; home.y = 0.0f; home.z = 0.0f;
+	CHECK_NEAR( 4400.0f, aiRouteLeft( road, &home ), 0.5f );
+	// on the second stretch, 400 short of its end
+	Coord3D along;
+	along.x = 3000.0f; along.y = 600.0f; along.z = 0.0f;
+	CHECK_NEAR( 400.0f, aiRouteLeft( road, &along ), 0.5f );
+	// on the first stretch, past its start: no shortcut across the corner to the end
+	Coord3D early;
+	early.x = 500.0f; early.y = 0.0f; early.z = 0.0f;
+	CHECK_NEAR( 3500.0f, aiRouteLeft( road, &early ), 0.5f );
+	// beside the first stretch: onto it, then down the road
+	Coord3D beside;
+	beside.x = 1500.0f; beside.y = 200.0f; beside.z = 0.0f;
+	CHECK_NEAR( 2700.0f, aiRouteLeft( road, &beside ), 0.5f );
+	CHECK_NEAR( 4000.0f, aiRouteLeft( road, &road[ 0 ] ), 0.5f );
+	CHECK_NEAR( 0.0f, aiRouteLeft( std::vector<Coord3D>(), &along ), 0.001f );
+
+	// the 7v1's numbers: walkers at 1.5 a frame, a Comanche at 6.0 from home 4400 out.  It waits while the
+	// walkers have more than a quarter of its road left, and flies at 1100
+	CHECK( !aiAirWaitOver( 4000.0f, 1.5f, 4400.0f, 6.0f ) );
+	CHECK( !aiAirWaitOver( 1200.0f, 1.5f, 4400.0f, 6.0f ) );
+	CHECK( aiAirWaitOver( 1100.0f, 1.5f, 4400.0f, 6.0f ) );
+	CHECK( aiAirWaitOver( 0.0f, 1.5f, 4400.0f, 6.0f ) );
+	// a speed it cannot read never keeps it home
+	CHECK( aiAirWaitOver( 4000.0f, 0.0f, 4400.0f, 6.0f ) );
+	CHECK( aiAirWaitOver( 4000.0f, 1.5f, 4400.0f, 0.0f ) );
 }
 
 
@@ -23957,6 +25373,99 @@ TEST(the_logic_thread_forks_on_its_own_pool_and_reads_live_state)
 	JobSystem::shutdown();
 }
 
+/* A flow field laid out beside the tick (FlowFieldEngine::refreshStaleFields): the job runs once whether a
+	 worker takes it or the thread that waits for it does, and the forks go on meanwhile. */
+static void jobTestBackground( Int, void *context )
+{
+	static_cast<std::atomic<Int> *>( context )->fetch_add( JobSystem::isInsideJob() ? 1 : 1000 );
+}
+
+TEST(a_background_job_runs_once_beside_the_forks)
+{
+	enum { ROUNDS = 200, FORK_ITEMS = 64 };
+	const Int workerCounts[] = { 0, 1, 4 };
+	for( Int workers : workerCounts )
+	{
+		JobSystem::shutdown();
+		JobSystem::init( workers );
+		JobSystem::finishBackground();		// nothing to wait for
+
+		std::atomic<Int> runs( 0 );
+		LogicThread::t_isLogicThread = TRUE;		// the forks go to the background job's own pool
+		for( Int round = 0; round < ROUNDS; ++round )
+		{
+			resetJobVisits();
+			JobSystem::runInBackground( jobTestBackground, &runs );
+			JobSystem::parallel_for( FORK_ITEMS, 1, jobTestCount, NULL );
+			for( Int i = 0; i < FORK_ITEMS; ++i )
+				CHECK_EQ( 1, s_jobVisits[ i ] );
+			JobSystem::finishBackground();
+			CHECK_EQ( round + 1, runs.load() );
+		}
+		LogicThread::t_isLogicThread = FALSE;
+
+		JobSystem::runInBackground( jobTestBackground, &runs );
+		JobSystem::shutdown();						// with the job still about
+		CHECK_EQ( ROUNDS + 1, runs.load() );
+	}
+}
+
+/* Crash report 3999: workers asking one armor or model finder at the same time broke its map. It takes no
+	 lock now, so here every worker asks for every set of conditions at once, from an empty finder. */
+struct TestConditionSet
+{
+	ArmorSetFlags m_conditions;
+
+	Int getConditionsYesCount() const { return 1; }
+	const ArmorSetFlags &getNthConditionsYes( Int ) const { return m_conditions; }
+	AsciiString getDescription() const { return AsciiString( "TestConditionSet" ); }
+};
+enum { CONDITION_SET_COUNT = 1 << ARMORSET_COUNT };
+
+struct TestConditionLookup
+{
+	std::vector<TestConditionSet> m_sets;
+	SparseMatchFinder<TestConditionSet, ArmorSetFlags> m_finder;
+};
+
+static void findConditionSetJob( Int index, void *context )
+{
+	const TestConditionLookup &lookup = *static_cast<const TestConditionLookup *>( context );
+	const TestConditionSet *wanted = &lookup.m_sets[ index % CONDITION_SET_COUNT ];
+	s_jobVisits[ index ] = lookup.m_finder.findBestInfo( lookup.m_sets, wanted->m_conditions ) == wanted ? 1 : 0;
+}
+
+TEST(a_match_finder_asked_by_every_worker_at_once_answers_right)
+{
+	enum { ROUNDS = 50 };
+	TestConditionLookup lookup;
+	lookup.m_sets.resize( CONDITION_SET_COUNT );
+	for( Int set = 0; set < CONDITION_SET_COUNT; ++set )
+		for( Int bit = 0; bit < ARMORSET_COUNT; ++bit )
+			lookup.m_sets[ set ].m_conditions.set( bit, ( set >> bit ) & 1 );
+
+	CriticalSection poolLock;		// as WinMain installs it: a miss allocates
+	TheMemoryPoolCriticalSection = &poolLock;
+	JobSystem::shutdown();
+	JobSystem::init( 8 );
+	for( Int round = 0; round < ROUNDS; ++round )
+	{
+		lookup.m_finder.clear();
+		resetJobVisits();
+		JobSystem::parallel_for( JOB_TEST_MAX, 1, findConditionSetJob, &lookup );
+		Int answeredRight = 0;
+		for( Int i = 0; i < JOB_TEST_MAX; ++i )
+			answeredRight += s_jobVisits[ i ];
+		CHECK_EQ( (Int)JOB_TEST_MAX, answeredRight );
+	}
+	JobSystem::shutdown();
+	TheMemoryPoolCriticalSection = NULL;
+
+	// a copy answers out of its own sets, never the original's
+	TestConditionLookup copy( lookup );
+	CHECK( copy.m_finder.findBestInfo( copy.m_sets, copy.m_sets[ 5 ].m_conditions ) == &copy.m_sets[ 5 ] );
+}
+
 /* A jet 0.14 off on one seat: the draw stored a speed in the jet's physics while the tick ran beside it.
 	 Every lazy logic cache the client reaches (speed, facing, heights, armour, a weapon's status) stores
 	 only where Thing::isCachePeek says no; this pins who that is. */
@@ -24448,147 +25957,21 @@ static Bool hudRegionInside( const IRegion2D &inner, const IRegion2D &outer )
 	return inner.lo.x >= outer.lo.x && inner.lo.y >= outer.lo.y && inner.hi.x <= outer.hi.x && inner.hi.y <= outer.hi.y;
 }
 
-static Bool hudRegionsOverlap( const IRegion2D &a, const IRegion2D &b )
-{
-	return a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y;
-}
-
-/// Every cell in `cells` is non-empty, inside `parent`, and clear of every other.
-static void checkHudCells( const IRegion2D *const *cells, Int count, const IRegion2D &parent )
-{
-	for( Int i = 0; i < count; ++i )
-	{
-		CHECK( cells[ i ]->width() > 0 && cells[ i ]->height() > 0 );
-		CHECK( hudRegionInside( *cells[ i ], parent ) );
-		for( Int j = i + 1; j < count; ++j )
-			CHECK( !hudRegionsOverlap( *cells[ i ], *cells[ j ] ) );
-	}
-}
-
 TEST(hud_layout_rects_tile_the_screen)
 {
-	/* The sidebar layout's rectangles (docs/plans/HUD-SIDEBAR-LAYOUT.md): the 1920x1080 design as drawn,
-		 and at every other screen and HudWidth the open world, the sidebar and the strip tile the HUD
-		 area with no cell of one group on another. */
+	/* The interface's area and scale at every screen and HudWidth: the area centred and the full
+		 height, the open world all of it, and the cells left for the bar's own layout. */
 	HudLayoutRects r;
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_FULL, &r );
-	CHECK_EQ( r.layout, (Int)HUD_LAYOUT_SIDEBAR );
-	CHECK_EQ( r.sidebar.lo.x, 1600 );
-	CHECK_EQ( r.sidebar.width(), 320 );
-	CHECK_EQ( r.sidebar.height(), 1080 );
-	CHECK_EQ( r.strip.lo.y, 1016 );
-	CHECK_EQ( r.strip.height(), 64 );
-	CHECK_EQ( r.strip.width(), 1600 );
-	CHECK_EQ( r.play.hi.x, 1600 );
-	CHECK_EQ( r.play.hi.y, 1016 );
-	CHECK_EQ( r.radar.lo.x, 1608 );
-	CHECK_EQ( r.radar.lo.y, 56 );
-	CHECK_EQ( r.radar.width(), 304 );
-	// down to the tabs one grid of four 70 wide columns 8 apart over the radar's width: the menu, the
-	// Sell key and the first tab share column 0, the money and the General button two columns each
-	for( Int i = 0; i < HUD_SIDEBAR_TABS; ++i )
-	{
-		CHECK_EQ( r.tabs[ i ].lo.x, 1608 + 78 * i );
-		CHECK_EQ( r.tabs[ i ].width(), 70 );
-		CHECK_EQ( r.tabs[ i ].lo.y, 420 );
-	}
-	CHECK_EQ( r.tabs[ 3 ].hi.x, r.radar.hi.x );
-	CHECK_EQ( r.menuButton.lo.x, r.tabs[ 0 ].lo.x );
-	CHECK_EQ( r.menuButton.hi.x, r.tabs[ 0 ].hi.x );
-	CHECK_EQ( r.sellButton.lo.x, r.tabs[ 0 ].lo.x );
-	CHECK_EQ( r.sellButton.hi.x, r.tabs[ 0 ].hi.x );
-	CHECK_EQ( r.repairButton.lo.x, r.tabs[ 1 ].lo.x );
-	CHECK_EQ( r.repairButton.hi.x, r.tabs[ 1 ].hi.x );
-	CHECK_EQ( r.money.lo.x, r.tabs[ 1 ].lo.x );
-	CHECK_EQ( r.money.hi.x, r.tabs[ 2 ].hi.x );
-	CHECK_EQ( r.generalButton.lo.x, r.tabs[ 2 ].lo.x );
-	CHECK_EQ( r.generalButton.hi.x, r.tabs[ 3 ].hi.x );
-	CHECK_EQ( r.diplomacyButton.lo.x, r.tabs[ 3 ].lo.x );
-	CHECK_EQ( r.diplomacyButton.hi.x, r.tabs[ 3 ].hi.x );
-	CHECK_EQ( r.powerRail.lo.y, r.pickerAll.lo.y );
-	CHECK( r.powerRail.hi.x < r.pickerAll.lo.x );
-	// three wells of 92x75 across the tabs' 1624..1912, seven rows down to 1040, 4 over the arrows
-	CHECK_EQ( HUD_SIDEBAR_CAMEO_COLUMNS, 3 );
-	CHECK_EQ( HUD_SIDEBAR_CAMEO_ROWS, 7 );
-	CHECK_EQ( r.cameos[ 0 ].lo.x, 1624 );
-	CHECK_EQ( r.cameos[ 0 ].width(), 92 );
-	CHECK_EQ( r.cameos[ 0 ].height(), 75 );
-	CHECK_EQ( r.cameos[ 1 ].lo.x, 1722 );
-	CHECK_EQ( r.cameos[ 1 ].lo.y, 491 );
-	CHECK_EQ( r.cameos[ 2 ].hi.x, 1912 );
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEO_COLUMNS ].lo.y, 570 );
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].lo.y, 965 );		// 491 + 6 * 79
-	CHECK_EQ( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].hi.y, 1040 );
-	CHECK_EQ( r.arrowDown.lo.y, 1044 );
-	CHECK_EQ( r.pickerAll.lo.x, 1624 );
-	CHECK_EQ( r.pickerAll.width(), 50 );
-	CHECK_EQ( r.pickerAll.height(), 28 );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.x, 1680 );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.x - r.pickerAll.hi.x, r.cameos[ 1 ].lo.x - r.cameos[ 0 ].hi.x );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].lo.x, 1848 );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].width(), 50 );
-	CHECK_EQ( r.pickerChips[ HUD_SIDEBAR_PICKER_CHIPS - 1 ].hi.x, 1898 );
-	for( Int i = 0; i < HUD_SIDEBAR_PICKER_CHIPS; ++i )
-		CHECK_EQ( r.pickerChips[ i ].width(), r.pickerAll.width() );
-	CHECK_EQ( r.pickerChips[ 0 ].lo.y, 459 );
-	CHECK_EQ( r.pickerAll.lo.y - r.tabs[ 0 ].hi.y, 3 );
-	CHECK_EQ( r.cameos[ 0 ].lo.y - r.pickerAll.hi.y, 4 );
-	CHECK_EQ( r.pickerChips[ 0 ].height(), 28 );
-	CHECK_EQ( r.powerRail.hi.y, 1072 );
-	// the commands at the art's own 60x48, 8 in from the strip's top and foot like the clock
-	CHECK_EQ( r.stripButtons[ 13 ].lo.x, 840 );
-	CHECK_EQ( r.stripButtons[ 13 ].hi.x, 900 );
-	CHECK_EQ( r.stripButtons[ 0 ].lo.y, 1024 );
-	CHECK_EQ( r.stripButtons[ 0 ].width(), HUD_CAMEO_ART_W );
-	CHECK_EQ( r.stripButtons[ 0 ].height(), HUD_CAMEO_ART_H );
-	CHECK_EQ( r.stripClock.lo.x, 1500 );
-	CHECK_EQ( r.card.lo.x, 0 );
-	CHECK_EQ( r.card.lo.y, 896 );
-	CHECK_EQ( r.card.hi.x, 470 );
-	CHECK_EQ( r.card.hi.y, 1016 );
-	CHECK_EQ( r.medallion.hi.x, 136 );
-	CHECK_EQ( r.portrait.lo.x, 8 );
-	CHECK_EQ( r.portrait.lo.y, 904 );
-	CHECK_EQ( r.portrait.hi.x, 124 );
-	CHECK_EQ( r.portrait.hi.y, 994 );
-	CHECK_EQ( r.rankRect.lo.y, 998 );
-	CHECK_EQ( r.rankRect.hi.y, 1012 );
-	CHECK_EQ( r.labelPlate.lo.x, 136 );
-	CHECK_EQ( r.labelPlate.lo.y, 932 );
-	CHECK_EQ( r.nameText.lo.x, 146 );
-	CHECK_EQ( r.nameText.lo.y, 935 );
-	CHECK_EQ( r.nameText.hi.y, 953 );
-	CHECK_EQ( r.healthBar.lo.y, 956 );
-	CHECK_EQ( r.healthBar.hi.x, 462 );
-	CHECK_EQ( r.healthBar.hi.y, 962 );
-	CHECK_EQ( r.tray.lo.x, 140 );
-	CHECK_EQ( r.tray.lo.y, 966 );
-	CHECK_EQ( r.trayCells[ 0 ].lo.x, 146 );
-	CHECK_EQ( r.trayCells[ 0 ].lo.y, 970 );
-	CHECK_EQ( r.trayCells[ 0 ].width(), 50 );
-	CHECK_EQ( r.trayCells[ 0 ].height(), 42 );
-	CHECK_EQ( r.trayCells[ HUD_TRAY_CELLS - 1 ].lo.x, 411 );
-	CHECK_EQ( r.trayCells[ HUD_TRAY_CELLS - 1 ].hi.y, 1012 );
-	CHECK_EQ( r.powersWindow.lo.x, 1400 );
-	CHECK_EQ( r.superweaponRow.hi.x, 1600 );
-	CHECK_EQ( r.superweaponRow.hi.x, r.sidebar.lo.x );
-	CHECK_EQ( r.superweaponRow.width(), 288 );
-	CHECK_EQ( r.superweaponRow.height(), 40 );
-	CHECK_EQ( r.superweaponRow.hi.y, 1008 );
-	CHECK_EQ( r.superweaponRowPitch, 44 );
 
-	// the pictures keep the art's 5:4 in wells of another shape: the portrait in its 116x90, a tray
-	// tile in what 2 in from its 50x42 leaves
-	IRegion2D fit = HudFitAspect( r.portrait, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
+	// the pictures keep the art's 5:4 in wells of another shape: a 116x90 portrait well, a tray tile in
+	// what 2 in from its 50x42 leaves
+	const IRegion2D portrait = { { 8, 904 }, { 124, 994 } };
+	IRegion2D fit = HudFitAspect( portrait, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
 	CHECK_EQ( fit.width(), 113 );
 	CHECK_EQ( fit.height(), 90 );
 	CHECK_EQ( fit.lo.x, 9 );
-	CHECK_EQ( fit.lo.y, r.portrait.lo.y );
-	IRegion2D well = r.trayCells[ 0 ];
-	well.lo.x += 2;
-	well.lo.y += 2;
-	well.hi.x -= 2;
-	well.hi.y -= 2;
+	CHECK_EQ( fit.lo.y, portrait.lo.y );
+	const IRegion2D well = { { 148, 972 }, { 194, 1010 } };
 	fit = HudFitAspect( well, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H );
 	CHECK_EQ( fit.width(), 46 );
 	CHECK_EQ( fit.height(), 37 );
@@ -24596,11 +25979,9 @@ TEST(hud_layout_rects_tile_the_screen)
 	IRegion2D none = { { 5, 5 }, { 5, 9 } };
 	CHECK_EQ( HudFitAspect( none, HUD_CAMEO_ART_W, HUD_CAMEO_ART_H ).hi.y, 9 );		// no width: as it went in
 
-	// Classic fills the area only
-	HudLayoutForScreen( 1920, 1080, HUD_LAYOUT_CLASSIC, HUD_WIDTH_FULL, &r );
-	CHECK_EQ( r.layout, (Int)HUD_LAYOUT_CLASSIC );
+	// the area only, the bar places its own panels
+	HudLayoutForScreen( 1920, 1080, HUD_WIDTH_FULL, &r );
 	CHECK_EQ( r.area.width(), 1920 );
-	CHECK_EQ( r.sidebar.width(), 0 );
 
 	// HudWidth: 1920x1080 is the whole screen at every choice; ultrawide narrows to a centred 16:9 or 43:18
 	for( Int c = 0; c < HUD_WIDTH_COUNT; ++c )
@@ -24617,9 +25998,9 @@ TEST(hud_layout_rects_tile_the_screen)
 	CHECK_EQ( HudAreaForScreen( 5120, 1440, HUD_WIDTH_21_9 ).width(), 3440 );
 	CHECK_EQ( HudAreaForScreen( 5120, 1440, HUD_WIDTH_FULL ).width(), 5120 );
 	CHECK_EQ( HudAreaForScreen( 1024, 768, HUD_WIDTH_16_9 ).width(), 1024 );
-	HudLayoutForScreen( 5120, 1440, HUD_LAYOUT_SIDEBAR, HUD_WIDTH_16_9, &r );
-	CHECK_EQ( r.sidebar.hi.x, 3840 );
-	CHECK_EQ( r.strip.lo.x, 1280 );
+	HudLayoutForScreen( 5120, 1440, HUD_WIDTH_16_9, &r );
+	CHECK_EQ( r.area.lo.x, 1280 );
+	CHECK_EQ( r.area.hi.x, 3840 );
 	CHECK_EQ( r.world.width(), 5120 );
 
 	static const Int screens[][ 2 ] =
@@ -24632,121 +26013,23 @@ TEST(hud_layout_rects_tile_the_screen)
 		for( Int c = 0; c < HUD_WIDTH_COUNT; ++c )
 		{
 			const Int w = screens[ s ][ 0 ], h = screens[ s ][ 1 ];
-			HudLayoutForScreen( w, h, HUD_LAYOUT_SIDEBAR, c, &r );
+			HudLayoutForScreen( w, h, c, &r );
 
 			CHECK( hudRegionInside( r.area, r.screen ) );
 			CHECK_EQ( r.area.height(), h );
 			CHECK( ( w - r.area.hi.x ) - r.area.lo.x >= 0 && ( w - r.area.hi.x ) - r.area.lo.x <= 1 );		// centred, an odd pixel on the right
 			CHECK_EQ( r.world.width(), w );
-			CHECK_EQ( r.sidebar.hi.x, r.area.hi.x );
-			CHECK_EQ( r.strip.lo.x, r.area.lo.x );
-
-			// play, sidebar and strip tile the area
-			CHECK( hudRegionInside( r.play, r.area ) );
-			CHECK( hudRegionInside( r.sidebar, r.area ) );
-			CHECK( hudRegionInside( r.strip, r.area ) );
-			CHECK( !hudRegionsOverlap( r.play, r.sidebar ) );
-			CHECK( !hudRegionsOverlap( r.play, r.strip ) );
-			CHECK( !hudRegionsOverlap( r.sidebar, r.strip ) );
-			CHECK_EQ( hudRegionArea( r.play ) + hudRegionArea( r.sidebar ) + hudRegionArea( r.strip ), hudRegionArea( r.area ) );
+			CHECK_EQ( hudRegionArea( r.play ), hudRegionArea( r.area ) );
+			CHECK( r.scale > 0.0f );
 			if( c == HUD_WIDTH_FULL )
 				CHECK_EQ( hudRegionArea( r.area ), w * h );
-
-			const IRegion2D *side[ 11 + HUD_SIDEBAR_TABS + HUD_SIDEBAR_PICKER_CHIPS + HUD_SIDEBAR_CAMEOS ];
-			Int n = 0;
-			side[ n++ ] = &r.menuButton;
-			side[ n++ ] = &r.money;
-			side[ n++ ] = &r.diplomacyButton;
-			side[ n++ ] = &r.radar;
-			side[ n++ ] = &r.sellButton;
-			side[ n++ ] = &r.repairButton;
-			side[ n++ ] = &r.generalButton;
-			side[ n++ ] = &r.powerRail;
-			side[ n++ ] = &r.pickerAll;
-			side[ n++ ] = &r.arrowUp;
-			side[ n++ ] = &r.arrowDown;
-			for( Int i = 0; i < HUD_SIDEBAR_TABS; ++i )
-				side[ n++ ] = &r.tabs[ i ];
-			for( Int i = 0; i < HUD_SIDEBAR_PICKER_CHIPS; ++i )
-				side[ n++ ] = &r.pickerChips[ i ];
-			for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; ++i )
-				side[ n++ ] = &r.cameos[ i ];
-			checkHudCells( side, n, r.sidebar );
-
-			// one k across and down: every command button and cameo well keeps its design shape to a
-			// pixel each way, so nothing drawn over one is stretched, and the grid stays over the arrows
-			for( Int i = 0; i < HUD_STRIP_BUTTONS; ++i )
-				CHECK( abs( r.stripButtons[ i ].width() * HUD_CAMEO_ART_H - r.stripButtons[ i ].height() * HUD_CAMEO_ART_W )
-					<= HUD_CAMEO_ART_W + HUD_CAMEO_ART_H );
-			for( Int i = 0; i < HUD_SIDEBAR_CAMEOS; ++i )
-				CHECK( abs( r.cameos[ i ].width() * 75 - r.cameos[ i ].height() * 92 ) <= 92 + 75 );
-			CHECK( r.cameos[ HUD_SIDEBAR_CAMEOS - 1 ].hi.y <= r.arrowUp.lo.y );
-
-			const IRegion2D *strip[ HUD_STRIP_BUTTONS + 2 ];
-			n = 0;
-			for( Int i = 0; i < HUD_STRIP_BUTTONS; ++i )
-				strip[ n++ ] = &r.stripButtons[ i ];
-			strip[ n++ ] = &r.stripClock;
-			checkHudCells( strip, n, r.strip );
-
-			// the card welded to the strip: the medallion and the label plate side by side in it, the
-			// portrait and the rank in the medallion, the name, the groove and the tray on the plate, the
-			// tray's cells in the tray
-			const IRegion2D *card[] = { &r.medallion, &r.labelPlate };
-			checkHudCells( card, 2, r.card );
-			CHECK_EQ( r.card.hi.y, r.strip.lo.y );
-			CHECK_EQ( r.card.lo.x, r.area.lo.x );
-			CHECK_EQ( r.medallion.lo.x, r.card.lo.x );
-			CHECK_EQ( r.medallion.hi.x, r.labelPlate.lo.x );
-			CHECK_EQ( r.medallion.hi.y, r.strip.lo.y );
-			CHECK_EQ( r.labelPlate.hi.y, r.strip.lo.y );
-			CHECK( r.labelPlate.lo.y > r.medallion.lo.y );		// the plate stands lower
-			const IRegion2D *medallion[] = { &r.portrait, &r.rankRect };
-			checkHudCells( medallion, 2, r.medallion );
-			const IRegion2D *plate[] = { &r.nameText, &r.healthBar, &r.tray };
-			checkHudCells( plate, 3, r.labelPlate );
-			const IRegion2D *tray[ HUD_TRAY_CELLS ];
-			for( Int i = 0; i < HUD_TRAY_CELLS; ++i )
-			{
-				tray[ i ] = &r.trayCells[ i ];
-				CHECK( i == 0 || r.trayCells[ i ].lo.x >= r.trayCells[ i - 1 ].hi.x );
-			}
-			checkHudCells( tray, HUD_TRAY_CELLS, r.tray );
-
-			// the world-side pieces stand in the open world and clear of each other
-			CHECK( hudRegionInside( r.card, r.play ) );
-			CHECK( hudRegionInside( r.powersWindow, r.play ) );
-			CHECK( hudRegionInside( r.superweaponRow, r.play ) );
-			CHECK( !hudRegionsOverlap( r.card, r.superweaponRow ) );
-			CHECK( r.superweaponRowPitch >= r.superweaponRow.height() );
 		}
 	}
 }
 
-TEST(sidebar_scroll_keeps_the_window_full)
-{
-	/* The sidebar's cameos scroll three to a row in a window of seven rows: the first row shown never
-		 goes above the top, and never so far down that the window shows empty rows a shorter scroll
-		 would have filled. */
-	const Int cols = HUD_SIDEBAR_CAMEO_COLUMNS, rows = HUD_SIDEBAR_CAMEO_ROWS;
-	CHECK_EQ( cols * rows, 21 );
-	CHECK_EQ( Sidebar_scroll( 0, cols, rows, 3 ), 0 );
-	CHECK_EQ( Sidebar_scroll( 5, cols, rows, 2 ), 0 );			// fits: no scrolling
-	CHECK_EQ( Sidebar_scroll( 21, cols, rows, 1 ), 0 );			// exactly the window
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, 5 ), 1 );			// eight rows, the odd cell alone on the last
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, 1 ), 1 );
-	CHECK_EQ( Sidebar_scroll( 22, cols, rows, -2 ), 0 );
-	CHECK_EQ( Sidebar_scroll( 35, cols, rows, 6 ), 5 );			// twelve rows
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 6 ), 5 );
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 0x7fff ), 5 );
-	CHECK_EQ( Sidebar_scroll( 36, cols, rows, 3 ), 3 );
-	CHECK_EQ( Sidebar_scroll( 36, 0, rows, 3 ), 0 );				// no grid
-	CHECK_EQ( Sidebar_scroll( 36, cols, 0, 3 ), 0 );
-}
-
 TEST(power_rail_scale_and_state)
 {
-	/* The sidebar's power rail (W3DPowerDrawV): one linear scale whose top is a quarter over the larger
+	/* Key Grid's power rail (W3DPowerDrawV): one linear scale whose top is a quarter over the larger
 		 of production and consumption, so the larger stands at four fifths of the rail; Red Alert's three
 		 colours on the Classic bar's yellow range. */
 	CHECK_EQ( PowerRail_blocks( 10, 10, 4, 100 ), 80 );
@@ -24766,108 +26049,6 @@ TEST(power_rail_scale_and_state)
 	CHECK_EQ( PowerRail_state( 10, 10, 5 ), (Int)POWER_RAIL_YELLOW );
 	CHECK_EQ( PowerRail_state( 10, 11, 5 ), (Int)POWER_RAIL_RED );
 	CHECK_EQ( PowerRail_state( 0, 0, 5 ), (Int)POWER_RAIL_GREEN );
-}
-
-TEST(sidebar_show_order_groups_by_country_then_first_seen)
-{
-	/* The owner's order for a tab: the player's own country first, each foreign one in the order he
-		 gained it, and inside a country the order each item first showed, so a newly unlocked item ends
-		 its own country's group rather than the list. */
-	std::vector< Int > order;
-	const Int countries[] = { 0, 1, 0, 0, 1, 2 };
-	const Int seen[] = { 0, 1, 2, 5, 3, 4 };
-	Sidebar_showOrder( std::vector< Int >( countries, countries + 6 ), std::vector< Int >( seen, seen + 6 ), order );
-	const Int wanted[] = { 0, 2, 3, 1, 4, 5 };
-	CHECK_EQ( (Int)order.size(), 6 );
-	for( Int i = 0; i < 6 && i < (Int)order.size(); i++ )
-		CHECK_EQ( order[ i ], wanted[ i ] );
-
-	// a start-of-match list, all one country and seen in gather order, keeps that order
-	const Int own[] = { 0, 0, 0 };
-	const Int gathered[] = { 2, 0, 1 };
-	Sidebar_showOrder( std::vector< Int >( own, own + 3 ), std::vector< Int >( gathered, gathered + 3 ), order );
-	CHECK_EQ( (Int)order.size(), 3 );
-	CHECK( order.size() == 3 && order[ 0 ] == 1 && order[ 1 ] == 2 && order[ 2 ] == 0 );
-	Sidebar_showOrder( std::vector< Int >(), std::vector< Int >(), order );
-	CHECK_EQ( (Int)order.size(), 0 );
-}
-
-TEST(sidebar_sell_press_sells_the_selection_or_toggles_the_cursor)
-{
-	/* The owner's Sat: with own sellable structures selected the press sells them at once; with none it
-		 puts the sell cursor on; with the cursor on it takes it off, whatever is selected by then. */
-	CHECK_EQ( Sidebar_sellPress( FALSE, TRUE ), (Int)SIDEBAR_SELL_PRESS_SELECTED );
-	CHECK_EQ( Sidebar_sellPress( FALSE, FALSE ), (Int)SIDEBAR_SELL_PRESS_MODE_ON );
-	CHECK_EQ( Sidebar_sellPress( TRUE, FALSE ), (Int)SIDEBAR_SELL_PRESS_MODE_OFF );
-	CHECK_EQ( Sidebar_sellPress( TRUE, TRUE ), (Int)SIDEBAR_SELL_PRESS_MODE_OFF );
-}
-
-TEST(sidebar_chip_press_lights_a_set)
-{
-	/* Several factories selected light several chips; on the picker a plain press lights one chip
-		 alone, Shift puts a chip into the lit set or takes it out, and Tümü empties it.  The set stays
-		 sorted by ObjectID, which is the order the batch is spread in. */
-	std::vector< ObjectID > picks;
-	Sidebar_pressChip( picks, (ObjectID)7, FALSE );
-	CHECK_EQ( (Int)picks.size(), 1 );
-	CHECK_EQ( (Int)picks[ 0 ], 7 );
-
-	Sidebar_pressChip( picks, (ObjectID)3, TRUE );
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );
-	CHECK_EQ( (Int)picks.size(), 3 );
-	CHECK_EQ( (Int)picks[ 0 ], 3 );
-	CHECK_EQ( (Int)picks[ 1 ], 7 );
-	CHECK_EQ( (Int)picks[ 2 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)7, TRUE );		// lit: out again
-	CHECK_EQ( (Int)picks.size(), 2 );
-	CHECK_EQ( (Int)picks[ 0 ], 3 );
-	CHECK_EQ( (Int)picks[ 1 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)9, FALSE );		// a plain press: that one alone
-	CHECK_EQ( (Int)picks.size(), 1 );
-	CHECK_EQ( (Int)picks[ 0 ], 9 );
-
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );		// the last one out is Tümü
-	CHECK( picks.empty() );
-
-	Sidebar_pressChip( picks, (ObjectID)3, TRUE );
-	Sidebar_pressChip( picks, (ObjectID)9, TRUE );
-	Sidebar_pressChip( picks, INVALID_ID, FALSE );		// Tümü
-	CHECK( picks.empty() );
-	Sidebar_pressChip( picks, (ObjectID)5, FALSE );
-	Sidebar_pressChip( picks, INVALID_ID, TRUE );			// Tümü with Shift is still Tümü
-	CHECK( picks.empty() );
-}
-
-TEST(sidebar_batch_spreads_over_lit_factories)
-{
-	/* A cameo click with several factories lit hands each unit of the batch to the lit factory with
-		 the fewest in its queue, this batch's units counted, the first (lowest ObjectID) on a tie, and
-		 never to a full queue; -1 once every queue is full. */
-	std::vector< UnsignedInt > queued, caps;
-	queued.push_back( 2 ); caps.push_back( 9 );
-	queued.push_back( 0 ); caps.push_back( 9 );
-	queued.push_back( 0 ); caps.push_back( 1 );
-
-	const Int expected[] = { 1, 2, 1, 0, 1, 0, 1 };
-	for( Int each = 0; each < (Int)ARRAY_SIZE( expected ); each++ )
-	{
-		const Int at = Sidebar_nextFactory( queued, caps );
-		CHECK_EQ( at, expected[ each ] );
-	}
-	CHECK_EQ( (Int)queued[ 0 ], 4 );
-	CHECK_EQ( (Int)queued[ 1 ], 4 );
-	CHECK_EQ( (Int)queued[ 2 ], 1 );
-
-	std::vector< UnsignedInt > full( 2, 5 ), fullCaps( 2, 5 );
-	const Int none = Sidebar_nextFactory( full, fullCaps );
-	CHECK_EQ( none, -1 );
-	CHECK_EQ( (Int)full[ 0 ], 5 );
-
-	std::vector< UnsignedInt > one( 1, 0 ), noCaps;
-	const Int unmatched = Sidebar_nextFactory( one, noCaps );	// no cap for it: not taken
-	CHECK_EQ( unmatched, -1 );
 }
 
 TEST(a_plate_covers_the_windows_its_panel_is_responsible_for)
@@ -25585,8 +26766,7 @@ TEST(gameplay_conveniences_are_forced_on_and_left_the_catalog)
 		 keys of their own: the old ones are a "yes" in every Options.ini saved while they defaulted on. */
 	static const char *const menu[] =
 	{
-		"CameraSnapTo45", "BuildGrid", "BuildSnapTo45", "BuildSnapToNeighbour", "OpenAtMaxZoom",
-		"WheelZoomToCursor", "BuildNudge", NULL
+		"BuildGrid", "BuildSnapToNeighbour", "OpenAtMaxZoom", "WheelZoomToCursor", "BuildNudge", NULL
 	};
 	for( Int i = 0; menu[ i ] != NULL; ++i )
 	{
@@ -25601,7 +26781,7 @@ TEST(gameplay_conveniences_are_forced_on_and_left_the_catalog)
 	static const char *const retired[] =
 	{
 		"SnapCameraRotateTo45", "GridBuildPlacement", "SnapBuildPlacementTo45", "StartAtMaxZoom",
-		"ZoomToCursor", NULL
+		"ZoomToCursor", "CameraSnapTo45", "BuildSnapTo45", NULL
 	};
 	for( Int i = 0; retired[ i ] != NULL; ++i )
 		CHECK( findOptionDef( retired[ i ] ) == NULL );
@@ -26032,28 +27212,21 @@ TEST(option_catalog_round_trips_every_key_through_options_ini)
 
 	UserPreferences pref;
 
-	// Both machines: the phone keeps every row's top as written, the desktop reads FrameRateLimit's top,
-	// the phone's 30, as its box's last row, 60 (clampOptionValue); every other row keeps its top on both.
-	for( Int touch = 0; touch < 2; ++touch )
+	for( Int i = 0; i < TheOptionCatalogCount; ++i )
 	{
-		scratch->m_touchControls = touch != 0;
-		for( Int i = 0; i < TheOptionCatalogCount; ++i )
-		{
-			const OptionDef& def = TheOptionCatalog[ i ];
+		const OptionDef& def = TheOptionCatalog[ i ];
 
-			def.set( def.lo );
-			saveOptionsToPreferences( pref );
-			def.set( def.hi );	// scribble over it, so a load that does nothing cannot pass
-			loadOptionsFromPreferences( pref );
-			CHECK_EQ( def.get(), def.lo );
+		def.set( def.lo );
+		saveOptionsToPreferences( pref );
+		def.set( def.hi );	// scribble over it, so a load that does nothing cannot pass
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( def.get(), def.lo );
 
-			def.set( def.hi );
-			saveOptionsToPreferences( pref );
-			def.set( def.lo );
-			loadOptionsFromPreferences( pref );
-			const Int top = ( touch == 0 && strcmp( def.iniKey, "FrameRateLimit" ) == 0 ) ? (Int)FRAME_RATE_LIMIT_60 : def.hi;
-			CHECK_EQ( def.get(), top );
-		}
+		def.set( def.hi );
+		saveOptionsToPreferences( pref );
+		def.set( def.lo );
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( def.get(), def.hi );
 	}
 
 	delete scratch;					// while it is the current one: a Debug build's ~GlobalData reads TheWritableGlobalData
@@ -26292,11 +27465,14 @@ TEST(texture_filter_defaults_to_bilinear)
 	CHECK_EQ( filter->lo, 0 );
 	CHECK_EQ( filter->hi, 2 );
 	CHECK( filter->widgetName != NULL && strstr( filter->widgetName, "ComboBoxTextureFilter" ) != NULL );
+	// W3DDisplay::draw follows both, so neither waits for a restart
+	CHECK_EQ( (Int)filter->apply, (Int)APPLY_LIVE );
 
 	const OptionDef *aniso = findOptionDef( "Anisotropy" );
 	CHECK( aniso != NULL );
 	CHECK_EQ( aniso->lo, 0 );
 	CHECK_EQ( aniso->hi, 16 );
+	CHECK_EQ( (Int)aniso->apply, (Int)APPLY_LIVE );
 	CHECK( aniso->widgetName != NULL && strstr( aniso->widgetName, "SliderAnisotropy" ) != NULL );
 
 	GlobalData *saved = TheWritableGlobalData;
@@ -26578,6 +27754,56 @@ TEST(aircraft_altitude_lines_are_a_check_box_that_starts_on)
 	delete scratch;
 }
 
+TEST(foliage_quality_steps_stack_and_old_boxes_carry_over)
+{
+	const OptionDef *foliage = findOptionDef( "FoliageQuality" );
+	CHECK( foliage != NULL );
+	if( foliage == NULL ) return;
+	CHECK_EQ( (Int)foliage->kind, (Int)OPTION_ENUM );
+	CHECK_EQ( (Int)foliage->apply, (Int)APPLY_LIVE );
+	CHECK_STR( foliage->widgetName, "OptionsMenu.wnd:ComboBoxFoliageQuality" );
+	CHECK_EQ( foliage->hi, FOLIAGE_QUALITY_COUNT - 1 );
+
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const GlobalData *data = TheWritableGlobalData;
+	CHECK_EQ( foliage->get(), FOLIAGE_QUALITY_OFF );
+	for( Int step = FOLIAGE_QUALITY_OFF; step < FOLIAGE_QUALITY_COUNT; ++step )
+	{
+		UserPreferences pref;
+		foliage->set( step );
+		CHECK_EQ( (Int)data->m_groundFoliage, step >= FOLIAGE_QUALITY_LOW ? 1 : 0 );
+		CHECK_EQ( (Int)data->m_enhancedGrass, step >= FOLIAGE_QUALITY_MEDIUM ? 1 : 0 );
+		CHECK_EQ( (Int)data->m_enhancedTrees, step >= FOLIAGE_QUALITY_HIGH ? 1 : 0 );
+		CHECK_EQ( (Int)data->m_leafLightingMotion, step >= FOLIAGE_QUALITY_HIGH ? 1 : 0 );
+		CHECK_EQ( (Int)data->m_lushFoliage, step >= FOLIAGE_QUALITY_ULTRA ? 1 : 0 );
+		saveOptionsToPreferences( pref );
+		foliage->set( FOLIAGE_QUALITY_OFF );
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( foliage->get(), step );
+	}
+
+	// an Options.ini from before the step: the boxes it ticked, in order, are the step; all four is High
+	static const char *const boxes[] = { "GroundFoliage", "EnhancedGrass", "LeafLightingMotion" };
+	for( Int ticked = 0; ticked <= 3; ++ticked )
+	{
+		UserPreferences pref;
+		for( Int box = 0; box < 3; ++box )
+			pref[ AsciiString( boxes[ box ] ) ] = box < ticked ? "yes" : "no";
+		pref[ AsciiString( "EnhancedTrees" ) ] = ticked == 3 ? "yes" : "no";
+		foliage->set( FOLIAGE_QUALITY_ULTRA );
+		loadOptionsFromPreferences( pref );
+		CHECK_EQ( foliage->get(), ticked );
+	}
+	// a file with neither leaves the step alone
+	UserPreferences none;
+	foliage->set( FOLIAGE_QUALITY_MEDIUM );
+	loadOptionsFromPreferences( none );
+	CHECK_EQ( foliage->get(), FOLIAGE_QUALITY_MEDIUM );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(selection_outlines_are_a_check_box_that_starts_on)
 {
 	const OptionDef *def = findOptionDef( "SelectionOutlines" );
@@ -26629,7 +27855,7 @@ TEST(ultra_static_lod_is_high_with_the_ceiling_raised)
 	CHECK( ultra.m_gpuParticleCapacity > high.m_gpuParticleCapacity );
 	// the page's fields are the quality slider's at Ultra's step, as GameLODManager::init sets them
 	applyGraphicsQualityStep( ultra, TheGraphicsQualityAnchors[ STATIC_GAME_LOD_ULTRA ] );
-	CHECK_EQ( ultra.m_maxParticleCount, 5000 );
+	CHECK_EQ( ultra.m_maxParticleCount, 1000000 );	// the Particle Limit's Ultra tier since 7d862b8ce
 	CHECK_EQ( (Int)ultra.m_enableDynamicLOD, 0 );
 	CHECK_EQ( (Int)ultra.m_useHeatEffects, 1 );
 	CHECK_EQ( ultra.m_textureReduction, 0 );
@@ -26662,8 +27888,8 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 
 	// the looks of 2026-10-31 rise above High, which stays the picture the Classic box's untick gives,
 	// and every one is on at Ultra and a fork's row, so a Classic page keeps them off
-	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckStructureCollapse",
-		"CheckWaterSplashes", "CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckHeatHaze", "CheckGroundFoliage" };
+	static const char *const aboveHigh[] = { "CheckInternalHdr", "CheckHemiAmbient", "CheckGroundMarks", "CheckWaterSplashes",
+		"CheckAtmosphere", "CheckAmbientOcclusion", "CheckFirelight", "CheckWeather", "CheckHeatHaze" };
 	for( Int i = 0; i < (Int)( sizeof( aboveHigh ) / sizeof( aboveHigh[ 0 ] ) ); ++i )
 	{
 		const GraphicsQualityRow *look = findGraphicsQualityRow( aboveHigh[ i ] );
@@ -26671,6 +27897,15 @@ TEST(graphics_quality_slider_only_ever_turns_settings_up)
 		CHECK_EQ( look->values[ TheGraphicsQualityAnchors[ STATIC_GAME_LOD_HIGH ] ], 0 );
 		CHECK_EQ( look->values[ TheGraphicsQualityAnchors[ STATIC_GAME_LOD_ULTRA ] ], 1 );
 		CHECK( graphicsQualityRowIsReforged( *look ) );
+	}
+	// Foliage Quality the same, with its own Ultra at Ultra
+	const GraphicsQualityRow *foliage = findGraphicsQualityRow( "ComboBoxFoliageQuality" );
+	CHECK( foliage != NULL );
+	if( foliage != NULL )
+	{
+		CHECK_EQ( foliage->values[ TheGraphicsQualityAnchors[ STATIC_GAME_LOD_HIGH ] ], FOLIAGE_QUALITY_OFF );
+		CHECK_EQ( foliage->values[ TheGraphicsQualityAnchors[ STATIC_GAME_LOD_ULTRA ] ], FOLIAGE_QUALITY_ULTRA );
+		CHECK( graphicsQualityRowIsReforged( *foliage ) );
 	}
 	// the sun shafts the same, with High (2) at Ultra
 	const GraphicsQualityRow *shafts = findGraphicsQualityRow( "ComboBoxSunShafts" );
@@ -26732,15 +27967,15 @@ TEST(no_options_file_is_the_classic_game_with_every_added_row_off)
 	static const char *const off[] =
 	{
 		"CleanFftWater",
-		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "CameraSnapTo45", "BuildGrid", "BuildSnapTo45",
+		"CameraBoundaryMargin", "EdgeScrollInWindowedMode", "BuildGrid",
 		"BuildSnapToNeighbour", "BuildNudge", "WheelZoomToCursor", "IsometricCamera", "OpenAtMaxZoom",
-		"DynamicMusic", "FormationDrag", "BuildWithoutWorker", "ChromaLighting", "TextureFilter", "Bloom", "MSAA",
+		"DynamicMusic", "FormationDrag", "EvacuateOrder", "BuildWithoutWorker", "ChromaLighting", "TextureFilter", "Bloom", "MSAA",
 		"VSync", "WaterStyle", "CloudStyle", "LightingStyle", "OrderLines", "ShowNetBox", "UseShadowVolumesForSkins",
 		"ShadowsForProjectiles", "ShadowsForProps", "ShadowsForParticles", "VolumetricSmokeShadows", "SmokeFireLighting",
 		"DebrisTrails", "MapLight", "TeamGlow", "WaterFoam", "GroundMarks", "Firelight", "HemiAmbient", "AmbientOcclusion",
-		"Weather", "WaterSplashes", "Atmosphere", "StructureCollapse", "InternalHdr", "Smoke", "ParticleBounce",
-		"HeatHaze", "GroundFoliage", "Ragdoll", "MapAwareWaveHeading", "UnderwaterClarity", "FullDetailAtDistance",
-		"SunShafts", NULL
+		"Weather", "WaterSplashes", "Atmosphere", "InternalHdr", "Smoke", "ParticleBounce",
+		"HeatHaze", "FoliageQuality", "Ragdoll", "MapAwareWaveHeading", "UnderwaterClarity", "FullDetailAtDistance",
+		"SunShafts", "UnitContrast", NULL
 	};
 	for( Int i = 0; off[ i ] != NULL; ++i )
 		CHECK_EQ( findOptionDef( off[ i ] )->get(), 0 );
@@ -27108,7 +28343,7 @@ TEST(the_pixel_past_the_last_tab_is_no_tab_at_all)
 }
 
 /** A .wnd that never set the tab size divided by it.  A .wnd that declares more tabs than the array
-	 holds indexed past it.  Both are data, and the engine takes data as it comes. */
+	 holds indexed past it.  Both are data, and data is what a mod hands the engine. */
 TEST(a_tab_control_with_no_size_or_too_many_tabs_answers_nothing)
 {
 	CHECK_EQ( GadgetTabControl_tabAtOffset( 40, 0, 3 ), -1 );
@@ -28012,6 +29247,18 @@ TEST(strings_set_from_their_own_text_copy_it_whole)
 	 at a time until AsciiString's 32767-byte ceiling threw ERROR_OUT_OF_MEMORY out of
 	 parseCommandLine, GameEngine::init caught it and ran on to its tail, and the first frame
 	 faulted on a NULL TheGameLogic - reported as a crash in update(), with no main menu. */
+/* The mod set string online play compares (docs/plans/MOD-DISTRIBUTION.md): the server, the site and the
+	 launcher match it byte for byte, so a folder name and a version must come out the same on every client. */
+TEST(mod_set_key_takes_an_id_or_makes_one_from_a_folder_name)
+{
+	CHECK_STR( CommandLine_modSetKey( "rotr", "1.86" ).str(), "rotr@1.86" );
+	CHECK_STR( CommandLine_modSetKey( "Rise of the Reds", "1.86" ).str(), "rise-of-the-reds@1.86" );
+	CHECK_STR( CommandLine_modSetKey( "_Contra", "009 Final" ).str(), "m-contra@009-Final" );
+	CHECK_STR( CommandLine_modSetKey( "ShockWave", "" ).str(), "shockwave@0" );
+	CHECK_STR( CommandLine_modSetKey( "a", "1,2@3" ).str(), "a@1-2-3" );
+	CHECK_STR( CommandLine_modSetKey( "abcdefghijabcdefghijabcdefghijabcdefghij", "1" ).str(), "abcdefghijabcdefghijabcdefghijab@1" );
+}
+
 TEST(map_path_conversion_terminates_on_a_path_with_no_map_file)
 {
 	AsciiString longForm( "Maps\\Twilight Flame\\Twilight Flame.map" );
@@ -28053,7 +29300,7 @@ TEST(the_bars_windows_can_be_torn_down_twice_without_taking_the_bar_with_them)
 }
 
 /* CommandSetReforged.ini names EA's Early_Command_ChinaCarpetBomb in slot 2 of a China command center
-	 set.  On data with no such button CommandSet::parseCommandButton threw and stopped the
+	 set.  Contra X Beta 2 has no such button, and CommandSet::parseCommandButton threw and stopped the
 	 game at start.  The slot is skipped now: it stays empty and the slots after it still parse. */
 TEST(command_set_slot_naming_an_unknown_button_is_skipped)
 {
@@ -28296,6 +29543,20 @@ TEST(a_higher_rating_wants_superweapons_sooner_and_more)
 	CHECK( aiSuperweaponSpareShare( AI_RATING_LIMIT ) > 0.0f );
 }
 
+TEST(skirmish_income_outgrows_a_busy_factory_without_a_cash_hoard)
+{
+	const UnsignedInt sec = LOGICFRAMES_PER_GAME_SECOND;
+	CHECK( !AIPlayer::incomeBuildingDue( AI_RATING_EASY, 0, 1800 * sec, TRUE ) );
+	CHECK( !AIPlayer::incomeBuildingDue( AI_RATING_MEDIUM, 0, 1800 * sec, TRUE ) );
+	CHECK( AIPlayer::incomeBuildingDue( AI_RATING_HARD, 0, 0, FALSE ) );
+	CHECK( AIPlayer::incomeBuildingDue( AI_RATING_HARD, 1, 300 * sec, FALSE ) );
+	CHECK( !AIPlayer::incomeBuildingDue( AI_RATING_HARD, 2, 1800 * sec, TRUE ) );
+	CHECK( AIPlayer::incomeBuildingDue( AI_RATING_BRUTAL, 3, 450 * sec, FALSE ) );
+	CHECK( !AIPlayer::incomeBuildingDue( AI_RATING_BRUTAL, 4, 1800 * sec, TRUE ) );
+	CHECK( AIPlayer::incomeBuildingDue( AI_RATING_INSANE, 20, 600 * sec, FALSE ) );
+	CHECK( !AIPlayer::incomeBuildingDue( AI_RATING_INSANE, 18, 1800 * sec, TRUE, TRUE ) );
+}
+
 /* The owner, 2026-12-06: every level up stands more superweapons.  The count a rating keeps rises one
 	 rung at a time, and the clock that asks for the spares without a full bank runs faster each rung. */
 TEST(each_level_up_stands_more_superweapons)
@@ -28416,8 +29677,7 @@ TEST(the_superweapon_rule_is_a_mode_with_one_exception)
 		{ "FactionGLA", "GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLAToxinGeneral", "Chem_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
 		{ "FactionGLADemolitionGeneral", "Demo_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED },
-		{ "FactionTurkiye", "TurkiyeKarguBase", SUPERWEAPON_CAP_BANNED }
+		{ "FactionGLAStealthGeneral", "Slth_GLAScudStorm", SUPERWEAPON_CAP_BANNED }
 	};
 	for ( Int r = 0; r < ARRAY_SIZE( noRows ); ++r )
 	{
@@ -28504,6 +29764,419 @@ TEST(aod_room_fit_puts_every_seat_on_one_team_at_full_health)
 	}
 	CHECK_EQ( game.getConstSlot( 2 )->getTeamNumber(), 3 );
 	CHECK( !FitAodRoom( &game ) );	// a fitted room reports no change, so the host sends nothing again
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+static Int lobbyPresetIndex( const char *label )
+{
+	for( Int i = 0; i < LobbyPresetCount(); ++i )
+		if( strcmp( LobbyPresetAt( i ).label, label ) == 0 )
+			return i;
+	return -1;
+}
+
+/* A preset in a room with humans in it (LAN, online; the skirmish room's one human is the case of one): the
+	 humans keep their seats and take the preset's first places in seat order, the computers the rest at the
+	 preset's level; a preset with fewer places than humans is refused and the room left as it was. */
+TEST(lobby_preset_keeps_the_humans_seats_and_fills_the_rest_with_computers)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	for( Int i = 0; i < LobbyPresetCount(); ++i )
+		CHECK( LobbyPresetSeats( LobbyPresetAt( i ) ) <= MAX_SLOTS );
+
+	SkirmishGameInfo game;
+	game.init();
+	const Int humanSeats[] = { 0, 5, 20 };
+	for( Int h = 0; h < 3; ++h )
+	{
+		game.getSlot( humanSeats[ h ] )->setState( SLOT_PLAYER, UnicodeString( u"Human" ) );
+		game.getSlot( humanSeats[ h ] )->setPlayerTemplate( 2 );
+		game.getSlot( humanSeats[ h ] )->setColor( h );
+	}
+
+	// 2 against 30: the first two humans hold the two, the third is one of the thirty
+	const Int lastStand = lobbyPresetIndex( "GUI:SkirmishPresetLastStand" );
+	CHECK( lastStand >= 0 );
+	CHECK_EQ( LobbyPresetSeats( LobbyPresetAt( lastStand ) ), (Int)MAX_SLOTS );
+	CHECK( LobbyApplyPreset( &game, LobbyPresetAt( lastStand ) ) );
+	CHECK_EQ( game.getConstSlot( 0 )->getTeamNumber(), 0 );
+	CHECK_EQ( game.getConstSlot( 5 )->getTeamNumber(), 0 );
+	CHECK_EQ( game.getConstSlot( 20 )->getTeamNumber(), 1 );
+	Int humans = 0, computers = 0;
+	for( Int i = 0; i < MAX_SLOTS; ++i )
+	{
+		const GameSlot *slot = game.getConstSlot( i );
+		if( slot->isHuman() )
+		{
+			++humans;
+			CHECK_EQ( slot->getPlayerTemplate(), 2 );		// a human's army and colour are his own
+			continue;
+		}
+		++computers;
+		CHECK_EQ( (Int)slot->getState(), (Int)SLOT_BRUTAL_AI );
+		CHECK_EQ( slot->getTeamNumber(), 1 );
+		CHECK_EQ( slot->getPlayerTemplate(), (Int)PLAYERTEMPLATE_RANDOM );
+	}
+	CHECK_EQ( humans, 3 );
+	CHECK_EQ( computers, 29 );
+
+	// nine humans do not fit 7 against 1: refused, nobody moved
+	for( Int i = 0; i < 9; ++i )
+	{
+		game.getSlot( i )->setState( SLOT_PLAYER, UnicodeString( u"Human" ) );
+		game.getSlot( i )->setTeamNumber( 3 );
+	}
+	const Int sevenOnOne = lobbyPresetIndex( "GUI:SkirmishPreset7v1" );
+	CHECK( sevenOnOne >= 0 );
+	CHECK( !LobbyApplyPreset( &game, LobbyPresetAt( sevenOnOne ) ) );
+	for( Int i = 0; i < 9; ++i )
+		CHECK_EQ( game.getConstSlot( i )->getTeamNumber(), 3 );
+	CHECK_EQ( (Int)game.getConstSlot( 9 )->getState(), (Int)SLOT_BRUTAL_AI );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/* The rules as the room's side bar reads and sets them: a value set reads back, a preset is on right after it
+	 is set and off after any of its rules moves, and only the rules fixed at hosting refuse the host. */
+TEST(room_rules_read_back_what_was_set_and_presets_know_themselves)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	SkirmishGameInfo game;
+	game.init();
+	const std::vector<RoomRule> rules = RoomRulesOfMode( &game );
+	for( size_t i = 0; i < rules.size(); ++i )
+	{
+		const RoomRule rule = rules[ i ];
+		CHECK_EQ( RoomRuleMayChange( &game, rule ), rule != ROOM_RULE_ORIGINAL_ARMIES && rule != ROOM_RULE_STATS );
+		if( !RoomRuleMayChange( &game, rule ) || rule == ROOM_RULE_CASH )		// the cash list is the settings', which no test has
+			continue;
+		const std::vector<Int> choices = RoomRuleIsTick( rule ) ? std::vector<Int>{ 1, 0 } : RoomRuleChoices( &game, rule );
+		CHECK( choices.size() > 1 );
+		for( size_t j = 0; j < choices.size(); ++j )
+		{
+			RoomRuleSet( &game, rule, choices[ j ] );
+			CHECK_EQ( RoomRuleValue( &game, rule ), choices[ j ] );
+		}
+	}
+
+	for( Int preset = 0; preset < ROOM_PRESETS; ++preset )
+	{
+		RoomPresetSet( &game, (RoomPreset)preset );
+		for( Int other = 0; other < ROOM_PRESETS; ++other )
+			CHECK_EQ( RoomPresetIsOn( &game, (RoomPreset)other ), other == preset );
+		RoomRuleSet( &game, ROOM_RULE_FEARLESS, TRUE );
+		CHECK( !RoomPresetIsOn( &game, (RoomPreset)preset ) );
+	}
+
+	game.getSlot( 1 )->setState( SLOT_BRUTAL_AI );
+	CHECK( !RoomRuleMayChange( &game, ROOM_RULE_PEACE ) );		// computers keep no peace
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/// a skirmish leaves out the rules made for people playing each other, and a pick for a seat is refused when another
+/// seat has it
+TEST(a_skirmish_has_no_rules_between_people_and_no_two_seats_share_a_colour)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	SkirmishGameInfo game;
+	game.init();
+	SkirmishGameInfo *const before = TheSkirmishGameInfo;
+	TheSkirmishGameInfo = &game;
+
+	const std::vector<RoomRule> rules = RoomRulesOfMode( &game );
+	const RoomRule between[] = { ROOM_RULE_PEACE, ROOM_RULE_PRO, ROOM_RULE_ORIGINAL_ARMIES, ROOM_RULE_STATS };
+	for( RoomRule rule : between )
+		CHECK( std::find( rules.begin(), rules.end(), rule ) == rules.end() );
+	CHECK( std::find( rules.begin(), rules.end(), ROOM_RULE_CASH ) != rules.end() );
+	CHECK( RoomPresetIsThere( &game, ROOM_PRESET_STANDARD ) );
+	CHECK( !RoomPresetIsThere( &game, ROOM_PRESET_NO_RUSH ) );
+	game.setDeathmatchTarget( DEATHMATCH_TARGET_ROOM );
+	CHECK( !RoomPresetIsThere( &game, ROOM_PRESET_STANDARD ) );
+
+	CHECK( RoomPickColor( &game, 0, 3 ) );
+	CHECK( !RoomPickColor( &game, 1, 3 ) );
+	CHECK_EQ( game.getConstSlot( 1 )->getColor(), -1 );
+	CHECK( RoomPickColor( &game, 1, 4 ) );
+	CHECK( RoomPickColor( &game, 0, -1 ) );		// any number of seats leave it to chance
+	CHECK( RoomPickColor( &game, 1, -1 ) );
+	CHECK( RoomPickStart( &game, 0, 1 ) );
+	CHECK( !RoomPickStart( &game, 1, 1 ) );
+
+	TheSkirmishGameInfo = before;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/// what is typed on the LAN page: a name the options string can carry, and an address with or without its host's name
+TEST(a_lan_name_and_a_lan_address_are_taken_as_typed_or_refused)
+{
+	const auto named = []( const WideChar *typed ) { return LanNameTyped( UnicodeString( typed ) ); };
+	CHECK( named( u"  Sergeant" ) == UnicodeString( u"Sergeant" ) );
+	CHECK( named( u"a,b:c;d" ) == UnicodeString( u"abcd" ) );
+	CHECK_EQ( named( u"twenty letters at most" ).getLength(), (Int)g_lanPlayerNameLength );
+	CHECK( named( u" ,;" ).isEmpty() );
+
+	UnsignedInt ip;
+	const auto addressed = [ &ip ]( const WideChar *typed ) { return LanAddressTyped( UnicodeString( typed ), ip ); };
+	CHECK( addressed( u"192.168.1.20" ) );
+	CHECK_EQ( ip, 0xC0A80114u );
+	CHECK( LanAddressWords( ip ) == UnicodeString( u"192.168.1.20" ) );
+	CHECK( addressed( u"10.0.0.7(Sergeant)" ) );
+	CHECK_EQ( ip, 0x0A000007u );
+	CHECK( !addressed( u"" ) );
+	CHECK( !addressed( u"192.168.1" ) );
+	CHECK( !addressed( u"192.168.1.256" ) );
+	CHECK( !addressed( u"0.0.0.0" ) );
+}
+
+/* The Players page's ways to divide so many players: each holds them all, no two are the same, the even ones come
+	 first and everyone alone last. */
+TEST(room_shapes_seat_everybody_once_and_end_on_everyone_alone)
+{
+	enum { PAGE_HOLDS = 8 };
+	const std::vector<LobbyPreset> two = RoomShapes( 2 );
+	CHECK( two.size() == 1 && two[ 0 ].teams[ 0 ] == 1 && two[ 0 ].teams[ 1 ] == 1 );
+	for( Int seats = 3; seats <= MAX_SLOTS; ++seats )
+	{
+		const std::vector<LobbyPreset> shapes = RoomShapes( seats );
+		CHECK( shapes.size() >= 2 && shapes.size() <= PAGE_HOLDS );
+		CHECK( shapes.back().freeForAll );
+		for( size_t i = 0; i < shapes.size(); ++i )
+		{
+			CHECK_EQ( LobbyPresetSeats( shapes[ i ] ), seats );
+			CHECK( !shapes[ i ].freeForAll || i + 1 == shapes.size() );
+			for( size_t other = 0; other < i; ++other )
+				CHECK( !std::equal( std::begin( shapes[ i ].teams ), std::end( shapes[ i ].teams ), std::begin( shapes[ other ].teams ) ) );
+		}
+	}
+	const std::vector<LobbyPreset> three = RoomShapes( 3 ), six = RoomShapes( 6 );
+	CHECK_EQ( (Int)three.size(), 2 );
+	CHECK( three[ 0 ].teams[ 0 ] == 1 && three[ 0 ].teams[ 1 ] == 2 );
+	CHECK_EQ( (Int)six.size(), 4 );
+	CHECK( six[ 0 ].teams[ 0 ] == 3 && six[ 0 ].teams[ 1 ] == 3 );
+	CHECK( six[ 2 ].teams[ 0 ] == 1 && six[ 2 ].teams[ 1 ] == 5 );
+}
+
+struct LabelsAsText : public GameTextInterface
+{
+	AsciiStringVec none;
+	void init( void ) override {}
+	void reset( void ) override {}
+	void update( void ) override {}
+	UnicodeString fetch( const Char *label, Bool * = NULL ) override
+	{
+		// two forms of the words, as a language that declines them lists
+		UnicodeString text( u"Another form|" ), name;
+		name.translate( AsciiString( label ) );
+		text.concat( name );
+		return text;
+	}
+	UnicodeString fetch( AsciiString label, Bool *exists = NULL ) override { return fetch( label.str(), exists ); }
+	AsciiStringVec& getStringsWithLabelPrefix( AsciiString ) override { return none; }
+	void initMapStringFile( const AsciiString& ) override {}
+};
+
+/// a seat that changes team trades with that team's open seat, so no team grows while one of its seats stands empty
+TEST(a_seat_moved_to_a_team_trades_with_its_open_seat)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	LabelsAsText labels;
+	GameTextInterface *const before = TheGameText;
+	TheGameText = &labels;		// an open seat is named
+	SkirmishGameInfo game;
+	game.init();
+	for( Int seat = 0; seat < 4; ++seat )
+	{
+		game.getSlot( seat )->setState( seat < 2 ? SLOT_BRUTAL_AI : SLOT_OPEN );
+		game.getSlot( seat )->setTeamNumber( seat % 2 );
+	}
+	RoomSeatToTeam( &game, 0, 1 );
+	CHECK_EQ( game.getConstSlot( 0 )->getTeamNumber(), 1 );
+	CHECK_EQ( game.getConstSlot( 1 )->getTeamNumber(), 1 );
+	CHECK_EQ( game.getConstSlot( 2 )->getTeamNumber(), 0 );
+	CHECK_EQ( game.getConstSlot( 3 )->getTeamNumber(), 0 );
+	RoomSeatToTeam( &game, 1, 2 );		// nobody's seat stands open there: he goes alone
+	CHECK_EQ( game.getConstSlot( 1 )->getTeamNumber(), 2 );
+	CHECK_EQ( game.getConstSlot( 2 )->getTeamNumber(), 0 );
+
+	TheGameText = before;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/// a room of any size: what is in it stays as it is, and only what has to go goes, the empty seats first
+TEST(a_room_grows_and_shrinks_seat_by_seat)
+{
+	enum { PLAYER, GUEST, COMPUTER, EMPTY, ARMY = 3 };
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	LabelsAsText labels;
+	GameTextInterface *const before = TheGameText;
+	TheGameText = &labels;
+	SkirmishGameInfo game;
+	game.init();
+	game.clearSlotList();
+	game.getSlot( PLAYER )->setState( SLOT_PLAYER, UnicodeString( u"Host" ) );
+	game.getSlot( GUEST )->setState( SLOT_PLAYER, UnicodeString( u"Guest" ) );
+	game.getSlot( COMPUTER )->setState( SLOT_BRUTAL_AI );
+	game.getSlot( EMPTY )->setState( SLOT_OPEN );
+	game.getSlot( COMPUTER )->setPlayerTemplate( ARMY );
+	for( Int seat = 0; seat <= EMPTY; ++seat )
+		game.getSlot( seat )->setTeamNumber( seat % 2 );
+
+	RoomSetSeats( &game, 7, SLOT_OPEN );
+	CHECK_EQ( RoomSeatCount( &game ), 7 );
+	Int first = 0;
+	for( Int seat = 0; seat < 7; ++seat )
+		first += game.getConstSlot( seat )->getTeamNumber() == 0 ? 1 : 0;
+	CHECK_EQ( first, 4 );
+	CHECK_EQ( game.getConstSlot( COMPUTER )->getPlayerTemplate(), (Int)ARMY );
+
+	RoomSetSeats( &game, 3, SLOT_OPEN );
+	CHECK_EQ( RoomSeatCount( &game ), 3 );
+	CHECK( game.getConstSlot( COMPUTER )->isAI() );
+	RoomSetSeats( &game, 1, SLOT_OPEN );		// nobody is put out
+	CHECK_EQ( RoomSeatCount( &game ), 2 );
+	CHECK_EQ( RoomHumanCount( &game ), 2 );
+
+	game.getSlot( PLAYER )->setTeamNumber( -1 );
+	game.getSlot( GUEST )->setTeamNumber( -1 );
+	RoomSetSeats( &game, MAX_SLOTS, SLOT_EASY_AI );
+	CHECK_EQ( RoomSeatCount( &game ), (Int)MAX_SLOTS );
+	for( Int seat = 0; seat < MAX_SLOTS; ++seat )
+		CHECK_EQ( game.getConstSlot( seat )->getTeamNumber(), -1 );
+
+	TheGameText = before;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/// computers for the empty seats leave every player in the team he picked, and a closed seat closed
+TEST(filling_the_empty_seats_moves_no_player)
+{
+	enum { PLAYER, COMPUTER, EMPTY, SHUT, SEATS };
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	LabelsAsText labels;
+	GameTextInterface *const before = TheGameText;
+	TheGameText = &labels;		// an empty and a closed seat are named
+	SkirmishGameInfo game;
+	game.init();
+	game.getSlot( PLAYER )->setState( SLOT_PLAYER, UnicodeString( u"Human" ) );
+	game.getSlot( COMPUTER )->setState( SLOT_BRUTAL_AI );
+	game.getSlot( EMPTY )->setState( SLOT_OPEN );
+	game.getSlot( SHUT )->setState( SLOT_CLOSED );
+	for( Int seat = 0; seat < SEATS; ++seat )
+		game.getSlot( seat )->setTeamNumber( SEATS - seat );
+
+	LobbyFillSeats( &game, SLOT_EASY_AI );
+	CHECK( game.getConstSlot( PLAYER )->isHuman() );
+	CHECK_EQ( (Int)game.getConstSlot( COMPUTER )->getState(), (Int)SLOT_EASY_AI );
+	CHECK_EQ( (Int)game.getConstSlot( EMPTY )->getState(), (Int)SLOT_EASY_AI );
+	CHECK_EQ( (Int)game.getConstSlot( SHUT )->getState(), (Int)SLOT_CLOSED );
+	for( Int seat = 0; seat < SEATS; ++seat )
+		CHECK_EQ( game.getConstSlot( seat )->getTeamNumber(), SEATS - seat );
+
+	TheGameText = before;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/// two on one side of a lane have nobody to fight; the same two on any other map play the sandbox EA allows
+TEST(a_direct_strike_room_with_one_side_empty_does_not_start)
+{
+	enum { STARTS = 2, SANDBOX_LEAST = 1 };
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_netMinPlayers = SANDBOX_LEAST;
+	LabelsAsText labels;
+	GameTextInterface *const before = TheGameText;
+	TheGameText = &labels;
+	MapCache *const savedCache = TheMapCache;
+	TheMapCache = NEW MapCache;
+	AsciiString lane;
+	lane.format( "maps\\rmg_v%d_3_2p_642c_lane\\rmg_v%d_3_2p_642c_lane.map", RANDOM_MAP_GENERATOR_VERSION, RANDOM_MAP_GENERATOR_VERSION );
+	const AsciiString plain( "maps\\plain\\plain.map" );
+	(*TheMapCache)[ lane ].m_numPlayers = STARTS;
+	(*TheMapCache)[ plain ].m_numPlayers = STARTS;
+
+	SkirmishGameInfo game;
+	game.init();
+	game.getSlot( 0 )->setState( SLOT_PLAYER, UnicodeString( u"Host" ) );
+	game.getSlot( 1 )->setState( SLOT_BRUTAL_AI );
+	game.getSlot( 0 )->setTeamNumber( 0 );
+	game.getSlot( 1 )->setTeamNumber( 0 );
+	Int sides = 0;
+	game.setMap( plain );
+	CHECK( RoomStartRefusal( &game, sides ).isEmpty() );
+	CHECK_EQ( sides, 1 );
+	game.setMap( lane );
+	CHECK( RoomStartRefusal( &game, sides ) == TheGameText->fetch( "LAN:NeedMoreTeams" ) );
+
+	game.getSlot( 1 )->setTeamNumber( 1 );
+	CHECK( RoomStartRefusal( &game, sides ).isEmpty() );
+	CHECK_EQ( sides, 2 );
+
+	delete TheMapCache;
+	TheMapCache = savedCache;
+	TheGameText = before;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/** A click on a start: the host's goes to him, then to his computers in turn, and a click on one of his gives it
+	* up to the next without; nobody takes another player's.  A guest has his own seat alone. */
+TEST(a_start_spot_goes_round_the_seats_of_the_one_who_clicks)
+{
+	enum { HOST_IP = 1, GUEST_IP = 2 };
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	SkirmishGameInfo game;
+	game.init();
+	game.enterGame();
+	game.setLocalIP( HOST_IP );
+	game.getSlot( 0 )->setState( SLOT_PLAYER, UnicodeString( u"Host" ), HOST_IP );
+	game.getSlot( 1 )->setState( SLOT_BRUTAL_AI );
+	game.getSlot( 2 )->setState( SLOT_PLAYER, UnicodeString( u"Guest" ), GUEST_IP );
+	const auto click = [ &game ]( Int spot )
+	{
+		const std::vector<RoomStartPick> picks = RoomStartPicks( &game, spot );
+		for( size_t i = 0; i < picks.size(); ++i )
+			game.getSlot( picks[ i ].seat )->setStartPos( picks[ i ].spot );
+	};
+
+	click( 0 );
+	CHECK_EQ( game.getConstSlot( 0 )->getStartPos(), 0 );
+	click( 1 );
+	CHECK_EQ( game.getConstSlot( 1 )->getStartPos(), 1 );
+	click( 1 );
+	CHECK_EQ( game.getConstSlot( 1 )->getStartPos(), -1 );
+	click( 0 );
+	CHECK_EQ( game.getConstSlot( 0 )->getStartPos(), -1 );
+	CHECK_EQ( game.getConstSlot( 1 )->getStartPos(), 0 );
+
+	game.getSlot( 2 )->setStartPos( 3 );
+	click( 3 );
+	CHECK_EQ( game.getConstSlot( 2 )->getStartPos(), 3 );
+
+	game.setLocalIP( GUEST_IP );
+	click( 0 );
+	CHECK_EQ( game.getConstSlot( 1 )->getStartPos(), 0 );
+	click( 2 );
+	CHECK_EQ( game.getConstSlot( 2 )->getStartPos(), 2 );
+	CHECK_EQ( game.getConstSlot( 0 )->getStartPos(), -1 );
 
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
@@ -28596,7 +30269,7 @@ TEST(lan_options_fit_eight_humans_on_a_generated_template_map)
 	CHECK_EQ( shortestHumanName( replay ), 12 );
 	CHECK( strstr( replay.str(), "M=00userdata/maps/rmg_v17_2147483647_8p_672c_tffffffff_bombardment beach;" ) != NULL );
 
-	// eight seats on a pool as wide as retail's armies and Turkiye (13 bits, "P1FFF") cost three bytes
+	// eight seats on a pool 13 bits wide ("P1FFF") cost three bytes
 	// a seat; a wider one that does not fit is turned back to Random by the host (LANAPI::OnGameOptions)
 	for( Int i = 0; i < MAX_SLOTS; ++i )
 		game.getSlot( i )->setPlayerTemplate( PLAYERTEMPLATE_RANDOM_POOL - 0x1FFF );
@@ -28960,6 +30633,14 @@ TEST(scenario_parses_the_order_lines)
 	CHECK_STR( action.targetSelector.str(), "AmericaVehicleHumvee" );
 	CHECK_EQ( (Int)ScenarioDrill_parseLine( "40 enter 0 * 0", &action ), (Int)SCENARIO_PARSE_MISSING_ARGS );
 
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "40 clickenter 0 AmericaVehicleHumvee 0 AmericaInfantryRanger shiftfetch", &action ),
+						(Int)SCENARIO_PARSE_OK );
+	CHECK_EQ( (Int)action.action, (Int)SCENARIO_ACTION_CLICKENTER );
+	CHECK_STR( action.name.str(), "shiftfetch" );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "40 clickenter 0 * 0 AmericaBunker", &action ), (Int)SCENARIO_PARSE_OK );
+	CHECK_STR( action.name.str(), "" );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "40 clickenter 0 * 0 AmericaBunker fetched", &action ), (Int)SCENARIO_PARSE_BAD_ACTION );
+
 	CHECK_EQ( (Int)ScenarioDrill_parseLine( "900 stop 2 *", &action ), (Int)SCENARIO_PARSE_OK );
 	CHECK_EQ( (Int)action.action, (Int)SCENARIO_ACTION_STOP );
 
@@ -29144,6 +30825,20 @@ TEST(scenario_positions_can_name_a_start)
 	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 move 0 * start1:100:y", &action ), (Int)SCENARIO_PARSE_BAD_POSITION );
 }
 
+/* every ping of the wheel can be staged by name, and a word that names none is refused. */
+TEST(scenario_parses_every_signal)
+{
+	ScenarioAction action;
+
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 signal 0 attack start1", &action ), (Int)SCENARIO_PARSE_OK );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 signal 0 onmyway start1", &action ), (Int)SCENARIO_PARSE_OK );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 signal 0 enemy start1", &action ), (Int)SCENARIO_PARSE_OK );
+	CHECK( action.targetSelector.isEmpty() );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 signal 0 attack start1:10:20 AmericaTankCrusader", &action ), (Int)SCENARIO_PARSE_OK );
+	CHECK( action.targetSelector == "AmericaTankCrusader" );
+	CHECK_EQ( (Int)ScenarioDrill_parseLine( "60 signal 0 retreat start1", &action ), (Int)SCENARIO_PARSE_BAD_ACTION );
+}
+
 /* arrive is the choke probe's clock: it takes a position like move and an optional radius. */
 TEST(scenario_parses_an_arrive_line)
 {
@@ -29226,6 +30921,67 @@ TEST(control_server_refuses_a_web_pages_origin)
 	CHECK( !ControlServer_originAllowed( request.c_str() ) );
 }
 
+/* A socket the console opened belongs to the player's own seat: what drives the interface, the world or
+ * the match's end stays with -control. */
+TEST(the_agents_socket_answers_the_seats_verbs_alone)
+{
+	const char *answered[] = { "ping", "format binary", "mapinfo", "observe 0", "buildspot 0 AmericaBarracks 1 2 300",
+		"cmd 0 stop 12", "chat all hello", "online", "online say hello" };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( answered ); ++i )
+		CHECK( ControlServer_isAgentVerb( answered[ i ] ) );
+
+	const char *refused[] = { "", " ping", "status", "objects 1", "spawn 0 AmericaTankCrusader 1 2 3", "tally", "step 1", "leave", "quit",
+		"click 1 2", "key KEY_A", "screenshot", "lan host", "skirmish", "commands", "onlinehost", "cm", "rlreset 1" };
+	for( Int i = 0; i < (Int)ARRAY_SIZE( refused ); ++i )
+		CHECK( !ControlServer_isAgentVerb( refused[ i ] ) );
+}
+
+/** A training episode starting over (rlreset) plays the seed a fresh match would, and the client's stream,
+ * which other threads draw from, goes on where it was. */
+TEST(seeding_the_logic_stream_alone_leaves_the_client_stream)
+{
+	const GameLogicRandomState before = GetGameLogicRandomState();
+	InitRandom( 9 );
+	const Int freshMatch = GameLogicRandomValue( 0, 1000000 );
+
+	InitRandom( 5 );
+	const Int client = GameClientRandomValue( 0, 1000000 );
+	InitRandom( 5 );
+	SeedGameLogicRandom( 9 );
+	CHECK_EQ( GetGameLogicRandomSeed(), 9u );
+	CHECK_EQ( GameLogicRandomValue( 0, 1000000 ), freshMatch );
+	CHECK_EQ( GameClientRandomValue( 0, 1000000 ), client );
+	SetGameLogicRandomState( before );
+}
+
+TEST(the_agent_plays_classic_unrated_games_alone)
+{
+	CHECK( bootOnce() );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	GameSpyStagingRoom room;		// not entered: setMap of a room we host asks TheMapCache, and there is none here
+	room.setMap( "Maps\\Tournament Desert\\Tournament Desert.map" );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) == NULL );
+	CHECK( OnlineAgent_roomRefusal( room, TRUE ) != NULL );
+
+	room.setCaptain( TRUE );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) != NULL );
+	room.setCaptain( FALSE );
+	room.setSmallMap( TRUE );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) != NULL );
+	room.setSmallMap( FALSE );
+	room.setDeathmatchTarget( 20 );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) != NULL );
+	room.setDeathmatchTarget( 0 );
+	room.setCoop( 1, "USA", 1, 0, 0 );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) != NULL );
+	room.setCoop( 0, "", 0, 0, 0 );
+	CHECK( OnlineAgent_roomRefusal( room, FALSE ) == NULL );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
 TEST(cinematic_font_descriptions_are_bounded_and_keep_multiword_names)
 {
 	CHECK(bootOnce());
@@ -29274,6 +31030,142 @@ TEST(script_parameter_counts_are_rejected_before_allocating_or_reading_parameter
 			CHECK(rejected);
 		}
 	}
+}
+
+/* Crash reports 5116 to 5118: a user map made for a mod named a kind of object this game lacks in one
+ * of its scripts, the reader threw, and the throw took the whole game down at the start of the match.
+ * The action or condition naming it now loads (and is switched off, NO_OP or CONDITION_FALSE), the
+ * parameter reads as KINDOF_INVALID, and a known kind keeps its index, so the rest of the map plays. */
+static std::string scriptChunkWithKindOf(Int type, const char *kind)
+{
+	std::string bytes("CkMp\0\0\0\0", 8);
+	const unsigned short kindLength = (unsigned short)strlen(kind);
+	const Int id = 0, parameters = 1, parameterType = Parameter::KIND_OF_PARAM, kindIndex = 0;
+	const Int dataSize = 4 + 4 + 4 + 4 + 4 + 2 + kindLength;
+	const Real noReal = 0.0f;
+	const unsigned short version = 1;
+	bytes.append((const char *)&id, sizeof(id));
+	bytes.append((const char *)&version, sizeof(version));
+	bytes.append((const char *)&dataSize, sizeof(dataSize));
+	bytes.append((const char *)&type, sizeof(type));
+	bytes.append((const char *)&parameters, sizeof(parameters));
+	bytes.append((const char *)&parameterType, sizeof(parameterType));
+	bytes.append((const char *)&kindIndex, sizeof(kindIndex));
+	bytes.append((const char *)&noReal, sizeof(noReal));
+	bytes.append((const char *)&kindLength, sizeof(kindLength));
+	bytes.append(kind);
+	return bytes;
+}
+
+TEST(script_with_an_unknown_kindof_loads_switched_off)
+{
+	CHECK(bootOnce());
+	// the readers look the template up by type; a version 1 chunk compares no names, so a bare engine serves
+	ScriptEngine engine;
+	ScriptEngine *savedEngine = TheScriptEngine;
+	TheScriptEngine = &engine;
+	const char *kinds[] = {"INFANTRY", "MOD_ONLY_KIND"};
+	for (Int k = 0; k < 2; ++k) {
+		const Bool known = k == 0;
+		for (Int action = 0; action < 2; ++action) {
+			const Int type = action ? (Int)ScriptAction::DEBUG_MESSAGE_BOX : (Int)Condition::CONDITION_TRUE;
+			const std::string bytes = scriptChunkWithKindOf(type, kinds[k]);
+			MemoryChunkInputStream stream(bytes.data(), (Int)bytes.size());
+			DataChunkInput input(&stream);
+			DataChunkVersionType readVersion;
+			input.openDataChunk(&readVersion);
+			DataChunkInfo info;
+			info.version = 1;
+			Bool threw = FALSE;
+			Script *script = newInstance(Script);
+			OrCondition *orCondition = newInstance(OrCondition);
+			try {
+				if (action) ScriptAction::ParseActionDataChunk(input, &info, script);
+				else Condition::ParseConditionDataChunk(input, &info, orCondition);
+			} catch (...) { threw = TRUE; }
+			CHECK(!threw);
+			// a bare engine's templates take no parameters, so anything with one ends NO_OP or
+			// CONDITION_FALSE on its count; the proof here is that it loads at all, where the old reader threw
+			if (action)
+				CHECK(script->getAction() != NULL);
+			else
+				CHECK(orCondition->getFirstAndCondition() != NULL);
+			script->deleteInstance();
+			orCondition->deleteInstance();
+		}
+
+		// the parameter itself: a known kind keeps its index, an unknown one reads as no kind at all
+		const std::string bytes = scriptChunkWithKindOf(0, kinds[k]);
+		MemoryChunkInputStream stream(bytes.data(), (Int)bytes.size());
+		DataChunkInput input(&stream);
+		DataChunkVersionType readVersion;
+		input.openDataChunk(&readVersion);
+		input.readInt();
+		input.readInt();
+		Parameter *parameter = NULL;
+		try { parameter = Parameter::ReadParameter(input); } catch (...) {}
+		CHECK(parameter != NULL);
+		if (parameter) {
+			const Int expectedKind = known ? (Int)KINDOF_INFANTRY : (Int)KINDOF_INVALID;
+			CHECK_EQ(parameter->getInt(), expectedKind);
+			parameter->deleteInstance();
+		}
+	}
+	TheScriptEngine = savedEngine;
+}
+
+/* Reborn's Nuke General script gave the computer 6000 for a superweapon on every frame its Propaganda
+ * Center stood: 60 million in ten minutes, and every rival gave up.  Only a grant with nothing between
+ * two payments counts; one a delay paces, one ticked "once", one that waits to be called and one that
+ * takes cash away do not. */
+extern Bool ScriptGrant_paysEveryFrame(Script *script);
+
+class GrantTestEngine : public ScriptEngine
+{
+public:
+	GrantTestEngine()
+	{
+		ActionTemplate &grant = m_actionTemplates[ScriptAction::PLAYER_GIVE_MONEY];
+		grant.m_numParameters = 2;
+		grant.m_parameters[0] = Parameter::SIDE;
+		grant.m_parameters[1] = Parameter::INT;
+	}
+};
+
+TEST(script_grant_with_no_wait_and_no_end_pays_every_frame)
+{
+	CHECK(bootOnce());
+	GrantTestEngine *engine = new GrantTestEngine;	// the tables are large for a stack
+	ScriptEngine *savedEngine = TheScriptEngine;
+	TheScriptEngine = engine;
+
+	const Int REBORN_GRANT = 6000;
+	Script *script = newInstance(Script);
+	ScriptAction *grant = newInstance(ScriptAction)(ScriptAction::PLAYER_GIVE_MONEY);
+	grant->getParameter(1)->friend_setInt(REBORN_GRANT);
+	script->setAction(grant);
+	script->setOneShot(FALSE);
+	script->setDelayEvalSeconds(0);
+	CHECK(ScriptGrant_paysEveryFrame(script));
+
+	script->setOneShot(TRUE);
+	CHECK(!ScriptGrant_paysEveryFrame(script));
+	script->setOneShot(FALSE);
+
+	script->setSubroutine(TRUE);
+	CHECK(!ScriptGrant_paysEveryFrame(script));
+	script->setSubroutine(FALSE);
+
+	script->setDelayEvalSeconds(30);
+	CHECK(!ScriptGrant_paysEveryFrame(script));
+	script->setDelayEvalSeconds(0);
+
+	grant->getParameter(1)->friend_setInt(-REBORN_GRANT);
+	CHECK(!ScriptGrant_paysEveryFrame(script));
+
+	script->deleteInstance();
+	delete engine;
+	TheScriptEngine = savedEngine;
 }
 
 /* Telling a click from a drag.
@@ -29659,6 +31551,74 @@ TEST(chroma_money_bar_is_a_thousand_credits_a_lamp)
 #include "test_hotkey_scheme_map.inc"
 #include "test_key_grid.inc"
 
+/** An order at a building in the fog carries what stood there and where behind its own arguments.  Every
+	 machine reads it back from there, and an order that names a second object is not taken for one. */
+TEST(an_order_into_the_fog_carries_where_the_building_stood)
+{
+	CHECK( bootOnce() );
+	CameraInputFixture engine;
+	ThingFactory *savedFactory = TheThingFactory;
+	ThingFactory factory;
+	TheThingFactory = &factory;
+	writeFile( TEST_INI, "Object FogOrderProbeDerrick\n  BuildCost = 100\nEnd\n" );
+	CHECK( loadIni( TEST_INI ) );
+
+	RememberedSpot derrick;
+	derrick.thing = factory.findTemplate( "FogOrderProbeDerrick" );
+	derrick.position.set( 640.0f, 1280.0f, 12.0f );
+	const ObjectID derrickID = (ObjectID)41;
+	const ObjectID attackerID = (ObjectID)42;
+	RememberedSpot read;
+
+	GameMessage *attack = newInstance( GameMessage )( GameMessage::MSG_DO_ATTACK_OBJECT );
+	attack->appendObjectIDArgument( derrickID );
+	CHECK( !FogOrder_readSpot( attack, &read ) );
+	FogOrder_writeSpot( attack, derrick );
+	CHECK( FogOrder_readSpot( attack, &read ) );
+	CHECK( read.thing == derrick.thing );
+	CHECK( read.position.x == derrick.position.x && read.position.y == derrick.position.y );
+	CHECK( !OrderQueue::namesAttacker( attack ) );
+
+	GameMessage *circleAttack = newInstance( GameMessage )( GameMessage::MSG_DO_ATTACK_OBJECT );
+	circleAttack->appendObjectIDArgument( derrickID );
+	circleAttack->appendObjectIDArgument( attackerID );
+	CHECK( OrderQueue::namesAttacker( circleAttack ) );
+	CHECK( !FogOrder_readSpot( circleAttack, &read ) );
+
+	GameMessage *capture = newInstance( GameMessage )( GameMessage::MSG_DO_SPECIAL_POWER_AT_OBJECT );
+	capture->appendIntegerArgument( 7 );
+	capture->appendObjectIDArgument( derrickID );
+	capture->appendIntegerArgument( 0 );
+	capture->appendObjectIDArgument( INVALID_ID );
+	CHECK( !FogOrder_readSpot( capture, &read ) );
+	FogOrder_writeSpot( capture, derrick );
+	CHECK( FogOrder_readSpot( capture, &read ) );
+	CHECK( FogOrder_kindOf( capture->getType() ) == FOG_ORDER_CAPTURE );
+
+	// a queued order takes the spot when its building falls unseen, once, and drops it when the player saw it fall
+	QueuedOrder queued;
+	Coord3D position;
+	queued.copyFrom( circleAttack );
+	CHECK( !queued.getSpot( &position ) );
+	queued.setSpot( &derrick );
+	queued.setSpot( &derrick );
+	CHECK( queued.getSpot( &position ) );
+	CHECK( position.x == derrick.position.x && position.y == derrick.position.y );
+	CHECK( queued.getTargetID() == derrickID );
+	GameMessage *sent = queued.makeMessage( 0 );
+	CHECK_EQ( (Int)sent->getArgumentCount(), 2 + SPOT_ARGUMENT_COUNT );
+	queued.setSpot( NULL );
+	CHECK( !queued.getSpot( &position ) );
+	CHECK( queued.getTargetID() == derrickID );
+
+	sent->deleteInstance();
+	capture->deleteInstance();
+	circleAttack->deleteInstance();
+	attack->deleteInstance();
+	TheThingFactory = savedFactory;
+	remove( TEST_INI );
+}
+
 // The two cursor indexes a float decides.  Mouse.ini's FPS or GameData.ini's scroll speed of inf or NaN
 // made them INT_MIN on Windows and indexed a table with that; a negative FPS made a negative frame on
 // every platform.  Anything outside the table is its first entry now, and every in-range index is the one
@@ -30005,6 +31965,609 @@ TEST(unsigned_text_parses_as_windows_32_bit_strtoul)
 	CHECK_EQ(strtoulAsWindows(""), 0u);
 	CHECK_EQ(strtoulAsWindows("x1"), 0u);
 	CHECK_EQ(strtoulAsWindows("-"), 0u);
+}
+
+// The home's game of the day: the server's kinds in turn, one a day, and never King of the Hill or Deathmatch
+// where the server has neither (nothing has said hello here).
+TEST(the_game_of_the_day_steps_through_the_kinds_the_server_hosts)
+{
+	const Int HOSTED = 6;
+	std::set<std::string> kinds;
+	for (Int day = 0; day < HOSTED; ++day)
+	{
+		const GameModeCard game = GameModeOfDay(day);
+		CHECK(game.mode != HOST_MODE_KOTH && game.mode != HOST_MODE_DEATHMATCH);
+		CHECK_EQ(GameModeOfDay(day + HOSTED).mode, game.mode);
+		CHECK_EQ(std::string(GameModeNameKey(game.kind)), std::string(game.nameKey));
+		kinds.insert(game.kind);
+	}
+	CHECK_EQ((Int)kinds.size(), HOSTED);
+	CHECK(GameModeNameKey("quick") == NULL);
+}
+
+// No -mod replaces what the fork ships.  The set is Code/Data as the build copies it into Run, less
+// the three trees that never ship, so a new master that FileSystem::isForkOwnedPath does not cover
+// fails here instead of letting a mod quietly win over it.  Retail's own loose files stay the mod's.
+TEST(every_shipped_master_is_fork_owned_and_retail_files_are_not)
+{
+	const std::filesystem::path data = std::filesystem::path(ZH_CODE_DIR) / "Data";
+	Int masters = 0;
+	for (std::filesystem::recursive_directory_iterator it(data), end; it != end; ++it)
+	{
+		if (!it->is_regular_file())
+			continue;
+		std::string relative = std::filesystem::relative(it->path(), data).generic_string();
+		if (relative.rfind("Scenarios/", 0) == 0 || relative.rfind("Cinema/", 0) == 0 || relative == "dx11shaders.shipped")
+			continue;
+		// shipped, but the one master a mod may replace: its skirmish AI is written for its own generals
+		if (relative == "Scripts/SkirmishScripts.scb")
+			continue;
+		// the post-build copy keeps Data\ in front of these and puts the rest at the top of Run
+		const char *underData[] = { "INI/", "Scripts/", "Turkish/", "German/", "Ukrainian/", "Russian/", "French/", "Arabic/" };
+		Bool keepsData = relative == "Patch.str";
+		for (const char *prefix : underData)
+			keepsData = keepsData || relative.rfind(prefix, 0) == 0;
+		const std::string runPath = keepsData ? "Data/" + relative : relative;
+		if (!FileSystem::isForkOwnedPath(AsciiString(runPath.c_str())))
+			printf("    not fork-owned: %s\n", runPath.c_str());
+		CHECK(FileSystem::isForkOwnedPath(AsciiString(runPath.c_str())));
+		++masters;
+	}
+	CHECK(masters > 20);
+
+	CHECK(FileSystem::isForkOwnedPath(AsciiString("Art\\Textures\\ReforgedBarGLALeft.tga")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\MultiplayerScripts.scb")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\SkirmishScripts.scb")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\Scripts\\Scripts.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\INI\\GameData.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\INI\\Object\\AmericaTankReforged.ini")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Data\\English\\Movies\\EA_LOGO.bik")));
+	CHECK(!FileSystem::isForkOwnedPath(AsciiString("Art\\Textures\\AVPaladin.tga")));
+}
+
+// -modfactions: a mod's own names get its prefix everywhere but the line's first word, a name it does
+// not define stays retail's, and a side name stays text even when the mod also calls a block that.
+TEST(modfactions_prefix_only_the_mods_own_names)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "Object AmericaRanger ; the mod's own" );
+	names.scanLine( 0, "Weapon RangerGun" );
+	names.scanLine( 0, "  Weapon = PRIMARY RetailGun" );		// a field, not a definition
+	names.scanLine( 0, "CommandSet GLA CommandSet" );				// The End of Days really has this line
+	names.scanLine( 0, "  Side = GLA" );
+	names.scanLine( 0, "ObjectCreationList OCL_Mine" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 64 ];
+	strcpy( line, "Object AmericaRanger" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "Object M1~AmericaRanger" );
+	// a colon parser's keyword stays the parser's, the name after it is the mod's; a label is neither
+	strcpy( line, "  FactionOCL = Faction:GLA OCL:OCL_Mine" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  FactionOCL = Faction:GLA OCL:M1~OCL_Mine" );
+	strcpy( line, "  DisplayName = OBJECT:OCL_Mine" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  DisplayName = OBJECT:OCL_Mine" );
+	strcpy( line, "  Weapon = PRIMARY RangerGun" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Weapon = PRIMARY M1~RangerGun" );
+	strcpy( line, "  Weapon = SECONDARY RetailGun" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Weapon = SECONDARY RetailGun" );
+	strcpy( line, "  Side = GLA" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Side = GLA" );
+	strcpy( line, "RangerGun = RangerGun" );						// the first word is the field
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "RangerGun = M1~RangerGun" );
+	strcpy( line, "Object AmericaRanger" );
+	CHECK( !names.rewriteLine( line, 23 ) );						// "Object M1~AmericaRanger" needs 24
+	CHECK_STR( line, "Object AmericaRanger" );
+
+	// a finder's miss: the mod's own name stays a miss, anything else is retail's
+	AsciiString retail;
+	CHECK( !names.findRetailName( AsciiString( "M1~AmericaRanger" ), MODNAME_OBJECT, &retail ) );
+	CHECK( names.findRetailName( AsciiString( "M1~RangerGun" ), MODNAME_OBJECT, &retail ) );
+	CHECK_STR( retail.str(), "RangerGun" );
+	CHECK( !names.findRetailName( AsciiString( "M1~RangerGun" ), MODNAME_WEAPON, &retail ) );
+	CHECK( !names.findRetailName( AsciiString( "M2~AmericaRanger" ), MODNAME_OBJECT, &retail ) );	// no second mod
+	CHECK( !names.findRetailName( AsciiString( "AmericaRanger" ), MODNAME_OBJECT, &retail ) );
+	NameKeyType key;
+	CHECK( names.findRetailKey( NAMEKEY( "M1~Upgrade_Retail" ), MODNAME_UPGRADE, &key ) );
+	CHECK_EQ( key, NAMEKEY( "Upgrade_Retail" ) );
+}
+
+// Shockwave Chaos's BlackMarketTank.ini has a 1019-character BuildVariations line of 43 of its own
+// tanks. It fits the file reader, but three characters of "M2~" on each name took it past a buffer of
+// that size, and the game stopped at startup whenever Chaos ran beside another full mod.
+TEST(modfactions_prefixed_line_outgrows_the_raw_line)
+{
+	bootOnce();
+	ModNamespace names;
+	std::string line = "  BuildVariations =";
+	for (Int i = 0; i < 43; ++i)
+	{
+		char name[ 32 ];
+		snprintf( name, sizeof( name ), "ChaosVariationTank_X%02d", i );
+		names.scanLine( 1, (std::string( "Object " ) + name).c_str() );
+		line += " ";
+		line += name;
+	}
+	names.finishScan( 1 );
+	names.setActive( 1 );
+	CHECK( (Int)line.size() < INI_MAX_CHARS_PER_LINE );
+
+	char buffer[ INI_MAX_CHARS_PER_PREFIXED_LINE + 1 ];
+	strcpy( buffer, line.c_str() );
+	CHECK( !names.rewriteLine( buffer, INI_MAX_CHARS_PER_LINE + 1 ) );		// the old buffer
+	CHECK( names.rewriteLine( buffer, sizeof( buffer ) ) );
+	CHECK_EQ( (Int)strlen( buffer ), (Int)line.size() + 43 * 3 );
+	CHECK( (Int)strlen( buffer ) > INI_MAX_CHARS_PER_LINE );
+	CHECK( strstr( buffer, " M2~ChaosVariationTank_X00 " ) != NULL );
+	CHECK( strstr( buffer, " M2~ChaosVariationTank_X42" ) != NULL );
+
+	// the worst a full line can do: a one-letter name in every other character, mod 99's prefix on each
+	ModNamespace worst;
+	worst.scanLine( 98, "Object A" );
+	worst.finishScan( 98 );
+	worst.setActive( 98 );
+	std::string full = "X";
+	while ((Int)full.size() + 2 < INI_MAX_CHARS_PER_LINE)
+		full += " A";
+	strcpy( buffer, full.c_str() );
+	CHECK( worst.rewriteLine( buffer, sizeof( buffer ) ) );
+}
+
+// The Power of the West defines "FXList No", and -modfactions made every "IsGrantable = No" an
+// "M2~No" that parseBool refused: a word the parser reads for itself is never the mod's name.
+TEST(modfactions_never_prefix_a_reserved_word)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "FXList No" );
+	names.scanLine( 0, "Upgrade None" );
+	names.scanLine( 0, "FXList FX_Nope" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 64 ];
+	strcpy( line, "  IsGrantable = No" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  IsGrantable = No" );
+	strcpy( line, "  PrerequisiteSciences = None" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  PrerequisiteSciences = None" );
+	strcpy( line, "  FX = FX_Nope" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  FX = M1~FX_Nope" );
+
+	// and a name it gave a block that is also an engine word ("ParticleSystem Explosion") still reads as
+	// that word where only engine words go
+	CHECK( INI::scanBool( "M2~Yes" ) );
+	CHECK_EQ( INI::scanIndexList( "M2~SMALL_ARMS", DamageTypeFlags::getBitNames() ), (Int)DAMAGE_SMALL_ARMS );
+	CHECK_STR( INI::withoutModPrefix( "M~Explosion" ), "M~Explosion" );
+	CHECK_STR( INI::withoutModPrefix( "MX2~Explosion" ), "MX2~Explosion" );
+}
+
+// Red Alert Redux and Tiberian Dawn Redux ship a SMUDGE.tga of their own, and their jets trailed black discs
+TEST(heat_haze_is_known_under_a_mods_prefix)
+{
+	CHECK( bootOnce() );
+
+	ParticleSystemInfo info;
+	info.m_particleTypeName = "SMUDGE.tga";
+	CHECK( info.usesHazeTexture() );
+	info.m_particleTypeName = "M1~SMUDGE.tga";
+	CHECK( info.usesHazeTexture() );
+	info.m_particleTypeName = "M1~EXSmokNew1.tga";
+	CHECK( !info.usesHazeTexture() );
+	info.m_particleTypeName.clear();
+	CHECK( !info.usesHazeTexture() );
+
+	// past the particle cap the GPU draws every card as it is painted, so haze stays off it
+	ParticleSystemManager *savedManager = TheParticleSystemManager;
+	{
+		TestParticleSystemManager mgr;
+		TheParticleSystemManager = &mgr;
+		writeFile( TEST_INI,
+			"ParticleSystem HazeProbeStock\r\n  Type = PARTICLE\r\n  Shader = ALPHA\r\n  ParticleName = SMUDGE.tga\r\nEnd\r\n"
+			"ParticleSystem HazeProbeMod\r\n  Type = PARTICLE\r\n  Shader = ALPHA\r\n  ParticleName = M1~SMUDGE.tga\r\nEnd\r\n"
+			"ParticleSystem HazeProbeSmoke\r\n  Type = PARTICLE\r\n  Shader = ALPHA\r\n  ParticleName = M1~EXSmokNew1.tga\r\nEnd\r\n" );
+		CHECK( loadIni( TEST_INI ) );
+		remove( TEST_INI );
+		CHECK( !mgr.findTemplate( "HazeProbeStock" )->isGpuEligible() );
+		CHECK( !mgr.findTemplate( "HazeProbeMod" )->isGpuEligible() );
+		CHECK( mgr.findTemplate( "HazeProbeSmoke" )->isGpuEligible() );
+	}
+	TheParticleSystemManager = savedManager;
+}
+
+class ModTestArchiveFile : public ArchiveFile
+{
+public:
+	ModTestArchiveFile() { m_file = NULL; }	// the base leaves it to the device's archive to set
+	void add( const char *directory, const char *file )
+	{
+		ArchivedFileInfo info;
+		info.m_filename = file;
+		addFile( AsciiString( directory ), &info );
+	}
+	virtual Bool getFileInfo( const AsciiString&, FileInfo* ) const { return FALSE; }
+	virtual File* openFile( const Char*, Int ) { return NULL; }
+	virtual void closeAllFiles( void ) {}
+	virtual AsciiString getName( void ) { return AsciiString::TheEmptyString; }
+	virtual AsciiString getPath( void ) { return AsciiString::TheEmptyString; }
+	virtual void setSearchPriority( Int ) {}
+	virtual void close( void ) {}
+};
+
+class ModTestArchiveFileSystem : public ArchiveFileSystem
+{
+public:
+	virtual void init( void ) {}
+	virtual void update( void ) {}
+	virtual void reset( void ) {}
+	virtual void postProcessLoad( void ) {}
+	virtual ArchiveFile* openArchiveFile( const Char* ) { return NULL; }
+	virtual void closeArchiveFile( const Char* ) {}
+	virtual void closeAllArchiveFiles( void ) {}
+	virtual void closeAllFiles( void ) {}
+	virtual Bool loadBigFilesFromDirectory( AsciiString, AsciiString, Bool, Bool ) { return FALSE; }
+
+	void addRetail( ArchiveFile *archive, const char *name )
+	{
+		loadIntoDirectoryTree( archive, AsciiString( name ) );
+		m_archiveFileMap[ AsciiString( name ) ] = archive;
+	}
+	using ArchiveFileSystem::keepModsApart;
+	using ArchiveFileSystem::addModArchive;
+};
+
+// -modfactions' focus: retail sees the tree from before any -mod, a mod its own archives, nothing else
+TEST(modfactions_focus_sees_one_set_of_archives)
+{
+	bootOnce();
+	ModTestArchiveFileSystem archives;
+	ModTestArchiveFile *retail = new ModTestArchiveFile, *one = new ModTestArchiveFile, *two = new ModTestArchiveFile;
+	retail->add( "data\\ini\\", "weapon.ini" );
+	retail->add( "data\\ini\\object\\", "a.ini" );
+	one->add( "data\\ini\\", "weapon.ini" );
+	one->add( "data\\ini\\object\\", "b.ini" );
+	two->add( "data\\ini\\object\\", "c.ini" );
+	archives.addRetail( retail, "INIZH.big" );
+	archives.keepModsApart( 2 );
+	archives.addModArchive( 0, one, AsciiString( "Mods\\One\\!one.big" ) );
+	archives.addModArchive( 1, two, AsciiString( "Mods\\Two\\!two.big" ) );
+
+	const AsciiString weapon( "Data\\INI\\Weapon.ini" );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "INIZH.big" );	// the default view is retail's
+	archives.setFocus( FILE_FOCUS_RETAIL );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "INIZH.big" );
+	archives.setFocus( 0 );
+	CHECK_STR( archives.getArchiveFilenameForFile( weapon ).str(), "Mods\\One\\!one.big" );
+	archives.setFocus( 1 );
+	CHECK( !archives.doesFileExist( weapon.str() ) );
+
+	FilenameList listed;
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "c.ini" ) );
+	listed.clear();
+	archives.setFocus( FILE_FOCUS_RETAIL );
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "a.ini" ) );
+	listed.clear();
+	archives.setFocus( FILE_FOCUS_ALL );
+	archives.getFileListInDirectory( AsciiString( "" ), AsciiString( "Data\\INI\\Object\\" ), AsciiString( "*.ini" ), listed, TRUE );
+	CHECK_EQ( (Int)listed.size(), 1 );
+	CHECK( listed.begin()->endsWithNoCase( "a.ini" ) );
+
+	// a mod's own copy by index, whatever the focus: what an "M<n>~" file name asks for
+	archives.setFocus( 1 );
+	CHECK( archives.doesModFileExist( 0, weapon ) );
+	CHECK( !archives.doesModFileExist( 1, weapon ) );
+	CHECK( archives.doesModFileExist( 1, AsciiString( "Data\\INI\\Object\\c.ini" ) ) );
+	CHECK( !archives.doesModFileExist( 0, AsciiString( "Data\\INI\\Object\\a.ini" ) ) );
+	archives.setFocus( FILE_FOCUS_ALL );
+}
+
+// -modfactions: "M<n>~" on a file name's last part names mod n's copy, only with the switch and a mod n
+TEST(modfactions_split_a_mod_file_name)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.assign( 2, AsciiString( "Mods\\X" ) );
+	Int mod = -1;
+	AsciiString bare;
+	TheWritableGlobalData->m_modFactions = FALSE;
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\M1~AVRanger.w3d" ), &mod, &bare ) );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	CHECK( FileSystem::splitModName( AsciiString( "Art\\W3D\\M1~AVRanger.w3d" ), &mod, &bare ) );
+	CHECK_EQ( mod, 0 );
+	CHECK_STR( bare.str(), "Art\\W3D\\AVRanger.w3d" );
+	CHECK( FileSystem::splitModName( AsciiString( "m2~exsmoke.tga" ), &mod, &bare ) );
+	CHECK_EQ( mod, 1 );
+	CHECK_STR( bare.str(), "exsmoke.tga" );
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\M3~AVRanger.w3d" ), &mod, &bare ) );	// no third mod
+	CHECK( !FileSystem::splitModName( AsciiString( "M1~Art\\W3D\\AVRanger.w3d" ), &mod, &bare ) );	// not the last part
+	CHECK( !FileSystem::splitModName( AsciiString( "Art\\W3D\\Mx~AVRanger.w3d" ), &mod, &bare ) );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+// a mod's picture whose texture nobody ships drew as the pink square: it becomes the game's own of that
+// name, or goes, so the button that asks for it knows it has none
+TEST(modfactions_drop_the_pictures_without_a_texture)
+{
+	bootOnce();
+	GlobalData *savedData = TheWritableGlobalData;
+	ArchiveFileSystem *savedArchives = TheArchiveFileSystem;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.assign( 1, AsciiString( "Mods\\X" ) );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	ModTestArchiveFileSystem archives;
+	ModTestArchiveFile *retailFiles = new ModTestArchiveFile;
+	retailFiles->add( "art\\textures\\", "dropcheck_sheet.dds" );
+	retailFiles->add( "data\\english\\art\\textures\\", "dropcheck_words.tga" );
+	archives.addRetail( retailFiles, "TexturesZH.big" );
+	TheArchiveFileSystem = &archives;
+	{
+		ImageCollection images;
+		const char *const pictures[][ 2 ] = {
+			{ "Tank", "DropCheck_Sheet.tga" },					// the game's own
+			{ "Lost", "DropCheck_Nowhere.tga" },				// the game's own without a file stays as it was
+			{ "M1~Shipped", "M1~DropCheck_Mod.tga" },		// the prefix says the mod ships it
+			{ "M1~Borrowed", "DropCheck_Sheet.tga" },		// the game's sheet, a .dds under the .tga name
+			{ "M1~Worded", "DropCheck_Words.tga" },			// in the language folder
+			{ "M1~Tank", "DropCheck_Nowhere.tga" },
+			{ "M1~Lost", "DropCheck_Nowhere.tga" },
+			{ "M1~Forgotten", "DropCheck_Nowhere.tga" },
+		};
+		for( const char *const *picture : pictures )
+		{
+			Image *image = newInstance(Image);
+			image->setName( picture[ 0 ] );
+			image->setFilename( picture[ 1 ] );
+			images.addImage( image );
+		}
+		images.dropModImagesWithoutTexture();
+		for( const char *kept : { "Tank", "Lost", "M1~Shipped", "M1~Borrowed", "M1~Worded" } )
+			CHECK( images.findImageByName( kept ) != NULL );
+		CHECK_STR( images.findImageByName( "M1~Shipped" )->getFilename().str(), "M1~DropCheck_Mod.tga" );
+		CHECK_STR( images.findImageByName( "M1~Tank" )->getFilename().str(), "DropCheck_Sheet.tga" );
+		CHECK( images.findImageByName( "M1~Forgotten" ) == NULL );
+		Int left = 0;
+		while( images.Enum( left ) != NULL )
+			++left;
+		CHECK_EQ( left, 6 );		// M1~Lost and M1~Forgotten went
+	}
+	TheArchiveFileSystem = savedArchives;
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = savedData;
+}
+
+// -modfactions: a mod's skirmish scripts name its things as the mod's only where the mod defines that
+// kind of thing under that name
+TEST(modfactions_mod_name_by_type)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "Object AmericaTankCrusader" );
+	names.scanLine( 0, "Upgrade Upgrade_AmericaTOWMissile" );
+	names.finishScan( 0 );
+	CHECK_STR( names.modName( 0, MODNAME_OBJECT, AsciiString( "AmericaTankCrusader" ) ).str(), "M1~AmericaTankCrusader" );
+	CHECK_STR( names.modName( 0, MODNAME_UPGRADE, AsciiString( "Upgrade_AmericaTOWMissile" ) ).str(), "M1~Upgrade_AmericaTOWMissile" );
+	CHECK_STR( names.modName( 0, MODNAME_UPGRADE, AsciiString( "AmericaTankCrusader" ) ).str(), "AmericaTankCrusader" );	// not an upgrade
+	CHECK_STR( names.modName( 0, MODNAME_OBJECT, AsciiString( "ChinaTankOverlord" ) ).str(), "ChinaTankOverlord" );		// retail's
+	CHECK_STR( names.modName( 1, MODNAME_OBJECT, AsciiString( "AmericaTankCrusader" ) ).str(), "AmericaTankCrusader" );	// no second mod
+}
+
+// -modfactions: an AI on a mod faction reads its own mod's AIData side, under "M<n>~<side>", and
+// retail's of the side when the mod has none; a retail AI never reads a mod's
+TEST(modfactions_ai_side_lookups_take_the_mods_own_first)
+{
+	bootOnce();
+	CHECK_STR( AI::modSideKey( AsciiString( "America" ), -1 ).str(), "America" );
+	CHECK_STR( AI::modSideKey( AsciiString( "America" ), 1 ).str(), "M2~America" );
+
+	TAiData data;
+	AISideInfo *retail = newInstance(AISideInfo);
+	retail->m_side = "America";
+	data.addSideInfo( retail );
+	AISideInfo *shockwave = newInstance(AISideInfo);
+	shockwave->m_side = AI::modSideKey( AsciiString( "America" ), 0 );
+	data.addSideInfo( shockwave );
+	CHECK( data.findSideInfo( AsciiString( "America" ), -1 ) == retail );
+	CHECK( data.findSideInfo( AsciiString( "America" ), 0 ) == shockwave );
+	CHECK( data.findSideInfo( AsciiString( "America" ), 1 ) == retail );		// a mod without its own entry
+	CHECK( data.findSideInfo( AsciiString( "Russia" ), 1 ) == NULL );
+
+	AISideBuildList *russia = newInstance(AISideBuildList)( AI::modSideKey( AsciiString( "Russia" ), 1 ) );
+	data.addFactionBuildList( russia );
+	CHECK( data.findBuildList( AsciiString( "Russia" ), 1 ) == russia );
+	CHECK( data.findBuildList( AsciiString( "Russia" ), 0 ) == NULL );			// another mod's
+	CHECK( data.findBuildList( AsciiString( "Russia" ), -1 ) == NULL );
+}
+
+// A plain Random stays with retail's armies under any mod: a mod's faction plays only when it is picked
+TEST(modfactions_stay_out_of_a_plain_random)
+{
+	PlayerTemplate faction;
+	CHECK( !faction.isRandomExcluded() );
+	faction.setModIndex( 0 );
+	CHECK( faction.isRandomExcluded() );
+}
+
+// -modfactions: which skirmish player's scripts a computer player runs.  Its own mod's of its side
+// beats retail's, retail's stands in for a mod without any, and another mod's never fits
+TEST(modfactions_skirmish_side_fit)
+{
+	const AsciiString america( "America" );
+	CHECK_EQ( SidesList::skirmishSideFit( america, -1, america, -1 ), 2 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 0, america, 0 ), 2 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, -1, america, 0 ), 1 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 1, america, 0 ), 0 );
+	CHECK_EQ( SidesList::skirmishSideFit( america, 0, america, -1 ), 0 );
+	CHECK_EQ( SidesList::skirmishSideFit( AsciiString( "China" ), -1, america, -1 ), 0 );
+}
+
+// -modfactions: a word naming a model, texture or sound the mod ships gets its prefix, so WW3D and the
+// FileSystem serve the mod's copy; art it does not ship stays retail's
+TEST(modfactions_prefix_the_mods_own_art)
+{
+	bootOnce();
+	ModNamespace names;
+	names.addAsset( 0, "Art\\W3D\\AVRanger.W3D" );
+	names.addAsset( 0, "Art\\W3D\\AVRanger_STND.w3d" );
+	names.addAsset( 0, "Art\\Textures\\exsmoke.dds" );
+	names.addAsset( 0, "Data\\Audio\\Sounds\\vrange01a.wav" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 96 ];
+	strcpy( line, "  Model = avranger" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Model = M1~avranger" );
+	strcpy( line, "  Animation = AVRanger_SKL.AVRanger_STND" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Animation = M1~AVRanger_SKL.AVRanger_STND" );
+	strcpy( line, "  ParticleName = EXSmoke.tga" );		// INI says .tga, the mod ships the .dds
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ParticleName = M1~EXSmoke.tga" );
+	strcpy( line, "  ShadowTexture = EXSmoke" );			// a decal names its texture bare, the engine adds .tga
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ShadowTexture = M1~EXSmoke" );
+	strcpy( line, "  Sounds = vrange01a vrange01b" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Sounds = M1~vrange01a vrange01b" );
+	strcpy( line, "  Model = AVHumvee" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Model = AVHumvee" );
+	strcpy( line, "  ShowSubObject = AVRanger" );			// a sub-object, not a file
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ShowSubObject = AVRanger" );
+
+	// a texture named like a number leaves the animation's numbers alone
+	names.addAsset( 0, "Art\\Textures\\6.dds" );
+	strcpy( line, "  IdleAnimation = AVRanger_SKL.AVRanger_STND 0 6" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  IdleAnimation = M1~AVRanger_SKL.AVRanger_STND 0 6" );
+}
+
+// War Commanders defines "MappedImage swe" and its Militia button asks for "Swe".  Retail finds a picture in
+// any letter case; the word went without its prefix here and the button showed its name instead.
+TEST(modfactions_find_the_mods_own_picture_in_any_letter_case)
+{
+	bootOnce();
+	ModNamespace names;
+	names.scanLine( 0, "MappedImage swe" );
+	names.scanLine( 0, "Weapon SweGun" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 64 ];
+	strcpy( line, "  ButtonImage = Swe" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ButtonImage = M1~Swe" );
+	strcpy( line, "  SelectPortrait = SWE" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  SelectPortrait = M1~SWE" );
+	strcpy( line, "  ButtonImage = SARanger" );				// not the mod's: retail's
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  ButtonImage = SARanger" );
+	strcpy( line, "  Bone = Swe" );										// no picture is named here
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Bone = Swe" );
+	strcpy( line, "  Weapon = PRIMARY swegun" );			// every other store minds the case, as retail's do
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Weapon = PRIMARY swegun" );
+
+	AsciiString retail;
+	CHECK( !names.findRetailName( AsciiString( "M1~Swe" ), MODNAME_MAPPEDIMAGE, &retail ) );
+	CHECK( names.findRetailName( AsciiString( "M1~SARanger" ), MODNAME_MAPPEDIMAGE, &retail ) );
+	CHECK( names.findRetailName( AsciiString( "M1~swegun" ), MODNAME_WEAPON, &retail ) );
+	CHECK_STR( names.modName( 0, MODNAME_MAPPEDIMAGE, AsciiString( "Swe" ) ).str(), "M1~Swe" );
+}
+
+// Reborn's portraits of Leang and its Toxin General have no Coords line, as 483 of War Commanders' pictures.
+// Retail stretched such a picture's whole texture into the window; here it had no size and was not drawn.
+TEST(a_picture_without_coords_is_its_whole_texture)
+{
+	CHECK( bootOnce() );
+	ImageCollection *savedImages = TheMappedImageCollection;
+	TheMappedImageCollection = NEW ImageCollection;
+	writeFile( TEST_INI,
+		"MappedImage LeangNorm\n  Texture = Leang_Norm.tga\n  TextureWidth = 332\n  TextureHeight = 328\n  Status = NONE\nEnd\n"
+		"MappedImage Cut\n  Texture = Sheet.tga\n  TextureWidth = 512\n  TextureHeight = 512\n  Coords = Left:0 Top:0 Right:60 Bottom:48\n  Status = NONE\nEnd\n" );
+	CHECK( loadIni( TEST_INI ) );
+
+	const Image *whole = TheMappedImageCollection->findImageByName( "LeangNorm" );
+	CHECK_EQ( whole->getImageWidth(), 332 );
+	CHECK_EQ( whole->getImageHeight(), 328 );
+	CHECK_NEAR( whole->getUV()->hi.x, 1.0f, 0.0001f );
+	const Image *cut = TheMappedImageCollection->findImageByName( "Cut" );
+	CHECK_EQ( cut->getImageWidth(), 60 );
+	CHECK_EQ( cut->getImageHeight(), 48 );
+
+	remove( TEST_INI );
+	delete TheMappedImageCollection;
+	TheMappedImageCollection = savedImages;
+}
+
+// -modfactions: the file in a path-shaped word is its last part, past either slash
+TEST(modfactions_last_path_part)
+{
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "x.mp3" ), 0 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "Sub\\x.mp3" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "A\\B/x.mp3" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "Sub\\" ), 4 );
+	CHECK_EQ( (Int)ModNamespace::lastPathPart( "" ), 0 );
+}
+
+// -modfactions: a MusicTrack Filename names the whole file, maybe in a subfolder; the prefix goes on the
+// last part, where FileSystem::splitModName looks for it
+TEST(modfactions_prefix_the_last_part_of_a_file_path)
+{
+	bootOnce();
+	ModNamespace names;
+	names.addAsset( 0, "Data\\Audio\\Tracks\\Sub\\Score01.mp3" );
+	names.addAsset( 0, "Data\\Audio\\Tracks\\Score02.mp3" );
+	names.finishScan( 0 );
+	names.setActive( 0 );
+
+	char line[ 96 ];
+	strcpy( line, "  Filename = Sub\\Score01.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub\\M1~Score01.mp3" );
+	strcpy( line, "  Filename = Score02.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = M1~Score02.mp3" );
+	strcpy( line, "  Filename = Sub/Score02.mp3" );
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub/M1~Score02.mp3" );
+	strcpy( line, "  Filename = Sub\\Retail.mp3" );				// not the mod's: untouched
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Filename = Sub\\Retail.mp3" );
+	strcpy( line, "  Sounds = Score01" );						// a sound event still names the base
+	CHECK( names.rewriteLine( line, sizeof( line ) ) );
+	CHECK_STR( line, "  Sounds = M1~Score01" );
+
+	// and the file system takes the prefix back off that part
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	TheWritableGlobalData->m_mods.assign( 1, AsciiString( "Mods\\X" ) );
+	TheWritableGlobalData->m_modFactions = TRUE;
+	Int mod = -1;
+	AsciiString bare;
+	CHECK( FileSystem::splitModName( AsciiString( "Data\\Audio\\Tracks\\Sub\\M1~Score01.mp3" ), &mod, &bare ) );
+	CHECK_EQ( mod, 0 );
+	CHECK_STR( bare.str(), "Data\\Audio\\Tracks\\Sub\\Score01.mp3" );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
 }
 
 #include "Common/GameState.h"
@@ -30385,9 +32948,9 @@ TEST(game_speed_set_to_200_and_back_reads_what_it_read)
 #include "test_score_screen.inc"
 #include "test_score_layout.inc"
 #include "test_load_screen.inc"
+#include "test_unit_stage.inc"
 #include "test_menu_style.inc"
 #include "test_menu_boxes.inc"
-#include "test_main_menu.inc"
 #include "test_room_layout.inc"
 #include "test_map_picker.inc"
 #include "test_apocalypse_room.inc"
@@ -30583,6 +33146,45 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	guest.init();
 	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
 	CHECK_EQ( guest.getSlot( 0 )->getHandicap(), 50 );
+	{
+		// the longest name of the online service, 60 bytes of UTF-8, arrives whole
+		UnicodeString longest( u"[IRON] " );
+		for( Int letter = 0; letter < 16; ++letter )
+			longest.concat( (WideChar)0x1EA0 );
+		longest.concat( u"#10A0" );
+		const GameSlot kept = *slot;
+		slot->setState( SLOT_PLAYER, longest, 0xC0A80164u );
+		const AsciiString named = GameInfoOptionsString( &host, mapPath, 0 );
+		*slot = kept;
+		CHECK( ParseAsciiStringToGameInfo( &guest, named ) );
+		CHECK( guest.getSlot( 0 )->getName().compare( longest ) == 0 );
+		CHECK_EQ( OnlineNickBytes( guest.getSlot( 0 )->getName() ).getLength(), 60 );
+		CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	}
+	{
+		// an open seat says which team it is kept for, one of nobody's stays the letter alone
+		LabelsAsText labels;
+		GameTextInterface *const before = TheGameText;
+		TheGameText = &labels;
+		static const Int keptFor[] = { 0, 12, -1 };
+		for( Int i = 0; i < (Int)ARRAY_SIZE( keptFor ); ++i )
+		{
+			host.getSlot( 3 + i )->setState( SLOT_OPEN );
+			host.getSlot( 3 + i )->setTeamNumber( keptFor[ i ] );
+		}
+		const AsciiString open = GameInfoOptionsString( &host, mapPath, 0 );
+		CHECK( strstr( open.str(), ":O0:O12:O:" ) != NULL );
+		CHECK( ParseAsciiStringToGameInfo( &guest, open ) );
+		for( Int i = 0; i < (Int)ARRAY_SIZE( keptFor ); ++i )
+		{
+			CHECK( guest.getSlot( 3 + i )->isOpen() );
+			CHECK_EQ( guest.getSlot( 3 + i )->getTeamNumber(), keptFor[ i ] );
+			host.getSlot( 3 + i )->setState( SLOT_MED_AI );
+			host.getSlot( 3 + i )->setPlayerTemplate( PLAYERTEMPLATE_RANDOM );
+		}
+		TheGameText = before;
+		CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	}
 	CHECK_EQ( guest.getSlot( 1 )->getHandicap(), 30 );
 	CHECK_EQ( guest.getSlot( 1 )->getAIPersonality(), (Int)AIPERSONA_NORMAL );
 	CHECK_EQ( guest.getSlot( 2 )->getHandicap(), 70 );
@@ -30650,6 +33252,58 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
 	CHECK( !guest.getExtremeAI() );
 
+	/* AI Surrender is on by default and writes nothing; off writes AS=0 so old replays keep default on. */
+	CHECK( host.getAISurrender() );
+	CHECK( strstr( picked.str(), "AS=" ) == NULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK( guest.getAISurrender() );
+	host.setAISurrender( FALSE );
+	const AsciiString noSurrender = GameInfoOptionsString( &host, mapPath, 0 );
+	host.setAISurrender( TRUE );
+	CHECK( strstr( noSurrender.str(), "AS=0;" ) != NULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, noSurrender ) );
+	CHECK( !guest.getAISurrender() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK( guest.getAISurrender() );
+
+	/* Auto Tunneling and Unit Repeat are on by default and write nothing; each writes its own key when off. */
+	CHECK( strstr( picked.str(), "AT=" ) == NULL );
+	CHECK( strstr( picked.str(), "UR=" ) == NULL );
+	host.setAutoTunneling( FALSE );
+	const AsciiString noTunnels = GameInfoOptionsString( &host, mapPath, 0 );
+	host.setAutoTunneling( TRUE );
+	host.setUnitRepeat( FALSE );
+	const AsciiString noRepeat = GameInfoOptionsString( &host, mapPath, 0 );
+	host.setUnitRepeat( TRUE );
+	CHECK( ParseAsciiStringToGameInfo( &guest, noTunnels ) );
+	CHECK( !guest.getAutoTunneling() );
+	CHECK( guest.getUnitRepeat() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, noRepeat ) );
+	CHECK( guest.getAutoTunneling() );
+	CHECK( !guest.getUnitRepeat() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK( guest.getAutoTunneling() );
+	CHECK( guest.getUnitRepeat() );
+
+	/* Fearless AI is off in a new room and writes nothing, so a room without it sends the string it always sent;
+		 on writes FA=1.  A build from before the box refuses the string the way this one refuses a key it does not
+		 know, which QQ stands in for. */
+	CHECK( !host.getFearlessAI() );
+	CHECK( strstr( picked.str(), "FA=" ) == NULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK( !guest.getFearlessAI() );
+	host.setFearlessAI( TRUE );
+	const AsciiString fearless = GameInfoOptionsString( &host, mapPath, 0 );
+	host.setFearlessAI( FALSE );
+	CHECK( strstr( fearless.str(), "FA=1;" ) != NULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, fearless ) );
+	CHECK( guest.getFearlessAI() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK( !guest.getFearlessAI() );
+	AsciiString unknownKey = picked;
+	unknownKey.concat( "QQ=1;" );
+	CHECK( !ParseAsciiStringToGameInfo( &guest, unknownKey ) );
+
 	/* Supply piles regrow by default, so the key is written only when off (RG=0) and a string without it,
 		 every replay and room before the box, parses on. */
 	CHECK( host.getSupplyRegrow() );
@@ -30708,6 +33362,29 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	CHECK( guest.getDirectStrikeMixed() );
 	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
 	CHECK( !guest.getDirectStrikeMixed() );
+
+	/* A LAN or custom online room's slow picks travel as SP=50 and SP=75 and come back as themselves (the
+		 engine plays them as retail's game speed on fewer ticks a wall second); a speed no build offers
+		 still refuses the string, and the room's default writes no SP at all. */
+	CHECK( strstr( picked.str(), "SP=" ) == NULL );
+	const Int slowPicks[] = { 50, 75 };
+	for( Int i = 0; i < 2; ++i )
+	{
+		host.setGameSpeedPercent( slowPicks[ i ] );
+		CHECK_EQ( host.getGameSpeedPercent(), slowPicks[ i ] );
+		const AsciiString slow = GameInfoOptionsString( &host, mapPath, 0 );
+		AsciiString key;
+		key.format( "SP=%d;", slowPicks[ i ] );
+		CHECK( strstr( slow.str(), key.str() ) != NULL );
+		CHECK( ParseAsciiStringToGameInfo( &guest, slow ) );
+		CHECK_EQ( guest.getGameSpeedPercent(), slowPicks[ i ] );
+	}
+	host.setGameSpeedPercent( host.getDefaultGameSpeedPercent() );
+	CHECK( ParseAsciiStringToGameInfo( &guest, picked ) );
+	CHECK_EQ( guest.getGameSpeedPercent(), guest.getDefaultGameSpeedPercent() );
+	AsciiString unknownSpeed = picked;
+	unknownSpeed.concat( "SP=60;" );
+	CHECK( !ParseAsciiStringToGameInfo( &guest, unknownSpeed ) );
 
 	/* The longest string a room can send with the cycle on: eight people at the longest name the LAN
 		 lobby takes, every other seat a computer with a personality and a handicap, every rule set.  It
@@ -30881,6 +33558,29 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 		teams.getSlot( 3 )->setTeamNumber( -1 );
 		CHECK_STR( teams.captainStartRefusal(), "GUI:CaptainNeedsTeams" );
 		CHECK_EQ( teams.captainOwnerSlot( 3 ), 3 );
+
+		// One Flag co-op humans vs AI: 2 humans on team 0 share one country, each AI controls its own
+		SkirmishGameInfo coopVsAI;
+		coopVsAI.init();
+		coopVsAI.setCaptain( TRUE );
+		GameSlot h0, h1, ai0, ai1;
+		h0.setState( SLOT_PLAYER, playerName ); h0.setTeamNumber( 0 );
+		h1.setState( SLOT_PLAYER, playerName ); h1.setTeamNumber( 0 );
+		ai0.setState( SLOT_BRUTAL_AI ); ai0.setTeamNumber( 1 );
+		ai1.setState( SLOT_BRUTAL_AI ); ai1.setTeamNumber( 1 );
+		coopVsAI.setSlot( 0, h0 );
+		coopVsAI.setSlot( 1, h1 );
+		coopVsAI.setSlot( 2, ai0 );
+		CHECK( coopVsAI.captainStartRefusal() == NULL );
+		CHECK_EQ( coopVsAI.captainOwnerSlot( 0 ), 0 );
+		CHECK_EQ( coopVsAI.captainOwnerSlot( 1 ), 0 );
+		CHECK( coopVsAI.isCaptainMate( 1 ) );
+		CHECK_EQ( coopVsAI.captainOwnerSlot( 2 ), 2 );
+		CHECK( !coopVsAI.isCaptainMate( 2 ) );
+		coopVsAI.setSlot( 3, ai1 );
+		CHECK( coopVsAI.captainStartRefusal() == NULL );
+		CHECK_EQ( coopVsAI.captainOwnerSlot( 3 ), 3 );
+		CHECK( !coopVsAI.isCaptainMate( 3 ) );
 	}
 
 	// the host's answer to a guest's request
@@ -30940,6 +33640,7 @@ TEST(handicap_rides_the_slot_entry_and_full_health_leaves_the_string_unchanged)
 	TheWritableGlobalData = savedData;
 }
 
+#include "GameClient/OnlinePass.h"
 #include "GameClient/TankSkin.h"
 
 /* A human seat's skin loadout is one more field after the handicap, ",K1.3", the handicap then
@@ -31040,6 +33741,31 @@ TEST(skin_loadout_rides_the_slot_entry_and_an_old_string_reads_as_none)
 	CHECK( ParseAsciiStringToGameInfo( &guest, untouched ) );
 	for( Int i = 0; i < MAX_SLOTS; ++i )
 		CHECK( guest.getSlot( i )->getSkins() == 0 );
+
+	// a player's own unit is a LAN string's alone, after the skins or in their place, and stays out where it does not fit
+	slot->setUnit( 1234 );
+	host.getSlot( 1 )->setUnit( 1235 );		// a computer's is never written
+	CHECK_STR( GameInfoOptionsString( &host, mapPath, 0 ).str(), both.str() );
+	const AsciiString lan = GameInfoOptionsString( &host, mapPath, 0, TRUE );
+	CHECK_EQ( lan.getLength(), both.getLength() + (Int)strlen( ",U1234" ) );
+	CHECK( ParseAsciiStringToGameInfo( &guest, lan ) );
+	CHECK_EQ( guest.getSlot( 0 )->getUnit(), 1234 );
+	CHECK( guest.getSlot( 0 )->getSkins() == oneAndThree );
+	CHECK_EQ( guest.getSlot( 1 )->getUnit(), 0 );
+	CHECK_STR( GameInfoOptionsString( &host, mapPath, lan.getLength() - 1, TRUE ).str(), GameInfoOptionsString( &host, mapPath, lan.getLength() - 1 ).str() );
+	slot->setSkins( 0 );
+	slot->setHandicap( HANDICAP_FULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, GameInfoOptionsString( &host, mapPath, 0, TRUE ) ) );
+	CHECK_EQ( guest.getSlot( 0 )->getUnit(), 1234 );
+	CHECK( guest.getSlot( 0 )->getSkins() == 0 );
+	CHECK_EQ( guest.getSlot( 0 )->getHandicap(), (Int)HANDICAP_FULL );
+	CHECK( ParseAsciiStringToGameInfo( &guest, untouched ) );
+	CHECK_EQ( guest.getSlot( 0 )->getUnit(), 0 );
+	static const char *const noUnits[] = { "", "U", "U0", "U-4", "U65536", "K1.3", "1234" };
+	for( Int u = 0; u < (Int)ARRAY_SIZE( noUnits ); ++u )
+		CHECK_EQ( UnitFromSlotField( noUnits[u] ), 0 );
+	CHECK_EQ( UnitFromSlotField( NULL ), 0 );
+	CHECK_EQ( UnitFromSlotField( "U65535" ), 65535 );
 
 	// the online host's answer to a guest's "Skins=K1.3"
 	slot->setSkins( 0 );
@@ -31161,7 +33887,7 @@ TEST(skins_table_dresses_each_unit_once_with_rebuilt_and_retail_sheets)
 		object.format( "OBJECT:%s", heroes[i] );
 		CHECK_STR( unitLabel.str(), object.str() );
 	}
-	CHECK( !TankSkin_describe( 22, unit, unitLabel, label ) );
+	CHECK( !TankSkin_describe( 32, unit, unitLabel, label ) );
 	// how each is earned, the line under a locked card: a code, the supporter grade or a higher one, the badge
 	static const char *const grades[] = { "Iron", "Bronze", "Silver", "Gold", "Emerald", "Reforged" };
 	for( Int id = 1; id <= 3; ++id )
@@ -31178,7 +33904,8 @@ TEST(skins_table_dresses_each_unit_once_with_rebuilt_and_retail_sheets)
 	CHECK_STR( TankSkin_earnedBy( 18 ).str(), "SKIN:EarnedSpecialThanks" );
 	for( Int id = 19; id <= 21; ++id )
 		CHECK_STR( TankSkin_earnedBy( id ).str(), "SKIN:EarnedCode" );		// the v5 video's code
-	CHECK( TankSkin_earnedBy( 22 ).isEmpty() );
+	CHECK( TankSkin_earnedBy( 22 ).isEmpty() );		// the pass gives it
+	CHECK_EQ( TankSkin_passLevel( 21 ), 0 );
 	CHECK( !TankSkin_describe( 40, unit, unitLabel, label ) );
 
 	// Nightfall (19 Burton, 20 Lotus, 21 Kell): each hero's one model and its house colour sheet in a
@@ -31254,6 +33981,57 @@ TEST(skins_table_dresses_each_unit_once_with_rebuilt_and_retail_sheets)
 
 	CHECK( TankSkin_ofPlayer( -1 ) == 0 );
 	CHECK_EQ( TankSkin_seenPlayerIndex( NULL ), -1 );
+	TankSkin_setLocalLoadout( "" );
+	TankSkin_clearTable();
+}
+
+/* The battle pass's ten, ids 22 to 31, one at every tenth level, named in the table as the pass's page
+	 names them; the generals' own models and the wrecks wear them, what another unit draws as well does
+	 not.  The Emperor and the Overlord draw one sheet laid out two ways, so 31 has a painting for each and
+	 the model decides. */
+TEST(battle_pass_skins_dress_their_units_and_the_emperor_by_its_model)
+{
+	CHECK( bootOnce() );
+	TankSkin_clearTable();
+	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/SkinsReforged.ini" ) );
+
+	static const struct { const char *wears; const char *plain; } models[] =
+	{
+		{ "AVHUMMER_D2", "AVAmbulance" }, { "NVGattTank_D1", "NVGattTankG" }, { "UVQuadCann_d4", "UVTechTrck" },
+		{ "avraptorag_d", "AVRaptor_M" }, { "AVPaladin_D3", "AVThundrblt" }, { "UVScudLchr_d2", "UVScudLchr_M" },
+		{ "AVComancheAG", "AVComanche_D5" }, { "NVMIG_D4", "NVMiG_M" }, { "UVRockBug_D", "UVRockBug_D1" },
+		{ "NVOvrlrd_GD", "NVHelix_G" },
+	};
+	SkinLoadout pass = 0;
+	for( Int i = 0; i < (Int)ARRAY_SIZE( models ); ++i )
+		pass |= (SkinLoadout)1 << ( 22 + i );
+	for( Int i = 0; i < (Int)ARRAY_SIZE( models ); ++i )
+	{
+		const Int id = 22 + i;
+		AsciiString unit, unitLabel, label;
+		CHECK( TankSkin_describe( id, unit, unitLabel, label ) );
+		const OnlinePassSkin *shown = onlinePassSkin( id );
+		CHECK( shown && unitLabel == shown->unitLabel && label == shown->label && TankSkin_isRare( id ) == shown->isRare );
+		CHECK_EQ( TankSkin_passLevel( id ), 10 * ( i + 1 ) );
+		CHECK_EQ( TankSkin_forModel( pass, models[i].wears ), id );
+		CHECK_EQ( TankSkin_forModel( pass, models[i].plain ), 0 );
+	}
+	CHECK_EQ( TankSkin_passLevel( 40 ), 0 );
+	CHECK( TankSkin_setLocalLoadout( "22 23 24 25 26 27 28 29 30 31" ) == pass );		// no two for one unit
+
+	// the tyres and doors a Humvee throws draw a sheet laid out like the damaged one
+	CHECK_STR( TankSkin_replacementSheet( 22, "avhummer_d1_r.dds", "AVHUMMER_D2" ), "SkinPass_AvHummer_D_R.tga" );
+	CHECK( TankSkin_replacementSheet( 28, "AVComanche_p_R.tga", "AVComanche" ) == NULL );		// the rotor, the Chinook's too
+
+	CHECK_EQ( TankSkin_forModel( pass, "NVOvrlrdT" ), 31 );
+	CHECK_EQ( TankSkin_forModel( pass, "nvovrlrdt_d1" ), 31 );
+	CHECK_STR( TankSkin_replacementSheet( 31, "NVOvrlrd_R.tga", "NVOvrlrd" ), "SkinPass_NVOvrlrd_R.tga" );
+	CHECK_STR( TankSkin_replacementSheet( 31, "NVOvrlrd_R.tga", "nvovrlrdt" ), "SkinPass_NVOvrlrdT_R.tga" );
+	CHECK_STR( TankSkin_replacementSheet( 31, "nvovrlrd_d1.dds", "NVOvrlrdT_D1" ), "SkinPassC_NVOvrlrdT_D1.tga" );
+	CHECK_STR( TankSkin_replacementSheet( 31, "NVOvrlrd_D1.tga", "NVOvrlrd_D3" ), "SkinPassC_NVOvrlrd_D1.tga" );
+	CHECK_STR( TankSkin_replacementSheet( 31, "NVOvrlrd_U_R.tga", "NVOvrlrdT" ), "SkinPass_NVOvrlrd_U_R.tga" );	// the tower, one for both
+	CHECK_STR( TankSkin_replacementSheet( 31, "NVOvrlrd_R.tga" ), "SkinPass_NVOvrlrd_R.tga" );		// no model asked: the line that names none
+
 	TankSkin_setLocalLoadout( "" );
 	TankSkin_clearTable();
 }
@@ -31696,6 +34474,51 @@ namespace {
 	}
 }
 
+/* GitHub #328: the INI CRC hashes a model's logic view, so two editions of a model that differ only in
+	 what is drawn join each other's games, and anything the logic reads still parts them. */
+TEST(model_crc_view_drops_mesh_bytes_and_keeps_bones_animations_and_names)
+{
+	const UnsignedInt bone[] = { 1 }, root[] = { 0 };
+	const char *const part[] = { "TRTEST.BODY" };
+	const std::string bones = hierarchy( pivot( "ROOTTRANSFORM", -1, 0 ) + pivot( "TURRET", 0, 2.0f ), 2 );
+	const std::string anim = w3dChunk( 0x280, "turret" );
+	const std::string hlod = w3dChunk( 0x700, hlodHeader( "TRTEST", "TRTEST", 1 ) + hlodLevel( part, bone, 1, 0.0f ) );
+	const std::string base = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + anim + hlod;
+	const std::string redrawn = bones + meshPrototype( "TRTEST", "BODY", "other vertices, a new texture" ) + anim + hlod;
+	const std::string moved = hierarchy( pivot( "ROOTTRANSFORM", -1, 0 ) + pivot( "TURRET", 0, 3.0f ), 2 )
+		+ meshPrototype( "TRTEST", "BODY", "vertices" ) + anim + hlod;
+	const std::string reanimated = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + w3dChunk( 0x280, "turreT" ) + hlod;
+	const std::string renamed = bones + meshPrototype( "TRTEST", "HULL", "vertices" ) + anim + hlod;
+	const std::string rebound = bones + meshPrototype( "TRTEST", "BODY", "vertices" ) + anim
+		+ w3dChunk( 0x700, hlodHeader( "TRTEST", "TRTEST", 1 ) + hlodLevel( part, root, 1, 0.0f ) );
+
+	const std::string view = FileSystem::modelLogicView( base.data(), (UnsignedInt)base.size() );
+	CHECK( view == FileSystem::modelLogicView( redrawn.data(), (UnsignedInt)redrawn.size() ) );
+	CHECK( view != FileSystem::modelLogicView( moved.data(), (UnsignedInt)moved.size() ) );
+	CHECK( view != FileSystem::modelLogicView( reanimated.data(), (UnsignedInt)reanimated.size() ) );
+	CHECK( view != FileSystem::modelLogicView( renamed.data(), (UnsignedInt)renamed.size() ) );
+	CHECK( view != FileSystem::modelLogicView( rebound.data(), (UnsignedInt)rebound.size() ) );
+
+	// a bridge piece's vertices give the bridge its width in logic, so they stay in
+	const std::string bridge = bones + meshPrototype( "TRTEST", "BRIDGE_LEFT", "vertices" ) + anim + hlod;
+	const std::string widened = bones + meshPrototype( "TRTEST", "BRIDGE_LEFT", "wider vertices" ) + anim + hlod;
+	CHECK( FileSystem::modelLogicView( bridge.data(), (UnsignedInt)bridge.size() )
+		!= FileSystem::modelLogicView( widened.data(), (UnsignedInt)widened.size() ) );
+
+	// anything else a sub-object may be (a box here) goes in whole
+	std::string box( 68, '\0' );
+	memcpy( &box[8], "TRTEST.BOX", 10 );
+	std::string boxed = base + w3dChunk( 0x740, box );
+	box[60] = 1;
+	const std::string resized = base + w3dChunk( 0x740, box );
+	CHECK( FileSystem::modelLogicView( boxed.data(), (UnsignedInt)boxed.size() )
+		!= FileSystem::modelLogicView( resized.data(), (UnsignedInt)resized.size() ) );
+
+	// a file that does not add up hashes whole, so a broken copy never passes for a clean one
+	const std::string cut = base.substr( 0, base.size() - 3 );
+	CHECK( FileSystem::modelLogicView( cut.data(), (UnsignedInt)cut.size() ) == cut );
+}
+
 #include "WW3D2/assetmgr.h"
 #include "WW3D2/hlod.h"
 #include "WWLib/ramfile.h"
@@ -31793,7 +34616,7 @@ TEST(reactor_glow_lod_offset_syncs_from_subobject_visibility)
 		model->Release_Ref();
 }
 
-/* A Türkiye model is loose (the master, every player has it) and again in ReforgedTurkiye.big with
+/* A fork model is loose (the master, every player has it) and again in a side's Reforged batch with
 	 its LODs, the full level a high-resolution rebuild.  The batch's copy is drawn only when it changes
 	 nothing the logic reads: the animations byte for byte, the hierarchy too but for WHEEL_[LR]<nn>
 	 pivots hung off the master's, the HLOD's names, every record naming a mesh the file defines, and
@@ -31891,7 +34714,7 @@ TEST(reforged_lod_copy_is_drawn_only_when_it_keeps_what_the_logic_reads)
 		familyFallback[0], familyWheeled[1], familyFallback[1] };
 	MountOrderFileSystem fs;
 	fs.mountRetail( new ServingArchive( retail, retailBytes ), "W3DZH.big", FALSE );
-	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedTurkiye.big" );
+	fs.mountReforged( new ServingArchive( batch, batchBytes ), "ReforgedUSA.big" );
 
 	ArchiveFileSystem *const before = TheArchiveFileSystem;
 	TheArchiveFileSystem = &fs;
@@ -31939,21 +34762,6 @@ TEST(reforged_lod_copy_is_drawn_only_when_it_keeps_what_the_logic_reads)
 	 the user folder, or a stray archive that sorts before TexturesZH.big.  None of them is drawn.  The
 	 stray's copy goes back to EA's, its other extension and its copy in a language folder go, a name of
 	 its own stays; a loose copy loses everywhere but Art\Textures under a name the fork ships. */
-/* The touch HUD's sheets a side are the phone's art alone, so CMakeLists.txt keeps them off the fork's texture list
-	 and the INI CRC does not hash them: a phone and a desktop join each other.  The shared sheets stay on it. */
-TEST(the_touch_hud_side_sheets_stay_out_of_the_ini_crc)
-{
-	const std::set<std::string> &forks = FileSystem::forkTextures();
-	CHECK( forks.count( "reforgedhudtouchkeys.dds" ) == 1 );
-	CHECK( forks.count( "reforgedhudtouchplates.dds" ) == 1 );
-	static const char *const sides[] = { "america", "china", "gla", "turkiye" };
-	for( Int i = 0; i < 4; ++i )
-	{
-		CHECK( forks.count( std::string( "reforgedhudtouchkeys" ) + sides[i] + ".dds" ) == 0 );
-		CHECK( forks.count( std::string( "reforgedhudtouchplates" ) + sides[i] + ".dds" ) == 0 );
-	}
-}
-
 TEST(a_retail_texture_comes_only_from_the_games_own_sources)
 {
 	CHECK( bootOnce() );
@@ -32006,7 +34814,7 @@ TEST(a_retail_texture_comes_only_from_the_games_own_sources)
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedSkins.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedFracture.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "C:\\Run\\reforgedusa.BIG" ) ) );
-	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTurkiye.big" ) ) );
+	CHECK( !ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTurkiye.big" ) ) );		// the side is gone
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedNeutralG.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTextures.big" ) ) );
 	CHECK( ArchiveFileSystem::isForkArchive( AsciiString( "ReforgedTerrain.big" ) ) );
@@ -32325,51 +35133,13 @@ TEST(rank_reforged_ini_appends_ranks_six_to_ten)
 	remove( TEST_INI );
 }
 
-/** The Maroon Beret's designator ends on the face of the target he sees, where its dot shows, not
-	 in the middle of the hull: a Crusader's box (15 by 10) turned any way, and a round building. */
-TEST(a_designator_ends_on_the_face_of_the_target_it_sees)
-{
-	const GeometryInfo box( GEOMETRY_BOX, FALSE, 10.0f, 15.0f, 10.0f );
-	Coord3D center, east, north, edge;
-	center.set( 100.0f, 100.0f, 5.0f );
-	east.set( 1.0f, 0.0f, 0.0f );
-	north.set( 0.0f, 1.0f, 0.0f );
-
-	Coord3D beret;
-	beret.set( 400.0f, 100.0f, 0.0f );		// dead ahead of a tank facing east: the front, 15 out
-	box.getFootprintEdgeToward( center, east, beret, 1.0f, edge );
-	CHECK_NEAR( edge.x, 116.0f, 0.001f );
-	CHECK_NEAR( edge.y, 100.0f, 0.001f );
-	CHECK_NEAR( edge.z, 5.0f, 0.001f );
-	box.getFootprintEdgeToward( center, north, beret, 0.0f, edge );		// the same tank facing north: its side, 10 out
-	CHECK_NEAR( edge.x, 110.0f, 0.001f );
-
-	beret.set( 400.0f, 400.0f, 0.0f );		// off the corner at 45 degrees: the side is met first
-	box.getFootprintEdgeToward( center, east, beret, 0.0f, edge );
-	CHECK_NEAR( edge.x, 110.0f, 0.001f );
-	CHECK_NEAR( edge.y, 110.0f, 0.001f );
-
-	const GeometryInfo round( GEOMETRY_CYLINDER, FALSE, 30.0f, 40.0f, 40.0f );
-	round.getFootprintEdgeToward( center, east, beret, 0.0f, edge );
-	CHECK_NEAR( edge.x - 100.0f, 40.0f * 0.70710678f, 0.001f );
-
-	beret.set( 105.0f, 100.0f, 0.0f );		// standing inside the footprint: never past him
-	box.getFootprintEdgeToward( center, east, beret, 1.0f, edge );
-	CHECK_NEAR( edge.x, 105.0f, 0.001f );
-	box.getFootprintEdgeToward( center, east, center, 1.0f, edge );		// on the middle: the middle
-	CHECK_NEAR( edge.x, 100.0f, 0.001f );
-}
-
-/** Turkiye's two weapon bonuses resolve by the names the INI writes (WeaponBonus = MARK_AND_RAIN ...,
-	 BonusCondition = FORWARD_POST), the name table ends where the enum does, and the enum still fits the
-	 32-bit WeaponBonusConditionFlags. */
-TEST(weapon_bonus_names_resolve_mark_and_rain_and_forward_post)
+/** The weapon bonus name table ends where the enum does, and the enum still fits the 32-bit
+	 WeaponBonusConditionFlags. */
+TEST(weapon_bonus_names_end_with_the_enum)
 {
 	static_assert( WEAPONBONUSCONDITION_COUNT <= 32, "WeaponBonusConditionFlags is an UnsignedInt" );
 	CHECK( WEAPONBONUSCONDITION_COUNT <= 32 );
 	CHECK( TheWeaponBonusNames[ WEAPONBONUSCONDITION_COUNT ] == NULL );
-	CHECK_EQ( INI::scanIndexList( "MARK_AND_RAIN", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_MARK_AND_RAIN );
-	CHECK_EQ( INI::scanIndexList( "FORWARD_POST", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_FORWARD_POST );
 	CHECK_EQ( INI::scanIndexList( "ENTHUSIASTIC", TheWeaponBonusNames ), (Int)WEAPONBONUSCONDITION_ENTHUSIASTIC );
 }
 
@@ -32404,33 +35174,9 @@ static Bool readWavFormat( const std::string &path, Int &channels, Int &rate, In
 	return FALSE;
 }
 
-/* The Turkiye events a data file names in fields starting with `key`, as written in the file. */
-static std::set<std::string> turkiyeEventsNamed( const char *file, const char *key )
-{
-	std::ifstream data( std::string( ZH_CODE_DIR ) + file );
-	CHECK( data.good() );
-	std::set<std::string> named;
-	std::string line;
-	const size_t keyLength = strlen( key );
-	while( std::getline( data, line ) )
-	{
-		size_t start = line.find_first_not_of( " \t" );
-		size_t equals = line.find( '=' );
-		if( start == std::string::npos || equals == std::string::npos || line.compare( start, keyLength, key ) != 0 )
-			continue;
-		size_t value = line.find_first_not_of( " \t", equals + 1 );
-		if( value == std::string::npos )
-			continue;
-		std::string event = line.substr( value, line.find_first_of( " \t\r;", value ) - value );
-		if( event.compare( 0, 7, "Turkiye" ) == 0 )
-			named.insert( event );
-	}
-	return named;
-}
-
 /* Every event in `named` parsed and every wav it names is in `sounds` at `rate`, mono 16-bit PCM;
 	 the wavs go into `heard`, and the count of new ones is returned. */
-static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std::string &sounds, Int wantRate,
+static Int checkEventWavs( const std::set<std::string> &named, const std::string &sounds, Int wantRate,
 	std::set<std::string> &heard )
 {
 	Int added = 0;
@@ -32438,7 +35184,7 @@ static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std:
 	{
 		const AudioEventInfo *info = TheAudio->findAudioEventInfo( AsciiString( it->c_str() ) );
 		if( info == NULL )
-			printf( "  no AudioEvent %s in VoiceReforged.ini\n", it->c_str() );
+			printf( "  no AudioEvent %s\n", it->c_str() );
 		CHECK( info != NULL );
 		if( info == NULL )
 			continue;
@@ -32460,60 +35206,6 @@ static Int checkTurkiyeEventWavs( const std::set<std::string> &named, const std:
 		}
 	}
 	return added;
-}
-
-/** Every Turkiye unit speaks in its own voice, and the Mehmetcik fires his own rifle. Each Voice
-	 field in TurkiyeReforged.ini and each FireSound in TurkiyeWeaponReforged.ini that names a Turkiye
-	 event finds it in VoiceReforged.ini through the game's own parser, every wav those events name is
-	 in Data/Audio/Sounds (voices in EA's speech format, 22050 Hz mono 16-bit PCM; weapons at EA's
-	 weapon rate, 44100 Hz mono 16-bit), and no wav there is left unnamed. 94 voice events over 19
-	 units, 280 lines; 2 weapon events, 8 shots; then the Kargu base's select sound (2 takes) and the
-	 Firtina's shot (3), named here until the object INIs name them. A unit that lost its voice or its gun, an event
-	 renamed on one side only or a file left out of the folder all fail here. */
-TEST(turkiye_unit_voices_resolve_to_events_and_wavs)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-
-	// The Kargu base's select sound and the Firtina's shot are counted whether or not the object INIs
-	// name them yet: 2 + 3 wavs.
-	std::set<std::string> voices = turkiyeEventsNamed( "/Data/INI/TurkiyeReforged.ini", "Voice" );
-	voices.insert( "TurkiyeKarguBaseSelect" );
-	CHECK_EQ( (Int)voices.size(), 95 );
-	std::set<std::string> weapons = turkiyeEventsNamed( "/Data/INI/TurkiyeWeaponReforged.ini", "FireSound" );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeapon" ) == 1 );
-	CHECK( weapons.count( "TurkiyeMehmetcikWeaponMpt" ) == 1 );
-	weapons.insert( "TurkiyeFirtinaSalvo" );
-	CHECK_EQ( (Int)weapons.size(), 3 );
-
-	const std::string sounds = std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/";
-	std::set<std::string> heard;
-	CHECK_EQ( checkTurkiyeEventWavs( voices, sounds, 22050, heard ), 282 );
-	CHECK_EQ( checkTurkiyeEventWavs( weapons, sounds, 44100, heard ), 11 );
-	CHECK_EQ( (Int)heard.size(), 293 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( sounds ) )
-	{
-		// the mode announcers' z* lines are AnnouncerReforged.ini's (mode_announcer_lines_resolve_to_wavs)
-		if( entry.path().extension() != ".wav" || entry.path().stem().string()[ 0 ] == 'z' )
-			continue;
-		++onDisk;
-		if( heard.count( entry.path().stem().string() ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", entry.path().filename().string().c_str() );
-	}
-	CHECK_EQ( onDisk, 293 );
-
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
 }
 
 /** The mode announcers speak. Every event the directors name through ModeAnnouncer is an AudioEvent in
@@ -32544,146 +35236,8 @@ TEST(mode_announcer_lines_resolve_to_wavs)
 	};
 	std::set<std::string> named( MOMENTS, MOMENTS + sizeof( MOMENTS ) / sizeof( MOMENTS[ 0 ] ) );
 	std::set<std::string> heard;
-	CHECK_EQ( checkTurkiyeEventWavs( named, std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/", 22050, heard ), 60 + 55 + 55 );
+	CHECK_EQ( checkEventWavs( named,std::string( ZH_CODE_DIR ) + "/Data/Audio/Sounds/", 22050, heard ), 60 + 55 + 55 );
 
-	if( savedAudio == NULL )
-	{
-		delete TheAudio;
-		TheAudio = NULL;
-	}
-}
-
-#include "GameClient/Eva.h"
-
-/** Turkiye has an announcer of her own. EvaReforged.ini, parsed after an EA block the way Eva::init
-	 reads it after Eva.ini, adds a Turkiye side to the event and keeps EA's side and priority; every
-	 event with a Turkiye side names one DialogEvent from VoiceReforged.ini, a speech stream whose wav
-	 is in Data/Audio/Speech in EA's speech format, and no wav there is left unnamed. 36 events, the
-	 ones America has a real line for: an event dropped from the file, a line renamed on one side only
-	 or a wav missing from the folder fail here, and so does a parser that drops a block for a name
-	 already defined, which is what EA's did. */
-TEST(turkiye_announcer_speaks_every_event_america_does)
-{
-	CHECK( bootOnce() );
-
-	AudioManager *savedAudio = TheAudio;
-	if( savedAudio == NULL )
-		TheAudio = NEW NullAudioManager;
-	Eva *savedEva = TheEva;
-	TheEva = NEW Eva;
-
-	writeFile( TEST_INI,
-		"EvaEvent LowPower\r\n"
-		"  Priority = 2\r\n"
-		"  SideSounds\r\n"
-		"    Side = America\r\n"
-		"    Sounds = EvaUSA_LowPower\r\n"
-		"  End\r\n"
-		"End\r\n" );
-	CHECK( loadIni( TEST_INI ) );
-	remove( TEST_INI );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/VoiceReforged.ini" ) );
-	CHECK( loadIni( ZH_CODE_DIR "/Data/INI/EvaReforged.ini" ) );
-
-	const EvaCheckInfo *lowPower = TheEva->getEvaCheckInfo( AsciiString( "LowPower" ) );
-	CHECK( lowPower != NULL );
-	if( lowPower != NULL )
-	{
-		CHECK_EQ( (Int)lowPower->m_priority, 2 );
-		CHECK_EQ( (Int)lowPower->m_evaSideSounds.size(), 2 );
-		if( lowPower->m_evaSideSounds.size() == 2 )
-		{
-			CHECK( lowPower->m_evaSideSounds[ 0 ].m_side == "America" );
-			CHECK( lowPower->m_evaSideSounds[ 1 ].m_side == "Turkiye" );
-		}
-	}
-
-	const std::string speech = std::string( ZH_CODE_DIR ) + "/Data/Audio/Speech/";
-	std::set<std::string> heard;
-	Int events = 0;
-	for( Int m = EVA_FIRST; m < EVA_COUNT; ++m )
-	{
-		const EvaCheckInfo *check = TheEva->getEvaCheckInfo( Eva::messageToName( (EvaMessage)m ) );
-		if( check == NULL )
-			continue;
-		for( size_t s = 0; s < check->m_evaSideSounds.size(); ++s )
-		{
-			const EvaSideSounds &side = check->m_evaSideSounds[ s ];
-			if( side.m_side != "Turkiye" )
-				continue;
-			++events;
-			CHECK_EQ( (Int)side.m_soundNames.size(), 1 );
-			for( size_t n = 0; n < side.m_soundNames.size(); ++n )
-			{
-				const AudioEventInfo *info = TheAudio->findAudioEventInfo( side.m_soundNames[ n ] );
-				if( info == NULL )
-					printf( "  %s names %s, which VoiceReforged.ini lacks\n", Eva::messageToName( (EvaMessage)m ).str(), side.m_soundNames[ n ].str() );
-				CHECK( info != NULL );
-				if( info == NULL )
-					continue;
-				CHECK( info->m_soundType == AT_Streaming );
-				const std::string file = info->m_filename.str();
-				CHECK( heard.insert( file ).second );
-				Int channels = 0, rate = 0, bits = 0;
-				const Bool read = readWavFormat( speech + file, channels, rate, bits );
-				if( !read || channels != 1 || rate != 22050 || bits != 16 )
-					printf( "  %s: %s, %d ch, %d Hz, %d bit\n", file.c_str(), read ? "read" : "missing", channels, rate, bits );
-				CHECK( read );
-				CHECK_EQ( channels, 1 );
-				CHECK_EQ( rate, 22050 );
-				CHECK_EQ( bits, 16 );
-			}
-		}
-	}
-	CHECK_EQ( events, 36 );
-	CHECK_EQ( (Int)heard.size(), 36 );
-
-	// The announcer's own lines, for events Eva.ini does not have (the Kargu swarm as itself, the
-	// artillery line's feedback, the kill confirm's four takes): each a speech stream in the same format,
-	// whichever EvaEvent hands it out.
-	static const char *const OWN_LINES[] =
-	{
-		"TurkiyeEvaKarguReady", "TurkiyeEvaKarguLaunched", "TurkiyeEvaKarguLaunchedEnemy", "TurkiyeEvaKarguDetected",
-		"TurkiyeEvaSpotterLost", "TurkiyeEvaBlindFire", "TurkiyeEvaTargetDestroyed", "TurkiyeEvaTargetDestroyedB",
-		"TurkiyeEvaTargetDestroyedC", "TurkiyeEvaTargetDestroyedD",
-	};
-	std::set<std::string> own;
-	for( size_t i = 0; i < sizeof( OWN_LINES ) / sizeof( OWN_LINES[ 0 ] ); ++i )
-	{
-		const AudioEventInfo *info = TheAudio->findAudioEventInfo( AsciiString( OWN_LINES[ i ] ) );
-		if( info == NULL )
-			printf( "  no DialogEvent %s in VoiceReforged.ini\n", OWN_LINES[ i ] );
-		CHECK( info != NULL );
-		if( info == NULL )
-			continue;
-		CHECK( info->m_soundType == AT_Streaming );
-		const std::string file = info->m_filename.str();
-		CHECK( own.insert( file ).second );
-		Int channels = 0, rate = 0, bits = 0;
-		const Bool read = readWavFormat( speech + file, channels, rate, bits );
-		if( !read || channels != 1 || rate != 22050 || bits != 16 )
-			printf( "  %s: %s, %d ch, %d Hz, %d bit\n", file.c_str(), read ? "read" : "missing", channels, rate, bits );
-		CHECK( read );
-		CHECK_EQ( channels, 1 );
-		CHECK_EQ( rate, 22050 );
-		CHECK_EQ( bits, 16 );
-	}
-	CHECK_EQ( (Int)own.size(), 10 );
-
-	Int onDisk = 0;
-	for( const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator( speech ) )
-	{
-		if( entry.path().extension() != ".wav" )
-			continue;
-		++onDisk;
-		const std::string file = entry.path().filename().string();
-		if( heard.count( file ) == 0 && own.count( file ) == 0 )
-			printf( "  %s is in the folder and named by no event\n", file.c_str() );
-	}
-	CHECK_EQ( onDisk, 36 + 10 );
-
-	delete TheEva;
-	TheEva = savedEva;
 	if( savedAudio == NULL )
 	{
 		delete TheAudio;
@@ -32989,6 +35543,134 @@ TEST(script_countdown_timer_snapshot_preserves_phase_and_loads_older_saves)
 			restored.tick();
 			CHECK_EQ(restored.remaining(), before - 2);
 		}
+	}
+	remove(path);
+}
+
+/* A state added to a machine must not cost the player his saves: AI_FETCH_PASSENGER would have turned
+   away every save written before it.  The old machine here has no state 1, the new one has. */
+enum { REMEMBERING_STATES = 3, ADDED_STATE = 1 };
+// by state ID, and not in the state: a pool's blocks are the size of the class that made it first
+static Int s_remembered[REMEMBERING_STATES];
+
+class RememberingState : public State
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(RememberingState, "ContinueState")
+public:
+	RememberingState(StateMachine *machine) : State(machine, "RememberingState") {}
+	virtual StateReturnType update() { return STATE_CONTINUE; }
+	virtual void xferIdle(Xfer *xfer, XferVersion version) { xfer->xferInt(&s_remembered[getID()]); }
+protected:
+	virtual void crc(Xfer *xfer) {}
+	virtual void xfer(Xfer *xfer) {}
+	virtual void loadPostProcess() {}
+};
+EMPTY_DTOR(RememberingState)
+
+class RememberingStateMachine : public StateMachine
+{
+	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(RememberingStateMachine, "StateMachinePool")
+public:
+	RememberingStateMachine(Bool hasAddedState) : StateMachine(NULL, "remembering")
+	{
+		for (Int id = 0; id < REMEMBERING_STATES; ++id)
+			if (id != ADDED_STATE || hasAddedState)
+				defineState(id, newInstance(RememberingState)(this), 0, 0);
+	}
+};
+EMPTY_DTOR(RememberingStateMachine)
+
+TEST(statemachine_loads_a_save_from_before_a_state_was_added)
+{
+	CHECK(bootOnce());
+	const char *path = "test_statemachine_added_state_tmp.bin";
+	for (Int isSavedByOldGame = 0; isSavedByOldGame <= 1; ++isSavedByOldGame)
+	{
+		RememberingStateMachine *saved = newInstance(RememberingStateMachine)(!isSavedByOldGame);
+		for (Int id = 0; id < REMEMBERING_STATES; ++id)
+			s_remembered[id] = 10 + id;
+		XferSave save;
+		save.open(AsciiString(path));
+		save.xferSnapshot(saved);
+		save.close();
+
+		memset(s_remembered, 0, sizeof(s_remembered));
+		RememberingStateMachine *loaded = newInstance(RememberingStateMachine)(isSavedByOldGame);
+		XferLoad load;
+		load.setOptions(XO_NO_POST_PROCESSING);
+		load.open(AsciiString(path));
+		Bool isRefused = FALSE;
+		try { load.xferSnapshot(loaded); }
+		catch (SaveCode error) { isRefused = (error == SC_INVALID_DATA); }
+		load.close();
+
+		// the other way round, a save that names a state this game has not got, is still turned away
+		CHECK_EQ(isRefused, !isSavedByOldGame);
+		if (isSavedByOldGame)
+		{
+			CHECK_EQ(s_remembered[0], 10);
+			CHECK_EQ(s_remembered[ADDED_STATE], 0);
+			CHECK_EQ(s_remembered[2], 12);
+		}
+		saved->deleteInstance();
+		loaded->deleteInstance();
+	}
+	remove(path);
+}
+
+static ScriptList *newOneScriptList(Bool hasGroup, Bool hasScripts)
+{
+	ScriptList *list = newInstance(ScriptList);
+	if (hasScripts)
+		list->addScript(newInstance(Script), 0);
+	if (hasGroup)
+	{
+		ScriptGroup *group = newInstance(ScriptGroup);
+		if (hasScripts)
+			group->addScript(newInstance(Script), 0);
+		list->addGroup(group, 0);
+	}
+	return list;
+}
+
+/* A game without MultiplayerScripts.scb saves the first side with no scripts, and one that has the
+   file loads it beside 26: the load has to leave those as the map made them and stop where the saved
+   list does. */
+TEST(scriptlist_loads_a_save_that_holds_no_scripts)
+{
+	CHECK(bootOnce());
+	const char *path = "test_scriptlist_empty_save_tmp.bin";
+	const Int AFTER_THE_LIST = 0x5A5A1234;
+	for (Int isGroupSaved = 0; isGroupSaved <= 1; ++isGroupSaved)
+	{
+		ScriptList *saved = newOneScriptList(isGroupSaved, FALSE);
+		Int marker = AFTER_THE_LIST;
+		XferSave save;
+		save.open(AsciiString(path));
+		save.xferSnapshot(saved);
+		save.xferInt(&marker);
+		save.close();
+
+		ScriptList *loaded = newOneScriptList(TRUE, TRUE);
+		loaded->getScript()->setActive(TRUE);
+		marker = 0;
+		XferLoad load;
+		load.setOptions(XO_NO_POST_PROCESSING);
+		load.open(AsciiString(path));
+		Bool isRefused = FALSE;
+		try
+		{
+			load.xferSnapshot(loaded);
+			load.xferInt(&marker);
+		}
+		catch (...) { isRefused = TRUE; }
+		load.close();
+
+		CHECK(!isRefused);
+		CHECK_EQ(marker, AFTER_THE_LIST);
+		CHECK(loaded->getScript()->isActive());
+		saved->deleteInstance();
+		loaded->deleteInstance();
 	}
 	remove(path);
 }
@@ -34262,8 +36944,10 @@ TEST(apocalypse_lights_stagger_across_dusk_and_dawn)
 	lane as long and its stops as far from the middle as lane 1's. Every lane family (each forced in turn) at one,
 	two, four and six seats, nine asked for six; the seed alone at three and five; then 40 seeds alone at each of
 	one, two, four and six seats, since every seed draws its own lane (how many gave way to another family, and
-	how many fell back to the plain switchback, is printed and none may fall back). */
-TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit)
+	how many fell back to the plain switchback, is printed and none may fall back). AOD_WALK_PARTS tests share the
+	maps out, a run of every seat count at a time, for ctest -j to walk side by side. */
+static const Int AOD_WALK_PARTS = 4;
+static void walkAodMaps( Int part )
 {
 	CHECK( bootOnce() );
 	CHECK( RandomMapGenerator::styleNamed( "aod" ) != 0 );
@@ -34273,9 +36957,12 @@ TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit)
 	const Int forcedCases = RandomMapGenerator::aodFamilyCount() * perFamily;
 	const Int sweep = 40 * perFamily;
 	const Int cases = forcedCases + 2 + sweep;
-	Int gaveWay = 0, fellBack = 0;
+	Int gaveWay = 0, fellBack = 0, walked = 0;
 	for( Int c = 0; c < cases; c++ )
 	{
+		if( ( c / perFamily ) % AOD_WALK_PARTS != part )
+			continue;
+		walked++;
 		const Bool forced = c < forcedCases;
 		const Bool swept = c >= forcedCases + 2;
 		const Int family = forced ? c / perFamily : -1;
@@ -34717,9 +37404,14 @@ TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit)
 						CHECK( dx * dx + dy * dy > 400.0f );
 					}
 	}
-	printf( "  aod seed sweep: %d maps, %d gave way to another family, %d fell back to the plain switchback\n", sweep, gaveWay, fellBack );
+	printf( "  aod seed sweep: %d of %d maps, %d gave way to another family, %d fell back to the plain switchback\n", walked, cases, gaveWay, fellBack );
+	CHECK( walked >= cases / AOD_WALK_PARTS - perFamily );
 	RandomMapGenerator::setAodFamilyForTests( -1 );
 }
+TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit_1_of_4) { walkAodMaps( 0 ); }
+TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit_2_of_4) { walkAodMaps( 1 ); }
+TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit_3_of_4) { walkAodMaps( 2 ); }
+TEST(an_aod_map_walks_every_lane_from_its_entry_to_the_exit_4_of_4) { walkAodMaps( 3 ); }
 
 /** TerrainHeightSampling::isClearLineOfSight over the parsed map's height bytes, depth scaled: the same walk
 	over the cells (each the highest of its four corners, half a unit of slop), with every height over the lane
@@ -34916,16 +37608,18 @@ TEST(aod_lane_floor_hides_behind_its_rim_but_build_ground_is_in_reach)
 	{
 		const Real mean = spots[o] > 0 ? 100.0f * seen[o] / (Real)spots[o] : 0.0f;
 		const Real meanShallow = spots[o] > 0 ? 100.0f * seenShallow[o] / (Real)spots[o] : 0.0f;
-		printf( "  aod sight from %3.0f out: %4d gun spots see %3.0f%% of the lane in reach over the ground (a 12.5-unit trench %3.0f%%)\n",
+		printf( "  aod sight from %3.0f out: %4d gun spots see %4.1f%% of the lane in reach over the ground (a 12.5-unit trench %4.1f%%)\n",
 			theOut[o], spots[o], mean, meanShallow );
 		CHECK( spots[o] > 100 );
-		// the pin: the rim sees most of it, from 130 out the ground hides most of it, from 170 even on the shallowest trench
+		/* the pin: the rim sees most of it, from 130 out the ground hides most of it, from 170 half of it even on the
+			shallowest trench, which no map digs (49.0 of it seen before the ground under the bridges was cut to the
+			deck on 2026-12-22, 50.0 since; the trench as it is dug 1.9 both times) */
 		if( theOut[o] <= 90.0f )
 			CHECK( mean > 50.0f );
 		if( theOut[o] >= 130.0f )
 			CHECK( mean < 25.0f );
 		if( theOut[o] >= 170.0f )
-			CHECK( meanShallow < 50.0f );
+			CHECK( meanShallow < 52.0f );
 	}
 	printf( "  aod build ground: %d of %d points of lane 1's middle have none within 150 units\n", outOfReach, lanePoints );
 	CHECK_EQ( outOfReach, 0 );
@@ -35713,8 +38407,6 @@ TEST(map_picker_arrow_key_navigation)
 	CHECK_EQ( MapPickerMoveSelection( 9, 10, 4, -1, 0 ), 5 );
 }
 
-#include "GameClient/GUICallbacks.h"
-
 TEST(in_game_chat_gg_detection)
 {
 	CHECK( InGameChat_isGGMessage( UnicodeString( u"gg" ) ) );
@@ -35729,6 +38421,21 @@ TEST(in_game_chat_gg_detection)
 	CHECK( !InGameChat_isGGMessage( UnicodeString( u"good game" ) ) );
 	CHECK( !InGameChat_isGGMessage( UnicodeString( u"gg ez" ) ) );
 	CHECK( !InGameChat_isGGMessage( UnicodeString( u"/pause" ) ) );
+}
+
+TEST(in_game_chat_taunt_number)
+{
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"1" ) ), 1 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u" 30 " ) ), 30 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"07" ) ), 7 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"50" ) ), CHAT_TAUNT_COUNT );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"51" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"0" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"100" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"3a" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"-3" ) ), 0 );
+	CHECK_EQ( InGameChat_tauntNumber( UnicodeString( u"gg" ) ), 0 );
 }
 
 #include "GameClient/GameText.h"
@@ -35823,6 +38530,35 @@ TEST(lobby_change_log_diffs_rules_and_slots)
 	TheWritableGlobalData = savedGlobal;
 }
 
+#include "GameClient/BuildCard.h"
+
+TEST(build_card_words_leave_out_what_the_figures_say)
+{
+	LabelsAsText labels;
+	GameTextInterface *const before = TheGameText;
+	TheGameText = &labels;
+
+	// EA's own shapes: a power line, a blank one, a clock, spaces round a line, and "Weak vs:" with either mark
+	const UnicodeString text( u" Guards the base \n\nTOOLTIP:StrongVersus aircraft\nTOOLTIP:WeakVersus: tanks\nPower Required: 3\nCountdown Timer: 6:00" );
+	BuildCard building;
+	BuildCard_describe( building, text, -3, FALSE );
+	CHECK_EQ( (Int)building.words.size(), 4 );
+	CHECK( building.words[ 0 ].label.isEmpty() && building.words[ 0 ].text == UnicodeString( u"Guards the base" ) );
+	CHECK( building.words[ 1 ].ink == BuildCard::INK_GOOD && building.words[ 1 ].text == UnicodeString( u"aircraft" ) );
+	CHECK( building.words[ 2 ].ink == BuildCard::INK_BAD && building.words[ 2 ].text == UnicodeString( u"tanks" ) );
+	CHECK( building.words[ 3 ].text == UnicodeString( u"Countdown Timer: 6:00" ) );
+	// a power's reload has a figure and a building's draw of another size has not
+	BuildCard power;
+	BuildCard_describe( power, text, 13, TRUE );
+	CHECK_EQ( (Int)power.words.size(), 4 );
+	CHECK( power.words[ 3 ].text == UnicodeString( u"Power Required: 3" ) );
+	BuildCard nothing;
+	BuildCard_describe( nothing, UnicodeString( u"\n \n" ), 0, TRUE );
+	CHECK( nothing.words.empty() );
+
+	TheGameText = before;
+}
+
 #include "GameLogic/FlowFieldPathfinder.h"
 
 TEST(flowfield_routes_around_wall_and_reuses_cache)
@@ -35880,6 +38616,55 @@ TEST(flowfield_dirty_region_invalidates_and_reroutes)
 	CHECK(s.steerPos.y > unitPos.y);
 }
 
+TEST(flowfield_sample_ahead_is_taken_only_while_it_still_holds)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(64, 64);
+	for (int32_t y = 0; y < 56; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 32, y, FlowFieldEngine::kBlockedCost, 0);
+	engine.finalizeTestMap();
+
+	Coord3D unitPos = { 45.0f, 105.0f, 0.0f };
+	Coord3D movedPos = { 46.0f, 105.0f, 0.0f };
+	Coord3D goalPos = { 585.0f, 105.0f, 0.0f };
+	FlowSampleAhead ahead;
+	FlowSampleResult taken;
+
+	// no field yet, and a job may not build one
+	engine.sampleAhead(unitPos, LAYER_GROUND, goalPos, 58, 10, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	CHECK(!ahead.ready);
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(4, 10, LAYER_GROUND, 58, 10, LAYER_GROUND, FLOW_LOCO_VEHICLE, 1, &anchor));
+	engine.sampleAhead(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	CHECK(engine.takeSampleAhead(ahead, unitPos, LAYER_GROUND, goalPos, 2, taken));
+	const FlowSampleResult asked = engine.sampleDirection(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2);
+	CHECK(taken.valid);
+	CHECK_EQ(taken.steerPos.x, asked.steerPos.x);
+	CHECK_EQ(taken.steerPos.y, asked.steerPos.y);
+	CHECK_EQ(taken.distRemaining, asked.distRemaining);
+	CHECK(!engine.takeSampleAhead(ahead, unitPos, LAYER_GROUND, goalPos, 2, taken));
+
+	// the unit was moved after the job
+	engine.sampleAhead(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	CHECK(!engine.takeSampleAhead(ahead, movedPos, LAYER_GROUND, goalPos, 3, taken));
+
+	// the field was laid out again around a crowd
+	engine.sampleAhead(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	engine.noteCongestion(unitPos);
+	engine.updateCongestion(11);		// phase 1: the stamp reaches the fields
+	engine.refreshStaleFields(11);	// laid out beside the tick...
+	CHECK_EQ(engine.getFieldRefreshes(), 1u);
+	engine.refreshStaleFields(12);	// ...and steered by from here
+	CHECK(!engine.takeSampleAhead(ahead, unitPos, LAYER_GROUND, goalPos, 12, taken));
+
+	// a building went up
+	engine.sampleAhead(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	engine.setTestCellCost(FLOW_LOCO_VEHICLE, 20, 10, FlowFieldEngine::kBlockedCost, 0);
+	engine.onTestDirtyRegion({ 19, 9, 21, 11 });
+	CHECK(!engine.takeSampleAhead(ahead, unitPos, LAYER_GROUND, goalPos, 5, taken));
+}
+
 /* #984: a density refresh used to drop every field it touched, so the next frame rebuilt them all
 	 at once. Now the field stays cached and is rebuilt once, in its turn. */
 TEST(flowfield_density_refresh_keeps_field_and_rebuilds_in_turn)
@@ -35929,6 +38714,120 @@ TEST(flowfield_expansion_reaches_new_start_without_whole_map)
 	CHECK(engine.ensureReachable(4, 150, LAYER_GROUND, 150, 150, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2, &anchor));
 	CHECK_EQ(engine.getCacheMisses(), 1u);
 	CHECK_EQ(engine.getFullMapBuilds(), 0u);
+	// the clusters grown from the seam leave no cell with no way down to the goal
+	CHECK_EQ(engine.countStrandedCellsForTest(anchor.x, anchor.y, FLOW_LOCO_VEHICLE), 0u);
+}
+
+TEST(flowfield_start_cut_off_from_goal_lays_out_no_whole_map)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(160, 160);
+	for (int32_t y = 0; y < 160; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 40, y, FlowFieldEngine::kBlockedCost, 0);
+	engine.finalizeTestMap();
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(!engine.ensureReachable(4, 80, LAYER_GROUND, 150, 80, LAYER_GROUND, FLOW_LOCO_VEHICLE, 0, &anchor));
+	CHECK_EQ(engine.getFullMapBuilds(), 0u);
+	// the field still serves the side the goal is on
+	CHECK(engine.ensureReachable(60, 80, LAYER_GROUND, 150, 80, LAYER_GROUND, FLOW_LOCO_VEHICLE, 1, &anchor));
+	CHECK_EQ(engine.getFullMapBuilds(), 0u);
+}
+
+TEST(flowfield_refresh_is_dropped_when_a_building_goes_up_under_it)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(64, 64);
+	engine.finalizeTestMap();
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(4, 10, LAYER_GROUND, 58, 10, LAYER_GROUND, FLOW_LOCO_VEHICLE, 0, &anchor));
+	const Coord3D crowd = { 305.0f, 105.0f, 0.0f };
+	engine.noteCongestion(crowd);
+	engine.updateCongestion(1);
+	engine.refreshStaleFields(1);
+	CHECK_EQ(engine.getFieldRefreshes(), 1u);
+
+	// a wall across the way, but for a gap at the far end
+	for (int32_t y = 0; y < 60; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 32, y, FlowFieldEngine::kBlockedCost, 0);
+	engine.onTestDirtyRegion({ 32, 0, 32, 59 });
+	CHECK(engine.ensureReachable(4, 10, LAYER_GROUND, 58, 10, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2, &anchor));
+	engine.refreshStaleFields(2);
+
+	// the layout from before the wall led straight through it
+	const Coord3D unitPos = { 305.0f, 105.0f, 0.0f };
+	const Coord3D goalPos = { 585.0f, 105.0f, 0.0f };
+	const FlowSampleResult s = engine.sampleDirection(unitPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 3);
+	CHECK(s.valid);
+	CHECK(s.steerPos.x < 325.0f);
+	CHECK(s.steerPos.y > unitPos.y);
+}
+
+/** A building leaves the field it goes up on in use: the units it does not stop go on by it for nothing, the one it
+	 stands in front of gets a new layout at once, and the rest of the field is laid out again beside the tick. */
+TEST(flowfield_building_on_a_field_costs_only_the_unit_it_stops)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(160, 64);
+	engine.finalizeTestMap();
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(4, 10, LAYER_GROUND, 150, 10, LAYER_GROUND, FLOW_LOCO_VEHICLE, 1, &anchor));
+	const Coord3D goalPos = { 1505.0f, 105.0f, 0.0f };
+	const Coord3D farFromIt = { 305.0f, 105.0f, 0.0f };
+	const Coord3D rightAtIt = { 975.0f, 105.0f, 0.0f };
+
+	// a wall across the way with its gap at the far end
+	for (int32_t y = 0; y < 40; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 100, y, FlowFieldEngine::kBlockedCost, 0);
+	engine.onTestDirtyRegion({ 100, 0, 100, 39 });
+
+	const uint32_t laidOut = engine.getTotalWork();
+	CHECK(engine.sampleDirection(farFromIt, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2).valid);
+	CHECK_EQ(engine.getTotalWork(), laidOut);
+	FlowSampleAhead ahead;
+	engine.sampleAhead(rightAtIt, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, ahead);
+	CHECK(!ahead.ready);
+	const FlowSampleResult round = engine.sampleDirection(rightAtIt, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2);
+	CHECK(round.valid);
+	CHECK(round.steerPos.x < 1000.0f);
+	CHECK(engine.getTotalWork() > laidOut);
+	CHECK_EQ(engine.getCacheMisses(), 1u);
+
+	// the wall comes down: nobody waits for that either, and the refresh finds the straight way again
+	for (int32_t y = 0; y < 40; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 100, y, 1, 8);	// as the blank map has it
+	engine.onTestDirtyRegion({ 100, 0, 100, 39 });
+	engine.refreshStaleFields(3);
+	CHECK_EQ(engine.getFieldRefreshes(), 1u);
+	engine.refreshStaleFields(4);
+	CHECK_EQ(engine.getFieldRefreshes(), 1u);
+	const FlowSampleResult straight = engine.sampleDirection(rightAtIt, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 5);
+	CHECK(straight.valid);
+	CHECK(straight.steerPos.x > 1000.0f);
+	CHECK_EQ(engine.getCacheMisses(), 1u);
+}
+
+TEST(flowfield_expansion_reaches_a_pocket_of_a_laid_out_cluster)
+{
+	// the first field holds clusters 3..7 around the goal's (5,5); a pocket at the far edge of cluster
+	// (7,5) is walled off from them and opens only east, into clusters the field does not hold yet
+	FlowFieldEngine engine;
+	engine.initBlankForTest(160, 160);
+	for (int32_t x = 113; x < 128; ++x)
+	{
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, x, 81, FlowFieldEngine::kBlockedCost, 0);
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, x, 94, FlowFieldEngine::kBlockedCost, 0);
+	}
+	for (int32_t y = 81; y <= 94; ++y)
+		engine.setTestCellCost(FLOW_LOCO_VEHICLE, 113, y, FlowFieldEngine::kBlockedCost, 0);
+	engine.finalizeTestMap();
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(84, 88, LAYER_GROUND, 88, 88, LAYER_GROUND, FLOW_LOCO_VEHICLE, 0, &anchor));
+	CHECK(engine.ensureReachable(120, 88, LAYER_GROUND, 88, 88, LAYER_GROUND, FLOW_LOCO_VEHICLE, 1, &anchor));
+	CHECK_EQ(engine.getCacheMisses(), 1u);
 }
 
 TEST(flowfield_crosses_bridge_over_water)
@@ -35962,6 +38861,62 @@ TEST(flowfield_crosses_bridge_over_water)
 	FlowSampleResult s = engine.sampleDirection(approachPos, LAYER_GROUND, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_VEHICLE, 2);
 	CHECK(s.valid);
 	CHECK_EQ(s.layer, bridge.layer);
+}
+
+/* A unit on a bridge's rail cell (deck, not a node) is routed along the deck, never from the water under
+	 it, and a goal snapped near the deck lands on the deck (todo 1144). */
+TEST(flowfield_unit_on_deck_rail_stays_on_deck)
+{
+	FlowFieldEngine engine;
+	engine.initBlankForTest(48, 32);
+	for (int32_t y = 0; y < 32; ++y)
+	{
+		for (int32_t x = 20; x <= 31; ++x)
+			engine.setTestCellCost(FLOW_LOCO_INFANTRY, x, y, FlowFieldEngine::kBlockedCost, 0);
+	}
+
+	FlowBridgeDesc bridge;
+	bridge.layer = static_cast<PathfindLayerEnum>(LAYER_GROUND + 1);
+	bridge.x0 = 20;
+	bridge.y0 = 15;
+	bridge.width = 12;
+	bridge.height = 2;
+	bridge.destroyed = FALSE;
+	bridge.startCell = { 19, 15 };
+	bridge.endCell = { 32, 15 };
+	bridge.passable.assign(bridge.width * bridge.height, 1);
+	for (int32_t x = 0; x < bridge.width; ++x)
+		bridge.passable[bridge.width + x] = 0;	// row 16 is the rail
+	engine.addTestBridge(bridge);
+	engine.finalizeTestMap();
+
+	ICoord2D deck = { 0, 0 };
+	CHECK(engine.findNearestPassableCell(23, 16, bridge.layer, FLOW_LOCO_INFANTRY, 2, deck));
+	CHECK_EQ(deck.x, 23);
+	CHECK_EQ(deck.y, 15);
+
+	ICoord2D anchor = { 0, 0 };
+	CHECK(engine.ensureReachable(10, 15, LAYER_GROUND, 42, 15, LAYER_GROUND, FLOW_LOCO_INFANTRY, 1, &anchor));
+	const Coord3D onRail = { 215.0f, 165.0f, 0.0f };
+	const Coord3D goalPos = { 425.0f, 155.0f, 0.0f };
+	FlowSampleResult s = engine.sampleDirection(onRail, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, bridge.layer);
+	CHECK(s.steerPos.x > onRail.x);
+	CHECK(s.steerPos.y < 170.0f);
+
+	// three cells short of the far bank the field already steers for the ground: still on the deck
+	const Coord3D nearEnd = { 295.0f, 155.0f, 0.0f };
+	s = engine.sampleDirection(nearEnd, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, bridge.layer);
+	CHECK(s.steerPos.x > nearEnd.x);
+
+	// off the deck onto the bank: the ground
+	const Coord3D pastEnd = { 335.0f, 155.0f, 0.0f };
+	s = engine.sampleDirection(pastEnd, bridge.layer, goalPos, anchor.x, anchor.y, LAYER_GROUND, FLOW_LOCO_INFANTRY, 2);
+	CHECK(s.valid);
+	CHECK_EQ(s.layer, LAYER_GROUND);
 }
 
 TEST(flowfield_deterministic_across_runs)
@@ -36013,6 +38968,40 @@ TEST(flowfield_goal_in_footprint_relaxes_toward_walker)
 	CHECK_EQ(out.y, 35);
 }
 
+/* A goal nothing gets into is searched for once in a while, not once a unit. */
+TEST(shut_in_goal_is_remembered_for_its_kind_of_unit_and_for_a_while)
+{
+	ShutInGoals goals;
+	const ICoord2D rally = { 158, 500 };
+	const Coord3D nearest = { 1505.0f, 5245.0f, 0.0f };
+	const UnsignedInt found = 1000;
+	CHECK(goals.find(rally, FLOW_LOCO_VEHICLE, found) == NULL);
+	goals.note(rally, FLOW_LOCO_VEHICLE, nearest, found);
+
+	const Coord3D *known = goals.find(rally, FLOW_LOCO_VEHICLE, found + 1);
+	CHECK(known != NULL && known->x == nearest.x && known->y == nearest.y);
+	CHECK(goals.find(rally, FLOW_LOCO_INFANTRY, found + 1) == NULL);
+	const ICoord2D beside = { 159, 500 };
+	CHECK(goals.find(beside, FLOW_LOCO_VEHICLE, found + 1) == NULL);
+	const UnsignedInt kept = (UnsignedInt)( ShutInGoals::SECONDS_KEPT * LOGICFRAMES_PER_GAME_SECOND );
+	CHECK(goals.find(rally, FLOW_LOCO_VEHICLE, found + kept - 1) != NULL);
+	CHECK(goals.find(rally, FLOW_LOCO_VEHICLE, found + kept) == NULL);
+
+	// the same goal searched for again keeps its one entry, and the newest goals push the oldest out
+	const Coord3D nearer = { 1515.0f, 5235.0f, 0.0f };
+	goals.note(rally, FLOW_LOCO_VEHICLE, nearer, found + 5);
+	for (Int i = 1; i < ShutInGoals::GOALS_KEPT; ++i)
+	{
+		const ICoord2D other = { i, 0 };
+		goals.note(other, FLOW_LOCO_VEHICLE, nearest, found + 5);
+	}
+	CHECK(goals.find(rally, FLOW_LOCO_VEHICLE, found + 6)->x == nearer.x);
+	const ICoord2D oneMore = { 0, 1 };
+	goals.note(oneMore, FLOW_LOCO_VEHICLE, nearest, found + 5);
+	CHECK(goals.find(rally, FLOW_LOCO_VEHICLE, found + 6) == NULL);
+	CHECK(goals.find(oneMore, FLOW_LOCO_VEHICLE, found + 6) != NULL);
+}
+
 /* The tunnel test's walk: a wall between start and goal makes it long, open ground does not. */
 TEST(flowfield_walk_estimate_counts_the_way_round)
 {
@@ -36031,6 +39020,13 @@ TEST(flowfield_walk_estimate_counts_the_way_round)
 	CHECK(openWalk >= 540.0f);
 	CHECK(walledWalk > openWalk + 500.0f);
 	CHECK(walledWalk == walled.estimateWalkDistance(FLOW_LOCO_VEHICLE, from, to));
+
+	// the same wall raised in two pieces
+	for (int32_t y = 0; y < 56; ++y)
+		open.setTestCellCost(FLOW_LOCO_VEHICLE, 32, y, FlowFieldEngine::kBlockedCost, 0);
+	open.onTestDirtyRegion({ 32, 40, 32, 55 });
+	open.onTestDirtyRegion({ 32, 0, 32, 39 });
+	CHECK(walledWalk == open.estimateWalkDistance(FLOW_LOCO_VEHICLE, from, to));
 }
 
 /* #1102: a field's line used to run along a wall at the edge of the wall cost (clearance 15) and
@@ -36186,61 +39182,9 @@ TEST(lan_name_past_its_limit_is_cut_with_an_ellipsis)
 	CHECK( LobbyCutName( UnicodeString( u"Tank" ), 12 ) == UnicodeString( u"Tank" ) );
 }
 
-/* The LAN lobby's touch spread: frame A's panel edges land on the safe area's edges, each axis on its own,
-   and a point outside the panel rounds away from zero instead of being truncated toward the edge. */
-TEST(lobby_spread_on_maps_panel_edges_to_safe_edges)
-{
-	CHECK_EQ( LobbySpreadOn( 32.0f, 32, 1888, 84, 2316 ), 84 );
-	CHECK_EQ( LobbySpreadOn( 1888.0f, 32, 1888, 84, 2316 ), 2316 );
-	CHECK_EQ( LobbySpreadOn( 960.0f, 32, 1888, 84, 2316 ), 1200 );
-	CHECK_EQ( LobbySpreadOn( 28.0f, 28, 1052, 0, 1080 ), 0 );
-	CHECK_EQ( LobbySpreadOn( 1052.0f, 28, 1052, 0, 1080 ), 1080 );
-}
-
-TEST(lobby_spread_on_rounds_negative_offsets)
-{
-	CHECK( LobbySpreadOn( 0.0f, 32, 1888, 84, 2316 ) < 84 );
-	CHECK_EQ( LobbySpreadOn( 0.0f, 32, 1888, 84, 2316 ), 46 );
-	// -0.6 px past the edge: truncation would give 84, rounding gives 83
-	CHECK_EQ( LobbySpreadOn( 31.5f, 32, 1888, 84, 2316 ), 83 );
-}
-
-/* Asking for the spread does nothing without the touch flag, so the desktop lobby keeps UIStyle's board.
-   (LobbyBoardX against UIStyle::boardX needs a display, which this binary has none of.) */
-TEST(lobby_board_spread_off_without_touch)
-{
-	GlobalData *saved = TheWritableGlobalData;
-	TheWritableGlobalData = NULL;
-	CHECK( !TouchUI_enabled() );
-	LobbySpreadBoard( TRUE );
-	CHECK( !LobbyBoardSpread() );
-	LobbySpreadBoard( FALSE );
-	TheWritableGlobalData = saved;
-}
-
-/* Touch Save and Load: the five columns share the body evenly, each left aligned, 16 in from the ends and
-   12 apart. */
-TEST(save_columns_even_across_touch_body)
-{
-	SinglePlayerLayout::Column c[ SinglePlayerLayout::SAVE_COLUMNS ];
-	for( Int i = 0; i < SinglePlayerLayout::SAVE_COLUMNS; ++i )
-	{
-		c[ i ] = SinglePlayerLayout::saveColumnEven( i, 472, 1448 );
-		CHECK( !c[ i ].alignRight );
-	}
-	CHECK_EQ( c[ 0 ].left, 488 );
-	CHECK_EQ( c[ SinglePlayerLayout::SAVE_COLUMNS - 1 ].right, 1432 );
-	const Int step = c[ 1 ].left - c[ 0 ].left;
-	for( Int i = 0; i + 1 < SinglePlayerLayout::SAVE_COLUMNS; ++i )
-	{
-		CHECK( abs( ( c[ i + 1 ].left - c[ i ].left ) - step ) <= 1 );
-		CHECK( abs( ( c[ i ].right + 12 ) - c[ i + 1 ].left ) <= 1 );
-	}
-}
-
-/* The touch room's seat column is 2 px taller than the desktop's sum: two teams of two and an open seat
-   show three rows and two below in 312, four rows and one below in 314, the fourth row at 232. */
-TEST(lobby_plan_room_touch_slack_shows_a_fourth_row)
+/* Two teams of two and an open seat show three rows and two below in 312, four rows and one below in 314,
+   the fourth row at 232: a row stands only where all of it fits. */
+TEST(lobby_plan_room_shows_a_row_only_where_it_fits_whole)
 {
 	const LobbySeatState seats[ 5 ] = { { 0, TRUE }, { 0, TRUE }, { 1, TRUE }, { 1, TRUE }, { -1, FALSE } };
 	LobbyRoomPlan plan;
@@ -36262,11 +39206,28 @@ TEST(lobby_plan_room_touch_slack_shows_a_fourth_row)
 	CHECK_EQ( fourthTop, 232 );
 }
 
+TEST(lobby_plan_room_compact_fits_more_seats)
+{
+	LobbySeatState seats[ 16 ];
+	for( Int i = 0; i < 16; ++i )
+	{
+		seats[ i ].team = i < 8 ? 0 : 1;
+		seats[ i ].seated = (i % 4) != 3; // 12 occupied, 4 open
+	}
+	LobbyRoomPlan normalPlan, compactPlan;
+	LobbyPlanRoom( seats, 16, 0, 792, 16, normalPlan, LOBBY_ROW_HEAD, FALSE );
+	LobbyPlanRoom( seats, 16, 0, 792, 16, compactPlan, LOBBY_ROW_HEAD, TRUE );
+	Int normalShown = 16 - normalPlan.below;
+	Int compactShown = 16 - compactPlan.below;
+	CHECK( compactShown > normalShown );
+	CHECK_EQ( compactShown, 16 ); // all 16 seats fit in 792 px in compact mode without scrolling
+}
+
 #include "GameClient/GadgetComboBox.h"
 
-/* A skirmish room's first seat is a text entry standing where a combo stands; the touch seat sheet asked it
-   for a combo's selection and read its user data as ComboBoxData.  Every combo call on a non-combo now
-   answers nothing and leaves the window's data alone. */
+/* A skirmish room's first seat is a text entry standing where a combo stands, and asking it for a combo's
+   selection once read its user data as ComboBoxData.  Every combo call on a non-combo now answers nothing
+   and leaves the window's data alone. */
 TEST(combo_box_calls_on_a_text_entry_leave_it_alone)
 {
 	CHECK( bootOnce() );
@@ -36300,6 +39261,38 @@ TEST(combo_box_calls_on_a_text_entry_leave_it_alone)
 	entry->winSetUserData( NULL );		// the fixture's winDestroyAll takes the window
 }
 
+/* The empty framed page after a custom online match (Zmeu, 2026-11-23; v4.3.0 to v5.1.0).  Coming back opened two
+   pages in a row, so the second's fade waited behind the first's with everything on the page hidden, and the
+   shell map finishing its load just then put the whole-screen fade in its place. */
+TEST(a_page_whose_queued_fade_is_displaced_shows_what_is_on_it)
+{
+	CHECK( bootOnce() );
+	ProductionButtonFixture f;
+	GameWindowTransitionsHandler handler;
+	const auto addPage = [ &f, &handler ]( const char *name ) -> GameWindow *
+	{
+		GameWindow *page = f.windows.winCreate( NULL, WIN_STATUS_ENABLED, 0, 0, 100, 100, NULL );
+		page->winSetWindowId( TheNameKeyGenerator->nameToKey( name ) );
+		TransitionWindow *fade = NEW TransitionWindow;
+		fade->m_winName = name;
+		fade->m_style = FULL_FADE_TRANSITION;
+		TransitionGroup *group = handler.getNewGroup( name );
+		group->m_fireOnce = TRUE;
+		group->addWindow( fade );
+		return page;
+	};
+	GameWindow *home = addPage( "Home" ), *lobby = addPage( "Lobby" ), *screen = addPage( "WholeScreen" );
+
+	handler.setGroup( "Home" );
+	handler.setGroup( "Lobby" );
+	CHECK( lobby->winIsHidden() );		// its turn has not come
+	handler.setGroup( "WholeScreen" );
+	handler.finish();
+	CHECK( !home->winIsHidden() );
+	CHECK( !lobby->winIsHidden() );
+	CHECK( !screen->winIsHidden() );
+}
+
 /* The Save / Load box squeezes the save list to 0.88 of the screen's: MISSION's head there read "MISS."
    until it took width from SAVED.  The full-screen Load Game keeps its old edges. */
 TEST(save_box_columns_hold_mission_head)
@@ -36316,90 +39309,6 @@ TEST(save_box_columns_hold_mission_head)
 	CHECK_EQ( saveColumn( SAVE_KIND ).left, 724 );
 	CHECK_EQ( saveColumn( SAVE_SAVED ).left, 896 );
 	CHECK_EQ( saveColumn( SAVE_SAVED ).right, 1152 );
-}
-
-/// one head (top 0, 32 tall) and two seat rows (56 tall) under it, nothing past either edge
-static LobbyRoomPlan growPlanOfTwoRows()
-{
-	LobbyRoomPlan plan;
-	memset( &plan, 0, sizeof( plan ) );
-	const LobbyRoomItem head = { TRUE, 0, -1, 2, 0, 32 };
-	const LobbyRoomItem first = { FALSE, 0, 0, 1, 32, 56 };
-	const LobbyRoomItem second = { FALSE, 0, 1, 1, 88, 56 };
-	plan.items[ 0 ] = head;
-	plan.items[ 1 ] = first;
-	plan.items[ 2 ] = second;
-	plan.itemCount = 3;
-	return plan;
-}
-
-/* A touch room with few seats: every seat row grows by the same amount and the list stands at the column's
-   top, no band over its first head.  312 tall, 168 spare, grow 28: rows 84 tall, 112 left under them. */
-TEST(lobby_grow_room_plan_grows_from_the_top)
-{
-	LobbyRoomPlan plan = growPlanOfTwoRows();
-	LobbyGrowRoomPlan( plan, 312, 28 );
-	CHECK_EQ( plan.items[ 0 ].top, 0 );
-	CHECK_EQ( plan.items[ 0 ].height, 32 );
-	CHECK_EQ( plan.items[ 1 ].top, 32 );
-	CHECK_EQ( plan.items[ 1 ].height, 84 );
-	CHECK_EQ( plan.items[ 2 ].top, 116 );
-	CHECK_EQ( plan.items[ 2 ].height, 84 );
-	CHECK_EQ( 312 - ( plan.items[ 2 ].top + plan.items[ 2 ].height ), 112 );
-}
-
-/* Growth stops at grow; what is left stays under the list: 10 a row. */
-TEST(lobby_grow_room_plan_caps_growth)
-{
-	LobbyRoomPlan plan = growPlanOfTwoRows();
-	LobbyGrowRoomPlan( plan, 312, 10 );
-	CHECK_EQ( plan.items[ 1 ].height, 66 );
-	CHECK_EQ( plan.items[ 2 ].height, 66 );
-	CHECK_EQ( plan.items[ 0 ].top, 0 );
-	CHECK_EQ( plan.items[ 1 ].top, 32 );
-	CHECK_EQ( plan.items[ 2 ].top, 98 );
-	CHECK_EQ( 312 - ( plan.items[ 2 ].top + plan.items[ 2 ].height ), 148 );
-}
-
-static Bool growPlanUnchanged( const LobbyRoomPlan &a, const LobbyRoomPlan &b )
-{
-	if( a.itemCount != b.itemCount )
-		return FALSE;
-	for( Int i = 0; i < a.itemCount; ++i )
-		if( a.items[ i ].top != b.items[ i ].top || a.items[ i ].height != b.items[ i ].height )
-			return FALSE;
-	return TRUE;
-}
-
-/* A plan that scrolls keeps its rows: growing them would push seats off a list that already cuts some. */
-TEST(lobby_grow_room_plan_leaves_scrolling_plan)
-{
-	LobbyRoomPlan plan = growPlanOfTwoRows();
-	plan.below = 1;
-	const LobbyRoomPlan below = plan;
-	LobbyGrowRoomPlan( plan, 312, 28 );
-	CHECK( growPlanUnchanged( plan, below ) );
-
-	plan = growPlanOfTwoRows();
-	plan.above = 1;
-	const LobbyRoomPlan above = plan;
-	LobbyGrowRoomPlan( plan, 312, 28 );
-	CHECK( growPlanUnchanged( plan, above ) );
-}
-
-/* Nothing to grow: a plan that already fills the column, or one holding only a head, is left alone. */
-TEST(lobby_grow_room_plan_no_rows_or_full)
-{
-	LobbyRoomPlan plan = growPlanOfTwoRows();
-	const LobbyRoomPlan full = plan;
-	LobbyGrowRoomPlan( plan, 144, 28 );
-	CHECK( growPlanUnchanged( plan, full ) );
-
-	plan = growPlanOfTwoRows();
-	plan.itemCount = 1;
-	const LobbyRoomPlan headOnly = plan;
-	LobbyGrowRoomPlan( plan, 312, 28 );
-	CHECK( growPlanUnchanged( plan, headOnly ) );
 }
 
 #include "GameLogic/KothDirector.h"
@@ -36465,8 +39374,8 @@ TEST(koth_board_shows_the_top_three_and_the_viewers_team_below_them)
 	CHECK_EQ( Koth_boardPlace( scores, 6, 4 ), 6 );
 }
 
-// every start walks to every other, its money and the hill's crown up a ramp, at every seat count, the room's size and the least
-TEST(koth_ramps_climb_at_one_even_grade_with_no_step_or_cliff_cell)
+// a unit drives straight up the hill from every start, at every seat count, the room's size and the least
+TEST(koth_hill_climbs_straight_up_from_every_start_with_no_step_or_cliff_cell)
 {
 	CHECK( bootOnce() );
 	for( Int players = 2; players <= 8; players++ )
@@ -36480,15 +39389,16 @@ TEST(koth_ramps_climb_at_one_even_grade_with_no_step_or_cliff_cell)
 			if( seed % 2 == 0 )
 				settings.m_playableCells = 1;
 			RandomMapGenerator::clampSettings( settings );
-			Int rampCells = 0;
-			const Int faults = RandomMapGenerator::kothRampFaults( settings, &rampCells );
-			// every ramp at least 4 cells wide and 15 long
-			CHECK( rampCells >= std::min( 8, players >= 4 ? players : 2 * players ) * 4 * 15 );
+			Int climbCells = 0;
+			const Int faults = RandomMapGenerator::hillClimbFaults( settings, &climbCells );
+			// every way up at least 5 cells wide and 15 long
+			CHECK( climbCells >= players * 5 * 15 );
 			CHECK_EQ( faults, 0 );
 		}
 	}
 }
 
+// every start walks to every other, its money and the hill's crown, at the same counts and sizes
 TEST(koth_map_every_start_walks_to_the_others_and_up_to_the_crown)
 {
 	CHECK( bootOnce() );
@@ -36508,4 +39418,487 @@ TEST(koth_map_every_start_walks_to_the_others_and_up_to_the_crown)
 			CHECK( RandomMapGenerator::isPlayable( settings ) );
 		}
 	}
+}
+
+// a flag at each corner of every start's way up, on the crown, in the open ground round the tower and out of the way itself
+TEST(koth_every_way_up_has_a_flag_at_both_its_corners)
+{
+	CHECK( bootOnce() );
+	const Real leastAside = 30.0f, mostAside = 150.0f;	// one gives way to a road, further from the way
+	for( Int players = 2; players <= 8; players++ )
+	{
+		RandomMapSettings settings;
+		settings.m_style = RandomMapGenerator::styleNamed( "koth" );
+		settings.m_seed = players;
+		settings.m_numPlayers = players;
+		RandomMapGenerator::clampSettings( settings );
+		std::vector<char> bytes;
+		RandomMapGenerator::generate( settings, bytes );
+		parseGeneratedMap( bytes );
+
+		Coord3D tower = { 0.0f, 0.0f, 0.0f };
+		std::vector<Coord3D> flags;
+		for( UnsignedInt o = 0; o < theRMGParse.m_objectNames.size(); o++ )
+		{
+			if( theRMGParse.m_objectNames[o] == "KothTower" )
+				tower = theRMGParse.m_objectPositions[o];
+			else if( theRMGParse.m_objectNames[o] == "KothFlag" )
+				flags.push_back( theRMGParse.m_objectPositions[o] );
+		}
+		CHECK( (Int)flags.size() >= players );
+		CHECK( (Int)flags.size() <= 2 * players );
+		for( const Coord3D& flag : flags )
+			CHECK( hypotf( flag.x - tower.x, flag.y - tower.y ) < (Real)KOTH_OPEN_RADIUS );
+
+		Int starts = 0;
+		for( UnsignedInt w = 0; w < theRMGParse.m_waypointNames.size(); w++ )
+		{
+			if( !theRMGParse.m_waypointNames[w].startsWith( "Player_" ) || !theRMGParse.m_waypointNames[w].endsWith( "_Start" ) )
+				continue;
+			starts++;
+			const Real outX = theRMGParse.m_waypointPositions[w].x - tower.x, outY = theRMGParse.m_waypointPositions[w].y - tower.y;
+			const Real out = hypotf( outX, outY );
+			Real nearestLeft = mostAside, nearestRight = mostAside;
+			for( const Coord3D& flag : flags )
+			{
+				const Real flagX = flag.x - tower.x, flagY = flag.y - tower.y;
+				if( flagX * outX + flagY * outY <= 0.0f )
+					continue;
+				const Real aside = ( outX * flagY - outY * flagX ) / out;
+				( aside > 0.0f ? nearestLeft : nearestRight ) = min( aside > 0.0f ? nearestLeft : nearestRight, fabsf( aside ) );
+			}
+			CHECK( nearestLeft > leastAside && nearestLeft < mostAside );
+			CHECK( nearestRight > leastAside && nearestRight < mostAside );
+		}
+		CHECK_EQ( starts, players );
+	}
+}
+
+// the dead walk in from every spawn over the ground alone, and the river still has bridges with a road at both ends
+TEST(apocalypse_map_lets_the_dead_in_from_every_spawn_and_bridges_its_river)
+{
+	CHECK( bootOnce() );
+	for( Int players = 1; players <= 4; players++ )
+	{
+		for( Int seed = 1; seed <= 2; seed++ )
+		{
+			RandomMapSettings settings;
+			settings.m_style = RandomMapGenerator::styleNamed( "apocalypse" );
+			CHECK( settings.m_style != 0 );
+			settings.m_seed = seed * 7 + players;
+			settings.m_numPlayers = players;
+			RandomMapGenerator::clampSettings( settings );
+			RandomMapFeatures features;
+			RandomMapGenerator::naturalFeatures( settings, features );
+			CHECK( features.m_playable );
+			CHECK( features.m_riverBridges >= 1 );
+			CHECK( features.m_riverBridges <= 2 );
+			CHECK_EQ( features.m_bridgeFaults, 0 );
+		}
+	}
+}
+
+// ---- KeptWreck: the Wrecks Stay option ----------------------------------------------------------
+
+/* A hulk lies until a vehicle drives through it or something is built on it.  The tank that was on
+	 it as it died, the one that crushed it, has to leave first. */
+TEST(a_kept_wreck_goes_when_driven_through_or_built_on)
+{
+	const Int viewer = 2;
+
+	KeptWreck left;
+	for( Int probe = 0; probe < 1000; ++probe )
+		left.touch( FALSE, FALSE );
+	CHECK_EQ( (Int)left.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::STAYS );
+
+	KeptWreck crushed;
+	crushed.touch( TRUE, FALSE );
+	crushed.touch( TRUE, FALSE );
+	CHECK_EQ( (Int)crushed.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::STAYS );
+	crushed.touch( FALSE, FALSE );
+	CHECK_EQ( (Int)crushed.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::STAYS );
+	crushed.touch( TRUE, FALSE );
+	CHECK_EQ( (Int)crushed.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::BURNS );
+
+	KeptWreck builtOn;
+	builtOn.touch( FALSE, TRUE );
+	CHECK_EQ( (Int)builtOn.look( viewer, OBJECTSHROUD_PARTIAL_CLEAR ), (Int)KeptWreck::BURNS );
+
+	// the partition is asked once a probe frame however many passes draw it, and not of a taken one
+	const UnsignedInt probeFrame = 10 * KeptWreck::PROBE_FRAMES;
+	CHECK( left.takeProbe( probeFrame, 0 ) );
+	CHECK( !left.takeProbe( probeFrame, 0 ) );
+	CHECK( !left.takeProbe( probeFrame + 1, 0 ) );
+	CHECK( left.takeProbe( probeFrame + KeptWreck::PROBE_FRAMES, 0 ) );
+	CHECK( !builtOn.takeProbe( probeFrame, 0 ) );
+}
+
+/* A wreck tells a player nothing about ground he cannot see: it stands in the fog as he last saw it,
+	 driven through or not, and one that fell out of his sight is not drawn at all. */
+TEST(a_kept_wreck_in_the_fog_is_what_the_player_last_saw)
+{
+	const Int viewer = 2;
+	const Int otherViewer = 3;
+
+	KeptWreck seen;
+	CHECK_EQ( (Int)seen.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::STAYS );
+	seen.touch( FALSE, FALSE );
+	seen.touch( TRUE, FALSE );
+	CHECK_EQ( (Int)seen.look( viewer, OBJECTSHROUD_FOGGED ), (Int)KeptWreck::STAYS );
+	CHECK( seen.isShown( OBJECTSHROUD_FOGGED ) );
+	CHECK( !seen.isShown( OBJECTSHROUD_SHROUDED ) );
+	CHECK_EQ( (Int)seen.look( viewer, OBJECTSHROUD_CLEAR ), (Int)KeptWreck::GONE );		// and he finds it gone, not burning
+
+	KeptWreck unseen;
+	CHECK_EQ( (Int)unseen.look( viewer, OBJECTSHROUD_FOGGED ), (Int)KeptWreck::STAYS );
+	CHECK( !unseen.isShown( OBJECTSHROUD_FOGGED ) );
+	unseen.touch( FALSE, TRUE );
+	CHECK_EQ( (Int)unseen.look( viewer, OBJECTSHROUD_FOGGED ), (Int)KeptWreck::GONE );
+
+	// the oldest of too many leaves the fog at once: kept there it would no longer be counted
+	KeptWreck oldest;
+	oldest.noteSeen( viewer );
+	oldest.clearAway();
+	CHECK_EQ( (Int)oldest.look( viewer, OBJECTSHROUD_FOGGED ), (Int)KeptWreck::GONE );
+
+	// an observer turning to another player sees with that one's eyes
+	KeptWreck watched;
+	watched.noteSeen( viewer );
+	CHECK_EQ( (Int)watched.look( otherViewer, OBJECTSHROUD_FOGGED ), (Int)KeptWreck::STAYS );
+	CHECK( !watched.isShown( OBJECTSHROUD_FOGGED ) );
+}
+
+/* A cargo plane comes down nose first on one wing, its nose on the path, and a fighter the logic is
+	 already rolling is left to it.  A helicopter tips further the faster it falls and ends on its side. */
+TEST(a_falling_aircraft_leans_with_its_fall)
+{
+	const Real pathDown = 0.7f;
+	const Int twoSeconds = 60;		// retail frames
+	FallLean cargo = { 0.0f, 0.0f, 0.0f };
+	FallLean fighter = { 0.0f, 0.0f, 0.0f };
+	for( Int frame = 0; frame < twoSeconds; ++frame )
+	{
+		cargo.stepPlane( pathDown, -1.0f, FALSE );
+		fighter.stepPlane( pathDown, -1.0f, TRUE );
+	}
+	CHECK( fabs( cargo.noseDown - pathDown ) < 0.01f );
+	CHECK( cargo.leftWingDown < -1.0f && cargo.leftWingDown > -PI / 2.0f );
+	CHECK( fabs( fighter.noseDown - pathDown ) < 0.01f );
+	CHECK_EQ( fighter.leftWingDown, 0.0f );
+
+	FallLean gentle = { 0.0f, 0.0f, 0.0f };
+	FallLean hard = { 0.0f, 0.0f, 0.0f };
+	for( Int frame = 0; frame < twoSeconds; ++frame )
+	{
+		gentle.stepHelicopter( 0.1f, 1.0f, frame );
+		hard.stepHelicopter( 1.0f, 1.0f, frame );
+	}
+	CHECK( gentle.noseDown > 0.0f && hard.noseDown > gentle.noseDown );
+	CHECK( gentle.leftWingDown > 0.0f && hard.leftWingDown > gentle.leftWingDown );
+	for( Int frame = 0; frame < twoSeconds; ++frame )
+		hard.stepDown( 1.0f );
+	CHECK( fabs( hard.noseDown ) < 0.01f );
+	CHECK( hard.leftWingDown > 0.5f );
+	CHECK( fabs( hard.leftWingDown - FallLean::getRestingLean( 1.0f ) ) < 0.01f );		// the hull lies as it settled
+}
+
+/* Down, it ploughs on the way it flew, lies nearly flat when it stops and stops at once at a wall. */
+TEST(a_crashed_plane_ploughs_on_and_lies_flat)
+{
+	CrashSlide::Touchdown touchdown;
+	touchdown.position.set( 100.0f, 200.0f, 10.0f );
+	touchdown.velocity.set( 6.0f, 0.0f, -8.0f );
+	touchdown.heading = 0.0f;
+	touchdown.noseDown = 0.8f;
+	touchdown.leftWingDown = 1.0f;
+	touchdown.belly = 5.0f;
+
+	CrashSlide slide( touchdown );
+	CrashSlide stopped( touchdown );
+	const Matrix3D first = slide.getTransform();
+	CHECK_EQ( first.Get_Z_Translation(), touchdown.position.z );		// where it was drawn the tick before
+	const Int fiveSeconds = 5 * LOGICFRAMES_PER_GAME_SECOND;
+	for( Int tick = 0; tick < fiveSeconds; ++tick )
+	{
+		slide.step( slide.getAhead(), FALSE );
+		stopped.step( stopped.getAhead(), TRUE );
+	}
+	CHECK( !slide.isMoving() );
+	CHECK( slide.getPosition().x > 130.0f && slide.getPosition().x < 250.0f );
+	CHECK_EQ( slide.getPosition().y, touchdown.position.y );
+	const Matrix3D last = slide.getTransform();
+	CHECK( last.Get_Z_Vector().Z > 0.98f );
+	CHECK( fabs( last.Get_Z_Translation() - ( touchdown.position.z + touchdown.belly ) ) < 0.1f );
+	CHECK( slide.isBurntOut( 4.0f ) && !slide.isBurntOut( 6.0f ) );
+	CHECK( !stopped.isMoving() );
+	CHECK_EQ( stopped.getPosition().x, touchdown.position.x );
+
+	// a tick is walked once however many passes draw it, and a pause is not caught up on
+	const UnsignedInt frame = 500;
+	CHECK_EQ( slide.takeTicks( frame ), 1 );
+	CHECK_EQ( slide.takeTicks( frame ), 0 );
+	CHECK_EQ( slide.takeTicks( frame + 2 ), 2 );
+	CHECK( slide.takeTicks( frame + 1000 ) < 10 );
+}
+
+/* On without a line in Options.ini, and nothing under Classic, which is what a first run is. */
+TEST(wrecks_stay_by_default_and_never_under_classic)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	const OptionDef *option = findOptionDef( "KeepWrecks" );
+	CHECK( option != NULL );
+	CHECK_EQ( option->get(), 1 );
+	CHECK( !KeptWreck::areKept() );
+	findOptionDef( "ClassicGraphics" )->set( 0 );
+	CHECK( KeptWreck::areKept() );
+	option->set( 0 );
+	CHECK( !KeptWreck::areKept() );
+
+	// so does the snow on winter ground, drawn or not by HeightMapRenderObjClass::prepareSnow
+	const OptionDef *snow = findOptionDef( "SnowCover" );
+	CHECK( snow != NULL );
+	CHECK_EQ( snow->get(), 1 );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/* On without a line in Options.ini, and deaf to the line every older file holds: StructureCollapse = no was
+	the sinking alone, off by default.  No preset turns the breaking off either. */
+TEST(buildings_break_by_default_and_the_old_collapse_line_does_not_stop_them)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+
+	const OptionDef *option = findOptionDef( "BuildingsBreakApart" );
+	CHECK( option != NULL );
+	CHECK_EQ( option->get(), 1 );
+	CHECK( findOptionDef( "StructureCollapse" ) == NULL );
+	CHECK( findGraphicsQualityRow( "CheckStructureCollapse" ) == NULL );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+#include "GameClient/Shell.h"
+#include "GameClient/WindowLayout.h"
+
+/* A shell whose screens have no windows, for what their callbacks do to the stack. */
+class BareShell : public Shell
+{
+public:
+	WindowLayout *addScreen( void )
+	{
+		WindowLayout *screen = newInstance(WindowLayout);
+		linkScreen( screen );
+		return screen;
+	}
+	Int getScreenCount( void ) const { return m_screenCount; }
+	void tearDown( void ) { destroyScreenStack(); }
+
+	static BareShell *current;
+	static Int updatesBelow;
+	static Int shutdowns;
+};
+BareShell *BareShell::current = NULL;
+Int BareShell::updatesBelow = 0;
+Int BareShell::shutdowns = 0;
+
+static void popTwoScreens( WindowLayout *, void * )
+{
+	BareShell::current->popImmediate();
+	BareShell::current->popImmediate();
+}
+
+static void countUpdate( WindowLayout *, void * ) { ++BareShell::updatesBelow; }
+
+static void pushOnTheWayOut( WindowLayout *, void * )
+{
+	++BareShell::shutdowns;
+	BareShell::current->push( AsciiString( "Menus/MainMenu.wnd" ) );
+}
+
+/* Shell.cpp: a screen whose update takes two screens down left the loop a NULL screen to update, which
+   is how three players of v5.1.0 fell out of the online hub (read of 0x30, crash reports 6302, 6358, 6459). */
+TEST(a_shell_update_outlives_a_screen_that_pops_two)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	BareShell shell;
+	BareShell::current = &shell;
+	BareShell::updatesBelow = 0;
+	shell.addScreen()->setUpdate( countUpdate );
+	shell.addScreen()->setUpdate( countUpdate );
+	shell.addScreen()->setUpdate( popTwoScreens );
+
+	const Int tenSeconds = 10000;
+	const Int started = Clock_Milliseconds();
+	while( shell.getScreenCount() == 3 && Clock_Milliseconds() - started < tenSeconds )
+		shell.update();
+	CHECK_EQ( shell.getScreenCount(), 1 );
+	CHECK_EQ( BareShell::updatesBelow, 1 );		// the one left, once; the popped one never
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/* Shell.cpp: an online screen pushes the next one from its shutdown.  Quitting the game then deleted
+   the screen twice (pool 'WindowLayoutPool', crash reports 6266, 6419, 6456, 6457). */
+TEST(a_shell_going_away_deletes_each_screen_once_and_pushes_none)
+{
+	BareShell shell;
+	BareShell::current = &shell;
+	BareShell::shutdowns = 0;
+	shell.addScreen()->setShutdown( pushOnTheWayOut );
+	WindowLayout *top = shell.addScreen();
+	top->setShutdown( pushOnTheWayOut );
+	top->hide( TRUE );		// push() goes straight to shutdownComplete() over a hidden screen
+	shell.tearDown();
+	CHECK_EQ( shell.getScreenCount(), 0 );
+	CHECK_EQ( BareShell::shutdowns, 2 );
+}
+
+#include "GameNetwork/Online/OnlineUnits.h"
+
+static OnlineUnitKind unitKindForTest( const AsciiString &unit )
+{
+	if( unit == "GoneWithItsMod" )
+		return ONLINE_UNIT_NONE;
+	return unit == "AmericaVehicleDozer" ? ONLINE_UNIT_WORKER : ONLINE_UNIT_FIGHTER;
+}
+
+/* OnlineUnits.cpp: the unit on the online screens is the picked one, else the fighter built most, else the
+   army's main tank; a match counts once whichever screen says so; a file that does not read is an empty one. */
+TEST(online_units_pick_in_order_count_a_match_once_and_survive_a_broken_file)
+{
+	const char *const FILENAME = "zhtest_units.ini";
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const std::string path = std::string( TheGlobalData->getPath_UserData().str() ) + FILENAME;
+	remove( path.c_str() );
+
+	{
+		OnlineUnits store( FILENAME );
+		CHECK( store.getOwnUnit( unitKindForTest ).isEmpty() );
+		CHECK_STR( store.getUnitToShow( "GLA", unitKindForTest ).str(), "GLATankScorpion" );
+		CHECK_STR( store.getUnitToShow( "", unitKindForTest ).str(), "AmericaTankCrusader" );
+
+		OnlineUnitRecords units;
+		units["AmericaVehicleDozer"].built = 9;
+		units["GoneWithItsMod"].built = 8;
+		units["ChinaTankOverlord"].built = 5;
+		units["ChinaTankOverlord"].lost = 2;
+		units["ChinaTankGattling"].built = 3;
+		CHECK( !store.countMatch( "", "China", TRUE, units, 100 ) );
+		CHECK( store.countMatch( "match1", "China", TRUE, units, 100 ) );
+		CHECK( !store.countMatch( "match1", "China", FALSE, units, 200 ) );
+		OnlineUnitRecords second;
+		second["ChinaTankOverlord"].built = 1;
+		CHECK( store.countMatch( "match2", "China", FALSE, second, 300 ) );
+	}
+	{
+		OnlineUnits store( FILENAME );		// what the file kept
+		const OnlineUnitRecord overlord = store.getRecord( "ChinaTankOverlord" );
+		CHECK_EQ( overlord.built, 6 );
+		CHECK_EQ( overlord.lost, 2 );
+		CHECK_EQ( overlord.games, 2 );
+		CHECK_EQ( overlord.wins, 1 );
+		CHECK_EQ( overlord.lastBuilt, 1 );
+		CHECK_EQ( overlord.lastLost, 0 );
+		CHECK_EQ( overlord.lastAt, 300u );
+		CHECK_EQ( store.getRecord( "ChinaTankGattling" ).games, 1 );
+		CHECK_EQ( store.getRecord( "ChinaTankGattling" ).lastAt, 100u );
+		CHECK_EQ( store.getRecord( "AmericaTankCrusader" ).games, 0 );
+		CHECK_STR( store.getUnitToShow( "America", unitKindForTest ).str(), "ChinaTankOverlord" );
+
+		std::vector<OnlineProfileUnit> told;
+		store.getUnitsToTell( "America", told, unitKindForTest );
+		CHECK( told.size() == 2 && told[0].unit == "ChinaTankOverlord" && told[0].built == 6 && told[1].unit == "ChinaTankGattling" );
+		OnlineUnitRecords third;
+		third["GLATankScorpion"].built = 1;
+		store.countMatch( "match3", "GLA", FALSE, third, 400 );
+		store.setPicked( "AmericaTankCrusader", UnicodeString::TheEmptyString );		// never built, on the stage: the last one's place
+		store.getUnitsToTell( "America", told, unitKindForTest );
+		CHECK( told.size() == ONLINE_PROFILE_UNITS && told[1].unit == "ChinaTankGattling" && told[2].unit == "AmericaTankCrusader" && told[2].built == 0 );
+
+		store.setPicked( "AmericaVehicleDozer", UnicodeString( u"  Old\tIron Sides of the 3rd  " ) );
+		CHECK_STR( store.getUnitToShow( "America", unitKindForTest ).str(), "AmericaVehicleDozer" );
+		CHECK( store.getPickedName() == UnicodeString( u"OldIron Sides of t" ) );
+		store.setPicked( "GoneWithItsMod", UnicodeString::TheEmptyString );
+		CHECK_STR( store.getUnitToShow( "America", unitKindForTest ).str(), "ChinaTankOverlord" );
+	}
+
+	FILE *broken = fopen( path.c_str(), "wb" );
+	CHECK( broken != NULL );
+	if( broken != NULL )
+	{
+		const char junk[] = "Built_ChinaTankOverlord\nBuilt_ChinaTankGattling = 4 x\n\x01\xff\0= = 7\nBuilt_GLATankScorpion = -1 0 0 0\nBuilt_AmericaVehicleDozer = 4 3 2 1\nLastSide = China\nBuilt_Am";
+		fwrite( junk, 1, sizeof( junk ), broken );
+		fclose( broken );
+	}
+	{
+		OnlineUnits store( FILENAME );
+		CHECK_EQ( store.getRecord( "ChinaTankOverlord" ).built, 0 );
+		CHECK_EQ( store.getRecord( "ChinaTankGattling" ).built, 0 );
+		CHECK_EQ( store.getRecord( "GLATankScorpion" ).built, 0 );
+		CHECK_EQ( store.getRecord( "AmericaVehicleDozer" ).wins, 1 );		// a line from before the last match was kept
+		CHECK_EQ( store.getRecord( "AmericaVehicleDozer" ).lastAt, 0u );
+		CHECK_STR( store.getUnitToShow( "", unitKindForTest ).str(), "ChinaTankBattleMaster" );		// the side played last
+	}
+	remove( path.c_str() );
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+#include "GameClient/OnlineHome.h"
+
+static OnlineFriend friendForTest( Int id, OnlineFriendStatus status, OnlinePresence presence )
+{
+	OnlineFriend row = OnlineFriend();
+	row.id = id;
+	row.status = status;
+	row.presence = presence;
+	return row;
+}
+
+/* OnlineHome.cpp: the docked list's groups in their order, an empty group left out, the offline ones counted but
+   folded, a blocked player nowhere. */
+TEST(online_home_groups_the_friends_and_folds_the_offline_ones)
+{
+	std::vector<OnlineFriend> rows;
+	std::vector<OnlineClanInvitation> clans;
+	std::vector<HomeFriendLine> lines;
+	homeFriendLines( rows, clans, TRUE, lines );
+	CHECK( lines.empty() );
+	OnlineClanInvitation asked = OnlineClanInvitation();
+	asked.clan = 9;
+	clans.push_back( asked );
+	homeFriendLines( rows, clans, TRUE, lines );
+	CHECK_EQ( lines.size(), 2u );
+	CHECK_EQ( lines[ 0 ].count, 1 );
+	CHECK_EQ( lines[ 1 ].asked.clan, 9 );
+	clans.clear();
+
+	rows.push_back( friendForTest( 1, ONLINE_FRIEND_ACCEPTED, ONLINE_PRESENCE_OFFLINE ) );
+	rows.push_back( friendForTest( 2, ONLINE_FRIEND_ACCEPTED, ONLINE_PRESENCE_LOBBY ) );
+	rows.push_back( friendForTest( 3, ONLINE_FRIEND_ACCEPTED, ONLINE_PRESENCE_ONLINE ) );
+	rows.push_back( friendForTest( 4, ONLINE_FRIEND_ACCEPTED, ONLINE_PRESENCE_MATCH ) );
+	rows.push_back( friendForTest( 5, ONLINE_FRIEND_PENDING_IN, ONLINE_PRESENCE_OFFLINE ) );
+	rows.push_back( friendForTest( 6, ONLINE_FRIEND_PENDING_OUT, ONLINE_PRESENCE_OFFLINE ) );
+	rows.push_back( friendForTest( 7, ONLINE_FRIEND_BLOCKED, ONLINE_PRESENCE_OFFLINE ) );
+	homeFriendLines( rows, clans, FALSE, lines );
+	const struct { HomeFriendGroup group; Int count, id; } folded[] = { { HOME_REQUESTS, 2, 0 }, { HOME_REQUESTS, 0, 5 }, { HOME_REQUESTS, 0, 6 },
+		{ HOME_IN_MATCH, 1, 0 }, { HOME_IN_MATCH, 0, 4 }, { HOME_ONLINE, 2, 0 }, { HOME_ONLINE, 0, 2 }, { HOME_ONLINE, 0, 3 }, { HOME_OFFLINE, 1, 0 } };
+	CHECK_EQ( lines.size(), ARRAY_SIZE( folded ) );
+	for (size_t i = 0; i < min( lines.size(), ARRAY_SIZE( folded ) ); ++i)
+	{
+		CHECK_EQ( (int)lines[ i ].group, (int)folded[ i ].group );
+		CHECK_EQ( lines[ i ].count, folded[ i ].count );
+		CHECK_EQ( lines[ i ].row.id, folded[ i ].id );
+	}
+	homeFriendLines( rows, clans, TRUE, lines );
+	CHECK_EQ( lines.size(), ARRAY_SIZE( folded ) + 1 );
+	CHECK_EQ( lines.back().row.id, 1 );
 }

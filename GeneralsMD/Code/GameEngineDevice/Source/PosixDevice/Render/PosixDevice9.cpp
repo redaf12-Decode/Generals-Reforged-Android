@@ -60,9 +60,6 @@ extern "C" void AndroidStartupStage(const char *stage, const char *result, const
 #define PD9_STAGE(stage, result, detail) fprintf(stderr, "STARTUP stage=%s result=%s %s\n", stage, result, detail)
 #endif
 
-// The HUD's renderer name, set when the GPU frame is made (below, with PosixRenderer_Name).
-static void Set_Renderer_Name(const char *driver);
-
 //-------------------------------------------------------------------------------------------------
 // Shaders and vertex declarations: held as given.  A3 translates them at the draw.
 //-------------------------------------------------------------------------------------------------
@@ -273,7 +270,6 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		Gpu = NULL;
 		return D3DERR_NOTAVAILABLE;
 	}
-	Set_Renderer_Name(SDL_GetGPUDeviceDriver(Gpu->Device()));
 	Programs = new SdlProgramCache(Gpu->Device());
 	Pipelines = new SdlPipelineCache(Gpu->Device());
 	Pipelines->Describe_Shader = [this](const SDL_GPUShader *shader) { return Programs->Key_Of(shader); };

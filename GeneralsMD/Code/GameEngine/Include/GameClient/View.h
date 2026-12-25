@@ -52,6 +52,7 @@ class ViewLocation;
 class Thing;
 class Waypoint;
 class LookAtTranslator;
+struct RememberedStructure;
 enum FilterModes : Int;			// CommandXlat.h; named in the virtuals below before any definition is seen
 enum FilterTypes : Int;
 
@@ -128,6 +129,9 @@ public:
 
 	/// pick drawable given the screen pixel coords.  If force attack, picks bridges as well.
 	virtual Drawable *pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType ) = 0;
+
+	/// the building whose picture in the fog is under these pixel coords (FogOrder.h); FALSE for none
+	virtual Bool pickRememberedStructure( const ICoord2D *screen, RememberedStructure *remembered ) { return FALSE; }
 
 	/// all drawables in the 2D screen region will call the 'callback'
 	virtual Int iterateDrawablesInRegion( IRegion2D *screenRegion,
@@ -234,6 +238,9 @@ public:
 
   Bool worldToScreen( const Coord3D *w, ICoord2D *s ) { return worldToScreenTriReturn( w, s ) == WTS_INSIDE_FRUSTUM; }	///< Transform world coordinate "w" into screen coordinate "s"
   virtual WorldToScreenReturn worldToScreenTriReturn(const Coord3D *w, ICoord2D *s ) = 0; ///< Like worldToScreen(), but with a more informative return value
+	/** Where a world point stands on the screen, unrounded, and how many pixels a world unit square to the
+		* camera spans there.  FALSE for a point the camera cannot see past its clip planes. */
+	virtual Bool worldToScreenScaled( const Coord3D &world, Coord2D *pixel, Real *pixelsPerUnit ) = 0;
 	virtual void screenToWorld( const ICoord2D *s, Coord3D *w ) = 0;										///< Transform screen coordinate "s" into world coordinate "w"
 	/// Transform a screen coord to a point on the 3D terrain.  FALSE when the ray reaches no ground,
 	/// which happens whenever the pixel is above the horizon; world is still filled in, with the
@@ -406,13 +413,11 @@ class ViewLocation
 };
 
 // CAMERA HEADING QUANTIZATION ////////////////////////////////////////////////////////////////////
-// SnapCameraRotateTo45 keeps the camera heading on the eighths.  Free functions rather than View
+// Ctrl held keeps the camera heading on the eighths.  Free functions rather than View
 // methods so the arithmetic can be tested without a View, and so the keyboard rotate and the
 // middle-drag rotate share exactly one copy of it.
 extern Real View_snapAngleToEighth( Real angle );					///< nearest multiple of 45 degrees
 extern Real View_stepAngleByEighths( Real angle, Int steps );	///< snap, then move that many eighths
-/// does a camera turn step by eighths right now: Ctrl held always does, else Shift flips the option
-extern Bool View_cameraTurnSnaps( Bool snapOption, Bool shift, Bool ctrl );
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world

@@ -318,6 +318,17 @@ void TerrainTracksRenderObjClass::addCapEdgeToTrack(Real x, Real y)
 }
 
 //=============================================================================
+// TerrainTracksRenderObjClass::isShortOfNextEdge
+//=============================================================================
+Bool TerrainTracksRenderObjClass::isShortOfNextEdge(Real x, Real y) const
+{
+	// the main thread asks the bridges: only the ground is known to be a plain read
+	if (!m_haveAnchor || m_haveCap || m_ownerDrawable == NULL || m_ownerDrawable->getObject()->getLayer() != LAYER_GROUND)
+		return FALSE;
+	return (Vector3(x,y,TheTerrainLogic->getGroundHeight(x,y)) - m_lastAnchor).Length2() < sqr(m_length);
+}
+
+//=============================================================================
 // TerrainTracksRenderObjClass::addEdgeToTrack
 //=============================================================================
 /** Try to add an additional segment to track mark.  Will do nothing if distance
@@ -428,6 +439,16 @@ void TerrainTracksRenderObjClass::addEdgeToTrack(Real x, Real y)
 	topEdge.alpha=1.0f;	//fully opaque at start.	
 	if (m_airborne || m_activeEdgeCount <= 1) {
 		topEdge.alpha=0.0f;	//smooth out track restarts by setting transparent
+	}
+
+	// the same stretch through lying snow, a furrow for each tread; a bridge's deck has none
+	if (!m_airborne && TheTerrainRenderObject != NULL && TheTerrainRenderObject->snowLies()
+			&& (m_ownerDrawable == NULL || m_ownerDrawable->getObject()->getLayer() == LAYER_GROUND))
+	{
+		const Real TREAD_HALF_WIDTH = 2.0f;	// half the width computeTrackSpacing gives a tread
+		const Vector3 out = (m_width * 0.5f - TREAD_HALF_WIDTH) * vX;
+		TheTerrainRenderObject->pressSnow(m_lastAnchor - out, vPos - out, TREAD_HALF_WIDTH, 1.0f);
+		TheTerrainRenderObject->pressSnow(m_lastAnchor + out, vPos + out, TREAD_HALF_WIDTH, 1.0f);
 	}
 	m_airborne = false;
 

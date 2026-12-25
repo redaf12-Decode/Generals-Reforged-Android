@@ -114,18 +114,7 @@ static const Int MAP_RULES_FILE_COUNT = sizeof( MAP_RULES_FILES ) / sizeof( MAP_
 
 static AsciiString mapFolderFile( const AsciiString &fname, const char *leaf )
 {
-	// the map's folder, cut the way startNewGame cuts it
-	char folder[_MAX_PATH];
-	strncpy( folder, fname.str(), _MAX_PATH - 1 );
-	folder[_MAX_PATH - 1] = 0;
-	char *separator = folder + strlen( folder );
-	while ((separator > folder) && (*separator != '\\') && (*separator != '/'))
-		--separator;
-	*separator = 0;
-
-	AsciiString path;
-	path.format( "%s\\%s", folder, leaf );
-	return path;
+	return FileSystem::mapFolderFile( fname, leaf );
 }
 
 static AsciiString mapRulesPath( const AsciiString &fname, Int rulesIndex )
@@ -1149,6 +1138,24 @@ Int countMapListMaps( Bool useSystemMaps, Bool isMultiplayer, Int minPlayers )
 	return count;
 }
 
+std::vector<AsciiString> mapsOffered( Bool useSystemMaps, Int minPlayers, Bool isMultiplayer )
+{
+	const AsciiString mapDir = mapListDir(useSystemMaps);
+	std::vector<MapCache::const_iterator> offered;
+	for (MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it)
+		if (mapListOffers(it->first, it->second, mapDir, isMultiplayer, minPlayers))
+			offered.push_back(it);
+	std::sort(offered.begin(), offered.end(), []( MapCache::const_iterator a, MapCache::const_iterator b ) {
+		if (a->second.m_numPlayers != b->second.m_numPlayers)
+			return a->second.m_numPlayers < b->second.m_numPlayers;
+		return a->second.m_displayName.compareNoCase(b->second.m_displayName) < 0;
+	});
+	std::vector<AsciiString> maps;
+	for (size_t i = 0; i < offered.size(); ++i)
+		maps.push_back(offered[i]->first);
+	return maps;
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Load the listbox with all the map files available to play */
 //-------------------------------------------------------------------------------------------------
@@ -1436,8 +1443,9 @@ const MapMetaData *MapCache::findMap(AsciiString mapName)
 	// the start positions are dealt out, and that caller does not survive a no.  Two ways to get
 	// here: a generated map is in the cache only if something staged it this run, and a replay, a
 	// save or a game somebody else is hosting names one that nothing here has built (the name
-	// carries the settings, so it is built on the spot); and a Maps\MapCache.ini that leaves a
-	// shipped map out, which is then in the archives but nowhere in the cache.
+	// carries the settings, so it is built on the spot); and a mod's own Maps\MapCache.ini shadows
+	// the shipped one, so a shipped map the mod's file leaves out - the Generals Challenge maps
+	// under some mods - is in the archives but nowhere in the cache.
 	//
 	FileInfo fileInfo;
 	if (!TheFileSystem->getFileInfo(mapName, &fileInfo))
@@ -1626,6 +1634,8 @@ Image *getMapPreviewImage( AsciiString mapName )
 			image->setUV(&uv);
 			image->setTextureHeight(128);
 			image->setTextureWidth(128);
+			ICoord2D size = { 128, 128 };
+			image->setImageSize(&size);		// UIStyle::coverImage draws nothing of an image without one
 			TheMappedImageCollection->addImage(image);
 		}
 		else

@@ -28,17 +28,25 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "zhio.h"
 
+#include <algorithm>
+#include <string>
+
+#include "Common/ArchiveFileSystem.h"
 #include "Common/CommandLine.h"
 #include "Common/ResolutionRequest.h"
+#include "Common/ControlServer.h"
 #include "Common/CRCDebug.h"
+#include "Common/file.h"
+#include "Common/LocalFileSystem.h"
 #include "Common/OptionsCatalog.h"
 #include "Common/version.h"
 #include "GameClient/TerrainVisual.h" // for TERRAIN_LOD_MIN definition
 #include "GameClient/GameText.h"
 #include "GameClient/ChromaKeyboard.h"
 #include "GameClient/GameConsole.h" // for -freecam
-#include "GameClient/FactionPicker.h" // for -factionpicker
+#include "GameClient/SkirmishRoom.h" // for -skirmishlobby
 #include "GameNetwork/GameInfo.h" // for the SlotState -autoskirmish hands the AI slots
+#include "GameNetwork/GUIUtil.h" // for HostGameMode
 #include "GameLogic/AI.h" // for aiPersonalityFromName, which -aipersona reads its names with
 #include "GameNetwork/NetworkUtil.h" // for ResolveIP, which -lanip parses its address with
 #include "Common/FileSystem.h"
@@ -465,7 +473,7 @@ Int parseMapName(char *args[], int num)
 	downstream has to know: the file system serves that name out of the generator, so the map cache
 	lists it like any hand-made map and -autoskirmish starts on it.  The same seed gives the same
 	map on every machine, so both sides of a network game can be handed the same command line.
-	The size is either a cell count outright or one of the five sizes, which are counts
+	The size is either a cell count outright or one of the nine sizes, which are counts
 	that grow with the number of players rather than fixed ones; with a template they come from the
 	ground a seat has on it, and no size word means its Medium. A style name last ("twilight")
 	makes a map in that shipped map's style and adds "_<style>" to the name. */
@@ -495,23 +503,16 @@ Int parseRandomMap(char *args[], int num)
 	}
 	else if (num > eaten)
 	{
-		if (strcasecmp( args[eaten], "tiny" ) == 0)
-			size = RANDOM_MAP_SIZE_TINY;
-		else if (strcasecmp( args[eaten], "small" ) == 0)
-			size = RANDOM_MAP_SIZE_SMALL;
-		else if (strcasecmp( args[eaten], "normal" ) == 0)
-			size = RANDOM_MAP_SIZE_NORMAL;
-		else if (strcasecmp( args[eaten], "large" ) == 0)
-			size = RANDOM_MAP_SIZE_LARGE;
-		else if (strcasecmp( args[eaten], "huge" ) == 0 || strcasecmp( args[eaten], "xl" ) == 0)
-			size = RANDOM_MAP_SIZE_HUGE;
-
+		size = RandomMapGenerator::sizeNamed( args[eaten] );
 		if (size != RANDOM_MAP_SIZE_COUNT)
 			eaten++;
 	}
 
 	if (num > eaten && RandomMapGenerator::styleNamed( args[eaten] ) != 0)
 		settings.m_style = RandomMapGenerator::styleNamed( args[eaten++] );
+
+	if (num > eaten && RandomMapGenerator::themeNamed( args[eaten] ) != 0)
+		settings.m_theme = RandomMapGenerator::themeNamed( args[eaten++] );
 
 	// template:<shipped map> - underscores for its spaces, or the name quoted as the next argument
 	const char *const templatePrefix = "template:";
@@ -1416,6 +1417,22 @@ Int parseAIRating2(char *args[], int num)
 	return 2;
 }
 
+/** -seatrating <slot> <r>: one -autoskirmish AI seat's rating, over -airating and -airating2, so a
+	* match can seat one Insane among Mediums.  Same scale and same slot write as -airating. */
+Int parseSeatRating(char *args[], int num)
+{
+	if (TheWritableGlobalData && num > 2 && args[1] && args[2])
+	{
+		const Int slot = atoi(args[1]);
+		if (slot >= 0 && slot < MAX_SLOTS)
+			TheWritableGlobalData->m_autoSkirmishSeatRating[slot] = parseRatingValue(args[2]);
+		else
+			DEBUG_LOG(("-seatrating: slot %d is outside 0..%d\n", slot, MAX_SLOTS - 1));
+		return 3;
+	}
+	return 1;
+}
+
 /** -notactics even|odd: those slots keep their rung but fight without its unit tactics, so a batch can
 	* play Hard against the same Hard minus one thing, from both sides of the map.  Read only in a
 	* single-player skirmish (AIPlayer::doTactics), so a network game never sees it. */
@@ -1478,6 +1495,7 @@ Int parseAIKnobsOff(char *args[], int num)
 		if (strstr(names.str(), "brokecenter")) mask2 |= AIKNOB2_BROKE_CENTER;
 		if (strstr(names.str(), "builders")) mask2 |= AIKNOB2_BUILDERS;
 		if (strstr(names.str(), "placewait")) mask2 |= AIKNOB2_PLACEMENT_WAIT;
+		if (strstr(names.str(), "narrowroom")) mask2 |= AIKNOB2_NARROW_ROOM;
 		TheWritableGlobalData->m_aiKnobsOffMask2 = mask2;
 	}
 	return 3;
@@ -1824,6 +1842,16 @@ Int parseDirectorRecord(char *args[], int num)
 	return consumed;
 }
 
+/* -radaronly: a -directorrecord film with the radar in the lower left corner and nothing else over
+	 the picture: no score bar, power flags or banners, and no corner window, so a second power or
+	 fight is cut to on the whole picture or left alone.  For footage a viewer follows by the map. */
+Int parseRadarOnly(char *args[], int num)
+{
+	if (TheWritableGlobalData)
+		TheWritableGlobalData->m_directorRadarOnly = TRUE;
+	return 1;
+}
+
 /* -recordfps <n>: the frame rate -video and -directorrecord record at, a multiple of the logic's
 	 * LOGICFRAMES_PER_SECOND.
 	 *
@@ -1996,13 +2024,13 @@ Int parseDirect3D9(char *args[], int num)
 	return 1;
 }
 
-/* -language <english|turkish|german|ukrainian|russian|french>: the language the game's words are in for this run, over whatever
+/* -language <english|turkish|german|ukrainian|russian|french|arabic>: the language the game's words are in for this run, over whatever
 	 * the Options menu saved.  The string table is built once, while the game starts and after this
 	 * line is read, so this is how the launcher lets a player pick a language before the first menu.
 	 * The names follow TextLanguageType.  A name this build does not know leaves the saved one. */
 Int parseTextLanguage(char *args[], int num)
 {
-	static const char *const TheTextLanguageNames[ TEXT_LANGUAGE_COUNT ] = { "english", "turkish", "german", "ukrainian", "russian", "french" };
+	static const char *const TheTextLanguageNames[ TEXT_LANGUAGE_COUNT ] = { "english", "turkish", "german", "ukrainian", "russian", "french", "arabic" };
 
 	if (TheWritableGlobalData && num > 1)
 	{
@@ -2033,20 +2061,6 @@ Int parseMouseStyle(char *args[], int num)
 			TheWritableGlobalData->m_mouseStyle = MOUSE_STYLE_REFORGED;
 		DEBUG_LOG(("-mouse: %s\n", TheWritableGlobalData->m_mouseStyle == MOUSE_STYLE_CLASSIC ? "classic" : "reforged"));
 		return 2;
-	}
-	return 1;
-}
-
-/* -touch: the twin-thumb touch controls Android has by default (TouchControls.h), to try them on a
-	 desktop.  The mouse's left button is the first finger there on every build, as SDL's first finger is
-	 on a phone; -control's touch verbs put more fingers down.  -touch off takes them away on a phone. */
-Int parseTouchControls(char *args[], int num)
-{
-	if (TheWritableGlobalData)
-	{
-		const Bool off = num > 1 && strcasecmp(args[1], "off") == 0;
-		TheWritableGlobalData->m_touchControls = !off;
-		return off ? 2 : 1;
 	}
 	return 1;
 }
@@ -2265,7 +2279,6 @@ Int parseResDrillKeep(char *args[], int)
 	 run programs on this machine. */
 Int parseControlPort(char *args[], int num)
 {
-	const Int CONTROL_DEFAULT_PORT = 8787;
 	if (TheWritableGlobalData)
 	{
 		TheWritableGlobalData->m_controlPort = CONTROL_DEFAULT_PORT;
@@ -2358,7 +2371,8 @@ Int parseFreeCamera(char *args[], int num)
 	 real template index written into the slot survives untouched and nothing downstream changes.
 	 The name is resolved late, in startAutoSkirmish, because PlayerTemplateStore is an INI subsystem
 	 and none of it exists yet while the command line is being read. The names are the templates'
-	 own: FactionGLA, FactionAmerica, FactionChina and the generals. */
+	 own: FactionGLA, FactionAmerica, FactionChina and the generals. "Random:FactionGLA,FactionChina"
+	 is a Random narrowed to those, as a player ticks it in his room. */
 Int parseSide(char *args[], int num)
 {
 	if (TheWritableGlobalData && num > 2 && args[1] && args[2])
@@ -2641,13 +2655,15 @@ Int parseDayNight(char *args[], int num)
 	 pace and taken to the nearest of PLAYER_GAME_SPEED_PERCENTS (100, 125, 150, 200).  The game time
 	 each tick advances: the match still ticks LOGICFRAMES_PER_SECOND times a second, its CRC differs per
 	 speed, and the replay carries the speed (GS=).  A -netgame run plays it as its room's speed (SP=),
-	 and without it a LAN room's retail pace (LANAPI::StartAutomatedGame).  Not
+	 and without it a LAN room's retail pace (LANAPI::StartAutomatedGame); a -netgame run also takes a
+	 room's slow pick, 50 or 75, which an -autoskirmish clamps to 100.  Not
 	 -turbo, which fast-forwards a drawing run as fast as it goes. */
 Int parseGameSpeed(char *args[], int num)
 {
 	if (TheWritableGlobalData && num > 1)
 	{
-		TheWritableGlobalData->m_autoSkirmishGameSpeedPercent = ClampPlayerGameSpeedPercent( atoi( args[1] ) );
+		const Int asked = atoi( args[1] );
+		TheWritableGlobalData->m_autoSkirmishGameSpeedPercent = GameSpeed_isRoomSlow( asked ) ? asked : ClampPlayerGameSpeedPercent( asked );
 		return 2;
 	}
 	return 1;
@@ -2922,9 +2938,7 @@ Int parseLanLobby(char *args[], int num)
    layout could be argued about but not photographed.  With -screenshot it can now be looked at from
    a script.  Same shell map handling as -lanlobby, and for the same reason - the room goes on top
    of the main menu, and the main menu is only pushed when there is no shell map.  "koth" after it
-   opens the room as the Mods panel's King of the Hill card does, "deathmatch" as its Deathmatch card. */
-extern Bool skirmishKoth;
-extern Bool skirmishDeathmatch;
+   opens the room in King of the Hill, "deathmatch" in Deathmatch, nothing in a classic match. */
 Int parseSkirmishLobby(char *args[], int num)
 {
 	if (TheWritableGlobalData)
@@ -2934,23 +2948,8 @@ Int parseSkirmishLobby(char *args[], int num)
 	}
 	const Bool koth = num > 1 && args[1] && strcasecmp(args[1], "koth") == 0;
 	const Bool deathmatch = num > 1 && args[1] && strcasecmp(args[1], "deathmatch") == 0;
-	skirmishKoth = skirmishKoth || koth;
-	skirmishDeathmatch = skirmishDeathmatch || deathmatch;
+	SkirmishRoomSetMode(koth ? HOST_MODE_KOTH : deathmatch ? HOST_MODE_DEATHMATCH : HOST_MODE_CLASSIC);
 	return koth || deathmatch ? 2 : 1;
-}
-
-/* -factionpicker [custom [<side>]] opens the skirmish staging room with the army screen up on the
-   first seat, as a click on the seat's army box would, so the screen can be photographed without a
-   click.  "custom" opens it on Custom Selection with the Random pool's ticks showing, and a side
-   after it (America, China, GLA, Turkiye) narrows the pool to that side as a click on its name
-   does.  Implies -skirmishlobby. */
-Int parseFactionPicker(char *args[], int num)
-{
-	const Bool custom = num > 1 && args[1] && strcasecmp(args[1], "custom") == 0;
-	const Bool side = custom && num > 2 && args[2] && args[2][0] != '-';
-	FactionPickerOpenOnStart(custom, side ? args[2] : "");
-	parseSkirmishLobby(args, num);
-	return 1 + (custom ? 1 : 0) + (side ? 1 : 0);
 }
 
 /* -optionsmenu opens the options screen over the main menu at startup, where a click on Options
@@ -3131,6 +3130,240 @@ Int parseUpdateImages(char *args[], int num)
 	return 1;
 }
 
+/** The string value of "key" in mod.json, or empty.  ponytail: a flat object of string values is
+	* all the launcher writes, so this finds the key and reads to the closing quote, honouring only a
+	* backslash escape; a real parser is for the day mod.json grows nesting. */
+static AsciiString modJsonString( const std::string &json, const char *key )
+{
+	const char *space = " \t\r\n";
+	std::string quoted = std::string( "\"" ) + key + "\"";
+	size_t at = std::string::npos;
+	// the key is the quoted name followed by a colon; the same text as somebody's value is not
+	for (size_t found = json.find( quoted ); found != std::string::npos; found = json.find( quoted, found + 1 ))
+	{
+		size_t colon = json.find_first_not_of( space, found + quoted.size() );
+		if (colon != std::string::npos && json[colon] == ':')
+		{
+			at = json.find_first_not_of( space, colon + 1 );
+			break;
+		}
+	}
+	// a number or anything else that is not a string is no name
+	if (at == std::string::npos || json[at] != '"')
+		return AsciiString();
+
+	AsciiString value;
+	for (++at; at < json.size() && json[at] != '"'; ++at)
+	{
+		if (json[at] == '\\' && at + 1 < json.size())
+			++at;
+		value.concat( json[at] );
+	}
+	return value;
+}
+
+enum { MOD_KEY_MOST = 32 };	///< the longest id or version in the mod set string (docs/plans/MOD-DISTRIBUTION.md)
+
+/** A mod.json id as the mod set string takes it: lowercase letters, digits and '-', starting with a letter
+	* or digit, at most MOD_KEY_MOST.  Anything else becomes '-', so a folder name serves as an id. */
+static std::string modSetId( const std::string &raw )
+{
+	std::string id;
+	for (size_t i = 0; i < raw.size() && id.size() < MOD_KEY_MOST; ++i)
+	{
+		const char letter = (char)tolower( (unsigned char)raw[i] );
+		const Bool kept = (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9');
+		id += kept ? letter : '-';
+	}
+	if (id.empty() || id[0] == '-')
+		id.insert( 0, "m" );
+	return id.substr( 0, MOD_KEY_MOST );
+}
+
+/** A version as the mod set string takes it: no comma, '@' or whitespace, at most MOD_KEY_MOST, "0" when none. */
+static std::string modSetVersion( const std::string &raw )
+{
+	std::string version;
+	for (size_t i = 0; i < raw.size() && version.size() < MOD_KEY_MOST; ++i)
+	{
+		const char letter = raw[i];
+		const Bool kept = letter != ',' && letter != '@' && !isspace( (unsigned char)letter ) && (unsigned char)letter >= 0x20;
+		version += kept ? letter : '-';
+	}
+	return version.empty() ? std::string( "0" ) : version;
+}
+
+/** What the mod is called on the version line, in the replay and in a refused join: "<name> <version>"
+	* from the folder's mod.json, else the folder's or the archive's own name.  *bareName is the same
+	* without the version, which is what -modfactions puts in front of a faction.  *setKey is the mod's
+	* "id@version" in the mod set string online play compares: mod.json's id, else the folder's name made one. */
+static AsciiString modIdentity( const AsciiString &modPath, Bool isDir, AsciiString *bareName, AsciiString *setKey )
+{
+	AsciiString name;
+	std::string id, version;
+	if (isDir)
+	{
+		AsciiString jsonPath = modPath;
+		jsonPath.concat( "mod.json" );
+		File *file = TheLocalFileSystem->openFile( jsonPath.str(), File::READ | File::BINARY );
+		if (file != NULL)
+		{
+			Int size = file->size();
+			char *contents = file->readEntireAndClose();
+			std::string json( contents, size );
+			delete [] contents;
+
+			name = modJsonString( json, "name" );
+			*bareName = name;
+			id = modJsonString( json, "id" ).str();
+			version = modJsonString( json, "version" ).str();
+			if (name.isNotEmpty() && !version.empty())
+			{
+				name.concat( ' ' );
+				name.concat( version.c_str() );
+			}
+		}
+	}
+	// the last path component, without the trailing separator a folder was given and without ".big"
+	std::string path( modPath.str() );
+	while (!path.empty() && (path.back() == '\\' || path.back() == '/'))
+		path.pop_back();
+	size_t slash = path.find_last_of( "\\/" );
+	if (slash != std::string::npos)
+		path.erase( 0, slash + 1 );
+	if (!isDir && path.size() > 4 && strcasecmp( path.c_str() + path.size() - 4, ".big" ) == 0)
+		path.erase( path.size() - 4 );
+	if (name.isEmpty())
+	{
+		name = path.c_str();
+		*bareName = name;
+	}
+	*setKey = CommandLine_modSetKey( id.empty() ? path.c_str() : id.c_str(), version.c_str() );
+	return name;
+}
+
+AsciiString CommandLine_modSetKey( const char *id, const char *version )
+{
+	AsciiString key;
+	key.format( "%s@%s", modSetId( id ).c_str(), modSetVersion( version ).c_str() );
+	return key;
+}
+
+static AsciiString s_modSet;
+
+const AsciiString &CommandLine_modSet()
+{
+	return s_modSet;
+}
+
+static Int addMod(char *args[], Int num, Bool isPatch)
+{
+	if (TheWritableGlobalData && num > 1)
+	{
+		AsciiString modPath = args[1];
+		// "." or ".." as a part would let a relative -mod climb out of the user folder, and give one
+		// folder two names that the file system's prefix and archive checks read as two mods
+		std::string parts( modPath.str() );
+		std::replace( parts.begin(), parts.end(), '/', '\\' );
+		parts = "\\" + parts + "\\";
+		if (parts.find( "\\.\\" ) != std::string::npos || parts.find( "\\..\\" ) != std::string::npos)
+		{
+			DEBUG_LOG(("Mod path '%s' is refused: it holds a '.' or '..' part.\n", modPath.str()));
+			return 2;
+		}
+		if (strchr(modPath.str(), ':') || modPath.startsWith("/") || modPath.startsWith("\\"))
+		{
+			// full path passed in.  Don't append base path.
+		}
+		else
+		{
+			modPath.format("%s%s", TheGlobalData->getPath_UserData().str(), args[1]);
+		}
+		DEBUG_LOG(("Looking for mod '%s'\n", modPath.str()));
+
+		if (!TheLocalFileSystem->doesFileExist(modPath.str()))
+		{
+			DEBUG_LOG(("Mod does not exist.\n"));
+			return 2; // no such file/dir.
+		}
+
+		// now check for dir-ness
+		struct stat statBuf;
+		if (zh_stat(modPath.str(), &statBuf) != 0)
+		{
+			DEBUG_LOG(("Could not _stat() mod.\n"));
+			return 2; // could not stat the file/dir.
+		}
+
+		if (statBuf.st_mode & S_IFDIR)
+		{
+			if (!modPath.endsWith("\\") && !modPath.endsWith("/"))
+				modPath.concat('\\');
+			DEBUG_LOG(("Mod dir is '%s'.\n", modPath.str()));
+		}
+		else
+		{
+			DEBUG_LOG(("Mod file is '%s'.\n", modPath.str()));
+		}
+		// repeatable: each -mod goes after the ones before it and wins over them (loadMods, FileSystem::modLooseFile)
+		TheWritableGlobalData->m_mods.push_back( modPath );
+		TheWritableGlobalData->m_modIsPatch.push_back( isPatch );
+
+		AsciiString bareName, setKey;
+		AsciiString name = modIdentity( modPath, (statBuf.st_mode & S_IFDIR) != 0, &bareName, &setKey );
+		TheWritableGlobalData->m_modNames.push_back( bareName );
+		if (s_modSet.isNotEmpty())
+			s_modSet.concat( ',' );
+		s_modSet.concat( setKey );
+		// a patch reads "ShockWave 1.201 + Tweak 1.0" in the version line, a replay and a refused join
+		if (TheGlobalData->m_modName.isNotEmpty())
+			TheWritableGlobalData->m_modName.concat( isPatch ? " + " : ", " );
+		TheWritableGlobalData->m_modName.concat( name );
+		DEBUG_LOG(("MOD %d name='%s' path='%s'%s\n", (Int)TheGlobalData->m_mods.size(), name.str(), modPath.str(), isPatch ? " patch" : ""));
+
+		return 2;
+	}
+	return 1;
+}
+
+Int parseMod(char *args[], Int num)
+{
+	return addMod( args, num, FALSE );
+}
+
+/** -modpatch <folder>: a mod that changes the one given before it file by file rather than bringing
+	* armies of its own, or retail's files when it comes first.  With no full -mod at all it is a plain -mod. */
+Int parseModPatch(char *args[], Int num)
+{
+	return addMod( args, num, TRUE );
+}
+
+/** A mod's factions load beside retail's, each full mod's files apart, so a patch joins the full mod before it (retail's
+	* files when none is) and the full mods alone are the faction sets, M1, M2 and so on. */
+static void foldModPatches()
+{
+	GlobalData *data = TheWritableGlobalData;
+	std::vector<AsciiString> mods;
+	std::vector<AsciiString> names;
+	for (size_t i = 0; i < data->m_mods.size(); ++i)
+	{
+		if (!data->m_modIsPatch[i])
+		{
+			mods.push_back( data->m_mods[i] );
+			names.push_back( data->m_modNames[i] );
+			data->m_modPatches.push_back( std::vector<AsciiString>() );
+			continue;
+		}
+		if (mods.empty())
+			data->m_retailPatches.push_back( data->m_mods[i] );
+		else
+			data->m_modPatches.back().push_back( data->m_mods[i] );
+		DEBUG_LOG(("MODPATCH '%s' over %s\n", data->m_modNames[i].str(), mods.empty() ? "retail" : names.back().str()));
+	}
+	data->m_mods = mods;
+	data->m_modNames = names;
+}
+
 static CommandLineParam params[] =
 {
 	{ "-noshellmap", parseNoShellMap },
@@ -3143,6 +3376,8 @@ static CommandLineParam params[] =
 	{	"-particleEdit", parseParticleEdit },
 	{ "-scriptDebug", parseScriptDebug },
 	{ "-playStats", parsePlayStats },
+	{ "-mod", parseMod },
+	{ "-modpatch", parseModPatch },
 	{ "-noshaders", parseNoShaders },
 	{ "-particlebounce", parseParticleBounce },
 	{ "-smoke", parseSmoke },
@@ -3260,6 +3495,7 @@ static CommandLineParam params[] =
 	{ "-aidiff2", parseAIDifficulty2 },
 	{ "-airating", parseAIRating },
 	{ "-airating2", parseAIRating2 },
+	{ "-seatrating", parseSeatRating },
 	{ "-aipersona", parseAIPersona },
 	{ "-aipersona2", parseAIPersona2 },
 	{ "-aipersonaall", parseAIPersonaAll },
@@ -3275,6 +3511,7 @@ static CommandLineParam params[] =
 	{ "-screenshot", parseScreenShot },
 	{ "-video", parseVideo },
 	{ "-directorrecord", parseDirectorRecord },
+	{ "-radaronly", parseRadarOnly },
 	{ "-recordfps", parseRecordFps },
 	{ "-directorscout", parseDirectorScout },
 	{ "-directortimeline", parseDirectorTimeline },
@@ -3285,7 +3522,6 @@ static CommandLineParam params[] =
 	{ "-d3d9", parseDirect3D9 },
 	{ "-language", parseTextLanguage },
 	{ "-mouse", parseMouseStyle },
-	{ "-touch", parseTouchControls },
 	{ "-dx11dump", parseDirect3D11Dump },
 	{ "-dx11post", parseDirect3D11Post },
 	{ "-autocamera", parseAutoCamera },
@@ -3353,7 +3589,6 @@ static CommandLineParam params[] =
 	{ "-lanlobby", parseLanLobby },
 	{ "-nomultiplayer", parseNoMultiplayer },
 	{ "-skirmishlobby", parseSkirmishLobby },
-	{ "-factionpicker", parseFactionPicker },
 	{ "-optionsmenu", parseOptionsMenu },
 
 	//-allAdvice feature
@@ -3466,6 +3701,25 @@ void parseCommandLine(int argc, char *argv[])
 
 	refuseMultiplayer();
 	applyResolutionRequest();
+
+	// Any full -mod's factions stand beside retail's, one mod or five; never merged over them.  With no
+	// full -mod there is nothing to keep apart, and the retail focus would have no tree to read; patches
+	// alone then stack as plain mods.
+	const std::vector<Bool> &isPatch = TheGlobalData->m_modIsPatch;
+	TheWritableGlobalData->m_modFactions = std::find( isPatch.begin(), isPatch.end(), FALSE ) != isPatch.end();
+	if (TheGlobalData->m_modFactions)
+		foldModPatches();
+	TheArchiveFileSystem->loadMods();
+
+	// GameData.ini and the language check have already asked about files the mod may now supply
+	if (TheGlobalData->m_modName.isNotEmpty())
+	{
+		DEBUG_LOG(("MODS %d loaded, last wins: %s (set %s)\n", (Int)TheGlobalData->m_mods.size(), TheGlobalData->m_modName.str(), s_modSet.str()));
+		TheFileSystem->reset();
+		// the mod's skirmish and multiplayer scripts are the ones the match runs, so they are the ones the join compares
+		TheWritableGlobalData->computeExeCRC();
+		OptionsCatalog_holdHudLayoutForMods();
+	}
 }
 
 

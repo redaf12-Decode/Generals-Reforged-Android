@@ -54,8 +54,6 @@ public:
 	
 	Real m_punchThroughScalar;	///< If non-zero, length modifier when we used to have a target object and now don't
 
-	Coord3D m_startBoneOffset;	///< where the beam starts in the parent bone's axes, zero being the bone itself
-
 	LaserUpdateModuleData();
 	static void buildFieldParse(MultiIniFieldParse& p);
 
@@ -81,7 +79,7 @@ public:
 	//Actually puts the laser in the world.
 	void initLaser( const Object *parent, const Object *target, const Coord3D *startPos, const Coord3D *endPos, AsciiString parentBoneName, Int sizeDeltaFrames = 0 );
 	void setDecayFrames( UnsignedInt decayFrames );
-	void moveEnds( const Coord3D *startPos, const Coord3D *endPos ) { m_startPos = *startPos; m_endPos = *endPos; m_dirty = TRUE; }
+	void moveEnds( const Coord3D *startPos, const Coord3D *endPos );
 
 	const Coord3D* getStartPos() { return &m_startPos; }
 	const Coord3D* getEndPos() { return &m_endPos; }

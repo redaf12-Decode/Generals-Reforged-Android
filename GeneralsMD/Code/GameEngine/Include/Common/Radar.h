@@ -86,9 +86,9 @@ enum RadarEventType
 };
 
 //-------------------------------------------------------------------------------------------------
-/** How an alarm is drawn beyond its type: how big, by what it is about, and the ally signal's own
-	* mark, since a signal borrows the construction, battle plan and information types.  Saved with
-	* the event; RADAR_MARK_BY_TYPE asks createEvent to pick one from the type. */
+/** How an alarm is drawn beyond its type: how big, by what it is about.  An ally's signal is an event
+	* only for the spacebar, and InGameUI's signal marks draw it.  Saved with the event;
+	* RADAR_MARK_BY_TYPE asks createEvent to pick one from the type. */
 //-------------------------------------------------------------------------------------------------
 enum RadarEventMark
 {
@@ -253,6 +253,15 @@ public:
 
 	Bool getLastEventLoc( Coord3D *eventPos );							///< get last event loc (if any)
 	Bool cycleEventLoc( Coord3D *eventPos );								///< the spacebar: the last event, and an older one on each press soon after
+	/// the last event's type and the logic frame it was made on, for the twin thumbs' ALERT key; FALSE with none
+	Bool getLastEvent( RadarEventType *type, UnsignedInt *frame ) const
+	{
+		if( m_lastRadarEvent < 0 )
+			return FALSE;
+		*type = m_event[ m_lastRadarEvent ].type;
+		*frame = m_event[ m_lastRadarEvent ].createFrame;
+		return TRUE;
+	}
 	void tryUnderAttackEvent( const Object *obj );					///< try to make an "under attack" event if it's the proper time
 	void tryInfiltrationEvent( const Object *obj );					///< try to make an "infiltration" event if it's the proper time
  	Bool tryEvent( RadarEventType event, const Coord3D *pos,
@@ -297,6 +306,10 @@ public:
 	virtual void newMap( TerrainLogic *terrain );	///< reset radar for new map
 
 	virtual void draw( Int pixelX, Int pixelY, Int width, Int height ) = 0;	///< draw the radar
+
+	/** The minimap of a player with no radar: the whole map under the fog, ground he sees now included,
+		* black where he has never been, and nothing marked on it. */
+	virtual void drawFogged( Int pixelX, Int pixelY, Int width, Int height ) {}
 
 	/** The terrain picture alone, the whole map stretched over x0,y0 to x1,y1 and turned half round when
 		* `turned`: the Direct Strike HUD's lane map, which draws its own marks on it.  FALSE without one. */

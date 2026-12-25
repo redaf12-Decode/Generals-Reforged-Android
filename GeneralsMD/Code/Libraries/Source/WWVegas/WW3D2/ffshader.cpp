@@ -18,6 +18,7 @@
 // Modified 2026 by İlyas Akın for the macOS/Linux port; see NOTICE.md and the git history.
 
 #include "ffshader.h"
+#include "captureshader.h"
 #include "ffvertex.h"
 #include "sdl3target.h"
 
@@ -260,6 +261,7 @@ bool CombinerShader_Generate(const CombinerDescription & description, CombinerSh
 		// SDL has no heights at t4; its ground keeps the vertex light.
 		supported.PixelPipeline.TerrainRelight = false;
 		supported.PixelPipeline.TerrainRelief = false;
+		supported.PixelPipeline.TerrainSnow = false;
 		return generate_combiners(supported, target, hlsl, true)
 			&& SDL3_Shader_Retarget(hlsl, false);
 	}
@@ -277,12 +279,17 @@ static bool generate_combiners(const CombinerDescription & description,
 	const unsigned effect = (volumetric && description.DrawEffect < DRAW_EFFECT_COUNT)
 		? description.DrawEffect : DRAW_EFFECT_NONE;
 	// The fire look reads no constant, but the vertex half that feeds it is the D3D11 one's.
-	const unsigned fire = volumetric ? description.FireLook : FIRE_LOOK_NONE;
+	const bool flipbook = volumetric && (description.FireLook == FIRE_LOOK_FLIPBOOK
+		|| description.FireLook == FIRE_LOOK_FLIPBOOK_COLOUR);
+	const bool fire_covers = volumetric && Fire_Look_Covers(description.FireLook);
+	const unsigned fire = (volumetric && !flipbook) ? description.FireLook : FIRE_LOOK_NONE;
 	// The ground's sun per pixel, which needs WorldFromClip and the heights whether or not a shadow lands.
 	const bool relight = volumetric && description.PixelPipeline.TerrainRelight;
-	// The Ground Relief option over a draw whose stage 0 is the atlas (the 3-way tiles).
-	const bool relief = relight && description.PixelPipeline.TerrainRelief && description.StageCount > 0
-		&& description.Stages[0].TextureBound;
+	// The Ground Relief and Snow Cover options over a draw whose stage 0 is the atlas (the 3-way tiles),
+	// and the snow's tracks over one whose stage 0 is a road.
+	const bool atlas_ground = relight && description.StageCount > 0 && description.Stages[0].TextureBound;
+	const bool relief = atlas_ground && description.PixelPipeline.TerrainRelief;
+	const bool snow = atlas_ground && description.PixelPipeline.TerrainSnow;
 	volumetric =volumetric && description.ShadowReceiving;
 	if (description.StageCount == 0 || description.StageCount > MAXIMUM_COMBINER_STAGES) {
 		return false;
@@ -293,6 +300,7 @@ static bool generate_combiners(const CombinerDescription & description,
 	if (description.TeamGlow) {
 		body += "    float4 team_texel = float4(0.0, 0.0, 0.0, 0.0);\n";
 	}
+	if (description.LeafLighting) body += "    float4 leaf_texel = 0.0;\n";
 	for (unsigned stage = 0; stage < description.StageCount; ++stage) {
 		const CombinerStage & source = description.Stages[stage];
 
@@ -322,15 +330,23 @@ static bool generate_combiners(const CombinerDescription & description,
 			snprintf(line, sizeof(line), "    texel = float4(1.0, 1.0, 1.0, 1.0);\n");
 		}
 		body += line;
+		if (stage == 0 && flipbook && source.TextureBound) {
+			body += FIRE_LOOK_FLIPBOOK_SAMPLE;
+		}
 		// The Ground Relief option's ledges over the atlas's texel, as the two layer ground draws them.
 		if (stage == 0 && relief && source.TextureBound) {
 			body += "    texel = terrain_ledge(texel);\n";
+		}
+		if (stage == 0 && snow) {
+			body += description.PixelPipeline.TerrainSnowRoad ? "    texel = terrain_snow_road(texel);\n"
+				: "    texel = terrain_snow(texel);\n";
 		}
 		// The paint, kept for the team glow's brightness: a later stage's texel is a detail or an
 		// environment map, not the house colour's pattern.
 		if (stage == 0 && description.TeamGlow) {
 			body += "    team_texel = texel;\n";
 		}
+		if (stage == 0 && description.LeafLighting) body += "    leaf_texel = texel;\n";
 
 		std::string colour_argument0, colour_argument1, colour_argument2;
 		std::string alpha_argument0, alpha_argument1, alpha_argument2;
@@ -445,15 +461,15 @@ static bool generate_combiners(const CombinerDescription & description,
 			if (effect == DRAW_EFFECT_DISSOLVE || effect == DRAW_EFFECT_DISSOLVE_CLIP) {
 				hlsl += DISSOLVE_SAMPLING;
 			}
+			if (effect == DRAW_EFFECT_CAPTURE) {
+				hlsl += CAPTURE_SAMPLING;
+			}
 		}
 		if (fire != FIRE_LOOK_NONE) {
 			hlsl += FIRE_LOOK_SAMPLING;
 		}
-		if (relief) {
-			hlsl += TERRAIN_RELIEF_SAMPLING;
-		}
-		else if (relight) {
-			hlsl += TERRAIN_RELIGHT_SAMPLING;
+		if (relight) {
+			hlsl += Terrain_Ground_Sampling(relight, relief, snow);
 		}
 	}
 	else {
@@ -510,14 +526,20 @@ static bool generate_combiners(const CombinerDescription & description,
 	if (fire != FIRE_LOOK_NONE) {
 		hlsl += FIRE_LOOK_BEND;
 	}
+	if (flipbook) {
+		hlsl += FIRE_LOOK_FLIPBOOK_STEP;
+	}
 	hlsl += body;
 	// Before the shade and the fog, as the art's own colour would be.
 	if (fire != FIRE_LOOK_NONE) {
 		hlsl += (fire == FIRE_LOOK_COLOUR)
 			? "    float fire_shape = " FIRE_LOOK_BURN_SHAPE_COLOUR ";\n" FIRE_LOOK_BURN
-				"    current *= fire_keep;\n"
+				"    current *= fire_keep;\n" FIRE_LOOK_RIM
 			: "    float fire_shape = " FIRE_LOOK_BURN_SHAPE_ALPHA ";\n" FIRE_LOOK_BURN
 				"    current.a *= fire_keep;\n";
+	}
+	if (fire_covers) {
+		hlsl += FIRE_LOOK_COVER;
 	}
 	// The house colour's hue at full brightness, taken from the lit colour before the shade touches
 	// it, so the light's level drops out.  Only the texture's bright texels get it, and only as much
@@ -530,9 +552,29 @@ static bool generate_combiners(const CombinerDescription & description,
 			" dot(team_texel.rgb, float3(0.299, 0.587, 0.114)));\n"
 			"    float3 team_glow = team_hue * (team_bright * team_saturation * " TEAM_GLOW_GAIN ");\n";
 	}
+	if (target == COMBINER_SHADER_TARGET_D3D11 && description.UnitContrast) {
+		hlsl += "    float unit_grey = dot(current.rgb, float3(0.299, 0.587, 0.114));\n"
+			"    float unit_light = dot(input.Diffuse.rgb, float3(0.299, 0.587, 0.114));\n"
+			"    float unit_paint = unit_grey / max(unit_light, 1.0 / 64.0);\n"
+			"    float unit_gain = clamp(pow(max(unit_paint, 1.0 / 64.0) / " UNIT_CONTRAST_PIVOT ", "
+			UNIT_CONTRAST_POWER "), " UNIT_CONTRAST_LEAST ", " UNIT_CONTRAST_MOST ");\n"
+			"    current.rgb = max(lerp(unit_grey.xxx, current.rgb, " UNIT_CONTRAST_SATURATION "), 0.0) * unit_gain;\n"
+			// The three channels together: cut one by one, as the shade does, an orange team in the sun
+			// came out as gold, and with no shadow map the paint went over the bloom's threshold.
+			"    current.rgb *= min(1.0, 1.0 / max(max(current.r, current.g), max(current.b, 1.0 / 64.0)));\n";
+	}
 	if (description.SpecularAdd && !description.SmokeGlow) {
 		// Before the fog and the alpha test, as D3D9 orders them; the alpha is the stages'.
 		hlsl += "    current.rgb = saturate(current.rgb + input.Specular.rgb);\n";
+	}
+
+	// Reuse the original texel and existing shadow filter. Thin edges transmit
+	// more light, while snow and bare twigs stay neutral. Never change opacity.
+	if (description.LeafLighting) {
+		hlsl += "    float leaf_chroma = max(max(leaf_texel.r,leaf_texel.g),leaf_texel.b)"
+			" - min(min(leaf_texel.r,leaf_texel.g),leaf_texel.b);\n"
+			"    float transmitted = input.Specular.a*(1.32-.45*leaf_texel.a)*(.15+.85*saturate((leaf_chroma-.03)*6));\n"
+			"    current.rgb *= 1.0 + transmitted*float3(1.08,.90,.35);\n";
 	}
 
 	// Before the fog: a shadow is a thing in the world and the fog is between the world and the eye.
@@ -571,7 +613,8 @@ static bool generate_combiners(const CombinerDescription & description,
 		"    current = effect_revealed(current, input.Position);\n",
 		"    current = effect_cloak_shadow(current, input.Position);\n",
 		"    current = effect_dissolve(current, input.Position, 1.0);\n",
-		"    current = effect_dissolve(current, input.Position, 0.0);\n"
+		"    current = effect_dissolve(current, input.Position, 0.0);\n",
+		"    current = effect_capture(current, input.Position);\n"
 	};
 	hlsl += effect_calls[effect];
 
@@ -624,13 +667,14 @@ bool CombinerShader_Append_Pixel_Pipeline(const PixelPipelineDescription & pipel
 std::string CombinerShader_Pipeline_Key(const PixelPipelineDescription & pipeline)
 {
 	char field[32];
-	snprintf(field, sizeof(field), ":A%u,%lu,F%u%s%s%s",
+	snprintf(field, sizeof(field), ":A%u,%lu,F%u%s%s%s%s",
 		pipeline.AlphaTestEnabled ? 1u : 0u,
 		pipeline.AlphaTestEnabled ? pipeline.AlphaFunction : 0ul,
 		pipeline.FogEnabled ? 1u : 0u,
 		alpha_to_coverage(pipeline) ? ",C" : "",
 		pipeline.TerrainRelight ? ",T" : "",
-		pipeline.TerrainRelight && pipeline.TerrainRelief ? ",N" : "");
+		pipeline.TerrainRelight && pipeline.TerrainRelief ? ",N" : "",
+		pipeline.TerrainRelight && pipeline.TerrainSnow ? (pipeline.TerrainSnowRoad ? ",SR" : ",S") : "");
 	return field;
 }
 
@@ -671,6 +715,10 @@ std::string CombinerShader_Key(const CombinerDescription & description)
 	}
 	if (description.TeamGlow) {
 		key += ":H";
+	}
+	if (description.LeafLighting) key += ":LF";
+	if (description.UnitContrast) {
+		key += ":U";
 	}
 	if (description.SoftParticle != SOFT_PARTICLE_NONE) {
 		snprintf(field, sizeof(field), ":Z%u", description.SoftParticle);

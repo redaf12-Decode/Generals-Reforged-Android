@@ -19,24 +19,41 @@
 
 // OptionsMenuHotkeys.cpp
 //
-// The options menu's Hotkeys page: what the launcher's Hotkeys page does, inside the game.  Every
-// command on the left with its chord, and on the right the command bar of one building or unit,
-// picked by general and object, with each button's letter.  A double click, Enter or Change waits for
-// the key; Esc lets go.  The page edits the keyboard scheme of the layout the HudLayout combo shows
-// and the Grid Keys box (hotkeySchemeFor), Classic in Hotkeys.ini, Red Alert in HotkeysRedAlert.ini, Key Grid in HotkeysGrid.ini
-// (HotkeyScheme_fileName); picking the other layout puts this scheme's edits aside and shows the other's.  Nothing is written until Accept, which writes
-// each scheme's file that changed, in the user data folder in the launcher's own format
-// (Hotkeys_format in HotKey.cpp), and reads every key again, so a key changed from Esc > Options in a
-// match counts from the next press.  The bars are found the way
-// the launcher finds them (hotkeys.js, loadHotbars): from each playable general's starting building
-// and unit through every build button, in the engine's own templates instead of the INI text.
+// The options menu's Hotkeys page.  The player's keyboard along the top, drawn as his Windows layout
+// prints it (KeyboardMap.h) with what each key does on it; under it every command with its chord, and
+// the command bar of one building or unit, picked by general and object, with each button's key.  A click
+// on a row's key waits for the new one, and Esc lets go; a row or a key dragged onto a key takes it, with
+// the Ctrl, Alt and Shift ticked over the keyboard or held.  The strip at the foot tells of what is picked.
+//
+// The commands' rows are OptionsMenu.cpp's (OptionsHotkeys.h), which lays them down their page and finds
+// them in a search; here are the keys they show, their input, and everything else on the page.
+//
+// The page edits the keyboard scheme of the layout the HudLayout combo shows and the Grid Keys box
+// (hotkeySchemeFor), Classic in Hotkeys.ini, Key Grid in HotkeysGrid.ini (HotkeyScheme_fileName);
+// picking the other layout puts this scheme's edits aside and shows the other's.  A Classic bar button
+// has a letter of its own, bare; a Key Grid one is pressed by its place's command, so its key is that
+// command's (selectedCommand).  Nothing is written until Accept, which writes each scheme's file that
+// changed, in the user data folder in the launcher's old format (Hotkeys_format in HotKey.cpp), and
+// reads every key again, so a key changed from Esc > Options in a match counts from the next press.
+// Export writes the shown keys to HotkeyProfiles beside those files, and Import puts one of that
+// folder's files on the page.
+//
+// The bars are found from each playable general's starting building and unit through every build button,
+// in the engine's own templates.
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "zhio.h"
+#include "Lib/Clock.h"
 
 #include <map>
+#include <time.h>
 #include <utility>
 #include <vector>
+#if defined(_WIN32)
+#include <shellapi.h>		// ShellExecuteA, the Folder key
+#else
+#include "GameNetwork/Online/OnlineQueues.h"	// TheOnlineOpenURLHook, the platform's opener
+#endif
 
 #include "Common/FileSystem.h"
 #include "Common/file.h"
@@ -47,20 +64,24 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/ControlBarKeyGrid.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameClient/Gadget.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetComboBox.h"
-#include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetPushButton.h"
-#include "GameClient/GadgetStaticText.h"
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/HotKey.h"
 #include "GameClient/HotkeyScheme.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/Keyboard.h"
+#include "GameClient/KeyboardMap.h"
 #include "GameClient/MetaEvent.h"
+#include "GameClient/Mouse.h"
+#include "GameClient/OptionsHotkeys.h"
 #include "GameClient/UIStyle.h"
 
 namespace
@@ -89,20 +110,21 @@ typedef std::basic_string< WideChar > KeyText;	///< a key as the page shows it, 
 // the two files' statics are built in.  A clash keeps its own red, the one error on the page.
 const Color &TEXT_COLOR = UIStyle::INK;
 const Color &HEADING_COLOR = UIStyle::ACTIVE;
-const Color &CHANGED_COLOR = UIStyle::GOLD;
+const Color &CHANGED_COLOR = UIStyle::EDGE_LIT;
 const Color CLASH_COLOR = GameMakeColor( 255, 104, 72, 255 );
 const Color &QUIET_COLOR = UIStyle::MUTED;
-const WideChar WAITING[] = u"...";	///< the key cell while a key is awaited; the note under the lists says what to press
+const Color STRIP_EDGE = GameMakeColor( 90, 120, 40, 255 );		///< the open tab's
+const Int CELL_TEXT = 16;		///< a key's words in its cell, at 1080
 
 GameWindow *s_parent = NULL;
-GameWindow *s_commandList = NULL;
+GameWindow *s_page = NULL;					///< the keyboard, the bar's list and the strip; NULL while the screen is down
+GameWindow *s_commandsPage = NULL;	///< the commands' rows, on screen in a search as well
 GameWindow *s_factionCombo = NULL;
 GameWindow *s_objectCombo = NULL;
-GameWindow *s_buttonList = NULL;
-GameWindow *s_note = NULL;
-GameWindow *s_change = NULL;
+GameWindow *s_barList = NULL;
 GameWindow *s_clear = NULL;
 GameWindow *s_default = NULL;
+GameWindow *s_reset = NULL;
 GameWindow *s_schemeCombo = NULL;	///< the catalog's HudLayout combo, on another page; the page follows its layout's scheme
 
 // the shown scheme's keys
@@ -125,25 +147,111 @@ struct SchemeKeys
 SchemeKeys s_stash[ HOTKEY_SCHEME_COUNT ];
 Int s_scheme = HOTKEY_SCHEME_CLASSIC;			///< the scheme shown, HOTKEY_SCHEME_*
 Int s_openScheme = HOTKEY_SCHEME_CLASSIC;	///< the scheme in force when the page opened
-GameWindow *s_gridCheck = NULL;					///< the catalog's Grid Keys box on the Interface page, which picks Key Grid's keys with its layout
+GameWindow *s_gridCheck = NULL;					///< the catalog's Grid Keys box over the board, which picks Key Grid's keys with its layout
 Bool s_openGridKeys = FALSE;							///< the box as the page opened: a change gives the bar its letters again on Accept
+Bool s_slotGrid = FALSE;									///< the bar's keys as filled in are its window slots' (shownSlotGrid)
+
+/// the layout the combo shows, its entry turned back into the layout (optionValueForEntry)
+Int shownLayout( void )
+{
+	Int entry = -1;
+	const OptionDef *layouts = findOptionDef( "HudLayout" );
+	if( s_schemeCombo == NULL || layouts == NULL )
+		return TheGlobalData->m_hudLayout;
+	GadgetComboBoxGetSelectedPos( s_schemeCombo, &entry );
+	return entry >= 0 ? optionValueForEntry( *layouts, entry ) : TheGlobalData->m_hudLayout;
+}
 
 /// the scheme of the layout the combo shows and the Grid Keys box (hotkeySchemeFor)
 Int shownScheme( void )
 {
-	Int layout = TheGlobalData->m_hudLayout;
-	if( s_schemeCombo )
-		GadgetComboBoxGetSelectedPos( s_schemeCombo, &layout );
-	const Bool grid = s_gridCheck ? GadgetCheckBoxIsChecked( s_gridCheck ) : TheGlobalData->m_gridKeys;
-	return hotkeySchemeFor( layout, grid );
+	return hotkeySchemeFor( shownLayout(), GadgetCheckBoxIsChecked( s_gridCheck ) );
 }
+
+/// HotKeyManager::slotGridOn for the layout, the box and the file shown, none of them in force before Accept
+Bool shownSlotGrid( void )
+{
+	return shownLayout() != HUD_LAYOUT_GRID && ( GadgetCheckBoxIsChecked( s_gridCheck ) || s_file.commandBarGrid );
+}
+
+/// A key as its row shows it, at the row's right end.
+struct KeyCell
+{
+	UnicodeString words;
+	Color ink, edge;
+	Bool waiting;
+};
+std::vector< KeyCell > s_commandCells;		///< by index into s_rows
+
+/// A button of the shown bar in the bar's list.
+struct BarLine
+{
+	Int slot;
+	UnicodeString name;
+	KeyCell cell;
+};
+std::vector< BarLine > s_barLines;
+/// the bar's list at 1080, HOTKEY_BUTTONS of Tools/optionsmenu_layout.py: cameo, name, key and scroll track
+enum
+{
+	BAR_LIST_WIDTH = 496, BAR_LIST_HEIGHT = 265, BAR_ROWS = 8, BAR_ROW_PITCH = 33, BAR_ROW_HEIGHT = 30,
+	BAR_CAMEO_RIGHT = 38, BAR_NAME_LEFT = 42, BAR_NAME_RIGHT = 396, BAR_KEY_LEFT = 400, BAR_KEY_RIGHT = 484, BAR_TRACK_LEFT = 492
+};
+Int s_barTop = 0;									///< the first one in sight
+Bool s_barTracking = FALSE;				///< its scroll track is held
 
 Int s_active = 0;					///< the list touched last: 0 the commands, 1 the bar
 Int s_commandRow = -1;		///< index into s_rows
 const CommandButton *s_button = NULL;
+UnicodeString s_fileNote;	///< what an export or an import did, in the strip until the next press
 CaptureKind s_capture = CAPTURE_NONE;
-std::string s_holdCandidate;	///< a hold's capture: the modifier pressed alone so far, "-" once anything else was
+const Int HOLD_SPOILT = -1;
+Int s_holdCandidate = NONE;	///< a hold's capture: the modifier pressed alone so far, HOLD_SPOILT once anything else was
 Bool s_filling = FALSE;
+
+// the drawn keyboard
+GameWindow *s_keyboard = NULL;
+GameWindow *s_layoutLine = NULL;	///< the layout's and the scheme's names over it
+GameWindow *s_ghost = NULL;				///< over the whole page, drawing what is dragged; hidden otherwise
+enum { MODIFIER_COUNT = 3 };
+const struct { MappableKeyModState bit; Int states; UnsignedByte left, right; const char *box; } MODIFIERS[ MODIFIER_COUNT ] =
+{
+	{ CTRL, KEY_STATE_CONTROL, KEY_LCTRL, KEY_RCTRL, "OptionsMenu.wnd:CheckHotkeyCtrl" },
+	{ ALT, KEY_STATE_ALT, KEY_LALT, KEY_RALT, "OptionsMenu.wnd:CheckHotkeyAlt" },
+	{ SHIFT, KEY_STATE_SHIFT, KEY_LSHIFT, KEY_RSHIFT, "OptionsMenu.wnd:CheckHotkeyShift" },
+};
+GameWindow *s_modifierBoxes[ MODIFIER_COUNT ];
+GameWindow *s_showCommands = NULL;	///< the box over the board: unticked, only the bar's buttons are on it
+Bool s_commandsShown = TRUE;				///< the box as the player left it, for the next time the menu opens
+const KeyboardMapKey *s_keys = NULL;
+Int s_keyCount = 0;
+UnsignedInt s_layoutId = 0;
+UnicodeString s_layoutName;
+std::map< UnsignedByte, UnicodeString > s_caps;		///< by scan code
+
+typedef std::pair< Int, Int > KeyChord;		///< a scan code and MappableKeyModState bits; a hold on a modifier alone is that key and NONE
+
+/// What a chord does.  A command that presses a button of the shown bar by its place is there as the button.
+struct KeyUse
+{
+	std::vector< Int > slots;			///< of the shown bar
+	std::vector< Int > commands;	///< indexes into s_rows
+	Bool changed, clashing;
+	KeyUse() : changed( FALSE ), clashing( FALSE ) {}
+};
+std::map< KeyChord, KeyUse > s_uses;
+Int s_places[ BAR_SLOTS ];		///< Key Grid's place of each slot of the shown bar, -1 for none
+
+enum DragPhase { DRAG_NONE, DRAG_PRESSED, DRAG_MOVING };
+DragPhase s_drag = DRAG_NONE;
+ICoord2D s_dragFrom;
+
+// import and export
+GameWindow *s_import = NULL;
+GameWindow *s_export = NULL;
+GameWindow *s_folder = NULL;
+std::vector< std::string > s_profiles;		///< the file names the Import list shows
+UnsignedInt s_profilesReadMs = 0;
 
 UnicodeString wide( const std::string& text )
 {
@@ -182,8 +290,8 @@ void swapShown( Int scheme )
 	s_launcherButtons.swap( stash.launcherButtons );
 }
 
-/// A scheme's rows and file into the shown keys: Classic's with Hotkeys.ini's launcher part, Red
-/// Alert's rows with its defaults in place of the game's own.
+/// A scheme's rows and file into the shown keys: Classic's with Hotkeys.ini's launcher part, Key
+/// Grid's rows with its defaults in place of the game's own.
 void loadShown( Int scheme, const std::string& commandMapText )
 {
 	s_rows = Hotkeys_commandRows( commandMapText );
@@ -197,17 +305,21 @@ void loadShown( Int scheme, const std::string& commandMapText )
 	Hotkeys_launcherKeys( s_file.launcherPart, &s_launcherCommands, &s_launcherButtons );
 }
 
-/// What a command answers to in a match with the keys on the page: the player's, else the launcher's
-/// part of the file, else the game's own.  The launcher's own defaults reach the game only from its part.
-HotkeyBinding bindingOf( const HotkeyCommandRow& row )
+/// The key a command has without the player's own: the launcher's part of the file, else the game's.
+/// The launcher's own defaults reach the game only from its part.
+HotkeyBinding gameBindingOf( const HotkeyCommandRow& row )
 {
-	std::map< std::string, HotkeyBinding >::const_iterator mine = s_file.commands.find( row.id );
-	if( mine != s_file.commands.end() )
-		return mine->second;
 	std::map< std::string, HotkeyBinding >::const_iterator launcher = s_launcherCommands.find( row.id );
 	if( launcher != s_launcherCommands.end() )
 		return launcher->second;
 	return row.launcherDefault ? HotkeyBinding() : row.binding;
+}
+
+/// What a command answers to in a match with the keys on the page.
+HotkeyBinding bindingOf( const HotkeyCommandRow& row )
+{
+	std::map< std::string, HotkeyBinding >::const_iterator mine = s_file.commands.find( row.id );
+	return mine != s_file.commands.end() ? mine->second : gameBindingOf( row );
 }
 
 /// One letter as text, upper case; empty for 0.
@@ -219,10 +331,88 @@ UnicodeString letterText( WideChar letter )
 	return letter != 0 ? UnicodeString( one ) : UnicodeString();
 }
 
+/// The KEY_ name of a scan code, empty for a key no command takes.
+std::string keyName( UnsignedByte key )
+{
+	for( const LookupListRec *rec = KeyNames; rec->name != NULL; ++rec )
+		if( rec->value == (Int)key && Hotkeys_isKeyName( rec->name ) )
+			return rec->name;
+	return std::string();
+}
+
+/// A KeyNames or ModifierNames value by its name, 0 for a name the list lacks.
+Int valueNamed( const LookupListRec *names, const std::string& name )
+{
+	for( const LookupListRec *rec = names; rec->name != NULL; ++rec )
+		if( name == rec->name )
+			return rec->value;
+	return 0;
+}
+
+std::string modifierName( Int modifiers )
+{
+	for( const LookupListRec *rec = ModifierNames; rec->name != NULL; ++rec )
+		if( rec->value == modifiers )
+			return rec->name;
+	return "NONE";
+}
+
+/// The MODIFIERS bit of a Ctrl, Alt or Shift key, NONE for any other.
+Int modifierOf( UnsignedByte scanCode )
+{
+	for( Int each = 0; each < MODIFIER_COUNT; each++ )
+		if( scanCode == MODIFIERS[ each ].left || scanCode == MODIFIERS[ each ].right )
+			return MODIFIERS[ each ].bit;
+	return NONE;
+}
+
+/// The keyboard's KEY_STATE_ bits, either side's keys, as MappableKeyModState ones.
+Int modifiersIn( Int keyState )
+{
+	Int modifiers = NONE;
+	for( Int each = 0; each < MODIFIER_COUNT; each++ )
+		if( BitTest( keyState, MODIFIERS[ each ].states ) )
+			modifiers |= MODIFIERS[ each ].bit;
+	return modifiers;
+}
+
+/// A key as the player's layout prints it: its character, or the word on it ("Tab", "Num 7").
+UnicodeString capText( UnsignedByte scanCode )
+{
+	const WideChar cap = KeyboardMap_cap( scanCode );
+	if( cap != 0 )
+		return letterText( cap );
+	if( modifierOf( scanCode ) != NONE )
+		return wide( Hotkeys_chordText( HotkeyBinding( "", modifierName( modifierOf( scanCode ) ) ) ) );
+	if( scanCode == KEY_CAPS )
+		return UnicodeString( u"Caps" );
+	if( scanCode == KEY_NUM )
+		return UnicodeString( u"Num" );
+	return wide( Hotkeys_chordText( HotkeyBinding( keyName( scanCode ), "NONE" ) ) );
+}
+
+/// capText as short as it fits a drawn key: the number block's place says its keys' "Num ".
+UnicodeString drawnCap( UnsignedByte scanCode )
+{
+	if( scanCode == KEY_PGUP )
+		return UnicodeString( u"PgUp" );
+	if( scanCode == KEY_PGDN )
+		return UnicodeString( u"PgDn" );
+	const KeyText word = capText( scanCode ).str();
+	const KeyText numberBlock = u"Num ";
+	return UnicodeString( word.compare( 0, numberBlock.size(), numberBlock ) == 0 ? word.c_str() + numberBlock.size() : word.c_str() );
+}
+
 UnicodeString chordOf( const HotkeyBinding& binding )
 {
-	const std::string text = Hotkeys_chordText( binding );
-	return text.empty() ? TheGameText->fetch( "GUI:HotkeysNone" ) : wide( text );
+	UnicodeString text = wide( Hotkeys_chordText( HotkeyBinding( "", binding.modifiers ) ) );
+	if( !binding.key.empty() )
+	{
+		if( !text.isEmpty() )
+			text.concat( u" + " );
+		text.concat( capText( (UnsignedByte)valueNamed( KeyNames, binding.key ) ) );
+	}
+	return text.isEmpty() ? TheGameText->fetch( "GUI:HotkeysNone" ) : text;
 }
 
 UnicodeString commandName( const HotkeyCommandRow& row )
@@ -255,12 +445,20 @@ UnicodeString commandName( const HotkeyCommandRow& row )
 	return wide( row.id );
 }
 
-const char *categoryOf( const HotkeyCommandRow& row )
+/// The commands' sections in the page's order, HOTKEY_SECTIONS of Tools/optionsmenu_layout.py, which has their
+/// heads.  The last takes a command of any other category.
+const char *const SECTIONS[] = { "SELECTION", "TEAM", "INFORMATION", "CONTROL", "INTERFACE", "SHORTCUTS", "GRID", "OBSERVER", "MISC" };
+
+const char *sectionOf( const HotkeyCommandRow& row )
 {
 	// the beacon keys sit with the smoke signals, both being what a player shows allies
-	if( row.id.size() > 7 && row.id.compare( row.id.size() - 7, 7, "_BEACON" ) == 0 )
-		return "INFORMATION";
-	return row.category.c_str();
+	const std::string beacon = "_BEACON";
+	const Bool isBeacon = row.id.size() > beacon.size() && row.id.compare( row.id.size() - beacon.size(), beacon.size(), beacon ) == 0;
+	const std::string category = isBeacon ? "INFORMATION" : row.category;
+	for( Int each = 0; each < ARRAY_SIZE( SECTIONS ); each++ )
+		if( category == SECTIONS[ each ] )
+			return SECTIONS[ each ];
+	return SECTIONS[ ARRAY_SIZE( SECTIONS ) - 1 ];
 }
 
 /// The bar's letters on the page: the launcher's moves, then the player's own over them, by lower case
@@ -280,7 +478,7 @@ std::map< std::string, WideChar > buttonKeys( const CommandButton *without = NUL
 			if( pass == 1 && !skip.isEmpty() && strncmp( name.str(), skip.str(), skip.getLength() ) == 0
 					&& ( name.getLength() == skip.getLength() || name.getCharAt( skip.getLength() ) == '@' ) )
 				continue;
-			keys[ name.str() ] = it->second.empty() ? 0 : (WideChar)it->second[ 0 ];
+			keys[ name.str() ] = Hotkeys_letterOf( it->second );
 		}
 	}
 	return keys;
@@ -295,13 +493,31 @@ WideChar slotKey( const BarObject *object, Int slot, const std::map< std::string
 		types[ each ] = object->slots[ each ] ? object->slots[ each ]->getCommandType() : GUI_COMMAND_NONE;
 	HotKeyManager::commandBarUpgradeRanks( types, BAR_SLOTS, ranks );
 	return HotKeyManager::buttonKeyIn( button->getName(),
-		TheGameText->fetchEnglishHotKey( button->getTextLabel() ), button->getCommandType(), keys, slot, ranks[ slot ], s_scheme );
+		TheGameText->fetchEnglishHotKey( button->getTextLabel() ), button->getCommandType(), keys, slot, ranks[ slot ], s_scheme, s_slotGrid );
 }
 
-/// A button's letter in a bar's slot as text; empty for none.
+/// The command that presses a slot of the shown bar by its place, an index into s_rows; -1 for a slot
+/// with a letter of its own, which is every one but Key Grid's.
+Int placeCommand( Int slot )
+{
+	if( slot < 0 || s_places[ slot ] < 0 )
+		return -1;
+	char id[ 32 ];
+	snprintf( id, sizeof( id ), "COMMAND_SLOT%02d", s_places[ slot ] + 1 );
+	for( size_t each = 0; each < s_rows.size(); each++ )
+		if( s_rows[ each ].id == id )
+			return (Int)each;
+	return -1;
+}
+
+/// A button's key in the shown bar's slot as text; empty for none.
 UnicodeString buttonKeyText( const BarObject *object, Int slot, const std::map< std::string, WideChar >& keys )
 {
-	return letterText( slotKey( object, slot, keys ) );
+	const Int command = placeCommand( slot );
+	if( command < 0 )
+		return letterText( slotKey( object, slot, keys ) );
+	const HotkeyBinding binding = bindingOf( s_rows[ command ] );
+	return binding == HotkeyBinding() ? UnicodeString() : chordOf( binding );
 }
 
 /// The key a bar's slot has without the player's own blocks for its button.
@@ -310,9 +526,12 @@ WideChar gameKeyIn( const BarObject *object, Int slot )
 	return slotKey( object, slot, buttonKeys( object->slots[ slot ] ) );
 }
 
-/// Whether the player's blocks change a bar slot's key, his slot block or his bare one.
+/// Whether the player's blocks change a bar slot's key: its place's command, his slot block or his bare one.
 Bool buttonChanged( const BarObject *object, Int slot, const std::map< std::string, WideChar >& keys )
 {
+	const Int command = placeCommand( slot );
+	if( command >= 0 )
+		return s_file.commands.count( s_rows[ command ].id ) != 0;
 	return slotKey( object, slot, keys ) != gameKeyIn( object, slot );
 }
 
@@ -424,6 +643,53 @@ Int selectedSlot( void )
 	return -1;
 }
 
+/// The command whose key the selection changes, an index into s_rows: the picked command, or the place
+/// a Key Grid button stands on.  -1 with nothing picked and for a button with a letter of its own.
+Int selectedCommand( void )
+{
+	return s_active == 0 ? s_commandRow : placeCommand( selectedSlot() );
+}
+
+/// The chords a binding answers to; a hold on modifiers alone stands on each of their keys.
+std::vector< KeyChord > chordsOf( const HotkeyBinding& binding )
+{
+	std::vector< KeyChord > chords;
+	const Int modifiers = valueNamed( ModifierNames, binding.modifiers );
+	if( !binding.key.empty() )
+		chords.push_back( KeyChord( valueNamed( KeyNames, binding.key ), modifiers ) );
+	else
+		for( Int each = 0; each < MODIFIER_COUNT; each++ )
+			if( BitTest( modifiers, MODIFIERS[ each ].bit ) )
+			{
+				chords.push_back( KeyChord( MODIFIERS[ each ].left, NONE ) );
+				chords.push_back( KeyChord( MODIFIERS[ each ].right, NONE ) );
+			}
+	return chords;
+}
+
+/// The keys the player's layout types a bar button's letter with, bare.
+std::vector< KeyChord > chordsTyping( WideChar letter )
+{
+	std::vector< KeyChord > chords;
+	const AsciiString wanted = HotKeyManager::nameOf( letter );
+	for( Int each = 0; letter != 0 && each < s_keyCount; each++ )
+	{
+		const UnsignedByte scanCode = s_keys[ each ].scanCode;
+		if( KeyboardMap_cap( scanCode ) != 0 && HotKeyManager::nameOf( HotKeyManager::typedLetter( scanCode ) ) == wanted )
+			chords.push_back( KeyChord( scanCode, NONE ) );
+	}
+	return chords;
+}
+
+/// Whether a slot's own letter is on no key of the Windows layout in use, a Turkish one on a US board.
+Bool offLayout( const BarObject *object, Int slot, const std::map< std::string, WideChar >& keys )
+{
+	if( placeCommand( slot ) >= 0 )
+		return FALSE;
+	const WideChar letter = slotKey( object, slot, keys );
+	return letter != 0 && chordsTyping( letter ).empty();
+}
+
 /// Letters two or more buttons of the open bar share, each with those buttons' names.
 std::map< KeyText, std::vector< UnicodeString > > barClashes( const BarObject *object )
 {
@@ -452,7 +718,7 @@ std::vector< UnicodeString > sameChord( const HotkeyCommandRow& row )
 	if( binding.key.empty() && binding.modifiers == "NONE" )
 		return others;
 	for( size_t each = 0; each < s_rows.size(); each++ )
-		if( !s_rows[ each ].barOnly && s_rows[ each ].id != row.id && Hotkeys_canClash( row.id, s_rows[ each ].id )
+		if( s_rows[ each ].id != row.id && Hotkeys_canClash( row.id, s_rows[ each ].id )
 				&& bindingOf( s_rows[ each ] ) == binding )
 			others.push_back( commandName( s_rows[ each ] ) );
 	return others;
@@ -463,6 +729,58 @@ Bool onFixedKey( const HotkeyCommandRow& row, const HotkeyBinding& binding )
 {
 	return binding.modifiers == "NONE" && binding.key.size() == 5 && binding.key.compare( 0, 4, "KEY_" ) == 0
 		&& strchr( HotkeyScheme_fixedLetters( s_scheme ), binding.key[ 4 ] ) != NULL && !( row.id == "STOP" && binding.key == "KEY_S" );
+}
+
+/// s_uses for the keys on the page: the shown bar's buttons and every command by its chord.
+void mapKeys( void )
+{
+	s_uses.clear();
+	std::map< Int, Bool > pressesSlot;
+	const BarObject *object = selectedObject();
+	const std::map< std::string, WideChar > keys = buttonKeys();
+	for( Int slot = 0; object && slot < BAR_SLOTS; slot++ )
+	{
+		if( object->slots[ slot ] == NULL || object->slots[ slot ]->getButtonImage() == NULL )
+			continue;
+		const Int command = placeCommand( slot );
+		if( command >= 0 )
+			pressesSlot[ command ] = TRUE;
+		const std::vector< KeyChord > chords = command >= 0 ? chordsOf( bindingOf( s_rows[ command ] ) )
+			: chordsTyping( slotKey( object, slot, keys ) );
+		for( size_t each = 0; each < chords.size(); each++ )
+		{
+			KeyUse& use = s_uses[ chords[ each ] ];
+			use.clashing = use.clashing || !use.slots.empty();
+			use.changed = use.changed || buttonChanged( object, slot, keys );
+			use.slots.push_back( slot );
+		}
+	}
+
+	// a hidden command says nothing of its own; one that shares a shown button's key still turns it red
+	const auto onPage = [ & ]( Int row ) { return s_commandsShown || pressesSlot.count( row ) != 0; };
+	std::map< KeyChord, std::vector< Int > > rowsOn;
+	for( Int each = 0; each < (Int)s_rows.size(); each++ )
+	{
+		const HotkeyCommandRow& row = s_rows[ each ];
+		const HotkeyBinding binding = bindingOf( row );
+		const Bool changed = onPage( each ) && s_file.commands.count( row.id ) != 0;
+		const std::vector< KeyChord > chords = chordsOf( binding );
+		for( size_t chord = 0; chord < chords.size(); chord++ )
+		{
+			KeyUse& use = s_uses[ chords[ chord ] ];
+			std::vector< Int >& rows = rowsOn[ chords[ chord ] ];
+			for( size_t other = 0; other < rows.size(); other++ )
+				use.clashing = use.clashing || ( ( onPage( each ) || onPage( rows[ other ] ) ) && Hotkeys_canClash( row.id, s_rows[ rows[ other ] ].id ) );
+			use.clashing = use.clashing || ( changed && onFixedKey( row, binding ) );
+			use.changed = use.changed || changed;
+			rows.push_back( each );
+			if( s_commandsShown && !pressesSlot.count( each ) )
+				use.commands.push_back( each );
+		}
+	}
+	// a key with only hidden commands on it is an empty one
+	for( std::map< KeyChord, KeyUse >::iterator it = s_uses.begin(); it != s_uses.end(); )
+		it = it->second.slots.empty() && it->second.commands.empty() ? s_uses.erase( it ) : std::next( it );
 }
 
 UnicodeString joined( const std::vector< UnicodeString >& names )
@@ -477,66 +795,48 @@ UnicodeString joined( const std::vector< UnicodeString >& names )
 	return out;
 }
 
+/// A key as its row shows it; an empty one reads "none".
+KeyCell keyCell( const UnicodeString& key, Bool waiting, Bool changed, Bool clashing )
+{
+	KeyCell cell;
+	cell.waiting = waiting;
+	cell.words = key.isEmpty() ? TheGameText->fetch( "GUI:HotkeysNone" ) : key;
+	cell.ink = waiting ? HEADING_COLOR : clashing ? CLASH_COLOR : changed ? CHANGED_COLOR : key.isEmpty() ? QUIET_COLOR : TEXT_COLOR;
+	cell.edge = waiting ? HEADING_COLOR : changed ? CHANGED_COLOR : UIStyle::FRAME;
+	return cell;
+}
+
 void fillCommands( void )
 {
-	s_filling = TRUE;
-	const Int top = GadgetListBoxGetTopVisibleEntry( s_commandList );
-	GadgetListBoxReset( s_commandList );
-	static const char *const ORDER[] = { "SELECTION", "TEAM", "INFORMATION", "CONTROL", "INTERFACE", "SHORTCUTS", "GRID", "OBSERVER", "MISC" };
-	Int selectedRow = -1;
-	for( size_t category = 0; category < sizeof( ORDER ) / sizeof( ORDER[ 0 ] ); category++ )
+	s_commandCells.clear();
+	for( Int each = 0; each < (Int)s_rows.size(); each++ )
 	{
-		Bool headed = FALSE;
-		for( size_t each = 0; each < s_rows.size(); each++ )
-		{
-			const HotkeyCommandRow& row = s_rows[ each ];
-			const char *own = categoryOf( row );
-			Bool known = FALSE;
-			for( size_t other = 0; other < sizeof( ORDER ) / sizeof( ORDER[ 0 ] ); other++ )
-				known = known || strcmp( own, ORDER[ other ] ) == 0;
-			if( row.barOnly || strcmp( known ? own : "MISC", ORDER[ category ] ) != 0 )
-				continue;
-			if( !headed )
-			{
-				AsciiString label;
-				label.format( "GUI:HotkeysCategory%s", ORDER[ category ] );
-				const Int heading = GadgetListBoxAddEntryText( s_commandList, TheGameText->fetch( label ), HEADING_COLOR, -1, 0 );
-				GadgetListBoxSetItemData( s_commandList, (void *)0, heading, 0 );
-				headed = TRUE;
-			}
-			const HotkeyBinding binding = bindingOf( row );
-			const Bool waiting = s_capture == CAPTURE_COMMAND && (Int)each == s_commandRow;
-			const Bool changed = s_file.commands.count( row.id ) != 0;
-			const Bool clash = !sameChord( row ).empty() || ( changed && onFixedKey( row, binding ) );
-			const Int at = GadgetListBoxAddEntryText( s_commandList, commandName( row ), changed ? CHANGED_COLOR : TEXT_COLOR, -1, 0 );
-			GadgetListBoxAddEntryText( s_commandList, waiting ? UnicodeString( WAITING ) : chordOf( binding ),
-				waiting ? HEADING_COLOR : clash ? CLASH_COLOR : binding.key.empty() && binding.modifiers == "NONE" ? QUIET_COLOR : TEXT_COLOR, at, 1 );
-			GadgetListBoxSetItemData( s_commandList, (void *)(intptr_t)( each + 1 ), at, 0 );
-			if( (Int)each == s_commandRow )
-				selectedRow = at;
-		}
+		const HotkeyCommandRow& row = s_rows[ each ];
+		const HotkeyBinding binding = bindingOf( row );
+		const Bool changed = s_file.commands.count( row.id ) != 0;
+		const Bool clashing = !sameChord( row ).empty() || ( changed && onFixedKey( row, binding ) );
+		s_commandCells.push_back( keyCell( binding == HotkeyBinding() ? UnicodeString::TheEmptyString : chordOf( binding ),
+			s_capture == CAPTURE_COMMAND && each == s_commandRow, changed, clashing ) );
 	}
-	if( selectedRow >= 0 )
-		GadgetListBoxSetSelected( s_commandList, selectedRow );
-	GadgetListBoxSetTopVisibleEntry( s_commandList, top );
-	s_filling = FALSE;
+}
+
+/// How far the bar's list scrolls, in rows.
+Int barScrollMost( void )
+{
+	return max( 0, (Int)s_barLines.size() - BAR_ROWS );
 }
 
 void fillButtons( void )
 {
-	s_filling = TRUE;
-	GadgetListBoxReset( s_buttonList );
+	s_barLines.clear();
 	const BarObject *object = selectedObject();
+	std::fill( s_places, s_places + BAR_SLOTS, -1 );
 	if( object == NULL )
-	{
-		s_filling = FALSE;
 		return;
-	}
+	if( s_scheme == HOTKEY_SCHEME_GRID )
+		ControlBar_commandSetPlaces( object->slots, s_places );
 	const std::map< std::string, WideChar > keys = buttonKeys();
 	const std::map< KeyText, std::vector< UnicodeString > > clashes = barClashes( object );
-	// a cameo is 61 by 48 on the bar; a third of that keeps a bar's rows to a short scroll
-	const Int height = 22;
-	Int selectedRow = -1;
 	// the bar's own order: two rows, seven across, read down each column, 1 over 2
 	for( Int slot = 0; slot < BAR_SLOTS; slot++ )
 	{
@@ -544,20 +844,14 @@ void fillButtons( void )
 		if( button == NULL || button->getButtonImage() == NULL )
 			continue;
 		const UnicodeString key = buttonKeyText( object, slot, keys );
-		const Bool waiting = s_capture == CAPTURE_BUTTON && button == s_button;
-		const Bool changed = buttonChanged( object, slot, keys );
-		const Int at = GadgetListBoxAddEntryImage( s_buttonList, button->getButtonImage(), -1, 0, height, height * 61 / 48 );
-		GadgetListBoxAddEntryText( s_buttonList, buttonName( button ), changed ? CHANGED_COLOR : TEXT_COLOR, at, 1 );
-		GadgetListBoxAddEntryText( s_buttonList,
-			waiting ? UnicodeString( WAITING ) : key.isEmpty() ? TheGameText->fetch( "GUI:HotkeysNone" ) : key,
-			waiting ? HEADING_COLOR : clashes.count( key.str() ) ? CLASH_COLOR : key.isEmpty() ? QUIET_COLOR : TEXT_COLOR, at, 2 );
-		GadgetListBoxSetItemData( s_buttonList, const_cast< CommandButton * >( button ), at, 0 );
-		if( button == s_button )
-			selectedRow = at;
+		BarLine line;
+		line.slot = slot;
+		line.name = buttonName( button );
+		line.cell = keyCell( key, s_capture == CAPTURE_BUTTON && button == s_button, buttonChanged( object, slot, keys ),
+			clashes.count( key.str() ) != 0 || offLayout( object, slot, keys ) );
+		s_barLines.push_back( line );
 	}
-	if( selectedRow >= 0 )
-		GadgetListBoxSetSelected( s_buttonList, selectedRow );
-	s_filling = FALSE;
+	s_barTop = min( s_barTop, barScrollMost() );
 }
 
 void fillObjects( void )
@@ -581,106 +875,129 @@ void fillObjects( void )
 	}
 	s_filling = FALSE;
 	s_button = NULL;
-	fillButtons();
+	s_barTop = 0;
 }
 
-/// The line under the lists: what is being waited for, or what the selection's key is and what it clashes with.
-void updateNote( void )
+/// What the strip at the foot says beside the name of what is picked.
+struct Saying
 {
-	UnicodeString note;
-	const BarObject *object = selectedObject();
-	Bool canChange = FALSE, changed = FALSE;
-	if( s_active == 0 && s_commandRow >= 0 )
-	{
-		const HotkeyCommandRow& row = s_rows[ s_commandRow ];
-		const HotkeyBinding binding = bindingOf( row );
-		changed = s_file.commands.count( row.id ) != 0;
-		canChange = TRUE;
-		if( s_capture == CAPTURE_COMMAND )
-			note = TheGameText->fetch( row.hold ? "GUI:HotkeysPressHold" : "GUI:HotkeysPressKey" );
-		else
-		{
-			note.format( u"%s: %s.", commandName( row ).str(), chordOf( binding ).str() );
-			const std::vector< UnicodeString > others = sameChord( row );
-			UnicodeString line;
-			if( !others.empty() )
-			{
-				line.format( TheGameText->fetch( "GUI:HotkeysAlsoOn" ), joined( others ).str() );
-				note.concat( u" " );
-				note.concat( line );
-			}
-			if( changed && onFixedKey( row, binding ) )
-			{
-				note.concat( u" " );
-				note.concat( TheGameText->fetch( "GUI:HotkeysOnFixedKey" ) );
-			}
-			if( !changed && s_launcherCommands.count( row.id ) && !row.launcherDefault )
-			{
-				line.format( TheGameText->fetch( "GUI:HotkeysMoved" ), chordOf( row.binding ).str() );
-				note.concat( u" " );
-				note.concat( line );
-			}
-		}
-	}
-	else if( s_active == 1 && s_button )
-	{
-		const WideChar fixed = HotKeyManager::fixedKey( s_button->getName(), s_button->getCommandType(), s_scheme );
-		const std::string name = s_button->getName().str();
-		const Int slot = selectedSlot();
-		changed = slot >= 0 && buttonChanged( object, slot, buttonKeys() );
-		canChange = TRUE;
-		if( s_capture == CAPTURE_BUTTON )
-			note = TheGameText->fetch( "GUI:HotkeysPressLetter" );
-		else if( changed )
-		{
-			const UnicodeString key = letterText( gameKeyIn( object, slot ) );
-			note.format( TheGameText->fetch( "GUI:HotkeysGameKey" ), key.isEmpty() ? TheGameText->fetch( "GUI:HotkeysNone" ).str() : key.str() );
-		}
-		else if( fixed != 0 )
-			note = TheGameText->fetch( "GUI:HotkeysFixed" );
-		else if( s_launcherButtons.count( name ) )
-			note = TheGameText->fetch( "GUI:HotkeysButtonMoved" );
-	}
-	else
-		note = TheGameText->fetch( "GUI:HotkeysPick" );
+	UnicodeString words;
+	Color ink;
+};
 
-	// a clash on the open bar is said whatever is selected, as the launcher says it under the bar
-	if( s_capture == CAPTURE_NONE )
+Saying say( const UnicodeString& words, Color ink = QUIET_COLOR )
+{
+	const Saying saying = { words, ink };
+	return saying;
+}
+
+Saying sharedKeySaying( const std::vector< UnicodeString >& others )
+{
+	UnicodeString words;
+	words.format( TheGameText->fetch( "GUI:HotkeysAlsoOn" ), joined( others ).str() );
+	return say( words, CLASH_COLOR );
+}
+
+/// What is being waited for, else what is wrong with the command's key, else where it comes from.
+Saying commandSaying( Int command )
+{
+	const HotkeyCommandRow& row = s_rows[ command ];
+	if( s_capture == CAPTURE_COMMAND && command == s_commandRow )
+		return say( TheGameText->fetch( row.hold ? "GUI:HotkeysPressHold" : "GUI:HotkeysPressKey" ), HEADING_COLOR );
+	const std::vector< UnicodeString > others = sameChord( row );
+	if( !others.empty() )
+		return sharedKeySaying( others );
+	const Bool changed = s_file.commands.count( row.id ) != 0;
+	if( changed && onFixedKey( row, bindingOf( row ) ) )
+		return say( TheGameText->fetch( "GUI:HotkeysOnFixedKey" ), CLASH_COLOR );
+	if( !changed && s_launcherCommands.count( row.id ) && !row.launcherDefault )
 	{
-		const std::map< KeyText, std::vector< UnicodeString > > clashes = barClashes( object );
-		for( std::map< KeyText, std::vector< UnicodeString > >::const_iterator it = clashes.begin(); it != clashes.end(); ++it )
-		{
-			UnicodeString line;
-			line.format( TheGameText->fetch( "GUI:HotkeysClash" ), it->first.c_str(), joined( it->second ).str() );
-			if( !note.isEmpty() )
-				note.concat( u" " );
-			note.concat( line );
-		}
+		UnicodeString moved;
+		moved.format( TheGameText->fetch( "GUI:HotkeysMoved" ), chordOf( row.binding ).str() );
+		return say( moved );
 	}
-	// which scheme's keys these are comes first, the combo that picks it being on another page
-	AsciiString schemeLabel;
-	schemeLabel.format( "GUI:HotkeyScheme%d", s_scheme );
-	UnicodeString shown;
-	shown.format( TheGameText->fetch( "GUI:HotkeysEditingScheme" ), TheGameText->fetch( schemeLabel ).str() );
-	if( !note.isEmpty() )
+	return say( TheGameText->fetch( "GUI:HotkeysClickKey" ) );
+}
+
+/// The same for the picked button of the bar.
+Saying buttonSaying( void )
+{
+	const BarObject *object = selectedObject();
+	const Int slot = selectedSlot();
+	const Bool hasOwnLetter = placeCommand( slot ) < 0;
+	if( s_capture == CAPTURE_BUTTON )
+		return say( TheGameText->fetch( hasOwnLetter ? "GUI:HotkeysPressLetter" : "GUI:HotkeysPressKey" ), HEADING_COLOR );
+	const std::map< std::string, WideChar > keys = buttonKeys();
+	const UnicodeString key = buttonKeyText( object, slot, keys );
+	if( offLayout( object, slot, keys ) )
 	{
-		shown.concat( u" " );
-		shown.concat( note );
+		UnicodeString missing;
+		missing.format( TheGameText->fetch( "GUI:HotkeysOffLayout" ), s_layoutName.str(), key.str() );
+		return say( missing, CLASH_COLOR );
 	}
-	GadgetStaticTextSetText( s_note, shown );
-	s_change->winEnable( canChange );
-	s_clear->winEnable( canChange );
+	const std::map< KeyText, std::vector< UnicodeString > > clashes = barClashes( object );
+	const std::map< KeyText, std::vector< UnicodeString > >::const_iterator clash = clashes.find( key.str() );
+	std::vector< UnicodeString > others;
+	for( size_t each = 0; clash != clashes.end() && each < clash->second.size(); each++ )
+		if( clash->second[ each ].compare( buttonName( s_button ) ) != 0 )
+			others.push_back( clash->second[ each ] );
+	if( !others.empty() )
+		return sharedKeySaying( others );
+	if( hasOwnLetter && !buttonChanged( object, slot, keys ) )
+	{
+		if( !s_slotGrid && HotKeyManager::fixedKey( s_button->getName(), s_button->getCommandType(), s_scheme ) != 0 )
+			return say( TheGameText->fetch( "GUI:HotkeysEveryBar" ) );
+		if( s_launcherButtons.count( s_button->getName().str() ) )
+			return say( TheGameText->fetch( "GUI:HotkeysButtonMoved" ) );
+	}
+	return say( TheGameText->fetch( "GUI:HotkeysClickKey" ) );
+}
+
+/// The strip's two keys and the title row's Reset for what is picked, the game's own key named on its key.
+void updateKeys( void )
+{
+	const Int command = selectedCommand();
+	const Bool isPicked = command >= 0 || ( s_active == 1 && s_button );
+	Bool changed = FALSE;
+	UnicodeString gameKey;
+	if( command >= 0 )
+	{
+		changed = s_file.commands.count( s_rows[ command ].id ) != 0;
+		gameKey = chordOf( gameBindingOf( s_rows[ command ] ) );
+	}
+	else if( isPicked )
+	{
+		changed = buttonChanged( selectedObject(), selectedSlot(), buttonKeys() );
+		gameKey = letterText( gameKeyIn( selectedObject(), selectedSlot() ) );
+	}
+	UnicodeString caption = TheGameText->fetch( "GUI:HotkeysDefault" );
+	if( !gameKey.isEmpty() )
+	{
+		UnicodeString named = caption;
+		named.concat( u"  " );
+		named.concat( gameKey );
+		Int w, h;
+		s_default->winGetSize( &w, &h );
+		if( UIStyle::trackedWidth( named, s_default->winGetFont(), 0.0f ) <= w - 2 * UIStyle::px( 8.0f ) )
+			caption = named;
+	}
+	GadgetButtonSetText( s_default, caption );
+	s_clear->winEnable( isPicked );
 	s_default->winEnable( changed );
+	s_reset->winEnable( !s_file.commands.empty() || !s_file.buttons.empty() );
 }
 
 void refresh( void )
 {
+	s_slotGrid = shownSlotGrid();
+	s_fileNote.clear();
 	fillCommands();
 	fillButtons();
-	updateNote();
+	mapKeys();
+	updateKeys();
 }
 
-/// The other scheme's keys on the page, this one's edits put aside until Accept or Back.
+/// A scheme's keys on the page, the last one's edits put aside until Accept or Back.
 void showScheme( Int scheme )
 {
 	swapShown( s_scheme );
@@ -691,6 +1008,7 @@ void showScheme( Int scheme )
 	s_button = NULL;
 	s_capture = CAPTURE_NONE;
 	refresh();
+	OptionsMenuCommandsChanged();
 }
 
 void startCapture( void )
@@ -701,58 +1019,389 @@ void startCapture( void )
 		s_capture = CAPTURE_BUTTON;
 	else
 		return;
-	s_holdCandidate.clear();
-	// every key comes to the menu while it waits, Enter and the arrows included
-	TheWindowManager->winSetFocus( s_parent );
+	s_holdCandidate = NONE;
+	// OptionsMenuParent has WIN_STATUS_NO_FOCUS so winSetFocus(s_parent) silently leaves focus in
+	// the search box, which would take the letters.  Move focus to the focusable root window
+	// (OptionsMenu.wnd:), which shares OptionsMenuInput.
+	GameWindow *focusTarget = (s_parent && s_parent->winGetParent()) ? s_parent->winGetParent() : s_parent;
+	if( focusTarget && BitTest( focusTarget->winGetStatus(), WIN_STATUS_NO_FOCUS ) )
+		focusTarget = NULL;
+	TheWindowManager->winSetFocus( focusTarget );
 	refresh();
 }
 
-void setCommand( const std::string& id, const HotkeyBinding *binding )
+/// Whether the selection can go on a key.  A command takes any key the game names but Esc, and a hold a
+/// modifier alone as well.  A button with a letter of its own takes a key that types one letter or
+/// digit: the bar finds its button by the character the key types (HotKeyManager::nameOf).
+Bool takesSelected( UnsignedByte scanCode )
 {
-	if( binding )
-		s_file.commands[ id ] = *binding;
-	else
-		s_file.commands.erase( id );
+	const Int command = selectedCommand();
+	if( command < 0 )
+		return s_active == 1 && s_button && KeyboardMap_cap( scanCode ) != 0
+			&& !Hotkeys_letterKey( HotKeyManager::typedLetter( scanCode ) ).empty();
+	if( modifierOf( scanCode ) != NONE )
+		return s_rows[ command ].hold;
+	return scanCode != KEY_ESC && !keyName( scanCode ).empty();
 }
 
-/// Change to `binding`, or with NULL back to the game's own, whatever is selected.
-void applySelected( const HotkeyBinding *binding, Bool backToGame )
+/// A bar button's letter as a Hotkeys_letterKey, in the block the game reads for its slot: the button's
+/// own there before its bare one.
+void setButtonLetter( const std::string& letter )
 {
-	if( s_active == 0 && s_commandRow >= 0 )
-		setCommand( s_rows[ s_commandRow ].id, backToGame ? NULL : binding );
-	else if( s_active == 1 && s_button )
-	{
-		// the block the game reads for this slot, the button's own there before its bare one
-		const std::string name = s_button->getName().str();
-		const Int slot = selectedSlot();
-		if( backToGame )
-		{
-			const WideChar game = slot >= 0 ? gameKeyIn( selectedObject(), slot ) : 0;
-			Hotkeys_resetButton( &s_file, name, slot, game != 0 ? std::string( 1, (char)game ) : std::string() );
-		}
-		else
-			s_file.buttons[ Hotkeys_buttonBlock( s_file, s_launcherButtons, name, slot ) ] = binding->key.size() == 5 ? binding->key.substr( 4 ) : std::string();
-	}
+	const std::string name = s_button->getName().str();
+	s_file.buttons[ Hotkeys_buttonBlock( s_file, s_launcherButtons, name, selectedSlot() ) ] = letter;
+}
+
+/// The selection onto a key with these modifiers; FALSE, with nothing changed, for a key it cannot
+/// take.  A stroke with Ctrl or Alt is never a bar button's own (barHoldsKey), so that takes it bare.
+Bool bindSelected( UnsignedByte scanCode, Int modifiers )
+{
+	if( !takesSelected( scanCode ) )
+		return FALSE;
+	const Int command = selectedCommand();
+	if( command < 0 )
+		setButtonLetter( Hotkeys_letterKey( HotKeyManager::typedLetter( scanCode ) ) );
+	else if( modifierOf( scanCode ) != NONE )
+		s_file.commands[ s_rows[ command ].id ] = HotkeyBinding( "", modifierName( modifierOf( scanCode ) ) );
+	else
+		s_file.commands[ s_rows[ command ].id ] = HotkeyBinding( keyName( scanCode ), modifierName( modifiers ) );
 	s_capture = CAPTURE_NONE;
 	refresh();
+	return TRUE;
 }
 
-std::string keyName( UnsignedByte key )
+void clearSelected( void )
 {
-	for( const LookupListRec *rec = KeyNames; rec->name != NULL; ++rec )
-		if( rec->value == (Int)key && Hotkeys_isKeyName( rec->name ) )
-			return rec->name;
-	return std::string();
+	const Int command = selectedCommand();
+	if( command >= 0 )
+		s_file.commands[ s_rows[ command ].id ] = HotkeyBinding();
+	else
+		setButtonLetter( std::string() );
+	refresh();
 }
 
-const char *modifierName( Bool ctrl, Bool alt, Bool shift )
+/// The selection back to the game's own key.
+void resetSelected( void )
 {
-	static const char *const NAMES[ 8 ] = { "NONE", "CTRL", "ALT", "CTRL_ALT", "SHIFT", "SHIFT_CTRL", "SHIFT_ALT", "SHIFT_ALT_CTRL" };
-	return NAMES[ ( ctrl ? 1 : 0 ) | ( alt ? 2 : 0 ) | ( shift ? 4 : 0 ) ];
+	const Int command = selectedCommand();
+	const Int slot = selectedSlot();
+	if( command >= 0 )
+		s_file.commands.erase( s_rows[ command ].id );
+	else
+		Hotkeys_resetButton( &s_file, s_button->getName().str(), slot,
+			slot >= 0 ? Hotkeys_letterKey( gameKeyIn( selectedObject(), slot ) ) : std::string() );
+	refresh();
 }
 
-GameWindow *s_picked = NULL;
+void resetEverything( void )
+{
+	s_file.commands.clear();
+	s_file.buttons.clear();
+	refresh();
+}
+
+/// The selected row where it can be seen, for a selection made on the keyboard.
+void scrollToSelected( void )
+{
+	if( s_active == 0 )
+	{
+		if( s_commandRow >= 0 )
+			OptionsMenuShowCommand( s_commandRow );
+		return;
+	}
+	for( Int each = 0; each < (Int)s_barLines.size(); each++ )
+		if( s_barLines[ each ].slot == selectedSlot() )
+			s_barTop = max( min( s_barTop, each ), each - BAR_ROWS + 1 );
+}
+
+//-------------------------------------------------------------------------------------------------
+// The drawn keyboard
+//-------------------------------------------------------------------------------------------------
+
+/// Ctrl, Alt and Shift as the board shows them and a drop takes them: the boxes ticked over it or the
+/// player's own keys held.  A button with a letter of its own is carried over the bare keys.
+Int shownModifiers( void )
+{
+	if( s_drag == DRAG_MOVING && selectedCommand() < 0 )
+		return NONE;
+	Int modifiers = modifiersIn( TheKeyboard->getModifierFlags() );
+	for( Int each = 0; each < MODIFIER_COUNT; each++ )
+		if( GadgetCheckBoxIsChecked( s_modifierBoxes[ each ] ) )
+			modifiers |= MODIFIERS[ each ].bit;
+	return modifiers;
+}
+
+/// The keyboard as the player's Windows layout has it now.
+void readLayout( void )
+{
+	s_layoutId = KeyboardMap_layoutId();
+	s_layoutName = KeyboardMap_layoutName();
+	s_keys = KeyboardMap_keys( KeyboardMap_isIso(), &s_keyCount );
+	s_caps.clear();
+	for( Int each = 0; each < s_keyCount; each++ )
+		s_caps[ s_keys[ each ].scanCode ] = drawnCap( s_keys[ each ].scanCode );
+}
+
+IRegion2D keyRegion( const KeyboardMapKey& key )
+{
+	Int x, y, w, h;
+	s_keyboard->winGetScreenPosition( &x, &y );
+	s_keyboard->winGetSize( &w, &h );
+	const Int gap = UIStyle::px( 2.0f );
+	IRegion2D r;
+	r.lo.x = x + key.left * w / KEYBOARD_MAP_WIDTH;
+	r.lo.y = y + key.top * h / KEYBOARD_MAP_HEIGHT;
+	r.hi.x = x + ( key.left + key.width ) * w / KEYBOARD_MAP_WIDTH - gap;
+	r.hi.y = y + ( key.top + key.height ) * h / KEYBOARD_MAP_HEIGHT - gap;
+	return r;
+}
+
+/// The key under a point of the screen, an index into s_keys; -1 for none.
+Int keyAt( const ICoord2D& at )
+{
+	for( Int each = 0; each < s_keyCount; each++ )
+	{
+		const IRegion2D r = keyRegion( s_keys[ each ] );
+		if( at.x >= r.lo.x && at.x < r.hi.x && at.y >= r.lo.y && at.y < r.hi.y )
+			return each;
+	}
+	return -1;
+}
+
+Bool listOpen( GameWindow *combo )
+{
+	return !GadgetComboBoxGetListBox( combo )->winIsHidden();
+}
+
+/// The key under the mouse; -1 for none, and while the Import list hangs over the board.
+Int hoveredKey( void )
+{
+	return listOpen( s_import ) ? -1 : keyAt( TheMouse->getMouseStatus()->pos );
+}
+
+/// What a key does with these modifiers held, NULL for nothing.  A modifier's own key is a hold's, the
+/// same whatever is held.
+const KeyUse *useOf( UnsignedByte scanCode, Int modifiers )
+{
+	const std::map< KeyChord, KeyUse >::const_iterator it =
+		s_uses.find( KeyChord( scanCode, modifierOf( scanCode ) != NONE ? NONE : modifiers ) );
+	return it == s_uses.end() ? NULL : &it->second;
+}
+
+Bool selectionOn( const KeyUse& use )
+{
+	const Int slot = selectedSlot();
+	if( s_active == 0 )
+	{
+		for( size_t each = 0; each < use.slots.size(); each++ )
+			if( s_commandRow >= 0 && placeCommand( use.slots[ each ] ) == s_commandRow )
+				return TRUE;
+		return std::find( use.commands.begin(), use.commands.end(), s_commandRow ) != use.commands.end();
+	}
+	return std::find( use.slots.begin(), use.slots.end(), slot ) != use.slots.end();
+}
+
+/// What is on a key as the selection: with `next` each click takes the following of several, without it
+/// one already selected stays.  FALSE for a key with nothing on it.
+Bool pickOn( const KeyUse *use, Bool next )
+{
+	if( use == NULL )
+		return FALSE;
+	const Int slots = (Int)use->slots.size(), count = slots + (Int)use->commands.size();
+	const std::vector< Int >& own = s_active == 1 ? use->slots : use->commands;
+	const std::vector< Int >::const_iterator found = std::find( own.begin(), own.end(), s_active == 1 ? selectedSlot() : s_commandRow );
+	const Int current = found == own.end() ? -1 : (Int)( found - own.begin() ) + ( s_active == 1 ? 0 : slots );
+	const Int picked = next ? ( current + 1 ) % count : max( current, 0 );
+	s_active = picked < slots ? 1 : 0;
+	if( s_active == 1 )
+		s_button = selectedObject()->slots[ use->slots[ picked ] ];
+	else
+		s_commandRow = use->commands[ picked - slots ];
+	return TRUE;
+}
+
+void endDrag( void )
+{
+	s_drag = DRAG_NONE;
+	s_ghost->winHide( TRUE );
+	TheWindowManager->winRelease( s_keyboard );
+}
+
+/// The mouse moved with the button down on a row, which the press picked, or on the board: past a few
+/// pixels what it went down on is carried, the board taking the mouse until it is let go.  A search has
+/// the rows without the board, so nothing is carried there.
+void carry( GameWindow *from, const ICoord2D& at )
+{
+	const Int still = UIStyle::px( 6.0f );
+	if( s_drag != DRAG_PRESSED || ( abs( at.x - s_dragFrom.x ) <= still && abs( at.y - s_dragFrom.y ) <= still ) )
+		return;
+	s_drag = DRAG_NONE;
+	if( from == s_keyboard )
+	{
+		const Int key = keyAt( s_dragFrom );
+		if( key < 0 || !pickOn( useOf( s_keys[ key ].scanCode, shownModifiers() ), FALSE ) )
+			return;
+	}
+	else if( s_page->winIsHidden() )
+		return;
+	s_drag = DRAG_MOVING;
+	s_capture = CAPTURE_NONE;
+	TheWindowManager->winCapture( s_keyboard );
+	s_ghost->winHide( FALSE );
+	refresh();
+}
+
+ICoord2D pointOf( WindowMsgData packed )
+{
+	ICoord2D at;
+	at.x = LOLONGTOSHORT( packed );
+	at.y = HILONGTOSHORT( packed );
+	return at;
+}
+
+/// The rest of a press on a row, which has picked it: a drag carries it onto the board; let go on its
+/// key, or pressed twice anywhere, it waits for a new one.
+WindowMsgHandledType rowInput( GameWindow *window, UnsignedInt msg, const ICoord2D& at, Bool onKey )
+{
+	const Bool wasPressed = s_drag == DRAG_PRESSED;
+	switch( msg )
+	{
+		case GWM_LEFT_DOWN:
+			s_drag = DRAG_PRESSED;
+			s_dragFrom = at;
+			return MSG_HANDLED;
+		case GWM_LEFT_DRAG:
+			carry( window, at );
+			return MSG_HANDLED;
+		case GWM_LEFT_UP:
+			s_drag = DRAG_NONE;
+			if( wasPressed && onKey )
+				startCapture();
+			return MSG_HANDLED;
+		case GWM_LEFT_DOUBLE_CLICK:
+			startCapture();
+			return MSG_HANDLED;
+	}
+	return MSG_IGNORED;
+}
+
+/// A rectangle of the bar's list, in its own pixels at 1080, on the screen.
+IRegion2D barRegion( Int left, Int top, Int right, Int bottom )
+{
+	Int x, y, w, h;
+	s_barList->winGetScreenPosition( &x, &y );
+	s_barList->winGetSize( &w, &h );
+	IRegion2D r;
+	r.lo.x = x + left * w / BAR_LIST_WIDTH;
+	r.lo.y = y + top * h / BAR_LIST_HEIGHT;
+	r.hi.x = x + right * w / BAR_LIST_WIDTH;
+	r.hi.y = y + bottom * h / BAR_LIST_HEIGHT;
+	return r;
+}
+
+/// The bar's row under a point of the screen, an index into s_barLines; -1 for none.
+Int barLineAt( const ICoord2D& at )
+{
+	for( Int row = 0; row < BAR_ROWS && s_barTop + row < (Int)s_barLines.size(); row++ )
+	{
+		const IRegion2D r = barRegion( 0, row * BAR_ROW_PITCH, BAR_KEY_RIGHT, row * BAR_ROW_PITCH + BAR_ROW_HEIGHT );
+		if( at.x >= r.lo.x && at.x < r.hi.x && at.y >= r.lo.y && at.y < r.hi.y )
+			return s_barTop + row;
+	}
+	return -1;
+}
+
+/// The bar's list: its rows as the commands' are, and a scroll track at its right end when they do not all fit.
+WindowMsgHandledType barInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	if( msg == GWM_WHEEL_UP || msg == GWM_WHEEL_DOWN )
+	{
+		s_barTop = max( 0, min( barScrollMost(), s_barTop + ( msg == GWM_WHEEL_UP ? -1 : 1 ) ) );
+		return MSG_HANDLED;
+	}
+	const ICoord2D at = pointOf( mData1 );
+	if( msg == GWM_LEFT_DOWN )
+		s_barTracking = barScrollMost() > 0 && at.x >= barRegion( BAR_KEY_RIGHT, 0, 0, 0 ).lo.x;
+	if( s_barTracking && ( msg == GWM_LEFT_DOWN || msg == GWM_LEFT_DRAG ) )
+	{
+		// the track's top half row is the list's top, its bottom one the list's foot
+		const IRegion2D track = barRegion( 0, 0, 0, BAR_LIST_HEIGHT );
+		const Int stops = barScrollMost() + 1;
+		s_barTop = max( 0, min( stops - 1, ( at.y - track.lo.y ) * stops / ( track.hi.y - track.lo.y ) ) );
+		return MSG_HANDLED;
+	}
+	if( msg == GWM_LEFT_UP && s_barTracking )
+	{
+		s_barTracking = FALSE;
+		return MSG_HANDLED;
+	}
+	const Int line = barLineAt( at );
+	if( line < 0 && ( msg == GWM_LEFT_DOWN || msg == GWM_LEFT_DOUBLE_CLICK ) )
+		return MSG_HANDLED;
+	if( msg == GWM_LEFT_DOWN )
+	{
+		s_active = 1;
+		s_button = selectedObject()->slots[ s_barLines[ line ].slot ];
+		s_capture = CAPTURE_NONE;
+		refresh();
+	}
+	return rowInput( window, msg, at, line >= 0 && at.x >= barRegion( BAR_KEY_LEFT, 0, 0, 0 ).lo.x );
+}
+
+/// The board: a key waited for is taken by a click too, a click selects what is on a key, and a drag
+/// from a key, or from a list, ends on another.  A click on Ctrl, Alt or Shift ticks its box.
+WindowMsgHandledType keyboardInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	const ICoord2D at = pointOf( mData1 );
+	const Int key = keyAt( at );
+	if( msg == GWM_LEFT_DOWN )
+	{
+		if( s_capture != CAPTURE_NONE )
+		{
+			if( key >= 0 )
+				bindSelected( s_keys[ key ].scanCode, shownModifiers() );
+			return MSG_HANDLED;
+		}
+		s_drag = DRAG_PRESSED;
+		s_dragFrom = at;
+		TheWindowManager->winCapture( window );
+		return MSG_HANDLED;
+	}
+	if( msg == GWM_LEFT_DRAG )
+	{
+		carry( window, at );
+		return MSG_HANDLED;
+	}
+	if( msg != GWM_LEFT_UP )
+		return MSG_IGNORED;
+
+	const DragPhase phase = s_drag;
+	const Int modifiers = shownModifiers();
+	endDrag();
+	if( key < 0 || phase == DRAG_NONE )
+		return MSG_HANDLED;
+	const UnsignedByte scanCode = s_keys[ key ].scanCode;
+	if( phase == DRAG_MOVING )
+	{
+		bindSelected( scanCode, modifiers );
+		scrollToSelected();
+	}
+	else if( modifierOf( scanCode ) != NONE )
+	{
+		for( Int each = 0; each < MODIFIER_COUNT; each++ )
+			if( MODIFIERS[ each ].bit == modifierOf( scanCode ) )
+				GadgetCheckBoxToggle( s_modifierBoxes[ each ] );
+	}
+	else if( pickOn( useOf( scanCode, modifiers ), TRUE ) )
+	{
+		refresh();
+		scrollToSelected();
+	}
+	return MSG_HANDLED;
+}
+
 std::map< std::pair< GameFont *, KeyText >, DisplayString * > s_pickedTexts;
+std::map< std::pair< Int, std::string >, std::vector< UnicodeString > > s_keyLines;	///< a command's words broken for a key, by the key's width and the command
 
 DisplayString *pickedText( const UnicodeString &text, GameFont *font )
 {
@@ -788,76 +1437,383 @@ void freePickedTexts( void )
 	for( std::map< std::pair< GameFont *, KeyText >, DisplayString * >::iterator it = s_pickedTexts.begin(); it != s_pickedTexts.end(); ++it )
 		TheDisplayStringManager->freeDisplayString( it->second );
 	s_pickedTexts.clear();
+	s_keyLines.clear();
 }
 
-/// What is picked, under the bar's three keys (menu package 8): PICKED, its key large in a box with
-/// a cyan edge, its name, and ALSO ON THIS KEY with every other binding of that key, so a clash shows
-/// before it is played.
-void drawPicked( GameWindow *window, WinInstanceData *instData )
+/// A TextMeasure that keeps none of the many cuts wrapFitted tries.
+Int measureOnce( const UnicodeString &text, void *font )
 {
+	DisplayString *words = TheDisplayStringManager->newDisplayString();
+	words->setFont( (GameFont *)font );
+	words->setText( text );
+	const Int width = words->getWidth( -1 );
+	TheDisplayStringManager->freeDisplayString( words );
+	return width;
+}
+
+enum { LINES_ON_A_KEY = 2 };	///< of a command's words, under the cap
+
+/// A command as a drawn key wears it: the short words the fork has for it, with one of a family's number,
+/// else its name without the "(hold)" the list adds.
+UnicodeString capWords( const HotkeyCommandRow& row )
+{
+	const size_t digits = row.id.find_last_not_of( "0123456789" ) + 1;
+	AsciiString label;
+	label.format( "GUI:HotkeysCap%s", row.id.substr( 0, digits ).c_str() );
+	if( UIStyle::hasText( label.str() ) )
+	{
+		UnicodeString words;
+		words.format( TheGameText->fetch( label ), atoi( row.id.c_str() + digits ) );
+		return words;
+	}
+	const KeyText name = commandName( row ).str();
+	return UnicodeString( name.substr( 0, name.find( u" (" ) ).c_str() );
+}
+
+const std::vector< UnicodeString >& keyLines( const HotkeyCommandRow& row, GameFont *font, Int widest )
+{
+	std::vector< UnicodeString >& lines = s_keyLines[ std::make_pair( widest, row.id ) ];
+	if( lines.empty() )
+		UIStyle::wrapFitted( capWords( row ), widest, LINES_ON_A_KEY, TheGlobalData->m_textLanguage, measureOnce, font, lines );
+	return lines;
+}
+
+void fillRegion( const IRegion2D &r, Color color )
+{
+	TheDisplay->drawFillRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, color );
+}
+
+/// The dark ground a word at x needs to be read over a cameo.
+void drawPlate( const UnicodeString& word, GameFont *font, Int x, Int middle )
+{
+	const Int pad = UIStyle::px( 4.0f );
+	IRegion2D plate;
+	plate.lo.x = x - pad;
+	plate.hi.x = x + pickedWidth( word, font ) + pad;
+	plate.lo.y = middle - font->height / 2 - UIStyle::px( 2.0f );
+	plate.hi.y = middle + font->height / 2 + 1;
+	fillRegion( plate, GameMakeColor( 0, 0, 0, 190 ) );
+}
+
+/// One key: its cap at the top left, under it the bar button's cameo or the command's short words, and how
+/// many more things it does at the top right.  Cyan is the player's own, red a clash, a lit edge the
+/// selection; while something is carried the keys that cannot take it go dark.
+void drawKey( const KeyboardMapKey& key, Int modifiers, Bool hovered )
+{
+	const IRegion2D r = keyRegion( key );
+	const Int modifier = modifierOf( key.scanCode );
+	const KeyUse *use = useOf( key.scanCode, modifiers );
+	const Bool usable = s_drag == DRAG_MOVING ? takesSelected( key.scanCode ) : modifier != NONE || !keyName( key.scanCode ).empty();
+	const Bool lit = hovered && usable;
+	fillRegion( r, lit ? UIStyle::withAlpha( UIStyle::EDGE_LIT, 90 ) : use ? UIStyle::withAlpha( UIStyle::EDGE, 80 ) : GameMakeColor( 0, 0, 0, 150 ) );
+
+	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
+	const Int inset = UIStyle::px( 4.0f );
+	const Int capMiddle = r.lo.y + UIStyle::px( 2.0f ) + font->height / 2;
+	const UnicodeString cap = UIStyle::fitText( s_caps[ key.scanCode ], font, r.hi.x - r.lo.x - 2 * inset );
+	const Bool cameo = use && !use->slots.empty();
+	if( cameo )
+	{
+		// the cameo in its own shape, 61 by 48 on the bar
+		const Int cameoH = r.hi.y - r.lo.y - 2;
+		const Int cameoW = min( r.hi.x - r.lo.x - 2, cameoH * 61 / 48 );
+		const Int left = ( r.lo.x + r.hi.x - cameoW ) / 2;
+		TheDisplay->drawImage( selectedObject()->slots[ use->slots[ 0 ] ]->getButtonImage(), left, r.lo.y + 1, left + cameoW, r.lo.y + 1 + cameoH );
+		drawPlate( cap, font, r.lo.x + inset, capMiddle );
+	}
+	else if( use )
+	{
+		const std::vector< UnicodeString >& lines = keyLines( s_rows[ use->commands[ 0 ] ], font, r.hi.x - r.lo.x - 2 * inset );
+		// the lines share what the cap leaves of a letter key's height, a little closer than the font's own
+		const Int left = r.hi.y - UIStyle::px( 2.0f ) - ( capMiddle + font->height / 2 );
+		const Int step = min( font->height, left / LINES_ON_A_KEY );
+		for( size_t line = 0; line < lines.size(); line++ )
+			pickedDraw( lines[ line ], font, r.lo.x + inset, capMiddle + (Int)( line + 1 ) * step, UIStyle::INK );
+	}
+	const Int more = use ? (Int)( use->slots.size() + use->commands.size() ) - 1 : 0;
+	if( more > 0 )
+	{
+		UnicodeString count;
+		count.format( u"+%d", more );
+		const Int countX = r.hi.x - inset - pickedWidth( count, font );
+		if( cameo )
+			drawPlate( count, font, countX, capMiddle );
+		pickedDraw( count, font, countX, capMiddle, use->clashing ? CLASH_COLOR : UIStyle::MUTED );
+	}
+	if( !usable )
+		fillRegion( r, GameMakeColor( 0, 0, 0, 130 ) );
+	pickedDraw( cap, font, r.lo.x + inset, capMiddle, !usable ? UIStyle::withAlpha( UIStyle::MUTED, 130 ) : use == NULL ? UIStyle::MUTED
+		: use->clashing ? CLASH_COLOR : use->changed ? CHANGED_COLOR : UIStyle::ACTIVE );
+
+	const Bool held = ( modifier & modifiers ) != 0;
+	if( held || ( use && selectionOn( *use ) ) )
+		TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, (Real)max( 1, UIStyle::px( 2.0f ) ), UIStyle::ACTIVE );
+	else
+		UIStyle::litEdge( r, lit ? UIStyle::EDGE_LIT : UIStyle::withAlpha( UIStyle::FRAME, 150 ) );
+}
+
+void drawKeyboard( GameWindow *window, WinInstanceData *instData )
+{
+	const Int modifiers = shownModifiers();
+	const Int hovered = hoveredKey();
+	for( Int each = 0; each < s_keyCount; each++ )
+		drawKey( s_keys[ each ], modifiers, each == hovered );
+}
+
+/// Over the board's left: the Windows layout it is drawn in, which Windows may have no name for.
+void drawLayoutLine( GameWindow *window, WinInstanceData *instData )
+{
+	if( s_layoutName.isEmpty() )
+		return;
 	Int x, y, w, h;
 	window->winGetScreenPosition( &x, &y );
 	window->winGetSize( &w, &h );
-	const Real scale = UIStyle::boardFit( TheDisplay->getWidth(), TheDisplay->getHeight() ).scale;
-	const Int unit = max( 1, REAL_TO_INT_FLOOR( 4.0f * scale + 0.5f ) );	// 4 px at 1080
 	GameFont *label = UIStyle::menuFont( UIStyle::MENU_TEXT_LABEL, TRUE );
 	GameFont *body = UIStyle::menuFont( UIStyle::MENU_TEXT_BODY );
-	GameFont *figure = UIStyle::menuFont( UIStyle::MENU_TEXT_ROW_FIGURE, TRUE );
+	const Int middle = y + h / 2;
+	const Int used = UIStyle::drawTracked( UIStyle::capitals( TheGameText->fetch( "GUI:HotkeysKeyboard" ) ), label, x,
+		middle - label->height / 2, UIStyle::MUTED, UIStyle::MENU_LABEL_TRACKING ) + UIStyle::px( 10.0f );
+	pickedDraw( UIStyle::fitText( s_layoutName, body, w - used ), body, x + used, middle, UIStyle::INK );
+}
 
-	UnicodeString name, key;
-	std::vector< UnicodeString > others;
-	if( s_active == 0 && s_commandRow >= 0 && s_commandRow < (Int)s_rows.size() )
+/// What is carried, under the mouse.
+void drawGhost( GameWindow *window, WinInstanceData *instData )
+{
+	const ICoord2D at = TheMouse->getMouseStatus()->pos;
+	if( s_active == 1 )
 	{
-		const HotkeyCommandRow& row = s_rows[ s_commandRow ];
-		name = commandName( row );
-		key = chordOf( bindingOf( row ) );
-		others = sameChord( row );
+		const Int halfW = UIStyle::px( 61.0f ) / 2, halfH = UIStyle::px( 48.0f ) / 2;
+		TheDisplay->drawImage( s_button->getButtonImage(), at.x - halfW, at.y - halfH, at.x + halfW, at.y + halfH );
+		return;
+	}
+	GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_BODY );
+	const UnicodeString name = commandName( s_rows[ s_commandRow ] );
+	const Int pad = UIStyle::px( 8.0f ), halfW = pickedWidth( name, font ) / 2;
+	IRegion2D box;
+	box.lo.x = at.x - halfW - pad;
+	box.hi.x = at.x + halfW + pad;
+	box.lo.y = at.y - font->height / 2 - pad / 2;
+	box.hi.y = at.y + font->height / 2 + pad / 2;
+	fillRegion( box, GameMakeColor( 0, 0, 0, 220 ) );
+	UIStyle::litEdge( box, UIStyle::EDGE_LIT );
+	pickedDraw( name, font, box.lo.x + pad, at.y, UIStyle::INK );
+}
+
+/// Everything a chord does, by name.
+std::vector< UnicodeString > namesOn( const KeyUse& use )
+{
+	std::vector< UnicodeString > names;
+	for( size_t each = 0; each < use.slots.size(); each++ )
+		names.push_back( buttonName( selectedObject()->slots[ use.slots[ each ] ] ) );
+	for( size_t each = 0; each < use.commands.size(); each++ )
+		names.push_back( commandName( s_rows[ use.commands[ each ] ] ) );
+	return names;
+}
+
+void outlineRegion( const IRegion2D &r, Color color )
+{
+	TheDisplay->drawOpenRect( r.lo.x, r.lo.y, r.hi.x - r.lo.x, r.hi.y - r.lo.y, 1.0f, color );
+}
+
+void drawKeyCell( const KeyCell& key, const IRegion2D& cell )
+{
+	fillRegion( cell, GameMakeColor( 0, 0, 0, 190 ) );
+	if( key.waiting )
+		UIStyle::litEdge( cell, key.edge );
+	else
+		outlineRegion( cell, key.edge );
+	GameFont *font = UIStyle::menuFont( CELL_TEXT, key.waiting );
+	const Int widest = cell.hi.x - cell.lo.x - UIStyle::px( 8.0f );
+	const UnicodeString words = key.waiting ? UIStyle::fitKey( "GUI:HotkeysWaiting", font, widest ) : UIStyle::fitText( key.words, font, widest );
+	pickedDraw( words, font, ( cell.lo.x + cell.hi.x - pickedWidth( words, font ) ) / 2, ( cell.lo.y + cell.hi.y ) / 2, key.ink );
+}
+
+/// The bar's buttons in sight, cameo, name and key, and a scroll track when they do not all fit.
+void drawBar( GameWindow *window, WinInstanceData *instData )
+{
+	const Bool coveredByList = listOpen( s_factionCombo ) || listOpen( s_objectCombo );
+	const Int hovered = coveredByList || s_drag == DRAG_MOVING ? -1 : barLineAt( TheMouse->getMouseStatus()->pos );
+	for( Int row = 0; row < BAR_ROWS && s_barTop + row < (Int)s_barLines.size(); row++ )
+	{
+		const BarLine& line = s_barLines[ s_barTop + row ];
+		const CommandButton *button = selectedObject()->slots[ line.slot ];
+		const Bool isPicked = s_active == 1 && button == s_button;
+		const Int top = row * BAR_ROW_PITCH, bottom = top + BAR_ROW_HEIGHT;
+		const IRegion2D cameo = barRegion( 0, top, BAR_CAMEO_RIGHT, bottom );
+		TheDisplay->drawImage( button->getButtonImage(), cameo.lo.x, cameo.lo.y, cameo.hi.x, cameo.hi.y );
+
+		const IRegion2D plate = barRegion( BAR_NAME_LEFT, top, BAR_NAME_RIGHT, bottom );
+		OptionsHotkeysDrawPlate( plate, isPicked, s_barTop + row == hovered );
+		GameFont *font = UIStyle::menuFont( UIStyle::MENU_TEXT_BODY, isPicked );
+		const Int inset = UIStyle::px( 8.0f );
+		pickedDraw( UIStyle::fitText( line.name, font, plate.hi.x - plate.lo.x - 2 * inset ), font, plate.lo.x + inset,
+			( plate.lo.y + plate.hi.y ) / 2, UIStyle::INK );
+		drawKeyCell( line.cell, barRegion( BAR_KEY_LEFT, top, BAR_KEY_RIGHT, bottom ) );
+	}
+	if( barScrollMost() == 0 )
+		return;
+
+	const IRegion2D track = barRegion( BAR_TRACK_LEFT, 0, BAR_LIST_WIDTH, BAR_LIST_HEIGHT );
+	const Int span = track.hi.y - track.lo.y, count = (Int)s_barLines.size();
+	IRegion2D thumb = track;
+	thumb.lo.y = track.lo.y + span * s_barTop / count;
+	thumb.hi.y = track.lo.y + span * ( s_barTop + BAR_ROWS ) / count;
+	fillRegion( track, UIStyle::FRAME );
+	fillRegion( thumb, UIStyle::EDGE_LIT );
+}
+
+/// The strip at the foot, in one line: the key under the mouse with everything on it, so a clash shows
+/// before it is played; else what an export or an import did; else what is picked and what to say of it.
+void drawPicked( GameWindow *window, WinInstanceData *instData )
+{
+	Int x, y, w, h, keyX, keyY, keyW, keyH;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+	s_default->winGetScreenPosition( &keyX, &keyY );
+	s_default->winGetSize( &keyW, &keyH );
+	// its ground runs on under the two keys, which are drawn after it
+	const IRegion2D strip = { x, y, keyX + keyW + UIStyle::px( 6.0f ), y + h };
+	fillRegion( strip, GameMakeColor( 0, 0, 0, 150 ) );
+	outlineRegion( strip, STRIP_EDGE );
+
+	UnicodeString name;
+	Saying saying;
+	const Int modifiers = shownModifiers();
+	const Int hovered = s_drag == DRAG_MOVING || s_capture != CAPTURE_NONE ? -1 : hoveredKey();
+	const KeyUse *use = hovered >= 0 ? useOf( s_keys[ hovered ].scanCode, modifiers ) : NULL;
+	if( use )
+	{
+		const UnsignedByte scanCode = s_keys[ hovered ].scanCode;
+		name = modifierOf( scanCode ) != NONE ? s_caps[ scanCode ] : chordOf( HotkeyBinding( keyName( scanCode ), modifierName( modifiers ) ) );
+		saying = say( joined( namesOn( *use ) ), use->clashing ? CLASH_COLOR : TEXT_COLOR );
+	}
+	else if( !s_fileNote.isEmpty() )
+		saying = say( s_fileNote, TEXT_COLOR );
+	else if( s_active == 0 && s_commandRow >= 0 )
+	{
+		name = commandName( s_rows[ s_commandRow ] );
+		saying = commandSaying( s_commandRow );
 	}
 	else if( s_active == 1 && s_button )
 	{
-		const BarObject *object = selectedObject();
 		name = buttonName( s_button );
-		if( object )
-		{
-			const std::map< std::string, WideChar > keys = buttonKeys();
-			for( Int slot = 0; slot < BAR_SLOTS; slot++ )
-				if( object->slots[ slot ] == s_button )
-					key = buttonKeyText( object, slot, keys );
-			const std::map< KeyText, std::vector< UnicodeString > > clashes = barClashes( object );
-			std::map< KeyText, std::vector< UnicodeString > >::const_iterator it = clashes.find( key.str() );
-			if( it != clashes.end() )
-				for( size_t each = 0; each < it->second.size(); each++ )
-					if( it->second[ each ].compare( name ) != 0 )
-						others.push_back( it->second[ each ] );
-		}
-		if( key.isEmpty() )
-			key = TheGameText->fetch( "GUI:HotkeysNone" );
+		saying = buttonSaying();
 	}
-	if( name.isEmpty() )
-		return;
+	else
+		saying = say( TheGameText->fetch( "GUI:HotkeysPick" ) );
 
-	UIStyle::drawTracked( UIStyle::capitals( TheGameText->fetch( "GUI:HotkeysPicked" ) ), label, x, y, UIStyle::MUTED, UIStyle::MENU_LABEL_TRACKING );
-	// the key in its box: 40 high, as wide as its word asks
-	const Int boxTop = y + 6 * unit, boxH = 10 * unit;
-	const Int kw = pickedWidth( key, figure );
-	const Int keyW = max( boxH, kw + 6 * unit );
-	TheDisplay->drawFillRect( x, boxTop, keyW, boxH, GameMakeColor( 0, 0, 0, 200 ) );
-	IRegion2D box;
-	box.lo.x = x;
-	box.lo.y = boxTop;
-	box.hi.x = x + keyW;
-	box.hi.y = boxTop + boxH;
-	UIStyle::litEdge( box, UIStyle::EDGE_LIT );
-	pickedDraw( key, figure, x + ( keyW - kw ) / 2, boxTop + boxH / 2, others.empty() ? UIStyle::INK : CLASH_COLOR );
-	pickedDraw( UIStyle::fitText( name, body, w - keyW - 4 * unit ), body, x + keyW + 4 * unit, boxTop + boxH / 2, UIStyle::INK );
+	GameFont *bold = UIStyle::menuFont( UIStyle::MENU_TEXT_BODY, TRUE );
+	GameFont *body = UIStyle::menuFont( UIStyle::MENU_TEXT_BODY );
+	const Int middle = y + h / 2;
+	Int wordsX = x + UIStyle::px( 16.0f );
+	if( !name.isEmpty() )
+		wordsX += pickedDraw( name, bold, wordsX, middle, UIStyle::INK ) + UIStyle::px( 20.0f );
+	pickedDraw( UIStyle::fitText( saying.words, body, x + w - wordsX ), body, wordsX, middle, saying.ink );
+}
 
-	if( others.empty() )
+//-------------------------------------------------------------------------------------------------
+// Export and import
+//-------------------------------------------------------------------------------------------------
+
+/// A file of HotkeyProfiles beside the player's keys, or with no name the folder itself.
+AsciiString profilePath( const std::string& name )
+{
+	AsciiString path = TheGlobalData->getPath_UserData();
+	path.concat( "HotkeyProfiles\\" );
+	path.concat( name.c_str() );
+	return path;
+}
+
+/// The folder's files into the Import list when they are not the ones it shows.
+void readProfiles( void )
+{
+	s_profilesReadMs = Clock_Milliseconds();
+	FilenameList files;
+	TheFileSystem->getFileListInDirectory( profilePath( "" ), "*.ini", files, FALSE );
+	std::vector< std::string > names;
+	for( FilenameListIter it = files.begin(); it != files.end(); ++it )
+		names.push_back( it->reverseFind( '\\' ) + 1 );
+	if( names == s_profiles )
 		return;
-	const Int listTop = boxTop + boxH + 4 * unit;
-	UIStyle::drawTracked( UIStyle::capitals( TheGameText->fetch( "GUI:HotkeysAlsoOnKey" ) ), label, x, listTop, UIStyle::MUTED, UIStyle::MENU_LABEL_TRACKING );
-	Int line = listTop + 5 * unit + 3 * unit;
-	for( size_t each = 0; each < others.size() && line + 3 * unit <= y + h; each++, line += 6 * unit )
-		pickedDraw( UIStyle::fitText( others[ each ], body, w ), body, x, line, CLASH_COLOR );
+	s_profiles.swap( names );
+	s_filling = TRUE;
+	GadgetComboBoxReset( s_import );
+	for( size_t each = 0; each < s_profiles.size(); each++ )
+		GadgetComboBoxAddEntry( s_import, wide( s_profiles[ each ] ), TEXT_COLOR );
+	GadgetComboBoxSetText( s_import, TheGameText->fetch( "GUI:HotkeysImport" ) );
+	s_import->winEnable( !s_profiles.empty() );
+	s_filling = FALSE;
+}
+
+void noteFile( const char *label, const std::string& name )
+{
+	s_fileNote.format( TheGameText->fetch( label ), wide( name ).str() );
+}
+
+/// The shown scheme's keys, unsaved changes included, into a file named after the scheme and the day.
+void exportKeys( void )
+{
+	const time_t now = time( NULL );
+	char day[ 16 ];
+	strftime( day, sizeof( day ), "%Y-%m-%d", localtime( &now ) );
+	TheFileSystem->createDirectory( profilePath( "" ) );
+	const std::string base = std::string( s_scheme == HOTKEY_SCHEME_GRID ? "Key Grid " : "Classic " ) + day;
+	std::string name = base + ".ini";
+	for( Int copy = 2; TheFileSystem->doesFileExist( profilePath( name ).str() ); copy++ )
+		name = base + " (" + std::to_string( copy ) + ").ini";
+
+	const std::string text = Hotkeys_exportText( s_file, s_rows, s_scheme );
+	FILE *file = zh_fopen( profilePath( name ).str(), "wb" );
+	const Bool wrote = file != NULL && fwrite( text.data(), 1, text.size(), file ) == text.size();
+	if( file == NULL || fclose( file ) != 0 || !wrote )
+	{
+		noteFile( "GUI:HotkeysExportFailed", name );
+		return;
+	}
+	readProfiles();
+	noteFile( "GUI:HotkeysExported", name );
+}
+
+/// A profile in place of the keys of the scheme it names, or of the shown one where it names none; like
+/// every change here, written on Accept.
+void importKeys( const std::string& name )
+{
+	const Int LARGEST_KEYS_FILE = 256 * 1024;
+	File *file = TheFileSystem->openFile( profilePath( name ).str(), File::READ | File::BINARY );
+	const Bool readable = file != NULL && file->size() <= LARGEST_KEYS_FILE;
+	if( file )
+		file->close();
+	const std::string text = readable ? readText( profilePath( name ).str() ) : std::string();
+	const Int named = Hotkeys_exportScheme( text );
+	const Int scheme = named >= 0 ? named : s_scheme;
+	SchemeKeys& stash = s_stash[ scheme ];
+	const HotkeysFile keys = Hotkeys_import( text, scheme == s_scheme ? s_rows : stash.rows );
+	if( named < 0 && keys.commands.empty() && keys.buttons.empty() )
+	{
+		noteFile( "GUI:HotkeysNoKeysIn", name );
+		return;
+	}
+	( scheme == s_scheme ? s_file : stash.file ) = keys;
+	( scheme == s_scheme ? s_launcherCommands : stash.launcherCommands ).clear();
+	( scheme == s_scheme ? s_launcherButtons : stash.launcherButtons ).clear();
+	refresh();
+	AsciiString imported;
+	imported.format( "GUI:HotkeysImported%d", scheme );
+	noteFile( imported.str(), name );
+}
+
+void openProfileFolder( void )
+{
+	const AsciiString folder = profilePath( "" );
+	TheFileSystem->createDirectory( folder );
+#if defined(_WIN32)
+	ShellExecuteA( NULL, "open", folder.str(), NULL, NULL, SW_SHOWNORMAL );
+#else
+	std::string url = std::string( "file://" ) + folder.str();
+	std::replace( url.begin(), url.end(), '\\', '/' );
+	if( TheOnlineOpenURLHook )
+		TheOnlineOpenURLHook( url.c_str() );
+#endif
 }
 
 }	// namespace
@@ -866,22 +1822,43 @@ void drawPicked( GameWindow *window, WinInstanceData *instData )
 void OptionsHotkeysInit( void )
 {
 	s_parent = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:OptionsMenuParent" ) );
-	s_commandList = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ListboxHotkeyCommands" ) );
+	s_page = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:PageHotkeys" ) );
+	s_commandsPage = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:PageCommands" ) );
 	s_factionCombo = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ComboBoxHotkeyFaction" ) );
 	s_objectCombo = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ComboBoxHotkeyObject" ) );
-	s_buttonList = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ListboxHotkeyButtons" ) );
-	s_note = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyNote" ) );
-	s_change = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyChange" ) );
+	s_barList = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyButtons" ) );
 	s_clear = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyClear" ) );
 	s_default = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyDefault" ) );
+	s_reset = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyReset" ) );
 	s_schemeCombo = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ComboBoxHudLayout" ) );
 	freePickedTexts();
-	s_picked = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyPicked" ) );
-	if( s_picked )
+	s_import = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ComboBoxHotkeyImport" ) );
+	s_export = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyExport" ) );
+	s_folder = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:ButtonHotkeyFolder" ) );
+	for( Int each = 0; each < MODIFIER_COUNT; each++ )
 	{
-		s_picked->winClearStatus( WIN_STATUS_SEE_THRU );
-		s_picked->winSetDrawFunc( drawPicked );
+		s_modifierBoxes[ each ] = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( MODIFIERS[ each ].box ) );
+		GadgetCheckBoxSetText( s_modifierBoxes[ each ], capText( MODIFIERS[ each ].left ) );
+		GadgetCheckBoxSetChecked( s_modifierBoxes[ each ], FALSE );
 	}
+	s_keyboard = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyKeyboard" ) );
+	s_layoutLine = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyLayout" ) );
+	s_ghost = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyGhost" ) );
+	GameWindow *strip = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:HotkeyPicked" ) );
+	const struct { GameWindow *window; GameWinDrawFunc draw; } DRAWN[] =
+	{
+		{ s_keyboard, drawKeyboard }, { s_layoutLine, drawLayoutLine }, { s_barList, drawBar }, { strip, drawPicked }, { s_ghost, drawGhost },
+	};
+	for( Int each = 0; each < ARRAY_SIZE( DRAWN ); each++ )
+	{
+		DRAWN[ each ].window->winClearStatus( WIN_STATUS_SEE_THRU );
+		DRAWN[ each ].window->winSetDrawFunc( DRAWN[ each ].draw );
+	}
+	s_keyboard->winSetInputFunc( keyboardInput );
+	s_barList->winSetInputFunc( barInput );
+	s_drag = DRAG_NONE;
+	s_barTracking = FALSE;
+	readLayout();
 
 	AsciiString commandMap;
 	commandMap.format( "Data\\%s\\CommandMap.ini", GetRegistryLanguage().str() );
@@ -909,91 +1886,112 @@ void OptionsHotkeysInit( void )
 	for( size_t each = 0; each < s_factions.size(); each++ )
 		GadgetComboBoxAddEntry( s_factionCombo, s_factions[ each ].name, TEXT_COLOR );
 	GadgetComboBoxSetSelectedPos( s_factionCombo, 0 );
+	GadgetComboBoxSetText( s_import, TheGameText->fetch( "GUI:HotkeysImport" ) );
+	s_import->winEnable( FALSE );
 	s_filling = FALSE;
+	s_profiles.clear();
+	readProfiles();
 	fillObjects();
+	s_showCommands = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:CheckHotkeyCommands" ) );
+	GadgetCheckBoxSetChecked( s_showCommands, s_commandsShown );
 	refresh();
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData row )
+/** The page follows the game's layout, the Grid Keys box and Defaults, which sets both without a
+	* message; the board a switch of the Windows layout, and the Import list a file dropped in its folder.
+	* A search shows the commands without the rest, and leaving both lets go of a key being waited for. */
+//-------------------------------------------------------------------------------------------------
+void OptionsHotkeysUpdate( void )
 {
-	if( s_commandList == NULL || s_filling )
-		return FALSE;
-	// the layout combo and the Grid Keys box are the catalog's, so the menu goes on with them after the
-	// page follows.  Picking Key Grid ticks Grid Keys and picking another layout clears it (the owner's,
-	// 2026-11-27); the player may still change the box after
-	if( control != NULL && ( control == s_schemeCombo || ( control == s_gridCheck && s_gridCheck != NULL ) ) )
+	const UnsignedInt PROFILES_EVERY_MS = 1000;
+	if( s_page == NULL )
+		return;
+	if( s_page->winIsHidden() && s_commandsPage->winIsHidden() )
 	{
-		if( control == s_schemeCombo && msg == GCM_SELECTED && s_gridCheck != NULL )
+		if( s_capture != CAPTURE_NONE )
 		{
-			Int layout = -1;
-			GadgetComboBoxGetSelectedPos( s_schemeCombo, &layout );
-			if( layout >= 0 && layout < HUD_LAYOUT_COUNT )
-				GadgetCheckBoxSetChecked( s_gridCheck, layout == HUD_LAYOUT_GRID );
+			s_capture = CAPTURE_NONE;
+			refresh();
 		}
-		if( shownScheme() != s_scheme )
-			showScheme( shownScheme() );
+		return;
+	}
+	if( shownScheme() != s_scheme || shownSlotGrid() != s_slotGrid )
+		showScheme( shownScheme() );
+	if( KeyboardMap_layoutId() != s_layoutId )
+	{
+		readLayout();
+		refresh();
+	}
+	if( Clock_Milliseconds() - s_profilesReadMs >= PROFILES_EVERY_MS && !listOpen( s_import ) )
+		readProfiles();
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control )
+{
+	if( s_page == NULL || s_filling )
+		return FALSE;
+	// the layout combo is the catalog's, so the menu goes on with it.  Picking Key Grid ticks Grid Keys and
+	// picking another layout clears it (the owner's, 2026-11-27); the player may still change the box after
+	if( control != NULL && control == s_schemeCombo && msg == GCM_SELECTED )
+	{
+		GadgetCheckBoxSetChecked( s_gridCheck, shownLayout() == HUD_LAYOUT_GRID );
 		return FALSE;
 	}
-	const Bool ours = control == s_commandList || control == s_buttonList || control == s_factionCombo
-		|| control == s_objectCombo || control == s_change || control == s_clear || control == s_default;
+	// a modifier's box is read as the board draws, and a key being waited for can still be clicked with it
+	for( Int each = 0; each < MODIFIER_COUNT; each++ )
+		if( control != NULL && control == s_modifierBoxes[ each ] )
+			return TRUE;
+	if( control != NULL && control == s_showCommands )
+	{
+		s_commandsShown = GadgetCheckBoxIsChecked( s_showCommands );
+		mapKeys();
+		return TRUE;
+	}
+	const Bool ours = control == s_factionCombo || control == s_objectCombo || control == s_clear || control == s_default
+		|| control == s_reset || control == s_import || control == s_export || control == s_folder;
 	if( !ours )
 		return FALSE;
 	// a press anywhere on the page lets go of a key being waited for
-	const Bool wasWaiting = s_capture != CAPTURE_NONE;
 	s_capture = CAPTURE_NONE;
 
 	if( msg == GCM_SELECTED )
 	{
+		if( control == s_import )
+		{
+			Int picked = -1;
+			GadgetComboBoxGetSelectedPos( s_import, &picked );
+			if( picked >= 0 && picked < (Int)s_profiles.size() )
+				importKeys( s_profiles[ picked ] );
+			// the list is filled afresh at the next look, which puts its own word back in the box
+			s_profiles.clear();
+			return TRUE;
+		}
 		if( control == s_factionCombo )
 			fillObjects();
 		else
 		{
 			s_button = NULL;
-			fillButtons();
-		}
-	}
-	else if( msg == GLM_SELECTED || msg == GLM_DOUBLE_CLICKED )
-	{
-		if( (Int)row < 0 )
-			return TRUE;
-		if( control == s_commandList )
-		{
-			const Int index = (Int)(intptr_t)GadgetListBoxGetItemData( s_commandList, (Int)row, 0 ) - 1;
-			if( index < 0 )
-				return TRUE;	// a category's heading
-			s_active = 0;
-			s_commandRow = index;
-		}
-		else
-		{
-			s_active = 1;
-			s_button = (const CommandButton *)GadgetListBoxGetItemData( s_buttonList, (Int)row, 0 );
-		}
-		if( msg == GLM_DOUBLE_CLICKED )
-		{
-			startCapture();
-			return TRUE;
+			s_barTop = 0;
 		}
 	}
 	else if( msg == GBM_SELECTED )
 	{
-		if( control == s_change && !wasWaiting )
-		{
-			startCapture();
-			return TRUE;
-		}
 		if( control == s_clear )
+			clearSelected();
+		else if( control == s_default )
+			resetSelected();
+		else if( control == s_reset )
+			resetEverything();
+		else if( control == s_export )
 		{
-			const HotkeyBinding none;
-			applySelected( &none, FALSE );
+			refresh();
+			exportKeys();
 			return TRUE;
 		}
-		if( control == s_default )
-		{
-			applySelected( NULL, TRUE );
-			return TRUE;
-		}
+		else if( control == s_folder )
+			openProfileFolder();
 	}
 	refresh();
 	return TRUE;
@@ -1002,9 +2000,15 @@ Bool OptionsHotkeysSystem( UnsignedInt msg, GameWindow *control, WindowMsgData r
 //-------------------------------------------------------------------------------------------------
 Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 {
-	if( s_capture == CAPTURE_NONE )
-		return FALSE;
 	const Bool down = BitTest( state, KEY_STATE_DOWN );
+	if( s_capture == CAPTURE_NONE )
+	{
+		if( s_drag != DRAG_MOVING || key != KEY_ESC )
+			return FALSE;
+		if( !down )
+			endDrag();
+		return TRUE;
+	}
 	if( key == KEY_ESC )
 	{
 		if( !down )
@@ -1016,64 +2020,30 @@ Bool OptionsHotkeysKey( UnsignedByte key, Int state )
 	}
 	if( BitTest( state, KEY_STATE_AUTOREPEAT ) )
 		return TRUE;
-	const Bool ctrl = BitTest( state, KEY_STATE_CONTROL ), alt = BitTest( state, KEY_STATE_ALT ), shift = BitTest( state, KEY_STATE_SHIFT );
-	const Bool ctrlKey = key == KEY_LCTRL || key == KEY_RCTRL, altKey = key == KEY_LALT || key == KEY_RALT;
-	const Bool shiftKey = key == KEY_LSHIFT || key == KEY_RSHIFT;
-	const Bool hold = s_capture == CAPTURE_COMMAND && s_rows[ s_commandRow ].hold;
-
-	if( hold )
+	const Int modifier = modifierOf( key );
+	if( modifier != NONE )
 	{
-		// a modifier let go with no key between is the hold alone
-		const char *alone = ctrlKey ? "CTRL" : altKey ? "ALT" : shiftKey ? "SHIFT" : NULL;
-		if( alone )
-		{
-			if( down )
-				s_holdCandidate = s_holdCandidate.empty() ? std::string( alone ) : std::string( "-" );
-			else if( s_holdCandidate == alone )
-			{
-				const HotkeyBinding binding( "", alone );
-				applySelected( &binding, FALSE );
-			}
-			return TRUE;
-		}
-		const std::string name = keyName( key );
-		if( down && !name.empty() )
-		{
-			const HotkeyBinding binding( name, modifierName( ctrl, alt, shift ) );
-			applySelected( &binding, FALSE );
-		}
-		else if( down )
-			s_holdCandidate = "-";
+		// a modifier let go with no key between is a hold alone; any other command waits on for its key
+		if( down )
+			s_holdCandidate = s_holdCandidate == NONE ? modifier : HOLD_SPOILT;
+		else if( s_holdCandidate == modifier )
+			bindSelected( key, NONE );
+		// Alt+Shift, which switches the Windows layout, is no hold; with both let go the next press starts afresh
+		if( !down && modifiersIn( state ) == NONE )
+			s_holdCandidate = NONE;
 		return TRUE;
 	}
-	if( !down || ctrlKey || altKey || shiftKey )
-		return TRUE;
-	const std::string name = keyName( key );
-	if( name.empty() )
-		return TRUE;
-	if( s_capture == CAPTURE_BUTTON )
-	{
-		// a button takes a key that types one letter or digit, bare: the bar finds its button by the
-		// character the key types (HotKeyManager::nameOf), and a stroke with Ctrl or Alt is the
-		// command map's (barHoldsKey). A digit on a showing button takes the stroke from that team key
-		if( name.size() == 5 && isalnum( (unsigned char)name[ 4 ] ) )
-		{
-			const HotkeyBinding letter( name, "NONE" );
-			applySelected( &letter, FALSE );
-		}
-		return TRUE;
-	}
-	const HotkeyBinding chord( name, modifierName( ctrl, alt, shift ) );
-	applySelected( &chord, FALSE );
+	if( down && !bindSelected( key, modifiersIn( state ) ) )
+		s_holdCandidate = HOLD_SPOILT;
 	return TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
 void OptionsHotkeysSave( void )
 {
-	if( s_commandList == NULL )
+	if( s_page == NULL )
 		return;
-	s_commandList = NULL;
+	s_page = NULL;
 	// every scheme into the stash, the shown one included
 	swapShown( s_scheme );
 	Bool wrote = FALSE;
@@ -1105,8 +2075,70 @@ void OptionsHotkeysSave( void )
 //-------------------------------------------------------------------------------------------------
 void OptionsHotkeysClose( void )
 {
-	s_commandList = NULL;
+	if( s_drag != DRAG_NONE )
+		endDrag();
+	s_page = NULL;
 	s_capture = CAPTURE_NONE;
-	s_picked = NULL;
 	freePickedTexts();
+}
+
+//-------------------------------------------------------------------------------------------------
+std::vector< HotkeyLine > OptionsHotkeysLines( void )
+{
+	// Key Grid's rows are Classic's with two of its own after them (HotkeyScheme_applyToRows), so the
+	// longer of the two lists has both schemes' commands at one index each
+	const std::vector< HotkeyCommandRow >& other = s_stash[ s_scheme == HOTKEY_SCHEME_CLASSIC ? HOTKEY_SCHEME_GRID : HOTKEY_SCHEME_CLASSIC ].rows;
+	const std::vector< HotkeyCommandRow >& rows = other.size() > s_rows.size() ? other : s_rows;
+	std::vector< HotkeyLine > lines;
+	for( Int section = 0; section < ARRAY_SIZE( SECTIONS ); section++ )
+		for( Int each = 0; each < (Int)rows.size(); each++ )
+			if( sectionOf( rows[ each ] ) == SECTIONS[ section ] )
+			{
+				const HotkeyLine line = { SECTIONS[ section ], each, AsciiString( rows[ each ].id.c_str() ), commandName( rows[ each ] ) };
+				lines.push_back( line );
+			}
+	return lines;
+}
+
+Bool OptionsHotkeysHas( Int command )
+{
+	return command < (Int)s_rows.size();
+}
+
+Bool OptionsHotkeysIsPicked( Int command )
+{
+	return s_active == 0 && command == s_commandRow;
+}
+
+UnicodeString OptionsHotkeysSays( Int command )
+{
+	return commandSaying( command ).words;
+}
+
+void OptionsHotkeysDrawPlate( const IRegion2D &plate, Bool picked, Bool hovered )
+{
+	fillRegion( plate, GameMakeColor( 0, 0, 0, 130 ) );
+	if( picked || hovered )
+		fillRegion( plate, UIStyle::withAlpha( picked ? UIStyle::INK : UIStyle::EDGE_LIT, 22 ) );
+}
+
+void OptionsHotkeysDrawCell( Int command, const IRegion2D &cell )
+{
+	drawKeyCell( s_commandCells[ command ], cell );
+}
+
+WindowMsgHandledType OptionsHotkeysRowInput( GameWindow *row, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	if( msg == GWM_LEFT_DOWN )
+	{
+		s_active = 0;
+		s_commandRow = (Int)(intptr_t)row->winGetUserData();
+		s_capture = CAPTURE_NONE;
+		refresh();
+	}
+	Int x, y, w, h;
+	row->winGetScreenPosition( &x, &y );
+	row->winGetSize( &w, &h );
+	const ICoord2D at = pointOf( mData1 );
+	return rowInput( row, msg, at, at.x >= x + w - UIStyle::px( (Real)HOTKEY_CELL_WIDTH ) );
 }

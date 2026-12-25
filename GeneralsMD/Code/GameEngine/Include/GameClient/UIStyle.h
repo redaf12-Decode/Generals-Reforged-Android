@@ -40,6 +40,7 @@ class DisplayString;
 class GameWindow;
 class Image;
 class PlayerTemplate;
+class WinInstanceData;
 struct OnlinePlayerInfo;
 
 namespace UIStyle
@@ -71,10 +72,7 @@ namespace UIStyle
 	extern const Color SHADOW;
 	extern const Color SHELL_DIM;				///< the staging rooms' dimming of what stands behind their panel
 
-	/// a check box's square on the phone, inside its 48 dp row: 24 read small beside the 48 dp slider thumbs
-	const Real TOUCH_CHECK_BOX_DP = 32.0f;
-
-	/// the staging rooms' geometry on the 1920x1080 board (Tools/lobbyroom_layout.py): the panel on
+	/// the staging rooms' geometry on the 1920x1080 board: the panel on
 	/// the score screen's ruler frame's bright line, the title, the header line, the seat inset and
 	/// the button row; the load and score screens stand on it too
 	const Real ROOM_PANEL_LEFT = 96.0f;
@@ -165,6 +163,8 @@ namespace UIStyle
 	Bool hasText( const char *key );
 	/// the string of key fitted in font, its "<key>_Short" form tried before the automatic one
 	UnicodeString fitKey( const char *key, GameFont *font, Int widest );
+	/// fitKey for a label drawn in capitals, which are wider than the words: measured as it is drawn
+	UnicodeString fitCapitals( const char *key, GameFont *font, Int widest );
 	/// a player's name fitted in font: whole, or cut with an ellipsis, never abbreviated
 	UnicodeString fitName( const UnicodeString &name, GameFont *font, Int widest );
 
@@ -241,15 +241,15 @@ namespace UIStyle
 		* the selected portrait of the army's StartingBuilding, the Command Center (SAComCentr_L), else its
 		* button, else the army's logo; NULL for none. */
 	const Image *armyPortrait( const PlayerTemplate *army );
-	/** The picture a seat goes by (rooms, army picker, load, score, replays, observer): a plain side (America, China, GLA,
-		* Turkiye) shows its general's face (FactionPortrait<Side>) instead of its Command Center; a
+	/** The picture a seat goes by (rooms, army picker, load, score, replays, observer): a plain side (America, China, GLA)
+		* shows its general's face (FactionPortrait<Side>) instead of its Command Center; a
 		* general, Random and anything else keeps armyPortrait. */
 	const Image *factionPortrait( const PlayerTemplate *army );
 	/// image scaled to cover the box, keeping its shape, the overflow cut off: sideways evenly, from the
-	/// top a quarter of it, so a portrait keeps its head.  within, when given, is a clip the caller holds:
-	/// the picture stays inside it too, and it is the clip again afterwards (else clipping goes off)
+	/// top a quarter of it, so a portrait keeps its head.  within, when given, bounds the picture too.
+	/// Clipping is off afterwards either way
 	void coverImage( const Image *image, Int x, Int y, Int width, Int height, const IRegion2D *within = NULL );
-	/// a rating to two decimals, the language's way: 22.70, and 22,70 in Turkish, German, French,
+	/// a rating to two decimals, the language's way: 22.70 in English and Arabic, 22,70 in Turkish, German, French,
 	/// Russian and Ukrainian; sign puts a + before a rise, for a change.  Never "-0.00".
 	UnicodeString ratingTextIn( Real rating, Bool sign, Int language );
 	UnicodeString ratingText( Real rating, Bool sign = FALSE );
@@ -260,7 +260,7 @@ namespace UIStyle
 	UnicodeString ladderText( Real value, Bool elo, Bool sign = FALSE );
 	/// part of whole in whole percent, rounded half up; 0 with no whole
 	Int percent( Int part, Int whole );
-	/// a percentage the language's way: 55%, %55 in Turkish (as the load screen's YÜKLENİYOR %81),
+	/// a percentage the language's way: 55% in English and Arabic, %55 in Turkish (as the load screen's YÜKLENİYOR %81),
 	/// 55 % in German, French, Russian and Ukrainian
 	UnicodeString percentTextIn( Int value, Int language );
 	UnicodeString percentText( Int value );
@@ -270,22 +270,16 @@ namespace UIStyle
 
 	//-----------------------------------------------------------------------------------------------
 	// The online pages in the menu language (MENU-REDESIGN.md packages 9 to 11, the design in
-	// screens/online-entry/README-online-entry.md and header.py): the hub, Quick Match, Custom games,
-	// Ladder and Skins stand in frame A on the board with five tabs on its tab row; the login is a
-	// dialog with the same head.  Their masters (Tools/online_layout.py) are authored at 1920x1080 and
-	// fitted at one scale, centred, the board's own fit.
+	// screens/online-entry/README-online-entry.md and header.py): the login, the hub, Custom games,
+	// Ladder and Skins stand in frame A on the board.  Their masters (Tools/online_layout.py) are
+	// authored at 1920x1080 and fitted at one scale, centred, the board's own fit.
 	//-----------------------------------------------------------------------------------------------
 	const Int ONLINE_LEFT = 60;										///< the content's edges, 28 in from the panel
 	const Int ONLINE_RIGHT = 1860;
 	const Real ONLINE_CONTENT_TOP = 182.0f;				///< MENU_CONTENT_TOP
-	const Real ONLINE_CONTENT_BOTTOM = 946.0f;		///< 16 over the foot rule
+	const Real ONLINE_CONTENT_BOTTOM = 946.0f;		///< 30 over the key row
 	const Real ONLINE_SIDE_WIDTH = 600.0f;				///< the side column; the main column takes the rest
 	const Real ONLINE_COLUMN_GAP = 24.0f;
-	/// the login's dialog: the head keeps its offsets from the corner, content from 102 under its top
-	const Int ONLINE_LOGIN_LEFT = 340;
-	const Int ONLINE_LOGIN_TOP = 241;
-	const Int ONLINE_LOGIN_RIGHT = 1580;
-	const Int ONLINE_LOGIN_BOTTOM = 839;
 	const Real ROOM_INSET_RIGHT = 1796.0f;				///< TEMP package 9: goes once its callers convert
 	const Real ONLINE_TABS_TOP = 158.0f;
 	const Real ONLINE_TABS_BOTTOM = 190.0f;
@@ -300,19 +294,15 @@ namespace UIStyle
 	/// ONLINE_LEFT to ONLINE_COLUMN_GAP before it.  1176 and 600 at 16:9; at 4:3 the side keeps its
 	/// width and the main column narrows.
 	void onlineColumns( IRegion2D &main, IRegion2D &side );
-	/// the page's panel on the screen: frame A's, or the login's dialog on a page with no tabs
-	IRegion2D onlinePanel( void );
 	/// a box inside a page: black at 70 in a 1 px FRAME edge
 	void onlineBox( const IRegion2D &box );
-	/** A box's section head: words in 14 px bold capitals, ACTIVE, with their top at top, and a lit
-		* 1 px FRAME rule from left to right 24 under it.  Returns the y 26 under top, where the section's
-		* content starts.  This sets the words' font. */
-	Int onlineSection( DisplayString *words, Int left, Int right, Int top );
 	/// a chip: 14 px bold capitals in a 1 px box 22 high, centred on middle from x; lit is an EDGE
 	/// wash and edge with INK words (a win, Playing, the notice), else FRAME and MUTED.  Its width.
 	Int onlineChip( DisplayString *label, Int x, Int middle, Bool lit );
-	/// a ping light for a round trip in milliseconds, the lobby's rule (LobbyPingImage) on
-	/// TheGameSpyConfig's cut-offs: Ping03 good, Ping02 middling, Ping01 bad; NULL for an unknown (< 0)
+	/// how good a round trip in milliseconds is, the lobby's rule (LobbyPingImage) on TheGameSpyConfig's cut-offs
+	enum PingGrade { PING_GOOD, PING_MIDDLING, PING_BAD };
+	PingGrade pingGrade( Int ms );
+	/// pingGrade's light: Ping03 good, Ping02 middling, Ping01 bad; NULL for an unknown (< 0)
 	const Image *pingImage( Int ms );
 	/// a nick's zerohour.gg badges (OnlineBadgesOf): for an admin, the crimson-gold ADMIN pill followed by
 	/// the command shield, then supporter grade, Bug Hunter, Special Thanks, up to most icons.  The row's
@@ -335,44 +325,35 @@ namespace UIStyle
 	/// each part left out while unknown, empty with no server
 	UnicodeString onlineServerLine( void );
 
-	/// the five tabs, in the masters' order; their buttons are TabHome, TabQuickMatch, TabCustom,
-	/// TabLadder and TabSkins
+	/// the tabs from the left.  Four have a button in the masters: TabHome, TabCustom, TabLadder and TabSkins, which the
+	/// online home hides under OnlineHead.cpp's own and keeps for whether each is live
 	enum OnlineTab
 	{
 		ONLINE_TAB_NONE = -1,
 		ONLINE_TAB_HOME,
-		ONLINE_TAB_QUICK_MATCH,
 		ONLINE_TAB_CUSTOM,
+		ONLINE_TAB_MISSIONS,
 		ONLINE_TAB_LADDER,
+		ONLINE_TAB_PASS,
 		ONLINE_TAB_SKINS,
+		ONLINE_TAB_PROFILE,			///< in no row: a player's page, which his name or his card opens
+		SOLO_TAB_HOME,					///< from here on the offline game's (SoloShell.h), which have a row of their own
+		SOLO_TAB_SKIRMISH,
+		SOLO_TAB_MISSIONS,
+		SOLO_TAB_LAN,
+		SOLO_TAB_SAVED,
 		ONLINE_TAB_COUNT
 	};
 	/** An online page's init: finds the tab buttons of layout ("WOLLadderScreen.wnd") under parent by
 		* name, puts their labels in capitals, sizes each to its words (16 px bold plus 28 a side) and
-		* stands them 8 apart from ONLINE_LEFT on the tab row, drawn as menuTab with open's tab open, and
-		* makes the header's words.  A page with no tabs (the login) passes ONLINE_TAB_NONE and gets the
-		* dialog's head with the wordmark.  Pair it with onlinePageShutdown, from the page's shutdown. */
+		* stands them 8 apart from ONLINE_LEFT on the tab row, drawn as menuTab with open's tab open.  A
+		* page with no tabs (the login) passes ONLINE_TAB_NONE.  Pair it with onlinePageShutdown, from the
+		* page's shutdown. */
 	void onlinePageInit( GameWindow *parent, const char *layout, OnlineTab open );
-	/// frees what onlinePageInit made, unless a later page's init (pushed in the same step) owns it now
+	/// forgets the page onlinePageInit was given, unless a later page's init (pushed in the same step) took its place
 	void onlinePageShutdown( GameWindow *parent );
-	/// an online page with this head is up: it carries the server's notice itself (InGameUI's plate stands down)
+	/// an online page is up: it carries the server's notice itself (InGameUI's plate stands down)
 	Bool onlinePageShowing( void );
-	/** The head, from the draw callback of the page's panel window (before its children draw): the glass
-		* and frame A round onlinePanel, the title in 40 px bold capitals at the content's left (title, or
-		* with none the words of the master's hidden StaticTextTitle), a MUTED subtitle after it, the lit
-		* header rule at 110.  Signed in, the title row's right end is the player's line, right to left:
-		* the Bot ELO and the ELO as a label and a figure, the tier, the nick in gold, the tier's rank
-		* portrait (a "?" well while unranked); the server's notice stands between it and the title as
-		* a chip and its words; the tab row's right end is the server, its ping light (pingImage) and
-		* round trip.  The friends package's FRIENDS key goes left of that server line, its invite toast
-		* under the head's right end.  Signed out (the login) the wordmark takes the player's line's place. */
-	void onlineHeader( const UnicodeString &title, const UnicodeString &subtitle = UnicodeString::TheEmptyString );
-	/// the friends package's FRIENDS key: onlineHeader keeps width1080 (and 24 of air) clear at the
-	/// left of the server's words on the tab row, the name cut shorter for it; 0 for no key
-	void onlineReserveFriendsKey( Int width1080 );
-	/// where the last onlineHeader stood that key, on the screen, 36 high on the tab row's middle;
-	/// empty (lo.x == hi.x) when the header drew none (signed out, nothing reserved, no page)
-	IRegion2D onlineFriendsKeyRect( void );
 	/// a page's way out to a tab: its Back with the tab as the argument (see onlineTabClicked)
 	typedef void (*OnlineLeave)( OnlineTab to );
 	/** For the page's GBM_SELECTED: TRUE when control is one of its tabs, and the page then returns
@@ -383,8 +364,13 @@ namespace UIStyle
 		* it as its next screen and pops, so its shutdown pushes it over the uncovered hub, and Home
 		* (NULL) only pops. */
 	Bool onlineTabClicked( GameWindow *control, OnlineLeave leave );
-	/// the layout a tab opens, NULL for Home; Ladder and Skins share WOLLadderScreen.wnd
+	/// the same for a tab that is no master's window
+	void onlineTabPress( OnlineTab tab, OnlineLeave leave );
+	/// the layout a tab opens, NULL for what the home has; Ladder and Skins share WOLLadderScreen.wnd
 	const char *onlineTabScreen( OnlineTab tab );
+	/// a tab's button on the page onlinePageInit was last called for, NULL without one, and the tab open there
+	GameWindow *onlineTabWindow( OnlineTab tab );
+	OnlineTab onlineTabOpen( void );
 	/// the tab the last click went to, so WOLLadderScreen.wnd opens as Skins; read it before
 	/// onlinePageInit, which clears it
 	OnlineTab onlineTabAsked( void );
@@ -411,7 +397,6 @@ namespace UIStyle
 	const Int MENU_TABS_TOP = 126;
 	const Int MENU_TABS_BOTTOM = 162;
 	const Int MENU_CONTENT_TOP = 182;
-	const Int MENU_FOOT_RULE = 962;				///< the faint rule over the key row
 	const Int MENU_KEYS_TOP = 976;
 	const Int MENU_KEYS_BOTTOM = 1028;
 	const Int MENU_KEY_WIDTH = 300;
@@ -472,12 +457,6 @@ namespace UIStyle
 	/// 20 px off each corner, one cyan accent over the title.  panel is on the screen; the ticks are
 	/// placed by the board's scale.  It dims the world outside the panel itself (dimOutside 120).
 	void frameA( const IRegion2D &panel );
-	/** Touch mode's frame A: the same edge, scale and accent drawn wholly inside panel, so a panel on
-		* the safe area puts nothing in the side inset or past the screen's edge.  The edge stands in by
-		* its own glow, the ticks point inward, the corners' returns are a heavier L on the corner itself
-		* and the accent hangs under the top edge.  outsideAlpha dims the screen round the panel (0 none):
-		* a sheet's 240 leaves the inset strips dark, nothing of the screen beneath at its sides. */
-	void frameTouch( const IRegion2D &panel, Int outsideAlpha );
 	/// the length at 1080 of the tick index steps of 8 px from the corner: 14, 8 or 4
 	Int frameTickLength( Int index );
 	const Int FRAME_TICK_STEP = 8;
@@ -499,6 +478,8 @@ namespace UIStyle
 	/// MENU_TEXT_KEY bold, centred; this sets its font.
 	enum KeyState { KEY_NORMAL, KEY_HOVER, KEY_PRESSED, KEY_DISABLED };
 	void menuKey( const IRegion2D &box, DisplayString *label, KeyState state, Bool primary );
+	/// a push button's state as a key's, for a page that draws the key itself
+	KeyState keyStateOf( GameWindow *window, WinInstanceData *instData );
 	/** A push button drawn as menuKey from its own state (hilite, selected, enabled) and text.
 		* primary puts the lit key on it.  A debug build asserts when two primaries under one top
 		* level window are drawn in one frame. */
@@ -571,6 +552,9 @@ namespace UIStyle
 		* after each letter at 1080, scaled with the board.  Returns the width drawn. */
 	Int drawTracked( const UnicodeString &text, GameFont *font, Int x, Int y, Color color, Real tracking1080 );
 	Int trackedWidth( const UnicodeString &text, GameFont *font, Real tracking1080 );
+	/// text in capitals, abbreviated as fitText does but measured as drawTracked draws it, letter spacing included
+	UnicodeString fitCapitals( const UnicodeString &text, GameFont *font, Int widest, Real tracking1080,
+		const UnicodeString &shortForm = UnicodeString::TheEmptyString );
 	/// the pure part: the letters' advances summed, trackingPx between each two
 	Int trackedWidthOf( const UnicodeString &text, Int trackingPx, TextMeasure measure, void *context );
 	const Real MENU_LABEL_TRACKING = 1.2f;		///< the 14 px capitals' spacing at 1080

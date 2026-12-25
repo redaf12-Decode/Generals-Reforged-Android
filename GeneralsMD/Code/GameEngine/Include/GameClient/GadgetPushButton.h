@@ -78,13 +78,15 @@ Bool GadgetCheckLikeButtonIsChecked( GameWindow *g );
 void GadgetButtonEnableCheckLike( GameWindow *g, Bool makeCheckLike, Bool initiallyChecked );
 
 void GadgetButtonSetText( GameWindow *g, UnicodeString text );
-void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color ); //Darkens the progress
+void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color, Int seconds = -1 ); //Darkens the progress; seconds left in the corner unless -1
 void GadgetButtonClearClock( GameWindow *g );	//Takes the clock back off, see GadgetButtonDrawClock
-void GadgetButtonDrawInverseClock( GameWindow *g, Int percent, Color color ); //Darkens the remaining portion.
+void GadgetButtonDrawInverseClock( GameWindow *g, Int percent, Color color, Int seconds = -1 ); //Darkens the remaining portion; seconds as above
 void GadgetButtonDrawOverlayImage( GameWindow *g, const Image *image );
 void GadgetButtonSetBorder( GameWindow *g, Color color, Bool drawBorder = TRUE );
 void GadgetButtonSetCount( GameWindow *g, Int count );
+void GadgetButtonSetRunCount( GameWindow *g, Int count );	// "xN" in the corner, none for 1
 void GadgetButtonSetRepeat( GameWindow *g, Bool repeat );
+void GadgetButtonSetCaption( GameWindow *g, const UnicodeString &caption );	// stands in for a missing picture
 void GadgetButtonSetData(GameWindow *g, void *data);
 void *GadgetButtonGetData(GameWindow *g);
 void GadgetButtonSetAltSound( GameWindow *g, AsciiString altSound );

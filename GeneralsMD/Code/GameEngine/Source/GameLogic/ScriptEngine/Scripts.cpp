@@ -272,11 +272,11 @@ void ScriptList::xfer( Xfer *xfer )
 
 	}  // end if
 
-	// all script data here
-	for( script = getScript(); script; script = script->getNext() )	{
+	// all script data here.  A save that holds none is asked for none: the count used to be looked at
+	// after the first read, so a list of 0 beside a map's 26 ran on through the rest of the file
+	for( script = getScript(); script && scriptCount > 0; script = script->getNext() )	{
 		xfer->xferSnapshot( script );
 		scriptCount--;
-		if (scriptCount==0) break;
 	}
 	if (scriptCount>0) {
 		DEBUG_CRASH(("Stripping out extra scripts - Bad..."));
@@ -302,10 +302,9 @@ void ScriptList::xfer( Xfer *xfer )
 	}  // end if
 
 	// all script group data
-	for( scriptGroup = getScriptGroup(); scriptGroup; scriptGroup = scriptGroup->getNext() ) {
+	for( scriptGroup = getScriptGroup(); scriptGroup && scriptGroupCount > 0; scriptGroup = scriptGroup->getNext() ) {
 		xfer->xferSnapshot( scriptGroup );
 		scriptGroupCount--;
-		if (scriptGroupCount==0) break;
 	}
 	if (scriptGroupCount>0) {
 		DEBUG_CRASH(("Stripping out extra groups. - Bad..."));
@@ -719,10 +718,9 @@ void ScriptGroup::xfer( Xfer *xfer )
 	}  // end if
 
 	// xfer script data
-	for( script = getScript(); script; script = script->getNext() )	{
+	for( script = getScript(); script && scriptCount > 0; script = script->getNext() )	{
 		xfer->xferSnapshot( script );
 		scriptCount--;
-		if (scriptCount==0) break;
 	}
 	if (scriptCount>0) {
 		DEBUG_CRASH(("Stripping out extra scripts - Bad..."));
@@ -1737,6 +1735,15 @@ void Condition::WriteConditionDataChunk(DataChunkOutput &chunkWriter, Condition	
 		pCondition = pCondition->getNext();
 	}	
 }
+/// a kind of object parameter ReadParameter could not name, which leaves its action or condition doing nothing
+static Bool namesUnknownKindOf(Parameter *const *parms, Int count)
+{
+	for (Int i = 0; i < count; ++i)
+		if (parms[i] && parms[i]->getParameterType() == Parameter::KIND_OF_PARAM && parms[i]->getInt() == KINDOF_INVALID)
+			return TRUE;
+	return FALSE;
+}
+
 /**
 * Condition::ParseConditionDataChunk - read a condition.
 * Format is the newer CHUNKY format.
@@ -1789,7 +1796,9 @@ Bool Condition::ParseConditionDataChunk(DataChunkInput &file, DataChunkInfo *inf
 		pCondition->deleteInstance();
 		throw;
 	}
-	
+	if (namesUnknownKindOf(pCondition->m_parms, pCondition->m_numParms))
+		pCondition->m_conditionType = CONDITION_FALSE;
+
 	if (file.getChunkVersion() < K_SCRIPT_CONDITION_VERSION_2) {
 		for (int j = 0; ParameterChangesVer2[j] != -1; ++j) {
 			if (pCondition->m_conditionType == ParameterChangesVer2[j]) {
@@ -2323,8 +2332,12 @@ Parameter *Parameter::ReadParameter(DataChunkInput &file)
 			}
 			if (!found) 
       {
-				DEBUG_CRASH(("Unable to find Kindof '%s', please call JKM (x36872).", pParm->m_string.str()));
-				throw ERROR_BUG;
+				// A map made for a mod names a kind this game does not have. That used to throw out of the
+				// map load and take the whole game down at the start of the match (crash reports 5116 to
+				// 5118); the action or condition holding it is switched off instead, as EA's own reader
+				// does with an action it does not know. Every machine reads the same file the same way.
+				DEBUG_LOG(("Script parameter names an unknown kind '%s'; its action or condition is switched off\n", pParm->m_string.str()));
+				pParm->m_int = KINDOF_INVALID;
 			}
 		} 
     else 
@@ -2571,6 +2584,8 @@ ScriptAction *ScriptAction::ParseAction(DataChunkInput &file, DataChunkInfo *inf
 		pScriptAction->deleteInstance();
 		throw;
 	}
+	if (namesUnknownKindOf(pScriptAction->m_parms, pScriptAction->m_numParms))
+		pScriptAction->m_actionType = ScriptAction::NO_OP;
 
 	// heal old files.
 	switch (pScriptAction->getActionType()) 

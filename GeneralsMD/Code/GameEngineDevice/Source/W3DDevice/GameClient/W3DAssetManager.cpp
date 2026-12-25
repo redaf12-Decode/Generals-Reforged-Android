@@ -94,6 +94,9 @@ const float H_epsilon(1.0f);
 const float S_epsilon(0.01f);
 const float V_epsilon(0.01f);
 
+// A texture name past a mod's "M<n>~" prefix, for the checks that read the retail naming ("ZHC...").
+static inline const char *Mod_Bare_Name(const char *name) { return name + WW3D_Mod_Prefix_Length(name); }
+
 //---------------------------------------------------------------------
 // Externs defined somewhere in W3D.
 //---------------------------------------------------------------------
@@ -188,7 +191,7 @@ TextureClass *	W3DAssetManager::Get_Texture
 	//Just call the base implementation after adjusting reduction to deal
 	//with our special types.
 
-	if (TankSkin_houseColorPart(filename))
+	if (filename && TankSkin_houseColorPart(Mod_Bare_Name(filename)))
 		allow_reduction = false;	//don't allow reduction on our infantry textures.
 
 	return WW3DAssetManager::Get_Texture(	filename, 
@@ -415,15 +418,15 @@ static Bool skinSheetExists(const char *sheet)
 	(ZHC*, an infantryman's whole body) swaps only where the table names it, for a copy that keeps the
 	ZHC name after its prefix (TankSkin_houseColorPart), so Recolor_Asset after this still puts the
 	team colour on it.  A missing replacement, or its archive shut under Classic Graphics, costs the
-	look, never the model. */
-void W3DAssetManager::applySkin(RenderObjClass *robj, Int skin)
+	look, never the model.  modelName is the whole model's, for the table's lines that name one. */
+void W3DAssetManager::applySkin(RenderObjClass *robj, Int skin, const char *modelName)
 {
 	if (robj->Class_ID() == RenderObjClass::CLASSID_HLOD)
 	{
 		for (Int i = 0; i < robj->Get_Num_Sub_Objects(); i++)
 		{
 			RenderObjClass *sub_obj = robj->Get_Sub_Object(i);
-			applySkin(sub_obj, skin);
+			applySkin(sub_obj, skin, modelName);
 			REF_PTR_RELEASE(sub_obj);
 		}
 		return;
@@ -445,7 +448,7 @@ void W3DAssetManager::applySkin(RenderObjClass *robj, Int skin)
 		const char *sheet = oldTex ? oldTex->Get_Texture_Name().Peek_Buffer() : NULL;
 		if (sheet == NULL)
 			continue;
-		const char *skinSheet = TankSkin_replacementSheet(skin, sheet);
+		const char *skinSheet = TankSkin_replacementSheet(skin, sheet, modelName);
 		if (skinSheet == NULL || !skinSheetExists(skinSheet))
 			continue;
 		TextureClass *newTex = Get_Texture(skinSheet);
@@ -562,7 +565,6 @@ static void remapAlphaTexture16Bit(Int dx, Int dy, Int pitch, SurfaceClass::Surf
 	Int x,y;
 
 #ifdef DO_HUE_SHIFT
-	Vector3 hsv;
 	Vector3 hsv_color;
 	RGB_To_HSV(hsv_color,v_color);
 #endif
@@ -577,10 +579,8 @@ static void remapAlphaTexture16Bit(Int dx, Int dy, Int pitch, SurfaceClass::Surf
 			{	//some house color needs to show through
 				///@todo: optimize this alpha blend to use fixed point math.
 #ifdef DO_HUE_SHIFT
-				RGB_To_HSV(hsv,Vector3(((pixel>>8)&0xf)/15.0f,((pixel>>4)&0xf)/15.0f,(pixel &0xf)/15.0f));
-				hsv.X=hsv_color.X;
-				hsv.Y*=hsv_color.Y;
-				HSV_To_RGB(rgb,hsv);
+				rgb.Set(((pixel>>8)&0xf)/15.0f,((pixel>>4)&0xf)/15.0f,(pixel &0xf)/15.0f);
+				Tint_Cloth(rgb,hsv_color);
 #else
 				fpixelAlpha=pixelAlpha/15.0f;
 				fpixelAlphaInv=1.0f-fpixelAlpha;
@@ -660,7 +660,6 @@ static void remapAlphaTexture32Bit(Int dx, Int dy, Int pitch, SurfaceClass::Surf
 	Vector3 rgb,v_color((float)((color>>16)&0xff)/255.0f,(float)((color>>8)&0xff)/255.0f,(float)(color&0xff)/255.0f);
 	Int x,y;
 #ifdef DO_HUE_SHIFT
-	Vector3 hsv;
 	Vector3 hsv_color;
 	RGB_To_HSV(hsv_color,v_color);
 #endif
@@ -673,10 +672,8 @@ static void remapAlphaTexture32Bit(Int dx, Int dy, Int pitch, SurfaceClass::Surf
 			if (pixelAlpha)
 			{	//some house color needs to show through
 #ifdef DO_HUE_SHIFT
-				RGB_To_HSV(hsv,Vector3(((pixel>>16)&0xff)/255.0f,((pixel>>8)&0xff)/255.0f,(pixel &0xff)/255.0f));
-				hsv.X=hsv_color.X;
-				hsv.Y*=hsv_color.Y;
-				HSV_To_RGB(rgb,hsv);
+				rgb.Set(((pixel>>16)&0xff)/255.0f,((pixel>>8)&0xff)/255.0f,(pixel &0xff)/255.0f);
+				Tint_Cloth(rgb,hsv_color);
 #else
 				///@todo: optimize this alpha blend to use fixed point math.
 				fpixelAlpha=pixelAlpha/255.0f;
@@ -773,7 +770,7 @@ TextureClass * W3DAssetManager::Recolor_Texture_One_Time(TextureClass *texture, 
 
 	Int psize;
 	psize=PixelSize(desc);
-	// The palette remap reads 16- and 32-bit pixels and nothing else.  A house-colour texture
+	// The palette remap reads 16- and 32-bit pixels and nothing else.  A mod's house-colour texture
 	// shipped compressed (DXT) or in another format has nothing it can remap, and Direct3D 9 refuses
 	// the scratch surface for some of them (a DXT image whose sides are not multiples of 4), which
 	// left newsurf without a surface for Copy to crash on.  The unit keeps the texture uncoloured.
@@ -794,8 +791,8 @@ TextureClass * W3DAssetManager::Recolor_Texture_One_Time(TextureClass *texture, 
 	}
 	newsurf->Copy(0,0,0,0,desc.Width,desc.Height,oldsurf);
 
-	// ZHCD or ZHCA, read past a skin's prefix (SkinThx_ZHCA_UIWorker)
-	const char *house = TankSkin_houseColorPart(name);
+	// ZHCD or ZHCA, read past a mod's prefix and a skin's (SkinThx_ZHCA_UIWorker)
+	const char *house = TankSkin_houseColorPart(Mod_Bare_Name(name));
 	const char kind = house ? house[3] : 0;
 	if (kind == 'D' || kind == 'd')
 		Remap_Palette(newsurf,color, true, false );	//texture only contains a palette stored in top row.
@@ -911,10 +908,18 @@ RenderObjClass * W3DAssetManager::Create_Render_Obj(
 	WWPROFILE( "WW3DAssetManager::Create_Render_Obj" );
 	WWMEMLOG(MEM_GEOMETRY);
 
-	// Try to find a prototype
-	PrototypeClass * proto = Find_Prototype(name);
-
+	// Try to find a prototype: a mod's own first, then the bare name as retail. The request stays
+	// the mod's to the end, so the texture swap and recolour below find the mod's textures too.
+	WW3DModRequest mod(name);
 	Set_WW3D_Load_On_Demand(true); // Auto Load.
+	PrototypeClass * proto = mod.Active() ? Find_Mod_Prototype(mod.Bare) : NULL;
+	Bool modProto = proto != NULL;
+	if (proto == NULL)
+	{
+		name = mod.Bare;
+		proto = Find_Prototype(name);
+	}
+
 	if (WW3D_Load_On_Demand && proto == NULL)
 	{
 		// If we didn't find one, try to load on demand
@@ -986,7 +991,13 @@ RenderObjClass * W3DAssetManager::Create_Render_Obj(
 
 		if (reallytexture)
 		{	
-			TextureClass *oldTex = Get_Texture(oldTexture);
+			// A retail model drawn for a mod carries retail textures, so the one it replaces is
+			// looked up as retail, or it would not match the mesh's texture.
+			TextureClass *oldTex;
+			{
+				WW3DModPrefixScope retail(modProto ? WW3D_Mod_Prefix : "");
+				oldTex = Get_Texture(modProto ? oldTexture : Mod_Bare_Name(oldTexture));
+			}
 			TextureClass *newTex = Get_Texture(newTexture);
 			replaceAssetTexture(rendobj,oldTex,newTex);
 			REF_PTR_RELEASE(newTex);
@@ -994,7 +1005,7 @@ RenderObjClass * W3DAssetManager::Create_Render_Obj(
 		}
 
 		if (reallyskin)
-			applySkin(rendobj, skin);
+			applySkin(rendobj, skin, mod.Bare);
 
 		if (reallycolor)
 			Recolor_Asset(rendobj,color);
@@ -1075,7 +1086,7 @@ int W3DAssetManager::Recolor_Mesh(RenderObjClass *robj, const int color)
 	for (i=0; i<material->Texture_Count(); i++)
 	{
 		oldtex=material->Peek_Texture(i);
-		if (TankSkin_houseColorPart(oldtex->Get_Texture_Name()))
+		if (TankSkin_houseColorPart(Mod_Bare_Name(oldtex->Get_Texture_Name())))
 		{	//This texture needs to be adjusted for housecolor
 			newtex=Recolor_Texture(oldtex,color);
 			if (newtex)
@@ -1350,7 +1361,7 @@ static Bool getMeshColorMethods(MeshClass *mesh, Bool &vertexColor, Bool &textur
 	MaterialInfoClass *material = mesh->Get_Material_Info();
 	if (material)
 	{	for (int j=0; j<material->Texture_Count(); j++)
-			if (TankSkin_houseColorPart(material->Peek_Texture(j)->Get_Texture_Name()))
+			if (TankSkin_houseColorPart(Mod_Bare_Name(material->Peek_Texture(j)->Get_Texture_Name())))
 			{	textureColor = true;
 				break;
 			}

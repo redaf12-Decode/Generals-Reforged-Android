@@ -214,18 +214,7 @@ const FieldParse ControlBarSchemeManager::m_controlBarSchemeFieldParseTable[] =
 	{ "CommandTabPlateLR",			INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_commandTabPlateLR ) },
 	{ "CommandTabPageNextImage",	INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_commandTabPageImage[ 0 ] ) },
 	{ "CommandTabPagePrevImage",	INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_commandTabPageImage[ 1 ] ) },
-	{ "SignalAttackButtonImage",		INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_signalImage[ 0 ] ) },
-	{ "SignalDefendButtonImage",		INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_signalImage[ 1 ] ) },
-	{ "SignalAttentionButtonImage",	INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_signalImage[ 2 ] ) },
-	{ "SignalAttackUL",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalUL[ 0 ] ) },
-	{ "SignalAttackLR",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalLR[ 0 ] ) },
-	{ "SignalDefendUL",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalUL[ 1 ] ) },
-	{ "SignalDefendLR",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalLR[ 1 ] ) },
-	{ "SignalAttentionUL",					INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalUL[ 2 ] ) },
-	{ "SignalAttentionLR",					INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalLR[ 2 ] ) },
-	{ "SignalPlateUL",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalPlateUL ) },
-	{ "SignalPlateLR",							INI::parseICoord2D,	NULL, offsetof( ControlBarScheme, m_signalPlateLR ) },
-	{ "SignalPlateImage",						INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_signalPlateImageName ) },
+	{ "PingWheelImage",							INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_pingWheelImage ) },
 	{ "GrownRadarImage",						INI::parseAsciiString,	NULL, offsetof( ControlBarScheme, m_grownRadarName ) },
 	{ "GrownRadarRight",						INI::parseInt,					NULL, offsetof( ControlBarScheme, m_grownRadarRight ) },
 	{ "GrownRadarPeriod",						INI::parseInt,					NULL, offsetof( ControlBarScheme, m_grownRadarPeriod ) },
@@ -264,6 +253,7 @@ ControlBarSchemeImage::ControlBarSchemeImage( void )
 	m_size.x = m_size.y = 0;
 	m_image = NULL;
 	m_imageNoTabs = NULL;
+	m_imageWide = NULL;
 	m_layer = 0;
 }
 
@@ -271,6 +261,7 @@ ControlBarSchemeImage::~ControlBarSchemeImage( void )
 {
 	m_image = NULL;
 	m_imageNoTabs = NULL;
+	m_imageWide = NULL;
 }
 
 ControlBarSchemeAnimation::ControlBarSchemeAnimation( void )
@@ -547,16 +538,6 @@ ControlBarScheme::ControlBarScheme(void)
 	for( Int arrow = 0; arrow < 2; arrow++ )
 		for( Int state = 0; state < 4; state++ )
 			m_commandTabPage[ arrow ][ state ] = NULL;
-	for( Int key = 0; key < SIGNAL_KEY_COUNT; key++ )
-	{
-		for( Int state = 0; state < 4; state++ )
-			m_signal[ key ][ state ] = NULL;
-		m_signalUL[ key ].x = m_signalUL[ key ].y = 0;
-		m_signalLR[ key ].x = m_signalLR[ key ].y = 0;
-	}
-	m_signalPlateUL.x = m_signalPlateUL.y = 0;
-	m_signalPlateLR.x = m_signalPlateLR.y = 0;
-	m_signalPlateImage = NULL;
 	for( Int piece = 0; piece < GROWN_PIECE_COUNT; piece++ )
 		m_grownRadar[ piece ] = NULL;
 	m_grownRadarRight = 0;
@@ -585,9 +566,15 @@ void ControlBarScheme::validate(void) const
 //
 // Put one of the windows the scheme owns at its UL/LR, in the .wnd loader's own stretched space.
 //
-static void placeSchemeWindow( GameWindow *win, const ICoord2D& ul, const ICoord2D& lr,
+/// the scheme's design width while ControlBarScheme::init lays out on the wide plate, 0 on the narrow one
+static Int s_wideDesignWidth = 0;
+
+static void placeSchemeWindow( GameWindow *win, const ICoord2D& authoredUL, const ICoord2D& authoredLR,
 															 const Coord2D& resMultiplier )
 {
+	ICoord2D ul = authoredUL, lr = authoredLR;
+	if( s_wideDesignWidth > 0 )
+		ControlBar_widenSchemeRect( s_wideDesignWidth, &ul, &lr );
 	Int parX = 0, parY = 0;
 	GameWindow *parent = win->winGetParent();
 	if( parent )
@@ -597,6 +584,18 @@ static void placeSchemeWindow( GameWindow *win, const ICoord2D& ul, const ICoord
 	win->winSetPosition( x, y );
 	win->winSetSize( ( lr.x - ul.x ) * resMultiplier.x + COMMAND_BAR_SIZE_OFFSET,
 									 ( lr.y - ul.y ) * resMultiplier.y + COMMAND_BAR_SIZE_OFFSET );
+}
+
+/// TRUE when this scheme draws its painting's NoTabsWide copy now (ControlBar::isCommandGridWide)
+static Bool schemeDrawsWide( const ControlBarScheme::ControlBarSchemeImageList *layers, Int layerCount )
+{
+	if( TheControlBar == NULL || !TheControlBar->isCommandGridWide() )
+		return FALSE;
+	for( Int layer = 0; layer < layerCount; layer++ )
+		for( ControlBarScheme::ControlBarSchemeImageList::const_iterator it = layers[ layer ].begin(); it != layers[ layer ].end(); ++it )
+			if( (*it)->m_imageWide != NULL )
+				return TRUE;
+	return FALSE;
 }
 
 /// <prefix><middle><suffix> for each suffix from the mapped images; every one NULL when the scheme names no prefix
@@ -641,9 +640,6 @@ void ControlBarScheme::init(void)
 		findPieces( m_commandTabImage[ tab ], "", tabStates, COMMAND_TAB_STATE_COUNT, m_commandTab[ tab ] );
 	for( Int arrow = 0; arrow < 2; arrow++ )
 		findPieces( m_commandTabPageImage[ arrow ], "", tabStates, 4, m_commandTabPage[ arrow ] );
-	for( Int key = 0; key < SIGNAL_KEY_COUNT; key++ )
-		findPieces( m_signalImage[ key ], "", tabStates, 4, m_signal[ key ] );
-	findPieces( m_signalPlateImageName, "", tabStates, 1, &m_signalPlateImage );
 	static const char *const grownSuffixes[ GROWN_PIECE_COUNT ] = { "TL", "T", "TR", "L", "R", "BL", "B", "BR", "C" };
 	findPieces( m_grownRadarName, "", grownSuffixes, GROWN_PIECE_COUNT, m_grownRadar );
 	// Key Grid's console, hud_key_grid.py's pieces under the tooltip art's prefix (AmericaPro, ChinaPro...)
@@ -680,9 +676,13 @@ void ControlBarScheme::init(void)
 	}
 	m_tooltip.find( m_tooltipName );
 	static const char *const talentSuffixes[ TALENT_PIECE_COUNT ] =
-		{ "GeneralsPowerWindowWide", "TalentPlateLocked", "TalentPlateWaiting", "TalentPlatePicked", "TalentPlateRejected",
-			"TalentNodeLocked", "TalentNodeWaiting", "TalentNodePicked", "TalentNodeRejected", "TalentSpineLit",
-			"TalentArmLeft", "TalentArmRight" };
+		{ "GeneralsPowerWindowWide", "TalentSpineLit", "TalentTick",
+			"TalentFrame6", "TalentFrame7", "TalentFrame8", "TalentFrame9", "TalentFrame10",
+			"TalentNode6Locked", "TalentNode6Waiting", "TalentNode6Picked", "TalentNode7Locked", "TalentNode7Waiting", "TalentNode7Picked",
+			"TalentNode8Locked", "TalentNode8Waiting", "TalentNode8Picked", "TalentNode9Locked", "TalentNode9Waiting", "TalentNode9Picked",
+			"TalentNode10Locked", "TalentNode10Waiting", "TalentNode10Picked",
+			"TalentLost6A", "TalentLost6B", "TalentLost7A", "TalentLost7B", "TalentLost8A", "TalentLost8B",
+			"TalentLost9A", "TalentLost9B", "TalentLost10A", "TalentLost10B" };
 	findPieces( m_talentName, "", talentSuffixes, TALENT_PIECE_COUNT, m_talent );
 
 	if(TheControlBar)
@@ -703,6 +703,9 @@ void ControlBarScheme::init(void)
 	Coord2D resMultiplier;
 	resMultiplier.x = TheDisplay->getWidth()/INT_TO_REAL(m_ScreenCreationRes.x) ;
 	resMultiplier.y = TheDisplay->getHeight()/INT_TO_REAL(m_ScreenCreationRes.y);
+	// the wide plate's windows follow its two cuts (ControlBar_widenSchemeRect); a scheme without the
+	// wide painting, the observer's, keeps its own
+	s_wideDesignWidth = schemeDrawsWide( m_layer, MAX_CONTROL_BAR_SCHEME_IMAGE_LAYERS ) ? m_ScreenCreationRes.x : 0;
 
 	win= TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:PopupCommunicator" ) );
 	if(win)	
@@ -892,6 +895,7 @@ void ControlBarScheme::init(void)
 			continue;
 		placeSchemeWindow( win, ul, lr, resMultiplier );
 	}
+	s_wideDesignWidth = 0;
 
 	//
 	// Everything above put a window back where the loader would have stretched it to, which is
@@ -1110,6 +1114,8 @@ void ControlBarSchemeManager::parseImagePart(INI *ini, void *instance, void* /*s
 		AsciiString noTabs = schemeImage->m_image->getName();
 		noTabs.concat( "NoTabs" );
 		schemeImage->m_imageNoTabs = (Image *)TheMappedImageCollection->findImageByName( noTabs );
+		noTabs.concat( "Wide" );
+		schemeImage->m_imageWide = (Image *)TheMappedImageCollection->findImageByName( noTabs );
 	}
 	((ControlBarScheme*)instance)->addImage(schemeImage);
 
@@ -1465,11 +1471,6 @@ Int ControlBarSchemeManager::radarArtTop( Int fallback ) const
 		return fallback;
 	Int x, y;
 	block->winGetScreenPosition( &x, &y );
-	// the signal keys' plate stands on the radar's top and rides a grown radar up: what stands on the
-	// radar's top stands on the plate's, wherever it is placed now
-	IRegion2D plate;
-	if( TheControlBar && TheControlBar->getSignalPlateRect( &plate ) )
-		y = min( y, plate.lo.y );
 	return y;
 }
 
@@ -1534,12 +1535,6 @@ Bool ControlBarSchemeManager::getCommandTabSeats( IRegion2D *tabs, IRegion2D *pl
 		ControlBarScheme::COMMAND_TAB_IMAGE_COUNT, m_currentScheme->m_commandTabPlateUL, m_currentScheme->m_commandTabPlateLR, tabs, plate );
 }
 
-Bool ControlBarSchemeManager::getSignalSeats( IRegion2D *keys, IRegion2D *plate ) const
-{
-	return m_currentScheme != NULL && seatsToDesign( m_currentScheme, m_currentScheme->m_signalUL, m_currentScheme->m_signalLR,
-		ControlBarScheme::SIGNAL_KEY_COUNT, m_currentScheme->m_signalPlateUL, m_currentScheme->m_signalPlateLR, keys, plate );
-}
-
 const Image *const *ControlBarSchemeManager::getKeyGridPieces( void ) const
 {
 	return m_currentScheme ? m_currentScheme->m_keyGrid : NULL;
@@ -1575,13 +1570,6 @@ Int ControlBarSchemeManager::getGrownRadarLedge( void ) const
 const Image *ControlBarSchemeManager::getGrownRadarGlass( void ) const
 {
 	return m_currentScheme ? m_currentScheme->m_grownRadarGlass : NULL;
-}
-
-const Image *const *ControlBarSchemeManager::getSignalImages( Int kind ) const
-{
-	if( m_currentScheme == NULL || kind < 0 || kind >= ControlBarScheme::SIGNAL_KEY_COUNT || m_currentScheme->m_signal[ kind ][ 0 ] == NULL )
-		return NULL;
-	return m_currentScheme->m_signal[ kind ];
 }
 
 const Image *const *ControlBarSchemeManager::getPowerTray( void ) const
@@ -1667,44 +1655,6 @@ static void drawRadarFrame( const Image *const *frame )
 	inner.hi.y += inner.lo.y;
 	ControlBarSchemeManager::radarFrameRect( frame, inner, &outer );
 	drawNinePiece( frame, outer, inner );
-}
-
-Bool ControlBarDrawRadarFrame( void )
-{
-	const ControlBarSchemeManager *schemes = TheControlBar ? TheControlBar->getControlBarSchemeManager() : NULL;
-	const Image *const *frame = schemes ? schemes->getRadarFrame() : NULL;
-	if( frame == NULL )
-		return FALSE;
-	drawRadarFrame( frame );
-	return TRUE;
-}
-
-Bool ControlBarDrawPowerTrayBox( const IRegion2D *cells, Int count, const IRegion2D &box )
-{
-	const ControlBarSchemeManager *schemes = TheControlBar ? TheControlBar->getControlBarSchemeManager() : NULL;
-	const Image *const *tray = schemes ? schemes->getPowerTray() : NULL;
-	if( tray == NULL )
-		return FALSE;
-
-	// the edges as thick as the powers tray wears them (ControlBar::powerTrayMetrics); a piece the art
-	// leaves out leaves what is under it showing
-	const Real k = TheDisplay->getHeight() / 1080.0f;
-	const Image *edgeLeft = tray[ ControlBarScheme::TRAY_EDGE_LEFT ];
-	const Image *edgeTop = tray[ ControlBarScheme::TRAY_EDGE_TOP ];
-	const Image *edgeFoot = tray[ ControlBarScheme::TRAY_EDGE_BOTTOM ];
-	const Int l = edgeLeft ? REAL_TO_INT_CEIL( edgeLeft->getImageWidth() * k ) : 0;
-	const Int t = edgeTop ? REAL_TO_INT_CEIL( edgeTop->getImageHeight() * k ) : 0;
-	const Int b = edgeFoot ? REAL_TO_INT_CEIL( edgeFoot->getImageHeight() * k ) : 0;
-
-	for( Int each = 0; each < count; each++ )
-		TheDisplay->drawImage( tray[ ControlBarScheme::TRAY_CELL ], cells[ each ].lo.x, cells[ each ].lo.y,
-													 cells[ each ].hi.x, cells[ each ].hi.y );
-	TheDisplay->drawImage( edgeTop, box.lo.x, box.lo.y - t, box.hi.x, box.lo.y );
-	TheDisplay->drawImage( edgeFoot, box.lo.x, box.hi.y, box.hi.x, box.hi.y + b );
-	TheDisplay->drawImage( edgeLeft, box.lo.x - l, box.lo.y, box.lo.x, box.hi.y );
-	TheDisplay->drawImage( tray[ ControlBarScheme::TRAY_CORNER_TL ], box.lo.x - l, box.lo.y - t, box.lo.x, box.lo.y );
-	TheDisplay->drawImage( tray[ ControlBarScheme::TRAY_CORNER_BL ], box.lo.x - l, box.hi.y, box.lo.x, box.hi.y + b );
-	return TRUE;
 }
 
 //-----------------------------------------------------------------------------
@@ -1897,6 +1847,7 @@ void ControlBarSchemeManager::drawPainting( ICoord2D offset, Bool foreground )
 	if( keyGrid && !foreground )
 		TheControlBar->drawKeyGridConsole();
 	const Bool noTabs = !keyGrid && !hudLayoutHasCommandTabs( TheGlobalData->m_hudLayout );
+	const Bool wide = TheControlBar != NULL && TheControlBar->isCommandGridWide();
 	Bool plainPainting = FALSE;
 	for( Int layer = first; layer < last && noTabs && !plainPainting; layer++ )
 		for( ControlBarScheme::ControlBarSchemeImageList::const_iterator it = m_currentScheme->m_layer[ layer ].begin();
@@ -1982,6 +1933,8 @@ void ControlBarSchemeManager::drawPainting( ICoord2D offset, Bool foreground )
 					design.hi.y = REAL_TO_INT_CEIL( ( schemeImage->m_position.y + schemeImage->m_size.y ) * toDesignY );
 					ControlBarPanelDesignToScreen( p, &design, width, height, &rect );
 					const Image *painting = noTabs && schemeImage->m_imageNoTabs != NULL ? schemeImage->m_imageNoTabs : schemeImage->m_image;
+					if( noTabs && wide && schemeImage->m_imageWide != NULL )
+						painting = schemeImage->m_imageWide;
 					TheDisplay->drawImage( painting, rect.lo.x + offset.x, rect.lo.y + offset.y,
 																 rect.hi.x + offset.x, rect.hi.y + offset.y );
 				}

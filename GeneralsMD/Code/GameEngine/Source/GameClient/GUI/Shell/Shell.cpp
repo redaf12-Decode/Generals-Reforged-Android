@@ -48,6 +48,11 @@
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
 #include "GameNetwork/Online/OnlineQueues.h"
 #include "Common/EarlyCommandLine.h"
+#include "Common/file.h"
+#include "Common/FileSystem.h"
+#include "Common/GlobalData.h"
+#include "Common/INI.h"
+#include "Lib/WideCharFns.h"
 
 static Bool s_onlineOpened = FALSE;		///< -onlineuser opened the online screens once, at the first showShell
 #include <rts/profile.h>
@@ -88,6 +93,7 @@ Shell::Shell( void )
 	m_optionsLayout = NULL;
 	m_screenCount = 0;
 	//
+	m_isTearingDown = FALSE;
 
 }  // end Shell
 
@@ -150,6 +156,12 @@ Shell::~Shell( void )
 //-------------------------------------------------------------------------------------------------
 void Shell::destroyScreenStack( void )
 {
+	/* An online screen's shutdown pushes the screen it was on its way to.  That one landed on top of the
+		 screen being torn down, which unlinkScreen() then left in the stack, deleted, for this loop to
+		 delete again. */
+	m_isTearingDown = TRUE;
+	m_pendingPush = FALSE;
+
 	WindowLayout *screen = top();
 	while( screen )
 	{
@@ -227,10 +239,16 @@ void Shell::update( void )
 		for( Int i = m_screenCount - 1; i >= 0; i-- )
 		{
 
+			// an update can pop more than its own screen: the one uncovered may pop itself in its init
+			if( i >= m_screenCount )
+				continue;
 			DEBUG_ASSERTCRASH( m_screenStack[ i ], ("Top of shell stack is NULL!\n") );
 			m_screenStack[ i ]->runUpdate( NULL );
 
 		}  // end for i
+		// the options open over the shell and over a match, never on the stack
+		if( m_optionsLayout != NULL && !m_optionsLayout->isHidden() )
+			m_optionsLayout->runUpdate( NULL );
 		if(TheGlobalData->m_shellMapOn && m_shellMapOn &&m_background)
 		{
 			
@@ -300,7 +318,7 @@ void Shell::push( AsciiString filename, Bool shutdownImmediate )
 {
 
 	// sanity
-	if( filename.isEmpty() )
+	if( filename.isEmpty() || m_isTearingDown )
 		return;
 
 	//
@@ -632,6 +650,12 @@ void Shell::showShellMap(Bool useShellMap )
 		m_shellMapOn = FALSE;
 		m_clearBackground = FALSE;
 	}
+}
+
+void Shell::hideBackground( Bool hide )
+{
+	if( m_background )
+		m_background->hide( hide );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -997,4 +1021,117 @@ void Shell::destroyOptionsLayout() {
 		m_optionsLayout->deleteInstance();
 		m_optionsLayout = NULL;
 	}
+}
+
+// ------------------------------------------------------------------------------------------------
+// The menus' map
+// ------------------------------------------------------------------------------------------------
+static const char *const GENERALS_SHELL_MAP = "Maps\\ShellMap1\\ShellMap1.map";	///< the base game's, from ZH_Generals
+static const char *const GENERALS_BACKGROUND_KEY = "Generals";
+static const char *const SHELL_MAP_NAME_KEY = "ShellMapName";
+
+/// Zero Hour's own, as GameData.ini named it before any choice replaced it
+static const AsciiString &zeroHourShellMap( void )
+{
+	static const AsciiString stock = TheGlobalData->m_shellMapName;
+	return stock;
+}
+
+/// the value of "ShellMapName =" in a GameData.ini's text, or "" when it names none
+static AsciiString shellMapNamedIn( const std::string &text )
+{
+	size_t at = 0;
+	while( ( at = text.find( SHELL_MAP_NAME_KEY, at ) ) != std::string::npos )
+	{
+		const size_t lineStart = text.find_last_of( "\r\n", at );
+		const std::string before = text.substr( lineStart == std::string::npos ? 0 : lineStart + 1,
+			at - ( lineStart == std::string::npos ? 0 : lineStart + 1 ) );
+		at += strlen( SHELL_MAP_NAME_KEY );
+		if( before.find_first_not_of( " \t" ) != std::string::npos )
+			continue;		// in a comment or another key's value
+		const size_t equals = text.find_first_not_of( " \t", at );
+		if( equals == std::string::npos || text[ equals ] != '=' )
+			continue;
+		const size_t valueStart = text.find_first_not_of( " \t", equals + 1 );
+		if( valueStart == std::string::npos )
+			return AsciiString();
+		const size_t valueEnd = text.find_first_of( ";\r\n", valueStart );
+		std::string value = text.substr( valueStart, valueEnd == std::string::npos ? std::string::npos : valueEnd - valueStart );
+		value.erase( value.find_last_not_of( " \t" ) + 1 );
+		return AsciiString( value.c_str() );
+	}
+	return AsciiString();
+}
+
+/// the menus' map a -mod ships, under the M<n>~ name that reaches its own copy; "" when it has none
+static AsciiString modShellMap( Int mod )
+{
+	AsciiString gameData;
+	gameData.format( "Data\\INI\\M%d~GameData.ini", mod + 1 );
+	File *file = TheFileSystem->doesFileExist( gameData.str() ) ? TheFileSystem->openFile( gameData.str(), File::READ ) : NULL;
+	if( file == NULL )
+		return AsciiString();
+	const Int size = file->size();
+	char *contents = file->readEntireAndClose();
+	const AsciiString named = shellMapNamedIn( std::string( contents, size ) );
+	delete [] contents;
+	if( named.isEmpty() )
+		return AsciiString();
+	const std::string path = named.str();
+	const size_t leaf = ModNamespace::lastPathPart( path );
+	AsciiString map = std::string( path, 0, leaf ).c_str();
+	AsciiString prefix;
+	prefix.format( "M%d~", mod + 1 );
+	map.concat( prefix );
+	map.concat( path.c_str() + leaf );
+	return TheFileSystem->doesFileExist( map.str() ) ? map : AsciiString();
+}
+
+/// the folder or archive name a -mod goes by, which a later launch with other mods still recognises
+static AsciiString modKey( Int mod )
+{
+	std::string path = TheGlobalData->m_mods[ mod ].str();
+	while( !path.empty() && ( path[ path.size() - 1 ] == '\\' || path[ path.size() - 1 ] == '/' ) )
+		path.erase( path.size() - 1 );
+	return AsciiString( path.c_str() + ModNamespace::lastPathPart( path ) );
+}
+
+void Shell_menuBackgrounds( std::vector< MenuBackground > &out )
+{
+	out.clear();
+	MenuBackground zeroHour;
+	zeroHour.name = UnicodeString( u"Zero Hour" );
+	zeroHour.map = zeroHourShellMap();
+	out.push_back( zeroHour );
+	if( TheFileSystem->doesFileExist( GENERALS_SHELL_MAP ) )
+	{
+		MenuBackground generals;
+		generals.key = GENERALS_BACKGROUND_KEY;
+		generals.name = UnicodeString( u"Generals" );
+		generals.map = GENERALS_SHELL_MAP;
+		out.push_back( generals );
+	}
+	for( Int mod = 0; TheGlobalData->m_modFactions && mod < (Int)TheGlobalData->m_mods.size(); ++mod )
+	{
+		MenuBackground background;
+		background.map = modShellMap( mod );
+		if( background.map.isEmpty() )
+			continue;
+		background.key = modKey( mod );
+		WideChar name[ 128 ];
+		WideCharFromUtf8( TheGlobalData->m_modNames[ mod ].str(), name, ARRAY_SIZE( name ) );
+		background.name = UnicodeString( name );
+		out.push_back( background );
+	}
+}
+
+void Shell_useMenuBackground( const AsciiString &key )
+{
+	std::vector< MenuBackground > backgrounds;
+	Shell_menuBackgrounds( backgrounds );
+	AsciiString map = zeroHourShellMap();
+	for( size_t i = 0; i < backgrounds.size(); ++i )
+		if( backgrounds[ i ].key.compareNoCase( key.str() ) == 0 )
+			map = backgrounds[ i ].map;
+	TheWritableGlobalData->m_shellMapName = map;
 }

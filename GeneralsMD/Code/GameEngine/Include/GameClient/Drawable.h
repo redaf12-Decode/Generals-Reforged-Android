@@ -45,6 +45,7 @@
 #include "GameClient/DrawableInfo.h"
 
 #include <functional>
+#include <memory>
 
 enum DamageType : int;		// GameLogic/Damage.h
 
@@ -64,6 +65,8 @@ class ModuleInfo;
 class Anim2DTemplate;
 class Image;
 class DynamicAudioEventInfo;
+class CrashSlide;
+class KeptWreck;
 enum BodyDamageType : Int;
 
 // this is a very worthwhile performance win. left conditionally defined for now, just 
@@ -130,6 +133,13 @@ extern Bool Drawable_hitFlashDue( UnsignedInt hitFrame, UnsignedInt flashedHitFr
 
 ///< whether these disabled flags mean the health bar is drawn blue instead of the owner's colour
 extern Bool Drawable_disabledShowsBlueHealthBar( DisabledMaskType disabledFlags );
+
+///< lift a dark player colour enough to read clearly against a health bar's dark empty slot
+extern Color Drawable_healthBarFillColor( Color ownerColor );
+
+///< interior fill width in pixels for a health bar of innerWidth pixels: at least 1 px while alive,
+///< and at least 1 px of dark empty slot once damaged on bars wide enough to show it
+extern Int Drawable_healthBarFillWidth( Int innerWidth, Real health, Real maxHealth );
 
 ///< one member of an Angry Mob, as the render's sync point saw it: where it is shown, how big it is
 struct MobMemberForDraw
@@ -404,6 +414,10 @@ public:
 
 	Drawable *getNextDrawable( void ) const { return m_nextDrawable; }	///< return the next drawable in the global list
 
+	Int getListSlot( void ) const { return m_listSlot; }						///< its place in GameClient::m_drawableSlots
+	void friend_setListSlot( Int slot ) { m_listSlot = slot; }				///< for use ONLY by GameClient!
+	void prefetchForWalk( Bool whole ) const;												///< asks for the lines with its links and place, or for all it is made of
+
 	/** R1, smooth motion: the logic moved this drawable in one step it did not travel (a teleport, a
 		container's exit, a parachute rider placed): show the new place at once rather than blend to it. */
 	void markMotionDiscontinuity( void ) { m_motionDiscontinuity = TRUE; }
@@ -419,6 +433,7 @@ public:
 
 	void friend_bindToObject( Object *obj ); ///< bind this drawable to an object ID. for use ONLY by GameLogic!
 	void friend_forgetObject( void ) { m_object = NULL; m_doomed = TRUE; }	///< GameClient::destroyDrawable, for a deletion that waits for the flush
+	void friend_dropObject( void ) { m_object = NULL; }		///< the same call, for a wreck that outlives its object (walkWreck)
 	void setIndicatorColor(Color color);
 	void refreshIndicatorColor( void );			///< re-apply the last colour asked for, under whatever scheme is on now
 	
@@ -467,6 +482,17 @@ public:
 	void takeDissolve( const Object *object );
 	Real getDissolveForDraw( void ) const { return m_dissolveStartFrame ? m_dissolve : -1.0f; }
 	Real getDissolveFootForDraw( void ) const { return m_dissolveZ; }
+
+	/** The Wrecks Stay option (KeptWreck.h): a vehicle's body that takeDissolve left lying where it
+		* stood instead of burning.  It outlives its object, and GameClient::update's sync walk asks
+		* walkWreck every pass what becomes of it: FALSE once the client is to destroy it. */
+	Bool isKeptWreck( void ) const { return m_wreck != nullptr; }
+	Bool isWreckLying( void ) const;	///< and nothing has taken it yet
+	Bool walkWreck( void );
+	void takeWreck( void );						///< there are too many: it burns away, or is gone at once out of sight
+	void forgetWreck( void );					///< the map is going, and it with everything else
+	void lieAs( const Drawable *fallen );		///< a helicopter's hull, on the side the helicopter came to rest on
+	void slideAs( const Drawable *fallen, const Coord3D &velocity );		///< a fighter's hulk, on along the ground the way the fighter came down
 	StealthLookType getStealthLook() const { return LogicThread::isInsideWindow() ? m_lookForDraw.stealthLook : m_stealthLook; }
 	StealthLookType getStealthDrawnLook() const { return LogicThread::isInsideWindow() ? m_lookForDraw.stealthDrawnLook : m_stealthDrawnLook; }
 	Real getStealthFade() const { return LogicThread::isInsideWindow() ? m_lookForDraw.stealthFade : m_stealthFade; }
@@ -527,7 +553,7 @@ public:
 		first (animation timing, a model rebuild), which an on-demand flush inside the tick runs; the
 		rest an on-demand flush leaves for after the tick. */
 	void doClientWork( const std::function<void()>& work, ClientWorkOrder order, Bool movesBones = FALSE );
-	void startCollapse();		///< the Collapse option, on the way to rubble
+	void startCollapse();		///< the Buildings Break option, on the way to rubble
 	/** Logic tells the client where a hit that took health landed (DamageInfoInput's impact): the draw
 		modules hear it after the tick (DrawModule::reactToImpact), and only on a drawable one of them
 		asked for it, so every other hit costs a flag test. */
@@ -615,6 +641,7 @@ public:
 		Coord3D					position;
 	};
 	void takeLookForDraw( void );
+	Bool isLookItsOwn( void ) const;	///< takeLookForDraw only copies this drawable's fields, so a job may call it
 	void advanceStealthFades( void );	///< takeLookForDraw's: the stealth fades, once a rendered picture
 	static void takeStealthClock( void );	///< once a pass, before the drawables' takeLookForDraw
 	/** Where it stood at the sync point, for the draw's own walks of the drawables: the Thing's cache moves with the tick. */
@@ -644,7 +671,10 @@ public:
 	const Matrix3D *getTransformMatrix( void ) const;	///< return the world transform
 
 	void draw( View *view );													///< render the drawable to the given view
+	static void stepDrawClock();											///< before the first draw of a client frame: how far the fades go in it
+	Bool canDrawInJob() const;												///< draw writes nothing but this drawable, so a job may call it
 	void updateDrawable();														///< update the drawable
+	Bool isUpdateItsOwn( void ) const;								///< updateDrawable reaches nothing but this drawable, so a job may call it
 
 	void drawIconUI( void );													///< draw "icon"(s) needed on drawable (health bars, veterency, etc)
 
@@ -659,6 +689,7 @@ public:
 	void setID( DrawableID id );											///< set this drawable's unique ID
 
 	inline const ModelConditionFlags& getModelConditionFlags( void ) const { LOGIC_WINDOW_READ( WINDOW_DRAWABLE_FIELD ); return m_conditionState; }
+	const void *getModelConditionFlagsAddress( void ) const { return &m_conditionState; }	///< for a prefetch hint only
 
 	//
 	// NOTE: avoid repeated calls to the set and clear for the condition state as they 
@@ -860,13 +891,15 @@ protected:
 		Real m_totalRoll;						///< Current total roll for this frame.
 		Real m_totalYaw;						///< Current total yaw for this frame
 		Real m_totalZ;
+		Bool m_isFalling;						///< shot down: the pitch is off the heading, whatever the logic has rolled it to
 
-		PhysicsXformInfo() : m_totalPitch(0), m_totalRoll(0), m_totalYaw(0), m_totalZ(0) { }
+		PhysicsXformInfo() : m_totalPitch(0), m_totalRoll(0), m_totalYaw(0), m_totalZ(0), m_isFalling(FALSE) { }
 	};
 
 	Bool calcPhysicsXform(PhysicsXformInfo& info);
 	void calcPhysicsXformThrust(const Locomotor *locomotor, PhysicsXformInfo& info);
 	void calcPhysicsXformHoverOrWings(const Locomotor *locomotor, PhysicsXformInfo& info);
+	void calcPhysicsXformFalling(const Locomotor *locomotor, const Object *object, PhysicsXformInfo& info);
 	void calcPhysicsXformGround(const Locomotor *locomotor, PhysicsXformInfo& info);
 	void calcPhysicsXformTreads(const Locomotor *locomotor, PhysicsXformInfo& info);
 	void calcPhysicsXformWheels(const Locomotor *locomotor, PhysicsXformInfo& info);
@@ -881,6 +914,13 @@ protected:
 #endif
 
 	virtual void reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle);
+	void startDissolve( UnsignedInt frames );		///< the burn, from now on
+	void probeWreck( void );										///< what drives over or stands on the wreck
+	/** A plane that is down and leaves no hulk (the cargo planes and the bombers): its burnt body carries
+		* on along the ground to a stop.  FALSE where it cannot. */
+	Bool startCrashSlide( const Object *object );
+	Bool startCrashSlide( const Object *object, const Coord3D &velocity, Real noseDown, Real leftWingDown );
+	void stepCrashSlide( CrashSlide &slide, Bool isSeen );
 	void updateHiddenStatus();
 
 private:
@@ -909,7 +949,8 @@ private:
 	Object *m_object;						///< object (if any) that this drawable represents
 		
 	DrawableID m_id;						///< this drawable's unique ID
-	Drawable *m_nextDrawable; 
+	Int m_listSlot = -1;				///< see getListSlot, -1 off the list
+	Drawable *m_nextDrawable;
 	Coord3D m_smoothPrevPos;		///< R1: the position on the logic tick before m_smoothCurPos
 	Coord3D m_smoothCurPos;			///< R1: the position on the last logic tick the client saw
 	UnsignedInt m_smoothFrame;		///< R1: the client frame m_smoothCurPos was taken on
@@ -942,6 +983,7 @@ private:
 	UnsignedInt		m_dissolveFrames;						///< and how many it lasts
 	Real					m_dissolveZ;								///< where it stood: the last height before the sink
 	Real					m_dissolve;									///< how far it has burned, the draw's
+	std::unique_ptr<KeptWreck> m_wreck;				///< a wreck that stays, see isKeptWreck
 
 	DrawableLocoInfo*	m_locoInfo;	// lazily allocated
 
@@ -1011,6 +1053,7 @@ private:
 	Bool m_renderPending;								///< made in a tick: the draw modules have not built their render objects
 	Bool m_doomed;											///< destroyed in a tick, deleted at its flush (friend_forgetObject)
 	Int m_clipFeedbackSlots;						///< the draw modules' getProjectileClipFeedbackSlots, or'd at creation
+	Bool finishMoveInJob();							///< flushPendingClientWork's jobs
 	struct PendingStep
 	{
 		ModelConditionFlags condition;		///< a state an in-tick flush would have applied, when work is empty
@@ -1081,6 +1124,8 @@ private:
 	Bool hasIconModule( IconModule module );
 public:
 	Bool hasProductionModule( void ) { return hasIconModule( ICON_MODULE_PRODUCTION ); }	///< the object's; it has one
+	/// FALSE once its object is known to have no production module; looks for nothing, so a job may ask
+	Bool mayHaveProductionModule( void ) const { return m_iconModules == 0 || ( m_iconModules & ICON_MODULE_PRODUCTION ) != 0; }
 private:
 
 	static Bool							s_staticImagesInited;

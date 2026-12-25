@@ -55,10 +55,8 @@ void ShowUnderlyingGUIElements( Bool show, const char *layoutFilename, const cha
 // (an Apocalypse room: Open, Closed and players only)
 void PopulatePlayerSlotComboBox(GameWindow *comboBox, Int color, Bool allowTakeover, Bool allowComputers = TRUE);
 void PopulateColorComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool isObserver = FALSE);
-// directStrike leaves out the sides that mode does not offer (Turkiye)
-void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool allowObservers, Bool directStrike = FALSE );
-void PopulateTeamComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool isObserver = FALSE,
-													Int numTeams = MAX_SLOTS/2, Int selectedPos = 0);
+void PopulatePlayerTemplateComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool allowObservers);
+void PopulateTeamComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGame, Bool isObserver = FALSE);
 void PopulateStartingCashComboBox(GameWindow *comboBox, GameInfo *myGame);
 
 // The peace time rungs both network lobbies offer, from one list so they cannot drift apart.
@@ -108,6 +106,10 @@ void UpdateDayNightCheckBox(GameWindow *checkBox, GameInfo *myGame, Bool hostMay
 void UpdateSupplyRegrowCheckBox(GameWindow *checkBox, GameInfo *myGame, Bool hostMayEdit);
 // The Extreme AI box: the computer players' bonus income, off by default.
 void UpdateExtremeAICheckBox(GameWindow *checkBox, GameInfo *myGame, Bool hostMayEdit);
+// The AI Surrender box: computer players may concede when beaten, on by default.
+void UpdateAISurrenderCheckBox(GameWindow *checkBox, GameInfo *myGame, Bool hostMayEdit);
+// The Fearless AI box: every computer sends its whole army without pause, off by default.
+void UpdateFearlessAICheckBox(GameWindow *checkBox, GameInfo *myGame, Bool hostMayEdit);
 // The Small Map box (SM, SMALL-MAP-MODE.md): a builder each, no supply, a Tiny map.
 // The host copies a Captain seat's army, colour and start to its teammates; TRUE when a seat changed.
 // The All form syncs every team to its first seat, for One Flag turned on or a seat changing team.
@@ -141,6 +143,51 @@ UnicodeString GameSpeedText(Int percent);	///< 1.0x, 1.25x, 1.5x, 2.0x
 void PopulatePlayerGameSpeedComboBox(GameWindow *comboBox, Int percent);
 Int PlayerGameSpeedFromComboBox(GameWindow *comboBox, Int fallback);
 
+/* The same rules as data, for the room's side bar (GameClient/RoomPanel.h), which draws them itself.  A rule is a
+	 tick or a pick from RoomRuleChoices; setting one changes the game alone, and the room sends its options after. */
+enum RoomRule
+{
+	ROOM_RULE_CASH, ROOM_RULE_INCOME, ROOM_RULE_PILE, ROOM_RULE_TECH, ROOM_RULE_REGROW, ROOM_RULE_DAY_NIGHT,
+	ROOM_RULE_SPEED, ROOM_RULE_SUPERWEAPONS, ROOM_RULE_PEACE, ROOM_RULE_UNITS, ROOM_RULE_TUNNELING, ROOM_RULE_REPEAT, ROOM_RULE_PRO,
+	ROOM_RULE_ORIGINAL_ARMIES, ROOM_RULE_STATS,
+	ROOM_RULE_EXTREME_AI, ROOM_RULE_SURRENDER, ROOM_RULE_FEARLESS,
+	ROOM_RULE_TEAM_SIZE, ROOM_RULE_MIXED, ROOM_RULE_AOD_LEVEL, ROOM_RULE_POINTS, ROOM_RULE_MINUTES,
+	ROOM_RULES
+};
+const char *RoomRuleLabel( const GameInfo *game, RoomRule rule );
+Bool RoomRuleIsTick( RoomRule rule );
+Int RoomRuleValue( const GameInfo *game, RoomRule rule );
+/// the host may change it now: the armies and the record are fixed when the room is made, and computers have no peace
+Bool RoomRuleMayChange( const GameInfo *game, RoomRule rule );
+void RoomRuleSet( GameInfo *game, RoomRule rule, Int value );
+std::vector<Int> RoomRuleChoices( const GameInfo *game, RoomRule rule );
+/// a value in the word or two a room has for it
+UnicodeString RoomRuleWords( RoomRule rule, Int value );
+/// the rules a room of this game's mode leaves to its host, in the order they are shown; a skirmish has none of those
+/// made for people playing each other, and no preset that is about one
+std::vector<RoomRule> RoomRulesOfMode( const GameInfo *game );
+enum RoomPreset { ROOM_PRESET_STANDARD, ROOM_PRESET_PRO, ROOM_PRESET_NO_RUSH, ROOM_PRESET_CHAOS, ROOM_PRESETS };
+/// none in a Deathmatch, whose rules are its own
+Bool RoomPresetIsThere( const GameInfo *game, RoomPreset preset );
+Bool RoomPresetIsOn( const GameInfo *game, RoomPreset preset );
+void RoomPresetSet( GameInfo *game, RoomPreset preset );
+
+/// the armies a seat of this game may play, retail's first, as player templates; Random and the observer are not among them
+std::vector<Int> RoomArmies( const GameInfo *game );
+/// the same a mod at a time, the game's own (-1) first
+struct RoomModArmies
+{
+	Int mod;
+	std::vector<Int> armies;
+};
+std::vector<RoomModArmies> RoomArmiesByMod( const GameInfo *game );
+/// a loaded mod's name, "Zero Hour" for the game's own armies
+UnicodeString RoomModName( Int mod );
+/// an army's name as a room's list has it: its side's, after its mod's
+UnicodeString RoomArmyName( Int playerTemplate );
+/// the same without its mod's, for a list that shows one mod's armies
+UnicodeString RoomArmyOwnName( Int playerTemplate );
+
 // The lobby's own tab strip: one page of host settings, and the window that page covers - the chat
 // log in the two network lobbies, the map info list in the skirmish one.  All three screens share
 // these because only one lobby is ever up, and because a tab strip written three times drifts.
@@ -150,6 +197,11 @@ void InitLobbyTabs(GameWindow *parent, const char *layoutFilename,
 									 const char *otherTabName, const char *otherWindowName);
 Bool LobbyTabClicked(NameKeyType controlID);
 void ShutdownLobbyTabs(void);
+
+/// Categorized "All Rules" modal and quick rule presets shared by Skirmish, LAN and Online rooms.
+Bool LobbyRulesModalHandleButton(NameKeyType controlID);
+Bool LobbyRulesModalIsOpen(void);
+void LobbyRulesModalClose(void);
 
 // The personality column: one combo box a seat, one entry per personality aiPersonalityOffered keeps,
 // in enum order with the value as item data, shown only on a computer player's seat and changed only by the host; on any
@@ -185,6 +237,9 @@ void InitLobbySeatVisuals(GameWindow *parent, const char *layoutFilename);
 void SnapLobbyRulesLists(GameWindow *parent, const char *layoutFilename);
 void UpdateLobbySeatVisuals(GameInfo *myGame);
 void ShutdownLobbySeatVisuals(void);
+// A game being deleted: the room stops drawing it. A LAN host leaving deletes the guest's game while
+// the room is still on screen, sliding out, and the room's next frame read freed memory.
+void ForgetLobbyRoomGame(const GameInfo *game);
 // Which of the layout's seat rows shows each seat, -1 for a seat on no row. Every room's rows are its
 // seats in order (the init calls above set that); the skirmish room scrolls more seats than it has
 // rows over them and says here which row now shows which seat, for the card, bar and swatch windows
@@ -225,6 +280,23 @@ void RandomMapTabShutdown(void);
 // size and start spots, so joiners rebuild it from the name.  TRUE when the map changed; the room
 // then repaints and sends its options.
 Bool FitRandomMapToRoom(GameInfo *game);
+/// a generated map as a room picks one: its RandomMapSize, and its kind, one of RoomRandomKinds (empty lets the
+/// generator choose).  The pickers' Random tab and the room's side bar remember one pick between them
+struct RoomRandomPick
+{
+	Int size;
+	AsciiString kind;
+};
+RoomRandomPick RoomRandomPickRemembered(void);
+void RememberRoomRandomPick(const RoomRandomPick &pick);
+/// the text a RandomMapSize is shown under
+const char *RandomMapSizeLabel(Int size);
+std::vector<AsciiString> RoomRandomKinds(void);
+const char *RoomRandomKindLabel(const AsciiString &kind);
+/// a kind's sample map, for its preview; empty for a kind without one
+AsciiString RoomRandomKindSample(const AsciiString &kind);
+/// a new map of that size and kind for everybody seated, set as the room's; FALSE, the room as it was, when none could be made
+Bool SetRoomRandomMap(GameInfo *game, Int size, const AsciiString &kind);
 // Small Map's room (SM, SMALL-MAP-MODE.md): any map but a generated Tiny one gives way to a new Tiny map
 // for the seats.  TRUE when the map changed, the same as FitRandomMapToRoom.
 Bool FitSmallMapRoom(GameInfo *game);
@@ -254,7 +326,7 @@ Bool SetDirectStrikeMap(GameInfo *game);
 // how the director pairs starts with teams.  A player sits where his start says (he moves by asking
 // for another start, the rooms' own start spot path), every other seated slot takes the seat it was
 // shown at (DirectStrikeSeats) as its start, and the team follows the seat.  Seats past six are
-// closed, Turkiye and the observer become Random (a Random pool loses Turkiye), and the rules that
+// closed, the observer becomes Random, and the rules that
 // mean nothing here (unit limit, peace time, income sharing, the tech and supply rules, Pro Rules) go
 // off.  TRUE when it changed anything, so a network host sends the options again.
 Bool FitDirectStrikeRoom(GameInfo *game);
@@ -336,7 +408,10 @@ Int ApocalypseNewKindsOfNight(Int night, Int kinds[], Int most);
 enum
 {
 	LOBBY_ROW_SEAT = 56,				///< every seat's row, seated, open or closed: one line of 40 tall boxes, 16 between rows
+	LOBBY_ROW_SEAT_COMPACT = 42,		///< compact occupied row for 10+ seat rooms (desktop)
+	LOBBY_ROW_EMPTY_COMPACT = 34,		///< compact open/closed row for 10+ seat rooms (desktop)
 	LOBBY_ROW_HEAD = 32,				///< a team's head: a multiple of 8, so the rows' boxes stay on the grid across it (34 left 50 between them)
+	LOBBY_ROW_HEAD_COMPACT = 28,		///< compact team head for 10+ seat rooms (desktop)
 	LOBBY_ROW_STRIP = 26,				///< "n SEATS ABOVE" or "BELOW" at the window's edge
 	LOBBY_SEATS_TOP = 160,
 	LOBBY_SEATS_BOTTOM = 952,
@@ -374,19 +449,82 @@ void LobbyOrderSeats( const LobbySeatState seats[], Int count, Int order[], Int 
 /// seat's head always (a group the window cuts repeats it), whole rows only, a strip for what is past
 /// either edge.  A team's head is teamHeadHeight tall: a One Flag room's carries the team's boxes on a seat's line
 void LobbyPlanRoom( const LobbySeatState seats[], Int count, Int scroll, Int height, Int mostShown, LobbyRoomPlan &plan,
-	Int teamHeadHeight = LOBBY_ROW_HEAD );
+	Int teamHeadHeight = LOBBY_ROW_HEAD, Bool compact = FALSE );
 /// the Apocalypse room's window instead: the survivors' head, then `count` seats in seat order, every
 /// row a seated row's height (an open seat says what it adds), at most mostShown and `seats`, no scroll.
 /// The Art of Defense room takes it too with its six seats: one team, no groups to sort by
 void ApocalypsePlanRoom( Int count, Int mostShown, LobbyRoomPlan &plan, Int seats = APOCALYPSE_SEATS );
-/// a plan whose every seat shows, in height pixels: each seat's row grown by the same amount, at most
-/// grow, and the list stood at the top, what is left under it.  A plan that scrolls is left as it is
-void LobbyGrowRoomPlan( LobbyRoomPlan &plan, Int height, Int grow );
-/// The skirmish room has fewer rows than seats: the plan hands it the seats the window shows (seat 0
-/// first when shown), and it points its rows at them and repaints them.  The network rooms have a row
-/// a seat and set none.
+/// Every room has fewer rows than seats: the plan hands its binder the seats the window shows (seat 0
+/// first when shown), and the room points its rows at them and repaints them.  A Direct Strike skirmish
+/// room sets none and lists its six seats on their own rows.
 typedef void (*LobbyRowBinder)( const Int seats[], Int count );
 void SetLobbyRowBinder( LobbyRowBinder binder );
+
+/** A network room's rows over its 32 seats (the skirmish room keeps its own table).  The menu hands in its
+	per-seat window arrays, the first one deciding which rows the layout has, and bind points each seat's
+	entries at the row that shows it and NULLs the rest, so every slot loop and handler keeps going by seat
+	and a row's message reaches the seat it shows.  While every seat shown has a row of its own number the
+	rows stay on their own seats, as the eight-row rooms always had them. */
+class LobbySeatRows
+{
+public:
+	enum { MAX_ARRAYS = 12 };
+	LobbySeatRows( void ) { reset(); }
+	void reset( void );
+	/// a per-seat array of windows and its ids (NULL for none); the first one added counts the rows
+	void add( GameWindow *windows[], NameKeyType ids[] = NULL );
+	/// the rows the layout has, read from the arrays as the menu filled them by seat number
+	void capture( void );
+	/// the window shows these seats: TRUE when a row now shows another seat (its lists closed first)
+	Bool bind( const Int seats[], Int count );
+	Int rowCount( void ) const { return m_rows; }
+	Int seatOf( Int row ) const { return row >= 0 && row < m_rows ? m_rowSeat[ row ] : -1; }
+private:
+	GameWindow **m_windows[ MAX_ARRAYS ];
+	NameKeyType *m_ids[ MAX_ARRAYS ];
+	GameWindow *m_rowWindows[ MAX_ARRAYS ][ MAX_SLOTS ];
+	NameKeyType m_rowIds[ MAX_ARRAYS ][ MAX_SLOTS ];
+	Int m_arrays;
+	Int m_rows;
+	Int m_rowSeat[ MAX_SLOTS ];
+};
+
+/** The big games in one pick, the skirmish room's and the network rooms' one list (SkirmishGameOptionsMenu,
+	LanGameOptionsMenu, RoomPanel's Players page).  Seats a team in order; a free-for-all is one entry. */
+enum { LOBBY_PRESET_MIXED = -1, LOBBY_PRESET_MAX_TEAMS = 8 };
+struct LobbyPreset
+{
+	const char *label;
+	Int teams[ LOBBY_PRESET_MAX_TEAMS ];
+	Bool freeForAll;
+	Int allies;			///< the first team's computers' pick (SlotApplyPick), or LOBBY_PRESET_MIXED
+	Int enemies;
+};
+Int LobbyPresetCount( void );
+const LobbyPreset &LobbyPresetAt( Int index );
+Int LobbyPresetSeats( const LobbyPreset &preset );
+/// the presets under a heading a seat count, item data the preset's index; one with fewer seats than
+/// humans greyed out with item data -1, as a heading's
+void LobbyAddPresetRows( GameWindow *listBox, Int humans );
+/// the room's humans keep their seats and take the preset's first places, team by team in seat order;
+/// the other places go to the other seats in seat order as computers at the preset's level, on a random
+/// army and colour; every seat left over closes.  FALSE, and nothing changed, when the room has more
+/// humans than the preset seats
+Bool LobbyApplyPreset( GameInfo *game, const LobbyPreset &preset );
+/// every seat without a player that is not closed takes the pick (SlotApplyPick, or LOBBY_PRESET_MIXED) and keeps its team
+void LobbyFillSeats( GameInfo *game, Int pick );
+/// the ways a room of that many seats divides, the evenest first and everyone alone last: two teams, equal teams, one
+/// against all the others and the presets' of that size, a shape once
+std::vector<LobbyPreset> RoomShapes( Int seats );
+/// the seats that are not closed, and the players in them
+Int RoomSeatCount( const GameInfo *game );
+Int RoomHumanCount( const GameInfo *game );
+/// the room at that many seats, or at its players where they are more; nobody in it moves or changes.  A new seat takes
+/// the pick (SlotApplyPick, or LOBBY_PRESET_MIXED) in the smallest team, in none where there are no teams.  What closes
+/// is an empty seat before a computer's, from the largest team
+void RoomSetSeats( GameInfo *game, Int count, Int filling );
+/// the seat onto a team.  An empty seat there takes the team it came from, so a room's teams keep their sizes
+void RoomSeatToTeam( GameInfo *game, Int seat, Int team );
 /// The room's map at its own shape in the right column: a wide map 542 wide and at most 278 tall
 /// with its name under it, a squarer one 324 tall at the left with its name beside it.  Only the
 /// room's own map window moves; a picker's passes through.  positionStartSpots calls it first.
@@ -398,50 +536,21 @@ void LobbyRoomUpdate( void );
 /// it took the message
 Bool LobbyRoomInput( UnsignedInt msg, UnsignedIntPtr mData1 );
 
-// The phone's room (GUIUtil.cpp, "The phone's room"): with the touch flag on and a room's Touch master
-// loaded, the room and its pickers draw through a lens from the 1920x1080 design onto a 2400x1080
-// touch board.  With it off these are UIStyle's boardRect, pxOn and menuFont.
-/// the lens is on: a touch room is up
-Bool LobbyRoomTouch( void );
-/// the lenses: the room's (seat rows 56 to 131), the map picker's over the seat column (its grid at one
-/// scale both ways) and the army picker's over the whole room
+// The 1920x1080 design on screen: the room and its pickers draw and place through these.
+/// the room's, the map picker's over the seat column and the army picker's over the whole room
 enum { LOBBY_LENS_ROOM, LOBBY_LENS_PICKER, LOBBY_LENS_PANEL };
-/// a 1080 design rectangle on screen, through that lens when the lens is on
+/// a 1080 design rectangle on screen
 IRegion2D LobbyLensRect( Int lens, Int left, Int top, Int right, Int bottom );
-/// a screen point back to the 1080 design through that lens
+/// a screen point back to the 1080 design
 void LobbyLensUnmap( Int lens, Int screenX, Int screenY, Int *x, Int *y );
-/// LobbyLensRect through the room's lens
+/// LobbyLensRect for the room
 IRegion2D LobbyRoomRect( Int left, Int top, Int right, Int bottom );
-/// a rectangle of the 2400x1080 touch board on screen, as the window loader fits a touch master
-IRegion2D LobbyTouchRect( Int left, Int top, Int right, Int bottom );
 /// a design length (a padding, a line) on screen
 Int LobbyRoomPx( Real at1080 );
-/// a touch board length on screen
-Int LobbyTouchPx( Int touchLength );
-/// a menu font at a 1080 size; the spec's dp sizes while the lens is on
+/// a menu font at a 1080 size
 GameFont *LobbyMenuFont( Int px1080, Bool bold = FALSE );
-/// UIStyle::menuHeader; with the lens on, the title from touchLeft on the touch board's top bar
-void LobbyMenuHeader( DisplayString *title, DisplayString *subtitle, Int touchLeft );
-
-// The touch room's seat sheet (the owner's 2026-12-04 decision): a seat's row shows its name, army and
-// colour; a tap on it opens a sheet over the whole safe area with the row's own boxes in it, so every
-// pick still goes through the room's handlers.  BACK, Escape or the phone's Back close it.
-/// the boxes a seat's sheet can hold, in the order it lays them out
-enum { LOBBY_SHEET_PLAYER, LOBBY_SHEET_PERSONA, LOBBY_SHEET_ARMY, LOBBY_SHEET_COLOUR, LOBBY_SHEET_TEAM,
-	LOBBY_SHEET_HANDICAP, LOBBY_SHEET_FIELDS };
-/// the room's mode, as far as a seat's boxes go: Apocalypse has no team, Art of Defense neither team nor
-/// handicap, Direct Strike no handicap
-enum { LOBBY_SEATS_CLASSIC, LOBBY_SEATS_APOCALYPSE, LOBBY_SEATS_AOD, LOBBY_SEATS_DIRECT_STRIKE };
-/// which boxes a seat's sheet holds, LOBBY_SHEET_* in order into fields; their count
-Int LobbySeatSheetFields( Bool seated, Bool persona, Int mode, Int fields[ LOBBY_SHEET_FIELDS ] );
-/// field index's label band and box in a sheet's body: two a line, band then box tall, gap between
-void LobbySeatSheetSpot( const IRegion2D &body, Int index, Int gap, Int band, Int box, IRegion2D *label, IRegion2D *field );
-/// the same for a sheet of count fields as it is drawn: an odd count's first field across the whole body,
-/// the lines spread evenly down the body's height (never closer than gap), so no sheet leaves an empty half
-void LobbySeatSheetPlace( const IRegion2D &body, Int index, Int count, Int gap, Int band, Int box, IRegion2D *label, IRegion2D *field );
-/// Escape or the phone's Back while a seat sheet is open: closes it on the key's release; TRUE when a
-/// sheet was open, so the room's own Escape (leaving the room) is not run
-Bool LobbySeatSheetEscape( Bool released );
+/// UIStyle::menuHeader
+void LobbyMenuHeader( DisplayString *title, DisplayString *subtitle, Int titleLeft );
 
 // The mode a host's room is for, the Create Game and Host buttons' question.  Set by the lobby that
 // asked, read by the room it opens: LAN spends it at room init, online keeps it while hosting
@@ -452,9 +561,9 @@ enum HostGameMode { HOST_MODE_CLASSIC = 0, HOST_MODE_DIRECT_STRIKE, HOST_MODE_AP
 	HOST_MODE_ONE_FLAG, HOST_MODE_NOMAD, HOST_MODE_KOTH, HOST_MODE_DEATHMATCH };
 extern Int TheHostGameMode;
 
-// Co-op missions (COOP-MISSIONS.md): two humans share the mission's one country.  The online hub's Missions
-// picker fills TheCoopPick and hosts a HOST_MODE_COOP room straight from the hub, out of the custom lobby
-// and its list; that room's init spends the pick into its game (GameInfo::setCoop) on the mission's map.
+// Co-op missions (COOP-MISSIONS.md): two humans share the mission's one country.  The missions page, online or
+// offline, fills TheCoopPick and hosts a HOST_MODE_COOP room, out of the custom games and their list; that
+// room's init spends the pick into its game (GameInfo::setCoop) on the mission's map.
 // kind is GameInfo's: 1 a campaign mission, 2 a Challenge.
 enum { COOP_SEATS = 2 };
 struct CoopPick
@@ -466,25 +575,21 @@ struct CoopPick
 	Int general;					///< a Challenge's general (ChallengeGenerals' index), else -1
 };
 extern CoopPick TheCoopPick;
-/* A co-op win's NEXT MISSION on the score screen: both players back on the hub, the host hosting TheCoopPick
+/* A co-op win's NEXT MISSION on the score screen: both players on the missions page, the host hosting TheCoopPick
 	 (already the next mission) and asking its partner again (invite{mate}), the partner taking that host's
-	 invite; each room then accepts or starts by itself.  until 0: none; it lapses, so a partner who pressed
-	 Exit leaves the host waiting alone in its room, free to ask anyone. */
+	 invite.  until 0: none; it lapses, so a partner who pressed Exit leaves the host waiting alone in its room,
+	 free to ask anyone. */
 struct CoopContinue
 {
 	Bool host;
 	AsciiString hostNick;		///< whose invite the partner takes
 	UnsignedInt until;			///< Clock_Milliseconds deadline
-	Bool invited;						///< the host's room asked the partner
 };
 extern CoopContinue TheCoopContinue;
 enum { COOP_CONTINUE_MS = 60000 };
 Bool CoopContinueLive( void );		///< the deadline not passed; clears it once it has
-/// the partner's side: the host's next-mission invite, asked by the hub's centred box and never by the corner's toast
+/// the partner's side: the host's next-mission invite, which the missions page takes by itself
 Bool IsCoopContinueInvite( const AsciiString &mode, const AsciiString &nick );
-/// the hub hosted or joined a co-op room: the staging screen puts its co-op screen up before it ever draws,
-/// a joiner's too, whose room says it is co-op only once the host's options arrive
-extern Bool TheCoopRoomComing;
 /// what a co-op room says it plays: "USA 3, Hard", a Challenge's general by name
 UnicodeString CoopMissionLabel( Int kind, const AsciiString &campaign, Int mission, Int difficulty, Int general );
 // The mode question, a box in the menu language (GameModeBox.wnd's windows, drawn by code): three
@@ -493,6 +598,23 @@ UnicodeString CoopMissionLabel( Int kind, const AsciiString &campaign, Int missi
 // for Solo Play (its facts count the computer seats).  `online` leaves out what the server cannot list
 // yet (King of the Hill).  The answer gets the HostGameMode picked
 void AskGameMode(void (*answer)(Int mode), Bool modsOnly = TRUE, Bool solo = FALSE, Bool online = FALSE);
+/// one of that question's cards, for the online pages
+struct GameModeCard
+{
+	Int mode;						///< HostGameMode
+	const char *kind;		///< the game server's word for it
+	const char *nameKey, *lineKey, *seatsKey;
+};
+/// the cards the server hosts, in the question's order
+std::vector<GameModeCard> GameModesHosted(void);
+/// the online pages' game of the day: those in turn, one a day since 1970
+GameModeCard GameModeOfDay(Int day);
+/// a HostGameMode's card with the seats it has offline, Classic's for a mode without one
+GameModeCard GameModeSolo(Int mode);
+/// the name of the mode a server's word names, NULL for one with no card
+const char *GameModeNameKey(const AsciiString &kind);
+/// a mode's painting over the box, or the emblem drawn for it without one
+void DrawGameModePicture(Int mode, const IRegion2D &box);
 /// a mode's name with its version tag after it ("Direct Strike v1.0"): the name's key, then the one key
 /// that holds the version for every place the mode is named; the bare name when that key is missing or empty
 UnicodeString ModeNameWithVersion(const char *nameKey, const char *versionKey);
@@ -544,6 +666,10 @@ private:
 	Bool m_dayNight;
 	Bool m_supplyRegrow;
 	Bool m_extremeAI;
+	Bool m_aiSurrender;
+	Bool m_fearlessAI;
+	Bool m_autoTunneling;
+	Bool m_unitRepeat;
 	Bool m_captain;
 	Bool m_smallMap;
 	Bool m_directStrikeMixed;

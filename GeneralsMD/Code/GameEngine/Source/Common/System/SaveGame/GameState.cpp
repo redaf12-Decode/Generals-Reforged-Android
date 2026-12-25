@@ -778,7 +778,7 @@ Bool GameState::saveCheckpoint( AsciiString filepath )
 	}
 	catch( ... )
 	{
-		// the destructor throws away what was written; an object whose module cannot save
+		// the destructor throws away what was written; a mod object whose module cannot save
 		// costs the replay its rewind, not the whole game (report 1858)
 		DEBUG_LOG(( "GameState::saveCheckpoint - '%s' could not be written\n", filepath.str() ));
 		return FALSE;
@@ -790,7 +790,7 @@ Bool GameState::saveCheckpoint( AsciiString filepath )
 /** loadGame for a checkpoint, with the recorder's turn between the reset and the load: the reset
 	* closes the replay, and the load's new game reads the players out of it.  FALSE when the load
 	* failed part way: the half-loaded match is cleared, as a replay's end clears it, and the player
-	* is told, so an object whose module cannot load ends the replay rather than the game. */
+	* is told, so a mod object whose module cannot load ends the replay rather than the game. */
 // ------------------------------------------------------------------------------------------------
 Bool GameState::loadCheckpoint( AsciiString filepath, const std::function< Bool( void ) > &afterReset )
 {
@@ -1563,6 +1563,46 @@ Bool GameState_saveExtras( const AsciiString &filename, SaveGameExtras &extras )
 }
 
 // ------------------------------------------------------------------------------------------------
+/** Read the saves on the disk again, with their extras */
+// ------------------------------------------------------------------------------------------------
+void GameState::readAvailableGames( void )
+{
+	clearAvailableGames();
+	iterateSaveFiles( addGameToAvailableList, &m_availableGames );
+
+	// the extras the Load Game details show, dropped whole when the folder reads slower than the budget
+	theSaveExtras.clear();
+	Int saves = 0;
+	for( AvailableGameInfo *each = m_availableGames; each; each = each->next )
+		saves++;
+	const UnsignedInt started = Clock_Milliseconds();
+	for( AvailableGameInfo *each = m_availableGames; each; each = each->next )
+	{
+		SaveGameExtras extras;
+		if( readSaveExtras( getFilePathInSaveDirectory( each->filename ), extras ) )
+			theSaveExtras[ each->filename ] = extras;
+		if( (Int)( Clock_Milliseconds() - started ) > SinglePlayerLayout::saveExtrasBudgetMs( saves ) )
+		{
+			DEBUG_LOG(( "GameState: %d saves read slower than the list's budget, their details go without the extras\n", saves ));
+			theSaveExtras.clear();
+			break;
+		}
+	}
+}
+
+std::vector< AvailableGameInfo > GameState::listSaveGames( void )
+{
+	readAvailableGames();
+	std::vector< AvailableGameInfo > saves;
+	for( AvailableGameInfo *each = m_availableGames; each; each = each->next )
+	{
+		saves.push_back( *each );
+		saves.back().next = saves.back().prev = NULL;
+	}
+	return saves;
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Populate the listbox passed in with a list of the save games present on the hard drive */
 // ------------------------------------------------------------------------------------------------
 void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType layoutType )
@@ -1587,30 +1627,7 @@ void GameState::populateSaveGameListbox( GameWindow *listbox, SaveLoadLayoutType
 	
 	}  // end if
 
-	// clear the available games
-	clearAvailableGames();
-
-	// iterate all the save files in the directory and populate the listbox
-	iterateSaveFiles( addGameToAvailableList, &m_availableGames );
-
-	// the extras the Load Game details show, dropped whole when the folder reads slower than the budget
-	theSaveExtras.clear();
-	Int saves = 0;
-	for( AvailableGameInfo *each = m_availableGames; each; each = each->next )
-		saves++;
-	const UnsignedInt started = Clock_Milliseconds();
-	for( AvailableGameInfo *each = m_availableGames; each; each = each->next )
-	{
-		SaveGameExtras extras;
-		if( readSaveExtras( getFilePathInSaveDirectory( each->filename ), extras ) )
-			theSaveExtras[ each->filename ] = extras;
-		if( (Int)( Clock_Milliseconds() - started ) > SinglePlayerLayout::saveExtrasBudgetMs( saves ) )
-		{
-			DEBUG_LOG(( "GameState: %d saves read slower than the list's budget, their details go without the extras\n", saves ));
-			theSaveExtras.clear();
-			break;
-		}
-	}
+	readAvailableGames();
 
 	// add all games found to the list box
 	AvailableGameInfo *info;

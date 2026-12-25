@@ -42,6 +42,8 @@ bool Direct3D11_Is_Enabled() { return Requested; }
 bool Direct3D11_Create(RenderWindow, unsigned, unsigned) { return false; }
 void Direct3D11_Release() {}
 void Direct3D11_Set_Sample_Count(unsigned) {}
+void Direct3D11_Set_Render_Scale(unsigned) {}
+unsigned Direct3D11_Render_Scale() { return 100; }
 unsigned Direct3D11_Sample_Count() { return 0; }
 bool Direct3D11_Resize(unsigned, unsigned) { return false; }
 bool Direct3D11_Is_Active() { return false; }
@@ -77,6 +79,10 @@ void Direct3D11_Set_Terrain_Relief(bool) {}
 bool Direct3D11_Set_Terrain_Relief_Map(const unsigned char *, unsigned, unsigned) { return false; }
 bool Direct3D11_Holds_Terrain_Relief() { return false; }
 bool Direct3D11_Set_Terrain_Ledges_Map(const unsigned int *, unsigned, unsigned) { return false; }
+void Direct3D11_Set_Terrain_Snow(bool, bool) {}
+bool Direct3D11_Set_Terrain_Snow_Maps(const unsigned char *, unsigned, unsigned, const unsigned char *, unsigned, unsigned) { return false; }
+void Direct3D11_Update_Terrain_Tracks(const unsigned char *, unsigned, unsigned, unsigned, unsigned, unsigned) {}
+bool Direct3D11_Holds_Terrain_Snow() { return false; }
 void Direct3D11_Set_Soft_Particles(bool) {}
 void Direct3D11_Take_Scene_Depth() {}
 void Direct3D11_Allow_Soft_Particles(bool) {}
@@ -88,13 +94,21 @@ std::string Direct3D11_Shadow_Map_Report() { return std::string("no Direct3D 11 
 void Direct3D11_Set_Shadow_Parameters(float, float, float, float, float, float, float) {}
 void Direct3D11_Clear_Shadow_Parameters() {}
 bool Direct3D11_Fill_Smoke_Map(const float *, unsigned, float) { return false; }
-bool Direct3D11_Upload_Shadow_Casters(const float * const *, const unsigned *, unsigned, const float * const *, unsigned) { return false; }
+bool Direct3D11_Upload_Shadow_Casters(const float * const *, const unsigned *, unsigned, const float * const *, unsigned,
+	void (*)(int, int, void (*)(int, void *), void *)) { return false; }
 bool Direct3D11_Draw_Shadow_Casters(const DX11ShadowCasterRun *, unsigned) { return false; }
 bool Direct3D11_Upload_Shadow_Skin(const DX11ShadowSkinVertex *, unsigned, unsigned &) { return false; }
 unsigned Direct3D11_Shadow_Skin_Generation() { return 0; }
 void Direct3D11_Set_Scene_View(const float [16]) {}
+void Direct3D11_Set_Motion_View(const float [16]) {}
+void Direct3D11_Jitter_Projection(float [16]) {}
+const char * Direct3D11_Take_Dlss_Report() { return NULL; }
 void Direct3D11_Set_Smoke_Glow(bool) {}
-void Direct3D11_Set_Fire_Look(bool) {}
+void Direct3D11_Set_Card_Look(RenderParticles::CardLook) {}
+bool Direct3D11_Instancing_Ready() { return false; }
+bool Direct3D11_Set_Instances(const float * const *, unsigned) { return false; }
+bool Direct3D11_Instanced_Draw_Made() { return false; }
+void Direct3D11_Instancing_Statistics(unsigned long long & draws, unsigned long long & instances) { draws = 0; instances = 0; }
 void Direct3D11_Set_Heat_Splats(const float *, unsigned) {}
 void Direct3D11_Set_Emissive(bool) {}
 void Direct3D11_Set_Team_Glow(bool) {}
@@ -114,6 +128,9 @@ void Direct3D11_Set_Ray_Traced_Shadows(bool) {}
 void Direct3D11_Ray_Traced_Shadows() {}
 bool Direct3D11_Ray_Shade_Waiting() { return false; }
 void Direct3D11_Ray_Traced_Lights() {}
+void Direct3D11_Ray_Traced_Bounces() {}
+void Direct3D11_Set_Light_Bounces(int) {}
+void Direct3D11_Set_Ray_Denoiser(bool) {}
 std::string Direct3D11_Ray_Shadow_Report() { return std::string("no Direct3D 11 backend"); }
 bool Direct3D11_Ray_Lights_Probing() { return false; }
 std::string Direct3D11_Ray_Light_Probe_Report() { return std::string(); }
@@ -216,6 +233,7 @@ void Direct3D11_Program_Statistics(unsigned & shipped, unsigned & held, unsigned
 	longest_milliseconds = 0.0;
 	draws_waited = 0;
 }
+void Direct3D11_Compile_Off_Frame(bool) {}
 void Direct3D11_Take_Frame_Cost(double & pipeline_milliseconds, unsigned & pipelines,
 	double & texture_milliseconds, unsigned & textures, unsigned & depth_copies,
 	unsigned & constant_writes, unsigned & constant_renames)
@@ -231,6 +249,10 @@ void Direct3D11_Take_Frame_Cost(double & pipeline_milliseconds, unsigned & pipel
 const char * Direct3D11_Take_GPU_Report() { return NULL; }
 bool Direct3D11_Has_Frame_Wait() { return false; }
 void Direct3D11_Wait_For_Frame() {}
+const char * Direct3D11_Low_Latency(int) { return NULL; }
+const char * Direct3D11_Frame_Generation(bool) { return NULL; }
+void Direct3D11_World_Overlays_Drawn() {}
+void Direct3D11_Latency_Sleep() {}
 const char * Direct3D11_Constant_Path() { return ""; }
 void Direct3D11_Refusals(unsigned long long & no_buffer, unsigned long long & no_stage,
 	unsigned long long & no_layout, unsigned long long & no_program,

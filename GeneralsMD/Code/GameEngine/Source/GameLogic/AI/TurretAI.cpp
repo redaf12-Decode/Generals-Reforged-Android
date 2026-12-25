@@ -954,6 +954,16 @@ UnsignedInt TurretAI::friend_getNextIdleMoodTargetFrame() const
 }
 
 //----------------------------------------------------------------------------------------------------------
+Bool TurretAI::looksForTargets( UnsignedInt now ) const
+{
+	if (!m_enabled || now < m_sleepUntil)
+		return FALSE;
+	const StateID state = m_turretStateMachine->getCurrentStateID();
+	return (state == TURRETAI_IDLE || state == TURRETAI_HOLD)
+		&& !(getOwner()->getAIUpdateInterface()->getMoodMatrixActionAdjustment(MM_Action_Idle) & MAA_Affect_Range_IgnoreAll);
+}
+
+//----------------------------------------------------------------------------------------------------------
 void TurretAI::friend_checkForIdleMoodTarget()
 {
 	Object* obj = getOwner();
@@ -1215,11 +1225,11 @@ StateReturnType TurretAIAimTurretState::update()
 			}
 		}
 		const WeaponTemplate* shot = turretWeapon->getTemplate();
-		// A shell with a flight time leaves along the parabola that lands it on time, so the barrel goes to
+		// A ballistic shell leaves along the parabola its speed and the range give, so the barrel goes to
 		// that pitch, measured from where the shell will leave the muzzle. The muzzle moves as the barrel
 		// does, and the next frame's aim takes the moved muzzle; the gun's own art pitch (the Fire Base's
 		// barrel is modelled 25 degrees up) comes out of the difference between barrel and turret.
-		if( shot->getBallisticFlightFrames() > 0 )
+		if( shot->isBallistic() )
 		{
 			Matrix3D launchTransform(true);
 			Coord3D launchPos;
@@ -1228,7 +1238,7 @@ StateReturnType TurretAIAimTurretState::update()
 			Real barrelPitch = ATan2( barrel.Z, sqrtf( sqr( barrel.X ) + sqr( barrel.Y ) ) );
 			Coord3D landing = enemyPosition;
 			landing.z += bodyMiddleHeight;
-			desiredPitch = turret->getTurretPitch() + shot->getBallisticLaunchPitch( launchPos, landing ) - barrelPitch;
+			desiredPitch = turret->getTurretPitch() + shot->getBallisticLaunchPitch( launchPos, landing, obj->getID() ) - barrelPitch;
 			if( desiredPitch < turret->getMinPitch() )
 			{
 				desiredPitch = turret->getMinPitch();

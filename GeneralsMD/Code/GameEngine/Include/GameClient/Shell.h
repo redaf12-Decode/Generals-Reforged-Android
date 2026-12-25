@@ -99,6 +99,8 @@
 #ifndef __SHELL_H_
 #define __SHELL_H_
 
+#include <vector>
+
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
@@ -128,6 +130,7 @@ public:
 	//===============================================================================================
 
 	void showShellMap(Bool useShellMap );										///< access function to turn on and off the shell map
+	void hideBackground( Bool hide );												///< the still that stands in for the shell map, when there is one, for a screen that has a backdrop of its own
 
 	void hide( Bool hide );																	///< show/hide all shell layouts
 
@@ -184,6 +187,7 @@ protected:
 	Bool m_pendingPop;																			///< TRUE when a pop is pending
 	AsciiString m_pendingPushName;													///< layout name to be pushed
 	Bool m_isShellActive;																		///< TRUE when the shell is active
+	Bool m_isTearingDown;																		///< TRUE once destroyScreenStack() runs: nothing is pushed any more
 	Bool m_shellMapOn;																			///< TRUE when the shell map is on
 	AnimateWindowManager *m_animateWindowManager;						///< The animate Window Manager
 	ShellMenuSchemeManager *m_schemeManager;								///< The Shell Scheme Manager
@@ -205,6 +209,18 @@ protected:
 };  // end class Shell
 
 // INLINING ///////////////////////////////////////////////////////////////////////////////////////
+
+/** A map the menus can run behind them (Options' "MenuBackground"): Zero Hour's own, the base game's
+	* from ZH_Generals, and each -mod's that names one in its GameData.ini and ships it. */
+struct MenuBackground
+{
+	AsciiString key;		///< what Options.ini stores: "" for Zero Hour's, "Generals", or the mod's folder name
+	UnicodeString name;
+	AsciiString map;
+};
+extern void Shell_menuBackgrounds( std::vector< MenuBackground > &out );
+/// the menus' map from now on, the next time the shell map starts; Zero Hour's for a key no longer offered
+extern void Shell_useMenuBackground( const AsciiString &key );
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern Shell *TheShell;  ///< the shell external interface

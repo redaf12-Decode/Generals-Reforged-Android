@@ -77,6 +77,7 @@
 #include "GameClient/Snow.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/Display.h"
+#include "GameClient/CinemaDirector.h"
 #include "GameClient/Water.h"
 #include "GameClient/UiAnimClock.h"
 #include "GameLogic/GameLogic.h"
@@ -829,11 +830,61 @@ void W3DShaderManager::pushProtoHaze(void)
 #endif
 }
 
-/** The SDL3 frame's post chain, opened with the same chain, glow, grade and HDR choices the
-	Direct3D 11 frame takes from the options.  Nothing on Windows. */
+void W3DShaderManager::clearProtoHaze(void)
+{
+#if defined(_WIN32)
+	const float none[3] = { 0.0f, 0.0f, 0.0f };
+	DX11Post_Set_Haze(none, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, none, 0.0f);
+	DX11Post_Set_Atmosphere(none, none, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, NULL);
+	DX11PostSunShafts shafts;
+	memset(&shafts, 0, sizeof(shafts));
+	DX11Post_Set_Sun_Shafts(shafts);
+#elif defined(__linux__)
+	s_nativeEnvironment = {};
+	RenderPost::SetEnvironment(s_nativeEnvironment);
+#endif
+}
+
+#if defined(_WIN32)
+/** The Direct3D 11 chain's glow, grade, clarity and HDR choices from the options, pushed every frame
+	so a change on the options screen shows at once. */
+static void pushDirect3D11Post(void)
+{
+	const GlowTuning tuning = glowTuning();
+	DX11Post_Set_Bloom(tuning.threshold, tuning.intensity, tuning.additiveGain, tuning.blurPasses,
+		tuning.saturation);
+	const Bool reforged = TheGlobalData->m_lightingStyle == LIGHTING_STYLE_REFORGED;
+	DX11Post_Set_Grade(reforged ? 1.0f : 0.0f);
+	DX11Post_Set_Clarity(reforged ? REFORGED_CLARITY : 0.0f);
+	DX11Post_Set_Internal_Hdr(TheGlobalData->m_internalHdr != FALSE);
+	DX11Post_Set_Sharpen(TheGlobalData->m_sharpening / 100.0f);
+	DX11Post_Set_Upscaler(TheGlobalData->m_upscaler == UPSCALER_DLSS ? DX11_UPSCALE_DLSS
+		: TheGlobalData->m_upscaler == UPSCALER_EASU ? DX11_UPSCALE_EASU : DX11_UPSCALE_BILINEAR);
+	// a tenth of a degree in radians; the trace reads it, not the post chain, but it moves as live
+	const Real RADIANS_PER_TENTH_DEGREE = PI / 1800.0f;
+	Direct3D11_Set_Sun_Angle(TheGlobalData->m_sunSize * RADIANS_PER_TENTH_DEGREE);
+	Direct3D11_Set_Traced_Light_Resolution(TheGlobalData->m_tracedLightResolution / 100.0f);
+	Direct3D11_Set_Light_Bounces(TheGlobalData->m_lightBounces);
+	Direct3D11_Set_Ray_Denoiser(TheGlobalData->m_rayDenoiser != FALSE);
+	// The lens while nothing but the world is on the screen, the tilt in play when the option asks.
+	const Bool cinematic = CinemaDirector_hidesHud() || (TheDisplay != NULL && TheDisplay->isLetterBoxed())
+		|| (TheGameLogic != NULL && TheGameLogic->isInShellGame())
+		|| (TheTacticalView != NULL && TheTacticalView->isFreeCamera());
+	const Int depthOfField = TheGlobalData->m_depthOfField;
+	DX11Post_Set_Depth_Of_Field(depthOfField == DEPTH_OF_FIELD_OFF ? DX11_DEPTH_OF_FIELD_OFF
+		: cinematic ? DX11_DEPTH_OF_FIELD_LENS
+		: depthOfField == DEPTH_OF_FIELD_TILT_SHIFT ? DX11_DEPTH_OF_FIELD_TILT : DX11_DEPTH_OF_FIELD_OFF);
+}
+#endif
+
+/** The frame's post chain opened with the chain, glow, grade and HDR choices the options make: on
+	SDL3 the chain itself, on Direct3D 11 the choices alone, which the chain in place reads. */
 void W3DShaderManager::beginMainPostScene(void)
 {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+	if (TheGlobalData && Direct3D11_Is_Active())
+		pushDirect3D11Post();
+#else
 	if (!TheGlobalData) return;
 	const GlowTuning tuning = glowTuning();
 	RenderPost::Settings settings;
@@ -859,14 +910,7 @@ static Int fixedFunctionBloomIntensity(void)
 	if (Direct3D11_Is_Active())
 	{
 #if defined(_WIN32)
-		//Pushed every frame, so a change on the options screen shows at once.
-		const GlowTuning tuning = glowTuning();
-		DX11Post_Set_Bloom(tuning.threshold, tuning.intensity, tuning.additiveGain, tuning.blurPasses,
-			tuning.saturation);
-		const Bool reforged = TheGlobalData->m_lightingStyle == LIGHTING_STYLE_REFORGED;
-		DX11Post_Set_Grade(reforged ? 1.0f : 0.0f);
-		DX11Post_Set_Clarity(reforged ? REFORGED_CLARITY : 0.0f);
-		DX11Post_Set_Internal_Hdr(TheGlobalData->m_internalHdr != FALSE);
+		pushDirect3D11Post();
 #endif
 		return 0;
 	}
@@ -2608,6 +2652,8 @@ Int TerrainShader2Stage::set(Int pass)
 		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
 	}
+	applyPlayerAnisotropyToTerrainStage(0);
+	applyPlayerAnisotropyToTerrainStage(1);
 
 	switch (pass)
 	{
@@ -2784,7 +2830,9 @@ Int TerrainShader8Stage::set(Int pass)
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
 		}
-		
+		applyPlayerAnisotropyToTerrainStage(0);
+		applyPlayerAnisotropyToTerrainStage(1);
+
 		DX8Wrapper::Set_DX8_Texture(0, W3DShaderManager::getShaderTexture(0)->Peek_D3D_Texture());
 		DX8Wrapper::Set_DX8_Texture(1, W3DShaderManager::getShaderTexture(1)->Peek_D3D_Texture());
 
@@ -2993,6 +3041,8 @@ Int TerrainShaderPixelShader::set(Int pass)
 		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
 	}
+	applyPlayerAnisotropyToTerrainStage(0);
+	applyPlayerAnisotropyToTerrainStage(1);
 
 	if (W3DShaderManager::getCurrentShader() >= W3DShaderManager::ST_TERRAIN_BASE_NOISE1)
 	{	
@@ -4440,6 +4490,8 @@ Int FlatTerrainShader2Stage::set(Int pass)
 		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 	}
+	applyPlayerAnisotropyToTerrainStage(0);
+	applyPlayerAnisotropyToTerrainStage(1);
 
 	switch (pass)
 	{
@@ -4724,6 +4776,7 @@ Int FlatTerrainShaderPixelShader::set(Int pass)
 	} else {
 		DX8Wrapper::Set_DX8_Texture_Stage_State(curStage, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
 	}
+	applyPlayerAnisotropyToTerrainStage(curStage);
 
 	curStage = 0;
 

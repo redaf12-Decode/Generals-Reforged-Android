@@ -34,10 +34,12 @@
 	rather than desyncing partway through it. The fingerprint test in
 	test_gameengine.cpp fails until the version and the recorded CRCs agree, so
 	the bump cannot be forgotten. */
-#define RANDOM_MAP_GENERATOR_VERSION 29
+#define RANDOM_MAP_GENERATOR_VERSION 35
 
 /** How much ground the map gives everybody, before the per-player share. Players see them as
-	Tiny, Small, Medium, Large and Extra Large. */
+	Tiny, Small, Medium, Large, Extra Large, Huge, Giant, Colossal and Titanic: the constant for Extra
+	Large is HUGE and the one for Huge is VAST. A player's last pick is kept as the number, so a new size
+	goes at the end. */
 enum RandomMapSize
 {
 	RANDOM_MAP_SIZE_TINY = 0,
@@ -45,6 +47,10 @@ enum RandomMapSize
 	RANDOM_MAP_SIZE_NORMAL,
 	RANDOM_MAP_SIZE_LARGE,
 	RANDOM_MAP_SIZE_HUGE,
+	RANDOM_MAP_SIZE_VAST,
+	RANDOM_MAP_SIZE_GIANT,
+	RANDOM_MAP_SIZE_COLOSSAL,
+	RANDOM_MAP_SIZE_TITANIC,
 
 	RANDOM_MAP_SIZE_COUNT
 };
@@ -58,10 +64,51 @@ struct RandomMapSettings
 	Int m_playableCells;			///< cells per side of the playable area
 	Int m_numPlayers;				///< start positions to place
 	Int m_style;					///< 0: the seed picks the kind of map; else a shipped map's style (RandomMapGenerator::styleNamed)
+	Int m_theme;					///< 0: the seed picks the biome/theme; else 1..themeCount() (RandomMapGenerator::themeNamed)
 	AsciiString m_template;			///< the shipped map the layout is synthesised from, as MapCache names it ("maps\twilight flame\twilight flame.map", lowercase); empty: the generator above, untouched
 	UnsignedInt m_templateCRC;		///< CRC of that map's stored bytes and the map.ini beside it; 0 until clampSettings reads it off the installed files. It is in the name, so a machine holding other bytes or rules under the same path does not build a different map under it
 
-	RandomMapSettings() : m_seed(0), m_playableCells(0), m_numPlayers(2), m_style(0), m_templateCRC(0) { }
+	RandomMapSettings() : m_seed(0), m_playableCells(0), m_numPlayers(2), m_style(0), m_theme(0), m_templateCRC(0) { }
+};
+
+/** What a plain generated map's river, wetland and ridge came out as (RandomMapGenerator::naturalFeatures),
+	for the tests and the measuring tools. All nought on a map that has none, as a style, mode or template map. */
+struct RandomMapFeatures
+{
+	Int m_mapType;					///< the kind of map the seed rolled, 0 plains to 6 massif
+	Bool m_playable;				///< RandomMapGenerator::isPlayable
+	Int m_riverCells;				///< cells of water within the river's widest of its line
+	Real m_riverHalf;				///< the river's mean half-width, cells
+	Int m_wetlandCells;				///< cells at least halfway into the wetland's marsh
+	Int m_wetlandPools;				///< pools in it
+	Int m_ridgeLength;				///< cells along the ridge's line, 0 for no ridge
+	Int m_ridgePasses;				///< passes cut through it
+	Real m_ridgeCliffShare;			///< of its full-height stretch, the share with a cliff on both faces
+	Real m_riverDepth;				///< world units, the mean depth of the river's water over its bed
+	Real m_riverShallowShare;		///< of the river's water cells, the share less than a cliff step deep
+	Real m_ridgeRise;				///< world units, the full-height crest's mean height over the ground either side
+	Real m_ridgeCrest;				///< world units, that crest's mean height
+	Real m_highestElse;				///< world units, the highest ground off the ridge
+	Int m_marshBuildings;			///< supply docks, derricks and town buildings standing in the marsh
+	Int m_crestReached;				///< full-height crest points, and outer rim cells along the edge, a unit from the first start can drive onto
+	Int m_layout;					///< where the seed put the water and the mountains, 0 river to 5 lakes under a range
+	Int m_lakes;					///< standing water bodies, the river's stretches and the wetland's pools apart
+	Int m_rangeSides[2];			///< seats either side of a range that crosses the map, 0 and 0 for none
+	Bool m_rangeSealed;				///< with its pass closed, no seat walks to a seat on the range's far side
+	Real m_rimShare;				///< of the playable edge, the share an outer rim stands 40 world units over the ground inside its foot
+	Int m_seaCorners;				///< playable corners under water, one bit each
+	Int m_landEdges;				///< playable edges with dry ground anywhere along them
+	Bool m_seaAtCentre;				///< the sea reaches the middle of the map
+	Int m_riverBridges;				///< bridges over the river
+	Int m_bridgeFaults;				///< bridge ends under water or out of the first start's reach, and decks with dry ground under the middle
+	Real m_bridgeFordApart;			///< cells from the nearest bridge's middle to the nearest ford's, 1e9 with no bridge
+
+	RandomMapFeatures() : m_mapType(0), m_playable(FALSE), m_riverCells(0), m_riverHalf(0.0f), m_wetlandCells(0),
+		m_wetlandPools(0), m_ridgeLength(0), m_ridgePasses(0), m_ridgeCliffShare(0.0f), m_riverDepth(0.0f),
+		m_riverShallowShare(0.0f), m_ridgeRise(0.0f), m_ridgeCrest(0.0f), m_highestElse(0.0f), m_marshBuildings(0),
+		m_crestReached(0), m_layout(0), m_lakes(0), m_rangeSealed(FALSE), m_rimShare(0.0f), m_seaCorners(0),
+		m_landEdges(0), m_seaAtCentre(FALSE), m_riverBridges(0), m_bridgeFaults(0), m_bridgeFordApart(1.0e9f)
+		{ m_rangeSides[0] = m_rangeSides[1] = 0; }
 };
 
 class RandomMapGenerator
@@ -72,12 +119,17 @@ public:
 		player adds an eight-player map's share of ground and the starts are spread by the plain search.
 		DEFAULT_PLAYERS is also what -randommap generates when it is given no count. */
 	enum { MIN_PLAYERS = 2, DEFAULT_PLAYERS = 8, MAX_PLAYERS = 32 };
-	/** 984 plus the 20-cell border each side is 1024 across, the size the shroud texture and the
-		terrain assume (DEFAULT_TERRAIN_SIZE in W3DShroud.cpp). Death Valley, the largest shipped
-		map, is 550 playable. A Medium map for 32 is 832. Up to DEFAULT_PLAYERS the cap stays the
-		768 it always was, so no map for eight or fewer changes; maxCellsFor says which applies. */
-	enum { MIN_CELLS = 64, MAX_CELLS_UP_TO_DEFAULT = 768, MAX_CELLS = 984 };
-	static Int maxCellsFor( Int numPlayers ) { return numPlayers > DEFAULT_PLAYERS ? MAX_CELLS : MAX_CELLS_UP_TO_DEFAULT; }
+	/** Death Valley, the largest shipped map, is 550 playable. The five sizes up to HUGE stay under the
+		caps they always had, 768 up to DEFAULT_PLAYERS and 984 past it, so none of their maps changes; the
+		four above them reach MAX_CELLS. A map that big took 28.5 MB, 28,600 pathfinding zones of the
+		65,536 there are numbers for, and 77 seconds to the first frame where Extra Large took 30. */
+	enum { MIN_CELLS = 64, MAX_CELLS_UP_TO_DEFAULT = 768, MAX_CELLS_PAST_DEFAULT = 984, MAX_CELLS = 1600 };
+	static Int maxCellsFor( RandomMapSize size, Int numPlayers )
+	{
+		if( size > RANDOM_MAP_SIZE_HUGE )
+			return MAX_CELLS;
+		return numPlayers > DEFAULT_PLAYERS ? MAX_CELLS_PAST_DEFAULT : MAX_CELLS_UP_TO_DEFAULT;
+	}
 	enum { PREVIEW_PIXELS = 128 };		///< what getMapPreviewImage expects of the tga
 
 	/// Build an uncompressed CkMp map image. Deterministic in the settings alone.
@@ -85,6 +137,9 @@ public:
 
 	/// A 128x128 24-bit tga of the same layout, for the map list entry.
 	static void generatePreview( const RandomMapSettings& settings, std::vector<char>& tgaBytes );
+
+	/// Both off one layout, which is nearly all of the time either takes.
+	static void generateWithPreview( const RandomMapSettings& settings, std::vector<char>& mapBytes, std::vector<char>& tgaBytes );
 
 	/** CRC of the generated bytes with the generator version folded in. Two
 		builds that agree on this agree on the map; the test suite pins it. */
@@ -96,15 +151,21 @@ public:
 		test or a tool tells. A template map's own report (RMGTemplateReport) says the same for it. */
 	static Bool isPlayable( const RandomMapSettings& settings );
 
+	/** The river, wetland and mountain ridge of a plain generated map for these settings, as built. */
+	static void naturalFeatures( const RandomMapSettings& settings, RandomMapFeatures& out );
+
 	/** Every way the plain or styled generator carved or paved for these settings, as the map cells
 		(y * width + x, border included) along each one in order: the passes and repairs cut between
 		bases and to the money, the massif ramps and the town streets. For the measuring tools; the map
 		itself does not carry the carved ones. */
 	static void roadCells( const RandomMapSettings& settings, std::vector< std::vector<Int> >& roads, Int *mapWidth );
 
-	/** A King of the Hill map's ramp cells that are impassable or span RMG_STEEP_BYTES or more of height, out of
-		*rampCells, every cell wholly on a ramp's running surface. 0 of many is a climb with no step and no cliff. */
-	static Int kothRampFaults( const RandomMapSettings& settings, Int *rampCells );
+	/** The cells of the straight ways up a King of the Hill map's hill, one from every start, that are impassable or
+		span RMG_STEEP_BYTES or more of height, out of *climbCells. 0 of many is a flank with no step and no cliff. */
+	static Int hillClimbFaults( const RandomMapSettings& settings, Int *climbCells );
+
+	/** The size a word such as "huge" stands for on the command line, RANDOM_MAP_SIZE_COUNT when none does. */
+	static RandomMapSize sizeNamed( const char *name );
 
 	/** How big a map of this size is for this many players. Every player brings
 		ground with them, so an eight-way game is not eight bases crammed onto a
@@ -130,6 +191,19 @@ public:
 	/** The style a name such as "twilight" stands for, 0 when none does. A style is baked into the
 		exe rather than read from a file, because every machine rebuilds the map from its name. */
 	static Int styleNamed( const char *name );
+
+	/** Selectable biomes/themes for fully generated maps: 1..themeCount() ("temperate", "desert",
+		"winter", "steppe", "alpine", "badlands"); 0 means the seed picks one. */
+	static Int themeCount( void );
+	static const char *themeName( Int theme );
+	static Int themeNamed( const char *name );
+
+	/// whether a plain generated map from this seed is the massif kind, its middle a table a unit drives onto
+	static Bool seedMakesMassif( Int seed );
+	/// and whether it is the black forest kind, wood from edge to edge but for its rides
+	static Bool seedMakesForest( Int seed );
+	/// where a plain generated map from this seed puts its water and mountains (RandomMapFeatures::m_layout)
+	static Int layoutForSeed( Int seed );
 
 	/** The Art of Defense style's lane families (RMGLayout::buildAod): how many, each one's name, the one an
 		aod map's settings came out with (-1 for any other map), and its theme in words, ground and hour. */

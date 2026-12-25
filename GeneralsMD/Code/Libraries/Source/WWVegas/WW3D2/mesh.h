@@ -134,6 +134,7 @@ public:
 	void								Generate_Culling_Tree(void);
 	MeshModelClass *				Get_Model(void);
 	MeshModelClass *				Peek_Model(void);
+	void								Set_Model(MeshModelClass * model);
 	uint32							Get_W3D_Flags(void);
 	const char *					Get_User_Text(void) const;
 	int								Get_Draw_Call_Count(void) const;
@@ -149,6 +150,12 @@ public:
 	inline unsigned	Get_Draw_Effect(void) const { return m_drawEffect;}
 	inline const float *	Get_Draw_Effect_Parameters(void) const { return m_drawEffectParameters;}
 	void				Take_Draw_Effect(const RenderInfoClass & rinfo);
+	// The light, the fades and the draw effect this mesh is submitted with.
+	void				Take_Submission(const RenderInfoClass & rinfo);
+
+	// A mesh a shadow pass leaves out: it blends without the artist's cast-shadow flag, so it is light.
+	bool								Casts_No_Shadow(void) const;
+	bool								Has_Decals(void) const { return DecalMesh != NULL; }
 
 	void								Set_Next_Visible_Skin(MeshClass * next_visible) { NextVisibleSkin = next_visible; }
 	MeshClass *						Peek_Next_Visible_Skin(void) { return NextVisibleSkin; }

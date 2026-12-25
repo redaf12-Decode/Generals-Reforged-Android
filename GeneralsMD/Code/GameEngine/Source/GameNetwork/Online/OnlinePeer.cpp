@@ -24,6 +24,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
+#include "Common/CommandLine.h"
 #include "Common/GlobalData.h"
 #include "Common/InstallFiles.h"
 #include "Common/MultiplayerSettings.h"
@@ -32,14 +33,16 @@
 #include "Common/version.h"
 #include "GameClient/TankSkin.h"
 #include "Lib/WideCharFns.h"
+#include "Platform/SleepMilliseconds.h"
 #include "Common/FileSystem.h"
 #include "GameNetwork/NetPlatform.h"
 #include "Common/GameEngine.h"
+#include "Common/GameState.h"
 #include "Common/MessageStream.h"
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
-#include "GameClient/GUICallbacks.h"
 #include "GameClient/MapUtil.h"
+#include "GameClient/OnlinePlay.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/GameInfo.h"
@@ -48,9 +51,11 @@
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/NetworkInterface.h"
+#include "GameNetwork/Online/OnlineControl.h"
 #include "GameNetwork/Online/OnlineSession.h"
 #include "zhio.h"
 
+#include <algorithm>
 #include <chrono>
 #include <limits.h>
 #include <math.h>
@@ -123,8 +128,8 @@ Int OnlineSeatSide( long long side, Int numTemplates )
 {
 	if (side >= 0)
 		return side < numTemplates ? (Int)side : (Int)PLAYERTEMPLATE_RANDOM;
-	// below the pool marker IsValidPlayerTemplatePick reads only the mask, never the store
-	return side < PLAYERTEMPLATE_RANDOM_POOL && side >= INT_MIN && IsValidPlayerTemplatePick( (Int)side ) ? (Int)side : (Int)PLAYERTEMPLATE_RANDOM;
+	// a keyed pool is a number of the machine that made it, so here it is any Random
+	return side < PLAYERTEMPLATE_RANDOM_POOL && side > PLAYERTEMPLATE_KEYED_POOL ? (Int)side : (Int)PLAYERTEMPLATE_RANDOM;
 }
 
 Int OnlineSeatColor( long long color, Int numColors )
@@ -154,9 +159,9 @@ OnlineSession &OnlineSession::get()
 
 OnlineSession::OnlineSession() :
 	connection( NULL ), capture( NULL ), status( ONLINE_OFF ), relayPort( 0 ), testMode( FALSE ), failRetry( 0 ),
-	noticeSerial( 0 ), maintenanceRefused( FALSE ), relayTicketFresh( FALSE ), rejoinSerial( 0 ), cardSerial( 0 ), ladderState( ONLINE_LADDER_FAILED ), armiesState( ONLINE_LADDER_FAILED ), historySerial( 0 ), revealing( FALSE ),
+	noticeSerial( 0 ), maintenanceRefused( FALSE ), modsRefused( FALSE ), relayTicketFresh( FALSE ), rejoinSerial( 0 ), cardSerial( 0 ), ladderState( ONLINE_LADDER_FAILED ), armiesState( ONLINE_LADDER_FAILED ), historySerial( 0 ), revealing( FALSE ),
 	revealSerial( 0 ), aiSpeed( 100 ), aiVerdictSerial( 0 ), friendsOn( FALSE ), friendsSerial( 0 ), invitesSerial( 0 ), friendErrorSerial( 0 ),
-	teamOn( FALSE ), partyNickOn( FALSE ), aodModeOn( FALSE ), kothModeOn( FALSE ), partyLeader( 0 ), partySerial( 0 ), teamReady( FALSE ), teamQueueSize( 0 ), partyScriptInvited( FALSE ), partyScriptStarted( FALSE ), coopOn( FALSE ), missionsSerial( 0 ), missionLive( FALSE ), peer( NULL ), buddy( NULL ), ps( NULL )
+	teamOn( FALSE ), partyNickOn( FALSE ), aodModeOn( FALSE ), kothModeOn( FALSE ), partyLeader( 0 ), partySerial( 0 ), partyLinesSaid( 0 ), teamReady( FALSE ), teamQueueSize( 0 ), partyScriptInvited( FALSE ), partyScriptStarted( FALSE ), coopOn( FALSE ), missionsSerial( 0 ), missionLive( FALSE ), profileSerial( 0 ), clanLinesSaid( 0 ), peer( NULL ), buddy( NULL ), ps( NULL )
 {
 	connectionGone();
 	forgetAccount();
@@ -178,6 +183,7 @@ void OnlineSession::connectionGone()
 	aodModeOn = FALSE;
 	kothModeOn = FALSE;
 	coopOn = FALSE;
+	namesOn = xpOn = clanOn = FALSE;
 	if (!noticeKind.empty())
 		++noticeSerial;
 	noticeKind.clear();
@@ -186,6 +192,7 @@ void OnlineSession::connectionGone()
 	noticeUntil.clear();
 	maintenanceRefused = FALSE;
 	maintenanceUntil.clear();
+	modsRefused = FALSE;
 }
 
 void OnlineSession::forgetAccount()
@@ -211,14 +218,17 @@ void OnlineSession::forgetAccount()
 	gameId = 0;
 	joiningGame = 0;
 	hosting = FALSE;
+	startAwaited = FALSE;
 	hostStartWaiting = FALSE;
 	startRefusal.clear();
 	startRefusalUntil.clear();
 	hostInfo.clear();
+	roomListAgainMs = 0;
 	hostNick.clear();
 	hostLeftGame = 0;
 	hostLeftPumps = 0;
 	vips.clear();
+	units.clear();
 	cards.clear();
 	statsAsked.clear();
 	present.clear();
@@ -233,6 +243,11 @@ void OnlineSession::forgetAccount()
 	qmWindow.clear();
 	qmWindowMs = 0;
 	qmLeaveSent = FALSE;
+	ready.clear();
+	readyMs = readyLengthMs = 0;
+	readyAccepted = 0;
+	readyAnswered = FALSE;
+	readyEnd.clear();
 	revealing = FALSE;
 	aiState = ONLINE_AI_IDLE;		// a match the server never hears the end of, it settles itself
 	aiReady.clear();
@@ -250,8 +265,11 @@ void OnlineSession::forgetAccount()
 	rejoinOk.clear();
 	rejoinRefusal.clear();
 	forgetFriends();		// the next account's list comes with its sign-in
+	forgetProfile();
 	missionsDone.clear();		// the next account's progress is its own
 	missionsStored.clear();
+	missionsBest.clear();
+	missionsOfFriends.clear();
 	++missionsSerial;
 	missionLive = FALSE;
 }
@@ -280,6 +298,7 @@ void OnlineSession::beginTest( std::vector<OnlineMessage> *lines )
 	matchId.clear();
 	relayTicketFresh = FALSE;
 	reportedMatch.clear();
+	agentMatch.clear();
 	replayedMatch.clear();
 	quickMatch.clear();
 	recordingMatch.clear();
@@ -349,8 +368,16 @@ void OnlineSession::dial()
 		return;
 	}
 	status = ONLINE_CONNECTING;
-	connection->send( OnlineHelloLine( TheGlobalData->m_exeCRC, TheGlobalData->m_iniCRC,
-		TheVersion ? TheVersion->getReleaseVersion().str() : "" ) );
+	OnlineMessage hello = OnlineHelloLine( TheGlobalData->m_exeCRC, TheGlobalData->m_iniCRC,
+		TheVersion ? TheVersion->getReleaseVersion().str() : "" );
+	// the mods this run loaded: the server puts them on our rooms, refuses a room of another set and keeps us
+	// out of Quick Match and Play vs AI (docs/plans/MOD-DISTRIBUTION.md); an older server ignores both
+	if (CommandLine_modSet().isNotEmpty())
+	{
+		hello.setString( "mods", CommandLine_modSet().str() );
+		hello.setString( "modnames", TheGlobalData->m_modName.str() );
+	}
+	connection->send( hello );
 }
 
 OnlineMessage OnlineHelloLine( UnsignedInt exe, UnsignedInt ini, const char *ver )
@@ -363,8 +390,12 @@ OnlineMessage OnlineHelloLine( UnsignedInt exe, UnsignedInt ini, const char *ver
 	hello.setInt( "files", 1 );		// the install files' hashes come before the login (OnlineSession::sendFiles)
 	hello.setInt( "notice", 1 );	// the server's notices and maintenance, after the welcome and on every change
 	hello.setInt( "speedask", 1 );	// a Quick Match's faster pick may be put to us (qm.matched speedAsk)
+	hello.setInt( "accept", 1 );		// a Quick Match pairing is put to us first (qm.ready)
 	hello.setInt( "friends", 1 );		// friends, presence and invites; a server that has them echoes it in the welcome
 	hello.setInt( "teamai", 1 );		// Team vs AI: a party by invite, ai.team.ask and a team's ai.ready; echoed the same way
+	hello.setInt( "names", 1 );		// shown names with their tags, and name.ok; without it every nick is a username
+	hello.setInt( "xp", 1 );			// levels, the battle pass and the profile page
+	hello.setInt( "clan", 1 );
 	// the platform the lobbies mark before our nick; the server relays it as "plat" on our cards, an older one drops it
 	hello.setString( "plat", std::string( 1, NetLocalPlatform() ) );
 	return hello;
@@ -498,6 +529,13 @@ void OnlineSession::pump()
 	if (connection && !capture)
 		pingServer();		// tests ping on the welcome alone, so a captured line list stays what the test sent
 
+	if (roomListAgainMs && OnlineNowMs() >= roomListAgainMs)
+	{
+		roomListAgainMs = 0;
+		if (hosting && gameId)
+			send( roomList );
+	}
+
 	if (hostLeftGame && ++hostLeftPumps >= 2)
 		resolveHostLeft();
 }
@@ -615,6 +653,9 @@ void OnlineSession::gameListEntry( const OnlineMessage &m )
 	r.stagingRoom.useStats = TRUE;
 	r.stagingRoom.requiresPassword = m.getBool( "locked" );		// a friends server's password room
 	r.stagingRoomPlayerNames[0] = m.getString( "host" );
+	r.stagingRoomMods = m.getString( "mods" );
+	r.stagingRoomModNames = m.getString( "modnames" );
+	r.stagingRoomKind = m.getString( "kind", m.getString( "mode" ).c_str() );
 	// a host sits in its staging room, out of the chat room, so the list's ping column reads its card from here
 	if (m.has( "hostPing" ) && !m.getString( "host" ).empty())
 	{
@@ -687,15 +728,17 @@ static void rememberVips( OnlineSession &s, const OnlineMessage &m )
 		s.vips[m.getInt( "id" )] = (UnsignedInt)m.getInt( "vip" );
 }
 
-/* A field the line carries replaces what the card had; null clears it; a field the line leaves out
-	 (an older server, a player the site has no record for) leaves it alone. */
-std::string OnlineNickKey( const std::string &nick )
+/// a match's units: a name a seat in the order of ids[] ("" for none), or {id, unit} rows for those who have one
+static void rememberUnits( OnlineSession &s, const OnlineMessage &m )
 {
-	std::string key = nick;
-	for (size_t i = 0; i < key.size(); ++i)
-		if (key[i] >= 'A' && key[i] <= 'Z')
-			key[i] = (char)(key[i] - 'A' + 'a');
-	return key;
+	s.units.clear();
+	const std::vector<long long> ids = m.getInts( "ids" );
+	const std::vector<std::string> names = m.getStrings( "units" );
+	for (size_t i = 0; i < ids.size() && i < names.size(); ++i)
+		s.units[ids[i]] = names[i];
+	const std::vector<OnlineMessage> rows = m.getObjects( "units" );
+	for (size_t i = 0; i < rows.size(); ++i)
+		s.units[rows[i].getInt( "id" )] = rows[i].getString( "unit" );
 }
 
 /** An AI figure as an Elo, the AI's own scale: the Elo field when the server sent one, else the field
@@ -719,14 +762,17 @@ static Bool onlineAIElo( const OnlineMessage &m, const char *elo, const char *le
 	return FALSE;
 }
 
+/* A field the line carries replaces what the card had; null clears it; a field the line leaves out
+	 (an older server, a player the site has no record for) leaves it alone. */
 void OnlineSession::noteCard( const OnlineMessage &m )
 {
 	const std::string who = m.getString( "nick" );
 	if (who.empty())
 		return;
+	const Bool isStats = m.type() == "stats" || m.type() == "profile";		// the site's record: a profile opens with the same fields
 	// the abandon lock rides on the player's own card (auth.ok, player, room.players), absent when free; a
 	// stats answer carries none, so it says nothing either way
-	if (authed && m.type() != "stats" && OnlineNickKey( who ) == OnlineNickKey( nick ))
+	if (authed && !isStats && OnlineNickKey( who ) == OnlineNickKey( nick ))
 		noteLock( m.getInt( "lockSeconds" ) );
 	OnlineCard &c = cards[OnlineNickKey( who )];
 	const OnlineCard before = c;
@@ -764,7 +810,13 @@ void OnlineSession::noteCard( const OnlineMessage &m )
 		c.aiGames = v->kind == OnlineValue::NUMBER ? m.getInt( "aiGames" ) : 0;
 	if ((v = m.find( "aiWins" )) != NULL)
 		c.aiWins = v->kind == OnlineValue::NUMBER ? m.getInt( "aiWins" ) : 0;
-	if (m.type() == "stats")
+	if (m.has( "level" ))
+	{
+		c.level = (Int)m.getInt( "level" );
+		c.levelInto = (Int)m.getInt( "xpInto" );
+		c.levelNeed = (Int)m.getInt( "xpNeed" );
+	}
+	if (isStats)
 	{
 		c.hasStats = TRUE;
 		c.notOnline = FALSE;
@@ -785,7 +837,8 @@ void OnlineSession::noteCard( const OnlineMessage &m )
 		|| c.hasElo != before.hasElo || c.elo != before.elo
 		|| c.notOnline != before.notOnline || c.hasStats != before.hasStats || c.tier != before.tier
 		|| c.hasAIRating != before.hasAIRating || c.aiRating != before.aiRating || c.aiGames != before.aiGames
-		|| c.aiWins != before.aiWins || c.badges != before.badges || c.platform != before.platform || !before.serial)
+		|| c.aiWins != before.aiWins || c.badges != before.badges || c.platform != before.platform || c.level != before.level
+		|| c.levelInto != before.levelInto || !before.serial)
 		c.serial = ++cardSerial;
 }
 
@@ -882,9 +935,15 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 	// friends, invites and their refusals (OnlineBuddy.cpp)
 	if (friendLine( m ))
 		return;
+	// names, XP, the pass, profiles and clans (OnlineProfile.cpp)
+	if (profileLine( m ))
+		return;
 
 	if (t == "welcome")
 	{
+		namesOn = m.getInt( "names" ) == 1;		// older: usernames, and no change of name offered
+		xpOn = m.getInt( "xp" ) == 1;					// older: no levels, no pass, no profile page
+		clanOn = m.getInt( "clan" ) == 1;
 		motd = m.getString( "motd" );
 		config = m.getString( "config" );
 		relayPort = (UnsignedShort)m.getInt( "relayPort" );
@@ -984,11 +1043,18 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 	{
 		const std::string what = m.getString( "for" ), code = m.getString( "code" );
 		DEBUG_LOG(("online: %s refused: %s\n", what.c_str(), code.c_str()));
+		if (profileRefused( m ))
+			return;
 		// a lobby, a game or a match the service will not open while it is under maintenance: the screen that
 		// asked takes it with the answer below
 		if (code == "maintenance" && (what == "room.join" || what == "game.host" || what == "game.join"
 			|| what == "qm.join" || (what == "ai.start" && aiState == ONLINE_AI_WAITING)))
 			noteMaintenance( m );
+		if (what == "game.start")
+			startAwaited = FALSE;
+		// too many messages at once, as when a room fills: whichever of them it was, the room gets the last list
+		if (what == "utm" && code == "throttled" && hosting)
+			roomListAgainMs = OnlineNowMs() + ONLINE_ROOM_LIST_AGAIN_MS;
 		// a start the host waited on, refused for any reason: the room stays, nothing launches, and the staging
 		// screen takes the code (OnlineTakeStartRefusal)
 		if (what == "game.start" && hostStartWaiting)
@@ -1016,6 +1082,10 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		}
 		else if (what == "game.join")
 		{
+			// a room whose mods our list did not have yet: the lobby names them (OnlineTakeModsRefusal)
+			modsRefused = code == "mods";
+			modsRefusedSet = m.getString( "mods" );
+			modsRefusedNames = m.getString( "modnames" );
 			PeerResponse r = makePeer( PeerResponse::PEERRESPONSE_JOINSTAGINGROOM );
 			r.joinStagingRoom.id = (Int)joiningGame;
 			r.joinStagingRoom.ok = FALSE;
@@ -1079,9 +1149,19 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 				missionsDone[track] = done;
 			if (!track.empty() && done > missionsStored[track])
 				missionsStored[track] = done;
+			if (!track.empty())
+				missionsBest[track] = rows[i].getString( "best" );
 		}
 		++missionsSerial;
 		DEBUG_LOG(("ONLINE MISSIONS %s rows=%d\n", t.c_str(), (Int)rows.size()));
+	}
+	else if (t == "missions.friends")
+	{
+		const std::vector<OnlineMessage> rows = m.getObjects( "rows" );
+		std::map<long long, Int> &won = missionsOfFriends[ m.getString( "track" ) ];
+		won.clear();
+		for (size_t i = 0; i < rows.size(); ++i)
+			won[ rows[i].getInt( "id" ) ] = (Int)rows[i].getInt( "done" );
 	}
 	else if (t == "room")
 	{
@@ -1138,6 +1218,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			r.message.isPrivate = TRUE;
 		else if (!namesGame( m, gameId ) && !namesChatRoom( m, groupRoom ))
 			return;		// a room this player has left, said before the server took the room.leave
+		else
+			OnlineControl_heard( r.nick, m.getString( "text" ) );
 		peerResponse( r );
 	}
 	else if (t == "game")
@@ -1254,6 +1336,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		hostLeftPumps = 0;
 		present.clear();
 		rememberVips( *this, m );
+		rememberUnits( *this, m );
+		startAwaited = FALSE;
 		const Bool wasHost = hosting;
 		gameId = 0;
 		hosting = FALSE;
@@ -1269,6 +1353,8 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		const Bool qmLeaving = qmLeaveSent;
 		if (st == "left")
 			qmLeaveSent = FALSE;
+		ready.clear();		// one of the two did not take the match, or its claim failed: no box is open past this
+		readyEnd = m.getString( "ready" );
 		if (revealing)
 		{
 			// the opponent dropped in the reveal (searching again), or we left: nothing starts
@@ -1304,12 +1390,36 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		}
 		peerResponse( r );
 	}
+	else if (t == "qm.ready")
+	{
+		// a pairing put to both players before either hears who the other is.  A box this client lost is sent
+		// again, with the time left in acceptMs
+		if (m.getString( "match" ) != ready.getString( "match" ))
+		{
+			readyLengthMs = m.getInt( "acceptMs" );
+			readyAccepted = 0;
+			readyAnswered = FALSE;
+		}
+		ready = m;
+		readyMs = OnlineNowMs();
+		readyEnd.clear();
+		DEBUG_LOG(("ONLINE READY match=%s acceptMs=%d speed=%d ask=%d wait=%d\n", m.getString( "match" ).c_str(),
+			(Int)m.getInt( "acceptMs" ), (Int)m.getInt( "speed", 100 ), (Int)m.getInt( "speedAsk" ), (Int)m.getInt( "speedWait" )));
+	}
+	else if (t == "qm.ready.state")
+	{
+		if (m.getString( "match" ) == ready.getString( "match" ))
+			readyAccepted = (Int)m.getInt( "accepted" );
+		DEBUG_LOG(("ONLINE READY STATE match=%s accepted=%d\n", m.getString( "match" ).c_str(), (Int)m.getInt( "accepted" )));
+	}
 	else if (t == "qm.matched")
 	{
+		ready.clear();
 		matchId = m.getString( "match" );
 		quickMatch = matchId;		// the one match whose replay may go up, claimed by the recording it starts
 		qmWindow.clear();				// the search is over
 		rememberVips( *this, m );
+		rememberUnits( *this, m );
 		const std::vector<OnlineMessage> opponents = m.getObjects( "opponents" );
 		for (size_t i = 0; i < opponents.size(); ++i)
 			noteCard( opponents[i] );
@@ -1461,6 +1571,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 				gameId = 0;
 				hosting = FALSE;
 				rememberVips( *this, m );
+				rememberUnits( *this, m );
 			}
 		}
 		const OnlineValue *rating = m.find( "aiRating" ), *botElo = m.find( "botElo" );
@@ -1489,9 +1600,25 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 			names += (i ? "," : "") + members[i].getString( "nick" );
 		}
 		if (party.empty())
+		{
 			partyLeader = 0;
+			partyLines.clear();
+		}
 		++partySerial;
 		DEBUG_LOG(("ONLINE PARTY leader=%lld members=%s\n", partyLeader, names.c_str()));
+	}
+	else if (t == "party.chat" && !party.empty())
+	{
+		OnlineMessage from;
+		m.getObject( "from", from );
+		OnlinePartyLine line;
+		line.from = (Int)from.getInt( "id" );
+		line.nick = from.getString( "nick" ).c_str();
+		line.text = MultiByteToWideCharSingleLine( m.getString( "text" ).c_str() ).c_str();
+		if (partyLines.size() == PARTY_LINES_KEPT)
+			partyLines.erase( partyLines.begin() );
+		partyLines.push_back( line );
+		++partyLinesSaid;
 	}
 	else if (t == "ai.team.ask" && teamOn)
 	{
@@ -1549,6 +1676,7 @@ void OnlineSession::dispatch( const OnlineMessage &m )
 		rejoinState = ONLINE_REJOIN_READY;
 		matchId = m.getString( "match" );
 		rememberVips( *this, m );
+		rememberUnits( *this, m );
 		rejoinable.clear();
 		++rejoinSerial;
 		DEBUG_LOG(("ONLINE REJOIN OK match=%s me=%lld logPeer=%lld\n", matchId.c_str(), m.getInt( "me" ), m.getInt( "logPeer" )));
@@ -1672,6 +1800,14 @@ Bool OnlinePeerQueue::getResponse( PeerResponse& resp )
 	return TRUE;
 }
 
+/// a co-op room's mission, which the server holds its host and every joiner to having reached
+static void sayCoopMission( OnlineMessage &m, const AsciiString &campaign, Int mission )
+{
+	AsciiString track = campaign;
+	track.toLower();
+	m.setString( "track", track.str() ).setInt( "mission", mission );
+}
+
 static void leaveGame( OnlineSession &s )
 {
 	if (s.gameId || s.hosting || s.joiningGame)
@@ -1788,13 +1924,8 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 			: TheHostGameMode == HOST_MODE_KOTH && s.kothModeOn ? "koth"
 			: TheHostGameMode == HOST_MODE_DEATHMATCH && s.kothModeOn ? "deathmatch"
 			: TheHostGameMode == HOST_MODE_COOP && s.coopOn ? "coop" : "classic" );
-		// a co-op room's mission, which the server holds a host and every joiner to having reached
 		if (TheHostGameMode == HOST_MODE_COOP && s.coopOn)
-		{
-			AsciiString track = TheCoopPick.campaign;
-			track.toLower();
-			m.setString( "track", track.str() ).setInt( "mission", TheCoopPick.mission );
-		}
+			sayCoopMission( m, TheCoopPick.campaign, TheCoopPick.mission );
 		if (s.friendsOn && !req.password.empty())
 			m.setString( "pass", req.password );		// the host popup's password, which the list shows as locked
 		s.send( m );
@@ -1829,7 +1960,11 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 			if (o.toLine( line ))
 			{
 				line.resize( line.size() - 1 );		// the newline
-				m.setString( "t", "game.opts" ).setString( "opts", line );
+				// the map beside the options too, which the server passes on unread: a held seat's card and the site's
+				// room list name the room by it, "Maps\MD_USA01\MD_USA01.map"
+				std::string map = req.gameOptsMapName;
+				std::replace( map.begin(), map.end(), '/', '\\' );
+				m.setString( "t", "game.opts" ).setString( "opts", line ).setString( "map", map );
 				// the room's mode is its map: a lane map is Direct Strike, its seed in its name.  A Direct Strike
 				// or Apocalypse host's options from before its room staged its map (the room object's default
 				// map) never reach the list, which would show the room as Classic on that map for a moment.
@@ -1846,6 +1981,8 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 					: koth && s.kothModeOn ? "koth" : deathmatch ? "deathmatch" : "classic" );
 				if (seed >= 0)
 					m.setInt( "seed", seed );
+				if (coop && TheGameSpyGame && TheGameSpyGame->getCoopKind() > 0)
+					sayCoopMission( m, TheGameSpyGame->getCoopCampaign(), TheGameSpyGame->getCoopMission() );		// its host may have picked another
 				const Bool modeMapStaged = TheHostGameMode == HOST_MODE_DIRECT_STRIKE ? directStrike
 					: TheHostGameMode == HOST_MODE_APOCALYPSE ? apocalypse : TheHostGameMode == HOST_MODE_AOD ? aod
 					: TheHostGameMode == HOST_MODE_KOTH ? koth : TRUE;
@@ -1855,6 +1992,7 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 			// and the slot list to the room, as GameSpy's SL/ UTM
 			OnlineMessage sl;
 			sl.setString( "t", "utm" ).setInt( "room", s.gameId ).setString( "cmd", "SL/" ).setString( "opts", req.options );
+			s.roomList = sl;
 			s.send( sl );
 		}
 		return;
@@ -1895,6 +2033,8 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 		// under maintenance the host waits for the server's game.start before it launches (it may refuse)
 		s.hostStartWaiting = s.hosting && s.noticeKind == "maintenance";
 		s.startRefusal.clear();
+		s.startAwaited = TRUE;
+		s.units.clear();		// the last match's
 		m.setString( "t", "game.start" );
 		s.send( m );
 		return;
@@ -1903,7 +2043,6 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 		{
 			s.quickMatch.clear();
 			leaveGame( s );
-			leaveChatRoom( s );
 			std::vector<long long> maps;
 			for (size_t i = 0; i < req.qmMaps.size(); ++i)
 				if (req.qmMaps[i])
@@ -1928,6 +2067,7 @@ void OnlinePeerQueue::addRequest( const PeerRequest& req )
 	case PeerRequest::PEERREQUEST_STOPQUICKMATCH:
 		// a reveal ends with our leaving, whatever the server's qm.status says on its way back
 		s.revealing = FALSE;
+		s.ready.clear();
 		s.quickMatch.clear();
 		s.qmLeaveSent = TRUE;		// the qm.status{left} that answers is ours, not maintenance closing the queue
 		m.setString( "t", "qm.leave" );
@@ -1968,7 +2108,7 @@ void OnlineUpdate( void )
 
 /* -onlineparty and -onlinepartyjoin (CommandLine.cpp): a Team vs AI party's clicks, each once.  The leader
 	 invites that friend once the friend reads online and presses Play vs AI once the party has two; the other
-	 takes the invite from that nick.  The hub (WOLPlayVsAIUpdate) does the rest as for a player. */
+	 takes the invite from that nick.  The page on top (OnlinePlay.cpp) does the rest as for a player. */
 static void onlinePartyScript( OnlineSession &s )
 {
 	// with a co-op -onlinemap ("mission:coop:...") -onlineparty is the friend the co-op room invites once it stands
@@ -2004,7 +2144,7 @@ static void onlinePartyScript( OnlineSession &s )
 	{
 		s.partyScriptStarted = TRUE;
 		DEBUG_LOG(("ONLINE PARTY script presses Play vs AI\n"));
-		WOLPlayVsAI();
+		onlinePlayComputer();
 	}
 }
 
@@ -2067,6 +2207,14 @@ Bool OnlineGetCounts( Int &players, Int &games, Int &queue )
 	return c.has( "players" );
 }
 
+Bool OnlineGetMissionCounts( Int &rooms, Int &players )
+{
+	const OnlineMessage &c = OnlineSession::get().counts;
+	rooms = (Int)c.getInt( "coopRooms" );
+	players = (Int)c.getInt( "coopPlayers" );
+	return c.has( "coopRooms" );
+}
+
 Bool OnlineGetServerInfo( AsciiString &name, AsciiString &city, Int &pingMs )
 {
 	const OnlineSession &s = OnlineSession::get();
@@ -2106,9 +2254,12 @@ Bool OnlineGetRejoinable( OnlineRejoinable &out )
 	out.match = m.getString( "match" ).c_str();
 	out.ranked = m.getBool( "ranked" );
 	out.map = m.getString( "map" ).c_str();
+	if (out.map.getLength() > 1)
+		out.map = TheGameState->portableMapPathToRealMapPath( out.map );
 	out.logPeer = m.getInt( "logPeer" );
-	const long long elapsed = m.getInt( "elapsed" ) + (OnlineNowMs() - s.rejoinableMs) / 1000;
-	out.elapsedSeconds = elapsed < 0 ? 0 : elapsed > INT_MAX ? INT_MAX : (Int)elapsed;
+	const long long since = (OnlineNowMs() - s.rejoinableMs) / 1000;
+	out.elapsedSeconds = (Int)max( 0ll, min( m.getInt( "elapsed" ) + since, (long long)INT_MAX ) );
+	out.awaySeconds = m.has( "away" ) ? (Int)max( 0ll, min( m.getInt( "away" ) + since, (long long)INT_MAX ) ) : -1;
 	const std::vector<OnlineMessage> players = m.getObjects( "players" );
 	for (size_t i = 0; i < players.size() && i < (size_t)MAX_SLOTS; ++i)
 	{
@@ -2120,6 +2271,21 @@ Bool OnlineGetRejoinable( OnlineRejoinable &out )
 		out.players.push_back( seat );
 	}
 	return TRUE;
+}
+
+void OnlineLeaveHeldMatch( void )
+{
+	OnlineSession &s = OnlineSession::get();
+	const std::string match = s.rejoinable.getString( "match" );
+	if (match.empty())
+		return;
+	OnlineMessage m;
+	m.setString( "t", s.rejoinable.has( "away" ) ? "match.leave" : "qm.abort" ).setString( "match", match );
+	s.send( m );
+	s.rejoinable.clear();
+	++s.rejoinSerial;
+	s.rejoinState = ONLINE_REJOIN_IDLE;
+	DEBUG_LOG(("ONLINE REJOIN LEFT match=%s by=%s\n", match.c_str(), m.type().c_str()));
 }
 
 void OnlineRequestRejoin( void )
@@ -2220,11 +2386,10 @@ static void placeRejoinSeats( void )
 		GameSpyGameSlot *slot = TheGameSpyGame->getGameSpySlot( i );
 		if (slot == NULL || !slot->isHuman())
 			continue;
-		AsciiString nick;
-		nick.translate( slot->getName() );
+		const AsciiString nick = OnlineNickBytes( slot->getName() );
 		for (size_t j = 0; j < s_rejoin.nicks.size() && j < s_rejoin.vips.size(); ++j)
 		{
-			if (OnlineNickKey( s_rejoin.nicks[j].str() ) == OnlineNickKey( nick.str() ))
+			if (OnlineIsSameNick( s_rejoin.nicks[j], nick ))
 			{
 				slot->setIP( s_rejoin.vips[j] );
 				slot->setPort( 8888 );
@@ -2238,6 +2403,11 @@ static void placeRejoinSeats( void )
 /// Network's call once the replay is in: the match it records, at the seats' vips of now
 static Bool rejoinStartMatch( const AsciiString &options, Int gameSpeedPercent )
 {
+	/* The shell map's battle first, as every other start does: GameLogic refuses a new game over a running
+		 one, and until 2026-12-24 a player with the shell map on pressed Reconnect and stayed on the menu while
+		 the room waited for the seat. */
+	if (TheGameLogic->isInGame())
+		TheGameLogic->clearGameData( FALSE );
 	TheGameSpyGame->enterGame();
 	if (!ParseAsciiStringToGameInfo( TheGameSpyGame, options ))
 		return FALSE;
@@ -2259,6 +2429,9 @@ static Bool rejoinStartMatch( const AsciiString &options, Int gameSpeedPercent )
 	// the speed the server set the match up with (a Quick Match's settled pick), over the replay's own
 	if (s_rejoin.speed)
 		gameSpeedPercent = s_rejoin.speed;
+	// a custom room's slow pick (SP=50 or 75) recorded retail's speed; the options keep the wall pace
+	else if (GameSpeed_isRoomSlow( TheGameSpyGame->getGameSpeedPercent() ) && gameSpeedPercent == RETAIL_GAME_SPEED_PERCENT)
+		gameSpeedPercent = TheGameSpyGame->getGameSpeedPercent();
 	TheGameSpyGame->setGameSpeedPercent( gameSpeedPercent );
 	placeRejoinSeats();
 	TheGameSpyGame->setGameInProgress( TRUE );
@@ -2285,11 +2458,9 @@ void OnlineStartRejoin( const RejoinInfo &info )
 	s_rejoin = info;
 
 	TheGameSpyGame->enterGame();
-	if (info.opts.isNotEmpty())
-	{
-		ParseAsciiStringToGameInfo( TheGameSpyGame, info.opts );
-	}
-	else
+	// a Quick Match has no options, and for a custom game the server may send the line its game list shows in their
+	// place: the seats are the players' in their order then, and rejoinStartMatch refuses a match recorded with others
+	if (info.opts.isEmpty() || !ParseAsciiStringToGameInfo( TheGameSpyGame, info.opts ))
 	{
 		for (Int i = 0; i < MAX_SLOTS; ++i)
 		{
@@ -2299,9 +2470,7 @@ void OnlineStartRejoin( const RejoinInfo &info )
 				slot->setState( SLOT_CLOSED );
 				continue;
 			}
-			UnicodeString name;
-			name.translate( info.nicks[i] );
-			slot->setState( SLOT_PLAYER, name, i < (Int)info.vips.size() ? info.vips[i] : 0 );
+			slot->setState( SLOT_PLAYER, OnlineNickText( info.nicks[i] ), i < (Int)info.vips.size() ? info.vips[i] : 0 );
 		}
 	}
 	placeRejoinSeats();
@@ -2316,9 +2485,7 @@ void OnlineStartRejoin( const RejoinInfo &info )
 		for (Int i = 0; i < MAX_SLOTS; ++i)
 		{
 			GameSpyGameSlot *slot = TheGameSpyGame->getGameSpySlot( i );
-			AsciiString nick;
-			nick.translate( slot->getName() );
-			if (slot->isHuman() && OnlineNickKey( nick.str() ) == OnlineNickKey( info.nicks[j].str() ))
+			if (slot->isHuman() && OnlineIsSameNick( OnlineNickBytes( slot->getName() ), info.nicks[j] ))
 				logSlot = i;
 		}
 	}
@@ -2377,6 +2544,31 @@ AsciiString OnlineGetLastAIMatchId( void )
 AsciiString OnlineCurrentMatchId( void )
 {
 	return OnlineSession::get().matchId.c_str();
+}
+
+AsciiString OnlineUnitOfSeat( UnsignedInt vip )
+{
+	const OnlineSession &s = OnlineSession::get();
+	for (std::map<long long, std::string>::const_iterator it = s.units.begin(); it != s.units.end(); ++it)
+	{
+		const std::map<long long, UnsignedInt>::const_iterator at = s.vips.find( it->first );
+		if (at != s.vips.end() && at->second == vip)
+			return it->second.c_str();
+	}
+	return AsciiString::TheEmptyString;
+}
+
+void OnlineAwaitGameStart( void )
+{
+	enum { MOST_MS = 333, PASS_MS = 5 };
+	OnlineSession &s = OnlineSession::get();
+	const long long since = OnlineNowMs();
+	while (s.startAwaited && OnlineNowMs() - since < MOST_MS)		// his game.start ends it
+	{
+		s.pump();
+		sleepMilliseconds( PASS_MS );
+	}
+	DEBUG_LOG(("ONLINE UNITS of %d players after %d ms%s\n", (Int)s.units.size(), (Int)(OnlineNowMs() - since), s.startAwaited ? ", no game.start yet" : ""));
 }
 
 Bool OnlineGetQuickMatchChanceWindow( Real &chanceLo, Real &chanceHi, Int &nextMs )
@@ -2476,6 +2668,17 @@ Bool OnlineTakeMaintenanceRefusal( AsciiString &until )
 		return FALSE;
 	s.maintenanceRefused = FALSE;
 	until = s.maintenanceUntil.c_str();
+	return TRUE;
+}
+
+Bool OnlineTakeModsRefusal( AsciiString &set, AsciiString &names )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (!s.modsRefused)
+		return FALSE;
+	s.modsRefused = FALSE;
+	set = s.modsRefusedSet.c_str();
+	names = s.modsRefusedNames.c_str();
 	return TRUE;
 }
 
@@ -2665,6 +2868,11 @@ Bool OnlineIsAIMatchLive( void )
 	return !OnlineSession::get().aiMatch.empty();
 }
 
+AsciiString OnlineLiveAIMatchId( void )
+{
+	return OnlineSession::get().aiMatch.c_str();
+}
+
 void OnlineDropAIMatch( void )
 {
 	OnlineSession::get().aiMatch.clear();
@@ -2726,16 +2934,43 @@ UnsignedInt OnlineGetMissionsDone( const AsciiString &track, Int &done )
 	return s.missionsSerial;
 }
 
-void OnlineReportMissionWon( const AsciiString &campaign, Int index )
+AsciiString OnlineGetMissionsBest( const AsciiString &track )
+{
+	const OnlineSession &s = OnlineSession::get();
+	std::map<std::string, std::string>::const_iterator it = s.missionsBest.find( track.str() );
+	return it != s.missionsBest.end() ? AsciiString( it->second.c_str() ) : AsciiString::TheEmptyString;
+}
+
+void OnlineRequestMissionsOfFriends( const AsciiString &track )
+{
+	if (!OnlineCoopAvailable() || !OnlineFriendsAvailable())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "missions.friends" ).setString( "track", track.str() );
+	OnlineSession::get().send( m );
+}
+
+Int OnlineGetMissionsOfFriend( const AsciiString &track, Int id )
+{
+	const OnlineSession &s = OnlineSession::get();
+	std::map<std::string, std::map<long long, Int> >::const_iterator rows = s.missionsOfFriends.find( track.str() );
+	if (rows == s.missionsOfFriends.end())
+		return -1;
+	std::map<long long, Int>::const_iterator row = rows->second.find( id );
+	return row != rows->second.end() ? row->second : -1;
+}
+
+void OnlineReportMissionWon( const AsciiString &campaign, Int index, Int difficulty )
 {
 	OnlineSession &s = OnlineSession::get();
 	AsciiString track = campaign;
 	track.toLower();
 	if (!OnlineCoopAvailable() || track.isEmpty() || index < 0)
 		return;
-	DEBUG_LOG(("ONLINE MISSION DONE track=%s done=%d\n", track.str(), index + 1));
+	DEBUG_LOG(("ONLINE MISSION DONE track=%s done=%d difficulty=%d\n", track.str(), index + 1, difficulty));
 	OnlineMessage m;
 	m.setString( "t", "mission.done" ).setString( "track", track.str() ).setInt( "done", index + 1 );
+	m.setInt( "difficulty", difficulty );		// the server counts as GameDifficulty does, 0 easy to 2 hard
 	s.send( m );
 	// the hub shows it at once; the server's mission{} answer says the same, or more
 	Int &done = s.missionsDone[ track.str() ];
@@ -2786,6 +3021,24 @@ void OnlineLeaveParty( void )
 	OnlineMessage m;
 	m.setString( "t", "party.leave" );
 	s.send( m );
+}
+
+void OnlineSayToParty( const UnicodeString &text )
+{
+	OnlineSession &s = OnlineSession::get();
+	if (s.party.empty() || text.isEmpty())
+		return;
+	OnlineMessage m;
+	m.setString( "t", "party.chat" ).setString( "text", WideCharStringToMultiByte( text.str() ) );
+	s.send( m );
+}
+
+UnsignedInt OnlineGetPartyChat( UnsignedInt heard, std::vector<OnlinePartyLine> &out )
+{
+	const OnlineSession &s = OnlineSession::get();
+	const size_t fresh = min( (size_t)( s.partyLinesSaid - heard ), s.partyLines.size() );
+	out.assign( s.partyLines.end() - fresh, s.partyLines.end() );
+	return s.partyLinesSaid;
 }
 
 Bool OnlineTakeTeamAsk( AsciiString &match, AsciiString &fromNick )
@@ -2879,16 +3132,14 @@ Bool OnlineStartTeamAIMatch( const OnlineAIMatch &ai )
 		GameSpyGameSlot *slot = TheGameSpyGame->getGameSpySlot( i );
 		if (i < ai.humans)
 		{
-			UnicodeString name;
-			name.translate( ai.nick[i] );
-			slot->setState( SLOT_PLAYER, name, ai.vip[i] );
+			slot->setState( SLOT_PLAYER, OnlineNickText( ai.nick[i] ), ai.vip[i] );
 			const Int army = ThePlayerTemplateStore ? ThePlayerTemplateStore->getTemplateNumByName( ai.army[i] ) : -1;
 			slot->setPlayerTemplate( army >= 0 ? army : PLAYERTEMPLATE_RANDOM );
 			slot->setNATBehavior( (FirewallHelperClass::FirewallBehaviorType)ONLINE_NAT_SIMPLE );
 			slot->setSkins( i == local ? TankSkin_localLoadout() : 0 );
 			slot->setLocale( "" );
 			if (i == 0)
-				TheGameSpyGame->setGameName( name );
+				TheGameSpyGame->setGameName( slot->getName() );
 		}
 		else if (i < seats)
 		{
@@ -2931,19 +3182,17 @@ void OnlineSendAIResult( const OnlineAIResult &r )
 	if (s.aiMatch.empty())
 		return;
 	const long long seconds = (OnlineNowMs() - s.aiReadyMs) / 1000;
-	OnlineMessage stats;
-	stats.setInt( "unitsBuilt", r.unitsBuilt ).setInt( "unitsLost", r.unitsLost ).setInt( "unitsKilled", r.unitsKilled );
-	stats.setInt( "structuresBuilt", r.structuresBuilt ).setInt( "structuresLost", r.structuresLost );
-	stats.setInt( "structuresKilled", r.structuresKilled ).setInt( "moneyEarned", r.moneyEarned );
+	const OnlineMatchFigures &figures = r.figures;
 	OnlineMessage m;
 	m.setString( "t", "ai.result" ).setString( "matchId", s.aiMatch ).setString( "result", r.won ? "win" : "loss" );
 	m.setInt( "seconds", seconds ).setInt( "endFrame", r.endFrame ).setInt( "blind", r.blind ).setInt( "speed", s.aiSpeed );
-	m.setString( "playerArmy", r.playerArmy.str() ).setString( "aiArmy", r.aiArmy.str() ).setObject( "stats", stats );
+	m.setString( "playerArmy", r.playerArmy.str() ).setString( "aiArmy", r.aiArmy.str() );
+	m.setObject( "stats", OnlineFiguresMessage( figures ) );
 	s.send( m );
 	DEBUG_LOG(("ONLINE AI RESULT match=%s result=%s seconds=%lld endFrame=%d blind=%d army=%s ai=%s units=%d/%d/%d"
 		" structures=%d/%d/%d earned=%d\n", s.aiMatch.c_str(), r.won ? "win" : "loss", seconds, r.endFrame, r.blind,
-		r.playerArmy.str(), r.aiArmy.str(), r.unitsBuilt, r.unitsLost, r.unitsKilled, r.structuresBuilt, r.structuresLost,
-		r.structuresKilled, r.moneyEarned));
+		r.playerArmy.str(), r.aiArmy.str(), figures.unitsBuilt, figures.unitsLost, figures.unitsKilled, figures.structuresBuilt,
+		figures.structuresLost, figures.structuresKilled, figures.moneyEarned));
 	if (r.won)
 		s.aiWonMatch = s.aiMatch;		// its recording goes up as it closes (OnlineSendReplay)
 	s.aiSentMatch = s.aiMatch;		// the score screen matches the verdict against it

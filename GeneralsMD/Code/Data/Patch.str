@@ -149,6 +149,164 @@ GUI:SignalAttentionPlaced
 "%s: look here!"
 END
 
+GUI:SignalDangerPlaced
+"%s: danger here, pull back!"
+END
+
+GUI:SignalHelpPlaced
+"%s: help me here!"
+END
+
+GUI:SignalOnMyWayPlaced
+"%s: on my way here!"
+END
+
+GUI:SignalScoutPlaced
+"%s: this needs scouting."
+END
+
+GUI:SignalEnemyPlaced
+"%s: enemy here!"
+END
+
+// A signal put on a unit or a building: who, the wheel's word (GUI:Ping...) and the target's name.
+GUI:SignalOnTarget
+"%s: %s, %s"
+END
+
+// The chat box over the command bar: the mark on a line sent to allies alone, and the audience keys
+GUI:ChatAlliesChip
+"ALLIES"
+END
+
+GUI:ChatEveryone
+"Everyone"
+END
+
+GUI:ChatAllies
+"Allies"
+END
+
+GUI:ChatObservers
+"Observers"
+END
+
+// Alt and a click on a piece of the HUD, told to the allies in chat after the player's name
+GUI:CallCash
+"$%s in the bank"
+END
+
+GUI:CallEnergy
+"%d power to spare"
+END
+
+GUI:CallEnergyShort
+"%d power short"
+END
+
+GUI:CallReady
+"%s: ready"
+END
+
+GUI:CallShortOfCash
+"%s: $%d short"
+END
+
+GUI:CallBuyable
+"%s: can buy it"
+END
+
+GUI:CallNotYet
+"%s: not yet"
+END
+
+// The match's feed at the top left: a player's name stands before each word and what it is about as a picture
+GUI:FeedBuilt
+"BUILT"
+END
+
+GUI:FeedReady
+"READY"
+END
+
+GUI:FeedFired
+"FIRED"
+END
+
+GUI:FeedUsed
+"USED"
+END
+
+GUI:FeedRank
+"RANK %d"
+END
+
+GUI:FeedLost
+"LOST"
+END
+
+GUI:FeedCaptured
+"CAPTURED"
+END
+
+GUI:FeedBounty
+"BOUNTY"
+END
+
+GUI:FeedDefeated
+"DEFEATED"
+END
+
+GUI:FeedLeft
+"LEFT"
+END
+
+GUI:FeedNoDozer
+"NO DOZER LEFT"
+END
+
+GUI:FeedNoWorker
+"NO WORKER LEFT"
+END
+
+// The line over the command bar when an order is refused for want of money
+GUI:RefusedNoMoney
+"Not enough money"
+END
+
+// The ping wheel (Alt and the left button held on the ground): the aimed slice's word under the ring.
+GUI:PingAttack
+"Attack"
+END
+
+GUI:PingDefend
+"Defend"
+END
+
+GUI:PingLook
+"Look here"
+END
+
+GUI:PingDanger
+"Danger"
+END
+
+GUI:PingHelp
+"Help"
+END
+
+GUI:PingOnMyWay
+"On my way"
+END
+
+GUI:PingScout
+"Scout"
+END
+
+GUI:PingEnemy
+"Enemy here"
+END
+
 // The money request's line in the allies' chat, in the asker's own language.
 GUI:RequestMoneyChat
 "I need money!"
@@ -345,15 +503,107 @@ GUI:TextureFilter2
 END
 
 TOOLTIP:TextureFilter
-"How textures are sampled as they recede from the camera. Bilinear is what the game shipped with and makes distant ground shimmer; anisotropic keeps it sharp. Applies the next time the game starts."
+"How textures are sampled as they recede from the camera. Bilinear is what the game shipped with and makes distant ground shimmer; anisotropic keeps it sharp."
 END
 
 GUI:Anisotropy
 "Anisotropy"
 END
 
+GUI:RenderScale
+"Render Scale"
+END
+
+GUI:Upscaler
+"Upscaler"
+END
+
+GUI:LowLatency
+"Low Latency"
+END
+
+GUI:LowLatency0
+"Off"
+END
+
+GUI:LowLatency1
+"On"
+END
+
+GUI:LowLatency2
+"On + Boost"
+END
+
+GUI:FrameGeneration
+"Frame Gen"
+END
+
+GUI:Upscaler0
+"Bilinear"
+END
+
+GUI:Upscaler1
+"FSR 1"
+END
+
+GUI:Upscaler2
+"DLSS"
+END
+
+GUI:DepthOfField
+"Depth of Field"
+END
+
+GUI:DepthOfField0
+"Off"
+END
+
+GUI:DepthOfField1
+"Cinematic"
+END
+
+GUI:DepthOfField2
+"Tilt-Shift"
+END
+
+GUI:Sharpening
+"Sharpening"
+END
+
+GUI:SunSize
+"Sun Size"
+END
+
+GUI:TracedLightResolution
+"Ray Resolution"
+END
+
+GUI:LightBounces
+"Light Bounces"
+END
+
+GUI:RayDenoiser
+"Denoiser"
+END
+
+GUI:UnitContrast
+"Unit Contrast"
+END
+
+GUI:GraphicsApi
+"Graphics API"
+END
+
+GUI:GraphicsApi0
+"Direct3D 11"
+END
+
+GUI:GraphicsApi1
+"Direct3D 9"
+END
+
 TOOLTIP:Anisotropy
-"How many samples anisotropic filtering may take. Auto lets the graphics card decide, up to 16. Only used when texture filtering is anisotropic. Applies the next time the game starts."
+"How many samples anisotropic filtering may take. Auto lets the graphics card decide, up to 16. Only used when texture filtering is anisotropic."
 END
 
 GUI:AnisotropyCardMaximum
@@ -742,14 +992,6 @@ TOOLTIP:ZoomSpeed
 "How far one turn of the mouse wheel moves the camera in or out. At 100 it moves as far as in the original game. Takes effect on Accept."
 END
 
-GUI:TouchDragSpeed
-"Map Drag Speed"
-END
-
-TOOLTIP:TouchDragSpeed
-"How fast the camera follows two fingers dragging the map. Takes effect on Accept."
-END
-
 GUI:DragTolerance
 "Drag Threshold"
 END
@@ -825,6 +1067,14 @@ END
 
 GUI:AudioDeviceDefault
 "Default"
+END
+
+GUI:MenuBackground
+"Menu Map"
+END
+
+TOOLTIP:MenuBackground
+"The battle running behind the menus."
 END
 
 GUI:SpeakerType
@@ -903,6 +1153,14 @@ TOOLTIP:CameraShake
 "Blasts shake the camera. A nuke or a big building coming down nearby kicks it hard for a moment. Untick to keep the view still. Applies when you press Accept."
 END
 
+GUI:ScreenFlashes
+"Screen Flashes"
+END
+
+TOOLTIP:ScreenFlashes
+"Some maps flash the whole screen white for lightning, and some missions for a blast. Untick to keep the screen steady. Applies when you press Accept."
+END
+
 GUI:IsometricCamera
 "Isometric View"
 END
@@ -919,14 +1177,6 @@ TOOLTIP:EdgeScrollWindowed
 "Retail refuses to scroll from the screen edge in windowed mode. Turn this on to get it back on a second monitor or in borderless."
 END
 
-GUI:SnapCamera45
-"Snap Cam. Turn"
-END
-
-TOOLTIP:SnapCamera45
-"Rotating the camera clicks to the eight 45 degree headings instead of stopping anywhere. Hold Shift while turning to get the other behaviour for that turn."
-END
-
 GUI:GridBuild
 "Grid Placement"
 END
@@ -941,14 +1191,6 @@ END
 
 TOOLTIP:NudgeBuild
 "A structure whose spot is blocked slides to the nearest one it fits instead of going red under the cursor."
-END
-
-GUI:SnapBuild45
-"Snap Bldg. Turn"
-END
-
-TOOLTIP:SnapBuild45
-"Drag-to-rotate clicks to the eight 45 degree headings, which is what walls and defenses along a base edge want."
 END
 
 GUI:SnapBuildNeighbour
@@ -1147,12 +1389,12 @@ GUI:GridKeys
 "Grid Keys"
 END
 
-TOOLTIP:GridKeys
-"Every command button is pressed by where it stands, not by a letter of its own. Under Key Grid that is the letter on its key: Q W E R T Y, under it A S D F G H, then Z X C V B N. On the other layouts it is the bar's two rows, Q W E R T Y U over A S D F G H J. Picking Key Grid ticks it."
+GUI:GroupProduction
+"Squad Builds"
 END
 
-OPTIONTIP:GridKeys
-"Each command button is pressed by its place on the bar instead of its own letter. Picking Key Grid turns it on."
+OPTIONTIP:GroupProduction
+"Pick a squad by its number and a tray of its units opens; what you build there comes out into that squad. Off, a number only selects."
 END
 
 GUI:PlayerColors
@@ -1185,6 +1427,26 @@ END
 
 GUI:TargetMarkers1
 "Classic"
+END
+
+GUI:ProductionBadge
+"Factory Badge"
+END
+
+GUI:ProductionBadge0
+"Reforged"
+END
+
+GUI:ProductionBadge1
+"Always"
+END
+
+GUI:ProductionBadge2
+"Thin Bar"
+END
+
+GUI:ProductionBadge3
+"Off"
 END
 
 // Language - the Gameplay page's second group.  Each entry is written in its own language, so a
@@ -1222,6 +1484,10 @@ GUI:Language5
 "Français"
 END
 
+GUI:Language6
+"العربية"
+END
+
 TOOLTIP:Language
 "The language of menus, orders, briefings and subtitles. Voices and videos stay as installed. Takes effect the next time the game starts."
 END
@@ -1250,16 +1516,20 @@ TOOLTIP:StatHealth
 "Health"
 END
 
-TOOLTIP:StatAttackSpeed
-"Attack speed"
-END
-
 TOOLTIP:StatPerSecond
 "/s"
 END
 
-TOOLTIP:StatDamagePerSecond
-"Damage per second"
+TOOLTIP:StatSpeed
+"Speed"
+END
+
+TOOLTIP:StatRadius
+"Radius"
+END
+
+TOOLTIP:StatReload
+"Reload"
 END
 
 TOOLTIP:StatArmor
@@ -1267,7 +1537,7 @@ TOOLTIP:StatArmor
 END
 
 TOOLTIP:StatArmorStronger
-"stronger, less of each hit gets through"
+"Stronger armor"
 END
 
 TOOLTIP:StatNewWeapon
@@ -1282,12 +1552,36 @@ TOOLTIP:StatNewWeaponAir
 "Anti-air weapon"
 END
 
-TOOLTIP:StatNewWeaponFigures
-"%d damage, %d range"
+// The chip under the card's name.
+
+TOOLTIP:KindUnit
+"UNIT"
 END
 
-// The card's armour cell: the class of the unconditioned ArmorSet's armour, TOOLTIP:Armor and the
-// Armor block's name with its first "Armor" taken out.  Short, a cell is about sixty pixels wide.
+TOOLTIP:KindBuilding
+"BUILDING"
+END
+
+TOOLTIP:KindUpgrade
+"UPGRADE"
+END
+
+TOOLTIP:KindPower
+"POWER"
+END
+
+// How a line of a unit's description starts, to the letter: the card writes these words in green and red.
+
+TOOLTIP:StrongVersus
+"Strong vs."
+END
+
+TOOLTIP:WeakVersus
+"Weak vs."
+END
+
+// The card's armour figure: the class of the unconditioned ArmorSet's armour, TOOLTIP:Armor and the
+// Armor block's name with its first "Armor" taken out.
 
 TOOLTIP:ArmorNo
 "None"
@@ -1485,23 +1779,7 @@ TOOLTIP:ArmorWall
 "Wall"
 END
 
-// Under the figures: a unit's upgrades, or on an upgrade's card the units it changes.
-
-TOOLTIP:Upgrades
-"UPGRADES"
-END
-
-TOOLTIP:UpgradeChanges
-"CHANGES"
-END
-
-TOOLTIP:UpgradesHint
-"(without it → with it)"
-END
-
-TOOLTIP:UpgradeChangesHint
-"(plain unit → with this)"
-END
+// Beside an upgrade the player has, in the rows under a unit's figures.
 
 TOOLTIP:UpgradeOwned
 "owned"
@@ -1604,6 +1882,30 @@ END
 
 TOOLTIP:ExtremeAI
 "Computer players earn bonus income."
+END
+
+GUI:AISurrender
+"AI Surrender"
+END
+
+TOOLTIP:AISurrender
+"Computer players surrender when decisively beaten. Turn off to fight until every building is destroyed."
+END
+
+GUI:AutoTunneling
+"Auto Tunneling"
+END
+
+GUI:UnitRepeat
+"Unit Repeat"
+END
+
+GUI:FearlessAI
+"Fearless AI"
+END
+
+TOOLTIP:FearlessAI
+"Computer players throw their whole army at the enemy without pause and never retreat."
 END
 
 GUI:Captain
@@ -1734,10 +2036,6 @@ TOOLTIP:GameSpeed
 "How fast the skirmish runs. 1.0x is the original game and the speed of LAN matches, 1.5x the speed of online rooms. Ranked and Play vs AI play the speed picked before the match. Only the pace changes."
 END
 
-TOOLTIP:RoomGameSpeed
-"Match speed, picked by the host"
-END
-
 GUI:GameSpeedMissions
 "Mission Speed"
 END
@@ -1838,14 +2136,6 @@ GUI:ObsConStatPower
 "POWER"
 END
 
-GUI:ObsConStatBuilds
-"BUILDS"
-END
-
-GUI:ObsConStatSuper
-"SUPER"
-END
-
 GUI:ObsConQueue
 "QUEUE"
 END
@@ -1896,20 +2186,12 @@ GUI:ObsConStatIncome_Short
 "INC."
 END
 
-GUI:ObsConStatBuilds_Short
-"BLD."
-END
-
-GUI:ObsConStatSuper_Short
-"SUP."
-END
-
 GUI:ObsConTipStandings
 "Standings"
 END
 
 GUI:ObsConTipStandingsLine
-"Every player ranked by the stat you pick"
+"Every player's numbers; click a column to sort"
 END
 
 GUI:ObsConTipVisionAll
@@ -1974,6 +2256,68 @@ END
 
 GUI:ObsConObservers
 "OBSERVERS"
+END
+
+// The watcher's ledger, top right: its two drawers, the status line and the legend's keys.
+GUI:ObsConCamera
+"CAMERA"
+END
+
+GUI:ObsConStandings
+"STANDINGS"
+END
+
+GUI:ObsConWatching
+"Watching"
+END
+
+GUI:ObsConFollowHint
+"Click a row to follow a player"
+END
+
+GUI:ObsConKillsLost
+"K / L"
+END
+
+GUI:ObsConKillsLostKey
+"kills / lost"
+END
+
+GUI:ObsConRank
+"rank"
+END
+
+GUI:ObsConBuilding
+"in production"
+END
+
+GUI:ObsConNextSuper
+"next superweapon"
+END
+
+GUI:ObsConUnits
+"UNITS"
+END
+
+GUI:ObsConBuildings
+"BUILDINGS"
+END
+
+// The followed computer's drawer, top left: its three fields.
+GUI:ObsAiPlays
+"PLAYS"
+END
+
+GUI:ObsAiTarget
+"TARGET"
+END
+
+GUI:ObsAiSaving
+"SAVING FOR"
+END
+
+GUI:ObsAiNoTarget
+"none yet"
 END
 
 GUI:HotkeysCommandOBSERVER_TOGGLE_STANDINGS
@@ -2163,10 +2507,6 @@ END
 
 GUI:SaveFromOlderGame
 "This save was made by the original game or by an older version of Reforged, and cannot be loaded. Its \"Mission Start\" saves still load and carry the campaign on from that mission's beginning, and every campaign mission can be picked from the campaign menu."
-END
-
-GUI:CampaignMission
-"MISSION %d"
 END
 
 GUI:CampaignZeroHour
@@ -2397,12 +2737,32 @@ TOOLTIP:SunShafts
 "Low sunlight falls in bands through the dust between buildings and trees, and the air glows a little toward the sun. Strongest at morning and evening. Direct3D 11 only, and off under Classic Graphics. Applies when you press Accept."
 END
 
-GUI:GroundFoliage
-"Ground Foliage"
+GUI:FoliageQuality
+"Foliage Quality"
 END
 
-TOOLTIP:GroundFoliage
-"Grass, bushes, ferns and stones grow on the ground and sway in the breeze with the trees. Looks only: units walk through it. Direct3D 11 only, and off under Classic Graphics. Applies when you press Accept."
+GUI:FoliageQuality0
+"Off"
+END
+
+GUI:FoliageQuality1
+"Low"
+END
+
+GUI:FoliageQuality2
+"Medium"
+END
+
+GUI:FoliageQuality3
+"High"
+END
+
+GUI:FoliageQuality4
+"Ultra"
+END
+
+TOOLTIP:FoliageQuality
+"How much grows on the ground. Low: grass tufts, bushes and stones. Medium: 3D grass in place of the tufts. High: sunlit treetops and leaves the light shines through. Ultra: thick grass and bushes, flowering patches, and forest past the battlefield's edge and on the cliffs. Looks only: units walk through it. Direct3D 11 only, and off under Classic Graphics. Applies when you press Accept."
 END
 
 GUI:TerrainRelief
@@ -2411,6 +2771,14 @@ END
 
 TOOLTIP:TerrainRelief
 "The ground's stones, cracks and ridges catch the sun and throw their own shade, and where two kinds of ground meet, sand settles between the rocks instead of fading over them. Direct3D 11 only, and off under Classic Graphics. Applies when you press Accept."
+END
+
+GUI:SnowCover
+"Snow Cover"
+END
+
+TOOLTIP:SnowCover
+"Snow lies in drifts over the white ground of a winter map. Tanks, trucks and soldiers press their tracks into it, and the tracks fill up again in about a minute and a half while it snows, or in three without. Looks only: nobody is slowed down, and tracks give away nothing in the fog. Direct3D 11 only, and off under Classic Graphics."
 END
 
 GUI:Ragdoll
@@ -2422,11 +2790,19 @@ TOOLTIP:Ragdoll
 END
 
 GUI:StructureCollapse
-"Bldg. Collapse"
+"Buildings Break"
 END
 
 TOOLTIP:StructureCollapse
-"A destroyed building sinks into the ground under the blast instead of vanishing in one frame, or swapping to its rubble in one. Only your picture changes: it blocks nothing, nothing in the game reads it, and other players see their own setting. Direct3D 11 only, and off under Classic Graphics."
+"Shells knock pieces out of a building, and the shot that destroys it brings the rest down in a heap. Off, a building swaps to its damaged model and then to its rubble, and a map loads a little faster. Only your picture changes: nothing in the game reads it, and other players see their own setting."
+END
+
+GUI:KeepWrecks
+"Wrecks Stay"
+END
+
+TOOLTIP:KeepWrecks
+"A destroyed vehicle's hulk and a fallen building's ruin lie where they fell instead of burning away after a few seconds. A vehicle driving through one, or a new building on top of it, clears it. Only the pieces thrown off still go. Looks only: a wreck blocks nothing, and other players see their own setting. Direct3D 11 only, and off under Classic Graphics."
 END
 
 GUI:FormationDrag
@@ -2462,18 +2838,6 @@ GUI:CommandTabPagePrev
 "Scroll left"
 END
 
-GUI:SignalKeyAttack
-"Attack signal: smoke for your allies where you click next. Right click cancels"
-END
-
-GUI:SignalKeyDefend
-"Defend signal: smoke for your allies where you click next. Right click cancels"
-END
-
-GUI:SignalKeyAttention
-"Look here: smoke for your allies where you click next. Right click cancels"
-END
-
 TOOLTIP:BuildWithoutWorker
 "With nothing selected the command bar shows your workers' buildings, and the idle worker nearest the spot goes to build. Off, the bar stays empty until you select a worker, as in 2003."
 END
@@ -2502,12 +2866,8 @@ GUI:HudLayout0
 "Reforged"
 END
 
-GUI:HudLayout1
-"Red Alert Style"
-END
-
 TOOLTIP:HudLayout
-"Reforged keeps the command bar along the bottom with everything this version adds: the build tabs, the signal keys over the minimap, the production list, the squad list with its build tray, the hero's button, superweapon icons and the general's powers in a tray. Classic is that bar as the original game had it, none of those: the superweapons written out as a name and a time, the general's powers in one column climbing the right edge. Red Alert Style moves building and training into a sidebar down the right, puts the selected units' commands in a strip along the bottom, and takes Red Alert 2's keys where they fit this game: Q W E R for the build tabs, D to deploy, L to sell, K to repair, Z held for waypoints. Key Grid is the Reforged bar rebuilt round the keyboard: the commands in three staggered rows of six, Q W E R T Y over A S D F G H over Z X C V B N, and the minimap's box cut to each map's shape. With Grid Keys ticked each button wears its letter and that letter presses it; select all, matching units, the command center and the idle worker move to J, U, M and I. Reforged and Classic share the game's own keys, Red Alert Style and Key Grid keep their own; change any of them on the Hotkeys page."
+"Reforged keeps the command bar along the bottom with everything this version adds: the build tabs, the signal keys over the minimap, the production list, the squad list with its build tray, the hero's button, superweapon icons and the general's powers in a tray. Classic is that bar as the original game had it, none of those: the superweapons written out as a name and a time, the general's powers in one column climbing the right edge. Key Grid is the Reforged bar rebuilt round the keyboard: the commands in three staggered rows of six, Q W E R T Y over A S D F G H over Z X C V B N, and the minimap's box cut to each map's shape. With Grid Keys ticked each button wears its letter and that letter presses it; select all, matching units, the command center and the idle worker move to J, U, M and I. Reforged and Classic share the game's own keys, Key Grid keeps its own; change any of them on the Hotkeys page."
 END
 
 GUI:HudWidth
@@ -2528,38 +2888,6 @@ END
 
 TOOLTIP:HudWidth
 "On a screen wider than the choice, the interface is pulled into a centered area of that shape, so the bar stays in front of you. The battlefield still fills the whole screen."
-END
-
-GUI:SidebarTab0
-"Buildings"
-END
-
-GUI:SidebarTab1
-"Upgrades and powers"
-END
-
-GUI:SidebarTab2
-"Infantry"
-END
-
-GUI:SidebarTab3
-"Vehicles"
-END
-
-GUI:SidebarAll
-"All"
-END
-
-GUI:SidebarSell
-"Sell"
-END
-
-GUI:SidebarRepair
-"Repair"
-END
-
-GUI:SidebarSuperweaponReady
-"Ready"
 END
 
 GUI:MenuTransitionSpeed
@@ -2615,7 +2943,7 @@ TOOLTIP:MoveScrollAnchor
 END
 
 // The options menu's Hotkeys page (OptionsMenuHotkeys.cpp), the launcher's Hotkeys page in the game.
-// GUI:HotkeysClash takes the key and the buttons' names; the family lines take a number.
+// The family lines take a number.
 GUI:OptionsTabHotkeys
 "Hotkeys"
 END
@@ -2628,8 +2956,8 @@ GUI:HotkeysCommandBar
 "Command bar"
 END
 
-GUI:HotkeysChange
-"CHANGE"
+GUI:HotkeysReset
+"RESET"
 END
 
 GUI:HotkeysClear
@@ -2644,8 +2972,8 @@ GUI:FirewallRefresh
 "REFRESH NAT"
 END
 
-TOOLTIP:HotkeyChange
-"Wait for a new key for the selected command or button. A double click or Enter on it does the same."
+TOOLTIP:HotkeyReset
+"Put every command and button back on the game's own key. Keys are written when you press Accept."
 END
 
 TOOLTIP:HotkeyClear
@@ -2672,20 +3000,21 @@ GUI:HotkeysPressHold
 "Press a key, or Ctrl, Alt or Shift alone. Esc cancels."
 END
 
-GUI:HotkeysClash
-"%s: %s share this key. Only one of them gets it in the game: a fixed order keeps its own, and a letter you set beats the game's."
+// In the cell of the key being waited for.
+GUI:HotkeysWaiting
+"Press a key"
+END
+
+GUI:HotkeysWaiting_Short
+"Press"
 END
 
 GUI:HotkeysAlsoOn
 "Same key as %s."
 END
 
-GUI:HotkeysFixed
-"The same default on every bar: A attack move, S stop, G guard, Y rally point, V evacuate, C combat drop, N sell, H mines, camo netting and the fake switch. Change moves it."
-END
-
-GUI:HotkeysGameKey
-"The game's own key is %s."
+GUI:HotkeysEveryBar
+"The game puts this order on the same key on every bar. Click its key to move it."
 END
 
 GUI:HotkeysMoved
@@ -2697,7 +3026,58 @@ GUI:HotkeysButtonMoved
 END
 
 GUI:HotkeysPick
-"Pick a command or a button, then double-click it or press Change."
+"Click a key in the lists and press the new one, or drag a row onto the keyboard."
+END
+
+GUI:HotkeysClickKey
+"Click its key and press the new one."
+END
+
+// The box over the drawn keyboard that keeps the commands on it, beside the bar's buttons.
+GUI:HotkeysShow
+"Show commands"
+END
+
+// The Windows layout's name, then the letter it has no key for.
+GUI:HotkeysOffLayout
+"The %s keyboard has no %s."
+END
+
+GUI:HotkeysKeyboard
+"Keyboard"
+END
+
+GUI:HotkeysImport
+"Import"
+END
+
+GUI:HotkeysExport
+"EXPORT"
+END
+
+GUI:HotkeysFolder
+"FOLDER"
+END
+
+// The file lines take a file's name.  HotkeysImported ends in the scheme's number, as HotkeyScheme does.
+GUI:HotkeysExported
+"Saved as %s."
+END
+
+GUI:HotkeysExportFailed
+"%s could not be written."
+END
+
+GUI:HotkeysNoKeysIn
+"%s holds no keys."
+END
+
+GUI:HotkeysImported0
+"Classic keys loaded from %s. Accept keeps them."
+END
+
+GUI:HotkeysImported1
+"Key Grid keys loaded from %s. Accept keeps them."
 END
 
 GUI:HotkeysOnFixedKey
@@ -2757,7 +3137,7 @@ GUI:HotkeysFamilyShortcut
 END
 
 GUI:HotkeysFamilySlot
-"Command bar place %d"
+"Bar place %d"
 END
 
 GUI:HotkeysCommandSELECT_HERO
@@ -2900,10 +3280,6 @@ GUI:HotkeysCommandTOGGLE_COMMAND_TAB_AIRCRAFT
 "Aircraft tab"
 END
 
-GUI:HotkeysCommandTOGGLE_COMMAND_TAB_DEFENSE
-"Sidebar Fourth Tab"
-END
-
 GUI:HotkeysCommandSIGNAL_ATTACK
 "Signal: attack here"
 END
@@ -2976,6 +3352,22 @@ GUI:HotkeysCommandOBSERVER_PREV_STAT
 "Previous stat"
 END
 
+GUI:HotkeysCommandBEGIN_FORCEATTACK
+"Force Attack (hold)"
+END
+
+GUI:HotkeysCommandBEGIN_PATH_BUILD
+"Wall line (hold)"
+END
+
+GUI:HotkeysCommandFOLLOW
+"Follow"
+END
+
+GUI:HotkeysCommandOPTIONS
+"Menu"
+END
+
 GUI:HotkeysCommandBEGIN_WAYPOINTS
 "Queue orders (hold)"
 END
@@ -2985,7 +3377,7 @@ GUI:HotkeysCommandBEGIN_PREFER_SELECTION
 END
 
 GUI:HotkeysCommandAUTO_GARRISON
-"Garrison nearby buildings"
+"Board nearby transports or buildings"
 END
 
 GUI:HotkeysCommandAUTO_REPAIR
@@ -3012,40 +3404,142 @@ GUI:HotkeysCommandHOLD_POSITION
 "Hold position"
 END
 
-GUI:HotkeyScheme0
-"Classic"
-END
-
-GUI:HotkeyScheme1
-"Red Alert"
-END
-
-GUI:HotkeyScheme2
-"Key Grid"
-END
-
-GUI:HotkeysEditingScheme
-"Editing the %s keys."
-END
-
 GUI:HotkeysCommandDEPLOY
 "Deploy"
-END
-
-GUI:HotkeysCommandSELL_MODE
-"Sell mode"
-END
-
-GUI:HotkeysCommandREPAIR_MODE
-"Repair mode"
 END
 
 GUI:HotkeysCommandTOGGLE_KEY_GRID_TRAY
 "Squad tray"
 END
 
-GUI:HotkeysCommandBEGIN_WAYPOINTS_KEY
-"Waypoint mode (hold)"
+// A command as a drawn key wears it, two lines about nine letters wide; one without a line here wears its
+// name.  The numbered ones take their number.
+GUI:HotkeysCapSAVE_VIEW
+"Save view %d"
+END
+
+GUI:HotkeysCapVIEW_VIEW
+"View %d"
+END
+
+GUI:HotkeysCapCREATE_TEAM
+"Make team %d"
+END
+
+GUI:HotkeysCapSELECT_TEAM
+"Team %d"
+END
+
+GUI:HotkeysCapADD_TEAM
+"Add to team %d"
+END
+
+GUI:HotkeysCapVIEW_TEAM
+"Go to team %d"
+END
+
+GUI:HotkeysCapSHORTCUT_SLOT
+"Power %d"
+END
+
+GUI:HotkeysCapCOMMAND_SLOT
+"Place %d"
+END
+
+GUI:HotkeysCapTOGGLE_CONTROL_BAR
+"Hide bar"
+END
+
+GUI:HotkeysCapTAKE_SCREENSHOT
+"Screen shot"
+END
+
+GUI:HotkeysCapSELECT_ALL
+"Select all"
+END
+
+GUI:HotkeysCapSELECT_ALL_MILITARY
+"All infantry"
+END
+
+GUI:HotkeysCapSELECT_ALL_VEHICLES
+"All vehicles"
+END
+
+GUI:HotkeysCapSELECT_ALL_AIRCRAFT
+"All aircraft"
+END
+
+GUI:HotkeysCapSELECT_NEXT_IDLE_WORKER
+"Idle worker"
+END
+
+GUI:HotkeysCapSELECT_NEXT_UNIT
+"Next unit"
+END
+
+GUI:HotkeysCapSELECT_PREV_UNIT
+"Last unit"
+END
+
+GUI:HotkeysCapVIEW_COMMAND_CENTER
+"Center base"
+END
+
+GUI:HotkeysCapTOGGLE_FAST_FORWARD_REPLAY
+"Fast replay"
+END
+
+GUI:HotkeysCapBEGIN_WAYPOINTS
+"Queue orders"
+END
+
+GUI:HotkeysCapPLACE_BEACON
+"Place beacon"
+END
+
+GUI:HotkeysCapDELETE_BEACON
+"Delete beacon"
+END
+
+GUI:HotkeysCapBEGIN_CAMERA_ROTATE_LEFT
+"Turn left"
+END
+
+GUI:HotkeysCapBEGIN_CAMERA_ROTATE_RIGHT
+"Turn right"
+END
+
+GUI:HotkeysCapBEGIN_CAMERA_ZOOM_IN
+"Zoom in"
+END
+
+GUI:HotkeysCapBEGIN_CAMERA_ZOOM_OUT
+"Zoom out"
+END
+
+GUI:HotkeysCapCAMERA_RESET
+"Reset view"
+END
+
+GUI:HotkeysCapTOGGLE_COMMAND_TAB_GROUND
+"Ground tab"
+END
+
+GUI:HotkeysCapTOGGLE_COMMAND_TAB_AIRCRAFT
+"Aircraft tab"
+END
+
+GUI:HotkeysCapSIGNAL_ATTACK
+"Attack here"
+END
+
+GUI:HotkeysCapSIGNAL_DEFEND
+"Defend here"
+END
+
+GUI:HotkeysCapSIGNAL_ATTENTION
+"Look here"
 END
 
 // The match load screen (LoadScreenBoard in LoadScreen.cpp)
@@ -3126,7 +3620,7 @@ GUI:LoadTip8
 END
 
 GUI:LoadTip9
-"Hold Ctrl while placing a building to flip grid placement for as long as the key is down."
+"Hold Ctrl while turning the camera or dragging a building to step it by 45 degrees. On a building it also flips grid placement."
 END
 
 GUI:LoadTip10
@@ -3515,16 +4009,16 @@ GUI:DiplomacyFps
 "FPS"
 END
 
+GUI:InfoStripTps
+"TPS"
+END
+
 TOOLTIP:DiplomacyNet
 "Ping is the player's round trip to the host in milliseconds (the host has none), FPS how many game frames a second his machine keeps up with. Yellow numbers mark the slowest player, and the whole match runs at his speed."
 END
 
 GUI:LobbyRecord
 "Record"
-END
-
-GUI:LobbyRecordButton
-"RECORD"
 END
 
 GUI:LobbyRecordClose
@@ -3590,10 +4084,6 @@ END
 
 GUI:GraphBuildOrder
 "Build order"
-END
-
-GUI:ScoreMatch
-"Match"
 END
 
 GUI:GraphSuperweaponBuilt
@@ -3677,6 +4167,14 @@ GUI:GraphShare
 "Share"
 END
 
+GUI:GraphLead
+"Lead"
+END
+
+GUI:GraphPerMinute
+"%ls/min"
+END
+
 GUI:GraphPeak
 "peak %ls"
 END
@@ -3728,864 +4226,6 @@ GUI:ScoreHighlightSuperweapon
 "First superweapon"
 END
 
-// The Turkiye faction (PlayerTemplateReforged.ini, TurkiyeReforged.ini). Units, buildings, buttons, upgrades.
-
-INI:FactionTurkiye
-"Turkiye (Experimental)"
-END
-
-SIDE:Turkiye
-"Turkiye (Experimental)"
-END
-
-TOOLTIP:BioStrategyLong_Turkiye
-"Turkiye kills from range but cannot see for itself: its artillery fires 600 and sees 100, so a spotter, a UAV or a radar tower has to find the target"
-END
-
-GUI:BioFeatures_Turkiye
-"Long-range artillery, short sight \n Combat Engineers dig Siper bunkers at the front \n Spotters, UAVs and radar towers aim the guns"
-END
-
-OBJECT:TurkiyeInfantryMehmetcik
-"Mehmetcik Rifleman"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantryMehmetcik
-"&Mehmetcik Rifleman"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantryMehmetcik
-"Line infantry and the opening move: with a Spotter Team and a Cobra or two they win the first minutes. Clears and holds buildings."
-END
-
-OBJECT:TurkiyeInfantryEngineer
-"Combat Engineers"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantryEngineer
-"Combat &Engineers"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantryEngineer
-"Builds and repairs structures. Infantry: it can be crushed and shot."
-END
-
-OBJECT:TurkiyeInfantrySungur
-"Sungur Gunner"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantrySungur
-"&Sungur Gunner"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantrySungur
-"Missile infantry against tanks and aircraft."
-END
-
-OBJECT:TurkiyeInfantryAlpagu
-"Alpagu Operator"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantryAlpagu
-"&Alpagu Operator"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantryAlpagu
-"Kneels, sets a kamikaze drone down and flies it out to 350, where it drops onto infantry and light vehicles. He sees only 200: past that, a spotter or a radar tower has to find the target. Weak against tanks and buildings. When an enemy your eyes see dies within his reach, he launches half again as fast for 6 seconds. Next to a Siper he reaches a tenth further."
-END
-
-OBJECT:TurkiyeInfantrySpotter
-"Spotter Team"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantrySpotter
-"S&potter Team"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantrySpotter
-"Sees 500 and barely fights. Cheap: losing one costs little, so bring two. Put it on a hill and the artillery behind it can shoot."
-END
-
-OBJECT:TurkiyeInfantryMaroonBeret
-"Maroon Beret"
-END
-
-CONTROLBAR:ConstructTurkiyeInfantryMaroonBeret
-"Maroon &Beret"
-END
-
-CONTROLBAR:ToolTipTurkiyeInfantryMaroonBeret
-"Special forces. Camouflaged, sees 350 for the artillery, lases targets for a strike drone and sends Kargu drones from his pack."
-END
-
-CONTROLBAR:TurkiyeBeretDesignate
-"&Designate Target"
-END
-
-CONTROLBAR:ToolTipTurkiyeBeretDesignate
-"Holds a thin targeting laser on a vehicle or building. A TB2 flies over him and after 4 seconds drops a Kemankeş munition that glides in and dives on it, and he keeps the laser on until it hits. He cannot hide while he lases, and moving him in the first 4 seconds calls it off. \n Recharge: 1:00"
-END
-
-CONTROLBAR:TurkiyeBeretKarguSwarm
-"Kargu S&warm"
-END
-
-CONTROLBAR:ToolTipTurkiyeBeretKarguSwarm
-"Kneels, takes three Kargu kamikaze drones off his back one by one and sets them down on his left, in front and on his right. They lift off together and dive one after another on a spot 75 to 350 away. \n Recharge: 0:45"
-END
-
-OBJECT:TurkiyeVehicleSupplyTruck
-"Supply Truck"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleSupplyTruck
-"Supply &Truck"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleSupplyTruck
-"Carries supplies to the Supply Center."
-END
-
-OBJECT:TurkiyeVehicleCobra
-"Cobra Scout"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleCobra
-"&Cobra Scout"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleCobra
-"Fast, fragile car with a machine gun and seats for five infantry. Sees 250, too short to aim the artillery from afar."
-END
-
-OBJECT:TurkiyeVehicleKirpi
-"Kirpi APC"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleKirpi
-"&Kirpi APC"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleKirpi
-"Armored personnel carrier for five infantry."
-END
-
-OBJECT:TurkiyeTankAltay
-"Altay Tank"
-END
-
-CONTROLBAR:ConstructTurkiyeTankAltay
-"&Altay Tank"
-END
-
-CONTROLBAR:ToolTipTurkiyeTankAltay
-"Main battle tank, the only direct-fire vehicle in Turkiye's factory."
-END
-
-OBJECT:TurkiyeVehicleKorkut
-"Korkut Air Defense"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleKorkut
-"K&orkut Air Defense"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleKorkut
-"Air defense: twin cannons out to 350 against aircraft. Cannot fire at the ground."
-END
-
-OBJECT:TurkiyeVehicleFirtina
-"Firtina Howitzer"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleFirtina
-"&Firtina Howitzer"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleFirtina
-"The mid-game gun. Fires a heavy shell with a wide blast out to 600 and sees 100: it needs a Spotter Team or a Bayraktar to aim, and a Siper or a radar near the target to hit. When an enemy your eyes see dies within its reach, it fires half again as fast, dead on target, for 6 seconds. Next to a Siper it reaches a tenth further."
-END
-
-OBJECT:TurkiyeVehicleSakarya
-"Sakarya Rocket Launcher"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleSakarya
-"&Sakarya Rocket Launcher"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleSakarya
-"Fires a six-rocket salvo over a wide area out to 500, then reloads for 14 seconds. Needs a spotter. When an enemy your eyes see dies within its reach, it reloads half again as fast and lands dead on target for 6 seconds. Next to a Siper it reaches a tenth further."
-END
-
-OBJECT:TurkiyeTankKoral
-"Koral Electronic Warfare"
-END
-
-CONTROLBAR:ConstructTurkiyeTankKoral
-"Ko&ral Electronic Warfare"
-END
-
-CONTROLBAR:ToolTipTurkiyeTankKoral
-"Electronic warfare vehicle: enemy drones and spotters within 400 go blind, guided missiles lose their lock, and its beam shuts enemy buildings down from 400."
-END
-
-OBJECT:TurkiyeVehicleBayraktar
-"Bayraktar UAV"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleBayraktar
-"&Bayraktar UAV"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleBayraktar
-"Hovers where it is sent, sees 550 and carries its own radar circle of 450: on its own it is all the artillery needs to aim and hit. Light munitions."
-END
-
-OBJECT:TurkiyeVehicleGokbey
-"Gokbey Helicopter"
-END
-
-CONTROLBAR:ConstructTurkiyeVehicleGokbey
-"&Gokbey Helicopter"
-END
-
-CONTROLBAR:ToolTipTurkiyeVehicleGokbey
-"Transport helicopter for five infantry."
-END
-
-OBJECT:TurkiyeJetAkinci
-"Akinci UAV"
-END
-
-CONTROLBAR:ConstructTurkiyeJetAkinci
-"&Akinci UAV"
-END
-
-CONTROLBAR:ToolTipTurkiyeJetAkinci
-"Heavy armed UAV. Dies under air defense."
-END
-
-OBJECT:TurkiyeJetKizilelma
-"Kizilelma Fighter"
-END
-
-CONTROLBAR:ConstructTurkiyeJetKizilelma
-"&Kizilelma Fighter"
-END
-
-CONTROLBAR:ToolTipTurkiyeJetKizilelma
-"Strike fighter: its missiles hit aircraft and ground targets alike."
-END
-
-OBJECT:TurkiyeRadarTower
-"Radar Tower"
-END
-
-CONTROLBAR:ConstructTurkiyeRadarTower
-"&Radar Tower"
-END
-
-CONTROLBAR:ToolTipTurkiyeRadarTower
-"The base's long radar: sees 500 and keeps radar lock 1000 around it. Researches Target Classification and opens the Alpagu Operator. Draws power."
-END
-
-OBJECT:TurkiyeSiper
-"Siper Bunker"
-END
-
-CONTROLBAR:ConstructTurkiyeSiper
-"Sip&er Bunker"
-END
-
-CONTROLBAR:ToolTipTurkiyeSiper
-"Trench bunker for five infantry, dug wherever the engineers stand, and the forward radar post: radar lock 400 around it. Dig one in front of the Firtina line. Mehmetcik in it hold off infantry, Sungur gunners hold off tanks. Firtina, Sakarya and Alpagu within 400 of it reach a tenth further."
-END
-
-OBJECT:TurkiyeLandMine
-"Minefield"
-END
-
-CONTROLBAR:ConstructTurkiyeLandMine
-"&Minefield"
-END
-
-CONTROLBAR:ToolTipTurkiyeLandMine
-"A charge buried in the ground. Needs the Mine Kit."
-END
-
-UPGRADE:TurkiyeExtendedRange
-"Extended Range"
-END
-
-CONTROLBAR:UpgradeTurkiyeExtendedRange
-"&Extended Range"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeExtendedRange
-"Firtina and Sakarya reach 15 percent further."
-END
-
-UPGRADE:TurkiyePrecisionGuidance
-"Inertial Guidance"
-END
-
-CONTROLBAR:UpgradeTurkiyePrecisionGuidance
-"&Inertial Guidance"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyePrecisionGuidance
-"Rockets fired outside radar cover hit two shots in five, up from one."
-END
-
-UPGRADE:TurkiyeArmorPack
-"Reinforced Hull"
-END
-
-CONTROLBAR:UpgradeTurkiyeArmorPack
-"Reinforced &Hull"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeArmorPack
-"Kirpi and Altay get 20 percent more health."
-END
-
-UPGRADE:TurkiyeMineKit
-"Mine Kit"
-END
-
-CONTROLBAR:UpgradeTurkiyeMineKit
-"Mine &Kit"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeMineKit
-"Combat Engineers can lay mines."
-END
-
-OBJECT:TurkiyeCommandCenter
-"Headquarters"
-END
-
-CONTROLBAR:ConstructTurkiyeCommandCenter
-"&Headquarters"
-END
-
-OBJECT:TurkiyePowerPlant
-"Power Plant"
-END
-
-CONTROLBAR:ConstructTurkiyePowerPlant
-"&Power Plant"
-END
-
-OBJECT:TurkiyeBarracks
-"Barracks"
-END
-
-CONTROLBAR:ConstructTurkiyeBarracks
-"&Barracks"
-END
-
-OBJECT:TurkiyeWarFactory
-"Factory"
-END
-
-CONTROLBAR:ConstructTurkiyeWarFactory
-"&Factory"
-END
-
-OBJECT:TurkiyeAirfield
-"Airfield"
-END
-
-CONTROLBAR:ConstructTurkiyeAirfield
-"&Airfield"
-END
-
-OBJECT:TurkiyeSupplyCenter
-"Supply Center"
-END
-
-CONTROLBAR:ConstructTurkiyeSupplyCenter
-"&Supply Center"
-END
-
-OBJECT:TurkiyePatriotBattery
-"Hisar Battery"
-END
-
-CONTROLBAR:ConstructTurkiyePatriotBattery
-"H&isar Battery"
-END
-
-SCIENCE:TurkiyeLaserDesignation
-"Laser Designation"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceLaserDesignation
-"Spotter Teams and Bayraktars paint what they attack. A painted target counts as inside radar coverage wherever it stands, so every radar-guided rocket keeps its lock on it."
-END
-
-UPGRADE:TurkiyeLaserDesignation
-"Laser Designation"
-END
-
-SCIENCE:TurkiyeEarlyWarning
-"Early Warning"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceEarlyWarning
-"Every Turkiye radar reaches a quarter further: Headquarters, Radar Tower, Siper, Bayraktar and Akinci."
-END
-
-UPGRADE:TurkiyeEarlyWarning
-"Early Warning"
-END
-
-SCIENCE:TurkiyeUavRecon
-"UAV Recon"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceUavRecon
-"A UAV circles the target area for 30 seconds and reports every enemy unit in it, parked or moving, and what it is. The fog stays, but the area counts as radar coverage. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeUavRecon
-"&UAV Recon"
-END
-
-CONTROLBAR:TooltipTurkiyeUavRecon
-"UAV Recon \n Recharge: 2:00"
-END
-
-GUI:HudReconSiha
-"SIHA RECON"
-END
-
-SCIENCE:TurkiyeMobileRadar
-"Forward Radar"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceMobileRadar
-"Every Siper's radar circle reaches half as far again, 400 to 600."
-END
-
-SCIENCE:TurkiyeAkinciAesa
-"Akinci AESA"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceAkinciAesa
-"The Akinci's radar reaches 1000 instead of 750."
-END
-
-UPGRADE:TurkiyeAkinciAesa
-"Akinci AESA"
-END
-
-SCIENCE:TurkiyeSwarmMunition
-"UAV Swarm 1"
-END
-
-SCIENCE:TurkiyeSwarmMunition2
-"UAV Swarm 2"
-END
-
-SCIENCE:TurkiyeSwarmMunition3
-"UAV Swarm 3"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceSwarmMunition
-"Loitering munitions circle where you point, and each dives on the most expensive target it finds: one at level 1, three at level 2, five at level 3. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeSwarmMunition
-"UAV Swa&rm"
-END
-
-CONTROLBAR:TooltipTurkiyeSwarmMunition
-"UAV Swarm \n Recharge: 3:00"
-END
-
-SCIENCE:TurkiyeElectronicBlinding
-"Electronic Warfare"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceElectronicBlinding
-"Every enemy with a building in the target area loses its radar for 30 seconds, and the area stays jammed as long: enemy drones and spotters in it see nothing, and guided missiles crossing it lose their lock. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeElectronicBlinding
-"Electronic &Warfare"
-END
-
-CONTROLBAR:TooltipTurkiyeElectronicBlinding
-"Electronic Warfare \n Recharge: 4:00"
-END
-
-SCIENCE:TurkiyeSatelliteGuidance
-"Satellite Guidance"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceSatelliteGuidance
-"For 45 seconds the whole map counts as Turkiye radar coverage: every radar-guided rocket keeps its lock, and moving enemies show through the fog. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeSatelliteGuidance
-"Sa&tellite Guidance"
-END
-
-CONTROLBAR:TooltipTurkiyeSatelliteGuidance
-"Satellite Guidance \n Recharge: 5:00"
-END
-
-SCIENCE:TurkiyeTayfun
-"Tayfun Missile"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceTayfun
-"A Tayfun ballistic missile comes down on the target. Inside radar coverage it always hits; outside it lands on the point one time in five and misses wide the rest. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeTayfun
-"Tayfun &Missile"
-END
-
-CONTROLBAR:TooltipTurkiyeTayfun
-"Tayfun Missile \n Recharge: 4:00"
-END
-
-UPGRADE:TurkiyeTargetClassification
-"Target Classification"
-END
-
-CONTROLBAR:UpgradeTurkiyeTargetClassification
-"&Target Classification"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeTargetClassification
-"Radar contacts show what they are: infantry, vehicle, air defense, artillery, aircraft or a defense."
-END
-
-UPGRADE:TurkiyeAkkor
-"AKKOR Active Protection"
-END
-
-CONTROLBAR:UpgradeTurkiyeAkkor
-"AKKOR Active &Protection"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeAkkor
-"Every Altay carries a hard-kill charge that bursts one incoming missile or rocket every three seconds."
-END
-
-UPGRADE:TurkiyeGokdogan
-"Gokdogan Missiles"
-END
-
-CONTROLBAR:UpgradeTurkiyeGokdogan
-"Gokdogan &Missiles"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeGokdogan
-"Kizilelma fighters fire the Gokdogan: 360 range instead of 280, 130 damage instead of 100."
-END
-
-UPGRADE:TurkiyeSiperReinforced
-"Reinforced Siper"
-END
-
-CONTROLBAR:UpgradeTurkiyeSiperReinforced
-"Rein&forced Siper"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeSiperReinforced
-"Concrete and overhead cover: every Siper takes half as much again before it falls."
-END
-
-UPGRADE:TurkiyeMpt76
-"MPT-76 Rifles"
-END
-
-CONTROLBAR:UpgradeTurkiyeMpt76
-"MPT-76 &Rifles"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeMpt76
-"Mehmetcik Riflemen carry the 7.62 MPT-76: 11 damage a round instead of 8, and 150 range instead of 120."
-END
-
-UPGRADE:TurkiyeCbrn
-"CBRN Kit"
-END
-
-CONTROLBAR:UpgradeTurkiyeCbrn
-"CBR&N Kit"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeCbrn
-"Protective suits and masks for Mehmetcik, Sungur, Alpagu, Spotter Teams and the Maroon Beret: they shrug off toxins, radiation and anthrax."
-END
-
-UPGRADE:TurkiyeSelfProtection
-"Self-Protection Suite"
-END
-
-CONTROLBAR:UpgradeTurkiyeSelfProtection
-"Self-&Protection Suite"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeSelfProtection
-"Bayraktar, Akinci and Kizilelma carry flares and extra armour. Flares pull away three missiles in ten."
-END
-
-UPGRADE:TurkiyeFortification
-"Fortification"
-END
-
-CONTROLBAR:UpgradeTurkiyeFortification
-"&Fortification"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeFortification
-"Every base building and Hisar Battery takes a quarter more damage before it falls."
-END
-
-UPGRADE:TurkiyeExportContracts
-"Export Contracts"
-END
-
-CONTROLBAR:UpgradeTurkiyeExportContracts
-"&Export Contracts"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeExportContracts
-"Foreign buyers for the factories' output. Every Supply Center pays 30 every 2 seconds instead of 20, every Grand Bazaar 35."
-END
-
-UPGRADE:TurkiyeWarheads
-"Domestic Warheads"
-END
-
-CONTROLBAR:UpgradeTurkiyeWarheads
-"Domestic &Warheads"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeWarheads
-"Turkish-made warheads: a quarter more damage from the Firtina, Sakarya, Altay gun, Alpagu and Sungur missiles, the Bayraktar's munitions, the Akinci's bomb and the Kizilelma's missiles."
-END
-
-UPGRADE:TurkiyeAltaySarp
-"SARP Weapon Station"
-END
-
-CONTROLBAR:UpgradeTurkiyeAltaySarp
-"SA&RP Weapon Station"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeAltaySarp
-"This Altay gets a remote 12.7 mm machine gun on its turret for infantry. The main gun keeps the vehicles."
-END
-
-UPGRADE:TurkiyeKirpiRepairKit
-"Field Repair Kit"
-END
-
-CONTROLBAR:UpgradeTurkiyeKirpiRepairKit
-"Field &Repair Kit"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeKirpiRepairKit
-"This Kirpi carries a repair crew: vehicles within 150 of it regain 10 health a second."
-END
-
-UPGRADE:TurkiyeForwardRadar
-"Forward Radar"
-END
-
-UPGRADE:TurkiyeThermal
-"Thermal Sights"
-END
-
-CONTROLBAR:UpgradeTurkiyeThermal
-"T&hermal Sights"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeThermal
-"Spotter Teams see out to 650 and Cobras to 320, and both spot camouflaged units."
-END
-
-UPGRADE:TurkiyeFuelCell
-"Fuel Cell"
-END
-
-CONTROLBAR:UpgradeTurkiyeFuelCell
-"&Fuel Cell"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeFuelCell
-"The Bayraktar stays over the target twice as long, with twice the munitions."
-END
-
-UPGRADE:TurkiyeSwarmSoftware
-"Swarm Software"
-END
-
-CONTROLBAR:UpgradeTurkiyeSwarmSoftware
-"Swarm Soft&ware"
-END
-
-CONTROLBAR:ToolTipUpgradeTurkiyeSwarmSoftware
-"Bayraktar munitions pick their own target: the most expensive enemy in reach."
-END
-
-SCIENCE:TurkiyeRapidDeployment
-"Gokbey Landing 1"
-END
-
-SCIENCE:TurkiyeRapidDeployment2
-"Gokbey Landing 2"
-END
-
-SCIENCE:TurkiyeRapidDeployment3
-"Gokbey Landing 3"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceRapidDeployment
-"Mehmetcik riflemen and Sungur gunners parachute wherever you point: six at level 1, ten at level 2, fourteen and a Kirpi at level 3. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeRapidDeployment
-"Gokbey &Landing"
-END
-
-CONTROLBAR:TooltipTurkiyeRapidDeployment
-"Gokbey Landing \n Recharge: 3:00"
-END
-
-SCIENCE:TurkiyeAllyAid
-"Ally Aid"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceAllyAid
-"Pick soldiers and vehicles you could build right now, pay for them and cargo planes fly them in. Point at an ally and they land as his. A plane carries eight soldiers or two vehicles for 500 more, four planes at most, and a plane shot down loses its load. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeAllyAid
-"&Ally Aid"
-END
-
-CONTROLBAR:TooltipTurkiyeAllyAid
-"Ally Aid \n Recharge: 4:00"
-END
-
-GUI:AirliftTitle
-"Airlift"
-END
-
-GUI:AirliftFor
-"for %ls"
-END
-
-GUI:AirliftPlanes
-"Planes: %d of %d"
-END
-
-GUI:AirliftFee
-"Fee: %ls"
-END
-
-GUI:AirliftTotal
-"Total: %ls"
-END
-
-GUI:AirliftOK
-"OK"
-END
-
-GUI:AirliftCancel
-"Cancel"
-END
-
-GUI:AirliftHint
-"Click or roll the wheel up to add one, right click or roll down to take one off. Shift: five."
-END
-
-GUI:AirliftPlanesFull
-"No room left on the planes"
-END
-
-GUI:AirliftAtLimit
-"You already have as many as you can"
-END
-
-GUI:AirliftNoFactory
-"Needs a factory that builds it"
-END
-
-SCIENCE:TurkiyeCommandoRaid
-"Commando Raid"
-END
-
-CONTROLBAR:ToolTipTurkiyeScienceCommandoRaid
-"A Maroon Beret and two spotter teams parachute wherever you point: eyes and charges behind the enemy's lines. \n \n Deploy from: Headquarters"
-END
-
-CONTROLBAR:TurkiyeCommandoRaid
-"Comman&do Raid"
-END
-
-CONTROLBAR:TooltipTurkiyeCommandoRaid
-"Commando Raid \n Recharge: 5:00"
-END
-
-OBJECT:TurkiyeKarguBase
-"Kargu Drone Base"
-END
-
-CONTROLBAR:ConstructTurkiyeKarguBase
-"&Kargu Drone Base"
-END
-
-OBJECT:TurkiyeHarekatMerkezi
-"Operations Center"
-END
-
-CONTROLBAR:ConstructTurkiyeHarekatMerkezi
-"&Operations Center"
-END
-
-CONTROLBAR:ToolTipTurkiyeHarekatMerkezi
-"Turkiye's technology building. The whole army fights under one battle plan at a time: Bombardment, Search and Destroy or Hold the Line. Researches Advanced Training and Chemical Suits, and opens the Kargu Drone Base, the Sakarya, the Koral, the Akinci and the Maroon Beret. \n \n Requires: Factory or Airfield \n Energy Required: 2"
-END
-
-OBJECT:TurkiyeKapalicarsi
-"Grand Bazaar"
-END
-
-CONTROLBAR:ConstructTurkiyeKapalicarsi
-"&Grand Bazaar"
-END
-
-CONTROLBAR:ToolTipTurkiyeKapalicarsi
-"Turkiye's market and its economy building. Pays 20 every 2 seconds and sells Export Contracts, which raise every Supply Center's and Grand Bazaar's income. \n \n Requires: Factory"
-END
-
-CONTROLBAR:ToolTipTurkiyeKarguBase
-"Sends a swarm of sixteen kamikaze drones anywhere on the map. Each one hunts down one of the most valuable targets in the circle and dives into it; spread-out armies suffer most. They climb to the ceiling and come down like Scud missiles, and nothing can shoot them on the way. \n \n Requires: Operations Center \n Energy Required: 10 \n Recharge: 5:00"
-END
-
-CONTROLBAR:TurkiyeKarguSwarm
-"&Kargu Swarm"
-END
-
-CONTROLBAR:TooltipTurkiyeKarguSwarm
-"Kargu Swarm \n Recharge: 5:00"
-END
-
-GUI:SuperweaponTurkiyeKarguSwarm
-"Kargu Swarm"
-END
-
 // The superweapon countdowns' names, written across the top of each cameo in the top right
 // (InGameUI's superweapon tray), where the whole name is wider than the picture
 GUI:SuperweaponParticleUplinkCannon_Short
@@ -4612,20 +4252,36 @@ GUI:SuperweaponScudStorm_Short
 "Scud"
 END
 
-GUI:SuperweaponTurkiyeKarguSwarm_Short
-"Kargu"
-END
-
-GUI:RandomMapTemplate
-"Map type"
-END
-
 GUI:RandomMapAnyTemplate
 "Surprise me"
 END
 
 GUI:RandomMapSymmetric
 "Symmetric"
+END
+
+GUI:RandomMapThemeTemperate
+"Temperate"
+END
+
+GUI:RandomMapThemeDesert
+"Desert"
+END
+
+GUI:RandomMapThemeWinter
+"Winter"
+END
+
+GUI:RandomMapThemeSteppe
+"Steppe"
+END
+
+GUI:RandomMapThemeAlpine
+"Alpine"
+END
+
+GUI:RandomMapThemeBadlands
+"Badlands"
 END
 
 GUI:RandomMapTeamLayout
@@ -4738,10 +4394,6 @@ END
 
 GUI:LobbyPresets
 "Presets"
-END
-
-TOOLTIP:LobbyPresets
-"Fill every seat with computers and teams"
 END
 
 GUI:SkirmishPresetGroup
@@ -4900,30 +4552,26 @@ GUI:RandomMapSizeHuge
 "Extra Large"
 END
 
+GUI:RandomMapSizeVast
+"Huge"
+END
+
+GUI:RandomMapSizeGiant
+"Giant"
+END
+
+GUI:RandomMapSizeColossal
+"Colossal"
+END
+
+GUI:RandomMapSizeTitanic
+"Titanic"
+END
+
 // The staging rooms' army screen, opened from a seat's army box.  %s in the Confirm label is the
 // army's name, %s in LeftOut the armies a plain Random never draws, and the two %d in Pool are the
 // ticked armies and the armies that can be ticked.
-GUI:FactionPickTitle
-"Select Army"
-END
-
-GUI:FactionPickRandomAll
-"Random All"
-END
-
-GUI:FactionPickCustom
-"Custom Selection"
-END
-
-GUI:FactionPickConfirm
-"Confirm %s"
-END
-
-// %s is a side's name as its heading reads (USA, China, Turkiye): the pool is that side and nothing else.
-GUI:FactionPickRandomSide
-"Random %s"
-END
-
+// %s is a side's name as its heading reads (USA, China, GLA): the pool is that side and nothing else.
 // the fork's player colours (MultiplayerReforged.ini); EA's eight are in the CSF
 Color:Teal
 "Teal"
@@ -5268,13 +4916,30 @@ TOOLTIP:OnlinePlayerInfo
 "\n %d wins/%d losses"
 END
 
-TOOLTIP:OnlineStagingPlayerInfo
-"\n Ping: %d ms \n %d wins/%d losses \n %d disconnects \n Favorite army: %ls"
-END
-
 // A vehicle transport's Evacuate asks for a spot, the transport goes there and empties; Alt empties it where it stands
 CONTROLBAR:ToolTipEvacuateAt
 "Go to the chosen spot and order all units to exit\nAlt or press again: unload here"
+END
+
+// The same button with Options > Controls > Evacuate on "On the Spot"
+CONTROLBAR:ToolTipEvacuateHere
+"Order all units to exit here\nAlt: choose where to unload"
+END
+
+GUI:EvacuateOrder
+"Evacuate"
+END
+
+GUI:EvacuateOrder0
+"Ask Where"
+END
+
+GUI:EvacuateOrder1
+"On the Spot"
+END
+
+OPTIONTIP:EvacuateOrder
+"What a transport's Evacuate button does: ask where and go there to unload, or let everyone out where it stands. Holding Alt does the other."
 END
 
 GUI:OptionsTabWater
@@ -5780,101 +5445,11 @@ SCIENCE:Rank10
 "10 Star General"
 END
 
-// The general's talents, ranks 6 to 10: the talents panel of the General's Powers window. GUI:Rank
-// is EA's own ("Rank"). A card name fits a plate about 200 pixels wide at 1080.
+// The general's talents, ranks 6 to 10: the strip beside the General's Powers. A card's name and its
+// ...Short line stand together on the window's one line, 516 pixels wide at 1080.
 
 GUI:Talents
 "TALENTS"
-END
-
-GUI:PicksWaiting
-"PICKS WAITING: %d"
-END
-
-GUI:TalentsHint
-"From rank 6, pick one of two talents at each rank."
-END
-
-// Turkiye's ten cards
-
-SCIENCE:TurkiyeTalent6A
-"Cheaper Buildings"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent6A
-"Every building costs 15 percent less, for as long as you have a Headquarters, a Barracks, a Factory or a Combat Engineer left."
-END
-
-SCIENCE:TurkiyeTalent6B
-"Cheaper Infantry"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent6B
-"Every soldier costs 15 percent less, Combat Engineers and the Maroon Beret included, for as long as you have a Headquarters, a Barracks, a Factory or a Combat Engineer left."
-END
-
-SCIENCE:TurkiyeTalent7A
-"Altay Armour"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent7A
-"Altay Tanks take a fifth more damage before they die, 620 to 744. Stacks with Reinforced Hull."
-END
-
-SCIENCE:TurkiyeTalent7B
-"UAV Optics"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent7B
-"Bayraktar and Akinci UAVs see a quarter further: the Bayraktar 550 to 688, the Akinci 400 to 500."
-END
-
-SCIENCE:TurkiyeTalent8A
-"Siper Ramparts"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent8A
-"Siper Bunkers stand 30 percent longer, 1500 to 1950. Stacks with Reinforced Siper."
-END
-
-SCIENCE:TurkiyeTalent8B
-"Sungur Vests"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent8B
-"Sungur Gunners take a quarter more damage before they die, 160 to 200."
-END
-
-SCIENCE:TurkiyeTalent9A
-"UAV Swarm +2"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent9A
-"UAV Swarm sends 2 more drones."
-END
-
-SCIENCE:TurkiyeTalent9B
-"Gokbey Landing +4"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent9B
-"Gokbey Landing drops 4 more soldiers."
-END
-
-SCIENCE:TurkiyeTalent10A
-"Wide Tayfun"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent10A
-"The Tayfun Missile hits a quarter wider area."
-END
-
-SCIENCE:TurkiyeTalent10B
-"Veteran Berets"
-END
-
-CONTROLBAR:ToolTipTurkiyeTalent10B
-"Maroon Berets leave the Barracks as veterans."
 END
 
 // China's cards: rows 6 and 9 for all four China generals, rows 7, 8 and 10 each general's own
@@ -5892,7 +5467,7 @@ SCIENCE:ChinaTalent6B
 END
 
 CONTROLBAR:ToolTipChinaTalent6B
-"Every soldier costs 20 percent less, Hackers included, for as long as you have a Command Center, a Barracks, a War Factory or a Dozer left."
+"Infantry cost 25 percent less and vehicles cost 10 percent less, for as long as you have a Command Center, a Barracks, a War Factory or a Dozer left."
 END
 
 SCIENCE:ChinaTalent7A
@@ -5900,7 +5475,7 @@ SCIENCE:ChinaTalent7A
 END
 
 CONTROLBAR:ToolTipChinaTalent7A
-"Battlemaster Tanks take a fifth more damage before they die, 400 to 480."
+"Battlemasters gain 20 percent more health and Overlords gain 25 percent more health."
 END
 
 SCIENCE:ChinaTalent7B
@@ -5908,7 +5483,7 @@ SCIENCE:ChinaTalent7B
 END
 
 CONTROLBAR:ToolTipChinaTalent7B
-"Gattling Tanks take a quarter more damage before they die, 300 to 375."
+"Gattling Tanks and Dragon Tanks gain 25 percent more health and repair themselves out of combat."
 END
 
 SCIENCE:ChinaTalent8A
@@ -5924,7 +5499,7 @@ SCIENCE:ChinaTalent8B
 END
 
 CONTROLBAR:ToolTipChinaTalent8B
-"Inferno Cannons take a quarter more damage, 120 to 150, and drive 15 percent faster."
+"Inferno Cannons gain 25 percent health and 15 percent speed, Nuke Cannons gain 30 percent health, and both leave the factory as veterans."
 END
 
 SCIENCE:ChinaTalent9A
@@ -5948,7 +5523,7 @@ SCIENCE:ChinaTalent10A
 END
 
 CONTROLBAR:ToolTipChinaTalent10A
-"Overlord Tanks leave the War Factory as veterans."
+"Overlords leave the War Factory as Elite units with higher firepower, health and self-repair."
 END
 
 SCIENCE:ChinaTalent10B
@@ -5972,7 +5547,7 @@ SCIENCE:TankTalent7B
 END
 
 CONTROLBAR:ToolTipTankTalent7B
-"Dragon Tanks and Gattling Tanks take a quarter more damage before they die: a Dragon 400 to 500, a Gattling 300 to 375, before veterancy."
+"Dragon Tanks and Gattling Tanks gain 25 percent more health and leave the factory as veterans."
 END
 
 SCIENCE:TankTalent8A
@@ -5988,7 +5563,7 @@ SCIENCE:TankTalent8B
 END
 
 CONTROLBAR:ToolTipTankTalent8B
-"Battlemaster Tanks take a fifth more damage before they die, 400 to 480 before veterancy."
+"Battlemasters gain 20 percent more health and leave the War Factory as Elite units."
 END
 
 SCIENCE:TankTalent10A
@@ -6012,7 +5587,7 @@ SCIENCE:InfantryTalent7A
 END
 
 CONTROLBAR:ToolTipInfantryTalent7A
-"Minigunners run a fifth faster, 25 to 30."
+"Minigunners move 20 percent faster and gain 25 percent more health."
 END
 
 SCIENCE:InfantryTalent7B
@@ -6020,7 +5595,7 @@ SCIENCE:InfantryTalent7B
 END
 
 CONTROLBAR:ToolTipInfantryTalent7B
-"Tank Hunters take a quarter more damage before they die, 100 to 125 before veterancy."
+"Tank Hunters gain 25 percent more health and leave the Barracks as Elite units."
 END
 
 SCIENCE:InfantryTalent8A
@@ -6036,7 +5611,7 @@ SCIENCE:InfantryTalent8B
 END
 
 CONTROLBAR:ToolTipInfantryTalent8B
-"Assault Troop Crawlers take a quarter more damage, 240 to 300, and drive 15 percent faster."
+"Assault Troop Crawlers gain 25 percent health and 15 percent speed; Helix gunships gain 30 percent health."
 END
 
 SCIENCE:InfantryTalent10A
@@ -6068,7 +5643,7 @@ SCIENCE:NukeTalent7B
 END
 
 CONTROLBAR:ToolTipNukeTalent7B
-"Nuke Cannons take 30 percent more damage before they die, 240 to 312."
+"Nuke Cannons gain 30 percent more health and Nuclear Battlemasters gain 20 percent more health."
 END
 
 SCIENCE:NukeTalent8A
@@ -6084,7 +5659,7 @@ SCIENCE:NukeTalent8B
 END
 
 CONTROLBAR:ToolTipNukeTalent8B
-"MiGs take a quarter more damage before they die, 160 to 200. Stacks with Aircraft Armor."
+"MiGs gain 25 percent health, Helix gunships gain 30 percent health, and both repair themselves out of combat."
 END
 
 SCIENCE:NukeTalent10A
@@ -6100,7 +5675,7 @@ SCIENCE:NukeTalent10B
 END
 
 CONTROLBAR:ToolTipNukeTalent10B
-"An Overlord that takes no damage for 10 seconds repairs 11 health, 1 percent, every second."
+"Overlords and Nuclear Battlemasters repair themselves out of combat."
 END
 
 // America's cards: rows 6 and 9 for all four America generals, rows 7, 8 and 10 each general's own
@@ -6118,7 +5693,7 @@ SCIENCE:AmericaTalent6B
 END
 
 CONTROLBAR:ToolTipAmericaTalent6B
-"Infantry, vehicles and aircraft gain experience 50 percent faster. With Advanced Training on top they gain it two and a half times as fast instead of twice."
+"Infantry and buildings cost 15 percent less, and all infantry, vehicles and aircraft gain experience 100 percent faster."
 END
 
 SCIENCE:AmericaTalent9A
@@ -6150,7 +5725,7 @@ SCIENCE:USATalent7B
 END
 
 CONTROLBAR:ToolTipUSATalent7B
-"Rangers take a quarter more damage before they die, 180 to 225, and Missile Defenders 100 to 125."
+"Rangers and Missile Defenders gain 25 percent more health and leave the Barracks as veterans."
 END
 
 SCIENCE:USATalent8A
@@ -6166,7 +5741,7 @@ SCIENCE:USATalent8B
 END
 
 CONTROLBAR:ToolTipUSATalent8B
-"Comanches take a fifth more damage before they go down, 220 to 264, and Raptors 160 to 192."
+"Comanches, Raptors and Stealth Fighters gain 20 to 25 percent more health and repair themselves out of combat."
 END
 
 SCIENCE:USATalent10A
@@ -6190,7 +5765,7 @@ SCIENCE:SuperweaponTalent7A
 END
 
 CONTROLBAR:ToolTipSuperweaponTalent7A
-"Aurora Alpha Bombers take a quarter more damage before they go down, 80 to 100."
+"Aurora Alphas gain 25 percent more health and leave the Airfield as veterans."
 END
 
 SCIENCE:SuperweaponTalent7B
@@ -6198,7 +5773,7 @@ SCIENCE:SuperweaponTalent7B
 END
 
 CONTROLBAR:ToolTipSuperweaponTalent7B
-"Humvees take a quarter more damage before they die, 240 to 300, and Avengers 300 to 375."
+"Humvees and Avengers gain 25 percent more health and leave the War Factory as veterans."
 END
 
 SCIENCE:SuperweaponTalent8A
@@ -6214,7 +5789,7 @@ SCIENCE:SuperweaponTalent8B
 END
 
 CONTROLBAR:ToolTipSuperweaponTalent8B
-"Tomahawks drive 15 percent faster and take a quarter more damage, 180 to 225."
+"Tomahawk Launchers gain 25 percent health, 15 percent speed, and leave the factory as veterans."
 END
 
 SCIENCE:SuperweaponTalent10A
@@ -6222,7 +5797,7 @@ SCIENCE:SuperweaponTalent10A
 END
 
 CONTROLBAR:ToolTipSuperweaponTalent10A
-"Superweapons cost 25 percent less, a Particle Cannon 1875 instead of 2500, for as long as you have a Command Center, a Barracks, a War Factory or a Dozer left."
+"Particle Cannons cost 15 percent less to build."
 END
 
 SCIENCE:SuperweaponTalent10B
@@ -6230,7 +5805,7 @@ SCIENCE:SuperweaponTalent10B
 END
 
 CONTROLBAR:ToolTipSuperweaponTalent10B
-"Defence buildings repair 6 more health a second on top of their own repair once nothing has hit them for 3 seconds, close to twice as fast."
+"Base defenses repair faster, and Aurora Alphas and Humvees repair themselves out of combat."
 END
 
 SCIENCE:LaserTalent7A
@@ -6246,7 +5821,7 @@ SCIENCE:LaserTalent7B
 END
 
 CONTROLBAR:ToolTipLaserTalent7B
-"Avengers take a quarter more damage before they die, 300 to 375."
+"Avengers and Humvees gain 25 percent more health and leave the War Factory as veterans."
 END
 
 SCIENCE:LaserTalent8A
@@ -6262,7 +5837,7 @@ SCIENCE:LaserTalent8B
 END
 
 CONTROLBAR:ToolTipLaserTalent8B
-"Laser Tanks drive 15 percent faster."
+"Laser Tanks move 15 percent faster and repair themselves out of combat."
 END
 
 SCIENCE:LaserTalent10A
@@ -6270,7 +5845,7 @@ SCIENCE:LaserTalent10A
 END
 
 CONTROLBAR:ToolTipLaserTalent10A
-"Laser Tanks leave the War Factory as veterans."
+"Laser Tanks leave the War Factory as Elite units."
 END
 
 SCIENCE:LaserTalent10B
@@ -6286,7 +5861,7 @@ SCIENCE:AirForceTalent7A
 END
 
 CONTROLBAR:ToolTipAirForceTalent7A
-"Comanches take a quarter more damage before they go down, 220 to 275."
+"Stealth Comanches gain 25 percent more health and leave the Airfield as veterans."
 END
 
 SCIENCE:AirForceTalent7B
@@ -6294,7 +5869,7 @@ SCIENCE:AirForceTalent7B
 END
 
 CONTROLBAR:ToolTipAirForceTalent7B
-"King Raptors take a fifth more damage before they go down, 240 to 288."
+"King Raptors gain 20 percent more health and Auroras gain 30 percent more health."
 END
 
 SCIENCE:AirForceTalent8A
@@ -6310,7 +5885,7 @@ SCIENCE:AirForceTalent8B
 END
 
 CONTROLBAR:ToolTipAirForceTalent8B
-"Combat Chinooks fly 15 percent faster and take a quarter more damage, 350 to 437."
+"Combat Chinooks gain 25 percent health, 15 percent speed, and leave the Airfield as veterans."
 END
 
 SCIENCE:AirForceTalent10A
@@ -6318,7 +5893,7 @@ SCIENCE:AirForceTalent10A
 END
 
 CONTROLBAR:ToolTipAirForceTalent10A
-"King Raptors leave the Airfield as veterans."
+"King Raptors and Stealth Comanches leave the Airfield as Elite units."
 END
 
 SCIENCE:AirForceTalent10B
@@ -6344,7 +5919,7 @@ SCIENCE:GLATalent6B
 END
 
 CONTROLBAR:ToolTipGLATalent6B
-"Infantry run 15 percent faster, the Angry Mob too. Not Workers, who have their own shoes."
+"All vehicles and infantry cost 15 percent less, and infantry move 15 percent faster."
 END
 
 SCIENCE:GLATalent9A
@@ -6368,7 +5943,7 @@ SCIENCE:GLATalent7A
 END
 
 CONTROLBAR:ToolTipGLATalent7A
-"Technicals and Rocket Buggies drive 15 percent faster."
+"Technicals and Rocket Buggies move 15 percent faster and gain 25 percent more health."
 END
 
 SCIENCE:GLATalent7B
@@ -6376,7 +5951,7 @@ SCIENCE:GLATalent7B
 END
 
 CONTROLBAR:ToolTipGLATalent7B
-"RPG Troopers take a quarter more damage before they die, 100 to 125."
+"RPG Troopers and Rebels gain 25 percent more health and leave the Barracks as veterans."
 END
 
 SCIENCE:GLATalent8A
@@ -6392,7 +5967,7 @@ SCIENCE:GLATalent8B
 END
 
 CONTROLBAR:ToolTipGLATalent8B
-"Scorpions take a fifth more damage before they die, 370 to 444, and Marauders 500 to 600."
+"Scorpions and Marauders gain 20 percent more health and repair themselves out of combat."
 END
 
 SCIENCE:GLATalent10A
@@ -6408,7 +5983,7 @@ SCIENCE:GLATalent10B
 END
 
 CONTROLBAR:ToolTipGLATalent10B
-"Marauders leave the Arms Dealer as veterans."
+"Marauders and Scorpions leave the Arms Dealer as Elite units."
 END
 
 SCIENCE:ToxinTalent7A
@@ -6424,7 +5999,7 @@ SCIENCE:ToxinTalent7B
 END
 
 CONTROLBAR:ToolTipToxinTalent7B
-"Marauders take a quarter more damage before they die, 500 to 625."
+"Marauders and Scorpions gain 25 percent more health and leave the Arms Dealer as veterans."
 END
 
 SCIENCE:ToxinTalent8A
@@ -6440,7 +6015,7 @@ SCIENCE:ToxinTalent8B
 END
 
 CONTROLBAR:ToolTipToxinTalent8B
-"Scud Launchers drive 15 percent faster and take a quarter more damage, 180 to 225."
+"Scud Launchers gain 25 percent health, 15 percent speed, and leave the Arms Dealer as veterans."
 END
 
 SCIENCE:ToxinTalent10A
@@ -6456,7 +6031,7 @@ SCIENCE:ToxinTalent10B
 END
 
 CONTROLBAR:ToolTipToxinTalent10B
-"Toxin Tractors leave the Arms Dealer as veterans."
+"Toxin Tractors and Marauders leave the Arms Dealer as Elite units."
 END
 
 SCIENCE:DemolitionTalent7A
@@ -6464,7 +6039,7 @@ SCIENCE:DemolitionTalent7A
 END
 
 CONTROLBAR:ToolTipDemolitionTalent7A
-"Combat Cycles take a quarter more damage before they go down, 100 to 125."
+"Combat Cycles gain 25 percent health, and Combat Cycles and Technicals leave the factory as veterans."
 END
 
 SCIENCE:DemolitionTalent7B
@@ -6480,7 +6055,7 @@ SCIENCE:DemolitionTalent8A
 END
 
 CONTROLBAR:ToolTipDemolitionTalent8A
-"Demo Traps cost half, 100 instead of 200, or 80 with Scrap Construction, for as long as you have a Command Center, a Barracks, an Arms Dealer or a Worker left."
+"Demo Traps cost 50 percent less, and Terrorists gain 40 health and leave the Barracks as veterans."
 END
 
 SCIENCE:DemolitionTalent8B
@@ -6488,7 +6063,7 @@ SCIENCE:DemolitionTalent8B
 END
 
 CONTROLBAR:ToolTipDemolitionTalent8B
-"Rocket Buggies take 30 percent more damage before they die, 120 to 156."
+"Rocket Buggies and Quad Cannons gain 30 percent more health and leave the Arms Dealer as veterans."
 END
 
 SCIENCE:DemolitionTalent10A
@@ -6504,7 +6079,7 @@ SCIENCE:DemolitionTalent10B
 END
 
 CONTROLBAR:ToolTipDemolitionTalent10B
-"Scud Launchers leave the Arms Dealer as veterans."
+"Scud Launchers and Rocket Buggies leave the Arms Dealer as Elite units."
 END
 
 SCIENCE:StealthTalent7A
@@ -6512,7 +6087,7 @@ SCIENCE:StealthTalent7A
 END
 
 CONTROLBAR:ToolTipStealthTalent7A
-"Jarmen Kell takes 30 percent more damage before he dies, 200 to 260."
+"Jarmen Kell, Hijackers and Rebels gain 30 percent more health and leave the Barracks as veterans."
 END
 
 SCIENCE:StealthTalent7B
@@ -6520,7 +6095,7 @@ SCIENCE:StealthTalent7B
 END
 
 CONTROLBAR:ToolTipStealthTalent7B
-"Technicals take a fifth more damage before they die, 180 to 216, and Rocket Buggies 120 to 144."
+"Technicals and Rocket Buggies gain 20 percent more health and leave the Arms Dealer as veterans."
 END
 
 SCIENCE:StealthTalent8A
@@ -6536,7 +6111,7 @@ SCIENCE:StealthTalent8B
 END
 
 CONTROLBAR:ToolTipStealthTalent8B
-"Bomb Trucks drive 15 percent faster and take a quarter more damage, 220 to 275."
+"Bomb Trucks gain 25 percent health and 15 percent speed; Quad Cannons gain 25 percent health."
 END
 
 SCIENCE:StealthTalent10A
@@ -6552,7 +6127,7 @@ SCIENCE:StealthTalent10B
 END
 
 CONTROLBAR:ToolTipStealthTalent10B
-"The GPS Scrambler hides units half as far again, out to 150 instead of 100, and the targeting circle grows to match."
+"GPS Scrambler covers 50 percent more area, and Quad Cannons and Rocket Buggies leave the Arms Dealer as Elite units."
 END
 
 GUI:PlayerMapDiffers
@@ -6629,10 +6204,6 @@ GUI:OnlineOpponentLabel
 "Opponent"
 END
 
-GUI:OnlineOpenGamesLabel
-"Open games"
-END
-
 GUI:OnlineComputerLabel
 "Computer"
 END
@@ -6687,14 +6258,6 @@ GUI:OnlineLoginOnlineNow
 "Online now"
 END
 
-GUI:OnlineLoginInQuickMatch
-"In Quick Match"
-END
-
-GUI:OnlineLoginHeading
-"Sign in"
-END
-
 GUI:OnlineLoginFailed
 "Sign in failed"
 END
@@ -6706,14 +6269,6 @@ END
 // hub
 GUI:OnlineHubVsAITitle
 "Play vs AI"
-END
-
-GUI:OnlineHubVsAILead
-"Unranked"
-END
-
-GUI:OnlineHubRecord
-"W–L"
 END
 
 GUI:OnlineHubPlay
@@ -6728,30 +6283,6 @@ GUI:OnlineHubInQueue
 "In queue"
 END
 
-GUI:OnlineHubFindMatch
-"FIND MATCH"
-END
-
-GUI:OnlineHubCustomTitle
-"Custom games"
-END
-
-GUI:OnlineHubCustomLead
-"Unranked · 2-8"
-END
-
-GUI:OnlineHubBrowse
-"BROWSE GAMES"
-END
-
-GUI:OnlineHubRecent
-"Recent matches"
-END
-
-GUI:OnlineHubMatchAI
-"vs AI"
-END
-
 GUI:OnlineHubAgoHours
 "%d h ago"
 END
@@ -6762,14 +6293,6 @@ END
 
 GUI:OnlineHubAgoDays
 "%d days ago"
-END
-
-GUI:OnlineHubFrom
-"From %ls"
-END
-
-GUI:OnlineHubMyCard
-"MY CARD"
 END
 
 GUI:OnlineHubSignOut
@@ -6916,29 +6439,9 @@ GUI:OnlineLobbyHost
 "HOST GAME"
 END
 
-// Quick Match page
+// Quick Match
 GUI:QMRandomArmy
 "Random army"
-END
-
-GUI:QMNoGeneral
-"No general"
-END
-
-GUI:QMAll
-"ALL"
-END
-
-GUI:QMNone
-"NONE"
-END
-
-GUI:QMSearch
-"SEARCH"
-END
-
-GUI:QMSearching
-"Searching for an opponent"
 END
 
 // the search's chance window as a format: "%%" is the percent sign
@@ -6948,14 +6451,6 @@ END
 
 GUI:QMWidens
 "Widens in %d:%02d"
-END
-
-GUI:QMYourPicks
-"Your picks"
-END
-
-GUI:QMStop
-"STOP"
 END
 
 GUI:QMFound
@@ -7153,14 +6648,6 @@ GUI:OnlineHubAgoMinutes
 "%d min ago"
 END
 
-GUI:OnlineHubRecentNone
-"No Quick Match or AI games yet."
-END
-
-GUI:OnlineHubRecentNoAnswer
-"The server sent no match history."
-END
-
 GUI:OnlineCardArmyUsaSuper
 "USA Superweapon"
 END
@@ -7234,60 +6721,20 @@ GUI:SaveFromOtherLogicRate
 "This save was made by a version of Reforged whose game logic ran %d times a second. This version runs it %d times a second, so the save cannot be loaded. That version's \"Mission Start\" saves still load and carry the campaign on from that mission's beginning."
 END
 
-SCIENCE:TurkiyeTalent6AShort
-"Buildings 15 percent cheaper"
-END
-
-SCIENCE:TurkiyeTalent6BShort
-"Soldiers 15 percent cheaper"
-END
-
-SCIENCE:TurkiyeTalent7AShort
-"Altay Tanks tougher"
-END
-
-SCIENCE:TurkiyeTalent7BShort
-"UAVs see further"
-END
-
-SCIENCE:TurkiyeTalent8AShort
-"Siper Bunkers tougher"
-END
-
-SCIENCE:TurkiyeTalent8BShort
-"Sungur Gunners tougher"
-END
-
-SCIENCE:TurkiyeTalent9AShort
-"2 more drones in the swarm"
-END
-
-SCIENCE:TurkiyeTalent9BShort
-"4 more soldiers drop"
-END
-
-SCIENCE:TurkiyeTalent10AShort
-"Tayfun hits a wider area"
-END
-
-SCIENCE:TurkiyeTalent10BShort
-"Berets start veteran"
-END
-
 SCIENCE:ChinaTalent6AShort
 "Hackers 40 percent cheaper"
 END
 
 SCIENCE:ChinaTalent6BShort
-"Soldiers 20 percent cheaper"
+"Infantry -25%, vehicles -10%"
 END
 
 SCIENCE:ChinaTalent7AShort
-"Battlemasters tougher"
+"Battlemaster & Overlord +20-25% HP"
 END
 
 SCIENCE:ChinaTalent7BShort
-"Gattling Tanks tougher"
+"Gattling & Dragon +25% HP + repair"
 END
 
 SCIENCE:ChinaTalent8AShort
@@ -7295,7 +6742,7 @@ SCIENCE:ChinaTalent8AShort
 END
 
 SCIENCE:ChinaTalent8BShort
-"Infernos tougher and faster"
+"Inferno & Nuke Cannon +HP, Veteran"
 END
 
 SCIENCE:ChinaTalent9AShort
@@ -7307,7 +6754,7 @@ SCIENCE:ChinaTalent9BShort
 END
 
 SCIENCE:ChinaTalent10AShort
-"Overlords start veteran"
+"Overlords built as Elite"
 END
 
 SCIENCE:ChinaTalent10BShort
@@ -7319,7 +6766,7 @@ SCIENCE:TankTalent7AShort
 END
 
 SCIENCE:TankTalent7BShort
-"Dragons, Gattlings tougher"
+"Dragon & Gattling +25% HP, Veteran"
 END
 
 SCIENCE:TankTalent8AShort
@@ -7327,7 +6774,7 @@ SCIENCE:TankTalent8AShort
 END
 
 SCIENCE:TankTalent8BShort
-"Battlemasters tougher"
+"Battlemasters +20% HP & Elite"
 END
 
 SCIENCE:TankTalent10AShort
@@ -7339,11 +6786,11 @@ SCIENCE:TankTalent10BShort
 END
 
 SCIENCE:InfantryTalent7AShort
-"Minigunners run faster"
+"Minigunners +20% speed & +25% HP"
 END
 
 SCIENCE:InfantryTalent7BShort
-"Tank Hunters tougher"
+"Tank Hunters +25% HP & Elite"
 END
 
 SCIENCE:InfantryTalent8AShort
@@ -7351,7 +6798,7 @@ SCIENCE:InfantryTalent8AShort
 END
 
 SCIENCE:InfantryTalent8BShort
-"Crawlers tougher and faster"
+"Troop Crawler & Helix +25-30% HP"
 END
 
 SCIENCE:InfantryTalent10AShort
@@ -7367,7 +6814,7 @@ SCIENCE:NukeTalent7AShort
 END
 
 SCIENCE:NukeTalent7BShort
-"Nuke Cannons tougher"
+"Nuke Cannon +30% & Battlemaster +20% HP"
 END
 
 SCIENCE:NukeTalent8AShort
@@ -7375,7 +6822,7 @@ SCIENCE:NukeTalent8AShort
 END
 
 SCIENCE:NukeTalent8BShort
-"MiGs tougher"
+"MiG & Helix +25-30% HP + repair"
 END
 
 SCIENCE:NukeTalent10AShort
@@ -7383,7 +6830,7 @@ SCIENCE:NukeTalent10AShort
 END
 
 SCIENCE:NukeTalent10BShort
-"Overlords self-repair"
+"Overlords & Battlemasters self-repair"
 END
 
 SCIENCE:AmericaTalent6AShort
@@ -7391,7 +6838,7 @@ SCIENCE:AmericaTalent6AShort
 END
 
 SCIENCE:AmericaTalent6BShort
-"Units rank up faster"
+"Infantry & buildings -15%, +100% XP"
 END
 
 SCIENCE:AmericaTalent9AShort
@@ -7407,7 +6854,7 @@ SCIENCE:USATalent7AShort
 END
 
 SCIENCE:USATalent7BShort
-"Rangers tougher"
+"Rangers & Missile Def. +25% HP, Vet"
 END
 
 SCIENCE:USATalent8AShort
@@ -7415,7 +6862,7 @@ SCIENCE:USATalent8AShort
 END
 
 SCIENCE:USATalent8BShort
-"Comanches, Raptors tougher"
+"Aircraft +20-25% HP + self-repair"
 END
 
 SCIENCE:USATalent10AShort
@@ -7427,11 +6874,11 @@ SCIENCE:USATalent10BShort
 END
 
 SCIENCE:SuperweaponTalent7AShort
-"Aurora Alphas tougher"
+"Aurora Alpha +25% HP & Veteran"
 END
 
 SCIENCE:SuperweaponTalent7BShort
-"Humvees, Avengers tougher"
+"Humvee & Avenger +25% HP, Veteran"
 END
 
 SCIENCE:SuperweaponTalent8AShort
@@ -7439,15 +6886,15 @@ SCIENCE:SuperweaponTalent8AShort
 END
 
 SCIENCE:SuperweaponTalent8BShort
-"Tomahawks tougher, faster"
+"Tomahawk +25% HP, +15% speed, Vet"
 END
 
 SCIENCE:SuperweaponTalent10AShort
-"Superweapons a quarter off"
+"Superweapons 15% cheaper"
 END
 
 SCIENCE:SuperweaponTalent10BShort
-"Defences repair faster"
+"Faster defense repair + unit repair"
 END
 
 SCIENCE:LaserTalent7AShort
@@ -7455,7 +6902,7 @@ SCIENCE:LaserTalent7AShort
 END
 
 SCIENCE:LaserTalent7BShort
-"Avengers tougher"
+"Avenger & Humvee +25% HP, Veteran"
 END
 
 SCIENCE:LaserTalent8AShort
@@ -7463,11 +6910,11 @@ SCIENCE:LaserTalent8AShort
 END
 
 SCIENCE:LaserTalent8BShort
-"Laser Tanks drive faster"
+"Laser Tanks +15% speed + self-repair"
 END
 
 SCIENCE:LaserTalent10AShort
-"Laser Tanks start veteran"
+"Laser Tanks built as Elite"
 END
 
 SCIENCE:LaserTalent10BShort
@@ -7475,11 +6922,11 @@ SCIENCE:LaserTalent10BShort
 END
 
 SCIENCE:AirForceTalent7AShort
-"Comanches tougher"
+"Stealth Comanche +25% HP & Veteran"
 END
 
 SCIENCE:AirForceTalent7BShort
-"King Raptors tougher"
+"King Raptor +20% & Aurora +30% HP"
 END
 
 SCIENCE:AirForceTalent8AShort
@@ -7487,11 +6934,11 @@ SCIENCE:AirForceTalent8AShort
 END
 
 SCIENCE:AirForceTalent8BShort
-"Chinooks tougher and faster"
+"Combat Chinook +25% HP, speed, Vet"
 END
 
 SCIENCE:AirForceTalent10AShort
-"King Raptors start veteran"
+"King Raptor & Comanche built Elite"
 END
 
 SCIENCE:AirForceTalent10BShort
@@ -7503,15 +6950,15 @@ SCIENCE:GLATalent6AShort
 END
 
 SCIENCE:GLATalent6BShort
-"Infantry run faster"
+"Units -15% cost, infantry +15% speed"
 END
 
 SCIENCE:GLATalent7AShort
-"Technicals, Buggies faster"
+"Technical & Buggy +15% speed, +25% HP"
 END
 
 SCIENCE:GLATalent7BShort
-"RPG Troopers tougher"
+"RPG & Rebels +25% HP, Veteran"
 END
 
 SCIENCE:GLATalent8AShort
@@ -7519,7 +6966,7 @@ SCIENCE:GLATalent8AShort
 END
 
 SCIENCE:GLATalent8BShort
-"Tougher Scorpion, Marauder"
+"Scorpion & Marauder +20% HP + repair"
 END
 
 SCIENCE:GLATalent9AShort
@@ -7535,7 +6982,7 @@ SCIENCE:GLATalent10AShort
 END
 
 SCIENCE:GLATalent10BShort
-"Marauders start veteran"
+"Marauder & Scorpion built as Elite"
 END
 
 SCIENCE:ToxinTalent7AShort
@@ -7543,7 +6990,7 @@ SCIENCE:ToxinTalent7AShort
 END
 
 SCIENCE:ToxinTalent7BShort
-"Marauders tougher"
+"Marauder & Scorpion +25% HP, Vet"
 END
 
 SCIENCE:ToxinTalent8AShort
@@ -7551,7 +6998,7 @@ SCIENCE:ToxinTalent8AShort
 END
 
 SCIENCE:ToxinTalent8BShort
-"Launchers tougher, faster"
+"Scud Launcher +25% HP, speed, Vet"
 END
 
 SCIENCE:ToxinTalent10AShort
@@ -7559,11 +7006,11 @@ SCIENCE:ToxinTalent10AShort
 END
 
 SCIENCE:ToxinTalent10BShort
-"Tractors start veteran"
+"Toxin Tractor & Marauder built Elite"
 END
 
 SCIENCE:DemolitionTalent7AShort
-"Combat Cycles tougher"
+"Combat Cycle & Technical +HP, Vet"
 END
 
 SCIENCE:DemolitionTalent7BShort
@@ -7571,11 +7018,11 @@ SCIENCE:DemolitionTalent7BShort
 END
 
 SCIENCE:DemolitionTalent8AShort
-"Demo Traps half price"
+"Demo Trap -50%, Terrorist +HP & Vet"
 END
 
 SCIENCE:DemolitionTalent8BShort
-"Rocket Buggies tougher"
+"Buggy & Quad +30% HP, Veteran"
 END
 
 SCIENCE:DemolitionTalent10AShort
@@ -7583,15 +7030,15 @@ SCIENCE:DemolitionTalent10AShort
 END
 
 SCIENCE:DemolitionTalent10BShort
-"Scud Launchers start veteran"
+"Scud & Rocket Buggy built as Elite"
 END
 
 SCIENCE:StealthTalent7AShort
-"Jarmen Kell tougher"
+"Jarmen, Hijacker & Rebel +HP, Vet"
 END
 
 SCIENCE:StealthTalent7BShort
-"Technicals, Buggies tougher"
+"Technical & Buggy +20% HP, Veteran"
 END
 
 SCIENCE:StealthTalent8AShort
@@ -7599,7 +7046,7 @@ SCIENCE:StealthTalent8AShort
 END
 
 SCIENCE:StealthTalent8BShort
-"Bomb Trucks tougher, faster"
+"Bomb Truck & Quad +25% HP, speed"
 END
 
 SCIENCE:StealthTalent10AShort
@@ -7607,7 +7054,7 @@ SCIENCE:StealthTalent10AShort
 END
 
 SCIENCE:StealthTalent10BShort
-"Scrambler hides a wider area"
+"GPS +50% area, Quad & Buggy Elite"
 END
 
 GUI:HudLayout2
@@ -7646,28 +7093,16 @@ GUI:OnlineRejoinElapsed
 "Playing for %d:%02d"
 END
 
-GUI:OnlineRejoinPlaying
-"Playing"
-END
-
 GUI:OnlineRejoinAway
 "Away"
-END
-
-GUI:OnlineRejoin
-"Rejoin"
 END
 
 GUI:OnlineRejoinWaiting
 "Asking the server..."
 END
 
-GUI:OnlineRejoinRefusedCrc
-"This match started on another build of the game and cannot be rejoined from this one."
-END
-
 GUI:OnlineRejoinRefusedRelay
-"Still connecting to the relay. Try again in a moment."
+"Still connecting. Try again in a moment."
 END
 
 GUI:OnlineRejoinRefused
@@ -7707,10 +7142,6 @@ END
 
 GUI:Mods
 "MODS"
-END
-
-TOOLTIP:Mods
-"Direct Strike and Apocalypse."
 END
 
 GUI:DirectStrikeMap
@@ -7848,18 +7279,6 @@ END
 
 GUI:DirectStrikeMoveHere
 "MOVE HERE"
-END
-
-GUI:DirectStrikeTeamsLabel
-"TEAMS"
-END
-
-TOOLTIP:DirectStrikeTeams
-"Seats a team. A smaller size closes the seats past it; nobody seated is thrown out."
-END
-
-TOOLTIP:DirectStrikeMixed
-"Every seat gets a random mix of units drawn from all the armies."
 END
 
 GUI:DirectStrikeSpeedLabel
@@ -8179,103 +7598,11 @@ ERROR:D3DFailureMessage
 "The graphics card did not start.\n\nUpdate the graphics driver. Close overlays and other fullscreen programs. Do not start the game over remote desktop or on a locked screen. Restart the PC, or start the game with -win."
 END
 
-// Menu redesign package 4, the main menu: the one line the menu draws beside each button, the campaign
+// Menu redesign package 4, the main menu: why the LAN tab is grey past a waiting update, the campaign
 // panel's labels, the exit question (QuitMenu keeps EA's for leaving a match), the credits' own section
 // and the credits foot's hint.
-TOOLTIP:MainMenuSolo
-"Campaigns, Generals' Challenge and skirmish against the computer."
-END
-
-TOOLTIP:MainMenuMulti
-"Host or join a game on your local network."
-END
-
 TOOLTIP:MainMenuMultiLocked
 "Update to play multiplayer."
-END
-
-TOOLTIP:MainMenuOnline
-"Quick Match, custom rooms and the ladder."
-END
-
-TOOLTIP:MainMenuLoad
-"Continue a saved game or watch a replay."
-END
-
-TOOLTIP:MainMenuOptions
-"Display, sound, controls, hotkeys and language."
-END
-
-TOOLTIP:MainMenuCredits
-"The people who made the game and this edition."
-END
-
-TOOLTIP:MainMenuExit
-"Close the game."
-END
-
-TOOLTIP:MainMenuUSA
-"The USA campaign, from any mission."
-END
-
-TOOLTIP:MainMenuGLA
-"The GLA campaign, from any mission."
-END
-
-TOOLTIP:MainMenuChina
-"The China campaign, from any mission."
-END
-
-TOOLTIP:MainMenuChallenge
-"Beat the other generals one by one."
-END
-
-TOOLTIP:MainMenuSkirmish
-"A match against the computer on any map, with your rules."
-END
-
-TOOLTIP:MainMenuMods
-"Direct Strike or Apocalypse against the computer."
-END
-
-TOOLTIP:MainMenuLoadGame
-"Continue from a saved game."
-END
-
-TOOLTIP:MainMenuReplay
-"Watch a recorded match."
-END
-
-TOOLTIP:MainMenuGenerals
-"The original 2003 campaign."
-END
-
-TOOLTIP:MainMenuZH
-"Zero Hour's campaign."
-END
-
-TOOLTIP:MainMenuMission
-"Start the campaign at this mission."
-END
-
-TOOLTIP:MainMenuEasy
-"A softer enemy, for learning the mission."
-END
-
-TOOLTIP:MainMenuMedium
-"The mission as it was designed."
-END
-
-TOOLTIP:MainMenuHard
-"A tougher enemy with more units."
-END
-
-TOOLTIP:MainMenuBack
-"Up one menu."
-END
-
-GUI:MainMenuMission
-"Mission"
 END
 
 GUI:MainMenuDifficulty
@@ -8347,10 +7674,6 @@ END
 
 GUI:RoomSeat
 "%d SEAT"
-END
-
-GUI:RoomSeatNumber
-"Seat %d"
 END
 
 GUI:RoomNoTeam
@@ -8437,12 +7760,72 @@ GUI:RoomChat
 "CHAT"
 END
 
-GUI:RoomPlayersTab
-"PLAYERS"
+GUI:RoomRulesCatEconomy
+"ECONOMY & MAP"
 END
 
-GUI:RoomSend
-"SEND"
+GUI:RoomRulesCatCombat
+"COMBAT & UNITS"
+END
+
+GUI:RoomRulesCatAI
+"AI"
+END
+
+GUI:RulePresetStandard
+"STANDARD"
+END
+
+GUI:RulePresetNoRush
+"NO RUSH 10M"
+END
+
+GUI:RulePresetPro
+"PRO"
+END
+
+GUI:RulePresetChaos
+"50K CHAOS"
+END
+
+GUI:RuleBadgeSupply
+"Supply: %s"
+END
+
+GUI:RuleBadgeNoRegrow
+"No Regrow"
+END
+
+GUI:RuleBadgeTech
+"Tech: %s"
+END
+
+GUI:RuleBadgeIncome
+"Income: %s"
+END
+
+GUI:RuleBadgeUnitLimit
+"Units: %s"
+END
+
+GUI:RuleBadgeDayNight
+"Day/Night"
+END
+
+GUI:RuleBadgeExtremeAI
+"AI Bonus Income"
+END
+
+GUI:RuleBadgeNoSurrender
+"No Surrender"
+END
+
+GUI:RuleBadgeFearlessAI
+"Fearless AI"
+END
+
+GUI:RuleBadgeProRules
+"Pro Rules"
 END
 
 GUI:RoomPlayer
@@ -8710,14 +8093,6 @@ END
 
 // Menu redesign package 9, online entry: the login's server column, the hub's LAST 5 chips, recent and ladder
 // heads, and Quick Match's search figures, track legend, picks and match box.
-GUI:OnlineServerHead
-"Server"
-END
-
-GUI:OnlineLauncherPicks
-"The launcher picks the server"
-END
-
 GUI:OnlineHubLast5
 "Last 5"
 END
@@ -8730,28 +8105,8 @@ GUI:OnlineLossLetter
 "L"
 END
 
-GUI:OnlineHeadResult
-"Result"
-END
-
 GUI:OnlineHeadMode
 "Mode"
-END
-
-GUI:OnlineHeadOpponent
-"Opponent"
-END
-
-GUI:OnlineHeadMap
-"Map"
-END
-
-GUI:OnlineHeadChange
-"Change"
-END
-
-GUI:OnlineHeadWhen
-"When"
 END
 
 GUI:OnlineHeadPlayer
@@ -8778,48 +8133,8 @@ GUI:QMArmyHead
 "Army"
 END
 
-GUI:QMSearchingFor
-"Searching for"
-END
-
-GUI:QMAlsoSearching
-"Also searching on %ls"
-END
-
-GUI:QMChanceNow
-"Win chance now"
-END
-
 GUI:QMBeatLabel
 "Opponents you would beat, times in 100"
-END
-
-GUI:QMLegendNow
-"Searching now"
-END
-
-GUI:QMLegendNext
-"Next step"
-END
-
-GUI:QMLegendWidest
-"Widest"
-END
-
-GUI:QMWidensTo
-"Widens to %d–%d in %d:%02d"
-END
-
-GUI:QMStopsAt
-"Stops widening at %d–%d"
-END
-
-GUI:QMLastMatches
-"Last Quick Matches"
-END
-
-GUI:QMMatchHead
-"Match"
 END
 
 // Menu redesign package 3b, the Apocalypse room: the survivors' head, THE NIGHTS band, the generated map's
@@ -9193,8 +8508,158 @@ GUI:OptionsTabSystem
 "System"
 END
 
+GUI:OptionsTabGeneral
+"General"
+END
+
+// The options page of what came since the last release, and the mark on a card of it
+GUI:OptionsTabNew
+"New"
+END
+
+GUI:OptionsNewsUpdated
+"Updated"
+END
+
+GUI:OptionsNewsCloseAll
+"CLOSE ALL"
+END
+
+OPTIONNEWS:FeedDefeated
+"Pick what the match feed and the pings tell you."
+END
+
+OPTIONNEWS:StructureCollapse
+"Every building comes apart now."
+END
+
+OPTIONNEWS:SnowCover
+"Snow lies on winter maps and keeps tracks."
+END
+
+OPTIONNEWS:KeepWrecks
+"Wrecks lie until something drives through."
+END
+
+OPTIONNEWS:UnitContrast
+"Units stand out from the ground."
+END
+
+OPTIONNEWS:ProductionBadge
+"What a factory makes, over its roof."
+END
+
+OPTIONNEWS:DepthOfField
+"A lens's soft focus in cutscenes."
+END
+
+OPTIONNEWS:FoliageQuality
+"One list now, with an Ultra."
+END
+
+// A day of the year, one line a month
+GUI:MonthDay1
+"Jan %d"
+END
+
+GUI:MonthDay2
+"Feb %d"
+END
+
+GUI:MonthDay3
+"Mar %d"
+END
+
+GUI:MonthDay4
+"Apr %d"
+END
+
+GUI:MonthDay5
+"May %d"
+END
+
+GUI:MonthDay6
+"Jun %d"
+END
+
+GUI:MonthDay7
+"Jul %d"
+END
+
+GUI:MonthDay8
+"Aug %d"
+END
+
+GUI:MonthDay9
+"Sep %d"
+END
+
+GUI:MonthDay10
+"Oct %d"
+END
+
+GUI:MonthDay11
+"Nov %d"
+END
+
+GUI:MonthDay12
+"Dec %d"
+END
+
 GUI:OptionsTabWorld
 "World"
+END
+
+GUI:OptionsHeadWorldEffects
+"World & Effects"
+END
+
+GUI:OptionsSearchPlaceholder
+"Search settings..."
+END
+
+GUI:OptionsSearchEmpty
+"No matching settings."
+END
+
+GUI:OptionsSearchAt
+"%d of %d"
+END
+
+GUI:OptionsAdvanced
+"Advanced"
+END
+
+GUI:OptionsParticleCap0
+"Low"
+END
+
+GUI:OptionsParticleCap1
+"Medium"
+END
+
+GUI:OptionsParticleCap2
+"High"
+END
+
+GUI:OptionsParticleCap3
+"Ultra"
+END
+
+GUI:OptionsDiscardTitle
+"UNSAVED CHANGES"
+END
+
+GUI:OptionsDiscardMsg
+"Discard your unsaved settings changes?"
+END
+
+GUI:OptionsRestartTitle
+"RESTART REQUIRED"
+END
+
+GUI:OptionsRestartMsg
+"Some changes require a restart. Restart the game now?"
 END
 
 GUI:OptionsLook
@@ -9257,36 +8722,12 @@ GUI:OptionsLegendNextMap
 "from the next map"
 END
 
-GUI:OptionsNeeds
-"Needs"
-END
-
-GUI:OptionsNeededBy
-"These need it"
-END
-
-GUI:OptionsChoices
-"Choices"
-END
-
-GUI:OptionsGroupAsSet
-"%s · as set"
-END
-
-GUI:OptionsNot
-"not %s"
-END
-
 GUI:OptionsValueOn
 "On"
 END
 
 GUI:OptionsValueOff
 "Off"
-END
-
-GUI:OptionsNeedD3D11
-"Direct3D 11"
 END
 
 GUI:OptionsTestNotRun
@@ -9319,6 +8760,10 @@ END
 
 GUI:OptionsReasonFullscreen
 "Fullscreen only"
+END
+
+GUI:OptionsReasonRayTraced
+"Ray Traced shadows only"
 END
 
 GUI:OptionsFiltering0
@@ -9359,14 +8804,6 @@ END
 
 GUI:OptionsHeadScreen
 "Screen"
-END
-
-GUI:OptionsHeadFrameRate
-"Frame rate"
-END
-
-GUI:OptionsHeadFrameRate_Short
-"FPS"
 END
 
 GUI:OptionsHeadNetwork
@@ -9445,6 +8882,59 @@ GUI:OptionsHeadMarkers
 "Markers"
 END
 
+GUI:OptionsHeadNotifications
+"Notifications"
+END
+
+// The two columns under it, and the boxes with no word of their own elsewhere
+GUI:OptionsMatchFeed
+"Match feed"
+END
+
+GUI:OptionsPingSounds
+"Ping sounds"
+END
+
+GUI:NoticeDefeated
+"Player out"
+END
+
+GUI:NoticeBuilt
+"New superweapon"
+END
+
+GUI:NoticeReady
+"Weapon ready"
+END
+
+GUI:NoticeFired
+"Weapon fired"
+END
+
+GUI:NoticePower
+"General's power"
+END
+
+GUI:NoticeHero
+"Hero lost"
+END
+
+GUI:NoticeCaptured
+"Building taken"
+END
+
+GUI:NoticeBounty
+"Bounty"
+END
+
+GUI:NoticeMoney
+"Money received"
+END
+
+GUI:NoticeBuilders
+"No builder left"
+END
+
 GUI:OptionsHeadGame
 "Game"
 END
@@ -9503,14 +8993,6 @@ END
 
 GUI:OptionsCancel
 "Cancel"
-END
-
-GUI:HotkeysPicked
-"Picked"
-END
-
-GUI:HotkeysAlsoOnKey
-"Also on this key"
 END
 
 OPTIONTIP:Resolution
@@ -9625,6 +9107,54 @@ OPTIONTIP:TextureFiltering
 "Keeps distant ground sharp instead of blurred and shimmering. Anisotropic 16x is the sharpest."
 END
 
+OPTIONTIP:RenderScale
+"Draws the battlefield at a share of the screen's resolution and scales it up to fill the screen. Below full size, units and ground go softer; the interface and text stay sharp."
+END
+
+OPTIONTIP:LowLatency
+"NVIDIA Reflex on a GeForce, AMD Anti-Lag 2 on a Radeon. The game waits for the graphics card before it reads your mouse, so a click lands in the next picture instead of queuing behind the ones already drawn. Boost keeps a GeForce at full clock speed; a Radeon treats it as On. Other cards and Direct3D 9 ignore it."
+END
+
+OPTIONTIP:FrameGeneration
+"Shows a picture between every two the game draws, made from how the camera moved, so scrolling looks twice as smooth. Your clicks reach the game half a picture later and units still step at the drawn rate. Works on any card. It pays where the game draws well under your monitor's refresh rate; where it already keeps up, it costs real pictures. Direct3D 9 ignores it."
+END
+
+OPTIONTIP:Upscaler
+"How the battlefield comes up to the screen when Render Scale is below 100%. FSR 1 follows edges, so a slanted wall stays one line instead of a smear over two or three pixels; it costs about a tenth of a millisecond. DLSS (NVIDIA RTX cards) builds each frame from the last ones and smooths edges at 100% too; it needs Antialiasing off, and falls back to FSR 1 where it cannot run. Bilinear and FSR 1 do nothing at 100%."
+END
+
+OPTIONTIP:Sharpening
+"How much the picture is sharpened after it is drawn. 35% is what the game always used; 0% leaves it as drawn. Under a render scale it sharpens the screen's own pixels after the upscale. With multisampling on, this pass smooths instead and the slider does not reach it."
+END
+
+OPTIONTIP:LightBounces
+"For Ray Traced shadows only: sunlight that hits one surface and lands on another. At 1 a sunlit wall throws its colour onto the ground beside it and shade under a building fills in a little; each step past it lets the light go round one more corner first. 0 is off. Each step costs a little more on the graphics card; past 3 the picture barely changes."
+END
+
+OPTIONTIP:DepthOfField
+"A camera lens's soft focus. Cinematic blurs what lies nearer or farther than the middle of the screen while the interface is away: mission cutscenes, the free camera and the battlefield behind the main menu. Tilt-Shift does that too, and in play softens the top and bottom edges of the screen a little, so the battle looks like a model; units in those edges blur with it. Costs at most 0.3 ms on the graphics card while it draws."
+END
+
+OPTIONTIP:UnitContrast
+"Soldiers, vehicles and aircraft are painted in stronger colours with brighter lights and deeper darks, so they stand out from the ground. The ground, the buildings and the wrecks keep their look."
+END
+
+OPTIONTIP:RayDenoiser
+"For Light Bounces only: smooths the bounced light's grain over each surface without spilling it onto the next, and keeps it off the edges of units and walls. Costs a little more on the graphics card. Nothing changes while Light Bounces is 0."
+END
+
+OPTIONTIP:TracedLightResolution
+"For Ray Traced shadows only: how finely blast and fire light and the ray traced ambient shade are worked out. At 1.00 every small patch of the screen gets its own rays; at 0.50 one ray covers four times the area and the shade is refreshed over four frames; at 0.25 sixteen times. Lower is faster, with blockier light edges and slower shade on moving units. The sun's shadow stays sharp at every setting."
+END
+
+OPTIONTIP:SunSize
+"How wide the sun is in the sky, for Ray Traced shadows only. A shadow stays hard at its caster's foot and spreads toward its far end by this angle: a bigger sun gives softer, wider edges. The real sun is about half a degree."
+END
+
+OPTIONTIP:GraphicsApi
+"The graphics device the game draws with, from the next start. Direct3D 9 is the old renderer: no glow, no ray traced shadows, none of the effects marked Direct3D 11. Pick it only if Direct3D 11 misbehaves on your machine."
+END
+
 OPTIONTIP:KeepDetail
 "When a big fight slows the game, effects are normally thinned to keep up. Tick it to keep every effect and let the frame rate drop instead."
 END
@@ -9677,8 +9207,8 @@ OPTIONTIP:ShowProps
 "Trees and bushes on the map. Skirmish and network games always show them."
 END
 
-OPTIONTIP:GroundFoliage
-"Grass and small plants grow on grassy ground and sway in the wind. Looks only; units walk through."
+OPTIONTIP:FoliageQuality
+"From bare ground up to thick grass, flowering bushes and forest on the map's edge. Looks only; units walk through."
 END
 
 OPTIONTIP:TerrainRelief
@@ -9770,7 +9300,15 @@ OPTIONTIP:GroundMarks
 END
 
 OPTIONTIP:StructureCollapse
-"A destroyed building sinks into the ground instead of vanishing at once."
+"Shells knock pieces out of buildings, and a destroyed one falls apart. Off, it swaps to its rubble at once."
+END
+
+OPTIONTIP:KeepWrecks
+"Wrecked tanks and fallen buildings lie where they fell until something drives through them or is built on them. Looks only."
+END
+
+OPTIONTIP:SnowCover
+"Snow lies in drifts on winter maps. Tanks and soldiers leave tracks in it that fill up again as it snows. Looks only."
 END
 
 OPTIONTIP:Ragdoll
@@ -9803,6 +9341,10 @@ END
 
 OPTIONTIP:AnnouncerVolume
 "The voice that calls the moments of Apocalypse, Art of Defense and Direct Strike. All the way down silences it."
+END
+
+OPTIONTIP:MenuBackground
+"The battle that plays behind the menus: Zero Hour's, the original Generals one, or one a loaded mod brings."
 END
 
 OPTIONTIP:AudioDevice
@@ -9845,16 +9387,8 @@ OPTIONTIP:ScrollSpeed
 "How fast the camera pans at the screen edge, with the arrow keys and on a right-drag."
 END
 
-OPTIONTIP:ScrollSpeed_Touch
-"How fast the camera pans with the camera stick and a finger drag."
-END
-
 OPTIONTIP:ZoomSpeed
 "How far one mouse-wheel notch zooms. 100 is the original game."
-END
-
-OPTIONTIP:TouchDragSpeed
-"How fast the camera follows two fingers dragging the map. At 100 the ground stays under your fingers."
 END
 
 OPTIONTIP:ZoomToCursor
@@ -9869,6 +9403,10 @@ OPTIONTIP:CameraShake
 "Nukes and big blasts nearby shake the camera. Turn it off if it bothers you."
 END
 
+OPTIONTIP:ScreenFlashes
+"Lightning on stormy maps and some mission blasts flash the screen white. Turn it off if it hurts your eyes."
+END
+
 OPTIONTIP:IdleWorkerCamera
 "The idle worker button also moves the camera to the worker it picks."
 END
@@ -9879,14 +9417,6 @@ END
 
 OPTIONTIP:IsometricCamera
 "A flat view from far away: units are the same size at the top and bottom of the screen."
-END
-
-OPTIONTIP:SnapCamera45
-"Camera turns stop at the eight 45 degree directions. Hold Shift to turn freely. With the box off, hold Ctrl to snap one turn."
-END
-
-OPTIONNAME:SnapCamera45
-"Snap Camera Turn"
 END
 
 OPTIONTIP:DrawAnchor
@@ -9933,24 +9463,16 @@ OPTIONTIP:NudgeBuild
 "A building placed on a blocked spot slides to the nearest free one instead of turning red."
 END
 
-OPTIONTIP:SnapBuild45
-"Turning a building while placing it stops at the eight 45 degree directions, for straight walls and defences."
-END
-
 OPTIONTIP:ChromaLighting
 "Razer keyboards and mice light up your command bar, power and money during a match."
 END
 
 OPTIONTIP:HudLayout
-"Reforged is the bottom bar with tabs, production list and power tray. Classic is the 2003 bar; Red Alert Style moves building into a sidebar and uses Red Alert 2's keys. Key Grid lays the commands out like the keyboard, each on its letter."
+"Reforged is the bottom bar with tabs, production list and power tray. Classic is the 2003 bar. Key Grid lays the commands out like the keyboard, each on its letter."
 END
 
 OPTIONTIP:MinimapSize
 "Draws the minimap larger, growing up from the bottom left corner over the battlefield."
-END
-
-OPTIONTIP:MinimapSize_Touch
-"Draws the minimap larger, growing from the top left corner."
 END
 
 OPTIONTIP:NetBox
@@ -9983,6 +9505,10 @@ END
 
 OPTIONTIP:TargetMarkers
 "The ring under a power's aim and where it lands. Classic brings back the original game's circles."
+END
+
+OPTIONTIP:ProductionBadge
+"A small picture over each of your buildings that is making something or charging a superweapon. Reforged shows it unless Classic Graphics or the Classic layout is on. Thin Bar draws a plain white bar instead, Off draws nothing."
 END
 
 OPTIONTIP:SelectionOutlines
@@ -10019,6 +9545,86 @@ END
 
 OPTIONTIP:EmptyBuildingPips
 "Empty garrison slots show over buildings nobody is inside."
+END
+
+OPTIONTIP:Notifications
+"Eleven boxes pick what the feed at the top left tells you, and eight more turn a ping's sound off one kind at a time."
+END
+
+OPTIONTIP:FeedDefeated
+"The feed at the top left says when a player is beaten or leaves the match."
+END
+
+OPTIONTIP:FeedBuilt
+"The feed at the top left says when somebody finishes a superweapon."
+END
+
+OPTIONTIP:FeedReady
+"The feed at the top left says when a superweapon has charged."
+END
+
+OPTIONTIP:FeedFired
+"The feed at the top left says when a superweapon goes off."
+END
+
+OPTIONTIP:FeedPower
+"The feed at the top left says when an ally uses a general's power."
+END
+
+OPTIONTIP:FeedRank
+"The feed at the top left says when an ally is promoted."
+END
+
+OPTIONTIP:FeedHero
+"The feed at the top left says when you or an ally loses a hero."
+END
+
+OPTIONTIP:FeedCaptured
+"The feed at the top left says when your side takes a building or loses one."
+END
+
+OPTIONTIP:FeedBounty
+"The feed at the top left counts the cash an ally earns for kills."
+END
+
+OPTIONTIP:FeedMoney
+"The feed at the top left says when an ally sends you money."
+END
+
+OPTIONTIP:FeedBuilders
+"The feed at the top left says when you or an ally has no Dozer or Worker left."
+END
+
+OPTIONTIP:PingLook
+"The sound of a Look here ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingAttack
+"The sound of an Attack ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingHelp
+"The sound of a Help ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingDefend
+"The sound of a Defend ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingScout
+"The sound of a Scout ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingEnemy
+"The sound of an Enemy here ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingDanger
+"The sound of a Danger ping. Off, its mark and its chat line still come."
+END
+
+OPTIONTIP:PingOnMyWay
+"The sound of an On my way ping. Off, its mark and its chat line still come."
 END
 
 OPTIONTIP:Language
@@ -10083,12 +9689,72 @@ GUI:LobbyOtherBuild
 "Other build"
 END
 
+GUI:LobbyFilterAll
+"All"
+END
+
+GUI:LobbyFilterStock
+"Stock"
+END
+
+GUI:LobbyFilterModded
+"Modded"
+END
+
+GUI:LobbyRoomNeedsMods
+"This room needs %s. Install them in the launcher and start the game with them."
+END
+
+GUI:LobbyRoomNoMods
+"This room is played without mods. Start the game without them to join."
+END
+
+GUI:OnlineWithoutMods
+"Played without mods"
+END
+
 GUI:LobbyPassword
 "Password"
 END
 
 GUI:LobbyEmptyOnline
 "No open games on %ls. Host one."
+END
+
+GUI:LobbySort
+"Sort"
+END
+
+GUI:LobbyPlayersNow
+"Players now"
+END
+
+GUI:LobbyRooms
+"Rooms"
+END
+
+GUI:LobbyNoRoomOpen
+"No room open"
+END
+
+GUI:LobbyOpenRooms
+"Open rooms"
+END
+
+GUI:LobbySeats
+"Seats"
+END
+
+GUI:LobbyCreateRoom
+"Create room"
+END
+
+GUI:LobbyMissionSeats
+"Co-op · 2 players"
+END
+
+GUI:DeathmatchLower
+"Deathmatch"
 END
 
 GUI:LobbyEmptyLan
@@ -10101,6 +9767,10 @@ END
 
 GUI:LobbyHintHost
 "Nothing to join yet"
+END
+
+GUI:SkipScene
+"Space: skip"
 END
 
 GUI:LobbyPickedGame
@@ -10261,6 +9931,10 @@ GUI:SPArmySuperweapon
 "Superweapon"
 END
 
+GUI:SPArmySuperweapon_Short
+"Super Wpn."
+END
+
 GUI:SPArmyTank
 "Tank"
 END
@@ -10279,6 +9953,22 @@ END
 
 GUI:SPArmyDemolition
 "Demolition"
+END
+
+GUI:SPArmySpecialWeapons
+"Special Weapons"
+END
+
+GUI:SPArmySpecialWeapons_Short
+"Spec. Wpn."
+END
+
+GUI:SPArmySalvage
+"Salvage"
+END
+
+GUI:SPArmyArmor
+"Armor"
 END
 
 GUI:SPReplays
@@ -10615,10 +10305,6 @@ GUI:FriendInviteTitle
 "Invite"
 END
 
-GUI:FriendLeaveRoom
-"Leave this room to join?"
-END
-
 GUI:FriendError
 "That did not go through."
 END
@@ -10799,80 +10485,7 @@ GUI:MapFolderLine
 "Maps you add go in %s"
 END
 
-GUI:FactionPickInDraw
-"%d of %d in the draw"
-END
-
-GUI:FactionPickTheDraw
-"THE DRAW"
-END
-
-GUI:FactionPickOfArmies
-"of %d armies"
-END
-
-GUI:FactionPickInTheDraw
-"IN THE DRAW"
-END
-
-GUI:FactionPickCustomLine
-"Random plays one of the ticked armies."
-END
-
-GUI:FactionPickAllLine
-"Turkiye is never drawn; tick it under Custom Selection to add it."
-END
-
-GUI:FactionPickTurkiyeLeft
-"A plain Random never draws Turkiye. Tick it to add it."
-END
-
-GUI:FactionPickExperimental
-"EXPERIMENTAL"
-END
-
-GUI:FactionPickObserverHead
-"Not in the draw"
-END
-
-GUI:FactionPickObserverLine
-"Watch the match without playing."
-END
-
-GUI:FactionPickObserverMore
-"An observer sees the whole map and every player's army."
-END
-
-GUI:FactionPickFeatures
-"FEATURES"
-END
-
-GUI:FactionPickOthers
-"THE OTHER %s ARMIES"
-END
-
-GUI:FactionPickHintPlay
-"Double-click an army to play it · Enter confirms · Esc goes back"
-END
-
-GUI:FactionPickHintPlay_Short
-"Double-click to play it · Esc goes back"
-END
-
-GUI:FactionPickHintTick
-"Click an army to tick it · Enter confirms · Esc goes back"
-END
-
-GUI:FactionPickHintTick_Short
-"Click to tick · Esc goes back"
-END
-
-// Team vs AI on the hub's Play vs AI card: the Team fact, the search, the party and its LEAVE, the mode's word on
-// a party invite's toast
-
-GUI:OnlineHubTeamLabel
-"Team"
-END
+// Team vs AI on the hub: the search, the party and its LEAVE, the mode's word on a party invite's toast
 
 GUI:OnlineHubFindTeam
 "Find team"
@@ -10886,6 +10499,218 @@ GUI:OnlineHubFindingTeam
 "Finding a team · %s · %d:%02d"
 END
 
+// PLAY on every online page: its bar and the search, the box both players accept a match in, the seat held in a
+// running match, and the party's lines in the chat
+
+GUI:PlayTeam
+"Team"
+END
+
+GUI:PlayTeamSeats
+"2-4 players"
+END
+
+GUI:PlayMapsTaken
+"%d of %d"
+END
+
+GUI:PlayFindMatch
+"Find match"
+END
+
+GUI:PlayFinding
+"Finding match"
+END
+
+GUI:PlayFindingTeam
+"Finding a team"
+END
+
+GUI:ReadyTitle
+"Your match is ready"
+END
+
+GUI:ReadyAccepted
+"%d of 2 accepted"
+END
+
+GUI:ReadyWaiting
+"Waiting for the other player"
+END
+
+GUI:ReadyDecline
+"Decline"
+END
+
+GUI:ReadyAgain
+"Queue again"
+END
+
+GUI:ReadyQuality
+"Match quality"
+END
+
+GUI:ReadyGood
+"Good"
+END
+
+GUI:ReadyFair
+"Fair"
+END
+
+GUI:ReadyPoor
+"Poor"
+END
+
+GUI:ReadyGap
+"ELO gap"
+END
+
+GUI:ReadyYourPing
+"Your ping"
+END
+
+GUI:ReadyTheirPing
+"Their ping"
+END
+
+GUI:ReadySpeed
+"Play at %s"
+END
+
+GUI:ReadyOtherLeft
+"The other player was not ready. Still searching."
+END
+
+GUI:ReadyMissed
+"You did not accept in time, so your search has ended."
+END
+
+GUI:Reconnect
+"Reconnect"
+END
+
+GUI:ReconnectLeave
+"Leave match"
+END
+
+GUI:ReconnectLoss
+"Counts as a loss"
+END
+
+GUI:ReconnectKept
+"Your rating stays"
+END
+
+GUI:ReconnectLeft
+"%s left to come back"
+END
+
+GUI:ReconnectTheirs
+"Then it's a loss"
+END
+
+GUI:ReconnectAsk
+"Leave the match?"
+END
+
+GUI:ReconnectAskRanked
+"There is no way back in after this. The match counts as a loss."
+END
+
+GUI:ReconnectAskCustom
+"There is no way back in after this. Your rating stays."
+END
+
+GUI:ReconnectOtherBuild
+"The match runs on another build"
+END
+
+GUI:ReconnectAskDay
+"Three matches left in a day close Quick Match for 10 minutes."
+END
+
+GUI:PartyEndsSearch
+"Joining the party ends your search. Join it?"
+END
+
+GUI:ChatPartyJoined
+"%s joined the party"
+END
+
+GUI:ChatPartyLeft
+"%s left the party"
+END
+
+// The custom game's room, a side bar over the online pages (OnlineRoom.cpp, RoomPanel.cpp)
+GUI:RoomWord
+"Room"
+END
+
+GUI:RoomLeave
+"Leave room"
+END
+
+GUI:RoomLeaveHost
+"The room closes for everybody in it."
+END
+
+GUI:RoomLeaveGuest
+"You give up your seat in this room."
+END
+
+GUI:RoomStay
+"Stay"
+END
+
+GUI:RoomRemove
+"Remove from room"
+END
+
+GUI:RoomProfile
+"Profile"
+END
+
+GUI:RoomMessage
+"Message"
+END
+
+GUI:RoomFindMap
+"Find a map"
+END
+
+GUI:RoomHowMany
+"How many"
+END
+
+GUI:RoomTeams
+"Teams"
+END
+
+GUI:RoomAlone
+"Everyone alone"
+END
+
+GUI:RoomEmptySeats
+"Empty seats"
+END
+
+GUI:RoomLeftOpen
+"Left open"
+END
+
+GUI:RoomMixedAI
+"Mixed AI"
+END
+
+GUI:ChatRoomJoined
+"%s joined the room"
+END
+
+GUI:ChatRoomLeft
+"%s left the room"
+END
+
 GUI:OnlineHubParty
 "Party"
 END
@@ -10894,12 +10719,76 @@ GUI:OnlineHubLeaveParty
 "Leave"
 END
 
+GUI:OnlineHubPartyOf
+"Party of %d"
+END
+
+GUI:OnlineHubNextRank
+"%s at %d · %d to go"
+END
+
+GUI:OnlineHubToday
+"Today's game"
+END
+
+GUI:OnlineHubTodayCounts
+"%d playing · %d open"
+END
+
+GUI:OnlineHubRequests
+"Requests"
+END
+
+GUI:OnlineHubInRoom
+"In a room"
+END
+
+GUI:OnlineHubNoFriends
+"Add a friend and you can join each other's rooms from here."
+END
+
+GUI:OnlineHubChangeUnit
+"Change unit"
+END
+
+GUI:OnlineHubPickUnit
+"Pick your unit"
+END
+
+GUI:OnlineHubLastMatch
+"Last match"
+END
+
+GUI:OnlineHubBuiltLost
+"%d built · %d lost"
+END
+
+GUI:OnlineHubUnitFresh
+"Its figures start with your next match."
+END
+
+GUI:OnlineHubUnitDone
+"Done"
+END
+
 GUI:OnlineHubMissions
 "Missions"
 END
 
-GUI:OnlineMissionSolo
-"Solo"
+GUI:MissionAlone
+"Alone"
+END
+
+GUI:MissionCall
+"Call a friend"
+END
+
+GUI:MissionCalled
+"Invited"
+END
+
+GUI:MissionReached
+"At mission %d"
 END
 
 GUI:OnlineMissionCoop
@@ -10915,11 +10804,7 @@ GUI:FriendError_locked_mission
 END
 
 GUI:FriendError_declined
-"Your friend declined to continue."
-END
-
-GUI:CoopContinueAsk
-"Your friend wants to continue. Continue?"
+"Your friend declined the invite."
 END
 
 GUI:GameModeTeamAI
@@ -10998,6 +10883,10 @@ GUI:LobbyChangeSlot
 "Slot %d changed to %ls"
 END
 
+GUI:LobbyChangeSeats
+"%d seats changed"
+END
+
 GUI:LobbyChangeFaction
 "%ls selected %ls"
 END
@@ -11064,378 +10953,6 @@ END
 
 GUI:MatchResume
 "Resume"
-END
-
-GUI:TouchAttack
-"ATTACK"
-END
-
-GUI:TouchSelect
-"SELECT"
-END
-
-GUI:TouchMove
-"MOVE"
-END
-
-GUI:TouchStop
-"STOP"
-END
-
-GUI:TouchRally
-"RALLY"
-END
-
-GUI:TouchSelectArmy
-"SELECT ARMY"
-END
-
-GUI:TouchPowers
-"POWERS"
-END
-
-GUI:TouchSell
-"SELL"
-END
-
-GUI:TouchRepair
-"REPAIR"
-END
-
-GUI:TouchCamera
-"CAMERA"
-END
-
-GUI:TouchPoint
-"%d POINT"
-END
-
-GUI:TouchPoints
-"%d POINTS"
-END
-
-GUI:TouchNoneSelected
-"None selected"
-END
-
-GUI:TouchSelected
-"%d selected"
-END
-
-GUI:TouchThousands
-","
-END
-
-GUI:TouchUnits
-"%d units"
-END
-
-GUI:TouchProduce
-"UNITS"
-END
-
-GUI:TouchBuild
-"BUILD"
-END
-
-GUI:TouchStrike
-"AIR STRIKE"
-END
-
-GUI:TouchStrikeSelected
-"Selected"
-END
-
-GUI:TouchCapture
-"CAPTURE"
-END
-
-GUI:TouchCaptureGoing
-"On its way"
-END
-
-GUI:TouchMore
-"MORE"
-END
-
-GUI:TouchPlace
-"PLACE"
-END
-
-GUI:TouchTeam
-"TEAM"
-END
-
-GUI:TouchNewTeam
-"NEW"
-END
-
-GUI:TouchUnitList
-"UNITS"
-END
-
-GUI:TouchUpgrades
-"UPGRADES"
-END
-
-GUI:TouchGarrison
-"GARRISON"
-END
-
-GUI:TouchEvacuate
-"EVACUATE"
-END
-
-GUI:TouchFill
-"FILL"
-END
-
-GUI:TouchOne
-"ONE"
-END
-
-GUI:TouchAll
-"ALL"
-END
-
-GUI:TouchBase
-"BASE"
-END
-
-GUI:TouchProduction
-"PRODUCTION"
-END
-
-GUI:TouchDefence
-"DEFENSE"
-END
-
-GUI:TouchSupport
-"SUPPORT"
-END
-
-GUI:TouchInfantry
-"INFANTRY"
-END
-
-GUI:TouchVehicles
-"VEHICLES"
-END
-
-GUI:TouchAircraft
-"AIRCRAFT"
-END
-
-GUI:TouchBarracks
-"BARRACKS"
-END
-
-GUI:TouchFactory
-"FACTORY"
-END
-
-GUI:TouchAirfield
-"AIRFIELD"
-END
-
-GUI:TouchOwnBuilding
-"BUILDING"
-END
-
-GUI:TouchContext
-"CONTEXT"
-END
-
-GUI:TouchNone
-"NONE"
-END
-
-GUI:TouchNoRadar
-"NO RADAR"
-END
-
-GUI:TouchNoRadarLine
-"Tap the map to move the camera"
-END
-
-GUI:TouchNorth
-"N"
-END
-
-GUI:TouchPromote
-"PROMOTE"
-END
-
-GUI:TouchFire
-"FIRE"
-END
-
-GUI:TouchCancel
-"CANCEL"
-END
-
-GUI:TouchPromotePoints
-"POINTS"
-END
-
-GUI:TouchPromoteBuy
-"BUY"
-END
-
-GUI:TouchPromotePick
-"PICK"
-END
-
-GUI:TouchNoArmy
-"NO ARMY"
-END
-
-GUI:TouchChatTab
-"CHAT"
-END
-
-GUI:TouchChatEveryone
-"EVERYONE"
-END
-
-GUI:TouchChatObservers
-"OBSERVERS"
-END
-
-GUI:TouchChatAllies
-"ALLIES"
-END
-
-GUI:TouchChatSend
-"SEND"
-END
-
-GUI:TouchChatEmpty
-"No messages yet"
-END
-
-GUI:TouchQuickAttack
-"Attack!"
-END
-
-GUI:TouchQuickHelp
-"Help!"
-END
-
-GUI:TouchQuickMoney
-"Need money"
-END
-
-GUI:TouchQuickGG
-"Good game"
-END
-
-GUI:TouchMute
-"MUTE"
-END
-
-GUI:TouchUnmute
-"UNMUTE"
-END
-
-GUI:TouchMessage
-"MESSAGE"
-END
-
-GUI:TouchLaneShop
-"SHOP"
-END
-
-GUI:TouchLaneScan
-"Scan"
-END
-
-GUI:TouchLaneReady
-"Ready"
-END
-
-GUI:TouchLaneRank
-"Rank up"
-END
-
-GUI:TouchWaves
-"WAVES"
-END
-
-GUI:TouchSheetNextWave
-"Next wave"
-END
-
-GUI:TouchSheetKillPay
-"Kill pay"
-END
-
-GUI:TouchSheetPerPoint
-"$%d a point"
-END
-
-GUI:TouchSheetYourLane
-"Your lane"
-END
-
-GUI:TouchSheetComing
-"Coming next"
-END
-
-GUI:TouchSheetLanes
-"Lanes"
-END
-
-GUI:TouchSheetClear
-"Lane clear"
-END
-
-GUI:TouchSheetSurvived
-"Survived"
-END
-
-GUI:TouchSheetNoGate
-"Gate unknown"
-END
-
-GUI:TouchSheetBossLine
-"%s leads the next wave"
-END
-
-GUI:TouchSheetBloodLine
-"Blood Moon: the night brings a boss"
-END
-
-GUI:TouchSheetSeats
-"Seats"
-END
-
-GUI:TouchPhaseDay
-"Day"
-END
-
-GUI:TouchPhaseDusk
-"Dusk"
-END
-
-GUI:TouchPhaseNight
-"Night"
-END
-
-GUI:TouchPhaseDawn
-"Dawn"
-END
-
-GUI:OptionsAsSetMore
-"+%d more"
-END
-
-GUI:OptionsRowsBelow
-"%d MORE BELOW"
-END
-
-GUI:OptionsRowsAbove
-"%d MORE ABOVE"
 END
 
 GUI:GameModeKoth
@@ -11526,10 +11043,6 @@ GUI:GameModeDeathmatchFact
 "Every kill scores"
 END
 
-GUI:GameModeDeathmatchSeats
-"2 TO 8, ANY TEAMS"
-END
-
 GUI:DeathmatchTargetLabel
 "Kills to Win"
 END
@@ -11540,4 +11053,793 @@ END
 
 TOOLTIP:DeathmatchTime
 "When time runs out the team with the most kills wins. A tie plays on until the next kill breaks it."
+END
+
+GUI:PhotoMode
+"PHOTO MODE"
+END
+
+GUI:PhotoModeArrows
+"Arrows"
+END
+
+GUI:PhotoModeMouse
+"Mouse"
+END
+
+GUI:PhotoModeWheel
+"Wheel"
+END
+
+GUI:PhotoModeFly
+"Fly"
+END
+
+GUI:PhotoModeLook
+"Look"
+END
+
+GUI:PhotoModeLens
+"Lens"
+END
+
+GUI:PhotoModeHeight
+"Height"
+END
+
+GUI:PhotoModeFaster
+"Faster"
+END
+
+GUI:PhotoModePhoto
+"Photo"
+END
+
+GUI:PhotoModeBack
+"Back"
+END
+
+GUI:OnlineTabPass
+"Battle pass"
+END
+
+GUI:OnlinePowerSingle
+"Single player and LAN"
+END
+
+GUI:OnlinePowerSignOut
+"Sign out"
+END
+
+GUI:OnlinePowerQuit
+"Quit game"
+END
+
+// The offline game's pages (SoloShell.h): the tabs and the power menu, then Home, Skirmish, Missions, LAN and Saved
+GUI:SoloTabSaved
+"SAVED"
+END
+
+GUI:SoloTabLan
+"LAN"
+END
+
+GUI:SoloWorldBuilder
+"World Builder"
+END
+
+GUI:SoloCredits
+"Credits"
+END
+
+GUI:SoloAgainstAI
+"Against the computer"
+END
+
+GUI:SoloLastGames
+"Last games"
+END
+
+GUI:SoloAllReplays
+"ALL REPLAYS"
+END
+
+GUI:SoloContinue
+"CONTINUE"
+END
+
+GUI:SoloMixed
+"Mixed"
+END
+
+GUI:SoloOpponents
+"Every opponent"
+END
+
+GUI:SoloWonOnMap
+"Won on this map"
+END
+
+GUI:SoloHowItGoes
+"How it goes"
+END
+
+GUI:SoloAodLives
+"Twenty lives. Every enemy that gets through takes one, a boss takes five."
+END
+
+GUI:SoloAodPay
+"The money comes from the kills in your own lane."
+END
+
+GUI:SoloAodBoss
+"Every fifth wave has a boss at its head."
+END
+
+GUI:SoloKothTake
+"Any infantry can take the building on the hill, and nothing can destroy it."
+END
+
+GUI:SoloKothScore
+"The team that holds it scores a point every second."
+END
+
+GUI:SoloKothWin
+"Reach the target first, or be ahead when the time runs out. A tie plays on."
+END
+
+GUI:SoloForTwo
+"For two"
+END
+
+GUI:SoloForTwoWords
+"Open it on the LAN and somebody on your network can take the second seat."
+END
+
+GUI:SoloOpenOnLan
+"OPEN ON THE LAN"
+END
+
+GUI:LanOnNetwork
+"On this network"
+END
+
+GUI:LanInGameOf
+"In %s's game"
+END
+
+GUI:LanByAddress
+"Connect by address"
+END
+
+GUI:LanConnect
+"CONNECT"
+END
+
+GUI:LanHostByAddress
+"HOST BY IP"
+END
+
+GUI:SoloSavedGames
+"Saved games"
+END
+
+GUI:SoloSearch
+"Search"
+END
+
+GUI:OnlineLevelValue
+"Level %d"
+END
+
+GUI:OnlineXpOf
+"%d / %d XP"
+END
+
+GUI:OnlineCardPlace
+"Ladder #%d"
+END
+
+GUI:OnlinePassSeason
+"Season %d"
+END
+
+GUI:OnlinePassSeasonOver
+"Season %d is over"
+END
+
+SKIN:DustDevil
+"Dust Devil"
+END
+
+SKIN:Tiger
+"Tiger"
+END
+
+SKIN:Scrapyard
+"Scrapyard"
+END
+
+SKIN:Aggressor
+"Aggressor"
+END
+
+SKIN:Ivory
+"Ivory"
+END
+
+SKIN:Viper
+"Viper"
+END
+
+SKIN:Shark
+"Shark"
+END
+
+SKIN:Ember
+"Ember"
+END
+
+SKIN:Warpaint
+"Warpaint"
+END
+
+SKIN:Dragon
+"Dragon"
+END
+
+GUI:OnlineSectionProfile
+"Profile"
+END
+
+GUI:OnlineSectionStats
+"Stats"
+END
+
+GUI:OnlineSectionMates
+"Teammates"
+END
+
+GUI:OnlineSectionTrophies
+"Trophies"
+END
+
+GUI:OnlineTeammates
+"Teammates"
+END
+
+GUI:OnlineMatesTogether
+"Games together"
+END
+
+GUI:OnlineProfileNoGames
+"No games yet"
+END
+
+GUI:OnlineProfileMatches
+"Previous matches"
+END
+
+GUI:OnlineProfileArmies
+"Most successful armies"
+END
+
+GUI:OnlineProfileGames
+"%d games"
+END
+
+GUI:OnlineProfileStreak
+"Win streak %d"
+END
+
+GUI:OnlineProfileLastTwenty
+"Last 20 games"
+END
+
+GUI:OnlineProfileTries
+"%d tries so far"
+END
+
+GUI:OnlineProfileNotTried
+"Not tried"
+END
+
+GUI:OnlineProfileEveryArmy
+"Win with every army"
+END
+
+GUI:OnlineProfileNext
+"Next"
+END
+
+GUI:OnlineProfileArmiesWon
+"%d of 12 armies"
+END
+
+GUI:OnlineProfileBadges
+"Badges"
+END
+
+GUI:OnlineProfileWinStreak
+"Win streak"
+END
+
+GUI:OnlineProfileBest
+"Best %d"
+END
+
+GUI:OnlineProfileMostBuilt
+"Most built"
+END
+
+GUI:OnlineProfileMessage
+"Message"
+END
+
+GUI:OnlinePassNextSkin
+"Next skin"
+END
+
+GUI:OnlinePassToGo
+"%d levels to go"
+END
+
+GUI:OnlinePassDaysLeft
+"%d days left"
+END
+
+GUI:OnlinePassSkinsTaken
+"Skins taken"
+END
+
+GUI:OnlineArmiesLabel
+"Armies"
+END
+
+GUI:OnlineCornerEconomy
+"Economy"
+END
+
+GUI:OnlineCornerEconomyOf
+"$%s / min"
+END
+
+GUI:OnlineCornerArmy
+"Army"
+END
+
+GUI:OnlineCornerArmyOf
+"%s units / min"
+END
+
+GUI:OnlineCornerSiege
+"Siege"
+END
+
+GUI:OnlineCornerSiegeOf
+"%s razed / game"
+END
+
+GUI:OnlineCornerDefence
+"Defence"
+END
+
+GUI:OnlineCornerDefenceOf
+"%s kept"
+END
+
+GUI:OnlineCornerFighting
+"Fighting"
+END
+
+GUI:OnlineCornerFightingOf
+"%s kills / loss"
+END
+
+GUI:OnlineCornersAgainst
+"vs all players"
+END
+
+GUI:OnlineSupporterIron
+"Iron supporter"
+END
+
+GUI:OnlineSupporterBronze
+"Bronze supporter"
+END
+
+GUI:OnlineSupporterSilver
+"Silver supporter"
+END
+
+GUI:OnlineSupporterGold
+"Gold supporter"
+END
+
+GUI:OnlineSupporterEmerald
+"Emerald supporter"
+END
+
+GUI:OnlineSupporterReforged
+"Reforged supporter"
+END
+
+GUI:OnlineBadgeHunter
+"Bug hunter"
+END
+
+GUI:OnlineBadgeThanks
+"Special thanks"
+END
+
+GUI:OnlineTrophyWins
+"%d wins"
+END
+
+GUI:OnlineTrophyStreak
+"%d in a row"
+END
+
+GUI:OnlineStatsAll
+"All"
+END
+
+GUI:OnlineStatsRanked
+"Ranked"
+END
+
+GUI:OnlineStatsPlayedAs
+"Played as"
+END
+
+GUI:OnlineStatsAgainst
+"Against"
+END
+
+GUI:OnlineStatsWhen
+"When"
+END
+
+GUI:OnlineNameChange
+"Change name"
+END
+
+GUI:OnlineNameTagStays
+"Your tag stays %s."
+END
+
+GUI:OnlineNameBad
+"Not a valid name. Use 2 to 16 letters or digits."
+END
+
+GUI:OnlineNameThrottled
+"Too many changes. Try again later."
+END
+
+GUI:OnlineNameLocked
+"This name is locked."
+END
+
+GUI:OnlineNameLater
+"Not while in a room, a search or a match."
+END
+
+GUI:OnlinePassToGoOne
+"1 level to go"
+END
+
+GUI:OnlinePassDaysLeftOne
+"1 day left"
+END
+
+GUI:OnlineTrophyWinsOne
+"1 win"
+END
+
+GUI:OnlineProfileTriesOne
+"1 try so far"
+END
+
+GUI:OnlinePassNextAt
+"%d XP to level %d"
+END
+
+GUI:OnlinePassHowXp
+"How you earn XP"
+END
+
+GUI:OnlinePassMinute
+"a minute with players"
+END
+
+GUI:OnlinePassMinuteIn
+"Quick Match, custom games"
+END
+
+GUI:OnlinePassBotMinute
+"a minute against the AI"
+END
+
+GUI:OnlinePassBotMinuteIn
+"Team vs AI, Play vs AI"
+END
+
+GUI:OnlinePassForWin
+"for a win"
+END
+
+GUI:OnlinePassForFirstWin
+"the day's first win"
+END
+
+GUI:OnlinePassLevels
+"Levels %d to %d"
+END
+
+GUI:OnlinePassTaken
+"Taken"
+END
+
+GUI:OnlinePassXpToGo
+"%d XP to go"
+END
+
+GUI:OnlinePassProfileXp
+"profile XP"
+END
+
+GUI:OnlinePassRare
+"Rare"
+END
+
+GUI:OnlineXpEarned
+"XP earned"
+END
+
+GUI:OnlineXpMinutes
+"%d minutes played"
+END
+
+GUI:OnlineXpWin
+"Win"
+END
+
+GUI:OnlineXpFirstWin
+"First win of the day"
+END
+
+GUI:OnlineProfileLevel
+"Profile level"
+END
+
+GUI:OnlineLevelUp
+"Level %d → %d"
+END
+
+GUI:OnlineXpNewSkin
+"New skin"
+END
+
+GUI:OnlineSectionClan
+"Clan"
+END
+
+GUI:OnlineClanLeader
+"Leader"
+END
+
+GUI:OnlineClanOfficer
+"Officer"
+END
+
+GUI:OnlineClanMember
+"Member"
+END
+
+GUI:OnlineClanFounded
+"Founded %s"
+END
+
+GUI:OnlineClanMembers
+"Members"
+END
+
+GUI:OnlineClanElo
+"Average ELO"
+END
+
+GUI:OnlineClanInvite
+"Invite to clan"
+END
+
+GUI:OnlineClanManage
+"Manage clan"
+END
+
+GUI:OnlineClanLeave
+"Leave clan"
+END
+
+GUI:OnlineClanRole
+"Role"
+END
+
+GUI:OnlineClanLevel
+"Level"
+END
+
+GUI:OnlineClanJoinedOn
+"Joined"
+END
+
+GUI:OnlineClanSeen
+"Last seen"
+END
+
+GUI:OnlineClanStatus
+"Status"
+END
+
+GUI:OnlineClanPromote
+"Make officer"
+END
+
+GUI:OnlineClanDemote
+"Make member"
+END
+
+GUI:OnlineClanHandOver
+"Hand over"
+END
+
+GUI:OnlineClanRemove
+"Remove"
+END
+
+GUI:OnlineClanToParty
+"To party"
+END
+
+GUI:OnlineClanDisband
+"Disband clan"
+END
+
+GUI:OnlineClanFound
+"Found a clan"
+END
+
+GUI:OnlineClanFoundKey
+"Found clan"
+END
+
+GUI:OnlineClanName
+"Name"
+END
+
+GUI:OnlineClanTag
+"Tag"
+END
+
+GUI:OnlineClanPreview
+"How it will look"
+END
+
+GUI:OnlineClanTagFree
+"Free"
+END
+
+GUI:OnlineClanTagTaken
+"Taken"
+END
+
+GUI:OnlineClanInvitations
+"Invitations"
+END
+
+GUI:OnlineClanNoInvitations
+"No invitations"
+END
+
+GUI:OnlineClanInvitedBy
+"From"
+END
+
+GUI:OnlineClanSent
+"Invitations sent"
+END
+
+GUI:OnlineClanWithdraw
+"Withdraw"
+END
+
+GUI:OnlineClanFriends
+"Friends without a clan"
+END
+
+GUI:OnlineClanHeir
+"New leader"
+END
+
+GUI:OnlineClanYouOfficer
+"You become an officer"
+END
+
+GUI:OnlineClanLosing
+"%d members lose their clan"
+END
+
+GUI:OnlineClanLosingOne
+"1 member loses the clan"
+END
+
+GUI:OnlineClanTagHeld
+"Tag locked for %d days"
+END
+
+GUI:ChatClanJoined
+"%s joined the clan"
+END
+
+GUI:ChatClanLeft
+"%s left the clan"
+END
+
+GUI:OnlineClanHello
+"hello"
+END
+
+GUI:OnlineClanNone
+"No clan"
+END
+
+GUI:OnlineClanFull
+"The clan is full."
+END
+
+GUI:OnlineClanNameBad
+"Not a valid name. Use 3 to 24 letters or digits."
+END
+
+GUI:OnlineClanNameTaken
+"Another clan has this name."
+END
+
+GUI:OnlineClanTagBad
+"This tag cannot be used."
+END
+
+GUI:OnlineClanTagHeldBy
+"This tag is taken."
+END
+
+GUI:OnlineClanInOne
+"Already in a clan."
+END
+
+GUI:OnlineClanInvited
+"Already invited."
+END
+
+GUI:OnlineClanTooMany
+"Too many invitations are out."
+END
+
+GUI:OnlineClanAmbiguous
+"Several players have that name. Add the tag."
+END
+
+GUI:OnlineClanTooSoon
+"Possible again in %d days."
+END
+
+GUI:OnlineClanTooSoonOne
+"Possible again in 1 day."
+END
+
+GUI:OnlineMonths
+"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+END
+
+GUI:OnlineNameUnavailable
+"The server did not answer. Try again."
 END

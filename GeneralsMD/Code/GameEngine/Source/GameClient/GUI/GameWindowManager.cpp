@@ -53,9 +53,6 @@
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GlobalLanguage.h"
-#include "GameClient/TouchUI.h"
-#include "Common/ControlServer.h"
-#include "Lib/Clock.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/Shell.h"
 #include "Common/NameKeyGenerator.h"
@@ -270,8 +267,6 @@ void GameWindowManager::update( void )
 
 	// after the destroy pass, so a pointer left holding a freed window reads as DESTROYED here
 	logInputOwnersOnChange();
-
-	touchUpdate();
 
 	if(TheTransitionHandler)
 		TheTransitionHandler->update();
@@ -1333,10 +1328,6 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 {
 	WinInputReturnCode returnCode = WIN_INPUT_NOT_USED;
 
-	// the phone UI's gestures see the event first; with the flag off this returns FALSE at once
-	if( touchGesture( msg, mousePos, data, &returnCode ) )
-		return returnCode;
-
 	Bool objectTooltip = FALSE;
 	UnsignedInt packedMouseCoords;
 	GameWindow *window = NULL;
@@ -1721,40 +1712,35 @@ WinInputReturnCode GameWindowManager::winProcessMouseEvent( GameWindowMessage ms
 
 			}  // end if
 
-			// if tooltips are on set them into the window; a phone has no hover to show one on
-			Bool tooltipsOn = !TouchUI_enabled();
-			if( tooltipsOn )
+			// if tooltips are on set them into the window
+//			if( toolTipWindow && toolTipWindow->winGetParent() && BitTest( toolTipWindow->winGetParent()->winGetInstanceData()->getStyle(), GWS_COMBO_BOX ))
+//				toolTipWindow = toolTipWindow->winGetParent();
+			if( toolTipWindow )
 			{
-//				if( toolTipWindow && toolTipWindow->winGetParent() && BitTest( toolTipWindow->winGetParent()->winGetInstanceData()->getStyle(), GWS_COMBO_BOX ))
-//					toolTipWindow = toolTipWindow->winGetParent();
-				if( toolTipWindow )
-				{
-					// do we have a callback to call for the tooltip
-					if( toolTipWindow->m_tooltip )
-						toolTipWindow->m_tooltip( toolTipWindow, 
-																			&toolTipWindow->m_instData, 
-																			packedMouseCoords );
+				// do we have a callback to call for the tooltip
+				if( toolTipWindow->m_tooltip )
+					toolTipWindow->m_tooltip( toolTipWindow,
+																		&toolTipWindow->m_instData,
+																		packedMouseCoords );
 
-					// else, do we have a normal tooltip to set
-					else if( toolTipWindow->m_instData.getTooltipTextLength() )
-						TheMouse->setCursorTooltip( toolTipWindow->m_instData.getTooltipText(), toolTipWindow->m_instData.m_tooltipDelay );
-
-				}  // end if
-				else
-				{
-
-					//
-					// not pointing at a window... perhaps we are pointing at a valid
-					// tooltip-able object in the game world ... let's set a flag so 
-					// during the object testing we can set the tooltip, we can do
-					// whatever we like now that we know no other tooltip was set from
-					// a window
-					//
-					objectTooltip = TRUE;
-
-				}  // end else
+				// else, do we have a normal tooltip to set
+				else if( toolTipWindow->m_instData.getTooltipTextLength() )
+					TheMouse->setCursorTooltip( toolTipWindow->m_instData.getTooltipText(), toolTipWindow->m_instData.m_tooltipDelay );
 
 			}  // end if
+			else
+			{
+
+				//
+				// not pointing at a window... perhaps we are pointing at a valid
+				// tooltip-able object in the game world ... let's set a flag so
+				// during the object testing we can set the tooltip, we can do
+				// whatever we like now that we know no other tooltip was set from
+				// a window
+				//
+				objectTooltip = TRUE;
+
+			}  // end else
 
 		}  // end if grabWindow not present
 
@@ -2026,8 +2012,6 @@ Int GameWindowManager::winDestroy( GameWindow *window )
 	// sent GGM_CLOSE to.  No GGM_CLOSE here, the box is going anyway
 	if( m_loneWindow == window )
 		m_loneWindow = NULL;
-
-	touchForget( window );
 
 	// a menu closed mid-transition: the transition must not run on the window once it is freed
 	if( TheTransitionHandler )
@@ -2802,8 +2786,6 @@ GameWindow *GameWindowManager::gogoGadgetListBox( GameWindow *parent,
 	listboxData = NEW ListboxData;
 	DEBUG_ASSERTCRASH(listboxDataTemplate, ("listboxDataTemplate not initialized"));
 	memcpy( listboxData, listboxDataTemplate, sizeof( ListboxData ) );
-	// the phone UI's list row; no caller's template knows the field
-	listboxData->minRowHeight = TouchUI_enabled() ? TouchUI_listRow() : 0;
 
   // Add the list box data struct to the window's class data
   listbox->winSetUserData( listboxData );
@@ -2864,7 +2846,7 @@ GameWindow *GameWindowManager::gogoGadgetListBox( GameWindow *parent,
 	//
 	if( listboxData->columns == 1 )
 	{
-		listboxData->columnWidth = NEW Int;
+		listboxData->columnWidth = NEW Int[1];
 		listboxData->columnWidth[0] = width;
 		if( listboxData->slider )
 		{

@@ -1075,8 +1075,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 	const bool sprite_blend=RenderStates[D3DRS_ALPHABLENDENABLE] && source_blend!=D3DBLEND_DESTCOLOR &&
 		source_blend!=D3DBLEND_ZERO && destination_blend!=D3DBLEND_SRCCOLOR;
 	if(sprite_format && sprite_blend) {
-		if(FireLookDraw && TextureStageStates[1][D3DTSS_COLOROP]==D3DTOP_DISABLE)
-			combiner.FireLook=source_blend==D3DBLEND_ONE?FIRE_LOOK_COLOUR:FIRE_LOOK_ALPHA;
+		if(CardLookDraw!=RenderParticles::CARD_PLAIN && TextureStageStates[1][D3DTSS_COLOROP]==D3DTOP_DISABLE)
+			combiner.FireLook=CardLookDraw==RenderParticles::CARD_FLIPBOOK?
+				(source_blend==D3DBLEND_ONE?FIRE_LOOK_FLIPBOOK_COLOUR:FIRE_LOOK_FLIPBOOK):
+				source_blend==D3DBLEND_ONE?FIRE_LOOK_COLOUR:FIRE_LOOK_ALPHA;
 		if(SoftParticlesDraw && Sun_Camera_Space()) {
 			SdlMainViewSnapshot depth;
 			if(Read_Soft_Depth(depth) && (sprite_sampler=Samplers->Sampler(SamplerStates[0]))) {
@@ -1293,6 +1295,14 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 		glow_states[D3DRS_SRCBLEND] = D3DBLEND_BLENDFACTOR;
 		states = glow_states;
 	}
+	// A flame's program writes its cover into the alpha; the plain one it falls back to does not.
+	RenderUInt32 fire_states[RENDER_STATE_COUNT];
+	const RenderUInt32 *const uncovered_states = states;
+	if (Fire_Look_Covers(combiner.FireLook)) {
+		memcpy(fire_states, states, sizeof(fire_states));
+		fire_states[D3DRS_DESTBLEND] = D3DBLEND_INVSRCALPHA;
+		states = fire_states;
+	}
 	RenderUInt32 foam_plain_states[RENDER_STATE_COUNT];
 	const auto restore_plain_foam_blend = [&]() {
 		// The CPU foam branch replaced the shoreline's destination-alpha feather
@@ -1325,6 +1335,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 			draw.Pipeline = Pipelines->Pipeline(key);
 	}
 	if(!draw.Pipeline && retry_without_sprites()) {
+		states=uncovered_states;
 		if(Sdl_Pipeline_Key(states,call.Type,vertex_program->Shader,pixel_program->Shader,FVF,
 			SdlGpuFrame::Target_Colour_Format(target),Gpu->Target_Depth_Format(target),key,refusal))
 			draw.Pipeline=Pipelines->Pipeline(key);
@@ -1728,6 +1739,7 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call)
 		// Engine programs read their register bank; shaders without vertex uniforms need no block.
 		Build_Pixel_Constants(pixel_constants);
 	}
+	pixel_constants.AlphaReference[1] = additive_glow ? additive_gain : 1.0f;
 	if (vertex_program->UniformBuffers != 0 && vertex_engine != ENGINE_SHADER_NONE) {
 		// A transcribed vertex program reads the engine's own register bank, c0 to c95, as its b0.
 		const uint32_t size = ENGINE_SHADER_CONSTANTS * sizeof(VertexShaderConstants[0]);

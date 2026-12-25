@@ -28,14 +28,15 @@ import java.io.IOException
  *
  * <p>The address is a build value, so a distributor's own releases are a `ZH_UPDATE_URL` at build
  * time and never a source change. With nothing set, the build points at the releases repository
- * this launcher is published from: one small JSON file on a branch, which is what a release job
- * rewrites and what every installed phone reads.
+ * this launcher is published from - `RedaF12/Generals--Reforged--Releases`, where the `Release`
+ * release holds the APKs: one small JSON file on `main`, which is what a release rewrites and what
+ * every installed phone reads.
  */
 internal object UpdateSource {
 
     /** The file a build without `ZH_UPDATE_URL` reads. */
     const val DEFAULT_URL =
-        "https://raw.githubusercontent.com/eliaskhasib130-lang/elias-generals-releases/main/update.json"
+        "https://raw.githubusercontent.com/RedaF12/Generals--Reforged--Releases/main/Update.json"
 
     /** The file this build reads. */
     fun url(): String = BuildConfig.UPDATE_JSON_URL.trim().ifEmpty { DEFAULT_URL }

@@ -17,6 +17,7 @@
 */
 
 #include "dx11post.h"
+#include "dx11dlss.h"
 #include "postshader.h"
 
 #include "dx11device.h"
@@ -144,6 +145,61 @@ static float GradeAmount = 0.0f;
 void DX11Post_Set_Grade(float amount)
 {
 	GradeAmount = (amount < 0.0f) ? 0.0f : (amount > 1.0f) ? 1.0f : amount;
+}
+
+// The one sample sharpen's amount (the Sharpening option over a hundred) and whether a render scale
+// comes up through EASU or a bilinear stretch.  Set every frame by the game.
+static float SharpenAmount = 0.35f;
+static const float SHARPEN_LIMIT = 1.0f;
+static bool UpscaleWithEasu = true;
+static int UpscaleMode = DX11_UPSCALE_EASU;
+
+void DX11Post_Set_Sharpen(float amount)
+{
+	SharpenAmount = (amount < 0.0f) ? 0.0f : (amount > SHARPEN_LIMIT) ? SHARPEN_LIMIT : amount;
+}
+
+void DX11Post_Set_Upscaler(int upscale)
+{
+	UpscaleMode = upscale;
+	UpscaleWithEasu = (upscale != DX11_UPSCALE_BILINEAR);
+}
+
+int DX11Post_Upscaler()
+{
+	return UpscaleMode;
+}
+
+// The depth of field's mode, set by the game every frame, and the depth's way back to eye distance,
+// set by the runtime every finished scene.  The blur sizes are pixels at 1080 lines, grown with the
+// scene's height.
+static int DepthOfFieldMode = DX11_DEPTH_OF_FIELD_OFF;
+static float DepthOfFieldFocus = 0.0f;			///< the eye distance the lens holds; 0 finds the screen's centre's
+static float DepthOfFieldSharp = 0.0f;			///< how far either side of it stays sharp
+static float EyeFromDepth[2] = { 0.0f, 0.0f };
+static const float DEPTH_OF_FIELD_LINES = 1080.0f;
+static const float LENS_BLUR = 14.0f;			///< pixels for a pixel twice the focus's distance or at half of it
+static const float LENS_BLUR_MOST = 10.0f;
+static const float LENS_SMOOTHING = 0.35f;		///< the second pass's blur as a share of the first's
+static const float TILT_BLUR_MOST = 5.0f;
+static const float TILT_BAND_FROM = 0.25f;		///< the share of the screen's height from its middle that stays sharp
+
+void DX11Post_Set_Depth_Of_Field(int mode, float focus, float sharp)
+{
+	DepthOfFieldMode = mode;
+	DepthOfFieldFocus = focus;
+	DepthOfFieldSharp = sharp;
+}
+
+int DX11Post_Depth_Of_Field()
+{
+	return DepthOfFieldMode;
+}
+
+void DX11Post_Set_Eye_From_Depth(float scale, float offset)
+{
+	EyeFromDepth[0] = scale;
+	EyeFromDepth[1] = offset;
 }
 
 static bool InternalHdr = false;
@@ -424,6 +480,58 @@ static const char * const WARP_SHADER_BODY = PostShader_Pixel_Body(POST_SHADER_W
 static const char * const HEAT_SPLAT_VERTEX_SOURCE = PostShader_Heat_Splat_Vertex_Source();
 static const char * const HEAT_SPLAT_SHADER_BODY = PostShader_Pixel_Body(POST_SHADER_HEAT_SPLAT);
 static const char * const HEAT_HAZE_SHADER_BODY = PostShader_Pixel_Body(POST_SHADER_HEAT_HAZE);
+static const char * const EASU_SHADER_BODY = PostShader_Pixel_Body(POST_SHADER_EASU);
+
+// Depth of field (DX11Post_Set_Depth_Of_Field), one pass over the tone mapped frame with the depth at
+// t1.  Tuning: the depth's way back to eye distance (x scale, y offset), the lens's blur in pixels for
+// a pixel twice the focus's distance or at half of it (z), the most any pixel takes (w); BlurDirection.x
+// the mode, .y where the tilt's band starts from the screen's middle, .z the focus when the game names
+// one, .w how far either side of the focus the lens leaves sharp.  A pixel gathers 32 taps over a
+// disc of its own blur, each counted only as far as the tap's own blur reaches back to the pixel, so a
+// sharp thing never smears into the blur behind it.  The focus is the mean eye distance of nine points
+// round the screen's centre, the sky left out.  The taps of a wide disc lie pixels apart and leave a
+// fine texture standing as lines, which the sharpening then draws out: with a focus named the pass runs
+// a second time with its blur cut to LENS_SMOOTHING, about that gap, and a small disc takes fewer taps.
+static const char DEPTH_OF_FIELD_SHADER_BODY[] =
+	"float dof_eye(float raw) { return (raw >= 0.99999) ? 1e6 : 1.0 / (raw * Tuning.x + Tuning.y); }\n"
+	"float dof_radius(float2 at, float eye, float focus)\n"
+	"{\n"
+	"    if (BlurDirection.x > 1.5) return Tuning.w * smoothstep(BlurDirection.y, 0.5, abs(at.y - 0.5));\n"
+	"    return min(Tuning.z * max(abs(eye - focus) - BlurDirection.w, 0.0) / max(min(eye, focus), 1.0), Tuning.w);\n"
+	"}\n"
+	"float4 main(VertexOutput input) : SV_Target\n"
+	"{\n"
+	"    int2 size = int2(TexelSize.zw);\n"
+	"    float focus = 0.0;\n"
+	"    float counted = 0.0;\n"
+	"    [unroll] for (int fy = -1; fy <= 1; ++fy) {\n"
+	"        [unroll] for (int fx = -1; fx <= 1; ++fx) {\n"
+	"            int2 point_at = int2(TexelSize.zw * (0.5 + float2(fx, fy) * 0.04));\n"
+	"            float raw = Extra.Load(int3(point_at, 0)).r;\n"
+	"            if (raw < 0.99999) { focus += dof_eye(raw); counted += 1.0; }\n"
+	"        }\n"
+	"    }\n"
+	"    focus = (BlurDirection.z > 0.0) ? BlurDirection.z : (counted > 0.0) ? focus / counted : 1e6;\n"
+	"    int2 pixel = int2(input.Texture * TexelSize.zw);\n"
+	"    float radius = dof_radius(input.Texture, dof_eye(Extra.Load(int3(pixel, 0)).r), focus);\n"
+	"    float4 here = Source.SampleLevel(Sampler, input.Texture, 0.0);\n"
+	"    if (radius < 0.5) return here;\n"
+	"    float3 sum = here.rgb;\n"
+	"    float total = 1.0;\n"
+	"    int taps = (BlurDirection.z > 0.0) ? (int)clamp(radius * radius, 8.0, 32.0) : 32;\n"
+	"    [loop] for (int tap = 0; tap < taps; ++tap) {\n"
+	"        float out_by = sqrt((tap + 0.5) / taps) * radius;\n"
+	"        float turn = tap * 2.39996323;\n"
+	"        float2 offset = float2(cos(turn), sin(turn)) * out_by;\n"
+	"        float2 at = input.Texture + offset * TexelSize.xy;\n"
+	"        int2 tap_pixel = clamp(pixel + int2(round(offset)), int2(0, 0), size - 1);\n"
+	"        float reach = dof_radius(at, dof_eye(Extra.Load(int3(tap_pixel, 0)).r), focus);\n"
+	"        float weight = saturate(reach - out_by + 1.0);\n"
+	"        sum += Source.SampleLevel(Sampler, at, 0.0).rgb * weight;\n"
+	"        total += weight;\n"
+	"    }\n"
+	"    return float4(sum / total, here.a);\n"
+	"}\n";
 
 // The shroud's three programs (Soften_Shroud, Shroud_Memory_Scene).  First the easing, a texel a
 // cell: Source is the terrain's shroud texture as logic last wrote it, Extra the level each cell
@@ -1076,7 +1184,9 @@ static const char * simple_effect_body(DX11PostEffect effect)
 }
 
 DX11PostProcessClass::DX11PostProcessClass()
-	: Device(NULL)
+	: TemporalDlss(NULL)
+	, DlssDrew(false)
+	, Device(NULL)
 	, VertexShader(NULL)
 	, ToneMapShader(NULL)
 	, ToneMapWideShader(NULL)
@@ -1088,8 +1198,10 @@ DX11PostProcessClass::DX11PostProcessClass()
 	, BloomCompositeShader(NULL)
 	, BloomCompositeWideShader(NULL)
 	, WarpShader(NULL)
+	, EasuShader(NULL)
 	, SceneOcclusionShader(NULL)
 	, HazeShader(NULL)
+	, DepthOfFieldShader(NULL)
 	, WrapSampler(NULL)
 	, Sampler(NULL)
 	, BlendState(NULL)
@@ -1111,6 +1223,7 @@ DX11PostProcessClass::DX11PostProcessClass()
 	, Occluded(false)
 	, Hazed(false)
 	, HazeRefused(false)
+	, DepthOfFieldRefused(false)
 	, HazeShroudView(NULL)
 	, AtmosphereRefused(false)
 	, WorldAoRefused(false)
@@ -1157,6 +1270,7 @@ DX11PostProcessClass::DX11PostProcessClass()
 	memset(&SceneResolve, 0, sizeof(SceneResolve));
 	memset(&SceneCopy, 0, sizeof(SceneCopy));
 	memset(ChainTargets, 0, sizeof(ChainTargets));
+	memset(&UpscaleTarget, 0, sizeof(UpscaleTarget));
 	memset(BloomTargets, 0, sizeof(BloomTargets));
 	memset(Chain, 0, sizeof(Chain));
 	strcpy(Diagnostic, "post-process off");
@@ -1214,6 +1328,7 @@ void DX11PostProcessClass::Shutdown()
 	release_interface(reinterpret_cast<IUnknown **>(&BlendState));
 	release_interface(reinterpret_cast<IUnknown **>(&Sampler));
 	release_interface(reinterpret_cast<IUnknown **>(&HazeShader));
+	release_interface(reinterpret_cast<IUnknown **>(&DepthOfFieldShader));
 	release_interface(reinterpret_cast<IUnknown **>(&BackdropShader));
 	BackdropRefused = false;
 	for (unsigned index = 0; index < SUN_SHAFT_PROGRAMS; ++index) {
@@ -1224,6 +1339,7 @@ void DX11PostProcessClass::Shutdown()
 	}
 	release_interface(reinterpret_cast<IUnknown **>(&SceneOcclusionShader));
 	release_interface(reinterpret_cast<IUnknown **>(&WarpShader));
+	release_interface(reinterpret_cast<IUnknown **>(&EasuShader));
 	release_interface(reinterpret_cast<IUnknown **>(&BloomCompositeWideShader));
 	release_interface(reinterpret_cast<IUnknown **>(&BloomCompositeShader));
 	release_interface(reinterpret_cast<IUnknown **>(&BloomBlurShader));
@@ -1239,6 +1355,7 @@ void DX11PostProcessClass::Shutdown()
 	ShadersReady = false;
 	Resolved = false;
 	HazeRefused = false;
+	DepthOfFieldRefused = false;
 	AtmosphereRefused = false;
 	WorldAoRefused = false;
 	SunShaftRefused = false;
@@ -1311,6 +1428,8 @@ bool DX11PostProcessClass::Create_Shaders()
 	// The menu backdrop's here too, so the first menu panel pays no compile; refused, the menus keep
 	// their plain dim and the chain is untouched.
 	BackdropRefused = !compile_pixel_shader(compiler, device, BACKDROP_SHADER_BODY, &BackdropShader);
+	// Without it a render scale stretches bilinear in the chain's last pass, as it first shipped.
+	compile_pixel_shader(compiler, device, EASU_SHADER_BODY, &EasuShader);
 
 	return compile_pixel_shader(compiler, device, TONE_MAP_SHADER_BODY, &ToneMapShader)
 		&& compile_pixel_shader(compiler, device, TONE_MAP_WIDE_SHADER_BODY, &ToneMapWideShader)
@@ -1438,6 +1557,11 @@ bool DX11PostProcessClass::Create_Target(Target & target, unsigned width, unsign
 		|| SUCCEEDED(device->CreateShaderResourceView(target.Texture, NULL, &target.Resource));
 }
 
+static unsigned bloom_side(unsigned screen_side)
+{
+	return (screen_side / BLOOM_DIVISOR) > 0 ? (screen_side / BLOOM_DIVISOR) : 1;
+}
+
 bool DX11PostProcessClass::Create_Targets(unsigned width, unsigned height, bool floating,
 	unsigned samples)
 {
@@ -1455,10 +1579,17 @@ bool DX11PostProcessClass::Create_Targets(unsigned width, unsigned height, bool 
 			return false;
 		}
 	}
+	// Refused, the sharpen runs before the upscale instead of after it.
+	if ((width != Device->Get_Width() || height != Device->Get_Height())
+			&& !Create_Target(UpscaleTarget, Device->Get_Width(), Device->Get_Height(), EIGHT_BIT_FORMAT)) {
+		Release_Target(UpscaleTarget);
+	}
 
-	// A window narrower than the divisor would ask for a zero wide texture, which is refused.
-	BloomWidth = (width / BLOOM_DIVISOR) > 0 ? (width / BLOOM_DIVISOR) : 1;
-	BloomHeight = (height / BLOOM_DIVISOR) > 0 ? (height / BLOOM_DIVISOR) : 1;
+	// A window narrower than the divisor would ask for a zero wide texture, which is refused.  The
+	// screen's size, not the scene's, so the glow and the clarity keep their width on the screen
+	// under a render scale.
+	BloomWidth = bloom_side(Device->Get_Width());
+	BloomHeight = bloom_side(Device->Get_Height());
 	if (floating) {
 		const unsigned bloom_target_count = sizeof(BloomTargets) / sizeof(BloomTargets[0]);
 		for (unsigned index = 0; index < bloom_target_count; ++index) {
@@ -1495,6 +1626,7 @@ void DX11PostProcessClass::Release_Targets()
 	for (unsigned index = 0; index < chain_target_count; ++index) {
 		Release_Target(ChainTargets[index]);
 	}
+	Release_Target(UpscaleTarget);
 	const unsigned bloom_target_count = sizeof(BloomTargets) / sizeof(BloomTargets[0]);
 	for (unsigned index = 0; index < bloom_target_count; ++index) {
 		Release_Target(BloomTargets[index]);
@@ -1516,19 +1648,22 @@ unsigned DX11PostProcessClass::Scene_Samples() const
 bool DX11PostProcessClass::Ensure_Buffers()
 {
 	const unsigned samples = Scene_Samples();
-	if (!ShadersReady || Device == NULL || (ChainLength == 0 && samples == 1)) {
+	const bool scaled = Device != NULL && Device->Get_Render_Scale() != DX11DeviceClass::FULL_RENDER_SCALE;
+	if (!ShadersReady || Device == NULL || (ChainLength == 0 && samples == 1 && !scaled)) {
 		return false;
 	}
 
-	const unsigned width = Device->Get_Width();
-	const unsigned height = Device->Get_Height();
+	const unsigned width = Device->Get_Scene_Width();
+	const unsigned height = Device->Get_Scene_Height();
 	if (width == 0 || height == 0) {
 		return false;
 	}
 
 	const bool floating = Scene_Is_Float();
 	if (SceneTarget.View != NULL && Width == width && Height == height
-			&& TargetsAreFloat == floating && TargetSamples == samples) {
+			&& TargetsAreFloat == floating && TargetSamples == samples
+			&& BloomWidth == bloom_side(Device->Get_Width()) && BloomHeight == bloom_side(Device->Get_Height())
+			&& Upscale_Target_Fits()) {
 		return true;
 	}
 
@@ -1832,6 +1967,27 @@ bool DX11PostProcessClass::World_Occlude_Scene(ID3D11ShaderResourceView * depth,
 		*took_traced = traced != NULL;
 	}
 	return true;
+}
+
+bool DX11PostProcessClass::Wants_Depth_Of_Field_Program() const
+{
+	// Finish draws it only behind the bloom's tone pass, so a chain without bloom never compiles it.
+	return DepthOfFieldMode != DX11_DEPTH_OF_FIELD_OFF && DepthOfFieldShader == NULL && !DepthOfFieldRefused && ShadersReady
+		&& ChainLength > 0 && Chain[0] == DX11_POST_BLOOM;
+}
+
+const char * DX11PostProcessClass::Depth_Of_Field_Program_Source() const
+{
+	static const std::string source = std::string(PIXEL_SHADER_PROLOGUE) + DEPTH_OF_FIELD_SHADER_BODY;
+	return source.c_str();
+}
+
+void DX11PostProcessClass::Load_Depth_Of_Field_Program(const void * bytecode, SIZE_T size)
+{
+	if (bytecode == NULL || FAILED(Device->Get_Device()->CreatePixelShader(bytecode, size, NULL, &DepthOfFieldShader))) {
+		DepthOfFieldShader = NULL;
+		DepthOfFieldRefused = true;
+	}
 }
 
 bool DX11PostProcessClass::Haze_Scene(ID3D11ShaderResourceView * depth,
@@ -2434,6 +2590,18 @@ void DX11PostProcessClass::Draw_Pass(const PassSetup & pass)
 		block.Tuning[2] = AO_RADIUS;
 		block.Tuning[3] = AO_SPREAD;
 	}
+	if (pass.LensBlur > 0.0f) {
+		const float lines = static_cast<float>(pass.SourceHeight) / DEPTH_OF_FIELD_LINES * pass.LensBlur;
+		const bool tilt = DepthOfFieldMode == DX11_DEPTH_OF_FIELD_TILT;
+		block.Tuning[0] = EyeFromDepth[0];
+		block.Tuning[1] = EyeFromDepth[1];
+		block.Tuning[2] = LENS_BLUR * lines;
+		block.Tuning[3] = (tilt ? TILT_BLUR_MOST : LENS_BLUR_MOST) * lines;
+		block.BlurDirection[0] = static_cast<float>(DepthOfFieldMode);
+		block.BlurDirection[1] = TILT_BAND_FROM;
+		block.BlurDirection[2] = DepthOfFieldFocus;
+		block.BlurDirection[3] = DepthOfFieldSharp;
+	}
 	block.WarpInfo[0] = static_cast<float>(WarpCount);
 	block.WarpInfo[1] = static_cast<float>(pass.SourceWidth) / static_cast<float>(pass.SourceHeight);
 	block.WarpInfo[2] = 0.0f;
@@ -2637,8 +2805,8 @@ ID3D11ShaderResourceView * DX11PostProcessClass::Run_Bloom(ID3D11RenderTargetVie
 	pass.Source = scene;
 	pass.Extra = BloomTargets[source].Resource;
 	pass.Destination = destination;
-	pass.DestinationWidth = Width;
-	pass.DestinationHeight = Height;
+	pass.DestinationWidth = Destination_Width(destination);
+	pass.DestinationHeight = Destination_Height(destination);
 	pass.SourceWidth = Width;
 	pass.SourceHeight = Height;
 	pass.BlurX = 0.0f;
@@ -2664,13 +2832,28 @@ bool DX11PostProcessClass::Finish(const DX11PostEffect * effects, unsigned count
 	// chain target instead of the screen and the warp writes the screen from it.
 	const bool warp = (WarpCount > 0);
 
+	// Under a render scale the chain runs at the scene's size and the upscale brings it to the
+	// screen, with the sharpen after it on the screen's pixels when the chain ends in one: FSR's
+	// order, anti-aliasing before the upscale and sharpening after.  Over a multisampled scene the
+	// sharpen is the soften that stands in for FXAA, so it stays before.
+	// DLSS takes the frame at any scale, 100 included, where it is the anti-aliasing alone.
+	const bool dlss = (TemporalDlss != NULL) && TargetSamples == 1;
+	const bool upscaled = dlss || ((EasuShader != NULL) && UpscaleWithEasu
+		&& (Width != Device->Get_Width() || Height != Device->Get_Height()));
+	const bool sharpen_on_screen = upscaled && Sharpens_On_Screen() && effects[count - 1] == DX11_POST_SHARPEN;
+	const unsigned scene_count = sharpen_on_screen ? count - 1 : count;
+
 	unsigned first = 0;
 	ID3D11ShaderResourceView * const scene = Scene_Source();
 	ID3D11ShaderResourceView * source = scene;
+	// Depth of field rides behind the bloom's tone mapping, so a chain without bloom has none.
+	const bool depth_of_field = effects[0] == DX11_POST_BLOOM && DepthOfFieldMode != DX11_DEPTH_OF_FIELD_OFF
+		&& DepthOfFieldShader != NULL && EyeFromDepth[0] != 0.0f && Device->Get_Depth_Texture() != NULL;
+	bool blur_in_second = false;		// the depth of field's picture lies in the second chain target
 	if (effects[0] == DX11_POST_BLOOM) {
 		// Bloom is the only effect that reads the half float scene, and the frame is eight bits by
 		// the time it hands over. If it is also the last thing in the chain it writes the screen.
-		const bool alone = (count == 1) && !warp;
+		const bool alone = (scene_count == 1) && !warp && !upscaled && !depth_of_field;
 		ID3D11RenderTargetView * bloom_destination = alone ? back_buffer : ChainTargets[0].View;
 		if (BloomIntensity > 0.0f || ClarityStrength > 0.0f) {
 			// The clarity's blur rides the bloom's targets, so with the glow off and the clarity
@@ -2685,8 +2868,8 @@ bool DX11PostProcessClass::Finish(const DX11PostEffect * effects, unsigned count
 			tone.Shader = InternalHdr ? ToneMapWideShader : ToneMapShader;
 			tone.Source = scene;
 			tone.Destination = bloom_destination;
-			tone.DestinationWidth = Width;
-			tone.DestinationHeight = Height;
+			tone.DestinationWidth = Destination_Width(bloom_destination);
+			tone.DestinationHeight = Destination_Height(bloom_destination);
 			tone.SourceWidth = Width;
 			tone.SourceHeight = Height;
 			Draw_Pass(tone);
@@ -2698,42 +2881,132 @@ bool DX11PostProcessClass::Finish(const DX11PostEffect * effects, unsigned count
 		}
 		first = 1;
 	}
+	if (depth_of_field) {
+		// From the first chain target into the second, or the screen when nothing comes after it.  A lens
+		// with its focus named goes back into the first with the smoothing pass.
+		const bool last = (scene_count == 1) && !warp && !upscaled;
+		const bool smoothed = DepthOfFieldFocus > 0.0f;
+		PassSetup lens;
+		memset(&lens, 0, sizeof(lens));
+		lens.Shader = DepthOfFieldShader;
+		lens.Source = source;
+		lens.Extra = Device->Get_Depth_Texture();
+		lens.LensBlur = 1.0f;
+		lens.Destination = (last && !smoothed) ? back_buffer : ChainTargets[1].View;
+		lens.DestinationWidth = Destination_Width(lens.Destination);
+		lens.DestinationHeight = Destination_Height(lens.Destination);
+		lens.SourceWidth = Width;
+		lens.SourceHeight = Height;
+		Draw_Pass(lens);
+		if (smoothed) {
+			lens.Source = ChainTargets[1].Resource;
+			lens.LensBlur = LENS_SMOOTHING;
+			lens.Destination = last ? back_buffer : ChainTargets[0].View;
+			lens.DestinationWidth = Destination_Width(lens.Destination);
+			lens.DestinationHeight = Destination_Height(lens.Destination);
+			Draw_Pass(lens);
+		}
+		if (last) {
+			Resolved = true;
+			return true;
+		}
+		if (!smoothed) {
+			source = ChainTargets[1].Resource;
+			blur_in_second = true;
+		}
+	}
 
 	// Each remaining pass reads one eight bit target and writes the other, and the last one writes
 	// the swap chain instead, so an odd or an even chain both end up on the screen.
-	unsigned destination = (first == 0) ? 0u : 1u;
+	unsigned destination = (first == 0 || blur_in_second) ? 0u : 1u;
 	PassSetup pass;
 	memset(&pass, 0, sizeof(pass));
 	pass.DestinationWidth = Width;
 	pass.DestinationHeight = Height;
 	pass.SourceWidth = Width;
 	pass.SourceHeight = Height;
-	for (unsigned index = first; index < count; ++index) {
-		const bool last = (index + 1 == count) && !warp;
+	for (unsigned index = first; index < scene_count; ++index) {
+		const bool last = (index + 1 == scene_count) && !warp && !upscaled;
 		pass.Shader = (effects[index] == DX11_POST_SHARPEN && TargetSamples > 1)
 			? SharpenMultisampledShader : PixelShaders[effects[index]];
 		// The occlusion pass is the one effect that reads something other than the frame: the
 		// frame's own depth, which the device keeps as a texture as well as a depth buffer.
 		pass.Extra = (effects[index] == DX11_POST_AO) ? Device->Get_Depth_Texture() : NULL;
 		pass.Occlusion = (effects[index] == DX11_POST_AO);
+		pass.BlurX = (effects[index] == DX11_POST_SHARPEN) ? SharpenAmount : 0.0f;
 		pass.Source = source;
 		pass.Destination = last ? back_buffer : ChainTargets[destination].View;
+		pass.DestinationWidth = Destination_Width(pass.Destination);
+		pass.DestinationHeight = Destination_Height(pass.Destination);
 		Draw_Pass(pass);
 		source = ChainTargets[destination].Resource;
 		destination = 1 - destination;
 	}
 
-	if (warp) {
+	// Under DLSS the warp bends its output instead: bent before it, the colour no longer matches the
+	// depth and the vectors, and the history ghosts round every ring.
+	if (warp && !dlss) {
 		pass.Shader = WarpShader;
 		pass.Extra = NULL;
 		pass.Occlusion = false;
 		pass.Source = source;
-		pass.Destination = back_buffer;
+		pass.Destination = upscaled ? ChainTargets[destination].View : back_buffer;
+		pass.DestinationWidth = Destination_Width(pass.Destination);
+		pass.DestinationHeight = Destination_Height(pass.Destination);
 		Draw_Pass(pass);
+		source = ChainTargets[destination].Resource;
+	}
+
+	DlssDrew = dlss && Run_Dlss(source);
+	if (upscaled) {
+		memset(&pass, 0, sizeof(pass));
+		// A refused DLSS frame comes up through EASU, or the bilinear stretch where EASU is missing.
+		pass.Shader = DlssDrew ? (warp ? WarpShader : PixelShaders[DX11_POST_COPY])
+			: (EasuShader != NULL) ? EasuShader : PixelShaders[DX11_POST_COPY];
+		pass.Source = DlssDrew ? TemporalDlss->Output_View() : source;
+		pass.SourceWidth = DlssDrew ? Device->Get_Width() : Width;
+		pass.SourceHeight = DlssDrew ? Device->Get_Height() : Height;
+		pass.Destination = sharpen_on_screen ? UpscaleTarget.View : back_buffer;
+		pass.DestinationWidth = Device->Get_Width();
+		pass.DestinationHeight = Device->Get_Height();
+		pass.BlurX = static_cast<float>(Width) / static_cast<float>(Device->Get_Width());
+		pass.BlurY = static_cast<float>(Height) / static_cast<float>(Device->Get_Height());
+		Draw_Pass(pass);
+		if (sharpen_on_screen) {
+			pass.Shader = (TargetSamples > 1) ? SharpenMultisampledShader : PixelShaders[DX11_POST_SHARPEN];
+			pass.Source = UpscaleTarget.Resource;
+			pass.SourceWidth = Device->Get_Width();
+			pass.SourceHeight = Device->Get_Height();
+			pass.Destination = back_buffer;
+			pass.BlurX = SharpenAmount;
+			pass.BlurY = 0.0f;
+			Draw_Pass(pass);
+		}
 	}
 
 	Resolved = true;
 	return true;
+}
+
+void DX11PostProcessClass::Set_Temporal(DX11DlssClass * dlss, const ZhrDlssFrame & inputs)
+{
+	TemporalDlss = dlss;
+	TemporalInputs = inputs;
+}
+
+bool DX11PostProcessClass::Run_Dlss(ID3D11ShaderResourceView * source)
+{
+	ID3D11Resource * colour = NULL;
+	source->GetResource(&colour);
+	// A colour or depth still bound as a target would reach NGX's reads as nothing.
+	Device->Get_Context()->OMSetRenderTargets(0, NULL, NULL);
+	ZhrDlssFrame frame = TemporalInputs;
+	frame.Colour = colour;
+	frame.RenderWidth = Width;
+	frame.RenderHeight = Height;
+	const bool drew = TemporalDlss->Evaluate(Device->Get_Context(), frame);
+	colour->Release();
+	return drew;
 }
 
 bool DX11PostProcessClass::Run_Chain()
@@ -2746,7 +3019,9 @@ bool DX11PostProcessClass::Run_Chain()
 	DX11PostEffect effects[DX11_POST_CHAIN_LIMIT];
 	unsigned count = 0;
 	for (unsigned index = 0; index < ChainLength; ++index) {
-		if ((Occluded && Chain[index] == DX11_POST_AO) || (multisampled && Chain[index] == DX11_POST_FXAA)) {
+		// DLSS is the anti-aliasing when it runs, and FXAA's blur in front of it would only cost detail.
+		const bool antialiased = multisampled || (TemporalDlss != NULL);
+		if ((Occluded && Chain[index] == DX11_POST_AO) || (antialiased && Chain[index] == DX11_POST_FXAA)) {
 			continue;
 		}
 		effects[count++] = Chain[index];
@@ -2777,8 +3052,8 @@ bool DX11PostProcessClass::Copy_Through()
 	pass.Ungraded = true;
 	pass.Source = Scene_Source();
 	pass.Destination = back_buffer;
-	pass.DestinationWidth = Width;
-	pass.DestinationHeight = Height;
+	pass.DestinationWidth = Device->Get_Width();
+	pass.DestinationHeight = Device->Get_Height();
 	pass.SourceWidth = Width;
 	pass.SourceHeight = Height;
 	Draw_Pass(pass);
@@ -2950,13 +3225,42 @@ bool DX11PostProcessClass::Draw_Backdrop(unsigned x0, unsigned y0, unsigned x1, 
 	return true;
 }
 
+// A pass that writes the swap chain draws the whole screen, which is larger than the scene under a
+// render scale; the chain samples through linear coordinates, so that is the whole of the upscale.
+bool DX11PostProcessClass::Sharpens_On_Screen() const
+{
+	return UpscaleTarget.Resource != NULL && TargetSamples == 1;
+}
+
+// A window a few pixels wider can keep the scene's size and the bloom's, and the upscale's output
+// has to follow the screen all the same.
+bool DX11PostProcessClass::Upscale_Target_Fits() const
+{
+	if (UpscaleTarget.Texture == NULL) {
+		return true;
+	}
+	D3D11_TEXTURE2D_DESC description;
+	UpscaleTarget.Texture->GetDesc(&description);
+	return description.Width == Device->Get_Width() && description.Height == Device->Get_Height();
+}
+
+unsigned DX11PostProcessClass::Destination_Width(ID3D11RenderTargetView * destination) const
+{
+	return (destination == Device->Get_Back_Buffer_View()) ? Device->Get_Width() : Width;
+}
+
+unsigned DX11PostProcessClass::Destination_Height(ID3D11RenderTargetView * destination) const
+{
+	return (destination == Device->Get_Back_Buffer_View()) ? Device->Get_Height() : Height;
+}
+
 void DX11PostProcessClass::Describe()
 {
 	if (!ShadersReady) {
 		return;
 	}
 	const unsigned samples = Scene_Samples();
-	if (ChainLength == 0 && samples == 1) {
+	if (ChainLength == 0 && samples == 1 && Device->Get_Render_Scale() == DX11DeviceClass::FULL_RENDER_SCALE) {
 		strcpy(Diagnostic, "post-process off");
 		return;
 	}
@@ -2973,6 +3277,11 @@ void DX11PostProcessClass::Describe()
 		snprintf(multisampling, sizeof(multisampling), ", %ux multisampled without fxaa, sharpen softened",
 			samples);
 	}
-	snprintf(Diagnostic, sizeof(Diagnostic), "post-process %s over %ux%u, scene in %s%s", names.c_str(),
-		Width, Height, TargetsAreFloat ? "half floats" : "eight bits", multisampling);
+	const bool scaled = (Device->Get_Render_Scale() != DX11DeviceClass::FULL_RENDER_SCALE);
+	const bool sharpen_last = ChainLength > 0 && Chain[ChainLength - 1] == DX11_POST_SHARPEN;
+	snprintf(Diagnostic, sizeof(Diagnostic), "post-process %s over %ux%u (%u%% of the screen%s), scene in %s%s",
+		names.c_str(), Width, Height, Device->Get_Render_Scale(),
+		!scaled ? "" : (EasuShader == NULL || !UpscaleWithEasu) ? ", stretched bilinear"
+			: (sharpen_last && Sharpens_On_Screen()) ? ", EASU upscale then the sharpen" : ", EASU upscale",
+		TargetsAreFloat ? "half floats" : "eight bits", multisampling);
 }

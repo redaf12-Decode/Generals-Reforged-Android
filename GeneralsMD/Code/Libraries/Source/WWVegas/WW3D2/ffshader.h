@@ -79,7 +79,7 @@ struct PixelPipelineDescription
 
 	bool FogEnabled;
 
-	// D3D11 only: the draw goes into a multisampled scene with alpha to coverage on (a GREATER or
+	// The draw goes into a multisampled scene with alpha to coverage on (a GREATER or
 	// GREATEREQUAL test, DX11BackendClass::Alpha_To_Coverage).  In place of the clip the alpha is
 	// sharpened about the reference to about a pixel's width, so a cut edge covers its samples
 	// across one pixel and a mipmap's faded alpha above the reference still covers them all.
@@ -94,6 +94,12 @@ struct PixelPipelineDescription
 	// t10 bends the sun's normal and decides the blend between its two tiles (TERRAIN_RELIEF_SAMPLING).
 	// Key suffix ",N".
 	bool TerrainRelief = false;
+
+	// D3D11 only, and only with TerrainRelight: the Snow Cover option.  Lying snow and the tracks through
+	// it, at t12 and t13, over the ground's own texel and light (TERRAIN_SNOW_FUNCTIONS).  Key suffix ",S".
+	bool TerrainSnow = false;
+	// And with TerrainSnow: a road over it, which takes the tracks and is never snowed under.  ",SR".
+	bool TerrainSnowRoad = false;
 };
 
 struct CombinerDescription
@@ -144,8 +150,11 @@ struct CombinerDescription
 
 	// D3D11 only: a sorted billboard of a fire or explosion system (FIRE_LOOK_*, FIRE_LOOK_SAMPLING).
 	// FIRE_LOOK_ALPHA wears the flame away through the alpha, for a SRCALPHA blend; FIRE_LOOK_COLOUR
-	// through the colour, for an additive one.  Initialised here for a caller that fills the rest
-	// field by field.
+	// through the colour, for an additive one.  FIRE_LOOK_FLIPBOOK fades the card's flipbook frame
+	// into the next one instead (FIRE_LOOK_FLIPBOOK_STEP), FIRE_LOOK_FLIPBOOK_COLOUR the same for an
+	// additive card.  The two additive ones hide what is behind them (FIRE_LOOK_COVER), so the
+	// backend blends them ONE, INVSRCALPHA.  Initialised here for a caller that fills the rest field
+	// by field.
 	unsigned FireLook = 0;
 
 	// D3D11 only: a house colour mesh under the Team Glow option (DX11BackendClass::Set_Team_Glow).  After
@@ -154,7 +163,30 @@ struct CombinerDescription
 	// the colour is scaled as one so no channel passes TEAM_GLOW_CEILING.  Initialised here for a
 	// caller that fills the rest field by field.
 	bool TeamGlow = false;
+
+	// The tree vertex program supplies light transmission in Specular.a.
+	bool LeafLighting = false;
+
+	// D3D11 only: a unit's opaque draw under the Unit Contrast option (DRAW_EFFECT_UNIT).  The paint
+	// leaves its own grey by UNIT_CONTRAST_SATURATION and its light and dark parts part round
+	// UNIT_CONTRAST_PIVOT, before the shade.
+	bool UnitContrast = false;
 };
+
+// The paint's brightness the two sides part from: the texture's own, the light on it divided out, so
+// a unit in the dark is not pushed darker than the ground it stands on.  Low on purpose: most unit
+// paint is over it, and a unit lifted off dark grass is what the option is for (2026-12-22, the colour
+// distance from the ground round a unit over four maps, first at 0.30).
+#define UNIT_CONTRAST_PIVOT "0.20"
+// The power the brightness over the pivot is raised to, less one.
+#define UNIT_CONTRAST_POWER "0.55"
+// How far the gain may go either way, so black tyres and white stripes keep their detail.  At 1.9
+// sunlit paint on snow burnt out.
+#define UNIT_CONTRAST_LEAST "0.65"
+#define UNIT_CONTRAST_MOST "1.7"
+// What the Reforged style's grade takes off the whole picture (GRADE_SATURATION), given back to units
+// and some more.
+#define UNIT_CONTRAST_SATURATION "1.5"
 
 // What the brightest house colour texel adds on top of itself under TeamGlow, in units of its own
 // brightest channel.  The bloom's threshold is 1.0, so a whole texel lit past 0.2 goes over, which
@@ -172,8 +204,16 @@ enum
 {
 	FIRE_LOOK_NONE = 0,
 	FIRE_LOOK_ALPHA = 1,
-	FIRE_LOOK_COLOUR = 2
+	FIRE_LOOK_COLOUR = 2,
+	FIRE_LOOK_FLIPBOOK = 3,	// no ramp: a flipbook card that fades into its next frame
+	FIRE_LOOK_FLIPBOOK_COLOUR = 4
 };
+
+// Whether the program writes FIRE_LOOK_COVER into its alpha, so its draw blends ONE, INVSRCALPHA.
+inline bool Fire_Look_Covers(unsigned fire_look)
+{
+	return fire_look == FIRE_LOOK_COLOUR || fire_look == FIRE_LOOK_FLIPBOOK_COLOUR;
+}
 
 enum
 {
@@ -193,8 +233,23 @@ enum
 	DRAW_EFFECT_CLOAK_SHADOW = 5,	///< own stealthed unit in the sun's map: casts a share of its shadow
 	DRAW_EFFECT_DISSOLVE = 6,	///< a wreck or a corpse at the end of its death: chars and burns away instead of sinking
 	DRAW_EFFECT_DISSOLVE_CLIP = 7,	///< the same object's adding or multiplying draws: eaten by the same front, no ember
-	DRAW_EFFECT_COUNT = 8
+	DRAW_EFFECT_CAPTURE = 8,	///< a building being taken: the captor's colour on its skin (captureshader.h)
+	DRAW_EFFECT_COUNT = 9
 };
+
+// Tree tags share the mesh queue with pixel effects but select a vertex
+// program and leaf lighting independently of the pixel effect table.
+const unsigned DRAW_EFFECT_TREE_CANOPY = DRAW_EFFECT_COUNT;
+const unsigned DRAW_EFFECT_TREE_LEAVES = DRAW_EFFECT_COUNT + 1;
+const unsigned DRAW_EFFECT_TREE_BOTH = DRAW_EFFECT_COUNT + 2;
+inline bool Is_Tree_Draw(unsigned effect)
+{
+	return effect >= DRAW_EFFECT_TREE_CANOPY && effect <= DRAW_EFFECT_TREE_BOTH;
+}
+
+// A unit's draws under the Unit Contrast option: a combiner flag (UnitContrast) and no pixel effect,
+// so it takes no numbers.
+const unsigned DRAW_EFFECT_UNIT = DRAW_EFFECT_COUNT + 3;
 
 // The constant block still carries this many normal mapped light slots, unread, so the shadow and
 // sky fields behind them keep their offsets.
@@ -978,6 +1033,120 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float3 relief0 = terrain_relief_texel(input.TexCoord0);\n" \
 	"    input.Diffuse.rgb = terrain_relight(input.Position, input.Diffuse.rgb, input.TexCoord0, relief0.xy);\n"
 
+// The Snow Cover option (TerrainSnow.h), Direct3D 11 only and only beside the sun per pixel, with the
+// Ground Relief option or without it.  Two textures over the whole height map: the drifts at t12 (red
+// and green the snow's lean, blue its depth) and the tracks at t13, one byte that is 128 where nothing
+// drove, above it pressed down and below it thrown up.  Both read through stage 0's sampler at their
+// one level: one sample of the drifts a pixel, and five of the tracks only where snow lies.
+//
+// The two depths are world units: how far a drift's own slope and a tread's walls tilt the sun's normal.
+// THIN to FULL is the depth over which the painted ground goes under; GRAIN and TRACK_GROUND how much of
+// the painting still shows through lying snow and at the bottom of a track.
+// A tread is three texels wide, so read as it lies its walls would meet and it would look like a hose
+// lying on the snow: WALL_FROM to WALL_TO is the share of the depth its walls stand in, and the rest is
+// flat floor.
+// A road is a strip painted over that ground.  It bends the sun as the snow beside it does, so a track
+// runs on across it, but it keeps its own paint: a pressed place is ROAD_PRESSED as bright.
+#define TERRAIN_SNOW_DRIFT_DEPTH "12.0"
+#define TERRAIN_SNOW_TRACK_DEPTH "1.1"
+#define TERRAIN_SNOW_WALL_FROM "0.3"
+#define TERRAIN_SNOW_WALL_TO "0.7"
+#define TERRAIN_SNOW_DRIFT_SLOPE "0.5"		// TerrainSnow::DRIFT_SLOPE_RANGE
+#define TERRAIN_SNOW_THIN "0.05"
+#define TERRAIN_SNOW_FULL "0.45"
+#define TERRAIN_SNOW_WHITE "float3(0.96, 0.97, 0.99)"
+#define TERRAIN_SNOW_HOLLOW "float3(0.66, 0.72, 0.83)"
+#define TERRAIN_SNOW_PACKED "float3(0.62, 0.67, 0.76)"
+#define TERRAIN_SNOW_GRAIN "0.2"
+#define TERRAIN_SNOW_TRACK_GROUND "0.35"
+#define TERRAIN_SNOW_ROAD_PRESSED "0.75"
+#define TERRAIN_SNOW_FUNCTIONS \
+	"Texture2D TerrainSnowDrifts : register(t12);\n" \
+	"Texture2D<float> TerrainSnowTracks : register(t13);\n" \
+	"static float snow_depth;\n" \
+	"static float snow_cover;\n" \
+	"static float snow_pressed;\n" \
+	"static float2 snow_lean;\n" \
+	"\n" \
+	"float terrain_snow_level(float2 uv)\n" \
+	"{\n" \
+	"    float level = (128.0 / 255.0 - TerrainSnowTracks.SampleLevel(Sampler0, uv, 0.0)) * (255.0 / 127.0);\n" \
+	"    return level > 0.0 ? level : -smoothstep(" TERRAIN_SNOW_WALL_FROM ", " TERRAIN_SNOW_WALL_TO ", -level);\n" \
+	"}\n" \
+	"\n" \
+	"void terrain_snow_prepare(float2 grid, float2 cells)\n" \
+	"{\n" \
+	"    float2 uv = grid / cells;\n" \
+	"    float3 drift = TerrainSnowDrifts.SampleLevel(Sampler0, uv, 0.0).rgb;\n" \
+	"    snow_depth = drift.b;\n" \
+	"    snow_cover = smoothstep(" TERRAIN_SNOW_THIN ", " TERRAIN_SNOW_FULL ", drift.b);\n" \
+	"    snow_pressed = 0.0;\n" \
+	"    snow_lean = float2(0.0, 0.0);\n" \
+	"    if (drift.b <= 0.0) return;\n" \
+	"    uint width, height;\n" \
+	"    TerrainSnowTracks.GetDimensions(width, height);\n" \
+	"    float2 side = 0.5 / float2(width, height);\n" \
+	"    snow_pressed = saturate(-terrain_snow_level(uv));\n" \
+	"    float2 dent = float2(terrain_snow_level(uv + float2(side.x, 0.0)) - terrain_snow_level(uv - float2(side.x, 0.0)),\n" \
+	"                         terrain_snow_level(uv + float2(0.0, side.y)) - terrain_snow_level(uv - float2(0.0, side.y)));\n" \
+	"    dent *= width / cells.x * snow_cover * " TERRAIN_SNOW_TRACK_DEPTH ";\n" \
+	"    float2 lean = (drift.rg * 255.0 - 128.0) / 127.0 * " TERRAIN_SNOW_DRIFT_SLOPE " * " TERRAIN_SNOW_DRIFT_DEPTH ";\n" \
+	"    lean *= saturate(drift.b / " TERRAIN_SNOW_THIN ");\n" \
+	"    snow_lean = (dent + (1.0 - snow_pressed) * lean) * NormalMapParameters.y;\n" \
+	"}\n" \
+	"\n" \
+	"float3 terrain_snow_bend(float3 normal)\n" \
+	"{\n" \
+	"    return normalize(float3(normal.xy / max(normal.z, 0.05) - snow_lean, 1.0));\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_snow(float4 painted)\n" \
+	"{\n" \
+	"    float3 lying = lerp(lerp(" TERRAIN_SNOW_HOLLOW ", " TERRAIN_SNOW_WHITE ", snow_depth), painted.rgb, " TERRAIN_SNOW_GRAIN ");\n" \
+	"    float3 pressed = lerp(" TERRAIN_SNOW_PACKED ", painted.rgb, " TERRAIN_SNOW_TRACK_GROUND ");\n" \
+	"    return float4(lerp(painted.rgb, lerp(lying, pressed, snow_pressed), snow_cover), painted.a);\n" \
+	"}\n" \
+	"\n" \
+	"float4 terrain_snow_road(float4 painted)\n" \
+	"{\n" \
+	"    return float4(painted.rgb * lerp(1.0, " TERRAIN_SNOW_ROAD_PRESSED ", snow_pressed * snow_cover), painted.a);\n" \
+	"}\n" \
+	"\n"
+#define TERRAIN_SNOW_SAMPLING \
+	TERRAIN_RELIGHT_HEAD \
+	TERRAIN_SNOW_FUNCTIONS \
+	"float3 terrain_relight(float4 position, float3 base)\n" \
+	TERRAIN_RELIGHT_NORMAL \
+	"    terrain_snow_prepare(grid, float2(width, height));\n" \
+	"    normal = terrain_snow_bend(normal);\n" \
+	TERRAIN_RELIGHT_LIGHT
+// Snow lies over the stones: the relief under it goes as the cover comes.
+#define TERRAIN_RELIEF_SNOW_SAMPLING \
+	TERRAIN_RELIGHT_HEAD \
+	TERRAIN_RELIEF_FUNCTIONS \
+	TERRAIN_LEDGE_FUNCTIONS \
+	TERRAIN_SNOW_FUNCTIONS \
+	"float3 terrain_relight(float4 position, float3 base, float2 relief_uv, float2 relief_slope)\n" \
+	TERRAIN_RELIGHT_NORMAL \
+	"    relief_slope *= 1.0 - terrain_ledge_prepare(world.xyz, grid, normal);\n" \
+	"    terrain_snow_prepare(grid, float2(width, height));\n" \
+	"    relief_slope *= 1.0 - 0.8 * snow_cover;\n" \
+	"    normal = terrain_relief_bend(normal, world.xyz, relief_uv, relief_slope);\n" \
+	"    normal = terrain_snow_bend(normal);\n" \
+	TERRAIN_RELIGHT_LIGHT
+
+// What a ground program declares and defines for the options it takes; NULL for none of them.
+inline const char * Terrain_Ground_Sampling(bool relight, bool relief, bool snow)
+{
+	if (!relight) {
+		return NULL;
+	}
+	if (relief) {
+		return snow ? TERRAIN_RELIEF_SNOW_SAMPLING : TERRAIN_RELIEF_SAMPLING;
+	}
+	return snow ? TERRAIN_SNOW_SAMPLING : TERRAIN_RELIGHT_SAMPLING;
+}
+
 // A particle sprite fading out where it meets what is drawn behind it.  The scene's depth is a copy
 // taken after the opaque world was drawn (DX11BackendClass::Soft_Particle_Depth), read texel for
 // texel at the pixel's own position, so the viewport's half pixel shift applies to both alike.  Both
@@ -1014,10 +1183,12 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 // FIRE_LOOK_BEND, before the stages, pushes the card's texture coordinates through two scrolling
 // noise fields, more as the flame ages, so a static card flickers and licks.  After the stages the
 // flame's own shape in its texture (the alpha, or for an additive card its brightest channel) and
-// the age give a heat that runs a temperature ramp, white through yellow, orange and red to soot, and
+// the age give a heat that runs a temperature ramp, pale gold through gold, orange and red to soot, and
 // the ramp takes most of the colour the keyframes left while keeping their brightness, so the INI's
-// fade still times the flame.  Then the flame burns away from its thin edges in: a threshold that
-// rises with the age against the shape broken up by finer noise, instead of only the flat fade.
+// fade still times the flame.  A key whose red is under three quarters of its brightest channel is a
+// toxin, an anthrax or a black napalm flame and keeps its own colour.  Then the flame burns away from
+// its thin edges in: a threshold that rises with the age against the shape broken up by finer noise,
+// instead of only the flat fade.
 #define FIRE_LOOK_SAMPLING \
 	"float fire_hash(float2 p)\n" \
 	"{\n" \
@@ -1037,8 +1208,8 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"{\n" \
 	"    float3 c = lerp(float3(0.12, 0.08, 0.06), float3(0.80, 0.14, 0.03), saturate(heat * 4.0));\n" \
 	"    c = lerp(c, float3(1.00, 0.46, 0.08), saturate(heat * 4.0 - 1.0));\n" \
-	"    c = lerp(c, float3(1.00, 0.80, 0.32), saturate(heat * 4.0 - 2.0));\n" \
-	"    return lerp(c, float3(1.00, 0.97, 0.90), saturate(heat * 4.0 - 3.0));\n" \
+	"    c = lerp(c, float3(1.00, 0.66, 0.18), saturate(heat * 4.0 - 2.0));\n" \
+	"    return lerp(c, float3(1.00, 0.90, 0.60), saturate(heat * 4.0 - 3.0));\n" \
 	"}\n" \
 	"\n"
 
@@ -1066,9 +1237,41 @@ const unsigned NORMAL_MAPPED_LIGHTS = 4;
 	"    float fire_grain = fire_noise(fire_at * 2.3 + float2(fire_age * 3.0, -fire_age * 6.0));\n" \
 	"    float fire_heat = saturate((1.0 - fire_age) * 0.85 + fire_shape * 0.35 - 0.1);\n" \
 	"    float fire_level = max(current.r, max(current.g, current.b));\n" \
-	"    current.rgb = lerp(current.rgb, fire_ramp(fire_heat) * fire_level, 0.65);\n" \
+	"    float fire_key = max(input.Diffuse.r, max(input.Diffuse.g, max(input.Diffuse.b, 1.0 / 255.0)));\n" \
+	"    float fire_warm = saturate(input.Diffuse.r / fire_key * 4.0 - 3.0);\n" \
+	"    current.rgb = lerp(current.rgb, fire_ramp(fire_heat) * fire_level, 0.65 * fire_warm);\n" \
 	"    float fire_edge = fire_age * fire_age * 0.9 - 0.1;\n" \
 	"    float fire_keep = smoothstep(fire_edge, fire_edge + 0.2, fire_shape * (0.5 + 0.5 * fire_grain));\n"
+
+// The last eighth of a bent card fades, where the bend smears a texture that is not black at its edge
+// into a straight line.
+#define FIRE_LOOK_RIM \
+	"    float2 fire_rim = saturate(8.0 * min(fire_local, 1.0 - fire_local));\n" \
+	"    current *= fire_rim.x * fire_rim.y;\n"
+
+// An additive flame hides this share of its own brightness of what is behind it.  Added without end,
+// ten cards of orange clip red first and green after it, which is lemon yellow, and one faint card
+// over sand comes out pink.  A pile of covering cards settles on the flame's own colour instead.
+// AlphaReference.y is the Glow option's gain on what the card adds, 1 to 1.6: the share grows with it,
+// so the pile settles on one colour at every Glow level.  Picked at High (1.45), where 0.65 is the
+// share: near one the cards turned into opaque balls there, and at a half the lemon was back.
+#define FIRE_LOOK_COVER \
+	"    current.a = 0.45 * AlphaReference.y * saturate(max(current.r, max(current.g, current.b)));\n"
+
+// A flipbook billboard that is no fire (FIRE_LOOK_FLIPBOOK).  Sixteen frames over a smoke's five
+// seconds are three a second, and a card that swaps one for the next jerks.  The second coordinate
+// set's v is the same for the whole card and packs, as eight times a whole number plus the flipbook's
+// log2 frames a side, the cells from this frame to the next (across + 16 plus 32 times down + 16),
+// and in its fraction how far the card has turned, 0.01 + 0.98 * turned
+// (W3DParticleSys.cpp, flipbookTurn).  The step is the same at every corner, so a mirrored card needs
+// nothing more and the second sample takes the mip the first did.
+#define FIRE_LOOK_FLIPBOOK_STEP \
+	"    float flipbook_turned = saturate((frac(input.TexCoord1.y) - 0.01) / 0.98);\n" \
+	"    uint flipbook_packed = (uint)input.TexCoord1.y;\n" \
+	"    float2 flipbook_cells = float2((float)((flipbook_packed >> 3) & 31u), (float)(flipbook_packed >> 8)) - 16.0;\n" \
+	"    float2 flipbook_step = flipbook_cells / (float)(1u << (flipbook_packed & 7u));\n"
+#define FIRE_LOOK_FLIPBOOK_SAMPLE \
+	"    texel = lerp(texel, Texture0.Sample(Sampler0, input.TexCoord0 + flipbook_step), flipbook_turned);\n"
 
 // The constant block's fields for it, declared after SkyUp: DX11BackendClass::PixelConstantBlock.
 // The soft particles' field closes it, so a program that fades declares the whole block.

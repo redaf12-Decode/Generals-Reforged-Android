@@ -161,6 +161,26 @@ public:
 	virtual void drawImageWedge( const Image *image, Int startX, Int startY, Int endX, Int endY,
 															 Real fromDegrees, Real sweepDegrees, Color color = 0xFFFFFFFF ) { }
 
+	/** draw the part of an image fit within the screen coordinates that lies inside a ring's piece round
+		* (apexX, apexY), whose centre need not be the box's: `innerRadius` to `outerRadius` pixels out, from
+		* `fromRadians` through `sweepRadians` as the screen measures them (0 right, y down).  The piece has to
+		* lie inside the box.  The image's alpha, `color` multiplied in; no clip region.  A display without it
+		* draws nothing. */
+	virtual void drawImageSector( const Image *image, Int startX, Int startY, Int endX, Int endY, Int apexX, Int apexY,
+																Real innerRadius, Real outerRadius, Real fromRadians, Real sweepRadians, Color color = 0xFFFFFFFF ) { }
+
+	struct RibbonRung
+	{
+		Coord2D middle;			///< in pixels
+		Real width;					///< of the ribbon's half width here
+		Real row;						///< the image's row it shows, 0 the top and 1 the foot
+	};
+	/** draw an image along a straight run of rungs, each square to the run and `halfWidth` times its own
+		* width to either side, for a picture that stands in the world and narrows with distance.  Alpha or
+		* additive; no clip region.  A display without it draws nothing. */
+	virtual void drawImageRibbon( const Image *image, const std::vector< RibbonRung > &rungs, Real halfWidth, Bool mirrored,
+																Color color = 0xFFFFFFFF, DrawImageMode mode = DRAW_IMAGE_ALPHA ) { }
+
 	/** The menu backdrop: what stands behind a menu's glass, blurred (UI-STYLE's radius 14 at 1080),
 		* drawn into the box from (startX, startY) to (endX, endY).  A display that can (Direct3D 11,
 		* while the interface goes to the screen over a finished world) draws it and returns TRUE; the
@@ -241,7 +261,6 @@ public:
 	virtual Bool isLetterBoxFading( void ) { return FALSE; }	///< returns true while letterbox fades in/out
 	virtual Bool isLetterBoxed( void ) { return FALSE; }	//WST 10/2/2002. Added query interface
 	void setLetterBoxAspect( Real widthOverHeight ) { m_letterBoxAspect = widthOverHeight; }	///< the picture the bars leave; 16:9 is the game's, and draws nothing on a 16:9 screen
-	virtual const WideChar *getRendererName( void ) const = 0;	///< the graphics API the picture is presented through, for the HUD corner
 
 	virtual Bool supportsPerPixelLighting(void) const { return FALSE; }
 	virtual Bool supportsHemisphericAmbient(void) const { return FALSE; }
@@ -258,6 +277,40 @@ public:
 		* cached between calls; freeModelPreviews releases them and the scene, for a screen that closes. */
 	virtual void drawModelPreview( const AsciiString &templateName, Int skin, Color house, Int x, Int y, Int w, Int h, Real turns, Bool dim, Bool still = FALSE, const char *state = NULL ) {}
 	virtual void freeModelPreviews( void ) {}
+
+	/// one player's unit on the versus load screen's hillside; the draw writes where it stood
+	struct ShowcaseUnit
+	{
+		AsciiString templateName;		///< his own unit, or his general's signature vehicle
+		AsciiString standIn;				///< takes its place where that one has no art (a mob's nexus)
+		Color house;
+		UnsignedInt64 skins;				///< the SkinLoadout he wears (TankSkin.h)
+		Bool flies;									///< an aircraft: over the clouds, not on the hill
+		Bool shown;									///< out: drawn, its feet on the screen
+		Int row;										///< out: its row on the hill or in the formation, 0 the hero's
+		Real feetX, feetY;					///< out: the middle of its front edge on the ground, or right under an aircraft, screen pixels
+		IRegion2D box;							///< out: its visible box on the screen
+	};
+	/** The versus load screen's 3D hillside (LoadScreenLayout.h's showcase): openShowcase loads the scene
+		* and says whether it is there; drawShowcase draws stage (a team, its units the same on every call
+		* for that stage) over the whole screen with the camera fitted to the 1920x1080 board at board,
+		* drifting by seconds on the showcase's clock, before the 2D over it; closeShowcase lets all of it go.
+		* up is where the camera is between the hill (0), whose units it draws, and the sky over the clouds (1),
+		* whose aircraft it draws: LoadShowcaseHalves::up.  FALSE while the picture is not whole.
+		* No GameLogic: nothing of the logic frame or its random streams. */
+	virtual Bool openShowcase( void ) { return FALSE; }
+	virtual Bool drawShowcase( Int stage, std::vector< ShowcaseUnit > &units, const IRegion2D &board, Real seconds, Real up ) { return FALSE; }
+	virtual void closeShowcase( void ) {}
+
+	/** The online screens' stage: one object template's model always on its way over land or through the sky,
+		* made up as it goes, drawn over the whole screen in the place of every view until closeUnitStage, under
+		* the 2D of the screen that opened it.  The unit fills x 440 to 1440 of the 1920x1080 board at most, its
+		* feet at y 790.  It wears that skin, 0 or one this build lacks for none, WORN_SKIN for the one this account
+		* has on it.  Opening the unit that is open is free; another takes its place and the land, the weather and
+		* the hour go on.  FALSE, with nothing drawn, when the unit has no art.  Wall clock only, no GameLogic. */
+	enum { WORN_SKIN = -1 };
+	virtual Bool openUnitStage( const AsciiString &templateName, Int skin = 0 ) { return FALSE; }
+	virtual void closeUnitStage( void ) {}
 
 	virtual void setCinematicText( AsciiString string ) { m_cinematicText = string; }
 	virtual void setCinematicFont( GameFont *font ) { m_cinematicFont = font; }
@@ -362,24 +415,10 @@ UIRect TheUIRect( void );
 /** The in-game interface's area for the "HudWidth" choice (HUD_WIDTH_* in Common/OptionsCatalog.h):
 	* centred, the full height, as wide as the screen or the chosen shape at this height, whichever is
 	* narrower, so a screen at or under that shape gets the whole screen.  16:9 is 16:9, 21:9 is 43:18
-	* (3440x1440).  Both layouts put their panels inside it; the world is still drawn over the whole
+	* (3440x1440).  Every layout puts its panels inside it; the world is still drawn over the whole
 	* screen.  An unknown choice is HUD_WIDTH_FULL. */
 //-------------------------------------------------------------------------------------------------
 IRegion2D HudAreaForScreen( Int screenWidth, Int screenHeight, Int hudWidth );
-
-//-------------------------------------------------------------------------------------------------
-/** Counts of the sidebar layout's cells (docs/plans/HUD-SIDEBAR-LAYOUT.md). */
-//-------------------------------------------------------------------------------------------------
-enum
-{
-	HUD_SIDEBAR_TABS = 4,							///< Q W E R: Bina, Yükseltmeler ve güçler, Piyade, Araç (SIDEBAR_TAB_*, ControlBarSidebar.h)
-	HUD_SIDEBAR_CAMEO_COLUMNS = 3,
-	HUD_SIDEBAR_CAMEO_ROWS = 7,
-	HUD_SIDEBAR_CAMEOS = HUD_SIDEBAR_CAMEO_COLUMNS * HUD_SIDEBAR_CAMEO_ROWS,
-	HUD_SIDEBAR_PICKER_CHIPS = 4,			///< factories 1..4 beside "Tümü", each chip its building's icon and number
-	HUD_STRIP_BUTTONS = 14,						///< ButtonCommand01..14, the selection's commands
-	HUD_TRAY_CELLS = 6,								///< the card's tray: a single unit's upgrades, a multi-selection's types, or a factory's queue (ButtonQueue01..06)
-};
 
 /// The shape of a cameo, a command button and a general's power button: retail draws every one of them
 /// 60x48 (the fork's are 120x96), and the stock image button stretches its picture to its window
@@ -392,81 +431,24 @@ enum { HUD_CAMEO_ART_W = 60, HUD_CAMEO_ART_H = 48 };
 IRegion2D HudFitAspect( const IRegion2D &cell, Int w, Int h );
 
 //-------------------------------------------------------------------------------------------------
-/** Every rectangle of the in-game interface for one screen, one layout and one HudWidth, in screen
-	* pixels, hi exclusive (a cell [lo, hi) as placeWindowAt takes it).  The design is 1920x1080 and
-	* scales by k = H/1080, smaller only where the area is too narrow for the strip's fourteen buttons
-	* and its clock beside the sidebar (under 1328:1080, narrower than 5:4).  One k for both axes, so
-	* every cell keeps the design's shape; only the strip's length and, under 1328:1080, the sidebar's
-	* height differ from the design's shape, and the plates are drawn in slices for that (W3DControlBar's
-	* drawSidebarBackground).  The sidebar stands
-	* on the area's right edge, top to bottom; the strip runs along the bottom from the area's left
-	* edge to the sidebar; the selection card sits on the strip at the area's left; the superweapon
-	* rows and the general's powers window lean on the sidebar's left edge.  `play` (the open world),
-	* `sidebar` and `strip` tile `area` exactly.  Cells inside one group never overlap.
-	*
-	* Under HUD_LAYOUT_CLASSIC only screen, world, area, play (= area), scale and layout are filled and
-	* every cell is zero: the Classic bar places its own panels, anchored to `area`.
-	*
-	* Row-major arrays: cameos[ row * HUD_SIDEBAR_CAMEO_COLUMNS + column ].  The card is welded to the
-	* strip (card.hi.y == strip.lo.y, card.lo.x == area.lo.x): a medallion at its left (the portrait, the
-	* rank under it) and beside it a lower label plate (the name, the health groove, the tray). */
+/** Every rectangle of the in-game interface for one screen and one HudWidth, in screen pixels, hi
+	* exclusive.  HudLayoutForScreen fills them all: the Classic bar places its own panels, anchored to
+	* `area`. */
 //-------------------------------------------------------------------------------------------------
 struct HudLayoutRects
 {
-	Int layout;												///< HUD_LAYOUT_CLASSIC or HUD_LAYOUT_SIDEBAR, as laid out
 	Real scale;												///< k: design pixels to screen pixels
 	IRegion2D screen;									///< 0,0 W x H
-	IRegion2D world;									///< what the 3D view draws: the whole screen in phase 1
+	IRegion2D world;									///< what the 3D view draws: the whole screen
 	IRegion2D area;										///< HudAreaForScreen: the centred part the interface keeps to
-	IRegion2D play;										///< the world the interface leaves open inside `area`: left of the sidebar, above the strip
-
-	// the sidebar, right edge on area's right edge: 1600,0 320x1080.  Down to the tabs everything stands
-	// on one grid of four 70 wide columns 8 apart over the radar's 1608..1912 (x 1608, 1686, 1764, 1842),
-	// a wide piece taking two; under the tabs the power rail runs down the left and the picker, the
-	// cameos and the arrows fill 1624..1912
-	IRegion2D sidebar;
-	IRegion2D menuButton;							///< 1608,8 70x32 (ButtonOptions), column 0
-	IRegion2D money;									///< 1686,8 148x32 (MoneyDisplay), columns 1 and 2
-	IRegion2D diplomacyButton;				///< 1842,8 70x32 (PopupCommunicator), column 3
-	IRegion2D radar;									///< 1608,56 304x304, the box the radar is fitted into
-	IRegion2D sellButton;							///< 1608,368 70x36 "Sat", column 0
-	IRegion2D repairButton;						///< 1686,368 70x36 "Onar", column 1
-	IRegion2D generalButton;					///< 1764,368 148x36 (ButtonGeneral), columns 2 and 3
-	IRegion2D tabs[ HUD_SIDEBAR_TABS ];	///< y 420 70x36, one a column: x 1608 / 1686 / 1764 / 1842
-	IRegion2D powerRail;							///< 1608,459 12x613, the vertical power bar, from the picker's top to H - 8
-	IRegion2D pickerAll;							///< 1624,459 50x28 "Tümü", a chip's size, 3 under the tabs
-	IRegion2D pickerChips[ HUD_SIDEBAR_PICKER_CHIPS ];	///< y 459 h 28 w 50 from x 1680, pitch 56 (6 apart, as the cameo wells are; to 1898)
-	IRegion2D cameos[ HUD_SIDEBAR_CAMEOS ];	///< 3x7 wells of 92x75, x 1624 + 98 a column (to 1912), y 491 + 79 a row (to 1040); the cameo 3 inside, 86x69, the art's 5:4
-	IRegion2D arrowUp;								///< 1624,1044 140x28, bottom-anchored
-	IRegion2D arrowDown;							///< 1772,1044 140x28, bottom-anchored
-
-	// the command strip along the bottom: 0,1016 1600x64, from area's left edge to the sidebar
-	IRegion2D strip;
-	IRegion2D stripButtons[ HUD_STRIP_BUTTONS ];	///< 60x48, the art's own size, at x 8 + 64i, y 1024 (ButtonCommand01..14 in order, to 900)
-	IRegion2D stripClock;							///< 96x48, right edge 4 short of the strip's (1500,1024 at 1920)
-
-	// the selection card rising from the strip's top edge at area's left: 0,896 470x120 (its bounds)
-	IRegion2D card;
-	IRegion2D medallion;							///< 0,896 136x120: the portrait's frame, full height
-	IRegion2D portrait;								///< 8,904 116x90: the selection's picture's well (the picture HudFitAspect'd in it, 113x90)
-	IRegion2D rankRect;								///< 10,998 112x14: the rank's chevrons, centred
-	IRegion2D labelPlate;							///< 136,932 334x84: the plate beside the medallion, lower than it
-	IRegion2D nameText;								///< 146,935 274x18: the name, bold, left-aligned
-	IRegion2D healthBar;							///< 146,956 316x6: the health groove, its fill a pixel inside
-	IRegion2D tray;										///< 140,966 326x50: the tiles' well
-	IRegion2D trayCells[ HUD_TRAY_CELLS ];	///< 50x42 at x 146 + 53i, y 970; a button 2 inside, 5:4 centred (46x37)
-
-	// leaning on the sidebar's left edge
-	IRegion2D powersWindow;						///< the general's powers window: 1400,64 192x240
-	IRegion2D superweaponRow;					///< the lowest timer row, 1312,968 288x40, right edge on the sidebar's; the next climbs by superweaponRowPitch
-	Int superweaponRowPitch;					///< 44 at 1920x1080: row n is superweaponRow moved up n * pitch
+	IRegion2D play;										///< the world the interface leaves open inside `area`
 };
 
 //-------------------------------------------------------------------------------------------------
-/** Fill `out` for a screen, a layout (HUD_LAYOUT_*) and a HudWidth (HUD_WIDTH_*).  Pure: it reads
-	* nothing but its arguments.  An unknown layout is Classic; a screen of no size leaves `out` zero. */
+/** Fill `out` for a screen and a HudWidth (HUD_WIDTH_*): the area and the scale.
+	* Pure: it reads nothing but its arguments.  A screen of no size leaves `out` zero. */
 //-------------------------------------------------------------------------------------------------
-void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int layout, Int hudWidth, HudLayoutRects *out );
+void HudLayoutForScreen( Int screenWidth, Int screenHeight, Int hudWidth, HudLayoutRects *out );
 
 //-------------------------------------------------------------------------------------------------
 inline Real TheUIScale( void )

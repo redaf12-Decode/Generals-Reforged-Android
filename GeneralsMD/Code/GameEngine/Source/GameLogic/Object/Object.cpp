@@ -39,9 +39,11 @@
 #include "Common/Dict.h"
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
+#include "Common/JobSystem.h"
 #include "Common/ModuleFactory.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Prefetch.h"
 #include "Common/Radar.h"
 #include "Common/SpecialPower.h"
 #include "Common/Team.h"
@@ -59,6 +61,7 @@
 #include "GameClient/Eva.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/MatchMessages.h"
 
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPlayer.h"
@@ -69,6 +72,7 @@
 #include "GameLogic/DayNightCycle.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/FiringTracker.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/DirectStrikeStats.h"
 #include "GameLogic/Locomotor.h"
@@ -106,7 +110,6 @@
 #include "GameLogic/Module/SubdualDamageHelper.h"
 #include "GameLogic/Module/SupplyWarehouseDockUpdate.h"
 #include "GameLogic/Module/TempWeaponBonusHelper.h"
-#include "GameLogic/Module/MarkAndRainBehavior.h"
 #include "GameLogic/Module/ToppleUpdate.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/Module/UpgradeModule.h"
@@ -267,6 +270,7 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 
 	m_notedPos = *getPosition();
 	m_notedAngle = getOrientation();
+	m_holdsMove = FALSE;
 
 	// Force the thing template to use the most overridden version of itself - jkmcd
 	// Note that after this, the object will be using m_template, which forces the usage of the 
@@ -341,7 +345,6 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	if( m_shroudClearingRange == -1.0f )
 		m_shroudClearingRange = m_visionRange;// Backwards compatible, and perfectly logical default to assign
 	m_shroudRange = 0.0f;
-	m_sightJammerCount = 0;
 
 	m_singleUseCommandUsed = false;
 
@@ -508,6 +511,12 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 
 	*curB = NULL;
 
+	// a player's unit limits ask every object it owns for its production queue, once for every limited
+	// type a computer weighs, and the modules never change after this
+	m_production = NULL;
+	for (BehaviorModule** m = m_behaviors; *m && m_production == NULL; ++m)
+		m_production = (*m)->getProductionUpdateInterface();
+
 	// onCollide asks every module for its collide interface on every collision, and a swarm of
 	// aircraft collides tens of thousands of times a frame (issue 144); the answer never changes
 	Int collideCount = 0;
@@ -518,10 +527,17 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	}
 	m_collides = MSGNEW("ModulePtrs") CollideModuleInterface*[collideCount + 1];
 	CollideModuleInterface** curC = m_collides;
+	m_isSalvageCrate = FALSE;
+	m_collidesLikeAUnit = TRUE;
+	static const NameKeyType key_SquishCollide = NAMEKEY("SquishCollide");
 	for (BehaviorModule** m = m_behaviors; *m; ++m)
 	{
-		if (CollideModuleInterface* collide = (*m)->getCollide())
-			*curC++ = collide;
+		CollideModuleInterface* collide = (*m)->getCollide();
+		if (collide == NULL)
+			continue;
+		*curC++ = collide;
+		m_isSalvageCrate = m_isSalvageCrate || collide->isSalvageCrateCollide();
+		m_collidesLikeAUnit = m_collidesLikeAUnit && (*m == m_physics || (*m)->getModuleNameKey() == key_SquishCollide);
 	}
 	*curC = NULL;
 
@@ -1270,7 +1286,7 @@ void Object::setScriptStatus( ObjectScriptStatusBit bit, Bool set )
 }
 
 //=============================================================================
-Bool Object::canCrushOrSquish(Object *otherObj, CrushSquishTestType testType ) const
+Bool Object::canCrushOrSquish(const Object *otherObj, CrushSquishTestType testType ) const
 {
 	DEBUG_ASSERTCRASH(this, ("null this in canCrushOrSquish"));
 
@@ -1999,14 +2015,36 @@ void Object::reactToTurretChange( WhichTurretType turret, Real oldRotation, Real
 void Object::reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle)
 {
 	//USE_PERF_TIMER(Object_reactToTransformChange)
-	RevealWakeGrid::noteMove( this, oldPos );
-	// every move, the ones too small to dirty the cells below included (PartitionManager::visitNearestFirst)
-	if (m_partitionData)
-		ThePartitionManager->noteObjectMoved( m_partitionData, oldPos, getPosition() );
 	// moved by something else: a dormant body's next run is no longer nothing.  Even a set to where it
 	// already is: that drops the altitude cache the awake run would have filled again at its turn.
 	if (m_physics)
 		m_physics->wakeIfDormant();
+	if (!m_holdsMove)
+		m_heldMoveFrom = *oldPos;
+	m_holdsMove = TRUE;
+	// a unit driven on the job pool (PhysicsBehavior::runAhead): the grids and the lists below are everybody's
+	if (!JobSystem::isInsideJob())
+		settleHeldMove();
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::settleHeldMove()
+{
+	if (!m_holdsMove)
+		return;
+	m_holdsMove = FALSE;
+	const Coord3D movedFrom = m_heldMoveFrom;
+	reactToMove( &movedFrom );
+}
+
+//-------------------------------------------------------------------------------------------------
+/// tells the world of a move that began at oldPos
+void Object::reactToMove(const Coord3D* oldPos)
+{
+	RevealWakeGrid::noteMove( this, oldPos );
+	// every move, the ones too small to dirty the cells below included (PartitionManager::visitNearestFirst)
+	if (m_partitionData)
+		ThePartitionManager->noteObjectMoved( m_partitionData, oldPos, getPosition() );
 	if(_isnan(getPosition()->x) || _isnan(getPosition()->y) || _isnan(getPosition()->z)) {
 		DEBUG_CRASH(("Object pos is nan."));
 		TheGameLogic->destroyObject(this);
@@ -2084,6 +2122,8 @@ void Object::rememberAsSeenBy( Int playerIndex )
 	seen.apparentPlayerIndex = ObjectSeenState::NO_APPARENT_PLAYER;
 	seen.nonStealthOccupants = 0;
 	seen.suppliesExhausted = FALSE;
+	seen.underConstruction = testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION );
+	seen.garrisoned = FALSE;
 
 	const BodyModuleInterface *body = getBodyModule();
 	seen.atFullHealth = body->getHealth() == body->getMaxHealth();
@@ -2095,6 +2135,7 @@ void Object::rememberAsSeenBy( Int playerIndex )
 		if( apparent )
 			seen.apparentPlayerIndex = apparent->getPlayerIndex();
 		seen.nonStealthOccupants = contain->getContainCount() - contain->getStealthUnitsContained();
+		seen.garrisoned = contain->isGarrisonable() && seen.nonStealthOccupants > 0;
 	}
 
 	static const NameKeyType key_warehouseUpdate = NAMEKEY( "SupplyWarehouseDockUpdate" );
@@ -2110,6 +2151,26 @@ void Object::forgetAsSeenBy( Int playerIndex )
 }
 
 //-------------------------------------------------------------------------------------------------
+void ObjectSeenState::xfer( Xfer *xfer, Bool hasBuildState )
+{
+	xfer->xferUnsignedInt( &teamID );
+	xfer->xferInt( &apparentPlayerIndex );
+	xfer->xferInt( &nonStealthOccupants );
+	xfer->xferBool( &suppliesExhausted );
+	xfer->xferBool( &atFullHealth );
+	if( hasBuildState )
+	{
+		xfer->xferBool( &underConstruction );
+		xfer->xferBool( &garrisoned );
+	}
+	else
+	{
+		underConstruction = FALSE;
+		garrisoned = FALSE;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** getShroudedStatus tells fogged from shrouded by whether the player "has ever seen" it, and that
 	* is only noted when something happens to ask while it is in sight - the drawing loop, on each
 	* machine for its own player.  Two machines disagree about it, so an order must not hang on it.
@@ -2120,15 +2181,19 @@ Bool Object::isUnknownTo( Int playerIndex ) const
 	if( getTemplate()->isKindOf( KINDOF_ALWAYS_VISIBLE ) )
 		return FALSE;
 
-	if( Object_isPlanHiddenFrom( testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ), getConstructionPercent(),
-															 ThePlayerList->getNthPlayer( playerIndex )->getRelationship( getTeam() ) ) )
+	// whose it is, a map lookup, matters to a building going up alone, and the AI asks this of every gun on the map
+	const Bool underConstruction = testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION );
+	if( underConstruction && Object_isPlanHiddenFrom( underConstruction, getConstructionPercent(),
+																										ThePlayerList->getNthPlayer( playerIndex )->getRelationship( getTeam() ) ) )
 		return TRUE;
 
 	// carried inside something, the same as getShroudedStatus answers
 	if( m_partitionData == NULL )
 		return FALSE;
 
-	if( m_partitionData->isInSightOf( playerIndex ) || getSeenStateFor( playerIndex ) != NULL )
+	// the memory first: one slot read, where sight walks every cell the object covers, and the AI asks this of
+	// every armed enemy on the map, most of them buildings remembered out of sight
+	if( getSeenStateFor( playerIndex ) != NULL || m_partitionData->isInSightOf( playerIndex ) )
 		return FALSE;
 
 	// A neutral building under fog rather than shroud is drawn for the player without ever having
@@ -2805,17 +2870,21 @@ void Object::onCollide( Object *other, const Coord3D *loc, const Coord3D *normal
 }
 
 //-------------------------------------------------------------------------------------------------
-Bool Object::isSalvageCrate() const
+TouchEffect Object::getTouchEffect( Object *other ) const
 {
-	for( BehaviorModule** m = m_behaviors; *m; ++m )
-	{
-		CollideModuleInterface* collide = (*m)->getCollide();
-		if( collide && collide->isSalvageCrateCollide() )
-		{
-			return true;
-		}
-	}
-	return false;
+	TouchEffect worst = TOUCH_DOES_NOTHING;
+	for (CollideModuleInterface** c = m_collides; *c && worst != TOUCH_ACTS; ++c)
+		worst = std::max(worst, (*c)->getTouchEffect(other));
+	return worst;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Object::isOrdinaryInCrowd() const
+{
+	return m_ai != NULL && m_physics != NULL && m_collidesLikeAUnit && !isEffectivelyDead()
+		&& !isKindOf( KINDOF_IMMOBILE ) && getContainedBy() == NULL && getTeam() != NULL && !getIsUndetectedDefector()
+		&& !testStatus( OBJECT_STATUS_PARACHUTING ) && !testStatus( OBJECT_STATUS_NO_COLLISIONS )
+		&& m_physics->isOrdinaryInCrowd() && m_ai->isOrdinaryInCrowd();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3447,6 +3516,19 @@ void Object::scoreTheKill( const Object *victim )
 	if (controller == victimController)
 	{
 		return;
+	}
+
+	// both seats' trade ledgers (AIPlayer::recordTrade): the unit that takes the experience for this kill,
+	// up its producers as below, killed the victim's build cost, and the victim's type lost it to that unit.
+	// Not up from a building: a defence's producer is the dozer that put it up.
+	{
+		const Object *earner = isKindOf( KINDOF_STRUCTURE ) ? NULL : findExperienceEarner( this );
+		const ThingTemplate *killerType = (earner ? earner : this)->getTemplate();
+		const Real value = INT_TO_REAL( victim->getTemplate()->calcCostToBuild( victimController ) );
+		if (controller && controller->getAIPlayer())
+			controller->getAIPlayer()->recordTrade( killerType, victim->getTemplate(), value, TRUE );
+		if (victimController && victimController->getAIPlayer())
+			victimController->getAIPlayer()->recordTrade( victim->getTemplate(), killerType, value, FALSE );
 	}
 
 	// a Direct Strike wave unit's kill, for the match's record
@@ -4683,7 +4765,7 @@ void Object::crc( Xfer *xfer )
 //-------------------------------------------------------------------------------------------------
 /** One module's xfer, which names the module when it throws.  A release build compiles the
 	* DEBUG_CRASH of GameState::xferSaveData out, so without this a save, a load or a replay
-	* checkpoint that died in a module said only the last "Xfer Object" line (report 1858). */
+	* checkpoint that died in a mod's module said only the last "Xfer Object" line (report 1858). */
 //-------------------------------------------------------------------------------------------------
 static void xferModule( Xfer *xfer, BehaviorModule *module, const Object *obj )
 {
@@ -4722,13 +4804,15 @@ static void xferModule( Xfer *xfer, BehaviorModule *module, const Object *obj )
 	* 17: the rank auras gone; versions 14 to 16 are read and thrown away
 	* 18: the hotkey squad a group panel reinforcement is walking to
 	* 19: the position and angle the partition last reacted to
+	* 20: no jammer count; versions 13 to 19 read it and throw it away
+	* 21: the memory of 10 knows a building going up and a garrison
 	*/
 //-------------------------------------------------------------------------------------------------
 void Object::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 19;
+	const XferVersion currentVersion = 21;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -4867,14 +4951,7 @@ void Object::xfer( Xfer *xfer )
 	if( version >= 10 )
 	{
 		for( Int playerIndex = 0; playerIndex < MAX_PLAYER_COUNT; ++playerIndex )
-		{
-			ObjectSeenState &seen = m_seenState[ playerIndex ];
-			xfer->xferUnsignedInt( &seen.teamID );
-			xfer->xferInt( &seen.apparentPlayerIndex );
-			xfer->xferInt( &seen.nonStealthOccupants );
-			xfer->xferBool( &seen.suppliesExhausted );
-			xfer->xferBool( &seen.atFullHealth );
-		}
+			m_seenState[ playerIndex ].xfer( xfer, version >= 21 );
 	}
 
 	// sighting info, last threat
@@ -5202,8 +5279,12 @@ void Object::xfer( Xfer *xfer )
 		}
 	}
 
-	if( version >= 13 )
-		xfer->xferInt( &m_sightJammerCount );
+	// a save from when jammers cut sight: versions 13 to 19 carry the count, read and thrown away
+	if( version >= 13 && version <= 19 )
+	{
+		Int discardSightJammerCount;
+		xfer->xferInt( &discardSightJammerCount );
+	}
 
 	// a save from when the rank ladder lived: five aura kinds at 14, eleven at 15 and 16, the rally's
 	// end, and at 16 the ten gathered since the unit's last turn
@@ -5251,6 +5332,10 @@ void Object::loadPostProcess()
 		m_containedBy = TheGameLogic->findObjectByID(m_xferContainedByID);
 	else
 		m_containedBy = NULL;
+
+	// the drawable was bound in its owner's colour before xfer read the custom one
+	if( m_indicatorColor != 0 && m_drawable )
+		m_drawable->changedTeam();
 
 }  // end loadPostProcess
 
@@ -5372,6 +5457,13 @@ void Object::onCapture( Player *oldOwner, Player *newOwner )
 
 	// this gets the new owner some points
 	newOwner->getScoreKeeper()->addObjectCaptured(this);
+	// a beaten player's buildings pass to an ally (Player::surrender), which is no capture to tell;
+	// neither is soldiers walking into a neutral house, and a real capturer throws the garrison out first
+	const Bool isGarrisonMovingIn = m_contain && m_contain->isGarrisonable() && m_contain->getContainCount() > 0;
+	if( isKindOf( KINDOF_STRUCTURE ) && oldOwner != newOwner && newOwner->isPlayableSide() && !isGarrisonMovingIn
+			&& oldOwner->getRelationship( newOwner->getDefaultTeam() ) != ALLIES )
+		MatchMessages_note( NOTE_CAPTURED, newOwner, MatchMessages_picture( getTemplate() ), 0,
+			oldOwner->isPlayableSide() ? oldOwner : NULL, getPosition() );
 
 	// rip through the behavior modules and call the onCapture for any modules that care
 	for( BehaviorModule **module = m_behaviors; *module; ++module )
@@ -5417,6 +5509,8 @@ void Object::onDie( DamageInfo *damageInfo )
 	
 	Bool selfInflicted = (damageInfo->in.m_sourceID == getID());
 
+	FogOrder_structureGone( this );
+
 	//
 	// FIRST, call our die modules - unless nothing has been built here yet, in which case they are
 	// exactly what must not run: the die modules are the explosion, the collapse and the rubble of a
@@ -5436,9 +5530,6 @@ void Object::onDie( DamageInfo *damageInfo )
 			if (die)
 				die->onDie(damageInfo);
 		}
-
-		// Turkiye's guns: a kill an eye saw starts a burst on the guns that reach it
-		MarkAndRainBehavior::onDeath( this );
 	}
 
 	// When objects die we remove from the radar as they're really not interesting anymore
@@ -5467,6 +5558,9 @@ void Object::onDie( DamageInfo *damageInfo )
 	handlePartitionCellMaintenance();
 	if(m_team)
 		m_team->notifyTeamOfObjectDeath();
+
+	if( isKindOf( KINDOF_HERO ) && !selfInflicted && getControllingPlayer() )
+		MatchMessages_note( NOTE_LOST, getControllingPlayer(), MatchMessages_picture( getTemplate() ), 0, NULL, getPosition() );
 
 	if (isLocallyControlled() && !selfInflicted) // wasLocallyControlled? :-)
 	{
@@ -5656,6 +5750,29 @@ void Object::wakeWeaponStatusHelper() const
 }
 
 //-------------------------------------------------------------------------------------------------
+void Object::prefetchHotFields() const
+{
+	prefetchSpan( this, &m_drawable );
+	prefetchLine( &m_status );
+	prefetchLine( &m_disabledMask );
+	prefetchSpan( &m_behaviors, &m_partitionData );
+	prefetchSpan( &m_team, &m_curWeaponSetFlags );
+	prefetchSpan( &m_enteredOrExitedFrame, &m_numTriggerAreasActive );
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::prefetchHotParts() const
+{
+	if (m_drawable)
+	{
+		prefetchSpan( m_drawable, m_drawable->getPosition() );
+		prefetchLine( m_drawable->getModelConditionFlagsAddress() );
+	}
+	if (m_partitionData)
+		m_partitionData->prefetchHotFields();
+}
+
+//-------------------------------------------------------------------------------------------------
 /// We have moved a 'significant' amount, so do maintenence that can be considered 'cell-based'
 void Object::onPartitionCellChange()
 {
@@ -5799,33 +5916,6 @@ void Object::removeThreat()
 }
 
 //-------------------------------------------------------------------------------------------------
-/** A jammed drone or spotter still sees what is under its feet, and nothing a battery could use. */
-//-------------------------------------------------------------------------------------------------
-static const Real JAMMED_SHROUD_CLEARING_RANGE = 30.0f;
-
-void Object::addSightJammer()
-{
-	++m_sightJammerCount;
-	if( m_sightJammerCount == 1 )
-		handleShroud();
-}
-
-//-------------------------------------------------------------------------------------------------
-void Object::removeSightJammer()
-{
-	DEBUG_ASSERTCRASH( m_sightJammerCount > 0, ("removeSightJammer on '%s' with no jammer on it", getTemplate()->getName().str()) );
-	--m_sightJammerCount;
-	if( m_sightJammerCount == 0 )
-		handleShroud();
-}
-
-//-------------------------------------------------------------------------------------------------
-Bool Object::isSpotter() const
-{
-	return getTemplate()->hasSpotterSight();
-}
-
-//-------------------------------------------------------------------------------------------------
 void Object::look()
 {
 	if( ! m_partitionLastLook->isInvalid() )
@@ -5858,16 +5948,13 @@ void Object::look()
 			// applied here and not in getShroudClearingRange, so the sight bonuses that multiply the
 			// stored range and later divide it back out never bake the weapon cap into it.  A dozer or
 			// a worker carries a mine-clearing weapon a few feet long, and capped by it the builder
-			// was blind: it keeps its template's sight.  So does a spotter, whose sight is its job and
-			// whose carbine is for show
+			// was blind: it keeps its template's sight.
 			Real shroudClearingRange = getShroudClearingRange();
-			if( !isKindOf( KINDOF_STRUCTURE ) && !isKindOf( KINDOF_DOZER ) && !isSpotter() )
+			if( !isKindOf( KINDOF_STRUCTURE ) && !isKindOf( KINDOF_DOZER ) )
 				shroudClearingRange = Object_armedShroudClearingRange( shroudClearingRange, getLargestWeaponRange() );
 			// night clears the fog less far (DayNightCycle.h); a reveal ability (INERT) opens its whole circle
 			if( !isKindOf( KINDOF_INERT ) )
 				shroudClearingRange *= DayNight_sightScaleFor( getID(), TheGameLogic->getFrame() );
-			if( isSightJammed() )
-				shroudClearingRange = min( shroudClearingRange, JAMMED_SHROUD_CLEARING_RANGE );
 
 			if( shroudClearingRange > 0.0f )
 			{
@@ -6858,21 +6945,8 @@ void Object::clearLeechRangeModeForAllWeapons()
 // ------------------------------------------------------------------------------------------------
 ProductionUpdateInterface* Object::getProductionUpdateInterface( void )
 {
-	ProductionUpdateInterface *pui;
-
-	// tell our update modules that we intend to do this special power.
-	for( BehaviorModule** u = m_behaviors; *u; ++u )
-	{
-
-		pui = (*u)->getProductionUpdateInterface();
-		if( pui )
-			return pui;
-
-	}  // end for
-
-	return NULL;
-
-}  // end getProductionUpdateInterface
+	return m_production;
+}
 
 // ------------------------------------------------------------------------------------------------
 // Search our special power modules for a specific one.

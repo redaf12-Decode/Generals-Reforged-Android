@@ -124,6 +124,18 @@ public:
 
 	virtual Drawable *firstDrawable( void ) { return m_drawableList; }
 
+	/// what a walk of the drawable list reads of each one
+	enum WalkReads { WALK_PLACES, WALK_DRAWABLES, WALK_OBJECTS };
+	/** For a walk standing at `draw`: asks for the memory of the drawables a few places on.  The list alone
+		* names only the next one, so with ten thousand units a pass's ten walks were mostly waiting for memory. */
+	void prefetchDrawablesAfter( const Drawable *draw, WalkReads reads ) const;
+
+	/// does a walk's work for one drawable inside a job, or answers FALSE with nothing changed
+	typedef Bool (*DrawableJob)( Drawable *draw, void *context );
+	/** Runs `job` on the job pool for every drawable.  Returns the ones it answered FALSE for, in the list's order,
+		* for the caller to do itself: by id, since doing one may free another.  Good until the next call. */
+	const std::vector<DrawableID> &walkDrawablesInJobs( WalkReads reads, DrawableJob job, void *context );
+
 	virtual GameMessage::Type evaluateContextCommand( Drawable *draw, 
 																										const Coord3D *pos, 
 																										CommandTranslator::CommandEvaluateType cmdType );
@@ -144,13 +156,16 @@ public:
 	virtual void addGroundMark(const Coord3D *pos, Real radius, Int type) {}	///< the Battle Marks option: a burn that fades, nothing logic reads
 	virtual void addCrater(const Coord3D *pos, Real radius) {}	///< the same option's dent under a big blast, one a spot
 	virtual void structureFell(const Coord3D *pos, Real radius) {}							///< a building is down: what the client alone does about it
+	virtual void foliageHit(const Coord3D *pos, Real radius, Bool fire) {}	///< a blast throws the grass off and the trees down, a flame sets them alight; nothing logic reads
 	virtual void splashInWater(const Coord3D *pos, Real radius) {}							///< the Water Splashes option: a blast or a body came down here, nothing logic reads
-	virtual void structureCollapsing(Drawable *draw, Real height) {}	///< the Collapse option: this drawable's model as it stands is the building's last, nothing logic reads
+	virtual void structureCollapsing(Drawable *draw, Real height) {}	///< the Buildings Break option: this drawable's model as it stands is the building's last, nothing logic reads
 
 	virtual Bool loadMap( AsciiString mapName );  ///< load a map into our scene
 	virtual void unloadMap( AsciiString mapName );  ///< unload the specified map from our scene
 
-	virtual void iterateDrawablesInRegion( Region3D *region, GameClientFuncPtr userFunc, void *userData );		///< Calls userFunc for each drawable contained within the region
+	/** Calls userFunc for each drawable contained within the region.  With `tryInJob`, only for the ones that answered
+		* FALSE to it in a job. */
+	virtual void iterateDrawablesInRegion( Region3D *region, GameClientFuncPtr userFunc, void *userData, DrawableJob tryInJob = NULL );
 
 	virtual Drawable *friend_createDrawable( const ThingTemplate *thing, DrawableStatus statusBits = DRAWABLE_STATUS_NONE ) = 0;
 	virtual void destroyDrawable( Drawable *draw );											///< Destroy the given drawable
@@ -200,7 +215,13 @@ protected:
 	UnsignedInt m_frame;																				///< Simulation frame number from server
 	UnsignedInt m_frameForDraw = 0;																///< see takeFrameForDraw
 
+	void linkDrawable( Drawable *draw );												///< to the head of m_drawableList
+	void unlinkDrawable( Drawable *draw );											///< and off it
 	Drawable *m_drawableList;																		///< All of the drawables in the world
+	DrawablePtrVector m_drawableSlots;													///< the same ones, the list's last first; NULL where one has left
+	size_t m_emptyDrawableSlots = 0;
+	std::vector<Byte> m_isSlotWalked;														///< walkDrawablesInJobs: by slot, whether the job did it
+	std::vector<DrawableID> m_leftByWalk;												///< and what it returns
 //	DrawablePtrHash m_drawableHash;															///< Used for DrawableID lookups
 	DrawablePtrVector m_drawableVector;
 	std::vector<Drawable*> m_destroyedInTick;										///< destroyed inside a tick: unlinked by linkDrawablesOfTick, deleted by flushDestroyedDrawables

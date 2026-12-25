@@ -64,6 +64,10 @@
 //                          One step at a time.  Refused in a network match, a replay and a guarded
 //                          match; let go by the end of the match.  Under -headless nothing is drawn.
 //   step release           back to the wall clock: {"ok":true,"cmd":"step","released":true,"frame":F}
+//   rlreset <seed>         the training's practice maps (Maps\RLPractice02_0 to _16) as their match began,
+//                          without the load: everything but the two Command Centers destroyed, 10000 a
+//                          seat, the logic stream on <seed>.  Between two steps of a headless offline
+//                          skirmish only; the first frame of the next step does it.
 //   objects <slot>         read now: {"ok":true,"cmd":"objects","frame":F,"slot":S,"money":M,
 //                          "power":{"produced":P,"consumed":C},"defeated":false,"objects":[{"template",
 //                          "id","x","y","kind":"structure|builder|unit","health":0..100,
@@ -88,6 +92,7 @@
 //   buildspot <slot> <template> <x> <y> <radius>
 //                          read now: the legal spot nearest (x,y) within radius by construct's own
 //                          test, {"ok":true,"cmd":"buildspot","x":..,"y":..}, or ok false.
+//   ground <x> <y>         read now: the terrain under that screen pixel, {"ok":true,"ground":[x,y,z]}.
 //   sell <slot> <id>       the sell button on that structure (id from objects, '#' optional): MSG_SELL
 //                          with its id, handed to the dispatcher inside the frame for that seat.
 //                          {"ok":true,"cmd":"sell","id":id,"template":"..."}; the money comes when the
@@ -146,7 +151,21 @@
 // The LAN lobby, through its own controls (LanControl_command in LanGameOptionsMenu.cpp), with the game
 // started to the shell: lan status | list | lobby | name <name> | host [<name> [<map>]] | join <game> |
 // side <faction|random|observer> | color <n|random> | team <n|none> | spot <n|random> | ready |
-// map <map> | option speed|cash|unitlimit|prorules|daynight|regrow <value> | start | leave.
+// map <map> | option speed|cash|unitlimit|prorules|daynight|regrow <value> | start | say <words> | leave.
+//
+// The console's `agent on [port]` opens this same socket in a game that was not started with -control, for
+// an agent (Claude, reinforcement_learning/claude_live.py) that plays the signed-in player's own seat.  It
+// then answers ping, format, mapinfo, observe, buildspot, cmd, chat and online alone, for the local seat
+// alone, and it is what lets cmd and observe into an online match: a classic custom game, never a rated one
+// (OnlineControl.h).  The others are told in the chat.  It closes with `agent off` or the sign-in.
+//
+// The online lobby and room, signed in: online status | list | lobby | host <name> | join <game> | side |
+// color | team | spot | ready | map | option speed|cash|unitlimit|superweapons|peace|prorules|daynight|regrow
+// <value> | start | say <words> | leave, each as its lan namesake.  Classic rooms alone, and a room behind a
+// password is the player's to join.
+//
+// chat all|allies <words> speaks in the running match.  chat log <from> is what was said there, the player's own
+// lines too: {"ok":true,"cmd":"chat","total":T,"lines":[...]}, the lines numbered from <from> to T - 1.
 //
 // format binary|json: how this connection gets observe and mapinfo, JSON until it asks.  Binary is one
 // WebSocket binary frame: a header naming its sections, a JSON section for the few things, and fixed-size
@@ -166,6 +185,11 @@
 
 #include "Lib/BaseType.h"
 
+#include <string>
+
+class AsciiString;
+class UnicodeString;
+
 /** Accept connections, read commands, send replies.  Called once per engine pass. */
 extern void ControlServer_poll( void );
 
@@ -180,12 +204,34 @@ extern Bool ControlServer_isLockstep( void );
 /** How many logic frames the running step still owes, 0 between steps. */
 extern Int ControlServer_stepFramesOwed( void );
 
-/** Whether a script's touch finger is the mouse and is down.  Its press goes down the message stream
-	  only, so the mouse's own button reads up all the while; the touch gestures ask this instead. */
-extern Bool ControlServer_drillMouseDown( void );
-
 /** Close the socket.  Called when the engine shuts down. */
 extern void ControlServer_shutdown( void );
+
+static const Int CONTROL_DEFAULT_PORT = 8787;
+
+/** The console's agent on: this socket for the signed-in player's own seat, on that port, or on -control's
+	  when it is up already.  FALSE, and why, when the account may not or the port is taken. */
+extern Bool ControlServer_openAgent( Int port, AsciiString *why );
+
+/** agent off.  A socket -control opened stays up, without the online matches. */
+extern void ControlServer_closeAgent( void );
+
+/** The port the agent answers on, 0 while it is closed. */
+extern Int ControlServer_agentPort( void );
+
+/** Whether a socket the console opened answers that command line. */
+extern Bool ControlServer_isAgentVerb( const char *command );
+
+/** A JSON string literal of text, for the replies other files build. */
+extern void ControlServer_appendJson( std::string &out, const char *text );
+extern void ControlServer_appendJson( std::string &out, const UnicodeString &text );
+
+/** The words of a room's verbs, the LAN's and the online ones alike (LanGameOptionsMenu.cpp): an army by its
+	  template's name or random or observer, a number or the word that stands for -1, and a multiplayer map by its
+	  path, its folder or its own name.  FALSE when the word is none, for a map with why. */
+extern Bool ControlServer_readArmy( const AsciiString &word, Int *index );
+extern Bool ControlServer_readNumber( const AsciiString &word, const char *minusOne, Int *value );
+extern Bool ControlServer_findMap( const AsciiString &asked, AsciiString *key, AsciiString *why );
 
 /** The WebSocket handshake reply for a client key: SHA-1 of the key and the protocol's own GUID,
 	  base64'd.  Public because it is the one piece of this file that can be tested without a socket,

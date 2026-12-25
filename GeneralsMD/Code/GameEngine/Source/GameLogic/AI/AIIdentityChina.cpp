@@ -188,6 +188,8 @@ static Bool knows( const Object *obj, Int me )
 {
 	if( obj->isUnknownTo( me ) )
 		return FALSE;
+	if( aiUnattackable( obj ) && ThePlayerList->getNthPlayer( me )->getRelationship( obj->getTeam() ) != ALLIES )
+		return FALSE;
 	return !obj->testStatus( OBJECT_STATUS_STEALTHED ) || obj->testStatus( OBJECT_STATUS_DETECTED );
 }
 
@@ -535,7 +537,6 @@ Bool AIIdentityChina::breachDrop( Real radius, Coord3D *target )
 		DEBUG_LOG(("AI IDENTITY frame %d player %d drops tanks into the breach at (%.0f,%.0f), %d of ours there, held %d frames\n",
 			now, me, target->x, target->y, bestCompany, m_dropHeldSince != 0 ? (Int)( now - m_dropHeldSince ) : 0));
 		m_dropHeldSince = 0;
-		m_ai->noteSuperweaponAim( target );
 		return TRUE;
 	}
 	if( m_dropHeldSince == 0 )
@@ -718,7 +719,6 @@ Bool AIIdentityChina::nukeProduction( const SpecialPowerTemplate *power, Int ene
 	target->z = TheTerrainLogic->getGroundHeight( target->x, target->y );
 	DEBUG_LOG(("AI IDENTITY frame %d player %d aims '%s' at production and power (%.0f,%.0f): %d buildings worth %d round '%s'\n",
 		TheGameLogic->getFrame(), me, power->getName().str(), target->x, target->y, bestCount, bestWorth, best->getTemplate()->getName().str()));
-	m_ai->noteSuperweaponAim( target );
 	return TRUE;
 }
 

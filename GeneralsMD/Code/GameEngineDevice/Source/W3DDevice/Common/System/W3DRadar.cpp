@@ -64,7 +64,6 @@
 #include "GameClient/Line2D.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/PlayerColorScheme.h"
-#include "GameClient/RadarContactMarks.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/Water.h"
 #include "W3DDevice/Common/W3DRadar.h"
@@ -93,6 +92,9 @@ enum { RADAR_TERRAIN_TEXTURE_SIZE = 256 };
 // in eighths of the cell's own alpha, keeps a narrow strip of fog or shroud visibly dark.
 enum { RADAR_SHROUD_MAX_SCALE = 2, RADAR_SHROUD_MAX_TEXTURE = 512, RADAR_SHROUD_RAMP_CELLS = 3,
 			 RADAR_SHROUD_FLOOR_EIGHTHS = 3 };
+
+// the black over ground in the fog, out of 255
+enum { RADAR_FOG_ALPHA = 127 };
 
 // The lobby map preview has marked the money with a dollar coin and the tech buildings with a star
 // since 2003 (SkirmishGameOptionsMenu.cpp, "Cash" and "TecBuilding"), so the minimap uses the same
@@ -315,6 +317,50 @@ void W3DRadar::drawHeroIcon( Int pixelX, Int pixelY, Int width, Int height, cons
 
 static void fillClipped( const IRegion2D &clip, Int x, Int y, Int size, UnsignedInt colour );
 
+/// a dashed line's pattern in pixels; `march` slides the dashes from `from` toward `to`
+struct DashPattern
+{
+	Real on;
+	Real off;
+	Real march;
+	Real width;
+	Color color;
+	Color keyline;		///< a pixel wider all round
+};
+
+static void drawDashedLine( const IRegion2D &clip, const ICoord2D &from, const ICoord2D &to, const DashPattern &dashes )
+{
+	const Real dx = INT_TO_REAL( to.x - from.x );
+	const Real dy = INT_TO_REAL( to.y - from.y );
+	const Real length = sqrtf( dx * dx + dy * dy );
+	if( length < 1.0f )
+		return;
+	const Real ux = dx / length;
+	const Real uy = dy / length;
+	auto drawPart = [&]( Real start, Real end, Real width, Color color )
+	{
+		ICoord2D dashFrom, dashTo, clippedFrom, clippedTo;
+		dashFrom.x = from.x + REAL_TO_INT( ux * start );
+		dashFrom.y = from.y + REAL_TO_INT( uy * start );
+		dashTo.x = from.x + REAL_TO_INT( ux * end );
+		dashTo.y = from.y + REAL_TO_INT( uy * end );
+		if( ClipLine2D( &dashFrom, &dashTo, &clippedFrom, &clippedTo, &clip ) )
+			TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, width, color );
+	};
+
+	const Real period = dashes.on + dashes.off;
+	for( Real along = fmodf( dashes.march, period ) - period; along < length; along += period )
+	{
+		const Real start = max( along, 0.0f );
+		const Real end = min( along + dashes.on, length );
+		if( end <= start )
+			continue;
+		// the keyline runs a pixel past each end of the dash, as well as to either side of it
+		drawPart( start - 1.0f, end + 1.0f, dashes.width + 2.0f, dashes.keyline );
+		drawPart( start, end, dashes.width, dashes.color );
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** A dashed white line from each of the local player's units walking to its hotkey squad to where
 	* it walks, and a white dot where it walks to, from the copy update took at the sync point: draw
@@ -325,13 +371,10 @@ static void fillClipped( const IRegion2D &clip, Int x, Int y, Int size, Unsigned
 //-------------------------------------------------------------------------------------------------
 void W3DRadar::drawReinforcementLines( Int pixelX, Int pixelY, Int width, Int height )
 {
-	const Real dashOn = 6.0f;
-	const Real dashOff = 4.0f;
-	const Real lineWidth = 3.0f;
-	const Real keylineWidth = lineWidth + 2.0f;
 	const Int dot = 5;
 	const Color lineColor = GameMakeColor( 255, 255, 255, 255 );
 	const Color keylineColor = GameMakeColor( 12, 12, 12, 255 );
+	const DashPattern DASHES = { 6.0f, 4.0f, 0.0f, 3.0f, lineColor, keylineColor };
 
 	IRegion2D clip;
 	clip.lo.x = pixelX;
@@ -346,35 +389,7 @@ void W3DRadar::drawReinforcementLines( Int pixelX, Int pixelY, Int width, Int he
 		worldToPixel( &line.from, &from );
 		worldToPixel( &line.to, &to );
 
-		const Real dx = INT_TO_REAL( to.x - from.x );
-		const Real dy = INT_TO_REAL( to.y - from.y );
-		const Real length = sqrtf( dx * dx + dy * dy );
-		if( length >= 1.0f )
-		{
-			const Real ux = dx / length;
-			const Real uy = dy / length;
-
-			for( Real along = 0.0f; along < length; along += dashOn + dashOff )
-			{
-				const Real end = min( along + dashOn, length );
-				ICoord2D dashFrom, dashTo, clippedFrom, clippedTo;
-
-				// the keyline runs a pixel past each end of the dash, as well as to either side of it
-				dashFrom.x = from.x + REAL_TO_INT( ux * (along - 1.0f) );
-				dashFrom.y = from.y + REAL_TO_INT( uy * (along - 1.0f) );
-				dashTo.x = from.x + REAL_TO_INT( ux * (end + 1.0f) );
-				dashTo.y = from.y + REAL_TO_INT( uy * (end + 1.0f) );
-				if( ClipLine2D( &dashFrom, &dashTo, &clippedFrom, &clippedTo, &clip ) )
-					TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, keylineWidth, keylineColor );
-
-				dashFrom.x = from.x + REAL_TO_INT( ux * along );
-				dashFrom.y = from.y + REAL_TO_INT( uy * along );
-				dashTo.x = from.x + REAL_TO_INT( ux * end );
-				dashTo.y = from.y + REAL_TO_INT( uy * end );
-				if( ClipLine2D( &dashFrom, &dashTo, &clippedFrom, &clippedTo, &clip ) )
-					TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, lineWidth, lineColor );
-			}
-		}
+		drawDashedLine( clip, from, to, DASHES );
 
 		// the destination, on top of the last dash
 		fillClipped( clip, to.x - (dot + 2) / 2, to.y - (dot + 2) / 2, dot + 2, keylineColor );
@@ -544,99 +559,6 @@ static void fillQuadClipped( const IRegion2D &clip, const Real *cx, const Real *
 		const Int x1 = min( (Int)clip.hi.x - 1, halfOpen ? REAL_TO_INT_CEIL( right - 0.5f ) - 1 : REAL_TO_INT_FLOOR( right - 0.5f ) );
 		if( x1 >= x0 )
 			TheDisplay->drawFillRect( x0, row, x1 - x0 + 1, 1, colour );
-	}
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The radar's contacts on the minimap: this sweep's as a red square on a dark keyline with a dim
-	* ring round it, the sweep before as a small red square fading out as the next sweep comes due.
-	* A SIHA recon area is a dashed green ring, and a contact it saw an amber square, as recon_v1 has
-	* them: amber says the type is known. */
-//-------------------------------------------------------------------------------------------------
-void W3DRadar::drawRadarContacts( Int pixelX, Int pixelY, Int width, Int height )
-{
-	const std::vector<RadarContact> &fresh = RadarContactMarks_fresh();
-	const std::vector<RadarContact> &echoes = RadarContactMarks_echoes();
-	const std::vector<RadarReconArea> &areas = RadarContactMarks_areas();
-	if( fresh.empty() && echoes.empty() && areas.empty() )
-		return;
-
-	IRegion2D clip;
-	clip.lo.x = pixelX;
-	clip.lo.y = pixelY;
-	clip.hi.x = pixelX + width;
-	clip.hi.y = pixelY + height;
-
-	const Int dashes = 48;
-	const Color areaColour = (Color)( (RadarContactLook::AreaGreen & 0x00FFFFFF) | 0xE6000000 );
-	for( size_t i = 0; i < areas.size(); ++i )
-	{
-		ICoord2D centre;
-		worldToPixel( &areas[ i ].pos, &centre );
-		const Real rx = areas[ i ].radius * m_drawTransform.scaleX;
-		const Real ry = areas[ i ].radius * m_drawTransform.scaleY;
-		for( Int s = 0; s < dashes; s += 2 )
-		{
-			Real a0 = TWO_PI * s / dashes;
-			Real a1 = TWO_PI * (s + 1) / dashes;
-			ICoord2D from, to, clippedFrom, clippedTo;
-			from.x = centre.x + REAL_TO_INT( Cos( a0 ) * rx );
-			from.y = centre.y + REAL_TO_INT( Sin( a0 ) * ry );
-			to.x = centre.x + REAL_TO_INT( Cos( a1 ) * rx );
-			to.y = centre.y + REAL_TO_INT( Sin( a1 ) * ry );
-			if( ClipLine2D( &from, &to, &clippedFrom, &clippedTo, &clip ) )
-				TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, 1.0f, areaColour );
-		}
-	}
-
-	// the ring is opaque, a darker shade of the contact's red: twelve translucent segments blended
-	// twice where they meet and the ring came out beaded
-	const UnsignedInt red = RadarContactLook::Colour & 0x00FFFFFF;
-	const Color ringColour = GameMakeColor( (UnsignedByte)(((red >> 16) & 0xFF) * 3 / 5), (UnsignedByte)(((red >> 8) & 0xFF) * 3 / 5),
-																					(UnsignedByte)((red & 0xFF) * 3 / 5), 255 );
-	const Color keyline = GameMakeColor( 8, 10, 8, 200 );
-	const Int pip = RadarContactLook::MinimapPip;
-	const Real ringRadius = RadarContactLook::MinimapRing * 0.5f;
-	const Int ringSegments = 12;
-	const Int dot = RadarContactLook::MinimapReconDot;
-
-	for( size_t i = 0; i < fresh.size(); ++i )
-	{
-		ICoord2D pixel;
-		worldToPixel( &fresh[ i ].pos, &pixel );
-
-		if( fresh[ i ].recon )
-		{
-			fillClipped( clip, pixel.x - (dot + 2) / 2, pixel.y - (dot + 2) / 2, dot + 2, keyline );
-			fillClipped( clip, pixel.x - dot / 2, pixel.y - dot / 2, dot, RadarContactLook::Amber );
-			continue;
-		}
-
-		for( Int s = 0; s < ringSegments; ++s )
-		{
-			Real a0 = TWO_PI * s / ringSegments;
-			Real a1 = TWO_PI * (s + 1) / ringSegments;
-			ICoord2D from, to, clippedFrom, clippedTo;
-			from.x = pixel.x + REAL_TO_INT( Cos( a0 ) * ringRadius );
-			from.y = pixel.y + REAL_TO_INT( Sin( a0 ) * ringRadius );
-			to.x = pixel.x + REAL_TO_INT( Cos( a1 ) * ringRadius );
-			to.y = pixel.y + REAL_TO_INT( Sin( a1 ) * ringRadius );
-			if( ClipLine2D( &from, &to, &clippedFrom, &clippedTo, &clip ) )
-				TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, 1.0f, ringColour );
-		}
-		fillClipped( clip, pixel.x - (pip + 2) / 2, pixel.y - (pip + 2) / 2, pip + 2, keyline );
-		fillClipped( clip, pixel.x - pip / 2, pixel.y - pip / 2, pip, RadarContactLook::Colour );
-	}
-
-	const UnsignedInt echoAlpha = REAL_TO_UNSIGNEDBYTE( 255.0f * (1.0f - RadarContactMarks_sweepAge()) );
-	const Int echo = RadarContactLook::MinimapEcho;
-	for( size_t i = 0; i < echoes.size(); ++i )
-	{
-		if( echoes[ i ].recon )
-			continue;		// the area sees it again next sweep, as on the ground
-		ICoord2D pixel;
-		worldToPixel( &echoes[ i ].pos, &pixel );
-		fillClipped( clip, pixel.x - echo / 2, pixel.y - echo / 2, echo, red | (echoAlpha << 24) );
 	}
 }
 
@@ -1079,8 +1001,7 @@ void W3DRadar::drawSingleBeaconEvent( Int pixelX, Int pixelY, Int width, Int hei
 	*   structure lost   a cross where the building stood
 	*   built, upgraded  a tick
 	*   stealth          a diamond; one of yours revealed has a dot in it
-	*   ally signal      the ground mark small, by the type it borrowed: crossed blades and chevrons
-	*                    driving in, a shield and chevrons beating outward, an eye and closing brackets
+	*   ally signal      nothing here: drawSignals has a picture for each
 	*   anything else    EA's triangle, small and still
 	* Every stroke lies on a dark keyline a pixel wider all round, as the reinforcement lines do, so
 	* it reads on snow and on dark ground alike.  A new mark pops in at twice its size over a fifth
@@ -1090,8 +1011,8 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
 {
 	const RadarEvent *event = &m_event[ index ];
 
-	// half sizes at the 220 pixel radar of a 1080p HUD, by RadarEventMark: unit, harvester, structure, signal
-	static const Real HALF_SIZE[ RADAR_MARK_COUNT ] = { 4.0f, 5.0f, 7.0f, 4.5f };
+	// half sizes at the 220 pixel radar of a 1080p HUD, by RadarEventMark: unit, harvester, structure
+	static const Real HALF_SIZE[ RADAR_MARK_SIGNAL ] = { 4.0f, 5.0f, 7.0f };
 	const Real POP_FRAMES = LOGICFRAMES_PER_SECOND * 0.2f;
 	const Real PULSE_FRAMES = LOGICFRAMES_PER_SECOND * 1.0f;
 	const Real strokeWidth = 2.0f;
@@ -1112,7 +1033,7 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
 		return;
 
 	const Real scale = max( 1.0f, max( width, height ) / 220.0f );
-	const Int mark = event->mark < RADAR_MARK_COUNT ? event->mark : RADAR_MARK_UNIT;
+	const Int mark = event->mark < RADAR_MARK_SIGNAL ? event->mark : RADAR_MARK_UNIT;
 	Real s = HALF_SIZE[ mark ] * scale;
 	if( age < POP_FRAMES )
 		s *= 2.0f - age / POP_FRAMES;
@@ -1124,7 +1045,7 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
 
 	const Color stroke = GameMakeColor( (UnsignedByte)event->color1.red, (UnsignedByte)event->color1.green,
 																			(UnsignedByte)event->color1.blue, REAL_TO_UNSIGNEDBYTE( event->color1.alpha * fade ) );
-	Color keyline = GameMakeColor( 8, 10, 8, REAL_TO_UNSIGNEDBYTE( 200.0f * fade ) );	// the signal lightens it for a dark colour
+	const Color keyline = GameMakeColor( 8, 10, 8, REAL_TO_UNSIGNEDBYTE( 200.0f * fade ) );
 
 	// A polyline through points given as offsets from the centre, keyline first, then the stroke.
 	// ClipLine2D clips the centre line only, so each pass clips to the picture shrunk by half its
@@ -1185,97 +1106,6 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
 		fillClipped( clip, centre.x - size / 2, centre.y - size / 2, size, colour );
 	};
 
-	if( mark == RADAR_MARK_SIGNAL )
-	{
-		// The ground mark's V3 small, in the sender's colour, told apart by the type the signal borrowed
-		// (GameLogicDispatch's SIGNAL_LOOKS): attack crossed blades with four chevrons driving in over
-		// two seconds, defend a shield with four chevrons beating outward once a second, look an eye
-		// with camera brackets closing in once a second.  A dark colour takes a light keyline.
-		// The moving parts fade in and out, keyline and stroke together, as the ground's decals do.
-		const Real luma = 0.30f * event->color1.red + 0.59f * event->color1.green + 0.11f * event->color1.blue;
-		const UnsignedByte keyGrey = luma < 80.0f ? 220 : 8;
-		auto strength = [&]( Real share )
-		{
-			keyline = GameMakeColor( keyGrey, keyGrey, keyGrey, REAL_TO_UNSIGNEDBYTE( 200.0f * fade * share ) );
-			return GameMakeColor( (UnsignedByte)event->color1.red, (UnsignedByte)event->color1.green,
-														(UnsignedByte)event->color1.blue,
-														REAL_TO_UNSIGNEDBYTE( event->color1.alpha * fade * share ) );
-		};
-		auto easeOut = []( Real x )
-		{
-			x = clamp( 0.0f, x, 1.0f );
-			return 1.0f - ( 1.0f - x ) * ( 1.0f - x ) * ( 1.0f - x );
-		};
-		// a chevron's open V at dist from the centre along angle, its point toward the centre or away
-		auto chevron = [&]( Real dist, Real angle, Real size, Bool inward, Color colour )
-		{
-			const Real tip = inward ? -1.0f : 1.0f;
-			const Real local[] = { -tip * 0.45f * size, -0.7f * size, tip * 0.55f * size, 0.0f, -tip * 0.45f * size, 0.7f * size };
-			const Real c = Cos( angle ), sn = Sin( angle );
-			Real xy[ 6 ];
-			for( Int k = 0; k < 3; ++k )
-			{
-				const Real x = local[ 2 * k ] + dist, y = local[ 2 * k + 1 ];
-				xy[ 2 * k ] = x * c - y * sn;
-				xy[ 2 * k + 1 ] = x * sn + y * c;
-			}
-			polyline( xy, 3, FALSE, colour, strokeWidth, TRUE );
-		};
-		// the wall clock modulo 2 s, as InGameUI::updateSignalMarks moves the ground's mark, so the two
-		// move in step, paused or not, at any game speed
-		const Real seconds = (Real)( Clock_Milliseconds() % 2000u ) * 0.001f;
-		// kept within about 2.6 s of the centre (12 pixels at 1080) so three signals close together stay apart
-		const Real chevronSize = 0.75f * s;
-
-		if( event->type == RADAR_EVENT_BATTLE_PLAN )
-		{
-			const Real p = fmodf( seconds * 0.5f, 1.0f );
-			const Real share = min( 1.0f, 4.0f * p ) * ( 1.0f - max( 0.0f, p - 0.75f ) * 4.0f );
-			if( share > 0.0f )
-				for( Int k = 0; k < 4; ++k )
-					chevron( s * ( 2.3f - 0.8f * easeOut( p ) ), PI * 0.25f + k * PI * 0.5f, chevronSize, TRUE, strength( share ) );
-			const Real a[] = { -0.75f * s, -0.75f * s, 0.75f * s, 0.75f * s };
-			const Real b[] = { -0.75f * s, 0.75f * s, 0.75f * s, -0.75f * s };
-			strength( 1.0f );		// the glyph's keyline
-			polyline( a, 2, FALSE, stroke, strokeWidth, TRUE );
-			polyline( b, 2, FALSE, stroke, strokeWidth, TRUE );
-		}
-		else if( event->type == RADAR_EVENT_CONSTRUCTION )
-		{
-			const Real beat = 1.0f - fabsf( 2.0f * fmodf( seconds, 1.0f ) - 1.0f );
-			for( Int k = 0; k < 4; ++k )
-				chevron( s * ( 1.75f + 0.3f * beat ), k * PI * 0.5f, chevronSize, FALSE, strength( 0.6f + 0.4f * beat ) );
-			const Real shield[] = { -0.8f * s, -0.9f * s, 0.8f * s, -0.9f * s, 0.8f * s, 0.05f * s, 0.45f * s, 0.65f * s,
-															0.0f, 0.95f * s, -0.45f * s, 0.65f * s, -0.8f * s, 0.05f * s };
-			strength( 1.0f );
-			polyline( shield, 7, TRUE, stroke, strokeWidth, TRUE );
-		}
-		else
-		{
-			const Real p = easeOut( fmodf( seconds, 1.0f ) / 0.7f );
-			const Real half = s * ( 2.2f - 0.6f * p );
-			const Real arm = 0.7f * s;
-			const Color bracket = strength( 0.5f + 0.5f * p );
-			for( Int sx = -1; sx <= 1; sx += 2 )
-				for( Int sy = -1; sy <= 1; sy += 2 )
-				{
-					const Real corner[] = { sx * ( half - arm ), sy * half, sx * half, sy * half, sx * half, sy * ( half - arm ) };
-					polyline( corner, 3, FALSE, bracket, strokeWidth, TRUE );
-				}
-			enum { LENS = 12 };
-			Real lens[ 2 * LENS ];
-			for( Int k = 0; k < LENS; ++k )
-			{
-				lens[ 2 * k ] = Cos( TWO_PI * k / LENS ) * 1.1f * s;
-				lens[ 2 * k + 1 ] = Sin( TWO_PI * k / LENS ) * 0.6f * s;
-			}
-			strength( 1.0f );
-			polyline( lens, LENS, TRUE, stroke, strokeWidth, TRUE );
-			dot( max( 2, REAL_TO_INT( 2.0f * scale ) ), stroke );
-		}
-		return;
-	}
-
 	switch( event->type )
 	{
 		case RADAR_EVENT_UNDER_ATTACK:
@@ -1329,6 +1159,80 @@ void W3DRadar::drawSingleGenericEvent( Int pixelX, Int pixelY, Int width, Int he
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Each ally signal as its own picture in the sender's colour for as long as the icon stands in the
+	* world, one ring running out of it over its first second.  On my way is a pin with its point on the
+	* spot and a dashed line marching there from the sender's units. */
+//-------------------------------------------------------------------------------------------------
+void W3DRadar::drawSignals( Int pixelX, Int pixelY, Int width, Int height )
+{
+	const std::vector< InGameUI::SignalMark > &marks = TheInGameUI->getSignalMarks();
+	if( marks.empty() )
+		return;
+
+	const Real LIGHT_LUMA = 0.46f;		// small and on a dark map: lifted further than the light in the world
+	const Int PICTURE_AT_220 = 24;
+	const Real PIN_RISE_AT_220 = 9.0f;
+	const Real RING_FROM = 8.0f, RING_REACH = 14.0f, RING_SECONDS = 1.0f;
+	const Real MARCH_PER_SECOND = 14.0f;
+	const Int RING_SEGMENTS = 24;
+
+	const IRegion2D clip = { { pixelX, pixelY }, { pixelX + width, pixelY + height } };
+	const Real scale = max( 1.0f, max( width, height ) / 220.0f );
+	const Int half = REAL_TO_INT( PICTURE_AT_220 * scale * 0.5f );
+	for( size_t index = 0; index < marks.size(); ++index )
+	{
+		const InGameUI::SignalMark &mark = marks[ index ];
+		const Real opacity = Signal_momentNow( mark ).icon;
+		const Real seconds = ( Clock_Milliseconds() - mark.bornMs ) * 0.001f;
+		const RGBColor light = Signal_light( mark.color, LIGHT_LUMA );
+		auto inLight = [&]( Real share )
+		{
+			return GameMakeColor( REAL_TO_UNSIGNEDBYTE( light.red * 255.0f ), REAL_TO_UNSIGNEDBYTE( light.green * 255.0f ),
+				REAL_TO_UNSIGNEDBYTE( light.blue * 255.0f ), REAL_TO_UNSIGNEDBYTE( 255.0f * opacity * share ) );
+		};
+
+		ICoord2D spot, centre;
+		worldToPixel( &mark.pos, &spot );
+		centre = spot;
+		if( mark.kind == SIGNAL_ON_MY_WAY )
+		{
+			ICoord2D origin;
+			worldToPixel( &mark.origin, &origin );
+			const DashPattern DASHES = { 5.0f, 4.0f, seconds * MARCH_PER_SECOND, 2.0f, inLight( 1.0f ),
+				GameMakeColor( 8, 10, 8, REAL_TO_UNSIGNEDBYTE( 204.0f * opacity ) ) };
+			drawDashedLine( clip, origin, spot, DASHES );
+			centre.y -= REAL_TO_INT( PIN_RISE_AT_220 * scale );
+		}
+
+		if( seconds < RING_SECONDS )
+		{
+			const Real share = seconds / RING_SECONDS;
+			const Real left = 1.0f - share;
+			const Real radius = ( RING_FROM + RING_REACH * ( 1.0f - left * left * left ) ) * scale;
+			ICoord2D last = { centre.x + REAL_TO_INT( radius ), centre.y };
+			for( Int segment = 1; segment <= RING_SEGMENTS; ++segment )
+			{
+				const Real angle = TWO_PI * segment / RING_SEGMENTS;
+				const ICoord2D next = { centre.x + REAL_TO_INT( radius * cosf( angle ) ), centre.y + REAL_TO_INT( radius * sinf( angle ) ) };
+				ICoord2D clippedFrom, clippedTo;
+				if( ClipLine2D( &last, &next, &clippedFrom, &clippedTo, &clip ) )
+					TheDisplay->drawLine( clippedFrom.x, clippedFrom.y, clippedTo.x, clippedTo.y, 2.0f, inLight( left ) );
+				last = next;
+			}
+		}
+
+		// off a zoomed map's edge drawImage would turn the picture inside out
+		const Image *picture = Signal_image( "Radar", mark.kind );
+		if( picture == NULL || !insidePicture( centre, pixelX, pixelY, width, height ) )
+			continue;
+		IRegion2D pictureClip = clip;
+		TheDisplay->setClipRegion( &pictureClip );
+		TheDisplay->drawImage( picture, centre.x - half, centre.y - half, centre.x + half, centre.y + half, inLight( 1.0f ) );
+		TheDisplay->enableClipping( FALSE );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Draw all the radar events */
 //-------------------------------------------------------------------------------------------------
 void W3DRadar::drawEvents( Int pixelX, Int pixelY, Int width, Int height )
@@ -1348,7 +1252,7 @@ void W3DRadar::drawEvents( Int pixelX, Int pixelY, Int width, Int height )
 
 			if ( m_event[ i ].type == RADAR_EVENT_BEACON_PULSE )
 				drawSingleBeaconEvent( pixelX, pixelY, width, height, i );
-			else
+			else if( m_event[ i ].mark != RADAR_MARK_SIGNAL )
 				drawSingleGenericEvent( pixelX, pixelY, width, height, i );
 
 		}  // end if
@@ -1964,10 +1868,16 @@ void W3DRadar::update( void )
 	// Collect the blips every update while the radar is shown; they used to go into a texture every
 	// twelve frames and stepped across the map.  Here, not in draw: the blips ask each object where it
 	// is, whether the drawn player sees it and whether it is stealthed, and draw runs inside the
-	// render, beside the tick once it runs there (LOGIC-THREAD.md phase 3).
-	if( m_overlayDrawn )
+	// render, beside the tick once it runs there (LOGIC-THREAD.md phase 3).  A radar with thousands on it
+	// is collected every few ticks: ten thousand blips cost two milliseconds of every sync point, and a
+	// unit crosses less than a pixel of the map between two of them.  In a pause no tick comes, and a unit
+	// picked then still has to light up.
+	const UnsignedInt BLIPS_PER_TICK = 3000;
+	const UnsignedInt sinceBlips = TheGameLogic->getFrame() - m_blipFrame;
+	if( m_overlayDrawn && ( sinceBlips >= m_blips.size() / BLIPS_PER_TICK || TheGameLogic->isGamePaused() ) )
 	{
 		m_overlayDrawn = FALSE;
+		m_blipFrame = TheGameLogic->getFrame();
 
 		m_blips.clear();
 		m_cachedHeroPosList.clear();
@@ -2316,7 +2226,7 @@ void W3DRadar::setShroudLevel(Int shroudX, Int shroudY, CellShroudStatus setting
 	if( setting == CELLSHROUD_SHROUDED )
 		alpha = 255;
 	else if( setting == CELLSHROUD_FOGGED )
-		alpha = 127;///< @todo placeholder to get feedback on logic work while graphic side being decided
+		alpha = RADAR_FOG_ALPHA;
 	else
 		alpha = 0;
 
@@ -2467,13 +2377,6 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 {
 	// W3DLeftHUDDraw, the one caller, asked whether the local player has a radar, from the sync point's
 	// copy inside the overlap window
-	//
-	// given a upper left corner at pixelX|Y and a width and height to draw into, figure out
-	// where we should start and end the image so that the final drawn image has the
-	// same ratio as the map and isn't stretched or distorted
-	//
-	ICoord2D ul, lr;
-	findDrawPositions( pixelX, pixelY, width, height, &ul, &lr );
 
 	// Everything below is fills, lines and images, no text, so one 2D batch holds the whole radar:
 	// a run of untextured calls shares one draw and a change of image flushes first, order kept.
@@ -2481,8 +2384,125 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	// (endBatch2D turns batching off), and W3DLeftHUDDraw, the one caller, draws outside one.
 	TheDisplay->beginBatch2D();
 
-	Int scaledWidth = lr.x - ul.x;
-	Int scaledHeight = lr.y - ul.y;
+	ICoord2D ul, lr;
+	drawGround( m_zoomView, pixelX, pixelY, width, height, &ul, &lr );
+	const Int scaledWidth = lr.x - ul.x;
+	const Int scaledHeight = lr.y - ul.y;
+
+	// the money and the tech buildings are part of the ground: under every dot and footprint, and
+	// under the fog like the ground they stand on
+	drawLandmarks( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// the objects, as update last collected them
+	m_overlayDrawn = TRUE;
+	drawBlips( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	m_shroudCache.setFloor( 0 );
+	drawShroud( m_zoomView, ul, lr );
+
+	// the dead massing in the Apocalypse fog: each heat block a red patch over the shroud, as strong as
+	// it is hot, from the count the director last handed over (Apocalypse_heatGrid; none outside the mode)
+	{
+		Int blocksX = 0, blocksY = 0;
+		Apocalypse_heatGrid( &blocksX, &blocksY );
+		const Real block = (Real)APOCALYPSE_HEAT_BLOCK * TheGlobalData->m_partitionCellSize;
+		IRegion2D clip;
+		clip.lo = ul;
+		clip.hi = lr;
+		for( Int by = 0; by < blocksY; ++by )
+		{
+			for( Int bx = 0; bx < blocksX; ++bx )
+			{
+				const Int heat = Apocalypse_heatOfBlock( bx, by );
+				if( heat == 0 )
+					continue;
+				Real cx[ 4 ], cy[ 4 ];
+				m_drawTransform.toPixel( bx * block, by * block, &cx[ 0 ], &cy[ 0 ] );
+				m_drawTransform.toPixel( ( bx + 1 ) * block, by * block, &cx[ 1 ], &cy[ 1 ] );
+				m_drawTransform.toPixel( ( bx + 1 ) * block, ( by + 1 ) * block, &cx[ 2 ], &cy[ 2 ] );
+				m_drawTransform.toPixel( bx * block, ( by + 1 ) * block, &cx[ 3 ], &cy[ 3 ] );
+				fillQuadClipped( clip, cx, cy, GameMakeColor( 255, 48, 24, 60 + heat * 160 / 255 ) );
+			}
+		}
+	}
+
+	// over the shroud: the destination is the player's own order, and it may lie in the dark
+	drawReinforcementLines( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// the selection's rally points and queued orders, over the shroud for the same reason
+	drawOrderLines( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// draw any icons
+	drawIcons( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// draw any radar events
+	drawEvents( ul.x, ul.y, scaledWidth, scaledHeight );
+	drawSignals( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// the allies' cameras and cursors, under this player's own box
+	drawAllyViews( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// The box used to be rebuilt only when the zoom or the angle had changed, so panning the
+	// camera left it where it was until you happened to zoom or turn.  The view tells us now,
+	// whatever it was that moved.
+	if( m_reconstructViewBox )
+		reconstructViewBox();
+
+	// draw the view region on top of the radar reconstructing if necessary.  -directorrecord draws no
+	// radar while its panes are up, so there is one view to box
+	drawViewBox( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	TheDisplay->endBatch2D();
+
+}  // end draw
+
+//-------------------------------------------------------------------------------------------------
+/** The whole map whatever zoom the radar was lost at: the wheel does nothing over the minimap then. */
+//-------------------------------------------------------------------------------------------------
+void W3DRadar::drawFogged( Int pixelX, Int pixelY, Int width, Int height )
+{
+	// the match's first look brings the fog's cells; before it the ground would lie bare
+	if( m_shroudCellWidth <= 0.0f )
+		return;
+
+	RadarZoomView whole;
+	whole.reset();
+	ICoord2D ul, lr;
+	TheDisplay->beginBatch2D();
+	drawGround( whole, pixelX, pixelY, width, height, &ul, &lr );
+	m_shroudCache.setFloor( RADAR_FOG_ALPHA );
+	drawShroud( whole, ul, lr );
+	TheDisplay->endBatch2D();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The part of the map a view shows as shares of it, laid out as a UV: u from the left, v from the
+	* bottom with the top edge in lo, +y up as the terrain image is laid out. */
+//-------------------------------------------------------------------------------------------------
+static Region2D shownShare( const RadarZoomView &view, Real mapWidth, Real mapHeight )
+{
+	Region2D share;
+	share.lo.x = view.x / mapWidth;
+	share.hi.x = share.lo.x + 1.0f / view.zoom;
+	share.hi.y = view.y / mapHeight;
+	share.lo.y = share.hi.y + 1.0f / view.zoom;
+	return share;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void W3DRadar::drawGround( const RadarZoomView &view, Int pixelX, Int pixelY, Int width, Int height,
+													 ICoord2D *ulOut, ICoord2D *lrOut )
+{
+	//
+	// given a upper left corner at pixelX|Y and a width and height to draw into, figure out
+	// where we should start and end the image so that the final drawn image has the
+	// same ratio as the map and isn't stretched or distorted
+	//
+	ICoord2D ul, lr;
+	findDrawPositions( pixelX, pixelY, width, height, &ul, &lr );
+	*ulOut = ul;
+	*lrOut = lr;
 
 	// draw black border areas where we need map
 	Color fillColor = GameMakeColor( 0, 0, 0, 255 );
@@ -2514,32 +2534,19 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	}  // end else
 
 	// Everything below goes through the one transform input uses as well (Radar::localPixelToWorld),
-	// so a zoomed minimap draws and is clicked the same.  The images show the zoomed part of the map
-	// as shares of it: u from the left, v from the bottom, +y up as the terrain image is laid out.
-	m_drawTransform.set( m_zoomView, m_mapExtent.width(), m_mapExtent.height(), ul, lr );
-	const Real shownLeft = m_zoomView.x / m_mapExtent.width();
-	const Real shownRight = shownLeft + 1.0f / m_zoomView.zoom;
-	const Real shownBottom = m_zoomView.y / m_mapExtent.height();
-	const Real shownTop = shownBottom + 1.0f / m_zoomView.zoom;
+	// so a zoomed minimap draws and is clicked the same.
+	m_drawTransform.set( view, m_mapExtent.width(), m_mapExtent.height(), ul, lr );
 
 	// draw the terrain texture
-	Region2D terrainUV;
-	terrainUV.lo.x = shownLeft;
-	terrainUV.lo.y = shownTop;
-	terrainUV.hi.x = shownRight;
-	terrainUV.hi.y = shownBottom;
+	Region2D terrainUV = shownShare( view, m_mapExtent.width(), m_mapExtent.height() );
 	m_terrainImage->setUV( &terrainUV );
 	TheDisplay->drawImage( m_terrainImage, ul.x, ul.y, lr.x, lr.y );
+}
 
-	// the money and the tech buildings are part of the ground: under every dot and footprint, and
-	// under the fog like the ground they stand on
-	drawLandmarks( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// the objects, as update last collected them
-	m_overlayDrawn = TRUE;
-	drawBlips( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// draw the shroud image
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void W3DRadar::drawShroud( const RadarZoomView &view, const ICoord2D &ul, const ICoord2D &lr )
+{
 #if defined(_DEBUG) || defined(_INTERNAL)
 	if( TheGlobalData->m_shroudOn && m_shroudCellWidth > 0.0f )
 #else
@@ -2585,11 +2592,11 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 		// the map's part of the grid, and of that the part the zoom shows, +y up as on the terrain image
 		const Real gridU = m_mapExtent.width() / (m_shroudCellWidth * m_shroudWidth);
 		const Real gridV = m_mapExtent.height() / (m_shroudCellHeight * m_shroudHeight);
-		Region2D uv;
-		uv.lo.x = shownLeft * gridU;
-		uv.lo.y = shownTop * gridV;
-		uv.hi.x = shownRight * gridU;
-		uv.hi.y = shownBottom * gridV;
+		Region2D uv = shownShare( view, m_mapExtent.width(), m_mapExtent.height() );
+		uv.lo.x *= gridU;
+		uv.lo.y *= gridV;
+		uv.hi.x *= gridU;
+		uv.hi.y *= gridV;
 		m_shroudImage->setUV( &uv );
 
 		// hand the frame's shroud changes to the texture, one lock for all of them
@@ -2598,67 +2605,7 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 		if( m_shroudTexture )
 			TheDisplay->drawImage( m_shroudImage, ul.x, ul.y, lr.x, lr.y );
 	}
-
-	// the dead massing in the Apocalypse fog: each heat block a red patch over the shroud, as strong as
-	// it is hot, from the count the director last handed over (Apocalypse_heatGrid; none outside the mode)
-	{
-		Int blocksX = 0, blocksY = 0;
-		Apocalypse_heatGrid( &blocksX, &blocksY );
-		const Real block = (Real)APOCALYPSE_HEAT_BLOCK * TheGlobalData->m_partitionCellSize;
-		IRegion2D clip;
-		clip.lo = ul;
-		clip.hi = lr;
-		for( Int by = 0; by < blocksY; ++by )
-		{
-			for( Int bx = 0; bx < blocksX; ++bx )
-			{
-				const Int heat = Apocalypse_heatOfBlock( bx, by );
-				if( heat == 0 )
-					continue;
-				Real cx[ 4 ], cy[ 4 ];
-				m_drawTransform.toPixel( bx * block, by * block, &cx[ 0 ], &cy[ 0 ] );
-				m_drawTransform.toPixel( ( bx + 1 ) * block, by * block, &cx[ 1 ], &cy[ 1 ] );
-				m_drawTransform.toPixel( ( bx + 1 ) * block, ( by + 1 ) * block, &cx[ 2 ], &cy[ 2 ] );
-				m_drawTransform.toPixel( bx * block, ( by + 1 ) * block, &cx[ 3 ], &cy[ 3 ] );
-				fillQuadClipped( clip, cx, cy, GameMakeColor( 255, 48, 24, 60 + heat * 160 / 255 ) );
-			}
-		}
-	}
-
-	// over the shroud: the destination is the player's own order, and it may lie in the dark
-	drawReinforcementLines( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// the selection's rally points and queued orders, over the shroud for the same reason
-	drawOrderLines( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// the radar's contacts go over the shroud, which would dim them in the fog and black them out in
-	// the shroud, and so over the unit dots of the overlay as well.  A contact is only ever a unit the
-	// shown player cannot see, so it never covers its own dot; it can cover a neighbour's.  The icons
-	// still go on top
-	drawRadarContacts( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// draw any icons
-	drawIcons( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// draw any radar events
-	drawEvents( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// the allies' cameras and cursors, under this player's own box
-	drawAllyViews( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	// The box used to be rebuilt only when the zoom or the angle had changed, so panning the
-	// camera left it where it was until you happened to zoom or turn.  The view tells us now,
-	// whatever it was that moved.
-	if( m_reconstructViewBox )
-		reconstructViewBox();
-
-	// draw the view region on top of the radar reconstructing if necessary.  -directorrecord draws no
-	// radar while its panes are up, so there is one view to box
-	drawViewBox( ul.x, ul.y, scaledWidth, scaledHeight );
-
-	TheDisplay->endBatch2D();
-
-}  // end draw
+}
 
 // ------------------------------------------------------------------------------------------------
 /** The terrain image alone over the rectangle, the whole map unzoomed; turned, both texture axes run

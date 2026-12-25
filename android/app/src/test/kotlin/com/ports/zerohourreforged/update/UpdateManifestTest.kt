@@ -37,7 +37,7 @@ class UpdateManifestTest {
 
     private val published = """
         {"versionCode": 10566, "versionName": "V1.3",
-         "apkUrl": "https://github.com/eliaskhasib130-lang/elias-generals-releases/releases/download/V37/GeneralsZH-test-60Hz-run63.apk",
+         "apkUrl": "https://github.com/RedaF12/Generals--Reforged--Releases/releases/download/Release/GeneralsZH.apk",
          "sha256": "EE65FD7AFB5027786FB9DCECBDDE3323148E58ACD572122E2695A48A68488F91",
          "notes": "V1.3 under test: online lobbies are back.",
          "notesAr": "V1.3 تحت الاختبار: غرف الأونلاين رجعت."}
@@ -50,7 +50,7 @@ class UpdateManifestTest {
         assertEquals(10566L, manifest.versionCode)
         assertEquals("V1.3", manifest.versionName)
         assertEquals(
-            "https://github.com/eliaskhasib130-lang/elias-generals-releases/releases/download/V37/GeneralsZH-test-60Hz-run63.apk",
+            "https://github.com/RedaF12/Generals--Reforged--Releases/releases/download/Release/GeneralsZH.apk",
             manifest.apkUrl,
         )
         // Kept lowercase so a digest can be compared without the file's capitalisation deciding.

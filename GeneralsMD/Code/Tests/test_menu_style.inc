@@ -33,8 +33,7 @@ TEST( menu_style_board_panel_on_four_screens )
 	// the grid's rows stand in order, the keys inside the panel
 	CHECK( MENU_TITLE_TOP < MENU_TITLE_BOTTOM && MENU_TITLE_BOTTOM < MENU_HEADER_RULE );
 	CHECK( MENU_HEADER_RULE < MENU_TABS_TOP && MENU_TABS_BOTTOM < MENU_CONTENT_TOP );
-	CHECK( MENU_CONTENT_TOP < MENU_FOOT_RULE && MENU_FOOT_RULE < MENU_KEYS_TOP );
-	CHECK( MENU_KEYS_BOTTOM < MENU_PANEL_BOTTOM );
+	CHECK( MENU_CONTENT_TOP < MENU_KEYS_TOP && MENU_KEYS_BOTTOM < MENU_PANEL_BOTTOM );
 	CHECK_EQ( pxOn( 1.0f, 640, 480 ), 1 );	// a line never thins to nothing
 	CHECK_EQ( pxOn( 0.0f, 640, 480 ), 0 );
 }
@@ -192,5 +191,7 @@ TEST( menu_style_tracked_width )
 	CHECK_EQ( trackedWidthOf( UnicodeString( u"AB C" ), 2, menuTestMeasure, NULL ), 41 );
 	CHECK_EQ( trackedWidthOf( UnicodeString( u"A" ), 7, menuTestMeasure, NULL ), 10 );
 	CHECK_EQ( trackedWidthOf( UnicodeString::TheEmptyString, 3, menuTestMeasure, NULL ), 0 );
+	// Arabic letters join, so they are measured as one word with nothing between them
+	CHECK_EQ( trackedWidthOf( UnicodeString( u"\u0633\u0644" ), 7, menuTestMeasure, NULL ), 20 );
 	CHECK_EQ( trackedWidthOf( UnicodeString( u"ABCD" ), 0, menuTestMeasure, NULL ), menuTestMeasure( UnicodeString( u"ABCD" ), NULL ) );
 }

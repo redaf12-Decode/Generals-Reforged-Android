@@ -37,6 +37,7 @@
 #include "Common/Money.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/FirewallHelper.h"
+#include <bitset>
 #include <vector>
 
 enum SlotState
@@ -61,34 +62,41 @@ enum
 };
 
 // A Random the player narrowed to a pool of factions.  The pool rides in the seat's faction number
-// itself, PLAYERTEMPLATE_RANDOM_POOL - mask, so every slot string, LAN or online request, save and
-// replay that carries a pick carries the pool too and every machine draws from the same list.  Bit n
-// of the mask is the n-th template GetRandomPoolCandidates lists, the store's order, which the INI
-// checksum already holds equal across machines.
+// itself, so whatever holds a pick holds the pool too.  Bit n of a pool is the n-th template
+// GetRandomPoolCandidates lists, the store's order, which the INI checksum already holds equal across
+// machines.  A pool of the first RANDOM_POOL_NUMBER_BITS candidates is PLAYERTEMPLATE_RANDOM_POOL -
+// mask.  One that reaches past them, as only a mod's armies do, is PLAYERTEMPLATE_KEYED_POOL - the name
+// key of its text, a number no other process can read: whatever leaves this one (a slot string, a
+// request to the host, a save) carries PlayerTemplateSlotField, and every machine draws from one list.
 enum
 {
 	PLAYERTEMPLATE_RANDOM_POOL = -16,
-	RANDOM_POOL_BITS = 30		// ponytail: candidates past the 30th cannot be ticked into a pool; a wider mask needs a field of its own in the slot string
+	RANDOM_POOL_NUMBER_BITS = 30,
+	PLAYERTEMPLATE_KEYED_POOL = PLAYERTEMPLATE_RANDOM_POOL - ( 1 << RANDOM_POOL_NUMBER_BITS ),
+	RANDOM_POOL_BITS = 256		// ponytail: eight mods together list under a hundred armies; one past the 256th cannot be ticked
 };
+typedef std::bitset< RANDOM_POOL_BITS > RandomPool;
 
 inline Bool IsRandomPlayerTemplate( Int pick ) { return pick == PLAYERTEMPLATE_RANDOM || pick < PLAYERTEMPLATE_RANDOM_POOL; }
 /// a faction, Random, a Random pool or Observer, whatever the pick came from
 Bool IsValidPlayerTemplatePick( Int pick );
 /// the pick for a pool; no faction and the default pool are plain Random
-Int EncodeRandomPool( UnsignedInt mask );
+Int EncodeRandomPool( const RandomPool &pool );
 /// the pool a Random pick draws from; plain Random's is the default one
-UnsignedInt DecodeRandomPool( Int pick );
+RandomPool DecodeRandomPool( Int pick );
 /// the templates a Random may land on, in the store's order: playable, not a locked general
 void GetRandomPoolCandidates( std::vector<Int> &candidates );
-/// every candidate a template does not mark RandomExcluded
-UnsignedInt GetDefaultRandomPool( void );
+/// a faction's bit in a pool, -1 for one no Random lands on
+Int RandomPoolBit( Int playerTemplate );
+/// every candidate but a mod's
+RandomPool GetDefaultRandomPool( void );
 /// the templates a Random pick draws from in this game; a pool the old-factions rule empties draws as plain Random
 void GetRandomDraw( Int pick, Bool oldFactionsOnly, std::vector<Int> &draw );
 /// a pick as a preferences file keeps it, a Random pool by its armies' template names: the pool's bits
-/// count candidates, and a faction added or dropped since the file was written renumbers them
+/// count candidates, and a mod loaded or dropped since the file was written renumbers them
 AsciiString PlayerTemplatePreference( Int pick );
 Int PlayerTemplateFromPreference( const AsciiString &text );
-/// a pick as the slot string carries it: a Random pool as its mask in hex, the room's budget being 400 bytes
+/// a pick as it goes to another machine or into a save: a Random pool as its bits in hex, "P9"
 AsciiString PlayerTemplateSlotField( Int pick );
 Int PlayerTemplateFromSlotField( const AsciiString &field );
 
@@ -162,6 +170,9 @@ public:
 	void setSkins( UnsignedInt64 skins ) { m_skins = skins; }	///< the SkinLoadout this seat's units are drawn in; drawing only, the logic never reads it
 	UnsignedInt64 getSkins( void ) const { return m_skins; }
 
+	void setUnit( UnsignedShort templateID ) { m_unit = templateID; }	///< the ThingTemplate a LAN player stands as while the match loads, 0 for none; drawing only, the logic never reads it
+	UnsignedShort getUnit( void ) const { return m_unit; }
+
 	inline void setName( UnicodeString name ) { m_name = name; }
 	inline UnicodeString getName( void ) const { return m_name; }
 
@@ -182,6 +193,7 @@ public:
 	Int getApparentPlayerTemplate( void ) const;
 	Int getApparentColor( void ) const;
 	Int getApparentStartPos( void ) const;
+	Bool isArmyHidden( void ) const;	///< he picked Random, and the match keeps what he drew from this machine's player
 	UnicodeString getApparentPlayerTemplateDisplayName( void ) const;
 
 	// Various tests
@@ -216,6 +228,7 @@ protected:
 	Int m_handicap;																		///< percent of max health this seat's units have, HANDICAP_FULL for none
 	Int m_aiRating;																		///< AI rating off the rung's anchor in hundredths, AI_RATING_NONE for the anchor
 	UnsignedInt64 m_skins;														///< SkinLoadout of an online human seat, 0 for none (TankSkin.h)
+	UnsignedShort m_unit;															///< template id of a LAN human seat's own unit, 0 for none
 	Int m_origColor;																			///< color, or -1 for random
 	Int m_origStartPos;																		///< start position, or -1 for random
 	Int m_origPlayerTemplate;															///< PlayerTemplate
@@ -235,7 +248,8 @@ class GameInfo
 {
 public:
 	GameInfo();
-	
+	virtual ~GameInfo();			///< the lobby room lets go of a game deleted under it
+
 	void init( void );
 	virtual void reset( void );
 
@@ -364,6 +378,27 @@ public:
   Bool getExtremeAI( void ) const { return m_extremeAI; }
   void setExtremeAI( Bool on ) { m_extremeAI = on; }
 
+  // AI Surrender: the host's box in a skirmish, LAN or custom online room; on by default so computers
+  // concede when decisively beaten.  Off writes AS=0 and on writes nothing, keeping old replays intact.
+  Bool getAISurrender( void ) const { return m_aiSurrender; }
+  void setAISurrender( Bool on ) { m_aiSurrender = on; }
+
+  // Fearless AI: the host's box in a skirmish, LAN or custom online room, off everywhere else.  On, every
+  // skirmish computer sends its whole army at the enemy without pause (AIPlayer::fearlessHere).  FA=1 in the
+  // options string, written only when on, so a room without it sends the string it always sent and an old
+  // build refuses a room with it as an unknown key.
+  Bool getFearlessAI( void ) const { return m_fearlessAI; }
+  void setFearlessAI( Bool on ) { m_fearlessAI = on; }
+
+  // Auto Tunneling: an order, a rally point or a computer's wave takes the tunnels by itself when they are
+  // the shorter way (TunnelTracker::findTunnelShortcut).  Unit Repeat: Ctrl+Alt on a build button builds the
+  // unit on repeat (MSG_SET_REPEAT_UNIT).  Both the host's boxes and on by default; off writes AT=0 or UR=0
+  // and on writes nothing, so every string from before the boxes plays as it did.
+  Bool getAutoTunneling( void ) const { return m_autoTunneling; }
+  void setAutoTunneling( Bool on ) { m_autoTunneling = on; }
+  Bool getUnitRepeat( void ) const { return m_unitRepeat; }
+  void setUnitRepeat( Bool on ) { m_unitRepeat = on; }
+
   // Supply piles regrow (SupplyWarehouseDockUpdate::update), the fork's own rule since v0.1.0: the host's
   // box in a skirmish, LAN or custom online room, on in a Quick Match and Play vs AI.  On is the default,
   // so the options string carries RG=0 only when it is off and every string without it, old replays
@@ -402,8 +437,10 @@ public:
   // Match sets RETAIL_GAME_SPEED_PERCENT.  The options string carries it as SP=<percent> only when it is
   // not the room kind's own (getDefaultGameSpeedPercent), so a room left at its default writes what it
   // always wrote; it reaches the engine as MSG_NEW_GAME's game speed and the replay as its GS= field.
+  // A LAN or custom online room's host may also pick 50 or 75 (GameSpeed_isRoomSlow), which plays
+  // retail's game speed on fewer ticks a wall second; a skirmish lobby never offers them.
   Int getGameSpeedPercent( void ) const { return m_gameSpeedPercent; }
-  void setGameSpeedPercent( Int percent ) { m_gameSpeedPercent = ClampPlayerGameSpeedPercent( percent ); }
+  void setGameSpeedPercent( Int percent ) { m_gameSpeedPercent = GameSpeed_isRoomSlow( percent ) ? percent : ClampPlayerGameSpeedPercent( percent ); }
   // The speed a room starts at and an options string without SP= means: native for a skirmish or a
   // custom online room, retail's for a LAN game and a Quick Match.
   virtual Int getDefaultGameSpeedPercent( void ) const { return NATIVE_GAME_SPEED_PERCENT; }
@@ -472,6 +509,10 @@ protected:
   Bool m_startShrouded; // the map starts black for every player, Hidden Map (-startshrouded, old replays)
   Bool m_dayNight; // the day and night cycle runs, DN in the options string
   Bool m_extremeAI; // skirmish computers earn their income bonus, EX=0 in the options string when not
+  Bool m_aiSurrender; // skirmish computers may surrender when beaten, AS=0 in the options string when not
+  Bool m_fearlessAI; // skirmish computers throw their whole army at the enemy, FA=1 in the options string
+  Bool m_autoTunneling; // orders take a shorter way through the tunnels, AT=0 in the options string when not
+  Bool m_unitRepeat; // a factory may build a unit on repeat, UR=0 in the options string when not
   Bool m_supplyRegrow; // supply piles regrow, RG=0 in the options string when not
   Bool m_directStrikeMixed; // Direct Strike's Mixed rosters, MX in the options string
   Int m_aodLevel; // Art of Defense's difficulty, AL in the options string
@@ -527,11 +568,15 @@ Bool ParseAsciiStringToGameInfo( GameInfo *game, AsciiString options );
 // The same with no length to fit and the map named in full, for the replay header the launcher reads.
 AsciiString GameInfoToReplayString( const GameInfo *game );
 
+// The same as a LAN host sends it, and nobody else: each human seat's own unit with it.
+AsciiString GameInfoToLANString( const GameInfo *game );
+
 // GameInfoToAsciiString with the map's portable path given and the length the string has to fit
 // (0: any, and the map field in full), shortening the human players' names to fit; empty when even
-// one letter a name is too long.  The tests build the string through this, with no TheGameState or
-// TheLAN.
-AsciiString GameInfoOptionsString( const GameInfo *game, const AsciiString& portableMapPath, Int maxLength );
+// one letter a name is too long.  hasUnits writes the seats' own units where the whole string fits
+// with every name in full: a name is worth more than a picture.  The tests build the string through
+// this, with no TheGameState or TheLAN.
+AsciiString GameInfoOptionsString( const GameInfo *game, const AsciiString& portableMapPath, Int maxLength, Bool hasUnits = FALSE );
 
 // The options string's map field and back.  The field is the portable path's folders,
 // "maps/twilight flame", "userdata/maps/rmg_v17_7_8p_672c".  The lobby's field, which has to leave
@@ -580,6 +625,14 @@ Bool ApplyHandicapRequest( GameInfo *game, GameSlot *slot, Int handicap );
 Bool ApplySkinRequest( GameInfo *game, GameSlot *slot, UnsignedInt64 skins );
 /// every seat without skins: a LAN string is parsed by the same parser, and skins are online only
 void GameInfoDropSkins( GameInfo *game );
+
+// The unit a LAN player stands as while the match loads is the last field of his slot entry, ",U1234",
+// the handicap written before it as for skins.  Only a LAN host's string has it (GameInfoToLANString),
+// and "Unit=1234" is the guest's request.  Anything else, or a value no template can have, is none.
+UnsignedShort UnitFromSlotField( const char *field );
+/// -seatunits <unit>,<unit>,... stands every seat of an -autoskirmish or -netgame match, computers too, as a unit by its
+/// template's name, in the order of the slots, "-" for none: any team on the loading screen without its players
+void GameInfoSeatUnitsFromCommandLine( GameInfo *game );
 
 //
 // Three things every lobby - skirmish, LAN and online - has to agree on about a slot state, kept

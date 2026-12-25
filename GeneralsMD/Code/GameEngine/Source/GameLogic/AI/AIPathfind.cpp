@@ -35,10 +35,12 @@
 
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
+#include "Common/Prefetch.h"
 #include "Common/CRCDebug.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
-#include "Common/LatchRestore.h"	 
+#include "Common/JobSystem.h"
+#include "Common/LatchRestore.h"
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"							 
 
@@ -74,7 +76,11 @@
 #include "Common/Xfer.h"
 #include "Common/XferCRC.h"
 
-//------------------------------------------------------------------------------ Performance Timers 
+#include <algorithm>
+#include <atomic>
+#include <functional>
+
+//------------------------------------------------------------------------------ Performance Timers
 #include "Common/PerfMetrics.h"
 #include "Common/PerfTimer.h"
 
@@ -164,19 +170,20 @@ static Int thePFMatchCalls[ PF_SLOTS ];
 static char thePFMatchReport[ 1024 ];
 static Int thePFOutOfCells = 0;			///< a search ran the shared cell-info pool dry and gave up
 static Int thePFNoPath = 0;					///< a unit asked for a path and got nothing back
-static Int thePFBlockedFrames = 0;	///< unit-frames spent standing behind another unit
-static Int thePFStuckFrames = 0;		///< of those, the ones where the blocker was not moving either
+// the atomic ones are counted from jobs too, by the units that march ahead (AIUpdateInterface::runAhead)
+static std::atomic<Int> thePFBlockedFrames = 0;	///< unit-frames spent standing behind another unit
+static std::atomic<Int> thePFStuckFrames = 0;		///< of those, the ones where the blocker was not moving either
 
 /* The three above only ever see a collision, and the thing a player complains about is a unit that
 	 has stopped without one: facing the wrong way, talked down to no speed by its own steering, or
 	 wedged between two allies and a wall it never quite touches. The crowd model is the only part of
 	 the game that measures that, and until these existed it measured it privately, one unit at a
 	 time, where no batch could read it. */
-static Int thePFWedgeFrames = 0;		///< unit-frames a unit wanted to move, was not moving, and had hit nothing
-static Int thePFWedgeWorst = 0;			///< and the longest one unit was left that way in a row
+static std::atomic<Int> thePFWedgeFrames = 0;		///< unit-frames a unit wanted to move, was not moving, and had hit nothing
+static std::atomic<Int> thePFWedgeWorst = 0;			///< and the longest one unit was left that way in a row
 static Int thePFEscapes = 0;				///< backing-out manoeuvres started
-static Int thePFCrowdRepaths = 0;		///< routes given up on because nothing on them could get past
-static Int thePFDithers = 0;					///< units caught driving a long way and gaining nothing
+static std::atomic<Int> thePFCrowdRepaths = 0;		///< routes given up on because nothing on them could get past
+static std::atomic<Int> thePFDithers = 0;					///< units caught driving a long way and gaining nothing
 /* The queue's budget is a count of cells, and the claim it makes is about the frame: these count the
 	 logic frames whose queue, the zone pass left out, ran past 3 and past 5 ms. The match's queue total
 	 hides the frames that blow the budget among the many that do not. */
@@ -195,8 +202,15 @@ static Int thePFQPeak = 0;						///< the deepest the queue got
 static Int thePFQFull = 0;						///< refused because the queue was full
 static Int thePFQCapFrames = 0;				///< frames the request cap stopped with requests left
 static Int thePFQCellFrames = 0;			///< frames the cell budget stopped with requests left
+static Int thePFAttackSearches = 0;		///< attack searches run on the job pool
+static Int thePFAttackRepeats = 0;		///< and how often one looked further because a unit served before took the spot
 
-inline void pfBump( Int slot ) { thePFCalls[ slot ]++; }
+/// what a job does is left out: the counters are one thread's
+inline void pfBump( Int slot )
+{
+	if( !JobSystem::isInsideJob() )
+		thePFCalls[ slot ]++;
+}
 
 class PathProfile
 {
@@ -618,10 +632,7 @@ void Path::prependNode( const Coord3D *pos, PathfindLayerEnum layer )
 		m_pathTail = node;
 
 	m_isOptimized = false;
-
-#ifdef CPOP_STARTS_FROM_PREV_SEG
-	m_cpopRecentStart = NULL;
-#endif
+	m_routeAhead.frame = FOREVER;
 }
 
 /**
@@ -655,10 +666,7 @@ void Path::appendNode( const Coord3D *pos, PathfindLayerEnum layer )
 	}
 
 	m_pathTail = node;
-
-#ifdef CPOP_STARTS_FROM_PREV_SEG
-	m_cpopRecentStart = NULL;
-#endif
+	m_routeAhead.frame = FOREVER;
 }
 /**
  * Create a new node at the tail of the path
@@ -666,6 +674,7 @@ void Path::appendNode( const Coord3D *pos, PathfindLayerEnum layer )
 void Path::updateLastNode( const Coord3D *pos )
 {
 	PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination(pos);
+	m_routeAhead.frame = FOREVER;
 	if (m_pathTail) {
 		m_pathTail->setPosition(pos);
 		m_pathTail->setLayer(layer);
@@ -1084,6 +1093,41 @@ Bool Path::closestPointAndDir( const Coord3D& pos, Coord3D *ptOut, Coord2D *dirO
 	return found;
 }
 
+Bool Path::lastFlowPointStillDoes(const Coord3D &pos, Real &drivenSqr) const
+{
+	const Real FLOW_REUSE_MIN_REMAINING = PATHFIND_CELL_SIZE_F * 3.0f;
+	const Real FLOW_REUSE_DRIVEN = PATHFIND_CELL_SIZE_F * 0.6f;
+	const Real dx = pos.x - m_cpopIn.x;
+	const Real dy = pos.y - m_cpopIn.y;
+	drivenSqr = dx * dx + dy * dy;
+	return m_cpopValid && m_cpopOut.distAlongPath > FLOW_REUSE_MIN_REMAINING && drivenSqr < sqr(FLOW_REUSE_DRIVEN);
+}
+
+static const Int ASKS_A_TICK = 2;	///< AIUpdateInterface::getLocomotorDistanceToGoal and doLocomotor call computePointOnPath once each
+
+/// asked after sampleFlowFieldAhead, which leaves a sample ready wherever the last point no longer does
+Bool Path::hasFlowPointsAtHand(const Coord3D &pos, Real leastToGo) const
+{
+	Real drivenSqr;
+	if (!m_isFlowFieldPath || m_pathTail == NULL)
+		return FALSE;
+	if (m_cpopCountdown >= ASKS_A_TICK && lastFlowPointStillDoes(pos, drivenSqr))
+		return m_cpopOut.layer == LAYER_GROUND && m_cpopOut.distAlongPath - sqrtf(drivenSqr) > leastToGo;
+	const FlowSampleResult &sample = m_flowAhead.result;
+	// a sample the ground has moved under is asked for afresh, which may lay a shared field out: not in a job
+	return TheAI->pathfinder()->flowSampleStands(m_flowAhead) && sample.valid && sample.layer == LAYER_GROUND && sample.distRemaining > leastToGo;
+}
+
+void Path::sampleFlowFieldAhead(const Object *obj)
+{
+	const Coord3D &pos = *obj->getPosition();
+	Real drivenSqr;
+	if (!m_isFlowFieldPath || m_pathTail == NULL
+		|| (m_cpopCountdown >= ASKS_A_TICK && lastFlowPointStillDoes(pos, drivenSqr)))
+		return;
+	TheAI->pathfinder()->sampleFlowFieldAhead(pos, obj->getLayer(), *m_pathTail->getPosition(), m_flowAnchorGoal, m_flowGoalLayer, m_flowLocoClass, m_flowAhead);
+}
+
 void Path::computePointOnPath(
 	const Object* obj,
 	const LocomotorSet& locomotorSet,
@@ -1106,34 +1150,28 @@ void Path::computePointOnPath(
 	}
 	if (m_isFlowFieldPath && m_pathTail != NULL && TheAI && TheAI->pathfinder())
 	{
-		if (m_cpopValid && m_cpopCountdown > 0 && m_cpopOut.distAlongPath > PATHFIND_CELL_SIZE_F * 3.0f)
+		Real drivenSqr;
+		if (m_cpopCountdown > 0 && lastFlowPointStillDoes(pos, drivenSqr))
 		{
-			const Real dx = pos.x - m_cpopIn.x;
-			const Real dy = pos.y - m_cpopIn.y;
-			const Real dSq = dx * dx + dy * dy;
-			const Real kFlowReuseDist = PATHFIND_CELL_SIZE_F * 0.6f;
-			if (dSq < kFlowReuseDist * kFlowReuseDist)
-			{
-				out = m_cpopOut;
-				out.distAlongPath -= sqrtf(dSq);
-				if (out.distAlongPath < 0.0f)
-					out.distAlongPath = 0.0f;
-				--m_cpopCountdown;
-				return;
-			}
+			out = m_cpopOut;
+			out.distAlongPath -= sqrtf(drivenSqr);
+			if (out.distAlongPath < 0.0f)
+				out.distAlongPath = 0.0f;
+			--m_cpopCountdown;
+			return;
 		}
 		const PathfindLayerEnum unitLayer = obj ? obj->getLayer() : m_path->getLayer();
-		Bool deferred = FALSE;
+		Bool deferred;
 		if (TheAI->pathfinder()->sampleFlowField(
-			obj,
 			pos,
 			unitLayer,
 			*m_pathTail->getPosition(),
 			m_flowAnchorGoal,
 			m_flowGoalLayer,
 			m_flowLocoClass,
+			m_flowAhead,
 			out,
-			&deferred))
+			deferred))
 		{
 			m_cpopIn = pos;
 			m_cpopOut = out;
@@ -1148,14 +1186,46 @@ void Path::computePointOnPath(
 			return;
 		}
 	}
-	out.layer = m_path->getLayer();
 
-	if (m_cpopValid && m_cpopCountdown>0 && isReallyClose(pos, m_cpopIn))
+	if (m_cpopCountdown > 0 && reuseLastRoutePoint(pos, out))
+	{
+		m_cpopCountdown--;
+		CRCDEBUG_LOG(("Path::computePointOnPath() end because the last point still does\n"));
+		return;
+	}
+	m_cpopCountdown = MAX_CPOP;
+
+	if (m_routeAhead.frame == TheGameLogic->getFrame() && m_routeAhead.pos == pos)
+		out = m_routeAhead.point;
+	else
+		findPointOnRoute(obj, locomotorSet, pos, out);
+
+	TheAI->pathfinder()->setDebugPathPosition( &out.posOnPath );
+	m_cpopIn = pos;
+	m_cpopOut = out;
+	m_cpopValid = true;
+	CRCDEBUG_LOG(("Path::computePointOnPath() end\n"));
+}
+
+void Path::findPointOnRouteAhead(const Object *obj, const LocomotorSet &locomotorSet)
+{
+	const Coord3D &pos = *obj->getPosition();
+	ClosestPointOnPathInfo reused;
+	if (m_isFlowFieldPath || m_path == NULL || (m_cpopCountdown >= ASKS_A_TICK && reuseLastRoutePoint(pos, reused)))
+		return;
+	findPointOnRoute(obj, locomotorSet, pos, m_routeAhead.point);
+	m_routeAhead.pos = pos;
+	m_routeAhead.frame = TheGameLogic->getFrame();
+}
+
+Bool Path::reuseLastRoutePoint(const Coord3D &pos, ClosestPointOnPathInfo &out) const
+{
+	if (!m_cpopValid)
+		return FALSE;
+	if (isReallyClose(pos, m_cpopIn))
 	{
 		out = m_cpopOut;
-		m_cpopCountdown--;
-		CRCDEBUG_LOG(("Path::computePointOnPath() end because we're really close\n"));
-		return;
+		return TRUE;
 	}
 
 	/* A unit that is driving, not standing, used to miss the cache above every frame and pay for the
@@ -1165,33 +1235,35 @@ void Path::computePointOnPath(
 		 cell of driving does not move it, so the answer is kept until the unit has covered that much
 		 ground. Near the end of the route, or once the point is close enough to be driven past, it is
 		 worked out every frame as before, so arrival and corners are exactly what they were. */
-	if (m_cpopValid && m_cpopCountdown>0)
-	{
-		const Real CPOP_REUSE_DRIVEN = PATHFIND_CELL_SIZE_F * 0.5f;
-		const Real CPOP_REUSE_MIN_AHEAD = PATHFIND_CELL_SIZE_F * 2.0f;
-		const Real CPOP_REUSE_MIN_REMAINING = PATHFIND_CELL_SIZE_F * 4.0f;
-		const Real drivenX = pos.x - m_cpopIn.x;
-		const Real drivenY = pos.y - m_cpopIn.y;
-		const Real drivenSqr = drivenX*drivenX + drivenY*drivenY;
-		const Real aheadX = m_cpopOut.posOnPath.x - pos.x;
-		const Real aheadY = m_cpopOut.posOnPath.y - pos.y;
-		if (drivenSqr < sqr(CPOP_REUSE_DRIVEN)
-			&& aheadX*aheadX + aheadY*aheadY > sqr(CPOP_REUSE_MIN_AHEAD)
-			&& m_cpopOut.distAlongPath > CPOP_REUSE_MIN_REMAINING)
-		{
-			out = m_cpopOut;
-			out.distAlongPath -= (Real)sqrt(drivenSqr);
-			out.bendDist -= (Real)sqrt(drivenSqr);
-			if (out.bendDist < 0.0f)
-				out.bendDist = 0.0f;
-			m_cpopCountdown--;
-			return;
-		}
-	}
-	m_cpopCountdown = MAX_CPOP;
+	const Real CPOP_REUSE_DRIVEN = PATHFIND_CELL_SIZE_F * 0.5f;
+	const Real CPOP_REUSE_MIN_AHEAD = PATHFIND_CELL_SIZE_F * 2.0f;
+	const Real CPOP_REUSE_MIN_REMAINING = PATHFIND_CELL_SIZE_F * 4.0f;
+	const Real drivenX = pos.x - m_cpopIn.x;
+	const Real drivenY = pos.y - m_cpopIn.y;
+	const Real drivenSqr = drivenX*drivenX + drivenY*drivenY;
+	const Real aheadX = m_cpopOut.posOnPath.x - pos.x;
+	const Real aheadY = m_cpopOut.posOnPath.y - pos.y;
+	if (drivenSqr >= sqr(CPOP_REUSE_DRIVEN)
+		|| aheadX*aheadX + aheadY*aheadY <= sqr(CPOP_REUSE_MIN_AHEAD)
+		|| m_cpopOut.distAlongPath <= CPOP_REUSE_MIN_REMAINING)
+		return FALSE;
+
+	out = m_cpopOut;
+	out.distAlongPath -= (Real)sqrt(drivenSqr);
+	out.bendDist -= (Real)sqrt(drivenSqr);
+	if (out.bendDist < 0.0f)
+		out.bendDist = 0.0f;
+	return TRUE;
+}
+
+void Path::findPointOnRoute(const Object *obj, const LocomotorSet &locomotorSet, const Coord3D &pos, ClosestPointOnPathInfo &out) const
+{
+	out.layer = m_path->getLayer();
+	out.bendDist = 0.0f;
+	out.bendCos = 1.0f;
 
 	// default pathPos to end of the path
-	out.posOnPath = *getLastNode()->getPosition();
+	out.posOnPath = *m_pathTail->getPosition();
 
 	const PathNode* closeNode = NULL;
 	Coord2D toPos;
@@ -1202,13 +1274,7 @@ void Path::computePointOnPath(
 	//
 	// Find the closest segment of the path
 	//
-#ifdef CPOP_STARTS_FROM_PREV_SEG
-	const PathNode* prevNode = m_cpopRecentStart;
-	if (prevNode == NULL)
-		prevNode = m_path;
-#else
 	const PathNode* prevNode = m_path;
-#endif
 	Coord2D segmentDirNorm;
 	Real segmentLength;
 
@@ -1279,12 +1345,7 @@ void Path::computePointOnPath(
 		/// @todo Precompute this and store in path
 		totalPathLength += segmentLength;
 		prevNode = node;
-		DUMPCOORD3D(&pointOnPath);
 	}
-
-#ifdef CPOP_STARTS_FROM_PREV_SEG
-	m_cpopRecentStart = closeNode;
-#endif
 
 	//
 	// Compute the goal movement position for this agent
@@ -1355,7 +1416,6 @@ void Path::computePointOnPath(
 			k = 1.0f;
 
 		Bool gotPos = false;
-		CRCDEBUG_LOG(("Path::computePointOnPath() calling isLinePassable() 1\n"));
 		if (TheAI->pathfinder()->isLinePassable( obj, locomotorSet.getValidSurfaces(), out.layer, pos,
 			steerCheckTarget( pos, *nextNodePos ), false, true ))
 		{
@@ -1389,7 +1449,6 @@ void Path::computePointOnPath(
 					tryPos.x = (nextNodePos->x + next->getPosition()->x) * 0.5;
 					tryPos.y = (nextNodePos->y + next->getPosition()->y) * 0.5;
 					tryPos.z = nextNodePos->z;
-					CRCDEBUG_LOG(("Path::computePointOnPath() calling isLinePassable() 2\n"));
 					if (veryClose || TheAI->pathfinder()->isLinePassable( obj, locomotorSet.getValidSurfaces(), closeNext->getLayer(), pos, steerCheckTarget( pos, tryPos ), false, true ))
 					{
 						gotPos = true;
@@ -1407,7 +1466,6 @@ void Path::computePointOnPath(
 			out.posOnPath.y = closeNodePos->y + tryDist * segmentDirNorm.y;
 			out.posOnPath.z = closeNodePos->z;
 
-			CRCDEBUG_LOG(("Path::computePointOnPath() calling isLinePassable() 3\n"));
 			if (TheAI->pathfinder()->isLinePassable( obj, locomotorSet.getValidSurfaces(), out.layer, pos, steerCheckTarget( pos, out.posOnPath ), false, true ))
 			{
 				k = 0.5f;
@@ -1538,8 +1596,6 @@ void Path::computePointOnPath(
 		}
 	}
 
-	TheAI->pathfinder()->setDebugPathPosition( &out.posOnPath );
-
 	out.distAlongPath = totalPathLength - lengthAlongPathToPos;
 
 	Coord3D delta;
@@ -1551,12 +1607,6 @@ void Path::computePointOnPath(
 	{
 		out.distAlongPath = lenDelta;
 	}
-
-	m_cpopIn = pos;
-	m_cpopOut = out;
-	m_cpopValid = true;
-	CRCDEBUG_LOG(("Path::computePointOnPath() end\n"));
-
 }
 
 
@@ -1732,6 +1782,12 @@ PathfindCellInfo *PathfindCellInfo::getACellInfo(PathfindCell *cell,const ICoord
 	if (s_firstFree) {
 		DEBUG_ASSERTCRASH(s_firstFree->m_isFree, ("Should be freed."));
 		s_firstFree = s_firstFree->m_pathParent;
+		/* The free list's next link lives in the info it names, scattered by the order searches
+			 released them, so every allocation waited on a miss to read it: 3.6% of a 32-player
+			 match's logic on this one line (GitHub #272). Asked for now, the next one is in by the
+			 next allocation. The list and its order are untouched. */
+		if (s_firstFree)
+			prefetchLine(s_firstFree);
 		info->m_isFree = false;  // Just allocated it.
 		info->m_cell = cell;
 		info->m_pos = pos;
@@ -2403,22 +2459,18 @@ Int PathfindCell::releaseOpenList( PathfindCell *list )
 	openBucketReset();
 	theOpenListTail = NULL;
 	Int count = 0;
-	while (list) {
+	PathfindCellInfo *curInfo = list ? list->m_info : NULL;
+	while (curInfo) {
 		count++;
-		DEBUG_ASSERTCRASH(list->m_info, ("Has to have info."));
-		DEBUG_ASSERTCRASH(list->m_info->m_closed==FALSE && list->m_info->m_open==TRUE, ("Serious error - Invalid flags. jba"));
-		PathfindCell *cur = list;
-		PathfindCellInfo *curInfo = list->m_info;
-		if (curInfo->m_nextOpen) {
-			list = curInfo->m_nextOpen->m_cell;
-		}	else {
-			list = NULL;
-		}
-		DEBUG_ASSERTCRASH(cur == curInfo->m_cell, ("Bad backpointer in PathfindCellInfo"));
+		DEBUG_ASSERTCRASH(curInfo->m_closed==FALSE && curInfo->m_open==TRUE, ("Serious error - Invalid flags. jba"));
+		PathfindCellInfo *nextInfo = curInfo->m_nextOpen;
+		PathfindCell *cur = curInfo->m_cell;
+		DEBUG_ASSERTCRASH(cur->m_info == curInfo, ("Bad backpointer in PathfindCellInfo"));
 		curInfo->m_nextOpen = NULL;
 		curInfo->m_prevOpen = NULL;
 		curInfo->m_open = FALSE;
 		cur->releaseInfo();
+		curInfo = nextInfo;
 	}
 	return count;
 }
@@ -2426,23 +2478,23 @@ Int PathfindCell::releaseOpenList( PathfindCell *list )
 /// remove all cells from "closed" list
 Int PathfindCell::releaseClosedList( PathfindCell *list )
 {
+	/* Both lists are walked info to info. Going through each info's cell to reach the next info put
+		 the cell, a miss of its own in a 16 MB map late in a large match, on the chain every step
+		 waited for; off the chain, the cell's read overlaps the next info's. Same cells, same order,
+		 same free list: GitHub #272 measured this walk at 4.5% of a 32-player match's logic. */
 	Int count = 0;
-	while (list) {
+	PathfindCellInfo *curInfo = list ? list->m_info : NULL;
+	while (curInfo) {
 		count++;
-		DEBUG_ASSERTCRASH(list->m_info, ("Has to have info."));
-		DEBUG_ASSERTCRASH(list->m_info->m_closed==TRUE && list->m_info->m_open==FALSE, ("Serious error - Invalid flags. jba"));
-		PathfindCell *cur = list;
-		PathfindCellInfo *curInfo = list->m_info;
-		if (curInfo->m_nextOpen) {
-			list = curInfo->m_nextOpen->m_cell;
-		}	else {
-			list = NULL;
-		}
-		DEBUG_ASSERTCRASH(cur == curInfo->m_cell, ("Bad backpointer in PathfindCellInfo"));
+		DEBUG_ASSERTCRASH(curInfo->m_closed==TRUE && curInfo->m_open==FALSE, ("Serious error - Invalid flags. jba"));
+		PathfindCellInfo *nextInfo = curInfo->m_nextOpen;
+		PathfindCell *cur = curInfo->m_cell;
+		DEBUG_ASSERTCRASH(cur->m_info == curInfo, ("Bad backpointer in PathfindCellInfo"));
 		curInfo->m_nextOpen = NULL;
 		curInfo->m_prevOpen = NULL;
 		curInfo->m_closed = FALSE;
 		cur->releaseInfo();
+		curInfo = nextInfo;
 	}
 	return count;
 }
@@ -4999,6 +5051,85 @@ void PathfindLayer::classifyWallMapCell( Int i, Int j , PathfindCell *cell, Obje
 
 //----------------------- Pathfinder ---------------------------------------
 
+/** One search for the nearest place a unit can shoot its target from.  It reads the map and the units
+	* and writes only itself, so a batch of them runs on the job pool; that is also why it keeps its cells
+	* here and not in the map's PathfindCellInfos, where one search at a time has to clear up after itself.
+	* It takes the cells in the order the shared lists would: cheapest first, and of equal cost the one put
+	* there first, which is the one with the lower node number. */
+struct Pathfinder::AttackSearch
+{
+	enum
+	{
+		CELL_LIMIT = 2500,						///< past this it only tests the cells it has: a rather expensive operation, so limited
+		NEIGHBOR_COUNT = 8,
+		/// every cell taken as a neighbour can bring in the one it connects to on another layer (a bridge's end)
+		NODE_CAPACITY = 2 * (CELL_LIMIT + NEIGHBOR_COUNT),
+		NO_NODE = 0xFFFF
+	};
+	struct Node
+	{
+		PathfindCell	*cell;
+		ICoord2D			at;
+		UnsignedShort	parent;					///< the node it was reached from, NO_NODE for the start
+		UnsignedShort	costSoFar;
+		Bool					isBlockedByAlly;
+	};
+
+	AttackPathRequest request;
+	ObjectID	owner;								///< whose turn it waits for, INVALID_ID once that has come
+
+	Bool			isStraight;						///< a step or two towards the target does: straightGoal, no cells
+	Coord3D		straightGoal;
+	Int				goalNode;							///< the cell to shoot from, NO_NODE when nothing was found
+	Node			nodes[ NODE_CAPACITY ];
+	Int				nodeCount;
+	Int				expansions;						///< for the match report, which a job may not write
+	Int				movementChecks;
+
+	void run( Pathfinder *searched );
+	void lookFurther( void );
+	Bool stillStands( void ) const;	///< nobody served meanwhile took the spot
+	Bool hasRoute( void ) const { return isStraight || goalNode != NO_NODE; }
+
+private:
+	/* Which node a cell has, by its place in a window of 128 x 128 cells that wraps round the map: no
+		 search reaches across one, so two cells rarely share a slot and neighbours lie side by side. */
+	enum
+	{
+		WINDOW_BITS = 7,
+		WINDOW_MASK = (1 << WINDOW_BITS) - 1,
+		WINDOW_SLOTS = 1 << (2 * WINDOW_BITS),
+		WINDOW_STEP = 5449						///< odd, so a cell whose slot is taken tries them all
+	};
+	struct WindowSlot
+	{
+		UnsignedShort run;						///< the search that filled it; any other one's is free
+		UnsignedShort node;
+	};
+	WindowSlot		window[ WINDOW_SLOTS ];
+	UnsignedShort	runNumber;
+	UnsignedInt		open[ NODE_CAPACITY ];	///< a heap of total cost << 16 | node, the smallest on top
+	Int						openCount;
+
+	Pathfinder	*pathfinder;
+	Bool				isCrusher, isHuman, isCenteredInCell, canPathThroughUnits, needsClearView;
+	Int					radius;
+	Int					attackDistance;
+	Coord3D			startPos;
+	ICoord2D		victimCell;
+	Int					cellCount;
+
+	Bool findStraightStep( void );
+	void addStart( void );
+	void searchCells( void );
+	Bool canShootFrom( const Node &node ) const;
+	Int slotOf( const PathfindCell *cell, Int x, Int y ) const;
+	void addNode( PathfindCell *cell, const ICoord2D &at, Int parent, UnsignedInt costSoFar, UnsignedInt totalCost, Bool isBlockedByAlly );
+	void addConnectedLayer( Int nodeIndex, UnsignedInt totalCost );
+	void addNeighbors( Int nodeIndex );
+	UnsignedInt stepCost( const Node &from, const PathfindCell *to, const ICoord2D &step ) const;
+};
+
 Pathfinder::Pathfinder( void ) :m_map(NULL),
 	m_roadBlockCount(NULL), m_roadBlockCols(0), m_roadBlockRows(0),
 	m_clearance(NULL), m_clearanceDirty(true), m_clearanceFrame(0),
@@ -5006,6 +5137,7 @@ Pathfinder::Pathfinder( void ) :m_map(NULL),
 	m_claims(NULL), m_claimTouch(NULL),
 	m_flowCosts(false), m_flowSpeed(0), m_flowNow(0), m_flowNowBucket(0),
 	m_queueOwnerID(INVALID_ID), m_infoCellsFromSave(FALSE), m_cellGroundFromSave(FALSE), m_unitMapFromSave(FALSE),
+	m_queueRequestsLeft(0), m_attackSearchCount(0), m_attackSearchesUnserved(0),
 	m_flowField(NULL)
 {
 	m_flowField = new FlowFieldEngine();
@@ -5512,20 +5644,6 @@ void Pathfinder::resetClaims( void )
 	}
 }
 
-/* A hint that a cache line is about to be read, as PM_PREFETCH in PartitionManager.cpp.  It decides
-	 nothing, so no claim can depend on it. */
-#if defined(__GNUC__) || defined(__clang__)
-	#define PF_PREFETCH(addr) __builtin_prefetch(addr)
-#elif defined(_M_X64) || defined(_M_IX86)
-	#include <xmmintrin.h>
-	#define PF_PREFETCH(addr) _mm_prefetch((const char *)(addr), _MM_HINT_T0)
-#elif defined(_M_ARM64)
-	#include <intrin.h>
-	#define PF_PREFETCH(addr) __prefetch(addr)
-#else
-	#define PF_PREFETCH(addr) ((void)0)
-#endif
-
 /* The dead slot is only remembered during the walk and written after it.  Reusing the first dead
 	 slot as soon as one turns up would let the same (cell, bucket) exist twice - the live copy further
 	 along the window would never be found again - and the weight the search reads would then depend
@@ -5595,9 +5713,9 @@ void Pathfinder::stampClaimAt( const Coord3D *pos, UnsignedInt frame, Int dilati
 			Int y = c.y + dy;
 			if (y < m_extent.lo.y || y > m_extent.hi.y) continue;
 			Int cell = x*h + y;
-			PF_PREFETCH(&m_claims[claimSlotOf(cell, bucket)]);
-			if (bucket > 0) PF_PREFETCH(&m_claims[claimSlotOf(cell, bucket-1)]);
-			PF_PREFETCH(&m_claims[claimSlotOf(cell, bucket+1)]);
+			prefetchLine(&m_claims[claimSlotOf(cell, bucket)]);
+			if (bucket > 0) prefetchLine(&m_claims[claimSlotOf(cell, bucket-1)]);
+			prefetchLine(&m_claims[claimSlotOf(cell, bucket+1)]);
 		}
 	}
 	for (Int dx = -dilation; dx <= dilation; dx++) {
@@ -5879,6 +5997,8 @@ void Pathfinder::resetMatchProfile( void )
 	thePFQFull = 0;
 	thePFQCapFrames = 0;
 	thePFQCellFrames = 0;
+	thePFAttackSearches = 0;
+	thePFAttackRepeats = 0;
 }
 
 void Pathfinder::bumpNoPath( void )
@@ -5899,8 +6019,11 @@ void Pathfinder::bumpWedgeFrame( Int consecutive )
 	/* And the longest any one unit was left like that, which is the number the rescue ladder is
 		 promising something about: if nothing is ever ignored for longer than the ladder's own cycle,
 		 this stays inside it, and if it does not, the promise is broken and the run says so. */
-	if( consecutive > thePFWedgeWorst )
-		thePFWedgeWorst = consecutive;
+	Int worst = thePFWedgeWorst;
+	while( consecutive > worst && !thePFWedgeWorst.compare_exchange_weak( worst, consecutive ) )
+	{
+		// worst now holds what another job wrote meanwhile
+	}
 }
 
 void Pathfinder::bumpEscape( void )
@@ -5943,8 +6066,8 @@ const char *Pathfinder::getMatchProfileReport( void )
 	if( len < (Int)sizeof( thePFMatchReport ) - 192 )
 		sprintf( thePFMatchReport + len,
 						 "| nopath %d outofcells %d blocked %d stuck %d wedge %d worst %d escape %d repath %d dither %d queueover3ms %d queueover5ms %d",
-						 thePFNoPath, thePFOutOfCells, thePFBlockedFrames, thePFStuckFrames,
-						 thePFWedgeFrames, thePFWedgeWorst, thePFEscapes, thePFCrowdRepaths, thePFDithers,
+						 thePFNoPath, thePFOutOfCells, thePFBlockedFrames.load(), thePFStuckFrames.load(),
+						 thePFWedgeFrames.load(), thePFWedgeWorst.load(), thePFEscapes, thePFCrowdRepaths.load(), thePFDithers.load(),
 						 thePFQueueOver3, thePFQueueOver5 );
 	len = strlen( thePFMatchReport );
 	if( len < (Int)sizeof( thePFMatchReport ) - 160 )
@@ -5955,6 +6078,9 @@ const char *Pathfinder::getMatchProfileReport( void )
 	len = strlen( thePFMatchReport );
 	if( thePFQHumanServed > 0 && len < (Int)sizeof( thePFMatchReport ) - 48 )
 		sprintf( thePFMatchReport + len, " human %d humanlongest %d", thePFQHumanServed, thePFQHumanWaitMax );
+	len = strlen( thePFMatchReport );
+	if( thePFAttackSearches > 0 && len < (Int)sizeof( thePFMatchReport ) - 48 )
+		sprintf( thePFMatchReport + len, " attacksearch %d again %d", thePFAttackSearches, thePFAttackRepeats );
 	len = strlen( thePFMatchReport );
 	const FlowFieldEngine *flow = ( TheAI && TheAI->pathfinder() ) ? TheAI->pathfinder()->m_flowField : NULL;
 	if( flow && flow->isReady() && len < (Int)sizeof( thePFMatchReport ) - 128 )
@@ -5993,6 +6119,7 @@ const char *Pathfinder::getProfileReport( void )
 void Pathfinder::reset( void )
 {
 	dropSuspendedSearch();		// while its cells still exist
+	m_shutInGoals.clear();
 	clearLoadedSearch();
 	m_loadedQueueLine.clear();
 	m_loadedInfoCells.clear();
@@ -6004,6 +6131,9 @@ void Pathfinder::reset( void )
 	m_queueOwnerID = INVALID_ID;
 	m_unitCells.clear();
 	m_unitMapFromSave = FALSE;
+	for (TakenCells& kept : m_takenCells)
+		kept = TakenCells();
+	m_oldestTakenCells = 0;
 	m_probeBestDistSqr = 0x7FFFFFFF;
 	frameToShowObstacles = 0;
 	DEBUG_LOG(("Pathfind cell is %d bytes, PathfindCellInfo is %d bytes\n", sizeof(PathfindCell), sizeof(PathfindCellInfo)));
@@ -6305,10 +6435,20 @@ void Pathfinder::classifyFence( Object *obj, Bool insert )
 
 }
 
-/** 
+void Pathfinder::reclassifyObjectFootprint( Object *obj )
+{
+	if (m_flowField)
+		m_flowField->beginDirtyBatch();
+	removeObjectFromPathfindMap( obj );
+	addObjectToPathfindMap( obj );
+	if (m_flowField)
+		m_flowField->endDirtyBatch();
+}
+
+/**
  * Classify the cells under the given object
- * If 'insert' is true, object is being added 
- * If 'insert' is false, object is being removed 
+ * If 'insert' is true, object is being added
+ * If 'insert' is false, object is being removed
  */
 void Pathfinder::classifyObjectFootprint( Object *obj, Bool insert )
 {
@@ -7097,9 +7237,11 @@ void Pathfinder::dropSuspendedSearch( void )
 }
 
 /** Another search is about to use the open and closed lists while a stopped one still has its
-	* cells on them.  So the stopped one is finished now, past the frame's budget, and the answer is
-	* kept for its unit's next turn in the queue.  A unit that no longer wants that answer - gone,
-	* asking for somewhere else, or itself the one asking now - just loses the search. */
+	* cells on them.  So the stopped one is finished now, past the frame's budget by another frame's
+	* cells at most, and the answer, a part of the route when those did not do, is kept for its unit's
+	* next turn in the queue.  With ten thousand units fighting, finishing whatever was left of a long
+	* one cost 14 ms of a single tick.  A unit that no longer wants that answer - gone, asking for
+	* somewhere else, or itself the one asking now - just loses the search. */
 void Pathfinder::settleSuspendedSearch( void )
 {
 	if (m_search.owner == INVALID_ID || m_search.done)
@@ -7116,7 +7258,8 @@ void Pathfinder::settleSuspendedSearch( void )
 	const ObjectID ignoreID = m_ignoreObstacleID;
 	const Bool ignoreSites = m_ignoreUnderConstruction;
 	const Bool restricted = m_lastSearchRestricted;
-	Path *path = continueFindPath( obj, ai->getLocomotorSet(), FALSE );
+	const Int cellCap = std::min<Int>( MAX_INTERNAL_CELL_COUNT, m_search.cellCount + PATHFIND_CELLS_PER_FRAME );
+	Path *path = continueFindPath( obj, ai->getLocomotorSet(), FALSE, cellCap );
 	m_ignoreObstacleID = ignoreID;
 	m_ignoreUnderConstruction = ignoreSites;
 	m_lastSearchRestricted = restricted;
@@ -7168,34 +7311,28 @@ Bool Pathfinder::builderMayCrossPinch( Int cellX, Int cellY, PathfindLayerEnum l
 	return false;
 }
 
+/** Whether the ground of a cell, or what is built on it, lets a mover onto it: the obstacle it is told to
+	* ignore does, and so does a fence it can crush. */
+Bool Pathfinder::isCellPassable( Bool isCrusher, LocomotorSurfaceTypeMask acceptableSurfaces, const PathfindCell *cell, ObjectID ignoredObstacle )
+{
+	if (cell == NULL)
+		return false;
+	if (cell->isObstaclePresent( ignoredObstacle ) || (isCrusher && cell->isObstacleFence()))
+		return true;
+	return (validLocomotorSurfacesForCellType( cell->getType() ) & acceptableSurfaces) != 0;
+}
+
 //
 // Return true if we can move onto this position
 //
 Bool Pathfinder::validMovementPosition( Bool isCrusher, LocomotorSurfaceTypeMask acceptableSurfaces,
 																			 PathfindCell *toCell, PathfindCell *fromCell )
 {
-	if (toCell == NULL)
-		return false;
-
-	// check if the destination cell is classified as an obstacle,
-	// and we happen to be ignoring it
-	if (toCell->isObstaclePresent( m_ignoreObstacleID ))
-		return true;
-
 	// a builder walks through anything that is still going up
-	if (builderMayCross( toCell ))
-		return true;
-
-	if (isCrusher && toCell->isObstacleFence()) {
-		return true;
-	}
-
-	// check validity of destination cell
-	LocomotorSurfaceTypeMask cellSurfaces = validLocomotorSurfacesForCellType(toCell->getType());
-	if ((cellSurfaces & acceptableSurfaces) == 0)
+	if (!isCellPassable( isCrusher, acceptableSurfaces, toCell, m_ignoreObstacleID ) && !builderMayCross( toCell ))
 		return false;
 
-#if 0	
+#if 0
 	//
 	// For diagonal moves, check neighboring vertical and horizontal
 	// steps as well to avoid "squeezing through a crack".
@@ -7352,9 +7489,14 @@ Bool Pathfinder::checkDestination(const Object *obj, Int cellX, Int cellY, Pathf
  * Returns false if there are other units already there.
  * Assumes your locomotor already said you can go there.
  */
-Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)	  
+Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 {
 	pfBump( PF_MOVECHECK );		// counted, never timed: see the count-only group in the enum
+	return findMovementBlockers(obj, info);
+}
+
+Bool Pathfinder::findMovementBlockers(const Object *obj, TCheckMovementInfo &info)
+{
 	info.allyFixedCount = 0;
 	info.allyMoving = false;
 	info.allyGoal = false;
@@ -7599,6 +7741,9 @@ Bool Pathfinder::goalPosition(Object *obj, Coord3D *pos)
 	 group spiral that would pass without groupDest from one that would fail again cell for cell. */
 static Bool theAdjustRejectedForGroup = false;
 
+/// Set when checkForAdjust finds the cell free: what turns it down after that is this unit's way there, not the cell.
+static Bool theAdjustCellWasFree = false;
+
 Bool Pathfinder::checkForAdjust(Object *obj, const LocomotorSet& locomotorSet, Bool isHuman,
 																Int cellX, Int cellY, PathfindLayerEnum layer, 
 																Int iRadius, Bool center, Coord3D *dest, const Coord3D *groupDest) 
@@ -7641,6 +7786,7 @@ Bool Pathfinder::checkForAdjust(Object *obj, const LocomotorSet& locomotorSet, B
 		}
 	}
 	if (isFree) {
+		theAdjustCellWasFree = true;
 		adjustCoordToCell(cellX, cellY,  center, adjustDest, cellP->getLayer());
 		Bool adjustedPathExists;
 		if (obj->isKindOf(KINDOF_AIRCRAFT)) {
@@ -7776,6 +7922,37 @@ Bool Pathfinder::adjustToLandingDestination(Object *obj, Coord3D *dest)
 
 
 
+/** This tick's record of the cells a unit like this one, in its group, found taken; an empty one, in the oldest's
+	* place, for the first to ask. NULL for a unit alone or in a small group, which is quicker without. */
+Pathfinder::TakenCells *Pathfinder::takenCellsFor(Object *obj, PathfindLayerEnum layer, Int iRadius, Bool center)
+{
+	enum { SMALL_GROUP = 32 };
+	AIGroup *group = obj->getGroup();
+	if (group == NULL || group->getCount() <= SMALL_GROUP) {
+		return NULL;
+	}
+	const ThingTemplate *thing = obj->getTemplate();
+	const Player *player = obj->getControllingPlayer();
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	for (TakenCells& kept : m_takenCells) {
+		if (kept.thing == thing && kept.player == player && kept.groupID == group->getID() && kept.frame == frame
+				&& kept.layer == layer && kept.iRadius == iRadius && kept.center == center) {
+			return &kept;
+		}
+	}
+	TakenCells& oldest = m_takenCells[m_oldestTakenCells];
+	m_oldestTakenCells = (m_oldestTakenCells + 1) % TAKEN_CELLS_KEPT;
+	oldest.thing = thing;
+	oldest.player = player;
+	oldest.groupID = group->getID();
+	oldest.frame = frame;
+	oldest.layer = layer;
+	oldest.iRadius = iRadius;
+	oldest.center = center;
+	oldest.isTaken.assign( (m_extent.hi.x - m_extent.lo.x + 1) * (m_extent.hi.y - m_extent.lo.y + 1), false );
+	return &oldest;
+}
+
 /**
  * Find an unoccupied spot for a unit to move to.
  * Returns false if there are no spots available within a reasonable radius.
@@ -7820,7 +7997,26 @@ Bool Pathfinder::adjustDestination(Object *obj, const LocomotorSet& locomotorSet
 	//
 	Coord3D adjustDest = *dest;
 	theAdjustRejectedForGroup = false;
-	if (checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, &adjustDest, groupDest)) {
+
+	TakenCells *taken = takenCellsFor(obj, layer, iRadius, center);
+	auto takesCell = [&]( Coord3D *cellDest ) -> Bool {
+		if (!taken) {
+			return checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, cellDest, groupDest);
+		}
+		if (i < m_extent.lo.x || i > m_extent.hi.x || j < m_extent.lo.y || j > m_extent.hi.y) {
+			return false;
+		}
+		const Int cellIndex = (i - m_extent.lo.x) + (j - m_extent.lo.y) * (m_extent.hi.x - m_extent.lo.x + 1);
+		if (taken->isTaken[cellIndex]) {
+			return false;
+		}
+		theAdjustCellWasFree = false;
+		const Bool takes = checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, cellDest, groupDest);
+		taken->isTaken[cellIndex] = !theAdjustCellWasFree;
+		return takes;
+	};
+
+	if (takesCell(&adjustDest)) {
 		const Bool singleUnit = obj->getGroup() && obj->getGroup()->getCount() == 1;
 		if (!(isHuman && singleUnit)) {
 			*dest = adjustDest;
@@ -7834,14 +8030,14 @@ Bool Pathfinder::adjustDestination(Object *obj, const LocomotorSet& locomotorSet
 		for (count = delta; count>0; count--) {
 			i++;
 			limit--;
-			if (checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, dest, groupDest)) {
+			if (takesCell(dest)) {
 				return true;
 			}
 		}
 		for (count = delta; count>0; count--) {
 			j++;
 			limit--;
-			if (checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, dest, groupDest)) {
+			if (takesCell(dest)) {
 				return true;
 			}
 		}
@@ -7849,14 +8045,14 @@ Bool Pathfinder::adjustDestination(Object *obj, const LocomotorSet& locomotorSet
 		for (count = delta; count>0; count--) {
 			i--;
 			limit--;
-			if (checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, dest, groupDest)) {
+			if (takesCell(dest)) {
 				return true;
 			}
 		}
 		for (count = delta; count>0; count--) {
 			j--;
 			limit--;
-			if (checkForAdjust(obj, locomotorSet, isHuman, i,j, layer, iRadius, center, dest, groupDest)) {
+			if (takesCell(dest)) {
 				return true;
 			}
 		}
@@ -7934,6 +8130,9 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 	// ponytail: a cell is offered to the few soonest members only, so a mixed group whose soonest
 	// members all fail on one cell leaves it empty; offer it to everyone if that shows up as gaps.
 	enum { MAX_MEMBERS_TRIED_PER_CELL = 8 };
+	// A cell behind the vehicles' block turns away nearly every soldier, each after a walk back along his
+	// way in (floodSoldierBlocked): past this many the rest are not asked, and the flood goes on.
+	enum { MAX_MEMBERS_ASKED_PER_CELL = 32 };
 	const Real PAST_CLICK_ALLOWANCE = PATHFIND_CELL_SIZE_F;		// how far past the click a member may still stop
 	const Real MIN_MEMBER_SPEED = 1.0f;			// a member with no speed yet still queues, behind everybody
 
@@ -7952,6 +8151,9 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 	const Bool isHuman = !(owner && owner->getPlayerType() == PLAYER_COMPUTER);
 
 	std::vector<FloodMember> arrivals( memberCount );
+	// the box round every approach vector: a cell past the click for all of it is past the click for everybody
+	Real minApproachX = 1.0f, maxApproachX = -1.0f, minApproachY = 1.0f, maxApproachY = -1.0f;
+	Bool allApproach = m_floodBlockArrival.empty();		// nobody may stand past the click, nor is on it already
 	for (Int k = 0; k < memberCount; k++)
 	{
 		FloodMember& arrival = arrivals[k];
@@ -7966,13 +8168,21 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 		{
 			arrival.approachX /= arrival.approachLength;
 			arrival.approachY /= arrival.approachLength;
+			minApproachX = MIN( minApproachX, arrival.approachX );
+			maxApproachX = MAX( maxApproachX, arrival.approachX );
+			minApproachY = MIN( minApproachY, arrival.approachY );
+			maxApproachY = MAX( maxApproachY, arrival.approachY );
 		}
+		else
+			allApproach = false;
 	}
 	std::sort( arrivals.begin(), arrivals.end(), floodMemberArrivesFirst );
 
 	const Int extentWidth = m_extent.hi.x - m_extent.lo.x + 1;
 	const Int extentHeight = m_extent.hi.y - m_extent.lo.y + 1;
 	std::vector<bool> isOpened( extentWidth * extentHeight, false );
+	std::vector<bool> isTaken( extentWidth * extentHeight, false );		// under the goal of a member already placed
+	Int firstUnplaced = 0;		// into arrivals: everybody before it has a goal
 	std::vector<FloodMember> candidates;
 	std::vector<ICoord2D> wave;
 	wave.push_back( start );
@@ -7988,15 +8198,26 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 		const PathfindCell::CellType type = getCell( layer, cell.x, cell.y )->getType();
 		const Bool isStandable = type == PathfindCell::CELL_CLEAR || type == PathfindCell::CELL_RUBBLE;
 
-		if (isStandable)
-		{
-			const Real cellX = ((Real)cell.x + 0.5f) * PATHFIND_CELL_SIZE_F;
-			const Real cellY = ((Real)cell.y + 0.5f) * PATHFIND_CELL_SIZE_F;
-			const Real offsetX = cellX - origin->x;
-			const Real offsetY = cellY - origin->y;
+		const Real cellX = ((Real)cell.x + 0.5f) * PATHFIND_CELL_SIZE_F;
+		const Real cellY = ((Real)cell.y + 0.5f) * PATHFIND_CELL_SIZE_F;
+		const Real offsetX = cellX - origin->x;
+		const Real offsetY = cellY - origin->y;
 
+		/* A cell that refuses everybody still opens its neighbours, but asks nobody: one under a goal handed out,
+			 one on the vehicles' block in the soldiers' own flood, one past the click for the whole approach. */
+		const Int cellIndex = (cell.x - m_extent.lo.x) + (cell.y - m_extent.lo.y) * extentWidth;
+		const Bool isOnBlock = !m_floodBlockArrival.empty() && m_floodBlockArrival[cellIndex] < FLT_MAX;
+		const Bool isPastClickForAll = allApproach
+			&& MAX( offsetX*minApproachX, offsetX*maxApproachX ) + MAX( offsetY*minApproachY, offsetY*maxApproachY ) < -PAST_CLICK_ALLOWANCE;
+
+		if (isStandable && !isTaken[cellIndex] && !isOnBlock && !isPastClickForAll)
+		{
 			candidates.clear();
-			for (Int a = 0; a < memberCount && (Int)candidates.size() < MAX_MEMBERS_TRIED_PER_CELL; a++)
+			while (isPlaced[arrivals[firstUnplaced].index])
+				firstUnplaced++;
+			Int askedCount = 0;
+			for (Int a = firstUnplaced; a < memberCount && (Int)candidates.size() < MAX_MEMBERS_TRIED_PER_CELL
+				&& askedCount < MAX_MEMBERS_ASKED_PER_CELL; a++)
 			{
 				if (isPlaced[arrivals[a].index])
 					continue;
@@ -8011,6 +8232,7 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 				const Real dx = candidate.obj->getPosition()->x - cellX;
 				const Real dy = candidate.obj->getPosition()->y - cellY;
 				candidate.arrival = sqrt( dx*dx + dy*dy ) / candidate.speed;
+				askedCount++;
 				if (floodSoldierBlocked( candidate.obj, cell.x, cell.y ))
 					continue;		// a mixed group's soldier, on the vehicles' block or in their way
 				candidates.push_back( candidate );
@@ -8034,6 +8256,10 @@ Int Pathfinder::floodGroupGoalsFrom(const Coord3D *origin, PathfindLayerEnum lay
 				goals[candidates[c].index] = goal;
 				isPlaced[candidates[c].index] = true;
 				unplacedCount--;
+				const Int cellsAbove = center ? iRadius + 1 : iRadius;
+				for (Int y = cell.y - iRadius; y < cell.y + cellsAbove; y++)
+					for (Int x = cell.x - iRadius; x < cell.x + cellsAbove; x++)
+						isTaken[ (x - m_extent.lo.x) + (y - m_extent.lo.y) * extentWidth ] = true;
 				break;
 			}
 		}
@@ -8580,7 +8806,9 @@ Bool Pathfinder::queueForPath(ObjectID id)
 
 	PathRequestRing &ring = pathRequestIsHuman( TheGameLogic->findObjectByID( id ) ) ? m_humanQueue : m_computerQueue;
 	if (!ring.push( id, TheGameLogic->getFrame() )) {
-		DEBUG_LOG(("PATHFIND QUEUE FULL: object %d asks again shortly\n", id));
+		// a full queue refuses hundreds a frame; the match total is on the HEADLESS PATHFIND line
+		if (thePFQFull == 0)
+			DEBUG_LOG(("PATHFIND QUEUE FULL: object %d asks again shortly\n", id));
 		thePFQFull++;
 		return false;
 	}
@@ -8795,7 +9023,8 @@ struct Pathfinder::QueueServer
 	{
 		if( pathfinder->m_flowField && pathfinder->m_flowField->getFrameWork() >= FlowFieldEngine::kQueueWorkPerFrame )
 			return FALSE;
-		return pathfinder->m_cumulativeCellsAllocated < pathfinder->m_queueCellBudget;
+		return pathfinder->m_attackSearchesUnserved > 0 ||
+			pathfinder->m_cumulativeCellsAllocated < pathfinder->m_queueCellBudget;
 	}
 	Bool serve( PathRequestRing &ring ) { return pathfinder->serveQueuedRequest( ring, now ); }
 };
@@ -8809,6 +9038,7 @@ Bool Pathfinder::serveQueuedRequest( PathRequestRing &ring, UnsignedInt now )
 	Object *obj = TheGameLogic->findObjectByID(id);
 	m_isQueuedForPath[id] = false;
 	ring.ids[ring.head] = INVALID_ID;
+	--m_queueRequestsLeft;
 	m_search.claimed = FALSE;
 	if (obj) {
 		AIUpdateInterface *ai = obj->getAIUpdateInterface();
@@ -8816,6 +9046,14 @@ Bool Pathfinder::serveQueuedRequest( PathRequestRing &ring, UnsignedInt now )
 			m_queueOwnerID = id;
 			ai->doPathfind(this);
 			m_queueOwnerID = INVALID_ID;
+		}
+	}
+	// its turn has come, whether it took the search made for it or found it no longer needed one
+	for (Int i = 0; i < m_attackSearchCount; ++i) {
+		if (m_attackSearches[i].owner == id) {
+			m_attackSearches[i].owner = INVALID_ID;
+			--m_attackSearchesUnserved;
+			break;
 		}
 	}
 	/* A stopped search its unit did not come back for: gone, or asking something else now.  Only this
@@ -8960,7 +9198,10 @@ void Pathfinder::processPathfindQueue(void)
 	QueueServer server;
 	server.pathfinder = this;
 	server.now = TheGameLogic->getFrame();
+	m_queueRequestsLeft = requestCap;
 	const Int pathsFound = Pathfinder_servePathQueues( m_humanQueue, m_computerQueue, stoppedOwner, requestCap, server );
+	m_attackSearchCount = 0;
+	m_attackSearchesUnserved = 0;
 	if (m_flowField)
 		m_flowField->refreshStaleFields(server.now);
 	if (!m_humanQueue.isEmpty() || !m_computerQueue.isEmpty()) {
@@ -9170,7 +9411,7 @@ struct ExamineCellsStruct
 
 Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *goalCell, const LocomotorSet& locomotorSet, 
 																				 Bool isHuman, Bool centerInCell, Int radius, const ICoord2D &startCellNdx,
-																				 const Object *obj, Int attackDistance)
+																				 const Object *obj)
 {
 	pfBump( PF_EXPAND );
 		Bool canPathThroughUnits = false;
@@ -9197,7 +9438,7 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 				probeToGoal = true;
 			}
 		}
-		if (probeToGoal && attackDistance==NO_ATTACK && !m_isTunneling && !locomotorSet.isDownhillOnly() && goalCell) {
+		if (probeToGoal && !m_isTunneling && !locomotorSet.isDownhillOnly() && goalCell) {
 			ExamineCellsStruct info;
 			info.thePathfinder = this;
 			info.theLoco = &locomotorSet;
@@ -9347,13 +9588,14 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 				//Note to self - only turn off tunneling after check for movement.jba. 
 				m_isTunneling = false;
 			}
-			if (!newCell->hasInfo()) {
-				if (!newCell->allocateInfo(newCellCoord)) {
-					// Out of cells for pathing...
- 					return cellCount;
-				}								
-				cellCount++;
+			if (!newCell->hasInfo() && !newCell->allocateInfo(newCellCoord)) {
+				// Out of cells for pathing...
+				return cellCount;
 			}
+			/* Every cell the search takes, not only one that needed its info allocated, as EA counted: a
+				 cell somebody stands on has its info already, so across a battlefield a search went by every
+				 limit its caller set.  Ten thousand units: attack searches of 11,844 cells against 2500. */
+			cellCount++;
 
 			newCostSoFar = newCell->costSoFar( parentCell );
 
@@ -9392,37 +9634,10 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 			}
 			newCell->setBlockedByAlly(false);
 			if (info.allyFixedCount>0) {
-				Int costFactor = 3*COST_DIAGONAL;
-				if (attackDistance != NO_ATTACK) {
-					costFactor = 3*COST_DIAGONAL;
-				}
-				if (canPathThroughUnits) {
-					newCostSoFar += costFactor;
-				}	else {
-					newCell->setBlockedByAlly(true);
-					newCostSoFar += costFactor;
-				}
-			} 
-			Int costRemaining = 0;
-			if (goalCell) {
-				if (attackDistance == NO_ATTACK)  {
-					costRemaining = newCell->costToGoal( goalCell );
-				}	else {
-					dx = newCellCoord.x - goalCell->getXIndex();
-					dy = newCellCoord.y - goalCell->getYIndex();
-					costRemaining = COST_ORTHOGONAL*sqrt(dx*dx + dy*dy);
-					costRemaining -= attackDistance/2;
-					if (costRemaining<0) costRemaining=0;
-					if (info.allyGoal) {
-						if (obj->isKindOf(KINDOF_VEHICLE)) {
-							newCostSoFar += 3*COST_ORTHOGONAL; 
-						}	else {
-							// Infantry can pass through infantry.
-							newCostSoFar += COST_ORTHOGONAL;
-						}
-					}
-				}
+				newCell->setBlockedByAlly(!canPathThroughUnits);
+				newCostSoFar += 3*COST_DIAGONAL;
 			}
+			Int costRemaining = goalCell ? newCell->costToGoal( goalCell ) : 0;
 			if (notZonePassable) {
 				newCostSoFar += 100*COST_ORTHOGONAL;
 			}
@@ -9476,6 +9691,87 @@ Int Pathfinder::examineNeighboringCells(PathfindCell *parentCell, PathfindCell *
 }
 
 
+void ShutInGoals::clear( void )
+{
+	for (Entry &entry : m_entries) {
+		entry.goal.x = entry.goal.y = 0;
+		entry.locoClass = 0;
+		entry.nearest.zero();
+		entry.until = 0;
+	}
+	m_oldest = 0;
+}
+
+void ShutInGoals::note( const ICoord2D &goal, Int locoClass, const Coord3D &nearest, UnsignedInt frame )
+{
+	Entry *kept = NULL;
+	for (Entry &entry : m_entries) {
+		if (entry.until != 0 && entry.goal.x == goal.x && entry.goal.y == goal.y && entry.locoClass == locoClass)
+			kept = &entry;
+	}
+	if (kept == NULL) {
+		kept = &m_entries[m_oldest];
+		m_oldest = (m_oldest + 1) % GOALS_KEPT;
+	}
+	kept->goal = goal;
+	kept->locoClass = locoClass;
+	kept->nearest = nearest;
+	kept->until = frame + (UnsignedInt)( SECONDS_KEPT * LOGICFRAMES_PER_GAME_SECOND );
+}
+
+const Coord3D *ShutInGoals::find( const ICoord2D &goal, Int locoClass, UnsignedInt frame ) const
+{
+	for (const Entry &entry : m_entries) {
+		if (frame < entry.until && entry.goal.x == goal.x && entry.goal.y == goal.y && entry.locoClass == locoClass)
+			return &entry.nearest;
+	}
+	return NULL;
+}
+
+void ShutInGoals::xfer( Xfer *xfer )
+{
+	for (Entry &entry : m_entries) {
+		xfer->xferICoord2D( &entry.goal );
+		xfer->xferInt( &entry.locoClass );
+		xfer->xferCoord3D( &entry.nearest );
+		xfer->xferUnsignedInt( &entry.until );
+	}
+	xfer->xferInt( &m_oldest );
+	if (m_oldest < 0 || m_oldest >= GOALS_KEPT)
+		throw SC_INVALID_DATA;
+}
+
+void Pathfinder::noteShutInGoal( const Object *obj, const LocomotorSet& locomotorSet )
+{
+	// into a building it is meant to enter is another question, and a goal on a bridge or a wall another ground
+	if (obj == NULL || m_flowField == NULL || m_ignoreObstacleID != INVALID_ID ||
+			m_search.goalCell->getLayer() != LAYER_GROUND || m_search.closestCell->getLayer() != LAYER_GROUND)
+		return;
+	ICoord2D goal;
+	worldToCell(&m_search.rawTo, &goal);
+	Coord3D nearest;
+	nearest.x = (m_search.closestCell->getXIndex() + 0.5f) * PATHFIND_CELL_SIZE_F;
+	nearest.y = (m_search.closestCell->getYIndex() + 0.5f) * PATHFIND_CELL_SIZE_F;
+	nearest.z = TheTerrainLogic->getGroundHeight(nearest.x, nearest.y);
+	m_shutInGoals.note(goal, FlowFieldEngine::classifyUnit(obj, locomotorSet), nearest, TheGameLogic->getFrame());
+}
+
+Path *Pathfinder::pathTowardShutInGoal( Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from, const Coord3D *rawTo )
+{
+	if (obj == NULL || m_flowField == NULL || m_ignoreObstacleID != INVALID_ID)
+		return NULL;
+	ICoord2D goal;
+	worldToCell(rawTo, &goal);
+	const Coord3D *known = m_shutInGoals.find(goal, FlowFieldEngine::classifyUnit(obj, locomotorSet), TheGameLogic->getFrame());
+	if (known == NULL)
+		return NULL;
+	// the ones before it stand there already
+	Coord3D nearest = *known;
+	if (!adjustDestination(obj, locomotorSet, &nearest))
+		return NULL;
+	return createFlowFieldPath(obj, locomotorSet, from, &nearest, FALSE, NULL);
+}
+
 /**
  * Find a short, valid path between given locations.
  * Uses A* algorithm.
@@ -9496,6 +9792,16 @@ Path *Pathfinder::createFlowFieldPath(
 )
 {
 	if (!m_isMapReady || !m_flowField || !m_flowField->isReady() || !from || !to)
+		return NULL;
+	/* A mission's scripts were timed against EA's own paths.  In the second Zero Hour GLA mission the
+		 intro's Humvee patrol ran its corner wide on a flow route and crushed the three rocket soldiers the
+		 cutscene waits on, so it never ended.  A unit moving on a script's order in a mission takes
+		 classic A* as EA's game did; the player's own orders keep the flow field.  A unit on a waypoint path
+		 the maker of a skirmish map drew takes A* too: over open ground a flow route bows off the line between
+		 two points, 62 off a leg 400 long, and the convoy left its road (SUPZH's report). */
+	const AIUpdateInterface *ai = obj ? obj->getAIUpdateInterface() : NULL;
+	if (ai && TheGameLogic
+		&& (ai->isFollowingDrawnPath() || (TheGameLogic->isMissionGame() && ai->getLastCommandSource() == CMD_FROM_SCRIPT)))
 		return NULL;
 	/* A path into a building (enter, garrison, dock, a tunnel mouth, a dozer to its site) is classic
 		 A*'s, which walks into the ignored footprint.  The flow grid holds every footprint shut, so the
@@ -9531,11 +9837,8 @@ Path *Pathfinder::createFlowFieldPath(
 	ICoord2D nearStart;
 	if (m_flowField->findNearestPassableCell(startCell.x, startCell.y, startLayer, locoClass, 2, nearStart))
 	{
-		if (nearStart.x != startCell.x || nearStart.y != startCell.y)
-		{
-			startCell = nearStart;
-			startLayer = LAYER_GROUND;
-		}
+		// a deck cell when the start is on a bridge: a unit at its rail was routed from the ground under it
+		startCell = nearStart;
 	}
 
 	const Bool allowSnap = snapToClosest || m_ignoreUnderConstruction;
@@ -9544,10 +9847,10 @@ Path *Pathfinder::createFlowFieldPath(
 	{
 		if (!m_flowField->findNearestPassableCell(goalCell.x, goalCell.y, goalLayer, locoClass, 8, nearGoal, &startCell))
 			return NULL;
+		// on the deck when the goal is: a point by a bridge's rail used to send the unit under the bridge
 		if (nearGoal.x != goalCell.x || nearGoal.y != goalCell.y)
 		{
 			goalCell = nearGoal;
-			goalLayer = LAYER_GROUND;
 			clippedTo.x = (static_cast<Real>(goalCell.x) + 0.5f) * PATHFIND_CELL_SIZE_F;
 			clippedTo.y = (static_cast<Real>(goalCell.y) + 0.5f) * PATHFIND_CELL_SIZE_F;
 			if (TheTerrainLogic)
@@ -9575,60 +9878,45 @@ Path *Pathfinder::createFlowFieldPath(
 	Path *path = newInstance(Path);
 	path->prependNode(&clippedTo, goalLayer);
 	path->prependNode(&clippedFrom, startLayer);
+	if (path->getFirstNode() && path->getLastNode() && path->getFirstNode() != path->getLastNode())
+		path->getFirstNode()->setNextOptimized(path->getLastNode());
 	path->setFlowFieldInfo(anchorGoal, goalLayer, static_cast<UnsignedByte>(locoClass));
 	path->markOptimized();
 	return path;
 }
 
 Bool Pathfinder::sampleFlowField(
-	const Object *obj,
 	const Coord3D &unitPos,
 	PathfindLayerEnum unitLayer,
 	const Coord3D &exactGoalPos,
 	const ICoord2D &anchorGoal,
 	PathfindLayerEnum goalLayer,
 	UnsignedByte locoClass,
+	FlowSampleAhead &ahead,
 	ClosestPointOnPathInfo &out,
-	Bool *deferred
+	Bool &deferred
 )
 {
-	(void)obj;
-	if (deferred)
-		*deferred = FALSE;
+	deferred = FALSE;
 	if (!m_flowField || !m_flowField->isReady())
 		return FALSE;
 
-	Real laneFrac = 0.5f;
-	if (obj && obj->getAI())
-	{
-		const AIUpdateInterface *ai = obj->getAI();
-		const Int crowdOf = ai->getCrowdLaneOf();
-		if (crowdOf > 1)
-		{
-			const Int crowdIdx = ai->getCrowdLaneIdx();
-			const Real t = static_cast<Real>(crowdIdx) / static_cast<Real>(crowdOf - 1);
-			laneFrac = 0.12f + 0.76f * t;
-		}
-		else if (ai->hasLaneFraction())
-		{
-			laneFrac = ai->getLaneFraction();
-		}
-	}
-
 	const UnsignedInt currentFrame = TheGameLogic ? TheGameLogic->getFrame() : 0;
-	const FlowSampleResult sample = m_flowField->sampleDirection(
-		unitPos,
-		unitLayer,
-		exactGoalPos,
-		anchorGoal.x,
-		anchorGoal.y,
-		goalLayer,
-		static_cast<FlowLocoClass>(locoClass),
-		currentFrame,
-		laneFrac
-	);
-	if (deferred)
-		*deferred = sample.deferred;
+	FlowSampleResult sample;
+	if (!m_flowField->takeSampleAhead(ahead, unitPos, unitLayer, exactGoalPos, currentFrame, sample))
+	{
+		sample = m_flowField->sampleDirection(
+			unitPos,
+			unitLayer,
+			exactGoalPos,
+			anchorGoal.x,
+			anchorGoal.y,
+			goalLayer,
+			static_cast<FlowLocoClass>(locoClass),
+			currentFrame
+		);
+	}
+	deferred = sample.deferred;
 	if (!sample.valid)
 		return FALSE;
 
@@ -9640,7 +9928,21 @@ Bool Pathfinder::sampleFlowField(
 	return TRUE;
 }
 
-Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from, 
+void Pathfinder::sampleFlowFieldAhead(
+	const Coord3D &unitPos,
+	PathfindLayerEnum unitLayer,
+	const Coord3D &exactGoalPos,
+	const ICoord2D &anchorGoal,
+	PathfindLayerEnum goalLayer,
+	UnsignedByte locoClass,
+	FlowSampleAhead &ahead
+) const
+{
+	if (m_flowField && m_flowField->isReady())
+		m_flowField->sampleAhead(unitPos, unitLayer, exactGoalPos, anchorGoal.x, anchorGoal.y, goalLayer, static_cast<FlowLocoClass>(locoClass), ahead);
+}
+
+Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from,
 													 const Coord3D *rawTo)
 {
 	PathProfile pfProfile( PF_FIND );
@@ -9657,7 +9959,7 @@ Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const
 			m_search.owner = INVALID_ID;
 			return path;
 		}
-		return continueFindPath(obj, locomotorSet, TRUE);
+		return continueFindPath(obj, locomotorSet, TRUE, MAX_INTERNAL_CELL_COUNT);
 	}
 	/* One of the Apocalypse dead going where the director sent it: the route is a walk down its flow
 		 field and no search, so nothing held is touched (ApocalypseDirector::fieldPath).  NULL when the
@@ -9678,6 +9980,10 @@ Path *Pathfinder::findPath( Object *obj, const LocomotorSet& locomotorSet, const
 	}
 	if (!clientSafeQuickDoesPathExist(locomotorSet, from, rawTo)) {
 		return NULL;
+	}
+	Path *towardIt = pathTowardShutInGoal(obj, locomotorSet, from, rawTo);
+	if (towardIt != NULL) {
+		return towardIt;
 	}
 
 	/* the corridor the hierarchical search laid out used to get a second, unrestricted retry
@@ -9928,16 +10234,16 @@ Path *Pathfinder::internalFindPath( Object *obj, const LocomotorSet& locomotorSe
 	s.cellCount = 0;
 	s.credited = 0;
 	// only the request at the head of the queue has a budget to run out of
-	return continueFindPath(obj, locomotorSet, obj != NULL && obj->getID() == m_queueOwnerID);
+	return continueFindPath(obj, locomotorSet, obj != NULL && obj->getID() == m_queueOwnerID, MAX_INTERNAL_CELL_COUNT);
 }
 
 /**
  * The A* loop of internalFindPath, from wherever the search last stopped.  With mayStop it stops
  * again once the queue's cells for this frame are spent: the lists stay as they are, the answer is
  * NULL and isSearchSuspended() says why.  The budget is a count of cells, so every machine stops
- * on the same one.
+ * on the same one.  Past cellCap cells in all, the search ends with the part of the route it has.
  */
-Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSet, Bool mayStop )
+Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSet, Bool mayStop, Int cellCap )
 {
 	ResumableSearch &s = m_search;
 	if (s.owner != INVALID_ID) {
@@ -10006,8 +10312,8 @@ Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSe
 		 bounds a frame, so it is no longer the 20000 it was for that.  What is left for it to bound is
 		 how long one request holds the head of the queue - 40000 cells is 16 frames at 2500 a frame,
 		 four when the queue is deep (Pathfinder_queueCellBudget) -
-		 and the cell-info pool, so a goal that cannot be reached still ends. */
-	enum { MAX_INTERNAL_CELL_COUNT = 40000 };
+		 and the cell-info pool, so a goal that cannot be reached still ends.  The bound is
+		 MAX_INTERNAL_CELL_COUNT, except for a stopped search finished early (settleSuspendedSearch). */
 	Bool hitCellCap = false;
 
 	//
@@ -10016,7 +10322,7 @@ Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSe
 	//
 	while( m_openList != NULL )
 	{
-		if (cellCount > MAX_INTERNAL_CELL_COUNT) {
+		if (cellCount > cellCap) {
 			hitCellCap = true;
 			break;
 		}
@@ -10091,7 +10397,7 @@ Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSe
 		// Check to see if we can change layers in this cell.
 		checkChangeLayers(parentCell);
 
-		cellCount += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
+		cellCount += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj);
 
 		if (mayStop && m_openList != NULL &&
 				m_cumulativeCellsAllocated + (cellCount - cellsBefore) >= m_queueCellBudget) {
@@ -10123,6 +10429,9 @@ Path *Pathfinder::continueFindPath( Object *obj, const LocomotorSet& locomotorSe
 		 same way a complete one is, so the caller cannot tell the difference and nothing downstream
 		 needs to learn about capped searches. */
 	if (hitCellCap && s.closestCell && s.closestCell != parentCell) {
+		// the block search found no way in either, or the cells would have kept to its corridor
+		if (!m_lastSearchRestricted)
+			noteShutInGoal(obj, locomotorSet);
 		Path *partial = buildActualPath( obj, locomotorSet.getValidSurfaces(), from, s.closestCell, centerInCell, false );
 		if (partial) {
 			if (fpFreq64 > 0) {
@@ -10784,20 +11093,24 @@ Path *Pathfinder::findGroundPath( const Coord3D *from,
 					newCostSoFar += 0.6f*(delta*COST_ORTHOGONAL);
 				}
 				newCell->setBlockedByAlly(false);
+			} else {
+				// EA left the goal the cost of whichever neighbor was priced before it, and stack garbage
+				// when it was the first one looked at: the same match could route a group two ways
+				newCostSoFar = newCell->costSoFar( parentCell );
 			}
 			Int costRemaining = 0;
 			costRemaining = newCell->costToGoal( goalCell );
 
-			// check if this neighbor cell is already on the open (waiting to be tried) 
+			// check if this neighbor cell is already on the open (waiting to be tried)
 			// or closed (already tried) lists
 			if (onList)
 			{
-				// already on one of the lists - if existing costSoFar is less, 
+				// already on one of the lists - if existing costSoFar is less,
 				// the new cell is on a longer path, so skip it
 				if (newCell->getCostSoFar() <= newCostSoFar)
 					continue;
 			}
-			//DEBUG_LOG(("CELL(%d,%d)L%d CD%d CSF %d, CR%d // ",newCell->getXIndex(), newCell->getYIndex(), 
+			//DEBUG_LOG(("CELL(%d,%d)L%d CD%d CSF %d, CR%d // ",newCell->getXIndex(), newCell->getYIndex(),
 			//	newCell->getLayer(), clearDiameter, newCostSoFar, costRemaining));
 			//if ((cellCount&7)==0) DEBUG_LOG(("\n"));
 			newCell->setCostSoFar(newCostSoFar);
@@ -12545,7 +12858,7 @@ Path *Pathfinder::findClosestPath( Object *obj, const LocomotorSet& locomotorSet
 		if (!foundGoal) {
 			// Check to see if we can change layers in this cell.
 			checkChangeLayers(parentCell);
-			count += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
+			count += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj);
 		}
 	}
 
@@ -13208,7 +13521,9 @@ Bool Pathfinder::isAttackViewBlockedByObstacle(const Object* attacker, const Coo
 	* (a defence on the placement cursor) and a ground target with no Object: the same cells, the same
 	* callback.  standingIn is a building the shooter would stand in, whose cells are no more in its way
 	* than a standing defence's own are (the reach proof puts the cursor's twin on a built defence).
-	* Only the client's reach overlay asks; nothing in the simulation does. */
+	* The client's reach overlay asks it, and so does an artillery shell choosing its low or high arc
+	* (WeaponTemplate::getBallisticPeakHeight), with the gun as standingIn. It reads and writes nothing
+	* but the pathfinder's cells, so the logic may call it. */
 Bool Pathfinder::isGroundViewBlockedByObstacle(const Coord3D& attackerPos, const Coord3D& victimPos, ObjectID standingIn)
 {
 	ViewAttackBlockedStruct info;
@@ -13796,13 +14111,16 @@ void Pathfinder::updatePos( Object *obj, const Coord3D *newPos)
 			for (j=curCell.y-radius; j<curCell.y+numCellsAbove; j++) {
 				cellNdx.x = i;
 				cellNdx.y = j;
-				PathfindCell	*cell = getCell(layer, i, j);
+				// a cell it stays on is only written below: left and entered again, it gave up its info and took another
+				const Bool staysOn = i>=newCell.x-radius && i<newCell.x+numCellsAbove
+					&& j>=newCell.y-radius && j<newCell.y+numCellsAbove;
+				PathfindCell	*cell = staysOn ? NULL : getCell(layer, i, j);
 				if (cell) {
 					if (cell->getPosUnit()==obj->getID()) {
 						cell->setPosUnit(INVALID_ID, cellNdx);
 					}
 				}
-				if (layer!=LAYER_GROUND) {
+				if (layer!=LAYER_GROUND && !(staysOn && doGround)) {
 					// Remove from the ground, if present.
 					cell = getCell(LAYER_GROUND, i, j);
 					if (cell) {
@@ -14008,6 +14326,14 @@ if (g_UT_startTiming) return false;
 }
 
 
+//-----------------------------------------------------------------------------
+/** In a packed battle everybody asks everybody to step aside: up to 385 searches in one tick, 28 ms of it.
+	* So they share the cells of one more frame's queue, counted on from the queue's own. */
+Bool Pathfinder::hasStepAsideBudget( void ) const
+{
+	return m_cumulativeCellsAllocated < m_queueCellBudget + PATHFIND_CELLS_PER_FRAME;
+}
+
 /**
  * Moves an allied unit out of the path of another unit.
  * Uses A* algorithm.
@@ -14178,7 +14504,7 @@ Path *Pathfinder::getMoveAwayFromPath(Object* obj, Object *otherObj,
 		// Check to see if we can change layers in this cell.
 		checkChangeLayers(parentCell);
 
-		examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
+		examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj);
 
 	}
 
@@ -14378,7 +14704,7 @@ Path *Pathfinder::patchPath( const Object *obj, const LocomotorSet& locomotorSet
 		if (cellCount < CELL_LIMIT) {
 			// Check to see if we can change layers in this cell.
 			checkChangeLayers(parentCell); 
-			cellCount += examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
+			cellCount += examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj);
 		}
 	}
 
@@ -14398,364 +14724,448 @@ Path *Pathfinder::patchPath( const Object *obj, const LocomotorSet& locomotorSet
 }
 
 
-/** Find a short, valid path to a location that obj can attack victim from.  */
-Path *Pathfinder::findAttackPath( const Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from,
-		const Object *victim, const Coord3D* victimPos, const Weapon *weapon ) 
+void Pathfinder::AttackSearch::run( Pathfinder *searched )
 {
-	PathProfile pfProfile( PF_ATTACK );
-	settleSuspendedSearch();
-	beginFlowSearch(NULL);		// "where can I shoot from" is not a movement route
-	/*
-	CRCDEBUG_LOG(("Pathfinder::findAttackPath() for object %d (%s)\n", obj->getID(), obj->getTemplate()->getName().str()));
-	XferCRC xferCRC;
-	xferCRC.open("lightCRC");
-	xferCRC.xferSnapshot((Object *)obj);
-	xferCRC.close();
-	CRCDEBUG_LOG(("obj CRC is %X\n", xferCRC.getCRC()));
-	if (from)
-	{
-		CRCDEBUG_LOG(("from: (%g,%g,%g) (%X,%X,%X)\n",
-			from->x, from->y, from->z,
-			AS_INT(from->x), AS_INT(from->y), AS_INT(from->z)));
-	}
-	if (victim)
-	{
-		CRCDEBUG_LOG(("victim is %d (%s)\n", victim->getID(), victim->getTemplate()->getName().str()));
-		XferCRC xferCRC;
-		xferCRC.open("lightCRC");
-		xferCRC.xferSnapshot((Object *)victim);
-		xferCRC.close();
-		CRCDEBUG_LOG(("victim CRC is %X\n", xferCRC.getCRC()));
-	}
-	if (victimPos)
-	{
-		CRCDEBUG_LOG(("from: (%g,%g,%g) (%X,%X,%X)\n",
-			victimPos->x, victimPos->y, victimPos->z,
-			AS_INT(victimPos->x), AS_INT(victimPos->y), AS_INT(victimPos->z)));
-	}
-	*/
-	if (m_isMapReady == false) return NULL; // Should always be ok.
-#if defined _DEBUG || defined _INTERNAL
-//	Int startTimeMS = ::GetTickCount();
-#endif
-
-	Bool isCrusher = obj ? obj->getCrusherLevel() > 0 : false;
-	Int radius;
-	Bool centerInCell;
-	getRadiusAndCenter(obj, radius, centerInCell);
-
-	// Quick check:  See if moving couple of cells towards the victim will work.
-	{
-		Coord3D curPos = *obj->getPosition();
-		Coord3D goalPos = victim?*victim->getPosition():*victimPos;
-		Coord3D delta;
-		delta.set(goalPos.x-curPos.x, goalPos.y-curPos.y, 0);
-		delta.normalize();
-		delta.x *= PATHFIND_CELL_SIZE_F;
-		delta.y *= PATHFIND_CELL_SIZE_F;
-		Int i;
-		for (i=1; i<10; i++) {
-			Coord3D testPos = curPos;
-			testPos.x += delta.x*i*0.5f;
-			testPos.y += delta.y*i*0.5f;
-
-			ICoord2D cellNdx;
-			worldToCell(&testPos, &cellNdx);
-			PathfindCell *aCell = getCell(obj->getLayer(), cellNdx.x, cellNdx.y);
-			if (aCell==NULL) break;
-			if (!validMovementPosition( isCrusher, locomotorSet.getValidSurfaces(), aCell )) {
-				break;
-			}
-			if (!checkDestination(obj, cellNdx.x, cellNdx.y, obj->getLayer(), radius, centerInCell)) {
-				break;
-			}
-			if (weapon->isGoalPosWithinAttackRange(obj, &testPos, victim, victimPos)) {
-				if (!isAttackViewBlockedByObstacle(obj, testPos, victim, *victimPos)) {
-					// return path.
-					Path *path = newInstance(Path);
-					path->prependNode( &testPos, obj->getLayer() );
-					path->prependNode( &curPos, obj->getLayer() );
-					path->getFirstNode()->setNextOptimized(path->getFirstNode()->getNext());
-					if (TheGlobalData->m_debugAI==AI_DEBUG_PATHS) {
-						setDebugPath(path);
-					}
-					return path;
-				}
-			}
-		}
-	}
-
-
-
-	const Int ATTACK_CELL_LIMIT = 2500; // this is a rather expensive operation, so limit the search.
-
-	Bool isHuman = true;
-	if (obj && obj->getControllingPlayer() && (obj->getControllingPlayer()->getPlayerType()==PLAYER_COMPUTER)) {
-		isHuman = false; // computer gets to cheat.
-	}
-	m_zoneManager.clearPassableFlags();
-	// full map, as it always effectively was (see the note in findClosestPath): an attack path
-	// confined to a wrong corridor would fail outright and the unit would refuse to approach
-	Path *hPat = NULL;	// was findClosestHierarchicalPath(isHuman, locomotorSet, from, victimPos, isCrusher)
-	if (hPat) {
-		hPat->deleteInstance();
-	}	else {
-		m_zoneManager.setAllPassable();
-	}
-
-	Int cellCount = 0;
-
-	DEBUG_ASSERTCRASH(m_openList==NULL && m_closedList == NULL, ("Dangling lists."));
-
-	Int attackDistance = weapon->getAttackDistance(obj, victim, victimPos);
+	pathfinder = searched;
+	const Object *obj = request.attacker;
+	const Player *player = obj->getControllingPlayer();
+	isCrusher = obj->getCrusherLevel() > 0;
+	isHuman = !player || player->getPlayerType() != PLAYER_COMPUTER;		// computer gets to cheat.
+	canPathThroughUnits = obj->getAIUpdateInterface()->canPathThroughUnits();
+	needsClearView = !request.victim || !request.victim->isSignificantlyAboveTerrain();
+	pathfinder->getRadiusAndCenter( obj, radius, isCenteredInCell );
+	startPos = *obj->getPosition();
+	attackDistance = request.weapon->getAttackDistance( obj, request.victim, &request.victimPos );
 	attackDistance += 3*PATHFIND_CELL_SIZE;
 
-		// determine start cell
-	ICoord2D startCellNdx;
-	Coord3D objPos = *obj->getPosition();
+	nodeCount = 0;
+	openCount = 0;
+	cellCount = 0;
+	expansions = 0;
+	movementChecks = 0;
+	goalNode = NO_NODE;
+	if (++runNumber == 0) {
+		memset( window, 0, sizeof( window ) );
+		runNumber = 1;
+	}
+
+	isStraight = findStraightStep();
+	if (!isStraight) {
+		addStart();
+		searchCells();
+	}
+}
+
+/// A unit served meanwhile took the spot found: on from there, as if it had been taken when the search came by.
+void Pathfinder::AttackSearch::lookFurther( void )
+{
+	goalNode = NO_NODE;
+	expansions = 0;
+	movementChecks = 0;
+	if (isStraight) {
+		isStraight = FALSE;
+		addStart();
+	}
+	searchCells();
+}
+
+/// Quick check:  See if moving couple of cells towards the victim will work.
+Bool Pathfinder::AttackSearch::findStraightStep( void )
+{
+	const Int HALF_CELL_STEPS = 9;
+	const Object *obj = request.attacker;
+	const PathfindLayerEnum layer = obj->getLayer();
+	const Coord3D target = request.victim ? *request.victim->getPosition() : request.victimPos;
+	Coord3D delta;
+	delta.set( target.x - startPos.x, target.y - startPos.y, 0 );
+	delta.normalize();
+	delta.x *= PATHFIND_CELL_SIZE_F;
+	delta.y *= PATHFIND_CELL_SIZE_F;
+	for (Int i = 1; i <= HALF_CELL_STEPS; ++i) {
+		straightGoal = startPos;
+		straightGoal.x += delta.x*i*0.5f;
+		straightGoal.y += delta.y*i*0.5f;
+		// the range from here depends on the height here (isGoalPosWithinAttackRange)
+		straightGoal.z = TheTerrainLogic->getLayerHeight( straightGoal.x, straightGoal.y, layer );
+
+		ICoord2D at;
+		pathfinder->worldToCell( &straightGoal, &at );
+		if (!isCellPassable( isCrusher, request.locomotorSet->getValidSurfaces(), pathfinder->getCell( layer, at.x, at.y ), request.ignoredObstacle ) ||
+				!pathfinder->checkDestination( obj, at.x, at.y, layer, radius, isCenteredInCell ))
+			return FALSE;
+		if (request.weapon->isGoalPosWithinAttackRange( obj, &straightGoal, request.victim, &request.victimPos ) &&
+				!pathfinder->isAttackViewBlockedByObstacle( obj, straightGoal, request.victim, request.victimPos ))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void Pathfinder::AttackSearch::addStart( void )
+{
 	// since worldtocell truncates, add.
-	if (centerInCell) {
-		objPos.x += PATHFIND_CELL_SIZE_F/2.0f;
-		objPos.y += PATHFIND_CELL_SIZE_F/2.0f;
-	}	
-	worldToCell(&objPos, &startCellNdx);
-	PathfindCell *parentCell = getClippedCell( obj->getLayer(), &objPos ); 
-	if (parentCell == NULL)
-		return NULL;
-	if (!obj->getAIUpdateInterface()) {
-		return NULL; // shouldn't happen, but can't move it without an ai.
+	if (isCenteredInCell) {
+		startPos.x += PATHFIND_CELL_SIZE_F/2.0f;
+		startPos.y += PATHFIND_CELL_SIZE_F/2.0f;
 	}
-	const PathfindCell *startCell = parentCell;
+	ICoord2D startCell;
+	pathfinder->worldToCell( &startPos, &startCell );
+	pathfinder->worldToCell( request.victim ? request.victim->getPosition() : &request.victimPos, &victimCell );
+	PathfindCell *start = pathfinder->getCell( request.attacker->getLayer(), startCell.x, startCell.y );
+	if (start && pathfinder->getCell( LAYER_GROUND, victimCell.x, victimCell.y ))
+		addNode( start, startCell, NO_NODE, 0, 0, FALSE );
+}
 
-	if (!parentCell->allocateInfo(startCellNdx)) {
-		return NULL;
+void Pathfinder::AttackSearch::searchCells( void )
+{
+	while (openCount > 0) {
+		const UnsignedInt cheapest = open[ 0 ];
+		const Int nodeIndex = cheapest & 0xFFFF;
+		// Never the cell it stands in: could it shoot from there it would not be looking.  Usually the cell is
+		// good for an attack, but a point near its center isn't, and that is where the attacker is standing.
+		if (nodeIndex != 0 && canShootFrom( nodes[ nodeIndex ] )) {
+			goalNode = nodeIndex;		// still on the heap, for lookFurther to come by again
+			return;
+		}
+		std::pop_heap( open, open + openCount, std::greater<UnsignedInt>() );
+		--openCount;
+		if (cellCount < CELL_LIMIT) {
+			addConnectedLayer( nodeIndex, cheapest >> 16 );
+			addNeighbors( nodeIndex );
+		}
 	}
-	parentCell->startPathfind(NULL);
+}
 
-	// determine start cell
-	ICoord2D victimCellNdx;
-	worldToCell(victim ? victim->getPosition() : victimPos, &victimCellNdx);
+Bool Pathfinder::AttackSearch::canShootFrom( const Node &node ) const
+{
+	const Object *obj = request.attacker;
+	const PathfindLayerEnum layer = node.cell->getLayer();
+	Coord3D goal;
+	pathfinder->adjustCoordToCell( node.at.x, node.at.y, isCenteredInCell, goal, layer );
+	// If through some unfortunate rounding, we end up moving near ourselves, don't want it.
+	if (sqr( goal.x - startPos.x ) + sqr( goal.y - startPos.y ) < sqr( PATHFIND_CELL_SIZE_F*0.5f ))
+		return FALSE;
+	return request.weapon->isGoalPosWithinAttackRange( obj, &goal, request.victim, &request.victimPos ) &&
+		pathfinder->checkDestination( obj, node.at.x, node.at.y, layer, radius, isCenteredInCell ) &&
+		!(needsClearView && pathfinder->isAttackViewBlockedByObstacle( obj, goal, request.victim, request.victimPos ));
+}
 
-	// determine goal cell
-	PathfindCell *goalCell = getCell( LAYER_GROUND, victimCellNdx.x, victimCellNdx.y );
-	if (goalCell == NULL)
-		return NULL;
-
- 	if (!goalCell->allocateInfo(victimCellNdx)) {
-		parentCell->releaseInfo();
-		return NULL;
+Bool Pathfinder::AttackSearch::stillStands( void ) const
+{
+	if (!hasRoute())
+		return TRUE;
+	const Object *obj = request.attacker;
+	if (isStraight) {
+		ICoord2D at;
+		pathfinder->worldToCell( &straightGoal, &at );
+		return pathfinder->checkDestination( obj, at.x, at.y, obj->getLayer(), radius, isCenteredInCell );
 	}
+	const Node &goal = nodes[ goalNode ];
+	return pathfinder->checkDestination( obj, goal.at.x, goal.at.y, goal.cell->getLayer(), radius, isCenteredInCell );
+}
 
-	// initialize "open" list to contain start cell
-	m_openList = parentCell;
-	PathfindCell::setOpenListSeed( parentCell );
+/// where cell's node is named, or the free place for a new one
+Int Pathfinder::AttackSearch::slotOf( const PathfindCell *cell, Int x, Int y ) const
+{
+	Int slot = ((y & WINDOW_MASK) << WINDOW_BITS) | (x & WINDOW_MASK);
+	while (window[ slot ].run == runNumber && nodes[ window[ slot ].node ].cell != cell)
+		slot = (slot + WINDOW_STEP) & (WINDOW_SLOTS - 1);
+	return slot;
+}
 
-	// "closed" list is initially empty
-	m_closedList = NULL;
+void Pathfinder::AttackSearch::addNode( PathfindCell *cell, const ICoord2D &at, Int parent, UnsignedInt costSoFar, UnsignedInt totalCost, Bool isBlockedByAlly )
+{
+	DEBUG_ASSERTCRASH( nodeCount < NODE_CAPACITY, ("An attack search took more cells than its limit allows") );
+	Node &node = nodes[ nodeCount ];
+	node.cell = cell;
+	node.at = at;
+	node.parent = (UnsignedShort)parent;
+	node.costSoFar = PathfindCell::clampCost( costSoFar );
+	node.isBlockedByAlly = isBlockedByAlly;
+	WindowSlot &slot = window[ slotOf( cell, at.x, at.y ) ];
+	slot.run = runNumber;
+	slot.node = (UnsignedShort)nodeCount;
+	open[ openCount++ ] = ((UnsignedInt)PathfindCell::clampCost( totalCost ) << 16) | nodeCount;
+	std::push_heap( open, open + openCount, std::greater<UnsignedInt>() );
+	++nodeCount;
+}
 
-	//
-	// Continue search until "open" list is empty, or
-	// until goal is found.
-	//
+/// checkChangeLayers for this search: the cell above or below a bridge's end costs what this one does
+void Pathfinder::AttackSearch::addConnectedLayer( Int nodeIndex, UnsignedInt totalCost )
+{
+	const Node &node = nodes[ nodeIndex ];
+	if (node.cell->getConnectLayer() == LAYER_INVALID)
+		return;
+	PathfindCell *connected = pathfinder->getCell( node.cell->getConnectLayer(), node.at.x, node.at.y );
+	if (connected && window[ slotOf( connected, node.at.x, node.at.y ) ].run != runNumber)
+		addNode( connected, node.at, nodeIndex, node.costSoFar, totalCost, FALSE );
+}
 
-	PathfindCell *closestCell = NULL;
-	Real closestDistanceSqr = FLT_MAX;
-	Bool checkLOS = false;
-	if (!victim) {
-		checkLOS = true;
-	}
-	if (victim && !victim->isSignificantlyAboveTerrain()) {
-		checkLOS = true;
-	}
-	
-	while( m_openList != NULL )
+/// one step onto `to`, and the turn into it; costSoFar with no hull and no roads behind it
+UnsignedInt Pathfinder::AttackSearch::stepCost( const Node &from, const PathfindCell *to, const ICoord2D &step ) const
+{
+	enum { TURN_45_COST = 4, TURN_90_COST = 8, TURN_135_COST = 16 };
+	UnsignedInt cost = (step.x != 0 && step.y != 0) ? COST_DIAGONAL : COST_ORTHOGONAL;
+	if (to->getPinched())
+		cost += COST_DIAGONAL;
+	if (from.parent == NO_NODE)
+		return cost;
+	ICoord2D last;
+	last.x = from.at.x - nodes[ from.parent ].at.x;
+	last.y = from.at.y - nodes[ from.parent ].at.y;
+	if (last.x == step.x && last.y == step.y)
+		return cost;
+	const Int dot = last.x*step.x + last.y*step.y;
+	return cost + (dot > 0 ? TURN_45_COST : dot == 0 ? TURN_90_COST : TURN_135_COST);
+}
+
+/// examineNeighboringCells for this search
+void Pathfinder::AttackSearch::addNeighbors( Int nodeIndex )
+{
+	static const ICoord2D NEIGHBOR_STEPS[ NEIGHBOR_COUNT ] =
 	{
-		// take head cell off of open list - it has lowest estimated total path cost
-		parentCell = m_openList;
-		m_openList = parentCell->removeFromOpenList(m_openList);
+		{ 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 },
+		{ 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 }
+	};
+	enum { FIRST_DIAGONAL = 4, CROWD_REACH = 10 };
+	++expansions;
+	const Object *obj = request.attacker;
+	const LocomotorSurfaceTypeMask surfaces = request.locomotorSet->getValidSurfaces();
+	const Node &from = nodes[ nodeIndex ];
+	const PathfindLayerEnum layer = from.cell->getLayer();
+	const IRegion2D &bounds = pathfinder->m_logicalExtent;
+	const Bool isDozer = obj->isKindOf( KINDOF_DOZER );
+	const auto groundHeight = []( const ICoord2D &at )
+	{
+		return TheTerrainLogic->getGroundHeight( at.x * PATHFIND_CELL_SIZE_F, at.y * PATHFIND_CELL_SIZE_F );
+	};
+	Bool isOpen[ NEIGHBOR_COUNT ] = { FALSE };
 
-		Coord3D cellCenter;
-		adjustCoordToCell(parentCell->getXIndex(), parentCell->getYIndex(), centerInCell, cellCenter, parentCell->getLayer());
+	for (Int i = 0; i < NEIGHBOR_COUNT; ++i) {
+		// a diagonal needs one of its two orthogonal sides open
+		if (i >= FIRST_DIAGONAL && !isOpen[ i - FIRST_DIAGONAL ] && !isOpen[ (i - FIRST_DIAGONAL + 1) % FIRST_DIAGONAL ])
+			continue;
+		const ICoord2D &step = NEIGHBOR_STEPS[ i ];
+		ICoord2D at;
+		at.x = from.at.x + step.x;
+		at.y = from.at.y + step.y;
+		// (computer can move off logical map)
+		if (isHuman && (at.x < bounds.lo.x || at.y < bounds.lo.y || at.x > bounds.hi.x || at.y > bounds.hi.y))
+			continue;
+		PathfindCell *cell = pathfinder->getCell( layer, at.x, at.y );
+		if (cell == NULL || window[ slotOf( cell, at.x, at.y ) ].run == runNumber)
+			continue;
+		if (request.locomotorSet->isDownhillOnly() && groundHeight( from.at ) < groundHeight( at ))
+			continue;
 
-		///@todo - Adjust cost intersecting path - closer to front is more expensive. jba.
-		if (weapon->isGoalPosWithinAttackRange(obj, &cellCenter, victim, victimPos) && 
-			checkDestination(obj, parentCell->getXIndex(), parentCell->getYIndex(), 
-				parentCell->getLayer(), radius, centerInCell)) {
-			// check line of sight.
-			Bool viewBlocked = false;
-			if (checkLOS) 
-			{
-				viewBlocked = isAttackViewBlockedByObstacle(obj, cellCenter, victim, *victimPos);
-			}
-			if (startCell == parentCell) {
-				// We never want to accept our starting cell.
-				// If we could attack from there, we wouldn't be calling
-				// FindAttackPath.  Usually happens cause the cell is valid for attack, but
-				// a point near the cell center isn't, and that happens to be where the 
-				// attacker is standing, and it's too close to move to.
-				viewBlocked = true;
-			} else {
-				// If through some unfortunate rounding, we end up moving near ourselves, 
-				// don't want it.
-				Coord3D cellPos;
-				adjustCoordToCell(parentCell->getXIndex(), parentCell->getYIndex(), centerInCell, cellPos, parentCell->getLayer());
-				Real dx = (cellPos.x - objPos.x);
-				Real dy = (cellPos.y - objPos.y);
-				if (sqr(dx) + sqr(dy) < sqr(PATHFIND_CELL_SIZE_F*0.5f)) {
-					viewBlocked = true;
-				}
-			}
-			if (!viewBlocked) 
-			{ 
-				// success - found a path to the goal
-				Bool show = TheGlobalData->m_debugAI;
-	#ifdef INTENSE_DEBUG
-				Int count = 0;
-				PathfindCell *cur;
-				for (cur = m_closedList; cur; cur=cur->getNextOpen()) {
-					count++;
-				}
-				if (count>1000) {
-					show = true;
-					DEBUG_LOG(("FAP cells %d obj %s %x\n", count, obj->getTemplate()->getName().str(), obj));
-	#ifdef STATE_MACHINE_DEBUG
-					if( obj->getAIUpdateInterface() )
-					{
-						DEBUG_LOG(("State %s\n",  obj->getAIUpdateInterface()->getCurrentStateName().str()));
-					}
-	#endif
-					TheScriptEngine->AppendDebugMessage("Big Attack path", false);
-				}
-	#endif
-				if (show)
-					debugShowSearch(true);
-	#if defined _DEBUG || defined _INTERNAL
-				//DEBUG_LOG(("Attack path took %d cells, %f sec\n", cellCount, (::GetTickCount()-startTimeMS)/1000.0f));
-	#endif
-				// put parent cell onto closed list - its evaluation is finished
-				m_closedList = parentCell->putOnClosedList( m_closedList );
-				// construct and return path
-				if (obj->isKindOf(KINDOF_VEHICLE)) {
-					// Strip backwards.
-					PathfindCell *lastBlocked = NULL;
-					PathfindCell *cur = parentCell;
-					Bool useLargeRadius = false;
-					Int cellLimit = 12; // Magic number, yes I know - jba.   It is about 4 * size of an average vehicle width (3 cells) [8/15/2003]
-					while (cur) {
-						cellLimit--;
-						if (cellLimit<0) {
-							break;
-						}
-						TCheckMovementInfo info;
-						info.cell.x = cur->getXIndex();
-						info.cell.y = cur->getYIndex();
-						info.layer = cur->getLayer();
-						if (useLargeRadius) {
-							info.centerInCell = centerInCell;
-							info.radius = radius;
-						} else {
-							info.centerInCell = true;
-							info.radius = 0;
-						}
-						info.considerTransient = false;
-						info.acceptableSurfaces = locomotorSet.getValidSurfaces();
-						PathfindCell	*cell = getCell(info.layer,info.cell.x,info.cell.y);
-						Bool unitIdle = false;
-						if (cell) {
-							ObjectID posUnit = cell->getPosUnit();
-							Object *unit = TheGameLogic->findObjectByID(posUnit);
-							if (unit && unit->getAI() && unit->getAI()->isIdle()) {
-								unitIdle = true;
-							}
-						}
-						Bool checkMovement = checkForMovement(obj, info);
-						Bool blockedByEnemy = info.enemyFixed;
-						Bool blockedByAllies = info.allyFixedCount || info.allyGoal;
-						if (unitIdle) {
-							// If the unit present is idle, it doesn't block allies. [8/18/2003]
-							blockedByAllies = false;
-						}
-						
-
-						if (!checkMovement || blockedByEnemy || blockedByAllies) {							
-							lastBlocked = cur;
-							useLargeRadius = true;
-						} else {
-							useLargeRadius = false;
-						}
-						cur = cur->getParentCell();
-					}
-					if (lastBlocked) {
-						parentCell = lastBlocked;
-						if (lastBlocked->getParentCell()) {
-							parentCell = lastBlocked->getParentCell();
-						} 
-					}
-				}
-				Path *path = buildActualPath( obj, locomotorSet.getValidSurfaces(), obj->getPosition(), parentCell, centerInCell, false);
-				cleanOpenAndClosedLists();
-				parentCell->releaseInfo();
-				goalCell->releaseInfo();
-				return path;
-			}
-		}	
-		if (checkDestination(obj, parentCell->getXIndex(), parentCell->getYIndex(), 
-																parentCell->getLayer(), radius, centerInCell)) {
-			if (validMovementPosition( isCrusher, locomotorSet.getValidSurfaces(), parentCell )) {
-				Real dx = IABS(victimCellNdx.x-parentCell->getXIndex());
-				Real dy = IABS(victimCellNdx.y-parentCell->getYIndex());
-				Real distSqr = dx*dx+dy*dy;
-				if (distSqr < closestDistanceSqr) {
-					closestCell = parentCell;
-					closestDistanceSqr = distSqr;
-				}
-			}
+		if (isCellPassable( isCrusher, surfaces, cell, request.ignoredObstacle )) {
+			isOpen[ i ] = TRUE;
+		} else {
+			// a dozer goes through what is not the enemy's, but opens no corner by it
+			const Object *obstacle = isDozer && cell->getType() == PathfindCell::CELL_OBSTACLE ?
+				TheGameLogic->findObjectByID( cell->getObstacleID() ) : NULL;
+			if (obstacle == NULL || obj->getRelationship( obstacle ) == ENEMIES)
+				continue;
 		}
 
-		// put parent cell onto closed list - its evaluation is finished
-		m_closedList = parentCell->putOnClosedList( m_closedList );
+		TCheckMovementInfo info;
+		info.cell = at;
+		info.layer = layer;
+		info.centerInCell = isCenteredInCell;
+		info.radius = radius;
+		info.considerTransient = FALSE;
+		info.acceptableSurfaces = surfaces;
+		++movementChecks;
+		if (!pathfinder->findMovementBlockers( obj, info ) || info.enemyFixed)
+			continue;
+		++cellCount;
 
-		if (cellCount < ATTACK_CELL_LIMIT) {
-				// Check to see if we can change layers in this cell.
-			checkChangeLayers(parentCell);
-			cellCount += examineNeighboringCells(parentCell, goalCell, locomotorSet, isHuman, centerInCell, 
-				radius, startCellNdx, obj, attackDistance);
+		UnsignedInt cost = from.costSoFar + stepCost( from, cell, step );
+		if (info.allyMoving && IABS( at.x - nodes[ 0 ].at.x ) < CROWD_REACH && IABS( at.y - nodes[ 0 ].at.y ) < CROWD_REACH)
+			cost += 3*COST_DIAGONAL;
+		if (cell->getPinched())
+			cost += COST_ORTHOGONAL;
+		else if (cell->getType() == PathfindCell::CELL_CLIFF && fabs( groundHeight( from.at ) - groundHeight( at ) ) < PATHFIND_CELL_SIZE_F)
+			cost += 7*COST_DIAGONAL;
+		if (info.allyFixedCount > 0)
+			cost += 3*COST_DIAGONAL;
+		if (info.allyGoal)		// Infantry can pass through infantry.
+			cost += obj->isKindOf( KINDOF_VEHICLE ) ? 3*COST_ORTHOGONAL : COST_ORTHOGONAL;
+		if (cell->getType() == PathfindCell::CELL_OBSTACLE)
+			cost += 100*COST_ORTHOGONAL;
+
+		const Int dx = at.x - victimCell.x;
+		const Int dy = at.y - victimCell.y;
+		Int costRemaining = COST_ORTHOGONAL*sqrt( dx*dx + dy*dy );
+		costRemaining = std::max( 0, costRemaining - attackDistance/2 );
+		addNode( cell, at, nodeIndex, cost, PathfindCell::clampCost( cost ) + costRemaining,
+						 info.allyFixedCount > 0 && !canPathThroughUnits );
+	}
+}
+
+/// One search of the batch, on the job pool.
+void Pathfinder::attackSearchJob( Int index, void *pathfinder )
+{
+	Thing::CachePeek cachePeek;
+	Pathfinder *searched = static_cast<Pathfinder *>( pathfinder );
+	searched->m_attackSearches[ index ].run( searched );
+}
+
+void Pathfinder::noteAttackSearches( const AttackSearch *searches, Int count )
+{
+	for (Int i = 0; i < count; ++i) {
+		thePFCalls[ PF_EXPAND ] += searches[ i ].expansions;
+		thePFCalls[ PF_MC_EXPAND ] += searches[ i ].movementChecks;
+		thePFCalls[ PF_MOVECHECK ] += searches[ i ].movementChecks;
+	}
+	thePFAttackSearches += count;
+}
+
+void Pathfinder::runAttackSearches( const AttackPathRequest &first )
+{
+	/* As many as the job pool finishes about as fast as the longest of them, and never read from the
+		 worker count: which searches share a batch decides which spots they see taken, on every machine
+		 alike. */
+	const Int BATCH = 32;
+	if (m_attackSearches.empty())
+		m_attackSearches.resize( BATCH );
+	m_attackSearches[ 0 ].request = first;
+	m_attackSearchCount = 1;
+	Int left = m_queueRequestsLeft;
+	for (const PathRequestRing *ring : { &m_humanQueue, &m_computerQueue }) {
+		for (Int slot = ring->head; slot != ring->tail && left > 0 && m_attackSearchCount < BATCH; slot = (slot + 1) % PATHFIND_QUEUE_LEN) {
+			const Object *obj = TheGameLogic->findObjectByID( ring->ids[ slot ] );
+			const AIUpdateInterface *ai = obj ? obj->getAIUpdateInterface() : NULL;
+			if (ai == NULL)
+				continue;
+			--left;
+			if (ai->describeAttackPath( m_attackSearches[ m_attackSearchCount ].request ))
+				++m_attackSearchCount;
 		}
-
 	}
+	for (Int i = 0; i < m_attackSearchCount; ++i)
+		m_attackSearches[ i ].owner = m_attackSearches[ i ].request.attacker->getID();
+	m_attackSearchesUnserved = m_attackSearchCount;
+	JobSystem::parallel_for( m_attackSearchCount, 1, attackSearchJob, this );
+	noteAttackSearches( &m_attackSearches[ 0 ], m_attackSearchCount );
+}
 
-#ifdef INTENSE_DEBUG
-	DEBUG_LOG(("obj %s %x\n", obj->getTemplate()->getName().str(), obj));
-#ifdef STATE_MACHINE_DEBUG
-	if( obj->getAIUpdateInterface() )
-	{
-		DEBUG_LOG(("State %s\n",  obj->getAIUpdateInterface()->getCurrentStateName().str()));
+Pathfinder::AttackSearch &Pathfinder::attackSearchFor( const AttackPathRequest &request )
+{
+	for (Int i = 0; i < m_attackSearchCount; ++i) {
+		AttackSearch &search = m_attackSearches[ i ];
+		if (search.owner != request.attacker->getID())
+			continue;
+		if (!search.request.isSameAs( request )) {
+			search.request = request;
+			search.run( this );
+			noteAttackSearches( &search, 1 );
+		} else if (!search.stillStands()) {
+			search.lookFurther();
+			noteAttackSearches( &search, 1 );
+			++thePFAttackRepeats;
+		}
+		return search;
 	}
+	runAttackSearches( request );
+	return m_attackSearches[ 0 ];
+}
+
+/** Find a short, valid path to a location that obj can attack victim from.  */
+Path *Pathfinder::findAttackPath( const Object *obj, const LocomotorSet& locomotorSet, const Coord3D *from,
+		const Object *victim, const Coord3D* victimPos, const Weapon *weapon )
+{
+	PathProfile pfProfile( PF_ATTACK );
+	settleSuspendedSearch();		// the route found is laid on the map's cells, which that one holds
+	if (!m_isMapReady || !obj->getAIUpdateInterface())
+		return NULL;
+	AttackPathRequest request;
+	request.attacker = obj;
+	request.locomotorSet = &locomotorSet;
+	request.victim = victim;
+	request.victimPos = *victimPos;
+	request.weapon = weapon;
+	request.ignoredObstacle = m_ignoreObstacleID;
+	const AttackSearch &search = attackSearchFor( request );
+	m_cumulativeCellsAllocated += search.nodeCount;
+	if (!search.hasRoute()) {
+#ifdef DUMP_PERF_STATS
+		TheGameLogic->incrementOverallFailedPathfinds();
 #endif
-	debugShowSearch(true);
-	TheScriptEngine->AppendDebugMessage("Overflowed attack path", false);
-#endif
-#if 0
-	if (closestCell) {
-		// construct and return path
-		Path *path = buildActualPath( obj, locomotorSet, obj->getPosition(), closestCell, centerInCell, false);
-		cleanOpenAndClosedLists();
+		return NULL;
+	}
+	return buildAttackPath( search );
+}
+
+/** The path a search found: its cells get the infos and parents buildActualPath walks for as long as that takes. */
+Path *Pathfinder::buildAttackPath( const AttackSearch &search )
+{
+	const Object *obj = search.request.attacker;
+	if (search.isStraight) {
+		Path *path = newInstance(Path);
+		path->prependNode( &search.straightGoal, obj->getLayer() );
+		path->prependNode( obj->getPosition(), obj->getLayer() );
+		path->getFirstNode()->setNextOptimized(path->getFirstNode()->getNext());
+		if (TheGlobalData->m_debugAI==AI_DEBUG_PATHS)
+			setDebugPath(path);
 		return path;
 	}
-#if defined _DEBUG || defined _INTERNAL
-	DEBUG_LOG(("%d (%d cells)", TheGameLogic->getFrame(), cellCount));
-	DEBUG_LOG(("Attack Pathfind failed from (%f,%f) to (%f,%f) -- \n", from->x, from->y, victim->getPosition()->x, victim->getPosition()->y));
-	DEBUG_LOG(("Unit '%s', attacking '%s' time %f\n", obj->getTemplate()->getName().str(),  victim->getTemplate()->getName().str(), (Clock_Milliseconds_Coarse()-startTimeMS)/1000.0f));
-#endif
-#endif
-#ifdef DUMP_PERF_STATS
-	TheGameLogic->incrementOverallFailedPathfinds();
-#endif
-	m_isTunneling = false;
-	cleanOpenAndClosedLists();
-	parentCell->releaseInfo();
-	goalCell->releaseInfo();
-	return NULL;
+
+	Bool isLaid = TRUE;
+	PathfindCell *child = NULL;
+	for (Int i = search.goalNode; i != AttackSearch::NO_NODE && isLaid; i = search.nodes[ i ].parent) {
+		const AttackSearch::Node &node = search.nodes[ i ];
+		isLaid = node.cell->allocateInfo( node.at );
+		if (isLaid) {
+			node.cell->clearParentCell();
+			node.cell->setBlockedByAlly( node.isBlockedByAlly );
+			if (child)
+				child->setParentCell( node.cell );
+			child = node.cell;
+		}
+	}
+	Path *path = NULL;
+	if (isLaid) {
+		Int radius;
+		Bool centerInCell;
+		getRadiusAndCenter( obj, radius, centerInCell );
+		const LocomotorSurfaceTypeMask surfaces = search.request.locomotorSet->getValidSurfaces();
+		PathfindCell *goalCell = search.nodes[ search.goalNode ].cell;
+		if (obj->isKindOf(KINDOF_VEHICLE))
+			goalCell = stripBlockedCells( obj, surfaces, goalCell, radius, centerInCell );
+		path = buildActualPath( obj, surfaces, obj->getPosition(), goalCell, centerInCell, false );
+	}
+	for (Int i = search.goalNode; i != AttackSearch::NO_NODE; i = search.nodes[ i ].parent)
+		search.nodes[ i ].cell->releaseInfo();
+	return path;
+}
+
+/** Strip backwards: a vehicle's route to its firing spot ends before the last cells other units block, if
+	* any do within twelve of it. */
+PathfindCell *Pathfinder::stripBlockedCells( const Object *obj, LocomotorSurfaceTypeMask surfaces, PathfindCell *goalCell, Int radius, Bool centerInCell )
+{
+	PathfindCell *lastBlocked = NULL;
+	Bool useLargeRadius = false;
+	Int cellLimit = 12; // Magic number, yes I know - jba.   It is about 4 * size of an average vehicle width (3 cells) [8/15/2003]
+	for (PathfindCell *cur = goalCell; cur && cellLimit > 0; cur = cur->getParentCell(), --cellLimit) {
+		TCheckMovementInfo info;
+		info.cell.x = cur->getXIndex();
+		info.cell.y = cur->getYIndex();
+		info.layer = cur->getLayer();
+		info.centerInCell = useLargeRadius ? centerInCell : TRUE;
+		info.radius = useLargeRadius ? radius : 0;
+		info.considerTransient = false;
+		info.acceptableSurfaces = surfaces;
+		const Object *unit = TheGameLogic->findObjectByID( cur->getPosUnit() );
+		// If the unit present is idle, it doesn't block allies. [8/18/2003]
+		const Bool unitIdle = unit && unit->getAI() && unit->getAI()->isIdle();
+		const Bool canMove = checkForMovement(obj, info);
+		useLargeRadius = !canMove || info.enemyFixed || (!unitIdle && (info.allyFixedCount || info.allyGoal));
+		if (useLargeRadius)
+			lastBlocked = cur;
+	}
+	if (lastBlocked == NULL)
+		return goalCell;
+	return lastBlocked->getParentCell() ? lastBlocked->getParentCell() : lastBlocked;
 }
 
 /** Find a short, valid path to a location that is safe from the repulsors.  */
@@ -14891,7 +15301,7 @@ Path *Pathfinder::findSafePath( const Object *obj, const LocomotorSet& locomotor
 		// Check to see if we can change layers in this cell.
 		checkChangeLayers(parentCell);
 
-		cellCount += examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj, NO_ATTACK);
+		cellCount += examineNeighboringCells(parentCell, NULL, locomotorSet, isHuman, centerInCell, radius, startCellNdx, obj);
 
 	}
 
@@ -15006,12 +15416,16 @@ static Int64 loadedSearchKey( Int layer, const ICoord2D &cell )
 	*		 cell or two from where the saved game's did.
 	* 5: Every cell's structure ground (xferCellGround).  A load had each structure classify itself onto
 	*		 the bare map, and a GLA hole that went down while the building it replaces still stood had marked
-	*		 nothing in the game that was saved: the building's cells were taken, and its going cleared them. */
+	*		 nothing in the game that was saved: the building's cells were taken, and its going cleared them.
+	* 6: The last frame's cells for the queue, which the units asked to step aside before the next queue
+	*		 runs are measured against (hasStepAsideBudget).
+	* 7: The goals nothing gets into and how near the last search got to each (ShutInGoals): the loaded game
+	*		 would flood the map for them again where the saved one sends its units straight there. */
 void Pathfinder::xfer( Xfer *xfer )
 {
 
 	// version
-	XferVersion currentVersion = 5;
+	XferVersion currentVersion = 7;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 	if (version < 2)
@@ -15160,6 +15574,10 @@ void Pathfinder::xfer( Xfer *xfer )
 	}
 	if (version >= 5)
 		xferCellGround( xfer );
+	if (version >= 6)
+		xfer->xferInt( &m_queueCellBudget );
+	if (version >= 7)
+		m_shutInGoals.xfer( xfer );
 	if (xfer->getXferMode() == XFER_LOAD)
 		m_loadedQueueLine.clear();
 

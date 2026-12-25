@@ -119,6 +119,7 @@
 #include "visrasterizer.h"
 #include "wwmemlog.h"
 #include "dx8rendererdebugger.h"
+#include "ffshader.h"
 #include <stdio.h>
 #include <wwprofile.h>
 
@@ -430,6 +431,13 @@ MeshModelClass * MeshClass::Get_Model(void)
 	return Model;
 }
 
+/// draws that model from now on, shared with whatever else does
+void MeshClass::Set_Model(MeshModelClass * model)
+{
+	REF_PTR_SET(Model,model);
+	Invalidate_Cached_Bounding_Volumes();
+}
+
 /***********************************************************************************************
  * MeshClass::Scale -- Scales the mesh                                                         *
  *                                                                                             *
@@ -683,8 +691,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 		 depth pass drew it, and a Humvee laid the cone of its own headlight on the ground.  Alpha
 		 tested meshes (leaves, fences, flags) are not IS_ALPHA and stay, where the volumes drop them,
 		 and every rotor disc in the game carries the flag. */
-	if ((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_SHADOW_RENDERING)
-			&& Is_Alpha() && !Model->Get_Flag(MeshGeometryClass::CAST_SHADOW)) {
+	if ((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_SHADOW_RENDERING) && Casts_No_Shadow()) {
 		++Shadow_Pass_Light_Meshes;
 		return;
 	}
@@ -695,12 +702,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 
 	if (WW3D::Are_Static_Sort_Lists_Enabled() && sort_level != SORT_LEVEL_NONE) {
 
-		Set_Lighting_Environment(rinfo.light_environment);
-		//Add custom alpha
-		m_alphaOverride = rinfo.alphaOverride;
-		m_materialPassAlphaOverride = rinfo.materialPassAlphaOverride;
-		m_materialPassEmissiveOverride = rinfo.materialPassEmissiveOverride;
-		Take_Draw_Effect(rinfo);
+		Take_Submission(rinfo);
 
 		WW3D::Add_To_Static_Sort_List(this, sort_level);
 	} else {
@@ -738,13 +740,8 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			** Plug in lighting
 			*/
 			if (sort_level == SORT_LEVEL_NONE)	//sorting ones get their environment set above.
-			{	Set_Lighting_Environment(rinfo.light_environment);
-
-				//Add custom alpha
-				m_alphaOverride = rinfo.alphaOverride;
-				m_materialPassAlphaOverride = rinfo.materialPassAlphaOverride;
-				m_materialPassEmissiveOverride = rinfo.materialPassEmissiveOverride;
-				Take_Draw_Effect(rinfo);
+			{
+				Take_Submission(rinfo);
 			}
 
 			/*
@@ -854,9 +851,28 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 void MeshClass::Take_Draw_Effect(const RenderInfoClass & rinfo)
 {
 	m_drawEffect = rinfo.drawEffect;
+	// A sorted mesh blends, which a unit's contrast leaves alone, and a tag would only hold it out of
+	// the sorting pool's batches (Run_Stays_In_Order).
+	if (m_drawEffect == DRAW_EFFECT_UNIT && Model->Get_Flag(MeshGeometryClass::SORT)) {
+		m_drawEffect = DRAW_EFFECT_NONE;
+	}
 	for (int i = 0; i < 4; ++i) {
 		m_drawEffectParameters[i] = rinfo.drawEffectParameters[i];
 	}
+}
+
+void MeshClass::Take_Submission(const RenderInfoClass & rinfo)
+{
+	Set_Lighting_Environment(rinfo.light_environment);
+	m_alphaOverride = rinfo.alphaOverride;
+	m_materialPassAlphaOverride = rinfo.materialPassAlphaOverride;
+	m_materialPassEmissiveOverride = rinfo.materialPassEmissiveOverride;
+	Take_Draw_Effect(rinfo);
+}
+
+bool MeshClass::Casts_No_Shadow(void) const
+{
+	return Is_Alpha() && !Model->Get_Flag(MeshGeometryClass::CAST_SHADOW);
 }
 
 
@@ -1289,6 +1305,18 @@ bool MeshClass::Cast_Ray(RayCollisionTestClass & raytest)
 			Vector3 mesh_position;
 			world.Get_Translation(&mesh_position);
 			world.Obj_Look_At(mesh_position,raytest.Ray.Get_P0(),0.0f);
+	} else if (!Model->Get_Flag(MeshGeometryClass::SKIN)) {
+			// Most of a model's meshes lie off the ray, and one test of the sphere says so where every
+			// triangle would.  A skin's vertices sit in its bones' spaces and a turned mesh's sphere has
+			// turned with it, so neither is asked.  A drawable's Scale is in the transform alone, not in the
+			// sphere's radius.
+			const float SPHERE_SLACK = 1.001f;	// what the transforms round away
+			const SphereClass & sphere = Get_Bounding_Sphere();
+			const float reach = sphere.Radius * SPHERE_SLACK;
+			const float reach2 = reach * reach * world.Get_X_Vector().Length2();
+			if ((raytest.Ray.Find_Point_Closest_To(sphere.Center) - sphere.Center).Length2() > reach2) {
+				return false;
+			}
 	}
 
 	world.Get_Inverse(world_to_obj);

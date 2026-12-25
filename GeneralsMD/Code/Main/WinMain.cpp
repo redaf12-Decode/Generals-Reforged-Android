@@ -1515,9 +1515,10 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		** does nothing and logs nothing: an unattended run reaches this easily, since every one of
 		** them is driven entirely from the command line.  A -scenario at position 31 of 35 was
 		** simply gone, and the only clue was that the log's own echo of the arguments ended in the
-		** middle.  128 is past anything the scripts here build, and hitting it now says so.
+		** middle.  Hitting the limit now says so.  128 held until a 27-seat match of nine armies from
+		** eight mods asked for 141: three words a seat for its faction and two a mod.
 		*/
-		const int MAXIMUM_ARGUMENTS = 128;
+		const int MAXIMUM_ARGUMENTS = 512;
 		int argc = 1;
 		char * argv[MAXIMUM_ARGUMENTS];
 		argv[0] = NULL;
@@ -1742,6 +1743,14 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		// close the log
 		shutdownMemoryManager();
 		DEBUG_SHUTDOWN();
+
+		// Under -nodevice, W3DDisplay::init returned early before bringing up D3D/WW3D subsystems,
+		// so CRT static destructors can deadlock after DEBUG_SHUTDOWN(). Leave cleanly here.
+		for (int i = 1; i < argc; ++i)
+		{
+			if (argv[i] && _stricmp(argv[i], "-nodevice") == 0)
+				ExitProcess(0);
+		}
 
 		// BGC - shut down COM
 	//	OleUninitialize();

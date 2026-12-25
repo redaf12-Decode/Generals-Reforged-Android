@@ -29,6 +29,7 @@
 #include "Common/Xfer.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIStateMachine.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -48,6 +49,10 @@
 // GAME_SPEED_PERCENT: the false idle it waits out lasts a tick, not a share of game time, and four ticks
 // at 150 are 0.2 game seconds, still invisible.
 static const UnsignedInt STEP_SETTLE_FRAMES = 4 * LOGICFRAMES_PER_RETAIL_FRAME;
+
+// How near the list's first point a shift move has to land to close the list into a patrol: four
+// pathfinding cells, about the size of the marker the first point draws at the default zoom.
+static const Real PATROL_CLOSE_RADIUS = 40.0f;
 
 //-------------------------------------------------------------------------------------------------
 QueuedOrder::QueuedOrder( void ) : m_type( GameMessage::MSG_INVALID )
@@ -108,7 +113,8 @@ ObjectID QueuedOrder::getTargetID( void ) const
 	if( m_type == GameMessage::MSG_DO_SPECIAL_POWER_AT_LOCATION || m_type == GameMessage::MSG_DO_WEAPON_AT_LOCATION )
 		return INVALID_ID;
 
-	// MSG_ENTER names the selection first, as INVALID_ID, and what to climb into second
+	// MSG_ENTER names the selection first, as INVALID_ID, and what to climb into second.  A transport's
+	// (OrderQueue::isFetch) names the passenger it goes for first
 	for( size_t i = 0; i < m_args.size(); i++ )
 	{
 		if( m_argTypes[ i ] == ARGUMENTDATATYPE_OBJECTID && m_args[ i ].objectID != INVALID_ID )
@@ -129,6 +135,37 @@ Bool QueuedOrder::getDestination( Coord3D *pos ) const
 		}
 	}
 	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool QueuedOrder::getSpot( Coord3D *pos ) const
+{
+	// FogOrder_readSpot's test: setSpot takes these two off, so an order that carries less is left whole
+	const Int first = (Int)m_args.size() - SPOT_ARGUMENT_COUNT;
+	if( FogOrder_kindOf( m_type ) == FOG_ORDER_NONE || first < 0
+			|| m_argTypes[ first ] != ARGUMENTDATATYPE_INTEGER || m_argTypes[ first + 1 ] != ARGUMENTDATATYPE_LOCATION )
+		return FALSE;
+
+	*pos = m_args[ first + 1 ].location;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void QueuedOrder::setSpot( const RememberedSpot *spot )
+{
+	Coord3D old;
+	if( getSpot( &old ) )
+	{
+		m_argTypes.resize( m_argTypes.size() - SPOT_ARGUMENT_COUNT );
+		m_args.resize( m_args.size() - SPOT_ARGUMENT_COUNT );
+	}
+	if( spot == NULL )
+		return;
+
+	GameMessage *msg = makeMessage( 0 );
+	FogOrder_writeSpot( msg, *spot );
+	copyFrom( msg );
+	msg->deleteInstance();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -180,8 +217,45 @@ void QueuedOrder::xfer( Xfer *xfer )
 }
 
 //-------------------------------------------------------------------------------------------------
-OrderChain::OrderChain( void ) : m_settledFrames( 0 ), m_waitingForRearm( FALSE ), m_armedThisStep( FALSE )
+OrderChain::OrderChain( void ) : m_settledFrames( 0 ), m_waitingForRearm( FALSE ), m_armedThisStep( FALSE ), m_patrol( FALSE )
 {
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Does this shift click close the chain's list into a patrol?  A move or attack move that lands on
+	* the first point of a list that already has somewhere else to go. */
+//-------------------------------------------------------------------------------------------------
+static Bool OrderQueue_closesPatrol( const OrderChain& chain, const GameMessage *msg )
+{
+	if( chain.m_patrol || chain.m_route.size() < 2 )
+		return FALSE;
+	if( msg->getType() != GameMessage::MSG_DO_MOVETO && msg->getType() != GameMessage::MSG_DO_ATTACKMOVETO )
+		return FALSE;
+
+	Coord3D first;
+	if( !chain.m_route.front().getDestination( &first ) )
+		return FALSE;
+
+	const Real closeSquared = PATROL_CLOSE_RADIUS * PATROL_CLOSE_RADIUS;
+	const Coord3D& clicked = msg->getArgument( 0 )->location;
+	const Real dx = clicked.x - first.x;
+	const Real dy = clicked.y - first.y;
+	if( dx * dx + dy * dy > closeSquared )
+		return FALSE;
+
+	// a lap has to take the units somewhere, or a route that never leaves the first point would go
+	// round again every few frames with nobody moving
+	for( std::vector<QueuedOrder>::const_iterator order = chain.m_route.begin() + 1; order != chain.m_route.end(); ++order )
+	{
+		Coord3D other;
+		if( !order->getDestination( &other ) )
+			continue;
+		const Real ox = other.x - first.x;
+		const Real oy = other.y - first.y;
+		if( ox * ox + oy * oy > closeSquared )
+			return TRUE;
+	}
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -240,6 +314,16 @@ static Bool OrderQueue_isUnloading( const Object *obj )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Is passenger on its way into transport?  A transport that went to fetch it stands idle, or lands,
+	* while it climbs in. */
+//-------------------------------------------------------------------------------------------------
+static Bool OrderQueue_isBoarding( Object *passenger, const Object *transport )
+{
+	AIUpdateInterface *ai = passenger->getAIUpdateInterface();
+	return ai != NULL && ai->getCurrentStateID() == AI_ENTER && ai->getGoalObject() == transport;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Is this unit busy with an order the player gave?  A fight it picked for itself while standing
 	* about is not one: the group is done, and the next order takes it off that fight.  Nor is a
 	* guard, which never ends.  A fight an attack move stopped for is the order itself, though it
@@ -256,6 +340,11 @@ static Bool OrderQueue_isWorking( const Object *obj, const AIUpdateInterface *ai
 	// half-built structure.  The query only reads the task table, so the cast changes nothing.
 	const DozerAIInterface *dozer = ai->getDozerAIInterface();
 	if( dozer != NULL && const_cast<DozerAIInterface *>( dozer )->isAnyTaskPending() )
+		return TRUE;
+
+	// a Chinook takes off or lands on the AI's own order with the player's in its pocket, and a queued
+	// one handed over now would replace it
+	if( ai->isHoldingOrder() )
 		return TRUE;
 
 	if( ai->isIdle() )
@@ -542,6 +631,20 @@ Bool OrderQueue::isTerminal( GameMessage::Type type )
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool OrderQueue::isFetch( const GameMessage *msg )
+{
+	return msg->getType() == GameMessage::MSG_ENTER && msg->getArgumentCount() > 2
+		&& msg->getArgumentDataType( 2 ) == ARGUMENTDATATYPE_BOOLEAN && msg->getArgument( 2 )->boolean;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool OrderQueue::namesAttacker( const GameMessage *msg )
+{
+	return msg->getType() == GameMessage::MSG_DO_ATTACK_OBJECT && msg->getArgumentCount() >= 2
+		&& msg->getArgumentDataType( 1 ) == ARGUMENTDATATYPE_OBJECTID;
+}
+
+//-------------------------------------------------------------------------------------------------
 const OrderChain *OrderQueue::findChain( ObjectID id ) const
 {
 	for( OrderChainList::const_iterator it = m_chains.begin(); it != m_chains.end(); ++it )
@@ -574,7 +677,7 @@ Bool OrderQueue::takeMessage( GameMessage *msg, AIGroup *selected, Player *owner
 	// has already died, or that this player does not own, is not a reason to fire the rest of the
 	// selection at that target either.
 	std::vector<ObjectID> ids;
-	if( msg->getType() == GameMessage::MSG_DO_ATTACK_OBJECT && msg->getArgumentCount() >= 2 )
+	if( namesAttacker( msg ) )
 	{
 		const ObjectID attackerID = msg->getArgument( 1 )->objectID;
 		const Object *attacker = TheGameLogic->findObjectByID( attackerID );
@@ -601,8 +704,9 @@ Bool OrderQueue::takeMessage( GameMessage *msg, AIGroup *selected, Player *owner
 		releaseUnits( ids );
 
 		// a guard, a hold or a shot at the ground given without shift is a post all the same, and a
-		// shift click behind it is turned away like one behind a queued guard
-		if( isTerminal( msg->getType() ) )
+		// shift click behind it is turned away like one behind a queued guard.  A fetch is a step from the
+		// start, so a shift click made while the passenger climbs in waits for him (isStepOver)
+		if( isTerminal( msg->getType() ) || isFetch( msg ) )
 			addChain( msg, ids );
 		return FALSE;
 	}
@@ -703,6 +807,8 @@ void OrderQueue::queueOrder( GameMessage *msg, const std::vector<ObjectID>& sele
 	chain.m_members = loose;
 	m_chains.push_back( chain );
 	OrderChain& added = m_chains.back();
+	added.m_route.push_back( QueuedOrder() );
+	added.m_route.back().copyFrom( msg );
 
 	if( msg->getType() == GameMessage::MSG_DO_MOVETO && allWalking )
 	{
@@ -793,6 +899,7 @@ void OrderQueue::addChain( GameMessage *msg, const std::vector<ObjectID>& member
 	OrderChain chain;
 	chain.m_members = members;
 	chain.m_active.copyFrom( msg );
+	chain.m_route.push_back( chain.m_active );
 	m_chains.push_back( chain );
 }
 
@@ -803,6 +910,16 @@ void OrderQueue::appendOrder( OrderChain& chain, GameMessage *msg, Player *owner
 	if( isTerminal( chain.m_active.getType() )
 			|| ( !chain.m_pending.empty() && isTerminal( chain.m_pending.back().getType() ) ) )
 		return;
+
+	if( OrderQueue_closesPatrol( chain, msg ) )
+	{
+		chain.m_patrol = TRUE;
+		OrderQueue_log( "closed into a patrol", chain, owner );
+		return;
+	}
+
+	chain.m_route.push_back( QueuedOrder() );
+	chain.m_route.back().copyFrom( msg );
 
 	if( msg->getType() == GameMessage::MSG_DO_MOVETO && chain.m_pending.empty()
 			&& chain.m_active.getType() == GameMessage::MSG_DO_MOVETO )
@@ -831,6 +948,36 @@ void OrderQueue::releaseUnits( const std::vector<ObjectID>& ids )
 			it = m_chains.erase( it );
 		else
 			++it;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static Bool OrderQueue_isFogOrderAt( const QueuedOrder& order, ObjectID targetID )
+{
+	return FogOrder_kindOf( order.getType() ) != FOG_ORDER_NONE && order.getTargetID() == targetID;
+}
+
+//-------------------------------------------------------------------------------------------------
+void OrderQueue::setTargetSpot( ObjectID targetID, const RememberedSpot *spot )
+{
+	for( OrderChainList::iterator chain = m_chains.begin(); chain != m_chains.end(); ++chain )
+	{
+		if( OrderQueue_isFogOrderAt( chain->m_active, targetID ) )
+		{
+			chain->m_active.setSpot( spot );
+			// a jet reloading between two runs at the building still owes the spot one
+			chain->m_armedThisStep = FALSE;
+		}
+		for( std::vector<QueuedOrder>::iterator order = chain->m_pending.begin(); order != chain->m_pending.end(); ++order )
+		{
+			if( OrderQueue_isFogOrderAt( *order, targetID ) )
+				order->setSpot( spot );
+		}
+		for( std::vector<QueuedOrder>::iterator order = chain->m_route.begin(); order != chain->m_route.end(); ++order )
+		{
+			if( OrderQueue_isFogOrderAt( *order, targetID ) )
+				order->setSpot( spot );
+		}
 	}
 }
 
@@ -882,6 +1029,16 @@ static Bool OrderQueue_needsAmmo( GameMessage::Type type )
 }
 
 //-------------------------------------------------------------------------------------------------
+static Bool OrderQueue_isTargetGone( const QueuedOrder& order, const Object *target, const Player *owner )
+{
+	Coord3D spot;
+	if( order.getSpot( &spot ) )
+		return !FogOrder_isStillThere( FogOrder_kindOf( order.getType() ), target, owner );
+
+	return order.getTargetID() != INVALID_ID && ( target == NULL || target->isEffectivelyDead() );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** The order in front is over when its target is gone, or once nobody in the chain has been working
 	* on it for a few frames.  An aircraft gone home for ammo is not done with an order that needs it
 	* (OrderQueue_needsAmmo): the chain waits, and
@@ -889,7 +1046,8 @@ static Bool OrderQueue_needsAmmo( GameMessage::Type type )
 	* attack on one target does not survive a reload.  A strike with more orders behind it is the
 	* exception: a jet fires its whole racks in one run, so once it has flown the strike armed and come
 	* out of it empty, the strike is over for it and the next order on the list goes out, a move away
-	* included, rather than the strike again after the reload. */
+	* included, rather than the strike again after the reload.  A strike at a remembered building that
+	* is gone is one run too, and the jet comes home from it with most of its racks. */
 //-------------------------------------------------------------------------------------------------
 Bool OrderQueue::isStepOver( OrderChain& chain, Player *owner )
 {
@@ -898,12 +1056,12 @@ Bool OrderQueue::isStepOver( OrderChain& chain, Player *owner )
 		&& ( activeType == GameMessage::MSG_DO_ATTACK_OBJECT || activeType == GameMessage::MSG_DO_FORCE_ATTACK_OBJECT );
 
 	const ObjectID targetID = chain.m_active.getTargetID();
-	if( targetID != INVALID_ID )
-	{
-		const Object *target = TheGameLogic->findObjectByID( targetID );
-		if( target == NULL || target->isEffectivelyDead() )
-			return TRUE;
-	}
+	Object *target = targetID != INVALID_ID ? TheGameLogic->findObjectByID( targetID ) : NULL;
+	Coord3D spot;
+	const Bool isTargetGone = OrderQueue_isTargetGone( chain.m_active, target, owner );
+	const Bool isAtEmptySpot = isTargetGone && chain.m_active.getSpot( &spot );
+	if( isTargetGone && !isAtEmptySpot )
+		return TRUE;
 
 	// a post never ends by itself; the object it guards dying is the one way off it, above
 	if( isTerminal( chain.m_active.getType() ) )
@@ -927,7 +1085,7 @@ Bool OrderQueue::isStepOver( OrderChain& chain, Player *owner )
 			if( dry && OrderQueue_needsAmmo( activeType ) )
 			{
 				// emptied on this strike: done with it (see above). Sent out already empty: it waits.
-				if( !( strikeWithMoreToDo && chain.m_armedThisStep && obj->isOutOfAmmo() ) )
+				if( !( chain.m_armedThisStep && ( isAtEmptySpot || ( strikeWithMoreToDo && obj->isOutOfAmmo() ) ) ) )
 					anyRearming = TRUE;
 				continue;
 			}
@@ -945,7 +1103,8 @@ Bool OrderQueue::isStepOver( OrderChain& chain, Player *owner )
 			}
 		}
 
-		if( OrderQueue_isWorking( obj, ai ) || ai->hasTunnelTrip() )
+		const Bool isLoading = activeType == GameMessage::MSG_ENTER && target != NULL && OrderQueue_isBoarding( target, obj );
+		if( OrderQueue_isWorking( obj, ai ) || isLoading || ai->hasTunnelTrip() )
 			anyWorking = TRUE;
 		else if( jet != NULL )
 			anyReadyToGoAgain = TRUE;
@@ -998,7 +1157,9 @@ static Bool OrderQueue_isPowerCharging( const QueuedOrder& order, const std::vec
 			return FALSE;
 	}
 
-	// the power's ID is the first argument of all three
+	// the power's ID is the first argument of all three, and a peer's message may come without one
+	if( order.getArgumentCount() == 0 )
+		return FALSE;
 	const SpecialPowerTemplate *power = TheSpecialPowerStore->findSpecialPowerTemplateByID( (UnsignedInt)order.getArgument( 0 ).integer );
 	if( power == NULL )
 		return FALSE;
@@ -1021,13 +1182,28 @@ static Bool OrderQueue_isPowerCharging( const QueuedOrder& order, const std::vec
 //-------------------------------------------------------------------------------------------------
 Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 {
-	while( !chain.m_pending.empty() )
+	// a patrol starts over once a call, so a route whose every target has died ends instead of spinning
+	Bool roundAgain = chain.m_patrol;
+	for( ;; )
 	{
+		if( chain.m_pending.empty() )
+		{
+			if( !roundAgain )
+				break;
+			roundAgain = FALSE;
+			chain.m_pending = chain.m_route;
+			OrderQueue_log( "patrol, round again", chain, owner );
+			continue;
+		}
+
 		const QueuedOrder next = chain.m_pending.front();
 
 		const ObjectID targetID = next.getTargetID();
 		const Object *target = targetID != INVALID_ID ? TheGameLogic->findObjectByID( targetID ) : NULL;
-		if( targetID != INVALID_ID && ( target == NULL || target->isEffectivelyDead() ) )
+		// at a remembered building that is gone the order goes to its spot (FogOrder.h)
+		Coord3D place;
+		const Bool hasSpot = next.getSpot( &place );
+		if( !hasSpot && OrderQueue_isTargetGone( next, target, owner ) )
 		{
 			chain.m_pending.erase( chain.m_pending.begin() );
 			continue;
@@ -1039,13 +1215,16 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 			// chain comes back here every frame (isStepOver stays over) until the power is ready.  A
 			// capture or a charge walks up to its building anyway; anything else waits where it is.
 			Coord3D walked;
-			if( next.getType() == GameMessage::MSG_DO_SPECIAL_POWER_AT_OBJECT && target != NULL && target->isKindOf( KINDOF_STRUCTURE )
+			const Bool isAtBuilding = hasSpot || ( target != NULL && target->isKindOf( KINDOF_STRUCTURE ) );
+			if( !hasSpot && isAtBuilding )
+				place = *target->getPosition();
+			if( next.getType() == GameMessage::MSG_DO_SPECIAL_POWER_AT_OBJECT && isAtBuilding
 					&& !( chain.m_active.getType() == GameMessage::MSG_DO_MOVETO && chain.m_active.getDestination( &walked )
-								&& walked.x == target->getPosition()->x && walked.y == target->getPosition()->y ) )
+								&& walked.x == place.x && walked.y == place.y ) )
 			{
 				GameMessage *msg = newInstance( GameMessage )( GameMessage::MSG_DO_MOVETO );
 				msg->friend_setPlayerIndex( owner->getPlayerIndex() );
-				msg->appendLocationArgument( *target->getPosition() );
+				msg->appendLocationArgument( place );
 				OrderQueue_dispatch( msg, chain.m_members );
 				chain.m_active.copyFrom( msg );
 				msg->deleteInstance();
@@ -1104,11 +1283,12 @@ Bool OrderQueue::advance( OrderChain& chain, Player *owner )
 //-------------------------------------------------------------------------------------------------
 /** Version Info:
 	* 1: Initial version
-	* 2: m_armedThisStep */
+	* 2: m_armedThisStep
+	* 3: m_route and m_patrol (GitHub #303) */
 //-------------------------------------------------------------------------------------------------
 void OrderQueue::xfer( Xfer *xfer )
 {
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1133,5 +1313,15 @@ void OrderQueue::xfer( Xfer *xfer )
 		xfer->xferBool( &it->m_waitingForRearm );
 		if( version >= 2 )
 			xfer->xferBool( &it->m_armedThisStep );
+		if( version >= 3 )
+		{
+			UnsignedShort routeCount = (UnsignedShort)it->m_route.size();
+			xfer->xferUnsignedShort( &routeCount );
+			if( xfer->getXferMode() == XFER_LOAD )
+				it->m_route.resize( routeCount );
+			for( std::vector<QueuedOrder>::iterator order = it->m_route.begin(); order != it->m_route.end(); ++order )
+				order->xfer( xfer );
+			xfer->xferBool( &it->m_patrol );
+		}
 	}
 }

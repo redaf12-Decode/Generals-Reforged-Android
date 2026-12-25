@@ -128,38 +128,52 @@ TEST(end_screen_every_split_fits_over_the_foot)
 	CHECK( splitsSeen > 5000 );
 }
 
-TEST(end_screen_columns_stand_inside_their_wing)
+/// the table these heads and figures take, every column at least its figure wide and clear of the next
+static void checkedColumns( Bool dense, Int scoreLeft, const EndScreen::SummaryNeeds &needs, Int left[ EndScreen::COLUMNS ], Int right[ EndScreen::COLUMNS ] )
 {
-	for( Int dense = 0; dense < 2; dense++ )
+	EndScreen::summaryColumns( EndScreen::WING_LEFT_X1, dense, scoreLeft, needs, left, right );
+	CHECK_EQ( right[ EndScreen::COLUMNS - 1 ], EndScreen::WING_LEFT_X1 - 8 );
+	CHECK( left[ 0 ] < right[ 0 ] );
+	for( Int col = 1; col < EndScreen::COLUMNS; col++ )
 	{
-		Int left[ EndScreen::COLUMNS ], right[ EndScreen::COLUMNS ];
-		EndScreen::summaryColumns( EndScreen::WING_LEFT_X1, dense != 0, left, right );
-		CHECK_EQ( right[ EndScreen::COLUMNS - 1 ], EndScreen::WING_LEFT_X1 - 8 );
-		for( Int col = 0; col < EndScreen::COLUMNS; col++ )
-		{
-			CHECK( left[ col ] < right[ col ] );
-			if( col > 0 )
-				CHECK( right[ col - 1 ] < left[ col ] );
-		}
-		// the names keep room left of the score: 240 px past the wing's edge, 280 when dense
-		CHECK( left[ 0 ] - EndScreen::WING_LEFT_X0 >= ( dense ? 280 : 240 ) );
-		// the buildings' built, lost and destroyed as wide as the units' (the same head words), and LOST and
-		// DESTR. at least their heads at 1080 (41, 58) so no two heads run together ("BUILT LOSTDESTR.")
-		for( Int col = 1; col <= 3; col++ )
-			CHECK_EQ( right[ col + 3 ] - left[ col + 3 ], right[ col ] - left[ col ] );
-		if( !dense )
-		{
-			CHECK( right[ 2 ] - left[ 2 ] >= 41 );
-			CHECK( right[ 3 ] - left[ 3 ] >= 58 );
-		}
+		CHECK( right[ col ] - left[ col ] >= needs.figure[ col ] );
+		CHECK( left[ col ] - right[ col - 1 ] >= EndScreen::COLUMN_GAP );
 	}
-	// a card's picture never pushes the score column off its figures: the tallest card's picture and
-	// its gap end left of the units
+}
+
+TEST(end_screen_columns_are_as_wide_as_their_heads_and_figures)
+{
+	// Turkish at 1080, a 4v4's totals under it: ÜRETİM KAYIP İMHA, YAPIM KAYIP İMHA, KAZANILAN HARCANAN over
+	// $141,965 and $132,100, which stood as "$141,965$132,100" in columns 72 wide
+	const EndScreen::SummaryNeeds turkish = { { 0, 59, 45, 37, 46, 45, 37, 80, 81 }, { 70, 30, 20, 20, 20, 10, 10, 82, 82 } };
 	Int left[ EndScreen::COLUMNS ], right[ EndScreen::COLUMNS ];
-	EndScreen::summaryColumns( EndScreen::WING_LEFT_X1, FALSE, left, right );
+	checkedColumns( FALSE, 0, turkish, left, right );
+	for( Int col = 1; col < EndScreen::COLUMNS; col++ )
+		CHECK( right[ col ] - left[ col ] >= turkish.head[ col ] );
+	// the names keep room left of the score: 240 px past the wing's edge, 280 when dense
+	CHECK( left[ 0 ] - EndScreen::WING_LEFT_X0 >= 240 );
+	checkedColumns( TRUE, 0, turkish, left, right );
+	CHECK( left[ 0 ] - EndScreen::WING_LEFT_X0 >= 280 );
+
+	// a card gives its columns the room its score leaves, and the tallest card's score still stands clear of its picture
 	CHECK_EQ( EndScreen::cardPicture( 540 ), 180 );
 	CHECK_EQ( EndScreen::cardPicture( 158 ), 138 );
-	CHECK( EndScreen::WING_LEFT_X0 + 12 + EndScreen::cardPicture( 540 ) + 18 < left[ 1 ] - 60 );
+	const Int lowCard = EndScreen::WING_LEFT_X0 + 12 + EndScreen::cardPicture( 158 ) + 18;
+	const Int tallCard = EndScreen::WING_LEFT_X0 + 12 + EndScreen::cardPicture( 540 ) + 18;
+	checkedColumns( FALSE, lowCard, turkish, left, right );
+	CHECK_EQ( left[ 0 ], lowCard );
+	CHECK( right[ 0 ] - left[ 0 ] >= EndScreen::SCORE_WIDTH_CARD );
+	CHECK( left[ 8 ] - right[ 7 ] >= EndScreen::COLUMN_GAP && right[ 8 ] - left[ 8 ] > 82 );
+	checkedColumns( FALSE, tallCard, turkish, left, right );
+	CHECK( right[ 0 ] - left[ 0 ] >= 100 );
+
+	// long heads give way before a figure does, and figures past the span take their room from the score's left
+	const EndScreen::SummaryNeeds longHeads = { { 0, 90, 80, 110, 90, 80, 110, 100, 90 }, { 70, 30, 20, 20, 20, 10, 10, 102, 102 } };
+	checkedColumns( FALSE, 0, longHeads, left, right );
+	CHECK( left[ 0 ] - EndScreen::WING_LEFT_X0 >= 240 );
+	const EndScreen::SummaryNeeds hugeFigures = { { 0, 40, 40, 40, 40, 40, 40, 60, 60 }, { 90, 60, 60, 60, 60, 60, 60, 130, 130 } };
+	checkedColumns( FALSE, 0, hugeFigures, left, right );
+	CHECK( left[ 0 ] > EndScreen::WING_LEFT_X0 );
 }
 
 TEST(end_screen_keys_sit_right_to_left_without_touching)
@@ -186,22 +200,37 @@ TEST(end_screen_keys_sit_right_to_left_without_touching)
 	CHECK_EQ( EndScreen::footMiddleLeft( EndScreen::FOOT_WIDE ), 550 );
 	for( Int keys = 1; keys <= EndScreen::KEYS_MOST; keys++ )
 		CHECK( EndScreen::footMiddleRight( keys ) - EndScreen::footMiddleLeft( EndScreen::FOOT_WIDE ) >= 300 );
-	// a short row's secondary keys wide, right to left without touching and clear of the left wing's edge; a row
-	// of four keeps KEY_SECONDARY
-	for( Int keys = 2; keys <= EndScreen::KEYS_ROOMY_MOST; keys++ )
+	// a short row's secondary keys wide, a row of four's between, right to left without touching and clear of the
+	// left wing's edge
+	for( Int keys = 2; keys < EndScreen::KEYS_MOST; keys++ )
 	{
+		const Int secondary = keys <= EndScreen::KEYS_ROOMY_MOST ? EndScreen::KEY_SECONDARY_ROOMY : EndScreen::KEY_SECONDARY_FOUR;
 		Int left = EndScreen::INSET_RIGHT + EndScreen::KEY_GAP;
 		for( Int index = 0; index < keys; index++ )
 		{
 			Int x0, x1;
 			EndScreen::keyRect( index, x0, x1, keys );
-			CHECK_EQ( x1 - x0, index == 0 ? EndScreen::KEY_PRIMARY : EndScreen::KEY_SECONDARY_ROOMY );
+			CHECK_EQ( x1 - x0, index == 0 ? EndScreen::KEY_PRIMARY : secondary );
 			CHECK_EQ( x1, left - EndScreen::KEY_GAP );
 			left = x0;
 		}
 		CHECK( left > EndScreen::WING_RIGHT_X0 );
 	}
-	CHECK_EQ( EndScreen::keySecondary( EndScreen::KEYS_ROOMY_MOST + 1 ), EndScreen::KEY_SECONDARY );
+	// the XP a match brought stands between the foot's rule and the keys, right of the middle whatever the keys
+	const Int feet[] = { EndScreen::FOOT_WIDE, EndScreen::FOOT_LINE };
+	for( Int each = 0; each < 2; each++ )
+	{
+		CHECK( EndScreen::xpStripTop( feet[ each ] ) > EndScreen::footTop( feet[ each ] ) );
+		CHECK( EndScreen::xpStripBottom( feet[ each ] ) < EndScreen::KEYS_TOP );
+	}
+	CHECK_EQ( EndScreen::xpStripTop( EndScreen::FOOT_WIDE ), 796 );
+	CHECK_EQ( EndScreen::xpStripBottom( EndScreen::FOOT_WIDE ), 962 );
+	CHECK_EQ( EndScreen::xpStripBottom( EndScreen::FOOT_LINE ) - EndScreen::xpStripTop( EndScreen::FOOT_LINE ), 48 );
+	for( Int keys = 1; keys <= EndScreen::KEYS_MOST; keys++ )
+	{
+		CHECK( EndScreen::footMiddleRight( keys, TRUE ) < EndScreen::XP_STRIP_LEFT );
+		CHECK( EndScreen::footMiddleRight( keys, TRUE ) - EndScreen::footMiddleLeft( EndScreen::FOOT_WIDE ) >= 300 );
+	}
 	// the Graphs page's plot and Build order's tracks stand over the page's foot rule
 	CHECK( EndScreen::PLOT_BOTTOM + 22 < EndScreen::PAGE_FOOT_RULE );
 	CHECK( EndScreen::TRACKS_BOTTOM < EndScreen::PAGE_FOOT_RULE );
@@ -274,6 +303,68 @@ TEST(end_screen_build_pictures_keep_their_true_time)
 	CHECK_EQ( EndScreen::buildLane( lanes, 400, 40, 3 ), 0 );
 }
 
+TEST(end_screen_event_pictures_keep_their_true_time)
+{
+	// a crowd steps a level at a time and past the last joins the picture there; the next clear one is on level 0
+	const std::vector< Int > lefts = { 100, 110, 120, 125, 130, 200, 141 + 100 };
+	const std::vector< EndScreen::EventPlace > places = EndScreen::placeEvents( lefts, 41, 3 );
+	const Int levels[] = { 0, 1, 2, 2, 2, 0, 0 };
+	const Int holders[] = { 0, 1, 2, 2, 2, 5, 6 };
+	for( size_t each = 0; each < lefts.size(); each++ )
+	{
+		CHECK_EQ( places[ each ].level, levels[ each ] );
+		CHECK_EQ( places[ each ].holder, holders[ each ] );
+	}
+	CHECK( EndScreen::placeEvents( std::vector< Int >(), 41, 3 ).empty() );
+	// two pictures of one level never touch, however the times fall
+	for( Int spread = 1; spread < 60; spread += 7 )
+	{
+		std::vector< Int > crowd;
+		for( Int each = 0; each < 40; each++ )
+			crowd.push_back( each * spread );
+		const std::vector< EndScreen::EventPlace > stands = EndScreen::placeEvents( crowd, 41, 3 );
+		std::vector< Int > last( 3, -1000 );
+		for( Int each = 0; each < 40; each++ )
+		{
+			if( stands[ each ].holder != each )
+				continue;
+			CHECK( crowd[ each ] >= last[ stands[ each ].level ] + 41 );
+			last[ stands[ each ].level ] = crowd[ each ];
+		}
+	}
+	// both sides at their most levels leave the plot over half its height
+	const Int side = EndScreen::EVENT_LEVELS * ( EndScreen::EVENT_HEIGHT + EndScreen::EVENT_GAP );
+	const Int top = EndScreen::PLOT_TOP + EndScreen::EVENTS_DROP + side + EndScreen::EVENTS_OVER_PLOT;
+	const Int bottom = EndScreen::PLOT_BOTTOM - EndScreen::EVENTS_RISE - side - EndScreen::EVENTS_UNDER_PLOT;
+	CHECK( bottom - top > ( EndScreen::PLOT_BOTTOM - EndScreen::PLOT_TOP ) / 2 );
+}
+
+TEST(end_screen_lead_scales_share_one_grid)
+{
+	CHECK_EQ( EndScreen::niceStep( 0 ), 1 );
+	CHECK_EQ( EndScreen::niceStep( 2 ), 2 );
+	CHECK_EQ( EndScreen::niceStep( 3 ), 5 );
+	CHECK_EQ( EndScreen::niceStep( 6 ), 10 );
+	CHECK_EQ( EndScreen::niceStep( 20001 ), 50000 );
+	// the drawing's match: 81,000 ahead at the end after 33,000 behind
+	const EndScreen::LeadScale drawn = EndScreen::leadScale( 81000, 33000, 9600, 1100, 8 );
+	CHECK_EQ( drawn.armyStep, 20000 );
+	CHECK_EQ( drawn.above, 5 );
+	CHECK_EQ( drawn.below, 2 );
+	CHECK_EQ( drawn.incomeStep, 2000 );
+	const Int leads[] = { 0, 1, 90, 1999, 40000, 1250000 };
+	for( Int armyAbove : leads )
+		for( Int armyBelow : leads )
+			for( Int incomeAbove : leads )
+				for( Int incomeBelow : leads )
+				{
+					const EndScreen::LeadScale scale = EndScreen::leadScale( armyAbove, armyBelow, incomeAbove, incomeBelow, 8 );
+					CHECK( scale.above >= 1 && scale.below >= 1 && scale.above + scale.below <= 8 );
+					CHECK( scale.armyStep * scale.above >= armyAbove && scale.armyStep * scale.below >= armyBelow );
+					CHECK( scale.incomeStep * scale.above >= incomeAbove && scale.incomeStep * scale.below >= incomeBelow );
+				}
+}
+
 TEST(end_screen_direct_strike_rows_fit_over_the_timeline)
 {
 	CHECK_EQ( EndScreen::directStrikeRowHeight( 1 ), 128 );
@@ -293,142 +384,4 @@ TEST(end_screen_direct_strike_rows_fit_over_the_timeline)
 			CHECK( right[ col - 1 ] < left[ col ] );
 		CHECK( left[ 0 ] > wings[ w ][ 0 ] + 8 + EndScreen::directStrikeRowHeight( 1 ) - 16 + 16 );
 	}
-}
-
-// the phone's board (docs/plans/ANDROID-TOUCH-MENUS.md in the wrapper): a 2400x1080 phone with its
-// 36 dp side insets, 84 px, and a 1920x1080 one
-static EndScreen::TouchBoard touchPhone( Int width, Int insetBottom = 0 )
-{
-	return EndScreen::touchBoard( width, 1080, 84, 84, 0, insetBottom );
-}
-
-TEST(end_screen_touch_board_meets_the_spec_sizes)
-{
-	using namespace EndScreen;
-	// a unit is 0.9 dp: the target, the key row and the primary key hold the spec's 48, 64 and 200 dp
-	CHECK( TOUCH_TARGET * TOUCH_UNIT_DP >= 48.0f );
-	CHECK( TOUCH_KEY_HEIGHT * TOUCH_UNIT_DP >= 64.0f );
-	CHECK( TOUCH_KEY_PRIMARY * TOUCH_UNIT_DP >= 200.0f );
-	CHECK( TOUCH_GAP * TOUCH_UNIT_DP >= 8.0f );
-	const TouchBoard b = touchPhone( 2400 );
-	CHECK_EQ( b.height, 512 );
-	CHECK_EQ( b.left, 40 );
-	CHECK_EQ( b.right, b.width - 40 );
-	CHECK_EQ( b.top, TOUCH_EDGE );
-	CHECK_EQ( b.keysBottom, b.height - TOUCH_EDGE );
-	CHECK_EQ( b.keysTop, b.keysBottom - TOUCH_KEY_HEIGHT );
-	CHECK( b.contentTop > b.ruleY );
-	CHECK( b.contentBottom + TOUCH_GAP <= b.keysTop );
-	// a foot inset lifts the key row by as much
-	const TouchBoard lifted = touchPhone( 2400, 56 );
-	CHECK( lifted.keysBottom < b.keysBottom );
-	CHECK_EQ( lifted.keysTop, lifted.keysBottom - TOUCH_KEY_HEIGHT );
-}
-
-TEST(end_screen_touch_keys_primary_right_secondaries_left)
-{
-	using namespace EndScreen;
-	for( Int width = 1920; width <= 2400; width += 480 )
-	{
-		const TouchBoard b = touchPhone( width );
-		for( Int count = 1; count <= 5; count++ )
-		{
-			Int x0, x1;
-			touchKeyRect( b, 0, count, x0, x1 );
-			CHECK_EQ( x1, b.right );
-			CHECK_EQ( x1 - x0, TOUCH_KEY_PRIMARY );
-			const Int primaryLeft = x0;
-			Int previous = b.left - TOUCH_GAP;
-			for( Int index = 1; index < count; index++ )
-			{
-				touchKeyRect( b, index, count, x0, x1 );
-				CHECK( x0 >= previous + TOUCH_GAP );
-				CHECK( x1 - x0 >= TOUCH_TARGET );
-				CHECK( x1 - x0 <= TOUCH_KEY_SECONDARY );
-				previous = x1;
-			}
-			CHECK( previous + TOUCH_GAP <= primaryLeft );
-		}
-	}
-}
-
-TEST(end_screen_touch_tabs_leave_the_title_room)
-{
-	using namespace EndScreen;
-	const TouchBoard b = touchPhone( 1920 );
-	for( Int count = 2; count <= 4; count++ )
-	{
-		Int x0, x1, previous = -1;
-		for( Int index = 0; index < count; index++ )
-		{
-			touchTabRect( b, index, count, x0, x1 );
-			if( index == 0 )
-				CHECK( x0 - b.left >= TOUCH_TITLE_LEAST );
-			else
-				CHECK_EQ( x0, previous + TOUCH_GAP );
-			CHECK( x1 - x0 >= TOUCH_TAB_LEAST );
-			previous = x1;
-		}
-		CHECK_EQ( previous, b.right );
-	}
-	CHECK( touchTabTop( b ) >= b.top );
-	CHECK( touchTabTop( b ) + TOUCH_TARGET <= b.barBottom );
-}
-
-TEST(end_screen_touch_columns_keep_the_essentials)
-{
-	using namespace EndScreen;
-	Bool shown[ COLUMNS ];
-	Int x0[ COLUMNS ], x1[ COLUMNS ];
-	// units lost and destroyed, buildings built, money earned; nothing else
-	const TouchBoard wide = touchPhone( 2400 );
-	touchSummaryColumns( wide.right, shown, x0, x1 );
-	for( Int col = 0; col < COLUMNS; col++ )
-		CHECK_EQ( shown[ col ], col == 2 || col == 3 || col == 4 || col == 7 );
-	CHECK_EQ( x1[ 7 ], wide.right - 8 );
-	for( Int col = 1; col < COLUMNS; col++ )
-		if( shown[ col ] && shown[ col - 1 ] )
-			CHECK( x1[ col - 1 ] < x0[ col ] );
-	// even a 4:3 board, the narrowest, leaves the name its room beside them inside the frame's edge and track
-	const TouchBoard fourThree = EndScreen::touchBoard( 1440, 1080, 84, 84, 0, 0 );
-	const Int first = touchSummaryColumns( fourThree.right - TOUCH_EDGE - 10, shown, x0, x1 );
-	CHECK( first - ( fourThree.left + TOUCH_EDGE ) >= TOUCH_NAME_LEAST );
-
-	// Direct Strike's seat line: a 16:9 phone drops the money spent first and keeps the damage
-	Bool dsShown[ DS_COLUMNS ];
-	Int dsLeft[ DS_COLUMNS ], dsRight[ DS_COLUMNS ];
-	const TouchBoard narrow = touchPhone( 1920 );
-	const Int figures = touchDirectStrikeColumns( narrow.left, narrow.right, TOUCH_DS_NAME_LEAST, dsShown, dsLeft, dsRight );
-	CHECK( figures - narrow.left >= TOUCH_DS_NAME_LEAST );
-	CHECK( !dsShown[ 3 ] );
-	CHECK( dsShown[ DS_LEAD_COLUMN ] );
-	CHECK_EQ( dsRight[ DS_COLUMNS - 1 ], narrow.right - 8 );
-	touchDirectStrikeColumns( wide.left, wide.right, TOUCH_DS_NAME_LEAST, dsShown, dsLeft, dsRight );
-	for( Int col = 0; col < DS_COLUMNS; col++ )
-		CHECK( dsShown[ col ] );
-}
-
-TEST(end_screen_touch_direct_strike_six_seats_fit)
-{
-	using namespace EndScreen;
-	// both heads and six seat lines in the content, under no foot inset and under a 24 dp one
-	const Int rooms[] = { touchPhone( 2400 ).contentBottom - touchPhone( 2400 ).contentTop,
-		touchPhone( 2400, 56 ).contentBottom - touchPhone( 2400, 56 ).contentTop };
-	for( Int each = 0; each < 2; each++ )
-	{
-		const Int row = touchDirectStrikeRow( 6, rooms[ each ] );
-		CHECK( row >= TOUCH_DS_ROW_LEAST );
-		CHECK( 2 * TOUCH_DS_HEAD + 6 * row <= rooms[ each ] );
-	}
-	CHECK_EQ( touchDirectStrikeRow( 2, 400 ), TOUCH_DS_ROW_MOST );
-}
-
-TEST(end_screen_touch_list_pages)
-{
-	std::vector< Int > heights( 4, 44 );
-	// the last page is full: two lines of 44 in 100 start at the third
-	CHECK_EQ( EndScreen::touchListFirst( heights, 5, 100 ), 2 );
-	CHECK_EQ( EndScreen::touchListFirst( heights, 1, 100 ), 1 );
-	CHECK_EQ( EndScreen::touchListShown( heights, 2, 100 ), 2 );
-	CHECK_EQ( EndScreen::touchListShown( heights, 0, 1000 ), 4 );
 }

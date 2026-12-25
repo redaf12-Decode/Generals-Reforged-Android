@@ -60,7 +60,7 @@ void GroupPanel_gatherBuildable( Player *player, std::vector< GroupPanelBuildabl
 
 /** The same for structures: every GUI_COMMAND_DOZER_CONSTRUCT button `player`'s live builders
 	* (KINDOF_DOZER) carry on the bar, one entry a structure, the player's own side's copy where a
-	* captured builder offers a twin.  The sidebar's Bina tab.  The GLA worker's fakes sit
+	* captured builder offers a twin.  The GLA worker's fakes sit
 	* on another command set and are not listed. */
 void GroupPanel_gatherConstructible( Player *player, std::vector< GroupPanelBuildable > &out );
 
@@ -69,10 +69,11 @@ void GroupPanel_showAvailability( GameWindow *button, CommandAvailability availa
 
 /** A click on a build button for `thing`: as many MSG_QUEUE_UNIT_FOR_GROUP as shift and ctrl ask for,
 	* cut to the bank and the free queue slots.  `squad` 0-9 sends the units to that hotkey squad, -1
-	* to no squad.  `factory`, when given, is the one factory that is to build them (the sidebar's
-	* factory picker): only its queue counts, and it rides on each message as a third argument.
-	* Returns how many orders went out, 0 when the bank or the queues had room for none. */
-Int GroupPanel_queueUnit( const ThingTemplate *thing, Int squad, ObjectID factory = INVALID_ID );
+	* to no squad.  Returns how many orders went out, 0 when the bank or the queues had room for none. */
+Int GroupPanel_queueUnit( const ThingTemplate *thing, Int squad );
+
+/// a "Pro" piece ("ProChatBox") as the local player's command bar has it, NULL when his side has none
+const Image *GroupPanel_sidePiece( const char *piece );
 
 /** Where the bar's build card of `cardSize` goes when `anchor` is one of the build tray's buttons:
 	* left of the tray at the button's height, kept on the screen.  FALSE, `at` untouched, for any

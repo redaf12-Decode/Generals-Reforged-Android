@@ -268,8 +268,24 @@ TransitionGroup::~TransitionGroup( void )
 	}
 }
 
+/** Keeps the keyboard where the page put it while a group brings the page's windows in: a window waiting its
+	* turn is hidden, and hiding drops the focus.  Until 2026-12-24 a page that opens on a text box showed it lit
+	* and deaf to Tab and Enter. */
+struct KeyboardKept
+{
+	GameWindow *m_focus;
+	/// a page on its way out lets the keyboard go; a unit test steps a group with no window manager
+	explicit KeyboardKept( Bool isOpening ) : m_focus( isOpening && TheWindowManager ? TheWindowManager->winGetFocus() : NULL ) { }
+	~KeyboardKept( void )
+	{
+		if( m_focus && TheWindowManager->winGetFocus() == NULL )
+			TheWindowManager->winSetFocus( m_focus );
+	}
+};
+
 void TransitionGroup::init( void )
 {
+	const KeyboardKept keyboard( TRUE );
 	m_currentFrame = 0;
 	m_directionMultiplier = 1;
 	m_lastStepMs = 0;
@@ -302,6 +318,7 @@ void TransitionGroup::update( void )
 																	GameClient_menuAnimStepsPerSec()))
 		return;
 
+	const KeyboardKept keyboard( !isReversed() );
 	m_currentFrame += m_directionMultiplier; // we go forward or backwards depending.
 	TransitionWindowList::iterator it = m_transitionWindowList.begin();
 	while (it != m_transitionWindowList.end())
@@ -318,6 +335,7 @@ void TransitionGroup::update( void )
 	* this stops. */
 void TransitionGroup::finish( void )
 {
+	const KeyboardKept keyboard( !isReversed() );
 	while( !isFinished() )
 	{
 		m_currentFrame += m_directionMultiplier;
@@ -415,22 +433,6 @@ void TransitionGroup::addWindow( TransitionWindow *transWin )
 	m_transitionWindowList.push_back(transWin);
 }
 
-void TransitionGroup::copyWindow( const AsciiString &from, const AsciiString &to )
-{
-	TransitionWindowList copies;
-	for( TransitionWindowList::iterator it = m_transitionWindowList.begin(); it != m_transitionWindowList.end(); ++it )
-	{
-		if( (*it)->m_winName.compareNoCase( from ) != 0 )
-			continue;
-		TransitionWindow *copy = NEW TransitionWindow;
-		copy->m_winName = to;
-		copy->m_frameDelay = (*it)->m_frameDelay;
-		copy->m_style = (*it)->m_style;
-		copies.push_back( copy );
-	}
-	m_transitionWindowList.splice( m_transitionWindowList.end(), copies );
-}
-
 //-----------------------------------------------------------------------------
 
 GameWindowTransitionsHandler::GameWindowTransitionsHandler(void)
@@ -471,14 +473,6 @@ void GameWindowTransitionsHandler::load(void )
 	INI ini;
 	// Read from INI all the ControlBarSchemes
 	ini.load( AsciiString( "Data\\INI\\WindowTransitions.ini" ), INI_LOAD_OVERWRITE, NULL );
-	// the fork's own groups, new names only (the main menu's campaign mission panel)
-	ini.load( AsciiString( "Data\\INI\\WindowTransitionsReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
-
-	// The single player menu's Mods button (Tools/mainmenu_layout.py) sits under Skirmish and flashes in
-	// and out with it in each of EA's eleven groups that name Skirmish; a group cannot be named twice, so
-	// this is the one way in short of copying all eleven into the fork's file.
-	for( TransitionGroupList::iterator it = m_transitionGroupList.begin(); it != m_transitionGroupList.end(); ++it )
-		(*it)->copyWindow( AsciiString( "MainMenu.wnd:ButtonSkirmish" ), AsciiString( "MainMenu.wnd:ButtonMods" ) );
 }
 
 void GameWindowTransitionsHandler::reset( void )
@@ -574,6 +568,12 @@ void GameWindowTransitionsHandler::setGroup(AsciiString groupName, Bool immidiat
 	{
 		if(!m_currentGroup->isFireOnce() && !m_currentGroup->isReversed())
 			m_currentGroup->reverse();
+		// its windows were hidden as it joined the queue: dropped as it was, a page stayed an empty frame for good
+		if(m_pendingGroup)
+		{
+			DEBUG_LOG(("transition %s lost its turn to %s\n", m_pendingGroup->getName().str(), groupName.str()));
+			m_pendingGroup->skip();
+		}
 		m_pendingGroup = findGroup(groupName);
 		if(m_pendingGroup)
 			m_pendingGroup->init();

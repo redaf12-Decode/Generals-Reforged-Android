@@ -18,7 +18,7 @@
 
 // Byte fingerprints came from HEAD f7e94b27 dx11post.cpp HLSL before extraction, independently
 // compiled as literal C++ strings. They were not generated from postshader.cpp.
-// They pin ALL 21 complete pixel programs and both vertex programs, including tone/grade math,
+// They pin ALL 22 complete pixel programs and both vertex programs, including tone/grade math,
 // so extracting a shader cannot silently retune it. A deliberate shader edit must review/update
 // these baselines. This is source equivalence, not a substitute for a graphics compiler or GPU test.
 // HAZE was subsequently reviewed for optional water-surface blending (2026-11-15).
@@ -30,6 +30,8 @@
 // its baseline is the merge of both (2026-11-23).
 // The prologue's grade leans only the shade cool, min(grey - GRADE_PIVOT, 0), so a light pixel keeps
 // its hue; every program carries the prologue, so all 21 moved together (2026-11-28, reviewed).
+// EASU, the render scale's upscale, was added and reviewed on 2026-12-20, and the same day the
+// one sample sharpen took its amount from BlurDirection.x, the Sharpening option.
 #include "test_harness.h"
 #include "postshader.h"
 
@@ -53,7 +55,7 @@ TEST(postshader_sources_match_reviewed_program_baselines)
 		{ POST_SHADER_TONE_MAP, 1386, UINT64_C(5702653905324543581) },
 		{ POST_SHADER_TONE_MAP_WIDE, 1617, UINT64_C(13118679341905792021) },
 		{ POST_SHADER_FXAA, 3959, UINT64_C(4002882395850129582) },
-		{ POST_SHADER_SHARPEN, 2278, UINT64_C(18080822530346257557) },
+		{ POST_SHADER_SHARPEN, 2275, UINT64_C(13886727643665829326) },
 		{ POST_SHADER_SHARPEN_MULTISAMPLED, 2279, UINT64_C(6947028675578759409) },
 		{ POST_SHADER_AO, 2765, UINT64_C(13303644823682223018) },
 		{ POST_SHADER_AO_SCENE, 2761, UINT64_C(8621108872865826918) },
@@ -70,6 +72,7 @@ TEST(postshader_sources_match_reviewed_program_baselines)
 		{ POST_SHADER_WARP, 2565, UINT64_C(4992731714228952485) },
 		{ POST_SHADER_HEAT_SPLAT, 3167, UINT64_C(13194278196789512744) },
 		{ POST_SHADER_HEAT_HAZE, 1678, UINT64_C(5600505564467842153) },
+		{ POST_SHADER_EASU, 5871, UINT64_C(11557240194707651011) },
 	};
 	CHECK_EQ(static_cast<unsigned>(POST_SHADER_COUNT), sizeof(baselines) / sizeof(baselines[0]));
 	for (const Baseline & baseline : baselines) {

@@ -46,10 +46,12 @@
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
+#include "Common/JobSystem.h"
 #include "Common/ModuleFactory.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Prefetch.h"
 #include "Common/Team.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
@@ -78,11 +80,17 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameLogic/Module/StickyBombUpdate.h"
 #include "GameLogic/Module/BattlePlanUpdate.h"
+#include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
+#include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"
+#include "WWMath/obbox.h"
 
 #include "GameClient/CinemaDirector.h"
+#include "GameClient/AircraftCrash.h"
+#include "GameClient/AircraftEffects.h"
 #include "GameClient/Anim2D.h"
+#include "Common/OptionsCatalog.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayStringManager.h"
@@ -93,6 +101,7 @@
 #include "GameClient/GlobalLanguage.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/Image.h"
+#include "GameClient/KeptWreck.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/PlayerColorScheme.h"
@@ -158,27 +167,70 @@ void Drawable::noteDissolveDrawn( Bool drawn )
 	theDissolveDrawn = drawn;
 }
 
-/** GameClient::update's sync walk, outside the tick's window, for a dead object.  Until its death
-	* starts the retail sink the height it lies at is kept; the frame the sink starts, the burn begins
-	* there, with a wisp of smoke.  The object goes on sinking and is destroyed on its own frame: only
-	* the drawing changes, so the CRC and every replay stay as they were. */
-void Drawable::takeDissolve( const Object *object )
+static void takeDissolveClock( void )
 {
 	const UnsignedInt now = TheGameLogic->getFrame();
-	if( now != theDissolveFrame )
+	if( now == theDissolveFrame )
+		return;
+	Bool onPicture = FALSE;
+	theDissolveFrame = now;
+	theDissolveFrameMs = stealthClockNow( onPicture );
+}
+
+// How long a crashed plane burns, in game seconds, before it is a wreck like any other or, with the
+// option off, burns away.
+static const Real CRASH_FIRE_SECONDS = 12.0f;
+static const Real CRASH_FIRE_SECONDS_NOT_KEPT = 5.0f;
+
+/// Tells every model of a wreck.
+static void tellModels( Drawable *wreck, void ( ObjectDrawInterface::*order )() )
+{
+	for( DrawModule **dm = wreck->getDrawModules(); *dm; ++dm )
 	{
-		Bool onPicture = FALSE;
-		theDissolveFrame = now;
-		theDissolveFrameMs = stealthClockNow( onPicture );
+		ObjectDrawInterface *di = (*dm)->getObjectDrawInterface();
+		if( di )
+			( di->*order )();
 	}
+}
+
+/// For good: a model that was never in view yet would light its fires the first time it is drawn.
+static void stopFires( Drawable *wreck )
+{
+	wreck->setDrawableStatus( DRAWABLE_STATUS_NO_STATE_PARTICLES );
+	tellModels( wreck, &ObjectDrawInterface::stopClientParticleSystems );
+}
+
+/// Not in the water or on a bridge, where a body left behind would hang in the air once the bridge fell.
+static Bool isOnDryGround( const Object *object )
+{
+	const Coord3D *position = object->getPosition();
+	return object->getLayer() == LAYER_GROUND && !TheTerrainLogic->isUnderwater( position->x, position->y );
+}
+
+/** Whether the Wrecks Stay option leaves this body lying (KeptWreck.h): the hulk of a vehicle or an
+	* aircraft, or a vehicle whose own model is its wreck. */
+static Bool leavesWreck( const Object *object )
+{
+	return KeptWreck::areKept() && ( object->isKindOf( KINDOF_HULK ) || object->isKindOf( KINDOF_VEHICLE ) ) && isOnDryGround( object );
+}
+
+/** GameClient::update's sync walk, outside the tick's window, for a dead object.  Until its death
+	* starts the retail sink the height it lies at is kept; the frame the sink starts, the burn begins
+	* there, with a wisp of smoke, or the body becomes a wreck that stays (walkWreck).  The object goes
+	* on sinking and is destroyed on its own frame: only the drawing changes, so the CRC and every
+	* replay stay as they were. */
+void Drawable::takeDissolve( const Object *object )
+{
+	takeDissolveClock();
 	if( !theDissolveDrawn )
 	{
 		// Classic switched on mid-burn, or a device without it: back to the sink where the object is
 		m_dissolveStartFrame = 0;
 		m_dissolveZ = object->getPosition()->z;
+		m_wreck.reset();
 		return;
 	}
-	if( m_dissolveStartFrame != 0 )
+	if( m_dissolveStartFrame != 0 || m_wreck )
 		return;
 	const UnsignedInt wanted = (UnsignedInt)( DISSOLVE_SECONDS * LOGICFRAMES_PER_SECOND );
 	UnsignedInt framesLeft = 0;
@@ -187,7 +239,11 @@ void Drawable::takeDissolve( const Object *object )
 	for( BehaviorModule **module = object->getBehaviorModules(); *module && !reported; ++module )
 	{
 		const SlowDeathBehaviorInterface *death = (*module)->getSlowDeathBehaviorInterface();
-		reported = death != NULL && death->getSinkForDraw( framesLeft, sinking );
+		if( death == NULL )
+			continue;
+		if( death->isDownWithoutHulk() && startCrashSlide( object ) )
+			return;
+		reported = death->getSinkForDraw( framesLeft, sinking );
 	}
 	// from the sink's first frame, or the burn's length before the destruction when that comes first:
 	// a hulk destroyed a second into its sink burned for that second only
@@ -198,13 +254,27 @@ void Drawable::takeDissolve( const Object *object )
 			m_dissolveZ = object->getPosition()->z;
 		return;
 	}
-	// a save loaded mid-sink, or a death that started sinking between two walks: where it is now
+	// a save loaded mid-sink, or a death that started sinking between two walks: where it is now, half
+	// in the ground already, so it burns even where wrecks stay
 	if( m_dissolveZ == DISSOLVE_NO_Z )
 		m_dissolveZ = object->getPosition()->z;
-	m_dissolveStartFrame = now;
+	else if( leavesWreck( object ) )
+	{
+		m_wreck.reset( new KeptWreck );
+		if( m_shroudClearFrame != 0 )
+			m_wreck->noteSeen( TheObserverCamera.getShroudPlayerIndex() );
+		return;
+	}
 	const UnsignedInt least = (UnsignedInt)( LOGICFRAMES_PER_SECOND / 4 );
 	// never past the object's own end: a burn cut off by the destruction pops out half done
-	m_dissolveFrames = framesLeft < least ? max( (UnsignedInt)1, framesLeft ) : min( wanted, framesLeft );
+	startDissolve( framesLeft < least ? max( (UnsignedInt)1, framesLeft ) : min( wanted, framesLeft ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::startDissolve( UnsignedInt frames )
+{
+	m_dissolveStartFrame = theDissolveFrame;
+	m_dissolveFrames = frames;
 	m_dissolve = 0.0f;
 
 	// a wisp off it while it burns, as wide as it is
@@ -215,7 +285,7 @@ void Drawable::takeDissolve( const Object *object )
 		if( system )
 		{
 			const GeometryInfo &geometry = getTemplate()->getTemplateGeometryInfo();
-			Coord3D at = *object->getPosition();
+			Coord3D at = *getPosition();
 			at.z = m_dissolveZ + geometry.getMaxHeightAbovePosition() * 0.3f;
 			system->setPosition( &at );
 			Coord3D half;
@@ -228,6 +298,211 @@ void Drawable::takeDissolve( const Object *object )
 			system->setFiniteSystemLifetime( m_dissolveFrames );
 		}
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::startCrashSlide( const Object *object )
+{
+	const PhysicsBehavior *physics = object->getPhysics();
+	return physics != NULL && startCrashSlide( object, *physics->getVelocity(), m_locoInfo ? m_locoInfo->m_airPitch : 0.0f,
+		m_locoInfo ? m_locoInfo->m_airRoll : 0.0f );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A fighter blows up as it hits and leaves a hulk, a new object that keeps a share of its speed and lay
+	* flat on the spot.  Drawn, the hulk ploughs on as a cargo plane does. */
+//-------------------------------------------------------------------------------------------------
+void Drawable::slideAs( const Drawable *fallen, const Coord3D &velocity )
+{
+	const Real FURTHEST_ROLL = 1.3f;		// a fighter rolls over and over, and its hulk lies belly down
+	const Object *object = getObject();
+	if( object == NULL || !theDissolveDrawn )
+		return;
+	const Matrix3D *pose = fallen->getTransformMatrix();
+	const DrawableLocoInfo *lay = fallen->m_locoInfo;
+	const Real leftWingDown = WWMath::Atan2( -(*pose)[2][1], (*pose)[2][2] ) + ( lay ? lay->m_airRoll : 0.0f );
+	if( !fallen->getFullyObscuredByShroud() )
+		setShroudClearFrame( TheGameLogic->getFrame() );
+	startCrashSlide( object, velocity, lay ? lay->m_airPitch : 0.0f, clamp( -FURTHEST_ROLL, leftWingDown, FURTHEST_ROLL ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::startCrashSlide( const Object *object, const Coord3D &velocity, Real noseDown, Real leftWingDown )
+{
+	const Real ROOF = 5.0f;						// further over the ground it came down on a building
+	const Real BELLY_SHOWN = 0.8f;		// of its height, the rest is in the ground
+	if( !isOnDryGround( object ) || object->getHeightAboveTerrain() > ROOF )
+		return FALSE;
+
+	OBBoxClass box;
+	Matrix3D pose( true );
+	Coord3D middle;
+	Real radius = 0.0f;
+	Bool isMeasured = FALSE;
+	for( DrawModule **dm = getDrawModules(); *dm && !isMeasured; ++dm )
+	{
+		const ObjectDrawInterface *di = (*dm)->getObjectDrawInterface();
+		isMeasured = di != NULL && di->clientOnly_getRenderObjBoundBox( &box ) && di->clientOnly_getRenderObjInfo( &middle, &radius, &pose );
+	}
+	if( !isMeasured )
+		return FALSE;
+	const Real middleOverOrigin = Vector3::Dot_Product( box.Center - pose.Get_Translation(), pose.Get_Z_Vector() );
+
+	CrashSlide::Touchdown touchdown;
+	touchdown.position = *object->getPosition();
+	touchdown.velocity = velocity;
+	touchdown.heading = object->getOrientation();
+	touchdown.noseDown = noseDown;
+	touchdown.leftWingDown = leftWingDown;
+	touchdown.belly = BELLY_SHOWN * max( 0.0f, (Real)box.Extent.Z - middleOverOrigin );
+	DEBUG_LOG( ( "CRASH SLIDE %s at (%.0f,%.0f) frame %d: speed %.1f a tick, nose %.2f down, left wing %.2f, belly %.1f\n",
+		getTemplate()->getName().str(), touchdown.position.x, touchdown.position.y, (Int)TheGameLogic->getFrame(),
+		touchdown.velocity.length(), touchdown.noseDown, touchdown.leftWingDown, touchdown.belly ) );
+
+	m_wreck.reset( new KeptWreck );
+	m_wreck->beginSlide( touchdown );
+	if( m_shroudClearFrame != 0 )
+		m_wreck->noteSeen( TheObserverCamera.getShroudPlayerIndex() );
+	m_dissolveZ = touchdown.position.z;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The body of a plane whose object has gone, a pass of the sync walk: on along the ground until the
+	* edge of the map, water, a building or a rise stops it, with the fire on it for as long as it lasts. */
+//-------------------------------------------------------------------------------------------------
+void Drawable::stepCrashSlide( CrashSlide &slide, Bool isSeen )
+{
+	const Real STEEPEST_RISE = 0.7f;
+	const Real BODY_LENGTH_SHARE = 0.5f;	// of its radius, which the wings make
+	const Real BODY_WIDTH_SHARE = 0.15f;
+	const Real BODY_HEIGHT = 10.0f;
+	const Real radius = getTemplate()->getTemplateGeometryInfo().getMajorRadius();
+	const GeometryInfo body( GEOMETRY_BOX, FALSE, BODY_HEIGHT, radius * BODY_LENGTH_SHARE, radius * BODY_WIDTH_SHARE );
+	Region3D extent;
+	TheTerrainLogic->getExtent( &extent );
+	const Int viewer = TheObserverCamera.getShroudPlayerIndex();
+	const Int ticks = slide.takeTicks( theDissolveFrame );
+	for( Int tick = 0; tick < ticks; ++tick )
+	{
+		const Coord3D &at = slide.getPosition();
+		Coord3D ahead = slide.getAhead();
+		ahead.z = TheTerrainLogic->getGroundHeight( ahead.x, ahead.y );
+		const Bool isOffMap = ahead.x < extent.lo.x || ahead.x > extent.hi.x || ahead.y < extent.lo.y || ahead.y > extent.hi.y;
+		const Real away = WWMath::Sqrt( sqr( ahead.x - at.x ) + sqr( ahead.y - at.y ) );
+		const Bool isBlocked = isOffMap || ahead.z - at.z > away * STEEPEST_RISE
+			|| TheTerrainLogic->isUnderwater( ahead.x, ahead.y ) || KeptWreck::isBuiltOn( viewer, ahead, slide.getHeading(), body );
+		slide.step( ahead, isBlocked );
+	}
+	const Matrix3D transform = slide.getTransform();
+	setTransformMatrix( &transform );
+	m_dissolveZ = transform.Get_Z_Translation();
+	if( ticks > 0 && slide.isMoving() && isSeen )		// by the tick: a paused game draws on
+		AircraftEffects_plough( slide.getPosition(), radius );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** What is over a wreck, from the ground its model covers.  Narrowed: a vehicle brushing past its
+	* corner has not driven through it. */
+//-------------------------------------------------------------------------------------------------
+void Drawable::probeWreck( void )
+{
+	const Real TOUCH_SHARE = 0.6f;
+	const Real TOUCH_HEIGHT = 10.0f;
+	OBBoxClass box;
+	Bool measured = FALSE;
+	for( DrawModule **dm = getDrawModules(); *dm && !measured; ++dm )
+	{
+		const ObjectDrawInterface *di = (*dm)->getObjectDrawInterface();
+		measured = di != NULL && di->clientOnly_getRenderObjBoundBox( &box );
+	}
+	if( !measured )
+		return;
+	const GeometryInfo footprint( GEOMETRY_BOX, FALSE, TOUCH_HEIGHT, max( 1.0f, (Real)box.Extent.X * TOUCH_SHARE ),
+		max( 1.0f, (Real)box.Extent.Y * TOUCH_SHARE ) );
+	const Coord3D middle = { box.Center.X, box.Center.Y, m_dissolveZ };
+	m_wreck->probe( middle, getOrientation(), footprint );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GameClient::update's sync walk, for a wreck that stays, with its object still sinking under it or
+	* long gone.  It is shown where this player sees the ground, dimmed in the fog where he saw it.
+	* FALSE once the client is to destroy it. */
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::walkWreck( void )
+{
+	takeDissolveClock();
+	const Bool alone = getObject() == NULL;
+	if( !theDissolveDrawn )
+		return !alone;		// Classic switched on: retail left nothing here
+
+	Coord3D ground = *getPosition();
+	ground.z = m_dissolveZ;
+	const Int viewer = TheObserverCamera.getShroudPlayerIndex();
+	const ObjectShroudStatus sight = KeptWreck::getSight( viewer, ground );
+	const Bool isInSight = KeptWreck::isInSight( sight );
+	setShroudForDraw( sight, TRUE );
+
+	CrashSlide *slide = m_wreck->getSlide();
+	if( alone && isInSight )
+		tellModels( this, &ObjectDrawInterface::returnToScene );
+	if( alone && m_wreck->leaveObject() )
+	{
+		DEBUG_LOG( ( "WRECK LIES %s at (%.0f,%.0f) frame %d\n", getTemplate()->getName().str(), ground.x, ground.y, (Int)TheGameLogic->getFrame() ) );
+		enableAmbientSound( FALSE );
+		tellModels( this, &ObjectDrawInterface::leaveObject );
+		if( slide == NULL )
+		{
+			setPosition( &ground );		// out of the ground its object took it into
+			stopFires( this );
+		}
+	}
+	if( slide != NULL )		// a fighter's hulk has its object for its first seconds, lying where it blew up
+	{
+		stepCrashSlide( *slide, isInSight );
+		if( slide->isBurntOut( KeptWreck::areKept() ? CRASH_FIRE_SECONDS : CRASH_FIRE_SECONDS_NOT_KEPT ) )
+		{
+			stopFires( this );
+			m_wreck->endSlide();
+			slide = NULL;
+		}
+	}
+	if( m_dissolveStartFrame != 0 )
+		return !alone || theDissolveFrame - m_dissolveStartFrame < m_dissolveFrames;
+
+	// a plane still on fire goes through whatever it meets, and with the option off it burns out first
+	const Bool isOnFire = slide != NULL;
+	if( !isOnFire && !KeptWreck::areKept() )
+		m_wreck->clearAway();
+	else if( !isOnFire && m_wreck->takeProbe( theDissolveFrame, (UnsignedInt)getID() ) )
+		probeWreck();
+	const KeptWreck::Fate fate = m_wreck->look( viewer, sight );
+	setFullyObscuredByShroud( fate == KeptWreck::GONE || !m_wreck->isShown( sight ) );
+	const Bool isEnding = fate == KeptWreck::BURNS || ( alone && fate == KeptWreck::GONE );
+	if( isEnding )
+		DEBUG_LOG( ( "WRECK %s %s at (%.0f,%.0f) frame %d\n", fate == KeptWreck::BURNS ? "BURNS" : "GONE", getTemplate()->getName().str(),
+			ground.x, ground.y, (Int)TheGameLogic->getFrame() ) );
+	if( fate == KeptWreck::BURNS )
+		startDissolve( (UnsignedInt)( DISSOLVE_SECONDS * LOGICFRAMES_PER_SECOND ) );
+	return !alone || fate != KeptWreck::GONE;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::isWreckLying( void ) const
+{
+	return m_wreck && !m_wreck->isTaken();
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::takeWreck( void )
+{
+	m_wreck->clearAway();
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::forgetWreck( void )
+{
+	m_wreck.reset();
 }
 
 // The stealth fade clock now: a recorded picture's own time inside a -video range, as the shader's
@@ -603,8 +878,7 @@ Bool Drawable_structureShowsHealthBar( Bool isBridge, Bool isUnowned, Bool isGar
 //-------------------------------------------------------------------------------------------------
 /** China's Artillery Barrage flies twelve invisible AIRCRAFT over the target, one per shell, and each
 	* hung a line and a ring in the sky. What marks them is UNATTACKABLE and IGNORED_IN_GUI together:
-	* either alone is a real plane, the Turkish Kargu drone carrying the first and every general's power
-	* plane the second. Shells, missiles, bombs and parachutes are out by kind as well, so a mod that
+	* either alone is a real plane, every general's power plane carrying the second. Shells, missiles, bombs and parachutes are out by kind as well, so a mod that
 	* calls one of them an aircraft does not grow a line on every round. */
 //-------------------------------------------------------------------------------------------------
 Bool Drawable_kindWearsAltitudeLine( const KindOfMaskType& kinds )
@@ -798,6 +1072,15 @@ void Drawable::advanceStealthFades( void )
 		m_stealthAmber = MIN( 1.0f, m_stealthAmber + seconds / STEALTH_FADE_IN_SECONDS );
 	else if( m_stealthAmber > 0.0f )
 		m_stealthAmber = MAX( 0.0f, m_stealthAmber - seconds / STEALTH_FADE_OUT_SECONDS );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::isLookItsOwn( void ) const
+{
+	return !m_isModelDirty
+		&& m_stealthProvisionChecked && m_stealthProvisionalFrame == 0
+		&& m_stealthLook == STEALTHLOOK_NONE && m_stealthDrawnLook == STEALTHLOOK_NONE
+		&& m_stealthFade == 0.0f && m_stealthAmber == 0.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1345,6 +1628,8 @@ Bool Drawable::isVisible()
 Bool Drawable::getShouldAnimate( Bool considerPower ) const
 {
 	const Object *obj = getObject();
+	if( obj == NULL && m_wreck )
+		return FALSE;		// nor does one an EMP had stopped start again
 
 	if (obj)
 	{
@@ -1871,14 +2156,16 @@ const Real Drawable::getScale (void) const
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The Collapse option: a building that is about to vanish or swap to rubble in one frame hands over
-	its model as it stands, which is why this comes before the rubble state.  What stages its own end
-	keeps it: EA's high rises, towers that topple, a slow death and a landmark bridge's animation. */
+/** The Buildings Break option, for a building that is about to vanish or swap to rubble in one frame: it
+	hands over its model as it stands, which is why this comes before the rubble state.  What stages its
+	own end keeps it: EA's high rises, towers that topple, a slow death and a landmark bridge's animation.
+	A wall goes as EA has it go. */
 //-------------------------------------------------------------------------------------------------
 void Drawable::startCollapse()
 {
 	const Object *obj = getObject();
 	if (obj == NULL || !isKindOf(KINDOF_STRUCTURE) || isKindOf(KINDOF_BRIDGE) || isKindOf(KINDOF_BRIDGE_TOWER)
+		|| isKindOf(KINDOF_DEFENSIVE_WALL) || isKindOf(KINDOF_WALK_ON_TOP_OF_WALL)
 		|| obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) || obj->testStatus(OBJECT_STATUS_SOLD))
 		return;
 	static const NameKeyType collapseKey = NAMEKEY("StructureCollapseUpdate");
@@ -1979,6 +2266,21 @@ void Drawable::imitateStealthLook( Drawable& otherDraw )
 
 
 
+
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::isUpdateItsOwn( void ) const
+{
+	ClientUpdateModule const **clientUpdates = getClientUpdateModules();
+	return ( clientUpdates == NULL || *clientUpdates == NULL )
+		&& m_ambientSound == NULL
+		&& m_fadeMode == FADING_NONE
+		&& m_terrainDecalType == TERRAIN_DECAL_NONE
+		&& m_expirationDate == 0
+		&& m_flashCount <= 0
+		&& m_prevTintStatus == m_tintStatus		// a change may make the envelope
+		// ponytail: both options are off by default; with either on, every drawable goes the slow way
+		&& !TheGlobalData->m_hitFlash && !TheGlobalData->m_damageNumbers;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** update is called once per frame */
@@ -2234,17 +2536,38 @@ void Drawable::flashAsSelected( const RGBColor *color ) ///< drawable takes care
 }
 
 //-------------------------------------------------------------------------------------------------
+/// An aircraft on its way down or lying where it came down, outside Classic graphics.
+static Bool isShotDown( const Object *object )
+{
+	return object->isEffectivelyDead() && object->isKindOf( KINDOF_AIRCRAFT ) && !TheGlobalData->m_classicGraphics;
+}
+
+//-------------------------------------------------------------------------------------------------
 void Drawable::applyPhysicsXform(Matrix3D* mtx)
 {
 	const Object *obj = getObject();
 
  	Bool frozen = TheTacticalView->isTimeFrozen() && !TheTacticalView->isCameraMovementFinished();
  	frozen = frozen || TheScriptEngine->isTimeFrozenDebug() || TheScriptEngine->isTimeFrozenScript();
-	if( !obj ||	obj->isDisabledByType( DISABLED_HELD ) || !TheGlobalData->m_showClientPhysics || frozen )
+	if( !obj || !TheGlobalData->m_showClientPhysics || frozen )
+		return;
+	// a helicopter shot down is held where it lies until it blows up, and lies there on its side
+	if( obj->isDisabledByType( DISABLED_HELD ) && !isShotDown( obj ) )
 		return;
 	PhysicsXformInfo info;
 	if (calcPhysicsXform(info))
 	{
+		if( info.m_isFalling )
+		{
+			// a fighter corkscrews on the logic's roll, which is undone for the pitch: its nose stays on the path
+			const Matrix3D *facing = getTransformMatrix();
+			const Real rolled = WWMath::Atan2( (*facing)[2][1], (*facing)[2][2] );
+			mtx->Translate( 0.0f, 0.0f, info.m_totalZ );
+			mtx->Rotate_X( -rolled );
+			mtx->Rotate_Y( info.m_totalPitch );
+			mtx->Rotate_X( rolled - info.m_totalRoll );
+			return;
+		}
 		mtx->Translate(0.0f, 0.0f, info.m_totalZ);
 		mtx->Rotate_Y( info.m_totalPitch );
 		mtx->Rotate_X( -info.m_totalRoll );
@@ -2275,7 +2598,10 @@ Bool Drawable::calcPhysicsXform(PhysicsXformInfo& info)
 					break;
 				case LOCO_HOVER:
 				case LOCO_WINGS:
-					calcPhysicsXformHoverOrWings(locomotor, info);
+					if( isShotDown( obj ) )
+						calcPhysicsXformFalling( locomotor, obj, info );
+					else
+						calcPhysicsXformHoverOrWings(locomotor, info);
 					hasPhysicsXform = true;
 					break;
 				case LOCO_THRUST:	
@@ -2391,6 +2717,78 @@ void Drawable::calcPhysicsXformThrust( const Locomotor *locomotor, PhysicsXformI
 
 	}  // end if
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/// How far a helicopter tipped about its middle has to come up not to have half its side in the ground.
+static Real liftOnItsSide( const ThingTemplate *helicopter, Real leftWingDown )
+{
+	const Real BODY_SHARE = 0.25f;		// of the length: the Helix's cylinder is as wide as its rotors
+	const GeometryInfo &geometry = helicopter->getTemplateGeometryInfo();
+	const Real halfWidth = min( geometry.getMinorRadius(), geometry.getMajorRadius() * BODY_SHARE );
+	return WWMath::Sin( (Real)fabs( leftWingDown ) ) * halfWidth;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** An aircraft shot down (AircraftCrash.h), from the lean it was last drawn at, on the retail clock as
+	* the living ones are. */
+//-------------------------------------------------------------------------------------------------
+void Drawable::calcPhysicsXformFalling( const Locomotor *locomotor, const Object *object, PhysicsXformInfo& info )
+{
+	const UnsignedInt MOST_STEPS = 4;			// after a longer gap (hidden, out of view) it catches up no further
+	const Real FULL_FALL_SPEED = 120.0f;	// units a game second
+	const Real ROLLED = 0.001f;						// radians: the logic turns this one's roll itself
+	if( m_locoInfo == NULL )
+		m_locoInfo = newInstance( DrawableLocoInfo );
+	const PhysicsBehavior *physics = object->getPhysics();
+	if( physics == NULL )
+		return;
+
+	const UnsignedInt now = TheGameLogic->getFrame() / LOGICFRAMES_PER_RETAIL_FRAME;
+	const UnsignedInt steps = min( now - m_locoInfo->m_airFrame, MOST_STEPS );
+	m_locoInfo->m_airFrame = now;
+	const Coord3D *velocity = physics->getVelocity();
+	const Real side = ( getID() & 1 ) ? 1.0f : -1.0f;
+	const Bool isDown = object->isDisabledByType( DISABLED_HELD );
+	const Real pathDown = WWMath::Atan2( -velocity->z, WWMath::Sqrt( sqr( velocity->x ) + sqr( velocity->y ) ) );
+	const Real fallShare = clamp( 0.0f, -velocity->z * LOGICFRAMES_PER_GAME_SECOND / FULL_FALL_SPEED, 1.0f );
+	const Bool isRolledByLogic = fabs( (*getTransformMatrix())[2][1] ) > ROLLED;
+	FallLean lean = { m_locoInfo->m_airPitch, m_locoInfo->m_airRoll, m_locoInfo->m_rollRate };
+	for( UnsignedInt step = 0; step < steps; ++step )
+	{
+		if( locomotor->getAppearance() == LOCO_WINGS )
+			lean.stepPlane( pathDown, side, isRolledByLogic );
+		else if( isDown )
+			lean.stepDown( side );
+		else
+			lean.stepHelicopter( fallShare, side, now + step );
+	}
+	m_locoInfo->m_airPitch = lean.noseDown;
+	m_locoInfo->m_airRoll = lean.leftWingDown;
+	m_locoInfo->m_rollRate = lean.rollRate;
+
+	info.m_isFalling = TRUE;
+	info.m_totalPitch = lean.noseDown;
+	info.m_totalRoll = lean.leftWingDown;
+	if( isDown )
+		info.m_totalZ = liftOnItsSide( getTemplate(), lean.leftWingDown );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The hull a helicopter leaves is a new object with a new drawable, and lies on the side the
+	* helicopter was coming down on.  At rest, not as it was last drawn: a Chinook blows up the moment it
+	* hits, with its nose still down.  Asked once that one's object has gone. */
+//-------------------------------------------------------------------------------------------------
+void Drawable::lieAs( const Drawable *fallen )
+{
+	const DrawableLocoInfo *lay = fallen->m_locoInfo;
+	if( lay == NULL || TheGlobalData->m_classicGraphics )
+		return;		// never drawn, or drawn level
+	const Real leftWingDown = FallLean::getRestingLean( lay->m_airRoll < 0.0f ? -1.0f : 1.0f );
+	Matrix3D lying( true );
+	lying.Translate( 0.0f, 0.0f, liftOnItsSide( fallen->getTemplate(), leftWingDown ) );
+	lying.Rotate_X( -leftWingDown );
+	setInstanceMatrix( &lying );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3793,13 +4191,16 @@ void Drawable::setStealthLook(StealthLookType look)
 }
 
 
+// how much of a second material pass is left after this client frame (stepDrawClock)
+static Real theMaterialPassFade = MATERIAL_PASS_OPACITY_FADE_SCALAR;
+
 //-------------------------------------------------------------------------------------------------
-/** default draw is to just call the database defined draw */
+/** What the draws of one client frame share, worked out before the first of them. */
 //-------------------------------------------------------------------------------------------------
-void Drawable::draw( View *view )
+void Drawable::stepDrawClock()
 {
 	//
-	// The fade below is a fixed fraction per rendered frame, and the renderer is not capped any
+	// The fade in draw is a fixed fraction per rendered frame, and the renderer is not capped any
 	// more: at a few hundred fps the stealth shimmer is gone the instant it appears. The fade is
 	// exponential, so the frame-rate-independent form is the scalar raised to the number of 30fps
 	// steps that actually elapsed. Worked out once per client frame - draw() runs once per
@@ -3808,7 +4209,6 @@ void Drawable::draw( View *view )
 	static UnsignedInt fadeFrame = ~0;
 	static UnsignedInt fadeLastMs = 0;
 	static Bool fadeOnPicture = FALSE;
-	static Real fadeScalar = MATERIAL_PASS_OPACITY_FADE_SCALAR;
 
 	if ( fadeFrame != TheGameClient->getFrame() )
 	{
@@ -3828,15 +4228,60 @@ void Drawable::draw( View *view )
 		if ( steps > 4.0f )
 			steps = 4.0f;		// a level load must not fade everything out at once
 
-		fadeScalar = powf( MATERIAL_PASS_OPACITY_FADE_SCALAR, steps );
+		theMaterialPassFade = powf( MATERIAL_PASS_OPACITY_FADE_SCALAR, steps );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** TRUE for a drawable whose draw writes nothing but itself, its modules and their own render objects.
+	* What draws random numbers (a wheel's bounce, a tank riding over something), makes a new object or
+	* waits for the main thread's work answers FALSE. */
+//-------------------------------------------------------------------------------------------------
+Bool Drawable::canDrawInJob() const
+{
+	if( m_renderPending || m_isModelDirty || m_transformPending || !m_pendingSteps.empty() )
+		return FALSE;
+
+	const Object *object = getObject();
+	const AIUpdateInterface *ai = object ? object->getAIUpdateInterface() : NULL;
+	const Locomotor *locomotor = ai ? ai->getCurLocomotor() : NULL;
+	if( locomotor )
+	{
+		const PhysicsBehavior *physics = object->getPhysics();
+		switch( locomotor->getAppearance() )
+		{
+			case LOCO_TREADS:
+				if( m_locoInfo == NULL || ( physics && physics->getCurrentOverlap() != INVALID_ID ) )
+					return FALSE;
+				break;
+			case LOCO_WHEELS_FOUR:
+			case LOCO_MOTORCYCLE:
+			case LOCO_HOVER:
+			case LOCO_WINGS:
+			case LOCO_THRUST:
+				return FALSE;
+			default:
+				break;		// feet, which no physics tilts
+		}
 	}
 
+	for( DrawModule *const *module = (DrawModule *const *)getModuleList( MODULETYPE_DRAW ); *module; ++module )
+		if( !(*module)->canDrawInJob() )
+			return FALSE;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** default draw is to just call the database defined draw */
+//-------------------------------------------------------------------------------------------------
+void Drawable::draw( View *view )
+{
   if ( testTintStatus( TINT_STATUS_FRENZY ) == FALSE )
   {
     if ( getObject() && getObject()->isEffectivelyDead() )
 		  m_secondMaterialPassOpacity = 0.0f;//dead folks don't stealth anyway
 	  else if ( m_secondMaterialPassOpacity > VERY_TRANSPARENT_MATERIAL_PASS_OPACITY )// keep fading any add'l material unless something has set it to zero
-		  m_secondMaterialPassOpacity *= fadeScalar;
+		  m_secondMaterialPassOpacity *= theMaterialPassFade;
 	  else
 		  m_secondMaterialPassOpacity = 0.0f;
   }
@@ -3909,6 +4354,10 @@ void Drawable::draw( View *view )
 			between = min( 1.0f, (Real)( theStealthClockMs - theDissolveFrameMs ) * (Real)LOGICFRAMES_PER_SECOND * 0.001f );
 		const Real burned = ( (Real)( theDissolveFrame - m_dissolveStartFrame ) + between ) / (Real)m_dissolveFrames;
 		m_dissolve = burned < 1.0f ? burned : 1.0f;
+	}
+	// a wreck that stays is held there too, before it burns
+	if( m_dissolveStartFrame != 0 || m_wreck )
+	{
 		// by the difference, so an instance matrix's own lift is kept
 		transformMtx.Adjust_Z_Translation( m_dissolveZ - getTransformMatrix()->Get_Z_Translation() );
 	}
@@ -3966,8 +4415,17 @@ static std::vector<MobMemberForDraw> s_mobMembers;		///< sorted by nexus
 
 static Bool mobMemberBefore( const MobMemberForDraw& a, const MobMemberForDraw& b ) { return a.nexus < b.nexus; }
 
-// ponytail: one walk of every drawable each sync point, a lookup only for those something produced. A
-// list kept by SpawnBehavior would be cheaper, and is a GameLogic change.
+/// GameClient::walkDrawablesInJobs' work: FALSE for a member of a mob, alive and on the ground
+static Bool belongsToNoMob( Drawable *draw, void * )
+{
+	const Object *obj = draw->getObject();
+	if( obj == NULL || obj->getProducerID() == INVALID_ID || obj->isEffectivelyDead() || obj->isContained()
+		|| draw->isDrawableEffectivelyHidden() )
+		return TRUE;
+	const Object *producer = TheGameLogic->findObjectByID( obj->getProducerID() );
+	return producer == NULL || !producer->isKindOf( KINDOF_MOB_NEXUS );
+}
+
 void Drawable_takeMobsForRender( Bool smooth, Real alpha )
 {
 	s_mobMembers.clear();
@@ -3975,21 +4433,16 @@ void Drawable_takeMobsForRender( Bool smooth, Real alpha )
 		return;
 	// only members the drawn fog lets you see: an enemy mob's bar must not lean toward the ones in fog
 	const Int shroudPlayer = TheObserverCamera.getShroudPlayerIndex();
-	for( Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable() )
+	for( const DrawableID id : TheGameClient->walkDrawablesInJobs( GameClient::WALK_OBJECTS, belongsToNoMob, NULL ) )
 	{
+		Drawable *draw = TheGameClient->findDrawableByID( id );
 		const Object *obj = draw->getObject();
-		if( obj == NULL || obj->getProducerID() == INVALID_ID || obj->isEffectivelyDead() || obj->isContained()
-			|| draw->isDrawableEffectivelyHidden() )
-			continue;
-		const Object *nexus = TheGameLogic->findObjectByID( obj->getProducerID() );
-		if( nexus == NULL || !nexus->isKindOf( KINDOF_MOB_NEXUS ) )
-			continue;
 		if( obj->getShroudedStatus( shroudPlayer ) > OBJECTSHROUD_PARTIAL_CLEAR )
 			continue;
 
 		MobMemberForDraw member;
-		member.nexus = nexus->getID();
-		member.drawable = draw->getID();
+		member.nexus = obj->getProducerID();
+		member.drawable = id;
 		member.pos = *draw->getPosition();
 		if( smooth )
 			draw->getSmoothMotionPosition( alpha, &member.pos );
@@ -4295,11 +4748,9 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 	healthBoxWidth = MAX( healthBoxWidth, MIN( mobSpan, MOB_BAR_MAX_WIDTH * healthBoxWidth ) );
 
 	// do this so health bar doesn't get too skinny or fat after scaling
-	//healthBoxHeight = max(3.0f, healthBoxHeight);
-	// two thirds of the thickness it had: at full height a screen of bars drew the eye away from the
-	// units under them.  drawHealthBar still floors it at three pixels, a one pixel fill inside its
-	// outline, and gives the lost health a dark slot so a thin bar still reads.
-	healthBoxHeight = 2.0f * uiScale;
+	// three base pixels scaled with the screen gives a solid multi-pixel interior fill inside the
+	// dark frame (3 px fill at 1080p), so remaining vs lost health reads at a glance
+	healthBoxHeight = 3.0f * uiScale;
 
 	// figure out the final region for the health box
 	region.lo.x = screenCenter.x - healthBoxWidth * 0.45f;
@@ -4400,9 +4851,9 @@ void Drawable::drawAltitudeLine( void )
 	if( obj == NULL || obj->isEffectivelyDead() )
 		return;
 
-	// The shell map and a mission's cutscene have no interface up.  Asked of the script and not of
-	// getInputEnabled, which setGamePaused also turns off: a paused match keeps its lines.
-	if( TheGameLogic->isInShellGame() || TheScriptEngine->isInputHeldByScript() )
+	// A mission's cutscene has no interface up.  Asked of the script and not of getInputEnabled, which
+	// setGamePaused also turns off: a paused match keeps its lines.
+	if( TheScriptEngine->isInputHeldByScript() )
 		return;
 
 	// The height over terrain says nothing on a carrier's deck, which stands far above the sea bed.  The
@@ -4530,6 +4981,9 @@ void Drawable::drawAltitudeLine( void )
 	* that we should overlay on the screen any 2D elements for purposes of user interface
 	* information (such as a heatlh bar, veterency levels, etc.) */
 // ------------------------------------------------------------------------------------------------
+static void drawBusyBadges( Drawable *draw, Object *obj, const IRegion2D *healthBarRegion, Bool hasPowerModule, DisplayString *&chargeCountdown );
+static void freeOwnCountdown( DisplayString *&countdown );
+
 void Drawable::drawIconUI( void )
 {
 	/* -cinema takes the interface off, and these are interface: the health bar, the rank chevrons a
@@ -4539,6 +4993,10 @@ void Drawable::drawIconUI( void )
 		 -directorrecord keeps the health bar alone: a cup film has to show who is losing a fight. */
 	const Bool barOnly = CinemaDirector_hidesHud();
 	if( barOnly && !TheGlobalData->m_directorRecord )
+		return;
+
+	// the battle behind the menu is a picture: no bars, pips or group numbers over it
+	if( TheGameLogic->isInShellGame() )
 		return;
 
 	// a Direct Strike plot unit is a piece on a board: the board shows nothing over it
@@ -4581,6 +5039,7 @@ void Drawable::drawIconUI( void )
 		drawHealing( healthBarRegion );//call so dead things can kill their healing icons
 		drawBombed( healthBarRegion );
 		drawCaptureProgress();
+		drawBusyBadges( this, obj, healthBarRegion, hasIconModule( ICON_MODULE_SPECIAL_POWER ), m_chargeTimeDisplayString );
 	
 	
 		//Disabled for multiplay!
@@ -5809,6 +6268,304 @@ void Drawable::drawSupplyCash( const IRegion2D *healthBarRegion )
 
 }  // end drawSupplyCash
 
+enum BusyMarking { BUSY_MARKING_NONE, BUSY_MARKING_BAR, BUSY_MARKING_BADGE };
+
+//-------------------------------------------------------------------------------------------------
+/** What stands over a building that makes or charges something (OptionsCatalog.h, "ProductionBadge").
+	* The default, Reforged, is the badge in the Reforged game and the white bar with Classic Graphics
+	* (no Options.ini is that game) and with the Classic bar */
+//-------------------------------------------------------------------------------------------------
+static BusyMarking busyMarking( void )
+{
+	switch( TheGlobalData->m_productionBadge )
+	{
+		case PRODUCTION_BADGE_ALWAYS:
+			return BUSY_MARKING_BADGE;
+		case PRODUCTION_BADGE_THIN_BAR:
+			return BUSY_MARKING_BAR;
+		case PRODUCTION_BADGE_OFF:
+			return BUSY_MARKING_NONE;
+		default:
+			return TheGlobalData->m_classicGraphics || TheGlobalData->m_hudLayout == HUD_LAYOUT_RETAIL ? BUSY_MARKING_BAR : BUSY_MARKING_BADGE;
+	}
+}
+
+/// a power on its way to being fired, as its building shows it
+struct ChargingPower
+{
+	const SpecialPowerTemplate *power;	///< NULL when nothing charges
+	Real done;													///< 0 to 1
+	UnsignedInt framesLeft;
+};
+
+//-------------------------------------------------------------------------------------------------
+/** The least charged of a building's powers with a public timer, the flag the superweapon list in the
+	* corner goes by.
+	*
+	* A power only counts while it is really counting down towards something the player can
+	* fire. Every command centre carries one public-timer power from the first frame of the
+	* game (crate drop, napalm strike, black market nuke), all of them locked behind a general's
+	* promotion nobody has bought yet and all of them charging away regardless - so the main
+	* base wore a permanent bar that stood for nothing. A power whose science the player does
+	* not own is skipped, and so is one that has finished charging: a full bar that never
+	* empties is the same clutter in a different colour. */
+//-------------------------------------------------------------------------------------------------
+static ChargingPower leastChargedPower( const Object *obj )
+{
+	ChargingPower least = { NULL, 0.0f, 0 };
+	if( obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) || obj->getStatusBits().test( OBJECT_STATUS_SOLD ) )
+		return least;
+
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const Player *owner = obj->getControllingPlayer();
+	for( BehaviorModule** m = obj->getBehaviorModules(); *m; ++m )
+	{
+		SpecialPowerModuleInterface* sp = (*m)->getSpecialPower();
+		if( sp == NULL || sp->isReady() )
+			continue;
+		const SpecialPowerTemplate *power = sp->getSpecialPowerTemplate();
+		if( power == NULL || !power->hasPublicTimer() )
+			continue;
+
+		const ScienceType needed = sp->getRequiredScience();
+		if( needed != SCIENCE_INVALID && (owner == NULL || !owner->hasScience( needed )) )
+			continue;
+
+		const Real full = INT_TO_REAL( owner ? owner->getSpecialPowerReloadTime( power ) : power->getReloadTime() );
+		const UnsignedInt ready = sp->getReadyFrame();
+		if( full <= 0.0f || ready <= now )
+			continue;
+
+		const Real done = max( 0.0f, 1.0f - INT_TO_REAL( ready - now ) / full );
+		if( least.power == NULL || done < least.done )
+		{
+			least.power = power;
+			least.done = done;
+			least.framesLeft = ready - now;
+		}
+	}
+	return least;
+}
+
+// The badge's pieces (Tools/hud_production_badge.py, ReforgedProductionBadge.ini): a frame a side,
+// 78x70 texels drawn one to one at 1920x1080 and grown with the interface past it.  The rects below
+// are in those texels and the same on every side.  The count sits in the cameo's bottom right corner
+// on a dark patch, the way the queue strip's cells carry theirs.
+static const Real BADGE_TEXELS_PER_UI_SCALE = 1.0f / 1.8f;	// TheUIScale is 1.8 at 1080
+static const Int BADGE_IMAGE_WIDTH = 78;
+static const Int BADGE_IMAGE_HEIGHT = 70;
+static const Int BADGE_PLATE_CENTRE = 39;
+static const IRegion2D BADGE_CAMEO = { { 14, 11 }, { 64, 51 } };
+static const IRegion2D BADGE_TRACK = { { 17, 54 }, { 61, 58 } };
+static const Real BADGE_COUNT_DESIGN_POINTS = 11.0f;	// the queue strip's count, times the bar's scale
+static const Int BADGE_COUNT_LEAST_POINTS = 7;
+static const Int BADGE_FOOT = 67;											// the plate's point, the GLA's one higher
+static const Int BADGE_ABOVE_BAR = 6;									// from the health bar's line to the foot
+static const Int BADGE_FILL_LEAST_LUMA = 110;					// a darker house colour is lifted to this
+static const Int BADGE_FILL_TOP_LIFT = 70;						// the fill's top row, lighter by this much
+static const Int BADGE_MOST_RUN = MOST_PER_QUEUE_CELL;
+
+enum BadgeSide { BADGE_AMERICA, BADGE_CHINA, BADGE_GLA, BADGE_SIDE_COUNT };
+
+//-------------------------------------------------------------------------------------------------
+/** Each side's frame, by the owner's base side: a general plays his country's plate */
+//-------------------------------------------------------------------------------------------------
+static const Image *badgeFrame( const Player *owner )
+{
+	static const char *SIDE_NAMES[ BADGE_SIDE_COUNT ] = { "America", "China", "Gla" };
+	static const Image *frames[ BADGE_SIDE_COUNT ] = { NULL };
+	if( frames[ BADGE_AMERICA ] == NULL )
+		for( Int i = 0; i < BADGE_SIDE_COUNT; ++i )
+		{
+			AsciiString name;
+			name.format( "ReforgedProductionBadgeFrame%s", SIDE_NAMES[ i ] );
+			frames[ i ] = TheMappedImageCollection->findImageByName( name );
+		}
+
+	const AsciiString base = owner->getBaseSide();
+	BadgeSide side = BADGE_AMERICA;
+	if( base.compareNoCase( "GLA" ) == 0 )
+		side = BADGE_GLA;
+	else if( base.compareNoCase( "China" ) == 0 )
+		side = BADGE_CHINA;
+	return frames[ side ];
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The bar's fill: the owner's house colour, mixed toward white until it is no darker than
+	* BADGE_FILL_LEAST_LUMA, so a black or navy player's bar still reads on the dark track */
+//-------------------------------------------------------------------------------------------------
+static void badgeFillColors( Color house, Color *fill, Color *top )
+{
+	UnsignedByte houseRed, houseGreen, houseBlue, houseAlpha;
+	GameGetColorComponents( house, &houseRed, &houseGreen, &houseBlue, &houseAlpha );
+	Int red = houseRed, green = houseGreen, blue = houseBlue;
+	const Real luma = 0.299f * red + 0.587f * green + 0.114f * blue;
+	if( luma < BADGE_FILL_LEAST_LUMA )
+	{
+		const Real toWhite = ( BADGE_FILL_LEAST_LUMA - luma ) / ( 255.0f - luma );
+		red += REAL_TO_INT( ( 255 - red ) * toWhite );
+		green += REAL_TO_INT( ( 255 - green ) * toWhite );
+		blue += REAL_TO_INT( ( 255 - blue ) * toWhite );
+	}
+	*fill = GameMakeColor( red, green, blue, 255 );
+	*top = GameMakeColor( min( 255, red + BADGE_FILL_TOP_LIFT ), min( 255, green + BADGE_FILL_TOP_LIFT ),
+												min( 255, blue + BADGE_FILL_TOP_LIFT ), 255 );
+}
+
+/// the queue strip's count face and size (W3DPushButton's COUNT_BADGE_DESIGN_POINTS), so the badge's x8 and
+/// the strip's x8 are one marking
+static GameFont *badgeCornerFont( void )
+{
+	return TheFontLibrary->getFont( AsciiString( "Arial" ),
+		max( BADGE_COUNT_LEAST_POINTS, REAL_TO_INT_FLOOR( BADGE_COUNT_DESIGN_POINTS * ControlBarHudScale() ) ), TRUE );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** "x8" in the badge's corner, one string a count, made again when the interface's scale moves */
+//-------------------------------------------------------------------------------------------------
+static DisplayString *badgeRunString( Int run )
+{
+	static DisplayString *strings[ BADGE_MOST_RUN + 1 ] = { NULL };
+	static Real madeForScale = 0.0f;
+	const Real scale = TheUIScale();
+	if( scale != madeForScale )
+	{
+		for( Int i = 0; i <= BADGE_MOST_RUN; ++i )
+			if( strings[ i ] )
+			{
+				TheDisplayStringManager->freeDisplayString( strings[ i ] );
+				strings[ i ] = NULL;
+			}
+		madeForScale = scale;
+	}
+
+	run = min( run, (Int)BADGE_MOST_RUN );
+	if( strings[ run ] == NULL )
+	{
+		strings[ run ] = TheDisplayStringManager->newDisplayString();
+		strings[ run ]->setFont( badgeCornerFont() );
+		UnicodeString text;
+		text.format( u"x%d", run );
+		strings[ run ]->setText( text );
+	}
+	return strings[ run ];
+}
+
+//-------------------------------------------------------------------------------------------------
+/** One badge: the picture in the side's frame, the bar under it filled as far as `done` (0 to 1), and
+	* `corner` in the picture's bottom right when there is one. `foot` is the middle of the health bar's
+	* top edge, or of where it would be. */
+//-------------------------------------------------------------------------------------------------
+static void drawBadge( const ICoord2D &foot, const Player *owner, const Image *cameo, Real done, DisplayString *corner )
+{
+	const Image *frame = badgeFrame( owner );
+	if( frame == NULL )
+		return;
+
+	// texel to screen: the plate's middle over the building, its foot just over the health bar
+	const Real texel = TheUIScale() * BADGE_TEXELS_PER_UI_SCALE;
+	const Int left = foot.x - REAL_TO_INT( BADGE_PLATE_CENTRE * texel );
+	const Int top = foot.y - REAL_TO_INT( ( BADGE_FOOT + BADGE_ABOVE_BAR ) * texel );
+	#define BADGE_X( texels ) ( left + REAL_TO_INT( ( texels ) * texel ) )
+	#define BADGE_Y( texels ) ( top + REAL_TO_INT( ( texels ) * texel ) )
+
+	const IRegion2D cameoCell = { { BADGE_X( BADGE_CAMEO.lo.x ), BADGE_Y( BADGE_CAMEO.lo.y ) },
+																{ BADGE_X( BADGE_CAMEO.hi.x ), BADGE_Y( BADGE_CAMEO.hi.y ) } };
+	TheDisplay->drawImage( frame, left, top, BADGE_X( BADGE_IMAGE_WIDTH ), BADGE_Y( BADGE_IMAGE_HEIGHT ) );
+	if( cameo )
+		TheDisplay->drawImage( cameo, cameoCell.lo.x, cameoCell.lo.y, cameoCell.hi.x, cameoCell.hi.y );
+
+	const Int trackX = BADGE_X( BADGE_TRACK.lo.x );
+	const Int trackY = BADGE_Y( BADGE_TRACK.lo.y );
+	const Int fillW = REAL_TO_INT( ( BADGE_X( BADGE_TRACK.hi.x ) - trackX ) * done );
+	const Int trackH = BADGE_Y( BADGE_TRACK.hi.y ) - trackY;
+	const Int topRowH = max( 1, trackH / BADGE_TRACK.height() );
+	#undef BADGE_X
+	#undef BADGE_Y
+	Color fill, fillTop;
+	badgeFillColors( owner->getPlayerColor(), &fill, &fillTop );
+	if( fillW > 0 )
+	{
+		TheDisplay->drawFillRect( trackX, trackY, fillW, topRowH, fillTop );
+		TheDisplay->drawFillRect( trackX, trackY + topRowH, fillW, trackH - topRowH, fill );
+	}
+
+	if( corner )
+		HudReadout_draw( corner, cameoCell, HUD_READOUT_BOTTOM_RIGHT, GameMakeColor( 255, 255, 255, 255 ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The badges over a building: what it makes, with "x8" for eight of it queued in a row (the run the
+	* command bar's queue shows on its first button), and the power it charges, with the seconds left. A
+	* building that does both, a nuclear silo with an upgrade in it, wears them side by side.  Yours, and
+	* everyone's for an observer, the same test the white bars go by. */
+//-------------------------------------------------------------------------------------------------
+static void drawBusyBadges( Drawable *draw, Object *obj, const IRegion2D *healthBarRegion, Bool hasPowerModule, DisplayString *&chargeCountdown )
+{
+	if( busyMarking() != BUSY_MARKING_BADGE )
+		return;
+
+	const Bool shown = ( draw->hasProductionModule() || hasPowerModule ) && showsOwnerDetail( obj ) && draw->getShroudForDraw() == OBJECTSHROUD_CLEAR;
+	const Bool making = shown && !obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) && !obj->getStatusBits().test( OBJECT_STATUS_SOLD );
+	ProductionUpdateInterface *pu = making && draw->hasProductionModule() ? obj->getProductionUpdateInterface() : NULL;
+	const ProductionEntry *first = pu ? pu->firstProduction() : NULL;
+	const ChargingPower nothing = { NULL, 0.0f, 0 };
+	const ChargingPower charging = shown && hasPowerModule ? leastChargedPower( obj ) : nothing;
+	if( charging.power == NULL )
+		freeOwnCountdown( chargeCountdown );
+	if( first == NULL && charging.power == NULL )
+		return;
+
+	// stood on the health bar's top edge, or where it would be when no bar is drawn
+	ICoord2D foot;
+	if( healthBarRegion )
+	{
+		foot.x = ( healthBarRegion->lo.x + healthBarRegion->hi.x ) / 2;
+		foot.y = healthBarRegion->lo.y;
+	}
+	else
+	{
+		Coord3D pos;
+		obj->getHealthBoxPosition( pos );
+		if( !TheTacticalView->worldToScreen( &pos, &foot ) )
+			return;
+	}
+
+	const Player *owner = obj->getControllingPlayer();
+	const Int aside = first && charging.power ? REAL_TO_INT( BADGE_IMAGE_WIDTH * TheUIScale() * BADGE_TEXELS_PER_UI_SCALE ) / 2 : 0;
+	if( first )
+	{
+		const Bool unit = first->getProductionType() == PRODUCTION_UNIT;
+		Int run = 1;
+		if( unit )
+			for( const ProductionEntry *next = pu->nextProduction( first );
+					 run < MOST_PER_QUEUE_CELL && next && next->getProductionType() == PRODUCTION_UNIT
+					 && next->getProductionObject() == first->getProductionObject();
+					 next = pu->nextProduction( next ) )
+				++run;
+
+		// the entry keeps counting past 100% while the finished unit waits for a free exit door
+		const Real done = min( 100.0f, max( 0.0f, first->getPercentComplete() ) ) * 0.01f;
+		const ICoord2D productionFoot = { foot.x - aside, foot.y };
+		drawBadge( productionFoot, owner, unit ? first->getProductionObject()->getButtonImage() : first->getProductionUpgrade()->getButtonImage(),
+							 done, run > 1 ? badgeRunString( run ) : NULL );
+	}
+
+	if( charging.power )
+	{
+		if( chargeCountdown == NULL )
+			chargeCountdown = TheDisplayStringManager->newDisplayString();
+		UnicodeString seconds;
+		seconds.format( u"%ds", ControlBar_secondsFromFrames( INT_TO_REAL( charging.framesLeft ) ) );
+		chargeCountdown->setFont( badgeCornerFont() );
+		chargeCountdown->setText( seconds );
+		const ICoord2D chargeFoot = { foot.x + aside, foot.y };
+		drawBadge( chargeFoot, owner, superweaponCameo( charging.power ), charging.done, chargeCountdown );
+	}
+
+}  // end drawBusyBadges
+
 //-------------------------------------------------------------------------------------------------
 /** Draw caption */
 //-------------------------------------------------------------------------------------------------
@@ -5960,7 +6717,9 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 void Drawable::drawCaptureProgress( void )
 {
 	const Object *obj = getObject();
-	if( obj == NULL || !obj->isKindOf( KINDOF_INFANTRY ) )
+	// a man taking a building is using his ability from the door to the end, and asking every
+	// infantryman's modules was half the icon pass with 1443 units in view (2026-12-17)
+	if( obj == NULL || !obj->isKindOf( KINDOF_INFANTRY ) || !obj->testStatus( OBJECT_STATUS_IS_USING_ABILITY ) )
 		return;
 
 	ObjectID targetID = INVALID_ID;
@@ -6025,8 +6784,8 @@ static void drawOwnCountdown( DisplayString *&countdown, Int seconds, Int x, Int
 			return;
 
 		countdown->setFont( TheFontLibrary->getFont( TheInGameUI->getDrawableCaptionFontName(),
-							TheGlobalLanguageData->adjustFontSize( TheInGameUI->getDrawableCaptionPointSize() - 2 ),
-							FALSE ) );
+							TheGlobalLanguageData->adjustFontSize( TheInGameUI->getDrawableCaptionPointSize() ),
+							TRUE ) );
 	}
 
 	UnicodeString text;
@@ -6035,7 +6794,9 @@ static void drawOwnCountdown( DisplayString *&countdown, Int seconds, Int x, Int
 
 	Int textW, textH;
 	countdown->getSize( &textW, &textH );
-	countdown->draw( x, y - textH, GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+	const Int textY = y - textH - 1;
+	TheDisplay->drawFillRect( x - 2, textY - 1, textW + 4, textH + 2, GameMakeColor( 0, 0, 0, 175 ) );
+	countdown->draw( x, textY, GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -6135,6 +6896,63 @@ static Real reloadBarFraction( const Object *obj )
 }
 
 //-------------------------------------------------------------------------------------------------
+Color Drawable_healthBarFillColor( Color ownerColor )
+{
+	UnsignedByte r, g, b, a;
+	GameGetColorComponents( ownerColor, &r, &g, &b, &a );
+
+	Real rf = (Real)r;
+	Real gf = (Real)g;
+	Real bf = (Real)b;
+	Real lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
+	const Real minLum = 92.0f;
+
+	if( lum < minLum )
+	{
+		const Real peak = max( rf, max( gf, bf ) );
+		if( peak > 0.0f && lum > 1.0f )
+		{
+			Real scale = minLum / lum;
+			const Real maxScale = min( 1.5f, 255.0f / peak );
+			if( scale > maxScale )
+				scale = maxScale;
+			rf *= scale;
+			gf *= scale;
+			bf *= scale;
+			lum = 0.299f * rf + 0.587f * gf + 0.114f * bf;
+		}
+		if( lum < minLum )
+		{
+			const Real t = (minLum - lum) / (255.0f - lum);
+			rf += (255.0f - rf) * t;
+			gf += (255.0f - gf) * t;
+			bf += (255.0f - bf) * t;
+		}
+		r = (UnsignedByte)min( 255, max( 0, (Int)(rf + 0.5f) ) );
+		g = (UnsignedByte)min( 255, max( 0, (Int)(gf + 0.5f) ) );
+		b = (UnsignedByte)min( 255, max( 0, (Int)(bf + 0.5f) ) );
+	}
+
+	return GameMakeColor( r, g, b, 255 );
+}
+
+//-------------------------------------------------------------------------------------------------
+Int Drawable_healthBarFillWidth( Int innerWidth, Real health, Real maxHealth )
+{
+	if( innerWidth <= 0 || health <= 0.0f || maxHealth <= 0.0f )
+		return 0;
+	if( health >= maxHealth )
+		return innerWidth;
+
+	Int fill = (Int)( innerWidth * (health / maxHealth) + 0.5f );
+	if( fill < 1 )
+		fill = 1;
+	if( innerWidth >= 4 && fill >= innerWidth )
+		fill = innerWidth - 1;
+	return fill;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** The colours of this drawable's health bar at `healthRatio`: blue to cyan while disabled, the
 	* owner's colour under HealthBarColors 1, otherwise retail's ramp from green through yellow to red.
 	* The HUD's hero cell asks here too, so its bar reads like the one over the hero's head. */
@@ -6145,28 +6963,23 @@ void Drawable::healthBarColors( Real healthRatio, Color *color, Color *outlineCo
 	if( obj != NULL && Drawable_disabledShowsBlueHealthBar( obj->getDisabledFlags() ) )
 	{
 		*color = GameMakeColor( 0, healthRatio * 255.0f, 255, 255 );//blue to cyan
-		*outlineColor = GameMakeColor( 0, healthRatio * 128.0f, 128, 255 );//dark blue to dark cyan
+		*outlineColor = GameMakeColor( 0, 0, 0, 240 );
 	}
 	else if( obj != NULL &&
 					 TheGlobalData->m_healthBarColors == 1 &&
 					 obj->getControllingPlayer() != NULL &&
 					 obj->getControllingPlayer()->getPlayerColor() != 0 )
 	{
-		// HealthBarColors 1: the bar wears its owner's colour, the one the minimap and the selection
-		// rings use, and the bar's length alone says how hurt it is.  The outline is the same colour
-		// darkened, so a light player colour still reads against light ground.  Civilians, crates
-		// and anything else with no colour to borrow keep the ramp below.
-		UnsignedByte r, g, b, a;
-		GameGetColorComponents( clientPlayerColor( obj->getControllingPlayer() ), &r, &g, &b, &a );
-
-		*color = GameMakeColor( r, g, b, 255 );				// the stored colour's alpha is not ours to trust
-		*outlineColor = GameDarkenColor( *color, 60 );
+		// HealthBarColors 1: the bar wears its owner's colour, lifted when dark (Charcoal, Forest,
+		// Indigo, Navy, Maroon) so the filled stretch stays distinct from the dark empty slot.
+		// Civilians, crates and anything else with no colour to borrow keep the ramp below.
+		*color = Drawable_healthBarFillColor( clientPlayerColor( obj->getControllingPlayer() ) );
+		*outlineColor = GameMakeColor( 0, 0, 0, 240 );
 	}
 	else //retail's ramp for every owner: green at full health, through yellow, to red
 	{
-		RGBColor inColor, outColor;
+		RGBColor inColor;
 		inColor.blue = 0; // health bars do not display blue...
-		outColor.blue = 0; // health bars do not display blue...
 
 		if( healthRatio >= 0.5f )
 		{
@@ -6178,9 +6991,6 @@ void Drawable::healthBarColors( Real healthRatio, Color *color, Color *outlineCo
 			inColor.red = 1.0f;
 			inColor.green = 1.0f - ((0.5f - healthRatio) / 0.5f);
 		}
-
-		outColor.red = inColor.red * 0.5f;
-		outColor.green =inColor.green * 0.5f;
 
 		if( m_conditionState.test( MODELCONDITION_REALLY_DAMAGED ) == TRUE )
 		{//average the above color with red
@@ -6194,7 +7004,7 @@ void Drawable::healthBarColors( Real healthRatio, Color *color, Color *outlineCo
 		}
 
 		*color =        GameMakeColor( 255.0 * inColor.red, 255.0 * inColor.green, 255.0 * inColor.blue, 255);
-		*outlineColor = GameMakeColor( 255.0 * outColor.red, 255.0 * outColor.green, 255.0 * outColor.blue, 255);
+		*outlineColor = GameMakeColor( 0, 0, 0, 240 );
 	}
 }
 
@@ -6279,10 +7089,12 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		healthBarColors( healthRatio, &color, &outlineColor );
 
 
-///		Real scale = 1.3f / TheTacticalView->getZoom();
-		Real healthBoxWidth = healthBarRegion->hi.x - healthBarRegion->lo.x;
-			
-		Real healthBoxHeight = max(3, healthBarRegion->hi.y - healthBarRegion->lo.y);
+		const Int boxX = healthBarRegion->lo.x;
+		const Int boxY = healthBarRegion->lo.y;
+		const Int boxW = max( 4, healthBarRegion->hi.x - healthBarRegion->lo.x );
+		const Int boxH = max( 4, healthBarRegion->hi.y - healthBarRegion->lo.y );
+		Real healthBoxWidth = (Real)boxW;
+		Real healthBoxHeight = (Real)boxH;
 		Real healthBoxOutlineSize = 1.0f;
 
 		//
@@ -6293,36 +7105,34 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		//
 		TheGameClient->addHealthBarPickRegion( this, *healthBarRegion );
 
-		// draw the health box outline
-		TheDisplay->drawOpenRect( healthBarRegion->lo.x, healthBarRegion->lo.y, healthBoxWidth, healthBoxHeight,
-															healthBoxOutlineSize, outlineColor );
+		// Solid dark backing gives an exact 1 px border on all four sides without Add_Outline's
+		// sub-pixel overlap, and keeps colour out of the empty stretch so lost health reads clearly.
+		TheDisplay->drawFillRect( boxX, boxY, boxW, boxH, outlineColor );
 
 		// a selected drawable wears a white frame one pixel outside its bar, so a selection still
 		// reads in a crowd where every unit carries a bar, without reserving a row above the bar for
-		// a marker. It sits outside rather than replacing the outline, so the bar keeps its owner
-		// colour all the way round.
+		// a marker. It sits outside rather than replacing the dark border, so bright fill colours
+		// stay separated from the selection frame.
 		if( isSelected() )
-			TheDisplay->drawOpenRect( healthBarRegion->lo.x - 1, healthBarRegion->lo.y - 1,
-																healthBoxWidth + 2, healthBoxHeight + 2,
+			TheDisplay->drawOpenRect( boxX - 1, boxY - 1,
+																boxW + 2, boxH + 2,
 																healthBoxOutlineSize, GameMakeColor( 255, 255, 255, 255 ) );
 
-		// draw a filled bar for the health
-		const Int healthFillWidth = (Int)((healthBoxWidth - 2) * healthRatio);
-		TheDisplay->drawFillRect( healthBarRegion->lo.x + 1, healthBarRegion->lo.y + 1,
-															healthFillWidth, healthBoxHeight - 2,
-															color );
-
-		// the health already lost is a near black slot rather than bare ground, so the length of the
-		// fill reads at a glance on a thin bar, and in owner colour on a map of the same colour
-		TheDisplay->drawFillRect( healthBarRegion->lo.x + 1 + healthFillWidth, healthBarRegion->lo.y + 1,
-															(healthBoxWidth - 2) - healthFillWidth, healthBoxHeight - 2,
-															GameMakeColor( 10, 10, 10, 190 ) );
+		// The lost-health interior is a dark charcoal slot inside the black frame so the full bar
+		// extent stays visible even on dark or night terrain, with the remaining health drawn over it.
+		const Int innerW = boxW - 2;
+		const Int innerH = boxH - 2;
+		const Int healthFillWidth = Drawable_healthBarFillWidth( innerW, health, maxHealth );
+		TheDisplay->drawFillRect( boxX + 1, boxY + 1, innerW, innerH, GameMakeColor( 28, 28, 32, 230 ) );
+		if( healthFillWidth > 0 )
+			TheDisplay->drawFillRect( boxX + 1, boxY + 1, healthFillWidth, innerH, color );
 
 		// bars stack upwards from just above the health bar, each clearing what is drawn over the one below it
 		Int stackY = healthBarRegion->lo.y - 3;
 
-		// own producers show a white production-progress bar above the health bar
-		ProductionUpdateInterface *pu = hasIconModule( ICON_MODULE_PRODUCTION ) && showsOwnerDetail( obj )
+		// own producers show a white production-progress bar above the health bar where no badge does
+		const BusyMarking marking = busyMarking();
+		ProductionUpdateInterface *pu = hasIconModule( ICON_MODULE_PRODUCTION ) && showsOwnerDetail( obj ) && marking == BUSY_MARKING_BAR
 			? obj->getProductionUpdateInterface() : NULL;
 		const ProductionEntry *pe = pu ? pu->firstProduction() : NULL;
 		if( pe )
@@ -6343,11 +7153,12 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 			stackY = prodY - 3;
 
 			//
-			// One white square over the bar's right end for each entry waiting behind the one being made.
+			// One white square over the bar's right end for each entry waiting behind the one being made,
+			// as many as the queue's buttons less the one being made: a hundred go in a queue now.
 			// The squares share a black outline, so they stay apart on any ground, follow the bar's own
 			// thickness up the screen sizes, and start a new row when a far zoom makes the bar too short.
 			//
-			const Int waiting = (Int)pu->getProductionCount() - 1;
+			const Int waiting = min( (Int)pu->getProductionCount() - 1, (Int)MAX_BUILD_QUEUE_BUTTONS - 1 );
 			if( waiting > 0 )
 			{
 				const Int side = (Int)healthBoxHeight + 2;
@@ -6388,79 +7199,109 @@ void Drawable::drawHealthBar(const IRegion2D* healthBarRegion)
 		}
 
 		//
-		// A superweapon charging gets the same white bar the production queue uses - stacked above
-		// it rather than on top of it,
-		// which is what a Chinese nuclear silo researching an upgrade while its missile charges used
-		// to draw: two bars and two countdowns in the same row of pixels. Only powers that carry a public timer count -
-		// that is the flag the superweapon list in the corner goes by.
+		// A superweapon charging gets the same white bar the production queue uses, stacked above it: a
+		// Chinese nuclear silo researching an upgrade while its missile charges used to draw two bars and
+		// two countdowns in the same row of pixels.
 		//
-		// A power only counts while it is really counting down towards something the player can
-		// fire. Every command centre carries one public-timer power from the first frame of the
-		// game (crate drop, napalm strike, black market nuke), all of them locked behind a general's
-		// promotion nobody has bought yet and all of them charging away regardless - so the main
-		// base wore a permanent bar that stood for nothing. A power whose science the player does
-		// not own is skipped, and so is one that has finished charging: a full bar that never
-		// empties is the same clutter in a different colour.
-		//
-		if( hasIconModule( ICON_MODULE_SPECIAL_POWER ) && showsOwnerDetail( obj ) &&
-				!obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) &&
-				!obj->getStatusBits().test( OBJECT_STATUS_SOLD ) )
+		const ChargingPower nothing = { NULL, 0.0f, 0 };
+		const ChargingPower charging = marking == BUSY_MARKING_BAR && hasIconModule( ICON_MODULE_SPECIAL_POWER ) && showsOwnerDetail( obj )
+			? leastChargedPower( obj ) : nothing;
+		if( charging.power )
 		{
-			const UnsignedInt now = TheGameLogic->getFrame();
-			Real chargePct = -1.0f;
-			UnsignedInt chargeFramesLeft = 0;		// for the seconds written over the bar
+			const Int chargeY = stackY - (Int)healthBoxHeight;
+			TheDisplay->drawFillRect( boxX, chargeY, boxW, boxH, GameMakeColor( 0, 0, 0, 235 ) );
+			TheDisplay->drawFillRect( boxX + 1, chargeY + 1, innerW, innerH, GameMakeColor( 28, 28, 32, 225 ) );
+			TheDisplay->drawFillRect( boxX + 1, chargeY + 1,
+																(Int)(innerW * charging.done), innerH,
+																GameMakeColor( 255, 255, 255, 255 ) );
 
+			// ... and how long that is, the same way a production bar says it
+			drawOwnCountdown( m_chargeTimeDisplayString,
+												ControlBar_secondsFromFrames( INT_TO_REAL( charging.framesLeft ) ),
+												boxX, chargeY );
+			stackY = chargeY - 18;
+		}
+		else if( marking != BUSY_MARKING_BADGE )
+			freeOwnCountdown( m_chargeTimeDisplayString );
+
+		// Single-selection overlay attached directly above the unit (moves smoothly with it):
+		// shows active upgrade icons (object upgrades always; research for observers, own and allies),
+		// and in observer mode a compact name + numeric HP/MaxHP pill right above the bar.
+		if( isSelected() && TheInGameUI != NULL && TheInGameUI->getSelectCount() == 1 )
+		{
+			const ThingTemplate *thing = obj->getTemplate();
 			const Player *owner = obj->getControllingPlayer();
+			const Player *local = ThePlayerList != NULL ? ThePlayerList->getLocalPlayer() : NULL;
+			const Bool isObserver = local != NULL && !local->isPlayerActive();
+			const Bool researchShown = owner != NULL && ( local == NULL || isObserver || owner == local
+				|| local->getRelationship( owner->getDefaultTeam() ) == ALLIES );
+			const Real uiScale = TheUIScale();
 
-			for( BehaviorModule** m = obj->getBehaviorModules(); *m; ++m )
+			// 1) Active upgrade icons row right above stackY
+			if( TheUpgradeCenter != NULL && thing != NULL )
 			{
-				SpecialPowerModuleInterface* sp = (*m)->getSpecialPower();
-				if( sp == NULL || sp->isReady() )
-					continue;
-				const SpecialPowerTemplate *tmpl = sp->getSpecialPowerTemplate();
-				if( tmpl == NULL || !tmpl->hasPublicTimer() )
-					continue;
-
-				ScienceType needed = sp->getRequiredScience();
-				if( needed != SCIENCE_INVALID && (owner == NULL || !owner->hasScience( needed )) )
-					continue;
-
-				Real full = INT_TO_REAL( owner ? owner->getSpecialPowerReloadTime( tmpl ) : tmpl->getReloadTime() );
-				if( full <= 0.0f )
-					continue;
-
-				UnsignedInt ready = sp->getReadyFrame();
-				if( ready <= now )
-					continue;
-				Real pct = 100.0f * (1.0f - INT_TO_REAL( ready - now ) / full);
-				if( pct < 0.0f ) pct = 0.0f;
-				if( pct > 100.0f ) pct = 100.0f;
-				if( chargePct < 0.0f || pct < chargePct )
+				const Image *icons[ MAX_UPGRADE_CAMEO_UPGRADES ];
+				Int iconCount = 0;
+				for( Int u = 0; u < MAX_UPGRADE_CAMEO_UPGRADES; ++u )
 				{
-					chargePct = pct;
-					chargeFramesLeft = ready - now;
+					const AsciiString upgradeName = thing->getUpgradeCameoName( u );
+					if( upgradeName.isEmpty() )
+						continue;
+					const UpgradeTemplate *ut = TheUpgradeCenter->findUpgrade( upgradeName );
+					if( ut == NULL || ut->getButtonImage() == NULL )
+						continue;
+					if( obj->hasUpgrade( ut ) || ( researchShown && owner->hasUpgradeComplete( ut ) ) )
+						icons[ iconCount++ ] = ut->getButtonImage();
+				}
+
+				if( iconCount > 0 )
+				{
+					const Int iconSize = max( 16, REAL_TO_INT( 17.0f * uiScale ) );
+					const Int gap = max( 2, REAL_TO_INT( 2.0f * uiScale ) );
+					const Int totalW = iconCount * iconSize + (iconCount - 1) * gap;
+					const Int startX = boxX + (boxW - totalW) / 2;
+					const Int topY = stackY - iconSize - 2;
+					for( Int u = 0; u < iconCount; ++u )
+					{
+						const Int ix = startX + u * (iconSize + gap);
+						TheDisplay->drawFillRect( ix - 1, topY - 1, iconSize + 2, iconSize + 2, GameMakeColor( 0, 0, 0, 235 ) );
+						TheDisplay->drawImage( icons[ u ], ix, topY, ix + iconSize, topY + iconSize );
+						TheDisplay->drawOpenRect( ix - 1, topY - 1, iconSize + 2, iconSize + 2, 1.0f, GameMakeColor( 235, 195, 70, 240 ) );
+					}
+					stackY = topY - 3;
 				}
 			}
 
-			if( chargePct >= 0.0f )
+			// 2) In observer mode, compact name + exact HP/MaxHP pill tracking the unit above its bar
+			if( isObserver && thing != NULL )
 			{
-				Int chargeY = stackY - healthBoxHeight;
-				TheDisplay->drawOpenRect( healthBarRegion->lo.x, chargeY, healthBoxWidth, healthBoxHeight,
-																	healthBoxOutlineSize, GameMakeColor( 255, 255, 255, 255 ) );
-				TheDisplay->drawFillRect( healthBarRegion->lo.x + 1, chargeY + 1,
-																	(healthBoxWidth - 2) * chargePct * 0.01f, healthBoxHeight - 2,
-																	GameMakeColor( 255, 255, 255, 255 ) );
-
-				// ... and how long that is, the same way a production bar says it
-				drawOwnCountdown( m_chargeTimeDisplayString,
-													ControlBar_secondsFromFrames( INT_TO_REAL( chargeFramesLeft ) ),
-													healthBarRegion->lo.x, chargeY );
+				DisplayString *obsUnitTag = TheDisplayStringManager->newDisplayString();
+				if( obsUnitTag != NULL )
+				{
+					obsUnitTag->setFont( TheFontLibrary->getFont( TheInGameUI->getDrawableCaptionFontName(),
+						TheGlobalLanguageData->adjustFontSize( TheInGameUI->getDrawableCaptionPointSize() ), TRUE ) );
+					UnicodeString tag;
+					tag.format( u"%s  %d/%d", thing->getDisplayName().str(),
+						REAL_TO_INT( health + 0.5f ), REAL_TO_INT( maxHealth + 0.5f ) );
+					obsUnitTag->setText( tag );
+					Int tw = 0, th = 0;
+					obsUnitTag->getSize( &tw, &th );
+					const Int padX = max( 5, REAL_TO_INT( 5.0f * uiScale ) );
+					const Int padY = max( 2, REAL_TO_INT( 2.0f * uiScale ) );
+					const Int accentW = max( 2, REAL_TO_INT( 2.0f * uiScale ) );
+					const Int pillW = accentW + padX + tw + padX;
+					const Int pillH = th + padY * 2;
+					const Int px = boxX + (boxW - pillW) / 2;
+					const Int py = stackY - pillH;
+					const Color ownerCol = owner != NULL ? Drawable_healthBarFillColor( clientPlayerColor( owner ) ) : GameMakeColor( 235, 195, 70, 255 );
+					TheDisplay->drawFillRect( px, py, pillW, pillH, GameMakeColor( 10, 12, 16, 205 ) );
+					TheDisplay->drawFillRect( px, py, accentW, pillH, ownerCol );
+					TheDisplay->drawOpenRect( px, py, pillW, pillH, 1.0f, GameMakeColor( 95, 108, 126, 180 ) );
+					obsUnitTag->draw( px + accentW + padX, py + padY, GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+					TheDisplayStringManager->freeDisplayString( obsUnitTag );
+				}
 			}
-			else
-				freeOwnCountdown( m_chargeTimeDisplayString );
 		}
-		else
-			freeOwnCountdown( m_chargeTimeDisplayString );
 
 	}  // end if
 
@@ -6757,13 +7598,36 @@ DrawModule** Drawable::getDrawModulesFlushed()
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The whole of this drawable's client work, when it only moved and its models leave nothing behind.
+	FALSE, with the work still owed, when there is more to it. */
+Bool Drawable::finishMoveInJob()
+{
+	if (!m_transformPending || m_renderPending || m_isModelDirty || !m_pendingSteps.empty())
+		return FALSE;
+	for (DrawModule** dm = getDrawModulesNonDirty(); *dm; ++dm)
+		if (!(*dm)->reactToTransformChangeInJob())
+			return FALSE;
+	m_transformPending = FALSE;
+	m_clientWorkQueued = FALSE;
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 void Drawable::flushPendingClientWork()
 {
+	enum { DRAWABLES_PER_JOB = 64 };
+	JobSystem::parallel_for( (Int)s_clientWorkQueue.size(), DRAWABLES_PER_JOB, []( Int index, void* )
+	{
+		Drawable* draw = TheGameClient->findDrawableByID( s_clientWorkQueue[index] );
+		if (draw != NULL && draw->finishMoveInJob())
+			s_clientWorkQueue[index] = INVALID_DRAWABLE_ID;
+	}, NULL );
+
 	for (size_t i = 0; i < s_clientWorkQueue.size(); ++i)
 	{
 		Drawable* draw = TheGameClient->findDrawableByID( s_clientWorkQueue[i] );
 		if (draw == NULL)
-			continue;		// destroyed in the tick
+			continue;		// finished in a job, or destroyed in the tick
 		draw->m_clientWorkQueued = FALSE;
 		draw->doPendingClientWork( FALSE );
 	}
@@ -7489,6 +8353,14 @@ void Drawable::removeFromList(Drawable **pListHead)
 		m_prevDrawable->m_nextDrawable = m_nextDrawable;
 	else
 		*pListHead = m_nextDrawable;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void Drawable::prefetchForWalk( Bool whole ) const
+{
+	prefetchLine( getPosition() );
+	prefetchSpan( &m_object, whole ? (const void *)&m_isModelDirty : (const void *)&m_smoothFrame );
 }
 
 //-------------------------------------------------------------------------------------------------

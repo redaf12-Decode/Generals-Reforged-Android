@@ -37,12 +37,15 @@
 
 #define DEFINE_IMAGE_STATUS_NAMES
 #include "Lib/BaseType.h"
+#include "Common/ArchiveFileSystem.h"
+#include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/Debug.h"
 #include "Common/INI.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Image.h"
 #include "Common/NameKeyGenerator.h"
+#include "Common/Registry.h"
 
 static void parseRetiredField( INI *, void *, void *, const void * )
 {
@@ -232,7 +235,8 @@ const Image *ImageCollection::findImageByName( const AsciiString& name )
   std::map<unsigned,Image *>::iterator i=m_imageMap.find(TheNameKeyGenerator->nameToLowercaseKey(name));
   if (i!=m_imageMap.end())
     return i->second;
-  return NULL;
+  AsciiString retailName;
+  return TheModNamespace.findRetailName(name, MODNAME_MAPPEDIMAGE, &retailName) ? findImageByName(retailName) : NULL;
 }  // end findImageByName
 
 //-------------------------------------------------------------------------------------------------
@@ -261,11 +265,80 @@ void ImageCollection::load( Int textureSize )
 	// construct path to the mapped images folder of the correct texture size
 	sprintf( buffer, "Data\\INI\\MappedImages\\TextureSize_%d", textureSize );
 
+	// a merged mod's own copies of our interface sheets first: the images only it has (its cameos) are
+	// read from them, and ours, loaded after, take back every name both define (FileSystem::isForkUIPath)
+	std::vector<AsciiString> modCopies;
+	TheArchiveFileSystem->getModUICopies( AsciiString( buffer ), modCopies );
+	TheArchiveFileSystem->getModUICopies( AsciiString( "Data\\INI\\MappedImages\\HandCreated" ), modCopies );
+	for (size_t i = 0; i < modCopies.size(); ++i)
+		ini.load( modCopies[ i ], INI_LOAD_OVERWRITE, NULL );
+
 	// load all the ine files in that directory
 
 	ini.loadDirectory( AsciiString( buffer ), TRUE, INI_LOAD_OVERWRITE, NULL );
 
 	ini.loadDirectory("Data\\INI\\MappedImages\\HandCreated", TRUE, INI_LOAD_OVERWRITE, NULL );
 
+	// -modfactions: each mod's cameos and HUD art under its own "M<n>~" names
+	INI::loadModPasses( buffer, NULL, TRUE );
+	INI::loadModPasses( "Data\\INI\\MappedImages\\HandCreated", NULL, TRUE );
+	dropModImagesWithoutTexture();
 
 }  // end load
+
+//-------------------------------------------------------------------------------------------------
+/** TRUE when the renderer would find a file for a texture an INI names, which says .tga for a .dds too:
+	* the folders are GameFileClass::Set_Name's */
+//-------------------------------------------------------------------------------------------------
+static Bool textureFileExists( const AsciiString &filename )
+{
+	const std::string name = filename.str();
+	const std::string base = name.substr( 0, name.rfind( '.' ) );
+	const std::string folders[] = { std::string( "Data\\" ) + GetRegistryLanguage().str() + "\\Art\\Textures\\",
+		"Art\\Textures\\", "Data\\English\\Art\\Textures\\" };
+	for( const std::string &folder : folders )
+		for( const char *extension : { ".dds", ".tga" } )
+			if( TheFileSystem->doesFileExist( ( folder + base + extension ).c_str() ) )
+				return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Several mods name pictures whose texture neither they nor the game ship, and each drew as the
+	* renderer's pink square.  Such a name shows the game's own picture of that name, or none. */
+//-------------------------------------------------------------------------------------------------
+void ImageCollection::dropModImagesWithoutTexture( void )
+{
+	Int dropped = 0;
+	for( std::map<unsigned,Image *>::iterator it = m_imageMap.begin(); it != m_imageMap.end(); )
+	{
+		Image *image = it->second;
+		Int mod;
+		AsciiString retailName, bareTexture;
+		// a texture with the mod's prefix is one the mod ships (ModNamespace::addAsset)
+		if( !FileSystem::splitModName( image->getName(), &mod, &retailName )
+				|| FileSystem::splitModName( image->getFilename(), &mod, &bareTexture )
+				|| textureFileExists( image->getFilename() ) )
+		{
+			++it;
+			continue;
+		}
+		++dropped;
+		const Image *retail = findImageByName( retailName );
+		if( retail != NULL && textureFileExists( retail->getFilename() ) )
+		{
+			image->m_filename = retail->m_filename;
+			image->m_textureSize = retail->m_textureSize;
+			image->m_UVCoords = retail->m_UVCoords;
+			image->m_imageSize = retail->m_imageSize;
+			image->m_status = retail->m_status;
+			++it;
+			continue;
+		}
+		image->deleteInstance();
+		it = m_imageMap.erase( it );
+	}
+	if( dropped != 0 )
+		DEBUG_LOG(( "MODNS %d mod pictures name a texture nobody ships\n", dropped ));
+
+}  // end dropModImagesWithoutTexture

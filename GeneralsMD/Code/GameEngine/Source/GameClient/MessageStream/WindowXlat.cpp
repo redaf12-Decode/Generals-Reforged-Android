@@ -59,6 +59,9 @@
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/Shell.h"
 #include "GameClient/Display.h"
+#include "GameClient/HudCall.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/KeyDefs.h"
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -162,7 +165,7 @@ static GameWindowMessage rawMouseToWindowMessage( const GameMessage *msg )
 ///////////////////////////////////////////////////////////////////////////////
 
 //=============================================================================
-WindowTranslator::WindowTranslator() : m_rightClickTaken(FALSE), m_promotionClickTaken(FALSE)
+WindowTranslator::WindowTranslator() : m_rightClickTaken(FALSE), m_pressTaken(FALSE)
 {
 }
 
@@ -205,6 +208,16 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 		return DESTROY_MESSAGE;
 	}
 
+	// Alt and a press on a piece of the HUD tells the allies what it shows, and does nothing else
+	const Bool isLeftPress = msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN
+		|| msg->getType() == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK;
+	const Int heldKeys = isLeftPress ? msg->getArgument( 1 )->integer : KEY_STATE_NONE;
+	if( BitTest( heldKeys, KEY_STATE_ALT ) && !BitTest( heldKeys, KEY_STATE_CONTROL ) && HudCall_press( msg->getArgument( 0 )->pixel ) )
+	{
+		m_pressTaken = TRUE;
+		return DESTROY_MESSAGE;
+	}
+
 	// The promotion screen is modal.  A press anywhere off it closes it and goes no further, to the
 	// battlefield or the bar, and neither do that press's drags and release.
 	switch( msg->getType() )
@@ -227,21 +240,21 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			if( mousePos.x >= origin.x && mousePos.x < origin.x + size.x && mousePos.y >= origin.y && mousePos.y < origin.y + size.y )
 				break;
 			TheControlBar->hidePurchaseScience();
-			m_promotionClickTaken = TRUE;
+			m_pressTaken = TRUE;
 			return DESTROY_MESSAGE;
 		}
 		case GameMessage::MSG_RAW_MOUSE_LEFT_DRAG:
 		case GameMessage::MSG_RAW_MOUSE_MIDDLE_DRAG:
 		case GameMessage::MSG_RAW_MOUSE_RIGHT_DRAG:
-			if( m_promotionClickTaken )
+			if( m_pressTaken )
 				return DESTROY_MESSAGE;
 			break;
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
 		case GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP:
 		case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP:
-			if( m_promotionClickTaken )
+			if( m_pressTaken )
 			{
-				m_promotionClickTaken = FALSE;
+				m_pressTaken = FALSE;
 				return DESTROY_MESSAGE;
 			}
 			break;
@@ -431,6 +444,16 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 				&& TheGlobalData->m_allowExitOutOfMovies == TRUE )
 			{
 				TheDisplay->stopMovie();
+				returnCode = WIN_INPUT_USED;
+			}
+
+			// Space in a mission's scripted scene skips it (CutsceneSkip_start); its press is swallowed below
+			if(returnCode != WIN_INPUT_USED
+				&& (key == KEY_SPACE)
+				&& (BitTest( state, KEY_STATE_UP ))
+				&& CutsceneSkip_available() )
+			{
+				CutsceneSkip_start();
 				returnCode = WIN_INPUT_USED;
 			}
 

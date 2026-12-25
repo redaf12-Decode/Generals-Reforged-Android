@@ -54,7 +54,6 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/ObserverCamera.h"
-#include "GameClient/TouchControls.h"
 #include "GameLogic/Module/UpdateModule.h"
 #include "GameLogic/GameLogic.h"
 
@@ -341,13 +340,7 @@ void LookAtTranslator::scrollView( void )
 		TheInGameUI->setScrollAmount(offset);
 	}
 	else	//not scrolling so reset amount
-	{
-		// the touch stick (TouchControls.h): pushed to the rim it pans at the scroll keys' speed
-		const Coord2D stick = TouchControls_stick();
-		offset.x = TheGlobalData->m_horizontalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.x;
-		offset.y = TheGlobalData->m_verticalScrollSpeedFactor * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor * stick.y;
 		TheInGameUI->setScrollAmount(offset);
-	}
 
 	// The view turns this into the same number of world units at any height, so a pan crossed
 	// the screen ten times faster right down on the ground than from the farthest zoom, and
@@ -682,9 +675,8 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 				Real angle = FACTOR * (m_currentPos.x - m_anchor.x);
 
-				// Ctrl held snaps to the eighths; Shift held turns the other way to the option for as
-				// long as it is held (View_cameraTurnSnaps).
-				if (View_cameraTurnSnaps( TheGlobalData->m_snapCameraRotateTo45, TheKeyboard->isShift(), TheKeyboard->isCtrl() ))
+				// smooth, and Ctrl held snaps to the eighths (GitHub #292)
+				if (TheKeyboard->isCtrl())
 				{
 					// discrete heading: the drag turns an angle we keep to ourselves and the camera
 					// jumps to the eighth it is nearest, as the mouse crosses each halfway point.

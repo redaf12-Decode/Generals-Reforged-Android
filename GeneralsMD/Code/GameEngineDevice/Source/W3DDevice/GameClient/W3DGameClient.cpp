@@ -45,6 +45,7 @@
 #include "Common/RandomValue.h"
 #include "Common/GlobalData.h"
 #include "Common/GameLOD.h"
+#include "Common/JobSystem.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/ObserverCamera.h"
@@ -182,6 +183,26 @@ void W3DGameClient::addCrater(const Coord3D *pos, Real radius)
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Grass and trees answer a weapon: called from logic's pass with a blast's or a flame's reach, and
+	* played after it.  A hit high over the ground (an aircraft, a roof) reaches nothing growing. */
+//-------------------------------------------------------------------------------------------------
+void W3DGameClient::foliageHit(const Coord3D *pos, Real radius, Bool fire)
+{
+	const Coord3D at = *pos;
+	LOGIC_AFTER_TICK( [=]() { foliageHit( &at, radius, fire ); } );
+	if (TheTerrainRenderObject == NULL || TheTerrainLogic == NULL)
+		return;
+	// the grass and its fire are drawn only by the modern Direct3D 11 frame, so the trees answer only there
+	// too: the same flamethrower burns the same forest edge on every device that shows it at all
+	if (TheGlobalData->m_classicGraphics || !RenderEffects::WorldEffectsAvailable())
+		return;
+	const Real MIN_HEIGHT_REACH = 15.0f;
+	if (pos->z - TheTerrainLogic->getGroundHeight(pos->x, pos->y) > max(MIN_HEIGHT_REACH, 0.5f * radius))
+		return;
+	TheTerrainRenderObject->foliageHit(Vector3(pos->x, pos->y, pos->z), radius, fire);
+}
+
+//-------------------------------------------------------------------------------------------------
 /** A building is down, in cells this screen sees: a soft stain with cracks in it.  Called from the
 	* body's change of state inside logic's pass, and played after it. */
 //-------------------------------------------------------------------------------------------------
@@ -268,9 +289,10 @@ void W3DGameClient::splashInWater(const Coord3D *pos, Real radius)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** The Collapse option, with the model the building had a frame before rubble: the copy that goes
-	* into the ground.  Runs among the drawable's own work after the tick, and the drawable may be gone
-	* by the next frame.  The animation stops where it stands, as a ghost object's does. */
+/** The Buildings Break option for what W3DFractureDraw has no fragments of, with the model the building
+	* had a frame before rubble: the copy that goes into the ground.  Runs among the drawable's own work
+	* after the tick, and the drawable may be gone by the next frame.  The animation stops where it stands,
+	* as a ghost object's does. */
 //-------------------------------------------------------------------------------------------------
 void W3DGameClient::structureCollapsing(Drawable *draw, Real height)
 {
@@ -460,17 +482,46 @@ void W3DGameClient::adjustLOD( Int adj )
 void W3DGameClient::notifyTerrainObjectMoved(Object *obj)
 {
 	// LOGIC-THREAD.md: drawTrees reads the trees beside the tick, so a push or a topple waits for its
-	// end and takes the unit as it stands then.  A unit the tick destroyed pushes nothing.
-	const ObjectID id = obj->getID();
-	LOGIC_AFTER_TICK( [this, id]() {
-		Object *mover = TheGameLogic->findObjectByID( id );
-		if( mover )
-			notifyTerrainObjectMoved( mover );
-	} );
+	// end and takes the unit as it stands then.
+	if( LogicThread::defersEffects() )
+	{
+		// asked by the frame, not by an empty list: a game thrown away drops the call and leaves the list
+		const UnsignedInt frame = TheGameLogic->getFrame();
+		if( m_movedUnits.empty() || m_movedUnitsFrame != frame )
+		{
+			m_movedUnits.clear();
+			m_movedUnitsFrame = frame;
+			LogicThread::callAfterTick( [this]() { pushTreesAside(); } );
+		}
+		m_movedUnits.push_back( obj->getID() );
+		return;
+	}
 	if (TheTerrainRenderObject) {
 		TheTerrainRenderObject->unitMoved(obj);
 	}
 
-}  // end setTimeOfDay
+}
 
+//-------------------------------------------------------------------------------------------------
+/** The trees of everybody the tick moved.  Nearly all of them stand clear of every tree, and the jobs
+		strike those out.  A unit the tick destroyed pushes nothing. */
+//-------------------------------------------------------------------------------------------------
+void W3DGameClient::pushTreesAside( void )
+{
+	enum { UNITS_PER_JOB = 128 };
+	if( TheTerrainRenderObject )
+	{
+		JobSystem::parallel_for( (Int)m_movedUnits.size(), UNITS_PER_JOB, []( Int index, void *movedUnits )
+		{
+			ObjectID &id = static_cast<ObjectID *>( movedUnits )[ index ];
+			const Object *mover = TheGameLogic->findObjectByID( id );
+			if( mover == NULL || !TheTerrainRenderObject->touchesTree( mover ) )
+				id = INVALID_ID;
+		}, m_movedUnits.data() );
+		for( size_t i = 0; i < m_movedUnits.size(); ++i )
+			if( m_movedUnits[ i ] != INVALID_ID )
+				TheTerrainRenderObject->unitMoved( TheGameLogic->findObjectByID( m_movedUnits[ i ] ) );
+	}
+	m_movedUnits.clear();
+}
 

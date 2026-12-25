@@ -25,7 +25,7 @@
 # The shipped overlay, from generals' Windows post-build list (CMakeLists.txt) less what package.bat
 # leaves out, as P1 inferred it (to be confirmed against upstream's release tooling):
 #   Data/INI/, Data/Patch.str, Data/Cursors/, Data/Audio/, Data/Scripts/, Data/Turkish/, Data/German/,
-#   Data/Ukrainian/, Data/Russian/, Data/French/, Install_Final.bmp, Art/Textures/, Art/W3D/, Window/
+#   Data/Ukrainian/, Data/Russian/, Data/French/, Data/Arabic/, Install_Final.bmp, Art/Textures/, Art/W3D/, Window/
 # A folder the post-build list gains has to be added here too: Art/W3D is in the multiplayer INI CRC
 # (GameEngine.cpp's checksumModels), and an overlay without it was refused by every Windows player.
 # and the fork's art archives, Reforged*.big from the Run folder when vendor.sh has fetched them,
@@ -76,7 +76,7 @@ else
 	find "$out/Data/INI" -type f -exec perl -pi -e 's/(?<!\r)\n/\r\n/' {} +
 	copy Patch.str Data/Patch.str
 	copy Cursors Data/Cursors
-	# the Turkiye units' voices VoiceReforged.ini names, opened loose; in no checksum
+	# the fork's own sound files, opened loose; in no checksum
 	copy Audio Data/Audio
 	copy Scripts Data/Scripts
 	copy Turkish Data/Turkish
@@ -84,11 +84,17 @@ else
 	copy Ukrainian Data/Ukrainian
 	copy Russian Data/Russian
 	copy French Data/French
+	copy Arabic Data/Arabic
 	copy Install_Final.bmp Install_Final.bmp
 	copy Art/Textures Art/Textures
 	# the fork's own models: their names and bytes are in the multiplayer INI CRC
 	copy Art/W3D Art/W3D
 	copy Window Window
+	# The string tables and the window layouts go CRLF the same way: the online sign-in holds every
+	# shipped file to the Windows release's sha256, and an LF Patch.str was refused as "not the one the
+	# game shipped with" (issue 319).
+	find "$out/Data" "$out/Window" -type f \( -iname '*.str' -o -iname '*.wnd' -o -iname '*.txt' \) \
+		-exec perl -pi -e 's/(?<!\r)\n/\r\n/' {} +
 	if [ -n "$run" ] && [ -d "$run" ]; then
 		for big in "$run"/Reforged*.big; do
 			[ -f "$big" ] && ln -s "$(cd "$(dirname "$big")" && pwd)/$(basename "$big")" "$out/$(basename "$big")"

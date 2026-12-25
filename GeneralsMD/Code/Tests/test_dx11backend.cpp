@@ -28,10 +28,12 @@
 #include "test_harness.h"
 
 #include "dx11backend.h"
+#include "dx11motion.h"
 #include "dx11post.h"
 #include "dx11resource.h"
 #include "dx11water.h"
 #include "Platform/HazardCloudCore.h"
+#include "Platform/HazardCloudSharedShader.h"
 #include "Platform/WaterConstants.h"
 
 #include <math.h>
@@ -1155,6 +1157,93 @@ TEST(dx11backend_an_additive_draw_takes_the_glow_gain_past_white)
 	backend.Shutdown();
 }
 
+// A unit's contrast on an orange team's paint in full light: brighter and deeper, never past white,
+// and still orange.  Cut back one channel at a time it came out as gold, red and green both full.  A
+// draw that blends, and the plain draw after it, keep the paint as it was.
+TEST(dx11backend_a_units_contrast_keeps_an_orange_team_orange)
+{
+	DX11DeviceClass device;
+	CHECK(device.Create_Offscreen());
+	ID3D11Device * d3d = device.Get_Device();
+
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+
+	D3D11_TEXTURE2D_DESC target_description;
+	memset(&target_description, 0, sizeof(target_description));
+	target_description.Width = TARGET_SIZE;
+	target_description.Height = TARGET_SIZE;
+	target_description.MipLevels = 1;
+	target_description.ArraySize = 1;
+	target_description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	target_description.SampleDesc.Count = 1;
+	target_description.Usage = D3D11_USAGE_DEFAULT;
+	target_description.BindFlags = D3D11_BIND_RENDER_TARGET;
+
+	ID3D11Texture2D * target = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&target_description, NULL, &target)));
+	D3D11_TEXTURE2D_DESC staging_description = target_description;
+	staging_description.Usage = D3D11_USAGE_STAGING;
+	staging_description.BindFlags = 0;
+	staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D * staging = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&staging_description, NULL, &staging)));
+	ID3D11RenderTargetView * target_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(target, NULL, &target_view)));
+	device.Get_Context()->OMSetRenderTargets(1, &target_view, NULL);
+
+	backend.Set_Viewport(0, 0, TARGET_SIZE, TARGET_SIZE);
+	configure_unlit_pass_through(backend);
+	BackendVertex orange[4];
+	memcpy(orange, QUAD_VERTICES, sizeof(orange));
+	for (unsigned index = 0; index < 4; ++index) {
+		orange[index].Diffuse = 0xffffa019;
+	}
+	ID3D11Buffer * vertices = NULL;
+	CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(orange), D3DPOOL_MANAGED, 0, orange, &vertices));
+	ID3D11Buffer * indices = NULL;
+	CHECK(DX11Resource_Create_Index_Buffer(d3d, sizeof(QUAD_INDICES), D3DPOOL_MANAGED, 0,
+		QUAD_INDICES, &indices));
+	backend.Set_Stream_Source(vertices, sizeof(BackendVertex), 0);
+	backend.Set_Indices(indices, DXGI_FORMAT_R16_UINT);
+	backend.Set_Render_State(D3DRS_SRCBLEND, D3DBLEND_ONE);
+	backend.Set_Render_State(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+
+	const float no_numbers[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	const float plain_green = 160.0f / 255.0f;
+	const float plain_blue = 25.0f / 255.0f;
+	struct Case { unsigned Effect; DWORD Blend; float LeastGreen; float MostGreen; float Blue; };
+	const Case cases[] = {
+		{ DRAW_EFFECT_UNIT, FALSE, 0.45f, 0.60f, 0.0f },
+		{ DRAW_EFFECT_UNIT, TRUE, plain_green - 0.01f, plain_green + 0.01f, plain_blue },
+		{ DRAW_EFFECT_NONE, FALSE, plain_green - 0.01f, plain_green + 0.01f, plain_blue },
+	};
+	for (unsigned index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+		backend.Set_Draw_Effect(cases[index].Effect, no_numbers);
+		backend.Set_Render_State(D3DRS_ALPHABLENDENABLE, cases[index].Blend);
+		CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+
+		device.Get_Context()->CopyResource(staging, target);
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		CHECK(SUCCEEDED(device.Get_Context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+		const unsigned short * centre = reinterpret_cast<const unsigned short *>(
+			static_cast<const unsigned char *>(mapped.pData) + mapped.RowPitch * (TARGET_SIZE / 2))
+			+ (TARGET_SIZE / 2) * 4;
+		const float green = half_to_float(centre[1]);
+		CHECK_NEAR(half_to_float(centre[0]), 1.0f, 0.01f);
+		CHECK(green >= cases[index].LeastGreen && green <= cases[index].MostGreen);
+		CHECK_NEAR(half_to_float(centre[2]), cases[index].Blue, 0.01f);
+		device.Get_Context()->Unmap(staging, 0);
+	}
+
+	indices->Release();
+	vertices->Release();
+	target_view->Release();
+	staging->Release();
+	target->Release();
+	backend.Shutdown();
+}
+
 static const char * const CACHE_FILE_NAME = "dx11backend_test_shaders.cache";
 static const long LAST_RECORD_CUT_BYTES = 4;
 
@@ -1438,6 +1527,147 @@ TEST(dx11backend_a_draw_that_samples_its_own_target_reads_what_was_drawn)
 	backend.Shutdown();
 }
 
+// A flipbook card fades from the frame its first coordinate set shows into the one its second set's v
+// names (FIRE_LOOK_FLIPBOOK_STEP).  Two frames a side, each one flat colour, so the colour drawn says
+// which two were read and how far the card had turned: a step across, one that goes back and down as
+// a row's last frame does, and a plain card, which has to leave the packed number alone.
+TEST(dx11backend_a_flipbook_card_fades_into_the_frame_it_names)
+{
+	DX11DeviceClass device;
+	device.Request_Debug_Layer();
+	CHECK(device.Create_Offscreen());
+	ID3D11Device * d3d = device.Get_Device();
+
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+
+	D3D11_TEXTURE2D_DESC target_description;
+	memset(&target_description, 0, sizeof(target_description));
+	target_description.Width = TARGET_SIZE;
+	target_description.Height = TARGET_SIZE;
+	target_description.MipLevels = 1;
+	target_description.ArraySize = 1;
+	target_description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	target_description.SampleDesc.Count = 1;
+	target_description.Usage = D3D11_USAGE_DEFAULT;
+	target_description.BindFlags = D3D11_BIND_RENDER_TARGET;
+	ID3D11Texture2D * target = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&target_description, NULL, &target)));
+	ID3D11RenderTargetView * target_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(target, NULL, &target_view)));
+
+	D3D11_TEXTURE2D_DESC staging_description = target_description;
+	staging_description.Usage = D3D11_USAGE_STAGING;
+	staging_description.BindFlags = 0;
+	staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D * staging = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&staging_description, NULL, &staging)));
+
+	static const unsigned FRAMES_A_SIDE_LOG2 = 1;
+	static const unsigned FRAMES_A_SIDE = 1u << FRAMES_A_SIDE_LOG2;
+	static const unsigned RED = 0xffc80000;
+	static const unsigned GREEN = 0xff00c800;
+	static const unsigned BLUE = 0xff0000c8;
+	static const unsigned BLACK = 0xff000000;
+	const unsigned frames[FRAMES_A_SIDE * FRAMES_A_SIDE] = { RED, GREEN, BLUE, BLACK };
+	D3D11_TEXTURE2D_DESC texture_description = target_description;
+	texture_description.Width = FRAMES_A_SIDE;
+	texture_description.Height = FRAMES_A_SIDE;
+	texture_description.Usage = D3D11_USAGE_IMMUTABLE;
+	texture_description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA texture_data = { frames, FRAMES_A_SIDE * sizeof(unsigned), 0 };
+	ID3D11Texture2D * texture = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&texture_description, &texture_data, &texture)));
+	ID3D11ShaderResourceView * texture_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateShaderResourceView(texture, NULL, &texture_view)));
+
+	ID3D11Buffer * indices = NULL;
+	CHECK(DX11Resource_Create_Index_Buffer(d3d, sizeof(QUAD_INDICES), D3DPOOL_MANAGED, 0,
+		QUAD_INDICES, &indices));
+
+	backend.Set_Viewport(0, 0, TARGET_SIZE, TARGET_SIZE);
+	configure_unlit_pass_through(backend);
+	backend.Set_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	backend.Set_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	backend.Set_Render_State(D3DRS_ALPHABLENDENABLE, TRUE);
+	backend.Set_Render_State(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+	backend.Set_Render_State(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	backend.Set_Texture(0, texture_view);
+	backend.Set_Indices(indices, DXGI_FORMAT_R16_UINT);
+
+	struct Turn
+	{
+		RenderParticles::CardLook look;
+		float u;
+		int across;
+		int down;
+		float turned;
+		int expected_blue;
+		int expected_green;
+		int expected_red;
+		bool added = false;
+	};
+	static const float FIRST_COLUMN = 0.25f;
+	static const float SECOND_COLUMN = 0.75f;
+	static const float FIRST_ROW = 0.25f;
+	static const Turn TURNS[] = {
+		{ RenderParticles::CARD_FLIPBOOK, FIRST_COLUMN, 1, 0, 0.0f, 0, 0, 200 },
+		{ RenderParticles::CARD_FLIPBOOK, FIRST_COLUMN, 1, 0, 0.25f, 0, 50, 150 },
+		{ RenderParticles::CARD_FLIPBOOK, FIRST_COLUMN, 1, 0, 1.0f, 0, 200, 0 },
+		{ RenderParticles::CARD_FLIPBOOK, SECOND_COLUMN, -1, 1, 0.5f, 100, 100, 0 },
+		{ RenderParticles::CARD_PLAIN, FIRST_COLUMN, 1, 0, 0.5f, 0, 0, 200 },
+		// An additive flame hides 0.45 of its own brightness of the white behind it with the glow off
+		// (FIRE_LOOK_COVER); a plain additive card only adds.
+		{ RenderParticles::CARD_FLIPBOOK, FIRST_COLUMN, 1, 0, 0.0f, 165, 165, 255, true },
+		{ RenderParticles::CARD_PLAIN, FIRST_COLUMN, 1, 0, 0.0f, 255, 255, 255, true }
+	};
+	static const int ROUNDING = 2;
+	for (const Turn & turn : TURNS) {
+		// flipbookTurn's packing (W3DParticleSys.cpp).
+		const float packed = (float)(((turn.down + 16) << 8) | ((turn.across + 16) << 3) | (int)FRAMES_A_SIDE_LOG2)
+			+ 0.01f + 0.98f * turn.turned;
+		BackendVertex quad[4];
+		memcpy(quad, QUAD_VERTICES, sizeof(quad));
+		for (BackendVertex & corner : quad) {
+			corner.TexCoord0[0] = turn.u;
+			corner.TexCoord0[1] = FIRST_ROW;
+			corner.TexCoord1[1] = packed;
+		}
+		ID3D11Buffer * vertices = NULL;
+		CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(quad), D3DPOOL_MANAGED, 0, quad, &vertices));
+
+		const float clear_colour[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		device.Get_Context()->ClearRenderTargetView(target_view, clear_colour);
+		device.Get_Context()->OMSetRenderTargets(1, &target_view, NULL);
+		backend.Set_Stream_Source(vertices, sizeof(BackendVertex), 0);
+		backend.Set_Card_Look(turn.look);
+		backend.Set_Render_State(D3DRS_SRCBLEND, turn.added ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
+		backend.Set_Render_State(D3DRS_DESTBLEND, turn.added ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+		CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+
+		device.Get_Context()->CopyResource(staging, target);
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		CHECK(SUCCEEDED(device.Get_Context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+		const unsigned char * centre = static_cast<const unsigned char *>(mapped.pData)
+			+ mapped.RowPitch * (TARGET_SIZE / 2) + (TARGET_SIZE / 2) * 4;
+		printf("  step %d,%d turned %.2f: bgr %d %d %d\n", turn.across, turn.down, turn.turned,
+			centre[0], centre[1], centre[2]);
+		CHECK(abs((int)centre[0] - turn.expected_blue) <= ROUNDING);
+		CHECK(abs((int)centre[1] - turn.expected_green) <= ROUNDING);
+		CHECK(abs((int)centre[2] - turn.expected_red) <= ROUNDING);
+		device.Get_Context()->Unmap(staging, 0);
+		vertices->Release();
+	}
+
+	indices->Release();
+	texture_view->Release();
+	texture->Release();
+	target_view->Release();
+	staging->Release();
+	target->Release();
+	backend.Shutdown();
+}
+
 // W3DShaderManager's render texture stands in for the scene: Direct3D 11 never draws into it, so a
 // draw sampling it (the heat haze) has to read the scene, where the frame really is.  Without the
 // stand-in it reads the texture's own black and the centre comes back 00 00 00.
@@ -1632,6 +1862,14 @@ TEST(dx11backend_the_smoke_map_holds_each_casters_three_sums)
 	backend.Shutdown();
 }
 
+// The game's fork with no thread but this one, the last item first: no item may lean on another.
+static void run_backward(int count, int, void (*work)(int index, void * context), void * context)
+{
+	for (int index = count - 1; index >= 0; --index) {
+		work(index, context);
+	}
+}
+
 // The sun's depth map read back as its 24-bit depths, one a texel.
 static void read_shadow_depths(DX11DeviceClass & device, DX11BackendClass & backend,
 	std::vector<unsigned> & depths)
@@ -1775,7 +2013,7 @@ TEST(dx11backend_instanced_shadow_casters_write_the_depth_the_old_draws_write)
 	}
 	const float * const instance_rows[2] = { rows[0], rows[1] };
 	const unsigned first_bones[2] = { 0, 0 };
-	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0));
+	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0, run_backward));
 	CHECK(backend.Draw_Shadow_Casters(&run, 1));
 	backend.End_Shadow_Map();
 	std::vector<unsigned> lean_depths;
@@ -1795,6 +2033,207 @@ TEST(dx11backend_instanced_shadow_casters_write_the_depth_the_old_draws_write)
 
 	indices->Release();
 	vertices->Release();
+	backend.Shutdown();
+}
+
+// The scene's instanced meshes (Set_Instances) have to land as the same mesh drawn once a world does,
+// colour and depth to the bit: a later pass of the same mesh tests depth for equality.  Two lit copies,
+// turned, moved and tilted in depth under a view that moves them, so the world view, its normal
+// transform and the projection all reach the picture.
+TEST(dx11backend_instanced_scene_meshes_draw_what_one_draw_a_world_draws)
+{
+	DX11DeviceClass device;
+	CHECK(device.Create_Offscreen());
+	ID3D11Device * d3d = device.Get_Device();
+	ID3D11DeviceContext * context = device.Get_Context();
+
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+
+	D3D11_TEXTURE2D_DESC colour_description;
+	memset(&colour_description, 0, sizeof(colour_description));
+	colour_description.Width = TARGET_SIZE;
+	colour_description.Height = TARGET_SIZE;
+	colour_description.MipLevels = 1;
+	colour_description.ArraySize = 1;
+	colour_description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	colour_description.SampleDesc.Count = 1;
+	colour_description.Usage = D3D11_USAGE_DEFAULT;
+	colour_description.BindFlags = D3D11_BIND_RENDER_TARGET;
+	D3D11_TEXTURE2D_DESC depth_description = colour_description;
+	depth_description.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	depth_description.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+
+	ID3D11Texture2D * colour = NULL;
+	ID3D11Texture2D * depth = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&colour_description, NULL, &colour)));
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&depth_description, NULL, &depth)));
+	ID3D11RenderTargetView * colour_view = NULL;
+	ID3D11DepthStencilView * depth_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(colour, NULL, &colour_view)));
+	CHECK(SUCCEEDED(d3d->CreateDepthStencilView(depth, NULL, &depth_view)));
+
+	D3D11_TEXTURE2D_DESC colour_staging_description = colour_description;
+	colour_staging_description.Usage = D3D11_USAGE_STAGING;
+	colour_staging_description.BindFlags = 0;
+	colour_staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	D3D11_TEXTURE2D_DESC depth_staging_description = depth_description;
+	depth_staging_description.Usage = D3D11_USAGE_STAGING;
+	depth_staging_description.BindFlags = 0;
+	depth_staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D * colour_staging = NULL;
+	ID3D11Texture2D * depth_staging = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&colour_staging_description, NULL, &colour_staging)));
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&depth_staging_description, NULL, &depth_staging)));
+
+	backend.Set_Viewport(0, 0, TARGET_SIZE, TARGET_SIZE);
+	configure_unlit_pass_through(backend);
+	backend.Set_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+	backend.Set_Render_State(D3DRS_ZWRITEENABLE, TRUE);
+	backend.Set_Render_State(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+
+	// Lit by a light at a slant, so a wrong normal transform is a wrong colour.
+	backend.Set_Render_State(D3DRS_LIGHTING, TRUE);
+	backend.Set_Render_State(D3DRS_SPECULARENABLE, FALSE);
+	backend.Set_Render_State(D3DRS_DIFFUSEMATERIALSOURCE, D3DMCS_MATERIAL);
+	backend.Set_Render_State(D3DRS_AMBIENT, 0xff202020);
+	const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	const float black[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	backend.Set_Material(white, white, black, black, 1.0f);
+	const float light_diffuse[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
+	const float direction[4] = { 0.4f, -0.3f, 0.866f, 0.0f };
+	const float attenuation[4] = { 1.0f, 0.0f, 0.0f, 100000.0f };
+	backend.Set_Light(0, D3DLIGHT_DIRECTIONAL, black, direction, light_diffuse, black,
+		attenuation, black, black);
+
+	float view[16];
+	set_identity(view);
+	view[12] = 0.05f;
+	view[13] = -0.1f;
+	view[14] = 0.5f;
+	backend.Set_Transform(D3DTS_VIEW, view);
+	float projection[16];
+	set_identity(projection);
+	projection[0] = 0.5f;
+	projection[5] = 0.5f;
+	projection[10] = 0.1f;
+	backend.Set_Transform(D3DTS_PROJECTION, projection);
+
+	float worlds[2][16];
+	const float angles[2] = { 0.5236f, -1.1f };
+	const float moves[2][3] = { { 0.3f, -0.2f, 2.75f }, { -0.45f, 0.35f, 3.1f } };
+	for (unsigned copy = 0; copy < 2; ++copy) {
+		set_identity(worlds[copy]);
+		worlds[copy][0] = cosf(angles[copy]);
+		worlds[copy][1] = sinf(angles[copy]);
+		worlds[copy][4] = -sinf(angles[copy]);
+		worlds[copy][5] = cosf(angles[copy]);
+		worlds[copy][12] = moves[copy][0];
+		worlds[copy][13] = moves[copy][1];
+		worlds[copy][14] = moves[copy][2];
+	}
+
+	BackendVertex vertices_data[4];
+	memcpy(vertices_data, QUAD_VERTICES, sizeof(vertices_data));
+	const float depths_at[4] = { 0.37f, 1.91f, 4.13f, 2.59f };
+	for (unsigned index = 0; index < 4; ++index) {
+		vertices_data[index].Position[0] *= 1.3f;
+		vertices_data[index].Position[1] *= 0.9f;
+		vertices_data[index].Position[2] = depths_at[index];
+	}
+	ID3D11Buffer * vertices = NULL;
+	CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(vertices_data), D3DPOOL_MANAGED, 0,
+		vertices_data, &vertices));
+	ID3D11Buffer * indices = NULL;
+	CHECK(DX11Resource_Create_Index_Buffer(d3d, sizeof(QUAD_INDICES), D3DPOOL_MANAGED, 0,
+		QUAD_INDICES, &indices));
+	backend.Set_Stream_Source(vertices, sizeof(BackendVertex), 0);
+	backend.Set_Indices(indices, DXGI_FORMAT_R16_UINT);
+
+	const float clear_colour[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+	std::vector<unsigned> pictures[2];
+	for (unsigned pass = 0; pass < 2; ++pass) {
+		context->ClearRenderTargetView(colour_view, clear_colour);
+		context->ClearDepthStencilView(depth_view, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+		context->OMSetRenderTargets(1, &colour_view, depth_view);
+		if (pass == 0) {
+			for (unsigned copy = 0; copy < 2; ++copy) {
+				backend.Set_Transform(D3DTS_WORLD, worlds[copy]);
+				CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+			}
+		} else {
+			// The rows of a Matrix3D, what the mesh renderer hands over.
+			float rows[2][12];
+			for (unsigned copy = 0; copy < 2; ++copy) {
+				for (unsigned row = 0; row < 3; ++row) {
+					for (unsigned column = 0; column < 4; ++column) {
+						rows[copy][row * 4 + column] = worlds[copy][column * 4 + row];
+					}
+				}
+			}
+			const float * const instance_rows[2] = { rows[0], rows[1] };
+			CHECK(backend.Instancing_Ready());
+			CHECK(backend.Set_Instances(instance_rows, 2));
+			CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+			CHECK(backend.Instanced_Draw_Made());
+			CHECK(backend.Set_Instances(NULL, 0));
+		}
+		context->CopyResource(colour_staging, colour);
+		context->CopyResource(depth_staging, depth);
+		D3D11_MAPPED_SUBRESOURCE colour_mapped;
+		D3D11_MAPPED_SUBRESOURCE depth_mapped;
+		CHECK(SUCCEEDED(context->Map(colour_staging, 0, D3D11_MAP_READ, 0, &colour_mapped)));
+		CHECK(SUCCEEDED(context->Map(depth_staging, 0, D3D11_MAP_READ, 0, &depth_mapped)));
+		for (unsigned y = 0; y < TARGET_SIZE; ++y) {
+			const unsigned * colour_row = reinterpret_cast<const unsigned *>(
+				static_cast<const unsigned char *>(colour_mapped.pData) + colour_mapped.RowPitch * y);
+			const unsigned * depth_row = reinterpret_cast<const unsigned *>(
+				static_cast<const unsigned char *>(depth_mapped.pData) + depth_mapped.RowPitch * y);
+			for (unsigned x = 0; x < TARGET_SIZE; ++x) {
+				pictures[pass].push_back(colour_row[x]);
+				pictures[pass].push_back(depth_row[x] & 0x00ffffff);
+			}
+		}
+		context->Unmap(depth_staging, 0);
+		context->Unmap(colour_staging, 0);
+	}
+
+	// The plain pass has to have drawn something and left something, or the comparison proves nothing.
+	unsigned covered = 0;
+	for (size_t texel = 1; texel < pictures[0].size(); texel += 2) {
+		if (pictures[0][texel] != 0x00ffffff) {
+			++covered;
+		}
+	}
+	printf("  %u of %u pixels covered\n", covered, TARGET_SIZE * TARGET_SIZE);
+	CHECK(covered > 0);
+	CHECK(covered < TARGET_SIZE * TARGET_SIZE);
+	unsigned differing = 0;
+	for (size_t value = 0; value < pictures[0].size() && value < pictures[1].size(); ++value) {
+		if (pictures[0][value] != pictures[1][value]) {
+			++differing;
+		}
+	}
+	if (differing != 0) {
+		printf("  %u colour or depth values differ\n", differing);
+	}
+	CHECK_EQ(pictures[1].size(), pictures[0].size());
+	CHECK_EQ(differing, 0u);
+
+	unsigned long long instanced_draws = 0;
+	unsigned long long instances = 0;
+	backend.Instancing_Statistics(instanced_draws, instances);
+	CHECK_EQ(instanced_draws, 1ull);
+	CHECK_EQ(instances, 2ull);
+
+	indices->Release();
+	vertices->Release();
+	depth_staging->Release();
+	colour_staging->Release();
+	depth_view->Release();
+	colour_view->Release();
+	depth->Release();
+	colour->Release();
 	backend.Shutdown();
 }
 
@@ -1927,7 +2366,7 @@ TEST(dx11backend_skinned_shadow_casters_write_the_depth_the_cpu_skinned_draws_wr
 	const float * const worlds[2] = { NULL, NULL };
 	const unsigned first_bones[2] = { 0, 2 };
 	const float * const bones[BONES] = { bone_rows[0], bone_rows[1], bone_rows[2], bone_rows[3] };
-	CHECK(backend.Upload_Shadow_Casters(worlds, first_bones, 2, bones, BONES));
+	CHECK(backend.Upload_Shadow_Casters(worlds, first_bones, 2, bones, BONES, run_backward));
 	CHECK(backend.Draw_Shadow_Casters(&run, 1));
 	backend.End_Shadow_Map();
 	std::vector<unsigned> lean_depths;
@@ -2112,7 +2551,7 @@ TEST(dx11backend_alpha_tested_shadow_casters_cut_the_texels_the_old_draws_cut)
 	backend.Set_Render_State(D3DRS_CULLMODE, D3DCULL_CW);
 	backend.Set_Render_State(D3DRS_ZFUNC, D3DCMP_ALWAYS);
 	CHECK(backend.Begin_Shadow_Map(64));
-	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0));
+	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0, run_backward));
 	CHECK(backend.Draw_Shadow_Casters(&run, 1));
 	backend.End_Shadow_Map();
 	std::vector<unsigned> lean_depths;
@@ -2122,7 +2561,7 @@ TEST(dx11backend_alpha_tested_shadow_casters_cut_the_texels_the_old_draws_cut)
 	run.Kind = DX11BackendClass::SHADOW_CASTER_RIGID;
 	run.TextureOffset = 0;
 	CHECK(backend.Begin_Shadow_Map(64));
-	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0));
+	CHECK(backend.Upload_Shadow_Casters(instance_rows, first_bones, 2, NULL, 0, run_backward));
 	CHECK(backend.Draw_Shadow_Casters(&run, 1));
 	backend.End_Shadow_Map();
 	std::vector<unsigned> opaque_depths;
@@ -2167,11 +2606,11 @@ TEST(dx11backend_the_hazard_cloud_programs_compile_at_shader_model_5)
 	struct Program { std::string source; bool vertex; };
 	const Program programs[] = {
 		{ HazardCloud::vertexShader(), true },
-		{ HazardCloud::pixelShader(HazardCloud::Pass::Volume, false), false },
-		{ HazardCloud::pixelShader(HazardCloud::Pass::Composite, false), false },
-		{ HazardCloud::pixelShader(HazardCloud::Pass::Density, false), false },
-		{ HazardCloud::pixelShader(HazardCloud::Pass::Lighting, false), false },
-		{ HazardCloud::pixelShader(HazardCloud::Pass::Heat, false), false },
+		{ HazardCloudShared::sharedPixelShader(HazardCloudShared::ShaderPass::Inject, false), false },
+		{ HazardCloudShared::sharedPixelShader(HazardCloudShared::ShaderPass::Light, false), false },
+		{ HazardCloudShared::sharedPixelShader(HazardCloudShared::ShaderPass::Volume, false), false },
+		{ HazardCloudShared::sharedPixelShader(HazardCloudShared::ShaderPass::Composite, false), false },
+		{ HazardCloudShared::sharedPixelShader(HazardCloudShared::ShaderPass::Heat, false), false },
 		{ HazardCloud::emberVertexShader(false), true },
 		{ HazardCloud::emberPixelShader(false), false },
 	};
@@ -2334,6 +2773,46 @@ TEST(dx11backend_the_terrain_sun_per_pixel_programs_compile)
 	CHECK(CombinerShader_Generate(tile, COMBINER_SHADER_TARGET_D3D11, fixed));
 	sources.push_back(fixed);
 
+	// The Snow Cover option over each of them, with Ground Relief and without: its own key, the snow over
+	// the ground's texel, and never a word of it in a program that does not take it.
+	for (const bool relief : { false, true }) {
+		PixelPipelineDescription bare = relit;
+		bare.TerrainRelief = relief;
+		PixelPipelineDescription snowed = bare;
+		snowed.TerrainSnow = true;
+		CHECK(CombinerShader_Pipeline_Key(snowed) == CombinerShader_Pipeline_Key(bare) + ",S");
+		for (const EngineShaderProgram ground : { ENGINE_SHADER_TERRAIN, ENGINE_SHADER_TERRAIN_NOISE,
+				ENGINE_SHADER_TERRAIN_NOISE_2, ENGINE_SHADER_ROAD_NOISE_2 }) {
+			std::string before;
+			std::string after;
+			CHECK(EngineShader_Pixel_Program(ground, bare, before));
+			CHECK(EngineShader_Pixel_Program(ground, snowed, after));
+			CHECK(before.find("terrain_snow") == std::string::npos);
+			CHECK(after.find("float4 current = saturate(terrain_snow(") != std::string::npos);
+			sources.push_back(after);
+		}
+		tile.PixelPipeline = snowed;
+		CHECK(CombinerShader_Generate(tile, COMBINER_SHADER_TARGET_D3D11, fixed));
+		CHECK(fixed.find("texel = terrain_snow(texel);") != std::string::npos);
+		sources.push_back(fixed);
+		CHECK(CombinerShader_Generate(tile, COMBINER_SHADER_TARGET_SDL3_GPU, sdl));
+		CHECK(sdl.find("terrain_snow") == std::string::npos);
+	}
+
+	// A road over the snow takes the tracks and keeps its own paint, in both programs roads draw with.
+	PixelPipelineDescription road = relit;
+	road.TerrainSnow = true;
+	road.TerrainSnowRoad = true;
+	CHECK(CombinerShader_Pipeline_Key(road) == CombinerShader_Pipeline_Key(relit) + ",SR");
+	std::string crossed;
+	CHECK(EngineShader_Pixel_Program(ENGINE_SHADER_ROAD_NOISE_2, road, crossed));
+	CHECK(crossed.find("float4 current = saturate(terrain_snow_road(texel0) * texel1);") != std::string::npos);
+	sources.push_back(crossed);
+	tile.PixelPipeline = road;
+	CHECK(CombinerShader_Generate(tile, COMBINER_SHADER_TARGET_D3D11, fixed));
+	CHECK(fixed.find("texel = terrain_snow_road(texel);") != std::string::npos);
+	sources.push_back(fixed);
+
 	for (const std::string & source : sources) {
 		std::vector<unsigned char> code;
 		const bool compiled = backend.Compile_Program(source, "terrain sun", "ps_4_0", code);
@@ -2357,8 +2836,17 @@ TEST(dx11backend_the_terrain_sun_per_pixel_programs_compile)
 	CHECK(backend.Set_Terrain_Heights(heights, 4, 3));
 	CHECK(backend.Holds_Terrain_Heights());
 	CHECK(backend.Set_Terrain_Heights(heights, 4, 3));
+
+	// the snow's two textures, a rectangle of the tracks written over, and gone with the device
+	const std::vector<unsigned char> drifts(8 * 6 * 4, 128);
+	const std::vector<unsigned char> tracks(32 * 24, 128);
+	CHECK(!backend.Holds_Terrain_Snow());
+	CHECK(backend.Set_Terrain_Snow_Maps(drifts.data(), 8, 6, tracks.data(), 32, 24));
+	CHECK(backend.Holds_Terrain_Snow());
+	backend.Update_Terrain_Tracks(tracks.data(), 32, 16, 8, 16, 16);
 	backend.Shutdown();
 	CHECK(!backend.Holds_Terrain_Heights());
+	CHECK(!backend.Holds_Terrain_Snow());
 }
 
 // The block the Modern water's two stages read, built from W3DWater's registers and the draw's
@@ -2670,9 +3158,335 @@ TEST(dx11backend_a_screen_filter_after_a_multisampled_clear_draws_over_a_cleared
 	DestroyWindow(window);
 }
 
+static void check_texture_centre_and_corner(DX11DeviceClass & device, ID3D11Resource * resource,
+	const char * what)
+{
+	ID3D11Texture2D * texture = static_cast<ID3D11Texture2D *>(resource);
+	D3D11_TEXTURE2D_DESC description;
+	texture->GetDesc(&description);
+	description.Usage = D3D11_USAGE_STAGING;
+	description.BindFlags = 0;
+	description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	description.MiscFlags = 0;
+	ID3D11Texture2D * staging = NULL;
+	CHECK(SUCCEEDED(device.Get_Device()->CreateTexture2D(&description, NULL, &staging)));
+	ID3D11DeviceContext * context = device.Get_Context();
+	context->CopyResource(staging, texture);
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	CHECK(SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+	const unsigned char * pixels = static_cast<const unsigned char *>(mapped.pData);
+	const unsigned char * centre = pixels + mapped.RowPitch * (description.Height / 2) + (description.Width / 2) * 4;
+	const unsigned char * corner = pixels + mapped.RowPitch * (description.Height - 2) + (description.Width - 2) * 4;
+	if (centre[0] != EXPECTED_BLUE || corner[0] != EXPECTED_BLUE) {
+		printf("  %s: centre bgra %02x %02x %02x, corner %02x %02x %02x\n", what, centre[0], centre[1],
+			centre[2], corner[0], corner[1], corner[2]);
+	}
+	CHECK_EQ(centre[0], EXPECTED_BLUE);
+	CHECK_EQ(centre[2], EXPECTED_RED);
+	CHECK_EQ(corner[0], EXPECTED_BLUE);
+	CHECK_EQ(corner[2], EXPECTED_RED);
+	context->Unmap(staging, 0);
+	staging->Release();
+}
+
+// A render scale of 50: the world goes into a scene and depth half the screen's size and the chain's
+// copy fills the whole back buffer from it; a screen filter's full size texture is drawn over a
+// depth of its own size; and once the frame is on the screen the interface draws over a full size
+// depth.  Any of the three bound against the wrong depth is refused by D3D11 and draws nothing.
+TEST(dx11backend_a_half_scale_scene_fills_the_screen_and_the_full_size_passes_still_draw)
+{
+	const unsigned screen = TARGET_SIZE * 2;
+	HWND window = CreateWindowExA(0, "STATIC", "dx11renderscale", WS_OVERLAPPED, 0, 0, screen, screen,
+		NULL, NULL, GetModuleHandle(NULL), NULL);
+	CHECK(window != NULL);
+	DX11DeviceClass device;
+	device.Request_Debug_Layer();
+	CHECK(device.Create(window, screen, screen));
+	CHECK(device.Set_Render_Scale(50));
+	CHECK_EQ(device.Get_Scene_Width(), screen / 2);
+	CHECK_EQ(device.Get_Scene_Height(), screen / 2);
+	CHECK(device.Get_Screen_Depth_View() != device.Get_Depth_Stencil_View());
+	ID3D11Device * d3d = device.Get_Device();
+
+	DX11PostProcessClass post;
+	CHECK(post.Initialise(&device));
+	post.Begin_Frame();
+	device.Set_Scene_View(post.Scene_View());
+	CHECK(device.Get_Scene_View() != device.Get_Back_Buffer_View());
+	CHECK_EQ(device.Get_Bound_Width(), screen / 2);
+
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+	backend.Begin_Scene();
+
+	ID3D11Buffer * vertices = NULL;
+	CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(QUAD_VERTICES), D3DPOOL_MANAGED, 0,
+		QUAD_VERTICES, &vertices));
+	ID3D11Buffer * indices = NULL;
+	CHECK(DX11Resource_Create_Index_Buffer(d3d, sizeof(QUAD_INDICES), D3DPOOL_MANAGED, 0,
+		QUAD_INDICES, &indices));
+	configure_unlit_pass_through(backend);
+	backend.Set_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+	backend.Set_Render_State(D3DRS_ZWRITEENABLE, TRUE);
+	backend.Set_Render_State(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	backend.Set_Stream_Source(vertices, sizeof(BackendVertex), 0);
+	backend.Set_Indices(indices, DXGI_FORMAT_R16_UINT);
+	const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	// The world, small, and the chain's copy up to the screen.
+	backend.Clear(true, true, black);
+	CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+	CHECK(post.Run_Chain());
+	ID3D11Resource * back_buffer = NULL;
+	device.Get_Back_Buffer_View()->GetResource(&back_buffer);
+	check_texture_centre_and_corner(device, back_buffer, "scaled up scene");
+
+	// A screen filter's texture, the back buffer's size.
+	D3D11_TEXTURE2D_DESC target_description;
+	memset(&target_description, 0, sizeof(target_description));
+	target_description.Width = screen;
+	target_description.Height = screen;
+	target_description.MipLevels = 1;
+	target_description.ArraySize = 1;
+	target_description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	target_description.SampleDesc.Count = 1;
+	target_description.Usage = D3D11_USAGE_DEFAULT;
+	target_description.BindFlags = D3D11_BIND_RENDER_TARGET;
+	ID3D11Texture2D * target = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&target_description, NULL, &target)));
+	ID3D11RenderTargetView * target_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateRenderTargetView(target, NULL, &target_view)));
+	backend.Clear(true, true, black);
+	backend.Set_Render_Target(target_view);
+	backend.Clear(true, false, black);
+	CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+	backend.Set_Render_Target(NULL);
+	check_texture_centre_and_corner(device, target, "filter texture");
+
+	// The interface, after the frame went to the screen.
+	device.Set_Scene_View(NULL);
+	backend.Begin_Scene();
+	device.Get_Context()->ClearRenderTargetView(device.Get_Back_Buffer_View(), black);
+	backend.Clear(false, true, black);
+	CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+	check_texture_centre_and_corner(device, back_buffer, "interface");
+
+	// A pre-transformed draw into the small scene is placed in the screen's pixels, as Direct3D 9
+	// holds them: the left half of the screen, and nothing on the right.
+	struct PlacedVertex
+	{
+		float Position[4];
+		DWORD Diffuse;
+	};
+	const float half = static_cast<float>(screen / 2);
+	const float whole = static_cast<float>(screen);
+	const PlacedVertex left_half[4] = {
+		{ { 0.0f, 0.0f, 0.5f, 1.0f }, VERTEX_COLOUR },
+		{ { half, 0.0f, 0.5f, 1.0f }, VERTEX_COLOUR },
+		{ { half, whole, 0.5f, 1.0f }, VERTEX_COLOUR },
+		{ { 0.0f, whole, 0.5f, 1.0f }, VERTEX_COLOUR },
+	};
+	ID3D11Buffer * placed = NULL;
+	CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(left_half), D3DPOOL_MANAGED, 0, left_half, &placed));
+	post.Begin_Frame();
+	device.Set_Scene_View(post.Scene_View());
+	backend.Begin_Scene();
+	backend.Clear(true, true, black);
+	backend.Set_Render_State(D3DRS_ZENABLE, D3DZB_FALSE);
+	backend.Set_Vertex_Format(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+	backend.Set_Stream_Source(placed, sizeof(PlacedVertex), 0);
+	CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+	CHECK(post.Run_Chain());
+	{
+		ID3D11Texture2D * texture = static_cast<ID3D11Texture2D *>(back_buffer);
+		D3D11_TEXTURE2D_DESC description;
+		texture->GetDesc(&description);
+		description.Usage = D3D11_USAGE_STAGING;
+		description.BindFlags = 0;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		description.MiscFlags = 0;
+		ID3D11Texture2D * staging = NULL;
+		CHECK(SUCCEEDED(d3d->CreateTexture2D(&description, NULL, &staging)));
+		device.Get_Context()->CopyResource(staging, texture);
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		CHECK(SUCCEEDED(device.Get_Context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+		const unsigned char * row = static_cast<const unsigned char *>(mapped.pData) + mapped.RowPitch * (screen / 2);
+		const unsigned char * inside = row + (screen / 4) * 4;
+		const unsigned char * outside = row + (screen * 3 / 4) * 4;
+		if (inside[0] != EXPECTED_BLUE || outside[0] != 0) {
+			printf("  placed draw: left bgra %02x %02x %02x, right %02x %02x %02x\n", inside[0], inside[1],
+				inside[2], outside[0], outside[1], outside[2]);
+		}
+		CHECK_EQ(inside[0], EXPECTED_BLUE);
+		CHECK_EQ(inside[2], EXPECTED_RED);
+		CHECK_EQ(outside[0], 0);
+		CHECK_EQ(outside[2], 0);
+		device.Get_Context()->Unmap(staging, 0);
+		staging->Release();
+	}
+	placed->Release();
+
+	back_buffer->Release();
+	target_view->Release();
+	target->Release();
+	indices->Release();
+	vertices->Release();
+	backend.Shutdown();
+	post.Shutdown();
+	device.Release();
+	DestroyWindow(window);
+}
+
+// A white left half over black, drawn at half scale, comes up to the screen with its edge held: the
+// two screen pixels either side of it read 191 and 64 stretched bilinear, about 220 and 35 through
+// the edge adaptive upscale, and nothing anywhere past white or black.
+TEST(dx11backend_a_half_scale_edge_comes_up_sharper_than_a_bilinear_stretch)
+{
+	const unsigned screen = TARGET_SIZE * 2;
+	HWND window = CreateWindowExA(0, "STATIC", "dx11easu", WS_OVERLAPPED, 0, 0, screen, screen,
+		NULL, NULL, GetModuleHandle(NULL), NULL);
+	CHECK(window != NULL);
+	DX11DeviceClass device;
+	device.Request_Debug_Layer();
+	CHECK(device.Create(window, screen, screen));
+	CHECK(device.Set_Render_Scale(50));
+	ID3D11Device * d3d = device.Get_Device();
+	DX11PostProcessClass post;
+	CHECK(post.Initialise(&device));
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+
+	struct PlacedVertex
+	{
+		float Position[4];
+		DWORD Diffuse;
+	};
+	const DWORD white = 0xffffffff;
+	const float half = static_cast<float>(screen / 2);
+	const float whole = static_cast<float>(screen);
+	const PlacedVertex left_half[4] = {
+		{ { 0.0f, 0.0f, 0.5f, 1.0f }, white },
+		{ { half, 0.0f, 0.5f, 1.0f }, white },
+		{ { half, whole, 0.5f, 1.0f }, white },
+		{ { 0.0f, whole, 0.5f, 1.0f }, white },
+	};
+	ID3D11Buffer * placed = NULL;
+	CHECK(DX11Resource_Create_Vertex_Buffer(d3d, sizeof(left_half), D3DPOOL_MANAGED, 0, left_half, &placed));
+	ID3D11Buffer * indices = NULL;
+	CHECK(DX11Resource_Create_Index_Buffer(d3d, sizeof(QUAD_INDICES), D3DPOOL_MANAGED, 0,
+		QUAD_INDICES, &indices));
+	configure_unlit_pass_through(backend);
+	const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	// One frame of the left half through a chain; the screen's middle row read back, green only.
+	std::vector<unsigned char> row(screen);
+	auto draw_through = [&](const DX11PostEffect * chain, unsigned length) {
+		post.Set_Chain(chain, length);
+		post.Begin_Frame();
+		device.Set_Scene_View(post.Scene_View());
+		backend.Begin_Scene();
+		backend.Clear(true, true, black);
+		backend.Set_Render_State(D3DRS_ZENABLE, D3DZB_FALSE);
+		backend.Set_Vertex_Format(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+		backend.Set_Stream_Source(placed, sizeof(PlacedVertex), 0);
+		backend.Set_Indices(indices, DXGI_FORMAT_R16_UINT);
+		CHECK(backend.Draw_Indexed_Triangles(6, 0, 0));
+		CHECK(post.Run_Chain());
+		ID3D11Resource * back_buffer = NULL;
+		device.Get_Back_Buffer_View()->GetResource(&back_buffer);
+		ID3D11Texture2D * texture = static_cast<ID3D11Texture2D *>(back_buffer);
+		D3D11_TEXTURE2D_DESC description;
+		texture->GetDesc(&description);
+		description.Usage = D3D11_USAGE_STAGING;
+		description.BindFlags = 0;
+		description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		description.MiscFlags = 0;
+		ID3D11Texture2D * staging = NULL;
+		CHECK(SUCCEEDED(d3d->CreateTexture2D(&description, NULL, &staging)));
+		device.Get_Context()->CopyResource(staging, texture);
+		D3D11_MAPPED_SUBRESOURCE mapped;
+		CHECK(SUCCEEDED(device.Get_Context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+		const unsigned char * middle = static_cast<const unsigned char *>(mapped.pData) + mapped.RowPitch * (screen / 2);
+		for (unsigned x = 0; x < screen; ++x) {
+			row[x] = middle[x * 4 + 1];
+		}
+		device.Get_Context()->Unmap(staging, 0);
+		staging->Release();
+		back_buffer->Release();
+	};
+	const unsigned inside = screen / 2 - 1;
+	const unsigned outside = screen / 2;
+
+	// A chain ending in the sharpen runs it after the upscale, on the screen's pixels, so it takes
+	// the soft pair of pixels the upscale left further apart; before the upscale it would find a hard
+	// edge it cannot move and leave 220 and 35 standing.
+	const DX11PostEffect sharpen_only[] = { DX11_POST_SHARPEN };
+	draw_through(sharpen_only, 1);
+	printf("  edge sharpened on the screen: %u then %u (green)\n", row[inside], row[outside]);
+	CHECK(row[inside] >= 228);
+	CHECK(row[outside] <= 27);
+
+	// The Sharpening option at nought leaves what the upscale drew.
+	DX11Post_Set_Sharpen(0.0f);
+	draw_through(sharpen_only, 1);
+	printf("  edge with the sharpen at nought: %u then %u (green)\n", row[inside], row[outside]);
+	CHECK(row[inside] >= 205 && row[inside] < 228);
+	CHECK(row[outside] <= 50 && row[outside] > 27);
+	DX11Post_Set_Sharpen(0.35f);
+
+	draw_through(NULL, 0);
+	printf("  edge: %u then %u (green)\n", row[inside], row[outside]);
+	CHECK(row[inside] >= 205);
+	CHECK(row[outside] <= 50);
+	CHECK_EQ(row[screen / 4], 255);
+	CHECK_EQ(row[screen * 3 / 4], 0);
+
+	// The Upscaler option's Bilinear: the plain stretch's 191 and 64.
+	DX11Post_Set_Upscaler(false);
+	draw_through(NULL, 0);
+	printf("  edge stretched bilinear: %u then %u (green)\n", row[inside], row[outside]);
+	CHECK(row[inside] < 205);
+	CHECK(row[outside] > 50);
+	DX11Post_Set_Upscaler(true);
+
+	placed->Release();
+	indices->Release();
+	backend.Shutdown();
+	post.Shutdown();
+	device.Release();
+	DestroyWindow(window);
+}
+
 // The Ray Traced level's grid for rays in any direction: a tilted triangle and one aside binned, one
 // left by an older pass ignored, and rays along the sun's depth and across it, short and long, from
 // inside the grid and from outside it.  The sun's matrix is the identity, so the world is clip space.
+// A program that fails to compile refuses the whole pass, so Light Bounces would draw nothing with the
+// Denoiser off as well.
+TEST(dx11backend_the_light_bounce_programs_compile)
+{
+	DX11DeviceClass device;
+	CHECK(device.Create_Offscreen());
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+	DX11RayBounceClass bounces;
+	CHECK(bounces.Make(backend, device.Get_Device(), 64, 48));
+	bounces.Release();
+}
+
+// A refused depth of field program leaves the option silently doing nothing.
+TEST(dx11backend_the_depth_of_field_program_compiles)
+{
+	DX11DeviceClass device;
+	CHECK(device.Create_Offscreen());
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+	DX11PostProcessClass post;
+	CHECK(post.Initialise(&device));
+	std::vector<unsigned char> bytecode;
+	CHECK(backend.Compile_Pixel_Program(post.Depth_Of_Field_Program_Source(), "dx11dof", bytecode));
+	CHECK(!bytecode.empty());
+}
+
 TEST(dx11backend_the_ray_grid_finds_a_triangle_from_any_side)
 {
 	DX11DeviceClass device;
@@ -2838,6 +3652,74 @@ TEST(dx11backend_the_ray_grid_finds_a_triangle_from_any_side)
 		CHECK_EQ(hits[index], rays[index].Hit);
 	}
 	context->Unmap(staging, 0);
+
+	// The nearest hit the bounce light walks: the same rays, its distance (-1 for none, 0 where only
+	// a hit is asked for) and its normal against the ray, which has to face back along it.
+	const float first_at[] = { 0.525f, -1.0f, 0.9f, -1.0f, 0.4f, -1.0f, 5.0f, -1.0f, 0.0f, -1.0f, 0.0f };
+	CHECK_EQ(sizeof(first_at) / sizeof(first_at[0]), ray_count);
+	description.ByteWidth = ray_count * 2 * sizeof(float);
+	description.Usage = D3D11_USAGE_DEFAULT;
+	description.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+	description.CPUAccessFlags = 0;
+	ID3D11Buffer * first_buffer = NULL;
+	CHECK(SUCCEEDED(d3d->CreateBuffer(&description, NULL, &first_buffer)));
+	write.Format = DXGI_FORMAT_R32G32_FLOAT;
+	ID3D11UnorderedAccessView * first_view = NULL;
+	CHECK(SUCCEEDED(d3d->CreateUnorderedAccessView(first_buffer, &write, &first_view)));
+	const std::string first_source = DX11RayGridClass::First_Hit_Program()
+		+ "Buffer<float4> Rays : register(t0);\n"
+		  "RWBuffer<float2> Results : register(u0);\n"
+		  "[numthreads(16, 1, 1)]\n"
+		  "void main(uint3 id : SV_DispatchThreadID)\n"
+		  "{\n"
+		  "    uint count;\n"
+		  "    Rays.GetDimensions(count);\n"
+		  "    if (id.x * 2 >= count) return;\n"
+		  "    float4 from = Rays[id.x * 2];\n"
+		  "    float3 way = normalize(Rays[id.x * 2 + 1].xyz);\n"
+		  "    float hit;\n"
+		  "    float3 normal;\n"
+		  "    bool found = ray_first_hit(from.xyz, way, from.w, hit, normal);\n"
+		  "    Results[id.x] = found ? float2(hit, dot(normal, way)) : float2(-1.0, 0.0);\n"
+		  "}\n";
+	ID3D11ComputeShader * first_program = NULL;
+	CHECK(backend.Compile_Program(first_source, "raygrid first hit test", "cs_5_0", code)
+		&& SUCCEEDED(d3d->CreateComputeShader(&code[0], code.size(), NULL, &first_program)));
+	grid.Bind(context, NULL, no_ground);
+	context->CSSetShaderResources(0, 1, &ray_view);
+	context->CSSetUnorderedAccessViews(0, 1, &first_view, NULL);
+	context->CSSetShader(first_program, NULL, 0);
+	context->Dispatch(1, 1, 1);
+	context->CSSetShaderResources(0, 1, &no_read);
+	context->CSSetUnorderedAccessViews(0, 1, &no_write, NULL);
+	grid.Unbind(context);
+	description.Usage = D3D11_USAGE_STAGING;
+	description.BindFlags = 0;
+	description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Buffer * first_staging = NULL;
+	CHECK(SUCCEEDED(d3d->CreateBuffer(&description, NULL, &first_staging)));
+	context->CopyResource(first_staging, first_buffer);
+	CHECK(SUCCEEDED(context->Map(first_staging, 0, D3D11_MAP_READ, 0, &mapped)));
+	const float * firsts = static_cast<const float *>(mapped.pData);
+	for (unsigned index = 0; index < ray_count; ++index) {
+		const float at = firsts[index * 2];
+		const float facing = firsts[index * 2 + 1];
+		if ((at >= 0.0f) != (rays[index].Hit == 1) || (first_at[index] > 0.0f && fabsf(at - first_at[index]) > 0.002f)) {
+			printf("  first hit %u: at %.4f facing %.3f, expected %.4f\n", index, at, facing, first_at[index]);
+		}
+		CHECK_EQ(at >= 0.0f, rays[index].Hit == 1);
+		if (first_at[index] > 0.0f) {
+			CHECK_NEAR(at, first_at[index], 0.002f);
+		}
+		if (at >= 0.0f) {
+			CHECK(facing < 0.0f);
+		}
+	}
+	context->Unmap(first_staging, 0);
+	first_staging->Release();
+	first_program->Release();
+	first_view->Release();
+	first_buffer->Release();
 
 	staging->Release();
 	program->Release();
@@ -3076,6 +3958,274 @@ TEST(dx11backend_the_ray_traced_multiply_gives_each_msaa_sample_its_own_surfaces
 		targets[index]->Release();
 		textures[index]->Release();
 	}
+	backend.Shutdown();
+	device.Release();
+}
+
+// Row vector times a row-major matrix, as the programs' mul(float4, row_major) reads it.
+static void motion_transform(const double in[4], const double matrix[16], double out[4])
+{
+	for (int column = 0; column < 4; ++column) {
+		out[column] = in[0] * matrix[column] + in[1] * matrix[4 + column] + in[2] * matrix[8 + column] + in[3] * matrix[12 + column];
+	}
+}
+
+static void motion_multiply(const double a[16], const double b[16], double out[16])
+{
+	for (int row = 0; row < 4; ++row) {
+		motion_transform(&a[row * 4], b, &out[row * 4]);
+	}
+}
+
+// Gauss-Jordan with partial pivoting; the test's matrices are all well conditioned.
+static void motion_invert(const double matrix[16], double out[16])
+{
+	double work[4][8];
+	for (int row = 0; row < 4; ++row) {
+		for (int column = 0; column < 4; ++column) {
+			work[row][column] = matrix[row * 4 + column];
+			work[row][column + 4] = (row == column) ? 1.0 : 0.0;
+		}
+	}
+	for (int pivot = 0; pivot < 4; ++pivot) {
+		int best = pivot;
+		for (int row = pivot + 1; row < 4; ++row) {
+			if (fabs(work[row][pivot]) > fabs(work[best][pivot])) {
+				best = row;
+			}
+		}
+		for (int column = 0; column < 8; ++column) {
+			const double held = work[pivot][column];
+			work[pivot][column] = work[best][column];
+			work[best][column] = held;
+		}
+		const double scale = 1.0 / work[pivot][pivot];
+		for (int column = 0; column < 8; ++column) {
+			work[pivot][column] *= scale;
+		}
+		for (int row = 0; row < 4; ++row) {
+			if (row != pivot) {
+				const double factor = work[row][pivot];
+				for (int column = 0; column < 8; ++column) {
+					work[row][column] -= factor * work[pivot][column];
+				}
+			}
+		}
+	}
+	for (int row = 0; row < 4; ++row) {
+		for (int column = 0; column < 4; ++column) {
+			out[row * 4 + column] = work[row][column + 4];
+		}
+	}
+}
+
+// A camera at (x, y, z) looking down +z, under a left-handed perspective projection.
+static void motion_camera(double x, double y, double z, const double projection[16], double clip_from_world[16])
+{
+	const double view[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1 };
+	motion_multiply(view, projection, clip_from_world);
+}
+
+static void motion_pixel(const double clip[4], double width, double height, double pixel[2])
+{
+	pixel[0] = (clip[0] / clip[3] * 0.5 + 0.5) * width;
+	pixel[1] = (0.5 - clip[1] / clip[3] * 0.5) * height;
+}
+
+TEST(dx11backend_the_motion_vectors_are_where_a_pixels_surface_stood_a_frame_ago)
+{
+	DX11DeviceClass device;
+	device.Request_Debug_Layer();
+	CHECK(device.Create_Offscreen());
+	ID3D11Device * d3d = device.Get_Device();
+	ID3D11DeviceContext * context = device.Get_Context();
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+
+	const unsigned width = 16;
+	const unsigned height = 8;
+	const double near_plane = 10.0;
+	const double far_plane = 1000.0;
+	const double depth_scale = far_plane / (far_plane - near_plane);
+	const double projection[16] = {
+		1.2, 0, 0, 0, 0, 2.4, 0, 0, 0, 0, depth_scale, 1, 0, 0, -near_plane * depth_scale, 0 };
+	// A slope going away up the screen, so the vectors differ pixel by pixel: the eye distance runs
+	// from 80 at the bottom row to 290 at the top.
+	std::vector<float> depth(width * height);
+	for (unsigned y = 0; y < height; ++y) {
+		const double eye_distance = 80.0 + 30.0 * (height - 1 - y);
+		for (unsigned x = 0; x < width; ++x) {
+			depth[y * width + x] = static_cast<float>(depth_scale - near_plane * depth_scale / eye_distance);
+		}
+	}
+	D3D11_TEXTURE2D_DESC description;
+	memset(&description, 0, sizeof(description));
+	description.Width = width;
+	description.Height = height;
+	description.MipLevels = 1;
+	description.ArraySize = 1;
+	description.Format = DXGI_FORMAT_R32_FLOAT;
+	description.SampleDesc.Count = 1;
+	description.Usage = D3D11_USAGE_DEFAULT;
+	description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA initial = { &depth[0], width * sizeof(float), 0 };
+	ID3D11Texture2D * depth_texture = NULL;
+	ID3D11ShaderResourceView * depth_read = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&description, &initial, &depth_texture))
+		&& SUCCEEDED(d3d->CreateShaderResourceView(depth_texture, NULL, &depth_read)));
+
+	// The camera panned right and up and came forward since the last frame; this frame's depth was
+	// drawn with a jitter of a third of a pixel right and a quarter down.
+	const double jitter_x = 2.0 * (1.0 / 3.0) / width;
+	const double jitter_y = -2.0 * 0.25 / height;
+	double jittered_projection[16];
+	memcpy(jittered_projection, projection, sizeof(jittered_projection));
+	jittered_projection[8] += jitter_x;
+	jittered_projection[9] += jitter_y;
+	double now[16], now_jittered[16], before[16], world_from_clip[16];
+	motion_camera(6.0, 4.0, 0.0, projection, now);
+	motion_camera(6.0, 4.0, 0.0, jittered_projection, now_jittered);
+	motion_camera(0.0, 0.0, -15.0, projection, before);
+	motion_invert(now_jittered, world_from_clip);
+	DX11MotionClass::Constants block;
+	memset(&block, 0, sizeof(block));
+	for (int index = 0; index < 16; ++index) {
+		block.WorldFromClip[index] = static_cast<float>(world_from_clip[index]);
+		block.ClipFromWorld[index] = static_cast<float>(now[index]);
+		block.PreviousClipFromWorld[index] = static_cast<float>(before[index]);
+	}
+	block.Screen[0] = static_cast<float>(width);
+	block.Screen[1] = static_cast<float>(height);
+	block.Screen[2] = 1.0f / width;
+	block.Screen[3] = 1.0f / height;
+
+	DX11MotionClass motion;
+	ID3D11ShaderResourceView * vectors = motion.Compute(backend, d3d, context, depth_read, width, height, block);
+	CHECK(vectors != NULL);
+	ID3D11Resource * vector_texture = NULL;
+	vectors->GetResource(&vector_texture);
+	D3D11_TEXTURE2D_DESC staging_description;
+	memset(&staging_description, 0, sizeof(staging_description));
+	staging_description.Width = width;
+	staging_description.Height = height;
+	staging_description.MipLevels = 1;
+	staging_description.ArraySize = 1;
+	staging_description.Format = DXGI_FORMAT_R16G16_FLOAT;
+	staging_description.SampleDesc.Count = 1;
+	staging_description.Usage = D3D11_USAGE_STAGING;
+	staging_description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ID3D11Texture2D * staging = NULL;
+	CHECK(SUCCEEDED(d3d->CreateTexture2D(&staging_description, NULL, &staging)));
+	context->CopyResource(staging, vector_texture);
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	CHECK(SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)));
+
+	// Each pixel's surface found the same way on the CPU: through the jittered camera to the world,
+	// then into both cameras without it.  Half floats keep about a thousandth of a pixel here.
+	double widest_error = 0.0;
+	double shortest = 1e9;
+	double longest = 0.0;
+	for (unsigned y = 0; y < height; ++y) {
+		const unsigned short * row = reinterpret_cast<const unsigned short *>(
+			static_cast<const unsigned char *>(mapped.pData) + y * mapped.RowPitch);
+		for (unsigned x = 0; x < width; ++x) {
+			const double ndc[4] = { (x + 0.5) / width * 2.0 - 1.0, 1.0 - (y + 0.5) / height * 2.0, depth[y * width + x], 1.0 };
+			double world[4];
+			motion_transform(ndc, world_from_clip, world);
+			for (int axis = 0; axis < 4; ++axis) {
+				world[axis] /= world[3];
+			}
+			double clip_now[4], clip_before[4], pixel_now[2], pixel_before[2];
+			motion_transform(world, now, clip_now);
+			motion_transform(world, before, clip_before);
+			motion_pixel(clip_now, width, height, pixel_now);
+			motion_pixel(clip_before, width, height, pixel_before);
+			const double expected[2] = { pixel_before[0] - pixel_now[0], pixel_before[1] - pixel_now[1] };
+			const double read[2] = { half_to_float(row[x * 2]), half_to_float(row[x * 2 + 1]) };
+			widest_error = fmax(widest_error, fmax(fabs(read[0] - expected[0]), fabs(read[1] - expected[1])));
+			const double length = sqrt(expected[0] * expected[0] + expected[1] * expected[1]);
+			shortest = fmin(shortest, length);
+			longest = fmax(longest, length);
+		}
+	}
+	context->Unmap(staging, 0);
+	printf("    motion vectors %.2f to %.2f pixels long, widest error %.4f\n", shortest, longest, widest_error);
+	CHECK(longest > shortest + 1.0);
+	CHECK(widest_error < 0.01);
+
+	staging->Release();
+	vector_texture->Release();
+	depth_read->Release();
+	depth_texture->Release();
+	motion.Release();
+	backend.Shutdown();
+	device.Release();
+}
+
+TEST(dx11backend_the_camera_jitter_fills_the_pixel_round_its_centre)
+{
+	double sum[2] = { 0.0, 0.0 };
+	for (unsigned frame = 0; frame < 8; ++frame) {
+		float x = 0.0f;
+		float y = 0.0f;
+		Direct3D11_Jitter_Offset(frame, x, y);
+		CHECK(x > -0.5f && x < 0.5f && y > -0.5f && y < 0.5f);
+		for (unsigned other = 0; other < frame; ++other) {
+			float other_x = 0.0f;
+			float other_y = 0.0f;
+			Direct3D11_Jitter_Offset(other, other_x, other_y);
+			CHECK(other_x != x || other_y != y);
+		}
+		sum[0] += x;
+		sum[1] += y;
+	}
+	// The eight steps of the cycle centre on the pixel within a sixteenth of it.
+	CHECK(fabs(sum[0] / 8.0) < 0.0625 && fabs(sum[1] / 8.0) < 0.0625);
+	float again_x = 0.0f, again_y = 0.0f, first_x = 0.0f, first_y = 0.0f;
+	Direct3D11_Jitter_Offset(0, first_x, first_y);
+	Direct3D11_Jitter_Offset(8, again_x, again_y);
+	CHECK(first_x == again_x && first_y == again_y);
+}
+
+TEST(dx11backend_the_jitter_moves_a_right_handed_scene_the_way_it_says)
+{
+	DX11DeviceClass device;
+	CHECK(device.Create_Offscreen());
+	DX11BackendClass backend;
+	CHECK(backend.Initialise(&device));
+	backend.Set_Camera_Jitter(true);
+	backend.Open_Frame();
+	float pixels[2] = { 0.0f, 0.0f };
+	CHECK(backend.Camera_Jitter(pixels));
+	CHECK(pixels[0] != 0.0f || pixels[1] != 0.0f);
+
+	// W3D's projection: right handed, the camera looking down -z, so [11] is -1.
+	const float near_plane = 10.0f;
+	const float far_plane = 1000.0f;
+	const float projection[16] = { 1.2f, 0, 0, 0, 0, 2.4f, 0, 0, 0, 0, far_plane / (near_plane - far_plane), -1,
+		0, 0, near_plane * far_plane / (near_plane - far_plane), 0 };
+	float view[16];
+	set_identity(view);
+	backend.Set_Transform(D3DTS_PROJECTION, projection);
+	backend.Set_Scene_View(view);
+	float world_from_clip[16];
+	CHECK(backend.Scene_World_From_Clip(world_from_clip));
+
+	// The point on the camera's axis 100 out must sit where the jitter says it was drawn: the pixel
+	// centre moved by the reported pixels, right and down.
+	const double width = static_cast<double>(device.Get_Scene_Width());
+	const double height = static_cast<double>(device.Get_Scene_Height());
+	const double depth = (-100.0 * projection[10] + projection[14]) / 100.0;
+	const double drawn[4] = { 2.0 * pixels[0] / width, -2.0 * pixels[1] / height, depth, 1.0 };
+	double inverse[16];
+	for (int index = 0; index < 16; ++index) {
+		inverse[index] = world_from_clip[index];
+	}
+	double world[4];
+	motion_transform(drawn, inverse, world);
+	CHECK(fabs(world[0] / world[3]) < 0.01 && fabs(world[1] / world[3]) < 0.01);
+	CHECK(fabs(world[2] / world[3] + 100.0) < 0.5);
+
 	backend.Shutdown();
 	device.Release();
 }

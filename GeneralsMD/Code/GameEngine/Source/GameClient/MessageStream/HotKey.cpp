@@ -87,7 +87,7 @@
 /** The letter the player's key with this scan code types, the one a label's '&' and the bar's keys
 	* mean.  The game's own key tables know four layouts and name every key by its US position, so on
 	* a Turkish keyboard the key marked i read as an apostrophe; on Windows the player's layout says. */
-static WideChar typedLetter( UnsignedByte scanCode )
+WideChar HotKeyManager::typedLetter( UnsignedByte scanCode )
 {
 	WideChar typed = TheKeyboard->getPrintableKey(scanCode, 0);
 #if defined(_WIN32)
@@ -153,6 +153,13 @@ Bool HotKeyManager::strokePressesBar( Int key )
 	return !command;
 }
 
+// Alt and the Evacuate button's key do the other of the button's two answers
+// (ControlBar::evacuateSelection), so that chord is the bar's
+static Bool isEvacuateButton( GameWindow *win )
+{
+	const CommandButton *command = win ? (const CommandButton *)GadgetButtonGetData( win ) : NULL;
+	return command && command->getCommandType() == GUI_COMMAND_EVACUATE;
+}
 
 Bool HotKeyManager::barHoldsKey( Int key, Int modState )
 {
@@ -220,6 +227,23 @@ GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage 
 		{
 			newModState |= ALT;
 		}
+		// Alt and the Evacuate button's key (barHoldsKey), whichever was let go first: what an Alt-click
+		// on the button does (ControlBar::evacuateSelection)
+		if( barHeld && ( keyState & ( KEY_STATE_ALT | KEY_STATE_PRESSED_WITH_CTRL_ALT ) ) && !( keyState & KEY_STATE_CONTROL ) )
+		{
+			Bool pressable = FALSE;
+			GameWindow *win = TheHotKeyManager ? TheHotKeyManager->findHotKey(
+				HotKeyManager::nameOf( HotKeyManager::typedLetter( (UnsignedByte)msg->getArgument(0)->integer ) ), &pressable ) : NULL;
+			if( pressable && isEvacuateButton( win ) )
+			{
+				TheControlBar->evacuateSelection( TRUE );
+				AudioEventRTS buttonClick( "GUIClick" );
+				if( TheAudio )
+					TheAudio->addAudioEvent( &buttonClick );
+				return DESTROY_MESSAGE;
+			}
+		}
+
 		// Ctrl+Alt and a build button's key puts its unit on repeat or takes it off
 		const Bool repeatChord = newModState == ( CTRL | ALT );
 		// shift is allowed through: a shift-click on a build button queues a batch of units, and
@@ -230,7 +254,7 @@ GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage 
 		if( !repeatChord && ( keyState & KEY_STATE_PRESSED_WITH_CTRL_ALT ) )
 			return disp;
 		const UnsignedByte scanCode = (UnsignedByte)msg->getArgument(0)->integer;
-		const WideChar typed = typedLetter( scanCode );
+		const WideChar typed = HotKeyManager::typedLetter( scanCode );
 		if( repeatChord )
 		{
 			// straight to the bar rather than as a click: a repeated unit the bank cannot pay for
@@ -378,6 +402,13 @@ Bool HotKeyManager::executeHotKey( const AsciiString& keyIn )
 	return FALSE;
 }
 
+/// Latin Extended-A pairs a capital with the letter after it: the capital on the even code, but on the
+/// odd one from Ĺ to ň and from Ź to ž
+static Bool capitalIsOdd( WideChar c )
+{
+	return ( c >= 0x0139 && c <= 0x0148 ) || c >= 0x0179;
+}
+
 //-----------------------------------------------------------------------------
 /** The map key for a letter: lower case, as UTF-8, so a Turkish letter is itself rather than the
 	* low byte of itself.  I, dotted İ and dotless ı are all one key: a Turkish label's İptal and an
@@ -390,24 +421,11 @@ AsciiString HotKeyManager::nameOf( WideChar c )
 		c = c + ( u'a' - u'A' );
 	else if( c >= 0x00C0 && c <= 0x00DE && c != 0x00D7 )
 		c = c + 0x20;
-	else if( c >= 0x0100 && c <= 0x017F && ( c & 1 ) == 0 )
-		c = c + 1;	// Latin Extended-A pairs: Ğ ğ, Ş ş
+	else if( c >= 0x0100 && c <= 0x017E && ( ( c & 1 ) != 0 ) == capitalIsOdd( c ) )
+		c = c + 1;	// Latin Extended-A pairs: Ğ ğ, Ş ş, Ł ł
 
-	char utf8[ 4 ] = { 0 };
-	if( c < 0x80 )
-		utf8[ 0 ] = (char)c;
-	else if( c < 0x800 )
-	{
-		utf8[ 0 ] = (char)( 0xC0 | ( c >> 6 ) );
-		utf8[ 1 ] = (char)( 0x80 | ( c & 0x3F ) );
-	}
-	else
-	{
-		utf8[ 0 ] = (char)( 0xE0 | ( c >> 12 ) );
-		utf8[ 1 ] = (char)( 0x80 | ( ( c >> 6 ) & 0x3F ) );
-		utf8[ 2 ] = (char)( 0x80 | ( c & 0x3F ) );
-	}
-	return AsciiString( utf8 );
+	const WideChar text[ 2 ] = { c, 0 };
+	return AsciiString( WideCharAsUtf8( text ).str() );
 }
 
 //-----------------------------------------------------------------------------
@@ -447,7 +465,7 @@ static std::map< std::string, WideChar > s_playerButtonKeys;
 	* orders to another letter, or none, like every other button.  No button keeps one of these
 	* letters from its label; the player may give one to any button, and on a bar where the fixed order
 	* stands too, the order gets the key (addHotKey).  The launcher holds the same table (hotkeys.js,
-	* FIXED_KEYS).  The letters are HotkeyScheme_fixedLetters, in this order; Red Alert's sell is L. */
+	* FIXED_KEYS).  The letters are HotkeyScheme_fixedLetters, in this order. */
 enum { FIXED_ATTACK_MOVE, FIXED_STOP, FIXED_GUARD, FIXED_RALLY, FIXED_EVACUATE, FIXED_SELL, FIXED_COMBAT_DROP, FIXED_SWITCH };
 /** FixedOrderKeys in Hotkeys.ini: with Enabled = No none of the above holds, and every button, the
 	* orders included, wears its label's letter or the player's, as in the game as shipped.  Read with
@@ -480,14 +498,11 @@ static Int schemeOf( Int scheme )
 	return chosen;
 }
 
-/** The command bar grid by window slot (commandBarGridKey): CommandBarGrid in Hotkeys.ini, or the Grid
-	* Keys box (GlobalData m_gridKeys) on the bottom bar.  Never on Key Grid's bar, whose grid is its
-	* places', and the box never on the Red Alert sidebar, whose bare Q W E R are its tabs and D deploy. */
-static Bool slotGridOn( void )
+Bool HotKeyManager::slotGridOn( void )
 {
 	if( TheControlBar != NULL && TheControlBar->isKeyGridLayout() )
 		return FALSE;
-	const Bool box = TheGlobalData != NULL && TheGlobalData->m_gridKeys && TheGlobalData->m_hudLayout != HUD_LAYOUT_SIDEBAR;
+	const Bool box = TheGlobalData != NULL && TheGlobalData->m_gridKeys;
 	return s_commandBarGrid || box;
 }
 
@@ -525,7 +540,7 @@ static WideChar fixedButtonKey( const AsciiString& lowerName, Int commandType, I
 }
 
 /** A letter (upper case) the scheme's table puts a command on bare, KEY_<letter> with no modifier:
-	* Red Alert's Q W E R tabs, D deploy, T, P, N, M, K, L, B, Z.  Classic has no table. */
+	* Key Grid's eighteen place letters and U J M I K L O.  Classic has no table. */
 static Bool schemeHoldsLetter( Int scheme, WideChar letter )
 {
 	Int count = 0;
@@ -573,7 +588,7 @@ static Int keyClaim( GameWindow *win, const AsciiString& key, Int barSlot )
 	WideChar letter = 0;
 	if( findPlayerSlotKey( s_playerButtonKeys, std::string( lower.str() ), barSlot, &letter ) )
 		return letter != 0 && HotKeyManager::nameOf( letter ) == key ? 1 : 0;
-	if( slotGridOn() && barSlot >= 0 )
+	if( HotKeyManager::slotGridOn() && barSlot >= 0 )
 		return 0;
 	const WideChar fixed = fixedButtonKey( lower, command->getCommandType(), schemeOf( -1 ) );
 	return fixed != 0 && HotKeyManager::nameOf( fixed ) == key ? 2 : 0;
@@ -628,7 +643,7 @@ WideChar HotKeyManager::fixedKey( const AsciiString& button, Int commandType, In
 
 //-----------------------------------------------------------------------------
 WideChar HotKeyManager::buttonKeyIn( const AsciiString& button, WideChar labelKey, Int commandType,
-	const std::map< std::string, WideChar >& keys, Int barSlot, Int upgradeRank, Int scheme )
+	const std::map< std::string, WideChar >& keys, Int barSlot, Int upgradeRank, Int scheme, Bool slotGrid )
 {
 	scheme = schemeOf( scheme );
 	// Force Attack is Ctrl.  The English label's F is not the key and may not bind the button.
@@ -651,7 +666,7 @@ WideChar HotKeyManager::buttonKeyIn( const AsciiString& button, WideChar labelKe
 			return 0;
 		return chosen || !schemeHoldsLetter( scheme, letter ) ? letter : 0;
 	}
-	if( !chosen && slotGridOn() && barSlot >= 0 )
+	if( !chosen && slotGrid && barSlot >= 0 )
 	{
 		const Bool upgrade = commandType == GUI_COMMAND_PLAYER_UPGRADE || commandType == GUI_COMMAND_OBJECT_UPGRADE;
 		return commandBarGridKey( barSlot, upgrade ? upgradeRank : -1 );
@@ -664,8 +679,8 @@ WideChar HotKeyManager::buttonKeyIn( const AsciiString& button, WideChar labelKe
 	}
 	if( letter >= 'a' && letter <= 'z' )
 		letter -= 'a' - 'A';
-	// a label's own fixed letter gives way, and under Red Alert one its table binds bare (Q the tab, D
-	// deploy); one the player chose stays, and the bar's fixed order still takes it first (addHotKey)
+	// a label's own fixed letter gives way, and one the scheme's table binds bare; one the player chose
+	// stays, and the bar's fixed order still takes it first (addHotKey)
 	if( !chosen && letter != 0 && letter < 0x80 &&
 			( ( s_fixedOrderKeys && strchr( HotkeyScheme_fixedLetters( scheme ), (char)letter ) != NULL )
 				|| schemeHoldsLetter( scheme, letter ) ) )
@@ -717,8 +732,8 @@ void HotKeyManager::setFixedOrderKeys( Bool fixed )
 }
 
 //-----------------------------------------------------------------------------
-/** CommandButtonHotKey <button name>, Key = one letter or digit, or NONE, End.  Only the player's own
-	* Hotkeys.ini carries these, and nothing in it reaches the INI CRC. */
+/** CommandButtonHotKey <button name>, Key = one letter or digit (Hotkeys_letterOf), or NONE, End.  Only
+	* the player's own Hotkeys.ini carries these, and nothing in it reaches the INI CRC. */
 /*static*/ void INI::parseCommandButtonHotKeyDefinition( INI *ini )
 {
 	AsciiString name = ini->getNextToken();
@@ -732,10 +747,8 @@ void HotKeyManager::setFixedOrderKeys( Bool fixed )
 	AsciiString key;
 	ini->initFromINI( &key, fields );
 
-	WideChar letter = 0;
-	if( key.getLength() == 1 && isalnum( (unsigned char)key.getCharAt( 0 ) ) )
-		letter = (WideChar)toupper( (unsigned char)key.getCharAt( 0 ) );
-	else if( key.compareNoCase( "NONE" ) != 0 )
+	const WideChar letter = Hotkeys_letterOf( key.str() );
+	if( letter == 0 && key.compareNoCase( "NONE" ) != 0 )
 		throw INI_INVALID_DATA;
 
 	s_playerButtonKeys[ name.str() ] = letter;
@@ -774,27 +787,8 @@ void HotKeyManager::loadPlayerKeys( void )
 	{
 		DEBUG_LOG(( "HOTKEYS: %s stopped at a block it could not read; the keys before it stand\n", hotkeys.str() ));
 	}
-
-	// Red Alert's tabs sit on the bare letters, so Ctrl+R is nobody's to win back
-	if( scheme == HOTKEY_SCHEME_RED_ALERT )
-		return;
-	// the sidebar's fourth tab took Ctrl+R by default (MetaMap::keepArrowsForCamera) before the
-	// player's file was read; a key of his own on Ctrl+R wins it back
-	// the map's records are its own and only handed out const; this one is changed in place
-	MetaMapRec *tab = NULL;
-	for( const MetaMapRec *rec = TheMetaMap->getFirstMetaMapRec(); rec && tab == NULL; rec = rec->m_next )
-		if( rec->m_meta == GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE )
-			tab = const_cast< MetaMapRec * >( rec );
-	if( tab == NULL || tab->m_key != MK_R || tab->m_modState != CTRL || tab->m_usableIn == COMMANDUSABLE_NONE )
-		return;
-	for( const MetaMapRec *rec = TheMetaMap->getFirstMetaMapRec(); rec; rec = rec->m_next )
-		if( rec != tab && rec->m_key == MK_R && rec->m_modState == CTRL && rec->m_usableIn != COMMANDUSABLE_NONE )
-		{
-			DEBUG_LOG(( "HOTKEYS: Ctrl+R is the player's own; the sidebar's fourth tab goes without a key\n" ));
-			tab->m_key = MK_NONE;
-			tab->m_usableIn = COMMANDUSABLE_NONE;
-			return;
-		}
+	if( TheMetaMap )
+		TheMetaMap->yieldDefaultsToPlayer();
 }
 
 //-----------------------------------------------------------------------------
@@ -813,6 +807,7 @@ void HotKeyManager::reloadKeys( void )
 	ini.load( "Data\\INI\\CommandMapDemo.ini", INI_LOAD_MULTIFILE, NULL );
 #endif
 	loadPlayerKeys();
+	ControlBar_commandPlaceKeysChanged();
 	// the bar's letters are given out again on its next update
 	if( TheControlBar )
 		TheControlBar->markUIDirty();
@@ -823,7 +818,7 @@ void HotKeyManager::reloadKeys( void )
 //-----------------------------------------------------------------------------
 const char HOTKEYS_LAUNCHER_PART[] = "; the launcher's own keys from here on";
 
-/// KEY_NAMES in hotkeys.js: the keys a command may take there, so what this writes the launcher reads.
+/// The keys a command may take: every key of the options menu's drawn keyboard but the modifiers and locks.
 static const char *const HOTKEY_KEY_NAMES[] =
 {
 	"KEY_ESC", "KEY_BACKSPACE", "KEY_ENTER", "KEY_SPACE", "KEY_TAB",
@@ -832,8 +827,9 @@ static const char *const HOTKEY_KEY_NAMES[] =
 	"KEY_N", "KEY_O", "KEY_P", "KEY_Q", "KEY_R", "KEY_S", "KEY_T", "KEY_U", "KEY_V", "KEY_W", "KEY_X", "KEY_Y", "KEY_Z",
 	"KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5", "KEY_6", "KEY_7", "KEY_8", "KEY_9", "KEY_0",
 	"KEY_KP1", "KEY_KP2", "KEY_KP3", "KEY_KP4", "KEY_KP5", "KEY_KP6", "KEY_KP7", "KEY_KP8", "KEY_KP9", "KEY_KP0",
-	"KEY_KPPLUS", "KEY_KPMINUS", "KEY_KPSLASH", "KEY_MINUS", "KEY_EQUAL", "KEY_LBRACKET", "KEY_RBRACKET",
-	"KEY_SEMICOLON", "KEY_APOSTROPHE", "KEY_TICK", "KEY_BACKSLASH", "KEY_COMMA", "KEY_PERIOD", "KEY_SLASH",
+	"KEY_KPPLUS", "KEY_KPMINUS", "KEY_KPSLASH", "KEY_KPSTAR", "KEY_KPDEL", "KEY_KPENTER",
+	"KEY_MINUS", "KEY_EQUAL", "KEY_LBRACKET", "KEY_RBRACKET",
+	"KEY_SEMICOLON", "KEY_APOSTROPHE", "KEY_TICK", "KEY_BACKSLASH", "KEY_102", "KEY_COMMA", "KEY_PERIOD", "KEY_SLASH",
 	"KEY_UP", "KEY_DOWN", "KEY_LEFT", "KEY_RIGHT", "KEY_HOME", "KEY_END", "KEY_PGUP", "KEY_PGDN", "KEY_INS", "KEY_DEL",
 };
 
@@ -843,6 +839,40 @@ Bool Hotkeys_isKeyName( const std::string& key )
 		if( key == HOTKEY_KEY_NAMES[ each ] )
 			return TRUE;
 	return FALSE;
+}
+
+/// The letters a bar button takes past ASCII's: Latin-1's and the Latin blocks after it, the ones
+/// typedLetter hands back.
+static Bool isLatinLetter( WideChar c )
+{
+	return c >= 0x00C0 && c < 0x0250 && c != 0x00D7 && c != 0x00F7;
+}
+
+/// A Latin letter's capital, nameOf the other way round; both of a Turkish layout's I keys give I.
+static WideChar latinCapital( WideChar c )
+{
+	if( c == 0x0130 || c == 0x0131 )
+		return u'I';
+	if( c >= 0x00E0 && c <= 0x00FE )
+		return c - 0x20;
+	const Bool paired = c >= 0x0100 && c <= 0x017E;
+	return paired && ( ( c & 1 ) != 0 ) != capitalIsOdd( c ) ? c - 1 : c;
+}
+
+WideChar Hotkeys_letterOf( const std::string& key )
+{
+	if( key.size() == 1 && isalnum( (unsigned char)key[ 0 ] ) )
+		return (WideChar)toupper( (unsigned char)key[ 0 ] );
+	WideChar units[ 3 ] = { 0 };
+	const size_t count = WideCharFromUtf8( key.c_str(), units, ARRAY_SIZE( units ) );
+	return count == 1 && isLatinLetter( units[ 0 ] ) ? latinCapital( units[ 0 ] ) : 0;
+}
+
+std::string Hotkeys_letterKey( WideChar letter )
+{
+	const WideChar typed[ 2 ] = { letter, 0 };
+	const WideChar capital[ 2 ] = { Hotkeys_letterOf( WideCharAsUtf8( typed ).str() ), 0 };
+	return WideCharAsUtf8( capital ).str();
 }
 
 static std::string lowered( std::string text )
@@ -967,7 +997,6 @@ static HotkeyCommandRow commandRow( const std::string& id, const std::string& ca
 	row.binding = HotkeyBinding( key, modifiers );
 	row.usableIn = "GAME";
 	row.category = category;
-	row.barOnly = FALSE;
 	row.hold = FALSE;
 	row.launcherDefault = FALSE;
 	return row;
@@ -1006,20 +1035,20 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 		unbound.push_back( commandRow( SELECTION[ each ], "SELECTION" ) );
 	unbound.push_back( commandRow( "TOGGLE_PAUSE", "INTERFACE" ) );
 	unbound.push_back( commandRow( "TOGGLE_PURCHASE_SCIENCE", "INTERFACE" ) );
-	// the bar's command tabs on Ctrl with Q, W, E and R, and the signals to the allies on Alt with Z, X
+	// the bar's command tabs on Ctrl with Q, W and E, and the signals to the allies on Alt with Z, X
 	// and C: the game's own keys (MetaMap::keepArrowsForCamera puts them on with no file). Request money
 	// has no key: Alt+V is evacuate in place.
 	unbound.push_back( commandRow( "TOGGLE_COMMAND_TAB_BUILDINGS", "INTERFACE", "KEY_Q", "CTRL" ) );
 	unbound.push_back( commandRow( "TOGGLE_COMMAND_TAB_GROUND", "INTERFACE", "KEY_W", "CTRL" ) );
 	unbound.push_back( commandRow( "TOGGLE_COMMAND_TAB_AIRCRAFT", "INTERFACE", "KEY_E", "CTRL" ) );
-	unbound.push_back( commandRow( "TOGGLE_COMMAND_TAB_DEFENSE", "INTERFACE", "KEY_R", "CTRL" ) );
 	// Key Grid's deck between the commands and the squad's build tray, on Ctrl+Tab as the game puts it on
 	unbound.push_back( commandRow( "TOGGLE_KEY_GRID_TRAY", "INTERFACE", "KEY_TAB", "CTRL" ) );
 	unbound.push_back( commandRow( "SIGNAL_ATTACK", "INFORMATION", "KEY_Z", "ALT" ) );
 	unbound.push_back( commandRow( "SIGNAL_DEFEND", "INFORMATION", "KEY_X", "ALT" ) );
 	unbound.push_back( commandRow( "SIGNAL_ATTENTION", "INFORMATION", "KEY_C", "ALT" ) );
 	unbound.push_back( commandRow( "REQUEST_MONEY", "INFORMATION" ) );
-	unbound.push_back( commandRow( "AUTO_GARRISON", "CONTROL" ) );
+	// Ctrl+V gets the men in, V (Evacuate) lets them out
+	unbound.push_back( commandRow( "AUTO_GARRISON", "CONTROL", "KEY_V", "CTRL" ) );
 	unbound.push_back( commandRow( "AUTO_REPAIR", "CONTROL" ) );
 	// the orders the bar's fixed places press (orderAtPlace in ControlBar.cpp). Their buttons take
 	// a letter from the button's label, which the CommandSet names, so without these rows a set
@@ -1060,13 +1089,11 @@ std::vector< HotkeyCommandRow > Hotkeys_commandRows( const std::string& commandM
 			}
 
 	// HOLD_COMMANDS: KEY_NONE and a modifier in the shipped file, which the rows above leave out.
-	// Force Attack's moves on the launcher's page only, the other two on the options menu's as well.
 	static const char *const HOLDS[][ 2 ] = { { "FORCEATTACK", "CTRL" }, { "WAYPOINTS", "ALT" }, { "PREFER_SELECTION", "SHIFT" } };
 	for( size_t each = 0; each < sizeof( HOLDS ) / sizeof( HOLDS[ 0 ] ); each++ )
 	{
 		HotkeyCommandRow hold = commandRow( std::string( "BEGIN_" ) + HOLDS[ each ][ 0 ], "CONTROL", "", HOLDS[ each ][ 1 ] );
 		hold.pair = std::string( "END_" ) + HOLDS[ each ][ 0 ];
-		hold.barOnly = each == 0;
 		hold.hold = TRUE;
 		unbound.push_back( hold );
 	}
@@ -1107,10 +1134,7 @@ HotkeysFile Hotkeys_parse( const std::string& text, const std::vector< HotkeyCom
 		else if( block.type == "CommandBarGrid" )
 			file.commandBarGrid = lowered( block.field( "Enabled", "no" ) ) == "yes";
 		else if( block.type == "CommandButtonHotKey" )
-		{
-			const Bool letter = key.size() == 1 && isalnum( (unsigned char)key[ 0 ] );
-			file.buttons[ block.name ] = letter ? std::string( 1, (char)toupper( (unsigned char)key[ 0 ] ) ) : std::string();
-		}
+			file.buttons[ block.name ] = Hotkeys_letterKey( Hotkeys_letterOf( key ) );
 		else if( block.type == "CommandMap" && !startsWith( block.name, "END_" ) )
 		{
 			const std::string usableIn = block.field( "UseableIn", "" );
@@ -1122,10 +1146,11 @@ HotkeysFile Hotkeys_parse( const std::string& text, const std::vector< HotkeyCom
 				? HotkeyBinding( "", "NONE" ) : HotkeyBinding( named ? key : "", modifiers );
 		}
 	}
-	// the launcher's own default, written for the game's sake, is not a change the player made
+	// A hold on its own modifier, written for the game's sake, is not a change the player made.  The next
+	// idle worker on I is one: the game itself gives that command no key
 	for( size_t each = 0; each < rows.size(); each++ )
 	{
-		if( !rows[ each ].barOnly && !rows[ each ].launcherDefault )
+		if( !rows[ each ].hold )
 			continue;
 		std::map< std::string, HotkeyBinding >::iterator it = file.commands.find( rows[ each ].id );
 		if( it != file.commands.end() && it->second == rows[ each ].binding )
@@ -1170,7 +1195,7 @@ void Hotkeys_launcherKeys( const std::string& launcherPart, std::map< std::strin
 		const HotkeyIniBlock& block = blocks[ each ];
 		const std::string key = block.field( "Key", "" );
 		if( block.type == "CommandButtonHotKey" )
-			( *buttons )[ block.name ] = ( key.size() == 1 && isalnum( (unsigned char)key[ 0 ] ) ) ? key : std::string();
+			( *buttons )[ block.name ] = Hotkeys_letterKey( Hotkeys_letterOf( key ) );
 		else if( block.type == "CommandMap" && !startsWith( block.name, "END_" ) )
 			( *commands )[ block.name ] = lowered( block.field( "UseableIn", "" ) ) == "none"
 				? HotkeyBinding( "", "NONE" ) : HotkeyBinding( Hotkeys_isKeyName( key ) ? key : "", block.field( "Modifiers", "NONE" ) );
@@ -1317,6 +1342,60 @@ std::string Hotkeys_format( const HotkeysFile& file, const std::vector< HotkeyCo
 	return out;
 }
 
+static const char EXPORT_SCHEME_LINE[] = "; scheme = ";
+
+std::string Hotkeys_exportText( const HotkeysFile& file, const std::vector< HotkeyCommandRow >& rows, Int scheme )
+{
+	return std::string( EXPORT_SCHEME_LINE ) + HotkeyScheme_fileName( scheme ) + "\r\n" + Hotkeys_format( file, rows );
+}
+
+Int Hotkeys_exportScheme( const std::string& text )
+{
+	const std::string first = linesOf( text ).front();
+	for( Int scheme = 0; scheme < HOTKEY_SCHEME_COUNT; scheme++ )
+		if( first == std::string( EXPORT_SCHEME_LINE ) + HotkeyScheme_fileName( scheme ) )
+			return scheme;
+	return -1;
+}
+
+static Bool isModifierName( const std::string& name )
+{
+	for( const LookupListRec *rec = ModifierNames; rec->name != NULL; ++rec )
+		if( name == rec->name )
+			return TRUE;
+	return FALSE;
+}
+
+HotkeysFile Hotkeys_import( const std::string& text, const std::vector< HotkeyCommandRow >& rows )
+{
+	HotkeysFile file = Hotkeys_parse( text, rows );
+	std::map< std::string, HotkeyBinding > launcherCommands;
+	std::map< std::string, std::string > launcherButtons;
+	Hotkeys_launcherKeys( file.launcherPart, &launcherCommands, &launcherButtons );
+	file.launcherPart.clear();
+	file.commands.insert( launcherCommands.begin(), launcherCommands.end() );
+	for( std::map< std::string, std::string >::const_iterator it = launcherButtons.begin(); it != launcherButtons.end(); ++it )
+		if( buttonSpelling( file.buttons, it->first ).empty() )
+			file.buttons.insert( *it );
+
+	std::map< std::string, HotkeyBinding > commands;
+	for( size_t each = 0; each < rows.size(); each++ )
+	{
+		std::map< std::string, HotkeyBinding >::const_iterator it = file.commands.find( rows[ each ].id );
+		if( it != file.commands.end() && isModifierName( it->second.modifiers ) )
+			commands.insert( *it );
+	}
+	file.commands.swap( commands );
+
+	const size_t LONGEST_BUTTON_NAME = 128;
+	std::map< std::string, std::string > buttons;
+	for( std::map< std::string, std::string >::const_iterator it = file.buttons.begin(); it != file.buttons.end(); ++it )
+		if( !it->first.empty() && it->first.size() <= LONGEST_BUTTON_NAME )
+			buttons.insert( *it );
+	file.buttons.swap( buttons );
+	return file;
+}
+
 std::string Hotkeys_chordText( const HotkeyBinding& binding )
 {
 	std::string text;
@@ -1336,7 +1415,8 @@ std::string Hotkeys_chordText( const HotkeyBinding& binding )
 		{ "BACKSLASH", "\\" }, { "COMMA", "," }, { "PERIOD", "." }, { "SLASH", "/" }, { "MINUS", "-" }, { "EQUAL", "=" },
 		{ "UP", "Up" }, { "DOWN", "Down" }, { "LEFT", "Left" }, { "RIGHT", "Right" }, { "HOME", "Home" }, { "END", "End" },
 		{ "PGUP", "Page Up" }, { "PGDN", "Page Down" }, { "INS", "Insert" }, { "DEL", "Delete" },
-		{ "KPPLUS", "Num +" }, { "KPMINUS", "Num -" }, { "KPSLASH", "Num /" },
+		{ "KPPLUS", "Num +" }, { "KPMINUS", "Num -" }, { "KPSLASH", "Num /" }, { "KPSTAR", "Num *" }, { "KPDEL", "Num ." },
+		{ "KPENTER", "Num Enter" }, { "102", "<" },
 	};
 	std::string name = startsWith( binding.key, "KEY_" ) ? binding.key.substr( 4 ) : binding.key;
 	std::string word = name;

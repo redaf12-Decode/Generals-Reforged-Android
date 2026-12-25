@@ -117,6 +117,7 @@ enum CommandSourceType : Int;
 enum HackerAttackMode : Int;
 enum NameKeyType : Int;
 enum SpecialPowerType : Int;
+enum TouchEffect : Int;
 enum WeaponBonusConditionType : Int;
 enum WeaponChoiceCriteria : Int;
 enum WeaponSetConditionType : Int;
@@ -203,8 +204,12 @@ struct ObjectSeenState
 	Int					nonStealthOccupants;	///< occupants anyone could see
 	Bool				suppliesExhausted;		///< a supply warehouse with no boxes left
 	Bool				atFullHealth;
+	Bool				underConstruction;
+	Bool				garrisoned;						///< a building men can hold, with men anyone could see in it
 
 	enum { NO_APPARENT_PLAYER = -1 };
+
+	void xfer( Xfer *xfer, Bool hasBuildState );		///< hasBuildState FALSE: a save from before underConstruction and garrisoned
 };
 
 class Object : public Thing, public Snapshot
@@ -301,7 +306,6 @@ public:
 	ExperienceTracker* getExperienceTracker() {return m_experienceTracker;}
 	const ExperienceTracker* getExperienceTracker() const {return m_experienceTracker;}
 	VeterancyLevel getVeterancyLevel() const;
-	Bool isSpotter() const;																	///< SpotterSight on the template
 
 	inline const AsciiString& getName() const { return m_name; }
 	inline void setName( const AsciiString& newName ) { m_name = newName; }
@@ -342,6 +346,7 @@ public:
 	void setGeometryInfoZ( Real newZ );
 
 	void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal );
+	TouchEffect getTouchEffect( Object *other ) const;	///< what onCollide would do (CollideModuleInterface)
 	
 	Real getCarrierDeckHeight() const;
 	// access to modules
@@ -372,12 +377,16 @@ public:
 	inline const PhysicsBehavior* getPhysics() const { return m_physics; }
 	/// no collide module but the physics (which is one), or none at all: a touch does only what physics makes of it
 	Bool isTouchedOnlyByPhysics() const { return m_collides[0] == NULL || (m_physics != NULL && m_collides[1] == NULL); }
+	/** A living unit on its own feet or wheels that nothing exempts from touching or being touched. What a
+		touch does to two of these turns on who moves, who can crush whom and how near they stand, and on
+		nothing else of either (PartitionContactList::passUntouched). It only reads. */
+	Bool isOrdinaryInCrowd() const;
 	void topple( const Coord3D *toppleDirection, Real toppleSpeed, UnsignedInt options );
 
 	UpdateModule* findUpdateModule(NameKeyType key) const { return (UpdateModule*)findModule(key); }
 	DamageModule* findDamageModule(NameKeyType key) const { return (DamageModule*)findModule(key); }
 
-	Bool isSalvageCrate() const;
+	Bool isSalvageCrate() const { return m_isSalvageCrate; }
 
 	//
 	// Find us our production update interface if we have one.  This method exists simply
@@ -457,7 +466,7 @@ public:
 	Bool hasSingleUseCommandBeenUsed() const { return m_singleUseCommandUsed; }
 	
 	/// returns true iff the object can run over the other object. 
-	Bool canCrushOrSquish(Object *otherObj, CrushSquishTestType testType = TEST_CRUSH_OR_SQUISH) const;
+	Bool canCrushOrSquish(const Object *otherObj, CrushSquishTestType testType = TEST_CRUSH_OR_SQUISH) const;
 	UnsignedByte getCrusherLevel() const;
 	UnsignedByte getCrushableLevel() const;
 
@@ -493,6 +502,11 @@ public:
 	PartitionData *friend_getPartitionData() const { return m_partitionData; }
 	const PartitionData *friend_getConstPartitionData() const { return m_partitionData; }
 
+	void prefetchHotFields() const;		///< asks for the lines nearly every update of this object reads
+	void prefetchHotParts() const;		///< and, once those are in, for the drawable and the partition data
+
+	void settleHeldMove();						///< tells the world of the moves a job made this object make
+
 	void onPartitionCellChange();///< We have moved a 'significant' amount, so do maintenence that can be considered 'cell-based'
 	void handlePartitionCellMaintenance();					///< Undo and redo all shroud actions.  Call when something has changed, like position or ownership or Death
 
@@ -504,9 +518,6 @@ public:
 	Real getOwnShroudClearingRange() const { return m_shroudClearingRange; }	///< the range set on us, before a scaffold's zero; what a scalar multiplies
 	void setShroudClearingRange( Real newShroudClearingRange );	///< Access to setting someone's clear shroud distance
 	void setVisionSpied(Bool setting, Int byWhom);///< Change who is looking through our eyes
-	void addSightJammer();		///< an enemy jammer's field took it in: its sight shrinks until the last one lets go
-	void removeSightJammer();	///< a jammer's field let go of it
-	Bool isSightJammed() const { return m_sightJammerCount > 0; }
 	void refreshLook() { unlook(); look(); }	///< look again with what the range is now, for the day and night cycle's sight steps
 
 	// Both of these calls are intended to only be used by TerrainLogic, specifically setActiveBoundary()
@@ -775,6 +786,7 @@ protected:
 	void removeThreat();
 
 	virtual void reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle);
+	void reactToMove(const Coord3D* oldPos);
 
 private:
 
@@ -798,6 +810,8 @@ private:
 	AsciiString		m_name;										///< internal name
 	Coord3D				m_notedPos;									///< position the partition and trigger areas last reacted to (reactToTransformChange)
 	Real					m_notedAngle;								///< orientation the partition last reacted to
+	Coord3D				m_heldMoveFrom;							///< where the move settleHeldMove still has to tell of began
+	Bool					m_holdsMove;								///< there is such a move; none outlives its frame, so neither is saved
 
 	Object *			m_next;
 	Object *			m_prev;
@@ -821,7 +835,6 @@ private:
 	Real					m_visionRange;										///< looking range
 	Real					m_shroudClearingRange;						///< looking range for shroud ONLY
 	Real					m_shroudRange;										///< like looking range, this is how far I shroud others' looks
-	Int						m_sightJammerCount;								///< enemy jammers in whose field this stands; above zero its sight shrinks to a few feet
 
 	DisabledMaskType	m_disabledMask;
 	UnsignedInt				m_disabledTillFrame[ DISABLED_COUNT ];
@@ -841,6 +854,7 @@ private:
 	// modules
 	BehaviorModule**							m_behaviors;	// BehaviorModule, not BehaviorModuleInterface
 	CollideModuleInterface**			m_collides;		///< the m_behaviors that are collide modules, in their order, null-terminated
+	ProductionUpdateInterface*		m_production;	///< the first m_behaviors module with a production interface, or NULL
 
 	// cache these, for convenience
 	ContainModuleInterface*				m_contain;
@@ -917,6 +931,8 @@ private:
 	Byte													m_numTriggerAreasActive;
 	Bool													m_singleUseCommandUsed;
 	Bool													m_isReceivingDifficultyBonus;
+	Bool													m_isSalvageCrate;				///< one of m_collides is a salvage crate's; fixed once the modules are made
+	Bool													m_collidesLikeAUnit;		///< m_collides holds nothing but the physics and a SquishCollide; fixed likewise
 
 };  // end class Object
 

@@ -41,6 +41,7 @@
 #include "Common/GameState.h"
 #include "Common/INI.h"
 #include "Common/PerfTimer.h"
+#include "Common/Prefetch.h"
 #include "Common/JobSystem.h"
 #include "Common/ThingFactory.h"
 #include "Common/GameLOD.h"
@@ -364,6 +365,8 @@ Particle::Particle( ParticleSystem *system, const ParticleInfo *info )
 			m_flipbookStart = (UnsignedByte)GameClientRandomValue( 0, (Int)run - 1 );
 		if (flipbook->isFlipbookMirror())
 			m_flipbookMirrored = GameClientRandomValue( 0, 1 ) != 0;
+		else if (flipbook->isFlipbookSunSide())
+			m_flipbookMirrored = m_sunOnRight;
 	}
 
 	m_size = info->m_size;
@@ -433,10 +436,10 @@ Particle::~Particle()
 	* with it.  A particle with no lifetime never ages and keeps its first frame.  Reads only the
 	* particle and its template, so the render's fill jobs may call it. */
 // ------------------------------------------------------------------------------------------------
-UnsignedInt Particle::getFlipbookFrame( void ) const
+Particle::FlipbookMoment Particle::getFlipbookMoment( void ) const
 {
 	const ParticleSystemTemplate *flipbook = m_system->getTemplate();
-	return flipbookFrameAt( 1u << ( 2 * flipbook->getFlipbookGridLog2() ), flipbook->getFlipbookVariants(), m_flipbookVariant,
+	return flipbookMomentAt( 1u << ( 2 * flipbook->getFlipbookGridLog2() ), flipbook->getFlipbookVariants(), m_flipbookVariant,
 		m_flipbookStart, m_lifetime - m_lifetimeLeft, m_lifetime, flipbook->getFlipbookRate(), GAME_SECONDS_PER_LOGICFRAME_REAL );
 }
 
@@ -450,22 +453,34 @@ UnsignedInt Particle::getFlipbookFrame( void ) const
 /** At one variant it is the whole atlas as before, the same casts in the same order, so a template
 	* without FlipbookVariants shows the frames it showed. */
 // ------------------------------------------------------------------------------------------------
-/*static*/ UnsignedInt Particle::flipbookFrameAt( UnsignedInt frames, UnsignedInt variants, UnsignedInt variant, UnsignedInt start,
+/*static*/ Particle::FlipbookMoment Particle::flipbookMomentAt( UnsignedInt frames, UnsignedInt variants, UnsignedInt variant, UnsignedInt start,
 	UnsignedInt age, UnsignedInt lifetime, Real rate, Real secondsPerLogicFrame )
 {
 	const UnsignedInt run = flipbookRunLength( frames, variants );
 	const UnsignedInt base = ( variant < frames / run ? variant : 0 ) * run;
 	if (start >= run)
 		start = run - 1;
+	FlipbookMoment moment = { base + start, base + start, 0.0f };
 	if (run == 1 || lifetime == 0)
-		return base + start;
+		return moment;
 
-	if (rate > 0.0f)
-		return base + ( start + (UnsignedInt)( age * rate * secondsPerLogicFrame ) ) % run;
-
-	const UnsignedInt frame = start + (UnsignedInt)( (Real)age / (Real)lifetime * (Real)( run - start ) );
-	return base + ( frame < run ? frame : run - 1 );
+	const Bool loops = rate > 0.0f;
+	const Real played = loops ? age * rate * secondsPerLogicFrame : (Real)age / (Real)lifetime * (Real)( run - start );
+	const UnsignedInt whole = (UnsignedInt)played;
+	const UnsignedInt frame = loops ? ( start + whole ) % run : start + whole;
+	const UnsignedInt last = run - 1;
+	if (!loops && frame >= last)
+	{
+		moment.frame = moment.next = base + last;
+		return moment;
+	}
+	moment.frame = base + frame;
+	moment.next = base + ( frame + 1 ) % run;
+	moment.turned = played - (Real)whole;
+	return moment;
 }
+
+/*static*/ Bool Particle::m_sunOnRight = FALSE;
 
 // ------------------------------------------------------------------------------------------------
 /** See ParticleSys.h.  The density scales the optical depth the alpha implies and is untuned; a
@@ -640,6 +655,33 @@ Bool particleSmokeIsDecorative( const char *name )
 			return FALSE;
 
 	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Each card's mean brightness where it is solid, measured on the texture the Reforged look loads,
+ * over ReforgedSmokeBillow's 0.67.  The colour keys were picked for the card they tint: EA's black
+ * soot is a mid grey on a dark card. */
+// ------------------------------------------------------------------------------------------------
+Real particleSmokeCardBrightness( const char *textureName )
+{
+	static const struct { const char *name; Real brightness; } CARDS[] =
+	{
+		{ "EXCloud01.tga",					0.76f },
+		{ "EXCloud02.tga",					1.25f },
+		{ "EXSmokePuff.tga",				0.55f },
+		{ "EXSmokePuf01.tga",				0.34f },
+		{ "EXSmokePuf07.tga",				1.09f },
+		{ "EXSmokNew1.tga",					0.31f },
+		{ "EXSmokNew2.tga",					1.03f },
+		{ "EXAvalancheCloud1.tga",	1.24f },
+		{ "ReforgedSmokeLoop.tga",	0.61f },
+	};
+
+	for( Int i = 0; i < (Int)(sizeof(CARDS) / sizeof(CARDS[0])); ++i )
+		if (strcasecmp( textureName, CARDS[ i ].name ) == 0)
+			return CARDS[ i ].brightness;
+
+	return 0.0f;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1158,8 +1200,23 @@ ParticleSystemInfo::ParticleSystemInfo()
 	m_windMotionMovingToEndAngle = TRUE;
 	m_volumeParticleDepth = DEFAULT_VOLUME_PARTICLE_DEPTH;
 
+	m_flipbookGridLog2 = 0;
+	m_flipbookVariants = 1;
+	m_flipbookRate = 0.0f;
+	m_flipbookRandomStart = FALSE;
+	m_flipbookMirror = FALSE;
+	m_flipbookSunSide = FALSE;
+	m_softSmoke = FALSE;
+
 }
 
+static const char HEAT_HAZE_TEXTURE_START[] = "SMUD";
+
+Bool ParticleSystemInfo::usesHazeTexture( void ) const
+{
+	return strncmp( INI::withoutModPrefix( m_particleTypeName.str() ), HEAT_HAZE_TEXTURE_START,
+		sizeof( HEAT_HAZE_TEXTURE_START ) - 1 ) == 0;
+}
 
 void ParticleSystemInfo::tintAllColors( Color tintColor )
 {
@@ -1519,6 +1576,7 @@ ParticleSystem::ParticleSystem( const ParticleSystemTemplate *sysTemplate,
 	m_rodeObject = FALSE;
 	m_attachedObjectDrawableForDraw = INVALID_DRAWABLE_ID;
 	m_attachTakenFrame = 0xFFFFFFFFu;
+	m_restFrame = 0xFFFFFFFFu;
 	m_attachFound = FALSE;
 	m_attachShrouded = FALSE;
 	m_attachWindOffsetSet = FALSE;
@@ -1808,6 +1866,9 @@ void ParticleSystem::setSaveable(Bool b)
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::start( void )
 {
+	// one that rested has not followed what it rides on, so its first burst is not spread from where it was
+	if (isIdle())
+		m_isFirstPos = true;
 	m_isStopped = false;
 }
 
@@ -2272,6 +2333,10 @@ Particle *ParticleSystem::createParticle( const ParticleInfo *info,
 			// after the command line is parsed
 			Int shippedCap = TheGlobalData->getEffectiveParticleCap();
 			Int particleCap = particleSmokeParticleCap( shippedCap, TheGlobalData->m_smokeThickness );
+			// The GPU pool draws no flipbook, and the smoke that used to spill into it is one now: a
+			// quarter more room holds what a crowded battle had there, or it eats the fires instead.
+			if (TheParticleSystemManager->acceptsGpuParticles())
+				particleCap += particleCap / 4;
 			int numInExcess = TheParticleSystemManager->getParticleCount() - (UnsignedInt)particleCap;
 			if ( numInExcess > 0)
 			{
@@ -2530,11 +2595,28 @@ const ParticleInfo *ParticleSystem::generateParticleInfo( Int particleNum, Int p
 }
 
 // ------------------------------------------------------------------------------------------------
+Bool ParticleSystem::isIdle( void ) const
+{
+	return m_isStopped && m_particleCount == 0 && m_isForever && !m_isDestroyed && m_delayLeft == 0
+			&& m_groundShadow == NULL && getGpuLifetimeLeft() == 0
+			&& m_windMotion == ParticleSystemInfo::WIND_MOTION_NOT_USED && isUpdateIndependent();
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Update this particle system, potentially generating new particles */
 // ------------------------------------------------------------------------------------------------
 void ParticleSystem::takeAttachForUpdate( Int localPlayerIndex )
 {
-	m_attachTakenFrame = TheGameLogic->getFrame();
+	// An idle one is updated every REST_FRAMES frames alone, to end once what it rides on is gone.  A
+	// battle of ten thousand units holds nine thousand systems, and most of them are idle.
+	const UnsignedInt REST_FRAMES = 8;
+	const UnsignedInt logicFrame = TheGameLogic->getFrame();
+	if (isIdle() && (logicFrame + (UnsignedInt)m_systemID) % REST_FRAMES != 0)
+	{
+		m_restFrame = logicFrame;
+		return;
+	}
+	m_attachTakenFrame = logicFrame;
 	m_attachFound = FALSE;
 	m_attachShrouded = FALSE;
 	m_attachWindOffsetSet = FALSE;
@@ -3578,6 +3660,24 @@ void ParticleSystem::xfer( Xfer *xfer )
 	// base class info
 	ParticleSystemInfo::xfer( xfer );
 
+	// The template says how the card is cut into frames, so a system from a save made on another card,
+	// by an older build or under Classic Graphics, takes the template's whole look.  Its own card would
+	// draw one 64th of a cloud, and its own colours were picked for a card half as bright.
+	if( xfer->getXferMode() == XFER_LOAD && m_particleTypeName.compareNoCase( m_template->m_particleTypeName ) != 0 )
+	{
+		m_particleType = m_template->m_particleType;
+		m_shaderType = m_template->m_shaderType;
+		m_particleTypeName = m_template->m_particleTypeName;
+		m_angleZ = m_template->m_angleZ;
+		m_angularRateZ = m_template->m_angularRateZ;
+		for( Int keyframe = 0; keyframe < MAX_KEYFRAMES; ++keyframe )
+		{
+			m_alphaKey[ keyframe ] = m_template->m_alphaKey[ keyframe ];
+			m_colorKey[ keyframe ] = m_template->m_colorKey[ keyframe ];
+		}
+		m_colorScale = m_template->m_colorScale;
+	}
+
 	// particle system ID
 	const ParticleSystemID idBeforeXfer = m_systemID;
 	xfer->xferUser( &m_systemID, sizeof( ParticleSystemID ) );
@@ -3803,6 +3903,7 @@ const FieldParse ParticleSystemTemplate::m_fieldParseTable[] =
 	{ "PerParticleAttachedSystem",		INI::parseAsciiString,								NULL,		offsetof( ParticleSystemTemplate, m_attachedSystemName ) },
 	{ "ExplosionDebrisTrail",				INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_explosionDebrisTrail ) },
 	{ "FireLook",										INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_fireLook ) },
+	{ "MuzzleFlash",								INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_muzzleFlash ) },
 	{ "HeatHaze",										INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_heatHaze ) },
 	{ "ClassicLook",								INI::parseAsciiString,								NULL,		offsetof( ParticleSystemTemplate, m_classicLookName ) },
 	{ "Emissive",										INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_emissive ) },
@@ -3811,6 +3912,8 @@ const FieldParse ParticleSystemTemplate::m_fieldParseTable[] =
 	{ "FlipbookRandomStart",				INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_flipbookRandomStart ) },
 	{ "FlipbookVariants",						INI::parseUnsignedByte,								NULL,		offsetof( ParticleSystemTemplate, m_flipbookVariants ) },
 	{ "FlipbookMirror",							INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_flipbookMirror ) },
+	{ "FlipbookSunSide",						INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_flipbookSunSide ) },
+	{ "SoftSmoke",									INI::parseBool,												NULL,		offsetof( ParticleSystemTemplate, m_softSmoke ) },
 
 	{ "Lifetime",								SPEED_FIELD( ParticleSystemTemplate, m_lifetime ) },
 	{ "SystemLifetime",					SPEED_FIELD( ParticleSystemTemplate, m_systemLifetime ) },
@@ -3986,13 +4089,9 @@ ParticleSystemTemplate::ParticleSystemTemplate( const AsciiString &name ) :
 	m_explosionDebrisTrail = FALSE;
 	m_smokeOff = FALSE;
 	m_fireLook = FALSE;
+	m_muzzleFlash = FALSE;
 	m_heatHaze = FALSE;
 	m_emissive = FALSE;
-	m_flipbookGridLog2 = 0;
-	m_flipbookRate = 0.0f;
-	m_flipbookRandomStart = FALSE;
-	m_flipbookVariants = 1;
-	m_flipbookMirror = FALSE;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -4058,6 +4157,51 @@ void ParticleSystemTemplate::forceSmokeBoost( const SmokeBoost &boost )
 }
 
 // ------------------------------------------------------------------------------------------------
+Bool ParticleSystemTemplate::foldSmoke( void )
+{
+	// ReforgedSmokeBillow: four puffs of sixteen frames in one 8 by 8 atlas, painted with the sun on
+	// their left, so a card may lean but not turn its lit side away.
+	const char *const FOLDED_SMOKE_TEXTURE = "ReforgedSmokeBillow.tga";
+	const UnsignedByte FOLDED_SMOKE_GRID_LOG2 = 3;
+	const UnsignedByte FOLDED_SMOKE_VARIANTS = 4;
+	const Real FOLDED_SMOKE_LEAN = 0.3f;									// radians
+	const Real FOLDED_SMOKE_RETAIL_SPIN = 0.004f;					// radians a retail frame
+
+	// a card laid on the ground or turned toward its emitter has no sunny side
+	if (m_softSmoke || m_particleType != PARTICLE || m_shaderType != ALPHA || m_isGroundAligned || m_isParticleUpTowardsEmitter)
+		return FALSE;
+
+	const Real brightness = particleSmokeCardBrightness( m_particleTypeName.str() );
+	if (brightness == 0.0f)
+		return FALSE;
+
+	m_particleTypeName = FOLDED_SMOKE_TEXTURE;
+	m_flipbookGridLog2 = FOLDED_SMOKE_GRID_LOG2;
+	m_flipbookVariants = FOLDED_SMOKE_VARIANTS;
+	m_flipbookSunSide = TRUE;
+	m_flipbookMirror = FALSE;
+	m_flipbookRandomStart = FALSE;
+	m_flipbookRate = 0.0f;
+
+	m_angleZ.setRange( -FOLDED_SMOKE_LEAN, FOLDED_SMOKE_LEAN );
+	m_angularRateZ.raw().setRange( -FOLDED_SMOKE_RETAIL_SPIN, FOLDED_SMOKE_RETAIL_SPIN );
+
+	for( Int keyframe = 0; keyframe < MAX_KEYFRAMES; ++keyframe )
+	{
+		RGBColor &color = m_colorKey[ keyframe ].color;
+		color.red = min( color.red * brightness, 1.0f );
+		color.green = min( color.green * brightness, 1.0f );
+		color.blue = min( color.blue * brightness, 1.0f );
+	}
+
+	// added to the key every frame, so it counts at the same rate
+	GameClientRandomVariable &colorScale = m_colorScale.raw();
+	colorScale.setRange( colorScale.getMinimumValue() * brightness, colorScale.getMaximumValue() * brightness, colorScale.getDistributionType() );
+
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
 /** The GPU path takes only what its closed form evaluates (GPU-PARTICLES.md, split point).  Wind,
 	* the up-towards-emitter turn and a system on every particle need CPU state each frame; a
 	* drawable, a streak, a volume particle, a smudge and the SMUD heat haze are drawn by other code;
@@ -4071,7 +4215,7 @@ void ParticleSystemTemplate::forceSmokeBoost( const SmokeBoost &boost )
 Bool ParticleSystemTemplate::isGpuEligible( void ) const
 {
 	return m_particleType == PARTICLE
-		&& !m_particleTypeName.startsWith( "SMUD" )
+		&& !usesHazeTexture()
 		&& !m_isGroundAligned
 		&& m_windMotion == WIND_MOTION_NOT_USED
 		&& m_attachedSystemName.isEmpty()
@@ -4154,6 +4298,8 @@ void ParticleSystemManager::init( void )
 	/// Read INI data and build templates
 	INI ini;
 	ini.load( AsciiString( "Data\\INI\\ParticleSystem.ini" ), INI_LOAD_OVERWRITE, NULL );
+	// -modfactions: each mod's systems after retail's, under its names
+	INI::loadModPasses( "Data\\INI\\ParticleSystem.ini", NULL );
 	// The fork's own systems, beside EA's 1088 rather than in a loose copy of all of them
 	m_classicReadingForkSystems = TheGlobalData && TheGlobalData->m_classicGraphics;
 	ini.load( AsciiString( "Data\\INI\\ParticleSystemReforged.ini" ), INI_LOAD_OVERWRITE, NULL );
@@ -4209,6 +4355,14 @@ void ParticleSystemManager::init( void )
 		DEBUG_LOG(("Smoke Off: %d of %d particle systems make no particles\n", hidden, (Int)m_templateMap.size()));
 	}
 
+	// Every smoke and dust still on an old soft card wears the folded sheet.  Last, so what foldSmokeOf
+	// keeps for a map.ini has the changes above in it.
+	Int folded = 0;
+	for( TemplateMap::iterator it = m_templateMap.begin(); it != m_templateMap.end(); ++it )
+		if( foldSmokeOf( it->second ) )
+			++folded;
+	DEBUG_LOG(("Folded smoke: %d of %d particle systems\n", folded, (Int)m_templateMap.size()));
+
 	// sanity, our lists must be empty!!
 	for( Int i = 0; i < NUM_PARTICLE_PRIORITIES; ++i )
 	{
@@ -4235,11 +4389,13 @@ void ParticleSystemManager::reset( void )
 		m_shells[ i ]->deleteInstance();
 	m_shells.clear();
 
-	while (getParticleSystemCount()) {
-		if (m_allParticleSystemList.front()) {
-			m_allParticleSystemList.front()->deleteInstance();
-		}
+	for (size_t place = 0; place < m_allParticleSystemList.size(); ++place)
+	{
+		if (m_allParticleSystemList[ place ])
+			m_allParticleSystemList[ place ]->deleteInstance();
 	}
+	m_allParticleSystemList.clear();
+	m_listGaps = 0;
 
 	// sanity, our lists must be empty!!
 	for( Int i = 0; i < NUM_PARTICLE_PRIORITIES; ++i )
@@ -4274,14 +4430,48 @@ void ParticleSystemManager::reset( void )
 		ParticleSystemTemplate *sysTemplate = m_beforeMapOverrides[ i ].first;
 		(ParticleSystemInfo &)*sysTemplate = m_beforeMapOverrides[ i ].second;
 		sysTemplate->m_slaveTemplate = NULL;
+		foldSmokeOf( sysTemplate );
 	}
 	m_beforeMapOverrides.clear();
 }
 
 // ------------------------------------------------------------------------------------------------
+Bool ParticleSystemManager::foldSmokeOf( ParticleSystemTemplate *sysTemplate )
+{
+	m_beforeFold.erase( sysTemplate );
+
+	// Classic Graphics keeps EA's cards; the destructor's reset may come after the global data has gone
+	const ParticleSystemInfo asWritten = *sysTemplate;
+	if( TheGlobalData == NULL || TheGlobalData->m_classicGraphics || !sysTemplate->foldSmoke() )
+		return FALSE;
+
+	m_beforeFold.insert( std::make_pair( sysTemplate, asWritten ) );
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** A map's block names EA's card and EA's colours for it, so it edits the system as it read before
+	* the fold and starts from a card of one frame. */
+// ------------------------------------------------------------------------------------------------
 void ParticleSystemManager::rememberTemplateBeforeMapINI( ParticleSystemTemplate *sysTemplate )
 {
+	const std::map< ParticleSystemTemplate *, ParticleSystemInfo >::const_iterator beforeFold = m_beforeFold.find( sysTemplate );
+	if( beforeFold != m_beforeFold.end() )
+		(ParticleSystemInfo &)*sysTemplate = beforeFold->second;
+
 	m_beforeMapOverrides.push_back( std::make_pair( sysTemplate, (const ParticleSystemInfo &)*sysTemplate ) );
+	sysTemplate->m_flipbookGridLog2 = 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+void ParticleSystemManager::finishTemplateAfterMapINI( ParticleSystemTemplate *sysTemplate )
+{
+	// a block that said nothing of the card or its frames leaves both as they were
+	const ParticleSystemInfo &before = m_beforeMapOverrides.back().second;
+	if( sysTemplate->m_flipbookGridLog2 == 0 && sysTemplate->m_particleTypeName.compareNoCase( before.m_particleTypeName ) == 0 )
+		sysTemplate->m_flipbookGridLog2 = before.m_flipbookGridLog2;
+
+	foldSmokeOf( sysTemplate );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -4318,12 +4508,29 @@ void ParticleSystemManager::takeReadsForUpdate( void )
 {
 	if (m_lastLogicFrameUpdate == TheGameLogic->getFrame())
 		return;
-	for (ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it)
+	for (size_t place = 0; place < m_allParticleSystemList.size(); ++place)
 	{
-		ParticleSystem *sys = *it;
+		ParticleSystem *sys = m_allParticleSystemList[ place ];
 		if (sys && (sys->m_attachedToDrawableID || sys->m_attachedToObjectID))
 			sys->takeAttachForUpdate( m_localPlayerIndex );
 	}
+}
+
+void ParticleSystemManager::closeListGaps( void )
+{
+	if (m_listGaps * 4 < m_allParticleSystemList.size())
+		return;
+	size_t kept = 0;
+	for (size_t place = 0; place < m_allParticleSystemList.size(); ++place)
+	{
+		if (ParticleSystem *sys = m_allParticleSystemList[ place ])
+		{
+			sys->m_managerPlace = kept;
+			m_allParticleSystemList[ kept++ ] = sys;
+		}
+	}
+	m_allParticleSystemList.resize( kept );
+	m_listGaps = 0;
 }
 
 DECLARE_PERF_TIMER(ParticleSystemManager)
@@ -4358,11 +4565,14 @@ void ParticleSystemManager::update( void )
 	// the emissions rather than before the next one, which only matters at the particle cap.  With a
 	// hundred thousand particles the particles were most of the update.
 	m_independentUpdates.clear();
-	for(ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end();)
+	closeListGaps();
+	const size_t SYSTEMS_AHEAD = 8;
+	for (size_t place = 0; place < m_allParticleSystemList.size(); ++place)
 	{
-		sys = (*it);
-		++it;
-		if (!sys) {
+		if (place + SYSTEMS_AHEAD < m_allParticleSystemList.size() && m_allParticleSystemList[ place + SYSTEMS_AHEAD ])
+			prefetchLine( &m_allParticleSystemList[ place + SYSTEMS_AHEAD ]->m_restFrame );
+		sys = m_allParticleSystemList[ place ];
+		if (!sys || sys->isResting( m_lastLogicFrameUpdate )) {
 			continue;
 		}
 
@@ -4556,6 +4766,11 @@ ParticleSystemTemplate *ParticleSystemManager::findTemplate( const AsciiString &
 	if (find != m_templateMap.end()) {
 		sysTemplate = (*find).second;
 	}
+	else {
+		AsciiString retailName;
+		if (TheModNamespace.findRetailName(name, MODNAME_PARTICLESYSTEM, &retailName))
+			sysTemplate = findTemplate(retailName);
+	}
 
 	return sysTemplate;
 }
@@ -4617,14 +4832,10 @@ void ParticleSystemManager::destroyAttachedSystems( Object *obj )
 		LOGIC_CENSUS( CENSUS_PARTICLES );
 
 		// iterate through all systems
-		ParticleSystem *system = NULL;
-
-		for( ParticleSystemListIt it = m_allParticleSystemList.begin();
-				 it != m_allParticleSystemList.end();
-				 ++it )
+		for( size_t place = 0; place < m_allParticleSystemList.size(); ++place )
 		{
 
-			system = *it;
+			ParticleSystem *system = m_allParticleSystemList[ place ];
 			if( system == NULL )
 				continue;
 
@@ -4709,8 +4920,8 @@ void ParticleSystemManager::friend_addParticleSystem( ParticleSystem *particleSy
 		m_windowSystems.push_back(particleSystemToAdd);
 		return;
 	}
+	particleSystemToAdd->m_managerPlace = m_allParticleSystemList.size();
 	m_allParticleSystemList.push_back(particleSystemToAdd);
-	particleSystemToAdd->m_managerListIt = --m_allParticleSystemList.end();
 	m_allParticleSystemMap[ particleSystemToAdd->getSystemID() ] = particleSystemToAdd;
 	++m_particleSystemCount;
 }
@@ -4729,7 +4940,7 @@ void ParticleSystemManager::friend_fileWindowSystems( void )
 // ------------------------------------------------------------------------------------------------
 void ParticleSystemManager::friend_removeParticleSystem( ParticleSystem *particleSystemToRemove )
 {
-	// The constructor filed it and only the destructor calls this, so the iterator is ours and
+	// The constructor filed it and only the destructor calls this, so the place is ours and
 	// still good; EA scanned the whole list for it on every single system that died.
 	std::vector<ParticleSystem *>::iterator unfiled = std::find( m_windowSystems.begin(), m_windowSystems.end(), particleSystemToRemove );
 	if (unfiled != m_windowSystems.end())
@@ -4737,7 +4948,8 @@ void ParticleSystemManager::friend_removeParticleSystem( ParticleSystem *particl
 		m_windowSystems.erase( unfiled );
 		return;
 	}
-	m_allParticleSystemList.erase( particleSystemToRemove->m_managerListIt );
+	m_allParticleSystemList[ particleSystemToRemove->m_managerPlace ] = NULL;
+	++m_listGaps;
 	m_allParticleSystemMap.erase( particleSystemToRemove->getSystemID() );
 	--m_particleSystemCount;
 }
@@ -4836,12 +5048,13 @@ void ParticleSystemManager::xfer( Xfer *xfer )
 	{
 
 		// iterate each particle system
-		ParticleSystemListIt it;
-		for( it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it )
+		for( size_t place = 0; place < m_allParticleSystemList.size(); ++place )
 		{
-			systemCount--;
 			// get system
-			system = *it;
+			system = m_allParticleSystemList[ place ];
+			if( system == NULL )
+				continue;
+			systemCount--;
 
 			// ignore destroyed systems and non-saveable systems
 			if( system->isDestroyed() == TRUE || system->isSaveable() == FALSE )	{
@@ -4947,8 +5160,8 @@ void ParticleSystemDebugDisplay( DebugDisplayInterface *dd, void *, FILE *fp )
 	dd->printf( "Total Particles (On Screen): %d\n", TheParticleSystemManager->getOnScreenParticleCount());
 	dd->printf( "Total Particle Systems: %d\n", TheParticleSystemManager->getParticleSystemCount() );
 
-	ParticleSystemManager::ParticleSystemList list = TheParticleSystemManager->getAllParticleSystems();
-	ParticleSystemManager::ParticleSystemList::iterator it;
+	const ParticleSystemManager::ParticleSystemList &list = TheParticleSystemManager->getAllParticleSystems();
+	ParticleSystemManager::ParticleSystemList::const_iterator it;
 
 	std::map<AsciiString, Int> templateMap;
 	std::map<AsciiString, Int> templateMapParticleCount;
@@ -4958,6 +5171,8 @@ void ParticleSystemDebugDisplay( DebugDisplayInterface *dd, void *, FILE *fp )
 
 	for ( it = list.begin(); it != list.end(); ++it )
 	{
+		if (*it == NULL)
+			continue;
 		AsciiString templateName = (*it)->getTemplate()->getName();
 		templateMapIt = templateMap.find(templateName);
 		if (templateMapIt == templateMap.end())

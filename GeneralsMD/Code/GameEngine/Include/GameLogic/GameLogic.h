@@ -142,7 +142,7 @@ public:
 	virtual void update( void );														///< update the world
 
 #if defined(_DEBUG) || defined(_INTERNAL)
-	Int getNumberSleepyUpdates() const {return m_sleepyUpdates.size();} //For profiling, so not in Release.
+	Int getNumberSleepyUpdates() const {return m_sleepySlotIndex.size() - m_sleepyFreeSlots.size();} //For profiling, so not in Release.
 #endif
 	void processCommandList( CommandList *list );		///< process the command list
 
@@ -191,6 +191,14 @@ public:
 	void destroyObject( Object *obj );							///< Mark object as destroyed for later deletion
 	Object *findObjectByID( ObjectID id );								///< Given an ObjectID, return a pointer to the object.
  	Object *getFirstObject( void );									///< Returns the "first" object in the world. When used with the object method "getNextObject()", all objects in the world can be iterated.
+	/// where a listed object stands in that walk: a higher stamp comes earlier.  FALSE while a load leaves the stamps unset
+	Bool getObjectListStamp( ObjectID id, UnsignedInt *stamp ) const
+	{
+		if( m_objIndexStale || (size_t)id >= m_listStamp.size() )
+			return FALSE;
+		*stamp = m_listStamp[ id ];
+		return TRUE;
+	}
 	/// the objects whose ID % LOGICFRAMES_PER_GAME_SECOND is this turn, oldest first (the object list turned round), with up to a second
 	/// of the dead the lookup no longer finds; NULL while the index waits on its rebuild after a reset or a load
 	const std::vector<ObjectID> *getSecondTurnIDs( Int turn ) const { return m_objIndexStale ? NULL : &m_secondTurnIDs[ turn ]; }
@@ -372,6 +380,14 @@ public:
 			and the falling-behind bonus (Player::incomePercent, AIPlayer::stepIncomeBonus); off it earns
 			what a human does.  Fixed when the match starts and carried by a save. */
 	Bool isExtremeAI( void ) const { return m_extremeAI; }
+	Bool isAISurrender( void ) const { return m_aiSurrender; }
+	/** Fearless AI: the lobby's box (FA=1 in the options string).  Every skirmish computer sends its whole army
+			at the enemy without pause (AIPlayer::fearlessHere).  Fixed when the match starts and carried by a save. */
+	Bool isFearlessAI( void ) const { return m_fearlessAI; }
+	/** Auto Tunneling and Unit Repeat: the lobby's boxes (AT=0 and UR=0 in the options string turn them off),
+			on in every game without options.  Fixed when the match starts and carried by a save. */
+	Bool isAutoTunneling( void ) const { return m_autoTunneling; }
+	Bool isUnitRepeat( void ) const { return m_unitRepeat; }
 
 	/** Supply piles regrow: the lobby's box (RG=0 in the options string turns it off), on in every game
 			without options, a campaign or the shell map included.  Fixed when the match starts and saved. */
@@ -415,9 +431,21 @@ protected:
 private:
 
 	void pushSleepyUpdate(UpdateModulePtr u);
-	UpdateModulePtr peekSleepyUpdate() const;
 	void popSleepyUpdate();
-	void eraseSleepyUpdate(Int i);
+	void eraseSleepyUpdate(Int place);
+	void removeFromSleepyHeap(Int i);
+	void addToSleepyHeap(const SleepyEntry &e);
+	const SleepyEntry &sleepyEntryAt(Int place) const;
+	SleepyEntry takeFromAwakeRun(Int place);
+	const SleepyEntry *nextSleepyEntry();
+	void requeueSleepyUpdate(UpdateModulePtr u);
+	void beginAwakeRun(UnsignedInt now);
+	void prepareAwakeRun();
+	static void prepareAwakeModuleJob(Int index, void *run);
+	void prefetchAwakeRun(size_t turnNow) const;
+	void runPhaseAhead(SleepyUpdatePhase phase);
+	static void runAheadJob(Int index, void *logic);
+	void returnAwakeRunsToHeap();
 	void rebalanceSleepyUpdate(Int i);
 	Int rebalanceParentSleepyUpdate(Int i);
 	Int rebalanceChildSleepyUpdate(Int i);
@@ -517,6 +545,15 @@ private:
 	// cache.  The heap itself moves exactly as before.  Freed slots are reused.
 	std::vector<Int> m_sleepySlotIndex;
 	std::vector<Int> m_sleepyFreeSlots;
+
+	// The modules that run again next frame, most of a big battle's, stand in key order here instead of
+	// sinking through the whole heap every frame.  The loop walks m_awakeRuns[m_awakeRunning] from
+	// m_awakeCursor and takes whichever of its front and the heap's sorts first; the other run collects
+	// next frame's, and stays sorted by itself because modules run in key order; those who slept until
+	// that frame are merged in as it begins.  An entry that left early keeps its key and has a NULL module.
+	std::vector<SleepyEntry> m_awakeRuns[2];
+	Int m_awakeRunning;
+	size_t m_awakeCursor;
 	
 #ifdef ALLOW_NONSLEEPY_UPDATES
 	// this is a plain old list, not a pq.
@@ -568,6 +605,10 @@ private:
 	Int m_supplyPileLimit;						///< players who may gather from one supply pile at once, 0 = any number
 	Bool m_dayNight;									///< the lobby's day and night cycle box
 	Bool m_extremeAI;									///< the lobby's Extreme AI box: skirmish computers earn their income bonus
+	Bool m_aiSurrender;								///< the lobby's AI Surrender box: skirmish computers may concede when beaten
+	Bool m_fearlessAI;								///< the lobby's Fearless AI box: skirmish computers send everything, nonstop
+	Bool m_autoTunneling;							///< the lobby's Auto Tunneling box: orders take a shorter way through the tunnels
+	Bool m_unitRepeat;								///< the lobby's Unit Repeat box: a factory may build a unit on repeat
 	Bool m_supplyRegrow;							///< the lobby's supply regrow box, on unless the options say off
 
 	/// a destroyed tech building waiting to stand again

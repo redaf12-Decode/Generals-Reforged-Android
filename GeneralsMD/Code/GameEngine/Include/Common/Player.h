@@ -703,6 +703,9 @@ public:
 	/// TRUE when the AI parks this team to go out with the rest of its wave instead of on its own.
 	Bool holdTeamForWave(Team *team, const AsciiString &approach, Int pathSuffix);
 
+	/// A team about to walk the path from way as one group: the AI flies its helicopters later, at their own pace.
+	void holdWaveAircraft(AIGroup *group, const Waypoint *way);
+
 	/// TRUE when the AI parks this team instead of letting a script send it hunting or at an area from home.
 	Bool gateTeamAttack(Team *team, const char *cause);
 
@@ -1141,6 +1144,7 @@ private:
 	UnicodeString					m_generalName;		///< (SAVE) This is the name of the general the player is allowed to change.
 	
 	PlayerTeamList				m_playerTeamPrototypes;				///< ALL the teams we control, via prototype
+	mutable ObjectID			m_standingBuildingID = INVALID_ID;		///< (NO-SAVE) hasAnyBuildings' last find, checked again before it is believed
 
 	struct TemplateCountMembers
 	{

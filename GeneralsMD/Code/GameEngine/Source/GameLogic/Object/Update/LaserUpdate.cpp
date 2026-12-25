@@ -57,7 +57,6 @@
 LaserUpdateModuleData::LaserUpdateModuleData()
 {
 	m_punchThroughScalar = 0.0f;
-	m_startBoneOffset.zero();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -70,7 +69,6 @@ LaserUpdateModuleData::LaserUpdateModuleData()
 		{ "MuzzleParticleSystem",		INI::parseAsciiString,	NULL, offsetof( LaserUpdateModuleData, m_particleSystemName ) },
 		{ "TargetParticleSystem",		INI::parseAsciiString,  NULL, offsetof( LaserUpdateModuleData, m_targetParticleSystemName ) },
 		{ "PunchThroughScalar",			INI::parseReal,					NULL, offsetof( LaserUpdateModuleData, m_punchThroughScalar ) },
-		{ "StartBoneOffset",				INI::parseCoord3D,			NULL, offsetof( LaserUpdateModuleData, m_startBoneOffset ) },
 		{ 0, 0, 0, 0 }
 	};
 	p.add(dataFieldParse);
@@ -147,14 +145,9 @@ void LaserUpdate::updateStartPos( const Drawable *parentDrawable )
 
 		
 
-		// StartBoneOffset is in the bone's own axes: a muzzle bone that sits out past the barrel's end
-		// has the beam start back at the muzzle
-		const Coord3D &offset = getLaserUpdateModuleData()->m_startBoneOffset;
-		Vector3 start;
-		Matrix3D::Transform_Vector( startPosMatrix, Vector3( offset.x, offset.y, offset.z ), &start );
-		m_startPos.x = start.X;
-		m_startPos.y = start.Y;
-		m_startPos.z = start.Z;
+		m_startPos.x = startPosMatrix.Get_X_Translation();
+		m_startPos.y = startPosMatrix.Get_Y_Translation();
+		m_startPos.z = startPosMatrix.Get_Z_Translation();
 	}
 	else
 	{
@@ -348,7 +341,7 @@ void LaserUpdate::initLaser( const Object *parent, const Object *target, const C
 
 	// Create special particle systems
 	// Each system is made once. EA asked only after the muzzle one, so a beam with a target effect and
-	// no muzzle flare (the Maroon Beret's designator, re-aimed every frame) made a new target system on
+	// no muzzle flare, re-aimed every frame, made a new target system on
 	// every call and lost the old one, which went on burning where it was left until the game ended.
 	if( m_particleSystemID == INVALID_PARTICLE_SYSTEM_ID || m_targetParticleSystemID == INVALID_PARTICLE_SYSTEM_ID )
 	{
@@ -431,6 +424,28 @@ void LaserUpdate::initLaser( const Object *parent, const Object *target, const C
 	}
 
 	m_dirty = true;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The ends placed again after initLaser, as the Particle Cannon does once its raised antenna's
+	* bones can be read. A beam with no parent sits at its middle, as initLaser put it: left where it
+	* was, the uplink's beam to orbit stayed at the map's corner, outside every view, and was never
+	* drawn while the cannon fired. */
+//-------------------------------------------------------------------------------------------------
+void LaserUpdate::moveEnds( const Coord3D *startPos, const Coord3D *endPos )
+{
+	m_startPos = *startPos;
+	m_endPos = *endPos;
+	m_dirty = TRUE;
+
+	Drawable *draw = getDrawable();
+	if( draw && m_parentID == INVALID_DRAWABLE_ID )
+	{
+		Coord3D middle = m_startPos;
+		middle.add( &m_endPos );
+		middle.scale( 0.5f );
+		draw->setPosition( &middle );
+	}
 }
 
 // ------------------------------------------------------------------------------------------------

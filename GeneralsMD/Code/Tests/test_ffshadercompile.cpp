@@ -29,6 +29,7 @@
 
 #include "test_harness.h"
 
+#include "captureshader.h"
 #include "ffshader.h"
 
 #include <d3dcommon.h>
@@ -180,6 +181,60 @@ TEST(ffshadercompile_every_alpha_comparison_and_the_fog_compile)
 		std::string hlsl;
 		CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_D3D11, hlsl));
 		CHECK(compiles(compile, hlsl, D3D11_PROFILE));
+	}
+}
+
+TEST(ffshadercompile_leaf_transmission_reuses_the_tree_sample)
+{
+	D3DCompileFunction compile = load_compiler();
+	CombinerDescription tree;
+	tree.StageCount = 1;
+	tree.Stages[0] = one_stage(D3DTOP_MODULATE, D3DTA_TEXTURE, D3DTA_DIFFUSE,
+		D3DTOP_MODULATE, D3DTA_TEXTURE, D3DTA_DIFFUSE, 0, true);
+	tree.PixelPipeline.AlphaTestEnabled = true;
+	tree.PixelPipeline.AlphaFunction = D3DCMP_GREATEREQUAL;
+	const std::string key = CombinerShader_Key(tree);
+	tree.LeafLighting = true;
+	CHECK_NE(key, CombinerShader_Key(tree));
+	std::string hlsl;
+	CHECK(CombinerShader_Generate(tree, COMBINER_SHADER_TARGET_SDL3_GPU, hlsl));
+	CHECK(hlsl.find("leaf_texel = texel;") != std::string::npos);
+	CHECK(hlsl.find("current.rgb *= 1.0 + transmitted") != std::string::npos);
+	CHECK(hlsl.find("Texture0.Sample(") != std::string::npos);
+	CHECK(hlsl.find(".Sample(") == hlsl.rfind(".Sample("));
+	CHECK(CombinerShader_Generate(tree, COMBINER_SHADER_TARGET_D3D11, hlsl));
+	if (compile) CHECK(compiles(compile, hlsl, D3D11_PROFILE));
+}
+
+// A unit's contrast is a program of its own that bends the paint before the shade, samples nothing
+// more, and is Direct3D 11's alone.
+TEST(ffshadercompile_unit_contrast_bends_the_paint_before_the_shade)
+{
+	D3DCompileFunction compile = load_compiler();
+	CombinerDescription unit;
+	unit.StageCount = 1;
+	unit.Stages[0] = one_stage(D3DTOP_MODULATE, D3DTA_TEXTURE, D3DTA_DIFFUSE,
+		D3DTOP_MODULATE, D3DTA_TEXTURE, D3DTA_DIFFUSE, 0, true);
+	unit.ShadowReceiving = true;
+	const std::string plain_key = CombinerShader_Key(unit);
+	std::string plain;
+	CHECK(CombinerShader_Generate(unit, COMBINER_SHADER_TARGET_D3D11, plain));
+	CHECK(plain.find("unit_gain") == std::string::npos);
+
+	unit.UnitContrast = true;
+	CHECK(CombinerShader_Key(unit) == plain_key + ":U");
+	std::string eleven;
+	std::string nine;
+	CHECK(CombinerShader_Generate(unit, COMBINER_SHADER_TARGET_D3D11, eleven));
+	CHECK(CombinerShader_Generate(unit, COMBINER_SHADER_TARGET_D3D9, nine));
+	const size_t bend = eleven.find("* unit_gain;");
+	CHECK(bend != std::string::npos);
+	// Cut back as one colour, or an orange team in the sun turns gold.
+	CHECK(eleven.find("current.rgb *= min(1.0, 1.0 / max(", bend) != std::string::npos);
+	CHECK(bend < eleven.rfind("light_reaching(input.Position)"));
+	CHECK(nine.find("unit_gain") == std::string::npos);
+	if (compile != NULL) {
+		CHECK(compiles(compile, eleven, D3D11_PROFILE));
 	}
 }
 
@@ -448,6 +503,40 @@ TEST(ffshadercompile_the_stealth_pack_round_trips_through_stealth_unpack)
 	CHECK_NEAR(CombinerShader_Pack_Stealth(2, -1, false, -1.0f), 32.0f, 0.0001f);
 }
 
+// The capture's four numbers come back out of effect_capture's own arithmetic, done here in float as the
+// GPU does it: the share before and after it is won, the foot, the height and the captor's three bytes.
+TEST(ffshadercompile_the_capture_pack_round_trips_through_effect_capture)
+{
+	const std::string program = CAPTURE_SAMPLING;
+	CHECK(program.find("float won = saturate(DrawEffectParameters.y - 1.0);") != std::string::npos);
+	CHECK(program.find("float height = floor(DrawEffectParameters.z / 1024.0);") != std::string::npos);
+	CHECK(program.find("float red = floor(DrawEffectParameters.w / 65536.0);") != std::string::npos);
+
+	static const int heights[] = { 1, 13, 60, 1000 };
+	static const float feet[] = { 0.0f, 0.0625f, 87.5f, 1023.0f };
+	for (int h = 0; h < (int)(sizeof(heights) / sizeof(heights[0])); ++h) {
+		for (int f = 0; f < (int)(sizeof(feet) / sizeof(feet[0])); ++f) {
+			float packed[4];
+			CaptureShader_Pack(5.0f, 0.25f, 0.0f, feet[f], heights[h], 0xff12c8ffu, packed);
+			const float height = floorf(packed[2] / 1024.0f);
+			CHECK_EQ((int)height, heights[h]);
+			CHECK_NEAR(packed[2] - 1024.0f * height, feet[f], 0.0001f);
+			CHECK_NEAR(packed[1], 0.25f, 0.0001f);
+			const float red = floorf(packed[3] / 65536.0f);
+			const float green = floorf((packed[3] - red * 65536.0f) / 256.0f);
+			CHECK_EQ((int)red, 0x12);
+			CHECK_EQ((int)green, 0xc8);
+			CHECK_EQ((int)(packed[3] - red * 65536.0f - green * 256.0f), 0xff);
+		}
+	}
+
+	// won outranks the share taken, and a foot or a height past its field stays inside it
+	float packed[4];
+	CaptureShader_Pack(5.0f, 1.0f, 0.5f, -20.0f, 5000, 0u, packed);
+	CHECK_NEAR(packed[1], 1.5f, 0.0001f);
+	CHECK_NEAR(packed[2], 1024.0f * 1000.0f, 0.0001f);
+}
+
 // A fire billboard bends its coordinates before the stages sample and burns after them, before the
 // fog and the soft fade; an additive one wears away through the colour, a blended one through the
 // alpha.  It declares no constant of its own, so an additive flame with no fade keeps the short
@@ -474,6 +563,9 @@ TEST(ffshadercompile_a_fire_billboard_burns_on_d3d11_and_sdl)
 	CHECK(burn != std::string::npos && fog != std::string::npos);
 	CHECK(bend < sample && sample < burn && burn < fog);
 	CHECK(flame.find("VolumeParameters") == std::string::npos);
+	// The cover its ONE, INVSRCALPHA blend reads, taken from what the burn left.
+	const size_t cover = flame.find("current.a = 0.45 *");
+	CHECK(burn < cover && cover < fog);
 
 	description.FireLook = FIRE_LOOK_ALPHA;
 	description.SoftParticle = SOFT_PARTICLE_ALPHA;
@@ -490,6 +582,30 @@ TEST(ffshadercompile_a_fire_billboard_burns_on_d3d11_and_sdl)
 	CHECK(sdl.find("fire_") != std::string::npos);
 	CHECK(nine.find("fire_") == std::string::npos);
 
+	// A flipbook that is no fire: its next frame faded in over the first sample, and no ramp or bend.
+	description.FireLook = FIRE_LOOK_FLIPBOOK;
+	std::string turning;
+	CHECK(CombinerShader_Key(description).find(":B3") != std::string::npos);
+	CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_D3D11, turning));
+	const size_t first_frame = turning.find("Texture0.Sample(Sampler0, input.TexCoord0)");
+	const size_t next_frame = turning.find("Texture0.Sample(Sampler0, input.TexCoord0 + flipbook_step)");
+	CHECK(turning.find("float2 flipbook_step =") < first_frame);
+	CHECK(first_frame < next_frame && next_frame != std::string::npos);
+	CHECK(turning.find("fire_") == std::string::npos);
+	CHECK(turning.find("current.a = 0.45 *") == std::string::npos);
+	CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_D3D9, nine));
+	CHECK(nine.find("flipbook_") == std::string::npos);
+
+	// The same card added: it turns as well, and covers.
+	description.FireLook = FIRE_LOOK_FLIPBOOK_COLOUR;
+	description.SoftParticle = SOFT_PARTICLE_COLOUR;
+	std::string added;
+	CHECK(CombinerShader_Generate(description, COMBINER_SHADER_TARGET_D3D11, added));
+	CHECK(added.find("flipbook_step") != std::string::npos);
+	CHECK(added.find("current.a = 0.45 *") < added.find("current *= soft_particle_fade("));
+	CHECK(Fire_Look_Covers(FIRE_LOOK_COLOUR) && Fire_Look_Covers(FIRE_LOOK_FLIPBOOK_COLOUR));
+	CHECK(!Fire_Look_Covers(FIRE_LOOK_ALPHA) && !Fire_Look_Covers(FIRE_LOOK_FLIPBOOK));
+
 	D3DCompileFunction compile = load_compiler();
 	if (compile == NULL) {
 		printf("  d3dcompiler_47.dll not present, skipping the compile\n");
@@ -497,4 +613,6 @@ TEST(ffshadercompile_a_fire_billboard_burns_on_d3d11_and_sdl)
 	}
 	CHECK(compiles(compile, flame, D3D11_PROFILE));
 	CHECK(compiles(compile, fireball, D3D11_PROFILE));
+	CHECK(compiles(compile, turning, D3D11_PROFILE));
+	CHECK(compiles(compile, added, D3D11_PROFILE));
 }

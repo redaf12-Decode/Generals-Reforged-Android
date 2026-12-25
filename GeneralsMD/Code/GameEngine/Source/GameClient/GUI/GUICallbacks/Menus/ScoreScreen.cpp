@@ -66,6 +66,7 @@
 #include "Common/GameState.h"
 #include "Common/GameSpyMiscPreferences.h"
 #include "Common/GlobalData.h"
+#include "Common/MissionRecord.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -107,7 +108,9 @@
 #include "GameNetwork/NAT.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/GameSpyOverlay.h"
+#include "GameNetwork/Online/OnlineProfile.h"
 #include "GameNetwork/Online/OnlineQueues.h"
+#include "GameNetwork/Online/OnlineUnits.h"
 #include "GameNetwork/GameSpy/BuddyDefs.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/BuddyThread.h"
@@ -115,7 +118,9 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/UIStyle.h"
-#include "GameClient/TouchUI.h"
+#include "GameClient/OnlineHome.h"
+#include "GameClient/OnlinePass.h"
+#include "GameClient/OnlinePlay.h"
 #include "GameClient/EndScreenLayout.h"
 #include "GameClient/ScoreScreenLayout.h"
 
@@ -166,7 +171,6 @@ std::string LastReplayFileName;
 static Bool canSaveReplay = FALSE;
 static Bool s_chatWindows = FALSE;		///< the match has a chat, which the Summary's foot shows while it is open
 static Bool s_chatLine = FALSE;				///< and a line to type in (online keeps its chat line hidden)
-static Int s_rowKeys = 1;							///< the keys on the key row, the panel's chat key counted
 extern void PopupReplayUpdate(WindowLayout *layout, void *userData);
 // the summary and graphs panel that replaces the layout's score table, ScoreScreenGraphs.cpp
 extern void ScoreScreenGraphsInit( GameWindow *backdrop );
@@ -176,14 +180,13 @@ extern void ScoreScreenGraphsAddSide( const UnicodeString &name, Color color, In
 extern void ScoreScreenGraphsShow( Int keys, Bool chat, Bool card );
 extern Int ScoreScreenGraphsFootShows( void );
 extern void ScoreScreenGraphsFootArea( Real &x0, Real &y0, Real &x1, Real &y1 );
+extern void ScoreScreenGraphsShowXpStrip( void );
+extern Bool ScoreScreenGraphsXpStripArea( Real &x0, Real &y0, Real &x1, Real &y1 );
 extern void ScoreScreenGraphsSinglePlayer( void );
 extern void ScoreScreenGraphsShutdown( void );
 extern Bool ScoreScreenGraphsSummaryOpen( void );
 extern void ScoreScreenGraphsSubtitle( const char *key );
 extern void ScoreScreenGraphsPlain( const UnicodeString &mission );
-extern Bool ScoreScreenGraphsTouchBoard( EndScreen::TouchBoard &board );
-// WOLWelcomeMenu.cpp: the hub's next init starts a Play vs AI match as if Play were pressed
-extern void WOLWelcomeMenuStartPlayVsAIOnEntry( void );
 
 void initSinglePlayer( void );
 void finishSinglePlayerInit( void );
@@ -256,14 +259,15 @@ static AsciiString s_cardAIMatch;							///< the Play vs AI match still live as 
 static UnsignedInt s_cardSince = 0;						///< when the screen opened: the line's no-answer clock
 static GameWindow *s_cardWindow = NULL;
 static GameWindow *s_aiFloor = NULL;					///< after an AI match, the chat's place left empty
+static GameWindow *s_xpStrip = NULL;					///< what the match brought, made when the server says it
 
 /// where the card's buttons send the player once this screen is gone
 enum ScoreLeave
 {
-	SCORE_LEAVE_STAY,					///< what the pop uncovers: Quick Match after a Quick Match, the hub after Play vs AI
+	SCORE_LEAVE_STAY,					///< what the pop uncovers, as every other match leaves
 	SCORE_LEAVE_HUB,					///< the hub at the online stack's foot
 	SCORE_LEAVE_LADDER,				///< Ladder over the hub
-	SCORE_LEAVE_QUICK_MATCH,	///< Quick Match over the hub, after Play vs AI
+	SCORE_LEAVE_MISSIONS,			///< the missions page over the hub
 };
 static ScoreLeave s_leave = SCORE_LEAVE_STAY;
 
@@ -312,6 +316,12 @@ static Color s_cardChangeColor = 0;
 static Real s_cardProgress = 0.0f;		///< toward the next tier, 0 to 1
 static Int s_cardTrackWidth = 0;
 static Bool s_cardSending = FALSE;		///< the line says the result is on its way, over a sliding track
+static Bool s_cardNarrow = FALSE;		///< short of room: without the old rating, the next tier under the numbers
+
+static Real cardPad( void )
+{
+	return s_cardNarrow ? 16.0f : 24.0f;
+}
 
 static void setCardText( Int which, const UnicodeString &text, GameFont *font )
 {
@@ -338,33 +348,23 @@ static void cardSize( Int which, Int &width, Int &height )
 		s_cardText[ which ]->getSize( &width, &height );
 }
 
-/// a layout's points as pixels on the 1080 board: the 800x600 layouts stretched to 1080 lines
-static const Real POINTS_TO_BOARD = 1080.0f / 600.0f;
-
-/// a length the card was drawn to at 1080 on this screen: UIStyle::px, or on a phone that many touch-board units
+/// a length the card was drawn to at 1080 on this screen
 static Int cardPx( Real at1080 )
 {
-	EndScreen::TouchBoard board;
-	if( ScoreScreenGraphsTouchBoard( board ) )
-		return REAL_TO_INT_FLOOR( at1080 * board.unit + 0.5f );
 	return UIStyle::px( at1080 );
-}
-
-/// the card's face at a layout's points: desktop, or on a phone Arial at that size in touch units
-static GameFont *cardFont( Int points, Bool bold, GameFont *desktop )
-{
-	EndScreen::TouchBoard board;
-	if( ScoreScreenGraphsTouchBoard( board ) )
-		return TouchUI_font( (Real)points * POINTS_TO_BOARD * EndScreen::TOUCH_UNIT_DP, bold );
-	return desktop;
 }
 
 /* The AI verdict on this match, by its id: the match still live as the screen opened (a quit, whose result
 	 goes on the next pass), else the one whose result went on the pass that decided it.  A late verdict on
 	 an earlier match names that match and is not shown. */
+static AsciiString thisAIMatch( void )
+{
+	return s_cardAIMatch.isNotEmpty() ? s_cardAIMatch : OnlineGetLastAIMatchId();
+}
+
 static Bool thisAIVerdict( OnlineAIVerdict &verdict )
 {
-	const AsciiString match = s_cardAIMatch.isNotEmpty() ? s_cardAIMatch : OnlineGetLastAIMatchId();
+	const AsciiString match = thisAIMatch();
 	return match.isNotEmpty() && OnlineGetAIVerdict( verdict ) && verdict.match == match;
 }
 
@@ -456,15 +456,16 @@ static Real cardTierStart( const RatingFacts &facts, UIStyle::RatingTier tier )
 	return s_card == SCORE_CARD_AI ? UIStyle::aiTierStart( tier ) : UIStyle::tierStart( tier, facts.elo );
 }
 
-static void buildRatingCard( const RatingFacts &facts )
+static void buildRatingCard( const RatingFacts &facts, Bool narrow )
 {
 	freeCardText( CARD_HEADING, CARD_TEXT_COUNT );
-	GameFont *body = cardFont( UIStyle::TEXT_BODY, FALSE, UIStyle::font( UIStyle::TEXT_BODY ) );
+	GameFont *body = UIStyle::font( UIStyle::TEXT_BODY );
 	setCardText( CARD_HEADING, TheGameText->fetch( s_card == SCORE_CARD_AI ? "GUI:OnlineAIRatingLabel" : "GUI:OnlineLadderRatingLabel" ),
-		cardFont( UIStyle::TEXT_HEADING, TRUE, UIStyle::sectionFont() ) );
+		UIStyle::sectionFont() );
 	Int width = 0, height = 0;
 	s_cardWindow->winGetSize( &width, &height );
-	const Int pad = cardPx( 24.0f );
+	s_cardNarrow = narrow;
+	const Int pad = cardPx( cardPad() );
 	s_cardPortrait = NULL;
 	if( facts.shown )
 	{
@@ -473,29 +474,37 @@ static void buildRatingCard( const RatingFacts &facts )
 		s_cardPortrait = UIStyle::tierImage( tier, s_cardSide );
 		if( facts.moved )
 		{
-			setCardText( CARD_OLD, cardRatingText( facts, facts.before ), cardFont( UIStyle::TEXT_TITLE, TRUE, UIStyle::titleFont( UIStyle::TEXT_TITLE ) ) );
-			static const WideChar ARROW[] = { 0x2192, 0 };		// as a code unit: the sources build without /utf-8
-			setCardText( CARD_ARROW, UnicodeString( ARROW ), cardFont( UIStyle::TEXT_HEADING, FALSE, UIStyle::font( UIStyle::TEXT_HEADING ) ) );
+			if( !s_cardNarrow )
+			{
+				setCardText( CARD_OLD, cardRatingText( facts, facts.before ), UIStyle::titleFont( UIStyle::TEXT_TITLE ) );
+				static const WideChar ARROW[] = { 0x2192, 0 };		// as a code unit: the sources build without /utf-8
+				setCardText( CARD_ARROW, UnicodeString( ARROW ), UIStyle::font( UIStyle::TEXT_HEADING ) );
+			}
 			setCardText( CARD_CHANGE, cardRatingText( facts, facts.after - facts.before, TRUE ),
-				cardFont( UIStyle::TEXT_STRONG, TRUE, UIStyle::font( UIStyle::TEXT_STRONG, TRUE ) ) );
+				UIStyle::font( UIStyle::TEXT_STRONG, TRUE ) );
 			// a defeat's change is MUTED, as its verdict is
 			s_cardChangeColor = s_cardWon ? UIStyle::changeColor( facts.after - facts.before ) : UIStyle::MUTED;
 		}
-		setCardText( CARD_NEW, cardRatingText( facts, facts.after ), cardFont( UIStyle::TEXT_DISPLAY, TRUE, UIStyle::titleFont( UIStyle::TEXT_DISPLAY ) ) );
+		const Int newest = s_cardNarrow ? UIStyle::TEXT_TITLE : UIStyle::TEXT_DISPLAY;
+		setCardText( CARD_NEW, cardRatingText( facts, facts.after ), UIStyle::titleFont( newest ) );
 		setCardText( CARD_TIER, OnlineTierName( AsciiString( UIStyle::tierKey( tier ) ) ), body );
 
-		// the next tier at the card's right, as far left as the numbers leave room; none past the last
-		// tier, and none for the unranked, whose next step is games played and not a rating
-		Int numbersRight = pad + ( s_cardPortrait ? cardPx( 126.0f ) : 0 );
-		for( Int each = CARD_OLD; each <= CARD_CHANGE; each++ )
+		// the next tier at the card's right, as far left as the numbers leave room, or under them on a narrow
+		// card; none past the last tier, and none for the unranked, whose next step is games played and not a rating
+		Int numbersRight = pad + ( s_cardPortrait && !s_cardNarrow ? cardPx( 126.0f ) : 0 );
+		for( Int each = CARD_OLD; each <= CARD_CHANGE && !s_cardNarrow; each++ )
 		{
 			Int w, h;
 			cardSize( each, w, h );
 			if( s_cardText[ each ] )
 				numbersRight += w + cardPx( 16.0f );
 		}
-		EndScreen::TouchBoard board;
-		const Int nextMost = ScoreScreenGraphsTouchBoard( board ) ? cardPx( 436.0f ) : UIStyle::tallPx( 436.0f );
+		if( !narrow && numbersRight > width - pad )
+		{
+			buildRatingCard( facts, TRUE );		// five keys under it leave the wide numbers no room
+			return;
+		}
+		const Int nextMost = UIStyle::tallPx( 436.0f );
 		const Int nextRoom = min( nextMost, width - pad - numbersRight );
 		if( tier != UIStyle::TIER_UNRANKED && tier + 1 < UIStyle::TIER_COUNT && nextRoom > 0 )
 		{
@@ -535,24 +544,24 @@ static void drawRatingCard( GameWindow *window, WinInstanceData *instData )
 	// the foot's middle in the menu language: dark glass inside a 1 px FRAME edge
 	TheDisplay->drawFillRect( x, y, width, height, GameMakeColor( 0, 0, 0, 120 ) );
 	TheDisplay->drawOpenRect( x, y, width, height, 1.0f, UIStyle::FRAME );
-	const Int pad = cardPx( 24.0f );
+	const Int pad = cardPx( cardPad() );
 	const Int right = x + width - pad;
-	UIStyle::heading( s_cardText[ CARD_HEADING ], x + pad, y + cardPx( 18.0f ) );
+	UIStyle::heading( s_cardText[ CARD_HEADING ], x + pad, y + cardPx( s_cardNarrow ? 12.0f : 18.0f ) );
 
 	Int left = x + pad;
 	if( s_cardPortrait )
 	{
-		const Int portrait = cardPx( 104.0f );
-		const Int top = y + cardPx( 58.0f );
+		const Int portrait = cardPx( s_cardNarrow ? 88.0f : 104.0f );
+		const Int top = y + cardPx( s_cardNarrow ? 46.0f : 58.0f );
 		TheDisplay->drawImage( s_cardPortrait, left, top, left + portrait, top + portrait );
-		left += cardPx( 126.0f );
+		left += portrait + cardPx( s_cardNarrow ? 16.0f : 22.0f );
 	}
 
 	Int lineTop = y + cardPx( 178.0f );
 	if( s_cardText[ CARD_NEW ] )
 	{
 		// the numbers on one baseline, which sits about four fifths down a face's line
-		const Int rowTop = y + cardPx( 62.0f );
+		const Int rowTop = y + cardPx( s_cardNarrow ? 46.0f : 62.0f );
 		Int w, h;
 		cardSize( CARD_NEW, w, h );
 		const Int newHeight = h;
@@ -567,11 +576,19 @@ static void drawRatingCard( GameWindow *window, WinInstanceData *instData )
 			s_cardText[ each ]->draw( at, baseline - h * 4 / 5, colors[ each - CARD_OLD ], UIStyle::SHADOW );
 			at += w + cardPx( 16.0f );
 		}
-		const Int tierTop = max( y + cardPx( 138.0f ), rowTop + newHeight + cardPx( 2.0f ) );
+		const Int tierTop = max( y + cardPx( s_cardNarrow ? 98.0f : 138.0f ), rowTop + newHeight + cardPx( 2.0f ) );
 		s_cardText[ CARD_TIER ]->draw( left, tierTop, UIStyle::INK, UIStyle::SHADOW );
 		cardSize( CARD_TIER, w, h );
 		lineTop = max( lineTop, tierTop + h + cardPx( 6.0f ) );
-		if( s_cardText[ CARD_NEXT ] )
+		if( s_cardText[ CARD_NEXT ] && s_cardNarrow )
+		{
+			const Int trackTop = max( y + cardPx( 150.0f ), tierTop + h + cardPx( 8.0f ) );
+			UIStyle::track( x + pad, trackTop, s_cardTrackWidth, max( cardPx( 6.0f ), 2 ), s_cardProgress );
+			s_cardText[ CARD_NEXT ]->draw( x + pad, trackTop + cardPx( 14.0f ), UIStyle::MUTED, UIStyle::SHADOW );
+			cardSize( CARD_LINE, w, h );
+			lineTop = y + height - h - cardPx( 12.0f );
+		}
+		else if( s_cardText[ CARD_NEXT ] )
 		{
 			cardSize( CARD_NEXT, w, h );
 			const Int nextTop = y + cardPx( 62.0f );
@@ -656,7 +673,34 @@ static void updateRatingCard( void )
 		return;
 	s_cardFacts = facts;
 	s_cardBuilt = TRUE;
-	buildRatingCard( facts );
+	buildRatingCard( facts, s_xpStrip != NULL );
+}
+
+static void drawXpStrip( GameWindow *window, WinInstanceData * )
+{
+	onlineXpStrip( window );
+}
+
+/// the XP of this match, which the server sends once every report is in: nothing stands for it until then, nor for none
+static void updateXpStrip( void )
+{
+	const Bool isAI = isOnlineAIMatch();
+	if( !OnlineIsEnabled() || ( screenType != SCORESCREEN_INTERNET && !isAI ) )
+		return;
+	Real x0, y0, x1, y1;
+	const Bool hasRoom = ScoreScreenGraphsXpStripArea( x0, y0, x1, y1 );
+	if( s_xpStrip )
+	{
+		s_xpStrip->winHide( !hasRoom );
+		return;
+	}
+	OnlineXp xp;
+	const AsciiString match = isAI ? thisAIMatch() : OnlineCurrentMatchId();
+	if( !hasRoom || OnlineGetXp( xp ) == 0 || xp.gained <= 0 || match.isEmpty() || xp.match != match )
+		return;
+	s_xpStrip = homeMakePane( backdrop, "ScoreScreen.wnd:XpStrip", NULL, drawXpStrip );
+	ScoreScreenGraphsShowXpStrip();
+	placeFoot();
 }
 
 /** After the init of the screen's kind: the card for a Quick Match or a Play vs AI match, the row's
@@ -703,55 +747,40 @@ static void initRatingCard( void )
 static void freeRatingCard( void )
 {
 	freeCardText( 0, CARD_TEXT_COUNT );
-	GameWindow *made[] = { s_cardWindow, s_aiFloor };
+	GameWindow *made[] = { s_cardWindow, s_aiFloor, s_xpStrip };
 	for( Int each = 0; each < ARRAY_SIZE( made ); each++ )
 	{
 		if( made[ each ] && TheWindowManager )
 			TheWindowManager->winDestroy( made[ each ] );
 	}
-	s_cardWindow = s_aiFloor = NULL;
+	s_cardWindow = s_aiFloor = s_xpStrip = NULL;
 	s_cardPortrait = NULL;
 	s_card = SCORE_CARD_NONE;
 }
 
-/* The card's buttons on the online stack, the hub at its foot.  This screen's pop left the page it
-	 uncovered asleep (Quick Match after a Quick Match, the hub after Play vs AI): every page's init starts
-	 the shell map, and two inits in one pass would start it twice.  So Quick Match goes without its init,
-	 the match it played closed here as its init would close it, and the hub wakes or a page opens over it
-	 as a tab would open it. */
-static void leaveToOnlinePage( ScoreLeave leave )
+static Bool onTop( const char *screen )
 {
-	WindowLayout *top = TheShell->top();
-	const AsciiString quickMatch( UIStyle::onlineTabScreen( UIStyle::ONLINE_TAB_QUICK_MATCH ) );
-	if( top && quickMatch.compareNoCase( top->getFilename() ) == 0 )
-	{
-		// as WOLQuickMatchMenuInit closes it: the match over, its negotiation gone, the room's slots cleared,
-		// so no card takes the finished game for the player's room
-		if( TheGameSpyGame && TheGameSpyGame->isGameInProgress() )
-			TheGameSpyGame->setGameInProgress( FALSE );
-		if( TheNAT != NULL )
-		{
-			delete TheNAT;
-			TheNAT = NULL;
-		}
-		if( TheGameSpyGame )
-			TheGameSpyGame->reset();
-		if( leave == SCORE_LEAVE_HUB )
-		{
-			TheShell->popImmediate();		// the hub's init runs
-			return;
-		}
-		TheShell->popImmediateIntoGame();
-	}
-	else if( leave == SCORE_LEAVE_HUB )
-	{
-		TheShell->showShell();		// whatever stood under this screen, woken as a plain pop would wake it
-		return;
-	}
-	TheShell->push( UIStyle::onlineTabScreen( leave == SCORE_LEAVE_LADDER ? UIStyle::ONLINE_TAB_LADDER : UIStyle::ONLINE_TAB_QUICK_MATCH ) );
+	return AsciiString( screen ).compareNoCase( TheShell->top()->getFilename() ) == 0;
 }
 
-/* NEXT MISSION after a co-op win: the next mission becomes the pick and both players go back to the hub,
+/* The card's buttons on the online stack, the hub at its foot.  This screen's pop left the page it
+	 uncovered asleep, whichever the match began on: every page's init starts the shell map, and two inits in
+	 one pass would start it twice.  So the pages over the hub go without theirs, and the hub wakes or the
+	 asked page opens over it as its tab would open it. */
+static void leaveToOnlinePage( ScoreLeave leave )
+{
+	static const char *const HUB = "Menus/WOLWelcomeMenu.wnd";
+	const char *const page = leave == SCORE_LEAVE_HUB ? HUB
+		: UIStyle::onlineTabScreen( leave == SCORE_LEAVE_LADDER ? UIStyle::ONLINE_TAB_LADDER : UIStyle::ONLINE_TAB_MISSIONS );
+	while( TheShell->top() && !onTop( page ) && !onTop( HUB ) )
+		TheShell->popImmediateIntoGame();
+	if( TheShell->top() == NULL || onTop( page ) )
+		TheShell->showShell();
+	else
+		TheShell->push( page );
+}
+
+/* NEXT MISSION after a co-op win: the next mission becomes the pick and both players go to the missions page,
 	 which hosts it and asks the partner again (the host) or takes the host's invite (the partner). */
 static void coopNextMission( void )
 {
@@ -762,11 +791,11 @@ static void coopNextMission( void )
 	TheCoopPick.general = TheCoopPick.kind == GameInfo::COOP_KIND_CHALLENGE ? TheGameSpyGame->getCoopGeneral() : -1;
 	const GameSlot *hostSlot = TheGameSpyGame->getConstSlot( 0 );
 	TheCoopContinue.host = TheGameSpyGame->amIHost();
-	TheCoopContinue.hostNick.translate( hostSlot ? hostSlot->getName() : UnicodeString::TheEmptyString );
-	TheCoopContinue.invited = FALSE;
+	TheCoopContinue.hostNick = OnlineNickBytes( hostSlot ? hostSlot->getName() : UnicodeString::TheEmptyString );
 	TheCoopContinue.until = Clock_Milliseconds() + COOP_CONTINUE_MS;
 	DEBUG_LOG(("ONLINE COOP next: mission=%d host=%d hostNick=%s\n", TheCoopPick.mission, (Int)TheCoopContinue.host,
 		TheCoopContinue.hostNick.str()));
+	s_leave = SCORE_LEAVE_MISSIONS;
 	TheShell->pop();
 	TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
 }
@@ -774,18 +803,15 @@ static void coopNextMission( void )
 /** A click on Exit, the Ladder or Quick Match button, or the wide one while the card is up. */
 static void ratingCardLeave( Int controlID )
 {
-	// Quick Match again lands on Quick Match with its picks kept, Exit after Play vs AI on the hub: both
-	// are what the pop uncovers.  Play again: that hub starts the next match as it opens.
-	s_leave = SCORE_LEAVE_STAY;
-	if( controlID == buttonBuddiesID )
-		s_leave = s_card == SCORE_CARD_AI ? SCORE_LEAVE_QUICK_MATCH : SCORE_LEAVE_LADDER;
-	else if( controlID == buttonOkID && s_card == SCORE_CARD_LADDER )
-		s_leave = SCORE_LEAVE_HUB;
-	else if( controlID == buttonContinueID && s_card == SCORE_CARD_AI )
-		WOLWelcomeMenuStartPlayVsAIOnEntry();
-	// a connection lost after the start: Quick Match's own init says so and goes back to the hub
-	if( s_card == SCORE_CARD_LADDER && TheGameSpyInfo && TheGameSpyInfo->isDisconnectedAfterGameStart( NULL ) )
-		s_leave = SCORE_LEAVE_STAY;
+	// Quick Match, from either card, opens the hub's PLAY on it with the picks kept; Play again starts the next
+	// match as the hub opens.  A connection lost after the start takes the hub to the login
+	s_leave = SCORE_LEAVE_HUB;
+	if( controlID == buttonContinueID && s_card == SCORE_CARD_AI )
+		onlinePlayOpen( ONLINE_PLAY_COMPUTER, TRUE );
+	else if( controlID == buttonContinueID || ( controlID == buttonBuddiesID && s_card == SCORE_CARD_AI ) )
+		onlinePlayOpen( ONLINE_PLAY_RANKED, FALSE );
+	else if( controlID == buttonBuddiesID )
+		s_leave = SCORE_LEAVE_LADDER;
 	TheShell->pop();
 }
 
@@ -838,8 +864,10 @@ void startNextCampaignGame(void)
 	TheWritableGlobalData->m_pendingFile = TheCampaignManager->getCurrentMap();
 	if (TheCampaignManager->getCurrentCampaign() && TheCampaignManager->getCurrentCampaign()->isChallengeCampaign())
 	{
-		DEBUG_ASSERTCRASH( TheChallengeGameInfo, ("TheChallengeGameInfo doesn't exist.\n") );
-		TheChallengeGameInfo->init();  
+		// leaving the Challenge menu deletes it, and so does loading a save of the ordinary campaign
+		if( TheChallengeGameInfo == NULL )
+			TheChallengeGameInfo = NEW SkirmishGameInfo;
+		TheChallengeGameInfo->init();
 		TheChallengeGameInfo->clearSlotList();
 		TheChallengeGameInfo->reset();
 		TheChallengeGameInfo->enterGame();
@@ -928,7 +956,6 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	textEntryChat = TheWindowManager->winGetWindowFromId( parent, textEntryChatID );
 	buttonEmote = TheWindowManager->winGetWindowFromId( parent,buttonEmoteID  );
 	listboxChatWindowScoreScreen = TheWindowManager->winGetWindowFromId( parent, listboxChatWindowScoreScreenID );
-	GadgetListBoxSetMinRowHeight( listboxChatWindowScoreScreen, 0 );		// the chat log keeps text-height rows
 
 //	buttonRehost = TheWindowManager->winGetWindowFromId( parent, buttonRehostID );
 	chatBoxBorder = TheWindowManager->winGetWindowFromId( parent, chatBoxBorderID );
@@ -956,7 +983,8 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 		buttonSaveReplay->winEnable(FALSE);
 
 	s_needToFinishSinglePlayerInit = FALSE;
-	ScoreScreenGraphsInit( backdrop );
+	// the base game's ScoreScreen.wnd, which some repacks and mods carry loose, has no MainBackdrop
+	ScoreScreenGraphsInit( backdrop ? backdrop : parent );
 	if (TheGameLogic->isInReplayGame())
 	{
 		if (buttonSaveReplay)
@@ -1003,6 +1031,8 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 		buttonSaveReplay->winHide(TRUE);
 	}
 
+	OnlineCountMatchUnits();		// a match left before it was decided; a decided one is counted already
+
 	// -online: a co-op mission won counts on each player's own progress, every client sending its own
 	// and NEXT MISSION, when the campaign has one, takes both players on to it (coopNextMission)
 	s_coopNext = FALSE;
@@ -1010,9 +1040,13 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	// the server keeps the player in the match, refusing the partner's next-mission invite as inmatch
 	if (!TheGameLogic->isInReplayGame() && TheGameLogic->isCoopMission() && TheGameSpyGame && TheGameSpyGame->getCoopKind() > 0)
 		TheGameSpyGame->sendOnlineReport( "coop" );
+	// a beaten player who leaves while an ally plays on: populatePlayerInfo reports for no game with a computer seat
+	else if (TheGameLogic->isInInternetGame() && !TheGameLogic->isInReplayGame() && !OnlineIsTeamAIMatch() && TheGameSpyGame
+			&& TheVictoryConditions->isLocalDefeat())
+		TheGameSpyGame->sendOnlineReport( "beaten" );
 	if (!TheGameLogic->isInReplayGame() && TheGameLogic->isCoopMissionWon() && TheGameSpyGame && TheGameSpyGame->getCoopKind() > 0)
 	{
-		OnlineReportMissionWon( TheGameSpyGame->getCoopCampaign(), TheGameSpyGame->getCoopMission() );
+		OnlineReportMissionWon( TheGameSpyGame->getCoopCampaign(), TheGameSpyGame->getCoopMission(), TheGameSpyGame->getCoopDifficulty() );
 		Campaign *campaign = TheCampaignManager->findCampaign( TheGameSpyGame->getCoopCampaign() );
 		Mission *next = campaign ? campaign->getNextMission( NULL ) : NULL;
 		for (Int i = 0; next && i <= TheGameSpyGame->getCoopMission(); ++i)
@@ -1033,13 +1067,13 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	// finishSinglePlayerInit puts where the table was.  The panel stops above the chat after a
 	// network match and above the "game saved" line after a mission.
 	hideScoreTable();
-	// -online co-op: the verdict, the mission and the keys; no table, graph or chat
-	const Bool coopPlain = !TheGameLogic->isInReplayGame() && TheGameLogic->isCoopMission() && TheGameSpyGame
-		&& TheGameSpyGame->getCoopKind() > 0;
+	// co-op, LAN or online: the verdict, the mission and the keys; no table, graph or chat
+	const Bool coopPlain = !TheGameLogic->isInReplayGame() && TheGameLogic->isCoopMission() && TheGameInfo
+		&& TheGameInfo->getCoopKind() > 0;
 	if (coopPlain)
 	{
-		ScoreScreenGraphsPlain( CoopMissionLabel( TheGameSpyGame->getCoopKind(), TheGameSpyGame->getCoopCampaign(),
-			TheGameSpyGame->getCoopMission(), TheGameSpyGame->getCoopDifficulty(), TheGameSpyGame->getCoopGeneral() ) );
+		ScoreScreenGraphsPlain( CoopMissionLabel( TheGameInfo->getCoopKind(), TheGameInfo->getCoopCampaign(),
+			TheGameInfo->getCoopMission(), TheGameInfo->getCoopDifficulty(), TheGameInfo->getCoopGeneral() ) );
 		if (listboxChatWindowScoreScreen)
 			listboxChatWindowScoreScreen->winHide( TRUE );
 		if (textEntryChat)
@@ -1135,10 +1169,12 @@ void ScoreScreenUpdate( WindowLayout * layout, void *userData)
 		s_needToFinishSinglePlayerInit = FALSE;
 	}
 
+	homeTick();
 	showOnlineVerdict();
 	updateSendingHold();
 	showFoot();
 	updateRatingCard();
+	updateXpStrip();
 	// -online: an invite that came in during the match, still alive, as the toast (package F4)
 	if( ( screenType == SCORESCREEN_INTERNET || screenType == SCORESCREEN_SKIRMISH ) && OnlineIsEnabled()
 		&& TheGameSpyInfo != NULL && TheShell->isAnimFinished() )
@@ -1534,9 +1570,14 @@ void finishSinglePlayerInit( void )
 			TheAudio->update();
 		}
 
-		// -online: a mission the hub started alone counts on the account's progress (COOP-MISSIONS.md)
-		if (OnlineIsMissionLive() && TheCampaignManager->getCurrentCampaign())
-			OnlineReportMissionWon( TheCampaignManager->getCurrentCampaign()->m_name, TheCampaignManager->getCurrentMissionNumber() );
+		if (const Campaign *won = TheCampaignManager->getCurrentCampaign())
+		{
+			const Int mission = TheCampaignManager->getCurrentMissionNumber(), difficulty = TheCampaignManager->getGameDifficulty();
+			MissionRecord::noteWon( won->m_name, mission, difficulty );
+			// -online: a mission the hub started alone counts on the account's progress (COOP-MISSIONS.md)
+			if (OnlineIsMissionLive())
+				OnlineReportMissionWon( won->m_name, mission, difficulty );
+		}
 
 		TheCampaignManager->gotoNextMission();
 
@@ -2832,8 +2873,7 @@ static void hideScoreTable( void )
 	}
 }
 
-/** A window on the 1920x1080 board from x0,y0 to x1,y1, wherever its parent stands; on a phone the
-	* board is the panel's touch board (EndScreen::touchBoard) and the numbers are its units. */
+/** A window on the 1920x1080 board from x0,y0 to x1,y1, wherever its parent stands. */
 static void placeOnBoard( GameWindow *win, Real x0, Real y0, Real x1, Real y1 )
 {
 	if( win == NULL )
@@ -2841,53 +2881,31 @@ static void placeOnBoard( GameWindow *win, Real x0, Real y0, Real x1, Real y1 )
 	Int parentX = 0, parentY = 0;
 	if( win->winGetParent() )
 		win->winGetParent()->winGetScreenPosition( &parentX, &parentY );
-	EndScreen::TouchBoard board;
-	if( ScoreScreenGraphsTouchBoard( board ) )
-	{
-		const Int left = REAL_TO_INT_FLOOR( x0 * board.unit + 0.5f ), top = REAL_TO_INT_FLOOR( y0 * board.unit + 0.5f );
-		win->winSetPosition( left - parentX, top - parentY );
-		win->winSetSize( REAL_TO_INT_FLOOR( x1 * board.unit + 0.5f ) - left, REAL_TO_INT_FLOOR( y1 * board.unit + 0.5f ) - top );
-		return;
-	}
 	win->winSetPosition( UIStyle::boardX( x0 ) - parentX, UIStyle::boardY( y0 ) - parentY );
 	win->winSetSize( UIStyle::px( x1 - x0 ), UIStyle::px( y1 - y0 ) );
 }
 
 /** Frame A's key row (EndScreen::keyRect), right to left: the one lit key (Continue where it shows,
 	* else the way out), then the way out, the online card's Ladder or Quick Match, Save Replay.  The
-	* panel's chat key takes the next place.  Returns how many keys stand on the row.  A phone's row is
-	* EndScreen::touchKeyRect's: the lit key at the right under the thumb, the rest from the left. */
+	* panel's chat key takes the next place.  Returns how many keys stand on the row. */
 static Int placeButtonRow( void )
 {
 	GameWindow *keys[] = { buttonContinue, buttonOk, buttonBuddies, TheWindowManager->winGetWindowFromId( parent, buttonSaveReplayID ) };
-	EndScreen::TouchBoard board;
-	const Bool touch = ScoreScreenGraphsTouchBoard( board );
-	Int shown = s_chatWindows ? 1 : 0;		// the panel's chat key shares the phone's row
+	Int shown = s_chatWindows ? 1 : 0;		// the panel's chat key shares the row
 	for( Int each = 0; each < ARRAY_SIZE( keys ); ++each )
 	{
 		if( keys[ each ] && !keys[ each ]->winIsHidden() )
 			shown++;
 	}
-	s_rowKeys = shown;
 	Int placed = 0;
 	for( Int each = 0; each < ARRAY_SIZE( keys ); ++each )
 	{
 		if( keys[ each ] == NULL || keys[ each ]->winIsHidden() )
 			continue;
 		Int x0, x1;
-		if( touch )
-		{
-			EndScreen::touchKeyRect( board, placed, shown, x0, x1 );
-			placeOnBoard( keys[ each ], (Real)x0, (Real)board.keysTop, (Real)x1, (Real)board.keysBottom );
-		}
-		else
-		{
-			EndScreen::keyRect( placed, x0, x1, shown );
-			placeOnBoard( keys[ each ], (Real)x0, (Real)EndScreen::KEYS_TOP, (Real)x1, (Real)EndScreen::KEYS_BOTTOM );
-		}
+		EndScreen::keyRect( placed, x0, x1, shown );
+		placeOnBoard( keys[ each ], (Real)x0, (Real)EndScreen::KEYS_TOP, (Real)x1, (Real)EndScreen::KEYS_BOTTOM );
 		UIStyle::setMenuKey( keys[ each ], placed == 0 );
-		if( touch )
-			keys[ each ]->winSetFont( TouchUI_font( UIStyle::MENU_TEXT_KEY * EndScreen::TOUCH_UNIT_DP, TRUE ) );
 		placed++;
 	}
 	return placed;
@@ -2911,24 +2929,16 @@ static void placeFoot( void )
 		placeOnBoard( s_cardWindow, x0, y0, x1, y1 );
 		s_cardBuilt = FALSE;		// built again at its new width
 	}
-	// a phone's line to type in and its emote key are a finger tall, the key a secondary key wide
-	EndScreen::TouchBoard board;
-	const Bool touch = ScoreScreenGraphsTouchBoard( board );
-	const Real entryHeight = touch ? (Real)EndScreen::TOUCH_TARGET : 34.0f;
-	const Real emoteWidth = touch ? (Real)EndScreen::TOUCH_KEY_SECONDARY : 130.0f;
-	const Real gap = touch ? (Real)EndScreen::TOUCH_GAP : 10.0f;
-	if( staticTextGameSaved && touch )
+	if( s_xpStrip )
 	{
-		// a phone's pages share the screen: the line stands on the key row between the keys, on every page
-		Int left = board.left, right, lastLeft, primaryRight;
-		if( s_rowKeys > 1 )
-			EndScreen::touchKeyRect( board, s_rowKeys - 1, s_rowKeys, lastLeft, left );
-		EndScreen::touchKeyRect( board, 0, s_rowKeys, right, primaryRight );
-		placeOnBoard( staticTextGameSaved, (Real)( left + EndScreen::TOUCH_GAP ), (Real)board.keysTop, (Real)( right - EndScreen::TOUCH_GAP ),
-			(Real)board.keysBottom );
-		staticTextGameSaved->winSetFont( TouchUI_font( TOUCH_TEXT_BODY_DP ) );
+		Real left, top, right, bottom;
+		ScoreScreenGraphsXpStripArea( left, top, right, bottom );
+		placeOnBoard( s_xpStrip, left, top, right, bottom );
 	}
-	else if( staticTextGameSaved )
+	const Real entryHeight = 34.0f;
+	const Real emoteWidth = 130.0f;
+	const Real gap = 10.0f;
+	if( staticTextGameSaved )
 		placeOnBoard( staticTextGameSaved, x0, y0, x1, y0 + 40.0f );
 	if( !s_chatWindows )
 		return;
@@ -2945,8 +2955,6 @@ static void placeFoot( void )
 		placeOnBoard( textEntryChat, x0, entryTop, x1 - emoteWidth - gap, y1 );
 		placeOnBoard( buttonEmote, x1 - emoteWidth, entryTop, x1, y1 );
 		UIStyle::setMenuKey( buttonEmote, FALSE );
-		if( touch )
-			buttonEmote->winSetFont( TouchUI_font( UIStyle::MENU_TEXT_KEY * EndScreen::TOUCH_UNIT_DP, TRUE ) );
 	}
 }
 

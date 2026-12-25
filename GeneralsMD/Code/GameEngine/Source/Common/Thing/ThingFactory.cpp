@@ -258,9 +258,6 @@ void ThingFactory::reset( void )
 	// whatever the assert had just complained about.
 	DEBUG_ASSERTCRASH( m_firstTemplate != NULL, ("no templates left after deleting overrides") );
 	m_nextTemplateID = m_firstTemplate ? (UnsignedShort)(m_firstTemplate->getTemplateID() + 1) : 1;
-	// it may hold the overrides just deleted
-	m_sideReskins.clear();
-	m_sidesBorrowing.clear();
 }  // end reset
 
 //-------------------------------------------------------------------------------------------------
@@ -295,6 +292,10 @@ ThingTemplate *ThingFactory::findTemplateInternal( const AsciiString& name, Bool
 	if (tIt != m_templateHashMap.end()) {
 		return tIt->second;
 	}
+
+	AsciiString retailName;
+	if (TheModNamespace.findRetailName(name, MODNAME_OBJECT, &retailName))
+		return findTemplateInternal(retailName, check);
 
 #ifdef LOAD_TEST_ASSETS
 	if (!strncmp(name.str(), TEST_STRING, strlen(TEST_STRING))) 
@@ -343,19 +344,6 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 			tmplate = tmp;
 	}
 
-	// a side's own reskin in place of another side's template: Turkiye is built on the American data.
-	// The side is the producer's when there is one.  Taken from the owner, a Turkiye player's captured
-	// China dozer put up the Kargu superweapon for an Airfield's 1000, because TurkiyeKarguBase is a
-	// reskin of ChinaAirfield, and a captured GLA Command Center trained Turkiye engineers for Workers.
-	const Player *owner = team ? team->getControllingPlayer() : NULL;
-	if (owner != NULL)
-	{
-		const AsciiString &side = producer ? producer->getTemplate()->getDefaultOwningSide() : owner->getSide();
-		const ThingTemplate *own = findSideReskin( tmplate, side );
-		if (own != NULL)
-			tmplate = own;
-	}
-
 	DEBUG_ASSERTCRASH(!tmplate->isKindOf(KINDOF_DRAWABLE_ONLY), ("You may not create Objects with the template %s, only Drawables\n",tmplate->getName().str()));
 
 	// have the game logic create an object of the correct type.
@@ -387,51 +375,6 @@ Object *ThingFactory::newObject( const ThingTemplate *tmplate, Team *team, Objec
 }
 
 //=============================================================================
-const ThingTemplate *ThingFactory::findSideReskin( const ThingTemplate *tmplate, const AsciiString &side )
-{
-	// EA's reskins never cross a side, so this answers NULL for every template of theirs
-	const AsciiString &tmplateSide = tmplate->getDefaultOwningSide();
-	if (side.isEmpty() || tmplateSide.isEmpty() || tmplateSide == side)
-		return NULL;
-
-	const std::pair< const ThingTemplate*, NameKeyType > key( tmplate, NAMEKEY( side ) );
-	std::map< std::pair< const ThingTemplate*, NameKeyType >, const ThingTemplate* >::const_iterator it = m_sideReskins.find( key );
-	if (it != m_sideReskins.end())
-		return it->second;
-
-	// A template with build variations is only a build button: isEquivalentTo counts each variation
-	// as its equal, and EA's Toxin and Stealth Technicals roll the plain GLA chassis, so without the
-	// skip a Toxin player's chassis was swapped for Chem_GLAVehicleTechnical itself, a unit with no
-	// weapon or locomotor: the Arms Dealer charged for a Technical and nothing drove out.
-	const ThingTemplate *found = NULL;
-	for (const ThingTemplate *t = m_firstTemplate; t != NULL && found == NULL; t = t->friend_getNextTemplate())
-	{
-		if (t->getDefaultOwningSide() == side && t->getBuildVariations().empty() && t->isEquivalentTo( tmplate ))
-			found = (const ThingTemplate *)t->getFinalOverride();
-	}
-	m_sideReskins[ key ] = found;
-	return found;
-}
-
-//=============================================================================
-Bool ThingFactory::sideBorrowsTemplates( const AsciiString &side )
-{
-	const NameKeyType key = NAMEKEY( side );
-	std::map< NameKeyType, Bool >::const_iterator it = m_sidesBorrowing.find( key );
-	if (it != m_sidesBorrowing.end())
-		return it->second;
-
-	Bool borrows = FALSE;
-	for (const ThingTemplate *t = m_firstTemplate; t != NULL && !borrows; t = t->friend_getNextTemplate())
-	{
-		const ThingTemplate *source = t->friend_getReskinnedFrom();
-		borrows = t->getDefaultOwningSide() == side && source != NULL && source->getDefaultOwningSide() != side;
-	}
-	m_sidesBorrowing[ key ] = borrows;
-	return borrows;
-}
-
-//=============================================================================
 Drawable *ThingFactory::newDrawable(const ThingTemplate *tmplate, DrawableStatus statusBits)
 {
 	if (tmplate == NULL)
@@ -460,7 +403,7 @@ AsciiString TheThingTemplateBeingParsedName;
 	TheThingTemplateBeingParsedName = name;
 #endif
 
-	/* An ObjectReskin of an object that is not there - FixesReforged.ini's SupW_SDILasers over data that
+	/* An ObjectReskin of an object that is not there - FixesReforged.ini's SupW_SDILasers under a mod that
 		 has no SDILasers - is skipped the same way as a patch of a missing object below, before a template
 		 is made for it, instead of stopping the game at start. */
 	if( reskinFrom.isNotEmpty() )
@@ -480,9 +423,9 @@ AsciiString TheThingTemplateBeingParsedName;
 	if( !thingTemplate && ini->getLoadType() == INI_LOAD_MULTIFILE && reskinFrom.isEmpty() )
 	{
 		/* A patch names an object EA's files built, and a new template made from a name that finds
-			 nothing would change no unit.  The name is missing when other archives replaced EA's object
+			 nothing would change no unit.  The name is missing when a mod's archives replaced EA's object
 			 files, and BalanceReforged.ini's price for Nuke_ChinaGattlingCannon stopped the game at start
-			 on such an install.  The block is read into a
+			 on an install carrying AlternateINI's archives.  The block is read into a
 			 template that is thrown away, so the parse stays in step and the rest of the file still applies.
 			 An ObjectReskin is new by design and still names an original that has to exist. */
 		DEBUG_LOG(( "[LINE: %d in '%s'] %s patches an object that does not exist; the block is skipped.\n", ini->getLineNum(), ini->getFilename().str(), name.str() ));
@@ -672,8 +615,8 @@ static void checkLocomotors( ThingTemplate *first )
 	 The source is read as it stands after every patch, so a fix to the source in place that the reskin
 	 did not get is reported too.  One more exemption: an upgrade module every TriggeredBy upgrade of
 	 which is granted only by another side's talent cards (PlayerTemplate TalentSciences, GrantsUpgrade).
-	 TalentsReforged.ini adds the American talents' MaxHealthUpgrades to the American sources after the
-	 Turkish reskins were copied, and a Turkish player never holds those upgrades. */
+	 A talent that adds an upgrade module to a source after another side's reskin of it was copied leaves
+	 the reskin without it, and a player of the reskin's side never holds that upgrade. */
 //-------------------------------------------------------------------------------------------------
 static Bool isForeignTalentUpgradeModule( const AsciiString& moduleName, const ModuleData *data, const AsciiString& side )
 {
@@ -737,6 +680,43 @@ static void checkReskins( ThingTemplate *first )
 	DEBUG_LOG(( "ReskinCheck: %d reskins, %d of them lacking a behaviour module their source has\n", reskins, lacking ));
 }
 
+/// Whether a template's modules hold one of this name.
+static Bool hasModule( const ModuleInfo &info, const char *name )
+{
+	for( Int i = 0; i < info.getCount(); ++i )
+		if( info.getNthName( i ).compareNoCase( name ) == 0 )
+			return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A building whose INI names no fracture set breaks apart too: with no FractureFile, W3DFractureDraw
+	cuts its own model as the map loads.  Given here and in no INI, so a mod's buildings get it with none
+	of its files touched, and a save from before it loads as it did.  Left out are bridges, walls, what
+	cannot be shot at, a slab with nothing to come down (W3DGameClient::structureCollapsing's height), and
+	a tower that topples: it crushes what it falls on, so the picture has to fall the way the logic does. */
+//-------------------------------------------------------------------------------------------------
+static void breakBuildingsApart( ThingTemplate *first )
+{
+	const AsciiString name( "W3DFractureDraw" ), tag( "ModuleTag_FractureOwnModel" );
+	const Real MIN_HEIGHT = 8.0f;
+	const ModuleData *data = TheModuleFactory->newModuleDataFromINI( NULL, name, MODULETYPE_DRAW, tag );
+	const Int interfaceMask = TheModuleFactory->findModuleInterfaceMask( name, MODULETYPE_DRAW );
+	Int given = 0;
+	for( ThingTemplate *t = first; t; t = t->friend_getNextTemplate() )
+	{
+		if( !t->isKindOf( KINDOF_STRUCTURE ) || t->isKindOf( KINDOF_BRIDGE ) || t->isKindOf( KINDOF_LANDMARK_BRIDGE )
+			|| t->isKindOf( KINDOF_BRIDGE_TOWER ) || t->isKindOf( KINDOF_DEFENSIVE_WALL ) || t->isKindOf( KINDOF_WALK_ON_TOP_OF_WALL )
+			|| t->isKindOf( KINDOF_UNATTACKABLE ) || t->isKindOf( KINDOF_REBUILD_HOLE )
+			|| t->getTemplateGeometryInfo().getMaxHeightAbovePosition() < MIN_HEIGHT
+			|| hasModule( t->getBehaviorModuleInfo(), "StructureToppleUpdate" ) || hasModule( t->getDrawModuleInfo(), name.str() ) )
+			continue;
+		t->friend_addDrawModule( name, tag, data, interfaceMask );
+		++given;
+	}
+	DEBUG_LOG(( "FRACTURE: %d buildings no INI names a set for are cut from their own models\n", given ));
+}
+
 //-------------------------------------------------------------------------------------------------
 /** Post process phase after loading the database files */
 //-------------------------------------------------------------------------------------------------
@@ -774,6 +754,7 @@ void ThingFactory::postProcessLoad()
 
 	checkLocomotors( m_firstTemplate );
 	checkReskins( m_firstTemplate );
+	breakBuildingsApart( m_firstTemplate );
 
 #ifdef CHECK_THING_NAMES
 	dumpMissingStringNames();

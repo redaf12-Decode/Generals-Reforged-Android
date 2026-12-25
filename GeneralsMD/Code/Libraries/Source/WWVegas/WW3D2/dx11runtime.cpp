@@ -20,13 +20,19 @@
 #include "dx11runtime.h"
 #include "Platform/SunShadow.h"
 
+#include <deque>
 #include <map>
+#include <set>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 
 #include "dx11backend.h"
 #include "dx11device.h"
+#include "dx11dlss.h"
+#include "dx11framegen.h"
+#include "dx11latency.h"
 #include "dx11post.h"
 #include "dx11texture.h"
 #include "dx11twin.h"
@@ -38,6 +44,8 @@ static HRESULT PresentFailure = S_OK;
 static bool PresentFailureReported = false;
 static bool VSyncRequested = false;
 static unsigned SamplesRequested = 1;
+static unsigned RenderScaleRequested = DX11DeviceClass::FULL_RENDER_SCALE;
+static bool RenderScaleRefused = false;		// the chain could not draw the world small at the last ask
 static bool Active = false;
 static DX11DeviceClass Device;
 static DX11BackendClass Backend;
@@ -98,7 +106,39 @@ struct GpuTimingSlot
 static GpuTimingSlot GpuSlots[GPU_TIMING_SLOTS];
 static bool GpuTiming = false;
 static bool FrameOpen = false;				// a Begin_Scene since the last flip
+// ZHR_MOTION_PROBE: the scene's motion vectors made every frame and read back once a second into the
+// DX11 GPU line, for proving them in a running game.
+static const bool MotionProbe = getenv("ZHR_MOTION_PROBE") != NULL;
 static bool WorldFinished = false;			// this frame's world is drawn (Direct3D11_Finish_Scene), for the menu backdrop
+// The Upscaler's DLSS: started the first frame it is wanted (one try a device), whether this frame
+// runs through it, the jitter sign it reads, and the last thing said about it for the log.
+static DX11DlssClass Dlss;
+static bool DlssStartTried = false;
+static bool DlssThisFrame = false;
+static const bool JitterSwitch = getenv("ZHR_JITTER") != NULL;
+static std::deque<std::string> DlssReports;	// said and not yet taken by the game's log
+static std::string DlssReportTaken;
+static bool DlssHanded = false;			// this frame's chain was given DLSS and its inputs
+static bool DlssDrewLastFrame = false;	// the last finished world frame went through DLSS
+// Frame Generation: wanted (the option), this frame's world kept with its motion vectors, the
+// generated pictures shown since the last DX11 GPU line, and the real presents' spacing, which a
+// generated picture without vsync waits half of.
+static DX11FrameGenClass FrameGen;
+static bool FrameGenWanted = false;
+static ID3D11ShaderResourceView * FrameGenMotion = NULL;
+static unsigned FramesGenerated = 0;
+static LARGE_INTEGER LastRealPresent;
+static bool FrameGenKeepPending = false;
+// A generated picture waits at most this long for its real one: a frame slower than this is a hitch
+// and the next one should not wait on it.
+static const double FRAME_GEN_LONGEST_WAIT_MS = 25.0;
+static const double FRAME_GEN_SLEEP_MARGIN_MS = 1.0;
+static const unsigned FRAME_GEN_QUEUE_WAIT_MS = 100;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static void hand_dlss_its_inputs();
+static void say_dlss(const std::string & line);
 static unsigned FrameNumber = 0;			// flips so far; frame n writes slot n % GPU_TIMING_SLOTS
 
 // What the frames read back since the last report add up to.
@@ -289,6 +329,7 @@ void Direct3D11_Wait_For_Frame()
 static void begin_frame()
 {
 	wait_for_frame();
+	Direct3D11_Latency_Mark_Frame_Start();
 	unsigned queued = 0;
 	double present_to_screen_ms = 0.0;
 	if (PresentRequested && Device.Queue_Statistics(queued, present_to_screen_ms)) {
@@ -351,8 +392,8 @@ const char * Direct3D11_Take_GPU_Report()
 	const double frames = (window.Frames > 0) ? (double)window.Frames : 1.0;
 	const double seconds = wall_ms / 1000.0;
 	const double queue_samples = (window.QueueSamples > 0) ? (double)window.QueueSamples : 1.0;
-	static char line[640];
-	snprintf(line, sizeof(line),
+	static char line[1024];
+	const int written = snprintf(line, sizeof(line),
 		"%.1f fps | gpu frame avg %.2f max %.2f ms | shadow %.2f scene %.2f post+ui %.2f ms | bubble %.2f ms"
 		" | busy %.0f%% | %u samples, dropped %u busy %u disjoint | latency wait %.2f ms a frame, %u timed out"
 		" | queued %.2f frames, present to screen %.2f ms (%u samples)"
@@ -364,6 +405,19 @@ const char * Direct3D11_Take_GPU_Report()
 		window.WaitMs / frames, window.WaitTimeouts,
 		window.QueuedFrames / queue_samples, window.ScreenMs / queue_samples, window.QueueSamples,
 		(double)window.ConstantWrites / seconds, (double)window.ConstantRenames / seconds);
+	const char * latency = Direct3D11_Latency_Report();
+	int length = written;
+	if (latency != NULL && length > 0 && (size_t)length < sizeof(line)) {
+		length += snprintf(line + length, sizeof(line) - length, " | %s", latency);
+	}
+	if (FrameGenWanted && length > 0 && (size_t)length < sizeof(line)) {
+		length += snprintf(line + length, sizeof(line) - length, " | generated %.1f/s",
+			FramesGenerated / seconds);
+	}
+	FramesGenerated = 0;
+	if (MotionProbe && length > 0 && (size_t)length < sizeof(line)) {
+		snprintf(line + length, sizeof(line) - length, " | %s", Backend.Motion_Report().c_str());
+	}
 	memset(&GpuWindow, 0, sizeof(GpuWindow));
 	GpuWindowStart = now;
 	return line;
@@ -403,6 +457,9 @@ bool Direct3D11_Create(HWND window, unsigned width, unsigned height)
 		Device.Release();
 		return false;
 	}
+	// A developer's switch beside DLSS, the one reader that resolves the jitter: on its own it shakes
+	// the picture by up to half a pixel.
+	Backend.Set_Camera_Jitter(JitterSwitch);
 
 	Backend.Set_Dump_Directory(DumpDirectory.c_str());
 	std::string cache_path = ShaderCacheDirectory;
@@ -424,6 +481,7 @@ bool Direct3D11_Create(HWND window, unsigned width, unsigned height)
 	}
 
 	create_gpu_timing();
+	Direct3D11_Latency_Start(Device.Get_Device());
 	Active = true;
 	return true;
 }
@@ -433,6 +491,12 @@ void Direct3D11_Release()
 	if (!Active) {
 		return;
 	}
+	Direct3D11_Latency_Stop();
+	Dlss.Stop(Device.Get_Device());
+	DlssStartTried = false;
+	DlssThisFrame = false;
+	FrameGen.Release();
+	FrameGenMotion = NULL;
 	release_gpu_timing();
 	Post.Shutdown();
 	Device.Set_Scene_View(NULL);
@@ -445,6 +509,34 @@ void Direct3D11_Release()
 void Direct3D11_Set_Sample_Count(unsigned samples)
 {
 	SamplesRequested = samples;
+}
+
+void Direct3D11_Set_Render_Scale(unsigned percent)
+{
+	RenderScaleRefused = RenderScaleRefused && percent == RenderScaleRequested;
+	RenderScaleRequested = percent;
+}
+
+unsigned Direct3D11_Render_Scale()
+{
+	return Active ? Device.Get_Render_Scale() : DX11DeviceClass::FULL_RENDER_SCALE;
+}
+
+// Right after a present, where nothing but the swap chain is bound: a change rebuilds the depth
+// views and the chain's targets, and a frame already open could hold the old ones (the water's
+// reflection opens it with a target of its own bound).
+static void follow_render_scale()
+{
+	const unsigned wanted = RenderScaleRefused ? DX11DeviceClass::FULL_RENDER_SCALE : RenderScaleRequested;
+	if (wanted == Device.Get_Render_Scale()) {
+		return;
+	}
+	// A refused depth puts the device back on 100; asking again every frame would rebuild the views
+	// twice a frame for nothing.
+	if (!Device.Set_Render_Scale(wanted) || Device.Get_Render_Scale() != wanted) {
+		RenderScaleRefused = true;
+	}
+	Backend.Forget_Bindings();
 }
 
 unsigned Direct3D11_Sample_Count()
@@ -733,6 +825,33 @@ bool Direct3D11_Set_Terrain_Ledges_Map(const unsigned int * texels, unsigned wid
 	return Active && Backend.Set_Terrain_Ledges_Map(texels, width, height);
 }
 
+void Direct3D11_Set_Terrain_Snow(bool on, bool road)
+{
+	if (Active) {
+		Backend.Set_Terrain_Snow(on, road);
+	}
+}
+
+bool Direct3D11_Set_Terrain_Snow_Maps(const unsigned char * drifts, unsigned drifts_width, unsigned drifts_height,
+	const unsigned char * tracks, unsigned tracks_width, unsigned tracks_height)
+{
+	return Active && Backend.Set_Terrain_Snow_Maps(drifts, drifts_width, drifts_height, tracks, tracks_width,
+		tracks_height);
+}
+
+void Direct3D11_Update_Terrain_Tracks(const unsigned char * texels, unsigned pitch, unsigned x, unsigned y,
+	unsigned width, unsigned height)
+{
+	if (Active) {
+		Backend.Update_Terrain_Tracks(texels, pitch, x, y, width, height);
+	}
+}
+
+bool Direct3D11_Holds_Terrain_Snow()
+{
+	return Active && Backend.Holds_Terrain_Snow();
+}
+
 void Direct3D11_Set_Soft_Particles(bool soft)
 {
 	if (Active) {
@@ -786,9 +905,10 @@ bool Direct3D11_Fill_Smoke_Map(const float * casters, unsigned count, float stre
 }
 
 bool Direct3D11_Upload_Shadow_Casters(const float * const * worlds, const unsigned * first_bones,
-	unsigned instance_count, const float * const * bones, unsigned bone_count)
+	unsigned instance_count, const float * const * bones, unsigned bone_count,
+	void (*parallel_for)(int count, int granularity, void (*work)(int index, void * context), void * context))
 {
-	return Active && Backend.Upload_Shadow_Casters(worlds, first_bones, instance_count, bones, bone_count);
+	return Active && Backend.Upload_Shadow_Casters(worlds, first_bones, instance_count, bones, bone_count, parallel_for);
 }
 
 bool Direct3D11_Upload_Shadow_Skin(const DX11ShadowSkinVertex * vertices, unsigned count,
@@ -837,6 +957,20 @@ void Direct3D11_Set_Scene_View(const float view[16])
 	}
 }
 
+void Direct3D11_Set_Motion_View(const float view[16])
+{
+	if (Active) {
+		Backend.Set_Motion_View(view);
+	}
+}
+
+void Direct3D11_Jitter_Projection(float projection[16])
+{
+	if (Active) {
+		Backend.Apply_Camera_Jitter(projection);
+	}
+}
+
 void Direct3D11_Set_Smoke_Glow(bool glow)
 {
 	if (Active) {
@@ -844,11 +978,32 @@ void Direct3D11_Set_Smoke_Glow(bool glow)
 	}
 }
 
-void Direct3D11_Set_Fire_Look(bool fire)
+void Direct3D11_Set_Card_Look(RenderParticles::CardLook look)
 {
 	if (Active) {
-		Backend.Set_Fire_Look(fire);
+		Backend.Set_Card_Look(look);
 	}
+}
+
+bool Direct3D11_Instancing_Ready()
+{
+	static const bool turned_off = getenv("ZHR_NO_INSTANCING") != NULL;
+	return !turned_off && Direct3D11_Present_Is_Enabled() && Backend.Instancing_Ready();
+}
+
+bool Direct3D11_Set_Instances(const float * const * worlds, unsigned count)
+{
+	return Active && Backend.Set_Instances(worlds, count);
+}
+
+bool Direct3D11_Instanced_Draw_Made()
+{
+	return Active && Backend.Instanced_Draw_Made();
+}
+
+void Direct3D11_Instancing_Statistics(unsigned long long & draws, unsigned long long & instances)
+{
+	Backend.Instancing_Statistics(draws, instances);
 }
 
 void Direct3D11_Set_Heat_Splats(const float * splats, unsigned count)
@@ -1061,6 +1216,23 @@ void Direct3D11_Ray_Traced_Lights()
 	}
 }
 
+void Direct3D11_Ray_Traced_Bounces()
+{
+	if (Active && Backend.Trace_Ray_Bounces()) {
+		Backend.Resume_Scene();
+	}
+}
+
+void Direct3D11_Set_Light_Bounces(int bounces)
+{
+	Backend.Set_Light_Bounces(bounces > 0 ? static_cast<unsigned>(bounces) : 0u);
+}
+
+void Direct3D11_Set_Ray_Denoiser(bool on)
+{
+	Backend.Set_Ray_Denoiser(on);
+}
+
 void Direct3D11_Ray_Traced_Shadows()
 {
 	if (Active && Backend.Trace_Ray_Shadows()) {
@@ -1256,13 +1428,44 @@ void Direct3D11_Finish_Scene(bool world)
 		// The chain's occlusion and whatever tests against the depth over the interface read it
 		// single-sampled.
 		Backend.Resolve_Scene_Depth();
+		if (MotionProbe) {
+			Backend.Scene_Motion();
+		}
+		// The depth of field's way from depth to eye distance, or none on a frame with no world.
+		float world_from_clip[16];
+		const bool eye_known = world && Backend.Scene_World_From_Clip(world_from_clip);
+		DX11Post_Set_Eye_From_Depth(eye_known ? world_from_clip[11] : 0.0f, eye_known ? world_from_clip[15] : 0.0f);
+		if (eye_known && Post.Wants_Depth_Of_Field_Program()) {
+			std::vector<unsigned char> code;
+			if (Backend.Compile_Pixel_Program(Post.Depth_Of_Field_Program_Source(), "dx11dof", code) && !code.empty()) {
+				Post.Load_Depth_Of_Field_Program(&code[0], code.size());
+			} else {
+				Post.Load_Depth_Of_Field_Program(NULL, 0);
+			}
+		}
+		hand_dlss_its_inputs();
+		if (world && FrameGenWanted) {
+			FrameGenMotion = Backend.Scene_Motion();
+		}
 		// -heathaze bends the finished world in its own target before the chain reads it.  With no
 		// splats set (the switch off) it returns before touching anything.
 		Post.Heat_Haze_Scene(Device.Get_Depth_Texture());
 	}
 	if (Active && Post.Run_Chain()) {
+		// A camera cut or a frame with no camera before it has nothing to go half way from.  The
+		// world itself is kept once the health bars are on it (Direct3D11_World_Overlays_Drawn).
+		if (FrameGenMotion != NULL && (!Backend.Motion_Has_History() || Backend.Motion_Is_Cut())) {
+			FrameGen.Forget();
+		}
+		FrameGenKeepPending = FrameGenMotion != NULL;
 		take_the_frame_to_the_screen();
+	} else if (world) {
+		FrameGenMotion = NULL;
 	}
+	if (DlssHanded && !Post.Drew_With_Dlss()) {
+		say_dlss("off this frame: " + Dlss.Reason() + ", EASU instead");
+	}
+	DlssDrewLastFrame = DlssHanded && Post.Drew_With_Dlss();
 	Backend.Forget_Bindings();
 }
 
@@ -1321,6 +1524,110 @@ void Direct3D11_Stale_Backdrop()
 	}
 }
 
+// Each thing said once a session: a frame that refuses DLSS between two that take it would otherwise
+// alternate two lines into the log every frame.
+static void say_dlss(const std::string & line)
+{
+	static std::set<std::string> said;
+	if (said.insert(line).second) {
+		DlssReports.push_back(line);
+	}
+}
+
+// At the top of a frame, before the jitter moves on: whether DLSS takes this frame, so the jitter is
+// on exactly for the frames it resolves.  A multisampled scene keeps EASU.
+static void choose_dlss()
+{
+	bool running = false;
+	if (DX11Post_Upscaler() == DX11_UPSCALE_DLSS) {
+		if (!DlssStartTried) {
+			DlssStartTried = true;
+			// The folder in the system's code page, as the game made it: a profile named in Turkish
+			// letters widened byte by byte would name a folder that is not there.
+			std::wstring folder(L".");
+			const int length = MultiByteToWideChar(CP_ACP, 0, ShaderCacheDirectory.c_str(), -1, NULL, 0);
+			if (!ShaderCacheDirectory.empty() && length > 1) {
+				folder.resize(length);
+				MultiByteToWideChar(CP_ACP, 0, ShaderCacheDirectory.c_str(), -1, &folder[0], length);
+				folder.resize(length - 1);
+			}
+			Dlss.Start(Device.Get_Device(), folder.c_str());
+		}
+		const unsigned render_width = Device.Get_Scene_Width();
+		const unsigned render_height = Device.Get_Scene_Height();
+		const unsigned display_width = Device.Get_Width();
+		const unsigned display_height = Device.Get_Height();
+		if (Device.Get_Sample_Count() > 1) {
+			say_dlss("off: the scene is multisampled, EASU instead");
+		} else if (Dlss.Fit(Device.Get_Device(), Device.Get_Context(), render_width, render_height, display_width,
+				display_height)) {
+			running = true;
+			if (Dlss.Fresh()) {
+				Backend.Forget_Bindings();	// NGX made its feature on the context
+			}
+			char line[160];
+			snprintf(line, sizeof(line), "on, %s, %ux%u to %ux%u", Dlss.Quality_Name(), render_width, render_height,
+				display_width, display_height);
+			say_dlss(line);
+		} else {
+			say_dlss("off: " + Dlss.Reason() + ", EASU instead");
+		}
+	} else if (DlssThisFrame) {
+		say_dlss("off: the Upscaler is not DLSS");
+	}
+	DlssThisFrame = running;
+	Backend.Set_Camera_Jitter(running || JitterSwitch);
+}
+
+const char * Direct3D11_Take_Dlss_Report()
+{
+	if (DlssReports.empty()) {
+		return NULL;
+	}
+	DlssReportTaken = DlssReports.front();
+	DlssReports.pop_front();
+	return DlssReportTaken.c_str();
+}
+
+// This frame's inputs beside the frame, made before the chain since the vectors pass rebinds the
+// scene target; none when DLSS is off or there is no camera to take the vectors from.
+static void hand_dlss_its_inputs()
+{
+	ZhrDlssFrame inputs;
+	memset(&inputs, 0, sizeof(inputs));
+	ID3D11ShaderResourceView * motion = DlssThisFrame ? Backend.Scene_Motion() : NULL;
+	DlssHanded = motion != NULL && Device.Get_Depth_Texture() != NULL;
+	if (!DlssHanded) {
+		if (DlssThisFrame) {
+			say_dlss("off this frame: no scene camera for the motion vectors, EASU instead");
+		}
+		Post.Set_Temporal(NULL, inputs);
+		return;
+	}
+	ID3D11Resource * depth = NULL;
+	ID3D11Resource * vectors = NULL;
+	Device.Get_Depth_Texture()->GetResource(&depth);
+	motion->GetResource(&vectors);
+	inputs.Depth = depth;
+	inputs.Motion = vectors;
+	float jitter[2] = { 0.0f, 0.0f };
+	Backend.Camera_Jitter(jitter);
+	// DLSS takes the jitter as Camera_Jitter reports it.  The other sign, tried on Golden Oasis at 67
+	// (2026-12-20), laid a fine grid over the ground and stood 10.0 levels from the 100 frame against
+	// 7.4; ZHR_DLSS_JITTER_SIGN=-1 brings that back for a test.
+	static const char * sign_override = getenv("ZHR_DLSS_JITTER_SIGN");
+	static const float sign = (sign_override != NULL) ? static_cast<float>(atof(sign_override)) : 1.0f;
+	inputs.JitterX = sign * jitter[0];
+	inputs.JitterY = sign * jitter[1];
+	// No history to blend: the first frame, a frame after one DLSS did not draw (the Upscaler was
+	// something else a while, or MSAA was on), or a jump of the camera.
+	inputs.Reset = (Backend.Motion_Has_History() && DlssDrewLastFrame && !Backend.Motion_Is_Cut()) ? 0 : 1;
+	// The device keeps both alive; the chain reads them this frame.
+	depth->Release();
+	vectors->Release();
+	Post.Set_Temporal(&Dlss, inputs);
+}
+
 void Direct3D11_Begin_Scene()
 {
 	if (Active) {
@@ -1329,6 +1636,7 @@ void Direct3D11_Begin_Scene()
 		if (!FrameOpen) {
 			begin_frame();
 			Post.Open_Frame();
+			choose_dlss();
 			Backend.Open_Frame();
 		}
 		// Before the backend binds anything: the scene goes wherever this says it goes, and a frame
@@ -1336,6 +1644,11 @@ void Direct3D11_Begin_Scene()
 		// than half way through.
 		Post.Begin_Frame();
 		ID3D11RenderTargetView * scene = Post.Scene_View();
+		if (scene == NULL && Device.Get_Render_Scale() != DX11DeviceClass::FULL_RENDER_SCALE) {
+			// A world drawn small needs the chain to bring it up; without one it goes full size from
+			// the next frame on, and this one draws at full size into the swap chain.
+			RenderScaleRefused = true;
+		}
 		Device.Set_Scene_View(scene);
 		// The Glow option's boost needs the half float scene: in eight bits it would only clip.
 		Backend.Set_Additive_Gain((scene != NULL && Post.Scene_Is_Float())
@@ -1408,6 +1721,28 @@ unsigned char * Direct3D11_Capture_Back_Buffer(unsigned & width, unsigned & heig
 				(const unsigned char *)mapped.pData + row * mapped.RowPitch, pitch);
 		}
 		Device.Get_Context()->Unmap(staging, 0);
+	}
+
+	// ZHR_FRAMEGEN_PROBE: Frame Generation's picture of this moment goes on top of the finished frame
+	// in one screenshot twice as tall, for proving it in a running game.
+	static const bool frame_gen_probe = getenv("ZHR_FRAMEGEN_PROBE") != NULL;
+	if (pixels != NULL && frame_gen_probe && FrameGenMotion != NULL
+			&& FrameGen.Draw_Between(Device, FrameGenMotion)) {
+		Device.Get_Context()->CopyResource(staging, back_buffer);
+		FrameGen.Put_Back(Device);
+		Backend.Forget_Bindings();
+		if (SUCCEEDED(Device.Get_Context()->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+			unsigned char * both = new unsigned char[pitch * height * 2];
+			for (unsigned row = 0; row < height; ++row) {
+				memcpy(both + row * pitch, (const unsigned char *)mapped.pData + row * mapped.RowPitch,
+					pitch);
+			}
+			memcpy(both + pitch * height, pixels, pitch * height);
+			Device.Get_Context()->Unmap(staging, 0);
+			delete [] pixels;
+			pixels = both;
+			height *= 2;
+		}
 	}
 
 	staging->Release();
@@ -1491,6 +1826,86 @@ void Direct3D11_Release_Frame_Copies()
 	}
 }
 
+// The generated picture goes to the screen and the finished frame back on the back buffer.  With
+// vsync each present takes its own refresh; without it the finished frame waits half of what this
+// frame took since the last real present.  Not half the spacing between real presents: that holds
+// the wait itself, which then grows until it equals the frame and the real rate halves for nothing.
+// The wait sleeps until the last millisecond and spins it.  Each present takes its own count of the
+// frame-latency waitable, or the queue fills past its two frames.
+static void show_generated_frame()
+{
+	LARGE_INTEGER shown;
+	QueryPerformanceCounter(&shown);
+	if (!Device.Present(VSyncRequested ? 1 : 0) && PresentFailure == S_OK) {
+		PresentFailure = Device.Last_Present_Result();
+	}
+	FrameGen.Put_Back(Device);
+	++FramesGenerated;
+	Device.Wait_For_Frame(FRAME_GEN_QUEUE_WAIT_MS);
+	if (VSyncRequested || LastRealPresent.QuadPart == 0) {
+		return;
+	}
+	const double half = elapsed_ms(LastRealPresent, shown) * 0.5;
+	const double wait_ms = (half < FRAME_GEN_LONGEST_WAIT_MS) ? half : FRAME_GEN_LONGEST_WAIT_MS;
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	const double sleep_ms = wait_ms - elapsed_ms(shown, now) - FRAME_GEN_SLEEP_MARGIN_MS;
+	if (sleep_ms > 0.0) {
+		// Sleep(1) ends up to 2 ms late; a high resolution timer does not (GameEngine's render cap).
+		static HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+			TIMER_ALL_ACCESS);
+		LARGE_INTEGER due;
+		due.QuadPart = -(LONGLONG)(sleep_ms * 10000.0);	// relative, in 100 ns
+		if (timer != NULL && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+			WaitForSingleObject(timer, INFINITE);
+		}
+	}
+	for (;;) {
+		QueryPerformanceCounter(&now);
+		if (elapsed_ms(shown, now) >= wait_ms) {
+			break;
+		}
+		YieldProcessor();
+	}
+}
+
+// The world with the health bars, names and chevrons that stand on it, before the interface:
+// Frame Generation's newer half.  Those overlays move with the ground on the picture between.
+void Direct3D11_World_Overlays_Drawn()
+{
+	if (!FrameGenKeepPending) {
+		return;
+	}
+	FrameGenKeepPending = false;
+	if (!FrameGen.Keep_World(Device)) {
+		FrameGenMotion = NULL;
+	}
+}
+
+static void note_real_present()
+{
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	LastRealPresent = now;
+}
+
+const char * Direct3D11_Frame_Generation(bool on)
+{
+	if (on == FrameGenWanted) {
+		return NULL;
+	}
+	FrameGenWanted = on;
+	FrameGen.Forget();
+	FrameGenKeepPending = false;
+	if (!on) {
+		FrameGen.Release();	// three display size copies
+	} else if (Active) {
+		FrameGen.Create_Programs(Device.Get_Device());
+	}
+	return on ? "on: a picture between every two the scene draws, the interface from the newer"
+		: "off";
+}
+
 void Direct3D11_End_Scene(bool flip_frames)
 {
 	if (!Active || !flip_frames) {
@@ -1499,10 +1914,27 @@ void Direct3D11_End_Scene(bool flip_frames)
 	if (PresentRequested) {
 		Direct3D11_Finish_Frame();
 	}
-	end_frame();
-	if (PresentRequested && !Device.Present(VSyncRequested ? 1 : 0) && PresentFailure == S_OK) {
-		PresentFailure = Device.Last_Present_Result();
+	const bool generated = PresentRequested && FrameGenMotion != NULL
+		&& FrameGen.Draw_Between(Device, FrameGenMotion);
+	if (FrameGenMotion == NULL) {
+		FrameGen.Forget();	// the pair has to be two frames running
 	}
+	FrameGenMotion = NULL;
+	end_frame();
+	Direct3D11_Latency_Mark_Frame_End();
+	if (generated) {
+		Backend.Forget_Bindings();
+		show_generated_frame();
+	}
+	if (PresentRequested) {
+		note_real_present();
+		Direct3D11_Latency_Mark_Present(false);
+		if (!Device.Present(VSyncRequested ? 1 : 0) && PresentFailure == S_OK) {
+			PresentFailure = Device.Last_Present_Result();
+		}
+		Direct3D11_Latency_Mark_Present(true);
+	}
+	follow_render_scale();
 	Backend.Save_Shader_Cache_If_Due();
 }
 
@@ -1723,6 +2155,11 @@ void Direct3D11_Program_Statistics(unsigned & shipped, unsigned & held, unsigned
 	shipped = Active ? Backend.Shipped_Program_Count() : 0;
 	held = Active ? Backend.Compiled_Program_Count() : 0;
 	Backend.Compile_Statistics(off_frame, longest_milliseconds, draws_waited);
+}
+
+void Direct3D11_Compile_Off_Frame(bool enabled)
+{
+	Backend.Set_Compile_Off_Frame(enabled);
 }
 
 void Direct3D11_Take_Frame_Cost(double & pipeline_milliseconds, unsigned & pipelines,

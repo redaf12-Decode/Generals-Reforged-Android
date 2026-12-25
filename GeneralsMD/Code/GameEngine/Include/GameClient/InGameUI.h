@@ -54,6 +54,7 @@
 #include <string>
 #include <vector>
 
+#include "GameClient/HudCall.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/RadiusDecal.h"
 #include "GameClient/View.h"
@@ -83,16 +84,48 @@ enum ShadowType : Int;
 enum CanAttackResult : Int;
 enum ScienceType : Int;
 
-/** The smoke signals a player drops for their allies, carried as the integer argument of
+/** The signals a player drops for their allies, carried as the integer argument of
   * MSG_PLACE_SIGNAL.  The value arrives from another machine, so the receiving side range-checks
-  * it against SIGNAL_KIND_COUNT. */
+  * it against SIGNAL_KIND_COUNT, and replays carry it, so a new kind goes last. */
 enum SignalKind
 {
 	SIGNAL_ATTACK,
 	SIGNAL_DEFEND,
 	SIGNAL_ATTENTION,
+	SIGNAL_DANGER,					///< the ping wheel's own from here on, with no key
+	SIGNAL_HELP,
+	SIGNAL_ON_MY_WAY,
+	SIGNAL_SCOUT,
+	SIGNAL_ENEMY,
 	SIGNAL_KIND_COUNT
 };
+
+/** Everything about a signal's mark that moves, at one moment of its life. */
+struct SignalMoment
+{
+	Real climb;							///< how much of its height the shaft has reached
+	Real width;							///< the shaft's, of its resting width
+	Real shaft;							///< strengths from here on, 0 to 1 and past it for a moment at the start
+	Real rays;
+	Real raysMirrored;			///< the mirrored copy's share of the rays' strength
+	Real flare;
+	Real pool;
+	Real poolBody;
+	Real ring;
+	Real ringReach;					///< how far out the ring has run, of its reach
+	Real icon;
+	Real iconScale;
+	Real iconHeight;				///< pixels above the spot at 1080 lines
+	Real flash;
+};
+/// `age` wall seconds after the signal came, `left` seconds before its mark goes
+SignalMoment Signal_moment( SignalKind kind, Real age, Real left );
+/// a signal's picture by its kind, ReforgedPing<piece><kind>; NULL when the art is not there
+const Image *Signal_image( const char *piece, SignalKind kind );
+/// the picture on the button a power is fired from; NULL for no power and for one with no button
+const Image *superweaponCameo( const SpecialPowerTemplate *power );
+/// a sender's colour as light: a dark one raised until it shines, its luma at least `lumaFloor`
+RGBColor Signal_light( Color sender, Real lumaFloor );
 
 // ------------------------------------------------------------------------------------------------
 enum RadiusCursorType : Int
@@ -233,7 +266,7 @@ public:
 	void drawName(Int x, Int y, Color color, Color dropColor);
 	void drawTime(Int x, Int y, Color color, Color dropColor);
 	Real getHeight() const;
-	/// the strings setText fills, for a layout that places them itself (the Red Alert style rows)
+	/// the strings setText fills, for a layout that places them itself
 	DisplayString *getNameString() const { return m_nameDisplayString; }
 	DisplayString *getTimeString() const { return m_timeDisplayString; }
 
@@ -420,10 +453,15 @@ public:  // ********************************************************************
 	virtual void message( UnicodeString format, ... );				  ///< display a message to the user
 	virtual void message( AsciiString stringManagerLabel, ... );///< display a message to the user
 	void playerMessage( Player *player, const UnicodeString &text );	///< a message about that player, in his colour
-	void chatMessage( Player *player, const UnicodeString &text );		///< a line of chat, "[name] text" in his colour
-	/// a watcher's line for a general's power or superweapon used, "name: power" in the user's colour, with a
-	/// radar ping where it went; a click on the line looks there. Client only; the logic calls it mid-tick
-	void powerUsedMessage( const Player *owner, const UnicodeString &power, const Coord3D *at );
+	/// a line of chat, "[name] text" in his colour; toAllies when only his allies were sent it
+	void chatMessage( Player *player, const UnicodeString &text, Bool toAllies = FALSE );
+	/// a general's power or superweapon used: a plate of the feed, or for a watcher in EA's list "name: power" in
+	/// the user's colour, a click looking where it went.  A watcher's radar pings there.  Client only; the logic
+	/// calls it mid-tick
+	void powerUsedMessage( const Player *owner, const SpecialPowerTemplate *power, Bool isSuperweapon,
+		const UnicodeString &powerName, const Coord3D *at );
+	/// brief world-space ability callout floating over a unit/building when it activates a skill or power; client only
+	void noteUnitAbilityUsed( const Object *caster, const SpecialPowerTemplate *power );
 	virtual void toggleMessages( void ) { m_messagesOn = 1 - m_messagesOn; }	///< toggle messages on/off
 	virtual Bool isMessagesOn( void ) { return m_messagesOn; }	///< are the display messages on
 	void freeMessageResources( void );				///< empty the message list
@@ -499,6 +537,8 @@ public:  // ********************************************************************
 	/// the same against a given seat colour, 0x00RRGGBB: a kind within reach of the seat's hue takes
 	/// its alternate, so an order never wears the player's own ring colour
 	static UnsignedInt orderKindColor( OrderHintKind kind, UnsignedInt seat );
+	/// the order the formation line being dragged will give
+	OrderHintKind getFormationDragKind( void ) const;
 
 	struct OrderHint
 	{
@@ -1195,6 +1235,7 @@ public:  // ********************************************************************
 	/// inside the side bars' 345 wide radar box
 	enum { PRODUCTION_LIST_COLUMNS = 4, PRODUCTION_LIST_CELLS = 4 };
 	enum { SUPERWEAPON_LIST_COLUMNS = 6, SUPERWEAPON_LIST_CELLS = 12 };	///< two rows at most
+	enum { SUPERWEAPON_LIST_OPEN_CELLS = 48 };	///< eight rows: the most the tray opens to under the pointer
 	struct ProductionListSlot
 	{
 		ObjectID			producer;						///< the building it is queued on, or the building going up
@@ -1212,6 +1253,8 @@ public:  // ********************************************************************
 	/// A production cell takes the camera to its building, or with `cancel` takes the newest of its
 	/// items off that building's queue; one of your own superweapons takes the camera to it
 	Bool handleHudCellClick( const ICoord2D *mouse, Bool cancel );
+	/// the superweapon whose cell is at `mouse`, as an Alt click tells the allies of it (HudCall.h); FALSE over none
+	Bool superweaponCallAt( const ICoord2D &mouse, HudCall *call ) const;
 	/// Click on the GG surrender countdown Cancel button or the Match Paused Resume button
 	Bool handleOverlayClick( const ICoord2D *mouse );
 	/// Escape cancels an active GG surrender countdown
@@ -1222,12 +1265,12 @@ public:  // ********************************************************************
 	void cancelGGCountdown( void );
 	Bool isGGCountdownActive( void ) const { return m_ggCountdownActive; }
 
-	/// The wheel over the airlift panel, drawn on the last pass: TRUE when the panel is under it; over a
-	/// unit's cell it moves the count
-	Bool handleAirliftWheel( const ICoord2D *mouse, Real notches );
 	/// The wheel over the observer board, drawn on the last pass: TRUE when the board is under it; it steps
 	/// the picked stat
 	Bool handleConsoleWheel( const ICoord2D *mouse, Real notches );
+	/// The wheel over the superweapon cameo tray, drawn on the last pass: TRUE when the tray is under it;
+	/// it scrolls the tray a row a notch
+	Bool handleSuperweaponWheel( const ICoord2D *mouse, Real notches );
 	/// what a press on the observer HUD or one of its hotkeys does (InGameUI.cpp's ConsoleAction)
 	void runConsoleAction( Int action, Int arg );
 	/// one of the observer HUD's CommandMap commands (MSG_META_OBSERVER_*): TRUE when the local player
@@ -1254,9 +1297,6 @@ public:  // ********************************************************************
 
   // mouse over information	
 	virtual DrawableID getMousedOverDrawableID( void ) const;	///< Get drawble ID of drawable under cursor
-	/// the Red Alert style layout is on and `pixel` is on its steel (sidebar, strip or card), where the
-	/// world under it is not to be picked; always FALSE under Classic
-	Bool isOverSidebarHud( const ICoord2D &pixel ) const;
 	
 	/// Set the ingame flag as to if we have the Quit menu up or not
 	virtual void setQuitMenuVisible( Bool t ) { m_isQuitMenuVisible = t; }
@@ -1322,15 +1362,52 @@ public:  // ********************************************************************
 		* money figure goes through here, which decides who sees it: the owner and his allies, and an
 		* observer or replay viewer, never an enemy.  Client only; logic may call it mid-tick. */
 	void addMoneyText( Int amount, const Coord3D *pos, const Player *owner );
-	/// an ally signal's mark laid on the ground in the sender's colour, there until logic frame dieFrame
-	void addSignalMark( SignalKind kind, const Coord3D &pos, Color color, UnsignedInt dieFrame );
-	/// a signal button pressed: the next left click on the ground or the radar drops that signal there
-	void armSignal( SignalKind kind ) { m_armedSignal = kind; }
-	void disarmSignal( void ) { m_armedSignal = SIGNAL_KIND_COUNT; }
-	Bool isSignalArmed( void ) const { return m_armedSignal != SIGNAL_KIND_COUNT; }
-	SignalKind getArmedSignal( void ) const { return m_armedSignal; }	///< SIGNAL_KIND_COUNT for none
-	/// sends the armed signal to `world` and disarms; FALSE, doing nothing, when none is armed
-	Bool placeArmedSignal( const Coord3D &world );
+	/** What a signal was put on, as the local player knew it when it came: a truck that takes a disguise after
+		* that, or drops one, is no longer the thing the signal named, and nothing follows it. */
+	struct SignalTarget
+	{
+		ObjectID id;								///< INVALID_ID for the ground
+		const ThingTemplate *thing;	///< what he takes it for and whose, both NULL when he does not see it
+		const Player *owner;
+	};
+	enum SignalDecal { SIGNAL_POOL_BODY, SIGNAL_RING_BODY, SIGNAL_POOL_LIGHT, SIGNAL_RING_LIGHT, SIGNAL_DECAL_COUNT };
+	struct SignalMark
+	{
+		Shadow *decal[ SIGNAL_DECAL_COUNT ];	///< NULL where the kind has none or the decal manager had no room
+		SignalKind kind;
+		UnsignedInt dieFrame;				///< the logic frame it goes, the radar's event with it
+		Coord3D pos;
+		Coord3D origin;							///< where the sender's units stood, for on my way's line on the radar; pos without any
+		SignalTarget target;				///< pos goes with it while the local player sees it
+		Real targetHeight;					///< how far over pos the icon starts: the target's top, its altitude in it; 0 on the ground
+		Real targetRadius;					///< the target's, which the ring runs out past; 0 on the ground
+		Color color;								///< the sender's
+		UnsignedInt bornMs;					///< the wall clock it came at
+	};
+	/// an ally signal's mark in the sender's colour, on the ground or its target and on the radar until logic frame dieFrame
+	void addSignalMark( SignalKind kind, const Coord3D &pos, const Coord3D &origin, ObjectID target, Color color, UnsignedInt dieFrame );
+	const std::vector< SignalMark > &getSignalMarks( void ) const { return m_signalMarks; }
+	/// the signal's sound and its line of text, naming its target as the local player knows it; a click on it looks at pos
+	void announceSignal( Player *sender, SignalKind kind, ObjectID target, const Coord3D &pos );
+	/// the unit or building under a pixel that a signal goes on, INVALID_ID over bare ground
+	static ObjectID pickSignalTarget( const ICoord2D &pixel );
+	/// place to where a signal's target stands now, untouched while the local player does not see it
+	static void followSignalTarget( const SignalTarget &target, Coord3D *place );
+	/// the signal and, for attack, defend and help, the request to computer allies at the same spot
+	void sendSignal( SignalKind kind, const Coord3D &world, ObjectID target );
+	Bool canSendSignals( void ) const;			///< a live player in a skirmish or a network game, no replay
+
+	/** The ping wheel: Alt and the left button held still on the ground opens eight signals round the
+		* press, and letting go over one sends it there.  A press that moves first or lets go first is an
+		* ordinary Alt click or Alt box.  From the moment it opens it owns the left button until the
+		* button comes up: SelectionXlat hands it the press and the release and eats what lies between. */
+	void pingWheelPress( const ICoord2D &pixel );
+	void pingWheelRelease( void );					///< the left button came up: the aimed slice goes out
+	void pingWheelCancel( void );						///< nothing goes out; an open wheel still owns the button till it comes up
+	Bool pingWheelOwnsButton( void ) const { return m_pingWheel.state >= PING_WHEEL_OPEN; }
+	void pingWheelClickTaken( void ) { if( m_pingWheel.state == PING_WHEEL_RELEASED ) m_pingWheel.state = PING_WHEEL_IDLE; }	///< the release's click went where it belongs
+	/// the slice under `cursor` on a wheel round `centre`, clockwise from twelve o'clock; SIGNAL_KIND_COUNT inside the hub
+	static SignalKind pingWheelSlice( const ICoord2D &centre, const ICoord2D &cursor, Int hubRadius );
 
 	// Drawable caption stuff
 	AsciiString	getDrawableCaptionFontName( void )	{ return m_drawableCaptionFont; }
@@ -1545,6 +1622,10 @@ public:
 		* was: the terrain draws them after whatever shroud it laid down. */
 	virtual void drawOrderRings( Bool shadeByShroud ) { }
 
+	/** The wall of light standing on a formation line while it is dragged out, and for a moment after.
+		* It stands in the world, so the scene draws it over every solid object, depth tested. */
+	virtual void drawOrderCurtain( void ) { }
+
 	/// the control socket's "spectator" verb: the camera, the followed player, the fog, and replay
 	/// pause, seek and speed
 	void runSpectatorAction( const std::string &action );
@@ -1595,6 +1676,7 @@ protected:
 	IRegion2D										m_dragSelectRegion;														///< if isDragSelecting is TRUE, this contains select region
 	Bool												m_isFormationDragging;												///< TRUE while a formation line is being drawn (fork)
 	std::vector<ICoord2D>				m_formationDragPoints;												///< the traced curve, in pixels, first point is where it started
+	std::vector<Coord3D>				m_formationDragGround;												///< the same curve on the ground, short of the points past the horizon (updateFormationHints)
 	Int													m_formationDragSpacing;												///< pixels a new point has to earn, doubled each time the curve fills up
 	std::vector<OrderHint>			m_orderHints;																	///< who is going where, one per unit and queued point
 	std::vector<OrderHint>			m_drawnOrderHints;														///< the same, units headed the same way bunched into one
@@ -1634,7 +1716,8 @@ protected:
 	void numberOrderHints( void );															///< a unit with more than one place to go numbers them
 	void markOrderHints( void );																///< flag or joint on each hint's end
 	Bool isHiddenByShroud( const Object *obj ) const;						///< is the shroud over this, for the player at this machine
-	Bool												m_displayedMaxWarning;                        ///< keeps the warning from being shown over and over
+	Bool aimOrderHint( OrderHint& hint, const Object *target ) const;	///< end the line at the target, or at the ground a building in the fog is remembered on; FALSE draws none
+	Bool												m_displayedMaxWarning;                       ///< keeps the warning from being shown over and over
 	const CommandButton *				m_pendingGUICommand;										///< GUI command that needs additional interaction from the user
 	BuildProgress								m_buildProgress[ MAX_BUILD_PROGRESS ];	///< progress for building units
 	const ThingTemplate *				m_pendingPlaceType;											///< type of built thing we're trying to place
@@ -1698,6 +1781,16 @@ protected:
 	enum { HUD_OVERLAY_POINT_SIZE = 9 };	///< small: this sits over the battlefield, not in a panel
 	enum { HUD_CLOCK_POINT_SIZE = 7 };		///< smaller still, and bold: the clock/rate plate is a glance, not a read
 
+	/// words of the info strip in one colour; the first of a group has the divider on its left
+	struct InfoStripRun
+	{
+		UnicodeString text;
+		Color color;
+		Bool opensGroup;
+	};
+	void sampleInfoStripRates( void );		///< the picture and tick rates the strip shows, once a drawn frame
+	void gatherInfoStrip( std::vector< InfoStripRun > &runs ) const;	///< the player's readout, left to right
+	void drawInfoStrip( const std::vector< InfoStripRun > &runs );		///< its plate, dividers and words in the top right corner
 	void drawHudOverlay( void );					///< the top right info strip (ShowNetBox), peace time at its end
 	void drawOnlineNotice( void );				///< the online service's notice banner, on every screen, over everything
 	Int hudStripBottom( void ) const;			///< first screen row below that strip, 0 while it is not drawn
@@ -1710,17 +1803,33 @@ protected:
 	DisplayString *cellString( DisplayString *&string, const UnicodeString &text );	///< a cell's kept readout string
 	void drawCellSeconds( DisplayString *&string, Int seconds, const IRegion2D &cameo, const Image *plate );	///< "45s" in a cameo's corner
 
-	SignalKind									m_armedSignal;						///< the signal the next click drops; SIGNAL_KIND_COUNT for none
-	enum { SIGNAL_MARK_DECALS = 6 };		///< the glyph and up to two moving layers, each a fill and its edge
-	struct SignalMark
-	{
-		Shadow *decal[ SIGNAL_MARK_DECALS ];	///< fill, edge of the glyph, then of each moving layer; NULL past the kind's own
-		SignalKind kind;
-		UnsignedInt dieFrame;				///< the logic frame it goes, the radar's mark with it
-	};
 	std::vector< SignalMark >		m_signalMarks;
-	void updateSignalMarks( void );
+	void updateSignalMarks( Real tickShare );
+	void drawSignals( void );
 	void clearSignalMarks( void );
+
+	enum PingWheelState
+	{
+		PING_WHEEL_IDLE,
+		PING_WHEEL_PRESSED,					///< Alt and the left button went down and have not moved or let go yet
+		PING_WHEEL_OPEN,
+		PING_WHEEL_SPENT,						///< cancelled while open: the button is still the wheel's until it comes up
+		PING_WHEEL_RELEASED					///< the button came up; MetaEvent puts the click it makes after the release, and that click is the wheel's too
+	};
+	struct PingWheel
+	{
+		PingWheelState state;
+		ICoord2D press;							///< where the button went down
+		ICoord2D centre;						///< the wheel's middle: the press, moved in to keep the ring on the screen
+		UnsignedInt pressMs;				///< the wall clock at the press
+		Bool mouseHeld;							///< the mouse itself had the button down at the press, so it is watched for a release no translator saw
+		Coord3D world;							///< the ground under the press, where the signal goes
+		ObjectID target;						///< what the press landed on, which the signal goes on instead; INVALID_ID for the ground
+	};
+	PingWheel										m_pingWheel;
+	DisplayString								*m_pingWheelLabel;
+	void updatePingWheel( void );
+	void drawPingWheel( void );
 
 	//
 	// The message list: EA's column of six lines in the top left corner, each in its own colour,
@@ -1745,8 +1854,6 @@ protected:
 	UnsignedInt									m_dozerCheckFrame;				///< the logic frame watchDozers last looked on
 	Bool												m_hadDozer[ MAX_PLAYER_COUNT ];	///< that player had a dozer or worker then
 
-	DisplayString *							m_hudDisplayString;			///< the info strip's readout (clock / rates)
-	DisplayString *							m_peaceTimeDisplayString;	///< the info strip's red peace time segment
 	/// the broadcast's string for what key names, in font at points, holding text: one string per
 	/// thing written, so a text is laid out again only when it changes
 	DisplayString *broadcastText( const std::string &key, const UnicodeString &text, const char *font, Int points, Bool bold );
@@ -1766,9 +1873,7 @@ protected:
 	UnsignedInt									m_hudLastSampleMs;			///< wall clock of that sample
 	RateReading									m_hudFps;								///< render rate
 	UnsignedInt									m_hudLastSampleLogicFrame;	///< logic frame at that same sample
-	RateReading									m_hudLogicHz;						///< logic frames actually simulated per real second
-	UnsignedInt									m_hudRealClockBaseMs;		///< wall clock the two elapsed-time readouts were aligned at
-	UnsignedInt									m_hudLastDrawMs;				///< wall clock of the previous overlay draw, so a pause can be taken back out of it
+	RateReading									m_hudTicks;							///< logic frames actually simulated per real second
 	// A script time freeze stops the logic clock, and the military subtitle's counters are
 	// logic frames, so they have to be stepped by hand while it lasts.  These two turn the
 	// wall clock into that step without drift: every update works out how many 30Hz frames
@@ -1799,8 +1904,9 @@ protected:
 	UnsignedInt									m_ggCountdownEndMs;				///< wall-clock deadline when surrender fires
 	IRegion2D										m_ggCancelRect;						///< Cancel button hitbox on the GG surrender banner
 	IRegion2D										m_pauseResumeRect;				///< Resume button hitbox on the /pause banner
-	IRegion2D										m_superweaponPlace[ SUPERWEAPON_LIST_CELLS ];
-	ObjectID										m_superweaponJump[ SUPERWEAPON_LIST_CELLS ];	///< the building a click looks at, INVALID_ID for none
+	IRegion2D										m_superweaponPlace[ SUPERWEAPON_LIST_OPEN_CELLS ];
+	ObjectID										m_superweaponJump[ SUPERWEAPON_LIST_OPEN_CELLS ];	///< the building a click looks at, INVALID_ID for none
+	HudCall											m_superweaponCall[ SUPERWEAPON_LIST_OPEN_CELLS ];	///< what an Alt click says of it
 	/// the Classic layout's superweapon lines: laid out by postDraw, drawn by drawHudOverlay, over the health bars
 	struct ClassicSuperweaponLine
 	{
@@ -1812,6 +1918,9 @@ protected:
 	std::vector< ClassicSuperweaponLine >	m_classicSuperweaponLines;
 	Int													m_superweaponCells;				///< cells drawn
 	IRegion2D										m_superweaponTab;
+	IRegion2D										m_superweaponTray;				///< the cameo tray's cells and tab, where the wheel scrolls it; empty when not drawn
+	Int													m_superweaponScroll;			///< rows of the cameo tray scrolled past (issue #316)
+	Int													m_superweaponLastScroll;	///< the most rows the last draw's list could scroll, 0 when it all fit
 	UnsignedInt									m_hudCellPass;						///< client passes, counted by update()
 	UnsignedInt									m_hudCellDrawnPass;				///< m_hudCellPass when postDraw last laid the cells out
 
@@ -1966,6 +2075,9 @@ protected:
 // the singleton
 extern InGameUI *TheInGameUI;
 
+/// where a signal on the field is in its life right now, for the world and the radar alike
+SignalMoment Signal_momentNow( const InGameUI::SignalMark &mark );
+
 //
 // A readout on a cell of the HUD: a countdown, a key, a price, a power figure, a count.  Every one
 // of them stands on a solid plate in a corner of the cell's inner rectangle, which is the cell less
@@ -1993,5 +2105,18 @@ extern void HudReadout_draw( DisplayString *text, const IRegion2D &cell, HudRead
 /** An amount of money written as the bar's money readout writes the purse: GUI:ControlBarMoneyDisplay,
 	* "$ 10,000", grouped where the scheme groups it. */
 extern UnicodeString HudMoney_format( Int amount );
+
+/// a player's name, his seat's number behind it where another one in the match has the same ("Hard AI 2")
+extern UnicodeString HudSeat_name( Player *player );
+
+/* Space during a mission's scripted scene skips it: in a campaign or Challenge mission played alone, while
+	* a script holds the input and the letterbox is up, the scene plays out as fast as the machine goes, drawn
+	* ten times a second and without its sounds, until the script hands the controls back.  Only the pace
+	* changes, so the scripts run every frame they would have and the mission starts as it would after the
+	* scene; a replay of it plays the scene at its own speed. */
+extern Bool CutsceneSkip_available( void );		///< a skippable scene is on screen now
+extern void CutsceneSkip_start( void );				///< Space was pressed: skip from here
+extern Bool CutsceneSkip_active( void );			///< skipping now; ends itself, sounds back on, once the scene is over
+extern Bool CutsceneSkip_drawsThisPass( void );	///< while skipping, the one pass a tenth of a second that draws
 
 #endif // _IN_GAME_UI_H_

@@ -280,14 +280,24 @@ static void addFireLight( Real w, Real x, Real y, Real z, Real sq, Real fade )
 		s_fireLights.push_back( fire );
 }
 
-/** A system's flames as weighted sums.  An Emissive body's colour stays white while its flipbook cools
-	* to soot, so its weight falls with the life left. */
-static void sumFlames( ParticleSystem *sys, FireLights::Flames &flames )
+/** Whether a particle of this colour lights its surroundings.  The light is the colour of fire, so a
+	* toxin's green, an anthrax's blue and a laser give none: under three quarters red, as FIRE_LOOK_BURN. */
+static Bool castsFireLight( const RGBColor &color )
+{
+	static const Real WARM_RED_SHARE = 0.75f;
+	return color.red >= WARM_RED_SHARE * max( color.green, color.blue );
+}
+
+/** A system's flames as weighted sums, for its light only those that cast any.  An Emissive body's
+	* colour stays white while its flipbook cools to soot, so its weight falls with the life left. */
+static void sumFlames( ParticleSystem *sys, Bool forLight, FireLights::Flames &flames )
 {
 	const Bool emissive = sys->getTemplate()->isEmissive();
 	for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
 	{
 		const RGBColor *c = p->getColor();
+		if (forLight && !castsFireLight( *c ))
+			continue;
 		Real pw = (c->red + c->green + c->blue) * (1.0f / 3.0f) * p->getSize();
 		if (emissive && p->m_lifetime)
 			pw *= (Real)p->getLifetimeLeft() / (Real)p->m_lifetime;
@@ -302,7 +312,7 @@ static void sumFlames( ParticleSystem *sys, FireLights::Flames &flames )
 static void gatherFireLight( ParticleSystem *sys, Real fade )
 {
 	FireLights::Flames flames;
-	sumFlames( sys, flames );
+	sumFlames( sys, TRUE, flames );
 	addFireLight( flames.w, flames.x, flames.y, flames.z, flames.sq, fade );
 }
 
@@ -334,7 +344,7 @@ static void gatherFirelights( const AABoxClass &view, UnsignedInt frame, const s
 				|| WWMath::Fabs( first->getPosition()->y - view.Center.Y ) > view.Extent.Y + FireLights::MAX_REACH)
 			continue;
 		FireLights::Flames flames;
-		sumFlames( systems[ i ], flames );
+		sumFlames( systems[ i ], TRUE, flames );
 		flames.scale( fades[ i ] );
 		s_firelightGroups.add( flames );
 	}
@@ -411,8 +421,76 @@ static const Real HEAT_BEAM_MAX_SHIFT = 0.003f;
 static const Real HEAT_BEAM_STILL_SCALE = 1.0f;		///< the still band's half width over the body's half width
 static const Real HEAT_BEAM_STILL_FADE = 0.75f;		///< and the distance beyond it over which the bending comes up
 
+// An orbital beam's foot (LaserHeat::landed): the air over the burn rises and shimmers like a big
+// fire's, wider than the sleeve up the beam and over twice as hard.
+static const HeatLook HEAT_ORBITAL_LOOK =
+	{ 50.0f, 50.0f, 0.8f, 1.8f, 0.5f, 0.008f, 1.0f, 0.0f, HEAT_HAZE_CLEARANCE };
+
 static std::vector<float> s_heatSplats;	///< kept so the gather does not allocate
 static std::vector<LaserHeat> s_heatBeams;
+
+/** One column of shimmer standing on centre, radius wide and look.stretch times that tall, its depth
+	* the centre's so what stands in front of it stays sharp; false when it is behind the camera or off
+	* the screen. A beam standing in it (beamRun, its length in world units, zero for none) is kept still
+	* in a band stillRadius wide along it, as the beams' own sleeves are, so only the air round it bends. */
+static Bool addColumnSplat( CameraClass &camera, const Vector3 &centre, Real radius, const HeatLook &look, Real strength,
+	const Vector3 &beamRun = Vector3( 0.0f, 0.0f, 0.0f ), Real stillRadius = 0.0f )
+{
+	Matrix4x4 projection;
+	camera.Get_D3D_Projection_Matrix( &projection );
+	Matrix3D view;
+	camera.Get_View_Matrix( &view );
+	float zNear, zFar;
+	camera.Get_Clip_Planes( zNear, zFar );
+	// the camera's viewport in the frame, as CameraClass::Apply sets the device's
+	const ViewportClass &viewport = camera.Get_Viewport();
+	const Real viewWidth = viewport.Max.X - viewport.Min.X;
+	const Real viewHeight = viewport.Max.Y - viewport.Min.Y;
+	const float seconds = (float)( WW3D::Get_Sync_Time() % 3600000u ) * 0.001f;
+
+	Vector3 eye, columnEye;
+	Matrix3D::Transform_Vector( view, centre, &eye );
+	Matrix3D::Transform_Vector( view, Vector3( centre.X, centre.Y, centre.Z + radius * look.lift ), &columnEye );
+	if (-eye.Z <= zNear || -columnEye.Z <= zNear)
+		return FALSE;
+	const Vector4 flameClip = projection * eye;
+	const Vector4 clip = projection * columnEye;
+	if (clip.W <= 0.0f || flameClip.W <= 0.0f)
+		return FALSE;
+	const Real x = clip.X / clip.W;
+	const Real y = clip.Y / clip.W;
+	const Real rx = radius * projection[ 0 ][ 0 ] / clip.W;
+	const Real ry = radius * look.stretch * projection[ 1 ][ 1 ] / clip.W;
+	if (WWMath::Fabs( x ) - rx > 1.0f || WWMath::Fabs( y ) - ry > 1.0f)
+		return FALSE;
+	Real shift = look.amplitude * ry * 0.5f * viewHeight;
+	if (shift > look.maxShift)
+		shift = look.maxShift;
+	// the beam's direction on the screen from the column's middle, and the still band's half width
+	Real acrossX = 0.0f, acrossY = 0.0f, still = 0.0f;
+	if (stillRadius > 0.0f)
+	{
+		Vector3 aheadEye;
+		Matrix3D::Transform_Vector( view, Vector3( centre.X, centre.Y, centre.Z + radius * look.lift ) + beamRun * ( radius / beamRun.Length() ), &aheadEye );
+		const Vector4 aheadClip = projection * aheadEye;
+		if (-aheadEye.Z > zNear && aheadClip.W > 0.0f)
+		{
+			acrossX = ( aheadClip.X / aheadClip.W - x ) * viewWidth;
+			acrossY = ( aheadClip.Y / aheadClip.W - y ) * viewHeight;
+			still = stillRadius * projection[ 1 ][ 1 ] / clip.W * 0.5f * viewHeight;
+		}
+	}
+	const float splat[ DIRECT3D11_HEAT_SPLAT_FLOATS ] = {
+		// the camera's clip space into the frame's
+		(viewport.Min.X + ( x * 0.5f + 0.5f ) * viewWidth) * 2.0f - 1.0f,
+		1.0f - (viewport.Min.Y + ( 0.5f - y * 0.5f ) * viewHeight) * 2.0f,
+		rx * viewWidth, ry * viewHeight,
+		flameClip.Z / flameClip.W, shift * strength, seconds, 0.0f,
+		zNear, zFar, look.clearance, HEAT_HAZE_SOFTNESS,
+		acrossX, acrossY, still * HEAT_BEAM_STILL_SCALE, still * HEAT_BEAM_STILL_FADE };
+	s_heatSplats.insert( s_heatSplats.end(), splat, splat + DIRECT3D11_HEAT_SPLAT_FLOATS );
+	return TRUE;
+}
 
 static void gatherHeatHaze( CameraClass &camera, const std::vector<ParticleSystem *> &fires, const std::vector<Real> &fireFades,
 	const std::vector<ParticleSystem *> &exhausts, const std::vector<Real> &exhaustFades )
@@ -438,7 +516,7 @@ static void gatherHeatHaze( CameraClass &camera, const std::vector<ParticleSyste
 		const HeatLook &look = ( kind && sys->getTemplate()->isHeatHaze() && sys->getShaderType() != ParticleSystemInfo::ADDITIVE )
 			? HEAT_BARREL_LOOK : HEAT_LOOKS[ kind ];
 		FireLights::Flames flames;
-		sumFlames( sys, flames );
+		sumFlames( sys, FALSE, flames );
 		if (flames.w <= 0.0f)
 			continue;
 		Real strength = flames.w * ( kind ? exhaustFades : fireFades )[ i ] / look.full;
@@ -453,35 +531,8 @@ static void gatherHeatHaze( CameraClass &camera, const std::vector<ParticleSyste
 			strength *= radius / look.grown;
 		radius = radius < look.minRadius ? look.minRadius : radius > look.maxRadius ? look.maxRadius : radius;
 
-		// the flames' own depth decides what stands in front; the column is drawn above them
-		Vector3 eye, columnEye;
-		Matrix3D::Transform_Vector( view, centre, &eye );
-		Matrix3D::Transform_Vector( view, Vector3( centre.X, centre.Y, centre.Z + radius * look.lift ), &columnEye );
-		if (-eye.Z <= zNear || -columnEye.Z <= zNear)
-			continue;
-		const Vector4 flameClip = projection * eye;
-		const Vector4 clip = projection * columnEye;
-		if (clip.W <= 0.0f || flameClip.W <= 0.0f)
-			continue;
-		const Real x = clip.X / clip.W;
-		const Real y = clip.Y / clip.W;
-		const Real rx = radius * projection[ 0 ][ 0 ] / clip.W;
-		const Real ry = radius * look.stretch * projection[ 1 ][ 1 ] / clip.W;
-		if (WWMath::Fabs( x ) - rx > 1.0f || WWMath::Fabs( y ) - ry > 1.0f)
-			continue;
-		Real shift = look.amplitude * ry * 0.5f * viewHeight;
-		if (shift > look.maxShift)
-			shift = look.maxShift;
-		const float splat[ DIRECT3D11_HEAT_SPLAT_FLOATS ] = {
-			// the camera's clip space into the frame's
-			(viewport.Min.X + ( x * 0.5f + 0.5f ) * viewWidth) * 2.0f - 1.0f,
-			1.0f - (viewport.Min.Y + ( 0.5f - y * 0.5f ) * viewHeight) * 2.0f,
-			rx * viewWidth, ry * viewHeight,
-			flameClip.Z / flameClip.W, shift * strength, seconds, 0.0f,
-			zNear, zFar, look.clearance, HEAT_HAZE_SOFTNESS,
-			0.0f, 0.0f, 0.0f, 0.0f };
-		s_heatSplats.insert( s_heatSplats.end(), splat, splat + DIRECT3D11_HEAT_SPLAT_FLOATS );
-		++count;
+		if (addColumnSplat( camera, centre, radius, look, strength ))
+			++count;
 	}
 
 	// The lasers, after the fires so a crowd of beams cannot crowd a fire out: a row of round splats
@@ -534,6 +585,9 @@ static void gatherHeatHaze( CameraClass &camera, const std::vector<ParticleSyste
 			s_heatSplats.insert( s_heatSplats.end(), splat, splat + DIRECT3D11_HEAT_SPLAT_FLOATS );
 			++count;
 		}
+		if (beam.landed && count < (Int)DIRECT3D11_HEAT_SPLAT_LIMIT
+				&& addColumnSplat( camera, beam.end, HEAT_ORBITAL_LOOK.maxRadius, HEAT_ORBITAL_LOOK, beam.light, beam.start - beam.end, beam.bodyRadius ))
+			++count;
 	}
 	RenderPost::SetHeatSplats( s_heatSplats.empty() ? NULL : &s_heatSplats[ 0 ], (unsigned)count );
 }
@@ -576,7 +630,7 @@ static void gatherGpuFireLight( Int index, void *context )
 		const Real k = (Real)( now - sample.m_birthFrame + 1 );
 		ParticleClosedFormState state;
 		particleClosedFormEvaluate( spawn, entry, k, &state );
-		if (state.m_dead)
+		if (state.m_dead || !castsFireLight( state.m_color ))
 			continue;
 		Real pw = (state.m_color.red + state.m_color.green + state.m_color.blue) * (1.0f / 3.0f) * state.m_size;
 		if (emissive)
@@ -821,6 +875,17 @@ static RGBColor smokeTintFor( ParticleSystem *sys )
 /// would spend more on the interlocked claim than the work is worth
 static const Int BILLBOARD_FILLS_PER_CLAIM = 4;
 
+/** FIRE_LOOK_FLIPBOOK_STEP's packing: the flipbook's log2 frames a side, the cells across and down from
+	* the frame shown to the one it turns into, and how far it has turned, held off the whole numbers on
+	* both sides so the interpolated value never floors to the next one. */
+static Real flipbookTurn( const Particle::FlipbookMoment &moment, UnsignedInt log2 )
+{
+	const Int side = 1 << log2;
+	const Int across = (Int)moment.next % side - (Int)moment.frame % side;
+	const Int down = (Int)moment.next / side - (Int)moment.frame / side;
+	return (Real)( ( ( down + 16 ) << 8 ) | ( ( across + 16 ) << 3 ) | (Int)log2 ) + 0.01f + 0.98f * moment.turned;
+}
+
 /** One sorted billboard system's quads, written into the range reserved for it.  Reads the system's
 	* particles and writes only that range and that fill's counts: no allocation, no device calls,
 	* nothing another job touches.  The cull and the 512-a-system cut are the ones the serial loop
@@ -875,9 +940,18 @@ static void fillBillboards( Int index, void *context )
 		const unsigned packed = DX8Wrapper::Convert_Color_Clamp( Vector4( red, green, blue, alpha ) );
 		// The orientation table's index wraps, as it did on Windows (Platform/MsvcFloatCasts.h).
 		const uint8 orientation = floatToByteAsMsvc( p->getAngle() * 255.0f / (2.0f * PI) );
+		Particle::FlipbookMoment moment = { 0, 0, 0.0f };
+		if (flipbookLog2)
+			moment = p->getFlipbookMoment();
 		PointGroupClass::Write_Billboard( quad, job->view, Vector3( pos->x, pos->y, pos->z ), psize,
-			orientation, packed, glow, flipbookLog2, flipbookLog2 ? p->getFlipbookFrame() : 0, p->isFlipbookMirrored() );
-		if (fill.fire)
+			orientation, packed, glow, flipbookLog2, moment.frame, p->isFlipbookMirrored() );
+		if (fill.look == RenderParticles::CARD_FLIPBOOK)
+		{
+			const Real turn = flipbookTurn( moment, flipbookLog2 );
+			for (Int k = 0; k < 4; ++k)
+				quad[ k ].v2 = turn;
+		}
+		else if (fill.look == RenderParticles::CARD_FIRE)
 		{
 			// FIRE_LOOK_SAMPLING's packing: a whole number below 256, the seed times eight plus the
 			// flipbook's log2 frames a side, so the noise bends a flipbook frame inside its own cell;
@@ -1394,6 +1468,7 @@ std::unique_ptr<HazardCloudShared::Renderer> s_sharedCloud;
 HazardCloudShared::Model s_sharedCloudModel;
 std::map<FieldKey, HazardCloudShared::Source> s_sharedCloudFields;
 HazardCloudShared::Bounds s_sharedCloudBounds = {};
+std::string s_sharedCloudError;
 float s_sharedTerrainChecked = -100;
 bool s_sharedTerrainValid = false, s_sharedCloudReady = false, s_sharedCloudFailed = false;
 bool warmSharedClouds()
@@ -1454,22 +1529,53 @@ void beginCloudPass(unsigned now)
 	s_cloudDraws = 0;
 }
 
+constexpr float WidestCloudBody = 12.f;
+// Watched from this far outside a cloud, so a soldier's speed is known when he walks in.
+constexpr float CloudApproach = 10.f;
+struct CloudReach { float x, y, reachSquared; };
+std::vector<CloudReach> s_cloudReaches;
+
+bool standsByCloud(const Coord3D &pos)
+{
+	for (const CloudReach &cloud : s_cloudReaches) {
+		const float dx = pos.x - cloud.x, dy = pos.y - cloud.y;
+		if (dx * dx + dy * dy <= cloud.reachSquared) return true;
+	}
+	return false;
+}
+
+/// GameClient::walkDrawablesInJobs' work: FALSE for a soldier seen in a cloud or beside one, who may stir it
+Bool leavesCloudsAlone(Drawable *draw, void *)
+{
+	const Object *obj = draw->getObject();
+	if (!obj || !obj->isKindOf(KINDOF_INFANTRY) || !standsByCloud(*obj->getPosition())) return TRUE;
+	// Invisible infantry must not disclose themselves through a smoke wake.
+	return obj->isDestroyed() || obj->isEffectivelyDead() || draw->isDrawableEffectivelyHidden()
+		|| draw->getFullyObscuredByShroud() || draw->getStealthLook() != STEALTHLOOK_NONE || draw->getEffectiveOpacity() < .99f
+		|| ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), obj->getPosition()) != CELLSHROUD_CLEAR;
+}
+
 void updateCloudBodies(unsigned now)
 {
 	if (s_cloudBodyFrame == now) return;
 	s_cloudBodies.clear();
-	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
-		if (!obj->isKindOf(KINDOF_INFANTRY) || obj->isDestroyed() || obj->isEffectivelyDead()) continue;
-		Drawable *draw = obj->getDrawable();
+	s_cloudReaches.clear();
+	for (const auto &field : s_fieldStates) {
+		if (field.first.palette < 0) continue;
+		const FieldState &state = field.second;
+		const float reach = state.radius + HazardCloudPolicy::visualFringe(state.size) + WidestCloudBody + CloudApproach;
+		s_cloudReaches.push_back({state.centre.x, state.centre.y, reach * reach});
+	}
+	if (s_cloudReaches.empty()) {
+		s_cloudWalkers.clear();
+		return;
+	}
+	for (const DrawableID wader : TheGameClient->walkDrawablesInJobs(GameClient::WALK_OBJECTS, leavesCloudsAlone, NULL)) {
+		const Object *obj = TheGameClient->findDrawableByID(wader)->getObject();
 		const Coord3D &pos = *obj->getPosition();
-		// Invisible infantry must not disclose themselves through a smoke wake.
-		if (!draw || draw->isDrawableEffectivelyHidden() || draw->getFullyObscuredByShroud()
-			|| draw->getStealthLook() != STEALTHLOOK_NONE || draw->getEffectiveOpacity() < .99f
-			|| ThePartitionManager->getShroudStatusForPlayer(TheObserverCamera.getShroudPlayerIndex(), &pos) != CELLSHROUD_CLEAR)
-			continue;
 		HazardCloud::Body body = {};
 		body.x = pos.x; body.y = pos.y; body.z = pos.z;
-		body.radius = std::clamp(obj->getGeometryInfo().getBoundingCircleRadius(), 1.f, 12.f);
+		body.radius = std::clamp(obj->getGeometryInfo().getBoundingCircleRadius(), 1.f, WidestCloudBody);
 		body.height = std::clamp(obj->getGeometryInfo().getMaxHeightAbovePosition(), 4.f, 30.f);
 		auto old = s_cloudWalkers.find(obj->getID());
 		if (old != s_cloudWalkers.end() && now > old->second.frame && now - old->second.frame <= LOGICFRAMES_PER_SECOND / 2) {
@@ -1522,6 +1628,9 @@ HazardCloud::Camera cloudCamera(CameraClass &camera)
 	int width, height, bits;
 	bool windowed;
 	WW3D::Get_Render_Target_Resolution(width, height, bits, windowed);
+	// the scene target's pixels, smaller than the screen's under a render scale
+	width = width * (int)Direct3D11_Render_Scale() / 100;
+	height = height * (int)Direct3D11_Render_Scale() / 100;
 	const ViewportClass &viewport = camera.Get_Viewport();
 	result.x = (unsigned)(viewport.Min.X * (float)width);
 	result.y = (unsigned)(viewport.Min.Y * (float)height);
@@ -1676,6 +1785,9 @@ void drawSharedClouds(const AABoxClass &view, const HazardCloud::Camera &camera,
 	s_sharedCloud->setHeatEnabled(TheGlobalData->m_useHeatEffects != FALSE);
 	std::string error;
 	s_sharedCloudReady = s_sharedCloud->render(camera, s_sharedCloudModel, seconds, error);
+	if (!s_sharedCloudReady && error != s_sharedCloudError)
+		DEBUG_LOG(("HAZARDCLOUD: Classic clouds stand in: %s\n", error.c_str()));
+	s_sharedCloudError = error;
 }
 
 bool drawModernCloud(const FieldKey &key, FieldState &state, float fade, float seconds, int now,
@@ -2348,6 +2460,66 @@ void W3DParticleSystemManager::releaseGpuResources()
 /** LOGIC-THREAD.md phase 3.  A system's stealth fade asks its object's drawable, and a field asks for
 	* its object, its life and the fog, so the frame view and the fields are taken here, before the
 	* render; the render's own refreshFrameView finds the view still valid. */
+/** The two walks over every system there is, a share of the job pool each: a battle of ten thousand units
+	* holds nine thousand of them, and touching each one's memory in turn was most of the walk. */
+static const Int SYSTEMS_PER_CLAIM = 128;
+static std::vector<UnsignedByte> s_systemVerdicts;		///< a job's answer for the system at its place, kept so no walk allocates
+static std::vector<Real> s_systemFades;
+
+enum SyncVerdict { SYNC_DONE, SYNC_FIELD, SYNC_RIDES_OBJECT };
+
+struct SyncWalk
+{
+	ParticleSystem *const *systems;
+	UnsignedByte *verdicts;
+	Int localPlayerIndex;
+};
+
+/** One system at the sync point: what its update will read of the drawable it rides, and whether it is a
+	* field.  Writes that system and its own verdict.  One that rides an object is left to the main thread,
+	* the object's shroud status being a cache that asking fills. */
+static void takeSystemReads( Int place, void *context )
+{
+	const SyncWalk &walk = *(const SyncWalk *)context;
+	ParticleSystem *sys = walk.systems[ place ];
+	walk.verdicts[ place ] = SYNC_DONE;
+	if (sys == NULL)
+		return;
+	if (sys->getAttachedDrawable() != INVALID_DRAWABLE_ID)
+		sys->takeAttachForUpdate( walk.localPlayerIndex );
+	else if (sys->getAttachedObject() != INVALID_ID)
+		walk.verdicts[ place ] = SYNC_RIDES_OBJECT;
+	else if (!sys->isUsingDrawables() && isGroundField( sys ))
+		walk.verdicts[ place ] = SYNC_FIELD;
+}
+
+enum ViewVerdict { VIEW_FIELD = 1, VIEW_SEEN = 2 };
+
+struct FrameViewWalk
+{
+	ParticleSystem *const *systems;
+	UnsignedByte *verdicts;
+	Real *fades;
+};
+
+/** One system for the frame view: a field, with particles or without (its system still says where the pool
+	* is), and one with particles the local player sees, with its fade. */
+static void viewSystem( Int place, void *context )
+{
+	const FrameViewWalk &walk = *(const FrameViewWalk *)context;
+	ParticleSystem *sys = walk.systems[ place ];
+	walk.verdicts[ place ] = 0;
+	if (sys == NULL || sys->isUsingDrawables())
+		return;
+	if (isGroundField( sys ))
+		walk.verdicts[ place ] |= VIEW_FIELD;
+	if (sys->getParticleCount() == 0)
+		return;
+	walk.fades[ place ] = sys->getStealthFade();
+	if (walk.fades[ place ] > 0.0f)
+		walk.verdicts[ place ] |= VIEW_SEEN;
+}
+
 void W3DParticleSystemManager::takeReadsForRender( void )
 {
 	s_fieldRenderFrame = (Int)TheGameLogic->getFrame();
@@ -2357,15 +2529,16 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 	if (m_lastLogicFrameUpdate != TheGameLogic->getFrame())
 	{
 		m_fieldSystems.clear();
-		for (ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it)
+		const size_t places = m_allParticleSystemList.size();
+		s_systemVerdicts.resize( places );
+		SyncWalk walk = { m_allParticleSystemList.data(), s_systemVerdicts.data(), m_localPlayerIndex };
+		JobSystem::parallel_for( (Int)places, SYSTEMS_PER_CLAIM, takeSystemReads, &walk );
+		for (size_t place = 0; place < places; ++place)
 		{
-			ParticleSystem *sys = *it;
-			if (sys == NULL)
-				continue;
-			if (sys->getAttachedDrawable() != INVALID_DRAWABLE_ID || sys->getAttachedObject() != INVALID_ID)
-				sys->takeAttachForUpdate( m_localPlayerIndex );
-			if (!sys->isUsingDrawables() && isGroundField( sys ))
-				m_fieldSystems.push_back( sys );
+			if (s_systemVerdicts[ place ] == SYNC_FIELD)
+				m_fieldSystems.push_back( m_allParticleSystemList[ place ] );
+			else if (s_systemVerdicts[ place ] == SYNC_RIDES_OBJECT)
+				m_allParticleSystemList[ place ]->takeAttachForUpdate( m_localPlayerIndex );
 		}
 		m_frameViewValid = FALSE;
 		// on the systems as the last update left them, so a field lags its particles by one update
@@ -2395,19 +2568,21 @@ void W3DParticleSystemManager::refreshFrameView( void )
 	m_frameExhausts.clear();
 	m_frameExhaustFades.clear();
 	m_fieldSystems.clear();
-	for (ParticleSystemListIt it = m_allParticleSystemList.begin(); it != m_allParticleSystemList.end(); ++it)
+	const size_t places = m_allParticleSystemList.size();
+	s_systemVerdicts.resize( places );
+	s_systemFades.resize( places );
+	FrameViewWalk walk = { m_allParticleSystemList.data(), s_systemVerdicts.data(), s_systemFades.data() };
+	JobSystem::parallel_for( (Int)places, SYSTEMS_PER_CLAIM, viewSystem, &walk );
+	for (size_t place = 0; place < places; ++place)
 	{
-		ParticleSystem *sys = *it;
-		if (sys == NULL || sys->isUsingDrawables())
+		if (s_systemVerdicts[ place ] == 0)
 			continue;
-		// a field is kept with no particles too: its system still says where the pool is
-		if (isGroundField( sys ))
+		ParticleSystem *sys = m_allParticleSystemList[ place ];
+		if (s_systemVerdicts[ place ] & VIEW_FIELD)
 			m_fieldSystems.push_back( sys );
-		if (sys->getParticleCount() == 0)
+		if ((s_systemVerdicts[ place ] & VIEW_SEEN) == 0)
 			continue;
-		const Real fade = sys->getStealthFade();
-		if (fade <= 0.0f)
-			continue;
+		const Real fade = s_systemFades[ place ];
 		SystemView view;
 		view.system = sys;
 		view.fade = fade;
@@ -2428,7 +2603,7 @@ void W3DParticleSystemManager::refreshFrameView( void )
 			continue;
 		}
 		m_frameView.push_back( view );
-		if (sys->getTemplate()->isFireLook()
+		if (sys->getTemplate()->isFireLook() && !sys->getTemplate()->isMuzzleFlash()
 				&& (sys->getShaderType() == ParticleSystemInfo::ADDITIVE || sys->getTemplate()->isEmissive()))
 		{
 			m_frameFires.push_back( sys );
@@ -2510,7 +2685,7 @@ static void walkSunMapCasters( Int index, void *context )
 }
 
 /** See W3DParticleSys.h.  A ground-aligned system is a decal already, fire is additive and casts
-	* nothing, and the heat haze's texture names start with SMUD, as doParticles tests.  The particles
+	* nothing, and heat haze only bends what is behind it.  The particles
 	* are walked on the job pool, each system into room reserved for it in list order, and the gaps
 	* the faint ones leave are closed in the same order, so the list is the one a serial walk makes. */
 const std::vector<W3DParticleSystemManager::SunMapCaster> &W3DParticleSystemManager::getSunMapCasters( void )
@@ -2527,7 +2702,7 @@ const std::vector<W3DParticleSystemManager::SunMapCaster> &W3DParticleSystemMana
 		if (sys->getShaderType() != ParticleSystemInfo::ALPHA || !sys->shouldBillboard()
 				|| sys->isUsingStreak() || sys->isUsingSmudge() || sys->getTemplate()->isEmissive())
 			continue;
-		if (*((UnsignedInt *)sys->getParticleTypeName().str()) == 0x44554D53)
+		if (sys->usesHazeTexture())
 			continue;
 
 		SunMapWalk walk;
@@ -2645,7 +2820,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		if (replaceLegacyVesselFoam(sys, m_frameView[ v ].owner))
 			continue;
 #endif
-		if (*((UnsignedInt *)sys->getParticleTypeName().str()) == 0x44554D53)
+		if (sys->usesHazeTexture())
 			continue;
 
 		BillboardFill fill;
@@ -2662,7 +2837,8 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		fill.drawn = 0;
 		fill.pastLimit = 0;
 		fill.glow = FALSE;
-		fill.fire = sys->getTemplate()->isFireLook();
+		fill.look = sys->getTemplate()->isFireLook() ? RenderParticles::CARD_FIRE
+			: sys->getTemplate()->getFlipbookGridLog2() != 0 ? RenderParticles::CARD_FLIPBOOK : RenderParticles::CARD_PLAIN;
 		fill.hardEdge = sys->isAttachedToMine();
 		fill.texture = particleTexture( sys->getParticleTypeName() );
 		PointGroupClass::Reserve_Sorted_Billboards( fill.capacity, &fill.range );
@@ -2682,6 +2858,10 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	// A reflecting water's mirror comes here first with its own, smaller box; the picks are the frame's.
 	if (!ShaderClass::Is_Backface_Culling_Inverted())
 	{
+		// FlipbookSunSide: the light's position is the way it shines, so the sun stands the other way.
+		const Coord3D &sunShines = TheGlobalData->m_terrainLightPos[ 0 ];
+		Particle::noteSunOnRight( fillJob.view[ 0 ][ 0 ] * sunShines.x + fillJob.view[ 0 ][ 1 ] * sunShines.y
+			+ fillJob.view[ 0 ][ 2 ] * sunShines.z < 0.0f );
 		s_firelightCount = 0;
 		if (TheGlobalData->m_firelight && RenderLighting::LightsPerPixel())
 			gatherFirelights( bbox, m_lastLogicFrameUpdate, m_frameFires, m_frameFireFades );
@@ -2761,7 +2941,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		if (nextFill < m_billboardFills.size() && m_billboardFills[ nextFill ].system == sys)
 		{
 			BillboardFill &fill = m_billboardFills[ nextFill++ ];
-			PointGroupClass::Insert_Sorted_Billboards( &fill.range, fill.drawn, fill.texture, fill.shader, fill.glow != FALSE, fill.fire != FALSE,
+			PointGroupClass::Insert_Sorted_Billboards( &fill.range, fill.drawn, fill.texture, fill.shader, fill.glow != FALSE, fill.look,
 				sys->getTemplate()->isEmissive() != FALSE, fill.hardEdge != FALSE );
 			m_fieldParticleCount += fill.fieldIncrement * fill.drawn;
 			m_onScreenParticleCount += fill.drawn;
@@ -2775,8 +2955,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			continue;
 #endif
 
-		//temporary hack that checks if texture name starts with "SMUD" - if so, we can assume it's a smudge type
-		if (/*sys->isUsingSmudge()*/ *((UnsignedInt *)sys->getParticleTypeName().str()) == 0x44554D53)
+		if (sys->usesHazeTexture())
 		{
 			if (TheSmudgeManager && ((W3DSmudgeManager*)TheSmudgeManager)->getHardwareSupport() && TheGlobalData->m_useHeatEffects)
 			{

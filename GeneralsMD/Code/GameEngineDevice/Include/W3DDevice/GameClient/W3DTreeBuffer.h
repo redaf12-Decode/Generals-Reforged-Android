@@ -78,6 +78,7 @@ struct BreezeInfo;
 class GeometryInfo;
 class W3DProjectedShadow;
 struct SunShadowCasterCull;
+struct VertexFormatXYZNDUV1;
 
 //-----------------------------------------------------------------------------
 //           Type Defines
@@ -134,6 +135,7 @@ typedef struct {
 
 	Int			firstIndex;				///< First index in the vertex buffer for this tree.
 	Int     bufferNdx;				///< Which vertex buffer this is in, -1 when the last fill left it out.
+	Int			vertexCount;			///< Vertices the last fill gave it from firstIndex on.
 	Bool		moved;						///< Its vertices changed since updateVertexBuffer last wrote them.
 
 	// Topple parameters. [7/7/2003]
@@ -148,11 +150,23 @@ typedef struct {
 
 	Char		snowState;					///< whether it stands on a snow class: -1 not asked yet, 0, 1 (the GroundFoliage dusting)
 
+	// Fire, the client's alone and never saved: a burning tree chars black, and falls and sinks or is
+	// left standing as a snag.
+	UnsignedInt	burnStart;				///< the logic frame it caught on
+	UnsignedInt	burnAge;					///< logic frames since it caught, as of its last step
+	UnsignedInt	burnTotal;				///< how long this one burns, from its own hash; 0 when not alight
+	UnsignedInt	fireSystem;				///< the big flames' ParticleSystemID, 0 for none
+	UnsignedInt	emberSystem;			///< the small flames it catches with and dies down to
+	UnsignedInt	smokeSystem;			///< its smoke
+	Int					burnGeneration;		///< how many trees the fire passed through to reach this one
+	Bool				burnt;						///< it has caught once and does not catch again
+	Real				charring;					///< 0 green to CHAR_MOST, taken off its shade
+
 } TTree;
 
 /// The individual data for a tree type.
 typedef struct {
-	MeshClass * m_mesh;			///< Mesh for this kind of tree.
+	MeshClass * m_mesh = NULL;	///< Mesh for this kind of tree.
 	SphereClass m_bounds;		///< Bounding boxes for the base tree models.
 	const W3DTreeDrawModuleData *m_data;
 	ICoord2D		m_textureOrigin; ///< Texture origin in the mega texture.
@@ -161,6 +175,8 @@ typedef struct {
 	Int					m_tileWidth;///< Width in tiles of texture;
 	Bool				m_halfTile; ///< Tiles are 64x64 pixels, half tile supports a 32x32 bit texture.  Have to adjust the uv values.
 	Vector3			m_offset;
+	Real				m_minZ, m_invHeight; ///< normalise local vertex height for canopy lighting
+	std::vector<unsigned char> m_leafMask; ///< shared by all instances of this model and texture
 	Real				m_shadowSize; ///< Shadow radius.
 	Bool				m_doShadow; ///< Draw shadow.
 
@@ -208,12 +224,17 @@ public:
 	void setAlwaysVisible(Bool on) {m_alwaysVisible = on;}
 	/// Notify that an object moved, so check for collisions.
 	void unitMoved(Object *unit);
+	Bool touchesTree(const Object *unit) const;	///< would unitMoved push or topple anything; asked from jobs
 	/// Add a type of tree.  Name is the w3d model name.
 	Int addTreeType(const W3DTreeDrawModuleData *data);
 	/// Updates a tree's location.  
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
-	void pushAsideTree( DrawableID id, const Coord3D *pusherPos, 
+	void pushAsideTree( DrawableID id, const Coord3D *pusherPos,
 		const Coord3D *pusherDirection, ObjectID pusherID );
+	/// A blast: every standing tree within radius falls away from its middle, the nearer the faster.
+	void blastTrees(const Vector3 &at, Real radius);
+	/// A flame: every tree within radius that has not burnt yet catches fire.
+	void igniteTrees(const Vector3 &at, Real radius, Int generation);
 	/// Remove a tree.
 	void removeTree(DrawableID id);
 	/// Remove trees that would be under a building.
@@ -288,6 +309,11 @@ private:
 	DX8IndexBufferClass			*m_indexTree[MAX_BUFFERS];	///<indices defining a triangles for the tree drawing.
 	struct ShadowRange { Int first, count; };
 	std::vector<ShadowRange> m_shadowRanges[MAX_BUFFERS];
+	/// One tree of a buffer's fill, with what only the thread that forks may ask (a reference count, a
+	/// name, the lazy normals).  firstIndex is into the index buffer.
+	struct TreeFill { Int tree, firstIndex; Bool snowy; Vector3 emissive; const Vector3 *normals; };
+	struct TreeFillJob { const W3DTreeBuffer *buffer; VertexFormatXYZNDUV1 *vertices; UnsignedShort *indices; };
+	std::vector<TreeFill> m_fills;	///< the buffer being filled's trees
 	Bool m_lastShadowsForProps = FALSE;
 	Int m_sunCasterTrees = 0;
 	// What the last sun pass culled against: both views' frustum planes, the silhouette stretch and
@@ -297,6 +323,8 @@ private:
 	Real m_sunCullKey[SUN_CULL_KEY];
 	Int m_sunCullTrees = 0;
 	Bool m_sunCullValid = FALSE;
+	Bool m_lastFillLeftSomeOut = FALSE;	///< the sun's box or its margin wanted more trees than the buffers hold
+	Matrix3D m_lastFillCamera = Matrix3D(true);
 	Bool m_movedSinceCull = FALSE;	///< a tree moved since the last full cull (a sinking one's sort key moves)
 	std::vector<Int> m_movedTrees;	///< the trees with moved set, in the order stepTrees moved them
 	IDirect3DPixelShader9 *	m_dwTreePixelShader;	///<D3D pixel shader
@@ -332,9 +360,12 @@ private:
 	Real		m_curSwayOffset[MAX_SWAY_TYPES];
 	UnsignedInt	m_lastSwayFrame;		///< last logic frame the sway was stepped on (drawTrees runs per render frame)
 	UnsignedInt	m_lastTreeStepFrame;	///< last logic frame stepTrees moved the toppling and pushed trees on
+	Int					m_burningTrees = 0;		///< trees alight now, held under a cap
 	BreezeInfo m_breezeForDraw{};
 	Bool m_pauseForDraw = FALSE;
 	Bool m_varietyBaked = FALSE;	///< the buffers hold the GroundFoliage option's scale and colour jitter
+	Bool m_enhancedTreesBaked = FALSE;	///< canopy lighting in the current tree buffers
+	Bool m_leavesBaked = FALSE;			///< leaf weights and colour variation in the current tree buffers
 	Bool m_alwaysVisible = FALSE;	///< setAlwaysVisible
 	Int m_alwaysVisibleTrees = -1;	///< the tree count cull last made all visible at
 	Int m_alwaysCasters = 0;	///< of those, the types that ask for a shadow
@@ -345,7 +376,6 @@ private:
 		const W3DTreeDrawModuleData *data, Bool partition);
 	Real varietyScale(const TTree &tree) const;	///< the jitter's share of a tree's scale; 1 with the option off
 	Real varietyHeight(const TTree &tree) const;	///< and its height on top of that
-	UnsignedInt varietyColour(const TTree &tree, UnsignedInt colour) const;	///< and its colour
 	Bool standsOnSnow(TTree &tree) const;	///< its ground's Terrain.ini class is a snow one, asked once
 	/// A snow dusting toward white, more the higher a vertex stands on the tree; height is 0 at the
 	/// root and 1 at the top.  The colour as it was with the option off or off snow.
@@ -371,22 +401,29 @@ protected:
 	/// Updates the sway offsets.
 	void updateSway(const BreezeInfo& info);
 	void loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *pDynamicLightsIterator); ///< Fills the index and vertex buffers for drawing.
+	static void fillTreeJob(Int index, void *context);	///< fillTree for one of m_fills, on the job pool
+	void fillTree(const TreeFill &fill, VertexFormatXYZNDUV1 *vertices, UnsignedShort *indices) const;
 	void updateVertexBuffer(void); ///< Fills the index and vertex buffers for drawing.
 	void drawTreeBuffers(Bool shadowPass, Bool sunPass = FALSE); ///< Draws every filled buffer, as trees or as their shadows.
 	void drawModelShadows(CameraClass *camera, Real stretchX, Real stretchY); ///< the object trees' shadows
 	Int  addShadowTexture(TextureClass *tex);	///< index of this texture in the shadow list, adding it if new
 	void cull(const CameraClass * camera, const CameraClass *sunCamera = NULL); ///< Culls the trees.
 	UnsignedInt  doLighting(const Vector3 *normal,  
-		const GlobalData::TerrainLighting	*objectLighting, 
-		const Vector3 *emissive, UnsignedInt vertexDiffuse, Real scale) const;
+		const GlobalData::TerrainLighting	*objectLighting, const Vector3 *lightRays,
+		const Vector3 *emissive, UnsignedInt vertexDiffuse, Real &sunExposure) const;	///< lightRays: MAX_GLOBAL_LIGHTS unit vectors away from the lights
 #if 0 // sort is no longer used and messes up the order. jba [6/6/2003]
 	void sort( Int iterations );								 ///< Performs partial bubble sort.
 #endif 
 	void updateTexture(void);
 
 	Int  getPartitionBucket(const Coord3D &pos) const;
+	template <class Visit> void visitTreesTouched(const Object *unit, Visit visit) const;
 
 	void updateTopplingTree(TTree *tree);
+	Bool stepBurningTree(Int index, UnsignedInt now);	///< TRUE when its char deepens a step, so its vertices are written again
+	void igniteTree(Int index, Int generation);
+	void putOutFires(void);	///< every tree's flames and smoke gone, before the trees are
+	void lightTree(TTree &tree, UnsignedInt *system, const char *templateName, const Coord3D &where, Real size);
 	void applyTopplingForce( TTree *tree, const Coord3D* toppleDirection, Real toppleSpeed,
 																			 UnsignedInt options );
 

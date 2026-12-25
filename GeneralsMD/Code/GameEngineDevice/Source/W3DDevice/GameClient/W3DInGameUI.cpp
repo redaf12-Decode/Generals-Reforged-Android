@@ -54,6 +54,7 @@
 #include "GameClient/AllyViews.h"
 #include "GameClient/CinemaDirector.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameClient/GameConsole.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GadgetListBox.h"
@@ -67,7 +68,6 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/DirectStrikeHud.h"
-#include "GameClient/TouchControls.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGUICallbacks.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
@@ -75,9 +75,11 @@
 #include "W3DDevice/GameClient/W3DRallyMarkers.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "W3DDevice/GameClient/W3DView.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
+#include "W3DDevice/GameClient/W3DWaypointBuffer.h"
 #include "W3DDevice/Common/W3DConvert.h"
 #include "WW3D2/ww3d.h"
 #include "WW3D2/hanim.h"
@@ -87,6 +89,8 @@
 #include "WW3D2/dx8indexbuffer.h"
 #include "WW3D2/vertmaterial.h"
 #include "WW3D2/shader.h"
+#include "WW3D2/dx11runtime.h"
+#include "Platform/SunShadow.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 
@@ -450,6 +454,7 @@ void W3DInGameUI::reset( void )
 	m_hudOverlayDraw.clear();
 	m_guardMarkersFrame = ~0u;
 	m_guardMarkerTops.clear();
+	m_curtainLine.clear();
 	W3DGroundMarkers_reset();
 	W3DRallyMarkers_reset();
 
@@ -475,8 +480,24 @@ void W3DInGameUI::recordDraw( void )
 	m_orderMarkers.clear();
 	W3DGroundMarkers_clearDraw();		// nothing of the last picture's, under -cinema included
 	takeMoveHintTransforms();
+	m_playableEdgeShown = FALSE;
+	updateSignalMarks( TheSmoothMotionActive ? TheSmoothMotionAlpha : 1.0f );		// under -cinema too, which hides them
 	if( CinemaDirector_hidesHud() )
+	{
+		m_curtainLine.clear();
 		return;
+	}
+
+	if( TheTerrainLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
+	{
+		Region3D extent;
+		TheTerrainLogic->getExtent( &extent );
+		m_playableEdge[ 0 ] = extent.lo.x;
+		m_playableEdge[ 1 ] = extent.lo.y;
+		m_playableEdge[ 2 ] = extent.hi.x;
+		m_playableEdge[ 3 ] = extent.hi.y;
+		m_playableEdgeShown = extent.hi.x > extent.lo.x && extent.hi.y > extent.lo.y;
+	}
 
 	// the drag box is the pointer's, so a picture drawn again beside the tick keeps it where it is
 	// while the rest of this list moves with a scrolled camera; it draws after the guard markers now
@@ -492,8 +513,9 @@ void W3DInGameUI::recordDraw( void )
 	W3DGroundMarkers_take( this );	// after preDraw, which puts the aimed cursor's point (handleRadiusCursor)
 
 	// draw the formation line if one is being dragged out
-	if( m_isFormationDragging )
+	if( m_isFormationDragging && TheGlobalData->m_classicGraphics )
 		drawFormationLine();
+	takeOrderCurtain();	// after preDraw, which works out the stations (updateOrderHints)
 
 	// the attack circle, while the left button is still sweeping it out
 	if( isAttackCircling() )
@@ -501,6 +523,9 @@ void W3DInGameUI::recordDraw( void )
 
 	// which of the local player's units are holding a guard
 	drawGuardMarkers();
+
+	// signals stand on the ground, so they take the scroll shift with their decals
+	drawSignals();
 	TheDisplay->endRecording();
 
 	// While the map loads the display calls this every pass to paint the load screen's windows, and
@@ -513,7 +538,7 @@ void W3DInGameUI::recordDraw( void )
 	TheDisplay->endRecording();
 	TheDisplay->beginRecording( &m_hudOverlayDraw );
 	drawHudOverlay();
-	TouchControls_draw();		// over the command bar's windows too: a thumb's key may not hide under a panel
+	drawPingWheel();				// over the command bar too, for a press just above it
 	TheDisplay->endRecording();
 }
 
@@ -529,7 +554,7 @@ void W3DInGameUI::draw( void )
 	{
 		// the console's 'hidehud showmap=true': the bar is hidden, so its radar window is put in the
 		// corner by hand, where the radar's own pixel maths find it too, and painted.  -directorrecord
-		// never asks for it: a map on the film was one more thing on the screen
+		// asks for it only under -radaronly: a map on the film is otherwise one more thing on the screen
 		if( CinemaDirector_showsMap() && !TheObserverCamera.isDrawingSecond() )
 		{
 			GameWindow *radarWindow = TheWindowManager->winGetWindowFromId( NULL, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:LeftHUD" ) );
@@ -551,8 +576,12 @@ void W3DInGameUI::draw( void )
 
 		// -directorrecord's score bar and corner window over everything, in the main draw alone; the
 		// replay pass's picture is the moment alone: the episode's cut lays its own band over it
-		if( TheGlobalData->m_directorRecord && !TheObserverCamera.isReplaying() && !TheObserverCamera.isDrawingSecond() )
+		if( TheGlobalData->m_directorRecord && !TheGlobalData->m_directorRadarOnly && !TheObserverCamera.isReplaying() && !TheObserverCamera.isDrawingSecond() )
 			drawDirectorBroadcast();
+
+		// the player's photo mode shows its keys, but never on the F12 picture it takes
+		if( GameConsole_isPhotoMode() && !W3DDisplay_isScreenShotPending() )
+			GameConsole_drawPhotoModeBar();
 		return;
 	}
 
@@ -1646,6 +1675,171 @@ static Real markerGround( const Vector3 &at, Real reach, const Real *heights, In
 	return top + t * ( bottom - top );
 }
 
+static const Real PLAYABLE_EDGE_STEP = 10.0f;			// a terrain cell: no quad is longer, so the line follows the ground
+static const Real PLAYABLE_EDGE_LIFT = 0.35f;			// out of the dirt, as the order marks
+
+/** One band along a side of the playable area.  side 0 runs along x at the low y, 1 along y at the low
+	* x, 2 along x at the high y, 3 along y at the high x.  t is the coordinate along the side, d the
+	* distance out of the playable area (below nought is inside).  The band runs tFrom to tTo and near to
+	* far, its colour going from nearColor to farColor across it; dashOn above nought cuts it into dashes
+	* of that length dashOff apart, counted from phase, and skew slides its far side along t by that much
+	* so a dash leans.  No quad is longer than a terrain cell either way, every corner on the ground. */
+struct PlayableEdgeBand
+{
+	Int side;
+	Real tFrom, tTo;
+	Real nearD, farD;
+	UnsignedInt nearColor, farColor;
+	Real dashOn, dashOff, phase, skew;
+};
+
+static UnsignedInt mixOverlayColor( UnsignedInt from, UnsignedInt to, Real share )
+{
+	UnsignedInt mixed = 0;
+	for( Int shift = 0; shift < 32; shift += 8 )
+	{
+		const Real a = (Real)( ( from >> shift ) & 0xFF ), b = (Real)( ( to >> shift ) & 0xFF );
+		mixed |= ( (UnsignedInt)REAL_TO_INT_FLOOR( a + ( b - a ) * share + 0.5f ) & 0xFF ) << shift;
+	}
+	return mixed;
+}
+
+/// one quad of the survey line, kept between frames: corners on the drawn ground and their colours
+struct PlayableEdgeQuad
+{
+	Vector3 corner[ 4 ];
+	UnsignedInt color[ 4 ];
+};
+
+static void layPlayableEdgeBand( std::vector<PlayableEdgeQuad> &quads, const Real edge[ 4 ], const PlayableEdgeBand &band )
+{
+	const Bool alongX = ( band.side % 2 ) == 0;
+	const Real fixed = alongX ? ( band.side == 0 ? edge[ 1 ] : edge[ 3 ] ) : ( band.side == 1 ? edge[ 0 ] : edge[ 2 ] );
+	const Real outward = band.side < 2 ? -1.0f : 1.0f;
+	auto point = [&]( Real t, Real d ) -> Vector3
+	{
+		const Real x = alongX ? t : fixed + outward * d;
+		const Real y = alongX ? fixed + outward * d : t;
+		return Vector3( x, y, overlayGround( x, y ) + PLAYABLE_EDGE_LIFT );
+	};
+	const Real span = band.farD - band.nearD;
+	const Int across = MAX( 1, (Int)ceilf( fabsf( span ) / PLAYABLE_EDGE_STEP ) );
+	const Real period = band.dashOn + band.dashOff;
+	Real a = band.tFrom;
+	while( a < band.tTo )
+	{
+		Real b = MIN( band.tTo, a + PLAYABLE_EDGE_STEP );
+		Bool on = TRUE;
+		if( band.dashOn > 0.0f )
+		{
+			// to the next dash boundary at most, and the gaps left out
+			const Real into = (Real)fmod( a - band.phase, period ) + ( a < band.phase ? period : 0.0f );
+			on = into < band.dashOn;
+			const Real boundary = a + ( on ? band.dashOn - into : period - into );
+			b = MIN( b, MAX( boundary, a + 0.01f ) );
+		}
+		if( on )
+		{
+			for( Int k = 0; k < across; ++k )
+			{
+				const Real s0 = (Real)k / (Real)across, s1 = (Real)( k + 1 ) / (Real)across;
+				const Real d0 = band.nearD + span * s0, d1 = band.nearD + span * s1;
+				const UnsignedInt c0 = mixOverlayColor( band.nearColor, band.farColor, s0 );
+				const UnsignedInt c1 = mixOverlayColor( band.nearColor, band.farColor, s1 );
+				quads.push_back( { { point( a + band.skew * s0, d0 ), point( b + band.skew * s0, d0 ),
+														 point( b + band.skew * s1, d1 ), point( a + band.skew * s1, d1 ) }, { c0, c0, c1, c1 } } );
+			}
+		}
+		a = b;
+	}
+}
+
+// the survey line's look, world units at every zoom (owner's pick of three, 2026-12-11)
+static const UnsignedInt PLAYABLE_EDGE_WHITE = 0x00F4F1E8;	// a chalk white, warm so it sits on sand and snow alike
+static const Real PLAYABLE_EDGE_WHITE_ALPHA = 0xE0;
+static const UnsignedInt PLAYABLE_EDGE_RIM_RGB = 0x00080808;
+static const Real PLAYABLE_EDGE_RIM_ALPHA = 0x90;
+static const Real PLAYABLE_EDGE_SHADE_ALPHA = 0x78;		// the ground just past the edge, black falling to nothing
+static const Real PLAYABLE_EDGE_SHADE_REACH = 40.0f;
+static const Real PLAYABLE_EDGE_HALF = 0.6f;					// the dashed line, either side of the edge
+static const Real PLAYABLE_EDGE_RIM_HALF = 1.1f;			// its dark rim, so it reads on pale ground
+static const Real PLAYABLE_EDGE_DASH = 10.0f;
+static const Real PLAYABLE_EDGE_GAP = 6.0f;
+static const Real PLAYABLE_EDGE_TICK_EVERY = 80.0f;		// a tick pointing into the map, the first half that in from a corner
+static const Real PLAYABLE_EDGE_TICK_WIDTH = 1.2f;
+static const Real PLAYABLE_EDGE_TICK_LENGTH = 7.0f;
+static const Real PLAYABLE_EDGE_BRACKET_ARM = 60.0f;	// each corner's L, along both sides
+static const Real PLAYABLE_EDGE_BRACKET_IN = 4.0f;		// how far it reaches into the map
+static const Real PLAYABLE_EDGE_BRACKET_OUT = 1.5f;		// and past the edge
+
+static void layPlayableEdge( std::vector<PlayableEdgeQuad> &quads, const Real edge[ 4 ] );
+
+//-------------------------------------------------------------------------------------------------
+/** A survey line round the playable area, laid on the ground like the build grid, so where the map ends
+	* is read at a glance: the ground past the edge shaded, a dashed white line on a dark rim, a tick
+	* pointing in every PLAYABLE_EDGE_TICK_EVERY units and a bracket at each corner.  The boundary is the
+	* one the logic plays on, taken at the sync point (recordDraw). */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawPlayableEdge( Bool shadeByShroud )
+{
+	if( !m_playableEdgeShown || ShaderClass::Is_Backface_Culling_Inverted() )
+		return;
+
+	setGroundOverlayState( GRID_PULL, shadeByShroud );
+	const Real *edge = m_playableEdge;
+
+	/* The line is laid on the drawn ground every few units round the whole map, about twenty thousand
+		 quads on Twilight Flame, and the ground lookups behind them were 15% of a pass's CPU with 1443
+		 units in view (2026-12-17).  So it is laid once and laid again only when the boundary or the
+		 drawn ground moves. */
+	static std::vector<PlayableEdgeQuad> laid;
+	static const BaseHeightMapRenderObjClass *laidOn = NULL;
+	static UnsignedInt laidRevision = 0;
+	static Real laidEdge[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	const UnsignedInt revision = TheTerrainRenderObject ? TheTerrainRenderObject->drawnRevision() : 0;
+	if( laid.empty() || laidOn != TheTerrainRenderObject || laidRevision != revision
+			|| memcmp( laidEdge, edge, sizeof( laidEdge ) ) != 0 )
+	{
+		laid.clear();
+		layPlayableEdge( laid, edge );
+		laidOn = TheTerrainRenderObject;
+		laidRevision = revision;
+		memcpy( laidEdge, edge, sizeof( laidEdge ) );
+	}
+
+	GroundOverlayQuads &quads = theGroundOverlayQuads;
+	for( const PlayableEdgeQuad &q : laid )
+		quads.add( q.corner[ 0 ], q.corner[ 1 ], q.corner[ 2 ], q.corner[ 3 ], q.color[ 0 ], q.color[ 1 ], q.color[ 2 ], q.color[ 3 ] );
+	quads.flush();
+}
+
+/// every band of the survey line, all four sides, into quads
+static void layPlayableEdge( std::vector<PlayableEdgeQuad> &quads, const Real edge[ 4 ] )
+{
+	const UnsignedInt shade = overlayColor( 0, PLAYABLE_EDGE_SHADE_ALPHA );
+	const UnsignedInt clear = overlayColor( 0, 0.0f );
+	const UnsignedInt rim = overlayColor( PLAYABLE_EDGE_RIM_RGB, PLAYABLE_EDGE_RIM_ALPHA );
+	const UnsignedInt white = overlayColor( PLAYABLE_EDGE_WHITE, PLAYABLE_EDGE_WHITE_ALPHA );
+	const Real period = PLAYABLE_EDGE_TICK_EVERY;
+	for( Int side = 0; side < 4; ++side )
+	{
+		const Bool alongX = ( side % 2 ) == 0;
+		const Real lo = alongX ? edge[ 0 ] : edge[ 1 ], hi = alongX ? edge[ 2 ] : edge[ 3 ];
+		const Real firstTick = lo + 0.5f * ( period - PLAYABLE_EDGE_TICK_WIDTH );
+		layPlayableEdgeBand( quads, edge, { side, lo, hi, 0.0f, PLAYABLE_EDGE_SHADE_REACH, shade, clear, 0.0f, 0.0f, 0.0f, 0.0f } );
+		layPlayableEdgeBand( quads, edge, { side, lo, hi, -PLAYABLE_EDGE_RIM_HALF, PLAYABLE_EDGE_RIM_HALF, rim, rim,
+																				PLAYABLE_EDGE_DASH, PLAYABLE_EDGE_GAP, lo, 0.0f } );
+		layPlayableEdgeBand( quads, edge, { side, lo, hi, -PLAYABLE_EDGE_HALF, PLAYABLE_EDGE_HALF, white, white,
+																				PLAYABLE_EDGE_DASH, PLAYABLE_EDGE_GAP, lo, 0.0f } );
+		layPlayableEdgeBand( quads, edge, { side, firstTick, hi, -PLAYABLE_EDGE_TICK_LENGTH, 0.0f, white, white,
+																				PLAYABLE_EDGE_TICK_WIDTH, period - PLAYABLE_EDGE_TICK_WIDTH, firstTick, 0.0f } );
+		layPlayableEdgeBand( quads, edge, { side, lo - PLAYABLE_EDGE_BRACKET_OUT, lo + PLAYABLE_EDGE_BRACKET_ARM,
+																				-PLAYABLE_EDGE_BRACKET_IN, PLAYABLE_EDGE_BRACKET_OUT, white, white, 0.0f, 0.0f, 0.0f, 0.0f } );
+		layPlayableEdgeBand( quads, edge, { side, hi - PLAYABLE_EDGE_BRACKET_ARM, hi + PLAYABLE_EDGE_BRACKET_OUT,
+																				-PLAYABLE_EDGE_BRACKET_IN, PLAYABLE_EDGE_BRACKET_OUT, white, white, 0.0f, 0.0f, 0.0f, 0.0f } );
+	}
+}
+
 //-------------------------------------------------------------------------------------------------
 /** One dot under each unit where its order really ends, and the marker where an order was given,
 	* painted on the ground in the terrain pass like the attack circle's wash, so the unit standing in
@@ -1658,6 +1852,7 @@ void W3DInGameUI::drawOrderRings( Bool shadeByShroud )
 {
 	// the Machined Reticle markers first, under the order dots: both terrains call this after their
 	// shroud, so the markers are drawn from here rather than from each of them
+	drawPlayableEdge( shadeByShroud );
 	W3DGroundMarkers_draw( shadeByShroud );
 	W3DRallyMarkers_draw();		// the rally point is the player's own: dimmed by the shroud at the take, never blacked out
 
@@ -1801,43 +1996,28 @@ void W3DInGameUI::drawSelectionRegion( void )
 }  // end drawSelectionRegion
 
 //-------------------------------------------------------------------------------------------------
-/** draw the line an armed left drag is spreading the selection along.  Where each unit will stand is
-	* said by the cursor sitting there, not by a mark on the line */
+/** The curve of a drag, smoothed.  The kept points are a dozen pixels apart or more, and joined
+	* straight they read as a jagged polyline.  A Catmull-Rom spline through them draws the same curve
+	* smooth and still passes through every point the order carries, so the picture and the order agree
+	* where it matters.  Centripetal (knots spaced by the square root of the distance): the spacing is
+	* uneven, since the last point rides the cursor and the spacing doubles when the curve is thinned,
+	* and the uniform spline looped at the cursor and bulged out of sharp corners on that. */
 //-------------------------------------------------------------------------------------------------
-void W3DInGameUI::drawFormationLine( void )
+static std::vector<Vector2> smoothDragCurve( const std::vector<Vector2>& curve )
 {
-	const Real width = 2.0f;
-	// the line says which order it is about to be, in the colours the order lines and markers use
-	const OrderHintKind kind = isInAttackMoveToMode() ? ORDER_HINT_ATTACK_MOVE
-											: ( isForceAttackArmed() || isForceLineHeld() ) ? ORDER_HINT_FORCE_ATTACK
-											: isGuardArmed() ? ORDER_HINT_GUARD
-											: ORDER_HINT_MOVE;
-	const UnsignedInt color = 0xCC000000 | orderKindColor( kind );  //0xAARRGGBB
-	const std::vector<ICoord2D>& curve = m_formationDragPoints;
-	const Int points = (Int)curve.size();
-	if( points < 2 )
-		return;
-
-	// the kept points are a dozen pixels apart or more, and joined straight they read as a jagged
-	// polyline.  A Catmull-Rom spline through them draws the same curve smooth and still passes
-	// through every point the order carries, so the picture and the order agree where it matters.
-	// Centripetal (knots spaced by the square root of the distance): the spacing is uneven, since the
-	// last point rides the cursor and the spacing doubles when the curve is thinned, and the uniform
-	// spline looped at the cursor and bulged out of sharp corners on that
 	const Int STEPS = 8;
 	const Real MIN_KNOT = 0.01f;		// two points on the same pixel would make a zero knot interval
-	TheDisplay->beginBatch2D();
-	Real lastX = (Real)curve[ 0 ].x;
-	Real lastY = (Real)curve[ 0 ].y;
+	const Int points = (Int)curve.size();
+	std::vector<Vector2> smooth( 1, curve[ 0 ] );
 	for( Int i = 1; i < points; ++i )
 	{
 		Real px[ 4 ], py[ 4 ];
-		px[ 1 ] = (Real)curve[ i - 1 ].x;		py[ 1 ] = (Real)curve[ i - 1 ].y;
-		px[ 2 ] = (Real)curve[ i ].x;				py[ 2 ] = (Real)curve[ i ].y;
+		px[ 1 ] = curve[ i - 1 ].X;		py[ 1 ] = curve[ i - 1 ].Y;
+		px[ 2 ] = curve[ i ].X;				py[ 2 ] = curve[ i ].Y;
 		// the ends get a point mirrored through them, so the curve leaves and arrives straight
-		if( i > 1 )			{ px[ 0 ] = (Real)curve[ i - 2 ].x;	py[ 0 ] = (Real)curve[ i - 2 ].y; }
+		if( i > 1 )			{ px[ 0 ] = curve[ i - 2 ].X;	py[ 0 ] = curve[ i - 2 ].Y; }
 		else						{ px[ 0 ] = 2.0f * px[ 1 ] - px[ 2 ];	py[ 0 ] = 2.0f * py[ 1 ] - py[ 2 ]; }
-		if( i + 1 < points ) { px[ 3 ] = (Real)curve[ i + 1 ].x;	py[ 3 ] = (Real)curve[ i + 1 ].y; }
+		if( i + 1 < points ) { px[ 3 ] = curve[ i + 1 ].X;	py[ 3 ] = curve[ i + 1 ].Y; }
 		else						{ px[ 3 ] = 2.0f * px[ 2 ] - px[ 1 ];	py[ 3 ] = 2.0f * py[ 2 ] - py[ 1 ]; }
 
 		Real knot[ 4 ];
@@ -1868,17 +2048,248 @@ void W3DInGameUI::drawFormationLine( void )
 				by[ k ] = ay[ k ] + ( ay[ k + 1 ] - ay[ k ] ) * w;
 			}
 			const Real w = ( t - knot[ 1 ] ) / ( knot[ 2 ] - knot[ 1 ] );
-			const Real x = bx[ 0 ] + ( bx[ 1 ] - bx[ 0 ] ) * w;
-			const Real y = by[ 0 ] + ( by[ 1 ] - by[ 0 ] ) * w;
-			TheDisplay->drawLine( (Int)floorf( lastX + 0.5f ), (Int)floorf( lastY + 0.5f ),
-														(Int)floorf( x + 0.5f ), (Int)floorf( y + 0.5f ), width, color );
-			lastX = x;
-			lastY = y;
+			smooth.push_back( Vector2( bx[ 0 ] + ( bx[ 1 ] - bx[ 0 ] ) * w, by[ 0 ] + ( by[ 1 ] - by[ 0 ] ) * w ) );
 		}
 	}
+	return smooth;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Classic's line under an armed drag the selection is spread along, in the colour the order lines and
+	* markers use.  Where each unit will stand is said by the cursor sitting there, not by a mark on the
+	* line.  The Reforged look has drawOrderCurtain instead. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawFormationLine( void )
+{
+	const Real width = 2.0f;
+	const UnsignedInt color = 0xCC000000 | orderKindColor( getFormationDragKind() );  //0xAARRGGBB
+	if( m_formationDragPoints.size() < 2 )
+		return;
+
+	std::vector<Vector2> curve;
+	for( std::vector<ICoord2D>::const_iterator pt = m_formationDragPoints.begin(); pt != m_formationDragPoints.end(); ++pt )
+		curve.push_back( Vector2( (Real)pt->x, (Real)pt->y ) );
+	const std::vector<Vector2> smooth = smoothDragCurve( curve );
+
+	TheDisplay->beginBatch2D();
+	for( size_t i = 1; i < smooth.size(); ++i )
+		TheDisplay->drawLine( (Int)floorf( smooth[ i - 1 ].X + 0.5f ), (Int)floorf( smooth[ i - 1 ].Y + 0.5f ),
+													(Int)floorf( smooth[ i ].X + 0.5f ), (Int)floorf( smooth[ i ].Y + 0.5f ), width, color );
 	TheDisplay->endBatch2D();
 
 }  // end drawFormationLine
+
+// the order curtain, world units and alphas out of 255 (the owner's pick of five, 2026-12-23)
+static const Real CURTAIN_SAMPLE_STEP = 4.0f;				// along the line; a terrain cell is ten
+static const Real CURTAIN_SHORTEST = 1.0f;					// the shortest line the stations are worked out for (updateFormationHints)
+static const Real CURTAIN_HEIGHT = 22.0f;
+static const Int CURTAIN_BANDS = 11;								// rows of vertices up the wall, enough to carry the shimmer
+static const Real CURTAIN_ALPHA = 153.0f;						// at the wall's foot
+static const Real CURTAIN_TOP_SHARE = 0.24f;				// what is left of it at the top
+static const Real CURTAIN_FALLOFF = 1.5f;
+static const Real CURTAIN_SHIMMER = 0.2f;						// how much of the light the climbing ripple takes
+static const Real CURTAIN_SHIMMER_BAND = 1.5f;			// radians of ripple a row
+static const UnsignedInt CURTAIN_SHIMMER_MS = 1257;	// one ripple's passing
+static const Real CURTAIN_RAIL_HALF = 0.5f;					// the bright edge along the top
+static const Real CURTAIN_RAIL_ALPHA = 230.0f;
+static const Real CURTAIN_POST_HALF = 0.55f;				// a post where each unit will stand, over the rail
+static const Real CURTAIN_POST_HEIGHT = 27.0f;
+static const Real CURTAIN_POST_ALPHA = 242.0f;
+static const Real CURTAIN_FOOT_RADIUS = 2.4f;				// and the disc at its foot
+static const Int CURTAIN_FOOT_SEGMENTS = 12;
+static const Real CURTAIN_BAND_HALF = 1.7f;					// the line on the ground, its colour
+static const Real CURTAIN_CORE_HALF = 0.6f;					// and its white middle
+static const Real CURTAIN_GLOW_HALF = 13.0f;				// the light spilt on the ground, either side
+static const Real CURTAIN_GLOW_DROP = 10.0f;				// the most its ground may change from one read to the next, six and a half apart
+static const Real CURTAIN_GLOW_ALPHA = 77.0f;
+static const Real CURTAIN_GLOW_WHITE = 0.35f;				// the rail's and the posts' way to white
+static const Real CURTAIN_CORE_WHITE = 0.75f;
+static const Real CURTAIN_LINE_ZOOM = 1.3f;					// the default camera's zoom, where the thin lines are as wide as written here;
+static const Real CURTAIN_MIN_LINE_SCALE = 0.5f;		// they follow the zoom between these, or they broke up far out
+static const Real CURTAIN_MAX_LINE_SCALE = 1.7f;
+static const UnsignedInt CURTAIN_FADE_MS = 900;			// once the button is up
+
+//-------------------------------------------------------------------------------------------------
+/** The curtain's ground, stations and colour, at the sync point: the heights are logic's and
+	* drawOrderCurtain runs beside the tick.  Once the button is up the last of them stay as they were
+	* and the draw fades them. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::takeOrderCurtain( void )
+{
+	const UnsignedInt now = Clock_Milliseconds();
+	if( !m_isFormationDragging || TheGlobalData->m_classicGraphics )
+	{
+		if( m_curtainReleasedMs == 0 )
+			m_curtainReleasedMs = now;
+		if( now - m_curtainReleasedMs >= CURTAIN_FADE_MS )
+			m_curtainLine.clear();
+		return;
+	}
+
+	m_curtainReleasedMs = 0;
+	m_curtainLine.clear();
+	m_curtainStations.clear();
+	if( m_formationDragGround.size() < 2 )
+		return;
+
+	std::vector<Vector2> curve;
+	for( std::vector<Coord3D>::const_iterator pt = m_formationDragGround.begin(); pt != m_formationDragGround.end(); ++pt )
+		curve.push_back( Vector2( pt->x, pt->y ) );
+	const std::vector<Vector2> smooth = smoothDragCurve( curve );
+
+	// evenly along it, and its end where the cursor is
+	std::vector<Vector2> line( 1, smooth.front() );
+	for( std::vector<Vector2>::const_iterator pt = smooth.begin(); pt != smooth.end(); ++pt )
+	{
+		const Vector2 from = line.back();
+		const Vector2 gap = *pt - from;
+		const Int steps = (Int)( gap.Length() / CURTAIN_SAMPLE_STEP );
+		for( Int s = 1; s <= steps; ++s )
+			line.push_back( from + gap * ( (Real)s / (Real)steps ) );
+	}
+	const Real tail = ( smooth.back() - line.back() ).Length();
+	if( tail > 0.0f && tail < CURTAIN_SAMPLE_STEP && line.size() > 1 )
+		line.pop_back();
+	if( tail > 0.0f )
+		line.push_back( smooth.back() );
+	if( line.size() < 2 || ( line[ 1 ] - line[ 0 ] ).Length() < CURTAIN_SHORTEST )
+		return;
+
+	m_curtainColor = orderKindColor( getFormationDragKind() );
+	m_curtainLineScale = MAX( CURTAIN_MIN_LINE_SCALE, MIN( CURTAIN_MAX_LINE_SCALE, TheTacticalView->getZoom() / CURTAIN_LINE_ZOOM ) );
+	const size_t last = line.size() - 1;
+	for( size_t i = 0; i <= last; ++i )
+	{
+		CurtainSample sample;
+		sample.at = line[ i ];
+		Vector2 along = line[ MIN( last, i + 1 ) ] - line[ i > 0 ? i - 1 : 0 ];
+		along.Normalize();
+		sample.side.Set( -along.Y, along.X );
+		for( Int g = 0; g < CURTAIN_GROUND_SAMPLES; ++g )
+		{
+			const Vector2 across = sample.at + sample.side * ( CURTAIN_GLOW_HALF * ( 2.0f * g / ( CURTAIN_GROUND_SAMPLES - 1 ) - 1.0f ) );
+			sample.ground[ g ] = W3DWaypointBuffer::orderSurfaceZ( across.X, across.Y ) + ORDER_MARK_LIFT;
+		}
+		// past a bridge's edge the glow stays level, or it hung down to the water like a sail
+		const Int middle = CURTAIN_GROUND_SAMPLES / 2;
+		for( Int out = 1; out <= middle; ++out )
+			for( Int way = -1; way <= 1; way += 2 )
+			{
+				const Real inner = sample.ground[ middle + way * ( out - 1 ) ];
+				Real &outer = sample.ground[ middle + way * out ];
+				if( fabsf( outer - inner ) > CURTAIN_GLOW_DROP )
+					outer = inner;
+			}
+		m_curtainLine.push_back( sample );
+	}
+	const std::vector<OrderHint>& hints = getOrderHints();
+	for( std::vector<OrderHint>::const_iterator hint = hints.begin(); hint != hints.end(); ++hint )
+		m_curtainStations.push_back( Vector3( hint->to.x, hint->to.y, W3DWaypointBuffer::orderSurfaceZ( hint->to.x, hint->to.y ) + ORDER_MARK_LIFT ) );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The wall of light standing on a formation line: its glow on the ground, the wall with a ripple
+	* climbing it, a bright rail along the top and a post where each unit will stand.  The scene calls
+	* it over every solid object (RTS3DScene::Flush), depth tested, so a tank in front of it hides it
+	* and one behind is seen through it.  Painted back to front in this order, nothing sorted. */
+//-------------------------------------------------------------------------------------------------
+void W3DInGameUI::drawOrderCurtain( void )
+{
+	// not in the water's mirror pass, as the order lines (W3DWaypointBuffer::drawWaypoints)
+	if( m_curtainLine.empty() || ShaderClass::Is_Backface_Culling_Inverted() )
+		return;
+	const UnsignedInt now = Clock_Milliseconds();
+	const UnsignedInt faded = ( m_curtainReleasedMs != 0 ) ? now - m_curtainReleasedMs : 0;
+	if( faded >= CURTAIN_FADE_MS )
+		return;
+	const Real strength = 1.0f - (Real)faded / (Real)CURTAIN_FADE_MS;
+
+	// light takes no shadow and no smoke shade: the emissive flag is what Direct3D 11 reads, the
+	// exclusion what SDL3 does (W3DWaypointBuffer::renderQueuedLines)
+	SunShadow::ReceiverExclusion sunReceivers( DX8Wrapper::_Get_D3D_Device() );
+	Direct3D11_Set_Emissive( true );
+	const Real groundPull = ORDER_MARK_PULL * m_orderMarkZoom;
+	setGroundOverlayState( groundPull, FALSE );
+	GroundOverlayQuads &quads = theGroundOverlayQuads;
+
+	auto point = [&]( const CurtainSample& sample, Real across, Real up ) -> Vector3
+	{
+		const Real cell = ( across / CURTAIN_GLOW_HALF + 1.0f ) * 0.5f * ( CURTAIN_GROUND_SAMPLES - 1 );
+		const Int g = MAX( 0, MIN( CURTAIN_GROUND_SAMPLES - 2, (Int)cell ) );
+		const Real ground = sample.ground[ g ] + ( sample.ground[ g + 1 ] - sample.ground[ g ] ) * ( cell - g );
+		return Vector3( sample.at.X + sample.side.X * across, sample.at.Y + sample.side.Y * across, ground + up );
+	};
+	// one ribbon the length of the line, between two edges each so far across it and so high
+	auto ribbon = [&]( Real across0, Real up0, UnsignedInt color0, Real across1, Real up1, UnsignedInt color1 )
+	{
+		for( size_t i = 1; i < m_curtainLine.size(); ++i )
+			quads.add( point( m_curtainLine[ i - 1 ], across0, up0 ), point( m_curtainLine[ i ], across0, up0 ),
+								 point( m_curtainLine[ i ], across1, up1 ), point( m_curtainLine[ i - 1 ], across1, up1 ),
+								 color0, color0, color1, color1 );
+	};
+	const UnsignedInt WHITE = 0x00FFFFFF;
+	const UnsignedInt glow = mixOverlayColor( m_curtainColor, WHITE, CURTAIN_GLOW_WHITE );
+
+	auto spilt = [&]( Real across ) { return overlayColor( m_curtainColor, CURTAIN_GLOW_ALPHA * ( 1.0f - fabsf( across ) / CURTAIN_GLOW_HALF ) * strength ); };
+	const Real glowStep = 2.0f * CURTAIN_GLOW_HALF / ( CURTAIN_GROUND_SAMPLES - 1 );
+	for( Int g = 1; g < CURTAIN_GROUND_SAMPLES; ++g )
+	{
+		const Real far1 = g * glowStep - CURTAIN_GLOW_HALF, near1 = far1 - glowStep;
+		ribbon( near1, 0.0f, spilt( near1 ), far1, 0.0f, spilt( far1 ) );
+	}
+
+	// what stands takes no pull, or it was painted over the men just in front of it
+	quads.setPull( 0.0f );
+	const Real ripple = 2.0f * PI * (Real)( now % CURTAIN_SHIMMER_MS ) / (Real)CURTAIN_SHIMMER_MS;
+	auto wallColor = [&]( Int band )
+	{
+		const Real fade = CURTAIN_TOP_SHARE + ( 1.0f - CURTAIN_TOP_SHARE ) * powf( 1.0f - (Real)band / (Real)CURTAIN_BANDS, CURTAIN_FALLOFF );
+		const Real shimmer = 1.0f - CURTAIN_SHIMMER + CURTAIN_SHIMMER * sinf( band * CURTAIN_SHIMMER_BAND - ripple );
+		return overlayColor( m_curtainColor, CURTAIN_ALPHA * fade * shimmer * strength );
+	};
+	const Real bandHeight = CURTAIN_HEIGHT / CURTAIN_BANDS;
+	for( Int band = 0; band < CURTAIN_BANDS; ++band )
+		ribbon( 0.0f, band * bandHeight, wallColor( band ), 0.0f, ( band + 1 ) * bandHeight, wallColor( band + 1 ) );
+	const Real railHalf = CURTAIN_RAIL_HALF * m_curtainLineScale;
+	const UnsignedInt rail = overlayColor( glow, CURTAIN_RAIL_ALPHA * strength );
+	ribbon( 0.0f, CURTAIN_HEIGHT - railHalf, rail, 0.0f, CURTAIN_HEIGHT + railHalf, rail );
+
+	// the posts face the camera drawing this pass, by its right along the ground
+	Matrix4x4 view;
+	DX8Wrapper::Get_Transform( D3DTS_VIEW, view );
+	Vector3 postSide( view[ 0 ][ 0 ], view[ 0 ][ 1 ], 0.0f );
+	postSide.Normalize();
+	postSide *= CURTAIN_POST_HALF * m_curtainLineScale;
+	const Vector3 postTop( 0.0f, 0.0f, CURTAIN_POST_HEIGHT );
+	const UnsignedInt post = overlayColor( glow, CURTAIN_POST_ALPHA * strength );
+	for( std::vector<Vector3>::const_iterator foot = m_curtainStations.begin(); foot != m_curtainStations.end(); ++foot )
+		quads.add( *foot - postSide, *foot + postSide, *foot + postSide + postTop, *foot - postSide + postTop, post, post, post, post );
+
+	quads.setPull( groundPull );
+	const Real bandHalf = CURTAIN_BAND_HALF * m_curtainLineScale;
+	const UnsignedInt solid = overlayColor( m_curtainColor, 255.0f * strength );
+	ribbon( -bandHalf, 0.0f, solid, bandHalf, 0.0f, solid );
+	const Real coreHalf = CURTAIN_CORE_HALF * m_curtainLineScale;
+	const UnsignedInt core = overlayColor( mixOverlayColor( m_curtainColor, WHITE, CURTAIN_CORE_WHITE ), 255.0f * strength );
+	ribbon( -coreHalf, 0.0f, core, coreHalf, 0.0f, core );
+
+	const Real footRadius = CURTAIN_FOOT_RADIUS * m_curtainLineScale;
+	const UnsignedInt disc = overlayColor( glow, 255.0f * strength );
+	for( std::vector<Vector3>::const_iterator foot = m_curtainStations.begin(); foot != m_curtainStations.end(); ++foot )
+	{
+		auto edge = [&]( Int segment )
+		{
+			const Real angle = 2.0f * PI * segment / CURTAIN_FOOT_SEGMENTS;
+			return *foot + Vector3( footRadius * cosf( angle ), footRadius * sinf( angle ), 0.0f );
+		};
+		for( Int s = 0; s < CURTAIN_FOOT_SEGMENTS; s += 2 )
+			quads.add( *foot, edge( s ), edge( s + 1 ), edge( s + 2 ), disc, disc, disc, disc );
+	}
+
+	quads.flush();
+	Direct3D11_Set_Emissive( false );
+	ShaderClass::Invalidate();
+}
 
 //-------------------------------------------------------------------------------------------------
 /** A circle in the plane of the press, not rayed onto the terrain: a hill under the rim used to

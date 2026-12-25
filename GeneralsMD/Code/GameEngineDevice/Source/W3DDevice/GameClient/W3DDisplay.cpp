@@ -79,19 +79,19 @@ static void drawFramerateBar(void);
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 
+#include "GameClient/CommandXlat.h"	// FilterTypes, for the render scale's screen filters
 #include "GameClient/Drawable.h"
 #include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "W3DDevice/GameClient/Module/W3DFractureDraw.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
+#include "W3DDevice/GameClient/Module/W3DTracerDraw.h"
 #include "GameLogic/Object.h"
 #include "GameClient/Keyboard.h"		// TheKeyboard; on Windows WinMain.h brought it too
 #include "Platform/SleepMilliseconds.h"
-#if !defined(_WIN32)
-#include "Platform/RendererName.h"
-#endif
 #include "GameClient/GameText.h"
 #include "GameClient/GameConsole.h"
 #include "GameClient/GraphDraw.h"
+#include "GameClient/LoadScreen.h"
 #include "GameClient/Line2D.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
@@ -497,6 +497,8 @@ static unsigned long long s_pacingPictures = 0;
 W3DDisplay::~W3DDisplay()
 {
 	freeModelPreviews();
+	closeShowcase();
+	closeUnitStage();
 	W3DParticleSystemManager::releaseCloudResources();
 	W3DParticleSystemManager::releaseGpuResources();
 	// R1: how each captured model was treated per tick, for the snap rules' tuning.
@@ -584,6 +586,10 @@ W3DDisplay::~W3DDisplay()
 		DEBUG_LOG(("-dx11 programs: %u shipped with the game, %u held at the end; %u compiled off the "
 			"frame (longest %.0f ms), %I64u draws left out while they compiled\n",
 			programsShipped, programsHeld, programsOffFrame, longestOffFrame, drawsWaited));
+		unsigned long long instancedDraws = 0;
+		unsigned long long instancesDrawn = 0;
+		Direct3D11_Instancing_Statistics( instancedDraws, instancesDrawn );
+		DEBUG_LOG(("-dx11 instancing: %I64u draws drew %I64u meshes\n", instancedDraws, instancesDrawn));
 
 		unsigned long long noBuffer = 0;
 		unsigned long long noStage = 0;
@@ -891,6 +897,27 @@ static void pushDirect3D11PostChain( void )
 	}
 }
 
+//=============================================================================
+// The texture filter and anisotropy W3DDisplay::init pushed into WW3D2, or followTextureFilter since.
+static Int s_pushedTextureFilter = -1;
+static Int s_pushedAnisotropy = -1;
+
+// The options menu writes the two GlobalData fields on Accept; WW3D2 cannot read them, so the
+// picture follows them here.  Set_Texture_Filter rebuilds the filter table and puts the sampler's
+// anisotropy on every stage, which both renderers read at their next texture apply.
+static void followTextureFilter( void )
+{
+	const Int filter = TheGlobalData->m_textureFilterMode;
+	const Int anisotropy = TheGlobalData->m_anisotropyLevel;
+	if( filter == s_pushedTextureFilter && anisotropy == s_pushedAnisotropy )
+		return;
+	s_pushedTextureFilter = filter;
+	s_pushedAnisotropy = anisotropy;
+	TextureFilterClass::_Set_Requested_Anisotropy( (unsigned int)anisotropy );
+	WW3D::Set_Texture_Filter( filter );
+	DEBUG_LOG(( "TEXTURE FILTER now %d, anisotropy %d\n", filter, anisotropy ));
+}
+
 /** Set resolution of display */
 //=============================================================================
 Bool W3DDisplay::setDisplayMode( UnsignedInt xres, UnsignedInt yres, UnsignedInt bitdepth, Bool windowed )
@@ -1176,6 +1203,11 @@ void W3DDisplay::init( void )
 	// 4, 8 or 16; the device degrades an unsupported one on its own.  While Direct3D 11 presents,
 	// the Direct3D 9 frame is never shown, so its samples would be memory spent on nothing: the
 	// count goes to the Direct3D 11 scene instead, which drops its FXAA while it has samples.
+	// The Graphics API option, read once here; -d3d9 has already turned the flag off for its run.
+#if defined(_WIN32)
+	if( TheGlobalData->m_graphicsApi == GRAPHICS_API_D3D9 )
+		TheWritableGlobalData->m_direct3D11 = FALSE;
+#endif
 	DX8Wrapper::Set_Requested_MultiSample_Level( TheGlobalData->m_direct3D11
 		? 0 : msaaSamplesForLevel( TheGlobalData->m_msaaLevel ) );
 	Direct3D11_Set_Sample_Count( msaaSamplesForLevel( TheGlobalData->m_msaaLevel ) );
@@ -1211,8 +1243,11 @@ void W3DDisplay::init( void )
 	// Same problem, same answer: the filter table is built the moment the device exists and WW3D2
 	// cannot see GlobalData, so the player's texture filtering goes in here. Nothing in the game
 	// ever called Set_Texture_Filter, so before this the mode was whatever the WW3D2 default was.
+	// A later change in the options menu is followed by followTextureFilter in draw.
 	WW3D::Set_Requested_Texture_Filter( TheGlobalData->m_textureFilterMode );
 	TextureFilterClass::_Set_Requested_Anisotropy( (unsigned int)TheGlobalData->m_anisotropyLevel );
+	s_pushedTextureFilter = TheGlobalData->m_textureFilterMode;
+	s_pushedAnisotropy = TheGlobalData->m_anisotropyLevel;
 
 	/* -nodevice: never ask for a device at all.  D3D9 answers CreateDevice with D3DERR_DEVICELOST
 		 while the workstation is locked, and init then threw ERROR_INVALID_D3D and took the run with
@@ -1474,6 +1509,8 @@ void W3DDisplay::reset( void )
 
 	// a preview's models hold their prototypes; the next draw makes them again
 	freeModelPreviews();
+	closeShowcase();
+	closeUnitStage();		// the online home opens it again when it comes back
 
 	// release any unused assets from W3D
 	/// @todo really need that "scene abstraction", having this stuff in the display is icky
@@ -2438,8 +2475,11 @@ static void smoothMotionBegin()
 		return;
 	const Int64 passStart = Clock_Ticks();
 	s_smoothPositionFrame = frame;
-	for (Drawable *draw = TheGameClient->firstDrawable(); draw != NULL; draw = draw->getNextDrawable())
-		draw->smoothMotionCapturePosition(frame);
+	TheGameClient->walkDrawablesInJobs(GameClient::WALK_PLACES, [](Drawable *draw, void *clientFrame) -> Bool
+	{
+		draw->smoothMotionCapturePosition(*static_cast<const UnsignedInt *>(clientFrame));
+		return TRUE;
+	}, const_cast<UnsignedInt *>(&frame));
 	s_smoothPassTicks += Clock_Ticks() - passStart;
 }
 
@@ -2456,6 +2496,7 @@ static void smoothMotionApply()
 	s_smoothModelFrame = frame;
 	for (Drawable *draw = TheGameClient->firstDrawable(); draw != NULL; draw = draw->getNextDrawable())
 	{
+		TheGameClient->prefetchDrawablesAfter(draw, GameClient::WALK_DRAWABLES);
 		DrawModule **modules = draw->getDrawModules();
 		if (modules == NULL)
 			continue;
@@ -2588,6 +2629,15 @@ static Bool rendersThisPass( void )
 	 GameClient::update's drawable walk (Drawable::getObjectForDraw) and the radar's blips by its update. */
 extern void W3DControlBar_takeReadsForRender( void );
 
+/// GameClient::walkDrawablesInJobs' work: the look of a drawable that has only fields to copy
+static Bool takeOwnLook( Drawable *draw, void * )
+{
+	if( !draw->isLookItsOwn() )
+		return FALSE;
+	draw->takeLookForDraw();
+	return TRUE;
+}
+
 static void takeReadsForRender( Bool renders )
 {
 	TheDisplay->freeDeferred();
@@ -2598,8 +2648,10 @@ static void takeReadsForRender( Bool renders )
 	TheGameClient->takeFrameForDraw();
 	Drawable_flashOrderTargets();		// before the looks are taken, so a flash shows in this picture
 	Drawable::takeStealthClock();		// the stealth fades' clock, once for every look below
-	for( Drawable *draw = TheGameClient->firstDrawable(); draw; draw = draw->getNextDrawable() )
+	const std::vector<DrawableID> &unlookedDrawables = TheGameClient->walkDrawablesInJobs( GameClient::WALK_DRAWABLES, takeOwnLook, NULL );
+	for( size_t unlooked = 0; unlooked < unlookedDrawables.size(); ++unlooked )
 	{
+		Drawable *draw = TheGameClient->findDrawableByID( unlookedDrawables[ unlooked ] );
 		// flushes the conditions the client set; inside the window the scene's dirty walk is a no-op
 		draw->getDrawModules();
 		draw->takeLookForDraw();
@@ -2672,6 +2724,16 @@ void W3DDisplay::draw( void )
 	if (TheGlobalData && TheGlobalData->m_noRenderDevice) {
 		return;
 	}
+
+	followTextureFilter();
+	// The load screen draws its interface into the scene target, and the black and white view, the
+	// motion blur and the cross fade draw the world into a texture the screen's size whose depth no
+	// soft particle, water or hazard cloud reads: all of them keep the screen's size.
+	const Int viewFilter = TheTacticalView ? (Int)TheTacticalView->getViewFilterType() : (Int)FT_NULL_FILTER;
+	const Bool worldIntoFilter = viewFilter == FT_VIEW_BW_FILTER || viewFilter == FT_VIEW_MOTION_BLUR_FILTER
+		|| viewFilter == FT_VIEW_CROSSFADE;
+	Direct3D11_Set_Render_Scale( ( TheGlobalData->m_loadScreenRender || worldIntoFilter )
+		? 100 : (unsigned)TheGlobalData->m_renderScale );
 
 	updateAverageFPS();
 	if (TheGlobalData->isDynamicLODEnabled() && TheGameLogic->getShowDynamicLOD())
@@ -3052,17 +3114,25 @@ AGAIN:
 			// A fractured structure's fall and dust, seen or not, before any view draws it.
 			W3DFractureDraw::updateAll();
 
+			// The Reforged machine gun rounds and their smoke, seen or not, on every picture.
+			W3DTracerDraw::flyAll();
+
 			// Once a frame and before any view draws, so a script's blur or black and white filter
 			// does not cost the haze its levels and shroud the way pushing it from the default filter did.
-			W3DShaderManager::pushProtoHaze();
+			if (isUnitStageOpen())
+				W3DShaderManager::clearProtoHaze();		// no view draws, so nothing for the shell map either
+			else
+			{
+				W3DShaderManager::pushProtoHaze();
 
-			if (TheWaterRenderObj)
-				TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
+				if (TheWaterRenderObj)
+					TheWaterRenderObj->updateRenderTargetTextures(primaryW3DView->get3DCamera());	//do a render into each texture
 
-			//Can't render into textures while rendering to screen so these textures need to be updated
-			//before we enter main rendering loop.
-			if (TheW3DProjectedShadowManager)
-				TheW3DProjectedShadowManager->updateRenderTargetTextures();
+				//Can't render into textures while rendering to screen so these textures need to be updated
+				//before we enter main rendering loop.
+				if (TheW3DProjectedShadowManager)
+					TheW3DProjectedShadowManager->updateRenderTargetTextures();
+			}
 		}
 		else
 		{
@@ -3108,6 +3178,12 @@ AGAIN:
 					// the load screen's frames end here, and the console has to draw over them too
 					if( TheGameConsole )
 						TheGameConsole->render();
+					// F12 photographs the load screen as it does the match
+					if( s_screenShotPending )
+					{
+						s_screenShotPending = FALSE;
+						saveScreenShot();
+					}
 					WW3D::End_Render();
 					overlapWindow.close();
 					drawAgain = FALSE;
@@ -3124,7 +3200,13 @@ AGAIN:
 				Int64 tSceneStart, tSceneEnd, tUIEnd;
 				tSceneStart = Clock_Ticks();
 #endif
-				drawViews();
+				if( isUnitStageOpen() )
+				{
+					drawUnitStage();
+					stepDynamicLights();		// the shell map fights on unseen and its scene's render is what fades its lights
+				}
+				else
+					drawViews();
 #ifdef DEBUG_LOGGING
 				tSceneEnd = Clock_Ticks();
 #endif
@@ -3464,6 +3546,17 @@ void W3DDisplay::createLightPulse( const Coord3D *pos, const RGBColor *color,
 void W3DDisplay::waitForFrameQueue( void )
 {
 	Direct3D11_Wait_For_Frame();
+	// The Low Latency option's sleep comes after the queue's wait and before the input is read,
+	// once a pass; a changed setting reaches the driver here, so Accept applies it mid-match.
+	const char *latencyReport = Direct3D11_Low_Latency( TheGlobalData->m_lowLatency );
+	if( latencyReport )
+		DEBUG_LOG(( "LOWLATENCY: %s\n", latencyReport ));
+	const char *frameGenReport = Direct3D11_Frame_Generation( TheGlobalData->m_frameGeneration != FALSE );
+	if( frameGenReport )
+		DEBUG_LOG(( "FRAMEGEN: %s\n", frameGenReport ));
+	for( const char *dlssReport = Direct3D11_Take_Dlss_Report(); dlssReport; dlssReport = Direct3D11_Take_Dlss_Report() )
+		DEBUG_LOG(( "DLSS: %s\n", dlssReport ));
+	Direct3D11_Latency_Sleep();
 }
 
 void W3DDisplay::stepDynamicLights( void )
@@ -4354,6 +4447,123 @@ void W3DDisplay::drawImageWedge( const Image *image, Int startX, Int startY, Int
 
 }  // end drawImageWedge
 
+// W3DDisplay::drawImageSector ================================================
+/** The part of an image fit in the box that lies inside a ring's piece round (apexX, apexY): a strip of
+	* quads between the two radii, one every four degrees or less, each corner's UV the image's at that
+	* point of the box.  The piece is the caller's to keep inside the box.  Plain alpha, no clip region,
+	* and a rotated image is drawn whole. */
+//=============================================================================
+void W3DDisplay::drawImageSector( const Image *image, Int startX, Int startY, Int endX, Int endY, Int apexX, Int apexY,
+																	Real innerRadius, Real outerRadius, Real fromRadians, Real sweepRadians, Color color )
+{
+	if( image == NULL || sweepRadians == 0.0f || endX <= startX || endY <= startY || outerRadius <= innerRadius )
+		return;
+	if( BitTest( image->getStatus(), IMAGE_STATUS_ROTATED_90_CLOCKWISE ) )
+	{
+		drawImage( image, startX, startY, endX, endY, color );
+		return;
+	}
+	if( isRecording() ) { record( [=]() { drawImageSector( image, startX, startY, endX, endY, apexX, apexY, innerRadius, outerRadius, fromRadians, sweepRadians, color ); } ); return; }
+
+	if( sweepRadians < 0.0f )
+	{
+		fromRadians += sweepRadians;
+		sweepRadians = -sweepRadians;
+	}
+	const Real STEP = 4.0f * PI / 180.0f;
+	const Int steps = max( 1, (Int)ceilf( sweepRadians / STEP ) );
+
+	if( setup2D( image, TRUE ) )
+	{
+		m_2DRender->Enable_Texturing( TRUE );
+		if( BitTest( image->getStatus(), IMAGE_STATUS_RAW_TEXTURE ) )
+			m_2DRender->Set_Texture( (TextureClass *)(image->getRawTextureData()) );
+		else
+			m_2DRender->Set_Texture( image->getFilename().str() );
+	}
+
+	const Region2D *uv = image->getUV();
+	const Real width = (Real)( endX - startX ), height = (Real)( endY - startY );
+	Vector2 lastIn, lastOut, lastInUV, lastOutUV;
+	for( Int i = 0; i <= steps; ++i )
+	{
+		const Real a = fromRadians + sweepRadians * i / steps;
+		const Real dx = cosf( a ), dy = sinf( a );
+		const Vector2 in( apexX + dx * innerRadius, apexY + dy * innerRadius );
+		const Vector2 out( apexX + dx * outerRadius, apexY + dy * outerRadius );
+		const Vector2 inUV( uv->lo.x + ( uv->hi.x - uv->lo.x ) * ( in.X - startX ) / width, uv->lo.y + ( uv->hi.y - uv->lo.y ) * ( in.Y - startY ) / height );
+		const Vector2 outUV( uv->lo.x + ( uv->hi.x - uv->lo.x ) * ( out.X - startX ) / width, uv->lo.y + ( uv->hi.y - uv->lo.y ) * ( out.Y - startY ) / height );
+		if( i > 0 )
+		{
+			// wound as drawImageWedge's triangles are
+			m_2DRender->Add_Tri( lastIn, out, lastOut, lastInUV, outUV, lastOutUV, color );
+			m_2DRender->Add_Tri( lastIn, in, out, lastInUV, inUV, outUV, color );
+		}
+		lastIn = in;
+		lastOut = out;
+		lastInUV = inUV;
+		lastOutUV = outUV;
+	}
+
+	finish2D();
+
+}  // end drawImageSector
+
+// W3DDisplay::drawImageRibbon ================================================
+/** Two triangles between each rung and the next, so the picture's rows stay where the caller put them
+	* however the ribbon narrows. */
+//=============================================================================
+void W3DDisplay::drawImageRibbon( const Image *image, const std::vector< RibbonRung > &rungs, Real halfWidth, Bool mirrored,
+																	Color color, DrawImageMode mode )
+{
+	if( image == NULL || rungs.size() < 2 )
+		return;
+	if( isRecording() ) { record( [=]() { drawImageRibbon( image, rungs, halfWidth, mirrored, color, mode ); } ); return; }
+
+	const Coord2D &foot = rungs.front().middle, &head = rungs.back().middle;
+	const Real length = hypotf( head.x - foot.x, head.y - foot.y );
+	if( length < 1.0f )
+		return;
+	const Vector2 leftward( ( head.y - foot.y ) / length, -( head.x - foot.x ) / length );		// a climb up the screen has its left at -x
+
+	const Bool additive = mode == DRAW_IMAGE_ADDITIVE;
+	setup2D( image, FALSE );
+	m_2DRender->Enable_Texturing( TRUE );
+	if( additive )
+		m_2DRender->Enable_Additive( true );
+	if( BitTest( image->getStatus(), IMAGE_STATUS_RAW_TEXTURE ) )
+		m_2DRender->Set_Texture( (TextureClass *)(image->getRawTextureData()) );
+	else
+		m_2DRender->Set_Texture( image->getFilename().str() );
+
+	const Region2D *uv = image->getUV();
+	const Real leftU = mirrored ? uv->hi.x : uv->lo.x, rightU = mirrored ? uv->lo.x : uv->hi.x;
+	Vector2 lastLeft, lastRight;
+	Real lastV = 0.0f;
+	for( size_t rung = 0; rung < rungs.size(); ++rung )
+	{
+		const Vector2 middle( rungs[ rung ].middle.x, rungs[ rung ].middle.y );
+		const Vector2 reach = leftward * ( halfWidth * rungs[ rung ].width );
+		const Vector2 left = middle + reach, right = middle - reach;
+		const Real v = uv->lo.y + ( uv->hi.y - uv->lo.y ) * rungs[ rung ].row;
+		if( rung > 0 )
+		{
+			// wound as drawImage's triangles are, the later rung being the upper one
+			m_2DRender->Add_Tri( left, lastLeft, right, Vector2( leftU, v ), Vector2( leftU, lastV ), Vector2( rightU, v ), color );
+			m_2DRender->Add_Tri( lastRight, right, lastLeft, Vector2( rightU, lastV ), Vector2( rightU, v ), Vector2( leftU, lastV ), color );
+		}
+		lastLeft = left;
+		lastRight = right;
+		lastV = v;
+	}
+
+	finish2D();
+
+	if( additive )
+		m_2DRender->Enable_Alpha( true );
+
+}  // end drawImageRibbon
+
 //============================================================================
 // W3DDisplay::createVideoBuffer
 //============================================================================
@@ -4639,6 +4849,11 @@ void W3DDisplay::takeScreenShot(void)
 	s_screenShotPending = TRUE;
 }
 
+Bool W3DDisplay_isScreenShotPending(void)
+{
+	return s_screenShotPending;
+}
+
 /** The frame being drawn, as blue-green-red bytes, top row first, width * 3 bytes a row, in a buffer
 	* the caller deletes.  NULL when there was no picture to read, which is what a device that has gone
 	* away gives.  Runs before End_Render, while the back buffers still hold it. */
@@ -4806,6 +5021,9 @@ static void saveScreenShot(void)
 	// HUD on every shot after the first carried the one before it in its picture
 	if (!TheGlobalData->m_cinemaScript.isEmpty())
 		return;
+	// nor under -control, whose scripts shoot the HUD over and over and want its message rows clear
+	if (TheGlobalData->m_controlPort != 0)
+		return;
 
 	UnicodeString ufileName;
 	ufileName.translate(leafname);
@@ -4833,6 +5051,8 @@ static Bool s_videoFinished = FALSE;
 static UnsignedInt s_videoLastPicture = 0;
 static Int s_videoFramesWritten = 0;
 static Int s_videoFramesMissed = 0;
+static Int s_videoFramesRepeated = 0;
+static Int s_videoFillsOwed = 0;		///< pictures skipped since the last one copied, for the next to fill
 static char s_videoDirectory[_MAX_PATH];
 /* Every picture of the recording is copied off the GPU into a slot of the record its frame is drawn
 	 into, and read back a frame later while the next frame is drawn into the other record: reading the
@@ -4848,6 +5068,7 @@ struct VideoRecord
 {
 	Bool pending;			///< the main picture's copy is made and the frame is still to be written
 	UnsignedInt picture;
+	Int fills;				///< pictures skipped in front of this one, which it is written in place of too
 	Bool paneCopied[OBSERVER_DRAWN_PANES];
 	UnsignedInt panePicture[OBSERVER_DRAWN_PANES];
 	IRegion2D window;		///< where the corner window's picture lay when the main picture was drawn, empty for none
@@ -4952,10 +5173,12 @@ static void finishVideo(void)
 	}
 	s_videoFinished = TRUE;
 
-	// the last frame drawn is still waiting on its copy
+	// the last frame drawn is still waiting on its copy, and stands in for any picture skipped after it
+	s_videoRecords[1 - s_videoDrawingRecord].fills += s_videoFillsOwed;
+	s_videoFillsOwed = 0;
 	writeVideoRecord(1 - s_videoDrawingRecord);
-	DEBUG_LOG(("VIDEO: %d frames written to %s at %d a second, %d pictures went by unrecorded\n",
-		s_videoFramesWritten, s_videoDirectory, videoFramesPerSecond(), s_videoFramesMissed));
+	DEBUG_LOG(("VIDEO: %d frames written to %s at %d a second, %d pictures went by unrecorded, %d of them filled by a picture beside them\n",
+		s_videoFramesWritten, s_videoDirectory, videoFramesPerSecond(), s_videoFramesMissed, s_videoFramesRepeated));
 	releaseFrameCopies();
 	std::vector<UnsignedByte>().swap(s_videoJoined);
 
@@ -5345,6 +5568,18 @@ static void writeVideoRecord(Int recordIndex)
 		pixels = &s_videoJoined[0];
 	}
 
+	/* The pictures skipped in front of this one get it in their place, so the film keeps one picture per
+		 -recordfps tick and stays as long as the -wav beside it.  A RotR director film of 2026-12-21 lost
+		 every other picture from its fifth minute on, and the cause did not show again in two reruns; the
+		 film came out three minutes shorter than its sound. */
+	for (Int fill = 0; fill < record.fills; ++fill)
+	{
+		if (writeVideoFrame(pixels, width, height))
+		{
+			++s_videoFramesWritten;
+			++s_videoFramesRepeated;
+		}
+	}
 	if (writeVideoFrame(pixels, width, height))
 		++s_videoFramesWritten;
 	else
@@ -5419,6 +5654,7 @@ static void captureVideoFrame(void)
 	else if (picture > s_videoLastPicture + 1 && !replaying)
 	{
 		s_videoFramesMissed += picture - s_videoLastPicture - 1;
+		s_videoFillsOwed += picture - s_videoLastPicture - 1;
 	}
 	s_videoLastPicture = picture;
 
@@ -5427,10 +5663,14 @@ static void captureVideoFrame(void)
 	if (!queueFrameCopy(videoCopySlot(drawingIndex, 0)))
 	{
 		++s_videoFramesMissed;
+		if (!replaying)
+			++s_videoFillsOwed;
 		return;
 	}
 	drawing.pending = TRUE;
 	drawing.picture = picture;
+	drawing.fills = s_videoFillsOwed;
+	s_videoFillsOwed = 0;
 	drawing.window = TheObserverCamera.getWindowRect();
 	drawing.broadcast = TheObserverCamera.getBroadcast();
 
@@ -5443,26 +5683,6 @@ static void captureVideoFrame(void)
 void W3DDisplay::toggleMovieCapture(void)
 {
 	WW3D::Toggle_Movie_Capture("Movie",30);
-}
-
-/** Asks the device rather than the switch: a machine that cannot make a Direct3D 11 device carries
-	* on with Direct3D 9 whatever -d3d9 said, and the corner has to name what is actually drawing.
-	* A 64-bit exe names its architecture beside it. */
-const WideChar *W3DDisplay::getRendererName(void) const
-{
-#if defined(_WIN32)
-#if defined(_M_ARM64)
-	return Direct3D11_Is_Active() ? u"DX11 arm64" : u"DX9 arm64";
-#elif defined(_WIN64)
-	return Direct3D11_Is_Active() ? u"DX11 x64" : u"DX9 x64";
-#else
-	return Direct3D11_Is_Active() ? u"DX11" : u"DX9";
-#endif
-#else
-	// Off Windows the picture is drawn by the SDL3 GPU device: its backend, "Metal arm64" or "Vulkan x64",
-	// or "Headless" with no window (Platform/RendererName.h).
-	return PosixRenderer_Name();
-#endif
 }
 
 
@@ -5565,6 +5785,8 @@ void W3DDisplay::preloadModelAssets( AsciiString model )
 
 		nameWithExtension.format( "%s.w3d", model.str() );
 		m_assetManager->Load_3D_Assets( nameWithExtension.str() );
+		// a unit's states are several models: a picture between them, not only between units
+		LoadScreen::pump();
 
 	}  // end if
 

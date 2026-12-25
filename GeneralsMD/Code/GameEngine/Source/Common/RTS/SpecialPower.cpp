@@ -135,8 +135,6 @@ template<> const char* SpecialPowerMaskType::s_bitNameList[] =
 	
 	"SPECIAL_BATTLESHIP_BOMBARDMENT",
 
-	"SPECIAL_TURKIYE_KARGU_SWARM",
-
 	NULL
 };
 
@@ -317,6 +315,9 @@ SpecialPowerTemplate* SpecialPowerStore::findSpecialPowerTemplatePrivate( AsciiS
 		if( m_specialPowerTemplates[ i ]->getName() == name )
 			return m_specialPowerTemplates[ i ];
 
+	AsciiString retailName;
+	if( TheModNamespace.findRetailName( name, MODNAME_SPECIALPOWER, &retailName ) )
+		return findSpecialPowerTemplatePrivate( retailName );
 	return NULL;  // not found
 
 }
